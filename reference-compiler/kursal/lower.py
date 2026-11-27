@@ -569,9 +569,10 @@ class FnLower[N: S.Fn | S.Closure | S.Foreach]:
         return f"{line}:{col}"
 
     def loop_sites(self, head: BlockB) -> None:
-        """The edges into a loop's `head`: the one from the current block starts the loop, the others repeat it."""
-        self.sites[f"{self.current.label}>{head.label}"] = f"where the loop at {self.here()} starts, but not when it repeats"
+        """Where a loop at the current position repeats through its `head`: a linear value its back edges
+        bring live that the loop started without, or bring consumed that it started with."""
         self.sites[head.label] = f"when the loop at {self.here()} repeats, but not where it starts"
+        self.sites[f"{head.label} loop"] = f"the loop at {self.here()}"
 
     def arms(self, arms: Sequence[tuple[BlockB, Callable[[], Optional[str]]]], ty: C.Type, what: str) -> Optional[str]:
         """Run each arm in its block; the arms that finish meet in a join block taking their results, the end

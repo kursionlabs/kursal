@@ -7,12 +7,16 @@
 // headers reports named-place ownership errors. This does not check SSA accounting or all contract
 // obligations: the lowered program must still pass `check_program` before C is made from it.
 //
-// Each block's declared place state (`empty`, `known`, `opened`) comes from a forward dataflow over
-// the finished graph, tracking the place effects of instructions: a block assumes empty whatever any
-// incoming edge leaves empty. Known variants and opened views are retained only when incoming edges
-// agree after brand renaming. This intersection is only a candidate: dropping an incoming view does
-// not close it, and exact edge checking will reject that predecessor unless lowering explicitly
-// closes it first.
+// Each block's declared place state (`empty`, `known`, `opened`) comes from one pass over the blocks
+// in reverse postorder, tracking the place effects of instructions. A block's state is the merge of
+// what its forward edges bring: it assumes empty whatever any of them leaves empty, and retains known
+// variants and opened views only where they agree after brand renaming. This intersection is only a
+// candidate: dropping an incoming view does not close it, and exact edge checking will reject that
+// predecessor unless lowering explicitly closes it first.
+//
+// A loop's head is entered first by its forward edges, and its state is what they bring: a back edge
+// does not change it, but must bring that state again, which the core checks and the diagnostics
+// report.
 
 use std::collections::arena_vec::ArenaVec;
 use std::collections::arena_map::{ArenaMap, ArenaSet};
@@ -20,7 +24,7 @@ use std::str::Str;
 use std::arena::{Domain!, seed};
 use std::buffer::Buffer!;
 use std::fmt::Writer;
-use package::check::checker::{Checker, Places, overlap, prefix, root_of, strict_ancestor_in};
+use package::check::checker::{Checker, Places, ancestor_in, overlap, prefix, root_of, strict_ancestor_in};
 use package::kurs::core::{Block, Edge, Fun, Kind, Known, Opened, Param, Program, Terminator, Type};
 use package::kurs::core as C;
 use package::resolve::resolver::Resolver;
@@ -150,9 +154,10 @@ exposed struct Plan {
     // Place operations in each block, in instruction order, for planning and diagnostic replay.
     effects: ArenaVec[Option[ArenaVec[PlaceEffect['k], 'k]], 'k],
     // block index -> its place in the reverse postorder the walk follows, for a block the entry
-    // reaches; and, by that place, whether the block's header changed since it last ran
+    // reaches
     rank: ArenaVec[usize, 'k],
-    dirty: ArenaVec[bool, 'k],
+    // the edges that close a loop, by their block's index and their place among its edges
+    back_edges: ArenaVec[(usize, usize), 'k],
 }
 
 forall 'k.
@@ -218,44 +223,6 @@ fn edge_at(&cx: Domain!['k], block: Block['k], i: usize) -> (Edge['k], Option[(S
 forall 'k.
 fn texts_equal(&cx: Domain!['k], a: ArenaVec[Str['k], 'k], b: ArenaVec[Str['k], 'k]) -> bool {
     a.eq(&cx, b)
-}
-
-// `a` and `b` hold the same paths, variants and views.
-forall 'k.
-fn same_places(&cx: Domain!['k], a: Places['k], b: Places['k]) -> bool {
-    if a.empty.len(&cx) != b.empty.len(&cx) || a.known.len(&cx) != b.known.len(&cx) || a.opened.len(&cx) != b.opened.len(&cx) {
-        return false;
-    }
-    if !a.empty.is_subset(&cx, b.empty) {
-        return false;
-    }
-    var i = 0usize;
-    while i < a.known.positions(&cx) {
-        match a.known.key_at(&cx, i) {
-            Some(p) => match b.known.get(&cx, p) {
-                Some(v) => if !v.eq(&cx, a.known.at(&cx, p)) {
-                    return false;
-                },
-                None => return false,
-            },
-            None => (),
-        };
-        i = i + 1usize;
-    }
-    i = 0usize;
-    while i < a.opened.positions(&cx) {
-        match a.opened.key_at(&cx, i) {
-            Some(p) => match b.opened.get(&cx, p) {
-                Some(v) => if !texts_equal(&cx, v, a.opened.at(&cx, p)) {
-                    return false;
-                },
-                None => return false,
-            },
-            None => (),
-        };
-        i = i + 1usize;
-    }
-    true
 }
 
 // Removes from `empty` every path at or below `path`.
@@ -475,42 +442,34 @@ impl PlaceFlow['k] {
         let header: ArenaVec[Option[Places['k]], 'k] = ArenaVec::filled(&cx, fun.blocks.len(&cx), Option::None);
         header.set(&cx, 0usize, Option::Some.(locals_empty(&cx, fun)));
         let rank = ArenaVec::filled(&cx, fun.blocks.len(&cx), 0usize);
-        let plan = Plan.{ fun, index, global, local_brands, local_copy, branded, header, effects, rank, dirty: ArenaVec::new(&cx) };
+        let plan = Plan.{ fun, index, global, local_brands, local_copy, branded, header, effects, rank, back_edges: ArenaVec::new(&cx) };
         c.places.set(&cx, Places::new(ArenaSet::new(&cx), ArenaMap::new(&cx), ArenaMap::new(&cx)));
-        // The walk takes the first block, in reverse postorder, whose header changed since it last
-        // ran: a block runs once every edge into it from earlier in that order has brought its
-        // state, and again only around a loop.
+        // In reverse postorder every block but the entry comes after one of its predecessors, and
+        // after all of them but those that close a loop through it: by the time a block runs, every
+        // forward edge into it has brought its state.
         let order = reverse_postorder(&cx, plan);
         i = 0usize;
         while i < order.len(&cx) {
             rank.set(&cx, order.at(&cx, i), i);
-            plan.dirty.push(&cx, i == 0usize);
             i = i + 1usize;
         }
-        var at = 0usize;
-        while at < order.len(&cx) {
-            if plan.dirty.at(&cx, at) {
-                plan.dirty.set(&cx, at, false);
-                let b = order.at(&cx, at);
-                let block = fun.blocks.at(&cx, b);
-                let places = header.at(&cx, b).unwrap();
-                // The block runs in the scratch state; it leaves in a state of its own only when it
-                // changed what it started in.
-                let leaving = match effects.at(&cx, b) {
-                    Some(ops) => {
-                        self.working.load(&cx, places);
-                        c.places.set(&cx, self.working);
-                        if self.simulate(&cx, block, ops, false) { self.working.copy(&cx) } else { places }
-                    },
-                    None => places,
-                };
-                let earliest = self.leave(&cx, plan, block, leaving);
-                if earliest < at {
-                    at = earliest;
-                }
-            } else {
-                at = at + 1usize;
-            }
+        i = 0usize;
+        while i < order.len(&cx) {
+            let b = order.at(&cx, i);
+            let block = fun.blocks.at(&cx, b);
+            let places = header.at(&cx, b).unwrap();
+            // The block runs in the scratch state; it leaves in a state of its own only when it
+            // changed what it started in.
+            let leaving = match effects.at(&cx, b) {
+                Some(ops) => {
+                    self.working.load(&cx, places);
+                    c.places.set(&cx, self.working);
+                    if self.simulate(&cx, block, ops, false) { self.working.copy(&cx) } else { places }
+                },
+                None => places,
+            };
+            self.leave(&cx, plan, b, leaving);
+            i = i + 1usize;
         }
         i = 1usize;
         while i < fun.blocks.len(&cx) {
@@ -546,21 +505,22 @@ impl PlaceFlow['k] {
             };
             i = i + 1usize;
         }
+        self.diagnose_back_edges(&cx, plan, sites);
         self.diagnose_places(&cx, plan, sites);
     }
 
-    // Merges `incoming` into the header of block `b`; whether the header changed. The header is
-    // shared, like every state sent: the block runs in a copy.
-    fn arrive(self, &cx: Domain!['k], plan: Plan['k], b: usize, incoming: Places['k]) -> bool {
+    // Merges `incoming` into the header of block `b`. The header is shared, like every state sent:
+    // the block runs in a copy.
+    fn arrive(self, &cx: Domain!['k], plan: Plan['k], b: usize, incoming: Places['k]) {
         let state = match plan.header.at(&cx, b) {
             None => {
                 plan.header.set(&cx, b, Option::Some.(incoming));
-                return true;
+                return;
             },
             Some(state) => state,
         };
         if adds_nothing(&cx, state, incoming) {
-            return false;
+            return;
         }
         let empty = state.empty.clone(&cx);
         var k = 0usize;
@@ -602,93 +562,86 @@ impl PlaceFlow['k] {
         }
         merged.keep_opened(&cx, agreed);
         self.abstract_variants(&cx, merged, state, incoming);
-        if same_places(&cx, merged, state) {
-            return false;
-        }
         plan.header.set(&cx, b, Option::Some.(merged));
-        true
     }
 
-    // Brings `out` to block `t` along an edge: marks `t` to run again when its header changes. The
-    // earliest place in the walk's order this marked, or `earliest` if none is earlier.
-    fn send(self, &cx: Domain!['k], plan: Plan['k], t: usize, out: Places['k], earliest: usize) -> usize {
-        if !self.arrive(&cx, plan, t, out) {
-            return earliest;
-        }
-        let r = plan.rank.at(&cx, t);
-        plan.dirty.set(&cx, r, true);
-        if r < earliest { r } else { earliest }
-    }
-
-    // Sends the state `places` that `block` ends in along each of its edges. States are shared, and
-    // never changed once sent: an edge that changes what it sends sends a copy. The earliest place
-    // in the walk's order of a block whose header this changed, or the order's length if none.
-    fn leave(self, &cx: Domain!['k], plan: Plan['k], block: Block['k], places: Places['k]) -> usize {
-        let fun = plan.fun;
-        var earliest = plan.dirty.len(&cx);
+    // Sends the state `places` that block `b` ends in along each of its forward edges, and records
+    // those that close a loop.
+    fn leave(self, &cx: Domain!['k], plan: Plan['k], b: usize, places: Places['k]) {
+        let block = plan.fun.blocks.at(&cx, b);
         let edge_total = edge_count(&cx, block);
         var e = 0usize;
         while e < edge_total {
             let (edge, arm_known) = edge_at(&cx, block, e);
             let t = plan.index.at(&cx, edge.target);
-            let target = fun.blocks.at(&cx, t);
-            // Existing edge entailment permits forgetting Copy contents. A dead local brand need not
-            // survive in an unreadable slot.
-            let forgotten: ArenaSet[Str['k], 'k] = ArenaSet::new(&cx);
-            if !plan.branded.is_empty(&cx) {
-                let kept = plan.global.clone(&cx);
-                var k = 0usize;
-                while k < target.brands.len(&cx) && k < edge.tys.len(&cx) {
-                    match edge.tys.at(&cx, k) {
-                        Skolem(label) => if label.eq(&cx, target.brands.at(&cx, k)) {
-                            kept.insert(&cx, label);
-                        },
-                        _ => (),
-                    };
-                    k = k + 1usize;
-                }
-                k = 0usize;
-                while k < plan.branded.len(&cx) {
-                    let l = plan.branded.at(&cx, k);
-                    if !plan.local_brands.at(&cx, l).is_subset(&cx, kept) && self.local_is_copy(&cx, plan, l) {
-                        forgotten.insert(&cx, fun.locals.at(&cx, l).name);
-                    }
-                    k = k + 1usize;
-                }
-            }
-            if arm_known.is_none() && forgotten.is_empty(&cx) && places.opened.is_empty(&cx) {
-                earliest = self.send(&cx, plan, t, places, earliest);
+            if plan.rank.at(&cx, t) <= plan.rank.at(&cx, b) {
+                plan.back_edges.push(&cx, (b, e));
             } else {
-                let out = places.copy(&cx);
-                match arm_known {
-                    Some(pair) => {
-                        let (path, variant) = pair;
-                        out.known.insert(&cx, path, variant);
-                    },
-                    None => (),
-                };
-                // A root with a view opened at or below it keeps its contents.
-                var o = 0usize;
-                while !forgotten.is_empty(&cx) && o < out.opened.positions(&cx) {
-                    match out.opened.key_at(&cx, o) {
-                        Some(p) => {
-                            forgotten.remove(&cx, root_of(&cx, p));
-                        },
-                        None => (),
-                    };
-                    o = o + 1usize;
-                }
-                if !forgotten.is_empty(&cx) {
-                    out.forget_roots(&cx, forgotten);
-                }
-                if !out.opened.is_empty(&cx) {
-                    self.rename_views(&cx, out, target, edge);
-                }
-                earliest = self.send(&cx, plan, t, out, earliest);
+                self.send(&cx, plan, t, edge, arm_known, places);
             }
             e = e + 1usize;
         }
-        earliest
+    }
+
+    // Brings `places` to block `t` along `edge`. States are shared, and never changed once sent: an
+    // edge that changes what it sends sends a copy.
+    fn send(self, &cx: Domain!['k], plan: Plan['k], t: usize, edge: Edge['k], arm_known: Option[(Str['k], Str['k])], places: Places['k]) {
+        let fun = plan.fun;
+        let target = fun.blocks.at(&cx, t);
+        // Existing edge entailment permits forgetting Copy contents. A dead local brand need not
+        // survive in an unreadable slot.
+        let forgotten: ArenaSet[Str['k], 'k] = ArenaSet::new(&cx);
+        if !plan.branded.is_empty(&cx) {
+            let kept = plan.global.clone(&cx);
+            var k = 0usize;
+            while k < target.brands.len(&cx) && k < edge.tys.len(&cx) {
+                match edge.tys.at(&cx, k) {
+                    Skolem(label) => if label.eq(&cx, target.brands.at(&cx, k)) {
+                        kept.insert(&cx, label);
+                    },
+                    _ => (),
+                };
+                k = k + 1usize;
+            }
+            k = 0usize;
+            while k < plan.branded.len(&cx) {
+                let l = plan.branded.at(&cx, k);
+                if !plan.local_brands.at(&cx, l).is_subset(&cx, kept) && self.local_is_copy(&cx, plan, l) {
+                    forgotten.insert(&cx, fun.locals.at(&cx, l).name);
+                }
+                k = k + 1usize;
+            }
+        }
+        if arm_known.is_none() && forgotten.is_empty(&cx) && places.opened.is_empty(&cx) {
+            self.arrive(&cx, plan, t, places);
+        } else {
+            let out = places.copy(&cx);
+            match arm_known {
+                Some(pair) => {
+                    let (path, variant) = pair;
+                    out.known.insert(&cx, path, variant);
+                },
+                None => (),
+            };
+            // A root with a view opened at or below it keeps its contents.
+            var o = 0usize;
+            while !forgotten.is_empty(&cx) && o < out.opened.positions(&cx) {
+                match out.opened.key_at(&cx, o) {
+                    Some(p) => {
+                        forgotten.remove(&cx, root_of(&cx, p));
+                    },
+                    None => (),
+                };
+                o = o + 1usize;
+            }
+            if !forgotten.is_empty(&cx) {
+                out.forget_roots(&cx, forgotten);
+            }
+            if !out.opened.is_empty(&cx) {
+                self.rename_views(&cx, out, target, edge);
+            }
+            self.arrive(&cx, plan, t, out);
+        }
     }
 
     // Renames `out`'s views into the brands of the block an edge enters, and keeps those whose
@@ -785,8 +738,90 @@ impl PlaceFlow['k] {
         self.r.fail(&cx, Buffer!::new().write(&cx, function_name(&cx, fun.name)).put(": ").put(before).write(&cx, place_name(&cx, path)).write(&cx, after).save(&cx), at)
     }
 
-    // Replays the finalized headers for source diagnostics, without checking SSA. Do not diagnose
-    // while the fixed point is evolving: a provisional header can still change. This reuses the
+    // Reports a back edge that does not bring its loop's head the state the loop started in, before
+    // the errors that follow from it (a linear value reaching a return, among them): it consumed a
+    // linear value the head holds, assigned an enum whose variant the head knows, or closed a view
+    // the head has open.
+    fn diagnose_back_edges(self, &cx: Domain!['k], plan: Plan['k], sites: ArenaMap[Str['k], Str['k], 'k]) {
+        let c = self.checker;
+        let fun = plan.fun;
+        var i = 0usize;
+        while i < plan.back_edges.len(&cx) {
+            let (b, e) = plan.back_edges.at(&cx, i);
+            let block = fun.blocks.at(&cx, b);
+            let (edge, arm_known) = edge_at(&cx, block, e);
+            let head = fun.blocks.at(&cx, plan.index.at(&cx, edge.target));
+            let site = sites.get_or(&cx, Buffer!::new().write(&cx, edge.target).put(" loop").save(&cx), Str::from_static(&cx, "a loop"));
+            let incoming = if b == 0usize { locals_empty(&cx, fun) } else { plan.header.at(&cx, b).unwrap() };
+            match plan.effects.at(&cx, b) {
+                Some(ops) => {
+                    self.working.load(&cx, incoming);
+                    c.places.set(&cx, self.working);
+                    let changed = self.simulate(&cx, block, ops, true);
+                },
+                None => c.places.set(&cx, incoming),
+            };
+            let places = self.places(&cx).copy(&cx);
+            match arm_known {
+                Some(pair) => {
+                    let (path, variant) = pair;
+                    places.known.insert(&cx, path, variant);
+                },
+                None => (),
+            };
+            let pos = term_pos(block.term);
+            var k = 0usize;
+            while k < head.known.len(&cx) {
+                let want = head.known.at(&cx, k);
+                let kept = match places.known.get(&cx, want.path) {
+                    Some(v) => v.eq(&cx, want.variant),
+                    None => false,
+                };
+                if !kept {
+                    self.ownership_error(&cx, want.path, "'", Buffer!::new().put("' is assigned in ").write(&cx, site).put(", so its variant is not known when the loop repeats; match it again inside the loop").save(&cx), pos);
+                }
+                k = k + 1usize;
+            }
+            k = 0usize;
+            while k < head.opened.len(&cx) {
+                let want = head.opened.at(&cx, k);
+                let kept = match places.opened.get(&cx, want.path) {
+                    Some(v) => texts_equal(&cx, v, want.brands),
+                    None => false,
+                };
+                if !kept {
+                    self.ownership_error(&cx, want.path, "the view of '", Buffer!::new().put("' open where ").write(&cx, site).put(" starts is not open when it repeats").save(&cx), pos);
+                }
+                k = k + 1usize;
+            }
+            let head_empty: ArenaSet[Str['k], 'k] = ArenaSet::new(&cx);
+            k = 0usize;
+            while k < head.empty.len(&cx) {
+                head_empty.insert(&cx, head.empty.at(&cx, k));
+                k = k + 1usize;
+            }
+            let consumed = places.empty.keys(&cx);
+            consumed.sort_by(&cx, |&cx, a, z| a.cmp(&cx, z));
+            // Whether a path's storage holds a linear value, asked of a state where every path is full.
+            c.places.set(&cx, no_places(&cx));
+            k = 0usize;
+            while k < consumed.len(&cx) {
+                let path = consumed.at(&cx, k);
+                if !ancestor_in(&cx, head_empty, path) {
+                    match c.storage_discardable(&cx, path) {
+                        Ok(free) => if !free {
+                            self.ownership_error(&cx, path, "linear value '", Buffer!::new().put("' is consumed in ").write(&cx, site).put(" and not given a new value before it repeats").save(&cx), pos);
+                        },
+                        Err(_m) => (),
+                    };
+                }
+                k = k + 1usize;
+            }
+            i = i + 1usize;
+        }
+    }
+
+    // Replays the finalized headers for source diagnostics, without checking SSA. This reuses the
     // checker's path and state helpers, but none of its instruction, edge or function validators.
     fn diagnose_places(self, &cx: Domain!['k], plan: Plan['k], sites: ArenaMap[Str['k], Str['k], 'k]) {
         let c = self.checker;
@@ -866,11 +901,7 @@ impl PlaceFlow['k] {
                         if !facts.proves_discardable(&cx, outgoing, path, false) {
                             match c.storage_discardable(&cx, path) {
                                 Ok(free) => if !free {
-                                    let edge_key = f"{block.label}>{edge.target}".write(&cx, Buffer!::new()).save(&cx);
-                                    let site = match sites.get(&cx, edge_key) {
-                                        Some(w) => w,
-                                        None => sites.get_or(&cx, edge.target, Str::from_static(&cx, "on some paths")),
-                                    };
+                                    let site = sites.get_or(&cx, edge.target, Str::from_static(&cx, "on some paths"));
                                     flow.ownership_error(&cx, path, "linear value '", Buffer!::new().put("' remains live ").write(&cx, site).save(&cx), term_pos(block.term));
                                 },
                                 Err(_m) => (),
