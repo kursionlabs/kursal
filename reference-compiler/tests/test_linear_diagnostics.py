@@ -36,7 +36,7 @@ class LinearDiagnosticTests(unittest.TestCase):
     def test_repeated_loop_consumption(self):
         self.rejects('''fn f(t: Token!, c: bool) -> u32 {
             while c { let n = take(t); }; 0u32
-        } fn main() -> i32 { 0i32 }''', "(linear value 't' remains live|value 't'.*moved)")
+        } fn main() -> i32 { 0i32 }''', "4:13: .*linear value 't' is consumed in the loop at 4:13 and not given a new value before it repeats")
 
     def test_overwriting_live_linear_value(self):
         self.rejects('''fn main() -> i32 {

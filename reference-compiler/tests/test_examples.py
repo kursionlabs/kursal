@@ -205,6 +205,7 @@ REJECTED = {
     "function_value_at_two_brands.kur": "22:36: brand mismatch: Tag!\\['b\\] and Tag!\\['a\\]; 'b was opened at 20:5, 'a at 19:5$",
     "free_while_reading.kur": "33:15: .*value 'tag' has been moved or is only partially available$",
     "lend_after_spawn.kur": "18:17: .*value 'tag' has been moved and cannot be lent$",
+    "loop_reassigns_matched_enum.kur": "19:13: .*'o' is assigned in the loop at 19:13, so its variant is not known when the loop repeats; match it again inside the loop$",
     "resume_while_reading.kur": "26:18: brand mismatch: Shared!\\['r, 'b\\] and Shared!\\['r, 'q\\]; 'b was opened at 24:5, 'q at 23:5$",
     "spawn_with_block_brand.kur": "16:39: a closure or foreach body cannot mention the block-local brand 'q$",
     "unjoined_thread.kur": "14:1: .*linear value 'running' is not consumed before return$",
@@ -242,7 +243,7 @@ REJECTED = {
     "unknown_name_in_use_tree.kur": "4:28: unknown or private member Maybe of option$",
     "unused_unknown_import.kur": "4:5: unknown or private member Maybe of option$",
     "unmarked_in_unsafe_fn.kur": "11:13: reading through a raw pointer needs unsafe$",
-    "while_consume_without_replacement.kur": "25:5: .*linear value 'h' remains live where the loop at 25:5 starts, but not when it repeats$",
+    "while_consume_without_replacement.kur": "25:5: .*linear value 'h' is consumed in the loop at 25:5 and not given a new value before it repeats$",
     "write_by_number.kur": "13:19: calling an unsafe function needs unsafe$",
     "write_through_literal.kur": "9:11: Str\\['static\\] has no method get_ref$",
 }

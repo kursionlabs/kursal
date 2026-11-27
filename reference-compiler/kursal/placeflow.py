@@ -15,7 +15,7 @@ from types import MappingProxyType
 from typing import Never, Optional
 
 from . import core as C
-from .check import Checker, CheckError, Places, overlap, prefix, root_of, strict_ancestor_in
+from .check import Checker, CheckError, Places, ancestor_in, overlap, prefix, root_of, strict_ancestor_in
 from .types import free_brands
 from .sexpr import KursError, Position
 
@@ -37,18 +37,21 @@ def function_name(name: str) -> str:
 
 
 class PlaceFlow(Checker):
-    """Computes each block's declared place state (`empty`, `known`, `opened`) by a
-    forward dataflow over the finished graph, tracking the place effects of
-    instructions: a block assumes empty whatever any incoming edge leaves
-    empty. Known variants and opened views are retained only when incoming
-    edges agree after brand renaming. This intersection is only a candidate:
-    dropping an incoming view does not close it, and exact edge checking will
-    reject that predecessor unless lowering explicitly closes it first."""
+    """Computes each block's declared place state (`empty`, `known`, `opened`) in one pass over the
+    blocks in reverse postorder, tracking the place effects of instructions. A block's state is the
+    merge of what its forward edges bring: it assumes empty whatever any of them leaves empty, and
+    retains known variants and opened views only where they agree after brand renaming. This
+    intersection is only a candidate: dropping an incoming view does not close it, and exact edge
+    checking will reject that predecessor unless lowering explicitly closes it first.
+
+    A loop's head is entered first by its forward edges, and its state is what they bring: a back
+    edge does not change it, but must bring that state again, which the core checks and `diagnose`
+    reports."""
 
     def plan(self, fun: C.Fun, instance: Optional[C.Instance] = None, *, diagnose: bool = False,
              sites: Mapping[str, str] = MappingProxyType({})) -> None:
         """Compute each block's place contract; with `diagnose`, report what the source gets wrong, with
-        `sites` saying where in the source paths meet: by a block's label, or `source>target` for one edge."""
+        `sites` saying where in the source paths meet, by a block's label."""
         params = (instance.params if instance else ()) + fun.params
         self.fun, self.params, self.where = fun, params, fun.name
         self.kinds = {p.name: p.kind for p in params}
@@ -72,25 +75,21 @@ class PlaceFlow(Checker):
             return copy[root]
 
         self.places = Places()
-        # The blocks in reverse postorder, and the blocks whose header changed since they were last
-        # simulated: the walk takes the first of those, so a block runs once every edge into it
-        # from earlier in that order has brought its state, and again only around a loop.
+        # In reverse postorder every block but the entry comes after one of its predecessors, and
+        # after all of them but those that close a loop through it: by the time a block runs, every
+        # forward edge into it has brought its state.
         order = self.reverse_postorder(fun, blocks)
         rank = {block.label: i for i, block in enumerate(order)}
-        dirty = [False] * len(order)
-        dirty[0] = True
         header[entry.label] = Places(empty={n for n, _ in fun.locals})
-        at = 0
-        while at < len(order):
-            if not dirty[at]:
-                at += 1
-                continue
-            dirty[at] = False
-            block = order[at]
+        back_edges: list[tuple[str, str, Optional[tuple[str, str]]]] = []
+        for at, block in enumerate(order):
             self.places = places = header[block.label].copy()
             self.simulate(block)
             for edge, arm_known in self.edges(block):
                 target = blocks[edge.target]
+                if rank[target.label] <= at:
+                    back_edges.append((block.label, target.label, arm_known))
+                    continue
                 out = places.copy()
                 if arm_known:
                     out.known[arm_known[0]] = arm_known[1]
@@ -106,9 +105,7 @@ class PlaceFlow(Checker):
                     out.forget_roots(forgotten)
                 opened = {p: tuple(rename.get(b, b) for b in brands) for p, brands in out.opened.items()}
                 out.keep_opened({p: brands for p, brands in opened.items() if set(brands) <= available})
-                if self.arrive(header, target, out):
-                    dirty[rank[target.label]] = True
-                    at = min(at, rank[target.label])
+                self.arrive(header, target, out)
         for block in fun.blocks:
             state = header.get(block.label)
             if state is not None and block is not entry:
@@ -117,6 +114,13 @@ class PlaceFlow(Checker):
                 block.opened = tuple(sorted(state.opened.items()))
 
         if diagnose:
+            # Where each place is first stored, for a message about a temporary.
+            self.origins: dict[str, Optional[Position]] = {}
+            for block in fun.blocks:
+                for instr in block.instrs:
+                    if instr.op == "store":
+                        self.origins.setdefault(instr.args[0], instr.pos)
+            self.diagnose_back_edges(fun, back_edges, sites)
             self.diagnose_places(fun, set(header), sites)
 
     @staticmethod
@@ -139,21 +143,18 @@ class PlaceFlow(Checker):
                 post.append(block)
         return post[::-1]
 
-    def arrive(self, header: dict[str, Places], block: C.Block, incoming: Places) -> bool:
-        """Merges `incoming` into `block`'s header; whether the header changed."""
+    def arrive(self, header: dict[str, Places], block: C.Block, incoming: Places) -> None:
+        """Merges `incoming` into `block`'s header."""
         state = header.get(block.label)
         if state is None:
             header[block.label] = incoming
-            return True
+            return
         merged = Places(state.empty | incoming.empty,
                         {p: v for p, v in state.known.items() if incoming.known.get(p) == v},
                         dict(state.opened))
         merged.keep_opened({p: b for p, b in state.opened.items() if incoming.opened.get(p) == b})
         self.abstract_variants(merged, state, incoming)
-        if merged == state:
-            return False
         header[block.label] = merged
-        return True
 
     def ownership_error(self, path: str, message: str, pos: Optional[Position]) -> Never:
         root = path.removeprefix("&").partition(".")[0]
@@ -161,19 +162,49 @@ class PlaceFlow(Checker):
             pos = self.origins.get("&" + root) or self.fun.pos or pos
         raise OwnershipError(f"{function_name(self.fun.name)}: {message.format(name=place_name(path))}", pos)
 
+    def diagnose_back_edges(self, fun: C.Fun, back_edges: list[tuple[str, str, Optional[tuple[str, str]]]],
+                            sites: Mapping[str, str]) -> None:
+        """Report a back edge that does not bring its loop's head the state the loop started in, before
+        the errors that follow from it (a linear value reaching a return, among them): it consumed a
+        linear value the head holds, assigned an enum whose variant the head knows, or closed a view
+        the head has open."""
+        blocks = {b.label: b for b in fun.blocks}
+        for source, target, arm_known in back_edges:
+            block, head = blocks[source], blocks[target]
+            loop = sites.get(f"{target} loop", "a loop")
+            self.places = (Places(empty={n for n, _ in fun.locals}) if block is fun.blocks[0]
+                           else Places(set(block.empty), dict(block.known), dict(block.opened)))
+            self.simulate(block, diagnose=True)
+            if arm_known:
+                self.places.known[arm_known[0]] = arm_known[1]
+            places = self.places
+            for path, variant in head.known:
+                if places.known.get(path) != variant:
+                    self.ownership_error(path, f"'{{name}}' is assigned in {loop}, so its variant is not known when "
+                                               "the loop repeats; match it again inside the loop", block.term.pos)
+            for path, brands in head.opened:
+                if places.opened.get(path) != brands:
+                    self.ownership_error(path, f"the view of '{{name}}' open where {loop} starts is not open when it "
+                                               "repeats", block.term.pos)
+            # Whether a path's type holds a linear value, asked of a state where every path is full.
+            self.places = Places()
+            for path in sorted(places.empty):
+                if ancestor_in(set(head.empty), path):
+                    continue
+                try:
+                    if not self.no_linear(path, self.storage_type(path)):
+                        self.ownership_error(path, f"linear value '{{name}}' is consumed in {loop} and not given a new "
+                                                   "value before it repeats", block.term.pos)
+                except CheckError:
+                    pass
+
     def diagnose_places(self, fun: C.Fun, reachable: set[str], sites: Mapping[str, str]) -> None:
         """Replay finalized headers for source diagnostics, without checking SSA.
 
-        Do not diagnose while the fixed point is evolving: a provisional header
-        can still change. Reuse path/state helpers, but do not invoke the core
-        instruction, edge, or function validators. Core checking remains required.
+        Reuse path/state helpers, but do not invoke the core instruction, edge, or
+        function validators. Core checking remains required.
         """
         blocks = {b.label: b for b in fun.blocks}
-        self.origins: dict[str, Optional[Position]] = {}
-        for block in fun.blocks:
-            for instr in block.instrs:
-                if instr.op == "store":
-                    self.origins.setdefault(instr.args[0], instr.pos)
         parameters = {name for name, _ in fun.blocks[0].params if name.startswith("&")}
         for block in fun.blocks:
             if block.label not in reachable:
@@ -200,7 +231,7 @@ class PlaceFlow(Checker):
                     for path in blocks[edge.target].empty:
                         try:
                             if not self.no_linear(path, self.storage_type(path)):
-                                site = sites.get(f"{block.label}>{edge.target}") or sites.get(edge.target, "on some paths")
+                                site = sites.get(edge.target, "on some paths")
                                 self.ownership_error(path, f"linear value '{{name}}' remains live {site}", block.term.pos)
                         except CheckError:
                             pass
