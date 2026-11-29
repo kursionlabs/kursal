@@ -67,7 +67,7 @@ INFERENCES = (
     # `f"...".write(&cx, out)` reads each `{text}` through the context lent from a var's place.
     CONTEXT + "forall 'k. fn f(&cx: Domain!['k], s: Str['k], n: u32) -> Buffer! { f\"{s}: {n}\".write(&cx, Buffer!::new()) }\n"
     "fn g() -> u32 { var exists 'k. cx = Domain!::new(std::process::hash_seed()); let s = Str::from_static(&cx, \"x\");\n"
-    "    let b = f\"{s}{s}\".write(&cx, f\"[{s}]\".write(&cx, Buffer!::new())); b.destroy(); cx.destroy(); 0u32 }\n"
+    "    let b = f\"{s}{s}\".write(&cx, f\"[{s}]\".write(&cx, Buffer!::new())); b.dispose(); cx.dispose(); 0u32 }\n"
     "forall 'k. fn h(&p: (u32, Domain!['k]), n: u32, s: Str['k]) -> Buffer! { f\"{n} {s} {\"static\"}\".write(&p.1, Buffer!::new()) }\n",
     # A type alias stands for its body in a body's annotations, casts and type arguments too.
     "forall T. type Pair = (T, T);\nforall T. fn id(x: T) -> T { x }\n"

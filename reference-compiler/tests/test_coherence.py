@@ -67,9 +67,13 @@ class CoherenceTests(unittest.TestCase):
         check = (C.Premise("P", (C.Skolem("k"),)), (C.Param("k", C.BRAND),), (4, 2))
         self.overlaps(check, head(C.Skolem("static")))
 
-    def test_copy_constraints_do_not_establish_disjointness(self):
+    def test_copy_constraints_establish_disjointness_only_from_linear_types(self):
+        # A type declared linear (`!`) is never Copy; any other may be, whatever its arguments.
         constrained = (C.Premise("P", (T,)), (C.Param("T", C.COPY),), (4, 2))
-        self.overlaps(constrained, head(C.Named("Linear")))
+        self.overlaps(constrained, head(C.Named("Plain")))
+        self.overlaps(constrained, head(C.Named("Box", (U,)), params=("U",)))
+        check_coherence([constrained, head(C.Named("Linear!"))])
+        check_coherence([head(C.Named("Linear!", (U,)), params=("U",)), constrained])
 
     def test_kurs_rejects_unused_overlaps(self):
         source = """(trait P (T)) (instance P (u32))

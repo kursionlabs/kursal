@@ -77,6 +77,15 @@ struct Pool! {
     failed: usize,
 }
 
+// Frees the page and the state bytes, whatever is still allocated.
+instance Disposable[Pool! -> ()] {
+    fn dispose(pool: Pool!) -> () {
+        let { base, states, block, count, free, in_use, peak, failed } = pool;
+        Disposable::dispose(unsafe HeapAllocator::adopt_raw(base));
+        Disposable::dispose(unsafe HeapAllocator::adopt_raw(states))
+    }
+}
+
 // A pool's counters, for printing.
 exposed struct PoolStats {
     block: usize,
@@ -172,13 +181,6 @@ impl Pool! {
         self = Pool!.{ block, count, in_use, peak, failed, ..rest };
         s
     }
-
-    // Frees the page and the state bytes, whatever is still allocated.
-    fn destroy(self) -> () {
-        let { base, states, block, count, free, in_use, peak, failed } = self;
-        HeapAllocator::drop(unsafe HeapAllocator::adopt_raw(base));
-        HeapAllocator::drop(unsafe HeapAllocator::adopt_raw(states))
-    }
 }
 
 // ------------------------------------------------------------- safe API --
@@ -216,6 +218,21 @@ struct Heap! {
     small: Pool!,
     medium: Pool!,
     large: Pool!,
+}
+
+// Frees every page and ends the domain. Blocks still allocated are
+// freed with their pages; no handle to them can exist, since a
+// `Block!` must be freed before its heap can be given up.
+forall 'k.
+instance Disposable[Heap!['k] -> ()] {
+    fn dispose(heap: Heap!['k]) -> () {
+        let { cap, brand, tiny, small, medium, large } = heap;
+        tiny.dispose();
+        small.dispose();
+        medium.dispose();
+        large.dispose();
+        cap.dispose()
+    }
 }
 
 // A block holding a `T`, allocated from heap 'k. The only handle to its
@@ -356,18 +373,6 @@ impl Heap!['k] {
             &self.large.stats()
         };
         s
-    }
-
-    // Frees every page and ends the domain. Blocks still allocated are
-    // freed with their pages; no handle to them can exist, since a
-    // `Block!` must be freed before its heap can be given up.
-    fn destroy(self) -> () {
-        let { cap, brand, tiny, small, medium, large } = self;
-        tiny.destroy();
-        small.destroy();
-        medium.destroy();
-        large.destroy();
-        cap.retire()
     }
 }
 

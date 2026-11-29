@@ -1685,7 +1685,7 @@ impl Checker['k] {
     // Select the unique coherent head, with its index among the trait's instances; this does not
     // authorize its use.
     fn matching_instance(self, &cx: Domain!['k], trait_name: Str['k], args: ArenaVec[Type['k], 'k]) -> Option[(usize, Instance['k], ArenaMap[Str['k], Type['k], 'k])] {
-        matching_instance(&cx, self.program, self.counter, trait_name, args)
+        matching_instance(&cx, self.program, self.counter, self.types, self.kinds.copy(&cx), trait_name, args)
     }
 
     fn find_instance(self, &cx: Domain!['k], trait_name: Str['k], args: ArenaVec[Type['k], 'k]) -> Option[(usize, Instance['k], ArenaMap[Str['k], Type['k], 'k])] {
@@ -1696,14 +1696,6 @@ impl Checker['k] {
                 return Option::None;
             },
         };
-        var p = 0usize;
-        while p < inst.params.len(&cx) {
-            let param = inst.params.at(&cx, p);
-            if C::same_kind(param.kind, Kind::Copy) && !self.copy_type(&cx, sub.at(&cx, param.name)) {
-                return Option::None;
-            }
-            p = p + 1usize;
-        }
         // A matched type can have been formed under a function type's own premises. Those
         // assumptions do not escape into this instance call.
         let saved_premises = self.formation.premises.copy(&cx);
@@ -3021,10 +3013,13 @@ fn check_program(&cx: Domain!['k], program: Program['k], counter: Fresh['k], ori
     checker
 }
 
-// The first instance of `trait_name` in `program` whose head matches `args`: its index among the
-// trait's instances, the instance, and the substitution of its parameters.
+// The first instance of `trait_name` in `program` whose head matches `args` with its Copy
+// parameters bound to Copy types (under the type parameters `kinds`), as `matching_instance` in
+// check.py: its index among the trait's instances, the instance, and the substitution of its
+// parameters.
 forall 'k.
-fn matching_instance(&cx: Domain!['k], program: Program['k], counter: Fresh['k], trait_name: Str['k], args: ArenaVec[Type['k], 'k]) -> Option[(usize, Instance['k], ArenaMap[Str['k], Type['k], 'k])] {
+fn matching_instance(&cx: Domain!['k], program: Program['k], counter: Fresh['k], types: Types['k], kinds: ArenaMap[Str['k], Kind, 'k],
+    trait_name: Str['k], args: ArenaVec[Type['k], 'k]) -> Option[(usize, Instance['k], ArenaMap[Str['k], Type['k], 'k])] {
     let insts = match program.instances.get(&cx, trait_name) {
         Some(insts) => insts,
         None => {
@@ -3038,7 +3033,7 @@ fn matching_instance(&cx: Domain!['k], program: Program['k], counter: Fresh['k],
     while i < insts.len(&cx) {
         let inst = insts.at(&cx, i);
         match match_ground_head(&cx, inst.params, inst.head, args, true, counter) {
-            Some(sub) => {
+            Some(sub) => if inst.params.all(&cx, |&cx, p: Param['k]| !C::same_kind(p.kind, Kind::Copy) || types.is_copy(&cx, sub.at(&cx, p.name), kinds)) {
                 return Option::Some.((i, inst, sub));
             },
             None => (),

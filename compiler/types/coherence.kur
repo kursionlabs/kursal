@@ -1,9 +1,10 @@
 // At most one instance head matches any fully specified trait application.
 //
-// Compare full heads, including output parameters. Premises and Copy constraints cannot establish
-// disjointness. Each side gets fresh metavariables so coincident parameter names never identify
-// the two instances' scopes. Every quantified parameter needs a binder-free occurrence in its
-// full head.
+// Compare full heads, including output parameters. Premises cannot establish disjointness, and a
+// Copy constraint only against a type declared linear (`!`), which no instantiation makes Copy:
+// `forall T where Copy[T]. instance D[T]` and `instance D[Buffer!]` never match the same type.
+// Each side gets fresh metavariables so coincident parameter names never identify the two
+// instances' scopes. Every quantified parameter needs a binder-free occurrence in its full head.
 //
 // Surface inference checks its instances here as KURS does; with `in_surface` set, a message
 // writes types and brands as a message about source does (`types::ops::Surface`), not as KURS
@@ -23,7 +24,7 @@ use package::kurs::core::{Kind, Meta, MetaKind, Param, Premise, Type};
 use package::kurs::core as C;
 use package::syntax::ast::Pos;
 use package::types::ops::{Fresh, Surface, extractable_inputs, file_of, kurs_error_in, map_children, show, subst, surface};
-use package::types::unify::{instantiate, unify};
+use package::types::unify::{instantiate, prune, unify};
 use std::option::Option;
 
 forall 'k.
@@ -32,6 +33,21 @@ fn binders_as_wildcards(&cx: Domain!['k], ty: Type['k]) -> Type['k] {
         Exists(_binders, _body) => Type::Meta.(Meta::new(&cx, MetaKind::Type)),
         Foreach(_f) => Type::Meta.(Meta::new(&cx, MetaKind::Type)),
         _ => map_children(&cx, ty, |&cx, child: Type['k]| binders_as_wildcards(&cx, child)),
+    }
+}
+
+// A Copy parameter of an instance is bound, by unifying heads, to a type declared linear.
+forall 'k.
+fn copy_meets_linear(&cx: Domain!['k], params: ArenaVec[Param['k], 'k], sub: ArenaMap[Str['k], Type['k], 'k]) -> bool {
+    params.any(&cx, |&cx, p: Param['k]| C::same_kind(p.kind, Kind::Copy) && declared_linear(&cx, prune(&cx, sub.at(&cx, p.name))))
+}
+
+// Whether `ty` is a named type declared linear (`!`).
+forall 'k.
+fn declared_linear(&cx: Domain!['k], ty: Type['k]) -> bool {
+    match ty {
+        Named(name, _args) => name.ends_with(&cx, Str::from_static(&cx, "!")),
+        _ => false,
     }
 }
 
@@ -112,7 +128,7 @@ fn check_coherence(&cx: Domain!['k], headers: ArenaVec[(Premise['k], ArenaVec[Pa
                 overlapping = unify(&cx, xs.at(&cx, i), ys.at(&cx, i), true, counter);
                 i = i + 1usize;
             }
-            if overlapping {
+            if overlapping && !copy_meets_linear(&cx, params, left) && !copy_meets_linear(&cx, earlier_params, right) {
                 let spelling = if in_surface {
                     Option::Some.(surface(&cx, head.args.concat(&cx, earlier.args), ArenaVec::one(&cx, head.trait_name), ArenaMap::new(&cx)))
                 } else {

@@ -34,7 +34,7 @@ fn main() -> i32 {
     var exists 'opened. (tag, bytes, restore) = msg.open();
     var sr = StaticRead::new();
     let good = bytes_eq(&tag, bytes, &sr, "7:9:5:5");
-    restore.restore(tag).destroy();
+    restore.restore(tag).dispose();
     if good && n == 5 { 0i32 } else { 1i32 }
 }
 """

@@ -136,7 +136,7 @@ fn main() -> i32 {
             1
         },
     };
-    cx.destroy();
+    cx.dispose();
     status
 }
 '''

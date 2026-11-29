@@ -63,10 +63,10 @@ forall C, S where ReadBytes[C, S], Copy[S].
 fn write(&cx: C, path: S, contents: Buffer!) -> Result[(), Error] {
     match File!::create(&cx, path) {
         Err(e) => {
-            contents.destroy();
+            contents.dispose();
             Result::Err.(e)
         },
-        Ok(file) => file.output().put(contents).finish(),
+        Ok(file) => file.output().put(contents).dispose(),
     }
 }
 
@@ -94,7 +94,7 @@ fn metadata(&cx: C, path: S) -> Result[Metadata, Error] {
     unsafe *size = 0u64;
     // `p` holds the path and a NUL; `size` is a live `u64`.
     let kind = unsafe kur_libc_fs_stat(p, &text.len() - 1usize, size);
-    text.destroy();
+    text.dispose();
     if kind < 0i32 {
         return Result::Err.(Error.{ errno: 0i32 - kind });
     }
@@ -126,7 +126,7 @@ fn canonicalize(&cx: C, path: S) -> Result[Buffer!, Error] {
     let p = unsafe &text.as_ptr();
     let result = unsafe kur_libc_fs_canonicalize(p, &text.len() - 1usize);
     let error = unsafe kur_libc_fs_error();
-    text.destroy();
+    text.dispose();
     if unsafe (result as usize) == 0usize {
         Result::Err.(Error.{ errno: error })
     } else {
@@ -145,7 +145,7 @@ fn remove(&cx: C, path: S) -> Result[(), Error] {
     var text = c_string(&cx, path);
     let p = unsafe &text.as_ptr();
     let code = unsafe kur_libc_fs_remove(p, &text.len() - 1usize);
-    text.destroy();
+    text.dispose();
     status(code)
 }
 
@@ -158,8 +158,8 @@ fn rename(&cx: C, from: F, to: T) -> Result[(), Error] {
     let pa = unsafe &a.as_ptr();
     let pb = unsafe &b.as_ptr();
     let code = unsafe kur_libc_fs_rename(pa, &a.len() - 1usize, pb, &b.len() - 1usize);
-    a.destroy();
-    b.destroy();
+    a.dispose();
+    b.dispose();
     status(code)
 }
 
@@ -170,7 +170,7 @@ fn mkdir(&cx: C, path: S) -> Result[(), Error] {
     var text = c_string(&cx, path);
     let p = unsafe &text.as_ptr();
     let code = unsafe kur_libc_fs_mkdir(p, &text.len() - 1usize);
-    text.destroy();
+    text.dispose();
     status(code)
 }
 
@@ -192,6 +192,14 @@ struct Directory! {
     handle: *u8,
 }
 
+/// Releases the handle, whatever `closedir` reports.
+instance Disposable[Directory! -> Result[(), Error]] {
+    fn dispose(dir: Directory!) -> Result[(), Error] {
+        let { handle } = dir;
+        status(unsafe kur_libc_fs_close_directory(handle))
+    }
+}
+
 /// Opens the directory at `path` to list its entries.
 forall C, S where ReadBytes[C, S], Copy[S].
 fn read_dir(&cx: C, path: S) -> Result[Directory!, Error] {
@@ -199,7 +207,7 @@ fn read_dir(&cx: C, path: S) -> Result[Directory!, Error] {
     let p = unsafe &text.as_ptr();
     let handle = unsafe kur_libc_fs_open_directory(p, &text.len() - 1usize);
     let error = unsafe kur_libc_fs_error();
-    text.destroy();
+    text.dispose();
     if unsafe (handle as usize) == 0usize {
         Result::Err.(Error.{ errno: error })
     } else {
@@ -240,11 +248,5 @@ impl Directory! {
         }
         self = Directory!.{ handle };
         Result::Ok.(Option::None)
-    }
-
-    /// Releases the handle, whatever `closedir` reports.
-    fn close(self) -> Result[(), Error] {
-        let { handle } = self;
-        status(unsafe kur_libc_fs_close_directory(handle))
     }
 }

@@ -1,8 +1,11 @@
 """At most one instance head matches any fully specified trait application.
 
-Compare full heads, including output parameters. Premises and Copy constraints
-cannot establish disjointness. Each side gets fresh metavariables so coincident
-parameter names never identify the two instances' scopes.
+Compare full heads, including output parameters. Premises cannot establish
+disjointness, and a Copy constraint only against a type declared linear (`!`),
+which no instantiation makes Copy: `forall T where Copy[T]. instance D[T]` and
+`instance D[Buffer!]` never match the same type. Each side gets fresh
+metavariables so coincident parameter names never identify the two instances'
+scopes.
 Every quantified parameter needs a binder-free occurrence in its full head.
 
 Surface inference checks its instances here as KURS does; with `surface` set, a message writes types and
@@ -16,16 +19,22 @@ overlapping, so no overlap can hide in how binders are compared.
 from collections.abc import Iterable, Sequence
 from typing import Optional
 
-from .core import BRAND, Exists, Foreach, Param, Premise, Type
+from .core import BRAND, COPY, Exists, Foreach, Named, Param, Premise, Type
 from .sexpr import KursError, Position, located
 from .types import Surface, extractable_names, map_children, show, subst
-from .unify import Meta, instantiate, unify
+from .unify import Meta, instantiate, prune, unify
 
 
 def binders_as_wildcards(ty: Type) -> Type:
     if isinstance(ty, (Exists, Foreach)):
         return Meta()
     return map_children(ty, binders_as_wildcards)
+
+
+def copy_meets_linear(params: tuple[Param, ...], sub: dict[str, Type]) -> bool:
+    """A Copy parameter of an instance is bound, by unifying heads, to a type declared linear."""
+    return any(p.kind == COPY and isinstance(bound := prune(sub[p.name]), Named) and bound.name.endswith("!")
+               for p in params)
 
 
 def check_instance_range(head: Premise, params: tuple[Param, ...], pos: Optional[Position],
@@ -61,7 +70,8 @@ def coherent(head: Premise, params: tuple[Param, ...], pos: Optional[Position],
         left, right = instantiate(params), instantiate(earlier_params)
         xs: tuple[Type, ...] = tuple(binders_as_wildcards(subst(t, left)) for t in head.args)
         ys = tuple(binders_as_wildcards(subst(t, right)) for t in earlier.args)
-        if len(xs) == len(ys) and all(unify(x, y, closed=True) for x, y in zip(xs, ys)):
+        if len(xs) == len(ys) and all(unify(x, y, closed=True) for x, y in zip(xs, ys)) and \
+                not copy_meets_linear(params, left) and not copy_meets_linear(earlier_params, right):
             spelling = Surface((*head.args, *earlier.args), {}, (head.trait,))
             spell, trait = (spelling.show, spelling.name(head.trait)) if surface else (show, head.trait)
             current = ", ".join(map(spell, head.args))

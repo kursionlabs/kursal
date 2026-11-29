@@ -211,7 +211,7 @@ pieces read better as a sentence, an f-string writes them:
 in the arena through `Buffer!::save`,
 `Buffer!::new().put("a").write(&cx, t).save(&cx)`, which copies the finished bytes into
 one block of exactly their length and frees the buffer; a builder that is dropped on a path is
-destroyed there (`out.destroy()`), and the leak check under valgrind would see one that is not.
+disposed of there (`out.dispose()`), and the leak check under valgrind would see one that is not.
 
 A helper that adds to text being built either takes the buffer and returns it
 (`fn str(&cx, out: Buffer!, t: Str['k]) -> Buffer!`, called `out = str(&cx, out, t)`), or, when
@@ -232,7 +232,7 @@ write fails.
 | `dict` | `ArenaMap[K, V, 'k]` (insertion-ordered like `dict`: `insert`, `get` → `Option`, `at`, `get_or`, `contains`, `remove`, `keys`, `values`, `each`, `any`) |
 | `set` | `ArenaSet[K, 'k]` (insertion-ordered: `insert`, `contains`, `remove`, `keys`, `each`, `any`, `all`) |
 | scopes pushed and popped by a walk | `List[T, 'k]` in a `Ref` (`cons`, `tail`, `first`, `find_map`, `reverse`, `each`) |
-| a worklist or visited set local to a walk | `OwnedVec![T]` (`push`, `pop` → `Option`, `get`, `len`, `destroy`), `OwnedMap![K, V]` (`insert`, `get`; `insert_in(&cx, ...)` for keys in the arena; `destroy`) |
+| a worklist or visited set local to a walk | `OwnedVec![T]` (`push`, `pop` → `Option`, `get`, `len`, `dispose`), `OwnedMap![K, V]` (`insert`, `get`; `insert_in(&cx, ...)` for keys in the arena; `dispose`) |
 | a mutable attribute | a field holding a `Ref[T, 'k]` (`copy`, `set`), an `ArenaVec` or an `ArenaMap` |
 | a dataclass | an `exposed struct` branded `'k`; a `HashIn[X['k], Domain!['k]]` instance if it is a map key |
 | a union of classes | an `exposed enum` whose variants carry structs |

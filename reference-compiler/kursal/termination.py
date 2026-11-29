@@ -12,11 +12,13 @@ Instance search instead requires structural descent on every recursive edge.
 from collections.abc import Iterable, Sequence
 from typing import Optional
 
-from .core import BRAND, Foreach, Fun, Instr, Named, Param, Premise, Program
+from .coherence import binders_as_wildcards, copy_meets_linear
+from .core import BRAND, Foreach, Fun, Instance, Instr, Named, Param, Premise, Program, Type
 from .sexpr import KursError, Position, located
-from .types import Surface, free_names, show, strict_subterm
+from .types import Surface, free_names, show, strict_subterm, subst
+from .unify import instantiate, unify
 
-type Key = tuple[str, ...]  # (function,) or (trait, method)
+type Key = tuple[str, ...]  # (function,) or (trait, method, instance index)
 
 
 def components(graph: dict[Key, set[Key]]) -> dict[Key, int]:
@@ -82,35 +84,51 @@ def check_instance_termination(
                     raise located(error, files[k], pos) if files else error
 
 
+def reaches(inst: Instance, tys: Sequence[Type], caller: Sequence[Param]) -> bool:
+    """A trait call with the type arguments `tys`, in a function over the parameters `caller`, can select
+    `inst`: its head unifies with them, each of the caller's parameters and each binder standing for any
+    type, and no Copy parameter of `inst` meets a type declared linear (as for coherence)."""
+    mine, theirs = instantiate(inst.params), instantiate(caller)
+    heads = [binders_as_wildcards(subst(t, mine)) for t in inst.head]
+    args = [binders_as_wildcards(subst(t, theirs)) for t in tys]
+    return len(heads) == len(args) and all(unify(h, a, closed=True) for h, a in zip(heads, args)) and \
+        not copy_meets_linear(inst.params, mine)
+
+
 def check_mono_termination(program: Program) -> None:
     """Check every specialization request before starting the backend worklist.
 
-    Trait-method nodes unite all their instance bodies. Indirect calls require
-    no edge: their code was already requested at a statically named `fn` site.
+    Each instance method is a node of its own. A trait call reaches the instances it can select
+    (`reaches`), so a call on a concrete type reaches its own instance alone, and one on a parameter of
+    its caller every instance. Indirect calls require no edge: their code was already requested at a
+    statically named `fn` site.
     Lifted closures and foreach mappers are ordinary functions in this graph.
     """
     bodies: list[tuple[Key, Fun, tuple[Param, ...]]] = [
         ((fun.name,), fun, fun.params) for fun in program.funs.values()]
-    bodies.extend(((inst.trait, fun.name), fun, inst.params + fun.params)
-                  for instances in program.instances.values() for inst in instances for fun in inst.methods)
+    bodies.extend(((inst.trait, fun.name, str(n)), fun, inst.params + fun.params)
+                  for instances in program.instances.values() for n, inst in enumerate(instances) for fun in inst.methods)
     graph: dict[Key, set[Key]] = {key: set() for key, _, _ in bodies}
     sites: list[tuple[Key, Key, set[str], Instr]] = []
     for key, fun, params in bodies:
         scope = {p.name for p in params if p.kind != BRAND}  # brands have no type constructors and cannot grow
         for block in fun.blocks:
             for instr in block.instrs:
-                target: Key
+                targets: list[Key]
                 if instr.op in {"call", "fn"}:
-                    target = (instr.args[0],)
+                    targets = [(instr.args[0],)]
                 elif instr.op == "trait_call":
-                    target = (instr.args[0], instr.args[1])
+                    targets = [(instr.args[0], instr.args[1], str(n))
+                               for n, inst in enumerate(program.instances.get(instr.args[0], ()))
+                               if reaches(inst, instr.tys, params)]
                 elif instr.op == "foreach":
-                    target = (instr.args[1],)
+                    targets = [(instr.args[1],)]
                 else:
                     continue
-                if target in graph:
-                    graph[key].add(target)
-                    sites.append((key, target, scope, instr))
+                for target in targets:
+                    if target in graph:
+                        graph[key].add(target)
+                        sites.append((key, target, scope, instr))
     scc = components(graph)
     for caller, callee, scope, instr in sites:
         if scc[caller] != scc[callee]:

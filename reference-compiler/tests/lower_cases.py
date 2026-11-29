@@ -121,7 +121,7 @@ LOWER_ERRORS: tuple[tuple[str | dict[str, str], str], ...] = (
      "2:19: a foreach source cannot be a pointer to a sum"),
     ("use std::arena::{Domain!, ref_in};\nfn main() -> i32 {\n"
      "    var exists 'a. cx = Domain!::new(std::process::hash_seed());\n    let r = ref_in(&cx, ());\n"
-     "    cx.destroy();\n    0\n}\n", "Sized requires an exact premise"),
+     "    cx.dispose();\n    0\n}\n", "Sized requires an exact premise"),
     # Every formed type is smaller than the address space, 2^64 bytes.
     ("fn f() -> usize { core::mem::sizeof[[[u8; 9223372036854775808]; 2]]() }\n",
      "is too large: its size is not below 2^64 bytes"),
