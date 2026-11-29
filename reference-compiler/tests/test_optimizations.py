@@ -143,6 +143,46 @@ class LeftOutTests(unittest.TestCase):
         self.assertNotRegex(body(c, "walk"), r"\b(?:loop|turn|done)_[xy]\b")
         self.assertEqual(run(c), 12)
 
+    def test_an_edge_reads_a_forwarded_parameter_before_writing_its_original(self):
+        # `step`'s parameters forward the loop head's, so an edge passing them reads the head's variables,
+        # which the same edge writes: every argument is read before any parameter is written.
+        c = c_of("""
+(fun walk i32 (i32 i32)
+  (entry ((%a i32) (%n i32)) (= %z (const i32 0)) (jmp loop %a %z %n))
+  (loop ((%x i32) (%y i32) (%n i32)) (= %zero (const i32 0)) (= %n2 (copy %n)) (= %more (ne %n2 %zero))
+    (jnz %more (step %x %n) (done %x %y)))
+  (step ((%x i32) (%n i32)) (= %one (const i32 1)) (= %m (sub %n %one)) (= %x2 (copy %x)) (= %two (const i32 2))
+    (= %nx (add %x2 %two)) (jmp loop %nx %x %m))
+  (done ((%x i32) (%y i32)) (= %t (const i32 10)) (= %p (mul %x %t)) (= %r (add %p %y)) (ret %r)))
+(fun main i32 () (entry () (= %a (const i32 1)) (= %n (const i32 2)) (= %r (call walk %a %n)) (ret %r)))""")
+        self.assertNotRegex(body(c, "walk"), r"\bstep_[xn]\b")
+        # The head's new `x` is written over the `x` its new `y` reads.
+        self.assertEqual(run(c), 53)
+        # The two head parameters swapped through their forwarding parameters.
+        c = c_of("""
+(fun walk i32 (i32 i32 i32)
+  (entry ((%a i32) (%b i32) (%n i32)) (jmp loop %a %b %n))
+  (loop ((%x i32) (%y i32) (%n i32)) (= %z (const i32 0)) (= %n2 (copy %n)) (= %more (ne %n2 %z))
+    (jnz %more (step %x %y %n) (done %x %y)))
+  (step ((%x i32) (%y i32) (%n i32)) (= %one (const i32 1)) (= %m (sub %n %one)) (jmp loop %y %x %m))
+  (done ((%x i32) (%y i32)) (= %t (const i32 10)) (= %p (mul %x %t)) (= %r (add %p %y)) (ret %r)))
+(fun main i32 () (entry () (= %a (const i32 1)) (= %b (const i32 2)) (= %n (const i32 3)) (= %r (call walk %a %b %n))
+  (ret %r)))""")
+        self.assertNotRegex(body(c, "walk"), r"\bstep_[xyn]\b")
+        self.assertEqual(run(c), 21)
+        # A self tail call swaps the entry's parameters through the parameters that forward them.
+        c = c_of("""
+(fun f i32 (i32 i32 i32)
+  (entry ((%a i32) (%b i32) (%n i32)) (= %z (const i32 0)) (= %n2 (copy %n)) (= %d (eq %n2 %z))
+    (jnz %d (fin %a %b) (more %a %b %n)))
+  (fin ((%a i32) (%b i32)) (= %t (const i32 10)) (= %p (mul %a %t)) (= %r (add %p %b)) (ret %r))
+  (more ((%a i32) (%b i32) (%n i32)) (= %one (const i32 1)) (= %m (sub %n %one)) (= %r (call f %b %a %m)) (ret %r)))
+(fun main i32 () (entry () (= %a (const i32 1)) (= %b (const i32 2)) (= %n (const i32 3)) (= %r (call f %a %b %n))
+  (ret %r)))""")
+        self.assertIn("goto L_entry;", body(c, "f"))
+        self.assertNotRegex(body(c, "f"), r"\b(?:fin|more)_[abn]\b")
+        self.assertEqual(run(c), 21)
+
     def test_switch_payload_cannot_mutate_a_forwarded_snapshot(self):
         c = c_of(CUR + """
 (type Choice (enum (Item Cur) (None (tuple))))
