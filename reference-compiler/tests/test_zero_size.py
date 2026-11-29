@@ -43,7 +43,7 @@ class ZeroSizeTests(unittest.TestCase):
                 (= %u (construct (tuple))) (= %f (fn keep)) (= %v (call keep &m &n %u))
                 (= %u2 (construct (tuple))) (= %w (call %f &m &n %u2))
                 (= %x (load &n)) (= %r (int_cast %x i32)) (ret %r)))''', 8)
-        keep = re.search(r"static void (\w+)\(uint32_t\* entry_n\)", output)
+        keep = re.search(r"static void (\w+)\(uint32_t\* restrict entry_n\)", output)
         self.assertIsNotNone(keep, output)
         self.assertRegex(output, r"static void \w+\(void\)")
         self.assertRegex(output, r"typedef void \(\*K_fn\)\(uint32_t\*\);")
