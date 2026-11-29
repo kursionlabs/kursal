@@ -295,7 +295,8 @@ class StdRuntimeTests(unittest.TestCase):
     def test_every_value_is_disposed_of_by_one_trait(self):
         # `Disposable` is in scope with no import. A `Copy` value has nothing to end; a collection
         # disposes of its elements by their own instances, so a map of vectors of buffers ends with
-        # one call, through the same generic function as a number.
+        # one call, through the same generic function as a number; `truncate` and `clear` dispose of
+        # the elements they drop.
         self.expect('''
             use std::buffer::Buffer!;
             use std::collections::vec::OwnedVec!;
@@ -312,6 +313,13 @@ class StdRuntimeTests(unittest.TestCase):
                 var words = OwnedVec!::new[Buffer!]();
                 &words.push(Buffer!::new().put("two"));
                 &words.push(Buffer!::new().put("three"));
+                &words.push(Buffer!::new().put("four"));
+                &words.truncate(2usize);
+                var dropped = OwnedVec!::new[Buffer!]();
+                &dropped.push(Buffer!::new().put("five"));
+                &dropped.clear();
+                let emptied = &dropped.len() == 0usize;
+                dropped.dispose();
                 var nested = OwnedMap!::new[u32, OwnedVec![Buffer!]](std::process::hash_seed());
                 match &nested.insert(1u32, words) {
                     Option::Some(old) => { let (k, v) = old; v.dispose(); },
@@ -319,7 +327,7 @@ class StdRuntimeTests(unittest.TestCase):
                 }
                 let n = &nested.len();
                 end(nested);
-                if n == 1usize { 0 } else { 1 }
+                if n == 1usize && emptied { 0 } else { 1 }
             }''')
 
     # ------------------------------------------------------------ alloc::owned --
