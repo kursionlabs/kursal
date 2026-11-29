@@ -18,8 +18,8 @@ What a function's C leaves out (dead values, copies, forwarded places, return jo
 reads values where they lie (residences, lend adapters in place) is decided by plan.py, after local
 places that only hold what was moved out of another place are given its storage (`homes`). A value
 parameter of more than four words is taken by pointer (`by_ref`, `by_address`, `thunk`). Beyond that
-the backend makes calls in tail position jumps (`tail_call`), and qualifies place parameters `const`
-and `restrict` where the whole program allows it (`qualifiers`)."""
+the backend makes calls in tail position jumps (`tail_call`), and qualifies place parameters
+`restrict` unless the function's tail call to itself moves one (`head`)."""
 
 from __future__ import annotations
 
@@ -169,17 +169,12 @@ class Backend:
         self.defs: list[str] = []
         self.symbols: dict[int, list[tuple[tuple[Type, ...], str]]] = {}  # function -> its specializations' unbranded arguments and C symbols
         self.queue: list[tuple[Fun, Mapping[str, Type], str]] = []
-        # Each function in order: its symbol, when its head waits for `qualifiers`, else its head; its body.
+        # Each function in order: its symbol, when its head waits for its body (`looping`), else its head;
+        # its body.
         self.emitted: list[tuple[Optional[str], str, str]] = []
         # symbol -> its C result, whether it never returns, and its parameters: (C type, C name, whether a
         # place); a parameter of a zero-size type has the C type `void` and no name, and is not written
         self.heads: dict[str, tuple[str, bool, list[tuple[str, str, bool]]]] = {}
-        # Every place lent to a function by symbol: (callee, its parameter, where the place is: "param" under
-        # the caller's place parameter, "local" in its local place, "raw" behind a pointer; the caller, and
-        # its parameter for "param").
-        self.lends: list[tuple[str, int, str, str, int]] = []
-        self.written: set[tuple[str, int]] = set()      # place parameters the function may write
-        self.address_taken: set[str] = set()
         self.looping: set[str] = set()     # functions whose tail call to themselves moves a place parameter
         self.adapters: dict[str, Optional[tuple[Adapter, Fun]]] = {}  # lend adapters by name (`adapter`)
         # symbol -> for each of its parameters, whether it takes an aggregate by pointer (`by_ref`)
@@ -467,7 +462,6 @@ class Backend:
         fun = self.program.funs[name]
         sub = {p.name: self.substitute_type(t) for p, t in zip(fun.params, instr.tys)}
         symbol = self.request(fun, sub)
-        self.address_taken.add(symbol)
         if not any(self.by_ref[symbol]) and not self.outs[symbol]:
             return symbol
         # A function value calls with the plain convention: through an entry taking every value as is.
@@ -522,11 +516,10 @@ class Backend:
         datas = [self.emit_data(d) for d in self.datas.values()]
         while self.pending:
             self.define(next(iter(self.pending)))
-        const, restrict = self.qualifiers()
         protos, bodies = [], []
         for owner, head, body in self.emitted:
             if owner is not None:
-                head = self.head(owner, const, restrict)
+                head = self.head(owner)
             protos.append(head + ";")
             bodies.append(head + body)
         out = [PRELUDE, *self.forward, *self.defs, *externs, *datas, *protos, *bodies]
@@ -928,15 +921,16 @@ class Backend:
         body = " {\n" + "".join(f"  {line}\n" for line in lines) + "}\n"
         return f"static {self.ctype(whole)} {thunk}({', '.join(params) or 'void'})", body
 
-    def head(self, symbol: str, const: set[tuple[str, int]], restrict: set[tuple[str, int]]) -> str:
-        """A function's head, with its place parameters qualified as `qualifiers` allows."""
+    def head(self, symbol: str) -> str:
+        """A function's head. Its place parameters are `restrict` unless its tail call to itself moves one
+        (`looping`), as compiler/README.md, "Why `restrict` is sound where it is written", argues."""
         ret, noreturn, cparams = self.heads[symbol]
         params = []
         for k, (ctype, cname, place) in enumerate(cparams):
             if ctype == "void":
                 continue
             if place:
-                ctype += (" const" if (symbol, k) in const else "") + "*" + (" restrict" if (symbol, k) in restrict else "")
+                ctype += "*" if symbol in self.looping else "* restrict"
             elif self.by_ref[symbol][k]:
                 ctype += " const*"
             params.append(f"{ctype} {cname}")
@@ -1139,8 +1133,6 @@ class Backend:
         elif op == "store":
             path, ty = self.place(a[0])
             if not self.erased(ty):
-                if root(a[0]) in self.params:
-                    self.written.add((self.symbol, self.params.index(root(a[0]))))
                 self.line(f"{path} = {self.value_name(a[1])};")
         elif op == "foreach":
             self.foreach(instr, dst)
@@ -1336,7 +1328,6 @@ class Backend:
         if callee.startswith("%"):
             fn = erase(self.type_of(callee), self.types)
             assert isinstance(fn, Fn)
-            self.lend(None, instr.args[1:])
             self.emit_call(instr, self.value_name(callee), fn.ret, {}, instr.args[1:])
         elif callee in self.program.externs:
             ext = self.program.externs[callee]
@@ -1345,14 +1336,12 @@ class Backend:
             fun = self.program.funs[callee]
             sub = {p.name: substitute_type(t) for p, t in zip(fun.params, instr.tys)}
             symbol = self.request(fun, sub)
-            self.lend(symbol, instr.args[1:])
             self.emit_call(instr, symbol, fun.ret, sub, instr.args[1:], self.by_ref[symbol], self.outs[symbol])
 
     def trait_call(self, instr: Instr) -> None:
         a = instr.args
         fun, sub = self.resolve_trait(a[0], a[1], tuple(self.substitute_type(t) for t in instr.tys))
         symbol = self.request(fun, sub)
-        self.lend(symbol, a[2:])
         self.emit_call(instr, symbol, fun.ret, sub, a[2:], self.by_ref[symbol], self.outs[symbol])
 
     def lend_in_place(self, instr: Instr, paths: tuple[str, ...]) -> None:
@@ -1393,8 +1382,6 @@ class Backend:
         for (member, t), arg, part in zip(self.members(self.shape(ty)), construct.args, labels):
             if self.erased(t) or self.plan.resident.get((self.label, arg)) == f"{target}.{part}":
                 continue
-            if root(target) in self.params:
-                self.written.add((self.symbol, self.params.index(root(target))))
             self.line(f"{dst}.{member} = {self.value_name(arg)};")
 
     def operands(self, args: Sequence[str], refs: Sequence[bool] = ()) -> str:
@@ -1438,8 +1425,6 @@ class Backend:
         for k in outs:
             if k in homed:
                 pointers.append(f"&{self.place(homed[k])[0]}")
-                if root(homed[k]) in self.params:
-                    self.written.add((self.symbol, self.params.index(root(homed[k]))))
             elif k in own and own[k][0] == self.ctype(self.element(result, k)):
                 pointers.append(own[k][1])
                 self.at_out.add((self.label, name, k))
@@ -1475,24 +1460,6 @@ class Backend:
         for k, path in homed.items():
             if k not in outs:
                 self.write_home(path, f"{dst}.{self.members(self.shape(result))[k][0]}", "")
-
-    def lend(self, callee: Optional[str], args: Sequence[str]) -> None:
-        """Records where each place lent to `callee` lies, for `qualifiers`; `None` for a call through a
-        function value, whose place parameters are neither `const` nor `restrict`. A place of a zero-size
-        type passes nothing."""
-        for k, arg in enumerate(args):
-            if not arg.startswith("&") or self.erased_arg(arg):
-                continue
-            if arg.startswith("&*"):
-                kind, j = "raw", -1
-            elif root(arg) in self.params:
-                kind, j = "param", self.params.index(root(arg))
-            else:
-                kind, j = "local", -1
-            if callee is not None:
-                self.lends.append((callee, k, kind, self.symbol, j))
-            elif kind == "param":
-                self.written.add((self.symbol, j))
 
     def atomic(self, instr: Instr, dst: Optional[str]) -> None:
         assert instr.lit is not None
@@ -1558,7 +1525,6 @@ class Backend:
             if self.outs[symbol]:
                 # A mapper writing elements of its result through out pointers is called through its by-value
                 # entry, which returns the whole result.
-                self.address_taken.add(symbol)
                 if symbol not in self.thunks:
                     self.thunks[symbol] = allocate(f"{symbol}_value", self.taken)
                 arguments = ([] if not pointer and self.erased(given) else [component]) + values
@@ -1677,8 +1643,6 @@ class Backend:
         """Writes `value` at the place path `path` where a homed component ends up, unless it lies there."""
         target = self.place(path)[0]
         if target != value:
-            if root(path) in self.params:
-                self.written.add((self.symbol, self.params.index(root(path))))
             self.line(f"{indent}{target} = {value};")
 
     def give_back(self, name: Optional[str], value: str, indent: str) -> None:
@@ -1773,7 +1737,6 @@ class Backend:
             return False
         symbol = self.request(fun, sub)
         if symbol == self.symbol:
-            self.lend(symbol, args)
             entry = self.fun.blocks[0]
             moves = []
             for (name, ty), arg, (ctype, _, _) in zip(entry.params, args, self.heads[self.symbol][2]):
@@ -1798,43 +1761,8 @@ class Backend:
         if not same or self.plan.has_alloca() or \
                 not all(t in scalar or t.endswith("*") for t in [ret, *callee_params]):
             return False
-        self.lend(symbol, args)
         self.line(f"KUR_MUSTTAIL return {symbol}({self.operands(args)});")
         return True
-
-    # ---------------------------------------------------------- qualifiers --
-
-    def qualifiers(self) -> tuple[set[tuple[str, int]], set[tuple[str, int]]]:
-        """The place parameters that are `const` and that are `restrict`, as the greatest sets closed under
-        every lend in the program.
-
-        A place parameter is `const` when its function stores into no path under it and lends it only to
-        `const` place parameters. It is `restrict` when nothing reaches the place it designates during the
-        call except through it: the place is a local of some caller, or under a `restrict` parameter of
-        the caller, at every call. The core language makes that so for places lent by path: a place is no
-        value, so a local place's C object has no address but the ones lends pass, and the places one call
-        lends are disjoint (an enum's payloads are lent only under a known variant, so never two of them).
-        It is not relied on for a raw target `&*p`, whose exclusivity while lent is the unsafe lender's
-        unchecked obligation (lib/std/CONTRACTS.md, 2.0d); and it is not so for a function whose
-        address is taken, which a call through a function value may lend anything; and for a function whose
-        tail call to itself moves a place parameter to another place (`tail_call`), which would reach two
-        places through one pointer in one execution of the C function."""
-        heads = self.heads
-        const = {(s, k) for s, (_, _, params) in heads.items() for k, (_, _, place) in enumerate(params)
-                 if place and s not in self.address_taken and (s, k) not in self.written}
-        restrict = {(s, k) for s, (_, _, params) in heads.items() for k, (_, _, place) in enumerate(params)
-                    if place and s not in self.address_taken and s not in self.looping}
-        changed = True
-        while changed:
-            changed = False
-            for callee, k, kind, caller, j in self.lends:
-                if (callee, k) in restrict and (kind == "raw" or kind == "param" and (caller, j) not in restrict):
-                    restrict.discard((callee, k))
-                    changed = True
-                if kind == "param" and (caller, j) in const and (callee, k) not in const:
-                    const.discard((caller, j))
-                    changed = True
-        return const, restrict
 
 
 def emit_c(program: Program, checker: Checker, entry: Optional[str] = None, hosted: bool = False) -> str:

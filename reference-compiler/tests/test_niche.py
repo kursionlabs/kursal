@@ -164,7 +164,7 @@ class NicheLayoutTests(unittest.TestCase):
               (= %o (construct_variant (Opt {NN}) Some %n)) (= %s (store &o %o)) (= %b (call peek &o))
               (= %six (const u64 6)) (= %c (construct_variant (Opt u64) Some %six)) (= %t (store &c %c))
               (= %u (call bump &c)) (= %r (int_cast %b i32)) (ret %r)))''', 5)
-        self.assertRegex(output, r"static uint8_t \w+\(uint8_t\* const\* restrict entry_o_\d\);")
+        self.assertRegex(output, r"static uint8_t \w+\(uint8_t\*\* restrict entry_o_\d\);")
         self.assertRegex(output, r"switch \(\(\(\*entry_o_\d\) == 0 \? 0 : 1\)\) \{")
         self.assertRegex(output, r"switch \(\(\*entry_o_\d\)\.tag\) \{")
 

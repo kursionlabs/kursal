@@ -526,7 +526,7 @@ fn is_scalar(&cx: Domain!['k], t: Str['k]) -> bool {
 }
 
 // A C parameter of a function: its type, its name, and whether it is a place's pointer (`T*` then,
-// qualified as `qualifiers` decides).
+// qualified as `head` decides).
 forall 'k.
 exposed struct CParam {
     ctype: Str['k],
@@ -563,8 +563,8 @@ exposed struct Backend {
     // Whether a resolved type is passed indirectly in C, shared across function specializations.
     by_pointer_cache: ArenaMap[Type['k], bool, 'k],
     queue: ArenaVec[(FunKey['k], Fun['k], ArenaMap[Str['k], Type['k], 'k], Str['k]), 'k],
-    // Each function in order: its symbol, when its head waits for `qualifiers`, else its head; its body;
-    // and the file of a split build it goes to (`module_file`), empty for a thunk.
+    // Each function in order: its symbol, when its head waits for its body (`looping`), else its head;
+    // its body; and the file of a split build it goes to (`module_file`), empty for a thunk.
     emitted: ArenaVec[(Option[Str['k]], Str['k], Str['k], Str['k]), 'k],
     // `static ` for one C file, where every function and data is the file's own; empty for a split
     // build, whose files call one another's
@@ -572,13 +572,6 @@ exposed struct Backend {
     // symbol -> its C result, whether it never returns, and its parameters; a parameter of a zero-size
     // type has the C type `void` and no name, and is not written
     heads: ArenaMap[Str['k], (Str['k], bool, ArenaVec[CParam['k], 'k]), 'k],
-    // Every place lent to a function by symbol: (callee, its parameter, where the place is: "param"
-    // under the caller's place parameter, "local" in its local place, "raw" behind a pointer; the
-    // caller, and its parameter for "param").
-    lends: ArenaVec[(Str['k], usize, Str['k], Str['k], usize), 'k],
-    // place parameters the function may write
-    written: ArenaSet[(Str['k], usize), 'k],
-    address_taken: ArenaSet[Str['k], 'k],
     // functions whose tail call to themselves moves a place parameter
     looping: ArenaSet[Str['k], 'k],
     datas: ArenaMap[Str['k], (Str['k], Data['k]), 'k],
@@ -738,9 +731,6 @@ impl Backend['k] {
             emitted: ArenaVec::new(&cx),
             linkage: Str::from_static(&cx, if split { "" } else { "static " }),
             heads: ArenaMap::new(&cx),
-            lends: ArenaVec::new(&cx),
-            written: ArenaSet::new(&cx),
-            address_taken: ArenaSet::new(&cx),
             looping: ArenaSet::new(&cx),
             datas: ArenaMap::new(&cx),
             taken: Pool::new(&cx, taken),
@@ -1387,7 +1377,6 @@ impl Backend['k] {
             k = k + 1usize;
         }
         let symbol = self.request(&cx, FunKey::Function.(name), fun, sub);
-        let added = self.address_taken.insert(&cx, symbol);
         if !self.takes_by_ref(&cx, symbol) && self.outs.at(&cx, symbol).is_empty(&cx) {
             return symbol;
         }
@@ -1649,14 +1638,13 @@ impl Backend['k] {
                 },
             };
         }
-        let (const_params, restrict_params) = self.qualifiers(&cx);
         started = c_stage(times, "C definitions", started);
         let heads: ArenaVec[Str['k], 'k] = ArenaVec::new(&cx);
         var h = 0usize;
         while h < self.emitted.len(&cx) {
             let (symbol, fixed, _body, _file) = self.emitted.at(&cx, h);
             heads.push(&cx, match symbol {
-                Some(s) => self.head(&cx, s, const_params, restrict_params),
+                Some(s) => self.head(&cx, s),
                 None => fixed,
             });
             h = h + 1usize;
@@ -2573,8 +2561,9 @@ impl Backend['k] {
         Option::None
     }
 
-    // A function's head, with its place parameters qualified as `qualifiers` allows.
-    fn head(self, &cx: Domain!['k], symbol: Str['k], const_params: ArenaSet[(Str['k], usize), 'k], restrict_params: ArenaSet[(Str['k], usize), 'k]) -> Str['k] {
+    // A function's head. Its place parameters are `restrict` unless its tail call to itself moves one
+    // (`looping`), as compiler/README.md, "Why `restrict` is sound where it is written", argues.
+    fn head(self, &cx: Domain!['k], symbol: Str['k]) -> Str['k] {
         let (ret, noreturn, cparams) = self.heads.at(&cx, symbol);
         let params: ArenaVec[Str['k], 'k] = ArenaVec::new(&cx);
         var k = 0usize;
@@ -2583,13 +2572,7 @@ impl Backend['k] {
             if !cp.ctype.is(&cx, "void") {
                 var t = Buffer!::new().write(&cx, cp.ctype);
                 if cp.place {
-                    if const_params.contains(&cx, (symbol, k)) {
-                        t = t.put(" const");
-                    }
-                    t = t.put("*");
-                    if restrict_params.contains(&cx, (symbol, k)) {
-                        t = t.put(" restrict");
-                    }
+                    t = t.put(if self.looping.contains(&cx, symbol) { "*" } else { "* restrict" });
                 } else if self.by_ref.at(&cx, symbol).at(&cx, k) {
                     t = t.put(" const*");
                 }
@@ -3031,12 +3014,6 @@ impl Backend['k] {
         } else if op.is(&cx, "store") {
             let (expr, ty) = self.place(&cx, a.at(&cx, 0usize));
             if !self.erased(&cx, ty) {
-                match self.param_index(&cx, root(&cx, a.at(&cx, 0usize))) {
-                    Some(j) => {
-                        let added = self.written.insert(&cx, (self.symbol.copy(&cx), j));
-                    },
-                    None => (),
-                };
                 line(&lines, Buffer!::new().write(&cx, expr).put(" = ").write(&cx, self.value_name(&cx, a.at(&cx, 1usize))).put(";"));
             }
         } else if op.is(&cx, "foreach") {
@@ -3188,12 +3165,6 @@ impl Backend['k] {
     fn write_home(self, &cx: Domain!['k], &lines: Buffer!, path: Str['k], value: Str['k], indent: Str['k]) {
         let (target, _ty) = self.place(&cx, path);
         if !target.eq(&cx, value) {
-            match self.param_index(&cx, root(&cx, path)) {
-                Some(j) => {
-                    let added = self.written.insert(&cx, (self.symbol.copy(&cx), j));
-                },
-                None => (),
-            };
             line(&lines, Buffer!::new().write(&cx, indent).write(&cx, target).put(" = ").write(&cx, value).put(";"));
         }
     }
@@ -3460,7 +3431,6 @@ impl Backend['k] {
                 Fn(f) => f.ret.copy(&cx),
                 _ => fail_text(&cx, Str::from_static(&cx, "internal error: a call of a value that is not a function")),
             };
-            self.lend(&cx, Option::None, instr.args.skip(&cx, 1usize));
             self.emit_call(&cx, &lines, instr, self.value_name(&cx, callee), ret, ArenaMap::new(&cx), instr.args.skip(&cx, 1usize), ArenaVec::new(&cx), ArenaVec::new(&cx));
         } else if self.program.externs.contains(&cx, callee) {
             self.emit_call(&cx, &lines, instr, callee, self.program.externs.at(&cx, callee).ret, ArenaMap::new(&cx), instr.args.skip(&cx, 1usize), ArenaVec::new(&cx), ArenaVec::new(&cx));
@@ -3473,7 +3443,6 @@ impl Backend['k] {
                 i = i + 1usize;
             }
             let symbol = self.request(&cx, FunKey::Function.(callee), fun, sub);
-            self.lend(&cx, Option::Some.(symbol), instr.args.skip(&cx, 1usize));
             self.emit_call(&cx, &lines, instr, symbol, fun.ret, sub, instr.args.skip(&cx, 1usize), self.by_ref.at(&cx, symbol), self.outs.at(&cx, symbol));
         }
     }
@@ -3488,7 +3457,6 @@ impl Backend['k] {
         }
         let (key, fun, sub) = self.resolve_trait(&cx, a.at(&cx, 0usize), a.at(&cx, 1usize), tys);
         let symbol = self.request(&cx, key, fun, sub);
-        self.lend(&cx, Option::Some.(symbol), a.skip(&cx, 2usize));
         self.emit_call(&cx, &lines, instr, symbol, fun.ret, sub, a.skip(&cx, 2usize), self.by_ref.at(&cx, symbol), self.outs.at(&cx, symbol));
     }
 
@@ -3586,12 +3554,6 @@ impl Backend['k] {
                 None => false,
             };
             if !self.erased(&cx, t) && !there {
-                match self.param_index(&cx, root(&cx, target)) {
-                    Some(j) => {
-                        let added = self.written.insert(&cx, (self.symbol.copy(&cx), j));
-                    },
-                    None => (),
-                };
                 line(&lines, Buffer!::new().write(&cx, dst).put(".").write(&cx, member).put(" = ").write(&cx, self.value_name(&cx, arg)).put(";"));
             }
             k = k + 1usize;
@@ -3670,12 +3632,6 @@ impl Backend['k] {
                 Some(path) => {
                     let (expr, _ty) = self.place(&cx, path);
                     pointers.push(&cx, Buffer!::new().put("&").write(&cx, expr).save(&cx));
-                    match self.param_index(&cx, root(&cx, path)) {
-                        Some(j) => {
-                            let added = self.written.insert(&cx, (current, j));
-                        },
-                        None => (),
-                    };
                     out_paths.push(&cx, path);
                 },
                 None => if self.passes_own(&cx, mine, result, k) {
@@ -4173,38 +4129,6 @@ impl Backend['k] {
         self.params.copy(&cx).index_of(&cx, name)
     }
 
-    // Records where each place lent to `callee` lies, for `qualifiers`; `None` for a call through a
-    // function value, whose place parameters are neither `const` nor `restrict`. A place of a zero-size
-    // type passes nothing.
-    fn lend(self, &cx: Domain!['k], callee: Option[Str['k]], args: ArenaVec[Str['k], 'k]) {
-        var k = 0usize;
-        while k < args.len(&cx) {
-            let arg = args.at(&cx, k);
-            if arg.starts_with(&cx, Str::from_static(&cx, "&")) && !self.erased_arg(&cx, arg) {
-                var kind = Str::from_static(&cx, "local");
-                var j = 0usize;
-                if arg.starts_with(&cx, Str::from_static(&cx, "&*")) {
-                    kind = Str::from_static(&cx, "raw");
-                } else {
-                    match self.param_index(&cx, root(&cx, arg)) {
-                        Some(index) => {
-                            kind = Str::from_static(&cx, "param");
-                            j = index;
-                        },
-                        None => (),
-                    };
-                }
-                match callee {
-                    Some(symbol) => self.lends.push(&cx, (symbol, k, kind, self.symbol.copy(&cx), j)),
-                    None => if kind.is(&cx, "param") {
-                        let added = self.written.insert(&cx, (self.symbol.copy(&cx), j));
-                    },
-                };
-            }
-            k = k + 1usize;
-        }
-    }
-
     // A call whose result its block returns (`Plan::tail_call`), as a jump when the C allows one: see
     // `tail_call` in cgen.py. Returns whether it wrote the call; otherwise the block is written as usual.
     fn tail_call(self, &cx: Domain!['k], &lines: Buffer!, call: Instr['k]) -> bool {
@@ -4244,7 +4168,6 @@ impl Backend['k] {
         let symbol = self.request(&cx, key, fun, sub);
         let current = self.symbol.copy(&cx);
         if symbol.eq(&cx, current) {
-            self.lend(&cx, Option::Some.(symbol), args);
             let plan = self.the_plan(&cx);
             let entry = fun.blocks.at(&cx, 0usize);
             let (_ret, _noreturn, cparams) = self.heads.at(&cx, current);
@@ -4308,59 +4231,8 @@ impl Backend['k] {
         if !same || self.the_plan(&cx).has_alloca(&cx) || !scalar {
             return false;
         }
-        self.lend(&cx, Option::Some.(symbol), args);
         line(&lines, Buffer!::new().put("KUR_MUSTTAIL return ").write(&cx, symbol).put("(").write(&cx, self.operands(&cx, &lines, args, ArenaVec::new(&cx))).put(");"));
         true
-    }
-
-    // ----------------------------------------------------------------- qualifiers --
-
-    // The place parameters that are `const` and that are `restrict`: see `qualifiers` in cgen.py,
-    // which states why.
-    fn qualifiers(self, &cx: Domain!['k]) -> (ArenaSet[(Str['k], usize), 'k], ArenaSet[(Str['k], usize), 'k]) {
-        let const_params: ArenaSet[(Str['k], usize), 'k] = ArenaSet::new(&cx);
-        let restrict_params: ArenaSet[(Str['k], usize), 'k] = ArenaSet::new(&cx);
-        var h = 0usize;
-        while h < self.heads.positions(&cx) {
-            match self.heads.key_at(&cx, h) {
-                Some(s) => {
-                    let (_ret, _noreturn, params) = self.heads.at(&cx, s);
-                    var k = 0usize;
-                    while k < params.len(&cx) {
-                        if params.at(&cx, k).place && !self.address_taken.contains(&cx, s) {
-                            if !self.written.contains(&cx, (s, k)) {
-                                let added = const_params.insert(&cx, (s, k));
-                            }
-                            if !self.looping.contains(&cx, s) {
-                                let added = restrict_params.insert(&cx, (s, k));
-                            }
-                        }
-                        k = k + 1usize;
-                    }
-                },
-                None => (),
-            };
-            h = h + 1usize;
-        }
-        var changed = true;
-        while changed {
-            changed = false;
-            var l = 0usize;
-            while l < self.lends.len(&cx) {
-                let (callee, k, kind, caller, j) = self.lends.at(&cx, l);
-                if restrict_params.contains(&cx, (callee, k))
-                    && (kind.is(&cx, "raw") || kind.is(&cx, "param") && !restrict_params.contains(&cx, (caller, j))) {
-                    let removed = restrict_params.remove(&cx, (callee, k));
-                    changed = true;
-                }
-                if kind.is(&cx, "param") && const_params.contains(&cx, (caller, j)) && !const_params.contains(&cx, (callee, k)) {
-                    let removed = const_params.remove(&cx, (caller, j));
-                    changed = true;
-                }
-                l = l + 1usize;
-            }
-        }
-        (const_params, restrict_params)
     }
 }
 
@@ -4426,7 +4298,6 @@ impl Walk['k] {
         if !self.backend.outs.at(&cx, symbol).is_empty(&cx) {
             // A mapper writing elements of its result through out pointers is called through its
             // by-value entry, which returns the whole result.
-            let added = self.backend.address_taken.insert(&cx, symbol);
             let thunk = match self.backend.thunks.get(&cx, symbol) {
                 Some(known) => known,
                 None => {

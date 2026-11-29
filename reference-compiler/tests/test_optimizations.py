@@ -283,7 +283,6 @@ class SharingTests(unittest.TestCase):
   (entry () (= %one (const u32 1)) (= %c (construct Cur %one)) (= %two (const u32 2)) (= %t (construct Two %c %two))
     (= %u (store &x %t)) (= %r (call peek &x)) (= %q (load &x.a.pos)) (= %s (add %r %q)) (= %i (int_cast %s i32)) (ret %i)))""")
         self.assertNotRegex(body(c, "peek"), r"\(\*entry_t\w*\)[.\w]* = ")
-        self.assertRegex(head(c, "peek"), r"const\*")
         self.assertEqual(run(c), 3)
 
 
@@ -624,17 +623,20 @@ QUALIFIED = CUR + """
 class QualifierTests(unittest.TestCase):
     def test_place_parameters_lent_from_locals(self):
         c = c_of(QUALIFIED)
-        self.assertRegex(head(c, "peek"), r"^K_Cur const\* restrict entry_c\w*$")
+        self.assertRegex(head(c, "peek"), r"^K_Cur\* restrict entry_c\w*$")
         self.assertRegex(head(c, "poke"), r"^K_Cur\* restrict entry_c\w*$")
         self.assertEqual(run(c), 3 + 7 + 1)
 
-    def test_no_restrict_behind_a_raw_target_or_a_function_value(self):
+    def test_restrict_behind_a_raw_target_or_a_function_value(self):
         c = c_of(QUALIFIED)
-        # `outer` is lent memory behind a pointer, and lends it on to `inner`.
-        self.assertRegex(head(c, "outer"), r"^K_Cur const\* entry_c\w*$")
-        self.assertRegex(head(c, "inner"), r"^K_Cur const\* entry_c\w*$")
-        # A call through a function value may lend anything, and has no qualifiers in its type.
-        self.assertRegex(head(c, "pointed"), r"^K_Cur\* entry_c\w*$")
+        # `outer` is lent memory behind a pointer, which the unsafe lend promises nothing else reaches,
+        # and lends it on to `inner`.
+        self.assertRegex(head(c, "outer"), r"^K_Cur\* restrict entry_c\w*$")
+        self.assertRegex(head(c, "inner"), r"^K_Cur\* restrict entry_c\w*$")
+        # A call through a function value lends as a direct call does; C leaves qualifiers out of its type.
+        self.assertRegex(head(c, "pointed"), r"^K_Cur\* restrict entry_c\w*$")
+        self.assertRegex(c, r"typedef uint32_t \(\*K_fn\w*\)\(K_Cur\*\);")
+        self.assertEqual(run(c), 3 + 7 + 1)
 
     def test_no_restrict_where_a_tail_call_moves_a_place(self):
         c = c_of(CUR + """

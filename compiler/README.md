@@ -399,11 +399,9 @@ Then, while writing the C (`backend::cgen`, `cgen.py`):
   is, else the member of the result's variable; the rest of the C result goes to the other members.
   A function value, and a `foreach` mapper, calls such a function through its by-value entry
   (`thunk`), which returns the whole tuple.
-- **`const` and `restrict` place parameters.** A place parameter `&x: T` is a `T*`. When the whole
-  program has been written, `qualifiers` makes it `T const*` when the function stores into no path
-  under it and lends it only to `const` place parameters, and `T* restrict` when nothing reaches the
-  place it designates during the call except through it, as the greatest sets closed under every
-  lend in the program.
+- **`restrict` place parameters.** A place parameter `&x: T` is a `T* restrict`, unless the
+  function's tail call to itself moves a place parameter, which makes them `T*` (`head`). The
+  function's own body decides it: the language's guarantees for lends, below, hold at every call.
 
 ### Why `restrict` is sound where it is written
 
@@ -423,26 +421,21 @@ that so for places lent by path:
 3. While a callee runs its caller is suspended, so the caller's own pointer to the place is not
    used.
 
-So a place parameter lent, at every call, a path under a local place of the caller, or under a
-place parameter of the caller that is itself `restrict`, is reached only through the parameter
-while the call runs (by induction on the calls, from the locals). `restrict` is not written in
-these cases:
+4. A raw target, `f(unsafe &*p)`, lends the memory behind a raw pointer, which a copy of `p`
+   (another argument, a field of something reachable, another thread) could reach. That nothing
+   does while it is lent is the obligation of the unsafe lend (`lib/std/CONTRACTS.md`, section
+   2.0d), which nothing checks; the backend relies on it as it relies on the escape rule for a
+   local place, and a program that breaks it has undefined behavior.
 
-- **Raw targets.** `f(unsafe &*p)` lends the memory behind a raw pointer, which a copy of `p`
-  (another argument, a field of something reachable, another thread) could reach. That nothing does
-  while it is lent is the obligation of the unsafe lend (`lib/std/CONTRACTS.md`, section 2.0d),
-  which nothing checks. A backend may rely on it, as it relies on the escape rule for a local place;
-  this one does not: the callee's parameter is not `restrict`, nor is any parameter that place is
-  lent on to.
-- **Functions whose address is taken.** A call through a function value may lend anything, and a
-  function pointer's type has no qualifiers: such a function's place parameters are neither
-  `restrict` nor `const`, and a parameter lent through a function value is not `const`.
+So every place lent is reached only through the parameter while the call runs (by induction on
+the calls, from the locals and the raw targets), whoever the caller is: a direct call, a call
+through a function value or a `foreach` mapper's by-value entry. Qualifiers on parameters are not
+part of a C function's type, so a function pointer's type needs none. `restrict` is not written in
+one case:
+
 - **A tail call to itself that moves a place parameter** (`f(&b, &a)` from `f(&a, &b)`): the jump
   to the entry block reuses the parameters, so one C pointer would reach two places within one
   execution of the function.
-
-`const` needs no such argument: it only records that the function's C does not write through the
-pointer, which the checker's place rules let the backend see.
 
 ### Why passing aggregates by pointer is sound
 
@@ -495,8 +488,8 @@ plan (`Plan::residences`) allows a residence only where that holds:
 5. **A lend in place.** The callee is given the path the borrowed value lies at instead of the
    adapter's place holding a copy of it: it sees the same value, and what it leaves there is what
    the adapter would have handed back, which then lies there. The paths lent are disjoint from each
-   other and from every place the same call lends (checked), and recorded as lends for `const` and
-   `restrict` like any other (a C variable as a local place: its address goes to this call alone).
+   other and from every place the same call lends (checked), so `restrict` holds for them as for
+   any other lend (a C variable as a local place: its address goes to this call alone).
    The adapter's place was its own, so nothing else could see the lent value change; on the
    caller's storage, the plan makes sure nothing else does: a C variable is read no more after the
    call (1), and a place has the value handed back stored into it again, in the same block, before
@@ -591,8 +584,7 @@ Such a type has no C representation. Its C type is `void` (`erased` asks), and:
   array is zero-size itself);
 - no C variable has it: an SSA value, a block parameter or a local place of one has none, a pure
   instruction whose results are all of one is not written (constructing, destructuring, copying,
-  loading, `pack`, `open`, `fresh`, `static_brand`), a store of one writes nothing and does not make
-  the place parameter it stores under non-`const`, and an edge or a self tail call assigns nothing
+  loading, `pack`, `open`, `fresh`, `static_brand`), a store of one writes nothing, and an edge or a self tail call assigns nothing
   for it;
 - a function returning one returns `void` (`return;`), and a parameter of one, by value or by place,
   is not in its C parameters nor in the arguments of any call, direct, through a function value,
@@ -690,7 +682,7 @@ The layout is sound because no program can observe or break it:
   compiler's choice, and a cast between, say, `Option[NonNull[u8]]` and `*u8` would make it a
   contract. A cast of a type parameter is already rejected, so no specialization can bring an enum
   into one.
-- **Places, lends, `const` and `restrict`** are as for a tagged enum: a place under its known
+- **Places, lends and `restrict`** are as for a tagged enum: a place under its known
   variant is the enum's object (see "Why `restrict` is sound where it is written"); packing and
   opening a niche-layout enum copy its value like any other.
 
