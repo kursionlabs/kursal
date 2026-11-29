@@ -32,6 +32,72 @@ here: `sigs.py` keeps it as an `OpConst`, lowering emits its instructions, and t
 them at the target's width. An array length, which a type must know, cannot use such arithmetic.
 [`compiler/README.md`](../compiler/README.md), "Pointer-sized integers", has the details.
 
+## The rule of each stage
+
+Each stage decides by a rule that can be stated in a few lines. Every stage after signatures works on
+one function at a time: what it decides about a function follows from that function's body and the
+signatures of what the body names, never from another function's body. Only type inference repeats
+anything until nothing changes, and only within one body. The self-hosted compiler follows the same
+rules, module for module.
+
+**Parse** (`parser.py`) reads one file. The grammar is LL(1): the current token alone decides every
+choice, with no further lookahead and no backtracking.
+
+**Resolve** (`resolve.py`) reads the manifests and each module's syntax. A path names what the
+module's own declarations, its `use` items, or the packages its manifest depends on give that name.
+No function body decides what another module's names mean.
+
+**Signatures** (`sigs.py` and the checks it calls) read declarations, not bodies. Each declaration gets
+its core type or signature from what it writes, and each constant is folded from its expression.
+This is the one stage that looks across the program, over declarations alone. Coherence compares the
+instance heads of each trait pairwise, and termination finds the instances' premise cycles once, as
+strongly connected components (Tarjan), and requires each premise edge within one to decrease its
+first argument.
+
+**Inference** (`infer.py`) reads one body and the signatures. Unification solves an equality when it
+meets it. Field selection, method lookup and trait selection wait until a type they need has a known
+head, and `solve` runs whatever has become ready until nothing is. Then still-unknown `pack` types take
+their defaults, and solving resumes; what still waits, and an integer literal whose type is still
+unknown, is an error. The waiting is the one fixed point left in the compiler; it never leaves the
+body.
+
+**Lowering** (`lower.py`, `placeflow.py`, `promote.py`) reads one inferred body. Each construct
+becomes blocks, SSA values, places and lends by its own rule. Place flow then gives every block its
+contract (which places are empty, which enums' variants are known, which views are open) in one pass
+over the blocks in reverse postorder:
+
+- a block's contract is the merge of what its forward edges bring: a place empty on one edge is
+  empty, a variant or a view is known only where every edge agrees;
+- a loop's head keeps the state its forward edges bring, and each back edge must bring that state
+  again. The checker requires it of every edge anyway; where a back edge does not, place flow
+  reports it at the loop.
+
+Promotion then turns the places whose types mention brands other than the function's own brand
+parameters into block arguments.
+
+**Checking** (`check.py`) reads one KURS function and the signatures. Each block is checked alone
+against its declared contract. Each instruction is checked by its own rule. Each edge's state must
+entail its target's contract, and each call must meet its callee's signature. Nothing is inferred:
+the contracts are written in KURS, so a function passes or fails whatever any other body says.
+
+**C** (`plan.py`, `cgen.py`) reads one checked function and the signatures of what it calls. The plan
+decides what the C leaves out, each by one scan:
+
+- **Live values.** One backward scan over the blocks, then a worklist that only adds facts: for each
+  newly live value, what defines it, an edge's argument or a pure instruction's operands.
+- **Forwarded parameters.** One pass in reverse postorder. A block parameter shares the variable of
+  the one original its forward edges bring, which their earlier sources have settled. At a loop's
+  head it does so only when each back edge brings back the parameter's own value, passed along
+  parameters alone, which a backward search from the back edge's argument decides.
+- **Residences.** Each block alone. A value is read where it lies while nothing writes a path
+  overlapping it: no store, and no call lending such a path. Memory under a place parameter counts
+  as a local place, since the lend that passed it promises nothing else reaches it.
+
+How a function is called follows from its signature alone. A value parameter over four words is
+passed by pointer, and so are a tuple result's large elements, through out pointers (`request`). A
+place parameter is `restrict`, unless the function's own tail call to itself moves one. Each
+specialization of a generic function is made once, when first requested.
+
 ## Builtins
 
 The primitive types, `Never` (also written `!`) and the traits `Copy`, `Exposed` and `Sized` are
