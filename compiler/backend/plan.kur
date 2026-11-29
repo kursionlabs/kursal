@@ -8,7 +8,7 @@ use std::str::Str;
 use std::arena::{Domain!, seed};
 use std::buffer::Buffer!;
 use std::fmt::Writer;
-use package::kurs::core::{Block, Edge, Fun, Instr, Terminator, Type, atomic_kind, same};
+use package::kurs::core::{Block, Edge, Fun, Instr, Terminator, Type, same};
 use package::check::checker::{overlap, prefix};
 use std::collections::hashmap::OwnedMap!;
 use std::collections::vec::OwnedVec!;
@@ -32,18 +32,6 @@ fn is_unassigned(&cx: Domain!['k], op: Str['k]) -> bool {
     op.is(&cx, "store") || op.is(&cx, "ptr_store") || op.is(&cx, "ptr_store_volatile")
         || op.is(&cx, "ptr_atomic_store") || op.is(&cx, "fence")
         || op.is(&cx, "call") || op.is(&cx, "trait_call")
-}
-
-// Instructions that may write memory through a raw pointer, or run code that may: memory under a place
-// parameter counts as reachable so too, since this backend does not rely on a raw target's exclusivity.
-forall 'k.
-fn is_opaque(&cx: Domain!['k], op: Str['k]) -> bool {
-    let writes = match atomic_kind(&cx, op) {
-        Some(kind) => !(kind.is(&cx, "load") || kind.is(&cx, "fence")),
-        None => false,
-    };
-    writes || op.is(&cx, "call") || op.is(&cx, "trait_call") || op.is(&cx, "foreach") || op.is(&cx, "ptr_store")
-        || op.is(&cx, "ptr_store_volatile")
 }
 
 // Whether an instruction is a call: `call` or `trait_call`.
@@ -272,10 +260,9 @@ forall 'k.
 impl Plan['k] {
     // `components`: for each (block, index) of a `destruct` or `construct` of a struct or tuple, the
     // labels of its components in a place path, and in `shapes` its type with brands erased;
-    // `adapters`: the lend adapters the function calls; `params`: the place parameters, whose memory a
-    // raw pointer may reach.
+    // `adapters`: the lend adapters the function calls.
     fn new(&cx: Domain!['k], fun: Fun['k], components: ArenaMap[(Str['k], usize), ArenaVec[Str['k], 'k], 'k],
-        adapters: ArenaMap[Str['k], Adapter['k], 'k], params: ArenaSet[Str['k], 'k], shapes: ArenaMap[(Str['k], usize), Type['k], 'k]) -> Plan['k] {
+        adapters: ArenaMap[Str['k], Adapter['k], 'k], shapes: ArenaMap[(Str['k], usize), Type['k], 'k]) -> Plan['k] {
         let blocks: ArenaMap[Str['k], Block['k], 'k] = ArenaMap::new(&cx);
         var b = 0usize;
         while b < fun.blocks.len(&cx) {
@@ -316,7 +303,7 @@ impl Plan['k] {
             lent: ArenaMap::new(&cx), last: ArenaMap::new(&cx), reads: ArenaMap::new(&cx), valid: ArenaSet::new(&cx) };
         var s = 0usize;
         while s < plan.emitted.len(&cx) {
-            plan.residences(&cx, plan.emitted.at(&cx, s), components, adapters, params, shapes, scratch);
+            plan.residences(&cx, plan.emitted.at(&cx, s), components, adapters, shapes, scratch);
             s = s + 1usize;
         }
         plan.share(&cx, preds);
@@ -1310,7 +1297,7 @@ impl Plan['k] {
     // plan.py states the rules. A candidate is (path, the first index after the instruction that took
     // the class's first value out of the path, the adapter call it waits on).
     fn residences(self, &cx: Domain!['k], block: Block['k], components: ArenaMap[(Str['k], usize), ArenaVec[Str['k], 'k], 'k],
-        adapters: ArenaMap[Str['k], Adapter['k], 'k], params: ArenaSet[Str['k], 'k], shapes: ArenaMap[(Str['k], usize), Type['k], 'k],
+        adapters: ArenaMap[Str['k], Adapter['k], 'k], shapes: ArenaMap[(Str['k], usize), Type['k], 'k],
         scratch: Scratch['k]) {
         let label = block.label;
         let instrs = block.instrs;
@@ -1449,7 +1436,7 @@ impl Plan['k] {
             match candidates.key_at(&cx, v) {
                 Some(c) => {
                     let (path, from, _waits) = candidates.at(&cx, c);
-                    if kept(&cx, instrs, alias, last, lent, params, c, path, from, Option::None) {
+                    if kept(&cx, instrs, alias, last, lent, c, path, from, Option::None) {
                         valid.insert(&cx, c);
                     }
                 },
@@ -1540,7 +1527,7 @@ impl Plan['k] {
                                             None => true,
                                         };
                                         ready && is_member(&cx, at, whole, parts.at(&cx, k))
-                                            && kept(&cx, instrs, alias, last, lent, params, c, at, from, Option::Some.(u))
+                                            && kept(&cx, instrs, alias, last, lent, c, at, from, Option::Some.(u))
                                     },
                                     None => false,
                                 };
@@ -1549,7 +1536,7 @@ impl Plan['k] {
                             if fits {
                                 let made = instr.lhs.at(&cx, 0usize);
                                 candidates.insert(&cx, made, (whole, u + 1usize, Option::None));
-                                if kept(&cx, instrs, alias, last, lent, params, made, whole, u + 1usize, Option::None) {
+                                if kept(&cx, instrs, alias, last, lent, made, whole, u + 1usize, Option::None) {
                                     valid.insert(&cx, made);
                                 }
                             }
@@ -1771,7 +1758,7 @@ fn is_member(&cx: Domain!['k], path: Str['k], parent: Str['k], part: Str['k]) ->
 // class `c`, but what reads the class last, or to the instruction `until` (`Plan::residences`).
 forall 'k.
 fn kept(&cx: Domain!['k], instrs: ArenaVec[Instr['k], 'k], alias: ArenaMap[Str['k], Str['k], 'k], last: ArenaMap[Str['k], usize, 'k],
-    lent: ArenaMap[usize, ArenaVec[(Str['k], Str['k]), 'k], 'k], params: ArenaSet[Str['k], 'k], c: Str['k], path: Str['k], from: usize,
+    lent: ArenaMap[usize, ArenaVec[(Str['k], Str['k]), 'k], 'k], c: Str['k], path: Str['k], from: usize,
     until: Option[usize]) -> bool {
     let end = match until {
         Some(at) => at,
@@ -1780,7 +1767,6 @@ fn kept(&cx: Domain!['k], instrs: ArenaVec[Instr['k], 'k], alias: ArenaMap[Str['
             None => return true,
         },
     };
-    let under_param = params.contains(&cx, root(&cx, path));
     let n = instrs.len(&cx);
     var j = from;
     while j <= end && j < n {
@@ -1793,8 +1779,6 @@ fn kept(&cx: Domain!['k], instrs: ArenaVec[Instr['k], 'k], alias: ArenaMap[Str['
                 return false;
             }
         } else if is_call(&cx, op) && j == end {
-        } else if under_param && is_opaque(&cx, op) {
-            return false;
         } else if is_call(&cx, op) {
             var g = 0usize;
             while g < a.len(&cx) {

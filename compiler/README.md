@@ -448,10 +448,10 @@ write there while the callee runs:
 - a C variable of the caller (its own, or one a value reads in place) is written only by the
   caller's own code, which is suspended, and lends in place of a path in it are made by the caller
   alone;
-- a local place of the caller is written only by the caller or through a lend of it, so it is
-  passed when the same call lends no path overlapping it (the escape rule: no other address of it
-  exists); a value lying under a place parameter is copied into a temporary first, since this
-  backend does not rely on a raw target's exclusivity (see "Raw targets" above);
+- a local place of the caller, and memory under a place parameter of the caller, is written only by
+  the caller or through a lend of it, so it is passed when the same call lends no path overlapping
+  it (the escape rule: no other address of it exists, and a raw target's lend promises as much, see
+  "Why `restrict` is sound where it is written");
 - the pointee of the caller's own by-pointer parameter is, by the same argument one call up,
   written by nobody while the caller runs, and so while its callee runs.
 
@@ -473,11 +473,10 @@ plan (`Plan::residences`) allows a residence only where that holds:
    value may overlap (whether or not that lend happens) ends there.
 2. **Who writes a place.** Under the escape rule a local place's C object has no address but the
    ones its lends pass, so only a store or a lend of an overlapping path, in this function, writes
-   it. So is memory under a place parameter, unless a caller lent it from a raw target (`&*p`) and
-   broke that lend's obligation; this backend does not rely on the obligation (see "Raw targets"
-   above), so for a residence there, every call, `foreach`, raw store and atomic write before the
-   last read ends it. A store of the value into the very place it lies in, as the last read, writes
-   nothing.
+   it. So is memory under a place parameter: a caller lent it by path, or from a raw target (`&*p`),
+   whose lend promises that nothing else reaches it while it is lent (see "Why `restrict` is sound
+   where it is written"). A store of the value into the very place it lies in, as the last read,
+   writes nothing.
 3. **Calls read first.** A call's arguments are evaluated before its body runs, so the call that
    reads a value last may write where it lay; any other write before the last read ends the
    residence, and the value is copied out of the place where it came out.
