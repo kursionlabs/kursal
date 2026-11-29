@@ -129,6 +129,19 @@ class LeftOutTests(unittest.TestCase):
         self.assertIn("int32_t loop_remaining;", count)
         self.assertIn("int32_t loop_total;", count)
         self.assertEqual(run(c), 25)
+        # A loop's back edge brings each head parameter its own value back, through a block that takes
+        # them in the other order: both keep the variables of the entry's parameters.
+        c = c_of("""
+(fun walk i32 (i32 i32 i32)
+  (entry ((%a i32) (%b i32) (%n i32)) (jmp loop %a %b %n))
+  (loop ((%x i32) (%y i32) (%n i32)) (= %z (const i32 0)) (= %n2 (copy %n)) (= %more (ne %n2 %z))
+    (jnz %more (turn %y %x %n) (done %x %y)))
+  (turn ((%y i32) (%x i32) (%n i32)) (= %one (const i32 1)) (= %m (sub %n %one)) (jmp loop %x %y %m))
+  (done ((%x i32) (%y i32)) (= %t (const i32 10)) (= %p (mul %x %t)) (= %r (add %p %y)) (ret %r)))
+(fun main i32 () (entry () (= %a (const i32 1)) (= %b (const i32 2)) (= %n (const i32 3)) (= %r (call walk %a %b %n))
+  (ret %r)))""")
+        self.assertNotRegex(body(c, "walk"), r"\b(?:loop|turn|done)_[xy]\b")
+        self.assertEqual(run(c), 12)
 
     def test_switch_payload_cannot_mutate_a_forwarded_snapshot(self):
         c = c_of(CUR + """

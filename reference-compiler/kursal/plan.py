@@ -30,8 +30,9 @@ a parallel assignment through scratch variables. `plan` finds where less does th
 - Shared variables. A value read by one edge alone is assigned to the target parameter's variable, and
   a payload parameter that one arm alone enters reads the payload where the scrutinee lies (`share`).
 - Forwarded parameters. A block parameter whose incoming edges forward the same parameter reads
-  that parameter's C variable. Only edges into the original parameter's block, and a self tail call
-  when it is an entry parameter, write it.
+  that parameter's C variable; at a loop's head, when its back edges bring back its own value.
+  Only edges into the original parameter's block, and a self tail call when it is an entry
+  parameter, write it.
 
 The plan only reads the program; the KURS the checker accepted is what cgen.py translates."""
 
@@ -211,53 +212,85 @@ class Plan:
         return out
 
     def forwarded_params(self, preds: dict[str, list[tuple[Block, Edge, int]]]) -> dict[tuple[str, str], tuple[str, str]]:
-        """Find the original parameter of each chain of forwarding edges, including loop back edges."""
+        """The original parameter of each block parameter that forwards one, found in one pass over the
+        blocks in reverse postorder.
+
+        A parameter forwards the original its forward edges all bring, which every such edge's source,
+        coming earlier, has already settled; at a loop's head, only when each back edge brings back the
+        parameter's own value, passed along parameters alone (`brings_back`). Otherwise, and for a
+        payload, a parameter no edge reaches, or one an edge passes another value, it is its own."""
         # Never fits any edge parameter type but has no C variable to share.
-        keys = [(block.label, name) for block in self.emitted for name, ty in block.params
-                if name.startswith("%") and not isinstance(ty, Never) and (block.label, name) in self.live]
-        indices = {key: i for i, key in enumerate(keys)}
-        incoming: list[list[int]] = [[] for _ in keys]
-        origins: list[int | None] = [None] * len(keys)
-        payloads: set[int] = set()
+        keys = {(block.label, name) for block in self.emitted for name, ty in block.params
+                if name.startswith("%") and not isinstance(ty, Never) and (block.label, name) in self.live}
+        order = self.reverse_postorder()
+        rank = {block.label: i for i, block in enumerate(order)}
+        # Each parameter's incoming arguments, each with whether a back edge passes it: None for a
+        # payload and a parameter no edge reaches.
+        incoming: dict[tuple[str, str], Optional[list[tuple[tuple[str, str], bool]]]] = {}
+        payloads: set[tuple[str, str]] = set()
         for block in self.emitted:
             edges = preds.get(block.label, [])
             for pos, (name, _) in enumerate(block.params):
-                i = indices.get((block.label, name))
-                if i is None:
+                if (block.label, name) not in keys:
                     continue
                 if any(pos < skip for _, _, skip in edges):
-                    payloads.add(i)
-                    origins[i] = i
+                    payloads.add((block.label, name))
+                if not edges or (block.label, name) in payloads:
+                    incoming[block.label, name] = None
+                else:
+                    incoming[block.label, name] = [
+                        ((source.label, edge.args[pos - skip]), rank.get(source.label, len(order)) >= rank.get(block.label, -1))
+                        for source, edge, skip in edges]
+        origins: dict[tuple[str, str], tuple[str, str]] = {}
+        for block in order:
+            for name, _ in block.params:
+                key = (block.label, name)
+                if key not in keys:
                     continue
-                for source, edge, skip in edges:
-                    arg = indices.get((source.label, edge.args[pos - skip]))
-                    if arg is None:
-                        origins[i] = i
-                        break
-                    incoming[i].append(arg)
-                if not edges:
-                    origins[i] = i
+                args = incoming[key]
+                brought = {origins.get(arg) for arg, back in args if not back} if args is not None else set()
+                original = brought.pop() if len(brought) == 1 else None
+                forwards = args is not None and all(self.brings_back(key, arg, incoming) for arg, back in args if back)
+                origins[key] = original if original is not None and forwards else key
+        return {key: origin for key, origin in origins.items() if origin != key and origin not in payloads}
 
-        # A back edge with no known origin can start forwarding once another edge fixes the origin.
-        # Unresolved cycles have no such input. Keep their parameters separate and settle again.
-        for strict in (False, True):
-            if strict:
-                for i, origin in enumerate(origins):
-                    if origin is None:
-                        origins[i] = i
-            changed = True
-            while changed:
-                changed = False
-                for i, args in enumerate(incoming):
-                    if origins[i] == i:
-                        continue
-                    distinct = {origins[arg] for arg in args if origins[arg] is not None}
-                    origin = i if len(distinct) > 1 else next(iter(distinct), None)
-                    if origin != origins[i]:
-                        origins[i] = origin
-                        changed = True
-        return {key: keys[origin] for i, (key, origin) in enumerate(zip(keys, origins))
-                if origin is not None and origin != i and origin not in payloads}
+    @staticmethod
+    def brings_back(head: tuple[str, str], arg: tuple[str, str],
+                    incoming: dict[tuple[str, str], Optional[list[tuple[tuple[str, str], bool]]]]) -> bool:
+        """Whether the argument `arg` of a back edge into the parameter `head` is `head`'s own value, passed
+        along parameters alone: every parameter it is passed from, back to `head`, is passed only
+        parameters."""
+        seen: set[tuple[str, str]] = set()
+        todo = [arg]
+        while todo:
+            key = todo.pop()
+            if key != head and key not in seen:
+                seen.add(key)
+                args = incoming.get(key)
+                if args is None:
+                    return False
+                todo.extend(source for source, _ in args)
+        return True
+
+    def reverse_postorder(self) -> list[Block]:
+        """The emitted blocks the entry reaches, in reverse postorder of a depth-first walk that takes each
+        block's edges in order."""
+        blocks = {block.label: block for block in self.emitted}
+        entry = self.emitted[0]
+        post: list[Block] = []
+        seen = {entry.label}
+        stack = [(entry, iter(self.outgoing[entry.label]))]
+        while stack:
+            block, edges = stack[-1]
+            for edge, _ in edges:
+                if edge.target in blocks and edge.target not in seen:
+                    seen.add(edge.target)
+                    stack.append((blocks[edge.target], iter(self.outgoing[edge.target])))
+                    break
+            else:
+                stack.pop()
+                post.append(block)
+        return post[::-1]
 
     # --------------------------------------------------------------- liveness --
 

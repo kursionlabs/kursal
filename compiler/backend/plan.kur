@@ -5,11 +5,13 @@
 use std::collections::arena_vec::ArenaVec;
 use std::collections::arena_map::{ArenaMap, ArenaSet};
 use std::str::Str;
-use std::arena::Domain!;
+use std::arena::{Domain!, seed};
 use std::buffer::Buffer!;
 use std::fmt::Writer;
 use package::kurs::core::{Block, Edge, Fun, Instr, Terminator, Type, atomic_kind, same};
 use package::check::checker::{overlap, prefix};
+use std::collections::hashmap::OwnedMap!;
+use std::collections::vec::OwnedVec!;
 use std::option::Option;
 
 // Instructions whose C writes only their results: left out when every result is dead.
@@ -124,35 +126,42 @@ fn term_edges(&cx: Domain!['k], term: Terminator['k]) -> ArenaVec[(Edge['k], usi
     out
 }
 
-// A conflict makes the parameter its own origin for the rest of the analysis.
+// Whether `arg`, passed to the parameter `head` by a back edge, is `head`'s own value passed along
+// parameters alone (`brings_back` in plan.py): `incoming` holds each parameter's range of `args`, an
+// argument that is no parameter is `unknown`, and `fixed` the parameters no edge passes a value to.
 forall 'k.
-fn settle_origins(&cx: Domain!['k], incoming: ArenaVec[(usize, usize), 'k], args: ArenaVec[usize, 'k],
-    origins: ArenaVec[usize, 'k], unknown: usize) {
-    var changed = true;
-    while changed {
-        changed = false;
-        var i = 0usize;
-        while i < unknown {
-            let current = origins.at(&cx, i);
-            if current != i {
-                let (start, end) = incoming.at(&cx, i);
-                var origin = unknown;
-                var a = start;
-                while origin != i && a < end {
-                    let from = origins.at(&cx, args.at(&cx, a));
-                    if from != unknown {
-                        origin = if origin == unknown || origin == from { from } else { i };
-                    }
-                    a = a + 1usize;
-                }
-                if current != origin {
-                    origins.set(&cx, i, origin);
-                    changed = true;
-                }
-            }
-            i = i + 1usize;
-        }
+fn brings_back(&cx: Domain!['k], head: usize, arg: usize, incoming: ArenaVec[(usize, usize), 'k], args: ArenaVec[usize, 'k],
+    fixed: ArenaSet[usize, 'k], unknown: usize) -> bool {
+    var todo = OwnedVec!::new[usize]();
+    &todo.push(arg);
+    var seen = OwnedMap!::new[usize, bool](seed(&cx));
+    var only = true;
+    var going = true;
+    while going && only {
+        match &todo.pop() {
+            Some(key) => if key != head {
+                match &seen.insert(key, true) {
+                    None => if key == unknown || fixed.contains(&cx, key) {
+                        only = false;
+                    } else {
+                        let (start, end) = incoming.at(&cx, key);
+                        var a = start;
+                        while a < end {
+                            &todo.push(args.at(&cx, a));
+                            a = a + 1usize;
+                        }
+                    },
+                    Some(old) => (),
+                };
+            },
+            None => {
+                going = false;
+            },
+        };
     }
+    todo.destroy();
+    seen.destroy();
+    only
 }
 
 // The index of `name` among `block`'s parameters.
@@ -756,12 +765,20 @@ impl Plan['k] {
         preds
     }
 
-    // Resolve live forwarding parameters to the parameter that owns their C variable.
+    // The original parameter of each block parameter that forwards one, in one pass over the blocks
+    // in reverse postorder (`forwarded_params` in plan.py, which states the rule).
     fn forwarded_params(self, &cx: Domain!['k], preds: ArenaMap[Str['k], ArenaVec[(Block['k], Edge['k], usize), 'k], 'k]) {
         if self.emitted.len(&cx) <= 1usize {
             return;
         }
-        let keys: ArenaVec[((Str['k], Str['k]), usize), 'k] = ArenaVec::new(&cx);
+        let order = self.reverse_postorder(&cx);
+        let rank: ArenaMap[Str['k], usize, 'k] = ArenaMap::new(&cx);
+        var r = 0usize;
+        while r < order.len(&cx) {
+            rank.insert(&cx, self.emitted.at(&cx, order.at(&cx, r)).label, r);
+            r = r + 1usize;
+        }
+        let keys: ArenaVec[(Str['k], Str['k]), 'k] = ArenaVec::new(&cx);
         let indices: ArenaMap[(Str['k], Str['k]), usize, 'k] = ArenaMap::new(&cx);
         var b = 0usize;
         while b < self.emitted.len(&cx) {
@@ -777,70 +794,158 @@ impl Plan['k] {
                 };
                 if represented && binding.name.starts_with(&cx, Str::from_static(&cx, "%")) && self.live.contains(&cx, key) {
                     indices.insert(&cx, key, keys.len(&cx));
-                    keys.push(&cx, (key, p));
+                    keys.push(&cx, key);
                 }
                 p = p + 1usize;
             }
             b = b + 1usize;
         }
+        // Each parameter's range of `args`, each argument with whether a back edge passes it; the
+        // parameters no edge passes a value to: payloads, and those no edge reaches.
         let unknown = keys.len(&cx);
         let incoming: ArenaVec[(usize, usize), 'k] = ArenaVec::new(&cx);
         let args: ArenaVec[usize, 'k] = ArenaVec::new(&cx);
-        let origins: ArenaVec[usize, 'k] = ArenaVec::new(&cx);
+        let backs: ArenaVec[bool, 'k] = ArenaVec::new(&cx);
+        let fixed: ArenaSet[usize, 'k] = ArenaSet::new(&cx);
         let payloads: ArenaSet[usize, 'k] = ArenaSet::new(&cx);
+        b = 0usize;
+        while b < self.emitted.len(&cx) {
+            let block = self.emitted.at(&cx, b);
+            let edges = preds.get_or(&cx, block.label, ArenaVec::new(&cx));
+            var p = 0usize;
+            while p < block.params.len(&cx) {
+                match indices.get(&cx, (block.label, block.params.at(&cx, p).name)) {
+                    Some(i) => {
+                        let start = args.len(&cx);
+                        var e = 0usize;
+                        while e < edges.len(&cx) {
+                            let (source, edge, skip) = edges.at(&cx, e);
+                            if p < skip {
+                                payloads.insert(&cx, i);
+                            } else {
+                                args.push(&cx, indices.get_or(&cx, (source.label, edge.args.at(&cx, p - skip)), unknown));
+                                // A source the entry does not reach comes after every block.
+                                let from = rank.get_or(&cx, source.label, order.len(&cx));
+                                backs.push(&cx, match rank.get(&cx, block.label) {
+                                    Some(to) => from >= to,
+                                    None => true,
+                                });
+                            }
+                            e = e + 1usize;
+                        }
+                        incoming.push(&cx, (start, args.len(&cx)));
+                        if edges.is_empty(&cx) || payloads.contains(&cx, i) {
+                            fixed.insert(&cx, i);
+                        }
+                    },
+                    None => (),
+                };
+                p = p + 1usize;
+            }
+            b = b + 1usize;
+        }
+        let origins: ArenaVec[usize, 'k] = ArenaVec::new(&cx);
         var i = 0usize;
         while i < unknown {
-            let ((block, _name), position) = keys.at(&cx, i);
-            let start = args.len(&cx);
-            var origin = i;
-            match preds.get(&cx, block) {
-                Some(edges) => {
-                    origin = unknown;
-                    var e = 0usize;
-                    while e < edges.len(&cx) {
-                        let (source, edge, skip) = edges.at(&cx, e);
-                        if position < skip {
-                            payloads.insert(&cx, i);
-                            origin = i;
-                        } else if origin == unknown {
-                            match indices.get(&cx, (source.label, edge.args.at(&cx, position - skip))) {
-                                Some(a) => args.push(&cx, a),
-                                None => { origin = i; },
-                            };
+            origins.push(&cx, i);
+            i = i + 1usize;
+        }
+        var o = 0usize;
+        while o < order.len(&cx) {
+            let block = self.emitted.at(&cx, order.at(&cx, o));
+            var p = 0usize;
+            while p < block.params.len(&cx) {
+                match indices.get(&cx, (block.label, block.params.at(&cx, p).name)) {
+                    Some(i) => if !fixed.contains(&cx, i) {
+                        // The one original the forward edges bring, `unknown` while none has, and
+                        // whether they agree on one and each back edge brings the parameter back.
+                        var original = unknown;
+                        var forwards = true;
+                        let (start, end) = incoming.at(&cx, i);
+                        var a = start;
+                        while forwards && a < end {
+                            let arg = args.at(&cx, a);
+                            if backs.at(&cx, a) {
+                                forwards = brings_back(&cx, i, arg, incoming, args, fixed, unknown);
+                            } else if arg == unknown {
+                                forwards = false;
+                            } else {
+                                let from = origins.at(&cx, arg);
+                                forwards = original == unknown || original == from;
+                                original = from;
+                            }
+                            a = a + 1usize;
                         }
-                        e = e + 1usize;
-                    }
-                },
-                None => (),
-            };
-            incoming.push(&cx, (start, args.len(&cx)));
-            origins.push(&cx, origin);
-            i = i + 1usize;
-        }
-
-        // Let an entry edge supply the origin of a loop parameter before its back edge is ready.
-        // After settling, keep a separate variable for any cycle with no known origin.
-        settle_origins(&cx, incoming, args, origins, unknown);
-        i = 0usize;
-        while i < unknown {
-            if origins.at(&cx, i) == unknown {
-                origins.set(&cx, i, i);
+                        if forwards && original != unknown {
+                            origins.set(&cx, i, original);
+                        }
+                    },
+                    None => (),
+                };
+                p = p + 1usize;
             }
-            i = i + 1usize;
+            o = o + 1usize;
         }
-        settle_origins(&cx, incoming, args, origins, unknown);
         i = 0usize;
         while i < unknown {
             let origin = origins.at(&cx, i);
             if origin != i && !payloads.contains(&cx, origin) {
-                let (key, _p) = keys.at(&cx, i);
-                let (original, _q) = keys.at(&cx, origin);
+                let key = keys.at(&cx, i);
+                let original = keys.at(&cx, origin);
                 self.param_origins.insert(&cx, key, original);
                 self.shared_params.insert(&cx, key);
                 self.shared_params.insert(&cx, original);
             }
             i = i + 1usize;
         }
+    }
+
+    // The emitted blocks the entry reaches, as indices into `emitted`, in reverse postorder of a
+    // depth-first walk that takes each block's edges in order.
+    fn reverse_postorder(self, &cx: Domain!['k]) -> ArenaVec[usize, 'k] {
+        let position: ArenaMap[Str['k], usize, 'k] = ArenaMap::new(&cx);
+        var k = 0usize;
+        while k < self.emitted.len(&cx) {
+            position.insert(&cx, self.emitted.at(&cx, k).label, k);
+            k = k + 1usize;
+        }
+        let post: ArenaVec[usize, 'k] = ArenaVec::new(&cx);
+        // The walk's path, each block on it with the edge it takes next, and the blocks it has seen.
+        var path = OwnedVec!::new[(usize, usize)]();
+        &path.push((0usize, 0usize));
+        var seen = OwnedMap!::new[usize, bool](seed(&cx));
+        let fresh = &seen.insert(0usize, true);
+        var going = true;
+        while going {
+            match &path.pop() {
+                Some(top) => {
+                    let (b, e) = top;
+                    let edges = self.outgoing.at(&cx, self.emitted.at(&cx, b).label);
+                    if e < edges.len(&cx) {
+                        &path.push((b, e + 1usize));
+                        let (edge, _skip) = edges.at(&cx, e);
+                        match position.get(&cx, edge.target) {
+                            Some(t) => match &seen.insert(t, true) {
+                                None => {
+                                    &path.push((t, 0usize));
+                                },
+                                Some(old) => (),
+                            },
+                            None => (),
+                        };
+                    } else {
+                        post.push(&cx, b);
+                    }
+                },
+                None => {
+                    going = false;
+                },
+            };
+        }
+        path.destroy();
+        seen.destroy();
+        post.reverse(&cx);
+        post
     }
 
     // Components of a block parameter written where they end up (`homed`); `Plan.home_params` in
