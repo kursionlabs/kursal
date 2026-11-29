@@ -540,10 +540,12 @@ class Checker:
         return self.find_instance(trait, args) is not None
 
     def matching_instance(self, trait: str, args: tuple[Type, ...]) -> Optional[tuple[Instance, dict[str, Type]]]:
-        """Select the unique coherent head; this does not authorize its use."""
+        """Select the unique coherent head whose Copy parameters match Copy types; this does not authorize
+        its use. Coherence lets a head with a Copy parameter overlap a linear type's head, which then
+        matches alone."""
         for inst in self.program.instances.get(trait, ()):
             sub = match_head(inst.params, inst.head, args, require_extractable=True)
-            if sub is not None:
+            if sub is not None and all(p.kind != COPY or self.copy_type(sub[p.name]) for p in inst.params):
                 return inst, sub
         return None
 
@@ -552,8 +554,6 @@ class Checker:
         if found is None:
             return None
         inst, sub = found
-        if any(p.kind == COPY and not self.copy_type(sub[p.name]) for p in inst.params):
-            return None
         # A matched type can have been formed under a function type's own
         # premises. Those assumptions do not escape into this instance call.
         saved = self.formation.premises, self.formation.module

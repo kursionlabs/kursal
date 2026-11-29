@@ -3,13 +3,13 @@
 // contiguous buffer, unlike `Vec!`). `Arena!::new` mints one brand `'k` and
 // the arena keeps it for its whole life: `alloc` never rebrands, so a `Ref`
 // obtained before a later allocation (even one that starts a new chunk)
-// stays valid. The whole arena is freed as a unit by `Arena!::destroy`, the
+// stays valid. The whole arena is freed as a unit by `Arena!::dispose`, the
 // only place its memory goes away.
 //
 // The `Allocation!`/`RegionResume!` pair in `Arena!` covers the ROOT chunk's
 // data buffer only. An `Allocation!` is the right to free one block, and an
 // arena is many blocks under one brand, so no single record can stand for
-// all of it. `destroy` consumes the caller's `Exclusive!['k]` through
+// all of it. `dispose` consumes the caller's `Exclusive!['k]` through
 // `RegionResume!::resume`, passes the rebuilt region to
 // `Allocation!::release`, and frees the root buffer at the extent the
 // allocator recorded. Chunks 2..n are allocated and freed inside this
@@ -17,7 +17,7 @@
 //
 // Unlike `Owned!` or `Vec!`, an arena does not track what it contains: it
 // holds any number of values of different types with no way to walk them.
-// `destroy` therefore cannot route every contained value through a
+// `dispose` therefore cannot route every contained value through a
 // consumer, so everything stored in an arena is `Copy`: `alloc`,
 // `alloc_slice` and `ref_in` require it, and the arena collections
 // (`ArenaVec`, `ArenaMap`, `ArenaSet`, `List`) require it of their
@@ -29,7 +29,7 @@
 // `Chunk` and `Arena!` are restricted, so no other module can construct or
 // destructure them. Forging an `Arena!` would pair a chunk chain with a
 // brand it does not own, letting `alloc` hand out `'k` refs over foreign
-// memory and `destroy` free a chain it never built; a forged `Chunk`'s
+// memory and `dispose` free a chain it never built; a forged `Chunk`'s
 // `next`/`cap` would drive `free_chain_after_root_release`'s walk.
 
 use package as alloc;
@@ -178,8 +178,8 @@ unsafe fn bump_chunk(cur: *Chunk, need: usize, alignment: usize) -> (*Chunk, *u8
 
 /// Frees every chunk's header, plus every non-root chunk's data buffer.
 ///
-/// Caller: `c` is the arena's current chunk, and `Arena!::destroy` has
-/// already freed the root chunk's data buffer through `Allocation!::release` + `HeapAllocator::drop`, so freeing
+/// Caller: `c` is the arena's current chunk, and `Arena!::dispose` has
+/// already freed the root chunk's data buffer through `Allocation!::release` and disposing of the `Uninit!`, so freeing
 /// it here would be a double free. The walk skips exactly the root because
 /// the root is the chain's tail: `new_chunk` prepends (it stores
 /// `next: cur`), `Arena!::new` builds the root with a null `next`, and
@@ -194,10 +194,10 @@ unsafe fn free_chain_after_root_release(c: *Chunk) -> () {
         let u2 = if n == nullc {
             ()
         } else {
-            HeapAllocator::drop(unsafe HeapAllocator::adopt_raw(d))
+            Disposable::dispose(unsafe HeapAllocator::adopt_raw(d))
         };
         let hb = unsafe (cur as *u8);
-        let u3 = HeapAllocator::drop(unsafe HeapAllocator::adopt_raw(hb));
+        let u3 = Disposable::dispose(unsafe HeapAllocator::adopt_raw(hb));
         cur = n;
     }
 }
@@ -305,11 +305,11 @@ impl Arena!['k] {
     /// base and extent `Allocation!::adopt_value` read off the allocator, and `drop`
     /// frees it. No `Ref` is constructed on the path. The remaining headers
     /// and non-root buffers are freed by `free_chain_after_root_release`.
-    fn destroy(self, tag: Exclusive!['k]) -> () {
+    fn dispose(self, tag: Exclusive!['k]) -> () {
         let { root: a, back: bk, current: cur, marker: m, seed } = self;
         let rg = bk.resume(tag);
         let u = a.release(rg);
-        let u2 = HeapAllocator::drop(u);
+        let u2 = Disposable::dispose(u);
         unsafe free_chain_after_root_release(cur)
     }
 
@@ -380,6 +380,15 @@ exposed struct Domain! {
     arena: Arena!['k],
 }
 
+/// Frees everything in the arena; nothing of its domain can be read after.
+forall 'k.
+instance Disposable[Domain!['k] -> ()] {
+    fn dispose(domain: Domain!['k]) -> () {
+        let { tag, arena } = domain;
+        arena.dispose(tag);
+    }
+}
+
 impl Domain! {
     /// A fresh, empty arena under a brand of its own, whose maps hash their
     /// keys under `seed`.
@@ -389,14 +398,6 @@ impl Domain! {
     }
 }
 
-forall 'k.
-impl Domain!['k] {
-    /// Frees everything in the arena; nothing of its domain can be read after.
-    fn destroy(self) {
-        let { tag, arena } = self;
-        arena.destroy(tag);
-    }
-}
 
 /// A domain lends its capability, with its arena as the rest.
 forall 'k.
@@ -462,7 +463,7 @@ impl Buffer! {
         let n = &buffer.len();
         let dest = unsafe &arena.alloc_bytes(n);
         let u = unsafe copy_bytes(dest, p, n);
-        let u2 = buffer.destroy();
+        let u2 = buffer.dispose();
         let saved = unsafe Str::from_raw_parts_branded(dest, n, arena.marker);
         cx = Allocate[C -> 'k, R]::close(tag, arena, rest);
         saved

@@ -16,10 +16,12 @@ use std::str::Str;
 use std::arena::{Domain!, seed};
 use std::buffer::Buffer!;
 use std::fmt::Writer;
-use package::kurs::core::{Fun, Instr, Kind, Param, Premise, Program, Type};
+use package::kurs::core::{Fun, Instance, Instr, Kind, Param, Premise, Program, Type};
 use package::kurs::core as C;
 use package::syntax::ast::Pos;
-use package::types::ops::{file_of, free_names, kurs_error, kurs_error_in, overlap, show, strict_subterm, surface};
+use package::types::coherence::{copy_meets_linear, wildcards};
+use package::types::ops::{Fresh, file_of, free_names, kurs_error, kurs_error_in, overlap, show, strict_subterm, surface};
+use package::types::unify::{instantiate, unify};
 use std::collections::hashmap::OwnedMap!;
 use std::collections::vec::OwnedVec!;
 use std::option::Option;
@@ -42,10 +44,10 @@ fn components(&cx: Domain!['k], graph: ArenaMap[ArenaVec[Str['k], 'k], ArenaSet[
         i = i + 1usize;
     }
     let { indices, low, stack, active } = walk;
-    indices.destroy();
-    low.destroy();
-    stack.destroy();
-    active.destroy();
+    indices.dispose();
+    low.dispose();
+    stack.dispose();
+    active.dispose();
     result
 }
 
@@ -129,6 +131,30 @@ fn node1(&cx: Domain!['k], a: Str['k]) -> ArenaVec[Str['k], 'k] {
     ArenaVec::one(&cx, a)
 }
 
+// The node of the method `method` of instance `n` of the trait `trait_name`.
+forall 'k.
+fn instance_node(&cx: Domain!['k], trait_name: Str['k], method: Str['k], n: usize) -> ArenaVec[Str['k], 'k] {
+    let node = ArenaVec::two(&cx, trait_name, method);
+    node.push(&cx, Buffer!::new().put(n).save(&cx));
+    node
+}
+
+// A trait call with the type arguments `tys`, in a function over the parameters `caller`, can
+// select `inst` (`reaches` in termination.py).
+forall 'k.
+fn reaches(&cx: Domain!['k], inst: Instance['k], tys: ArenaVec[Type['k], 'k], caller: ArenaVec[Param['k], 'k], counter: Fresh['k]) -> bool {
+    let mine = instantiate(&cx, inst.params);
+    let heads = wildcards(&cx, inst.head, mine, counter);
+    let args = wildcards(&cx, tys, instantiate(&cx, caller), counter);
+    var unified = heads.len(&cx) == args.len(&cx);
+    var i = 0usize;
+    while unified && i < heads.len(&cx) {
+        unified = unify(&cx, heads.at(&cx, i), args.at(&cx, i), true, counter);
+        i = i + 1usize;
+    }
+    unified && !copy_meets_linear(&cx, inst.params, mine)
+}
+
 forall 'k.
 fn add_node(&cx: Domain!['k], graph: ArenaMap[ArenaVec[Str['k], 'k], ArenaSet[ArenaVec[Str['k], 'k], 'k], 'k], node: ArenaVec[Str['k], 'k]) {
     if !graph.contains(&cx, node) {
@@ -194,11 +220,14 @@ exposed struct Site {
 
 // Check every specialization request before starting the backend worklist.
 //
-// Trait-method nodes unite all their instance bodies. Indirect calls require no edge: their code
-// was already requested at a statically named `fn` site. Lifted closures and foreach mappers are
+// Each instance method is a node of its own. A trait call reaches the instances it can select
+// (`reaches`), so a call on a concrete type reaches its own instance alone, and one on a parameter
+// of its caller every instance. Indirect calls require no edge: their code was already requested
+// at a statically named `fn` site. Lifted closures and foreach mappers are
 // ordinary functions in this graph.
 forall 'k.
 fn check_mono_termination(&cx: Domain!['k], program: Program['k]) {
+    let counter = Fresh::new(&cx);
     let keys: ArenaVec[ArenaVec[Str['k], 'k], 'k] = ArenaVec::new(&cx);
     let bodies: ArenaVec[Fun['k], 'k] = ArenaVec::new(&cx);
     let scopes: ArenaVec[ArenaVec[Param['k], 'k], 'k] = ArenaVec::new(&cx);
@@ -220,7 +249,7 @@ fn check_mono_termination(&cx: Domain!['k], program: Program['k]) {
             var m = 0usize;
             while m < inst.methods.len(&cx) {
                 let fun = inst.methods.at(&cx, m);
-                keys.push(&cx, ArenaVec::two(&cx, inst.trait_name, fun.name));
+                keys.push(&cx, instance_node(&cx, inst.trait_name, fun.name, n));
                 bodies.push(&cx, fun);
                 let params = inst.params.clone(&cx);
                 params.append(&cx, fun.params);
@@ -258,24 +287,31 @@ fn check_mono_termination(&cx: Domain!['k], program: Program['k]) {
             var i = 0usize;
             while i < instrs.len(&cx) {
                 let instr = instrs.at(&cx, i);
-                let target: Option[ArenaVec[Str['k], 'k]] = if instr.op.is(&cx, "call") || instr.op.is(&cx, "fn") {
-                    Option::Some.(node1(&cx, instr.args.at(&cx, 0usize)))
+                let targets: ArenaVec[ArenaVec[Str['k], 'k], 'k] = ArenaVec::new(&cx);
+                if instr.op.is(&cx, "call") || instr.op.is(&cx, "fn") {
+                    targets.push(&cx, node1(&cx, instr.args.at(&cx, 0usize)));
                 } else if instr.op.is(&cx, "trait_call") {
-                    Option::Some.(ArenaVec::two(&cx, instr.args.at(&cx, 0usize), instr.args.at(&cx, 1usize)))
-                } else if instr.op.is(&cx, "foreach") {
-                    Option::Some.(node1(&cx, instr.args.at(&cx, 1usize)))
-                } else {
-                    Option::None
-                };
-                let unit = match target {
-                    Some(t) => {
-                        if graph.contains(&cx, t) {
-                            graph.at(&cx, key).insert(&cx, t);
-                            sites.push(&cx, Site.{ caller: key, callee: t, scope, instr });
+                    let trait_name = instr.args.at(&cx, 0usize);
+                    let instances = program.instances.get_or(&cx, trait_name, ArenaVec::new(&cx));
+                    var n = 0usize;
+                    while n < instances.len(&cx) {
+                        if reaches(&cx, instances.at(&cx, n), instr.tys, params, counter) {
+                            targets.push(&cx, instance_node(&cx, trait_name, instr.args.at(&cx, 1usize), n));
                         }
-                    },
-                    None => (),
-                };
+                        n = n + 1usize;
+                    }
+                } else if instr.op.is(&cx, "foreach") {
+                    targets.push(&cx, node1(&cx, instr.args.at(&cx, 1usize)));
+                }
+                var t = 0usize;
+                while t < targets.len(&cx) {
+                    let target = targets.at(&cx, t);
+                    if graph.contains(&cx, target) {
+                        graph.at(&cx, key).insert(&cx, target);
+                        sites.push(&cx, Site.{ caller: key, callee: target, scope, instr });
+                    }
+                    t = t + 1usize;
+                }
                 i = i + 1usize;
             }
             k = k + 1usize;

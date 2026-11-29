@@ -93,10 +93,10 @@ IO_PROGRAMS: dict[str, tuple[str, str, str]] = {
         var empty = Buffer!::with_capacity(0usize);
         let end = (&last.read(&empty, 4usize)).unwrap_or(9usize);
         let short = (&last.read_exact(&empty, 4usize)).unwrap_or(9usize);
-        empty.destroy();
+        empty.dispose();
         var left = done(last);
         let n = &left.len();
-        left.destroy();
+        left.dispose();
         out = out.put(f" {end} {short} {n}");
         let failed = match File!::open_read(&sr, ".") {
             Result::Err(e) => 0i32,
@@ -104,7 +104,7 @@ IO_PROGRAMS: dict[str, tuple[str, str, str]] = {
                 var dir = dir.input();
                 var bytes = Buffer!::new().put("kept");
                 let read = &dir.read(&bytes, 4usize);
-                done(dir).destroy();
+                done(dir).dispose();
                 out = out.put(" ").put(bytes);
                 match read {
                     Result::Ok(n) => 0i32,
@@ -148,13 +148,13 @@ IO_PROGRAMS: dict[str, tuple[str, str, str]] = {
     fn main() -> i32 {
         var sr = StaticRead::new();
         let out = match File!::create(&sr, "out.txt") { Result::Ok(f) => f.output(), Result::Err(e) => trap(), };
-        let written = errno(out.put("one ").write(&sr, "two ").put(f"{3i32} ").put(large()).put(" end").finish());
+        let written = errno(out.put("one ").write(&sr, "two ").put(f"{3i32} ").put(large()).put(" end").dispose());
         let back = match read(&sr, "out.txt") {
             Result::Ok(text) => text,
             Result::Err(e) => trap(),
         };
-        let small = errno(full().put("full").finish());
-        let big = errno(full().put(large()).put("after").finish());
+        let small = errno(full().put("full").dispose());
+        let big = errno(full().put(large()).put("after").dispose());
         print(back.put(f" {written} {small} {big}"));
         0
     }''', "", "one two 3 " + "x" * 8192 + " end 0 28 28"),
@@ -181,7 +181,7 @@ IO_PROGRAMS: dict[str, tuple[str, str, str]] = {
     }
     fn errno(r: Result[Input!, Error]) -> i32 {
         match r {
-            Result::Ok(input) => { done(input).destroy(); 0i32 },
+            Result::Ok(input) => { done(input).dispose(); 0i32 },
             Result::Err(e) => e.errno,
         }
     }
@@ -199,12 +199,12 @@ IO_PROGRAMS: dict[str, tuple[str, str, str]] = {
         out = out.put(" ahead ").put(done(input));
         var second = match stdin() { Result::Ok(i) => i, Result::Err(e) => trap(), };
         shown(&out, &second.read_line());
-        done(second).destroy();
+        done(second).dispose();
         let third = match stdin() { Result::Ok(i) => i, Result::Err(e) => trap(), };
-        let none = match third.read_to_end() { Result::Ok(text) => { var text = text; let n = &text.len(); text.destroy(); n }, Result::Err(e) => 9usize };
+        let none = match third.read_to_end() { Result::Ok(text) => { var text = text; let n = &text.len(); text.dispose(); n }, Result::Err(e) => 9usize };
         var fourth = match stdin() { Result::Ok(i) => i, Result::Err(e) => trap(), };
         shown(&out, &fourth.read_line());
-        done(fourth).destroy();
+        done(fourth).dispose();
         let printed = print(out);
         if again == 16i32 && none == 0usize { 0 } else { 4 }
     }''', "a\n\nb\ncd\ne\nlast", "[a][] 1 2 b\nc[d] ahead e\nlastendend"),
@@ -290,6 +290,38 @@ class StdRuntimeTests(unittest.TestCase):
                 resolver, sigs, program = lowered(directory)
                 check_program(program)
 
+    # ---------------------------------------------------------- core::dispose --
+
+    def test_every_value_is_disposed_of_by_one_trait(self):
+        # `Disposable` is in scope with no import. A `Copy` value has nothing to end; a collection
+        # disposes of its elements by their own instances, so a map of vectors of buffers ends with
+        # one call, through the same generic function as a number.
+        self.expect('''
+            use std::buffer::Buffer!;
+            use std::collections::vec::OwnedVec!;
+            use std::collections::hashmap::OwnedMap!;
+            use std::fmt::Writer;
+            use std::option::Option;
+            forall T where Disposable[T -> ()].
+            fn end(value: T) {
+                value.dispose()
+            }
+            fn main() -> i32 {
+                end(7u32);
+                end(Buffer!::new().put("one"));
+                var words = OwnedVec!::new[Buffer!]();
+                &words.push(Buffer!::new().put("two"));
+                &words.push(Buffer!::new().put("three"));
+                var nested = OwnedMap!::new[u32, OwnedVec![Buffer!]](std::process::hash_seed());
+                match &nested.insert(1u32, words) {
+                    Option::Some(old) => { let (k, v) = old; v.dispose(); },
+                    Option::None => (),
+                }
+                let n = &nested.len();
+                end(nested);
+                if n == 1usize { 0 } else { 1 }
+            }''')
+
     # ------------------------------------------------------------ alloc::owned --
 
     def test_adopt_value_writes_the_value_it_adopts(self):
@@ -299,7 +331,7 @@ class StdRuntimeTests(unittest.TestCase):
             fn main() -> i32 {
                 var exists 'r. (record, region) = Allocation!::adopt_value(HeapAllocator::alloc(8usize), 41u64);
                 let old = &region.replace(1u64);
-                HeapAllocator::drop(record.release(region));
+                Disposable::dispose(record.release(region));
                 if old == 41u64 { 0 } else { 1 }
             }''')
 
@@ -310,7 +342,7 @@ class StdRuntimeTests(unittest.TestCase):
             fn main() -> i32 {
                 var exists 'r. (record, region) = Allocation!::adopt_value(HeapAllocator::alloc(4usize), 41u64);
                 let old = &region.replace(1u64);
-                HeapAllocator::drop(record.release(region));
+                Disposable::dispose(record.release(region));
                 0
             }''')
         self.assertLess(result.returncode, 0)
@@ -327,7 +359,7 @@ class StdRuntimeTests(unittest.TestCase):
                 var exists 'v. (tag, v) = Vec!::new[u8]();
                 let n = &v.len();
                 let empty = &v.is_empty();
-                v.destroy(tag);
+                v.dispose(tag);
                 if seven == 7u32 && eight == 8u32 && n == 0usize && empty { 0 } else { 1 }
             }''')
 
@@ -346,19 +378,19 @@ class StdRuntimeTests(unittest.TestCase):
             fn forget(k: u32, v: u32) -> () { () }
             fn main() -> i32 {
                 let big_buffer = match Buffer!::try_with_capacity(1usize << 30usize) {
-                    Result::Ok(b) => { b.destroy(); "built" },
+                    Result::Ok(b) => { b.dispose(); "built" },
                     Result::Err(e) => "refused",
                 };
                 let big_vec = match Vec!::try_new[[u64; 16777216]]() {
                     Result::Ok(package) => {
                         var exists 'v. (tag, v) = package;
-                        v.destroy(tag);
+                        v.dispose(tag);
                         "built"
                     },
                     Result::Err(e) => "refused",
                 };
                 let buffer = match Buffer!::try_with_capacity(2usize) {
-                    Result::Ok(b) => { var b = b.put("abc"); let n = &b.len(); b.destroy(); n },
+                    Result::Ok(b) => { var b = b.put("abc"); let n = &b.len(); b.dispose(); n },
                     Result::Err(e) => 0usize,
                 };
                 let vec = match Vec!::try_new[u64]() {
@@ -366,7 +398,7 @@ class StdRuntimeTests(unittest.TestCase):
                         var exists 'v. (tag, v) = package;
                         var exists 'w. (tag, v) = v.push(tag, 7u64);
                         let n = &v.len();
-                        v.destroy(tag);
+                        v.dispose(tag);
                         n
                     },
                     Result::Err(e) => 0usize,
@@ -376,17 +408,17 @@ class StdRuntimeTests(unittest.TestCase):
                         var exists 'm. (tag, m) = package;
                         var exists 'n. (tag, m, old) = m.insert(tag, 1u32, 2u32);
                         let n = &m.len();
-                        m.destroy(tag);
+                        m.dispose(tag);
                         n
                     },
                     Result::Err(e) => 0usize,
                 };
                 let owned_vec = match OwnedVec!::try_new[u32]() {
-                    Result::Ok(v) => { var v = v; &v.push(3u32); &v.push(4u32); let n = &v.len(); v.destroy(); n },
+                    Result::Ok(v) => { var v = v; &v.push(3u32); &v.push(4u32); let n = &v.len(); v.dispose(); n },
                     Result::Err(e) => 0usize,
                 };
                 let owned_map = match OwnedMap!::try_new[u32, u32](std::process::hash_seed()) {
-                    Result::Ok(m) => { var m = m; let old = &m.insert(1u32, 2u32); let n = &m.len(); m.destroy_with(forget); n },
+                    Result::Ok(m) => { var m = m; let old = &m.insert(1u32, 2u32); let n = &m.len(); m.dispose_with(forget); n },
                     Result::Err(e) => 0usize,
                 };
                 print(f"{big_buffer} {big_vec} {buffer} {vec} {map} {owned_vec} {owned_map}");
@@ -407,12 +439,12 @@ class StdRuntimeTests(unittest.TestCase):
                 var exists 'b. (tag, map, removed) = map.remove_in(tag, &cx, 1u32);
                 let again = match &map.get_in(&tag, &cx, 1u32) { Option::Some(r) => 1i32, Option::None => 0i32 };
                 let got = match removed { Option::Some(v) => v, Option::None => 0u32 };
-                map.destroy_with(tag, drop_entry);
+                map.dispose_with(tag, drop_entry);
                 var owned = OwnedMap!::new[u32, u32](std::process::hash_seed());
                 let none = &owned.insert_in(&cx, 2u32, 20u32);
                 let twenty = match &owned.remove_in(&cx, 2u32) { Option::Some(v) => v, Option::None => 0u32 };
                 let left = &owned.len();
-                owned.destroy_with(drop_entry);
+                owned.dispose_with(drop_entry);
                 if again == 0i32 && got == 10u32 && twenty == 20u32 && left == 0usize { 0 } else { 1 }
             }''')
 
@@ -457,7 +489,7 @@ class StdRuntimeTests(unittest.TestCase):
             use std::option::Result;
             fn main() -> i32 {
                 let owned = Buffer!::new().put("abc");
-                match thread::spawn(|| -> usize { var b = owned; let n = &b.len(); b.destroy(); n }) {
+                match thread::spawn(|| -> usize { var b = owned; let n = &b.len(); b.dispose(); n }) {
                     Result::Err(failed) => {
                         let (f, error) = failed;
                         if f() == 3usize && error.errno > 0i32 { 7 } else { 1 }
@@ -486,7 +518,7 @@ class StdRuntimeTests(unittest.TestCase):
                     }
                     i = i + 1usize;
                 }
-                arena.destroy(tag);
+                arena.dispose(tag);
                 bad
             }''')
 
@@ -502,7 +534,7 @@ class StdRuntimeTests(unittest.TestCase):
                 let max = append_decimal(&cx, Str::from_static(&cx, ""), 18446744073709551615u64);
                 let ok = zero.is(&cx, "%value0") && ten.is(&cx, "%value10")
                     && max.is(&cx, "18446744073709551615") && prefix.is(&cx, "%value");
-                cx.destroy();
+                cx.dispose();
                 if ok { 0i32 } else { 1i32 }
             }''')
 
@@ -514,7 +546,7 @@ class StdRuntimeTests(unittest.TestCase):
             fn main() -> i32 {
                 var exists 'k. cx = Domain!::new(std::process::hash_seed());
                 let list = List::empty().cons(&cx, Buffer!::new());
-                cx.destroy();
+                cx.dispose();
                 0
             }''', "type argument must satisfy Copy")
 
@@ -555,7 +587,7 @@ class StdRuntimeTests(unittest.TestCase):
                     Result::Ok(f) => {
                         var f = f;
                         if (&f.file_size()).unwrap_or(0u64) != 3u64 { status = 6; }
-                        let closed = f.close();
+                        let closed = f.dispose();
                     },
                     Result::Err(e) => { status = 6; },
                 }
@@ -589,7 +621,7 @@ class StdRuntimeTests(unittest.TestCase):
                                 Result::Err(e) => { going = false; status = 9; },
                             }
                         }
-                        let closed = d.close();
+                        let closed = d.dispose();
                     },
                     Result::Err(e) => { status = 9; },
                 }
@@ -599,7 +631,7 @@ class StdRuntimeTests(unittest.TestCase):
                 if metadata(&cx, dir).err().unwrap_or(none).errno != 2i32 { status = 13; }
                 let nul = Buffer!::new().put("a").write_byte(0u8).put("b").save(&cx);
                 if mkdir(&cx, nul).err().unwrap_or(none).errno != 22i32 { status = 14; }
-                cx.destroy();
+                cx.dispose();
                 status
             }''')
 
@@ -620,9 +652,9 @@ class StdRuntimeTests(unittest.TestCase):
                         Option::None => (),
                     }
                     match variable(&sr, "KURSAL_TEST_UNSET_VARIABLE") {
-                        Option::Some(value) => { value.destroy(); 1 },
+                        Option::Some(value) => { value.dispose(); 1 },
                         Option::None => match variable(&sr, "KURSAL=TEST") {
-                            Option::Some(value) => { value.destroy(); 2 },
+                            Option::Some(value) => { value.dispose(); 2 },
                             Option::None => 0,
                         },
                     }
@@ -665,7 +697,7 @@ class StdRuntimeTests(unittest.TestCase):
         missing = '''
                 var read = StaticRead::new();
                 let file = File!::open_read(&read, "missing")?;
-                file.close()'''
+                file.dispose()'''
         cases = (
             ('fn main() { print("unit"); }', (), "unit", 0, ""),
             ('fn main(args: Args) { if args.len() == 2usize { print("two"); } }', ("x",), "two", 0, ""),
@@ -722,7 +754,7 @@ class StdRuntimeTests(unittest.TestCase):
                 print(outcome(Command!::new(&sr, "no-such-program-for-kursal")).put(","));
                 print(outcome(Command!::new(&sr, "./not-executable")).put(","));
                 print(outcome(Command!::new(&sr, "true").arg(&sr, "a\\x00b")));
-                Command!::new(&sr, "never").arg(&sr, "run").destroy();
+                Command!::new(&sr, "never").arg(&sr, "run").dispose();
                 0
             }''', stdout="code 7,signal 15,errno 2,errno 13,errno 22")
 
@@ -806,8 +838,8 @@ class StdRuntimeTests(unittest.TestCase):
                         let err = &stderr.len();
                         let success = exit.success();
                         let sizes = f"{code} {out} {err} {success}";
-                        stdout.destroy();
-                        stderr.destroy();
+                        stdout.dispose();
+                        stderr.dispose();
                         print(sizes);
                         0
                     },
@@ -851,7 +883,7 @@ class StdRuntimeTests(unittest.TestCase):
                     Result::Ok(child) => {
                         var child = child;
                         let held = match &child.take_stdout() {
-                            Option::Some(f) => { let closed = f.close(); "piped" },
+                            Option::Some(f) => { let closed = f.dispose(); "piped" },
                             Option::None => "null",
                         };
                         let ended = child.wait();
@@ -867,7 +899,7 @@ class StdRuntimeTests(unittest.TestCase):
                         var child = child;
                         match &child.take_stdin() {
                             Option::Some(w) => {
-                                let wrote = w.output().put("piped").finish();
+                                let wrote = w.output().put("piped").dispose();
                             },
                             Option::None => (),
                         }
@@ -877,7 +909,7 @@ class StdRuntimeTests(unittest.TestCase):
                                 var r = r.input();
                                 let n = &r.read_exact(&piped, 100usize);
                                 match r.finish() {
-                                    Result::Ok(rest) => rest.destroy(),
+                                    Result::Ok(rest) => rest.dispose(),
                                     Result::Err(e) => (),
                                 }
                             },
@@ -941,14 +973,14 @@ class StdRuntimeTests(unittest.TestCase):
             fn main() -> i32 {
                 var sr = StaticRead::new();
                 match File!::open_read(&sr, "no-such-file") {
-                    Result::Ok(f) => { let closed = f.close(); 1 },
+                    Result::Ok(f) => { let closed = f.dispose(); 1 },
                     Result::Err(e) => {
                         let kinds = found(e) && denied(Error.{ errno: 13i32 }) && present(Error.{ errno: 17i32 })
                             && other(Error.{ errno: 9999i32 });
                         var message = e.message();
                         let n = &message.len();
                         print(f"{e}; {n} {kinds}");
-                        message.destroy();
+                        message.dispose();
                         0
                     },
                 }
@@ -1033,7 +1065,7 @@ class StdRuntimeTests(unittest.TestCase):
                 match File!::open_read(&sr, ".") {
                     Result::Err(code) => 1,
                     Result::Ok(file) => match file.input().read_to_end() {
-                        Result::Ok(contents) => { contents.destroy(); 2 },
+                        Result::Ok(contents) => { contents.dispose(); 2 },
                         Result::Err(e) => if e.errno == 21i32 { 0 } else { 3 },
                     },
                 }
@@ -1053,7 +1085,7 @@ class StdRuntimeTests(unittest.TestCase):
             use std::str::StaticRead;
             fn length(r: Result[Buffer!, Error]) -> i32 {
                 match r {
-                    Result::Ok(b) => { var b = b; let n = &b.len(); b.destroy(); n as i32 },
+                    Result::Ok(b) => { var b = b; let n = &b.len(); b.dispose(); n as i32 },
                     Result::Err(e) => 0i32 - e.errno,
                 }
             }
@@ -1133,7 +1165,7 @@ class StdRuntimeTests(unittest.TestCase):
                 let reads = unsafe probe_reads();
                 let input = match File!::open_read(&sr, "big.txt") { Result::Ok(f) => f.input(), Result::Err(e) => trap(), };
                 let n = match input.read_to_end() {
-                    Result::Ok(all) => { var all = all; let n = &all.len(); all.destroy(); n },
+                    Result::Ok(all) => { var all = all; let n = &all.len(); all.dispose(); n },
                     Result::Err(e) => 0usize,
                 };
                 let allocated = unsafe probe_allocated() - allocated;
@@ -1160,14 +1192,14 @@ class StdRuntimeTests(unittest.TestCase):
                 var exists 'k. cx = Domain!::new(std::process::hash_seed());
                 var cx = cx;
                 print("a");
-                stdout().write(&read, "b").finish();
+                stdout().write(&read, "b").dispose();
                 print(Buffer!::new().put("c"));
-                stdout().write(&cx, Str::from_static(&cx, "d")).finish();
+                stdout().write(&cx, Str::from_static(&cx, "d")).dispose();
                 eprint("A");
-                stderr().write(&read, "B").finish();
+                stderr().write(&read, "B").dispose();
                 eprint(Buffer!::new().put("C"));
-                stderr().write(&cx, Str::from_static(&cx, "D")).finish();
-                cx.destroy();
+                stderr().write(&cx, Str::from_static(&cx, "D")).dispose();
+                cx.dispose();
             }''')
         self.assertEqual((result.stdout, result.stderr, result.returncode), ("abcd", "ABCD", 0))
 
@@ -1183,7 +1215,7 @@ class StdRuntimeTests(unittest.TestCase):
                 var sr = StaticRead::new();
                 match File!::open_read(&sr, "/nonexistent/kursal") {
                     Result::Ok(f) => {
-                        let closed = f.close();
+                        let closed = f.dispose();
                         Error::io()
                     },
                     Result::Err(e) => e,
@@ -1217,7 +1249,7 @@ class StdRuntimeTests(unittest.TestCase):
                 var exists 'k. cx = Domain!::new(std::process::hash_seed());
                 var cx = cx;
                 let word = Str::from_static(&cx, "text");
-                let printed = stdout().put("output ").put(1u8).put(" ").write(&cx, word).put("\n").finish();
+                let printed = stdout().put("output ").put(1u8).put(" ").write(&cx, word).put("\n").dispose();
                 print(Buffer!::new().put("buffer ").put(2u16).put(" ").write(&sr, "static").put("\n"));
                 let (fixed, status) = FixedWriter!::new(9usize).put("fixed ").put(345u32).write(&sr, "dropped").finish();
                 let full = match status {
@@ -1229,7 +1261,7 @@ class StdRuntimeTests(unittest.TestCase):
                 let (out, cx) = ReadingWriter!::new(Buffer!::new(), cx).put("reading ").put(true).put(" ").write(&sr, "x").finish();
                 var cx = cx;
                 print(out.put(" ").write(&cx, word).put("\n"));
-                cx.destroy();
+                cx.dispose();
                 if printed.is_ok() && full && count == 12usize { 0 } else { 1 }
             }''', stdout="output 1 text\nbuffer 2 static\nfixed 345\nreading true x text\n")
 
@@ -1266,7 +1298,7 @@ class StdRuntimeTests(unittest.TestCase):
                 f"{x}".write(out)
             }
             fn main() {
-                show(Buffer!::new(), "text").destroy();
+                show(Buffer!::new(), "text").dispose();
             }''', r"Format\[Str\['static\], Buffer!\]")
 
     def test_branded_text_formats_through_the_lent_context(self):
@@ -1282,16 +1314,16 @@ class StdRuntimeTests(unittest.TestCase):
                 var exists 'b. (tag, bytes, restore) = Buffer!::new().put(42u32).open();
                 let digits = bytes.as_str();
                 var text = f"[{digits}]".write(&tag, Buffer!::new());
-                restore.restore(tag).destroy();
+                restore.restore(tag).dispose();
                 var exists 'k. cx = Domain!::new(std::process::hash_seed());
                 var { tag: t, arena } = cx;
                 let zs = (&arena.alloc_slice(&t, 3usize, b'z')).as_str();
                 var cx = Domain!.{ tag: t, arena };
                 let planted = Str::from_static(&cx, "planted");
                 let line = f"{&text} {zs} {planted}\n".write(&cx, Buffer!::new());
-                text.destroy();
+                text.dispose();
                 print(line);
-                cx.destroy();
+                cx.dispose();
             }''', stdout="[42] zzz planted\n")
 
     def test_print_reports_a_failed_write(self):
@@ -1368,25 +1400,25 @@ class StdRuntimeTests(unittest.TestCase):
                         var input = input;
                         let line = match &input.read_line() {
                             Result::Ok(found) => match found {
-                                Option::Some(text) => { text.destroy(); 4 },
+                                Option::Some(text) => { text.dispose(); 4 },
                                 Option::None => 0,
                             },
                             Result::Err(e) => 5,
                         };
                         match input.finish() {
-                            Result::Ok(rest) => { rest.destroy(); line },
+                            Result::Ok(rest) => { rest.dispose(); line },
                             Result::Err(e) => 5,
                         }
                     },
                     Result::Err(e) => 5,
                 };
-                let written = out.finish().is_ok();
+                let written = out.dispose().is_ok();
                 let reader = match File!::open_read(&sr, "owned.txt") {
                     Result::Ok(f) => f.input(),
                     Result::Err(e) => return 6,
                 };
                 let length = match reader.read_to_end() {
-                    Result::Ok(text) => { var text = text; let n = &text.len(); text.destroy(); n },
+                    Result::Ok(text) => { var text = text; let n = &text.len(); text.dispose(); n },
                     Result::Err(e) => 0usize,
                 };
                 if !written { 2 } else if !printed { 3 } else if line != 0 { line } else if length != 15usize { 7 } else { 0 }
@@ -1420,7 +1452,7 @@ class StdRuntimeTests(unittest.TestCase):
                     }
                 }
                 match input.finish() {
-                    Result::Ok(rest) => rest.destroy(),
+                    Result::Ok(rest) => rest.dispose(),
                     Result::Err(e) => return 8,
                 }
                 lines
@@ -1453,7 +1485,7 @@ class StdRuntimeTests(unittest.TestCase):
                                 var text = text;
                                 let n = &text.len();
                                 if n > longest { longest = n; }
-                                text.destroy();
+                                text.dispose();
                                 lines = lines + 1u64;
                             },
                             Option::None => { reading = false; },
@@ -1462,7 +1494,7 @@ class StdRuntimeTests(unittest.TestCase):
                     }
                 }
                 match input.finish() {
-                    Result::Ok(rest) => rest.destroy(),
+                    Result::Ok(rest) => rest.dispose(),
                     Result::Err(e) => return 1,
                 }
                 let reads = unsafe probe_reads();
@@ -1478,7 +1510,7 @@ class StdRuntimeTests(unittest.TestCase):
                 fn main() -> i32 {
                     match stdin() {
                         Result::Ok(input) => match input.read_to_end() {
-                            Result::Ok(text) => { text.destroy(); 1 },
+                            Result::Ok(text) => { text.dispose(); 1 },
                             Result::Err(e) => e.errno,
                         },
                         Result::Err(e) => 1,
@@ -1497,13 +1529,13 @@ class StdRuntimeTests(unittest.TestCase):
             fn main() -> i32 {
                 var b = Buffer!::with_capacity(0usize).write_byte(b'a').put("bc");
                 let n = &b.len();
-                b.destroy();
+                b.dispose();
                 var z = Buffer!::new_zeroed(0usize);
                 var c = &z.clone();
                 var c = c.write_byte(b'x');
                 let m = &c.len();
-                z.destroy();
-                c.destroy();
+                z.dispose();
+                c.dispose();
                 if n == 3usize && m == 1usize { 0 } else { 1 }
             }''')
 
@@ -1519,7 +1551,7 @@ class StdRuntimeTests(unittest.TestCase):
                 let parts = ArenaVec::split(&cx, text, Str::from_static(&cx, ","));
                 let status = if whole.len(&cx) == 1usize && whole.at(&cx, 0usize).len() == 3usize
                     && parts.len(&cx) == 2usize { 0 } else { 1 };
-                cx.destroy();
+                cx.dispose();
                 status
             }''')
 
@@ -1553,7 +1585,7 @@ class StdRuntimeTests(unittest.TestCase):
                 if map.positions(&cx) > 1000usize || !is(map.key_at(&cx, 0usize), 1u32) {
                     bad = bad + 2i32;
                 }
-                cx.destroy();
+                cx.dispose();
                 bad
             }''')
 
@@ -1583,7 +1615,7 @@ class StdRuntimeTests(unittest.TestCase):
                 churn(&cx, map, 1000u32, 1001000u32);
                 let taken = unsafe probe_allocated() - before;
                 let live = map.len(&cx);
-                cx.destroy();
+                cx.dispose();
                 if live > 8usize { 1 } else if taken != 0u64 { 2 } else { 0 }
             }''', counted=True)
 
@@ -1623,7 +1655,7 @@ class StdRuntimeTests(unittest.TestCase):
                 let kept = (&map.get(&k3)).unwrap_or(0u32) == 7u32 && &map.at(&k3) == 7u32;
                 let present = &map.contains(&k3) && !&map.contains(&k1);
                 let n = &map.len();
-                map.destroy_with(drop_entry);
+                map.dispose_with(drop_entry);
                 if replaced && removed == 3i32 && kept && present && n == 2997usize { 0 } else { 1 }
             }''')
 
@@ -1657,7 +1689,7 @@ class StdRuntimeTests(unittest.TestCase):
             fn main() -> i32 {
                 var exists 'k. cx = Domain!::new(std::process::hash_seed());
                 let listed = lists(&cx);
-                cx.destroy();
+                cx.dispose();
                 var b = Buffer!::new();
                 var j = 0usize;
                 while j < 1000000usize {
@@ -1668,7 +1700,7 @@ class StdRuntimeTests(unittest.TestCase):
                 var cur = Cursor::new(bytes.as_str());
                 let run = &cur.take_while(&tag, is_a);
                 let beyond = cur.peek_at(&tag, 18446744073709551615usize);
-                restore.restore(tag).destroy();
+                restore.restore(tag).dispose();
                 if listed && run.len() == 1000000usize && beyond.is_none() { 0 } else { 1 }
             }''')
 
@@ -1765,7 +1797,7 @@ class StdRuntimeTests(unittest.TestCase):
             let text = unsafe Str::from_raw_parts(&tag, p, n);
             let d = text.at(&tag, 1usize);
             let status = if a == 3u32 && b == 4u32 && c == b'p' && d == b'q' { MISS } else { 1 };
-            restore.restore(tag).destroy();
+            restore.restore(tag).dispose();
             status
         }'''
 
@@ -1823,11 +1855,11 @@ class StdRuntimeTests(unittest.TestCase):
                 var exists 'b. (bt, bs, br) = bad.open();
                 var text = encode(encode(encode(Buffer!::new(), 233u32), 128512u32), 55296u32);
                 let n = &text.len();
-                text.destroy();
+                text.dispose();
                 let utf8 = validate(&gt, gs) && !validate(&bt, bs) && width(55296u32) == 0usize && width(128u32) == 2usize
                     && width(1114112u32) == 0usize && n == 2usize + 4usize + 3usize;
-                gr.restore(gt).destroy();
-                br.restore(bt).destroy();
+                gr.restore(gt).dispose();
+                br.restore(bt).dispose();
                 let empty: Str['static] = "";
                 let slices = empty.is_empty() && !"a".is_empty();
                 var store = Buffer!::new_zeroed(12usize);
@@ -1838,7 +1870,7 @@ class StdRuntimeTests(unittest.TestCase):
                 let arrays = &array.at(1usize) == 7u32 && (&array.get(3usize)).is_none() && &array.len() == 3usize
                     && missed.is_err() && old.is_ok();
                 let (pb, pn) = array.into_parts();
-                store.destroy();
+                store.dispose();
                 if mem && order && results && pointers && tuples && utf8 && slices && arrays { 0 } else { 1 }
             }''')
 
@@ -1870,13 +1902,13 @@ class StdRuntimeTests(unittest.TestCase):
                 for b in &bit {
                     count = count + 1usize;
                 }
-                restore.restore(bit.finish()).destroy();
+                restore.restore(bit.finish()).dispose();
                 (cx, sum == 123u32 && count == 11usize)
             }
             fn main() -> i32 {
                 let exists 'k. cx = Domain!::new(std::process::hash_seed());
                 let (cx, ok) = run(cx);
-                cx.destroy();
+                cx.dispose();
                 if ok { 0 } else { 1 }
             }''')
 
@@ -1938,7 +1970,7 @@ class StdRuntimeTests(unittest.TestCase):
                     std::option::Option::Some(at) => { at.set(&tag, b'#'); at.copy(&tag) },
                     std::option::Option::None => 0u8,
                 };
-                restore.restore(tag).destroy();
+                restore.restore(tag).dispose();
                 if second == b'k' && trimmed && searched && written == b'#' { 0 } else { 1 }
             }''')
 
@@ -1953,7 +1985,7 @@ class StdRuntimeTests(unittest.TestCase):
                     std::option::Option::Some(at) => at.set(&root, b'#'),
                     std::option::Option::None => (),
                 }
-                restore.restore(back.resume(root)).destroy();
+                restore.restore(back.resume(root)).dispose();
                 0
             }''', "no instance of Access")
 
@@ -1977,8 +2009,8 @@ class StdRuntimeTests(unittest.TestCase):
                 let same = key_hash(&tag, text, seed) == key_hash(&sr, literal, seed) && key_hash(&cx, planted, seed) == key_hash(&sr, literal, seed)
                     && key_eq(&cx, planted, Str::from_static(&cx, "name")) && !key_eq(&cx, planted, Str::from_static(&cx, "nam"))
                     && HashIn[Str['b], Exclusive!['b]]::hash_in(&tag, text, HashState::new(seed)).finish() == key_hash(&tag, text, seed);
-                cx.destroy();
-                restore.restore(tag).destroy();
+                cx.dispose();
+                restore.restore(tag).dispose();
                 if same { 0 } else { 1 }
             }''')
 
@@ -2010,7 +2042,7 @@ class StdRuntimeTests(unittest.TestCase):
                 var sr = StaticRead::new();
                 let seed = Seed::new(''' + f"{seed[0]}u64, {seed[1]}u64" + ''');
                 var out = stdout();
-''' + lines + '''                out.finish()
+''' + lines + '''                out.dispose()
             }''', stdout="".join(f"{siphash13(seed, words)}\n" for _, words in cases))
 
     def test_keys_that_collide_under_a_multiply_add_hash_do_not_collide(self):
@@ -2043,7 +2075,7 @@ class StdRuntimeTests(unittest.TestCase):
                     }
                     var exists 'k. (tag, bytes, restore) = key.open();
                     let bucket = (key_hash(&tag, bytes.as_str(), seed) % 4096u64) as usize;
-                    restore.restore(tag).destroy();
+                    restore.restore(tag).dispose();
                     let before = &counts.at(bucket);
                     let n = before + 1u32;
                     &counts.set(bucket, n);
@@ -2052,7 +2084,7 @@ class StdRuntimeTests(unittest.TestCase):
                     }
                     i = i + 1usize;
                 }
-                counts.destroy();
+                counts.dispose();
                 most
             }
             fn apart(seed: Seed) -> bool {
@@ -2071,7 +2103,7 @@ class StdRuntimeTests(unittest.TestCase):
                 out = f"{most_in_one_bucket(s0)} {most_in_one_bucket(s1)} {most_in_one_bucket(s2)} {most_in_one_bucket(s3)}\\n".write(out);
                 let all_apart = if apart(s0) && apart(s1) && apart(s2) && apart(s3) { 1u32 } else { 0u32 };
                 out = f"{all_apart}\\n".write(out);
-                out.finish()
+                out.dispose()
             }''')
         self.assertEqual(result.returncode, 0, result.stderr[:500])
         loads, apart = result.stdout.splitlines()
@@ -2095,7 +2127,7 @@ class StdRuntimeTests(unittest.TestCase):
                 let second = key_hash(&sr, "a fixed string", hash_seed());
                 var out = stdout();
                 out = f"{first} {second}\\n".write(out);
-                out.finish()
+                out.dispose()
             }'''
         runs = []
         for _ in range(2):
@@ -2122,12 +2154,12 @@ class StdRuntimeTests(unittest.TestCase):
                 let old = &m.insert(7u64, 8u64);
                 var k = 7u64;
                 let seven = &m.at(&k);
-                m.destroy();
+                m.dispose();
                 var exists 'k. cx = Domain!::new(seed);
                 let a: ArenaMap[u32, u32, 'k] = ArenaMap::new(&cx);
                 let none = a.insert(&cx, 1u32, 2u32);
                 let two = a.at(&cx, 1u32);
-                cx.destroy();
+                cx.dispose();
                 (seven + (two as u64)) as i32
             }'''
         with tempfile.TemporaryDirectory(prefix="kursal-std-") as base:
@@ -2187,7 +2219,7 @@ class StdRuntimeTests(unittest.TestCase):
                 let truncated = &v.len() == 2usize && !&v.is_empty();
                 &v.clear();
                 let cleared = &v.is_empty();
-                v.destroy();
+                v.dispose();
                 var w = OwnedVec!::new[u32]();
                 &w.push(5u32);
                 &w.push(1u32);
@@ -2199,8 +2231,8 @@ class StdRuntimeTests(unittest.TestCase):
                 &u.push(4u32);
                 &u.sort_unstable();
                 let sorted = &w.at(0usize) == 1u32 && &w.at(2usize) == 5u32 && &u.at(1usize) == 4u32;
-                w.destroy();
-                u.destroy();
+                w.dispose();
+                u.dispose();
                 if stable && set && truncated && cleared && sorted { 0 } else { 1 }
             }''')
 
@@ -2211,7 +2243,7 @@ class StdRuntimeTests(unittest.TestCase):
                 var v = OwnedVec!::new[u32]();
                 &v.push(1u32);
                 let x = &v.at(1usize);
-                v.destroy();
+                v.dispose();
                 0
             }''')
         self.assertLess(result.returncode, 0)
@@ -2241,7 +2273,7 @@ class StdRuntimeTests(unittest.TestCase):
                 let none2 = &m.insert(3u32, 30u32);
                 &m.clear();
                 let cleared = &m.is_empty() && &m.len() == 0usize;
-                m.destroy();
+                m.dispose();
                 if replaced && looked && found && with && removed && empty && cleared { 0 } else { 1 }
             }''')
 
@@ -2266,12 +2298,11 @@ class StdRuntimeTests(unittest.TestCase):
                 tag = cap;
                 if bumped.is_none() {
                     match &m.insert(Buffer!::new().write(&tag, word), 1u64) {
-                        Option::Some(old) => { let (k, v) = old; k.destroy(); },
+                        Option::Some(old) => { let (k, v) = old; k.dispose(); },
                         Option::None => (),
                     }
                 }
             }
-            fn drop_entry(k: Buffer!, v: u64) { k.destroy(); }
             fn main() -> i32 {
                 var m = OwnedMap!::new[Buffer!, u64](std::process::hash_seed());
                 var exists 'b. (tag, bytes, restore) = Buffer!::new().put("to be or not to be again").open();
@@ -2306,18 +2337,18 @@ class StdRuntimeTests(unittest.TestCase):
                     }
                 });
                 let before = &m.len();
-                &m.clear_with(drop_entry);
+                &m.clear();
                 let cleared = &m.is_empty() && (&m.find(&probe)).is_none();
                 let { cap, bytes } = probe;
                 var tag = cap;
                 count(&m, &tag, text.skip(19usize));
                 let after = &m.len();
-                restore.restore(tag).destroy();
-                m.destroy_with(drop_entry);
+                restore.restore(tag).dispose();
+                m.dispose();
                 let (sum, letters) = total;
                 var exists 's. (stag, sbytes, srestore) = shown.open();
                 let one = sbytes.as_str().is(&stag, "to=104");
-                srestore.restore(stag).destroy();
+                srestore.restore(stag).dispose();
                 if to == 2u64 && doubled == 2u64 && sum == 8u64 && letters == 9usize && one && before == 4usize && cleared && after == 1usize { 0 } else { 1 }
             }''')
 
@@ -2336,7 +2367,7 @@ class StdRuntimeTests(unittest.TestCase):
                 let again = &m.insert(7u32, 1u32);
                 var seven = 7u32;
                 let found = &m.at(&seven) == 1u32 && &m.len() == 1usize;
-                m.destroy();
+                m.dispose();
                 if empty && found { 0 } else { 1 }
             }''')
 
@@ -2348,7 +2379,7 @@ class StdRuntimeTests(unittest.TestCase):
             use std::fmt::Writer;
             use std::option::Option;
             fn label(n: u64) -> Buffer! { Buffer!::new().put(n) }
-            fn drop(b: Buffer!) { b.destroy(); }
+            fn drop(b: Buffer!) { b.dispose(); }
             fn main() -> i32 {
                 var v = OwnedVec!::new[Buffer!]();
                 &v.insert(0usize, label(1u64));
@@ -2358,11 +2389,11 @@ class StdRuntimeTests(unittest.TestCase):
                 &v.swap(0usize, 3usize);
                 &v.reverse();
                 let taken = match &v.remove(1usize) {
-                    Option::Some(b) => { var b = b; let n = &b.len(); b.destroy(); n },
+                    Option::Some(b) => { var b = b; let n = &b.len(); b.dispose(); n },
                     Option::None => 9usize,
                 };
                 let missed = match &v.remove(7usize) {
-                    Option::Some(b) => { b.destroy(); false },
+                    Option::Some(b) => { b.dispose(); false },
                     Option::None => true,
                 };
                 var shown = Buffer!::new();
@@ -2372,20 +2403,20 @@ class StdRuntimeTests(unittest.TestCase):
                         Option::None => (),
                     }
                 }
-                v.destroy_with(drop);
+                v.dispose_with(drop);
                 var n = OwnedVec!::new[u32]();
                 &n.push(5u32);
                 &n.push(6u32);
                 &n.push(7u32);
                 let copies = (&n.first()).unwrap_or(0u32) == 5u32 && &n.contains(6u32) && !&n.contains(8u32);
-                n.destroy();
+                n.dispose();
                 var exists 'k. (tag, raw) = Vec!::new[u32]();
                 var exists 'k2. (tag, raw) = raw.push(tag, 4u32);
                 let branded = (&raw.get(&tag, 0usize)).unwrap_or(0u32) == 4u32 && &raw.at(&tag, 0usize) == 4u32 && (&raw.get(&tag, 1usize)).is_none();
-                raw.destroy(tag);
+                raw.dispose(tag);
                 var exists 'b. (btag, bytes, restore) = shown.open();
                 let order = bytes.as_str().is(&btag, "310");
-                restore.restore(btag).destroy();
+                restore.restore(btag).dispose();
                 if taken == 1usize && missed && order && copies && branded { 0 } else { 1 }
             }''')
 
@@ -2395,7 +2426,7 @@ class StdRuntimeTests(unittest.TestCase):
             fn main() -> i32 {
                 var v = OwnedVec!::new[u32]();
                 &v.insert(1usize, 5u32);
-                v.destroy();
+                v.dispose();
                 0
             }''')
         self.assertLess(result.returncode, 0)
@@ -2428,7 +2459,7 @@ class StdRuntimeTests(unittest.TestCase):
                     i = i + 1u64;
                 }
                 let made = unsafe probe_allocations() - before;
-                m.destroy();
+                m.dispose();
                 if hits != 55000u64 { 1 } else if made != 0u64 { 2 } else { 0 }
             }''', counted=True)
 
@@ -2462,7 +2493,7 @@ class StdRuntimeTests(unittest.TestCase):
             fn main() -> i32 {
                 var exists 'k. cx = Domain!::new(std::process::hash_seed());
                 let ok = check(&cx);
-                cx.destroy();
+                cx.dispose();
                 if ok { 0 } else { 1 }
             }''')
 
@@ -2499,7 +2530,7 @@ class StdRuntimeTests(unittest.TestCase):
             fn main() -> i32 {
                 var exists 'k. cx = Domain!::new(std::process::hash_seed());
                 let ok = check(&cx);
-                cx.destroy();
+                cx.dispose();
                 if ok { 0 } else { 1 }
             }''')
 
@@ -2528,7 +2559,7 @@ class StdRuntimeTests(unittest.TestCase):
             fn main() -> i32 {
                 var exists 'k. cx = Domain!::new(std::process::hash_seed());
                 let ok = check(&cx);
-                cx.destroy();
+                cx.dispose();
                 if ok { 0 } else { 1 }
             }''')
 
@@ -2555,7 +2586,7 @@ class StdRuntimeTests(unittest.TestCase):
             fn main() -> i32 {
                 var exists 'k. cx = Domain!::new(std::process::hash_seed());
                 let ok = check(&cx);
-                cx.destroy();
+                cx.dispose();
                 if ok { 0 } else { 1 }
             }''')
 
@@ -2604,7 +2635,7 @@ class StdRuntimeTests(unittest.TestCase):
             fn main() -> i32 {
                 var exists 'k. cx = Domain!::new(std::process::hash_seed());
                 let ok = check(&cx);
-                cx.destroy();
+                cx.dispose();
                 if ok { 0 } else { 1 }
             }''')
 
@@ -2640,7 +2671,7 @@ class StdRuntimeTests(unittest.TestCase):
             fn main() -> i32 {
                 var exists 'k. cx = Domain!::new(std::process::hash_seed());
                 let ok = check(&cx);
-                cx.destroy();
+                cx.dispose();
                 if ok { 0 } else { 1 }
             }''')
 
@@ -2656,7 +2687,7 @@ class StdRuntimeTests(unittest.TestCase):
                     List::Cell(r) => 1,
                     List::Empty => 0,
                 };
-                cx.destroy();
+                cx.dispose();
                 cells
             }''', "the shape of alloc::collections::list::List is not exposed here")
 
@@ -2671,7 +2702,7 @@ class StdRuntimeTests(unittest.TestCase):
                 let m = &b.len();
                 var b = b.clear();
                 let z = &b.len();
-                b.destroy();
+                b.dispose();
                 if n == 3usize && m == 3usize && z == 0usize { 0 } else { 1 }
             }''')
 

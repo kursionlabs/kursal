@@ -36,13 +36,22 @@ use core::fmt::Writer;
 /// Growable byte buffer with an explicit owner and initialized length.
 ///
 /// Restricted: no other module can write the literal, which would otherwise
-/// let it wrap any pointer (say, one read off a live `Slice`) and `destroy`
-/// it -- an arbitrary `free` with no `unsafe`. Adopting storage requires
+/// let it wrap any pointer (say, one read off a live `Slice`) and `dispose`
+/// of it -- an arbitrary `free` with no `unsafe`. Adopting storage requires
 /// an owned `Uninit!` and an explicit claim about which bytes are initialized.
 struct Buffer! {
     ptr: *u8,
     len: usize,
     cap: usize,
+}
+
+/// Frees the buffer. Every `Buffer!` must reach this, or be handed on,
+/// before its function returns.
+instance Disposable[Buffer! -> ()] {
+    fn dispose(b: Buffer!) -> () {
+        let { ptr: p, len: n, cap: c } = b;
+        Disposable::dispose(unsafe HeapAllocator::adopt_raw(p))
+    }
 }
 
 /// The way back from `Buffer!::open` to a growable `Buffer!`. Carries `cap`
@@ -199,7 +208,7 @@ impl Buffer! {
 
     /// Address of the first byte, valid until the next grow. Caller: uses it
     /// only for the buffer's first `len` bytes, and not after the next grow
-    /// or `destroy`.
+    /// or `dispose`.
     unsafe fn as_ptr(&self) -> *u8 {
         let { ptr: p, len: n, cap: c } = self;
         self = Buffer!.{ ptr: p, len: n, cap: c };
@@ -211,7 +220,7 @@ impl Buffer! {
     /// only until the next grow. Takes `&self` because a linear buffer must
     /// survive the call so the caller can `commit` afterwards. Caller: writes
     /// no further than the room `reserve` guaranteed, and stops using the
-    /// pointer at the next grow or `destroy`.
+    /// pointer at the next grow or `dispose`.
     unsafe fn tail_ptr(&self) -> *u8 {
         let { ptr: p, len: n, cap: c } = self;
         let addr = unsafe offset(p, n);
@@ -239,13 +248,6 @@ impl Buffer! {
         let past_cap = new_len > c;
         let g: () = if past_cap { unsafe abort() } else { () };
         Buffer!.{ ptr: p, len: new_len, cap: c }
-    }
-
-    /// Frees the buffer. Every `Buffer!` must reach this, or be handed on,
-    /// before its function returns.
-    fn destroy(self) -> () {
-        let { ptr: p, len: n, cap: c } = self;
-        HeapAllocator::drop(unsafe HeapAllocator::adopt_raw(p))
     }
 
     /// A branded view of the buffer's bytes, with its capability and the

@@ -87,6 +87,22 @@ exposed enum Stdio! {
     File(File!),
 }
 
+/// Closes the file of a `File`, which the child has a copy of by now;
+/// nothing for the others. Used by `Command!::spawn`; not meant for
+/// direct use.
+instance Disposable[Stdio! -> ()] {
+    fn dispose(stdio: Stdio!) -> () {
+        match stdio {
+            File(f) => {
+                let closed = f.dispose();
+            },
+            Inherit => (),
+            Null => (),
+            Pipe => (),
+        }
+    }
+}
+
 impl Stdio! {
     /// What the C runtime's spawn reads for the stream: the descriptor to
     /// copy, or a negative code for the other ways (process.c's
@@ -104,20 +120,6 @@ impl Stdio! {
         };
         self = stdio;
         code
-    }
-
-    /// Closes the file of a `File`, which the child has a copy of by now;
-    /// nothing for the others. Used by `Command!::spawn`; not meant for
-    /// direct use.
-    fn close(self) {
-        match self {
-            File(f) => {
-                let closed = f.close();
-            },
-            Inherit => (),
-            Null => (),
-            Pipe => (),
-        }
     }
 }
 
@@ -141,6 +143,23 @@ struct Command! {
     stdin: Stdio!,
     stdout: Stdio!,
     stderr: Stdio!,
+}
+
+/// Frees a command that is not run, closing the files given as its
+/// streams.
+instance Disposable[Command! -> ()] {
+    fn dispose(command: Command!) -> () {
+        let { line, count, env, env_ops, env_clear, dir, stdin, stdout, stderr } = command;
+        line.dispose();
+        env.dispose();
+        match dir {
+            Some(path) => path.dispose(),
+            None => (),
+        }
+        stdin.dispose();
+        stdout.dispose();
+        stderr.dispose();
+    }
 }
 
 impl Command! {
@@ -196,7 +215,7 @@ impl Command! {
     fn current_dir(self, &cx: C, path: S) -> Command! {
         let { dir, ..rest } = self;
         match dir {
-            Some(old) => old.destroy(),
+            Some(old) => old.dispose(),
             None => (),
         }
         Command!.{ dir: Option::Some.(c_string(&cx, path)), ..rest }
@@ -206,7 +225,7 @@ impl Command! {
     /// other end is `Child!::take_stdin`'s, for this process to write.
     fn stdin(self, stdio: Stdio!) -> Command! {
         let { stdin, ..rest } = self;
-        stdin.close();
+        stdin.dispose();
         Command!.{ stdin: stdio, ..rest }
     }
 
@@ -214,7 +233,7 @@ impl Command! {
     /// other end is `Child!::take_stdout`'s, for this process to read.
     fn stdout(self, stdio: Stdio!) -> Command! {
         let { stdout, ..rest } = self;
-        stdout.close();
+        stdout.dispose();
         Command!.{ stdout: stdio, ..rest }
     }
 
@@ -222,7 +241,7 @@ impl Command! {
     /// other end is `Child!::take_stderr`'s, for this process to read.
     fn stderr(self, stdio: Stdio!) -> Command! {
         let { stderr, ..rest } = self;
-        stderr.close();
+        stderr.dispose();
         Command!.{ stderr: stdio, ..rest }
     }
 
@@ -277,15 +296,15 @@ impl Command! {
         // and `stderr` hold, open until they are closed below.
         let pid = unsafe kur_libc_process_spawn(p, n, count, e, en, env_ops, if env_clear { 1u8 } else { 0u8 }, d, dn, unsafe (streams as *i32));
         let (child_in, child_out, child_err) = unsafe *streams;
-        line.destroy();
-        env.destroy();
+        line.dispose();
+        env.dispose();
         match dir {
-            Some(path) => path.destroy(),
+            Some(path) => path.dispose(),
             None => (),
         }
-        stdin.close();
-        stdout.close();
-        stderr.close();
+        stdin.dispose();
+        stdout.dispose();
+        stderr.dispose();
         if pid < 0i64 {
             Result::Err.(Error.{ errno: (0i64 - pid) as i32 })
         } else {
@@ -293,21 +312,6 @@ impl Command! {
             // descriptor of its own, and -1 for the other streams.
             Result::Ok.(Child!.{ pid, stdin: unsafe pipe_end(child_in), stdout: unsafe pipe_end(child_out), stderr: unsafe pipe_end(child_err) })
         }
-    }
-
-    /// Frees a command that is not run, closing the files given as its
-    /// streams.
-    fn destroy(self) {
-        let { line, count, env, env_ops, env_clear, dir, stdin, stdout, stderr } = self;
-        line.destroy();
-        env.destroy();
-        match dir {
-            Some(path) => path.destroy(),
-            None => (),
-        }
-        stdin.close();
-        stdout.close();
-        stderr.close();
     }
 }
 
@@ -438,15 +442,15 @@ impl Child! {
         let exit = exit_of(unsafe kur_libc_process_wait(pid, 1u8));
         match read {
             Err(e) => {
-                out.destroy();
-                err.destroy();
+                out.dispose();
+                err.dispose();
                 Result::Err.(e)
             },
             Ok(nothing) => match exit {
                 Ok(exit) => Result::Ok.(Captured!.{ exit, stdout: out, stderr: err }),
                 Err(e) => {
-                    out.destroy();
-                    err.destroy();
+                    out.dispose();
+                    err.dispose();
                     Result::Err.(e)
                 },
             },
@@ -514,7 +518,7 @@ fn read_some(end: Option[File!], &into: Buffer!, &failed: Option[Error]) -> Opti
                     failed = Option::Some.(e);
                 },
             }
-            let closed = f.close();
+            let closed = f.dispose();
             Option::None
         },
     }
@@ -540,7 +544,7 @@ fn descriptor_of(&end: Option[File!]) -> i32 {
 fn close_end(end: Option[File!]) {
     match end {
         Some(f) => {
-            let closed = f.close();
+            let closed = f.dispose();
         },
         None => (),
     }

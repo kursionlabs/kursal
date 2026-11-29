@@ -208,13 +208,13 @@ unsafe fn write_all(fd: i32, ptr: *u8, len: usize) -> Result[(), Error] {
 /// `print(f"{n} files\n")`. Returns an I/O error on failure.
 forall T where Printable[T, Output!].
 fn print(x: T) -> Result[(), Error] {
-    stdout().put(x).finish()
+    stdout().put(x).dispose()
 }
 
 /// Prints `x` to standard error, as `print` does to standard output.
 forall T where Printable[T, Output!].
 fn eprint(x: T) -> Result[(), Error] {
-    stderr().put(x).finish()
+    stderr().put(x).dispose()
 }
 
 // --------------------------------------------------------------- input --
@@ -257,7 +257,7 @@ unsafe fn read_to_end_from(fd: i32, b: Buffer!) -> Result[Buffer!, Error] {
                 return Result::Ok.(b);
             },
             Err(e) => {
-                b.destroy();
+                b.dispose();
                 return Result::Err.(e);
             },
         }
@@ -281,6 +281,20 @@ unsafe fn read_to_end_from(fd: i32, b: Buffer!) -> Result[Buffer!, Error] {
 enum Source! {
     Stdin,
     File(File!),
+}
+
+/// Gives standard input back, or closes the file and reports a failed
+/// `close(2)`.
+instance Disposable[Source! -> Result[(), Error]] {
+    fn dispose(source: Source!) -> Result[(), Error] {
+        match source {
+            Stdin => {
+                unsafe kur_libc_stdin_release();
+                Result::Ok.(())
+            },
+            File(f) => f.dispose(),
+        }
+    }
 }
 
 impl Source! {
@@ -317,18 +331,6 @@ impl Source! {
         };
         self = source;
         room
-    }
-
-    /// Gives standard input back, or closes the file and reports a failed
-    /// `close(2)`.
-    fn finish(self) -> Result[(), Error] {
-        match self {
-            Stdin => {
-                unsafe kur_libc_stdin_release();
-                Result::Ok.(())
-            },
-            File(f) => f.close(),
-        }
     }
 }
 
@@ -392,7 +394,7 @@ impl Input! {
             match unsafe read_into(fd, &buf, room) {
                 Err(e) => {
                     self = Input!.{ source, ahead: Option::Some.(buf), start };
-                    line.destroy();
+                    line.dispose();
                     return Result::Err.(e);
                 },
                 Ok(got) => if got == 0usize {
@@ -400,7 +402,7 @@ impl Input! {
                     if &line.len() > 0usize {
                         return Result::Ok.(Option::Some.(line));
                     }
-                    line.destroy();
+                    line.dispose();
                     return Result::Ok.(Option::None);
                 },
             }
@@ -424,7 +426,7 @@ impl Input! {
         let all = match &source.room() {
             Err(e) => {
                 match ahead {
-                    Some(buf) => buf.destroy(),
+                    Some(buf) => buf.dispose(),
                     None => (),
                 }
                 Result::Err.(e)
@@ -439,11 +441,11 @@ impl Input! {
                 unsafe read_to_end_from(fd, rest)
             },
         };
-        match source.finish() {
+        match source.dispose() {
             Ok(nothing) => all,
             Err(e) => match all {
                 Ok(read) => {
-                    read.destroy();
+                    read.dispose();
                     Result::Err.(e)
                 },
                 Err(failed) => Result::Err.(failed),
@@ -514,10 +516,10 @@ impl Input! {
             Some(buf) => rest_of(buf, start, 0usize),
             None => Buffer!::with_capacity(0usize),
         };
-        match source.finish() {
+        match source.dispose() {
             Ok(nothing) => Result::Ok.(rest),
             Err(e) => {
-                rest.destroy();
+                rest.dispose();
                 Result::Err.(e)
             },
         }
@@ -532,7 +534,7 @@ fn rest_of(buf: Buffer!, start: usize, room: usize) -> Buffer! {
     let p = unsafe &buf.as_ptr();
     // `p[start..n)` are bytes `buf` holds, and `buf` is freed after the copy.
     let rest = unsafe Writer[Buffer!]::write_raw(Buffer!::with_capacity(n - start + room), unsafe offset(p, start), n - start);
-    buf.destroy();
+    buf.dispose();
     rest
 }
 
@@ -560,6 +562,23 @@ struct File! {
     fd: i32,
 }
 
+/// Closes the descriptor.
+///
+/// The terminal operation: the checker requires every `File!` to reach
+/// `close`. The `File!` is consumed even when `close(2)` fails, which is
+/// reported with its errno.
+instance Disposable[File! -> Result[(), Error]] {
+    fn dispose(file: File!) -> Result[(), Error] {
+        let { fd } = file;
+        let status = unsafe kur_libc_fs_close(fd);
+        if status != 0i32 {
+            Result::Err.(Error.{ errno: status })
+        } else {
+            Result::Ok.(())
+        }
+    }
+}
+
 impl File! {
     /// Opens the file at `path`, any byte view read through `cx`,
     /// read-only. Safe: the descriptor it wraps is always one this call
@@ -571,7 +590,7 @@ impl File! {
         let p = unsafe &text.as_ptr();
         // `p` holds the path's `len` bytes and a NUL.
         let fd = unsafe kur_libc_fs_open_read(p, &text.len() - 1usize);
-        text.destroy();
+        text.dispose();
         if fd < 0i32 {
             Result::Err.(Error.{ errno: 0i32 - fd })
         } else {
@@ -586,7 +605,7 @@ impl File! {
         var text = c_string(&cx, path);
         let p = unsafe &text.as_ptr();
         let fd = unsafe kur_libc_fs_create(p, &text.len() - 1usize);
-        text.destroy();
+        text.dispose();
         if fd < 0i32 {
             Result::Err.(Error.{ errno: 0i32 - fd })
         } else {
@@ -600,21 +619,6 @@ impl File! {
     /// `HeapAllocator::adopt_raw` obligation, for descriptors.
     unsafe fn adopt(fd: i32) -> File! {
         File!.{ fd }
-    }
-
-    /// Closes the descriptor.
-    ///
-    /// The terminal operation: the checker requires every `File!` to reach
-    /// `close`. The `File!` is consumed even when `close(2)` fails, which is
-    /// reported with its errno.
-    fn close(self) -> Result[(), Error] {
-        let { fd } = self;
-        let status = unsafe kur_libc_fs_close(fd);
-        if status != 0i32 {
-            Result::Err.(Error.{ errno: status })
-        } else {
-            Result::Ok.(())
-        }
     }
 
     /// The byte size of a regular file, from `fstat(2)`. Anything else is an
@@ -677,6 +681,16 @@ enum Sink! {
     File(File!),
 }
 
+/// Closes the file, reporting a failed `close(2)`; a stream stays open.
+instance Disposable[Sink! -> Result[(), Error]] {
+    fn dispose(sink: Sink!) -> Result[(), Error] {
+        match sink {
+            Stream(fd) => Result::Ok.(()),
+            File(f) => f.dispose(),
+        }
+    }
+}
+
 impl Sink! {
     /// The descriptor written to.
     fn descriptor(&self) -> i32 {
@@ -691,14 +705,6 @@ impl Sink! {
         self = sink;
         fd
     }
-
-    /// Closes the file, reporting a failed `close(2)`; a stream stays open.
-    fn close(self) -> Result[(), Error] {
-        match self {
-            Stream(fd) => Result::Ok.(()),
-            File(f) => f.close(),
-        }
-    }
 }
 
 /// Buffered writer to standard output, standard error or a file. Call
@@ -707,6 +713,21 @@ struct Output! {
     sink: Sink!,
     buf: Buffer!,
     error: i32,
+}
+
+/// Writes what is left, closes the file of one over a file, and reports
+/// the first failure, if any: a failed write before a failed close.
+instance Disposable[Output! -> Result[(), Error]] {
+    fn dispose(out: Output!) -> Result[(), Error] {
+        let { sink, buf, error } = out.flush();
+        buf.dispose();
+        let closed = sink.dispose();
+        if error == 0i32 {
+            closed
+        } else {
+            Result::Err.(Error.{ errno: error })
+        }
+    }
 }
 
 /// A buffered writer for standard output.
@@ -738,19 +759,6 @@ impl Output! {
             Err(e) => e.errno,
         };
         Output!.{ sink, buf: buf.clear(), error }
-    }
-
-    /// Writes what is left, closes the file of one over a file, and reports
-    /// the first failure, if any: a failed write before a failed close.
-    fn finish(self) -> Result[(), Error] {
-        let { sink, buf, error } = self.flush();
-        buf.destroy();
-        let closed = sink.close();
-        if error == 0i32 {
-            closed
-        } else {
-            Result::Err.(Error.{ errno: error })
-        }
     }
 
     /// Writes what has gathered once it reaches 4 KiB.

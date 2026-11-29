@@ -108,7 +108,7 @@ fn main(args: Args) -> i32 {
     let handoff = match front_end(&front, args) {
         Some(h) => h,
         None => {
-            front.destroy();
+            front.dispose();
             return 0;
         },
     };
@@ -117,7 +117,7 @@ fn main(args: Args) -> i32 {
     var started = handoff.started;
     let checked = carry(&front, &core, handoff);
     started = stage(times, "front copy", started);
-    front.destroy();
+    front.dispose();
     started = stage(times, "front free", started);
     let origin = match checked.goal {
         Build => FunctionOrigin::Lowered,
@@ -127,7 +127,7 @@ fn main(args: Args) -> i32 {
     started = stage(times, "check", started);
     let unit = match checked.goal {
         Check => {
-            core.destroy();
+            core.dispose();
             return 0;
         },
         _ => (),
@@ -478,7 +478,7 @@ fn back_end(cx: Domain!['k], handoff: Handoff['k], typed: ArenaMap[FunKey['k], A
                 Split(files) => fail(&cx, Str::from_static(&cx, "internal error: split C to print")),
             };
             started = stage(handoff.times, "write C", started);
-            cx.destroy();
+            cx.dispose();
             let finished = stage(handoff.times, "back free", started);
             return 0;
         },
@@ -549,18 +549,18 @@ fn back_end(cx: Domain!['k], handoff: Handoff['k], typed: ArenaMap[FunKey['k], A
     };
     var cc = Buffer!::new().write(&cx, compiler);
     started = stage(handoff.times, "cc setup", started);
-    cx.destroy();
+    cx.dispose();
     started = stage(handoff.times, "back free", started);
     let compiled = run_all(compiles, jobs, &cc);
     started = stage(handoff.times, "cc compile", started);
     let failure = match compiled {
         Some(message) => {
-            link.destroy();
+            link.dispose();
             Option::Some.(message)
         },
         None => failure(&cc, link.run()),
     };
-    cc.destroy();
+    cc.dispose();
     let finished = stage(handoff.times, "cc", started);
     match failure {
         None => 0i32,
@@ -611,7 +611,7 @@ fn forget_stale(&cx: Domain!['k], dir: Str['k], files: ArenaVec[(Str['k], Str['k
                     },
                 };
             }
-            let closed = directory.close();
+            let closed = directory.dispose();
         },
         Err(e) => (),
     };
@@ -702,7 +702,7 @@ fn run_all(commands: OwnedVec![Command!], jobs: usize, &cc: Buffer!) -> Option[B
                     match failure(&cc, spawned(command, &running)) {
                         None => (),
                         Some(message) => {
-                            first.destroy();
+                            first.dispose();
                             first = message;
                             failed = true;
                             starting = false;
@@ -730,7 +730,7 @@ fn run_all(commands: OwnedVec![Command!], jobs: usize, &cc: Buffer!) -> Option[B
                                     match failure(&cc, Result::Ok.(exit)) {
                                         None => (),
                                         Some(message) => {
-                                            first.destroy();
+                                            first.dispose();
                                             first = message;
                                             failed = true;
                                         },
@@ -739,7 +739,7 @@ fn run_all(commands: OwnedVec![Command!], jobs: usize, &cc: Buffer!) -> Option[B
                             },
                         },
                         Err(e) => if !failed {
-                            first.destroy();
+                            first.dispose();
                             first = Buffer!::new().put("cannot wait for the C compiler (error ").put(e.errno).put(")");
                             failed = true;
                         },
@@ -750,19 +750,19 @@ fn run_all(commands: OwnedVec![Command!], jobs: usize, &cc: Buffer!) -> Option[B
                 },
             };
         }
-        running.destroy_with(forget_child);
+        running.dispose_with(forget_child);
         running = still;
         going = &running.len() > 0usize || !failed && &pending.len() > 0usize;
         if going {
             sleep(Duration::from_millis(2u64));
         }
     }
-    running.destroy_with(forget_child);
-    pending.destroy_with(forget_command);
+    running.dispose_with(forget_child);
+    pending.dispose();
     if failed {
         Option::Some.(first)
     } else {
-        first.destroy();
+        first.dispose();
         Option::None
     }
 }
@@ -797,11 +797,8 @@ fn failure(&cc: Buffer!, ran: Result[Exit, Error]) -> Option[Buffer!] {
     Option::Some.(Buffer!::new().put(lead).put(name).put(middle).put(number).put(end))
 }
 
-// Frees an empty vector's slots: no child or command is left in one this file frees.
+// Waits for a child: what `dispose_with` hands each element of a vector of children, always
+// empty where this file frees one.
 fn forget_child(child: Child!) {
     let ended = child.wait();
-}
-
-fn forget_command(command: Command!) {
-    command.destroy();
 }

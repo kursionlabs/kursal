@@ -108,7 +108,7 @@ use std::option::Option;
 fn misread(text: Buffer!, bits: u64, single: bool) -> u32 {
     var exists 'b. (tag, bytes, restore) = text.open();
     let parsed = parse_f64(&tag, bytes);
-    restore.restore(tag).destroy();
+    restore.restore(tag).dispose();
     let x = match parsed {
         Option::Some(x) => x,
         Option::None => return 1u32,
@@ -135,7 +135,7 @@ fn single(out: Buffer!, bits: u32) -> (Buffer!, u32) {
 fn parsed(text: Buffer!) -> f64 {
     var exists 'b. (tag, bytes, restore) = text.open();
     let x = parse_f64(&tag, bytes);
-    restore.restore(tag).destroy();
+    restore.restore(tag).dispose();
     match x {
         Option::Some(x) => x,
         Option::None => 0.0,

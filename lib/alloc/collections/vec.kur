@@ -17,7 +17,7 @@
 // `Slice` into the vec whether or not the storage moved: the policy is
 // "mutation invalidates", not "the address moved".
 //
-// The address `destroy_with` frees comes from `alloc`, never from a `Ref`, so
+// The address `dispose` frees comes from `alloc`, never from a `Ref`, so
 // no pointer this module frees is one a caller chose.
 //
 // Adopting the block. `Allocation!::adopt` asks for an initialized `T` in
@@ -35,8 +35,8 @@
 // reading it. `push` and `pop` release only to adopt the same storage again
 // (grown or not) at once: the elements below `len` stay in it, and the
 // function goes on to track them (`pop` moves the last one out of the
-// adopted block). `destroy_with` moves every element out to its callback before
-// it releases.
+// adopted block). `dispose` moves every element out and disposes of it
+// before it releases.
 //
 // `Vec!` is not `exposed`: a foreign module cannot build or destructure
 // it. A forged `Vec!` could pair an arbitrary `buf` with an arbitrary
@@ -305,28 +305,42 @@ impl Vec![T, 'k] {
         self = Vec!.{ alloc: a, back: bk, buf: r, len: n, cap: c };
     }
 
-    /// Consumes the vec: calls `f` once per element (so a linear `T` can be
-    /// consumed), then frees the buffer. `f` is a plain function pointer,
-    /// not a capturing closure: it is called an unbounded number of times,
-    /// and only a captureless `fn` is provably Copy generically. The address
-    /// freed comes from `alloc`, recorded by `Allocation!::adopt`, not from
-    /// `buf`.
-    fn destroy_with(self, tag: Exclusive!['k], f: fn(T) -> ()) -> () {
+
+    /// Consumes the vec: hands every element to `f`, then frees the buffer.
+    /// For elements that are not `Disposable` to `()`; `dispose` is the form
+    /// for those that are. `f` is a plain function pointer, not a capturing
+    /// closure: it is called an unbounded number of times, and only a
+    /// captureless `fn` is provably Copy generically. The address freed
+    /// comes from `alloc`, recorded by `Allocation!::adopt`, not from `buf`.
+    fn dispose_with(self, tag: Exclusive!['k], f: fn(T) -> ()) -> () {
         let { alloc: a, back: bk, buf: r, len: n, cap: c } = self;
         let (p, m) = r.into_parts();
         var i = 0usize;
         while i < n {
             let ep = unsafe offset(p, i);
             let v = unsafe *ep;
-            let u = f(v);
+            f(v);
             i = i + 1usize;
         }
         let rg = bk.resume(tag);
         // `release_storage`'s obligation: every element was moved out to `f`
         // above.
-        let u2 = unsafe a.release_storage(rg);
-        let u3 = HeapAllocator::drop(u2);
-        u3
+        let u = unsafe a.release_storage(rg);
+        u.dispose()
+    }
+}
+
+/// Disposes of one element: the function `dispose` hands `dispose_with`.
+forall T where Disposable[T -> ()].
+fn dispose_element(value: T) -> () {
+    value.dispose()
+}
+
+forall T, 'k where Disposable[T -> ()], Sized[T].
+impl Vec![T, 'k] {
+    /// Consumes the vec: disposes of every element, then frees the buffer.
+    fn dispose(self, tag: Exclusive!['k]) -> () {
+        self.dispose_with(tag, dispose_element[T])
     }
 }
 
@@ -464,7 +478,7 @@ impl Vec![T, 'k] {
                 i = i + 1usize;
             }
         }
-        let u = HeapAllocator::drop(unsafe HeapAllocator::adopt_raw_sized(raw, extent));
+        let u = Disposable::dispose(unsafe HeapAllocator::adopt_raw_sized(raw, extent));
         self = Vec!.{ alloc: a, back: bk, buf: r, len: n, cap: c };
     }
 }
@@ -479,13 +493,6 @@ impl Vec![T, 'k] {
             order
         })
     }
-}
-
-/// Lets a `Copy` element go: the callback `destroy` passes to
-/// `destroy_with`. Not meant for direct use.
-forall T where Copy[T].
-fn forget_copy(value: T) -> () {
-    ()
 }
 
 forall T, 'k where Copy[T], Sized[T].
@@ -508,14 +515,6 @@ impl Vec![T, 'k] {
     }
 }
 
-forall T, 'k where Copy[T], Sized[T].
-impl Vec![T, 'k] {
-    /// Frees a vector of `Copy` elements, which need no per-element callback.
-    fn destroy(self, tag: Exclusive!['k]) -> () {
-        self.destroy_with(tag, forget_copy[T])
-    }
-}
-
 // ------------------------------------------------------------ OwnedVec! --
 /// A `Vec!` packaged with its capability, for a vector kept across calls or
 /// in a loop variable without naming its brand. Each method opens the
@@ -526,6 +525,15 @@ impl Vec![T, 'k] {
 forall T.
 exposed struct OwnedVec! {
     inner: exists 'k. (Exclusive!['k], Vec![T, 'k]),
+}
+
+/// Frees the vector, disposing of every element first.
+forall T where Disposable[T -> ()], Sized[T].
+instance Disposable[OwnedVec![T] -> ()] {
+    fn dispose(v: OwnedVec![T]) -> () {
+        let exists 'k. (tag, inner) = v.inner;
+        inner.dispose(tag)
+    }
 }
 
 forall T where Sized[T].
@@ -669,10 +677,11 @@ impl OwnedVec![T] {
         self = OwnedVec!.{ inner: pack 'k. (tag, v) };
     }
 
-    /// Frees the vector, handing each element to `f` first.
-    fn destroy_with(self, f: fn(T) -> ()) -> () {
+    /// Frees the vector, handing each element to `f` first: for elements
+    /// that are not `Disposable` to `()` (`Vec!::dispose_with`).
+    fn dispose_with(self, f: fn(T) -> ()) -> () {
         let exists 'k. (tag, v) = self.inner;
-        v.destroy_with(tag, f)
+        v.dispose_with(tag, f)
     }
 }
 
@@ -762,12 +771,6 @@ impl OwnedVec![T] {
     /// Drops every element, keeping the room.
     fn clear(&self) {
         &self.truncate(0usize);
-    }
-
-    /// Frees a vector of `Copy` elements, which need no per-element callback.
-    fn destroy(self) -> () {
-        let exists 'k. (tag, v) = self.inner;
-        v.destroy(tag)
     }
 }
 

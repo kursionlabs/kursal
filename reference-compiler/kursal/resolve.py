@@ -35,6 +35,10 @@ BUILTIN_TRAITS = {"Copy", "Exposed", "Sized"}
 BUILTIN_TYPES = {"Brand", "NonNull"}
 BUILTIN_VALUES = {"fresh", "static_brand", "sizeof", "alloca", "enum_variant", "fence", "load_volatile", "store_volatile",
                   "trap"}
+# Library items in scope in every module, under their own name, unless the module binds the name: the
+# home library, the path there, and the path through std (as `sigs.LIBRARY`). A value's life ends with
+# `dispose` everywhere, as it did with an inherent method.
+EVERYWHERE = {"Disposable": ("core", ("dispose", "Disposable"), ("dispose", "Disposable"))}
 # The builtin types an impl may give methods, as it may a primitive: `impl NonNull[T]` in core::ptr.
 OWNED_BUILTINS = {"NonNull"}
 CORE = "core"
@@ -526,7 +530,7 @@ class Resolver:
                     raise
                 raise ResolveError(error.message + misspelled, error.pos) from None
         else:
-            target = self.root_member(module, first) or self.glob(module, first)
+            target = self.root_member(module, first) or self.glob(module, first) or self.everywhere(module, first)
             if target is None:
                 fail(f"unknown name {'::'.join(path)}{self.unknown_hint(module, first, importing) if hint else ''}")
         for k, name in enumerate(rest):
@@ -538,6 +542,16 @@ class Resolver:
                 fail(f"{'::'.join(path[:k + 1])} is not a module")
             target = self.member(module, target, name)
         return target
+
+    def everywhere(self, module: ModuleId, name: str) -> Optional[Target]:
+        """The library item `name` names in every module (`EVERYWHERE`), when the module's package
+        reaches its home library."""
+        if name not in EVERYWHERE:
+            return None
+        try:
+            return self.library(module, *EVERYWHERE[name])
+        except ResolveError:
+            return None
 
     def builtin(self, module: ModuleId, path: S.NamePath) -> S.BuiltinRef:
         """`builtin::name`, which only package core writes."""
