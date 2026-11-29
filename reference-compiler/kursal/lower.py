@@ -1,7 +1,7 @@
 """Lowering: inferred surface to KURS.
 
 Ordinary local variables start in places, with loads/stores and explicit CFG
-contracts computed by forward dataflow. A final frontend pass promotes roots
+contracts computed in one forward pass (`placeflow.py`). A final frontend pass promotes roots
 whose contents mention nongeneric brands to SSA block arguments, decomposing
 projected products and generating generic value adapters for lending. Only
 function-generic brands may remain in core local declarations.
