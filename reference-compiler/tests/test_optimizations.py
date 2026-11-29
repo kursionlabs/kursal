@@ -224,6 +224,22 @@ class ResidenceTests(unittest.TestCase):
         self.assertNotRegex(sum_, r"\(\*entry_t\w*\)\.f_a = ")
         self.assertEqual(run(c), 6)
 
+    def test_a_value_under_a_place_parameter_lies_there_across_a_call(self):
+        # The call lends no path under `&t`, and nothing else reaches it, the lend that passed it included:
+        # `b` is read in the place after the call, not copied out before it.
+        c = c_of(CUR + """
+(type Two (struct (a Cur) (b u32)))
+(fun three u32 () (entry () (= %r (const u32 3)) (ret %r)))
+(fun sum u32 (Two) (entry ((&t Two)) (= %v (load &t)) (= (%a %b) (destruct %v Two)) (= %z (call three))
+  (= %s (add %b %z)) (ret %s)))
+(fun main i32 () (locals (&x Two))
+  (entry () (= %one (const u32 1)) (= %c (construct Cur %one)) (= %two (const u32 2)) (= %t (construct Two %c %two))
+    (= %u (store &x %t)) (= %r (call sum &x)) (= %i (int_cast %r i32)) (ret %i)))""")
+        sum_ = body(c, "sum")
+        self.assertRegex(sum_, r"three\w*\(\);(.|\n)*\(\*entry_t\w*\)\.f_b")
+        self.assertNotRegex(sum_, r"uint32_t \w*_b\w*;")
+        self.assertEqual(run(c), 5)
+
     def test_a_lend_adapter_lends_the_place_its_value_lies_in(self):
         c = c_of(ADAPTED)
         self.assertRegex(body(c, "step"), r"bump\w*\(&\(\*entry_r\w*\)\.f_cur\);")
@@ -320,8 +336,10 @@ class ByPointerTests(unittest.TestCase):
         # `count` calls itself in tail position, assigning its parameter: it reads a copy of it.
         self.assertRegex(body(c, "count"), r"entry_p\w* = \*entry_p\w*_ref;")
         self.assertIn("goto L_entry;", body(c, "count"))
-        # A value lying under a place parameter is copied for the callee.
-        self.assertRegex(body(c, "peek"), r"arg_\d+ = \(\*entry_b\w*\);")
+        # A value lying under a place parameter is passed where it lies: as under a local place, only the
+        # function's own code and its lends write there.
+        self.assertRegex(body(c, "peek"), r"= \w*sum\w*\(&\(\*entry_b\w*\)\);")
+        self.assertNotIn("arg_", body(c, "peek"))
         # A function value calls the by-value entry.
         self.assertRegex(c, r"static uint64_t \w*sum\w*_value\(K_Big entry_p\w*\) \{\n  return \w*sum\w*\(&entry_p\w*\);")
         self.assertEqual(run(c), 60)

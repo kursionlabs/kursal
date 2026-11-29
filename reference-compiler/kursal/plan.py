@@ -42,7 +42,7 @@ from dataclasses import dataclass
 from typing import Optional
 
 from .check import overlap
-from .core import ATOMIC_OPS, Block, Edge, Fun, Instr, Jmp, Jnz, Never, Ret, Switch, Terminator, Type
+from .core import Block, Edge, Fun, Instr, Jmp, Jnz, Never, Ret, Switch, Terminator, Type
 
 # Instructions whose C writes only their results: left out when every result is dead.
 PURE = frozenset({"const", "copy", "construct", "construct_variant", "destruct", "variant_tag", "load",
@@ -53,10 +53,6 @@ PURE = frozenset({"const", "copy", "construct", "construct_variant", "destruct",
 # Instructions whose dead result the C does not assign: unit results of stores, and call results.
 UNASSIGNED = frozenset({"store", "ptr_store", "ptr_store_volatile",
                         "ptr_atomic_store", "fence", "call", "trait_call"})
-# Instructions that may write memory through a raw pointer, or run code that may: memory under a place
-# parameter counts as reachable so too, since this backend does not rely on a raw target's exclusivity.
-OPAQUE = frozenset({"call", "trait_call", "foreach", "ptr_store", "ptr_store_volatile",
-                    *(op for op in ATOMIC_OPS if op not in ("ptr_atomic_load", "fence"))})
 
 
 @dataclass(frozen=True)
@@ -115,11 +111,10 @@ def is_place(arg: str) -> bool:
 
 class Plan:
     def __init__(self, fun: Fun, components: Optional[dict[tuple[str, int], tuple[str, ...]]] = None,
-                 adapters: Optional[dict[str, Adapter]] = None, params: frozenset[str] = frozenset(),
+                 adapters: Optional[dict[str, Adapter]] = None,
                  shapes: Optional[dict[tuple[str, int], Type]] = None) -> None:
         """`components`: for each (block, index) of a `destruct` or `construct` of a struct or tuple, the
-        labels of its components in a place path, and in `shapes` its type with brands erased; `adapters`: the lend adapters the function calls;
-        `params`: the place parameters, whose memory a raw pointer may reach."""
+        labels of its components in a place path, and in `shapes` its type with brands erased; `adapters`: the lend adapters the function calls."""
         self.fun = fun
         self.blocks = {b.label: b for b in fun.blocks}
         self.forwarded = self.forwarded_places()
@@ -148,7 +143,7 @@ class Plan:
         self.unwritten: set[tuple[str, int]] = set()
         self.fused: set[tuple[str, int]] = set()
         for block in self.emitted:
-            self.residences(block, components or {}, adapters or {}, params, shapes or {})
+            self.residences(block, components or {}, adapters or {}, shapes or {})
         # (block, value) -> (block, parameter) whose C variable the value is assigned to (`share`)
         self.shared: dict[tuple[str, str], tuple[str, str]] = {}
         # (block, payload parameter) -> (block, scrutinee, variant) whose payload the parameter reads (`share`)
@@ -564,7 +559,7 @@ class Plan:
     # -------------------------------------------------------------- residences --
 
     def residences(self, block: Block, components: dict[tuple[str, int], tuple[str, ...]],
-                   adapters: dict[str, Adapter], params: frozenset[str], shapes: dict[tuple[str, int], Type]) -> None:
+                   adapters: dict[str, Adapter], shapes: dict[tuple[str, int], Type]) -> None:
         """Which values of `block` are read where they lie, and what that saves.
 
         A value lies at a path: in a place P when it was loaded from P; in the C variable of a value `%v`
@@ -574,9 +569,11 @@ class Plan:
         class), as does the value a lend adapter hands back when the call lends its callee the path the
         borrowed value lies at. A class is read where it lies when, from the instruction that took its
         first value out of the path to the class's last read in the block, nothing writes a path
-        overlapping it: no store, no lend, no adapter that may lend such a path for another class, and,
-        under a place parameter, no call or raw write at all (the backend does not rely on the exclusivity
-        of memory lent from a raw target). A C variable is assigned once in a block, so only a lend in place writes it. A
+        overlapping it: no store, no lend, no adapter that may lend such a path for another class. Memory
+        under a place parameter is no different from a local place's: a raw write or a call that lends no
+        overlapping path cannot reach it, as the lend that passed it promises (raw ones included,
+        lib/std/CONTRACTS.md, section 2.0d). A C variable is assigned once in a block, so only a lend in
+        place writes it. A
         call evaluates its arguments before it runs, so the call that reads the class last may write it.
 
         A lend adapter's call lends its callee the paths its borrowed values lie at, instead of copying
@@ -646,7 +643,6 @@ class Plan:
             """Nothing writes a path overlapping `path` after `origin` up to the class's last read, or
             up to `until`."""
             end = last.get(c, origin) if until is None else until
-            under_param = root(path) in params
             for j in range(origin + 1, min(end, n - 1) + 1):
                 op, a = instrs[j].op, instrs[j].args
                 if op == "store":
@@ -654,8 +650,6 @@ class Plan:
                         return False
                 elif op in ("call", "trait_call") and j == end:
                     continue
-                elif under_param and op in OPAQUE:
-                    return False
                 elif op in ("call", "trait_call") and (
                         any(is_place(arg) and overlap(arg, path) for arg in a) or
                         any(x != c and overlap(q, path) for x, q in lent.get(j, ()))):

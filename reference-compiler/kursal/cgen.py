@@ -617,8 +617,7 @@ class Backend:
                     adapter = self.adapter(instr.args[0])
                     if adapter is not None:
                         adapters[instr.args[0]] = adapter[0]
-        params = frozenset(name for name, _ in fun.blocks[0].params if name.startswith("&"))
-        self.plan = Plan(fun, components, adapters, params, shapes)
+        self.plan = Plan(fun, components, adapters, shapes)
         typed = self.checker.typed[id(fun)]
         substitute_type = self.substitute_type
         self.place_c: dict[str, str] = {}
@@ -628,7 +627,7 @@ class Backend:
         if homes:
             fun = homed(fun, homes)
             self.fun = fun
-            self.plan = Plan(fun, components, adapters, params, shapes)
+            self.plan = Plan(fun, components, adapters, shapes)
         self.locals: dict[tuple[str, str], str] = {}
         self.aliases: dict[tuple[str, str], str] = {}
         self.forwards: dict[str, str] = {}
@@ -1393,12 +1392,11 @@ class Backend:
     def by_address(self, arg: str, args: Sequence[str]) -> str:
         """The address of the value `arg` for a callee that reads it through a pointer: where it lies,
         when nothing can write there while the callee runs, else a copy of it. A C variable is written by
-        its own function alone, which is suspended; a local place by its function or a lend of it, so
-        not one the same call lends; memory under a place parameter is copied."""
+        its own function alone, which is suspended; a local place, and memory under a place parameter, by
+        its function or a lend of it, so not one the same call lends."""
         expr = self.value_name(arg)
         path = self.plan.resident.get((self.label, arg), "")
-        if path.startswith("&") and (root(path) in self.params or
-                                     any(a.startswith("&") and not a.startswith("&*") and overlap(a, path) for a in args) or
+        if path.startswith("&") and (any(a.startswith("&") and not a.startswith("&*") and overlap(a, path) for a in args) or
                                      any(overlap(q, path) for q in self.out_paths)):
             copy = allocate(f"arg_{self.scratch}", self.taken)
             self.scratch += 1
