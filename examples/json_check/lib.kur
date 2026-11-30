@@ -92,8 +92,8 @@ fn reverse_members(members: Members!, done: Members!) -> Members! {
 // --- parsing ---
 
 forall 't.
-fn peek_is(&tag: Exclusive!['t], cur: Cursor['t], byte: u8) -> bool {
-    let next = cur.peek(&tag);
+fn peek_is(&mut tag: Exclusive!['t], cur: Cursor['t], byte: u8) -> bool {
+    let next = cur.peek(&mut tag);
     let found = match next {
         Some(b) => b == byte,
         None => false,
@@ -114,9 +114,9 @@ fn skip(cur: Cursor['t], count: usize) -> Cursor['t] {
 
 // The source text from `start` up to the cursor, as an owned buffer.
 forall 't.
-fn text_since(&tag: Exclusive!['t], cur: Cursor['t], start: usize) -> Buffer! {
+fn text_since(&mut tag: Exclusive!['t], cur: Cursor['t], start: usize) -> Buffer! {
     let text = match cur.text_since(start) {
-        Some(bytes) => Buffer!::new().write(&tag, bytes),
+        Some(bytes) => Buffer!::new().write(&mut tag, bytes),
         None => Buffer!::new(),
     };
     text
@@ -132,16 +132,16 @@ fn fail(at: usize, expected: Str['static]) -> JsonError {
 
 // The escape after a backslash; the cursor comes back past it.
 forall 't.
-fn escape(&tag: Exclusive!['t], cur: Cursor['t]) -> Result[Cursor['t], JsonError] {
+fn escape(&mut tag: Exclusive!['t], cur: Cursor['t]) -> Result[Cursor['t], JsonError] {
     let at = cur.pos();
-    let stepped = cur.step(&tag);
+    let stepped = cur.step(&mut tag);
     let (cur, next) = stepped;
     let e = match next {
         Some(e) => e,
         None => 0u8,
     };
     if e == b'u' {
-        let digits = cur.take_matching(&tag, is_hex);
+        let digits = cur.take_matching(&mut tag, is_hex);
         let (c, hex) = digits;
         if hex.len() < 4 {
             return Result::Err.(fail(c.pos(), "four hex digits"));
@@ -158,13 +158,13 @@ fn escape(&tag: Exclusive!['t], cur: Cursor['t]) -> Result[Cursor['t], JsonError
 
 // A string literal, starting at its opening quote.
 forall 't.
-fn string(&tag: Exclusive!['t], cur: Cursor['t]) -> Result[(Cursor['t], Buffer!), JsonError] {
+fn string(&mut tag: Exclusive!['t], cur: Cursor['t]) -> Result[(Cursor['t], Buffer!), JsonError] {
     let start = cur.mark();
-    var cur = skip(cur, 1);
-    var closed = false;
+    let mut cur = skip(cur, 1);
+    let mut closed = false;
     while !closed {
         let at = cur.pos();
-        let stepped = cur.step(&tag);
+        let stepped = cur.step(&mut tag);
         let (c, next) = stepped;
         cur = c;
         let b = match next {
@@ -177,37 +177,37 @@ fn string(&tag: Exclusive!['t], cur: Cursor['t]) -> Result[(Cursor['t], Buffer!)
             closed = true;
         }
         if b == b'\\' {
-            let c = escape(&tag, cur)?;
+            let c = escape(&mut tag, cur)?;
             cur = c;
         }
         if b < b' ' {
             return Result::Err.(fail(at, "a closing quote"));
         }
     }
-    let text = text_since(&tag, cur, start);
+    let text = text_since(&mut tag, cur, start);
     Result::Ok.((cur, text))
 }
 
 // A number: an optional minus, an integer part without leading zeros, then
 // an optional fraction and exponent.
 forall 't.
-fn number(&tag: Exclusive!['t], cur: Cursor['t]) -> Result[(Cursor['t], Buffer!), JsonError] {
+fn number(&mut tag: Exclusive!['t], cur: Cursor['t]) -> Result[(Cursor['t], Buffer!), JsonError] {
     let start = cur.mark();
-    let cur = if peek_is(&tag, cur, b'-') {
+    let cur = if peek_is(&mut tag, cur, b'-') {
         skip(cur, 1)
     } else {
         cur
     };
-    let taken = cur.take_matching(&tag, is_digit);
+    let taken = cur.take_matching(&mut tag, is_digit);
     let (cur, whole) = taken;
     if whole.len() == 0 {
         return Result::Err.(fail(cur.pos(), "a digit"));
     }
-    if whole.len() > 1 && byte_or_zero(&tag, whole, 0) == b'0' {
+    if whole.len() > 1 && byte_or_zero(&mut tag, whole, 0) == b'0' {
         return Result::Err.(fail(start, "a number without leading zeros"));
     }
-    let cur = if peek_is(&tag, cur, b'.') {
-        let taken = skip(cur, 1).take_matching(&tag, is_digit);
+    let cur = if peek_is(&mut tag, cur, b'.') {
+        let taken = skip(cur, 1).take_matching(&mut tag, is_digit);
         let (c, fraction) = taken;
         if fraction.len() == 0 {
             return Result::Err.(fail(c.pos(), "a digit"));
@@ -216,14 +216,14 @@ fn number(&tag: Exclusive!['t], cur: Cursor['t]) -> Result[(Cursor['t], Buffer!)
     } else {
         cur
     };
-    let cur = if peek_is(&tag, cur, b'e') || peek_is(&tag, cur, b'E') {
+    let cur = if peek_is(&mut tag, cur, b'e') || peek_is(&mut tag, cur, b'E') {
         let c = skip(cur, 1);
-        let c = if peek_is(&tag, c, b'+') || peek_is(&tag, c, b'-') {
+        let c = if peek_is(&mut tag, c, b'+') || peek_is(&mut tag, c, b'-') {
             skip(c, 1)
         } else {
             c
         };
-        let taken = c.take_matching(&tag, is_digit);
+        let taken = c.take_matching(&mut tag, is_digit);
         let (c, exponent) = taken;
         if exponent.len() == 0 {
             return Result::Err.(fail(c.pos(), "a digit"));
@@ -232,20 +232,20 @@ fn number(&tag: Exclusive!['t], cur: Cursor['t]) -> Result[(Cursor['t], Buffer!)
     } else {
         cur
     };
-    let text = text_since(&tag, cur, start);
+    let text = text_since(&mut tag, cur, start);
     Result::Ok.((cur, text))
 }
 
 forall 't.
-fn array(&tag: Exclusive!['t], cur: Cursor['t]) -> Result[(Cursor['t], Json!), JsonError] {
-    var cur = skip(cur, 1).skip_while(&tag, is_space);
-    if peek_is(&tag, cur, b']') {
+fn array(&mut tag: Exclusive!['t], cur: Cursor['t]) -> Result[(Cursor['t], Json!), JsonError] {
+    let mut cur = skip(cur, 1).skip_while(&mut tag, is_space);
+    if peek_is(&mut tag, cur, b']') {
         return Result::Ok.((skip(cur, 1), Json!::Array.(Items!::End)));
     }
-    var items = Items!::End;
-    var more = true;
+    let mut items = Items!::End;
+    let mut more = true;
     while more {
-        let parsed = value(&tag, cur);
+        let parsed = value(&mut tag, cur);
         let (c, item) = match parsed {
             Ok(p) => p,
             Err(e) => {
@@ -254,10 +254,10 @@ fn array(&tag: Exclusive!['t], cur: Cursor['t]) -> Result[(Cursor['t], Json!), J
             },
         };
         items = Items!::Item.(Owned!::new(item), Owned!::new(items));
-        let c = c.skip_while(&tag, is_space);
-        if peek_is(&tag, c, b',') {
+        let c = c.skip_while(&mut tag, is_space);
+        if peek_is(&mut tag, c, b',') {
             cur = skip(c, 1);
-        } else if peek_is(&tag, c, b']') {
+        } else if peek_is(&mut tag, c, b']') {
             cur = skip(c, 1);
             more = false;
         } else {
@@ -269,20 +269,20 @@ fn array(&tag: Exclusive!['t], cur: Cursor['t]) -> Result[(Cursor['t], Json!), J
 }
 
 forall 't.
-fn object(&tag: Exclusive!['t], cur: Cursor['t]) -> Result[(Cursor['t], Json!), JsonError] {
-    var cur = skip(cur, 1).skip_while(&tag, is_space);
-    if peek_is(&tag, cur, b'}') {
+fn object(&mut tag: Exclusive!['t], cur: Cursor['t]) -> Result[(Cursor['t], Json!), JsonError] {
+    let mut cur = skip(cur, 1).skip_while(&mut tag, is_space);
+    if peek_is(&mut tag, cur, b'}') {
         return Result::Ok.((skip(cur, 1), Json!::Object.(Members!::End)));
     }
-    var members = Members!::End;
-    var more = true;
+    let mut members = Members!::End;
+    let mut more = true;
     while more {
-        let c = cur.skip_while(&tag, is_space);
-        if !peek_is(&tag, c, b'"') {
+        let c = cur.skip_while(&mut tag, is_space);
+        if !peek_is(&mut tag, c, b'"') {
             free_members(members);
             return Result::Err.(fail(c.pos(), "a string key"));
         }
-        let parsed = string(&tag, c);
+        let parsed = string(&mut tag, c);
         let (c, key) = match parsed {
             Ok(p) => p,
             Err(e) => {
@@ -290,13 +290,13 @@ fn object(&tag: Exclusive!['t], cur: Cursor['t]) -> Result[(Cursor['t], Json!), 
                 return Result::Err.(e);
             },
         };
-        let c = c.skip_while(&tag, is_space);
-        if !peek_is(&tag, c, b':') {
+        let c = c.skip_while(&mut tag, is_space);
+        if !peek_is(&mut tag, c, b':') {
             key.dispose();
             free_members(members);
             return Result::Err.(fail(c.pos(), "':'"));
         }
-        let parsed = value(&tag, skip(c, 1));
+        let parsed = value(&mut tag, skip(c, 1));
         let (c, item) = match parsed {
             Ok(p) => p,
             Err(e) => {
@@ -306,10 +306,10 @@ fn object(&tag: Exclusive!['t], cur: Cursor['t]) -> Result[(Cursor['t], Json!), 
             },
         };
         members = Members!::Member.(key, Owned!::new(item), Owned!::new(members));
-        let c = c.skip_while(&tag, is_space);
-        if peek_is(&tag, c, b',') {
+        let c = c.skip_while(&mut tag, is_space);
+        if peek_is(&mut tag, c, b',') {
             cur = skip(c, 1);
-        } else if peek_is(&tag, c, b'}') {
+        } else if peek_is(&mut tag, c, b'}') {
             cur = skip(c, 1);
             more = false;
         } else {
@@ -321,30 +321,30 @@ fn object(&tag: Exclusive!['t], cur: Cursor['t]) -> Result[(Cursor['t], Json!), 
 }
 
 forall 't.
-fn value(&tag: Exclusive!['t], cur: Cursor['t]) -> Result[(Cursor['t], Json!), JsonError] {
-    let cur = cur.skip_while(&tag, is_space);
+fn value(&mut tag: Exclusive!['t], cur: Cursor['t]) -> Result[(Cursor['t], Json!), JsonError] {
+    let cur = cur.skip_while(&mut tag, is_space);
     let at = cur.pos();
-    if peek_is(&tag, cur, b'{') {
-        return object(&tag, cur);
+    if peek_is(&mut tag, cur, b'{') {
+        return object(&mut tag, cur);
     }
-    if peek_is(&tag, cur, b'[') {
-        return array(&tag, cur);
+    if peek_is(&mut tag, cur, b'[') {
+        return array(&mut tag, cur);
     }
-    if peek_is(&tag, cur, b'"') {
-        let (cur, text) = string(&tag, cur)?;
+    if peek_is(&mut tag, cur, b'"') {
+        let (cur, text) = string(&mut tag, cur)?;
         return Result::Ok.((cur, Json!::Str.(text)));
     }
-    if peek_is(&tag, cur, b'-') || is_digit(byte_or_zero(&tag, cur.remaining_view(), 0)) {
-        let (cur, text) = number(&tag, cur)?;
+    if peek_is(&mut tag, cur, b'-') || is_digit(byte_or_zero(&mut tag, cur.remaining_view(), 0)) {
+        let (cur, text) = number(&mut tag, cur)?;
         return Result::Ok.((cur, Json!::Number.(text)));
     }
-    if cur.starts_with(&tag, "null") {
+    if cur.starts_with(&mut tag, "null") {
         return Result::Ok.((skip(cur, 4), Json!::Null));
     }
-    if cur.starts_with(&tag, "true") {
+    if cur.starts_with(&mut tag, "true") {
         return Result::Ok.((skip(cur, 4), Json!::True));
     }
-    if cur.starts_with(&tag, "false") {
+    if cur.starts_with(&mut tag, "false") {
         return Result::Ok.((skip(cur, 5), Json!::False));
     }
     Result::Err.(fail(at, "a value"))
@@ -352,9 +352,9 @@ fn value(&tag: Exclusive!['t], cur: Cursor['t]) -> Result[(Cursor['t], Json!), J
 
 // One value and nothing after it but space.
 forall 't.
-fn document(&tag: Exclusive!['t], cur: Cursor['t]) -> Result[Json!, JsonError] {
-    let (cur, json) = value(&tag, cur)?;
-    let cur = cur.skip_while(&tag, is_space);
+fn document(&mut tag: Exclusive!['t], cur: Cursor['t]) -> Result[Json!, JsonError] {
+    let (cur, json) = value(&mut tag, cur)?;
+    let cur = cur.skip_while(&mut tag, is_space);
     if cur.at_end() {
         Result::Ok.(json)
     } else {
@@ -366,8 +366,8 @@ fn document(&tag: Exclusive!['t], cur: Cursor['t]) -> Result[Json!, JsonError] {
 // --- printing ---
 
 fn pad(out: Output!, depth: usize) -> Output! {
-    var out = out;
-    var i = 0usize;
+    let mut out = out;
+    let mut i = 0usize;
     while i < depth {
         out = out.write_static("  ");
         i = i + 1;
@@ -376,7 +376,7 @@ fn pad(out: Output!, depth: usize) -> Output! {
 }
 
 fn print_text(out: Output!, text: Buffer!) -> Output! {
-    var text = text;
+    let mut text = text;
     let out = f"{&text}".write(out);
     text.dispose();
     out
@@ -447,8 +447,8 @@ fn main() -> i32 {
         Ok(text) => text,
         Err(error) => return 1,
     };
-    var exists 't. (tag, bytes, restore) = input.open();
-    let parsed = document(&tag, Cursor::new(bytes.as_str()));
+    let mut exists 't. (tag, bytes, restore) = input.open();
+    let parsed = document(&mut tag, Cursor::new(bytes.as_str()));
     restore.restore(tag).dispose();
     match parsed {
         Ok(json) => {

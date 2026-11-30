@@ -23,9 +23,9 @@ static inline intptr_t kur_dec_isize(uintptr_t b) { return b <= (uintptr_t)INTPT
 
 typedef struct K_counter_Counter K_counter_Counter;
 struct K_counter_Counter { uint32_t f_value; };
-static int32_t _ZN4kurs7counter4main17hc155b651fa495d9cE(void);
-static uint32_t _ZN4kurs7counter4bump17h02c8f876ee35ceafE(K_counter_Counter* restrict entry_counter);
-static int32_t _ZN4kurs7counter4main17hc155b651fa495d9cE(void) {
+static int32_t _ZN4kurs7counter4main17haea0558c8e22395bE(void);
+static uint32_t _ZN4kurs7counter4bump17h8407c3e4c8bd701bE(K_counter_Counter* restrict entry_counter);
+static int32_t _ZN4kurs7counter4main17haea0558c8e22395bE(void) {
   K_counter_Counter p_counter_1;
   uint32_t entry_v2;
   uint32_t entry_v6;
@@ -44,7 +44,7 @@ static int32_t _ZN4kurs7counter4main17hc155b651fa495d9cE(void) {
     goto L_b9;
   }
   L_b8: ;
-  join13_r12 = _ZN4kurs7counter4bump17h02c8f876ee35ceafE(&p_counter_1);
+  join13_r12 = _ZN4kurs7counter4bump17h8407c3e4c8bd701bE(&p_counter_1);
   goto L_join13;
   L_b9: ;
   join13_r12 = UINT64_C(0);
@@ -55,7 +55,7 @@ static int32_t _ZN4kurs7counter4main17hc155b651fa495d9cE(void) {
   return join13_v17;
 }
 
-static uint32_t _ZN4kurs7counter4bump17h02c8f876ee35ceafE(K_counter_Counter* restrict entry_counter) {
+static uint32_t _ZN4kurs7counter4bump17h8407c3e4c8bd701bE(K_counter_Counter* restrict entry_counter) {
   uint32_t entry_v3;
   uint32_t entry_v4;
   L_entry: ;
@@ -65,4 +65,4 @@ static uint32_t _ZN4kurs7counter4bump17h02c8f876ee35ceafE(K_counter_Counter* res
   return (*entry_counter).f_value;
 }
 
-int main(void) { return (int)_ZN4kurs7counter4main17hc155b651fa495d9cE(); }
+int main(void) { return (int)_ZN4kurs7counter4main17haea0558c8e22395bE(); }

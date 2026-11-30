@@ -87,7 +87,7 @@ class TypeDeclTests(unittest.TestCase):
 
 class SignatureTests(unittest.TestCase):
     def test_places_and_self(self):
-        s = sigs_of("struct Cur { pos: u32 }\nimpl Cur {\n  fn bump(&self, by: u32) -> u32 { by }\n"
+        s = sigs_of("struct Cur { pos: u32 }\nimpl Cur {\n  fn bump(&mut self, by: u32) -> u32 { by }\n"
                     "  fn get(self) -> u32 { 0u32 }\n}\n")
         bump, get = find(s, "Cur::bump"), find(s, "Cur::get")
         self.assertEqual(bump.places, frozenset({0}))
@@ -95,7 +95,7 @@ class SignatureTests(unittest.TestCase):
         self.assertEqual(get.places, frozenset())
 
     def test_closure_parameters_get_hidden_environments(self):
-        s = sigs_of("forall T. fn apply(f: closure(&_: T) -> u32, g: closure[u8](T) -> T, x: T) -> u32 { 0u32 }\n")
+        s = sigs_of("forall T. fn apply(f: closure(&mut _: T) -> u32, g: closure[u8](T) -> T, x: T) -> u32 { 0u32 }\n")
         sig = find(s, "apply")
         env = sig.params[-1]
         self.assertEqual(len(sig.params), 2)
@@ -105,9 +105,9 @@ class SignatureTests(unittest.TestCase):
         self.assertEqual(g.fields[0], ("env", C.Prim("u8")))
 
     def test_traits_and_instances(self):
-        s = sigs_of("forall Self -> Item. trait Next { fn step(&it: Self) -> Item; }\n"
+        s = sigs_of("forall Self -> Item. trait Next { fn step(&mut it: Self) -> Item; }\n"
                     "trait Show { fn show(self: Self) -> u32; }\n"
-                    "struct N { n: u32 }\ninstance Next[N -> u32] { fn step(&it: N) -> u32 { 0u32 } }\n")
+                    "struct N { n: u32 }\ninstance Next[N -> u32] { fn step(&mut it: N) -> u32 { 0u32 } }\n")
         self.assertEqual(s.traits["p::Next"].params, ("Self", "Item"))
         self.assertEqual(s.traits["p::Show"].params, ("Self",))
         self.assertEqual(s.traits["p::Next"].methods[0].places, frozenset({0}))

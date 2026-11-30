@@ -70,7 +70,7 @@ class LeftOutTests(unittest.TestCase):
 
     def test_unread_results_are_not_assigned(self):
         c = c_of(CUR + """
-(fun bump u32 (Cur) (entry ((&c Cur)) (= %one (const u32 1)) (= %again (copy %one)) (= %u (store &c.pos %one)) (ret %again)))
+(fun bump u32 ((&mut Cur)) (entry ((&c Cur)) (= %one (const u32 1)) (= %again (copy %one)) (= %u (store &c.pos %one)) (ret %again)))
 (fun main i32 () (locals (&x Cur))
   (entry () (= %z (const u32 0)) (= %c (construct Cur %z)) (= %u (store &x %c)) (= %ignored (call bump &x))
     (= %p (load &x.pos)) (= %r (int_cast %p i32)) (ret %r)))""")
@@ -186,7 +186,7 @@ class LeftOutTests(unittest.TestCase):
     def test_switch_payload_cannot_mutate_a_forwarded_snapshot(self):
         c = c_of(CUR + """
 (type Choice (enum (Item Cur) (None (tuple))))
-(fun bump u32 (Cur) (entry ((&c Cur)) (= %old (load &c.pos)) (= %one (const u32 1)) (= %new (add %old %one))
+(fun bump u32 ((&mut Cur)) (entry ((&c Cur)) (= %old (load &c.pos)) (= %one (const u32 1)) (= %new (add %old %one))
   (= %out (copy %new)) (= %u (store &c.pos %new)) (ret %out)))
 (fun bump#lend (tuple Cur u32) (Cur) (locals (&slot0 Cur))
   (entry ((%a0 Cur)) (= %u (store &slot0 %a0)) (= %result (call bump &slot0)) (= %back (load &slot0))
@@ -229,14 +229,14 @@ class LeftOutTests(unittest.TestCase):
 
 ADAPTED = CUR + """
 (type Rec (struct (cur Cur) (n u32)))
-(fun bump u32 (Cur) (entry ((&c Cur)) (= %p (load &c.pos)) (= %one (const u32 1)) (= %q (add %p %one))
+(fun bump u32 ((&mut Cur)) (entry ((&c Cur)) (= %p (load &c.pos)) (= %one (const u32 1)) (= %q (add %p %one))
   (= %q2 (copy %q)) (= %u (store &c.pos %q2)) (ret %q)))
 (fun bump#lend (tuple Cur u32) (Cur) (locals (&slot0 Cur))
   (entry ((%a0 Cur)) (= %unit0 (store &slot0 %a0)) (= %result (call bump &slot0)) (= %restored0 (load &slot0))
     (= %out (construct (tuple Cur u32) %restored0 %result)) (ret %out)))
-(fun step u32 (Rec) (entry ((&r Rec)) (= %v (load &r)) (= (%c %n) (destruct %v Rec)) (= %o (call bump#lend %c))
+(fun step u32 ((&mut Rec)) (entry ((&r Rec)) (= %v (load &r)) (= (%c %n) (destruct %v Rec)) (= %o (call bump#lend %c))
   (= (%c2 %k) (destruct %o (tuple Cur u32))) (= %w (construct Rec %c2 %n)) (= %u (store &r %w)) (ret %k)))
-(fun peek u32 (Rec) (entry ((&r Rec)) (= %v (load &r)) (= (%c %n) (destruct %v Rec)) (= %o (call bump#lend %c))
+(fun peek u32 ((&mut Rec)) (entry ((&r Rec)) (= %v (load &r)) (= (%c %n) (destruct %v Rec)) (= %o (call bump#lend %c))
   (= (%c2 %k) (destruct %o (tuple Cur u32))) (= %old (load &r.cur.pos)) (= %w (construct Rec %c2 %n)) (= %u (store &r %w))
   (= %s (add %k %old)) (ret %s)))
 (fun twice u32 (Cur) (entry ((%c Cur)) (= %o (call bump#lend %c)) (= (%c2 %k) (destruct %o (tuple Cur u32)))
@@ -252,7 +252,7 @@ class ResidenceTests(unittest.TestCase):
     def test_values_are_read_where_they_were_loaded(self):
         c = c_of(CUR + """
 (type Two (struct (a Cur) (b u32)))
-(fun sum u32 (Two) (entry ((&t Two)) (= %v (load &t)) (= (%a %b) (destruct %v Two)) (= %a2 (copy %a)) (= %p (destruct %a2 Cur))
+(fun sum u32 ((&mut Two)) (entry ((&t Two)) (= %v (load &t)) (= (%a %b) (destruct %v Two)) (= %a2 (copy %a)) (= %p (destruct %a2 Cur))
   (= %s (add %p %b)) (= %s2 (copy %s)) (= %w (construct Two %a %s2)) (= %u (store &t %w)) (ret %s)))
 (fun main i32 () (locals (&x Two))
   (entry () (= %one (const u32 1)) (= %c (construct Cur %one)) (= %two (const u32 2)) (= %t (construct Two %c %two))
@@ -270,7 +270,7 @@ class ResidenceTests(unittest.TestCase):
         c = c_of(CUR + """
 (type Two (struct (a Cur) (b u32)))
 (fun three u32 () (entry () (= %r (const u32 3)) (ret %r)))
-(fun sum u32 (Two) (entry ((&t Two)) (= %v (load &t)) (= (%a %b) (destruct %v Two)) (= %z (call three))
+(fun sum u32 ((&mut Two)) (entry ((&t Two)) (= %v (load &t)) (= (%a %b) (destruct %v Two)) (= %z (call three))
   (= %s (add %b %z)) (ret %s)))
 (fun main i32 () (locals (&x Two))
   (entry () (= %one (const u32 1)) (= %c (construct Cur %one)) (= %two (const u32 2)) (= %t (construct Two %c %two))
@@ -318,9 +318,9 @@ class SharingTests(unittest.TestCase):
         moved = """
 (type Lin! (struct (pos u32)))
 (type Two! (struct (a Lin!) (b u32)))
-(fun bump u32 (Lin!) (entry ((&c Lin!)) (= %p (load &c.pos)) (= %one (const u32 1)) (= %q (add %p %one))
+(fun bump u32 ((&mut Lin!)) (entry ((&c Lin!)) (= %p (load &c.pos)) (= %one (const u32 1)) (= %q (add %p %one))
   (= %q2 (copy %q)) (= %u (store &c.pos %q2)) (ret %q)))
-(fun twice u32 (Two!) (locals (&a Lin!) (&b u32))
+(fun twice u32 ((&mut Two!)) (locals (&a Lin!) (&b u32))
   (entry ((&t Two!)) (= %v (load &t)) (= (%x %y) (destruct %v Two!)) (= %u1 (store &a %x)) (= %u2 (store &b %y))
     (= %n (call bump &a)) (jmp next %n))
   (next ((%m u32)) (empty &t) (= %x2 (load &a)) (= %y2 (load &b)) (= %w (construct Two! %x2 %y2)) (= %u (store &t %w))
@@ -346,7 +346,7 @@ class SharingTests(unittest.TestCase):
     def test_a_construction_of_parts_where_they_lie_is_not_written(self):
         c = c_of(CUR + """
 (type Two (struct (a Cur) (b u32)))
-(fun peek u32 (Two) (entry ((&t Two)) (= %v (load &t)) (= (%a %b) (destruct %v Two)) (= (%p) (destruct %a Cur))
+(fun peek u32 ((&mut Two)) (entry ((&t Two)) (= %v (load &t)) (= (%a %b) (destruct %v Two)) (= (%p) (destruct %a Cur))
   (= %a2 (construct Cur %p)) (= %b2 (copy %b)) (= %w (construct Two %a2 %b)) (= %u (store &t %w)) (ret %b2)))
 (fun main i32 () (locals (&x Two))
   (entry () (= %one (const u32 1)) (= %c (construct Cur %one)) (= %two (const u32 2)) (= %t (construct Two %c %two))
@@ -365,7 +365,7 @@ class ByPointerTests(unittest.TestCase):
   (jnz %done (fin %p) (more %p %n)))
   (fin ((%q Big)) (= %r (call sum %q)) (ret %r))
   (more ((%q Big) (%n u64)) (= %one (const u64 1)) (= %m (sub %n %one)) (= %r (call count %q %m)) (ret %r)))
-(fun peek u64 (Big) (entry ((&b Big)) (= %v (load &b)) (= %r (call sum %v)) (ret %r)))
+(fun peek u64 ((&mut Big)) (entry ((&b Big)) (= %v (load &b)) (= %r (call sum %v)) (ret %r)))
 (fun main i32 () (locals (&x Big))
   (entry () (= %one (const u64 1)) (= %two (const u64 2)) (= %three (const u64 3)) (= %four (const u64 4))
     (= %five (const u64 5)) (= %big (construct Big %one %two %three %four %five)) (= %b1 (copy %big)) (= %b2 (copy %big)) (= %b3 (copy %big))
@@ -392,7 +392,7 @@ class ByPointerTests(unittest.TestCase):
             return f"""
 (type T5 (tuple u64 u64 u64 u64 u64))
 (type Big (enum (A T5) (B u32)))
-(fun bump u32 (T5) (entry ((&t T5)) (= %n (const u64 99)) (= %u (store &t.0 %n)) (= %r (const u32 0)) (ret %r)))
+(fun bump u32 ((&mut T5)) (entry ((&t T5)) (= %n (const u64 99)) (= %u (store &t.0 %n)) (= %r (const u32 0)) (ret %r)))
 (fun adapt (tuple T5 u32) (T5) (locals (&s T5))
   (entry ((%v T5)) (= %u (store &s %v)) (= %r (call bump &s)) (= %w (load &s)) (= %o (construct (tuple T5 u32) %w %r)) (ret %o)))
 (fun f u64 ({param})
@@ -663,7 +663,7 @@ class TailCallTests(unittest.TestCase):
         c = c_of(CUR + """
 (fun f u64 (u64) (entry ((%n u64)) (unsafe (= %p (alloca u64))) (= %r (call h %n)) (ret %r)))
 (fun h u64 (u64) (entry ((%n u64)) (ret %n)))
-(fun g u32 (Cur u32) (locals (&mine Cur))
+(fun g u32 ((&mut Cur) u32) (locals (&mine Cur))
   (entry ((&c Cur) (%n u32)) (= %z (const u32 0)) (= %n2 (copy %n)) (= %d (eq %n2 %z)) (jnz %d (fin) (more %n)))
   (fin () (empty &mine) (= %p (load &c.pos)) (ret %p))
   (more ((%n u32)) (empty &mine) (= %one (const u32 1)) (= %m (sub %n %one)) (= %q (load &c.pos)) (= %fresh (construct Cur %q))
@@ -678,12 +678,12 @@ class TailCallTests(unittest.TestCase):
 
 
 QUALIFIED = CUR + """
-(fun peek u32 (Cur) (entry ((&c Cur)) (= %p (load &c.pos)) (ret %p)))
-(fun poke u32 (Cur) (entry ((&c Cur)) (= %one (const u32 1)) (= %u (store &c.pos %one)) (= %r (call peek &c))
+(fun peek u32 ((&mut Cur)) (entry ((&c Cur)) (= %p (load &c.pos)) (ret %p)))
+(fun poke u32 ((&mut Cur)) (entry ((&c Cur)) (= %one (const u32 1)) (= %u (store &c.pos %one)) (= %r (call peek &c))
   (= %two (const u32 2)) (= %s (add %r %two)) (ret %s)))
-(fun inner u32 (Cur) (entry ((&c Cur)) (= %p (load &c.pos)) (ret %p)))
-(fun outer u32 (Cur) (entry ((&c Cur)) (= %r (call inner &c)) (= %two (const u32 2)) (= %s (add %r %two)) (ret %s)))
-(fun pointed u32 (Cur) (entry ((&c Cur)) (= %p (load &c.pos)) (ret %p)))
+(fun inner u32 ((&mut Cur)) (entry ((&c Cur)) (= %p (load &c.pos)) (ret %p)))
+(fun outer u32 ((&mut Cur)) (entry ((&c Cur)) (= %r (call inner &c)) (= %two (const u32 2)) (= %s (add %r %two)) (ret %s)))
+(fun pointed u32 ((&mut Cur)) (entry ((&c Cur)) (= %p (load &c.pos)) (ret %p)))
 (fun main i32 () (locals (&x Cur))
   (entry () (= %z (const u32 0)) (= %c (construct Cur %z)) (= %u (store &x %c)) (= %a (call poke &x))
     (unsafe (= %raw (alloca Cur))) (= %raw2 (copy %raw)) (= %five (const u32 5)) (= %d (construct Cur %five)) (unsafe (= %w (ptr_store %raw2 %d)))
@@ -691,7 +691,24 @@ QUALIFIED = CUR + """
     (= %ab (add %a %b)) (= %s (add %ab %e)) (= %r (int_cast %s i32)) (ret %r)))"""
 
 
+SHARED = CUR + """
+(fun read u32 ((& Cur)) (entry ((&c Cur)) (= %p (load &c.pos)) (ret %p)))
+(fun both u32 ((& u32) (& u32)) (entry ((&a u32) (&b u32)) (= %x (load &a)) (= %y (load &b)) (= %s (add %x %y)) (ret %s)))
+(fun main i32 () (locals (&x Cur))
+  (entry () (= %four (const u32 4)) (= %c (construct Cur %four)) (= %u (store &x %c)) (= %a (call read &x))
+    (= %b (call both &x.pos &x.pos)) (= %f (fn read)) (= %e (call %f &x)) (= %ab (add %a %b)) (= %s (add %ab %e))
+    (= %r (int_cast %s i32)) (ret %r)))"""
+
+
 class QualifierTests(unittest.TestCase):
+    def test_shared_place_parameters_are_const(self):
+        # A place lent shared is only read: its pointer is `const` and `restrict`, which C allows of two
+        # pointers to one object that neither writes (`both` is lent `x.pos` twice).
+        c = c_of(SHARED)
+        self.assertRegex(head(c, "read"), r"^K_Cur const\* restrict entry_c\w*$")
+        self.assertRegex(head(c, "both"), r"^uint32_t const\* restrict entry_a\w*, uint32_t const\* restrict entry_b\w*$")
+        self.assertEqual(run(c), 4 + 8 + 4)
+
     def test_place_parameters_lent_from_locals(self):
         c = c_of(QUALIFIED)
         self.assertRegex(head(c, "peek"), r"^K_Cur\* restrict entry_c\w*$")
@@ -711,7 +728,7 @@ class QualifierTests(unittest.TestCase):
 
     def test_no_restrict_where_a_tail_call_moves_a_place(self):
         c = c_of(CUR + """
-(fun swapdown u32 (Cur Cur u32) (entry ((&a Cur) (&b Cur) (%n u32)) (= %z (const u32 0)) (= %n2 (copy %n)) (= %d (eq %n2 %z)) (jnz %d (fin) (more %n)))
+(fun swapdown u32 ((&mut Cur) (&mut Cur) u32) (entry ((&a Cur) (&b Cur) (%n u32)) (= %z (const u32 0)) (= %n2 (copy %n)) (= %d (eq %n2 %z)) (jnz %d (fin) (more %n)))
   (fin () (= %p (load &a.pos)) (ret %p))
   (more ((%n u32)) (= %one (const u32 1)) (= %m (sub %n %one)) (= %r (call swapdown &b &a %m)) (ret %r)))
 (fun main i32 () (locals (&x Cur) (&y Cur))

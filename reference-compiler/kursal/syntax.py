@@ -73,9 +73,12 @@ class TArray:
     length: Expr         # an expression
 
 
+LENDS = ("&", "&mut")  # the lend operators: shared, exclusive
+
+
 @dataclass
 class TFn:
-    params: tuple[tuple[bool, Type], ...]          # ((lend, type), ...)
+    params: tuple[tuple[str, Type], ...]          # ((lend, type), ...); lend is "", "&" or "&mut"
     ret: Type
     unsafe: bool = False
 
@@ -83,7 +86,7 @@ class TFn:
 @dataclass
 class TClosure:
     env: Optional[Type]
-    params: tuple[tuple[bool, Type], ...]
+    params: tuple[tuple[str, Type], ...]          # ((lend, type), ...); lend is "", "&" or "&mut"
     ret: Type
 
 
@@ -211,7 +214,7 @@ class Arm:
 
 @dataclass
 class Match(Inferred):
-    scrutinee: Expr      # a Lend scrutinee is `match &x`
+    scrutinee: Expr      # a lent scrutinee is `match &x` (shared) or `match &mut x` (exclusive)
     arms: tuple[Arm, ...]
     pos: Optional[Position] = None
     # Inference -> lowering: scrutinee lends a place; payload bindings become place aliases.
@@ -220,7 +223,7 @@ class Match(Inferred):
 
 @dataclass
 class Closure(Inferred):
-    params: tuple[tuple[bool, str, Optional[Type]], ...]          # ((lend, name, type or None), ...)
+    params: tuple[tuple[str, str, Optional[Type]], ...]          # ((lend, name, type or None), ...); lend is "", "&" or "&mut"
     ret: Optional[Type]
     body: Expr
     pos: Optional[Position] = None
@@ -306,8 +309,8 @@ class Call(Inferred):
     pos: Optional[Position] = None
     # Inference -> lowering: resolved call target; filled before Infer.finish succeeds.
     call: Optional[Callee] = field(default=None, init=False, repr=False, compare=False)
-    # Inference-only flag: `&` on a postfix chain marks the call lending its receiver.
-    lend_marked: bool = field(default=False, init=False, repr=False, compare=False)
+    # Inference-only: `&` or `&mut` on a postfix chain marks the call lending its receiver, in that mode.
+    lend_marked: str = field(default="", init=False, repr=False, compare=False)
 
 
 @dataclass
@@ -326,7 +329,7 @@ class Let:
     type: Optional[Type]
     value: Expr
     brands: tuple[str, ...] = ()     # `let exists 'a. ...`
-    mutable: bool = False            # written `var`: every name the pattern binds is a var
+    mutable: bool = False            # written `let mut`: every name the pattern binds may change
     pos: Optional[Position] = None
     opened_brands: tuple[str, ...] = field(init=False, repr=False, compare=False)
 
@@ -412,7 +415,7 @@ class Forall:
 class Param:
     name: str
     type: Optional[Type] = None
-    lend: bool = False     # written `&name: T` or `&self`
+    lend: str = ""         # "&" for `&name: T` or `&self` (shared), "&mut" for `&mut name: T` (exclusive)
     pos: Optional[Position] = field(default=None, init=False, repr=False, compare=False)
 
 

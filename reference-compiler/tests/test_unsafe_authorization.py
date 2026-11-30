@@ -61,7 +61,7 @@ class UnsafeAuthorizationTests(unittest.TestCase):
                 self.reject(f'fn bad(p: *u32) -> {result} {{ {body} }}', f"{message} through a raw pointer needs unsafe")
 
     def test_raw_lend_needs_authorization(self):
-        self.reject('fn read(&x: u32) -> u32 { x } fn bad(p: *u32) -> u32 { read(&*p) }',
+        self.reject('fn read(&mut x: u32) -> u32 { x } fn bad(p: *u32) -> u32 { read(&mut *p) }',
                     "lending a raw pointer's target needs unsafe")
 
     def test_machine_builtins_require_authorization(self):
@@ -72,9 +72,9 @@ class UnsafeAuthorizationTests(unittest.TestCase):
         self.reject('fn bad() { core::atomic::fence(core::atomic::Ordering::SeqCst) }', "calling fence needs unsafe")
 
     def test_authorized_memory_and_raw_lends(self):
-        for lend in ('read(unsafe &*p)', 'unsafe read(&*p)'):
+        for lend in ('read(unsafe &mut *p)', 'unsafe read(&mut *p)'):
             with self.subTest(lend=lend):
-                self.run_source('''fn read(&x: u32) -> u32 { x = x + 1u32; x }
+                self.run_source('''fn read(&mut x: u32) -> u32 { x = x + 1u32; x }
                     fn main() -> i32 {
                         let p = unsafe core::mem::alloca[u32]();
                         unsafe *p = 5u32;
@@ -86,8 +86,8 @@ class UnsafeAuthorizationTests(unittest.TestCase):
                     }''', 7)
 
     def test_raw_lend_authorization_does_not_extend_to_other_arguments(self):
-        self.reject('fn read(&x: u32, y: u32) -> u32 { x + y } '
-                    'fn bad(p: *u32) -> u32 { read(unsafe &*p, *p) }', "reading through a raw pointer needs unsafe")
+        self.reject('fn read(&mut x: u32, y: u32) -> u32 { x + y } '
+                    'fn bad(p: *u32) -> u32 { read(unsafe &mut *p, *p) }', "reading through a raw pointer needs unsafe")
 
     def test_authorized_trait_call(self):
         self.run_source('''forall T. trait Read { unsafe fn read(x: T) -> i32; }
@@ -95,8 +95,8 @@ class UnsafeAuthorizationTests(unittest.TestCase):
             fn main() -> i32 { unsafe Read[i32]::read(7i32) }''', 7)
 
     def test_authorized_raw_lend_does_not_authorize_unsafe_callee(self):
-        self.reject('unsafe fn read(&x: u32) -> u32 { x } '
-                    'fn bad(p: *u32) -> u32 { read(unsafe &*p) }')
+        self.reject('unsafe fn read(&mut x: u32) -> u32 { x } '
+                    'fn bad(p: *u32) -> u32 { read(unsafe &mut *p) }')
 
     def test_outer_call_does_not_authorize_nested_call_or_dereference(self):
         self.reject('unsafe fn read(x: u32) -> u32 { x } '

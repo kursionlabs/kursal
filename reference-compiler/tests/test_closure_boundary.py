@@ -31,7 +31,7 @@ class ClosureBoundaryTests(unittest.TestCase):
 
     def test_capture_is_snapshot(self):
         self.run_source('''fn main() -> i32 {
-            var n = 3u32;
+            let mut n = 3u32;
             let f = |x: u32| n + x;
             n = 10;
             (f(2) as i32)
@@ -42,7 +42,7 @@ class ClosureBoundaryTests(unittest.TestCase):
         with self.assertRaisesRegex(InferError, "3:32: n is captured, and a body cannot assign what it captures; "
                                                 "assign it outside, or give a closure a place parameter for it$"):
             self.run_source('''fn main() -> i32 {
-            var n = 3u32;
+            let mut n = 3u32;
             let f = |x: u32| { n = n + x; n };
             ((f(2) + n) as i32)
         }''', 0)
@@ -70,12 +70,12 @@ class ClosureBoundaryTests(unittest.TestCase):
 
     def test_lifted_place_parameter_follows_environment(self):
         program = self.run_source('''
-        forall Env. fn invoke(f: closure[Env](&_: u32) -> u32, &x: u32) -> u32 { f(&x) }
+        forall Env. fn invoke(f: closure[Env](&mut _: u32) -> u32, &mut x: u32) -> u32 { f(&mut x) }
         fn main() -> i32 {
             let increment = 4u32;
-            var n = 3u32;
-            let f = |&x: u32| { x = x + increment; x };
-            let result = invoke(f, &n);
+            let mut n = 3u32;
+            let f = |&mut x: u32| { x = x + increment; x };
+            let result = invoke(f, &mut n);
             ((result + n) as i32)
         }''', 14)
         lifted = [f for name, f in program.funs.items() if '#closure' in name]
@@ -139,7 +139,7 @@ class ClosureBoundaryTests(unittest.TestCase):
         from kursal.infer import InferError
         cases = [
             ('fn() -> u32', 'fn code() -> u32 { 4u32 }'),
-            ('fn(&_: u32) -> u32', 'fn code(&env: u32) -> u32 { env }'),
+            ('fn(&mut _: u32) -> u32', 'fn code(&mut env: u32) -> u32 { env }'),
         ]
         for ty, function in cases:
             with self.subTest(ty=ty), self.assertRaisesRegex(InferError, 'closure'):

@@ -91,7 +91,7 @@ fn branch(c: bool) -> u32 {
     } else { 2u32 }
 }
 fn looping(c: bool) -> u32 {
-    var again = c;
+    let mut again = c;
     while again {
         let exists 'a. witness = core::cap::fresh();
         again = false;
@@ -116,31 +116,31 @@ fn branch(c: bool) -> u32 {
 
 class OperandPolicyTests(unittest.TestCase):
     prefix = """
-fn bump(&x: u32) -> u32 { x = x + 1u32; x }
+fn bump(&mut x: u32) -> u32 { x = x + 1u32; x }
 fn combine(a: u32, b: u32) -> u32 { a + b }
 """
 
     def test_a_read_and_a_nested_lend_need_an_explicit_binding(self):
-        for expression in ('combine(n, bump(&n))', 'combine(bump(&n), n)'):
+        for expression in ('combine(n, bump(&mut n))', 'combine(bump(&mut n), n)'):
             with self.subTest(expression=expression):
                 with self.assertRaisesRegex(KursError, 'plain read overlaps a lend'):
-                    lowered(self.prefix + 'fn main() -> u32 { var n = 1u32; ' + expression + ' }')
+                    lowered(self.prefix + 'fn main() -> u32 { let mut n = 1u32; ' + expression + ' }')
         lowered(self.prefix + """
-fn main() -> u32 { var n = 1u32; let before = n; combine(before, bump(&n)) }
+fn main() -> u32 { let mut n = 1u32; let before = n; combine(before, bump(&mut n)) }
 """)
 
     def test_field_overlap_is_path_based(self):
         prefix = self.prefix + 'exposed struct Pair { a: u32, b: u32 }\n'
         with self.assertRaisesRegex(KursError, 'plain read overlaps a lend'):
-            lowered(prefix + 'fn bad(&p: Pair) -> u32 { combine(p.a, bump(&p.a)) }')
-        lowered(prefix + 'fn good(&p: Pair) -> u32 { combine(p.a, bump(&p.b)) }')
+            lowered(prefix + 'fn bad(&mut p: Pair) -> u32 { combine(p.a, bump(&mut p.a)) }')
+        lowered(prefix + 'fn good(&mut p: Pair) -> u32 { combine(p.a, bump(&mut p.b)) }')
 
     def test_a_linear_read_and_a_lend_need_an_explicit_binding(self):
         prefix = """
 exposed struct Token! { n: u32 }
-fn bump(&t: Token!) -> u32 { t.n = t.n + 1u32; t.n }
+fn bump(&mut t: Token!) -> u32 { t.n = t.n + 1u32; t.n }
 fn consume(t: Token!, n: u32) -> u32 { let { n: old } = t; old + n }
 """
         with self.assertRaisesRegex(KursError, 'plain read overlaps a lend'):
-            lowered(prefix + "fn use_token(t: Token!) -> u32 { var t = t; consume(t, bump(&t)) }")
-        lowered(prefix + "fn use_token(t: Token!) -> u32 { var t = t; let n = bump(&t); consume(t, n) }")
+            lowered(prefix + "fn use_token(t: Token!) -> u32 { let mut t = t; consume(t, bump(&mut t)) }")
+        lowered(prefix + "fn use_token(t: Token!) -> u32 { let mut t = t; let n = bump(&mut t); consume(t, n) }")

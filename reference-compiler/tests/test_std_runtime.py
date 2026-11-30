@@ -53,7 +53,7 @@ IO_PROGRAMS: dict[str, tuple[str, str, str]] = {
     use std::option::{Option, Result};
     use std::process::trap;
     use std::str::StaticRead;
-    fn shown(&out: Buffer!, line: Result[Option[Buffer!], Error]) {
+    fn shown(&mut out: Buffer!, line: Result[Option[Buffer!], Error]) {
         out = match line {
             Result::Ok(found) => match found {
                 Option::Some(text) => out.write_byte(b'[').put(text).write_byte(b']'),
@@ -69,41 +69,41 @@ IO_PROGRAMS: dict[str, tuple[str, str, str]] = {
         }
     }
     fn main() -> i32 {
-        var sr = StaticRead::new();
-        let made = write(&sr, "in.txt", Buffer!::new().put("first\\nsecond\\nthird line\\nrest of it"));
-        var out = Buffer!::new();
-        var input = match File!::open_read(&sr, "in.txt") { Result::Ok(f) => f.input(), Result::Err(e) => trap(), };
-        shown(&out, &input.read_line());
-        var chunk = Buffer!::with_capacity(0usize);
-        let some = (&input.read(&chunk, 3usize)).unwrap_or(9usize);
-        let none = (&input.read(&chunk, 0usize)).unwrap_or(9usize);
-        let exact = (&input.read_exact(&chunk, 5usize)).unwrap_or(9usize);
+        let mut sr = StaticRead::new();
+        let made = write(&mut sr, "in.txt", Buffer!::new().put("first\\nsecond\\nthird line\\nrest of it"));
+        let mut out = Buffer!::new();
+        let mut input = match File!::open_read(&mut sr, "in.txt") { Result::Ok(f) => f.input(), Result::Err(e) => trap(), };
+        shown(&mut out, &mut input.read_line());
+        let mut chunk = Buffer!::with_capacity(0usize);
+        let some = (&mut input.read(&mut chunk, 3usize)).unwrap_or(9usize);
+        let none = (&mut input.read(&mut chunk, 0usize)).unwrap_or(9usize);
+        let exact = (&mut input.read_exact(&mut chunk, 5usize)).unwrap_or(9usize);
         out = out.put(f" {some} {none} {exact} ").put(chunk).put(" ");
-        shown(&out, &input.read_line());
+        shown(&mut out, &mut input.read_line());
         out = match input.read_to_end() {
             Result::Ok(text) => out.put(" (").put(text).put(") "),
             Result::Err(e) => out.put(" error ").put(e.errno),
         };
-        var second = match File!::open_read(&sr, "in.txt") { Result::Ok(f) => f.input(), Result::Err(e) => trap(), };
-        shown(&out, &second.read_line());
+        let mut second = match File!::open_read(&mut sr, "in.txt") { Result::Ok(f) => f.input(), Result::Err(e) => trap(), };
+        shown(&mut out, &mut second.read_line());
         out = out.put(" ahead ").put(done(second)).put(" ");
-        let emptied = write(&sr, "empty.txt", Buffer!::new());
-        var last = match File!::open_read(&sr, "empty.txt") { Result::Ok(f) => f.input(), Result::Err(e) => trap(), };
-        shown(&out, &last.read_line());
-        var empty = Buffer!::with_capacity(0usize);
-        let end = (&last.read(&empty, 4usize)).unwrap_or(9usize);
-        let short = (&last.read_exact(&empty, 4usize)).unwrap_or(9usize);
+        let emptied = write(&mut sr, "empty.txt", Buffer!::new());
+        let mut last = match File!::open_read(&mut sr, "empty.txt") { Result::Ok(f) => f.input(), Result::Err(e) => trap(), };
+        shown(&mut out, &mut last.read_line());
+        let mut empty = Buffer!::with_capacity(0usize);
+        let end = (&mut last.read(&mut empty, 4usize)).unwrap_or(9usize);
+        let short = (&mut last.read_exact(&mut empty, 4usize)).unwrap_or(9usize);
         empty.dispose();
-        var left = done(last);
-        let n = &left.len();
+        let mut left = done(last);
+        let n = &mut left.len();
         left.dispose();
         out = out.put(f" {end} {short} {n}");
-        let failed = match File!::open_read(&sr, ".") {
+        let failed = match File!::open_read(&mut sr, ".") {
             Result::Err(e) => 0i32,
             Result::Ok(dir) => {
-                var dir = dir.input();
-                var bytes = Buffer!::new().put("kept");
-                let read = &dir.read(&bytes, 4usize);
+                let mut dir = dir.input();
+                let mut bytes = Buffer!::new().put("kept");
+                let read = &mut dir.read(&mut bytes, 4usize);
                 done(dir).dispose();
                 out = out.put(" ").put(bytes);
                 match read {
@@ -124,8 +124,8 @@ IO_PROGRAMS: dict[str, tuple[str, str, str]] = {
     use std::process::trap;
     use std::str::StaticRead;
     fn large() -> Buffer! {
-        var big = Buffer!::new();
-        var i = 0usize;
+        let mut big = Buffer!::new();
+        let mut i = 0usize;
         while i < 8192usize {
             big = big.write_byte(b'x');
             i = i + 1usize;
@@ -139,17 +139,17 @@ IO_PROGRAMS: dict[str, tuple[str, str, str]] = {
         }
     }
     fn full() -> Output! {
-        var sr = StaticRead::new();
-        match File!::create(&sr, "/dev/full") {
+        let mut sr = StaticRead::new();
+        match File!::create(&mut sr, "/dev/full") {
             Result::Ok(f) => f.output(),
             Result::Err(e) => trap(),
         }
     }
     fn main() -> i32 {
-        var sr = StaticRead::new();
-        let out = match File!::create(&sr, "out.txt") { Result::Ok(f) => f.output(), Result::Err(e) => trap(), };
-        let written = errno(out.put("one ").write(&sr, "two ").put(f"{3i32} ").put(large()).put(" end").dispose());
-        let back = match read(&sr, "out.txt") {
+        let mut sr = StaticRead::new();
+        let out = match File!::create(&mut sr, "out.txt") { Result::Ok(f) => f.output(), Result::Err(e) => trap(), };
+        let written = errno(out.put("one ").write(&mut sr, "two ").put(f"{3i32} ").put(large()).put(" end").dispose());
+        let back = match read(&mut sr, "out.txt") {
             Result::Ok(text) => text,
             Result::Err(e) => trap(),
         };
@@ -164,7 +164,7 @@ IO_PROGRAMS: dict[str, tuple[str, str, str]] = {
     use std::io::{Error, Input!, print, stdin};
     use std::process::trap;
     use std::option::{Option, Result};
-    fn shown(&out: Buffer!, line: Result[Option[Buffer!], Error]) {
+    fn shown(&mut out: Buffer!, line: Result[Option[Buffer!], Error]) {
         out = match line {
             Result::Ok(found) => match found {
                 Option::Some(text) => out.write_byte(b'[').put(text).write_byte(b']'),
@@ -186,24 +186,24 @@ IO_PROGRAMS: dict[str, tuple[str, str, str]] = {
         }
     }
     fn main() -> i32 {
-        var out = Buffer!::new();
-        var input = match stdin() { Result::Ok(i) => i, Result::Err(e) => trap(), };
-        shown(&out, &input.read_line());
-        shown(&out, &input.read_line());
+        let mut out = Buffer!::new();
+        let mut input = match stdin() { Result::Ok(i) => i, Result::Err(e) => trap(), };
+        shown(&mut out, &mut input.read_line());
+        shown(&mut out, &mut input.read_line());
         let again = errno(stdin());
-        var chunk = Buffer!::new();
-        let some = (&input.read(&chunk, 1usize)).unwrap_or(9usize);
-        let exact = (&input.read_exact(&chunk, 2usize)).unwrap_or(9usize);
+        let mut chunk = Buffer!::new();
+        let some = (&mut input.read(&mut chunk, 1usize)).unwrap_or(9usize);
+        let exact = (&mut input.read_exact(&mut chunk, 2usize)).unwrap_or(9usize);
         out = out.put(f" {some} {exact} ").put(chunk);
-        shown(&out, &input.read_line());
+        shown(&mut out, &mut input.read_line());
         out = out.put(" ahead ").put(done(input));
-        var second = match stdin() { Result::Ok(i) => i, Result::Err(e) => trap(), };
-        shown(&out, &second.read_line());
+        let mut second = match stdin() { Result::Ok(i) => i, Result::Err(e) => trap(), };
+        shown(&mut out, &mut second.read_line());
         done(second).dispose();
         let third = match stdin() { Result::Ok(i) => i, Result::Err(e) => trap(), };
-        let none = match third.read_to_end() { Result::Ok(text) => { var text = text; let n = &text.len(); text.dispose(); n }, Result::Err(e) => 9usize };
-        var fourth = match stdin() { Result::Ok(i) => i, Result::Err(e) => trap(), };
-        shown(&out, &fourth.read_line());
+        let none = match third.read_to_end() { Result::Ok(text) => { let mut text = text; let n = &mut text.len(); text.dispose(); n }, Result::Err(e) => 9usize };
+        let mut fourth = match stdin() { Result::Ok(i) => i, Result::Err(e) => trap(), };
+        shown(&mut out, &mut fourth.read_line());
         done(fourth).dispose();
         let printed = print(out);
         if again == 16i32 && none == 0usize { 0 } else { 4 }
@@ -310,22 +310,22 @@ class StdRuntimeTests(unittest.TestCase):
             fn main() -> i32 {
                 end(7u32);
                 end(Buffer!::new().put("one"));
-                var words = OwnedVec!::new[Buffer!]();
-                &words.push(Buffer!::new().put("two"));
-                &words.push(Buffer!::new().put("three"));
-                &words.push(Buffer!::new().put("four"));
-                &words.truncate(2usize);
-                var dropped = OwnedVec!::new[Buffer!]();
-                &dropped.push(Buffer!::new().put("five"));
-                &dropped.clear();
-                let emptied = &dropped.len() == 0usize;
+                let mut words = OwnedVec!::new[Buffer!]();
+                &mut words.push(Buffer!::new().put("two"));
+                &mut words.push(Buffer!::new().put("three"));
+                &mut words.push(Buffer!::new().put("four"));
+                &mut words.truncate(2usize);
+                let mut dropped = OwnedVec!::new[Buffer!]();
+                &mut dropped.push(Buffer!::new().put("five"));
+                &mut dropped.clear();
+                let emptied = &mut dropped.len() == 0usize;
                 dropped.dispose();
-                var nested = OwnedMap!::new[u32, OwnedVec![Buffer!]](std::process::hash_seed());
-                match &nested.insert(1u32, words) {
+                let mut nested = OwnedMap!::new[u32, OwnedVec![Buffer!]](std::process::hash_seed());
+                match &mut nested.insert(1u32, words) {
                     Option::Some(old) => { let (k, v) = old; v.dispose(); },
                     Option::None => (),
                 }
-                let n = &nested.len();
+                let n = &mut nested.len();
                 end(nested);
                 if n == 1usize && emptied { 0 } else { 1 }
             }''')
@@ -337,8 +337,8 @@ class StdRuntimeTests(unittest.TestCase):
             use std::heap::HeapAllocator;
             use std::owned::Allocation!;
             fn main() -> i32 {
-                var exists 'r. (record, region) = Allocation!::adopt_value(HeapAllocator::alloc(8usize), 41u64);
-                let old = &region.replace(1u64);
+                let mut exists 'r. (record, region) = Allocation!::adopt_value(HeapAllocator::alloc(8usize), 41u64);
+                let old = &mut region.replace(1u64);
                 Disposable::dispose(record.release(region));
                 if old == 41u64 { 0 } else { 1 }
             }''')
@@ -348,8 +348,8 @@ class StdRuntimeTests(unittest.TestCase):
             use std::heap::HeapAllocator;
             use std::owned::Allocation!;
             fn main() -> i32 {
-                var exists 'r. (record, region) = Allocation!::adopt_value(HeapAllocator::alloc(4usize), 41u64);
-                let old = &region.replace(1u64);
+                let mut exists 'r. (record, region) = Allocation!::adopt_value(HeapAllocator::alloc(4usize), 41u64);
+                let old = &mut region.replace(1u64);
                 Disposable::dispose(record.release(region));
                 0
             }''')
@@ -361,12 +361,12 @@ class StdRuntimeTests(unittest.TestCase):
             use std::collections::vec::Vec!;
             use std::buffer::Buffer!;
             fn main() -> i32 {
-                var exists 'a. (record, region) = Owned!::new(7u32).open();
-                let seven = &region.replace(8u32);
+                let mut exists 'a. (record, region) = Owned!::new(7u32).open();
+                let seven = &mut region.replace(8u32);
                 let eight = record.close(region).into_value();
-                var exists 'v. (tag, v) = Vec!::new[u8]();
-                let n = &v.len();
-                let empty = &v.is_empty();
+                let mut exists 'v. (tag, v) = Vec!::new[u8]();
+                let n = &mut v.len();
+                let empty = &mut v.is_empty();
                 v.dispose(tag);
                 if seven == 7u32 && eight == 8u32 && n == 0usize && empty { 0 } else { 1 }
             }''')
@@ -391,21 +391,21 @@ class StdRuntimeTests(unittest.TestCase):
                 };
                 let big_vec = match Vec!::try_new[[u64; 16777216]]() {
                     Result::Ok(package) => {
-                        var exists 'v. (tag, v) = package;
+                        let mut exists 'v. (tag, v) = package;
                         v.dispose(tag);
                         "built"
                     },
                     Result::Err(e) => "refused",
                 };
                 let buffer = match Buffer!::try_with_capacity(2usize) {
-                    Result::Ok(b) => { var b = b.put("abc"); let n = &b.len(); b.dispose(); n },
+                    Result::Ok(b) => { let mut b = b.put("abc"); let n = &mut b.len(); b.dispose(); n },
                     Result::Err(e) => 0usize,
                 };
                 let vec = match Vec!::try_new[u64]() {
                     Result::Ok(package) => {
-                        var exists 'v. (tag, v) = package;
-                        var exists 'w. (tag, v) = v.push(tag, 7u64);
-                        let n = &v.len();
+                        let mut exists 'v. (tag, v) = package;
+                        let mut exists 'w. (tag, v) = v.push(tag, 7u64);
+                        let n = &mut v.len();
                         v.dispose(tag);
                         n
                     },
@@ -413,20 +413,20 @@ class StdRuntimeTests(unittest.TestCase):
                 };
                 let map = match HashMap!::try_new[u32, u32](std::process::hash_seed()) {
                     Result::Ok(package) => {
-                        var exists 'm. (tag, m) = package;
-                        var exists 'n. (tag, m, old) = m.insert(tag, 1u32, 2u32);
-                        let n = &m.len();
+                        let mut exists 'm. (tag, m) = package;
+                        let mut exists 'n. (tag, m, old) = m.insert(tag, 1u32, 2u32);
+                        let n = &mut m.len();
                         m.dispose(tag);
                         n
                     },
                     Result::Err(e) => 0usize,
                 };
                 let owned_vec = match OwnedVec!::try_new[u32]() {
-                    Result::Ok(v) => { var v = v; &v.push(3u32); &v.push(4u32); let n = &v.len(); v.dispose(); n },
+                    Result::Ok(v) => { let mut v = v; &mut v.push(3u32); &mut v.push(4u32); let n = &mut v.len(); v.dispose(); n },
                     Result::Err(e) => 0usize,
                 };
                 let owned_map = match OwnedMap!::try_new[u32, u32](std::process::hash_seed()) {
-                    Result::Ok(m) => { var m = m; let old = &m.insert(1u32, 2u32); let n = &m.len(); m.dispose_with(forget); n },
+                    Result::Ok(m) => { let mut m = m; let old = &mut m.insert(1u32, 2u32); let n = &mut m.len(); m.dispose_with(forget); n },
                     Result::Err(e) => 0usize,
                 };
                 print(f"{big_buffer} {big_vec} {buffer} {vec} {map} {owned_vec} {owned_map}");
@@ -441,17 +441,17 @@ class StdRuntimeTests(unittest.TestCase):
             use std::option::Option;
             fn drop_entry(key: u32, value: u32) {}
             fn main() -> i32 {
-                var cx = ();
-                var exists 'm. (tag, map) = HashMap!::new[u32, u32](std::process::hash_seed());
-                var exists 'a. (tag, map, old) = map.insert_in(tag, &cx, 1u32, 10u32);
-                var exists 'b. (tag, map, removed) = map.remove_in(tag, &cx, 1u32);
-                let again = match &map.get_in(&tag, &cx, 1u32) { Option::Some(r) => 1i32, Option::None => 0i32 };
+                let mut cx = ();
+                let mut exists 'm. (tag, map) = HashMap!::new[u32, u32](std::process::hash_seed());
+                let mut exists 'a. (tag, map, old) = map.insert_in(tag, &mut cx, 1u32, 10u32);
+                let mut exists 'b. (tag, map, removed) = map.remove_in(tag, &mut cx, 1u32);
+                let again = match &mut map.get_in(&mut tag, &mut cx, 1u32) { Option::Some(r) => 1i32, Option::None => 0i32 };
                 let got = match removed { Option::Some(v) => v, Option::None => 0u32 };
                 map.dispose_with(tag, drop_entry);
-                var owned = OwnedMap!::new[u32, u32](std::process::hash_seed());
-                let none = &owned.insert_in(&cx, 2u32, 20u32);
-                let twenty = match &owned.remove_in(&cx, 2u32) { Option::Some(v) => v, Option::None => 0u32 };
-                let left = &owned.len();
+                let mut owned = OwnedMap!::new[u32, u32](std::process::hash_seed());
+                let none = &mut owned.insert_in(&mut cx, 2u32, 20u32);
+                let twenty = match &mut owned.remove_in(&mut cx, 2u32) { Option::Some(v) => v, Option::None => 0u32 };
+                let left = &mut owned.len();
                 owned.dispose_with(drop_entry);
                 if again == 0i32 && got == 10u32 && twenty == 20u32 && left == 0usize { 0 } else { 1 }
             }''')
@@ -497,7 +497,7 @@ class StdRuntimeTests(unittest.TestCase):
             use std::option::Result;
             fn main() -> i32 {
                 let owned = Buffer!::new().put("abc");
-                match thread::spawn(|| -> usize { var b = owned; let n = &b.len(); b.dispose(); n }) {
+                match thread::spawn(|| -> usize { let mut b = owned; let n = &mut b.len(); b.dispose(); n }) {
                     Result::Err(failed) => {
                         let (f, error) = failed;
                         if f() == 3usize && error.errno > 0i32 { 7 } else { 1 }
@@ -515,13 +515,13 @@ class StdRuntimeTests(unittest.TestCase):
         self.expect('''
             use std::arena::Arena!;
             fn main() -> i32 {
-                var exists 'k. (tag, arena) = Arena!::new(std::process::hash_seed());
-                var bad = 0i32;
-                var i = 0usize;
+                let mut exists 'k. (tag, arena) = Arena!::new(std::process::hash_seed());
+                let mut bad = 0i32;
+                let mut i = 0usize;
                 while i < 5000usize {
-                    let b = &arena.alloc(&tag, 1u8);
-                    let w = &arena.alloc(&tag, 2u64);
-                    if w.address() % 8usize != 0usize || w.copy(&tag) != 2u64 || b.copy(&tag) != 1u8 {
+                    let b = &mut arena.alloc(&mut tag, 1u8);
+                    let w = &mut arena.alloc(&mut tag, 2u64);
+                    if w.address() % 8usize != 0usize || w.copy(&mut tag) != 2u64 || b.copy(&mut tag) != 1u8 {
                         bad = 1i32;
                     }
                     i = i + 1usize;
@@ -535,13 +535,13 @@ class StdRuntimeTests(unittest.TestCase):
             use std::arena::{Domain!, append_decimal};
             use std::str::Str;
             fn main() -> i32 {
-                var exists 'k. cx = Domain!::new(std::process::hash_seed());
-                let prefix = Str::from_static(&cx, "%value");
-                let zero = append_decimal(&cx, prefix, 0u64);
-                let ten = append_decimal(&cx, prefix, 10u64);
-                let max = append_decimal(&cx, Str::from_static(&cx, ""), 18446744073709551615u64);
-                let ok = zero.is(&cx, "%value0") && ten.is(&cx, "%value10")
-                    && max.is(&cx, "18446744073709551615") && prefix.is(&cx, "%value");
+                let mut exists 'k. cx = Domain!::new(std::process::hash_seed());
+                let prefix = Str::from_static(&mut cx, "%value");
+                let zero = append_decimal(&mut cx, prefix, 0u64);
+                let ten = append_decimal(&mut cx, prefix, 10u64);
+                let max = append_decimal(&mut cx, Str::from_static(&mut cx, ""), 18446744073709551615u64);
+                let ok = zero.is(&mut cx, "%value0") && ten.is(&mut cx, "%value10")
+                    && max.is(&mut cx, "18446744073709551615") && prefix.is(&mut cx, "%value");
                 cx.dispose();
                 if ok { 0i32 } else { 1i32 }
             }''')
@@ -552,8 +552,8 @@ class StdRuntimeTests(unittest.TestCase):
             use std::collections::list::List;
             use std::buffer::Buffer!;
             fn main() -> i32 {
-                var exists 'k. cx = Domain!::new(std::process::hash_seed());
-                let list = List::empty().cons(&cx, Buffer!::new());
+                let mut exists 'k. cx = Domain!::new(std::process::hash_seed());
+                let list = List::empty().cons(&mut cx, Buffer!::new());
                 cx.dispose();
                 0
             }''', "type argument must satisfy Copy")
@@ -571,57 +571,57 @@ class StdRuntimeTests(unittest.TestCase):
             use std::option::{Option, Result};
             use std::str::Str;
             fn main() -> i32 {
-                var exists 'k. cx = Domain!::new(std::process::hash_seed());
-                var cx = cx;
-                let dir = Str::from_static(&cx, "d.dir/");
+                let mut exists 'k. cx = Domain!::new(std::process::hash_seed());
+                let mut cx = cx;
+                let dir = Str::from_static(&mut cx, "d.dir/");
                 let dir = dir.take(5usize);
-                let a = Buffer!::new().put("d.dir/a").save(&cx);
-                let b = Buffer!::new().put("d.dir/b").save(&cx);
+                let a = Buffer!::new().put("d.dir/a").save(&mut cx);
+                let b = Buffer!::new().put("d.dir/b").save(&mut cx);
                 let none = Error.{ errno: 0i32 };
-                var status = 0i32;
-                if mkdir(&cx, dir).is_err() { status = 1; }
-                if mkdir(&cx, dir).err().unwrap_or(none).errno != 17i32 { status = 2; }
-                if write(&cx, a, Buffer!::new().put("abc")).is_err() { status = 3; }
-                if rename(&cx, a, b).is_err() || path_exists(&cx, a).unwrap_or(true) || !path_exists(&cx, b).unwrap_or(false) { status = 4; }
-                match read_to_arena(&cx, b) {
-                    Result::Ok(text) => if !text.is(&cx, "abc") { status = 5; },
+                let mut status = 0i32;
+                if mkdir(&mut cx, dir).is_err() { status = 1; }
+                if mkdir(&mut cx, dir).err().unwrap_or(none).errno != 17i32 { status = 2; }
+                if write(&mut cx, a, Buffer!::new().put("abc")).is_err() { status = 3; }
+                if rename(&mut cx, a, b).is_err() || path_exists(&mut cx, a).unwrap_or(true) || !path_exists(&mut cx, b).unwrap_or(false) { status = 4; }
+                match read_to_arena(&mut cx, b) {
+                    Result::Ok(text) => if !text.is(&mut cx, "abc") { status = 5; },
                     Result::Err(e) => { status = 5; },
                 }
-                match metadata(&cx, b) {
+                match metadata(&mut cx, b) {
                     Result::Ok(m) => match m.kind { FileKind::File => if m.size != 3u64 { status = 6; }, _ => { status = 6; } },
                     Result::Err(e) => { status = 6; },
                 }
-                match File!::open_read(&cx, b) {
+                match File!::open_read(&mut cx, b) {
                     Result::Ok(f) => {
-                        var f = f;
-                        if (&f.file_size()).unwrap_or(0u64) != 3u64 { status = 6; }
+                        let mut f = f;
+                        if (&mut f.file_size()).unwrap_or(0u64) != 3u64 { status = 6; }
                         let closed = f.dispose();
                     },
                     Result::Err(e) => { status = 6; },
                 }
-                match metadata(&cx, dir) {
+                match metadata(&mut cx, dir) {
                     Result::Ok(m) => match m.kind { FileKind::Directory => (), _ => { status = 7; } },
                     Result::Err(e) => { status = 7; },
                 }
-                match canonicalize(&cx, b) {
+                match canonicalize(&mut cx, b) {
                     Result::Ok(path) => {
-                        let full = path.save(&cx);
-                        if !full.starts_with(&cx, Str::from_static(&cx, "/")) || !full.ends_with(&cx, Str::from_static(&cx, "/d.dir/b")) { status = 8; }
+                        let full = path.save(&mut cx);
+                        if !full.starts_with(&mut cx, Str::from_static(&mut cx, "/")) || !full.ends_with(&mut cx, Str::from_static(&mut cx, "/d.dir/b")) { status = 8; }
                     },
                     Result::Err(e) => { status = 8; },
                 }
-                var names = 0usize;
-                match read_dir(&cx, dir) {
+                let mut names = 0usize;
+                match read_dir(&mut cx, dir) {
                     Result::Ok(d) => {
-                        var d = d;
-                        var going = true;
+                        let mut d = d;
+                        let mut going = true;
                         while going {
-                            match &d.next() {
+                            match &mut d.next() {
                                 Result::Ok(next) => match next {
                                     Option::Some(entry) => {
                                         let { name, is_directory } = entry;
-                                        let n = name.save(&cx);
-                                        if !n.is(&cx, "b") || is_directory { status = 9; }
+                                        let n = name.save(&mut cx);
+                                        if !n.is(&mut cx, "b") || is_directory { status = 9; }
                                         names = names + 1usize;
                                     },
                                     Option::None => { going = false; },
@@ -634,11 +634,11 @@ class StdRuntimeTests(unittest.TestCase):
                     Result::Err(e) => { status = 9; },
                 }
                 if names != 1usize { status = 10; }
-                if remove(&cx, dir).err().unwrap_or(none).errno != 39i32 { status = 11; }
-                if remove(&cx, b).is_err() || remove(&cx, dir).is_err() || path_exists(&cx, dir).unwrap_or(true) { status = 12; }
-                if metadata(&cx, dir).err().unwrap_or(none).errno != 2i32 { status = 13; }
-                let nul = Buffer!::new().put("a").write_byte(0u8).put("b").save(&cx);
-                if mkdir(&cx, nul).err().unwrap_or(none).errno != 22i32 { status = 14; }
+                if remove(&mut cx, dir).err().unwrap_or(none).errno != 39i32 { status = 11; }
+                if remove(&mut cx, b).is_err() || remove(&mut cx, dir).is_err() || path_exists(&mut cx, dir).unwrap_or(true) { status = 12; }
+                if metadata(&mut cx, dir).err().unwrap_or(none).errno != 2i32 { status = 13; }
+                let nul = Buffer!::new().put("a").write_byte(0u8).put("b").save(&mut cx);
+                if mkdir(&mut cx, nul).err().unwrap_or(none).errno != 22i32 { status = 14; }
                 cx.dispose();
                 status
             }''')
@@ -654,14 +654,14 @@ class StdRuntimeTests(unittest.TestCase):
                 use std::option::Option;
                 use std::str::StaticRead;
                 fn main() -> i32 {
-                    var sr = StaticRead::new();
-                    match variable(&sr, "KURSAL_TEST_VARIABLE") {
+                    let mut sr = StaticRead::new();
+                    match variable(&mut sr, "KURSAL_TEST_VARIABLE") {
                         Option::Some(value) => { print(value); },
                         Option::None => (),
                     }
-                    match variable(&sr, "KURSAL_TEST_UNSET_VARIABLE") {
+                    match variable(&mut sr, "KURSAL_TEST_UNSET_VARIABLE") {
                         Option::Some(value) => { value.dispose(); 1 },
-                        Option::None => match variable(&sr, "KURSAL=TEST") {
+                        Option::None => match variable(&mut sr, "KURSAL=TEST") {
                             Option::Some(value) => { value.dispose(); 2 },
                             Option::None => 0,
                         },
@@ -680,8 +680,8 @@ class StdRuntimeTests(unittest.TestCase):
             use std::option::Option;
             use std::process::Args;
             fn main(args: Args) -> i32 {
-                var out = Buffer!::new();
-                var i = 1usize;
+                let mut out = Buffer!::new();
+                let mut i = 1usize;
                 while i < args.len() {
                     match args.bytes(i) {
                         Option::Some(arg) => { out = out.put(arg).put("|"); },
@@ -703,8 +703,8 @@ class StdRuntimeTests(unittest.TestCase):
             use std::str::StaticRead;
         '''
         missing = '''
-                var read = StaticRead::new();
-                let file = File!::open_read(&read, "missing")?;
+                let mut read = StaticRead::new();
+                let file = File!::open_read(&mut read, "missing")?;
                 file.dispose()'''
         cases = (
             ('fn main() { print("unit"); }', (), "unit", 0, ""),
@@ -755,14 +755,14 @@ class StdRuntimeTests(unittest.TestCase):
                 }
             }
             fn main() -> i32 {
-                var sr = StaticRead::new();
-                let made = write(&sr, "not-executable", Buffer!::new().put("#!/bin/sh"));
-                print(outcome(Command!::new(&sr, "sh").arg(&sr, "-c").arg(&sr, "exit 7")).put(","));
-                print(outcome(Command!::new(&sr, "sh").arg(&sr, "-c").arg(&sr, "kill -15 $$")).put(","));
-                print(outcome(Command!::new(&sr, "no-such-program-for-kursal")).put(","));
-                print(outcome(Command!::new(&sr, "./not-executable")).put(","));
-                print(outcome(Command!::new(&sr, "true").arg(&sr, "a\\x00b")));
-                Command!::new(&sr, "never").arg(&sr, "run").dispose();
+                let mut sr = StaticRead::new();
+                let made = write(&mut sr, "not-executable", Buffer!::new().put("#!/bin/sh"));
+                print(outcome(Command!::new(&mut sr, "sh").arg(&mut sr, "-c").arg(&mut sr, "exit 7")).put(","));
+                print(outcome(Command!::new(&mut sr, "sh").arg(&mut sr, "-c").arg(&mut sr, "kill -15 $$")).put(","));
+                print(outcome(Command!::new(&mut sr, "no-such-program-for-kursal")).put(","));
+                print(outcome(Command!::new(&mut sr, "./not-executable")).put(","));
+                print(outcome(Command!::new(&mut sr, "true").arg(&mut sr, "a\\x00b")));
+                Command!::new(&mut sr, "never").arg(&mut sr, "run").dispose();
                 0
             }''', stdout="code 7,signal 15,errno 2,errno 13,errno 22")
 
@@ -787,12 +787,12 @@ class StdRuntimeTests(unittest.TestCase):
                 }
             }
             fn main() -> i32 {
-                var sr = StaticRead::new();
-                let slow = started(Command!::new(&sr, "sh").arg(&sr, "-c").arg(&sr, "sleep 0.2; exit 3"));
-                let quick = started(Command!::new(&sr, "sh").arg(&sr, "-c").arg(&sr, "exit 4"));
-                var polls = 0usize;
-                var state = Polled!::Running.(slow);
-                var polling = true;
+                let mut sr = StaticRead::new();
+                let slow = started(Command!::new(&mut sr, "sh").arg(&mut sr, "-c").arg(&mut sr, "sleep 0.2; exit 3"));
+                let quick = started(Command!::new(&mut sr, "sh").arg(&mut sr, "-c").arg(&mut sr, "exit 4"));
+                let mut polls = 0usize;
+                let mut state = Polled!::Running.(slow);
+                let mut polling = true;
                 while polling {
                     state = match state {
                         Polled!::Running(child) => match child.try_wait() {
@@ -816,7 +816,7 @@ class StdRuntimeTests(unittest.TestCase):
                     Result::Ok(exit) => code(exit),
                     Result::Err(e) => trap(),
                 };
-                let missing = match Command!::new(&sr, "no-such-program-for-kursal").spawn() {
+                let missing = match Command!::new(&mut sr, "no-such-program-for-kursal").spawn() {
                     Result::Ok(child) => { let ended = child.wait(); 0usize },
                     Result::Err(e) => e.errno as usize,
                 };
@@ -836,14 +836,14 @@ class StdRuntimeTests(unittest.TestCase):
             use std::process::{Captured!, Command!, Exit};
             use std::str::StaticRead;
             fn main() -> i32 {
-                var sr = StaticRead::new();
+                let mut sr = StaticRead::new();
                 let script = "head -c 1048576 /dev/zero >&2; head -c 1048576 /dev/zero; echo out; echo err >&2; exit 3";
-                match Command!::new(&sr, "sh").arg(&sr, "-c").arg(&sr, script).output() {
+                match Command!::new(&mut sr, "sh").arg(&mut sr, "-c").arg(&mut sr, script).output() {
                     Result::Ok(captured) => {
-                        var { exit, stdout, stderr } = captured;
+                        let mut { exit, stdout, stderr } = captured;
                         let code = match exit { Exit::Code(c) => c, Exit::Signal(s) => 0i32 - s };
-                        let out = &stdout.len();
-                        let err = &stderr.len();
+                        let out = &mut stdout.len();
+                        let err = &mut stderr.len();
                         let success = exit.success();
                         let sizes = f"{code} {out} {err} {success}";
                         stdout.dispose();
@@ -875,22 +875,22 @@ class StdRuntimeTests(unittest.TestCase):
                 }
             }
             fn main() -> i32 {
-                var sr = StaticRead::new();
-                let made = write(&sr, "input.txt", Buffer!::new().put("from a file"));
-                let dir = mkdir(&sr, "sub");
-                let marked = write(&sr, "sub/marker", Buffer!::new().put("here"));
+                let mut sr = StaticRead::new();
+                let made = write(&mut sr, "input.txt", Buffer!::new().put("from a file"));
+                let dir = mkdir(&mut sr, "sub");
+                let marked = write(&mut sr, "sub/marker", Buffer!::new().put("here"));
                 let sh = "sh";
-                var out = run(Command!::new(&sr, sh).arg(&sr, "-c").arg(&sr, "printf %s \\"$KURSAL_A$KURSAL_B\\"; printf e >&2")
-                    .env(&sr, "KURSAL_A", "set").env(&sr, "KURSAL_B", "gone").env_remove(&sr, "KURSAL_B"));
-                out = out.put(",").put(run(Command!::new(&sr, "/usr/bin/env").env_clear().env(&sr, "ONLY", "1")));
-                out = out.put(",").put(run(Command!::new(&sr, "cat").arg(&sr, "marker").current_dir(&sr, "sub")));
-                let input = match File!::open_read(&sr, "input.txt") { Result::Ok(f) => Stdio!::File.(f), Result::Err(e) => Stdio!::Null };
-                out = out.put(",").put(run(Command!::new(&sr, "cat").stdin(input)));
-                out = out.put(",").put(run(Command!::new(&sr, "cat").stdin(Stdio!::Null)));
-                out = out.put(",").put(match Command!::new(&sr, sh).arg(&sr, "-c").arg(&sr, "echo hidden").stdout(Stdio!::Null).spawn() {
+                let mut out = run(Command!::new(&mut sr, sh).arg(&mut sr, "-c").arg(&mut sr, "printf %s \\"$KURSAL_A$KURSAL_B\\"; printf e >&2")
+                    .env(&mut sr, "KURSAL_A", "set").env(&mut sr, "KURSAL_B", "gone").env_remove(&mut sr, "KURSAL_B"));
+                out = out.put(",").put(run(Command!::new(&mut sr, "/usr/bin/env").env_clear().env(&mut sr, "ONLY", "1")));
+                out = out.put(",").put(run(Command!::new(&mut sr, "cat").arg(&mut sr, "marker").current_dir(&mut sr, "sub")));
+                let input = match File!::open_read(&mut sr, "input.txt") { Result::Ok(f) => Stdio!::File.(f), Result::Err(e) => Stdio!::Null };
+                out = out.put(",").put(run(Command!::new(&mut sr, "cat").stdin(input)));
+                out = out.put(",").put(run(Command!::new(&mut sr, "cat").stdin(Stdio!::Null)));
+                out = out.put(",").put(match Command!::new(&mut sr, sh).arg(&mut sr, "-c").arg(&mut sr, "echo hidden").stdout(Stdio!::Null).spawn() {
                     Result::Ok(child) => {
-                        var child = child;
-                        let held = match &child.take_stdout() {
+                        let mut child = child;
+                        let held = match &mut child.take_stdout() {
                             Option::Some(f) => { let closed = f.dispose(); "piped" },
                             Option::None => "null",
                         };
@@ -899,23 +899,23 @@ class StdRuntimeTests(unittest.TestCase):
                     },
                     Result::Err(e) => Buffer!::new(),
                 });
-                out = out.put(",").put(run(Command!::new(&sr, "true").env(&sr, "A=B", "x")));
-                out = out.put(",").put(run(Command!::new(&sr, "true").current_dir(&sr, "no-such-directory")));
+                out = out.put(",").put(run(Command!::new(&mut sr, "true").env(&mut sr, "A=B", "x")));
+                out = out.put(",").put(run(Command!::new(&mut sr, "true").current_dir(&mut sr, "no-such-directory")));
                 // Into a pipe and out of another: the child reads to the end once this process closes its end.
-                match Command!::new(&sr, "tr").arg(&sr, "a-z").arg(&sr, "A-Z").stdin(Stdio!::Pipe).stdout(Stdio!::Pipe).spawn() {
+                match Command!::new(&mut sr, "tr").arg(&mut sr, "a-z").arg(&mut sr, "A-Z").stdin(Stdio!::Pipe).stdout(Stdio!::Pipe).spawn() {
                     Result::Ok(child) => {
-                        var child = child;
-                        match &child.take_stdin() {
+                        let mut child = child;
+                        match &mut child.take_stdin() {
                             Option::Some(w) => {
                                 let wrote = w.output().put("piped").dispose();
                             },
                             Option::None => (),
                         }
-                        var piped = Buffer!::new();
-                        match &child.take_stdout() {
+                        let mut piped = Buffer!::new();
+                        match &mut child.take_stdout() {
                             Option::Some(r) => {
-                                var r = r.input();
-                                let n = &r.read_exact(&piped, 100usize);
+                                let mut r = r.input();
+                                let n = &mut r.read_exact(&mut piped, 100usize);
                                 match r.finish() {
                                     Result::Ok(rest) => rest.dispose(),
                                     Result::Err(e) => (),
@@ -945,21 +945,21 @@ class StdRuntimeTests(unittest.TestCase):
                 }
             }
             fn main() -> i32 {
-                var sr = StaticRead::new();
-                let killed = match Command!::new(&sr, "sleep").arg(&sr, "30").spawn() {
+                let mut sr = StaticRead::new();
+                let killed = match Command!::new(&mut sr, "sleep").arg(&mut sr, "30").spawn() {
                     Result::Ok(child) => {
-                        var child = child;
-                        let sent = (&child.kill()).is_ok();
-                        let pid = &child.id() > 0i64;
+                        let mut child = child;
+                        let sent = (&mut child.kill()).is_ok();
+                        let pid = &mut child.id() > 0i64;
                         if sent && pid { ended(child.wait()) } else { ended(child.wait()) - 1000i32 }
                     },
                     Result::Err(e) => 0i32,
                 };
-                let terminated = match Command!::new(&sr, "sleep").arg(&sr, "30").spawn() {
+                let terminated = match Command!::new(&mut sr, "sleep").arg(&mut sr, "30").spawn() {
                     Result::Ok(child) => {
-                        var child = child;
-                        let sent = &child.signal(15i32);
-                        let bad = match &child.signal(99999i32) { Result::Err(e) => e.errno, Result::Ok(u) => 0i32 };
+                        let mut child = child;
+                        let sent = &mut child.signal(15i32);
+                        let bad = match &mut child.signal(99999i32) { Result::Err(e) => e.errno, Result::Ok(u) => 0i32 };
                         let code = ended(child.wait());
                         if sent.is_ok() && bad == 22i32 { code } else { 0i32 }
                     },
@@ -979,14 +979,14 @@ class StdRuntimeTests(unittest.TestCase):
             fn present(e: Error) -> bool { match e.kind() { ErrorKind::AlreadyExists => true, _ => false } }
             fn other(e: Error) -> bool { match e.kind() { ErrorKind::Other => true, _ => false } }
             fn main() -> i32 {
-                var sr = StaticRead::new();
-                match File!::open_read(&sr, "no-such-file") {
+                let mut sr = StaticRead::new();
+                match File!::open_read(&mut sr, "no-such-file") {
                     Result::Ok(f) => { let closed = f.dispose(); 1 },
                     Result::Err(e) => {
                         let kinds = found(e) && denied(Error.{ errno: 13i32 }) && present(Error.{ errno: 17i32 })
                             && other(Error.{ errno: 9999i32 });
-                        var message = e.message();
-                        let n = &message.len();
+                        let mut message = e.message();
+                        let n = &mut message.len();
                         print(f"{e}; {n} {kinds}");
                         message.dispose();
                         0
@@ -1069,8 +1069,8 @@ class StdRuntimeTests(unittest.TestCase):
             use std::io::File!;
             use std::str::StaticRead;
             fn main() -> i32 {
-                var sr = StaticRead::new();
-                match File!::open_read(&sr, ".") {
+                let mut sr = StaticRead::new();
+                match File!::open_read(&mut sr, ".") {
                     Result::Err(code) => 1,
                     Result::Ok(file) => match file.input().read_to_end() {
                         Result::Ok(contents) => { contents.dispose(); 2 },
@@ -1093,17 +1093,17 @@ class StdRuntimeTests(unittest.TestCase):
             use std::str::StaticRead;
             fn length(r: Result[Buffer!, Error]) -> i32 {
                 match r {
-                    Result::Ok(b) => { var b = b; let n = &b.len(); b.dispose(); n as i32 },
+                    Result::Ok(b) => { let mut b = b; let n = &mut b.len(); b.dispose(); n as i32 },
                     Result::Err(e) => 0i32 - e.errno,
                 }
             }
             fn main() -> i32 {
-                var sr = StaticRead::new();
-                let none = length(read(&sr, "/dev/null"));
-                let directory = length(read(&sr, "."));
-                let written = write(&sr, "file.txt", Buffer!::new().put("12345")).is_ok();
-                let regular = length(read(&sr, "file.txt"));
-                let piped = match File!::open_read(&sr, "/dev/stdin") {
+                let mut sr = StaticRead::new();
+                let none = length(read(&mut sr, "/dev/null"));
+                let directory = length(read(&mut sr, "."));
+                let written = write(&mut sr, "file.txt", Buffer!::new().put("12345")).is_ok();
+                let regular = length(read(&mut sr, "file.txt"));
+                let piped = match File!::open_read(&mut sr, "/dev/stdin") {
                     Result::Ok(file) => length(file.input().read_to_end()),
                     Result::Err(e) => 0i32 - e.errno,
                 };
@@ -1125,14 +1125,14 @@ class StdRuntimeTests(unittest.TestCase):
                     use std::option::Result;
                     use std::str::StaticRead;
                     fn main() -> i32 {{
-                        var sr = StaticRead::new();
-                        let found = path_exists(&sr, "{base}/file");
-                        let missing = path_exists(&sr, "{base}/missing");
-                        let through_a_file = path_exists(&sr, "{base}/file/inner");
+                        let mut sr = StaticRead::new();
+                        let found = path_exists(&mut sr, "{base}/file");
+                        let missing = path_exists(&mut sr, "{base}/missing");
+                        let through_a_file = path_exists(&mut sr, "{base}/file/inner");
                         if !found.unwrap_or(false) || missing.unwrap_or(true) || through_a_file.unwrap_or(true) {{
                             return 1;
                         }}
-                        match path_exists(&sr, "{base}/locked/inner") {{
+                        match path_exists(&mut sr, "{base}/locked/inner") {{
                             Result::Ok(found) => 0,
                             Result::Err(e) => e.errno,
                         }}
@@ -1161,19 +1161,19 @@ class StdRuntimeTests(unittest.TestCase):
             extern "C" fn probe_allocated() -> u64;
             extern "C" fn probe_reads() -> u64;
             fn main() -> i32 {
-                var sr = StaticRead::new();
-                var text = Buffer!::new();
-                var i = 0usize;
+                let mut sr = StaticRead::new();
+                let mut text = Buffer!::new();
+                let mut i = 0usize;
                 while i < 20000usize {
                     text = text.write_byte(b'a');
                     i = i + 1usize;
                 }
-                let made = write(&sr, "big.txt", text);
+                let made = write(&mut sr, "big.txt", text);
                 let allocated = unsafe probe_allocated();
                 let reads = unsafe probe_reads();
-                let input = match File!::open_read(&sr, "big.txt") { Result::Ok(f) => f.input(), Result::Err(e) => trap(), };
+                let input = match File!::open_read(&mut sr, "big.txt") { Result::Ok(f) => f.input(), Result::Err(e) => trap(), };
                 let n = match input.read_to_end() {
-                    Result::Ok(all) => { var all = all; let n = &all.len(); all.dispose(); n },
+                    Result::Ok(all) => { let mut all = all; let n = &mut all.len(); all.dispose(); n },
                     Result::Err(e) => 0usize,
                 };
                 let allocated = unsafe probe_allocated() - allocated;
@@ -1196,17 +1196,17 @@ class StdRuntimeTests(unittest.TestCase):
             use std::str::Str;
             use std::str::StaticRead;
             fn main() {
-                var read = StaticRead::new();
-                var exists 'k. cx = Domain!::new(std::process::hash_seed());
-                var cx = cx;
+                let mut read = StaticRead::new();
+                let mut exists 'k. cx = Domain!::new(std::process::hash_seed());
+                let mut cx = cx;
                 print("a");
-                stdout().write(&read, "b").dispose();
+                stdout().write(&mut read, "b").dispose();
                 print(Buffer!::new().put("c"));
-                stdout().write(&cx, Str::from_static(&cx, "d")).dispose();
+                stdout().write(&mut cx, Str::from_static(&mut cx, "d")).dispose();
                 eprint("A");
-                stderr().write(&read, "B").dispose();
+                stderr().write(&mut read, "B").dispose();
                 eprint(Buffer!::new().put("C"));
-                stderr().write(&cx, Str::from_static(&cx, "D")).dispose();
+                stderr().write(&mut cx, Str::from_static(&mut cx, "D")).dispose();
                 cx.dispose();
             }''')
         self.assertEqual((result.stdout, result.stderr, result.returncode), ("abcd", "ABCD", 0))
@@ -1220,8 +1220,8 @@ class StdRuntimeTests(unittest.TestCase):
             use std::option::Result;
             use std::str::StaticRead;
             fn error() -> Error {
-                var sr = StaticRead::new();
-                match File!::open_read(&sr, "/nonexistent/kursal") {
+                let mut sr = StaticRead::new();
+                match File!::open_read(&mut sr, "/nonexistent/kursal") {
                     Result::Ok(f) => {
                         let closed = f.dispose();
                         Error::io()
@@ -1253,22 +1253,22 @@ class StdRuntimeTests(unittest.TestCase):
             use std::str::Str;
             use std::str::StaticRead;
             fn main() -> i32 {
-                var sr = StaticRead::new();
-                var exists 'k. cx = Domain!::new(std::process::hash_seed());
-                var cx = cx;
-                let word = Str::from_static(&cx, "text");
-                let printed = stdout().put("output ").put(1u8).put(" ").write(&cx, word).put("\n").dispose();
-                print(Buffer!::new().put("buffer ").put(2u16).put(" ").write(&sr, "static").put("\n"));
-                let (fixed, status) = FixedWriter!::new(9usize).put("fixed ").put(345u32).write(&sr, "dropped").finish();
+                let mut sr = StaticRead::new();
+                let mut exists 'k. cx = Domain!::new(std::process::hash_seed());
+                let mut cx = cx;
+                let word = Str::from_static(&mut cx, "text");
+                let printed = stdout().put("output ").put(1u8).put(" ").write(&mut cx, word).put("\n").dispose();
+                print(Buffer!::new().put("buffer ").put(2u16).put(" ").write(&mut sr, "static").put("\n"));
+                let (fixed, status) = FixedWriter!::new(9usize).put("fixed ").put(345u32).write(&mut sr, "dropped").finish();
                 let full = match status {
                     Result::Ok(nothing) => false,
                     Result::Err(e) => true,
                 };
                 print(fixed.put("\n"));
-                let { count } = CountingWriter::new().put("count ").put(-12i32).write(&sr, "xyz");
-                let (out, cx) = ReadingWriter!::new(Buffer!::new(), cx).put("reading ").put(true).put(" ").write(&sr, "x").finish();
-                var cx = cx;
-                print(out.put(" ").write(&cx, word).put("\n"));
+                let { count } = CountingWriter::new().put("count ").put(-12i32).write(&mut sr, "xyz");
+                let (out, cx) = ReadingWriter!::new(Buffer!::new(), cx).put("reading ").put(true).put(" ").write(&mut sr, "x").finish();
+                let mut cx = cx;
+                print(out.put(" ").write(&mut cx, word).put("\n"));
                 cx.dispose();
                 if printed.is_ok() && full && count == 12usize { 0 } else { 1 }
             }''', stdout="output 1 text\nbuffer 2 static\nfixed 345\nreading true x text\n")
@@ -1292,7 +1292,7 @@ class StdRuntimeTests(unittest.TestCase):
                 f" {x}{sep}{x}".write(out)
             }
             fn main() {
-                var lent = " lent";
+                let mut lent = " lent";
                 let out = twice(label(Buffer!::new(), "tag"), 7u32);
                 print(f"{&lent}\n".write(out));
             }''', stdout="<tag> 7, 7 lent\n")
@@ -1319,16 +1319,16 @@ class StdRuntimeTests(unittest.TestCase):
             use std::io::print;
             use std::str::Str;
             fn main() {
-                var exists 'b. (tag, bytes, restore) = Buffer!::new().put(42u32).open();
+                let mut exists 'b. (tag, bytes, restore) = Buffer!::new().put(42u32).open();
                 let digits = bytes.as_str();
-                var text = f"[{digits}]".write(&tag, Buffer!::new());
+                let mut text = f"[{digits}]".write(&mut tag, Buffer!::new());
                 restore.restore(tag).dispose();
-                var exists 'k. cx = Domain!::new(std::process::hash_seed());
-                var { tag: t, arena } = cx;
-                let zs = (&arena.alloc_slice(&t, 3usize, b'z')).as_str();
-                var cx = Domain!.{ tag: t, arena };
-                let planted = Str::from_static(&cx, "planted");
-                let line = f"{&text} {zs} {planted}\n".write(&cx, Buffer!::new());
+                let mut exists 'k. cx = Domain!::new(std::process::hash_seed());
+                let mut { tag: t, arena } = cx;
+                let zs = (&mut arena.alloc_slice(&mut t, 3usize, b'z')).as_str();
+                let mut cx = Domain!.{ tag: t, arena };
+                let planted = Str::from_static(&mut cx, "planted");
+                let line = f"{&text} {zs} {planted}\n".write(&mut cx, Buffer!::new());
                 text.dispose();
                 print(line);
                 cx.dispose();
@@ -1360,8 +1360,8 @@ class StdRuntimeTests(unittest.TestCase):
                 use std::process::{Command!, Exit};
                 use std::str::StaticRead;
                 fn main() -> i32 {
-                    var sr = StaticRead::new();
-                    let child = match Command!::new(&sr, "sh").arg(&sr, "-c").arg(&sr, "kill -s PIPE $$; exit 3").run() {
+                    let mut sr = StaticRead::new();
+                    let child = match Command!::new(&mut sr, "sh").arg(&mut sr, "-c").arg(&mut sr, "kill -s PIPE $$; exit 3").run() {
                         Result::Ok(exit) => match exit {
                             Exit::Signal(s) => s,
                             Exit::Code(c) => 100 + c,
@@ -1371,7 +1371,7 @@ class StdRuntimeTests(unittest.TestCase):
                     if child != 13 {
                         return child;
                     }
-                    var i = 0u32;
+                    let mut i = 0u32;
                     while i < 3u32 {
                         match print("lost") {
                             Result::Ok(nothing) => (),
@@ -1396,8 +1396,8 @@ class StdRuntimeTests(unittest.TestCase):
             use std::option::{Option, Result};
             use std::str::StaticRead;
             fn main() -> i32 {
-                var sr = StaticRead::new();
-                let out = match File!::create(&sr, "owned.txt") {
+                let mut sr = StaticRead::new();
+                let out = match File!::create(&mut sr, "owned.txt") {
                     Result::Ok(f) => f.output(),
                     Result::Err(e) => return 1,
                 };
@@ -1405,8 +1405,8 @@ class StdRuntimeTests(unittest.TestCase):
                 let printed = print("stdout\\n").is_ok() && eprint("stderr\\n").is_ok();
                 let line = match stdin() {
                     Result::Ok(input) => {
-                        var input = input;
-                        let line = match &input.read_line() {
+                        let mut input = input;
+                        let line = match &mut input.read_line() {
                             Result::Ok(found) => match found {
                                 Option::Some(text) => { text.dispose(); 4 },
                                 Option::None => 0,
@@ -1421,12 +1421,12 @@ class StdRuntimeTests(unittest.TestCase):
                     Result::Err(e) => 5,
                 };
                 let written = out.dispose().is_ok();
-                let reader = match File!::open_read(&sr, "owned.txt") {
+                let reader = match File!::open_read(&mut sr, "owned.txt") {
                     Result::Ok(f) => f.input(),
                     Result::Err(e) => return 6,
                 };
                 let length = match reader.read_to_end() {
-                    Result::Ok(text) => { var text = text; let n = &text.len(); text.dispose(); n },
+                    Result::Ok(text) => { let mut text = text; let n = &mut text.len(); text.dispose(); n },
                     Result::Err(e) => 0usize,
                 };
                 if !written { 2 } else if !printed { 3 } else if line != 0 { line } else if length != 15usize { 7 } else { 0 }
@@ -1439,11 +1439,11 @@ class StdRuntimeTests(unittest.TestCase):
             use std::fmt::Writer;
             use std::option::{Option, Result};
             fn main() -> i32 {
-                var input = match stdin() { Result::Ok(i) => i, Result::Err(e) => return 8, };
-                var lines = 0i32;
-                var reading = true;
+                let mut input = match stdin() { Result::Ok(i) => i, Result::Err(e) => return 8, };
+                let mut lines = 0i32;
+                let mut reading = true;
                 while reading {
-                    match &input.read_line() {
+                    match &mut input.read_line() {
                         Result::Err(e) => {
                             lines = 9i32;
                             reading = false;
@@ -1482,16 +1482,16 @@ class StdRuntimeTests(unittest.TestCase):
             use std::option::{Option, Result};
             extern "C" fn probe_reads() -> u64;
             fn main() -> i32 {
-                var input = match stdin() { Result::Ok(i) => i, Result::Err(e) => return 1, };
-                var lines = 0u64;
-                var longest = 0usize;
-                var reading = true;
+                let mut input = match stdin() { Result::Ok(i) => i, Result::Err(e) => return 1, };
+                let mut lines = 0u64;
+                let mut longest = 0usize;
+                let mut reading = true;
                 while reading {
-                    match &input.read_line() {
+                    match &mut input.read_line() {
                         Result::Ok(found) => match found {
                             Option::Some(text) => {
-                                var text = text;
-                                let n = &text.len();
+                                let mut text = text;
+                                let n = &mut text.len();
                                 if n > longest { longest = n; }
                                 text.dispose();
                                 lines = lines + 1u64;
@@ -1535,13 +1535,13 @@ class StdRuntimeTests(unittest.TestCase):
             use std::buffer::Buffer!;
             use std::fmt::Writer;
             fn main() -> i32 {
-                var b = Buffer!::with_capacity(0usize).write_byte(b'a').put("bc");
-                let n = &b.len();
+                let mut b = Buffer!::with_capacity(0usize).write_byte(b'a').put("bc");
+                let n = &mut b.len();
                 b.dispose();
-                var z = Buffer!::new_zeroed(0usize);
-                var c = &z.clone();
-                var c = c.write_byte(b'x');
-                let m = &c.len();
+                let mut z = Buffer!::new_zeroed(0usize);
+                let mut c = &mut z.clone();
+                let mut c = c.write_byte(b'x');
+                let m = &mut c.len();
                 z.dispose();
                 c.dispose();
                 if n == 3usize && m == 1usize { 0 } else { 1 }
@@ -1553,12 +1553,12 @@ class StdRuntimeTests(unittest.TestCase):
             use std::collections::arena_vec::ArenaVec;
             use std::str::Str;
             fn main() -> i32 {
-                var exists 'k. cx = Domain!::new(std::process::hash_seed());
-                let text = Str::from_static(&cx, "a,b");
-                let whole = ArenaVec::split(&cx, text, Str::from_static(&cx, ""));
-                let parts = ArenaVec::split(&cx, text, Str::from_static(&cx, ","));
-                let status = if whole.len(&cx) == 1usize && whole.at(&cx, 0usize).len() == 3usize
-                    && parts.len(&cx) == 2usize { 0 } else { 1 };
+                let mut exists 'k. cx = Domain!::new(std::process::hash_seed());
+                let text = Str::from_static(&mut cx, "a,b");
+                let whole = ArenaVec::split(&mut cx, text, Str::from_static(&mut cx, ""));
+                let parts = ArenaVec::split(&mut cx, text, Str::from_static(&mut cx, ","));
+                let status = if whole.len(&mut cx) == 1usize && whole.at(&mut cx, 0usize).len() == 3usize
+                    && parts.len(&mut cx) == 2usize { 0 } else { 1 };
                 cx.dispose();
                 status
             }''')
@@ -1572,25 +1572,25 @@ class StdRuntimeTests(unittest.TestCase):
                 match o { Option::Some(x) => x == v, Option::None => false }
             }
             fn main() -> i32 {
-                var exists 'k. cx = Domain!::new(std::process::hash_seed());
-                let map: ArenaMap[u32, u32, 'k] = ArenaMap::new(&cx);
-                map.grow(&cx, 3usize);
-                map.insert(&cx, 1u32, 10u32);
-                map.grow(&cx, 0usize);
-                map.insert(&cx, 2u32, 20u32);
-                map.grow(&cx, 1000usize);
-                var i = 0u32;
+                let mut exists 'k. cx = Domain!::new(std::process::hash_seed());
+                let map: ArenaMap[u32, u32, 'k] = ArenaMap::new(&mut cx);
+                map.grow(&mut cx, 3usize);
+                map.insert(&mut cx, 1u32, 10u32);
+                map.grow(&mut cx, 0usize);
+                map.insert(&mut cx, 2u32, 20u32);
+                map.grow(&mut cx, 1000usize);
+                let mut i = 0u32;
                 while i < 100000u32 {
-                    map.insert(&cx, 100u32 + i % 7u32, i);
-                    map.remove(&cx, 100u32 + (i + 3u32) % 7u32);
+                    map.insert(&mut cx, 100u32 + i % 7u32, i);
+                    map.remove(&mut cx, 100u32 + (i + 3u32) % 7u32);
                     i = i + 1u32;
                 }
-                var bad = 0i32;
-                if !is(map.get(&cx, 1u32), 10u32) || !is(map.get(&cx, 2u32), 20u32) {
+                let mut bad = 0i32;
+                if !is(map.get(&mut cx, 1u32), 10u32) || !is(map.get(&mut cx, 2u32), 20u32) {
                     bad = 1i32;
                 }
                 // 100000 keys came and went; the dead ones were dropped as the map grew.
-                if map.positions(&cx) > 1000usize || !is(map.key_at(&cx, 0usize), 1u32) {
+                if map.positions(&mut cx) > 1000usize || !is(map.key_at(&mut cx, 0usize), 1u32) {
                     bad = bad + 2i32;
                 }
                 cx.dispose();
@@ -1606,23 +1606,23 @@ class StdRuntimeTests(unittest.TestCase):
             use std::collections::arena_map::ArenaMap;
             extern "C" fn probe_allocated() -> u64;
             forall 'k.
-            fn churn(&cx: Domain!['k], map: ArenaMap[u32, u32, 'k], from: u32, to: u32) {
-                var i = from;
+            fn churn(&mut cx: Domain!['k], map: ArenaMap[u32, u32, 'k], from: u32, to: u32) {
+                let mut i = from;
                 while i < to {
-                    map.insert(&cx, i % 8u32, i);
-                    map.remove(&cx, (i + 3u32) % 8u32);
+                    map.insert(&mut cx, i % 8u32, i);
+                    map.remove(&mut cx, (i + 3u32) % 8u32);
                     i = i + 1u32;
                 }
             }
             fn main() -> i32 {
-                var exists 'k. cx = Domain!::new(std::process::hash_seed());
-                var cx = cx;
-                let map: ArenaMap[u32, u32, 'k] = ArenaMap::new(&cx);
-                churn(&cx, map, 0u32, 1000u32);
+                let mut exists 'k. cx = Domain!::new(std::process::hash_seed());
+                let mut cx = cx;
+                let map: ArenaMap[u32, u32, 'k] = ArenaMap::new(&mut cx);
+                churn(&mut cx, map, 0u32, 1000u32);
                 let before = unsafe probe_allocated();
-                churn(&cx, map, 1000u32, 1001000u32);
+                churn(&mut cx, map, 1000u32, 1001000u32);
                 let taken = unsafe probe_allocated() - before;
-                let live = map.len(&cx);
+                let live = map.len(&mut cx);
                 cx.dispose();
                 if live > 8usize { 1 } else if taken != 0u64 { 2 } else { 0 }
             }''', counted=True)
@@ -1644,25 +1644,25 @@ class StdRuntimeTests(unittest.TestCase):
                 match f { Option::Some(kv) => 1i32, Option::None => 0i32 }
             }
             fn main() -> i32 {
-                var map = OwnedMap!::new[Key, u32](std::process::hash_seed());
-                var i = 0u32;
+                let mut map = OwnedMap!::new[Key, u32](std::process::hash_seed());
+                let mut i = 0u32;
                 while i < 3000u32 {
-                    let old = &map.insert(Key.{ n: i }, i);
+                    let old = &mut map.insert(Key.{ n: i }, i);
                     i = i + 1u32;
                 }
-                let replaced = match &map.insert(Key.{ n: 1500u32 }, 7u32) { Option::Some(kv) => kv.1 == 1500u32, Option::None => false };
-                var k0 = Key.{ n: 0u32 };
-                var k1 = Key.{ n: 1000u32 };
-                var k2 = Key.{ n: 2999u32 };
-                var k3 = Key.{ n: 1500u32 };
-                let first = &map.remove(&k0);
-                let middle = &map.remove(&k1);
-                let last = &map.remove(&k2);
-                let again = &map.remove(&k1);
+                let replaced = match &mut map.insert(Key.{ n: 1500u32 }, 7u32) { Option::Some(kv) => kv.1 == 1500u32, Option::None => false };
+                let mut k0 = Key.{ n: 0u32 };
+                let mut k1 = Key.{ n: 1000u32 };
+                let mut k2 = Key.{ n: 2999u32 };
+                let mut k3 = Key.{ n: 1500u32 };
+                let first = &mut map.remove(&mut k0);
+                let middle = &mut map.remove(&mut k1);
+                let last = &mut map.remove(&mut k2);
+                let again = &mut map.remove(&mut k1);
                 let removed = one(first) + one(middle) + one(last) + one(again);
-                let kept = (&map.get(&k3)).unwrap_or(0u32) == 7u32 && &map.at(&k3) == 7u32;
-                let present = &map.contains(&k3) && !&map.contains(&k1);
-                let n = &map.len();
+                let kept = (&mut map.get(&mut k3)).unwrap_or(0u32) == 7u32 && &mut map.at(&mut k3) == 7u32;
+                let present = &mut map.contains(&mut k3) && !&mut map.contains(&mut k1);
+                let n = &mut map.len();
                 map.dispose_with(drop_entry);
                 if replaced && removed == 3i32 && kept && present && n == 2997usize { 0 } else { 1 }
             }''')
@@ -1677,37 +1677,37 @@ class StdRuntimeTests(unittest.TestCase):
             use std::option::Result;
             fn is_a(b: u8) -> bool { b == b'a' }
             forall 'k.
-            fn lists(&cx: Domain!['k]) -> bool {
-                var list: List[u32, 'k] = List::empty();
-                var i = 0u32;
+            fn lists(&mut cx: Domain!['k]) -> bool {
+                let mut list: List[u32, 'k] = List::empty();
+                let mut i = 0u32;
                 while i < 1000000u32 {
-                    list = list.cons(&cx, i);
+                    list = list.cons(&mut cx, i);
                     i = i + 1u32;
                 }
-                let doubled = list.map(&cx, |&c, x: u32| x * 2u32);
-                let evens = doubled.filter_map(&cx, |&c, x: u32| if x % 4u32 == 0u32 { std::option::Option::Some.(x) } else { std::option::Option::None });
-                let both = doubled.append(&cx, evens);
-                let total = both.try_fold(&cx, 0u64, |&c, acc: u64, x: u32| -> Result[u64, ()] { Result::Ok.(acc + (x as u64)) });
-                let long = both.len(&cx);
-                let first = doubled.first(&cx);
+                let doubled = list.map(&mut cx, |&mut c, x: u32| x * 2u32);
+                let evens = doubled.filter_map(&mut cx, |&mut c, x: u32| if x % 4u32 == 0u32 { std::option::Option::Some.(x) } else { std::option::Option::None });
+                let both = doubled.append(&mut cx, evens);
+                let total = both.try_fold(&mut cx, 0u64, |&mut c, acc: u64, x: u32| -> Result[u64, ()] { Result::Ok.(acc + (x as u64)) });
+                let long = both.len(&mut cx);
+                let first = doubled.first(&mut cx);
                 let sums = match total { Result::Ok(t) => t == 999999000000u64 + 499999000000u64, Result::Err(e) => false };
                 let head = match first { std::option::Option::Some(x) => x, std::option::Option::None => 0u32 };
                 long == 1500000usize && sums && head == 1999998u32
             }
             fn main() -> i32 {
-                var exists 'k. cx = Domain!::new(std::process::hash_seed());
-                let listed = lists(&cx);
+                let mut exists 'k. cx = Domain!::new(std::process::hash_seed());
+                let listed = lists(&mut cx);
                 cx.dispose();
-                var b = Buffer!::new();
-                var j = 0usize;
+                let mut b = Buffer!::new();
+                let mut j = 0usize;
                 while j < 1000000usize {
                     b = b.write_byte(b'a');
                     j = j + 1usize;
                 }
-                var exists 't. (tag, bytes, restore) = b.open();
-                var cur = Cursor::new(bytes.as_str());
-                let run = &cur.take_while(&tag, is_a);
-                let beyond = cur.peek_at(&tag, 18446744073709551615usize);
+                let mut exists 't. (tag, bytes, restore) = b.open();
+                let mut cur = Cursor::new(bytes.as_str());
+                let run = &mut cur.take_while(&mut tag, is_a);
+                let beyond = cur.peek_at(&mut tag, 18446744073709551615usize);
                 restore.restore(tag).dispose();
                 if listed && run.len() == 1000000usize && beyond.is_none() { 0 } else { 1 }
             }''')
@@ -1719,28 +1719,28 @@ class StdRuntimeTests(unittest.TestCase):
             // Ends after three items, then would start again: a side that is pulled after it ended.
             exposed struct Flaky { n: u32 }
             instance Iterator[Flaky -> u32] {
-                fn next(&it: Flaky) -> Option[u32] {
+                fn next(&mut it: Flaky) -> Option[u32] {
                     let n = it.n;
                     it = Flaky.{ n: n + 1u32 };
                     if n == 3u32 { Option::None } else { Option::Some.(n) }
                 }
             }
             fn main() -> i32 {
-                var chained = Flaky.{ n: 0u32 }.chain(Flaky.{ n: 10u32 });
-                var sum = 0u32;
-                var count = 0u32;
+                let mut chained = Flaky.{ n: 0u32 }.chain(Flaky.{ n: 10u32 });
+                let mut sum = 0u32;
+                let mut count = 0u32;
                 while count < 6u32 {
-                    match &chained.next() {
+                    match &mut chained.next() {
                         Option::Some(x) => { sum = sum + x; },
                         Option::None => (),
                     }
                     count = count + 1u32;
                 }
-                var zipped = zip(Flaky.{ n: 0u32 }, Flaky.{ n: 0u32 });
-                var pairs = 0u32;
+                let mut zipped = zip(Flaky.{ n: 0u32 }, Flaky.{ n: 0u32 });
+                let mut pairs = 0u32;
                 count = 0u32;
                 while count < 8u32 {
-                    match &zipped.next() {
+                    match &mut zipped.next() {
                         Option::Some(p) => { pairs = pairs + 1u32; },
                         Option::None => (),
                     }
@@ -1756,30 +1756,30 @@ class StdRuntimeTests(unittest.TestCase):
             // Ends after three items, then would start again: an iterator pulled after it ended.
             exposed struct Flaky { n: u32 }
             instance Iterator[Flaky -> u32] {
-                fn next(&it: Flaky) -> Option[u32] {
+                fn next(&mut it: Flaky) -> Option[u32] {
                     let n = it.n;
                     it = Flaky.{ n: n + 1u32 };
                     if n == 3u32 { Option::None } else { Option::Some.(n) }
                 }
             }
             fn main() -> i32 {
-                var taken = Flaky.{ n: 0u32 }.take(10usize);
-                var skipped_past = Flaky.{ n: 0u32 }.skip(5usize);
-                var skipped = Flaky.{ n: 0u32 }.skip(1usize);
-                var took = 0u32;
-                var past = 0u32;
-                var sum = 0u32;
-                var count = 0u32;
+                let mut taken = Flaky.{ n: 0u32 }.take(10usize);
+                let mut skipped_past = Flaky.{ n: 0u32 }.skip(5usize);
+                let mut skipped = Flaky.{ n: 0u32 }.skip(1usize);
+                let mut took = 0u32;
+                let mut past = 0u32;
+                let mut sum = 0u32;
+                let mut count = 0u32;
                 while count < 8u32 {
-                    match &taken.next() {
+                    match &mut taken.next() {
                         Option::Some(x) => { took = took + 1u32; },
                         Option::None => (),
                     }
-                    match &skipped_past.next() {
+                    match &mut skipped_past.next() {
                         Option::Some(x) => { past = past + 1u32; },
                         Option::None => (),
                     }
-                    match &skipped.next() {
+                    match &mut skipped.next() {
                         Option::Some(x) => { sum = sum + x; },
                         Option::None => (),
                     }
@@ -1799,11 +1799,11 @@ class StdRuntimeTests(unittest.TestCase):
             let a = Option::Some.(3u32).unwrap();
             let r: Result[u32, u32] = Result::Ok.(4u32);
             let b = r.unwrap();
-            var exists 'b. (tag, bytes, restore) = Buffer!::new().put("pq").open();
-            let c = bytes.at(&tag, 0usize);
+            let mut exists 'b. (tag, bytes, restore) = Buffer!::new().put("pq").open();
+            let c = bytes.at(&mut tag, 0usize);
             let (p, n, m) = bytes.into_parts();
-            let text = unsafe Str::from_raw_parts(&tag, p, n);
-            let d = text.at(&tag, 1usize);
+            let text = unsafe Str::from_raw_parts(&mut tag, p, n);
+            let d = text.at(&mut tag, 1usize);
             let status = if a == 3u32 && b == 4u32 && c == b'p' && d == b'q' { MISS } else { 1 };
             restore.restore(tag).dispose();
             status
@@ -1812,11 +1812,34 @@ class StdRuntimeTests(unittest.TestCase):
     def test_aborting_accessors_return_what_is_there(self):
         self.expect(self.ACCESSORS.replace("MISS", "0"))
 
+    def test_shared_lends_read_any_binding_in_place(self):
+        # `&` lends a `let`, a by-value parameter, a field, a linear value and one Copy place twice; the
+        # callee only reads, and every value is still the caller's afterwards.
+        self.expect('''
+            exposed struct Token! { n: u32 }
+            exposed struct Pair { a: u32, b: u32 }
+            impl Pair { fn sum(&self) -> u32 { self.a + self.b } }
+            exposed enum Shape { Square(u32), Dot }
+            fn twice(&x: u32, &y: u32) -> u32 { x + y }
+            fn peek(&t: Token!) -> u32 { t.n }
+            fn side(&s: Shape) -> u32 { match &s { Shape::Square(n) => n, Shape::Dot => 0u32 } }
+            fn by_value(p: Pair) -> u32 { &p.sum() + twice(&p.a, &p.a) }
+            fn main() -> i32 {
+                let p = Pair.{ a: 3u32, b: 4u32 };
+                let k = 5u32;
+                let token = Token!.{ n: 4u32 };
+                let shape = Shape::Square.(6u32);
+                let total = by_value(p) + twice(&k, &k) + &p.sum() + peek(&token) + side(&shape);
+                let { n } = token;
+                if total == 7u32 + 6u32 + 10u32 + 7u32 + 4u32 + 6u32 { 0 } else { 1 }
+            }
+        ''')
+
     def test_aborting_accessors_stop_on_a_miss(self):
         misses = ('{ let n: Option[u32] = Option::None; n.unwrap(); 0 }',
                   '{ let e: Result[u32, u32] = Result::Err.(1u32); e.unwrap(); 0 }',
-                  '{ bytes.at(&tag, 2usize); 0 }',
-                  '{ text.at(&tag, 2usize); 0 }')
+                  '{ bytes.at(&mut tag, 2usize); 0 }',
+                  '{ text.at(&mut tag, 2usize); 0 }')
         for miss in misses:
             with self.subTest(miss=miss):
                 result = self.run_program(self.ACCESSORS.replace("MISS", miss))
@@ -1838,9 +1861,9 @@ class StdRuntimeTests(unittest.TestCase):
             use std::fmt::Writer;
             use std::array::Array!;
             fn main() -> i32 {
-                var a = 1u32;
-                var b = 2u32;
-                swap(&a, &b);
+                let mut a = 1u32;
+                let mut b = 2u32;
+                swap(&mut a, &mut b);
                 let mem = a == 2u32 && b == 1u32 && alignof[u64]() == 8usize && alignof[u8]() == 1usize && alignof[()]() == 1usize;
                 let order = min(3u32, 5u32) == 3u32 && max(3u32, 5u32) == 5u32 && Order::Less.reverse().is_gt()
                     && Order::Equal.reverse().is_eq() && !Order::Greater.is_eq();
@@ -1859,23 +1882,23 @@ class StdRuntimeTests(unittest.TestCase):
                 let tuples = same && !diff && h1.finish() == h2.finish();
                 let good = Buffer!::new().write_byte(104u8).write_byte(195u8).write_byte(169u8);
                 let bad = Buffer!::new().write_byte(237u8).write_byte(160u8).write_byte(128u8);
-                var exists 'g. (gt, gs, gr) = good.open();
-                var exists 'b. (bt, bs, br) = bad.open();
-                var text = encode(encode(encode(Buffer!::new(), 233u32), 128512u32), 55296u32);
-                let n = &text.len();
+                let mut exists 'g. (gt, gs, gr) = good.open();
+                let mut exists 'b. (bt, bs, br) = bad.open();
+                let mut text = encode(encode(encode(Buffer!::new(), 233u32), 128512u32), 55296u32);
+                let n = &mut text.len();
                 text.dispose();
-                let utf8 = validate(&gt, gs) && !validate(&bt, bs) && width(55296u32) == 0usize && width(128u32) == 2usize
+                let utf8 = validate(&mut gt, gs) && !validate(&mut bt, bs) && width(55296u32) == 0usize && width(128u32) == 2usize
                     && width(1114112u32) == 0usize && n == 2usize + 4usize + 3usize;
                 gr.restore(gt).dispose();
                 br.restore(bt).dispose();
                 let empty: Str['static] = "";
                 let slices = empty.is_empty() && !"a".is_empty();
-                var store = Buffer!::new_zeroed(12usize);
-                let base = unsafe (unsafe &store.as_ptr() as *u32);
-                var array = unsafe Array!::from_parts(base, 3usize);
-                let old = &array.set(1usize, 7u32);
-                let missed = &array.set(3usize, 9u32);
-                let arrays = &array.at(1usize) == 7u32 && (&array.get(3usize)).is_none() && &array.len() == 3usize
+                let mut store = Buffer!::new_zeroed(12usize);
+                let base = unsafe (unsafe &mut store.as_ptr() as *u32);
+                let mut array = unsafe Array!::from_parts(base, 3usize);
+                let old = &mut array.set(1usize, 7u32);
+                let missed = &mut array.set(3usize, 9u32);
+                let arrays = &mut array.at(1usize) == 7u32 && (&mut array.get(3usize)).is_none() && &mut array.len() == 3usize
                     && missed.is_err() && old.is_ok();
                 let (pb, pn) = array.into_parts();
                 store.dispose();
@@ -1893,21 +1916,21 @@ class StdRuntimeTests(unittest.TestCase):
             use std::slice::Slice;
             forall 'k.
             fn run(cx: Domain!['k]) -> (Domain!['k], bool) {
-                var cx = cx;
-                var list: List[u32, 'k] = List::empty();
-                list = list.cons(&cx, 3u32).cons(&cx, 2u32).cons(&cx, 1u32);
-                var it = list.iter(cx);
-                var sum = 0u32;
-                for x in &it {
+                let mut cx = cx;
+                let mut list: List[u32, 'k] = List::empty();
+                list = list.cons(&mut cx, 3u32).cons(&mut cx, 2u32).cons(&mut cx, 1u32);
+                let mut it = list.iter(cx);
+                let mut sum = 0u32;
+                for x in &mut it {
                     sum = sum * 10u32 + x;
                 }
-                var cx = it.finish();
-                let name = Str::from_static(&cx, "world");
+                let mut cx = it.finish();
+                let name = Str::from_static(&mut cx, "world");
                 let (text, cx) = f"hello {name}".write(ReadingWriter!::new(Buffer!::new(), cx)).finish();
                 let exists 'b. (tag, bytes, restore) = text.open();
-                var bit = bytes.iter(tag);
-                var count = 0usize;
-                for b in &bit {
+                let mut bit = bytes.iter(tag);
+                let mut count = 0usize;
+                for b in &mut bit {
                     count = count + 1usize;
                 }
                 restore.restore(bit.finish()).dispose();
@@ -1926,20 +1949,20 @@ class StdRuntimeTests(unittest.TestCase):
             use std::str::StaticRead;
             use std::ascii::is_alpha;
             fn main() -> i32 {
-                var sr = StaticRead::new();
+                let mut sr = StaticRead::new();
                 let cur = Cursor::new("abc1");
-                let (cur, word) = cur.take_matching(&sr, is_alpha);
-                if word.len() == 3usize && cur.peek(&sr).unwrap_or(0u8) == b'1' && cur.starts_with(&sr, "1") { 0 } else { 1 }
+                let (cur, word) = cur.take_matching(&mut sr, is_alpha);
+                if word.len() == 3usize && cur.peek(&mut sr).unwrap_or(0u8) == b'1' && cur.starts_with(&mut sr, "1") { 0 } else { 1 }
             }''')
 
     def test_split_and_merge_round_trip(self):
         self.expect('''
             use std::owned::Owned!;
             fn main() -> i32 {
-                var exists 'r. (alloc, region) = Owned!::new((10u32, 20u32)).open();
+                let mut exists 'r. (alloc, region) = Owned!::new((10u32, 20u32)).open();
                 let (restore, parts) = region.split();
-                var region = restore.merge(parts);
-                let pair = &region.replace((1u32, 2u32));
+                let mut region = restore.merge(parts);
+                let pair = &mut region.replace((1u32, 2u32));
                 let back = alloc.close(region).into_value();
                 let fallible = match Owned!::try_new(5u32) {
                     std::option::Result::Ok(owned) => owned.into_value(),
@@ -1956,26 +1979,26 @@ class StdRuntimeTests(unittest.TestCase):
             use std::fmt::Writer;
             use std::str::Str;
             fn main() -> i32 {
-                var exists 'b. (tag, bytes, restore) = Buffer!::new().put("  key=value \\n").open();
+                let mut exists 'b. (tag, bytes, restore) = Buffer!::new().put("  key=value \\n").open();
                 let exists 'q. (root, back) = tag.share();
-                var exists 'l, 'r. (left, right, join) = root.split();
+                let mut exists 'l, 'r. (left, right, join) = root.split();
                 let second = match bytes.get_ref(2usize) {
-                    std::option::Option::Some(at) => at.read(&left),
+                    std::option::Option::Some(at) => at.read(&mut left),
                     std::option::Option::None => 0u8,
                 };
                 let whole = bytes.as_str();
-                let text = whole.trim(&left);
-                let key = text.take(text.find_byte(&right, b'=', 0usize).unwrap_or(0usize));
-                let trimmed = key.is(&left, "key") && text.ends_with(&right, whole.slice(6usize, 11usize))
-                    && text.get(&left, 0usize).unwrap_or(0u8) == b'k' && text.rfind_byte(&right, b'e').unwrap_or(0usize) == 8usize
-                    && text.cmp(&left, key).is_gt() && !text.eq(&right, key) && text.contains(&left, key);
-                let searched = whole.trim(&right).is(&left, "key=value") && whole.trim_start(&left).len() == 11usize
-                    && whole.trim_end(&right).len() == 11usize && whole.skip(2usize).starts_with(&left, whole.slice(2usize, 5usize))
-                    && whole.find(&right, whole.slice(6usize, 8usize), 0usize).unwrap_or(0usize) == 6usize
-                    && whole.rfind_byte(&left, b' ').unwrap_or(0usize) == 11usize && whole.byte_or_zero(&right, 99usize) == 0u8;
-                var tag = back.resume(join.join(left, right));
+                let text = whole.trim(&mut left);
+                let key = text.take(text.find_byte(&mut right, b'=', 0usize).unwrap_or(0usize));
+                let trimmed = key.is(&mut left, "key") && text.ends_with(&mut right, whole.slice(6usize, 11usize))
+                    && text.get(&mut left, 0usize).unwrap_or(0u8) == b'k' && text.rfind_byte(&mut right, b'e').unwrap_or(0usize) == 8usize
+                    && text.cmp(&mut left, key).is_gt() && !text.eq(&mut right, key) && text.contains(&mut left, key);
+                let searched = whole.trim(&mut right).is(&mut left, "key=value") && whole.trim_start(&mut left).len() == 11usize
+                    && whole.trim_end(&mut right).len() == 11usize && whole.skip(2usize).starts_with(&mut left, whole.slice(2usize, 5usize))
+                    && whole.find(&mut right, whole.slice(6usize, 8usize), 0usize).unwrap_or(0usize) == 6usize
+                    && whole.rfind_byte(&mut left, b' ').unwrap_or(0usize) == 11usize && whole.byte_or_zero(&mut right, 99usize) == 0u8;
+                let mut tag = back.resume(join.join(left, right));
                 let written = match bytes.get_ref(0usize) {
-                    std::option::Option::Some(at) => { at.set(&tag, b'#'); at.copy(&tag) },
+                    std::option::Option::Some(at) => { at.set(&mut tag, b'#'); at.copy(&mut tag) },
                     std::option::Option::None => 0u8,
                 };
                 restore.restore(tag).dispose();
@@ -1988,9 +2011,9 @@ class StdRuntimeTests(unittest.TestCase):
             use std::fmt::Writer;
             fn main() -> i32 {
                 let exists 'b. (tag, bytes, restore) = Buffer!::new().put("ab").open();
-                var exists 'q. (root, back) = tag.share();
+                let mut exists 'q. (root, back) = tag.share();
                 match bytes.get_ref(0usize) {
-                    std::option::Option::Some(at) => at.set(&root, b'#'),
+                    std::option::Option::Some(at) => at.set(&mut root, b'#'),
                     std::option::Option::None => (),
                 }
                 restore.restore(back.resume(root)).dispose();
@@ -2007,16 +2030,16 @@ class StdRuntimeTests(unittest.TestCase):
             use std::cap::Exclusive!;
             use std::str::{Str, StaticRead};
             fn main() -> i32 {
-                var exists 'b. (tag, bytes, restore) = Buffer!::new().put("name").open();
+                let mut exists 'b. (tag, bytes, restore) = Buffer!::new().put("name").open();
                 let text = bytes.as_str();
-                var sr = StaticRead::new();
+                let mut sr = StaticRead::new();
                 let literal: Str['static] = "name";
                 let seed = std::process::hash_seed();
-                var exists 'k. cx = Domain!::new(seed);
-                let planted = Str::from_static(&cx, literal);
-                let same = key_hash(&tag, text, seed) == key_hash(&sr, literal, seed) && key_hash(&cx, planted, seed) == key_hash(&sr, literal, seed)
-                    && key_eq(&cx, planted, Str::from_static(&cx, "name")) && !key_eq(&cx, planted, Str::from_static(&cx, "nam"))
-                    && HashIn[Str['b], Exclusive!['b]]::hash_in(&tag, text, HashState::new(seed)).finish() == key_hash(&tag, text, seed);
+                let mut exists 'k. cx = Domain!::new(seed);
+                let planted = Str::from_static(&mut cx, literal);
+                let same = key_hash(&mut tag, text, seed) == key_hash(&mut sr, literal, seed) && key_hash(&mut cx, planted, seed) == key_hash(&mut sr, literal, seed)
+                    && key_eq(&mut cx, planted, Str::from_static(&mut cx, "name")) && !key_eq(&mut cx, planted, Str::from_static(&mut cx, "nam"))
+                    && HashIn[Str['b], Exclusive!['b]]::hash_in(&mut tag, text, HashState::new(seed)).finish() == key_hash(&mut tag, text, seed);
                 cx.dispose();
                 restore.restore(tag).dispose();
                 if same { 0 } else { 1 }
@@ -2038,7 +2061,7 @@ class StdRuntimeTests(unittest.TestCase):
             data = text[:length].encode()
             words = [int.from_bytes(data[i:i + 8], "little") for i in range(0, length, 8)]
             cases.append((f'"{text[:length]}"', [length, *words]))
-        lines = "".join(f"                let h{i} = key_hash(&sr, {key}, seed);\n                out = f\"{{h{i}}}\\n\".write(out);\n"
+        lines = "".join(f"                let h{i} = key_hash(&mut sr, {key}, seed);\n                out = f\"{{h{i}}}\\n\".write(out);\n"
                         for i, (key, _) in enumerate(cases))
         self.expect('''
             use std::hash::{Seed, key_hash};
@@ -2047,9 +2070,9 @@ class StdRuntimeTests(unittest.TestCase):
             use std::fmt::Writer;
             use std::option::Result;
             fn main() -> Result[(), Error] {
-                var sr = StaticRead::new();
+                let mut sr = StaticRead::new();
                 let seed = Seed::new(''' + f"{seed[0]}u64, {seed[1]}u64" + ''');
-                var out = stdout();
+                let mut out = stdout();
 ''' + lines + '''                out.dispose()
             }''', stdout="".join(f"{siphash13(seed, words)}\n" for _, words in cases))
 
@@ -2066,27 +2089,27 @@ class StdRuntimeTests(unittest.TestCase):
             use std::fmt::Writer;
             use std::option::Result;
             fn most_in_one_bucket(seed: Seed) -> u32 {
-                var counts = OwnedVec!::new[u32]();
-                var b = 0usize;
+                let mut counts = OwnedVec!::new[u32]();
+                let mut b = 0usize;
                 while b < 4096usize {
-                    &counts.push(0u32);
+                    &mut counts.push(0u32);
                     b = b + 1usize;
                 }
-                var most = 0u32;
-                var i = 0usize;
+                let mut most = 0u32;
+                let mut i = 0usize;
                 while i < 4096usize {
-                    var key = Buffer!::new();
-                    var bit = 0usize;
+                    let mut key = Buffer!::new();
+                    let mut bit = 0usize;
                     while bit < 12usize {
                         key = if (i >> bit) % 2usize == 0usize { key.put("aB") } else { key.put("b!") };
                         bit = bit + 1usize;
                     }
-                    var exists 'k. (tag, bytes, restore) = key.open();
-                    let bucket = (key_hash(&tag, bytes.as_str(), seed) % 4096u64) as usize;
+                    let mut exists 'k. (tag, bytes, restore) = key.open();
+                    let bucket = (key_hash(&mut tag, bytes.as_str(), seed) % 4096u64) as usize;
                     restore.restore(tag).dispose();
-                    let before = &counts.at(bucket);
+                    let before = &mut counts.at(bucket);
                     let n = before + 1u32;
-                    &counts.set(bucket, n);
+                    &mut counts.set(bucket, n);
                     if n > most {
                         most = n;
                     }
@@ -2096,14 +2119,14 @@ class StdRuntimeTests(unittest.TestCase):
                 most
             }
             fn apart(seed: Seed) -> bool {
-                var sr = StaticRead::new();
-                let a = key_hash(&sr, "aBaBaB", seed);
-                let b = key_hash(&sr, "b!b!b!", seed);
-                let c = key_hash(&sr, "aBb!aB", seed);
+                let mut sr = StaticRead::new();
+                let a = key_hash(&mut sr, "aBaBaB", seed);
+                let b = key_hash(&mut sr, "b!b!b!", seed);
+                let c = key_hash(&mut sr, "aBb!aB", seed);
                 a != b && b != c && a != c
             }
             fn main() -> Result[(), Error] {
-                var out = stdout();
+                let mut out = stdout();
                 let s0 = Seed::new(0u64, 0u64);
                 let s1 = Seed::new(1u64, 2u64);
                 let s2 = Seed::new(18446744073709551615u64, 12345u64);
@@ -2130,10 +2153,10 @@ class StdRuntimeTests(unittest.TestCase):
             use std::fmt::Writer;
             use std::option::Result;
             fn main() -> Result[(), Error] {
-                var sr = StaticRead::new();
-                let first = key_hash(&sr, "a fixed string", hash_seed());
-                let second = key_hash(&sr, "a fixed string", hash_seed());
-                var out = stdout();
+                let mut sr = StaticRead::new();
+                let first = key_hash(&mut sr, "a fixed string", hash_seed());
+                let second = key_hash(&mut sr, "a fixed string", hash_seed());
+                let mut out = stdout();
                 out = f"{first} {second}\\n".write(out);
                 out.dispose()
             }'''
@@ -2158,15 +2181,15 @@ class StdRuntimeTests(unittest.TestCase):
             use core::option::Option;
             fn main() -> i32 {
                 let seed = Seed::new(1u64, 2u64);
-                var m = OwnedMap!::new[u64, u64](seed);
-                let old = &m.insert(7u64, 8u64);
-                var k = 7u64;
-                let seven = &m.at(&k);
+                let mut m = OwnedMap!::new[u64, u64](seed);
+                let old = &mut m.insert(7u64, 8u64);
+                let mut k = 7u64;
+                let seven = &mut m.at(&mut k);
                 m.dispose();
-                var exists 'k. cx = Domain!::new(seed);
-                let a: ArenaMap[u32, u32, 'k] = ArenaMap::new(&cx);
-                let none = a.insert(&cx, 1u32, 2u32);
-                let two = a.at(&cx, 1u32);
+                let mut exists 'k. cx = Domain!::new(seed);
+                let a: ArenaMap[u32, u32, 'k] = ArenaMap::new(&mut cx);
+                let none = a.insert(&mut cx, 1u32, 2u32);
+                let two = a.at(&mut cx, 1u32);
                 cx.dispose();
                 (seven + (two as u64)) as i32
             }'''
@@ -2188,9 +2211,9 @@ class StdRuntimeTests(unittest.TestCase):
             use std::str::StaticRead;
             use std::option::Option;
             fn main(args: Args) -> i32 {
-                var sr = StaticRead::new();
+                let mut sr = StaticRead::new();
                 match args.get(1usize) {
-                    Option::Some(arg) => if arg.len() == 5usize && arg.bytes().is(&sr, "hello") && args.bytes(1usize).unwrap().is(&sr, "hello") { 0 } else { 1 },
+                    Option::Some(arg) => if arg.len() == 5usize && arg.bytes().is(&mut sr, "hello") && args.bytes(1usize).unwrap().is(&mut sr, "hello") { 0 } else { 1 },
                     Option::None => 2,
                 }
             }''', args=("hello",))
@@ -2205,40 +2228,40 @@ class StdRuntimeTests(unittest.TestCase):
                 if a.0 < b.0 { Order::Less } else if a.0 > b.0 { Order::Greater } else { Order::Equal }
             }
             fn main() -> i32 {
-                var v = OwnedVec!::new[(u32, u32)]();
-                var i = 0u32;
+                let mut v = OwnedVec!::new[(u32, u32)]();
+                let mut i = 0u32;
                 while i < 40u32 {
-                    &v.push((i % 3u32, i));
+                    &mut v.push((i % 3u32, i));
                     i = i + 1u32;
                 }
-                var none = ();
-                &v.sort_by(&none, |&n, a: (u32, u32), b: (u32, u32)| by_first(a, b));
-                var stable = true;
-                var j = 1usize;
+                let mut none = ();
+                &mut v.sort_by(&mut none, |&mut n, a: (u32, u32), b: (u32, u32)| by_first(a, b));
+                let mut stable = true;
+                let mut j = 1usize;
                 while j < 40usize {
-                    let a = &v.at(j - 1usize);
-                    let b = &v.at(j);
+                    let a = &mut v.at(j - 1usize);
+                    let b = &mut v.at(j);
                     stable = stable && (a.0 < b.0 || (a.0 == b.0 && a.1 < b.1));
                     j = j + 1usize;
                 }
-                &v.set(0usize, (9u32, 9u32));
-                let set = &v.at(0usize).0 == 9u32 && &v.last().unwrap_or((0u32, 0u32)).1 == 38u32;
-                &v.truncate(2usize);
-                let truncated = &v.len() == 2usize && !&v.is_empty();
-                &v.clear();
-                let cleared = &v.is_empty();
+                &mut v.set(0usize, (9u32, 9u32));
+                let set = &mut v.at(0usize).0 == 9u32 && &mut v.last().unwrap_or((0u32, 0u32)).1 == 38u32;
+                &mut v.truncate(2usize);
+                let truncated = &mut v.len() == 2usize && !&mut v.is_empty();
+                &mut v.clear();
+                let cleared = &mut v.is_empty();
                 v.dispose();
-                var w = OwnedVec!::new[u32]();
-                &w.push(5u32);
-                &w.push(1u32);
-                &w.push(4u32);
-                &w.sort();
-                var u = OwnedVec!::new[u32]();
-                &u.push(5u32);
-                &u.push(1u32);
-                &u.push(4u32);
-                &u.sort_unstable();
-                let sorted = &w.at(0usize) == 1u32 && &w.at(2usize) == 5u32 && &u.at(1usize) == 4u32;
+                let mut w = OwnedVec!::new[u32]();
+                &mut w.push(5u32);
+                &mut w.push(1u32);
+                &mut w.push(4u32);
+                &mut w.sort();
+                let mut u = OwnedVec!::new[u32]();
+                &mut u.push(5u32);
+                &mut u.push(1u32);
+                &mut u.push(4u32);
+                &mut u.sort_unstable();
+                let sorted = &mut w.at(0usize) == 1u32 && &mut w.at(2usize) == 5u32 && &mut u.at(1usize) == 4u32;
                 w.dispose();
                 u.dispose();
                 if stable && set && truncated && cleared && sorted { 0 } else { 1 }
@@ -2248,9 +2271,9 @@ class StdRuntimeTests(unittest.TestCase):
         result = self.run_program('''
             use std::collections::vec::OwnedVec!;
             fn main() -> i32 {
-                var v = OwnedVec!::new[u32]();
-                &v.push(1u32);
-                let x = &v.at(1usize);
+                let mut v = OwnedVec!::new[u32]();
+                &mut v.push(1u32);
+                let x = &mut v.at(1usize);
                 v.dispose();
                 0
             }''')
@@ -2261,26 +2284,26 @@ class StdRuntimeTests(unittest.TestCase):
             use std::collections::hashmap::{HashMap!, OwnedMap!};
             use std::option::Option;
             // `HashMap::find`, with a probe of the key type.
-            fn find(&named: OwnedMap![u32, u32], &probe: u32) -> bool {
-                var exists 'm. (tag, map) = named.inner;
-                let found = match &map.find(&tag, &probe) { Option::Some(r) => r.copy(&tag) == 11u32, Option::None => false };
+            fn find(&mut named: OwnedMap![u32, u32], &mut probe: u32) -> bool {
+                let mut exists 'm. (tag, map) = named.inner;
+                let found = match &mut map.find(&mut tag, &mut probe) { Option::Some(r) => r.copy(&mut tag) == 11u32, Option::None => false };
                 named = OwnedMap!.{ inner: pack 'm. (tag, map) };
                 found
             }
             fn main() -> i32 {
-                var m = OwnedMap!::new[u32, u32](std::process::hash_seed());
-                var one = 1u32;
-                var two = 2u32;
-                let none = &m.insert(1u32, 10u32);
-                let replaced = match &m.insert(1u32, 11u32) { Option::Some(kv) => kv.1 == 10u32, Option::None => false };
-                let looked = &m.contains(&one) && !&m.contains(&two) && &m.at(&one) == 11u32 && (&m.get(&two)).is_none();
-                let found = find(&m, &one) && !find(&m, &two);
-                let with = (&m.with(&one, |v: u32| (v + 1u32, v))).unwrap_or(0u32) == 11u32 && &m.at(&one) == 12u32;
-                let removed = match &m.remove(&one) { Option::Some(kv) => kv.1 == 12u32, Option::None => false };
-                let empty = &m.is_empty();
-                let none2 = &m.insert(3u32, 30u32);
-                &m.clear();
-                let cleared = &m.is_empty() && &m.len() == 0usize;
+                let mut m = OwnedMap!::new[u32, u32](std::process::hash_seed());
+                let mut one = 1u32;
+                let mut two = 2u32;
+                let none = &mut m.insert(1u32, 10u32);
+                let replaced = match &mut m.insert(1u32, 11u32) { Option::Some(kv) => kv.1 == 10u32, Option::None => false };
+                let looked = &mut m.contains(&mut one) && !&mut m.contains(&mut two) && &mut m.at(&mut one) == 11u32 && (&mut m.get(&mut two)).is_none();
+                let found = find(&mut m, &mut one) && !find(&mut m, &mut two);
+                let with = (&mut m.with(&mut one, |v: u32| (v + 1u32, v))).unwrap_or(0u32) == 11u32 && &mut m.at(&mut one) == 12u32;
+                let removed = match &mut m.remove(&mut one) { Option::Some(kv) => kv.1 == 12u32, Option::None => false };
+                let empty = &mut m.is_empty();
+                let none2 = &mut m.insert(3u32, 30u32);
+                &mut m.clear();
+                let cleared = &mut m.is_empty() && &mut m.len() == 0usize;
                 m.dispose();
                 if replaced && looked && found && with && removed && empty && cleared { 0 } else { 1 }
             }''')
@@ -2299,63 +2322,63 @@ class StdRuntimeTests(unittest.TestCase):
             use std::ascii::word_at;
             use std::option::Option;
             forall 'b.
-            fn count(&m: OwnedMap![Buffer!, u64], &tag: Exclusive!['b], word: Str['b]) {
-                var probe = Readable.{ cap: tag, bytes: word };
-                let bumped = &m.find_update(&probe, |&n| { n = n + 1u64; });
+            fn count(&mut m: OwnedMap![Buffer!, u64], &mut tag: Exclusive!['b], word: Str['b]) {
+                let mut probe = Readable.{ cap: tag, bytes: word };
+                let bumped = &mut m.find_update(&mut probe, |&mut n| { n = n + 1u64; });
                 let { cap, bytes } = probe;
                 tag = cap;
                 if bumped.is_none() {
-                    match &m.insert(Buffer!::new().write(&tag, word), 1u64) {
+                    match &mut m.insert(Buffer!::new().write(&mut tag, word), 1u64) {
                         Option::Some(old) => { let (k, v) = old; k.dispose(); },
                         Option::None => (),
                     }
                 }
             }
             fn main() -> i32 {
-                var m = OwnedMap!::new[Buffer!, u64](std::process::hash_seed());
-                var exists 'b. (tag, bytes, restore) = Buffer!::new().put("to be or not to be again").open();
+                let mut m = OwnedMap!::new[Buffer!, u64](std::process::hash_seed());
+                let mut exists 'b. (tag, bytes, restore) = Buffer!::new().put("to be or not to be again").open();
                 let text = bytes.as_str();
-                var tag = tag;
-                var at = 0usize;
-                var words = 0usize;
+                let mut tag = tag;
+                let mut at = 0usize;
+                let mut words = 0usize;
                 while words < 6usize {
-                    match word_at(&tag, text, at) {
+                    match word_at(&mut tag, text, at) {
                         Option::Some(found) => {
-                            var (word, next) = found;
-                            count(&m, &tag, word);
+                            let mut (word, next) = found;
+                            count(&mut m, &mut tag, word);
                             at = next;
                         },
                         Option::None => (),
                     }
                     words = words + 1usize;
                 }
-                var probe = Readable.{ cap: tag, bytes: text.take(2usize) };
-                let to = (&m.find(&probe)).unwrap_or(0u64);
-                let doubled = (&m.find_with(&probe, |n: u64| (n * 2u64, n))).unwrap_or(0u64);
-                var total = (0u64, 0usize);
-                &m.each_in(&total, |&word, &n, &acc| {
+                let mut probe = Readable.{ cap: tag, bytes: text.take(2usize) };
+                let to = (&mut m.find(&mut probe)).unwrap_or(0u64);
+                let doubled = (&mut m.find_with(&mut probe, |n: u64| (n * 2u64, n))).unwrap_or(0u64);
+                let mut total = (0u64, 0usize);
+                &mut m.each_in(&mut total, |&mut word, &mut n, &mut acc| {
                     let (sum, letters) = acc;
-                    acc = (sum + n, letters + &word.len());
+                    acc = (sum + n, letters + &mut word.len());
                 });
-                &m.each(|&word, &n| { n = n + 100u64; });
-                var shown = Buffer!::new();
-                &m.each_in(&shown, |&word, &n, &out| {
+                &mut m.each(|&mut word, &mut n| { n = n + 100u64; });
+                let mut shown = Buffer!::new();
+                &mut m.each_in(&mut shown, |&mut word, &mut n, &mut out| {
                     if n > 103u64 {
-                        out = out.put(&word.clone()).put("=").put(n);
+                        out = out.put(&mut word.clone()).put("=").put(n);
                     }
                 });
-                let before = &m.len();
-                &m.clear();
-                let cleared = &m.is_empty() && (&m.find(&probe)).is_none();
+                let before = &mut m.len();
+                &mut m.clear();
+                let cleared = &mut m.is_empty() && (&mut m.find(&mut probe)).is_none();
                 let { cap, bytes } = probe;
-                var tag = cap;
-                count(&m, &tag, text.skip(19usize));
-                let after = &m.len();
+                let mut tag = cap;
+                count(&mut m, &mut tag, text.skip(19usize));
+                let after = &mut m.len();
                 restore.restore(tag).dispose();
                 m.dispose();
                 let (sum, letters) = total;
-                var exists 's. (stag, sbytes, srestore) = shown.open();
-                let one = sbytes.as_str().is(&stag, "to=104");
+                let mut exists 's. (stag, sbytes, srestore) = shown.open();
+                let one = sbytes.as_str().is(&mut stag, "to=104");
                 srestore.restore(stag).dispose();
                 if to == 2u64 && doubled == 2u64 && sum == 8u64 && letters == 9usize && one && before == 4usize && cleared && after == 1usize { 0 } else { 1 }
             }''')
@@ -2364,17 +2387,17 @@ class StdRuntimeTests(unittest.TestCase):
         self.expect('''
             use std::collections::hashmap::OwnedMap!;
             fn main() -> i32 {
-                var m = OwnedMap!::new[u32, u32](std::process::hash_seed());
-                var i = 0u32;
+                let mut m = OwnedMap!::new[u32, u32](std::process::hash_seed());
+                let mut i = 0u32;
                 while i < 100u32 {
-                    let old = &m.insert(i, i * 2u32);
+                    let old = &mut m.insert(i, i * 2u32);
                     i = i + 1u32;
                 }
-                &m.clear();
-                let empty = &m.is_empty();
-                let again = &m.insert(7u32, 1u32);
-                var seven = 7u32;
-                let found = &m.at(&seven) == 1u32 && &m.len() == 1usize;
+                &mut m.clear();
+                let empty = &mut m.is_empty();
+                let again = &mut m.insert(7u32, 1u32);
+                let mut seven = 7u32;
+                let found = &mut m.at(&mut seven) == 1u32 && &mut m.len() == 1usize;
                 m.dispose();
                 if empty && found { 0 } else { 1 }
             }''')
@@ -2389,41 +2412,41 @@ class StdRuntimeTests(unittest.TestCase):
             fn label(n: u64) -> Buffer! { Buffer!::new().put(n) }
             fn drop(b: Buffer!) { b.dispose(); }
             fn main() -> i32 {
-                var v = OwnedVec!::new[Buffer!]();
-                &v.insert(0usize, label(1u64));
-                &v.insert(1usize, label(3u64));
-                &v.insert(1usize, label(2u64));
-                &v.insert(0usize, label(0u64));
-                &v.swap(0usize, 3usize);
-                &v.reverse();
-                let taken = match &v.remove(1usize) {
-                    Option::Some(b) => { var b = b; let n = &b.len(); b.dispose(); n },
+                let mut v = OwnedVec!::new[Buffer!]();
+                &mut v.insert(0usize, label(1u64));
+                &mut v.insert(1usize, label(3u64));
+                &mut v.insert(1usize, label(2u64));
+                &mut v.insert(0usize, label(0u64));
+                &mut v.swap(0usize, 3usize);
+                &mut v.reverse();
+                let taken = match &mut v.remove(1usize) {
+                    Option::Some(b) => { let mut b = b; let n = &mut b.len(); b.dispose(); n },
                     Option::None => 9usize,
                 };
-                let missed = match &v.remove(7usize) {
+                let missed = match &mut v.remove(7usize) {
                     Option::Some(b) => { b.dispose(); false },
                     Option::None => true,
                 };
-                var shown = Buffer!::new();
-                while !&v.is_empty() {
-                    match &v.pop() {
+                let mut shown = Buffer!::new();
+                while !&mut v.is_empty() {
+                    match &mut v.pop() {
                         Option::Some(b) => { shown = shown.put(b); },
                         Option::None => (),
                     }
                 }
                 v.dispose_with(drop);
-                var n = OwnedVec!::new[u32]();
-                &n.push(5u32);
-                &n.push(6u32);
-                &n.push(7u32);
-                let copies = (&n.first()).unwrap_or(0u32) == 5u32 && &n.contains(6u32) && !&n.contains(8u32);
+                let mut n = OwnedVec!::new[u32]();
+                &mut n.push(5u32);
+                &mut n.push(6u32);
+                &mut n.push(7u32);
+                let copies = (&mut n.first()).unwrap_or(0u32) == 5u32 && &mut n.contains(6u32) && !&mut n.contains(8u32);
                 n.dispose();
-                var exists 'k. (tag, raw) = Vec!::new[u32]();
-                var exists 'k2. (tag, raw) = raw.push(tag, 4u32);
-                let branded = (&raw.get(&tag, 0usize)).unwrap_or(0u32) == 4u32 && &raw.at(&tag, 0usize) == 4u32 && (&raw.get(&tag, 1usize)).is_none();
+                let mut exists 'k. (tag, raw) = Vec!::new[u32]();
+                let mut exists 'k2. (tag, raw) = raw.push(tag, 4u32);
+                let branded = (&mut raw.get(&mut tag, 0usize)).unwrap_or(0u32) == 4u32 && &mut raw.at(&mut tag, 0usize) == 4u32 && (&mut raw.get(&mut tag, 1usize)).is_none();
                 raw.dispose(tag);
-                var exists 'b. (btag, bytes, restore) = shown.open();
-                let order = bytes.as_str().is(&btag, "310");
+                let mut exists 'b. (btag, bytes, restore) = shown.open();
+                let order = bytes.as_str().is(&mut btag, "310");
                 restore.restore(btag).dispose();
                 if taken == 1usize && missed && order && copies && branded { 0 } else { 1 }
             }''')
@@ -2432,8 +2455,8 @@ class StdRuntimeTests(unittest.TestCase):
         result = self.run_program('''
             use std::collections::vec::OwnedVec!;
             fn main() -> i32 {
-                var v = OwnedVec!::new[u32]();
-                &v.insert(1usize, 5u32);
+                let mut v = OwnedVec!::new[u32]();
+                &mut v.insert(1usize, 5u32);
                 v.dispose();
                 0
             }''')
@@ -2446,24 +2469,24 @@ class StdRuntimeTests(unittest.TestCase):
             use std::collections::hashmap::{HashMap!, OwnedMap!};
             use std::option::Option;
             extern "C" fn probe_allocations() -> u64;
-            fn find(&named: OwnedMap![u64, u64], &probe: u64) -> bool {
-                var exists 'm. (tag, map) = named.inner;
-                let found = (&map.find(&tag, &probe)).is_some();
+            fn find(&mut named: OwnedMap![u64, u64], &mut probe: u64) -> bool {
+                let mut exists 'm. (tag, map) = named.inner;
+                let found = (&mut map.find(&mut tag, &mut probe)).is_some();
                 named = OwnedMap!.{ inner: pack 'm. (tag, map) };
                 found
             }
             fn main() -> i32 {
-                var m = OwnedMap!::new[u64, u64](std::process::hash_seed());
-                let none = &m.insert(1u64, 10u64);
+                let mut m = OwnedMap!::new[u64, u64](std::process::hash_seed());
+                let none = &mut m.insert(1u64, 10u64);
                 let before = unsafe probe_allocations();
-                var hits = 0u64;
-                var i = 0u64;
+                let mut hits = 0u64;
+                let mut i = 0u64;
                 while i < 10000u64 {
-                    var key = i % 2u64;
-                    match &m.get(&key) { Option::Some(v) => { hits = hits + v; }, Option::None => () }
-                    if &m.contains(&key) && find(&m, &key) { hits = hits + 1u64; }
-                    var missing = 2u64;
-                    let gone = &m.remove(&missing);
+                    let mut key = i % 2u64;
+                    match &mut m.get(&mut key) { Option::Some(v) => { hits = hits + v; }, Option::None => () }
+                    if &mut m.contains(&mut key) && find(&mut m, &mut key) { hits = hits + 1u64; }
+                    let mut missing = 2u64;
+                    let gone = &mut m.remove(&mut missing);
                     i = i + 1u64;
                 }
                 let made = unsafe probe_allocations() - before;
@@ -2476,31 +2499,31 @@ class StdRuntimeTests(unittest.TestCase):
             use std::arena::Domain!;
             use std::collections::arena_map::{ArenaMap, ArenaSet};
             forall 'k.
-            fn check(&cx: Domain!['k]) -> bool {
-                let m: ArenaMap[u32, u32, 'k] = ArenaMap::new(&cx);
-                let a = m.get_or_insert(&cx, 1u32, 10u32);
-                let b = m.get_or_insert(&cx, 1u32, 20u32);
-                var c = m.upsert(&cx, 1u32, 0u32, |&cx, v: u32| v + 5u32);
-                let d = m.upsert(&cx, 2u32, 7u32, |&cx, v: u32| v * 2u32);
-                let e = m.insert(&cx, 3u32, 30u32);
-                m.retain(&cx, |&c, k: u32, v: u32| k != 2u32);
-                let maps = a == 10u32 && b == 10u32 && c == 15u32 && d == 14u32 && !m.contains(&cx, 2u32)
-                    && m.len(&cx) == 2usize && m.at(&cx, 3u32) == 30u32 && m.key_at(&cx, 0usize).unwrap_or(0u32) == 1u32;
-                let x: ArenaSet[u32, 'k] = ArenaSet::new(&cx);
-                let y: ArenaSet[u32, 'k] = ArenaSet::new(&cx);
-                x.insert_all(&cx, m.keys(&cx));
-                let more = x.insert(&cx, 2u32);
-                let also = y.insert(&cx, 2u32);
-                let other = y.insert(&cx, 4u32);
-                let both = x.intersection(&cx, y);
-                let only = x.difference(&cx, y);
-                let sets = both.len(&cx) == 1usize && both.contains(&cx, 2u32) && only.len(&cx) == 2usize
-                    && only.key_at(&cx, 0usize).unwrap_or(0u32) == 1u32 && only.contains(&cx, 3u32);
+            fn check(&mut cx: Domain!['k]) -> bool {
+                let m: ArenaMap[u32, u32, 'k] = ArenaMap::new(&mut cx);
+                let a = m.get_or_insert(&mut cx, 1u32, 10u32);
+                let b = m.get_or_insert(&mut cx, 1u32, 20u32);
+                let mut c = m.upsert(&mut cx, 1u32, 0u32, |&mut cx, v: u32| v + 5u32);
+                let d = m.upsert(&mut cx, 2u32, 7u32, |&mut cx, v: u32| v * 2u32);
+                let e = m.insert(&mut cx, 3u32, 30u32);
+                m.retain(&mut cx, |&mut c, k: u32, v: u32| k != 2u32);
+                let maps = a == 10u32 && b == 10u32 && c == 15u32 && d == 14u32 && !m.contains(&mut cx, 2u32)
+                    && m.len(&mut cx) == 2usize && m.at(&mut cx, 3u32) == 30u32 && m.key_at(&mut cx, 0usize).unwrap_or(0u32) == 1u32;
+                let x: ArenaSet[u32, 'k] = ArenaSet::new(&mut cx);
+                let y: ArenaSet[u32, 'k] = ArenaSet::new(&mut cx);
+                x.insert_all(&mut cx, m.keys(&mut cx));
+                let more = x.insert(&mut cx, 2u32);
+                let also = y.insert(&mut cx, 2u32);
+                let other = y.insert(&mut cx, 4u32);
+                let both = x.intersection(&mut cx, y);
+                let only = x.difference(&mut cx, y);
+                let sets = both.len(&mut cx) == 1usize && both.contains(&mut cx, 2u32) && only.len(&mut cx) == 2usize
+                    && only.key_at(&mut cx, 0usize).unwrap_or(0u32) == 1u32 && only.contains(&mut cx, 3u32);
                 maps && sets
             }
             fn main() -> i32 {
-                var exists 'k. cx = Domain!::new(std::process::hash_seed());
-                let ok = check(&cx);
+                let mut exists 'k. cx = Domain!::new(std::process::hash_seed());
+                let ok = check(&mut cx);
                 cx.dispose();
                 if ok { 0 } else { 1 }
             }''')
@@ -2513,31 +2536,31 @@ class StdRuntimeTests(unittest.TestCase):
             struct Key { value: u32 }
             forall 'k.
             instance HashIn[Key, Domain!['k]] {
-                fn hash_in(&cx: Domain!['k], key: Key, state: HashState) -> HashState { state }
-                fn eq_in(&cx: Domain!['k], a: Key, b: Key) -> bool { a.value == b.value }
+                fn hash_in(&mut cx: Domain!['k], key: Key, state: HashState) -> HashState { state }
+                fn eq_in(&mut cx: Domain!['k], a: Key, b: Key) -> bool { a.value == b.value }
             }
             forall 'k.
-            fn check(&cx: Domain!['k]) -> bool {
-                let left: ArenaSet[Key, 'k] = ArenaSet::new(&cx);
-                let right: ArenaSet[Key, 'k] = ArenaSet::new(&cx);
+            fn check(&mut cx: Domain!['k]) -> bool {
+                let left: ArenaSet[Key, 'k] = ArenaSet::new(&mut cx);
+                let right: ArenaSet[Key, 'k] = ArenaSet::new(&mut cx);
                 let a = Key.{ value: 1u32 };
                 let b = Key.{ value: 2u32 };
                 let c = Key.{ value: 3u32 };
-                let empty = left.is_subset(&cx, right);
-                left.insert(&cx, a);
-                left.insert(&cx, b);
-                right.insert(&cx, b);
-                right.insert(&cx, a);
-                let equal = left.is_subset(&cx, right) && right.is_subset(&cx, left);
-                right.remove(&cx, a);
-                right.insert(&cx, c);
-                let distinct = !left.is_subset(&cx, right) && !right.is_subset(&cx, left);
-                left.remove(&cx, a);
-                empty && equal && distinct && left.is_subset(&cx, right) && !right.is_subset(&cx, left)
+                let empty = left.is_subset(&mut cx, right);
+                left.insert(&mut cx, a);
+                left.insert(&mut cx, b);
+                right.insert(&mut cx, b);
+                right.insert(&mut cx, a);
+                let equal = left.is_subset(&mut cx, right) && right.is_subset(&mut cx, left);
+                right.remove(&mut cx, a);
+                right.insert(&mut cx, c);
+                let distinct = !left.is_subset(&mut cx, right) && !right.is_subset(&mut cx, left);
+                left.remove(&mut cx, a);
+                empty && equal && distinct && left.is_subset(&mut cx, right) && !right.is_subset(&mut cx, left)
             }
             fn main() -> i32 {
-                var exists 'k. cx = Domain!::new(std::process::hash_seed());
-                let ok = check(&cx);
+                let mut exists 'k. cx = Domain!::new(std::process::hash_seed());
+                let ok = check(&mut cx);
                 cx.dispose();
                 if ok { 0 } else { 1 }
             }''')
@@ -2549,24 +2572,24 @@ class StdRuntimeTests(unittest.TestCase):
             use std::arena::Domain!;
             use std::collections::arena_map::ArenaMap;
             forall 'k.
-            fn check(&cx: Domain!['k]) -> bool {
-                let map: ArenaMap[u32, u32, 'k] = ArenaMap::new(&cx);
-                map.insert(&cx, 1u32, 10u32);
-                map.insert(&cx, 2u32, 20u32);
-                map.retain(&cx, |&c, k: u32, v: u32| {
+            fn check(&mut cx: Domain!['k]) -> bool {
+                let map: ArenaMap[u32, u32, 'k] = ArenaMap::new(&mut cx);
+                map.insert(&mut cx, 1u32, 10u32);
+                map.insert(&mut cx, 2u32, 20u32);
+                map.retain(&mut cx, |&mut c, k: u32, v: u32| {
                     if k == 1u32 {
-                        let gone = map.remove(&c, 2u32);
+                        let gone = map.remove(&mut c, 2u32);
                     }
                     false
                 });
-                let emptied = map.len(&cx) == 0usize && map.keys(&cx).len(&cx) == 0usize;
-                map.insert(&cx, 3u32, 30u32);
-                let gone = map.remove(&cx, 3u32);
-                emptied && map.len(&cx) == 0usize
+                let emptied = map.len(&mut cx) == 0usize && map.keys(&mut cx).len(&mut cx) == 0usize;
+                map.insert(&mut cx, 3u32, 30u32);
+                let gone = map.remove(&mut cx, 3u32);
+                emptied && map.len(&mut cx) == 0usize
             }
             fn main() -> i32 {
-                var exists 'k. cx = Domain!::new(std::process::hash_seed());
-                let ok = check(&cx);
+                let mut exists 'k. cx = Domain!::new(std::process::hash_seed());
+                let ok = check(&mut cx);
                 cx.dispose();
                 if ok { 0 } else { 1 }
             }''')
@@ -2579,21 +2602,21 @@ class StdRuntimeTests(unittest.TestCase):
             use std::collections::arena_vec::ArenaVec;
             use std::fmt::Writer;
             forall 'k.
-            fn check(&cx: Domain!['k]) -> bool {
-                let v: ArenaVec[u8, 'k] = ArenaVec::new(&cx);
-                v.push_static(&cx, "abcd");
-                let s = v.to_str(&cx);
-                v.truncate(&cx, 1usize);
-                v.push_str(&cx, s);
-                let grown = v.to_str(&cx).is(&cx, "aabcd");
-                let t = v.to_str(&cx);
-                v.truncate(&cx, 0usize);
-                v.push_str(&cx, t.slice(1usize, 4usize));
-                grown && v.to_str(&cx).is(&cx, "abc")
+            fn check(&mut cx: Domain!['k]) -> bool {
+                let v: ArenaVec[u8, 'k] = ArenaVec::new(&mut cx);
+                v.push_static(&mut cx, "abcd");
+                let s = v.to_str(&mut cx);
+                v.truncate(&mut cx, 1usize);
+                v.push_str(&mut cx, s);
+                let grown = v.to_str(&mut cx).is(&mut cx, "aabcd");
+                let t = v.to_str(&mut cx);
+                v.truncate(&mut cx, 0usize);
+                v.push_str(&mut cx, t.slice(1usize, 4usize));
+                grown && v.to_str(&mut cx).is(&mut cx, "abc")
             }
             fn main() -> i32 {
-                var exists 'k. cx = Domain!::new(std::process::hash_seed());
-                let ok = check(&cx);
+                let mut exists 'k. cx = Domain!::new(std::process::hash_seed());
+                let ok = check(&mut cx);
                 cx.dispose();
                 if ok { 0 } else { 1 }
             }''')
@@ -2605,23 +2628,23 @@ class StdRuntimeTests(unittest.TestCase):
             use std::mem::alignof;
             struct Row { tag: u8, number: u64, tail: u8 }
             forall 'k.
-            fn check_rows(&cx: Domain!['k], rows: ArenaVec[Row, 'k]) -> bool {
-                if rows.is_empty(&cx) {
-                    rows.push(&cx, Row.{ tag: 3u8, number: 0u64, tail: 7u8 });
+            fn check_rows(&mut cx: Domain!['k], rows: ArenaVec[Row, 'k]) -> bool {
+                if rows.is_empty(&mut cx) {
+                    rows.push(&mut cx, Row.{ tag: 3u8, number: 0u64, tail: 7u8 });
                 }
-                let first = rows.get_ref(&cx, 0usize).unwrap();
+                let first = rows.get_ref(&mut cx, 0usize).unwrap();
                 let alias = rows;
-                var i = rows.len(&cx);
+                let mut i = rows.len(&mut cx);
                 while i < 65usize {
-                    let pad = ref_in(&cx, 0u8);
-                    alias.push(&cx, Row.{ tag: 3u8, number: i as u64, tail: 7u8 });
+                    let pad = ref_in(&mut cx, 0u8);
+                    alias.push(&mut cx, Row.{ tag: 3u8, number: i as u64, tail: 7u8 });
                     i = i + 1usize;
                 }
                 i = 0usize;
-                while i < rows.len(&cx) {
-                    match rows.get_ref(&cx, i) {
+                while i < rows.len(&mut cx) {
+                    match rows.get_ref(&mut cx, i) {
                         Some(r) => {
-                            let row = r.copy(&cx);
+                            let row = r.copy(&mut cx);
                             if r.address() % alignof[Row]() != 0usize || row.number != i as u64
                                 || row.tag != 3u8 || row.tail != 7u8 { return false; }
                         },
@@ -2629,20 +2652,20 @@ class StdRuntimeTests(unittest.TestCase):
                     };
                     i = i + 1usize;
                 }
-                let same = first.address() == rows.get_ref(&cx, 0usize).unwrap().address();
-                same && first.copy(&cx).number == 0u64 && rows.len(&cx) == 65usize
+                let same = first.address() == rows.get_ref(&mut cx, 0usize).unwrap().address();
+                same && first.copy(&mut cx).number == 0u64 && rows.len(&mut cx) == 65usize
             }
             forall 'k.
-            fn check(&cx: Domain!['k]) -> bool {
+            fn check(&mut cx: Domain!['k]) -> bool {
                 let first = Row.{ tag: 3u8, number: 0u64, tail: 7u8 };
                 let second = Row.{ tag: 3u8, number: 1u64, tail: 7u8 };
-                check_rows(&cx, ArenaVec::new(&cx))
-                    && check_rows(&cx, ArenaVec::one(&cx, first))
-                    && check_rows(&cx, ArenaVec::two(&cx, first, second))
+                check_rows(&mut cx, ArenaVec::new(&mut cx))
+                    && check_rows(&mut cx, ArenaVec::one(&mut cx, first))
+                    && check_rows(&mut cx, ArenaVec::two(&mut cx, first, second))
             }
             fn main() -> i32 {
-                var exists 'k. cx = Domain!::new(std::process::hash_seed());
-                let ok = check(&cx);
+                let mut exists 'k. cx = Domain!::new(std::process::hash_seed());
+                let ok = check(&mut cx);
                 cx.dispose();
                 if ok { 0 } else { 1 }
             }''')
@@ -2667,18 +2690,18 @@ class StdRuntimeTests(unittest.TestCase):
             use std::collections::list::List;
             use std::option::Result;
             forall 'k.
-            fn check(&cx: Domain!['k]) -> bool {
-                let list: List[u32, 'k] = List::empty().cons(&cx, 3u32).cons(&cx, 2u32).cons(&cx, 1u32);
-                let doubled = list.map(&cx, |&c, x: u32| x * 2u32);
-                let joined = list.append(&cx, doubled);
-                let halted: Result[List[u32, 'k], u32] = list.try_map(&cx, |&c, x: u32| if x == 2u32 { Result::Err.(x) } else { Result::Ok.(x) });
+            fn check(&mut cx: Domain!['k]) -> bool {
+                let list: List[u32, 'k] = List::empty().cons(&mut cx, 3u32).cons(&mut cx, 2u32).cons(&mut cx, 1u32);
+                let doubled = list.map(&mut cx, |&mut c, x: u32| x * 2u32);
+                let joined = list.append(&mut cx, doubled);
+                let halted: Result[List[u32, 'k], u32] = list.try_map(&mut cx, |&mut c, x: u32| if x == 2u32 { Result::Err.(x) } else { Result::Ok.(x) });
                 let failed = match halted { Result::Ok(l) => 0u32, Result::Err(e) => e };
-                joined.len(&cx) == 6usize && joined.nth(&cx, 3usize).unwrap_or(0u32) == 2u32
-                    && joined.last(&cx).unwrap_or(0u32) == 6u32 && list.len(&cx) == 3usize && failed == 2u32
+                joined.len(&mut cx) == 6usize && joined.nth(&mut cx, 3usize).unwrap_or(0u32) == 2u32
+                    && joined.last(&mut cx).unwrap_or(0u32) == 6u32 && list.len(&mut cx) == 3usize && failed == 2u32
             }
             fn main() -> i32 {
-                var exists 'k. cx = Domain!::new(std::process::hash_seed());
-                let ok = check(&cx);
+                let mut exists 'k. cx = Domain!::new(std::process::hash_seed());
+                let ok = check(&mut cx);
                 cx.dispose();
                 if ok { 0 } else { 1 }
             }''')
@@ -2689,8 +2712,8 @@ class StdRuntimeTests(unittest.TestCase):
             use std::arena::Domain!;
             use std::collections::list::List;
             fn main() -> i32 {
-                var exists 'k. cx = Domain!::new(std::process::hash_seed());
-                let list: List[u32, 'k] = List::empty().cons(&cx, 1u32);
+                let mut exists 'k. cx = Domain!::new(std::process::hash_seed());
+                let list: List[u32, 'k] = List::empty().cons(&mut cx, 1u32);
                 let cells = match list {
                     List::Cell(r) => 1,
                     List::Empty => 0,
@@ -2704,12 +2727,12 @@ class StdRuntimeTests(unittest.TestCase):
             use std::buffer::Buffer!;
             use std::fmt::Writer;
             fn main() -> i32 {
-                var b = Buffer!::new().put("hello").truncate(2usize).put("y");
-                let n = &b.len();
-                var b = b.truncate(10usize);
-                let m = &b.len();
-                var b = b.clear();
-                let z = &b.len();
+                let mut b = Buffer!::new().put("hello").truncate(2usize).put("y");
+                let n = &mut b.len();
+                let mut b = b.truncate(10usize);
+                let m = &mut b.len();
+                let mut b = b.clear();
+                let z = &mut b.len();
                 b.dispose();
                 if n == 3usize && m == 3usize && z == 0usize { 0 } else { 1 }
             }''')

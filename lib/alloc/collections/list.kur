@@ -12,7 +12,7 @@
 // `finish` hands it out and consumes the builder.
 //
 // Every method that reads cells takes the context that lends the domain's
-// capability by place (`&cx`, `core::cap::Access`), and one that makes
+// capability by place (`&mut cx`, `core::cap::Access`), and one that makes
 // cells takes one that lends the arena too (`alloc::arena::Allocate`).
 
 use package as alloc;
@@ -51,8 +51,8 @@ impl List[T, 'k] {
     /// of its own; the whole arena is freed as a unit. `T` is `Copy`, as
     /// everything in an arena is.
     forall C, R where Copy[T], Allocate[C -> 'k, R].
-    fn cons(self, &cx: C, head: T) -> List[T, 'k] {
-        List::Cell.(ref_in(&cx, Cons.{ head, tail: self }))
+    fn cons(self, &mut cx: C, head: T) -> List[T, 'k] {
+        List::Cell.(ref_in(&mut cx, Cons.{ head, tail: self }))
     }
 
     /// Whether the list has no elements.
@@ -71,11 +71,11 @@ impl List[T, 'k] {
     /// The first element, leaving the rest in `self`: a loop over a list
     /// whose body needs the context.
     forall C, R where Access[C -> 'k, R].
-    fn pop(&self, &cx: C) -> Option[T] {
+    fn pop(&mut self, &mut cx: C) -> Option[T] {
         match self {
             Empty => Option::None,
             Cell(r) => {
-                let cell = r.copy(&cx);
+                let cell = r.copy(&mut cx);
                 self = cell.tail;
                 Option::Some.(cell.head)
             },
@@ -84,11 +84,11 @@ impl List[T, 'k] {
 
     /// How many elements the list has, counted cell by cell.
     forall C, R where Access[C -> 'k, R].
-    fn len(self, &cx: C) -> usize {
-        var rest = self;
-        var count = 0usize;
+    fn len(self, &mut cx: C) -> usize {
+        let mut rest = self;
+        let mut count = 0usize;
         while !rest.is_empty() {
-            rest = rest.tail(&cx);
+            rest = rest.tail(&mut cx);
             count = count + 1usize;
         }
         count
@@ -96,33 +96,33 @@ impl List[T, 'k] {
 
     /// The elements of `self`, copied into new cells, followed by `other`.
     forall C, R, Q where Access[C -> 'k, R], Allocate[C -> 'k, Q].
-    fn append(self, &cx: C, other: List[T, 'k]) -> List[T, 'k] {
-        var out = ListBuilder!::new();
-        var rest = self;
-        var going = true;
+    fn append(self, &mut cx: C, other: List[T, 'k]) -> List[T, 'k] {
+        let mut out = ListBuilder!::new();
+        let mut rest = self;
+        let mut going = true;
         while going {
-            match &rest.pop(&cx) {
-                Some(x) => &out.push(&cx, x),
+            match &mut rest.pop(&mut cx) {
+                Some(x) => &mut out.push(&mut cx, x),
                 None => {
                     going = false;
                 },
             }
         }
-        out.finish(&cx, other)
+        out.finish(&mut cx, other)
     }
 
     /// Reverses `self` onto the front of `acc`; a nonempty `acc` merges
     /// the list onto a running result.
     forall C, R, Q where Access[C -> 'k, R], Allocate[C -> 'k, Q].
-    fn reverse(self, &cx: C, acc: List[T, 'k]) -> List[T, 'k] {
-        var rest = self;
-        var out = acc;
-        var going = true;
+    fn reverse(self, &mut cx: C, acc: List[T, 'k]) -> List[T, 'k] {
+        let mut rest = self;
+        let mut out = acc;
+        let mut going = true;
         while going {
-            let next = &rest.pop(&cx);
+            let next = &mut rest.pop(&mut cx);
             match next {
                 Some(x) => {
-                    out = out.cons(&cx, x);
+                    out = out.cons(&mut cx, x);
                 },
                 None => {
                     going = false;
@@ -134,35 +134,35 @@ impl List[T, 'k] {
 
     /// The element at `index`, counting from 0, if the list is that long.
     forall C, R where Access[C -> 'k, R].
-    fn nth(self, &cx: C, index: usize) -> Option[T] {
-        self.skip(&cx, index).first(&cx)
+    fn nth(self, &mut cx: C, index: usize) -> Option[T] {
+        self.skip(&mut cx, index).first(&mut cx)
     }
 
     /// The first element, or `None` when the list is empty.
     forall C, R where Access[C -> 'k, R].
-    fn first(self, &cx: C) -> Option[T] {
+    fn first(self, &mut cx: C) -> Option[T] {
         match self {
             Empty => Option::None,
-            Cell(r) => Option::Some.(r.copy(&cx).head),
+            Cell(r) => Option::Some.(r.copy(&mut cx).head),
         }
     }
 
     /// The list without its first element (empty when it is empty).
     forall C, R where Access[C -> 'k, R].
-    fn tail(self, &cx: C) -> List[T, 'k] {
+    fn tail(self, &mut cx: C) -> List[T, 'k] {
         match self {
             Empty => List::Empty,
-            Cell(r) => r.copy(&cx).tail,
+            Cell(r) => r.copy(&mut cx).tail,
         }
     }
 
     /// The list without its first `count` elements.
     forall C, R where Access[C -> 'k, R].
-    fn skip(self, &cx: C, count: usize) -> List[T, 'k] {
-        var rest = self;
-        var left = count;
+    fn skip(self, &mut cx: C, count: usize) -> List[T, 'k] {
+        let mut rest = self;
+        let mut left = count;
         while left > 0usize && !rest.is_empty() {
-            rest = rest.tail(&cx);
+            rest = rest.tail(&mut cx);
             left = left - 1usize;
         }
         rest
@@ -170,12 +170,12 @@ impl List[T, 'k] {
 
     /// The last element, or `None` when the list is empty.
     forall C, R where Access[C -> 'k, R].
-    fn last(self, &cx: C) -> Option[T] {
-        var rest = self;
-        var found = Option::None;
-        var going = true;
+    fn last(self, &mut cx: C) -> Option[T] {
+        let mut rest = self;
+        let mut found = Option::None;
+        let mut going = true;
         while going {
-            let next = &rest.pop(&cx);
+            let next = &mut rest.pop(&mut cx);
             match next {
                 Some(x) => {
                     found = Option::Some.(x);
@@ -191,19 +191,19 @@ impl List[T, 'k] {
     /// Whether both lists have the same length and `eq` holds pairwise, in
     /// order.
     forall Env, C, R where Access[C -> 'k, R], Copy[Env].
-    fn eq_with(self, &cx: C, other: List[T, 'k], eq: closure[Env](&_: C, T, T) -> bool) -> bool {
-        var a = self;
-        var b = other;
-        var same = true;
-        var going = true;
+    fn eq_with(self, &mut cx: C, other: List[T, 'k], eq: closure[Env](&mut _: C, T, T) -> bool) -> bool {
+        let mut a = self;
+        let mut b = other;
+        let mut same = true;
+        let mut going = true;
         while same && going {
-            let x = &a.pop(&cx);
-            let y = &b.pop(&cx);
+            let x = &mut a.pop(&mut cx);
+            let y = &mut b.pop(&mut cx);
             match x {
                 Some(u) => {
                     match y {
                         Some(v) => {
-                            same = eq(&cx, u, v);
+                            same = eq(&mut cx, u, v);
                         },
                         None => {
                             same = false;
@@ -227,15 +227,15 @@ impl List[T, 'k] {
 
     /// The first element `f` returns a value for, and that value.
     forall U, Env, C, R where Access[C -> 'k, R], Copy[U], Copy[Env].
-    fn find_map(self, &cx: C, f: closure[Env](&_: C, T) -> Option[U]) -> Option[U] {
-        var rest = self;
-        var found = Option::None;
-        var going = true;
+    fn find_map(self, &mut cx: C, f: closure[Env](&mut _: C, T) -> Option[U]) -> Option[U] {
+        let mut rest = self;
+        let mut found = Option::None;
+        let mut going = true;
         while going {
-            let next = &rest.pop(&cx);
+            let next = &mut rest.pop(&mut cx);
             match next {
                 Some(x) => {
-                    found = f(&cx, x);
+                    found = f(&mut cx, x);
                     going = found.is_none();
                 },
                 None => {
@@ -248,31 +248,31 @@ impl List[T, 'k] {
 
     /// The first element `f` holds for.
     forall Env, C, R where Access[C -> 'k, R], Copy[Env].
-    fn find(self, &cx: C, f: closure[Env](&_: C, T) -> bool) -> Option[T] {
-        self.find_map(&cx, |&c, x| if f(&c, x) { Option::Some.(x) } else { Option::None })
+    fn find(self, &mut cx: C, f: closure[Env](&mut _: C, T) -> bool) -> Option[T] {
+        self.find_map(&mut cx, |&mut c, x| if f(&mut c, x) { Option::Some.(x) } else { Option::None })
     }
 
     /// Whether `f` holds for some element.
     forall Env, C, R where Access[C -> 'k, R], Copy[Env].
-    fn any(self, &cx: C, f: closure[Env](&_: C, T) -> bool) -> bool {
-        self.find(&cx, f).is_some()
+    fn any(self, &mut cx: C, f: closure[Env](&mut _: C, T) -> bool) -> bool {
+        self.find(&mut cx, f).is_some()
     }
 
     /// Whether `f` holds for every element.
     forall Env, C, R where Access[C -> 'k, R], Copy[Env].
-    fn all(self, &cx: C, f: closure[Env](&_: C, T) -> bool) -> bool {
-        !self.any(&cx, |&c, x| !f(&c, x))
+    fn all(self, &mut cx: C, f: closure[Env](&mut _: C, T) -> bool) -> bool {
+        !self.any(&mut cx, |&mut c, x| !f(&mut c, x))
     }
 
     /// `f` on each element, for what it does through the context.
     forall Env, C, R where Access[C -> 'k, R], Copy[Env].
-    fn each(self, &cx: C, f: closure[Env](&_: C, T) -> ()) {
-        var rest = self;
-        var going = true;
+    fn each(self, &mut cx: C, f: closure[Env](&mut _: C, T) -> ()) {
+        let mut rest = self;
+        let mut going = true;
         while going {
-            let next = &rest.pop(&cx);
+            let next = &mut rest.pop(&mut cx);
             match next {
-                Some(x) => f(&cx, x),
+                Some(x) => f(&mut cx, x),
                 None => {
                     going = false;
                 },
@@ -282,21 +282,21 @@ impl List[T, 'k] {
 
     /// How many elements `f` holds for.
     forall Env, C, R where Access[C -> 'k, R], Copy[Env].
-    fn count(self, &cx: C, f: closure[Env](&_: C, T) -> bool) -> usize {
-        self.fold(&cx, 0usize, |&c, n, x| if f(&c, x) { n + 1usize } else { n })
+    fn count(self, &mut cx: C, f: closure[Env](&mut _: C, T) -> bool) -> usize {
+        self.fold(&mut cx, 0usize, |&mut c, n, x| if f(&mut c, x) { n + 1usize } else { n })
     }
 
     /// `acc` through `f` with each element, head first.
     forall A, Env, C, R where Access[C -> 'k, R], Copy[Env].
-    fn fold(self, &cx: C, acc: A, f: closure[Env](&_: C, A, T) -> A) -> A {
-        var rest = self;
-        var acc = acc;
-        var going = true;
+    fn fold(self, &mut cx: C, acc: A, f: closure[Env](&mut _: C, A, T) -> A) -> A {
+        let mut rest = self;
+        let mut acc = acc;
+        let mut going = true;
         while going {
-            let next = &rest.pop(&cx);
+            let next = &mut rest.pop(&mut cx);
             match next {
                 Some(x) => {
-                    acc = f(&cx, acc, x);
+                    acc = f(&mut cx, acc, x);
                 },
                 None => {
                     going = false;
@@ -308,12 +308,12 @@ impl List[T, 'k] {
 
     /// `f` on each element, stopping at the first error.
     forall E, Env, C, R where Access[C -> 'k, R], Copy[Env].
-    fn try_each(self, &cx: C, f: closure[Env](&_: C, T) -> Result[(), E]) -> Result[(), E] {
-        var rest = self;
+    fn try_each(self, &mut cx: C, f: closure[Env](&mut _: C, T) -> Result[(), E]) -> Result[(), E] {
+        let mut rest = self;
         while true {
-            match &rest.pop(&cx) {
+            match &mut rest.pop(&mut cx) {
                 Some(x) => {
-                    f(&cx, x)?;
+                    f(&mut cx, x)?;
                 },
                 None => {
                     return Result::Ok.(());
@@ -325,13 +325,13 @@ impl List[T, 'k] {
 
     /// `acc` through `f` with each element, stopping at the first error.
     forall A, E, Env, C, R where Access[C -> 'k, R], Copy[Env].
-    fn try_fold(self, &cx: C, acc: A, f: closure[Env](&_: C, A, T) -> Result[A, E]) -> Result[A, E] {
-        var rest = self;
-        var acc = acc;
+    fn try_fold(self, &mut cx: C, acc: A, f: closure[Env](&mut _: C, A, T) -> Result[A, E]) -> Result[A, E] {
+        let mut rest = self;
+        let mut acc = acc;
         while !rest.is_empty() {
-            match &rest.pop(&cx) {
+            match &mut rest.pop(&mut cx) {
                 Some(x) => {
-                    acc = f(&cx, acc, x)?;
+                    acc = f(&mut cx, acc, x)?;
                 },
                 None => (),
             }
@@ -341,35 +341,35 @@ impl List[T, 'k] {
 
     /// Each element through `f`.
     forall U, Env, C, R, Q where Access[C -> 'k, R], Allocate[C -> 'k, Q], Copy[U], Copy[Env].
-    fn map(self, &cx: C, f: closure[Env](&_: C, T) -> U) -> List[U, 'k] {
-        var out = ListBuilder!::new();
-        var rest = self;
-        var going = true;
+    fn map(self, &mut cx: C, f: closure[Env](&mut _: C, T) -> U) -> List[U, 'k] {
+        let mut out = ListBuilder!::new();
+        let mut rest = self;
+        let mut going = true;
         while going {
-            match &rest.pop(&cx) {
+            match &mut rest.pop(&mut cx) {
                 Some(x) => {
-                    let u = f(&cx, x);
-                    &out.push(&cx, u);
+                    let u = f(&mut cx, x);
+                    &mut out.push(&mut cx, u);
                 },
                 None => {
                     going = false;
                 },
             }
         }
-        out.finish(&cx, List::Empty)
+        out.finish(&mut cx, List::Empty)
     }
 
     /// The values `f` returns, skipping the elements it returns none for.
     forall U, Env, C, R, Q where Access[C -> 'k, R], Allocate[C -> 'k, Q], Copy[U], Copy[Env].
-    fn filter_map(self, &cx: C, f: closure[Env](&_: C, T) -> Option[U]) -> List[U, 'k] {
-        var out = ListBuilder!::new();
-        var rest = self;
-        var going = true;
+    fn filter_map(self, &mut cx: C, f: closure[Env](&mut _: C, T) -> Option[U]) -> List[U, 'k] {
+        let mut out = ListBuilder!::new();
+        let mut rest = self;
+        let mut going = true;
         while going {
-            match &rest.pop(&cx) {
+            match &mut rest.pop(&mut cx) {
                 Some(x) => {
-                    match f(&cx, x) {
-                        Some(u) => &out.push(&cx, u),
+                    match f(&mut cx, x) {
+                        Some(u) => &mut out.push(&mut cx, u),
                         None => (),
                     }
                 },
@@ -378,33 +378,33 @@ impl List[T, 'k] {
                 },
             }
         }
-        out.finish(&cx, List::Empty)
+        out.finish(&mut cx, List::Empty)
     }
 
     /// The elements `f` holds for.
     forall Env, C, R, Q where Access[C -> 'k, R], Allocate[C -> 'k, Q], Copy[Env].
-    fn filter(self, &cx: C, f: closure[Env](&_: C, T) -> bool) -> List[T, 'k] {
-        self.filter_map(&cx, |&c, x| if f(&c, x) { Option::Some.(x) } else { Option::None })
+    fn filter(self, &mut cx: C, f: closure[Env](&mut _: C, T) -> bool) -> List[T, 'k] {
+        self.filter_map(&mut cx, |&mut c, x| if f(&mut c, x) { Option::Some.(x) } else { Option::None })
     }
 
     /// Each element through `f`, stopping at the first error.
     forall U, E, Env, C, R, Q where Access[C -> 'k, R], Allocate[C -> 'k, Q], Copy[U], Copy[Env].
-    fn try_map(self, &cx: C, f: closure[Env](&_: C, T) -> Result[U, E]) -> Result[List[U, 'k], E] {
-        var out = ListBuilder!::new();
-        var rest = self;
+    fn try_map(self, &mut cx: C, f: closure[Env](&mut _: C, T) -> Result[U, E]) -> Result[List[U, 'k], E] {
+        let mut out = ListBuilder!::new();
+        let mut rest = self;
         while !rest.is_empty() {
-            match &rest.pop(&cx) {
-                Some(x) => match f(&cx, x) {
-                    Ok(u) => &out.push(&cx, u),
+            match &mut rest.pop(&mut cx) {
+                Some(x) => match f(&mut cx, x) {
+                    Ok(u) => &mut out.push(&mut cx, u),
                     Err(e) => {
-                        let unfinished = out.finish(&cx, List::Empty);
+                        let unfinished = out.finish(&mut cx, List::Empty);
                         return Result::Err.(e);
                     },
                 },
                 None => (),
             }
         }
-        Result::Ok.(out.finish(&cx, List::Empty))
+        Result::Ok.(out.finish(&mut cx, List::Empty))
     }
 }
 
@@ -429,14 +429,14 @@ impl ListBuilder![T, 'k] {
 
     /// Adds `value` at the end, in a new cell linked after the last one.
     forall C, R, Q where Access[C -> 'k, R], Allocate[C -> 'k, Q].
-    fn push(&self, &cx: C, value: T) {
+    fn push(&mut self, &mut cx: C, value: T) {
         let { first, last } = self;
-        let cell = ref_in(&cx, Cons.{ head: value, tail: List::Empty });
+        let cell = ref_in(&mut cx, Cons.{ head: value, tail: List::Empty });
         let first = match last {
             None => List::Cell.(cell),
             Some(r) => {
-                let previous = r.copy(&cx);
-                r.set(&cx, Cons.{ head: previous.head, tail: List::Cell.(cell) });
+                let previous = r.copy(&mut cx);
+                r.set(&mut cx, Cons.{ head: previous.head, tail: List::Cell.(cell) });
                 first
             },
         };
@@ -445,13 +445,13 @@ impl ListBuilder![T, 'k] {
 
     /// The list pushed so far, followed by `tail`.
     forall C, R where Access[C -> 'k, R].
-    fn finish(self, &cx: C, tail: List[T, 'k]) -> List[T, 'k] {
+    fn finish(self, &mut cx: C, tail: List[T, 'k]) -> List[T, 'k] {
         let { first, last } = self;
         match last {
             None => tail,
             Some(r) => {
-                let previous = r.copy(&cx);
-                r.set(&cx, Cons.{ head: previous.head, tail });
+                let previous = r.copy(&mut cx);
+                r.set(&mut cx, Cons.{ head: previous.head, tail });
                 first
             },
         }
@@ -462,7 +462,7 @@ impl ListBuilder![T, 'k] {
 /// A list's items, read under the capability a context lends (`Access`).
 /// `iter` opens the context and the iterator holds what it opened while it
 /// runs; `finish` closes it and hands the context back:
-/// `var it = xs.iter(cx); for x in &it { .. } let cx = it.finish();`.
+/// `let mut it = xs.iter(cx); for x in &mut it { .. } let cx = it.finish();`.
 forall T, 'k, C, R.
 exposed struct ListIter! {
     tag: Exclusive!['k],
@@ -493,10 +493,10 @@ impl ListIter![T, 'k, C, R] {
 /// The list's elements in order, read under the capability the iterator holds.
 forall T, 'k, C, R where Copy[T].
 instance Iterator[ListIter![T, 'k, C, R] -> T] {
-    fn next(&it: ListIter![T, 'k, C, R]) -> Option[T] {
-        var { tag, held, rest } = it;
-        var rest = rest;
-        let item = &rest.pop(&tag);
+    fn next(&mut it: ListIter![T, 'k, C, R]) -> Option[T] {
+        let mut { tag, held, rest } = it;
+        let mut rest = rest;
+        let item = &mut rest.pop(&mut tag);
         it = ListIter!.{ tag, held, rest };
         item
     }

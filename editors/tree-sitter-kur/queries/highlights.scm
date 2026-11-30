@@ -117,7 +117,7 @@
 "fn" @keyword.function
 
 [
-  "var"
+  "mut"
   "const"
   "unsafe"
 ] @keyword.modifier
@@ -180,12 +180,12 @@
 (use_tree alias: (identifier) @type.linear . linear: "!" @type.linear)
 
 ; ----------------------------------------------------------------- places --
-; The `&` of a place parameter or slot and of a lend reads as one unit with its name.
+; The `&` or `&mut` of a place parameter or slot and of a lend reads as one unit with its name.
 
-(parameter place: "&" @attribute name: (_) @attribute)
-(closure_parameter place: "&" @attribute name: (identifier) @attribute)
-(place_slot "&" @attribute name: (_) @attribute)
-(unary_expression operator: "&" @attribute)
+(lend) @attribute
+(parameter place: (lend) name: (_) @attribute)
+(closure_parameter place: (lend) name: (identifier) @attribute)
+(place_slot (lend) name: (_) @attribute)
 
 ; --------------------------------------------------------- reserved words --
 ; `module` is reserved: the compiler rejects it wherever it appears.

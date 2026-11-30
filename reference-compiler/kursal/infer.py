@@ -55,7 +55,7 @@ BUILTIN_ARITY = {"fresh": 0, "static_brand": 0, "sizeof": 0, "alloca": 0, "enum_
 
 ARITH = {"+", "-", "*", "/", "%", "&", "|", "^", "<<", ">>"}
 COMPARE = {"==", "!=", "<", "<=", ">", ">="}
-type Operand = tuple[C.Type, bool]  # (operand_ty, lends_place)
+type Operand = tuple[C.Type, str]  # (operand_ty, lend: "" for a value, "&" or "&mut" for a place)
 type MethodLookup = tuple[Literal["pointer"]] | tuple[Literal["method"], Sig] | tuple[Literal["trait"], C.Trait, list[C.Type]]
 
 CONSTANTS: dict[str, C.Type] = {"bool": C.BOOL, "()": C.UNIT, "!": C.Never()}
@@ -74,12 +74,30 @@ def fail(message: str, pos: Optional[Position] = None) -> Never:
 _ids = count()  # source binding identities
 
 
+def lend_mode(k: int, places: Set[int], shared: Set[int]) -> str:
+    """How parameter `k` takes its argument: "&" lent shared, "&mut" lent exclusively, "" by value."""
+    if k not in places:
+        return ""
+    return "&" if k in shared else "&mut"
+
+
+def mode_mismatch(mode: str) -> str:
+    """The error for an argument whose lend disagrees with its parameter's mode."""
+    if mode == "":
+        return "this parameter takes a value, not a lent place"
+    return "an & parameter takes `&place`" if mode == "&" else "an &mut parameter takes `&mut place`"
+
+
+def receiver_mode(mode: str) -> str:
+    return f"by {mode}" if mode else "by value"
+
+
 # ------------------------------------------------------- what gets recorded --
 
 @dataclass
 class Receiver:
     value: S.Expr
-    lend: bool
+    lend: str  # "", "&" (shared) or "&mut" (exclusive)
 
 
 @dataclass
@@ -167,7 +185,7 @@ class Bundle:
 @dataclass
 class Local:
     type: C.Type
-    mutable: bool = False   # a var, or an `&` parameter
+    mutable: bool = False   # a `let mut`, an `&mut` parameter, or a binder of a case of a match lent `&mut`
     rest: Optional[Bundle] = None     # a `..rest` bundle
     depth: int = 0          # how many closures deep it was bound
     id: int = field(default_factory=lambda: next(_ids))
@@ -256,7 +274,7 @@ class Infer:
         level, node.param_ids = Level(), []
         self.scopes, self.frames = [level], [Frame()]
         for k, (name, ty) in enumerate(zip(sig.pnames, sig.ptypes)):
-            level.names[name] = Local(ty, mutable=k in sig.places)
+            level.names[name] = Local(ty, mutable=k in sig.places and k not in sig.shared)
             node.param_ids.append(level.names[name].id)
         assert node.body is not None
         self.check(node.body, sig.ret)
@@ -558,7 +576,7 @@ class Infer:
 
     def let_exists(self, stmt: S.Let) -> bool:
         package = self.shape(self.expr(stmt.value), stmt.pos)
-        form = "var exists" if stmt.mutable else "let exists"
+        form = "let mut exists" if stmt.mutable else "let exists"
         if not isinstance(package, C.Exists) or len(package.binders) != len(stmt.brands):
             fail(f"{form} opens {counted(len(stmt.brands), 'brand')} of {self.shown(zonk(package))}", stmt.pos)
         names = tuple(b[1:] for b in stmt.brands)
@@ -758,9 +776,11 @@ class Infer:
         for index, part in enumerate(expr.parts):
             if isinstance(part, str):
                 continue
-            lent = isinstance(part, S.Unary) and part.op == "&"
+            lent = isinstance(part, S.Unary) and part.op in S.LENDS
+            if isinstance(part, S.Unary) and part.op == "&mut":
+                fail("an f-string lends what it formats shared: {&x}", part.pos)
             operand = part.operand if isinstance(part, S.Unary) and lent else part
-            value = self.place_type(operand, lend=True) if lent and self.is_place(operand) else self.expr(operand)
+            value = self.place_type(operand, lend="&") if lent and self.is_place(operand) else self.expr(operand)
             self.wait(partial(ground, value), partial(self.placeholder, expr, index, value, writer, part.pos), part.pos)
         return C.Named(self.library("Buffer!"))
 
@@ -777,16 +797,16 @@ class Infer:
         return C.Named(self.library("Str"), (C.Skolem("static"),))
 
     def fstring_reading(self, expr: S.Call, string: S.FStr) -> C.Type:
-        """`f"...".write(&cx, out)`: the f-string is written into `ReadingWriter![W, C]`, which wraps `out: W`
+        """`f"...".write(&mut cx, out)`: the f-string is written into `ReadingWriter![W, C]`, which wraps `out: W`
         with the capability `C` moved out of the place `cx` and put back after, so each `{x}` may read
         through it. No `{x}` mentions `cx`'s local while it is lent."""
         lent, out_expr = expr.args
-        if not (isinstance(lent, S.Unary) and lent.op == "&" and self.is_place(lent.operand)):
-            fail("write lends its context first: .write(&cx, out)", lent.pos)
+        if not (isinstance(lent, S.Unary) and lent.op == "&mut" and self.is_place(lent.operand)):
+            fail("write lends its context first: .write(&mut cx, out)", lent.pos)
         place = lent.operand
         out = self.expr(out_expr)
         self.require(self.library("Writer"), [out], expr.pos)
-        context = self.place_type(place, lend=True)
+        context = self.place_type(place, lend="&mut")
         root = place
         while isinstance(root, (S.Field, S.Index)):
             root = root.value
@@ -971,9 +991,9 @@ class Infer:
 
     def expr_for(self, expr: S.For) -> C.Type:
         iterator = expr.iterator
-        if not (isinstance(iterator, S.Unary) and iterator.op == "&"):
-            fail("a for loop lends its iterator: `for x in &it`", expr.pos)
-        it, item = self.place_type(iterator.operand, lend=True), Meta()
+        if not (isinstance(iterator, S.Unary) and iterator.op == "&mut"):
+            fail("a for loop lends its iterator: `for x in &mut it`", expr.pos)
+        it, item = self.place_type(iterator.operand, lend="&mut"), Meta()
         expr.next_call = TraitCall(self.library("Iterator"), "next", (it, item))
         self.require(expr.next_call.trait, expr.next_call.targs, expr.pos)
         expr.option = C.Named(self.library("Option"), (item,))
@@ -993,10 +1013,11 @@ class Infer:
 
     def expr_match(self, expr: S.Match) -> C.Type:
         scrutinee = expr.scrutinee
-        expr.lent = isinstance(scrutinee, S.Unary) and scrutinee.op == "&" and self.is_place(scrutinee.operand)
+        expr.lent = isinstance(scrutinee, S.Unary) and scrutinee.op in S.LENDS and self.is_place(scrutinee.operand)
+        exclusive = expr.lent and isinstance(scrutinee, S.Unary) and scrutinee.op == "&mut"
         if expr.lent:
             assert isinstance(scrutinee, S.Unary)
-            ty = self.place_type(scrutinee.operand, lend=True)
+            ty = self.place_type(scrutinee.operand, lend=scrutinee.op)
         else:
             ty = self.expr(scrutinee)
         self.later(ty, lambda: self.require_visible_shape(ty, expr.pos), expr.pos)
@@ -1004,13 +1025,14 @@ class Infer:
         for arm in expr.arms:
             self.scopes.append(Level())
             for case in arm.cases:
-                self.case(case, ty, expr.lent, len(arm.cases) == 1, expr.pos)
+                self.case(case, ty, expr.lent, len(arm.cases) == 1, expr.pos, exclusive)
             arm_ty = self.expr(arm.body)
             self.scopes.pop()
             result = arm_ty if result is None else self.join(result, arm_ty, arm.pos)
         return result if result is not None else C.Never()
 
-    def case(self, case: S.Case, ty: C.Type, lent: bool, alone: bool, pos: Optional[Position]) -> None:
+    def case(self, case: S.Case, ty: C.Type, lent: bool, alone: bool, pos: Optional[Position],
+             exclusive: bool = False) -> None:
         if case.kind == "wild":
             return
         if case.kind == "value":
@@ -1049,7 +1071,7 @@ class Infer:
             types = list(payload.elems)
         else:
             fail(f"variant {name} does not carry {counted(len(binders), 'value')}", pos)
-        case.binder_ids = [None if b == "_" else self.bind(b, t, mutable=lent).id for b, t in zip(binders, types)]
+        case.binder_ids = [None if b == "_" else self.bind(b, t, mutable=exclusive).id for b, t in zip(binders, types)]
 
     def expr_closure(self, expr: S.Closure) -> C.Type:
         params = [self.type(t) if t is not None else Meta() for _, _, t in expr.params]
@@ -1058,10 +1080,11 @@ class Infer:
         if expr.ret is None:
             self.unwritten.append((ret, "return type of the closure", expr.pos))
         places = frozenset(k + 1 for k, (lend, _, _) in enumerate(expr.params) if lend)
+        shared = frozenset(k + 1 for k, (lend, _, _) in enumerate(expr.params) if lend == "&")
         frame = Frame()
         self.frames.append(frame)
         self.scopes.append(Level())
-        expr.param_ids = [self.bind(name, ty, mutable=lend).id for (lend, name, _), ty in zip(expr.params, params)]
+        expr.param_ids = [self.bind(name, ty, mutable=lend == "&mut").id for (lend, name, _), ty in zip(expr.params, params)]
         self.returns.append(ret)
         self.check(expr.body, ret)
         self.returns.pop()
@@ -1069,7 +1092,7 @@ class Infer:
         self.frames.pop()
         expr.captures = tuple(Capture(name, local.id) for name, local, _ in frame.locals)
         env = C.Tuple(tuple(l.type for _, l, _ in frame.locals))
-        return C.Struct((("env", env), ("code", C.Fn((env, *params), ret, places=places))))
+        return C.Struct((("env", env), ("code", C.Fn((env, *params), ret, places=places, shared=shared))))
 
     def expr_pack(self, expr: S.Pack) -> C.Type:
         names = tuple(b[1:] for b in expr.brands)
@@ -1144,8 +1167,9 @@ class Infer:
     def expr_unary(self, expr: S.Unary) -> C.Type:                  # the other operators have rules; `&` lends the receiver of a call
         first = self.first_call(expr.operand)
         if first is None:
-            fail("& lends a place only as a call argument `f(&x)`, a receiver `&x.m()` or a match scrutinee `match &x`", expr.pos)
-        first.lend_marked = True
+            fail(f"{expr.op} lends a place only as a call argument `f({expr.op}x)`, a receiver `{expr.op}x.m()` or a match "
+                 f"scrutinee `match {expr.op}x`", expr.pos)
+        first.lend_marked = expr.op
         return self.expr(expr.operand)
 
     def pointee(self, pointer: C.Type, pos: Optional[Position]) -> C.Type:
@@ -1202,18 +1226,20 @@ class Infer:
         return {n: subst(f, {p.name: a for p, a in zip(td.params, ty.args)}) for n, f in td.body.variants}
 
     # ---- places
-    def place_type(self, expr: S.Expr, assign: bool = False, lend: bool = False, *, projected: bool = False) -> C.Type:
+    def place_type(self, expr: S.Expr, assign: bool = False, lend: str = "", *, projected: bool = False) -> C.Type:
         """The type of a place expression: a local, or fields and tuple elements of one. A place that is
-        assigned or lent is rooted at a var, a place parameter or a binder of a lent match case, bound in
-        the function, closure or foreach body it is written in: such a body holds its own value of what it
-        captures, a copy or the value moved in."""
+        assigned or lent `&mut` is rooted at a `let mut`, a `&mut` place parameter or a binder of a case of a
+        match lent `&mut`; one lent `&` may be rooted at any binding. Either is bound in the function, closure
+        or foreach body it is written in: such a body holds its own value of what it captures, a copy or the
+        value moved in."""
         match expr:
             case S.Path(ref=("local", name)):
                 local = self.lookup(name, expr.pos)
                 if local is None:
                     fail(f"unknown local {name}", expr.pos)
-                if (assign or lend) and not local.mutable:
-                    fail(f"{name} is not a var; a lent place must be a var" if lend else f"{name} is not a var", expr.pos)
+                if (assign or lend == "&mut") and not local.mutable:
+                    fail(f"{name} is not mutable; a place lent &mut must be a `let mut`" if lend
+                         else f"{name} is not mutable", expr.pos)
                 if (assign or lend) and local.depth != len(self.frames) - 1:
                     verb = "lend" if lend else "assign"
                     fail(f"{name} is captured, and a body cannot {verb} what it captures; {verb} it outside, or give a "
@@ -1228,7 +1254,7 @@ class Infer:
             fail("not an assignable place", expr.pos)
         return self.expr(expr)
 
-    def projection(self, expr: S.Field | S.Index, assign: bool = False, lend: bool = False) -> C.Type:
+    def projection(self, expr: S.Field | S.Index, assign: bool = False, lend: str = "") -> C.Type:
         """The type of `owner.name` or `owner.N`; an owner that is a place is typed as one, so that an
         assignment is checked down to its root local."""
         owner = self.place_type(expr.value, assign, lend, projected=True) if self.is_place(expr.value) else self.expr(expr.value)
@@ -1256,7 +1282,7 @@ class Infer:
         if isinstance(callee, S.Field):
             return self.method_call(expr, lent_receiver)
         if lent_receiver:
-            fail("& before a call lends its receiver: `&x.method()`", expr.pos)
+            fail(f"{lent_receiver} before a call lends its receiver: `{lent_receiver}x.method()`", expr.pos)
         if isinstance(callee, S.Path):
             match callee.ref:
                 case ("variant", enum_decl, name):
@@ -1293,6 +1319,7 @@ class Infer:
         def known() -> None:
             ptypes: list[C.Type]
             places: Set[int]
+            shared: Set[int]
             s = self.shape(callee, expr.pos)
             if isinstance(s, C.Struct) and dict(s.fields).get("code") is not None:
                 self.require_visible_shape(callee, expr.pos)
@@ -1306,41 +1333,44 @@ class Infer:
                     fail("a closure code function must take its environment by value first", expr.pos)
                 self.unify(env, code.params[0], expr.pos)
                 expr.call = ClosureCall()
-                ptypes, places, ret = list(code.params[1:]), {k - 1 for k in code.places}, code.ret
+                ptypes, ret = list(code.params[1:]), code.ret
+                places, shared = {k - 1 for k in code.places}, {k - 1 for k in code.shared}
             elif isinstance(s, C.Fn):
                 expr.call = ValueCall()
-                ptypes, places, ret = list(s.params), s.places, s.ret
+                ptypes, places, shared, ret = list(s.params), set(s.places), set(s.shared), s.ret
             else:
                 fail(f"{self.shown(zonk(callee))} is not callable", expr.pos)
-            self.bind_operands(expr, got, ptypes, places)
+            self.bind_operands(expr, got, ptypes, places, shared)
             self.unify(result, ret, expr.pos)
         self.later(callee, known, expr.pos)
         return result
 
     def operands(self, args: tuple[S.Expr, ...]) -> list[Operand]:
-        """Type each argument now: (type, whether it lends a place). Holding it to its parameter waits for the callee."""
+        """Type each argument now: (type, how it lends a place). Holding it to its parameter waits for the callee."""
         return [self.operand(a) for a in args]
 
     def operand(self, arg: S.Expr) -> Operand:
         match arg:
-            case S.Unary(op="unsafe", operand=S.Unary(op="&", operand=target) as lend) if not isinstance(target, S.Call):
+            case S.Unary(op="unsafe", operand=S.Unary(op="&" | "&mut", operand=target) as lend) if not isinstance(target, S.Call):
                 operand_ty, lends_place = self.operand(lend)
                 return self.record(arg, operand_ty), lends_place
-            case S.Unary(op="&", operand=S.Unary(op="*", operand=pointer)):       # `&*p`: a raw pointer's target
-                return self.record(arg, self.pointee(self.expr(pointer), arg.pos)), True
-            case S.Unary(op="&", operand=target) if self.is_place(target):
-                return self.record(arg, self.place_type(target, lend=True)), True
-        return self.expr(arg), False
+            case S.Unary(op="&" | "&mut", operand=S.Unary(op="*", operand=pointer)):       # `&*p`: a raw pointer's target
+                return self.record(arg, self.pointee(self.expr(pointer), arg.pos)), arg.op
+            case S.Unary(op="&" | "&mut", operand=target) if self.is_place(target):
+                return self.record(arg, self.place_type(target, lend=arg.op)), arg.op
+        return self.expr(arg), ""
 
-    def bind_operands(self, expr: S.Call, got: Sequence[Optional[Operand]], ptypes: Sequence[C.Type], places: Set[int]) -> None:
-        """Hold the operands to the parameters: the count, the `&` modes, the types. A method's receiver is `None`."""
+    def bind_operands(self, expr: S.Call, got: Sequence[Optional[Operand]], ptypes: Sequence[C.Type], places: Set[int],
+                      shared: Set[int]) -> None:
+        """Hold the operands to the parameters: the count, the `&` and `&mut` modes, the types. A method's
+        receiver is `None`."""
         if len(got) != len(ptypes):
             fail(f"expected {counted(len(ptypes), 'argument')}, got {len(got)}", expr.pos)
         for k, (operand, want) in enumerate(zip(got, ptypes)):
             if operand is not None:
-                operand_ty, lends_place = operand
-                if (k in places) != lends_place:
-                    fail("an & parameter takes `&place`, and only an & parameter does", expr.pos)
+                operand_ty, lend = operand
+                if lend_mode(k, places, shared) != lend:
+                    fail(mode_mismatch(lend_mode(k, places, shared)), expr.pos)
                 self.unify(operand_ty, want, expr.pos)
 
     def require_signature(self, sig: Sig, sub: Mapping[str, C.Type], pos: Optional[Position]) -> None:
@@ -1351,7 +1381,7 @@ class Infer:
     def call_sig(self, expr: S.Call, call: FnCall, got: Sequence[Optional[Operand]]) -> C.Type:
         sig, sub = call.sig, call.sub
         self.require_signature(sig, sub, expr.pos)
-        self.bind_operands(expr, got, [subst(t, sub) for t in sig.ptypes], sig.places)
+        self.bind_operands(expr, got, [subst(t, sub) for t in sig.ptypes], sig.places, sig.shared)
         return subst(sig.ret, sub)
 
     def trait_call(self, expr: S.Call, callee: S.Path, trait_decl: Decl, method: str) -> C.Type:
@@ -1374,7 +1404,7 @@ class Infer:
                 self.require_copy(arg, expr.pos)
         expr.call = TraitCall(trait.name, method, tuple(targs), receiver)
         self.require(trait.name, targs, expr.pos)
-        self.bind_operands(expr, got, [subst(t, sub) for t in sig.ptypes], sig.places)
+        self.bind_operands(expr, got, [subst(t, sub) for t in sig.ptypes], sig.places, sig.shared)
         return subst(sig.ret, sub)
 
     def assoc_call(self, expr: S.Call, param: str, name: str) -> C.Type:
@@ -1414,11 +1444,11 @@ class Infer:
                 return C.Never()
             case "enum_variant":
                 arg = expr.args[0]
-                lent = isinstance(arg, S.Unary) and arg.op == "&"
-                if isinstance(arg, S.Unary) and arg.op == "&":
+                lent = isinstance(arg, S.Unary) and arg.op in S.LENDS
+                if isinstance(arg, S.Unary) and arg.op in S.LENDS:
                     if not self.is_place(arg.operand):
                         fail("enum_variant(&place) requires a place", arg.pos)
-                    operand = self.record(arg, self.place_type(arg.operand, lend=True))
+                    operand = self.record(arg, self.place_type(arg.operand, lend=arg.op))
                 else:
                     operand = self.expr(arg)
 
@@ -1450,7 +1480,7 @@ class Infer:
                 return self.pointer_op(expr, name, pointer, rest)
         fail(f"unknown builtin {name}", expr.pos)
 
-    def method_call(self, expr: S.Call, lent_receiver: bool) -> C.Type:
+    def method_call(self, expr: S.Call, lent_receiver: str) -> C.Type:
         assert isinstance(expr.callee, S.Field)
         receiver, name = expr.callee.value, expr.callee.name
         if isinstance(receiver, S.FStr) and name == "write":
@@ -1468,11 +1498,11 @@ class Infer:
         # `&` is a way to pass a place, never a value: `(&x).m()` and `(unsafe &*p).m()` lend nothing, while
         # `(&x.m()).n()` lends the receiver of `m`.
         lend = receiver.operand if isinstance(receiver, S.Unary) and receiver.op == "unsafe" else receiver
-        if isinstance(lend, S.Unary) and lend.op == "&" and self.first_call(lend.operand) is None:
+        if isinstance(lend, S.Unary) and lend.op in S.LENDS and self.first_call(lend.operand) is None:
             fail("a lend in parentheses is no receiver: a local's or a field's is lent as `&x.m()`, and a raw pointer's target as an argument, `T::m(unsafe &*p)`", receiver.pos)
         if lent_receiver and not self.is_place(receiver):
-            fail("& lends a local or a field of one", expr.pos)
-        receiver_ty = self.place_type(receiver, lend=True) if lent_receiver else self.expr(receiver)
+            fail(f"{lent_receiver} lends a local or a field of one", expr.pos)
+        receiver_ty = self.place_type(receiver, lend=lent_receiver) if lent_receiver else self.expr(receiver)
         actual = Receiver(receiver, lent_receiver)
         got, result = [None] + self.operands(expr.args), Meta()
         self.later(receiver_ty, lambda: self.unify(result, self.resolve_method(expr, receiver_ty, name, actual, got), expr.pos), expr.pos)
@@ -1491,14 +1521,14 @@ class Infer:
                 return self.pointer_op(expr, name, receiver_ty, operand_types)
             case ("trait", trait, targs):
                 method = next(m for m in trait.methods if m.name == name)
-                if (0 in method.places) != receiver.lend:
-                    fail(f"{name} takes its receiver {'by &' if 0 in method.places else 'by value'}", expr.pos)
+                if lend_mode(0, method.places, method.shared) != receiver.lend:
+                    fail(f"{name} takes its receiver {receiver_mode(lend_mode(0, method.places, method.shared))}", expr.pos)
                 return self.trait_method(expr, trait, name, targs, got, receiver=receiver)
             case ("method", sig):
                 if not sig.ptypes:
                     fail(f"{name} takes no receiver", expr.pos)
-                if (0 in sig.places) != receiver.lend:
-                    fail(f"{name} takes its receiver {'by &' if 0 in sig.places else 'by value'}", expr.pos)
+                if lend_mode(0, sig.places, sig.shared) != receiver.lend:
+                    fail(f"{name} takes its receiver {receiver_mode(lend_mode(0, sig.places, sig.shared))}", expr.pos)
                 sub = self.instantiate(sig.params, name, expr.pos)
                 self.unify(subst(sig.ptypes[0], sub), receiver_ty, expr.pos)
                 expr.call = FnCall(sig, sub, receiver)

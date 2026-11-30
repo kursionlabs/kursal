@@ -31,6 +31,21 @@ def quantifier(params: tuple[C.Param, ...], premises: tuple[C.Premise, ...]) -> 
     return "forall " + ", ".join(names) + (" where " + ", ".join(bounds) if bounds else "") + ". "
 
 
+def lend_mode(index: int, places: frozenset[int], shared: frozenset[int]) -> str:
+    """The mode a parameter is shown with: `&` lent shared, `&mut ` lent exclusively, nothing by value."""
+    if index not in places:
+        return ""
+    return "&" if index in shared else "&mut "
+
+
+def param_text(index: int, name: str, fun: C.Fun) -> str:
+    """An entry parameter: a place parameter `&x` is shown `&x` when lent shared, `&mut x` when lent
+    exclusively."""
+    if index in fun.places and index not in fun.shared:
+        return "&mut " + name[1:]
+    return name
+
+
 def type_text(ty: C.Type, depth: int = 0) -> str:
     match ty:
         case C.Prim(name=name) | C.Named(name=name, args=()):
@@ -64,8 +79,9 @@ def type_text(ty: C.Type, depth: int = 0) -> str:
             return "exists " + ", ".join(map(brand, binders)) + ". " + type_text(body, depth)
         case C.Foreach(binder=binder, indirect=indirect, source=source, body=body):
             return f"foreach {'*' if indirect else ''}{binder} of {type_text(source, depth)} => {type_text(body, depth)}"
-        case C.Fn(params=params, ret=ret, unsafe=unsafe, places=places):
-            modes = ", ".join(("&" if index in places else "") + type_text(param, depth) for index, param in enumerate(params))
+        case C.Fn(params=params, ret=ret, unsafe=unsafe, places=places, shared=shared):
+            modes = ", ".join(lend_mode(index, places, shared) + type_text(param, depth)
+                              for index, param in enumerate(params))
             return ("unsafe " if unsafe else "") + f"fn({modes}) -> {type_text(ret, depth)}"
     raise ValueError(f"unsupported readable KURS type: {ty!r}")
 
@@ -146,7 +162,8 @@ def function_lines(fun: C.Fun, depth: int = 0) -> list[str]:
     quant = quantifier(fun.params, fun.premises)
     if quant:
         lines.append(indent + quant.rstrip())
-    params = ", ".join(f"{name}: {type_text(ty, depth)}" for name, ty in fun.blocks[0].params)
+    params = ", ".join(f"{param_text(index, name, fun)}: {type_text(ty, depth)}"
+                       for index, (name, ty) in enumerate(fun.blocks[0].params))
     lines.append(indent + ("unsafe " if fun.unsafe else "") + f"fn {fun.name}({params}) -> {type_text(fun.ret, depth)} {{")
     if fun.locals:
         lines.append(indent + "    locals {")
@@ -221,7 +238,8 @@ def emit_kurs(program: C.Program) -> str:
         header = f"trait {trait.name}[{names}]" + (" where " + ", ".join(bounds) if bounds else "")
         lines = [*metadata(trait.module), header + " {"]
         for method in trait.methods:
-            modes = ", ".join(("&" if index in method.places else "") + type_text(ty, 1) for index, ty in enumerate(method.ptypes))
+            modes = ", ".join(lend_mode(index, method.places, method.shared) + type_text(ty, 1)
+                              for index, ty in enumerate(method.ptypes))
             lines.append("    " + ("unsafe " if method.unsafe else "") + f"fn {method.name}({modes}) -> {type_text(method.ret, 1)};")
         sections.append("\n".join([*lines, "}"]))
     for instances in program.instances.values():

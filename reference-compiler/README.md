@@ -180,7 +180,7 @@ checks it, requires the same C from both routes, and builds and runs both execut
 
 What to look for in each output:
 
-- **Inference.** `bump`'s `&counter: Counter` uses the place parameter mode. `main`'s `counter` gets
+- **Inference.** `bump`'s `&mut counter: Counter` uses the place parameter mode. `main`'s `counter` gets
   binding ID 1, which appears in the name of its place.
 - **Lowering.** The call lends `&counter#1` to `counter::bump`, and the field read uses
   `load &counter#1.value`. The `if` branches to `b8` and `b9`, which pass `result` to

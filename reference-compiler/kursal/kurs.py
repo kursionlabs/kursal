@@ -87,16 +87,18 @@ def parse_type(form: Form) -> Type:
         rest = rest[1:] if unsafe else rest
         if _is(rest[0], "forall"):
             _fail("a function type quantifies nothing", rest[0])
-        ptypes, places = _ptypes(rest[0])
-        return Fn(ptypes, parse_type(rest[1]), unsafe=unsafe, places=places)
+        ptypes, places, shared = _ptypes(rest[0])
+        return Fn(ptypes, parse_type(rest[1]), unsafe=unsafe, places=places, shared=shared)
     return Named(head, tuple(parse_type(t) for t in rest))
 
 
-def _ptypes(form: Form) -> tuple[tuple[Type, ...], frozenset[int]]:
-    """A function type's or trait method's `(PTYPE*)`, where `(& T)` is a place parameter of type T."""
+def _ptypes(form: Form) -> tuple[tuple[Type, ...], frozenset[int], frozenset[int]]:
+    """A `(PTYPE*)` list: types, the place parameters' indices, and the shared ones among them. A place
+    parameter of type T is `(& T)`, lent shared (read only), or `(&mut T)`, lent exclusively."""
     forms = _list(form)
-    places = frozenset(i for i, f in enumerate(forms) if _is(f, "&", 2))
-    return tuple(parse_type(f[1] if _is(f, "&", 2) else f) for f in forms), places
+    shared = frozenset(i for i, f in enumerate(forms) if _is(f, "&", 2))
+    places = shared | frozenset(i for i, f in enumerate(forms) if _is(f, "&mut", 2))
+    return tuple(parse_type(_list(f)[1] if i in places else f) for i, f in enumerate(forms)), places, shared
 
 
 def parse_forall(
@@ -237,8 +239,13 @@ def parse_fun(forms: Sequence[Form], name: str, module: Optional[ModuleId] = Non
         body = body[1:]
     if not body:
         raise KursError("a function needs an entry block", pos)
-    return Fun(name, params, premises, parse_type(forms[0]), tuple(parse_type(t) for t in _list(forms[1])),
-               tuple(parse_block(b) for b in body), locals_, unsafe, module, pos)
+    ptypes, places, shared = _ptypes(forms[1])
+    fun = Fun(name, params, premises, parse_type(forms[0]), ptypes, tuple(parse_block(b) for b in body), locals_,
+              unsafe, module, pos, shared)
+    if fun.places != places:
+        _fail("a place parameter is written (& T) or (&mut T) in the signature and named &x in the entry block",
+              forms[1])
+    return fun
 
 
 def _module(form: Form) -> ModuleId:
@@ -307,8 +314,8 @@ def parse_program(text: str) -> Program:
                 m_unsafe = _is(method[0], "unsafe", 1)
                 m = method[1:] if m_unsafe else method
                 ret = parse_type(m[1])
-                ptypes, places = _ptypes(m[2])
-                trait_methods.append(Method(str(m[0]), ret, ptypes, m_unsafe, places))
+                ptypes, places, shared = _ptypes(m[2])
+                trait_methods.append(Method(str(m[0]), ret, ptypes, m_unsafe, places, shared))
             params, _ = parse_forall(rest[1], List())
             program.traits[str(rest[0])] = Trait(str(rest[0]), tuple(p.name for p in params),
                                                 tuple(trait_methods), module, tuple(p.kind for p in params))
@@ -407,8 +414,9 @@ def write_type(ty: Type) -> str:
         case Foreach(binder=binder, indirect=indirect, source=source, body=body):
             pattern = _form(["ptr", write_atom(binder)]) if indirect else write_atom(binder)
             return _form(["foreach", _form([pattern, write_type(source)]), write_type(body)])
-        case Fn(params=params, ret=ret, unsafe=unsafe, places=places):
-            return _form(["fn", *(["(unsafe)"] if unsafe else []), _write_ptypes(params, places), write_type(ret)])
+        case Fn(params=params, ret=ret, unsafe=unsafe, places=places, shared=shared):
+            return _form(["fn", *(["(unsafe)"] if unsafe else []), _write_ptypes(params, places, shared),
+                          write_type(ret)])
     _cannot(f"the type {ty}")
 
 
@@ -421,8 +429,9 @@ def _bindings(bindings: Sequence[tuple[str, Type]]) -> list[str]:
     return [_form([write_atom(name), write_type(ty)]) for name, ty in bindings]
 
 
-def _write_ptypes(ptypes: Sequence[Type], places: frozenset[int]) -> str:
-    return _form([_form(["&", write_type(t)]) if i in places else write_type(t) for i, t in enumerate(ptypes)])
+def _write_ptypes(ptypes: Sequence[Type], places: frozenset[int], shared: frozenset[int]) -> str:
+    return _form([_form(["&" if i in shared else "&mut", write_type(t)]) if i in places else write_type(t)
+                  for i, t in enumerate(ptypes)])
 
 
 def write_forall(params: Sequence[Param], premises: Sequence[Premise]) -> str:
@@ -518,7 +527,7 @@ def write_block(block: Block, indent: str) -> list[str]:
 
 def write_fun(fun: Fun, head: Sequence[str], indent: str = "") -> list[str]:
     """`(HEAD... NAME RET (PTYPES) (locals ...)? BLOCK+)`, forall-wrapped from RET on when generic."""
-    signature = [write_type(fun.ret), _form([write_type(t) for t in fun.ptypes])]
+    signature = [write_type(fun.ret), _write_ptypes(fun.ptypes, fun.places, fun.shared)]
     generic = bool(fun.params or fun.premises)
     if generic:
         signature = ["(" + write_forall(fun.params, fun.premises), *signature]
@@ -580,7 +589,7 @@ def write_trait(trait: Trait) -> list[str]:
     lines = ["(" + " ".join(["trait", *_in(trait.module), write_atom(trait.name), _form(params)])]
     for method in trait.methods:
         lines.append("  " + _form([*(["(unsafe)"] if method.unsafe else []), write_atom(method.name),
-                                   write_type(method.ret), _write_ptypes(method.ptypes, method.places)]))
+                                   write_type(method.ret), _write_ptypes(method.ptypes, method.places, method.shared)]))
     lines[-1] += ")"
     return lines
 

@@ -82,7 +82,7 @@ def map_children(ty: Type, transform: Callable[[Type], Type]) -> Type:
         case Foreach(binder=binder, indirect=indirect, source=source, body=body):
             return Foreach(binder, indirect, transform(source), transform(body))
         case Fn(params=params, ret=ret):
-            return Fn(tuple(transform(p) for p in params), transform(ret), ty.unsafe, ty.places)
+            return Fn(tuple(transform(p) for p in params), transform(ret), ty.unsafe, ty.places, ty.shared)
     return ty
 
 
@@ -265,7 +265,7 @@ def equal(a: Type, b: Type, env: Optional[AlphaEnv] = None) -> bool:
             return (a.indirect == b.indirect and equal(a.source, b.source, env)
                     and equal(a.body, b.body, _bind(env, (a.binder,), (b.binder,))))
         case Fn(), Fn():
-            if a.unsafe != b.unsafe or a.places != b.places or len(a.params) != len(b.params):
+            if a.unsafe != b.unsafe or a.places != b.places or a.shared != b.shared or len(a.params) != len(b.params):
                 return False
             return equal(a.ret, b.ret, env) and all(equal(x, y, env) for x, y in zip(a.params, b.params))
         case Struct(fields=fa), Struct(fields=fb):
@@ -845,7 +845,7 @@ def _source(ty: Type, surface: Surface) -> str:
             return f"[{go(elem)}; {length}]"
         case Struct(fields=(("env", env), ("code", Fn(params=(_, *params), ret=ret) as code))):
             # A closure: its environment, then a function of the environment and the arguments.
-            shown = ", ".join(f"&_: {go(p)}" if k + 1 in code.places else go(p) for k, p in enumerate(params))
+            shown = ", ".join(lend_text(k + 1, code) + go(p) for k, p in enumerate(params))
             environment = go(env)
             return f"closure{'' if environment == '_' else f'[{environment}]'}({shown}) -> {go(ret)}"
         case Struct(fields=fields):
@@ -857,9 +857,17 @@ def _source(ty: Type, surface: Surface) -> str:
         case Foreach(binder=binder, indirect=indirect, source=source, body=body):
             return f"foreach {'*' if indirect else ''}{surface.name(binder)} of {go(source)} => {go(body)}"
         case Fn(params=params, ret=ret, unsafe=unsafe):
-            shown = ", ".join(f"&_: {go(p)}" if k in ty.places else go(p) for k, p in enumerate(params))
+            shown = ", ".join(lend_text(k, ty) + go(p) for k, p in enumerate(params))
             return f"{'unsafe ' if unsafe else ''}fn({shown}) -> {go(ret)}"
     return "_"
+
+
+def lend_text(index: int, fn: Fn) -> str:
+    """How a function type's parameter `index` is shown: `&_: ` when lent shared, `&mut _: ` when lent
+    exclusively, nothing when passed by value."""
+    if index not in fn.places:
+        return ""
+    return "&_: " if index in fn.shared else "&mut _: "
 
 
 def _render(ty: Type) -> str:
@@ -931,7 +939,7 @@ def brand_differences(a: Type, b: Type) -> Optional[list[str]]:
                 return (x.indirect == y.indirect and same(x.source, y.source, env)
                         and same(x.body, y.body, _bind(env, (x.binder,), (y.binder,))))
             case Fn(), Fn():
-                if x.unsafe != y.unsafe or x.places != y.places or len(x.params) != len(y.params):
+                if x.unsafe != y.unsafe or x.places != y.places or x.shared != y.shared or len(x.params) != len(y.params):
                     return False
                 return same_all(x.params, y.params, env) and same(x.ret, y.ret, env)
             case (Struct(fields=fx), Struct(fields=fy)) | (Enum(variants=fx), Enum(variants=fy)):

@@ -152,8 +152,8 @@ class Formation:
                     check_written_type(self.program, ty, set(env))
                 except KursError as error:
                     self.fail(error.message)
-            case C.Fn(params=params, ret=ret, places=places):
-                if not places <= set(range(len(params))):
+            case C.Fn(params=params, ret=ret, places=places, shared=shared):
+                if not places <= set(range(len(params))) or not shared <= places:
                     self.fail("function place index out of range")
                 for t in (*params, ret):
                     self.fits(t, C.ANY, env)

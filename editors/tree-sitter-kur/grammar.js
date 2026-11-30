@@ -57,7 +57,7 @@ module.exports = grammar({
     global: _ => [
       'use', 'export', 'struct', 'tuple', 'enum', 'type', 'fn', 'extern', 'impl', 'trait', 'instance', 'const',
       'forall', 'where', 'as', 'exposed', 'unsafe', 'closure', 'exists', 'foreach', 'of', 'in', 'for',
-      'while', 'if', 'else', 'match', 'let', 'var', 'return', 'pack', 'true', 'false', 'self', '_',
+      'while', 'if', 'else', 'match', 'let', 'mut', 'return', 'pack', 'true', 'false', 'self', '_',
     ],
   },
 
@@ -221,17 +221,17 @@ module.exports = grammar({
       ')',
     ),
 
-    // `x: T` or `&x: T` (a place).
+    // `x: T`, or a place: `&x: T` (shared) or `&mut x: T` (exclusive).
     parameter: $ => seq(
-      optional(field('place', '&')),
+      optional(field('place', $.lend)),
       field('name', $.identifier),
       ':',
       field('type', $._parameter_type),
     ),
 
-    // `self`, `&self`, `self: T`.
+    // `self`, `&self`, `&mut self`, `self: T`.
     _self_parameter: $ => seq(
-      optional(field('place', '&')),
+      optional(field('place', $.lend)),
       field('name', $.self),
       optional(seq(':', field('type', $._type))),
     ),
@@ -355,10 +355,13 @@ module.exports = grammar({
       field('return_type', $._type),
     ),
 
-    // A slot of a function or closure type: `T`, or a place `&name: T` (`&_: T`).
+    // A slot of a function or closure type: `T`, or a place `&name: T` or `&mut name: T` (`&_: T`).
     _slot: $ => choice(field('parameter', $._parameter_type), field('parameter', $.place_slot)),
 
-    place_slot: $ => seq('&', field('name', choice($.identifier, '_')), ':', field('type', $._type)),
+    place_slot: $ => seq($.lend, field('name', choice($.identifier, '_')), ':', field('type', $._type)),
+
+    // A lend: `&` (shared) or `&mut` (exclusive).
+    lend: $ => seq('&', optional('mut')),
 
     exists_type: $ => seq('exists', brandList($), '.', field('body', $._type)),
 
@@ -387,25 +390,15 @@ module.exports = grammar({
 
     _statement: $ => choice(
       $.let_statement,
-      $.var_statement,
       $.const_declaration,
       $.assignment_statement,
       $.expression_statement,
     ),
 
+    // `let mut` binds what `let` binds, and every name it binds may change.
     let_statement: $ => seq(
       'let',
-      optional(seq('exists', brandList($), '.')),
-      field('pattern', $._pattern),
-      optional(seq(':', field('type', $._type))),
-      '=',
-      field('value', $._expression),
-      ';',
-    ),
-
-    // A `var` binds what a `let` binds, and every name it binds is a var.
-    var_statement: $ => seq(
-      'var',
+      optional('mut'),
       optional(seq('exists', brandList($), '.')),
       field('pattern', $._pattern),
       optional(seq(':', field('type', $._type))),
@@ -424,7 +417,7 @@ module.exports = grammar({
 
     // ----------------------------------------------------------- patterns --
 
-    // `self` binds as a name does: `var self = self;`.
+    // `self` binds as a name does: `let mut self = self;`.
     _pattern: $ => choice(
       $.identifier,
       $.self,
@@ -552,7 +545,7 @@ module.exports = grammar({
     )),
 
     closure_parameter: $ => seq(
-      optional(field('place', '&')),
+      optional(field('place', $.lend)),
       field('name', $.identifier),
       optional(seq(':', field('type', $._parameter_type))),
     ),
@@ -590,9 +583,9 @@ module.exports = grammar({
 
     cast_expression: $ => prec.left(PREC.cast, seq(field('value', $._operator_expression), 'as', field('type', $._type))),
 
-    // `&x` lends a place; `unsafe e` authorizes one unsafe operation.
+    // `&x` and `&mut x` lend a place; `unsafe e` authorizes one unsafe operation.
     unary_expression: $ => prec(PREC.unary, seq(
-      field('operator', choice('-', '!', '*', '&', 'unsafe')),
+      field('operator', choice('-', '!', '*', $.lend, 'unsafe')),
       field('operand', $._operator_expression),
     )),
 

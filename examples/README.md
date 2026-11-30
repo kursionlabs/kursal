@@ -122,8 +122,8 @@ Ordinary errors:
 | `type_mismatch.kur` | a `bool` is where a `u32` is declared: no implicit conversions |
 | `non_exhaustive_match.kur` | a `match` leaves out a variant of the enum |
 | `match_unknown_label.kur` | a match case names a label the scrutinee's sum does not have |
-| `lend_a_let.kur` | a `let` binding is lent, which only a `var` is |
-| `lend_a_capture.kur` | a closure lends a `var` it captures, of which it holds a copy |
+| `lend_a_let.kur` | a `let` binding is lent `&mut`, which only a `let mut` is |
+| `lend_a_capture.kur` | a closure lends a `let mut` it captures, of which it holds a copy |
 | `try_on_own_enum.kur` | `?` is applied to an enum of the program's own, which has the variants of `Option` but is not core's |
 | `constructor_call.kur` | a variant is called like a function, `Option::Some(n)`, where it is built with `Option::Some.(n)` |
 | `overlapping_instances.kur` | two instances of one trait apply to the same type |
@@ -146,7 +146,7 @@ Ordinary errors:
 | `exposed_type_alias.kur` | a type alias is `exposed`, and it has no representation of its own |
 | `type_alias_as_namespace.kur` | a type alias names a member, where only the type it stands for does |
 | `impl_through_alias_elsewhere.kur` | an `impl` through a type alias adds methods to `Slice` outside its package |
-| `fstring_context_used_inside.kur` | an f-string uses the context `.write(&cx, out)` lends it, inside |
+| `fstring_context_used_inside.kur` | an f-string uses the context `.write(&mut cx, out)` lends it, inside |
 
 Ownership, brands and authority:
 

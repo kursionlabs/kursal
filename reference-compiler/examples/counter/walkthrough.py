@@ -75,7 +75,8 @@ def serialized_kurs(program: C.Program) -> str:
         lines.append(f"(type {name} {type_text(decl.body)})")
     for fun in program.funs.values():
         assert not fun.params and not fun.premises and not fun.unsafe
-        params = " ".join(type_text(ty) for ty in fun.ptypes)
+        params = " ".join((f"({'&' if i in fun.shared else '&mut'} {type_text(ty)})" if i in fun.places else type_text(ty))
+                          for i, ty in enumerate(fun.ptypes))
         lines.extend(["", f"(fun {fun.name} {type_text(fun.ret)} ({params})"])
         if fun.locals:
             lines.append(f"  (locals {bindings(fun.locals)[1:-1]})")
@@ -109,7 +110,7 @@ def annotations(bump: S.Fn, main: S.Fn) -> str:
     call = branch.then.tail
     assert isinstance(call, S.Call) and isinstance(call.call, FnCall)
     argument = call.args[0]
-    assert isinstance(argument, S.Unary) and argument.op == "&" and isinstance(argument.operand, S.Path)
+    assert isinstance(argument, S.Unary) and argument.op == "&mut" and isinstance(argument.operand, S.Path)
     return "\n".join([
         f"bump parameter IDs: {bump.param_ids}",
         f"bump parameter types: {[show(ty) for ty in call.call.sig.ptypes]}; lent indices: {sorted(call.call.sig.places)}",

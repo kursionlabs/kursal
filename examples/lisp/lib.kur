@@ -15,7 +15,7 @@
 // closures and environment frames live in one arena and are linked by
 // `Ref`s, which is what lets a closure share the frames it captured with
 // every other closure that captured them. `Interp!` holds both domains'
-// capabilities and the arena, and every operation takes it as `&cx`.
+// capabilities and the arena, and every operation takes it as `&mut cx`.
 use std::io::{print, eprint, stdin};
 use std::arena::Arena!;
 use std::cap::Exclusive!;
@@ -92,91 +92,91 @@ exposed struct Interp! {
 
 forall 't, 'k.
 impl Interp!['t, 'k] {
-    fn byte(&self, s: Str['t], i: usize) -> Option[u8] {
-        let b = s.get(&self.text, i);
+    fn byte(&mut self, s: Str['t], i: usize) -> Option[u8] {
+        let b = s.get(&mut self.text, i);
         b
     }
 
-    fn number(&self, s: Str['t]) -> Option[i64] {
-        let n = parse_i64(&self.text, s);
+    fn number(&mut self, s: Str['t]) -> Option[i64] {
+        let n = parse_i64(&mut self.text, s);
         n
     }
 
-    fn same(&self, a: Str['t], b: Str['t]) -> bool {
-        let eq = bytes_eq_within(&self.text, a, b);
+    fn same(&mut self, a: Str['t], b: Str['t]) -> bool {
+        let eq = bytes_eq_within(&mut self.text, a, b);
         eq
     }
 
-    fn named(&self, s: Str['t], lit: Str['static]) -> bool {
-        var sr = StaticRead::new();
-        let eq = bytes_eq(&self.text, s, &sr, lit);
+    fn named(&mut self, s: Str['t], lit: Str['static]) -> bool {
+        let mut sr = StaticRead::new();
+        let eq = bytes_eq(&mut self.text, s, &mut sr, lit);
         eq
     }
 
-    fn push_name(&self, out: Buffer!, s: Str['t]) -> Buffer! {
-        let out = out.write(&self.text, s);
+    fn push_name(&mut self, out: Buffer!, s: Str['t]) -> Buffer! {
+        let out = out.write(&mut self.text, s);
         out
     }
 
-    fn cons(&self, car: Value['t, 'k], cdr: Value['t, 'k], line: usize) -> Value['t, 'k] {
-        var { tag, arena, ..rest } = self;
-        let at = &arena.alloc(&tag, Cell.{ car, cdr, line });
+    fn cons(&mut self, car: Value['t, 'k], cdr: Value['t, 'k], line: usize) -> Value['t, 'k] {
+        let mut { tag, arena, ..rest } = self;
+        let at = &mut arena.alloc(&mut tag, Cell.{ car, cdr, line });
         self = Interp!.{ tag, arena, ..rest };
         Value::Pair.(at)
     }
 
-    fn cell(&self, at: Ref[Cell['t, 'k], 'k]) -> Cell['t, 'k] {
-        let c = at.copy(&self.tag);
+    fn cell(&mut self, at: Ref[Cell['t, 'k], 'k]) -> Cell['t, 'k] {
+        let c = at.copy(&mut self.tag);
         c
     }
 
-    fn procedure(&self, at: Ref[Closure['t, 'k], 'k]) -> Closure['t, 'k] {
-        let c = at.copy(&self.tag);
+    fn procedure(&mut self, at: Ref[Closure['t, 'k], 'k]) -> Closure['t, 'k] {
+        let c = at.copy(&mut self.tag);
         c
     }
 
-    fn lambda(&self, params: Value['t, 'k], body: Value['t, 'k], env: Option[Ref[Frame['t, 'k], 'k]]) -> Value['t, 'k] {
-        var { tag, arena, ..rest } = self;
-        let at = &arena.alloc(&tag, Closure.{ params, body, env });
+    fn lambda(&mut self, params: Value['t, 'k], body: Value['t, 'k], env: Option[Ref[Frame['t, 'k], 'k]]) -> Value['t, 'k] {
+        let mut { tag, arena, ..rest } = self;
+        let at = &mut arena.alloc(&mut tag, Closure.{ params, body, env });
         self = Interp!.{ tag, arena, ..rest };
         Value::Lambda.(at)
     }
 
-    fn bind(&self, name: Str['t], value: Value['t, 'k], next: Option[Ref[Frame['t, 'k], 'k]]) -> Option[Ref[Frame['t, 'k], 'k]] {
-        var { tag, arena, ..rest } = self;
-        let at = &arena.alloc(&tag, Frame.{ name, value, next });
+    fn bind(&mut self, name: Str['t], value: Value['t, 'k], next: Option[Ref[Frame['t, 'k], 'k]]) -> Option[Ref[Frame['t, 'k], 'k]] {
+        let mut { tag, arena, ..rest } = self;
+        let at = &mut arena.alloc(&mut tag, Frame.{ name, value, next });
         self = Interp!.{ tag, arena, ..rest };
         Option::Some.(at)
     }
 
-    fn frame(&self, at: Ref[Frame['t, 'k], 'k]) -> Frame['t, 'k] {
-        let f = at.copy(&self.tag);
+    fn frame(&mut self, at: Ref[Frame['t, 'k], 'k]) -> Frame['t, 'k] {
+        let f = at.copy(&mut self.tag);
         f
     }
 
     // Adds a global binding; a later one shadows an earlier one.
-    fn define(&self, name: Str['t], value: Value['t, 'k]) -> () {
-        var { tag, arena, globals, ..rest } = self;
-        let at = &arena.alloc(&tag, Frame.{ name, value, next: globals });
+    fn define(&mut self, name: Str['t], value: Value['t, 'k]) -> () {
+        let mut { tag, arena, globals, ..rest } = self;
+        let at = &mut arena.alloc(&mut tag, Frame.{ name, value, next: globals });
         self = Interp!.{ tag, arena, globals: Option::Some.(at), ..rest };
     }
 
-    fn globals(&self) -> Option[Ref[Frame['t, 'k], 'k]] {
+    fn globals(&mut self) -> Option[Ref[Frame['t, 'k], 'k]] {
         let { globals, ..rest } = self;
         self = Interp!.{ globals, ..rest };
         globals
     }
 
     // The `i`th element of the list `v`, or `Nil`.
-    fn nth(&self, v: Value['t, 'k], i: usize) -> Value['t, 'k] {
-        var at = v;
-        var k = 0usize;
-        var found = Value::Nil;
-        var walking = true;
+    fn nth(&mut self, v: Value['t, 'k], i: usize) -> Value['t, 'k] {
+        let mut at = v;
+        let mut k = 0usize;
+        let mut found = Value::Nil;
+        let mut walking = true;
         while walking {
             let unit = match at {
                 Pair(r) => {
-                    let c = &self.cell(r);
+                    let c = &mut self.cell(r);
                     if k == i {
                         found = c.car;
                         walking = false;
@@ -193,24 +193,24 @@ impl Interp!['t, 'k] {
     }
 
     // The list `v` without its first element, or `Nil`.
-    fn rest(&self, v: Value['t, 'k]) -> Value['t, 'k] {
+    fn rest(&mut self, v: Value['t, 'k]) -> Value['t, 'k] {
         match v {
             Pair(r) => {
-                let c = &self.cell(r);
+                let c = &mut self.cell(r);
                 c.cdr
             },
             _ => Value::Nil,
         }
     }
 
-    fn length(&self, v: Value['t, 'k]) -> usize {
-        var at = v;
-        var n = 0usize;
-        var walking = true;
+    fn length(&mut self, v: Value['t, 'k]) -> usize {
+        let mut at = v;
+        let mut n = 0usize;
+        let mut walking = true;
         while walking {
             let unit = match at {
                 Pair(r) => {
-                    let c = &self.cell(r);
+                    let c = &mut self.cell(r);
                     at = c.cdr;
                     n = n + 1;
                 },
@@ -232,13 +232,13 @@ fn is_delimiter(b: u8) -> bool {
 // Skips spaces and `;` comments from `pos`, counting lines; returns the
 // position of the next token and its line.
 forall 't, 'k.
-fn skip_blank(&cx: Interp!['t, 'k], text: Str['t], pos: usize, line: usize) -> (usize, usize) {
-    var pos = pos;
-    var line = line;
-    var in_comment = false;
-    var skipping = true;
+fn skip_blank(&mut cx: Interp!['t, 'k], text: Str['t], pos: usize, line: usize) -> (usize, usize) {
+    let mut pos = pos;
+    let mut line = line;
+    let mut in_comment = false;
+    let mut skipping = true;
     while skipping {
-        let unit = match &cx.byte(text, pos) {
+        let unit = match &mut cx.byte(text, pos) {
             None => {
                 skipping = false;
             },
@@ -264,34 +264,34 @@ fn skip_blank(&cx: Interp!['t, 'k], text: Str['t], pos: usize, line: usize) -> (
 // Reads one form starting at `pos` (blanks already skipped): the form, and
 // the position and line after it.
 forall 't, 'k.
-fn read(&cx: Interp!['t, 'k], text: Str['t], pos: usize, line: usize) -> Result[(Value['t, 'k], usize, usize), Fault['t]] {
-    let first = match &cx.byte(text, pos) {
+fn read(&mut cx: Interp!['t, 'k], text: Str['t], pos: usize, line: usize) -> Result[(Value['t, 'k], usize, usize), Fault['t]] {
+    let first = match &mut cx.byte(text, pos) {
         Some(b) => b,
         None => {
             return Result::Err.(Fault::Unclosed.(line));
         },
     };
     if first == b'(' {
-        let (p, l) = skip_blank(&cx, text, pos + 1, line);
-        read_list(&cx, text, p, l, line)
+        let (p, l) = skip_blank(&mut cx, text, pos + 1, line);
+        read_list(&mut cx, text, p, l, line)
     } else if first == b')' {
         Result::Err.(Fault::Unexpected.(line))
     } else if first == b'\'' {
-        let (p, l) = skip_blank(&cx, text, pos + 1, line);
-        let (quoted, p, l) = read(&cx, text, p, l)?;
+        let (p, l) = skip_blank(&mut cx, text, pos + 1, line);
+        let (quoted, p, l) = read(&mut cx, text, p, l)?;
         let quote = Value::Sym.(text.sub(0, 0).unwrap_or(text), line);
-        let tail = &cx.cons(quoted, Value::Nil, line);
-        let form = &cx.cons(quote, tail, line);
+        let tail = &mut cx.cons(quoted, Value::Nil, line);
+        let form = &mut cx.cons(quote, tail, line);
         Result::Ok.((form, p, l))
     } else {
-        read_atom(&cx, text, pos, line)
+        read_atom(&mut cx, text, pos, line)
     }
 }
 
 // The rest of a list after its `(`, which was on `open`.
 forall 't, 'k.
-fn read_list(&cx: Interp!['t, 'k], text: Str['t], pos: usize, line: usize, open: usize) -> Result[(Value['t, 'k], usize, usize), Fault['t]] {
-    let next = match &cx.byte(text, pos) {
+fn read_list(&mut cx: Interp!['t, 'k], text: Str['t], pos: usize, line: usize, open: usize) -> Result[(Value['t, 'k], usize, usize), Fault['t]] {
+    let next = match &mut cx.byte(text, pos) {
         Some(b) => b,
         None => {
             return Result::Err.(Fault::Unclosed.(open));
@@ -300,19 +300,19 @@ fn read_list(&cx: Interp!['t, 'k], text: Str['t], pos: usize, line: usize, open:
     if next == b')' {
         return Result::Ok.((Value::Nil, pos + 1, line));
     }
-    let (item, p, l) = read(&cx, text, pos, line)?;
-    let (p, l) = skip_blank(&cx, text, p, l);
-    let (tail, p, l) = read_list(&cx, text, p, l, open)?;
-    let list = &cx.cons(item, tail, open);
+    let (item, p, l) = read(&mut cx, text, pos, line)?;
+    let (p, l) = skip_blank(&mut cx, text, p, l);
+    let (tail, p, l) = read_list(&mut cx, text, p, l, open)?;
+    let list = &mut cx.cons(item, tail, open);
     Result::Ok.((list, p, l))
 }
 
 forall 't, 'k.
-fn read_atom(&cx: Interp!['t, 'k], text: Str['t], pos: usize, line: usize) -> Result[(Value['t, 'k], usize, usize), Fault['t]] {
-    var end = pos;
-    var scanning = true;
+fn read_atom(&mut cx: Interp!['t, 'k], text: Str['t], pos: usize, line: usize) -> Result[(Value['t, 'k], usize, usize), Fault['t]] {
+    let mut end = pos;
+    let mut scanning = true;
     while scanning {
-        let unit = match &cx.byte(text, end) {
+        let unit = match &mut cx.byte(text, end) {
             Some(b) => {
                 if is_delimiter(b) {
                     scanning = false;
@@ -331,19 +331,19 @@ fn read_atom(&cx: Interp!['t, 'k], text: Str['t], pos: usize, line: usize) -> Re
             return Result::Err.(Fault::Unexpected.(line));
         },
     };
-    let first = &cx.byte(atom, 0).unwrap_or(0);
-    let second = &cx.byte(atom, 1).unwrap_or(0);
+    let first = &mut cx.byte(atom, 0).unwrap_or(0);
+    let second = &mut cx.byte(atom, 1).unwrap_or(0);
     let numeric = is_digit(first) || (first == b'-' && is_digit(second));
     let value: Value['t, 'k] = if numeric {
-        match &cx.number(atom) {
+        match &mut cx.number(atom) {
             Some(n) => Value::Num.(n),
             None => {
                 return Result::Err.(Fault::BadForm.(line));
             },
         }
-    } else if &cx.named(atom, "#t") {
+    } else if &mut cx.named(atom, "#t") {
         Value::Bool.(true)
-    } else if &cx.named(atom, "#f") {
+    } else if &mut cx.named(atom, "#f") {
         Value::Bool.(false)
     } else {
         Value::Sym.(atom, line)
@@ -355,26 +355,26 @@ fn read_atom(&cx: Interp!['t, 'k], text: Str['t], pos: usize, line: usize) -> Re
 
 // The builtin a global name stands for, if it is one.
 forall 't, 'k.
-fn builtin_named(&cx: Interp!['t, 'k], name: Str['t]) -> Option[u32] {
-    let id = if &cx.named(name, "+") {
+fn builtin_named(&mut cx: Interp!['t, 'k], name: Str['t]) -> Option[u32] {
+    let id = if &mut cx.named(name, "+") {
         1u32
-    } else if &cx.named(name, "-") {
+    } else if &mut cx.named(name, "-") {
         2u32
-    } else if &cx.named(name, "*") {
+    } else if &mut cx.named(name, "*") {
         3u32
-    } else if &cx.named(name, "<") {
+    } else if &mut cx.named(name, "<") {
         4u32
-    } else if &cx.named(name, "=") {
+    } else if &mut cx.named(name, "=") {
         5u32
-    } else if &cx.named(name, "car") {
+    } else if &mut cx.named(name, "car") {
         6u32
-    } else if &cx.named(name, "cdr") {
+    } else if &mut cx.named(name, "cdr") {
         7u32
-    } else if &cx.named(name, "cons") {
+    } else if &mut cx.named(name, "cons") {
         8u32
-    } else if &cx.named(name, "list") {
+    } else if &mut cx.named(name, "list") {
         9u32
-    } else if &cx.named(name, "null?") {
+    } else if &mut cx.named(name, "null?") {
         10u32
     } else {
         0u32
@@ -388,16 +388,16 @@ fn builtin_named(&cx: Interp!['t, 'k], name: Str['t]) -> Option[u32] {
 
 // `name`'s value in `env`, then among the globals, then the builtins.
 forall 't, 'k.
-fn lookup(&cx: Interp!['t, 'k], name: Str['t], env: Option[Ref[Frame['t, 'k], 'k]]) -> Option[Value['t, 'k]] {
-    var at = env;
-    var in_globals = false;
-    var found = Option::None;
-    var walking = true;
+fn lookup(&mut cx: Interp!['t, 'k], name: Str['t], env: Option[Ref[Frame['t, 'k], 'k]]) -> Option[Value['t, 'k]] {
+    let mut at = env;
+    let mut in_globals = false;
+    let mut found = Option::None;
+    let mut walking = true;
     while walking {
         let unit = match at {
             Some(r) => {
-                let f = &cx.frame(r);
-                if &cx.same(f.name, name) {
+                let f = &mut cx.frame(r);
+                if &mut cx.same(f.name, name) {
                     found = Option::Some.(f.value);
                     walking = false;
                 } else {
@@ -409,14 +409,14 @@ fn lookup(&cx: Interp!['t, 'k], name: Str['t], env: Option[Ref[Frame['t, 'k], 'k
                     walking = false;
                 } else {
                     in_globals = true;
-                    at = &cx.globals();
+                    at = &mut cx.globals();
                 }
             },
         };
     }
     let found = match found {
         Some(v) => Option::Some.(v),
-        None => match builtin_named(&cx, name) {
+        None => match builtin_named(&mut cx, name) {
             Some(id) => Option::Some.(Value::Builtin.(id)),
             None => Option::None,
         },
@@ -436,17 +436,17 @@ fn truthy(v: Value['t, 'k]) -> bool {
 // Which special form a list headed by `name` is: 0 for none, then
 // `quote`, `if`, `define`, `lambda`, `let`.
 forall 't, 'k.
-fn special_form(&cx: Interp!['t, 'k], name: Str['t]) -> u32 {
-    let form = if name.len() == 0 || &cx.named(name, "quote") {
+fn special_form(&mut cx: Interp!['t, 'k], name: Str['t]) -> u32 {
+    let form = if name.len() == 0 || &mut cx.named(name, "quote") {
         // The reader spells `'x` as a symbol of no bytes.
         1u32
-    } else if &cx.named(name, "if") {
+    } else if &mut cx.named(name, "if") {
         2u32
-    } else if &cx.named(name, "define") {
+    } else if &mut cx.named(name, "define") {
         3u32
-    } else if &cx.named(name, "lambda") {
+    } else if &mut cx.named(name, "lambda") {
         4u32
-    } else if &cx.named(name, "let") {
+    } else if &mut cx.named(name, "let") {
         5u32
     } else {
         0u32
@@ -455,66 +455,66 @@ fn special_form(&cx: Interp!['t, 'k], name: Str['t]) -> u32 {
 }
 
 forall 't, 'k.
-fn eval(&cx: Interp!['t, 'k], expr: Value['t, 'k], env: Option[Ref[Frame['t, 'k], 'k]]) -> Result[Value['t, 'k], Fault['t]] {
+fn eval(&mut cx: Interp!['t, 'k], expr: Value['t, 'k], env: Option[Ref[Frame['t, 'k], 'k]]) -> Result[Value['t, 'k], Fault['t]] {
     match expr {
         Sym(name, line) => {
-            match lookup(&cx, name, env) {
+            match lookup(&mut cx, name, env) {
                 Some(v) => Result::Ok.(v),
                 None => Result::Err.(Fault::Unbound.(name, line)),
             }
         },
-        Pair(r) => eval_list(&cx, r, env),
+        Pair(r) => eval_list(&mut cx, r, env),
         _ => Result::Ok.(expr),
     }
 }
 
 forall 't, 'k.
-fn eval_list(&cx: Interp!['t, 'k], at: Ref[Cell['t, 'k], 'k], env: Option[Ref[Frame['t, 'k], 'k]]) -> Result[Value['t, 'k], Fault['t]] {
-    let c = &cx.cell(at);
+fn eval_list(&mut cx: Interp!['t, 'k], at: Ref[Cell['t, 'k], 'k], env: Option[Ref[Frame['t, 'k], 'k]]) -> Result[Value['t, 'k], Fault['t]] {
+    let c = &mut cx.cell(at);
     let line = c.line;
     let form = match c.car {
-        Sym(name, l) => special_form(&cx, name),
+        Sym(name, l) => special_form(&mut cx, name),
         _ => 0u32,
     };
     if form == 1u32 {
-        let quoted = &cx.nth(c.cdr, 0);
+        let quoted = &mut cx.nth(c.cdr, 0);
         Result::Ok.(quoted)
     } else if form == 2u32 {
-        let test = eval(&cx, &cx.nth(c.cdr, 0), env)?;
+        let test = eval(&mut cx, &mut cx.nth(c.cdr, 0), env)?;
         let branch = if truthy(test) { 1usize } else { 2usize };
-        eval(&cx, &cx.nth(c.cdr, branch), env)
+        eval(&mut cx, &mut cx.nth(c.cdr, branch), env)
     } else if form == 3u32 {
-        eval_define(&cx, c.cdr, env, line)
+        eval_define(&mut cx, c.cdr, env, line)
     } else if form == 4u32 {
-        let params = &cx.nth(c.cdr, 0);
-        let body = &cx.rest(c.cdr);
-        let f = &cx.lambda(params, body, env);
+        let params = &mut cx.nth(c.cdr, 0);
+        let body = &mut cx.rest(c.cdr);
+        let f = &mut cx.lambda(params, body, env);
         Result::Ok.(f)
     } else if form == 5u32 {
-        eval_let(&cx, c.cdr, env, line)
+        eval_let(&mut cx, c.cdr, env, line)
     } else {
-        let f = eval(&cx, c.car, env)?;
-        let args = eval_args(&cx, c.cdr, env)?;
-        apply(&cx, f, args, line)
+        let f = eval(&mut cx, c.car, env)?;
+        let args = eval_args(&mut cx, c.cdr, env)?;
+        apply(&mut cx, f, args, line)
     }
 }
 
 // `(define name expr)` or `(define (name params...) body...)`.
 forall 't, 'k.
-fn eval_define(&cx: Interp!['t, 'k], args: Value['t, 'k], env: Option[Ref[Frame['t, 'k], 'k]], line: usize) -> Result[Value['t, 'k], Fault['t]] {
-    let target = &cx.nth(args, 0);
+fn eval_define(&mut cx: Interp!['t, 'k], args: Value['t, 'k], env: Option[Ref[Frame['t, 'k], 'k]], line: usize) -> Result[Value['t, 'k], Fault['t]] {
+    let target = &mut cx.nth(args, 0);
     match target {
         Sym(name, l) => {
-            let value = eval(&cx, &cx.nth(args, 1), env)?;
-            &cx.define(name, value);
+            let value = eval(&mut cx, &mut cx.nth(args, 1), env)?;
+            &mut cx.define(name, value);
             Result::Ok.(Value::Void)
         },
         Pair(r) => {
-            let head = &cx.cell(r);
+            let head = &mut cx.cell(r);
             match head.car {
                 Sym(name, l) => {
-                    let f = &cx.lambda(head.cdr, &cx.rest(args), env);
-                    &cx.define(name, f);
+                    let f = &mut cx.lambda(head.cdr, &mut cx.rest(args), env);
+                    &mut cx.define(name, f);
                     Result::Ok.(Value::Void)
                 },
                 _ => Result::Err.(Fault::BadForm.(line)),
@@ -526,22 +526,22 @@ fn eval_define(&cx: Interp!['t, 'k], args: Value['t, 'k], env: Option[Ref[Frame[
 
 // `(let ((name expr)...) body...)`.
 forall 't, 'k.
-fn eval_let(&cx: Interp!['t, 'k], args: Value['t, 'k], env: Option[Ref[Frame['t, 'k], 'k]], line: usize) -> Result[Value['t, 'k], Fault['t]] {
-    var bindings = &cx.nth(args, 0);
-    var inner = env;
-    var walking = true;
+fn eval_let(&mut cx: Interp!['t, 'k], args: Value['t, 'k], env: Option[Ref[Frame['t, 'k], 'k]], line: usize) -> Result[Value['t, 'k], Fault['t]] {
+    let mut bindings = &mut cx.nth(args, 0);
+    let mut inner = env;
+    let mut walking = true;
     while walking {
         let unit = match bindings {
             Pair(r) => {
-                let binding = &cx.cell(r);
-                let name = match &cx.nth(binding.car, 0) {
+                let binding = &mut cx.cell(r);
+                let name = match &mut cx.nth(binding.car, 0) {
                     Sym(n, l) => n,
                     _ => {
                         return Result::Err.(Fault::BadForm.(line));
                     },
                 };
-                let value = eval(&cx, &cx.nth(binding.car, 1), env)?;
-                inner = &cx.bind(name, value, inner);
+                let value = eval(&mut cx, &mut cx.nth(binding.car, 1), env)?;
+                inner = &mut cx.bind(name, value, inner);
                 bindings = binding.cdr;
             },
             _ => {
@@ -549,20 +549,20 @@ fn eval_let(&cx: Interp!['t, 'k], args: Value['t, 'k], env: Option[Ref[Frame['t,
             },
         };
     }
-    eval_body(&cx, &cx.rest(args), inner)
+    eval_body(&mut cx, &mut cx.rest(args), inner)
 }
 
 // Each expression of `body` in turn; the value of the last.
 forall 't, 'k.
-fn eval_body(&cx: Interp!['t, 'k], body: Value['t, 'k], env: Option[Ref[Frame['t, 'k], 'k]]) -> Result[Value['t, 'k], Fault['t]] {
-    var at = body;
-    var last = Value::Nil;
-    var walking = true;
+fn eval_body(&mut cx: Interp!['t, 'k], body: Value['t, 'k], env: Option[Ref[Frame['t, 'k], 'k]]) -> Result[Value['t, 'k], Fault['t]] {
+    let mut at = body;
+    let mut last = Value::Nil;
+    let mut walking = true;
     while walking {
         let unit = match at {
             Pair(r) => {
-                let c = &cx.cell(r);
-                last = eval(&cx, c.car, env)?;
+                let c = &mut cx.cell(r);
+                last = eval(&mut cx, c.car, env)?;
                 at = c.cdr;
             },
             _ => {
@@ -575,13 +575,13 @@ fn eval_body(&cx: Interp!['t, 'k], body: Value['t, 'k], env: Option[Ref[Frame['t
 
 // The values of a call's arguments, as a list.
 forall 't, 'k.
-fn eval_args(&cx: Interp!['t, 'k], args: Value['t, 'k], env: Option[Ref[Frame['t, 'k], 'k]]) -> Result[Value['t, 'k], Fault['t]] {
+fn eval_args(&mut cx: Interp!['t, 'k], args: Value['t, 'k], env: Option[Ref[Frame['t, 'k], 'k]]) -> Result[Value['t, 'k], Fault['t]] {
     match args {
         Pair(r) => {
-            let c = &cx.cell(r);
-            let first = eval(&cx, c.car, env)?;
-            let rest = eval_args(&cx, c.cdr, env)?;
-            let list = &cx.cons(first, rest, c.line);
+            let c = &mut cx.cell(r);
+            let first = eval(&mut cx, c.car, env)?;
+            let rest = eval_args(&mut cx, c.cdr, env)?;
+            let list = &mut cx.cons(first, rest, c.line);
             Result::Ok.(list)
         },
         _ => Result::Ok.(Value::Nil),
@@ -589,13 +589,13 @@ fn eval_args(&cx: Interp!['t, 'k], args: Value['t, 'k], env: Option[Ref[Frame['t
 }
 
 forall 't, 'k.
-fn apply(&cx: Interp!['t, 'k], f: Value['t, 'k], args: Value['t, 'k], line: usize) -> Result[Value['t, 'k], Fault['t]] {
+fn apply(&mut cx: Interp!['t, 'k], f: Value['t, 'k], args: Value['t, 'k], line: usize) -> Result[Value['t, 'k], Fault['t]] {
     match f {
-        Builtin(id) => apply_builtin(&cx, id, args, line),
+        Builtin(id) => apply_builtin(&mut cx, id, args, line),
         Lambda(r) => {
-            let c = &cx.procedure(r);
-            let env = bind_params(&cx, c.params, args, c.env, line)?;
-            eval_body(&cx, c.body, env)
+            let c = &mut cx.procedure(r);
+            let env = bind_params(&mut cx, c.params, args, c.env, line)?;
+            eval_body(&mut cx, c.body, env)
         },
         _ => Result::Err.(Fault::NotCallable.(line)),
     }
@@ -604,20 +604,20 @@ fn apply(&cx: Interp!['t, 'k], f: Value['t, 'k], args: Value['t, 'k], line: usiz
 // `env` extended with each of `params` bound to the matching argument.
 forall 't, 'k.
 fn bind_params(
-    &cx: Interp!['t, 'k],
+    &mut cx: Interp!['t, 'k],
     params: Value['t, 'k],
     args: Value['t, 'k],
     env: Option[Ref[Frame['t, 'k], 'k]],
     line: usize,
 ) -> Result[Option[Ref[Frame['t, 'k], 'k]], Fault['t]] {
-    var ps = params;
-    var xs = args;
-    var env = env;
-    var walking = true;
+    let mut ps = params;
+    let mut xs = args;
+    let mut env = env;
+    let mut walking = true;
     while walking {
         let unit = match ps {
             Pair(pr) => {
-                let p = &cx.cell(pr);
+                let p = &mut cx.cell(pr);
                 let name = match p.car {
                     Sym(n, l) => n,
                     _ => {
@@ -625,12 +625,12 @@ fn bind_params(
                     },
                 };
                 let arg = match xs {
-                    Pair(xr) => &cx.cell(xr),
+                    Pair(xr) => &mut cx.cell(xr),
                     _ => {
                         return Result::Err.(Fault::Arity.(line));
                     },
                 };
-                env = &cx.bind(name, arg.car, env);
+                env = &mut cx.bind(name, arg.car, env);
                 ps = p.cdr;
                 xs = arg.cdr;
             },
@@ -654,19 +654,19 @@ fn as_number(v: Value['t, 'k], line: usize) -> Result[i64, Fault['t]] {
 }
 
 forall 't, 'k.
-fn apply_builtin(&cx: Interp!['t, 'k], id: u32, args: Value['t, 'k], line: usize) -> Result[Value['t, 'k], Fault['t]] {
-    let n = &cx.length(args);
-    let a = &cx.nth(args, 0);
-    let b = &cx.nth(args, 1);
+fn apply_builtin(&mut cx: Interp!['t, 'k], id: u32, args: Value['t, 'k], line: usize) -> Result[Value['t, 'k], Fault['t]] {
+    let n = &mut cx.length(args);
+    let a = &mut cx.nth(args, 0);
+    let b = &mut cx.nth(args, 1);
     if id == 1u32 || id == 3u32 {
         // `+` and `*` over any number of arguments.
-        var acc = if id == 1u32 { 0i64 } else { 1i64 };
-        var at = args;
-        var walking = true;
+        let mut acc = if id == 1u32 { 0i64 } else { 1i64 };
+        let mut at = args;
+        let mut walking = true;
         while walking {
             let unit = match at {
                 Pair(r) => {
-                    let c = &cx.cell(r);
+                    let c = &mut cx.cell(r);
                     let x = match as_number(c.car, line) {
                         Ok(x) => x,
                         Err(fault) => {
@@ -705,7 +705,7 @@ fn apply_builtin(&cx: Interp!['t, 'k], id: u32, args: Value['t, 'k], line: usize
         }
         return match a {
             Pair(r) => {
-                let c = &cx.cell(r);
+                let c = &mut cx.cell(r);
                 let part = if id == 6u32 { c.car } else { c.cdr };
                 Result::Ok.(part)
             },
@@ -720,7 +720,7 @@ fn apply_builtin(&cx: Interp!['t, 'k], id: u32, args: Value['t, 'k], line: usize
         return Result::Err.(Fault::Arity.(line));
     }
     if id == 8u32 {
-        let pair = &cx.cons(a, b, line);
+        let pair = &mut cx.cons(a, b, line);
         return Result::Ok.(pair);
     }
     let x = match as_number(a, line) {
@@ -748,31 +748,31 @@ fn apply_builtin(&cx: Interp!['t, 'k], id: u32, args: Value['t, 'k], line: usize
 // --------------------------------------------------------------- printer --
 
 forall 't, 'k.
-fn show(&cx: Interp!['t, 'k], out: Buffer!, v: Value['t, 'k]) -> Buffer! {
+fn show(&mut cx: Interp!['t, 'k], out: Buffer!, v: Value['t, 'k]) -> Buffer! {
     match v {
         Nil => out.put("()"),
         Void => out,
         Bool(b) => out.put(if b { "#t" } else { "#f" }),
         Num(n) => out.put(f"{n}"),
         Sym(name, line) => {
-            let out = &cx.push_name(out, name);
+            let out = &mut cx.push_name(out, name);
             out
         },
         Lambda(_) => out.put("#<lambda>"),
         Builtin(_) => out.put("#<builtin>"),
         Pair(r) => {
-            var out = out.write_byte(b'(');
-            var at = Value::Pair.(r);
-            var first = true;
-            var walking = true;
+            let mut out = out.write_byte(b'(');
+            let mut at = Value::Pair.(r);
+            let mut first = true;
+            let mut walking = true;
             while walking {
                 let unit = match at {
                     Pair(p) => {
-                        let c = &cx.cell(p);
+                        let c = &mut cx.cell(p);
                         if !first {
                             out = out.write_byte(b' ');
                         }
-                        out = show(&cx, out, c.car);
+                        out = show(&mut cx, out, c.car);
                         first = false;
                         at = c.cdr;
                     },
@@ -781,7 +781,7 @@ fn show(&cx: Interp!['t, 'k], out: Buffer!, v: Value['t, 'k]) -> Buffer! {
                     },
                     _ => {
                         // An improper list's last tail.
-                        out = show(&cx, out.put(" . "), at);
+                        out = show(&mut cx, out.put(" . "), at);
                         walking = false;
                     },
                 };
@@ -792,12 +792,12 @@ fn show(&cx: Interp!['t, 'k], out: Buffer!, v: Value['t, 'k]) -> Buffer! {
 }
 
 forall 't, 'k.
-fn describe(&cx: Interp!['t, 'k], fault: Fault['t]) -> Buffer! {
+fn describe(&mut cx: Interp!['t, 'k], fault: Fault['t]) -> Buffer! {
     match fault {
         Unclosed(line) => f"line {line}: unclosed '('\n",
         Unexpected(line) => f"line {line}: unexpected ')'\n",
         Unbound(name, line) => {
-            let out = &cx.push_name(f"line {line}: unbound symbol '", name);
+            let out = &mut cx.push_name(f"line {line}: unbound symbol '", name);
             out.put("'\n")
         },
         Arity(line) => f"line {line}: wrong number of arguments\n",
@@ -812,13 +812,13 @@ fn describe(&cx: Interp!['t, 'k], fault: Fault['t]) -> Buffer! {
 // Reads, evaluates and prints the form at `pos`; the position and line
 // after it.
 forall 't, 'k.
-fn step(&cx: Interp!['t, 'k], text: Str['t], pos: usize, line: usize) -> Result[(usize, usize), Fault['t]] {
-    let (form, p, l) = read(&cx, text, pos, line)?;
-    let value = eval(&cx, form, Option::None)?;
+fn step(&mut cx: Interp!['t, 'k], text: Str['t], pos: usize, line: usize) -> Result[(usize, usize), Fault['t]] {
+    let (form, p, l) = read(&mut cx, text, pos, line)?;
+    let value = eval(&mut cx, form, Option::None)?;
     let unit = match value {
         Void => (),
         _ => {
-            let out = show(&cx, Buffer!::new(), value);
+            let out = show(&mut cx, Buffer!::new(), value);
             print(out.write_byte(b'\n'));
         },
     };
@@ -826,24 +826,24 @@ fn step(&cx: Interp!['t, 'k], text: Str['t], pos: usize, line: usize) -> Result[
 }
 
 forall 't, 'k.
-fn run(&cx: Interp!['t, 'k], text: Str['t]) -> i32 {
-    var pos = 0usize;
-    var line = 1usize;
-    var status = 0i32;
-    var going = true;
+fn run(&mut cx: Interp!['t, 'k], text: Str['t]) -> i32 {
+    let mut pos = 0usize;
+    let mut line = 1usize;
+    let mut status = 0i32;
+    let mut going = true;
     while going {
-        let (p, l) = skip_blank(&cx, text, pos, line);
+        let (p, l) = skip_blank(&mut cx, text, pos, line);
         if p >= text.len() {
             going = false;
         } else {
-            let unit = match step(&cx, text, p, l) {
+            let unit = match step(&mut cx, text, p, l) {
                 Ok(next) => {
                     let (np, nl) = next;
                     pos = np;
                     line = nl;
                 },
                 Err(fault) => {
-                    eprint(describe(&cx, fault));
+                    eprint(describe(&mut cx, fault));
                     status = 1;
                     going = false;
                 },
@@ -865,8 +865,8 @@ fn main() -> i32 {
     };
     let exists 't. (text, bytes, restore) = input.open();
     let exists 'k. (tag, arena) = Arena!::new(hash_seed());
-    var cx = Interp!.{ text, tag, arena, globals: Option::None };
-    let status = run(&cx, bytes.as_str());
+    let mut cx = Interp!.{ text, tag, arena, globals: Option::None };
+    let status = run(&mut cx, bytes.as_str());
     let { text, tag, arena, globals } = cx;
     arena.dispose(tag);
     restore.restore(text).dispose();

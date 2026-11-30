@@ -17,7 +17,7 @@ from kursal.sexpr import KursError
 EDGE_EMPTIES_TWO_ROOTS = """
         (type E (enum (A (tuple u32 u32)) (B u32)))
         (type T (struct (a u32) (b u32)))
-        (fun f u32 (E T) (entry ((&e E) (&t T)) (switch &e E (A a) (B b)))
+        (fun f u32 ((&mut E) (&mut T)) (entry ((&e E) (&t T)) (switch &e E (A a) (B b)))
           (a () (known &e A) (jmp out))
           (out () (known &e A) (empty &t.z.q) (empty &t.z.r) (empty &e.A.0) (empty &e.A.1)
             (= %r (const u32 1)) (ret %r))
@@ -68,7 +68,7 @@ REJECTED = {
         (instance K (u32) (method keep u32 (u32) (entry ((%x u32)) (ret %x)))
                           (method extra u32 (u32) (entry ((%x u32)) (ret %x))))"""),
     "instance_method_place_mode": ("method_does_match_trait", """
-        (trait K (T) (keep u32 ((& T))))
+        (trait K (T) (keep u32 ((&mut T))))
         (instance K (u32) (method keep u32 (u32) (entry ((%x u32)) (ret %x))))"""),
     "duplicate_trait_method": ("duplicate_trait_method", "(trait K (T) (keep T (T)) (keep T (T)))"),
 
@@ -98,7 +98,7 @@ REJECTED = {
           (unsafe (= %s (ptr_load %p))) (= %n (destruct %s S)) (unreachable)))"""),
     "lend_target_holding_never": ("unsafe_read_cannot_produce_never", """
         (type S (struct (n !)))
-        (fun get u32 (S) (entry ((&s S)) (= %v (load &s)) (= %n (destruct %v S)) (unreachable)))
+        (fun get u32 ((&mut S)) (entry ((&s S)) (= %v (load &s)) (= %n (destruct %v S)) (unreachable)))
         (fun h u32 ((ptr S)) (entry ((%p (ptr S))) (unsafe (= %r (call get &*%p))) (ret %r)))"""),
     "deref_to_tuple_holding_never": ("unsafe_read_cannot_produce_never", """
         (type L! (struct (a u32)))
@@ -242,19 +242,19 @@ REJECTED = {
     # struct or tuple.
     "three_nested_lends": ("at_most_two_nested_lends", """
         (type T3 (struct (a u32) (b u32) (c u32)))
-        (fun three u32 (u32 u32 u32) (entry ((&a u32) (&b u32) (&c u32)) (= %r (const u32 0)) (ret %r)))
-        (fun f u32 (T3) (entry ((&t T3)) (= %r (call three &t.a &t.b &t.c)) (ret %r)))"""),
+        (fun three u32 ((&mut u32) (&mut u32) (&mut u32)) (entry ((&a u32) (&b u32) (&c u32)) (= %r (const u32 0)) (ret %r)))
+        (fun f u32 ((&mut T3)) (entry ((&t T3)) (= %r (call three &t.a &t.b &t.c)) (ret %r)))"""),
     "nested_lends_through_a_variant": ("nested_lends_part_at_a_product", """
         (type E (enum (A (tuple u32 u32)) (B u32)))
-        (fun two u32 (u32 u32) (entry ((&a u32) (&b u32)) (= %r (const u32 0)) (ret %r)))
-        (fun f u32 (E) (entry ((&e E)) (switch &e E (A a) (B b)))
+        (fun two u32 ((&mut u32) (&mut u32)) (entry ((&a u32) (&b u32)) (= %r (const u32 0)) (ret %r)))
+        (fun f u32 ((&mut E)) (entry ((&e E)) (switch &e E (A a) (B b)))
           (a () (known &e A) (= %r (call two &e.A.0 &e.A.1)) (ret %r))
           (b () (known &e B) (= %r (const u32 0)) (ret %r)))"""),
 
     # An edge newly assumes one path empty per root, or the leaves of one full struct/tuple tree.
     "edge_empties_through_a_variant": ("edge_empties_one_path_or_product_leaves", """
         (type E (enum (A (tuple u32 u32)) (B u32)))
-        (fun f u32 (E) (entry ((&e E)) (switch &e E (A a) (B b)))
+        (fun f u32 ((&mut E)) (entry ((&e E)) (switch &e E (A a) (B b)))
           (a () (known &e A) (jmp out))
           (out () (known &e A) (empty &e.A.0) (empty &e.A.1)
             (= %x (const u32 0)) (= %u (store &e.A.0 %x)) (= %y (const u32 0)) (= %v (store &e.A.1 %y))
@@ -266,12 +266,12 @@ REJECTED = {
     # A view opened inside a place is closed before the place is loaded or lent.
     "load_over_an_open_view": ("nested_view_open", """
         (type Pk (struct (pkg (exists ($h) (tuple u32 (brand $h))))))
-        (fun f u32 (Pk) (entry ((&k Pk)) (= %o (open &k.pkg ($o))) (= %whole (load &k))
+        (fun f u32 ((&mut Pk)) (entry ((&k Pk)) (= %o (open &k.pkg ($o))) (= %whole (load &k))
           (= (%pkg) (destruct %whole Pk)) (= %r (const u32 0)) (ret %r)))"""),
     "lend_over_an_open_view": ("nested_view_open", """
         (type Pk (struct (pkg (exists ($h) (tuple u32 (brand $h))))))
-        (fun g u32 (Pk) (entry ((&k Pk)) (= %r (const u32 0)) (ret %r)))
-        (fun f u32 (Pk) (entry ((&k Pk)) (= %o (open &k.pkg ($o))) (= %r (call g &k))
+        (fun g u32 ((&mut Pk)) (entry ((&k Pk)) (= %r (const u32 0)) (ret %r)))
+        (fun f u32 ((&mut Pk)) (entry ((&k Pk)) (= %o (open &k.pkg ($o))) (= %r (call g &k))
           (= %c (pack (exists ($h) (tuple u32 (brand $h))) $o &k.pkg)) (ret %r)))"""),
 
     # A package's binder is its own brand, never a free brand: packing 'q as $r hides 'q only, so the
@@ -529,16 +529,16 @@ REJECTED = {
     "sizeof_foreach_value_pattern_pointer_source_not_exposed": ("foreach_source_not_exposed", """
         (fun g (forall (T) () usize () (entry () (= %n (sizeof (foreach (F (ptr T)) (tuple F)))) (ret %n))))"""),
     "raw_target_lend_without_sized": ("raw_access_needs_sized", """
-        (fun get (forall (T) () u32 (T) (entry ((&x T)) (= %r (const u32 0)) (ret %r))))
+        (fun get (forall (T) () u32 ((&mut T)) (entry ((&x T)) (= %r (const u32 0)) (ret %r))))
         (fun (unsafe) f (forall (T) () u32 ((ptr T)) (entry ((%p (ptr T))) (unsafe (= %r (call (get T) &*%p))) (ret %r))))"""),
     # Foreign code calls an `unsafe fn` of the signature with values: it lends no place, so no function
     # type in an extern's signature takes a place parameter, nested or behind a pointer.
     "extern_zero_size_linear_result": ("extern_zero_size_linear_result", """
         (type Cap! (struct))
         (extern fun make Cap! ())"""),
-    "extern_callback_takes_place": ("extern_place_parameter", "(extern fun take u32 ((fn (unsafe) ((& u32)) u32)))"),
+    "extern_callback_takes_place": ("extern_place_parameter", "(extern fun take u32 ((fn (unsafe) ((&mut u32)) u32)))"),
     "extern_nested_callback_takes_place": ("extern_place_parameter", """
-        (type Callback (struct (run (fn (unsafe) (u8 (& u64)) u8))))
+        (type Callback (struct (run (fn (unsafe) (u8 (&mut u64)) u8))))
         (extern fun make (fn (unsafe) ((ptr Callback)) u32) ())"""),
 
     # Compiler-reserved traits are sealed, and a Copy premise names a parameter.
@@ -624,11 +624,11 @@ class CoreSoundnessTests(unittest.TestCase):
                (fun (in (module 0 b)) g (forall (T) () usize () (entry () (= %n (sizeof T)) (ret %n))))""",
             # Two sibling fields lent together, beside a whole root.
             """(type T3 (struct (a u32) (b u32) (c u32)))
-               (fun three u32 (u32 u32 T3) (entry ((&a u32) (&b u32) (&t T3)) (= %r (const u32 0)) (ret %r)))
-               (fun f u32 (T3 T3) (entry ((&s T3) (&t T3)) (= %r (call three &s.a &s.c &t)) (ret %r)))""",
+               (fun three u32 ((&mut u32) (&mut u32) (&mut T3)) (entry ((&a u32) (&b u32) (&t T3)) (= %r (const u32 0)) (ret %r)))
+               (fun f u32 ((&mut T3) (&mut T3)) (entry ((&s T3) (&t T3)) (= %r (call three &s.a &s.c &t)) (ret %r)))""",
             # An edge newly assuming the leaves of one struct/tuple tree empty.
             """(type S (struct (a u32) (b u32) (c (tuple u32 u32))))
-               (fun f u32 (S) (entry ((&s S)) (jmp out))
+               (fun f u32 ((&mut S)) (entry ((&s S)) (jmp out))
                  (out () (empty &s.a) (empty &s.c.0)
                    (= %x (const u32 0)) (= %u (store &s.a %x)) (= %y (const u32 0)) (= %v (store &s.c.0 %y))
                    (= %r (const u32 1)) (ret %r)))""",

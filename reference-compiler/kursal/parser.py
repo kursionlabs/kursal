@@ -18,7 +18,7 @@ from .sexpr import ESCAPES, KursError, Position
 
 KEYWORDS = frozenset(
     "use export module struct tuple enum type fn extern impl trait instance const forall where as exposed unsafe "
-    "closure exists foreach of in for while if else match let var return pack true false self _".split())
+    "closure exists foreach of in for while if else match let mut return pack true false self _".split())
 
 SCAN = re.compile(r"""
   (?P<ws>\s+|//[^\n]*|/\*(?:.|\n)*?\*/)
@@ -409,11 +409,17 @@ class Parser:
             self.expect(")")
         return (name, tuple(payload))
 
+    def lend_mode(self) -> str:
+        """`&` (a shared lend), `&mut` (an exclusive one), or nothing: "", by value."""
+        if not self.eat("&"):
+            return ""
+        return "&mut" if self.eat("mut") else "&"
+
     def params(self) -> list[S.Param]:
         out: list[S.Param] = []
         while self.k != ")":
             start = self.pos()
-            lend = bool(self.eat("&"))
+            lend = self.lend_mode()
             if not out and self.eat("self"):                 # `self` only first
                 param = S.Param("self", self.type() if self.eat(":") else None, lend)
             else:
@@ -588,17 +594,18 @@ class Parser:
     def ptype(self) -> S.Type:
         return self.type(parameter=True)
 
-    def fn_params(self) -> list[tuple[bool, S.Type]]:
+    def fn_params(self) -> list[tuple[str, S.Type]]:
         """The slots of a `fn(...)` or `closure(...)` type, after its `(`; the `)` is consumed."""
         return self.list_until(")", self.fn_param)
 
-    def fn_param(self) -> tuple[bool, S.Type]:
-        if self.eat("&"):
+    def fn_param(self) -> tuple[str, S.Type]:
+        lend = self.lend_mode()
+        if lend:
             if not self.eat("_"):
                 self.name()
             self.expect(":")
-            return (True, self.type())
-        return (False, self.ptype())
+            return (lend, self.type())
+        return ("", self.ptype())
 
     def named_type(self) -> S.TName:
         start = self.pos()
@@ -661,7 +668,7 @@ class Parser:
         """A statement; or, when the block ends right after it, a bare expression (its tail)."""
         k, start = self.k, self.pos()
         e: S.Expr
-        if k == "let" or k == "var":
+        if k == "let":
             return self.let_stmt()
         if k == "const":
             return self.const_decl()
@@ -703,9 +710,10 @@ class Parser:
         self.fail()
 
     def let_stmt(self) -> S.Let:
-        """`("let" | "var") ("exists" brands ".")? pattern (":" type)? "=" expr ";"`."""
-        start, mutable = self.pos(), self.k == "var"
+        """`"let" "mut"? ("exists" brands ".")? pattern (":" type)? "=" expr ";"`."""
+        start = self.pos()
         self.next()
+        mutable = bool(self.eat("mut"))
         brands = self.brands() if self.eat("exists") else ()
         pattern = self.pattern()
         ty = self.type() if self.eat(":") else None
@@ -724,7 +732,7 @@ class Parser:
         k = self.k
         if k == "NAME":
             return S.PBind(self.name())
-        if k == "self":                    # `var self = self;`, as `var x = x;`
+        if k == "self":                    # `let mut self = self;`, as `let mut x = x;`
             self.next()
             return S.PBind("self")
         if k == "_":
@@ -896,7 +904,7 @@ class Parser:
         if not self.eat("||"):
             self.expect("|")
             while self.k != "|":
-                lend = bool(self.eat("&"))
+                lend = self.lend_mode()
                 name = self.name()
                 params.append((lend, name, self.ptype() if self.eat(":") else None))
                 if not self.eat(","):
@@ -938,7 +946,8 @@ class Parser:
         if k in ("-", "!", "*", "&", "unsafe"):
             self.enter()
             self.next()
-            e = S.Unary(k, self.unary(), start)
+            op = "&mut" if k == "&" and self.eat("mut") else k
+            e = S.Unary(op, self.unary(), start)
             self.leave()
             return e
         return self.postfix()

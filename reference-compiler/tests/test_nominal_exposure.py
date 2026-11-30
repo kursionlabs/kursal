@@ -61,7 +61,7 @@ class NominalExposureTests(unittest.TestCase):
         for scrutinee in ('e', '&e'):
             for arms in ('E::A => 7i32, E::B(n) => n as i32', '_ => 7i32'):
                 with self.subTest(scrutinee=scrutinee, arms=arms):
-                    self.reject('var e = make_e(); match ' + scrutinee + ' { ' + arms + ' }')
+                    self.reject('let mut e = make_e(); match ' + scrutinee + ' { ' + arms + ' }')
 
     def test_deferred_projection_still_checks_exposure(self):
         self.reject('let get = |x| x.n; get(make_s()) as i32')
@@ -110,7 +110,7 @@ class NominalExposureTests(unittest.TestCase):
     def test_opaque_tag_inspection(self):
         for operand in ('e', '&e'):
             with self.subTest(operand=operand):
-                self.reject('var e = make_e(); let tag = core::mem::enum_variant(' + operand + '); 7i32')
+                self.reject('let mut e = make_e(); let tag = core::mem::enum_variant(' + operand + '); 7i32')
 
     def test_core_tag_inspection_requires_exposure(self):
         from kursal import core as C
@@ -118,8 +118,9 @@ class NominalExposureTests(unittest.TestCase):
         from kursal.sexpr import KursError
         for operand in ('%e', '&e'):
             parameter = f'({operand} E)'
+            signature = '((&mut E))' if operand.startswith('&') else '(E)'
             program = parse_program(f"""(type E (enum (A (tuple))))
-                (fun tag u32 (E) (entry ({parameter})
+                (fun tag u32 {signature} (entry ({parameter})
                     (= %r (variant_tag {operand} E)) (ret %r)))""")
             owner = C.ModuleId(0, ('owner',))
             program.types['E'].module = owner

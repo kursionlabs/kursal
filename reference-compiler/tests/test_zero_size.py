@@ -35,7 +35,7 @@ class ZeroSizeTests(unittest.TestCase):
     def test_zero_size_parameters_results_and_places_pass_nothing(self):
         output = self.run_core('''(type Marker (struct))
             (fun mark Marker () (entry () (= %m (construct Marker)) (ret %m)))
-            (fun keep (tuple) (Marker u32 (tuple)) (entry ((&m Marker) (&n u32) (%u (tuple)))
+            (fun keep (tuple) ((&mut Marker) (&mut u32) (tuple)) (entry ((&m Marker) (&n u32) (%u (tuple)))
               (= %x (load &n)) (= %one (const u32 1)) (= %y (add %x %one)) (= %s (store &n %y))
               (= %m2 (call mark)) (= %t (store &m %m2)) (ret %u)))
             (fun main i32 () (locals (&m Marker) (&n u32))
@@ -120,25 +120,25 @@ class ZeroSizeTests(unittest.TestCase):
             use std::owned::Owned!;
             exposed struct Marker {}
             fn main() -> i32 {
-                var v = OwnedVec!::new[(Marker, u32)]();
-                var i = 0u32;
+                let mut v = OwnedVec!::new[(Marker, u32)]();
+                let mut i = 0u32;
                 while i < 100 {
-                    &v.push((Marker.{}, i));
+                    &mut v.push((Marker.{}, i));
                     i = i + 1;
                 }
-                let last = &v.pop();
+                let last = &mut v.pop();
                 v.dispose();
                 let (m, seven) = Owned!::new((Marker.{}, 7u32)).into_value();
-                var map = OwnedMap!::new[u32, ((), u8)](std::process::hash_seed());
-                let old = &map.insert(3u32, ((), 4u8));
-                var key = 3u32;
-                let present = &map.contains(&key);
+                let mut map = OwnedMap!::new[u32, ((), u8)](std::process::hash_seed());
+                let old = &mut map.insert(3u32, ((), 4u8));
+                let mut key = 3u32;
+                let present = &mut map.contains(&mut key);
                 map.dispose();
-                var exists 'a. cx = Domain!::new(std::process::hash_seed());
-                let r = ref_in(&cx, ((), 9u32));
-                let (u, nine) = r.copy(&cx);
-                let pairs: ArenaVec[(Marker, u8), 'a] = ArenaVec::filled(&cx, 10usize, (Marker.{}, 1u8));
-                let ten = pairs.len(&cx);
+                let mut exists 'a. cx = Domain!::new(std::process::hash_seed());
+                let r = ref_in(&mut cx, ((), 9u32));
+                let (u, nine) = r.copy(&mut cx);
+                let pairs: ArenaVec[(Marker, u8), 'a] = ArenaVec::filled(&mut cx, 10usize, (Marker.{}, 1u8));
+                let ten = pairs.len(&mut cx);
                 cx.dispose();
                 if !last.is_some() || seven != 7u32 || !present || nine != 9u32 || ten != 10usize { 1 } else { 0 }
             }''')

@@ -67,6 +67,7 @@ def type_key(ty: C.Type, scope: tuple[str, ...] = ()) -> str:
             parts = ("foreach", str(ty.indirect), key(ty.source), type_key(ty.body, (*scope, ty.binder)))
         case C.Fn():
             parts = ("fn", str(ty.unsafe), encode(tuple(map(str, sorted(ty.places)))),
+                     encode(tuple(map(str, sorted(ty.shared)))),
                      encode(tuple(key(t) for t in ty.params)), key(ty.ret))
         case _:
             raise TypeError(f"cannot mangle type {ty!r}")

@@ -42,23 +42,23 @@ impl Form['k] {
         }
     }
 
-    fn len(self, &cx: Domain!['k]) -> usize {
-        self.items.len(&cx)
+    fn len(self, &mut cx: Domain!['k]) -> usize {
+        self.items.len(&mut cx)
     }
 
-    fn at(self, &cx: Domain!['k], i: usize) -> Form['k] {
-        self.items.at(&cx, i)
+    fn at(self, &mut cx: Domain!['k], i: usize) -> Form['k] {
+        self.items.at(&mut cx, i)
     }
 }
 
 forall 'k.
-fn located(&cx: Domain!['k], message: Str['k], pos: Pos) -> Str['k] {
-    f"{pos.line}:{pos.col}: {message}".write(&cx, Buffer!::new()).save(&cx)
+fn located(&mut cx: Domain!['k], message: Str['k], pos: Pos) -> Str['k] {
+    f"{pos.line}:{pos.col}: {message}".write(&mut cx, Buffer!::new()).save(&mut cx)
 }
 
 forall 'k.
-fn fail_at(&cx: Domain!['k], message: Str['static], pos: Pos) -> ! {
-    fail(&cx, located(&cx, Str::from_static(&cx, message), pos))
+fn fail_at(&mut cx: Domain!['k], message: Str['static], pos: Pos) -> ! {
+    fail(&mut cx, located(&mut cx, Str::from_static(&mut cx, message), pos))
 }
 
 // Lists nest at most this deep. Every phase after the reader recurses into nested lists, so deeper
@@ -67,17 +67,17 @@ const MAX_DEPTH: usize = 256usize;
 
 // Every top-level form of `source`, as one list.
 forall 'k.
-fn read(&cx: Domain!['k], source: Str['k]) -> Form['k] {
-    let top = Form.{ kind: FormKind::List, text: Str::from_static(&cx, ""), items: ArenaVec::new(&cx), pos: Pos.{ line: 0u32, col: 0u32 } };
+fn read(&mut cx: Domain!['k], source: Str['k]) -> Form['k] {
+    let top = Form.{ kind: FormKind::List, text: Str::from_static(&mut cx, ""), items: ArenaVec::new(&mut cx), pos: Pos.{ line: 0u32, col: 0u32 } };
     // The lists open at this point, outermost first: the reader's own, freed when it is done.
-    var stack = OwnedVec!::new[Form['k]]();
-    &stack.push(top);
-    var i = 0usize;
+    let mut stack = OwnedVec!::new[Form['k]]();
+    &mut stack.push(top);
+    let mut i = 0usize;
     let n = source.len();
-    var line = 1u32;
-    var line_start = 0usize;
+    let mut line = 1u32;
+    let mut line_start = 0usize;
     while i < n {
-        let c = source.byte_or_zero(&cx, i);
+        let c = source.byte_or_zero(&mut cx, i);
         let pos = Pos.{ line, col: (i - line_start + 1usize) as u32 };
         if c == b'\n' {
             line = line + 1u32;
@@ -86,48 +86,48 @@ fn read(&cx: Domain!['k], source: Str['k]) -> Form['k] {
         if c == b' ' || c == b'\t' || c == b'\r' || c == b'\n' {
             i = i + 1usize;
         } else if c == b';' {
-            while i < n && source.byte_or_zero(&cx, i) != b'\n' {
+            while i < n && source.byte_or_zero(&mut cx, i) != b'\n' {
                 i = i + 1usize;
             }
         } else if c == b'(' {
-            let open = &stack.len();
+            let open = &mut stack.len();
             if open > MAX_DEPTH {
-                fail_at(&cx, "lists nest deeper than 256", pos);
+                fail_at(&mut cx, "lists nest deeper than 256", pos);
             }
-            let form = Form.{ kind: FormKind::List, text: Str::from_static(&cx, ""), items: ArenaVec::new(&cx), pos };
-            innermost(&stack).items.push(&cx, form);
-            &stack.push(form);
+            let form = Form.{ kind: FormKind::List, text: Str::from_static(&mut cx, ""), items: ArenaVec::new(&mut cx), pos };
+            innermost(&mut stack).items.push(&mut cx, form);
+            &mut stack.push(form);
             i = i + 1usize;
         } else if c == b')' {
-            let open = &stack.len();
+            let open = &mut stack.len();
             if open == 1usize {
-                fail_at(&cx, "unbalanced ')'", pos);
+                fail_at(&mut cx, "unbalanced ')'", pos);
             }
-            let closed = match &stack.pop() {
+            let closed = match &mut stack.pop() {
                 Some(form) => form,
                 None => top,
             };
             i = i + 1usize;
         } else if c == b'"' {
-            var j = i + 1usize;
-            var chars = Buffer!::new();
-            while j < n && source.byte_or_zero(&cx, j) != b'"' {
-                let d = source.byte_or_zero(&cx, j);
-                if d == b'\\' && source.byte_or_zero(&cx, j + 1usize) == b'x' {
+            let mut j = i + 1usize;
+            let mut chars = Buffer!::new();
+            while j < n && source.byte_or_zero(&mut cx, j) != b'"' {
+                let d = source.byte_or_zero(&mut cx, j);
+                if d == b'\\' && source.byte_or_zero(&mut cx, j + 1usize) == b'x' {
                     // An ASCII character: a string is UTF-8 text, and any other character is written as itself.
-                    let high = source.byte_or_zero(&cx, j + 2usize);
-                    let low = source.byte_or_zero(&cx, j + 3usize);
+                    let high = source.byte_or_zero(&mut cx, j + 2usize);
+                    let low = source.byte_or_zero(&mut cx, j + 3usize);
                     if j + 3usize >= n || !is_hex(high) || !is_hex(low) {
-                        fail_at(&cx, "a \\x escape needs two hex digits in a string literal", pos);
+                        fail_at(&mut cx, "a \\x escape needs two hex digits in a string literal", pos);
                     }
                     let byte = hex(high) * 16u8 + hex(low);
                     if byte >= 128u8 {
-                        fail_at(&cx, "a \\x escape is at most 7f in a string literal", pos);
+                        fail_at(&mut cx, "a \\x escape is at most 7f in a string literal", pos);
                     }
                     chars = chars.write_byte(byte);
                     j = j + 4usize;
                 } else if d == b'\\' {
-                    let e = source.byte_or_zero(&cx, j + 1usize);
+                    let e = source.byte_or_zero(&mut cx, j + 1usize);
                     let byte = if e == b'n' {
                         b'\n'
                     } else if e == b't' {
@@ -139,7 +139,7 @@ fn read(&cx: Domain!['k], source: Str['k]) -> Form['k] {
                     } else if e == b'\\' || e == b'\'' || e == b'"' {
                         e
                     } else {
-                        fail_at(&cx, "unknown escape in a string literal", pos)
+                        fail_at(&mut cx, "unknown escape in a string literal", pos)
                     };
                     chars = chars.write_byte(byte);
                     j = j + 2usize;
@@ -149,22 +149,22 @@ fn read(&cx: Domain!['k], source: Str['k]) -> Form['k] {
                 }
             }
             if j >= n {
-                fail_at(&cx, "unterminated string literal", pos);
+                fail_at(&mut cx, "unterminated string literal", pos);
             }
-            innermost(&stack).items.push(&cx, Form.{ kind: FormKind::Str, text: chars.save(&cx), items: ArenaVec::new(&cx), pos });
+            innermost(&mut stack).items.push(&mut cx, Form.{ kind: FormKind::Str, text: chars.save(&mut cx), items: ArenaVec::new(&mut cx), pos });
             i = j + 1usize;
         } else {
-            var j = i;
-            while j < n && !is_delimiter(source.byte_or_zero(&cx, j)) {
+            let mut j = i;
+            while j < n && !is_delimiter(source.byte_or_zero(&mut cx, j)) {
                 j = j + 1usize;
             }
-            innermost(&stack).items.push(&cx, Form.{ kind: FormKind::Atom, text: source.slice(i, j), items: ArenaVec::new(&cx), pos });
+            innermost(&mut stack).items.push(&mut cx, Form.{ kind: FormKind::Atom, text: source.slice(i, j), items: ArenaVec::new(&mut cx), pos });
             i = j;
         }
     }
-    let open = &stack.len();
+    let open = &mut stack.len();
     if open != 1usize {
-        fail_at(&cx, "unclosed '('", innermost(&stack).pos);
+        fail_at(&mut cx, "unclosed '('", innermost(&mut stack).pos);
     }
     stack.dispose();
     top
@@ -172,9 +172,9 @@ fn read(&cx: Domain!['k], source: Str['k]) -> Form['k] {
 
 // The innermost open list.
 forall 'k.
-fn innermost(&stack: OwnedVec![Form['k]]) -> Form['k] {
-    let last = &stack.len() - 1usize;
-    match &stack.get(last) {
+fn innermost(&mut stack: OwnedVec![Form['k]]) -> Form['k] {
+    let last = &mut stack.len() - 1usize;
+    match &mut stack.get(last) {
         Some(form) => form,
         None => fail_static("internal error: no list is open"),
     }

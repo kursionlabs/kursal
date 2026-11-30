@@ -124,7 +124,7 @@ class OpenedContractTests(unittest.TestCase):
     def test_partial_linear_payload_survives_a_branch_and_is_restored(self):
         pkg = "(exists ($k) (tuple H! (brand $k)))"
         source = f"""(type H! (struct (n u32)))
-          (fun f u32 ({pkg}) (entry ((&p {pkg}))
+          (fun f u32 ((&mut {pkg})) (entry ((&p {pkg}))
             (= %u (open &p ($o))) (= %h (load &p.0)) (= %c (const bool true))
             (jnz %c ((left $o) %h) ((right $o) %h)))
             (left ($l) ((%h H!)) (opened &p ($l)) (empty &p.0)
@@ -207,14 +207,14 @@ class OpenedContractTests(unittest.TestCase):
         self.rejects(BRANCH.replace(f"(pack {PACKAGE} $j &k.pkg)", f"(pack {same_payload} $j &k.pkg)"),
                      "existential brand binder is unused")
         pkg = "(exists ($a) (tuple (brand $a)))"
-        self.rejects(f"""(fun f u32 ({pkg}) (entry ((&p {pkg}))
+        self.rejects(f"""(fun f u32 ((&mut {pkg})) (entry ((&p {pkg}))
           (= %a (open &p ($x))) (= %b (open &p ($y))) (= %n (const u32 0)) (ret %n)))""",
                      "place_already_open")
 
     def test_an_empty_successor_cannot_implicitly_close_an_open_payload(self):
         pkg = "(exists ($k) (tuple H! (brand $k)))"
         source = f"""(type H! (struct (n u32)))
-          (fun f u32 ({pkg}) (entry ((&p {pkg}))
+          (fun f u32 ((&mut {pkg})) (entry ((&p {pkg}))
             (= %u (open &p ($o))) (= %h (load &p.0)) (jmp next %h))
             (next ((%h H!)) (empty &p)
               (= %fresh (fresh)) (= %w (open %fresh ($new)))
@@ -235,7 +235,7 @@ class OpenedContractTests(unittest.TestCase):
     def test_loading_whole_payload_retains_the_view_until_explicit_close(self):
         pkg = "(exists ($k) (tuple H! (brand $k)))"
         source = f"""(type H! (struct (n u32)))
-          (fun f (tuple) ({pkg}) (entry ((&p {pkg}))
+          (fun f (tuple) ((&mut {pkg})) (entry ((&p {pkg}))
             (= %o (open &p ($a))) (= %body (load &p)) (jmp (next $a) %body))
           (next ($b) ((%body (tuple H! (brand $b))))
             (opened &p ($b)) (empty &p)
@@ -251,7 +251,7 @@ class OpenedContractTests(unittest.TestCase):
     def test_close_needs_the_whole_payload(self):
         pkg = "(exists ($k) (tuple H! (brand $k)))"
         partial = f"""(type H! (struct (n u32)))
-          (fun f H! ({pkg}) (entry ((&p {pkg}))
+          (fun f H! ((&mut {pkg})) (entry ((&p {pkg}))
             (= %o (open &p ($a))) (= %h (load &p.0))
             (= %closed (pack {pkg} $a &p)) (ret %h)))"""
         self.rejects(partial, "pack_place_full")
@@ -264,7 +264,7 @@ class OpenedContractTests(unittest.TestCase):
         self.rejects(empty, "pack_place_full")
 
     def test_full_lent_package_must_be_closed_before_return(self):
-        source = f"""(fun f u32 ({PACKAGE}) (entry ((&p {PACKAGE}))
+        source = f"""(fun f u32 ((&mut {PACKAGE})) (entry ((&p {PACKAGE}))
             (= %o (open &p ($a))) (= %n (load &p.0)) (ret %n)))"""
         self.rejects(source, "place_parameter_sealed")
 

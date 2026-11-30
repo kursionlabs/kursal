@@ -188,7 +188,7 @@ unsafe fn bump_chunk(cur: *Chunk, need: usize, alignment: usize) -> (*Chunk, *u8
 unsafe fn free_chain_after_root_release(c: *Chunk) -> () {
     let z = 0usize;
     let nullc = unsafe (z as *Chunk);
-    var cur = c;
+    let mut cur = c;
     while cur != nullc {
         let { data: d, used: u, cap: cc, next: n } = unsafe *cur;
         let u2 = if n == nullc {
@@ -228,19 +228,19 @@ impl Arena!['k] {
     /// The arena's brand, for code that builds objects in its domain
     /// itself. Holding the arena is what entitles a caller to
     /// put new objects in its domain; the capability alone never does.
-    fn marker(&self) -> Brand['k] {
+    fn marker(&mut self) -> Brand['k] {
         self.marker
     }
 
     /// The seed the arena's maps hash their keys under.
-    fn seed(&self) -> Seed {
+    fn seed(&mut self) -> Seed {
         self.seed
     }
 
     /// Reserves uninitialized storage in this arena. `alignment` must be a
     /// nonzero power of two. Initialize the storage before reading it or
     /// sharing it as a typed reference under the arena's brand.
-    unsafe fn reserve_aligned(&self, bytes: usize, alignment: usize) -> *u8 {
+    unsafe fn reserve_aligned(&mut self, bytes: usize, alignment: usize) -> *u8 {
         let { root, back, current, marker, seed } = self;
         let (next, base) = unsafe bump_chunk(current, bytes, alignment);
         self = Arena!.{ root, back, current: next, marker, seed };
@@ -256,7 +256,7 @@ impl Arena!['k] {
     /// way. `T` is `Copy`: the arena frees its chunks without reading them,
     /// so a linear value stored here would never reach its consumer.
     forall T where Copy[T], Sized[T].
-    fn alloc(&self, &tag: Exclusive!['k], val: T) -> Ref[T, 'k] {
+    fn alloc(&mut self, &mut tag: Exclusive!['k], val: T) -> Ref[T, 'k] {
         let { root: a, back: bk, current: cur, marker: m, seed } = self;
         let (cur2, target) = unsafe bump_chunk(cur, sizeof[T](), alignof[T]());
         let target_t = unsafe (target as *T);
@@ -280,11 +280,11 @@ impl Arena!['k] {
     /// the arena's brand, which, as with `alloc`, never changes. `T` is
     /// `Copy` because `fill` is written `count` times.
     forall T where Copy[T], Sized[T].
-    fn alloc_slice(&self, &tag: Exclusive!['k], count: usize, fill: T) -> Slice[T, 'k] {
+    fn alloc_slice(&mut self, &mut tag: Exclusive!['k], count: usize, fill: T) -> Slice[T, 'k] {
         let { root: a, back: bk, current: cur, marker: m, seed } = self;
         let (cur2, target) = unsafe bump_chunk(cur, checked_mul(count, sizeof[T]()), alignof[T]());
         let base = unsafe (target as *T);
-        var i = 0usize;
+        let mut i = 0usize;
         while i < count {
             unsafe *(unsafe offset(base, i)) = fill;
             i = i + 1usize;
@@ -322,7 +322,7 @@ impl Arena!['k] {
     ///
     /// Caller: writes the `n` bytes before reading any of them, and uses the
     /// pointer only while the arena lives.
-    unsafe fn alloc_bytes(&self, n: usize) -> *u8 {
+    unsafe fn alloc_bytes(&mut self, n: usize) -> *u8 {
         let { root: a, back: bk, current: cur, marker: m, seed } = self;
         let { data: d, used: u, cap: c, next: nx } = unsafe *cur;
         let fits = has_room(u, c, 0usize, n);
@@ -342,7 +342,7 @@ impl Arena!['k] {
 
 // ------------------------------------------------------------- contexts --
 /// A context that lends an arena with its capability. It is what code that
-/// allocates in domain `'k` takes, as `&cx: C` with
+/// allocates in domain `'k` takes, as `&mut cx: C` with
 /// `where Allocate[C -> 'k, R]`, the way code that only reads or writes it
 /// takes `core::cap::Access`. `Domain!['k]` is the plain pair; a program may
 /// keep both in a context of its own and lend them through these instances.
@@ -364,9 +364,9 @@ trait Allocate {
 /// The seed the arena a context lends hashes its maps' keys under
 /// (`Arena!::seed`).
 forall 'k, C, R where Allocate[C -> 'k, R].
-fn seed(&cx: C) -> Seed {
-    var (tag, arena, rest) = Allocate[C -> 'k, R]::open(cx);
-    let s = &arena.seed();
+fn seed(&mut cx: C) -> Seed {
+    let mut (tag, arena, rest) = Allocate[C -> 'k, R]::open(cx);
+    let s = &mut arena.seed();
     cx = Allocate[C -> 'k, R]::close(tag, arena, rest);
     s
 }
@@ -429,14 +429,14 @@ instance Allocate[Domain!['k] -> 'k, ()] {
 /// capability to read it.
 forall 'k.
 instance ReadBytes[Domain!['k], Str['k]] {
-    fn get(&cx: Domain!['k], bytes: Str['k], index: usize) -> Option[u8] {
-        var { tag, arena } = cx;
-        let b = bytes.get(&tag, index);
+    fn get(&mut cx: Domain!['k], bytes: Str['k], index: usize) -> Option[u8] {
+        let mut { tag, arena } = cx;
+        let b = bytes.get(&mut tag, index);
         cx = Domain!.{ tag, arena };
         b
     }
 
-    fn len(&cx: Domain!['k], bytes: Str['k]) -> usize {
+    fn len(&mut cx: Domain!['k], bytes: Str['k]) -> usize {
         bytes.len()
     }
 }
@@ -444,9 +444,9 @@ instance ReadBytes[Domain!['k], Str['k]] {
 /// `value`, put in the context's arena. `T` is `Copy`, as for
 /// `Arena!::alloc`.
 forall T, 'k, C, R where Copy[T], Allocate[C -> 'k, R], Sized[T].
-fn ref_in(&cx: C, value: T) -> Ref[T, 'k] {
-    var (tag, arena, rest) = Allocate[C -> 'k, R]::open(cx);
-    let r = &arena.alloc(&tag, value);
+fn ref_in(&mut cx: C, value: T) -> Ref[T, 'k] {
+    let mut (tag, arena, rest) = Allocate[C -> 'k, R]::open(cx);
+    let r = &mut arena.alloc(&mut tag, value);
     cx = Allocate[C -> 'k, R]::close(tag, arena, rest);
     r
 }
@@ -454,14 +454,14 @@ fn ref_in(&cx: C, value: T) -> Ref[T, 'k] {
 impl Buffer! {
     /// The buffer's bytes copied into the context's arena in one block of
     /// exactly their length, as text that lives as long as the arena; the
-    /// buffer is freed. `Buffer!::new().put("x").put(n).save(&cx)`.
+    /// buffer is freed. `Buffer!::new().put("x").put(n).save(&mut cx)`.
     forall 'k, C, R where Allocate[C -> 'k, R].
-    fn save(self, &cx: C) -> Str['k] {
-        var (tag, arena, rest) = Allocate[C -> 'k, R]::open(cx);
-        var buffer = self;
-        let p = unsafe &buffer.as_ptr();
-        let n = &buffer.len();
-        let dest = unsafe &arena.alloc_bytes(n);
+    fn save(self, &mut cx: C) -> Str['k] {
+        let mut (tag, arena, rest) = Allocate[C -> 'k, R]::open(cx);
+        let mut buffer = self;
+        let p = unsafe &mut buffer.as_ptr();
+        let n = &mut buffer.len();
+        let dest = unsafe &mut arena.alloc_bytes(n);
         let u = unsafe copy_bytes(dest, p, n);
         let u2 = buffer.dispose();
         let saved = unsafe Str::from_raw_parts_branded(dest, n, arena.marker);
@@ -474,11 +474,11 @@ impl Buffer! {
 /// the arena `to` lends: how text moves from one arena to another, so that
 /// the first can be destroyed while the copy lives on.
 forall 'j, 'k, C, R, D, Q where Access[C -> 'j, R], Allocate[D -> 'k, Q].
-fn copy_str(text: Str['j], &from: C, &to: D) -> Str['k] {
+fn copy_str(text: Str['j], &mut from: C, &mut to: D) -> Str['k] {
     let (from_tag, from_rest) = Access[C -> 'j, R]::open(from);
-    var (tag, arena, rest) = Allocate[D -> 'k, Q]::open(to);
+    let mut (tag, arena, rest) = Allocate[D -> 'k, Q]::open(to);
     let (p, n) = text.into_parts();
-    let dest = unsafe &arena.alloc_bytes(n);
+    let dest = unsafe &mut arena.alloc_bytes(n);
     let u = unsafe copy_bytes(dest, p, n);
     let copied = unsafe Str::from_raw_parts_branded(dest, n, arena.marker);
     to = Allocate[D -> 'k, Q]::close(tag, arena, rest);
@@ -488,10 +488,10 @@ fn copy_str(text: Str['j], &from: C, &to: D) -> Str['k] {
 
 /// The bytes of `first` then `second`, in one new block of the arena.
 forall 'j, C, R where Allocate[C -> 'j, R].
-fn concat(&cx: C, first: Str['j], second: Str['j]) -> Str['j] {
+fn concat(&mut cx: C, first: Str['j], second: Str['j]) -> Str['j] {
     let (tag, arena, rest) = Allocate[C -> 'j, R]::open(cx);
-    var d = Domain!.{ tag, arena };
-    let joined = Buffer!::new().write(&d, first).write(&d, second).save(&d);
+    let mut d = Domain!.{ tag, arena };
+    let joined = Buffer!::new().write(&mut d, first).write(&mut d, second).save(&mut d);
     let { tag, arena } = d;
     cx = Allocate[C -> 'j, R]::close(tag, arena, rest);
     joined
@@ -500,21 +500,21 @@ fn concat(&cx: C, first: Str['j], second: Str['j]) -> Str['j] {
 /// Text followed by the unsigned decimal digits of `n`, written directly
 /// into the arena.
 forall 'k, C, R where Allocate[C -> 'k, R].
-fn append_decimal(&cx: C, prefix: Str['k], n: u64) -> Str['k] {
-    var (tag, arena, rest) = Allocate[C -> 'k, R]::open(cx);
+fn append_decimal(&mut cx: C, prefix: Str['k], n: u64) -> Str['k] {
+    let mut (tag, arena, rest) = Allocate[C -> 'k, R]::open(cx);
     let (src, start) = prefix.into_parts();
-    var digits = 1usize;
-    var remaining = n;
+    let mut digits = 1usize;
+    let mut remaining = n;
     while remaining >= 10u64 {
         digits = digits + 1usize;
         remaining = remaining / 10u64;
     }
     let len = checked_add(start, digits);
-    let dest = unsafe &arena.alloc_bytes(len);
+    let dest = unsafe &mut arena.alloc_bytes(len);
     // The new block is disjoint from the readable prefix. Initialize its
     // remaining bytes from right to left, including one digit for zero.
     let copied = unsafe copy_bytes(dest, src, start);
-    var i = len;
+    let mut i = len;
     remaining = n;
     while i > start {
         i = i - 1usize;
@@ -531,7 +531,7 @@ fn append_decimal(&cx: C, prefix: Str['k], n: u64) -> Str['k] {
 /// callers copy with this. Caller: `src[0..count)` is readable,
 /// `dest[0..count)` writable, and the two do not overlap.
 unsafe fn copy_bytes(dest: *u8, src: *u8, count: usize) -> () {
-    var i = 0usize;
+    let mut i = 0usize;
     while i < count {
         let s = unsafe offset(src, i);
         let v = unsafe *s;

@@ -17,7 +17,7 @@ TOKEN = """\
 exposed struct Token! { n: u32 }
 fn make(n: u32) -> Token! { Token!.{ n } }
 fn take(t: Token!) -> u32 { let { n } = t; n }
-fn peek(&t: Token!) -> u32 { t.n }
+fn peek(&mut t: Token!) -> u32 { t.n }
 exposed enum E! { A(Token!), B(u32) }
 fn eat(e: E!) -> u32 { match e { E!::A(t) => take(t), E!::B(n) => n } }
 """
@@ -26,33 +26,33 @@ BRANDS = """\
 forall T. exposed enum Opt { Some(T), None }
 forall 'k. fn same(x: core::cap::Brand['k], y: core::cap::Brand['k]) -> u32 { 1u32 }
 forall 'a. fn second(pk: exists 'b. (core::cap::Brand['b], core::cap::Brand['a])) -> core::cap::Brand['a] {
-    var exists 'c. (x, y) = pk;
+    let mut exists 'c. (x, y) = pk;
     y
 }
 """
 
 STEP = "forall Self. trait Step { fn step(x: Self) -> u32; }\n"
-LEND_STEP = "forall Self. trait Step { fn step(&x: Self, y: u32) -> u32; }\n"
+LEND_STEP = "forall Self. trait Step { fn step(&mut x: Self, y: u32) -> u32; }\n"
 
 # (source, a fragment of the front end's message)
 REJECTED = (
     # A binder of `match &e` names a place in `e`'s payload; once `e` is assigned, the variant is no longer
     # known, so reading, lending or assigning the binder is reading another variant's storage.
-    (TOKEN + "fn f() -> u32 { var e = E!::B.(1u32); "
-     "let r = match &e { E!::A(t) => 0u32, E!::B(n) => { e = E!::A.(make(n)); n } }; eat(e) + r }\n",
+    (TOKEN + "fn f() -> u32 { let mut e = E!::B.(1u32); "
+     "let r = match &mut e { E!::A(t) => 0u32, E!::B(n) => { e = E!::A.(make(n)); n } }; eat(e) + r }\n",
      "'e.B' is used after its enum was assigned; match it again"),
-    (TOKEN + "fn f() -> u32 { var e = E!::B.(1u32); "
-     "let r = match &e { E!::A(t) => 0u32, E!::B(n) => { e = E!::A.(make(n)); n = 3u32; 0u32 } }; eat(e) + r }\n",
+    (TOKEN + "fn f() -> u32 { let mut e = E!::B.(1u32); "
+     "let r = match &mut e { E!::A(t) => 0u32, E!::B(n) => { e = E!::A.(make(n)); n = 3u32; 0u32 } }; eat(e) + r }\n",
      "'e.B' is used after its enum was assigned"),
-    (TOKEN + "fn f() -> u32 { var e = E!::A.(make(1u32)); "
-     "let r = match &e { E!::A(t) => { var x = eat(e); e = E!::A.(make(x)); peek(&t) }, E!::B(n) => n }; eat(e) + r }\n",
+    (TOKEN + "fn f() -> u32 { let mut e = E!::A.(make(1u32)); "
+     "let r = match &mut e { E!::A(t) => { let mut x = eat(e); e = E!::A.(make(x)); peek(&mut t) }, E!::B(n) => n }; eat(e) + r }\n",
      "'e.A' is used after its enum was assigned"),
-    (TOKEN + "fn f(&e: E!) -> u32 { match &e { E!::A(t) => 0u32, E!::B(n) => { e = E!::B.(7u32); n } } }\n",
+    (TOKEN + "fn f(&mut e: E!) -> u32 { match &mut e { E!::A(t) => 0u32, E!::B(n) => { e = E!::B.(7u32); n } } }\n",
      "'e.B' is used after its enum was assigned"),
     # An instance's methods are its trait's, each with the trait's signature at the instance's arguments.
-    (STEP + "instance Step[u32] { fn step(&x: u32) -> u32 { x + 1u32 } }\n",
+    (STEP + "instance Step[u32] { fn step(&mut x: u32) -> u32 { x + 1u32 } }\n",
      "method step does not match its declaration in trait Step"),
-    (LEND_STEP + "instance Step[u32] { fn step(x: u32, &y: u32) -> u32 { x + y } }\n",
+    (LEND_STEP + "instance Step[u32] { fn step(x: u32, &mut y: u32) -> u32 { x + y } }\n",
      "method step does not match its declaration"),
     (STEP + "instance Step[u32] { fn step(x: u64) -> u32 { 1u32 } }\n", "method step does not match"),
     (STEP + "instance Step[u32] { fn step(x: u32) -> u64 { 1u64 } }\n", "method step does not match"),
@@ -64,25 +64,25 @@ REJECTED = (
      "method step is defined twice"),
     ("forall Self. trait K { fn k(x: Self) -> u32; fn k(x: Self) -> u32; }\n", "method k is declared twice"),
     # Reading an enum's tag needs the whole enum, not one whose payload is moved out.
-    (TOKEN + "fn f() -> u32 { var e = E!::A.(make(7u32)); "
-     "let tag = match &e { E!::A(t) => { let moved = t; let tag = core::mem::enum_variant(&e); t = moved; tag }, "
+    (TOKEN + "fn f() -> u32 { let mut e = E!::A.(make(7u32)); "
+     "let tag = match &mut e { E!::A(t) => { let moved = t; let tag = core::mem::enum_variant(&mut e); t = moved; tag }, "
      "E!::B(n) => n }; eat(e) + tag }\n",
      "enum value 'e' has been moved or is only partially available; its tag is unavailable"),
     # The places one call lends are apart: no two overlap, and beside whole locals at most two parts of
     # places are lent, which part at a struct or tuple field reached through no enum.
-    (TOKEN + "fn two(&a: Token!, &b: Token!) -> u32 { 0u32 }\n"
-     "fn f() -> u32 { var x = make(1u32); let r = two(&x, &x); take(x) + r }\n",
+    (TOKEN + "fn two(&mut a: Token!, &mut b: Token!) -> u32 { 0u32 }\n"
+     "fn f() -> u32 { let mut x = make(1u32); let r = two(&mut x, &mut x); take(x) + r }\n",
      "'x' overlaps another place the same call lends"),
-    (TOKEN + "exposed struct Box! { t: Token!, n: u32 }\nfn two(&a: Box!, &b: Token!) -> u32 { 0u32 }\n"
-     "fn f(&b: Box!) -> u32 { two(&b, &b.t) }\n",
+    (TOKEN + "exposed struct Box! { t: Token!, n: u32 }\nfn two(&mut a: Box!, &mut b: Token!) -> u32 { 0u32 }\n"
+     "fn f(&mut b: Box!) -> u32 { two(&mut b, &mut b.t) }\n",
      "'b.t' overlaps another place the same call lends"),
-    ("fn two(&a: u32, &b: u32) -> u32 { a + b }\nfn f() -> u32 { var x = 1u32; two(&x, &x) }\n",
+    ("fn two(&mut a: u32, &mut b: u32) -> u32 { a + b }\nfn f() -> u32 { let mut x = 1u32; two(&mut x, &mut x) }\n",
      "'x' overlaps another place the same call lends"),
-    ("fn three(&a: u32, &b: u32, &c: u32) -> u32 { 0u32 }\n"
-     "fn f() -> u32 { var x = (1u32, 2u32); var y = (3u32, 4u32); var z = (5u32, 6u32); three(&x.0, &y.0, &z.0) }\n",
+    ("fn three(&mut a: u32, &mut b: u32, &mut c: u32) -> u32 { 0u32 }\n"
+     "fn f() -> u32 { let mut x = (1u32, 2u32); let mut y = (3u32, 4u32); let mut z = (5u32, 6u32); three(&mut x.0, &mut y.0, &mut z.0) }\n",
      "a call lends at most two parts of places; 'z.0' is a third"),
-    (TOKEN + "fn two(&a: Token!, &b: u32) -> u32 { 0u32 }\n"
-     "fn f(&e: E!, &p: (u32, u32)) -> u32 { match &e { E!::A(t) => two(&t, &p.0), E!::B(n) => 0u32 } }\n",
+    (TOKEN + "fn two(&mut a: Token!, &mut b: u32) -> u32 { 0u32 }\n"
+     "fn f(&mut e: E!, &mut p: (u32, u32)) -> u32 { match &mut e { E!::A(t) => two(&mut t, &mut p.0), E!::B(n) => 0u32 } }\n",
      "'e.A' and another part of a place are lent by one call, but they do not part at a struct or tuple field"),
     # An `unsafe` marker does not lift the core's rules for memory: a cast takes and produces no zero-size
     # type, conjures no package, brand, function, transform, type parameter or Never and reinterprets no
@@ -109,7 +109,7 @@ REJECTED = (
     # A pack's own binders name no brand the payload can mention: the first opening makes the package's
     # type, and `slot`'s type, learned after it, names the caller's 'p0, not the packed 'q.
     (BRANDS + "forall 'p0, 'q. fn f(a: core::cap::Brand['p0], b: core::cap::Brand['q]) -> u32 {\n"
-     "    var slot = Opt::None; let pk = pack 'q. (b, slot); let exists 'r. (x, s) = pk;\n"
+     "    let mut slot = Opt::None; let pk = pack 'q. (b, slot); let exists 'r. (x, s) = pk;\n"
      "    slot = Opt::Some.(a); let exists 't. (x2, s2) = pk;\n"
      "    match s2 { Opt::Some(y) => same(x2, y), Opt::None => 0u32 } }\n",
      "brand mismatch: Brand['p0] and Brand['t]"),
@@ -128,19 +128,19 @@ REJECTED = (
 
 ACCEPTED = (
     # The binder is not used after the store, or the arm puts a value back through it.
-    TOKEN + "fn f() -> u32 { var e = E!::A.(make(1u32)); "
-    "let r = match &e { E!::A(t) => { var x = eat(e); e = E!::B.(x); 0u32 }, E!::B(n) => n }; eat(e) + r }\n",
-    TOKEN + "fn f() -> u32 { var e = E!::A.(make(1u32)); "
-    "let r = match &e { E!::A(t) => { e = E!::B.(take(t)); 1u32 }, E!::B(n) => { n = n + 1u32; n } }; eat(e) + r }\n",
-    TOKEN + "fn f(&e: E!) -> u32 { match &e { E!::A(t) => { let n = take(t); t = make(n + 1u32); n }, "
+    TOKEN + "fn f() -> u32 { let mut e = E!::A.(make(1u32)); "
+    "let r = match &mut e { E!::A(t) => { let mut x = eat(e); e = E!::B.(x); 0u32 }, E!::B(n) => n }; eat(e) + r }\n",
+    TOKEN + "fn f() -> u32 { let mut e = E!::A.(make(1u32)); "
+    "let r = match &mut e { E!::A(t) => { e = E!::B.(take(t)); 1u32 }, E!::B(n) => { n = n + 1u32; n } }; eat(e) + r }\n",
+    TOKEN + "fn f(&mut e: E!) -> u32 { match &mut e { E!::A(t) => { let n = take(t); t = make(n + 1u32); n }, "
     "E!::B(n) => { let m = n; e = E!::B.(m + 1u32); m } } }\n",
     STEP + "instance Step[u32] { fn step(x: u32) -> u32 { x + 1u32 } }\nfn g() -> u32 { Step::step(2u32) }\n",
-    LEND_STEP + "instance Step[u32] { fn step(&x: u32, y: u32) -> u32 { x = x + y; x } }\n"
-    "fn g() -> u32 { var a = 1u32; Step::step(&a, 2u32) }\n",
-    "fn two(&a: u32, &b: u32) -> u32 { a + b }\n"
-    "fn f() -> u32 { var x = (1u32, 2u32); var y = 3u32; two(&x.0, &x.1) + two(&x.0, &y) }\n",
-    "fn three(&a: u32, &b: u32, &c: u32) -> u32 { 0u32 }\n"
-    "fn f() -> u32 { var x = (1u32, 2u32); var y = 3u32; three(&x.0, &y, &x.1) }\n",
+    LEND_STEP + "instance Step[u32] { fn step(&mut x: u32, y: u32) -> u32 { x = x + y; x } }\n"
+    "fn g() -> u32 { let mut a = 1u32; Step::step(&mut a, 2u32) }\n",
+    "fn two(&mut a: u32, &mut b: u32) -> u32 { a + b }\n"
+    "fn f() -> u32 { let mut x = (1u32, 2u32); let mut y = 3u32; two(&mut x.0, &mut x.1) + two(&mut x.0, &mut y) }\n",
+    "fn three(&mut a: u32, &mut b: u32, &mut c: u32) -> u32 { 0u32 }\n"
+    "fn f() -> u32 { let mut x = (1u32, 2u32); let mut y = 3u32; three(&mut x.0, &mut y, &mut x.1) }\n",
     'extern "C" fn ext(x: (u32, ())) -> u32;\n',
     "fn g(x: u64) -> (u32, u32) { unsafe (x as (u32, u32)) }\n",
     "fn g(p: core::ptr::NonNull[u8]) -> *u8 { unsafe (p as *u8) }\n",
@@ -151,7 +151,7 @@ ACCEPTED = (
     BRANDS + "forall 'p0, 'q. fn f(a: core::cap::Brand['p0], b: core::cap::Brand['q]) -> u32 {\n"
     "    let pk = pack 'q. (a, b); let exists 'r. (x, y) = pk; same(x, a) + same(y, y) }\n",
     BRANDS + "forall 'p0, 'q. fn f(a: core::cap::Brand['p0], b: core::cap::Brand['q]) -> u32 {\n"
-    "    var slot = Opt::None; let pk = pack 'q. (b, slot); let exists 'r. (x, s) = pk;\n"
+    "    let mut slot = Opt::None; let pk = pack 'q. (b, slot); let exists 'r. (x, s) = pk;\n"
     "    slot = Opt::Some.(a); let exists 't. (x2, s2) = pk;\n"
     "    match s2 { Opt::Some(y) => same(y, a), Opt::None => 0u32 } }\n",
     BRANDS + "forall 'p0, 'z. fn f(w: core::cap::Brand['p0], wz: core::cap::Brand['z]) -> u32 {\n"

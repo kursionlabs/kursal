@@ -40,11 +40,11 @@ class LinearDiagnosticTests(unittest.TestCase):
 
     def test_overwriting_live_linear_value(self):
         self.rejects('''fn main() -> i32 {
-            var t = Token!.{ n: 7u32 }; t = Token!.{ n: 9u32 }; (take(t) as i32)
+            let mut t = Token!.{ n: 7u32 }; t = Token!.{ n: 9u32 }; (take(t) as i32)
         }''', "overwrite.*linear value 't'")
 
     def test_lent_parameter_must_be_restored(self):
-        self.rejects('''fn bad(&t: Token!) -> u32 { take(t) }
+        self.rejects('''fn bad(&mut t: Token!) -> u32 { take(t) }
             fn main() -> i32 { 0i32 }''', "lent value 't'.*restored")
 
     def test_both_branches_consume(self):
@@ -57,7 +57,7 @@ class LinearDiagnosticTests(unittest.TestCase):
 
     def test_loop_restores_its_value(self):
         self.run_source(PREFIX + '''fn main() -> i32 {
-            var t = Token!.{ n: 7u32 }; var n = 0u32;
+            let mut t = Token!.{ n: 7u32 }; let mut n = 0u32;
             while n < 3 { let v = take(t); t = Token!.{ n: v + 1 }; n = n + 1; }
             (take(t) as i32)
         }''', 10)
@@ -72,9 +72,9 @@ class LinearDiagnosticTests(unittest.TestCase):
             ''', "value 't'.*moved")
 
     def test_lending_after_move(self):
-        self.rejects('''fn peek(&t: Token!) -> u32 { t.n }
+        self.rejects('''fn peek(&mut t: Token!) -> u32 { t.n }
             fn main() -> i32 {
-                var t = Token!.{ n: 7u32 }; let n = take(t); (peek(&t) as i32)
+                let mut t = Token!.{ n: 7u32 }; let n = take(t); (peek(&mut t) as i32)
             }''', "value 't'.*moved.*lent")
 
     def test_partial_move_preserves_disjoint_copy_field(self):
