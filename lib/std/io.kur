@@ -31,8 +31,8 @@ use libc::io::{kur_libc_fs_read, kur_libc_fs_write, kur_libc_fs_open_read, kur_l
 /// take its length, and fail with EINVAL when the bytes hold a NUL of their
 /// own, which C would read as the end.
 forall C, S where ReadBytes[C, S], Copy[S].
-fn c_string(&cx: C, bytes: S) -> Buffer! {
-    Buffer!::new().write(&cx, bytes).write_byte(0u8)
+fn c_string(&mut cx: C, bytes: S) -> Buffer! {
+    Buffer!::new().write(&mut cx, bytes).write_byte(0u8)
 }
 
 /// An I/O error: the `errno` of the system call that failed, or EIO (5)
@@ -136,9 +136,9 @@ impl Error {
     /// The C library's description of the errno, as `strerror` gives it
     /// (`No such file or directory`), read thread-safely (`strerror_r`).
     fn message(self) -> Buffer! {
-        var text = Buffer!::with_capacity(128usize);
-        let room = &text.remaining_capacity();
-        let dest = unsafe &text.tail_ptr();
+        let mut text = Buffer!::with_capacity(128usize);
+        let room = &mut text.remaining_capacity();
+        let dest = unsafe &mut text.tail_ptr();
         // `dest[0..room)` is the room `text` has; the call writes at most
         // `room` bytes there and says how many.
         let n = unsafe kur_libc_error_message(self.errno, dest, room);
@@ -185,7 +185,7 @@ instance Printable[Error, W] {
 /// `ptr[0..len)` is readable, and `fd` is a descriptor the caller may write:
 /// standard output or error, or one a `File!` it holds owns.
 unsafe fn write_all(fd: i32, ptr: *u8, len: usize) -> Result[(), Error] {
-    var done = 0usize;
+    let mut done = 0usize;
     while done < len {
         let n = unsafe kur_libc_fs_write(fd, unsafe offset(ptr, done), len - done);
         if n < 0isize {
@@ -225,12 +225,12 @@ fn eprint(x: T) -> Result[(), Error] {
 /// pipe gives what it has. The error of a failed read, with `buf` as it
 /// was. Caller: `fd` is a descriptor the caller may read: stdin, or one a
 /// `File!` it holds owns.
-unsafe fn read_into(fd: i32, &buf: Buffer!, max: usize) -> Result[usize, Error] {
+unsafe fn read_into(fd: i32, &mut buf: Buffer!, max: usize) -> Result[usize, Error] {
     if max == 0usize {
         return Result::Ok.(0usize);
     }
     buf = buf.reserve(max);
-    let dest = unsafe &buf.tail_ptr();
+    let dest = unsafe &mut buf.tail_ptr();
     let n = unsafe kur_libc_fs_read(fd, dest, max);
     if n < 0isize {
         return Result::Err.(Error::of_return(n));
@@ -249,10 +249,10 @@ unsafe fn read_into(fd: i32, &buf: Buffer!, max: usize) -> Result[usize, Error] 
 /// is returned: it never looks like the end of the input. Caller: `fd` is a
 /// descriptor the caller may read, as for `read_into`.
 unsafe fn read_to_end_from(fd: i32, b: Buffer!) -> Result[Buffer!, Error] {
-    var b = b;
+    let mut b = b;
     while true {
-        let room = &b.remaining_capacity();
-        match unsafe read_into(fd, &b, if room == 0usize { 4096usize } else { room }) {
+        let room = &mut b.remaining_capacity();
+        match unsafe read_into(fd, &mut b, if room == 0usize { 4096usize } else { room }) {
             Ok(n) => if n == 0usize {
                 return Result::Ok.(b);
             },
@@ -299,12 +299,12 @@ instance Disposable[Source! -> Result[(), Error]] {
 
 impl Source! {
     /// The descriptor read: 0 for standard input, or the file's.
-    fn descriptor(&self) -> i32 {
+    fn descriptor(&mut self) -> i32 {
         let (source, fd) = match self {
             Stdin => (Source!::Stdin, 0i32),
             File(f) => {
-                var f = f;
-                let fd = &f.descriptor();
+                let mut f = f;
+                let fd = &mut f.descriptor();
                 (Source!::File.(f), fd)
             },
         };
@@ -317,12 +317,12 @@ impl Source! {
     /// bytes for the read that finds the end (only those bytes for a pipe,
     /// device or socket, whose size says nothing); nothing for standard
     /// input, read as it comes. A directory is EISDIR.
-    fn room(&self) -> Result[usize, Error] {
+    fn room(&mut self) -> Result[usize, Error] {
         let (source, room) = match self {
             Stdin => (Source!::Stdin, Result::Ok.(0usize)),
             File(f) => {
-                var f = f;
-                let fd = &f.descriptor();
+                let mut f = f;
+                let fd = &mut f.descriptor();
                 // `fd` is the descriptor `f` owns.
                 let hint = unsafe kur_libc_fs_size_hint(fd);
                 let room = if hint < 0isize { Result::Err.(Error::of_return(hint)) } else { Result::Ok.((hint as usize) + 4096usize) };
@@ -363,20 +363,20 @@ impl Input! {
     /// buffer, and a last line with no newline is still a line. A read
     /// error is returned, and the bytes of the line read before it are lost
     /// with it. It reads ahead, 64 KiB at a time.
-    fn read_line(&self) -> Result[Option[Buffer!], Error] {
-        var { source, ahead, start } = self;
-        let fd = &source.descriptor();
-        var buf = match ahead {
+    fn read_line(&mut self) -> Result[Option[Buffer!], Error] {
+        let mut { source, ahead, start } = self;
+        let fd = &mut source.descriptor();
+        let mut buf = match ahead {
             Some(buf) => buf,
             None => Buffer!::with_capacity(65536usize),
         };
-        var line = Buffer!::new();
+        let mut line = Buffer!::new();
         while true {
-            let n = &buf.len();
-            let p = unsafe &buf.as_ptr();
+            let n = &mut buf.len();
+            let p = unsafe &mut buf.as_ptr();
             // `p[0..n)` are the bytes `buf` holds, unchanged until `buf`
             // is pushed to or freed.
-            var end = start;
+            let mut end = start;
             while end < n && unsafe *(unsafe offset(p, end)) != b'\n' {
                 end = end + 1usize;
             }
@@ -388,10 +388,10 @@ impl Input! {
             // Every byte read ahead is in `line`: read more into the room.
             start = 0usize;
             buf = buf.clear();
-            let room = &buf.remaining_capacity();
+            let room = &mut buf.remaining_capacity();
             // `fd` is standard input, which this `Input!` holds, or the
             // descriptor of the file it owns.
-            match unsafe read_into(fd, &buf, room) {
+            match unsafe read_into(fd, &mut buf, room) {
                 Err(e) => {
                     self = Input!.{ source, ahead: Option::Some.(buf), start };
                     line.dispose();
@@ -399,7 +399,7 @@ impl Input! {
                 },
                 Ok(got) => if got == 0usize {
                     self = Input!.{ source, ahead: Option::Some.(buf), start };
-                    if &line.len() > 0usize {
+                    if &mut line.len() > 0usize {
                         return Result::Ok.(Option::Some.(line));
                     }
                     line.dispose();
@@ -421,9 +421,9 @@ impl Input! {
     /// read, or else to close the file, is the error: a read error takes
     /// precedence, and a failed close frees what was read.
     fn read_to_end(self) -> Result[Buffer!, Error] {
-        var { source, ahead, start } = self;
-        let fd = &source.descriptor();
-        let all = match &source.room() {
+        let mut { source, ahead, start } = self;
+        let fd = &mut source.descriptor();
+        let all = match &mut source.room() {
             Err(e) => {
                 match ahead {
                     Some(buf) => buf.dispose(),
@@ -459,15 +459,15 @@ impl Input! {
     /// one `read(2)`. Fewer than `max` is no sign of the end (a pipe gives
     /// what it has); read until it returns 0. A failed read is the error,
     /// with `buf` as it was.
-    fn read(&self, &buf: Buffer!, max: usize) -> Result[usize, Error] {
-        var { source, ahead, start } = self;
+    fn read(&mut self, &mut buf: Buffer!, max: usize) -> Result[usize, Error] {
+        let mut { source, ahead, start } = self;
         match ahead {
             Some(held) => {
-                var held = held;
-                let n = &held.len();
+                let mut held = held;
+                let n = &mut held.len();
                 if start < n {
                     let count = if n - start < max { n - start } else { max };
-                    let p = unsafe &held.as_ptr();
+                    let p = unsafe &mut held.as_ptr();
                     // `p[start..n)` are bytes `held` holds, and `count <= n - start`.
                     buf = unsafe Writer[Buffer!]::write_raw(buf, unsafe offset(p, start), count);
                     self = Input!.{ source, ahead: Option::Some.(held), start: start + count };
@@ -479,10 +479,10 @@ impl Input! {
                 ahead = Option::None;
             },
         }
-        let fd = &source.descriptor();
+        let fd = &mut source.descriptor();
         // `fd` is standard input, which this `Input!` holds, or the
         // descriptor of the file it owns.
-        let got = unsafe read_into(fd, &buf, max);
+        let got = unsafe read_into(fd, &mut buf, max);
         self = Input!.{ source, ahead, start };
         got
     }
@@ -491,10 +491,10 @@ impl Input! {
     /// read: how many, which is fewer only at the end of the input. Bytes
     /// read ahead come first. A failed read is the error, even when some
     /// bytes were appended before it; they stay in `buf`.
-    fn read_exact(&self, &buf: Buffer!, size: usize) -> Result[usize, Error] {
-        var done = 0usize;
+    fn read_exact(&mut self, &mut buf: Buffer!, size: usize) -> Result[usize, Error] {
+        let mut done = 0usize;
         while done < size {
-            match &self.read(&buf, size - done) {
+            match &mut self.read(&mut buf, size - done) {
                 Ok(n) => if n == 0usize {
                     return Result::Ok.(done);
                 } else {
@@ -529,9 +529,9 @@ impl Input! {
 /// `buf[start..)` in a buffer of its own, with room for `room` bytes more;
 /// `buf` is freed.
 fn rest_of(buf: Buffer!, start: usize, room: usize) -> Buffer! {
-    var buf = buf;
-    let n = &buf.len();
-    let p = unsafe &buf.as_ptr();
+    let mut buf = buf;
+    let n = &mut buf.len();
+    let p = unsafe &mut buf.as_ptr();
     // `p[start..n)` are bytes `buf` holds, and `buf` is freed after the copy.
     let rest = unsafe Writer[Buffer!]::write_raw(Buffer!::with_capacity(n - start + room), unsafe offset(p, start), n - start);
     buf.dispose();
@@ -585,11 +585,11 @@ impl File! {
     /// opened. Fails with the errno of `open(2)`, or EINVAL for a path
     /// holding a NUL.
     forall C, S where ReadBytes[C, S], Copy[S].
-    fn open_read(&cx: C, path: S) -> Result[File!, Error] {
-        var text = c_string(&cx, path);
-        let p = unsafe &text.as_ptr();
+    fn open_read(&mut cx: C, path: S) -> Result[File!, Error] {
+        let mut text = c_string(&mut cx, path);
+        let p = unsafe &mut text.as_ptr();
         // `p` holds the path's `len` bytes and a NUL.
-        let fd = unsafe kur_libc_fs_open_read(p, &text.len() - 1usize);
+        let fd = unsafe kur_libc_fs_open_read(p, &mut text.len() - 1usize);
         text.dispose();
         if fd < 0i32 {
             Result::Err.(Error.{ errno: 0i32 - fd })
@@ -601,10 +601,10 @@ impl File! {
     /// Creates the file at `path`, or empties it, and opens it for writing;
     /// a new file gets mode 0644 less the umask. Fails as `open_read` does.
     forall C, S where ReadBytes[C, S], Copy[S].
-    fn create(&cx: C, path: S) -> Result[File!, Error] {
-        var text = c_string(&cx, path);
-        let p = unsafe &text.as_ptr();
-        let fd = unsafe kur_libc_fs_create(p, &text.len() - 1usize);
+    fn create(&mut cx: C, path: S) -> Result[File!, Error] {
+        let mut text = c_string(&mut cx, path);
+        let p = unsafe &mut text.as_ptr();
+        let fd = unsafe kur_libc_fs_create(p, &mut text.len() - 1usize);
         text.dispose();
         if fd < 0i32 {
             Result::Err.(Error.{ errno: 0i32 - fd })
@@ -626,7 +626,7 @@ impl File! {
     /// whose size says nothing about what a read will return. A `u64`, as
     /// `std::fs::Metadata`'s `size` is: a file's size is the file system's
     /// number, which a 32-bit address space need not hold.
-    fn file_size(&self) -> Result[u64, Error] {
+    fn file_size(&mut self) -> Result[u64, Error] {
         let { fd } = self;
         let size = unsafe alloca[u64]();
         unsafe *size = 0u64;
@@ -643,7 +643,7 @@ impl File! {
     /// The descriptor's number, for a C interface or another process (a
     /// `std::process::Stdio!::File` hands a child a copy). No safe function
     /// takes a number to read, write or close, so it grants nothing.
-    fn descriptor(&self) -> i32 {
+    fn descriptor(&mut self) -> i32 {
         let { fd } = self;
         self = File!.{ fd };
         fd
@@ -693,12 +693,12 @@ instance Disposable[Sink! -> Result[(), Error]] {
 
 impl Sink! {
     /// The descriptor written to.
-    fn descriptor(&self) -> i32 {
+    fn descriptor(&mut self) -> i32 {
         let (sink, fd) = match self {
             Stream(fd) => (Sink!::Stream.(fd), fd),
             File(f) => {
-                var f = f;
-                let fd = &f.descriptor();
+                let mut f = f;
+                let fd = &mut f.descriptor();
                 (Sink!::File.(f), fd)
             },
         };
@@ -743,13 +743,13 @@ fn stderr() -> Output! {
 impl Output! {
     /// Writes what has gathered so far.
     fn flush(self) -> Output! {
-        var { sink, buf, error } = self;
-        let n = &buf.len();
+        let mut { sink, buf, error } = self;
+        let n = &mut buf.len();
         if n == 0usize || error != 0i32 {
             return Output!.{ sink, buf: buf.clear(), error };
         }
-        let fd = &sink.descriptor();
-        let p = unsafe &buf.as_ptr();
+        let fd = &mut sink.descriptor();
+        let p = unsafe &mut buf.as_ptr();
         // `p` addresses the `n` bytes `buf` holds, and `buf` outlives the
         // write; `fd` is standard output or error, or the descriptor of the
         // file this `Output!` owns.
@@ -763,8 +763,8 @@ impl Output! {
 
     /// Writes what has gathered once it reaches 4 KiB.
     fn gathered(self) -> Output! {
-        var { sink, buf, error } = self;
-        let n = &buf.len();
+        let mut { sink, buf, error } = self;
+        let n = &mut buf.len();
         let out = Output!.{ sink, buf, error };
         if n >= 4096usize { out.flush() } else { out }
     }
@@ -789,11 +789,11 @@ instance Writer[Output!] {
         }
         // 4 KiB or more is written where it lies, after what has gathered,
         // rather than copied: `print` of a whole buffer.
-        var { sink, buf, error } = self.flush();
+        let mut { sink, buf, error } = self.flush();
         if error != 0i32 {
             return Output!.{ sink, buf, error };
         }
-        let fd = &sink.descriptor();
+        let fd = &mut sink.descriptor();
         // `fd` is standard output or error, or the file's, as for `flush`.
         let error = match unsafe write_all(fd, ptr, len) {
             Ok(nothing) => 0i32,

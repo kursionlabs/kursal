@@ -125,6 +125,7 @@ class Fn(Type):
     ret: Type
     unsafe: bool = False
     places: frozenset[int] = frozenset()  # indices of place parameters
+    shared: frozenset[int] = frozenset()  # the place parameters lent shared (read only); the rest are exclusive
 
 
 UNIT = Tuple(())
@@ -259,6 +260,7 @@ class Fun:
     unsafe: bool = False
     module: Optional[ModuleId] = None
     pos: Optional[Position] = None
+    shared: frozenset[int] = frozenset()  # the place parameters lent shared (read only); the rest are exclusive
 
     @property
     def places(self) -> frozenset[int]:
@@ -281,6 +283,7 @@ class Method:
     ptypes: tuple[Type, ...]
     unsafe: bool = False
     places: frozenset[int] = frozenset()
+    shared: frozenset[int] = frozenset()
 
 
 @dataclass

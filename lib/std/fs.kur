@@ -39,8 +39,8 @@ fn status(code: i32) -> Result[(), Error] {
 /// or else to close, is the error: a read error takes precedence, and a
 /// failed close discards what was read.
 forall C, S where ReadBytes[C, S], Copy[S].
-fn read(&cx: C, path: S) -> Result[Buffer!, Error] {
-    match File!::open_read(&cx, path) {
+fn read(&mut cx: C, path: S) -> Result[Buffer!, Error] {
+    match File!::open_read(&mut cx, path) {
         Err(e) => Result::Err.(e),
         Ok(file) => file.input().read_to_end(),
     }
@@ -48,10 +48,10 @@ fn read(&cx: C, path: S) -> Result[Buffer!, Error] {
 
 /// `read`'s bytes in the arena of `cx`, as text of it.
 forall 'k, C, S, R where ReadBytes[C, S], Copy[S], Allocate[C -> 'k, R].
-fn read_to_arena(&cx: C, path: S) -> Result[Str['k], Error] {
-    match read(&cx, path) {
+fn read_to_arena(&mut cx: C, path: S) -> Result[Str['k], Error] {
+    match read(&mut cx, path) {
         Err(e) => Result::Err.(e),
-        Ok(contents) => Result::Ok.(contents.save(&cx)),
+        Ok(contents) => Result::Ok.(contents.save(&mut cx)),
     }
 }
 
@@ -60,8 +60,8 @@ fn read_to_arena(&cx: C, path: S) -> Result[Str['k], Error] {
 /// write, or else to close, is the error: a write error takes precedence
 /// (`Output!::finish`).
 forall C, S where ReadBytes[C, S], Copy[S].
-fn write(&cx: C, path: S, contents: Buffer!) -> Result[(), Error] {
-    match File!::create(&cx, path) {
+fn write(&mut cx: C, path: S, contents: Buffer!) -> Result[(), Error] {
+    match File!::create(&mut cx, path) {
         Err(e) => {
             contents.dispose();
             Result::Err.(e)
@@ -87,13 +87,13 @@ exposed struct Metadata {
 
 /// What `stat(2)` says of `path`, following symbolic links.
 forall C, S where ReadBytes[C, S], Copy[S].
-fn metadata(&cx: C, path: S) -> Result[Metadata, Error] {
-    var text = c_string(&cx, path);
-    let p = unsafe &text.as_ptr();
+fn metadata(&mut cx: C, path: S) -> Result[Metadata, Error] {
+    let mut text = c_string(&mut cx, path);
+    let p = unsafe &mut text.as_ptr();
     let size = unsafe alloca[u64]();
     unsafe *size = 0u64;
     // `p` holds the path and a NUL; `size` is a live `u64`.
-    let kind = unsafe kur_libc_fs_stat(p, &text.len() - 1usize, size);
+    let kind = unsafe kur_libc_fs_stat(p, &mut text.len() - 1usize, size);
     text.dispose();
     if kind < 0i32 {
         return Result::Err.(Error.{ errno: 0i32 - kind });
@@ -107,8 +107,8 @@ fn metadata(&cx: C, path: S) -> Result[Metadata, Error] {
 /// something other than a directory; any other failure (EACCES, ELOOP,
 /// EIO, ...) says nothing about whether it does, and is the error.
 forall C, S where ReadBytes[C, S], Copy[S].
-fn path_exists(&cx: C, path: S) -> Result[bool, Error] {
-    match metadata(&cx, path) {
+fn path_exists(&mut cx: C, path: S) -> Result[bool, Error] {
+    match metadata(&mut cx, path) {
         Ok(found) => Result::Ok.(true),
         Err(e) => match e.kind() {
             NotFound => Result::Ok.(false),
@@ -121,10 +121,10 @@ fn path_exists(&cx: C, path: S) -> Result[bool, Error] {
 /// The absolute path with no `.`, `..` or symbolic link that `path` names,
 /// which must exist (`realpath(3)`).
 forall C, S where ReadBytes[C, S], Copy[S].
-fn canonicalize(&cx: C, path: S) -> Result[Buffer!, Error] {
-    var text = c_string(&cx, path);
-    let p = unsafe &text.as_ptr();
-    let result = unsafe kur_libc_fs_canonicalize(p, &text.len() - 1usize);
+fn canonicalize(&mut cx: C, path: S) -> Result[Buffer!, Error] {
+    let mut text = c_string(&mut cx, path);
+    let p = unsafe &mut text.as_ptr();
+    let result = unsafe kur_libc_fs_canonicalize(p, &mut text.len() - 1usize);
     let error = unsafe kur_libc_fs_error();
     text.dispose();
     if unsafe (result as usize) == 0usize {
@@ -141,10 +141,10 @@ fn canonicalize(&cx: C, path: S) -> Result[Buffer!, Error] {
 
 /// Removes a file, or an empty directory (`remove(3)`).
 forall C, S where ReadBytes[C, S], Copy[S].
-fn remove(&cx: C, path: S) -> Result[(), Error] {
-    var text = c_string(&cx, path);
-    let p = unsafe &text.as_ptr();
-    let code = unsafe kur_libc_fs_remove(p, &text.len() - 1usize);
+fn remove(&mut cx: C, path: S) -> Result[(), Error] {
+    let mut text = c_string(&mut cx, path);
+    let p = unsafe &mut text.as_ptr();
+    let code = unsafe kur_libc_fs_remove(p, &mut text.len() - 1usize);
     text.dispose();
     status(code)
 }
@@ -152,12 +152,12 @@ fn remove(&cx: C, path: S) -> Result[(), Error] {
 /// Renames `from` to `to`, replacing what `to` named (`rename(2)`). The two
 /// paths may be different kinds of view, read under the one capability `cx`.
 forall C, F, T where ReadBytes[C, F], Copy[F], ReadBytes[C, T], Copy[T].
-fn rename(&cx: C, from: F, to: T) -> Result[(), Error] {
-    var a = c_string(&cx, from);
-    var b = c_string(&cx, to);
-    let pa = unsafe &a.as_ptr();
-    let pb = unsafe &b.as_ptr();
-    let code = unsafe kur_libc_fs_rename(pa, &a.len() - 1usize, pb, &b.len() - 1usize);
+fn rename(&mut cx: C, from: F, to: T) -> Result[(), Error] {
+    let mut a = c_string(&mut cx, from);
+    let mut b = c_string(&mut cx, to);
+    let pa = unsafe &mut a.as_ptr();
+    let pb = unsafe &mut b.as_ptr();
+    let code = unsafe kur_libc_fs_rename(pa, &mut a.len() - 1usize, pb, &mut b.len() - 1usize);
     a.dispose();
     b.dispose();
     status(code)
@@ -166,10 +166,10 @@ fn rename(&cx: C, from: F, to: T) -> Result[(), Error] {
 /// Makes the directory `path`, with mode 0777 less the umask; its parent
 /// must exist.
 forall C, S where ReadBytes[C, S], Copy[S].
-fn mkdir(&cx: C, path: S) -> Result[(), Error] {
-    var text = c_string(&cx, path);
-    let p = unsafe &text.as_ptr();
-    let code = unsafe kur_libc_fs_mkdir(p, &text.len() - 1usize);
+fn mkdir(&mut cx: C, path: S) -> Result[(), Error] {
+    let mut text = c_string(&mut cx, path);
+    let p = unsafe &mut text.as_ptr();
+    let code = unsafe kur_libc_fs_mkdir(p, &mut text.len() - 1usize);
     text.dispose();
     status(code)
 }
@@ -202,10 +202,10 @@ instance Disposable[Directory! -> Result[(), Error]] {
 
 /// Opens the directory at `path` to list its entries.
 forall C, S where ReadBytes[C, S], Copy[S].
-fn read_dir(&cx: C, path: S) -> Result[Directory!, Error] {
-    var text = c_string(&cx, path);
-    let p = unsafe &text.as_ptr();
-    let handle = unsafe kur_libc_fs_open_directory(p, &text.len() - 1usize);
+fn read_dir(&mut cx: C, path: S) -> Result[Directory!, Error] {
+    let mut text = c_string(&mut cx, path);
+    let p = unsafe &mut text.as_ptr();
+    let handle = unsafe kur_libc_fs_open_directory(p, &mut text.len() - 1usize);
     let error = unsafe kur_libc_fs_error();
     text.dispose();
     if unsafe (handle as usize) == 0usize {
@@ -225,7 +225,7 @@ unsafe fn is_dot(name: *u8) -> bool {
 impl Directory! {
     /// The next entry other than `.` and `..`, `Ok.(None)` at the end, in
     /// the order the system lists them.
-    fn next(&self) -> Result[Option[DirEntry!], Error] {
+    fn next(&mut self) -> Result[Option[DirEntry!], Error] {
         let { handle } = self;
         while true {
             let raw = unsafe kur_libc_fs_next_entry(handle);

@@ -70,23 +70,23 @@ use std::option::Option;
 
 
 forall 'k.
-fn parse_types(&cx: Domain!['k], forms: ArenaVec[Form['k], 'k], start: usize) -> ArenaVec[Type['k], 'k] {
-    let out: ArenaVec[Type['k], 'k] = ArenaVec::new(&cx);
-    var i = start;
-    while i < forms.len(&cx) {
-        out.push(&cx, parse_type(&cx, forms.at(&cx, i)));
+fn parse_types(&mut cx: Domain!['k], forms: ArenaVec[Form['k], 'k], start: usize) -> ArenaVec[Type['k], 'k] {
+    let out: ArenaVec[Type['k], 'k] = ArenaVec::new(&mut cx);
+    let mut i = start;
+    while i < forms.len(&mut cx) {
+        out.push(&mut cx, parse_type(&mut cx, forms.at(&mut cx, i)));
         i = i + 1usize;
     }
     out
 }
 
 forall 'k.
-fn parse_members(&cx: Domain!['k], forms: ArenaVec[Form['k], 'k]) -> ArenaVec[Member['k], 'k] {
-    let out: ArenaVec[Member['k], 'k] = ArenaVec::new(&cx);
-    var i = 1usize;
-    while i < forms.len(&cx) {
-        let f = forms.at(&cx, i);
-        out.push(&cx, Member.{ name: f.at(&cx, 0usize).text, ty: parse_type(&cx, f.at(&cx, 1usize)) });
+fn parse_members(&mut cx: Domain!['k], forms: ArenaVec[Form['k], 'k]) -> ArenaVec[Member['k], 'k] {
+    let out: ArenaVec[Member['k], 'k] = ArenaVec::new(&mut cx);
+    let mut i = 1usize;
+    while i < forms.len(&mut cx) {
+        let f = forms.at(&mut cx, i);
+        out.push(&mut cx, Member.{ name: f.at(&mut cx, 0usize).text, ty: parse_type(&mut cx, f.at(&mut cx, 1usize)) });
         i = i + 1usize;
     }
     out
@@ -99,74 +99,74 @@ fn brand_label(f: Form['k]) -> Str['k] {
 
 // A KURS type, as `kurs.parse_type` reads it.
 forall 'k.
-fn parse_type(&cx: Domain!['k], f: Form['k]) -> Type['k] {
+fn parse_type(&mut cx: Domain!['k], f: Form['k]) -> Type['k] {
     if !f.is_list() {
         let t = f.text;
-        if t.is(&cx, "!") {
+        if t.is(&mut cx, "!") {
             return Type::Never;
         }
-        if t.byte_or_zero(&cx, 0usize) == b'$' {
+        if t.byte_or_zero(&mut cx, 0usize) == b'$' {
             return Type::Skolem.(brand_label(f));
         }
-        if C::is_prim(&cx, t) {
+        if C::is_prim(&mut cx, t) {
             return Type::Prim.(t);
         }
-        return C::named(t, ArenaVec::new(&cx));
+        return C::named(t, ArenaVec::new(&mut cx));
     }
-    let head = f.at(&cx, 0usize).text;
-    if head.is(&cx, "struct") {
-        Type::Struct.(parse_members(&cx, f.items))
-    } else if head.is(&cx, "enum") {
-        Type::Enum.(parse_members(&cx, f.items))
-    } else if head.is(&cx, "tuple") {
-        Type::Tuple.(parse_types(&cx, f.items, 1usize))
-    } else if head.is(&cx, "array") {
-        Type::Array.(ref_in(&cx, parse_type(&cx, f.at(&cx, 1usize))), parse_u64(&cx, f.at(&cx, 2usize).text).unwrap_or(0u64))
-    } else if head.is(&cx, "ptr") {
-        C::ptr(&cx, parse_type(&cx, f.at(&cx, 1usize)))
-    } else if head.is(&cx, "brand") {
-        Type::Brand.(ref_in(&cx, Type::Skolem.(brand_label(f.at(&cx, 1usize)))))
-    } else if head.is(&cx, "exists") {
-        let binders: ArenaVec[Str['k], 'k] = ArenaVec::new(&cx);
-        var i = 0usize;
-        while i < f.at(&cx, 1usize).len(&cx) {
-            binders.push(&cx, brand_label(f.at(&cx, 1usize).at(&cx, i)));
+    let head = f.at(&mut cx, 0usize).text;
+    if head.is(&mut cx, "struct") {
+        Type::Struct.(parse_members(&mut cx, f.items))
+    } else if head.is(&mut cx, "enum") {
+        Type::Enum.(parse_members(&mut cx, f.items))
+    } else if head.is(&mut cx, "tuple") {
+        Type::Tuple.(parse_types(&mut cx, f.items, 1usize))
+    } else if head.is(&mut cx, "array") {
+        Type::Array.(ref_in(&mut cx, parse_type(&mut cx, f.at(&mut cx, 1usize))), parse_u64(&mut cx, f.at(&mut cx, 2usize).text).unwrap_or(0u64))
+    } else if head.is(&mut cx, "ptr") {
+        C::ptr(&mut cx, parse_type(&mut cx, f.at(&mut cx, 1usize)))
+    } else if head.is(&mut cx, "brand") {
+        Type::Brand.(ref_in(&mut cx, Type::Skolem.(brand_label(f.at(&mut cx, 1usize)))))
+    } else if head.is(&mut cx, "exists") {
+        let binders: ArenaVec[Str['k], 'k] = ArenaVec::new(&mut cx);
+        let mut i = 0usize;
+        while i < f.at(&mut cx, 1usize).len(&mut cx) {
+            binders.push(&mut cx, brand_label(f.at(&mut cx, 1usize).at(&mut cx, i)));
             i = i + 1usize;
         }
-        Type::Exists.(binders, ref_in(&cx, parse_type(&cx, f.at(&cx, 2usize))))
-    } else if head.is(&cx, "foreach") {
-        let pattern = f.at(&cx, 1usize).at(&cx, 0usize);
-        let source = parse_type(&cx, f.at(&cx, 1usize).at(&cx, 1usize));
-        let indirect = pattern.is_list() && pattern.len(&cx) == 2usize && pattern.at(&cx, 0usize).text.is(&cx, "ptr");
-        let binder = if indirect { pattern.at(&cx, 1usize).text } else { pattern.text };
-        let body = parse_type(&cx, f.at(&cx, 2usize));
-        C::foreach_type(&cx, binder, indirect, source, body)
-    } else if head.is(&cx, "fn") {
-        var at = 1usize;
-        let first = f.at(&cx, 1usize);
-        let is_unsafe = first.is_list() && first.len(&cx) == 1usize && first.at(&cx, 0usize).text.is(&cx, "unsafe");
+        Type::Exists.(binders, ref_in(&mut cx, parse_type(&mut cx, f.at(&mut cx, 2usize))))
+    } else if head.is(&mut cx, "foreach") {
+        let pattern = f.at(&mut cx, 1usize).at(&mut cx, 0usize);
+        let source = parse_type(&mut cx, f.at(&mut cx, 1usize).at(&mut cx, 1usize));
+        let indirect = pattern.is_list() && pattern.len(&mut cx) == 2usize && pattern.at(&mut cx, 0usize).text.is(&mut cx, "ptr");
+        let binder = if indirect { pattern.at(&mut cx, 1usize).text } else { pattern.text };
+        let body = parse_type(&mut cx, f.at(&mut cx, 2usize));
+        C::foreach_type(&mut cx, binder, indirect, source, body)
+    } else if head.is(&mut cx, "fn") {
+        let mut at = 1usize;
+        let first = f.at(&mut cx, 1usize);
+        let is_unsafe = first.is_list() && first.len(&mut cx) == 1usize && first.at(&mut cx, 0usize).text.is(&mut cx, "unsafe");
         if is_unsafe {
             at = 2usize;
         }
-        C::fn_type(&cx, parse_types(&cx, f.at(&cx, at).items, 0usize), parse_type(&cx, f.at(&cx, at + 1usize)), is_unsafe, ArenaVec::new(&cx))
+        C::fn_type(&mut cx, parse_types(&mut cx, f.at(&mut cx, at).items, 0usize), parse_type(&mut cx, f.at(&mut cx, at + 1usize)), is_unsafe, ArenaVec::new(&mut cx), ArenaVec::new(&mut cx))
     } else {
-        C::named(head, parse_types(&cx, f.items, 1usize))
+        C::named(head, parse_types(&mut cx, f.items, 1usize))
     }
 }
 
 // Parameters: `$k` a brand, `+T` a Copy type, `T` any type.
 forall 'k.
-fn parse_params(&cx: Domain!['k], f: Form['k]) -> ArenaVec[Param['k], 'k] {
-    let out: ArenaVec[Param['k], 'k] = ArenaVec::new(&cx);
-    var i = 0usize;
-    while i < f.len(&cx) {
-        let t = f.at(&cx, i).text;
-        if t.byte_or_zero(&cx, 0usize) == b'$' {
-            out.push(&cx, Param.{ name: t.skip(1usize), kind: Kind::Brand });
-        } else if t.byte_or_zero(&cx, 0usize) == b'+' {
-            out.push(&cx, Param.{ name: t.skip(1usize), kind: Kind::Copy });
+fn parse_params(&mut cx: Domain!['k], f: Form['k]) -> ArenaVec[Param['k], 'k] {
+    let out: ArenaVec[Param['k], 'k] = ArenaVec::new(&mut cx);
+    let mut i = 0usize;
+    while i < f.len(&mut cx) {
+        let t = f.at(&mut cx, i).text;
+        if t.byte_or_zero(&mut cx, 0usize) == b'$' {
+            out.push(&mut cx, Param.{ name: t.skip(1usize), kind: Kind::Brand });
+        } else if t.byte_or_zero(&mut cx, 0usize) == b'+' {
+            out.push(&mut cx, Param.{ name: t.skip(1usize), kind: Kind::Copy });
         } else {
-            out.push(&cx, Param.{ name: t, kind: Kind::Any });
+            out.push(&mut cx, Param.{ name: t, kind: Kind::Any });
         }
         i = i + 1usize;
     }
@@ -174,10 +174,10 @@ fn parse_params(&cx: Domain!['k], f: Form['k]) -> ArenaVec[Param['k], 'k] {
 }
 
 forall 'k.
-fn parse_kind(&cx: Domain!['k], t: Str['k]) -> Kind {
-    if t.is(&cx, "brand") {
+fn parse_kind(&mut cx: Domain!['k], t: Str['k]) -> Kind {
+    if t.is(&mut cx, "brand") {
         Kind::Brand
-    } else if t.is(&cx, "copy") {
+    } else if t.is(&mut cx, "copy") {
         Kind::Copy
     } else {
         Kind::Any
@@ -185,31 +185,31 @@ fn parse_kind(&cx: Domain!['k], t: Str['k]) -> Kind {
 }
 
 forall 'k.
-fn parse_kinds(&cx: Domain!['k], f: Form['k]) -> ArenaMap[Str['k], Kind, 'k] {
-    let out: ArenaMap[Str['k], Kind, 'k] = ArenaMap::new(&cx);
-    var i = 0usize;
-    while i < f.len(&cx) {
-        out.insert(&cx, f.at(&cx, i).at(&cx, 0usize).text, parse_kind(&cx, f.at(&cx, i).at(&cx, 1usize).text));
+fn parse_kinds(&mut cx: Domain!['k], f: Form['k]) -> ArenaMap[Str['k], Kind, 'k] {
+    let out: ArenaMap[Str['k], Kind, 'k] = ArenaMap::new(&mut cx);
+    let mut i = 0usize;
+    while i < f.len(&mut cx) {
+        out.insert(&mut cx, f.at(&mut cx, i).at(&mut cx, 0usize).text, parse_kind(&mut cx, f.at(&mut cx, i).at(&mut cx, 1usize).text));
         i = i + 1usize;
     }
     out
 }
 
 forall 'k.
-fn parse_premise(&cx: Domain!['k], f: Form['k]) -> Premise['k] {
-    Premise.{ trait_name: f.at(&cx, 0usize).text, args: parse_types(&cx, f.items, 1usize) }
+fn parse_premise(&mut cx: Domain!['k], f: Form['k]) -> Premise['k] {
+    Premise.{ trait_name: f.at(&mut cx, 0usize).text, args: parse_types(&mut cx, f.items, 1usize) }
 }
 
 forall 'k.
-fn parse_decl(&cx: Domain!['k], f: Form['k]) -> TypeDecl['k] {
+fn parse_decl(&mut cx: Domain!['k], f: Form['k]) -> TypeDecl['k] {
     TypeDecl.{
-        name: f.at(&cx, 1usize).text,
-        params: parse_params(&cx, f.at(&cx, 2usize)),
-        premises: ArenaVec::new(&cx),
-        body: parse_type(&cx, f.at(&cx, 3usize)),
+        name: f.at(&mut cx, 1usize).text,
+        params: parse_params(&mut cx, f.at(&mut cx, 2usize)),
+        premises: ArenaVec::new(&mut cx),
+        body: parse_type(&mut cx, f.at(&mut cx, 3usize)),
         home: Option::None,
-        exposure: if f.at(&cx, 0usize).text.is(&cx, "opaque") {
-            Option::Some.(Exposure.{ mode: ExposureMode::Owner, home: ModuleId::root(&cx, 0usize).child(&cx, Str::from_static(&cx, "m")) })
+        exposure: if f.at(&mut cx, 0usize).text.is(&mut cx, "opaque") {
+            Option::Some.(Exposure.{ mode: ExposureMode::Owner, home: ModuleId::root(&mut cx, 0usize).child(&mut cx, Str::from_static(&mut cx, "m")) })
         } else {
             Option::None
         },
@@ -217,80 +217,80 @@ fn parse_decl(&cx: Domain!['k], f: Form['k]) -> TypeDecl['k] {
 }
 
 forall 'k.
-fn parse_program(&cx: Domain!['k], forms: ArenaVec[Form['k], 'k], start: usize) -> Program['k] {
-    let program = Program::new(&cx);
-    var i = start;
-    while i < forms.len(&cx) {
-        let decl = parse_decl(&cx, forms.at(&cx, i));
-        program.types.insert(&cx, decl.name, decl);
+fn parse_program(&mut cx: Domain!['k], forms: ArenaVec[Form['k], 'k], start: usize) -> Program['k] {
+    let program = Program::new(&mut cx);
+    let mut i = start;
+    while i < forms.len(&mut cx) {
+        let decl = parse_decl(&mut cx, forms.at(&mut cx, i));
+        program.types.insert(&mut cx, decl.name, decl);
         i = i + 1usize;
     }
     program
 }
 
 forall 'k.
-fn parse_instr(&cx: Domain!['k], f: Form['k]) -> Instr['k] {
-    let op = f.at(&cx, 0usize).text;
-    let args: ArenaVec[Str['k], 'k] = ArenaVec::new(&cx);
-    var ty: Option[Type['k]] = Option::None;
-    var first = 2usize;
-    if op.is(&cx, "trait_call") {
-        args.push(&cx, f.at(&cx, 1usize).text);
-        args.push(&cx, f.at(&cx, 2usize).text);
+fn parse_instr(&mut cx: Domain!['k], f: Form['k]) -> Instr['k] {
+    let op = f.at(&mut cx, 0usize).text;
+    let args: ArenaVec[Str['k], 'k] = ArenaVec::new(&mut cx);
+    let mut ty: Option[Type['k]] = Option::None;
+    let mut first = 2usize;
+    if op.is(&mut cx, "trait_call") {
+        args.push(&mut cx, f.at(&mut cx, 1usize).text);
+        args.push(&mut cx, f.at(&mut cx, 2usize).text);
         first = 3usize;
-    } else if op.is(&cx, "foreach") {
-        args.push(&cx, Str::from_static(&cx, "items"));
-        args.push(&cx, f.at(&cx, 1usize).text);
-        ty = Option::Some.(parse_type(&cx, f.at(&cx, 2usize)));
+    } else if op.is(&mut cx, "foreach") {
+        args.push(&mut cx, Str::from_static(&mut cx, "items"));
+        args.push(&mut cx, f.at(&mut cx, 1usize).text);
+        ty = Option::Some.(parse_type(&mut cx, f.at(&mut cx, 2usize)));
         first = 3usize;
     } else {
-        args.push(&cx, f.at(&cx, 1usize).text);
+        args.push(&mut cx, f.at(&mut cx, 1usize).text);
     }
-    Instr.{ lhs: ArenaVec::new(&cx), op, args, ty, tys: parse_types(&cx, f.items, first), lit: Option::None, is_unsafe: false, binders: ArenaVec::new(&cx), pos: f.pos }
+    Instr.{ lhs: ArenaVec::new(&mut cx), op, args, ty, tys: parse_types(&mut cx, f.items, first), lit: Option::None, is_unsafe: false, binders: ArenaVec::new(&mut cx), pos: f.pos }
 }
 
 forall 'k.
-fn parse_fun(&cx: Domain!['k], f: Form['k]) -> Fun['k] {
-    let instrs: ArenaVec[Instr['k], 'k] = ArenaVec::new(&cx);
-    var i = 2usize;
-    while i < f.len(&cx) {
-        instrs.push(&cx, parse_instr(&cx, f.at(&cx, i)));
+fn parse_fun(&mut cx: Domain!['k], f: Form['k]) -> Fun['k] {
+    let instrs: ArenaVec[Instr['k], 'k] = ArenaVec::new(&mut cx);
+    let mut i = 2usize;
+    while i < f.len(&mut cx) {
+        instrs.push(&mut cx, parse_instr(&mut cx, f.at(&mut cx, i)));
         i = i + 1usize;
     }
-    let entry = Block.{ label: Str::from_static(&cx, "entry"), params: ArenaVec::new(&cx), instrs, term: Terminator::Ret.(Str::from_static(&cx, "x"), no_pos()), brands: ArenaVec::new(&cx), empty: ArenaVec::new(&cx), known: ArenaVec::new(&cx), opened: ArenaVec::new(&cx), pos: no_pos() };
-    Fun.{ name: f.at(&cx, 0usize).text, params: parse_params(&cx, f.at(&cx, 1usize)), premises: ArenaVec::new(&cx), ret: C::unit(&cx), ptypes: ArenaVec::new(&cx), blocks: ArenaVec::one(&cx, entry), locals: ArenaVec::new(&cx), is_unsafe: false, home: Option::None, pos: no_pos() }
+    let entry = Block.{ label: Str::from_static(&mut cx, "entry"), params: ArenaVec::new(&mut cx), instrs, term: Terminator::Ret.(Str::from_static(&mut cx, "x"), no_pos()), brands: ArenaVec::new(&mut cx), empty: ArenaVec::new(&mut cx), known: ArenaVec::new(&mut cx), opened: ArenaVec::new(&mut cx), pos: no_pos() };
+    Fun.{ name: f.at(&mut cx, 0usize).text, params: parse_params(&mut cx, f.at(&mut cx, 1usize)), premises: ArenaVec::new(&mut cx), ret: C::unit(&mut cx), ptypes: ArenaVec::new(&mut cx), blocks: ArenaVec::one(&mut cx, entry), locals: ArenaVec::new(&mut cx), is_unsafe: false, home: Option::None, pos: no_pos(), shared: ArenaVec::new(&mut cx) }
 }
 
 // --------------------------------------------------------------- printing --
 
 forall 'k.
-fn show_set(&cx: Domain!['k], names: ArenaSet[Str['k], 'k]) -> Str['k] {
-    let items = names.keys(&cx);
-    items.sort_by(&cx, |&cx, a, b| a.cmp(&cx, b));
-    var out = Buffer!::new().put("[");
-    var i = 0usize;
-    while i < items.len(&cx) {
+fn show_set(&mut cx: Domain!['k], names: ArenaSet[Str['k], 'k]) -> Str['k] {
+    let items = names.keys(&mut cx);
+    items.sort_by(&mut cx, |&mut cx, a, b| a.cmp(&mut cx, b));
+    let mut out = Buffer!::new().put("[");
+    let mut i = 0usize;
+    while i < items.len(&mut cx) {
         if i > 0usize {
             out = out.put(" ");
         }
-        out = out.write(&cx, items.at(&cx, i));
+        out = out.write(&mut cx, items.at(&mut cx, i));
         i = i + 1usize;
     }
-    out.put("]").save(&cx)
+    out.put("]").save(&mut cx)
 }
 
 forall 'k.
-fn flag(&cx: Domain!['k], b: bool) -> Str['k] {
-    if b { Str::from_static(&cx, "true") } else { Str::from_static(&cx, "false") }
+fn flag(&mut cx: Domain!['k], b: bool) -> Str['k] {
+    if b { Str::from_static(&mut cx, "true") } else { Str::from_static(&mut cx, "false") }
 }
 
 forall 'k.
-fn meta_kind(&cx: Domain!['k], t: Str['k]) -> MetaKind {
-    if t.is(&cx, "int") {
+fn meta_kind(&mut cx: Domain!['k], t: Str['k]) -> MetaKind {
+    if t.is(&mut cx, "int") {
         MetaKind::Int
-    } else if t.is(&cx, "float") {
+    } else if t.is(&mut cx, "float") {
         MetaKind::Float
-    } else if t.is(&cx, "brand") {
+    } else if t.is(&mut cx, "brand") {
         MetaKind::Brand
     } else {
         MetaKind::Type
@@ -300,207 +300,207 @@ fn meta_kind(&cx: Domain!['k], t: Str['k]) -> MetaKind {
 // ------------------------------------------------------------------ cases --
 
 forall 'k.
-fn run_case(&cx: Domain!['k], source: Str['k], counter: Fresh['k]) -> Str['k] {
-    let form = read(&cx, source).at(&cx, 0usize);
-    let op = form.at(&cx, 0usize).text;
-    if op.is(&cx, "show") {
-        show(&cx, parse_type(&cx, form.at(&cx, 1usize)))
-    } else if op.is(&cx, "subst") {
-        let sub: ArenaMap[Str['k], Type['k], 'k] = ArenaMap::new(&cx);
-        let pairs = form.at(&cx, 2usize);
-        var i = 0usize;
-        while i < pairs.len(&cx) {
-            sub.insert(&cx, pairs.at(&cx, i).at(&cx, 0usize).text, parse_type(&cx, pairs.at(&cx, i).at(&cx, 1usize)));
+fn run_case(&mut cx: Domain!['k], source: Str['k], counter: Fresh['k]) -> Str['k] {
+    let form = read(&mut cx, source).at(&mut cx, 0usize);
+    let op = form.at(&mut cx, 0usize).text;
+    if op.is(&mut cx, "show") {
+        show(&mut cx, parse_type(&mut cx, form.at(&mut cx, 1usize)))
+    } else if op.is(&mut cx, "subst") {
+        let sub: ArenaMap[Str['k], Type['k], 'k] = ArenaMap::new(&mut cx);
+        let pairs = form.at(&mut cx, 2usize);
+        let mut i = 0usize;
+        while i < pairs.len(&mut cx) {
+            sub.insert(&mut cx, pairs.at(&mut cx, i).at(&mut cx, 0usize).text, parse_type(&mut cx, pairs.at(&mut cx, i).at(&mut cx, 1usize)));
             i = i + 1usize;
         }
-        show(&cx, subst(&cx, parse_type(&cx, form.at(&cx, 1usize)), sub, counter))
-    } else if op.is(&cx, "apart") {
-        let scope: ArenaSet[Str['k], 'k] = ArenaSet::new(&cx);
-        let brands = form.at(&cx, 2usize);
-        var i = 0usize;
-        while i < brands.len(&cx) {
-            scope.insert(&cx, brands.at(&cx, i).text);
+        show(&mut cx, subst(&mut cx, parse_type(&mut cx, form.at(&mut cx, 1usize)), sub, counter))
+    } else if op.is(&mut cx, "apart") {
+        let scope: ArenaSet[Str['k], 'k] = ArenaSet::new(&mut cx);
+        let brands = form.at(&mut cx, 2usize);
+        let mut i = 0usize;
+        while i < brands.len(&mut cx) {
+            scope.insert(&mut cx, brands.at(&mut cx, i).text);
             i = i + 1usize;
         }
-        show(&cx, apart(&cx, parse_type(&cx, form.at(&cx, 1usize)), scope, counter))
-    } else if op.is(&cx, "free") {
-        show_set(&cx, free_names(&cx, parse_type(&cx, form.at(&cx, 1usize))))
-    } else if op.is(&cx, "brands") {
-        show_set(&cx, free_brands(&cx, parse_type(&cx, form.at(&cx, 1usize))))
-    } else if op.is(&cx, "extractable") {
-        show_set(&cx, extractable_names(&cx, parse_type(&cx, form.at(&cx, 1usize))))
-    } else if op.is(&cx, "equal") {
-        flag(&cx, equal(&cx, parse_type(&cx, form.at(&cx, 1usize)), parse_type(&cx, form.at(&cx, 2usize))))
-    } else if op.is(&cx, "fits") {
-        flag(&cx, fits(&cx, parse_type(&cx, form.at(&cx, 1usize)), parse_type(&cx, form.at(&cx, 2usize))))
-    } else if op.is(&cx, "unify") || op.is(&cx, "unify-closed") {
-        let metas: ArenaMap[Str['k], Type['k], 'k] = ArenaMap::new(&cx);
-        let names: ArenaVec[Str['k], 'k] = ArenaVec::new(&cx);
-        let declared = form.at(&cx, 1usize);
-        var i = 0usize;
-        while i < declared.len(&cx) {
-            let name = Buffer!::new().put("?").write(&cx, declared.at(&cx, i).at(&cx, 0usize).text).save(&cx);
-            names.push(&cx, name);
-            metas.insert(&cx, name, Type::Meta.(Meta::new(&cx, meta_kind(&cx, declared.at(&cx, i).at(&cx, 1usize).text))));
+        show(&mut cx, apart(&mut cx, parse_type(&mut cx, form.at(&mut cx, 1usize)), scope, counter))
+    } else if op.is(&mut cx, "free") {
+        show_set(&mut cx, free_names(&mut cx, parse_type(&mut cx, form.at(&mut cx, 1usize))))
+    } else if op.is(&mut cx, "brands") {
+        show_set(&mut cx, free_brands(&mut cx, parse_type(&mut cx, form.at(&mut cx, 1usize))))
+    } else if op.is(&mut cx, "extractable") {
+        show_set(&mut cx, extractable_names(&mut cx, parse_type(&mut cx, form.at(&mut cx, 1usize))))
+    } else if op.is(&mut cx, "equal") {
+        flag(&mut cx, equal(&mut cx, parse_type(&mut cx, form.at(&mut cx, 1usize)), parse_type(&mut cx, form.at(&mut cx, 2usize))))
+    } else if op.is(&mut cx, "fits") {
+        flag(&mut cx, fits(&mut cx, parse_type(&mut cx, form.at(&mut cx, 1usize)), parse_type(&mut cx, form.at(&mut cx, 2usize))))
+    } else if op.is(&mut cx, "unify") || op.is(&mut cx, "unify-closed") {
+        let metas: ArenaMap[Str['k], Type['k], 'k] = ArenaMap::new(&mut cx);
+        let names: ArenaVec[Str['k], 'k] = ArenaVec::new(&mut cx);
+        let declared = form.at(&mut cx, 1usize);
+        let mut i = 0usize;
+        while i < declared.len(&mut cx) {
+            let name = Buffer!::new().put("?").write(&mut cx, declared.at(&mut cx, i).at(&mut cx, 0usize).text).save(&mut cx);
+            names.push(&mut cx, name);
+            metas.insert(&mut cx, name, Type::Meta.(Meta::new(&mut cx, meta_kind(&mut cx, declared.at(&mut cx, i).at(&mut cx, 1usize).text))));
             i = i + 1usize;
         }
-        let a = subst(&cx, parse_type(&cx, form.at(&cx, 2usize)), metas, counter);
-        let b = subst(&cx, parse_type(&cx, form.at(&cx, 3usize)), metas, counter);
-        let ok = unify(&cx, a, b, op.is(&cx, "unify-closed"), counter);
-        var out = Buffer!::new().write(&cx, flag(&cx, ok)).put(" | ").write(&cx, show(&cx, zonk(&cx, a))).put(" | ").write(&cx, show(&cx, zonk(&cx, b))).put(" |");
-        var j = 0usize;
-        while j < names.len(&cx) {
-            out = out.put(" ").write(&cx, names.at(&cx, j)).put("=").write(&cx, show(&cx, zonk(&cx, metas.at(&cx, names.at(&cx, j)))));
+        let a = subst(&mut cx, parse_type(&mut cx, form.at(&mut cx, 2usize)), metas, counter);
+        let b = subst(&mut cx, parse_type(&mut cx, form.at(&mut cx, 3usize)), metas, counter);
+        let ok = unify(&mut cx, a, b, op.is(&mut cx, "unify-closed"), counter);
+        let mut out = Buffer!::new().write(&mut cx, flag(&mut cx, ok)).put(" | ").write(&mut cx, show(&mut cx, zonk(&mut cx, a))).put(" | ").write(&mut cx, show(&mut cx, zonk(&mut cx, b))).put(" |");
+        let mut j = 0usize;
+        while j < names.len(&mut cx) {
+            out = out.put(" ").write(&mut cx, names.at(&mut cx, j)).put("=").write(&mut cx, show(&mut cx, zonk(&mut cx, metas.at(&mut cx, names.at(&mut cx, j)))));
             j = j + 1usize;
         }
-        out.save(&cx)
-    } else if op.is(&cx, "match-head") {
-        let params = parse_params(&cx, form.at(&cx, 1usize));
-        let found = match_head(&cx, params, parse_types(&cx, form.at(&cx, 2usize).items, 0usize), parse_types(&cx, form.at(&cx, 3usize).items, 0usize), form.at(&cx, 4usize).text.is(&cx, "true"), counter);
+        out.save(&mut cx)
+    } else if op.is(&mut cx, "match-head") {
+        let params = parse_params(&mut cx, form.at(&mut cx, 1usize));
+        let found = match_head(&mut cx, params, parse_types(&mut cx, form.at(&mut cx, 2usize).items, 0usize), parse_types(&mut cx, form.at(&mut cx, 3usize).items, 0usize), form.at(&mut cx, 4usize).text.is(&mut cx, "true"), counter);
         match found {
-            None => Str::from_static(&cx, "none"),
+            None => Str::from_static(&mut cx, "none"),
             Some(sub) => {
-                var out = Buffer!::new().put("{");
-                let keys = sub.keys(&cx);
-                var i = 0usize;
-                while i < keys.len(&cx) {
+                let mut out = Buffer!::new().put("{");
+                let keys = sub.keys(&mut cx);
+                let mut i = 0usize;
+                while i < keys.len(&mut cx) {
                     if i > 0usize {
                         out = out.put(" ");
                     }
-                    out = out.write(&cx, keys.at(&cx, i)).put("=").write(&cx, show(&cx, sub.at(&cx, keys.at(&cx, i))));
+                    out = out.write(&mut cx, keys.at(&mut cx, i)).put("=").write(&mut cx, show(&mut cx, sub.at(&mut cx, keys.at(&mut cx, i))));
                     i = i + 1usize;
                 }
-                out.put("}").save(&cx)
+                out.put("}").save(&mut cx)
             },
         }
-    } else if op.is(&cx, "literal") {
-        flag(&cx, valid_literal(&cx, parse_type(&cx, form.at(&cx, 1usize)), form.at(&cx, 2usize).text))
-    } else if op.is(&cx, "closed") {
-        let types = Types::new(&cx, parse_program(&cx, form.at(&cx, 1usize).items, 0usize), counter);
-        flag(&cx, types.closed(&cx, parse_type(&cx, form.at(&cx, 2usize))))
-    } else if op.is(&cx, "copy") {
-        let types = Types::new(&cx, parse_program(&cx, form.at(&cx, 1usize).items, 0usize), counter);
-        flag(&cx, types.is_copy(&cx, parse_type(&cx, form.at(&cx, 3usize)), parse_kinds(&cx, form.at(&cx, 2usize))))
-    } else if op.is(&cx, "zero") {
-        let types = Types::new(&cx, parse_program(&cx, form.at(&cx, 1usize).items, 0usize), counter);
-        flag(&cx, types.zero_size(&cx, parse_type(&cx, form.at(&cx, 2usize))))
-    } else if op.is(&cx, "expand") {
-        let types = Types::new(&cx, parse_program(&cx, form.at(&cx, 1usize).items, 0usize), counter);
-        show(&cx, types.shape(&cx, parse_type(&cx, form.at(&cx, 2usize)), Option::None))
-    } else if op.is(&cx, "layout") {
-        check_type_expansion(&cx, parse_program(&cx, form.items, 1usize), counter, ArenaMap::new(&cx));
-        Str::from_static(&cx, "ok")
-    } else if op.is(&cx, "formation") {
-        let formation: Formation[NoDischarge, 'k] = Formation::new(&cx, parse_program(&cx, form.items, 1usize), counter);
-        formation.declarations(&cx);
-        Str::from_static(&cx, "ok")
-    } else if op.is(&cx, "kind") {
-        let formation: Formation[NoDischarge, 'k] = Formation::new(&cx, parse_program(&cx, form.at(&cx, 1usize).items, 0usize), counter);
-        kind_name(&cx, formation.kind(&cx, parse_type(&cx, form.at(&cx, 3usize)), parse_kinds(&cx, form.at(&cx, 2usize))))
-    } else if op.is(&cx, "instances") {
-        let headers: ArenaVec[(Premise['k], ArenaVec[Premise['k], 'k], Pos), 'k] = ArenaVec::new(&cx);
-        var i = 1usize;
-        while i < form.len(&cx) {
-            let h = form.at(&cx, i);
-            let premises: ArenaVec[Premise['k], 'k] = ArenaVec::new(&cx);
-            var j = 1usize;
-            while j < h.len(&cx) {
-                premises.push(&cx, parse_premise(&cx, h.at(&cx, j)));
+    } else if op.is(&mut cx, "literal") {
+        flag(&mut cx, valid_literal(&mut cx, parse_type(&mut cx, form.at(&mut cx, 1usize)), form.at(&mut cx, 2usize).text))
+    } else if op.is(&mut cx, "closed") {
+        let types = Types::new(&mut cx, parse_program(&mut cx, form.at(&mut cx, 1usize).items, 0usize), counter);
+        flag(&mut cx, types.closed(&mut cx, parse_type(&mut cx, form.at(&mut cx, 2usize))))
+    } else if op.is(&mut cx, "copy") {
+        let types = Types::new(&mut cx, parse_program(&mut cx, form.at(&mut cx, 1usize).items, 0usize), counter);
+        flag(&mut cx, types.is_copy(&mut cx, parse_type(&mut cx, form.at(&mut cx, 3usize)), parse_kinds(&mut cx, form.at(&mut cx, 2usize))))
+    } else if op.is(&mut cx, "zero") {
+        let types = Types::new(&mut cx, parse_program(&mut cx, form.at(&mut cx, 1usize).items, 0usize), counter);
+        flag(&mut cx, types.zero_size(&mut cx, parse_type(&mut cx, form.at(&mut cx, 2usize))))
+    } else if op.is(&mut cx, "expand") {
+        let types = Types::new(&mut cx, parse_program(&mut cx, form.at(&mut cx, 1usize).items, 0usize), counter);
+        show(&mut cx, types.shape(&mut cx, parse_type(&mut cx, form.at(&mut cx, 2usize)), Option::None))
+    } else if op.is(&mut cx, "layout") {
+        check_type_expansion(&mut cx, parse_program(&mut cx, form.items, 1usize), counter, ArenaMap::new(&mut cx));
+        Str::from_static(&mut cx, "ok")
+    } else if op.is(&mut cx, "formation") {
+        let formation: Formation[NoDischarge, 'k] = Formation::new(&mut cx, parse_program(&mut cx, form.items, 1usize), counter);
+        formation.declarations(&mut cx);
+        Str::from_static(&mut cx, "ok")
+    } else if op.is(&mut cx, "kind") {
+        let formation: Formation[NoDischarge, 'k] = Formation::new(&mut cx, parse_program(&mut cx, form.at(&mut cx, 1usize).items, 0usize), counter);
+        kind_name(&mut cx, formation.kind(&mut cx, parse_type(&mut cx, form.at(&mut cx, 3usize)), parse_kinds(&mut cx, form.at(&mut cx, 2usize))))
+    } else if op.is(&mut cx, "instances") {
+        let headers: ArenaVec[(Premise['k], ArenaVec[Premise['k], 'k], Pos), 'k] = ArenaVec::new(&mut cx);
+        let mut i = 1usize;
+        while i < form.len(&mut cx) {
+            let h = form.at(&mut cx, i);
+            let premises: ArenaVec[Premise['k], 'k] = ArenaVec::new(&mut cx);
+            let mut j = 1usize;
+            while j < h.len(&mut cx) {
+                premises.push(&mut cx, parse_premise(&mut cx, h.at(&mut cx, j)));
                 j = j + 1usize;
             }
-            headers.push(&cx, (parse_premise(&cx, h.at(&cx, 0usize)), premises, h.pos));
+            headers.push(&mut cx, (parse_premise(&mut cx, h.at(&mut cx, 0usize)), premises, h.pos));
             i = i + 1usize;
         }
-        check_instance_termination(&cx, headers, ArenaVec::new(&cx), false);
-        Str::from_static(&cx, "ok")
-    } else if op.is(&cx, "coherence") {
-        let headers: ArenaVec[(Premise['k], ArenaVec[Param['k], 'k], Pos), 'k] = ArenaVec::new(&cx);
-        var i = 1usize;
-        while i < form.len(&cx) {
-            let h = form.at(&cx, i);
-            headers.push(&cx, (parse_premise(&cx, h.at(&cx, 1usize)), parse_params(&cx, h.at(&cx, 0usize)), h.pos));
+        check_instance_termination(&mut cx, headers, ArenaVec::new(&mut cx), false);
+        Str::from_static(&mut cx, "ok")
+    } else if op.is(&mut cx, "coherence") {
+        let headers: ArenaVec[(Premise['k], ArenaVec[Param['k], 'k], Pos), 'k] = ArenaVec::new(&mut cx);
+        let mut i = 1usize;
+        while i < form.len(&mut cx) {
+            let h = form.at(&mut cx, i);
+            headers.push(&mut cx, (parse_premise(&mut cx, h.at(&mut cx, 1usize)), parse_params(&mut cx, h.at(&mut cx, 0usize)), h.pos));
             i = i + 1usize;
         }
-        check_coherence(&cx, headers, counter, ArenaVec::new(&cx), false);
-        Str::from_static(&cx, "ok")
-    } else if op.is(&cx, "mono") {
-        let program = Program::new(&cx);
-        var i = 1usize;
-        while i < form.len(&cx) {
-            let fun = parse_fun(&cx, form.at(&cx, i));
-            program.funs.insert(&cx, fun.name, fun);
+        check_coherence(&mut cx, headers, counter, ArenaVec::new(&mut cx), false);
+        Str::from_static(&mut cx, "ok")
+    } else if op.is(&mut cx, "mono") {
+        let program = Program::new(&mut cx);
+        let mut i = 1usize;
+        while i < form.len(&mut cx) {
+            let fun = parse_fun(&mut cx, form.at(&mut cx, i));
+            program.funs.insert(&mut cx, fun.name, fun);
             i = i + 1usize;
         }
-        check_mono_termination(&cx, program);
-        Str::from_static(&cx, "ok")
-    } else if op.is(&cx, "function") {
-        let program = parse_program(&cx, form.at(&cx, 1usize).items, 0usize);
-        let funs: ArenaVec[Fun['k], 'k] = ArenaVec::new(&cx);
-        var i = 2usize;
-        while i < form.len(&cx) {
-            let fun = parse_fun(&cx, form.at(&cx, i));
-            program.funs.insert(&cx, fun.name, fun);
-            funs.push(&cx, fun);
+        check_mono_termination(&mut cx, program);
+        Str::from_static(&mut cx, "ok")
+    } else if op.is(&mut cx, "function") {
+        let program = parse_program(&mut cx, form.at(&mut cx, 1usize).items, 0usize);
+        let funs: ArenaVec[Fun['k], 'k] = ArenaVec::new(&mut cx);
+        let mut i = 2usize;
+        while i < form.len(&mut cx) {
+            let fun = parse_fun(&mut cx, form.at(&mut cx, i));
+            program.funs.insert(&mut cx, fun.name, fun);
+            funs.push(&mut cx, fun);
             i = i + 1usize;
         }
-        let formation: Formation[NoDischarge, 'k] = Formation::new(&cx, program, counter);
-        var j = 0usize;
-        while j < funs.len(&cx) {
-            formation.function(&cx, funs.at(&cx, j), ArenaVec::new(&cx), ArenaVec::new(&cx));
+        let formation: Formation[NoDischarge, 'k] = Formation::new(&mut cx, program, counter);
+        let mut j = 0usize;
+        while j < funs.len(&mut cx) {
+            formation.function(&mut cx, funs.at(&mut cx, j), ArenaVec::new(&mut cx), ArenaVec::new(&mut cx));
             j = j + 1usize;
         }
-        Str::from_static(&cx, "ok")
-    } else if op.is(&cx, "fields") {
-        let types = Types::new(&cx, parse_program(&cx, form.at(&cx, 1usize).items, 0usize), counter);
-        let found = types.fields(&cx, parse_type(&cx, form.at(&cx, 2usize)), Option::None);
-        var out = Buffer!::new().put("[");
-        var i = 0usize;
-        while i < found.len(&cx) {
+        Str::from_static(&mut cx, "ok")
+    } else if op.is(&mut cx, "fields") {
+        let types = Types::new(&mut cx, parse_program(&mut cx, form.at(&mut cx, 1usize).items, 0usize), counter);
+        let found = types.fields(&mut cx, parse_type(&mut cx, form.at(&mut cx, 2usize)), Option::None);
+        let mut out = Buffer!::new().put("[");
+        let mut i = 0usize;
+        while i < found.len(&mut cx) {
             if i > 0usize {
                 out = out.put(" ");
             }
-            out = out.write(&cx, show(&cx, found.at(&cx, i)));
+            out = out.write(&mut cx, show(&mut cx, found.at(&mut cx, i)));
             i = i + 1usize;
         }
-        out.put("]").save(&cx)
-    } else if op.is(&cx, "variants") {
-        let types = Types::new(&cx, parse_program(&cx, form.at(&cx, 1usize).items, 0usize), counter);
-        let found = types.variants(&cx, parse_type(&cx, form.at(&cx, 2usize)), Option::None);
-        var out = Buffer!::new().put("[");
-        var i = 0usize;
-        while i < found.len(&cx) {
+        out.put("]").save(&mut cx)
+    } else if op.is(&mut cx, "variants") {
+        let types = Types::new(&mut cx, parse_program(&mut cx, form.at(&mut cx, 1usize).items, 0usize), counter);
+        let found = types.variants(&mut cx, parse_type(&mut cx, form.at(&mut cx, 2usize)), Option::None);
+        let mut out = Buffer!::new().put("[");
+        let mut i = 0usize;
+        while i < found.len(&mut cx) {
             if i > 0usize {
                 out = out.put(" ");
             }
-            out = out.write(&cx, found.at(&cx, i).name).put(":").write(&cx, show(&cx, found.at(&cx, i).ty));
+            out = out.write(&mut cx, found.at(&mut cx, i).name).put(":").write(&mut cx, show(&mut cx, found.at(&mut cx, i).ty));
             i = i + 1usize;
         }
-        out.put("]").save(&cx)
-    } else if op.is(&cx, "exposure") {
-        let types = Types::new(&cx, parse_program(&cx, form.at(&cx, 1usize).items, 0usize), counter);
-        let unit = match types.visible_shape(&cx, parse_type(&cx, form.at(&cx, 3usize)), Option::None, parse_kinds(&cx, form.at(&cx, 2usize))) {
-            Some(t) => Buffer!::new().write(&cx, show(&cx, t)).save(&cx),
-            None => Str::from_static(&cx, "hidden"),
+        out.put("]").save(&mut cx)
+    } else if op.is(&mut cx, "exposure") {
+        let types = Types::new(&mut cx, parse_program(&mut cx, form.at(&mut cx, 1usize).items, 0usize), counter);
+        let unit = match types.visible_shape(&mut cx, parse_type(&mut cx, form.at(&mut cx, 3usize)), Option::None, parse_kinds(&mut cx, form.at(&mut cx, 2usize))) {
+            Some(t) => Buffer!::new().write(&mut cx, show(&mut cx, t)).save(&mut cx),
+            None => Str::from_static(&mut cx, "hidden"),
         };
-        Buffer!::new().write(&cx, unit).put(" ").write(&cx, flag(&cx, types.concrete_exposure(&cx, parse_type(&cx, form.at(&cx, 3usize)), Option::None, parse_kinds(&cx, form.at(&cx, 2usize))))).save(&cx)
-    } else if op.is(&cx, "pattern") {
-        let types = Types::new(&cx, parse_program(&cx, form.at(&cx, 1usize).items, 0usize), counter);
-        match parse_type(&cx, form.at(&cx, 2usize)) {
-            Foreach(f) => flag(&cx, types.pattern_available(&cx, f)),
-            _ => fail(&cx, Str::from_static(&cx, "a pattern case needs a foreach type")),
+        Buffer!::new().write(&mut cx, unit).put(" ").write(&mut cx, flag(&mut cx, types.concrete_exposure(&mut cx, parse_type(&mut cx, form.at(&mut cx, 3usize)), Option::None, parse_kinds(&mut cx, form.at(&mut cx, 2usize))))).save(&mut cx)
+    } else if op.is(&mut cx, "pattern") {
+        let types = Types::new(&mut cx, parse_program(&mut cx, form.at(&mut cx, 1usize).items, 0usize), counter);
+        match parse_type(&mut cx, form.at(&mut cx, 2usize)) {
+            Foreach(f) => flag(&mut cx, types.pattern_available(&mut cx, f)),
+            _ => fail(&mut cx, Str::from_static(&mut cx, "a pattern case needs a foreach type")),
         }
     } else {
-        fail(&cx, Buffer!::new().put("unknown case ").write(&cx, op).save(&cx))
+        fail(&mut cx, Buffer!::new().put("unknown case ").write(&mut cx, op).save(&mut cx))
     }
 }
 
 // Runs each case in order, printing its result on a line of its own.
 forall 'k.
-fn selftest_types(&cx: Domain!['k], cases: ArenaVec[Str['k], 'k]) {
-    let counter = Fresh::new(&cx);
-    var i = 0usize;
-    while i < cases.len(&cx) {
-        emit_buffer(Buffer!::new().write(&cx, run_case(&cx, cases.at(&cx, i), counter)).put("\n"));
+fn selftest_types(&mut cx: Domain!['k], cases: ArenaVec[Str['k], 'k]) {
+    let counter = Fresh::new(&mut cx);
+    let mut i = 0usize;
+    while i < cases.len(&mut cx) {
+        emit_buffer(Buffer!::new().write(&mut cx, run_case(&mut cx, cases.at(&mut cx, i), counter)).put("\n"));
         i = i + 1usize;
     }
 }

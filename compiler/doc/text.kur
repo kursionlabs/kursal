@@ -10,17 +10,17 @@ use std::option::Option;
 use std::str::Str;
 
 forall 'k.
-fn lit(&cx: Domain!['k], value: Str['static]) -> Str['k] {
-    Str::from_static(&cx, value)
+fn lit(&mut cx: Domain!['k], value: Str['static]) -> Str['k] {
+    Str::from_static(&mut cx, value)
 }
 
 // `text` for HTML text or a quoted attribute value.
 forall 'k.
-fn html(&cx: Domain!['k], out: Buffer!, text: Str['k]) -> Buffer! {
-    var out = out;
-    var i = 0usize;
+fn html(&mut cx: Domain!['k], out: Buffer!, text: Str['k]) -> Buffer! {
+    let mut out = out;
+    let mut i = 0usize;
     while i < text.len() {
-        let c = text.byte_or_zero(&cx, i);
+        let c = text.byte_or_zero(&mut cx, i);
         out = if c == b'&' { out.put("&amp;") }
             else if c == b'<' { out.put("&lt;") }
             else if c == b'>' { out.put("&gt;") }
@@ -33,11 +33,11 @@ fn html(&cx: Domain!['k], out: Buffer!, text: Str['k]) -> Buffer! {
 
 // `text` as a TOML basic string, with its quotes.
 forall 'k.
-fn toml(&cx: Domain!['k], out: Buffer!, text: Str['k]) -> Buffer! {
-    var out = out.write_byte(b'"');
-    var i = 0usize;
+fn toml(&mut cx: Domain!['k], out: Buffer!, text: Str['k]) -> Buffer! {
+    let mut out = out.write_byte(b'"');
+    let mut i = 0usize;
     while i < text.len() {
-        let c = text.byte_or_zero(&cx, i);
+        let c = text.byte_or_zero(&mut cx, i);
         out = if c == b'"' || c == b'\\' { out.write_byte(b'\\').write_byte(c) } else { out.write_byte(c) };
         i = i + 1usize;
     }
@@ -51,11 +51,11 @@ fn hex_digit(n: u8) -> u8 {
 // `text` as a JSON string, with its quotes. A `{` is written `\u007b`, so a string never holds a
 // Krayon template tag (`{{`, `{%`).
 forall 'k.
-fn json(&cx: Domain!['k], out: Buffer!, text: Str['k]) -> Buffer! {
-    var out = out.write_byte(b'"');
-    var i = 0usize;
+fn json(&mut cx: Domain!['k], out: Buffer!, text: Str['k]) -> Buffer! {
+    let mut out = out.write_byte(b'"');
+    let mut i = 0usize;
     while i < text.len() {
-        let c = text.byte_or_zero(&cx, i);
+        let c = text.byte_or_zero(&mut cx, i);
         out = if c == b'"' || c == b'\\' { out.write_byte(b'\\').write_byte(c) }
             else if c < 32u8 || c == b'{' { out.put("\\u00").write_byte(hex_digit(c / 16u8)).write_byte(hex_digit(c % 16u8)) }
             else { out.write_byte(c) };
@@ -74,16 +74,16 @@ fn word_byte(c: u8) -> bool {
 // is a URL's unreserved character, so a link needs no percent-encoding, and no two texts share a
 // spelling.
 forall 'k.
-fn encode(&cx: Domain!['k], out: Buffer!, name: Str['k]) -> Buffer! {
-    var out = out;
-    var i = 0usize;
+fn encode(&mut cx: Domain!['k], out: Buffer!, name: Str['k]) -> Buffer! {
+    let mut out = out;
+    let mut i = 0usize;
     while i < name.len() {
-        let c = name.byte_or_zero(&cx, i);
+        let c = name.byte_or_zero(&mut cx, i);
         if word_byte(c) {
             out = out.write_byte(c);
         } else if c == b'!' {
             out = out.write_byte(b'~');
-        } else if c == b':' && name.byte_or_zero(&cx, i + 1usize) == b':' {
+        } else if c == b':' && name.byte_or_zero(&mut cx, i + 1usize) == b':' {
             out = out.write_byte(b'.');
             i = i + 1usize;
         } else {
@@ -98,45 +98,45 @@ fn encode(&cx: Domain!['k], out: Buffer!, name: Str['k]) -> Buffer! {
 // `/std/io/struct.Input~.html#method.read_line`), relative to the page, so that a site served from a
 // subdirectory needs no prefix in HTML that Krayon copies as written.
 forall 'k.
-fn relative(&cx: Domain!['k], from: Str['k], to: Str['k]) -> Str['k] {
-    let hash = match to.find_byte(&cx, b'#', 0usize) {
+fn relative(&mut cx: Domain!['k], from: Str['k], to: Str['k]) -> Str['k] {
+    let hash = match to.find_byte(&mut cx, b'#', 0usize) {
         Some(at) => at,
         None => to.len(),
     };
     let target = to.slice(0usize, hash);
     let fragment = to.slice(hash, to.len());
-    if target.eq(&cx, from) && !fragment.is_empty() { return fragment; }
-    let directory = match from.rfind_byte(&cx, b'/') {
+    if target.eq(&mut cx, from) && !fragment.is_empty() { return fragment; }
+    let directory = match from.rfind_byte(&mut cx, b'/') {
         Some(at) => from.slice(0usize, at + 1usize),
         None => from,
     };
-    var common = 0usize;
-    var j = 0usize;
-    while j < directory.len() && j < target.len() && directory.byte_or_zero(&cx, j) == target.byte_or_zero(&cx, j) {
-        if directory.byte_or_zero(&cx, j) == b'/' { common = j + 1usize; }
+    let mut common = 0usize;
+    let mut j = 0usize;
+    while j < directory.len() && j < target.len() && directory.byte_or_zero(&mut cx, j) == target.byte_or_zero(&mut cx, j) {
+        if directory.byte_or_zero(&mut cx, j) == b'/' { common = j + 1usize; }
         j = j + 1usize;
     }
-    var out = Buffer!::new();
-    var k = common;
+    let mut out = Buffer!::new();
+    let mut k = common;
     while k < directory.len() {
-        if directory.byte_or_zero(&cx, k) == b'/' { out = out.put("../"); }
+        if directory.byte_or_zero(&mut cx, k) == b'/' { out = out.put("../"); }
         k = k + 1usize;
     }
-    out = out.write(&cx, target.slice(common, target.len()));
-    if &out.len() == 0usize { out = out.put("./"); }
-    out.write(&cx, fragment).save(&cx)
+    out = out.write(&mut cx, target.slice(common, target.len()));
+    if &mut out.len() == 0usize { out = out.put("./"); }
+    out.write(&mut cx, fragment).save(&mut cx)
 }
 
 // Whether the `.` at `at` closes an abbreviation that leaves its sentence going: `e.g.`, `i.e.`,
 // `cf.` or `vs.`, a word of its own.
 forall 'k.
-fn abbreviation(&cx: Domain!['k], text: Str['k], at: usize) -> bool {
-    var start = at;
-    while start > 0usize && text.byte_or_zero(&cx, start - 1usize) != b' ' && text.byte_or_zero(&cx, start - 1usize) != b'(' {
+fn abbreviation(&mut cx: Domain!['k], text: Str['k], at: usize) -> bool {
+    let mut start = at;
+    while start > 0usize && text.byte_or_zero(&mut cx, start - 1usize) != b' ' && text.byte_or_zero(&mut cx, start - 1usize) != b'(' {
         start = start - 1usize;
     }
     let word = text.slice(start, at);
-    word.is(&cx, "e.g") || word.is(&cx, "i.e") || word.is(&cx, "cf") || word.is(&cx, "vs")
+    word.is(&mut cx, "e.g") || word.is(&mut cx, "i.e") || word.is(&mut cx, "cf") || word.is(&mut cx, "vs")
 }
 
 // The summary line of a documentation comment: the first sentence of its first paragraph, which
@@ -144,31 +144,31 @@ fn abbreviation(&cx: Domain!['k], text: Str['k], at: usize) -> bool {
 // but a lowercase letter, unless the `.` closes an abbreviation such as `e.g.`; the whole
 // paragraph when it has no such end.
 forall 'k.
-fn summary(&cx: Domain!['k], doc: Str['k]) -> Str['k] {
-    var at = 0usize;
-    var out = Buffer!::new();
-    var going = true;
+fn summary(&mut cx: Domain!['k], doc: Str['k]) -> Str['k] {
+    let mut at = 0usize;
+    let mut out = Buffer!::new();
+    let mut going = true;
     while going && at < doc.len() {
-        let end = match doc.find_byte(&cx, b'\n', at) { Some(n) => n, None => doc.len() };
-        let line = doc.slice(at, end).trim(&cx);
+        let end = match doc.find_byte(&mut cx, b'\n', at) { Some(n) => n, None => doc.len() };
+        let line = doc.slice(at, end).trim(&mut cx);
         if line.is_empty() {
-            if &out.len() > 0usize { going = false; }
+            if &mut out.len() > 0usize { going = false; }
         } else {
-            if &out.len() > 0usize { out = out.write_byte(b' '); }
-            out = out.write(&cx, line);
+            if &mut out.len() > 0usize { out = out.write_byte(b' '); }
+            out = out.write(&mut cx, line);
         }
         at = end + 1usize;
     }
-    let paragraph = out.save(&cx);
-    var code = false;
-    var i = 0usize;
+    let paragraph = out.save(&mut cx);
+    let mut code = false;
+    let mut i = 0usize;
     while i < paragraph.len() {
-        let c = paragraph.byte_or_zero(&cx, i);
+        let c = paragraph.byte_or_zero(&mut cx, i);
         if c == b'`' { code = !code; }
-        if c == b'.' && !code && !abbreviation(&cx, paragraph, i) {
-            let next = paragraph.byte_or_zero(&cx, i + 2usize);
+        if c == b'.' && !code && !abbreviation(&mut cx, paragraph, i) {
+            let next = paragraph.byte_or_zero(&mut cx, i + 2usize);
             if i + 1usize == paragraph.len()
-                || (paragraph.byte_or_zero(&cx, i + 1usize) == b' ' && !(next >= b'a' && next <= b'z')) {
+                || (paragraph.byte_or_zero(&mut cx, i + 1usize) == b' ' && !(next >= b'a' && next <= b'z')) {
                 return paragraph.slice(0usize, i + 1usize);
             }
         }
@@ -179,31 +179,31 @@ fn summary(&cx: Domain!['k], doc: Str['k]) -> Str['k] {
 
 // A summary as HTML: code between backticks, and the text of a Markdown link without its target.
 forall 'k.
-fn inline(&cx: Domain!['k], out: Buffer!, text: Str['k]) -> Buffer! {
-    var out = out;
-    var i = 0usize;
+fn inline(&mut cx: Domain!['k], out: Buffer!, text: Str['k]) -> Buffer! {
+    let mut out = out;
+    let mut i = 0usize;
     while i < text.len() {
-        let c = text.byte_or_zero(&cx, i);
-        let close = if c == b'`' { text.find_byte(&cx, b'`', i + 1usize) } else { Option::None };
+        let c = text.byte_or_zero(&mut cx, i);
+        let close = if c == b'`' { text.find_byte(&mut cx, b'`', i + 1usize) } else { Option::None };
         match close {
             Some(end) => {
-                out = html(&cx, out.put("<code>"), text.slice(i + 1usize, end)).put("</code>");
+                out = html(&mut cx, out.put("<code>"), text.slice(i + 1usize, end)).put("</code>");
                 i = end + 1usize;
             },
             None => {
-                let label_end = if c == b'[' { text.find_byte(&cx, b']', i + 1usize) } else { Option::None };
+                let label_end = if c == b'[' { text.find_byte(&mut cx, b']', i + 1usize) } else { Option::None };
                 let link_end = match label_end {
-                    Some(end) => if text.byte_or_zero(&cx, end + 1usize) == b'(' { text.find_byte(&cx, b')', end + 2usize) } else { Option::None },
+                    Some(end) => if text.byte_or_zero(&mut cx, end + 1usize) == b'(' { text.find_byte(&mut cx, b')', end + 2usize) } else { Option::None },
                     None => Option::None,
                 };
                 match link_end {
                     Some(end) => {
                         let label = match label_end { Some(n) => n, None => i };
-                        out = inline(&cx, out, text.slice(i + 1usize, label));
+                        out = inline(&mut cx, out, text.slice(i + 1usize, label));
                         i = end + 1usize;
                     },
                     None => {
-                        out = html(&cx, out, text.slice(i, i + 1usize));
+                        out = html(&mut cx, out, text.slice(i, i + 1usize));
                         i = i + 1usize;
                     },
                 }
@@ -215,15 +215,15 @@ fn inline(&cx: Domain!['k], out: Buffer!, text: Str['k]) -> Buffer! {
 
 // A summary as plain text, for the search index: without its backticks.
 forall 'k.
-fn plain(&cx: Domain!['k], text: Str['k]) -> Str['k] {
-    var out = Buffer!::new();
-    var i = 0usize;
+fn plain(&mut cx: Domain!['k], text: Str['k]) -> Str['k] {
+    let mut out = Buffer!::new();
+    let mut i = 0usize;
     while i < text.len() {
-        let c = text.byte_or_zero(&cx, i);
+        let c = text.byte_or_zero(&mut cx, i);
         if c != b'`' { out = out.write_byte(c); }
         i = i + 1usize;
     }
-    out.save(&cx)
+    out.save(&mut cx)
 }
 
 // A name to link in highlighted source: the bytes from `start` to `end`, the URL it links to, and
@@ -238,13 +238,13 @@ exposed struct Link {
 
 // `text` in a `<span>` of the token class `class`, a `<span>` to each line, the newlines between them.
 forall 'k.
-fn token(&cx: Domain!['k], out: Buffer!, class: Str['static], text: Str['k]) -> Buffer! {
-    var out = out;
-    var start = 0usize;
+fn token(&mut cx: Domain!['k], out: Buffer!, class: Str['static], text: Str['k]) -> Buffer! {
+    let mut out = out;
+    let mut start = 0usize;
     while start <= text.len() {
-        let end = match text.find_byte(&cx, b'\n', start) { Some(n) => n, None => text.len() };
+        let end = match text.find_byte(&mut cx, b'\n', start) { Some(n) => n, None => text.len() };
         if end > start {
-            out = html(&cx, out.put("<span class=\"tok-").put(class).put("\">"), text.slice(start, end)).put("</span>");
+            out = html(&mut cx, out.put("<span class=\"tok-").put(class).put("\">"), text.slice(start, end)).put("</span>");
         }
         if end < text.len() { out = out.write_byte(b'\n'); }
         start = end + 1usize;
@@ -253,11 +253,11 @@ fn token(&cx: Domain!['k], out: Buffer!, class: Str['static], text: Str['k]) -> 
 }
 
 forall 'k.
-fn quoted_end(&cx: Domain!['k], text: Str['k], start: usize, quote: u8) -> usize {
-    var end = start;
-    var closed = false;
+fn quoted_end(&mut cx: Domain!['k], text: Str['k], start: usize, quote: u8) -> usize {
+    let mut end = start;
+    let mut closed = false;
     while end < text.len() && !closed {
-        let c = text.byte_or_zero(&cx, end);
+        let c = text.byte_or_zero(&mut cx, end);
         if c == b'\\' { end = end + 2usize; }
         else {
             if c == quote { closed = true; }
@@ -277,91 +277,91 @@ fn hex_byte(c: u8) -> bool { digit(c) || (c >= b'a' && c <= b'f') || (c >= b'A' 
 // up to `dedent` spaces are left out. The result has a newline between lines and no element
 // across one.
 forall 'k.
-fn highlight(&cx: Domain!['k], text: Str['k], base: usize, links: ArenaVec[Link['k], 'k], dedent: usize) -> Buffer! {
-    var out = Buffer!::new();
-    var li = 0usize;
-    var i = 0usize;
+fn highlight(&mut cx: Domain!['k], text: Str['k], base: usize, links: ArenaVec[Link['k], 'k], dedent: usize) -> Buffer! {
+    let mut out = Buffer!::new();
+    let mut li = 0usize;
+    let mut i = 0usize;
     while i < text.len() {
-        let c = text.byte_or_zero(&cx, i);
-        let next = text.byte_or_zero(&cx, i + 1usize);
-        let after_word = i > 0usize && is_name_byte(text.byte_or_zero(&cx, i - 1usize));
+        let c = text.byte_or_zero(&mut cx, i);
+        let next = text.byte_or_zero(&mut cx, i + 1usize);
+        let after_word = i > 0usize && is_name_byte(text.byte_or_zero(&mut cx, i - 1usize));
         if c == b'/' && next == b'/' {
-            let end = match text.find_byte(&cx, b'\n', i) { Some(n) => n, None => text.len() };
-            out = token(&cx, out, "comment", text.slice(i, end));
+            let end = match text.find_byte(&mut cx, b'\n', i) { Some(n) => n, None => text.len() };
+            out = token(&mut cx, out, "comment", text.slice(i, end));
             i = end;
         } else if c == b'/' && next == b'*' {
-            let end = match text.find(&cx, lit(&cx, "*/"), i + 2usize) { Some(n) => n + 2usize, None => text.len() };
-            out = token(&cx, out, "comment", text.slice(i, end));
+            let end = match text.find(&mut cx, lit(&mut cx, "*/"), i + 2usize) { Some(n) => n + 2usize, None => text.len() };
+            out = token(&mut cx, out, "comment", text.slice(i, end));
             i = end;
         } else if c == b'"' {
-            let end = quoted_end(&cx, text, i + 1usize, b'"');
-            out = token(&cx, out, "string", text.slice(i, end));
+            let end = quoted_end(&mut cx, text, i + 1usize, b'"');
+            out = token(&mut cx, out, "string", text.slice(i, end));
             i = end;
         } else if !after_word && c == b'f' && next == b'"' {
-            let end = quoted_end(&cx, text, i + 2usize, b'"');
-            out = token(&cx, out, "string", text.slice(i, end));
+            let end = quoted_end(&mut cx, text, i + 2usize, b'"');
+            out = token(&mut cx, out, "string", text.slice(i, end));
             i = end;
         } else if !after_word && c == b'b' && next == b'\'' {
-            let end = quoted_end(&cx, text, i + 2usize, b'\'');
-            out = token(&cx, out, "string", text.slice(i, end));
+            let end = quoted_end(&mut cx, text, i + 2usize, b'\'');
+            out = token(&mut cx, out, "string", text.slice(i, end));
             i = end;
         } else if is_name_start(c) && !after_word {
-            while li < links.len(&cx) && links.at(&cx, li).start < base + i { li = li + 1usize; }
-            if li < links.len(&cx) && links.at(&cx, li).start == base + i {
-                let link = links.at(&cx, li);
-                out = out.put("<a class=\"sig-link sig-").write(&cx, link.kind).put("\" href=\"");
-                out = html(&cx, out, link.url).put("\">");
-                out = html(&cx, out, text.slice(i, link.end - base)).put("</a>");
+            while li < links.len(&mut cx) && links.at(&mut cx, li).start < base + i { li = li + 1usize; }
+            if li < links.len(&mut cx) && links.at(&mut cx, li).start == base + i {
+                let link = links.at(&mut cx, li);
+                out = out.put("<a class=\"sig-link sig-").write(&mut cx, link.kind).put("\" href=\"");
+                out = html(&mut cx, out, link.url).put("\">");
+                out = html(&mut cx, out, text.slice(i, link.end - base)).put("</a>");
                 i = link.end - base;
             } else {
-                var end = i + 1usize;
-                while end < text.len() && is_name_byte(text.byte_or_zero(&cx, end)) { end = end + 1usize; }
+                let mut end = i + 1usize;
+                while end < text.len() && is_name_byte(text.byte_or_zero(&mut cx, end)) { end = end + 1usize; }
                 let word = text.slice(i, end);
-                if is_keyword(&cx, word) {
-                    out = token(&cx, out, "keyword", word);
-                } else if is_prim(&cx, word) {
-                    out = token(&cx, out, "type", word);
+                if is_keyword(&mut cx, word) {
+                    out = token(&mut cx, out, "keyword", word);
+                } else if is_prim(&mut cx, word) {
+                    out = token(&mut cx, out, "type", word);
                 } else {
-                    if text.byte_or_zero(&cx, end) == b'!' && text.byte_or_zero(&cx, end + 1usize) != b'=' { end = end + 1usize; }
-                    out = html(&cx, out, text.slice(i, end));
+                    if text.byte_or_zero(&mut cx, end) == b'!' && text.byte_or_zero(&mut cx, end + 1usize) != b'=' { end = end + 1usize; }
+                    out = html(&mut cx, out, text.slice(i, end));
                 }
                 i = end;
             }
         } else if digit(c) && !after_word {
-            var end = i + 1usize;
+            let mut end = i + 1usize;
             if c == b'0' && (next == b'x' || next == b'b' || next == b'o') {
                 end = i + 2usize;
-                while end < text.len() && hex_byte(text.byte_or_zero(&cx, end)) { end = end + 1usize; }
+                while end < text.len() && hex_byte(text.byte_or_zero(&mut cx, end)) { end = end + 1usize; }
             } else {
-                while end < text.len() && (digit(text.byte_or_zero(&cx, end)) || text.byte_or_zero(&cx, end) == b'_') { end = end + 1usize; }
-                if text.byte_or_zero(&cx, end) == b'.' && digit(text.byte_or_zero(&cx, end + 1usize)) {
+                while end < text.len() && (digit(text.byte_or_zero(&mut cx, end)) || text.byte_or_zero(&mut cx, end) == b'_') { end = end + 1usize; }
+                if text.byte_or_zero(&mut cx, end) == b'.' && digit(text.byte_or_zero(&mut cx, end + 1usize)) {
                     end = end + 1usize;
-                    while end < text.len() && digit(text.byte_or_zero(&cx, end)) { end = end + 1usize; }
+                    while end < text.len() && digit(text.byte_or_zero(&mut cx, end)) { end = end + 1usize; }
                 }
             }
-            out = token(&cx, out, "number", text.slice(i, end));
-            var suffix = end;
-            while suffix < text.len() && is_name_byte(text.byte_or_zero(&cx, suffix)) { suffix = suffix + 1usize; }
-            if suffix > end && is_prim(&cx, text.slice(end, suffix)) {
-                out = token(&cx, out, "type", text.slice(end, suffix));
+            out = token(&mut cx, out, "number", text.slice(i, end));
+            let mut suffix = end;
+            while suffix < text.len() && is_name_byte(text.byte_or_zero(&mut cx, suffix)) { suffix = suffix + 1usize; }
+            if suffix > end && is_prim(&mut cx, text.slice(end, suffix)) {
+                out = token(&mut cx, out, "type", text.slice(end, suffix));
                 end = suffix;
             }
             i = end;
         } else if c == b'\n' {
             out = out.write_byte(b'\n');
             i = i + 1usize;
-            var skipped = 0usize;
-            while skipped < dedent && text.byte_or_zero(&cx, i) == b' ' {
+            let mut skipped = 0usize;
+            while skipped < dedent && text.byte_or_zero(&mut cx, i) == b' ' {
                 i = i + 1usize;
                 skipped = skipped + 1usize;
             }
         } else {
-            var end = i + 1usize;
-            while end < text.len() && !is_name_byte(text.byte_or_zero(&cx, end)) && text.byte_or_zero(&cx, end) != b'\n'
-                && text.byte_or_zero(&cx, end) != b'/' && text.byte_or_zero(&cx, end) != b'"' {
+            let mut end = i + 1usize;
+            while end < text.len() && !is_name_byte(text.byte_or_zero(&mut cx, end)) && text.byte_or_zero(&mut cx, end) != b'\n'
+                && text.byte_or_zero(&mut cx, end) != b'/' && text.byte_or_zero(&mut cx, end) != b'"' {
                 end = end + 1usize;
             }
-            out = html(&cx, out, text.slice(i, end));
+            out = html(&mut cx, out, text.slice(i, end));
             i = end;
         }
     }
@@ -372,20 +372,20 @@ fn highlight(&cx: Domain!['k], text: Str['k], base: usize, links: ArenaVec[Link[
 // number of the first line rather than 0; a final newline adds no line. Every line starts with `<`,
 // so that Krayon's Markdown keeps it as HTML.
 forall 'k.
-fn lines(&cx: Domain!['k], body: Str['k], first: u32) -> Buffer! {
-    var out = Buffer!::new();
-    var start = 0usize;
-    var n = first;
-    let end_all = if body.ends_with(&cx, lit(&cx, "\n")) { body.len() - 1usize } else { body.len() };
+fn lines(&mut cx: Domain!['k], body: Str['k], first: u32) -> Buffer! {
+    let mut out = Buffer!::new();
+    let mut start = 0usize;
+    let mut n = first;
+    let end_all = if body.ends_with(&mut cx, lit(&mut cx, "\n")) { body.len() - 1usize } else { body.len() };
     while start <= end_all {
-        let end = match body.find_byte(&cx, b'\n', start) {
+        let end = match body.find_byte(&mut cx, b'\n', start) {
             Some(at) => if at < end_all { at } else { end_all },
             None => end_all,
         };
         if start > 0usize { out = out.write_byte(b'\n'); }
         out = out.put("<span class=\"line\"");
         if first > 0u32 { out = out.put(" id=\"L").put(n).put("\""); }
-        out = out.put(">").write(&cx, body.slice(start, end)).put("</span>");
+        out = out.put(">").write(&mut cx, body.slice(start, end)).put("</span>");
         start = end + 1usize;
         n = n + 1u32;
     }

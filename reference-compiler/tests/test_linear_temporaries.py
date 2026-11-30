@@ -47,7 +47,7 @@ fn main() -> i32 {
 
     def test_assignment_diagnostic_points_to_assignment(self):
         source = PREFIX + '''fn main() -> i32 {
-    var t = make(7u32);
+    let mut t = make(7u32);
     t = make(
         9u32
     );
@@ -90,8 +90,8 @@ fn main() -> i32 {
 
     def test_temporary_root_does_not_alias_a_parameter(self):
         self.run_source('''fn add(a: u32, b: u32) -> u32 { a + b }
-            fn f(&t0: u32) -> u32 { add(1u32, 2u32) + t0 }
-            fn main() -> i32 { var n = 7u32; (f(&n) as i32) }
+            fn f(&mut t0: u32) -> u32 { add(1u32, 2u32) + t0 }
+            fn main() -> i32 { let mut n = 7u32; (f(&mut n) as i32) }
             ''', 10)
 
     def test_copy_expression_results_may_be_discarded(self):
@@ -102,8 +102,8 @@ fn main() -> i32 {
         from kursal.kurs import parse_program
         for signature, locals_, params in (
             ('()', '(locals (&x u32) (&x u32))', '()'),
-            ('(u32)', '(locals (&x u32))', '((&x u32))'),
-            ('(u32 u32)', '', '((&x u32) (&x u32))'),
+            ('((&mut u32))', '(locals (&x u32))', '((&x u32))'),
+            ('((&mut u32) (&mut u32))', '', '((&x u32) (&x u32))'),
         ):
             with self.subTest(params=params, locals=locals_), self.assertRaisesRegex(CheckError, 'duplicate_place_root'):
                 check_program(parse_program('(fun f u32 ' + signature + ' ' + locals_ +

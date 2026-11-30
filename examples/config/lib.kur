@@ -28,8 +28,8 @@ use toml::value::{TomlValue, line_column};
 
 // The value at `key` of `table`, or `None` when it has none.
 forall 'k.
-fn setting(&cx: Domain!['k], table: ArenaMap[Str['k], TomlValue['k], 'k], key: Str['static]) -> Option[TomlValue['k]] {
-    table.get(&cx, Str::from_static(&cx, key))
+fn setting(&mut cx: Domain!['k], table: ArenaMap[Str['k], TomlValue['k], 'k], key: Str['static]) -> Option[TomlValue['k]] {
+    table.get(&mut cx, Str::from_static(&mut cx, key))
 }
 
 // The message for a setting of the wrong type.
@@ -40,36 +40,36 @@ fn wrong_type(value: TomlValue['k], key: Str['static], wanted: Str['static]) -> 
 
 // The settings in `root` as the lines to print, or why they cannot be used.
 forall 'k.
-fn settings(&cx: Domain!['k], root: ArenaMap[Str['k], TomlValue['k], 'k]) -> Result[Buffer!, Buffer!] {
-    let name = match setting(&cx, root, "name") {
-        None => Str::from_static(&cx, "unnamed"),
+fn settings(&mut cx: Domain!['k], root: ArenaMap[Str['k], TomlValue['k], 'k]) -> Result[Buffer!, Buffer!] {
+    let name = match setting(&mut cx, root, "name") {
+        None => Str::from_static(&mut cx, "unnamed"),
         Some(value) => match value.as_string() {
             Some(s) => s,
             None => return Result::Err.(wrong_type(value, "name", "a string")),
         },
     };
-    let server = match setting(&cx, root, "server") {
-        None => ArenaMap::new(&cx),
+    let server = match setting(&mut cx, root, "server") {
+        None => ArenaMap::new(&mut cx),
         Some(value) => match value.as_table() {
             Some(t) => t,
             None => return Result::Err.(wrong_type(value, "server", "a table")),
         },
     };
-    let host = match setting(&cx, server, "host") {
-        None => Str::from_static(&cx, "localhost"),
+    let host = match setting(&mut cx, server, "host") {
+        None => Str::from_static(&mut cx, "localhost"),
         Some(value) => match value.as_string() {
             Some(s) => s,
             None => return Result::Err.(wrong_type(value, "server.host", "a string")),
         },
     };
-    let port = match setting(&cx, server, "port") {
+    let port = match setting(&mut cx, server, "port") {
         None => 80i64,
         Some(value) => match value.as_integer() {
             Some(n) => n,
             None => return Result::Err.(wrong_type(value, "server.port", "an integer")),
         },
     };
-    let debug = match setting(&cx, server, "debug") {
+    let debug = match setting(&mut cx, server, "debug") {
         None => false,
         Some(value) => match value.as_bool() {
             Some(b) => b,
@@ -77,7 +77,7 @@ fn settings(&cx: Domain!['k], root: ArenaMap[Str['k], TomlValue['k], 'k]) -> Res
         },
     };
     let mode = if debug { "on" } else { "off" };
-    Result::Ok.(Buffer!::new().put("name: ").write(&cx, name).put("\nserver: ").write(&cx, host)
+    Result::Ok.(Buffer!::new().put("name: ").write(&mut cx, name).put("\nserver: ").write(&mut cx, host)
         .put(":").put(port).put("\ndebug: ").put(mode).put("\n"))
 }
 
@@ -93,14 +93,14 @@ fn main() -> i32 {
             return 1;
         },
     };
-    var exists 'k. cx = Domain!::new(hash_seed());
-    let source = text.save(&cx);
-    let report = match parse(&cx, source) {
+    let mut exists 'k. cx = Domain!::new(hash_seed());
+    let source = text.save(&mut cx);
+    let report = match parse(&mut cx, source) {
         Err(e) => {
-            let (line, column) = line_column(&cx, source, e.offset);
+            let (line, column) = line_column(&mut cx, source, e.offset);
             Result::Err.(f"config: line {line}, column {column}: {e.message}\n")
         },
-        Ok(root) => settings(&cx, root),
+        Ok(root) => settings(&mut cx, root),
     };
     cx.dispose();
     match report {

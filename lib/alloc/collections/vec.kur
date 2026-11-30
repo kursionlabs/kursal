@@ -162,22 +162,22 @@ impl Vec![T, 'k] {
 
     /// How many elements the vec holds. The length is the vec's own field,
     /// not a read of its storage, so no capability is presented.
-    fn len(&self) -> usize {
+    fn len(&mut self) -> usize {
         let { alloc: a, back: bk, buf: r, len: n, cap: c } = self;
         self = Vec!.{ alloc: a, back: bk, buf: r, len: n, cap: c };
         n
     }
 
     /// Whether the vec holds no elements.
-    fn is_empty(&self) -> bool {
-        &self.len() == 0usize
+    fn is_empty(&mut self) -> bool {
+        &mut self.len() == 0usize
     }
 
     /// A `Ref` to element `i`, or `None` when `i >= len`. Checked against
     /// `len`, not `cap`: the slots between them are allocated but
     /// uninitialized, and a `Ref` into one would let `Ref::copy` read an
     /// uninitialized `T`.
-    fn get_ref(&self, &tag: Exclusive!['k], i: usize) -> Option[Ref[T, 'k]] {
+    fn get_ref(&mut self, &mut tag: Exclusive!['k], i: usize) -> Option[Ref[T, 'k]] {
         let { alloc: a, back: bk, buf: r, len: n, cap: c } = self;
         let (p, m) = r.into_parts();
         let out: Option[Ref[T, 'k]] = if i < n {
@@ -196,7 +196,7 @@ impl Vec![T, 'k] {
     /// brand. A later `push`/`pop` returns a different brand, so the checker
     /// rejects any use of this `Slice`, or a `Ref` from it, against the vec's
     /// later state.
-    fn as_slice(&self, &tag: Exclusive!['k]) -> Slice[T, 'k] {
+    fn as_slice(&mut self, &mut tag: Exclusive!['k]) -> Slice[T, 'k] {
         let { alloc: a, back: bk, buf: r, len: n, cap: c } = self;
         let (p, m) = r.into_parts();
         // `unsafe`: `n` is this vec's maintained length invariant, not a
@@ -239,15 +239,15 @@ impl Vec![T, 'k] {
     /// (`core::process::trap`) when `i` is past the length. Rebrands as
     /// `push` does.
     fn insert(self, tag: Exclusive!['k], i: usize, val: T) -> exists '2. (Exclusive!['2], Vec![T, '2]) {
-        var vec = self;
-        if i > &vec.len() {
+        let mut vec = self;
+        if i > &mut vec.len() {
             trap();
         }
         let exists '2. (tag, v) = vec.push(tag, val);
         let { alloc: a, back: bk, buf: r, len: n, cap: c } = v;
         let (p, m) = r.into_parts();
         // Indices below `n` are this vector's initialized elements.
-        var j = n - 1usize;
+        let mut j = n - 1usize;
         while j > i {
             unsafe swap_at[T](p, j - 1usize, j);
             j = j - 1usize;
@@ -262,7 +262,7 @@ impl Vec![T, 'k] {
         let { alloc: a, back: bk, buf: r, len: n, cap: c } = self;
         let (p, m) = r.into_parts();
         // Indices below `n` are this vector's initialized elements.
-        var j = i;
+        let mut j = i;
         while j + 1usize < n {
             unsafe swap_at[T](p, j, j + 1usize);
             j = j + 1usize;
@@ -279,7 +279,7 @@ impl Vec![T, 'k] {
     /// (`core::process::trap`) when either is out of range. Moves only, so
     /// any `T`, and no rebranding: a `Ref` to an index names what is there
     /// now.
-    fn swap(&self, &tag: Exclusive!['k], i: usize, j: usize) {
+    fn swap(&mut self, &mut tag: Exclusive!['k], i: usize, j: usize) {
         let { alloc: a, back: bk, buf: r, len: n, cap: c } = self;
         let (p, m) = r.into_parts();
         if i >= n || j >= n {
@@ -291,11 +291,11 @@ impl Vec![T, 'k] {
     }
 
     /// Reverses the order of the elements, by moves, as `swap` does.
-    fn reverse(&self, &tag: Exclusive!['k]) {
+    fn reverse(&mut self, &mut tag: Exclusive!['k]) {
         let { alloc: a, back: bk, buf: r, len: n, cap: c } = self;
         let (p, m) = r.into_parts();
-        var i = 0usize;
-        var j = n;
+        let mut i = 0usize;
+        let mut j = n;
         // `i < j - 1` keeps both indices below `n`, inside the elements.
         while i + 1usize < j {
             j = j - 1usize;
@@ -315,7 +315,7 @@ impl Vec![T, 'k] {
     fn dispose_with(self, tag: Exclusive!['k], f: fn(T) -> ()) -> () {
         let { alloc: a, back: bk, buf: r, len: n, cap: c } = self;
         let (p, m) = r.into_parts();
-        var i = 0usize;
+        let mut i = 0usize;
         while i < n {
             let ep = unsafe offset(p, i);
             let v = unsafe *ep;
@@ -386,8 +386,8 @@ unsafe fn swap_at(p: *T, i: usize, j: usize) -> () {
 /// which nothing else touches during the call.
 forall T, Env where Copy[Env], Sized[T].
 unsafe fn sift_down(p: *T, root: usize, end: usize, cmp: closure[Env](T, T) -> (T, T, Order)) -> () {
-    var at = root;
-    var going = true;
+    let mut at = root;
+    let mut going = true;
     while going {
         let child = at * 2usize + 1usize;
         if child >= end {
@@ -416,16 +416,16 @@ impl Vec![T, 'k] {
     /// Sorts the elements so `cmp` never says a later one orders before an
     /// earlier one. Not stable; any `T`.
     forall Env where Copy[Env].
-    fn sort_unstable_by(&self, &tag: Exclusive!['k], cmp: closure[Env](T, T) -> (T, T, Order)) {
+    fn sort_unstable_by(&mut self, &mut tag: Exclusive!['k], cmp: closure[Env](T, T) -> (T, T, Order)) {
         let { alloc: a, back: bk, buf: r, len: n, cap: c } = self;
         let (p, m) = r.into_parts();
         // Indices below `n` are inside the elements this vector owns.
-        var i = n / 2usize;
+        let mut i = n / 2usize;
         while i > 0usize {
             i = i - 1usize;
             let u = unsafe sift_down(p, i, n, cmp);
         }
-        var end = n;
+        let mut end = n;
         while end > 1usize {
             end = end - 1usize;
             let u1 = unsafe swap_at[T](p, 0usize, end);
@@ -438,8 +438,8 @@ impl Vec![T, 'k] {
 forall T, 'k where Ord[T, T], Sized[T].
 impl Vec![T, 'k] {
     /// Sorts the elements in ascending `Ord` order. Not stable; any `T`.
-    fn sort_unstable(&self, &tag: Exclusive!['k]) {
-        &self.sort_unstable_by(&tag, |a: T, b: T| Ord[T, T]::cmp(a, b))
+    fn sort_unstable(&mut self, &mut tag: Exclusive!['k]) {
+        &mut self.sort_unstable_by(&mut tag, |a: T, b: T| Ord[T, T]::cmp(a, b))
     }
 }
 
@@ -448,7 +448,7 @@ impl Vec![T, 'k] {
     /// Sorts, stably, by `cmp`, which is lent the context `cx` for each
     /// comparison, so the order may read a domain the elements point into.
     forall C, Env where Copy[Env].
-    fn sort_by(&self, &tag: Exclusive!['k], &cx: C, cmp: closure[Env](&_: C, T, T) -> Order) {
+    fn sort_by(&mut self, &mut tag: Exclusive!['k], &mut cx: C, cmp: closure[Env](&mut _: C, T, T) -> Order) {
         let { alloc: a, back: bk, buf: r, len: n, cap: c } = self;
         let (p, m) = r.into_parts();
         let size = sizeof[T]();
@@ -460,11 +460,11 @@ impl Vec![T, 'k] {
         let scratch = unsafe (raw as *T);
         // Indices below `n` are inside this vector's elements and inside
         // the scratch block, and the two do not overlap.
-        var src = p;
-        var dst = scratch;
-        var width = 1usize;
+        let mut src = p;
+        let mut dst = scratch;
+        let mut width = 1usize;
         while width < n {
-            unsafe merge_runs(&cx, src, dst, n, width, cmp);
+            unsafe merge_runs(&mut cx, src, dst, n, width, cmp);
             let t = src;
             src = dst;
             dst = t;
@@ -472,7 +472,7 @@ impl Vec![T, 'k] {
         }
         // An odd number of passes left the sorted elements in the scratch.
         if unsafe (src as usize) != unsafe (p as usize) {
-            var i = 0usize;
+            let mut i = 0usize;
             while i < n {
                 unsafe *(unsafe offset(p, i)) = unsafe *(unsafe offset(scratch, i));
                 i = i + 1usize;
@@ -486,9 +486,9 @@ impl Vec![T, 'k] {
 forall T, 'k where Copy[T], Ord[T, T], Sized[T].
 impl Vec![T, 'k] {
     /// Sorts the elements in ascending `Ord` order, stably.
-    fn sort(&self, &tag: Exclusive!['k]) {
-        var none = ();
-        &self.sort_by(&tag, &none, |&none, a: T, b: T| {
+    fn sort(&mut self, &mut tag: Exclusive!['k]) {
+        let mut none = ();
+        &mut self.sort_by(&mut tag, &mut none, |&mut none, a: T, b: T| {
             let (x, y, order) = Ord[T, T]::cmp(a, b);
             order
         })
@@ -498,17 +498,17 @@ impl Vec![T, 'k] {
 forall T, 'k where Copy[T], Sized[T].
 impl Vec![T, 'k] {
     /// A copy of element `i`, or `None` when it is out of range.
-    fn get(&self, &tag: Exclusive!['k], i: usize) -> Option[T] {
-        match &self.get_ref(&tag, i) {
-            Some(r) => Option::Some.(r.copy(&tag)),
+    fn get(&mut self, &mut tag: Exclusive!['k], i: usize) -> Option[T] {
+        match &mut self.get_ref(&mut tag, i) {
+            Some(r) => Option::Some.(r.copy(&mut tag)),
             None => Option::None,
         }
     }
 
     /// A copy of element `i`; stops the program (`core::process::trap`)
     /// when it is out of range. `get` is the form for an index that may miss.
-    fn at(&self, &tag: Exclusive!['k], i: usize) -> T {
-        match &self.get(&tag, i) {
+    fn at(&mut self, &mut tag: Exclusive!['k], i: usize) -> T {
+        match &mut self.get(&mut tag, i) {
             Some(v) => v,
             None => trap(),
         }
@@ -553,20 +553,20 @@ impl OwnedVec![T] {
     }
 
     /// How many elements the vector holds.
-    fn len(&self) -> usize {
-        var exists 'k. (tag, v) = self.inner;
-        let n = &v.len();
+    fn len(&mut self) -> usize {
+        let mut exists 'k. (tag, v) = self.inner;
+        let n = &mut v.len();
         self = OwnedVec!.{ inner: pack 'k. (tag, v) };
         n
     }
 
     /// Whether the vector holds no elements.
-    fn is_empty(&self) -> bool {
-        &self.len() == 0usize
+    fn is_empty(&mut self) -> bool {
+        &mut self.len() == 0usize
     }
 
     /// Adds `val` at the end.
-    fn push(&self, val: T) {
+    fn push(&mut self, val: T) {
         let exists 'k. (tag, v) = self.inner;
         let exists '2. (tag, v) = v.push(tag, val);
         self = OwnedVec!.{ inner: pack '2. (tag, v) };
@@ -574,7 +574,7 @@ impl OwnedVec![T] {
 
     /// Removes the last element and hands it back, or `None` when there is
     /// none.
-    fn pop(&self) -> Option[T] {
+    fn pop(&mut self) -> Option[T] {
         let exists 'k. (tag, v) = self.inner;
         let exists '2. (tag, v, popped) = v.pop(tag);
         self = OwnedVec!.{ inner: pack '2. (tag, v) };
@@ -584,7 +584,7 @@ impl OwnedVec![T] {
     /// Puts `val` at index `i`, moving the elements from `i` on one place
     /// up; stops the program when `i` is past the length
     /// (`Vec!::insert`).
-    fn insert(&self, i: usize, val: T) {
+    fn insert(&mut self, i: usize, val: T) {
         let exists 'k. (tag, v) = self.inner;
         let exists '2. (tag, v) = v.insert(tag, i, val);
         self = OwnedVec!.{ inner: pack '2. (tag, v) };
@@ -592,7 +592,7 @@ impl OwnedVec![T] {
 
     /// Takes the element at index `i` out, moving the ones after it one
     /// place down, or `None` when `i` is out of range (`Vec!::remove`).
-    fn remove(&self, i: usize) -> Option[T] {
+    fn remove(&mut self, i: usize) -> Option[T] {
         let exists 'k. (tag, v) = self.inner;
         let exists '2. (tag, v, removed) = v.remove(tag, i);
         self = OwnedVec!.{ inner: pack '2. (tag, v) };
@@ -601,16 +601,16 @@ impl OwnedVec![T] {
 
     /// Exchanges the elements at `i` and `j`; stops the program when either
     /// is out of range (`Vec!::swap`).
-    fn swap(&self, i: usize, j: usize) {
-        var exists 'k. (tag, v) = self.inner;
-        &v.swap(&tag, i, j);
+    fn swap(&mut self, i: usize, j: usize) {
+        let mut exists 'k. (tag, v) = self.inner;
+        &mut v.swap(&mut tag, i, j);
         self = OwnedVec!.{ inner: pack 'k. (tag, v) };
     }
 
     /// Reverses the order of the elements (`Vec!::reverse`).
-    fn reverse(&self) {
-        var exists 'k. (tag, v) = self.inner;
-        &v.reverse(&tag);
+    fn reverse(&mut self) {
+        let mut exists 'k. (tag, v) = self.inner;
+        &mut v.reverse(&mut tag);
         self = OwnedVec!.{ inner: pack 'k. (tag, v) };
     }
 
@@ -618,12 +618,12 @@ impl OwnedVec![T] {
     /// back with a result. `None` when `i` is out of range, in which case `f`
     /// is dropped uncalled, so what it captures must be `Copy`.
     forall Ret, Env where Copy[Env].
-    fn with(&self, i: usize, f: closure[Env](T) -> (T, Ret)) -> Option[Ret] {
-        var exists 'k. (tag, v) = self.inner;
-        let slot = &v.get_ref(&tag, i);
+    fn with(&mut self, i: usize, f: closure[Env](T) -> (T, Ret)) -> Option[Ret] {
+        let mut exists 'k. (tag, v) = self.inner;
+        let slot = &mut v.get_ref(&mut tag, i);
         let (tag, result) = match slot {
             Some(r) => {
-                let ret = r.with(&tag, f);
+                let ret = r.with(&mut tag, f);
                 (tag, Option::Some.(ret))
             },
             None => (tag, Option::None),
@@ -636,12 +636,12 @@ impl OwnedVec![T] {
     /// and nothing is copied out or back. `None` when `i` is out of range, in
     /// which case `f` is dropped uncalled, so what it captures must be `Copy`.
     forall Ret, Env where Copy[Env].
-    fn update(&self, i: usize, f: closure[Env](&_: T) -> Ret) -> Option[Ret] {
-        var exists 'k. (tag, v) = self.inner;
-        let slot = &v.get_ref(&tag, i);
+    fn update(&mut self, i: usize, f: closure[Env](&mut _: T) -> Ret) -> Option[Ret] {
+        let mut exists 'k. (tag, v) = self.inner;
+        let slot = &mut v.get_ref(&mut tag, i);
         let (tag, result) = match slot {
             Some(r) => {
-                let ret = r.update(&tag, f);
+                let ret = r.update(&mut tag, f);
                 (tag, Option::Some.(ret))
             },
             None => (tag, Option::None),
@@ -654,12 +654,12 @@ impl OwnedVec![T] {
     /// beside it: `update`, with the linear values `f` works on, which it
     /// cannot capture. Bundle several into one struct.
     forall C, Ret, Env where Copy[Env].
-    fn update_in(&self, i: usize, &cx: C, f: closure[Env](&_: T, &_: C) -> Ret) -> Option[Ret] {
-        var exists 'k. (tag, v) = self.inner;
-        let slot = &v.get_ref(&tag, i);
+    fn update_in(&mut self, i: usize, &mut cx: C, f: closure[Env](&mut _: T, &mut _: C) -> Ret) -> Option[Ret] {
+        let mut exists 'k. (tag, v) = self.inner;
+        let slot = &mut v.get_ref(&mut tag, i);
         let (tag, result) = match slot {
             Some(r) => {
-                let ret = r.update_in(&tag, &cx, f);
+                let ret = r.update_in(&mut tag, &mut cx, f);
                 (tag, Option::Some.(ret))
             },
             None => (tag, Option::None),
@@ -671,9 +671,9 @@ impl OwnedVec![T] {
     /// Sorts the elements so `cmp` never says a later one orders before an
     /// earlier one. Not stable; any `T`.
     forall Env where Copy[Env].
-    fn sort_unstable_by(&self, cmp: closure[Env](T, T) -> (T, T, Order)) {
-        var exists 'k. (tag, v) = self.inner;
-        &v.sort_unstable_by(&tag, cmp);
+    fn sort_unstable_by(&mut self, cmp: closure[Env](T, T) -> (T, T, Order)) {
+        let mut exists 'k. (tag, v) = self.inner;
+        &mut v.sort_unstable_by(&mut tag, cmp);
         self = OwnedVec!.{ inner: pack 'k. (tag, v) };
     }
 
@@ -688,9 +688,9 @@ impl OwnedVec![T] {
 forall T where Ord[T, T], Sized[T].
 impl OwnedVec![T] {
     /// Sorts the elements in ascending `Ord` order. Not stable; any `T`.
-    fn sort_unstable(&self) {
-        var exists 'k. (tag, v) = self.inner;
-        &v.sort_unstable(&tag);
+    fn sort_unstable(&mut self) {
+        let mut exists 'k. (tag, v) = self.inner;
+        &mut v.sort_unstable(&mut tag);
         self = OwnedVec!.{ inner: pack 'k. (tag, v) };
     }
 }
@@ -698,9 +698,9 @@ impl OwnedVec![T] {
 forall T where Copy[T], Ord[T, T], Sized[T].
 impl OwnedVec![T] {
     /// Sorts the elements in ascending `Ord` order, stably.
-    fn sort(&self) {
-        var exists 'k. (tag, v) = self.inner;
-        &v.sort(&tag);
+    fn sort(&mut self) {
+        let mut exists 'k. (tag, v) = self.inner;
+        &mut v.sort(&mut tag);
         self = OwnedVec!.{ inner: pack 'k. (tag, v) };
     }
 }
@@ -708,12 +708,12 @@ impl OwnedVec![T] {
 forall T where Copy[T], Sized[T].
 impl OwnedVec![T] {
     /// A copy of element `i`, or `None` when it is out of range.
-    fn get(&self, i: usize) -> Option[T] {
-        var exists 'k. (tag, v) = self.inner;
-        let slot = &v.get_ref(&tag, i);
+    fn get(&mut self, i: usize) -> Option[T] {
+        let mut exists 'k. (tag, v) = self.inner;
+        let slot = &mut v.get_ref(&mut tag, i);
         let (tag, value) = match slot {
             Some(r) => {
-                let value = r.copy(&tag);
+                let value = r.copy(&mut tag);
                 (tag, Option::Some.(value))
             },
             None => (tag, Option::None),
@@ -724,32 +724,32 @@ impl OwnedVec![T] {
 
     /// A copy of element `i`; stops the program (`core::process::trap`)
     /// when it is out of range. `get` is the form for an index that may miss.
-    fn at(&self, i: usize) -> T {
-        match &self.get(i) {
+    fn at(&mut self, i: usize) -> T {
+        match &mut self.get(i) {
             Some(v) => v,
             None => trap(),
         }
     }
 
     /// A copy of the first element, or `None` when there is none.
-    fn first(&self) -> Option[T] {
-        &self.get(0usize)
+    fn first(&mut self) -> Option[T] {
+        &mut self.get(0usize)
     }
 
     /// A copy of the last element, or `None` when there is none.
-    fn last(&self) -> Option[T] {
-        let n = &self.len();
-        if n == 0usize { Option::None } else { &self.get(n - 1usize) }
+    fn last(&mut self) -> Option[T] {
+        let n = &mut self.len();
+        if n == 0usize { Option::None } else { &mut self.get(n - 1usize) }
     }
 
     /// Puts `value` at `i`, dropping the element there; stops the program
     /// when `i` is out of range.
-    fn set(&self, i: usize, value: T) {
-        var exists 'k. (tag, v) = self.inner;
-        let slot = &v.get_ref(&tag, i);
+    fn set(&mut self, i: usize, value: T) {
+        let mut exists 'k. (tag, v) = self.inner;
+        let slot = &mut v.get_ref(&mut tag, i);
         let tag = match slot {
             Some(r) => {
-                r.set(&tag, value);
+                r.set(&mut tag, value);
                 tag
             },
             None => trap(),
@@ -762,9 +762,9 @@ forall T where Disposable[T -> ()], Sized[T].
 impl OwnedVec![T] {
     /// Keeps the first `len` elements, disposing of the rest; nothing
     /// changes when there are no more than `len`.
-    fn truncate(&self, len: usize) {
-        while &self.len() > len {
-            let unit = match &self.pop() {
+    fn truncate(&mut self, len: usize) {
+        while &mut self.len() > len {
+            let unit = match &mut self.pop() {
                 Some(v) => v.dispose(),
                 None => (),
             };
@@ -772,19 +772,19 @@ impl OwnedVec![T] {
     }
 
     /// Disposes of every element, keeping the room.
-    fn clear(&self) {
-        &self.truncate(0usize);
+    fn clear(&mut self) {
+        &mut self.truncate(0usize);
     }
 }
 
 forall T where Copy[T], Eq[T, T], Sized[T].
 impl OwnedVec![T] {
     /// Whether some element equals `value` (`Eq`).
-    fn contains(&self, value: T) -> bool {
-        var i = 0usize;
-        var found = false;
-        while !found && i < &self.len() {
-            let (a, b, same) = Eq[T, T]::eq(&self.at(i), value);
+    fn contains(&mut self, value: T) -> bool {
+        let mut i = 0usize;
+        let mut found = false;
+        while !found && i < &mut self.len() {
+            let (a, b, same) = Eq[T, T]::eq(&mut self.at(i), value);
             found = same;
             i = i + 1usize;
         }
@@ -797,9 +797,9 @@ impl OwnedVec![T] {
     /// Sorts, stably, by `cmp`, which is lent the context `cx` for each
     /// comparison (`Vec!::sort_by`).
     forall C, Env where Copy[Env].
-    fn sort_by(&self, &cx: C, cmp: closure[Env](&_: C, T, T) -> Order) {
-        var exists 'k. (tag, v) = self.inner;
-        &v.sort_by(&tag, &cx, cmp);
+    fn sort_by(&mut self, &mut cx: C, cmp: closure[Env](&mut _: C, T, T) -> Order) {
+        let mut exists 'k. (tag, v) = self.inner;
+        &mut v.sort_by(&mut tag, &mut cx, cmp);
         self = OwnedVec!.{ inner: pack 'k. (tag, v) };
     }
 }
@@ -835,12 +835,12 @@ impl VecIter![T, 'k] {
 /// The vec's elements in order, copied out under its capability.
 forall T, 'k where Copy[T], Sized[T].
 instance Iterator[VecIter![T, 'k] -> T] {
-    fn next(&it: VecIter![T, 'k]) -> Option[T] {
-        var { vec, tag, index } = it;
-        let slot = &vec.get_ref(&tag, index);
+    fn next(&mut it: VecIter![T, 'k]) -> Option[T] {
+        let mut { vec, tag, index } = it;
+        let slot = &mut vec.get_ref(&mut tag, index);
         let (tag, item) = match slot {
             Some(r) => {
-                let value = r.copy(&tag);
+                let value = r.copy(&mut tag);
                 (tag, Option::Some.(value))
             },
             None => (tag, Option::None),
@@ -882,9 +882,9 @@ impl OwnedVecIter![T] {
 /// The vector's elements in order, copied out.
 forall T where Copy[T], Sized[T].
 instance Iterator[OwnedVecIter![T] -> T] {
-    fn next(&it: OwnedVecIter![T]) -> Option[T] {
-        var { vec, index } = it;
-        let item = &vec.get(index);
+    fn next(&mut it: OwnedVecIter![T]) -> Option[T] {
+        let mut { vec, index } = it;
+        let item = &mut vec.get(index);
         let next_index = match item {
             Some(_v) => index + 1usize,
             None => index,
@@ -899,10 +899,10 @@ forall I, T where Iterator[I -> T], Sized[T].
 impl I {
     /// The iterator's remaining items, in order, in a new vector.
     fn collect_vec(self) -> (I, OwnedVec![T]) {
-        var it = self;
-        var out = OwnedVec!::new[T]();
-        for x in &it {
-            &out.push(x);
+        let mut it = self;
+        let mut out = OwnedVec!::new[T]();
+        for x in &mut it {
+            &mut out.push(x);
         }
         (it, out)
     }

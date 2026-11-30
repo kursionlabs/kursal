@@ -110,10 +110,11 @@ class Sig:
     premises: tuple[C.Premise, ...]
     pnames: tuple[str, ...]          # parameter names
     ptypes: tuple[C.Type, ...]
-    places: frozenset[int]      # indices of `&` parameters
+    places: frozenset[int]      # indices of `&` and `&mut` parameters
     ret: C.Type
     unsafe: bool = False
     module: Optional[C.ModuleId] = None
+    shared: frozenset[int] = frozenset()      # indices of `&` parameters, lent shared
 
 
 @dataclass
@@ -376,7 +377,8 @@ class Signatures:
                 return C.Array(self.type(elem, scope), self.array_length(length))
             case S.TFn(params=params, ret=ret, unsafe=unsafe):
                 return C.Fn(tuple(self.type(p, scope) for _, p in params), self.type(ret, scope),
-                            unsafe=unsafe, places=frozenset(i for i, (lend, _) in enumerate(params) if lend))
+                            unsafe=unsafe, places=frozenset(i for i, (lend, _) in enumerate(params) if lend),
+                            shared=frozenset(i for i, (lend, _) in enumerate(params) if lend == "&"))
             case S.TClosure(env=env, params=params, ret=ret):
                 if env is not None:
                     environment = self.type(env, scope)
@@ -388,7 +390,8 @@ class Signatures:
                 else:
                     fail("a closure type needs [Env] outside a parameter list")
                 code = C.Fn((environment, *(self.type(p, scope) for _, p in params)), self.type(ret, scope),
-                            places=frozenset(i + 1 for i, (lend, _) in enumerate(params) if lend))
+                            places=frozenset(i + 1 for i, (lend, _) in enumerate(params) if lend),
+                            shared=frozenset(i + 1 for i, (lend, _) in enumerate(params) if lend == "&"))
                 return C.Struct((("env", environment), ("code", code)))
             case S.TExists(brands=brands, body=body):
                 labels = tuple(b[1:] for b in brands)
@@ -582,7 +585,7 @@ class Signatures:
         outer = tuple(C.Param(p.name, C.COPY) if p.name in copied and p.kind == C.ANY else p for p in outer)
         scope.kinds.update({p.name: p.kind for p in outer if p.kind != C.BRAND})
         scope.implicit = []
-        pnames, ptypes, places = [], [], set()
+        pnames, ptypes, places, shared = [], [], set(), set()
         for k, p in enumerate(node.params):
             if p.type is None:
                 if p.name != "self" or not isinstance(decl, Decl) or decl.kind != "method":
@@ -596,6 +599,8 @@ class Signatures:
             pnames.append(p.name)
             if p.lend:
                 places.add(k)
+            if p.lend == "&":
+                shared.add(k)
         implicit = tuple(scope.implicit)
         scope.implicit = None
         ret = C.UNIT if node.ret is None else self.type(node.ret, scope)
@@ -605,7 +610,7 @@ class Signatures:
         return Sig(name, decl if isinstance(decl, Decl) else None,
                    outer + params + implicit, outer_premises + premises, tuple(pnames), tuple(ptypes),
                    frozenset(places), ret, node.unsafe if isinstance(node, S.Fn) else True,
-                   decl.module if isinstance(decl, Decl) else None)
+                   decl.module if isinstance(decl, Decl) else None, frozenset(shared))
 
     def trait(self, decl: Decl) -> C.Trait:
         node = decl.node
@@ -622,7 +627,7 @@ class Signatures:
             sig = self.signature(m, outer_scope=scope, name=m.name)
             if sig.params:
                 fail(f"trait method {m.name} cannot be generic itself")
-            methods.append(C.Method(m.name, sig.ret, sig.ptypes, sig.unsafe, sig.places))
+            methods.append(C.Method(m.name, sig.ret, sig.ptypes, sig.unsafe, sig.places, sig.shared))
         return C.Trait(self.name(decl), tuple(p.name for p in params), tuple(methods), decl.module,
                        tuple(p.kind for p in params))
 
@@ -663,8 +668,9 @@ class Signatures:
             sig, node = defined[method.name]
             if sig.params[len(inst.params):] or sig.premises[len(inst.premises):]:
                 fail(f"instance method {method.name} cannot be generic itself", node.pos)
-            want = C.Fn(tuple(subst(t, head) for t in method.ptypes), subst(method.ret, head), places=method.places)
-            got = C.Fn(sig.ptypes, sig.ret, places=sig.places)
+            want = C.Fn(tuple(subst(t, head) for t in method.ptypes), subst(method.ret, head), places=method.places,
+                        shared=method.shared)
+            got = C.Fn(sig.ptypes, sig.ret, places=sig.places, shared=sig.shared)
             if not equal(got, want) or sig.unsafe and not method.unsafe:
                 fail(f"method {method.name} does not match its declaration in trait {written}", node.pos)
 

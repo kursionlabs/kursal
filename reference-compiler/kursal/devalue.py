@@ -114,6 +114,7 @@ class Function:
 
     def __init__(self, checker: Checker, fun: Fun, outer: tuple[Param, ...]) -> None:
         self.fun = fun
+        self.program = checker.program
         self.types = checker.types
         self.module = fun.module or NOWHERE
         self.kinds: dict[str, Kind] = {p.name: p.kind for p in (*outer, *fun.params)}
@@ -181,7 +182,7 @@ class Function:
         blocks = [self.block(block, i == 0) for i, block in enumerate(self.fun.blocks)]
         ptypes, ret = devalue_signature(self.fun.ptypes, self.fun.ret, self.fun.places)
         return replace(self.fun, premises=tuple(map(devalue_premise, self.fun.premises)),
-                       ret=ret, ptypes=ptypes, blocks=(*blocks, *self.trampolines), locals=())
+                       ret=ret, ptypes=ptypes, blocks=(*blocks, *self.trampolines), locals=(), shared=frozenset())
 
     def block(self, block: Block, is_entry: bool) -> Block:
         self.label = block.label
@@ -381,14 +382,28 @@ class Function:
         if instr.op == "open":
             self.brands += instr.binders
 
+    def shared_params(self, instr: Instr) -> frozenset[int]:
+        """The callee's parameters lent shared, by index among the call's arguments."""
+        if instr.op == "trait_call":
+            trait = self.program.traits[instr.args[0]]
+            return next(m.shared for m in trait.methods if m.name == instr.args[1])
+        callee = instr.args[0]
+        if callee.startswith("%"):
+            ty = self.typed[self.label][callee]
+            return ty.shared if isinstance(ty, Fn) else frozenset()
+        fun = self.program.funs.get(callee)
+        return fun.shared if fun is not None else frozenset()
+
     def call(self, instr: Instr) -> None:
-        """Each place argument is passed by value and comes back after the result. A raw-target lend `&*q`
-        reads its target through `q` before the call and writes the new value back after it, both under
-        the call's unsafe marker."""
+        """Each place argument is passed by value and comes back after the result. A path lent shared at
+        a Copy type is passed a copy, and what comes back is dropped: the callee cannot change it, and other
+        shared lends of a Copy type may read the same path. A raw-target lend `&*q` reads its target through
+        `q` before the call and writes the new value back after it, both under the call's unsafe marker."""
         fixed = 1 if instr.op == "call" else 2
         args = [self.sub(a) for a in instr.args[:fixed]]
-        back: list[tuple[str, Type]] = []
-        for arg in instr.args[fixed:]:
+        shared = self.shared_params(instr)
+        back: list[tuple[Optional[str], Type]] = []
+        for k, arg in enumerate(instr.args[fixed:]):
             if arg.startswith("&*"):
                 pointer = self.sub(arg[2:])
                 ty = self.typed[self.label][arg[2:]]
@@ -397,6 +412,10 @@ class Function:
                 reader = self.emit("copy", (pointer,))
                 args.append(self.emit("ptr_load", (reader,), unsafe=True))
                 back.append((pointer, ty.inner))
+            elif arg.startswith("&") and k in shared and self.copy_type(content(self.look(arg)).ty):
+                value, ty = self.read(arg)
+                args.append(value)
+                back.append((None, ty))
             elif arg.startswith("&"):
                 value, ty = self.take(arg)
                 args.append(value)
@@ -412,6 +431,8 @@ class Function:
         ret = self.typed[self.label][instr.lhs[0]]
         self.emit("destruct", (result,), Tuple((ret, *(ty for _, ty in back))), lhs=(instr.lhs[0], *returned))
         for (where, _), value in zip(back, returned):
+            if where is None:
+                continue
             if where.startswith("&"):
                 self.put(where, value)
             else:

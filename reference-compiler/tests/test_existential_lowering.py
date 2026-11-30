@@ -77,8 +77,8 @@ class ExistentialLoweringTests(unittest.TestCase):
 
     def test_loop_reseals_its_witness(self):
         self.run_source('''fn main() -> i32 {
-            var package = core::cap::fresh();
-            var n = 0u32;
+            let mut package = core::cap::fresh();
+            let mut n = 0u32;
             while n < 3 {
                 let exists 'a. witness = package;
                 package = pack 'a. witness;
@@ -129,7 +129,7 @@ class ExistentialLoweringTests(unittest.TestCase):
         with self.assertRaisesRegex(InferError, 'brand.*escape'):
             self.run_source('''forall T. exposed enum Option { None, Some(T) }
             fn main() -> i32 {
-                var slot = Option::None;
+                let mut slot = Option::None;
                 {
                     let exists 'a. w = core::cap::fresh();
                     slot = Option::Some.(w);

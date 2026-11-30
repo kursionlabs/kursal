@@ -96,26 +96,26 @@ exposed struct Handoff {
 
 // `handoff` copied from the arena of `from` into that of `to`.
 forall 'a, 'b.
-fn carry(&from: Domain!['a], &to: Domain!['b], handoff: Handoff['a]) -> Handoff['b] {
-    Handoff.{ goal: handoff.goal, program: copy_program(&from, &to, handoff.program), counter: carry_fresh(&from, &to, handoff.counter),
-        entry: copy_option_text(&from, &to, handoff.entry), output: copy_option_text(&from, &to, handoff.output),
-        link_flags: copy_texts(&from, &to, handoff.link_flags), c_sources: copy_texts(&from, &to, handoff.c_sources), single_c: handoff.single_c,
+fn carry(&mut from: Domain!['a], &mut to: Domain!['b], handoff: Handoff['a]) -> Handoff['b] {
+    Handoff.{ goal: handoff.goal, program: copy_program(&mut from, &mut to, handoff.program), counter: carry_fresh(&mut from, &mut to, handoff.counter),
+        entry: copy_option_text(&mut from, &mut to, handoff.entry), output: copy_option_text(&mut from, &mut to, handoff.output),
+        link_flags: copy_texts(&mut from, &mut to, handoff.link_flags), c_sources: copy_texts(&mut from, &mut to, handoff.c_sources), single_c: handoff.single_c,
         times: handoff.times, started: handoff.started }
 }
 
 fn main(args: Args) -> i32 {
-    var exists 'f. front = Domain!::new(hash_seed());
-    let handoff = match front_end(&front, args) {
+    let mut exists 'f. front = Domain!::new(hash_seed());
+    let handoff = match front_end(&mut front, args) {
         Some(h) => h,
         None => {
             front.dispose();
             return 0;
         },
     };
-    var exists 'c. core = Domain!::new(hash_seed());
+    let mut exists 'c. core = Domain!::new(hash_seed());
     let times = handoff.times;
-    var started = handoff.started;
-    let checked = carry(&front, &core, handoff);
+    let mut started = handoff.started;
+    let checked = carry(&mut front, &mut core, handoff);
     started = stage(times, "front copy", started);
     front.dispose();
     started = stage(times, "front free", started);
@@ -123,7 +123,7 @@ fn main(args: Args) -> i32 {
         Build => FunctionOrigin::Lowered,
         _ => FunctionOrigin::Parsed,
     };
-    let checker = check_program(&core, checked.program, checked.counter, origin);
+    let checker = check_program(&mut core, checked.program, checked.counter, origin);
     started = stage(times, "check", started);
     let unit = match checked.goal {
         Check => {
@@ -138,112 +138,112 @@ fn main(args: Args) -> i32 {
 // The front end of every command, in the arena of `cx`: a command that only the front end does is
 // done, and gives nothing; `check`, `c` and `build` give what the core needs.
 forall 'k.
-fn front_end(&cx: Domain!['k], process_args: Args) -> Option[Handoff['k]] {
+fn front_end(&mut cx: Domain!['k], process_args: Args) -> Option[Handoff['k]] {
     // The arguments after the program's own name, viewed where C's `main` received them.
-    let args: ArenaVec[Str['k], 'k] = ArenaVec::new(&cx);
-    var a = 1usize;
+    let args: ArenaVec[Str['k], 'k] = ArenaVec::new(&mut cx);
+    let mut a = 1usize;
     while a < process_args.len() {
         match process_args.bytes(a) {
-            Some(arg) => args.push(&cx, Str::from_static(&cx, arg)),
+            Some(arg) => args.push(&mut cx, Str::from_static(&mut cx, arg)),
             None => (),
         }
         a = a + 1usize;
     }
-    if args.is_empty(&cx) {
+    if args.is_empty(&mut cx) {
         eprint(f"Kursal compiler\n\nusage: {BUILD}\n       kursal COMMAND --help\n\nRun kursal --help for commands.\n");
         exit(2)
     }
-    let command = args.at(&cx, 0usize);
-    if command.is(&cx, "--help") || command.is(&cx, "-h") || command.is(&cx, "help") {
+    let command = args.at(&mut cx, 0usize);
+    if command.is(&mut cx, "--help") || command.is(&mut cx, "-h") || command.is(&mut cx, "help") {
         emit_buffer(Buffer!::new().put("Kursal compiler\n\nusage: kursal COMMAND [ARGS]\n\nCommands:\n  build PATH [OPTIONS]   Build an executable (a.out by default)\n  doc PATH -o DIR        Generate the pages of a Krayon documentation site\n  parse FILE...          Print syntax trees\n  resolve PATH           Print name resolution\n  sigs PATH              Print signatures\n  infer PATH             Print inferred types\n  lower PATH             Print lowered KURS\n  kurs FILE              Read and print KURS\n  check FILE             Check KURS\n  c FILE [--entry NAME]  Generate C from KURS\n  readable FILE          Print readable KURS\n\nUse kursal COMMAND --help for command details.\n"));
         return Option::None;
     }
-    if command.is(&cx, "--version") || command.is(&cx, "-V") {
+    if command.is(&mut cx, "--version") || command.is(&mut cx, "-V") {
         emit_buffer(Buffer!::new().put("kursal 0.1.0\n"));
         return Option::None;
     }
-    if args.len(&cx) == 2usize && (args.at(&cx, 1usize).is(&cx, "--help") || args.at(&cx, 1usize).is(&cx, "-h")) {
-        let (synopsis, details) = if command.is(&cx, "build") {
+    if args.len(&mut cx) == 2usize && (args.at(&mut cx, 1usize).is(&mut cx, "--help") || args.at(&mut cx, 1usize).is(&mut cx, "-h")) {
+        let (synopsis, details) = if command.is(&mut cx, "build") {
             (BUILD, "Build an executable at OUTPUT (default: a.out). --emit-c prints generated C instead.\nPATH is a package directory, kur.toml, or a .kur file. --times prints stage timings to stderr.\nWith Clang or GCC the C goes to OUTPUT.build, a file per module, compiled in parallel and\nlinked with link-time optimization; --single-c compiles it as one file, OUTPUT.c.\n")
-        } else if command.is(&cx, "doc") {
+        } else if command.is(&mut cx, "doc") {
             (DOC, "Write the pages and search index of the public modules of PATH into DIR, which must not exist.\nDIR is the input directory of a Krayon site; the site supplies krayon.toml and the theme\n(docs/site in the Kursal repository).\n")
-        } else if command.is(&cx, "c") {
+        } else if command.is(&mut cx, "c") {
             (C_FILE, "Generate C from serialized KURS.\n")
-        } else if command.is(&cx, "parse") {
+        } else if command.is(&mut cx, "parse") {
             (PARSE, "Print the syntax tree of each source file.\n")
-        } else if command.is(&cx, "resolve") {
+        } else if command.is(&mut cx, "resolve") {
             (RESOLVE, "Print what each name in a package resolves to.\n")
-        } else if command.is(&cx, "sigs") {
+        } else if command.is(&mut cx, "sigs") {
             (SIGS, "Print package signatures.\n")
-        } else if command.is(&cx, "infer") {
+        } else if command.is(&mut cx, "infer") {
             (INFER, "Print inferred function bodies.\n")
-        } else if command.is(&cx, "lower") {
+        } else if command.is(&mut cx, "lower") {
             (LOWER, "Print a package as serialized KURS.\n")
-        } else if command.is(&cx, "kurs") {
+        } else if command.is(&mut cx, "kurs") {
             (KURS, "Read and print serialized KURS.\n")
-        } else if command.is(&cx, "check") {
+        } else if command.is(&mut cx, "check") {
             (CHECK, "Check serialized KURS, printing nothing when it is sound.\n")
-        } else if command.is(&cx, "readable") {
+        } else if command.is(&mut cx, "readable") {
             (READABLE, "Print readable KURS.\n")
         } else {
-            unknown_command(&cx, command)
+            unknown_command(&mut cx, command)
         };
         emit_buffer(f"usage: {synopsis}\n\n{details}");
         return Option::None;
     }
-    if command.is(&cx, "parse") {
-        if args.len(&cx) == 1usize {
+    if command.is(&mut cx, "parse") {
+        if args.len(&mut cx) == 1usize {
             usage(PARSE);
         }
-        var i = 1usize;
-        while i < args.len(&cx) {
-            not_an_option(&cx, args.at(&cx, i), PARSE);
+        let mut i = 1usize;
+        while i < args.len(&mut cx) {
+            not_an_option(&mut cx, args.at(&mut cx, i), PARSE);
             i = i + 1usize;
         }
-        let ids = ref_in(&cx, 0u32);
+        let ids = ref_in(&mut cx, 0u32);
         i = 1usize;
-        while i < args.len(&cx) {
-            let file = args.at(&cx, i);
-            let source = read_file(&cx, file);
-            emit_buffer(f"== {file}\n".write(&cx, Buffer!::new()));
-            emit(&cx, syntax_dump::items(&cx, parse(&cx, source, file, ids)));
+        while i < args.len(&mut cx) {
+            let file = args.at(&mut cx, i);
+            let source = read_file(&mut cx, file);
+            emit_buffer(f"== {file}\n".write(&mut cx, Buffer!::new()));
+            emit(&mut cx, syntax_dump::items(&mut cx, parse(&mut cx, source, file, ids)));
             i = i + 1usize;
         }
         Option::None
-    } else if command.is(&cx, "selftest-types") {
-        selftest_types(&cx, args.skip(&cx, 1usize));
+    } else if command.is(&mut cx, "selftest-types") {
+        selftest_types(&mut cx, args.skip(&mut cx, 1usize));
         Option::None
-    } else if command.is(&cx, "resolve") {
-        emit(&cx, resolve_dump::program(&cx, resolve(&cx, operand(&cx, args, RESOLVE))));
+    } else if command.is(&mut cx, "resolve") {
+        emit(&mut cx, resolve_dump::program(&mut cx, resolve(&mut cx, operand(&mut cx, args, RESOLVE))));
         Option::None
-    } else if command.is(&cx, "sigs") {
-        emit(&cx, sigs_dump::program(&cx, signatures(&cx, resolve(&cx, operand(&cx, args, SIGS)), Fresh::new(&cx))));
+    } else if command.is(&mut cx, "sigs") {
+        emit(&mut cx, sigs_dump::program(&mut cx, signatures(&mut cx, resolve(&mut cx, operand(&mut cx, args, SIGS)), Fresh::new(&mut cx))));
         Option::None
-    } else if command.is(&cx, "infer") {
-        let counter = Fresh::new(&cx);
-        let r = resolve(&cx, operand(&cx, args, INFER));
-        emit(&cx, infer_dump::program(&cx, infer(&cx, r, signatures(&cx, r, counter), counter)));
+    } else if command.is(&mut cx, "infer") {
+        let counter = Fresh::new(&mut cx);
+        let r = resolve(&mut cx, operand(&mut cx, args, INFER));
+        emit(&mut cx, infer_dump::program(&mut cx, infer(&mut cx, r, signatures(&mut cx, r, counter), counter)));
         Option::None
-    } else if command.is(&cx, "kurs") {
-        emit(&cx, write_program(&cx, parse_program(&cx, read_kurs(&cx, operand(&cx, args, KURS)))));
+    } else if command.is(&mut cx, "kurs") {
+        emit(&mut cx, write_program(&mut cx, parse_program(&mut cx, read_kurs(&mut cx, operand(&mut cx, args, KURS)))));
         Option::None
-    } else if command.is(&cx, "check") {
-        Option::Some.(Handoff.{ goal: Goal::Check, program: parse_program(&cx, read_kurs(&cx, operand(&cx, args, CHECK))), counter: Fresh::new(&cx),
-            entry: Option::None, output: Option::None, link_flags: ArenaVec::new(&cx), c_sources: ArenaVec::new(&cx), single_c: true, times: false, started: Instant::now() })
-    } else if command.is(&cx, "c") {
-        var file: Option[Str['k]] = Option::None;
-        var entry: Option[Str['k]] = Option::None;
-        var i = 1usize;
-        while i < args.len(&cx) {
-            let arg = args.at(&cx, i);
-            if arg.is(&cx, "--entry") {
-                if i + 1usize == args.len(&cx) || entry.is_some() {
+    } else if command.is(&mut cx, "check") {
+        Option::Some.(Handoff.{ goal: Goal::Check, program: parse_program(&mut cx, read_kurs(&mut cx, operand(&mut cx, args, CHECK))), counter: Fresh::new(&mut cx),
+            entry: Option::None, output: Option::None, link_flags: ArenaVec::new(&mut cx), c_sources: ArenaVec::new(&mut cx), single_c: true, times: false, started: Instant::now() })
+    } else if command.is(&mut cx, "c") {
+        let mut file: Option[Str['k]] = Option::None;
+        let mut entry: Option[Str['k]] = Option::None;
+        let mut i = 1usize;
+        while i < args.len(&mut cx) {
+            let arg = args.at(&mut cx, i);
+            if arg.is(&mut cx, "--entry") {
+                if i + 1usize == args.len(&mut cx) || entry.is_some() {
                     usage(C_FILE);
                 }
-                entry = Option::Some.(args.at(&cx, i + 1usize));
+                entry = Option::Some.(args.at(&mut cx, i + 1usize));
                 i = i + 2usize;
             } else {
-                not_an_option(&cx, arg, C_FILE);
+                not_an_option(&mut cx, arg, C_FILE);
                 if file.is_some() {
                     usage(C_FILE);
                 }
@@ -255,28 +255,28 @@ fn front_end(&cx: Domain!['k], process_args: Args) -> Option[Handoff['k]] {
             Some(f) => f,
             None => usage(C_FILE),
         };
-        Option::Some.(Handoff.{ goal: Goal::C, program: parse_program(&cx, read_kurs(&cx, path)), counter: Fresh::new(&cx),
-            entry, output: Option::None, link_flags: ArenaVec::new(&cx), c_sources: ArenaVec::new(&cx), single_c: true, times: false, started: Instant::now() })
-    } else if command.is(&cx, "lower") {
-        let counter = Fresh::new(&cx);
-        let r = resolve(&cx, operand(&cx, args, LOWER));
-        emit(&cx, write_program(&cx, lower(&cx, r, signatures(&cx, r, counter), counter)));
+        Option::Some.(Handoff.{ goal: Goal::C, program: parse_program(&mut cx, read_kurs(&mut cx, path)), counter: Fresh::new(&mut cx),
+            entry, output: Option::None, link_flags: ArenaVec::new(&mut cx), c_sources: ArenaVec::new(&mut cx), single_c: true, times: false, started: Instant::now() })
+    } else if command.is(&mut cx, "lower") {
+        let counter = Fresh::new(&mut cx);
+        let r = resolve(&mut cx, operand(&mut cx, args, LOWER));
+        emit(&mut cx, write_program(&mut cx, lower(&mut cx, r, signatures(&mut cx, r, counter), counter)));
         Option::None
-    } else if command.is(&cx, "doc") {
-        if args.len(&cx) != 4usize || !args.at(&cx, 2usize).is(&cx, "-o") {
+    } else if command.is(&mut cx, "doc") {
+        if args.len(&mut cx) != 4usize || !args.at(&mut cx, 2usize).is(&mut cx, "-o") {
             usage(DOC);
         }
-        not_an_option(&cx, args.at(&cx, 1usize), DOC);
-        not_an_option(&cx, args.at(&cx, 3usize), DOC);
-        generate(&cx, resolve(&cx, args.at(&cx, 1usize)), args.at(&cx, 3usize));
+        not_an_option(&mut cx, args.at(&mut cx, 1usize), DOC);
+        not_an_option(&mut cx, args.at(&mut cx, 3usize), DOC);
+        generate(&mut cx, resolve(&mut cx, args.at(&mut cx, 1usize)), args.at(&mut cx, 3usize));
         Option::None
-    } else if command.is(&cx, "build") {
-        Option::Some.(build(&cx, args.skip(&cx, 1usize)))
-    } else if command.is(&cx, "readable") {
-        emit(&cx, emit_kurs(&cx, parse_program(&cx, read_kurs(&cx, operand(&cx, args, READABLE)))));
+    } else if command.is(&mut cx, "build") {
+        Option::Some.(build(&mut cx, args.skip(&mut cx, 1usize)))
+    } else if command.is(&mut cx, "readable") {
+        emit(&mut cx, emit_kurs(&mut cx, parse_program(&mut cx, read_kurs(&mut cx, operand(&mut cx, args, READABLE)))));
         Option::None
     } else {
-        unknown_command(&cx, command)
+        unknown_command(&mut cx, command)
     }
 }
 
@@ -300,45 +300,45 @@ fn usage(synopsis: Str['static]) -> ! {
 }
 
 forall 'k.
-fn unknown_command(&cx: Domain!['k], command: Str['k]) -> ! {
-    eprint(f"unknown command {command}\nRun kursal --help for commands.\n".write(&cx, Buffer!::new()));
+fn unknown_command(&mut cx: Domain!['k], command: Str['k]) -> ! {
+    eprint(f"unknown command {command}\nRun kursal --help for commands.\n".write(&mut cx, Buffer!::new()));
     exit(2)
 }
 
 // A usage error when `arg` is an option, which the command, as `synopsis` spells it, does not take
 // there: an argument that starts with `-` and is more than `-`.
 forall 'k.
-fn not_an_option(&cx: Domain!['k], arg: Str['k], synopsis: Str['static]) {
-    if arg.len() > 1usize && arg.byte_or_zero(&cx, 0usize) == b'-' {
-        eprint(f"unknown option {arg}\nusage: {synopsis}\n".write(&cx, Buffer!::new()));
+fn not_an_option(&mut cx: Domain!['k], arg: Str['k], synopsis: Str['static]) {
+    if arg.len() > 1usize && arg.byte_or_zero(&mut cx, 0usize) == b'-' {
+        eprint(f"unknown option {arg}\nusage: {synopsis}\n".write(&mut cx, Buffer!::new()));
         exit(2);
     }
 }
 
 // The one operand of a command that takes one, as `synopsis` spells it.
 forall 'k.
-fn operand(&cx: Domain!['k], args: ArenaVec[Str['k], 'k], synopsis: Str['static]) -> Str['k] {
-    if args.len(&cx) != 2usize {
+fn operand(&mut cx: Domain!['k], args: ArenaVec[Str['k], 'k], synopsis: Str['static]) -> Str['k] {
+    if args.len(&mut cx) != 2usize {
         usage(synopsis);
     }
-    not_an_option(&cx, args.at(&cx, 1usize), synopsis);
-    args.at(&cx, 1usize)
+    not_an_option(&mut cx, args.at(&mut cx, 1usize), synopsis);
+    args.at(&mut cx, 1usize)
 }
 
 forall 'k.
-fn read_file(&cx: Domain!['k], file: Str['k]) -> Str['k] {
-    match read_to_arena(&cx, file) {
+fn read_file(&mut cx: Domain!['k], file: Str['k]) -> Str['k] {
+    match read_to_arena(&mut cx, file) {
         Ok(s) => s,
-        Err(e) => fail(&cx, f"cannot read {file} (error {e.errno})".write(&cx, Buffer!::new()).save(&cx)),
+        Err(e) => fail(&mut cx, f"cannot read {file} (error {e.errno})".write(&mut cx, Buffer!::new()).save(&mut cx)),
     }
 }
 
 // The text of a KURS file, which is UTF-8.
 forall 'k.
-fn read_kurs(&cx: Domain!['k], file: Str['k]) -> Str['k] {
-    let text = read_file(&cx, file);
-    if !validate(&cx, text) {
-        fail(&cx, Buffer!::new().write(&cx, file).put(" is not UTF-8 text").save(&cx));
+fn read_kurs(&mut cx: Domain!['k], file: Str['k]) -> Str['k] {
+    let text = read_file(&mut cx, file);
+    if !validate(&mut cx, text) {
+        fail(&mut cx, Buffer!::new().write(&mut cx, file).put(" is not UTF-8 text").save(&mut cx));
     }
     text
 }
@@ -359,32 +359,32 @@ fn stage(times: bool, name: Str['static], started: Instant) -> Instant {
 // The front end of `kursal build PATH [-o OUTPUT] [--emit-c] [--single-c] [--times]`: the package resolved, its
 // signatures built, and its bodies inferred and lowered.
 forall 'k.
-fn build(&cx: Domain!['k], args: ArenaVec[Str['k], 'k]) -> Handoff['k] {
-    var path: Option[Str['k]] = Option::None;
-    var output: Option[Str['k]] = Option::None;
-    var times = false;
-    var emit_c_only = false;
-    var single_c = false;
-    var i = 0usize;
-    while i < args.len(&cx) {
-        let arg = args.at(&cx, i);
-        if arg.is(&cx, "--times") {
+fn build(&mut cx: Domain!['k], args: ArenaVec[Str['k], 'k]) -> Handoff['k] {
+    let mut path: Option[Str['k]] = Option::None;
+    let mut output: Option[Str['k]] = Option::None;
+    let mut times = false;
+    let mut emit_c_only = false;
+    let mut single_c = false;
+    let mut i = 0usize;
+    while i < args.len(&mut cx) {
+        let arg = args.at(&mut cx, i);
+        if arg.is(&mut cx, "--times") {
             times = true;
             i = i + 1usize;
-        } else if arg.is(&cx, "--emit-c") {
+        } else if arg.is(&mut cx, "--emit-c") {
             emit_c_only = true;
             i = i + 1usize;
-        } else if arg.is(&cx, "--single-c") {
+        } else if arg.is(&mut cx, "--single-c") {
             single_c = true;
             i = i + 1usize;
-        } else if arg.is(&cx, "-o") {
-            if i + 1usize == args.len(&cx) || output.is_some() {
+        } else if arg.is(&mut cx, "-o") {
+            if i + 1usize == args.len(&mut cx) || output.is_some() {
                 usage(BUILD);
             }
-            output = Option::Some.(args.at(&cx, i + 1usize));
+            output = Option::Some.(args.at(&mut cx, i + 1usize));
             i = i + 2usize;
         } else {
-            not_an_option(&cx, arg, BUILD);
+            not_an_option(&mut cx, arg, BUILD);
             if path.is_some() {
                 usage(BUILD);
             }
@@ -400,44 +400,44 @@ fn build(&cx: Domain!['k], args: ArenaVec[Str['k], 'k]) -> Handoff['k] {
         eprint(f"--emit-c and -o cannot be used together\nusage: {BUILD}\n");
         exit(2);
     }
-    var started = Instant::now();
-    let counter = Fresh::new(&cx);
-    let r = resolve(&cx, package);
+    let mut started = Instant::now();
+    let counter = Fresh::new(&mut cx);
+    let r = resolve(&mut cx, package);
     started = stage(times, "resolve", started);
-    let sigs = signatures(&cx, r, counter);
+    let sigs = signatures(&mut cx, r, counter);
     started = stage(times, "signatures", started);
-    let inferred = infer(&cx, r, sigs, counter);
+    let inferred = infer(&mut cx, r, sigs, counter);
     started = stage(times, "infer", started);
-    let program = lower_inferred(&cx, r, sigs, inferred.out, counter);
+    let program = lower_inferred(&mut cx, r, sigs, inferred.out, counter);
     started = stage(times, "lower", started);
-    let entry = match r.packages.at(&cx, 0usize).entry_decl.copy(&cx) {
-        Some(decl) => Option::Some.(sigs.name(&cx, decl)),
+    let entry = match r.packages.at(&mut cx, 0usize).entry_decl.copy(&mut cx) {
+        Some(decl) => Option::Some.(sigs.name(&mut cx, decl)),
         None => Option::None,
     };
     if !emit_c_only && entry.is_none() {
-        fail(&cx, Str::from_static(&cx, "this package has no executable entry; use --emit-c to print its C"));
+        fail(&mut cx, Str::from_static(&mut cx, "this package has no executable entry; use --emit-c to print its C"));
     }
     let destination = if emit_c_only { Option::None } else {
         match output {
             Some(o) => Option::Some.(o),
-            None => Option::Some.(Str::from_static(&cx, "a.out")),
+            None => Option::Some.(Str::from_static(&mut cx, "a.out")),
         }
     };
-    let link_flags: ArenaVec[Str['k], 'k] = ArenaVec::new(&cx);
-    let c_sources: ArenaVec[Str['k], 'k] = ArenaVec::new(&cx);
-    var p = 0usize;
-    while p < r.packages.len(&cx) {
-        let package = r.packages.at(&cx, p);
+    let link_flags: ArenaVec[Str['k], 'k] = ArenaVec::new(&mut cx);
+    let c_sources: ArenaVec[Str['k], 'k] = ArenaVec::new(&mut cx);
+    let mut p = 0usize;
+    while p < r.packages.len(&mut cx) {
+        let package = r.packages.at(&mut cx, p);
         let flags = package.link_flags;
-        var f = 0usize;
-        while f < flags.len(&cx) {
-            link_flags.push(&cx, flags.at(&cx, f));
+        let mut f = 0usize;
+        while f < flags.len(&mut cx) {
+            link_flags.push(&mut cx, flags.at(&mut cx, f));
             f = f + 1usize;
         }
         let sources = package.c_sources;
         f = 0usize;
-        while f < sources.len(&cx) {
-            c_sources.push(&cx, sources.at(&cx, f));
+        while f < sources.len(&mut cx) {
+            c_sources.push(&mut cx, sources.at(&mut cx, f));
             f = f + 1usize;
         }
         p = p + 1usize;
@@ -453,29 +453,29 @@ fn build(&cx: Domain!['k], args: ArenaVec[Str['k], 'k]) -> Handoff['k] {
 // with another status than 0 or is killed, which is reported on stderr.
 forall 'k.
 fn back_end(cx: Domain!['k], handoff: Handoff['k], typed: ArenaMap[FunKey['k], ArenaMap[(Str['k], Str['k]), Type['k], 'k], 'k], started: Instant) -> i32 {
-    var cx = cx;
-    var started = started;
+    let mut cx = cx;
+    let mut started = started;
     // The C compiler of the reference's `kursal.cc`: `$KURSAL_CC`, else Clang, at -O3.
-    let compiler = match variable(&cx, Str::from_static(&cx, "KURSAL_CC")) {
-        Some(name) => name.save(&cx),
-        None => Str::from_static(&cx, ""),
+    let compiler = match variable(&mut cx, Str::from_static(&mut cx, "KURSAL_CC")) {
+        Some(name) => name.save(&mut cx),
+        None => Str::from_static(&mut cx, ""),
     };
-    let compiler = if compiler.is_empty() { Str::from_static(&cx, "clang") } else { compiler };
-    let lto = if handoff.single_c { Option::None } else { link_time_optimization(&cx, compiler) };
+    let compiler = if compiler.is_empty() { Str::from_static(&mut cx, "clang") } else { compiler };
+    let lto = if handoff.single_c { Option::None } else { link_time_optimization(&mut cx, compiler) };
     // `kursal build` links the C with the C runtime, whose start-up (`lib/libc/start.c`) its C `main`
     // calls first.
     let hosted = match handoff.goal {
         Build => true,
         _ => false,
     };
-    let text = emit_c(&cx, handoff.program, typed, handoff.entry, handoff.counter, handoff.times, lto.is_some(), hosted);
+    let text = emit_c(&mut cx, handoff.program, typed, handoff.entry, handoff.counter, handoff.times, lto.is_some(), hosted);
     started = stage(handoff.times, "C", started);
     let out = match handoff.output {
         Some(o) => o,
         None => {
             match text {
                 One(c) => emit_buffer(c),
-                Split(files) => fail(&cx, Str::from_static(&cx, "internal error: split C to print")),
+                Split(files) => fail(&mut cx, Str::from_static(&mut cx, "internal error: split C to print")),
             };
             started = stage(handoff.times, "write C", started);
             cx.dispose();
@@ -483,10 +483,10 @@ fn back_end(cx: Domain!['k], handoff: Handoff['k], typed: ArenaMap[FunKey['k], A
             return 0;
         },
     };
-    let lib = lib_dir(&cx);
+    let lib = lib_dir(&mut cx);
     // `$KURSAL_JOBS` C compilers at once, else one per processor
-    let jobs = match variable(&cx, Str::from_static(&cx, "KURSAL_JOBS")) {
-        Some(text) => match parse_usize(&cx, text.save(&cx)) {
+    let jobs = match variable(&mut cx, Str::from_static(&mut cx, "KURSAL_JOBS")) {
+        Some(text) => match parse_usize(&mut cx, text.save(&mut cx)) {
             Some(n) => if n > 0usize { n } else { available_parallelism() },
             None => available_parallelism(),
         },
@@ -496,69 +496,69 @@ fn back_end(cx: Domain!['k], handoff: Handoff['k], typed: ArenaMap[FunKey['k], A
     // outlive the arena while the C compiler runs.
     let (compiles, link) = match text {
         One(c) => {
-            let c_file = Buffer!::new().write(&cx, out).put(".c").save(&cx);
-            if write(&cx, c_file, c).is_err() {
-                fail(&cx, Buffer!::new().put("cannot write ").write(&cx, c_file).save(&cx));
+            let c_file = Buffer!::new().write(&mut cx, out).put(".c").save(&mut cx);
+            if write(&mut cx, c_file, c).is_err() {
+                fail(&mut cx, Buffer!::new().put("cannot write ").write(&mut cx, c_file).save(&mut cx));
             }
-            (OwnedVec!::new[Command!](), linked(&cx, c_command(&cx, compiler, Option::None).arg(&cx, c_file), handoff, lib, out))
+            (OwnedVec!::new[Command!](), linked(&mut cx, c_command(&mut cx, compiler, Option::None).arg(&mut cx, c_file), handoff, lib, out))
         },
         Split(files) => {
-            let dir = Buffer!::new().write(&cx, out).put(".build").save(&cx);
-            match mkdir(&cx, dir) {
+            let dir = Buffer!::new().write(&mut cx, out).put(".build").save(&mut cx);
+            match mkdir(&mut cx, dir) {
                 Ok(made) => (),
                 // an earlier build's directory, kept: only the files written below are compiled
                 Err(e) => match e.kind() {
                     AlreadyExists => (),
                     _ => {
-                        fail(&cx, Buffer!::new().put("cannot make the directory ").write(&cx, dir).save(&cx));
+                        fail(&mut cx, Buffer!::new().put("cannot make the directory ").write(&mut cx, dir).save(&mut cx));
                     },
                 },
             };
-            forget_stale(&cx, dir, files);
+            forget_stale(&mut cx, dir, files);
             // the C files, smallest first, so the largest are taken first from the end
-            let sized: ArenaVec[(usize, Str['k]), 'k] = ArenaVec::new(&cx);
-            var f = 0usize;
-            while f < files.len(&cx) {
-                let (name, body) = files.at(&cx, f);
-                let path = f"{dir}/{name}".write(&cx, Buffer!::new()).save(&cx);
-                if write(&cx, path, Buffer!::new().write(&cx, body)).is_err() {
-                    fail(&cx, Buffer!::new().put("cannot write ").write(&cx, path).save(&cx));
+            let sized: ArenaVec[(usize, Str['k]), 'k] = ArenaVec::new(&mut cx);
+            let mut f = 0usize;
+            while f < files.len(&mut cx) {
+                let (name, body) = files.at(&mut cx, f);
+                let path = f"{dir}/{name}".write(&mut cx, Buffer!::new()).save(&mut cx);
+                if write(&mut cx, path, Buffer!::new().write(&mut cx, body)).is_err() {
+                    fail(&mut cx, Buffer!::new().put("cannot write ").write(&mut cx, path).save(&mut cx));
                 }
-                if name.ends_with(&cx, Str::from_static(&cx, ".c")) {
-                    sized.push(&cx, (body.len(), path));
+                if name.ends_with(&mut cx, Str::from_static(&mut cx, ".c")) {
+                    sized.push(&mut cx, (body.len(), path));
                 }
                 f = f + 1usize;
             }
-            sized.sort_by(&cx, |&cx, a, b| {
+            sized.sort_by(&mut cx, |&mut cx, a, b| {
                 let (x, _p) = a;
                 let (y, _q) = b;
                 if x < y { Order::Less } else if x > y { Order::Greater } else { Order::Equal }
             });
-            var compiles = OwnedVec!::new[Command!]();
-            var link = c_command(&cx, compiler, lto);
-            var c = 0usize;
-            while c < sized.len(&cx) {
-                let (_size, path) = sized.at(&cx, c);
-                let object = Buffer!::new().write(&cx, path.take(path.len() - 2usize)).put(".o").save(&cx);
-                &compiles.push(c_command(&cx, compiler, lto).arg(&cx, Str::from_static(&cx, "-c")).arg(&cx, path).arg(&cx, Str::from_static(&cx, "-o")).arg(&cx, object));
-                link = link.arg(&cx, object);
+            let mut compiles = OwnedVec!::new[Command!]();
+            let mut link = c_command(&mut cx, compiler, lto);
+            let mut c = 0usize;
+            while c < sized.len(&mut cx) {
+                let (_size, path) = sized.at(&mut cx, c);
+                let object = Buffer!::new().write(&mut cx, path.take(path.len() - 2usize)).put(".o").save(&mut cx);
+                &mut compiles.push(c_command(&mut cx, compiler, lto).arg(&mut cx, Str::from_static(&mut cx, "-c")).arg(&mut cx, path).arg(&mut cx, Str::from_static(&mut cx, "-o")).arg(&mut cx, object));
+                link = link.arg(&mut cx, object);
                 c = c + 1usize;
             }
-            (compiles, linked(&cx, link, handoff, lib, out))
+            (compiles, linked(&mut cx, link, handoff, lib, out))
         },
     };
-    var cc = Buffer!::new().write(&cx, compiler);
+    let mut cc = Buffer!::new().write(&mut cx, compiler);
     started = stage(handoff.times, "cc setup", started);
     cx.dispose();
     started = stage(handoff.times, "back free", started);
-    let compiled = run_all(compiles, jobs, &cc);
+    let compiled = run_all(compiles, jobs, &mut cc);
     started = stage(handoff.times, "cc compile", started);
     let failure = match compiled {
         Some(message) => {
             link.dispose();
             Option::Some.(message)
         },
-        None => failure(&cc, link.run()),
+        None => failure(&mut cc, link.run()),
     };
     cc.dispose();
     let finished = stage(handoff.times, "cc", started);
@@ -574,32 +574,32 @@ fn back_end(cx: Domain!['k], handoff: Handoff['k], typed: ArenaMap[FunKey['k], A
 // Removes from `dir` the C, header and object files of an earlier build that `files` does not
 // write again, so the directory holds this build's files only.
 forall 'k.
-fn forget_stale(&cx: Domain!['k], dir: Str['k], files: ArenaVec[(Str['k], Str['k]), 'k]) {
-    let kept: ArenaSet[Str['k], 'k] = ArenaSet::new(&cx);
-    var f = 0usize;
-    while f < files.len(&cx) {
-        let (name, _text) = files.at(&cx, f);
-        kept.insert(&cx, name);
-        if name.ends_with(&cx, Str::from_static(&cx, ".c")) {
-            kept.insert(&cx, Buffer!::new().write(&cx, name.take(name.len() - 2usize)).put(".o").save(&cx));
+fn forget_stale(&mut cx: Domain!['k], dir: Str['k], files: ArenaVec[(Str['k], Str['k]), 'k]) {
+    let kept: ArenaSet[Str['k], 'k] = ArenaSet::new(&mut cx);
+    let mut f = 0usize;
+    while f < files.len(&mut cx) {
+        let (name, _text) = files.at(&mut cx, f);
+        kept.insert(&mut cx, name);
+        if name.ends_with(&mut cx, Str::from_static(&mut cx, ".c")) {
+            kept.insert(&mut cx, Buffer!::new().write(&mut cx, name.take(name.len() - 2usize)).put(".o").save(&mut cx));
         }
         f = f + 1usize;
     }
-    let stale: ArenaVec[Str['k], 'k] = ArenaVec::new(&cx);
-    match read_dir(&cx, dir) {
+    let stale: ArenaVec[Str['k], 'k] = ArenaVec::new(&mut cx);
+    match read_dir(&mut cx, dir) {
         Ok(directory) => {
-            var directory = directory;
-            var going = true;
+            let mut directory = directory;
+            let mut going = true;
             while going {
-                match &directory.next() {
+                match &mut directory.next() {
                     Ok(next) => match next {
                         Some(entry) => {
                             let { name, is_directory } = entry;
-                            let name = name.save(&cx);
-                            let generated = name.ends_with(&cx, Str::from_static(&cx, ".c")) || name.ends_with(&cx, Str::from_static(&cx, ".h"))
-                                || name.ends_with(&cx, Str::from_static(&cx, ".o"));
-                            if !is_directory && generated && !kept.contains(&cx, name) {
-                                stale.push(&cx, name);
+                            let name = name.save(&mut cx);
+                            let generated = name.ends_with(&mut cx, Str::from_static(&mut cx, ".c")) || name.ends_with(&mut cx, Str::from_static(&mut cx, ".h"))
+                                || name.ends_with(&mut cx, Str::from_static(&mut cx, ".o"));
+                            if !is_directory && generated && !kept.contains(&mut cx, name) {
+                                stale.push(&mut cx, name);
                             }
                         },
                         None => {
@@ -615,9 +615,9 @@ fn forget_stale(&cx: Domain!['k], dir: Str['k], files: ArenaVec[(Str['k], Str['k
         },
         Err(e) => (),
     };
-    var s = 0usize;
-    while s < stale.len(&cx) {
-        let removed = remove(&cx, Buffer!::new().write(&cx, dir).put("/").write(&cx, stale.at(&cx, s)).save(&cx));
+    let mut s = 0usize;
+    while s < stale.len(&mut cx) {
+        let removed = remove(&mut cx, Buffer!::new().write(&mut cx, dir).put("/").write(&mut cx, stale.at(&mut cx, s)).save(&mut cx));
         s = s + 1usize;
     }
 }
@@ -625,11 +625,11 @@ fn forget_stale(&cx: Domain!['k], dir: Str['k], files: ArenaVec[(Str['k], Str['k
 // The link-time optimization flag of the C compiler `compiler`, by its name: ThinLTO for Clang, GCC's
 // own for GCC; none for another, whose C is then compiled as one file.
 forall 'k.
-fn link_time_optimization(&cx: Domain!['k], compiler: Str['k]) -> Option[Str['static]] {
-    var start = 0usize;
-    var more = true;
+fn link_time_optimization(&mut cx: Domain!['k], compiler: Str['k]) -> Option[Str['static]] {
+    let mut start = 0usize;
+    let mut more = true;
     while more {
-        more = match compiler.find_byte(&cx, b'/', start) {
+        more = match compiler.find_byte(&mut cx, b'/', start) {
             Some(slash) => {
                 start = slash + 1usize;
                 true
@@ -638,9 +638,9 @@ fn link_time_optimization(&cx: Domain!['k], compiler: Str['k]) -> Option[Str['st
         };
     }
     let name = compiler.skip(start);
-    if name.contains(&cx, Str::from_static(&cx, "clang")) {
+    if name.contains(&mut cx, Str::from_static(&mut cx, "clang")) {
         Option::Some.("-flto=thin")
-    } else if name.contains(&cx, Str::from_static(&cx, "gcc")) {
+    } else if name.contains(&mut cx, Str::from_static(&mut cx, "gcc")) {
         Option::Some.("-flto=auto")
     } else {
         Option::None
@@ -650,56 +650,56 @@ fn link_time_optimization(&cx: Domain!['k], compiler: Str['k]) -> Option[Str['st
 // The C compiler `compiler` with the flags of every compile and link: those of the reference's
 // `kursal.cc`, and `lto`.
 forall 'k.
-fn c_command(&cx: Domain!['k], compiler: Str['k], lto: Option[Str['static]]) -> Command! {
-    let command = Command!::new(&cx, compiler).arg(&cx, Str::from_static(&cx, "-O3")).arg(&cx, Str::from_static(&cx, "-w"))
-        .arg(&cx, Str::from_static(&cx, "-fno-builtin"));
+fn c_command(&mut cx: Domain!['k], compiler: Str['k], lto: Option[Str['static]]) -> Command! {
+    let command = Command!::new(&mut cx, compiler).arg(&mut cx, Str::from_static(&mut cx, "-O3")).arg(&mut cx, Str::from_static(&mut cx, "-w"))
+        .arg(&mut cx, Str::from_static(&mut cx, "-fno-builtin"));
     match lto {
-        Some(flag) => command.arg(&cx, Str::from_static(&cx, flag)),
+        Some(flag) => command.arg(&mut cx, Str::from_static(&mut cx, flag)),
         None => command,
     }
 }
 
 // The C file `name` of the runtime in the standard library `lib`.
 forall 'k.
-fn runtime(&cx: Domain!['k], lib: Str['k], name: Str['static]) -> Str['k] {
-    f"{lib}/libc/{name}".write(&cx, Buffer!::new()).save(&cx)
+fn runtime(&mut cx: Domain!['k], lib: Str['k], name: Str['static]) -> Str['k] {
+    f"{lib}/libc/{name}".write(&mut cx, Buffer!::new()).save(&mut cx)
 }
 
 // `command` linking into `out`, with the C runtime every hosted executable links (`lib/libc`'s C
 // files, the reference's `kursal.cc.RUNTIME`), the packages' C sources and link flags, and threads.
 forall 'k.
-fn linked(&cx: Domain!['k], command: Command!, handoff: Handoff['k], lib: Str['k], out: Str['k]) -> Command! {
-    var command = command.arg(&cx, runtime(&cx, lib, "io.c")).arg(&cx, runtime(&cx, lib, "fs.c"))
-        .arg(&cx, runtime(&cx, lib, "env.c")).arg(&cx, runtime(&cx, lib, "process.c"))
-        .arg(&cx, runtime(&cx, lib, "start.c")).arg(&cx, runtime(&cx, lib, "time.c"))
-        .arg(&cx, runtime(&cx, lib, "thread.c"));
-    var f = 0usize;
-    while f < handoff.c_sources.len(&cx) {
-        command = command.arg(&cx, handoff.c_sources.at(&cx, f));
+fn linked(&mut cx: Domain!['k], command: Command!, handoff: Handoff['k], lib: Str['k], out: Str['k]) -> Command! {
+    let mut command = command.arg(&mut cx, runtime(&mut cx, lib, "io.c")).arg(&mut cx, runtime(&mut cx, lib, "fs.c"))
+        .arg(&mut cx, runtime(&mut cx, lib, "env.c")).arg(&mut cx, runtime(&mut cx, lib, "process.c"))
+        .arg(&mut cx, runtime(&mut cx, lib, "start.c")).arg(&mut cx, runtime(&mut cx, lib, "time.c"))
+        .arg(&mut cx, runtime(&mut cx, lib, "thread.c"));
+    let mut f = 0usize;
+    while f < handoff.c_sources.len(&mut cx) {
+        command = command.arg(&mut cx, handoff.c_sources.at(&mut cx, f));
         f = f + 1usize;
     }
     f = 0usize;
-    while f < handoff.link_flags.len(&cx) {
-        command = command.arg(&cx, handoff.link_flags.at(&cx, f));
+    while f < handoff.link_flags.len(&mut cx) {
+        command = command.arg(&mut cx, handoff.link_flags.at(&mut cx, f));
         f = f + 1usize;
     }
-    command.arg(&cx, Str::from_static(&cx, "-lpthread")).arg(&cx, Str::from_static(&cx, "-o")).arg(&cx, out)
+    command.arg(&mut cx, Str::from_static(&mut cx, "-lpthread")).arg(&mut cx, Str::from_static(&mut cx, "-o")).arg(&mut cx, out)
 }
 
 // Runs `commands`, at most `jobs` at once, from the last; once one fails, starts no more and waits
 // for those running. The first failure, as `failure` words it for the C compiler `cc`.
-fn run_all(commands: OwnedVec![Command!], jobs: usize, &cc: Buffer!) -> Option[Buffer!] {
-    var pending = commands;
-    var running = OwnedVec!::new[Child!]();
-    var first = Buffer!::new();
-    var failed = false;
-    var going = true;
+fn run_all(commands: OwnedVec![Command!], jobs: usize, &mut cc: Buffer!) -> Option[Buffer!] {
+    let mut pending = commands;
+    let mut running = OwnedVec!::new[Child!]();
+    let mut first = Buffer!::new();
+    let mut failed = false;
+    let mut going = true;
     while going {
-        var starting = !failed;
-        while starting && &running.len() < jobs {
-            match &pending.pop() {
+        let mut starting = !failed;
+        while starting && &mut running.len() < jobs {
+            match &mut pending.pop() {
                 Some(command) => {
-                    match failure(&cc, spawned(command, &running)) {
+                    match failure(&mut cc, spawned(command, &mut running)) {
                         None => (),
                         Some(message) => {
                             first.dispose();
@@ -715,19 +715,19 @@ fn run_all(commands: OwnedVec![Command!], jobs: usize, &cc: Buffer!) -> Option[B
             };
         }
         // Each running child polled once; those still running kept.
-        var still = OwnedVec!::new[Child!]();
-        var polling = true;
+        let mut still = OwnedVec!::new[Child!]();
+        let mut polling = true;
         while polling {
-            match &running.pop() {
+            match &mut running.pop() {
                 Some(child) => {
                     match child.try_wait() {
                         Ok(polled) => match polled {
                             Running(child) => {
-                                &still.push(child);
+                                &mut still.push(child);
                             },
                             Ended(exit) => {
                                 if !failed {
-                                    match failure(&cc, Result::Ok.(exit)) {
+                                    match failure(&mut cc, Result::Ok.(exit)) {
                                         None => (),
                                         Some(message) => {
                                             first.dispose();
@@ -752,7 +752,7 @@ fn run_all(commands: OwnedVec![Command!], jobs: usize, &cc: Buffer!) -> Option[B
         }
         running.dispose_with(forget_child);
         running = still;
-        going = &running.len() > 0usize || !failed && &pending.len() > 0usize;
+        going = &mut running.len() > 0usize || !failed && &mut pending.len() > 0usize;
         if going {
             sleep(Duration::from_millis(2u64));
         }
@@ -768,10 +768,10 @@ fn run_all(commands: OwnedVec![Command!], jobs: usize, &cc: Buffer!) -> Option[B
 }
 
 // The outcome of `spawn`ing `command`: the child added to `running`, or the error.
-fn spawned(command: Command!, &running: OwnedVec![Child!]) -> Result[Exit, Error] {
+fn spawned(command: Command!, &mut running: OwnedVec![Child!]) -> Result[Exit, Error] {
     match command.spawn() {
         Ok(child) => {
-            &running.push(child);
+            &mut running.push(child);
             Result::Ok.(Exit::Code.(0i32))
         },
         Err(e) => Result::Err.(e),
@@ -780,7 +780,7 @@ fn spawned(command: Command!, &running: OwnedVec![Child!]) -> Result[Exit, Error
 
 // What went wrong running the C compiler `cc`, as `tools/build.py` reports it (its own diagnostics
 // are already on stderr), or `None` when it exited with status 0.
-fn failure(&cc: Buffer!, ran: Result[Exit, Error]) -> Option[Buffer!] {
+fn failure(&mut cc: Buffer!, ran: Result[Exit, Error]) -> Option[Buffer!] {
     let (lead, middle, number, end) = match ran {
         Ok(exit) => match exit {
             Code(code) => {
@@ -793,7 +793,7 @@ fn failure(&cc: Buffer!, ran: Result[Exit, Error]) -> Option[Buffer!] {
         },
         Err(e) => ("cannot run the C compiler ", " (error ", e.errno as i64, ")"),
     };
-    let name = &cc.clone();
+    let name = &mut cc.clone();
     Option::Some.(Buffer!::new().put(lead).put(name).put(middle).put(number).put(end))
 }
 

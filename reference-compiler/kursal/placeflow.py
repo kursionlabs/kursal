@@ -303,13 +303,20 @@ class PlaceFlow(Checker):
                         self.variant_known(path, i.pos)
                 elif i.op in ("call", "trait_call"):
                     lent = [arg for arg in i.args if arg.startswith("&") and not arg.startswith("&*")]
+                    reads = self.shared_reads(i)
+                    whole = [arg for arg in lent if arg not in reads]
                     if diagnose:
                         for arg in lent:
                             if not self.places.full(arg):
                                 self.ownership_error(arg, "value '{name}' has been moved and cannot be lent", i.pos)
                             self.variant_known(arg, i.pos)
-                        self.lent_apart(lent, i.pos)
-                    for arg in lent:
+                        self.lent_apart(whole, i.pos)
+                        for arg in whole:
+                            for read in reads:
+                                if overlap(arg, read):
+                                    self.ownership_error(read, "'{name}' overlaps another place the same call lends",
+                                                         i.pos)
+                    for arg in whole:
                         self.places.forget(arg)
                 elif i.op == "open" and i.args[0].startswith("&"):
                     self.places.opened[i.args[0]] = i.binders
@@ -326,6 +333,24 @@ class PlaceFlow(Checker):
         except CheckError as error:
             if str(error).endswith(": known"):
                 self.ownership_error(path, "'{name}' is used after its enum was assigned; match it again", pos)
+
+    def shared_reads(self, i: C.Instr) -> set[str]:
+        """The paths a call lends shared at a Copy type: read, not given back, so they may overlap each
+        other (`Checker.lend`)."""
+        fixed = 2 if i.op == "trait_call" else 1
+        try:
+            if i.op == "trait_call":
+                trait = self.program.traits[i.args[0]]
+                shared = next(m.shared for m in trait.methods if m.name == i.args[1])
+            elif i.args[0].startswith("%"):
+                return set()           # a function value: its lends are checked in core checking
+            else:
+                fun = self.program.funs.get(i.args[0])
+                shared = fun.shared if fun is not None else frozenset()
+            return {arg for k, arg in enumerate(i.args[fixed:]) if k in shared and arg.startswith("&")
+                    and not arg.startswith("&*") and self.copy_type(self.path_type(arg))}
+        except (CheckError, KeyError, StopIteration):
+            return set()
 
     def lent_apart(self, paths: list[str], pos: Optional[Position]) -> None:
         """The places one call lends are apart: none overlaps another, and beside whole locals a call lends

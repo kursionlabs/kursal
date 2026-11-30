@@ -699,7 +699,7 @@ class FnLower[N: S.Fn | S.Closure | S.Foreach]:
             assert b.term is not None
             blocks.append(C.Block(b.label, tuple(b.params), tuple(b.instrs), b.term, b.brands))
         fun = C.Fun(self.name, sig.params, sig.premises, sig.ret, sig.ptypes, tuple(blocks), tuple(self.locals),
-                    sig.unsafe, self.module, self.node.pos)
+                    sig.unsafe, self.module, self.node.pos, sig.shared)
         brands = {p.name for p in sig.params if p.kind == C.BRAND}
         if any(not free_brands(t) <= brands for _, t in self.locals):
             self.lowering.value_types[id(fun)] = dict(self.vty)
@@ -880,11 +880,11 @@ class FnLower[N: S.Fn | S.Closure | S.Foreach]:
         op = expr.op
         if op == "unsafe":
             node = expr.operand
-            while isinstance(node, S.Try) or isinstance(node, S.Unary) and node.op == "&":
+            while isinstance(node, S.Try) or isinstance(node, S.Unary) and node.op in S.LENDS:
                 node = node.value if isinstance(node, S.Try) else node.operand
             self.unsafe_nodes.add(id(node))
             return self.expr(expr.operand)
-        if op == "&":
+        if op in S.LENDS:
             return self.expr(expr.operand)
         if op == "*":
             p = self.expr(expr.operand)
@@ -1098,7 +1098,7 @@ class FnLower[N: S.Fn | S.Closure | S.Foreach]:
         explicit = isinstance(node, S.Unary) and node.op == "unsafe"
         if isinstance(node, S.Unary) and node.op == "unsafe":
             node = node.operand
-        if isinstance(node, S.Unary) and node.op == "&":
+        if isinstance(node, S.Unary) and node.op in S.LENDS:
             target = node.operand
             if isinstance(target, S.Unary) and target.op == "*":
                 p = self.expr(target.operand)
@@ -1128,7 +1128,7 @@ class FnLower[N: S.Fn | S.Closure | S.Foreach]:
             return None
         if name == "enum_variant":
             arg = expr.args[0]
-            if isinstance(arg, S.Unary) and arg.op == "&":
+            if isinstance(arg, S.Unary) and arg.op in S.LENDS:
                 path = self.place_path(arg.operand)
                 if path is None:
                     fail("enum_variant(&x) needs a local", expr.pos)
@@ -1479,7 +1479,7 @@ class FnLower[N: S.Fn | S.Closure | S.Foreach]:
                 if part:
                     writer = self.emit("trait_call", wty, (writer_trait, "write_static", writer, self.string(part)), tys=(wty,))
                 continue
-            lend = isinstance(part, S.Unary) and part.op == "&"
+            lend = isinstance(part, S.Unary) and part.op in S.LENDS
             operand = part.operand if isinstance(part, S.Unary) and lend else part
             values = self.operands([writer, operand])
             if values is None:
@@ -1491,7 +1491,7 @@ class FnLower[N: S.Fn | S.Closure | S.Foreach]:
             if not lend and not self.copy(self.vty[v]):
                 place = written_place(part)
                 if place is None:
-                    fail("a value in an f-string is formatted and dropped, and this one is linear; bind it to a var and lend that", part.pos)
+                    fail("a value in an f-string is formatted and dropped, and this one is linear; bind it to a let and lend that", part.pos)
                 fail(f"{{{place}}} in an f-string drops a linear value; lend it with {{&{place}}}", part.pos)
             vty, pair = self.vty[v], C.Tuple((self.vty[v], wty))
             both = self.emit("trait_call", pair, (fmt, "format", v, writer), tys=(vty, wty))
@@ -1641,8 +1641,9 @@ class ClosureLower(Lifted[S.Closure]):
         assert isinstance(code_ty, C.Fn)
         name = f"{parent.name}#closure{next(lowering.closures)}"
         places = frozenset(i + 1 for i, (lend, _, _) in enumerate(expr.params) if lend)
+        shared = frozenset(i + 1 for i, (lend, _, _) in enumerate(expr.params) if lend == "&")
         sig = Sig(name, None, parent.sig.params, parent.sig.premises, ("env", *(n for _, n, _ in expr.params)),
-                  tuple(code_ty.params), places, code_ty.ret, False, parent.sig.module)
+                  tuple(code_ty.params), places, code_ty.ret, False, parent.sig.module, shared)
         super().__init__(lowering, sig, expr, name)
         self.env_ty = env_ty
 

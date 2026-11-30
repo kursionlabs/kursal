@@ -149,7 +149,7 @@ def unify(a: C.Type, b: C.Type, *, closed: bool = False) -> bool:
             return (a.indirect == b.indirect and compare(a.source, b.source) and
                     quantified((C.Param(a.binder),), (C.Param(b.binder),), (a.body,), (b.body,), closed, scoped=True))
         case C.Fn(), C.Fn():
-            if len(a.params) != len(b.params) or a.places != b.places or a.unsafe != b.unsafe:
+            if len(a.params) != len(b.params) or a.places != b.places or a.shared != b.shared or a.unsafe != b.unsafe:
                 return False
     ca, cb = type_children(a), type_children(b)
     return len(ca) == len(cb) and all(compare(x, y) for x, y in zip(ca, cb))

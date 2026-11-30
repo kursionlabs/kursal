@@ -31,8 +31,8 @@ tuple Entry(Str['t], Str['t]);
 
 // The text before and after a line's first tab, if it has one.
 forall 't.
-fn split_at_tab(&tag: Exclusive!['t], line: Str['t]) -> Option[Entry['t]] {
-    let at = find_byte(&tag, line, b'\t', 0)?;
+fn split_at_tab(&mut tag: Exclusive!['t], line: Str['t]) -> Option[Entry['t]] {
+    let at = find_byte(&mut tag, line, b'\t', 0)?;
     let key = line.sub(0, at)?;
     let value = line.sub(at + 1, line.len() - at - 1)?;
     Option::Some.(Entry.(key, value))
@@ -41,21 +41,21 @@ fn split_at_tab(&tag: Exclusive!['t], line: Str['t]) -> Option[Entry['t]] {
 // Every `KEY<TAB>VALUE` line of `text`, in file order. Lines without a tab
 // are skipped.
 forall 't.
-fn entries(&tag: Exclusive!['t], text: Str['t]) -> OwnedVec![Entry['t]] {
-    var found = OwnedVec!::new[Entry['t]]();
-    var start = 0usize;
-    var reading = true;
+fn entries(&mut tag: Exclusive!['t], text: Str['t]) -> OwnedVec![Entry['t]] {
+    let mut found = OwnedVec!::new[Entry['t]]();
+    let mut start = 0usize;
+    let mut reading = true;
     while reading {
-        let unit = match line_at(&tag, text, start) {
+        let unit = match line_at(&mut tag, text, start) {
             None => {
                 reading = false;
             },
             Some(next) => {
                 let (line, after) = next;
                 start = after;
-                let unit = match split_at_tab(&tag, line) {
+                let unit = match split_at_tab(&mut tag, line) {
                     Some(entry) => {
-                        &found.push(entry);
+                        &mut found.push(entry);
                     },
                     None => (),
                 };
@@ -67,28 +67,28 @@ fn entries(&tag: Exclusive!['t], text: Str['t]) -> OwnedVec![Entry['t]] {
 
 // The order of two entries: by key, read under the capability.
 forall 't.
-fn key_order(&tag: Exclusive!['t], a: Entry['t], b: Entry['t]) -> Order {
-    bytes_cmp_within(&tag, a.0, b.0)
+fn key_order(&mut tag: Exclusive!['t], a: Entry['t], b: Entry['t]) -> Order {
+    bytes_cmp_within(&mut tag, a.0, b.0)
 }
 
 // The store's entries in key order, one per key: the sort is stable, so
 // the last entry of each run of equal keys is the one written last.
 forall 't.
-fn latest(&tag: Exclusive!['t], text: Str['t]) -> OwnedVec![Entry['t]] {
-    var sorted = entries(&tag, text);
-    &sorted.sort_by(&tag, |&tag, a, b| key_order(&tag, a, b));
-    var kept = OwnedVec!::new[Entry['t]]();
-    let n = &sorted.len();
-    var i = 0usize;
+fn latest(&mut tag: Exclusive!['t], text: Str['t]) -> OwnedVec![Entry['t]] {
+    let mut sorted = entries(&mut tag, text);
+    &mut sorted.sort_by(&mut tag, |&mut tag, a, b| key_order(&mut tag, a, b));
+    let mut kept = OwnedVec!::new[Entry['t]]();
+    let n = &mut sorted.len();
+    let mut i = 0usize;
     while i < n {
-        let entry = &sorted.get(i).unwrap_or(Entry.(text, text));
+        let entry = &mut sorted.get(i).unwrap_or(Entry.(text, text));
         let superseded = if i + 1usize < n {
-            bytes_eq_within(&tag, entry.0, &sorted.get(i + 1usize).unwrap_or(entry).0)
+            bytes_eq_within(&mut tag, entry.0, &mut sorted.get(i + 1usize).unwrap_or(entry).0)
         } else {
             false
         };
         if !superseded {
-            &kept.push(entry);
+            &mut kept.push(entry);
         }
         i = i + 1usize;
     }
@@ -98,14 +98,14 @@ fn latest(&tag: Exclusive!['t], text: Str['t]) -> OwnedVec![Entry['t]] {
 
 // `entries` as file text, leaving out the entry for `skip` if any.
 forall 't.
-fn render(&tag: Exclusive!['t], entries: OwnedVec![Entry['t]], skip: Option[Str['static]]) -> Buffer! {
-    var entries = entries;
-    var sr = StaticRead::new();
-    var out = Buffer!::new();
-    let n = &entries.len();
-    var i = 0usize;
+fn render(&mut tag: Exclusive!['t], entries: OwnedVec![Entry['t]], skip: Option[Str['static]]) -> Buffer! {
+    let mut entries = entries;
+    let mut sr = StaticRead::new();
+    let mut out = Buffer!::new();
+    let n = &mut entries.len();
+    let mut i = 0usize;
     while i < n {
-        let entry = match &entries.get(i) {
+        let entry = match &mut entries.get(i) {
             Some(e) => e,
             None => {
                 entries.dispose();
@@ -113,11 +113,11 @@ fn render(&tag: Exclusive!['t], entries: OwnedVec![Entry['t]], skip: Option[Str[
             },
         };
         let skipped = match skip {
-            Some(key) => bytes_eq(&tag, entry.0, &sr, key),
+            Some(key) => bytes_eq(&mut tag, entry.0, &mut sr, key),
             None => false,
         };
         if !skipped {
-            out = out.write(&tag, entry.0).write_byte(b'\t').write(&tag, entry.1).write_byte(b'\n');
+            out = out.write(&mut tag, entry.0).write_byte(b'\t').write(&mut tag, entry.1).write_byte(b'\n');
         }
         i = i + 1usize;
     }
@@ -127,8 +127,8 @@ fn render(&tag: Exclusive!['t], entries: OwnedVec![Entry['t]], skip: Option[Str[
 
 // The file's text, or nothing for a missing file.
 fn load(path: Str['static]) -> Buffer! {
-    var read = StaticRead::new();
-    match File!::open_read(&read, path) {
+    let mut read = StaticRead::new();
+    match File!::open_read(&mut read, path) {
         Err(code) => Buffer!::new(),
         Ok(file) => match file.input().read_to_end() {
             Err(code) => Buffer!::new(),
@@ -138,8 +138,8 @@ fn load(path: Str['static]) -> Buffer! {
 }
 
 fn save(path: Str['static], text: Buffer!) -> i32 {
-    var read = StaticRead::new();
-    match File!::create(&read, path) {
+    let mut read = StaticRead::new();
+    match File!::create(&mut read, path) {
         Err(code) => {
             text.dispose();
             3
@@ -154,23 +154,23 @@ fn save(path: Str['static], text: Buffer!) -> i32 {
 // Rewrites the store from `text`, leaving out `skip`; exits 1 when `skip`
 // is given but was not stored.
 fn rewrite(path: Str['static], text: Buffer!, skip: Option[Str['static]]) -> i32 {
-    var exists 't. (tag, bytes, text) = text.open();
-    var sr = StaticRead::new();
-    var kept = latest(&tag, bytes.as_str());
-    let n = &kept.len();
-    var found = false;
-    var i = 0usize;
+    let mut exists 't. (tag, bytes, text) = text.open();
+    let mut sr = StaticRead::new();
+    let mut kept = latest(&mut tag, bytes.as_str());
+    let n = &mut kept.len();
+    let mut found = false;
+    let mut i = 0usize;
     while i < n {
-        let entry = &kept.get(i).unwrap_or(Entry.(bytes.as_str(), bytes.as_str()));
+        let entry = &mut kept.get(i).unwrap_or(Entry.(bytes.as_str(), bytes.as_str()));
         let unit = match skip {
             Some(key) => {
-                found = found || bytes_eq(&tag, entry.0, &sr, key);
+                found = found || bytes_eq(&mut tag, entry.0, &mut sr, key);
             },
             None => (),
         };
         i = i + 1usize;
     }
-    let out = render(&tag, kept, skip);
+    let out = render(&mut tag, kept, skip);
     text.restore(tag).dispose();
     let saved = save(path, out);
     let missing = match skip {
@@ -181,8 +181,8 @@ fn rewrite(path: Str['static], text: Buffer!, skip: Option[Str['static]]) -> i32
 }
 
 fn list(path: Str['static]) -> i32 {
-    var exists 't. (tag, bytes, text) = load(path).open();
-    let out = render(&tag, latest(&tag, bytes.as_str()), Option::None);
+    let mut exists 't. (tag, bytes, text) = load(path).open();
+    let out = render(&mut tag, latest(&mut tag, bytes.as_str()), Option::None);
     text.restore(tag).dispose();
     print(out);
     0
@@ -190,15 +190,15 @@ fn list(path: Str['static]) -> i32 {
 
 // Prints `key`'s value, or exits 1 when it is absent.
 fn get(path: Str['static], key: Str['static]) -> i32 {
-    var exists 't. (tag, bytes, text) = load(path).open();
-    var sr = StaticRead::new();
-    var all = entries(&tag, bytes.as_str());
-    let n = &all.len();
-    var value = Option::None;
-    var i = 0usize;
+    let mut exists 't. (tag, bytes, text) = load(path).open();
+    let mut sr = StaticRead::new();
+    let mut all = entries(&mut tag, bytes.as_str());
+    let n = &mut all.len();
+    let mut value = Option::None;
+    let mut i = 0usize;
     while i < n {
-        let entry = &all.get(i).unwrap_or(Entry.(bytes.as_str(), bytes.as_str()));
-        if bytes_eq(&tag, entry.0, &sr, key) {
+        let entry = &mut all.get(i).unwrap_or(Entry.(bytes.as_str(), bytes.as_str()));
+        if bytes_eq(&mut tag, entry.0, &mut sr, key) {
             value = Option::Some.(entry.1);
         }
         i = i + 1usize;
@@ -206,7 +206,7 @@ fn get(path: Str['static], key: Str['static]) -> i32 {
     all.dispose();
     let status = match value {
         Some(v) => {
-            stdout().write(&tag, v).dispose();
+            stdout().write(&mut tag, v).dispose();
             print("\n");
             0
         },
@@ -224,8 +224,8 @@ fn arg(args: Args, i: usize) -> Str['static] {
 }
 
 fn is(a: Str['static], b: Str['static]) -> bool {
-    var sr = StaticRead::new();
-    bytes_eq_within(&sr, a, b)
+    let mut sr = StaticRead::new();
+    bytes_eq_within(&mut sr, a, b)
 }
 
 fn usage() -> i32 {

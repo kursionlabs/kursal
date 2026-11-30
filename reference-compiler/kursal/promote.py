@@ -197,27 +197,30 @@ def promote_locals(fun: C.Fun, types: Types, params: Sequence[C.Param],
             offset = 2 if instr.op == 'trait_call' else 1
             operands = instr.args[offset:]
             borrowed = [(k, p) for k, p in enumerate(operands) if restricted(p)]
-            paths = [p for p in operands if p.startswith('&') and not p.startswith('&*')]
-            if any(overlap(p, q) for k, p in enumerate(paths) for q in paths[k + 1:]):
-                raise KursError('lent places overlap', instr.pos)
             indirect = instr.op == 'call' and instr.args[0].startswith('%')
+            shared: frozenset[int] = frozenset()
             if instr.op == 'trait_call':
                 trait = types.program.traits[instr.args[0]]
                 method = next(m for m in trait.methods if m.name == instr.args[1])
                 sub = dict(zip(trait.params, instr.tys))
                 ptypes = tuple(subst(t, sub) for t in method.ptypes)
+                shared = method.shared
             else:
                 callee = instr.args[0]
                 if indirect:
                     cty = value_types[callee]
                     assert isinstance(cty, C.Fn)
-                    ptypes = cty.params
+                    ptypes, shared = cty.params, cty.shared
                 elif callee in types.program.externs:
                     ptypes = types.program.externs[callee].ptypes
                 else:
                     target = types.program.funs[callee]
                     sub = dict(zip((p.name for p in target.params), instr.tys))
-                    ptypes = tuple(subst(t, sub) for t in target.ptypes)
+                    ptypes, shared = tuple(subst(t, sub) for t in target.ptypes), target.shared
+            paths = [(k, p) for k, p in enumerate(operands) if p.startswith('&') and not p.startswith('&*')]
+            if any(overlap(p, q) and not (k in shared and j in shared)
+                   for i, (k, p) in enumerate(paths) for j, q in paths[i + 1:]):
+                raise KursError('lent places overlap', instr.pos)
             result = value_types[instr.lhs[0]]
             generic = tuple(params) + tuple(C.Param(b, C.BRAND) for b in brands)
             name = fun.name + '#lend' + fresh().removeprefix('%')
@@ -251,9 +254,12 @@ def promote_locals(fun: C.Fun, types: Types, params: Sequence[C.Param],
                 ret = C.Tuple(tuple(ptypes[k] for k, _ in borrowed) + (result,))
                 body.append(C.Instr(('%out',), 'construct', (*restored, '%result'), ty=ret, pos=instr.pos))
                 term = C.Ret('%out', instr.pos)
+            # The helper lends each place on in the mode the callee takes it, so it takes it in that mode too.
+            lent_shared = frozenset(k + (1 if indirect else 0) for k in shared
+                                    if k < len(argument_names) and argument_names[k].startswith('&'))
             helper = C.Fun(name, generic, premises, ret, tuple(t for _, t in bindings),
                            (C.Block('entry', tuple(bindings), tuple(body), term),), locals_,
-                           instr.unsafe, fun.module, instr.pos)
+                           instr.unsafe, fun.module, instr.pos, lent_shared)
             helpers.append(helper)
             tys = tuple(C.Skolem(p.name) if p.kind == C.BRAND else C.Named(p.name) for p in generic)
             if isinstance(result, C.Never):

@@ -67,6 +67,17 @@ C_PRIMS = {"bool": "_Bool", "f32": "float", "f64": "double", "usize": "uintptr_t
 # The signed integer types, each with the suffix of its `kur_dec_i` decoder.
 SIGNED = {n: n[1:] for n in INTEGERS if n[0] == "i"}
 C_ORDER = {o: f"__ATOMIC_{o.upper()}" for o in ("relaxed", "acquire", "release", "acq_rel", "seq_cst")}
+def lend_mode(k: int, places: frozenset[int], shared: frozenset[int]) -> str:
+    """How parameter `k` is passed: "&" a shared place, "&mut" an exclusive one, "" a value."""
+    return "" if k not in places else "&" if k in shared else "&mut"
+
+
+def pointer_to(mode: str) -> str:
+    """The pointer a place parameter is passed by: `T const*` for a shared place, which the callee only
+    reads, `T*` for an exclusive one; nothing for a value."""
+    return " const*" if mode == "&" else "*" if mode else ""
+
+
 C_OPS = {"add": "+", "sub": "-", "mul": "*", "div": "/", "mod": "%", "bit_and": "&", "bit_or": "|",
          "bit_xor": "^", "eq": "==", "ne": "!=", "lt": "<", "le": "<=", "gt": ">", "ge": ">="}
 
@@ -153,7 +164,7 @@ def erase(ty: Type, types: Types) -> Type:
     if isinstance(ty, Foreach):
         return erase(types.expand(ty), types)
     if isinstance(ty, Fn):
-        return Fn(tuple(erase(p, types) for p in ty.params), erase(ty.ret, types), places=ty.places)
+        return Fn(tuple(erase(p, types) for p in ty.params), erase(ty.ret, types), places=ty.places, shared=ty.shared)
     return map_children(ty, lambda child: erase(child, types))
 
 
@@ -174,7 +185,7 @@ class Backend:
         self.emitted: list[tuple[Optional[str], str, str]] = []
         # symbol -> its C result, whether it never returns, and its parameters: (C type, C name, whether a
         # place); a parameter of a zero-size type has the C type `void` and no name, and is not written
-        self.heads: dict[str, tuple[str, bool, list[tuple[str, str, bool]]]] = {}
+        self.heads: dict[str, tuple[str, bool, list[tuple[str, str, str]]]] = {}  # (C type, C name, lend mode)
         self.looping: set[str] = set()     # functions whose tail call to themselves moves a place parameter
         self.adapters: dict[str, Optional[tuple[Adapter, Fun]]] = {}  # lend adapters by name (`adapter`)
         # symbol -> for each of its parameters, whether it takes an aggregate by pointer (`by_ref`)
@@ -233,13 +244,13 @@ class Backend:
             return
         s = self.types.shape(ty) if isinstance(ty, Named) else ty
         match s:
-            case Fn(params=params, ret=ret, places=places):
+            case Fn(params=params, ret=ret, places=places, shared=shared):
                 name = self.names[ty] = self.fresh_name("fn")
                 # Function declarations may name forward-declared aggregates.
                 # Define their fields after this typedef, which they may use.
                 result = self.ctype(ret, False)
-                cparams = [(self.ctype(p, False), k in places) for k, p in enumerate(params)]
-                plist = ", ".join(ct + ("*" if place else "") for ct, place in cparams if ct != "void") or "void"
+                cparams = [(self.ctype(p, False), lend_mode(k, places, shared)) for k, p in enumerate(params)]
+                plist = ", ".join(ct + pointer_to(mode) for ct, mode in cparams if ct != "void") or "void"
                 self.defs.append(f"typedef {result} (*{name})({plist});")
             case Enum(variants=variants) if (niche := self.types.niche_variant(variants)) is not None:
                 # The niche layout: the payload's C type, the other variant a null at the niche.
@@ -400,7 +411,7 @@ class Backend:
             if all(equal(a, b) for a, b in zip(args, previous)):
                 return symbol
         path, function_id = self.function_ids[id(fun)]
-        signature = signature_key(params, Fn(fun.ptypes, fun.ret, fun.unsafe, fun.places))
+        signature = signature_key(params, Fn(fun.ptypes, fun.ret, fun.unsafe, fun.places, fun.shared))
         symbol = self.function_name(path, encode((function_id, signature,
                                                   *(type_key(t) for t in args))))
         self.symbols.setdefault(id(fun), []).append((args, symbol))
@@ -648,8 +659,9 @@ class Backend:
         prologue: list[str] = []
         for k, (name, ty) in enumerate(entry.params):
             ctype = self.ctype(substitute_type(ty))
+            mode = lend_mode(k, fun.places, fun.shared)
             if ctype == "void":
-                cparams.append((ctype, "", name.startswith("&")))
+                cparams.append((ctype, "", mode))
                 continue
             cname = self.cname(entry.label, name)
             if name.startswith("&"):
@@ -661,7 +673,7 @@ class Backend:
                 cname = pointer
             elif self.by_ref[symbol][k]:
                 self.deref.add(name)
-            cparams.append((ctype, cname, name.startswith("&")))
+            cparams.append((ctype, cname, mode))
         ret_type = substitute_type(fun.ret)
         self.ret_type = ret_type
         outs = self.outs[symbol]
@@ -897,7 +909,7 @@ class Backend:
         for k, (ctype, cname, place) in enumerate(cparams):
             if ctype == "void":
                 continue
-            params.append(f"{ctype}{'*' if place else ''} {cname}")
+            params.append(f"{ctype}{pointer_to(place)} {cname}")
             args.append(f"&{cname}" if self.by_ref[symbol][k] else cname)
         outs = self.out_params.get(symbol, [])
         if not outs:
@@ -929,7 +941,7 @@ class Backend:
             if ctype == "void":
                 continue
             if place:
-                ctype += "*" if symbol in self.looping else "* restrict"
+                ctype += pointer_to(place) + ("" if symbol in self.looping else " restrict")
             elif self.by_ref[symbol][k]:
                 ctype += " const*"
             params.append(f"{ctype} {cname}")
@@ -1751,11 +1763,12 @@ class Backend:
             return True
         ret, _, params = self.heads[self.symbol]
         callee_ret = subst(fun.ret, sub)
-        callee_ptypes = [(self.ctype(subst(t, sub)), k in fun.places) for k, t in enumerate(fun.ptypes)]
-        callee_params = [ct + ("*" if place else "") for ct, place in callee_ptypes if ct != "void"]
+        callee_ptypes = [(self.ctype(subst(t, sub)), lend_mode(k, fun.places, fun.shared))
+                         for k, t in enumerate(fun.ptypes)]
+        callee_params = [ct + pointer_to(mode) for ct, mode in callee_ptypes if ct != "void"]
         scalar = set(C_PRIMS.values())
         same = (not isinstance(callee_ret, Never) and self.ctype(callee_ret) == ret and
-                callee_params == [ctype + ("*" if place else "") for ctype, _, place in params if ctype != "void"])
+                callee_params == [ctype + pointer_to(place) for ctype, _, place in params if ctype != "void"])
         if not same or self.plan.has_alloca() or \
                 not all(t in scalar or t.endswith("*") for t in [ret, *callee_params]):
             return False

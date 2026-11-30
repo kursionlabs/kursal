@@ -41,11 +41,11 @@ fn hex(d: u8) -> u8 {
 }
 
 forall 'k.
-fn string(&cx: Domain!['k], out: Buffer!, s: Str['k]) -> Buffer! {
-    var out = out.write_byte(b'"');
-    var i = 0usize;
+fn string(&mut cx: Domain!['k], out: Buffer!, s: Str['k]) -> Buffer! {
+    let mut out = out.write_byte(b'"');
+    let mut i = 0usize;
     while i < s.len() {
-        let b = s.byte_or_zero(&cx, i);
+        let b = s.byte_or_zero(&mut cx, i);
         if b == b'"' || b == b'\\' {
             out = out.write_byte(b'\\').write_byte(b);
         } else if b < 32u8 || b == 127u8 {
@@ -59,9 +59,9 @@ fn string(&cx: Domain!['k], out: Buffer!, s: Str['k]) -> Buffer! {
 }
 
 forall 'k.
-fn value(&cx: Domain!['k], out: Buffer!, v: TomlValue['k]) -> Buffer! {
+fn value(&mut cx: Domain!['k], out: Buffer!, v: TomlValue['k]) -> Buffer! {
     match v {
-        TomlValue::String(s) => string(&cx, out.put("{\"type\":\"string\",\"value\":"), s).put("}"),
+        TomlValue::String(s) => string(&mut cx, out.put("{\"type\":\"string\",\"value\":"), s).put("}"),
         TomlValue::Integer(n) => out.put("{\"type\":\"integer\",\"value\":\"").put(n).put("\"}"),
         TomlValue::Float(x) => out.put("{\"type\":\"float\",\"value\":\"").put(x.to_bits()).put("\"}"),
         TomlValue::Boolean(b) => out.put("{\"type\":\"bool\",\"value\":\"").put(if b { "true" } else { "false" }).put("\"}"),
@@ -72,38 +72,38 @@ fn value(&cx: Domain!['k], out: Buffer!, v: TomlValue['k]) -> Buffer! {
                 DatetimeKind::LocalDate => "date-local",
                 DatetimeKind::LocalTime => "time-local",
             };
-            string(&cx, out.put("{\"type\":\"").put(kind).put("\",\"value\":"), d.text).put("}")
+            string(&mut cx, out.put("{\"type\":\"").put(kind).put("\",\"value\":"), d.text).put("}")
         },
         TomlValue::Array(a) => {
-            var o = out.put("[");
-            var i = 0usize;
-            while i < a.len(&cx) {
+            let mut o = out.put("[");
+            let mut i = 0usize;
+            while i < a.len(&mut cx) {
                 if i > 0usize {
                     o = o.put(",");
                 }
-                o = value(&cx, o, a.at(&cx, i));
+                o = value(&mut cx, o, a.at(&mut cx, i));
                 i = i + 1usize;
             }
             o.put("]")
         },
-        TomlValue::Table(t) => table(&cx, out, t),
+        TomlValue::Table(t) => table(&mut cx, out, t),
     }
 }
 
 forall 'k.
-fn table(&cx: Domain!['k], out: Buffer!, t: ArenaMap[Str['k], TomlValue['k], 'k]) -> Buffer! {
-    var o = out.put("{");
-    var first = true;
-    var i = 0usize;
-    while i < t.positions(&cx) {
-        match t.key_at(&cx, i) {
+fn table(&mut cx: Domain!['k], out: Buffer!, t: ArenaMap[Str['k], TomlValue['k], 'k]) -> Buffer! {
+    let mut o = out.put("{");
+    let mut first = true;
+    let mut i = 0usize;
+    while i < t.positions(&mut cx) {
+        match t.key_at(&mut cx, i) {
             Option::Some(k) => {
                 if !first {
                     o = o.put(",");
                 }
                 first = false;
-                o = string(&cx, o, k).put(":");
-                o = value(&cx, o, t.at(&cx, k));
+                o = string(&mut cx, o, k).put(":");
+                o = value(&mut cx, o, t.at(&mut cx, k));
             },
             Option::None => (),
         }
@@ -113,8 +113,8 @@ fn table(&cx: Domain!['k], out: Buffer!, t: ArenaMap[Str['k], TomlValue['k], 'k]
 }
 
 fn main() -> i32 {
-    var exists 'k. cx = Domain!::new(std::process::hash_seed());
-    var cx = cx;
+    let mut exists 'k. cx = Domain!::new(std::process::hash_seed());
+    let mut cx = cx;
     let read = match stdin() {
         Result::Ok(reader) => reader.read_to_end(),
         Result::Err(e) => Result::Err.(e),
@@ -123,14 +123,14 @@ fn main() -> i32 {
         Result::Ok(b) => b,
         Result::Err(e) => Buffer!::new(),
     };
-    let src = input.save(&cx);
-    let status = match parse(&cx, src) {
+    let src = input.save(&mut cx);
+    let status = match parse(&mut cx, src) {
         Result::Ok(root) => {
-            print(table(&cx, Buffer!::new(), root));
+            print(table(&mut cx, Buffer!::new(), root));
             0
         },
         Result::Err(e) => {
-            let (line, column) = line_column(&cx, src, e.offset);
+            let (line, column) = line_column(&mut cx, src, e.offset);
             print(Buffer!::new().put(e.offset).put(" ").put(line).put(" ")
                 .put(column).put(" ").put(e.message));
             1

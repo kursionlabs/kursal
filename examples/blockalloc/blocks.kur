@@ -102,8 +102,8 @@ impl Pool! {
         let count = page_size() / block;
         let base = HeapAllocator::alloc(page_size()).into_raw();
         let states = HeapAllocator::alloc(count).into_raw();
-        var free = null_node();
-        var i = count;
+        let mut free = null_node();
+        let mut i = count;
         while i > 0 {
             i = i - 1;
             // Fresh memory has no type yet: storing a `FreeNode` gives it one.
@@ -118,7 +118,7 @@ impl Pool! {
 
     // The address of a free block, now allocated, or nothing when the pool
     // is full.
-    fn take(&self) -> Option[NonNull[u8]] {
+    fn take(&mut self) -> Option[NonNull[u8]] {
         let { base, states, block, count, free, in_use, peak, failed } = self;
         if free == null_node() {
             self = Pool!.{ base, states, block, count, free, in_use, peak, failed: failed + 1 };
@@ -137,7 +137,7 @@ impl Pool! {
     }
 
     // Whether `p` lies in this pool's page.
-    fn contains(&self, p: *u8) -> bool {
+    fn contains(&mut self, p: *u8) -> bool {
         let { base, block, count, ..rest } = self;
         let a = address(p);
         let b = address(base);
@@ -148,7 +148,7 @@ impl Pool! {
 
     // Puts the block at `p` back on the free list. Unsafe: when the block
     // is allocated, nothing may use its old contents again.
-    unsafe fn give(&self, p: *u8) -> Result[(), FreeError] {
+    unsafe fn give(&mut self, p: *u8) -> Result[(), FreeError] {
         let { base, states, block, count, free, in_use, peak, failed } = self;
         let a = address(p);
         let b = address(base);
@@ -175,7 +175,7 @@ impl Pool! {
         Result::Ok.(())
     }
 
-    fn stats(&self) -> PoolStats {
+    fn stats(&mut self) -> PoolStats {
         let { block, count, in_use, peak, failed, ..rest } = self;
         let s = PoolStats.{ block, count, in_use, peak, failed };
         self = Pool!.{ block, count, in_use, peak, failed, ..rest };
@@ -253,34 +253,34 @@ fn new_heap() -> exists 'k. Heap!['k] {
 forall 'k.
 impl Heap!['k] {
     // A block from size class `class`, if it has one free.
-    fn take_from(&self, class: usize) -> Option[NonNull[u8]] {
+    fn take_from(&mut self, class: usize) -> Option[NonNull[u8]] {
         let got = if class == 0 {
-            &self.tiny.take()
+            &mut self.tiny.take()
         } else if class == 1 {
-            &self.small.take()
+            &mut self.small.take()
         } else if class == 2 {
-            &self.medium.take()
+            &mut self.medium.take()
         } else {
-            &self.large.take()
+            &mut self.large.take()
         };
         got
     }
 
     // Gives the block at `p` back to size class `class`. Unsafe as
     // `Pool::give` is.
-    unsafe fn give_to(&self, class: usize, p: *u8) -> Result[(), FreeError] {
-        var { tiny, small, medium, large, ..rest } = self;
+    unsafe fn give_to(&mut self, class: usize, p: *u8) -> Result[(), FreeError] {
+        let mut { tiny, small, medium, large, ..rest } = self;
         let done = if class == 0 {
-            let d = unsafe &tiny.give(p);
+            let d = unsafe &mut tiny.give(p);
             d
         } else if class == 1 {
-            let d = unsafe &small.give(p);
+            let d = unsafe &mut small.give(p);
             d
         } else if class == 2 {
-            let d = unsafe &medium.give(p);
+            let d = unsafe &mut medium.give(p);
             d
         } else {
-            let d = unsafe &large.give(p);
+            let d = unsafe &mut large.give(p);
             d
         };
         self = Heap!.{ tiny, small, medium, large, ..rest };
@@ -290,14 +290,14 @@ impl Heap!['k] {
     // Stores `value` in a new block. A value too large, too aligned, or
     // whose size class is full comes back as the error.
     forall T where Sized[T].
-    fn alloc(&self, value: T) -> Result[Block![T, 'k], T] {
+    fn alloc(&mut self, value: T) -> Result[Block![T, 'k], T] {
         let class = match class_for(sizeof[T](), alignof[T]()) {
             Some(c) => c,
             None => {
                 return Result::Err.(value);
             },
         };
-        let got = &self.take_from(class);
+        let got = &mut self.take_from(class);
         match got {
             None => Result::Err.(value),
             Some(raw) => {
@@ -313,26 +313,26 @@ impl Heap!['k] {
 
     // Frees `block`, handing back its value.
     forall T where Sized[T].
-    fn free(&self, block: Block![T, 'k]) -> T {
+    fn free(&mut self, block: Block![T, 'k]) -> T {
         let { ptr, class, marker } = block;
         let p = ptr.as_ptr();
         let value = unsafe *p;
         // The handle is gone, so nothing can read the block again; it was
         // allocated from this class, so the pool takes it back.
-        let done = unsafe &self.give_to(class, unsafe (p as *u8));
+        let done = unsafe &mut self.give_to(class, unsafe (p as *u8));
         value
     }
 
     // A block of at least `size` bytes, as an address only: for code that
     // holds blocks by address, and frees them with `free_raw`.
-    fn alloc_raw(&self, size: usize) -> Option[*u8] {
+    fn alloc_raw(&mut self, size: usize) -> Option[*u8] {
         let class = match class_for(size, 1) {
             Some(c) => c,
             None => {
                 return Option::None;
             },
         };
-        let got = &self.take_from(class);
+        let got = &mut self.take_from(class);
         match got {
             Some(raw) => { Option::Some.(raw.as_ptr()) },
             None => { Option::None },
@@ -342,14 +342,14 @@ impl Heap!['k] {
     // Frees the block at `p`, refusing an address that is not an allocated
     // block of this heap. Unsafe: no `Block!` handle may still name it,
     // and nothing may use its old contents again.
-    unsafe fn free_raw(&self, p: *u8) -> Result[(), FreeError] {
-        let class = if &self.tiny.contains(p) {
+    unsafe fn free_raw(&mut self, p: *u8) -> Result[(), FreeError] {
+        let class = if &mut self.tiny.contains(p) {
             0
-        } else if &self.small.contains(p) {
+        } else if &mut self.small.contains(p) {
             1
-        } else if &self.medium.contains(p) {
+        } else if &mut self.medium.contains(p) {
             2
-        } else if &self.large.contains(p) {
+        } else if &mut self.large.contains(p) {
             3
         } else {
             class_count()
@@ -357,20 +357,20 @@ impl Heap!['k] {
         if class == class_count() {
             return Result::Err.(FreeError::Foreign);
         }
-        let done = unsafe &self.give_to(class, p);
+        let done = unsafe &mut self.give_to(class, p);
         done
     }
 
     // The counters of size class `class`.
-    fn stats(&self, class: usize) -> PoolStats {
+    fn stats(&mut self, class: usize) -> PoolStats {
         let s = if class == 0 {
-            &self.tiny.stats()
+            &mut self.tiny.stats()
         } else if class == 1 {
-            &self.small.stats()
+            &mut self.small.stats()
         } else if class == 2 {
-            &self.medium.stats()
+            &mut self.medium.stats()
         } else {
-            &self.large.stats()
+            &mut self.large.stats()
         };
         s
     }
@@ -380,7 +380,7 @@ forall T, 'k where Copy[T], Sized[T].
 impl Block![T, 'k] {
     // The value in the block. Needs the heap, so a block cannot be read
     // once its heap is gone.
-    fn get(&self, &heap: Heap!['k]) -> T {
+    fn get(&mut self, &mut heap: Heap!['k]) -> T {
         let { ptr, class, marker } = self;
         let p = ptr.as_ptr();
         let value = unsafe *p;
@@ -389,7 +389,7 @@ impl Block![T, 'k] {
     }
 
     // Replaces the value in the block.
-    fn set(&self, &heap: Heap!['k], value: T) -> () {
+    fn set(&mut self, &mut heap: Heap!['k], value: T) -> () {
         let { ptr, class, marker } = self;
         let p = ptr.as_ptr();
         unsafe *p = value;
@@ -400,7 +400,7 @@ impl Block![T, 'k] {
 forall T, 'k.
 impl Block![T, 'k] {
     // The block's address, for printing or comparing. Grants nothing.
-    fn address(&self) -> usize {
+    fn address(&mut self) -> usize {
         let { ptr, class, marker } = self;
         let a = unsafe (ptr.as_ptr() as usize);
         self = Block!.{ ptr, class, marker };

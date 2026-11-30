@@ -251,8 +251,9 @@ class Checker:
                 self.fail("instance_lacks_method")
             if fun.params or fun.premises:
                 self.fail("instance_method_has_own_quantifier")
-            want = Fn(tuple(subst(t, head) for t in sig.ptypes), subst(sig.ret, head), places=sig.places)
-            got = Fn(fun.ptypes, fun.ret, places=fun.places)
+            want = Fn(tuple(subst(t, head) for t in sig.ptypes), subst(sig.ret, head), places=sig.places,
+                      shared=sig.shared)
+            got = Fn(fun.ptypes, fun.ret, places=fun.places, shared=fun.shared)
             if not equal(got, want) or (fun.unsafe and not sig.unsafe):
                 self.fail("method_does_match_trait")
             self.check_fun(fun, inst.params, inst.premises)
@@ -314,6 +315,7 @@ class Checker:
                     self.fail("duplicate_place_root")
                 self.roots[name] = ty
         self.param_roots = {n for n, _ in entry.params if n.startswith("&")}
+        self.shared_roots = {entry.params[i][0] for i in fun.shared}
         for block in fun.blocks:
             self.check_block(block, block is entry)
 
@@ -335,6 +337,8 @@ class Checker:
                 self.fail("entry_cannot_assume_opened_views")
             self.places = Places(empty={n for n, _ in self.fun.locals})
         else:
+            if any(root_of(path) in self.shared_roots for path in block.empty):
+                self.fail("shared_place_emptied")
             self.places = Places(empty=set(block.empty), known=dict(block.known))
             if len(dict(block.opened)) != len(block.opened):
                 self.fail("duplicate_opened_view")
@@ -466,11 +470,15 @@ class Checker:
             self.fail("full")
         self.nested_view_closed(path)
         if not self.copy_type(ty):
+            if root_of(path) in self.shared_roots:
+                self.fail("shared_place_moved")
             self.places.empty.add(path)
             self.places.forget(path)
         return ty
 
     def store(self, path: str, ty: Type) -> None:
+        if root_of(path) in self.shared_roots:
+            self.fail("shared_place_written")
         want = self.path_type(path)
         if not fits(ty, want):
             self.fail("storing_into")
@@ -483,14 +491,26 @@ class Checker:
         self.places.empty = {z for z in self.places.empty if not prefix(path, z)}
         self.places.forget(path)
 
-    def lend(self, paths: Sequence[str]) -> None:
-        """Any number of whole roots, and at most two paths below roots, which part at a struct or tuple."""
-        for i, p in enumerate(paths):
+    def lend(self, lent: Sequence[tuple[str, bool]]) -> None:
+        """Lends one call makes, each a path and whether it is lent shared. A path lent exclusively, or
+        lent shared at a linear type, is lent whole and given back: those are any number of whole roots,
+        and at most two paths below roots, which part at a struct or tuple, all disjoint. A path lent
+        shared at a Copy type is read, not given back: it may overlap other such paths, and no other."""
+        reads = [p for p, shared in lent if shared and self.copy_type(self.path_type(p))]
+        whole = [(p, shared) for p, shared in lent if not (shared and p in reads)]
+        for p, shared in lent:
+            if not shared and root_of(p) in self.shared_roots:
+                self.fail("shared_place_lent_mut")
             if not self.places.full(p):
                 self.fail("lent_place_full")
             self.nested_view_closed(p)
-            if any(overlap(p, q) for q in paths[i + 1:]):
+        for i, (p, shared) in enumerate(whole):
+            for q, other in whole[i + 1:]:
+                if overlap(p, q):
+                    self.fail("shared_linear_overlap" if shared and other else "lent_places_overlap")
+            if any(overlap(p, q) for q in reads):
                 self.fail("lent_places_overlap")
+        paths = [p for p, _ in whole]
         nested = [p for p in paths if "." in p]
         if len(nested) > 2:
             self.fail("at_most_two_nested_lends")
@@ -521,9 +541,12 @@ class Checker:
                     return False
         return True
 
-    def after_call(self, paths: Iterable[str]) -> None:
-        for p in paths:
-            self.places.forget(p)
+    def after_call(self, lent: Iterable[tuple[str, bool]]) -> None:
+        """A place lent whole and given back (exclusively, or shared at a linear type) comes back as a new
+        value: what was known below it is forgotten. A path lent shared at a Copy type was only read."""
+        for p, shared in lent:
+            if not (shared and self.copy_type(self.path_type(p))):
+                self.places.forget(p)
 
     # ---------------------------------------------------------- premises --
 
@@ -586,8 +609,8 @@ class Checker:
                 self.fail("unsatisfied_premise")
         return sub
 
-    def signature(self, instr: Instr) -> tuple[list[Type], Type, bool, frozenset[int]]:
-        """(param types, result, unsafe, place indices) of a call's callee."""
+    def signature(self, instr: Instr) -> tuple[list[Type], Type, bool, frozenset[int], frozenset[int]]:
+        """(param types, result, unsafe, place indices, shared place indices) of a call's callee."""
         callee, tys = instr.args[0], instr.tys
         if callee.startswith("%"):
             ty = self.use(callee)
@@ -595,17 +618,20 @@ class Checker:
                 self.fail("function_value")
             if tys:
                 self.fail("takes_type_arguments_got")
-            return list(ty.params), ty.ret, ty.unsafe, ty.places
+            return list(ty.params), ty.ret, ty.unsafe, ty.places, ty.shared
         if callee in self.program.externs:
             ext = self.program.externs[callee]
-            return list(ext.ptypes), ext.ret, True, frozenset()
+            return list(ext.ptypes), ext.ret, True, frozenset(), frozenset()
         fun = self.program.funs.get(callee)
         if fun is None:
             self.fail("unknown_function")
         sub = self.instantiate(fun.params, fun.premises, tys)
-        return [subst(t, sub) for t in fun.ptypes], subst(fun.ret, sub), fun.unsafe, fun.places
+        return [subst(t, sub) for t in fun.ptypes], subst(fun.ret, sub), fun.unsafe, fun.places, fun.shared
 
-    def arguments(self, ptypes: Sequence[Type], args: tuple[str, ...], places: frozenset[int]) -> list[str]:
+    def arguments(self, ptypes: Sequence[Type], args: tuple[str, ...], places: frozenset[int],
+                  shared: frozenset[int]) -> list[tuple[str, bool]]:
+        """Checks a call's arguments against its callee's parameters; the places it lends, each with
+        whether it is lent shared. A lend takes its mode from the parameter."""
         if len(ptypes) != len(args):
             self.fail("expected_arguments_got")
         lent = []
@@ -623,7 +649,7 @@ class Checker:
             elif arg.startswith("&"):
                 if not equal(self.path_type(arg), want):
                     self.fail("lent_place_type_expected")
-                lent.append(arg)
+                lent.append((arg, k in shared))
             else:
                 got = self.use(arg)
                 if not fits(got, want):
@@ -819,9 +845,9 @@ class Checker:
         return BOOL if instr.op in ORDER | EQUALITY else x
 
     def op_call(self, instr: Instr) -> Type:
-        ptypes, ret, unsafe, places = self.signature(instr)
+        ptypes, ret, unsafe, places, shared = self.signature(instr)
         self.authorize(instr, unsafe)
-        self.after_call(self.arguments(ptypes, instr.args[1:], places))
+        self.after_call(self.arguments(ptypes, instr.args[1:], places, shared))
         return ret
 
     def op_trait_call(self, instr: Instr) -> Type:
@@ -835,7 +861,7 @@ class Checker:
             self.fail("evidence")
         sub = dict(zip(trait.params, instr.tys))
         self.authorize(instr, sig.unsafe)
-        self.after_call(self.arguments([subst(t, sub) for t in sig.ptypes], instr.args[2:], sig.places))
+        self.after_call(self.arguments([subst(t, sub) for t in sig.ptypes], instr.args[2:], sig.places, sig.shared))
         return subst(sig.ret, sub)
 
     def op_fn(self, instr: Instr) -> Type:
@@ -847,7 +873,7 @@ class Checker:
         if fun is None:
             self.fail("unknown_function")
         sub = self.instantiate(fun.params, fun.premises, instr.tys)
-        return subst(Fn(fun.ptypes, fun.ret, fun.unsafe, fun.places), sub)
+        return subst(Fn(fun.ptypes, fun.ret, fun.unsafe, fun.places, fun.shared), sub)
 
     def foreign_signature(self, ptypes: Sequence[Type], ret: Type) -> None:
         """An extern's signature, which crosses to foreign code. A parameter has a memory form, and the result
@@ -963,6 +989,8 @@ class Checker:
                 self.fail("open_binder_already_scope")
             self.brands.add(b)
         if arg.startswith("&"):
+            if root_of(arg) in self.shared_roots:
+                self.fail("shared_place_opened")
             if arg in self.places.opened:
                 self.fail("place_already_open")
             t = self.path_type(arg)

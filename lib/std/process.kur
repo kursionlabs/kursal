@@ -107,14 +107,14 @@ impl Stdio! {
     /// What the C runtime's spawn reads for the stream: the descriptor to
     /// copy, or a negative code for the other ways (process.c's
     /// KUR_STREAM_*). Used by `Command!::spawn`; not meant for direct use.
-    fn code(&self) -> i32 {
+    fn code(&mut self) -> i32 {
         let (stdio, code) = match self {
             Inherit => (Stdio!::Inherit, 0i32 - 1i32),
             Null => (Stdio!::Null, 0i32 - 2i32),
             Pipe => (Stdio!::Pipe, 0i32 - 3i32),
             File(f) => {
-                var f = f;
-                let fd = &f.descriptor();
+                let mut f = f;
+                let fd = &mut f.descriptor();
                 (Stdio!::File.(f), fd)
             },
         };
@@ -166,18 +166,18 @@ impl Command! {
     /// A command running `program`, found on the `PATH` as `posix_spawnp`
     /// finds it, with no arguments yet.
     forall C, S where ReadBytes[C, S], Copy[S].
-    fn new(&cx: C, program: S) -> Command! {
+    fn new(&mut cx: C, program: S) -> Command! {
         Command!.{
-            line: c_string(&cx, program), count: 1usize, env: Buffer!::new(), env_ops: 0usize, env_clear: false,
+            line: c_string(&mut cx, program), count: 1usize, env: Buffer!::new(), env_ops: 0usize, env_clear: false,
             dir: Option::None, stdin: Stdio!::Inherit, stdout: Stdio!::Inherit, stderr: Stdio!::Inherit,
         }
     }
 
     /// The command with `argument` added after its other arguments.
     forall C, S where ReadBytes[C, S], Copy[S].
-    fn arg(self, &cx: C, argument: S) -> Command! {
+    fn arg(self, &mut cx: C, argument: S) -> Command! {
         let { line, count, ..rest } = self;
-        Command!.{ line: line.write(&cx, argument).write_byte(0u8), count: count + 1usize, ..rest }
+        Command!.{ line: line.write(&mut cx, argument).write_byte(0u8), count: count + 1usize, ..rest }
     }
 
     /// The command with the environment variable `name` set to `value` for
@@ -186,18 +186,18 @@ impl Command! {
     /// with EINVAL. The name and the value may be different kinds of view,
     /// read under the one capability `cx`.
     forall C, N, V where ReadBytes[C, N], Copy[N], ReadBytes[C, V], Copy[V].
-    fn env(self, &cx: C, name: N, value: V) -> Command! {
+    fn env(self, &mut cx: C, name: N, value: V) -> Command! {
         let { env, env_ops, ..rest } = self;
-        let env = env.write_byte(b's').write(&cx, name).write_byte(0u8).write(&cx, value).write_byte(0u8);
+        let env = env.write_byte(b's').write(&mut cx, name).write_byte(0u8).write(&mut cx, value).write_byte(0u8);
         Command!.{ env, env_ops: env_ops + 1usize, ..rest }
     }
 
     /// The command with the environment variable `name` unset for the
     /// child, after the changes made before.
     forall C, S where ReadBytes[C, S], Copy[S].
-    fn env_remove(self, &cx: C, name: S) -> Command! {
+    fn env_remove(self, &mut cx: C, name: S) -> Command! {
         let { env, env_ops, ..rest } = self;
-        Command!.{ env: env.write_byte(b'r').write(&cx, name).write_byte(0u8), env_ops: env_ops + 1usize, ..rest }
+        Command!.{ env: env.write_byte(b'r').write(&mut cx, name).write_byte(0u8), env_ops: env_ops + 1usize, ..rest }
     }
 
     /// The command with an empty environment for the child, and none of the
@@ -212,13 +212,13 @@ impl Command! {
     /// Where the C library cannot change a child's directory (the runtime
     /// built with `KUR_LIBC_NO_ADDCHDIR`), `spawn` fails with ENOSYS.
     forall C, S where ReadBytes[C, S], Copy[S].
-    fn current_dir(self, &cx: C, path: S) -> Command! {
+    fn current_dir(self, &mut cx: C, path: S) -> Command! {
         let { dir, ..rest } = self;
         match dir {
             Some(old) => old.dispose(),
             None => (),
         }
-        Command!.{ dir: Option::Some.(c_string(&cx, path)), ..rest }
+        Command!.{ dir: Option::Some.(c_string(&mut cx, path)), ..rest }
     }
 
     /// The command with `stdio` as the child's standard input. A `Pipe`'s
@@ -273,18 +273,18 @@ impl Command! {
     /// a NUL or a name is not one; and the errno of a pipe or of opening
     /// `/dev/null`. The files given as streams are closed either way.
     fn spawn(self) -> Result[Child!, Error] {
-        var { line, count, env, env_ops, env_clear, dir, stdin, stdout, stderr } = self;
+        let mut { line, count, env, env_ops, env_clear, dir, stdin, stdout, stderr } = self;
         let streams = unsafe alloca[(i32, i32, i32)]();
-        unsafe *streams = (&stdin.code(), &stdout.code(), &stderr.code());
-        let p = unsafe &line.as_ptr();
-        let n = &line.len();
-        let e = unsafe &env.as_ptr();
-        let en = &env.len();
+        unsafe *streams = (&mut stdin.code(), &mut stdout.code(), &mut stderr.code());
+        let p = unsafe &mut line.as_ptr();
+        let n = &mut line.len();
+        let e = unsafe &mut env.as_ptr();
+        let en = &mut env.len();
         let (dir, d, dn) = match dir {
             Some(path) => {
-                var path = path;
-                let d = unsafe &path.as_ptr();
-                let dn = &path.len() - 1usize;
+                let mut path = path;
+                let d = unsafe &mut path.as_ptr();
+                let dn = &mut path.len() - 1usize;
                 (Option::Some.(path), d, dn)
             },
             None => (Option::None, null[u8](), 0usize),
@@ -349,7 +349,7 @@ exposed struct Captured! {
 
 impl Child! {
     /// The child's process id.
-    fn id(&self) -> i64 {
+    fn id(&mut self) -> i64 {
         let { pid, stdin, stdout, stderr } = self;
         self = Child!.{ pid, stdin, stdout, stderr };
         pid
@@ -357,7 +357,7 @@ impl Child! {
 
     /// The write end of the child's standard input, when it is a pipe and
     /// was not taken before. Closing it is the end of the child's input.
-    fn take_stdin(&self) -> Option[File!] {
+    fn take_stdin(&mut self) -> Option[File!] {
         let { pid, stdin, stdout, stderr } = self;
         self = Child!.{ pid, stdin: Option::None, stdout, stderr };
         stdin
@@ -365,7 +365,7 @@ impl Child! {
 
     /// The read end of the child's standard output, when it is a pipe and
     /// was not taken before.
-    fn take_stdout(&self) -> Option[File!] {
+    fn take_stdout(&mut self) -> Option[File!] {
         let { pid, stdin, stdout, stderr } = self;
         self = Child!.{ pid, stdin, stdout: Option::None, stderr };
         stdout
@@ -373,7 +373,7 @@ impl Child! {
 
     /// The read end of the child's standard error, when it is a pipe and
     /// was not taken before.
-    fn take_stderr(&self) -> Option[File!] {
+    fn take_stderr(&mut self) -> Option[File!] {
         let { pid, stdin, stdout, stderr } = self;
         self = Child!.{ pid, stdin, stdout, stderr: Option::None };
         stderr
@@ -383,16 +383,16 @@ impl Child! {
     /// has to be waited for (`wait`), which reports `Exit::Signal` with
     /// SIGKILL's number unless it ended first. The error is what `kill(2)`
     /// reports.
-    fn kill(&self) -> Result[(), Error] {
-        let pid = &self.id();
+    fn kill(&mut self) -> Result[(), Error] {
+        let pid = &mut self.id();
         status_of(unsafe kur_libc_process_kill(pid))
     }
 
     /// Sends the child the signal numbered `signal` (`kill(2)`), such as 15,
     /// SIGTERM, which asks it to end. The error is what `kill(2)` reports:
     /// EINVAL for a number that is no signal.
-    fn signal(&self, signal: i32) -> Result[(), Error] {
-        let pid = &self.id();
+    fn signal(&mut self, signal: i32) -> Result[(), Error] {
+        let pid = &mut self.id();
         status_of(unsafe kur_libc_process_signal(pid, signal))
     }
 
@@ -436,9 +436,9 @@ impl Child! {
     fn wait_with_output(self) -> Result[Captured!, Error] {
         let { pid, stdin, stdout, stderr } = self;
         close_end(stdin);
-        var out = Buffer!::new();
-        var err = Buffer!::new();
-        let read = read_both(stdout, stderr, &out, &err);
+        let mut out = Buffer!::new();
+        let mut err = Buffer!::new();
+        let read = read_both(stdout, stderr, &mut out, &mut err);
         let exit = exit_of(unsafe kur_libc_process_wait(pid, 1u8));
         match read {
             Err(e) => {
@@ -461,14 +461,14 @@ impl Child! {
 /// Reads `a` into `into_a` and `b` into `into_b` until both end, a read
 /// from whichever can be read without waiting at a time; both are closed.
 /// The first read error is returned once both are closed.
-fn read_both(a: Option[File!], b: Option[File!], &into_a: Buffer!, &into_b: Buffer!) -> Result[(), Error] {
-    var a = a;
-    var b = b;
-    var failed: Option[Error] = Option::None;
-    var reading = true;
+fn read_both(a: Option[File!], b: Option[File!], &mut into_a: Buffer!, &mut into_b: Buffer!) -> Result[(), Error] {
+    let mut a = a;
+    let mut b = b;
+    let mut failed: Option[Error] = Option::None;
+    let mut reading = true;
     while reading {
-        let fa = descriptor_of(&a);
-        let fb = descriptor_of(&b);
+        let fa = descriptor_of(&mut a);
+        let fb = descriptor_of(&mut b);
         let ready = if fa < 0i32 && fb < 0i32 {
             reading = false;
             0i32
@@ -483,10 +483,10 @@ fn read_both(a: Option[File!], b: Option[File!], &into_a: Buffer!, &into_b: Buff
             b = Option::None;
         } else {
             if ready % 2i32 == 1i32 {
-                a = read_some(a, &into_a, &failed);
+                a = read_some(a, &mut into_a, &mut failed);
             }
             if ready / 2i32 % 2i32 == 1i32 {
-                b = read_some(b, &into_b, &failed);
+                b = read_some(b, &mut into_b, &mut failed);
             }
         }
     }
@@ -502,15 +502,15 @@ fn read_both(a: Option[File!], b: Option[File!], &into_a: Buffer!, &into_b: Buff
 /// One read from `end` into `into`: `end` back while it has more, else
 /// closed, at its end or at an error, which goes to `failed` unless one is
 /// there already.
-fn read_some(end: Option[File!], &into: Buffer!, &failed: Option[Error]) -> Option[File!] {
+fn read_some(end: Option[File!], &mut into: Buffer!, &mut failed: Option[Error]) -> Option[File!] {
     match end {
         None => Option::None,
         Some(f) => {
-            var f = f;
-            let fd = &f.descriptor();
+            let mut f = f;
+            let fd = &mut f.descriptor();
             // `fd` is the descriptor `f` owns: one read, so that `poll` still
             // tells when the next can be made without waiting.
-            match unsafe read_into(fd, &into, 65536usize) {
+            match unsafe read_into(fd, &mut into, 65536usize) {
                 Ok(n) => if n > 0usize {
                     return Option::Some.(f);
                 },
@@ -525,11 +525,11 @@ fn read_some(end: Option[File!], &into: Buffer!, &failed: Option[Error]) -> Opti
 }
 
 /// The descriptor of `end`, or -1 for none, which `poll` passes over.
-fn descriptor_of(&end: Option[File!]) -> i32 {
+fn descriptor_of(&mut end: Option[File!]) -> i32 {
     match end {
         Some(f) => {
-            var f = f;
-            let fd = &f.descriptor();
+            let mut f = f;
+            let fd = &mut f.descriptor();
             end = Option::Some.(f);
             fd
         },

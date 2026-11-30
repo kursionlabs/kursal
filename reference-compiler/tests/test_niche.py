@@ -150,12 +150,12 @@ class NicheLayoutTests(unittest.TestCase):
 
     def test_a_place_under_its_known_variant_is_the_whole_object(self):
         output = self.run_core(OPT + f'''
-            (fun bump (tuple) ((Opt u64))
+            (fun bump (tuple) ((&mut (Opt u64)))
               (entry ((&o (Opt u64))) (switch &o (Opt u64) (None none) (Some some)))
               (none () (known &o None) (= %u (construct (tuple))) (ret %u))
               (some () (known &o Some) (= %x (load &o.Some)) (= %one (const u64 1)) (= %y (add %x %one))
                 (= %s (store &o.Some %y)) (= %u (construct (tuple))) (ret %u)))
-            (fun peek u8 ((Opt {NN}))
+            (fun peek u8 ((&mut (Opt {NN})))
               (entry ((&o (Opt {NN}))) (switch &o (Opt {NN}) (None none) (Some some)))
               (none () (known &o None) (= %r (const u8 0)) (ret %r))
               (some () (known &o Some) (= %n (load &o.Some)) (= %p (to_ptr %n (ptr u8)))

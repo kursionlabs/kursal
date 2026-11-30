@@ -65,40 +65,40 @@ exposed struct Rewrite {
 }
 
 forall 'k.
-fn instr(&cx: Domain!['k], lhs: ArenaVec[Str['k], 'k], op: Str['static], args: ArenaVec[Str['k], 'k], ty: Option[Type['k]], pos: Pos) -> Instr['k] {
-    Instr.{ lhs, op: Str::from_static(&cx, op), args, ty, tys: ArenaVec::new(&cx), lit: Option::None, is_unsafe: false, binders: ArenaVec::new(&cx), pos }
+fn instr(&mut cx: Domain!['k], lhs: ArenaVec[Str['k], 'k], op: Str['static], args: ArenaVec[Str['k], 'k], ty: Option[Type['k]], pos: Pos) -> Instr['k] {
+    Instr.{ lhs, op: Str::from_static(&mut cx, op), args, ty, tys: ArenaVec::new(&mut cx), lit: Option::None, is_unsafe: false, binders: ArenaVec::new(&mut cx), pos }
 }
 
 forall 'k.
-fn root_of(&cx: Domain!['k], path: Str['k]) -> Str['k] {
-    match path.find(&cx, Str::from_static(&cx, "."), 0usize) {
+fn root_of(&mut cx: Domain!['k], path: Str['k]) -> Str['k] {
+    match path.find(&mut cx, Str::from_static(&mut cx, "."), 0usize) {
         Some(at) => path.slice(0usize, at),
         None => path,
     }
 }
 
 forall 'k.
-fn last_segment(&cx: Domain!['k], path: Str['k]) -> Str['k] {
-    match path.rfind_byte(&cx, b'.') {
+fn last_segment(&mut cx: Domain!['k], path: Str['k]) -> Str['k] {
+    match path.rfind_byte(&mut cx, b'.') {
         Some(at) => path.skip(at + 1usize),
         None => path,
     }
 }
 
 forall 'k.
-fn child_of(&cx: Domain!['k], path: Str['k], label: Str['k]) -> Str['k] {
-    f"{path}.{label}".write(&cx, Buffer!::new()).save(&cx)
+fn child_of(&mut cx: Domain!['k], path: Str['k], label: Str['k]) -> Str['k] {
+    f"{path}.{label}".write(&mut cx, Buffer!::new()).save(&mut cx)
 }
 
 // Whether `path` lies under `parent`: `parent` and a `.` begin it.
 forall 'k.
-fn under(&cx: Domain!['k], path: Str['k], parent: Str['k]) -> bool {
-    path.len() > parent.len() && path.starts_with(&cx, parent) && path.byte_or_zero(&cx, parent.len()) == b'.'
+fn under(&mut cx: Domain!['k], path: Str['k], parent: Str['k]) -> bool {
+    path.len() > parent.len() && path.starts_with(&mut cx, parent) && path.byte_or_zero(&mut cx, parent.len()) == b'.'
 }
 
 forall 'k.
-fn parent_of(&cx: Domain!['k], path: Str['k]) -> Str['k] {
-    match path.rfind_byte(&cx, b'.') {
+fn parent_of(&mut cx: Domain!['k], path: Str['k]) -> Str['k] {
+    match path.rfind_byte(&mut cx, b'.') {
         Some(at) => path.slice(0usize, at),
         None => path,
     }
@@ -106,49 +106,49 @@ fn parent_of(&cx: Domain!['k], path: Str['k]) -> Str['k] {
 
 forall 'k.
 impl Promotion['k] {
-    fn fresh(self, &cx: Domain!['k]) -> Str['k] {
-        var name = Str::from_static(&cx, "");
-        var going = true;
+    fn fresh(self, &mut cx: Domain!['k]) -> Str['k] {
+        let mut name = Str::from_static(&mut cx, "");
+        let mut going = true;
         while going {
-            name = Buffer!::new().put("%#contents").put(self.serial.copy(&cx)).save(&cx);
-            self.serial.set(&cx, self.serial.copy(&cx) + 1u64);
-            going = self.taken.contains(&cx, name);
+            name = Buffer!::new().put("%#contents").put(self.serial.copy(&mut cx)).save(&mut cx);
+            self.serial.set(&mut cx, self.serial.copy(&mut cx) + 1u64);
+            going = self.taken.contains(&mut cx, name);
         }
-        self.taken.insert(&cx, name);
+        self.taken.insert(&mut cx, name);
         name
     }
 
-    fn restricted(self, &cx: Domain!['k], path: Str['k]) -> bool {
-        self.roots.contains(&cx, root_of(&cx, path))
+    fn restricted(self, &mut cx: Domain!['k], path: Str['k]) -> bool {
+        self.roots.contains(&mut cx, root_of(&mut cx, path))
     }
 
-    fn unsupported(self, &cx: Domain!['k], path: Str['k]) -> ! {
-        self.r.fail(&cx, Buffer!::new().put("frontend limitation: locally branded value '").write(&cx, place_name(&cx, path))
-            .put("' requires structural SSA lowering; pass it by value to a generic function").save(&cx), self.fun.pos)
+    fn unsupported(self, &mut cx: Domain!['k], path: Str['k]) -> ! {
+        self.r.fail(&mut cx, Buffer!::new().put("frontend limitation: locally branded value '").write(&mut cx, place_name(&mut cx, path))
+            .put("' requires structural SSA lowering; pass it by value to a generic function").save(&mut cx), self.fun.pos)
     }
 
-    fn expose(self, &cx: Domain!['k], path: Str['k]) {
-        if self.path_types.contains(&cx, path) {
+    fn expose(self, &mut cx: Domain!['k], path: Str['k]) {
+        if self.path_types.contains(&mut cx, path) {
             return;
         }
-        let parent = parent_of(&cx, path);
-        self.expose(&cx, parent);
-        if !self.shapes.contains(&cx, parent) {
-            let fields: ArenaVec[Binding['k], 'k] = ArenaVec::new(&cx);
-            let shape = self.types.shape(&cx, self.path_types.at(&cx, parent), self.fun.home);
+        let parent = parent_of(&mut cx, path);
+        self.expose(&mut cx, parent);
+        if !self.shapes.contains(&mut cx, parent) {
+            let fields: ArenaVec[Binding['k], 'k] = ArenaVec::new(&mut cx);
+            let shape = self.types.shape(&mut cx, self.path_types.at(&mut cx, parent), self.fun.home);
             match shape {
                 Enum(variants) => {
-                    let label = last_segment(&cx, path);
-                    var k = 0usize;
-                    while k < variants.len(&cx) {
-                        if variants.at(&cx, k).name.eq(&cx, label) {
-                            self.sums.insert(&cx, parent);
+                    let label = last_segment(&mut cx, path);
+                    let mut k = 0usize;
+                    while k < variants.len(&mut cx) {
+                        if variants.at(&mut cx, k).name.eq(&mut cx, label) {
+                            self.sums.insert(&mut cx, parent);
                             // A later variant of the same name wins, as Python's dict does.
-                            self.path_types.insert(&cx, path, variants.at(&cx, k).ty);
+                            self.path_types.insert(&mut cx, path, variants.at(&mut cx, k).ty);
                         }
                         k = k + 1usize;
                     }
-                    if self.path_types.contains(&cx, path) {
+                    if self.path_types.contains(&mut cx, path) {
                         return;
                     }
                 },
@@ -156,38 +156,38 @@ impl Promotion['k] {
             };
             match shape {
                 Tuple(elems) => {
-                    var k = 0usize;
-                    while k < elems.len(&cx) {
-                        fields.push(&cx, Binding.{ name: Buffer!::new().put(k).save(&cx), ty: elems.at(&cx, k) });
+                    let mut k = 0usize;
+                    while k < elems.len(&mut cx) {
+                        fields.push(&mut cx, Binding.{ name: Buffer!::new().put(k).save(&mut cx), ty: elems.at(&mut cx, k) });
                         k = k + 1usize;
                     }
                 },
                 Struct(members) => {
-                    var k = 0usize;
-                    while k < members.len(&cx) {
-                        fields.push(&cx, Binding.{ name: members.at(&cx, k).name, ty: members.at(&cx, k).ty });
+                    let mut k = 0usize;
+                    while k < members.len(&mut cx) {
+                        fields.push(&mut cx, Binding.{ name: members.at(&mut cx, k).name, ty: members.at(&mut cx, k).ty });
                         k = k + 1usize;
                     }
                 },
-                _ => self.unsupported(&cx, path),
+                _ => self.unsupported(&mut cx, path),
             };
-            let children: ArenaVec[Binding['k], 'k] = ArenaVec::new(&cx);
-            var k = 0usize;
-            while k < fields.len(&cx) {
-                let child = Buffer!::new().write(&cx, parent).put(".").write(&cx, fields.at(&cx, k).name).save(&cx);
-                children.push(&cx, Binding.{ name: child, ty: fields.at(&cx, k).ty });
-                self.path_types.insert(&cx, child, fields.at(&cx, k).ty);
+            let children: ArenaVec[Binding['k], 'k] = ArenaVec::new(&mut cx);
+            let mut k = 0usize;
+            while k < fields.len(&mut cx) {
+                let child = Buffer!::new().write(&mut cx, parent).put(".").write(&mut cx, fields.at(&mut cx, k).name).save(&mut cx);
+                children.push(&mut cx, Binding.{ name: child, ty: fields.at(&mut cx, k).ty });
+                self.path_types.insert(&mut cx, child, fields.at(&mut cx, k).ty);
                 k = k + 1usize;
             }
-            self.shapes.insert(&cx, parent, children);
+            self.shapes.insert(&mut cx, parent, children);
         }
-        if !self.path_types.contains(&cx, path) {
-            self.unsupported(&cx, path);
+        if !self.path_types.contains(&mut cx, path) {
+            self.unsupported(&mut cx, path);
         }
     }
 
-    fn is_sum(self, &cx: Domain!['k], path: Str['k]) -> bool {
-        match self.types.shape(&cx, self.path_types.at(&cx, path), self.fun.home) {
+    fn is_sum(self, &mut cx: Domain!['k], path: Str['k]) -> bool {
+        match self.types.shape(&mut cx, self.path_types.at(&mut cx, path), self.fun.home) {
             Enum(_variants) => true,
             _ => false,
         }
@@ -195,39 +195,39 @@ impl Promotion['k] {
 
     // A path the validation names in a block header: exposed, and recorded as refined when the header
     // knows its variant.
-    fn header_path(self, &cx: Domain!['k], block: Block['k], path: Str['k]) {
-        if !self.restricted(&cx, path) {
+    fn header_path(self, &mut cx: Domain!['k], block: Block['k], path: Str['k]) {
+        if !self.restricted(&mut cx, path) {
             return;
         }
-        var k = 0usize;
-        while k < block.opened.len(&cx) {
-            if block.opened.at(&cx, k).path.eq(&cx, path) {
-                self.unsupported(&cx, path);
+        let mut k = 0usize;
+        while k < block.opened.len(&mut cx) {
+            if block.opened.at(&mut cx, k).path.eq(&mut cx, path) {
+                self.unsupported(&mut cx, path);
             }
             k = k + 1usize;
         }
-        self.expose(&cx, path);
-        let refined = self.refined.at(&cx, block.label);
+        self.expose(&mut cx, path);
+        let refined = self.refined.at(&mut cx, block.label);
         k = 0usize;
-        while k < block.known.len(&cx) {
-            if block.known.at(&cx, k).path.eq(&cx, path) {
-                let variant = block.known.at(&cx, k).variant;
-                var nested = false;
-                var q = 0usize;
-                while q < refined.positions(&cx) {
-                    match refined.key_at(&cx, q) {
-                        Some(other) => if under(&cx, path, other) {
+        while k < block.known.len(&mut cx) {
+            if block.known.at(&mut cx, k).path.eq(&mut cx, path) {
+                let variant = block.known.at(&mut cx, k).variant;
+                let mut nested = false;
+                let mut q = 0usize;
+                while q < refined.positions(&mut cx) {
+                    match refined.key_at(&mut cx, q) {
+                        Some(other) => if under(&mut cx, path, other) {
                             nested = true;
                         },
                         None => (),
                     };
                     q = q + 1usize;
                 }
-                if !self.is_sum(&cx, path) || nested {
-                    self.unsupported(&cx, path);
+                if !self.is_sum(&mut cx, path) || nested {
+                    self.unsupported(&mut cx, path);
                 }
-                refined.insert(&cx, path, variant);
-                self.expose(&cx, child_of(&cx, path, variant));
+                refined.insert(&mut cx, path, variant);
+                self.expose(&mut cx, child_of(&mut cx, path, variant));
             }
             k = k + 1usize;
         }
@@ -235,23 +235,23 @@ impl Promotion['k] {
 
     // Checks every use of a branded root before anything changes; opened roots need their own
     // representation.
-    fn validate(self, &cx: Domain!['k]) {
-        let entries: ArenaMap[Str['k], usize, 'k] = ArenaMap::new(&cx);
-        var c = 0usize;
-        while c < self.fun.blocks.len(&cx) {
-            match self.fun.blocks.at(&cx, c).term {
+    fn validate(self, &mut cx: Domain!['k]) {
+        let entries: ArenaMap[Str['k], usize, 'k] = ArenaMap::new(&mut cx);
+        let mut c = 0usize;
+        while c < self.fun.blocks.len(&mut cx) {
+            match self.fun.blocks.at(&mut cx, c).term {
                 Jmp(e, _p) => {
-                    entries.insert(&cx, e.target, entries.get_or(&cx, e.target, 0usize) + 1usize);
+                    entries.insert(&mut cx, e.target, entries.get_or(&mut cx, e.target, 0usize) + 1usize);
                 },
                 Jnz(_c, a, other, _p) => {
-                    entries.insert(&cx, a.target, entries.get_or(&cx, a.target, 0usize) + 1usize);
-                    entries.insert(&cx, other.target, entries.get_or(&cx, other.target, 0usize) + 1usize);
+                    entries.insert(&mut cx, a.target, entries.get_or(&mut cx, a.target, 0usize) + 1usize);
+                    entries.insert(&mut cx, other.target, entries.get_or(&mut cx, other.target, 0usize) + 1usize);
                 },
                 Switch(_s, _t, arms, _p) => {
-                    var k = 0usize;
-                    while k < arms.len(&cx) {
-                        let target = arms.at(&cx, k).edge.target;
-                        entries.insert(&cx, target, entries.get_or(&cx, target, 0usize) + 1usize);
+                    let mut k = 0usize;
+                    while k < arms.len(&mut cx) {
+                        let target = arms.at(&mut cx, k).edge.target;
+                        entries.insert(&mut cx, target, entries.get_or(&mut cx, target, 0usize) + 1usize);
                         k = k + 1usize;
                     }
                 },
@@ -259,55 +259,55 @@ impl Promotion['k] {
             };
             c = c + 1usize;
         }
-        var b = 0usize;
-        while b < self.fun.blocks.len(&cx) {
-            let block = self.fun.blocks.at(&cx, b);
-            self.refined.insert(&cx, block.label, ArenaMap::new(&cx));
-            var i = 0usize;
-            while i < block.empty.len(&cx) {
-                self.header_path(&cx, block, block.empty.at(&cx, i));
+        let mut b = 0usize;
+        while b < self.fun.blocks.len(&mut cx) {
+            let block = self.fun.blocks.at(&mut cx, b);
+            self.refined.insert(&mut cx, block.label, ArenaMap::new(&mut cx));
+            let mut i = 0usize;
+            while i < block.empty.len(&mut cx) {
+                self.header_path(&mut cx, block, block.empty.at(&mut cx, i));
                 i = i + 1usize;
             }
             i = 0usize;
-            while i < block.known.len(&cx) {
-                self.header_path(&cx, block, block.known.at(&cx, i).path);
+            while i < block.known.len(&mut cx) {
+                self.header_path(&mut cx, block, block.known.at(&mut cx, i).path);
                 i = i + 1usize;
             }
             i = 0usize;
-            while i < block.opened.len(&cx) {
-                self.header_path(&cx, block, block.opened.at(&cx, i).path);
+            while i < block.opened.len(&mut cx) {
+                self.header_path(&mut cx, block, block.opened.at(&mut cx, i).path);
                 i = i + 1usize;
             }
             i = 0usize;
-            while i < block.instrs.len(&cx) {
-                let ins = block.instrs.at(&cx, i);
-                var k = 0usize;
-                while k < ins.args.len(&cx) {
-                    let arg = ins.args.at(&cx, k);
-                    if self.restricted(&cx, arg) {
-                        let path_operand = k == 0usize && (ins.op.is(&cx, "load") || ins.op.is(&cx, "store") || ins.op.is(&cx, "destruct"));
-                        if !(path_operand || ins.op.is(&cx, "call") || ins.op.is(&cx, "trait_call")) {
-                            self.unsupported(&cx, arg);
+            while i < block.instrs.len(&mut cx) {
+                let ins = block.instrs.at(&mut cx, i);
+                let mut k = 0usize;
+                while k < ins.args.len(&mut cx) {
+                    let arg = ins.args.at(&mut cx, k);
+                    if self.restricted(&mut cx, arg) {
+                        let path_operand = k == 0usize && (ins.op.is(&mut cx, "load") || ins.op.is(&mut cx, "store") || ins.op.is(&mut cx, "destruct"));
+                        if !(path_operand || ins.op.is(&mut cx, "call") || ins.op.is(&mut cx, "trait_call")) {
+                            self.unsupported(&mut cx, arg);
                         }
-                        self.expose(&cx, arg);
+                        self.expose(&mut cx, arg);
                     }
                     k = k + 1usize;
                 }
                 i = i + 1usize;
             }
             match block.term {
-                Switch(s, _t, arms, _p) => if self.restricted(&cx, s) {
-                    self.expose(&cx, s);
-                    if !self.is_sum(&cx, s) {
-                        self.unsupported(&cx, s);
+                Switch(s, _t, arms, _p) => if self.restricted(&mut cx, s) {
+                    self.expose(&mut cx, s);
+                    if !self.is_sum(&mut cx, s) {
+                        self.unsupported(&mut cx, s);
                     }
-                    var k = 0usize;
-                    while k < arms.len(&cx) {
-                        let target = arms.at(&cx, k).edge.target;
-                        if entries.get_or(&cx, target, 0usize) != 1usize || target.eq(&cx, block.label) {
-                            self.unsupported(&cx, s);
+                    let mut k = 0usize;
+                    while k < arms.len(&mut cx) {
+                        let target = arms.at(&mut cx, k).edge.target;
+                        if entries.get_or(&mut cx, target, 0usize) != 1usize || target.eq(&mut cx, block.label) {
+                            self.unsupported(&mut cx, s);
                         }
-                        self.arms.insert(&cx, target, (s, arms.at(&cx, k).variant));
+                        self.arms.insert(&mut cx, target, (s, arms.at(&mut cx, k).variant));
                         k = k + 1usize;
                     }
                 },
@@ -317,11 +317,11 @@ impl Promotion['k] {
         }
     }
 
-    fn under_sum(self, &cx: Domain!['k], path: Str['k]) -> bool {
-        var k = 0usize;
-        while k < self.sums.positions(&cx) {
-            match self.sums.key_at(&cx, k) {
-                Some(q) => if under(&cx, path, q) {
+    fn under_sum(self, &mut cx: Domain!['k], path: Str['k]) -> bool {
+        let mut k = 0usize;
+        while k < self.sums.positions(&mut cx) {
+            match self.sums.key_at(&mut cx, k) {
+                Some(q) => if under(&mut cx, path, q) {
                     return true;
                 },
                 None => (),
@@ -332,133 +332,160 @@ impl Promotion['k] {
     }
 
     // Puts `path` among the contents whole, building it from its parts or its variant's payload.
-    fn materialize(self, &cx: Domain!['k], w: Rewrite['k], path: Str['k]) {
-        if !w.contents.contains(&cx, path) {
-            let made = self.extract(&cx, w, path, false);
-            w.contents.insert(&cx, path, made);
+    fn materialize(self, &mut cx: Domain!['k], w: Rewrite['k], path: Str['k]) {
+        if !w.contents.contains(&mut cx, path) {
+            let made = self.extract(&mut cx, w, path, false);
+            w.contents.insert(&mut cx, path, made);
         }
     }
 
-    fn read(self, &cx: Domain!['k], w: Rewrite['k], path: Str['k]) -> Str['k] {
-        match w.contents.get(&cx, path) {
+    fn read(self, &mut cx: Domain!['k], w: Rewrite['k], path: Str['k]) -> Str['k] {
+        match w.contents.get(&mut cx, path) {
             Some(v) => v,
-            None => self.r.fail(&cx, Buffer!::new().put("locally branded value '").write(&cx, place_name(&cx, path)).put("' is unavailable").save(&cx), self.fun.pos),
+            None => self.r.fail(&mut cx, Buffer!::new().put("locally branded value '").write(&mut cx, place_name(&mut cx, path)).put("' is unavailable").save(&mut cx), self.fun.pos),
         }
     }
 
-    fn install(self, &cx: Domain!['k], w: Rewrite['k], path: Str['k], operand: Str['k]) {
-        match self.shapes.get(&cx, path) {
+    fn install(self, &mut cx: Domain!['k], w: Rewrite['k], path: Str['k], operand: Str['k]) {
+        match self.shapes.get(&mut cx, path) {
             Some(children) => {
-                let names: ArenaVec[Str['k], 'k] = ArenaVec::new(&cx);
-                var k = 0usize;
-                while k < children.len(&cx) {
-                    names.push(&cx, self.fresh(&cx));
+                let names: ArenaVec[Str['k], 'k] = ArenaVec::new(&mut cx);
+                let mut k = 0usize;
+                while k < children.len(&mut cx) {
+                    names.push(&mut cx, self.fresh(&mut cx));
                     k = k + 1usize;
                 }
-                w.instructions.push(&cx, instr(&cx, names, "destruct", ArenaVec::one(&cx, operand), Option::Some.(self.path_types.at(&cx, path)), self.fun.pos));
+                w.instructions.push(&mut cx, instr(&mut cx, names, "destruct", ArenaVec::one(&mut cx, operand), Option::Some.(self.path_types.at(&mut cx, path)), self.fun.pos));
                 k = 0usize;
-                while k < children.len(&cx) {
-                    self.install(&cx, w, children.at(&cx, k).name, names.at(&cx, k));
+                while k < children.len(&mut cx) {
+                    self.install(&mut cx, w, children.at(&mut cx, k).name, names.at(&mut cx, k));
                     k = k + 1usize;
                 }
             },
-            None => { w.contents.insert(&cx, path, operand); },
+            None => { w.contents.insert(&mut cx, path, operand); },
         }
     }
 
-    fn extract(self, &cx: Domain!['k], w: Rewrite['k], path: Str['k], copy: bool) -> Str['k] {
-        match self.shapes.get(&cx, path) {
+    fn extract(self, &mut cx: Domain!['k], w: Rewrite['k], path: Str['k], copy: bool) -> Str['k] {
+        match self.shapes.get(&mut cx, path) {
             Some(children) => {
-                let names: ArenaVec[Str['k], 'k] = ArenaVec::new(&cx);
-                var k = 0usize;
-                while k < children.len(&cx) {
-                    names.push(&cx, self.extract(&cx, w, children.at(&cx, k).name, copy));
+                let names: ArenaVec[Str['k], 'k] = ArenaVec::new(&mut cx);
+                let mut k = 0usize;
+                while k < children.len(&mut cx) {
+                    names.push(&mut cx, self.extract(&mut cx, w, children.at(&mut cx, k).name, copy));
                     k = k + 1usize;
                 }
-                let name = self.fresh(&cx);
-                w.instructions.push(&cx, instr(&cx, ArenaVec::one(&cx, name), "construct", names, Option::Some.(self.path_types.at(&cx, path)), self.fun.pos));
+                let name = self.fresh(&mut cx);
+                w.instructions.push(&mut cx, instr(&mut cx, ArenaVec::one(&mut cx, name), "construct", names, Option::Some.(self.path_types.at(&mut cx, path)), self.fun.pos));
                 name
             },
             None => {
-                if !w.contents.contains(&cx, path) && w.known.contains(&cx, path) {
-                    let variant = w.known.at(&cx, path);
-                    let inner = self.extract(&cx, w, child_of(&cx, path, variant), copy);
-                    let name = self.fresh(&cx);
-                    w.instructions.push(&cx, Instr.{ lhs: ArenaVec::one(&cx, name), op: Str::from_static(&cx, "construct_variant"),
-                        args: ArenaVec::one(&cx, inner), ty: Option::Some.(self.path_types.at(&cx, path)), tys: ArenaVec::new(&cx),
-                        lit: Option::Some.(variant), is_unsafe: false, binders: ArenaVec::new(&cx), pos: self.fun.pos });
+                if !w.contents.contains(&mut cx, path) && w.known.contains(&mut cx, path) {
+                    let variant = w.known.at(&mut cx, path);
+                    let inner = self.extract(&mut cx, w, child_of(&mut cx, path, variant), copy);
+                    let name = self.fresh(&mut cx);
+                    w.instructions.push(&mut cx, Instr.{ lhs: ArenaVec::one(&mut cx, name), op: Str::from_static(&mut cx, "construct_variant"),
+                        args: ArenaVec::one(&mut cx, inner), ty: Option::Some.(self.path_types.at(&mut cx, path)), tys: ArenaVec::new(&mut cx),
+                        lit: Option::Some.(variant), is_unsafe: false, binders: ArenaVec::new(&mut cx), pos: self.fun.pos });
                     if !copy {
-                        w.known.remove(&cx, path);
+                        w.known.remove(&mut cx, path);
                     }
                     return name;
                 }
-                let name = self.read(&cx, w, path);
+                let name = self.read(&mut cx, w, path);
                 if copy {
-                    let copied = self.fresh(&cx);
-                    w.instructions.push(&cx, instr(&cx, ArenaVec::one(&cx, copied), "copy", ArenaVec::one(&cx, name), Option::None, self.fun.pos));
+                    let copied = self.fresh(&mut cx);
+                    w.instructions.push(&mut cx, instr(&mut cx, ArenaVec::one(&mut cx, copied), "copy", ArenaVec::one(&mut cx, name), Option::None, self.fun.pos));
                     return copied;
                 }
-                w.contents.remove(&cx, path);
+                w.contents.remove(&mut cx, path);
                 name
             },
         }
     }
 
-    fn value(self, &cx: Domain!['k], w: Rewrite['k], name: Str['k]) -> Str['k] {
-        if name.starts_with(&cx, Str::from_static(&cx, "&*")) {
+    fn value(self, &mut cx: Domain!['k], w: Rewrite['k], name: Str['k]) -> Str['k] {
+        if name.starts_with(&mut cx, Str::from_static(&mut cx, "&*")) {
             let inner = name.skip(2usize);
-            return Buffer!::new().put("&*").write(&cx, w.aliases.get_or(&cx, inner, inner)).save(&cx);
+            return Buffer!::new().put("&*").write(&mut cx, w.aliases.get_or(&mut cx, inner, inner)).save(&mut cx);
         }
-        w.aliases.get_or(&cx, name, name)
+        w.aliases.get_or(&mut cx, name, name)
     }
 
-    fn param_types(self, &cx: Domain!['k], ins: Instr['k], indirect: bool) -> ArenaVec[Type['k], 'k] {
+    // The callee's parameters lent shared, by index among the call's operands.
+    fn callee_shared(self, &mut cx: Domain!['k], ins: Instr['k], indirect: bool) -> ArenaVec[usize, 'k] {
         let program = self.types.program;
-        let callee = ins.args.at(&cx, 0usize);
-        let (names, types) = if ins.op.is(&cx, "trait_call") {
-            let t = program.traits.at(&cx, callee);
-            var found: Option[C::Method['k]] = Option::None;
-            var m = 0usize;
-            while found.is_none() && m < t.methods.len(&cx) {
-                if t.methods.at(&cx, m).name.eq(&cx, ins.args.at(&cx, 1usize)) {
-                    found = Option::Some.(t.methods.at(&cx, m));
+        let callee = ins.args.at(&mut cx, 0usize);
+        if ins.op.is(&mut cx, "trait_call") {
+            let t = program.traits.at(&mut cx, callee);
+            let mut m = 0usize;
+            while m < t.methods.len(&mut cx) {
+                if t.methods.at(&mut cx, m).name.eq(&mut cx, ins.args.at(&mut cx, 1usize)) {
+                    return t.methods.at(&mut cx, m).shared;
+                }
+                m = m + 1usize;
+            }
+            return ArenaVec::new(&mut cx);
+        }
+        if indirect {
+            return match self.value_types.at(&mut cx, callee) {
+                Fn(f) => f.shared,
+                _ => ArenaVec::new(&mut cx),
+            };
+        }
+        match program.funs.get(&mut cx, callee) {
+            Some(target) => target.shared,
+            None => ArenaVec::new(&mut cx),
+        }
+    }
+
+    fn param_types(self, &mut cx: Domain!['k], ins: Instr['k], indirect: bool) -> ArenaVec[Type['k], 'k] {
+        let program = self.types.program;
+        let callee = ins.args.at(&mut cx, 0usize);
+        let (names, types) = if ins.op.is(&mut cx, "trait_call") {
+            let t = program.traits.at(&mut cx, callee);
+            let mut found: Option[C::Method['k]] = Option::None;
+            let mut m = 0usize;
+            while found.is_none() && m < t.methods.len(&mut cx) {
+                if t.methods.at(&mut cx, m).name.eq(&mut cx, ins.args.at(&mut cx, 1usize)) {
+                    found = Option::Some.(t.methods.at(&mut cx, m));
                 }
                 m = m + 1usize;
             }
             let method = match found {
                 Some(x) => x,
-                None => self.r.fail(&cx, Str::from_static(&cx, "internal error: an unknown trait method"), ins.pos),
+                None => self.r.fail(&mut cx, Str::from_static(&mut cx, "internal error: an unknown trait method"), ins.pos),
             };
             (t.params, method.ptypes)
         } else if indirect {
-            return match self.value_types.at(&cx, callee) {
+            return match self.value_types.at(&mut cx, callee) {
                 Fn(f) => f.params,
-                _ => self.r.fail(&cx, Str::from_static(&cx, "internal error: an indirect callee is not a function"), ins.pos),
+                _ => self.r.fail(&mut cx, Str::from_static(&mut cx, "internal error: an indirect callee is not a function"), ins.pos),
             };
         } else {
-            match program.externs.get(&cx, callee) {
+            match program.externs.get(&mut cx, callee) {
                 Some(x) => return x.ptypes,
                 None => (),
             };
-            let target = program.funs.at(&cx, callee);
-            let names: ArenaVec[Str['k], 'k] = ArenaVec::new(&cx);
-            var k = 0usize;
-            while k < target.params.len(&cx) {
-                names.push(&cx, target.params.at(&cx, k).name);
+            let target = program.funs.at(&mut cx, callee);
+            let names: ArenaVec[Str['k], 'k] = ArenaVec::new(&mut cx);
+            let mut k = 0usize;
+            while k < target.params.len(&mut cx) {
+                names.push(&mut cx, target.params.at(&mut cx, k).name);
                 k = k + 1usize;
             }
             (names, target.ptypes)
         };
-        let sub: ArenaMap[Str['k], Type['k], 'k] = ArenaMap::new(&cx);
-        var k = 0usize;
-        while k < names.len(&cx) && k < ins.tys.len(&cx) {
-            sub.insert(&cx, names.at(&cx, k), ins.tys.at(&cx, k));
+        let sub: ArenaMap[Str['k], Type['k], 'k] = ArenaMap::new(&mut cx);
+        let mut k = 0usize;
+        while k < names.len(&mut cx) && k < ins.tys.len(&mut cx) {
+            sub.insert(&mut cx, names.at(&mut cx, k), ins.tys.at(&mut cx, k));
             k = k + 1usize;
         }
-        let out: ArenaVec[Type['k], 'k] = ArenaVec::new(&cx);
+        let out: ArenaVec[Type['k], 'k] = ArenaVec::new(&mut cx);
         k = 0usize;
-        while k < types.len(&cx) {
-            out.push(&cx, subst(&cx, types.at(&cx, k), sub, self.counter));
+        while k < types.len(&mut cx) {
+            out.push(&mut cx, subst(&mut cx, types.at(&mut cx, k), sub, self.counter));
             k = k + 1usize;
         }
         out
@@ -466,88 +493,91 @@ impl Promotion['k] {
 
     // A call lending a branded place: a generic helper takes the place's contents by value, lends
     // them to the callee from its own slot, and hands them back with the result.
-    fn adapt_call(self, &cx: Domain!['k], w: Rewrite['k], ins: Instr['k]) {
-        let offset = if ins.op.is(&cx, "trait_call") { 2usize } else { 1usize };
-        let operands = ins.args.skip(&cx, offset);
-        let borrowed: ArenaVec[usize, 'k] = ArenaVec::new(&cx);
-        let paths: ArenaVec[Str['k], 'k] = ArenaVec::new(&cx);
-        var k = 0usize;
-        while k < operands.len(&cx) {
-            let p = operands.at(&cx, k);
-            if self.restricted(&cx, p) {
-                borrowed.push(&cx, k);
+    fn adapt_call(self, &mut cx: Domain!['k], w: Rewrite['k], ins: Instr['k]) {
+        let offset = if ins.op.is(&mut cx, "trait_call") { 2usize } else { 1usize };
+        let operands = ins.args.skip(&mut cx, offset);
+        let borrowed: ArenaVec[usize, 'k] = ArenaVec::new(&mut cx);
+        let paths: ArenaVec[(usize, Str['k]), 'k] = ArenaVec::new(&mut cx);
+        let mut k = 0usize;
+        while k < operands.len(&mut cx) {
+            let p = operands.at(&mut cx, k);
+            if self.restricted(&mut cx, p) {
+                borrowed.push(&mut cx, k);
             }
-            if lends(&cx, p) {
-                paths.push(&cx, p);
+            if lends(&mut cx, p) {
+                paths.push(&mut cx, (k, p));
             }
             k = k + 1usize;
         }
+        let indirect = ins.op.is(&mut cx, "call") && ins.args.at(&mut cx, 0usize).starts_with(&mut cx, Str::from_static(&mut cx, "%"));
+        let shared = self.callee_shared(&mut cx, ins, indirect);
         k = 0usize;
-        while k < paths.len(&cx) {
-            var j = k + 1usize;
-            while j < paths.len(&cx) {
-                if overlap(&cx, paths.at(&cx, k), paths.at(&cx, j)) {
-                    self.r.fail(&cx, Str::from_static(&cx, "lent places overlap"), ins.pos);
+        while k < paths.len(&mut cx) {
+            let (a, p) = paths.at(&mut cx, k);
+            let mut j = k + 1usize;
+            while j < paths.len(&mut cx) {
+                let (b, q) = paths.at(&mut cx, j);
+                if overlap(&mut cx, p, q) && !(shared.contains(&mut cx, a) && shared.contains(&mut cx, b)) {
+                    self.r.fail(&mut cx, Str::from_static(&mut cx, "lent places overlap"), ins.pos);
                 }
                 j = j + 1usize;
             }
             k = k + 1usize;
         }
-        let indirect = ins.op.is(&cx, "call") && ins.args.at(&cx, 0usize).starts_with(&cx, Str::from_static(&cx, "%"));
-        let ptypes = self.param_types(&cx, ins, indirect);
-        let result = self.value_types.at(&cx, ins.lhs.at(&cx, 0usize));
-        let generic = self.params.clone(&cx);
+        let ptypes = self.param_types(&mut cx, ins, indirect);
+        let result = self.value_types.at(&mut cx, ins.lhs.at(&mut cx, 0usize));
+        let generic = self.params.clone(&mut cx);
         k = 0usize;
-        while k < w.brands.len(&cx) {
-            generic.push(&cx, Param.{ name: w.brands.at(&cx, k), kind: Kind::Brand });
+        while k < w.brands.len(&mut cx) {
+            generic.push(&mut cx, Param.{ name: w.brands.at(&mut cx, k), kind: Kind::Brand });
             k = k + 1usize;
         }
-        var name = Buffer!::new().write(&cx, self.fun.name).put("#lend").write(&cx, self.fresh(&cx).skip(1usize)).save(&cx);
-        while self.types.program.funs.contains(&cx, name) {
-            name = Buffer!::new().write(&cx, name).put("_").save(&cx);
+        let mut name = Buffer!::new().write(&mut cx, self.fun.name).put("#lend").write(&mut cx, self.fresh(&mut cx).skip(1usize)).save(&mut cx);
+        while self.types.program.funs.contains(&mut cx, name) {
+            name = Buffer!::new().write(&mut cx, name).put("_").save(&mut cx);
         }
-        let argument_names: ArenaVec[Str['k], 'k] = ArenaVec::new(&cx);
+        let argument_names: ArenaVec[Str['k], 'k] = ArenaVec::new(&mut cx);
         k = 0usize;
-        while k < operands.len(&cx) {
-            let p = operands.at(&cx, k);
-            argument_names.push(&cx, Buffer!::new().put(if p.starts_with(&cx, Str::from_static(&cx, "&")) && !self.restricted(&cx, p) { "&a" } else { "%a" }).put(k).save(&cx));
+        while k < operands.len(&mut cx) {
+            let p = operands.at(&mut cx, k);
+            argument_names.push(&mut cx, Buffer!::new().put(if p.starts_with(&mut cx, Str::from_static(&mut cx, "&")) && !self.restricted(&mut cx, p) { "&a" } else { "%a" }).put(k).save(&mut cx));
             k = k + 1usize;
         }
-        let bindings: ArenaVec[Binding['k], 'k] = ArenaVec::new(&cx);
+        let bindings: ArenaVec[Binding['k], 'k] = ArenaVec::new(&mut cx);
         k = 0usize;
-        while k < argument_names.len(&cx) && k < ptypes.len(&cx) {
-            bindings.push(&cx, Binding.{ name: argument_names.at(&cx, k), ty: ptypes.at(&cx, k) });
+        while k < argument_names.len(&mut cx) && k < ptypes.len(&mut cx) {
+            bindings.push(&mut cx, Binding.{ name: argument_names.at(&mut cx, k), ty: ptypes.at(&mut cx, k) });
             k = k + 1usize;
         }
-        let actuals: ArenaVec[Str['k], 'k] = ArenaVec::new(&cx);
+        let actuals: ArenaVec[Str['k], 'k] = ArenaVec::new(&mut cx);
         k = 0usize;
-        while k < operands.len(&cx) {
-            let p = operands.at(&cx, k);
-            actuals.push(&cx, if self.restricted(&cx, p) { self.extract(&cx, w, p, false) } else { p });
+        while k < operands.len(&mut cx) {
+            let p = operands.at(&mut cx, k);
+            actuals.push(&mut cx, if self.restricted(&mut cx, p) { self.extract(&mut cx, w, p, false) } else { p });
             k = k + 1usize;
         }
-        var head = ins.args.slice(&cx, 0usize, offset);
+        let mut head = ins.args.slice(&mut cx, 0usize, offset);
         if indirect {
-            bindings.insert(&cx, 0usize, Binding.{ name: Str::from_static(&cx, "%callee"), ty: self.value_types.at(&cx, ins.args.at(&cx, 0usize)) });
-            actuals.insert(&cx, 0usize, ins.args.at(&cx, 0usize));
-            head = ArenaVec::one(&cx, Str::from_static(&cx, "%callee"));
+            bindings.insert(&mut cx, 0usize, Binding.{ name: Str::from_static(&mut cx, "%callee"), ty: self.value_types.at(&mut cx, ins.args.at(&mut cx, 0usize)) });
+            actuals.insert(&mut cx, 0usize, ins.args.at(&mut cx, 0usize));
+            head = ArenaVec::one(&mut cx, Str::from_static(&mut cx, "%callee"));
         }
-        let locals: ArenaVec[Binding['k], 'k] = ArenaVec::new(&cx);
-        let body: ArenaVec[Instr['k], 'k] = ArenaVec::new(&cx);
-        let forwarded = argument_names.clone(&cx);
+        let locals: ArenaVec[Binding['k], 'k] = ArenaVec::new(&mut cx);
+        let body: ArenaVec[Instr['k], 'k] = ArenaVec::new(&mut cx);
+        let forwarded = argument_names.clone(&mut cx);
         k = 0usize;
-        while k < borrowed.len(&cx) {
-            let b = borrowed.at(&cx, k);
-            let slot = Buffer!::new().put("&slot").put(b).save(&cx);
-            locals.push(&cx, Binding.{ name: slot, ty: ptypes.at(&cx, b) });
-            body.push(&cx, instr(&cx, ArenaVec::one(&cx, Buffer!::new().put("%unit").put(b).save(&cx)), "store", ArenaVec::two(&cx, slot, argument_names.at(&cx, b)), Option::None, ins.pos));
-            forwarded.set(&cx, b, slot);
+        while k < borrowed.len(&mut cx) {
+            let b = borrowed.at(&mut cx, k);
+            let slot = Buffer!::new().put("&slot").put(b).save(&mut cx);
+            locals.push(&mut cx, Binding.{ name: slot, ty: ptypes.at(&mut cx, b) });
+            body.push(&mut cx, instr(&mut cx, ArenaVec::one(&mut cx, Buffer!::new().put("%unit").put(b).save(&mut cx)), "store", ArenaVec::two(&mut cx, slot, argument_names.at(&mut cx, b)), Option::None, ins.pos));
+            forwarded.set(&mut cx, b, slot);
             k = k + 1usize;
         }
-        let call_args = head.clone(&cx);
-        call_args.append(&cx, forwarded);
-        body.push(&cx, Instr.{ lhs: ArenaVec::one(&cx, Str::from_static(&cx, "%result")), op: ins.op, args: call_args, ty: Option::None, tys: ins.tys,
-            lit: Option::None, is_unsafe: ins.is_unsafe, binders: ArenaVec::new(&cx), pos: ins.pos });
+        let call_args = head.clone(&mut cx);
+        call_args.append(&mut cx, forwarded);
+        body.push(&mut cx, Instr.{ lhs: ArenaVec::one(&mut cx, Str::from_static(&mut cx, "%result")), op: ins.op, args: call_args, ty: Option::None, tys: ins.tys,
+            lit: Option::None, is_unsafe: ins.is_unsafe, binders: ArenaVec::new(&mut cx), pos: ins.pos });
         let never = match result {
             Never => true,
             _ => false,
@@ -555,185 +585,196 @@ impl Promotion['k] {
         let (ret, term) = if never {
             (result, Terminator::Unreachable.(ins.pos))
         } else {
-            let restored: ArenaVec[Str['k], 'k] = ArenaVec::new(&cx);
-            let elems: ArenaVec[Type['k], 'k] = ArenaVec::new(&cx);
+            let restored: ArenaVec[Str['k], 'k] = ArenaVec::new(&mut cx);
+            let elems: ArenaVec[Type['k], 'k] = ArenaVec::new(&mut cx);
             k = 0usize;
-            while k < borrowed.len(&cx) {
-                let b = borrowed.at(&cx, k);
-                let n = Buffer!::new().put("%restored").put(b).save(&cx);
-                restored.push(&cx, n);
-                elems.push(&cx, ptypes.at(&cx, b));
-                body.push(&cx, instr(&cx, ArenaVec::one(&cx, n), "load", ArenaVec::one(&cx, Buffer!::new().put("&slot").put(b).save(&cx)), Option::None, ins.pos));
+            while k < borrowed.len(&mut cx) {
+                let b = borrowed.at(&mut cx, k);
+                let n = Buffer!::new().put("%restored").put(b).save(&mut cx);
+                restored.push(&mut cx, n);
+                elems.push(&mut cx, ptypes.at(&mut cx, b));
+                body.push(&mut cx, instr(&mut cx, ArenaVec::one(&mut cx, n), "load", ArenaVec::one(&mut cx, Buffer!::new().put("&slot").put(b).save(&mut cx)), Option::None, ins.pos));
                 k = k + 1usize;
             }
-            elems.push(&cx, result);
+            elems.push(&mut cx, result);
             let ret = Type::Tuple.(elems);
-            restored.push(&cx, Str::from_static(&cx, "%result"));
-            body.push(&cx, instr(&cx, ArenaVec::one(&cx, Str::from_static(&cx, "%out")), "construct", restored, Option::Some.(ret), ins.pos));
-            (ret, Terminator::Ret.(Str::from_static(&cx, "%out"), ins.pos))
+            restored.push(&mut cx, Str::from_static(&mut cx, "%result"));
+            body.push(&mut cx, instr(&mut cx, ArenaVec::one(&mut cx, Str::from_static(&mut cx, "%out")), "construct", restored, Option::Some.(ret), ins.pos));
+            (ret, Terminator::Ret.(Str::from_static(&mut cx, "%out"), ins.pos))
         };
-        let ptys: ArenaVec[Type['k], 'k] = ArenaVec::new(&cx);
+        let ptys: ArenaVec[Type['k], 'k] = ArenaVec::new(&mut cx);
         k = 0usize;
-        while k < bindings.len(&cx) {
-            ptys.push(&cx, bindings.at(&cx, k).ty);
+        while k < bindings.len(&mut cx) {
+            ptys.push(&mut cx, bindings.at(&mut cx, k).ty);
             k = k + 1usize;
         }
-        let entry = Block.{ label: Str::from_static(&cx, "entry"), params: bindings, instrs: body, term, brands: ArenaVec::new(&cx), empty: ArenaVec::new(&cx),
-            known: ArenaVec::new(&cx), opened: ArenaVec::new(&cx), pos: Pos.{ line: 0u32, col: 0u32 } };
-        self.helpers.push(&cx, Fun.{ name, params: generic, premises: self.premises, ret, ptypes: ptys, blocks: ArenaVec::one(&cx, entry), locals,
-            is_unsafe: ins.is_unsafe, home: self.fun.home, pos: ins.pos });
-        let tys: ArenaVec[Type['k], 'k] = ArenaVec::new(&cx);
+        // The helper lends each place on in the mode the callee takes it, so it takes it in that mode too.
+        let lent_shared: ArenaVec[usize, 'k] = ArenaVec::new(&mut cx);
         k = 0usize;
-        while k < generic.len(&cx) {
-            let p = generic.at(&cx, k);
-            tys.push(&cx, if C::same_kind(p.kind, Kind::Brand) { Type::Skolem.(p.name) } else { Type::Named.(p.name, ArenaVec::new(&cx)) });
+        while k < shared.len(&mut cx) {
+            let at = shared.at(&mut cx, k);
+            if at < argument_names.len(&mut cx) && argument_names.at(&mut cx, at).starts_with(&mut cx, Str::from_static(&mut cx, "&")) {
+                let shift = if indirect { 1usize } else { 0usize };
+                lent_shared.push(&mut cx, at + shift);
+            }
             k = k + 1usize;
         }
-        let call_args = ArenaVec::one(&cx, name);
-        call_args.append(&cx, actuals);
+        let entry = Block.{ label: Str::from_static(&mut cx, "entry"), params: bindings, instrs: body, term, brands: ArenaVec::new(&mut cx), empty: ArenaVec::new(&mut cx),
+            known: ArenaVec::new(&mut cx), opened: ArenaVec::new(&mut cx), pos: Pos.{ line: 0u32, col: 0u32 } };
+        self.helpers.push(&mut cx, Fun.{ name, params: generic, premises: self.premises, ret, ptypes: ptys, blocks: ArenaVec::one(&mut cx, entry), locals,
+            is_unsafe: ins.is_unsafe, home: self.fun.home, pos: ins.pos, shared: lent_shared });
+        let tys: ArenaVec[Type['k], 'k] = ArenaVec::new(&mut cx);
+        k = 0usize;
+        while k < generic.len(&mut cx) {
+            let p = generic.at(&mut cx, k);
+            tys.push(&mut cx, if C::same_kind(p.kind, Kind::Brand) { Type::Skolem.(p.name) } else { Type::Named.(p.name, ArenaVec::new(&mut cx)) });
+            k = k + 1usize;
+        }
+        let call_args = ArenaVec::one(&mut cx, name);
+        call_args.append(&mut cx, actuals);
         if never {
-            w.instructions.push(&cx, Instr.{ lhs: ins.lhs, op: Str::from_static(&cx, "call"), args: call_args, ty: Option::None, tys, lit: Option::None,
-                is_unsafe: ins.is_unsafe, binders: ArenaVec::new(&cx), pos: ins.pos });
+            w.instructions.push(&mut cx, Instr.{ lhs: ins.lhs, op: Str::from_static(&mut cx, "call"), args: call_args, ty: Option::None, tys, lit: Option::None,
+                is_unsafe: ins.is_unsafe, binders: ArenaVec::new(&mut cx), pos: ins.pos });
             return;
         }
-        let output = self.fresh(&cx);
-        w.instructions.push(&cx, Instr.{ lhs: ArenaVec::one(&cx, output), op: Str::from_static(&cx, "call"), args: call_args, ty: Option::None, tys, lit: Option::None,
-            is_unsafe: ins.is_unsafe, binders: ArenaVec::new(&cx), pos: ins.pos });
-        let replacements: ArenaVec[Str['k], 'k] = ArenaVec::new(&cx);
+        let output = self.fresh(&mut cx);
+        w.instructions.push(&mut cx, Instr.{ lhs: ArenaVec::one(&mut cx, output), op: Str::from_static(&mut cx, "call"), args: call_args, ty: Option::None, tys, lit: Option::None,
+            is_unsafe: ins.is_unsafe, binders: ArenaVec::new(&mut cx), pos: ins.pos });
+        let replacements: ArenaVec[Str['k], 'k] = ArenaVec::new(&mut cx);
         k = 0usize;
-        while k < borrowed.len(&cx) {
-            replacements.push(&cx, self.fresh(&cx));
+        while k < borrowed.len(&mut cx) {
+            replacements.push(&mut cx, self.fresh(&mut cx));
             k = k + 1usize;
         }
-        let lhs = replacements.clone(&cx);
-        lhs.append(&cx, ins.lhs);
-        w.instructions.push(&cx, instr(&cx, lhs, "destruct", ArenaVec::one(&cx, output), Option::Some.(ret), ins.pos));
+        let lhs = replacements.clone(&mut cx);
+        lhs.append(&mut cx, ins.lhs);
+        w.instructions.push(&mut cx, instr(&mut cx, lhs, "destruct", ArenaVec::one(&mut cx, output), Option::Some.(ret), ins.pos));
         k = 0usize;
-        while k < borrowed.len(&cx) {
-            self.install(&cx, w, operands.at(&cx, borrowed.at(&cx, k)), replacements.at(&cx, k));
+        while k < borrowed.len(&mut cx) {
+            self.install(&mut cx, w, operands.at(&mut cx, borrowed.at(&mut cx, k)), replacements.at(&mut cx, k));
             k = k + 1usize;
         }
     }
 
-    fn edge(self, &cx: Domain!['k], w: Rewrite['k], incoming: ArenaMap[Str['k], ArenaMap[Str['k], Str['k], 'k], 'k], e: Edge['k]) {
-        let needed = incoming.at(&cx, e.target);
-        var m = 0usize;
-        while m < needed.positions(&cx) {
-            match needed.key_at(&cx, m) {
-                Some(p) => self.materialize(&cx, w, p),
+    fn edge(self, &mut cx: Domain!['k], w: Rewrite['k], incoming: ArenaMap[Str['k], ArenaMap[Str['k], Str['k], 'k], 'k], e: Edge['k]) {
+        let needed = incoming.at(&mut cx, e.target);
+        let mut m = 0usize;
+        while m < needed.positions(&mut cx) {
+            match needed.key_at(&mut cx, m) {
+                Some(p) => self.materialize(&mut cx, w, p),
                 None => (),
             };
             m = m + 1usize;
         }
-        var k = 0usize;
-        while k < e.args.len(&cx) {
-            e.args.set(&cx, k, self.value(&cx, w, e.args.at(&cx, k)));
+        let mut k = 0usize;
+        while k < e.args.len(&mut cx) {
+            e.args.set(&mut cx, k, self.value(&mut cx, w, e.args.at(&mut cx, k)));
             k = k + 1usize;
         }
-        let wanted = incoming.at(&cx, e.target);
+        let wanted = incoming.at(&mut cx, e.target);
         k = 0usize;
-        while k < wanted.positions(&cx) {
-            match wanted.key_at(&cx, k) {
-                Some(p) => e.args.push(&cx, self.read(&cx, w, p)),
+        while k < wanted.positions(&mut cx) {
+            match wanted.key_at(&mut cx, k) {
+                Some(p) => e.args.push(&mut cx, self.read(&mut cx, w, p)),
                 None => (),
             };
             k = k + 1usize;
         }
     }
 
-    fn rewrite(self, &cx: Domain!['k], b: usize, incoming: ArenaMap[Str['k], ArenaMap[Str['k], Str['k], 'k], 'k]) {
-        let block = self.fun.blocks.at(&cx, b);
-        let w = Rewrite.{ contents: incoming.at(&cx, block.label).clone(&cx), known: self.refined.at(&cx, block.label).clone(&cx), aliases: ArenaMap::new(&cx),
-            instructions: ArenaVec::new(&cx), brands: block.brands.clone(&cx) };
-        match self.payloads.get(&cx, block.label) {
+    fn rewrite(self, &mut cx: Domain!['k], b: usize, incoming: ArenaMap[Str['k], ArenaMap[Str['k], Str['k], 'k], 'k]) {
+        let block = self.fun.blocks.at(&mut cx, b);
+        let w = Rewrite.{ contents: incoming.at(&mut cx, block.label).clone(&mut cx), known: self.refined.at(&mut cx, block.label).clone(&mut cx), aliases: ArenaMap::new(&mut cx),
+            instructions: ArenaVec::new(&mut cx), brands: block.brands.clone(&mut cx) };
+        match self.payloads.get(&mut cx, block.label) {
             Some(found) => {
                 let (path, name) = found;
-                self.install(&cx, w, path, name);
+                self.install(&mut cx, w, path, name);
             },
             None => (),
         };
-        var i = 0usize;
-        while i < block.instrs.len(&cx) {
-            let ins = block.instrs.at(&cx, i);
-            var k = 0usize;
-            while k < ins.args.len(&cx) {
-                ins.args.set(&cx, k, self.value(&cx, w, ins.args.at(&cx, k)));
+        let mut i = 0usize;
+        while i < block.instrs.len(&mut cx) {
+            let ins = block.instrs.at(&mut cx, i);
+            let mut k = 0usize;
+            while k < ins.args.len(&mut cx) {
+                ins.args.set(&mut cx, k, self.value(&mut cx, w, ins.args.at(&mut cx, k)));
                 k = k + 1usize;
             }
-            if ins.op.is(&cx, "open") {
-                w.brands.append(&cx, ins.binders);
+            if ins.op.is(&mut cx, "open") {
+                w.brands.append(&mut cx, ins.binders);
             }
-            let first = if ins.args.is_empty(&cx) { Str::from_static(&cx, "") } else { ins.args.at(&cx, 0usize) };
-            if ins.op.is(&cx, "store") && self.restricted(&cx, first) {
-                w.known.remove(&cx, first);
-                self.install(&cx, w, first, ins.args.at(&cx, 1usize));
-                w.instructions.push(&cx, instr(&cx, ins.lhs, "construct", ArenaVec::new(&cx), Option::Some.(C::unit(&cx)), ins.pos));
-            } else if (ins.op.is(&cx, "load") || ins.op.is(&cx, "destruct")) && self.restricted(&cx, first) {
-                let operand = self.extract(&cx, w, first, self.types.is_copy(&cx, self.path_types.at(&cx, first), self.kinds));
-                if ins.op.is(&cx, "destruct") {
+            let first = if ins.args.is_empty(&mut cx) { Str::from_static(&mut cx, "") } else { ins.args.at(&mut cx, 0usize) };
+            if ins.op.is(&mut cx, "store") && self.restricted(&mut cx, first) {
+                w.known.remove(&mut cx, first);
+                self.install(&mut cx, w, first, ins.args.at(&mut cx, 1usize));
+                w.instructions.push(&mut cx, instr(&mut cx, ins.lhs, "construct", ArenaVec::new(&mut cx), Option::Some.(C::unit(&mut cx)), ins.pos));
+            } else if (ins.op.is(&mut cx, "load") || ins.op.is(&mut cx, "destruct")) && self.restricted(&mut cx, first) {
+                let operand = self.extract(&mut cx, w, first, self.types.is_copy(&mut cx, self.path_types.at(&mut cx, first), self.kinds));
+                if ins.op.is(&mut cx, "destruct") {
                     let { args: _old, ..rest } = ins;
-                    w.instructions.push(&cx, Instr.{ args: ArenaVec::one(&cx, operand), ..rest });
+                    w.instructions.push(&mut cx, Instr.{ args: ArenaVec::one(&mut cx, operand), ..rest });
                 } else {
-                    w.aliases.insert(&cx, ins.lhs.at(&cx, 0usize), operand);
-                    self.value_types.insert(&cx, operand, self.path_types.at(&cx, first));
+                    w.aliases.insert(&mut cx, ins.lhs.at(&mut cx, 0usize), operand);
+                    self.value_types.insert(&mut cx, operand, self.path_types.at(&mut cx, first));
                 }
-            } else if (ins.op.is(&cx, "call") || ins.op.is(&cx, "trait_call")) && self.any_restricted(&cx, ins.args) {
-                self.adapt_call(&cx, w, ins);
+            } else if (ins.op.is(&mut cx, "call") || ins.op.is(&mut cx, "trait_call")) && self.any_restricted(&mut cx, ins.args) {
+                self.adapt_call(&mut cx, w, ins);
             } else {
-                w.instructions.push(&cx, ins);
+                w.instructions.push(&mut cx, ins);
             }
             i = i + 1usize;
         }
         let term = match block.term {
-            Ret(v, p) => Terminator::Ret.(self.value(&cx, w, v), p),
+            Ret(v, p) => Terminator::Ret.(self.value(&mut cx, w, v), p),
             Jmp(e, p) => {
-                self.edge(&cx, w, incoming, e);
+                self.edge(&mut cx, w, incoming, e);
                 Terminator::Jmp.(e, p)
             },
             Jnz(c, a, other, p) => {
-                let cond = self.value(&cx, w, c);
-                self.edge(&cx, w, incoming, a);
-                self.edge(&cx, w, incoming, other);
+                let cond = self.value(&mut cx, w, c);
+                self.edge(&mut cx, w, incoming, a);
+                self.edge(&mut cx, w, incoming, other);
                 Terminator::Jnz.(cond, a, other, p)
             },
             Switch(s, t, arms, p) => {
                 // The enum moves into the switch, and each arm's block holds its payload.
-                let scrutinee = if self.restricted(&cx, s) { self.extract(&cx, w, s, false) } else { self.value(&cx, w, s) };
-                var k = 0usize;
-                while k < arms.len(&cx) {
-                    self.edge(&cx, w, incoming, arms.at(&cx, k).edge);
+                let scrutinee = if self.restricted(&mut cx, s) { self.extract(&mut cx, w, s, false) } else { self.value(&mut cx, w, s) };
+                let mut k = 0usize;
+                while k < arms.len(&mut cx) {
+                    self.edge(&mut cx, w, incoming, arms.at(&mut cx, k).edge);
                     k = k + 1usize;
                 }
                 Terminator::Switch.(scrutinee, t, arms, p)
             },
             Unreachable(p) => Terminator::Unreachable.(p),
         };
-        block.instrs.clear(&cx);
-        block.instrs.append(&cx, w.instructions);
-        let empty: ArenaVec[Str['k], 'k] = ArenaVec::new(&cx);
+        block.instrs.clear(&mut cx);
+        block.instrs.append(&mut cx, w.instructions);
+        let empty: ArenaVec[Str['k], 'k] = ArenaVec::new(&mut cx);
         i = 0usize;
-        while i < block.empty.len(&cx) {
-            if !self.restricted(&cx, block.empty.at(&cx, i)) {
-                empty.push(&cx, block.empty.at(&cx, i));
+        while i < block.empty.len(&mut cx) {
+            if !self.restricted(&mut cx, block.empty.at(&mut cx, i)) {
+                empty.push(&mut cx, block.empty.at(&mut cx, i));
             }
             i = i + 1usize;
         }
-        let known: ArenaVec[C::Known['k], 'k] = ArenaVec::new(&cx);
+        let known: ArenaVec[C::Known['k], 'k] = ArenaVec::new(&mut cx);
         i = 0usize;
-        while i < block.known.len(&cx) {
-            if !self.restricted(&cx, block.known.at(&cx, i).path) {
-                known.push(&cx, block.known.at(&cx, i));
+        while i < block.known.len(&mut cx) {
+            if !self.restricted(&mut cx, block.known.at(&mut cx, i).path) {
+                known.push(&mut cx, block.known.at(&mut cx, i));
             }
             i = i + 1usize;
         }
         let { term: _t, empty: _e, known: _k, ..rest } = block;
-        self.fun.blocks.set(&cx, b, Block.{ term, empty, known, ..rest });
+        self.fun.blocks.set(&mut cx, b, Block.{ term, empty, known, ..rest });
     }
 
-    fn any_restricted(self, &cx: Domain!['k], args: ArenaVec[Str['k], 'k]) -> bool {
-        var k = 0usize;
-        while k < args.len(&cx) {
-            if self.restricted(&cx, args.at(&cx, k)) {
+    fn any_restricted(self, &mut cx: Domain!['k], args: ArenaVec[Str['k], 'k]) -> bool {
+        let mut k = 0usize;
+        while k < args.len(&mut cx) {
+            if self.restricted(&mut cx, args.at(&mut cx, k)) {
                 return true;
             }
             k = k + 1usize;
@@ -746,151 +787,151 @@ impl Promotion['k] {
 // instance's first) to SSA values, in place, and returns the lending helpers this needs.
 // `value_types` holds the types of `fun`'s SSA values.
 forall 'k.
-fn promote_locals(&cx: Domain!['k], fun: Fun['k], types: Types['k], params: ArenaVec[Param['k], 'k], premises: ArenaVec[Premise['k], 'k], value_types: ArenaMap[Str['k], Type['k], 'k],
+fn promote_locals(&mut cx: Domain!['k], fun: Fun['k], types: Types['k], params: ArenaVec[Param['k], 'k], premises: ArenaVec[Premise['k], 'k], value_types: ArenaMap[Str['k], Type['k], 'k],
                   r: Resolver['k], counter: Fresh['k]) -> ArenaVec[Fun['k], 'k] {
-    let allowed: ArenaSet[Str['k], 'k] = ArenaSet::new(&cx);
-    let kinds: ArenaMap[Str['k], Kind, 'k] = ArenaMap::new(&cx);
-    var i = 0usize;
-    while i < params.len(&cx) {
-        if C::same_kind(params.at(&cx, i).kind, Kind::Brand) {
-            allowed.insert(&cx, params.at(&cx, i).name);
+    let allowed: ArenaSet[Str['k], 'k] = ArenaSet::new(&mut cx);
+    let kinds: ArenaMap[Str['k], Kind, 'k] = ArenaMap::new(&mut cx);
+    let mut i = 0usize;
+    while i < params.len(&mut cx) {
+        if C::same_kind(params.at(&mut cx, i).kind, Kind::Brand) {
+            allowed.insert(&mut cx, params.at(&mut cx, i).name);
         }
-        kinds.insert(&cx, params.at(&cx, i).name, params.at(&cx, i).kind);
+        kinds.insert(&mut cx, params.at(&mut cx, i).name, params.at(&mut cx, i).kind);
         i = i + 1usize;
     }
-    let roots: ArenaMap[Str['k], Type['k], 'k] = ArenaMap::new(&cx);
+    let roots: ArenaMap[Str['k], Type['k], 'k] = ArenaMap::new(&mut cx);
     i = 0usize;
-    while i < fun.locals.len(&cx) {
-        let brands = free_brands(&cx, fun.locals.at(&cx, i).ty).keys(&cx);
-        var k = 0usize;
-        var outside = false;
-        while k < brands.len(&cx) {
-            outside = outside || !allowed.contains(&cx, brands.at(&cx, k));
+    while i < fun.locals.len(&mut cx) {
+        let brands = free_brands(&mut cx, fun.locals.at(&mut cx, i).ty).keys(&mut cx);
+        let mut k = 0usize;
+        let mut outside = false;
+        while k < brands.len(&mut cx) {
+            outside = outside || !allowed.contains(&mut cx, brands.at(&mut cx, k));
             k = k + 1usize;
         }
         if outside {
-            roots.insert(&cx, fun.locals.at(&cx, i).name, fun.locals.at(&cx, i).ty);
+            roots.insert(&mut cx, fun.locals.at(&mut cx, i).name, fun.locals.at(&mut cx, i).ty);
         }
         i = i + 1usize;
     }
-    if roots.is_empty(&cx) {
-        return ArenaVec::new(&cx);
+    if roots.is_empty(&mut cx) {
+        return ArenaVec::new(&mut cx);
     }
-    let taken: ArenaSet[Str['k], 'k] = ArenaSet::new(&cx);
+    let taken: ArenaSet[Str['k], 'k] = ArenaSet::new(&mut cx);
     i = 0usize;
-    while i < fun.blocks.len(&cx) {
-        let block = fun.blocks.at(&cx, i);
-        var k = 0usize;
-        while k < block.params.len(&cx) {
-            taken.insert(&cx, block.params.at(&cx, k).name);
+    while i < fun.blocks.len(&mut cx) {
+        let block = fun.blocks.at(&mut cx, i);
+        let mut k = 0usize;
+        while k < block.params.len(&mut cx) {
+            taken.insert(&mut cx, block.params.at(&mut cx, k).name);
             k = k + 1usize;
         }
         k = 0usize;
-        while k < block.instrs.len(&cx) {
-            let lhs = block.instrs.at(&cx, k).lhs;
-            var j = 0usize;
-            while j < lhs.len(&cx) {
-                taken.insert(&cx, lhs.at(&cx, j));
+        while k < block.instrs.len(&mut cx) {
+            let lhs = block.instrs.at(&mut cx, k).lhs;
+            let mut j = 0usize;
+            while j < lhs.len(&mut cx) {
+                taken.insert(&mut cx, lhs.at(&mut cx, j));
                 j = j + 1usize;
             }
             k = k + 1usize;
         }
         i = i + 1usize;
     }
-    let p = Promotion.{ fun, types, r, counter, params, premises, value_types, roots, kinds, taken, serial: ref_in(&cx, 0u64),
-        helpers: ArenaVec::new(&cx), shapes: ArenaMap::new(&cx), path_types: roots.clone(&cx), sums: ArenaSet::new(&cx),
-        refined: ArenaMap::new(&cx), arms: ArenaMap::new(&cx), payloads: ArenaMap::new(&cx) };
-    p.validate(&cx);
+    let p = Promotion.{ fun, types, r, counter, params, premises, value_types, roots, kinds, taken, serial: ref_in(&mut cx, 0u64),
+        helpers: ArenaVec::new(&mut cx), shapes: ArenaMap::new(&mut cx), path_types: roots.clone(&mut cx), sums: ArenaSet::new(&mut cx),
+        refined: ArenaMap::new(&mut cx), arms: ArenaMap::new(&mut cx), payloads: ArenaMap::new(&mut cx) };
+    p.validate(&mut cx);
     // the leaf paths: those not decomposed further
-    let leaves: ArenaMap[Str['k], Type['k], 'k] = ArenaMap::new(&cx);
-    let paths = p.path_types.keys(&cx);
+    let leaves: ArenaMap[Str['k], Type['k], 'k] = ArenaMap::new(&mut cx);
+    let paths = p.path_types.keys(&mut cx);
     i = 0usize;
-    while i < paths.len(&cx) {
-        if !p.shapes.contains(&cx, paths.at(&cx, i)) && !p.under_sum(&cx, paths.at(&cx, i)) {
-            leaves.insert(&cx, paths.at(&cx, i), p.path_types.at(&cx, paths.at(&cx, i)));
+    while i < paths.len(&mut cx) {
+        if !p.shapes.contains(&mut cx, paths.at(&mut cx, i)) && !p.under_sum(&mut cx, paths.at(&mut cx, i)) {
+            leaves.insert(&mut cx, paths.at(&mut cx, i), p.path_types.at(&mut cx, paths.at(&mut cx, i)));
         }
         i = i + 1usize;
     }
     // the SSA parameter that brings each leaf's contents into each block
-    let incoming: ArenaMap[Str['k], ArenaMap[Str['k], Str['k], 'k], 'k] = ArenaMap::new(&cx);
+    let incoming: ArenaMap[Str['k], ArenaMap[Str['k], Str['k], 'k], 'k] = ArenaMap::new(&mut cx);
     i = 0usize;
-    while i < fun.blocks.len(&cx) {
-        let block = fun.blocks.at(&cx, i);
+    while i < fun.blocks.len(&mut cx) {
+        let block = fun.blocks.at(&mut cx, i);
         // the leaves the block holds: an enum known to hold a variant by its payload
-        let held = leaves.clone(&cx);
-        let refined = p.refined.at(&cx, block.label);
-        var r = 0usize;
-        while r < refined.positions(&cx) {
-            match refined.key_at(&cx, r) {
-                Some(q) => if held.contains(&cx, q) {
-                    held.remove(&cx, q);
-                    let payload = child_of(&cx, q, refined.at(&cx, q));
-                    held.insert(&cx, payload, p.path_types.at(&cx, payload));
+        let held = leaves.clone(&mut cx);
+        let refined = p.refined.at(&mut cx, block.label);
+        let mut r = 0usize;
+        while r < refined.positions(&mut cx) {
+            match refined.key_at(&mut cx, r) {
+                Some(q) => if held.contains(&mut cx, q) {
+                    held.remove(&mut cx, q);
+                    let payload = child_of(&mut cx, q, refined.at(&mut cx, q));
+                    held.insert(&mut cx, payload, p.path_types.at(&mut cx, payload));
                 },
                 None => (),
             };
             r = r + 1usize;
         }
-        let leaf_paths = held.keys(&cx);
-        let contents: ArenaMap[Str['k], Str['k], 'k] = ArenaMap::new(&cx);
+        let leaf_paths = held.keys(&mut cx);
+        let contents: ArenaMap[Str['k], Str['k], 'k] = ArenaMap::new(&mut cx);
         if i > 0usize {
-            let empty: ArenaSet[Str['k], 'k] = ArenaSet::new(&cx);
-            empty.insert_all(&cx, block.empty);
-            var k = 0usize;
-            while k < leaf_paths.len(&cx) {
-                let leaf = leaf_paths.at(&cx, k);
-                if !ancestor_in(&cx, empty, leaf) {
-                    let v = p.fresh(&cx);
-                    contents.insert(&cx, leaf, v);
+            let empty: ArenaSet[Str['k], 'k] = ArenaSet::new(&mut cx);
+            empty.insert_all(&mut cx, block.empty);
+            let mut k = 0usize;
+            while k < leaf_paths.len(&mut cx) {
+                let leaf = leaf_paths.at(&mut cx, k);
+                if !ancestor_in(&mut cx, empty, leaf) {
+                    let v = p.fresh(&mut cx);
+                    contents.insert(&mut cx, leaf, v);
                 }
                 k = k + 1usize;
             }
         }
-        match p.arms.get(&cx, block.label) {
+        match p.arms.get(&mut cx, block.label) {
             Some(arm) => {
                 let (q, variant) = arm;
-                let knows = match refined.get(&cx, q) {
-                    Some(v) => v.eq(&cx, variant),
+                let knows = match refined.get(&mut cx, q) {
+                    Some(v) => v.eq(&mut cx, variant),
                     None => false,
                 };
                 if !knows {
-                    p.unsupported(&cx, q);
+                    p.unsupported(&mut cx, q);
                 }
-                let payload = child_of(&cx, q, variant);
-                let name = match contents.remove(&cx, payload) {
+                let payload = child_of(&mut cx, q, variant);
+                let name = match contents.remove(&mut cx, payload) {
                     Some(v) => v,
-                    None => p.fresh(&cx),
+                    None => p.fresh(&mut cx),
                 };
-                p.payloads.insert(&cx, block.label, (payload, name));
-                block.params.insert(&cx, 0usize, Binding.{ name, ty: p.path_types.at(&cx, payload) });
+                p.payloads.insert(&mut cx, block.label, (payload, name));
+                block.params.insert(&mut cx, 0usize, Binding.{ name, ty: p.path_types.at(&mut cx, payload) });
             },
             None => (),
         };
-        var t = 0usize;
-        while t < contents.positions(&cx) {
-            match contents.key_at(&cx, t) {
-                Some(leaf) => block.params.push(&cx, Binding.{ name: contents.at(&cx, leaf), ty: held.at(&cx, leaf) }),
+        let mut t = 0usize;
+        while t < contents.positions(&mut cx) {
+            match contents.key_at(&mut cx, t) {
+                Some(leaf) => block.params.push(&mut cx, Binding.{ name: contents.at(&mut cx, leaf), ty: held.at(&mut cx, leaf) }),
                 None => (),
             };
             t = t + 1usize;
         }
-        incoming.insert(&cx, block.label, contents);
+        incoming.insert(&mut cx, block.label, contents);
         i = i + 1usize;
     }
     i = 0usize;
-    while i < fun.blocks.len(&cx) {
-        p.rewrite(&cx, i, incoming);
+    while i < fun.blocks.len(&mut cx) {
+        p.rewrite(&mut cx, i, incoming);
         i = i + 1usize;
     }
-    let kept: ArenaVec[Binding['k], 'k] = ArenaVec::new(&cx);
+    let kept: ArenaVec[Binding['k], 'k] = ArenaVec::new(&mut cx);
     i = 0usize;
-    while i < fun.locals.len(&cx) {
-        if !roots.contains(&cx, fun.locals.at(&cx, i).name) {
-            kept.push(&cx, fun.locals.at(&cx, i));
+    while i < fun.locals.len(&mut cx) {
+        if !roots.contains(&mut cx, fun.locals.at(&mut cx, i).name) {
+            kept.push(&mut cx, fun.locals.at(&mut cx, i));
         }
         i = i + 1usize;
     }
-    fun.locals.clear(&cx);
-    fun.locals.append(&cx, kept);
+    fun.locals.clear(&mut cx);
+    fun.locals.append(&mut cx, kept);
     p.helpers
 }

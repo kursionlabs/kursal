@@ -89,15 +89,15 @@ fn free_graph(graph: Graph!['t]) -> () {
 // Replaces element `i` of `v` with `x`.
 forall T where Copy[T], Sized[T].
 fn set(v: OwnedVec![T], i: usize, x: T) -> OwnedVec![T] {
-    var v = v;
-    let replaced = &v.with(i, |old: T| (x, ()));
+    let mut v = v;
+    let replaced = &mut v.with(i, |old: T| (x, ()));
     v
 }
 
 // Element `i` of `v`, which must exist.
 forall T where Copy[T], Sized[T].
-fn at(&v: OwnedVec![T], i: usize, fallback: T) -> T {
-    let value = &v.get(i).unwrap_or(fallback);
+fn at(&mut v: OwnedVec![T], i: usize, fallback: T) -> T {
+    let value = &mut v.get(i).unwrap_or(fallback);
     value
 }
 
@@ -105,15 +105,15 @@ fn at(&v: OwnedVec![T], i: usize, fallback: T) -> T {
 
 // The number of the node `name`, numbering it if it is new.
 forall 't.
-fn node(&tag: Exclusive!['t], graph: Graph!['t], name: Str['t]) -> (Graph!['t], u32) {
-    var { ids, names, first, roads } = graph;
-    let id = match &ids.get_in(&tag, name) {
+fn node(&mut tag: Exclusive!['t], graph: Graph!['t], name: Str['t]) -> (Graph!['t], u32) {
+    let mut { ids, names, first, roads } = graph;
+    let id = match &mut ids.get_in(&mut tag, name) {
         Some(id) => id,
         None => {
-            let id = (&names.len() as u32);
-            let old = &ids.insert_in(&tag, name, id);
-            &names.push(name);
-            &first.push(none());
+            let id = (&mut names.len() as u32);
+            let old = &mut ids.insert_in(&mut tag, name, id);
+            &mut names.push(name);
+            &mut first.push(none());
             id
         },
     };
@@ -122,8 +122,8 @@ fn node(&tag: Exclusive!['t], graph: Graph!['t], name: Str['t]) -> (Graph!['t], 
 
 // The number of the node `name`, if there is one.
 forall 't.
-fn lookup(&tag: Exclusive!['t], &graph: Graph!['t], name: Str['t]) -> Option[u32] {
-    let id = match &graph.ids.get_in(&tag, name) {
+fn lookup(&mut tag: Exclusive!['t], &mut graph: Graph!['t], name: Str['t]) -> Option[u32] {
+    let id = match &mut graph.ids.get_in(&mut tag, name) {
         Some(id) => Option::Some.(id),
         None => Option::None,
     };
@@ -132,13 +132,13 @@ fn lookup(&tag: Exclusive!['t], &graph: Graph!['t], name: Str['t]) -> Option[u32
 
 // Adds a road from `from` to `to`.
 forall 't.
-fn add_road(&tag: Exclusive!['t], graph: Graph!['t], from: Str['t], to: Str['t], weight: u64) -> Graph!['t] {
-    let (graph, a) = node(&tag, graph, from);
-    let (graph, b) = node(&tag, graph, to);
-    var { first, roads, ..rest } = graph;
-    let index = (&roads.len() as u32);
-    let head = at(&first, (a as usize), none());
-    &roads.push(Road.{ to: b, weight, next: head });
+fn add_road(&mut tag: Exclusive!['t], graph: Graph!['t], from: Str['t], to: Str['t], weight: u64) -> Graph!['t] {
+    let (graph, a) = node(&mut tag, graph, from);
+    let (graph, b) = node(&mut tag, graph, to);
+    let mut { first, roads, ..rest } = graph;
+    let index = (&mut roads.len() as u32);
+    let head = at(&mut first, (a as usize), none());
+    &mut roads.push(Road.{ to: b, weight, next: head });
     let first = set(first, (a as usize), index);
     Graph!.{ first, roads, ..rest }
 }
@@ -147,8 +147,8 @@ fn add_road(&tag: Exclusive!['t], graph: Graph!['t], from: Str['t], to: Str['t],
 
 // The word of `line` at or after `at`, and where the next search starts.
 forall 't.
-fn next_word(&tag: Exclusive!['t], line: Str['t], at: usize) -> (Option[Str['t]], usize) {
-    let (word, next) = match word_at(&tag, line, at) {
+fn next_word(&mut tag: Exclusive!['t], line: Str['t], at: usize) -> (Option[Str['t]], usize) {
+    let (word, next) = match word_at(&mut tag, line, at) {
         None => (Option::None, line.len()),
         Some(found) => {
             let (word, next) = found;
@@ -159,32 +159,32 @@ fn next_word(&tag: Exclusive!['t], line: Str['t], at: usize) -> (Option[Str['t]]
 }
 
 forall 't.
-fn is(&tag: Exclusive!['t], word: Str['t], lit: Str['static]) -> bool {
-    var sr = StaticRead::new();
-    let same = bytes_eq(&tag, word, &sr, lit);
+fn is(&mut tag: Exclusive!['t], word: Str['t], lit: Str['static]) -> bool {
+    let mut sr = StaticRead::new();
+    let same = bytes_eq(&mut tag, word, &mut sr, lit);
     same
 }
 
 // Adds what `line` says to the graph or the queries; why it is malformed,
 // if it is.
 forall 't.
-fn parse_line(&tag: Exclusive!['t], input: Input!['t], line: Str['t], number: usize) -> (Input!['t], Option[Str['static]]) {
-    let (command, at) = next_word(&tag, line, 0usize);
+fn parse_line(&mut tag: Exclusive!['t], input: Input!['t], line: Str['t], number: usize) -> (Input!['t], Option[Str['static]]) {
+    let (command, at) = next_word(&mut tag, line, 0usize);
     let command = match command {
         None => {
             return (input, Option::None);
         },
         Some(word) => word,
     };
-    if byte_or_zero(&tag, command, 0usize) == b'#' {
+    if byte_or_zero(&mut tag, command, 0usize) == b'#' {
         return (input, Option::None);
     }
-    let (first, at) = next_word(&tag, line, at);
-    let (second, at) = next_word(&tag, line, at);
-    let (third, at) = next_word(&tag, line, at);
-    let (fourth, at) = next_word(&tag, line, at);
+    let (first, at) = next_word(&mut tag, line, at);
+    let (second, at) = next_word(&mut tag, line, at);
+    let (third, at) = next_word(&mut tag, line, at);
+    let (fourth, at) = next_word(&mut tag, line, at);
     let { graph, queries } = input;
-    if is(&tag, command, "edge") {
+    if is(&mut tag, command, "edge") {
         let (from, to, weight) = match first {
             Some(from) => match second {
                 Some(to) => match third {
@@ -208,16 +208,16 @@ fn parse_line(&tag: Exclusive!['t], input: Input!['t], line: Str['t], number: us
         if extra {
             return (Input!.{ graph, queries }, Option::Some.("an edge takes two nodes and a weight"));
         }
-        let weight = match parse_u64(&tag, weight) {
+        let weight = match parse_u64(&mut tag, weight) {
             Some(w) => w,
             None => {
                 return (Input!.{ graph, queries }, Option::Some.("the weight must be a whole number"));
             },
         };
-        let graph = add_road(&tag, graph, from, to, weight);
+        let graph = add_road(&mut tag, graph, from, to, weight);
         return (Input!.{ graph, queries }, Option::None);
     }
-    if is(&tag, command, "route") {
+    if is(&mut tag, command, "route") {
         let (from, to) = match first {
             Some(from) => match second {
                 Some(to) => (from, to),
@@ -236,8 +236,8 @@ fn parse_line(&tag: Exclusive!['t], input: Input!['t], line: Str['t], number: us
         if extra {
             return (Input!.{ graph, queries }, Option::Some.("a route takes two nodes"));
         }
-        var queries = queries;
-        &queries.push(Query.{ from, to, line: number });
+        let mut queries = queries;
+        &mut queries.push(Query.{ from, to, line: number });
         return (Input!.{ graph, queries }, Option::None);
     }
     (Input!.{ graph, queries }, Option::Some.("expected 'edge' or 'route'"))
@@ -245,13 +245,13 @@ fn parse_line(&tag: Exclusive!['t], input: Input!['t], line: Str['t], number: us
 
 // The graph and the queries in `text`, or its first malformed line.
 forall 't.
-fn parse(&tag: Exclusive!['t], text: Str['t]) -> Result[Input!['t], Bad] {
-    var input = Input!.{ graph: empty_graph['t](), queries: OwnedVec!::new[Query['t]]() };
-    var start = 0usize;
-    var number = 0usize;
-    var reading = true;
+fn parse(&mut tag: Exclusive!['t], text: Str['t]) -> Result[Input!['t], Bad] {
+    let mut input = Input!.{ graph: empty_graph['t](), queries: OwnedVec!::new[Query['t]]() };
+    let mut start = 0usize;
+    let mut number = 0usize;
+    let mut reading = true;
     while reading {
-        let unit = match line_at(&tag, text, start) {
+        let unit = match line_at(&mut tag, text, start) {
             None => {
                 reading = false;
             },
@@ -259,7 +259,7 @@ fn parse(&tag: Exclusive!['t], text: Str['t]) -> Result[Input!['t], Bad] {
                 let (line, next) = found;
                 start = next;
                 number = number + 1usize;
-                let (checked, bad) = parse_line(&tag, input, line, number);
+                let (checked, bad) = parse_line(&mut tag, input, line, number);
                 input = checked;
                 let unit = match bad {
                     None => (),
@@ -288,21 +288,21 @@ fn less(a: (u64, u32), b: (u64, u32)) -> bool {
 }
 
 fn swap(heap: OwnedVec![(u64, u32)], i: usize, j: usize) -> OwnedVec![(u64, u32)] {
-    var heap = heap;
-    let a = at(&heap, i, (0u64, 0u32));
-    let b = at(&heap, j, (0u64, 0u32));
+    let mut heap = heap;
+    let a = at(&mut heap, i, (0u64, 0u32));
+    let b = at(&mut heap, j, (0u64, 0u32));
     let heap = set(heap, i, b);
     set(heap, j, a)
 }
 
 fn heap_push(heap: OwnedVec![(u64, u32)], item: (u64, u32)) -> OwnedVec![(u64, u32)] {
-    var heap = heap;
-    &heap.push(item);
-    var i = &heap.len() - 1usize;
-    var rising = true;
+    let mut heap = heap;
+    &mut heap.push(item);
+    let mut i = &mut heap.len() - 1usize;
+    let mut rising = true;
     while rising && i > 0usize {
         let parent = (i - 1usize) / 2usize;
-        if less(at(&heap, i, item), at(&heap, parent, item)) {
+        if less(at(&mut heap, i, item), at(&mut heap, parent, item)) {
             heap = swap(heap, i, parent);
             i = parent;
         } else {
@@ -313,13 +313,13 @@ fn heap_push(heap: OwnedVec![(u64, u32)], item: (u64, u32)) -> OwnedVec![(u64, u
 }
 
 fn heap_pop(heap: OwnedVec![(u64, u32)]) -> (OwnedVec![(u64, u32)], Option[(u64, u32)]) {
-    var heap = heap;
-    let n = &heap.len();
+    let mut heap = heap;
+    let n = &mut heap.len();
     if n == 0usize {
         return (heap, Option::None);
     }
-    let top = at(&heap, 0usize, (0u64, 0u32));
-    let last = match &heap.pop() {
+    let top = at(&mut heap, 0usize, (0u64, 0u32));
+    let last = match &mut heap.pop() {
         Some(x) => x,
         None => top,
     };
@@ -328,16 +328,16 @@ fn heap_pop(heap: OwnedVec![(u64, u32)]) -> (OwnedVec![(u64, u32)], Option[(u64,
     }
     heap = set(heap, 0usize, last);
     let size = n - 1usize;
-    var i = 0usize;
-    var sinking = true;
+    let mut i = 0usize;
+    let mut sinking = true;
     while sinking {
         let left = 2usize * i + 1usize;
         let right = left + 1usize;
-        var smallest = i;
-        if left < size && less(at(&heap, left, top), at(&heap, smallest, top)) {
+        let mut smallest = i;
+        if left < size && less(at(&mut heap, left, top), at(&mut heap, smallest, top)) {
             smallest = left;
         }
-        if right < size && less(at(&heap, right, top), at(&heap, smallest, top)) {
+        if right < size && less(at(&mut heap, right, top), at(&mut heap, smallest, top)) {
             smallest = right;
         }
         if smallest == i {
@@ -361,19 +361,19 @@ struct Paths! {
 }
 
 forall 't.
-fn dijkstra(&graph: Graph!['t], source: u32) -> Paths! {
-    let n = &graph.first.len();
-    var dist = OwnedVec!::new[u64]();
-    var prev = OwnedVec!::new[u32]();
-    var i = 0usize;
+fn dijkstra(&mut graph: Graph!['t], source: u32) -> Paths! {
+    let n = &mut graph.first.len();
+    let mut dist = OwnedVec!::new[u64]();
+    let mut prev = OwnedVec!::new[u32]();
+    let mut i = 0usize;
     while i < n {
-        &dist.push(infinity());
-        &prev.push(none());
+        &mut dist.push(infinity());
+        &mut prev.push(none());
         i = i + 1usize;
     }
     dist = set(dist, (source as usize), 0u64);
-    var heap = heap_push(OwnedVec!::new[(u64, u32)](), (0u64, source));
-    var searching = true;
+    let mut heap = heap_push(OwnedVec!::new[(u64, u32)](), (0u64, source));
+    let mut searching = true;
     while searching {
         let (h, popped) = heap_pop(heap);
         heap = h;
@@ -384,12 +384,12 @@ fn dijkstra(&graph: Graph!['t], source: u32) -> Paths! {
             Some(entry) => {
                 let (d, u) = entry;
                 // A stale entry: `u` was reached more cheaply since.
-                if d == at(&dist, (u as usize), infinity()) {
-                    var road = at(&graph.first, (u as usize), none());
+                if d == at(&mut dist, (u as usize), infinity()) {
+                    let mut road = at(&mut graph.first, (u as usize), none());
                     while road != none() {
-                        let r = at(&graph.roads, (road as usize), Road.{ to: 0u32, weight: 0u64, next: none() });
+                        let r = at(&mut graph.roads, (road as usize), Road.{ to: 0u32, weight: 0u64, next: none() });
                         let through = d + r.weight;
-                        if through < at(&dist, (r.to as usize), infinity()) {
+                        if through < at(&mut dist, (r.to as usize), infinity()) {
                             dist = set(dist, (r.to as usize), through);
                             prev = set(prev, (r.to as usize), u);
                             heap = heap_push(heap, (through, r.to));
@@ -407,9 +407,9 @@ fn dijkstra(&graph: Graph!['t], source: u32) -> Paths! {
 // -------------------------------------------------------------- output --
 
 forall 't.
-fn write_name(&tag: Exclusive!['t], out: Output!, &graph: Graph!['t], id: u32) -> Output! {
-    let out = match &graph.names.get((id as usize)) {
-        Some(name) => out.write(&tag, name),
+fn write_name(&mut tag: Exclusive!['t], out: Output!, &mut graph: Graph!['t], id: u32) -> Output! {
+    let out = match &mut graph.names.get((id as usize)) {
+        Some(name) => out.write(&mut tag, name),
         None => out,
     };
     out
@@ -417,32 +417,32 @@ fn write_name(&tag: Exclusive!['t], out: Output!, &graph: Graph!['t], id: u32) -
 
 // Writes the answer to one query.
 forall 't.
-fn answer(&tag: Exclusive!['t], out: Output!, &graph: Graph!['t], q: Query['t]) -> Output! {
-    let from = lookup(&tag, &graph, q.from);
-    let to = lookup(&tag, &graph, q.to);
+fn answer(&mut tag: Exclusive!['t], out: Output!, &mut graph: Graph!['t], q: Query['t]) -> Output! {
+    let from = lookup(&mut tag, &mut graph, q.from);
+    let to = lookup(&mut tag, &mut graph, q.to);
     let paths = match from {
         Some(source) => {
-            let paths = dijkstra(&graph, source);
+            let paths = dijkstra(&mut graph, source);
             Option::Some.(paths)
         },
         None => Option::None,
     };
     // The cheapest path, from the target back to the source.
-    var back = OwnedVec!::new[u32]();
-    var total = infinity();
+    let mut back = OwnedVec!::new[u32]();
+    let mut total = infinity();
     let unit = match paths {
         None => (),
         Some(paths) => {
-            var { dist, prev } = paths;
+            let mut { dist, prev } = paths;
             let unit = match to {
                 None => (),
                 Some(target) => {
-                    total = at(&dist, (target as usize), infinity());
+                    total = at(&mut dist, (target as usize), infinity());
                     if total != infinity() {
-                        var node = target;
+                        let mut node = target;
                         while node != none() {
-                            &back.push(node);
-                            node = at(&prev, (node as usize), none());
+                            &mut back.push(node);
+                            node = at(&mut prev, (node as usize), none());
                         }
                     }
                 },
@@ -451,18 +451,18 @@ fn answer(&tag: Exclusive!['t], out: Output!, &graph: Graph!['t], q: Query['t]) 
             prev.dispose();
         },
     };
-    var out = out;
-    let steps = &back.len();
+    let mut out = out;
+    let steps = &mut back.len();
     if steps == 0usize {
-        out = out.write(&tag, q.from);
+        out = out.write(&mut tag, q.from);
         out = f" -> ".write(out);
-        out = out.write(&tag, q.to);
+        out = out.write(&mut tag, q.to);
         out = f" unreachable\n".write(out);
     } else {
-        var k = steps;
+        let mut k = steps;
         while k > 0usize {
             k = k - 1usize;
-            out = write_name(&tag, out, &graph, at(&back, k, 0u32));
+            out = write_name(&mut tag, out, &mut graph, at(&mut back, k, 0u32));
             if k > 0usize {
                 out = f" -> ".write(out);
             }
@@ -483,28 +483,28 @@ fn main() -> i32 {
         Ok(text) => text,
         Err(error) => return 1,
     };
-    var exists 't. (tag, bytes, text) = text.open();
+    let mut exists 't. (tag, bytes, text) = text.open();
     let source = bytes.as_str();
-    let status = match parse(&tag, source) {
+    let status = match parse(&mut tag, source) {
         Err(bad) => {
-            var sr = StaticRead::new();
-            var err = f"line {bad.line}: ".write(stderr());
-            err = err.write(&sr, bad.reason);
+            let mut sr = StaticRead::new();
+            let mut err = f"line {bad.line}: ".write(stderr());
+            err = err.write(&mut sr, bad.reason);
             err = f"\n".write(err);
             let done = err.dispose();
             1
         },
         Ok(input) => {
-            var input = input;
-            var out = stdout();
-            let n = &input.queries.len();
-            var i = 0usize;
+            let mut input = input;
+            let mut out = stdout();
+            let n = &mut input.queries.len();
+            let mut i = 0usize;
             while i < n {
-                let q = match &input.queries.get(i) {
+                let q = match &mut input.queries.get(i) {
                     Some(q) => q,
                     None => Query.{ from: source, to: source, line: 0usize },
                 };
-                out = answer(&tag, out, &input.graph, q);
+                out = answer(&mut tag, out, &mut input.graph, q);
                 i = i + 1usize;
             }
             let { graph, queries } = input;

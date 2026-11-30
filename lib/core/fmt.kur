@@ -19,7 +19,7 @@
 //
 // Every writer has two methods beside the protocol (a blanket impl):
 // `out.put(x)` prints `x` through `Printable[T, W]`, which uses `x` up, and
-// `out.write(&cx, bytes)` copies the bytes of any view `cx` can read:
+// `out.write(&mut cx, bytes)` copies the bytes of any view `cx` can read:
 //
 //     Buffer!::new().put("line ").put(n).put(": ").write(&cx, text)
 //
@@ -31,7 +31,7 @@
 // every writer.
 //
 // `f"...".write(out)` writes into `out` and hands it back.
-// `f"...".write(&cx, out)` also lends the f-string the capability in the
+// `f"...".write(&mut cx, out)` also lends the f-string the capability in the
 // place `cx`: it is moved out of `cx`, wrapped with `out` as
 // `ReadingWriter![W, C]::new(out, cx)`, every segment is written through
 // the wrapper, so each `{text}` of type `Str['k]` reads through `cx`, and
@@ -90,12 +90,12 @@ impl W {
     /// Writes the bytes of any readable byte view, read through the
     /// capability that permits it. Never consumes the view itself.
     forall C, S where ReadBytes[C, S], Copy[S].
-    fn write(self, &cx: C, bytes: S) -> W {
-        let n = ReadBytes[C, S]::len(&cx, bytes);
-        var o = self;
-        var i = 0usize;
+    fn write(self, &mut cx: C, bytes: S) -> W {
+        let n = ReadBytes[C, S]::len(&mut cx, bytes);
+        let mut o = self;
+        let mut i = 0usize;
         while i < n {
-            let b = ReadBytes[C, S]::get(&cx, bytes, i);
+            let b = ReadBytes[C, S]::get(&mut cx, bytes, i);
             let next = match b {
                 Some(x) => Writer[W]::write_byte(o, x),
                 None => o,
@@ -212,11 +212,11 @@ fn write_decimal(out: W, decimal: Decimal) -> W {
 /// Writes the digits `from` to `to` of the `count` decimal digits of `digits`, most significant first.
 forall W where Writer[W].
 fn write_digits(out: W, digits: u64, count: u32, from: u32, to: u32) -> W {
-    var o = out;
-    var i = from;
+    let mut o = out;
+    let mut i = from;
     while i < to {
-        var unit = 1u64;
-        var j = i + 1u32;
+        let mut unit = 1u64;
+        let mut j = i + 1u32;
         while j < count {
             unit = unit * 10u64;
             j = j + 1u32;
@@ -230,8 +230,8 @@ fn write_digits(out: W, digits: u64, count: u32, from: u32, to: u32) -> W {
 /// Writes `n` zeros.
 forall W where Writer[W].
 fn write_zeros(out: W, n: u32) -> W {
-    var o = out;
-    var i = 0u32;
+    let mut o = out;
+    let mut i = 0u32;
     while i < n {
         o = Writer[W]::write_byte(o, b'0');
         i = i + 1u32;
@@ -478,8 +478,8 @@ instance Printable[bool, W] {
 forall C, S, W where ReadBytes[C, S], Copy[S], Writer[W].
 instance Format[Readable[C, S], W] {
     fn format(value: Readable[C, S], out: W) -> (Readable[C, S], W) {
-        var { cap: c, bytes: s } = value;
-        let o = out.write(&c, s);
+        let mut { cap: c, bytes: s } = value;
+        let o = out.write(&mut c, s);
         (Readable.{ cap: c, bytes: s }, o)
     }
 }
@@ -531,13 +531,13 @@ instance Writer[ReadingWriter![W, C]] {
 }
 
 /// Text formats as its bytes, read through the writer's context:
-/// `f"{name}".write(&cx, out)` with `name: Str['k]`. A `Str['static]` in an
+/// `f"{name}".write(&mut cx, out)` with `name: Str['k]`. A `Str['static]` in an
 /// f-string is written directly, as literal text is.
 forall W, C, 'r where Writer[W], ReadBytes[C, Str['r]].
 instance Format[Str['r], ReadingWriter![W, C]] {
     fn format(value: Str['r], out: ReadingWriter![W, C]) -> (Str['r], ReadingWriter![W, C]) {
-        var { out: o, cx } = out;
-        let o2 = o.write(&cx, value);
+        let mut { out: o, cx } = out;
+        let o2 = o.write(&mut cx, value);
         (value, ReadingWriter!.{ out: o2, cx })
     }
 }

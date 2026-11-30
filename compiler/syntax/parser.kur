@@ -18,8 +18,8 @@ use std::option::Option;
 
 // Every keyword, each between spaces.
 forall 'k.
-fn keywords(&cx: Domain!['k]) -> Str['k] {
-    Str::from_static(&cx, " use export module struct tuple enum type fn extern impl trait instance const forall where as exposed unsafe closure exists foreach of in for while if else match let var return pack true false self _ ")
+fn keywords(&mut cx: Domain!['k]) -> Str['k] {
+    Str::from_static(&mut cx, " use export module struct tuple enum type fn extern impl trait instance const forall where as exposed unsafe closure exists foreach of in for while if else match let mut return pack true false self _ ")
 }
 // ------------------------------------------------------------------ lexer --
 
@@ -56,16 +56,16 @@ fn is_name_byte(b: u8) -> bool {
 
 // `word` is one of `keywords`, compared in place.
 forall 'k.
-fn is_keyword(&cx: Domain!['k], word: Str['k]) -> bool {
-    let all = keywords(&cx);
-    var found = false;
-    var start = 1usize;
+fn is_keyword(&mut cx: Domain!['k], word: Str['k]) -> bool {
+    let all = keywords(&mut cx);
+    let mut found = false;
+    let mut start = 1usize;
     while !found && start < all.len() {
-        let end = match all.find_byte(&cx, b' ', start) {
+        let end = match all.find_byte(&mut cx, b' ', start) {
             Some(at) => at,
             None => all.len(),
         };
-        found = end - start == word.len() && all.slice(start, end).eq(&cx, word);
+        found = end - start == word.len() && all.slice(start, end).eq(&mut cx, word);
         start = end + 1usize;
     }
     found
@@ -73,114 +73,114 @@ fn is_keyword(&cx: Domain!['k], word: Str['k]) -> bool {
 
 forall 'k.
 impl Lexer['k] {
-    fn new(&cx: Domain!['k], source: Str['k], file: Str['k]) -> Lexer['k] {
-        let lines: ArenaVec[usize, 'k] = ArenaVec::one(&cx, 0usize);
-        var i = 0usize;
+    fn new(&mut cx: Domain!['k], source: Str['k], file: Str['k]) -> Lexer['k] {
+        let lines: ArenaVec[usize, 'k] = ArenaVec::one(&mut cx, 0usize);
+        let mut i = 0usize;
         while i < source.len() {
-            if source.byte_or_zero(&cx, i) == b'\n' {
-                lines.push(&cx, i + 1usize);
+            if source.byte_or_zero(&mut cx, i) == b'\n' {
+                lines.push(&mut cx, i + 1usize);
             }
             i = i + 1usize;
         }
-        Lexer.{ source, file, i: ref_in(&cx, 0usize), lines, out: ArenaVec::new(&cx), last: ref_in(&cx, (0usize, 0usize, 1u32)) }
+        Lexer.{ source, file, i: ref_in(&mut cx, 0usize), lines, out: ArenaVec::new(&mut cx), last: ref_in(&mut cx, (0usize, 0usize, 1u32)) }
     }
 
-    fn at(self, &cx: Domain!['k]) -> usize {
-        self.i.copy(&cx)
+    fn at(self, &mut cx: Domain!['k]) -> usize {
+        self.i.copy(&mut cx)
     }
 
-    fn byte(self, &cx: Domain!['k], offset: usize) -> u8 {
-        self.source.byte_or_zero(&cx, offset)
+    fn byte(self, &mut cx: Domain!['k], offset: usize) -> u8 {
+        self.source.byte_or_zero(&mut cx, offset)
     }
 
     // The line and column of `offset`; the column counts characters, not bytes. Counting goes on
     // from the offset asked before when this one is later on the same line, as tokens come.
-    fn loc(self, &cx: Domain!['k], offset: usize) -> (u32, u32) {
-        let (last_line, last_offset, last_col) = self.last.copy(&cx);
+    fn loc(self, &mut cx: Domain!['k], offset: usize) -> (u32, u32) {
+        let (last_line, last_offset, last_col) = self.last.copy(&mut cx);
         let same_line = last_offset <= offset
-            && (last_line + 1usize >= self.lines.len(&cx) || offset < self.lines.at(&cx, last_line + 1usize));
-        var lo = last_line;
-        var col = last_col;
-        var k = last_offset;
+            && (last_line + 1usize >= self.lines.len(&mut cx) || offset < self.lines.at(&mut cx, last_line + 1usize));
+        let mut lo = last_line;
+        let mut col = last_col;
+        let mut k = last_offset;
         if !same_line {
             lo = 0usize;
-            var hi = self.lines.len(&cx);
+            let mut hi = self.lines.len(&mut cx);
             while lo + 1usize < hi {
                 let mid = (lo + hi) / 2usize;
-                if self.lines.at(&cx, mid) <= offset {
+                if self.lines.at(&mut cx, mid) <= offset {
                     lo = mid;
                 } else {
                     hi = mid;
                 }
             }
             col = 1u32;
-            k = self.lines.at(&cx, lo);
+            k = self.lines.at(&mut cx, lo);
         }
         while k < offset {
-            if (self.byte(&cx, k) & 192u8) != 128u8 {
+            if (self.byte(&mut cx, k) & 192u8) != 128u8 {
                 col = col + 1u32;
             }
             k = k + 1usize;
         }
-        self.last.set(&cx, (lo, offset, col));
+        self.last.set(&mut cx, (lo, offset, col));
         ((lo + 1usize) as u32, col)
     }
 
-    fn token(self, &cx: Domain!['k], kind: Str['k], word: Str['k], start: usize) {
-        let (line, col) = self.loc(&cx, start);
-        self.out.push(&cx, Tok.{ kind, text: word, line, col });
+    fn token(self, &mut cx: Domain!['k], kind: Str['k], word: Str['k], start: usize) {
+        let (line, col) = self.loc(&mut cx, start);
+        self.out.push(&mut cx, Tok.{ kind, text: word, line, col });
     }
 
-    fn fail_at(self, &cx: Domain!['k], offset: usize) -> ! {
-        let (line, col) = self.loc(&cx, offset);
-        fail(&cx, f"{self.file}:{line}:{col}: syntax error".write(&cx, Buffer!::new()).save(&cx))
+    fn fail_at(self, &mut cx: Domain!['k], offset: usize) -> ! {
+        let (line, col) = self.loc(&mut cx, offset);
+        fail(&mut cx, f"{self.file}:{line}:{col}: syntax error".write(&mut cx, Buffer!::new()).save(&mut cx))
     }
 
-    fn run(self, &cx: Domain!['k]) -> ArenaVec[Tok['k], 'k] {
-        let unit = self.expression(&cx, false);
-        self.token(&cx, Str::from_static(&cx, "EOF"), Str::from_static(&cx, ""), self.source.len());
+    fn run(self, &mut cx: Domain!['k]) -> ArenaVec[Tok['k], 'k] {
+        let unit = self.expression(&mut cx, false);
+        self.token(&mut cx, Str::from_static(&mut cx, "EOF"), Str::from_static(&mut cx, ""), self.source.len());
         self.out
     }
 
     // Tokens up to the end of the text; in an interpolation, up to its closing `}`, whose offset is
     // returned.
-    fn expression(self, &cx: Domain!['k], nested: bool) -> usize {
-        var depth = 0usize;
-        var closing = Option::None;
+    fn expression(self, &mut cx: Domain!['k], nested: bool) -> usize {
+        let mut depth = 0usize;
+        let mut closing = Option::None;
         while closing.is_none() {
-            let start = self.at(&cx);
+            let start = self.at(&mut cx);
             if start >= self.source.len() {
                 if nested {
-                    fail(&cx, Str::from_static(&cx, "unterminated f-string interpolation"));
+                    fail(&mut cx, Str::from_static(&mut cx, "unterminated f-string interpolation"));
                 }
                 closing = Option::Some.(start);
-            } else if self.skip_blank(&cx, start) {
+            } else if self.skip_blank(&mut cx, start) {
                 ()
             } else {
-                let (kind, end) = self.scan(&cx, start);
-                self.i.set(&cx, end);
+                let (kind, end) = self.scan(&mut cx, start);
+                self.i.set(&mut cx, end);
                 let word = self.source.slice(start, end);
-                if kind.is(&cx, "FSTRING_START") {
-                    self.token(&cx, kind, word, start);
-                    self.fstring(&cx);
-                } else if kind.is(&cx, "NAME") && is_keyword(&cx, word) {
-                    self.token(&cx, word, word, start);
-                } else if kind.is(&cx, "OP") {
-                    if nested && (word.is(&cx, "{") || word.is(&cx, ".{")) {
+                if kind.is(&mut cx, "FSTRING_START") {
+                    self.token(&mut cx, kind, word, start);
+                    self.fstring(&mut cx);
+                } else if kind.is(&mut cx, "NAME") && is_keyword(&mut cx, word) {
+                    self.token(&mut cx, word, word, start);
+                } else if kind.is(&mut cx, "OP") {
+                    if nested && (word.is(&mut cx, "{") || word.is(&mut cx, ".{")) {
                         depth = depth + 1usize;
-                        self.token(&cx, word, word, start);
-                    } else if nested && word.is(&cx, "}") {
+                        self.token(&mut cx, word, word, start);
+                    } else if nested && word.is(&mut cx, "}") {
                         if depth == 0usize {
                             closing = Option::Some.(start);
                         } else {
                             depth = depth - 1usize;
-                            self.token(&cx, word, word, start);
+                            self.token(&mut cx, word, word, start);
                         }
                     } else {
-                        self.token(&cx, word, word, start);
+                        self.token(&mut cx, word, word, start);
                     }
                 } else {
-                    self.token(&cx, kind, word, start);
+                    self.token(&mut cx, kind, word, start);
                 }
             }
         }
@@ -188,26 +188,26 @@ impl Lexer['k] {
     }
 
     // Skips whitespace or a comment at `start`, if there is one there.
-    fn skip_blank(self, &cx: Domain!['k], start: usize) -> bool {
-        let b = self.byte(&cx, start);
+    fn skip_blank(self, &mut cx: Domain!['k], start: usize) -> bool {
+        let b = self.byte(&mut cx, start);
         if is_space(b) {
-            var i = start;
-            while i < self.source.len() && is_space(self.byte(&cx, i)) {
+            let mut i = start;
+            while i < self.source.len() && is_space(self.byte(&mut cx, i)) {
                 i = i + 1usize;
             }
-            self.i.set(&cx, i);
+            self.i.set(&mut cx, i);
             true
-        } else if b == b'/' && self.byte(&cx, start + 1usize) == b'/' {
-            var i = start;
-            while i < self.source.len() && self.byte(&cx, i) != b'\n' {
+        } else if b == b'/' && self.byte(&mut cx, start + 1usize) == b'/' {
+            let mut i = start;
+            while i < self.source.len() && self.byte(&mut cx, i) != b'\n' {
                 i = i + 1usize;
             }
-            self.i.set(&cx, i);
+            self.i.set(&mut cx, i);
             true
-        } else if b == b'/' && self.byte(&cx, start + 1usize) == b'*' {
-            match self.source.find(&cx, Str::from_static(&cx, "*/"), start + 2usize) {
+        } else if b == b'/' && self.byte(&mut cx, start + 1usize) == b'*' {
+            match self.source.find(&mut cx, Str::from_static(&mut cx, "*/"), start + 2usize) {
                 Some(end) => {
-                    self.i.set(&cx, end + 2usize);
+                    self.i.set(&mut cx, end + 2usize);
                     true
                 },
                 None => false,
@@ -218,58 +218,58 @@ impl Lexer['k] {
     }
 
     // The kind of the token at `start` and the offset where it ends.
-    fn scan(self, &cx: Domain!['k], start: usize) -> (Str['k], usize) {
-        let b = self.byte(&cx, start);
-        let next = self.byte(&cx, start + 1usize);
+    fn scan(self, &mut cx: Domain!['k], start: usize) -> (Str['k], usize) {
+        let b = self.byte(&mut cx, start);
+        let next = self.byte(&mut cx, start + 1usize);
         if b == b'f' && next == b'"' {
-            return (Str::from_static(&cx, "FSTRING_START"), start + 2usize);
+            return (Str::from_static(&mut cx, "FSTRING_START"), start + 2usize);
         }
         if b == b'b' && next == b'\'' {
-            match self.byte_literal(&cx, start + 2usize) {
+            match self.byte_literal(&mut cx, start + 2usize) {
                 Some(end) => {
-                    return (Str::from_static(&cx, "BYTE"), end);
+                    return (Str::from_static(&mut cx, "BYTE"), end);
                 },
                 None => (),
             }
         }
         if b == b'"' {
-            match self.string_end(&cx, start + 1usize) {
+            match self.string_end(&mut cx, start + 1usize) {
                 Some(end) => {
-                    return (Str::from_static(&cx, "STRING"), end);
+                    return (Str::from_static(&mut cx, "STRING"), end);
                 },
                 None => (),
             }
         }
         if b == b'\'' && self.is_brand_byte(next) {
-            var i = start + 1usize;
-            while self.is_brand_byte(self.byte(&cx, i)) {
+            let mut i = start + 1usize;
+            while self.is_brand_byte(self.byte(&mut cx, i)) {
                 i = i + 1usize;
             }
-            return (Str::from_static(&cx, "BRAND"), i);
+            return (Str::from_static(&mut cx, "BRAND"), i);
         }
         if is_digit(b) {
-            return self.number(&cx, start);
+            return self.number(&mut cx, start);
         }
         if b == b'.' && is_digit(next) {
-            var i = start + 1usize;
-            while is_digit(self.byte(&cx, i)) {
+            let mut i = start + 1usize;
+            while is_digit(self.byte(&mut cx, i)) {
                 i = i + 1usize;
             }
-            return (Str::from_static(&cx, "TUPLE_INDEX"), i);
+            return (Str::from_static(&mut cx, "TUPLE_INDEX"), i);
         }
         if is_name_start(b) {
-            var i = start;
-            while i < self.source.len() && is_name_byte(self.byte(&cx, i)) {
+            let mut i = start;
+            while i < self.source.len() && is_name_byte(self.byte(&mut cx, i)) {
                 i = i + 1usize;
             }
             // A `!` right after a name, unless it starts `!=`, ends the name: `Buffer!`. A keyword never
             // takes it: `return!x` is `return !x`.
-            if self.byte(&cx, i) == b'!' && self.byte(&cx, i + 1usize) != b'=' && !is_keyword(&cx, self.source.slice(start, i)) {
+            if self.byte(&mut cx, i) == b'!' && self.byte(&mut cx, i + 1usize) != b'=' && !is_keyword(&mut cx, self.source.slice(start, i)) {
                 i = i + 1usize;
             }
-            return (Str::from_static(&cx, "NAME"), i);
+            return (Str::from_static(&mut cx, "NAME"), i);
         }
-        (Str::from_static(&cx, "OP"), self.operator(&cx, start))
+        (Str::from_static(&mut cx, "OP"), self.operator(&mut cx, start))
     }
 
     fn is_brand_byte(self, b: u8) -> bool {
@@ -277,18 +277,18 @@ impl Lexer['k] {
     }
 
     // After `b'`: `\xHH`, `\c` or one other byte, then `'`.
-    fn byte_literal(self, &cx: Domain!['k], i: usize) -> Option[usize] {
-        let b = self.byte(&cx, i);
-        let end = if b == b'\\' && self.byte(&cx, i + 1usize) == b'x' && is_hex_digit(self.byte(&cx, i + 2usize)) && is_hex_digit(self.byte(&cx, i + 3usize)) {
+    fn byte_literal(self, &mut cx: Domain!['k], i: usize) -> Option[usize] {
+        let b = self.byte(&mut cx, i);
+        let end = if b == b'\\' && self.byte(&mut cx, i + 1usize) == b'x' && is_hex_digit(self.byte(&mut cx, i + 2usize)) && is_hex_digit(self.byte(&mut cx, i + 3usize)) {
             i + 4usize
-        } else if b == b'\\' && i + 1usize < self.source.len() && self.byte(&cx, i + 1usize) != b'\n' {
+        } else if b == b'\\' && i + 1usize < self.source.len() && self.byte(&mut cx, i + 1usize) != b'\n' {
             i + 2usize
         } else if b != b'\'' && b != b'\\' && i < self.source.len() {
-            i + 1usize + self.continuation(&cx, i + 1usize)
+            i + 1usize + self.continuation(&mut cx, i + 1usize)
         } else {
             return Option::None;
         };
-        if self.byte(&cx, end) == b'\'' && end < self.source.len() {
+        if self.byte(&mut cx, end) == b'\'' && end < self.source.len() {
             Option::Some.(end + 1usize)
         } else {
             Option::None
@@ -296,32 +296,32 @@ impl Lexer['k] {
     }
 
     // The number of UTF-8 continuation bytes from `i`: one character is one regex `.`.
-    fn continuation(self, &cx: Domain!['k], i: usize) -> usize {
-        var n = 0usize;
-        while i + n < self.source.len() && (self.byte(&cx, i + n) & 192u8) == 128u8 {
+    fn continuation(self, &mut cx: Domain!['k], i: usize) -> usize {
+        let mut n = 0usize;
+        while i + n < self.source.len() && (self.byte(&mut cx, i + n) & 192u8) == 128u8 {
             n = n + 1usize;
         }
         n
     }
 
     // After `"`: the end of the string literal, past its closing quote.
-    fn string_end(self, &cx: Domain!['k], start: usize) -> Option[usize] {
-        var i = start;
-        var end = Option::None;
-        var going = true;
+    fn string_end(self, &mut cx: Domain!['k], start: usize) -> Option[usize] {
+        let mut i = start;
+        let mut end = Option::None;
+        let mut going = true;
         while going {
             if i >= self.source.len() {
                 going = false;
             } else {
-                let b = self.byte(&cx, i);
+                let b = self.byte(&mut cx, i);
                 if b == b'"' {
                     end = Option::Some.(i + 1usize);
                     going = false;
                 } else if b == b'\\' {
-                    if i + 1usize >= self.source.len() || self.byte(&cx, i + 1usize) == b'\n' {
+                    if i + 1usize >= self.source.len() || self.byte(&mut cx, i + 1usize) == b'\n' {
                         going = false;
                     } else {
-                        i = i + 2usize + self.continuation(&cx, i + 2usize);
+                        i = i + 2usize + self.continuation(&mut cx, i + 2usize);
                     }
                 } else {
                     i = i + 1usize;
@@ -331,11 +331,11 @@ impl Lexer['k] {
         end
     }
 
-    fn digits(self, &cx: Domain!['k], i: usize, hex: bool, octal: bool, binary: bool) -> usize {
-        var i = i;
-        var going = true;
+    fn digits(self, &mut cx: Domain!['k], i: usize, hex: bool, octal: bool, binary: bool) -> usize {
+        let mut i = i;
+        let mut going = true;
         while going {
-            let b = self.byte(&cx, i);
+            let b = self.byte(&mut cx, i);
             let ok = b == b'_' || (if hex { is_hex_digit(b) } else if octal { b >= b'0' && b <= b'7' } else if binary { b == b'0' || b == b'1' } else { is_digit(b) });
             if ok && i < self.source.len() {
                 i = i + 1usize;
@@ -346,60 +346,60 @@ impl Lexer['k] {
         i
     }
 
-    fn starts(self, &cx: Domain!['k], at: usize, word: Str['static]) -> bool {
-        self.source.skip(at).starts_with(&cx, Str::from_static(&cx, word))
+    fn starts(self, &mut cx: Domain!['k], at: usize, word: Str['static]) -> bool {
+        self.source.skip(at).starts_with(&mut cx, Str::from_static(&mut cx, word))
     }
 
     // A FLOAT or an INT at `start`, which is a digit.
-    fn number(self, &cx: Domain!['k], start: usize) -> (Str['k], usize) {
-        let whole = self.digits(&cx, start, false, false, false);
-        let fraction = if self.byte(&cx, whole) == b'.' && is_digit(self.byte(&cx, whole + 1usize)) {
-            self.digits(&cx, whole + 1usize, false, false, false)
+    fn number(self, &mut cx: Domain!['k], start: usize) -> (Str['k], usize) {
+        let whole = self.digits(&mut cx, start, false, false, false);
+        let fraction = if self.byte(&mut cx, whole) == b'.' && is_digit(self.byte(&mut cx, whole + 1usize)) {
+            self.digits(&mut cx, whole + 1usize, false, false, false)
         } else {
             whole
         };
-        let body = self.exponent(&cx, fraction);
+        let body = self.exponent(&mut cx, fraction);
         if body > whole {
-            let end = if self.starts(&cx, body, "f32") || self.starts(&cx, body, "f64") { body + 3usize } else { body };
-            return (Str::from_static(&cx, "FLOAT"), end);
+            let end = if self.starts(&mut cx, body, "f32") || self.starts(&mut cx, body, "f64") { body + 3usize } else { body };
+            return (Str::from_static(&mut cx, "FLOAT"), end);
         }
-        if self.starts(&cx, whole, "f32") || self.starts(&cx, whole, "f64") {
-            return (Str::from_static(&cx, "FLOAT"), whole + 3usize);
+        if self.starts(&mut cx, whole, "f32") || self.starts(&mut cx, whole, "f64") {
+            return (Str::from_static(&mut cx, "FLOAT"), whole + 3usize);
         }
-        let b = self.byte(&cx, start);
-        let next = self.byte(&cx, start + 1usize);
+        let b = self.byte(&mut cx, start);
+        let next = self.byte(&mut cx, start + 1usize);
         let prefixed = b == b'0' && (next == b'x' || next == b'o' || next == b'b');
         let body = if prefixed {
-            let end = self.digits(&cx, start + 2usize, next == b'x', next == b'o', next == b'b');
+            let end = self.digits(&mut cx, start + 2usize, next == b'x', next == b'o', next == b'b');
             if end > start + 2usize { end } else { whole }
         } else {
             whole
         };
-        (Str::from_static(&cx, "INT"), body + self.int_suffix(&cx, body))
+        (Str::from_static(&mut cx, "INT"), body + self.int_suffix(&mut cx, body))
     }
 
     // The end of an exponent (`e` or `E`, an optional sign, then digits) at `at`, or `at` if there
     // is none.
-    fn exponent(self, &cx: Domain!['k], at: usize) -> usize {
-        let e = self.byte(&cx, at);
+    fn exponent(self, &mut cx: Domain!['k], at: usize) -> usize {
+        let e = self.byte(&mut cx, at);
         if e != b'e' && e != b'E' {
             return at;
         }
-        let sign = self.byte(&cx, at + 1usize);
+        let sign = self.byte(&mut cx, at + 1usize);
         let first = if sign == b'+' || sign == b'-' { at + 2usize } else { at + 1usize };
-        if is_digit(self.byte(&cx, first)) {
-            self.digits(&cx, first, false, false, false)
+        if is_digit(self.byte(&mut cx, first)) {
+            self.digits(&mut cx, first, false, false, false)
         } else {
             at
         }
     }
 
-    fn int_suffix(self, &cx: Domain!['k], at: usize) -> usize {
-        if self.starts(&cx, at, "i8") || self.starts(&cx, at, "u8") {
+    fn int_suffix(self, &mut cx: Domain!['k], at: usize) -> usize {
+        if self.starts(&mut cx, at, "i8") || self.starts(&mut cx, at, "u8") {
             2usize
-        } else if self.starts(&cx, at, "i16") || self.starts(&cx, at, "i32") || self.starts(&cx, at, "i64") || self.starts(&cx, at, "u16") || self.starts(&cx, at, "u32") || self.starts(&cx, at, "u64") {
+        } else if self.starts(&mut cx, at, "i16") || self.starts(&mut cx, at, "i32") || self.starts(&mut cx, at, "i64") || self.starts(&mut cx, at, "u16") || self.starts(&mut cx, at, "u32") || self.starts(&mut cx, at, "u64") {
             3usize
-        } else if self.starts(&cx, at, "isize") || self.starts(&cx, at, "usize") {
+        } else if self.starts(&mut cx, at, "isize") || self.starts(&mut cx, at, "usize") {
             5usize
         } else {
             0usize
@@ -407,52 +407,52 @@ impl Lexer['k] {
     }
 
     // The end of the operator at `start`, or a syntax error.
-    fn operator(self, &cx: Domain!['k], start: usize) -> usize {
+    fn operator(self, &mut cx: Domain!['k], start: usize) -> usize {
         let rest = self.source.skip(start);
-        if rest.starts_with(&cx, Str::from_static(&cx, "..=")) {
+        if rest.starts_with(&mut cx, Str::from_static(&mut cx, "..=")) {
             return start + 3usize;
         }
-        let pairs = Str::from_static(&cx, " .{ .( .. :: -> => == != <= >= << >> || && ");
-        if rest.len() >= 2usize && pairs.contains(&cx, f" {rest.slice(0usize, 2usize)} ".write(&cx, Buffer!::new()).save(&cx)) {
+        let pairs = Str::from_static(&mut cx, " .{ .( .. :: -> => == != <= >= << >> || && ");
+        if rest.len() >= 2usize && pairs.contains(&mut cx, f" {rest.slice(0usize, 2usize)} ".write(&mut cx, Buffer!::new()).save(&mut cx)) {
             return start + 2usize;
         }
-        let singles = Str::from_static(&cx, "-+*/%&|^!<>=.,;:()[]{}?");
-        var j = 0usize;
+        let singles = Str::from_static(&mut cx, "-+*/%&|^!<>=.,;:()[]{}?");
+        let mut j = 0usize;
         while j < singles.len() {
-            if rest.len() > 0usize && singles.byte_or_zero(&cx, j) == rest.byte_or_zero(&cx, 0usize) {
+            if rest.len() > 0usize && singles.byte_or_zero(&mut cx, j) == rest.byte_or_zero(&mut cx, 0usize) {
                 return start + 1usize;
             }
             j = j + 1usize;
         }
-        self.fail_at(&cx, start)
+        self.fail_at(&mut cx, start)
     }
 
     // After `f"`: text up to a `{` (FSTRING_OPEN; `{{` and `}}` stand for the brace), then ordinary
     // tokens up to the matching `}` (FSTRING_CLOSE), then more text, until the closing quote
     // (FSTRING_END). A text token is always produced, possibly empty.
-    fn fstring(self, &cx: Domain!['k]) {
-        var i = self.at(&cx);
-        var going = true;
+    fn fstring(self, &mut cx: Domain!['k]) {
+        let mut i = self.at(&mut cx);
+        let mut going = true;
         while going {
-            var chunk = Buffer!::new();
+            let mut chunk = Buffer!::new();
             let begin = i;
-            var scanning = true;
+            let mut scanning = true;
             while scanning {
                 if i >= self.source.len() {
-                    fail(&cx, Str::from_static(&cx, "unterminated f-string"));
+                    fail(&mut cx, Str::from_static(&mut cx, "unterminated f-string"));
                 }
-                let ch = self.byte(&cx, i);
+                let ch = self.byte(&mut cx, i);
                 if ch == b'\\' {
                     // `\xHH`, or `\` and one byte
-                    let width = if self.byte(&cx, i + 1usize) == b'x' && is_hex_digit(self.byte(&cx, i + 2usize)) && is_hex_digit(self.byte(&cx, i + 3usize)) { 4usize } else { 2usize };
-                    chunk = chunk.write(&cx, self.source.slice(i, i + width));
+                    let width = if self.byte(&mut cx, i + 1usize) == b'x' && is_hex_digit(self.byte(&mut cx, i + 2usize)) && is_hex_digit(self.byte(&mut cx, i + 3usize)) { 4usize } else { 2usize };
+                    chunk = chunk.write(&mut cx, self.source.slice(i, i + width));
                     i = i + width;
-                } else if (ch == b'{' || ch == b'}') && self.byte(&cx, i + 1usize) == ch {
+                } else if (ch == b'{' || ch == b'}') && self.byte(&mut cx, i + 1usize) == ch {
                     chunk = chunk.write_byte(ch);
                     i = i + 2usize;
                 } else if ch == b'}' {
-                    let (line, col) = self.loc(&cx, begin);
-                    fail(&cx, f"{line}:{col}: a lone '}}' in an f-string".write(&cx, Buffer!::new()).save(&cx));
+                    let (line, col) = self.loc(&mut cx, begin);
+                    fail(&mut cx, f"{line}:{col}: a lone '}}' in an f-string".write(&mut cx, Buffer!::new()).save(&mut cx));
                 } else if ch == b'{' || ch == b'"' {
                     scanning = false;
                 } else {
@@ -460,17 +460,17 @@ impl Lexer['k] {
                     i = i + 1usize;
                 }
             }
-            self.token(&cx, Str::from_static(&cx, "FSTRING_TEXT"), chunk.save(&cx), begin);
-            if self.byte(&cx, i) == b'"' {
-                self.token(&cx, Str::from_static(&cx, "FSTRING_END"), Str::from_static(&cx, "\""), i);
-                self.i.set(&cx, i + 1usize);
+            self.token(&mut cx, Str::from_static(&mut cx, "FSTRING_TEXT"), chunk.save(&mut cx), begin);
+            if self.byte(&mut cx, i) == b'"' {
+                self.token(&mut cx, Str::from_static(&mut cx, "FSTRING_END"), Str::from_static(&mut cx, "\""), i);
+                self.i.set(&mut cx, i + 1usize);
                 going = false;
             } else {
-                self.token(&cx, Str::from_static(&cx, "FSTRING_OPEN"), Str::from_static(&cx, "{"), i);
-                self.i.set(&cx, i + 1usize);
-                let close = self.expression(&cx, true);
-                self.token(&cx, Str::from_static(&cx, "FSTRING_CLOSE"), Str::from_static(&cx, "}"), close);
-                i = self.at(&cx);
+                self.token(&mut cx, Str::from_static(&mut cx, "FSTRING_OPEN"), Str::from_static(&mut cx, "{"), i);
+                self.i.set(&mut cx, i + 1usize);
+                let close = self.expression(&mut cx, true);
+                self.token(&mut cx, Str::from_static(&mut cx, "FSTRING_CLOSE"), Str::from_static(&mut cx, "}"), close);
+                i = self.at(&mut cx);
             }
         }
     }
@@ -497,39 +497,39 @@ exposed struct Parser {
 }
 
 forall 'k.
-fn is_block_like(&cx: Domain!['k], kind: Str['k]) -> bool {
-    kind.is(&cx, "{") || kind.is(&cx, "if") || kind.is(&cx, "match") || kind.is(&cx, "while") || kind.is(&cx, "for") || kind.is(&cx, "foreach")
+fn is_block_like(&mut cx: Domain!['k], kind: Str['k]) -> bool {
+    kind.is(&mut cx, "{") || kind.is(&mut cx, "if") || kind.is(&mut cx, "match") || kind.is(&mut cx, "while") || kind.is(&mut cx, "for") || kind.is(&mut cx, "foreach")
 }
 
 forall 'k.
-fn is_expr_start(&cx: Domain!['k], kind: Str['k]) -> bool {
-    is_block_like(&cx, kind) || kind.is(&cx, "INT") || kind.is(&cx, "FLOAT") || kind.is(&cx, "BYTE") || kind.is(&cx, "STRING")
-        || kind.is(&cx, "FSTRING_START") || kind.is(&cx, "true") || kind.is(&cx, "false") || kind.is(&cx, "NAME") || kind.is(&cx, "self")
-        || kind.is(&cx, "(") || kind.is(&cx, "[") || kind.is(&cx, "-") || kind.is(&cx, "!") || kind.is(&cx, "*")
-        || kind.is(&cx, "&") || kind.is(&cx, "unsafe") || kind.is(&cx, "|") || kind.is(&cx, "||") || kind.is(&cx, "return") || kind.is(&cx, "pack")
+fn is_expr_start(&mut cx: Domain!['k], kind: Str['k]) -> bool {
+    is_block_like(&mut cx, kind) || kind.is(&mut cx, "INT") || kind.is(&mut cx, "FLOAT") || kind.is(&mut cx, "BYTE") || kind.is(&mut cx, "STRING")
+        || kind.is(&mut cx, "FSTRING_START") || kind.is(&mut cx, "true") || kind.is(&mut cx, "false") || kind.is(&mut cx, "NAME") || kind.is(&mut cx, "self")
+        || kind.is(&mut cx, "(") || kind.is(&mut cx, "[") || kind.is(&mut cx, "-") || kind.is(&mut cx, "!") || kind.is(&mut cx, "*")
+        || kind.is(&mut cx, "&") || kind.is(&mut cx, "unsafe") || kind.is(&mut cx, "|") || kind.is(&mut cx, "||") || kind.is(&mut cx, "return") || kind.is(&mut cx, "pack")
 }
 
 // The binary operators of each precedence level, loosest first.
 forall 'k.
-fn level_has(&cx: Domain!['k], level: usize, kind: Str['k]) -> bool {
+fn level_has(&mut cx: Domain!['k], level: usize, kind: Str['k]) -> bool {
     if level == 0usize {
-        kind.is(&cx, "||")
+        kind.is(&mut cx, "||")
     } else if level == 1usize {
-        kind.is(&cx, "&&")
+        kind.is(&mut cx, "&&")
     } else if level == 2usize {
-        kind.is(&cx, "==") || kind.is(&cx, "!=") || kind.is(&cx, "<=") || kind.is(&cx, ">=") || kind.is(&cx, "<") || kind.is(&cx, ">")
+        kind.is(&mut cx, "==") || kind.is(&mut cx, "!=") || kind.is(&mut cx, "<=") || kind.is(&mut cx, ">=") || kind.is(&mut cx, "<") || kind.is(&mut cx, ">")
     } else if level == 3usize {
-        kind.is(&cx, "|")
+        kind.is(&mut cx, "|")
     } else if level == 4usize {
-        kind.is(&cx, "^")
+        kind.is(&mut cx, "^")
     } else if level == 5usize {
-        kind.is(&cx, "&")
+        kind.is(&mut cx, "&")
     } else if level == 6usize {
-        kind.is(&cx, "<<") || kind.is(&cx, ">>")
+        kind.is(&mut cx, "<<") || kind.is(&mut cx, ">>")
     } else if level == 7usize {
-        kind.is(&cx, "+") || kind.is(&cx, "-")
+        kind.is(&mut cx, "+") || kind.is(&mut cx, "-")
     } else {
-        kind.is(&cx, "*") || kind.is(&cx, "/") || kind.is(&cx, "%")
+        kind.is(&mut cx, "*") || kind.is(&mut cx, "/") || kind.is(&mut cx, "%")
     }
 }
 
@@ -541,1331 +541,1341 @@ const NESTING: usize = 128usize;
 
 // The items of one source file. `ids` numbers the nodes.
 forall 'k.
-fn parse(&cx: Domain!['k], source: Str['k], file: Str['k], ids: Ref[u32, 'k]) -> ArenaVec[S::Item['k], 'k] {
-    let p = Parser.{ toks: Lexer::new(&cx, source, file).run(&cx), i: ref_in(&cx, 0usize), file, ids, depth: ref_in(&cx, 0usize) };
-    p.file_items(&cx)
+fn parse(&mut cx: Domain!['k], source: Str['k], file: Str['k], ids: Ref[u32, 'k]) -> ArenaVec[S::Item['k], 'k] {
+    let p = Parser.{ toks: Lexer::new(&mut cx, source, file).run(&mut cx), i: ref_in(&mut cx, 0usize), file, ids, depth: ref_in(&mut cx, 0usize) };
+    p.file_items(&mut cx)
 }
 
 forall 'k.
 impl Parser['k] {
     // ---- tokens
-    fn tok(self, &cx: Domain!['k]) -> Tok['k] {
-        self.toks.at(&cx, self.i.copy(&cx))
+    fn tok(self, &mut cx: Domain!['k]) -> Tok['k] {
+        self.toks.at(&mut cx, self.i.copy(&mut cx))
     }
 
-    fn k(self, &cx: Domain!['k]) -> Str['k] {
-        self.tok(&cx).kind
+    fn k(self, &mut cx: Domain!['k]) -> Str['k] {
+        self.tok(&mut cx).kind
     }
 
-    fn at(self, &cx: Domain!['k], kind: Str['static]) -> bool {
-        self.k(&cx).is(&cx, kind)
+    fn at(self, &mut cx: Domain!['k], kind: Str['static]) -> bool {
+        self.k(&mut cx).is(&mut cx, kind)
     }
 
-    fn pos(self, &cx: Domain!['k]) -> Pos {
-        let t = self.tok(&cx);
+    fn pos(self, &mut cx: Domain!['k]) -> Pos {
+        let t = self.tok(&mut cx);
         Pos.{ line: t.line, col: t.col }
     }
 
-    fn next(self, &cx: Domain!['k]) -> Tok['k] {
-        let t = self.tok(&cx);
-        if !t.kind.is(&cx, "EOF") {
-            self.i.set(&cx, self.i.copy(&cx) + 1usize);
+    fn next(self, &mut cx: Domain!['k]) -> Tok['k] {
+        let t = self.tok(&mut cx);
+        if !t.kind.is(&mut cx, "EOF") {
+            self.i.set(&mut cx, self.i.copy(&mut cx) + 1usize);
         }
         t
     }
 
-    fn eat(self, &cx: Domain!['k], kind: Str['static]) -> bool {
-        if self.at(&cx, kind) {
-            let unit = self.next(&cx);
+    fn eat(self, &mut cx: Domain!['k], kind: Str['static]) -> bool {
+        if self.at(&mut cx, kind) {
+            let unit = self.next(&mut cx);
             true
         } else {
             false
         }
     }
 
-    fn expect(self, &cx: Domain!['k], kind: Str['static]) -> Tok['k] {
-        if !self.at(&cx, kind) {
-            self.fail(&cx);
+    fn expect(self, &mut cx: Domain!['k], kind: Str['static]) -> Tok['k] {
+        if !self.at(&mut cx, kind) {
+            self.fail(&mut cx);
         }
-        self.next(&cx)
+        self.next(&mut cx)
     }
 
-    fn fail(self, &cx: Domain!['k]) -> ! {
-        let t = self.tok(&cx);
-        fail(&cx, f"{self.file}:{t.line}:{t.col}: syntax error".write(&cx, Buffer!::new()).save(&cx))
+    fn fail(self, &mut cx: Domain!['k]) -> ! {
+        let t = self.tok(&mut cx);
+        fail(&mut cx, f"{self.file}:{t.line}:{t.col}: syntax error".write(&mut cx, Buffer!::new()).save(&mut cx))
     }
 
     // One level of nesting more; `leave` ends it.
-    fn enter(self, &cx: Domain!['k]) {
-        let depth = self.depth.copy(&cx) + 1usize;
-        self.depth.set(&cx, depth);
+    fn enter(self, &mut cx: Domain!['k]) {
+        let depth = self.depth.copy(&mut cx) + 1usize;
+        self.depth.set(&mut cx, depth);
         if depth > NESTING {
-            let t = self.tok(&cx);
-            fail(&cx, f"{self.file}:{t.line}:{t.col}: nested too deeply (the limit is {NESTING} levels)".write(&cx, Buffer!::new()).save(&cx));
+            let t = self.tok(&mut cx);
+            fail(&mut cx, f"{self.file}:{t.line}:{t.col}: nested too deeply (the limit is {NESTING} levels)".write(&mut cx, Buffer!::new()).save(&mut cx));
         }
     }
 
-    fn leave(self, &cx: Domain!['k], levels: usize) {
-        self.depth.set(&cx, self.depth.copy(&cx) - levels);
+    fn leave(self, &mut cx: Domain!['k], levels: usize) {
+        self.depth.set(&mut cx, self.depth.copy(&mut cx) - levels);
     }
 
-    fn id(self, &cx: Domain!['k]) -> u32 {
-        let id = self.ids.copy(&cx);
-        self.ids.set(&cx, id + 1u32);
+    fn id(self, &mut cx: Domain!['k]) -> u32 {
+        let id = self.ids.copy(&mut cx);
+        self.ids.set(&mut cx, id + 1u32);
         id
     }
 
     // A name that is not a type's: it never ends with `!`.
-    fn name(self, &cx: Domain!['k]) -> Str['k] {
-        let t = self.tok(&cx);
-        if t.kind.is(&cx, "NAME") && t.text.ends_with(&cx, Str::from_static(&cx, "!")) {
-            fail(&cx, f"{self.file}:{t.line}:{t.col}: only a linear type's name ends with !".write(&cx, Buffer!::new()).save(&cx));
+    fn name(self, &mut cx: Domain!['k]) -> Str['k] {
+        let t = self.tok(&mut cx);
+        if t.kind.is(&mut cx, "NAME") && t.text.ends_with(&mut cx, Str::from_static(&mut cx, "!")) {
+            fail(&mut cx, f"{self.file}:{t.line}:{t.col}: only a linear type's name ends with !".write(&mut cx, Buffer!::new()).save(&mut cx));
         }
-        self.expect(&cx, "NAME").text
+        self.expect(&mut cx, "NAME").text
     }
 
     // A segment of a path, which may name a linear type.
-    fn segment(self, &cx: Domain!['k]) -> Str['k] {
-        self.expect(&cx, "NAME").text
+    fn segment(self, &mut cx: Domain!['k]) -> Str['k] {
+        self.expect(&mut cx, "NAME").text
     }
 
     // ---- items
-    fn file_items(self, &cx: Domain!['k]) -> ArenaVec[S::Item['k], 'k] {
-        let items: ArenaVec[S::Item['k], 'k] = ArenaVec::new(&cx);
-        while !self.at(&cx, "EOF") {
-            items.push(&cx, self.item(&cx));
+    fn file_items(self, &mut cx: Domain!['k]) -> ArenaVec[S::Item['k], 'k] {
+        let items: ArenaVec[S::Item['k], 'k] = ArenaVec::new(&mut cx);
+        while !self.at(&mut cx, "EOF") {
+            items.push(&mut cx, self.item(&mut cx));
         }
         items
     }
 
-    fn item(self, &cx: Domain!['k]) -> S::Item['k] {
-        if !self.at(&cx, "forall") {
-            return self.item_body(&cx, Option::None);
+    fn item(self, &mut cx: Domain!['k]) -> S::Item['k] {
+        if !self.at(&mut cx, "forall") {
+            return self.item_body(&mut cx, Option::None);
         }
-        let quantifier = self.forall_clause(&cx);
-        if self.at(&cx, "use") || self.at(&cx, "export") || self.at(&cx, "const") {
-            self.error(&cx, self.tok(&cx), Str::from_static(&cx, "`forall` comes before a struct, tuple, enum, type alias, function, impl, trait or instance"));
+        let quantifier = self.forall_clause(&mut cx);
+        if self.at(&mut cx, "use") || self.at(&mut cx, "export") || self.at(&mut cx, "const") {
+            self.error(&mut cx, self.tok(&mut cx), Str::from_static(&mut cx, "`forall` comes before a struct, tuple, enum, type alias, function, impl, trait or instance"));
         }
-        self.item_body(&cx, Option::Some.(quantifier))
+        self.item_body(&mut cx, Option::Some.(quantifier))
     }
 
     // `BRAND ("," BRAND)* "."`: nonempty, with no trailing comma.
-    fn brands(self, &cx: Domain!['k]) -> ArenaVec[Str['k], 'k] {
-        let (brands, _at) = self.positioned_brands(&cx);
+    fn brands(self, &mut cx: Domain!['k]) -> ArenaVec[Str['k], 'k] {
+        let (brands, _at) = self.positioned_brands(&mut cx);
         brands
     }
 
     // `BRAND ("," BRAND)* "."`: nonempty, with no trailing comma; the brands, and where each is.
-    fn positioned_brands(self, &cx: Domain!['k]) -> (ArenaVec[Str['k], 'k], ArenaVec[Pos, 'k]) {
-        let positions: ArenaVec[Pos, 'k] = ArenaVec::one(&cx, self.pos(&cx));
-        let brands: ArenaVec[Str['k], 'k] = ArenaVec::one(&cx, self.expect(&cx, "BRAND").text);
-        while self.eat(&cx, ",") {
-            positions.push(&cx, self.pos(&cx));
-            brands.push(&cx, self.expect(&cx, "BRAND").text);
+    fn positioned_brands(self, &mut cx: Domain!['k]) -> (ArenaVec[Str['k], 'k], ArenaVec[Pos, 'k]) {
+        let positions: ArenaVec[Pos, 'k] = ArenaVec::one(&mut cx, self.pos(&mut cx));
+        let brands: ArenaVec[Str['k], 'k] = ArenaVec::one(&mut cx, self.expect(&mut cx, "BRAND").text);
+        while self.eat(&mut cx, ",") {
+            positions.push(&mut cx, self.pos(&mut cx));
+            brands.push(&mut cx, self.expect(&mut cx, "BRAND").text);
         }
-        let unit = self.expect(&cx, ".");
+        let unit = self.expect(&mut cx, ".");
         (brands, positions)
     }
 
-    fn forall_param(self, &cx: Domain!['k]) -> Str['k] {
-        if self.at(&cx, "NAME") {
-            return self.name(&cx);
+    fn forall_param(self, &mut cx: Domain!['k]) -> Str['k] {
+        if self.at(&mut cx, "NAME") {
+            return self.name(&mut cx);
         }
-        self.expect(&cx, "BRAND").text
+        self.expect(&mut cx, "BRAND").text
     }
 
-    fn forall_clause(self, &cx: Domain!['k]) -> S::Forall['k] {
-        let unit = self.expect(&cx, "forall");
-        let params: ArenaVec[Str['k], 'k] = ArenaVec::one(&cx, self.forall_param(&cx));
-        let determined: ArenaVec[Str['k], 'k] = ArenaVec::new(&cx);
-        let premises: ArenaVec[S::Premise['k], 'k] = ArenaVec::new(&cx);
-        while self.eat(&cx, ",") {
-            params.push(&cx, self.forall_param(&cx));
+    fn forall_clause(self, &mut cx: Domain!['k]) -> S::Forall['k] {
+        let unit = self.expect(&mut cx, "forall");
+        let params: ArenaVec[Str['k], 'k] = ArenaVec::one(&mut cx, self.forall_param(&mut cx));
+        let determined: ArenaVec[Str['k], 'k] = ArenaVec::new(&mut cx);
+        let premises: ArenaVec[S::Premise['k], 'k] = ArenaVec::new(&mut cx);
+        while self.eat(&mut cx, ",") {
+            params.push(&mut cx, self.forall_param(&mut cx));
         }
-        if self.eat(&cx, "->") {
-            determined.push(&cx, self.forall_param(&cx));
-            while self.eat(&cx, ",") {
-                determined.push(&cx, self.forall_param(&cx));
+        if self.eat(&mut cx, "->") {
+            determined.push(&mut cx, self.forall_param(&mut cx));
+            while self.eat(&mut cx, ",") {
+                determined.push(&mut cx, self.forall_param(&mut cx));
             }
         }
-        if self.eat(&cx, "where") {
-            premises.push(&cx, self.premise(&cx));
-            while self.eat(&cx, ",") {
-                premises.push(&cx, self.premise(&cx));
+        if self.eat(&mut cx, "where") {
+            premises.push(&mut cx, self.premise(&mut cx));
+            while self.eat(&mut cx, ",") {
+                premises.push(&mut cx, self.premise(&mut cx));
             }
         }
-        let unit = self.expect(&cx, ".");
+        let unit = self.expect(&mut cx, ".");
         S::Forall.{ params, determined, premises }
     }
 
-    fn premise(self, &cx: Domain!['k]) -> S::Premise['k] {
-        let pos = self.pos(&cx);
-        let trait_path = self.path(&cx);
-        let unit = self.expect(&cx, "[");
-        let args = self.type_args(&cx);
-        let unit = self.expect(&cx, "]");
+    fn premise(self, &mut cx: Domain!['k]) -> S::Premise['k] {
+        let pos = self.pos(&mut cx);
+        let trait_path = self.path(&mut cx);
+        let unit = self.expect(&mut cx, "[");
+        let args = self.type_args(&mut cx);
+        let unit = self.expect(&mut cx, "]");
         S::Premise.{ trait_path, args, pos }
     }
 
-    fn item_body(self, &cx: Domain!['k], quantifier: Option[S::Forall['k]]) -> S::Item['k] {
-        let k = self.k(&cx);
-        let start = self.pos(&cx);
-        if k.is(&cx, "use") || k.is(&cx, "export") {
-            let unit = self.next(&cx);
-            let tree = self.use_tree(&cx);
-            let unit = self.expect(&cx, ";");
-            return S::Item::Use.(S::UseItem.{ tree, is_export: k.is(&cx, "export"), pos: start });
+    fn item_body(self, &mut cx: Domain!['k], quantifier: Option[S::Forall['k]]) -> S::Item['k] {
+        let k = self.k(&mut cx);
+        let start = self.pos(&mut cx);
+        if k.is(&mut cx, "use") || k.is(&mut cx, "export") {
+            let unit = self.next(&mut cx);
+            let tree = self.use_tree(&mut cx);
+            let unit = self.expect(&mut cx, ";");
+            return S::Item::Use.(S::UseItem.{ tree, is_export: k.is(&mut cx, "export"), pos: start });
         }
-        if k.is(&cx, "module") {
-            self.error(&cx, self.tok(&cx), Str::from_static(&cx, "`module` is a reserved keyword"));
+        if k.is(&mut cx, "module") {
+            self.error(&mut cx, self.tok(&mut cx), Str::from_static(&mut cx, "`module` is a reserved keyword"));
         }
-        if k.is(&cx, "exposed") || k.is(&cx, "struct") || k.is(&cx, "tuple") || k.is(&cx, "enum") || k.is(&cx, "type") {
-            return self.aggregate(&cx, quantifier);
+        if k.is(&mut cx, "exposed") || k.is(&mut cx, "struct") || k.is(&mut cx, "tuple") || k.is(&mut cx, "enum") || k.is(&mut cx, "type") {
+            return self.aggregate(&mut cx, quantifier);
         }
-        if k.is(&cx, "unsafe") {
-            let unit = self.next(&cx);
-            if self.at(&cx, "instance") {
-                self.error(&cx, self.tok(&cx), Str::from_static(&cx, "`unsafe` marks a function, not an instance"));
+        if k.is(&mut cx, "unsafe") {
+            let unit = self.next(&mut cx);
+            if self.at(&mut cx, "instance") {
+                self.error(&mut cx, self.tok(&mut cx), Str::from_static(&mut cx, "`unsafe` marks a function, not an instance"));
             }
-            return S::Item::Fn.(self.fn_rest(&cx, start, true, quantifier));
+            return S::Item::Fn.(self.fn_rest(&mut cx, start, true, quantifier));
         }
-        if k.is(&cx, "instance") {
-            return S::Item::Instance.(self.instance_decl(&cx, start, quantifier));
+        if k.is(&mut cx, "instance") {
+            return S::Item::Instance.(self.instance_decl(&mut cx, start, quantifier));
         }
-        if k.is(&cx, "fn") {
-            return S::Item::Fn.(self.fn_rest(&cx, start, false, quantifier));
+        if k.is(&mut cx, "fn") {
+            return S::Item::Fn.(self.fn_rest(&mut cx, start, false, quantifier));
         }
-        if k.is(&cx, "extern") {
-            return S::Item::Extern.(self.extern_decl(&cx, quantifier));
+        if k.is(&mut cx, "extern") {
+            return S::Item::Extern.(self.extern_decl(&mut cx, quantifier));
         }
-        if k.is(&cx, "impl") {
-            return S::Item::Impl.(self.impl_block(&cx, quantifier));
+        if k.is(&mut cx, "impl") {
+            return S::Item::Impl.(self.impl_block(&mut cx, quantifier));
         }
-        if k.is(&cx, "trait") {
-            let unit = self.next(&cx);
-            let name = self.name(&cx);
-            let unit = self.expect(&cx, "{");
-            let methods: ArenaVec[S::Fn['k], 'k] = ArenaVec::new(&cx);
-            while !self.at(&cx, "}") {
-                methods.push(&cx, self.trait_method(&cx));
+        if k.is(&mut cx, "trait") {
+            let unit = self.next(&mut cx);
+            let name = self.name(&mut cx);
+            let unit = self.expect(&mut cx, "{");
+            let methods: ArenaVec[S::Fn['k], 'k] = ArenaVec::new(&mut cx);
+            while !self.at(&mut cx, "}") {
+                methods.push(&mut cx, self.trait_method(&mut cx));
             }
-            let unit = self.next(&cx);
-            return S::Item::Trait.(S::TraitDecl.{ id: self.id(&cx), name, methods, quantifier, pos: start });
+            let unit = self.next(&mut cx);
+            return S::Item::Trait.(S::TraitDecl.{ id: self.id(&mut cx), name, methods, quantifier, pos: start });
         }
-        if k.is(&cx, "const") {
-            return S::Item::Const.(self.const_decl(&cx));
+        if k.is(&mut cx, "const") {
+            return S::Item::Const.(self.const_decl(&mut cx));
         }
-        self.fail(&cx)
+        self.fail(&mut cx)
     }
 
-    fn use_tree(self, &cx: Domain!['k]) -> S::UseTree['k] {
-        let start = self.pos(&cx);
-        self.enter(&cx);
-        let path: ArenaVec[Str['k], 'k] = ArenaVec::one(&cx, self.segment(&cx));
-        var star = false;
-        let children: ArenaVec[S::UseTree['k], 'k] = ArenaVec::new(&cx);
-        var going = true;
-        while going && self.eat(&cx, "::") {
-            if self.at(&cx, "NAME") {
-                path.push(&cx, self.next(&cx).text);
-            } else if self.eat(&cx, "*") {
+    fn use_tree(self, &mut cx: Domain!['k]) -> S::UseTree['k] {
+        let start = self.pos(&mut cx);
+        self.enter(&mut cx);
+        let path: ArenaVec[Str['k], 'k] = ArenaVec::one(&mut cx, self.segment(&mut cx));
+        let mut star = false;
+        let children: ArenaVec[S::UseTree['k], 'k] = ArenaVec::new(&mut cx);
+        let mut going = true;
+        while going && self.eat(&mut cx, "::") {
+            if self.at(&mut cx, "NAME") {
+                path.push(&mut cx, self.next(&mut cx).text);
+            } else if self.eat(&mut cx, "*") {
                 star = true;
                 going = false;
-            } else if self.eat(&cx, "{") {
-                while !self.at(&cx, "}") {
-                    children.push(&cx, self.use_tree(&cx));
-                    if !self.eat(&cx, ",") {
-                        let unit = self.expect(&cx, "}");
-                        self.leave(&cx, 1usize);
-                        return self.use_alias(&cx, path, star, children, start);
+            } else if self.eat(&mut cx, "{") {
+                while !self.at(&mut cx, "}") {
+                    children.push(&mut cx, self.use_tree(&mut cx));
+                    if !self.eat(&mut cx, ",") {
+                        let unit = self.expect(&mut cx, "}");
+                        self.leave(&mut cx, 1usize);
+                        return self.use_alias(&mut cx, path, star, children, start);
                     }
                 }
-                let unit = self.expect(&cx, "}");
+                let unit = self.expect(&mut cx, "}");
                 going = false;
             } else {
-                self.fail(&cx);
+                self.fail(&mut cx);
             }
         }
-        self.leave(&cx, 1usize);
-        self.use_alias(&cx, path, star, children, start)
+        self.leave(&mut cx, 1usize);
+        self.use_alias(&mut cx, path, star, children, start)
     }
 
-    fn use_alias(self, &cx: Domain!['k], path: ArenaVec[Str['k], 'k], star: bool, children: ArenaVec[S::UseTree['k], 'k], pos: S::Pos) -> S::UseTree['k] {
-        let alias = if self.eat(&cx, "as") { Option::Some.(self.segment(&cx)) } else { Option::None };
+    fn use_alias(self, &mut cx: Domain!['k], path: ArenaVec[Str['k], 'k], star: bool, children: ArenaVec[S::UseTree['k], 'k], pos: S::Pos) -> S::UseTree['k] {
+        let alias = if self.eat(&mut cx, "as") { Option::Some.(self.segment(&mut cx)) } else { Option::None };
         S::UseTree.{ path, star, children, alias, pos }
     }
 
-    fn path(self, &cx: Domain!['k]) -> ArenaVec[Str['k], 'k] {
-        let names: ArenaVec[Str['k], 'k] = ArenaVec::one(&cx, self.segment(&cx));
-        while self.eat(&cx, "::") {
-            names.push(&cx, self.segment(&cx));
+    fn path(self, &mut cx: Domain!['k]) -> ArenaVec[Str['k], 'k] {
+        let names: ArenaVec[Str['k], 'k] = ArenaVec::one(&mut cx, self.segment(&mut cx));
+        while self.eat(&mut cx, "::") {
+            names.push(&mut cx, self.segment(&mut cx));
         }
         names
     }
 
-    fn aggregate(self, &cx: Domain!['k], quantifier: Option[S::Forall['k]]) -> S::Item['k] {
-        let start = self.pos(&cx);
-        let exposure = if self.eat(&cx, "exposed") {
-            var scope = Option::None;
-            if self.eat(&cx, "(") {
-                scope = Option::Some.(self.path(&cx));
-                let unit = self.expect(&cx, ")");
+    fn aggregate(self, &mut cx: Domain!['k], quantifier: Option[S::Forall['k]]) -> S::Item['k] {
+        let start = self.pos(&mut cx);
+        let exposure = if self.eat(&mut cx, "exposed") {
+            let mut scope = Option::None;
+            if self.eat(&mut cx, "(") {
+                scope = Option::Some.(self.path(&mut cx));
+                let unit = self.expect(&mut cx, ")");
             }
             Option::Some.(S::Exposed.{ scope })
         } else {
             Option::None
         };
-        let kind = self.k(&cx);
-        if kind.is(&cx, "type") {
-            return S::Item::Alias.(self.type_alias(&cx, start, exposure, quantifier));
+        let kind = self.k(&mut cx);
+        if kind.is(&mut cx, "type") {
+            return S::Item::Alias.(self.type_alias(&mut cx, start, exposure, quantifier));
         }
-        if !kind.is(&cx, "struct") && !kind.is(&cx, "tuple") && !kind.is(&cx, "enum") {
-            self.fail(&cx);
+        if !kind.is(&mut cx, "struct") && !kind.is(&mut cx, "tuple") && !kind.is(&mut cx, "enum") {
+            self.fail(&mut cx);
         }
-        let unit = self.next(&cx);
-        let name_pos = self.pos(&cx);
-        let name = self.segment(&cx);
-        if kind.is(&cx, "struct") {
-            let unit = self.expect(&cx, "{");
-            let fields: ArenaVec[S::FieldDecl['k], 'k] = ArenaVec::new(&cx);
-            while !self.at(&cx, "}") {
-                let field_name = self.name(&cx);
-                let unit = self.expect(&cx, ":");
-                fields.push(&cx, S::FieldDecl.{ name: field_name, ty: self.ty(&cx) });
-                if !self.eat(&cx, ",") {
-                    let unit = self.expect(&cx, "}");
-                    return S::Item::Struct.(S::StructDecl.{ id: self.id(&cx), name, fields, exposure, quantifier, pos: start, name_pos });
+        let unit = self.next(&mut cx);
+        let name_pos = self.pos(&mut cx);
+        let name = self.segment(&mut cx);
+        if kind.is(&mut cx, "struct") {
+            let unit = self.expect(&mut cx, "{");
+            let fields: ArenaVec[S::FieldDecl['k], 'k] = ArenaVec::new(&mut cx);
+            while !self.at(&mut cx, "}") {
+                let field_name = self.name(&mut cx);
+                let unit = self.expect(&mut cx, ":");
+                fields.push(&mut cx, S::FieldDecl.{ name: field_name, ty: self.ty(&mut cx) });
+                if !self.eat(&mut cx, ",") {
+                    let unit = self.expect(&mut cx, "}");
+                    return S::Item::Struct.(S::StructDecl.{ id: self.id(&mut cx), name, fields, exposure, quantifier, pos: start, name_pos });
                 }
             }
-            let unit = self.expect(&cx, "}");
-            return S::Item::Struct.(S::StructDecl.{ id: self.id(&cx), name, fields, exposure, quantifier, pos: start, name_pos });
+            let unit = self.expect(&mut cx, "}");
+            return S::Item::Struct.(S::StructDecl.{ id: self.id(&mut cx), name, fields, exposure, quantifier, pos: start, name_pos });
         }
-        if kind.is(&cx, "tuple") {
-            let unit = self.expect(&cx, "(");
-            let elems = self.types_until_close(&cx);
-            let unit = self.expect(&cx, ";");
-            return S::Item::Tuple.(S::TupleDecl.{ id: self.id(&cx), name, elems, exposure, quantifier, pos: start, name_pos });
+        if kind.is(&mut cx, "tuple") {
+            let unit = self.expect(&mut cx, "(");
+            let elems = self.types_until_close(&mut cx);
+            let unit = self.expect(&mut cx, ";");
+            return S::Item::Tuple.(S::TupleDecl.{ id: self.id(&mut cx), name, elems, exposure, quantifier, pos: start, name_pos });
         }
-        let unit = self.expect(&cx, "{");
-        let variants: ArenaVec[S::Variant['k], 'k] = ArenaVec::new(&cx);
-        while !self.at(&cx, "}") {
-            variants.push(&cx, self.variant(&cx));
-            if !self.eat(&cx, ",") {
-                let unit = self.expect(&cx, "}");
-                return S::Item::Enum.(S::EnumDecl.{ id: self.id(&cx), name, variants, exposure, quantifier, pos: start, name_pos });
+        let unit = self.expect(&mut cx, "{");
+        let variants: ArenaVec[S::Variant['k], 'k] = ArenaVec::new(&mut cx);
+        while !self.at(&mut cx, "}") {
+            variants.push(&mut cx, self.variant(&mut cx));
+            if !self.eat(&mut cx, ",") {
+                let unit = self.expect(&mut cx, "}");
+                return S::Item::Enum.(S::EnumDecl.{ id: self.id(&mut cx), name, variants, exposure, quantifier, pos: start, name_pos });
             }
         }
-        let unit = self.expect(&cx, "}");
-        S::Item::Enum.(S::EnumDecl.{ id: self.id(&cx), name, variants, exposure, quantifier, pos: start, name_pos })
+        let unit = self.expect(&mut cx, "}");
+        S::Item::Enum.(S::EnumDecl.{ id: self.id(&mut cx), name, variants, exposure, quantifier, pos: start, name_pos })
     }
 
     // `type NAME = TYPE ;`, after an `exposed` that signatures reject.
-    fn type_alias(self, &cx: Domain!['k], start: Pos, exposure: Option[S::Exposed['k]], quantifier: Option[S::Forall['k]]) -> S::TypeAlias['k] {
-        let unit = self.expect(&cx, "type");
-        let name_pos = self.pos(&cx);
-        let name = self.segment(&cx);
-        let unit = self.expect(&cx, "=");
-        let body = self.ty(&cx);
-        let unit = self.expect(&cx, ";");
-        S::TypeAlias.{ id: self.id(&cx), name, body, exposure, quantifier, pos: start, name_pos }
+    fn type_alias(self, &mut cx: Domain!['k], start: Pos, exposure: Option[S::Exposed['k]], quantifier: Option[S::Forall['k]]) -> S::TypeAlias['k] {
+        let unit = self.expect(&mut cx, "type");
+        let name_pos = self.pos(&mut cx);
+        let name = self.segment(&mut cx);
+        let unit = self.expect(&mut cx, "=");
+        let body = self.ty(&mut cx);
+        let unit = self.expect(&mut cx, ";");
+        S::TypeAlias.{ id: self.id(&mut cx), name, body, exposure, quantifier, pos: start, name_pos }
     }
 
     // `type ("," type)* ","? ")"`, possibly empty; the `(` was read.
-    fn types_until_close(self, &cx: Domain!['k]) -> ArenaVec[Type['k], 'k] {
-        let out: ArenaVec[Type['k], 'k] = ArenaVec::new(&cx);
-        var going = true;
-        while going && !self.at(&cx, ")") {
-            out.push(&cx, self.ty(&cx));
-            going = self.eat(&cx, ",");
+    fn types_until_close(self, &mut cx: Domain!['k]) -> ArenaVec[Type['k], 'k] {
+        let out: ArenaVec[Type['k], 'k] = ArenaVec::new(&mut cx);
+        let mut going = true;
+        while going && !self.at(&mut cx, ")") {
+            out.push(&mut cx, self.ty(&mut cx));
+            going = self.eat(&mut cx, ",");
         }
-        let unit = self.expect(&cx, ")");
+        let unit = self.expect(&mut cx, ")");
         out
     }
 
-    fn variant(self, &cx: Domain!['k]) -> S::Variant['k] {
-        let name = self.name(&cx);
-        let payload: ArenaVec[Type['k], 'k] = ArenaVec::new(&cx);
-        if self.eat(&cx, "(") {
-            payload.push(&cx, self.ty(&cx));
-            var going = true;
-            while going && self.eat(&cx, ",") {
-                if self.at(&cx, ")") {
+    fn variant(self, &mut cx: Domain!['k]) -> S::Variant['k] {
+        let name = self.name(&mut cx);
+        let payload: ArenaVec[Type['k], 'k] = ArenaVec::new(&mut cx);
+        if self.eat(&mut cx, "(") {
+            payload.push(&mut cx, self.ty(&mut cx));
+            let mut going = true;
+            while going && self.eat(&mut cx, ",") {
+                if self.at(&mut cx, ")") {
                     going = false;
                 } else {
-                    payload.push(&cx, self.ty(&cx));
+                    payload.push(&mut cx, self.ty(&mut cx));
                 }
             }
-            let unit = self.expect(&cx, ")");
+            let unit = self.expect(&mut cx, ")");
         }
         S::Variant.{ name, payload }
     }
 
-    fn params(self, &cx: Domain!['k]) -> ArenaVec[S::Param['k], 'k] {
-        let out: ArenaVec[S::Param['k], 'k] = ArenaVec::new(&cx);
-        var going = true;
-        while going && !self.at(&cx, ")") {
-            let start = self.pos(&cx);
-            let lend = self.eat(&cx, "&");
-            if out.is_empty(&cx) && self.eat(&cx, "self") {
-                let ty = if self.eat(&cx, ":") { Option::Some.(self.ty(&cx)) } else { Option::None };
-                out.push(&cx, S::Param.{ name: Str::from_static(&cx, "self"), ty, lend, pos: start });
+    // `&` (a shared lend), `&mut` (an exclusive one), or nothing: "", by value.
+    fn lend_mode(self, &mut cx: Domain!['k]) -> Str['k] {
+        if !self.eat(&mut cx, "&") {
+            return Str::from_static(&mut cx, "");
+        }
+        if self.eat(&mut cx, "mut") { Str::from_static(&mut cx, "&mut") } else { Str::from_static(&mut cx, "&") }
+    }
+
+    fn params(self, &mut cx: Domain!['k]) -> ArenaVec[S::Param['k], 'k] {
+        let out: ArenaVec[S::Param['k], 'k] = ArenaVec::new(&mut cx);
+        let mut going = true;
+        while going && !self.at(&mut cx, ")") {
+            let start = self.pos(&mut cx);
+            let lend = self.lend_mode(&mut cx);
+            if out.is_empty(&mut cx) && self.eat(&mut cx, "self") {
+                let ty = if self.eat(&mut cx, ":") { Option::Some.(self.ty(&mut cx)) } else { Option::None };
+                out.push(&mut cx, S::Param.{ name: Str::from_static(&mut cx, "self"), ty, lend, pos: start });
             } else {
-                let name = self.name(&cx);
-                let unit = self.expect(&cx, ":");
-                out.push(&cx, S::Param.{ name, ty: Option::Some.(self.ptype(&cx)), lend, pos: start });
+                let name = self.name(&mut cx);
+                let unit = self.expect(&mut cx, ":");
+                out.push(&mut cx, S::Param.{ name, ty: Option::Some.(self.ptype(&mut cx)), lend, pos: start });
             }
-            going = self.eat(&cx, ",");
+            going = self.eat(&mut cx, ",");
         }
         out
     }
 
     // `fn NAME "(" params? ")" ("->" type)?`, shared by definitions and externs; also where the
     // result type is.
-    fn fn_header(self, &cx: Domain!['k]) -> (Str['k], ArenaVec[S::Param['k], 'k], Option[Type['k]], Pos) {
-        let unit = self.expect(&cx, "fn");
-        let name = self.name(&cx);
-        let unit = self.expect(&cx, "(");
-        let params = self.params(&cx);
-        let unit = self.expect(&cx, ")");
-        if !self.eat(&cx, "->") {
+    fn fn_header(self, &mut cx: Domain!['k]) -> (Str['k], ArenaVec[S::Param['k], 'k], Option[Type['k]], Pos) {
+        let unit = self.expect(&mut cx, "fn");
+        let name = self.name(&mut cx);
+        let unit = self.expect(&mut cx, "(");
+        let params = self.params(&mut cx);
+        let unit = self.expect(&mut cx, ")");
+        if !self.eat(&mut cx, "->") {
             return (name, params, Option::None, no_pos());
         }
-        let ret_pos = self.pos(&cx);
-        (name, params, Option::Some.(self.ty(&cx)), ret_pos)
+        let ret_pos = self.pos(&mut cx);
+        (name, params, Option::Some.(self.ty(&mut cx)), ret_pos)
     }
 
     // `"unsafe"? fn_header block`.
-    fn fn_decl(self, &cx: Domain!['k], quantifier: Option[S::Forall['k]]) -> S::Fn['k] {
-        let start = self.pos(&cx);
-        let is_unsafe = self.eat(&cx, "unsafe");
-        self.fn_rest(&cx, start, is_unsafe, quantifier)
+    fn fn_decl(self, &mut cx: Domain!['k], quantifier: Option[S::Forall['k]]) -> S::Fn['k] {
+        let start = self.pos(&mut cx);
+        let is_unsafe = self.eat(&mut cx, "unsafe");
+        self.fn_rest(&mut cx, start, is_unsafe, quantifier)
     }
 
-    fn fn_rest(self, &cx: Domain!['k], start: Pos, is_unsafe: bool, quantifier: Option[S::Forall['k]]) -> S::Fn['k] {
-        let (name, params, ret, _ret_pos) = self.fn_header(&cx);
-        if self.at(&cx, ";") {
-            self.error(&cx, self.tok(&cx), Str::from_static(&cx, "a function needs a body; only a trait method or an extern is a signature"));
+    fn fn_rest(self, &mut cx: Domain!['k], start: Pos, is_unsafe: bool, quantifier: Option[S::Forall['k]]) -> S::Fn['k] {
+        let (name, params, ret, _ret_pos) = self.fn_header(&mut cx);
+        if self.at(&mut cx, ";") {
+            self.error(&mut cx, self.tok(&mut cx), Str::from_static(&mut cx, "a function needs a body; only a trait method or an extern is a signature"));
         }
-        let body = self.block(&cx);
-        S::Fn.{ id: self.id(&cx), name, params, ret, body: Option::Some.(body), is_unsafe, quantifier, pos: start }
+        let body = self.block(&mut cx);
+        S::Fn.{ id: self.id(&mut cx), name, params, ret, body: Option::Some.(body), is_unsafe, quantifier, pos: start }
     }
 
     // `"unsafe"? fn_header ";"`: a signature, which each instance gives a body.
-    fn trait_method(self, &cx: Domain!['k]) -> S::Fn['k] {
-        let start = self.pos(&cx);
-        let is_unsafe = self.eat(&cx, "unsafe");
-        let (name, params, ret, _ret_pos) = self.fn_header(&cx);
-        if self.at(&cx, "{") {
-            self.error(&cx, self.tok(&cx), Str::from_static(&cx, "a trait method is a signature; its body belongs in each instance"));
+    fn trait_method(self, &mut cx: Domain!['k]) -> S::Fn['k] {
+        let start = self.pos(&mut cx);
+        let is_unsafe = self.eat(&mut cx, "unsafe");
+        let (name, params, ret, _ret_pos) = self.fn_header(&mut cx);
+        if self.at(&mut cx, "{") {
+            self.error(&mut cx, self.tok(&mut cx), Str::from_static(&mut cx, "a trait method is a signature; its body belongs in each instance"));
         }
-        let unit = self.expect(&cx, ";");
-        S::Fn.{ id: self.id(&cx), name, params, ret, body: Option::None, is_unsafe, quantifier: Option::None, pos: start }
+        let unit = self.expect(&mut cx, ";");
+        S::Fn.{ id: self.id(&mut cx), name, params, ret, body: Option::None, is_unsafe, quantifier: Option::None, pos: start }
     }
 
-    fn extern_decl(self, &cx: Domain!['k], quantifier: Option[S::Forall['k]]) -> S::Extern['k] {
-        let start = self.pos(&cx);
-        let unit = self.expect(&cx, "extern");
-        let tok = self.expect(&cx, "STRING");
-        let abi = self.unescape(&cx, tok, tok.text.slice(1usize, tok.text.len() - 1usize), false);
-        let (name, params, ret, ret_pos) = self.fn_header(&cx);
-        let unit = self.expect(&cx, ";");
-        S::Extern.{ id: self.id(&cx), abi, name, params, ret, quantifier, pos: start, abi_pos: Pos.{ line: tok.line, col: tok.col }, ret_pos }
+    fn extern_decl(self, &mut cx: Domain!['k], quantifier: Option[S::Forall['k]]) -> S::Extern['k] {
+        let start = self.pos(&mut cx);
+        let unit = self.expect(&mut cx, "extern");
+        let tok = self.expect(&mut cx, "STRING");
+        let abi = self.unescape(&mut cx, tok, tok.text.slice(1usize, tok.text.len() - 1usize), false);
+        let (name, params, ret, ret_pos) = self.fn_header(&mut cx);
+        let unit = self.expect(&mut cx, ";");
+        S::Extern.{ id: self.id(&mut cx), abi, name, params, ret, quantifier, pos: start, abi_pos: Pos.{ line: tok.line, col: tok.col }, ret_pos }
     }
 
-    fn const_decl(self, &cx: Domain!['k]) -> S::Const['k] {
-        let start = self.pos(&cx);
-        let unit = self.expect(&cx, "const");
-        let name = self.name(&cx);
-        let unit = self.expect(&cx, ":");
-        let ty = self.ty(&cx);
-        let unit = self.expect(&cx, "=");
-        let value = self.expr(&cx);
-        let unit = self.expect(&cx, ";");
-        S::Const.{ id: self.id(&cx), name, ty, value, pos: start }
+    fn const_decl(self, &mut cx: Domain!['k]) -> S::Const['k] {
+        let start = self.pos(&mut cx);
+        let unit = self.expect(&mut cx, "const");
+        let name = self.name(&mut cx);
+        let unit = self.expect(&mut cx, ":");
+        let ty = self.ty(&mut cx);
+        let unit = self.expect(&mut cx, "=");
+        let value = self.expr(&mut cx);
+        let unit = self.expect(&mut cx, ";");
+        S::Const.{ id: self.id(&mut cx), name, ty, value, pos: start }
     }
 
-    fn impl_block(self, &cx: Domain!['k], quantifier: Option[S::Forall['k]]) -> S::Impl['k] {
-        let start = self.pos(&cx);
-        let unit = self.expect(&cx, "impl");
-        let ty = self.ty(&cx);
-        let unit = self.expect(&cx, "{");
-        let items: ArenaVec[S::Member['k], 'k] = ArenaVec::new(&cx);
-        while !self.at(&cx, "}") {
-            if self.at(&cx, "const") {
-                items.push(&cx, S::Member::Const.(self.const_decl(&cx)));
+    fn impl_block(self, &mut cx: Domain!['k], quantifier: Option[S::Forall['k]]) -> S::Impl['k] {
+        let start = self.pos(&mut cx);
+        let unit = self.expect(&mut cx, "impl");
+        let ty = self.ty(&mut cx);
+        let unit = self.expect(&mut cx, "{");
+        let items: ArenaVec[S::Member['k], 'k] = ArenaVec::new(&mut cx);
+        while !self.at(&mut cx, "}") {
+            if self.at(&mut cx, "const") {
+                items.push(&mut cx, S::Member::Const.(self.const_decl(&mut cx)));
             } else {
-                let member_forall = if self.at(&cx, "forall") { Option::Some.(self.forall_clause(&cx)) } else { Option::None };
-                if self.at(&cx, "const") {
-                    self.error(&cx, self.tok(&cx), Str::from_static(&cx, "in an impl, `forall` comes before a method"));
+                let member_forall = if self.at(&mut cx, "forall") { Option::Some.(self.forall_clause(&mut cx)) } else { Option::None };
+                if self.at(&mut cx, "const") {
+                    self.error(&mut cx, self.tok(&mut cx), Str::from_static(&mut cx, "in an impl, `forall` comes before a method"));
                 }
-                items.push(&cx, S::Member::Fn.(self.fn_decl(&cx, member_forall)));
+                items.push(&mut cx, S::Member::Fn.(self.fn_decl(&mut cx, member_forall)));
             }
         }
-        let unit = self.next(&cx);
-        S::Impl.{ id: self.id(&cx), ty, items, quantifier, pos: start }
+        let unit = self.next(&mut cx);
+        S::Impl.{ id: self.id(&mut cx), ty, items, quantifier, pos: start }
     }
 
-    fn instance_decl(self, &cx: Domain!['k], start: Pos, quantifier: Option[S::Forall['k]]) -> S::InstanceDecl['k] {
-        let unit = self.expect(&cx, "instance");
-        let ty = self.ty(&cx);
-        let unit = self.expect(&cx, "{");
-        let methods: ArenaVec[S::Fn['k], 'k] = ArenaVec::new(&cx);
-        while !self.at(&cx, "}") {
-            methods.push(&cx, self.fn_decl(&cx, Option::None));
+    fn instance_decl(self, &mut cx: Domain!['k], start: Pos, quantifier: Option[S::Forall['k]]) -> S::InstanceDecl['k] {
+        let unit = self.expect(&mut cx, "instance");
+        let ty = self.ty(&mut cx);
+        let unit = self.expect(&mut cx, "{");
+        let methods: ArenaVec[S::Fn['k], 'k] = ArenaVec::new(&mut cx);
+        while !self.at(&mut cx, "}") {
+            methods.push(&mut cx, self.fn_decl(&mut cx, Option::None));
         }
-        let unit = self.next(&cx);
-        S::InstanceDecl.{ id: self.id(&cx), ty, methods, quantifier, pos: start }
+        let unit = self.next(&mut cx);
+        S::InstanceDecl.{ id: self.id(&mut cx), ty, methods, quantifier, pos: start }
     }
 
     // ---- types
-    fn ty(self, &cx: Domain!['k]) -> Type['k] {
-        self.type_in(&cx, false)
+    fn ty(self, &mut cx: Domain!['k]) -> Type['k] {
+        self.type_in(&mut cx, false)
     }
 
     // The type of a parameter, which may also be a `closure(...)` type whose environment is unnamed.
-    fn ptype(self, &cx: Domain!['k]) -> Type['k] {
-        self.type_in(&cx, true)
+    fn ptype(self, &mut cx: Domain!['k]) -> Type['k] {
+        self.type_in(&mut cx, true)
     }
 
-    fn type_in(self, &cx: Domain!['k], parameter: bool) -> Type['k] {
-        self.enter(&cx);
-        let t = self.type_form(&cx, parameter);
-        self.leave(&cx, 1usize);
+    fn type_in(self, &mut cx: Domain!['k], parameter: bool) -> Type['k] {
+        self.enter(&mut cx);
+        let t = self.type_form(&mut cx, parameter);
+        self.leave(&mut cx, 1usize);
         t
     }
 
-    fn type_form(self, &cx: Domain!['k], parameter: bool) -> Type['k] {
-        let k = self.k(&cx);
-        if k.is(&cx, "NAME") {
-            return Type::Name.(self.named_type(&cx));
+    fn type_form(self, &mut cx: Domain!['k], parameter: bool) -> Type['k] {
+        let k = self.k(&mut cx);
+        if k.is(&mut cx, "NAME") {
+            return Type::Name.(self.named_type(&mut cx));
         }
-        if k.is(&cx, "*") {
-            let unit = self.next(&cx);
-            return Type::Ptr.(ref_in(&cx, self.ty(&cx)));
+        if k.is(&mut cx, "*") {
+            let unit = self.next(&mut cx);
+            return Type::Ptr.(ref_in(&mut cx, self.ty(&mut cx)));
         }
-        if k.is(&cx, "!") {
-            let unit = self.next(&cx);
+        if k.is(&mut cx, "!") {
+            let unit = self.next(&mut cx);
             return Type::Never;
         }
-        if k.is(&cx, "(") {
-            let unit = self.next(&cx);
-            if self.eat(&cx, ")") {
-                return Type::Tuple.(ArenaVec::new(&cx));
+        if k.is(&mut cx, "(") {
+            let unit = self.next(&mut cx);
+            if self.eat(&mut cx, ")") {
+                return Type::Tuple.(ArenaVec::new(&mut cx));
             }
-            let first = self.ty(&cx);
-            if self.eat(&cx, ")") {
+            let first = self.ty(&mut cx);
+            if self.eat(&mut cx, ")") {
                 return first;
             }
-            let unit = self.expect(&cx, ",");
-            let elems = self.types_until_close(&cx);
-            elems.insert(&cx, 0usize, first);
+            let unit = self.expect(&mut cx, ",");
+            let elems = self.types_until_close(&mut cx);
+            elems.insert(&mut cx, 0usize, first);
             return Type::Tuple.(elems);
         }
-        if k.is(&cx, "[") {
-            let unit = self.next(&cx);
-            let elem = self.ty(&cx);
-            let unit = self.expect(&cx, ";");
-            let length = self.expr(&cx);
-            let unit = self.expect(&cx, "]");
-            return Type::Array.(ref_in(&cx, elem), ref_in(&cx, length));
+        if k.is(&mut cx, "[") {
+            let unit = self.next(&mut cx);
+            let elem = self.ty(&mut cx);
+            let unit = self.expect(&mut cx, ";");
+            let length = self.expr(&mut cx);
+            let unit = self.expect(&mut cx, "]");
+            return Type::Array.(ref_in(&mut cx, elem), ref_in(&mut cx, length));
         }
-        if k.is(&cx, "unsafe") || k.is(&cx, "fn") {
-            let is_unsafe = self.eat(&cx, "unsafe");
-            let unit = self.expect(&cx, "fn");
-            let unit = self.expect(&cx, "(");
-            let params = self.fn_params(&cx);
-            let unit = self.expect(&cx, "->");
-            return Type::Fn.(S::TFn.{ params, ret: ref_in(&cx, self.ty(&cx)), is_unsafe });
+        if k.is(&mut cx, "unsafe") || k.is(&mut cx, "fn") {
+            let is_unsafe = self.eat(&mut cx, "unsafe");
+            let unit = self.expect(&mut cx, "fn");
+            let unit = self.expect(&mut cx, "(");
+            let params = self.fn_params(&mut cx);
+            let unit = self.expect(&mut cx, "->");
+            return Type::Fn.(S::TFn.{ params, ret: ref_in(&mut cx, self.ty(&mut cx)), is_unsafe });
         }
-        if k.is(&cx, "closure") {
-            let unit = self.next(&cx);
-            var env = Option::None;
-            if self.eat(&cx, "[") {
-                env = Option::Some.(ref_in(&cx, self.ty(&cx)));
-                let unit = self.expect(&cx, "]");
+        if k.is(&mut cx, "closure") {
+            let unit = self.next(&mut cx);
+            let mut env = Option::None;
+            if self.eat(&mut cx, "[") {
+                env = Option::Some.(ref_in(&mut cx, self.ty(&mut cx)));
+                let unit = self.expect(&mut cx, "]");
             } else if !parameter {
-                self.fail(&cx);
+                self.fail(&mut cx);
             }
-            let unit = self.expect(&cx, "(");
-            let params = self.fn_params(&cx);
-            let unit = self.expect(&cx, "->");
-            return Type::Closure.(S::TClosure.{ env, params, ret: ref_in(&cx, self.ty(&cx)) });
+            let unit = self.expect(&mut cx, "(");
+            let params = self.fn_params(&mut cx);
+            let unit = self.expect(&mut cx, "->");
+            return Type::Closure.(S::TClosure.{ env, params, ret: ref_in(&mut cx, self.ty(&mut cx)) });
         }
-        if k.is(&cx, "exists") {
-            let unit = self.next(&cx);
-            let (brands, positions) = self.positioned_brands(&cx);
-            return Type::Exists.(brands, positions, ref_in(&cx, self.ty(&cx)));
+        if k.is(&mut cx, "exists") {
+            let unit = self.next(&mut cx);
+            let (brands, positions) = self.positioned_brands(&mut cx);
+            return Type::Exists.(brands, positions, ref_in(&mut cx, self.ty(&mut cx)));
         }
-        if k.is(&cx, "foreach") {
-            let start = self.pos(&cx);
-            let unit = self.next(&cx);
-            let indirect = self.eat(&cx, "*");
-            let binder = self.name(&cx);
-            let unit = self.expect(&cx, "of");
-            let source = self.ty(&cx);
-            let unit = self.expect(&cx, "=>");
-            return Type::Foreach.(S::TForeach.{ binder, indirect, source: ref_in(&cx, source), body: ref_in(&cx, self.ty(&cx)), pos: start });
+        if k.is(&mut cx, "foreach") {
+            let start = self.pos(&mut cx);
+            let unit = self.next(&mut cx);
+            let indirect = self.eat(&mut cx, "*");
+            let binder = self.name(&mut cx);
+            let unit = self.expect(&mut cx, "of");
+            let source = self.ty(&mut cx);
+            let unit = self.expect(&mut cx, "=>");
+            return Type::Foreach.(S::TForeach.{ binder, indirect, source: ref_in(&mut cx, source), body: ref_in(&mut cx, self.ty(&mut cx)), pos: start });
         }
-        self.fail(&cx)
+        self.fail(&mut cx)
     }
 
     // The slots of a `fn(...)` or `closure(...)` type, after its `(`; the `)` is consumed.
-    fn fn_params(self, &cx: Domain!['k]) -> ArenaVec[S::Slot['k], 'k] {
-        let out: ArenaVec[S::Slot['k], 'k] = ArenaVec::new(&cx);
-        var going = true;
-        while going && !self.at(&cx, ")") {
-            if self.eat(&cx, "&") {
-                if !self.eat(&cx, "_") {
-                    let unit = self.name(&cx);
+    fn fn_params(self, &mut cx: Domain!['k]) -> ArenaVec[S::Slot['k], 'k] {
+        let out: ArenaVec[S::Slot['k], 'k] = ArenaVec::new(&mut cx);
+        let mut going = true;
+        while going && !self.at(&mut cx, ")") {
+            let lend = self.lend_mode(&mut cx);
+            if !lend.is_empty() {
+                if !self.eat(&mut cx, "_") {
+                    let unit = self.name(&mut cx);
                 }
-                let unit = self.expect(&cx, ":");
-                out.push(&cx, S::Slot.{ lend: true, ty: self.ty(&cx) });
+                let unit = self.expect(&mut cx, ":");
+                out.push(&mut cx, S::Slot.{ lend, ty: self.ty(&mut cx) });
             } else {
-                out.push(&cx, S::Slot.{ lend: false, ty: self.ptype(&cx) });
+                out.push(&mut cx, S::Slot.{ lend, ty: self.ptype(&mut cx) });
             }
-            going = self.eat(&cx, ",");
+            going = self.eat(&mut cx, ",");
         }
-        let unit = self.expect(&cx, ")");
+        let unit = self.expect(&mut cx, ")");
         out
     }
 
-    fn named_type(self, &cx: Domain!['k]) -> S::TName['k] {
-        let pos = self.pos(&cx);
-        let path = self.path(&cx);
-        if self.eat(&cx, "[") {
-            let args = self.type_args(&cx);
-            let unit = self.expect(&cx, "]");
-            S::TName.{ id: self.id(&cx), path, args: args.args, determined: args.determined, pos }
+    fn named_type(self, &mut cx: Domain!['k]) -> S::TName['k] {
+        let pos = self.pos(&mut cx);
+        let path = self.path(&mut cx);
+        if self.eat(&mut cx, "[") {
+            let args = self.type_args(&mut cx);
+            let unit = self.expect(&mut cx, "]");
+            S::TName.{ id: self.id(&mut cx), path, args: args.args, determined: args.determined, pos }
         } else {
-            S::TName.{ id: self.id(&cx), path, args: ArenaVec::new(&cx), determined: 0usize, pos }
+            S::TName.{ id: self.id(&mut cx), path, args: ArenaVec::new(&mut cx), determined: 0usize, pos }
         }
     }
 
-    fn type_arg(self, &cx: Domain!['k]) -> Type['k] {
-        if self.at(&cx, "BRAND") {
-            return Type::Brand.(self.next(&cx).text);
+    fn type_arg(self, &mut cx: Domain!['k]) -> Type['k] {
+        if self.at(&mut cx, "BRAND") {
+            return Type::Brand.(self.next(&mut cx).text);
         }
-        if self.at(&cx, "_") {
-            let at = self.pos(&cx);
-            let unit = self.next(&cx);
+        if self.at(&mut cx, "_") {
+            let at = self.pos(&mut cx);
+            let unit = self.next(&mut cx);
             return Type::Ignored.(at);
         }
-        self.ty(&cx)
+        self.ty(&mut cx)
     }
 
     // `a, b` or `a, b -> c`, with an optional trailing comma; ends before the `]`.
-    fn type_args(self, &cx: Domain!['k]) -> S::TypeArgs['k] {
-        let args: ArenaVec[Type['k], 'k] = ArenaVec::one(&cx, self.type_arg(&cx));
-        var split = Option::None;
-        var going = true;
+    fn type_args(self, &mut cx: Domain!['k]) -> S::TypeArgs['k] {
+        let args: ArenaVec[Type['k], 'k] = ArenaVec::one(&mut cx, self.type_arg(&mut cx));
+        let mut split = Option::None;
+        let mut going = true;
         while going {
-            if self.eat(&cx, ",") {
-                if self.at(&cx, "]") {
+            if self.eat(&mut cx, ",") {
+                if self.at(&mut cx, "]") {
                     going = false;
                 } else {
-                    args.push(&cx, self.type_arg(&cx));
+                    args.push(&mut cx, self.type_arg(&mut cx));
                 }
-            } else if self.at(&cx, "->") && split.is_none() {
-                let unit = self.next(&cx);
-                split = Option::Some.(args.len(&cx));
-                args.push(&cx, self.type_arg(&cx));
+            } else if self.at(&mut cx, "->") && split.is_none() {
+                let unit = self.next(&mut cx);
+                split = Option::Some.(args.len(&mut cx));
+                args.push(&mut cx, self.type_arg(&mut cx));
             } else {
                 going = false;
             }
         }
         let determined = match split {
-            Some(at) => args.len(&cx) - at,
+            Some(at) => args.len(&mut cx) - at,
             None => 0usize,
         };
-        S::TypeArgs.{ id: self.id(&cx), args, determined }
+        S::TypeArgs.{ id: self.id(&mut cx), args, determined }
     }
 
     // ---- statements
-    fn block(self, &cx: Domain!['k]) -> S::Block['k] {
-        let start = self.pos(&cx);
-        let unit = self.expect(&cx, "{");
-        self.enter(&cx);
-        let stmts: ArenaVec[Statement['k], 'k] = ArenaVec::new(&cx);
-        var tail = Option::None;
-        while !self.at(&cx, "}") {
-            let unit = match self.statement(&cx) {
-                Stmt(s) => stmts.push(&cx, s),
+    fn block(self, &mut cx: Domain!['k]) -> S::Block['k] {
+        let start = self.pos(&mut cx);
+        let unit = self.expect(&mut cx, "{");
+        self.enter(&mut cx);
+        let stmts: ArenaVec[Statement['k], 'k] = ArenaVec::new(&mut cx);
+        let mut tail = Option::None;
+        while !self.at(&mut cx, "}") {
+            let unit = match self.statement(&mut cx) {
+                Stmt(s) => stmts.push(&mut cx, s),
                 Tail(e) => {
-                    tail = Option::Some.(ref_in(&cx, e));
+                    tail = Option::Some.(ref_in(&mut cx, e));
                 },
             };
         }
-        self.leave(&cx, 1usize);
-        let end = self.pos(&cx);
-        let unit = self.next(&cx);
-        S::Block.{ id: self.id(&cx), stmts, tail, pos: start, end }
+        self.leave(&mut cx, 1usize);
+        let end = self.pos(&mut cx);
+        let unit = self.next(&mut cx);
+        S::Block.{ id: self.id(&mut cx), stmts, tail, pos: start, end }
     }
 
-    fn expr_stmt(self, &cx: Domain!['k], e: Expr['k], start: Pos) -> Statement['k] {
-        Statement::Expr.(S::Node.{ id: self.id(&cx), value: e, pos: start })
+    fn expr_stmt(self, &mut cx: Domain!['k], e: Expr['k], start: Pos) -> Statement['k] {
+        Statement::Expr.(S::Node.{ id: self.id(&mut cx), value: e, pos: start })
     }
 
     // A statement; or, when the block ends right after it, a bare expression (its tail).
-    fn statement(self, &cx: Domain!['k]) -> Parsed['k] {
-        let k = self.k(&cx);
-        let start = self.pos(&cx);
-        if k.is(&cx, "let") || k.is(&cx, "var") {
-            return Parsed::Stmt.(Statement::Let.(self.let_stmt(&cx)));
+    fn statement(self, &mut cx: Domain!['k]) -> Parsed['k] {
+        let k = self.k(&mut cx);
+        let start = self.pos(&mut cx);
+        if k.is(&mut cx, "let") {
+            return Parsed::Stmt.(Statement::Let.(self.let_stmt(&mut cx)));
         }
-        if k.is(&cx, "const") {
-            return Parsed::Stmt.(Statement::Const.(self.const_decl(&cx)));
+        if k.is(&mut cx, "const") {
+            return Parsed::Stmt.(Statement::Const.(self.const_decl(&mut cx)));
         }
-        if is_block_like(&cx, k) {
-            let e = self.block_like(&cx);
+        if is_block_like(&mut cx, k) {
+            let e = self.block_like(&mut cx);
             let looping = match e {
                 While(w) => true,
                 For(f) => true,
                 _ => false,
             };
-            if !self.eat(&cx, ";") && self.at(&cx, "}") && !looping {
+            if !self.eat(&mut cx, ";") && self.at(&mut cx, "}") && !looping {
                 return Parsed::Tail.(e);
             }
-            return Parsed::Stmt.(self.expr_stmt(&cx, e, start));
+            return Parsed::Stmt.(self.expr_stmt(&mut cx, e, start));
         }
-        let e = if k.is(&cx, "unsafe") {
-            let unit = self.next(&cx);
-            let star = self.pos(&cx);
-            if self.eat(&cx, "*") {
-                let target = self.unary(&cx);
-                if self.eat(&cx, "=") {
+        let e = if k.is(&mut cx, "unsafe") {
+            let unit = self.next(&mut cx);
+            let star = self.pos(&mut cx);
+            if self.eat(&mut cx, "*") {
+                let target = self.unary(&mut cx);
+                if self.eat(&mut cx, "=") {
                     // a store: `unsafe *p = v;`
-                    let value = self.expr(&cx);
-                    let unit = self.expect(&cx, ";");
-                    let store = Expr::UnsafeStore.(S::UnsafeStore.{ id: self.id(&cx), pointer: ref_in(&cx, target), value: ref_in(&cx, value), pos: start });
-                    let marked = Expr::Unary.(S::Unary.{ id: self.id(&cx), op: Str::from_static(&cx, "unsafe"), operand: ref_in(&cx, store), pos: start });
-                    return Parsed::Stmt.(self.expr_stmt(&cx, marked, start));
+                    let value = self.expr(&mut cx);
+                    let unit = self.expect(&mut cx, ";");
+                    let store = Expr::UnsafeStore.(S::UnsafeStore.{ id: self.id(&mut cx), pointer: ref_in(&mut cx, target), value: ref_in(&mut cx, value), pos: start });
+                    let marked = Expr::Unary.(S::Unary.{ id: self.id(&mut cx), op: Str::from_static(&mut cx, "unsafe"), operand: ref_in(&mut cx, store), pos: start });
+                    return Parsed::Stmt.(self.expr_stmt(&mut cx, marked, start));
                 }
-                let deref = Expr::Unary.(S::Unary.{ id: self.id(&cx), op: Str::from_static(&cx, "*"), operand: ref_in(&cx, target), pos: star });
-                self.oexpr_from(&cx, Expr::Unary.(S::Unary.{ id: self.id(&cx), op: Str::from_static(&cx, "unsafe"), operand: ref_in(&cx, deref), pos: start }))
+                let deref = Expr::Unary.(S::Unary.{ id: self.id(&mut cx), op: Str::from_static(&mut cx, "*"), operand: ref_in(&mut cx, target), pos: star });
+                self.oexpr_from(&mut cx, Expr::Unary.(S::Unary.{ id: self.id(&mut cx), op: Str::from_static(&mut cx, "unsafe"), operand: ref_in(&mut cx, deref), pos: start }))
             } else {
-                let operand = self.unary(&cx);
-                self.oexpr_from(&cx, Expr::Unary.(S::Unary.{ id: self.id(&cx), op: Str::from_static(&cx, "unsafe"), operand: ref_in(&cx, operand), pos: start }))
+                let operand = self.unary(&mut cx);
+                self.oexpr_from(&mut cx, Expr::Unary.(S::Unary.{ id: self.id(&mut cx), op: Str::from_static(&mut cx, "unsafe"), operand: ref_in(&mut cx, operand), pos: start }))
             }
         } else {
-            let first = self.tok(&cx);
-            let e = self.expr(&cx);
+            let first = self.tok(&mut cx);
+            let e = self.expr(&mut cx);
             let deref = match e {
-                Unary(u) => u.op.is(&cx, "*"),
+                Unary(u) => u.op.is(&mut cx, "*"),
                 _ => false,
             };
-            if deref && self.at(&cx, "=") {
-                self.error(&cx, first, Str::from_static(&cx, "a store through a raw pointer is written `unsafe *p = v;`"));
+            if deref && self.at(&mut cx, "=") {
+                self.error(&mut cx, first, Str::from_static(&mut cx, "a store through a raw pointer is written `unsafe *p = v;`"));
             }
             e
         };
-        if self.eat(&cx, "=") {
-            if !assignable(&cx, e) {
-                self.fail(&cx);
+        if self.eat(&mut cx, "=") {
+            if !assignable(&mut cx, e) {
+                self.fail(&mut cx);
             }
-            let value = self.expr(&cx);
-            let unit = self.expect(&cx, ";");
+            let value = self.expr(&mut cx);
+            let unit = self.expect(&mut cx, ";");
             return Parsed::Stmt.(Statement::Assign.(S::Assign.{ target: e, value, pos: start }));
         }
-        if self.eat(&cx, ";") {
-            return Parsed::Stmt.(self.expr_stmt(&cx, e, start));
+        if self.eat(&mut cx, ";") {
+            return Parsed::Stmt.(self.expr_stmt(&mut cx, e, start));
         }
         let returning = match e {
             Return(r) => true,
             _ => false,
         };
-        if self.at(&cx, "}") && returning {
-            self.error(&cx, self.tok(&cx), Str::from_static(&cx, "a `return` at the end of a block ends with `;`"));
+        if self.at(&mut cx, "}") && returning {
+            self.error(&mut cx, self.tok(&mut cx), Str::from_static(&mut cx, "a `return` at the end of a block ends with `;`"));
         }
-        if self.at(&cx, "}") {
+        if self.at(&mut cx, "}") {
             return Parsed::Tail.(e);
         }
-        self.fail(&cx)
+        self.fail(&mut cx)
     }
 
-    // `("let" | "var") ("exists" brands ".")? pattern (":" type)? "=" expr ";"`.
-    fn let_stmt(self, &cx: Domain!['k]) -> S::Let['k] {
-        let start = self.pos(&cx);
-        let mutable = self.at(&cx, "var");
-        let unit = self.next(&cx);
-        let brands = if self.eat(&cx, "exists") { self.brands(&cx) } else { ArenaVec::new(&cx) };
-        let pattern = self.pattern(&cx);
-        let ty = if self.eat(&cx, ":") { Option::Some.(self.ty(&cx)) } else { Option::None };
-        let unit = self.expect(&cx, "=");
-        let value = self.expr(&cx);
-        let unit = self.expect(&cx, ";");
-        S::Let.{ id: self.id(&cx), pattern, ty, value, brands, mutable, pos: start }
+    // `"let" "mut"? ("exists" brands ".")? pattern (":" type)? "=" expr ";"`.
+    fn let_stmt(self, &mut cx: Domain!['k]) -> S::Let['k] {
+        let start = self.pos(&mut cx);
+        let unit = self.next(&mut cx);
+        let mutable = self.eat(&mut cx, "mut");
+        let brands = if self.eat(&mut cx, "exists") { self.brands(&mut cx) } else { ArenaVec::new(&mut cx) };
+        let pattern = self.pattern(&mut cx);
+        let ty = if self.eat(&mut cx, ":") { Option::Some.(self.ty(&mut cx)) } else { Option::None };
+        let unit = self.expect(&mut cx, "=");
+        let value = self.expr(&mut cx);
+        let unit = self.expect(&mut cx, ";");
+        S::Let.{ id: self.id(&mut cx), pattern, ty, value, brands, mutable, pos: start }
     }
 
-    fn pattern(self, &cx: Domain!['k]) -> S::Pattern['k] {
-        self.enter(&cx);
-        let p = self.pattern_form(&cx);
-        self.leave(&cx, 1usize);
+    fn pattern(self, &mut cx: Domain!['k]) -> S::Pattern['k] {
+        self.enter(&mut cx);
+        let p = self.pattern_form(&mut cx);
+        self.leave(&mut cx, 1usize);
         p
     }
 
-    fn pattern_form(self, &cx: Domain!['k]) -> S::Pattern['k] {
-        let k = self.k(&cx);
-        let start = self.pos(&cx);
-        if k.is(&cx, "NAME") {
-            return S::Pattern::Bind.(S::Node.{ id: self.id(&cx), value: self.name(&cx), pos: start });
+    fn pattern_form(self, &mut cx: Domain!['k]) -> S::Pattern['k] {
+        let k = self.k(&mut cx);
+        let start = self.pos(&mut cx);
+        if k.is(&mut cx, "NAME") {
+            return S::Pattern::Bind.(S::Node.{ id: self.id(&mut cx), value: self.name(&mut cx), pos: start });
         }
-        // `var self = self;`, as `var x = x;`
-        if k.is(&cx, "self") {
-            let unit = self.next(&cx);
-            return S::Pattern::Bind.(S::Node.{ id: self.id(&cx), value: Str::from_static(&cx, "self"), pos: start });
+        // `let mut self = self;`, as `let mut x = x;`
+        if k.is(&mut cx, "self") {
+            let unit = self.next(&mut cx);
+            return S::Pattern::Bind.(S::Node.{ id: self.id(&mut cx), value: Str::from_static(&mut cx, "self"), pos: start });
         }
-        if k.is(&cx, "_") {
-            let unit = self.next(&cx);
-            return S::Pattern::Wild.(self.id(&cx));
+        if k.is(&mut cx, "_") {
+            let unit = self.next(&mut cx);
+            return S::Pattern::Wild.(self.id(&mut cx));
         }
-        if k.is(&cx, "(") {
-            let unit = self.next(&cx);
-            let elems: ArenaVec[S::Pattern['k], 'k] = ArenaVec::new(&cx);
-            if self.eat(&cx, ")") {
-                return S::Pattern::Tuple.(S::Node.{ id: self.id(&cx), value: elems, pos: start });
+        if k.is(&mut cx, "(") {
+            let unit = self.next(&mut cx);
+            let elems: ArenaVec[S::Pattern['k], 'k] = ArenaVec::new(&mut cx);
+            if self.eat(&mut cx, ")") {
+                return S::Pattern::Tuple.(S::Node.{ id: self.id(&mut cx), value: elems, pos: start });
             }
-            elems.push(&cx, self.pattern(&cx));
-            let unit = self.expect(&cx, ",");
-            var going = true;
-            while going && !self.at(&cx, ")") {
-                elems.push(&cx, self.pattern(&cx));
-                going = self.eat(&cx, ",");
+            elems.push(&mut cx, self.pattern(&mut cx));
+            let unit = self.expect(&mut cx, ",");
+            let mut going = true;
+            while going && !self.at(&mut cx, ")") {
+                elems.push(&mut cx, self.pattern(&mut cx));
+                going = self.eat(&mut cx, ",");
             }
-            let unit = self.expect(&cx, ")");
-            return S::Pattern::Tuple.(S::Node.{ id: self.id(&cx), value: elems, pos: start });
+            let unit = self.expect(&mut cx, ")");
+            return S::Pattern::Tuple.(S::Node.{ id: self.id(&mut cx), value: elems, pos: start });
         }
-        if k.is(&cx, "[") {
-            let unit = self.next(&cx);
-            let elems: ArenaVec[S::Pattern['k], 'k] = ArenaVec::one(&cx, self.pattern(&cx));
-            var going = true;
-            while going && self.eat(&cx, ",") {
-                if self.at(&cx, "]") {
+        if k.is(&mut cx, "[") {
+            let unit = self.next(&mut cx);
+            let elems: ArenaVec[S::Pattern['k], 'k] = ArenaVec::one(&mut cx, self.pattern(&mut cx));
+            let mut going = true;
+            while going && self.eat(&mut cx, ",") {
+                if self.at(&mut cx, "]") {
                     going = false;
                 } else {
-                    elems.push(&cx, self.pattern(&cx));
+                    elems.push(&mut cx, self.pattern(&mut cx));
                 }
             }
-            let unit = self.expect(&cx, "]");
-            return S::Pattern::Array.(S::Node.{ id: self.id(&cx), value: elems, pos: start });
+            let unit = self.expect(&mut cx, "]");
+            return S::Pattern::Array.(S::Node.{ id: self.id(&mut cx), value: elems, pos: start });
         }
-        if k.is(&cx, "{") {
-            let unit = self.next(&cx);
-            let fields: ArenaVec[S::FieldPattern['k], 'k] = ArenaVec::new(&cx);
-            var rest = Option::None;
-            if self.at(&cx, "..") {
-                rest = Option::Some.(self.spread(&cx));
-            } else if !self.at(&cx, "}") {
-                fields.push(&cx, self.field_pattern(&cx));
-                var going = true;
-                while going && self.eat(&cx, ",") {
-                    if self.at(&cx, "}") {
+        if k.is(&mut cx, "{") {
+            let unit = self.next(&mut cx);
+            let fields: ArenaVec[S::FieldPattern['k], 'k] = ArenaVec::new(&mut cx);
+            let mut rest = Option::None;
+            if self.at(&mut cx, "..") {
+                rest = Option::Some.(self.spread(&mut cx));
+            } else if !self.at(&mut cx, "}") {
+                fields.push(&mut cx, self.field_pattern(&mut cx));
+                let mut going = true;
+                while going && self.eat(&mut cx, ",") {
+                    if self.at(&mut cx, "}") {
                         going = false;
-                    } else if self.at(&cx, "..") {
-                        rest = Option::Some.(self.spread(&cx));
-                        let unit = self.eat(&cx, ",");
+                    } else if self.at(&mut cx, "..") {
+                        rest = Option::Some.(self.spread(&mut cx));
+                        let unit = self.eat(&mut cx, ",");
                         going = false;
                     } else {
-                        fields.push(&cx, self.field_pattern(&cx));
+                        fields.push(&mut cx, self.field_pattern(&mut cx));
                     }
                 }
             }
-            let unit = self.expect(&cx, "}");
-            return S::Pattern::Struct.(S::PStruct.{ id: self.id(&cx), fields, rest });
+            let unit = self.expect(&mut cx, "}");
+            return S::Pattern::Struct.(S::PStruct.{ id: self.id(&mut cx), fields, rest });
         }
-        self.fail(&cx)
+        self.fail(&mut cx)
     }
 
-    fn field_pattern(self, &cx: Domain!['k]) -> S::FieldPattern['k] {
-        let start = self.pos(&cx);
-        let name = self.name(&cx);
-        let pattern = if self.eat(&cx, ":") { self.pattern(&cx) } else { S::Pattern::Bind.(S::Node.{ id: self.id(&cx), value: name, pos: start }) };
+    fn field_pattern(self, &mut cx: Domain!['k]) -> S::FieldPattern['k] {
+        let start = self.pos(&mut cx);
+        let name = self.name(&mut cx);
+        let pattern = if self.eat(&mut cx, ":") { self.pattern(&mut cx) } else { S::Pattern::Bind.(S::Node.{ id: self.id(&mut cx), value: name, pos: start }) };
         S::FieldPattern.{ name, pattern }
     }
 
-    fn spread(self, &cx: Domain!['k]) -> Str['k] {
-        let unit = self.expect(&cx, "..");
-        self.name(&cx)
+    fn spread(self, &mut cx: Domain!['k]) -> Str['k] {
+        let unit = self.expect(&mut cx, "..");
+        self.name(&mut cx)
     }
 
     // ---- expressions
     // A whole expression: an operator expression, or a block-like, closure, `return` or `pack` form.
-    fn expr(self, &cx: Domain!['k]) -> Expr['k] {
-        self.enter(&cx);
-        let e = self.expr_form(&cx);
-        self.leave(&cx, 1usize);
+    fn expr(self, &mut cx: Domain!['k]) -> Expr['k] {
+        self.enter(&mut cx);
+        let e = self.expr_form(&mut cx);
+        self.leave(&mut cx, 1usize);
         e
     }
 
-    fn expr_form(self, &cx: Domain!['k]) -> Expr['k] {
-        let k = self.k(&cx);
-        if is_block_like(&cx, k) {
-            return self.block_like(&cx);
+    fn expr_form(self, &mut cx: Domain!['k]) -> Expr['k] {
+        let k = self.k(&mut cx);
+        if is_block_like(&mut cx, k) {
+            return self.block_like(&mut cx);
         }
-        if k.is(&cx, "|") || k.is(&cx, "||") {
-            return self.closure_expr(&cx);
+        if k.is(&mut cx, "|") || k.is(&mut cx, "||") {
+            return self.closure_expr(&mut cx);
         }
-        if k.is(&cx, "return") {
-            let start = self.pos(&cx);
-            let unit = self.next(&cx);
-            let value = if is_expr_start(&cx, self.k(&cx)) { Option::Some.(ref_in(&cx, self.expr(&cx))) } else { Option::None };
-            return Expr::Return.(S::Node.{ id: self.id(&cx), value, pos: start });
+        if k.is(&mut cx, "return") {
+            let start = self.pos(&mut cx);
+            let unit = self.next(&mut cx);
+            let value = if is_expr_start(&mut cx, self.k(&mut cx)) { Option::Some.(ref_in(&mut cx, self.expr(&mut cx))) } else { Option::None };
+            return Expr::Return.(S::Node.{ id: self.id(&mut cx), value, pos: start });
         }
-        if k.is(&cx, "pack") {
-            let start = self.pos(&cx);
-            let unit = self.next(&cx);
-            let brands = self.brands(&cx);
-            let value = self.expr(&cx);
-            return Expr::Pack.(S::Pack.{ id: self.id(&cx), brands, value: ref_in(&cx, value), pos: start });
+        if k.is(&mut cx, "pack") {
+            let start = self.pos(&mut cx);
+            let unit = self.next(&mut cx);
+            let brands = self.brands(&mut cx);
+            let value = self.expr(&mut cx);
+            return Expr::Pack.(S::Pack.{ id: self.id(&mut cx), brands, value: ref_in(&mut cx, value), pos: start });
         }
-        self.oexpr(&cx)
+        self.oexpr(&mut cx)
     }
 
-    fn block_like(self, &cx: Domain!['k]) -> Expr['k] {
-        let k = self.k(&cx);
-        let start = self.pos(&cx);
-        if k.is(&cx, "{") {
-            return Expr::Block.(self.block(&cx));
+    fn block_like(self, &mut cx: Domain!['k]) -> Expr['k] {
+        let k = self.k(&mut cx);
+        let start = self.pos(&mut cx);
+        if k.is(&mut cx, "{") {
+            return Expr::Block.(self.block(&mut cx));
         }
-        let unit = self.next(&cx);
-        if k.is(&cx, "if") {
-            let cond = self.oexpr(&cx);
-            let then = self.block(&cx);
-            var other = Option::None;
-            if self.eat(&cx, "else") {
-                if self.at(&cx, "{") {
-                    other = Option::Some.(ref_in(&cx, Expr::Block.(self.block(&cx))));
-                } else if self.at(&cx, "if") {
+        let unit = self.next(&mut cx);
+        if k.is(&mut cx, "if") {
+            let cond = self.oexpr(&mut cx);
+            let then = self.block(&mut cx);
+            let mut other = Option::None;
+            if self.eat(&mut cx, "else") {
+                if self.at(&mut cx, "{") {
+                    other = Option::Some.(ref_in(&mut cx, Expr::Block.(self.block(&mut cx))));
+                } else if self.at(&mut cx, "if") {
                     // an `else if` chain nests
-                    self.enter(&cx);
-                    other = Option::Some.(ref_in(&cx, self.block_like(&cx)));
-                    self.leave(&cx, 1usize);
+                    self.enter(&mut cx);
+                    other = Option::Some.(ref_in(&mut cx, self.block_like(&mut cx)));
+                    self.leave(&mut cx, 1usize);
                 } else {
-                    self.fail(&cx);
+                    self.fail(&mut cx);
                 }
             }
-            return Expr::If.(S::If.{ id: self.id(&cx), cond: ref_in(&cx, cond), then, other, pos: start });
+            return Expr::If.(S::If.{ id: self.id(&mut cx), cond: ref_in(&mut cx, cond), then, other, pos: start });
         }
-        if k.is(&cx, "match") {
-            return self.match_rest(&cx, start);
+        if k.is(&mut cx, "match") {
+            return self.match_rest(&mut cx, start);
         }
-        if k.is(&cx, "while") {
-            let cond = self.oexpr(&cx);
-            let body = self.block(&cx);
-            return Expr::While.(S::While.{ id: self.id(&cx), cond: ref_in(&cx, cond), body, pos: start });
+        if k.is(&mut cx, "while") {
+            let cond = self.oexpr(&mut cx);
+            let body = self.block(&mut cx);
+            return Expr::While.(S::While.{ id: self.id(&mut cx), cond: ref_in(&mut cx, cond), body, pos: start });
         }
-        if k.is(&cx, "for") {
-            let name = self.name(&cx);
-            let unit = self.expect(&cx, "in");
-            let iterator = self.oexpr(&cx);
-            let body = self.block(&cx);
-            return Expr::For.(S::For.{ id: self.id(&cx), name, iterator: ref_in(&cx, iterator), body, pos: start });
+        if k.is(&mut cx, "for") {
+            let name = self.name(&mut cx);
+            let unit = self.expect(&mut cx, "in");
+            let iterator = self.oexpr(&mut cx);
+            let body = self.block(&mut cx);
+            return Expr::For.(S::For.{ id: self.id(&mut cx), name, iterator: ref_in(&mut cx, iterator), body, pos: start });
         }
         // foreach
-        let name = self.name(&cx);
-        let binder = if self.eat(&cx, ":") { Option::Some.(self.name(&cx)) } else { Option::None };
-        let unit = self.expect(&cx, "of");
-        let source = self.oexpr(&cx);
-        let body = self.block(&cx);
-        Expr::Foreach.(S::Foreach.{ id: self.id(&cx), name, binder, source: ref_in(&cx, source), body, pos: start })
+        let name = self.name(&mut cx);
+        let binder = if self.eat(&mut cx, ":") { Option::Some.(self.name(&mut cx)) } else { Option::None };
+        let unit = self.expect(&mut cx, "of");
+        let source = self.oexpr(&mut cx);
+        let body = self.block(&mut cx);
+        Expr::Foreach.(S::Foreach.{ id: self.id(&mut cx), name, binder, source: ref_in(&mut cx, source), body, pos: start })
     }
 
-    fn match_rest(self, &cx: Domain!['k], start: Pos) -> Expr['k] {
-        let scrutinee = self.oexpr(&cx);
-        let unit = self.expect(&cx, "{");
-        let arms: ArenaVec[S::Arm['k], 'k] = ArenaVec::new(&cx);
-        var going = true;
-        while going && !self.at(&cx, "}") {
-            let at = self.pos(&cx);
-            if self.eat(&cx, "_") {
+    fn match_rest(self, &mut cx: Domain!['k], start: Pos) -> Expr['k] {
+        let scrutinee = self.oexpr(&mut cx);
+        let unit = self.expect(&mut cx, "{");
+        let arms: ArenaVec[S::Arm['k], 'k] = ArenaVec::new(&mut cx);
+        let mut going = true;
+        while going && !self.at(&mut cx, "}") {
+            let at = self.pos(&mut cx);
+            if self.eat(&mut cx, "_") {
                 // the wildcard arm is the last one
-                let unit = self.expect(&cx, "=>");
-                let body = self.expr(&cx);
-                let unit = self.eat(&cx, ",");
-                let wild = S::Case.{ id: self.id(&cx), kind: S::CaseKind::Wild, path: Option::None, binders: Option::None, low: Option::None, high: Option::None, pos: at };
-                arms.push(&cx, S::Arm.{ cases: ArenaVec::one(&cx, wild), body, pos: at });
+                let unit = self.expect(&mut cx, "=>");
+                let body = self.expr(&mut cx);
+                let unit = self.eat(&mut cx, ",");
+                let wild = S::Case.{ id: self.id(&mut cx), kind: S::CaseKind::Wild, path: Option::None, binders: Option::None, low: Option::None, high: Option::None, pos: at };
+                arms.push(&mut cx, S::Arm.{ cases: ArenaVec::one(&mut cx, wild), body, pos: at });
                 going = false;
             } else {
-                let cases: ArenaVec[S::Case['k], 'k] = ArenaVec::one(&cx, self.case(&cx));
-                while self.eat(&cx, "|") {
-                    cases.push(&cx, self.case(&cx));
+                let cases: ArenaVec[S::Case['k], 'k] = ArenaVec::one(&mut cx, self.case(&mut cx));
+                while self.eat(&mut cx, "|") {
+                    cases.push(&mut cx, self.case(&mut cx));
                 }
-                let unit = self.expect(&cx, "=>");
+                let unit = self.expect(&mut cx, "=>");
                 // A block-like body's comma is optional; any other body needs one, unless the arm is
                 // last (and is not a `return`).
-                let block_like = is_block_like(&cx, self.k(&cx));
-                let body = self.expr(&cx);
+                let block_like = is_block_like(&mut cx, self.k(&mut cx));
+                let body = self.expr(&mut cx);
                 let returning = match body {
                     Return(r) => true,
                     _ => false,
                 };
-                if !(self.eat(&cx, ",") || block_like || (self.at(&cx, "}") && !returning)) {
-                    self.fail(&cx);
+                if !(self.eat(&mut cx, ",") || block_like || (self.at(&mut cx, "}") && !returning)) {
+                    self.fail(&mut cx);
                 }
-                arms.push(&cx, S::Arm.{ cases, body, pos: at });
+                arms.push(&mut cx, S::Arm.{ cases, body, pos: at });
             }
         }
-        let unit = self.expect(&cx, "}");
-        Expr::Match.(S::Match.{ id: self.id(&cx), scrutinee: ref_in(&cx, scrutinee), arms, pos: start })
+        let unit = self.expect(&mut cx, "}");
+        Expr::Match.(S::Match.{ id: self.id(&mut cx), scrutinee: ref_in(&mut cx, scrutinee), arms, pos: start })
     }
 
-    fn case(self, &cx: Domain!['k]) -> S::Case['k] {
-        let start = self.pos(&cx);
-        if self.at(&cx, "INT") || self.at(&cx, "BYTE") || self.at(&cx, "-") {
-            let low = self.lit_value(&cx);
-            let high = if self.eat(&cx, "..=") { self.lit_value(&cx) } else { low };
-            return S::Case.{ id: self.id(&cx), kind: S::CaseKind::Value, path: Option::None, binders: Option::None, low: Option::Some.(low), high: Option::Some.(high), pos: start };
+    fn case(self, &mut cx: Domain!['k]) -> S::Case['k] {
+        let start = self.pos(&mut cx);
+        if self.at(&mut cx, "INT") || self.at(&mut cx, "BYTE") || self.at(&mut cx, "-") {
+            let low = self.lit_value(&mut cx);
+            let high = if self.eat(&mut cx, "..=") { self.lit_value(&mut cx) } else { low };
+            return S::Case.{ id: self.id(&mut cx), kind: S::CaseKind::Value, path: Option::None, binders: Option::None, low: Option::Some.(low), high: Option::Some.(high), pos: start };
         }
-        let path = self.expr_path(&cx);
-        var binders = Option::None;
-        if self.eat(&cx, "(") {
-            let names: ArenaVec[Str['k], 'k] = ArenaVec::new(&cx);
-            var going = true;
-            while going && !self.at(&cx, ")") {
-                names.push(&cx, if self.at(&cx, "_") { self.next(&cx).text } else { self.name(&cx) });
-                going = self.eat(&cx, ",");
+        let path = self.expr_path(&mut cx);
+        let mut binders = Option::None;
+        if self.eat(&mut cx, "(") {
+            let names: ArenaVec[Str['k], 'k] = ArenaVec::new(&mut cx);
+            let mut going = true;
+            while going && !self.at(&mut cx, ")") {
+                names.push(&mut cx, if self.at(&mut cx, "_") { self.next(&mut cx).text } else { self.name(&mut cx) });
+                going = self.eat(&mut cx, ",");
             }
-            let unit = self.expect(&cx, ")");
-            if !names.is_empty(&cx) {
+            let unit = self.expect(&mut cx, ")");
+            if !names.is_empty(&mut cx) {
                 binders = Option::Some.(names);
             }
         }
-        S::Case.{ id: self.id(&cx), kind: S::CaseKind::Variant, path: Option::Some.(path), binders, low: Option::None, high: Option::None, pos: start }
+        S::Case.{ id: self.id(&mut cx), kind: S::CaseKind::Variant, path: Option::Some.(path), binders, low: Option::None, high: Option::None, pos: start }
     }
 
-    fn lit_value(self, &cx: Domain!['k]) -> S::Lit['k] {
-        let negative = self.eat(&cx, "-");
-        if !self.at(&cx, "INT") && !self.at(&cx, "BYTE") {
-            self.fail(&cx);
+    fn lit_value(self, &mut cx: Domain!['k]) -> S::Lit['k] {
+        let negative = self.eat(&mut cx, "-");
+        if !self.at(&mut cx, "INT") && !self.at(&mut cx, "BYTE") {
+            self.fail(&mut cx);
         }
-        let value = self.literal(&cx);
+        let value = self.literal(&mut cx);
         let { negative: unsigned, ..rest } = value;
         S::Lit.{ negative, ..rest }
     }
 
-    fn closure_expr(self, &cx: Domain!['k]) -> Expr['k] {
-        let start = self.pos(&cx);
-        let params: ArenaVec[S::ClosureParam['k], 'k] = ArenaVec::new(&cx);
-        if !self.eat(&cx, "||") {
-            let unit = self.expect(&cx, "|");
-            var going = true;
-            while going && !self.at(&cx, "|") {
-                let lend = self.eat(&cx, "&");
-                let name = self.name(&cx);
-                let ty = if self.eat(&cx, ":") { Option::Some.(self.ptype(&cx)) } else { Option::None };
-                params.push(&cx, S::ClosureParam.{ lend, name, ty });
-                going = self.eat(&cx, ",");
+    fn closure_expr(self, &mut cx: Domain!['k]) -> Expr['k] {
+        let start = self.pos(&mut cx);
+        let params: ArenaVec[S::ClosureParam['k], 'k] = ArenaVec::new(&mut cx);
+        if !self.eat(&mut cx, "||") {
+            let unit = self.expect(&mut cx, "|");
+            let mut going = true;
+            while going && !self.at(&mut cx, "|") {
+                let lend = self.lend_mode(&mut cx);
+                let name = self.name(&mut cx);
+                let ty = if self.eat(&mut cx, ":") { Option::Some.(self.ptype(&mut cx)) } else { Option::None };
+                params.push(&mut cx, S::ClosureParam.{ lend, name, ty });
+                going = self.eat(&mut cx, ",");
             }
-            let unit = self.expect(&cx, "|");
+            let unit = self.expect(&mut cx, "|");
         }
-        if self.eat(&cx, "->") {
-            let ret = self.ty(&cx);
-            let body = Expr::Block.(self.block(&cx));
-            return Expr::Closure.(S::Closure.{ id: self.id(&cx), params, ret: Option::Some.(ret), body: ref_in(&cx, body), pos: start });
+        if self.eat(&mut cx, "->") {
+            let ret = self.ty(&mut cx);
+            let body = Expr::Block.(self.block(&mut cx));
+            return Expr::Closure.(S::Closure.{ id: self.id(&mut cx), params, ret: Option::Some.(ret), body: ref_in(&mut cx, body), pos: start });
         }
-        let body = self.expr(&cx);
-        Expr::Closure.(S::Closure.{ id: self.id(&cx), params, ret: Option::None, body: ref_in(&cx, body), pos: start })
+        let body = self.expr(&mut cx);
+        Expr::Closure.(S::Closure.{ id: self.id(&mut cx), params, ret: Option::None, body: ref_in(&mut cx, body), pos: start })
     }
 
-    fn oexpr(self, &cx: Domain!['k]) -> Expr['k] {
-        self.level(&cx, 0usize, Option::None)
+    fn oexpr(self, &mut cx: Domain!['k]) -> Expr['k] {
+        self.level(&mut cx, 0usize, Option::None)
     }
 
     // An operator expression whose first operand, `first`, was already read.
-    fn oexpr_from(self, &cx: Domain!['k], first: Expr['k]) -> Expr['k] {
-        self.level(&cx, 0usize, Option::Some.(first))
+    fn oexpr_from(self, &mut cx: Domain!['k], first: Expr['k]) -> Expr['k] {
+        self.level(&mut cx, 0usize, Option::Some.(first))
     }
 
-    fn level(self, &cx: Domain!['k], precedence: usize, first: Option[Expr['k]]) -> Expr['k] {
+    fn level(self, &mut cx: Domain!['k], precedence: usize, first: Option[Expr['k]]) -> Expr['k] {
         if precedence == LEVELS {
-            return self.cast(&cx, first);
+            return self.cast(&mut cx, first);
         }
         let start = match first {
             Some(e) => S::expr_pos(e),
-            None => self.pos(&cx),
+            None => self.pos(&mut cx),
         };
-        var left = self.level(&cx, precedence + 1usize, first);
-        var going = true;
-        while going && level_has(&cx, precedence, self.k(&cx)) {
-            let op = self.next(&cx).text;
-            let right = self.level(&cx, precedence + 1usize, Option::None);
-            left = Expr::Binop.(S::Binop.{ id: self.id(&cx), op, left: ref_in(&cx, left), right: ref_in(&cx, right), pos: start });
+        let mut left = self.level(&mut cx, precedence + 1usize, first);
+        let mut going = true;
+        while going && level_has(&mut cx, precedence, self.k(&mut cx)) {
+            let op = self.next(&mut cx).text;
+            let right = self.level(&mut cx, precedence + 1usize, Option::None);
+            left = Expr::Binop.(S::Binop.{ id: self.id(&mut cx), op, left: ref_in(&mut cx, left), right: ref_in(&mut cx, right), pos: start });
             // comparisons do not chain
             going = precedence != COMPARE;
         }
         left
     }
 
-    fn cast(self, &cx: Domain!['k], first: Option[Expr['k]]) -> Expr['k] {
+    fn cast(self, &mut cx: Domain!['k], first: Option[Expr['k]]) -> Expr['k] {
         let start = match first {
             Some(e) => S::expr_pos(e),
-            None => self.pos(&cx),
+            None => self.pos(&mut cx),
         };
-        var left = match first {
+        let mut left = match first {
             Some(e) => e,
-            None => self.unary(&cx),
+            None => self.unary(&mut cx),
         };
-        var casts = 0usize;
+        let mut casts = 0usize;
         // each cast nests
-        while self.at(&cx, "as") {
-            self.enter(&cx);
-            let unit = self.next(&cx);
-            let ty = self.ty(&cx);
-            left = Expr::Cast.(S::Cast.{ id: self.id(&cx), value: ref_in(&cx, left), ty, pos: start });
+        while self.at(&mut cx, "as") {
+            self.enter(&mut cx);
+            let unit = self.next(&mut cx);
+            let ty = self.ty(&mut cx);
+            left = Expr::Cast.(S::Cast.{ id: self.id(&mut cx), value: ref_in(&mut cx, left), ty, pos: start });
             casts = casts + 1usize;
         }
-        self.leave(&cx, casts);
+        self.leave(&mut cx, casts);
         left
     }
 
-    fn unary(self, &cx: Domain!['k]) -> Expr['k] {
-        let k = self.k(&cx);
-        let start = self.pos(&cx);
-        if k.is(&cx, "-") || k.is(&cx, "!") || k.is(&cx, "*") || k.is(&cx, "&") || k.is(&cx, "unsafe") {
-            self.enter(&cx);
-            let unit = self.next(&cx);
-            let operand = self.unary(&cx);
-            self.leave(&cx, 1usize);
-            return Expr::Unary.(S::Unary.{ id: self.id(&cx), op: k, operand: ref_in(&cx, operand), pos: start });
+    fn unary(self, &mut cx: Domain!['k]) -> Expr['k] {
+        let k = self.k(&mut cx);
+        let start = self.pos(&mut cx);
+        if k.is(&mut cx, "-") || k.is(&mut cx, "!") || k.is(&mut cx, "*") || k.is(&mut cx, "&") || k.is(&mut cx, "unsafe") {
+            self.enter(&mut cx);
+            let unit = self.next(&mut cx);
+            let op = if k.is(&mut cx, "&") && self.eat(&mut cx, "mut") { Str::from_static(&mut cx, "&mut") } else { k };
+            let operand = self.unary(&mut cx);
+            self.leave(&mut cx, 1usize);
+            return Expr::Unary.(S::Unary.{ id: self.id(&mut cx), op, operand: ref_in(&mut cx, operand), pos: start });
         }
-        self.postfix(&cx)
+        self.postfix(&mut cx)
     }
 
-    fn postfix(self, &cx: Domain!['k]) -> Expr['k] {
-        let start = self.pos(&cx);
-        var e = self.atom(&cx);
-        var after_index = false;
-        var ops = 0usize;
-        var going = true;
+    fn postfix(self, &mut cx: Domain!['k]) -> Expr['k] {
+        let start = self.pos(&mut cx);
+        let mut e = self.atom(&mut cx);
+        let mut after_index = false;
+        let mut ops = 0usize;
+        let mut going = true;
         while going {
-            let k = self.k(&cx);
+            let k = self.k(&mut cx);
             // each operation nests
-            if k.is(&cx, ".") || k.is(&cx, "(") || k.is(&cx, "?") || (k.is(&cx, "TUPLE_INDEX") && !after_index) {
-                self.enter(&cx);
+            if k.is(&mut cx, ".") || k.is(&mut cx, "(") || k.is(&mut cx, "?") || (k.is(&mut cx, "TUPLE_INDEX") && !after_index) {
+                self.enter(&mut cx);
                 ops = ops + 1usize;
             }
-            if k.is(&cx, ".") {
-                let unit = self.next(&cx);
-                let name = self.name(&cx);
-                e = Expr::Field.(S::Field.{ id: self.id(&cx), value: ref_in(&cx, e), name, pos: start });
+            if k.is(&mut cx, ".") {
+                let unit = self.next(&mut cx);
+                let name = self.name(&mut cx);
+                e = Expr::Field.(S::Field.{ id: self.id(&mut cx), value: ref_in(&mut cx, e), name, pos: start });
                 after_index = false;
-            } else if k.is(&cx, "(") {
-                let unit = self.next(&cx);
-                let args = self.exprs_until(&cx, ")");
-                e = Expr::Call.(S::Call.{ id: self.id(&cx), callee: ref_in(&cx, e), args, construct: false, pos: start });
+            } else if k.is(&mut cx, "(") {
+                let unit = self.next(&mut cx);
+                let args = self.exprs_until(&mut cx, ")");
+                e = Expr::Call.(S::Call.{ id: self.id(&mut cx), callee: ref_in(&mut cx, e), args, construct: false, pos: start });
                 after_index = false;
-            } else if k.is(&cx, "?") {
-                let unit = self.next(&cx);
-                e = Expr::Try.(S::Node.{ id: self.id(&cx), value: ref_in(&cx, e), pos: start });
+            } else if k.is(&mut cx, "?") {
+                let unit = self.next(&mut cx);
+                e = Expr::Try.(S::Node.{ id: self.id(&mut cx), value: ref_in(&mut cx, e), pos: start });
                 after_index = false;
-            } else if k.is(&cx, "TUPLE_INDEX") && !after_index {
+            } else if k.is(&mut cx, "TUPLE_INDEX") && !after_index {
                 // `p.0.1` is written `(p.0).1`; an index past `usize::MAX` is an error
-                let index = match parse_usize(&cx, self.tok(&cx).text.skip(1usize)) {
+                let index = match parse_usize(&mut cx, self.tok(&mut cx).text.skip(1usize)) {
                     Some(n) => n,
-                    None => self.fail(&cx),
+                    None => self.fail(&mut cx),
                 };
-                let unit = self.next(&cx);
-                e = Expr::Index.(S::Index.{ id: self.id(&cx), value: ref_in(&cx, e), index, pos: start });
+                let unit = self.next(&mut cx);
+                e = Expr::Index.(S::Index.{ id: self.id(&mut cx), value: ref_in(&mut cx, e), index, pos: start });
                 after_index = true;
             } else {
                 going = false;
             }
         }
-        self.leave(&cx, ops);
+        self.leave(&mut cx, ops);
         e
     }
 
     // `expr ("," expr)* ","? close`, possibly empty; consumes `close`.
-    fn exprs_until(self, &cx: Domain!['k], close: Str['static]) -> ArenaVec[Expr['k], 'k] {
-        let out: ArenaVec[Expr['k], 'k] = ArenaVec::new(&cx);
-        var going = true;
-        while going && !self.at(&cx, close) {
-            out.push(&cx, self.expr(&cx));
-            going = self.eat(&cx, ",");
+    fn exprs_until(self, &mut cx: Domain!['k], close: Str['static]) -> ArenaVec[Expr['k], 'k] {
+        let out: ArenaVec[Expr['k], 'k] = ArenaVec::new(&mut cx);
+        let mut going = true;
+        while going && !self.at(&mut cx, close) {
+            out.push(&mut cx, self.expr(&mut cx));
+            going = self.eat(&mut cx, ",");
         }
-        let unit = self.expect(&cx, close);
+        let unit = self.expect(&mut cx, close);
         out
     }
 
-    fn atom(self, &cx: Domain!['k]) -> Expr['k] {
-        let k = self.k(&cx);
-        let start = self.pos(&cx);
-        if k.is(&cx, "INT") || k.is(&cx, "FLOAT") || k.is(&cx, "BYTE") || k.is(&cx, "STRING") || k.is(&cx, "true") || k.is(&cx, "false") {
-            return Expr::Lit.(self.literal(&cx));
+    fn atom(self, &mut cx: Domain!['k]) -> Expr['k] {
+        let k = self.k(&mut cx);
+        let start = self.pos(&mut cx);
+        if k.is(&mut cx, "INT") || k.is(&mut cx, "FLOAT") || k.is(&mut cx, "BYTE") || k.is(&mut cx, "STRING") || k.is(&mut cx, "true") || k.is(&mut cx, "false") {
+            return Expr::Lit.(self.literal(&mut cx));
         }
-        if k.is(&cx, "FSTRING_START") {
-            let unit = self.next(&cx);
-            let parts: ArenaVec[S::Piece['k], 'k] = ArenaVec::one(&cx, S::Piece::Text.(self.fstring_text(&cx)));
-            while self.eat(&cx, "FSTRING_OPEN") {
-                parts.push(&cx, S::Piece::Expr.(self.expr(&cx)));
-                let unit = self.expect(&cx, "FSTRING_CLOSE");
-                parts.push(&cx, S::Piece::Text.(self.fstring_text(&cx)));
+        if k.is(&mut cx, "FSTRING_START") {
+            let unit = self.next(&mut cx);
+            let parts: ArenaVec[S::Piece['k], 'k] = ArenaVec::one(&mut cx, S::Piece::Text.(self.fstring_text(&mut cx)));
+            while self.eat(&mut cx, "FSTRING_OPEN") {
+                parts.push(&mut cx, S::Piece::Expr.(self.expr(&mut cx)));
+                let unit = self.expect(&mut cx, "FSTRING_CLOSE");
+                parts.push(&mut cx, S::Piece::Text.(self.fstring_text(&mut cx)));
             }
-            let unit = self.expect(&cx, "FSTRING_END");
-            return Expr::FStr.(S::FStr.{ id: self.id(&cx), parts, pos: start });
+            let unit = self.expect(&mut cx, "FSTRING_END");
+            return Expr::FStr.(S::FStr.{ id: self.id(&mut cx), parts, pos: start });
         }
-        if k.is(&cx, "(") {
-            let unit = self.next(&cx);
-            if self.eat(&cx, ")") {
-                return Expr::Tuple.(S::Node.{ id: self.id(&cx), value: ArenaVec::new(&cx), pos: start });
+        if k.is(&mut cx, "(") {
+            let unit = self.next(&mut cx);
+            if self.eat(&mut cx, ")") {
+                return Expr::Tuple.(S::Node.{ id: self.id(&mut cx), value: ArenaVec::new(&mut cx), pos: start });
             }
-            let first = self.expr(&cx);
-            if self.eat(&cx, ")") {
+            let first = self.expr(&mut cx);
+            if self.eat(&mut cx, ")") {
                 return first;
             }
-            let unit = self.expect(&cx, ",");
-            let elems = self.exprs_until(&cx, ")");
-            elems.insert(&cx, 0usize, first);
-            return Expr::Tuple.(S::Node.{ id: self.id(&cx), value: elems, pos: start });
+            let unit = self.expect(&mut cx, ",");
+            let elems = self.exprs_until(&mut cx, ")");
+            elems.insert(&mut cx, 0usize, first);
+            return Expr::Tuple.(S::Node.{ id: self.id(&mut cx), value: elems, pos: start });
         }
-        if k.is(&cx, "[") {
-            let unit = self.next(&cx);
-            let elems: ArenaVec[Expr['k], 'k] = ArenaVec::new(&cx);
-            var fill = false;
-            if !self.at(&cx, "]") {
-                elems.push(&cx, self.expr(&cx));
-                var going = true;
-                while going && self.eat(&cx, ",") {
-                    if self.at(&cx, "]") {
+        if k.is(&mut cx, "[") {
+            let unit = self.next(&mut cx);
+            let elems: ArenaVec[Expr['k], 'k] = ArenaVec::new(&mut cx);
+            let mut fill = false;
+            if !self.at(&mut cx, "]") {
+                elems.push(&mut cx, self.expr(&mut cx));
+                let mut going = true;
+                while going && self.eat(&mut cx, ",") {
+                    if self.at(&mut cx, "]") {
                         going = false;
-                    } else if self.eat(&cx, "..") {
+                    } else if self.eat(&mut cx, "..") {
                         fill = true;
-                        let unit = self.eat(&cx, ",");
+                        let unit = self.eat(&mut cx, ",");
                         going = false;
                     } else {
-                        elems.push(&cx, self.expr(&cx));
+                        elems.push(&mut cx, self.expr(&mut cx));
                     }
                 }
             }
-            let unit = self.expect(&cx, "]");
-            return Expr::Array.(S::ArrayLit.{ id: self.id(&cx), elems, fill, pos: start });
+            let unit = self.expect(&mut cx, "]");
+            return Expr::Array.(S::ArrayLit.{ id: self.id(&mut cx), elems, fill, pos: start });
         }
-        let path = self.expr_path(&cx);
-        if self.eat(&cx, ".{") {
-            let fields: ArenaVec[S::FieldInit['k], 'k] = ArenaVec::new(&cx);
-            var spread = Option::None;
-            if self.at(&cx, "..") {
-                spread = Option::Some.(self.spread(&cx));
-            } else if !self.at(&cx, "}") {
-                fields.push(&cx, self.field_init(&cx));
-                var going = true;
-                while going && self.eat(&cx, ",") {
-                    if self.at(&cx, "}") {
+        let path = self.expr_path(&mut cx);
+        if self.eat(&mut cx, ".{") {
+            let fields: ArenaVec[S::FieldInit['k], 'k] = ArenaVec::new(&mut cx);
+            let mut spread = Option::None;
+            if self.at(&mut cx, "..") {
+                spread = Option::Some.(self.spread(&mut cx));
+            } else if !self.at(&mut cx, "}") {
+                fields.push(&mut cx, self.field_init(&mut cx));
+                let mut going = true;
+                while going && self.eat(&mut cx, ",") {
+                    if self.at(&mut cx, "}") {
                         going = false;
-                    } else if self.at(&cx, "..") {
-                        spread = Option::Some.(self.spread(&cx));
-                        let unit = self.eat(&cx, ",");
+                    } else if self.at(&mut cx, "..") {
+                        spread = Option::Some.(self.spread(&mut cx));
+                        let unit = self.eat(&mut cx, ",");
                         going = false;
                     } else {
-                        fields.push(&cx, self.field_init(&cx));
+                        fields.push(&mut cx, self.field_init(&mut cx));
                     }
                 }
             }
-            let unit = self.expect(&cx, "}");
-            return Expr::StructLit.(S::StructLit.{ id: self.id(&cx), path, fields, spread, pos: start });
+            let unit = self.expect(&mut cx, "}");
+            return Expr::StructLit.(S::StructLit.{ id: self.id(&mut cx), path, fields, spread, pos: start });
         }
-        if self.eat(&cx, ".(") {
-            let args = self.exprs_until(&cx, ")");
-            return Expr::Call.(S::Call.{ id: self.id(&cx), callee: ref_in(&cx, Expr::Path.(path)), args, construct: true, pos: start });
+        if self.eat(&mut cx, ".(") {
+            let args = self.exprs_until(&mut cx, ")");
+            return Expr::Call.(S::Call.{ id: self.id(&mut cx), callee: ref_in(&mut cx, Expr::Path.(path)), args, construct: true, pos: start });
         }
         Expr::Path.(path)
     }
 
-    fn field_init(self, &cx: Domain!['k]) -> S::FieldInit['k] {
-        let name = self.name(&cx);
-        let value = if self.eat(&cx, ":") { Option::Some.(self.expr(&cx)) } else { Option::None };
+    fn field_init(self, &mut cx: Domain!['k]) -> S::FieldInit['k] {
+        let name = self.name(&mut cx);
+        let value = if self.eat(&mut cx, ":") { Option::Some.(self.expr(&mut cx)) } else { Option::None };
         S::FieldInit.{ name, value }
     }
 
-    fn expr_path(self, &cx: Domain!['k]) -> S::Path['k] {
-        let start = self.pos(&cx);
-        let segments: ArenaVec[S::Segment['k], 'k] = ArenaVec::new(&cx);
-        var going = true;
+    fn expr_path(self, &mut cx: Domain!['k]) -> S::Path['k] {
+        let start = self.pos(&mut cx);
+        let segments: ArenaVec[S::Segment['k], 'k] = ArenaVec::new(&mut cx);
+        let mut going = true;
         while going {
-            if !self.at(&cx, "NAME") && !self.at(&cx, "self") {
-                self.fail(&cx);
+            if !self.at(&mut cx, "NAME") && !self.at(&mut cx, "self") {
+                self.fail(&mut cx);
             }
-            let name = self.next(&cx).text;
-            let args = if self.eat(&cx, "[") {
-                let parsed = self.type_args(&cx);
-                let unit = self.expect(&cx, "]");
+            let name = self.next(&mut cx).text;
+            let args = if self.eat(&mut cx, "[") {
+                let parsed = self.type_args(&mut cx);
+                let unit = self.expect(&mut cx, "]");
                 parsed.args
             } else {
-                ArenaVec::new(&cx)
+                ArenaVec::new(&mut cx)
             };
-            segments.push(&cx, S::Segment.{ name, args });
-            going = self.eat(&cx, "::");
+            segments.push(&mut cx, S::Segment.{ name, args });
+            going = self.eat(&mut cx, "::");
         }
-        S::Path.{ id: self.id(&cx), segments, pos: start }
+        S::Path.{ id: self.id(&mut cx), segments, pos: start }
     }
 
-    fn literal(self, &cx: Domain!['k]) -> S::Lit['k] {
-        let k = self.k(&cx);
-        if !(k.is(&cx, "INT") || k.is(&cx, "FLOAT") || k.is(&cx, "BYTE") || k.is(&cx, "STRING") || k.is(&cx, "true") || k.is(&cx, "false")) {
-            self.fail(&cx);
+    fn literal(self, &mut cx: Domain!['k]) -> S::Lit['k] {
+        let k = self.k(&mut cx);
+        if !(k.is(&mut cx, "INT") || k.is(&mut cx, "FLOAT") || k.is(&mut cx, "BYTE") || k.is(&mut cx, "STRING") || k.is(&mut cx, "true") || k.is(&mut cx, "false")) {
+            self.fail(&mut cx);
         }
-        let tok = self.next(&cx);
+        let tok = self.next(&mut cx);
         let p = Pos.{ line: tok.line, col: tok.col };
         let word = tok.text;
-        let id = self.id(&cx);
-        if k.is(&cx, "INT") {
-            let (digits, suffix) = split_int_suffix(&cx, word);
-            let (value, ok) = int_value(&cx, digits);
+        let id = self.id(&mut cx);
+        if k.is(&mut cx, "INT") {
+            let (digits, suffix) = split_int_suffix(&mut cx, word);
+            let (value, ok) = int_value(&mut cx, digits);
             if !ok {
-                fail(&cx, f"{self.file}:{tok.line}:{tok.col}: integer literal out of range".write(&cx, Buffer!::new()).save(&cx));
+                fail(&mut cx, f"{self.file}:{tok.line}:{tok.col}: integer literal out of range".write(&mut cx, Buffer!::new()).save(&mut cx));
             }
             return S::Lit.{ id, kind: S::LitKind::Int, int: value, negative: false, text: word, suffix, pos: p };
         }
-        if k.is(&cx, "FLOAT") {
-            let (digits, suffix) = if word.ends_with(&cx, Str::from_static(&cx, "f32")) || word.ends_with(&cx, Str::from_static(&cx, "f64")) {
+        if k.is(&mut cx, "FLOAT") {
+            let (digits, suffix) = if word.ends_with(&mut cx, Str::from_static(&mut cx, "f32")) || word.ends_with(&mut cx, Str::from_static(&mut cx, "f64")) {
                 (word.slice(0usize, word.len() - 3usize), Option::Some.(word.skip(word.len() - 3usize)))
             } else {
                 (word, Option::None)
             };
-            return S::Lit.{ id, kind: S::LitKind::Float, int: 0u64, negative: false, text: without_underscores(&cx, digits), suffix, pos: p };
+            return S::Lit.{ id, kind: S::LitKind::Float, int: 0u64, negative: false, text: without_underscores(&mut cx, digits), suffix, pos: p };
         }
-        if k.is(&cx, "BYTE") {
-            let byte = self.unescape(&cx, tok, word.slice(2usize, word.len() - 1usize), true);
-            return S::Lit.{ id, kind: S::LitKind::Int, int: byte.byte_or_zero(&cx, 0usize) as u64, negative: false, text: word, suffix: Option::Some.(Str::from_static(&cx, "u8")), pos: p };
+        if k.is(&mut cx, "BYTE") {
+            let byte = self.unescape(&mut cx, tok, word.slice(2usize, word.len() - 1usize), true);
+            return S::Lit.{ id, kind: S::LitKind::Int, int: byte.byte_or_zero(&mut cx, 0usize) as u64, negative: false, text: word, suffix: Option::Some.(Str::from_static(&mut cx, "u8")), pos: p };
         }
-        if k.is(&cx, "STRING") {
-            return S::Lit.{ id, kind: S::LitKind::Str, int: 0u64, negative: false, text: self.unescape(&cx, tok, word.slice(1usize, word.len() - 1usize), false), suffix: Option::None, pos: p };
+        if k.is(&mut cx, "STRING") {
+            return S::Lit.{ id, kind: S::LitKind::Str, int: 0u64, negative: false, text: self.unescape(&mut cx, tok, word.slice(1usize, word.len() - 1usize), false), suffix: Option::None, pos: p };
         }
-        S::Lit.{ id, kind: S::LitKind::Bool, int: if k.is(&cx, "true") { 1u64 } else { 0u64 }, negative: false, text: word, suffix: Option::None, pos: p }
+        S::Lit.{ id, kind: S::LitKind::Bool, int: if k.is(&mut cx, "true") { 1u64 } else { 0u64 }, negative: false, text: word, suffix: Option::None, pos: p }
     }
 
-    fn fstring_text(self, &cx: Domain!['k]) -> Str['k] {
-        let tok = self.expect(&cx, "FSTRING_TEXT");
-        self.unescape(&cx, tok, tok.text, false)
+    fn fstring_text(self, &mut cx: Domain!['k]) -> Str['k] {
+        let tok = self.expect(&mut cx, "FSTRING_TEXT");
+        self.unescape(&mut cx, tok, tok.text, false)
     }
 
     // The bytes `raw`, the inside of `tok`, stands for, with `\n`, `\t`, `\r`, `\0`, `\\`, `\'`, `\"` and
     // `\xHH`. A string is UTF-8, so its `\xHH` is ASCII; a byte literal's (`byte`) is any byte, and its
     // one character is ASCII.
-    fn unescape(self, &cx: Domain!['k], tok: Tok['k], raw: Str['k], byte: bool) -> Str['k] {
-        var out = Buffer!::new();
-        var i = 0usize;
+    fn unescape(self, &mut cx: Domain!['k], tok: Tok['k], raw: Str['k], byte: bool) -> Str['k] {
+        let mut out = Buffer!::new();
+        let mut i = 0usize;
         while i < raw.len() {
-            let b = raw.byte_or_zero(&cx, i);
+            let b = raw.byte_or_zero(&mut cx, i);
             if b != b'\\' {
                 if byte && b > 127u8 {
-                    self.error(&cx, tok, Str::from_static(&cx, "a byte literal's character is ASCII; write any other byte as \\xHH"));
+                    self.error(&mut cx, tok, Str::from_static(&mut cx, "a byte literal's character is ASCII; write any other byte as \\xHH"));
                 }
                 out = out.write_byte(b);
                 i = i + 1usize;
-            } else if raw.byte_or_zero(&cx, i + 1usize) == b'x' {
-                let high = raw.byte_or_zero(&cx, i + 2usize);
-                let low = raw.byte_or_zero(&cx, i + 3usize);
+            } else if raw.byte_or_zero(&mut cx, i + 1usize) == b'x' {
+                let high = raw.byte_or_zero(&mut cx, i + 2usize);
+                let low = raw.byte_or_zero(&mut cx, i + 3usize);
                 if !is_hex_digit(high) || !is_hex_digit(low) {
-                    self.error(&cx, tok, Str::from_static(&cx, "invalid \\x escape: \\x takes two hex digits"));
+                    self.error(&mut cx, tok, Str::from_static(&mut cx, "invalid \\x escape: \\x takes two hex digits"));
                 }
                 let value = hex_value(high) * 16u8 + hex_value(low);
                 if !byte && value > 127u8 {
-                    self.error(&cx, tok, f"\\x{raw.slice(i + 2usize, i + 4usize)} is not ASCII; a string's \\x escape is at most \\x7f".write(&cx, Buffer!::new()).save(&cx));
+                    self.error(&mut cx, tok, f"\\x{raw.slice(i + 2usize, i + 4usize)} is not ASCII; a string's \\x escape is at most \\x7f".write(&mut cx, Buffer!::new()).save(&mut cx));
                 }
                 out = out.write_byte(value);
                 i = i + 4usize;
             } else {
-                let c = raw.byte_or_zero(&cx, i + 1usize);
+                let c = raw.byte_or_zero(&mut cx, i + 1usize);
                 let escaped = if c == b'n' {
                     b'\n'
                 } else if c == b't' {
@@ -1878,21 +1888,21 @@ impl Parser['k] {
                     c
                 } else {
                     // the whole character after the `\`
-                    var end = i + 2usize;
-                    while end < raw.len() && (raw.byte_or_zero(&cx, end) & 192u8) == 128u8 {
+                    let mut end = i + 2usize;
+                    while end < raw.len() && (raw.byte_or_zero(&mut cx, end) & 192u8) == 128u8 {
                         end = end + 1usize;
                     }
-                    self.error(&cx, tok, Buffer!::new().put("unknown escape \\").write(&cx, raw.slice(i + 1usize, end)).save(&cx))
+                    self.error(&mut cx, tok, Buffer!::new().put("unknown escape \\").write(&mut cx, raw.slice(i + 1usize, end)).save(&mut cx))
                 };
                 out = out.write_byte(escaped);
                 i = i + 2usize;
             }
         }
-        out.save(&cx)
+        out.save(&mut cx)
     }
 
-    fn error(self, &cx: Domain!['k], tok: Tok['k], message: Str['k]) -> ! {
-        fail(&cx, f"{self.file}:{tok.line}:{tok.col}: {message}".write(&cx, Buffer!::new()).save(&cx))
+    fn error(self, &mut cx: Domain!['k], tok: Tok['k], message: Str['k]) -> ! {
+        fail(&mut cx, f"{self.file}:{tok.line}:{tok.col}: {message}".write(&mut cx, Buffer!::new()).save(&mut cx))
     }
 }
 
@@ -1903,23 +1913,23 @@ fn hex_value(b: u8) -> u8 {
 
 // The left side of `=`: a name, then fields and tuple elements (`x`, `self.n`, `(p.0).1`).
 forall 'k.
-fn assignable(&cx: Domain!['k], e: Expr['k]) -> bool {
+fn assignable(&mut cx: Domain!['k], e: Expr['k]) -> bool {
     match e {
-        Path(p) => p.segments.len(&cx) == 1usize && p.segments.at(&cx, 0usize).args.is_empty(&cx),
-        Field(f) => assignable(&cx, f.value.copy(&cx)),
-        Index(i) => assignable(&cx, i.value.copy(&cx)),
+        Path(p) => p.segments.len(&mut cx) == 1usize && p.segments.at(&mut cx, 0usize).args.is_empty(&mut cx),
+        Field(f) => assignable(&mut cx, f.value.copy(&mut cx)),
+        Index(i) => assignable(&mut cx, i.value.copy(&mut cx)),
         _ => false,
     }
 }
 
 forall 'k.
-fn split_int_suffix(&cx: Domain!['k], word: Str['k]) -> (Str['k], Option[Str['k]]) {
-    let suffixes = ArenaVec::split(&cx, Str::from_static(&cx, "isize usize i8 i16 i32 i64 u8 u16 u32 u64"), Str::from_static(&cx, " "));
-    var k = 0usize;
-    var found = Option::None;
-    while found.is_none() && k < suffixes.len(&cx) {
-        if word.ends_with(&cx, suffixes.at(&cx, k)) {
-            found = Option::Some.(suffixes.at(&cx, k));
+fn split_int_suffix(&mut cx: Domain!['k], word: Str['k]) -> (Str['k], Option[Str['k]]) {
+    let suffixes = ArenaVec::split(&mut cx, Str::from_static(&mut cx, "isize usize i8 i16 i32 i64 u8 u16 u32 u64"), Str::from_static(&mut cx, " "));
+    let mut k = 0usize;
+    let mut found = Option::None;
+    while found.is_none() && k < suffixes.len(&mut cx) {
+        if word.ends_with(&mut cx, suffixes.at(&mut cx, k)) {
+            found = Option::Some.(suffixes.at(&mut cx, k));
         }
         k = k + 1usize;
     }
@@ -1930,29 +1940,29 @@ fn split_int_suffix(&cx: Domain!['k], word: Str['k]) -> (Str['k], Option[Str['k]
 }
 
 forall 'k.
-fn without_underscores(&cx: Domain!['k], word: Str['k]) -> Str['k] {
-    var out = Buffer!::new();
-    var i = 0usize;
+fn without_underscores(&mut cx: Domain!['k], word: Str['k]) -> Str['k] {
+    let mut out = Buffer!::new();
+    let mut i = 0usize;
     while i < word.len() {
-        if word.byte_or_zero(&cx, i) != b'_' {
-            out = out.write_byte(word.byte_or_zero(&cx, i));
+        if word.byte_or_zero(&mut cx, i) != b'_' {
+            out = out.write_byte(word.byte_or_zero(&mut cx, i));
         }
         i = i + 1usize;
     }
-    out.save(&cx)
+    out.save(&mut cx)
 }
 
 // The value of decimal, `0x`, `0o` or `0b` digits; false when it does not fit in 64 bits.
 forall 'k.
-fn int_value(&cx: Domain!['k], word: Str['k]) -> (u64, bool) {
-    let digits = without_underscores(&cx, word);
-    let base = if digits.starts_with(&cx, Str::from_static(&cx, "0x")) { 16u64 } else if digits.starts_with(&cx, Str::from_static(&cx, "0o")) { 8u64 } else if digits.starts_with(&cx, Str::from_static(&cx, "0b")) { 2u64 } else { 10u64 };
+fn int_value(&mut cx: Domain!['k], word: Str['k]) -> (u64, bool) {
+    let digits = without_underscores(&mut cx, word);
+    let base = if digits.starts_with(&mut cx, Str::from_static(&mut cx, "0x")) { 16u64 } else if digits.starts_with(&mut cx, Str::from_static(&mut cx, "0o")) { 8u64 } else if digits.starts_with(&mut cx, Str::from_static(&mut cx, "0b")) { 2u64 } else { 10u64 };
     let body = if base == 10u64 { digits } else { digits.skip(2usize) };
-    var value = 0u64;
-    var ok = true;
-    var i = 0usize;
+    let mut value = 0u64;
+    let mut ok = true;
+    let mut i = 0usize;
     while i < body.len() {
-        let b = body.byte_or_zero(&cx, i);
+        let b = body.byte_or_zero(&mut cx, i);
         let d = if b >= b'0' && b <= b'9' { (b - b'0') as u64 } else if b >= b'a' && b <= b'f' { (b - b'a') as u64 + 10u64 } else { (b - b'A') as u64 + 10u64 };
         if value > (18446744073709551615u64 - d) / base {
             ok = false;

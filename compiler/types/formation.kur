@@ -20,16 +20,16 @@ use std::option::Option;
 
 // Componentwise subterms, with at least one strict component.
 forall 'k.
-fn nominal_descent(&cx: Domain!['k], args: ArenaVec[Type['k], 'k], previous: ArenaVec[Type['k], 'k]) -> bool {
-    if args.len(&cx) != previous.len(&cx) {
+fn nominal_descent(&mut cx: Domain!['k], args: ArenaVec[Type['k], 'k], previous: ArenaVec[Type['k], 'k]) -> bool {
+    if args.len(&mut cx) != previous.len(&mut cx) {
         return false;
     }
-    var all = true;
-    var any = false;
-    var i = 0usize;
-    while i < args.len(&cx) {
-        let strict = strict_subterm(&cx, args.at(&cx, i), previous.at(&cx, i));
-        all = all && (equal(&cx, args.at(&cx, i), previous.at(&cx, i)) || strict);
+    let mut all = true;
+    let mut any = false;
+    let mut i = 0usize;
+    while i < args.len(&mut cx) {
+        let strict = strict_subterm(&mut cx, args.at(&mut cx, i), previous.at(&mut cx, i));
+        all = all && (equal(&mut cx, args.at(&mut cx, i), previous.at(&mut cx, i)) || strict);
         any = any || strict;
         i = i + 1usize;
     }
@@ -38,29 +38,29 @@ fn nominal_descent(&cx: Domain!['k], args: ArenaVec[Type['k], 'k], previous: Are
 
 // A reference to one brand, respecting nested brand binders.
 forall 'k.
-fn brand_occurs(&cx: Domain!['k], ty: Type['k], label: Str['k]) -> bool {
+fn brand_occurs(&mut cx: Domain!['k], ty: Type['k], label: Str['k]) -> bool {
     let unit = match ty {
         Skolem(found) => {
-            return found.eq(&cx, label);
+            return found.eq(&mut cx, label);
         },
         Exists(binders, _body) => {
-            if binders.contains(&cx, label) {
+            if binders.contains(&mut cx, label) {
                 return false;
             }
         },
         _ => (),
     };
-    any_type_child(&cx, ty, |&cx, child: Type['k]| brand_occurs(&cx, child, label))
+    any_type_child(&mut cx, ty, |&mut cx, child: Type['k]| brand_occurs(&mut cx, child, label))
 }
 
 // Unfolding a declaration can rename even a binder under a pointer. Keep that unfolding
 // on the ordinary path so it still draws the same fresh names.
 forall 'k.
-fn has_layout_binder(&cx: Domain!['k], ty: Type['k]) -> bool {
+fn has_layout_binder(&mut cx: Domain!['k], ty: Type['k]) -> bool {
     match ty {
         Exists(_names, _body) => true,
         Foreach(_f) => true,
-        _ => any_type_child(&cx, ty, |&cx, child: Type['k]| has_layout_binder(&cx, child)),
+        _ => any_type_child(&mut cx, ty, |&mut cx, child: Type['k]| has_layout_binder(&mut cx, child)),
     }
 }
 
@@ -68,7 +68,7 @@ fn has_layout_binder(&cx: Domain!['k], ty: Type['k]) -> bool {
 // assumptions and module of the declaration being formed. The assertion checker provides one.
 forall D, 'k.
 trait Discharge {
-    fn discharge_premise(discharger: D, &cx: Domain!['k], premise: Premise['k], env: ArenaMap[Str['k], Kind, 'k], premises: ArenaVec[Premise['k], 'k], home: Option[ModuleId['k]]) -> bool;
+    fn discharge_premise(discharger: D, &mut cx: Domain!['k], premise: Premise['k], env: ArenaMap[Str['k], Kind, 'k], premises: ArenaVec[Premise['k], 'k], home: Option[ModuleId['k]]) -> bool;
 }
 
 // A formation that discharges nothing: its `discharge` stays none.
@@ -78,7 +78,7 @@ exposed struct NoDischarge {
 
 forall 'k.
 instance Discharge[NoDischarge, 'k] {
-    fn discharge_premise(discharger: NoDischarge, &cx: Domain!['k], premise: Premise['k], env: ArenaMap[Str['k], Kind, 'k], premises: ArenaVec[Premise['k], 'k], home: Option[ModuleId['k]]) -> bool {
+    fn discharge_premise(discharger: NoDischarge, &mut cx: Domain!['k], premise: Premise['k], env: ArenaMap[Str['k], Kind, 'k], premises: ArenaVec[Premise['k], 'k], home: Option[ModuleId['k]]) -> bool {
         false
     }
 }
@@ -107,9 +107,9 @@ exposed struct Formation {
 }
 
 forall 'k.
-fn with_kind(&cx: Domain!['k], env: ArenaMap[Str['k], Kind, 'k], name: Str['k], kind: Kind) -> ArenaMap[Str['k], Kind, 'k] {
-    let out = env.clone(&cx);
-    out.insert(&cx, name, kind);
+fn with_kind(&mut cx: Domain!['k], env: ArenaMap[Str['k], Kind, 'k], name: Str['k], kind: Kind) -> ArenaMap[Str['k], Kind, 'k] {
+    let out = env.clone(&mut cx);
+    out.insert(&mut cx, name, kind);
     out
 }
 
@@ -119,22 +119,22 @@ fn is_brand(kind: Kind) -> bool {
 
 // The arguments of `premises`, in order.
 forall 'k.
-fn premise_args(&cx: Domain!['k], premises: ArenaVec[Premise['k], 'k]) -> ArenaVec[Type['k], 'k] {
-    let out: ArenaVec[Type['k], 'k] = ArenaVec::new(&cx);
-    var i = 0usize;
-    while i < premises.len(&cx) {
-        out.append(&cx, premises.at(&cx, i).args);
+fn premise_args(&mut cx: Domain!['k], premises: ArenaVec[Premise['k], 'k]) -> ArenaVec[Type['k], 'k] {
+    let out: ArenaVec[Type['k], 'k] = ArenaVec::new(&mut cx);
+    let mut i = 0usize;
+    while i < premises.len(&mut cx) {
+        out.append(&mut cx, premises.at(&mut cx, i).args);
         i = i + 1usize;
     }
     out
 }
 
 forall 'k.
-fn params_of(&cx: Domain!['k], names: ArenaVec[Str['k], 'k], kind: Kind) -> ArenaVec[Param['k], 'k] {
-    let out: ArenaVec[Param['k], 'k] = ArenaVec::new(&cx);
-    var i = 0usize;
-    while i < names.len(&cx) {
-        out.push(&cx, Param.{ name: names.at(&cx, i), kind });
+fn params_of(&mut cx: Domain!['k], names: ArenaVec[Str['k], 'k], kind: Kind) -> ArenaVec[Param['k], 'k] {
+    let out: ArenaVec[Param['k], 'k] = ArenaVec::new(&mut cx);
+    let mut i = 0usize;
+    while i < names.len(&mut cx) {
+        out.push(&mut cx, Param.{ name: names.at(&mut cx, i), kind });
         i = i + 1usize;
     }
     out
@@ -143,242 +143,249 @@ fn params_of(&cx: Domain!['k], names: ArenaVec[Str['k], 'k], kind: Kind) -> Aren
 
 forall D, 'k where Copy[D], Discharge[D, 'k].
 impl Formation[D, 'k] {
-    fn new(&cx: Domain!['k], program: Program['k], counter: Fresh['k]) -> Formation[D, 'k] {
+    fn new(&mut cx: Domain!['k], program: Program['k], counter: Fresh['k]) -> Formation[D, 'k] {
         Formation.{
             program,
-            types: Types::new(&cx, program, counter),
-            nominals: ArenaMap::new(&cx),
-            pos: ref_in(&cx, no_pos()),
-            discharge: ref_in(&cx, Option::None),
-            premises: ref_in(&cx, ArenaVec::new(&cx)),
-            home: ref_in(&cx, Option::None),
-            active: ArenaVec::new(&cx),
-            opened: ArenaVec::new(&cx),
-            reporter: ref_in(&cx, Option::None),
-            declaration: ref_in(&cx, Option::None),
-            sizes: ref_in(&cx, true),
+            types: Types::new(&mut cx, program, counter),
+            nominals: ArenaMap::new(&mut cx),
+            pos: ref_in(&mut cx, no_pos()),
+            discharge: ref_in(&mut cx, Option::None),
+            premises: ref_in(&mut cx, ArenaVec::new(&mut cx)),
+            home: ref_in(&mut cx, Option::None),
+            active: ArenaVec::new(&mut cx),
+            opened: ArenaVec::new(&mut cx),
+            reporter: ref_in(&mut cx, Option::None),
+            declaration: ref_in(&mut cx, Option::None),
+            sizes: ref_in(&mut cx, true),
         }
     }
 
-    fn fail(self, &cx: Domain!['k], message: Str['k]) -> ! {
-        let full = match self.declaration.copy(&cx) {
-            Some(name) => f"type formation: {message} in type {name}".write(&cx, Buffer!::new()).save(&cx),
-            None => Buffer!::new().put("type formation: ").write(&cx, message).save(&cx),
+    fn fail(self, &mut cx: Domain!['k], message: Str['k]) -> ! {
+        let full = match self.declaration.copy(&mut cx) {
+            Some(name) => f"type formation: {message} in type {name}".write(&mut cx, Buffer!::new()).save(&mut cx),
+            None => Buffer!::new().put("type formation: ").write(&mut cx, message).save(&mut cx),
         };
-        match self.reporter.copy(&cx) {
-            Some(r) => r.fail(&cx, full, self.pos.copy(&cx)),
-            None => kurs_error(&cx, full, self.pos.copy(&cx)),
+        match self.reporter.copy(&mut cx) {
+            Some(r) => r.fail(&mut cx, full, self.pos.copy(&mut cx)),
+            None => kurs_error(&mut cx, full, self.pos.copy(&mut cx)),
         }
     }
 
-    fn fail_static(self, &cx: Domain!['k], message: Str['static]) -> ! {
-        self.fail(&cx, Str::from_static(&cx, message))
+    fn fail_static(self, &mut cx: Domain!['k], message: Str['static]) -> ! {
+        self.fail(&mut cx, Str::from_static(&mut cx, message))
     }
 
-    fn extend(self, &cx: Domain!['k], env: ArenaMap[Str['k], Kind, 'k], params: ArenaVec[Param['k], 'k]) -> ArenaMap[Str['k], Kind, 'k] {
-        let names: ArenaSet[Str['k], 'k] = ArenaSet::new(&cx);
-        var i = 0usize;
-        while i < params.len(&cx) {
-            names.insert(&cx, params.at(&cx, i).name);
+    fn extend(self, &mut cx: Domain!['k], env: ArenaMap[Str['k], Kind, 'k], params: ArenaVec[Param['k], 'k]) -> ArenaMap[Str['k], Kind, 'k] {
+        let names: ArenaSet[Str['k], 'k] = ArenaSet::new(&mut cx);
+        let mut i = 0usize;
+        while i < params.len(&mut cx) {
+            names.insert(&mut cx, params.at(&mut cx, i).name);
             i = i + 1usize;
         }
-        if names.len(&cx) != params.len(&cx) {
-            self.fail_static(&cx, "duplicate parameter");
+        if names.len(&mut cx) != params.len(&mut cx) {
+            self.fail_static(&mut cx, "duplicate parameter");
         }
-        if names.contains(&cx, Str::from_static(&cx, "static")) {
-            self.fail_static(&cx, "static is not a parameter name");
+        if names.contains(&mut cx, Str::from_static(&mut cx, "static")) {
+            self.fail_static(&mut cx, "static is not a parameter name");
         }
         // A parameter is a variable everywhere, but a name a declaration also has would read as that
         // declaration wherever a type is unfolded.
-        var d = 0usize;
-        while d < params.len(&cx) {
-            let name = params.at(&cx, d).name;
-            if self.program.types.contains(&cx, name) {
-                self.fail(&cx, Buffer!::new().write(&cx, name).put(" is a declared type, not a parameter name").save(&cx));
+        let mut d = 0usize;
+        while d < params.len(&mut cx) {
+            let name = params.at(&mut cx, d).name;
+            if self.program.types.contains(&mut cx, name) {
+                self.fail(&mut cx, Buffer!::new().write(&mut cx, name).put(" is a declared type, not a parameter name").save(&mut cx));
             }
             d = d + 1usize;
         }
         // A `Kind` is one of the three kinds by construction.
-        let out = env.clone(&cx);
-        var j = 0usize;
-        while j < params.len(&cx) {
-            out.insert(&cx, params.at(&cx, j).name, params.at(&cx, j).kind);
+        let out = env.clone(&mut cx);
+        let mut j = 0usize;
+        while j < params.len(&mut cx) {
+            out.insert(&mut cx, params.at(&mut cx, j).name, params.at(&mut cx, j).kind);
             j = j + 1usize;
         }
         out
     }
 
-    fn fits(self, &cx: Domain!['k], ty: Type['k], want: Kind, env: ArenaMap[Str['k], Kind, 'k]) {
-        let got = self.kind(&cx, ty, env);
+    fn fits(self, &mut cx: Domain!['k], ty: Type['k], want: Kind, env: ArenaMap[Str['k], Kind, 'k]) {
+        let got = self.kind(&mut cx, ty, env);
         if is_brand(got) != is_brand(want) {
-            self.fail(&cx, Buffer!::new().put("expected ").write(&cx, kind_name(&cx, want)).put(" argument").save(&cx));
+            self.fail(&mut cx, Buffer!::new().put("expected ").write(&mut cx, kind_name(&mut cx, want)).put(" argument").save(&mut cx));
         }
-        if C::same_kind(want, Kind::Copy) && !self.types.is_copy(&cx, ty, env) {
-            self.fail_static(&cx, "expected Copy argument");
+        if C::same_kind(want, Kind::Copy) && !self.types.is_copy(&mut cx, ty, env) {
+            self.fail_static(&mut cx, "expected Copy argument");
         }
     }
 
-    fn arguments(self, &cx: Domain!['k], params: ArenaVec[Param['k], 'k], args: ArenaVec[Type['k], 'k], env: ArenaMap[Str['k], Kind, 'k]) {
-        if params.len(&cx) != args.len(&cx) {
-            self.fail_static(&cx, "wrong number of type arguments");
+    fn arguments(self, &mut cx: Domain!['k], params: ArenaVec[Param['k], 'k], args: ArenaVec[Type['k], 'k], env: ArenaMap[Str['k], Kind, 'k]) {
+        if params.len(&mut cx) != args.len(&mut cx) {
+            self.fail_static(&mut cx, "wrong number of type arguments");
         }
-        var i = 0usize;
-        while i < params.len(&cx) {
-            let param = params.at(&cx, i);
-            let arg = args.at(&cx, i);
-            self.fits(&cx, arg, param.kind, env);
+        let mut i = 0usize;
+        while i < params.len(&mut cx) {
+            let param = params.at(&mut cx, i);
+            let arg = args.at(&mut cx, i);
+            self.fits(&mut cx, arg, param.kind, env);
             i = i + 1usize;
         }
     }
 
-    fn premise(self, &cx: Domain!['k], premise: Premise['k], env: ArenaMap[Str['k], Kind, 'k]) {
-        let params = if premise.trait_name.is(&cx, "Exposed") || premise.trait_name.is(&cx, "Sized") {
-            ArenaVec::one(&cx, Param.{ name: Str::from_static(&cx, "T"), kind: Kind::Any })
+    fn premise(self, &mut cx: Domain!['k], premise: Premise['k], env: ArenaMap[Str['k], Kind, 'k]) {
+        let params = if premise.trait_name.is(&mut cx, "Exposed") || premise.trait_name.is(&mut cx, "Sized") {
+            ArenaVec::one(&mut cx, Param.{ name: Str::from_static(&mut cx, "T"), kind: Kind::Any })
         } else {
-            match self.program.traits.get(&cx, premise.trait_name) {
-                Some(t) => self.trait_params(&cx, t),
-                None => self.fail(&cx, Buffer!::new().put("unknown trait ").write(&cx, premise.trait_name).save(&cx)),
+            match self.program.traits.get(&mut cx, premise.trait_name) {
+                Some(t) => self.trait_params(&mut cx, t),
+                None => self.fail(&mut cx, Buffer!::new().put("unknown trait ").write(&mut cx, premise.trait_name).save(&mut cx)),
             }
         };
-        self.arguments(&cx, params, premise.args, env);
+        self.arguments(&mut cx, params, premise.args, env);
     }
 
-    fn trait_params(self, &cx: Domain!['k], t: Trait['k]) -> ArenaVec[Param['k], 'k] {
-        let kinds: ArenaVec[Kind, 'k] = if t.param_kinds.is_empty(&cx) {
-            let all: ArenaVec[Kind, 'k] = ArenaVec::new(&cx);
-            var i = 0usize;
-            while i < t.params.len(&cx) {
-                all.push(&cx, Kind::Any);
+    fn trait_params(self, &mut cx: Domain!['k], t: Trait['k]) -> ArenaVec[Param['k], 'k] {
+        let kinds: ArenaVec[Kind, 'k] = if t.param_kinds.is_empty(&mut cx) {
+            let all: ArenaVec[Kind, 'k] = ArenaVec::new(&mut cx);
+            let mut i = 0usize;
+            while i < t.params.len(&mut cx) {
+                all.push(&mut cx, Kind::Any);
                 i = i + 1usize;
             }
             all
         } else {
             t.param_kinds
         };
-        if kinds.len(&cx) != t.params.len(&cx) {
-            self.fail_static(&cx, "trait parameter kinds disagree");
+        if kinds.len(&mut cx) != t.params.len(&mut cx) {
+            self.fail_static(&mut cx, "trait parameter kinds disagree");
         }
-        let out: ArenaVec[Param['k], 'k] = ArenaVec::new(&cx);
-        var j = 0usize;
-        while j < kinds.len(&cx) {
-            out.push(&cx, Param.{ name: t.params.at(&cx, j), kind: kinds.at(&cx, j) });
+        let out: ArenaVec[Param['k], 'k] = ArenaVec::new(&mut cx);
+        let mut j = 0usize;
+        while j < kinds.len(&mut cx) {
+            out.push(&mut cx, Param.{ name: t.params.at(&mut cx, j), kind: kinds.at(&mut cx, j) });
             j = j + 1usize;
         }
         out
     }
 
     // Validate structure and distinguish brands from values; fits refines Copy.
-    fn kind(self, &cx: Domain!['k], ty: Type['k], env: ArenaMap[Str['k], Kind, 'k]) -> Kind {
+    fn kind(self, &mut cx: Domain!['k], ty: Type['k], env: ArenaMap[Str['k], Kind, 'k]) -> Kind {
         match ty {
             Skolem(label) => {
-                let in_scope = match env.get(&cx, label) {
+                let in_scope = match env.get(&mut cx, label) {
                     Some(k) => is_brand(k),
                     None => false,
                 };
                 if !in_scope {
-                    self.fail(&cx, f"brand {label} is not in scope".write(&cx, Buffer!::new()).save(&cx));
+                    self.fail(&mut cx, f"brand {label} is not in scope".write(&mut cx, Buffer!::new()).save(&mut cx));
                 }
                 return Kind::Brand;
             },
             Named(name, args) => {
-                if self.named(&cx, name, args, env) {
+                if self.named(&mut cx, name, args, env) {
                     return Kind::Any;
                 }
             },
             Brand(brand) => {
-                self.fits(&cx, brand.copy(&cx), Kind::Brand, env);
+                self.fits(&mut cx, brand.copy(&mut cx), Kind::Brand, env);
                 return Kind::Any;
             },
             Exists(binders, body) => {
-                if binders.is_empty(&cx) {
-                    self.fail_static(&cx, "existential requires at least one brand binder");
+                if binders.is_empty(&mut cx) {
+                    self.fail_static(&mut cx, "existential requires at least one brand binder");
                 }
-                let inner = self.extend(&cx, env, params_of(&cx, binders, Kind::Brand));
-                let unit = match body.copy(&cx) {
-                    Exists(_b, _t) => self.fail_static(&cx, "nested existential binders must be flattened"),
+                let inner = self.extend(&mut cx, env, params_of(&mut cx, binders, Kind::Brand));
+                let unit = match body.copy(&mut cx) {
+                    Exists(_b, _t) => self.fail_static(&mut cx, "nested existential binders must be flattened"),
                     _ => (),
                 };
-                var i = 0usize;
-                while i < binders.len(&cx) {
-                    if !brand_occurs(&cx, body.copy(&cx), binders.at(&cx, i)) {
-                        self.fail_static(&cx, "existential brand binder is unused");
+                let mut i = 0usize;
+                while i < binders.len(&mut cx) {
+                    if !brand_occurs(&mut cx, body.copy(&mut cx), binders.at(&mut cx, i)) {
+                        self.fail_static(&mut cx, "existential brand binder is unused");
                     }
                     i = i + 1usize;
                 }
-                let mark = self.opened.len(&cx);
-                self.opened.append(&cx, binders);
-                self.fits(&cx, body.copy(&cx), Kind::Any, inner);
-                self.opened.truncate(&cx, mark);
+                let mark = self.opened.len(&mut cx);
+                self.opened.append(&mut cx, binders);
+                self.fits(&mut cx, body.copy(&mut cx), Kind::Any, inner);
+                self.opened.truncate(&mut cx, mark);
             },
             Foreach(f) => {
-                self.fits(&cx, f.source.copy(&cx), Kind::Any, env);
+                self.fits(&mut cx, f.source.copy(&mut cx), Kind::Any, env);
                 // The type has an expansion only if every component is a pointer for `*F` to match,
                 // and it must have one at every instantiation: a source whose shape is decided shows
                 // its pointers as written. Where a type parameter decides it, the walk asks for an
                 // explicit pointer.
-                if f.indirect && self.types.rows_fixed(&cx, f.source.copy(&cx), true, env) && !self.types.pattern_available(&cx, f) {
-                    self.fail(&cx, f"foreach *{f.binder} needs a source written with pointer components".write(&cx, Buffer!::new()).save(&cx));
+                if f.indirect && self.types.rows_fixed(&mut cx, f.source.copy(&mut cx), true, env) && !self.types.pattern_available(&mut cx, f) {
+                    self.fail(&mut cx, f"foreach *{f.binder} needs a source written with pointer components".write(&mut cx, Buffer!::new()).save(&mut cx));
                 }
-                let names = ArenaVec::one(&cx, f.binder);
-                let mark = self.opened.len(&cx);
-                self.opened.append(&cx, names);
-                self.fits(&cx, f.body.copy(&cx), Kind::Any, self.extend(&cx, env, params_of(&cx, names, Kind::Any)));
-                self.opened.truncate(&cx, mark);
-                match check_written_type(&cx, self.program, self.types.counter, ty, with_names(&cx, ArenaSet::new(&cx), env.keys(&cx))) {
+                let names = ArenaVec::one(&mut cx, f.binder);
+                let mark = self.opened.len(&mut cx);
+                self.opened.append(&mut cx, names);
+                self.fits(&mut cx, f.body.copy(&mut cx), Kind::Any, self.extend(&mut cx, env, params_of(&mut cx, names, Kind::Any)));
+                self.opened.truncate(&mut cx, mark);
+                match check_written_type(&mut cx, self.program, self.types.counter, ty, with_names(&mut cx, ArenaSet::new(&mut cx), env.keys(&mut cx))) {
                     Ok(_u) => (),
-                    Err(message) => self.fail(&cx, message),
+                    Err(message) => self.fail(&mut cx, message),
                 }
             },
             Fn(f) => {
-                var j = 0usize;
-                while j < f.places.len(&cx) {
-                    if f.places.at(&cx, j) >= f.params.len(&cx) {
-                        self.fail_static(&cx, "function place index out of range");
+                let mut j = 0usize;
+                while j < f.places.len(&mut cx) {
+                    if f.places.at(&mut cx, j) >= f.params.len(&mut cx) {
+                        self.fail_static(&mut cx, "function place index out of range");
                     }
                     j = j + 1usize;
                 }
-                var k = 0usize;
-                while k < f.params.len(&cx) {
-                    self.fits(&cx, f.params.at(&cx, k), Kind::Any, env);
+                j = 0usize;
+                while j < f.shared.len(&mut cx) {
+                    if !f.places.contains(&mut cx, f.shared.at(&mut cx, j)) {
+                        self.fail_static(&mut cx, "function place index out of range");
+                    }
+                    j = j + 1usize;
+                }
+                let mut k = 0usize;
+                while k < f.params.len(&mut cx) {
+                    self.fits(&mut cx, f.params.at(&mut cx, k), Kind::Any, env);
                     k = k + 1usize;
                 }
-                self.fits(&cx, f.ret.copy(&cx), Kind::Any, env);
+                self.fits(&mut cx, f.ret.copy(&mut cx), Kind::Any, env);
                 return Kind::Any;
             },
             Prim(name) => {
-                if !C::is_prim(&cx, name) {
-                    self.fail(&cx, Buffer!::new().put("unknown primitive ").write(&cx, name).save(&cx));
+                if !C::is_prim(&mut cx, name) {
+                    self.fail(&mut cx, Buffer!::new().put("unknown primitive ").write(&mut cx, name).save(&mut cx));
                 }
                 return Kind::Any;
             },
-            Struct(fields) => self.components(&cx, ty, fields, env),
+            Struct(fields) => self.components(&mut cx, ty, fields, env),
             Enum(variants) => {
-                if variants.is_empty(&cx) {
-                    self.fail_static(&cx, "an enum has at least one variant");
+                if variants.is_empty(&mut cx) {
+                    self.fail_static(&mut cx, "an enum has at least one variant");
                 }
-                self.components(&cx, ty, variants, env);
+                self.components(&mut cx, ty, variants, env);
             },
             Ptr(inner) => {
-                self.fits(&cx, inner.copy(&cx), Kind::Any, env);
+                self.fits(&mut cx, inner.copy(&mut cx), Kind::Any, env);
                 return Kind::Any;
             },
             NonNull(inner) => {
-                self.fits(&cx, inner.copy(&cx), Kind::Any, env);
+                self.fits(&mut cx, inner.copy(&mut cx), Kind::Any, env);
                 return Kind::Any;
             },
-            Tuple(_elems) => self.children_fit(&cx, ty, env),
+            Tuple(_elems) => self.children_fit(&mut cx, ty, env),
             // A length is never negative: it is unsigned.
             Array(elem, length) => {
                 if length == 0u64 {
-                    self.fail_static(&cx, "an array has at least one element");
+                    self.fail_static(&mut cx, "an array has at least one element");
                 }
-                self.fits(&cx, elem.copy(&cx), Kind::Any, env);
+                self.fits(&mut cx, elem.copy(&mut cx), Kind::Any, env);
             },
             Never => return Kind::Any,
-            _ => self.fail_static(&cx, "unknown type node"),
+            _ => self.fail_static(&mut cx, "unknown type node"),
         }
-        if self.sizes.copy(&cx) {
-            self.sized(&cx, ty);
+        if self.sizes.copy(&mut cx) {
+            self.sized(&mut cx, ty);
         }
         Kind::Any
     }
@@ -386,104 +393,104 @@ impl Formation[D, 'k] {
     // A closed type's size is below 2^64, the target's address space. A type that
     // mentions a parameter is checked at each instantiation: where it is written closed, and in the
     // backend's specializations.
-    fn sized(self, &cx: Domain!['k], ty: Type['k]) {
-        if self.types.oversized(&cx, ty) {
-            self.fail(&cx, Buffer!::new().write(&cx, show(&cx, ty)).put(" is too large: its size is not below 2^64 bytes").save(&cx));
+    fn sized(self, &mut cx: Domain!['k], ty: Type['k]) {
+        if self.types.oversized(&mut cx, ty) {
+            self.fail(&mut cx, Buffer!::new().write(&mut cx, show(&mut cx, ty)).put(" is too large: its size is not below 2^64 bytes").save(&mut cx));
         }
     }
 
-    fn components(self, &cx: Domain!['k], ty: Type['k], members: ArenaVec[C::Member['k], 'k], env: ArenaMap[Str['k], Kind, 'k]) {
-        let names: ArenaSet[Str['k], 'k] = ArenaSet::new(&cx);
-        var i = 0usize;
-        while i < members.len(&cx) {
-            names.insert(&cx, members.at(&cx, i).name);
+    fn components(self, &mut cx: Domain!['k], ty: Type['k], members: ArenaVec[C::Member['k], 'k], env: ArenaMap[Str['k], Kind, 'k]) {
+        let names: ArenaSet[Str['k], 'k] = ArenaSet::new(&mut cx);
+        let mut i = 0usize;
+        while i < members.len(&mut cx) {
+            names.insert(&mut cx, members.at(&mut cx, i).name);
             i = i + 1usize;
         }
-        if names.len(&cx) != members.len(&cx) {
-            self.fail_static(&cx, "duplicate component name");
+        if names.len(&mut cx) != members.len(&mut cx) {
+            self.fail_static(&mut cx, "duplicate component name");
         }
-        self.children_fit(&cx, ty, env);
+        self.children_fit(&mut cx, ty, env);
     }
 
     // Each child of `ty` fits as a value type.
-    fn children_fit(self, &cx: Domain!['k], ty: Type['k], env: ArenaMap[Str['k], Kind, 'k]) {
-        let parts = children(&cx, ty);
-        var i = 0usize;
-        while i < parts.len(&cx) {
-            self.fits(&cx, parts.at(&cx, i), Kind::Any, env);
+    fn children_fit(self, &mut cx: Domain!['k], ty: Type['k], env: ArenaMap[Str['k], Kind, 'k]) {
+        let parts = children(&mut cx, ty);
+        let mut i = 0usize;
+        while i < parts.len(&mut cx) {
+            self.fits(&mut cx, parts.at(&mut cx, i), Kind::Any, env);
             i = i + 1usize;
         }
     }
 
     // Check the arguments and premises. Return whether the declaration already proves the size fits.
-    fn named(self, &cx: Domain!['k], name: Str['k], args: ArenaVec[Type['k], 'k], env: ArenaMap[Str['k], Kind, 'k]) -> bool {
-        let unit = match env.get(&cx, name) {
+    fn named(self, &mut cx: Domain!['k], name: Str['k], args: ArenaVec[Type['k], 'k], env: ArenaMap[Str['k], Kind, 'k]) -> bool {
+        let unit = match env.get(&mut cx, name) {
             Some(k) => {
-                if !args.is_empty(&cx) || is_brand(k) {
-                    self.fail(&cx, Buffer!::new().put("invalid type parameter ").write(&cx, name).save(&cx));
+                if !args.is_empty(&mut cx) || is_brand(k) {
+                    self.fail(&mut cx, Buffer!::new().put("invalid type parameter ").write(&mut cx, name).save(&mut cx));
                 }
                 return false;
             },
             None => (),
         };
-        let (decl, bound) = match self.nominals.get(&cx, name) {
+        let (decl, bound) = match self.nominals.get(&mut cx, name) {
             Some(info) => info,
-            None => match self.program.types.get(&cx, name) {
+            None => match self.program.types.get(&mut cx, name) {
                 Some(d) => (d, Option::None),
-                None => self.fail(&cx, Buffer!::new().put("unknown type ").write(&cx, name).save(&cx)),
+                None => self.fail(&mut cx, Buffer!::new().put("unknown type ").write(&mut cx, name).save(&mut cx)),
             },
         };
-        self.arguments(&cx, decl.params, args, env);
-        let discharger = match self.discharge.copy(&cx) {
+        self.arguments(&mut cx, decl.params, args, env);
+        let discharger = match self.discharge.copy(&mut cx) {
             Some(d) => d,
             None => return bound.is_some(),
         };
-        if decl.premises.is_empty(&cx) {
+        if decl.premises.is_empty(&mut cx) {
             return bound.is_some();
         }
-        var i = 0usize;
-        while i < self.active.len(&cx) {
-            let (n, previous, depth) = self.active.at(&cx, i);
-            if n.eq(&cx, name) && (self.mentions_opened_since(&cx, args, depth) || !nominal_descent(&cx, args, previous)) {
-                self.fail(&cx, f"the premises of {name} require {name} again at arguments that are not smaller".write(&cx, Buffer!::new()).save(&cx));
+        let mut i = 0usize;
+        while i < self.active.len(&mut cx) {
+            let (n, previous, depth) = self.active.at(&mut cx, i);
+            if n.eq(&mut cx, name) && (self.mentions_opened_since(&mut cx, args, depth) || !nominal_descent(&mut cx, args, previous)) {
+                self.fail(&mut cx, f"the premises of {name} require {name} again at arguments that are not smaller".write(&mut cx, Buffer!::new()).save(&mut cx));
             }
             i = i + 1usize;
         }
-        self.active.push(&cx, (name, args, self.opened.len(&cx)));
-        let sub: ArenaMap[Str['k], Type['k], 'k] = ArenaMap::new(&cx);
-        var j = 0usize;
-        while j < decl.params.len(&cx) && j < args.len(&cx) {
-            sub.insert(&cx, decl.params.at(&cx, j).name, args.at(&cx, j));
+        self.active.push(&mut cx, (name, args, self.opened.len(&mut cx)));
+        let sub: ArenaMap[Str['k], Type['k], 'k] = ArenaMap::new(&mut cx);
+        let mut j = 0usize;
+        while j < decl.params.len(&mut cx) && j < args.len(&mut cx) {
+            sub.insert(&mut cx, decl.params.at(&mut cx, j).name, args.at(&mut cx, j));
             j = j + 1usize;
         }
-        var k = 0usize;
-        while k < decl.premises.len(&cx) {
-            let p = decl.premises.at(&cx, k);
-            let required_args: ArenaVec[Type['k], 'k] = ArenaVec::new(&cx);
-            var a = 0usize;
-            while a < p.args.len(&cx) {
-                required_args.push(&cx, subst(&cx, p.args.at(&cx, a), sub, self.types.counter));
+        let mut k = 0usize;
+        while k < decl.premises.len(&mut cx) {
+            let p = decl.premises.at(&mut cx, k);
+            let required_args: ArenaVec[Type['k], 'k] = ArenaVec::new(&mut cx);
+            let mut a = 0usize;
+            while a < p.args.len(&mut cx) {
+                required_args.push(&mut cx, subst(&mut cx, p.args.at(&mut cx, a), sub, self.types.counter));
                 a = a + 1usize;
             }
             let required = Premise.{ trait_name: p.trait_name, args: required_args };
-            self.premise(&cx, required, env);
-            if !Discharge[D, 'k]::discharge_premise(discharger, &cx, required, env, self.premises.copy(&cx), self.home.copy(&cx)) {
-                self.fail(&cx, f"unsatisfied nominal premise {required.trait_name} for {name}".write(&cx, Buffer!::new()).save(&cx));
+            self.premise(&mut cx, required, env);
+            if !Discharge[D, 'k]::discharge_premise(discharger, &mut cx, required, env, self.premises.copy(&mut cx), self.home.copy(&mut cx)) {
+                self.fail(&mut cx, f"unsatisfied nominal premise {required.trait_name} for {name}".write(&mut cx, Buffer!::new()).save(&mut cx));
             }
             k = k + 1usize;
         }
-        let unit = self.active.pop(&cx);
+        let unit = self.active.pop(&mut cx);
         bound.is_some()
     }
 
     // Whether `args` mention a binder opened after the first `depth` of `opened`.
-    fn mentions_opened_since(self, &cx: Domain!['k], args: ArenaVec[Type['k], 'k], depth: usize) -> bool {
-        var a = 0usize;
-        while a < args.len(&cx) {
-            let names = free_names(&cx, args.at(&cx, a));
-            var i = depth;
-            while i < self.opened.len(&cx) {
-                if names.contains(&cx, self.opened.at(&cx, i)) {
+    fn mentions_opened_since(self, &mut cx: Domain!['k], args: ArenaVec[Type['k], 'k], depth: usize) -> bool {
+        let mut a = 0usize;
+        while a < args.len(&mut cx) {
+            let names = free_names(&mut cx, args.at(&mut cx, a));
+            let mut i = depth;
+            while i < self.opened.len(&mut cx) {
+                if names.contains(&mut cx, self.opened.at(&mut cx, i)) {
                     return true;
                 }
                 i = i + 1usize;
@@ -496,152 +503,152 @@ impl Formation[D, 'k] {
     // A package type binds no brand in scope where it is written, which `env`
     // holds, nor one an enclosing package binds. A type the checker derives, as by unfolding a
     // declaration, was checked where it is written.
-    fn written(self, &cx: Domain!['k], types: ArenaVec[Type['k], 'k], env: ArenaMap[Str['k], Kind, 'k]) {
-        var i = 0usize;
-        while i < types.len(&cx) {
-            self.written_type(&cx, types.at(&cx, i), env);
+    fn written(self, &mut cx: Domain!['k], types: ArenaVec[Type['k], 'k], env: ArenaMap[Str['k], Kind, 'k]) {
+        let mut i = 0usize;
+        while i < types.len(&mut cx) {
+            self.written_type(&mut cx, types.at(&mut cx, i), env);
             i = i + 1usize;
         }
     }
 
-    fn written_type(self, &cx: Domain!['k], ty: Type['k], env: ArenaMap[Str['k], Kind, 'k]) {
+    fn written_type(self, &mut cx: Domain!['k], ty: Type['k], env: ArenaMap[Str['k], Kind, 'k]) {
         match ty {
             Exists(binders, body) => {
-                var b = 0usize;
-                while b < binders.len(&cx) {
-                    let shadows = match env.get(&cx, binders.at(&cx, b)) {
+                let mut b = 0usize;
+                while b < binders.len(&mut cx) {
+                    let shadows = match env.get(&mut cx, binders.at(&mut cx, b)) {
                         Some(k) => is_brand(k),
                         None => false,
                     };
                     if shadows {
-                        self.fail_static(&cx, "an existential brand binder shadows a brand in scope");
+                        self.fail_static(&mut cx, "an existential brand binder shadows a brand in scope");
                     }
                     b = b + 1usize;
                 }
-                self.written_type(&cx, body.copy(&cx), self.extend(&cx, env, params_of(&cx, binders, Kind::Brand)));
+                self.written_type(&mut cx, body.copy(&mut cx), self.extend(&mut cx, env, params_of(&mut cx, binders, Kind::Brand)));
             },
             Fn(f) => {
-                self.written(&cx, f.params, env);
-                self.written_type(&cx, f.ret.copy(&cx), env);
+                self.written(&mut cx, f.params, env);
+                self.written_type(&mut cx, f.ret.copy(&mut cx), env);
             },
             _ => {
-                let unit = any_type_child(&cx, ty, |&cx, child: Type['k]| {
-                    self.written_type(&cx, child, env);
+                let unit = any_type_child(&mut cx, ty, |&mut cx, child: Type['k]| {
+                    self.written_type(&mut cx, child, env);
                     false
                 });
             },
         };
     }
 
-    fn enter_function(self, &cx: Domain!['k], fun: Fun['k], premises: ArenaVec[Premise['k], 'k]) {
-        self.pos.set(&cx, fun.pos);
-        self.home.set(&cx, fun.home);
-        self.premises.set(&cx, premises.concat(&cx, fun.premises));
+    fn enter_function(self, &mut cx: Domain!['k], fun: Fun['k], premises: ArenaVec[Premise['k], 'k]) {
+        self.pos.set(&mut cx, fun.pos);
+        self.home.set(&mut cx, fun.home);
+        self.premises.set(&mut cx, premises.concat(&mut cx, fun.premises));
     }
 
-    fn function(self, &cx: Domain!['k], fun: Fun['k], outer: ArenaVec[Param['k], 'k], premises: ArenaVec[Premise['k], 'k]) {
-        self.enter_function(&cx, fun, premises);
-        let all_premises = self.premises.copy(&cx);
-        let params = outer.concat(&cx, fun.params);
-        let env = self.extend(&cx, with_kind(&cx, ArenaMap::new(&cx), Str::from_static(&cx, "static"), Kind::Brand), params);
-        var i = 0usize;
-        while i < all_premises.len(&cx) {
-            self.premise(&cx, all_premises.at(&cx, i), env);
-            self.written(&cx, all_premises.at(&cx, i).args, env);
+    fn function(self, &mut cx: Domain!['k], fun: Fun['k], outer: ArenaVec[Param['k], 'k], premises: ArenaVec[Premise['k], 'k]) {
+        self.enter_function(&mut cx, fun, premises);
+        let all_premises = self.premises.copy(&mut cx);
+        let params = outer.concat(&mut cx, fun.params);
+        let env = self.extend(&mut cx, with_kind(&mut cx, ArenaMap::new(&mut cx), Str::from_static(&mut cx, "static"), Kind::Brand), params);
+        let mut i = 0usize;
+        while i < all_premises.len(&mut cx) {
+            self.premise(&mut cx, all_premises.at(&mut cx, i), env);
+            self.written(&mut cx, all_premises.at(&mut cx, i).args, env);
             i = i + 1usize;
         }
-        var j = 0usize;
-        while j < fun.ptypes.len(&cx) {
-            self.fits(&cx, fun.ptypes.at(&cx, j), Kind::Any, env);
+        let mut j = 0usize;
+        while j < fun.ptypes.len(&mut cx) {
+            self.fits(&mut cx, fun.ptypes.at(&mut cx, j), Kind::Any, env);
             j = j + 1usize;
         }
-        self.fits(&cx, fun.ret, Kind::Any, env);
-        self.written(&cx, fun.ptypes, env);
-        self.written_type(&cx, fun.ret, env);
-        let generic_brands: ArenaSet[Str['k], 'k] = ArenaSet::new(&cx);
-        var g = 0usize;
-        while g < params.len(&cx) {
-            if is_brand(params.at(&cx, g).kind) {
-                generic_brands.insert(&cx, params.at(&cx, g).name);
+        self.fits(&mut cx, fun.ret, Kind::Any, env);
+        self.written(&mut cx, fun.ptypes, env);
+        self.written_type(&mut cx, fun.ret, env);
+        let generic_brands: ArenaSet[Str['k], 'k] = ArenaSet::new(&mut cx);
+        let mut g = 0usize;
+        while g < params.len(&mut cx) {
+            if is_brand(params.at(&mut cx, g).kind) {
+                generic_brands.insert(&mut cx, params.at(&mut cx, g).name);
             }
             g = g + 1usize;
         }
-        var l = 0usize;
-        while l < fun.locals.len(&cx) {
-            let t = fun.locals.at(&cx, l).ty;
-            let brands = free_brands(&cx, t).keys(&cx);
-            var b = 0usize;
-            while b < brands.len(&cx) {
-                if !generic_brands.contains(&cx, brands.at(&cx, b)) {
-                    self.fail_static(&cx, "local types may mention only function-generic free brands");
+        let mut l = 0usize;
+        while l < fun.locals.len(&mut cx) {
+            let t = fun.locals.at(&mut cx, l).ty;
+            let brands = free_brands(&mut cx, t).keys(&mut cx);
+            let mut b = 0usize;
+            while b < brands.len(&mut cx) {
+                if !generic_brands.contains(&mut cx, brands.at(&mut cx, b)) {
+                    self.fail_static(&mut cx, "local types may mention only function-generic free brands");
                 }
                 b = b + 1usize;
             }
-            self.fits(&cx, t, Kind::Any, env);
-            self.written_type(&cx, t, env);
+            self.fits(&mut cx, t, Kind::Any, env);
+            self.written_type(&mut cx, t, env);
             l = l + 1usize;
         }
-        var n = 0usize;
-        while n < fun.blocks.len(&cx) {
-            self.block(&cx, fun.blocks.at(&cx, n), env);
+        let mut n = 0usize;
+        while n < fun.blocks.len(&mut cx) {
+            self.block(&mut cx, fun.blocks.at(&mut cx, n), env);
             n = n + 1usize;
         }
     }
 
-    fn block(self, &cx: Domain!['k], block: Block['k], env: ArenaMap[Str['k], Kind, 'k]) {
-        self.pos.set(&cx, block.pos);
-        var i = 0usize;
-        while i < block.brands.len(&cx) {
-            let rebinds = match env.get(&cx, block.brands.at(&cx, i)) {
+    fn block(self, &mut cx: Domain!['k], block: Block['k], env: ArenaMap[Str['k], Kind, 'k]) {
+        self.pos.set(&mut cx, block.pos);
+        let mut i = 0usize;
+        while i < block.brands.len(&mut cx) {
+            let rebinds = match env.get(&mut cx, block.brands.at(&mut cx, i)) {
                 Some(k) => is_brand(k),
                 None => false,
             };
             if rebinds {
-                self.fail_static(&cx, "a block brand parameter cannot rebind a function brand");
+                self.fail_static(&mut cx, "a block brand parameter cannot rebind a function brand");
             }
             i = i + 1usize;
         }
-        var scope = if block.brands.is_empty(&cx) { env } else {
-            self.extend(&cx, env, params_of(&cx, block.brands, Kind::Brand))
+        let mut scope = if block.brands.is_empty(&mut cx) { env } else {
+            self.extend(&mut cx, env, params_of(&mut cx, block.brands, Kind::Brand))
         };
-        var o = 0usize;
-        while o < block.opened.len(&cx) {
-            let view_brands = block.opened.at(&cx, o).brands;
-            var v = 0usize;
-            while v < view_brands.len(&cx) {
-                self.fits(&cx, Type::Skolem.(view_brands.at(&cx, v)), Kind::Brand, scope);
+        let mut o = 0usize;
+        while o < block.opened.len(&mut cx) {
+            let view_brands = block.opened.at(&mut cx, o).brands;
+            let mut v = 0usize;
+            while v < view_brands.len(&mut cx) {
+                self.fits(&mut cx, Type::Skolem.(view_brands.at(&mut cx, v)), Kind::Brand, scope);
                 v = v + 1usize;
             }
             o = o + 1usize;
         }
-        var p = 0usize;
-        while p < block.params.len(&cx) {
-            self.fits(&cx, block.params.at(&cx, p).ty, Kind::Any, scope);
+        let mut p = 0usize;
+        while p < block.params.len(&mut cx) {
+            self.fits(&mut cx, block.params.at(&mut cx, p).ty, Kind::Any, scope);
             p = p + 1usize;
         }
         p = 0usize;
-        while p < block.params.len(&cx) {
-            self.written_type(&cx, block.params.at(&cx, p).ty, scope);
+        while p < block.params.len(&mut cx) {
+            self.written_type(&mut cx, block.params.at(&mut cx, p).ty, scope);
             p = p + 1usize;
         }
-        var n = 0usize;
-        while n < block.instrs.len(&cx) {
-            let instr = block.instrs.at(&cx, n);
-            self.pos.set(&cx, instr.pos);
+        let mut n = 0usize;
+        while n < block.instrs.len(&mut cx) {
+            let instr = block.instrs.at(&mut cx, n);
+            self.pos.set(&mut cx, instr.pos);
             let unit = match instr.ty {
                 Some(t) => {
-                    self.fits(&cx, t, Kind::Any, scope);
-                    self.written_type(&cx, t, scope);
+                    self.fits(&mut cx, t, Kind::Any, scope);
+                    self.written_type(&mut cx, t, scope);
                 },
                 None => (),
             };
-            let call = instr.op.is(&cx, "call") || instr.op.is(&cx, "fn");
-            let callee = if call { self.program.funs.get(&cx, instr.args.at(&cx, 0usize)) } else { Option::None };
+            let call = instr.op.is(&mut cx, "call") || instr.op.is(&mut cx, "fn");
+            let callee = if call { self.program.funs.get(&mut cx, instr.args.at(&mut cx, 0usize)) } else { Option::None };
             if callee.is_some() {
-                self.arguments(&cx, callee.unwrap().params, instr.tys, scope);
-            } else if call && (self.program.externs.contains(&cx, instr.args.at(&cx, 0usize)) || instr.args.at(&cx, 0usize).starts_with(&cx, Str::from_static(&cx, "%"))) {
-                self.arguments(&cx, ArenaVec::new(&cx), instr.tys, scope);
-            } else if instr.op.is(&cx, "foreach") && self.program.funs.contains(&cx, instr.args.at(&cx, 1usize)) {
+                self.arguments(&mut cx, callee.unwrap().params, instr.tys, scope);
+            } else if call && (self.program.externs.contains(&mut cx, instr.args.at(&mut cx, 0usize)) || instr.args.at(&mut cx, 0usize).starts_with(&mut cx, Str::from_static(&mut cx, "%"))) {
+                self.arguments(&mut cx, ArenaVec::new(&mut cx), instr.tys, scope);
+            } else if instr.op.is(&mut cx, "foreach") && self.program.funs.contains(&mut cx, instr.args.at(&mut cx, 1usize)) {
                 let count = match instr.ty {
                     Some(t) => match t {
                         Foreach(_f) => 1usize,
@@ -649,93 +656,93 @@ impl Formation[D, 'k] {
                     },
                     None => 0usize,
                 };
-                let mapper = self.program.funs.at(&cx, instr.args.at(&cx, 1usize));
-                let leading = mapper.params.slice(&cx, 0usize, count);
-                var q = 0usize;
-                while q < leading.len(&cx) {
-                    if is_brand(leading.at(&cx, q).kind) {
-                        self.fail_static(&cx, "the foreach binder requires a value parameter");
+                let mapper = self.program.funs.at(&mut cx, instr.args.at(&mut cx, 1usize));
+                let leading = mapper.params.slice(&mut cx, 0usize, count);
+                let mut q = 0usize;
+                while q < leading.len(&mut cx) {
+                    if is_brand(leading.at(&mut cx, q).kind) {
+                        self.fail_static(&mut cx, "the foreach binder requires a value parameter");
                     }
                     q = q + 1usize;
                 }
-                self.arguments(&cx, mapper.params.skip(&cx, count), instr.tys, scope);
-            } else if instr.op.is(&cx, "trait_call") {
-                self.premise(&cx, Premise.{ trait_name: instr.args.at(&cx, 0usize), args: instr.tys }, scope);
+                self.arguments(&mut cx, mapper.params.skip(&mut cx, count), instr.tys, scope);
+            } else if instr.op.is(&mut cx, "trait_call") {
+                self.premise(&mut cx, Premise.{ trait_name: instr.args.at(&mut cx, 0usize), args: instr.tys }, scope);
             } else {
-                var t = 0usize;
-                while t < instr.tys.len(&cx) {
-                    let unit = self.kind(&cx, instr.tys.at(&cx, t), scope);
+                let mut t = 0usize;
+                while t < instr.tys.len(&mut cx) {
+                    let unit = self.kind(&mut cx, instr.tys.at(&mut cx, t), scope);
                     t = t + 1usize;
                 }
             }
-            self.written(&cx, instr.tys, scope);
-            if instr.op.is(&cx, "open") {
-                scope = self.extend(&cx, scope, params_of(&cx, instr.binders, Kind::Brand));
+            self.written(&mut cx, instr.tys, scope);
+            if instr.op.is(&mut cx, "open") {
+                scope = self.extend(&mut cx, scope, params_of(&mut cx, instr.binders, Kind::Brand));
             }
             n = n + 1usize;
         }
         let unit = match block.term {
             Switch(_scrutinee, ty, arms, pos) => {
-                self.pos.set(&cx, pos);
-                self.fits(&cx, ty, Kind::Any, scope);
-                self.written_type(&cx, ty, scope);
-                var a = 0usize;
-                while a < arms.len(&cx) {
-                    self.edge_brands(&cx, arms.at(&cx, a).edge, scope);
+                self.pos.set(&mut cx, pos);
+                self.fits(&mut cx, ty, Kind::Any, scope);
+                self.written_type(&mut cx, ty, scope);
+                let mut a = 0usize;
+                while a < arms.len(&mut cx) {
+                    self.edge_brands(&mut cx, arms.at(&mut cx, a).edge, scope);
                     a = a + 1usize;
                 }
             },
             Jnz(_cond, then, other, pos) => {
-                self.pos.set(&cx, pos);
-                self.edge_brands(&cx, then, scope);
-                self.edge_brands(&cx, other, scope);
+                self.pos.set(&mut cx, pos);
+                self.edge_brands(&mut cx, then, scope);
+                self.edge_brands(&mut cx, other, scope);
             },
             Jmp(edge, pos) => {
-                self.pos.set(&cx, pos);
-                self.edge_brands(&cx, edge, scope);
+                self.pos.set(&mut cx, pos);
+                self.edge_brands(&mut cx, edge, scope);
             },
-            Ret(_value, pos) => self.pos.set(&cx, pos),
-            Unreachable(pos) => self.pos.set(&cx, pos),
+            Ret(_value, pos) => self.pos.set(&mut cx, pos),
+            Unreachable(pos) => self.pos.set(&mut cx, pos),
         };
     }
 
-    fn edge_brands(self, &cx: Domain!['k], edge: Edge['k], scope: ArenaMap[Str['k], Kind, 'k]) {
-        var i = 0usize;
-        while i < edge.tys.len(&cx) {
-            self.fits(&cx, edge.tys.at(&cx, i), Kind::Brand, scope);
+    fn edge_brands(self, &mut cx: Domain!['k], edge: Edge['k], scope: ArenaMap[Str['k], Kind, 'k]) {
+        let mut i = 0usize;
+        while i < edge.tys.len(&mut cx) {
+            self.fits(&mut cx, edge.tys.at(&mut cx, i), Kind::Brand, scope);
             i = i + 1usize;
         }
     }
 
     // A type whose name has no `!` is not linear for every instantiation: it is Copy when its type
     // arguments are.
-    fn unmarked(self, &cx: Domain!['k], decl: TypeDecl['k]) {
-        if decl.linear(&cx) {
+    fn unmarked(self, &mut cx: Domain!['k], decl: TypeDecl['k]) {
+        if decl.linear(&mut cx) {
             return;
         }
-        let args: ArenaVec[Type['k], 'k] = ArenaVec::new(&cx);
-        let kinds: ArenaMap[Str['k], Kind, 'k] = ArenaMap::new(&cx);
-        var generic = false;
-        var i = 0usize;
-        while i < decl.params.len(&cx) {
-            let p = decl.params.at(&cx, i);
+        let args: ArenaVec[Type['k], 'k] = ArenaVec::new(&mut cx);
+        let kinds: ArenaMap[Str['k], Kind, 'k] = ArenaMap::new(&mut cx);
+        let mut generic = false;
+        let mut i = 0usize;
+        while i < decl.params.len(&mut cx) {
+            let p = decl.params.at(&mut cx, i);
             if is_brand(p.kind) {
-                args.push(&cx, Type::Skolem.(p.name));
+                args.push(&mut cx, Type::Skolem.(p.name));
             } else {
-                args.push(&cx, C::named(p.name, ArenaVec::new(&cx)));
-                kinds.insert(&cx, p.name, Kind::Copy);
+                args.push(&mut cx, C::named(p.name, ArenaVec::new(&mut cx)));
+                kinds.insert(&mut cx, p.name, Kind::Copy);
                 generic = true;
             }
             i = i + 1usize;
         }
-        if !self.types.is_copy(&cx, C::named(decl.name, args), kinds) {
-            self.fail(&cx, Buffer!::new().put("type ").write(&cx, decl.name).put(" holds a linear type")
-                .put(if generic { " whatever its type arguments" } else { "" }).put("; declare it ").write(&cx, decl.name).put("!").save(&cx));
+        if !self.types.is_copy(&mut cx, C::named(decl.name, args), kinds) {
+            self.fail(&mut cx, Buffer!::new().put("type ").write(&mut cx, decl.name).put(" holds a linear type")
+                .put(if generic { " whatever its type arguments" } else { "" }).put("; declare it ").write(&mut cx, decl.name).put("!").save(&mut cx));
         }
     }
 
-    fn declaration_words(self, &cx: Domain!['k], decl: TypeDecl['k]) -> Option[u64] {
-        match self.nominals.get(&cx, decl.name) {
+    fn declaration_words(self, &mut cx: Domain!['k], decl: TypeDecl['k]) -> Option[u64] {
+        match self.nominals.get(&mut cx, decl.name) {
             Some(info) => {
                 let (_decl, words) = info;
                 return words;
@@ -743,18 +750,18 @@ impl Formation[D, 'k] {
             None => (),
         }
         // A by-value cycle cannot establish a bound.
-        self.nominals.insert(&cx, decl.name, (decl, Option::None));
-        if has_layout_binder(&cx, decl.body) {
+        self.nominals.insert(&mut cx, decl.name, (decl, Option::None));
+        if has_layout_binder(&mut cx, decl.body) {
             return Option::None;
         }
-        let words = self.storage_words(&cx, decl.body);
-        self.nominals.insert(&cx, decl.name, (decl, words));
+        let words = self.storage_words(&mut cx, decl.body);
+        self.nominals.insert(&mut cx, decl.name, (decl, words));
         words
     }
 
     // Each scalar fits in a word. Rounding every field up to a word covers all product padding.
     // A type parameter held by value, or any shape outside this proof, keeps its usual size check.
-    fn storage_words(self, &cx: Domain!['k], ty: Type['k]) -> Option[u64] {
+    fn storage_words(self, &mut cx: Domain!['k], ty: Type['k]) -> Option[u64] {
         match ty {
             Prim(_name) => return Option::Some.(1u64),
             Ptr(_inner) => return Option::Some.(1u64),
@@ -762,19 +769,19 @@ impl Formation[D, 'k] {
             Fn(_f) => return Option::Some.(1u64),
             Brand(_brand) => return Option::Some.(0u64),
             Never => return Option::Some.(0u64),
-            Named(name, _args) => return match self.program.types.get(&cx, name) {
-                Some(decl) => self.declaration_words(&cx, decl),
+            Named(name, _args) => return match self.program.types.get(&mut cx, name) {
+                Some(decl) => self.declaration_words(&mut cx, decl),
                 None => Option::None,
             },
             Struct(_fields) => (),
             Tuple(_elems) => (),
             _ => return Option::None,
         }
-        let parts = children(&cx, ty);
-        var words = 0u64;
-        var i = 0usize;
-        while i < parts.len(&cx) {
-            match self.storage_words(&cx, parts.at(&cx, i)) {
+        let parts = children(&mut cx, ty);
+        let mut words = 0u64;
+        let mut i = 0usize;
+        while i < parts.len(&mut cx) {
+            match self.storage_words(&mut cx, parts.at(&mut cx, i)) {
                 Some(n) => {
                     if n > u64::MAX / WORD - words {
                         return Option::None;
@@ -788,136 +795,136 @@ impl Formation[D, 'k] {
         Option::Some.(words)
     }
 
-    fn declarations(self, &cx: Domain!['k]) {
-        let env = with_kind(&cx, ArenaMap::new(&cx), Str::from_static(&cx, "static"), Kind::Brand);
-        let decls = self.program.types.values(&cx);
+    fn declarations(self, &mut cx: Domain!['k]) {
+        let env = with_kind(&mut cx, ArenaMap::new(&mut cx), Str::from_static(&mut cx, "static"), Kind::Brand);
+        let decls = self.program.types.values(&mut cx);
         // A size unfolds other declarations, so the closed parts of each are sized once all are formed.
-        self.sizes.set(&cx, false);
-        var i = 0usize;
-        while i < decls.len(&cx) {
-            let decl = decls.at(&cx, i);
-            self.home.set(&cx, decl.home);
-            self.premises.set(&cx, decl.premises);
-            self.declaration.set(&cx, Option::Some.(decl.name));
-            let scope = self.extend(&cx, env, decl.params);
-            var p = 0usize;
-            while p < decl.premises.len(&cx) {
-                if decl.premises.at(&cx, p).trait_name.is(&cx, "Sized") {
-                    self.fail(&cx, Str::from_static(&cx, "Sized is not a premise of a type declaration"));
+        self.sizes.set(&mut cx, false);
+        let mut i = 0usize;
+        while i < decls.len(&mut cx) {
+            let decl = decls.at(&mut cx, i);
+            self.home.set(&mut cx, decl.home);
+            self.premises.set(&mut cx, decl.premises);
+            self.declaration.set(&mut cx, Option::Some.(decl.name));
+            let scope = self.extend(&mut cx, env, decl.params);
+            let mut p = 0usize;
+            while p < decl.premises.len(&mut cx) {
+                if decl.premises.at(&mut cx, p).trait_name.is(&mut cx, "Sized") {
+                    self.fail(&mut cx, Str::from_static(&mut cx, "Sized is not a premise of a type declaration"));
                 }
-                self.premise(&cx, decl.premises.at(&cx, p), scope);
+                self.premise(&mut cx, decl.premises.at(&mut cx, p), scope);
                 p = p + 1usize;
             }
-            self.fits(&cx, decl.body, Kind::Any, scope);
-            let parts = ArenaVec::one(&cx, decl.body);
-            parts.append(&cx, premise_args(&cx, decl.premises));
-            self.written(&cx, parts, scope);
+            self.fits(&mut cx, decl.body, Kind::Any, scope);
+            let parts = ArenaVec::one(&mut cx, decl.body);
+            parts.append(&mut cx, premise_args(&mut cx, decl.premises));
+            self.written(&mut cx, parts, scope);
             i = i + 1usize;
         }
-        self.sizes.set(&cx, true);
-        var d = 0usize;
-        while d < decls.len(&cx) {
-            let decl = decls.at(&cx, d);
-            self.declaration.set(&cx, Option::Some.(decl.name));
-            let parts = walk(&cx, decl.body);
-            var p = 0usize;
-            while p < decl.premises.len(&cx) {
-                let args = decl.premises.at(&cx, p).args;
-                var a = 0usize;
-                while a < args.len(&cx) {
-                    walk_into(&cx, args.at(&cx, a), parts);
+        self.sizes.set(&mut cx, true);
+        let mut d = 0usize;
+        while d < decls.len(&mut cx) {
+            let decl = decls.at(&mut cx, d);
+            self.declaration.set(&mut cx, Option::Some.(decl.name));
+            let parts = walk(&mut cx, decl.body);
+            let mut p = 0usize;
+            while p < decl.premises.len(&mut cx) {
+                let args = decl.premises.at(&mut cx, p).args;
+                let mut a = 0usize;
+                while a < args.len(&mut cx) {
+                    walk_into(&mut cx, args.at(&mut cx, a), parts);
                     a = a + 1usize;
                 }
                 p = p + 1usize;
             }
-            var w = 0usize;
-            while w < parts.len(&cx) {
-                self.sized(&cx, parts.at(&cx, w));
+            let mut w = 0usize;
+            while w < parts.len(&mut cx) {
+                self.sized(&mut cx, parts.at(&mut cx, w));
                 w = w + 1usize;
             }
             d = d + 1usize;
         }
-        self.declaration.set(&cx, Option::None);
-        var u = 0usize;
-        while u < decls.len(&cx) {
-            let decl = decls.at(&cx, u);
-            self.declaration_words(&cx, decl);
-            self.unmarked(&cx, decl);
+        self.declaration.set(&mut cx, Option::None);
+        let mut u = 0usize;
+        while u < decls.len(&mut cx) {
+            let decl = decls.at(&mut cx, u);
+            self.declaration_words(&mut cx, decl);
+            self.unmarked(&mut cx, decl);
             u = u + 1usize;
         }
-        let traits = self.program.traits.values(&cx);
-        var t = 0usize;
-        while t < traits.len(&cx) {
-            let tr = traits.at(&cx, t);
-            self.home.set(&cx, tr.home);
-            self.premises.set(&cx, ArenaVec::new(&cx));
-            let scope = self.extend(&cx, env, self.trait_params(&cx, tr));
-            var m = 0usize;
-            while m < tr.methods.len(&cx) {
-                let method = tr.methods.at(&cx, m);
-                var k = 0usize;
-                while k < method.ptypes.len(&cx) {
-                    self.fits(&cx, method.ptypes.at(&cx, k), Kind::Any, scope);
+        let traits = self.program.traits.values(&mut cx);
+        let mut t = 0usize;
+        while t < traits.len(&mut cx) {
+            let tr = traits.at(&mut cx, t);
+            self.home.set(&mut cx, tr.home);
+            self.premises.set(&mut cx, ArenaVec::new(&mut cx));
+            let scope = self.extend(&mut cx, env, self.trait_params(&mut cx, tr));
+            let mut m = 0usize;
+            while m < tr.methods.len(&mut cx) {
+                let method = tr.methods.at(&mut cx, m);
+                let mut k = 0usize;
+                while k < method.ptypes.len(&mut cx) {
+                    self.fits(&mut cx, method.ptypes.at(&mut cx, k), Kind::Any, scope);
                     k = k + 1usize;
                 }
-                self.fits(&cx, method.ret, Kind::Any, scope);
-                let signature = method.ptypes.clone(&cx);
-                signature.push(&cx, method.ret);
-                self.written(&cx, signature, scope);
+                self.fits(&mut cx, method.ret, Kind::Any, scope);
+                let signature = method.ptypes.clone(&mut cx);
+                signature.push(&mut cx, method.ret);
+                self.written(&mut cx, signature, scope);
                 m = m + 1usize;
             }
             t = t + 1usize;
         }
-        let groups = self.program.instances.values(&cx);
-        var g = 0usize;
-        while g < groups.len(&cx) {
-            let insts = groups.at(&cx, g);
-            var n = 0usize;
-            while n < insts.len(&cx) {
-                let inst = insts.at(&cx, n);
-                self.pos.set(&cx, inst.pos);
-                self.home.set(&cx, inst.home);
-                self.premises.set(&cx, inst.premises);
-                let scope = self.extend(&cx, env, inst.params);
-                self.premise(&cx, Premise.{ trait_name: inst.trait_name, args: inst.head }, scope);
-                var p = 0usize;
-                while p < inst.premises.len(&cx) {
-                    self.premise(&cx, inst.premises.at(&cx, p), scope);
+        let groups = self.program.instances.values(&mut cx);
+        let mut g = 0usize;
+        while g < groups.len(&mut cx) {
+            let insts = groups.at(&mut cx, g);
+            let mut n = 0usize;
+            while n < insts.len(&mut cx) {
+                let inst = insts.at(&mut cx, n);
+                self.pos.set(&mut cx, inst.pos);
+                self.home.set(&mut cx, inst.home);
+                self.premises.set(&mut cx, inst.premises);
+                let scope = self.extend(&mut cx, env, inst.params);
+                self.premise(&mut cx, Premise.{ trait_name: inst.trait_name, args: inst.head }, scope);
+                let mut p = 0usize;
+                while p < inst.premises.len(&mut cx) {
+                    self.premise(&mut cx, inst.premises.at(&mut cx, p), scope);
                     p = p + 1usize;
                 }
-                let parts = inst.head.clone(&cx);
-                parts.append(&cx, premise_args(&cx, inst.premises));
-                self.written(&cx, parts, scope);
+                let parts = inst.head.clone(&mut cx);
+                parts.append(&mut cx, premise_args(&mut cx, inst.premises));
+                self.written(&mut cx, parts, scope);
                 n = n + 1usize;
             }
             g = g + 1usize;
         }
-        self.home.set(&cx, Option::None);
-        self.premises.set(&cx, ArenaVec::new(&cx));
-        let externs = self.program.externs.values(&cx);
-        var x = 0usize;
-        while x < externs.len(&cx) {
-            let ext = externs.at(&cx, x);
-            self.pos.set(&cx, ext.pos);
-            var k = 0usize;
-            while k < ext.ptypes.len(&cx) {
-                self.fits(&cx, ext.ptypes.at(&cx, k), Kind::Any, env);
+        self.home.set(&mut cx, Option::None);
+        self.premises.set(&mut cx, ArenaVec::new(&mut cx));
+        let externs = self.program.externs.values(&mut cx);
+        let mut x = 0usize;
+        while x < externs.len(&mut cx) {
+            let ext = externs.at(&mut cx, x);
+            self.pos.set(&mut cx, ext.pos);
+            let mut k = 0usize;
+            while k < ext.ptypes.len(&mut cx) {
+                self.fits(&mut cx, ext.ptypes.at(&mut cx, k), Kind::Any, env);
                 k = k + 1usize;
             }
-            self.fits(&cx, ext.ret, Kind::Any, env);
-            let signature = ext.ptypes.clone(&cx);
-            signature.push(&cx, ext.ret);
-            self.written(&cx, signature, env);
+            self.fits(&mut cx, ext.ret, Kind::Any, env);
+            let signature = ext.ptypes.clone(&mut cx);
+            signature.push(&mut cx, ext.ret);
+            self.written(&mut cx, signature, env);
             x = x + 1usize;
         }
-        let datas = self.program.datas.values(&cx);
-        var d = 0usize;
-        while d < datas.len(&cx) {
-            let data = datas.at(&cx, d);
-            self.home.set(&cx, data.home);
-            self.pos.set(&cx, no_pos());
-            self.fits(&cx, data.ty, Kind::Any, env);
-            self.written(&cx, ArenaVec::one(&cx, data.ty), env);
+        let datas = self.program.datas.values(&mut cx);
+        let mut d = 0usize;
+        while d < datas.len(&mut cx) {
+            let data = datas.at(&mut cx, d);
+            self.home.set(&mut cx, data.home);
+            self.pos.set(&mut cx, no_pos());
+            self.fits(&mut cx, data.ty, Kind::Any, env);
+            self.written(&mut cx, ArenaVec::one(&mut cx, data.ty), env);
             d = d + 1usize;
         }
     }

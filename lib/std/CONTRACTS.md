@@ -239,7 +239,7 @@ integers, floats, raw pointers, `()` and `!`, and take one callback,
 
 ### 2.0d Lending a raw pointer's target
 
-`f(unsafe &*p)` lends the memory behind a raw pointer `p: *T` to a place
+`f(unsafe &mut *p)` lends the memory behind a raw pointer `p: *T` to a place
 parameter, as `core::mem::lend` and `lend_in` do. The `unsafe` marker
 discharges this obligation, which nothing checks:
 
@@ -330,7 +330,7 @@ holds one in its value (a struct, tuple or array of length above 0 with a compon
 with a payload that does, named types' fields included; not what a pointer in it points at), so such a
 read has undefined behavior. The checker rejects a read whose pointee is such a type
 (`unsafe_read_cannot_produce_never`), and so a lend of such a pointer's target
-(`f(unsafe &*p)`, section 2.0d), from which the callee could read one. It checks a generic read, `unsafe *p` with `p: *T`, at `T`
+(`f(unsafe &mut *p)`, section 2.0d), from which the callee could read one. It checks a generic read, `unsafe *p` with `p: *T`, at `T`
 itself, so it cannot see a `T` instantiated with such a type (`rd[!](p)` for
 `forall T. unsafe fn rd(p: *T) -> T { unsafe *p }`): there the obligation is the caller's, as it is
 for every other type the memory must hold.
@@ -348,7 +348,7 @@ a checked type; their obligation is the same kind of thing.
 
 | `core::slice::Slice::from_raw_parts` | `ptr[0..len)` is live, initialized and accessible under `marker`'s brand, and `ptr` is not null, even when `len` is 0 or `T` is zero-size: `get_ref` makes a `Ref` of it, which is never null |
 | `core::mem::Ref::from_raw` | `ptr` points at a live `T` inside the domain `marker` names, so presenting that domain's capability really authorizes the access |
-| `core::str::Str::from_raw_parts` | `ptr[0..len)` is initialized and stays readable while the domain of the context `&cx` lends has its capability. Literal-backed text uses the safe `Str::from_static` |
+| `core::str::Str::from_raw_parts` | `ptr[0..len)` is initialized and stays readable while the domain of the context `&mut cx` lends has its capability. Literal-backed text uses the safe `Str::from_static` |
 | `core::str::Str::from_raw_parts_branded` | as `from_raw_parts`, for a module whose own object holds the domain's brand (an arena's `marker`); `marker` must be a witness that object really holds, since text planted in another domain reads that domain's bytes. With the `'static` brand (string literals, `CStr::bytes`), the bytes stay readable and unchanged for the rest of the process |
 | `alloc::buffer::Buffer!::as_ptr` | the pointer is invalidated by any later growth of the same buffer (which may reallocate) and by `dispose` |
 | `alloc::buffer::Buffer!::tail_ptr` | the same; the bytes it addresses are uninitialized until written externally and committed |
@@ -509,7 +509,7 @@ signature". It does not mean "verified correct".**
 **Zero sizes.** A zero-size type (`()`, a brand, a capability, an empty
 struct, an array of one of them) has size 0: `sizeof[T]()` is `0` and `alignof[T]()` is 1.
 Memory never holds one on its own: a raw load, store or `alloca` at one, or
-a lend of a raw pointer's target of one (`f(unsafe &*p)`), is rejected, `Copy` or not (compiler/README.md, "Zero-size types are erased"),
+a lend of a raw pointer's target of one (`f(unsafe &mut *p)`), is rejected, `Copy` or not (compiler/README.md, "Zero-size types are erased"),
 as are an unsafe cast from or to one and an extern parameter of one. So
 every function that reads or writes an element through a pointer takes
 `Sized` of it, `Sized[T]` for a type parameter (`where Sized[T]`): the

@@ -119,9 +119,9 @@ impl Slice[T, 'k] {
     /// A copy of element `i`, read through the capability `cx` lends, or
     /// `None` when `i` is out of range.
     forall C, R where Copy[T], Access[C -> 'k, R], Sized[T].
-    fn get(self, &cx: C, i: usize) -> Option[T] {
+    fn get(self, &mut cx: C, i: usize) -> Option[T] {
         match self.get_ref(i) {
-            Some(r) => Option::Some.(r.copy(&cx)),
+            Some(r) => Option::Some.(r.copy(&mut cx)),
             None => Option::None,
         }
     }
@@ -130,9 +130,9 @@ impl Slice[T, 'k] {
     /// when `i` is out of range. `get` is the form for an index that may
     /// miss.
     forall C, R where Copy[T], Access[C -> 'k, R], Sized[T].
-    fn at(self, &cx: C, i: usize) -> T {
+    fn at(self, &mut cx: C, i: usize) -> T {
         match self.get_ref(i) {
-            Some(r) => r.copy(&cx),
+            Some(r) => r.copy(&mut cx),
             None => trap(),
         }
     }
@@ -218,12 +218,12 @@ forall C, S.
 trait ReadBytes {
     /// Byte `index` of `bytes`, or `None` when `index` is out of range;
     /// zero is an ordinary byte.
-    fn get(&cx: C, bytes: S, index: usize) -> Option[u8];
+    fn get(&mut cx: C, bytes: S, index: usize) -> Option[u8];
     /// The number of bytes in `bytes`.
     ///
     /// Needs `cx` only so a call can select the instance: generic code
     /// holding just `S` has no other way to name the view's length.
-    fn len(&cx: C, bytes: S) -> usize;
+    fn len(&mut cx: C, bytes: S) -> usize;
 }
 
 /// Byte `index` of `s`, or `None` past its end, read with no capability.
@@ -245,10 +245,10 @@ unsafe fn slice_byte_at(s: Slice[u8, 'k], index: usize) -> Option[u8] {
 /// A byte slice is read through its domain's `Exclusive!`.
 forall 'r.
 instance ReadBytes[Exclusive!['r], Slice[u8, 'r]] {
-    fn get(&cx: Exclusive!['r], bytes: Slice[u8, 'r], index: usize) -> Option[u8] {
+    fn get(&mut cx: Exclusive!['r], bytes: Slice[u8, 'r], index: usize) -> Option[u8] {
         unsafe slice_byte_at(bytes, index)
     }
-    fn len(&cx: Exclusive!['r], bytes: Slice[u8, 'r]) -> usize {
+    fn len(&mut cx: Exclusive!['r], bytes: Slice[u8, 'r]) -> usize {
         bytes.len()
     }
 }
@@ -256,10 +256,10 @@ instance ReadBytes[Exclusive!['r], Slice[u8, 'r]] {
 /// A byte slice is read through any node of its domain's shared-read tree.
 forall 'r, 'q.
 instance ReadBytes[Shared!['r, 'q], Slice[u8, 'r]] {
-    fn get(&cx: Shared!['r, 'q], bytes: Slice[u8, 'r], index: usize) -> Option[u8] {
+    fn get(&mut cx: Shared!['r, 'q], bytes: Slice[u8, 'r], index: usize) -> Option[u8] {
         unsafe slice_byte_at(bytes, index)
     }
-    fn len(&cx: Shared!['r, 'q], bytes: Slice[u8, 'r]) -> usize {
+    fn len(&mut cx: Shared!['r, 'q], bytes: Slice[u8, 'r]) -> usize {
         bytes.len()
     }
 }
@@ -279,8 +279,8 @@ exposed struct Readable {
 /// with `0u8` for out of range: a sentinel for scanners whose
 /// character-class tests already treat `0u8` as matching nothing.
 forall C, S where ReadBytes[C, S].
-fn byte_or_zero(&cx: C, bytes: S, index: usize) -> u8 {
-    let b = ReadBytes[C, S]::get(&cx, bytes, index);
+fn byte_or_zero(&mut cx: C, bytes: S, index: usize) -> u8 {
+    let b = ReadBytes[C, S]::get(&mut cx, bytes, index);
     let v = match b {
         Some(x) => x,
         None => 0u8,
@@ -294,15 +294,15 @@ fn byte_or_zero(&cx: C, bytes: S, index: usize) -> u8 {
 /// `Shared!::split`). Compares the last byte first: names of one length
 /// usually differ at the end (`t_17` and `t_18`, `a::b::x` and `a::b::y`).
 forall C1, S1, C2, S2 where ReadBytes[C1, S1], ReadBytes[C2, S2], Copy[S1], Copy[S2].
-fn bytes_eq(&left_cap: C1, left: S1, &right_cap: C2, right: S2) -> bool {
-    let n = ReadBytes[C1, S1]::len(&left_cap, left);
-    let m = ReadBytes[C2, S2]::len(&right_cap, right);
-    var same = n == m;
-    var i = n;
+fn bytes_eq(&mut left_cap: C1, left: S1, &mut right_cap: C2, right: S2) -> bool {
+    let n = ReadBytes[C1, S1]::len(&mut left_cap, left);
+    let m = ReadBytes[C2, S2]::len(&mut right_cap, right);
+    let mut same = n == m;
+    let mut i = n;
     while same && i > 0usize {
         i = i - 1usize;
-        let a = ReadBytes[C1, S1]::get(&left_cap, left, i);
-        let b = ReadBytes[C2, S2]::get(&right_cap, right, i);
+        let a = ReadBytes[C1, S1]::get(&mut left_cap, left, i);
+        let b = ReadBytes[C2, S2]::get(&mut right_cap, right, i);
         let equal = match a {
             Some(x) => {
                 match b {
@@ -320,13 +320,13 @@ fn bytes_eq(&left_cap: C1, left: S1, &right_cap: C2, right: S2) -> bool {
 /// Byte views in byte order, as unsigned values, a shorter prefix first.
 /// As with `bytes_eq`, each view is read through its own capability.
 forall C1, S1, C2, S2 where ReadBytes[C1, S1], ReadBytes[C2, S2], Copy[S1], Copy[S2].
-fn bytes_cmp(&left_cap: C1, left: S1, &right_cap: C2, right: S2) -> Order {
-    let n = ReadBytes[C1, S1]::len(&left_cap, left);
-    let m = ReadBytes[C2, S2]::len(&right_cap, right);
-    var i = 0usize;
+fn bytes_cmp(&mut left_cap: C1, left: S1, &mut right_cap: C2, right: S2) -> Order {
+    let n = ReadBytes[C1, S1]::len(&mut left_cap, left);
+    let m = ReadBytes[C2, S2]::len(&mut right_cap, right);
+    let mut i = 0usize;
     while i < n && i < m {
-        let x = byte_or_zero(&left_cap, left, i);
-        let y = byte_or_zero(&right_cap, right, i);
+        let x = byte_or_zero(&mut left_cap, left, i);
+        let y = byte_or_zero(&mut right_cap, right, i);
         if x != y {
             let order = if x < y {
                 Order::Less
@@ -351,26 +351,26 @@ fn bytes_cmp(&left_cap: C1, left: S1, &right_cap: C2, right: S2) -> Order {
 /// (which cannot be passed twice when it is linear); the last byte first,
 /// as `bytes_eq` compares.
 forall C, S where ReadBytes[C, S], Copy[S].
-fn bytes_eq_within(&cx: C, left: S, right: S) -> bool {
-    let n = ReadBytes[C, S]::len(&cx, left);
-    var same = n == ReadBytes[C, S]::len(&cx, right);
-    var i = n;
+fn bytes_eq_within(&mut cx: C, left: S, right: S) -> bool {
+    let n = ReadBytes[C, S]::len(&mut cx, left);
+    let mut same = n == ReadBytes[C, S]::len(&mut cx, right);
+    let mut i = n;
     while same && i > 0usize {
         i = i - 1usize;
-        same = byte_or_zero(&cx, left, i) == byte_or_zero(&cx, right, i);
+        same = byte_or_zero(&mut cx, left, i) == byte_or_zero(&mut cx, right, i);
     }
     same
 }
 
 /// `bytes_cmp` for two views of one domain, read through its one capability.
 forall C, S where ReadBytes[C, S], Copy[S].
-fn bytes_cmp_within(&cx: C, left: S, right: S) -> Order {
-    let n = ReadBytes[C, S]::len(&cx, left);
-    let m = ReadBytes[C, S]::len(&cx, right);
-    var i = 0usize;
+fn bytes_cmp_within(&mut cx: C, left: S, right: S) -> Order {
+    let n = ReadBytes[C, S]::len(&mut cx, left);
+    let m = ReadBytes[C, S]::len(&mut cx, right);
+    let mut i = 0usize;
     while i < n && i < m {
-        let x = byte_or_zero(&cx, left, i);
-        let y = byte_or_zero(&cx, right, i);
+        let x = byte_or_zero(&mut cx, left, i);
+        let y = byte_or_zero(&mut cx, right, i);
         if x != y {
             let order = if x < y {
                 Order::Less
@@ -393,15 +393,15 @@ fn bytes_cmp_within(&cx: C, left: S, right: S) -> Order {
 
 /// The first index at or after `start` holding `needle`. Every search
 /// takes what it looks for before where it starts:
-/// `find_byte(&cx, bytes, needle, start)`, as `Str::find` and `Str::find_byte` do.
+/// `find_byte(&mut cx, bytes, needle, start)`, as `Str::find` and `Str::find_byte` do.
 forall C, S where ReadBytes[C, S], Copy[S].
-fn find_byte(&cx: C, bytes: S, needle: u8, start: usize) -> Option[usize] {
-    let n = ReadBytes[C, S]::len(&cx, bytes);
-    var i = start;
-    var found = Option::None;
-    var searching = true;
+fn find_byte(&mut cx: C, bytes: S, needle: u8, start: usize) -> Option[usize] {
+    let n = ReadBytes[C, S]::len(&mut cx, bytes);
+    let mut i = start;
+    let mut found = Option::None;
+    let mut searching = true;
     while searching && i < n {
-        let b = ReadBytes[C, S]::get(&cx, bytes, i);
+        let b = ReadBytes[C, S]::get(&mut cx, bytes, i);
         let hit = match b {
             Some(x) => x == needle,
             None => false,
@@ -419,14 +419,14 @@ fn find_byte(&cx: C, bytes: S, needle: u8, start: usize) -> Option[usize] {
 /// `bytes`, both views read through the one capability. An empty `needle`
 /// is found at `start` itself, when `start` is within `bytes`.
 forall C, S where ReadBytes[C, S], Copy[S].
-fn find_bytes(&cx: C, bytes: S, needle: S, start: usize) -> Option[usize] {
-    let n = ReadBytes[C, S]::len(&cx, bytes);
-    let m = ReadBytes[C, S]::len(&cx, needle);
-    var i = start;
-    var found = Option::None;
+fn find_bytes(&mut cx: C, bytes: S, needle: S, start: usize) -> Option[usize] {
+    let n = ReadBytes[C, S]::len(&mut cx, bytes);
+    let m = ReadBytes[C, S]::len(&mut cx, needle);
+    let mut i = start;
+    let mut found = Option::None;
     while found.is_none() && i <= n && m <= n - i {
-        var j = 0usize;
-        while j < m && byte_or_zero(&cx, bytes, i + j) == byte_or_zero(&cx, needle, j) {
+        let mut j = 0usize;
+        while j < m && byte_or_zero(&mut cx, bytes, i + j) == byte_or_zero(&mut cx, needle, j) {
             j = j + 1usize;
         }
         if j == m {
@@ -439,12 +439,12 @@ fn find_bytes(&cx: C, bytes: S, needle: S, start: usize) -> Option[usize] {
 
 /// The last index holding `needle`.
 forall C, S where ReadBytes[C, S], Copy[S].
-fn rfind_byte(&cx: C, bytes: S, needle: u8) -> Option[usize] {
-    var i = ReadBytes[C, S]::len(&cx, bytes);
-    var found = Option::None;
+fn rfind_byte(&mut cx: C, bytes: S, needle: u8) -> Option[usize] {
+    let mut i = ReadBytes[C, S]::len(&mut cx, bytes);
+    let mut found = Option::None;
     while found.is_none() && i > 0usize {
         i = i - 1usize;
-        if byte_or_zero(&cx, bytes, i) == needle {
+        if byte_or_zero(&mut cx, bytes, i) == needle {
             found = Option::Some.(i);
         }
     }
@@ -455,15 +455,15 @@ fn rfind_byte(&cx: C, bytes: S, needle: u8) -> Option[usize] {
 /// string): its length, then its bytes eight to a word, little-endian, the
 /// last word padded with zeros.
 forall C, S where ReadBytes[C, S], Copy[S].
-fn hash_bytes(&cx: C, bytes: S, state: HashState) -> HashState {
-    let n = ReadBytes[C, S]::len(&cx, bytes);
-    var s = state.write_u64(n as u64);
-    var i = 0usize;
+fn hash_bytes(&mut cx: C, bytes: S, state: HashState) -> HashState {
+    let n = ReadBytes[C, S]::len(&mut cx, bytes);
+    let mut s = state.write_u64(n as u64);
+    let mut i = 0usize;
     while i < n {
-        var word = 0u64;
-        var shift = 0u64;
+        let mut word = 0u64;
+        let mut shift = 0u64;
         while i < n && shift < 64u64 {
-            word = word | (byte_word(&cx, bytes, i) << shift);
+            word = word | (byte_word(&mut cx, bytes, i) << shift);
             i = i + 1usize;
             shift = shift + 8u64;
         }
@@ -474,17 +474,17 @@ fn hash_bytes(&cx: C, bytes: S, state: HashState) -> HashState {
 
 /// Byte `i` of a byte view as a word (`byte_or_zero`).
 forall C, S where ReadBytes[C, S], Copy[S].
-fn byte_word(&cx: C, bytes: S, i: usize) -> u64 {
-    byte_or_zero(&cx, bytes, i) as u64
+fn byte_word(&mut cx: C, bytes: S, i: usize) -> u64 {
+    byte_or_zero(&mut cx, bytes, i) as u64
 }
 
 /// Readable views are equal when their bytes are (`bytes_eq`).
 forall C1, S1, C2, S2 where ReadBytes[C1, S1], ReadBytes[C2, S2], Copy[S1], Copy[S2].
 instance Eq[Readable[C1, S1], Readable[C2, S2]] {
     fn eq(a: Readable[C1, S1], b: Readable[C2, S2]) -> (Readable[C1, S1], Readable[C2, S2], bool) {
-        var { cap: ca, bytes: sa } = a;
-        var { cap: cb, bytes: sb } = b;
-        let same = bytes_eq(&ca, sa, &cb, sb);
+        let mut { cap: ca, bytes: sa } = a;
+        let mut { cap: cb, bytes: sb } = b;
+        let same = bytes_eq(&mut ca, sa, &mut cb, sb);
         (Readable.{ cap: ca, bytes: sa }, Readable.{ cap: cb, bytes: sb }, same)
     }
 }
@@ -493,8 +493,8 @@ instance Eq[Readable[C1, S1], Readable[C2, S2]] {
 forall C, S where ReadBytes[C, S], Copy[S].
 instance Hash[Readable[C, S]] {
     fn hash(self: Readable[C, S], state: HashState) -> (Readable[C, S], HashState) {
-        var { cap: c, bytes: s } = self;
-        let state2 = hash_bytes(&c, s, state);
+        let mut { cap: c, bytes: s } = self;
+        let state2 = hash_bytes(&mut c, s, state);
         (Readable.{ cap: c, bytes: s }, state2)
     }
 }
@@ -503,7 +503,7 @@ instance Hash[Readable[C, S]] {
 /// A slice's elements in order, read under the capability a context lends
 /// (`Access`). `iter` opens the context and the iterator holds what it
 /// opened while it runs; `finish` closes it and hands the context back:
-/// `var it = bytes.iter(cx); for b in &it { .. } let cx = it.finish();`.
+/// `let mut it = bytes.iter(cx); for b in &mut it { .. } let cx = it.finish();`.
 forall T, 'k, C, R.
 exposed struct SliceIter! {
     tag: Exclusive!['k],
@@ -535,9 +535,9 @@ impl SliceIter![T, 'k, C, R] {
 /// The slice's elements in order, read under the capability the iterator holds.
 forall T, 'k, C, R where Copy[T], Sized[T].
 instance Iterator[SliceIter![T, 'k, C, R] -> T] {
-    fn next(&it: SliceIter![T, 'k, C, R]) -> Option[T] {
-        var { tag, rest, slice, index } = it;
-        let item = slice.get(&tag, index);
+    fn next(&mut it: SliceIter![T, 'k, C, R]) -> Option[T] {
+        let mut { tag, rest, slice, index } = it;
+        let item = slice.get(&mut tag, index);
         let next_index = if item.is_some() { index + 1usize } else { index };
         it = SliceIter!.{ tag, rest, slice, index: next_index };
         item

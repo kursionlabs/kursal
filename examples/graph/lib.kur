@@ -39,25 +39,25 @@ exposed struct Mem! {
 forall 'k.
 impl Mem!['k] {
     forall T where Copy[T], Sized[T].
-    fn alloc(&self, v: T) -> Ref[T, 'k] {
-        var { tag, arena } = self;
-        let at = &arena.alloc(&tag, v);
+    fn alloc(&mut self, v: T) -> Ref[T, 'k] {
+        let mut { tag, arena } = self;
+        let at = &mut arena.alloc(&mut tag, v);
         self = Mem!.{ tag, arena };
         at
     }
 
     forall T where Copy[T], Sized[T].
-    fn get(&self, at: Ref[T, 'k]) -> T {
-        var { tag, arena } = self;
-        let v = at.copy(&tag);
+    fn get(&mut self, at: Ref[T, 'k]) -> T {
+        let mut { tag, arena } = self;
+        let v = at.copy(&mut tag);
         self = Mem!.{ tag, arena };
         v
     }
 
     forall T where Copy[T], Sized[T].
-    fn set(&self, at: Ref[T, 'k], v: T) -> () {
-        var { tag, arena } = self;
-        let old = at.with(&tag, |prev: T| (v, prev));
+    fn set(&mut self, at: Ref[T, 'k], v: T) -> () {
+        let mut { tag, arena } = self;
+        let old = at.with(&mut tag, |prev: T| (v, prev));
         self = Mem!.{ tag, arena };
     }
 }
@@ -65,44 +65,44 @@ impl Mem!['k] {
 // Adds an edge from `from` to `to`. Both nodes exist already, which is how
 // an edge can close a cycle.
 forall 'k.
-fn connect(&mem: Mem!['k], from: Ref[Node['k], 'k], to: Ref[Node['k], 'k]) -> () {
-    let node = &mem.get(from);
-    let edge = &mem.alloc(Edge.{ to, next: node.edges });
-    &mem.set(from, Node.{ id: node.id, edges: Option::Some.(edge) });
+fn connect(&mut mem: Mem!['k], from: Ref[Node['k], 'k], to: Ref[Node['k], 'k]) -> () {
+    let node = &mut mem.get(from);
+    let edge = &mut mem.alloc(Edge.{ to, next: node.edges });
+    &mut mem.set(from, Node.{ id: node.id, edges: Option::Some.(edge) });
 }
 
 // How many nodes can be reached from `start`, reading the frozen graph
 // through `view`. `count` nodes, numbered from 0.
 forall 'k, 'q.
-fn reachable(&view: Shared!['k, 'q], start: Ref[Node['k], 'k], count: usize) -> usize {
-    var visited = OwnedVec!::new[bool]();
-    var i = 0usize;
+fn reachable(&mut view: Shared!['k, 'q], start: Ref[Node['k], 'k], count: usize) -> usize {
+    let mut visited = OwnedVec!::new[bool]();
+    let mut i = 0usize;
     while i < count {
-        &visited.push(false);
+        &mut visited.push(false);
         i = i + 1usize;
     }
-    var stack = OwnedVec!::new[Ref[Node['k], 'k]]();
-    &stack.push(start);
-    var seen = 0usize;
-    var going = true;
+    let mut stack = OwnedVec!::new[Ref[Node['k], 'k]]();
+    &mut stack.push(start);
+    let mut seen = 0usize;
+    let mut going = true;
     while going {
-        let unit = match &stack.pop() {
+        let unit = match &mut stack.pop() {
             None => {
                 going = false;
             },
             Some(at) => {
-                let node = at.read(&view);
-                let fresh = !&visited.get(node.id).unwrap_or(true);
+                let node = at.read(&mut view);
+                let fresh = !&mut visited.get(node.id).unwrap_or(true);
                 if fresh {
-                    let was = &visited.with(node.id, |v: bool| (true, v));
+                    let was = &mut visited.with(node.id, |v: bool| (true, v));
                     seen = seen + 1usize;
-                    var edge = node.edges;
-                    var walking = true;
+                    let mut edge = node.edges;
+                    let mut walking = true;
                     while walking {
                         let unit = match edge {
                             Some(e) => {
-                                let link = e.read(&view);
-                                &stack.push(link.to);
+                                let link = e.read(&mut view);
+                                &mut stack.push(link.to);
                                 edge = link.next;
                             },
                             None => {
@@ -121,29 +121,29 @@ fn reachable(&view: Shared!['k, 'q], start: Ref[Node['k], 'k], count: usize) -> 
 
 fn main() {
     let exists 'k. (tag, arena) = Arena!::new(hash_seed());
-    var mem = Mem!.{ tag, arena };
+    let mut mem = Mem!.{ tag, arena };
     // 0 -> 1 -> 2 -> 0 is a cycle; 2 -> 3; 4 stands alone, and 3 -> 4 is
     // added below to check that edges can follow the whole graph.
-    let n0 = &mem.alloc(Node.{ id: 0, edges: Option::None });
-    let n1 = &mem.alloc(Node.{ id: 1, edges: Option::None });
-    let n2 = &mem.alloc(Node.{ id: 2, edges: Option::None });
-    let n3 = &mem.alloc(Node.{ id: 3, edges: Option::None });
-    let n4 = &mem.alloc(Node.{ id: 4, edges: Option::None });
-    connect(&mem, n0, n1);
-    connect(&mem, n1, n2);
-    connect(&mem, n2, n0);
-    connect(&mem, n2, n3);
+    let n0 = &mut mem.alloc(Node.{ id: 0, edges: Option::None });
+    let n1 = &mut mem.alloc(Node.{ id: 1, edges: Option::None });
+    let n2 = &mut mem.alloc(Node.{ id: 2, edges: Option::None });
+    let n3 = &mut mem.alloc(Node.{ id: 3, edges: Option::None });
+    let n4 = &mut mem.alloc(Node.{ id: 4, edges: Option::None });
+    connect(&mut mem, n0, n1);
+    connect(&mut mem, n1, n2);
+    connect(&mut mem, n2, n0);
+    connect(&mut mem, n2, n3);
     // Frozen: every read from here on goes through a shared node.
     let { tag, arena } = mem;
-    var exists 'q. (view, resume) = tag.share();
-    let from_zero = reachable(&view, n0, 5usize);
-    let from_three = reachable(&view, n3, 5usize);
+    let mut exists 'q. (view, resume) = tag.share();
+    let from_zero = reachable(&mut view, n0, 5usize);
+    let from_three = reachable(&mut view, n3, 5usize);
     // Writer again: one more edge, then the walk sees it.
-    var mem = Mem!.{ tag: resume.resume(view), arena };
-    connect(&mem, n3, n4);
+    let mut mem = Mem!.{ tag: resume.resume(view), arena };
+    connect(&mut mem, n3, n4);
     let { tag, arena } = mem;
-    var exists 'r. (view, resume) = tag.share();
-    let after = reachable(&view, n0, 5usize);
+    let mut exists 'r. (view, resume) = tag.share();
+    let after = reachable(&mut view, n0, 5usize);
     let tag = resume.resume(view);
     arena.dispose(tag);
     print(f"from node 0, around the cycle 0 -> 1 -> 2 -> 0 and on to 3: {from_zero} nodes\n");

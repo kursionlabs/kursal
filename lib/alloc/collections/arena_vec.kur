@@ -52,18 +52,18 @@ use core::slice::Slice;
 /// from the left run, which keeps the sort stable. Caller: `src` and `dst`
 /// each hold `n` elements, in blocks that do not overlap.
 forall T, Env, C where Copy[T], Copy[Env], Sized[T].
-unsafe fn merge_runs(&cx: C, src: *T, dst: *T, n: usize, width: usize, cmp: closure[Env](&_: C, T, T) -> Order) {
-    var lo = 0usize;
+unsafe fn merge_runs(&mut cx: C, src: *T, dst: *T, n: usize, width: usize, cmp: closure[Env](&mut _: C, T, T) -> Order) {
+    let mut lo = 0usize;
     while lo < n {
         let mid = if width < n - lo { lo + width } else { n };
         let hi = if width < n - mid { mid + width } else { n };
-        var l = lo;
-        var r = mid;
-        var k = lo;
+        let mut l = lo;
+        let mut r = mid;
+        let mut k = lo;
         while k < hi {
-            var take_right = l >= mid;
+            let mut take_right = l >= mid;
             if !take_right && r < hi {
-                take_right = match cmp(&cx, unsafe *(unsafe offset(src, r)), unsafe *(unsafe offset(src, l))) {
+                take_right = match cmp(&mut cx, unsafe *(unsafe offset(src, r)), unsafe *(unsafe offset(src, l))) {
                     Less => true,
                     _ => false,
                 };
@@ -124,8 +124,8 @@ fn locate_segment(i: usize, b: usize) -> (usize, usize) {
     if i < b {
         return (0usize, i);
     }
-    var q = i / b + 1usize;
-    var k = 0usize;
+    let mut q = i / b + 1usize;
+    let mut k = 0usize;
     // `q >> 32`, written as two shifts so that it is 0, not undefined, where
     // `usize` has 32 bits.
     let high = (q >> 16usize) >> 16usize;
@@ -180,18 +180,18 @@ fn capacity(h: Header, first_cap: usize) -> usize {
 /// Adds uninitialized room for the next segment. The header must belong
 /// to this arena, and the three layout arguments must match its elements.
 forall 'k.
-unsafe fn add_segment(&tag: Exclusive!['k], &arena: Arena!['k], h: Header, first_cap: usize, width: usize, alignment: usize) -> Header {
+unsafe fn add_segment(&mut tag: Exclusive!['k], &mut arena: Arena!['k], h: Header, first_cap: usize, width: usize, alignment: usize) -> Header {
     let k = h.segments;
-    let base = unsafe &arena.reserve_aligned(checked_mul(first_cap << k, width), alignment);
+    let base = unsafe &mut arena.reserve_aligned(checked_mul(first_cap << k, width), alignment);
     if k == 0usize {
         return Header.{ len: h.len, segments: 1usize, first: base, table: h.table };
     }
     // The table holds `k - 1` pointers; at a power of two it is full.
     let used = k - 1usize;
     let table = if used == 0usize || (used & (used - 1usize)) == 0usize {
-        let grown = &arena.alloc_slice(&tag, if used == 0usize { 1usize } else { used * 2usize }, base);
+        let grown = &mut arena.alloc_slice(&mut tag, if used == 0usize { 1usize } else { used * 2usize }, base);
         let (fresh, room, m) = grown.into_parts();
-        var j = 0usize;
+        let mut j = 0usize;
         while j < used {
             unsafe *(unsafe offset(fresh, j)) = unsafe *(unsafe offset(h.table, j));
             j = j + 1usize;
@@ -204,36 +204,36 @@ unsafe fn add_segment(&tag: Exclusive!['k], &arena: Arena!['k], h: Header, first
     Header.{ len: h.len, segments: k + 1usize, first: h.first, table }
 }
 
-// Every method takes the context by place, `&cx`: one that lends the
+// Every method takes the context by place, `&mut cx`: one that lends the
 // domain's capability (`Access`) to read and write, one that lends the arena
 // too (`Allocate`) to grow.
 forall T, 'k where Copy[T], Sized[T].
 impl ArenaVec[T, 'k] {
     /// An empty vec. It takes no room for elements until its first one.
     forall C, R where Allocate[C -> 'k, R].
-    fn new(&cx: C) -> ArenaVec[T, 'k] {
-        var (tag, arena, rest) = Allocate[C -> 'k, R]::open(cx);
-        let header = &arena.alloc(&tag, Header.{ len: 0usize, segments: 0usize, first: null[u8](), table: null[*u8]() });
+    fn new(&mut cx: C) -> ArenaVec[T, 'k] {
+        let mut (tag, arena, rest) = Allocate[C -> 'k, R]::open(cx);
+        let header = &mut arena.alloc(&mut tag, Header.{ len: 0usize, segments: 0usize, first: null[u8](), table: null[*u8]() });
         cx = Allocate[C -> 'k, R]::close(tag, arena, rest);
         ArenaVec.{ header }
     }
 
     /// A vec holding `value`.
     forall C, R where Allocate[C -> 'k, R].
-    fn one(&cx: C, value: T) -> ArenaVec[T, 'k] {
-        ArenaVec::short(&cx, value, Option::None)
+    fn one(&mut cx: C, value: T) -> ArenaVec[T, 'k] {
+        ArenaVec::short(&mut cx, value, Option::None)
     }
 
     /// A vec holding `a` then `b`.
     forall C, R where Allocate[C -> 'k, R].
-    fn two(&cx: C, a: T, b: T) -> ArenaVec[T, 'k] {
-        ArenaVec::short(&cx, a, Option::Some.(b))
+    fn two(&mut cx: C, a: T, b: T) -> ArenaVec[T, 'k] {
+        ArenaVec::short(&mut cx, a, Option::Some.(b))
     }
 
     // Initialize the occupied prefix of segment zero before publishing the handle.
     forall C, R where Allocate[C -> 'k, R].
-    fn short(&cx: C, a: T, b: Option[T]) -> ArenaVec[T, 'k] {
-        var (tag, arena, rest) = Allocate[C -> 'k, R]::open(cx);
+    fn short(&mut cx: C, a: T, b: Option[T]) -> ArenaVec[T, 'k] {
+        let mut (tag, arena, rest) = Allocate[C -> 'k, R]::open(cx);
         // Keep the header and first segment in a single reservation. Offset the segment
         // to its alignment and align the entire block for both types.
         let element_align = alignof[T]();
@@ -242,7 +242,7 @@ impl ArenaVec[T, 'k] {
         let start = checked_add(header_size, padding_for(header_size, element_align));
         let bytes = checked_mul(first_capacity[T](), sizeof[T]());
         let alignment = if header_align > element_align { header_align } else { element_align };
-        let block = unsafe &arena.reserve_aligned(checked_add(start, bytes), alignment);
+        let block = unsafe &mut arena.reserve_aligned(checked_add(start, bytes), alignment);
         let first = unsafe offset(block, start);
         let elements = unsafe (first as *T);
         unsafe *elements = a;
@@ -256,29 +256,29 @@ impl ArenaVec[T, 'k] {
         let state = Header.{ len, segments: 1usize, first, table: null[*u8]() };
         let header_ptr = unsafe (block as *Header);
         unsafe *header_ptr = state;
-        let header = unsafe Ref::from_raw(header_ptr, &arena.marker());
+        let header = unsafe Ref::from_raw(header_ptr, &mut arena.marker());
         cx = Allocate[C -> 'k, R]::close(tag, arena, rest);
         ArenaVec.{ header }
     }
 
     /// `count` copies of `fill`.
     forall C, R where Allocate[C -> 'k, R].
-    fn filled(&cx: C, count: usize, fill: T) -> ArenaVec[T, 'k] {
-        let v: ArenaVec[T, 'k] = ArenaVec::new(&cx);
-        v.resize(&cx, count, fill);
+    fn filled(&mut cx: C, count: usize, fill: T) -> ArenaVec[T, 'k] {
+        let v: ArenaVec[T, 'k] = ArenaVec::new(&mut cx);
+        v.resize(&mut cx, count, fill);
         v
     }
 
     /// How many elements the vec holds.
     forall C, R where Access[C -> 'k, R].
-    fn len(self, &cx: C) -> usize {
-        self.header.copy(&cx).len
+    fn len(self, &mut cx: C) -> usize {
+        self.header.copy(&mut cx).len
     }
 
     /// Whether the vec holds no elements.
     forall C, R where Access[C -> 'k, R].
-    fn is_empty(self, &cx: C) -> bool {
-        self.header.copy(&cx).len == 0usize
+    fn is_empty(self, &mut cx: C) -> bool {
+        self.header.copy(&mut cx).len == 0usize
     }
 
     /// The vec's identity, as a number: equal for copies of one handle,
@@ -289,9 +289,9 @@ impl ArenaVec[T, 'k] {
 
     /// Element `i`, or `None` past the end.
     forall C, R where Access[C -> 'k, R].
-    fn get(self, &cx: C, i: usize) -> Option[T] {
-        var (tag, rest) = Access[C -> 'k, R]::open(cx);
-        let h = self.header.copy(&tag);
+    fn get(self, &mut cx: C, i: usize) -> Option[T] {
+        let mut (tag, rest) = Access[C -> 'k, R]::open(cx);
+        let h = self.header.copy(&mut tag);
         let value = if i < h.len {
             Option::Some.(unsafe *(unsafe place[T](h, i)))
         } else {
@@ -304,9 +304,9 @@ impl ArenaVec[T, 'k] {
     /// Element `i`, which must be there: past the end, the process stops
     /// (`core::process::trap`).
     forall C, R where Access[C -> 'k, R].
-    fn at(self, &cx: C, i: usize) -> T {
-        var (tag, rest) = Access[C -> 'k, R]::open(cx);
-        let h = self.header.copy(&tag);
+    fn at(self, &mut cx: C, i: usize) -> T {
+        let mut (tag, rest) = Access[C -> 'k, R]::open(cx);
+        let h = self.header.copy(&mut tag);
         if i >= h.len {
             trap();
         }
@@ -318,9 +318,9 @@ impl ArenaVec[T, 'k] {
     /// Where element `i` lives, or `None` past the end. Elements never move,
     /// so the place is the element's for as long as the arena lives.
     forall C, R where Access[C -> 'k, R].
-    fn get_ref(self, &cx: C, i: usize) -> Option[Ref[T, 'k]] {
-        var (tag, rest) = Access[C -> 'k, R]::open(cx);
-        let h = self.header.copy(&tag);
+    fn get_ref(self, &mut cx: C, i: usize) -> Option[Ref[T, 'k]] {
+        let mut (tag, rest) = Access[C -> 'k, R]::open(cx);
+        let h = self.header.copy(&mut tag);
         let found = if i < h.len {
             let (at, marker) = self.header.into_parts();
             // In range of the vec's segments, which are memory of this
@@ -336,9 +336,9 @@ impl ArenaVec[T, 'k] {
     /// Puts `value` at `i`, which must be there, and hands back the value
     /// it replaces.
     forall C, R where Access[C -> 'k, R].
-    fn replace(self, &cx: C, i: usize, value: T) -> T {
-        var (tag, rest) = Access[C -> 'k, R]::open(cx);
-        let h = self.header.copy(&tag);
+    fn replace(self, &mut cx: C, i: usize, value: T) -> T {
+        let mut (tag, rest) = Access[C -> 'k, R]::open(cx);
+        let h = self.header.copy(&mut tag);
         if i >= h.len {
             trap();
         }
@@ -351,50 +351,50 @@ impl ArenaVec[T, 'k] {
 
     /// Puts `value` at `i`, which must be there.
     forall C, R where Access[C -> 'k, R].
-    fn set(self, &cx: C, i: usize, value: T) {
-        let old = self.replace(&cx, i, value);
+    fn set(self, &mut cx: C, i: usize, value: T) {
+        let old = self.replace(&mut cx, i, value);
     }
 
     /// The first element, or `None` when empty.
     forall C, R where Access[C -> 'k, R].
-    fn first(self, &cx: C) -> Option[T] {
-        self.get(&cx, 0usize)
+    fn first(self, &mut cx: C) -> Option[T] {
+        self.get(&mut cx, 0usize)
     }
 
     /// The last element, or `None` when empty.
     forall C, R where Access[C -> 'k, R].
-    fn last(self, &cx: C) -> Option[T] {
-        let n = self.len(&cx);
+    fn last(self, &mut cx: C) -> Option[T] {
+        let n = self.len(&mut cx);
         if n == 0usize {
             Option::None
         } else {
-            self.get(&cx, n - 1usize)
+            self.get(&mut cx, n - 1usize)
         }
     }
 
     /// Adds `value` at the end, adding a segment first when the vec is full.
     forall C, R where Allocate[C -> 'k, R].
-    fn push(self, &cx: C, value: T) {
-        var (tag, arena, rest) = Allocate[C -> 'k, R]::open(cx);
-        let h = self.header.copy(&tag);
+    fn push(self, &mut cx: C, value: T) {
+        let mut (tag, arena, rest) = Allocate[C -> 'k, R]::open(cx);
+        let h = self.header.copy(&mut tag);
         let first = first_capacity[T]();
         let h = if h.len < capacity(h, first) { h } else {
-            unsafe add_segment(&tag, &arena, h, first, sizeof[T](), alignof[T]())
+            unsafe add_segment(&mut tag, &mut arena, h, first, sizeof[T](), alignof[T]())
         };
         unsafe *(unsafe place[T](h, h.len)) = value;
-        self.header.set(&tag, Header.{ len: h.len + 1usize, segments: h.segments, first: h.first, table: h.table });
+        self.header.set(&mut tag, Header.{ len: h.len + 1usize, segments: h.segments, first: h.first, table: h.table });
         cx = Allocate[C -> 'k, R]::close(tag, arena, rest);
     }
 
     /// Removes and hands back the last element, or `None` when empty.
     forall C, R where Access[C -> 'k, R].
-    fn pop(self, &cx: C) -> Option[T] {
-        var (tag, rest) = Access[C -> 'k, R]::open(cx);
-        let h = self.header.copy(&tag);
+    fn pop(self, &mut cx: C) -> Option[T] {
+        let mut (tag, rest) = Access[C -> 'k, R]::open(cx);
+        let h = self.header.copy(&mut tag);
         let value = if h.len == 0usize {
             Option::None
         } else {
-            self.header.set(&tag, Header.{ len: h.len - 1usize, segments: h.segments, first: h.first, table: h.table });
+            self.header.set(&mut tag, Header.{ len: h.len - 1usize, segments: h.segments, first: h.first, table: h.table });
             Option::Some.(unsafe *(unsafe place[T](h, h.len - 1usize)))
         };
         cx = Access[C -> 'k, R]::close(tag, rest);
@@ -404,49 +404,49 @@ impl ArenaVec[T, 'k] {
     /// Keeps the first `len` elements; nothing changes when there are no
     /// more than that.
     forall C, R where Access[C -> 'k, R].
-    fn truncate(self, &cx: C, len: usize) {
-        var (tag, rest) = Access[C -> 'k, R]::open(cx);
-        let h = self.header.copy(&tag);
+    fn truncate(self, &mut cx: C, len: usize) {
+        let mut (tag, rest) = Access[C -> 'k, R]::open(cx);
+        let h = self.header.copy(&mut tag);
         if len < h.len {
-            self.header.set(&tag, Header.{ len, segments: h.segments, first: h.first, table: h.table });
+            self.header.set(&mut tag, Header.{ len, segments: h.segments, first: h.first, table: h.table });
         }
         cx = Access[C -> 'k, R]::close(tag, rest);
     }
 
     /// Removes every element, keeping the room.
     forall C, R where Access[C -> 'k, R].
-    fn clear(self, &cx: C) {
-        self.truncate(&cx, 0usize);
+    fn clear(self, &mut cx: C) {
+        self.truncate(&mut cx, 0usize);
     }
 
     /// Grows to `len` elements, the new ones set to `fill`, or keeps the
     /// first `len`.
     forall C, R where Allocate[C -> 'k, R].
-    fn resize(self, &cx: C, len: usize, fill: T) {
-        var (tag, arena, rest) = Allocate[C -> 'k, R]::open(cx);
-        var h = self.header.copy(&tag);
+    fn resize(self, &mut cx: C, len: usize, fill: T) {
+        let mut (tag, arena, rest) = Allocate[C -> 'k, R]::open(cx);
+        let mut h = self.header.copy(&mut tag);
         let first = first_capacity[T]();
         while capacity(h, first) < len {
-            h = unsafe add_segment(&tag, &arena, h, first, sizeof[T](), alignof[T]());
+            h = unsafe add_segment(&mut tag, &mut arena, h, first, sizeof[T](), alignof[T]());
         }
-        var i = h.len;
+        let mut i = h.len;
         while i < len {
             unsafe *(unsafe place[T](h, i)) = fill;
             i = i + 1usize;
         }
-        self.header.set(&tag, Header.{ len, segments: h.segments, first: h.first, table: h.table });
+        self.header.set(&mut tag, Header.{ len, segments: h.segments, first: h.first, table: h.table });
         cx = Allocate[C -> 'k, R]::close(tag, arena, rest);
     }
 
     /// Pushes every element of `other`, in order. `other` may be `self`.
     forall C, R where Allocate[C -> 'k, R].
-    fn append(self, &cx: C, other: ArenaVec[T, 'k]) {
+    fn append(self, &mut cx: C, other: ArenaVec[T, 'k]) {
         let (tag, arena, rest) = Allocate[C -> 'k, R]::open(cx);
-        var d = Domain!.{ tag, arena };
-        let n = other.len(&d);
-        var i = 0usize;
+        let mut d = Domain!.{ tag, arena };
+        let n = other.len(&mut d);
+        let mut i = 0usize;
         while i < n {
-            self.push(&d, other.at(&d, i));
+            self.push(&mut d, other.at(&mut d, i));
             i = i + 1usize;
         }
         let { tag, arena } = d;
@@ -455,31 +455,31 @@ impl ArenaVec[T, 'k] {
 
     /// A new vec holding the same elements.
     forall C, R where Allocate[C -> 'k, R].
-    fn clone(self, &cx: C) -> ArenaVec[T, 'k] {
-        let copy: ArenaVec[T, 'k] = ArenaVec::new(&cx);
-        copy.append(&cx, self);
+    fn clone(self, &mut cx: C) -> ArenaVec[T, 'k] {
+        let copy: ArenaVec[T, 'k] = ArenaVec::new(&mut cx);
+        copy.append(&mut cx, self);
         copy
     }
 
     /// The elements of `self`, then those of `other`, in a new vec; `append`
     /// adds them to `self` instead.
     forall C, R where Allocate[C -> 'k, R].
-    fn concat(self, &cx: C, other: ArenaVec[T, 'k]) -> ArenaVec[T, 'k] {
-        let out = self.clone(&cx);
-        out.append(&cx, other);
+    fn concat(self, &mut cx: C, other: ArenaVec[T, 'k]) -> ArenaVec[T, 'k] {
+        let out = self.clone(&mut cx);
+        out.append(&mut cx, other);
         out
     }
 
     /// Elements `start` to `end`, each clamped to the vec, as a new vec.
     forall C, R where Allocate[C -> 'k, R].
-    fn slice(self, &cx: C, start: usize, end: usize) -> ArenaVec[T, 'k] {
+    fn slice(self, &mut cx: C, start: usize, end: usize) -> ArenaVec[T, 'k] {
         let (tag, arena, rest) = Allocate[C -> 'k, R]::open(cx);
-        var d = Domain!.{ tag, arena };
-        let out: ArenaVec[T, 'k] = ArenaVec::new(&d);
-        let n = self.len(&d);
-        var i = start;
+        let mut d = Domain!.{ tag, arena };
+        let out: ArenaVec[T, 'k] = ArenaVec::new(&mut d);
+        let n = self.len(&mut d);
+        let mut i = start;
         while i < end && i < n {
-            out.push(&d, self.at(&d, i));
+            out.push(&mut d, self.at(&mut d, i));
             i = i + 1usize;
         }
         let { tag, arena } = d;
@@ -489,10 +489,10 @@ impl ArenaVec[T, 'k] {
 
     /// The elements from `start` on, as a new vec.
     forall C, R where Allocate[C -> 'k, R].
-    fn skip(self, &cx: C, start: usize) -> ArenaVec[T, 'k] {
+    fn skip(self, &mut cx: C, start: usize) -> ArenaVec[T, 'k] {
         let (tag, arena, rest) = Allocate[C -> 'k, R]::open(cx);
-        var d = Domain!.{ tag, arena };
-        let out = self.slice(&d, start, self.len(&d));
+        let mut d = Domain!.{ tag, arena };
+        let out = self.slice(&mut d, start, self.len(&mut d));
         let { tag, arena } = d;
         cx = Allocate[C -> 'k, R]::close(tag, arena, rest);
         out
@@ -501,19 +501,19 @@ impl ArenaVec[T, 'k] {
     /// Puts `value` at `i`, at most the length, moving the elements from
     /// there on one place up.
     forall C, R where Allocate[C -> 'k, R].
-    fn insert(self, &cx: C, i: usize, value: T) {
+    fn insert(self, &mut cx: C, i: usize, value: T) {
         let (tag, arena, rest) = Allocate[C -> 'k, R]::open(cx);
-        var d = Domain!.{ tag, arena };
-        if i > self.len(&d) {
+        let mut d = Domain!.{ tag, arena };
+        if i > self.len(&mut d) {
             trap();
         }
-        self.push(&d, value);
-        var j = self.len(&d) - 1usize;
+        self.push(&mut d, value);
+        let mut j = self.len(&mut d) - 1usize;
         while j > i {
-            self.set(&d, j, self.at(&d, j - 1usize));
+            self.set(&mut d, j, self.at(&mut d, j - 1usize));
             j = j - 1usize;
         }
-        self.set(&d, i, value);
+        self.set(&mut d, i, value);
         let { tag, arena } = d;
         cx = Allocate[C -> 'k, R]::close(tag, arena, rest);
     }
@@ -521,31 +521,31 @@ impl ArenaVec[T, 'k] {
     /// Takes out the element at `i`, which must be there, moving the ones
     /// after it one place down.
     forall C, R where Access[C -> 'k, R].
-    fn remove(self, &cx: C, i: usize) -> T {
-        var (tag, rest) = Access[C -> 'k, R]::open(cx);
-        let value = self.at(&tag, i);
-        var j = i;
-        let n = self.len(&tag);
+    fn remove(self, &mut cx: C, i: usize) -> T {
+        let mut (tag, rest) = Access[C -> 'k, R]::open(cx);
+        let value = self.at(&mut tag, i);
+        let mut j = i;
+        let n = self.len(&mut tag);
         while j + 1usize < n {
-            self.set(&tag, j, self.at(&tag, j + 1usize));
+            self.set(&mut tag, j, self.at(&mut tag, j + 1usize));
             j = j + 1usize;
         }
-        self.truncate(&tag, n - 1usize);
+        self.truncate(&mut tag, n - 1usize);
         cx = Access[C -> 'k, R]::close(tag, rest);
         value
     }
 
     /// Reverses the elements in place.
     forall C, R where Access[C -> 'k, R].
-    fn reverse(self, &cx: C) {
-        var (tag, rest) = Access[C -> 'k, R]::open(cx);
-        var i = 0usize;
-        var j = self.len(&tag);
+    fn reverse(self, &mut cx: C) {
+        let mut (tag, rest) = Access[C -> 'k, R]::open(cx);
+        let mut i = 0usize;
+        let mut j = self.len(&mut tag);
         while i + 1usize < j {
             j = j - 1usize;
-            let a = self.at(&tag, i);
-            self.set(&tag, i, self.at(&tag, j));
-            self.set(&tag, j, a);
+            let a = self.at(&mut tag, i);
+            self.set(&mut tag, i, self.at(&mut tag, j));
+            self.set(&mut tag, j, a);
             i = i + 1usize;
         }
         cx = Access[C -> 'k, R]::close(tag, rest);
@@ -556,25 +556,25 @@ impl ArenaVec[T, 'k] {
     /// block of twice its length, merge sorted there bottom-up (O(n log n)
     /// comparisons) and copied back, and the block is freed.
     forall Env, C, R where Access[C -> 'k, R], Copy[Env].
-    fn sort_by(self, &cx: C, cmp: closure[Env](&_: C, T, T) -> Order) {
-        let n = self.len(&cx);
+    fn sort_by(self, &mut cx: C, cmp: closure[Env](&mut _: C, T, T) -> Order) {
+        let n = self.len(&mut cx);
         if n <= 16usize {
-            self.insertion_sort(&cx, cmp);
+            self.insertion_sort(&mut cx, cmp);
             return;
         }
         let (raw, extent) = HeapAllocator::alloc(checked_mul(checked_mul(n, sizeof[T]()), 2usize)).into_parts();
         let first = unsafe (raw as *T);
         let second = unsafe offset(first, n);
-        var i = 0usize;
+        let mut i = 0usize;
         while i < n {
-            unsafe *(unsafe offset(first, i)) = self.at(&cx, i);
+            unsafe *(unsafe offset(first, i)) = self.at(&mut cx, i);
             i = i + 1usize;
         }
-        var src = first;
-        var dst = second;
-        var width = 1usize;
+        let mut src = first;
+        let mut dst = second;
+        let mut width = 1usize;
         while width < n {
-            unsafe merge_runs(&cx, src, dst, n, width, cmp);
+            unsafe merge_runs(&mut cx, src, dst, n, width, cmp);
             let t = src;
             src = dst;
             dst = t;
@@ -582,7 +582,7 @@ impl ArenaVec[T, 'k] {
         }
         i = 0usize;
         while i < n {
-            self.set(&cx, i, unsafe *(unsafe offset(src, i)));
+            self.set(&mut cx, i, unsafe *(unsafe offset(src, i)));
             i = i + 1usize;
         }
         let u = Disposable::dispose(unsafe HeapAllocator::adopt_raw_sized(raw, extent));
@@ -591,24 +591,24 @@ impl ArenaVec[T, 'k] {
     /// Sorts in place by `cmp`, stably, by insertion: `sort_by`'s way for a
     /// short vec.
     forall Env, C, R where Access[C -> 'k, R], Copy[Env].
-    fn insertion_sort(self, &cx: C, cmp: closure[Env](&_: C, T, T) -> Order) {
-        var i = 1usize;
-        while i < self.len(&cx) {
-            let value = self.at(&cx, i);
-            var j = i;
-            var moving = true;
+    fn insertion_sort(self, &mut cx: C, cmp: closure[Env](&mut _: C, T, T) -> Order) {
+        let mut i = 1usize;
+        while i < self.len(&mut cx) {
+            let value = self.at(&mut cx, i);
+            let mut j = i;
+            let mut moving = true;
             while moving && j > 0usize {
-                let before = self.at(&cx, j - 1usize);
-                moving = match cmp(&cx, value, before) {
+                let before = self.at(&mut cx, j - 1usize);
+                moving = match cmp(&mut cx, value, before) {
                     Less => true,
                     _ => false,
                 };
                 if moving {
-                    self.set(&cx, j, before);
+                    self.set(&mut cx, j, before);
                     j = j - 1usize;
                 }
             }
-            self.set(&cx, j, value);
+            self.set(&mut cx, j, value);
             i = i + 1usize;
         }
     }
@@ -620,22 +620,22 @@ impl ArenaVec[T, 'k] {
 
     /// `f` on each element, in order, for what it does through the context.
     forall Env, C, R where Access[C -> 'k, R], Copy[Env].
-    fn each(self, &cx: C, f: closure[Env](&_: C, T) -> ()) {
-        var i = 0usize;
-        while i < self.len(&cx) {
-            f(&cx, self.at(&cx, i));
+    fn each(self, &mut cx: C, f: closure[Env](&mut _: C, T) -> ()) {
+        let mut i = 0usize;
+        while i < self.len(&mut cx) {
+            f(&mut cx, self.at(&mut cx, i));
             i = i + 1usize;
         }
     }
 
     /// The first element `f` returns a value for, and that value.
     forall U, Env, C, R where Access[C -> 'k, R], Copy[U], Copy[Env].
-    fn find_map(self, &cx: C, f: closure[Env](&_: C, T) -> Option[U]) -> Option[U] {
-        let n = self.len(&cx);
-        var i = 0usize;
-        var found = Option::None;
+    fn find_map(self, &mut cx: C, f: closure[Env](&mut _: C, T) -> Option[U]) -> Option[U] {
+        let n = self.len(&mut cx);
+        let mut i = 0usize;
+        let mut found = Option::None;
         while found.is_none() && i < n {
-            found = f(&cx, self.at(&cx, i));
+            found = f(&mut cx, self.at(&mut cx, i));
             i = i + 1usize;
         }
         found
@@ -643,18 +643,18 @@ impl ArenaVec[T, 'k] {
 
     /// The first element `f` holds for.
     forall Env, C, R where Access[C -> 'k, R], Copy[Env].
-    fn find(self, &cx: C, f: closure[Env](&_: C, T) -> bool) -> Option[T] {
-        self.find_map(&cx, |&c, x| if f(&c, x) { Option::Some.(x) } else { Option::None })
+    fn find(self, &mut cx: C, f: closure[Env](&mut _: C, T) -> bool) -> Option[T] {
+        self.find_map(&mut cx, |&mut c, x| if f(&mut c, x) { Option::Some.(x) } else { Option::None })
     }
 
     /// The index of the first element `f` holds for.
     forall Env, C, R where Access[C -> 'k, R], Copy[Env].
-    fn position(self, &cx: C, f: closure[Env](&_: C, T) -> bool) -> Option[usize] {
-        let n = self.len(&cx);
-        var i = 0usize;
-        var found = Option::None;
+    fn position(self, &mut cx: C, f: closure[Env](&mut _: C, T) -> bool) -> Option[usize] {
+        let n = self.len(&mut cx);
+        let mut i = 0usize;
+        let mut found = Option::None;
         while found.is_none() && i < n {
-            if f(&cx, self.at(&cx, i)) {
+            if f(&mut cx, self.at(&mut cx, i)) {
                 found = Option::Some.(i);
             }
             i = i + 1usize;
@@ -664,23 +664,23 @@ impl ArenaVec[T, 'k] {
 
     /// Whether `f` holds for some element.
     forall Env, C, R where Access[C -> 'k, R], Copy[Env].
-    fn any(self, &cx: C, f: closure[Env](&_: C, T) -> bool) -> bool {
-        self.position(&cx, f).is_some()
+    fn any(self, &mut cx: C, f: closure[Env](&mut _: C, T) -> bool) -> bool {
+        self.position(&mut cx, f).is_some()
     }
 
     /// Whether `f` holds for every element.
     forall Env, C, R where Access[C -> 'k, R], Copy[Env].
-    fn all(self, &cx: C, f: closure[Env](&_: C, T) -> bool) -> bool {
-        !self.any(&cx, |&c, x| !f(&c, x))
+    fn all(self, &mut cx: C, f: closure[Env](&mut _: C, T) -> bool) -> bool {
+        !self.any(&mut cx, |&mut c, x| !f(&mut c, x))
     }
 
     /// How many elements `f` holds for.
     forall Env, C, R where Access[C -> 'k, R], Copy[Env].
-    fn count(self, &cx: C, f: closure[Env](&_: C, T) -> bool) -> usize {
-        var n = 0usize;
-        var i = 0usize;
-        while i < self.len(&cx) {
-            if f(&cx, self.at(&cx, i)) {
+    fn count(self, &mut cx: C, f: closure[Env](&mut _: C, T) -> bool) -> usize {
+        let mut n = 0usize;
+        let mut i = 0usize;
+        while i < self.len(&mut cx) {
+            if f(&mut cx, self.at(&mut cx, i)) {
                 n = n + 1usize;
             }
             i = i + 1usize;
@@ -690,11 +690,11 @@ impl ArenaVec[T, 'k] {
 
     /// `acc` through `f` with each element, in order.
     forall A, Env, C, R where Access[C -> 'k, R], Copy[Env].
-    fn fold(self, &cx: C, acc: A, f: closure[Env](&_: C, A, T) -> A) -> A {
-        var acc = acc;
-        var i = 0usize;
-        while i < self.len(&cx) {
-            acc = f(&cx, acc, self.at(&cx, i));
+    fn fold(self, &mut cx: C, acc: A, f: closure[Env](&mut _: C, A, T) -> A) -> A {
+        let mut acc = acc;
+        let mut i = 0usize;
+        while i < self.len(&mut cx) {
+            acc = f(&mut cx, acc, self.at(&mut cx, i));
             i = i + 1usize;
         }
         acc
@@ -702,12 +702,12 @@ impl ArenaVec[T, 'k] {
 
     /// Each element through `f`, in a new vec.
     forall U, Env, C, R, Q where Allocate[C -> 'k, R], Access[C -> 'k, Q], Copy[U], Copy[Env], Sized[U].
-    fn map(self, &cx: C, f: closure[Env](&_: C, T) -> U) -> ArenaVec[U, 'k] {
-        let out: ArenaVec[U, 'k] = ArenaVec::new(&cx);
-        var i = 0usize;
-        while i < self.len(&cx) {
-            let u = f(&cx, self.at(&cx, i));
-            out.push(&cx, u);
+    fn map(self, &mut cx: C, f: closure[Env](&mut _: C, T) -> U) -> ArenaVec[U, 'k] {
+        let out: ArenaVec[U, 'k] = ArenaVec::new(&mut cx);
+        let mut i = 0usize;
+        while i < self.len(&mut cx) {
+            let u = f(&mut cx, self.at(&mut cx, i));
+            out.push(&mut cx, u);
             i = i + 1usize;
         }
         out
@@ -715,13 +715,13 @@ impl ArenaVec[T, 'k] {
 
     /// The elements `f` holds for, in a new vec.
     forall Env, C, R, Q where Allocate[C -> 'k, R], Access[C -> 'k, Q], Copy[Env].
-    fn filter(self, &cx: C, f: closure[Env](&_: C, T) -> bool) -> ArenaVec[T, 'k] {
-        let out: ArenaVec[T, 'k] = ArenaVec::new(&cx);
-        var i = 0usize;
-        while i < self.len(&cx) {
-            let x = self.at(&cx, i);
-            if f(&cx, x) {
-                out.push(&cx, x);
+    fn filter(self, &mut cx: C, f: closure[Env](&mut _: C, T) -> bool) -> ArenaVec[T, 'k] {
+        let out: ArenaVec[T, 'k] = ArenaVec::new(&mut cx);
+        let mut i = 0usize;
+        while i < self.len(&mut cx) {
+            let x = self.at(&mut cx, i);
+            if f(&mut cx, x) {
+                out.push(&mut cx, x);
             }
             i = i + 1usize;
         }
@@ -734,25 +734,25 @@ forall T, 'k where Copy[T], Sized[T].
 impl ArenaVec[T, 'k] {
     /// The index of the first element equal to `value`.
     forall C, R where Access[C -> 'k, R], HashIn[T, C].
-    fn index_of(self, &cx: C, value: T) -> Option[usize] {
-        self.position(&cx, |&c, x| HashIn[T, C]::eq_in(&c, x, value))
+    fn index_of(self, &mut cx: C, value: T) -> Option[usize] {
+        self.position(&mut cx, |&mut c, x| HashIn[T, C]::eq_in(&mut c, x, value))
     }
 
     /// Whether some element equals `value`.
     forall C, R where Access[C -> 'k, R], HashIn[T, C].
-    fn contains(self, &cx: C, value: T) -> bool {
-        self.index_of(&cx, value).is_some()
+    fn contains(self, &mut cx: C, value: T) -> bool {
+        self.index_of(&mut cx, value).is_some()
     }
 
     /// Whether `other` has the same length, and equal elements in the same
     /// order.
     forall C, R where Access[C -> 'k, R], HashIn[T, C].
-    fn eq(self, &cx: C, other: ArenaVec[T, 'k]) -> bool {
-        let n = self.len(&cx);
-        var same = n == other.len(&cx);
-        var i = 0usize;
+    fn eq(self, &mut cx: C, other: ArenaVec[T, 'k]) -> bool {
+        let n = self.len(&mut cx);
+        let mut same = n == other.len(&mut cx);
+        let mut i = 0usize;
         while same && i < n {
-            same = HashIn[T, C]::eq_in(&cx, self.at(&cx, i), other.at(&cx, i));
+            same = HashIn[T, C]::eq_in(&mut cx, self.at(&mut cx, i), other.at(&mut cx, i));
             i = i + 1usize;
         }
         same
@@ -763,19 +763,19 @@ impl ArenaVec[T, 'k] {
 /// domain's context.
 forall T, 'k where Copy[T], Sized[T], HashIn[T, Domain!['k]].
 instance HashIn[ArenaVec[T, 'k], Domain!['k]] {
-    fn hash_in(&cx: Domain!['k], key: ArenaVec[T, 'k], state: HashState) -> HashState {
-        let n = key.len(&cx);
-        var state = state.write_u64(n as u64);
-        var i = 0usize;
+    fn hash_in(&mut cx: Domain!['k], key: ArenaVec[T, 'k], state: HashState) -> HashState {
+        let n = key.len(&mut cx);
+        let mut state = state.write_u64(n as u64);
+        let mut i = 0usize;
         while i < n {
-            state = HashIn[T, Domain!['k]]::hash_in(&cx, key.at(&cx, i), state);
+            state = HashIn[T, Domain!['k]]::hash_in(&mut cx, key.at(&mut cx, i), state);
             i = i + 1usize;
         }
         state
     }
 
-    fn eq_in(&cx: Domain!['k], a: ArenaVec[T, 'k], b: ArenaVec[T, 'k]) -> bool {
-        a.eq(&cx, b)
+    fn eq_in(&mut cx: Domain!['k], a: ArenaVec[T, 'k], b: ArenaVec[T, 'k]) -> bool {
+        a.eq(&mut cx, b)
     }
 }
 
@@ -786,16 +786,16 @@ impl ArenaVec[u8, 'k] {
     /// `truncate`, which the push then overwrites: each byte is read before
     /// it is overwritten, as `memmove` does.
     forall C, R where Allocate[C -> 'k, R].
-    fn push_str(self, &cx: C, bytes: Str['k]) {
+    fn push_str(self, &mut cx: C, bytes: Str['k]) {
         let n = bytes.len();
         if n == 0usize {
             return;
         }
-        var (tag, arena, rest) = Allocate[C -> 'k, R]::open(cx);
-        var h = self.header.copy(&tag);
+        let mut (tag, arena, rest) = Allocate[C -> 'k, R]::open(cx);
+        let mut h = self.header.copy(&mut tag);
         let first = first_capacity[u8]();
         while capacity(h, first) < h.len + n {
-            h = unsafe add_segment(&tag, &arena, h, first, sizeof[u8](), alignof[u8]());
+            h = unsafe add_segment(&mut tag, &mut arena, h, first, sizeof[u8](), alignof[u8]());
         }
         // `bytes` is read under the domain's capability, which `tag` is.
         let (source, count) = bytes.into_parts();
@@ -806,28 +806,28 @@ impl ArenaVec[u8, 'k] {
         // start.
         let destination = unsafe place[u8](h, h.len);
         if unsafe (source as usize) < unsafe (destination as usize) {
-            var i = n;
+            let mut i = n;
             while i > 0usize {
                 i = i - 1usize;
                 unsafe *(unsafe place[u8](h, h.len + i)) = unsafe *(unsafe offset(source, i));
             }
         } else {
-            var i = 0usize;
+            let mut i = 0usize;
             while i < n {
                 unsafe *(unsafe place[u8](h, h.len + i)) = unsafe *(unsafe offset(source, i));
                 i = i + 1usize;
             }
         }
-        self.header.set(&tag, Header.{ len: h.len + n, segments: h.segments, first: h.first, table: h.table });
+        self.header.set(&mut tag, Header.{ len: h.len + n, segments: h.segments, first: h.first, table: h.table });
         cx = Allocate[C -> 'k, R]::close(tag, arena, rest);
     }
 
     /// Pushes the bytes of a literal.
     forall C, R where Allocate[C -> 'k, R].
-    fn push_static(self, &cx: C, bytes: Str['static]) {
+    fn push_static(self, &mut cx: C, bytes: Str['static]) {
         let (tag, arena, rest) = Allocate[C -> 'k, R]::open(cx);
-        var d = Domain!.{ tag, arena };
-        self.push_str(&d, Str::from_static(&d, bytes));
+        let mut d = Domain!.{ tag, arena };
+        self.push_str(&mut d, Str::from_static(&mut d, bytes));
         let { tag, arena } = d;
         cx = Allocate[C -> 'k, R]::close(tag, arena, rest);
     }
@@ -837,19 +837,19 @@ impl ArenaVec[u8, 'k] {
     /// pushes do not lengthen it; a `set`, or a push after a `truncate`,
     /// rewrites the bytes of a view.
     forall C, R where Allocate[C -> 'k, R].
-    fn to_str(self, &cx: C) -> Str['k] {
-        var (tag, arena, rest) = Allocate[C -> 'k, R]::open(cx);
-        let h = self.header.copy(&tag);
+    fn to_str(self, &mut cx: C) -> Str['k] {
+        let mut (tag, arena, rest) = Allocate[C -> 'k, R]::open(cx);
+        let h = self.header.copy(&mut tag);
         let s = if h.len == 0usize {
-            Str::empty(&tag)
+            Str::empty(&mut tag)
         } else if h.segments == 1usize {
             // The first `len` bytes of segment 0: initialized, and arena
             // memory of the domain `tag` governs.
-            unsafe Str::from_raw_parts(&tag, h.first, h.len)
+            unsafe Str::from_raw_parts(&mut tag, h.first, h.len)
         } else {
-            let block = &arena.alloc_slice(&tag, h.len, 0u8);
+            let block = &mut arena.alloc_slice(&mut tag, h.len, 0u8);
             let (dest, size, marker) = block.into_parts();
-            var i = 0usize;
+            let mut i = 0usize;
             while i < h.len {
                 unsafe *(unsafe offset(dest, i)) = unsafe *(unsafe place[u8](h, i));
                 i = i + 1usize;
@@ -867,24 +867,24 @@ impl ArenaVec[Str['k], 'k] {
     /// one more than there are occurrences, empty ones included. An empty
     /// separator occurs nowhere: the one piece is the whole text.
     forall C, R where Allocate[C -> 'k, R].
-    fn split(&cx: C, text: Str['k], separator: Str['k]) -> ArenaVec[Str['k], 'k] {
+    fn split(&mut cx: C, text: Str['k], separator: Str['k]) -> ArenaVec[Str['k], 'k] {
         let (tag, arena, rest) = Allocate[C -> 'k, R]::open(cx);
-        var d = Domain!.{ tag, arena };
-        let pieces: ArenaVec[Str['k], 'k] = ArenaVec::new(&d);
-        var start = 0usize;
-        var going = true;
+        let mut d = Domain!.{ tag, arena };
+        let pieces: ArenaVec[Str['k], 'k] = ArenaVec::new(&mut d);
+        let mut start = 0usize;
+        let mut going = true;
         if separator.len() == 0usize {
-            pieces.push(&d, text);
+            pieces.push(&mut d, text);
             going = false;
         }
         while going {
-            match text.find(&d, separator, start) {
+            match text.find(&mut d, separator, start) {
                 Some(at) => {
-                    pieces.push(&d, text.slice(start, at));
+                    pieces.push(&mut d, text.slice(start, at));
                     start = at + separator.len();
                 },
                 None => {
-                    pieces.push(&d, text.skip(start));
+                    pieces.push(&mut d, text.skip(start));
                     going = false;
                 },
             }
@@ -897,19 +897,19 @@ impl ArenaVec[Str['k], 'k] {
     /// The pieces' bytes with `separator` between each two, as one new text:
     /// `split`'s inverse.
     forall C, R where Allocate[C -> 'k, R].
-    fn join(self, &cx: C, separator: Str['static]) -> Str['k] {
+    fn join(self, &mut cx: C, separator: Str['static]) -> Str['k] {
         let (tag, arena, rest) = Allocate[C -> 'k, R]::open(cx);
-        var d = Domain!.{ tag, arena };
-        var out = Buffer!::new();
-        var i = 0usize;
-        while i < self.len(&d) {
+        let mut d = Domain!.{ tag, arena };
+        let mut out = Buffer!::new();
+        let mut i = 0usize;
+        while i < self.len(&mut d) {
             if i > 0usize {
                 out = out.put(separator);
             }
-            out = out.write(&d, self.at(&d, i));
+            out = out.write(&mut d, self.at(&mut d, i));
             i = i + 1usize;
         }
-        let joined = out.save(&d);
+        let joined = out.save(&mut d);
         let { tag, arena } = d;
         cx = Allocate[C -> 'k, R]::close(tag, arena, rest);
         joined

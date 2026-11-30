@@ -34,8 +34,8 @@ const SHIFTED: isize = IMIN >> 3isize;
 const BOTH: bool = WRAPS && HIGH != 0usize || !(MAX > 0usize);
 
 fn run(bits: usize, wide: bool) -> i32 {
-    var maximum = 0usize;
-    var i = 0usize;
+    let mut maximum = 0usize;
+    let mut i = 0usize;
     while i < bits { maximum = (maximum << 1usize) | 1usize; i = i + 1usize; }
     if MAX != maximum { return 1i32; }
     if (MAX >> (bits - 1usize)) != 1usize { return 2i32; }

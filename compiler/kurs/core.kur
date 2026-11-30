@@ -38,14 +38,14 @@ fn kind_index(k: Kind) -> u32 {
 
 // The width in bits of a fixed-width integer type, or 0 for any other name.
 forall 'k.
-fn integer_bits(&cx: Domain!['k], name: Str['k]) -> u32 {
-    if name.is(&cx, "i8") || name.is(&cx, "u8") {
+fn integer_bits(&mut cx: Domain!['k], name: Str['k]) -> u32 {
+    if name.is(&mut cx, "i8") || name.is(&mut cx, "u8") {
         8u32
-    } else if name.is(&cx, "i16") || name.is(&cx, "u16") {
+    } else if name.is(&mut cx, "i16") || name.is(&mut cx, "u16") {
         16u32
-    } else if name.is(&cx, "i32") || name.is(&cx, "u32") {
+    } else if name.is(&mut cx, "i32") || name.is(&mut cx, "u32") {
         32u32
-    } else if name.is(&cx, "i64") || name.is(&cx, "u64") {
+    } else if name.is(&mut cx, "i64") || name.is(&mut cx, "u64") {
         64u32
     } else {
         0u32
@@ -55,47 +55,47 @@ fn integer_bits(&cx: Domain!['k], name: Str['k]) -> u32 {
 // `usize` and `isize` are pointer-sized: their width is the target's, which only the C compiler
 // knows.
 forall 'k.
-fn is_pointer_sized(&cx: Domain!['k], name: Str['k]) -> bool {
-    name.is(&cx, "isize") || name.is(&cx, "usize")
+fn is_pointer_sized(&mut cx: Domain!['k], name: Str['k]) -> bool {
+    name.is(&mut cx, "isize") || name.is(&mut cx, "usize")
 }
 
 // The range of an integer literal, in bits: its type's width, and 64 bits for `usize` and `isize`.
 forall 'k.
-fn literal_bits(&cx: Domain!['k], name: Str['k]) -> u32 {
-    if is_pointer_sized(&cx, name) { 64u32 } else { integer_bits(&cx, name) }
+fn literal_bits(&mut cx: Domain!['k], name: Str['k]) -> u32 {
+    if is_pointer_sized(&mut cx, name) { 64u32 } else { integer_bits(&mut cx, name) }
 }
 
 forall 'k.
-fn is_integer(&cx: Domain!['k], name: Str['k]) -> bool {
-    integer_bits(&cx, name) != 0u32 || is_pointer_sized(&cx, name)
+fn is_integer(&mut cx: Domain!['k], name: Str['k]) -> bool {
+    integer_bits(&mut cx, name) != 0u32 || is_pointer_sized(&mut cx, name)
 }
 
 forall 'k.
-fn is_float(&cx: Domain!['k], name: Str['k]) -> bool {
-    name.is(&cx, "f32") || name.is(&cx, "f64")
+fn is_float(&mut cx: Domain!['k], name: Str['k]) -> bool {
+    name.is(&mut cx, "f32") || name.is(&mut cx, "f64")
 }
 
 forall 'k.
-fn is_prim(&cx: Domain!['k], name: Str['k]) -> bool {
-    is_integer(&cx, name) || is_float(&cx, name) || name.is(&cx, "bool")
+fn is_prim(&mut cx: Domain!['k], name: Str['k]) -> bool {
+    is_integer(&mut cx, name) || is_float(&mut cx, name) || name.is(&mut cx, "bool")
 }
 
 // The kind of an atomic operation, if `op` is one: one per atomic method of `*T` (`ptr_atomic_` and
 // the kind, whatever the method's own name), and the fence, which takes no pointer. Each carries its
 // ordering.
 forall 'k.
-fn atomic_kind(&cx: Domain!['k], op: Str['k]) -> Option[Str['k]] {
-    if op.is(&cx, "fence") {
+fn atomic_kind(&mut cx: Domain!['k], op: Str['k]) -> Option[Str['k]] {
+    if op.is(&mut cx, "fence") {
         return Option::Some.(op);
     }
-    let prefix = Str::from_static(&cx, "ptr_atomic_");
-    if !op.starts_with(&cx, prefix) {
+    let prefix = Str::from_static(&mut cx, "ptr_atomic_");
+    if !op.starts_with(&mut cx, prefix) {
         return Option::None;
     }
     let kind = op.skip(prefix.len());
-    if kind.is(&cx, "load") || kind.is(&cx, "store") || kind.is(&cx, "swap") || kind.is(&cx, "compare_exchange")
-        || kind.is(&cx, "fetch_add") || kind.is(&cx, "fetch_sub") || kind.is(&cx, "fetch_and") || kind.is(&cx, "fetch_or")
-        || kind.is(&cx, "fetch_xor") {
+    if kind.is(&mut cx, "load") || kind.is(&mut cx, "store") || kind.is(&mut cx, "swap") || kind.is(&mut cx, "compare_exchange")
+        || kind.is(&mut cx, "fetch_add") || kind.is(&mut cx, "fetch_sub") || kind.is(&mut cx, "fetch_and") || kind.is(&mut cx, "fetch_or")
+        || kind.is(&mut cx, "fetch_xor") {
         Option::Some.(kind)
     } else {
         Option::None
@@ -105,9 +105,9 @@ fn atomic_kind(&cx: Domain!['k], op: Str['k]) -> Option[Str['k]] {
 // The operations that need an unsafe context: the instruction's `(unsafe ...)` marker, or an unsafe
 // function.
 forall 'k.
-fn is_unsafe_op(&cx: Domain!['k], op: Str['k]) -> bool {
-    op.is(&cx, "cast") || op.is(&cx, "alloca") || op.is(&cx, "static_brand") || op.is(&cx, "ptr_load") || op.is(&cx, "ptr_store")
-        || op.is(&cx, "ptr_load_volatile") || op.is(&cx, "ptr_store_volatile") || atomic_kind(&cx, op).is_some()
+fn is_unsafe_op(&mut cx: Domain!['k], op: Str['k]) -> bool {
+    op.is(&mut cx, "cast") || op.is(&mut cx, "alloca") || op.is(&mut cx, "static_brand") || op.is(&mut cx, "ptr_load") || op.is(&mut cx, "ptr_store")
+        || op.is(&mut cx, "ptr_load_volatile") || op.is(&mut cx, "ptr_store_volatile") || atomic_kind(&mut cx, op).is_some()
 }
 
 // ------------------------------------------------------------------ types --
@@ -161,6 +161,8 @@ exposed struct FnType {
     is_unsafe: bool,
     // indices of place parameters, ascending
     places: ArenaVec[usize, 'k],
+    // the place parameters lent shared (read only), ascending; the rest are exclusive
+    shared: ArenaVec[usize, 'k],
 }
 
 exposed enum MetaKind {
@@ -185,39 +187,39 @@ exposed struct MetaState {
 
 forall 'k.
 impl Meta['k] {
-    fn new(&cx: Domain!['k], kind: MetaKind) -> Meta['k] {
-        Meta.{ state: ref_in(&cx, MetaState.{ solution: Option::None, kind, pos: Pos.{ line: 0u32, col: 0u32 } }) }
+    fn new(&mut cx: Domain!['k], kind: MetaKind) -> Meta['k] {
+        Meta.{ state: ref_in(&mut cx, MetaState.{ solution: Option::None, kind, pos: Pos.{ line: 0u32, col: 0u32 } }) }
     }
 
     fn id(self) -> usize {
         self.state.address()
     }
 
-    fn solution(self, &cx: Domain!['k]) -> Option[Type['k]] {
-        self.state.copy(&cx).solution
+    fn solution(self, &mut cx: Domain!['k]) -> Option[Type['k]] {
+        self.state.copy(&mut cx).solution
     }
 
-    fn kind(self, &cx: Domain!['k]) -> MetaKind {
-        self.state.copy(&cx).kind
+    fn kind(self, &mut cx: Domain!['k]) -> MetaKind {
+        self.state.copy(&mut cx).kind
     }
 
-    fn pos(self, &cx: Domain!['k]) -> Pos {
-        self.state.copy(&cx).pos
+    fn pos(self, &mut cx: Domain!['k]) -> Pos {
+        self.state.copy(&mut cx).pos
     }
 
-    fn solve(self, &cx: Domain!['k], t: Type['k]) {
-        let s = self.state.copy(&cx);
-        self.state.set(&cx, MetaState.{ solution: Option::Some.(t), kind: s.kind, pos: s.pos });
+    fn solve(self, &mut cx: Domain!['k], t: Type['k]) {
+        let s = self.state.copy(&mut cx);
+        self.state.set(&mut cx, MetaState.{ solution: Option::Some.(t), kind: s.kind, pos: s.pos });
     }
 
-    fn unsolve(self, &cx: Domain!['k]) {
-        let s = self.state.copy(&cx);
-        self.state.set(&cx, MetaState.{ solution: Option::None, kind: s.kind, pos: s.pos });
+    fn unsolve(self, &mut cx: Domain!['k]) {
+        let s = self.state.copy(&mut cx);
+        self.state.set(&mut cx, MetaState.{ solution: Option::None, kind: s.kind, pos: s.pos });
     }
 
-    fn set_pos(self, &cx: Domain!['k], pos: Pos) {
-        let s = self.state.copy(&cx);
-        self.state.set(&cx, MetaState.{ solution: s.solution, kind: s.kind, pos });
+    fn set_pos(self, &mut cx: Domain!['k], pos: Pos) {
+        let s = self.state.copy(&mut cx);
+        self.state.set(&mut cx, MetaState.{ solution: s.solution, kind: s.kind, pos });
     }
 }
 
@@ -234,38 +236,38 @@ exposed struct Premise {
 }
 
 forall 'k.
-fn prim(&cx: Domain!['k], name: Str['static]) -> Type['k] {
-    Type::Prim.(Str::from_static(&cx, name))
+fn prim(&mut cx: Domain!['k], name: Str['static]) -> Type['k] {
+    Type::Prim.(Str::from_static(&mut cx, name))
 }
 
 forall 'k.
-fn unit(&cx: Domain!['k]) -> Type['k] {
-    Type::Tuple.(ArenaVec::new(&cx))
+fn unit(&mut cx: Domain!['k]) -> Type['k] {
+    Type::Tuple.(ArenaVec::new(&mut cx))
 }
 
 forall 'k.
-fn bool_type(&cx: Domain!['k]) -> Type['k] {
-    prim(&cx, "bool")
+fn bool_type(&mut cx: Domain!['k]) -> Type['k] {
+    prim(&mut cx, "bool")
 }
 
 forall 'k.
-fn u32_type(&cx: Domain!['k]) -> Type['k] {
-    prim(&cx, "u32")
+fn u32_type(&mut cx: Domain!['k]) -> Type['k] {
+    prim(&mut cx, "u32")
 }
 
 forall 'k.
-fn usize_type(&cx: Domain!['k]) -> Type['k] {
-    prim(&cx, "usize")
+fn usize_type(&mut cx: Domain!['k]) -> Type['k] {
+    prim(&mut cx, "usize")
 }
 
 forall 'k.
-fn ptr(&cx: Domain!['k], inner: Type['k]) -> Type['k] {
-    Type::Ptr.(ref_in(&cx, inner))
+fn ptr(&mut cx: Domain!['k], inner: Type['k]) -> Type['k] {
+    Type::Ptr.(ref_in(&mut cx, inner))
 }
 
 forall 'k.
-fn non_null(&cx: Domain!['k], inner: Type['k]) -> Type['k] {
-    Type::NonNull.(ref_in(&cx, inner))
+fn non_null(&mut cx: Domain!['k], inner: Type['k]) -> Type['k] {
+    Type::NonNull.(ref_in(&mut cx, inner))
 }
 
 forall 'k.
@@ -275,63 +277,63 @@ fn named(name: Str['k], args: ArenaVec[Type['k], 'k]) -> Type['k] {
 
 // The foreach type binding `binder` in `body`, over `source`.
 forall 'k.
-fn foreach_type(&cx: Domain!['k], binder: Str['k], indirect: bool, source: Type['k], body: Type['k]) -> Type['k] {
-    Type::Foreach.(ForeachType.{ binder, indirect, source: ref_in(&cx, source), body: ref_in(&cx, body) })
+fn foreach_type(&mut cx: Domain!['k], binder: Str['k], indirect: bool, source: Type['k], body: Type['k]) -> Type['k] {
+    Type::Foreach.(ForeachType.{ binder, indirect, source: ref_in(&mut cx, source), body: ref_in(&mut cx, body) })
 }
 
 forall 'k.
-fn fn_type(&cx: Domain!['k], params: ArenaVec[Type['k], 'k], ret: Type['k], is_unsafe: bool, places: ArenaVec[usize, 'k]) -> Type['k] {
-    Type::Fn.(FnType.{ params, ret: ref_in(&cx, ret), is_unsafe, places })
+fn fn_type(&mut cx: Domain!['k], params: ArenaVec[Type['k], 'k], ret: Type['k], is_unsafe: bool, places: ArenaVec[usize, 'k], shared: ArenaVec[usize, 'k]) -> Type['k] {
+    Type::Fn.(FnType.{ params, ret: ref_in(&mut cx, ret), is_unsafe, places, shared })
 }
 
 forall 'k.
-fn types_same(&cx: Domain!['k], a: ArenaVec[Type['k], 'k], b: ArenaVec[Type['k], 'k]) -> bool {
+fn types_same(&mut cx: Domain!['k], a: ArenaVec[Type['k], 'k], b: ArenaVec[Type['k], 'k]) -> bool {
     if a.address() == b.address() {
         return true;
     }
-    var equal = a.len(&cx) == b.len(&cx);
-    var i = 0usize;
-    while equal && i < a.len(&cx) {
-        equal = same(&cx, a.at(&cx, i), b.at(&cx, i));
+    let mut equal = a.len(&mut cx) == b.len(&mut cx);
+    let mut i = 0usize;
+    while equal && i < a.len(&mut cx) {
+        equal = same(&mut cx, a.at(&mut cx, i), b.at(&mut cx, i));
         i = i + 1usize;
     }
     equal
 }
 
 forall 'k.
-fn members_same(&cx: Domain!['k], a: ArenaVec[Member['k], 'k], b: ArenaVec[Member['k], 'k]) -> bool {
+fn members_same(&mut cx: Domain!['k], a: ArenaVec[Member['k], 'k], b: ArenaVec[Member['k], 'k]) -> bool {
     if a.address() == b.address() {
         return true;
     }
-    var equal = a.len(&cx) == b.len(&cx);
-    var i = 0usize;
-    while equal && i < a.len(&cx) {
-        equal = a.at(&cx, i).name.eq(&cx, b.at(&cx, i).name) && same(&cx, a.at(&cx, i).ty, b.at(&cx, i).ty);
+    let mut equal = a.len(&mut cx) == b.len(&mut cx);
+    let mut i = 0usize;
+    while equal && i < a.len(&mut cx) {
+        equal = a.at(&mut cx, i).name.eq(&mut cx, b.at(&mut cx, i).name) && same(&mut cx, a.at(&mut cx, i).ty, b.at(&mut cx, i).ty);
         i = i + 1usize;
     }
     equal
 }
 
 forall 'k.
-fn texts_same(&cx: Domain!['k], a: ArenaVec[Str['k], 'k], b: ArenaVec[Str['k], 'k]) -> bool {
-    a.eq(&cx, b)
+fn texts_same(&mut cx: Domain!['k], a: ArenaVec[Str['k], 'k], b: ArenaVec[Str['k], 'k]) -> bool {
+    a.eq(&mut cx, b)
 }
 
 
 // `same` of the types two refs hold; one ref, or one vec of parts above, is the same as itself
 // without a walk.
 forall 'k.
-fn same_ref(&cx: Domain!['k], a: Ref[Type['k], 'k], b: Ref[Type['k], 'k]) -> bool {
-    a.address() == b.address() || same(&cx, a.copy(&cx), b.copy(&cx))
+fn same_ref(&mut cx: Domain!['k], a: Ref[Type['k], 'k], b: Ref[Type['k], 'k]) -> bool {
+    a.address() == b.address() || same(&mut cx, a.copy(&mut cx), b.copy(&mut cx))
 }
 
 // Structural equality: the same constructor with the same parts. Variables are equal only to
 // themselves.
 forall 'k.
-fn same(&cx: Domain!['k], a: Type['k], b: Type['k]) -> bool {
+fn same(&mut cx: Domain!['k], a: Type['k], b: Type['k]) -> bool {
     match a {
         Prim(x) => match b {
-            Prim(y) => x.eq(&cx, y),
+            Prim(y) => x.eq(&mut cx, y),
             _ => false,
         },
         Never => match b {
@@ -339,53 +341,53 @@ fn same(&cx: Domain!['k], a: Type['k], b: Type['k]) -> bool {
             _ => false,
         },
         Named(x, xs) => match b {
-            Named(y, ys) => x.eq(&cx, y) && types_same(&cx, xs, ys),
+            Named(y, ys) => x.eq(&mut cx, y) && types_same(&mut cx, xs, ys),
             _ => false,
         },
         Struct(xs) => match b {
-            Struct(ys) => members_same(&cx, xs, ys),
+            Struct(ys) => members_same(&mut cx, xs, ys),
             _ => false,
         },
         Enum(xs) => match b {
-            Enum(ys) => members_same(&cx, xs, ys),
+            Enum(ys) => members_same(&mut cx, xs, ys),
             _ => false,
         },
         Tuple(xs) => match b {
-            Tuple(ys) => types_same(&cx, xs, ys),
+            Tuple(ys) => types_same(&mut cx, xs, ys),
             _ => false,
         },
         Array(x, n) => match b {
-            Array(y, m) => n == m && same_ref(&cx, x, y),
+            Array(y, m) => n == m && same_ref(&mut cx, x, y),
             _ => false,
         },
         Ptr(x) => match b {
-            Ptr(y) => same_ref(&cx, x, y),
+            Ptr(y) => same_ref(&mut cx, x, y),
             _ => false,
         },
         NonNull(x) => match b {
-            NonNull(y) => same_ref(&cx, x, y),
+            NonNull(y) => same_ref(&mut cx, x, y),
             _ => false,
         },
         Skolem(x) => match b {
-            Skolem(y) => x.eq(&cx, y),
+            Skolem(y) => x.eq(&mut cx, y),
             _ => false,
         },
         Brand(x) => match b {
-            Brand(y) => same_ref(&cx, x, y),
+            Brand(y) => same_ref(&mut cx, x, y),
             _ => false,
         },
         Exists(xs, x) => match b {
-            Exists(ys, y) => texts_same(&cx, xs, ys) && same_ref(&cx, x, y),
+            Exists(ys, y) => texts_same(&mut cx, xs, ys) && same_ref(&mut cx, x, y),
             _ => false,
         },
         Foreach(x) => match b {
-            Foreach(y) => x.binder.eq(&cx, y.binder) && x.indirect == y.indirect && same_ref(&cx, x.source, y.source)
-                && same_ref(&cx, x.body, y.body),
+            Foreach(y) => x.binder.eq(&mut cx, y.binder) && x.indirect == y.indirect && same_ref(&mut cx, x.source, y.source)
+                && same_ref(&mut cx, x.body, y.body),
             _ => false,
         },
         Fn(x) => match b {
-            Fn(y) => types_same(&cx, x.params, y.params) && same_ref(&cx, x.ret, y.ret)
-                && x.is_unsafe == y.is_unsafe && x.places.eq(&cx, y.places),
+            Fn(y) => types_same(&mut cx, x.params, y.params) && same_ref(&mut cx, x.ret, y.ret)
+                && x.is_unsafe == y.is_unsafe && x.places.eq(&mut cx, y.places) && x.shared.eq(&mut cx, y.shared),
             _ => false,
         },
         Meta(x) => match b {
@@ -398,80 +400,80 @@ fn same(&cx: Domain!['k], a: Type['k], b: Type['k]) -> bool {
 // A type's hash writes its structure into the state, in the encoding of `std::hash`: each variant's
 // tag first, a vec its length first.
 forall 'k.
-fn hash_types(&cx: Domain!['k], state: HashState, ts: ArenaVec[Type['k], 'k]) -> HashState {
-    var state = state.write_u64(ts.len(&cx) as u64);
-    var i = 0usize;
-    while i < ts.len(&cx) {
-        state = hash(&cx, ts.at(&cx, i), state);
+fn hash_types(&mut cx: Domain!['k], state: HashState, ts: ArenaVec[Type['k], 'k]) -> HashState {
+    let mut state = state.write_u64(ts.len(&mut cx) as u64);
+    let mut i = 0usize;
+    while i < ts.len(&mut cx) {
+        state = hash(&mut cx, ts.at(&mut cx, i), state);
         i = i + 1usize;
     }
     state
 }
 
 forall 'k.
-fn hash_members(&cx: Domain!['k], state: HashState, ms: ArenaVec[Member['k], 'k]) -> HashState {
-    var state = state.write_u64(ms.len(&cx) as u64);
-    var i = 0usize;
-    while i < ms.len(&cx) {
-        state = hash(&cx, ms.at(&cx, i).ty, hash_bytes(&cx, ms.at(&cx, i).name, state));
+fn hash_members(&mut cx: Domain!['k], state: HashState, ms: ArenaVec[Member['k], 'k]) -> HashState {
+    let mut state = state.write_u64(ms.len(&mut cx) as u64);
+    let mut i = 0usize;
+    while i < ms.len(&mut cx) {
+        state = hash(&mut cx, ms.at(&mut cx, i).ty, hash_bytes(&mut cx, ms.at(&mut cx, i).name, state));
         i = i + 1usize;
     }
     state
 }
 
 forall 'k.
-fn hash(&cx: Domain!['k], t: Type['k], state: HashState) -> HashState {
+fn hash(&mut cx: Domain!['k], t: Type['k], state: HashState) -> HashState {
     match t {
-        Prim(x) => hash_bytes(&cx, x, state.write_u64(1u64)),
+        Prim(x) => hash_bytes(&mut cx, x, state.write_u64(1u64)),
         Never => state.write_u64(2u64),
-        Named(x, xs) => hash_types(&cx, hash_bytes(&cx, x, state.write_u64(3u64)), xs),
-        Struct(xs) => hash_members(&cx, state.write_u64(4u64), xs),
-        Enum(xs) => hash_members(&cx, state.write_u64(5u64), xs),
-        Tuple(xs) => hash_types(&cx, state.write_u64(6u64), xs),
-        Array(x, n) => hash(&cx, x.copy(&cx), state.write_u64(7u64)).write_u64(n),
-        Ptr(x) => hash(&cx, x.copy(&cx), state.write_u64(8u64)),
-        Skolem(x) => hash_bytes(&cx, x, state.write_u64(9u64)),
-        Brand(x) => hash(&cx, x.copy(&cx), state.write_u64(10u64)),
-        Exists(xs, x) => hash(&cx, x.copy(&cx), HashIn[ArenaVec[Str['k], 'k], Domain!['k]]::hash_in(&cx, xs, state.write_u64(11u64))),
-        Foreach(x) => hash(&cx, x.body.copy(&cx), hash(&cx, x.source.copy(&cx), hash_bytes(&cx, x.binder, state.write_u64(12u64)))),
-        Fn(x) => hash(&cx, x.ret.copy(&cx), hash_types(&cx, state.write_u64(13u64), x.params)),
+        Named(x, xs) => hash_types(&mut cx, hash_bytes(&mut cx, x, state.write_u64(3u64)), xs),
+        Struct(xs) => hash_members(&mut cx, state.write_u64(4u64), xs),
+        Enum(xs) => hash_members(&mut cx, state.write_u64(5u64), xs),
+        Tuple(xs) => hash_types(&mut cx, state.write_u64(6u64), xs),
+        Array(x, n) => hash(&mut cx, x.copy(&mut cx), state.write_u64(7u64)).write_u64(n),
+        Ptr(x) => hash(&mut cx, x.copy(&mut cx), state.write_u64(8u64)),
+        Skolem(x) => hash_bytes(&mut cx, x, state.write_u64(9u64)),
+        Brand(x) => hash(&mut cx, x.copy(&mut cx), state.write_u64(10u64)),
+        Exists(xs, x) => hash(&mut cx, x.copy(&mut cx), HashIn[ArenaVec[Str['k], 'k], Domain!['k]]::hash_in(&mut cx, xs, state.write_u64(11u64))),
+        Foreach(x) => hash(&mut cx, x.body.copy(&mut cx), hash(&mut cx, x.source.copy(&mut cx), hash_bytes(&mut cx, x.binder, state.write_u64(12u64)))),
+        Fn(x) => hash(&mut cx, x.ret.copy(&mut cx), hash_types(&mut cx, state.write_u64(13u64), x.params)),
         Meta(x) => state.write_u64(15u64).write_u64(x.id() as u64),
-        NonNull(x) => hash(&cx, x.copy(&cx), state.write_u64(16u64)),
+        NonNull(x) => hash(&mut cx, x.copy(&mut cx), state.write_u64(16u64)),
     }
 }
 
 forall 'k.
 instance HashIn[Type['k], Domain!['k]] {
-    fn hash_in(&cx: Domain!['k], key: Type['k], state: HashState) -> HashState {
-        hash(&cx, key, state)
+    fn hash_in(&mut cx: Domain!['k], key: Type['k], state: HashState) -> HashState {
+        hash(&mut cx, key, state)
     }
 
-    fn eq_in(&cx: Domain!['k], a: Type['k], b: Type['k]) -> bool {
-        let equal = same(&cx, a, b);
+    fn eq_in(&mut cx: Domain!['k], a: Type['k], b: Type['k]) -> bool {
+        let equal = same(&mut cx, a, b);
         equal
     }
 }
 
 forall 'k.
 instance HashIn[Param['k], Domain!['k]] {
-    fn hash_in(&cx: Domain!['k], key: Param['k], state: HashState) -> HashState {
-        hash_bytes(&cx, key.name, state).write_u64(kind_index(key.kind) as u64)
+    fn hash_in(&mut cx: Domain!['k], key: Param['k], state: HashState) -> HashState {
+        hash_bytes(&mut cx, key.name, state).write_u64(kind_index(key.kind) as u64)
     }
 
-    fn eq_in(&cx: Domain!['k], a: Param['k], b: Param['k]) -> bool {
-        let equal = a.name.eq(&cx, b.name) && same_kind(a.kind, b.kind);
+    fn eq_in(&mut cx: Domain!['k], a: Param['k], b: Param['k]) -> bool {
+        let equal = a.name.eq(&mut cx, b.name) && same_kind(a.kind, b.kind);
         equal
     }
 }
 
 forall 'k.
 instance HashIn[Premise['k], Domain!['k]] {
-    fn hash_in(&cx: Domain!['k], key: Premise['k], state: HashState) -> HashState {
-        hash_types(&cx, hash_bytes(&cx, key.trait_name, state), key.args)
+    fn hash_in(&mut cx: Domain!['k], key: Premise['k], state: HashState) -> HashState {
+        hash_types(&mut cx, hash_bytes(&mut cx, key.trait_name, state), key.args)
     }
 
-    fn eq_in(&cx: Domain!['k], a: Premise['k], b: Premise['k]) -> bool {
-        let equal = a.trait_name.eq(&cx, b.trait_name) && types_same(&cx, a.args, b.args);
+    fn eq_in(&mut cx: Domain!['k], a: Premise['k], b: Premise['k]) -> bool {
+        let equal = a.trait_name.eq(&mut cx, b.trait_name) && types_same(&mut cx, a.args, b.args);
         equal
     }
 }
@@ -486,30 +488,30 @@ exposed struct ModuleId {
 
 forall 'k.
 impl ModuleId['k] {
-    fn root(&cx: Domain!['k], package: usize) -> ModuleId['k] {
-        ModuleId.{ package, path: ArenaVec::new(&cx) }
+    fn root(&mut cx: Domain!['k], package: usize) -> ModuleId['k] {
+        ModuleId.{ package, path: ArenaVec::new(&mut cx) }
     }
 
-    fn child(self, &cx: Domain!['k], name: Str['k]) -> ModuleId['k] {
-        let path = self.path.clone(&cx);
-        path.push(&cx, name);
+    fn child(self, &mut cx: Domain!['k], name: Str['k]) -> ModuleId['k] {
+        let path = self.path.clone(&mut cx);
+        path.push(&mut cx, name);
         ModuleId.{ package: self.package, path }
     }
 
     // `self` is `scope` or a module inside it.
-    fn within(self, &cx: Domain!['k], scope: ModuleId['k]) -> bool {
-        self.package == scope.package && self.path.len(&cx) >= scope.path.len(&cx) && self.path.slice(&cx, 0usize, scope.path.len(&cx)).eq(&cx, scope.path)
+    fn within(self, &mut cx: Domain!['k], scope: ModuleId['k]) -> bool {
+        self.package == scope.package && self.path.len(&mut cx) >= scope.path.len(&mut cx) && self.path.slice(&mut cx, 0usize, scope.path.len(&mut cx)).eq(&mut cx, scope.path)
     }
 }
 
 forall 'k.
 instance HashIn[ModuleId['k], Domain!['k]] {
-    fn hash_in(&cx: Domain!['k], key: ModuleId['k], state: HashState) -> HashState {
-        HashIn[ArenaVec[Str['k], 'k], Domain!['k]]::hash_in(&cx, key.path, state.write_u64(key.package as u64))
+    fn hash_in(&mut cx: Domain!['k], key: ModuleId['k], state: HashState) -> HashState {
+        HashIn[ArenaVec[Str['k], 'k], Domain!['k]]::hash_in(&mut cx, key.path, state.write_u64(key.package as u64))
     }
 
-    fn eq_in(&cx: Domain!['k], a: ModuleId['k], b: ModuleId['k]) -> bool {
-        let equal = a.package == b.package && a.path.eq(&cx, b.path);
+    fn eq_in(&mut cx: Domain!['k], a: ModuleId['k], b: ModuleId['k]) -> bool {
+        let equal = a.package == b.package && a.path.eq(&mut cx, b.path);
         equal
     }
 }
@@ -541,8 +543,8 @@ exposed struct TypeDecl {
 
 forall 'k.
 impl TypeDecl['k] {
-    fn linear(self, &cx: Domain!['k]) -> bool {
-        self.name.ends_with(&cx, Str::from_static(&cx, "!"))
+    fn linear(self, &mut cx: Domain!['k]) -> bool {
+        self.name.ends_with(&mut cx, Str::from_static(&mut cx, "!"))
     }
 }
 
@@ -593,7 +595,7 @@ exposed struct Binding {
     ty: Type['k],
 }
 
-// A known variant of a place: `known &path = Variant`.
+// A known variant of a place: `known &mut path = Variant`.
 forall 'k.
 exposed struct Known {
     path: Str['k],
@@ -631,23 +633,25 @@ exposed struct Fun {
     // a place parameter's type is the root type; see `places`
     ptypes: ArenaVec[Type['k], 'k],
     blocks: ArenaVec[Block['k], 'k],
-    // whole-function places: `&name` and its type
+    // whole-function places: `&mut name` and its type
     locals: ArenaVec[Binding['k], 'k],
     is_unsafe: bool,
     home: Option[ModuleId['k]],
     pos: Pos,
+    // the place parameters lent shared (read only), ascending; the rest are exclusive
+    shared: ArenaVec[usize, 'k],
 }
 
 forall 'k.
 impl Fun['k] {
     // The indices of the place parameters, whose entry names start with `&`.
-    fn places(self, &cx: Domain!['k]) -> ArenaVec[usize, 'k] {
-        let out: ArenaVec[usize, 'k] = ArenaVec::new(&cx);
-        let params = self.blocks.at(&cx, 0usize).params;
-        var i = 0usize;
-        while i < params.len(&cx) {
-            if params.at(&cx, i).name.byte_or_zero(&cx, 0usize) == b'&' {
-                out.push(&cx, i);
+    fn places(self, &mut cx: Domain!['k]) -> ArenaVec[usize, 'k] {
+        let out: ArenaVec[usize, 'k] = ArenaVec::new(&mut cx);
+        let params = self.blocks.at(&mut cx, 0usize).params;
+        let mut i = 0usize;
+        while i < params.len(&mut cx) {
+            if params.at(&mut cx, i).name.byte_or_zero(&mut cx, 0usize) == b'&' {
+                out.push(&mut cx, i);
             }
             i = i + 1usize;
         }
@@ -670,6 +674,7 @@ exposed struct Method {
     ptypes: ArenaVec[Type['k], 'k],
     is_unsafe: bool,
     places: ArenaVec[usize, 'k],
+    shared: ArenaVec[usize, 'k],
 }
 
 forall 'k.
@@ -717,7 +722,7 @@ exposed struct Program {
 
 forall 'k.
 impl Program['k] {
-    fn new(&cx: Domain!['k]) -> Program['k] {
-        Program.{ types: ArenaMap::new(&cx), funs: ArenaMap::new(&cx), externs: ArenaMap::new(&cx), datas: ArenaMap::new(&cx), traits: ArenaMap::new(&cx), instances: ArenaMap::new(&cx) }
+    fn new(&mut cx: Domain!['k]) -> Program['k] {
+        Program.{ types: ArenaMap::new(&mut cx), funs: ArenaMap::new(&mut cx), externs: ArenaMap::new(&mut cx), datas: ArenaMap::new(&mut cx), traits: ArenaMap::new(&mut cx), instances: ArenaMap::new(&mut cx) }
     }
 }

@@ -24,26 +24,26 @@ ACCEPTED = (
     "forall T. exposed(package::mem) struct Node! { value: T }",
     "exposed enum Choice { Some(u32), None } forall T. tuple Pair(T, T,);",
     'extern "C" fn abort() -> !; const LIMIT: u32 = 9u32;',
-    "forall Self -> Item. trait Iterator { fn next(&self: Self) -> Option[Item]; }",
+    "forall Self -> Item. trait Iterator { fn next(&mut self: Self) -> Option[Item]; }",
     "instance Send[Cell[u32]] { } impl i8 { const MIN: i8 = -128; forall T. fn f(self) {} }",
-    "fn f(&x: u32, g: fn(&_: u32, u8) -> u32, h: closure(&it: u32) -> ()) -> exists 'a, 'b. Pair['a, 'b] {"
+    "fn f(&mut x: u32, g: fn(&mut _: u32, u8) -> u32, h: closure(&mut it: u32) -> ()) -> exists 'a, 'b. Pair['a, 'b] {"
     " pack 'a, 'b. Pair.(x, x) }",
     "fn f(t: foreach *F of (u32, u8) => Box[F], g: fn(T) -> T, a: [u8; 4usize]) -> Map[K, V -> _] {"
     " sizeof[u32]() }",
-    "fn f() -> u32 { let exists 'k. { a, b: (c, _), ..rest } = g(); let [x, y,] = h(); var n: u32 = 0u32;"
-    " n = n + 1u32; s.a.0 = 3u32; unsafe *p = v; unsafe f(&x); n }",
+    "fn f() -> u32 { let exists 'k. { a, b: (c, _), ..rest } = g(); let [x, y,] = h(); let mut n: u32 = 0u32;"
+    " n = n + 1u32; s.a.0 = 3u32; unsafe *p = v; unsafe f(&mut x); n }",
     "fn f(b: bool, o: Option[u32]) -> u32 { if b { 1u32 } else if !b { 2u32 } else { 3u32 }"
     " match o { Option::Some(v) | Option::Other(v, _) => v, 0 | 1..=9 => { 1u32 } -5..=-1 => 3u32, _ => 0u32 } }",
     "fn f() -> u32 { while x < 3u32 { x = x + 1u32; } for i in it { g(i); } foreach c: C of p { (c, 1u32) } }",
-    "fn f() -> u32 { let g = |&x, y: u32| x + y; let h = || -> u32 { 1u32 }; let k = |x| return x; 0u32 }",
+    "fn f() -> u32 { let g = |&mut x, y: u32| x + y; let h = || -> u32 { 1u32 }; let k = |x| return x; 0u32 }",
     "fn f() -> u32 { let p = Point.{ x: 1u32, y }; let q = Point.{ ..all }; let r = Option[u32]::Some.(3u32);"
-    " let s = Map!['k]::new(); let t = [1u32, 2u32, ..]; let u = (1u32,); let v = -x.m(&y)? as u64 * 3; 0u32 }",
+    " let s = Map!['k]::new(); let t = [1u32, 2u32, ..]; let u = (1u32,); let v = -x.m(&mut y)? as u64 * 3; 0u32 }",
     "fn f(c: u8) -> bool { let s = f\"{{x}} = {x + 1u32} {f\"{y}\"}\\n\"; c == b'\\n' || c == b'\\x41' && c != b' ' }",
     "fn f() -> f64 { 1_000.5f64 + 0x_ff as f64 + 0b1010u8 as f64 + 2f32 as f64 }",
     "use a::{B!, C! as D!}; fn f(x: B!) -> bool { let y = D!::new(); let z = B!.{ x }; a!=b && !c && a != b }",
-    "fn f(self, g: fn(closure() -> u32) -> u32) -> u32 { var self = self; let (self, x) = y; return x; }",
+    "fn f(self, g: fn(closure() -> u32) -> u32) -> u32 { let mut self = self; let (self, x) = y; return x; }",
     "forall 'k. type Bytes = Slice[u8, 'k]; type Held! = (L!, u8); exposed type P = u32; impl Bytes['static] {}",
-    "fn f(&cx: C, s: Str['k]) -> Buffer! { f\"{s}: {1u32}\".write(&cx, Buffer!::new()) }",
+    "fn f(&mut cx: C, s: Str['k]) -> Buffer! { f\"{s}: {1u32}\".write(&mut cx, Buffer!::new()) }",
 )
 
 # Forms of the surface syntax that Kursal does not have: a struct literal without `.`, a place written on
@@ -55,8 +55,8 @@ ACCEPTED = (
 # alias without `=` or `;` or with brackets after its name, and a keyword used as a name.
 REJECTED = (
     "fn f() -> Point { Point { x: 1u32 } }",
-    "fn f(x: &u32) {}",
-    "fn f(g: fn(&u32) -> u32) {}",
+    "fn f(x: &mut u32) {}",
+    "fn f(g: fn(&mut u32) -> u32) {}",
     "forall T => fn f(x: T) {}",
     "fn f(g: forall 'k. fn(Brand['k]) -> u32) {}",
     "fn f() { let (x) = g(); }",

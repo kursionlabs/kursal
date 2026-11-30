@@ -27,22 +27,22 @@ class LocalScopeTests(unittest.TestCase):
         self.run_source('''forall 'a. fn read(w: core::cap::Brand['a]) -> u32 { 7u32 }
             fn main() -> i32 {
                 let exists 'a. witness = core::cap::fresh();
-                var w = witness;
-                var n = 0u32;
+                let mut w = witness;
+                let mut n = 0u32;
                 while n < 2 { if n == 0 { w = witness; } else { w = w; }; n = n + 1; }
                 read(w) as i32
             }''', 7)
 
     def test_local_witness_lending_uses_generic_adapter(self):
-        self.run_source('''forall 'a. fn touch(&x: core::cap::Brand['a]) -> u32 { 7u32 }
-            fn main() -> i32 { var exists 'a. w = core::cap::fresh(); touch(&w) as i32 }''', 7)
+        self.run_source('''forall 'a. fn touch(&mut x: core::cap::Brand['a]) -> u32 { 7u32 }
+            fn main() -> i32 { let mut exists 'a. w = core::cap::fresh(); touch(&mut w) as i32 }''', 7)
 
     def test_indirect_lending_adapter_retains_brand_arguments(self):
-        self.run_source('''forall 'a. fn touch(&x: core::cap::Brand['a]) -> u32 { 7u32 }
+        self.run_source('''forall 'a. fn touch(&mut x: core::cap::Brand['a]) -> u32 { 7u32 }
             fn main() -> i32 {
-                var exists 'a. w = core::cap::fresh();
+                let mut exists 'a. w = core::cap::fresh();
                 let action = touch;
-                action(&w) as i32
+                action(&mut w) as i32
             }''', 7)
 
     def test_partial_linear_product_reconstructs_after_field_store(self):
@@ -50,7 +50,7 @@ class LocalScopeTests(unittest.TestCase):
             forall 'a. exposed struct Tagged! { witness: core::cap::Brand['a], h: H! }
             fn main() -> i32 {
                 let exists 'a. w = core::cap::fresh();
-                var tagged = Tagged!.{ witness: w, h: H!.{ value: 7u32 } };
+                let mut tagged = Tagged!.{ witness: w, h: H!.{ value: 7u32 } };
                 let moved = tagged.h;
                 if true { let snapshot = tagged.witness; } else { () };
                 tagged.h = moved;
@@ -61,28 +61,28 @@ class LocalScopeTests(unittest.TestCase):
 
     def test_lending_projected_field_restores_product(self):
         self.run_source('''forall 'a. exposed struct Tagged { witness: core::cap::Brand['a], n: u32 }
-            fn bump(&n: u32) -> () { n = n + 1u32; }
+            fn bump(&mut n: u32) -> () { n = n + 1u32; }
             fn main() -> i32 {
                 let exists 'a. w = core::cap::fresh();
-                var tagged = Tagged.{ witness: w, n: 6u32 };
-                bump(&tagged.n);
+                let mut tagged = Tagged.{ witness: w, n: 6u32 };
+                bump(&mut tagged.n);
                 tagged.n as i32
             }''', 7)
 
     def test_trait_lending_adapter(self):
-        self.run_source('''forall 'a. trait Touch { fn touch(&x: core::cap::Brand['a]) -> u32; }
+        self.run_source('''forall 'a. trait Touch { fn touch(&mut x: core::cap::Brand['a]) -> u32; }
             forall 'a. instance Touch['a] {
-                fn touch(&x: core::cap::Brand['a]) -> u32 { 7u32 }
+                fn touch(&mut x: core::cap::Brand['a]) -> u32 { 7u32 }
             }
             fn main() -> i32 {
-                var exists 'a. w = core::cap::fresh();
-                Touch['a]::touch(&w) as i32
+                let mut exists 'a. w = core::cap::fresh();
+                Touch['a]::touch(&mut w) as i32
             }''', 7)
 
     def test_promoted_lends_cannot_hide_overlap(self):
         with self.assertRaisesRegex(KursError, 'overlap'):
-            self.run_source('''forall 'a. fn touch(&x: core::cap::Brand['a], &y: core::cap::Brand['a]) -> u32 { 7u32 }
-                fn main() -> i32 { var exists 'a. w = core::cap::fresh(); touch(&w, &w) as i32 }''', 7)
+            self.run_source('''forall 'a. fn touch(&mut x: core::cap::Brand['a], &mut y: core::cap::Brand['a]) -> u32 { 7u32 }
+                fn main() -> i32 { let mut exists 'a. w = core::cap::fresh(); touch(&mut w, &mut w) as i32 }''', 7)
 
     def test_match_on_a_locally_branded_sum_in_place(self):
         # The switch is on the enum's value; each arm holds the payload and rebuilds the enum.
@@ -90,9 +90,9 @@ class LocalScopeTests(unittest.TestCase):
             forall 'a. exposed struct M { e: E['a], n: u32 }
             fn main() -> i32 {
                 let exists 'a. w = core::cap::fresh();
-                var value = M.{ e: E::A.(w, 5u32), n: 2u32 };
-                let k = match &value.e { E::A(_, k) => k, E::B => 0u32 };
-                let m = match &value.e { E::A(_, k) => k + value.n, E::B => 9u32 };
+                let mut value = M.{ e: E::A.(w, 5u32), n: 2u32 };
+                let k = match &mut value.e { E::A(_, k) => k, E::B => 0u32 };
+                let m = match &mut value.e { E::A(_, k) => k + value.n, E::B => 9u32 };
                 let { e, n } = value;
                 match e { E::A(_, x) => (k + m + x + n) as i32, E::B => 0i32 }
             }''', 5 + 7 + 5 + 2)
@@ -103,7 +103,7 @@ class LocalScopeTests(unittest.TestCase):
             self.run_source('''forall 'a. exposed enum E { A(core::cap::Brand['a]) }
                 fn main() -> i32 {
                     let exists 'a. w = core::cap::fresh();
-                    var value = E::A.(w);
-                    let tag = core::mem::enum_variant(&value);
+                    let mut value = E::A.(w);
+                    let tag = core::mem::enum_variant(&mut value);
                     match value { E::A(payload) => tag as i32 }
                 }''', 0)
