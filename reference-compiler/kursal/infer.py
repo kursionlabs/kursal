@@ -269,7 +269,6 @@ class Infer:
         self.unwritten: list[tuple[C.Type, str, Optional[Position]]] = []
         self.solving = False
         # the local whose place `f"...".write(&cx, out)` lends while its `{x}` are inferred
-        self.fstring_lent: Optional[Local] = None
         self.returns = [sig.ret]
         level, node.param_ids = Level(), []
         self.scopes, self.frames = [level], [Frame()]
@@ -504,8 +503,6 @@ class Infer:
         for level in reversed(self.scopes):
             local = level.names.get(name)
             if local is not None:
-                if local is self.fstring_lent:
-                    fail(f"{name} is lent to this f-string; it cannot be used inside it", pos)
                 for frame in self.frames[local.depth + 1:]:      # every closure it is used inside captures it
                     if all(l is not local for _, l, _ in frame.locals):
                         frame.locals.append((name, local, pos))
@@ -673,7 +670,7 @@ class Infer:
             case S.UnsafeStore():
                 return self.apply(((expr.pointer, "*t"), (expr.value, "t")), "()", expr.pos)
             case S.Lit(): return self.expr_lit(expr)
-            case S.FStr(): return self.expr_fstring(expr, C.Named(self.library("Buffer!")))
+            case S.FStr(): return self.expr_fstring(expr, C.Named(self.library("Buffer!")), C.UNIT)
             case S.Path(): return self.expr_path(expr)
             case S.Tuple(): return self.expr_tuple(expr)
             case S.Array(): return self.expr_array(expr)
@@ -770,9 +767,10 @@ class Infer:
                 return C.BOOL
         return self.static_str()
 
-    def expr_fstring(self, expr: S.FStr, writer: C.Type) -> C.Type:
-        """Each `{x}` of the f-string needs `Format[X, W]`, for `W` the `writer` it is written into, but
-        one of type `Str['static]`, which is written as the text around it is, by `write_static`."""
+    def expr_fstring(self, expr: S.FStr, writer: C.Type, context: C.Type) -> C.Type:
+        """Each `{x}` of the f-string needs `Format[X, W, C]`, for `W` the `writer` it is written into and `C`
+        the `context` lent to it (`()` but for `.write(&cx, out)`), but one of type `Str['static]`, which is
+        written as the text around it is, by `write_static`."""
         for index, part in enumerate(expr.parts):
             if isinstance(part, str):
                 continue
@@ -781,42 +779,33 @@ class Infer:
                 fail("an f-string lends what it formats shared: {&x}", part.pos)
             operand = part.operand if isinstance(part, S.Unary) and lent else part
             value = self.place_type(operand, lend="&") if lent and self.is_place(operand) else self.expr(operand)
-            self.wait(partial(ground, value), partial(self.placeholder, expr, index, value, writer, part.pos), part.pos)
+            self.wait(partial(ground, value), partial(self.placeholder, expr, index, value, writer, context, part.pos), part.pos)
         return C.Named(self.library("Buffer!"))
 
-    def placeholder(self, expr: S.FStr, index: int, value: C.Type, writer: C.Type, pos: Optional[Position]) -> None:
+    def placeholder(self, expr: S.FStr, index: int, value: C.Type, writer: C.Type, context: C.Type,
+                    pos: Optional[Position]) -> None:
         """The `{x}` part `index` of `expr`, once its type is known: written as text when it is a
         `Str['static]`, else through `Format`."""
         if equal(zonk(value), self.static_str()):
             expr.static_parts.add(index)
         else:
-            self.require(self.library("Format"), [value, writer], pos)
+            self.require(self.library("Format"), [value, writer, context], pos)
 
     def static_str(self) -> C.Type:
         """`Str['static]`, the type of a string literal."""
         return C.Named(self.library("Str"), (C.Skolem("static"),))
 
     def fstring_reading(self, expr: S.Call, string: S.FStr) -> C.Type:
-        """`f"...".write(&mut cx, out)`: the f-string is written into `ReadingWriter![W, C]`, which wraps `out: W`
-        with the capability `C` moved out of the place `cx` and put back after, so each `{x}` may read
-        through it. No `{x}` mentions `cx`'s local while it is lent."""
+        """`f"...".write(&cx, out)`: the place `cx` is lent shared to each `{x}`'s `Format`, so each may read
+        through it."""
         lent, out_expr = expr.args
-        if not (isinstance(lent, S.Unary) and lent.op == "&mut" and self.is_place(lent.operand)):
-            fail("write lends its context first: .write(&mut cx, out)", lent.pos)
+        if not (isinstance(lent, S.Unary) and lent.op == "&" and self.is_place(lent.operand)):
+            fail("write lends its context shared first: .write(&cx, out)", lent.pos)
         place = lent.operand
+        context = self.place_type(place, lend="&")
         out = self.expr(out_expr)
         self.require(self.library("Writer"), [out], expr.pos)
-        context = self.place_type(place, lend="&mut")
-        root = place
-        while isinstance(root, (S.Field, S.Index)):
-            root = root.value
-        assert isinstance(root, S.Path)
-        writer = C.Named(self.library("ReadingWriter!"), (out, context))
-        outer, self.fstring_lent = self.fstring_lent, self.lookup(root.names[0], root.pos)
-        try:
-            self.record(string, self.expr_fstring(string, writer))
-        finally:
-            self.fstring_lent = outer
+        self.record(string, self.expr_fstring(string, out, context))
         expr.call = FStringWrite(string, place)
         return out
 
@@ -1517,7 +1506,7 @@ class Infer:
             if len(expr.args) == 2:
                 return self.fstring_reading(expr, receiver)
             writer = Meta()
-            self.record(receiver, self.expr_fstring(receiver, writer))
+            self.record(receiver, self.expr_fstring(receiver, writer, C.UNIT))
             expr.call = FStringWrite(receiver)
             if len(expr.args) != 1:
                 fail("write takes the writer, or a lent context and the writer", expr.pos)

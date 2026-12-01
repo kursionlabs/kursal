@@ -43,7 +43,7 @@ ACCEPTED = (
     "use a::{B!, C! as D!}; fn f(x: B!) -> bool { let y = D!::new(); let z = B!.{ x }; a!=b && !c && a != b }",
     "fn f(self, g: fn(closure() -> u32) -> u32) -> u32 { let mut self = self; let (self, x) = y; return x; }",
     "forall 'k. type Bytes = Slice[u8, 'k]; type Held! = (L!, u8); exposed type P = u32; impl Bytes['static] {}",
-    "fn f(&mut cx: C, s: Str['k]) -> Buffer! { f\"{s}: {1u32}\".write(&mut cx, Buffer!::new()) }",
+    "fn f(&mut cx: C, s: Str['k]) -> Buffer! { f\"{s}: {1u32}\".write(&cx, Buffer!::new()) }",
     "fn f() -> u32 { g(&x, &x.f, &(p.0).1, &x.m(), &7u32, &\"text\", &(h(x)), &(a + 1u32), &(&x.m())) }",
 )
 

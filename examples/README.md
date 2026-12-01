@@ -146,7 +146,6 @@ Ordinary errors:
 | `exposed_type_alias.kur` | a type alias is `exposed`, and it has no representation of its own |
 | `type_alias_as_namespace.kur` | a type alias names a member, where only the type it stands for does |
 | `impl_through_alias_elsewhere.kur` | an `impl` through a type alias adds methods to `Slice` outside its package |
-| `fstring_context_used_inside.kur` | an f-string uses the context `.write(&mut cx, out)` lends it, inside |
 
 Ownership, brands and authority:
 

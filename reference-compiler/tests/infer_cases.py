@@ -72,11 +72,11 @@ INFERENCES = (
     "    let d = C.{ n: 2u32 }; let k = 3u32;\n"
     "    let m = match &e { E::A(n) => n, E::B => 0u32 };\n"
     "    peek(&c) + peek(&d) + twice(&k, &k) + twice(&c.n, &d.n) + &d.get() + m\n}\n",
-    # `f"...".write(&mut cx, out)` reads each `{text}` through the context lent from a `let mut`'s place.
-    CONTEXT + "forall 'k. fn f(&mut cx: Domain!['k], s: Str['k], n: u32) -> Buffer! { f\"{s}: {n}\".write(&mut cx, Buffer!::new()) }\n"
+    # `f"...".write(&cx, out)` reads each `{text}` through the context lent from a `let mut`'s place.
+    CONTEXT + "forall 'k. fn f(&mut cx: Domain!['k], s: Str['k], n: u32) -> Buffer! { f\"{s}: {n}\".write(&cx, Buffer!::new()) }\n"
     "fn g() -> u32 { let mut exists 'k. cx = Domain!::new(std::process::hash_seed()); let s = Str::from_static(&mut cx, \"x\");\n"
-    "    let b = f\"{s}{s}\".write(&mut cx, f\"[{s}]\".write(&mut cx, Buffer!::new())); b.dispose(); cx.dispose(); 0u32 }\n"
-    "forall 'k. fn h(&mut p: (u32, Domain!['k]), n: u32, s: Str['k]) -> Buffer! { f\"{n} {s} {\"static\"}\".write(&mut p.1, Buffer!::new()) }\n",
+    "    let b = f\"{s}{s}\".write(&cx, f\"[{s}]\".write(&cx, Buffer!::new())); b.dispose(); cx.dispose(); 0u32 }\n"
+    "forall 'k. fn h(&mut p: (u32, Domain!['k]), n: u32, s: Str['k]) -> Buffer! { f\"{n} {s} {\"static\"}\".write(&p.1, Buffer!::new()) }\n",
     # A type alias stands for its body in a body's annotations, casts and type arguments too.
     "forall T. type Pair = (T, T);\nforall T. fn id(x: T) -> T { x }\n"
     "fn g(p: Pair[u32]) -> u64 { let q: Pair[u32] = p; let r = q.0 as u64; let n = core::mem::sizeof[Pair[u8]]();\n"
@@ -246,20 +246,13 @@ INFER_ERRORS = (
      "n is not mutable"),
     ("use std::buffer::Buffer!;\nfn f(x: u32) -> u32 { let b = f\"{&mut x}\"; b.dispose(); 0u32 }\n",
      "an f-string lends what it formats shared: {&x}"),
-    # `f"...".write(&mut cx, out)` lends a `let mut`'s place, which no `{x}` of the f-string uses while it is lent.
+    # `f"...".write(&cx, out)` lends its context shared, to each `{x}`'s `Format`.
     (CONTEXT + "forall 'k. fn f(&mut cx: Domain!['k], s: Str['k]) -> Buffer! {\n"
-     "    f\"{s} {Str::from_static(&mut cx, \"t\")}\".write(&mut cx, Buffer!::new())\n}\n",
-     "5:34: cx is lent to this f-string; it cannot be used inside it"),
-    # The whole local is lent, though only a field is the place.
-    (CONTEXT + "forall 'k. fn f(&mut p: (u32, Domain!['k]), s: Str['k]) -> Buffer! {\n"
-     "    f\"{s} {p.0}\".write(&mut p.1, Buffer!::new())\n}\n",
-     "5:12: p is lent to this f-string; it cannot be used inside it"),
-    (CONTEXT + "forall 'k. fn f(cx: Domain!['k], s: Str['k]) -> (Buffer!, Domain!['k]) {\n"
-     "    (f\"{s}\".write(&mut cx, Buffer!::new()), cx)\n}\n",
-     "5:24: cx is not mutable; a place lent &mut must be a `let mut`"),
+     "    f\"{s}\".write(&mut cx, Buffer!::new())\n}\n",
+     "5:18: write lends its context shared first: .write(&cx, out)"),
     (CONTEXT + "forall 'k. fn f(&mut cx: Domain!['k], s: Str['k]) -> Buffer! {\n"
      "    f\"{s}\".write(cx, Buffer!::new())\n}\n",
-     "5:18: write lends its context first: .write(&mut cx, out)"),
+     "5:18: write lends its context shared first: .write(&cx, out)"),
     # A label's scrutinee whose type is not known yet is reported at the match; one whose type is solved is
     # named solved.
     ('forall T. fn g() -> T { g() }\nfn f() -> u32 {\n    match g() {\n        Some(x) => 0u32,\n        _ => 1u32,\n    }\n}\n',
@@ -309,11 +302,11 @@ INFER_ERRORS = (
     ('fn f() -> u32 { let p = core::mem[u32]::alloca[u32](); 0u32 }\n', 'type arguments belong on alloca, not a namespace'),
     ('fn f() -> u32 { let p = core::mem::alloca(); 0u32 }\n', 'alloca takes 1 type argument'),
     ('use std::buffer::Buffer!;\nfn f() -> u32 { let b = f"x".write(); 0u32 }\n', 'write takes the writer, or a lent context and the writer'),
-    ('use std::buffer::Buffer!;\nfn f(x: *u8) -> Buffer! { f"x = {x}" }\n', '2:34: no instance of Format[*u8, Buffer!]'),
+    ('use std::buffer::Buffer!;\nfn f(x: *u8) -> Buffer! { f"x = {x}" }\n', '2:34: no instance of Format[*u8, Buffer!, ()]'),
     # Branded text is read through a context, which `.write(out)` does not lend.
     ("use std::buffer::Buffer!;\nuse std::str::Str;\nforall 'k. fn f(s: Str['k]) -> Buffer! { f\"{s}\".write(Buffer!::new()) }\n",
-     "3:45: no instance of Format[Str['k], Buffer!]"),
-    ('use std::buffer::Buffer!;\nforall T. fn f(x: T) -> Buffer! { f"{x}" }\n', 'no instance of Format[T, Buffer!]'),
+     "3:45: no instance of Reads[(), 'k]"),
+    ('use std::buffer::Buffer!;\nforall T. fn f(x: T) -> Buffer! { f"{x}" }\n', 'no instance of Format[T, Buffer!, ()]'),
     # A literal is read-only text, not a byte slice: nothing writes through a `Str`, which hands out no `Ref`,
     # is no `Slice`, and is built only by its own module.
     ("use std::slice::Slice;\nfn f() -> Slice[u8, 'static] { \"x\" }\n", "2:30: type mismatch: Str['static] and Slice[u8, 'static]"),

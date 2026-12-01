@@ -1020,13 +1020,13 @@ class StdRuntimeTests(unittest.TestCase):
                 let sums = second.add(half).as_millis() == 1500u64 && second.sub(half).as_millis() == 500u64
                     && half.sub(second).is_zero() && half.mul(3u64).as_millis() == 1500u64
                     && most.add(second).as_nanos() == 18446744073709551615u64 && most.mul(2u64).as_nanos() == 18446744073709551615u64;
-                let order = Ord[Duration, Duration]::cmp(&half, &second);
+                let order = Ord[Duration, Duration, ()]::cmp(&(), &half, &second);
                 let nanos = Duration::from_nanos(500000000u64);
                 let same = Eq[Duration, Duration, ()]::eq(&(), &half, &nanos);
                 let compared = order.is_lt() && same && max(half, second).as_secs() == 1u64 && min(half, second).as_millis() == 500u64;
                 let start = Instant::now();
                 let later = start.add(second);
-                let before = Ord[Instant, Instant]::cmp(&start, &later);
+                let before = Ord[Instant, Instant, ()]::cmp(&(), &start, &later);
                 let instants = later.since(start).as_secs() == 1u64 && start.since(later).is_zero() && before.is_lt()
                     && start.elapsed().as_secs() < 60u64;
                 if sums && compared && instants { 0 } else { 1 }
@@ -1248,7 +1248,7 @@ class StdRuntimeTests(unittest.TestCase):
         self.expect('''
             use std::arena::Domain!;
             use std::buffer::Buffer!;
-            use std::fmt::{CountingWriter, FixedWriter!, ReadingWriter!, Writer};
+            use std::fmt::{CountingWriter, FixedWriter!, Writer};
             use std::io::{print, stdout};
             use std::option::Result;
             use std::str::Str;
@@ -1267,8 +1267,7 @@ class StdRuntimeTests(unittest.TestCase):
                 };
                 print(fixed.put("\n"));
                 let { count } = CountingWriter::new().put("count ").put(-12i32).write(&sr, "xyz");
-                let (out, cx) = ReadingWriter!::new(Buffer!::new(), cx).put("reading ").put(true).put(" ").write(&sr, "x").finish();
-                let mut cx = cx;
+                let out = Buffer!::new().put("reading ").put(true).put(" ").write(&sr, "x");
                 print(out.put(" ").write(&cx, word).put("\n"));
                 cx.dispose();
                 if printed.is_ok() && full && count == 12usize { 0 } else { 1 }
@@ -1287,7 +1286,7 @@ class StdRuntimeTests(unittest.TestCase):
                 let open = "<";
                 f"{open}{name}>".write(out)
             }
-            forall T, W where Format[T, W], Writer[W], Copy[T].
+            forall T, W where Format[T, W, ()], Writer[W], Copy[T].
             fn twice(out: W, x: T) -> W {
                 let sep: Str['static] = ", ";
                 f" {x}{sep}{x}".write(out)
@@ -1302,16 +1301,16 @@ class StdRuntimeTests(unittest.TestCase):
         self.reject('''
             use std::buffer::Buffer!;
             use std::fmt::{Format, Writer};
-            forall T, W where Format[T, W], Writer[W], Copy[T].
+            forall T, W where Format[T, W, ()], Writer[W], Copy[T].
             fn show(out: W, x: T) -> W {
                 f"{x}".write(out)
             }
             fn main() {
                 show(Buffer!::new(), "text").dispose();
-            }''', r"Format\[Str\['static\], Buffer!\]")
+            }''', r"no instance of Reads\[\(\), 'static\]")
 
     def test_branded_text_formats_through_the_lent_context(self):
-        # `Format[Str['r], ReadingWriter![W, C]]`: text reads through the capability `.write(&cx, out)`
+        # `Format[Str['t], W, C]`: text reads through the capability `.write(&cx, out)`
         # lends, an open buffer's `Exclusive!` or a domain, whether it views a byte slice or a literal.
         self.expect('''
             use std::arena::Domain!;
@@ -1322,14 +1321,14 @@ class StdRuntimeTests(unittest.TestCase):
             fn main() {
                 let mut exists 'b. (tag, bytes, restore) = Buffer!::new().put(42u32).open();
                 let digits = bytes.as_str();
-                let mut text = f"[{digits}]".write(&mut tag, Buffer!::new());
+                let mut text = f"[{digits}]".write(&tag, Buffer!::new());
                 restore.restore(tag).dispose();
                 let mut exists 'k. cx = Domain!::new(std::process::hash_seed());
                 let mut { tag: t, arena } = cx;
                 let zs = (&mut arena.alloc_slice(&mut t, 3usize, b'z')).as_str();
                 let mut cx = Domain!.{ tag: t, arena };
                 let planted = Str::from_static(&mut cx, "planted");
-                let line = f"{&text} {zs} {planted}\n".write(&mut cx, Buffer!::new());
+                let line = f"{&text} {zs} {planted}\n".write(&cx, Buffer!::new());
                 text.dispose();
                 print(line);
                 cx.dispose();
@@ -1937,7 +1936,6 @@ class StdRuntimeTests(unittest.TestCase):
         self.expect('''
             use std::arena::Domain!;
             use std::collections::list::List;
-            use std::fmt::ReadingWriter!;
             use std::buffer::Buffer!;
             use std::fmt::Writer;
             use std::str::Str;
@@ -1954,7 +1952,7 @@ class StdRuntimeTests(unittest.TestCase):
                 }
                 let mut cx = it.finish();
                 let name = Str::from_static(&mut cx, "world");
-                let (text, cx) = f"hello {name}".write(ReadingWriter!::new(Buffer!::new(), cx)).finish();
+                let text = f"hello {name}".write(&cx, Buffer!::new());
                 let exists 'b. (tag, bytes, restore) = text.open();
                 let mut bit = bytes.iter(tag);
                 let mut count = 0usize;

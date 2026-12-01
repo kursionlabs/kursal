@@ -1037,10 +1037,16 @@ class FnLower[N: S.Fn | S.Closure | S.Foreach]:
             case PointerCall():
                 return self.pointer_method(expr, call)
             case FStringWrite():
-                if call.context is not None:
-                    return self.fstring_reading(call.string, expr.args[1], call.context)
-                out = self.expr(expr.args[0])
-                return None if out is None else self.fstring(call.string, out)
+                out_expr = expr.args[0] if call.context is None else expr.args[1]
+                out = self.expr(out_expr)
+                if out is None:
+                    return None
+                if call.context is None:
+                    return self.fstring(call.string, out, self.unit_place(), C.UNIT)
+                context = self.place_path(call.context)
+                if context is None:
+                    fail("write lends its context shared: .write(&cx, out), with cx a local or a field of one", expr.pos)
+                return self.fstring(call.string, out, context, self.substitute_type(call.context.ty))
         items: list[S.Expr | str] = [expr.callee] if isinstance(call, (ValueCall, ClosureCall)) else []
         if isinstance(call, (FnCall, TraitCall)) and call.receiver is not None:
             receiver = call.receiver
@@ -1474,12 +1480,18 @@ class FnLower[N: S.Fn | S.Closure | S.Foreach]:
 
     def expr_fstring(self, expr: S.FStr) -> Optional[str]:
         sig = self.lowering.library_sig("Buffer!::new", self.module)
-        return self.fstring(expr, self.emit("call", self.substitute_type(expr.ty), (sig.name,), tys=()))
+        return self.fstring(expr, self.emit("call", self.substitute_type(expr.ty), (sig.name,), tys=()), self.unit_place(), C.UNIT)
 
-    def fstring(self, expr: S.FStr, writer: str) -> Optional[str]:
+    def unit_place(self) -> str:
+        """A temporary holding `()`: the context an f-string without one lends its `Format`s."""
+        place = self.temporary(C.UNIT)
+        self.emit("store", C.UNIT, (place, self.unit()))
+        return place
+
+    def fstring(self, expr: S.FStr, writer: str, context: str, cty: C.Type) -> Optional[str]:
         """Write each segment into the writer `w`: literals, and `{x}` of type `Str['static]`,
-        through `Writer::write_static`, any other `{x}` through `Format::format`, which is lent the value:
-        `{&x}`'s place, or a temporary holding a Copy value."""
+        through `Writer::write_static`, any other `{x}` through `Format::format`, which is lent the place
+        `context`, of type `cty`, and the value: `{&x}`'s place, or a temporary holding a Copy value."""
         module, wty = self.module, self.vty[writer]
         writer_trait, fmt = self.lowering.library_name("Writer", module), self.lowering.library_name("Format", module)
         for index, part in enumerate(expr.parts):
@@ -1494,7 +1506,7 @@ class FnLower[N: S.Fn | S.Closure | S.Foreach]:
                 if path is None:
                     fail("{&x} in an f-string needs a local or a place", part.pos)
                 vty = self.substitute_type(operand.ty)
-                writer = self.emit("trait_call", wty, (fmt, "format", path, writer), tys=(vty, wty))
+                writer = self.emit("trait_call", wty, (fmt, "format", context, path, writer), tys=(vty, wty, cty))
                 continue
             values = self.operands([writer, operand])
             if values is None:
@@ -1511,37 +1523,8 @@ class FnLower[N: S.Fn | S.Closure | S.Foreach]:
             vty = self.vty[v]
             held = self.temporary(vty)
             self.emit("store", C.UNIT, (held, v))
-            writer = self.emit("trait_call", wty, (fmt, "format", held, writer), tys=(vty, wty))
+            writer = self.emit("trait_call", wty, (fmt, "format", context, held, writer), tys=(vty, wty, cty))
         return writer
-
-    def fstring_reading(self, string: S.FStr, out_expr: S.Expr, place: S.Expr) -> Optional[str]:
-        """`f"...".write(&cx, out)`: the capability moved out of the place `cx` and the writer `out` are
-        wrapped in `ReadingWriter![W, C]::new(out, cx)`, each segment is written through it, and `finish`
-        hands back the writer, which is the result, and the capability, which goes back into `cx`."""
-        values = self.operands([out_expr, place])
-        if values is None:
-            return None
-        out, context = values
-        module, wty, cty = self.module, self.vty[out], self.vty[context]
-        reading = C.Named(self.lowering.library_name("ReadingWriter!", module), (wty, cty))
-        new = self.lowering.library_sig("ReadingWriter!::new", module)
-        writer = self.fstring(string, self.emit("call", reading, (new.name, out, context), tys=(wty, cty)))
-        if writer is None:
-            return None
-        finish, pair = self.lowering.library_sig("ReadingWriter!::finish", module), C.Tuple((wty, cty))
-        (out, _), (context, _) = self.destruct(self.emit("call", pair, (finish.name, writer), tys=(wty, cty)), pair)
-        self.put_back(place, context)
-        return out
-
-    def put_back(self, place: S.Expr, value: str) -> None:
-        """Stores `value` in the place it was moved out of: a written f-string's context."""
-        if isinstance(place, S.Path) and self.is_plain_local(place):
-            self.write(self.bindings[place.binder], value)
-        else:
-            path = self.place_path(place)
-            if path is None:
-                fail("{&x} in an f-string needs a local or a place", self.pos)
-            self.emit("store", C.UNIT, (path, value))
 
     # ---- brands
     def expr_pack(self, expr: S.Pack) -> Optional[str]:
