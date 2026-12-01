@@ -328,12 +328,13 @@ exposed struct MethodWait {
     result: Type['k],
 }
 
-// An f-string's `{x}`: its id, its type, and the writer it is written into.
+// An f-string's `{x}`: its id, its type, the writer it is written into, and the context lent to it.
 forall 'k.
 exposed struct PlaceholderWait {
     id: u32,
     value: Type['k],
     writer: Type['k],
+    context: Type['k],
 }
 
 forall 'k.
@@ -769,7 +770,6 @@ impl Infer['k] {
             literals: ArenaVec::new(&mut cx), foreaches: ArenaMap::new(&mut cx), open_binders: ref_in(&mut cx, List::empty()),
             binder_checks: ArenaVec::new(&mut cx), capture_checks: ArenaVec::new(&mut cx), instantiations: ArenaVec::new(&mut cx), unwritten: ArenaVec::new(&mut cx), solving: ref_in(&mut cx, false), returns: ArenaVec::one(&mut cx, sig.ret),
             scopes: ref_in(&mut cx, List::empty().cons(&mut cx, level)), frames: ArenaVec::one(&mut cx, new_frame(&mut cx)), allowed: ref_in(&mut cx, Option::None),
-            fstring_lent: ref_in(&mut cx, Option::None),
         };
         let ids: ArenaVec[u32, 'k] = ArenaVec::new(&mut cx);
         i = 0usize;
@@ -997,8 +997,6 @@ exposed struct Body {
     frames: ArenaVec[Frame['k], 'k],
     // the brands a type recorded here may mention, until a scope opens or closes some
     allowed: Ref[Option[ArenaSet[Str['k], 'k]], 'k],
-    // the id of the local whose place `f"...".write(&mut cx, out)` lends while its `{x}` are inferred
-    fstring_lent: Ref[Option[u32], 'k],
 }
 
 forall 'k.
@@ -1072,7 +1070,7 @@ impl Body['k] {
             let unit = match least {
                 Some(b) => {
                     let (item, pos) = self.foreaches.at(&cx, b);
-                    self.fail(&mut cx, f"the type of foreach item {item} escapes its lexical scope".write(&mut cx, Buffer!::new()).save(&mut cx), pos)
+                    self.fail(&mut cx, f"the type of foreach item {item} escapes its lexical scope".write(&cx, Buffer!::new()).save(&mut cx), pos)
                 },
                 None => (),
             };
@@ -1094,7 +1092,7 @@ impl Body['k] {
                 let p = params.at(&cx, k);
                 if !ground(&mut cx, sub.at(&cx, p.name)) {
                     let argument = if is_brand(p.kind) { brand_name(&mut cx, p.name) } else { surface(&mut cx, ArenaVec::new(&mut cx), ArenaVec::new(&mut cx), ArenaMap::new(&mut cx)).name(&mut cx, p.name) };
-                    self.fail(&mut cx, f"cannot infer the type argument {argument} of {owner}".write(&mut cx, Buffer!::new()).save(&mut cx), pos);
+                    self.fail(&mut cx, f"cannot infer the type argument {argument} of {owner}".write(&cx, Buffer!::new()).save(&mut cx), pos);
                 }
                 k = k + 1usize;
             }
@@ -1246,7 +1244,9 @@ impl Body['k] {
             Placeholder(p) => if equal(&mut cx, zonk(&mut cx, p.value), self.static_str(&mut cx)) {
                 self.results(&mut cx).static_parts.insert(&mut cx, p.id);
             } else {
-                self.require(&mut cx, self.library(&mut cx, "Format"), ArenaVec::two(&mut cx, p.value, p.writer), pos);
+                let args = ArenaVec::two(&mut cx, p.value, p.writer);
+                args.push(&mut cx, p.context);
+                self.require(&mut cx, self.library(&mut cx, "Format"), args, pos);
             },
             Elements(e) => self.elements(&mut cx, e, pos),
             Fields(f) => self.fields_known(&mut cx, f, pos),
@@ -1265,7 +1265,7 @@ impl Body['k] {
                     if !s.given.contains(&cx, name) {
                         let have = match s.bundle.types.get(&cx, name) {
                             Some(t) => t,
-                            None => self.fail(&mut cx, f"..{s.spread} has no field {name}".write(&mut cx, Buffer!::new()).save(&mut cx), pos),
+                            None => self.fail(&mut cx, f"..{s.spread} has no field {name}".write(&cx, Buffer!::new()).save(&mut cx), pos),
                         };
                         self.unify_at(&mut cx, have, s.fields.at(&cx, name), pos);
                     }
@@ -1419,7 +1419,7 @@ impl Body['k] {
         let unit = match prune(&mut cx, ty) {
             Named(name, _args) => match self.inf.copy(&cx).types.program.types.get(&cx, name) {
                 Some(decl) => if !self.inf.copy(&cx).types.is_exposed(&mut cx, decl, Option::Some.(self.home)) {
-                    self.fail(&mut cx, f"the shape of {name} is not exposed here".write(&mut cx, Buffer!::new()).save(&mut cx), pos);
+                    self.fail(&mut cx, f"the shape of {name} is not exposed here".write(&cx, Buffer!::new()).save(&mut cx), pos);
                 },
                 None => (),
             },
@@ -1462,7 +1462,7 @@ impl Body['k] {
                     self.fails(&mut cx, POINTER_TO_SUM, pos);
                 }
                 let shown = self.shown(&mut cx, source);
-                self.fail(&mut cx, f"the shape of {shown} is not visible here: write `where Exposed[{shown}]`, or expose its declaration to this module".write(&mut cx, Buffer!::new()).save(&mut cx), pos);
+                self.fail(&mut cx, f"the shape of {shown} is not visible here: write `where Exposed[{shown}]`, or expose its declaration to this module".write(&cx, Buffer!::new()).save(&mut cx), pos);
             }
             return;
         }
@@ -1608,12 +1608,6 @@ impl Body['k] {
         let found = self.scopes.copy(&cx).find_map(&mut cx, |&mut cx, level: Level['k]| level.names.get(&cx, name));
         match found {
             Some(local) => {
-                match self.fstring_lent.copy(&cx) {
-                    Some(id) => if id == local.id {
-                        self.fail(&mut cx, Buffer!::new().write(&cx, name).put(" is lent to this f-string; it cannot be used inside it").save(&mut cx), pos);
-                    },
-                    None => (),
-                }
                 // every closure it is used inside captures it
                 let mut f = local.depth + 1usize;
                 while f < self.frames.len(&cx) {
@@ -1816,7 +1810,7 @@ impl Body['k] {
         while i < names.len(&cx) {
             let name = names.at(&cx, i);
             if name.is(&cx, "static") || opened_before.contains(&cx, name) || self.params.any(&mut cx, |&mut cx, p: Param['k]| is_brand(p.kind) && p.name.eq(&cx, name)) {
-                self.fail(&mut cx, f"{form} '{name} reuses a brand already in scope".write(&mut cx, Buffer!::new()).save(&mut cx), l.pos);
+                self.fail(&mut cx, f"{form} '{name} reuses a brand already in scope".write(&cx, Buffer!::new()).save(&mut cx), l.pos);
             }
             i = i + 1usize;
         }
@@ -2007,7 +2001,7 @@ impl Body['k] {
             },
             UnsafeStore(s) => self.apply(&mut cx, ArenaVec::two(&mut cx, (s.pointer.copy(&cx), Pat::PtrT), (s.value.copy(&cx), Pat::T)), Pat::Unit, s.pos),
             Lit(l) => self.expr_lit(&mut cx, l),
-            FStr(f) => self.expr_fstring(&mut cx, f, C::named(self.library(&mut cx, "Buffer!"), ArenaVec::new(&mut cx))),
+            FStr(f) => self.expr_fstring(&mut cx, f, C::named(self.library(&mut cx, "Buffer!"), ArenaVec::new(&mut cx)), C::unit(&mut cx)),
             Path(p) => self.expr_path(&mut cx, p),
             Tuple(n) => {
                 let elems: ArenaVec[Type['k], 'k] = ArenaVec::new(&mut cx);
@@ -2206,9 +2200,10 @@ impl Body['k] {
         C::named(self.library(&mut cx, "Str"), ArenaVec::one(&mut cx, Type::Skolem.(Str::from_static(&mut cx, "static"))))
     }
 
-    /// Each `{x}` of the f-string needs `Format[X, W]`, for `W` the `writer` it is written into, but
-    /// one of type `Str['static]`, which is written as the text around it is, by `write_static`.
-    fn expr_fstring(self, &mut cx: Domain!['k], f: S::FStr['k], writer: Type['k]) -> Type['k] {
+    /// Each `{x}` of the f-string needs `Format[X, W, C]`, for `W` the `writer` it is written into and `C`
+    /// the `context` lent to it (`()` but for `.write(&cx, out)`), but one of type `Str['static]`, which
+    /// is written as the text around it is, by `write_static`.
+    fn expr_fstring(self, &mut cx: Domain!['k], f: S::FStr['k], writer: Type['k], context: Type['k]) -> Type['k] {
         let mut i = 0usize;
         while i < f.parts.len(&cx) {
             let unit = match f.parts.at(&cx, i) {
@@ -2225,7 +2220,7 @@ impl Body['k] {
                         _ => (false, part),
                     };
                     let value = if lent && self.is_place(&mut cx, operand) { self.place_type(&mut cx, operand, false, Str::from_static(&mut cx, "&")) } else { self.expr(&mut cx, operand) };
-                    let wait = PlaceholderWait.{ id: S::expr_id(part), value, writer };
+                    let wait = PlaceholderWait.{ id: S::expr_id(part), value, writer, context };
                     self.wait(&mut cx, Ready::Ground.(ArenaVec::one(&mut cx, value), 1usize), Action::Placeholder.(wait), S::expr_pos(part));
                 },
                 Text(_t) => (),
@@ -2235,53 +2230,22 @@ impl Body['k] {
         C::named(self.library(&mut cx, "Buffer!"), ArenaVec::new(&mut cx))
     }
 
-    // `f"...".write(&mut cx, out)`: the f-string is written into `ReadingWriter![W, C]`, which wraps
-    // `out: W` with the capability `C` moved out of the place `cx` and put back after, so each `{x}`
-    // may read through it. No `{x}` mentions `cx`'s local while it is lent.
+    // `f"...".write(&cx, out)`: the place `cx` is lent shared to each `{x}`'s `Format`, so each may read
+    // through it.
     fn fstring_reading(self, &mut cx: Domain!['k], c: S::Call['k], f: S::FStr['k]) -> Type['k] {
         let lent = c.args.at(&cx, 0usize);
         let place = match lent {
-            Unary(u) => if u.op.is(&cx, "&mut") && self.is_place(&mut cx, u.operand.copy(&cx)) {
+            Unary(u) => if u.op.is(&cx, "&") && self.is_place(&mut cx, u.operand.copy(&cx)) {
                 u.operand.copy(&cx)
             } else {
-                self.fails(&mut cx, "write lends its context first: .write(&mut cx, out)", S::expr_pos(lent))
+                self.fails(&mut cx, "write lends its context shared first: .write(&cx, out)", S::expr_pos(lent))
             },
-            _ => self.fails(&mut cx, "write lends its context first: .write(&mut cx, out)", S::expr_pos(lent)),
+            _ => self.fails(&mut cx, "write lends its context shared first: .write(&cx, out)", S::expr_pos(lent)),
         };
+        let context = self.place_type(&mut cx, place, false, Str::from_static(&mut cx, "&"));
         let out = self.expr(&mut cx, c.args.at(&cx, 1usize));
         self.require(&mut cx, self.library(&mut cx, "Writer"), ArenaVec::one(&mut cx, out), c.pos);
-        let context = self.place_type(&mut cx, place, false, Str::from_static(&mut cx, "&mut"));
-        let mut root = place;
-        let mut going = true;
-        while going {
-            root = match root {
-                Field(x) => x.value.copy(&cx),
-                Index(x) => x.value.copy(&cx),
-                _ => {
-                    going = false;
-                    root
-                },
-            };
-        }
-        let local = match root {
-            Path(p) => match self.inf.copy(&cx).r.refs.get(&cx, p.id) {
-                Some(r) => match r {
-                    Local(name) => self.lookup(&mut cx, name, p.pos),
-                    _ => Option::None,
-                },
-                None => Option::None,
-            },
-            _ => Option::None,
-        };
-        let lent_id = match local {
-            Some(l) => l.id,
-            None => fail_static("internal error: a lent place with no local at its root"),
-        };
-        let writer = C::named(self.library(&mut cx, "ReadingWriter!"), ArenaVec::two(&mut cx, out, context));
-        let outer = self.fstring_lent.copy(&cx);
-        self.fstring_lent.set(&mut cx, Option::Some.(lent_id));
-        let unit = self.record(&mut cx, f.id, f.pos, self.expr_fstring(&mut cx, f, writer));
-        self.fstring_lent.set(&mut cx, outer);
+        let unit = self.record(&mut cx, f.id, f.pos, self.expr_fstring(&mut cx, f, out, context));
         self.results(&mut cx).calls.insert(&mut cx, c.id, Callee::FStringWrite.(f, Option::Some.(place)));
         out
     }
@@ -2445,7 +2409,7 @@ impl Body['k] {
                 None => false,
             };
             if !path.segments.at(&cx, i).args.is_empty(&cx) && !at_owner {
-                self.fail(&mut cx, f"type arguments belong on {declaration.name}, not a namespace or member".write(&mut cx, Buffer!::new()).save(&mut cx), path.pos);
+                self.fail(&mut cx, f"type arguments belong on {declaration.name}, not a namespace or member".write(&cx, Buffer!::new()).save(&mut cx), path.pos);
             }
             i = i + 1usize;
         }
@@ -2460,7 +2424,7 @@ impl Body['k] {
                 _ => false,
             };
             if !same {
-                self.fail(&mut cx, f"type arguments belong on {declaration.name}, not a namespace".write(&mut cx, Buffer!::new()).save(&mut cx), path.pos);
+                self.fail(&mut cx, f"type arguments belong on {declaration.name}, not a namespace".write(&cx, Buffer!::new()).save(&mut cx), path.pos);
             }
         }
         written
@@ -2529,7 +2493,7 @@ impl Body['k] {
         self.results(&mut cx).calls.insert(&mut cx, path.id, Callee::Variant.(name));
         let unit = match payload_args {
             None => if !C::same(&cx, payload, C::unit(&mut cx)) {
-                self.fail(&mut cx, f"variant {name} carries a payload".write(&mut cx, Buffer!::new()).save(&mut cx), path.pos);
+                self.fail(&mut cx, f"variant {name} carries a payload".write(&cx, Buffer!::new()).save(&mut cx), path.pos);
             },
             Some(args) => if args.len(&cx) == 1usize {
                 let unit = self.check(&mut cx, args.at(&cx, 0usize), Option::Some.(payload));
@@ -2546,7 +2510,7 @@ impl Body['k] {
                             i = i + 1usize;
                         }
                     },
-                    None => self.fail(&mut cx, f"variant {name} takes one payload".write(&mut cx, Buffer!::new()).save(&mut cx), path.pos),
+                    None => self.fail(&mut cx, f"variant {name} takes one payload".write(&cx, Buffer!::new()).save(&mut cx), path.pos),
                 }
             },
         };
@@ -2598,7 +2562,7 @@ impl Body['k] {
         while i < s.fields.len(&cx) {
             let f = s.fields.at(&cx, i);
             if !fields.contains(&cx, f.name) || given.contains(&cx, f.name) {
-                self.fail(&mut cx, f"field {f.name} is unknown or given twice".write(&mut cx, Buffer!::new()).save(&mut cx), s.pos);
+                self.fail(&mut cx, f"field {f.name} is unknown or given twice".write(&cx, Buffer!::new()).save(&mut cx), s.pos);
             }
             given.insert(&mut cx, f.name);
             let unit = match f.value {
@@ -2865,7 +2829,7 @@ impl Body['k] {
                 k = k + 1usize;
             }
             if !known {
-                self.fail(&mut cx, f"pack brand {name} is not in scope".write(&mut cx, Buffer!::new()).save(&mut cx), p.pos);
+                self.fail(&mut cx, f"pack brand {name} is not in scope".write(&cx, Buffer!::new()).save(&mut cx), p.pos);
             }
             i = i + 1usize;
         }
@@ -2897,7 +2861,7 @@ impl Body['k] {
         let mut i = 0usize;
         while i < p.labels.len(&cx) {
             // Binders no source spells: a brand of the payload, even one solved later, is never captured.
-            let binder = f"p{i}#".write(&mut cx, Buffer!::new()).save(&mut cx);
+            let binder = f"p{i}#".write(&cx, Buffer!::new()).save(&mut cx);
             binders.push(&mut cx, binder);
             sub.insert(&mut cx, p.labels.at(&cx, i), Type::Skolem.(binder));
             i = i + 1usize;
@@ -2935,7 +2899,7 @@ impl Body['k] {
         };
         if !written.is_empty() && (self.params.any(&mut cx, |&mut cx, p: Param['k]| p.name.eq(&cx, written))
             || self.open_binders.copy(&cx).any(&mut cx, |&mut cx, b: Str['k]| made_from(&mut cx, b).eq(&cx, written))) {
-            self.fail(&mut cx, f"foreach binder {written} shadows another type named {written}".write(&mut cx, Buffer!::new()).save(&mut cx), f.pos);
+            self.fail(&mut cx, f"foreach binder {written} shadows another type named {written}".write(&cx, Buffer!::new()).save(&mut cx), f.pos);
         }
         let binder = Buffer!::new().write(&cx, written).put("#F").put(self.inf.copy(&cx).next_id(&mut cx)).save(&mut cx);
         self.foreaches.insert(&mut cx, binder, (f.name, f.pos));
@@ -2981,7 +2945,7 @@ impl Body['k] {
         };
         let first = match found {
             Some(c) => c,
-            None => self.fail(&mut cx, f"{u.op} lends a place only as a call argument `f({u.op}x)`, a receiver `{u.op}x.m()` or a match scrutinee `match {u.op}x`".write(&mut cx, Buffer!::new()).save(&mut cx), u.pos),
+            None => self.fail(&mut cx, f"{u.op} lends a place only as a call argument `f({u.op}x)`, a receiver `{u.op}x.m()` or a match scrutinee `match {u.op}x`".write(&cx, Buffer!::new()).save(&mut cx), u.pos),
         };
         let unit = self.inf.copy(&cx).lend_marked.insert(&mut cx, first.id, u.op);
         self.expr(&mut cx, u.operand.copy(&cx))
@@ -3027,9 +2991,9 @@ impl Body['k] {
             return LendKind::Receiver;
         }
         if u.group.is_some() {
-            self.fail(&mut cx, f"{u.op}(e) lends the whole of a group as a temporary: `{u.op}(e)`, not `{u.op}(e).m()`".write(&mut cx, Buffer!::new()).save(&mut cx), u.pos)
+            self.fail(&mut cx, f"{u.op}(e) lends the whole of a group as a temporary: `{u.op}(e)`, not `{u.op}(e).m()`".write(&cx, Buffer!::new()).save(&mut cx), u.pos)
         } else {
-            self.fail(&mut cx, f"{u.op} lends a place, the receiver of a call `{u.op}x.m()`, or a temporary `&(e)`".write(&mut cx, Buffer!::new()).save(&mut cx), u.pos)
+            self.fail(&mut cx, f"{u.op} lends a place, the receiver of a call `{u.op}x.m()`, or a temporary `&(e)`".write(&cx, Buffer!::new()).save(&mut cx), u.pos)
         }
     }
 
@@ -3229,7 +3193,7 @@ impl Body['k] {
             _ => (),
         };
         if !lent_receiver.is_empty() {
-            self.fail(&mut cx, f"{lent_receiver} before a call lends its receiver: `{lent_receiver}x.method()`".write(&mut cx, Buffer!::new()).save(&mut cx), c.pos);
+            self.fail(&mut cx, f"{lent_receiver} before a call lends its receiver: `{lent_receiver}x.method()`".write(&cx, Buffer!::new()).save(&mut cx), c.pos);
         }
         let path = match callee {
             Path(p) => p,
@@ -3533,7 +3497,7 @@ impl Body['k] {
             i = i + 1usize;
         }
         if found.len(&cx) != 1usize {
-            self.fail(&mut cx, f"{param}::{name} needs exactly one bound of {param} with that method".write(&mut cx, Buffer!::new()).save(&mut cx), c.pos);
+            self.fail(&mut cx, f"{param}::{name} needs exactly one bound of {param} with that method".write(&cx, Buffer!::new()).save(&mut cx), c.pos);
         }
         let p = found.at(&cx, 0usize);
         self.trait_method(&mut cx, c, self.inf.copy(&cx).sigs.traits.at(&cx, p.trait_name), name, p.args.clone(&mut cx), self.operands(&mut cx, c.args), Option::None)
@@ -3555,7 +3519,7 @@ impl Body['k] {
         let mut i = 0usize;
         while i + 1usize < count {
             if !path.segments.at(&cx, i).args.is_empty(&cx) {
-                self.fail(&mut cx, f"type arguments belong on {name}, not a namespace".write(&mut cx, Buffer!::new()).save(&mut cx), c.pos);
+                self.fail(&mut cx, f"type arguments belong on {name}, not a namespace".write(&cx, Buffer!::new()).save(&mut cx), c.pos);
             }
             i = i + 1usize;
         }
@@ -3630,7 +3594,7 @@ impl Body['k] {
                     return self.fstring_reading(&mut cx, c, f);
                 }
                 let writer = new_meta(&mut cx);
-                let unit = self.record(&mut cx, f.id, f.pos, self.expr_fstring(&mut cx, f, writer));
+                let unit = self.record(&mut cx, f.id, f.pos, self.expr_fstring(&mut cx, f, writer, C::unit(&mut cx)));
                 self.results(&mut cx).calls.insert(&mut cx, c.id, Callee::FStringWrite.(f, Option::None));
                 if c.args.len(&cx) != 1usize {
                     self.fails(&mut cx, "write takes the writer, or a lent context and the writer", c.pos);
@@ -3655,7 +3619,7 @@ impl Body['k] {
             _ => (),
         };
         if !lent_receiver.is_empty() && !self.is_place(&mut cx, receiver) {
-            self.fail(&mut cx, f"{lent_receiver} lends a local or a field of one".write(&mut cx, Buffer!::new()).save(&mut cx), c.pos);
+            self.fail(&mut cx, f"{lent_receiver} lends a local or a field of one".write(&cx, Buffer!::new()).save(&mut cx), c.pos);
         }
         let receiver_ty = if !lent_receiver.is_empty() { self.place_type(&mut cx, receiver, false, lent_receiver) } else { self.expr(&mut cx, receiver) };
         let actual = Receiver.{ value: receiver, lend: lent_receiver };
@@ -3707,7 +3671,7 @@ impl Body['k] {
     fn receiver_mode(self, &mut cx: Domain!['k], name: Str['k], places: ArenaVec[usize, 'k], shared: ArenaVec[usize, 'k], receiver: Receiver['k], pos: Pos) {
         let mode = lend_mode(&mut cx, 0usize, places, shared);
         if !mode.eq(&cx, receiver.lend) {
-            let by = if mode.is_empty() { Str::from_static(&mut cx, "by value") } else { f"by {mode}".write(&mut cx, Buffer!::new()).save(&mut cx) };
+            let by = if mode.is_empty() { Str::from_static(&mut cx, "by value") } else { f"by {mode}".write(&cx, Buffer!::new()).save(&mut cx) };
             self.fail(&mut cx, Buffer!::new().write(&cx, name).put(" takes its receiver ").write(&cx, by).save(&mut cx), pos);
         }
     }

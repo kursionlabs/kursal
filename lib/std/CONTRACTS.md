@@ -661,7 +661,7 @@ that restricting a type costs nothing: it only sees the code it is run on.
   capability), the iterators `core::slice::SliceIter!`,
   `alloc::collections::list::ListIter!`, `alloc::collections::vec::VecIter!`
   and `OwnedVecIter!` (a view or collection with the capability that reads
-  it), `core::fmt::ReadingWriter!` (a writer and a context),
+  it),
   `std::process::Captured!` (an `Exit` and two `Buffer!`s), `core::cursor::Cursor` (a
   `Slice` and a position; every read is checked whatever the position),
   `std::fs::DirEntry!` (an owned name and a

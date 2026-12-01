@@ -207,7 +207,7 @@ find them): `Buffer!::new().put("(").write(&mut cx, t).put(n)`. `put` prints a l
 `bool` or another buffer, which it frees; `write` copies text or a byte slice, read under the
 domain's capability (`ReadBytes[Domain!['k], Str['k]]`), and `write_byte` one byte. Where the
 pieces read better as a sentence, an f-string writes them:
-`f"{line}:{col}: {message}".write(&mut cx, Buffer!::new())`. Text that must outlive the builder ends
+`f"{line}:{col}: {message}".write(&cx, Buffer!::new())`. Text that must outlive the builder ends
 in the arena through `Buffer!::save`,
 `Buffer!::new().put("a").write(&mut cx, t).save(&mut cx)`, which copies the finished bytes into
 one block of exactly their length and frees the buffer; a builder that is dropped on a path is
@@ -1039,7 +1039,7 @@ These are the places where Kursal differs from what one might expect.
   `&(e).m()`, lends neither and is an error. A local's type may mention a generic brand or `'static`,
   which is in scope everywhere, so a `Str['static]` literal can be lent.
 - **Only a `let mut` is lent `&mut` or assigned.** The root of a place that is lent `&mut` (`&mut x`,
-  `&mut x.f`, `&mut x.m()`, `f(&mut x)`, `match &mut x`, `for v in &mut it`, `f"...".write(&mut x, out)`)
+  `&mut x.f`, `&mut x.m()`, `f(&mut x)`, `match &mut x`, `for v in &mut it`, `f"...".write(&x, out)`)
   or assigned is a `let mut`, an `&mut` place parameter (`&mut x: T`, `&mut self`), or a binder of a case
   of a match lent `&mut`. A `let` never changes after it is bound (`a is not mutable; a place lent &mut
   must be a `let mut``), nor does a parameter taken by value or `&`, `self` included, nor the binder of a
@@ -1169,14 +1169,12 @@ These are the places where Kursal differs from what one might expect.
 - **F-strings.** `{x}` formats `x` by `Format::format`, which is lent the value; `{x}` of a Copy
   value lends a copy, and a linear `x` is written `{&x}`, which lends its place (`{x} in an f-string drops a linear value; lend
   it with {&x}`). An `x` of type `Str['static]` is written as the text around it is, by
-  `Writer::write_static`, with no `Format` instance. `f"...".write(out)` writes into the writer `out` and hands it back.
-  `f"...".write(&mut cx, out)` also lends the f-string the capability in the place `cx`, a `let mut` as for any `&mut`
-  lend: the capability is moved out of `cx`, `out` is wrapped with it as `ReadingWriter![W,
-  C]::new(out, cx)`, each segment is written through the wrapper, and `finish` hands back the writer,
-  the result, and the capability, which goes back into `cx`. So a `{text}` of a domain reads through
-  the domain's context: `f"{line}:{col}: {message}".write(&mut cx, Buffer!::new())` with `message:
-  Str['k]` and `&cx: Domain!['k]`. No `{x}` uses `cx` while it is lent (`cx is lent to this
-  f-string; it cannot be used inside it`).
+  `Writer::write_static`, with no `Format` instance. `Format[T, W, C]` takes a context, lent shared:
+  `f"...".write(out)` writes into the writer `out` and hands it back, formatting under the context `()`,
+  and `f"...".write(&cx, out)` lends the place `cx` shared to each `{x}`'s `format`. So a `{text}` of a
+  domain reads through the domain's context: `f"{line}:{col}: {message}".write(&cx, Buffer!::new())`
+  with `message: Str['k]` and `cx: Domain!['k]`. A `{x}` may use `cx` too, since each `format` lends it
+  only for its own call.
 - **Closures** `|x| x + 1u32` have types `closure(u32) -> u32` as parameters. A closure captures
   the locals of its function it mentions, a linear one by moving it in, which makes the closure
   linear: it is then called once or handed on, as `std::thread::spawn` takes one that owns a `Buffer!`

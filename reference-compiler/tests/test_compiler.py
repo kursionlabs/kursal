@@ -2691,7 +2691,7 @@ fn observe(p: exists 'q. (Brand['q], Brand['a])) {
                       "<p>The core library: the language's own vocabulary types.</p></li>", landing)
         self.assertNotIn("`extern`", text)
         self.assertNotIn("kur_libc_", text)
-        self.assertIn('<section class="item-entry" id="instance.Ord-5bu8-2cu8-5d">', cmp)
+        self.assertIn('<section class="item-entry" id="instance.Ord-5bu8-2cu8-2cC-5d">', cmp)
         self.assertEqual(len({(r["p"], r["k"]) for r in index}), len(index))
         found = {r["p"]: r["u"] for r in index}
         self.assertEqual(found["std::cmp::Ord"], "/std/cmp/trait.Ord.html")

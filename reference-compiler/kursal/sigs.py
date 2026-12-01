@@ -37,9 +37,6 @@ LIBRARY = {  # name: (home library, path there, path through std)
     "Str::from_raw_parts_branded": ("core", ("str", "Str", "from_raw_parts_branded"),
                                     ("str", "Str", "from_raw_parts_branded")),
     "Buffer!::new": ("alloc", ("buffer", "Buffer!", "new"), ("buffer", "Buffer!", "new")),
-    "ReadingWriter!": ("core", ("fmt", "ReadingWriter!"), ("fmt", "ReadingWriter!")),
-    "ReadingWriter!::new": ("core", ("fmt", "ReadingWriter!", "new"), ("fmt", "ReadingWriter!", "new")),
-    "ReadingWriter!::finish": ("core", ("fmt", "ReadingWriter!", "finish"), ("fmt", "ReadingWriter!", "finish")),
     "Ordering": ("core", ("atomic", "Ordering"), ("atomic", "Ordering")),
 }
 

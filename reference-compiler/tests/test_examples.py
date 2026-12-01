@@ -193,7 +193,6 @@ REJECTED = {
     "empty_array.kur": "7:17: an array has at least one element$",
     "exposed_type_alias.kur": "6:1: a type alias is never exposed: it has no representation of its own$",
     "extern_abi.kur": '7:8: the only extern ABI is "C"$',
-    "fstring_context_used_inside.kur": "14:38: cx is lent to this f-string; it cannot be used inside it$",
     "impl_through_alias_elsewhere.kur": "14:6: an inherent impl of Slice belongs in the package that declares it$",
     "foreach_holds_itself.kur": "10:8: type foreach_holds_itself::Wrap!: infinite by-value layout$",
     "foreach_of_foreach.kur": "15:13: a foreach source cannot be a foreach type$",
