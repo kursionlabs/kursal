@@ -85,7 +85,7 @@ and report through their exit status, 0 when every check holds.
 | `arena_text` | text and tables in one arena, through a context of the program's own that lends the arena and its capability (`Access`, `Allocate`, `ReadBytes`): `ArenaVec` and its combinators, text search and comparison, keys compared through `Eq` under the context, text built in a `Buffer!` (with decimal numbers) and saved into the arena, text copied to another arena |
 | `arena_tables` | an `ArenaMap` and an `ArenaSet` in insertion order, with removal and growth, and scopes as a persistent `List`, in one `Domain!` |
 | `election_tally` | a vote tally on `std::collections::hashmap` |
-| `borrow_trait`, `convert_trait`, `format_trait`, `traits` | traits, including multi-parameter traits and the one behind `{expr}` interpolation |
+| `convert_trait`, `format_trait`, `traits` | traits, including multi-parameter traits and the one behind `{expr}` interpolation |
 | `format_strings` | `f"..."` strings |
 | `iter_basics`, `iter_combinators`, `iter_custom`, `iter_for_loops`, `iter_collections` | iterators, adapters, custom iterators, `for` loops and collecting |
 | `functions` (with `bad/function_value_at_two_brands.kur`) | function values, indirect calls and closures |
