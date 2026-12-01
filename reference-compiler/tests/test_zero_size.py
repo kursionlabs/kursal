@@ -136,9 +136,9 @@ class ZeroSizeTests(unittest.TestCase):
                 map.dispose();
                 let mut exists 'a. cx = Domain!::new(std::process::hash_seed());
                 let r = ref_in(&mut cx, ((), 9u32));
-                let (u, nine) = r.copy(&mut cx);
+                let (u, nine) = r.copy(&cx);
                 let pairs: ArenaVec[(Marker, u8), 'a] = ArenaVec::filled(&mut cx, 10usize, (Marker.{}, 1u8));
-                let ten = pairs.len(&mut cx);
+                let ten = pairs.len(&cx);
                 cx.dispose();
                 if !last.is_some() || seven != 7u32 || !present || nine != 9u32 || ten != 10usize { 1 } else { 0 }
             }''')

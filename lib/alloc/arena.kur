@@ -36,7 +36,7 @@ use package as alloc;
 
 use alloc::heap::Uninit!;
 use alloc::heap::HeapAllocator;
-use core::cap::{Access, Brand, Exclusive!};
+use core::cap::{Access, Brand, Exclusive!, Reads, Witness!};
 use core::mem::{Ref, alignof, sizeof};
 use alloc::owned::Allocation!;
 use core::mem::Region!;
@@ -425,19 +425,11 @@ instance Allocate[Domain!['k] -> 'k, ()] {
     }
 }
 
-/// Text of a domain is read through the domain itself, which lends its
-/// capability to read it.
+/// A domain permits reading itself: it lends its capability.
 forall 'k.
-instance ReadBytes[Domain!['k], Str['k]] {
-    fn get(&mut cx: Domain!['k], bytes: Str['k], index: usize) -> Option[u8] {
-        let mut { tag, arena } = cx;
-        let b = bytes.get(&mut tag, index);
-        cx = Domain!.{ tag, arena };
-        b
-    }
-
-    fn len(&mut cx: Domain!['k], bytes: Str['k]) -> usize {
-        bytes.len()
+instance Reads[Domain!['k] -> 'k] {
+    fn witness(&cx: Domain!['k]) -> Witness!['k] {
+        Reads[Exclusive!['k] -> 'k]::witness(&cx.tag)
     }
 }
 
@@ -470,19 +462,19 @@ impl Buffer! {
     }
 }
 
-/// The bytes of `text`, read under the capability `from` lends, copied into
-/// the arena `to` lends: how text moves from one arena to another, so that
-/// the first can be destroyed while the copy lives on.
-forall 'j, 'k, C, R, D, Q where Access[C -> 'j, R], Allocate[D -> 'k, Q].
-fn copy_str(text: Str['j], &mut from: C, &mut to: D) -> Str['k] {
-    let (from_tag, from_rest) = Access[C -> 'j, R]::open(from);
+/// The bytes of `text`, read through `from`, lent shared, copied into the
+/// arena `to` lends: how text moves from one arena to another, so that the
+/// first can be destroyed while the copy lives on.
+forall 'j, 'k, C, D, Q where Reads[C -> 'j], Allocate[D -> 'k, Q].
+fn copy_str(text: Str['j], &from: C, &mut to: D) -> Str['k] {
+    let witness = Reads[C -> 'j]::witness(&from);
     let mut (tag, arena, rest) = Allocate[D -> 'k, Q]::open(to);
     let (p, n) = text.into_parts();
     let dest = unsafe &mut arena.alloc_bytes(n);
     let u = unsafe copy_bytes(dest, p, n);
     let copied = unsafe Str::from_raw_parts_branded(dest, n, arena.marker);
     to = Allocate[D -> 'k, Q]::close(tag, arena, rest);
-    from = Access[C -> 'j, R]::close(from_tag, from_rest);
+    witness.dispose();
     copied
 }
 
@@ -491,7 +483,7 @@ forall 'j, C, R where Allocate[C -> 'j, R].
 fn concat(&mut cx: C, first: Str['j], second: Str['j]) -> Str['j] {
     let (tag, arena, rest) = Allocate[C -> 'j, R]::open(cx);
     let mut d = Domain!.{ tag, arena };
-    let joined = Buffer!::new().write(&mut d, first).write(&mut d, second).save(&mut d);
+    let joined = Buffer!::new().write(&d, first).write(&d, second).save(&mut d);
     let { tag, arena } = d;
     cx = Allocate[C -> 'j, R]::close(tag, arena, rest);
     joined

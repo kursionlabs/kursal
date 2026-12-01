@@ -27,6 +27,10 @@ LOWER_ERRORS: tuple[tuple[str | dict[str, str], str], ...] = (
     ("use std::buffer::Buffer!;\nuse std::io::print;\nfn main() {\n"
      "    print(f\"hi {Buffer!::new()}\\n\");\n}\n",
      "4:17: a value in an f-string is formatted and dropped, and this one is linear; bind it to a let and lend that"),
+    # A place parameter lent shared is only read: nothing is moved out of it.
+    ("exposed struct H! { n: u32 }\nexposed struct B! { h: H!, k: u32 }\n"
+     "fn f(&b: B!) -> u32 { let { h, k } = b; let { n } = h; n + k }\n",
+     "'b' is lent shared (&) and cannot be moved out of"),
     # lowering
     ("fn f() -> i8 { -129i8 }\n", "does not fit"),
     ("fn f() -> u8 { let mut x: u8 = 300; x }\n", "does not fit"),

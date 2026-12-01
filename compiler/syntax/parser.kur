@@ -61,11 +61,11 @@ fn is_keyword(&mut cx: Domain!['k], word: Str['k]) -> bool {
     let mut found = false;
     let mut start = 1usize;
     while !found && start < all.len() {
-        let end = match all.find_byte(&mut cx, b' ', start) {
+        let end = match all.find_byte(&cx, b' ', start) {
             Some(at) => at,
             None => all.len(),
         };
-        found = end - start == word.len() && all.slice(start, end).eq(&mut cx, word);
+        found = end - start == word.len() && all.slice(start, end).eq(&cx, word);
         start = end + 1usize;
     }
     found
@@ -77,7 +77,7 @@ impl Lexer['k] {
         let lines: ArenaVec[usize, 'k] = ArenaVec::one(&mut cx, 0usize);
         let mut i = 0usize;
         while i < source.len() {
-            if source.byte_or_zero(&mut cx, i) == b'\n' {
+            if source.byte_or_zero(&cx, i) == b'\n' {
                 lines.push(&mut cx, i + 1usize);
             }
             i = i + 1usize;
@@ -86,35 +86,35 @@ impl Lexer['k] {
     }
 
     fn at(self, &mut cx: Domain!['k]) -> usize {
-        self.i.copy(&mut cx)
+        self.i.copy(&cx)
     }
 
     fn byte(self, &mut cx: Domain!['k], offset: usize) -> u8 {
-        self.source.byte_or_zero(&mut cx, offset)
+        self.source.byte_or_zero(&cx, offset)
     }
 
     // The line and column of `offset`; the column counts characters, not bytes. Counting goes on
     // from the offset asked before when this one is later on the same line, as tokens come.
     fn loc(self, &mut cx: Domain!['k], offset: usize) -> (u32, u32) {
-        let (last_line, last_offset, last_col) = self.last.copy(&mut cx);
+        let (last_line, last_offset, last_col) = self.last.copy(&cx);
         let same_line = last_offset <= offset
-            && (last_line + 1usize >= self.lines.len(&mut cx) || offset < self.lines.at(&mut cx, last_line + 1usize));
+            && (last_line + 1usize >= self.lines.len(&cx) || offset < self.lines.at(&cx, last_line + 1usize));
         let mut lo = last_line;
         let mut col = last_col;
         let mut k = last_offset;
         if !same_line {
             lo = 0usize;
-            let mut hi = self.lines.len(&mut cx);
+            let mut hi = self.lines.len(&cx);
             while lo + 1usize < hi {
                 let mid = (lo + hi) / 2usize;
-                if self.lines.at(&mut cx, mid) <= offset {
+                if self.lines.at(&cx, mid) <= offset {
                     lo = mid;
                 } else {
                     hi = mid;
                 }
             }
             col = 1u32;
-            k = self.lines.at(&mut cx, lo);
+            k = self.lines.at(&cx, lo);
         }
         while k < offset {
             if (self.byte(&mut cx, k) & 192u8) != 128u8 {
@@ -160,16 +160,16 @@ impl Lexer['k] {
                 let (kind, end) = self.scan(&mut cx, start);
                 self.i.set(&mut cx, end);
                 let word = self.source.slice(start, end);
-                if kind.is(&mut cx, "FSTRING_START") {
+                if kind.is(&cx, "FSTRING_START") {
                     self.token(&mut cx, kind, word, start);
                     self.fstring(&mut cx);
-                } else if kind.is(&mut cx, "NAME") && is_keyword(&mut cx, word) {
+                } else if kind.is(&cx, "NAME") && is_keyword(&mut cx, word) {
                     self.token(&mut cx, word, word, start);
-                } else if kind.is(&mut cx, "OP") {
-                    if nested && (word.is(&mut cx, "{") || word.is(&mut cx, ".{")) {
+                } else if kind.is(&cx, "OP") {
+                    if nested && (word.is(&cx, "{") || word.is(&cx, ".{")) {
                         depth = depth + 1usize;
                         self.token(&mut cx, word, word, start);
-                    } else if nested && word.is(&mut cx, "}") {
+                    } else if nested && word.is(&cx, "}") {
                         if depth == 0usize {
                             closing = Option::Some.(start);
                         } else {
@@ -205,7 +205,7 @@ impl Lexer['k] {
             self.i.set(&mut cx, i);
             true
         } else if b == b'/' && self.byte(&mut cx, start + 1usize) == b'*' {
-            match self.source.find(&mut cx, Str::from_static(&mut cx, "*/"), start + 2usize) {
+            match self.source.find(&cx, Str::from_static(&mut cx, "*/"), start + 2usize) {
                 Some(end) => {
                     self.i.set(&mut cx, end + 2usize);
                     true
@@ -347,7 +347,7 @@ impl Lexer['k] {
     }
 
     fn starts(self, &mut cx: Domain!['k], at: usize, word: Str['static]) -> bool {
-        self.source.skip(at).starts_with(&mut cx, Str::from_static(&mut cx, word))
+        self.source.skip(at).starts_with(&cx, Str::from_static(&mut cx, word))
     }
 
     // A FLOAT or an INT at `start`, which is a digit.
@@ -409,17 +409,17 @@ impl Lexer['k] {
     // The end of the operator at `start`, or a syntax error.
     fn operator(self, &mut cx: Domain!['k], start: usize) -> usize {
         let rest = self.source.skip(start);
-        if rest.starts_with(&mut cx, Str::from_static(&mut cx, "..=")) {
+        if rest.starts_with(&cx, Str::from_static(&mut cx, "..=")) {
             return start + 3usize;
         }
         let pairs = Str::from_static(&mut cx, " .{ .( .. :: -> => == != <= >= << >> || && ");
-        if rest.len() >= 2usize && pairs.contains(&mut cx, f" {rest.slice(0usize, 2usize)} ".write(&mut cx, Buffer!::new()).save(&mut cx)) {
+        if rest.len() >= 2usize && pairs.contains(&cx, f" {rest.slice(0usize, 2usize)} ".write(&mut cx, Buffer!::new()).save(&mut cx)) {
             return start + 2usize;
         }
         let singles = Str::from_static(&mut cx, "-+*/%&|^!<>=.,;:()[]{}?");
         let mut j = 0usize;
         while j < singles.len() {
-            if rest.len() > 0usize && singles.byte_or_zero(&mut cx, j) == rest.byte_or_zero(&mut cx, 0usize) {
+            if rest.len() > 0usize && singles.byte_or_zero(&cx, j) == rest.byte_or_zero(&cx, 0usize) {
                 return start + 1usize;
             }
             j = j + 1usize;
@@ -445,7 +445,7 @@ impl Lexer['k] {
                 if ch == b'\\' {
                     // `\xHH`, or `\` and one byte
                     let width = if self.byte(&mut cx, i + 1usize) == b'x' && is_hex_digit(self.byte(&mut cx, i + 2usize)) && is_hex_digit(self.byte(&mut cx, i + 3usize)) { 4usize } else { 2usize };
-                    chunk = chunk.write(&mut cx, self.source.slice(i, i + width));
+                    chunk = chunk.write(&cx, self.source.slice(i, i + width));
                     i = i + width;
                 } else if (ch == b'{' || ch == b'}') && self.byte(&mut cx, i + 1usize) == ch {
                     chunk = chunk.write_byte(ch);
@@ -498,38 +498,38 @@ exposed struct Parser {
 
 forall 'k.
 fn is_block_like(&mut cx: Domain!['k], kind: Str['k]) -> bool {
-    kind.is(&mut cx, "{") || kind.is(&mut cx, "if") || kind.is(&mut cx, "match") || kind.is(&mut cx, "while") || kind.is(&mut cx, "for") || kind.is(&mut cx, "foreach")
+    kind.is(&cx, "{") || kind.is(&cx, "if") || kind.is(&cx, "match") || kind.is(&cx, "while") || kind.is(&cx, "for") || kind.is(&cx, "foreach")
 }
 
 forall 'k.
 fn is_expr_start(&mut cx: Domain!['k], kind: Str['k]) -> bool {
-    is_block_like(&mut cx, kind) || kind.is(&mut cx, "INT") || kind.is(&mut cx, "FLOAT") || kind.is(&mut cx, "BYTE") || kind.is(&mut cx, "STRING")
-        || kind.is(&mut cx, "FSTRING_START") || kind.is(&mut cx, "true") || kind.is(&mut cx, "false") || kind.is(&mut cx, "NAME") || kind.is(&mut cx, "self")
-        || kind.is(&mut cx, "(") || kind.is(&mut cx, "[") || kind.is(&mut cx, "-") || kind.is(&mut cx, "!") || kind.is(&mut cx, "*")
-        || kind.is(&mut cx, "&") || kind.is(&mut cx, "unsafe") || kind.is(&mut cx, "|") || kind.is(&mut cx, "||") || kind.is(&mut cx, "return") || kind.is(&mut cx, "pack")
+    is_block_like(&mut cx, kind) || kind.is(&cx, "INT") || kind.is(&cx, "FLOAT") || kind.is(&cx, "BYTE") || kind.is(&cx, "STRING")
+        || kind.is(&cx, "FSTRING_START") || kind.is(&cx, "true") || kind.is(&cx, "false") || kind.is(&cx, "NAME") || kind.is(&cx, "self")
+        || kind.is(&cx, "(") || kind.is(&cx, "[") || kind.is(&cx, "-") || kind.is(&cx, "!") || kind.is(&cx, "*")
+        || kind.is(&cx, "&") || kind.is(&cx, "unsafe") || kind.is(&cx, "|") || kind.is(&cx, "||") || kind.is(&cx, "return") || kind.is(&cx, "pack")
 }
 
 // The binary operators of each precedence level, loosest first.
 forall 'k.
 fn level_has(&mut cx: Domain!['k], level: usize, kind: Str['k]) -> bool {
     if level == 0usize {
-        kind.is(&mut cx, "||")
+        kind.is(&cx, "||")
     } else if level == 1usize {
-        kind.is(&mut cx, "&&")
+        kind.is(&cx, "&&")
     } else if level == 2usize {
-        kind.is(&mut cx, "==") || kind.is(&mut cx, "!=") || kind.is(&mut cx, "<=") || kind.is(&mut cx, ">=") || kind.is(&mut cx, "<") || kind.is(&mut cx, ">")
+        kind.is(&cx, "==") || kind.is(&cx, "!=") || kind.is(&cx, "<=") || kind.is(&cx, ">=") || kind.is(&cx, "<") || kind.is(&cx, ">")
     } else if level == 3usize {
-        kind.is(&mut cx, "|")
+        kind.is(&cx, "|")
     } else if level == 4usize {
-        kind.is(&mut cx, "^")
+        kind.is(&cx, "^")
     } else if level == 5usize {
-        kind.is(&mut cx, "&")
+        kind.is(&cx, "&")
     } else if level == 6usize {
-        kind.is(&mut cx, "<<") || kind.is(&mut cx, ">>")
+        kind.is(&cx, "<<") || kind.is(&cx, ">>")
     } else if level == 7usize {
-        kind.is(&mut cx, "+") || kind.is(&mut cx, "-")
+        kind.is(&cx, "+") || kind.is(&cx, "-")
     } else {
-        kind.is(&mut cx, "*") || kind.is(&mut cx, "/") || kind.is(&mut cx, "%")
+        kind.is(&cx, "*") || kind.is(&cx, "/") || kind.is(&cx, "%")
     }
 }
 
@@ -550,7 +550,7 @@ forall 'k.
 impl Parser['k] {
     // ---- tokens
     fn tok(self, &mut cx: Domain!['k]) -> Tok['k] {
-        self.toks.at(&mut cx, self.i.copy(&mut cx))
+        self.toks.at(&cx, self.i.copy(&cx))
     }
 
     fn k(self, &mut cx: Domain!['k]) -> Str['k] {
@@ -558,7 +558,7 @@ impl Parser['k] {
     }
 
     fn at(self, &mut cx: Domain!['k], kind: Str['static]) -> bool {
-        self.k(&mut cx).is(&mut cx, kind)
+        self.k(&mut cx).is(&cx, kind)
     }
 
     fn pos(self, &mut cx: Domain!['k]) -> Pos {
@@ -568,8 +568,8 @@ impl Parser['k] {
 
     fn next(self, &mut cx: Domain!['k]) -> Tok['k] {
         let t = self.tok(&mut cx);
-        if !t.kind.is(&mut cx, "EOF") {
-            self.i.set(&mut cx, self.i.copy(&mut cx) + 1usize);
+        if !t.kind.is(&cx, "EOF") {
+            self.i.set(&mut cx, self.i.copy(&cx) + 1usize);
         }
         t
     }
@@ -597,7 +597,7 @@ impl Parser['k] {
 
     // One level of nesting more; `leave` ends it.
     fn enter(self, &mut cx: Domain!['k]) {
-        let depth = self.depth.copy(&mut cx) + 1usize;
+        let depth = self.depth.copy(&cx) + 1usize;
         self.depth.set(&mut cx, depth);
         if depth > NESTING {
             let t = self.tok(&mut cx);
@@ -606,11 +606,11 @@ impl Parser['k] {
     }
 
     fn leave(self, &mut cx: Domain!['k], levels: usize) {
-        self.depth.set(&mut cx, self.depth.copy(&mut cx) - levels);
+        self.depth.set(&mut cx, self.depth.copy(&cx) - levels);
     }
 
     fn id(self, &mut cx: Domain!['k]) -> u32 {
-        let id = self.ids.copy(&mut cx);
+        let id = self.ids.copy(&cx);
         self.ids.set(&mut cx, id + 1u32);
         id
     }
@@ -618,7 +618,7 @@ impl Parser['k] {
     // A name that is not a type's: it never ends with `!`.
     fn name(self, &mut cx: Domain!['k]) -> Str['k] {
         let t = self.tok(&mut cx);
-        if t.kind.is(&mut cx, "NAME") && t.text.ends_with(&mut cx, Str::from_static(&mut cx, "!")) {
+        if t.kind.is(&cx, "NAME") && t.text.ends_with(&cx, Str::from_static(&mut cx, "!")) {
             fail(&mut cx, f"{self.file}:{t.line}:{t.col}: only a linear type's name ends with !".write(&mut cx, Buffer!::new()).save(&mut cx));
         }
         self.expect(&mut cx, "NAME").text
@@ -710,38 +710,38 @@ impl Parser['k] {
     fn item_body(self, &mut cx: Domain!['k], quantifier: Option[S::Forall['k]]) -> S::Item['k] {
         let k = self.k(&mut cx);
         let start = self.pos(&mut cx);
-        if k.is(&mut cx, "use") || k.is(&mut cx, "export") {
+        if k.is(&cx, "use") || k.is(&cx, "export") {
             let unit = self.next(&mut cx);
             let tree = self.use_tree(&mut cx);
             let unit = self.expect(&mut cx, ";");
-            return S::Item::Use.(S::UseItem.{ tree, is_export: k.is(&mut cx, "export"), pos: start });
+            return S::Item::Use.(S::UseItem.{ tree, is_export: k.is(&cx, "export"), pos: start });
         }
-        if k.is(&mut cx, "module") {
+        if k.is(&cx, "module") {
             self.error(&mut cx, self.tok(&mut cx), Str::from_static(&mut cx, "`module` is a reserved keyword"));
         }
-        if k.is(&mut cx, "exposed") || k.is(&mut cx, "struct") || k.is(&mut cx, "tuple") || k.is(&mut cx, "enum") || k.is(&mut cx, "type") {
+        if k.is(&cx, "exposed") || k.is(&cx, "struct") || k.is(&cx, "tuple") || k.is(&cx, "enum") || k.is(&cx, "type") {
             return self.aggregate(&mut cx, quantifier);
         }
-        if k.is(&mut cx, "unsafe") {
+        if k.is(&cx, "unsafe") {
             let unit = self.next(&mut cx);
             if self.at(&mut cx, "instance") {
                 self.error(&mut cx, self.tok(&mut cx), Str::from_static(&mut cx, "`unsafe` marks a function, not an instance"));
             }
             return S::Item::Fn.(self.fn_rest(&mut cx, start, true, quantifier));
         }
-        if k.is(&mut cx, "instance") {
+        if k.is(&cx, "instance") {
             return S::Item::Instance.(self.instance_decl(&mut cx, start, quantifier));
         }
-        if k.is(&mut cx, "fn") {
+        if k.is(&cx, "fn") {
             return S::Item::Fn.(self.fn_rest(&mut cx, start, false, quantifier));
         }
-        if k.is(&mut cx, "extern") {
+        if k.is(&cx, "extern") {
             return S::Item::Extern.(self.extern_decl(&mut cx, quantifier));
         }
-        if k.is(&mut cx, "impl") {
+        if k.is(&cx, "impl") {
             return S::Item::Impl.(self.impl_block(&mut cx, quantifier));
         }
-        if k.is(&mut cx, "trait") {
+        if k.is(&cx, "trait") {
             let unit = self.next(&mut cx);
             let name = self.name(&mut cx);
             let unit = self.expect(&mut cx, "{");
@@ -752,7 +752,7 @@ impl Parser['k] {
             let unit = self.next(&mut cx);
             return S::Item::Trait.(S::TraitDecl.{ id: self.id(&mut cx), name, methods, quantifier, pos: start });
         }
-        if k.is(&mut cx, "const") {
+        if k.is(&cx, "const") {
             return S::Item::Const.(self.const_decl(&mut cx));
         }
         self.fail(&mut cx)
@@ -816,16 +816,16 @@ impl Parser['k] {
             Option::None
         };
         let kind = self.k(&mut cx);
-        if kind.is(&mut cx, "type") {
+        if kind.is(&cx, "type") {
             return S::Item::Alias.(self.type_alias(&mut cx, start, exposure, quantifier));
         }
-        if !kind.is(&mut cx, "struct") && !kind.is(&mut cx, "tuple") && !kind.is(&mut cx, "enum") {
+        if !kind.is(&cx, "struct") && !kind.is(&cx, "tuple") && !kind.is(&cx, "enum") {
             self.fail(&mut cx);
         }
         let unit = self.next(&mut cx);
         let name_pos = self.pos(&mut cx);
         let name = self.segment(&mut cx);
-        if kind.is(&mut cx, "struct") {
+        if kind.is(&cx, "struct") {
             let unit = self.expect(&mut cx, "{");
             let fields: ArenaVec[S::FieldDecl['k], 'k] = ArenaVec::new(&mut cx);
             while !self.at(&mut cx, "}") {
@@ -840,7 +840,7 @@ impl Parser['k] {
             let unit = self.expect(&mut cx, "}");
             return S::Item::Struct.(S::StructDecl.{ id: self.id(&mut cx), name, fields, exposure, quantifier, pos: start, name_pos });
         }
-        if kind.is(&mut cx, "tuple") {
+        if kind.is(&cx, "tuple") {
             let unit = self.expect(&mut cx, "(");
             let elems = self.types_until_close(&mut cx);
             let unit = self.expect(&mut cx, ";");
@@ -914,7 +914,7 @@ impl Parser['k] {
         while going && !self.at(&mut cx, ")") {
             let start = self.pos(&mut cx);
             let lend = self.lend_mode(&mut cx);
-            if out.is_empty(&mut cx) && self.eat(&mut cx, "self") {
+            if out.is_empty(&cx) && self.eat(&mut cx, "self") {
                 let ty = if self.eat(&mut cx, ":") { Option::Some.(self.ty(&mut cx)) } else { Option::None };
                 out.push(&mut cx, S::Param.{ name: Str::from_static(&mut cx, "self"), ty, lend, pos: start });
             } else {
@@ -1044,18 +1044,18 @@ impl Parser['k] {
 
     fn type_form(self, &mut cx: Domain!['k], parameter: bool) -> Type['k] {
         let k = self.k(&mut cx);
-        if k.is(&mut cx, "NAME") {
+        if k.is(&cx, "NAME") {
             return Type::Name.(self.named_type(&mut cx));
         }
-        if k.is(&mut cx, "*") {
+        if k.is(&cx, "*") {
             let unit = self.next(&mut cx);
             return Type::Ptr.(ref_in(&mut cx, self.ty(&mut cx)));
         }
-        if k.is(&mut cx, "!") {
+        if k.is(&cx, "!") {
             let unit = self.next(&mut cx);
             return Type::Never;
         }
-        if k.is(&mut cx, "(") {
+        if k.is(&cx, "(") {
             let unit = self.next(&mut cx);
             if self.eat(&mut cx, ")") {
                 return Type::Tuple.(ArenaVec::new(&mut cx));
@@ -1069,7 +1069,7 @@ impl Parser['k] {
             elems.insert(&mut cx, 0usize, first);
             return Type::Tuple.(elems);
         }
-        if k.is(&mut cx, "[") {
+        if k.is(&cx, "[") {
             let unit = self.next(&mut cx);
             let elem = self.ty(&mut cx);
             let unit = self.expect(&mut cx, ";");
@@ -1077,7 +1077,7 @@ impl Parser['k] {
             let unit = self.expect(&mut cx, "]");
             return Type::Array.(ref_in(&mut cx, elem), ref_in(&mut cx, length));
         }
-        if k.is(&mut cx, "unsafe") || k.is(&mut cx, "fn") {
+        if k.is(&cx, "unsafe") || k.is(&cx, "fn") {
             let is_unsafe = self.eat(&mut cx, "unsafe");
             let unit = self.expect(&mut cx, "fn");
             let unit = self.expect(&mut cx, "(");
@@ -1085,7 +1085,7 @@ impl Parser['k] {
             let unit = self.expect(&mut cx, "->");
             return Type::Fn.(S::TFn.{ params, ret: ref_in(&mut cx, self.ty(&mut cx)), is_unsafe });
         }
-        if k.is(&mut cx, "closure") {
+        if k.is(&cx, "closure") {
             let unit = self.next(&mut cx);
             let mut env = Option::None;
             if self.eat(&mut cx, "[") {
@@ -1099,12 +1099,12 @@ impl Parser['k] {
             let unit = self.expect(&mut cx, "->");
             return Type::Closure.(S::TClosure.{ env, params, ret: ref_in(&mut cx, self.ty(&mut cx)) });
         }
-        if k.is(&mut cx, "exists") {
+        if k.is(&cx, "exists") {
             let unit = self.next(&mut cx);
             let (brands, positions) = self.positioned_brands(&mut cx);
             return Type::Exists.(brands, positions, ref_in(&mut cx, self.ty(&mut cx)));
         }
-        if k.is(&mut cx, "foreach") {
+        if k.is(&cx, "foreach") {
             let start = self.pos(&mut cx);
             let unit = self.next(&mut cx);
             let indirect = self.eat(&mut cx, "*");
@@ -1176,14 +1176,14 @@ impl Parser['k] {
                 }
             } else if self.at(&mut cx, "->") && split.is_none() {
                 let unit = self.next(&mut cx);
-                split = Option::Some.(args.len(&mut cx));
+                split = Option::Some.(args.len(&cx));
                 args.push(&mut cx, self.type_arg(&mut cx));
             } else {
                 going = false;
             }
         }
         let determined = match split {
-            Some(at) => args.len(&mut cx) - at,
+            Some(at) => args.len(&cx) - at,
             None => 0usize,
         };
         S::TypeArgs.{ id: self.id(&mut cx), args, determined }
@@ -1218,10 +1218,10 @@ impl Parser['k] {
     fn statement(self, &mut cx: Domain!['k]) -> Parsed['k] {
         let k = self.k(&mut cx);
         let start = self.pos(&mut cx);
-        if k.is(&mut cx, "let") {
+        if k.is(&cx, "let") {
             return Parsed::Stmt.(Statement::Let.(self.let_stmt(&mut cx)));
         }
-        if k.is(&mut cx, "const") {
+        if k.is(&cx, "const") {
             return Parsed::Stmt.(Statement::Const.(self.const_decl(&mut cx)));
         }
         if is_block_like(&mut cx, k) {
@@ -1236,7 +1236,7 @@ impl Parser['k] {
             }
             return Parsed::Stmt.(self.expr_stmt(&mut cx, e, start));
         }
-        let e = if k.is(&mut cx, "unsafe") {
+        let e = if k.is(&cx, "unsafe") {
             let unit = self.next(&mut cx);
             let star = self.pos(&mut cx);
             if self.eat(&mut cx, "*") {
@@ -1259,7 +1259,7 @@ impl Parser['k] {
             let first = self.tok(&mut cx);
             let e = self.expr(&mut cx);
             let deref = match e {
-                Unary(u) => u.op.is(&mut cx, "*"),
+                Unary(u) => u.op.is(&cx, "*"),
                 _ => false,
             };
             if deref && self.at(&mut cx, "=") {
@@ -1315,19 +1315,19 @@ impl Parser['k] {
     fn pattern_form(self, &mut cx: Domain!['k]) -> S::Pattern['k] {
         let k = self.k(&mut cx);
         let start = self.pos(&mut cx);
-        if k.is(&mut cx, "NAME") {
+        if k.is(&cx, "NAME") {
             return S::Pattern::Bind.(S::Node.{ id: self.id(&mut cx), value: self.name(&mut cx), pos: start });
         }
         // `let mut self = self;`, as `let mut x = x;`
-        if k.is(&mut cx, "self") {
+        if k.is(&cx, "self") {
             let unit = self.next(&mut cx);
             return S::Pattern::Bind.(S::Node.{ id: self.id(&mut cx), value: Str::from_static(&mut cx, "self"), pos: start });
         }
-        if k.is(&mut cx, "_") {
+        if k.is(&cx, "_") {
             let unit = self.next(&mut cx);
             return S::Pattern::Wild.(self.id(&mut cx));
         }
-        if k.is(&mut cx, "(") {
+        if k.is(&cx, "(") {
             let unit = self.next(&mut cx);
             let elems: ArenaVec[S::Pattern['k], 'k] = ArenaVec::new(&mut cx);
             if self.eat(&mut cx, ")") {
@@ -1343,7 +1343,7 @@ impl Parser['k] {
             let unit = self.expect(&mut cx, ")");
             return S::Pattern::Tuple.(S::Node.{ id: self.id(&mut cx), value: elems, pos: start });
         }
-        if k.is(&mut cx, "[") {
+        if k.is(&cx, "[") {
             let unit = self.next(&mut cx);
             let elems: ArenaVec[S::Pattern['k], 'k] = ArenaVec::one(&mut cx, self.pattern(&mut cx));
             let mut going = true;
@@ -1357,7 +1357,7 @@ impl Parser['k] {
             let unit = self.expect(&mut cx, "]");
             return S::Pattern::Array.(S::Node.{ id: self.id(&mut cx), value: elems, pos: start });
         }
-        if k.is(&mut cx, "{") {
+        if k.is(&cx, "{") {
             let unit = self.next(&mut cx);
             let fields: ArenaVec[S::FieldPattern['k], 'k] = ArenaVec::new(&mut cx);
             let mut rest = Option::None;
@@ -1410,16 +1410,16 @@ impl Parser['k] {
         if is_block_like(&mut cx, k) {
             return self.block_like(&mut cx);
         }
-        if k.is(&mut cx, "|") || k.is(&mut cx, "||") {
+        if k.is(&cx, "|") || k.is(&cx, "||") {
             return self.closure_expr(&mut cx);
         }
-        if k.is(&mut cx, "return") {
+        if k.is(&cx, "return") {
             let start = self.pos(&mut cx);
             let unit = self.next(&mut cx);
             let value = if is_expr_start(&mut cx, self.k(&mut cx)) { Option::Some.(ref_in(&mut cx, self.expr(&mut cx))) } else { Option::None };
             return Expr::Return.(S::Node.{ id: self.id(&mut cx), value, pos: start });
         }
-        if k.is(&mut cx, "pack") {
+        if k.is(&cx, "pack") {
             let start = self.pos(&mut cx);
             let unit = self.next(&mut cx);
             let brands = self.brands(&mut cx);
@@ -1432,11 +1432,11 @@ impl Parser['k] {
     fn block_like(self, &mut cx: Domain!['k]) -> Expr['k] {
         let k = self.k(&mut cx);
         let start = self.pos(&mut cx);
-        if k.is(&mut cx, "{") {
+        if k.is(&cx, "{") {
             return Expr::Block.(self.block(&mut cx));
         }
         let unit = self.next(&mut cx);
-        if k.is(&mut cx, "if") {
+        if k.is(&cx, "if") {
             let cond = self.oexpr(&mut cx);
             let then = self.block(&mut cx);
             let mut other = Option::None;
@@ -1454,15 +1454,15 @@ impl Parser['k] {
             }
             return Expr::If.(S::If.{ id: self.id(&mut cx), cond: ref_in(&mut cx, cond), then, other, pos: start });
         }
-        if k.is(&mut cx, "match") {
+        if k.is(&cx, "match") {
             return self.match_rest(&mut cx, start);
         }
-        if k.is(&mut cx, "while") {
+        if k.is(&cx, "while") {
             let cond = self.oexpr(&mut cx);
             let body = self.block(&mut cx);
             return Expr::While.(S::While.{ id: self.id(&mut cx), cond: ref_in(&mut cx, cond), body, pos: start });
         }
-        if k.is(&mut cx, "for") {
+        if k.is(&cx, "for") {
             let name = self.name(&mut cx);
             let unit = self.expect(&mut cx, "in");
             let iterator = self.oexpr(&mut cx);
@@ -1534,7 +1534,7 @@ impl Parser['k] {
                 going = self.eat(&mut cx, ",");
             }
             let unit = self.expect(&mut cx, ")");
-            if !names.is_empty(&mut cx) {
+            if !names.is_empty(&cx) {
                 binders = Option::Some.(names);
             }
         }
@@ -1629,10 +1629,10 @@ impl Parser['k] {
     fn unary(self, &mut cx: Domain!['k]) -> Expr['k] {
         let k = self.k(&mut cx);
         let start = self.pos(&mut cx);
-        if k.is(&mut cx, "-") || k.is(&mut cx, "!") || k.is(&mut cx, "*") || k.is(&mut cx, "&") || k.is(&mut cx, "unsafe") {
+        if k.is(&cx, "-") || k.is(&cx, "!") || k.is(&cx, "*") || k.is(&cx, "&") || k.is(&cx, "unsafe") {
             self.enter(&mut cx);
             let unit = self.next(&mut cx);
-            let op = if k.is(&mut cx, "&") && self.eat(&mut cx, "mut") { Str::from_static(&mut cx, "&mut") } else { k };
+            let op = if k.is(&cx, "&") && self.eat(&mut cx, "mut") { Str::from_static(&mut cx, "&mut") } else { k };
             let operand = self.unary(&mut cx);
             self.leave(&mut cx, 1usize);
             return Expr::Unary.(S::Unary.{ id: self.id(&mut cx), op, operand: ref_in(&mut cx, operand), pos: start });
@@ -1649,27 +1649,27 @@ impl Parser['k] {
         while going {
             let k = self.k(&mut cx);
             // each operation nests
-            if k.is(&mut cx, ".") || k.is(&mut cx, "(") || k.is(&mut cx, "?") || (k.is(&mut cx, "TUPLE_INDEX") && !after_index) {
+            if k.is(&cx, ".") || k.is(&cx, "(") || k.is(&cx, "?") || (k.is(&cx, "TUPLE_INDEX") && !after_index) {
                 self.enter(&mut cx);
                 ops = ops + 1usize;
             }
-            if k.is(&mut cx, ".") {
+            if k.is(&cx, ".") {
                 let unit = self.next(&mut cx);
                 let name = self.name(&mut cx);
                 e = Expr::Field.(S::Field.{ id: self.id(&mut cx), value: ref_in(&mut cx, e), name, pos: start });
                 after_index = false;
-            } else if k.is(&mut cx, "(") {
+            } else if k.is(&cx, "(") {
                 let unit = self.next(&mut cx);
                 let args = self.exprs_until(&mut cx, ")");
                 e = Expr::Call.(S::Call.{ id: self.id(&mut cx), callee: ref_in(&mut cx, e), args, construct: false, pos: start });
                 after_index = false;
-            } else if k.is(&mut cx, "?") {
+            } else if k.is(&cx, "?") {
                 let unit = self.next(&mut cx);
                 e = Expr::Try.(S::Node.{ id: self.id(&mut cx), value: ref_in(&mut cx, e), pos: start });
                 after_index = false;
-            } else if k.is(&mut cx, "TUPLE_INDEX") && !after_index {
+            } else if k.is(&cx, "TUPLE_INDEX") && !after_index {
                 // `p.0.1` is written `(p.0).1`; an index past `usize::MAX` is an error
-                let index = match parse_usize(&mut cx, self.tok(&mut cx).text.skip(1usize)) {
+                let index = match parse_usize(&cx, self.tok(&mut cx).text.skip(1usize)) {
                     Some(n) => n,
                     None => self.fail(&mut cx),
                 };
@@ -1699,10 +1699,10 @@ impl Parser['k] {
     fn atom(self, &mut cx: Domain!['k]) -> Expr['k] {
         let k = self.k(&mut cx);
         let start = self.pos(&mut cx);
-        if k.is(&mut cx, "INT") || k.is(&mut cx, "FLOAT") || k.is(&mut cx, "BYTE") || k.is(&mut cx, "STRING") || k.is(&mut cx, "true") || k.is(&mut cx, "false") {
+        if k.is(&cx, "INT") || k.is(&cx, "FLOAT") || k.is(&cx, "BYTE") || k.is(&cx, "STRING") || k.is(&cx, "true") || k.is(&cx, "false") {
             return Expr::Lit.(self.literal(&mut cx));
         }
-        if k.is(&mut cx, "FSTRING_START") {
+        if k.is(&cx, "FSTRING_START") {
             let unit = self.next(&mut cx);
             let parts: ArenaVec[S::Piece['k], 'k] = ArenaVec::one(&mut cx, S::Piece::Text.(self.fstring_text(&mut cx)));
             while self.eat(&mut cx, "FSTRING_OPEN") {
@@ -1713,7 +1713,7 @@ impl Parser['k] {
             let unit = self.expect(&mut cx, "FSTRING_END");
             return Expr::FStr.(S::FStr.{ id: self.id(&mut cx), parts, pos: start });
         }
-        if k.is(&mut cx, "(") {
+        if k.is(&cx, "(") {
             let unit = self.next(&mut cx);
             if self.eat(&mut cx, ")") {
                 return Expr::Tuple.(S::Node.{ id: self.id(&mut cx), value: ArenaVec::new(&mut cx), pos: start });
@@ -1727,7 +1727,7 @@ impl Parser['k] {
             elems.insert(&mut cx, 0usize, first);
             return Expr::Tuple.(S::Node.{ id: self.id(&mut cx), value: elems, pos: start });
         }
-        if k.is(&mut cx, "[") {
+        if k.is(&cx, "[") {
             let unit = self.next(&mut cx);
             let elems: ArenaVec[Expr['k], 'k] = ArenaVec::new(&mut cx);
             let mut fill = false;
@@ -1810,14 +1810,14 @@ impl Parser['k] {
 
     fn literal(self, &mut cx: Domain!['k]) -> S::Lit['k] {
         let k = self.k(&mut cx);
-        if !(k.is(&mut cx, "INT") || k.is(&mut cx, "FLOAT") || k.is(&mut cx, "BYTE") || k.is(&mut cx, "STRING") || k.is(&mut cx, "true") || k.is(&mut cx, "false")) {
+        if !(k.is(&cx, "INT") || k.is(&cx, "FLOAT") || k.is(&cx, "BYTE") || k.is(&cx, "STRING") || k.is(&cx, "true") || k.is(&cx, "false")) {
             self.fail(&mut cx);
         }
         let tok = self.next(&mut cx);
         let p = Pos.{ line: tok.line, col: tok.col };
         let word = tok.text;
         let id = self.id(&mut cx);
-        if k.is(&mut cx, "INT") {
+        if k.is(&cx, "INT") {
             let (digits, suffix) = split_int_suffix(&mut cx, word);
             let (value, ok) = int_value(&mut cx, digits);
             if !ok {
@@ -1825,22 +1825,22 @@ impl Parser['k] {
             }
             return S::Lit.{ id, kind: S::LitKind::Int, int: value, negative: false, text: word, suffix, pos: p };
         }
-        if k.is(&mut cx, "FLOAT") {
-            let (digits, suffix) = if word.ends_with(&mut cx, Str::from_static(&mut cx, "f32")) || word.ends_with(&mut cx, Str::from_static(&mut cx, "f64")) {
+        if k.is(&cx, "FLOAT") {
+            let (digits, suffix) = if word.ends_with(&cx, Str::from_static(&mut cx, "f32")) || word.ends_with(&cx, Str::from_static(&mut cx, "f64")) {
                 (word.slice(0usize, word.len() - 3usize), Option::Some.(word.skip(word.len() - 3usize)))
             } else {
                 (word, Option::None)
             };
             return S::Lit.{ id, kind: S::LitKind::Float, int: 0u64, negative: false, text: without_underscores(&mut cx, digits), suffix, pos: p };
         }
-        if k.is(&mut cx, "BYTE") {
+        if k.is(&cx, "BYTE") {
             let byte = self.unescape(&mut cx, tok, word.slice(2usize, word.len() - 1usize), true);
-            return S::Lit.{ id, kind: S::LitKind::Int, int: byte.byte_or_zero(&mut cx, 0usize) as u64, negative: false, text: word, suffix: Option::Some.(Str::from_static(&mut cx, "u8")), pos: p };
+            return S::Lit.{ id, kind: S::LitKind::Int, int: byte.byte_or_zero(&cx, 0usize) as u64, negative: false, text: word, suffix: Option::Some.(Str::from_static(&mut cx, "u8")), pos: p };
         }
-        if k.is(&mut cx, "STRING") {
+        if k.is(&cx, "STRING") {
             return S::Lit.{ id, kind: S::LitKind::Str, int: 0u64, negative: false, text: self.unescape(&mut cx, tok, word.slice(1usize, word.len() - 1usize), false), suffix: Option::None, pos: p };
         }
-        S::Lit.{ id, kind: S::LitKind::Bool, int: if k.is(&mut cx, "true") { 1u64 } else { 0u64 }, negative: false, text: word, suffix: Option::None, pos: p }
+        S::Lit.{ id, kind: S::LitKind::Bool, int: if k.is(&cx, "true") { 1u64 } else { 0u64 }, negative: false, text: word, suffix: Option::None, pos: p }
     }
 
     fn fstring_text(self, &mut cx: Domain!['k]) -> Str['k] {
@@ -1855,16 +1855,16 @@ impl Parser['k] {
         let mut out = Buffer!::new();
         let mut i = 0usize;
         while i < raw.len() {
-            let b = raw.byte_or_zero(&mut cx, i);
+            let b = raw.byte_or_zero(&cx, i);
             if b != b'\\' {
                 if byte && b > 127u8 {
                     self.error(&mut cx, tok, Str::from_static(&mut cx, "a byte literal's character is ASCII; write any other byte as \\xHH"));
                 }
                 out = out.write_byte(b);
                 i = i + 1usize;
-            } else if raw.byte_or_zero(&mut cx, i + 1usize) == b'x' {
-                let high = raw.byte_or_zero(&mut cx, i + 2usize);
-                let low = raw.byte_or_zero(&mut cx, i + 3usize);
+            } else if raw.byte_or_zero(&cx, i + 1usize) == b'x' {
+                let high = raw.byte_or_zero(&cx, i + 2usize);
+                let low = raw.byte_or_zero(&cx, i + 3usize);
                 if !is_hex_digit(high) || !is_hex_digit(low) {
                     self.error(&mut cx, tok, Str::from_static(&mut cx, "invalid \\x escape: \\x takes two hex digits"));
                 }
@@ -1875,7 +1875,7 @@ impl Parser['k] {
                 out = out.write_byte(value);
                 i = i + 4usize;
             } else {
-                let c = raw.byte_or_zero(&mut cx, i + 1usize);
+                let c = raw.byte_or_zero(&cx, i + 1usize);
                 let escaped = if c == b'n' {
                     b'\n'
                 } else if c == b't' {
@@ -1889,10 +1889,10 @@ impl Parser['k] {
                 } else {
                     // the whole character after the `\`
                     let mut end = i + 2usize;
-                    while end < raw.len() && (raw.byte_or_zero(&mut cx, end) & 192u8) == 128u8 {
+                    while end < raw.len() && (raw.byte_or_zero(&cx, end) & 192u8) == 128u8 {
                         end = end + 1usize;
                     }
-                    self.error(&mut cx, tok, Buffer!::new().put("unknown escape \\").write(&mut cx, raw.slice(i + 1usize, end)).save(&mut cx))
+                    self.error(&mut cx, tok, Buffer!::new().put("unknown escape \\").write(&cx, raw.slice(i + 1usize, end)).save(&mut cx))
                 };
                 out = out.write_byte(escaped);
                 i = i + 2usize;
@@ -1915,9 +1915,9 @@ fn hex_value(b: u8) -> u8 {
 forall 'k.
 fn assignable(&mut cx: Domain!['k], e: Expr['k]) -> bool {
     match e {
-        Path(p) => p.segments.len(&mut cx) == 1usize && p.segments.at(&mut cx, 0usize).args.is_empty(&mut cx),
-        Field(f) => assignable(&mut cx, f.value.copy(&mut cx)),
-        Index(i) => assignable(&mut cx, i.value.copy(&mut cx)),
+        Path(p) => p.segments.len(&cx) == 1usize && p.segments.at(&cx, 0usize).args.is_empty(&cx),
+        Field(f) => assignable(&mut cx, f.value.copy(&cx)),
+        Index(i) => assignable(&mut cx, i.value.copy(&cx)),
         _ => false,
     }
 }
@@ -1927,9 +1927,9 @@ fn split_int_suffix(&mut cx: Domain!['k], word: Str['k]) -> (Str['k], Option[Str
     let suffixes = ArenaVec::split(&mut cx, Str::from_static(&mut cx, "isize usize i8 i16 i32 i64 u8 u16 u32 u64"), Str::from_static(&mut cx, " "));
     let mut k = 0usize;
     let mut found = Option::None;
-    while found.is_none() && k < suffixes.len(&mut cx) {
-        if word.ends_with(&mut cx, suffixes.at(&mut cx, k)) {
-            found = Option::Some.(suffixes.at(&mut cx, k));
+    while found.is_none() && k < suffixes.len(&cx) {
+        if word.ends_with(&cx, suffixes.at(&cx, k)) {
+            found = Option::Some.(suffixes.at(&cx, k));
         }
         k = k + 1usize;
     }
@@ -1944,8 +1944,8 @@ fn without_underscores(&mut cx: Domain!['k], word: Str['k]) -> Str['k] {
     let mut out = Buffer!::new();
     let mut i = 0usize;
     while i < word.len() {
-        if word.byte_or_zero(&mut cx, i) != b'_' {
-            out = out.write_byte(word.byte_or_zero(&mut cx, i));
+        if word.byte_or_zero(&cx, i) != b'_' {
+            out = out.write_byte(word.byte_or_zero(&cx, i));
         }
         i = i + 1usize;
     }
@@ -1956,13 +1956,13 @@ fn without_underscores(&mut cx: Domain!['k], word: Str['k]) -> Str['k] {
 forall 'k.
 fn int_value(&mut cx: Domain!['k], word: Str['k]) -> (u64, bool) {
     let digits = without_underscores(&mut cx, word);
-    let base = if digits.starts_with(&mut cx, Str::from_static(&mut cx, "0x")) { 16u64 } else if digits.starts_with(&mut cx, Str::from_static(&mut cx, "0o")) { 8u64 } else if digits.starts_with(&mut cx, Str::from_static(&mut cx, "0b")) { 2u64 } else { 10u64 };
+    let base = if digits.starts_with(&cx, Str::from_static(&mut cx, "0x")) { 16u64 } else if digits.starts_with(&cx, Str::from_static(&mut cx, "0o")) { 8u64 } else if digits.starts_with(&cx, Str::from_static(&mut cx, "0b")) { 2u64 } else { 10u64 };
     let body = if base == 10u64 { digits } else { digits.skip(2usize) };
     let mut value = 0u64;
     let mut ok = true;
     let mut i = 0usize;
     while i < body.len() {
-        let b = body.byte_or_zero(&mut cx, i);
+        let b = body.byte_or_zero(&cx, i);
         let d = if b >= b'0' && b <= b'9' { (b - b'0') as u64 } else if b >= b'a' && b <= b'f' { (b - b'a') as u64 + 10u64 } else { (b - b'A') as u64 + 10u64 };
         if value > (18446744073709551615u64 - d) / base {
             ok = false;

@@ -32,7 +32,7 @@ tuple Entry(Str['t], Str['t]);
 // The text before and after a line's first tab, if it has one.
 forall 't.
 fn split_at_tab(&mut tag: Exclusive!['t], line: Str['t]) -> Option[Entry['t]] {
-    let at = find_byte(&mut tag, line, b'\t', 0)?;
+    let at = find_byte(&tag, line, b'\t', 0)?;
     let key = line.sub(0, at)?;
     let value = line.sub(at + 1, line.len() - at - 1)?;
     Option::Some.(Entry.(key, value))
@@ -46,7 +46,7 @@ fn entries(&mut tag: Exclusive!['t], text: Str['t]) -> OwnedVec![Entry['t]] {
     let mut start = 0usize;
     let mut reading = true;
     while reading {
-        let unit = match line_at(&mut tag, text, start) {
+        let unit = match line_at(&tag, text, start) {
             None => {
                 reading = false;
             },
@@ -68,7 +68,7 @@ fn entries(&mut tag: Exclusive!['t], text: Str['t]) -> OwnedVec![Entry['t]] {
 // The order of two entries: by key, read under the capability.
 forall 't.
 fn key_order(&mut tag: Exclusive!['t], a: Entry['t], b: Entry['t]) -> Order {
-    bytes_cmp_within(&mut tag, a.0, b.0)
+    bytes_cmp_within(&tag, a.0, b.0)
 }
 
 // The store's entries in key order, one per key: the sort is stable, so
@@ -83,7 +83,7 @@ fn latest(&mut tag: Exclusive!['t], text: Str['t]) -> OwnedVec![Entry['t]] {
     while i < n {
         let entry = &mut sorted.get(i).unwrap_or(Entry.(text, text));
         let superseded = if i + 1usize < n {
-            bytes_eq_within(&mut tag, entry.0, &mut sorted.get(i + 1usize).unwrap_or(entry).0)
+            bytes_eq_within(&tag, entry.0, &mut sorted.get(i + 1usize).unwrap_or(entry).0)
         } else {
             false
         };
@@ -113,11 +113,11 @@ fn render(&mut tag: Exclusive!['t], entries: OwnedVec![Entry['t]], skip: Option[
             },
         };
         let skipped = match skip {
-            Some(key) => bytes_eq(&mut tag, entry.0, &mut sr, key),
+            Some(key) => bytes_eq(&tag, entry.0, &sr, key),
             None => false,
         };
         if !skipped {
-            out = out.write(&mut tag, entry.0).write_byte(b'\t').write(&mut tag, entry.1).write_byte(b'\n');
+            out = out.write(&tag, entry.0).write_byte(b'\t').write(&tag, entry.1).write_byte(b'\n');
         }
         i = i + 1usize;
     }
@@ -128,7 +128,7 @@ fn render(&mut tag: Exclusive!['t], entries: OwnedVec![Entry['t]], skip: Option[
 // The file's text, or nothing for a missing file.
 fn load(path: Str['static]) -> Buffer! {
     let mut read = StaticRead::new();
-    match File!::open_read(&mut read, path) {
+    match File!::open_read(&read, path) {
         Err(code) => Buffer!::new(),
         Ok(file) => match file.input().read_to_end() {
             Err(code) => Buffer!::new(),
@@ -139,7 +139,7 @@ fn load(path: Str['static]) -> Buffer! {
 
 fn save(path: Str['static], text: Buffer!) -> i32 {
     let mut read = StaticRead::new();
-    match File!::create(&mut read, path) {
+    match File!::create(&read, path) {
         Err(code) => {
             text.dispose();
             3
@@ -164,7 +164,7 @@ fn rewrite(path: Str['static], text: Buffer!, skip: Option[Str['static]]) -> i32
         let entry = &mut kept.get(i).unwrap_or(Entry.(bytes.as_str(), bytes.as_str()));
         let unit = match skip {
             Some(key) => {
-                found = found || bytes_eq(&mut tag, entry.0, &mut sr, key);
+                found = found || bytes_eq(&tag, entry.0, &sr, key);
             },
             None => (),
         };
@@ -198,7 +198,7 @@ fn get(path: Str['static], key: Str['static]) -> i32 {
     let mut i = 0usize;
     while i < n {
         let entry = &mut all.get(i).unwrap_or(Entry.(bytes.as_str(), bytes.as_str()));
-        if bytes_eq(&mut tag, entry.0, &mut sr, key) {
+        if bytes_eq(&tag, entry.0, &sr, key) {
             value = Option::Some.(entry.1);
         }
         i = i + 1usize;
@@ -206,7 +206,7 @@ fn get(path: Str['static], key: Str['static]) -> i32 {
     all.dispose();
     let status = match value {
         Some(v) => {
-            stdout().write(&mut tag, v).dispose();
+            stdout().write(&tag, v).dispose();
             print("\n");
             0
         },
@@ -225,7 +225,7 @@ fn arg(args: Args, i: usize) -> Str['static] {
 
 fn is(a: Str['static], b: Str['static]) -> bool {
     let mut sr = StaticRead::new();
-    bytes_eq_within(&mut sr, a, b)
+    bytes_eq_within(&sr, a, b)
 }
 
 fn usage() -> i32 {

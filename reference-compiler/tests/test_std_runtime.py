@@ -70,9 +70,9 @@ IO_PROGRAMS: dict[str, tuple[str, str, str]] = {
     }
     fn main() -> i32 {
         let mut sr = StaticRead::new();
-        let made = write(&mut sr, "in.txt", Buffer!::new().put("first\\nsecond\\nthird line\\nrest of it"));
+        let made = write(&sr, "in.txt", Buffer!::new().put("first\\nsecond\\nthird line\\nrest of it"));
         let mut out = Buffer!::new();
-        let mut input = match File!::open_read(&mut sr, "in.txt") { Result::Ok(f) => f.input(), Result::Err(e) => trap(), };
+        let mut input = match File!::open_read(&sr, "in.txt") { Result::Ok(f) => f.input(), Result::Err(e) => trap(), };
         shown(&mut out, &mut input.read_line());
         let mut chunk = Buffer!::with_capacity(0usize);
         let some = (&mut input.read(&mut chunk, 3usize)).unwrap_or(9usize);
@@ -84,11 +84,11 @@ IO_PROGRAMS: dict[str, tuple[str, str, str]] = {
             Result::Ok(text) => out.put(" (").put(text).put(") "),
             Result::Err(e) => out.put(" error ").put(e.errno),
         };
-        let mut second = match File!::open_read(&mut sr, "in.txt") { Result::Ok(f) => f.input(), Result::Err(e) => trap(), };
+        let mut second = match File!::open_read(&sr, "in.txt") { Result::Ok(f) => f.input(), Result::Err(e) => trap(), };
         shown(&mut out, &mut second.read_line());
         out = out.put(" ahead ").put(done(second)).put(" ");
-        let emptied = write(&mut sr, "empty.txt", Buffer!::new());
-        let mut last = match File!::open_read(&mut sr, "empty.txt") { Result::Ok(f) => f.input(), Result::Err(e) => trap(), };
+        let emptied = write(&sr, "empty.txt", Buffer!::new());
+        let mut last = match File!::open_read(&sr, "empty.txt") { Result::Ok(f) => f.input(), Result::Err(e) => trap(), };
         shown(&mut out, &mut last.read_line());
         let mut empty = Buffer!::with_capacity(0usize);
         let end = (&mut last.read(&mut empty, 4usize)).unwrap_or(9usize);
@@ -98,7 +98,7 @@ IO_PROGRAMS: dict[str, tuple[str, str, str]] = {
         let n = &mut left.len();
         left.dispose();
         out = out.put(f" {end} {short} {n}");
-        let failed = match File!::open_read(&mut sr, ".") {
+        let failed = match File!::open_read(&sr, ".") {
             Result::Err(e) => 0i32,
             Result::Ok(dir) => {
                 let mut dir = dir.input();
@@ -140,16 +140,16 @@ IO_PROGRAMS: dict[str, tuple[str, str, str]] = {
     }
     fn full() -> Output! {
         let mut sr = StaticRead::new();
-        match File!::create(&mut sr, "/dev/full") {
+        match File!::create(&sr, "/dev/full") {
             Result::Ok(f) => f.output(),
             Result::Err(e) => trap(),
         }
     }
     fn main() -> i32 {
         let mut sr = StaticRead::new();
-        let out = match File!::create(&mut sr, "out.txt") { Result::Ok(f) => f.output(), Result::Err(e) => trap(), };
-        let written = errno(out.put("one ").write(&mut sr, "two ").put(f"{3i32} ").put(large()).put(" end").dispose());
-        let back = match read(&mut sr, "out.txt") {
+        let out = match File!::create(&sr, "out.txt") { Result::Ok(f) => f.output(), Result::Err(e) => trap(), };
+        let written = errno(out.put("one ").write(&sr, "two ").put(f"{3i32} ").put(large()).put(" end").dispose());
+        let back = match read(&sr, "out.txt") {
             Result::Ok(text) => text,
             Result::Err(e) => trap(),
         };
@@ -521,7 +521,7 @@ class StdRuntimeTests(unittest.TestCase):
                 while i < 5000usize {
                     let b = &mut arena.alloc(&mut tag, 1u8);
                     let w = &mut arena.alloc(&mut tag, 2u64);
-                    if w.address() % 8usize != 0usize || w.copy(&mut tag) != 2u64 || b.copy(&mut tag) != 1u8 {
+                    if w.address() % 8usize != 0usize || w.copy(&tag) != 2u64 || b.copy(&tag) != 1u8 {
                         bad = 1i32;
                     }
                     i = i + 1usize;
@@ -540,8 +540,8 @@ class StdRuntimeTests(unittest.TestCase):
                 let zero = append_decimal(&mut cx, prefix, 0u64);
                 let ten = append_decimal(&mut cx, prefix, 10u64);
                 let max = append_decimal(&mut cx, Str::from_static(&mut cx, ""), 18446744073709551615u64);
-                let ok = zero.is(&mut cx, "%value0") && ten.is(&mut cx, "%value10")
-                    && max.is(&mut cx, "18446744073709551615") && prefix.is(&mut cx, "%value");
+                let ok = zero.is(&cx, "%value0") && ten.is(&cx, "%value10")
+                    && max.is(&cx, "18446744073709551615") && prefix.is(&cx, "%value");
                 cx.dispose();
                 if ok { 0i32 } else { 1i32 }
             }''')
@@ -579,19 +579,19 @@ class StdRuntimeTests(unittest.TestCase):
                 let b = Buffer!::new().put("d.dir/b").save(&mut cx);
                 let none = Error.{ errno: 0i32 };
                 let mut status = 0i32;
-                if mkdir(&mut cx, dir).is_err() { status = 1; }
-                if mkdir(&mut cx, dir).err().unwrap_or(none).errno != 17i32 { status = 2; }
-                if write(&mut cx, a, Buffer!::new().put("abc")).is_err() { status = 3; }
-                if rename(&mut cx, a, b).is_err() || path_exists(&mut cx, a).unwrap_or(true) || !path_exists(&mut cx, b).unwrap_or(false) { status = 4; }
+                if mkdir(&cx, dir).is_err() { status = 1; }
+                if mkdir(&cx, dir).err().unwrap_or(none).errno != 17i32 { status = 2; }
+                if write(&cx, a, Buffer!::new().put("abc")).is_err() { status = 3; }
+                if rename(&cx, a, b).is_err() || path_exists(&cx, a).unwrap_or(true) || !path_exists(&cx, b).unwrap_or(false) { status = 4; }
                 match read_to_arena(&mut cx, b) {
-                    Result::Ok(text) => if !text.is(&mut cx, "abc") { status = 5; },
+                    Result::Ok(text) => if !text.is(&cx, "abc") { status = 5; },
                     Result::Err(e) => { status = 5; },
                 }
-                match metadata(&mut cx, b) {
+                match metadata(&cx, b) {
                     Result::Ok(m) => match m.kind { FileKind::File => if m.size != 3u64 { status = 6; }, _ => { status = 6; } },
                     Result::Err(e) => { status = 6; },
                 }
-                match File!::open_read(&mut cx, b) {
+                match File!::open_read(&cx, b) {
                     Result::Ok(f) => {
                         let mut f = f;
                         if (&mut f.file_size()).unwrap_or(0u64) != 3u64 { status = 6; }
@@ -599,19 +599,19 @@ class StdRuntimeTests(unittest.TestCase):
                     },
                     Result::Err(e) => { status = 6; },
                 }
-                match metadata(&mut cx, dir) {
+                match metadata(&cx, dir) {
                     Result::Ok(m) => match m.kind { FileKind::Directory => (), _ => { status = 7; } },
                     Result::Err(e) => { status = 7; },
                 }
-                match canonicalize(&mut cx, b) {
+                match canonicalize(&cx, b) {
                     Result::Ok(path) => {
                         let full = path.save(&mut cx);
-                        if !full.starts_with(&mut cx, Str::from_static(&mut cx, "/")) || !full.ends_with(&mut cx, Str::from_static(&mut cx, "/d.dir/b")) { status = 8; }
+                        if !full.starts_with(&cx, Str::from_static(&mut cx, "/")) || !full.ends_with(&cx, Str::from_static(&mut cx, "/d.dir/b")) { status = 8; }
                     },
                     Result::Err(e) => { status = 8; },
                 }
                 let mut names = 0usize;
-                match read_dir(&mut cx, dir) {
+                match read_dir(&cx, dir) {
                     Result::Ok(d) => {
                         let mut d = d;
                         let mut going = true;
@@ -621,7 +621,7 @@ class StdRuntimeTests(unittest.TestCase):
                                     Option::Some(entry) => {
                                         let { name, is_directory } = entry;
                                         let n = name.save(&mut cx);
-                                        if !n.is(&mut cx, "b") || is_directory { status = 9; }
+                                        if !n.is(&cx, "b") || is_directory { status = 9; }
                                         names = names + 1usize;
                                     },
                                     Option::None => { going = false; },
@@ -634,11 +634,11 @@ class StdRuntimeTests(unittest.TestCase):
                     Result::Err(e) => { status = 9; },
                 }
                 if names != 1usize { status = 10; }
-                if remove(&mut cx, dir).err().unwrap_or(none).errno != 39i32 { status = 11; }
-                if remove(&mut cx, b).is_err() || remove(&mut cx, dir).is_err() || path_exists(&mut cx, dir).unwrap_or(true) { status = 12; }
-                if metadata(&mut cx, dir).err().unwrap_or(none).errno != 2i32 { status = 13; }
+                if remove(&cx, dir).err().unwrap_or(none).errno != 39i32 { status = 11; }
+                if remove(&cx, b).is_err() || remove(&cx, dir).is_err() || path_exists(&cx, dir).unwrap_or(true) { status = 12; }
+                if metadata(&cx, dir).err().unwrap_or(none).errno != 2i32 { status = 13; }
                 let nul = Buffer!::new().put("a").write_byte(0u8).put("b").save(&mut cx);
-                if mkdir(&mut cx, nul).err().unwrap_or(none).errno != 22i32 { status = 14; }
+                if mkdir(&cx, nul).err().unwrap_or(none).errno != 22i32 { status = 14; }
                 cx.dispose();
                 status
             }''')
@@ -655,13 +655,13 @@ class StdRuntimeTests(unittest.TestCase):
                 use std::str::StaticRead;
                 fn main() -> i32 {
                     let mut sr = StaticRead::new();
-                    match variable(&mut sr, "KURSAL_TEST_VARIABLE") {
+                    match variable(&sr, "KURSAL_TEST_VARIABLE") {
                         Option::Some(value) => { print(value); },
                         Option::None => (),
                     }
-                    match variable(&mut sr, "KURSAL_TEST_UNSET_VARIABLE") {
+                    match variable(&sr, "KURSAL_TEST_UNSET_VARIABLE") {
                         Option::Some(value) => { value.dispose(); 1 },
-                        Option::None => match variable(&mut sr, "KURSAL=TEST") {
+                        Option::None => match variable(&sr, "KURSAL=TEST") {
                             Option::Some(value) => { value.dispose(); 2 },
                             Option::None => 0,
                         },
@@ -704,7 +704,7 @@ class StdRuntimeTests(unittest.TestCase):
         '''
         missing = '''
                 let mut read = StaticRead::new();
-                let file = File!::open_read(&mut read, "missing")?;
+                let file = File!::open_read(&read, "missing")?;
                 file.dispose()'''
         cases = (
             ('fn main() { print("unit"); }', (), "unit", 0, ""),
@@ -756,13 +756,13 @@ class StdRuntimeTests(unittest.TestCase):
             }
             fn main() -> i32 {
                 let mut sr = StaticRead::new();
-                let made = write(&mut sr, "not-executable", Buffer!::new().put("#!/bin/sh"));
-                print(outcome(Command!::new(&mut sr, "sh").arg(&mut sr, "-c").arg(&mut sr, "exit 7")).put(","));
-                print(outcome(Command!::new(&mut sr, "sh").arg(&mut sr, "-c").arg(&mut sr, "kill -15 $$")).put(","));
-                print(outcome(Command!::new(&mut sr, "no-such-program-for-kursal")).put(","));
-                print(outcome(Command!::new(&mut sr, "./not-executable")).put(","));
-                print(outcome(Command!::new(&mut sr, "true").arg(&mut sr, "a\\x00b")));
-                Command!::new(&mut sr, "never").arg(&mut sr, "run").dispose();
+                let made = write(&sr, "not-executable", Buffer!::new().put("#!/bin/sh"));
+                print(outcome(Command!::new(&sr, "sh").arg(&sr, "-c").arg(&sr, "exit 7")).put(","));
+                print(outcome(Command!::new(&sr, "sh").arg(&sr, "-c").arg(&sr, "kill -15 $$")).put(","));
+                print(outcome(Command!::new(&sr, "no-such-program-for-kursal")).put(","));
+                print(outcome(Command!::new(&sr, "./not-executable")).put(","));
+                print(outcome(Command!::new(&sr, "true").arg(&sr, "a\\x00b")));
+                Command!::new(&sr, "never").arg(&sr, "run").dispose();
                 0
             }''', stdout="code 7,signal 15,errno 2,errno 13,errno 22")
 
@@ -788,8 +788,8 @@ class StdRuntimeTests(unittest.TestCase):
             }
             fn main() -> i32 {
                 let mut sr = StaticRead::new();
-                let slow = started(Command!::new(&mut sr, "sh").arg(&mut sr, "-c").arg(&mut sr, "sleep 0.2; exit 3"));
-                let quick = started(Command!::new(&mut sr, "sh").arg(&mut sr, "-c").arg(&mut sr, "exit 4"));
+                let slow = started(Command!::new(&sr, "sh").arg(&sr, "-c").arg(&sr, "sleep 0.2; exit 3"));
+                let quick = started(Command!::new(&sr, "sh").arg(&sr, "-c").arg(&sr, "exit 4"));
                 let mut polls = 0usize;
                 let mut state = Polled!::Running.(slow);
                 let mut polling = true;
@@ -816,7 +816,7 @@ class StdRuntimeTests(unittest.TestCase):
                     Result::Ok(exit) => code(exit),
                     Result::Err(e) => trap(),
                 };
-                let missing = match Command!::new(&mut sr, "no-such-program-for-kursal").spawn() {
+                let missing = match Command!::new(&sr, "no-such-program-for-kursal").spawn() {
                     Result::Ok(child) => { let ended = child.wait(); 0usize },
                     Result::Err(e) => e.errno as usize,
                 };
@@ -838,7 +838,7 @@ class StdRuntimeTests(unittest.TestCase):
             fn main() -> i32 {
                 let mut sr = StaticRead::new();
                 let script = "head -c 1048576 /dev/zero >&2; head -c 1048576 /dev/zero; echo out; echo err >&2; exit 3";
-                match Command!::new(&mut sr, "sh").arg(&mut sr, "-c").arg(&mut sr, script).output() {
+                match Command!::new(&sr, "sh").arg(&sr, "-c").arg(&sr, script).output() {
                     Result::Ok(captured) => {
                         let mut { exit, stdout, stderr } = captured;
                         let code = match exit { Exit::Code(c) => c, Exit::Signal(s) => 0i32 - s };
@@ -876,18 +876,18 @@ class StdRuntimeTests(unittest.TestCase):
             }
             fn main() -> i32 {
                 let mut sr = StaticRead::new();
-                let made = write(&mut sr, "input.txt", Buffer!::new().put("from a file"));
-                let dir = mkdir(&mut sr, "sub");
-                let marked = write(&mut sr, "sub/marker", Buffer!::new().put("here"));
+                let made = write(&sr, "input.txt", Buffer!::new().put("from a file"));
+                let dir = mkdir(&sr, "sub");
+                let marked = write(&sr, "sub/marker", Buffer!::new().put("here"));
                 let sh = "sh";
-                let mut out = run(Command!::new(&mut sr, sh).arg(&mut sr, "-c").arg(&mut sr, "printf %s \\"$KURSAL_A$KURSAL_B\\"; printf e >&2")
-                    .env(&mut sr, "KURSAL_A", "set").env(&mut sr, "KURSAL_B", "gone").env_remove(&mut sr, "KURSAL_B"));
-                out = out.put(",").put(run(Command!::new(&mut sr, "/usr/bin/env").env_clear().env(&mut sr, "ONLY", "1")));
-                out = out.put(",").put(run(Command!::new(&mut sr, "cat").arg(&mut sr, "marker").current_dir(&mut sr, "sub")));
-                let input = match File!::open_read(&mut sr, "input.txt") { Result::Ok(f) => Stdio!::File.(f), Result::Err(e) => Stdio!::Null };
-                out = out.put(",").put(run(Command!::new(&mut sr, "cat").stdin(input)));
-                out = out.put(",").put(run(Command!::new(&mut sr, "cat").stdin(Stdio!::Null)));
-                out = out.put(",").put(match Command!::new(&mut sr, sh).arg(&mut sr, "-c").arg(&mut sr, "echo hidden").stdout(Stdio!::Null).spawn() {
+                let mut out = run(Command!::new(&sr, sh).arg(&sr, "-c").arg(&sr, "printf %s \\"$KURSAL_A$KURSAL_B\\"; printf e >&2")
+                    .env(&sr, "KURSAL_A", "set").env(&sr, "KURSAL_B", "gone").env_remove(&sr, "KURSAL_B"));
+                out = out.put(",").put(run(Command!::new(&sr, "/usr/bin/env").env_clear().env(&sr, "ONLY", "1")));
+                out = out.put(",").put(run(Command!::new(&sr, "cat").arg(&sr, "marker").current_dir(&sr, "sub")));
+                let input = match File!::open_read(&sr, "input.txt") { Result::Ok(f) => Stdio!::File.(f), Result::Err(e) => Stdio!::Null };
+                out = out.put(",").put(run(Command!::new(&sr, "cat").stdin(input)));
+                out = out.put(",").put(run(Command!::new(&sr, "cat").stdin(Stdio!::Null)));
+                out = out.put(",").put(match Command!::new(&sr, sh).arg(&sr, "-c").arg(&sr, "echo hidden").stdout(Stdio!::Null).spawn() {
                     Result::Ok(child) => {
                         let mut child = child;
                         let held = match &mut child.take_stdout() {
@@ -899,10 +899,10 @@ class StdRuntimeTests(unittest.TestCase):
                     },
                     Result::Err(e) => Buffer!::new(),
                 });
-                out = out.put(",").put(run(Command!::new(&mut sr, "true").env(&mut sr, "A=B", "x")));
-                out = out.put(",").put(run(Command!::new(&mut sr, "true").current_dir(&mut sr, "no-such-directory")));
+                out = out.put(",").put(run(Command!::new(&sr, "true").env(&sr, "A=B", "x")));
+                out = out.put(",").put(run(Command!::new(&sr, "true").current_dir(&sr, "no-such-directory")));
                 // Into a pipe and out of another: the child reads to the end once this process closes its end.
-                match Command!::new(&mut sr, "tr").arg(&mut sr, "a-z").arg(&mut sr, "A-Z").stdin(Stdio!::Pipe).stdout(Stdio!::Pipe).spawn() {
+                match Command!::new(&sr, "tr").arg(&sr, "a-z").arg(&sr, "A-Z").stdin(Stdio!::Pipe).stdout(Stdio!::Pipe).spawn() {
                     Result::Ok(child) => {
                         let mut child = child;
                         match &mut child.take_stdin() {
@@ -946,7 +946,7 @@ class StdRuntimeTests(unittest.TestCase):
             }
             fn main() -> i32 {
                 let mut sr = StaticRead::new();
-                let killed = match Command!::new(&mut sr, "sleep").arg(&mut sr, "30").spawn() {
+                let killed = match Command!::new(&sr, "sleep").arg(&sr, "30").spawn() {
                     Result::Ok(child) => {
                         let mut child = child;
                         let sent = (&mut child.kill()).is_ok();
@@ -955,7 +955,7 @@ class StdRuntimeTests(unittest.TestCase):
                     },
                     Result::Err(e) => 0i32,
                 };
-                let terminated = match Command!::new(&mut sr, "sleep").arg(&mut sr, "30").spawn() {
+                let terminated = match Command!::new(&sr, "sleep").arg(&sr, "30").spawn() {
                     Result::Ok(child) => {
                         let mut child = child;
                         let sent = &mut child.signal(15i32);
@@ -980,7 +980,7 @@ class StdRuntimeTests(unittest.TestCase):
             fn other(e: Error) -> bool { match e.kind() { ErrorKind::Other => true, _ => false } }
             fn main() -> i32 {
                 let mut sr = StaticRead::new();
-                match File!::open_read(&mut sr, "no-such-file") {
+                match File!::open_read(&sr, "no-such-file") {
                     Result::Ok(f) => { let closed = f.dispose(); 1 },
                     Result::Err(e) => {
                         let kinds = found(e) && denied(Error.{ errno: 13i32 }) && present(Error.{ errno: 17i32 })
@@ -1070,7 +1070,7 @@ class StdRuntimeTests(unittest.TestCase):
             use std::str::StaticRead;
             fn main() -> i32 {
                 let mut sr = StaticRead::new();
-                match File!::open_read(&mut sr, ".") {
+                match File!::open_read(&sr, ".") {
                     Result::Err(code) => 1,
                     Result::Ok(file) => match file.input().read_to_end() {
                         Result::Ok(contents) => { contents.dispose(); 2 },
@@ -1099,11 +1099,11 @@ class StdRuntimeTests(unittest.TestCase):
             }
             fn main() -> i32 {
                 let mut sr = StaticRead::new();
-                let none = length(read(&mut sr, "/dev/null"));
-                let directory = length(read(&mut sr, "."));
-                let written = write(&mut sr, "file.txt", Buffer!::new().put("12345")).is_ok();
-                let regular = length(read(&mut sr, "file.txt"));
-                let piped = match File!::open_read(&mut sr, "/dev/stdin") {
+                let none = length(read(&sr, "/dev/null"));
+                let directory = length(read(&sr, "."));
+                let written = write(&sr, "file.txt", Buffer!::new().put("12345")).is_ok();
+                let regular = length(read(&sr, "file.txt"));
+                let piped = match File!::open_read(&sr, "/dev/stdin") {
                     Result::Ok(file) => length(file.input().read_to_end()),
                     Result::Err(e) => 0i32 - e.errno,
                 };
@@ -1126,13 +1126,13 @@ class StdRuntimeTests(unittest.TestCase):
                     use std::str::StaticRead;
                     fn main() -> i32 {{
                         let mut sr = StaticRead::new();
-                        let found = path_exists(&mut sr, "{base}/file");
-                        let missing = path_exists(&mut sr, "{base}/missing");
-                        let through_a_file = path_exists(&mut sr, "{base}/file/inner");
+                        let found = path_exists(&sr, "{base}/file");
+                        let missing = path_exists(&sr, "{base}/missing");
+                        let through_a_file = path_exists(&sr, "{base}/file/inner");
                         if !found.unwrap_or(false) || missing.unwrap_or(true) || through_a_file.unwrap_or(true) {{
                             return 1;
                         }}
-                        match path_exists(&mut sr, "{base}/locked/inner") {{
+                        match path_exists(&sr, "{base}/locked/inner") {{
                             Result::Ok(found) => 0,
                             Result::Err(e) => e.errno,
                         }}
@@ -1168,10 +1168,10 @@ class StdRuntimeTests(unittest.TestCase):
                     text = text.write_byte(b'a');
                     i = i + 1usize;
                 }
-                let made = write(&mut sr, "big.txt", text);
+                let made = write(&sr, "big.txt", text);
                 let allocated = unsafe probe_allocated();
                 let reads = unsafe probe_reads();
-                let input = match File!::open_read(&mut sr, "big.txt") { Result::Ok(f) => f.input(), Result::Err(e) => trap(), };
+                let input = match File!::open_read(&sr, "big.txt") { Result::Ok(f) => f.input(), Result::Err(e) => trap(), };
                 let n = match input.read_to_end() {
                     Result::Ok(all) => { let mut all = all; let n = &mut all.len(); all.dispose(); n },
                     Result::Err(e) => 0usize,
@@ -1200,13 +1200,13 @@ class StdRuntimeTests(unittest.TestCase):
                 let mut exists 'k. cx = Domain!::new(std::process::hash_seed());
                 let mut cx = cx;
                 print("a");
-                stdout().write(&mut read, "b").dispose();
+                stdout().write(&read, "b").dispose();
                 print(Buffer!::new().put("c"));
-                stdout().write(&mut cx, Str::from_static(&mut cx, "d")).dispose();
+                stdout().write(&cx, Str::from_static(&mut cx, "d")).dispose();
                 eprint("A");
-                stderr().write(&mut read, "B").dispose();
+                stderr().write(&read, "B").dispose();
                 eprint(Buffer!::new().put("C"));
-                stderr().write(&mut cx, Str::from_static(&mut cx, "D")).dispose();
+                stderr().write(&cx, Str::from_static(&mut cx, "D")).dispose();
                 cx.dispose();
             }''')
         self.assertEqual((result.stdout, result.stderr, result.returncode), ("abcd", "ABCD", 0))
@@ -1221,7 +1221,7 @@ class StdRuntimeTests(unittest.TestCase):
             use std::str::StaticRead;
             fn error() -> Error {
                 let mut sr = StaticRead::new();
-                match File!::open_read(&mut sr, "/nonexistent/kursal") {
+                match File!::open_read(&sr, "/nonexistent/kursal") {
                     Result::Ok(f) => {
                         let closed = f.dispose();
                         Error::io()
@@ -1257,18 +1257,18 @@ class StdRuntimeTests(unittest.TestCase):
                 let mut exists 'k. cx = Domain!::new(std::process::hash_seed());
                 let mut cx = cx;
                 let word = Str::from_static(&mut cx, "text");
-                let printed = stdout().put("output ").put(1u8).put(" ").write(&mut cx, word).put("\n").dispose();
-                print(Buffer!::new().put("buffer ").put(2u16).put(" ").write(&mut sr, "static").put("\n"));
-                let (fixed, status) = FixedWriter!::new(9usize).put("fixed ").put(345u32).write(&mut sr, "dropped").finish();
+                let printed = stdout().put("output ").put(1u8).put(" ").write(&cx, word).put("\n").dispose();
+                print(Buffer!::new().put("buffer ").put(2u16).put(" ").write(&sr, "static").put("\n"));
+                let (fixed, status) = FixedWriter!::new(9usize).put("fixed ").put(345u32).write(&sr, "dropped").finish();
                 let full = match status {
                     Result::Ok(nothing) => false,
                     Result::Err(e) => true,
                 };
                 print(fixed.put("\n"));
-                let { count } = CountingWriter::new().put("count ").put(-12i32).write(&mut sr, "xyz");
-                let (out, cx) = ReadingWriter!::new(Buffer!::new(), cx).put("reading ").put(true).put(" ").write(&mut sr, "x").finish();
+                let { count } = CountingWriter::new().put("count ").put(-12i32).write(&sr, "xyz");
+                let (out, cx) = ReadingWriter!::new(Buffer!::new(), cx).put("reading ").put(true).put(" ").write(&sr, "x").finish();
                 let mut cx = cx;
-                print(out.put(" ").write(&mut cx, word).put("\n"));
+                print(out.put(" ").write(&cx, word).put("\n"));
                 cx.dispose();
                 if printed.is_ok() && full && count == 12usize { 0 } else { 1 }
             }''', stdout="output 1 text\nbuffer 2 static\nfixed 345\nreading true x text\n")
@@ -1361,7 +1361,7 @@ class StdRuntimeTests(unittest.TestCase):
                 use std::str::StaticRead;
                 fn main() -> i32 {
                     let mut sr = StaticRead::new();
-                    let child = match Command!::new(&mut sr, "sh").arg(&mut sr, "-c").arg(&mut sr, "kill -s PIPE $$; exit 3").run() {
+                    let child = match Command!::new(&sr, "sh").arg(&sr, "-c").arg(&sr, "kill -s PIPE $$; exit 3").run() {
                         Result::Ok(exit) => match exit {
                             Exit::Signal(s) => s,
                             Exit::Code(c) => 100 + c,
@@ -1397,7 +1397,7 @@ class StdRuntimeTests(unittest.TestCase):
             use std::str::StaticRead;
             fn main() -> i32 {
                 let mut sr = StaticRead::new();
-                let out = match File!::create(&mut sr, "owned.txt") {
+                let out = match File!::create(&sr, "owned.txt") {
                     Result::Ok(f) => f.output(),
                     Result::Err(e) => return 1,
                 };
@@ -1421,7 +1421,7 @@ class StdRuntimeTests(unittest.TestCase):
                     Result::Err(e) => 5,
                 };
                 let written = out.dispose().is_ok();
-                let reader = match File!::open_read(&mut sr, "owned.txt") {
+                let reader = match File!::open_read(&sr, "owned.txt") {
                     Result::Ok(f) => f.input(),
                     Result::Err(e) => return 6,
                 };
@@ -1557,8 +1557,8 @@ class StdRuntimeTests(unittest.TestCase):
                 let text = Str::from_static(&mut cx, "a,b");
                 let whole = ArenaVec::split(&mut cx, text, Str::from_static(&mut cx, ""));
                 let parts = ArenaVec::split(&mut cx, text, Str::from_static(&mut cx, ","));
-                let status = if whole.len(&mut cx) == 1usize && whole.at(&mut cx, 0usize).len() == 3usize
-                    && parts.len(&mut cx) == 2usize { 0 } else { 1 };
+                let status = if whole.len(&cx) == 1usize && whole.at(&cx, 0usize).len() == 3usize
+                    && parts.len(&cx) == 2usize { 0 } else { 1 };
                 cx.dispose();
                 status
             }''')
@@ -1590,7 +1590,7 @@ class StdRuntimeTests(unittest.TestCase):
                     bad = 1i32;
                 }
                 // 100000 keys came and went; the dead ones were dropped as the map grew.
-                if map.positions(&mut cx) > 1000usize || !is(map.key_at(&mut cx, 0usize), 1u32) {
+                if map.positions(&cx) > 1000usize || !is(map.key_at(&cx, 0usize), 1u32) {
                     bad = bad + 2i32;
                 }
                 cx.dispose();
@@ -1622,7 +1622,7 @@ class StdRuntimeTests(unittest.TestCase):
                 let before = unsafe probe_allocated();
                 churn(&mut cx, map, 1000u32, 1001000u32);
                 let taken = unsafe probe_allocated() - before;
-                let live = map.len(&mut cx);
+                let live = map.len(&cx);
                 cx.dispose();
                 if live > 8usize { 1 } else if taken != 0u64 { 2 } else { 0 }
             }''', counted=True)
@@ -1688,8 +1688,8 @@ class StdRuntimeTests(unittest.TestCase):
                 let evens = doubled.filter_map(&mut cx, |&mut c, x: u32| if x % 4u32 == 0u32 { std::option::Option::Some.(x) } else { std::option::Option::None });
                 let both = doubled.append(&mut cx, evens);
                 let total = both.try_fold(&mut cx, 0u64, |&mut c, acc: u64, x: u32| -> Result[u64, ()] { Result::Ok.(acc + (x as u64)) });
-                let long = both.len(&mut cx);
-                let first = doubled.first(&mut cx);
+                let long = both.len(&cx);
+                let first = doubled.first(&cx);
                 let sums = match total { Result::Ok(t) => t == 999999000000u64 + 499999000000u64, Result::Err(e) => false };
                 let head = match first { std::option::Option::Some(x) => x, std::option::Option::None => 0u32 };
                 long == 1500000usize && sums && head == 1999998u32
@@ -1706,8 +1706,8 @@ class StdRuntimeTests(unittest.TestCase):
                 }
                 let mut exists 't. (tag, bytes, restore) = b.open();
                 let mut cur = Cursor::new(bytes.as_str());
-                let run = &mut cur.take_while(&mut tag, is_a);
-                let beyond = cur.peek_at(&mut tag, 18446744073709551615usize);
+                let run = &mut cur.take_while(&tag, is_a);
+                let beyond = cur.peek_at(&tag, 18446744073709551615usize);
                 restore.restore(tag).dispose();
                 if listed && run.len() == 1000000usize && beyond.is_none() { 0 } else { 1 }
             }''')
@@ -1800,10 +1800,10 @@ class StdRuntimeTests(unittest.TestCase):
             let r: Result[u32, u32] = Result::Ok.(4u32);
             let b = r.unwrap();
             let mut exists 'b. (tag, bytes, restore) = Buffer!::new().put("pq").open();
-            let c = bytes.at(&mut tag, 0usize);
+            let c = bytes.at(&tag, 0usize);
             let (p, n, m) = bytes.into_parts();
             let text = unsafe Str::from_raw_parts(&mut tag, p, n);
-            let d = text.at(&mut tag, 1usize);
+            let d = text.at(&tag, 1usize);
             let status = if a == 3u32 && b == 4u32 && c == b'p' && d == b'q' { MISS } else { 1 };
             restore.restore(tag).dispose();
             status
@@ -1838,8 +1838,8 @@ class StdRuntimeTests(unittest.TestCase):
     def test_aborting_accessors_stop_on_a_miss(self):
         misses = ('{ let n: Option[u32] = Option::None; n.unwrap(); 0 }',
                   '{ let e: Result[u32, u32] = Result::Err.(1u32); e.unwrap(); 0 }',
-                  '{ bytes.at(&mut tag, 2usize); 0 }',
-                  '{ text.at(&mut tag, 2usize); 0 }')
+                  '{ bytes.at(&tag, 2usize); 0 }',
+                  '{ text.at(&tag, 2usize); 0 }')
         for miss in misses:
             with self.subTest(miss=miss):
                 result = self.run_program(self.ACCESSORS.replace("MISS", miss))
@@ -1887,7 +1887,7 @@ class StdRuntimeTests(unittest.TestCase):
                 let mut text = encode(encode(encode(Buffer!::new(), 233u32), 128512u32), 55296u32);
                 let n = &mut text.len();
                 text.dispose();
-                let utf8 = validate(&mut gt, gs) && !validate(&mut bt, bs) && width(55296u32) == 0usize && width(128u32) == 2usize
+                let utf8 = validate(&gt, gs) && !validate(&bt, bs) && width(55296u32) == 0usize && width(128u32) == 2usize
                     && width(1114112u32) == 0usize && n == 2usize + 4usize + 3usize;
                 gr.restore(gt).dispose();
                 br.restore(bt).dispose();
@@ -1951,8 +1951,8 @@ class StdRuntimeTests(unittest.TestCase):
             fn main() -> i32 {
                 let mut sr = StaticRead::new();
                 let cur = Cursor::new("abc1");
-                let (cur, word) = cur.take_matching(&mut sr, is_alpha);
-                if word.len() == 3usize && cur.peek(&mut sr).unwrap_or(0u8) == b'1' && cur.starts_with(&mut sr, "1") { 0 } else { 1 }
+                let (cur, word) = cur.take_matching(&sr, is_alpha);
+                if word.len() == 3usize && cur.peek(&sr).unwrap_or(0u8) == b'1' && cur.starts_with(&sr, "1") { 0 } else { 1 }
             }''')
 
     def test_split_and_merge_round_trip(self):
@@ -1983,22 +1983,22 @@ class StdRuntimeTests(unittest.TestCase):
                 let exists 'q. (root, back) = tag.share();
                 let mut exists 'l, 'r. (left, right, join) = root.split();
                 let second = match bytes.get_ref(2usize) {
-                    std::option::Option::Some(at) => at.read(&mut left),
+                    std::option::Option::Some(at) => at.copy(&left),
                     std::option::Option::None => 0u8,
                 };
                 let whole = bytes.as_str();
-                let text = whole.trim(&mut left);
-                let key = text.take(text.find_byte(&mut right, b'=', 0usize).unwrap_or(0usize));
-                let trimmed = key.is(&mut left, "key") && text.ends_with(&mut right, whole.slice(6usize, 11usize))
-                    && text.get(&mut left, 0usize).unwrap_or(0u8) == b'k' && text.rfind_byte(&mut right, b'e').unwrap_or(0usize) == 8usize
-                    && text.cmp(&mut left, key).is_gt() && !text.eq(&mut right, key) && text.contains(&mut left, key);
-                let searched = whole.trim(&mut right).is(&mut left, "key=value") && whole.trim_start(&mut left).len() == 11usize
-                    && whole.trim_end(&mut right).len() == 11usize && whole.skip(2usize).starts_with(&mut left, whole.slice(2usize, 5usize))
-                    && whole.find(&mut right, whole.slice(6usize, 8usize), 0usize).unwrap_or(0usize) == 6usize
-                    && whole.rfind_byte(&mut left, b' ').unwrap_or(0usize) == 11usize && whole.byte_or_zero(&mut right, 99usize) == 0u8;
+                let text = whole.trim(&left);
+                let key = text.take(text.find_byte(&right, b'=', 0usize).unwrap_or(0usize));
+                let trimmed = key.is(&left, "key") && text.ends_with(&right, whole.slice(6usize, 11usize))
+                    && text.get(&left, 0usize).unwrap_or(0u8) == b'k' && text.rfind_byte(&right, b'e').unwrap_or(0usize) == 8usize
+                    && text.cmp(&left, key).is_gt() && !text.eq(&right, key) && text.contains(&left, key);
+                let searched = whole.trim(&right).is(&left, "key=value") && whole.trim_start(&left).len() == 11usize
+                    && whole.trim_end(&right).len() == 11usize && whole.skip(2usize).starts_with(&left, whole.slice(2usize, 5usize))
+                    && whole.find(&right, whole.slice(6usize, 8usize), 0usize).unwrap_or(0usize) == 6usize
+                    && whole.rfind_byte(&left, b' ').unwrap_or(0usize) == 11usize && whole.byte_or_zero(&right, 99usize) == 0u8;
                 let mut tag = back.resume(join.join(left, right));
                 let written = match bytes.get_ref(0usize) {
-                    std::option::Option::Some(at) => { at.set(&mut tag, b'#'); at.copy(&mut tag) },
+                    std::option::Option::Some(at) => { at.set(&mut tag, b'#'); at.copy(&tag) },
                     std::option::Option::None => 0u8,
                 };
                 restore.restore(tag).dispose();
@@ -2213,7 +2213,7 @@ class StdRuntimeTests(unittest.TestCase):
             fn main(args: Args) -> i32 {
                 let mut sr = StaticRead::new();
                 match args.get(1usize) {
-                    Option::Some(arg) => if arg.len() == 5usize && arg.bytes().is(&mut sr, "hello") && args.bytes(1usize).unwrap().is(&mut sr, "hello") { 0 } else { 1 },
+                    Option::Some(arg) => if arg.len() == 5usize && arg.bytes().is(&sr, "hello") && args.bytes(1usize).unwrap().is(&sr, "hello") { 0 } else { 1 },
                     Option::None => 2,
                 }
             }''', args=("hello",))
@@ -2286,7 +2286,7 @@ class StdRuntimeTests(unittest.TestCase):
             // `HashMap::find`, with a probe of the key type.
             fn find(&mut named: OwnedMap![u32, u32], &mut probe: u32) -> bool {
                 let mut exists 'm. (tag, map) = named.inner;
-                let found = match &mut map.find(&mut tag, &mut probe) { Option::Some(r) => r.copy(&mut tag) == 11u32, Option::None => false };
+                let found = match &mut map.find(&mut tag, &mut probe) { Option::Some(r) => r.copy(&tag) == 11u32, Option::None => false };
                 named = OwnedMap!.{ inner: pack 'm. (tag, map) };
                 found
             }
@@ -2328,7 +2328,7 @@ class StdRuntimeTests(unittest.TestCase):
                 let { cap, bytes } = probe;
                 tag = cap;
                 if bumped.is_none() {
-                    match &mut m.insert(Buffer!::new().write(&mut tag, word), 1u64) {
+                    match &mut m.insert(Buffer!::new().write(&tag, word), 1u64) {
                         Option::Some(old) => { let (k, v) = old; k.dispose(); },
                         Option::None => (),
                     }
@@ -2342,7 +2342,7 @@ class StdRuntimeTests(unittest.TestCase):
                 let mut at = 0usize;
                 let mut words = 0usize;
                 while words < 6usize {
-                    match word_at(&mut tag, text, at) {
+                    match word_at(&tag, text, at) {
                         Option::Some(found) => {
                             let mut (word, next) = found;
                             count(&mut m, &mut tag, word);
@@ -2378,7 +2378,7 @@ class StdRuntimeTests(unittest.TestCase):
                 m.dispose();
                 let (sum, letters) = total;
                 let mut exists 's. (stag, sbytes, srestore) = shown.open();
-                let one = sbytes.as_str().is(&mut stag, "to=104");
+                let one = sbytes.as_str().is(&stag, "to=104");
                 srestore.restore(stag).dispose();
                 if to == 2u64 && doubled == 2u64 && sum == 8u64 && letters == 9usize && one && before == 4usize && cleared && after == 1usize { 0 } else { 1 }
             }''')
@@ -2446,7 +2446,7 @@ class StdRuntimeTests(unittest.TestCase):
                 let branded = (&mut raw.get(&mut tag, 0usize)).unwrap_or(0u32) == 4u32 && &mut raw.at(&mut tag, 0usize) == 4u32 && (&mut raw.get(&mut tag, 1usize)).is_none();
                 raw.dispose(tag);
                 let mut exists 'b. (btag, bytes, restore) = shown.open();
-                let order = bytes.as_str().is(&mut btag, "310");
+                let order = bytes.as_str().is(&btag, "310");
                 restore.restore(btag).dispose();
                 if taken == 1usize && missed && order && copies && branded { 0 } else { 1 }
             }''')
@@ -2508,7 +2508,7 @@ class StdRuntimeTests(unittest.TestCase):
                 let e = m.insert(&mut cx, 3u32, 30u32);
                 m.retain(&mut cx, |&mut c, k: u32, v: u32| k != 2u32);
                 let maps = a == 10u32 && b == 10u32 && c == 15u32 && d == 14u32 && !m.contains(&mut cx, 2u32)
-                    && m.len(&mut cx) == 2usize && m.at(&mut cx, 3u32) == 30u32 && m.key_at(&mut cx, 0usize).unwrap_or(0u32) == 1u32;
+                    && m.len(&cx) == 2usize && m.at(&mut cx, 3u32) == 30u32 && m.key_at(&cx, 0usize).unwrap_or(0u32) == 1u32;
                 let x: ArenaSet[u32, 'k] = ArenaSet::new(&mut cx);
                 let y: ArenaSet[u32, 'k] = ArenaSet::new(&mut cx);
                 x.insert_all(&mut cx, m.keys(&mut cx));
@@ -2517,8 +2517,8 @@ class StdRuntimeTests(unittest.TestCase):
                 let other = y.insert(&mut cx, 4u32);
                 let both = x.intersection(&mut cx, y);
                 let only = x.difference(&mut cx, y);
-                let sets = both.len(&mut cx) == 1usize && both.contains(&mut cx, 2u32) && only.len(&mut cx) == 2usize
-                    && only.key_at(&mut cx, 0usize).unwrap_or(0u32) == 1u32 && only.contains(&mut cx, 3u32);
+                let sets = both.len(&cx) == 1usize && both.contains(&mut cx, 2u32) && only.len(&cx) == 2usize
+                    && only.key_at(&cx, 0usize).unwrap_or(0u32) == 1u32 && only.contains(&mut cx, 3u32);
                 maps && sets
             }
             fn main() -> i32 {
@@ -2582,10 +2582,10 @@ class StdRuntimeTests(unittest.TestCase):
                     }
                     false
                 });
-                let emptied = map.len(&mut cx) == 0usize && map.keys(&mut cx).len(&mut cx) == 0usize;
+                let emptied = map.len(&cx) == 0usize && map.keys(&mut cx).len(&cx) == 0usize;
                 map.insert(&mut cx, 3u32, 30u32);
                 let gone = map.remove(&mut cx, 3u32);
-                emptied && map.len(&mut cx) == 0usize
+                emptied && map.len(&cx) == 0usize
             }
             fn main() -> i32 {
                 let mut exists 'k. cx = Domain!::new(std::process::hash_seed());
@@ -2608,11 +2608,11 @@ class StdRuntimeTests(unittest.TestCase):
                 let s = v.to_str(&mut cx);
                 v.truncate(&mut cx, 1usize);
                 v.push_str(&mut cx, s);
-                let grown = v.to_str(&mut cx).is(&mut cx, "aabcd");
+                let grown = v.to_str(&mut cx).is(&cx, "aabcd");
                 let t = v.to_str(&mut cx);
                 v.truncate(&mut cx, 0usize);
                 v.push_str(&mut cx, t.slice(1usize, 4usize));
-                grown && v.to_str(&mut cx).is(&mut cx, "abc")
+                grown && v.to_str(&mut cx).is(&cx, "abc")
             }
             fn main() -> i32 {
                 let mut exists 'k. cx = Domain!::new(std::process::hash_seed());
@@ -2629,22 +2629,22 @@ class StdRuntimeTests(unittest.TestCase):
             struct Row { tag: u8, number: u64, tail: u8 }
             forall 'k.
             fn check_rows(&mut cx: Domain!['k], rows: ArenaVec[Row, 'k]) -> bool {
-                if rows.is_empty(&mut cx) {
+                if rows.is_empty(&cx) {
                     rows.push(&mut cx, Row.{ tag: 3u8, number: 0u64, tail: 7u8 });
                 }
-                let first = rows.get_ref(&mut cx, 0usize).unwrap();
+                let first = rows.get_ref(&cx, 0usize).unwrap();
                 let alias = rows;
-                let mut i = rows.len(&mut cx);
+                let mut i = rows.len(&cx);
                 while i < 65usize {
                     let pad = ref_in(&mut cx, 0u8);
                     alias.push(&mut cx, Row.{ tag: 3u8, number: i as u64, tail: 7u8 });
                     i = i + 1usize;
                 }
                 i = 0usize;
-                while i < rows.len(&mut cx) {
-                    match rows.get_ref(&mut cx, i) {
+                while i < rows.len(&cx) {
+                    match rows.get_ref(&cx, i) {
                         Some(r) => {
-                            let row = r.copy(&mut cx);
+                            let row = r.copy(&cx);
                             if r.address() % alignof[Row]() != 0usize || row.number != i as u64
                                 || row.tag != 3u8 || row.tail != 7u8 { return false; }
                         },
@@ -2652,8 +2652,8 @@ class StdRuntimeTests(unittest.TestCase):
                     };
                     i = i + 1usize;
                 }
-                let same = first.address() == rows.get_ref(&mut cx, 0usize).unwrap().address();
-                same && first.copy(&mut cx).number == 0u64 && rows.len(&mut cx) == 65usize
+                let same = first.address() == rows.get_ref(&cx, 0usize).unwrap().address();
+                same && first.copy(&cx).number == 0u64 && rows.len(&cx) == 65usize
             }
             forall 'k.
             fn check(&mut cx: Domain!['k]) -> bool {
@@ -2696,8 +2696,8 @@ class StdRuntimeTests(unittest.TestCase):
                 let joined = list.append(&mut cx, doubled);
                 let halted: Result[List[u32, 'k], u32] = list.try_map(&mut cx, |&mut c, x: u32| if x == 2u32 { Result::Err.(x) } else { Result::Ok.(x) });
                 let failed = match halted { Result::Ok(l) => 0u32, Result::Err(e) => e };
-                joined.len(&mut cx) == 6usize && joined.nth(&mut cx, 3usize).unwrap_or(0u32) == 2u32
-                    && joined.last(&mut cx).unwrap_or(0u32) == 6u32 && list.len(&mut cx) == 3usize && failed == 2u32
+                joined.len(&cx) == 6usize && joined.nth(&cx, 3usize).unwrap_or(0u32) == 2u32
+                    && joined.last(&cx).unwrap_or(0u32) == 6u32 && list.len(&cx) == 3usize && failed == 2u32
             }
             fn main() -> i32 {
                 let mut exists 'k. cx = Domain!::new(std::process::hash_seed());
