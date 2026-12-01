@@ -1028,6 +1028,16 @@ These are the places where Kursal differs from what one might expect.
   (`f(&mut cx, g(&mut cx, x))`). A function may move a place parameter out if it puts a value back before it
   returns: `let { tag, arena } = cx; ...; cx = Domain!.{ tag, arena };`. A
   `match`, `&&` or `if` may lend it in every branch.
+- **What `&` lends.** `&` and `&mut` bind tighter than a method call and lend a place path: `&x`, `&x.f`,
+  `&(p.0).1`, a parenthesized place being still a place. In a postfix chain they lend the receiver of
+  its innermost method call, `&x.m()` and `&x.f.m().n()` lending `x` and `x.f` to `m`, or a raw pointer's
+  target, `unsafe &*p`. A call argument to an `&` parameter may instead be a temporary that holds a
+  value: a literal, `&"text"` or `&7u32`, or a whole parenthesized group, `&(f(x))` or `&(a + 1u32)`; so
+  `&(x.m())` lends `m`'s result where `&x.m()` lends `x`, and `&(&x.m())` lends the result of a call that
+  lends `x`. A temporary is lent shared only and holds a `Copy` value (`a temporary lent shared must be
+  Copy; ...`); a linear value is bound first and its place lent. A group followed by a method call,
+  `&(e).m()`, lends neither and is an error. A local's type may mention a generic brand or `'static`,
+  which is in scope everywhere, so a `Str['static]` literal can be lent.
 - **Only a `let mut` is lent `&mut` or assigned.** The root of a place that is lent `&mut` (`&mut x`,
   `&mut x.f`, `&mut x.m()`, `f(&mut x)`, `match &mut x`, `for v in &mut it`, `f"...".write(&mut x, out)`)
   or assigned is a `let mut`, an `&mut` place parameter (`&mut x: T`, `&mut self`), or a binder of a case

@@ -1836,6 +1836,27 @@ class StdRuntimeTests(unittest.TestCase):
             }
         ''')
 
+    def test_temporaries_are_lent_shared(self):
+        # `&` lends a temporary holding a literal or a parenthesized group's value; `&x.m()` still lends `x`,
+        # and a parenthesized place is still a place.
+        self.expect('''
+            use std::str::Str;
+            exposed struct P { a: u32, b: u32 }
+            impl P { fn sum(&self) -> u32 { self.a + self.b } }
+            fn add(&x: u32, &y: u32) -> u32 { x + y }
+            fn size(&s: Str['static]) -> usize { s.len() }
+            fn twice(x: u32) -> u32 { x * 2u32 }
+            fn first(&p: (u32, u32)) -> u32 { p.0 }
+            fn main() -> i32 {
+                let p = P.{ a: 1u32, b: 2u32 };
+                let pair = ((1u32, 5u32), 3u32);
+                let n = add(&7u32, &(twice(3u32))) + add(&(p.a + 1u32), &(&p.sum())) + first(&(pair.0)) + first(&(1u32, 4u32));
+                let text: Str['static] = "four";
+                let s = size(&"four") + size(&text);
+                if n == 7u32 + 6u32 + 2u32 + 3u32 + 1u32 + 1u32 && s == 8usize { 0 } else { 1 }
+            }
+        ''')
+
     def test_aborting_accessors_stop_on_a_miss(self):
         misses = ('{ let n: Option[u32] = Option::None; n.unwrap(); 0 }',
                   '{ let e: Result[u32, u32] = Result::Err.(1u32); e.unwrap(); 0 }',

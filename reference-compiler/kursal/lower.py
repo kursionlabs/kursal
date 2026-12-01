@@ -1091,9 +1091,17 @@ class FnLower[N: S.Fn | S.Closure | S.Foreach]:
         return result
 
     def operand(self, arg: S.Expr | str, call: S.Call) -> Optional[str]:
-        """A call argument: a value, a lent place's path, or a raw pointer's target."""
+        """A call argument: a value, a lent place's path, a raw pointer's target, or a temporary holding a
+        value lent shared (`&(e)`)."""
         if isinstance(arg, str):
             return arg
+        if isinstance(arg, S.Unary) and arg.temporary:
+            v = self.expr(arg.operand)
+            if v is None:
+                return None
+            place = self.temporary(self.vty[v])
+            self.emit("store", C.UNIT, (place, v), pos=arg.pos)
+            return place
         node = arg
         explicit = isinstance(node, S.Unary) and node.op == "unsafe"
         if isinstance(node, S.Unary) and node.op == "unsafe":

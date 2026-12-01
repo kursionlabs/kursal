@@ -289,6 +289,17 @@ INFER_ERRORS = (
      "as an argument, `T::m(unsafe &*p)`"),
     ('exposed struct C { n: u32 }\nimpl C { fn get(&mut self) -> u32 { self.n } }\nfn f(c: C) -> u32 { let mut d = c; (&mut d).get() }\n',
      "3:37: a lend in parentheses is no receiver"),
+    # A temporary is lent shared, as a call argument, by a literal or a whole parenthesized group, and holds a
+    # Copy value.
+    ('fn g(&x: u32) -> u32 { x }\nfn f() -> u32 { g(&mut (1u32 + 2u32)) }\n', '2:19: a temporary is lent shared only: &(e)'),
+    ('exposed struct T! { n: u32 }\nfn g(&x: T!) -> u32 { x.n }\nfn f() -> u32 { g(&(T!.{ n: 1u32 })) }\n',
+     'a temporary lent shared must be Copy; bind the value and lend the place'),
+    ('fn h() -> u32 { 1u32 }\nfn g(&x: u32) -> u32 { x }\nfn f() -> u32 { g(&h()) }\n',
+     "& lends a place, the receiver of a call `&x.m()`, or a temporary `&(e)`"),
+    ('exposed struct C { n: u32 }\nimpl C { fn get(&self) -> u32 { self.n } }\nfn mk() -> C { C.{ n: 1u32 } }\n'
+     'fn g(x: u32) -> u32 { x }\nfn f() -> u32 { g(&(mk()).get()) }\n',
+     "&(e) lends the whole of a group as a temporary: `&(e)`, not `&(e).m()`"),
+    ('fn f() -> u32 { let y = &(1u32 + 2u32); 0u32 }\n', 'a temporary `&(e)` is lent only as a call argument'),
     ('exposed struct K { env: (), code: u32 }\nfn f(k: K) -> u32 { k(1u32) }\n', 'must have a function type'),
     ('fn g(x: u32) -> u32 { x }\nfn f() -> u32 { g(1u32, 2u32) }\n', 'expected 1 argument, got 2'),
     ('trait Show { fn show(x: Self) -> u32; }\nforall T. fn f(x: T) -> u32 { T::show(x) }\n', 'needs exactly one bound'),

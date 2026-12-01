@@ -189,6 +189,8 @@ exposed struct Results {
     rest_ids: ArenaMap[u32, u32, 'k],
     // f-strings: the `{x}` parts of type `Str['static]`, written as text is
     static_parts: ArenaSet[u32, 'k],
+    // `&(e)` arguments that lend a temporary holding `e`'s value
+    temporaries: ArenaSet[u32, 'k],
 }
 
 forall 'k.
@@ -199,7 +201,7 @@ fn new_results(&mut cx: Domain!['k], count: usize) -> Results['k] {
         field_ids: ArenaMap::new(&mut cx), spread_ids: ArenaMap::new(&mut cx), case_binders: ArenaMap::new(&mut cx), case_labels: ArenaMap::new(&mut cx), lent: ArenaMap::new(&mut cx),
         param_ids: ArenaMap::new(&mut cx), captures: ArenaMap::new(&mut cx), witnesses: ArenaMap::new(&mut cx), try_kinds: ArenaMap::new(&mut cx),
         opened: ArenaMap::new(&mut cx), options: ArenaMap::new(&mut cx), next_calls: ArenaMap::new(&mut cx), rest_ids: ArenaMap::new(&mut cx),
-        static_parts: ArenaSet::new(&mut cx),
+        static_parts: ArenaSet::new(&mut cx), temporaries: ArenaSet::new(&mut cx),
     }
 }
 
@@ -342,10 +344,20 @@ exposed struct PointerWait {
     out: Type['k],
 }
 
+// What a `&` or `&mut` lends (`Infer::lend_kind`).
+enum LendKind {
+    Place,
+    Pointer,
+    Receiver,
+    Temporary,
+}
+
 // What a waiter does once it is ready.
 forall 'k.
 exposed enum Action {
     Copy(Type['k]),
+    // a temporary lent shared, `&(e)`, holds a Copy value
+    CopyTemporary(Type['k]),
     Discharge(Str['k], ArenaVec[Type['k], 'k], usize),
     Elements(Elements['k]),
     Fields(Fields['k]),
@@ -1226,6 +1238,9 @@ impl Body['k] {
         match action {
             Copy(ty) => if !self.inf.copy(&cx).types.is_copy(&mut cx, zonk(&mut cx, ty), self.kinds) {
                 self.fails(&mut cx, "type argument must satisfy Copy", pos);
+            },
+            CopyTemporary(ty) => if !self.inf.copy(&cx).types.is_copy(&mut cx, zonk(&mut cx, ty), self.kinds) {
+                self.fails(&mut cx, "a temporary lent shared must be Copy; bind the value and lend the place", pos);
             },
             Discharge(trait_name, args, n) => self.discharge(&mut cx, trait_name, args, n, pos),
             Placeholder(p) => if equal(&mut cx, zonk(&mut cx, p.value), self.static_str(&mut cx)) {
@@ -2959,7 +2974,12 @@ impl Body['k] {
 
     // The other operators have rules; `&` lends the receiver of a call.
     fn expr_unary(self, &mut cx: Domain!['k], u: S::Unary['k]) -> Type['k] {
-        let first = match self.first_call(&mut cx, u.operand.copy(&cx)) {
+        let found = match self.lend_kind(&mut cx, u) {
+            Temporary => self.fails(&mut cx, "a temporary `&(e)` is lent only as a call argument", u.pos),
+            Receiver => self.first_call(&mut cx, u.operand.copy(&cx), u.group),
+            _ => Option::None,
+        };
+        let first = match found {
             Some(c) => c,
             None => self.fail(&mut cx, f"{u.op} lends a place only as a call argument `f({u.op}x)`, a receiver `{u.op}x.m()` or a match scrutinee `match {u.op}x`".write(&mut cx, Buffer!::new()).save(&mut cx), u.pos),
         };
@@ -2974,10 +2994,57 @@ impl Body['k] {
         target
     }
 
-    // The innermost method call of a postfix chain: the one `&` lends the receiver of.
-    fn first_call(self, &mut cx: Domain!['k], e: Expr['k]) -> Option[S::Call['k]] {
+    // What `&e` or `&mut e` lends: a `place` (`&x.f`, `&(p.0).1`), a raw pointer's target (`pointer`,
+    // `&*p`), the `receiver` of the innermost method call of a postfix chain (`&x.m()`, `&(p.0).1.m()`), or,
+    // for `&`, a `temporary` holding the value of a literal (`&"text"`) or of a whole parenthesized group
+    // (`&(f(x))`).
+    fn lend_kind(self, &mut cx: Domain!['k], u: S::Unary['k]) -> LendKind {
+        let target = u.operand.copy(&cx);
+        let deref = match target {
+            Unary(inner) => inner.op.is(&cx, "*"),
+            _ => false,
+        };
+        if deref {
+            return LendKind::Pointer;
+        }
+        if self.is_place(&mut cx, target) {
+            return LendKind::Place;
+        }
+        let whole_group = match u.group {
+            Some(g) => g == S::expr_id(target),
+            None => match target {
+                Lit(_l) => true,
+                _ => false,
+            },
+        };
+        if whole_group {
+            if u.op.is(&cx, "&mut") {
+                self.fails(&mut cx, "a temporary is lent shared only: &(e)", u.pos);
+            }
+            return LendKind::Temporary;
+        }
+        if self.first_call(&mut cx, target, u.group).is_some() {
+            return LendKind::Receiver;
+        }
+        if u.group.is_some() {
+            self.fail(&mut cx, f"{u.op}(e) lends the whole of a group as a temporary: `{u.op}(e)`, not `{u.op}(e).m()`".write(&mut cx, Buffer!::new()).save(&mut cx), u.pos)
+        } else {
+            self.fail(&mut cx, f"{u.op} lends a place, the receiver of a call `{u.op}x.m()`, or a temporary `&(e)`".write(&mut cx, Buffer!::new()).save(&mut cx), u.pos)
+        }
+    }
+
+    // The innermost method call of a postfix chain: the one `&` lends the receiver of. A call inside the
+    // parenthesized `group` right after the `&` is not one: `&(x.m())` lends a temporary.
+    fn first_call(self, &mut cx: Domain!['k], e: Expr['k], group: Option[u32]) -> Option[S::Call['k]] {
         let mut e = e;
         while true {
+            let inside = match group {
+                Some(g) => g == S::expr_id(e),
+                None => false,
+            };
+            if inside {
+                return Option::None;
+            }
             e = match e {
                 Call(c) => match c.callee.copy(&cx) {
                     Field(f) => if self.is_place(&mut cx, f.value.copy(&cx)) {
@@ -3325,6 +3392,16 @@ impl Body['k] {
                     if self.is_place(&mut cx, inner) {
                         return (self.record(&mut cx, u.id, u.pos, self.place_type(&mut cx, inner, false, u.op)), u.op);
                     }
+                    let temporary = match self.lend_kind(&mut cx, u) {
+                        Temporary => true,
+                        _ => false,
+                    };
+                    if temporary {
+                        let value = self.expr(&mut cx, inner);
+                        self.wait(&mut cx, Ready::Ground.(ArenaVec::one(&mut cx, value), 1usize), Action::CopyTemporary.(value), u.pos);
+                        self.results(&mut cx).temporaries.insert(&mut cx, u.id);
+                        return (self.record(&mut cx, u.id, u.pos, value), Str::from_static(&mut cx, "&"));
+                    }
                 }
             },
             _ => (),
@@ -3572,7 +3649,7 @@ impl Body['k] {
             _ => receiver,
         };
         let unit = match lend {
-            Unary(u) => if is_lend(&mut cx, u.op) && self.first_call(&mut cx, u.operand.copy(&cx)).is_none() {
+            Unary(u) => if is_lend(&mut cx, u.op) && self.first_call(&mut cx, u.operand.copy(&cx), u.group).is_none() {
                 self.fails(&mut cx, "a lend in parentheses is no receiver: a local's or a field's is lent as `&x.m()`, and a raw pointer's target as an argument, `T::m(unsafe &*p)`", S::expr_pos(receiver));
             },
             _ => (),

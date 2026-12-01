@@ -1246,14 +1246,14 @@ impl Parser['k] {
                     let value = self.expr(&mut cx);
                     let unit = self.expect(&mut cx, ";");
                     let store = Expr::UnsafeStore.(S::UnsafeStore.{ id: self.id(&mut cx), pointer: ref_in(&mut cx, target), value: ref_in(&mut cx, value), pos: start });
-                    let marked = Expr::Unary.(S::Unary.{ id: self.id(&mut cx), op: Str::from_static(&mut cx, "unsafe"), operand: ref_in(&mut cx, store), pos: start });
+                    let marked = Expr::Unary.(S::Unary.{ id: self.id(&mut cx), op: Str::from_static(&mut cx, "unsafe"), operand: ref_in(&mut cx, store), group: Option::None, pos: start });
                     return Parsed::Stmt.(self.expr_stmt(&mut cx, marked, start));
                 }
-                let deref = Expr::Unary.(S::Unary.{ id: self.id(&mut cx), op: Str::from_static(&mut cx, "*"), operand: ref_in(&mut cx, target), pos: star });
-                self.oexpr_from(&mut cx, Expr::Unary.(S::Unary.{ id: self.id(&mut cx), op: Str::from_static(&mut cx, "unsafe"), operand: ref_in(&mut cx, deref), pos: start }))
+                let deref = Expr::Unary.(S::Unary.{ id: self.id(&mut cx), op: Str::from_static(&mut cx, "*"), operand: ref_in(&mut cx, target), group: Option::None, pos: star });
+                self.oexpr_from(&mut cx, Expr::Unary.(S::Unary.{ id: self.id(&mut cx), op: Str::from_static(&mut cx, "unsafe"), operand: ref_in(&mut cx, deref), group: Option::None, pos: start }))
             } else {
                 let operand = self.unary(&mut cx);
-                self.oexpr_from(&mut cx, Expr::Unary.(S::Unary.{ id: self.id(&mut cx), op: Str::from_static(&mut cx, "unsafe"), operand: ref_in(&mut cx, operand), pos: start }))
+                self.oexpr_from(&mut cx, Expr::Unary.(S::Unary.{ id: self.id(&mut cx), op: Str::from_static(&mut cx, "unsafe"), operand: ref_in(&mut cx, operand), group: Option::None, pos: start }))
             }
         } else {
             let first = self.tok(&mut cx);
@@ -1633,16 +1633,31 @@ impl Parser['k] {
             self.enter(&mut cx);
             let unit = self.next(&mut cx);
             let op = if k.is(&cx, "&") && self.eat(&mut cx, "mut") { Str::from_static(&mut cx, "&mut") } else { k };
-            let operand = self.unary(&mut cx);
+            // `&(e)...`: the group is recorded, since it decides what the lend is (`Infer::lend_kind`)
+            let mut group = Option::None;
+            let operand = if (op.is(&cx, "&") || op.is(&cx, "&mut")) && self.at(&mut cx, "(") {
+                let inner_start = self.pos(&mut cx);
+                let first = self.atom(&mut cx);
+                group = Option::Some.(S::expr_id(first));
+                self.postfix_from(&mut cx, inner_start, first)
+            } else {
+                self.unary(&mut cx)
+            };
             self.leave(&mut cx, 1usize);
-            return Expr::Unary.(S::Unary.{ id: self.id(&mut cx), op, operand: ref_in(&mut cx, operand), pos: start });
+            return Expr::Unary.(S::Unary.{ id: self.id(&mut cx), op, operand: ref_in(&mut cx, operand), group, pos: start });
         }
         self.postfix(&mut cx)
     }
 
     fn postfix(self, &mut cx: Domain!['k]) -> Expr['k] {
         let start = self.pos(&mut cx);
-        let mut e = self.atom(&mut cx);
+        let first = self.atom(&mut cx);
+        self.postfix_from(&mut cx, start, first)
+    }
+
+    // The postfix operations after `first`, which starts at `start`.
+    fn postfix_from(self, &mut cx: Domain!['k], start: Pos, first: Expr['k]) -> Expr['k] {
+        let mut e = first;
         let mut after_index = false;
         let mut ops = 0usize;
         let mut going = true;

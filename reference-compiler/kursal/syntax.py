@@ -271,6 +271,10 @@ class Unary(Inferred):
     op: str                # - ! * & unsafe
     operand: Expr
     pos: Optional[Position] = None
+    # `&(e)...`: the parenthesized group right after the `&`, which `operand` starts with
+    group: Optional[Expr] = field(default=None, init=False, repr=False, compare=False)
+    # set by inference: the `&` lends a temporary holding the operand's value
+    temporary: bool = field(default=False, init=False, repr=False, compare=False)
 
 
 @dataclass
