@@ -947,14 +947,20 @@ class Parser:
             self.enter()
             self.next()
             op = "&mut" if k == "&" and self.eat("mut") else k
-            e = S.Unary(op, self.unary(), start)
+            if op in S.LENDS and self.k == "(":
+                # `&(e)...`: the group is recorded, since it decides what the lend is (`infer.lend_kind`)
+                group = self.atom()
+                e = S.Unary(op, self.postfix(group), start)
+                e.group = group
+            else:
+                e = S.Unary(op, self.unary(), start)
             self.leave()
             return e
         return self.postfix()
 
-    def postfix(self) -> S.Expr:
+    def postfix(self, first: Optional[S.Expr] = None) -> S.Expr:
         start = self.pos()
-        e, after_index, ops = self.atom(), False, 0
+        e, after_index, ops = first if first is not None else self.atom(), False, 0
         while True:
             k = self.k
             if k in (".", "(", "?") or k == "TUPLE_INDEX" and not after_index:   # each operation nests

@@ -583,7 +583,9 @@ module.exports = grammar({
 
     cast_expression: $ => prec.left(PREC.cast, seq(field('value', $._operator_expression), 'as', field('type', $._type))),
 
-    // `&x` and `&mut x` lend a place; `unsafe e` authorizes one unsafe operation.
+    // `&x` and `&mut x` lend a place, `&x.m()` the receiver of the innermost method call, and `&"text"` or
+    // `&(f(x))` a temporary holding a value; the compiler tells them apart, as the reference parser leaves
+    // it to inference. `unsafe e` authorizes one unsafe operation.
     unary_expression: $ => prec(PREC.unary, seq(
       field('operator', choice('-', '!', '*', $.lend, 'unsafe')),
       field('operand', $._operator_expression),

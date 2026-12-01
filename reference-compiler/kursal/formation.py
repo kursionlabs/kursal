@@ -216,10 +216,11 @@ class Formation:
         for t in (*fun.ptypes, fun.ret):
             self.fits(t, C.ANY, env)
         self.written((*fun.ptypes, fun.ret), env)
-        generic_brands = {p.name for p in outer + fun.params if p.kind == C.BRAND}
+        # `'static` is in scope everywhere, so a local may mention it as it may a generic brand.
+        generic_brands = {"static"} | {p.name for p in outer + fun.params if p.kind == C.BRAND}
         for _, t in fun.locals:
             if not free_brands(t) <= generic_brands:
-                self.fail("local types may mention only function-generic free brands")
+                self.fail("local types may mention only function-generic free brands and 'static")
             self.fits(t, C.ANY, env)
             self.written((t,), env)
         for block in fun.blocks:
