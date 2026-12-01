@@ -4,26 +4,24 @@
 // out `Exclusive!`/`Ref` access, with no witness type of its own.
 //
 // `get`, `insert` and `remove` hash and compare keys through their
-// `Hash`/`Eq` instances and are safe; `get_in`, `insert_in` and
-// `remove_in` do the same for `Copy` keys read under a domain's capability
-// (`HashIn`). Chains are walked in loops, so a long one costs no stack.
+// `Hash`/`Eq` instances, read through a context lent shared, and are safe.
+// Chains are walked in loops, so a long one costs no stack.
 //
 // The conventions, shared with `alloc::collections::arena_map`:
 //
 //   - A lookup is an `Option`: `get` is `None` for a missing key, `at`
 //     stops the program (`core::process::trap`), `contains` says which.
 //   - A key the map only looks up (`get`, `contains`, `remove`, `with`,
-//     `update`) is lent by place, `&mut key`, so a linear key comes back
-//     unchanged; a key the map keeps (`insert`) is moved in. `Copy` keys
-//     (the `_in` forms, `ArenaMap`) are passed by value.
+//     `update`) is a probe lent shared, `&probe`, so a linear key stays
+//     where it is; a key the map keeps (`insert`) is moved in. `ArenaMap`'s
+//     `Copy` keys are passed by value.
 //   - `insert` of a key already present replaces the entry, key and
 //     value, and hands back the ones it replaced: `Some.((key, value))`
-//     here, `Some.(value)` where keys are `Copy` (`insert_in`, `ArenaMap`).
+//     here, `Some.(value)` in an `ArenaMap`.
 //   - `each` and `each_in` visit every entry in place and keep the map;
 //     `drain` and `dispose` take it apart. A map whose keys own their
-//     bytes (`Buffer!`) is looked up by a view of them with `find` and
-//     `OwnedMap!`'s `find_with`/`find_update`, so no key is built to look
-//     one up.
+//     bytes (`Buffer!`) is looked up by a view of them (a probe of
+//     another type), so no key is built to look one up.
 //   - Every map hashes its keys under a seed (`core::hash::Seed`): a
 //     `HashMap!` the one it is made with, an `ArenaMap` its arena's. A
 //     `HashMap!`'s `each`, `each_in` and `drain` visit the keys in an order
@@ -38,7 +36,7 @@
 // pointer is always Copy. Keys and values are `Sized`, as a raw read or write
 // is never at a zero-size type, so each allocation has bytes.
 //
-// Brand policy: `insert`, `remove` and `clear`, and the `_in` forms,
+// Brand policy: `insert`, `remove` and `clear`
 // always return a fresh `Exclusive!['2]`, minted by `Allocation!::adopt` and
 // sealed by the operation's `exists '2.` return, whether or not an entry was
 // added, replaced or freed. `len` and `is_empty` read the map's own count
@@ -59,7 +57,7 @@ use core::ptr::{null, is_null, offset};
 use alloc::owned::Allocation!;
 use core::mem::Region!;
 use core::mem::RegionResume!;
-use core::hash::{Hash, Eq, HashIn, HashState, Seed};
+use core::hash::{Hash, Eq, HashState, Seed};
 use core::iter::{Iterator, Pair};
 use core::option::{Option, Result};
 use core::process::trap;
@@ -163,7 +161,7 @@ unsafe fn free_one(p: *T) -> () {
 /// A chain entry holding `key`, `val` and `next`, in its own allocation.
 /// Caller: `key` and `val` are blocks from `alloc_one` that the entry now
 /// owns, and `next` is null or an entry of the same chain. Used by
-/// `put_chain` and `put_chain_in`; not meant for direct use.
+/// `put_chain`; not meant for direct use.
 forall K, V.
 unsafe fn alloc_entry(key: *K, val: *V, next: *Entry[K, V]) -> *Entry[K, V] {
     let u = HeapAllocator::alloc(sizeof[Entry[K, V]]());
@@ -302,35 +300,43 @@ impl HashMap![K, V, 'k] {
 // own `Hash` and `Eq` instances rather than caller-supplied callbacks, so
 // these operations are safe, and every key a call does not keep is handed
 // back rather than dropped -- a linear key is never lost.
+//
+// Every operation takes a context `cx`, lent shared, through which the
+// instances read what a key points to: the domain of a `Str['k]` key, or
+// any value at all (`()`, say) for a key that owns its bytes. A lookup is
+// by a probe `Q` that hashes as the stored keys do and compares equal to
+// the one it stands for (`Eq[K, Q, C]`): the key type itself, or a view of
+// an owned key, so that no key is built to look one up.
 
 // A key the map only looks up is lent by place all the way down, so a
 // lookup allocates nothing; a stored key is reached through its entry's
 // pointer.
 
-/// The hash of the key `k`, which is lent, under `seed`.
-forall K where Hash[K].
-fn hash_key(seed: Seed, &k: K) -> u64 {
-    Hash[K]::hash(&k, HashState::new(seed)).finish()
+/// The hash of `k`, which is lent, under `seed`, read through `cx`.
+forall K, C where Hash[K, C].
+fn hash_key(&cx: C, seed: Seed, &k: K) -> u64 {
+    Hash[K, C]::hash(&cx, &k, HashState::new(seed)).finish()
 }
 
-/// Whether the stored key at `a` equals `b`, both read where they are.
-/// Caller: `a` is a live key block nothing else touches during the call.
-forall K where Eq[K, K], Sized[K].
-unsafe fn keys_equal(a: *K, &b: K) -> bool {
-    Eq[K, K]::eq(unsafe &*a, &b)
+/// Whether the stored key at `a` equals the probe `b`, both read where they
+/// are. Caller: `a` is a live key block nothing else touches during the call.
+forall K, Q, C where Eq[K, Q, C], Sized[K].
+unsafe fn key_matches(&cx: C, a: *K, &b: Q) -> bool {
+    Eq[K, Q, C]::eq(&cx, unsafe &*a, &b)
 }
 
 /// The value block of the entry in the chain at `head` whose key equals
-/// `key`, if any. Caller: `head` is null or the first entry of a chain of live entries the map owns, which nothing else touches during the call. Used by `HashMap!::get` and
-/// `contains`; not meant for direct use.
-forall K, V where Eq[K, K], Sized[K].
-unsafe fn find_chain(head: *Entry[K, V], &mut key: K) -> Option[*V] {
+/// `probe`, if any. Caller: `head` is null or the first entry of a chain of
+/// live entries the map owns, which nothing else touches during the call.
+/// Used by `HashMap!::get`; not meant for direct use.
+forall K, V, Q, C where Eq[K, Q, C], Sized[K].
+unsafe fn find_chain(&cx: C, head: *Entry[K, V], &probe: Q) -> Option[*V] {
     let mut cur = head;
     let mut found: Option[*V] = Option::None;
     while unsafe (cur as usize) != 0usize {
         let e = unsafe *cur;
         let { key: k, val: vp, next: nx } = e;
-        cur = if unsafe keys_equal[K](k, &key) {
+        cur = if unsafe key_matches[K, Q, C](&cx, k, &probe) {
             found = Option::Some.(vp);
             null()
         } else {
@@ -343,16 +349,17 @@ unsafe fn find_chain(head: *Entry[K, V], &mut key: K) -> Option[*V] {
 /// Stores `val` under the key at `key_ptr`, at the end of the chain when it
 /// is new. When the key was already present, the entry takes the given key
 /// and value, and the ones it held come back. The chain's new head, and
-/// whether an entry was added. Caller: `head` is null or the first entry of a chain of live entries the map owns, which nothing else touches during the call; `key_ptr` is
-/// an `alloc_one` block the chain now owns.
-forall K, V where Eq[K, K], Sized[K], Sized[V].
-unsafe fn put_chain(head: *Entry[K, V], key_ptr: *K, val: V) -> (*Entry[K, V], Option[(K, V)], bool) {
+/// whether an entry was added. Caller: `head` is null or the first entry of
+/// a chain of live entries the map owns, which nothing else touches during
+/// the call; `key_ptr` is an `alloc_one` block the chain now owns.
+forall K, V, C where Eq[K, K, C], Sized[K], Sized[V].
+unsafe fn put_chain(&cx: C, head: *Entry[K, V], key_ptr: *K, val: V) -> (*Entry[K, V], Option[(K, V)], bool) {
     let mut last = null();
     let mut cur = head;
     while !is_null(cur) {
         let { key: k, val: vp, next: nx } = unsafe *cur;
         // `key_ptr` is the new key's own block, which nothing else reaches.
-        if unsafe keys_equal[K](k, unsafe &*key_ptr) {
+        if unsafe key_matches[K, K, C](&cx, k, unsafe &*key_ptr) {
             let stored = unsafe *k;
             unsafe free_one[K](k);
             unsafe *cur = Entry.{ key: key_ptr, val: vp, next: nx };
@@ -367,132 +374,23 @@ unsafe fn put_chain(head: *Entry[K, V], key_ptr: *K, val: V) -> (*Entry[K, V], O
     (unsafe link_after[K, V](head, last, added), Option::None, true)
 }
 
-/// Unlinks the entry whose key equals `key`, handing back its stored key
-/// and value. `key` is lent, and comes back. The chain's new head, and
-/// whether an entry was removed. Caller: `head` is null or the first entry of a chain of live entries the map owns, which nothing else touches during the call.
-forall K, V where Eq[K, K], Sized[K], Sized[V].
-unsafe fn take_chain(head: *Entry[K, V], &mut key: K) -> (*Entry[K, V], Option[(K, V)], bool) {
+/// Unlinks the entry whose key equals `probe`, handing back its stored key
+/// and value. The chain's new head, and whether an entry was removed.
+/// Caller: `head` is null or the first entry of a chain of live entries the
+/// map owns, which nothing else touches during the call.
+forall K, V, Q, C where Eq[K, Q, C], Sized[K], Sized[V].
+unsafe fn take_chain(&cx: C, head: *Entry[K, V], &probe: Q) -> (*Entry[K, V], Option[(K, V)], bool) {
     let mut last = null();
     let mut cur = head;
     while !is_null(cur) {
         let { key: k, val: vp, next: nx } = unsafe *cur;
-        if unsafe keys_equal[K](k, &key) {
+        if unsafe key_matches[K, Q, C](&cx, k, &probe) {
             let stored = unsafe *k;
             let old = unsafe *vp;
             unsafe free_one[K](k);
             unsafe free_one[V](vp);
             Disposable::dispose(unsafe HeapAllocator::adopt_raw(unsafe (cur as *u8)));
             return (unsafe link_after[K, V](head, last, nx), Option::Some.((stored, old)), true);
-        }
-        last = cur;
-        cur = nx;
-    }
-    (head, Option::None, false)
-}
-
-/// Moves every entry of the chain at `head` to its bucket among the
-/// `new_bc` at `new_base`. Caller: `head` is null or the first entry of a chain of live entries the map owns, which nothing else touches during the call; `new_base` holds `new_bc`
-/// live slots. Used by `resize_hashed`; not meant for direct use.
-forall K, V where Hash[K], Sized[K].
-unsafe fn rehash_bucket_hashed(seed: Seed, head: *Entry[K, V], new_base: *(*Entry[K, V]), new_bc: usize) -> () {
-    let mut cur = head;
-    while unsafe (cur as usize) != 0usize {
-        let e = unsafe *cur;
-        let { key: k, val: vp, next: nx } = e;
-        // `k` is this entry's key block, which only the entry reaches.
-        let idx = (hash_key[K](seed, unsafe &*k) as usize) % new_bc;
-        let slot = unsafe offset(new_base, idx);
-        let old_head = unsafe *slot;
-        unsafe *cur = Entry.{ key: k, val: vp, next: old_head };
-        unsafe *slot = cur;
-        cur = nx;
-    }
-}
-
-/// A bucket array twice as long as the `old_bc` at `base`, every entry moved
-/// into it, and its length; frees the old array `u_old`. Caller: `u_old`
-/// is the map's bucket array, released from its record, and `base` its
-/// base, holding `old_bc` chains the map owns. Used by `HashMap!::insert`;
-/// not meant for direct use.
-forall K, V where Hash[K], Sized[K].
-unsafe fn resize_hashed(seed: Seed, u_old: Uninit!, base: *(*Entry[K, V]), old_bc: usize) -> (Uninit!, usize) {
-    let new_bc = checked_mul(old_bc, 2usize);
-    let (u_new, new_base) = unsafe alloc_buckets[K, V](new_bc);
-    let mut i = 0usize;
-    while i < old_bc {
-        let head = unsafe *(unsafe offset(base, i));
-        let u = unsafe rehash_bucket_hashed[K, V](seed, head, new_base, new_bc);
-        i = i + 1usize;
-    }
-    let u2 = Disposable::dispose(u_old);
-    (u_new, new_bc)
-}
-
-// The domain-keyed counterparts of the helpers above: `Copy` keys that
-// point into a domain, hashed and compared through its capability `cx`
-// (`HashIn`), which every helper borrows by place.
-
-/// The hash of the domain key `key` under `seed`, read through `cx`. Used
-/// by the `_in` operations; not meant for direct use.
-forall K, C where Copy[K], HashIn[K, C].
-fn hash_key_in(&mut cx: C, seed: Seed, key: K) -> u64 {
-    HashIn[K, C]::hash_in(&mut cx, key, HashState::new(seed)).finish()
-}
-
-/// `find_chain` for a domain key, compared through `cx`. Caller: `head` is null or the first entry of a chain of live entries the map owns, which nothing else touches during the call.
-/// Used by `HashMap!::get_in` and `contains_in`; not meant for direct use.
-forall K, V, C where Copy[K], HashIn[K, C], Sized[K].
-unsafe fn find_chain_in(&mut cx: C, head: *Entry[K, V], key: K) -> Option[*V] {
-    let mut cur = head;
-    let mut found: Option[*V] = Option::None;
-    while unsafe (cur as usize) != 0usize {
-        let e = unsafe *cur;
-        let { key: k, val: vp, next: nx } = e;
-        cur = if HashIn[K, C]::eq_in(&mut cx, unsafe *k, key) {
-            found = Option::Some.(vp);
-            null()
-        } else {
-            nx
-        };
-    }
-    found
-}
-
-/// Stores `val` under `key`, at the end of the chain when it is new; an
-/// entry already there takes `key` and `val` and hands back its value.
-/// Caller: `head` is null or the first entry of a chain of live entries the map owns, which nothing else touches during the call.
-forall K, V, C where Copy[K], HashIn[K, C], Sized[K], Sized[V].
-unsafe fn put_chain_in(&mut cx: C, head: *Entry[K, V], key: K, val: V) -> (*Entry[K, V], Option[V], bool) {
-    let mut last = null();
-    let mut cur = head;
-    while !is_null(cur) {
-        let { key: k, val: vp, next: nx } = unsafe *cur;
-        if HashIn[K, C]::eq_in(&mut cx, unsafe *k, key) {
-            unsafe *k = key;
-            let old = unsafe *vp;
-            unsafe *vp = val;
-            return (head, Option::Some.(old), false);
-        }
-        last = cur;
-        cur = nx;
-    }
-    let added = unsafe alloc_entry[K, V](unsafe alloc_one[K](key), unsafe alloc_one[V](val), cur);
-    (unsafe link_after[K, V](head, last, added), Option::None, true)
-}
-
-/// Unlinks `key`'s entry, handing back its value. Caller: `head` is null or the first entry of a chain of live entries the map owns, which nothing else touches during the call.
-forall K, V, C where Copy[K], HashIn[K, C], Sized[K], Sized[V].
-unsafe fn take_chain_in(&mut cx: C, head: *Entry[K, V], key: K) -> (*Entry[K, V], Option[V], bool) {
-    let mut last = null();
-    let mut cur = head;
-    while !is_null(cur) {
-        let { key: k, val: vp, next: nx } = unsafe *cur;
-        if HashIn[K, C]::eq_in(&mut cx, unsafe *k, key) {
-            let old = unsafe *vp;
-            unsafe free_one[K](k);
-            unsafe free_one[V](vp);
-            Disposable::dispose(unsafe HeapAllocator::adopt_raw(unsafe (cur as *u8)));
-            return (unsafe link_after[K, V](head, last, nx), Option::Some.(old), true);
         }
         last = cur;
         cur = nx;
@@ -513,17 +411,19 @@ unsafe fn link_after(head: *Entry[K, V], last: *Entry[K, V], rest: *Entry[K, V])
     head
 }
 
-/// `rehash_bucket_hashed` for domain keys, hashed through `cx`. Caller: as
-/// for `rehash_bucket_hashed`. Used by `resize_in`; not meant for direct
-/// use.
-forall K, V, C where Copy[K], HashIn[K, C], Sized[K].
-unsafe fn rehash_bucket_in(&mut cx: C, seed: Seed, head: *Entry[K, V], new_base: *(*Entry[K, V]), new_bc: usize) -> () {
+/// Moves every entry of the chain at `head` to its bucket among the
+/// `new_bc` at `new_base`. Caller: `head` is null or the first entry of a
+/// chain of live entries the map owns, which nothing else touches during
+/// the call; `new_base` holds `new_bc` live slots. Used by `resize`; not
+/// meant for direct use.
+forall K, V, C where Hash[K, C], Sized[K].
+unsafe fn rehash_bucket(&cx: C, seed: Seed, head: *Entry[K, V], new_base: *(*Entry[K, V]), new_bc: usize) -> () {
     let mut cur = head;
     while unsafe (cur as usize) != 0usize {
         let e = unsafe *cur;
         let { key: k, val: vp, next: nx } = e;
-        let h = hash_key_in[K, C](&mut cx, seed, unsafe *k);
-        let idx = (h as usize) % new_bc;
+        // `k` is this entry's key block, which only the entry reaches.
+        let idx = (hash_key[K, C](&cx, seed, unsafe &*k) as usize) % new_bc;
         let slot = unsafe offset(new_base, idx);
         let old_head = unsafe *slot;
         unsafe *cur = Entry.{ key: k, val: vp, next: old_head };
@@ -532,114 +432,41 @@ unsafe fn rehash_bucket_in(&mut cx: C, seed: Seed, head: *Entry[K, V], new_base:
     }
 }
 
-/// `resize_hashed` for domain keys, hashed through `cx`. Caller: as for
-/// `resize_hashed`. Used by `HashMap!::insert_in`; not meant for direct use.
-forall K, V, C where Copy[K], HashIn[K, C], Sized[K].
-unsafe fn resize_in(&mut cx: C, seed: Seed, u_old: Uninit!, base: *(*Entry[K, V]), old_bc: usize) -> (Uninit!, usize) {
+/// A bucket array twice as long as the `old_bc` at `base`, every entry moved
+/// into it, and its length; frees the old array `u_old`. Caller: `u_old`
+/// is the map's bucket array, released from its record, and `base` its
+/// base, holding `old_bc` chains the map owns. Used by `HashMap!::insert`;
+/// not meant for direct use.
+forall K, V, C where Hash[K, C], Sized[K].
+unsafe fn resize(&cx: C, seed: Seed, u_old: Uninit!, base: *(*Entry[K, V]), old_bc: usize) -> (Uninit!, usize) {
     let new_bc = checked_mul(old_bc, 2usize);
     let (u_new, new_base) = unsafe alloc_buckets[K, V](new_bc);
     let mut i = 0usize;
     while i < old_bc {
         let head = unsafe *(unsafe offset(base, i));
-        unsafe rehash_bucket_in[K, V, C](&mut cx, seed, head, new_base, new_bc);
+        unsafe rehash_bucket[K, V, C](&cx, seed, head, new_base, new_bc);
         i = i + 1usize;
     }
     let u2 = Disposable::dispose(u_old);
     (u_new, new_bc)
 }
 
-forall K, V, 'k where Copy[K], Sized[K], Sized[V].
+forall K, V, 'k where Sized[K], Sized[V].
 impl HashMap![K, V, 'k] {
-    /// The value stored under a domain key, if any. This is `get` for a
-    /// `Copy` key that points into a domain, hashed and compared through
-    /// that domain's capability `cx` (lent by place).
-    forall C where HashIn[K, C].
-    fn get_in(&mut self, &mut tag: Exclusive!['k], &mut cx: C, key: K) -> Option[Ref[V, 'k]] {
+    /// Whether the key `probe` stands for is in the map.
+    forall Q, C where Hash[Q, C], Eq[K, Q, C].
+    fn contains(&mut self, &mut tag: Exclusive!['k], &cx: C, &probe: Q) -> bool {
+        (&mut self.get(&mut tag, &cx, &probe)).is_some()
+    }
+
+    /// The value stored under the key `probe` stands for, if any.
+    forall Q, C where Hash[Q, C], Eq[K, Q, C].
+    fn get(&mut self, &mut tag: Exclusive!['k], &cx: C, &probe: Q) -> Option[Ref[V, 'k]] {
         let { alloc: a, back: bk, buckets: r, bucket_count: bc, len: n, seed } = self;
         let (base, m) = r.into_parts();
-        let h = hash_key_in[K, C](&mut cx, seed, key);
-        let head = unsafe *(unsafe offset(base, (h as usize) % bc));
-        let found_vp = unsafe find_chain_in[K, V, C](&mut cx, head, key);
-        let found: Option[Ref[V, 'k]] = match found_vp {
-            Some(vp) => Option::Some.(unsafe Ref::from_raw(vp, m)),
-            None => Option::None,
-        };
-        self = HashMap!.{ alloc: a, back: bk, buckets: r, bucket_count: bc, len: n, seed };
-        found
-    }
-
-    /// Whether a domain key is in the map.
-    forall C where HashIn[K, C].
-    fn contains_in(&mut self, &mut tag: Exclusive!['k], &mut cx: C, key: K) -> bool {
-        (&mut self.get_in(&mut tag, &mut cx, key)).is_some()
-    }
-
-    /// Stores `val` under the domain key `key`, handing back the value it
-    /// replaces: `insert` for a domain key. The map comes back freshly
-    /// branded, as from `insert`.
-    forall C where HashIn[K, C].
-    fn insert_in(self, tag: Exclusive!['k], &mut cx: C, key: K, val: V) -> exists '2. (Exclusive!['2], HashMap![K, V, '2], Option[V]) {
-        let { alloc: a, back: bk, buckets: r, bucket_count: bc, len: n, seed } = self;
-        let (base, m) = r.into_parts();
-        let h = hash_key_in[K, C](&mut cx, seed, key);
-        let s = unsafe offset(base, (h as usize) % bc);
-        let head = unsafe *s;
-        let (new_head, found, is_new) = unsafe put_chain_in[K, V, C](&mut cx, head, key, val);
-        unsafe *s = new_head;
-        let new_len = if is_new { n + 1usize } else { n };
-        let should_resize = is_new && new_len > bc * 3usize / 4usize;
-        let rg = bk.resume(tag);
-        let u0 = a.release(rg);
-        let (u1, new_bc) = if should_resize {
-            unsafe resize_in[K, V, C](&mut cx, seed, u0, base, bc)
-        } else {
-            (u0, bc)
-        };
-        // `adopt`'s obligation: `alloc_buckets` writes the null entry to every
-        // one of the (at least 8) slots, so the block holds initialized `*Entry`s.
-        let exists 'open1. (a2, rg2) = unsafe Allocation!::adopt[*Entry[K, V]](u1);
-        let (tag2, r2, bk2) = rg2.share();
-        pack 'open1. (tag2, HashMap!.{ alloc: a2, back: bk2, buckets: r2, bucket_count: new_bc, len: new_len, seed }, found)
-    }
-
-    /// Removes a domain key's entry, handing back its value: `remove` for a
-    /// domain key. The entry's
-    /// storage is freed, so the map comes back freshly branded, as from
-    /// `remove`, and no `Ref` from `get_in` survives the call.
-    forall C where HashIn[K, C].
-    fn remove_in(self, tag: Exclusive!['k], &mut cx: C, key: K) -> exists '2. (Exclusive!['2], HashMap![K, V, '2], Option[V]) {
-        let { alloc: a, back: bk, buckets: r, bucket_count: bc, len: n, seed } = self;
-        let (base, m) = r.into_parts();
-        let h = hash_key_in[K, C](&mut cx, seed, key);
-        let s = unsafe offset(base, (h as usize) % bc);
-        let head = unsafe *s;
-        let (new_head, found, removed) = unsafe take_chain_in[K, V, C](&mut cx, head, key);
-        unsafe *s = new_head;
-        let new_len = if removed { n - 1usize } else { n };
-        let rg = bk.resume(tag);
-        let u0 = a.release(rg);
-        // `adopt`'s obligation: `alloc_buckets` writes the null entry to every
-        // one of the (at least 8) slots, so the block holds initialized `*Entry`s.
-        let exists 'open1. (a2, rg2) = unsafe Allocation!::adopt[*Entry[K, V]](u0);
-        let (tag2, r2, bk2) = rg2.share();
-        pack 'open1. (tag2, HashMap!.{ alloc: a2, back: bk2, buckets: r2, bucket_count: bc, len: new_len, seed }, found)
-    }
-}
-
-forall K, V, 'k where Hash[K], Eq[K, K], Sized[K], Sized[V].
-impl HashMap![K, V, 'k] {
-    /// Whether `key` is in the map.
-    fn contains(&mut self, &mut tag: Exclusive!['k], &mut key: K) -> bool {
-        (&mut self.get(&mut tag, &mut key)).is_some()
-    }
-
-    /// The value stored under `key`, if any.
-    fn get(&mut self, &mut tag: Exclusive!['k], &mut key: K) -> Option[Ref[V, 'k]] {
-        let { alloc: a, back: bk, buckets: r, bucket_count: bc, len: n, seed } = self;
-        let (base, m) = r.into_parts();
-        let idx = (hash_key[K](seed, &key) as usize) % bc;
+        let idx = (hash_key[Q, C](&cx, seed, &probe) as usize) % bc;
         let head = unsafe *(unsafe offset(base, idx));
-        let found_vp = unsafe find_chain[K, V](head, &mut key);
+        let found_vp = unsafe find_chain[K, V, Q, C](&cx, head, &probe);
         let found: Option[Ref[V, 'k]] = match found_vp {
             Some(vp) => Option::Some.(unsafe Ref::from_raw(vp, m)),
             None => Option::None,
@@ -651,22 +478,22 @@ impl HashMap![K, V, 'k] {
     /// Stores `val` under `key`. When `key` was already present, the entry
     /// takes `key` and `val`, and the stored key and value come back. The
     /// bucket array may move, so the map comes back freshly branded.
-    fn insert(self, tag: Exclusive!['k], key: K, val: V) -> exists '2. (Exclusive!['2], HashMap![K, V, '2], Option[(K, V)]) {
+    forall C where Hash[K, C], Eq[K, K, C].
+    fn insert(self, tag: Exclusive!['k], &cx: C, key: K, val: V) -> exists '2. (Exclusive!['2], HashMap![K, V, '2], Option[(K, V)]) {
         let { alloc: a, back: bk, buckets: r, bucket_count: bc, len: n, seed } = self;
         let (base, m) = r.into_parts();
-        let mut key = key;
-        let idx = (hash_key[K](seed, &key) as usize) % bc;
+        let idx = (hash_key[K, C](&cx, seed, &key) as usize) % bc;
         let key_ptr = unsafe alloc_one[K](key);
         let s = unsafe offset(base, idx);
         let head = unsafe *s;
-        let (new_head, found, is_new) = unsafe put_chain[K, V](head, key_ptr, val);
+        let (new_head, found, is_new) = unsafe put_chain[K, V, C](&cx, head, key_ptr, val);
         unsafe *s = new_head;
         let new_len = if is_new { n + 1usize } else { n };
         let should_resize = is_new && new_len > bc * 3usize / 4usize;
         let rg = bk.resume(tag);
         let u0 = a.release(rg);
         let (u1, new_bc) = if should_resize {
-            unsafe resize_hashed[K, V](seed, u0, base, bc)
+            unsafe resize[K, V, C](&cx, seed, u0, base, bc)
         } else {
             (u0, bc)
         };
@@ -677,15 +504,17 @@ impl HashMap![K, V, 'k] {
         pack 'open1. (tag2, HashMap!.{ alloc: a2, back: bk2, buckets: r2, bucket_count: new_bc, len: new_len, seed }, found)
     }
 
-    /// Removes the entry stored under `key`, handing back its stored key and
-    /// value.
-    fn remove(self, tag: Exclusive!['k], &mut key: K) -> exists '2. (Exclusive!['2], HashMap![K, V, '2], Option[(K, V)]) {
+    /// Removes the entry of the key `probe` stands for, handing back its
+    /// stored key and value. The entry's storage is freed, so the map comes
+    /// back freshly branded and no `Ref` from `get` survives the call.
+    forall Q, C where Hash[Q, C], Eq[K, Q, C].
+    fn remove(self, tag: Exclusive!['k], &cx: C, &probe: Q) -> exists '2. (Exclusive!['2], HashMap![K, V, '2], Option[(K, V)]) {
         let { alloc: a, back: bk, buckets: r, bucket_count: bc, len: n, seed } = self;
         let (base, m) = r.into_parts();
-        let idx = (hash_key[K](seed, &key) as usize) % bc;
+        let idx = (hash_key[Q, C](&cx, seed, &probe) as usize) % bc;
         let s = unsafe offset(base, idx);
         let head = unsafe *s;
-        let (new_head, found, removed) = unsafe take_chain[K, V](head, &mut key);
+        let (new_head, found, removed) = unsafe take_chain[K, V, Q, C](&cx, head, &probe);
         unsafe *s = new_head;
         let new_len = if removed { n - 1usize } else { n };
         let rg = bk.resume(tag);
@@ -695,54 +524,6 @@ impl HashMap![K, V, 'k] {
         let exists 'open1. (a2, rg2) = unsafe Allocation!::adopt[*Entry[K, V]](u0);
         let (tag2, r2, bk2) = rg2.share();
         pack 'open1. (tag2, HashMap!.{ alloc: a2, back: bk2, buckets: r2, bucket_count: bc, len: new_len, seed }, found)
-    }
-}
-
-/// Whether the stored key at `k` equals the probe `q`, both read where they
-/// are. Caller: `k` is a live key block nothing else touches during the call.
-forall K, Q where Eq[K, Q], Sized[K].
-unsafe fn key_matches(k: *K, &q: Q) -> bool {
-    Eq[K, Q]::eq(unsafe &*k, &q)
-}
-
-/// `find_chain` by a probe of another type (`Eq[K, Q]`). Caller: `head` is null or the first entry of a chain of live entries the map owns, which nothing else touches during the call.
-/// Used by `HashMap!::find`; not meant for direct use.
-forall K, V, Q where Eq[K, Q], Sized[K].
-unsafe fn find_chain_by(head: *Entry[K, V], &mut probe: Q) -> Option[*V] {
-    let mut cur = head;
-    let mut found: Option[*V] = Option::None;
-    while unsafe (cur as usize) != 0usize {
-        let e = unsafe *cur;
-        let { key: k, val: vp, next: nx } = e;
-        cur = if unsafe key_matches[K, Q](k, &probe) {
-            found = Option::Some.(vp);
-            null()
-        } else {
-            nx
-        };
-    }
-    found
-}
-
-forall K, V, 'k where Sized[K], Sized[V].
-impl HashMap![K, V, 'k] {
-    /// Looks up by a probe of another type that hashes like the stored keys
-    /// and compares equal to the one it stands for -- typically a borrowed
-    /// view of an owned key (`Readable` for `Buffer!`, see `core::borrow`),
-    /// so a lookup needs no owned key. The probe comes back.
-    forall Q where Hash[Q], Eq[K, Q].
-    fn find(&mut self, &mut tag: Exclusive!['k], &mut probe: Q) -> Option[Ref[V, 'k]] {
-        let { alloc: a, back: bk, buckets: r, bucket_count: bc, len: n, seed } = self;
-        let (base, m) = r.into_parts();
-        let idx = (hash_key[Q](seed, &probe) as usize) % bc;
-        let head = unsafe *(unsafe offset(base, idx));
-        let found_vp = unsafe find_chain_by[K, V, Q](head, &mut probe);
-        let found: Option[Ref[V, 'k]] = match found_vp {
-            Some(vp) => Option::Some.(unsafe Ref::from_raw(vp, m)),
-            None => Option::None,
-        };
-        self = HashMap!.{ alloc: a, back: bk, buckets: r, bucket_count: bc, len: n, seed };
-        found
     }
 }
 
@@ -981,40 +762,44 @@ impl OwnedMap![K, V] {
     }
 }
 
-forall K, V where Hash[K], Eq[K, K], Sized[K], Sized[V].
+forall K, V where Sized[K], Sized[V].
 impl OwnedMap![K, V] {
     /// Stores `val` under `key`, handing back the key and value it
-    /// replaces.
-    fn insert(&mut self, key: K, val: V) -> Option[(K, V)] {
+    /// replaces; keys are read through `cx`.
+    forall C where Hash[K, C], Eq[K, K, C].
+    fn insert(&mut self, &cx: C, key: K, val: V) -> Option[(K, V)] {
         let exists 'm. (tag, map) = self.inner;
-        let exists '2. (tag, map, old) = map.insert(tag, key, val);
+        let exists '2. (tag, map, old) = map.insert(tag, &cx, key, val);
         self = OwnedMap!.{ inner: pack '2. (tag, map) };
         old
     }
 
-    /// Removes `key`'s entry, handing back its stored key and value.
-    fn remove(&mut self, &mut key: K) -> Option[(K, V)] {
+    /// Removes the entry of the key `probe` stands for, handing back its
+    /// stored key and value.
+    forall Q, C where Hash[Q, C], Eq[K, Q, C].
+    fn remove(&mut self, &cx: C, &probe: Q) -> Option[(K, V)] {
         let exists 'm. (tag, map) = self.inner;
-        let exists '2. (tag, map, old) = map.remove(tag, &mut key);
+        let exists '2. (tag, map, old) = map.remove(tag, &cx, &probe);
         self = OwnedMap!.{ inner: pack '2. (tag, map) };
         old
     }
 
-    /// Whether `key` is in the map.
-    fn contains(&mut self, &mut key: K) -> bool {
+    /// Whether the key `probe` stands for is in the map.
+    forall Q, C where Hash[Q, C], Eq[K, Q, C].
+    fn contains(&mut self, &cx: C, &probe: Q) -> bool {
         let mut exists 'm. (tag, map) = self.inner;
-        let found = &mut map.contains(&mut tag, &mut key);
+        let found = &mut map.contains(&mut tag, &cx, &probe);
         self = OwnedMap!.{ inner: pack 'm. (tag, map) };
         found
     }
 
-    /// Calls `f` on `key`'s value in place: `f` takes the value and hands it
-    /// back with a result. When the key is absent `f` is dropped uncalled,
-    /// so what it captures must be `Copy`.
-    forall Ret, Env where Copy[Env].
-    fn with(&mut self, &mut key: K, f: closure[Env](V) -> (V, Ret)) -> Option[Ret] {
+    /// Calls `f` on the value of the key `probe` stands for, in place: `f`
+    /// takes the value and hands it back with a result. When the key is
+    /// absent `f` is dropped uncalled, so what it captures must be `Copy`.
+    forall Q, C, Ret, Env where Hash[Q, C], Eq[K, Q, C], Copy[Env].
+    fn with(&mut self, &cx: C, &probe: Q, f: closure[Env](V) -> (V, Ret)) -> Option[Ret] {
         let mut exists 'm. (tag, map) = self.inner;
-        let slot = &mut map.get(&mut tag, &mut key);
+        let slot = &mut map.get(&mut tag, &cx, &probe);
         let (tag, result) = match slot {
             Some(r) => {
                 let ret = r.with(&mut tag, f);
@@ -1026,13 +811,14 @@ impl OwnedMap![K, V] {
         result
     }
 
-    /// Calls `f` on `key`'s value where it lives: `f` gets it through `&`,
-    /// and nothing is copied out or back. When the key is absent `f` is
-    /// dropped uncalled, so what it captures must be `Copy`.
-    forall Ret, Env where Copy[Env].
-    fn update(&mut self, &mut key: K, f: closure[Env](&mut _: V) -> Ret) -> Option[Ret] {
+    /// Calls `f` on the value of the key `probe` stands for, where it lives:
+    /// `f` gets it through `&mut`, and nothing is copied out or back. When
+    /// the key is absent `f` is dropped uncalled, so what it captures must
+    /// be `Copy`.
+    forall Q, C, Ret, Env where Hash[Q, C], Eq[K, Q, C], Copy[Env].
+    fn update(&mut self, &cx: C, &probe: Q, f: closure[Env](&mut _: V) -> Ret) -> Option[Ret] {
         let mut exists 'm. (tag, map) = self.inner;
-        let slot = &mut map.get(&mut tag, &mut key);
+        let slot = &mut map.get(&mut tag, &cx, &probe);
         let (tag, result) = match slot {
             Some(r) => {
                 let ret = r.update(&mut tag, f);
@@ -1044,56 +830,16 @@ impl OwnedMap![K, V] {
         result
     }
 
-    /// Calls `f` on `key`'s value where it lives, with a context `cx` lent
-    /// beside it: `update`, with the linear values `f` works on, which it
-    /// cannot capture.
-    forall C, Ret, Env where Copy[Env].
-    fn update_in(&mut self, &mut key: K, &mut cx: C, f: closure[Env](&mut _: V, &mut _: C) -> Ret) -> Option[Ret] {
+    /// Calls `f` on the value of the key `probe` stands for, where it lives,
+    /// with a second context `other` lent beside it: `update`, with the
+    /// linear values `f` works on, which it cannot capture.
+    forall Q, C, X, Ret, Env where Hash[Q, C], Eq[K, Q, C], Copy[Env].
+    fn update_in(&mut self, &cx: C, &probe: Q, &mut other: X, f: closure[Env](&mut _: V, &mut _: X) -> Ret) -> Option[Ret] {
         let mut exists 'm. (tag, map) = self.inner;
-        let slot = &mut map.get(&mut tag, &mut key);
+        let slot = &mut map.get(&mut tag, &cx, &probe);
         let (tag, result) = match slot {
             Some(r) => {
-                let ret = r.update_in(&mut tag, &mut cx, f);
-                (tag, Option::Some.(ret))
-            },
-            None => (tag, Option::None),
-        };
-        self = OwnedMap!.{ inner: pack 'm. (tag, map) };
-        result
-    }
-}
-
-forall K, V where Sized[K], Sized[V].
-impl OwnedMap![K, V] {
-    /// Calls `f` on the value of the key `probe` stands for, in place:
-    /// `with`, looked up by a probe of another type that hashes like the
-    /// keys and compares equal to the one it stands for (`HashMap!::find`),
-    /// such as a `core::slice::Readable` view for a `Buffer!` key, so that
-    /// no owned key is built for the lookup. The probe comes back.
-    forall Q, Ret, Env where Hash[Q], Eq[K, Q], Copy[Env].
-    fn find_with(&mut self, &mut probe: Q, f: closure[Env](V) -> (V, Ret)) -> Option[Ret] {
-        let mut exists 'm. (tag, map) = self.inner;
-        let slot = &mut map.find(&mut tag, &mut probe);
-        let (tag, result) = match slot {
-            Some(r) => {
-                let ret = r.with(&mut tag, f);
-                (tag, Option::Some.(ret))
-            },
-            None => (tag, Option::None),
-        };
-        self = OwnedMap!.{ inner: pack 'm. (tag, map) };
-        result
-    }
-
-    /// Calls `f` on the value of the key `probe` stands for, where it
-    /// lives: `update`, looked up by a probe as `find_with` is.
-    forall Q, Ret, Env where Hash[Q], Eq[K, Q], Copy[Env].
-    fn find_update(&mut self, &mut probe: Q, f: closure[Env](&mut _: V) -> Ret) -> Option[Ret] {
-        let mut exists 'm. (tag, map) = self.inner;
-        let slot = &mut map.find(&mut tag, &mut probe);
-        let (tag, result) = match slot {
-            Some(r) => {
-                let ret = r.update(&mut tag, f);
+                let ret = r.update_in(&mut tag, &mut other, f);
                 (tag, Option::Some.(ret))
             },
             None => (tag, Option::None),
@@ -1105,30 +851,12 @@ impl OwnedMap![K, V] {
 
 forall K, V where Copy[V], Sized[K], Sized[V].
 impl OwnedMap![K, V] {
-    /// A copy of the value of the key `probe` stands for, or `None`: `get`,
-    /// looked up by a probe as `find_with` is.
-    forall Q where Hash[Q], Eq[K, Q].
-    fn find(&mut self, &mut probe: Q) -> Option[V] {
+    /// A copy of the value of the key `probe` stands for, or `None` when it
+    /// is absent.
+    forall Q, C where Hash[Q, C], Eq[K, Q, C].
+    fn get(&mut self, &cx: C, &probe: Q) -> Option[V] {
         let mut exists 'm. (tag, map) = self.inner;
-        let slot = &mut map.find(&mut tag, &mut probe);
-        let (tag, value) = match slot {
-            Some(r) => {
-                let value = r.copy(&tag);
-                (tag, Option::Some.(value))
-            },
-            None => (tag, Option::None),
-        };
-        self = OwnedMap!.{ inner: pack 'm. (tag, map) };
-        value
-    }
-}
-
-forall K, V where Hash[K], Eq[K, K], Copy[V], Sized[K], Sized[V].
-impl OwnedMap![K, V] {
-    /// A copy of `key`'s value, or `None` when it is absent.
-    fn get(&mut self, &mut key: K) -> Option[V] {
-        let mut exists 'm. (tag, map) = self.inner;
-        let slot = &mut map.get(&mut tag, &mut key);
+        let slot = &mut map.get(&mut tag, &cx, &probe);
         let (tag, value) = match slot {
             Some(r) => {
                 let value = r.copy(&tag);
@@ -1142,79 +870,11 @@ impl OwnedMap![K, V] {
 
     /// A copy of the value of a key that must be in the map; without it, the
     /// program stops (`core::process::trap`).
-    fn at(&mut self, &mut key: K) -> V {
-        match &mut self.get(&mut key) {
+    forall Q, C where Hash[Q, C], Eq[K, Q, C].
+    fn at(&mut self, &cx: C, &probe: Q) -> V {
+        match &mut self.get(&cx, &probe) {
             Some(v) => v,
             None => trap(),
         }
-    }
-}
-
-forall K, V where Copy[K], Sized[K], Sized[V].
-impl OwnedMap![K, V] {
-    /// Stores `val` under the domain key `key`, handing back the value it
-    /// replaces. This is `insert` for a `Copy` key that points into a
-    /// domain, hashed and compared through that domain's capability `cx`.
-    forall C where HashIn[K, C].
-    fn insert_in(&mut self, &mut cx: C, key: K, val: V) -> Option[V] {
-        let exists 'm. (tag, map) = self.inner;
-        let exists '2. (tag, map, old) = map.insert_in(tag, &mut cx, key, val);
-        self = OwnedMap!.{ inner: pack '2. (tag, map) };
-        old
-    }
-
-    /// Removes a domain key's entry, handing back its value: `remove` for a
-    /// domain key.
-    forall C where HashIn[K, C].
-    fn remove_in(&mut self, &mut cx: C, key: K) -> Option[V] {
-        let exists 'm. (tag, map) = self.inner;
-        let exists '2. (tag, map, old) = map.remove_in(tag, &mut cx, key);
-        self = OwnedMap!.{ inner: pack '2. (tag, map) };
-        old
-    }
-
-    /// Whether a domain key is in the map: `contains` for a domain key.
-    forall C where HashIn[K, C].
-    fn contains_in(&mut self, &mut cx: C, key: K) -> bool {
-        let mut exists 'm. (tag, map) = self.inner;
-        let found = &mut map.contains_in(&mut tag, &mut cx, key);
-        self = OwnedMap!.{ inner: pack 'm. (tag, map) };
-        found
-    }
-
-    /// Calls `f` on a domain key's value in place: `with` for a domain key.
-    forall C, Ret, Env where HashIn[K, C], Copy[Env].
-    fn with_in(&mut self, &mut cx: C, key: K, f: closure[Env](V) -> (V, Ret)) -> Option[Ret] {
-        let mut exists 'm. (tag, map) = self.inner;
-        let slot = &mut map.get_in(&mut tag, &mut cx, key);
-        let (tag, result) = match slot {
-            Some(r) => {
-                let ret = r.with(&mut tag, f);
-                (tag, Option::Some.(ret))
-            },
-            None => (tag, Option::None),
-        };
-        self = OwnedMap!.{ inner: pack 'm. (tag, map) };
-        result
-    }
-}
-
-forall K, V where Copy[K], Copy[V], Sized[K], Sized[V].
-impl OwnedMap![K, V] {
-    /// A copy of a domain key's value, or `None` when it is absent: `get`
-    /// for a domain key.
-    forall C where HashIn[K, C].
-    fn get_in(&mut self, &mut cx: C, key: K) -> Option[V] {
-        let mut exists 'm. (tag, map) = self.inner;
-        let slot = &mut map.get_in(&mut tag, &mut cx, key);
-        let (tag, value) = match slot {
-            Some(r) => {
-                let value = r.copy(&tag);
-                (tag, Option::Some.(value))
-            },
-            None => (tag, Option::None),
-        };
-        self = OwnedMap!.{ inner: pack 'm. (tag, map) };
-        value
     }
 }

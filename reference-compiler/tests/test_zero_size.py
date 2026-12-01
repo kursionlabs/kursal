@@ -130,9 +130,9 @@ class ZeroSizeTests(unittest.TestCase):
                 v.dispose();
                 let (m, seven) = Owned!::new((Marker.{}, 7u32)).into_value();
                 let mut map = OwnedMap!::new[u32, ((), u8)](std::process::hash_seed());
-                let old = &mut map.insert(3u32, ((), 4u8));
-                let mut key = 3u32;
-                let present = &mut map.contains(&mut key);
+                let old = &mut map.insert(&(), 3u32, ((), 4u8));
+                let key = 3u32;
+                let present = &mut map.contains(&(), &key);
                 map.dispose();
                 let mut exists 'a. cx = Domain!::new(std::process::hash_seed());
                 let r = ref_in(&mut cx, ((), 9u32));

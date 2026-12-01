@@ -354,8 +354,9 @@ unsafe fn viewed(&b: Buffer!, brand: Brand['v]) -> Str['v] {
 /// Hashes the buffer's bytes in order.
 ///
 /// A buffer hashes and compares by its contents, so it can key a map.
-instance Hash[Buffer!] {
-    fn hash(&value: Buffer!, state: HashState) -> HashState {
+forall C.
+instance Hash[Buffer!, C] {
+    fn hash(&cx: C, &value: Buffer!, state: HashState) -> HashState {
         let exists 'v. (brand, tag) = Exclusive!::fresh();
         let state = hash_bytes(&tag, unsafe viewed(&value, brand), state);
         tag.dispose();
@@ -364,8 +365,9 @@ instance Hash[Buffer!] {
 }
 
 /// Byte equality of two buffers.
-instance Eq[Buffer!, Buffer!] {
-    fn eq(&a: Buffer!, &b: Buffer!) -> bool {
+forall C.
+instance Eq[Buffer!, Buffer!, C] {
+    fn eq(&cx: C, &a: Buffer!, &b: Buffer!) -> bool {
         let exists 'v. (brand, tag) = Exclusive!::fresh();
         let same = bytes_eq_within(&tag, unsafe viewed(&a, brand), unsafe viewed(&b, brand));
         tag.dispose();
@@ -373,12 +375,25 @@ instance Eq[Buffer!, Buffer!] {
     }
 }
 
+/// A buffer equals text with the same bytes, read through `cx`, which lets
+/// a map keyed by `Buffer!` be searched with text (`HashMap!::get`): text
+/// hashes as a buffer of its bytes does.
+forall C, 't where ReadBytes[C, Str['t]].
+instance Eq[Buffer!, Str['t], C] {
+    fn eq(&cx: C, &a: Buffer!, &b: Str['t]) -> bool {
+        let exists 'v. (brand, tag) = Exclusive!::fresh();
+        let same = bytes_eq(&tag, unsafe viewed(&a, brand), &cx, b);
+        tag.dispose();
+        same
+    }
+}
+
 /// A buffer equals a borrowed view with the same bytes, which lets a map
-/// keyed by `Buffer!` be searched with a view (`HashMap!::find`). The two
+/// keyed by `Buffer!` be searched with a view (`HashMap!::get`). The two
 /// `Hash` instances agree: both hash the bytes in order.
-forall C, S where ReadBytes[C, S], Copy[S].
-instance Eq[Buffer!, Readable[C, S]] {
-    fn eq(&a: Buffer!, &b: Readable[C, S]) -> bool {
+forall C, S, X where ReadBytes[C, S], Copy[S].
+instance Eq[Buffer!, Readable[C, S], X] {
+    fn eq(&cx: X, &a: Buffer!, &b: Readable[C, S]) -> bool {
         let exists 'v. (brand, tag) = Exclusive!::fresh();
         let same = bytes_eq(&tag, unsafe viewed(&a, brand), &b.cap, b.bytes);
         tag.dispose();

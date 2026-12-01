@@ -112,14 +112,14 @@ impl Promotion['k] {
         while going {
             name = Buffer!::new().put("%#contents").put(self.serial.copy(&cx)).save(&mut cx);
             self.serial.set(&mut cx, self.serial.copy(&cx) + 1u64);
-            going = self.taken.contains(&mut cx, name);
+            going = self.taken.contains(&cx, name);
         }
         self.taken.insert(&mut cx, name);
         name
     }
 
     fn restricted(self, &mut cx: Domain!['k], path: Str['k]) -> bool {
-        self.roots.contains(&mut cx, root_of(&mut cx, path))
+        self.roots.contains(&cx, root_of(&mut cx, path))
     }
 
     fn unsupported(self, &mut cx: Domain!['k], path: Str['k]) -> ! {
@@ -128,14 +128,14 @@ impl Promotion['k] {
     }
 
     fn expose(self, &mut cx: Domain!['k], path: Str['k]) {
-        if self.path_types.contains(&mut cx, path) {
+        if self.path_types.contains(&cx, path) {
             return;
         }
         let parent = parent_of(&mut cx, path);
         self.expose(&mut cx, parent);
-        if !self.shapes.contains(&mut cx, parent) {
+        if !self.shapes.contains(&cx, parent) {
             let fields: ArenaVec[Binding['k], 'k] = ArenaVec::new(&mut cx);
-            let shape = self.types.shape(&mut cx, self.path_types.at(&mut cx, parent), self.fun.home);
+            let shape = self.types.shape(&mut cx, self.path_types.at(&cx, parent), self.fun.home);
             match shape {
                 Enum(variants) => {
                     let label = last_segment(&mut cx, path);
@@ -148,7 +148,7 @@ impl Promotion['k] {
                         }
                         k = k + 1usize;
                     }
-                    if self.path_types.contains(&mut cx, path) {
+                    if self.path_types.contains(&cx, path) {
                         return;
                     }
                 },
@@ -181,13 +181,13 @@ impl Promotion['k] {
             }
             self.shapes.insert(&mut cx, parent, children);
         }
-        if !self.path_types.contains(&mut cx, path) {
+        if !self.path_types.contains(&cx, path) {
             self.unsupported(&mut cx, path);
         }
     }
 
     fn is_sum(self, &mut cx: Domain!['k], path: Str['k]) -> bool {
-        match self.types.shape(&mut cx, self.path_types.at(&mut cx, path), self.fun.home) {
+        match self.types.shape(&mut cx, self.path_types.at(&cx, path), self.fun.home) {
             Enum(_variants) => true,
             _ => false,
         }
@@ -207,7 +207,7 @@ impl Promotion['k] {
             k = k + 1usize;
         }
         self.expose(&mut cx, path);
-        let refined = self.refined.at(&mut cx, block.label);
+        let refined = self.refined.at(&cx, block.label);
         k = 0usize;
         while k < block.known.len(&cx) {
             if block.known.at(&cx, k).path.eq(&cx, path) {
@@ -241,17 +241,17 @@ impl Promotion['k] {
         while c < self.fun.blocks.len(&cx) {
             match self.fun.blocks.at(&cx, c).term {
                 Jmp(e, _p) => {
-                    entries.insert(&mut cx, e.target, entries.get_or(&mut cx, e.target, 0usize) + 1usize);
+                    entries.insert(&mut cx, e.target, entries.get_or(&cx, e.target, 0usize) + 1usize);
                 },
                 Jnz(_c, a, other, _p) => {
-                    entries.insert(&mut cx, a.target, entries.get_or(&mut cx, a.target, 0usize) + 1usize);
-                    entries.insert(&mut cx, other.target, entries.get_or(&mut cx, other.target, 0usize) + 1usize);
+                    entries.insert(&mut cx, a.target, entries.get_or(&cx, a.target, 0usize) + 1usize);
+                    entries.insert(&mut cx, other.target, entries.get_or(&cx, other.target, 0usize) + 1usize);
                 },
                 Switch(_s, _t, arms, _p) => {
                     let mut k = 0usize;
                     while k < arms.len(&cx) {
                         let target = arms.at(&cx, k).edge.target;
-                        entries.insert(&mut cx, target, entries.get_or(&mut cx, target, 0usize) + 1usize);
+                        entries.insert(&mut cx, target, entries.get_or(&cx, target, 0usize) + 1usize);
                         k = k + 1usize;
                     }
                 },
@@ -304,7 +304,7 @@ impl Promotion['k] {
                     let mut k = 0usize;
                     while k < arms.len(&cx) {
                         let target = arms.at(&cx, k).edge.target;
-                        if entries.get_or(&mut cx, target, 0usize) != 1usize || target.eq(&cx, block.label) {
+                        if entries.get_or(&cx, target, 0usize) != 1usize || target.eq(&cx, block.label) {
                             self.unsupported(&mut cx, s);
                         }
                         self.arms.insert(&mut cx, target, (s, arms.at(&cx, k).variant));
@@ -333,21 +333,21 @@ impl Promotion['k] {
 
     // Puts `path` among the contents whole, building it from its parts or its variant's payload.
     fn materialize(self, &mut cx: Domain!['k], w: Rewrite['k], path: Str['k]) {
-        if !w.contents.contains(&mut cx, path) {
+        if !w.contents.contains(&cx, path) {
             let made = self.extract(&mut cx, w, path, false);
             w.contents.insert(&mut cx, path, made);
         }
     }
 
     fn read(self, &mut cx: Domain!['k], w: Rewrite['k], path: Str['k]) -> Str['k] {
-        match w.contents.get(&mut cx, path) {
+        match w.contents.get(&cx, path) {
             Some(v) => v,
             None => self.r.fail(&mut cx, Buffer!::new().put("locally branded value '").write(&cx, place_name(&mut cx, path)).put("' is unavailable").save(&mut cx), self.fun.pos),
         }
     }
 
     fn install(self, &mut cx: Domain!['k], w: Rewrite['k], path: Str['k], operand: Str['k]) {
-        match self.shapes.get(&mut cx, path) {
+        match self.shapes.get(&cx, path) {
             Some(children) => {
                 let names: ArenaVec[Str['k], 'k] = ArenaVec::new(&mut cx);
                 let mut k = 0usize;
@@ -355,7 +355,7 @@ impl Promotion['k] {
                     names.push(&mut cx, self.fresh(&mut cx));
                     k = k + 1usize;
                 }
-                w.instructions.push(&mut cx, instr(&mut cx, names, "destruct", ArenaVec::one(&mut cx, operand), Option::Some.(self.path_types.at(&mut cx, path)), self.fun.pos));
+                w.instructions.push(&mut cx, instr(&mut cx, names, "destruct", ArenaVec::one(&mut cx, operand), Option::Some.(self.path_types.at(&cx, path)), self.fun.pos));
                 k = 0usize;
                 while k < children.len(&cx) {
                     self.install(&mut cx, w, children.at(&cx, k).name, names.at(&cx, k));
@@ -367,7 +367,7 @@ impl Promotion['k] {
     }
 
     fn extract(self, &mut cx: Domain!['k], w: Rewrite['k], path: Str['k], copy: bool) -> Str['k] {
-        match self.shapes.get(&mut cx, path) {
+        match self.shapes.get(&cx, path) {
             Some(children) => {
                 let names: ArenaVec[Str['k], 'k] = ArenaVec::new(&mut cx);
                 let mut k = 0usize;
@@ -376,16 +376,16 @@ impl Promotion['k] {
                     k = k + 1usize;
                 }
                 let name = self.fresh(&mut cx);
-                w.instructions.push(&mut cx, instr(&mut cx, ArenaVec::one(&mut cx, name), "construct", names, Option::Some.(self.path_types.at(&mut cx, path)), self.fun.pos));
+                w.instructions.push(&mut cx, instr(&mut cx, ArenaVec::one(&mut cx, name), "construct", names, Option::Some.(self.path_types.at(&cx, path)), self.fun.pos));
                 name
             },
             None => {
-                if !w.contents.contains(&mut cx, path) && w.known.contains(&mut cx, path) {
-                    let variant = w.known.at(&mut cx, path);
+                if !w.contents.contains(&cx, path) && w.known.contains(&cx, path) {
+                    let variant = w.known.at(&cx, path);
                     let inner = self.extract(&mut cx, w, child_of(&mut cx, path, variant), copy);
                     let name = self.fresh(&mut cx);
                     w.instructions.push(&mut cx, Instr.{ lhs: ArenaVec::one(&mut cx, name), op: Str::from_static(&mut cx, "construct_variant"),
-                        args: ArenaVec::one(&mut cx, inner), ty: Option::Some.(self.path_types.at(&mut cx, path)), tys: ArenaVec::new(&mut cx),
+                        args: ArenaVec::one(&mut cx, inner), ty: Option::Some.(self.path_types.at(&cx, path)), tys: ArenaVec::new(&mut cx),
                         lit: Option::Some.(variant), is_unsafe: false, binders: ArenaVec::new(&mut cx), pos: self.fun.pos });
                     if !copy {
                         w.known.remove(&mut cx, path);
@@ -407,9 +407,9 @@ impl Promotion['k] {
     fn value(self, &mut cx: Domain!['k], w: Rewrite['k], name: Str['k]) -> Str['k] {
         if name.starts_with(&cx, Str::from_static(&mut cx, "&*")) {
             let inner = name.skip(2usize);
-            return Buffer!::new().put("&*").write(&cx, w.aliases.get_or(&mut cx, inner, inner)).save(&mut cx);
+            return Buffer!::new().put("&*").write(&cx, w.aliases.get_or(&cx, inner, inner)).save(&mut cx);
         }
-        w.aliases.get_or(&mut cx, name, name)
+        w.aliases.get_or(&cx, name, name)
     }
 
     // The callee's parameters lent shared, by index among the call's operands.
@@ -417,7 +417,7 @@ impl Promotion['k] {
         let program = self.types.program;
         let callee = ins.args.at(&cx, 0usize);
         if ins.op.is(&cx, "trait_call") {
-            let t = program.traits.at(&mut cx, callee);
+            let t = program.traits.at(&cx, callee);
             let mut m = 0usize;
             while m < t.methods.len(&cx) {
                 if t.methods.at(&cx, m).name.eq(&cx, ins.args.at(&cx, 1usize)) {
@@ -428,12 +428,12 @@ impl Promotion['k] {
             return ArenaVec::new(&mut cx);
         }
         if indirect {
-            return match self.value_types.at(&mut cx, callee) {
+            return match self.value_types.at(&cx, callee) {
                 Fn(f) => f.shared,
                 _ => ArenaVec::new(&mut cx),
             };
         }
-        match program.funs.get(&mut cx, callee) {
+        match program.funs.get(&cx, callee) {
             Some(target) => target.shared,
             None => ArenaVec::new(&mut cx),
         }
@@ -443,7 +443,7 @@ impl Promotion['k] {
         let program = self.types.program;
         let callee = ins.args.at(&cx, 0usize);
         let (names, types) = if ins.op.is(&cx, "trait_call") {
-            let t = program.traits.at(&mut cx, callee);
+            let t = program.traits.at(&cx, callee);
             let mut found: Option[C::Method['k]] = Option::None;
             let mut m = 0usize;
             while found.is_none() && m < t.methods.len(&cx) {
@@ -458,16 +458,16 @@ impl Promotion['k] {
             };
             (t.params, method.ptypes)
         } else if indirect {
-            return match self.value_types.at(&mut cx, callee) {
+            return match self.value_types.at(&cx, callee) {
                 Fn(f) => f.params,
                 _ => self.r.fail(&mut cx, Str::from_static(&mut cx, "internal error: an indirect callee is not a function"), ins.pos),
             };
         } else {
-            match program.externs.get(&mut cx, callee) {
+            match program.externs.get(&cx, callee) {
                 Some(x) => return x.ptypes,
                 None => (),
             };
-            let target = program.funs.at(&mut cx, callee);
+            let target = program.funs.at(&cx, callee);
             let names: ArenaVec[Str['k], 'k] = ArenaVec::new(&mut cx);
             let mut k = 0usize;
             while k < target.params.len(&cx) {
@@ -517,7 +517,7 @@ impl Promotion['k] {
             let mut j = k + 1usize;
             while j < paths.len(&cx) {
                 let (b, q) = paths.at(&cx, j);
-                if overlap(&mut cx, p, q) && !(shared.contains(&mut cx, a) && shared.contains(&mut cx, b)) {
+                if overlap(&mut cx, p, q) && !(shared.contains(&cx, a) && shared.contains(&cx, b)) {
                     self.r.fail(&mut cx, Str::from_static(&mut cx, "lent places overlap"), ins.pos);
                 }
                 j = j + 1usize;
@@ -525,7 +525,7 @@ impl Promotion['k] {
             k = k + 1usize;
         }
         let ptypes = self.param_types(&mut cx, ins, indirect);
-        let result = self.value_types.at(&mut cx, ins.lhs.at(&cx, 0usize));
+        let result = self.value_types.at(&cx, ins.lhs.at(&cx, 0usize));
         let generic = self.params.clone(&mut cx);
         k = 0usize;
         while k < w.brands.len(&cx) {
@@ -533,7 +533,7 @@ impl Promotion['k] {
             k = k + 1usize;
         }
         let mut name = Buffer!::new().write(&cx, self.fun.name).put("#lend").write(&cx, self.fresh(&mut cx).skip(1usize)).save(&mut cx);
-        while self.types.program.funs.contains(&mut cx, name) {
+        while self.types.program.funs.contains(&cx, name) {
             name = Buffer!::new().write(&cx, name).put("_").save(&mut cx);
         }
         let argument_names: ArenaVec[Str['k], 'k] = ArenaVec::new(&mut cx);
@@ -558,7 +558,7 @@ impl Promotion['k] {
         }
         let mut head = ins.args.slice(&mut cx, 0usize, offset);
         if indirect {
-            bindings.insert(&mut cx, 0usize, Binding.{ name: Str::from_static(&mut cx, "%callee"), ty: self.value_types.at(&mut cx, ins.args.at(&cx, 0usize)) });
+            bindings.insert(&mut cx, 0usize, Binding.{ name: Str::from_static(&mut cx, "%callee"), ty: self.value_types.at(&cx, ins.args.at(&cx, 0usize)) });
             actuals.insert(&mut cx, 0usize, ins.args.at(&cx, 0usize));
             head = ArenaVec::one(&mut cx, Str::from_static(&mut cx, "%callee"));
         }
@@ -657,7 +657,7 @@ impl Promotion['k] {
     }
 
     fn edge(self, &mut cx: Domain!['k], w: Rewrite['k], incoming: ArenaMap[Str['k], ArenaMap[Str['k], Str['k], 'k], 'k], e: Edge['k]) {
-        let needed = incoming.at(&mut cx, e.target);
+        let needed = incoming.at(&cx, e.target);
         let mut m = 0usize;
         while m < needed.positions(&cx) {
             match needed.key_at(&cx, m) {
@@ -671,7 +671,7 @@ impl Promotion['k] {
             e.args.set(&mut cx, k, self.value(&mut cx, w, e.args.at(&cx, k)));
             k = k + 1usize;
         }
-        let wanted = incoming.at(&mut cx, e.target);
+        let wanted = incoming.at(&cx, e.target);
         k = 0usize;
         while k < wanted.positions(&cx) {
             match wanted.key_at(&cx, k) {
@@ -684,9 +684,9 @@ impl Promotion['k] {
 
     fn rewrite(self, &mut cx: Domain!['k], b: usize, incoming: ArenaMap[Str['k], ArenaMap[Str['k], Str['k], 'k], 'k]) {
         let block = self.fun.blocks.at(&cx, b);
-        let w = Rewrite.{ contents: incoming.at(&mut cx, block.label).clone(&mut cx), known: self.refined.at(&mut cx, block.label).clone(&mut cx), aliases: ArenaMap::new(&mut cx),
+        let w = Rewrite.{ contents: incoming.at(&cx, block.label).clone(&mut cx), known: self.refined.at(&cx, block.label).clone(&mut cx), aliases: ArenaMap::new(&mut cx),
             instructions: ArenaVec::new(&mut cx), brands: block.brands.clone(&mut cx) };
-        match self.payloads.get(&mut cx, block.label) {
+        match self.payloads.get(&cx, block.label) {
             Some(found) => {
                 let (path, name) = found;
                 self.install(&mut cx, w, path, name);
@@ -710,13 +710,13 @@ impl Promotion['k] {
                 self.install(&mut cx, w, first, ins.args.at(&cx, 1usize));
                 w.instructions.push(&mut cx, instr(&mut cx, ins.lhs, "construct", ArenaVec::new(&mut cx), Option::Some.(C::unit(&mut cx)), ins.pos));
             } else if (ins.op.is(&cx, "load") || ins.op.is(&cx, "destruct")) && self.restricted(&mut cx, first) {
-                let operand = self.extract(&mut cx, w, first, self.types.is_copy(&mut cx, self.path_types.at(&mut cx, first), self.kinds));
+                let operand = self.extract(&mut cx, w, first, self.types.is_copy(&mut cx, self.path_types.at(&cx, first), self.kinds));
                 if ins.op.is(&cx, "destruct") {
                     let { args: _old, ..rest } = ins;
                     w.instructions.push(&mut cx, Instr.{ args: ArenaVec::one(&mut cx, operand), ..rest });
                 } else {
                     w.aliases.insert(&mut cx, ins.lhs.at(&cx, 0usize), operand);
-                    self.value_types.insert(&mut cx, operand, self.path_types.at(&mut cx, first));
+                    self.value_types.insert(&mut cx, operand, self.path_types.at(&cx, first));
                 }
             } else if (ins.op.is(&cx, "call") || ins.op.is(&cx, "trait_call")) && self.any_restricted(&mut cx, ins.args) {
                 self.adapt_call(&mut cx, w, ins);
@@ -806,7 +806,7 @@ fn promote_locals(&mut cx: Domain!['k], fun: Fun['k], types: Types['k], params: 
         let mut k = 0usize;
         let mut outside = false;
         while k < brands.len(&cx) {
-            outside = outside || !allowed.contains(&mut cx, brands.at(&cx, k));
+            outside = outside || !allowed.contains(&cx, brands.at(&cx, k));
             k = k + 1usize;
         }
         if outside {
@@ -847,8 +847,8 @@ fn promote_locals(&mut cx: Domain!['k], fun: Fun['k], types: Types['k], params: 
     let paths = p.path_types.keys(&mut cx);
     i = 0usize;
     while i < paths.len(&cx) {
-        if !p.shapes.contains(&mut cx, paths.at(&cx, i)) && !p.under_sum(&mut cx, paths.at(&cx, i)) {
-            leaves.insert(&mut cx, paths.at(&cx, i), p.path_types.at(&mut cx, paths.at(&cx, i)));
+        if !p.shapes.contains(&cx, paths.at(&cx, i)) && !p.under_sum(&mut cx, paths.at(&cx, i)) {
+            leaves.insert(&mut cx, paths.at(&cx, i), p.path_types.at(&cx, paths.at(&cx, i)));
         }
         i = i + 1usize;
     }
@@ -859,14 +859,14 @@ fn promote_locals(&mut cx: Domain!['k], fun: Fun['k], types: Types['k], params: 
         let block = fun.blocks.at(&cx, i);
         // the leaves the block holds: an enum known to hold a variant by its payload
         let held = leaves.clone(&mut cx);
-        let refined = p.refined.at(&mut cx, block.label);
+        let refined = p.refined.at(&cx, block.label);
         let mut r = 0usize;
         while r < refined.positions(&cx) {
             match refined.key_at(&cx, r) {
-                Some(q) => if held.contains(&mut cx, q) {
+                Some(q) => if held.contains(&cx, q) {
                     held.remove(&mut cx, q);
-                    let payload = child_of(&mut cx, q, refined.at(&mut cx, q));
-                    held.insert(&mut cx, payload, p.path_types.at(&mut cx, payload));
+                    let payload = child_of(&mut cx, q, refined.at(&cx, q));
+                    held.insert(&mut cx, payload, p.path_types.at(&cx, payload));
                 },
                 None => (),
             };
@@ -887,10 +887,10 @@ fn promote_locals(&mut cx: Domain!['k], fun: Fun['k], types: Types['k], params: 
                 k = k + 1usize;
             }
         }
-        match p.arms.get(&mut cx, block.label) {
+        match p.arms.get(&cx, block.label) {
             Some(arm) => {
                 let (q, variant) = arm;
-                let knows = match refined.get(&mut cx, q) {
+                let knows = match refined.get(&cx, q) {
                     Some(v) => v.eq(&cx, variant),
                     None => false,
                 };
@@ -903,14 +903,14 @@ fn promote_locals(&mut cx: Domain!['k], fun: Fun['k], types: Types['k], params: 
                     None => p.fresh(&mut cx),
                 };
                 p.payloads.insert(&mut cx, block.label, (payload, name));
-                block.params.insert(&mut cx, 0usize, Binding.{ name, ty: p.path_types.at(&mut cx, payload) });
+                block.params.insert(&mut cx, 0usize, Binding.{ name, ty: p.path_types.at(&cx, payload) });
             },
             None => (),
         };
         let mut t = 0usize;
         while t < contents.positions(&cx) {
             match contents.key_at(&cx, t) {
-                Some(leaf) => block.params.push(&mut cx, Binding.{ name: contents.at(&mut cx, leaf), ty: held.at(&mut cx, leaf) }),
+                Some(leaf) => block.params.push(&mut cx, Binding.{ name: contents.at(&cx, leaf), ty: held.at(&cx, leaf) }),
                 None => (),
             };
             t = t + 1usize;
@@ -926,7 +926,7 @@ fn promote_locals(&mut cx: Domain!['k], fun: Fun['k], types: Types['k], params: 
     let kept: ArenaVec[Binding['k], 'k] = ArenaVec::new(&mut cx);
     i = 0usize;
     while i < fun.locals.len(&cx) {
-        if !roots.contains(&mut cx, fun.locals.at(&cx, i).name) {
+        if !roots.contains(&cx, fun.locals.at(&cx, i).name) {
             kept.push(&mut cx, fun.locals.at(&cx, i));
         }
         i = i + 1usize;

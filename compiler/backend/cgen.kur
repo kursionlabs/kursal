@@ -331,13 +331,13 @@ forall 'k.
 fn allocate(&mut cx: Domain!['k], base: Str['k], pool: Pool['k]) -> Str['k] {
     let start = if is_digit(base.byte_or_zero(&cx, 0usize)) { Buffer!::new().put("k_").write(&cx, base).save(&mut cx) } else { base };
     let mut name = start;
-    if pool.taken.contains(&mut cx, name) {
-        let mut index = pool.last.get_or(&mut cx, start, 0usize);
+    if pool.taken.contains(&cx, name) {
+        let mut index = pool.last.get_or(&cx, start, 0usize);
         let mut going = true;
         while going {
             index = index + 1usize;
             name = f"{start}_{index}".write(&mut cx, Buffer!::new()).save(&mut cx);
-            going = pool.taken.contains(&mut cx, name);
+            going = pool.taken.contains(&cx, name);
         }
         pool.last.insert(&mut cx, start, index);
     }
@@ -687,7 +687,7 @@ impl Backend['k] {
         let groups = program.instances.keys(&mut cx);
         let mut g = 0usize;
         while g < groups.len(&cx) {
-            let insts = program.instances.at(&mut cx, groups.at(&cx, g));
+            let insts = program.instances.at(&cx, groups.at(&cx, g));
             let mut i = 0usize;
             while i < insts.len(&cx) {
                 let inst = insts.at(&cx, i);
@@ -788,7 +788,7 @@ impl Backend['k] {
 
     // `readable(name)`, made once per name.
     fn readable(self, &mut cx: Domain!['k], name: Str['k]) -> Str['k] {
-        match self.readables.get(&mut cx, name) {
+        match self.readables.get(&cx, name) {
             Some(known) => known,
             None => {
                 let made = readable(&mut cx, name);
@@ -804,7 +804,7 @@ impl Backend['k] {
 
     // The C type of `ty`; through a pointer, an aggregate needs only its name.
     fn ctype(self, &mut cx: Domain!['k], ty: Type['k], defined: bool) -> Str['k] {
-        match self.ctypes.get(&mut cx, ty) {
+        match self.ctypes.get(&cx, ty) {
             Some(known) => return known,
             None => (),
         }
@@ -834,14 +834,14 @@ impl Backend['k] {
             },
             _ => (),
         };
-        if !self.names.contains(&mut cx, ty) {
+        if !self.names.contains(&cx, ty) {
             self.register(&mut cx, ty);
         }
-        let key = self.represented.get_or(&mut cx, ty, ty);
-        if defined && self.pending.contains(&mut cx, key) {
+        let key = self.represented.get_or(&cx, ty, ty);
+        if defined && self.pending.contains(&cx, key) {
             self.define(&mut cx, key);
         }
-        self.names.at(&mut cx, ty)
+        self.names.at(&cx, ty)
     }
 
     fn c(self, &mut cx: Domain!['k], ty: Type['k]) -> Str['k] {
@@ -882,7 +882,7 @@ impl Backend['k] {
                 while k < f.params.len(&cx) {
                     let ct = self.ctype(&mut cx, f.params.at(&cx, k), false);
                     if !ct.is(&cx, "void") {
-                        params.push(&mut cx, Buffer!::new().write(&cx, ct).put(pointer_to(f.places.contains(&mut cx, k), f.shared.contains(&mut cx, k))).save(&mut cx));
+                        params.push(&mut cx, Buffer!::new().write(&cx, ct).put(pointer_to(f.places.contains(&cx, k), f.shared.contains(&cx, k))).save(&mut cx));
                     }
                     k = k + 1usize;
                 }
@@ -907,7 +907,7 @@ impl Backend['k] {
     }
 
     fn define(self, &mut cx: Domain!['k], ty: Type['k]) {
-        let s = self.pending.at(&mut cx, ty);
+        let s = self.pending.at(&cx, ty);
         self.pending.remove(&mut cx, ty);
         let body = match s {
             Array(elem, length) => Buffer!::new().write(&cx, self.c(&mut cx, elem.copy(&cx))).put(" items[").put(length).put("];").save(&mut cx),
@@ -942,7 +942,7 @@ impl Backend['k] {
                 parts.join(&mut cx, " ")
             },
         };
-        self.defs.push(&mut cx, Buffer!::new().put("struct ").write(&cx, self.names.at(&mut cx, ty)).put(" { ").write(&cx, body).put(" };").save(&mut cx));
+        self.defs.push(&mut cx, Buffer!::new().put("struct ").write(&cx, self.names.at(&cx, ty)).put(" { ").write(&cx, body).put(" };").save(&mut cx));
     }
 
     // (C member, component type) of a struct or tuple shape, in order.
@@ -1005,10 +1005,10 @@ impl Backend['k] {
 
     fn component(self, &mut cx: Domain!['k], name: Str['k], prefix: Str['k]) -> Str['k] {
         let key = (prefix, name);
-        if !self.component_names.contains(&mut cx, key) {
+        if !self.component_names.contains(&cx, key) {
             self.component_names.insert(&mut cx, key, allocate(&mut cx, Buffer!::new().write(&cx, prefix).put("_").write(&cx, self.readable(&mut cx, name)).save(&mut cx), self.component_taken));
         }
-        self.component_names.at(&mut cx, key)
+        self.component_names.at(&cx, key)
     }
 
     fn variant(self, &mut cx: Domain!['k], name: Str['k]) -> Str['k] {
@@ -1173,11 +1173,11 @@ impl Backend['k] {
     // ------------------------------------------------------------ specialization --
 
     fn request(self, &mut cx: Domain!['k], key: FunKey['k], fun: Fun['k], sub: ArenaMap[Str['k], Type['k], 'k]) -> Str['k] {
-        let params = self.instance_params.get_or(&mut cx, key, fun.params);
+        let params = self.instance_params.get_or(&cx, key, fun.params);
         let mut agree = sub.len(&cx) == params.len(&cx);
         let mut p = 0usize;
         while agree && p < params.len(&cx) {
-            agree = sub.contains(&mut cx, params.at(&cx, p).name);
+            agree = sub.contains(&cx, params.at(&cx, p).name);
             p = p + 1usize;
         }
         if !agree {
@@ -1191,10 +1191,10 @@ impl Backend['k] {
         let args: ArenaVec[Type['k], 'k] = ArenaVec::new(&mut cx);
         let mut a = 0usize;
         while a < params.len(&cx) {
-            args.push(&mut cx, unbranded(&mut cx, sub.at(&mut cx, params.at(&cx, a).name)));
+            args.push(&mut cx, unbranded(&mut cx, sub.at(&cx, params.at(&cx, a).name)));
             a = a + 1usize;
         }
-        match self.symbol_index.get(&mut cx, (key, args)) {
+        match self.symbol_index.get(&cx, (key, args)) {
             Some(symbol) => {
                 return symbol;
             },
@@ -1202,7 +1202,7 @@ impl Backend['k] {
         };
         // Only an earlier request whose arguments hash alike can be alpha-equivalent to these.
         let bucket = (key, alpha_hashes(&mut cx, args));
-        let earlier = match self.symbols.get(&mut cx, bucket) {
+        let earlier = match self.symbols.get(&cx, bucket) {
             Some(found) => found,
             None => {
                 let found: ArenaVec[(ArenaVec[Type['k], 'k], Str['k]), 'k] = ArenaVec::new(&mut cx);
@@ -1224,8 +1224,8 @@ impl Backend['k] {
             }
             s = s + 1usize;
         }
-        let (path, function_id) = self.function_ids.at(&mut cx, key);
-        let signature_key = match self.signature_keys.get(&mut cx, key) {
+        let (path, function_id) = self.function_ids.at(&cx, key);
+        let signature_key = match self.signature_keys.get(&cx, key) {
             Some(found) => found,
             None => {
                 let found = signature_key(&mut cx, params, C::fn_type(&mut cx, fun.ptypes, fun.ret, fun.is_unsafe, fun.places(&mut cx), fun.shared));
@@ -1277,7 +1277,7 @@ impl Backend['k] {
             Tuple(elems) => {
                 let mut k = 0usize;
                 while k < elems.len(&cx) {
-                    if !outs.contains(&mut cx, k) {
+                    if !outs.contains(&cx, k) {
                         rest.push(&mut cx, elems.at(&cx, k));
                     }
                     k = k + 1usize;
@@ -1290,7 +1290,7 @@ impl Backend['k] {
 
     // The C type and name of each out pointer of `symbol`, by element.
     fn out_pointers(self, &mut cx: Domain!['k], symbol: Str['k]) -> ArenaVec[(Str['k], Str['k]), 'k] {
-        self.out_params.get_or(&mut cx, symbol, ArenaVec::new(&mut cx))
+        self.out_params.get_or(&cx, symbol, ArenaVec::new(&mut cx))
     }
 
     // A value of `ty` is passed by pointer: its C representation is more than four words. Up to four
@@ -1298,7 +1298,7 @@ impl Backend['k] {
     // and the inliner a higher estimate: `Interp!::cons` of `examples/lisp`, taking two four-word values,
     // is not inlined into the interpreter's loop when it takes them by pointer.
     fn by_pointer(self, &mut cx: Domain!['k], ty: Type['k]) -> bool {
-        match self.by_pointer_cache.get(&mut cx, ty) {
+        match self.by_pointer_cache.get(&cx, ty) {
             Some(found) => found,
             None => {
                 let found = self.words(&mut cx, ty) > 4usize;
@@ -1355,7 +1355,7 @@ impl Backend['k] {
     }
 
     fn takes_by_ref(self, &mut cx: Domain!['k], symbol: Str['k]) -> bool {
-        let refs = self.by_ref.at(&mut cx, symbol);
+        let refs = self.by_ref.at(&cx, symbol);
         let mut k = 0usize;
         while k < refs.len(&cx) {
             if refs.at(&cx, k) {
@@ -1369,7 +1369,7 @@ impl Backend['k] {
     fn function_name(self, &mut cx: Domain!['k], path: ArenaVec[Str['k], 'k], identity: Str['k]) -> Str['k] {
         let mut salt = 0u64;
         let mut symbol = mangle(&mut cx, path, identity, salt);
-        while self.taken.taken.contains(&mut cx, symbol) {
+        while self.taken.taken.contains(&cx, symbol) {
             salt = salt + 1u64;
             symbol = mangle(&mut cx, path, identity, salt);
         }
@@ -1379,10 +1379,10 @@ impl Backend['k] {
 
     fn function_address(self, &mut cx: Domain!['k], instr: Instr['k]) -> Str['k] {
         let name = instr.args.at(&cx, 0usize);
-        if self.program.externs.contains(&mut cx, name) {
+        if self.program.externs.contains(&cx, name) {
             return name;
         }
-        let fun = self.program.funs.at(&mut cx, name);
+        let fun = self.program.funs.at(&cx, name);
         let sub: ArenaMap[Str['k], Type['k], 'k] = ArenaMap::new(&mut cx);
         let mut k = 0usize;
         while k < fun.params.len(&cx) && k < instr.tys.len(&cx) {
@@ -1390,11 +1390,11 @@ impl Backend['k] {
             k = k + 1usize;
         }
         let symbol = self.request(&mut cx, FunKey::Function.(name), fun, sub);
-        if !self.takes_by_ref(&mut cx, symbol) && self.outs.at(&mut cx, symbol).is_empty(&cx) {
+        if !self.takes_by_ref(&mut cx, symbol) && self.outs.at(&cx, symbol).is_empty(&cx) {
             return symbol;
         }
         // A function value calls with the plain convention: through an entry taking every value as is.
-        match self.thunks.get(&mut cx, symbol) {
+        match self.thunks.get(&cx, symbol) {
             Some(thunk) => thunk,
             None => {
                 let thunk = allocate(&mut cx, Buffer!::new().write(&cx, symbol).put("_value").save(&mut cx), self.taken);
@@ -1407,8 +1407,8 @@ impl Backend['k] {
     // The head and body of `thunk`, the by-value entry of `symbol` that function values call: it takes
     // each aggregate `symbol` takes by pointer as a value, and passes its address.
     fn thunk(self, &mut cx: Domain!['k], symbol: Str['k], thunk: Str['k]) -> (Str['k], Str['k]) {
-        let (ret, noreturn, cparams) = self.heads.at(&mut cx, symbol);
-        let refs = self.by_ref.at(&mut cx, symbol);
+        let (ret, noreturn, cparams) = self.heads.at(&cx, symbol);
+        let refs = self.by_ref.at(&cx, symbol);
         let params: ArenaVec[Str['k], 'k] = ArenaVec::new(&mut cx);
         let args: ArenaVec[Str['k], 'k] = ArenaVec::new(&mut cx);
         let mut k = 0usize;
@@ -1439,8 +1439,8 @@ impl Backend['k] {
     // them into locals, and returns the whole result.
     fn whole_thunk(self, &mut cx: Domain!['k], symbol: Str['k], thunk: Str['k], ret: Str['k], params: ArenaVec[Str['k], 'k], args: ArenaVec[Str['k], 'k],
         outs: ArenaVec[(Str['k], Str['k]), 'k]) -> (Str['k], Str['k]) {
-        let whole = self.results.at(&mut cx, symbol);
-        let ks = self.outs.at(&mut cx, symbol);
+        let whole = self.results.at(&cx, symbol);
+        let ks = self.outs.at(&cx, symbol);
         let members = self.members(&mut cx, self.shape(&mut cx, whole));
         let mut body = Buffer!::new().put(" {\n");
         let mut o = 0usize;
@@ -1457,7 +1457,7 @@ impl Backend['k] {
         let mut k = 0usize;
         while k < members.len(&cx) {
             let (member, t) = members.at(&cx, k);
-            let source = match ks.index_of(&mut cx, k) {
+            let source = match ks.index_of(&cx, k) {
                 Some(i) => {
                     let (_ctype, cname) = outs.at(&cx, i);
                     cname
@@ -1512,7 +1512,7 @@ impl Backend['k] {
             match plan.in_place.key_at(&cx, i) {
                 Some(at) => {
                     let (label, _index) = at;
-                    let paths = plan.in_place.at(&mut cx, at);
+                    let paths = plan.in_place.at(&cx, at);
                     let mut k = 0usize;
                     while k < paths.len(&cx) {
                         if paths.at(&cx, k).starts_with(&cx, Str::from_static(&mut cx, "%")) {
@@ -1565,10 +1565,10 @@ impl Backend['k] {
         let mut e = 0usize;
         while e < all.len(&cx) {
             let ext = all.at(&cx, e);
-            if !is_c_identifier(&mut cx, ext.name) || keywords.contains(&mut cx, ext.name) {
+            if !is_c_identifier(&mut cx, ext.name) || keywords.contains(&cx, ext.name) {
                 fail_at(&mut cx, f"backend: foreign symbol {ext.name} is not a C identifier".write(&mut cx, Buffer!::new()).save(&mut cx), ext.pos);
             }
-            if runtime.contains(&mut cx, ext.name) || ext.name.starts_with(&cx, Str::from_static(&mut cx, "__builtin_")) || ext.name.starts_with(&cx, Str::from_static(&mut cx, "__atomic_"))
+            if runtime.contains(&cx, ext.name) || ext.name.starts_with(&cx, Str::from_static(&mut cx, "__builtin_")) || ext.name.starts_with(&cx, Str::from_static(&mut cx, "__atomic_"))
                 || (ext.name.is(&cx, "main") || ext.name.is(&cx, REPORT_ERROR)) && entry.is_some()
                 || ext.name.is(&cx, START) && entry.is_some() && hosted {
                 fail_at(&mut cx, f"backend: foreign symbol {ext.name} conflicts with the C runtime prelude or entry wrapper".write(&mut cx, Buffer!::new()).save(&mut cx), ext.pos);
@@ -1587,7 +1587,7 @@ impl Backend['k] {
         let mut main: Option[Str['k]] = Option::None;
         match entry {
             Some(name) => {
-                let ok = match self.program.funs.get(&mut cx, name) {
+                let ok = match self.program.funs.get(&cx, name) {
                     Some(fun) => fun.params.is_empty(&cx) && fun.premises.is_empty(&cx) && !fun.is_unsafe && fun.places(&mut cx).is_empty(&cx)
                         && self.entry_result(&mut cx, fun.ret).is_some()
                         && (fun.ptypes.is_empty(&cx) || fun.ptypes.len(&cx) == 1usize && self.arguments_type(&mut cx, fun.ptypes.at(&cx, 0usize))),
@@ -1596,7 +1596,7 @@ impl Backend['k] {
                 if !ok {
                     fail_text(&mut cx, f"backend: the entry {name} must be `fn()`, `fn() -> i32` or `fn() -> Result[(), std::io::Error]`, each with or without a parameter `args: std::process::Args`, and safe, not generic and without premises".write(&mut cx, Buffer!::new()).save(&mut cx));
                 }
-                main = Option::Some.(self.request(&mut cx, FunKey::Function.(name), self.program.funs.at(&mut cx, name), ArenaMap::new(&mut cx)));
+                main = Option::Some.(self.request(&mut cx, FunKey::Function.(name), self.program.funs.at(&cx, name), ArenaMap::new(&mut cx)));
             },
             None => {
                 // The roots are the functions with nothing left to choose or discharge. One with
@@ -1624,7 +1624,7 @@ impl Backend['k] {
         while t < self.thunks.positions(&cx) {
             match self.thunks.key_at(&cx, t) {
                 Some(symbol) => {
-                    let (head, body) = self.thunk(&mut cx, symbol, self.thunks.at(&mut cx, symbol));
+                    let (head, body) = self.thunk(&mut cx, symbol, self.thunks.at(&cx, symbol));
                     self.emitted.push(&mut cx, (Option::None, head, body, Str::from_static(&mut cx, "")));
                 },
                 None => (),
@@ -1664,7 +1664,7 @@ impl Backend['k] {
         }
         let wrapper = match main {
             Some(symbol) => {
-                let fun = self.program.funs.at(&mut cx, match entry {
+                let fun = self.program.funs.at(&cx, match entry {
                     Some(name) => name,
                     None => Str::from_static(&mut cx, ""),
                 });
@@ -1692,7 +1692,7 @@ impl Backend['k] {
             while b < self.emitted.len(&cx) {
                 let (_symbol, _fixed, _body, file) = self.emitted.at(&cx, b);
                 let name = if file.is_empty() { Str::from_static(&mut cx, "kursal-thunks") } else { file };
-                match groups.get(&mut cx, name) {
+                match groups.get(&cx, name) {
                     Some(members) => members.push(&mut cx, b),
                     None => {
                         order.push(&mut cx, name);
@@ -1706,7 +1706,7 @@ impl Backend['k] {
             let mut g = 0usize;
             while g < order.len(&cx) {
                 let name = order.at(&cx, g);
-                let members = groups.at(&mut cx, name);
+                let members = groups.at(&cx, name);
                 let mut text = included();
                 let mut piece = 1usize;
                 let mut m = 0usize;
@@ -1808,11 +1808,11 @@ impl Backend['k] {
     // ---------------------------------------------------------------------- data --
 
     fn data_symbol(self, &mut cx: Domain!['k], name: Str['k]) -> Str['k] {
-        if !self.datas.contains(&mut cx, name) {
+        if !self.datas.contains(&cx, name) {
             let symbol = allocate(&mut cx, Buffer!::new().put("d").put(self.datas.len(&cx)).put("_").write(&cx, tail(self.readable(&mut cx, name), 40usize)).save(&mut cx), self.taken);
-            self.datas.insert(&mut cx, name, (symbol, self.program.datas.at(&mut cx, name)));
+            self.datas.insert(&mut cx, name, (symbol, self.program.datas.at(&cx, name)));
         }
-        let (symbol, _data) = self.datas.at(&mut cx, name);
+        let (symbol, _data) = self.datas.at(&cx, name);
         symbol
     }
 
@@ -1840,7 +1840,7 @@ impl Backend['k] {
                 let mut i = 0usize;
                 while i < form.len(&mut cx) {
                     let part = form.at(&mut cx, i);
-                    if C::same(&mut cx, elem.copy(&cx), C::prim(&mut cx, "u8")) && part.is_str() {
+                    if C::same(&cx, elem.copy(&cx), C::prim(&mut cx, "u8")) && part.is_str() {
                         let mut b = 0usize;
                         while b < part.text.len() {
                             values.push(&mut cx, Buffer!::new().put(part.text.byte_or_zero(&cx, b)).save(&mut cx));
@@ -1912,7 +1912,7 @@ impl Backend['k] {
                         },
                         None => (),
                     };
-                } else if instr.op.is(&cx, "call") && self.program.funs.contains(&mut cx, instr.args.at(&cx, 0usize)) {
+                } else if instr.op.is(&cx, "call") && self.program.funs.contains(&cx, instr.args.at(&cx, 0usize)) {
                     match self.adapter(&mut cx, instr.args.at(&cx, 0usize)) {
                         Some(found) => {
                             let (adapter, _fun) = found;
@@ -1927,7 +1927,7 @@ impl Backend['k] {
         }
         let mut plan = Plan::new(&mut cx, fun, components, adapters, shapes);
         self.plan.set(&mut cx, Option::Some.(plan));
-        let typed = self.recorded.at(&mut cx, key);
+        let typed = self.recorded.at(&cx, key);
         let first_roots: ArenaMap[Str['k], Type['k], 'k] = ArenaMap::new(&mut cx);
         let mut fr = 0usize;
         while fr < fun.blocks.at(&cx, 0usize).params.len(&cx) {
@@ -1984,13 +1984,13 @@ impl Backend['k] {
         let deref: ArenaSet[Str['k], 'k] = ArenaSet::new(&mut cx);
         self.deref.set(&mut cx, deref);
         let prologue: ArenaVec[Str['k], 'k] = ArenaVec::new(&mut cx);
-        let refs = self.by_ref.at(&mut cx, symbol);
+        let refs = self.by_ref.at(&cx, symbol);
         let mut p = 0usize;
         while p < entry.params.len(&cx) {
             let binding = entry.params.at(&cx, p);
             let ctype = self.c(&mut cx, self.substitute_type(&mut cx, binding.ty));
             let place = binding.name.starts_with(&cx, Str::from_static(&mut cx, "&"));
-            let shared = fun.shared.contains(&mut cx, p);
+            let shared = fun.shared.contains(&cx, p);
             if ctype.is(&cx, "void") {
                 cparams.push(&mut cx, CParam.{ ctype, cname: Str::from_static(&mut cx, ""), place, shared });
             } else {
@@ -1998,7 +1998,7 @@ impl Backend['k] {
                 let mut passed = cname;
                 if place {
                     place_c.insert(&mut cx, binding.name, f"(*{cname})".write(&mut cx, Buffer!::new()).save(&mut cx));
-                } else if refs.at(&cx, p) && written.contains(&mut cx, binding.name) {
+                } else if refs.at(&cx, p) && written.contains(&cx, binding.name) {
                     passed = allocate(&mut cx, Buffer!::new().write(&cx, cname).put("_ref").save(&mut cx), self.taken);
                     decls.push(&mut cx, f"{ctype} {cname};".write(&mut cx, Buffer!::new()).save(&mut cx));
                     prologue.push(&mut cx, f"{cname} = *{passed};".write(&mut cx, Buffer!::new()).save(&mut cx));
@@ -2010,7 +2010,7 @@ impl Backend['k] {
             p = p + 1usize;
         }
         let ret_type = self.substitute_type(&mut cx, fun.ret);
-        let outs = self.outs.at(&mut cx, symbol);
+        let outs = self.outs.at(&cx, symbol);
         if outs.is_empty(&cx) {
             let unit = self.heads.insert(&mut cx, symbol, (self.c(&mut cx, ret_type), is_never(ret_type), cparams));
         } else {
@@ -2033,7 +2033,7 @@ impl Backend['k] {
         let mut l = 0usize;
         while l < fun.locals.len(&cx) {
             let binding = fun.locals.at(&cx, l);
-            if !plan.forwarded.contains(&mut cx, binding.name) && !self.erased(&mut cx, self.substitute_type(&mut cx, binding.ty)) {
+            if !plan.forwarded.contains(&cx, binding.name) && !self.erased(&mut cx, self.substitute_type(&mut cx, binding.ty)) {
                 let cname = allocate(&mut cx, Buffer!::new().put("p_").write(&cx, self.readable(&mut cx, binding.name)).save(&mut cx), self.taken);
                 place_c.insert(&mut cx, binding.name, cname);
                 decls.push(&mut cx, Buffer!::new().write(&cx, self.c(&mut cx, self.substitute_type(&mut cx, binding.ty))).put(" ").write(&cx, cname).put(";").save(&mut cx));
@@ -2061,9 +2061,9 @@ impl Backend['k] {
         self.typed.set(&mut cx, typed);
         let specialized = !sub.is_empty(&cx);
         typed.each(&mut cx, |&mut cx, key: (Str['k], Str['k]), ty: Type['k]| {
-            let needed = plan.variables.contains(&mut cx, key);
+            let needed = plan.variables.contains(&cx, key);
             let (label, name) = key;
-            if (needed || specialized) && !(label.eq(&cx, entry.label) && params.contains(&mut cx, name)) {
+            if (needed || specialized) && !(label.eq(&cx, entry.label) && params.contains(&cx, name)) {
                 if needed {
                     let ctype = self.record_value_ctype(&mut cx, label, name, ty);
                     if !ctype.is(&cx, "void") {
@@ -2081,9 +2081,9 @@ impl Backend['k] {
         while f < plan.param_origins.positions(&cx) {
             match plan.param_origins.key_at(&cx, f) {
                 Some(key) => {
-                    let (label, name) = plan.param_origins.at(&mut cx, key);
+                    let (label, name) = plan.param_origins.at(&cx, key);
                     let var_name = self.cname(&mut cx, label, name);
-                    let value = if label.eq(&cx, entry.label) && deref.contains(&mut cx, name) {
+                    let value = if label.eq(&cx, entry.label) && deref.contains(&cx, name) {
                         Buffer!::new().put("(*").write(&cx, var_name).put(")").save(&mut cx)
                     } else {
                         var_name
@@ -2108,7 +2108,7 @@ impl Backend['k] {
         while e < plan.emitted.len(&cx) {
             let block = plan.emitted.at(&cx, e);
             self.label.set(&mut cx, block.label);
-            line(&mut lines, Buffer!::new().write(&cx, labels.at(&mut cx, block.label)).put(": ;"));
+            line(&mut lines, Buffer!::new().write(&cx, labels.at(&cx, block.label)).put(": ;"));
             let tail = plan.tail_call(&mut cx, block);
             let count = if tail { block.instrs.len(&cx) - 1usize } else { block.instrs.len(&cx) };
             let mut i = 0usize;
@@ -2142,7 +2142,7 @@ impl Backend['k] {
     // rules. `Plan` decides the rest on the function with their paths rewritten (`homed`).
     fn homes(self, &mut cx: Domain!['k], key: FunKey['k], fun: Fun['k], typed: ArenaMap[(Str['k], Str['k]), Type['k], 'k], plan: Plan['k]) -> ArenaMap[Str['k], Str['k], 'k] {
         let kinds: ArenaMap[Str['k], Kind, 'k] = ArenaMap::new(&mut cx);
-        let quantified = self.instance_params.get_or(&mut cx, key, fun.params);
+        let quantified = self.instance_params.get_or(&cx, key, fun.params);
         let mut q = 0usize;
         while q < quantified.len(&cx) {
             kinds.insert(&mut cx, quantified.at(&cx, q).name, quantified.at(&cx, q).kind);
@@ -2164,15 +2164,15 @@ impl Backend['k] {
                 let instr = block.instrs.at(&cx, i);
                 let a = instr.args;
                 // A forwarded place has no storage to share.
-                if instr.op.is(&cx, "store") && !plan.forwarded.contains(&mut cx, a.at(&cx, 0usize))
-                    && (seen.contains(&mut cx, a.at(&cx, 0usize)) || local_names.contains(&mut cx, a.at(&cx, 0usize))) {
+                if instr.op.is(&cx, "store") && !plan.forwarded.contains(&cx, a.at(&cx, 0usize))
+                    && (seen.contains(&cx, a.at(&cx, 0usize)) || local_names.contains(&cx, a.at(&cx, 0usize))) {
                     let local = a.at(&cx, 0usize);
-                    let lying = plan.resident.get(&mut cx, (block.label, a.at(&cx, 1usize)));
+                    let lying = plan.resident.get(&cx, (block.label, a.at(&cx, 1usize)));
                     let path = match lying {
                         Some(at) => at,
                         None => Str::from_static(&mut cx, ""),
                     };
-                    let clash = match seen.get(&mut cx, local) {
+                    let clash = match seen.get(&cx, local) {
                         Some(known) => match known {
                             Some(other) => !other.eq(&cx, path),
                             None => true,
@@ -2183,7 +2183,7 @@ impl Backend['k] {
                     if bad {
                         seen.insert(&mut cx, local, Option::None);
                     } else {
-                        seen.insert(&mut cx, local, plan.resident.get(&mut cx, (block.label, a.at(&cx, 1usize))));
+                        seen.insert(&mut cx, local, plan.resident.get(&cx, (block.label, a.at(&cx, 1usize))));
                     }
                 }
                 i = i + 1usize;
@@ -2194,8 +2194,8 @@ impl Backend['k] {
         let mut s = 0usize;
         while s < seen.positions(&cx) {
             match seen.key_at(&cx, s) {
-                Some(local) => match seen.at(&mut cx, local) {
-                    Some(path) => if !plan.forwarded.contains(&mut cx, local) && !plan.forwarded.contains(&mut cx, root(&mut cx, path))
+                Some(local) => match seen.at(&cx, local) {
+                    Some(path) => if !plan.forwarded.contains(&cx, local) && !plan.forwarded.contains(&cx, root(&mut cx, path))
                         && !root(&mut cx, path).eq(&cx, local) {
                         first.insert(&mut cx, local, path);
                     },
@@ -2210,23 +2210,23 @@ impl Backend['k] {
         while f < first.positions(&cx) {
             match first.key_at(&cx, f) {
                 Some(local) => {
-                    let path = first.at(&mut cx, local);
-                    let mut fits = !first.contains(&mut cx, root(&mut cx, path));
+                    let path = first.at(&cx, local);
+                    let mut fits = !first.contains(&cx, root(&mut cx, path));
                     let mut o = 0usize;
                     while fits && o < first.positions(&cx) {
                         match first.key_at(&cx, o) {
-                            Some(other) => if !other.eq(&cx, local) && overlap(&mut cx, path, first.at(&mut cx, other)) {
+                            Some(other) => if !other.eq(&cx, local) && overlap(&mut cx, path, first.at(&cx, other)) {
                                 fits = false;
                             },
                             None => (),
                         };
                         o = o + 1usize;
                     }
-                    let root_type = self.roots.copy(&cx).at(&mut cx, local);
+                    let root_type = self.roots.copy(&cx).at(&cx, local);
                     fits = fits && !self.erased(&mut cx, root_type);
                     if fits {
                         let (_expr, there) = self.place(&mut cx, path);
-                        fits = same(&mut cx, erase(&mut cx, root_type, self.types), erase(&mut cx, there, self.types));
+                        fits = same(&cx, erase(&mut cx, root_type, self.types), erase(&mut cx, there, self.types));
                     }
                     if fits {
                         found.insert(&mut cx, local, path);
@@ -2281,15 +2281,15 @@ impl Backend['k] {
                     let arg = a.at(&cx, g);
                     let local = if is_place(&mut cx, arg) { root(&mut cx, arg) } else { Str::from_static(&mut cx, "") };
                     let call = instr.op.is(&cx, "call") || instr.op.is(&cx, "trait_call");
-                    let skip = !found.contains(&mut cx, local) || (call || instr.op.is(&cx, "store")) && !arg.eq(&cx, local)
+                    let skip = !found.contains(&cx, local) || (call || instr.op.is(&cx, "store")) && !arg.eq(&cx, local)
                         || instr.op.is(&cx, "store") && g == 0usize;
                     if !skip {
                         let mut back = instr.op.is(&cx, "load") && arg.eq(&cx, local) && reads_once(&mut cx, reads, instr.lhs.at(&cx, 0usize));
                         if back {
                             let mut value = instr.lhs.at(&cx, 0usize);
-                            let mut at = reads.at(&mut cx, value).at(&cx, 0usize);
+                            let mut at = reads.at(&cx, value).at(&cx, 0usize);
                             // A value waiting in a forwarded place is read where it is loaded again.
-                            while at < count && block.instrs.at(&cx, at).op.is(&cx, "store") && plan.forwarded.contains(&mut cx, block.instrs.at(&cx, at).args.at(&cx, 0usize)) {
+                            while at < count && block.instrs.at(&cx, at).op.is(&cx, "store") && plan.forwarded.contains(&cx, block.instrs.at(&cx, at).args.at(&cx, 0usize)) {
                                 let waiting = block.instrs.at(&cx, at).args.at(&cx, 0usize);
                                 let mut again = at + 1usize;
                                 while !(block.instrs.at(&cx, again).op.is(&cx, "load") && block.instrs.at(&cx, again).args.len(&cx) == 1usize
@@ -2297,14 +2297,14 @@ impl Backend['k] {
                                     again = again + 1usize;
                                 }
                                 value = block.instrs.at(&cx, again).lhs.at(&cx, 0usize);
-                                at = if reads_once(&mut cx, reads, value) { reads.at(&mut cx, value).at(&cx, 0usize) } else { count + 1usize };
+                                at = if reads_once(&mut cx, reads, value) { reads.at(&cx, value).at(&cx, 0usize) } else { count + 1usize };
                             }
-                            let home = found.at(&mut cx, local);
+                            let home = found.at(&cx, local);
                             back = if at < count {
                                 let user = block.instrs.at(&cx, at);
                                 if user.op.is(&cx, "store") {
                                     user.args.len(&cx) == 2usize && user.args.at(&cx, 0usize).eq(&cx, home) && user.args.at(&cx, 1usize).eq(&cx, value)
-                                } else if user.op.is(&cx, "construct") && plan.fused.contains(&mut cx, (block.label, at)) {
+                                } else if user.op.is(&cx, "construct") && plan.fused.contains(&cx, (block.label, at)) {
                                     let target = block.instrs.at(&cx, at + 1usize).args.at(&cx, 0usize);
                                     let parts = match self.labels_of(&mut cx, self.type_operand(&mut cx, user)) {
                                         Some(found_parts) => found_parts,
@@ -2368,7 +2368,7 @@ impl Backend['k] {
                 let label = todo.at(&cx, todo.len(&cx) - 1usize);
                 let popped = todo.pop(&mut cx);
                 if reached.insert(&mut cx, label) {
-                    let next = term_edges(&mut cx, blocks.at(&mut cx, label).term);
+                    let next = term_edges(&mut cx, blocks.at(&cx, label).term);
                     let mut x = 0usize;
                     while x < next.len(&cx) {
                         let (edge, _skip) = next.at(&cx, x);
@@ -2384,7 +2384,7 @@ impl Backend['k] {
         while h < found.positions(&cx) {
             match found.key_at(&cx, h) {
                 Some(local) => {
-                    let path = found.at(&mut cx, local);
+                    let path = found.at(&cx, local);
                     let mut fits = true;
                     let mut w = 0usize;
                     while w < fun.blocks.len(&cx) {
@@ -2409,7 +2409,7 @@ impl Backend['k] {
                             let instr = block.instrs.at(&cx, i);
                             let a = instr.args;
                             if instr.op.is(&cx, "load") && is_place(&mut cx, a.at(&cx, 0usize)) {
-                                if !self.types.is_copy(&mut cx, typed.at(&mut cx, (block.label, instr.lhs.at(&cx, 0usize))), kinds) {
+                                if !self.types.is_copy(&mut cx, typed.at(&cx, (block.label, instr.lhs.at(&cx, 0usize))), kinds) {
                                     empty.insert(&mut cx, a.at(&cx, 0usize));
                                 }
                             } else if instr.op.is(&cx, "destruct") && a.at(&cx, 0usize).starts_with(&cx, Str::from_static(&mut cx, "&")) {
@@ -2482,11 +2482,11 @@ impl Backend['k] {
     // parameters into its local places, one apiece, makes one call lending each place, and returns
     // the places reloaded and the call's result as a tuple, or never returns.
     fn adapter(self, &mut cx: Domain!['k], name: Str['k]) -> Option[(Adapter['k], Fun['k])] {
-        match self.adapters.get(&mut cx, name) {
+        match self.adapters.get(&cx, name) {
             Some(known) => return known,
             None => (),
         };
-        let found = self.adapter_shape(&mut cx, self.program.funs.at(&mut cx, name));
+        let found = self.adapter_shape(&mut cx, self.program.funs.at(&cx, name));
         self.adapters.insert(&mut cx, name, found);
         found
     }
@@ -2514,7 +2514,7 @@ impl Backend['k] {
                 || !store.args.at(&cx, 1usize).starts_with(&cx, Str::from_static(&mut cx, "%")) {
                 return Option::None;
             }
-            match names.index_of(&mut cx, store.args.at(&cx, 1usize)) {
+            match names.index_of(&cx, store.args.at(&cx, 1usize)) {
                 Some(at) => borrowed.push(&mut cx, at),
                 None => return Option::None,
             };
@@ -2569,7 +2569,7 @@ impl Backend['k] {
     // A function's head. Its place parameters are `restrict` unless its tail call to itself moves one
     // (`looping`), as compiler/README.md, "Why `restrict` is sound where it is written", argues.
     fn head(self, &mut cx: Domain!['k], symbol: Str['k]) -> Str['k] {
-        let (ret, noreturn, cparams) = self.heads.at(&mut cx, symbol);
+        let (ret, noreturn, cparams) = self.heads.at(&cx, symbol);
         let params: ArenaVec[Str['k], 'k] = ArenaVec::new(&mut cx);
         let mut k = 0usize;
         while k < cparams.len(&cx) {
@@ -2577,8 +2577,8 @@ impl Backend['k] {
             if !cp.ctype.is(&cx, "void") {
                 let mut t = Buffer!::new().write(&cx, cp.ctype);
                 if cp.place {
-                    t = t.put(pointer_to(cp.place, cp.shared)).put(if self.looping.contains(&mut cx, symbol) { "" } else { " restrict" });
-                } else if self.by_ref.at(&mut cx, symbol).at(&cx, k) {
+                    t = t.put(pointer_to(cp.place, cp.shared)).put(if self.looping.contains(&cx, symbol) { "" } else { " restrict" });
+                } else if self.by_ref.at(&cx, symbol).at(&cx, k) {
                     t = t.put(" const*");
                 }
                 params.push(&mut cx, t.put(" ").write(&cx, cp.cname).save(&mut cx));
@@ -2609,7 +2609,7 @@ impl Backend['k] {
             return ty;
         }
         let done = self.substituted.copy(&cx);
-        match done.get(&mut cx, ty) {
+        match done.get(&cx, ty) {
             Some(known) => return known,
             None => (),
         }
@@ -2640,7 +2640,7 @@ impl Backend['k] {
     fn cname(self, &mut cx: Domain!['k], label: Str['k], name: Str['k]) -> Str['k] {
         let key = (label, name);
         let locals = self.locals.copy(&cx);
-        match locals.get(&mut cx, key) {
+        match locals.get(&cx, key) {
             Some(known) => known,
             None => {
                 let made = allocate(&mut cx, Buffer!::new().write(&cx, self.readable(&mut cx, label)).put("_").write(&cx, self.readable(&mut cx, name)).save(&mut cx), self.taken);
@@ -2655,30 +2655,30 @@ impl Backend['k] {
     fn value_name(self, &mut cx: Domain!['k], name: Str['k]) -> Str['k] {
         let plan = self.the_plan(&mut cx);
         let key = (self.label.copy(&cx), name);
-        if !plan.resident.contains(&mut cx, key) && self.deref.copy(&cx).contains(&mut cx, name) && self.label.copy(&cx).eq(&cx, self.fun_entry_label(&mut cx)) {
+        if !plan.resident.contains(&cx, key) && self.deref.copy(&cx).contains(&cx, name) && self.label.copy(&cx).eq(&cx, self.fun_entry_label(&mut cx)) {
             return Buffer!::new().put("(*").write(&cx, self.cname(&mut cx, self.label.copy(&cx), name)).put(")").save(&mut cx);
         }
-        if !plan.moved.contains(&mut cx, key) {
-            return match self.aliases.copy(&cx).get(&mut cx, key) {
+        if !plan.moved.contains(&cx, key) {
+            return match self.aliases.copy(&cx).get(&cx, key) {
                 Some(alias) => alias,
                 None => self.cname(&mut cx, self.label.copy(&cx), name),
             };
         }
-        match plan.resident.get(&mut cx, key) {
+        match plan.resident.get(&cx, key) {
             Some(path) => {
                 let (expr, _ty) = self.place(&mut cx, path);
                 return expr;
             },
             None => (),
         };
-        match plan.shared.get(&mut cx, key) {
+        match plan.shared.get(&cx, key) {
             Some(found) => {
                 let (block, param) = found;
                 return self.cname(&mut cx, block, param);
             },
             None => (),
         };
-        match plan.arrived.get(&mut cx, key) {
+        match plan.arrived.get(&cx, key) {
             Some(found) => {
                 let (block, scrutinee, variant) = found;
                 let here = self.label.copy(&cx);
@@ -2690,7 +2690,7 @@ impl Backend['k] {
             },
             None => (),
         };
-        match self.aliases.copy(&cx).get(&mut cx, (self.label.copy(&cx), name)) {
+        match self.aliases.copy(&cx).get(&cx, (self.label.copy(&cx), name)) {
             Some(alias) => alias,
             None => self.cname(&mut cx, self.label.copy(&cx), name),
         }
@@ -2701,19 +2701,19 @@ impl Backend['k] {
     fn value_base(self, &mut cx: Domain!['k], name: Str['k]) -> Str['k] {
         let plan = self.the_plan(&mut cx);
         let label = self.label.copy(&cx);
-        match plan.resident.get(&mut cx, (label, name)) {
+        match plan.resident.get(&cx, (label, name)) {
             Some(path) => {
                 let r = root(&mut cx, path);
                 if path.starts_with(&cx, Str::from_static(&mut cx, "%")) {
-                    let (block, param) = plan.param_origins.get_or(&mut cx, (label, r), (label, r));
+                    let (block, param) = plan.param_origins.get_or(&cx, (label, r), (label, r));
                     self.cname(&mut cx, block, param)
                 } else if self.param_index(&mut cx, r).is_some() {
                     self.cname(&mut cx, self.fun_entry_label(&mut cx), r)
                 } else {
-                    self.place_c.copy(&cx).at(&mut cx, r)
+                    self.place_c.copy(&cx).at(&cx, r)
                 }
             },
-            None => match plan.arrived.get(&mut cx, (label, name)) {
+            None => match plan.arrived.get(&cx, (label, name)) {
                 Some(found) => {
                     let (block, scrutinee, _variant) = found;
                     let here = self.label.copy(&cx);
@@ -2747,9 +2747,9 @@ impl Backend['k] {
     // emitted once finding it drew no fresh name.
     fn value_erased_in(self, &mut cx: Domain!['k], label: Str['k], name: Str['k]) -> bool {
         let known = self.erasure.copy(&cx);
-        match known.get(&mut cx, (label, name)) {
+        match known.get(&cx, (label, name)) {
             Some(answer) => answer,
-            None => self.record_value_ctype(&mut cx, label, name, self.typed.copy(&cx).at(&mut cx, (label, name))).is(&cx, "void"),
+            None => self.record_value_ctype(&mut cx, label, name, self.typed.copy(&cx).at(&cx, (label, name))).is(&cx, "void"),
         }
     }
 
@@ -2764,7 +2764,7 @@ impl Backend['k] {
     }
 
     fn type_of(self, &mut cx: Domain!['k], name: Str['k]) -> Type['k] {
-        self.substitute_type(&mut cx, self.typed.copy(&cx).at(&mut cx, (self.label.copy(&cx), name)))
+        self.substitute_type(&mut cx, self.typed.copy(&cx).at(&cx, (self.label.copy(&cx), name)))
     }
 
 
@@ -2777,8 +2777,8 @@ impl Backend['k] {
         let first = parts.at(&cx, 0usize);
         let in_value = first.starts_with(&cx, Str::from_static(&mut cx, "%")) || first.starts_with(&cx, Str::from_static(&mut cx, "&%"));
         let value = if first.starts_with(&cx, Str::from_static(&mut cx, "&")) { first.skip(1usize) } else { first };
-        let mut expr = if in_value { self.value_name(&mut cx, value) } else { self.place_c.copy(&cx).get_or(&mut cx, first, Str::from_static(&mut cx, "")) };
-        let mut ty = if in_value { self.type_of(&mut cx, value) } else { self.roots.copy(&cx).at(&mut cx, first) };
+        let mut expr = if in_value { self.value_name(&mut cx, value) } else { self.place_c.copy(&cx).get_or(&cx, first, Str::from_static(&mut cx, "")) };
+        let mut ty = if in_value { self.type_of(&mut cx, value) } else { self.roots.copy(&cx).at(&cx, first) };
         let mut i = 1usize;
         while i < parts.len(&cx) {
             let seg = parts.at(&cx, i);
@@ -2875,39 +2875,39 @@ impl Backend['k] {
         let plan = self.the_plan(&mut cx);
         let label = self.label.copy(&cx);
         let index = self.index.copy(&cx);
-        let after_lend = index > 0usize && plan.in_place.contains(&mut cx, (label, index - 1usize));
-        match plan.in_place.get(&mut cx, (label, index)) {
+        let after_lend = index > 0usize && plan.in_place.contains(&cx, (label, index - 1usize));
+        match plan.in_place.get(&cx, (label, index)) {
             Some(paths) => {
                 self.lend_in_place(&mut cx, &mut lines, instr, paths);
                 return;
             },
             None => (),
         };
-        if plan.fused.contains(&mut cx, (label, index))
-            || (op.is(&cx, "load") || op.is(&cx, "open") || op.is(&cx, "pack") || op.is(&cx, "construct")) && plan.resident.contains(&mut cx, (label, instr.lhs.at(&cx, 0usize))) {
+        if plan.fused.contains(&cx, (label, index))
+            || (op.is(&cx, "load") || op.is(&cx, "open") || op.is(&cx, "pack") || op.is(&cx, "construct")) && plan.resident.contains(&cx, (label, instr.lhs.at(&cx, 0usize))) {
             return;
         }
         if op.is(&cx, "destruct") {
             if after_lend {
-                self.handed_back(&mut cx, &mut lines, instr, plan.in_place.at(&mut cx, (label, index - 1usize)));
+                self.handed_back(&mut cx, &mut lines, instr, plan.in_place.at(&cx, (label, index - 1usize)));
             } else {
                 self.destruct(&mut cx, &mut lines, instr);
             }
             return;
         }
-        if plan.unwritten.contains(&mut cx, (label, index)) {
+        if plan.unwritten.contains(&cx, (label, index)) {
             return;
         }
-        if op.is(&cx, "store") && index > 0usize && plan.fused.contains(&mut cx, (label, index - 1usize)) {
-            self.store_in_place(&mut cx, &mut lines, a.at(&cx, 0usize), self.blocks.copy(&cx).at(&mut cx, label).instrs.at(&cx, index - 1usize));
+        if op.is(&cx, "store") && index > 0usize && plan.fused.contains(&cx, (label, index - 1usize)) {
+            self.store_in_place(&mut cx, &mut lines, a.at(&cx, 0usize), self.blocks.copy(&cx).at(&cx, label).instrs.at(&cx, index - 1usize));
             return;
         }
         if op.is(&cx, "copy") {
             let unit = self.aliases.copy(&cx).insert(&mut cx, (label, instr.lhs.at(&cx, 0usize)), self.value_name(&mut cx, a.at(&cx, 0usize)));
             return;
         }
-        if op.is(&cx, "load") && plan.forwarded.contains(&mut cx, a.at(&cx, 0usize)) {
-            let unit = self.aliases.copy(&cx).insert(&mut cx, (label, instr.lhs.at(&cx, 0usize)), self.forwards.copy(&cx).at(&mut cx, a.at(&cx, 0usize)));
+        if op.is(&cx, "load") && plan.forwarded.contains(&cx, a.at(&cx, 0usize)) {
+            let unit = self.aliases.copy(&cx).insert(&mut cx, (label, instr.lhs.at(&cx, 0usize)), self.forwards.copy(&cx).at(&cx, a.at(&cx, 0usize)));
             return;
         }
         if op.is(&cx, "call") {
@@ -2935,7 +2935,7 @@ impl Backend['k] {
                 None => Str::from_static(&mut cx, ""),
             };
             line(&mut lines, Buffer!::new().write(&cx, d).put(" = ").write(&cx, self.literal(&mut cx, self.type_operand_raw(&mut cx, instr), lit)).put(";"));
-        } else if op.is(&cx, "store") && plan.forwarded.contains(&mut cx, a.at(&cx, 0usize)) {
+        } else if op.is(&cx, "store") && plan.forwarded.contains(&cx, a.at(&cx, 0usize)) {
             if !self.value_erased(&mut cx, a.at(&cx, 1usize)) {
                 let unit = self.forwards.copy(&cx).insert(&mut cx, a.at(&cx, 0usize), self.value_name(&mut cx, a.at(&cx, 1usize)));
             }
@@ -2995,7 +2995,7 @@ impl Backend['k] {
             }
         } else if op.is(&cx, "data") {
             // The program's pointer is not `const`: no write reaches the static image (CONTRACTS.md).
-            let ct = self.c(&mut cx, self.program.datas.at(&mut cx, a.at(&cx, 0usize)).ty);
+            let ct = self.c(&mut cx, self.program.datas.at(&cx, a.at(&cx, 0usize)).ty);
             line(&mut lines, Buffer!::new().write(&cx, d).put(" = (").write(&cx, ct).put("*)&").write(&cx, self.data_symbol(&mut cx, a.at(&cx, 0usize))).put(";"));
         } else if op.is(&cx, "trap") {
             line(&mut lines, Buffer!::new().put("KUR_TRAP();"));
@@ -3092,8 +3092,8 @@ impl Backend['k] {
         let plan = self.the_plan(&mut cx);
         let label = self.label.copy(&cx);
         let key = (label, name);
-        if plan.made_home.contains(&mut cx, key) {
-            return plan.homed.at(&mut cx, plan.shared.at(&mut cx, key));
+        if plan.made_home.contains(&cx, key) {
+            return plan.homed.at(&cx, plan.shared.at(&cx, key));
         }
         let away: ArenaVec[(usize, Str['k]), 'k] = ArenaVec::new(&mut cx);
         let symbol = self.symbol.copy(&cx);
@@ -3101,7 +3101,7 @@ impl Backend['k] {
         if outs.is_empty(&cx) || !self.returned_alone(&mut cx, name) {
             return away;
         }
-        let ks = self.outs.at(&mut cx, symbol);
+        let ks = self.outs.at(&cx, symbol);
         let mut k = 0usize;
         while k < ks.len(&cx) {
             let added = self.at_out.copy(&cx).insert(&mut cx, (label, name, ks.at(&cx, k)));
@@ -3120,10 +3120,10 @@ impl Backend['k] {
     // the block reads it nowhere else.
     fn returned_alone(self, &mut cx: Domain!['k], name: Str['k]) -> bool {
         let plan = self.the_plan(&mut cx);
-        let block = self.blocks.copy(&cx).at(&mut cx, self.label.copy(&cx));
+        let block = self.blocks.copy(&cx).at(&cx, self.label.copy(&cx));
         let returned = match block.term {
             Ret(value, _pos) => value,
-            Jmp(edge, _pos) => match plan.return_index.get(&mut cx, edge.target) {
+            Jmp(edge, _pos) => match plan.return_index.get(&cx, edge.target) {
                 Some(index) => edge.args.at(&cx, index),
                 None => return false,
             },
@@ -3184,15 +3184,15 @@ impl Backend['k] {
             line(&mut lines, Buffer!::new().write(&cx, indent).put("return ").write(&cx, value).put(";"));
             return;
         }
-        let ks = self.outs.at(&mut cx, symbol);
-        let whole = self.results.at(&mut cx, symbol);
+        let ks = self.outs.at(&cx, symbol);
+        let whole = self.results.at(&cx, symbol);
         let members = self.members(&mut cx, self.shape(&mut cx, whole));
         let label = self.label.copy(&cx);
         let mut o = 0usize;
         while o < ks.len(&cx) && o < outs.len(&cx) {
             let k = ks.at(&cx, o);
             let (_ctype, cname) = outs.at(&cx, o);
-            if !self.at_out.copy(&cx).contains(&mut cx, (label, name, k)) {
+            if !self.at_out.copy(&cx).contains(&cx, (label, name, k)) {
                 let (member, _t) = members.at(&cx, k);
                 line(&mut lines, Buffer!::new().write(&cx, indent).put("*").write(&cx, cname).put(" = ").write(&cx, value).put(".").write(&cx, member).put(";"));
             }
@@ -3208,7 +3208,7 @@ impl Backend['k] {
         let mut r = 0usize;
         let mut k = 0usize;
         while k < members.len(&cx) {
-            if !ks.contains(&mut cx, k) {
+            if !ks.contains(&cx, k) {
                 let (m, t) = members.at(&cx, k);
                 if r < rows.len(&cx) {
                     let (into, _rt) = rows.at(&cx, r);
@@ -3246,7 +3246,7 @@ impl Backend['k] {
         while i < instr.lhs.len(&cx) && i < access.len(&cx) {
             let lhs = instr.lhs.at(&cx, i);
             let (member, t) = access.at(&cx, i);
-            if self.is_live(&mut cx, lhs) && !self.value_erased(&mut cx, lhs) && !self.the_plan(&mut cx).resident.contains(&mut cx, (self.label.copy(&cx), lhs)) {
+            if self.is_live(&mut cx, lhs) && !self.value_erased(&mut cx, lhs) && !self.the_plan(&mut cx).resident.contains(&cx, (self.label.copy(&cx), lhs)) {
                 let name = self.value_name(&mut cx, lhs);
                 // A pointer to a zero-size component is the pointer to the whole: they may share an address.
                 if pointer && self.erased(&mut cx, t) {
@@ -3437,10 +3437,10 @@ impl Backend['k] {
                 _ => fail_text(&mut cx, Str::from_static(&mut cx, "internal error: a call of a value that is not a function")),
             };
             self.emit_call(&mut cx, &mut lines, instr, self.value_name(&mut cx, callee), ret, ArenaMap::new(&mut cx), instr.args.skip(&mut cx, 1usize), ArenaVec::new(&mut cx), ArenaVec::new(&mut cx));
-        } else if self.program.externs.contains(&mut cx, callee) {
-            self.emit_call(&mut cx, &mut lines, instr, callee, self.program.externs.at(&mut cx, callee).ret, ArenaMap::new(&mut cx), instr.args.skip(&mut cx, 1usize), ArenaVec::new(&mut cx), ArenaVec::new(&mut cx));
+        } else if self.program.externs.contains(&cx, callee) {
+            self.emit_call(&mut cx, &mut lines, instr, callee, self.program.externs.at(&cx, callee).ret, ArenaMap::new(&mut cx), instr.args.skip(&mut cx, 1usize), ArenaVec::new(&mut cx), ArenaVec::new(&mut cx));
         } else {
-            let fun = self.program.funs.at(&mut cx, callee);
+            let fun = self.program.funs.at(&cx, callee);
             let sub: ArenaMap[Str['k], Type['k], 'k] = ArenaMap::new(&mut cx);
             let mut i = 0usize;
             while i < fun.params.len(&cx) && i < instr.tys.len(&cx) {
@@ -3448,7 +3448,7 @@ impl Backend['k] {
                 i = i + 1usize;
             }
             let symbol = self.request(&mut cx, FunKey::Function.(callee), fun, sub);
-            self.emit_call(&mut cx, &mut lines, instr, symbol, fun.ret, sub, instr.args.skip(&mut cx, 1usize), self.by_ref.at(&mut cx, symbol), self.outs.at(&mut cx, symbol));
+            self.emit_call(&mut cx, &mut lines, instr, symbol, fun.ret, sub, instr.args.skip(&mut cx, 1usize), self.by_ref.at(&cx, symbol), self.outs.at(&cx, symbol));
         }
     }
 
@@ -3462,14 +3462,14 @@ impl Backend['k] {
         }
         let (key, fun, sub) = self.resolve_trait(&mut cx, a.at(&cx, 0usize), a.at(&cx, 1usize), tys);
         let symbol = self.request(&mut cx, key, fun, sub);
-        self.emit_call(&mut cx, &mut lines, instr, symbol, fun.ret, sub, a.skip(&mut cx, 2usize), self.by_ref.at(&mut cx, symbol), self.outs.at(&mut cx, symbol));
+        self.emit_call(&mut cx, &mut lines, instr, symbol, fun.ret, sub, a.skip(&mut cx, 2usize), self.by_ref.at(&cx, symbol), self.outs.at(&cx, symbol));
     }
 
     // A lend adapter's call (`Plan::residences`) as its own call, lending the callee the places
     // `paths` the borrowed values lie in instead of the adapter's places, its result assigned to the
     // result of the destruct that follows.
     fn lend_in_place(self, &mut cx: Domain!['k], &mut lines: Buffer!, instr: Instr['k], paths: ArenaVec[Str['k], 'k]) {
-        let (adapter, fun) = match self.adapters.at(&mut cx, instr.args.at(&cx, 0usize)) {
+        let (adapter, fun) = match self.adapters.at(&cx, instr.args.at(&cx, 0usize)) {
             Some(found) => found,
             None => fail_text(&mut cx, Str::from_static(&mut cx, "internal error: a lend in place of no adapter")),
         };
@@ -3497,7 +3497,7 @@ impl Backend['k] {
         let args: ArenaVec[Str['k], 'k] = ArenaVec::new(&mut cx);
         let mut g = 0usize;
         while g < inner.args.len(&cx) {
-            args.push(&mut cx, actual.get_or(&mut cx, inner.args.at(&cx, g), inner.args.at(&cx, g)));
+            args.push(&mut cx, actual.get_or(&cx, inner.args.at(&cx, g), inner.args.at(&cx, g)));
             g = g + 1usize;
         }
         let tys: ArenaVec[Type['k], 'k] = ArenaVec::new(&mut cx);
@@ -3507,7 +3507,7 @@ impl Backend['k] {
             y = y + 1usize;
         }
         let lhs = if adapter.returns {
-            let after = self.blocks.copy(&cx).at(&mut cx, self.label.copy(&cx)).instrs.at(&cx, self.index.copy(&cx) + 1usize).lhs;
+            let after = self.blocks.copy(&cx).at(&cx, self.label.copy(&cx)).instrs.at(&cx, self.index.copy(&cx) + 1usize).lhs;
             let only: ArenaVec[Str['k], 'k] = ArenaVec::new(&mut cx);
             only.push(&mut cx, after.at(&cx, after.len(&cx) - 1usize));
             only
@@ -3529,7 +3529,7 @@ impl Backend['k] {
         let mut k = 0usize;
         while k < instr.lhs.len(&cx) && k < paths.len(&cx) {
             let name = instr.lhs.at(&cx, k);
-            if self.is_live(&mut cx, name) && !self.value_erased(&mut cx, name) && !plan.resident.contains(&mut cx, (self.label.copy(&cx), name)) {
+            if self.is_live(&mut cx, name) && !self.value_erased(&mut cx, name) && !plan.resident.contains(&cx, (self.label.copy(&cx), name)) {
                 let (expr, _ty) = self.place(&mut cx, paths.at(&cx, k));
                 line(&mut lines, Buffer!::new().write(&cx, self.value_name(&mut cx, name)).put(" = ").write(&cx, expr).put(";"));
             }
@@ -3553,7 +3553,7 @@ impl Backend['k] {
         while k < rows.len(&cx) && k < construct.args.len(&cx) && k < labels.len(&cx) {
             let (member, t) = rows.at(&cx, k);
             let arg = construct.args.at(&cx, k);
-            let there = match plan.resident.get(&mut cx, (label, arg)) {
+            let there = match plan.resident.get(&cx, (label, arg)) {
                 Some(path) => path.len() == target.len() + 1usize + labels.at(&cx, k).len() && path.starts_with(&cx, target)
                     && path.byte_or_zero(&cx, target.len()) == b'.' && path.skip(target.len() + 1usize).eq(&cx, labels.at(&cx, k)),
                 None => false,
@@ -3586,7 +3586,7 @@ impl Backend['k] {
     // cgen.py).
     fn by_address(self, &mut cx: Domain!['k], &mut lines: Buffer!, arg: Str['k], args: ArenaVec[Str['k], 'k]) -> Str['k] {
         let expr = self.value_name(&mut cx, arg);
-        let path = self.the_plan(&mut cx).resident.get_or(&mut cx, (self.label.copy(&cx), arg), Str::from_static(&mut cx, ""));
+        let path = self.the_plan(&mut cx).resident.get_or(&cx, (self.label.copy(&cx), arg), Str::from_static(&mut cx, ""));
         let mut unsafe_spot = false;
         if path.starts_with(&cx, Str::from_static(&mut cx, "&")) {
             let mut g = 0usize;
@@ -3618,17 +3618,17 @@ impl Backend['k] {
         let result = subst(&mut cx, ret, sub, self.counter);
         let live = !self.erased(&mut cx, result) && self.is_live(&mut cx, name);
         let dst = if live { self.value_name(&mut cx, name) } else { Str::from_static(&mut cx, "") };
-        let homed = if live && self.the_plan(&mut cx).made_home.contains(&mut cx, (label, name)) { self.away(&mut cx, name) } else { ArenaVec::new(&mut cx) };
+        let homed = if live && self.the_plan(&mut cx).made_home.contains(&cx, (label, name)) { self.away(&mut cx, name) } else { ArenaVec::new(&mut cx) };
         let members = if outs.is_empty(&cx) { ArenaVec::new(&mut cx) } else { self.members(&mut cx, self.shape(&mut cx, result)) };
         let current = self.symbol.copy(&cx);
-        let own_ks = if self.returning.copy(&cx) { self.outs.at(&mut cx, current) } else { ArenaVec::new(&mut cx) };
+        let own_ks = if self.returning.copy(&cx) { self.outs.at(&cx, current) } else { ArenaVec::new(&mut cx) };
         let own = self.out_pointers(&mut cx, current);
         let pointers: ArenaVec[Str['k], 'k] = ArenaVec::new(&mut cx);
         let out_paths: ArenaVec[Str['k], 'k] = ArenaVec::new(&mut cx);
         let mut o = 0usize;
         while o < outs.len(&cx) {
             let k = outs.at(&cx, o);
-            let mine = match own_ks.index_of(&mut cx, k) {
+            let mine = match own_ks.index_of(&cx, k) {
                 Some(i) => if i < own.len(&cx) { Option::Some.(own.at(&cx, i)) } else { Option::None },
                 None => Option::None,
             };
@@ -3683,7 +3683,7 @@ impl Backend['k] {
                 let mut r = 0usize;
                 let mut k = 0usize;
                 while k < members.len(&cx) {
-                    if !outs.contains(&mut cx, k) {
+                    if !outs.contains(&cx, k) {
                         let (m, t) = members.at(&cx, k);
                         if r < rows.len(&cx) && !self.erased(&mut cx, t) {
                             let (into, _rt) = rows.at(&cx, r);
@@ -3703,7 +3703,7 @@ impl Backend['k] {
         let mut h = 0usize;
         while h < homed.len(&cx) {
             let (k, path) = homed.at(&cx, h);
-            if !outs.contains(&mut cx, k) {
+            if !outs.contains(&cx, k) {
                 let (member, _t) = self.members(&mut cx, self.shape(&mut cx, result)).at(&cx, k);
                 self.write_home(&mut cx, &mut lines, path, f"{dst}.{member}".write(&mut cx, Buffer!::new()).save(&mut cx), Str::from_static(&mut cx, ""));
             }
@@ -3796,7 +3796,7 @@ impl Backend['k] {
         let mapped = mapped_operand(operand);
         let source = if self.value_erased(&mut cx, instr.args.at(&cx, 0usize)) { Str::from_static(&mut cx, "") } else { self.value_name(&mut cx, instr.args.at(&cx, 0usize)) };
         let mapper_name = instr.args.at(&cx, 1usize);
-        let mapper = self.program.funs.at(&mut cx, mapper_name);
+        let mapper = self.program.funs.at(&cx, mapper_name);
         let own: ArenaVec[Type['k], 'k] = ArenaVec::new(&mut cx);
         let mut o = 0usize;
         while o < instr.tys.len(&cx) {
@@ -3951,7 +3951,7 @@ impl Backend['k] {
             },
             Switch(scrutinee, ty, arms, _pos) => self.switch(&mut cx, &mut lines, scrutinee, ty, arms),
             Unreachable(_pos) => {
-                let instrs = self.blocks.copy(&cx).at(&mut cx, self.label.copy(&cx)).instrs;
+                let instrs = self.blocks.copy(&cx).at(&cx, self.label.copy(&cx)).instrs;
                 // A `trap` has written its own.
                 if instrs.is_empty(&cx) || !instrs.at(&cx, instrs.len(&cx) - 1usize).op.is(&cx, "trap") {
                     line(&mut lines, Buffer!::new().put("KUR_TRAP();"));
@@ -3972,9 +3972,9 @@ impl Backend['k] {
     // Assigns parameters with storage, or returns the value passed to a return join.
     fn edge(self, &mut cx: Domain!['k], &mut lines: Buffer!, edge: Edge['k], payload: Option[Str['k]], source: Str['k], indent: Str['k]) {
         let plan = self.the_plan(&mut cx);
-        let target = self.blocks.copy(&cx).at(&mut cx, edge.target);
+        let target = self.blocks.copy(&cx).at(&cx, edge.target);
         let skip = if payload.is_some() { 1usize } else { 0usize };
-        match plan.return_index.get(&mut cx, target.label) {
+        match plan.return_index.get(&cx, target.label) {
             Some(index) => {
                 let (name, value) = self.edge_value(&mut cx, edge, index, payload, skip);
                 if value.is_empty() {
@@ -3994,14 +3994,14 @@ impl Backend['k] {
         while p < target.params.len(&cx) {
             let binding = target.params.at(&cx, p);
             let key = (target.label, binding.name);
-            if plan.variables.contains(&mut cx, key) {
+            if plan.variables.contains(&cx, key) {
                 let (name, value) = self.edge_value(&mut cx, edge, p, payload, skip);
                 if !value.is_empty() {
                     let base = if p < skip { source } else { self.value_base(&mut cx, name) };
-                    match plan.homed.get(&mut cx, key) {
+                    match plan.homed.get(&cx, key) {
                         Some(homed) => {
                             // Homed components are assigned after the other moves, unless already written.
-                            let made = plan.made_home.contains(&mut cx, (label, name));
+                            let made = plan.made_home.contains(&cx, (label, name));
                             let rows = self.members(&mut cx, self.shape(&mut cx, self.substitute_type(&mut cx, binding.ty)));
                             let mut k = 0usize;
                             while k < rows.len(&cx) {
@@ -4033,7 +4033,7 @@ impl Backend['k] {
             self.write_home(&mut cx, &mut lines, path, value, indent);
             h = h + 1usize;
         }
-        line(&mut lines, Buffer!::new().write(&cx, indent).put("goto ").write(&cx, self.labels.copy(&cx).at(&mut cx, target.label)).put(";"));
+        line(&mut lines, Buffer!::new().write(&cx, indent).put("goto ").write(&cx, self.labels.copy(&cx).at(&cx, target.label)).put(";"));
     }
 
     // Assigns each move at once: one after another when no assignment overwrites what a later one
@@ -4130,7 +4130,7 @@ impl Backend['k] {
 
     // The position of `name` among the entry block's parameters.
     fn param_index(self, &mut cx: Domain!['k], name: Str['k]) -> Option[usize] {
-        self.params.copy(&cx).index_of(&mut cx, name)
+        self.params.copy(&cx).index_of(&cx, name)
     }
 
     // A call whose result its block returns (`Plan::tail_call`), as a jump when the C allows one: see
@@ -4139,10 +4139,10 @@ impl Backend['k] {
         let a = call.args;
         let (key, fun, sub, args) = if call.op.is(&cx, "call") {
             let name = a.at(&cx, 0usize);
-            if name.starts_with(&cx, Str::from_static(&mut cx, "%")) || self.program.externs.contains(&mut cx, name) {
+            if name.starts_with(&cx, Str::from_static(&mut cx, "%")) || self.program.externs.contains(&cx, name) {
                 return false;
             }
-            let fun = self.program.funs.at(&mut cx, name);
+            let fun = self.program.funs.at(&cx, name);
             let sub: ArenaMap[Str['k], Type['k], 'k] = ArenaMap::new(&mut cx);
             let mut i = 0usize;
             while i < fun.params.len(&cx) && i < call.tys.len(&cx) {
@@ -4174,7 +4174,7 @@ impl Backend['k] {
         if symbol.eq(&cx, current) {
             let plan = self.the_plan(&mut cx);
             let entry = fun.blocks.at(&cx, 0usize);
-            let (_ret, _noreturn, cparams) = self.heads.at(&mut cx, current);
+            let (_ret, _noreturn, cparams) = self.heads.at(&cx, current);
             let moves: ArenaVec[Move['k], 'k] = ArenaVec::new(&mut cx);
             let mut p = 0usize;
             while p < entry.params.len(&cx) && p < args.len(&cx) && p < cparams.len(&cx) {
@@ -4192,10 +4192,10 @@ impl Backend['k] {
                 p = p + 1usize;
             }
             self.assign(&mut cx, &mut lines, moves, Str::from_static(&mut cx, ""));
-            line(&mut lines, Buffer!::new().put("goto ").write(&cx, self.labels.copy(&cx).at(&mut cx, entry.label)).put(";"));
+            line(&mut lines, Buffer!::new().put("goto ").write(&cx, self.labels.copy(&cx).at(&cx, entry.label)).put(";"));
             return true;
         }
-        let (ret, _noreturn, all_params) = self.heads.at(&mut cx, current);
+        let (ret, _noreturn, all_params) = self.heads.at(&cx, current);
         let callee_ret = subst(&mut cx, fun.ret, sub, self.counter);
         let places = fun.places(&mut cx);
         let callee_params: ArenaVec[Str['k], 'k] = ArenaVec::new(&mut cx);
@@ -4203,7 +4203,7 @@ impl Backend['k] {
         while t < fun.ptypes.len(&cx) {
             let ct = self.c(&mut cx, subst(&mut cx, fun.ptypes.at(&cx, t), sub, self.counter));
             if !ct.is(&cx, "void") {
-                callee_params.push(&mut cx, Buffer!::new().write(&cx, ct).put(pointer_to(places.contains(&mut cx, t), fun.shared.contains(&mut cx, t))).save(&mut cx));
+                callee_params.push(&mut cx, Buffer!::new().write(&cx, ct).put(pointer_to(places.contains(&cx, t), fun.shared.contains(&cx, t))).save(&mut cx));
             }
             t = t + 1usize;
         }
@@ -4299,10 +4299,10 @@ impl Walk['k] {
         }
         let symbol = self.backend.request(&mut cx, FunKey::Function.(self.mapper_name), self.mapper, sub);
         let arguments: ArenaVec[Str['k], 'k] = ArenaVec::new(&mut cx);
-        if !self.backend.outs.at(&mut cx, symbol).is_empty(&cx) {
+        if !self.backend.outs.at(&cx, symbol).is_empty(&cx) {
             // A mapper writing elements of its result through out pointers is called through its
             // by-value entry, which returns the whole result.
-            let thunk = match self.backend.thunks.get(&mut cx, symbol) {
+            let thunk = match self.backend.thunks.get(&cx, symbol) {
                 Some(known) => known,
                 None => {
                     let made = allocate(&mut cx, Buffer!::new().write(&cx, symbol).put("_value").save(&mut cx), self.backend.taken);
@@ -4317,7 +4317,7 @@ impl Walk['k] {
             return Buffer!::new().write(&cx, thunk).put("(").write(&cx, arguments.join(&mut cx, ", ")).put(")").save(&mut cx);
         }
         if self.pointer || !self.backend.erased(&mut cx, given) {
-            if self.backend.by_ref.at(&mut cx, symbol).at(&cx, 0usize) {
+            if self.backend.by_ref.at(&cx, symbol).at(&cx, 0usize) {
                 arguments.push(&mut cx, Buffer!::new().put("&").write(&cx, component).save(&mut cx));
             } else {
                 arguments.push(&mut cx, component);
@@ -4351,7 +4351,7 @@ fn home_of(&mut cx: Domain!['k], away: ArenaVec[(usize, Str['k]), 'k], k: usize)
 // Records that instruction `at` (or the terminator, at the block's length) reads `name`.
 forall 'k.
 fn read_at(&mut cx: Domain!['k], reads: ArenaMap[Str['k], ArenaVec[usize, 'k], 'k], name: Str['k], at: usize) {
-    match reads.get(&mut cx, name) {
+    match reads.get(&cx, name) {
         Some(found) => found.push(&mut cx, at),
         None => {
             let fresh: ArenaVec[usize, 'k] = ArenaVec::new(&mut cx);
@@ -4363,7 +4363,7 @@ fn read_at(&mut cx: Domain!['k], reads: ArenaMap[Str['k], ArenaVec[usize, 'k], '
 
 forall 'k.
 fn reads_once(&mut cx: Domain!['k], reads: ArenaMap[Str['k], ArenaVec[usize, 'k], 'k], name: Str['k]) -> bool {
-    match reads.get(&mut cx, name) {
+    match reads.get(&cx, name) {
         Some(found) => found.len(&cx) == 1usize,
         None => false,
     }
@@ -4407,11 +4407,11 @@ fn apart(&mut cx: Domain!['k], empty: ArenaSet[Str['k], 'k], local: Str['k], pat
     if names(&mut cx, local, block, at) {
         return false;
     }
-    let reached = reach.at(&mut cx, block.label);
+    let reached = reach.at(&cx, block.label);
     let mut r = 0usize;
     while r < reached.positions(&cx) {
         match reached.key_at(&cx, r) {
-            Some(label) => if names(&mut cx, local, blocks.at(&mut cx, label), 0usize) {
+            Some(label) => if names(&mut cx, local, blocks.at(&cx, label), 0usize) {
                 return false;
             },
             None => (),
@@ -4428,7 +4428,7 @@ fn rehome(&mut cx: Domain!['k], homes: ArenaMap[Str['k], Str['k], 'k], arg: Str[
         return arg;
     }
     let local = root(&mut cx, arg);
-    match homes.get(&mut cx, local) {
+    match homes.get(&cx, local) {
         Some(path) => Buffer!::new().write(&cx, path).write(&cx, arg.skip(local.len())).save(&mut cx),
         None => arg,
     }
@@ -4466,7 +4466,7 @@ fn homed(&mut cx: Domain!['k], fun: Fun['k], homes: ArenaMap[Str['k], Str['k], '
     let locals: ArenaVec[Binding['k], 'k] = ArenaVec::new(&mut cx);
     let mut l = 0usize;
     while l < fun.locals.len(&cx) {
-        if !homes.contains(&mut cx, fun.locals.at(&cx, l).name) {
+        if !homes.contains(&cx, fun.locals.at(&cx, l).name) {
             locals.push(&mut cx, fun.locals.at(&cx, l));
         }
         l = l + 1usize;

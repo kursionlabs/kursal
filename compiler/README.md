@@ -172,8 +172,8 @@ the walk ends: the depth-first path and visited set that order place flow's walk
 of Tarjan's algorithm (`types::termination::components`), the open lists of the KURS reader
 (`kurs::sexpr::read`), the variables seen while collecting inference variables (`types::unify`),
 the variants a match has covered (`FnLower::match_coverage`), and the walk of package dependencies
-(`Infer::depends_on`). A scratch map with `Copy` keys that point into the arena hashes them under
-`&mut cx` (`insert_in`, `get_in`, `remove_in`), and under the arena's seed (`OwnedMap!::new(seed(&mut cx))`,
+(`Infer::depends_on`). A scratch map hashes and compares its keys through `&cx` (`insert(&cx, k, v)`,
+`get(&cx, &k)`, `remove(&cx, &k)`), which reads keys that point into the arena, and under the arena's seed (`OwnedMap!::new(seed(&mut cx))`,
 `std::arena::seed`). State that lives in a struct of handles shared with
 the rest of a phase stays in the arena, and so does everything that ends up in a result.
 
@@ -232,9 +232,9 @@ write fails.
 | `dict` | `ArenaMap[K, V, 'k]` (insertion-ordered like `dict`: `insert`, `get` → `Option`, `at`, `get_or`, `contains`, `remove`, `keys`, `values`, `each`, `any`) |
 | `set` | `ArenaSet[K, 'k]` (insertion-ordered: `insert`, `contains`, `remove`, `keys`, `each`, `any`, `all`) |
 | scopes pushed and popped by a walk | `List[T, 'k]` in a `Ref` (`cons`, `tail`, `first`, `find_map`, `reverse`, `each`) |
-| a worklist or visited set local to a walk | `OwnedVec![T]` (`push`, `pop` → `Option`, `get`, `len`, `dispose`), `OwnedMap![K, V]` (`insert`, `get`; `insert_in(&mut cx, ...)` for keys in the arena; `dispose`) |
+| a worklist or visited set local to a walk | `OwnedVec![T]` (`push`, `pop` → `Option`, `get`, `len`, `dispose`), `OwnedMap![K, V]` (`insert(&cx, ..)`, `get(&cx, ..)`, `dispose`) |
 | a mutable attribute | a field holding a `Ref[T, 'k]` (`copy`, `set`), an `ArenaVec` or an `ArenaMap` |
-| a dataclass | an `exposed struct` branded `'k`; a `HashIn[X['k], Domain!['k]]` instance if it is a map key |
+| a dataclass | an `exposed struct` branded `'k`; `Hash[X['k], Domain!['k]]` and `Eq[X['k], X['k], Domain!['k]]` instances if it is a map key |
 | a union of classes | an `exposed enum` whose variants carry structs |
 | `raise KursError(message, pos)` | `fail(&mut cx, message)` with the same text; see below |
 | `Optional[T]` | `Option[T]` |
@@ -250,10 +250,10 @@ in a map (`Backend::ctype`, `Types::unfold`, the layout walk's finished keys). I
 loop, read a map's or set's keys in place with `positions` and `key_at`, or `each` and `any`,
 rather than copying them with `keys`, and compare text without splitting it.
 
-Map keys are hashed and compared through the standard library's `HashIn[K, Domain!['k]]`, which
-borrows the context by place: `HashIn[K, Domain!['k]]::hash_in(&mut cx, key, state)`, or
-`std::hash::key_hash(&mut cx, key, seed)` and `key_eq(&mut cx, a, b)`. The standard library has the instances for the
-integers, `bool`, tuples, text and `ArenaVec`s of keys, and `kurs::core` adds `Type`, `Param`,
+Map keys are hashed and compared through the standard library's `Hash[K, C]` and `Eq[K, K, C]`, which
+read the key through a context lent shared: `Hash[K, Domain!['k]]::hash(&cx, &key, state)`, or
+`std::hash::key_hash(&cx, &key, seed)` and `key_eq(&cx, &a, &b)`. The standard library has the instances for the
+integers, `bool`, tuples (under any context), text and `ArenaVec`s of keys, and `kurs::core` adds `Type`, `Param`,
 `Premise` and `ModuleId`. `kurs::core::same` is structural type equality (Python's `==` on frozen
 dataclasses), `kurs::core::hash` its hash.
 
@@ -952,7 +952,7 @@ These are the places where Kursal differs from what one might expect.
   `x`'s type, and otherwise among the single-parameter traits visible in the calling module
   (declared there, imported by name or glob, or re-exported to it), and the methods of blanket impls
   (`forall I where Iterator[I -> T]. impl I`) whose bounding traits are visible there and whose
-  package is the caller's or one it depends on, directly or not. Import the trait (`use std::hash::HashIn;`)
+  package is the caller's or one it depends on, directly or not. Import the trait (`use std::iter::Iterator;`)
   to call its methods with a dot; two visible traits sharing a method name make such calls ambiguous,
   and are called as `Trait::method(x)`, which works whether or not the trait is imported. Calling
   the standard library's iterator adapters (`range(0, n).map(...)`) needs `core` as a direct

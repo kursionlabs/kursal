@@ -224,7 +224,7 @@ REJECTED = {
     "overlapping_instances.kur": "overlapping instances of Describe: \\(u32\\) and \\(T\\)",
     "private_import.kur": "unknown or private member File! of fs",
     "push_after_finish.kur": "15:10: .*value 'builder' has been moved and cannot be lent$",
-    "ref_after_remove_in.kur": "16:20: brand mismatch: 'b and 'a; 'b was opened at 14:5, 'a at 12:5$",
+    "ref_after_remove.kur": "16:20: brand mismatch: 'b and 'a; 'b was opened at 14:5, 'a at 12:5$",
     "release_linear.kur": "14:25: type argument must satisfy Copy$",
     "reopened_brand.kur": "15:5: let exists 'a reuses a brand already in scope$",
     "safe_adopt.kur": "calling an unsafe function needs unsafe",

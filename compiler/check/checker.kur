@@ -26,7 +26,7 @@ use package::syntax::ast::{Pos, no_pos};
 use package::types::termination::check_instance_termination;
 use package::types::ops::{Fresh, Types, children, equal, fits, foreach_item, free_brands, fresh, kurs_error, mapped_component, mapped_operand, subst};
 use package::types::unify::{ground, match_ground_head};
-use std::hash::{HashIn, HashState};
+use std::hash::{Eq, Hash, HashState};
 use std::option::{Option, Result};
 use std::slice::hash_bytes;
 
@@ -173,7 +173,7 @@ fn strict_ancestor_in(&mut cx: Domain!['k], paths: ArenaSet[Str['k], 'k], path: 
             Some(i) => i,
             None => path.len(),
         };
-        found = paths.contains(&mut cx, path.slice(0usize, at));
+        found = paths.contains(&cx, path.slice(0usize, at));
         dot = path.find_byte(&cx, b'.', at + 1usize);
     }
     found
@@ -182,7 +182,7 @@ fn strict_ancestor_in(&mut cx: Domain!['k], paths: ArenaSet[Str['k], 'k], path: 
 // Some path of `paths` is `path` or an ancestor of it: `paths.any(|z| prefix(z, path))`.
 forall 'k.
 fn ancestor_in(&mut cx: Domain!['k], paths: ArenaSet[Str['k], 'k], path: Str['k]) -> bool {
-    paths.contains(&mut cx, path) || strict_ancestor_in(&mut cx, paths, path)
+    paths.contains(&cx, path) || strict_ancestor_in(&mut cx, paths, path)
 }
 
 // `holds` is true somewhere in the value representation of `ty`. A named type is unfolded, since its
@@ -198,7 +198,7 @@ fn contains(&mut cx: Domain!['k], types: Types['k], ty: Type['k], holds: closure
         Ptr(_inner) => false,
         NonNull(_inner) => false,
         Fn(_f) => false,
-        Named(name, _args) => types.program.types.contains(&mut cx, name) && contains(&mut cx, types, types.shape(&mut cx, ty, Option::None), holds),
+        Named(name, _args) => types.program.types.contains(&cx, name) && contains(&mut cx, types, types.shape(&mut cx, ty, Option::None), holds),
         _ => {
             let parts = children(&mut cx, ty);
             let mut found = false;
@@ -268,7 +268,7 @@ forall 'k.
 fn function_types_in(&mut cx: Domain!['k], types: Types['k], part: Type['k], seen: ArenaVec[Type['k], 'k], found: ArenaVec[FnType['k], 'k]) {
     match part {
         Fn(f) => found.push(&mut cx, f),
-        Named(name, _args) => if types.program.types.contains(&mut cx, name) {
+        Named(name, _args) => if types.program.types.contains(&cx, name) {
             if !seen.any(&mut cx, |&mut cx, s: Type['k]| equal(&mut cx, s, part)) {
                 seen.push(&mut cx, part);
                 function_types_in(&mut cx, types, types.unfold(&mut cx, part, Option::None), seen, found);
@@ -374,7 +374,7 @@ fn opened_match(&mut cx: Domain!['k], actual: ArenaMap[Str['k], ArenaVec[Str['k]
     }
     let wanted: ArenaMap[Str['k], ArenaVec[Str['k], 'k], 'k] = ArenaMap::new(&mut cx);
     expected.each(&mut cx, |&mut cx, view: Opened['k]| {
-        let labels = view.brands.map(&mut cx, |&mut cx, brand: Str['k]| match sub.get(&mut cx, brand) {
+        let labels = view.brands.map(&mut cx, |&mut cx, brand: Str['k]| match sub.get(&cx, brand) {
             Some(t) => match t {
                 Skolem(label) => label,
                 _ => brand,
@@ -383,8 +383,8 @@ fn opened_match(&mut cx: Domain!['k], actual: ArenaMap[Str['k], ArenaVec[Str['k]
         });
         wanted.insert(&mut cx, view.path, labels);
     });
-    actual.len(&cx) == wanted.len(&cx) && actual.all(&mut cx, |&mut cx, path, brands| match wanted.get(&mut cx, path) {
-        Some(labels) => brands.eq(&mut cx, labels),
+    actual.len(&cx) == wanted.len(&cx) && actual.all(&mut cx, |&mut cx, path, brands| match wanted.get(&cx, path) {
+        Some(labels) => brands.eq(&cx, labels),
         None => false,
     })
 }
@@ -401,15 +401,18 @@ exposed enum FunKey {
 }
 
 forall 'k.
-instance HashIn[FunKey['k], Domain!['k]] {
-    fn hash_in(&mut cx: Domain!['k], key: FunKey['k], state: HashState) -> HashState {
+instance Hash[FunKey['k], Domain!['k]] {
+    fn hash(&cx: Domain!['k], &key: FunKey['k], state: HashState) -> HashState {
         match key {
             Function(name) => hash_bytes(&cx, name, state.write_u64(1u64)),
             Method(trait_name, index, name) => hash_bytes(&cx, name, hash_bytes(&cx, trait_name, state.write_u64(2u64)).write_u64(index as u64)),
         }
     }
+}
 
-    fn eq_in(&mut cx: Domain!['k], a: FunKey['k], b: FunKey['k]) -> bool {
+forall 'k.
+instance Eq[FunKey['k], FunKey['k], Domain!['k]] {
+    fn eq(&cx: Domain!['k], &a: FunKey['k], &b: FunKey['k]) -> bool {
         let equal = {
             match a {
                 Function(x) => match b {
@@ -497,7 +500,7 @@ impl Places['k] {
         let mut i = 0usize;
         while i < self.empty.positions(&cx) {
             match self.empty.key_at(&cx, i) {
-                Some(p) => if roots.contains(&mut cx, root_of(&mut cx, p)) {
+                Some(p) => if roots.contains(&cx, root_of(&mut cx, p)) {
                     self.empty.remove(&mut cx, p);
                 },
                 None => (),
@@ -515,7 +518,7 @@ impl Places['k] {
         i = 0usize;
         while i < self.known.positions(&cx) {
             match self.known.key_at(&cx, i) {
-                Some(q) => if roots.contains(&mut cx, root_of(&mut cx, q)) {
+                Some(q) => if roots.contains(&cx, root_of(&mut cx, q)) {
                     self.known.remove(&mut cx, q);
                 },
                 None => (),
@@ -537,12 +540,12 @@ impl Places['k] {
             while all && j < current.len(&cx) {
                 let q = current.at(&cx, j);
                 if !q.eq(&cx, p) && prefix(&mut cx, q, p) {
-                    all = wanted.contains(&mut cx, q);
+                    all = wanted.contains(&cx, q);
                 }
                 j = j + 1usize;
             }
             if all {
-                kept.insert(&mut cx, p, wanted.at(&mut cx, p));
+                kept.insert(&mut cx, p, wanted.at(&cx, p));
             }
             i = i + 1usize;
         }
@@ -555,7 +558,7 @@ impl Places['k] {
         let new = kept.keys(&mut cx);
         let mut n = 0usize;
         while n < new.len(&cx) {
-            self.opened.insert(&mut cx, new.at(&cx, n), kept.at(&mut cx, new.at(&cx, n)));
+            self.opened.insert(&mut cx, new.at(&cx, n), kept.at(&cx, new.at(&cx, n)));
             n = n + 1usize;
         }
     }
@@ -622,12 +625,12 @@ impl PathFacts['k] {
         if !places.opened.is_empty(&cx) {
             return false;
         }
-        let (_ty, copy) = match self.stored.get(&mut cx, path) {
+        let (_ty, copy) = match self.stored.get(&cx, path) {
             Some(fact) => fact,
             None => return false,
         };
         match copy {
-            Some(b) => b || same_empty || places.empty.contains(&mut cx, path),
+            Some(b) => b || same_empty || places.empty.contains(&cx, path),
             None => false,
         }
     }
@@ -840,7 +843,7 @@ impl Checker['k] {
     }
 
     fn brand_in_scope(self, &mut cx: Domain!['k], name: Str['k]) -> bool {
-        C::same_kind(self.scope.copy(&cx).get_or(&mut cx, name, Kind::Any), Kind::Brand)
+        C::same_kind(self.scope.copy(&cx).get_or(&cx, name, Kind::Any), Kind::Brand)
     }
 
     // ----------------------------------------------------------------- program --
@@ -882,7 +885,7 @@ impl Checker['k] {
         let trait_names = self.program.instances.keys(&mut cx);
         let mut g = 0usize;
         while g < trait_names.len(&cx) {
-            let insts = self.program.instances.at(&mut cx, trait_names.at(&cx, g));
+            let insts = self.program.instances.at(&cx, trait_names.at(&cx, g));
             let mut i = 0usize;
             while i < insts.len(&cx) {
                 self.check_instance(&mut cx, insts.at(&cx, i), trait_names.at(&cx, g), i, origin);
@@ -911,7 +914,7 @@ impl Checker['k] {
 
     // `group` is the key of the instance's list in the program, and `index` its place there.
     fn check_instance(self, &mut cx: Domain!['k], inst: Instance['k], group: Str['k], index: usize, origin: FunctionOrigin) {
-        let found = self.program.traits.get(&mut cx, inst.trait_name);
+        let found = self.program.traits.get(&cx, inst.trait_name);
         self.location.set(&mut cx, Buffer!::new().put("instance ").write(&cx, inst.trait_name).save(&mut cx));
         if sealed(&mut cx, inst.trait_name) {
             self.fail(&mut cx, "trait_name_is_reserved");
@@ -944,13 +947,13 @@ impl Checker['k] {
             declared.insert(&mut cx, tr.methods.at(&cx, s).name);
             s = s + 1usize;
         }
-        if !texts_set(&mut cx, by_name.keys(&mut cx)).is_subset(&mut cx, declared) {
+        if !texts_set(&mut cx, by_name.keys(&mut cx)).is_subset(&cx, declared) {
             self.fail(&mut cx, "instance_method_not_in_trait");
         }
         let mut m = 0usize;
         while m < tr.methods.len(&cx) {
             let sig = tr.methods.at(&cx, m);
-            let fun = match by_name.get(&mut cx, sig.name) {
+            let fun = match by_name.get(&cx, sig.name) {
                 Some(fun) => fun,
                 None => self.fail(&mut cx, "instance_lacks_method"),
             };
@@ -991,7 +994,7 @@ impl Checker['k] {
                 let mut i = 0usize;
                 while i < form.len(&mut cx) {
                     let part = form.at(&mut cx, i);
-                    if C::same(&mut cx, elem.copy(&cx), C::prim(&mut cx, "u8")) && part.is_str() {
+                    if C::same(&cx, elem.copy(&cx), C::prim(&mut cx, "u8")) && part.is_str() {
                         count = count + (part.text.len() as u64);
                     } else {
                         self.check_data(&mut cx, elem.copy(&cx), part);
@@ -1040,7 +1043,7 @@ impl Checker['k] {
             b = b + 1usize;
         }
         self.blocks.set(&mut cx, blocks);
-        let record = match self.typed.get(&mut cx, key) {
+        let record = match self.typed.get(&cx, key) {
             Some(r) => r,
             None => {
                 let r: ArenaMap[(Str['k], Str['k]), Type['k], 'k] = ArenaMap::new(&mut cx);
@@ -1130,7 +1133,7 @@ impl Checker['k] {
         } else {
             let mut z = 0usize;
             while z < block.empty.len(&cx) {
-                if self.shared_roots.contains(&mut cx, root_of(&mut cx, block.empty.at(&cx, z))) {
+                if self.shared_roots.contains(&cx, root_of(&mut cx, block.empty.at(&cx, z))) {
                     self.fail(&mut cx, "shared_place_emptied");
                 }
                 z = z + 1usize;
@@ -1202,7 +1205,7 @@ impl Checker['k] {
             if !fits_package {
                 self.fail(&mut cx, "opened_contract_requires_package_brands");
             }
-            if !view_set.is_subset(&mut cx, block_brands) {
+            if !view_set.is_subset(&cx, block_brands) {
                 self.fail(&mut cx, "opened_contract_requires_block_brands");
             }
             if !view.all(&mut cx, |&mut cx, b: Str['k]| claimed.insert(&mut cx, b)) {
@@ -1225,7 +1228,7 @@ impl Checker['k] {
     }
 
     fn read_value(self, &mut cx: Domain!['k], name: Str['k], successor: usize, consume: bool) -> Type['k] {
-        let id = match self.value_ids.get(&mut cx, name) {
+        let id = match self.value_ids.get(&cx, name) {
             Some(id) => id,
             None => self.fail(&mut cx, "defined"),
         };
@@ -1254,7 +1257,7 @@ impl Checker['k] {
             return EmptyContract.{ paths: self.no_empty_paths, resolved: true };
         }
         let cache = self.path_facts(&mut cx).empty_sets;
-        match cache.get(&mut cx, block.label) {
+        match cache.get(&cx, block.label) {
             Some(contract) => contract,
             None => {
                 let n = cache.len(&cx);
@@ -1286,7 +1289,7 @@ impl Checker['k] {
             self.copies.set(&mut cx, (identity, fresh));
             fresh
         };
-        match cache.get(&mut cx, ty) {
+        match cache.get(&cx, ty) {
             Some(answer) => answer,
             None => {
                 let answer = self.types.is_copy(&mut cx, ty, kinds);
@@ -1366,7 +1369,7 @@ impl Checker['k] {
         let stateless = self.places.copy(&cx).opened.is_empty(&cx);
         let stored = self.path_facts(&mut cx).stored;
         if stateless {
-            match stored.get(&mut cx, path) {
+            match stored.get(&cx, path) {
                 Some(fact) => {
                     let (ty, copy) = fact;
                     return Result::Ok.(Stored.{ ty: ty, copy, kept: true });
@@ -1410,7 +1413,7 @@ impl Checker['k] {
         // The segments are read in place: `sofar` is the path up to the current one.
         let mut end = segment_end(&mut cx, path, 0usize);
         let roots = self.roots.copy(&cx);
-        let mut ty = match roots.get(&mut cx, path.slice(0usize, end)) {
+        let mut ty = match roots.get(&cx, path.slice(0usize, end)) {
             Some(t) => t,
             None => return Result::Err.("place_function"),
         };
@@ -1423,7 +1426,7 @@ impl Checker['k] {
             let component = match self.types.shape(&mut cx, ty, self.home.copy(&cx)) {
                 Enum(variants) => {
                     decided = true;
-                    let known = match self.places.copy(&cx).known.get(&mut cx, sofar) {
+                    let known = match self.places.copy(&cx).known.get(&cx, sofar) {
                         Some(v) => v.eq(&cx, seg),
                         None => false,
                     };
@@ -1449,7 +1452,7 @@ impl Checker['k] {
     }
 
     fn place_view(self, &mut cx: Domain!['k], path: Str['k], ty: Type['k]) -> Result[Type['k], Str['static]] {
-        let brands = match self.places.copy(&cx).opened.get(&mut cx, path) {
+        let brands = match self.places.copy(&cx).opened.get(&cx, path) {
             Some(b) => b,
             None => return Result::Ok.(ty),
         };
@@ -1477,7 +1480,7 @@ impl Checker['k] {
         if copy || places.covered(&mut cx, path) {
             return Result::Ok.(true);
         }
-        if places.opened.contains(&mut cx, path) {
+        if places.opened.contains(&cx, path) {
             let viewed = self.place_view(&mut cx, path, ty)?;
             return self.discardable_parts(&mut cx, path, viewed);
         }
@@ -1495,7 +1498,7 @@ impl Checker['k] {
     fn linear_parts_discardable(self, &mut cx: Domain!['k], path: Str['k], ty: Type['k]) -> Result[bool, Str['static]] {
         let places = self.places.copy(&cx);
         let decomposed = places.empty.any(&mut cx, |&mut cx, z: Str['k]| prefix(&mut cx, path, z) && !z.eq(&cx, path));
-        let known = places.known.get(&mut cx, path);
+        let known = places.known.get(&cx, path);
         if !decomposed && known.is_none() {
             // A full non-Copy value cannot be discarded, irrespective of shape.
             // In particular, abstract parameters have no nominal body to unfold.
@@ -1556,7 +1559,7 @@ impl Checker['k] {
         }
         self.nested_view_closed(&mut cx, path);
         if !self.copy_type(&mut cx, ty) {
-            if self.shared_roots.contains(&mut cx, root_of(&mut cx, path)) {
+            if self.shared_roots.contains(&cx, root_of(&mut cx, path)) {
                 self.fail(&mut cx, "shared_place_moved");
             }
             self.places.copy(&cx).empty.insert(&mut cx, path);
@@ -1566,7 +1569,7 @@ impl Checker['k] {
     }
 
     fn store(self, &mut cx: Domain!['k], path: Str['k], ty: Type['k]) {
-        if self.shared_roots.contains(&mut cx, root_of(&mut cx, path)) {
+        if self.shared_roots.contains(&cx, root_of(&mut cx, path)) {
             self.fail(&mut cx, "shared_place_written");
         }
         let want = self.path_type(&mut cx, path);
@@ -1610,7 +1613,7 @@ impl Checker['k] {
         let mut i = 0usize;
         while i < lent.len(&cx) {
             let (p, shared) = lent.at(&cx, i);
-            if !shared && self.shared_roots.contains(&mut cx, root_of(&mut cx, p)) {
+            if !shared && self.shared_roots.contains(&cx, root_of(&mut cx, p)) {
                 self.fail(&mut cx, "shared_place_lent_mut");
             }
             if !self.places.copy(&cx).full(&mut cx, p) {
@@ -1687,7 +1690,7 @@ impl Checker['k] {
             let mut depth = 1usize;
             while depth < s.len(&cx) {
                 let step = s.slice(&mut cx, 0usize, depth).join(&mut cx, ".");
-                if places.known.contains(&mut cx, step) || places.opened.contains(&mut cx, step) {
+                if places.known.contains(&cx, step) || places.opened.contains(&cx, step) {
                     return Result::Ok.(false);
                 }
                 let ty = self.place_type(&mut cx, step)?;
@@ -1768,7 +1771,7 @@ impl Checker['k] {
         let chosen: ArenaVec[Type['k], 'k] = ArenaVec::new(&mut cx);
         let mut c = 0usize;
         while c < inst.params.len(&cx) {
-            chosen.push(&mut cx, sub.at(&mut cx, inst.params.at(&cx, c).name));
+            chosen.push(&mut cx, sub.at(&cx, inst.params.at(&cx, c).name));
             c = c + 1usize;
         }
         self.formation.arguments(&mut cx, inst.params, chosen, self.scope.copy(&cx));
@@ -1836,11 +1839,11 @@ impl Checker['k] {
             }
             return Signature.{ ptypes: f.params, ret: f.ret.copy(&cx), is_unsafe: f.is_unsafe, places: f.places, shared: f.shared };
         }
-        match self.program.externs.get(&mut cx, callee) {
+        match self.program.externs.get(&cx, callee) {
             Some(ext) => return Signature.{ ptypes: ext.ptypes, ret: ext.ret, is_unsafe: true, places: ArenaVec::new(&mut cx), shared: ArenaVec::new(&mut cx) },
             None => (),
         };
-        let fun = match self.program.funs.get(&mut cx, callee) {
+        let fun = match self.program.funs.get(&cx, callee) {
             Some(f) => f,
             None => self.fail(&mut cx, "unknown_function"),
         };
@@ -1859,7 +1862,7 @@ impl Checker['k] {
         while k < ptypes.len(&cx) {
             let want = ptypes.at(&cx, k);
             let arg = args.at(&cx, k);
-            if places.contains(&mut cx, k) != arg.starts_with(&cx, Str::from_static(&mut cx, "&")) {
+            if places.contains(&cx, k) != arg.starts_with(&cx, Str::from_static(&mut cx, "&")) {
                 self.fail(&mut cx, "argument_mode");
             }
             if arg.starts_with(&cx, Str::from_static(&mut cx, "&*")) {
@@ -1880,7 +1883,7 @@ impl Checker['k] {
                 if !equal(&mut cx, self.path_type(&mut cx, arg), want) {
                     self.fail(&mut cx, "lent_place_type_expected");
                 }
-                lent.push(&mut cx, (arg, shared.contains(&mut cx, k)));
+                lent.push(&mut cx, (arg, shared.contains(&cx, k)));
             } else {
                 let got = self.use_value(&mut cx, arg);
                 if !fits(&mut cx, got, want) {
@@ -2212,7 +2215,7 @@ impl Checker['k] {
             Fn(_f) => true,
             Foreach(_f) => true,
             Never => true,
-            Named(name, args) => args.is_empty(&cx) && self.kinds.copy(&cx).contains(&mut cx, name),
+            Named(name, args) => args.is_empty(&cx) && self.kinds.copy(&cx).contains(&cx, name),
             _ => false,
         }
     }
@@ -2254,7 +2257,7 @@ impl Checker['k] {
     }
 
     fn op_trait_call(self, &mut cx: Domain!['k], instr: Instr['k]) -> Type['k] {
-        let tr = match self.program.traits.get(&mut cx, instr.args.at(&cx, 0usize)) {
+        let tr = match self.program.traits.get(&cx, instr.args.at(&cx, 0usize)) {
             Some(tr) => tr,
             None => self.fail(&mut cx, "unknown_trait_wrong_arity"),
         };
@@ -2289,11 +2292,11 @@ impl Checker['k] {
 
     fn op_fn(self, &mut cx: Domain!['k], instr: Instr['k]) -> Type['k] {
         let name = instr.args.at(&cx, 0usize);
-        match self.program.externs.get(&mut cx, name) {
+        match self.program.externs.get(&cx, name) {
             Some(ext) => return C::fn_type(&mut cx, ext.ptypes, ext.ret, true, ArenaVec::new(&mut cx), ArenaVec::new(&mut cx)),
             None => (),
         };
-        let fun = match self.program.funs.get(&mut cx, name) {
+        let fun = match self.program.funs.get(&cx, name) {
             Some(f) => f,
             None => self.fail(&mut cx, "unknown_function"),
         };
@@ -2398,7 +2401,7 @@ impl Checker['k] {
     }
 
     fn op_data(self, &mut cx: Domain!['k], instr: Instr['k]) -> Type['k] {
-        match self.program.datas.get(&mut cx, instr.args.at(&cx, 0usize)) {
+        match self.program.datas.get(&cx, instr.args.at(&cx, 0usize)) {
             Some(data) => C::ptr(&mut cx, data.ty),
             None => self.fail(&mut cx, "unknown_data"),
         }
@@ -2448,8 +2451,8 @@ impl Checker['k] {
         let arg = instr.args.at(&cx, 0usize);
         if arg.starts_with(&cx, Str::from_static(&mut cx, "&")) {
             let places = self.places.copy(&cx);
-            let matches = match places.opened.get(&mut cx, arg) {
-                Some(view) => view.eq(&mut cx, witnesses),
+            let matches = match places.opened.get(&cx, arg) {
+                Some(view) => view.eq(&cx, witnesses),
                 None => false,
             };
             if !matches {
@@ -2488,11 +2491,11 @@ impl Checker['k] {
             i = i + 1usize;
         }
         if arg.starts_with(&cx, Str::from_static(&mut cx, "&")) {
-            if self.shared_roots.contains(&mut cx, root_of(&mut cx, arg)) {
+            if self.shared_roots.contains(&cx, root_of(&mut cx, arg)) {
                 self.fail(&mut cx, "shared_place_opened");
             }
             let places = self.places.copy(&cx);
-            if places.opened.contains(&mut cx, arg) {
+            if places.opened.contains(&cx, arg) {
                 self.fail(&mut cx, "place_already_open");
             }
             let ok = match self.path_type(&mut cx, arg) {
@@ -2584,7 +2587,7 @@ impl Checker['k] {
                 None => (order, Str::from_static(&mut cx, "")),
             };
             let allowed = match cas_failure(&mut cx, success) {
-                Some(a) => a.contains(&mut cx, failure),
+                Some(a) => a.contains(&cx, failure),
                 None => false,
             };
             if !allowed {
@@ -2606,7 +2609,7 @@ impl Checker['k] {
             Ptr(_x) => true,
             _ => false,
         };
-        let transfer = C::same(&mut cx, inner, C::bool_type(&mut cx)) || pointer;
+        let transfer = C::same(&cx, inner, C::bool_type(&mut cx)) || pointer;
         if kind.starts_with(&cx, Str::from_static(&mut cx, "fetch_")) && !integer || !(integer || transfer) {
             self.fail(&mut cx, "atomic_pointee_type");
         }
@@ -2664,7 +2667,7 @@ impl Checker['k] {
         if foreach_source || !self.holds(&mut cx, Str::from_static(&mut cx, "Exposed"), ArenaVec::one(&mut cx, f.source.copy(&cx))) {
             self.fail(&mut cx, "foreach_source_not_exposed");
         }
-        let mapper = match self.program.funs.get(&mut cx, instr.args.at(&cx, 1usize)) {
+        let mapper = match self.program.funs.get(&cx, instr.args.at(&cx, 1usize)) {
             Some(m) => m,
             None => self.fail(&mut cx, "unknown_mapper"),
         };
@@ -2675,7 +2678,7 @@ impl Checker['k] {
         // variable, under a name no type of the caller's, premise or declaration has.
         let saved_kinds = self.kinds.copy(&cx);
         let mut name = fresh(&mut cx, f.binder, self.counter);
-        while saved_kinds.contains(&mut cx, name) || self.program.types.contains(&mut cx, name) || name.eq(&cx, f.binder) {
+        while saved_kinds.contains(&cx, name) || self.program.types.contains(&cx, name) || name.eq(&cx, f.binder) {
             name = fresh(&mut cx, f.binder, self.counter);
         }
         let rigid = C::named(name, ArenaVec::new(&mut cx));
@@ -2690,13 +2693,13 @@ impl Checker['k] {
         }
         self.kinds.set(&mut cx, kinds);
         let saved_scope = self.scope.copy(&cx);
-        if !saved_scope.contains(&mut cx, name) {
+        if !saved_scope.contains(&cx, name) {
             self.scope.set(&mut cx, with_kind(&mut cx, saved_scope, name, Kind::Any));
         }
         let chosen: ArenaVec[Type['k], 'k] = ArenaVec::new(&mut cx);
         let mut c = 0usize;
         while c < mapper.params.len(&cx) {
-            chosen.push(&mut cx, sub.at(&mut cx, mapper.params.at(&cx, c).name));
+            chosen.push(&mut cx, sub.at(&cx, mapper.params.at(&cx, c).name));
             c = c + 1usize;
         }
         let unit = self.instantiate(&mut cx, mapper.params, mapper.premises, chosen);
@@ -2767,7 +2770,7 @@ impl Checker['k] {
                 let mut local = false;
                 let mut k = 0usize;
                 while k < found.len(&cx) {
-                    if !generic.contains(&mut cx, found.at(&cx, k)) && !found.at(&cx, k).eq(&cx, static_brand(&mut cx)) {
+                    if !generic.contains(&cx, found.at(&cx, k)) && !found.at(&cx, k).eq(&cx, static_brand(&mut cx)) {
                         local = true;
                     }
                     k = k + 1usize;
@@ -2778,7 +2781,7 @@ impl Checker['k] {
             },
             Jmp(edge, _pos) => self.edge(&mut cx, edge, 1usize, self.places.copy(&cx), Option::None),
             Jnz(cond, then, other, _pos) => {
-                if !C::same(&mut cx, self.use_value(&mut cx, cond), C::bool_type(&mut cx)) {
+                if !C::same(&cx, self.use_value(&mut cx, cond), C::bool_type(&mut cx)) {
                     self.fail(&mut cx, "jnz_bool_condition");
                 }
                 self.edge(&mut cx, then, 1usize, self.places.copy(&cx), Option::None);
@@ -2799,7 +2802,7 @@ impl Checker['k] {
 
     fn edge(self, &mut cx: Domain!['k], edge: Edge['k], successor: usize, places: Places['k], payload: Option[Type['k]]) {
         let fun = self.fun(&mut cx);
-        let target = match self.blocks.copy(&cx).get(&mut cx, edge.target) {
+        let target = match self.blocks.copy(&cx).get(&cx, edge.target) {
             Some(b) => b,
             None => self.fail(&mut cx, "jump"),
         };
@@ -2876,7 +2879,7 @@ impl Checker['k] {
         while r < bindings.len(&cx) {
             let binding = bindings.at(&cx, r);
             let brands = free_brands(&mut cx, binding.ty);
-            if !brands.is_subset(&mut cx, global) {
+            if !brands.is_subset(&cx, global) {
                 locals.push(&mut cx, BrandedLocal.{ name: binding.name, brands });
             }
             r = r + 1usize;
@@ -2894,7 +2897,7 @@ impl Checker['k] {
         let target_empty = contract.paths;
         // Most often the edge leaves empty exactly what the target assumes: then each path covers
         // itself, and no path is newly empty.
-        let exact = places.empty.len(&cx) == target_empty.len(&cx) && places.empty.is_subset(&mut cx, target_empty);
+        let exact = places.empty.len(&cx) == target_empty.len(&cx) && places.empty.is_subset(&cx, target_empty);
         if !exact {
             if places.empty.any(&mut cx, |&mut cx, z: Str['k]| !ancestor_in(&mut cx, target_empty, z)) {
                 self.fail(&mut cx, "empty_assumes_full");
@@ -2923,7 +2926,7 @@ impl Checker['k] {
         let mut k = 0usize;
         while k < target.known.len(&cx) {
             let known = target.known.at(&cx, k);
-            let ok = match places.known.get(&mut cx, known.path) {
+            let ok = match places.known.get(&cx, known.path) {
                 Some(v) => v.eq(&cx, known.variant),
                 None => false,
             };
@@ -2944,7 +2947,7 @@ impl Checker['k] {
         empty.each(&mut cx, |&mut cx, path: Str['k]| {
             if !places.covered(&mut cx, path) {
                 let root = root_of(&mut cx, path);
-                match groups.get(&mut cx, root) {
+                match groups.get(&cx, root) {
                     Some(paths) => paths.push(&mut cx, path),
                     None => { groups.insert(&mut cx, root, ArenaVec::one(&mut cx, path)); },
                 };
@@ -2990,7 +2993,7 @@ impl Checker['k] {
             arm_names.insert(&mut cx, arms.at(&cx, a).variant);
             a = a + 1usize;
         }
-        if arm_names.len(&cx) != arms.len(&cx) || !arm_names.is_subset(&mut cx, names) || !names.is_subset(&mut cx, arm_names) {
+        if arm_names.len(&cx) != arms.len(&cx) || !arm_names.is_subset(&cx, names) || !names.is_subset(&cx, arm_names) {
             self.fail(&mut cx, "switch_arm_per_variant");
         }
         let mut i = 0usize;
@@ -3017,10 +3020,10 @@ impl Checker['k] {
 // target brand the edge passes itself.
 forall 'k.
 fn kept_brand(&mut cx: Domain!['k], global: ArenaSet[Str['k], 'k], sub: ArenaMap[Str['k], Type['k], 'k], b: Str['k]) -> bool {
-    if global.contains(&mut cx, b) {
+    if global.contains(&cx, b) {
         return true;
     }
-    match sub.get(&mut cx, b) {
+    match sub.get(&cx, b) {
         Some(t) => match t {
             Skolem(label) => label.eq(&cx, b),
             _ => false,
@@ -3088,7 +3091,7 @@ fn check_program(&mut cx: Domain!['k], program: Program['k], counter: Fresh['k],
 forall 'k.
 fn matching_instance(&mut cx: Domain!['k], program: Program['k], counter: Fresh['k], types: Types['k], kinds: ArenaMap[Str['k], Kind, 'k],
     trait_name: Str['k], args: ArenaVec[Type['k], 'k]) -> Option[(usize, Instance['k], ArenaMap[Str['k], Type['k], 'k])] {
-    let insts = match program.instances.get(&mut cx, trait_name) {
+    let insts = match program.instances.get(&cx, trait_name) {
         Some(insts) => insts,
         None => {
             return Option::None;
@@ -3101,7 +3104,7 @@ fn matching_instance(&mut cx: Domain!['k], program: Program['k], counter: Fresh[
     while i < insts.len(&cx) {
         let inst = insts.at(&cx, i);
         match match_ground_head(&mut cx, inst.params, inst.head, args, true, counter) {
-            Some(sub) => if inst.params.all(&mut cx, |&mut cx, p: Param['k]| !C::same_kind(p.kind, Kind::Copy) || types.is_copy(&mut cx, sub.at(&mut cx, p.name), kinds)) {
+            Some(sub) => if inst.params.all(&mut cx, |&mut cx, p: Param['k]| !C::same_kind(p.kind, Kind::Copy) || types.is_copy(&mut cx, sub.at(&cx, p.name), kinds)) {
                 return Option::Some.((i, inst, sub));
             },
             None => (),

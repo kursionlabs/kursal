@@ -321,7 +321,7 @@ class StdRuntimeTests(unittest.TestCase):
                 let emptied = &mut dropped.len() == 0usize;
                 dropped.dispose();
                 let mut nested = OwnedMap!::new[u32, OwnedVec![Buffer!]](std::process::hash_seed());
-                match &mut nested.insert(1u32, words) {
+                match &mut nested.insert(&(), 1u32, words) {
                     Option::Some(old) => { let (k, v) = old; v.dispose(); },
                     Option::None => (),
                 }
@@ -414,7 +414,7 @@ class StdRuntimeTests(unittest.TestCase):
                 let map = match HashMap!::try_new[u32, u32](std::process::hash_seed()) {
                     Result::Ok(package) => {
                         let mut exists 'm. (tag, m) = package;
-                        let mut exists 'n. (tag, m, old) = m.insert(tag, 1u32, 2u32);
+                        let mut exists 'n. (tag, m, old) = m.insert(tag, &(), 1u32, 2u32);
                         let n = &mut m.len();
                         m.dispose(tag);
                         n
@@ -426,7 +426,7 @@ class StdRuntimeTests(unittest.TestCase):
                     Result::Err(e) => 0usize,
                 };
                 let owned_map = match OwnedMap!::try_new[u32, u32](std::process::hash_seed()) {
-                    Result::Ok(m) => { let mut m = m; let old = &mut m.insert(1u32, 2u32); let n = &mut m.len(); m.dispose_with(forget); n },
+                    Result::Ok(m) => { let mut m = m; let old = &mut m.insert(&(), 1u32, 2u32); let n = &mut m.len(); m.dispose_with(forget); n },
                     Result::Err(e) => 0usize,
                 };
                 print(f"{big_buffer} {big_vec} {buffer} {vec} {map} {owned_vec} {owned_map}");
@@ -435,22 +435,22 @@ class StdRuntimeTests(unittest.TestCase):
 
     # -------------------------------------------------------- alloc::hashmap --
 
-    def test_remove_in_rebrands_and_removes(self):
+    def test_remove_rebrands_and_removes(self):
         self.expect('''
             use std::collections::hashmap::{HashMap!, OwnedMap!};
             use std::option::Option;
             fn drop_entry(key: u32, value: u32) {}
             fn main() -> i32 {
-                let mut cx = ();
+                let (one, two) = (1u32, 2u32);
                 let mut exists 'm. (tag, map) = HashMap!::new[u32, u32](std::process::hash_seed());
-                let mut exists 'a. (tag, map, old) = map.insert_in(tag, &mut cx, 1u32, 10u32);
-                let mut exists 'b. (tag, map, removed) = map.remove_in(tag, &mut cx, 1u32);
-                let again = match &mut map.get_in(&mut tag, &mut cx, 1u32) { Option::Some(r) => 1i32, Option::None => 0i32 };
-                let got = match removed { Option::Some(v) => v, Option::None => 0u32 };
+                let mut exists 'a. (tag, map, old) = map.insert(tag, &(), 1u32, 10u32);
+                let mut exists 'b. (tag, map, removed) = map.remove(tag, &(), &one);
+                let again = match &mut map.get(&mut tag, &(), &one) { Option::Some(r) => 1i32, Option::None => 0i32 };
+                let got = match removed { Option::Some(kv) => kv.1, Option::None => 0u32 };
                 map.dispose_with(tag, drop_entry);
                 let mut owned = OwnedMap!::new[u32, u32](std::process::hash_seed());
-                let none = &mut owned.insert_in(&mut cx, 2u32, 20u32);
-                let twenty = match &mut owned.remove_in(&mut cx, 2u32) { Option::Some(v) => v, Option::None => 0u32 };
+                let none = &mut owned.insert(&(), 2u32, 20u32);
+                let twenty = match &mut owned.remove(&(), &two) { Option::Some(kv) => kv.1, Option::None => 0u32 };
                 let left = &mut owned.len();
                 owned.dispose_with(drop_entry);
                 if again == 0i32 && got == 10u32 && twenty == 20u32 && left == 0usize { 0 } else { 1 }
@@ -1022,7 +1022,7 @@ class StdRuntimeTests(unittest.TestCase):
                     && most.add(second).as_nanos() == 18446744073709551615u64 && most.mul(2u64).as_nanos() == 18446744073709551615u64;
                 let order = Ord[Duration, Duration]::cmp(&half, &second);
                 let nanos = Duration::from_nanos(500000000u64);
-                let same = Eq[Duration, Duration]::eq(&half, &nanos);
+                let same = Eq[Duration, Duration, ()]::eq(&(), &half, &nanos);
                 let compared = order.is_lt() && same && max(half, second).as_secs() == 1u64 && min(half, second).as_millis() == 500u64;
                 let start = Instant::now();
                 let later = start.add(second);
@@ -1587,7 +1587,7 @@ class StdRuntimeTests(unittest.TestCase):
                     i = i + 1u32;
                 }
                 let mut bad = 0i32;
-                if !is(map.get(&mut cx, 1u32), 10u32) || !is(map.get(&mut cx, 2u32), 20u32) {
+                if !is(map.get(&cx, 1u32), 10u32) || !is(map.get(&cx, 2u32), 20u32) {
                     bad = 1i32;
                 }
                 // 100000 keys came and went; the dead ones were dropped as the map grew.
@@ -1634,11 +1634,13 @@ class StdRuntimeTests(unittest.TestCase):
             use std::hash::{Hash, Eq, HashState};
             use std::option::Option;
             exposed struct Key { n: u32 }
-            instance Hash[Key] {
-                fn hash(&key: Key, state: HashState) -> HashState { state }
+            forall C.
+            instance Hash[Key, C] {
+                fn hash(&cx: C, &key: Key, state: HashState) -> HashState { state }
             }
-            instance Eq[Key, Key] {
-                fn eq(&a: Key, &b: Key) -> bool { a.n == b.n }
+            forall C.
+            instance Eq[Key, Key, C] {
+                fn eq(&cx: C, &a: Key, &b: Key) -> bool { a.n == b.n }
             }
             fn drop_entry(key: Key, value: u32) {}
             fn one(f: Option[(Key, u32)]) -> i32 {
@@ -1648,21 +1650,21 @@ class StdRuntimeTests(unittest.TestCase):
                 let mut map = OwnedMap!::new[Key, u32](std::process::hash_seed());
                 let mut i = 0u32;
                 while i < 3000u32 {
-                    let old = &mut map.insert(Key.{ n: i }, i);
+                    let old = &mut map.insert(&(), Key.{ n: i }, i);
                     i = i + 1u32;
                 }
-                let replaced = match &mut map.insert(Key.{ n: 1500u32 }, 7u32) { Option::Some(kv) => kv.1 == 1500u32, Option::None => false };
-                let mut k0 = Key.{ n: 0u32 };
-                let mut k1 = Key.{ n: 1000u32 };
-                let mut k2 = Key.{ n: 2999u32 };
-                let mut k3 = Key.{ n: 1500u32 };
-                let first = &mut map.remove(&mut k0);
-                let middle = &mut map.remove(&mut k1);
-                let last = &mut map.remove(&mut k2);
-                let again = &mut map.remove(&mut k1);
+                let replaced = match &mut map.insert(&(), Key.{ n: 1500u32 }, 7u32) { Option::Some(kv) => kv.1 == 1500u32, Option::None => false };
+                let k0 = Key.{ n: 0u32 };
+                let k1 = Key.{ n: 1000u32 };
+                let k2 = Key.{ n: 2999u32 };
+                let k3 = Key.{ n: 1500u32 };
+                let first = &mut map.remove(&(), &k0);
+                let middle = &mut map.remove(&(), &k1);
+                let last = &mut map.remove(&(), &k2);
+                let again = &mut map.remove(&(), &k1);
                 let removed = one(first) + one(middle) + one(last) + one(again);
-                let kept = (&mut map.get(&mut k3)).unwrap_or(0u32) == 7u32 && &mut map.at(&mut k3) == 7u32;
-                let present = &mut map.contains(&mut k3) && !&mut map.contains(&mut k1);
+                let kept = (&mut map.get(&(), &k3)).unwrap_or(0u32) == 7u32 && &mut map.at(&(), &k3) == 7u32;
+                let present = &mut map.contains(&(), &k3) && !&mut map.contains(&(), &k1);
                 let n = &mut map.len();
                 map.dispose_with(drop_entry);
                 if replaced && removed == 3i32 && kept && present && n == 2997usize { 0 } else { 1 }
@@ -1899,12 +1901,12 @@ class StdRuntimeTests(unittest.TestCase):
                 let pointers = is_null(p) && !is_null(unsafe offset(p, 1usize));
                 let pair = (1u32, 2u64);
                 let twin = (1u32, 2u64);
-                let h1 = Hash[(u32, u64)]::hash(&pair, HashState::new(Seed::new(3u64, 4u64)));
-                let h2 = Hash[(u32, u64)]::hash(&twin, HashState::new(Seed::new(3u64, 4u64)));
-                let same = Eq[(u32, u64), (u32, u64)]::eq(&pair, &twin);
+                let h1 = Hash[(u32, u64), ()]::hash(&(), &pair, HashState::new(Seed::new(3u64, 4u64)));
+                let h2 = Hash[(u32, u64), ()]::hash(&(), &twin, HashState::new(Seed::new(3u64, 4u64)));
+                let same = Eq[(u32, u64), (u32, u64), ()]::eq(&(), &pair, &twin);
                 let low = (1u32, 2u32, 3u32);
                 let high = (1u32, 2u32, 4u32);
-                let diff = Eq[(u32, u32, u32), (u32, u32, u32)]::eq(&low, &high);
+                let diff = Eq[(u32, u32, u32), (u32, u32, u32), ()]::eq(&(), &low, &high);
                 let tuples = same && !diff && h1.finish() == h2.finish();
                 let good = Buffer!::new().write_byte(104u8).write_byte(195u8).write_byte(169u8);
                 let bad = Buffer!::new().write_byte(237u8).write_byte(160u8).write_byte(128u8);
@@ -2052,20 +2054,22 @@ class StdRuntimeTests(unittest.TestCase):
             use std::arena::Domain!;
             use std::buffer::Buffer!;
             use std::fmt::Writer;
-            use std::hash::{HashIn, HashState, key_eq, key_hash};
+            use std::hash::{Hash, HashState, Seed, key_eq, key_hash};
             use std::cap::Exclusive!;
             use std::str::{Str, StaticRead};
             fn main() -> i32 {
                 let mut exists 'b. (tag, bytes, restore) = Buffer!::new().put("name").open();
                 let text = bytes.as_str();
-                let mut sr = StaticRead::new();
+                let sr = StaticRead::new();
                 let literal: Str['static] = "name";
                 let seed = std::process::hash_seed();
                 let mut exists 'k. cx = Domain!::new(seed);
                 let planted = Str::from_static(&mut cx, literal);
-                let same = key_hash(&mut tag, text, seed) == key_hash(&mut sr, literal, seed) && key_hash(&mut cx, planted, seed) == key_hash(&mut sr, literal, seed)
-                    && key_eq(&mut cx, planted, Str::from_static(&mut cx, "name")) && !key_eq(&mut cx, planted, Str::from_static(&mut cx, "nam"))
-                    && HashIn[Str['b], Exclusive!['b]]::hash_in(&mut tag, text, HashState::new(seed)).finish() == key_hash(&mut tag, text, seed);
+                let name = Str::from_static(&mut cx, "name");
+                let nam = Str::from_static(&mut cx, "nam");
+                let same = key_hash(&tag, &text, seed) == key_hash(&sr, &literal, seed) && key_hash(&cx, &planted, seed) == key_hash(&sr, &literal, seed)
+                    && key_eq(&cx, &planted, &name) && !key_eq(&cx, &planted, &nam)
+                    && Hash[Str['b], Exclusive!['b]]::hash(&tag, &text, HashState::new(seed)).finish() == key_hash(&tag, &text, seed);
                 cx.dispose();
                 restore.restore(tag).dispose();
                 if same { 0 } else { 1 }
@@ -2087,16 +2091,16 @@ class StdRuntimeTests(unittest.TestCase):
             data = text[:length].encode()
             words = [int.from_bytes(data[i:i + 8], "little") for i in range(0, length, 8)]
             cases.append((f'"{text[:length]}"', [length, *words]))
-        lines = "".join(f"                let h{i} = key_hash(&mut sr, {key}, seed);\n                out = f\"{{h{i}}}\\n\".write(out);\n"
+        lines = "".join(f"                let h{i} = key_hash(&sr, &({key}), seed);\n                out = f\"{{h{i}}}\\n\".write(out);\n"
                         for i, (key, _) in enumerate(cases))
         self.expect('''
-            use std::hash::{Seed, key_hash};
+            use std::hash::{Hash, Seed, key_hash};
             use std::str::StaticRead;
             use std::io::{Error, stdout};
             use std::fmt::Writer;
             use std::option::Result;
             fn main() -> Result[(), Error] {
-                let mut sr = StaticRead::new();
+                let sr = StaticRead::new();
                 let seed = Seed::new(''' + f"{seed[0]}u64, {seed[1]}u64" + ''');
                 let mut out = stdout();
 ''' + lines + '''                out.dispose()
@@ -2108,9 +2112,10 @@ class StdRuntimeTests(unittest.TestCase):
         do, so no bucket of 4096 holds more than a handful, and the three keys of the review are apart."""
         result = self.run_program('''
             use std::buffer::Buffer!;
-            use std::hash::{Seed, key_hash};
+            use std::hash::{Hash, Seed, key_hash};
             use std::str::StaticRead;
             use std::collections::vec::OwnedVec!;
+
             use std::io::{Error, stdout};
             use std::fmt::Writer;
             use std::option::Result;
@@ -2131,7 +2136,8 @@ class StdRuntimeTests(unittest.TestCase):
                         bit = bit + 1usize;
                     }
                     let mut exists 'k. (tag, bytes, restore) = key.open();
-                    let bucket = (key_hash(&mut tag, bytes.as_str(), seed) % 4096u64) as usize;
+                    let text = bytes.as_str();
+                    let bucket = (key_hash(&tag, &text, seed) % 4096u64) as usize;
                     restore.restore(tag).dispose();
                     let before = &mut counts.at(bucket);
                     let n = before + 1u32;
@@ -2145,10 +2151,10 @@ class StdRuntimeTests(unittest.TestCase):
                 most
             }
             fn apart(seed: Seed) -> bool {
-                let mut sr = StaticRead::new();
-                let a = key_hash(&mut sr, "aBaBaB", seed);
-                let b = key_hash(&mut sr, "b!b!b!", seed);
-                let c = key_hash(&mut sr, "aBb!aB", seed);
+                let sr = StaticRead::new();
+                let a = key_hash(&sr, &"aBaBaB", seed);
+                let b = key_hash(&sr, &"b!b!b!", seed);
+                let c = key_hash(&sr, &"aBb!aB", seed);
                 a != b && b != c && a != c
             }
             fn main() -> Result[(), Error] {
@@ -2172,16 +2178,16 @@ class StdRuntimeTests(unittest.TestCase):
         """`std::process::hash_seed` is the same throughout a process, and another process draws another: a
         string hashed twice in one run hashes alike, and differently in the next run."""
         source = '''
-            use std::hash::key_hash;
+            use std::hash::{Hash, Seed, key_hash};
             use std::process::hash_seed;
             use std::str::StaticRead;
             use std::io::{Error, stdout};
             use std::fmt::Writer;
             use std::option::Result;
             fn main() -> Result[(), Error] {
-                let mut sr = StaticRead::new();
-                let first = key_hash(&mut sr, "a fixed string", hash_seed());
-                let second = key_hash(&mut sr, "a fixed string", hash_seed());
+                let sr = StaticRead::new();
+                let first = key_hash(&sr, &"a fixed string", hash_seed());
+                let second = key_hash(&sr, &"a fixed string", hash_seed());
                 let mut out = stdout();
                 out = f"{first} {second}\\n".write(out);
                 out.dispose()
@@ -2208,14 +2214,14 @@ class StdRuntimeTests(unittest.TestCase):
             fn main() -> i32 {
                 let seed = Seed::new(1u64, 2u64);
                 let mut m = OwnedMap!::new[u64, u64](seed);
-                let old = &mut m.insert(7u64, 8u64);
-                let mut k = 7u64;
-                let seven = &mut m.at(&mut k);
+                let old = &mut m.insert(&(), 7u64, 8u64);
+                let k = 7u64;
+                let seven = &mut m.at(&(), &k);
                 m.dispose();
                 let mut exists 'k. cx = Domain!::new(seed);
                 let a: ArenaMap[u32, u32, 'k] = ArenaMap::new(&mut cx);
                 let none = a.insert(&mut cx, 1u32, 2u32);
-                let two = a.at(&mut cx, 1u32);
+                let two = a.at(&cx, 1u32);
                 cx.dispose();
                 (seven + (two as u64)) as i32
             }'''
@@ -2309,25 +2315,26 @@ class StdRuntimeTests(unittest.TestCase):
         self.expect('''
             use std::collections::hashmap::{HashMap!, OwnedMap!};
             use std::option::Option;
-            // `HashMap::find`, with a probe of the key type.
-            fn find(&mut named: OwnedMap![u32, u32], &mut probe: u32) -> bool {
+            // `HashMap::get`, through the map's parts.
+            fn find(&mut named: OwnedMap![u32, u32], &probe: u32) -> bool {
                 let mut exists 'm. (tag, map) = named.inner;
-                let found = match &mut map.find(&mut tag, &mut probe) { Option::Some(r) => r.copy(&tag) == 11u32, Option::None => false };
+                let found = match &mut map.get(&mut tag, &(), &probe) { Option::Some(r) => r.copy(&tag) == 11u32, Option::None => false };
                 named = OwnedMap!.{ inner: pack 'm. (tag, map) };
                 found
             }
             fn main() -> i32 {
                 let mut m = OwnedMap!::new[u32, u32](std::process::hash_seed());
-                let mut one = 1u32;
-                let mut two = 2u32;
-                let none = &mut m.insert(1u32, 10u32);
-                let replaced = match &mut m.insert(1u32, 11u32) { Option::Some(kv) => kv.1 == 10u32, Option::None => false };
-                let looked = &mut m.contains(&mut one) && !&mut m.contains(&mut two) && &mut m.at(&mut one) == 11u32 && (&mut m.get(&mut two)).is_none();
-                let found = find(&mut m, &mut one) && !find(&mut m, &mut two);
-                let with = (&mut m.with(&mut one, |v: u32| (v + 1u32, v))).unwrap_or(0u32) == 11u32 && &mut m.at(&mut one) == 12u32;
-                let removed = match &mut m.remove(&mut one) { Option::Some(kv) => kv.1 == 12u32, Option::None => false };
+                let cx = ();
+                let one = 1u32;
+                let two = 2u32;
+                let none = &mut m.insert(&(), 1u32, 10u32);
+                let replaced = match &mut m.insert(&(), 1u32, 11u32) { Option::Some(kv) => kv.1 == 10u32, Option::None => false };
+                let looked = &mut m.contains(&(), &one) && !&mut m.contains(&(), &two) && &mut m.at(&(), &one) == 11u32 && (&mut m.get(&(), &two)).is_none();
+                let found = find(&mut m, &one) && !find(&mut m, &two);
+                let with = (&mut m.with(&(), &one, |v: u32| (v + 1u32, v))).unwrap_or(0u32) == 11u32 && &mut m.at(&(), &one) == 12u32;
+                let removed = match &mut m.remove(&(), &one) { Option::Some(kv) => kv.1 == 12u32, Option::None => false };
                 let empty = &mut m.is_empty();
-                let none2 = &mut m.insert(3u32, 30u32);
+                let none2 = &mut m.insert(&(), 3u32, 30u32);
                 &mut m.clear();
                 let cleared = &mut m.is_empty() && &mut m.len() == 0usize;
                 m.dispose();
@@ -2343,18 +2350,14 @@ class StdRuntimeTests(unittest.TestCase):
             use std::buffer::Buffer!;
             use std::fmt::Writer;
             use std::cap::Exclusive!;
-            use std::slice::Readable;
             use std::str::Str;
             use std::ascii::word_at;
             use std::option::Option;
             forall 'b.
-            fn count(&mut m: OwnedMap![Buffer!, u64], &mut tag: Exclusive!['b], word: Str['b]) {
-                let mut probe = Readable.{ cap: tag, bytes: word };
-                let bumped = &mut m.find_update(&mut probe, |&mut n| { n = n + 1u64; });
-                let { cap, bytes } = probe;
-                tag = cap;
+            fn count(&mut m: OwnedMap![Buffer!, u64], &tag: Exclusive!['b], word: Str['b]) {
+                let bumped = &mut m.update(&tag, &word, |&mut n| { n = n + 1u64; });
                 if bumped.is_none() {
-                    match &mut m.insert(Buffer!::new().write(&tag, word), 1u64) {
+                    match &mut m.insert(&tag, Buffer!::new().write(&tag, word), 1u64) {
                         Option::Some(old) => { let (k, v) = old; k.dispose(); },
                         Option::None => (),
                     }
@@ -2371,16 +2374,16 @@ class StdRuntimeTests(unittest.TestCase):
                     match word_at(&tag, text, at) {
                         Option::Some(found) => {
                             let mut (word, next) = found;
-                            count(&mut m, &mut tag, word);
+                            count(&mut m, &tag, word);
                             at = next;
                         },
                         Option::None => (),
                     }
                     words = words + 1usize;
                 }
-                let mut probe = Readable.{ cap: tag, bytes: text.take(2usize) };
-                let to = (&mut m.find(&mut probe)).unwrap_or(0u64);
-                let doubled = (&mut m.find_with(&mut probe, |n: u64| (n * 2u64, n))).unwrap_or(0u64);
+                let probe = text.take(2usize);
+                let to = (&mut m.get(&tag, &probe)).unwrap_or(0u64);
+                let doubled = (&mut m.with(&tag, &probe, |n: u64| (n * 2u64, n))).unwrap_or(0u64);
                 let mut total = (0u64, 0usize);
                 &mut m.each_in(&mut total, |&mut word, &mut n, &mut acc| {
                     let (sum, letters) = acc;
@@ -2395,10 +2398,8 @@ class StdRuntimeTests(unittest.TestCase):
                 });
                 let before = &mut m.len();
                 &mut m.clear();
-                let cleared = &mut m.is_empty() && (&mut m.find(&mut probe)).is_none();
-                let { cap, bytes } = probe;
-                let mut tag = cap;
-                count(&mut m, &mut tag, text.skip(19usize));
+                let cleared = &mut m.is_empty() && (&mut m.get(&tag, &probe)).is_none();
+                count(&mut m, &tag, text.skip(19usize));
                 let after = &mut m.len();
                 restore.restore(tag).dispose();
                 m.dispose();
@@ -2416,14 +2417,14 @@ class StdRuntimeTests(unittest.TestCase):
                 let mut m = OwnedMap!::new[u32, u32](std::process::hash_seed());
                 let mut i = 0u32;
                 while i < 100u32 {
-                    let old = &mut m.insert(i, i * 2u32);
+                    let old = &mut m.insert(&(), i, i * 2u32);
                     i = i + 1u32;
                 }
                 &mut m.clear();
                 let empty = &mut m.is_empty();
-                let again = &mut m.insert(7u32, 1u32);
-                let mut seven = 7u32;
-                let found = &mut m.at(&mut seven) == 1u32 && &mut m.len() == 1usize;
+                let again = &mut m.insert(&(), 7u32, 1u32);
+                let seven = 7u32;
+                let found = &mut m.at(&(), &seven) == 1u32 && &mut m.len() == 1usize;
                 m.dispose();
                 if empty && found { 0 } else { 1 }
             }''')
@@ -2465,7 +2466,7 @@ class StdRuntimeTests(unittest.TestCase):
                 &mut n.push(5u32);
                 &mut n.push(6u32);
                 &mut n.push(7u32);
-                let copies = (&mut n.first()).unwrap_or(0u32) == 5u32 && &mut n.contains(6u32) && !&mut n.contains(8u32);
+                let copies = (&mut n.first()).unwrap_or(0u32) == 5u32 && &mut n.contains(&(), 6u32) && !&mut n.contains(&(), 8u32);
                 n.dispose();
                 let mut exists 'k. (tag, raw) = Vec!::new[u32]();
                 let mut exists 'k2. (tag, raw) = raw.push(tag, 4u32);
@@ -2490,29 +2491,30 @@ class StdRuntimeTests(unittest.TestCase):
 
     def test_map_lookups_allocate_nothing(self):
         # A key that is only looked up is lent, not copied into a block of its own: 10000 lookups through
-        # each of `get`, `contains`, `find` and a `remove` of a missing key make no allocation.
+        # each of `get`, `contains`, `HashMap!::get` and a `remove` of a missing key make no allocation.
         self.expect('''
             use std::collections::hashmap::{HashMap!, OwnedMap!};
             use std::option::Option;
             extern "C" fn probe_allocations() -> u64;
-            fn find(&mut named: OwnedMap![u64, u64], &mut probe: u64) -> bool {
+            fn find(&mut named: OwnedMap![u64, u64], &probe: u64) -> bool {
                 let mut exists 'm. (tag, map) = named.inner;
-                let found = (&mut map.find(&mut tag, &mut probe)).is_some();
+                let found = (&mut map.get(&mut tag, &(), &probe)).is_some();
                 named = OwnedMap!.{ inner: pack 'm. (tag, map) };
                 found
             }
             fn main() -> i32 {
                 let mut m = OwnedMap!::new[u64, u64](std::process::hash_seed());
-                let none = &mut m.insert(1u64, 10u64);
+                let cx = ();
+                let none = &mut m.insert(&(), 1u64, 10u64);
                 let before = unsafe probe_allocations();
                 let mut hits = 0u64;
                 let mut i = 0u64;
                 while i < 10000u64 {
-                    let mut key = i % 2u64;
-                    match &mut m.get(&mut key) { Option::Some(v) => { hits = hits + v; }, Option::None => () }
-                    if &mut m.contains(&mut key) && find(&mut m, &mut key) { hits = hits + 1u64; }
-                    let mut missing = 2u64;
-                    let gone = &mut m.remove(&mut missing);
+                    let key = i % 2u64;
+                    match &mut m.get(&(), &key) { Option::Some(v) => { hits = hits + v; }, Option::None => () }
+                    if &mut m.contains(&(), &key) && find(&mut m, &key) { hits = hits + 1u64; }
+                    let missing = 2u64;
+                    let gone = &mut m.remove(&(), &missing);
                     i = i + 1u64;
                 }
                 let made = unsafe probe_allocations() - before;
@@ -2533,8 +2535,8 @@ class StdRuntimeTests(unittest.TestCase):
                 let d = m.upsert(&mut cx, 2u32, 7u32, |&mut cx, v: u32| v * 2u32);
                 let e = m.insert(&mut cx, 3u32, 30u32);
                 m.retain(&mut cx, |&mut c, k: u32, v: u32| k != 2u32);
-                let maps = a == 10u32 && b == 10u32 && c == 15u32 && d == 14u32 && !m.contains(&mut cx, 2u32)
-                    && m.len(&cx) == 2usize && m.at(&mut cx, 3u32) == 30u32 && m.key_at(&cx, 0usize).unwrap_or(0u32) == 1u32;
+                let maps = a == 10u32 && b == 10u32 && c == 15u32 && d == 14u32 && !m.contains(&cx, 2u32)
+                    && m.len(&cx) == 2usize && m.at(&cx, 3u32) == 30u32 && m.key_at(&cx, 0usize).unwrap_or(0u32) == 1u32;
                 let x: ArenaSet[u32, 'k] = ArenaSet::new(&mut cx);
                 let y: ArenaSet[u32, 'k] = ArenaSet::new(&mut cx);
                 x.insert_all(&mut cx, m.keys(&mut cx));
@@ -2543,8 +2545,8 @@ class StdRuntimeTests(unittest.TestCase):
                 let other = y.insert(&mut cx, 4u32);
                 let both = x.intersection(&mut cx, y);
                 let only = x.difference(&mut cx, y);
-                let sets = both.len(&cx) == 1usize && both.contains(&mut cx, 2u32) && only.len(&cx) == 2usize
-                    && only.key_at(&cx, 0usize).unwrap_or(0u32) == 1u32 && only.contains(&mut cx, 3u32);
+                let sets = both.len(&cx) == 1usize && both.contains(&cx, 2u32) && only.len(&cx) == 2usize
+                    && only.key_at(&cx, 0usize).unwrap_or(0u32) == 1u32 && only.contains(&cx, 3u32);
                 maps && sets
             }
             fn main() -> i32 {
@@ -2558,12 +2560,15 @@ class StdRuntimeTests(unittest.TestCase):
         self.expect('''
             use std::arena::Domain!;
             use std::collections::arena_map::ArenaSet;
-            use std::hash::{HashIn, HashState};
+            use std::hash::{Eq, Hash, HashState};
             struct Key { value: u32 }
-            forall 'k.
-            instance HashIn[Key, Domain!['k]] {
-                fn hash_in(&mut cx: Domain!['k], key: Key, state: HashState) -> HashState { state }
-                fn eq_in(&mut cx: Domain!['k], a: Key, b: Key) -> bool { a.value == b.value }
+            forall C.
+            instance Hash[Key, C] {
+                fn hash(&cx: C, &key: Key, state: HashState) -> HashState { state }
+            }
+            forall C.
+            instance Eq[Key, Key, C] {
+                fn eq(&cx: C, &a: Key, &b: Key) -> bool { a.value == b.value }
             }
             forall 'k.
             fn check(&mut cx: Domain!['k]) -> bool {
@@ -2572,17 +2577,17 @@ class StdRuntimeTests(unittest.TestCase):
                 let a = Key.{ value: 1u32 };
                 let b = Key.{ value: 2u32 };
                 let c = Key.{ value: 3u32 };
-                let empty = left.is_subset(&mut cx, right);
+                let empty = left.is_subset(&cx, right);
                 left.insert(&mut cx, a);
                 left.insert(&mut cx, b);
                 right.insert(&mut cx, b);
                 right.insert(&mut cx, a);
-                let equal = left.is_subset(&mut cx, right) && right.is_subset(&mut cx, left);
+                let equal = left.is_subset(&cx, right) && right.is_subset(&cx, left);
                 right.remove(&mut cx, a);
                 right.insert(&mut cx, c);
-                let distinct = !left.is_subset(&mut cx, right) && !right.is_subset(&mut cx, left);
+                let distinct = !left.is_subset(&cx, right) && !right.is_subset(&cx, left);
                 left.remove(&mut cx, a);
-                empty && equal && distinct && left.is_subset(&mut cx, right) && !right.is_subset(&mut cx, left)
+                empty && equal && distinct && left.is_subset(&cx, right) && !right.is_subset(&cx, left)
             }
             fn main() -> i32 {
                 let mut exists 'k. cx = Domain!::new(std::process::hash_seed());

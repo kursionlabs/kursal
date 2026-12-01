@@ -20,7 +20,7 @@ use core::ptr::offset;
 use core::raw::raw_byte_at;
 use core::ascii::{space_prefix, space_suffix};
 use core::cmp::Order;
-use core::hash::{HashIn, HashState};
+use core::hash::{Eq, Hash, HashState};
 use core::process::trap;
 
 /// Text: `len` bytes at `ptr`, in domain `'k`, read and never written through.
@@ -344,19 +344,23 @@ instance Reads[StaticRead -> 'static] {
     }
 }
 
-// Text as a map key read through its domain's capability (`HashMap!::get_in`
+// Text as a map key read through its domain's capability (`HashMap!::get`
 // and friends), hashed as a byte slice is: the same bytes hash the same in
 // either.
 /// Text hashes and compares by its bytes, read through the capability `C`.
 forall C, 't where ReadBytes[C, Str['t]].
-instance HashIn[Str['t], C] {
-    fn hash_in(&mut cx: C, key: Str['t], state: HashState) -> HashState {
+instance Hash[Str['t], C] {
+    fn hash(&cx: C, &key: Str['t], state: HashState) -> HashState {
         hash_bytes(&cx, key, state)
     }
+}
 
+/// Text is equal when its bytes are, read through the capability `C`.
+forall C, 't where ReadBytes[C, Str['t]].
+instance Eq[Str['t], Str['t], C] {
     // Text cut from one buffer often shares its bytes; equal addresses and
     // lengths skip the byte walk.
-    fn eq_in(&mut cx: C, a: Str['t], b: Str['t]) -> bool {
+    fn eq(&cx: C, &a: Str['t], &b: Str['t]) -> bool {
         (a.address() == b.address() && a.len() == b.len()) || bytes_eq_within(&cx, a, b)
     }
 }

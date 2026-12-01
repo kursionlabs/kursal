@@ -103,7 +103,7 @@ fn table(&mut cx: Domain!['k], out: Buffer!, t: ArenaMap[Str['k], TomlValue['k],
                 }
                 first = false;
                 o = string(&mut cx, o, k).put(":");
-                o = value(&mut cx, o, t.at(&mut cx, k));
+                o = value(&mut cx, o, t.at(&cx, k));
             },
             Option::None => (),
         }

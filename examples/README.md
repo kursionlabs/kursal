@@ -82,7 +82,7 @@ and report through their exit status, 0 when every check holds.
 | `generic_capabilities` | a user-defined resource protected by `core::cap` |
 | `mem_counter`, `mem_shared_sum`, `mem_shared_view`, `mem_split_fields` | sole ownership, shared access, read trees and field projection through `core::mem` |
 | `dlist` | a doubly linked list in one capability domain |
-| `arena_text` | text and tables in one arena, through a context of the program's own that lends the arena and its capability (`Access`, `Allocate`, `ReadBytes`): `ArenaVec` and its combinators, text search and comparison, keys compared through `HashIn`, text built in a `Buffer!` (with decimal numbers) and saved into the arena, text copied to another arena |
+| `arena_text` | text and tables in one arena, through a context of the program's own that lends the arena and its capability (`Access`, `Allocate`, `ReadBytes`): `ArenaVec` and its combinators, text search and comparison, keys compared through `Eq` under the context, text built in a `Buffer!` (with decimal numbers) and saved into the arena, text copied to another arena |
 | `arena_tables` | an `ArenaMap` and an `ArenaSet` in insertion order, with removal and growth, and scopes as a persistent `List`, in one `Domain!` |
 | `election_tally` | a vote tally on `std::collections::hashmap` |
 | `borrow_trait`, `convert_trait`, `format_trait`, `traits` | traits, including multi-parameter traits and the one behind `{expr}` interpolation |
@@ -164,7 +164,7 @@ Ownership, brands and authority:
 | `shadowing_exists_binder.kur` | an `exists` type's binder is spelled as a brand in scope |
 | `push_after_finish.kur` | a list builder is used after `finish` consumed it and handed the persistent list out |
 | `release_linear.kur` | `Allocation!::release`, which gives up the value in the block, is used at a linear type |
-| `ref_after_remove_in.kur` | a `Ref` into a map is used after `remove_in` gave the map a new brand |
+| `ref_after_remove.kur` | a `Ref` into a map is used after `remove` gave the map a new brand |
 | `write_through_literal.kur` | a literal's bytes are reached for writing, and text, a `Str`, hands out no `Ref` or other way to write |
 | `implicit_package_open.kur`, `implicit_package_open_plain_let.kur`, `implicit_package_open_assignment.kur` | an existential package is used without `let exists` opening it |
 | `close_by_number.kur`, `write_by_number.kur`, `safe_adopt.kur` | an `unsafe fn` is called without `unsafe` |

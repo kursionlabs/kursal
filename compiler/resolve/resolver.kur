@@ -30,7 +30,7 @@ use package::syntax::ast::{Expr, Pattern, Pos, Statement, Type, no_pos};
 use std::env::variable;
 use std::fs::{canonicalize, path_exists, read_dir, read_to_arena};
 use std::cmp::Order;
-use std::hash::{HashIn, HashState};
+use std::hash::{Eq, Hash, HashState};
 use std::option::{Option, Result};
 use std::slice::hash_bytes;
 use std::utf8::validate;
@@ -40,7 +40,7 @@ use toml::value::{TomlValue, line_column};
 // Whether `name` is one of the space-separated `names`.
 forall 'k.
 fn among(&mut cx: Domain!['k], name: Str['k], names: Str['static]) -> bool {
-    ArenaVec::split(&mut cx, Str::from_static(&mut cx, names), Str::from_static(&mut cx, " ")).contains(&mut cx, name)
+    ArenaVec::split(&mut cx, Str::from_static(&mut cx, names), Str::from_static(&mut cx, " ")).contains(&cx, name)
 }
 
 forall 'k.
@@ -254,12 +254,15 @@ exposed struct Decl {
 }
 
 forall 'k.
-instance HashIn[Decl['k], Domain!['k]] {
-    fn hash_in(&mut cx: Domain!['k], key: Decl['k], state: HashState) -> HashState {
+instance Hash[Decl['k], Domain!['k]] {
+    fn hash(&cx: Domain!['k], &key: Decl['k], state: HashState) -> HashState {
         state.write_u64(key.id as u64)
     }
+}
 
-    fn eq_in(&mut cx: Domain!['k], a: Decl['k], b: Decl['k]) -> bool {
+forall 'k.
+instance Eq[Decl['k], Decl['k], Domain!['k]] {
+    fn eq(&cx: Domain!['k], &a: Decl['k], &b: Decl['k]) -> bool {
         let equal = a.id == b.id;
         equal
     }
@@ -419,16 +422,19 @@ exposed enum Owner {
 }
 
 forall 'k.
-instance HashIn[Owner['k], Domain!['k]] {
-    fn hash_in(&mut cx: Domain!['k], key: Owner['k], state: HashState) -> HashState {
+instance Hash[Owner['k], Domain!['k]] {
+    fn hash(&cx: Domain!['k], &key: Owner['k], state: HashState) -> HashState {
         match key {
             Decl(d) => state.write_u64(1u64).write_u64(d.id as u64),
             Prim(name) => hash_bytes(&cx, name, state.write_u64(2u64)),
             Blanket => state.write_u64(3u64),
         }
     }
+}
 
-    fn eq_in(&mut cx: Domain!['k], a: Owner['k], b: Owner['k]) -> bool {
+forall 'k.
+instance Eq[Owner['k], Owner['k], Domain!['k]] {
+    fn eq(&cx: Domain!['k], &a: Owner['k], &b: Owner['k]) -> bool {
         let equal = {
             match a {
                 Decl(x) => match b {
@@ -561,10 +567,10 @@ fn load(&mut cx: Domain!['k], path: Str['k], ids: Ref[u32, 'k]) -> ArenaVec[Pack
             let modules = found.keys(&mut cx);
             let mut k = 0usize;
             while k < modules.len(&cx) {
-                package.files.insert(&mut cx, modules.at(&cx, k), found.at(&mut cx, modules.at(&cx, k)));
+                package.files.insert(&mut cx, modules.at(&cx, k), found.at(&cx, modules.at(&cx, k)));
                 k = k + 1usize;
             }
-            if !package.files.contains(&mut cx, ModuleId::root(&mut cx, package.id)) {
+            if !package.files.contains(&cx, ModuleId::root(&mut cx, package.id)) {
                 fail(&mut cx, Buffer!::new().put("package ").write(&cx, package.name.copy(&cx)).put(" has no lib.kur in ").write(&cx, package.source_root.copy(&cx)).save(&mut cx));
             }
         }
@@ -595,7 +601,7 @@ fn add(&mut cx: Domain!['k], packages: ArenaVec[Package['k], 'k], by_dir: ArenaM
     let root = parent(&mut cx, manifest);
     let is_toml = suffix(&mut cx, manifest).is(&cx, ".toml");
     if is_toml {
-        let unit = match by_dir.get(&mut cx, root) {
+        let unit = match by_dir.get(&cx, root) {
             Some(id) => return id,
             None => (),
         };
@@ -621,13 +627,13 @@ fn add(&mut cx: Domain!['k], packages: ArenaVec[Package['k], 'k], by_dir: ArenaM
     if is_toml {
         by_dir.insert(&mut cx, root, package.id);
         let config = manifest_table(&mut cx, manifest);
-        let info = table(&mut cx, config.get_or(&mut cx, Str::from_static(&mut cx, "package"), TomlValue::Table.(ArenaMap::new(&mut cx))), in_manifest(&mut cx, manifest, Str::from_static(&mut cx, "package")));
-        let deps_table = table(&mut cx, config.get_or(&mut cx, Str::from_static(&mut cx, "dependencies"), TomlValue::Table.(ArenaMap::new(&mut cx))), in_manifest(&mut cx, manifest, Str::from_static(&mut cx, "dependencies")));
+        let info = table(&mut cx, config.get_or(&cx, Str::from_static(&mut cx, "package"), TomlValue::Table.(ArenaMap::new(&mut cx))), in_manifest(&mut cx, manifest, Str::from_static(&mut cx, "package")));
+        let deps_table = table(&mut cx, config.get_or(&cx, Str::from_static(&mut cx, "dependencies"), TomlValue::Table.(ArenaMap::new(&mut cx))), in_manifest(&mut cx, manifest, Str::from_static(&mut cx, "dependencies")));
         let aliases = deps_table.keys(&mut cx);
         let specs: ArenaVec[ArenaMap[Str['k], TomlValue['k], 'k], 'k] = ArenaVec::new(&mut cx);
         let mut k = 0usize;
         while k < aliases.len(&cx) {
-            specs.push(&mut cx, table(&mut cx, deps_table.at(&mut cx, aliases.at(&cx, k)), in_manifest(&mut cx, manifest, aliases.at(&cx, k))));
+            specs.push(&mut cx, table(&mut cx, deps_table.at(&cx, aliases.at(&cx, k)), in_manifest(&mut cx, manifest, aliases.at(&cx, k))));
             k = k + 1usize;
         }
         let unknown: ArenaSet[Str['k], 'k] = ArenaSet::new(&mut cx);
@@ -696,7 +702,7 @@ fn add(&mut cx: Domain!['k], packages: ArenaVec[Package['k], 'k], by_dir: ArenaM
                 k = k + 1usize;
             }
             package.entry.set(&mut cx, Option::Some.(path));
-        } else if info.contains(&mut cx, Str::from_static(&mut cx, "entry")) {
+        } else if info.contains(&cx, Str::from_static(&mut cx, "entry")) {
             fail(&mut cx, Buffer!::new().write(&cx, manifest).put(": manifest entry is only for kind \"executable\"").save(&mut cx));
         }
         deps = ArenaMap::new(&mut cx);
@@ -709,7 +715,7 @@ fn add(&mut cx: Domain!['k], packages: ArenaVec[Package['k], 'k], by_dir: ArenaM
     let aliases = deps.keys(&mut cx);
     let mut k = 0usize;
     while k < aliases.len(&cx) {
-        let target = deps.at(&mut cx, aliases.at(&cx, k));
+        let target = deps.at(&cx, aliases.at(&cx, k));
         let manifest_path = if suffix(&mut cx, target).is(&cx, ".toml") { target } else { join(&mut cx, target, Str::from_static(&mut cx, "kur.toml")) };
         package.deps.insert(&mut cx, aliases.at(&cx, k), add(&mut cx, packages, by_dir, manifest_path, Option::None, Option::None, Option::None, Option::None));
         k = k + 1usize;
@@ -748,7 +754,7 @@ fn in_manifest(&mut cx: Domain!['k], manifest: Str['k], at_pos: Str['k]) -> Str[
 // The string `t`, a table of `manifest`, holds at `key`, else `default`.
 forall 'k.
 fn string(&mut cx: Domain!['k], t: ArenaMap[Str['k], TomlValue['k], 'k], manifest: Str['k], key: Str['static], default: Option[Str['k]]) -> Str['k] {
-    let value = match t.get(&mut cx, Str::from_static(&mut cx, key)) {
+    let value = match t.get(&cx, Str::from_static(&mut cx, key)) {
         Some(v) => v.as_string(),
         None => default,
     };
@@ -761,7 +767,7 @@ fn string(&mut cx: Domain!['k], t: ArenaMap[Str['k], TomlValue['k], 'k], manifes
 // An optional array of command arguments or source paths in a manifest.
 forall 'k.
 fn strings(&mut cx: Domain!['k], t: ArenaMap[Str['k], TomlValue['k], 'k], manifest: Str['k], key: Str['static]) -> ArenaVec[Str['k], 'k] {
-    let values = match t.get(&mut cx, Str::from_static(&mut cx, key)) {
+    let values = match t.get(&cx, Str::from_static(&mut cx, key)) {
         Some(value) => match value.as_array() {
             Some(items) => items,
             None => fail(&mut cx, f"{manifest}: manifest {key} must be an array of nonempty strings without NUL".write(&mut cx, Buffer!::new()).save(&mut cx)),
@@ -854,7 +860,7 @@ fn walk(&mut cx: Domain!['k], package: Package['k], here: Str['k], rel: ArenaVec
                 path.push(&mut cx, module_name);
             }
             let home = ModuleId.{ package: package.id, path };
-            if files.contains(&mut cx, home) {
+            if files.contains(&cx, home) {
                 fail(&mut cx, Buffer!::new().put("two files define module ").write(&cx, path.join(&mut cx, "::")).put(" of ").write(&cx, package.name.copy(&cx)).save(&mut cx));
             }
             files.insert(&mut cx, home, join(&mut cx, here, name));
@@ -882,7 +888,7 @@ fn check_acyclic(&mut cx: Domain!['k], packages: ArenaVec[Package['k], 'k]) {
 
 forall 'k.
 fn visit(&mut cx: Domain!['k], packages: ArenaVec[Package['k], 'k], state: ArenaMap[usize, u32, 'k], package_id: usize) {
-    let s = state.get_or(&mut cx, package_id, 0u32);
+    let s = state.get_or(&cx, package_id, 0u32);
     if s == 1u32 {
         fail(&mut cx, Buffer!::new().put("dependency cycle through package ").write(&cx, packages.at(&cx, package_id).name.copy(&cx)).save(&mut cx));
     }
@@ -979,7 +985,7 @@ impl Resolver['k] {
             let mut i = 0usize;
             while i < modules.len(&cx) {
                 let home = modules.at(&cx, i);
-                let file = package.files.at(&mut cx, home);
+                let file = package.files.at(&cx, home);
                 r.order.insert(&mut cx, home, r.order.len(&cx));
                 r.collect(&mut cx, home, parse(&mut cx, read_source(&mut cx, file), file, ids));
                 let mut k = 0usize;
@@ -1005,7 +1011,7 @@ impl Resolver['k] {
 
     // `children.setdefault(module, {})`.
     fn children_of(self, &mut cx: Domain!['k], home: ModuleId['k]) -> ArenaMap[Str['k], ModuleId['k], 'k] {
-        match self.children.get(&mut cx, home) {
+        match self.children.get(&cx, home) {
             Some(c) => c,
             None => {
                 let c: ArenaMap[Str['k], ModuleId['k], 'k] = ArenaMap::new(&mut cx);
@@ -1047,7 +1053,7 @@ impl Resolver['k] {
 
     // Declares `decl` in `scope`, unless its name is taken, which is reported; whether it did.
     fn declare(self, &mut cx: Domain!['k], scope: Scope['k], decl: Decl['k]) -> bool {
-        if scope.decls.contains(&mut cx, decl.name) || scope.imports.contains(&mut cx, decl.name) {
+        if scope.decls.contains(&cx, decl.name) || scope.imports.contains(&cx, decl.name) {
             self.report(&mut cx, f"duplicate name {decl.name}".write(&mut cx, Buffer!::new()).save(&mut cx), named_pos(decl.node));
             return false;
         }
@@ -1094,7 +1100,7 @@ impl Resolver['k] {
                 self.report(&mut cx, Buffer!::new().write(&cx, name).put(" is compiler-sealed").save(&mut cx), tree.pos);
                 return;
             }
-            if scope.imports.contains(&mut cx, name) || scope.decls.contains(&mut cx, name) {
+            if scope.imports.contains(&cx, name) || scope.decls.contains(&cx, name) {
                 self.report(&mut cx, Buffer!::new().put("duplicate import ").write(&cx, name).save(&mut cx), tree.pos);
                 return;
             }
@@ -1139,7 +1145,7 @@ impl Resolver['k] {
         let alone = target.path.at(&cx, 0usize);
         let mut owner = if target.path.len(&cx) == 1usize && is_prim(&mut cx, alone) {
             Owner::Prim.(target.path.at(&cx, 0usize))
-        } else if target.path.len(&cx) == 1usize && params.contains(&mut cx, target.path.at(&cx, 0usize)) {
+        } else if target.path.len(&cx) == 1usize && params.contains(&cx, target.path.at(&cx, 0usize)) {
             // a blanket impl: its methods are found by method calls only
             Owner::Blanket
         } else {
@@ -1174,7 +1180,7 @@ impl Resolver['k] {
             };
             if self.declare(&mut cx, scope, decl) {
                 let key = (owner, member);
-                match self.attached.get(&mut cx, key) {
+                match self.attached.get(&cx, key) {
                     Some(found) => found.push(&mut cx, decl),
                     None => { self.attached.insert(&mut cx, key, ArenaVec::one(&mut cx, decl)); },
                 }
@@ -1196,7 +1202,7 @@ impl Resolver['k] {
             let unit = match found {
                 Decl(d) => match d.node {
                     Alias(a) => {
-                        if seen.contains(&mut cx, d.id) {
+                        if seen.contains(&cx, d.id) {
                             return Option::None;
                         }
                         seen.insert(&mut cx, d.id);
@@ -1212,7 +1218,7 @@ impl Resolver['k] {
                             Some(f) => f.params,
                             None => ArenaVec::new(&mut cx),
                         };
-                        if body.path.len(&cx) == 1usize && params.contains(&mut cx, first) {
+                        if body.path.len(&cx) == 1usize && params.contains(&cx, first) {
                             self.report(&mut cx, Str::from_static(&mut cx, "an impl target must name a type declaration"), pos);
                             return Option::None;
                         }
@@ -1298,13 +1304,13 @@ impl Resolver['k] {
 
     // ---- errors
     fn file(self, &mut cx: Domain!['k], home: ModuleId['k]) -> Str['k] {
-        self.packages.at(&cx, home.package).files.at(&mut cx, home)
+        self.packages.at(&cx, home.package).files.at(&cx, home)
     }
 
     // Errors from here until `unlocate` are inside `module`'s file and, when they have no
     // position, at `pos`.
     fn locate(self, &mut cx: Domain!['k], home: ModuleId['k], pos: Pos) {
-        self.locations.push(&mut cx, Location.{ file: self.file(&mut cx, home), pos, rank: self.order.get_or(&mut cx, home, 0usize) + 1usize });
+        self.locations.push(&mut cx, Location.{ file: self.file(&mut cx, home), pos, rank: self.order.get_or(&cx, home, 0usize) + 1usize });
     }
 
     // Errors from here until `unlocate` are in the manifest `file`.
@@ -1342,7 +1348,7 @@ impl Resolver['k] {
     // kept once.
     fn report(self, &mut cx: Domain!['k], message: Str['k], pos: Pos) {
         let (full, at) = self.located_error(&mut cx, message, pos);
-        if !self.reported.contains(&mut cx, full) {
+        if !self.reported.contains(&cx, full) {
             self.reported.insert(&mut cx, full);
             let rank = if self.locations.is_empty(&cx) { 0usize } else { self.locations.at(&cx, self.locations.len(&cx) - 1usize).rank };
             self.errors.push(&mut cx, Reported.{ text: full, rank, line: at.line, col: at.col, seq: self.errors.len(&cx) });
@@ -1393,17 +1399,17 @@ impl Resolver['k] {
     }
 
     fn solve(self, &mut cx: Domain!['k], key: (Str['k], ModuleId['k], ArenaVec[Str['k], 'k])) -> Result[Target['k], Problem['k]] {
-        let unit = match self.cache.get(&mut cx, key) {
+        let unit = match self.cache.get(&cx, key) {
             Some(t) => return Result::Ok.(t),
             None => (),
         };
         let (kind, home, names) = key;
-        if self.active.contains(&mut cx, key) {
+        if self.active.contains(&cx, key) {
             return problem(Buffer!::new().put("import cycle at ").write(&cx, names.join(&mut cx, "::")).save(&mut cx));
         }
         self.active.insert(&mut cx, key);
         let value = if kind.is(&cx, "import") {
-            self.resolve_path(&mut cx, home, self.scopes.at(&mut cx, home).imports.at(&mut cx, names.at(&cx, 0usize)), Option::Some.(names.at(&cx, 0usize)), true)
+            self.resolve_path(&mut cx, home, self.scopes.at(&cx, home).imports.at(&cx, names.at(&cx, 0usize)), Option::Some.(names.at(&cx, 0usize)), true)
         } else {
             self.resolve_path(&mut cx, home, names, Option::None, true)
         };
@@ -1422,7 +1428,7 @@ impl Resolver['k] {
     fn resolve_path(self, &mut cx: Domain!['k], home: ModuleId['k], path: ArenaVec[Str['k], 'k], importing: Option[Str['k]], hint: bool) -> Result[Target['k], Problem['k]] {
         let first = path.at(&cx, 0usize);
         let rest = path.skip(&mut cx, 1usize);
-        let scope = self.scopes.at(&mut cx, home);
+        let scope = self.scopes.at(&cx, home);
         let not_importing = match importing {
             Some(name) => !name.eq(&cx, first),
             None => true,
@@ -1432,9 +1438,9 @@ impl Resolver['k] {
         }
         let mut target = if first.is(&cx, "package") {
             Target::Module.(ModuleId::root(&mut cx, home.package))
-        } else if scope.decls.contains(&mut cx, first) {
-            Target::Decl.(scope.decls.at(&mut cx, first))
-        } else if scope.imports.contains(&mut cx, first) && not_importing {
+        } else if scope.decls.contains(&cx, first) {
+            Target::Decl.(scope.decls.at(&cx, first))
+        } else if scope.imports.contains(&cx, first) && not_importing {
             match self.solve(&mut cx, lookup_key(&mut cx, "import", home, ArenaVec::one(&mut cx, first))) {
                 Ok(t) => t,
                 Err(e) => {
@@ -1491,15 +1497,15 @@ impl Resolver['k] {
     // (`misspelled_import`).
     fn unknown_hint(self, &mut cx: Domain!['k], out: Buffer!, home: ModuleId['k], name: Str['k], importing: Option[Str['k]]) -> Buffer! {
         let other = other_spelling(&mut cx, name);
-        let scope = self.scopes.at(&mut cx, home);
+        let scope = self.scopes.at(&cx, home);
         let not_importing = match importing {
             Some(i) => !i.eq(&cx, other),
             None => true,
         };
-        if scope.imports.contains(&mut cx, other) && not_importing {
+        if scope.imports.contains(&cx, other) && not_importing {
             let misspelled = self.misspelled_import(&mut cx, home, other);
             if !misspelled.is_empty() {
-                let imported = scope.imports.at(&mut cx, other);
+                let imported = scope.imports.at(&cx, other);
                 return respelled(&mut cx, out, other_spelling(&mut cx, imported.at(&cx, imported.len(&cx) - 1usize))).write(&cx, misspelled);
             }
         }
@@ -1512,14 +1518,14 @@ impl Resolver['k] {
     // For an import that names nothing: where its `use` names it, when the import's last name
     // respelled, with or without the `!` of a linear type, names something; else nothing.
     fn misspelled_import(self, &mut cx: Domain!['k], home: ModuleId['k], alias: Str['k]) -> Str['k] {
-        let scope = self.scopes.at(&mut cx, home);
-        let path = scope.imports.at(&mut cx, alias);
+        let scope = self.scopes.at(&cx, home);
+        let path = scope.imports.at(&cx, alias);
         let n = path.len(&cx);
         let other = path.slice(&mut cx, 0usize, n - 1usize);
         other.push(&mut cx, other_spelling(&mut cx, path.at(&cx, n - 1usize)));
         match self.resolve_path(&mut cx, home, other, Option::Some.(alias), false) {
             Ok(_t) => {
-                let at = scope.import_pos.at(&mut cx, alias);
+                let at = scope.import_pos.at(&cx, alias);
                 Buffer!::new().put(", imported as ").write(&cx, path.at(&cx, n - 1usize)).put(" at ").write(&cx, self.file(&mut cx, home))
                     .put(":").put(at.line).put(":").put(at.col).save(&mut cx)
             },
@@ -1545,7 +1551,7 @@ impl Resolver['k] {
 
     // `Owner::name` of a primitive or builtin type: a method or const an impl of it declares.
     fn attached_to(self, &mut cx: Domain!['k], owner: Str['k], name: Str['k]) -> Result[Target['k], Problem['k]] {
-        let found = self.attached.get_or(&mut cx, (Owner::Prim.(owner), name), ArenaVec::new(&mut cx));
+        let found = self.attached.get_or(&cx, (Owner::Prim.(owner), name), ArenaVec::new(&mut cx));
         if found.is_empty(&cx) {
             return problem(f"unknown {owner}::{name}".write(&mut cx, Buffer!::new()).save(&mut cx));
         }
@@ -1555,15 +1561,15 @@ impl Resolver['k] {
     fn root_member(self, &mut cx: Domain!['k], home: ModuleId['k], name: Str['k]) -> Option[Target['k]] {
         let package = self.packages.at(&cx, home.package);
         let root = ModuleId::root(&mut cx, home.package);
-        if package.deps.contains(&mut cx, name) {
-            return Option::Some.(Target::Module.(ModuleId::root(&mut cx, package.deps.at(&mut cx, name))));
+        if package.deps.contains(&cx, name) {
+            return Option::Some.(Target::Module.(ModuleId::root(&mut cx, package.deps.at(&cx, name))));
         }
-        let children = self.children.at(&mut cx, root);
-        if children.contains(&mut cx, name) {
-            return Option::Some.(Target::Module.(children.at(&mut cx, name)));
+        let children = self.children.at(&cx, root);
+        if children.contains(&cx, name) {
+            return Option::Some.(Target::Module.(children.at(&cx, name)));
         }
-        match self.scopes.get(&mut cx, root) {
-            Some(scope) => match scope.decls.get(&mut cx, name) {
+        match self.scopes.get(&cx, root) {
+            Some(scope) => match scope.decls.get(&cx, name) {
                 Some(d) => Option::Some.(Target::Decl.(d)),
                 None => Option::None,
             },
@@ -1574,7 +1580,7 @@ impl Resolver['k] {
     // `name` through the module's glob imports, in order. Globs that lead back to a search already
     // under way for `name` in `home` offer nothing more there.
     fn glob(self, &mut cx: Domain!['k], home: ModuleId['k], name: Str['k]) -> Result[Option[Target['k]], Problem['k]] {
-        if self.searching.contains(&mut cx, (home, name)) {
+        if self.searching.contains(&cx, (home, name)) {
             return Result::Ok.(Option::None);
         }
         self.searching.insert(&mut cx, (home, name));
@@ -1586,11 +1592,11 @@ impl Resolver['k] {
     // A glob whose own path is being resolved offers nothing more: its path's first name is unknown
     // in the module itself.
     fn globbed(self, &mut cx: Domain!['k], home: ModuleId['k], name: Str['k]) -> Result[Option[Target['k]], Problem['k]] {
-        let globs = self.scopes.at(&mut cx, home).globs;
+        let globs = self.scopes.at(&cx, home).globs;
         let mut i = 0usize;
         while i < globs.len(&cx) {
             let path = globs.at(&cx, i);
-            if !self.expanding.contains(&mut cx, (home, path)) {
+            if !self.expanding.contains(&cx, (home, path)) {
                 self.expanding.insert(&mut cx, (home, path));
                 let found = self.resolve_path(&mut cx, home, path, Option::None, true);
                 self.expanding.remove(&mut cx, (home, path));
@@ -1614,17 +1620,17 @@ impl Resolver['k] {
     // `module::name`, seen from `caller`: its own declarations; within one package also its
     // children and imports; across packages only exports. With `hint`, as `resolve_path`.
     fn member(self, &mut cx: Domain!['k], caller: ModuleId['k], home: ModuleId['k], name: Str['k], hint: bool) -> Result[Target['k], Problem['k]] {
-        let scope = self.scopes.get(&mut cx, home);
+        let scope = self.scopes.get(&cx, home);
         let unit = match scope {
-            Some(s) => match s.decls.get(&mut cx, name) {
+            Some(s) => match s.decls.get(&cx, name) {
                 Some(d) => return Result::Ok.(Target::Decl.(d)),
                 None => (),
             },
             None => (),
         };
         if caller.package == home.package {
-            let unit = match self.children.get(&mut cx, home) {
-                Some(c) => match c.get(&mut cx, name) {
+            let unit = match self.children.get(&cx, home) {
+                Some(c) => match c.get(&cx, name) {
                     Some(m) => return Result::Ok.(Target::Module.(m)),
                     None => (),
                 },
@@ -1632,7 +1638,7 @@ impl Resolver['k] {
             };
             let unit = match scope {
                 Some(s) => {
-                    if s.imports.contains(&mut cx, name) {
+                    if s.imports.contains(&cx, name) {
                         return self.solve(&mut cx, lookup_key(&mut cx, "import", home, ArenaVec::one(&mut cx, name)));
                     }
                     let unit = match self.glob(&mut cx, home, name) {
@@ -1648,7 +1654,7 @@ impl Resolver['k] {
         } else {
             let unit = match scope {
                 Some(s) => {
-                    if s.exports.contains(&mut cx, name) {
+                    if s.exports.contains(&cx, name) {
                         return self.solve(&mut cx, lookup_key(&mut cx, "export", home, ArenaVec::one(&mut cx, name)));
                     }
                 },
@@ -1693,11 +1699,11 @@ impl Resolver['k] {
             },
             _ => (),
         };
-        let found = self.attached.get_or(&mut cx, (Owner::Decl.(owner), name), ArenaVec::new(&mut cx));
+        let found = self.attached.get_or(&cx, (Owner::Decl.(owner), name), ArenaVec::new(&mut cx));
         let mut own: ArenaVec[Decl['k], 'k] = ArenaVec::new(&mut cx);
         let mut i = 0usize;
         while i < found.len(&cx) {
-            if key_eq(&mut cx, found.at(&cx, i).home, owner.home) {
+            if key_eq(&cx, &(found.at(&cx, i).home), &owner.home) {
                 own.push(&mut cx, found.at(&cx, i));
             }
             i = i + 1usize;
@@ -1722,7 +1728,7 @@ impl Resolver['k] {
     // through std, else in the module's own package (`library` in resolve.py).
     fn library_path(self, &mut cx: Domain!['k], home: ModuleId['k], library_name: Str['k], path: ArenaVec[Str['k], 'k], std_path: ArenaVec[Str['k], 'k]) -> ArenaVec[Str['k], 'k] {
         let deps = self.packages.at(&cx, home.package).deps;
-        let root = if deps.contains(&mut cx, library_name) { library_name } else if deps.contains(&mut cx, Str::from_static(&mut cx, "std")) { Str::from_static(&mut cx, "std") } else { Str::from_static(&mut cx, "package") };
+        let root = if deps.contains(&cx, library_name) { library_name } else if deps.contains(&cx, Str::from_static(&mut cx, "std")) { Str::from_static(&mut cx, "std") } else { Str::from_static(&mut cx, "package") };
         let full: ArenaVec[Str['k], 'k] = ArenaVec::one(&mut cx, root);
         full.append(&mut cx, if root.is(&cx, "std") { std_path } else { path });
         full
@@ -1816,7 +1822,7 @@ impl Names['k] {
         while m < modules.len(&cx) {
             let home = modules.at(&cx, m);
             self.home.set(&mut cx, home);
-            let items = self.r.scopes.at(&mut cx, home).items;
+            let items = self.r.scopes.at(&cx, home).items;
             let mut i = 0usize;
             while i < items.len(&cx) {
                 let item = items.at(&cx, i);
@@ -1849,7 +1855,7 @@ impl Names['k] {
             Some(a) => a,
             None => path.at(&cx, path.len(&cx) - 1usize),
         };
-        let recorded = match self.r.scopes.at(&mut cx, home).import_pos.get(&mut cx, name) {
+        let recorded = match self.r.scopes.at(&cx, home).import_pos.get(&cx, name) {
             Some(p) => p.line == tree.pos.line && p.col == tree.pos.col,
             None => false,
         };
@@ -2060,7 +2066,7 @@ impl Names['k] {
                 let path = n.path;
                 let single = path.len(&cx) == 1usize;
                 let name = path.at(&cx, 0usize);
-                if single && types.contains(&mut cx, name) {
+                if single && types.contains(&cx, name) {
                     self.set(&mut cx, n.id, NameRef::Param.(name));
                 } else if single && is_prim(&mut cx, name) {
                     self.set(&mut cx, n.id, NameRef::Prim.(name));
@@ -2160,7 +2166,7 @@ impl Names['k] {
                 i = 0usize;
                 while i < s.fields.len(&cx) {
                     let f = s.fields.at(&cx, i);
-                    if f.value.is_none() && !values.contains(&mut cx, f.name) {
+                    if f.value.is_none() && !values.contains(&cx, f.name) {
                         self.r.report(&mut cx, Buffer!::new().put("unknown local ").write(&cx, f.name).save(&mut cx), s.pos);
                     }
                     i = i + 1usize;
@@ -2348,16 +2354,16 @@ impl Names['k] {
         let names = p.names(&mut cx);
         self.segment_args(&mut cx, p, types);
         let first = names.at(&cx, 0usize);
-        if names.len(&cx) == 1usize && values.contains(&mut cx, first) {
+        if names.len(&cx) == 1usize && values.contains(&cx, first) {
             self.set(&mut cx, p.id, NameRef::Local.(first));
         } else if names.len(&cx) == 2usize && is_prim(&mut cx, first) {
-            let found = self.r.attached.get_or(&mut cx, (Owner::Prim.(first), names.at(&cx, 1usize)), ArenaVec::new(&mut cx));
+            let found = self.r.attached.get_or(&cx, (Owner::Prim.(first), names.at(&cx, 1usize)), ArenaVec::new(&mut cx));
             if found.is_empty(&cx) {
                 self.r.report(&mut cx, Buffer!::new().put("unknown ").write(&cx, first).put("::").write(&cx, names.at(&cx, 1usize)).save(&mut cx), p.pos);
             } else {
                 self.set(&mut cx, p.id, NameRef::Decl.(found.at(&cx, 0usize)));
             }
-        } else if names.len(&cx) == 2usize && types.contains(&mut cx, first) {
+        } else if names.len(&cx) == 2usize && types.contains(&cx, first) {
             // a member of a type parameter, found by inference
             self.set(&mut cx, p.id, NameRef::Assoc.(first, names.at(&cx, 1usize)));
         } else {
@@ -2380,7 +2386,7 @@ impl Names['k] {
 
     // `Name.(args)` constructs a tuple or a variant, which a call `Name(args)` never does.
     fn construction(self, &mut cx: Domain!['k], callee: S::Path['k], construct: bool) {
-        let constructor = match self.r.refs.get(&mut cx, callee.id) {
+        let constructor = match self.r.refs.get(&cx, callee.id) {
             Some(r) => match r {
                 Variant(d, v) => true,
                 Decl(d) => d.kind.is(&cx, "tuple"),
