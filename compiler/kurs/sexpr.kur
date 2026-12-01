@@ -42,23 +42,21 @@ impl Form['k] {
         }
     }
 
-    fn len(self, &mut cx: Domain!['k]) -> usize {
+    fn len(self, &cx: Domain!['k]) -> usize {
         self.items.len(&cx)
     }
 
-    fn at(self, &mut cx: Domain!['k], i: usize) -> Form['k] {
+    fn at(self, &cx: Domain!['k], i: usize) -> Form['k] {
         self.items.at(&cx, i)
     }
 }
 
-forall 'k.
-fn located(&mut cx: Domain!['k], message: Str['k], pos: Pos) -> Str['k] {
-    f"{pos.line}:{pos.col}: {message}".write(&cx, Buffer!::new()).save(&mut cx)
+fn located(message: Buffer!, pos: Pos) -> Buffer! {
+    f"{pos.line}:{pos.col}: ".write(Buffer!::new()).put(message)
 }
 
-forall 'k.
-fn fail_at(&mut cx: Domain!['k], message: Str['static], pos: Pos) -> ! {
-    fail(&mut cx, located(&mut cx, Str::from_static(&mut cx, message), pos))
+fn fail_at(message: Str['static], pos: Pos) -> ! {
+    fail(located(Buffer!::new().put(message), pos))
 }
 
 // Lists nest at most this deep. Every phase after the reader recurses into nested lists, so deeper
@@ -92,7 +90,7 @@ fn read(&mut cx: Domain!['k], source: Str['k]) -> Form['k] {
         } else if c == b'(' {
             let open = &mut stack.len();
             if open > MAX_DEPTH {
-                fail_at(&mut cx, "lists nest deeper than 256", pos);
+                fail_at("lists nest deeper than 256", pos);
             }
             let form = Form.{ kind: FormKind::List, text: Str::from_static(&mut cx, ""), items: ArenaVec::new(&mut cx), pos };
             innermost(&mut stack).items.push(&mut cx, form);
@@ -101,7 +99,7 @@ fn read(&mut cx: Domain!['k], source: Str['k]) -> Form['k] {
         } else if c == b')' {
             let open = &mut stack.len();
             if open == 1usize {
-                fail_at(&mut cx, "unbalanced ')'", pos);
+                fail_at("unbalanced ')'", pos);
             }
             let closed = match &mut stack.pop() {
                 Some(form) => form,
@@ -118,11 +116,11 @@ fn read(&mut cx: Domain!['k], source: Str['k]) -> Form['k] {
                     let high = source.byte_or_zero(&cx, j + 2usize);
                     let low = source.byte_or_zero(&cx, j + 3usize);
                     if j + 3usize >= n || !is_hex(high) || !is_hex(low) {
-                        fail_at(&mut cx, "a \\x escape needs two hex digits in a string literal", pos);
+                        fail_at("a \\x escape needs two hex digits in a string literal", pos);
                     }
                     let byte = hex(high) * 16u8 + hex(low);
                     if byte >= 128u8 {
-                        fail_at(&mut cx, "a \\x escape is at most 7f in a string literal", pos);
+                        fail_at("a \\x escape is at most 7f in a string literal", pos);
                     }
                     chars = chars.write_byte(byte);
                     j = j + 4usize;
@@ -139,7 +137,7 @@ fn read(&mut cx: Domain!['k], source: Str['k]) -> Form['k] {
                     } else if e == b'\\' || e == b'\'' || e == b'"' {
                         e
                     } else {
-                        fail_at(&mut cx, "unknown escape in a string literal", pos)
+                        fail_at("unknown escape in a string literal", pos)
                     };
                     chars = chars.write_byte(byte);
                     j = j + 2usize;
@@ -149,7 +147,7 @@ fn read(&mut cx: Domain!['k], source: Str['k]) -> Form['k] {
                 }
             }
             if j >= n {
-                fail_at(&mut cx, "unterminated string literal", pos);
+                fail_at("unterminated string literal", pos);
             }
             innermost(&mut stack).items.push(&mut cx, Form.{ kind: FormKind::Str, text: chars.save(&mut cx), items: ArenaVec::new(&mut cx), pos });
             i = j + 1usize;
@@ -164,7 +162,7 @@ fn read(&mut cx: Domain!['k], source: Str['k]) -> Form['k] {
     }
     let open = &mut stack.len();
     if open != 1usize {
-        fail_at(&mut cx, "unclosed '('", innermost(&mut stack).pos);
+        fail_at("unclosed '('", innermost(&mut stack).pos);
     }
     stack.dispose();
     top

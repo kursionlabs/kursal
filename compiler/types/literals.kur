@@ -3,6 +3,8 @@
 use package::support::base::fail;
 use std::ascii::is_digit;
 use std::str::Str;
+use std::buffer::Buffer!;
+use std::fmt::Writer;
 use std::arena::Domain!;
 use package::kurs::core::Type;
 use package::kurs::core as C;
@@ -12,7 +14,7 @@ use std::option::Option;
 
 // The end of the digits of `t` starting at `i`.
 forall 'k.
-fn digits_end(&mut cx: Domain!['k], t: Str['k], i: usize) -> usize {
+fn digits_end(&cx: Domain!['k], t: Str['k], i: usize) -> usize {
     let mut j = i;
     while j < t.len() && is_digit(t.byte_or_zero(&cx, j)) {
         j = j + 1usize;
@@ -22,19 +24,19 @@ fn digits_end(&mut cx: Domain!['k], t: Str['k], i: usize) -> usize {
 
 // `t` matches `[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?` entirely.
 forall 'k.
-fn float_syntax(&mut cx: Domain!['k], t: Str['k]) -> bool {
+fn float_syntax(&cx: Domain!['k], t: Str['k]) -> bool {
     let mut i = 0usize;
     if t.byte_or_zero(&cx, i) == b'+' || t.byte_or_zero(&cx, i) == b'-' {
         i = i + 1usize;
     }
-    let whole = digits_end(&mut cx, t, i);
+    let whole = digits_end(&cx, t, i);
     if whole > i {
         i = whole;
         if i < t.len() && t.byte_or_zero(&cx, i) == b'.' {
-            i = digits_end(&mut cx, t, i + 1usize);
+            i = digits_end(&cx, t, i + 1usize);
         }
-    } else if i < t.len() && t.byte_or_zero(&cx, i) == b'.' && digits_end(&mut cx, t, i + 1usize) > i + 1usize {
-        i = digits_end(&mut cx, t, i + 1usize);
+    } else if i < t.len() && t.byte_or_zero(&cx, i) == b'.' && digits_end(&cx, t, i + 1usize) > i + 1usize {
+        i = digits_end(&cx, t, i + 1usize);
     } else {
         return false;
     }
@@ -43,7 +45,7 @@ fn float_syntax(&mut cx: Domain!['k], t: Str['k]) -> bool {
         if j < t.len() && (t.byte_or_zero(&cx, j) == b'+' || t.byte_or_zero(&cx, j) == b'-') {
             j = j + 1usize;
         }
-        let end = digits_end(&mut cx, t, j);
+        let end = digits_end(&cx, t, j);
         if end == j {
             return false;
         }
@@ -54,12 +56,12 @@ fn float_syntax(&mut cx: Domain!['k], t: Str['k]) -> bool {
 
 // `t` matches `0|-?[1-9][0-9]*` entirely.
 forall 'k.
-fn integer_syntax(&mut cx: Domain!['k], t: Str['k]) -> bool {
+fn integer_syntax(&cx: Domain!['k], t: Str['k]) -> bool {
     if t.is(&cx, "0") {
         return true;
     }
     let start = if t.byte_or_zero(&cx, 0usize) == b'-' { 1usize } else { 0usize };
-    start < t.len() && t.byte_or_zero(&cx, start) != b'0' && digits_end(&mut cx, t, start) == t.len()
+    start < t.len() && t.byte_or_zero(&cx, start) != b'0' && digits_end(&cx, t, start) == t.len()
 }
 
 // The decimal digits of `n` are at most `bound`'s digits, as numbers: neither has leading zeros.
@@ -72,7 +74,7 @@ fn at_most(&mut cx: Domain!['k], n: Str['k], bound: Str['static]) -> bool {
 // The largest magnitude of a non-negative and of a negative value of an integer type, in decimal.
 // Integer literals are compared as digit strings, so a literal of any length is judged exactly.
 forall 'k.
-fn bounds(&mut cx: Domain!['k], name: Str['k]) -> (Str['static], Str['static]) {
+fn bounds(&cx: Domain!['k], name: Str['k]) -> (Str['static], Str['static]) {
     if name.is(&cx, "i8") {
         ("127", "128")
     } else if name.is(&cx, "i16") {
@@ -96,18 +98,18 @@ forall 'k.
 fn valid_literal(&mut cx: Domain!['k], ty: Type['k], t: Str['k]) -> bool {
     let name = match ty {
         Prim(name) => name,
-        _ => fail(&mut cx, Str::from_static(&mut cx, "internal error: a literal of a non-primitive type")),
+        _ => fail(Buffer!::new().put("internal error: a literal of a non-primitive type")),
     };
     if name.is(&cx, "bool") {
         return t.is(&cx, "true") || t.is(&cx, "false");
     }
-    if C::is_float(&mut cx, name) {
-        if !float_syntax(&mut cx, t) {
+    if C::is_float(&cx, name) {
+        if !float_syntax(&cx, t) {
             return false;
         }
         let value = match parse_f64(&cx, t) {
             Some(v) => v,
-            None => fail(&mut cx, Str::from_static(&mut cx, "internal error: a float literal strtod does not read")),
+            None => fail(Buffer!::new().put("internal error: a float literal strtod does not read")),
         };
         if ((value.to_bits() >> 52u64) & 2047u64) == 2047u64 {
             return false;
@@ -119,10 +121,10 @@ fn valid_literal(&mut cx: Domain!['k], ty: Type['k], t: Str['k]) -> bool {
         }
         return true;
     }
-    if !C::is_integer(&mut cx, name) || !integer_syntax(&mut cx, t) {
+    if !C::is_integer(&cx, name) || !integer_syntax(&cx, t) {
         return false;
     }
-    let (positive, negative) = bounds(&mut cx, name);
+    let (positive, negative) = bounds(&cx, name);
     if t.byte_or_zero(&cx, 0usize) == b'-' {
         at_most(&mut cx, t.skip(1usize), negative)
     } else {

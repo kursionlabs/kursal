@@ -69,7 +69,7 @@ fn is_builtin_value(&mut cx: Domain!['k], name: Str['k]) -> bool {
 
 // The builtin types an impl may give methods, as it may a primitive: `impl NonNull[T]` in core::ptr.
 forall 'k.
-fn is_owned_builtin(&mut cx: Domain!['k], name: Str['k]) -> bool {
+fn is_owned_builtin(&cx: Domain!['k], name: Str['k]) -> bool {
     name.is(&cx, "NonNull")
 }
 
@@ -86,7 +86,7 @@ fn lib_dir(&mut cx: Domain!['k]) -> Str['k] {
     } else {
         match real_path(&mut cx, Str::from_static(&mut cx, "/proc/self/exe")) {
             Some(exe) => join(&mut cx, parent(&mut cx, parent(&mut cx, exe)), Str::from_static(&mut cx, "lib")),
-            None => fail(&mut cx, Str::from_static(&mut cx, "set KURSAL_LIB to the standard library's directory")),
+            None => fail(Buffer!::new().put("set KURSAL_LIB to the standard library's directory")),
         }
     }
 }
@@ -145,7 +145,7 @@ fn parent(&mut cx: Domain!['k], path: Str['k]) -> Str['k] {
 
 // The last component.
 forall 'k.
-fn base_name(&mut cx: Domain!['k], path: Str['k]) -> Str['k] {
+fn base_name(&cx: Domain!['k], path: Str['k]) -> Str['k] {
     match path.rfind_byte(&cx, b'/') {
         Some(at) => path.skip(at + 1usize),
         None => path,
@@ -155,7 +155,7 @@ fn base_name(&mut cx: Domain!['k], path: Str['k]) -> Str['k] {
 // The last component's extension, with its dot: `Path.suffix`.
 forall 'k.
 fn suffix(&mut cx: Domain!['k], path: Str['k]) -> Str['k] {
-    let name = base_name(&mut cx, path);
+    let name = base_name(&cx, path);
     match name.rfind_byte(&cx, b'.') {
         Some(at) => if at > 0usize && at + 1usize < name.len() { name.skip(at) } else { Str::from_static(&mut cx, "") },
         None => Str::from_static(&mut cx, ""),
@@ -165,7 +165,7 @@ fn suffix(&mut cx: Domain!['k], path: Str['k]) -> Str['k] {
 // The last component without its extension: `Path.stem`.
 forall 'k.
 fn stem(&mut cx: Domain!['k], path: Str['k]) -> Str['k] {
-    let name = base_name(&mut cx, path);
+    let name = base_name(&cx, path);
     name.slice(0usize, name.len() - suffix(&mut cx, name).len())
 }
 
@@ -188,7 +188,7 @@ fn resolved(&mut cx: Domain!['k], path: Str['k]) -> Str['k] {
     } else {
         let cwd = match real_path(&mut cx, Str::from_static(&mut cx, ".")) {
             Some(c) => c,
-            None => fail(&mut cx, Str::from_static(&mut cx, "cannot find the current directory")),
+            None => fail(Buffer!::new().put("cannot find the current directory")),
         };
         resolve_absolute(&mut cx, join(&mut cx, cwd, path))
     }
@@ -203,7 +203,7 @@ fn resolve_absolute(&mut cx: Domain!['k], path: Str['k]) -> Str['k] {
                 path
             } else {
                 let base = resolve_absolute(&mut cx, parent(&mut cx, path));
-                let name = base_name(&mut cx, path);
+                let name = base_name(&cx, path);
                 if name.is_empty() || name.is(&cx, ".") {
                     base
                 } else if name.is(&cx, "..") {
@@ -498,29 +498,29 @@ fn source_order(a: Reported['k], b: Reported['k]) -> Order {
 }
 
 // An error as `KursError` prints it: `line:col: message`, or the message alone.
-forall 'k.
-fn error_text(&mut cx: Domain!['k], message: Str['k], pos: Pos) -> Str['k] {
+fn error_text(&message: Buffer!, pos: Pos) -> Buffer! {
     if pos.line == 0u32 {
-        message
+        f"{&message}".write(Buffer!::new())
     } else {
-        f"{pos.line}:{pos.col}: {message}".write(&cx, Buffer!::new()).save(&mut cx)
+        f"{pos.line}:{pos.col}: {&message}".write(Buffer!::new())
     }
 }
 
 // The error `message` at `pos`, printed as `full`, naming `file` and, when it has no position of
 // its own, the position `at` of the item it is in. Returns the new printed form and position.
 forall 'k.
-fn located(&mut cx: Domain!['k], full: Str['k], message: Str['k], pos: Pos, file: Str['k], at: Pos) -> (Str['k], Pos) {
-    if full.starts_with(&cx, file) {
+fn located(&cx: Domain!['k], full: Buffer!, &message: Buffer!, pos: Pos, file: Str['k], at: Pos) -> (Buffer!, Pos) {
+    if &full.starts_with(&cx, file) {
         (full, pos)
     } else {
+        full.dispose();
         let at_pos = if pos.line != 0u32 { pos } else { at };
         let prefix = if at_pos.line != 0u32 {
-            f"{file}:{at_pos.line}:{at_pos.col}".write(&cx, Buffer!::new()).save(&mut cx)
+            f"{file}:{at_pos.line}:{at_pos.col}".write(&cx, Buffer!::new())
         } else {
-            file
+            Buffer!::new().write(&cx, file)
         };
-        (f"{prefix}: {message}".write(&cx, Buffer!::new()).save(&mut cx), at_pos)
+        (f": {&message}".write(prefix), at_pos)
     }
 }
 
@@ -549,7 +549,7 @@ fn load(&mut cx: Domain!['k], path: Str['k], ids: Ref[u32, 'k]) -> ArenaVec[Pack
         }
         let std: ArenaMap[Str['k], Str['k], 'k] = ArenaMap::new(&mut cx);
         let lib = lib_dir(&mut cx);
-        if exists_or_fail(&mut cx, join(&mut cx, join(&mut cx, lib, Str::from_static(&mut cx, "std")), Str::from_static(&mut cx, "kur.toml"))) {
+        if exists_or_fail(&cx, join(&mut cx, join(&mut cx, lib, Str::from_static(&mut cx, "std")), Str::from_static(&mut cx, "kur.toml"))) {
             std.insert(&mut cx, Str::from_static(&mut cx, "std"), join(&mut cx, lib, Str::from_static(&mut cx, "std")));
         }
         let entry = if main { Option::Some.(ArenaVec::one(&mut cx, Str::from_static(&mut cx, "main"))) } else { Option::None };
@@ -571,7 +571,7 @@ fn load(&mut cx: Domain!['k], path: Str['k], ids: Ref[u32, 'k]) -> ArenaVec[Pack
                 k = k + 1usize;
             }
             if !package.files.contains(&cx, ModuleId::root(&mut cx, package.id)) {
-                fail(&mut cx, Buffer!::new().put("package ").write(&cx, package.name.copy(&cx)).put(" has no lib.kur in ").write(&cx, package.source_root.copy(&cx)).save(&mut cx));
+                fail(Buffer!::new().put("package ").write(&cx, package.name.copy(&cx)).put(" has no lib.kur in ").write(&cx, package.source_root.copy(&cx)));
             }
         }
         p = p + 1usize;
@@ -585,10 +585,10 @@ forall 'k.
 fn read_source(&mut cx: Domain!['k], path: Str['k]) -> Str['k] {
     let text = match read_to_arena(&mut cx, path) {
         Ok(s) => s,
-        Err(e) => fail(&mut cx, Buffer!::new().put("cannot read ").write(&cx, path).save(&mut cx)),
+        Err(e) => fail(Buffer!::new().put("cannot read ").write(&cx, path)),
     };
     if !validate(&cx, text) {
-        fail(&mut cx, Buffer!::new().write(&cx, path).put(" is not valid UTF-8").save(&mut cx));
+        fail(Buffer!::new().write(&cx, path).put(" is not valid UTF-8"));
     }
     text
 }
@@ -608,7 +608,7 @@ fn add(&mut cx: Domain!['k], packages: ArenaVec[Package['k], 'k], by_dir: ArenaM
     }
     let package = Package.{
         id: packages.len(&cx),
-        name: ref_in(&mut cx, match name { Some(n) => n, None => base_name(&mut cx, root) }),
+        name: ref_in(&mut cx, match name { Some(n) => n, None => base_name(&cx, root) }),
         root,
         source_root: ref_in(&mut cx, match source_root { Some(s) => s, None => root }),
         deps: ArenaMap::new(&mut cx),
@@ -627,13 +627,13 @@ fn add(&mut cx: Domain!['k], packages: ArenaVec[Package['k], 'k], by_dir: ArenaM
     if is_toml {
         by_dir.insert(&mut cx, root, package.id);
         let config = manifest_table(&mut cx, manifest);
-        let info = table(&mut cx, config.get_or(&cx, Str::from_static(&mut cx, "package"), TomlValue::Table.(ArenaMap::new(&mut cx))), in_manifest(&mut cx, manifest, Str::from_static(&mut cx, "package")));
-        let deps_table = table(&mut cx, config.get_or(&cx, Str::from_static(&mut cx, "dependencies"), TomlValue::Table.(ArenaMap::new(&mut cx))), in_manifest(&mut cx, manifest, Str::from_static(&mut cx, "dependencies")));
+        let info = table(&cx, config.get_or(&cx, Str::from_static(&mut cx, "package"), TomlValue::Table.(ArenaMap::new(&mut cx))), in_manifest(&mut cx, manifest, Str::from_static(&mut cx, "package")));
+        let deps_table = table(&cx, config.get_or(&cx, Str::from_static(&mut cx, "dependencies"), TomlValue::Table.(ArenaMap::new(&mut cx))), in_manifest(&mut cx, manifest, Str::from_static(&mut cx, "dependencies")));
         let aliases = deps_table.keys(&mut cx);
         let specs: ArenaVec[ArenaMap[Str['k], TomlValue['k], 'k], 'k] = ArenaVec::new(&mut cx);
         let mut k = 0usize;
         while k < aliases.len(&cx) {
-            specs.push(&mut cx, table(&mut cx, deps_table.at(&cx, aliases.at(&cx, k)), in_manifest(&mut cx, manifest, aliases.at(&cx, k))));
+            specs.push(&mut cx, table(&cx, deps_table.at(&cx, aliases.at(&cx, k)), in_manifest(&mut cx, manifest, aliases.at(&cx, k))));
             k = k + 1usize;
         }
         let unknown: ArenaSet[Str['k], 'k] = ArenaSet::new(&mut cx);
@@ -670,8 +670,8 @@ fn add(&mut cx: Domain!['k], packages: ArenaVec[Package['k], 'k], by_dir: ArenaM
         if unknown.len(&cx) > 0usize {
             let names = unknown.keys(&mut cx);
             names.sort_by(&mut cx, |&mut cx, a, b| a.cmp(&cx, b));
-            fail(&mut cx, Buffer!::new().write(&cx, manifest).put(if names.len(&cx) > 1usize { ": unknown manifest keys " } else { ": unknown manifest key " })
-                .write(&cx, listed(&mut cx, names)).save(&mut cx));
+            fail(Buffer!::new().write(&cx, manifest).put(if names.len(&cx) > 1usize { ": unknown manifest keys " } else { ": unknown manifest key " })
+                .write(&cx, listed(&mut cx, names)));
         }
         package.name.set(&mut cx, string(&mut cx, info, manifest, "name", Option::None));
         package.source_root.set(&mut cx, resolved(&mut cx, join(&mut cx, root, string(&mut cx, info, manifest, "source_root", Option::Some.(Str::from_static(&mut cx, "src"))))));
@@ -689,7 +689,7 @@ fn add(&mut cx: Domain!['k], packages: ArenaVec[Package['k], 'k], by_dir: ArenaM
         }
         let kind = string(&mut cx, info, manifest, "kind", Option::Some.(Str::from_static(&mut cx, "library")));
         if !kind.is(&cx, "library") && !kind.is(&cx, "executable") {
-            fail(&mut cx, Buffer!::new().write(&cx, manifest).put(": manifest kind must be \"library\" or \"executable\"").save(&mut cx));
+            fail(Buffer!::new().write(&cx, manifest).put(": manifest kind must be \"library\" or \"executable\""));
         }
         if kind.is(&cx, "executable") {
             let parts = ArenaVec::split(&mut cx, string(&mut cx, info, manifest, "entry", Option::None), Str::from_static(&mut cx, "::"));
@@ -703,7 +703,7 @@ fn add(&mut cx: Domain!['k], packages: ArenaVec[Package['k], 'k], by_dir: ArenaM
             }
             package.entry.set(&mut cx, Option::Some.(path));
         } else if info.contains(&cx, Str::from_static(&mut cx, "entry")) {
-            fail(&mut cx, Buffer!::new().write(&cx, manifest).put(": manifest entry is only for kind \"executable\"").save(&mut cx));
+            fail(Buffer!::new().write(&cx, manifest).put(": manifest entry is only for kind \"executable\""));
         }
         deps = ArenaMap::new(&mut cx);
         k = 0usize;
@@ -732,16 +732,16 @@ fn manifest_table(&mut cx: Domain!['k], path: Str['k]) -> ArenaMap[Str['k], Toml
         Ok(t) => t,
         Err(e) => {
             let (line, column) = line_column(&cx, source, e.offset);
-            fail(&mut cx, f"{path}:{line}: invalid manifest".write(&cx, Buffer!::new()).save(&mut cx))
+            fail(f"{path}:{line}: invalid manifest".write(&cx, Buffer!::new()))
         },
     }
 }
 
 forall 'k.
-fn table(&mut cx: Domain!['k], value: TomlValue['k], at_pos: Str['k]) -> ArenaMap[Str['k], TomlValue['k], 'k] {
+fn table(&cx: Domain!['k], value: TomlValue['k], at_pos: Str['k]) -> ArenaMap[Str['k], TomlValue['k], 'k] {
     match value.as_table() {
         Some(t) => t,
-        None => fail(&mut cx, Buffer!::new().write(&cx, at_pos).put(": expected a table").save(&mut cx)),
+        None => fail(Buffer!::new().write(&cx, at_pos).put(": expected a table")),
     }
 }
 
@@ -760,7 +760,7 @@ fn string(&mut cx: Domain!['k], t: ArenaMap[Str['k], TomlValue['k], 'k], manifes
     };
     match value {
         Some(s) => s,
-        None => fail(&mut cx, f"{manifest}: manifest {key} must be a string".write(&cx, Buffer!::new()).save(&mut cx)),
+        None => fail(f"{manifest}: manifest {key} must be a string".write(&cx, Buffer!::new())),
     }
 }
 
@@ -770,7 +770,7 @@ fn strings(&mut cx: Domain!['k], t: ArenaMap[Str['k], TomlValue['k], 'k], manife
     let values = match t.get(&cx, Str::from_static(&mut cx, key)) {
         Some(value) => match value.as_array() {
             Some(items) => items,
-            None => fail(&mut cx, f"{manifest}: manifest {key} must be an array of nonempty strings without NUL".write(&cx, Buffer!::new()).save(&mut cx)),
+            None => fail(f"{manifest}: manifest {key} must be an array of nonempty strings without NUL".write(&cx, Buffer!::new())),
         },
         None => ArenaVec::new(&mut cx),
     };
@@ -779,10 +779,10 @@ fn strings(&mut cx: Domain!['k], t: ArenaMap[Str['k], TomlValue['k], 'k], manife
     while i < values.len(&cx) {
         let value = match values.at(&cx, i).as_string() {
             Some(s) => s,
-            None => fail(&mut cx, f"{manifest}: manifest {key} must be an array of nonempty strings without NUL".write(&cx, Buffer!::new()).save(&mut cx)),
+            None => fail(f"{manifest}: manifest {key} must be an array of nonempty strings without NUL".write(&cx, Buffer!::new())),
         };
         if value.is_empty() || !value.find_byte(&cx, 0u8, 0usize).is_none() {
-            fail(&mut cx, f"{manifest}: manifest {key} must be an array of nonempty strings without NUL".write(&cx, Buffer!::new()).save(&mut cx));
+            fail(f"{manifest}: manifest {key} must be an array of nonempty strings without NUL".write(&cx, Buffer!::new()));
         }
         out.push(&mut cx, value);
         i = i + 1usize;
@@ -793,10 +793,10 @@ fn strings(&mut cx: Domain!['k], t: ArenaMap[Str['k], TomlValue['k], 'k], manife
 // Whether `path` names anything. An error other than its absence stops resolution: the file may be
 // there.
 forall 'k.
-fn exists_or_fail(&mut cx: Domain!['k], path: Str['k]) -> bool {
+fn exists_or_fail(&cx: Domain!['k], path: Str['k]) -> bool {
     match path_exists(&cx, path) {
         Ok(found) => found,
-        Err(e) => fail(&mut cx, f"cannot read {path} (error {e.errno})".write(&cx, Buffer!::new()).save(&mut cx)),
+        Err(e) => fail(f"cannot read {path} (error {e.errno})".write(&cx, Buffer!::new())),
     }
 }
 
@@ -818,7 +818,7 @@ fn walk(&mut cx: Domain!['k], package: Package['k], here: Str['k], rel: ArenaVec
         Ok(directory) => {
             let mut directory = directory;
             // Asked only of a directory that could be listed, as the reference's `os.walk` asks.
-            if !rel.is_empty(&cx) && exists_or_fail(&mut cx, join(&mut cx, here, Str::from_static(&mut cx, "kur.toml"))) {
+            if !rel.is_empty(&cx) && exists_or_fail(&cx, join(&mut cx, here, Str::from_static(&mut cx, "kur.toml"))) {
                 let closed = directory.dispose();
                 return;
             }
@@ -861,7 +861,7 @@ fn walk(&mut cx: Domain!['k], package: Package['k], here: Str['k], rel: ArenaVec
             }
             let home = ModuleId.{ package: package.id, path };
             if files.contains(&cx, home) {
-                fail(&mut cx, Buffer!::new().put("two files define module ").write(&cx, path.join(&mut cx, "::")).put(" of ").write(&cx, package.name.copy(&cx)).save(&mut cx));
+                fail(Buffer!::new().put("two files define module ").write(&cx, path.join(&mut cx, "::")).put(" of ").write(&cx, package.name.copy(&cx)));
             }
             files.insert(&mut cx, home, join(&mut cx, here, name));
         }
@@ -890,7 +890,7 @@ forall 'k.
 fn visit(&mut cx: Domain!['k], packages: ArenaVec[Package['k], 'k], state: ArenaMap[usize, u32, 'k], package_id: usize) {
     let s = state.get_or(&cx, package_id, 0u32);
     if s == 1u32 {
-        fail(&mut cx, Buffer!::new().put("dependency cycle through package ").write(&cx, packages.at(&cx, package_id).name.copy(&cx)).save(&mut cx));
+        fail(Buffer!::new().put("dependency cycle through package ").write(&cx, packages.at(&cx, package_id).name.copy(&cx)));
     }
     if s == 0u32 {
         state.insert(&mut cx, package_id, 1u32);
@@ -1054,7 +1054,7 @@ impl Resolver['k] {
     // Declares `decl` in `scope`, unless its name is taken, which is reported; whether it did.
     fn declare(self, &mut cx: Domain!['k], scope: Scope['k], decl: Decl['k]) -> bool {
         if scope.decls.contains(&cx, decl.name) || scope.imports.contains(&cx, decl.name) {
-            self.report(&mut cx, f"duplicate name {decl.name}".write(&cx, Buffer!::new()).save(&mut cx), named_pos(decl.node));
+            self.report(&mut cx, f"duplicate name {decl.name}".write(&cx, Buffer!::new()), named_pos(decl.node));
             return false;
         }
         scope.decls.insert(&mut cx, decl.name, decl);
@@ -1065,8 +1065,8 @@ impl Resolver['k] {
     fn use_tree(self, &mut cx: Domain!['k], scope: Scope['k], prefix: ArenaVec[Str['k], 'k], tree: S::UseTree['k], exported: bool) {
         let path = prefix.clone(&mut cx);
         path.append(&mut cx, tree.path);
-        if path.at(&cx, 0usize).is(&cx, "builtin") && !self.in_core(&mut cx, scope.home) {
-            self.report(&mut cx, only_core(&mut cx), tree.pos);
+        if path.at(&cx, 0usize).is(&cx, "builtin") && !self.in_core(&cx, scope.home) {
+            self.report(&mut cx, Buffer!::new().write(&cx, only_core(&mut cx)), tree.pos);
             return;
         }
         if tree.star {
@@ -1085,7 +1085,7 @@ impl Resolver['k] {
                     // still imported under the alias, so that its uses report nothing more
                     if a.ends_with(&cx, Str::from_static(&mut cx, "!")) != linear {
                         self.report(&mut cx, Buffer!::new().put("the alias ").write(&cx, a).put(" of ").write(&cx, last)
-                            .put(if linear { " must end with !" } else { " must not end with !" }).save(&mut cx), tree.pos);
+                            .put(if linear { " must end with !" } else { " must not end with !" }), tree.pos);
                     }
                     a
                 },
@@ -1097,11 +1097,11 @@ impl Resolver['k] {
                 return;
             }
             if name.is(&cx, "package") || name.is(&cx, "builtin") || is_builtin_trait(&mut cx, name) {
-                self.report(&mut cx, Buffer!::new().write(&cx, name).put(" is compiler-sealed").save(&mut cx), tree.pos);
+                self.report(&mut cx, Buffer!::new().write(&cx, name).put(" is compiler-sealed"), tree.pos);
                 return;
             }
             if scope.imports.contains(&cx, name) || scope.decls.contains(&cx, name) {
-                self.report(&mut cx, Buffer!::new().put("duplicate import ").write(&cx, name).save(&mut cx), tree.pos);
+                self.report(&mut cx, Buffer!::new().put("duplicate import ").write(&cx, name), tree.pos);
                 return;
             }
             scope.imports.insert(&mut cx, name, path);
@@ -1133,7 +1133,7 @@ impl Resolver['k] {
         let target = match item.ty {
             Name(n) => n,
             _ => {
-                self.report(&mut cx, Str::from_static(&mut cx, "an impl target must be a named type"), item.pos);
+                self.report(&mut cx, Buffer!::new().put("an impl target must be a named type"), item.pos);
                 return;
             },
         };
@@ -1209,7 +1209,7 @@ impl Resolver['k] {
                         let body = match a.body {
                             Name(n) => n,
                             _ => {
-                                self.report(&mut cx, Str::from_static(&mut cx, "an impl target must be a named type"), pos);
+                                self.report(&mut cx, Buffer!::new().put("an impl target must be a named type"), pos);
                                 return Option::None;
                             },
                         };
@@ -1219,7 +1219,7 @@ impl Resolver['k] {
                             None => ArenaVec::new(&mut cx),
                         };
                         if body.path.len(&cx) == 1usize && params.contains(&cx, first) {
-                            self.report(&mut cx, Str::from_static(&mut cx, "an impl target must name a type declaration"), pos);
+                            self.report(&mut cx, Buffer!::new().put("an impl target must name a type declaration"), pos);
                             return Option::None;
                         }
                         if body.path.len(&cx) == 1usize && is_prim(&mut cx, first) {
@@ -1231,7 +1231,7 @@ impl Resolver['k] {
                                 going = true;
                             },
                             Err(_e) => {
-                                self.report(&mut cx, Str::from_static(&mut cx, "an impl target must name a type declaration"), pos);
+                                self.report(&mut cx, Buffer!::new().put("an impl target must name a type declaration"), pos);
                                 return Option::None;
                             },
                         }
@@ -1242,7 +1242,7 @@ impl Resolver['k] {
             };
         }
         match found {
-            Builtin(name) => if is_owned_builtin(&mut cx, name) {
+            Builtin(name) => if is_owned_builtin(&cx, name) {
                 return Option::Some.(Owner::Prim.(name));
             },
             Decl(d) => if d.kind.is(&cx, "struct") || d.kind.is(&cx, "enum") || d.kind.is(&cx, "tuple") {
@@ -1250,7 +1250,7 @@ impl Resolver['k] {
             },
             _ => (),
         }
-        self.report(&mut cx, Str::from_static(&mut cx, "an impl target must name a type declaration"), pos);
+        self.report(&mut cx, Buffer!::new().put("an impl target must name a type declaration"), pos);
         Option::None
     }
 
@@ -1258,11 +1258,11 @@ impl Resolver['k] {
     // type is in core: no other package adds a method to a type, which could clash with the type's own.
     fn impl_home(self, &mut cx: Domain!['k], home: ModuleId['k], owner: Owner['k], target: S::TName['k]) {
         match owner {
-            Prim(name) => if !self.in_core(&mut cx, home) {
-                self.report(&mut cx, f"an inherent impl of {name} belongs in core".write(&cx, Buffer!::new()).save(&mut cx), target.pos);
+            Prim(name) => if !self.in_core(&cx, home) {
+                self.report(&mut cx, f"an inherent impl of {name} belongs in core".write(&cx, Buffer!::new()), target.pos);
             },
             Decl(d) => if d.home.package != home.package {
-                self.report(&mut cx, f"an inherent impl of {d.name} belongs in the package that declares it".write(&cx, Buffer!::new()).save(&mut cx), target.pos);
+                self.report(&mut cx, f"an inherent impl of {d.name} belongs in the package that declares it".write(&cx, Buffer!::new()), target.pos);
             },
             Blanket => (),
         }
@@ -1274,20 +1274,20 @@ impl Resolver['k] {
     fn impl_owner(self, &mut cx: Domain!['k], home: ModuleId['k], target: S::TName['k]) -> Owner['k] {
         match self.lookup(&mut cx, home, target.path, target.pos) {
             Ok(found) => match found {
-                Builtin(name) => if is_owned_builtin(&mut cx, name) {
+                Builtin(name) => if is_owned_builtin(&cx, name) {
                     Owner::Prim.(name)
                 } else {
-                    self.report(&mut cx, Str::from_static(&mut cx, "an impl target must name a type declaration"), target.pos);
+                    self.report(&mut cx, Buffer!::new().put("an impl target must name a type declaration"), target.pos);
                     Owner::Blanket
                 },
                 Decl(d) => Owner::Decl.(d),
                 _ => {
-                    self.report(&mut cx, Str::from_static(&mut cx, "an impl target must name a type declaration"), target.pos);
+                    self.report(&mut cx, Buffer!::new().put("an impl target must name a type declaration"), target.pos);
                     Owner::Blanket
                 },
             },
             Err(e) => {
-                self.report(&mut cx, e.message, e.pos);
+                self.report(&mut cx, Buffer!::new().write(&cx, e.message), e.pos);
                 let n = target.path.len(&cx);
                 let other = target.path.slice(&mut cx, 0usize, n - 1usize);
                 other.push(&mut cx, other_spelling(&mut cx, target.path.at(&cx, n - 1usize)));
@@ -1303,14 +1303,14 @@ impl Resolver['k] {
     }
 
     // ---- errors
-    fn file(self, &mut cx: Domain!['k], home: ModuleId['k]) -> Str['k] {
+    fn file(self, &cx: Domain!['k], home: ModuleId['k]) -> Str['k] {
         self.packages.at(&cx, home.package).files.at(&cx, home)
     }
 
     // Errors from here until `unlocate` are inside `module`'s file and, when they have no
     // position, at `pos`.
     fn locate(self, &mut cx: Domain!['k], home: ModuleId['k], pos: Pos) {
-        self.locations.push(&mut cx, Location.{ file: self.file(&mut cx, home), pos, rank: self.order.get_or(&cx, home, 0usize) + 1usize });
+        self.locations.push(&mut cx, Location.{ file: self.file(&cx, home), pos, rank: self.order.get_or(&cx, home, 0usize) + 1usize });
     }
 
     // Errors from here until `unlocate` are in the manifest `file`.
@@ -1324,30 +1324,32 @@ impl Resolver['k] {
 
     // `message` at `pos` (none on line 0) as printed, naming the files it is located in, and where it
     // is.
-    fn located_error(self, &mut cx: Domain!['k], message: Str['k], pos: Pos) -> (Str['k], Pos) {
-        let mut full = error_text(&mut cx, message, pos);
+    fn located_error(self, &cx: Domain!['k], message: Buffer!, pos: Pos) -> (Buffer!, Pos) {
+        let mut full = error_text(&message, pos);
         let mut at = pos;
         let mut i = self.locations.len(&cx);
         while i > 0usize {
             i = i - 1usize;
             let l = self.locations.at(&cx, i);
-            let (f, p) = located(&mut cx, full, message, at, l.file, l.pos);
+            let (f, p) = located(&cx, full, &message, at, l.file, l.pos);
             full = f;
             at = p;
         }
+        message.dispose();
         (full, at)
     }
 
     // Stops with `message` at `pos` (none on line 0), naming the files it is located in.
-    fn fail(self, &mut cx: Domain!['k], message: Str['k], pos: Pos) -> ! {
-        let (full, at) = self.located_error(&mut cx, message, pos);
-        fail(&mut cx, full)
+    fn fail(self, &cx: Domain!['k], message: Buffer!, pos: Pos) -> ! {
+        let (full, at) = self.located_error(&cx, message, pos);
+        fail(full)
     }
 
     // Keeps `message` at `pos` for `stop`, located as `fail` locates it. An error reported twice is
     // kept once.
-    fn report(self, &mut cx: Domain!['k], message: Str['k], pos: Pos) {
-        let (full, at) = self.located_error(&mut cx, message, pos);
+    fn report(self, &mut cx: Domain!['k], message: Buffer!, pos: Pos) {
+        let (located, at) = self.located_error(&cx, message, pos);
+        let full = located.save(&mut cx);
         if !self.reported.contains(&cx, full) {
             self.reported.insert(&mut cx, full);
             let rank = if self.locations.is_empty(&cx) { 0usize } else { self.locations.at(&cx, self.locations.len(&cx) - 1usize).rank };
@@ -1373,7 +1375,7 @@ impl Resolver['k] {
         if n > ERROR_LIMIT {
             out = out.put("\nand ").put(n - ERROR_LIMIT).put(if n - ERROR_LIMIT > 1usize { " more errors" } else { " more error" });
         }
-        fail(&mut cx, out.save(&mut cx))
+        fail(out)
     }
 
     // ---- path lookup
@@ -1394,7 +1396,7 @@ impl Resolver['k] {
     fn need(self, &mut cx: Domain!['k], home: ModuleId['k], path: ArenaVec[Str['k], 'k], pos: Pos) -> Target['k] {
         match self.lookup(&mut cx, home, path, pos) {
             Ok(t) => t,
-            Err(e) => self.fail(&mut cx, e.message, e.pos),
+            Err(e) => self.fail(&cx, Buffer!::new().write(&cx, e.message), e.pos),
         }
     }
 
@@ -1476,7 +1478,7 @@ impl Resolver['k] {
         while k < rest.len(&cx) {
             target = match target {
                 Decl(d) => return self.associated(&mut cx, d, rest.skip(&mut cx, k).join(&mut cx, "::")),
-                Builtin(name) => if is_owned_builtin(&mut cx, name) {
+                Builtin(name) => if is_owned_builtin(&cx, name) {
                     return self.attached_to(&mut cx, name, rest.skip(&mut cx, k).join(&mut cx, "::"));
                 } else {
                     return problem(Buffer!::new().write(&cx, path.slice(&mut cx, 0usize, k + 1usize).join(&mut cx, "::")).put(" is not a module").save(&mut cx));
@@ -1526,7 +1528,7 @@ impl Resolver['k] {
         match self.resolve_path(&mut cx, home, other, Option::Some.(alias), false) {
             Ok(_t) => {
                 let at = scope.import_pos.at(&cx, alias);
-                Buffer!::new().put(", imported as ").write(&cx, path.at(&cx, n - 1usize)).put(" at ").write(&cx, self.file(&mut cx, home))
+                Buffer!::new().put(", imported as ").write(&cx, path.at(&cx, n - 1usize)).put(" at ").write(&cx, self.file(&cx, home))
                     .put(":").put(at.line).put(":").put(at.col).save(&mut cx)
             },
             Err(_e) => Str::from_static(&mut cx, ""),
@@ -1535,7 +1537,7 @@ impl Resolver['k] {
 
     // `builtin::name`, which only package core writes.
     fn builtin(self, &mut cx: Domain!['k], home: ModuleId['k], path: ArenaVec[Str['k], 'k]) -> Result[Target['k], Problem['k]] {
-        if !self.in_core(&mut cx, home) {
+        if !self.in_core(&cx, home) {
             return problem(only_core(&mut cx));
         }
         let name = if path.len(&cx) == 2usize { path.at(&cx, 1usize) } else { Str::from_static(&mut cx, "") };
@@ -1545,7 +1547,7 @@ impl Resolver['k] {
         Result::Ok.(Target::Builtin.(name))
     }
 
-    fn in_core(self, &mut cx: Domain!['k], home: ModuleId['k]) -> bool {
+    fn in_core(self, &cx: Domain!['k], home: ModuleId['k]) -> bool {
         self.packages.at(&cx, home.package).name.copy(&cx).is(&cx, "core")
     }
 
@@ -1863,19 +1865,19 @@ impl Names['k] {
             match self.r.resolve_path(&mut cx, home, path, Option::None, true) {
                 Ok(t) => match t {
                     Module(m) => (),
-                    _ => self.r.report(&mut cx, Buffer!::new().write(&cx, path.join(&mut cx, "::")).put(" is not a module").save(&mut cx), tree.pos),
+                    _ => self.r.report(&mut cx, Buffer!::new().write(&cx, path.join(&mut cx, "::")).put(" is not a module"), tree.pos),
                 },
-                Err(e) => self.r.report(&mut cx, e.message, if e.pos.line != 0u32 { e.pos } else { tree.pos }),
+                Err(e) => self.r.report(&mut cx, Buffer!::new().write(&cx, e.message), if e.pos.line != 0u32 { e.pos } else { tree.pos }),
             }
         } else if exported && path.len(&cx) == 1usize && path.at(&cx, 0usize).eq(&cx, name) {
             match self.r.solve(&mut cx, lookup_key(&mut cx, "export", home, path)) {
                 Ok(t) => (),
-                Err(e) => self.r.report(&mut cx, e.message, if e.pos.line != 0u32 { e.pos } else { tree.pos }),
+                Err(e) => self.r.report(&mut cx, Buffer!::new().write(&cx, e.message), if e.pos.line != 0u32 { e.pos } else { tree.pos }),
             }
         } else if recorded {
             match self.r.solve(&mut cx, lookup_key(&mut cx, "import", home, ArenaVec::one(&mut cx, name))) {
                 Ok(t) => (),
-                Err(e) => self.r.report(&mut cx, e.message, if e.pos.line != 0u32 { e.pos } else { tree.pos }),
+                Err(e) => self.r.report(&mut cx, Buffer!::new().write(&cx, e.message), if e.pos.line != 0u32 { e.pos } else { tree.pos }),
             }
         }
     }
@@ -2018,7 +2020,7 @@ impl Names['k] {
         match self.r.lookup(&mut cx, self.home.copy(&cx), path, pos) {
             Ok(t) => Option::Some.(t),
             Err(e) => {
-                self.r.report(&mut cx, e.message, e.pos);
+                self.r.report(&mut cx, Buffer!::new().write(&cx, e.message), e.pos);
                 Option::None
             },
         }
@@ -2041,13 +2043,13 @@ impl Names['k] {
             Decl(d) => if k.is_empty() || d.kind.eq(&cx, k) {
                 return Option::Some.(d);
             } else if d.kind.is(&cx, "alias") {
-                self.r.report(&mut cx, alias_names_a_type(&mut cx, d), pos);
+                self.r.report(&mut cx, Buffer!::new().write(&cx, alias_names_a_type(&mut cx, d)), pos);
                 return Option::None;
             },
             _ => (),
         }
         let what = if k.is_empty() { Str::from_static(&mut cx, "declaration") } else { k };
-        self.r.report(&mut cx, Buffer!::new().write(&cx, path.join(&mut cx, "::")).put(" is not a ").write(&cx, what).save(&mut cx), pos);
+        self.r.report(&mut cx, Buffer!::new().write(&cx, path.join(&mut cx, "::")).put(" is not a ").write(&cx, what), pos);
         Option::None
     }
 
@@ -2126,7 +2128,7 @@ impl Names['k] {
                 if is_builtin_type(&mut cx, name) {
                     self.set(&mut cx, n.id, NameRef::Builtin.(name));
                 } else {
-                    self.r.report(&mut cx, not_a_type, n.pos);
+                    self.r.report(&mut cx, Buffer!::new().write(&cx, not_a_type), n.pos);
                 }
                 return;
             },
@@ -2136,7 +2138,7 @@ impl Names['k] {
             Some(d) => if is_trait || d.kind.is(&cx, "struct") || d.kind.is(&cx, "enum") || d.kind.is(&cx, "tuple") || d.kind.is(&cx, "alias") {
                 self.set(&mut cx, n.id, NameRef::Decl.(d));
             } else {
-                self.r.report(&mut cx, not_a_type, n.pos);
+                self.r.report(&mut cx, Buffer!::new().write(&cx, not_a_type), n.pos);
             },
             None => (),
         }
@@ -2167,7 +2169,7 @@ impl Names['k] {
                 while i < s.fields.len(&cx) {
                     let f = s.fields.at(&cx, i);
                     if f.value.is_none() && !values.contains(&cx, f.name) {
-                        self.r.report(&mut cx, Buffer!::new().put("unknown local ").write(&cx, f.name).save(&mut cx), s.pos);
+                        self.r.report(&mut cx, Buffer!::new().put("unknown local ").write(&cx, f.name), s.pos);
                     }
                     i = i + 1usize;
                 }
@@ -2185,12 +2187,12 @@ impl Names['k] {
                             Variant => {
                                 let path = match case.path {
                                     Some(p) => p,
-                                    None => self.r.fail(&mut cx, Str::from_static(&mut cx, "internal error: a variant case without a path"), no_pos()),
+                                    None => self.r.fail(&cx, Buffer!::new().put("internal error: a variant case without a path"), no_pos()),
                                 };
                                 // A bare label names a variant of the scrutinee's sum, which inference knows.
                                 if path.segments.len(&cx) == 1usize {
                                     if !path.segments.at(&cx, 0usize).args.is_empty(&cx) {
-                                        self.r.report(&mut cx, Str::from_static(&mut cx, "a variant label takes no type arguments"), path.pos);
+                                        self.r.report(&mut cx, Buffer!::new().put("a variant label takes no type arguments"), path.pos);
                                     }
                                 } else {
                                     self.variant(&mut cx, path);
@@ -2359,7 +2361,7 @@ impl Names['k] {
         } else if names.len(&cx) == 2usize && is_prim(&mut cx, first) {
             let found = self.r.attached.get_or(&cx, (Owner::Prim.(first), names.at(&cx, 1usize)), ArenaVec::new(&mut cx));
             if found.is_empty(&cx) {
-                self.r.report(&mut cx, Buffer!::new().put("unknown ").write(&cx, first).put("::").write(&cx, names.at(&cx, 1usize)).save(&mut cx), p.pos);
+                self.r.report(&mut cx, Buffer!::new().put("unknown ").write(&cx, first).put("::").write(&cx, names.at(&cx, 1usize)), p.pos);
             } else {
                 self.set(&mut cx, p.id, NameRef::Decl.(found.at(&cx, 0usize)));
             }
@@ -2369,9 +2371,9 @@ impl Names['k] {
         } else {
             match self.seek(&mut cx, names, p.pos) {
                 Some(target) => match target {
-                    Module(m) => self.r.report(&mut cx, Buffer!::new().write(&cx, names.join(&mut cx, "::")).put(" is a module, not a value").save(&mut cx), p.pos),
+                    Module(m) => self.r.report(&mut cx, Buffer!::new().write(&cx, names.join(&mut cx, "::")).put(" is a module, not a value"), p.pos),
                     Decl(d) => if d.kind.is(&cx, "alias") {
-                        self.r.report(&mut cx, alias_names_a_type(&mut cx, d), p.pos);
+                        self.r.report(&mut cx, Buffer!::new().write(&cx, alias_names_a_type(&mut cx, d)), p.pos);
                     } else {
                         self.set(&mut cx, p.id, NameRef::Decl.(d));
                     },
@@ -2396,9 +2398,9 @@ impl Names['k] {
         };
         let name = callee.names(&mut cx).join(&mut cx, "::");
         if constructor && !construct {
-            self.r.report(&mut cx, f"`{name}` is a constructor; write `{name}.(...)`".write(&cx, Buffer!::new()).save(&mut cx), callee.pos);
+            self.r.report(&mut cx, f"`{name}` is a constructor; write `{name}.(...)`".write(&cx, Buffer!::new()), callee.pos);
         } else if construct && !constructor {
-            self.r.report(&mut cx, f"`{name}` is not a tuple or an enum variant; write `{name}(...)`".write(&cx, Buffer!::new()).save(&mut cx), callee.pos);
+            self.r.report(&mut cx, f"`{name}` is not a tuple or an enum variant; write `{name}(...)`".write(&cx, Buffer!::new()), callee.pos);
         }
     }
 
@@ -2406,7 +2408,7 @@ impl Names['k] {
         match self.seek(&mut cx, path.names(&mut cx), path.pos) {
             Some(target) => match target {
                 Variant(d, v) => self.set(&mut cx, path.id, NameRef::Variant.(d, v)),
-                _ => self.r.report(&mut cx, Buffer!::new().write(&cx, path.names(&mut cx).join(&mut cx, "::")).put(" is not an enum variant").save(&mut cx), path.pos),
+                _ => self.r.report(&mut cx, Buffer!::new().write(&cx, path.names(&mut cx).join(&mut cx, "::")).put(" is not an enum variant"), path.pos),
             },
             None => (),
         }
@@ -2486,7 +2488,7 @@ fn children(&mut cx: Domain!['k], e: Expr['k]) -> ArenaVec[Expr['k], 'k] {
         Field(f) => out.push(&mut cx, f.value.copy(&cx)),
         Index(x) => out.push(&mut cx, x.value.copy(&cx)),
         Try(n) => out.push(&mut cx, n.value.copy(&cx)),
-        _ => fail(&mut cx, Str::from_static(&mut cx, "internal error: an expression the walker takes apart itself")),
+        _ => fail(Buffer!::new().put("internal error: an expression the walker takes apart itself")),
     };
     out
 }
@@ -2506,13 +2508,13 @@ fn resolve(&mut cx: Domain!['k], path: Str['k]) -> Resolver['k] {
                     match resolver.lookup(&mut cx, ModuleId::root(&mut cx, package.id), entry, no_pos()) {
                         Ok(target) => match target {
                             Decl(d) => if !d.kind.is(&cx, "fn") || d.home.package != package.id {
-                                resolver.report(&mut cx, not_entry, no_pos());
+                                resolver.report(&mut cx, Buffer!::new().write(&cx, not_entry), no_pos());
                             } else {
                                 package.entry_decl.set(&mut cx, Option::Some.(d));
                             },
-                            _ => resolver.report(&mut cx, not_entry, no_pos()),
+                            _ => resolver.report(&mut cx, Buffer!::new().write(&cx, not_entry), no_pos()),
                         },
-                        Err(e) => resolver.report(&mut cx, e.message, e.pos),
+                        Err(e) => resolver.report(&mut cx, Buffer!::new().write(&cx, e.message), e.pos),
                     }
                     resolver.unlocate(&mut cx);
                 }

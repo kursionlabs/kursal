@@ -160,19 +160,19 @@ impl Formation[D, 'k] {
         }
     }
 
-    fn fail(self, &mut cx: Domain!['k], message: Str['k]) -> ! {
+    fn fail(self, &cx: Domain!['k], message: Buffer!) -> ! {
         let full = match self.declaration.copy(&cx) {
-            Some(name) => f"type formation: {message} in type {name}".write(&cx, Buffer!::new()).save(&mut cx),
-            None => Buffer!::new().put("type formation: ").write(&cx, message).save(&mut cx),
+            Some(name) => f" in type {name}".write(&cx, Buffer!::new().put("type formation: ").put(message)),
+            None => Buffer!::new().put("type formation: ").put(message),
         };
         match self.reporter.copy(&cx) {
-            Some(r) => r.fail(&mut cx, full, self.pos.copy(&cx)),
-            None => kurs_error(&mut cx, full, self.pos.copy(&cx)),
+            Some(r) => r.fail(&cx, full, self.pos.copy(&cx)),
+            None => kurs_error(full, self.pos.copy(&cx)),
         }
     }
 
-    fn fail_static(self, &mut cx: Domain!['k], message: Str['static]) -> ! {
-        self.fail(&mut cx, Str::from_static(&mut cx, message))
+    fn fail_static(self, &cx: Domain!['k], message: Str['static]) -> ! {
+        self.fail(&cx, Buffer!::new().put(message))
     }
 
     fn extend(self, &mut cx: Domain!['k], env: ArenaMap[Str['k], Kind, 'k], params: ArenaVec[Param['k], 'k]) -> ArenaMap[Str['k], Kind, 'k] {
@@ -183,10 +183,10 @@ impl Formation[D, 'k] {
             i = i + 1usize;
         }
         if names.len(&cx) != params.len(&cx) {
-            self.fail_static(&mut cx, "duplicate parameter");
+            self.fail_static(&cx, "duplicate parameter");
         }
         if names.contains(&cx, Str::from_static(&mut cx, "static")) {
-            self.fail_static(&mut cx, "static is not a parameter name");
+            self.fail_static(&cx, "static is not a parameter name");
         }
         // A parameter is a variable everywhere, but a name a declaration also has would read as that
         // declaration wherever a type is unfolded.
@@ -194,7 +194,7 @@ impl Formation[D, 'k] {
         while d < params.len(&cx) {
             let name = params.at(&cx, d).name;
             if self.program.types.contains(&cx, name) {
-                self.fail(&mut cx, Buffer!::new().write(&cx, name).put(" is a declared type, not a parameter name").save(&mut cx));
+                self.fail(&cx, Buffer!::new().write(&cx, name).put(" is a declared type, not a parameter name"));
             }
             d = d + 1usize;
         }
@@ -211,16 +211,16 @@ impl Formation[D, 'k] {
     fn fits(self, &mut cx: Domain!['k], ty: Type['k], want: Kind, env: ArenaMap[Str['k], Kind, 'k]) {
         let got = self.kind(&mut cx, ty, env);
         if is_brand(got) != is_brand(want) {
-            self.fail(&mut cx, Buffer!::new().put("expected ").write(&cx, kind_name(&mut cx, want)).put(" argument").save(&mut cx));
+            self.fail(&cx, Buffer!::new().put("expected ").write(&cx, kind_name(&mut cx, want)).put(" argument"));
         }
         if C::same_kind(want, Kind::Copy) && !self.types.is_copy(&mut cx, ty, env) {
-            self.fail_static(&mut cx, "expected Copy argument");
+            self.fail_static(&cx, "expected Copy argument");
         }
     }
 
     fn arguments(self, &mut cx: Domain!['k], params: ArenaVec[Param['k], 'k], args: ArenaVec[Type['k], 'k], env: ArenaMap[Str['k], Kind, 'k]) {
         if params.len(&cx) != args.len(&cx) {
-            self.fail_static(&mut cx, "wrong number of type arguments");
+            self.fail_static(&cx, "wrong number of type arguments");
         }
         let mut i = 0usize;
         while i < params.len(&cx) {
@@ -237,7 +237,7 @@ impl Formation[D, 'k] {
         } else {
             match self.program.traits.get(&cx, premise.trait_name) {
                 Some(t) => self.trait_params(&mut cx, t),
-                None => self.fail(&mut cx, Buffer!::new().put("unknown trait ").write(&cx, premise.trait_name).save(&mut cx)),
+                None => self.fail(&cx, Buffer!::new().put("unknown trait ").write(&cx, premise.trait_name)),
             }
         };
         self.arguments(&mut cx, params, premise.args, env);
@@ -256,7 +256,7 @@ impl Formation[D, 'k] {
             t.param_kinds
         };
         if kinds.len(&cx) != t.params.len(&cx) {
-            self.fail_static(&mut cx, "trait parameter kinds disagree");
+            self.fail_static(&cx, "trait parameter kinds disagree");
         }
         let out: ArenaVec[Param['k], 'k] = ArenaVec::new(&mut cx);
         let mut j = 0usize;
@@ -276,7 +276,7 @@ impl Formation[D, 'k] {
                     None => false,
                 };
                 if !in_scope {
-                    self.fail(&mut cx, f"brand {label} is not in scope".write(&cx, Buffer!::new()).save(&mut cx));
+                    self.fail(&cx, f"brand {label} is not in scope".write(&cx, Buffer!::new()));
                 }
                 return Kind::Brand;
             },
@@ -291,17 +291,17 @@ impl Formation[D, 'k] {
             },
             Exists(binders, body) => {
                 if binders.is_empty(&cx) {
-                    self.fail_static(&mut cx, "existential requires at least one brand binder");
+                    self.fail_static(&cx, "existential requires at least one brand binder");
                 }
                 let inner = self.extend(&mut cx, env, params_of(&mut cx, binders, Kind::Brand));
                 let unit = match body.copy(&cx) {
-                    Exists(_b, _t) => self.fail_static(&mut cx, "nested existential binders must be flattened"),
+                    Exists(_b, _t) => self.fail_static(&cx, "nested existential binders must be flattened"),
                     _ => (),
                 };
                 let mut i = 0usize;
                 while i < binders.len(&cx) {
                     if !brand_occurs(&mut cx, body.copy(&cx), binders.at(&cx, i)) {
-                        self.fail_static(&mut cx, "existential brand binder is unused");
+                        self.fail_static(&cx, "existential brand binder is unused");
                     }
                     i = i + 1usize;
                 }
@@ -316,8 +316,8 @@ impl Formation[D, 'k] {
                 // and it must have one at every instantiation: a source whose shape is decided shows
                 // its pointers as written. Where a type parameter decides it, the walk asks for an
                 // explicit pointer.
-                if f.indirect && self.types.rows_fixed(&mut cx, f.source.copy(&cx), true, env) && !self.types.pattern_available(&mut cx, f) {
-                    self.fail(&mut cx, f"foreach *{f.binder} needs a source written with pointer components".write(&cx, Buffer!::new()).save(&mut cx));
+                if f.indirect && self.types.rows_fixed(&mut cx, f.source.copy(&cx), true, env) && !self.types.pattern_available(&cx, f) {
+                    self.fail(&cx, f"foreach *{f.binder} needs a source written with pointer components".write(&cx, Buffer!::new()));
                 }
                 let names = ArenaVec::one(&mut cx, f.binder);
                 let mark = self.opened.len(&cx);
@@ -326,21 +326,21 @@ impl Formation[D, 'k] {
                 self.opened.truncate(&mut cx, mark);
                 match check_written_type(&mut cx, self.program, self.types.counter, ty, with_names(&mut cx, ArenaSet::new(&mut cx), env.keys(&mut cx))) {
                     Ok(_u) => (),
-                    Err(message) => self.fail(&mut cx, message),
+                    Err(message) => self.fail(&cx, Buffer!::new().write(&cx, message)),
                 }
             },
             Fn(f) => {
                 let mut j = 0usize;
                 while j < f.places.len(&cx) {
                     if f.places.at(&cx, j) >= f.params.len(&cx) {
-                        self.fail_static(&mut cx, "function place index out of range");
+                        self.fail_static(&cx, "function place index out of range");
                     }
                     j = j + 1usize;
                 }
                 j = 0usize;
                 while j < f.shared.len(&cx) {
                     if !f.places.contains(&cx, f.shared.at(&cx, j)) {
-                        self.fail_static(&mut cx, "function place index out of range");
+                        self.fail_static(&cx, "function place index out of range");
                     }
                     j = j + 1usize;
                 }
@@ -353,15 +353,15 @@ impl Formation[D, 'k] {
                 return Kind::Any;
             },
             Prim(name) => {
-                if !C::is_prim(&mut cx, name) {
-                    self.fail(&mut cx, Buffer!::new().put("unknown primitive ").write(&cx, name).save(&mut cx));
+                if !C::is_prim(&cx, name) {
+                    self.fail(&cx, Buffer!::new().put("unknown primitive ").write(&cx, name));
                 }
                 return Kind::Any;
             },
             Struct(fields) => self.components(&mut cx, ty, fields, env),
             Enum(variants) => {
                 if variants.is_empty(&cx) {
-                    self.fail_static(&mut cx, "an enum has at least one variant");
+                    self.fail_static(&cx, "an enum has at least one variant");
                 }
                 self.components(&mut cx, ty, variants, env);
             },
@@ -377,12 +377,12 @@ impl Formation[D, 'k] {
             // A length is never negative: it is unsigned.
             Array(elem, length) => {
                 if length == 0u64 {
-                    self.fail_static(&mut cx, "an array has at least one element");
+                    self.fail_static(&cx, "an array has at least one element");
                 }
                 self.fits(&mut cx, elem.copy(&cx), Kind::Any, env);
             },
             Never => return Kind::Any,
-            _ => self.fail_static(&mut cx, "unknown type node"),
+            _ => self.fail_static(&cx, "unknown type node"),
         }
         if self.sizes.copy(&cx) {
             self.sized(&mut cx, ty);
@@ -395,7 +395,7 @@ impl Formation[D, 'k] {
     // backend's specializations.
     fn sized(self, &mut cx: Domain!['k], ty: Type['k]) {
         if self.types.oversized(&mut cx, ty) {
-            self.fail(&mut cx, Buffer!::new().write(&cx, show(&mut cx, ty)).put(" is too large: its size is not below 2^64 bytes").save(&mut cx));
+            self.fail(&cx, Buffer!::new().write(&cx, show(&mut cx, ty)).put(" is too large: its size is not below 2^64 bytes"));
         }
     }
 
@@ -407,7 +407,7 @@ impl Formation[D, 'k] {
             i = i + 1usize;
         }
         if names.len(&cx) != members.len(&cx) {
-            self.fail_static(&mut cx, "duplicate component name");
+            self.fail_static(&cx, "duplicate component name");
         }
         self.children_fit(&mut cx, ty, env);
     }
@@ -427,7 +427,7 @@ impl Formation[D, 'k] {
         let unit = match env.get(&cx, name) {
             Some(k) => {
                 if !args.is_empty(&cx) || is_brand(k) {
-                    self.fail(&mut cx, Buffer!::new().put("invalid type parameter ").write(&cx, name).save(&mut cx));
+                    self.fail(&cx, Buffer!::new().put("invalid type parameter ").write(&cx, name));
                 }
                 return false;
             },
@@ -437,7 +437,7 @@ impl Formation[D, 'k] {
             Some(info) => info,
             None => match self.program.types.get(&cx, name) {
                 Some(d) => (d, Option::None),
-                None => self.fail(&mut cx, Buffer!::new().put("unknown type ").write(&cx, name).save(&mut cx)),
+                None => self.fail(&cx, Buffer!::new().put("unknown type ").write(&cx, name)),
             },
         };
         self.arguments(&mut cx, decl.params, args, env);
@@ -452,7 +452,7 @@ impl Formation[D, 'k] {
         while i < self.active.len(&cx) {
             let (n, previous, depth) = self.active.at(&cx, i);
             if n.eq(&cx, name) && (self.mentions_opened_since(&mut cx, args, depth) || !nominal_descent(&mut cx, args, previous)) {
-                self.fail(&mut cx, f"the premises of {name} require {name} again at arguments that are not smaller".write(&cx, Buffer!::new()).save(&mut cx));
+                self.fail(&cx, f"the premises of {name} require {name} again at arguments that are not smaller".write(&cx, Buffer!::new()));
             }
             i = i + 1usize;
         }
@@ -475,7 +475,7 @@ impl Formation[D, 'k] {
             let required = Premise.{ trait_name: p.trait_name, args: required_args };
             self.premise(&mut cx, required, env);
             if !Discharge[D, 'k]::discharge_premise(discharger, &mut cx, required, env, self.premises.copy(&cx), self.home.copy(&cx)) {
-                self.fail(&mut cx, f"unsatisfied nominal premise {required.trait_name} for {name}".write(&cx, Buffer!::new()).save(&mut cx));
+                self.fail(&cx, f"unsatisfied nominal premise {required.trait_name} for {name}".write(&cx, Buffer!::new()));
             }
             k = k + 1usize;
         }
@@ -521,7 +521,7 @@ impl Formation[D, 'k] {
                         None => false,
                     };
                     if shadows {
-                        self.fail_static(&mut cx, "an existential brand binder shadows a brand in scope");
+                        self.fail_static(&cx, "an existential brand binder shadows a brand in scope");
                     }
                     b = b + 1usize;
                 }
@@ -582,7 +582,7 @@ impl Formation[D, 'k] {
             let mut b = 0usize;
             while b < brands.len(&cx) {
                 if !generic_brands.contains(&cx, brands.at(&cx, b)) {
-                    self.fail_static(&mut cx, "local types may mention only function-generic free brands and 'static");
+                    self.fail_static(&cx, "local types may mention only function-generic free brands and 'static");
                 }
                 b = b + 1usize;
             }
@@ -606,7 +606,7 @@ impl Formation[D, 'k] {
                 None => false,
             };
             if rebinds {
-                self.fail_static(&mut cx, "a block brand parameter cannot rebind a function brand");
+                self.fail_static(&cx, "a block brand parameter cannot rebind a function brand");
             }
             i = i + 1usize;
         }
@@ -663,7 +663,7 @@ impl Formation[D, 'k] {
                 let mut q = 0usize;
                 while q < leading.len(&cx) {
                     if is_brand(leading.at(&cx, q).kind) {
-                        self.fail_static(&mut cx, "the foreach binder requires a value parameter");
+                        self.fail_static(&cx, "the foreach binder requires a value parameter");
                     }
                     q = q + 1usize;
                 }
@@ -738,8 +738,8 @@ impl Formation[D, 'k] {
             i = i + 1usize;
         }
         if !self.types.is_copy(&mut cx, C::named(decl.name, args), kinds) {
-            self.fail(&mut cx, Buffer!::new().put("type ").write(&cx, decl.name).put(" holds a linear type")
-                .put(if generic { " whatever its type arguments" } else { "" }).put("; declare it ").write(&cx, decl.name).put("!").save(&mut cx));
+            self.fail(&cx, Buffer!::new().put("type ").write(&cx, decl.name).put(" holds a linear type")
+                .put(if generic { " whatever its type arguments" } else { "" }).put("; declare it ").write(&cx, decl.name).put("!"));
         }
     }
 
@@ -812,7 +812,7 @@ impl Formation[D, 'k] {
             let mut p = 0usize;
             while p < decl.premises.len(&cx) {
                 if decl.premises.at(&cx, p).trait_name.is(&cx, "Sized") {
-                    self.fail(&mut cx, Str::from_static(&mut cx, "Sized is not a premise of a type declaration"));
+                    self.fail(&cx, Buffer!::new().put("Sized is not a premise of a type declaration"));
                 }
                 self.premise(&mut cx, decl.premises.at(&cx, p), scope);
                 p = p + 1usize;

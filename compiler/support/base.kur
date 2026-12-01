@@ -13,7 +13,7 @@ use std::buffer::Buffer!;
 use std::fmt::Writer;
 use std::io::{print, stdout, eprint, stderr};
 use std::option::Result;
-use std::process::exit;
+use std::process::{exit, hash_seed};
 use std::str::Str;
 use std::option::Option;
 use std::fs::read_to_arena;
@@ -23,7 +23,7 @@ use std::parse::parse_usize;
 // Add one source line under a file:line:column error. The first line stays intact for tools
 // that navigate by location. Reading the source is best effort: missing files keep the message.
 forall 'k.
-fn one_source(&mut cx: Domain!['k], message: Str['k]) -> Str['k] {
+fn one_source_in(&mut cx: Domain!['k], message: Str['k]) -> Str['k] {
     let file_end = match message.find_byte(&cx, b':', 0usize) {
         Some(n) => n,
         None => return message,
@@ -88,7 +88,7 @@ fn one_source(&mut cx: Domain!['k], message: Str['k]) -> Str['k] {
 }
 
 forall 'k.
-fn with_source(&mut cx: Domain!['k], message: Str['k]) -> Str['k] {
+fn with_source_in(&mut cx: Domain!['k], message: Str['k]) -> Str['k] {
     match variable(&cx, Str::from_static(&mut cx, "KURSAL_DIAGNOSTICS")) {
         Some(value) => if value.save(&mut cx).is(&cx, "short") { return message; },
         None => (),
@@ -100,23 +100,32 @@ fn with_source(&mut cx: Domain!['k], message: Str['k]) -> Str['k] {
             Some(n) => n,
             None => message.len(),
         };
-        out = out.write(&cx, one_source(&mut cx, message.slice(start, end)));
+        out = out.write(&cx, one_source_in(&mut cx, message.slice(start, end)));
         if end < message.len() { out = out.put("\n"); }
         start = end + 1usize;
     }
     out.save(&mut cx)
 }
 
+// `message` with a source line under each of its file:line:column errors, worked out in a scratch
+// domain of its own, so that a caller lends its own context only shared.
+fn with_source(message: Buffer!) -> Buffer! {
+    let mut exists 's. scratch = Domain!::new(hash_seed());
+    let text = message.save(&mut scratch);
+    let shown = with_source_in(&mut scratch, text);
+    let out = Buffer!::new().write(&scratch, shown);
+    scratch.dispose();
+    out
+}
+
 // `n` of `noun`, as a message writes it: `1 argument`, `2 arguments`.
-forall 'k.
-fn counted(&mut cx: Domain!['k], n: usize, noun: Str['static]) -> Str['k] {
-    Buffer!::new().put(n).put(" ").put(noun).put(if n == 1usize { "" } else { "s" }).save(&mut cx)
+fn counted(n: usize, noun: Str['static]) -> Buffer! {
+    Buffer!::new().put(n).put(" ").put(noun).put(if n == 1usize { "" } else { "s" })
 }
 
 // Prints `message` and stops the compiler with status 1.
-forall 'k.
-fn fail(&mut cx: Domain!['k], message: Str['k]) -> ! {
-    let written = stderr().write(&cx, with_source(&mut cx, message)).dispose();
+fn fail(message: Buffer!) -> ! {
+    let written = stderr().put(with_source(message)).dispose();
     eprint("\n");
     exit(1)
 }
@@ -134,7 +143,7 @@ fn stop(status: i32) -> ! {
 // Writes `text` to standard output. The output is what the command produces, so a write that fails
 // (a full disk, a closed pipe) stops the compiler with status 1 rather than look like success.
 forall 'k.
-fn emit(&mut cx: Domain!['k], text: Str['k]) {
+fn emit(&cx: Domain!['k], text: Str['k]) {
     match stdout().write(&cx, text).dispose() {
         Ok(nothing) => (),
         Err(error) => fail_static("cannot write the output"),

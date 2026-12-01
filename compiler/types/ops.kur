@@ -25,8 +25,8 @@ const WORD: u64 = 8u64;
 
 // The size of a primitive, which is its alignment too.
 forall 'k.
-fn prim_size(&mut cx: Domain!['k], name: Str['k]) -> u64 {
-    if C::is_pointer_sized(&mut cx, name) {
+fn prim_size(&cx: Domain!['k], name: Str['k]) -> u64 {
+    if C::is_pointer_sized(&cx, name) {
         WORD
     } else if name.is(&cx, "bool") {
         1u64
@@ -35,7 +35,7 @@ fn prim_size(&mut cx: Domain!['k], name: Str['k]) -> u64 {
     } else if name.is(&cx, "f64") {
         8u64
     } else {
-        (C::integer_bits(&mut cx, name) / 8u32) as u64
+        (C::integer_bits(&cx, name) / 8u32) as u64
     }
 }
 
@@ -51,7 +51,7 @@ fn round_up(offset: u64, align: u64) -> Option[u64] {
 // A C struct of the parts that are not zero-size, in order; none when a part has none, or the size is
 // 2^64 or more.
 forall 'k.
-fn product(&mut cx: Domain!['k], parts: ArenaVec[Option[(u64, u64)], 'k]) -> Option[(u64, u64)] {
+fn product(&cx: Domain!['k], parts: ArenaVec[Option[(u64, u64)], 'k]) -> Option[(u64, u64)] {
     let mut offset = 0u64;
     let mut align = 1u64;
     let mut i = 0usize;
@@ -92,24 +92,23 @@ const FOREACH_OF_FOREACH: Str['static] = "a foreach source cannot be a foreach t
 
 // Stops the compiler with a KursError's text: `line:col: message` when `pos` is a position, the
 // message alone when it is none (line 0).
-forall 'k.
-fn kurs_error(&mut cx: Domain!['k], message: Str['k], pos: Pos) -> ! {
+fn kurs_error(message: Buffer!, pos: Pos) -> ! {
     if pos.line == 0u32 {
-        fail(&mut cx, message)
+        fail(message)
     } else {
-        fail(&mut cx, located(&mut cx, message, pos))
+        fail(located(message, pos))
     }
 }
 
 // `kurs_error`, naming `file` unless it is empty.
 forall 'k.
-fn kurs_error_in(&mut cx: Domain!['k], message: Str['k], file: Str['k], pos: Pos) -> ! {
+fn kurs_error_in(&cx: Domain!['k], message: Buffer!, file: Str['k], pos: Pos) -> ! {
     if file.is_empty() {
-        kurs_error(&mut cx, message, pos)
+        kurs_error(message, pos)
     } else if pos.line == 0u32 {
-        fail(&mut cx, f"{file}: {message}".write(&cx, Buffer!::new()).save(&mut cx))
+        fail(Buffer!::new().write(&cx, file).put(": ").put(message))
     } else {
-        fail(&mut cx, Buffer!::new().write(&cx, file).put(":").write(&cx, located(&mut cx, message, pos)).save(&mut cx))
+        fail(Buffer!::new().write(&cx, file).put(":").put(located(message, pos)))
     }
 }
 
@@ -761,7 +760,7 @@ fn alpha() -> Alpha['k] {
 
 // Whether `x` is bound on the left or `y` on the right.
 forall 'k.
-fn binds(&mut cx: Domain!['k], env: Alpha['k], x: Str['k], y: Str['k]) -> bool {
+fn binds(&cx: Domain!['k], env: Alpha['k], x: Str['k], y: Str['k]) -> bool {
     match env.scopes {
         Some(s) => s.left.contains(&cx, x) || s.right.contains(&cx, y),
         None => false,
@@ -770,7 +769,7 @@ fn binds(&mut cx: Domain!['k], env: Alpha['k], x: Str['k], y: Str['k]) -> bool {
 
 // `left.get(x, x) == right.get(y, y)`: two bound names with the same mark, or the same free name.
 forall 'k.
-fn same_name(&mut cx: Domain!['k], env: Alpha['k], x: Str['k], y: Str['k]) -> bool {
+fn same_name(&cx: Domain!['k], env: Alpha['k], x: Str['k], y: Str['k]) -> bool {
     let env = match env.scopes {
         Some(s) => s,
         None => return x.eq(&cx, y),
@@ -841,13 +840,13 @@ fn equal_in(&mut cx: Domain!['k], a: Type['k], b: Type['k], env: Alpha['k]) -> b
     }
     match a {
         Skolem(x) => match b {
-            Skolem(y) => same_name(&mut cx, env, x, y),
+            Skolem(y) => same_name(&cx, env, x, y),
             _ => false,
         },
         Named(x, xs) => match b {
             Named(y, ys) => {
-                if xs.is_empty(&cx) && ys.is_empty(&cx) && binds(&mut cx, env, x, y) {
-                    same_name(&mut cx, env, x, y)
+                if xs.is_empty(&cx) && ys.is_empty(&cx) && binds(&cx, env, x, y) {
+                    same_name(&cx, env, x, y)
                 } else {
                     x.eq(&cx, y) && equal_all(&mut cx, xs, ys, env)
                 }
@@ -908,45 +907,45 @@ fn equal_in(&mut cx: Domain!['k], a: Type['k], b: Type['k], env: Alpha['k]) -> b
 // a binder may rename (a brand, a type without arguments, a binder).
 forall 'k.
 fn alpha_hashes(&mut cx: Domain!['k], ts: ArenaVec[Type['k], 'k]) -> u64 {
-    alpha_types(&mut cx, HashState::new(seed(&mut cx)), ts).finish()
+    alpha_types(&cx, HashState::new(seed(&mut cx)), ts).finish()
 }
 
 forall 'k.
-fn alpha_hash(&mut cx: Domain!['k], t: Type['k], state: HashState) -> HashState {
+fn alpha_hash(&cx: Domain!['k], t: Type['k], state: HashState) -> HashState {
     match t {
         Prim(x) => hash_bytes(&cx, x, state.write_u64(1u64)),
-        Named(x, xs) => if xs.is_empty(&cx) { state.write_u64(3u64) } else { alpha_types(&mut cx, hash_bytes(&cx, x, state.write_u64(3u64)), xs) },
-        Struct(ms) => alpha_members(&mut cx, state.write_u64(4u64), ms),
-        Enum(ms) => alpha_members(&mut cx, state.write_u64(5u64), ms),
-        Tuple(xs) => alpha_types(&mut cx, state.write_u64(6u64), xs),
-        Array(x, n) => alpha_hash(&mut cx, x.copy(&cx), state.write_u64(7u64)).write_u64(n),
-        Ptr(x) => alpha_hash(&mut cx, x.copy(&cx), state.write_u64(8u64)),
-        Brand(x) => alpha_hash(&mut cx, x.copy(&cx), state.write_u64(10u64)),
-        Exists(xs, x) => alpha_hash(&mut cx, x.copy(&cx), state.write_u64(11u64).write_u64(xs.len(&cx) as u64)),
-        Foreach(f) => alpha_hash(&mut cx, f.body.copy(&cx), alpha_hash(&mut cx, f.source.copy(&cx), state.write_u64(12u64))),
-        Fn(f) => alpha_hash(&mut cx, f.ret.copy(&cx), alpha_types(&mut cx, state.write_u64(13u64), f.params)),
-        NonNull(x) => alpha_hash(&mut cx, x.copy(&cx), state.write_u64(16u64)),
+        Named(x, xs) => if xs.is_empty(&cx) { state.write_u64(3u64) } else { alpha_types(&cx, hash_bytes(&cx, x, state.write_u64(3u64)), xs) },
+        Struct(ms) => alpha_members(&cx, state.write_u64(4u64), ms),
+        Enum(ms) => alpha_members(&cx, state.write_u64(5u64), ms),
+        Tuple(xs) => alpha_types(&cx, state.write_u64(6u64), xs),
+        Array(x, n) => alpha_hash(&cx, x.copy(&cx), state.write_u64(7u64)).write_u64(n),
+        Ptr(x) => alpha_hash(&cx, x.copy(&cx), state.write_u64(8u64)),
+        Brand(x) => alpha_hash(&cx, x.copy(&cx), state.write_u64(10u64)),
+        Exists(xs, x) => alpha_hash(&cx, x.copy(&cx), state.write_u64(11u64).write_u64(xs.len(&cx) as u64)),
+        Foreach(f) => alpha_hash(&cx, f.body.copy(&cx), alpha_hash(&cx, f.source.copy(&cx), state.write_u64(12u64))),
+        Fn(f) => alpha_hash(&cx, f.ret.copy(&cx), alpha_types(&cx, state.write_u64(13u64), f.params)),
+        NonNull(x) => alpha_hash(&cx, x.copy(&cx), state.write_u64(16u64)),
         _ => state.write_u64(type_tag(t) as u64),
     }
 }
 
 forall 'k.
-fn alpha_types(&mut cx: Domain!['k], state: HashState, ts: ArenaVec[Type['k], 'k]) -> HashState {
+fn alpha_types(&cx: Domain!['k], state: HashState, ts: ArenaVec[Type['k], 'k]) -> HashState {
     let mut state = state.write_u64(ts.len(&cx) as u64);
     let mut i = 0usize;
     while i < ts.len(&cx) {
-        state = alpha_hash(&mut cx, ts.at(&cx, i), state);
+        state = alpha_hash(&cx, ts.at(&cx, i), state);
         i = i + 1usize;
     }
     state
 }
 
 forall 'k.
-fn alpha_members(&mut cx: Domain!['k], state: HashState, ms: ArenaVec[Member['k], 'k]) -> HashState {
+fn alpha_members(&cx: Domain!['k], state: HashState, ms: ArenaVec[Member['k], 'k]) -> HashState {
     let mut state = state.write_u64(ms.len(&cx) as u64);
     let mut i = 0usize;
     while i < ms.len(&cx) {
-        state = alpha_hash(&mut cx, ms.at(&cx, i).ty, hash_bytes(&cx, ms.at(&cx, i).name, state));
+        state = alpha_hash(&cx, ms.at(&cx, i).ty, hash_bytes(&cx, ms.at(&cx, i).name, state));
         i = i + 1usize;
     }
     state
@@ -954,7 +953,7 @@ fn alpha_members(&mut cx: Domain!['k], state: HashState, ms: ArenaVec[Member['k]
 
 // The parameters have the same kinds, in order.
 forall 'k.
-fn same_kinds(&mut cx: Domain!['k], a: ArenaVec[Param['k], 'k], b: ArenaVec[Param['k], 'k]) -> bool {
+fn same_kinds(&cx: Domain!['k], a: ArenaVec[Param['k], 'k], b: ArenaVec[Param['k], 'k]) -> bool {
     let mut ok = a.len(&cx) == b.len(&cx);
     let mut i = 0usize;
     while ok && i < a.len(&cx) {
@@ -1007,7 +1006,7 @@ exposed struct Types {
 }
 
 forall 'k.
-fn name_order(&mut cx: Domain!['k], a: (Str['k], u32), b: (Str['k], u32)) -> Order {
+fn name_order(&cx: Domain!['k], a: (Str['k], u32), b: (Str['k], u32)) -> Order {
     let (x, _k) = a;
     let (y, _l) = b;
     x.cmp(&cx, y)
@@ -1019,10 +1018,10 @@ impl Types['k] {
         Types.{ program, copy_cache: ArenaMap::new(&mut cx), unfolded: ArenaMap::new(&mut cx), expanding: ArenaVec::new(&mut cx), layouts: ArenaMap::new(&mut cx), counter }
     }
 
-    fn decl(self, &mut cx: Domain!['k], name: Str['k]) -> TypeDecl['k] {
+    fn decl(self, &cx: Domain!['k], name: Str['k]) -> TypeDecl['k] {
         match self.program.types.get(&cx, name) {
             Some(decl) => decl,
-            None => kurs_error(&mut cx, Buffer!::new().put("unknown type ").write(&cx, name).save(&mut cx), no_pos()),
+            None => kurs_error(Buffer!::new().put("unknown type ").write(&cx, name), no_pos()),
         }
     }
 
@@ -1219,7 +1218,7 @@ impl Types['k] {
     fn lay_out(self, &mut cx: Domain!['k], ty: Type['k]) -> Option[(u64, u64)] {
         match ty {
             Prim(name) => {
-                let size = prim_size(&mut cx, name);
+                let size = prim_size(&cx, name);
                 Option::Some.((size, size))
             },
             Ptr(_inner) => Option::Some.((WORD, WORD)),
@@ -1248,7 +1247,7 @@ impl Types['k] {
                     parts.push(&mut cx, self.layout(&mut cx, elems.at(&cx, i)));
                     i = i + 1usize;
                 }
-                product(&mut cx, parts)
+                product(&cx, parts)
             },
             Struct(fields) => {
                 let parts: ArenaVec[Option[(u64, u64)], 'k] = ArenaVec::new(&mut cx);
@@ -1257,7 +1256,7 @@ impl Types['k] {
                     parts.push(&mut cx, self.layout(&mut cx, fields.at(&cx, i).ty));
                     i = i + 1usize;
                 }
-                product(&mut cx, parts)
+                product(&cx, parts)
             },
             Enum(variants) => {
                 match self.niche_variant(&mut cx, variants) {
@@ -1287,7 +1286,7 @@ impl Types['k] {
                     i = i + 1usize;
                 }
                 match round_up(size, align) {
-                    Some(union) => product(&mut cx, ArenaVec::two(&mut cx, Option::Some.((4u64, 4u64)), Option::Some.((union, align)))),
+                    Some(union) => product(&cx, ArenaVec::two(&mut cx, Option::Some.((4u64, 4u64)), Option::Some.((union, align)))),
                     None => Option::None,
                 }
             },
@@ -1408,14 +1407,14 @@ impl Types['k] {
     fn unfold(self, &mut cx: Domain!['k], ty: Type['k], home: Option[ModuleId['k]]) -> Type['k] {
         let (name, args) = match ty {
             Named(name, args) => (name, args),
-            _ => fail(&mut cx, Str::from_static(&mut cx, "internal error: unfold of a type that is not nominal")),
+            _ => fail(Buffer!::new().put("internal error: unfold of a type that is not nominal")),
         };
-        let decl = self.decl(&mut cx, name);
+        let decl = self.decl(&cx, name);
         if args.len(&cx) != decl.params.len(&cx) {
-            kurs_error(&mut cx, Buffer!::new().write(&cx, name).put(" takes ").write(&cx, counted(&mut cx, decl.params.len(&cx), "type argument")).save(&mut cx), no_pos());
+            kurs_error(Buffer!::new().write(&cx, name).put(" takes ").put(counted(decl.params.len(&cx), "type argument")), no_pos());
         }
         if !self.is_exposed(&mut cx, decl, home) {
-            kurs_error(&mut cx, f"the shape of {name} is not exposed here".write(&cx, Buffer!::new()).save(&mut cx), no_pos());
+            kurs_error(f"the shape of {name} is not exposed here".write(&cx, Buffer!::new()), no_pos());
         }
         match self.unfolded.get(&cx, ty) {
             Some(body) => return body,
@@ -1536,7 +1535,7 @@ impl Types['k] {
                     if kinds.contains(&cx, name) {
                         return Option::None;
                     }
-                    let decl = self.decl(&mut cx, name);
+                    let decl = self.decl(&cx, name);
                     if decl.exposure.is_some() && (home.is_none() || !self.is_exposed(&mut cx, decl, home)) {
                         return Option::None;
                     }
@@ -1584,7 +1583,7 @@ impl Types['k] {
                 if args.is_empty(&cx) && kinds.contains(&cx, name) {
                     return C::same_kind(kinds.at(&cx, name), Kind::Copy);
                 }
-                if self.decl(&mut cx, name).linear(&mut cx) {
+                if self.decl(&cx, name).linear(&mut cx) {
                     return false;
                 }
                 // Whether `T` is Copy changes the answer for `Node[T]`.
@@ -1690,14 +1689,14 @@ impl Types['k] {
                 }
                 out
             },
-            _ => kurs_error(&mut cx, Buffer!::new().write(&cx, show(&mut cx, ty)).put(" is not a product").save(&mut cx), no_pos()),
+            _ => kurs_error(Buffer!::new().write(&cx, show(&mut cx, ty)).put(" is not a product"), no_pos()),
         }
     }
 
     fn variants(self, &mut cx: Domain!['k], ty: Type['k], home: Option[ModuleId['k]]) -> ArenaVec[Member['k], 'k] {
         match self.shape(&mut cx, ty, home) {
             Enum(variants) => variants,
-            _ => kurs_error(&mut cx, Buffer!::new().write(&cx, show(&mut cx, ty)).put(" is not a sum").save(&mut cx), no_pos()),
+            _ => kurs_error(Buffer!::new().write(&cx, show(&mut cx, ty)).put(" is not a sum"), no_pos()),
         }
     }
 
@@ -1760,20 +1759,20 @@ impl Types['k] {
 
     // What `ty`'s binder stands for at the row whose item is `item`: the item, or the pointee of a
     // pointer item for the `*F` pattern.
-    fn binding(self, &mut cx: Domain!['k], ty: ForeachType['k], item: Type['k]) -> Type['k] {
+    fn binding(self, &cx: Domain!['k], ty: ForeachType['k], item: Type['k]) -> Type['k] {
         if !ty.indirect {
             return item;
         }
         match item {
             Ptr(inner) => inner.copy(&cx),
-            _ => kurs_error(&mut cx, Str::from_static(&mut cx, "a pointer pattern needs pointer components"), no_pos()),
+            _ => kurs_error(Buffer!::new().put("a pointer pattern needs pointer components"), no_pos()),
         }
     }
 
     // `ty`'s body at the row whose item is `item`.
     fn row_body(self, &mut cx: Domain!['k], ty: ForeachType['k], item: Type['k]) -> Type['k] {
         let sub: ArenaMap[Str['k], Type['k], 'k] = ArenaMap::new(&mut cx);
-        sub.insert(&mut cx, ty.binder, self.binding(&mut cx, ty, item));
+        sub.insert(&mut cx, ty.binder, self.binding(&cx, ty, item));
         subst(&mut cx, ty.body.copy(&cx), sub, self.counter)
     }
 
@@ -1782,7 +1781,7 @@ impl Types['k] {
     // even where its shape is visible.
     //
     // Source exposure is a separate obligation.
-    fn pattern_available(self, &mut cx: Domain!['k], ty: ForeachType['k]) -> bool {
+    fn pattern_available(self, &cx: Domain!['k], ty: ForeachType['k]) -> bool {
         if !ty.indirect {
             return true;
         }
@@ -1797,8 +1796,8 @@ impl Types['k] {
                 }
                 all
             },
-            Struct(members) => all_ptr_members(&mut cx, members),
-            Enum(members) => all_ptr_members(&mut cx, members),
+            Struct(members) => all_ptr_members(&cx, members),
+            Enum(members) => all_ptr_members(&cx, members),
             Array(elem, _length) => is_ptr(elem.copy(&cx)),
             _ => false,
         }
@@ -1832,7 +1831,7 @@ fn wrap(&mut cx: Domain!['k], t: Type['k], pointer: bool) -> Type['k] {
 }
 
 forall 'k.
-fn all_ptr_members(&mut cx: Domain!['k], members: ArenaVec[Member['k], 'k]) -> bool {
+fn all_ptr_members(&cx: Domain!['k], members: ArenaVec[Member['k], 'k]) -> bool {
     let mut all = true;
     let mut i = 0usize;
     while all && i < members.len(&cx) {
@@ -1860,7 +1859,7 @@ fn sorted_kinds(&mut cx: Domain!['k], kinds: ArenaMap[Str['k], Kind, 'k]) -> Are
         out.push(&mut cx, (names.at(&cx, i), C::kind_index(kinds.at(&cx, names.at(&cx, i)))));
         i = i + 1usize;
     }
-    out.sort_by(&mut cx, |&mut cx, a, b| name_order(&mut cx, a, b));
+    out.sort_by(&mut cx, |&mut cx, a, b| name_order(&cx, a, b));
     out
 }
 
@@ -1909,7 +1908,7 @@ fn surface(&mut cx: Domain!['k], types: ArenaVec[Type['k], 'k], nominal: ArenaVe
     let spellings: ArenaMap[Str['k], usize, 'k] = ArenaMap::new(&mut cx);
     i = 0usize;
     while i < all.len(&cx) {
-        let name = made_from(&mut cx, all.at(&cx, i));
+        let name = made_from(&cx, all.at(&cx, i));
         spellings.insert(&mut cx, name, spellings.get_or(&cx, name, 0usize) + 1usize);
         i = i + 1usize;
     }
@@ -1918,7 +1917,7 @@ fn surface(&mut cx: Domain!['k], types: ArenaVec[Type['k], 'k], nominal: ArenaVe
     i = 0usize;
     while i < all.len(&cx) {
         let label = all.at(&cx, i);
-        if spellings.at(&cx, made_from(&mut cx, label)) > 1usize {
+        if spellings.at(&cx, made_from(&cx, label)) > 1usize {
             if origins.contains(&cx, label) {
                 qualified.insert(&mut cx, label);
             } else if label.contains(&cx, Str::from_static(&mut cx, "#")) {
@@ -1934,7 +1933,7 @@ fn surface(&mut cx: Domain!['k], types: ArenaVec[Type['k], 'k], nominal: ArenaVe
     let renamed: ArenaMap[Str['k], Str['k], 'k] = ArenaMap::new(&mut cx);
     i = 0usize;
     while i < made.len(&cx) {
-        let stem = made_from(&mut cx, made.at(&cx, i));
+        let stem = made_from(&cx, made.at(&cx, i));
         let mut n = 1u64;
         let mut reading = Buffer!::new().write(&cx, stem).put(n).save(&mut cx);
         while taken.contains(&cx, reading) {
@@ -1995,12 +1994,12 @@ impl Surface['k] {
 // The brand `label` as written in source, as `Surface` writes it where no other brand reads the same.
 forall 'k.
 fn brand_name(&mut cx: Domain!['k], label: Str['k]) -> Str['k] {
-    Buffer!::new().put("'").write(&cx, made_from(&mut cx, label)).save(&mut cx)
+    Buffer!::new().put("'").write(&cx, made_from(&cx, label)).save(&mut cx)
 }
 
 // The name a compiler-made name `name#...` was made from; a source name is its own.
 forall 'k.
-fn made_from(&mut cx: Domain!['k], name: Str['k]) -> Str['k] {
+fn made_from(&cx: Domain!['k], name: Str['k]) -> Str['k] {
     match name.find_byte(&cx, b'#', 0usize) {
         Some(at) => name.take(at),
         None => name,
@@ -2013,7 +2012,7 @@ fn variable(&mut cx: Domain!['k], name: Str['k]) -> Str['k] {
     if name.contains(&cx, Str::from_static(&mut cx, "::")) || name.find_byte(&cx, b'#', 0usize).is_none() {
         return name;
     }
-    let base = made_from(&mut cx, name);
+    let base = made_from(&cx, name);
     if base.is_empty() { Str::from_static(&mut cx, "_") } else { base }
 }
 
@@ -2109,7 +2108,7 @@ fn source_members(&mut cx: Domain!['k], out: Buffer!, ms: ArenaVec[Member['k], '
 // The environment and the code of a closure, a struct of `env` and `code`, a function of the
 // environment and the arguments; None for any other struct.
 forall 'k.
-fn closure_parts(&mut cx: Domain!['k], fields: ArenaVec[Member['k], 'k]) -> Option[(Type['k], FnType['k])] {
+fn closure_parts(&cx: Domain!['k], fields: ArenaVec[Member['k], 'k]) -> Option[(Type['k], FnType['k])] {
     if fields.len(&cx) != 2usize || !fields.at(&cx, 0usize).name.is(&cx, "env") || !fields.at(&cx, 1usize).name.is(&cx, "code") {
         return Option::None;
     }
@@ -2165,7 +2164,7 @@ fn source(&mut cx: Domain!['k], ty: Type['k], surface: Surface['k]) -> Str['k] {
             (if elems.len(&cx) == 1usize { out.put(",)") } else { out.put(")") }).save(&mut cx)
         },
         Array(elem, length) => Buffer!::new().put("[").write(&cx, source(&mut cx, elem.copy(&cx), surface)).put("; ").put(length).put("]").save(&mut cx),
-        Struct(fields) => match closure_parts(&mut cx, fields) {
+        Struct(fields) => match closure_parts(&cx, fields) {
             Some(env, code) => source_closure(&mut cx, env, code, surface),
             None => source_members(&mut cx, Buffer!::new().put("struct { "), fields, false, surface).put(" }").save(&mut cx),
         },
@@ -2341,7 +2340,7 @@ fn differ_in(&mut cx: Domain!['k], a: Type['k], b: Type['k], env: Alpha['k], fou
     match a {
         Skolem(x) => match b {
             Skolem(y) => {
-                if !same_name(&mut cx, env, x, y) {
+                if !same_name(&cx, env, x, y) {
                     note_brand(&mut cx, found, x);
                     note_brand(&mut cx, found, y);
                 }
@@ -2351,8 +2350,8 @@ fn differ_in(&mut cx: Domain!['k], a: Type['k], b: Type['k], env: Alpha['k], fou
         },
         Named(x, xs) => match b {
             Named(y, ys) => {
-                if xs.is_empty(&cx) && ys.is_empty(&cx) && binds(&mut cx, env, x, y) {
-                    same_name(&mut cx, env, x, y)
+                if xs.is_empty(&cx) && ys.is_empty(&cx) && binds(&cx, env, x, y) {
+                    same_name(&cx, env, x, y)
                 } else {
                     x.eq(&cx, y) && differ_all(&mut cx, xs, ys, env, found)
                 }

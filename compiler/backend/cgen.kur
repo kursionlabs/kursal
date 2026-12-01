@@ -155,7 +155,7 @@ fn module_file(&mut cx: Domain!['k], name: Str['k]) -> Str['k] {
 
 // Each of `items`, followed by a newline.
 forall 'k.
-fn text_lines(&mut cx: Domain!['k], c: Buffer!, items: ArenaVec[Str['k], 'k]) -> Buffer! {
+fn text_lines(&cx: Domain!['k], c: Buffer!, items: ArenaVec[Str['k], 'k]) -> Buffer! {
     let mut c = c;
     let mut i = 0usize;
     while i < items.len(&cx) {
@@ -192,8 +192,8 @@ fn line(&mut lines: Buffer!, l: Buffer!) {
 // The suffix of a signed integer type's `kur_dec_i` decoder (`8` to `64`, or `size`), or none for
 // any other type.
 forall 'k.
-fn signed_suffix(&mut cx: Domain!['k], name: Str['k]) -> Option[Str['k]] {
-    if name.byte_or_zero(&cx, 0usize) == b'i' && C::is_integer(&mut cx, name) { Option::Some.(name.skip(1usize)) } else { Option::None }
+fn signed_suffix(&cx: Domain!['k], name: Str['k]) -> Option[Str['k]] {
+    if name.byte_or_zero(&cx, 0usize) == b'i' && C::is_integer(&cx, name) { Option::Some.(name.skip(1usize)) } else { Option::None }
 }
 
 forall 'k.
@@ -242,7 +242,7 @@ fn c_op(&mut cx: Domain!['k], op: Str['k]) -> Str['k] {
 }
 
 forall 'k.
-fn is_c_op(&mut cx: Domain!['k], op: Str['k]) -> bool {
+fn is_c_op(&cx: Domain!['k], op: Str['k]) -> bool {
     op.is(&cx, "add") || op.is(&cx, "sub") || op.is(&cx, "mul") || op.is(&cx, "div") || op.is(&cx, "mod") || op.is(&cx, "bit_and") || op.is(&cx, "bit_or")
         || op.is(&cx, "bit_xor") || op.is(&cx, "eq") || op.is(&cx, "ne") || op.is(&cx, "lt") || op.is(&cx, "le") || op.is(&cx, "gt") || op.is(&cx, "ge")
 }
@@ -455,7 +455,7 @@ fn or_void(&mut cx: Domain!['k], t: Str['k]) -> Str['k] {
 
 // A C identifier: `[A-Za-z_][A-Za-z0-9_]*`.
 forall 'k.
-fn is_c_identifier(&mut cx: Domain!['k], t: Str['k]) -> bool {
+fn is_c_identifier(&cx: Domain!['k], t: Str['k]) -> bool {
     if t.is_empty() || is_digit(t.byte_or_zero(&cx, 0usize)) {
         return false;
     }
@@ -646,14 +646,12 @@ exposed struct Backend {
     out_paths: Ref[ArenaVec[Str['k], 'k], 'k],
 }
 
-forall 'k.
-fn fail_at(&mut cx: Domain!['k], message: Str['k], pos: Pos) -> ! {
-    kurs_error(&mut cx, message, pos)
+fn fail_at(message: Buffer!, pos: Pos) -> ! {
+    kurs_error(message, pos)
 }
 
-forall 'k.
-fn fail_text(&mut cx: Domain!['k], message: Str['k]) -> ! {
-    kurs_error(&mut cx, message, no_pos())
+fn fail_text(message: Buffer!) -> ! {
+    kurs_error(message, no_pos())
 }
 
 forall 'k.
@@ -963,7 +961,7 @@ impl Backend['k] {
                     i = i + 1usize;
                 }
             },
-            _ => fail_text(&mut cx, Str::from_static(&mut cx, "internal error: members of a type that is not a struct or tuple")),
+            _ => fail_text(Buffer!::new().put("internal error: members of a type that is not a struct or tuple")),
         };
         out
     }
@@ -990,7 +988,7 @@ impl Backend['k] {
                 }
                 out
             },
-            _ => fail_text(&mut cx, Str::from_static(&mut cx, "internal error: a component of a type that is not a product")),
+            _ => fail_text(Buffer!::new().put("internal error: a component of a type that is not a product")),
         };
         let rows = self.members(&mut cx, shape);
         let mut k = names.len(&cx);
@@ -1000,7 +998,7 @@ impl Backend['k] {
                 return rows.at(&cx, k);
             }
         }
-        fail_text(&mut cx, Str::from_static(&mut cx, "internal error: no such component"))
+        fail_text(Buffer!::new().put("internal error: no such component"))
     }
 
     fn component(self, &mut cx: Domain!['k], name: Str['k], prefix: Str['k]) -> Str['k] {
@@ -1033,7 +1031,7 @@ impl Backend['k] {
         let mut payload = variants.at(&cx, k).ty;
         let path = match self.types.niche(&mut cx, payload) {
             Some(p) => p,
-            None => fail_text(&mut cx, Str::from_static(&mut cx, "internal error: a niche variant without a niche")),
+            None => fail_text(Buffer!::new().put("internal error: a niche variant without a niche")),
         };
         let mut access = Str::from_static(&mut cx, "");
         let mut i = 0usize;
@@ -1161,7 +1159,7 @@ impl Backend['k] {
     // A call argument passes nothing: a value, a lent place or a raw target of a zero-size type.
     fn erased_arg(self, &mut cx: Domain!['k], arg: Str['k]) -> bool {
         if arg.starts_with(&cx, Str::from_static(&mut cx, "&*")) {
-            return self.erased(&mut cx, self.pointee(&mut cx, self.type_of(&mut cx, arg.skip(2usize))));
+            return self.erased(&mut cx, self.pointee(&cx, self.type_of(&mut cx, arg.skip(2usize))));
         }
         if arg.starts_with(&cx, Str::from_static(&mut cx, "&")) {
             let (_expr, ty) = self.place(&mut cx, arg);
@@ -1181,7 +1179,7 @@ impl Backend['k] {
             p = p + 1usize;
         }
         if !agree {
-            fail_text(&mut cx, Buffer!::new().put("specialization arguments disagree for ").write(&cx, fun.name).save(&mut cx));
+            fail_text(Buffer!::new().put("specialization arguments disagree for ").write(&cx, fun.name));
         }
         // One specialization for type arguments that differ only in brands, made for the first
         // request's. Otherwise logical alpha-equivalence, not representation equality.
@@ -1283,7 +1281,7 @@ impl Backend['k] {
                     k = k + 1usize;
                 }
             },
-            _ => fail_text(&mut cx, Str::from_static(&mut cx, "internal error: out pointers of a result that is not a tuple")),
+            _ => fail_text(Buffer!::new().put("internal error: out pointers of a result that is not a tuple")),
         };
         Type::Tuple.(rest)
     }
@@ -1354,7 +1352,7 @@ impl Backend['k] {
         }
     }
 
-    fn takes_by_ref(self, &mut cx: Domain!['k], symbol: Str['k]) -> bool {
+    fn takes_by_ref(self, &cx: Domain!['k], symbol: Str['k]) -> bool {
         let refs = self.by_ref.at(&cx, symbol);
         let mut k = 0usize;
         while k < refs.len(&cx) {
@@ -1390,7 +1388,7 @@ impl Backend['k] {
             k = k + 1usize;
         }
         let symbol = self.request(&mut cx, FunKey::Function.(name), fun, sub);
-        if !self.takes_by_ref(&mut cx, symbol) && self.outs.at(&cx, symbol).is_empty(&cx) {
+        if !self.takes_by_ref(&cx, symbol) && self.outs.at(&cx, symbol).is_empty(&cx) {
             return symbol;
         }
         // A function value calls with the plain convention: through an entry taking every value as is.
@@ -1487,12 +1485,12 @@ impl Backend['k] {
 
     // The value parameters the function being written assigns (`written_params` in cgen.py).
     fn written_params(self, &mut cx: Domain!['k], fun: Fun['k]) -> ArenaSet[Str['k], 'k] {
-        let plan = self.the_plan(&mut cx);
+        let plan = self.the_plan(&cx);
         let out: ArenaSet[Str['k], 'k] = ArenaSet::new(&mut cx);
         let mut b = 0usize;
         while b < plan.emitted.len(&cx) {
             let block = plan.emitted.at(&cx, b);
-            if plan.tail_call(&mut cx, block) {
+            if plan.tail_call(&cx, block) {
                 let call = block.instrs.at(&cx, block.instrs.len(&cx) - 1usize);
                 if call.op.is(&cx, "trait_call") || call.args.at(&cx, 0usize).eq(&cx, fun.name) {
                     let params = fun.blocks.at(&cx, 0usize).params;
@@ -1541,7 +1539,7 @@ impl Backend['k] {
         // coherent head; the callee's module need not own that shape.
         let (index, inst, sub) = match matching_instance(&mut cx, self.program, self.counter, self.types, ArenaMap::new(&mut cx), trait_name, tys) {
             Some(found) => found,
-            None => fail_text(&mut cx, f"no instance of {trait_name} for these types".write(&cx, Buffer!::new()).save(&mut cx)),
+            None => fail_text(f"no instance of {trait_name} for these types".write(&cx, Buffer!::new())),
         };
         let mut i = 0usize;
         while i < inst.methods.len(&cx) {
@@ -1550,7 +1548,7 @@ impl Backend['k] {
             }
             i = i + 1usize;
         }
-        fail_text(&mut cx, Buffer!::new().put("internal error: no method ").write(&cx, method).save(&mut cx))
+        fail_text(Buffer!::new().put("internal error: no method ").write(&cx, method))
     }
 
     // ------------------------------------------------------------------- program --
@@ -1565,13 +1563,13 @@ impl Backend['k] {
         let mut e = 0usize;
         while e < all.len(&cx) {
             let ext = all.at(&cx, e);
-            if !is_c_identifier(&mut cx, ext.name) || keywords.contains(&cx, ext.name) {
-                fail_at(&mut cx, f"backend: foreign symbol {ext.name} is not a C identifier".write(&cx, Buffer!::new()).save(&mut cx), ext.pos);
+            if !is_c_identifier(&cx, ext.name) || keywords.contains(&cx, ext.name) {
+                fail_at(f"backend: foreign symbol {ext.name} is not a C identifier".write(&cx, Buffer!::new()), ext.pos);
             }
             if runtime.contains(&cx, ext.name) || ext.name.starts_with(&cx, Str::from_static(&mut cx, "__builtin_")) || ext.name.starts_with(&cx, Str::from_static(&mut cx, "__atomic_"))
                 || (ext.name.is(&cx, "main") || ext.name.is(&cx, REPORT_ERROR)) && entry.is_some()
                 || ext.name.is(&cx, START) && entry.is_some() && hosted {
-                fail_at(&mut cx, f"backend: foreign symbol {ext.name} conflicts with the C runtime prelude or entry wrapper".write(&cx, Buffer!::new()).save(&mut cx), ext.pos);
+                fail_at(f"backend: foreign symbol {ext.name} conflicts with the C runtime prelude or entry wrapper".write(&cx, Buffer!::new()), ext.pos);
             }
             let result = self.c(&mut cx, ext.ret);
             let noreturn = if is_never(ext.ret) { Str::from_static(&mut cx, "_Noreturn ") } else { Str::from_static(&mut cx, "") };
@@ -1594,7 +1592,7 @@ impl Backend['k] {
                     None => false,
                 };
                 if !ok {
-                    fail_text(&mut cx, f"backend: the entry {name} must be `fn()`, `fn() -> i32` or `fn() -> Result[(), std::io::Error]`, each with or without a parameter `args: std::process::Args`, and safe, not generic and without premises".write(&cx, Buffer!::new()).save(&mut cx));
+                    fail_text(f"backend: the entry {name} must be `fn()`, `fn() -> i32` or `fn() -> Result[(), std::io::Error]`, each with or without a parameter `args: std::process::Args`, and safe, not generic and without premises".write(&cx, Buffer!::new()));
                 }
                 main = Option::Some.(self.request(&mut cx, FunKey::Function.(name), self.program.funs.at(&cx, name), ArenaMap::new(&mut cx)));
             },
@@ -1674,9 +1672,9 @@ impl Backend['k] {
         };
         // Types, externs and data, then every head, then every body: one file, or a split build's
         // header and the files that include it.
-        let mut c = text_lines(&mut cx, text_lines(&mut cx, text_lines(&mut cx, prelude().put("\n"), self.forward), self.defs), externs);
+        let mut c = text_lines(&cx, text_lines(&cx, text_lines(&cx, prelude().put("\n"), self.forward), self.defs), externs);
         let result = if self.linkage.is_empty() {
-            c = text_lines(&mut cx, c, declared);
+            c = text_lines(&cx, c, declared);
             let mut p = 0usize;
             while p < heads.len(&cx) {
                 c = c.write(&cx, heads.at(&cx, p)).put(";\n");
@@ -1684,7 +1682,7 @@ impl Backend['k] {
             }
             let files: ArenaVec[(Str['k], Str['k]), 'k] = ArenaVec::new(&mut cx);
             files.push(&mut cx, (Str::from_static(&mut cx, HEADER), Buffer!::new().put("#pragma once\n").put(c).save(&mut cx)));
-            files.push(&mut cx, (Str::from_static(&mut cx, "kursal-data.c"), text_lines(&mut cx, included(), datas).save(&mut cx)));
+            files.push(&mut cx, (Str::from_static(&mut cx, "kursal-data.c"), text_lines(&cx, included(), datas).save(&mut cx)));
             // the file of each group of functions, in the order their first function comes
             let order: ArenaVec[Str['k], 'k] = ArenaVec::new(&mut cx);
             let groups: ArenaMap[Str['k], ArenaVec[usize, 'k], 'k] = ArenaMap::new(&mut cx);
@@ -1732,7 +1730,7 @@ impl Backend['k] {
             };
             CText!::Split.(files)
         } else {
-            c = text_lines(&mut cx, c, datas);
+            c = text_lines(&cx, c, datas);
             let mut p = 0usize;
             while p < heads.len(&cx) {
                 c = c.write(&cx, heads.at(&cx, p)).put(";\n");
@@ -1762,7 +1760,7 @@ impl Backend['k] {
             let args = fun.ptypes.at(&cx, 0usize);
             let fields = match self.shape(&mut cx, args) {
                 Struct(members) => members,
-                _ => fail_text(&mut cx, Str::from_static(&mut cx, "internal error: entry arguments that are not a struct")),
+                _ => fail_text(Buffer!::new().put("internal error: entry arguments that are not a struct")),
             };
             (Str::from_static(&mut cx, "int main(int argc, char **argv)"),
                 Buffer!::new().write(&cx, symbol).put("((").write(&cx, self.c(&mut cx, args)).put("){ (")
@@ -1779,7 +1777,7 @@ impl Backend['k] {
         };
         let kind = match self.entry_result(&mut cx, fun.ret) {
             Some(kind) => kind,
-            None => fail_text(&mut cx, Str::from_static(&mut cx, "internal error: an entry whose result is no exit status")),
+            None => fail_text(Buffer!::new().put("internal error: an entry whose result is no exit status")),
         };
         match kind {
             Status => f"{declare}{head} {{ {start}return (int){call}; }}".write(&cx, Buffer!::new()).save(&mut cx),
@@ -1787,11 +1785,11 @@ impl Backend['k] {
             Report => {
                 let error = match self.shape(&mut cx, fun.ret) {
                     Enum(variants) => self.shape(&mut cx, variants.at(&cx, 1usize).ty),
-                    _ => fail_text(&mut cx, Str::from_static(&mut cx, "internal error: an entry result that is not an enum")),
+                    _ => fail_text(Buffer!::new().put("internal error: an entry result that is not an enum")),
                 };
                 let label = match error {
                     Struct(fields) => fields.at(&cx, 0usize).name,
-                    _ => fail_text(&mut cx, Str::from_static(&mut cx, "internal error: an entry error that is not a struct")),
+                    _ => fail_text(Buffer!::new().put("internal error: an entry error that is not a struct")),
                 };
                 let (member, _type) = self.member_of(&mut cx, error, label);
                 let status = self.fresh_name(&mut cx, Str::from_static(&mut cx, "status"));
@@ -1838,8 +1836,8 @@ impl Backend['k] {
             Array(elem, length) => {
                 let values: ArenaVec[Str['k], 'k] = ArenaVec::new(&mut cx);
                 let mut i = 0usize;
-                while i < form.len(&mut cx) {
-                    let part = form.at(&mut cx, i);
+                while i < form.len(&cx) {
+                    let part = form.at(&cx, i);
                     if C::same(&cx, elem.copy(&cx), C::prim(&mut cx, "u8")) && part.is_str() {
                         let mut b = 0usize;
                         while b < part.text.len() {
@@ -1858,10 +1856,10 @@ impl Backend['k] {
         let rows = self.members(&mut cx, s);
         let parts: ArenaVec[Str['k], 'k] = ArenaVec::new(&mut cx);
         let mut i = 0usize;
-        while i < rows.len(&cx) && i < form.len(&mut cx) {
+        while i < rows.len(&cx) && i < form.len(&cx) {
             let (_m, f) = rows.at(&cx, i);
             if !self.erased(&mut cx, f) {
-                parts.push(&mut cx, self.initializer(&mut cx, f, form.at(&mut cx, i)));
+                parts.push(&mut cx, self.initializer(&mut cx, f, form.at(&cx, i)));
             }
             i = i + 1usize;
         }
@@ -1871,16 +1869,16 @@ impl Backend['k] {
     fn literal(self, &mut cx: Domain!['k], ty: Type['k], lit: Str['k]) -> Str['k] {
         let name = match ty {
             Prim(n) => n,
-            _ => fail_text(&mut cx, Str::from_static(&mut cx, "internal error: a literal of a type that is not primitive")),
+            _ => fail_text(Buffer!::new().put("internal error: a literal of a type that is not primitive")),
         };
         if name.is(&cx, "bool") {
             return if lit.is(&cx, "1") || lit.is(&cx, "true") || lit.is(&cx, "True") { Str::from_static(&mut cx, "1") } else { Str::from_static(&mut cx, "0") };
         }
-        if C::is_float(&mut cx, name) {
+        if C::is_float(&cx, name) {
             let digits = if lit.contains(&cx, Str::from_static(&mut cx, ".")) || lit.contains(&cx, Str::from_static(&mut cx, "e")) || lit.contains(&cx, Str::from_static(&mut cx, "E")) { lit } else { concat(&mut cx, lit, Str::from_static(&mut cx, ".0")) };
             return if name.is(&cx, "f32") { concat(&mut cx, digits, Str::from_static(&mut cx, "f")) } else { digits };
         }
-        if signed_suffix(&mut cx, name).is_some() {
+        if signed_suffix(&cx, name).is_some() {
             return if lit.is(&cx, "-9223372036854775808") { Str::from_static(&mut cx, "(-INT64_C(9223372036854775807) - 1)") } else { f"INT64_C({lit})".write(&cx, Buffer!::new()).save(&mut cx) };
         }
         f"UINT64_C({lit})".write(&cx, Buffer!::new()).save(&mut cx)
@@ -2016,7 +2014,7 @@ impl Backend['k] {
         } else {
             let elems = match self.shape(&mut cx, ret_type) {
                 Tuple(elems) => elems,
-                _ => fail_text(&mut cx, Str::from_static(&mut cx, "internal error: out pointers of a result that is not a tuple")),
+                _ => fail_text(Buffer!::new().put("internal error: out pointers of a result that is not a tuple")),
             };
             let pointees: ArenaVec[(Str['k], Str['k]), 'k] = ArenaVec::new(&mut cx);
             let mut k = 0usize;
@@ -2109,7 +2107,7 @@ impl Backend['k] {
             let block = plan.emitted.at(&cx, e);
             self.label.set(&mut cx, block.label);
             line(&mut lines, Buffer!::new().write(&cx, labels.at(&cx, block.label)).put(": ;"));
-            let tail = plan.tail_call(&mut cx, block);
+            let tail = plan.tail_call(&cx, block);
             let count = if tail { block.instrs.len(&cx) - 1usize } else { block.instrs.len(&cx) };
             let mut i = 0usize;
             while i < count {
@@ -2215,7 +2213,7 @@ impl Backend['k] {
                     let mut o = 0usize;
                     while fits && o < first.positions(&cx) {
                         match first.key_at(&cx, o) {
-                            Some(other) => if !other.eq(&cx, local) && overlap(&mut cx, path, first.at(&cx, other)) {
+                            Some(other) => if !other.eq(&cx, local) && overlap(&cx, path, first.at(&cx, other)) {
                                 fits = false;
                             },
                             None => (),
@@ -2284,7 +2282,7 @@ impl Backend['k] {
                     let skip = !found.contains(&cx, local) || (call || instr.op.is(&cx, "store")) && !arg.eq(&cx, local)
                         || instr.op.is(&cx, "store") && g == 0usize;
                     if !skip {
-                        let mut back = instr.op.is(&cx, "load") && arg.eq(&cx, local) && reads_once(&mut cx, reads, instr.lhs.at(&cx, 0usize));
+                        let mut back = instr.op.is(&cx, "load") && arg.eq(&cx, local) && reads_once(&cx, reads, instr.lhs.at(&cx, 0usize));
                         if back {
                             let mut value = instr.lhs.at(&cx, 0usize);
                             let mut at = reads.at(&cx, value).at(&cx, 0usize);
@@ -2297,7 +2295,7 @@ impl Backend['k] {
                                     again = again + 1usize;
                                 }
                                 value = block.instrs.at(&cx, again).lhs.at(&cx, 0usize);
-                                at = if reads_once(&mut cx, reads, value) { reads.at(&cx, value).at(&cx, 0usize) } else { count + 1usize };
+                                at = if reads_once(&cx, reads, value) { reads.at(&cx, value).at(&cx, 0usize) } else { count + 1usize };
                             }
                             let home = found.at(&cx, local);
                             back = if at < count {
@@ -2313,7 +2311,7 @@ impl Backend['k] {
                                     let mut hit = false;
                                     let mut p = 0usize;
                                     while !hit && p < user.args.len(&cx) && p < parts.len(&cx) {
-                                        hit = user.args.at(&cx, p).eq(&cx, value) && is_member(&mut cx, home, target, parts.at(&cx, p));
+                                        hit = user.args.at(&cx, p).eq(&cx, value) && is_member(&cx, home, target, parts.at(&cx, p));
                                         p = p + 1usize;
                                     }
                                     hit
@@ -2415,7 +2413,7 @@ impl Backend['k] {
                             } else if instr.op.is(&cx, "destruct") && a.at(&cx, 0usize).starts_with(&cx, Str::from_static(&mut cx, "&")) {
                                 let ty = match instr.ty {
                                     Some(t) => t,
-                                    None => fail_text(&mut cx, Str::from_static(&mut cx, "internal error: a destruct without a type")),
+                                    None => fail_text(Buffer!::new().put("internal error: a destruct without a type")),
                                 };
                                 if !self.types.is_copy(&mut cx, ty, kinds) {
                                     empty.insert(&mut cx, a.at(&cx, 0usize));
@@ -2425,7 +2423,7 @@ impl Backend['k] {
                                 let mut m = 0usize;
                                 while m < empty.positions(&cx) {
                                     match empty.key_at(&cx, m) {
-                                        Some(e) => if overlap(&mut cx, e, a.at(&cx, 0usize)) {
+                                        Some(e) => if overlap(&cx, e, a.at(&cx, 0usize)) {
                                             kept.push(&mut cx, e);
                                         },
                                         None => (),
@@ -2596,10 +2594,10 @@ impl Backend['k] {
             .put("(").write(&cx, or_void(&mut cx, params.join(&mut cx, ", "))).put(")").save(&mut cx)
     }
 
-    fn the_plan(self, &mut cx: Domain!['k]) -> Plan['k] {
+    fn the_plan(self, &cx: Domain!['k]) -> Plan['k] {
         match self.plan.copy(&cx) {
             Some(plan) => plan,
-            None => fail_text(&mut cx, Str::from_static(&mut cx, "internal error: no function is being emitted")),
+            None => fail_text(Buffer!::new().put("internal error: no function is being emitted")),
         }
     }
 
@@ -2629,8 +2627,8 @@ impl Backend['k] {
                     Some(fun) => fun.name,
                     None => Str::from_static(&mut cx, ""),
                 };
-                fail_text(&mut cx, Buffer!::new().put("backend: ").write(&cx, show(&mut cx, part))
-                    .put(" is too large: its size is not below 2^64 bytes, in a specialization of ").write(&cx, owner).save(&mut cx));
+                fail_text(Buffer!::new().put("backend: ").write(&cx, show(&mut cx, part))
+                    .put(" is too large: its size is not below 2^64 bytes, in a specialization of ").write(&cx, owner));
             }
             i = i + 1usize;
         }
@@ -2653,9 +2651,9 @@ impl Backend['k] {
     // The C variable holding a value of the current block: its own, the one it reads, or the place it
     // lies in (`Plan`).
     fn value_name(self, &mut cx: Domain!['k], name: Str['k]) -> Str['k] {
-        let plan = self.the_plan(&mut cx);
+        let plan = self.the_plan(&cx);
         let key = (self.label.copy(&cx), name);
-        if !plan.resident.contains(&cx, key) && self.deref.copy(&cx).contains(&cx, name) && self.label.copy(&cx).eq(&cx, self.fun_entry_label(&mut cx)) {
+        if !plan.resident.contains(&cx, key) && self.deref.copy(&cx).contains(&cx, name) && self.label.copy(&cx).eq(&cx, self.fun_entry_label(&cx)) {
             return Buffer!::new().put("(*").write(&cx, self.cname(&mut cx, self.label.copy(&cx), name)).put(")").save(&mut cx);
         }
         if !plan.moved.contains(&cx, key) {
@@ -2699,7 +2697,7 @@ impl Backend['k] {
     // The C variable an assignment from `name` reads: for a value lying in a place under a place
     // parameter, the parameter's pointer, which a self tail call may assign.
     fn value_base(self, &mut cx: Domain!['k], name: Str['k]) -> Str['k] {
-        let plan = self.the_plan(&mut cx);
+        let plan = self.the_plan(&cx);
         let label = self.label.copy(&cx);
         match plan.resident.get(&cx, (label, name)) {
             Some(path) => {
@@ -2707,8 +2705,8 @@ impl Backend['k] {
                 if path.starts_with(&cx, Str::from_static(&mut cx, "%")) {
                     let (block, param) = plan.param_origins.get_or(&cx, (label, r), (label, r));
                     self.cname(&mut cx, block, param)
-                } else if self.param_index(&mut cx, r).is_some() {
-                    self.cname(&mut cx, self.fun_entry_label(&mut cx), r)
+                } else if self.param_index(&cx, r).is_some() {
+                    self.cname(&mut cx, self.fun_entry_label(&cx), r)
                 } else {
                     self.place_c.copy(&cx).at(&cx, r)
                 }
@@ -2727,15 +2725,15 @@ impl Backend['k] {
         }
     }
 
-    fn fun_entry_label(self, &mut cx: Domain!['k]) -> Str['k] {
+    fn fun_entry_label(self, &cx: Domain!['k]) -> Str['k] {
         match self.fun.copy(&cx) {
             Some(fun) => fun.blocks.at(&cx, 0usize).label,
-            None => fail_text(&mut cx, Str::from_static(&mut cx, "internal error: no function is being emitted")),
+            None => fail_text(Buffer!::new().put("internal error: no function is being emitted")),
         }
     }
 
-    fn is_live(self, &mut cx: Domain!['k], name: Str['k]) -> bool {
-        self.the_plan(&mut cx).is_live(&mut cx, self.label.copy(&cx), name)
+    fn is_live(self, &cx: Domain!['k], name: Str['k]) -> bool {
+        self.the_plan(&cx).is_live(&cx, self.label.copy(&cx), name)
     }
 
     // Whether the value `name` of the current block has a zero-size type: `erased(type_of(name))`.
@@ -2782,12 +2780,12 @@ impl Backend['k] {
         let mut i = 1usize;
         while i < parts.len(&cx) {
             let seg = parts.at(&cx, i);
-            ty = self.view(&mut cx, ty);
+            ty = self.view(&cx, ty);
             let s = self.shape(&mut cx, ty);
             match s {
                 Enum(variants) => {
                     expr = self.payload(&mut cx, expr, ty, seg);
-                    ty = last_member(&mut cx, variants, seg);
+                    ty = last_member(&cx, variants, seg);
                 },
                 _ => {
                     let names: ArenaVec[Str['k], 'k] = match s {
@@ -2809,7 +2807,7 @@ impl Backend['k] {
                             }
                             out
                         },
-                        _ => fail_text(&mut cx, Str::from_static(&mut cx, "internal error: a place through a type that is not a product")),
+                        _ => fail_text(Buffer!::new().put("internal error: a place through a type that is not a product")),
                     };
                     let rows = self.members(&mut cx, s);
                     let mut found = false;
@@ -2824,7 +2822,7 @@ impl Backend['k] {
                         }
                     }
                     if !found {
-                        fail_text(&mut cx, Str::from_static(&mut cx, "internal error: a place names no component"));
+                        fail_text(Buffer!::new().put("internal error: a place names no component"));
                     }
                 },
             };
@@ -2834,7 +2832,7 @@ impl Backend['k] {
     }
 
     // Opened views share the package's representation.
-    fn view(self, &mut cx: Domain!['k], ty: Type['k]) -> Type['k] {
+    fn view(self, &cx: Domain!['k], ty: Type['k]) -> Type['k] {
         match ty {
             Exists(_binders, body) => body.copy(&cx),
             _ => ty,
@@ -2860,19 +2858,19 @@ impl Backend['k] {
         let a = instr.args;
         // A pure instruction is written when the C reads one of its results: one that is live and not
         // of a zero-size type (so never `static_brand`, `fresh`, nor `pack` and `open` of a place).
-        if is_pure(&mut cx, op) {
+        if is_pure(&cx, op) {
             let mut read = false;
             let mut l = 0usize;
             while !read && l < instr.lhs.len(&cx) {
                 let name = instr.lhs.at(&cx, l);
-                read = self.is_live(&mut cx, name) && !self.value_erased(&mut cx, name);
+                read = self.is_live(&cx, name) && !self.value_erased(&mut cx, name);
                 l = l + 1usize;
             }
             if !read {
                 return;
             }
         }
-        let plan = self.the_plan(&mut cx);
+        let plan = self.the_plan(&cx);
         let label = self.label.copy(&cx);
         let index = self.index.copy(&cx);
         let after_lend = index > 0usize && plan.in_place.contains(&cx, (label, index - 1usize));
@@ -2934,7 +2932,7 @@ impl Backend['k] {
                 Some(l) => l,
                 None => Str::from_static(&mut cx, ""),
             };
-            line(&mut lines, Buffer!::new().write(&cx, d).put(" = ").write(&cx, self.literal(&mut cx, self.type_operand_raw(&mut cx, instr), lit)).put(";"));
+            line(&mut lines, Buffer!::new().write(&cx, d).put(" = ").write(&cx, self.literal(&mut cx, self.type_operand_raw(&cx, instr), lit)).put(";"));
         } else if op.is(&cx, "store") && plan.forwarded.contains(&cx, a.at(&cx, 0usize)) {
             if !self.value_erased(&mut cx, a.at(&cx, 1usize)) {
                 let unit = self.forwards.copy(&cx).insert(&mut cx, a.at(&cx, 0usize), self.value_name(&mut cx, a.at(&cx, 1usize)));
@@ -2950,7 +2948,7 @@ impl Backend['k] {
             };
             let ty = self.type_operand(&mut cx, instr);
             let variants = self.types.variants(&mut cx, erase(&mut cx, ty, self.types), Option::None);
-            let payload = last_member(&mut cx, variants, lit);
+            let payload = last_member(&cx, variants, lit);
             let value = if self.erased(&mut cx, payload) { Option::None } else { Option::Some.(self.value_name(&mut cx, a.at(&cx, 0usize))) };
             let statements = self.set_variant(&mut cx, d, ty, lit, value);
             let mut s = 0usize;
@@ -2979,7 +2977,7 @@ impl Backend['k] {
             let value = self.value_name(&mut cx, a.at(&cx, 0usize));
             let src = self.type_of(&mut cx, a.at(&cx, 0usize));
             self.cast(&mut cx, &mut lines, d, value, src, self.type_operand(&mut cx, instr));
-        } else if is_c_op(&mut cx, op) || op.is(&cx, "shl") || op.is(&cx, "shr") {
+        } else if is_c_op(&cx, op) || op.is(&cx, "shl") || op.is(&cx, "shr") {
             self.primitive(&mut cx, &mut lines, d, op, a);
         } else if op.is(&cx, "fn") {
             line(&mut lines, Buffer!::new().write(&cx, d).put(" = ").write(&cx, self.function_address(&mut cx, instr)).put(";"));
@@ -3004,10 +3002,10 @@ impl Backend['k] {
         } else if op.is(&cx, "ptr_load") {
             line(&mut lines, Buffer!::new().write(&cx, d).put(" = *").write(&cx, self.value_name(&mut cx, a.at(&cx, 0usize))).put(";"));
         } else if op.is(&cx, "ptr_load_volatile") {
-            let ct = self.c(&mut cx, self.pointee(&mut cx, self.type_of(&mut cx, a.at(&cx, 0usize))));
+            let ct = self.c(&mut cx, self.pointee(&cx, self.type_of(&mut cx, a.at(&cx, 0usize))));
             line(&mut lines, Buffer!::new().write(&cx, d).put(" = *(").write(&cx, ct).put(" volatile*)").write(&cx, self.value_name(&mut cx, a.at(&cx, 0usize))).put(";"));
         } else if op.is(&cx, "ptr_store") || op.is(&cx, "ptr_store_volatile") {
-            let inner = self.pointee(&mut cx, self.type_of(&mut cx, a.at(&cx, 0usize)));
+            let inner = self.pointee(&cx, self.type_of(&mut cx, a.at(&cx, 0usize)));
             let qual = if op.ends_with(&cx, Str::from_static(&mut cx, "volatile")) { Buffer!::new().put("(").write(&cx, self.c(&mut cx, inner)).put(" volatile*)").save(&mut cx) } else { Str::from_static(&mut cx, "") };
             let target = self.value_name(&mut cx, a.at(&cx, 0usize));
             line(&mut lines, Buffer!::new().put("*").write(&cx, qual).write(&cx, target).put(" = ").write(&cx, self.value_name(&mut cx, a.at(&cx, 1usize))).put(";"));
@@ -3024,26 +3022,26 @@ impl Backend['k] {
         } else if op.is(&cx, "foreach") {
             self.foreach_instr(&mut cx, &mut lines, instr, d);
         } else {
-            fail_text(&mut cx, Buffer!::new().put("no C recipe for ").write(&cx, op).save(&mut cx));
+            fail_text(Buffer!::new().put("no C recipe for ").write(&cx, op));
         }
     }
 
-    fn pointee(self, &mut cx: Domain!['k], pointer: Type['k]) -> Type['k] {
+    fn pointee(self, &cx: Domain!['k], pointer: Type['k]) -> Type['k] {
         match pointer {
             Ptr(inner) => inner.copy(&cx),
-            _ => fail_text(&mut cx, Str::from_static(&mut cx, "internal error: a pointer operation on a value that is not a pointer")),
+            _ => fail_text(Buffer!::new().put("internal error: a pointer operation on a value that is not a pointer")),
         }
     }
 
-    fn type_operand_raw(self, &mut cx: Domain!['k], instr: Instr['k]) -> Type['k] {
+    fn type_operand_raw(self, &cx: Domain!['k], instr: Instr['k]) -> Type['k] {
         match instr.ty {
             Some(t) => t,
-            None => fail_text(&mut cx, Str::from_static(&mut cx, "internal error: an instruction without its type")),
+            None => fail_text(Buffer!::new().put("internal error: an instruction without its type")),
         }
     }
 
     fn type_operand(self, &mut cx: Domain!['k], instr: Instr['k]) -> Type['k] {
-        self.substitute_type(&mut cx, self.type_operand_raw(&mut cx, instr))
+        self.substitute_type(&mut cx, self.type_operand_raw(&cx, instr))
     }
 
     // Assigns each component to its member of `dst`, but the components `away` sends elsewhere: to a
@@ -3064,7 +3062,7 @@ impl Backend['k] {
                 let mut i = 0usize;
                 while i < rows.len(&cx) && i < args.len(&cx) {
                     let (m, t) = rows.at(&cx, i);
-                    if !self.erased(&mut cx, t) && home_of(&mut cx, away, i).is_none() {
+                    if !self.erased(&mut cx, t) && home_of(&cx, away, i).is_none() {
                         line(&mut lines, Buffer!::new().write(&cx, dst).put(".").write(&cx, m).put(" = ").write(&cx, self.value_name(&mut cx, args.at(&cx, i))).put(";"));
                     }
                     i = i + 1usize;
@@ -3089,7 +3087,7 @@ impl Backend['k] {
     // place paths; when the function writes elements of its result through out pointers, and the
     // value is returned and read nothing else, those elements to `*out` (then marked as there).
     fn away(self, &mut cx: Domain!['k], name: Str['k]) -> ArenaVec[(usize, Str['k]), 'k] {
-        let plan = self.the_plan(&mut cx);
+        let plan = self.the_plan(&cx);
         let label = self.label.copy(&cx);
         let key = (label, name);
         if plan.made_home.contains(&cx, key) {
@@ -3119,7 +3117,7 @@ impl Backend['k] {
     // The value `name` of the current block is what it returns, directly or through return joins, and
     // the block reads it nowhere else.
     fn returned_alone(self, &mut cx: Domain!['k], name: Str['k]) -> bool {
-        let plan = self.the_plan(&mut cx);
+        let plan = self.the_plan(&cx);
         let block = self.blocks.copy(&cx).at(&cx, self.label.copy(&cx));
         let returned = match block.term {
             Ret(value, _pos) => value,
@@ -3246,7 +3244,7 @@ impl Backend['k] {
         while i < instr.lhs.len(&cx) && i < access.len(&cx) {
             let lhs = instr.lhs.at(&cx, i);
             let (member, t) = access.at(&cx, i);
-            if self.is_live(&mut cx, lhs) && !self.value_erased(&mut cx, lhs) && !self.the_plan(&mut cx).resident.contains(&cx, (self.label.copy(&cx), lhs)) {
+            if self.is_live(&cx, lhs) && !self.value_erased(&mut cx, lhs) && !self.the_plan(&cx).resident.contains(&cx, (self.label.copy(&cx), lhs)) {
                 let name = self.value_name(&mut cx, lhs);
                 // A pointer to a zero-size component is the pointer to the whole: they may share an address.
                 if pointer && self.erased(&mut cx, t) {
@@ -3265,10 +3263,10 @@ impl Backend['k] {
     fn convert(self, &mut cx: Domain!['k], expr: Str['k], dst: Type['k]) -> Str['k] {
         let name = match dst {
             Prim(n) => n,
-            _ => fail_text(&mut cx, Str::from_static(&mut cx, "internal error: a conversion to a type that is not primitive")),
+            _ => fail_text(Buffer!::new().put("internal error: a conversion to a type that is not primitive")),
         };
-        let wide = if C::is_pointer_sized(&mut cx, name) { "uintptr_t" } else { "uint64_t" };
-        match signed_suffix(&mut cx, name) {
+        let wide = if C::is_pointer_sized(&cx, name) { "uintptr_t" } else { "uint64_t" };
+        match signed_suffix(&cx, name) {
             Some(suffix) => return f"kur_dec_i{suffix}(({wide})({expr}))".write(&cx, Buffer!::new()).save(&mut cx),
             None => (),
         };
@@ -3283,23 +3281,23 @@ impl Backend['k] {
         let (sn, dn) = match self.shape(&mut cx, src) {
             Prim(x) => match self.shape(&mut cx, dst) {
                 Prim(y) => (x, y),
-                _ => fail_text(&mut cx, Str::from_static(&mut cx, "internal error: a float conversion to a type that is not primitive")),
+                _ => fail_text(Buffer!::new().put("internal error: a float conversion to a type that is not primitive")),
             },
-            _ => fail_text(&mut cx, Str::from_static(&mut cx, "internal error: a float conversion from a type that is not primitive")),
+            _ => fail_text(Buffer!::new().put("internal error: a float conversion from a type that is not primitive")),
         };
         let ct = c_prim(&mut cx, dn);
-        if C::is_float(&mut cx, dn) {
+        if C::is_float(&cx, dn) {
             return f"({ct}){expr}".write(&cx, Buffer!::new()).save(&mut cx);
         }
-        let signed = signed_suffix(&mut cx, dn).is_some();
-        let (low, high, limits) = if C::is_pointer_sized(&mut cx, dn) {
+        let signed = signed_suffix(&cx, dn).is_some();
+        let (low, high, limits) = if C::is_pointer_sized(&cx, dn) {
             // -2^(N-1), for the target's pointer width N.
             let low = Buffer!::new().put("(").write(&cx, c_prim(&mut cx, sn)).put(")INTPTR_MIN").save(&mut cx);
             let high = Buffer!::new().put(if signed { "-" } else { "-2 * " }).write(&cx, low).save(&mut cx);
             (low, high, Str::from_static(&mut cx, if signed { "INTPTR" } else { "UINTPTR" }))
         } else {
             let suffix = if sn.is(&cx, "f32") { "f" } else { "" };
-            let bits = C::integer_bits(&mut cx, dn);
+            let bits = C::integer_bits(&cx, dn);
             let low = Buffer!::new().put("-0x1p").put(((bits - 1u32) as u64)).put(suffix).save(&mut cx);
             let top = if signed { bits - 1u32 } else { bits };
             let high = Buffer!::new().put("0x1p").put((top as u64)).put(suffix).save(&mut cx);
@@ -3352,11 +3350,11 @@ impl Backend['k] {
         } else {
             // Layout belongs to C. Never silently truncate a source or leave a destination tail
             // uninitialized; exact size is a target obligation.
-            self.reinterpret(&mut cx, &mut lines, dst, expr);
+            self.reinterpret(&cx, &mut lines, dst, expr);
         }
     }
 
-    fn reinterpret(self, &mut cx: Domain!['k], &mut lines: Buffer!, dst: Str['k], expr: Str['k]) {
+    fn reinterpret(self, &cx: Domain!['k], &mut lines: Buffer!, dst: Str['k], expr: Str['k]) {
         line(&mut lines, Buffer!::new().put("_Static_assert(sizeof(").write(&cx, dst).put(") == sizeof(").write(&cx, expr)
             .put("), \"KURS cast requires equal representation sizes\");"));
         line(&mut lines, Buffer!::new().put("__builtin_memcpy(&").write(&cx, dst).put(", &").write(&cx, expr).put(", sizeof(").write(&cx, dst).put("));"));
@@ -3372,19 +3370,19 @@ impl Backend['k] {
         }
         let name = match t {
             Prim(n) => n,
-            _ => fail_text(&mut cx, Str::from_static(&mut cx, "internal error: a primitive operation on a value that is not primitive")),
+            _ => fail_text(Buffer!::new().put("internal error: a primitive operation on a value that is not primitive")),
         };
-        if !C::is_integer(&mut cx, name) || op.is(&cx, "eq") || op.is(&cx, "ne") || op.is(&cx, "lt") || op.is(&cx, "le") || op.is(&cx, "gt") || op.is(&cx, "ge") {
+        if !C::is_integer(&cx, name) || op.is(&cx, "eq") || op.is(&cx, "ne") || op.is(&cx, "lt") || op.is(&cx, "le") || op.is(&cx, "gt") || op.is(&cx, "ge") {
             line(&mut lines, Buffer!::new().write(&cx, dst).put(" = (").write(&cx, x).put(" ").write(&cx, c_op(&mut cx, op)).put(" ").write(&cx, y).put(");"));
             return ();
         }
         let ct = c_prim(&mut cx, name);
-        let suffix = signed_suffix(&mut cx, name);
+        let suffix = signed_suffix(&cx, name);
         let signed = suffix.is_some();
         // The arithmetic is done unsigned, in `wide`, of `bits` bits: 64, or a pointer's width for
         // `usize` and `isize`.
-        let pointer_sized = C::is_pointer_sized(&mut cx, name);
-        let width = C::integer_bits(&mut cx, name);
+        let pointer_sized = C::is_pointer_sized(&cx, name);
+        let width = C::integer_bits(&cx, name);
         let wide = if pointer_sized { Str::from_static(&mut cx, "uintptr_t") } else { Str::from_static(&mut cx, "uint64_t") };
         let wide_max = if pointer_sized { Str::from_static(&mut cx, "UINTPTR_MAX") } else { Str::from_static(&mut cx, "UINT64_MAX") };
         let bits = if pointer_sized { Str::from_static(&mut cx, "KUR_PTR_BITS") } else { Buffer!::new().put(width).save(&mut cx) };
@@ -3434,7 +3432,7 @@ impl Backend['k] {
         if callee.starts_with(&cx, Str::from_static(&mut cx, "%")) {
             let ret = match erase(&mut cx, self.type_of(&mut cx, callee), self.types) {
                 Fn(f) => f.ret.copy(&cx),
-                _ => fail_text(&mut cx, Str::from_static(&mut cx, "internal error: a call of a value that is not a function")),
+                _ => fail_text(Buffer!::new().put("internal error: a call of a value that is not a function")),
             };
             self.emit_call(&mut cx, &mut lines, instr, self.value_name(&mut cx, callee), ret, ArenaMap::new(&mut cx), instr.args.skip(&mut cx, 1usize), ArenaVec::new(&mut cx), ArenaVec::new(&mut cx));
         } else if self.program.externs.contains(&cx, callee) {
@@ -3471,7 +3469,7 @@ impl Backend['k] {
     fn lend_in_place(self, &mut cx: Domain!['k], &mut lines: Buffer!, instr: Instr['k], paths: ArenaVec[Str['k], 'k]) {
         let (adapter, fun) = match self.adapters.at(&cx, instr.args.at(&cx, 0usize)) {
             Some(found) => found,
-            None => fail_text(&mut cx, Str::from_static(&mut cx, "internal error: a lend in place of no adapter")),
+            None => fail_text(Buffer!::new().put("internal error: a lend in place of no adapter")),
         };
         let block = fun.blocks.at(&cx, 0usize);
         let inner = block.instrs.at(&cx, fun.locals.len(&cx));
@@ -3525,11 +3523,11 @@ impl Backend['k] {
     // The destruct after a lend in place: the call assigned the result, and each value handed back
     // lies in its place, or is copied out of it when it cannot be read there.
     fn handed_back(self, &mut cx: Domain!['k], &mut lines: Buffer!, instr: Instr['k], paths: ArenaVec[Str['k], 'k]) {
-        let plan = self.the_plan(&mut cx);
+        let plan = self.the_plan(&cx);
         let mut k = 0usize;
         while k < instr.lhs.len(&cx) && k < paths.len(&cx) {
             let name = instr.lhs.at(&cx, k);
-            if self.is_live(&mut cx, name) && !self.value_erased(&mut cx, name) && !plan.resident.contains(&cx, (self.label.copy(&cx), name)) {
+            if self.is_live(&cx, name) && !self.value_erased(&mut cx, name) && !plan.resident.contains(&cx, (self.label.copy(&cx), name)) {
                 let (expr, _ty) = self.place(&mut cx, paths.at(&cx, k));
                 line(&mut lines, Buffer!::new().write(&cx, self.value_name(&mut cx, name)).put(" = ").write(&cx, expr).put(";"));
             }
@@ -3544,10 +3542,10 @@ impl Backend['k] {
         let ty = self.type_operand(&mut cx, construct);
         let labels = match self.labels_of(&mut cx, ty) {
             Some(found) => found,
-            None => fail_text(&mut cx, Str::from_static(&mut cx, "internal error: a construction in place that is not a product")),
+            None => fail_text(Buffer!::new().put("internal error: a construction in place that is not a product")),
         };
         let rows = self.members(&mut cx, self.shape(&mut cx, ty));
-        let plan = self.the_plan(&mut cx);
+        let plan = self.the_plan(&cx);
         let label = self.label.copy(&cx);
         let mut k = 0usize;
         while k < rows.len(&cx) && k < construct.args.len(&cx) && k < labels.len(&cx) {
@@ -3586,18 +3584,18 @@ impl Backend['k] {
     // cgen.py).
     fn by_address(self, &mut cx: Domain!['k], &mut lines: Buffer!, arg: Str['k], args: ArenaVec[Str['k], 'k]) -> Str['k] {
         let expr = self.value_name(&mut cx, arg);
-        let path = self.the_plan(&mut cx).resident.get_or(&cx, (self.label.copy(&cx), arg), Str::from_static(&mut cx, ""));
+        let path = self.the_plan(&cx).resident.get_or(&cx, (self.label.copy(&cx), arg), Str::from_static(&mut cx, ""));
         let mut unsafe_spot = false;
         if path.starts_with(&cx, Str::from_static(&mut cx, "&")) {
             let mut g = 0usize;
             while !unsafe_spot && g < args.len(&cx) {
-                unsafe_spot = is_place(&mut cx, args.at(&cx, g)) && overlap(&mut cx, args.at(&cx, g), path);
+                unsafe_spot = is_place(&mut cx, args.at(&cx, g)) && overlap(&cx, args.at(&cx, g), path);
                 g = g + 1usize;
             }
             let out_paths = self.out_paths.copy(&cx);
             let mut q = 0usize;
             while !unsafe_spot && q < out_paths.len(&cx) {
-                unsafe_spot = overlap(&mut cx, out_paths.at(&cx, q), path);
+                unsafe_spot = overlap(&cx, out_paths.at(&cx, q), path);
                 q = q + 1usize;
             }
         }
@@ -3616,9 +3614,9 @@ impl Backend['k] {
         let name = instr.lhs.at(&cx, 0usize);
         let label = self.label.copy(&cx);
         let result = subst(&mut cx, ret, sub, self.counter);
-        let live = !self.erased(&mut cx, result) && self.is_live(&mut cx, name);
+        let live = !self.erased(&mut cx, result) && self.is_live(&cx, name);
         let dst = if live { self.value_name(&mut cx, name) } else { Str::from_static(&mut cx, "") };
-        let homed = if live && self.the_plan(&mut cx).made_home.contains(&cx, (label, name)) { self.away(&mut cx, name) } else { ArenaVec::new(&mut cx) };
+        let homed = if live && self.the_plan(&cx).made_home.contains(&cx, (label, name)) { self.away(&mut cx, name) } else { ArenaVec::new(&mut cx) };
         let members = if outs.is_empty(&cx) { ArenaVec::new(&mut cx) } else { self.members(&mut cx, self.shape(&mut cx, result)) };
         let current = self.symbol.copy(&cx);
         let own_ks = if self.returning.copy(&cx) { self.outs.at(&cx, current) } else { ArenaVec::new(&mut cx) };
@@ -3632,7 +3630,7 @@ impl Backend['k] {
                 Some(i) => if i < own.len(&cx) { Option::Some.(own.at(&cx, i)) } else { Option::None },
                 None => Option::None,
             };
-            match home_of(&mut cx, homed, k) {
+            match home_of(&cx, homed, k) {
                 Some(path) => {
                     let (expr, _ty) = self.place(&mut cx, path);
                     pointers.push(&mut cx, Buffer!::new().put("&").write(&cx, expr).save(&mut cx));
@@ -3641,7 +3639,7 @@ impl Backend['k] {
                 None => if self.passes_own(&mut cx, mine, result, k) {
                     let (_ctype, cname) = match mine {
                         Some(pointee) => pointee,
-                        None => fail_text(&mut cx, Str::from_static(&mut cx, "internal error: no out pointer")),
+                        None => fail_text(Buffer!::new().put("internal error: no out pointer")),
                     };
                     pointers.push(&mut cx, cname);
                     let added = self.at_out.copy(&cx).insert(&mut cx, (label, name, k));
@@ -3727,14 +3725,14 @@ impl Backend['k] {
     fn element(self, &mut cx: Domain!['k], ty: Type['k], k: usize) -> Type['k] {
         match self.shape(&mut cx, ty) {
             Tuple(elems) => elems.at(&cx, k),
-            _ => fail_text(&mut cx, Str::from_static(&mut cx, "internal error: an element of a type that is not a tuple")),
+            _ => fail_text(Buffer!::new().put("internal error: an element of a type that is not a tuple")),
         }
     }
 
     fn atomic(self, &mut cx: Domain!['k], &mut lines: Buffer!, instr: Instr['k], dst: Option[Str['k]]) {
         let order = match instr.lit {
             Some(o) => o,
-            None => fail_text(&mut cx, Str::from_static(&mut cx, "internal error: an atomic operation without its ordering")),
+            None => fail_text(Buffer!::new().put("internal error: an atomic operation without its ordering")),
         };
         let d = match dst {
             Some(t) => t,
@@ -3742,7 +3740,7 @@ impl Backend['k] {
         };
         let kind = match C::atomic_kind(&mut cx, instr.op) {
             Some(k) => k,
-            None => fail_text(&mut cx, Str::from_static(&mut cx, "internal error: not an atomic operation")),
+            None => fail_text(Buffer!::new().put("internal error: not an atomic operation")),
         };
         let args: ArenaVec[Str['k], 'k] = ArenaVec::new(&mut cx);
         let mut i = 0usize;
@@ -3751,14 +3749,14 @@ impl Backend['k] {
             i = i + 1usize;
         }
         if !kind.is(&cx, "fence") {
-            let item = self.shape(&mut cx, self.pointee(&mut cx, self.type_of(&mut cx, instr.args.at(&cx, 0usize))));
+            let item = self.shape(&mut cx, self.pointee(&cx, self.type_of(&mut cx, instr.args.at(&cx, 0usize))));
             let (integer, transfer) = match item {
-                Prim(n) => (C::is_integer(&mut cx, n), n.is(&cx, "bool")),
+                Prim(n) => (C::is_integer(&cx, n), n.is(&cx, "bool")),
                 Ptr(_inner) => (false, true),
                 _ => (false, false),
             };
             if !integer && (kind.starts_with(&cx, Str::from_static(&mut cx, "fetch_")) || !transfer) {
-                fail_at(&mut cx, f"backend atomic {kind} does not support this pointee type; fetch operations require integers, transfers require integers, bool or raw pointers".write(&cx, Buffer!::new()).save(&mut cx), instr.pos);
+                fail_at(f"backend atomic {kind} does not support this pointee type; fetch operations require integers, transfers require integers, bool or raw pointers".write(&cx, Buffer!::new()), instr.pos);
             }
         }
         if kind.is(&cx, "fence") {
@@ -3788,9 +3786,9 @@ impl Backend['k] {
         let t = match instr.ty {
             Some(ty) => match self.substitute_type(&mut cx, ty) {
                 Foreach(f) => f,
-                _ => fail_text(&mut cx, Str::from_static(&mut cx, "internal error: a foreach of a type that is not a transform")),
+                _ => fail_text(Buffer!::new().put("internal error: a foreach of a type that is not a transform")),
             },
-            None => fail_text(&mut cx, Str::from_static(&mut cx, "internal error: a foreach without its type")),
+            None => fail_text(Buffer!::new().put("internal error: a foreach without its type")),
         };
         let operand = self.type_of(&mut cx, instr.args.at(&cx, 0usize));
         let mapped = mapped_operand(operand);
@@ -3804,7 +3802,7 @@ impl Backend['k] {
             o = o + 1usize;
         }
         if mapper.params.len(&cx) != 1usize + own.len(&cx) {
-            fail_at(&mut cx, Str::from_static(&mut cx, "foreach mapper parameter partition disagrees"), instr.pos);
+            fail_at(Buffer!::new().put("foreach mapper parameter partition disagrees"), instr.pos);
         }
         // A captured value the mapper takes by pointer (an aggregate of more than four words, as
         // `request` decides for its parameter of that type) is passed by its address.
@@ -3854,7 +3852,7 @@ impl Backend['k] {
                 Enum(_variants) => {
                     let results = match out_shape {
                         Enum(variants) => variants,
-                        _ => fail_text(&mut cx, Str::from_static(&mut cx, "internal error: a foreach over an enum that makes no enum")),
+                        _ => fail_text(Buffer!::new().put("internal error: a foreach over an enum that makes no enum")),
                     };
                     // A sum is traversed by value only: a pointer source points to a product or an array.
                     let source_type = self.type_of(&mut cx, instr.args.at(&cx, 0usize));
@@ -3971,7 +3969,7 @@ impl Backend['k] {
 
     // Assigns parameters with storage, or returns the value passed to a return join.
     fn edge(self, &mut cx: Domain!['k], &mut lines: Buffer!, edge: Edge['k], payload: Option[Str['k]], source: Str['k], indent: Str['k]) {
-        let plan = self.the_plan(&mut cx);
+        let plan = self.the_plan(&cx);
         let target = self.blocks.copy(&cx).at(&cx, edge.target);
         let skip = if payload.is_some() { 1usize } else { 0usize };
         match plan.return_index.get(&cx, target.label) {
@@ -4006,7 +4004,7 @@ impl Backend['k] {
                             let mut k = 0usize;
                             while k < rows.len(&cx) {
                                 let (member, mt) = rows.at(&cx, k);
-                                match home_of(&mut cx, homed, k) {
+                                match home_of(&cx, homed, k) {
                                     Some(path) => if !made {
                                         homes.push(&mut cx, (path, f"{value}.{member}".write(&cx, Buffer!::new()).save(&mut cx)));
                                     },
@@ -4129,7 +4127,7 @@ impl Backend['k] {
     // ----------------------------------------------------------------- tail calls --
 
     // The position of `name` among the entry block's parameters.
-    fn param_index(self, &mut cx: Domain!['k], name: Str['k]) -> Option[usize] {
+    fn param_index(self, &cx: Domain!['k], name: Str['k]) -> Option[usize] {
         self.params.copy(&cx).index_of(&cx, name)
     }
 
@@ -4164,7 +4162,7 @@ impl Backend['k] {
         while g < args.len(&cx) {
             let arg = args.at(&cx, g);
             if arg.starts_with(&cx, Str::from_static(&mut cx, "&")) && !arg.starts_with(&cx, Str::from_static(&mut cx, "&*"))
-                && self.param_index(&mut cx, root(&mut cx, arg)).is_none() {
+                && self.param_index(&cx, root(&mut cx, arg)).is_none() {
                 return false;
             }
             g = g + 1usize;
@@ -4172,7 +4170,7 @@ impl Backend['k] {
         let symbol = self.request(&mut cx, key, fun, sub);
         let current = self.symbol.copy(&cx);
         if symbol.eq(&cx, current) {
-            let plan = self.the_plan(&mut cx);
+            let plan = self.the_plan(&cx);
             let entry = fun.blocks.at(&cx, 0usize);
             let (_ret, _noreturn, cparams) = self.heads.at(&cx, current);
             let moves: ArenaVec[Move['k], 'k] = ArenaVec::new(&mut cx);
@@ -4186,7 +4184,7 @@ impl Backend['k] {
                     let added = self.looping.insert(&mut cx, current);
                     let base = if arg.starts_with(&cx, Str::from_static(&mut cx, "&*")) { self.value_name(&mut cx, arg.skip(2usize)) } else { self.cname(&mut cx, entry.label, root(&mut cx, arg)) };
                     moves.push(&mut cx, Move.{ dst: self.cname(&mut cx, entry.label, binding.name), ty: binding.ty, place: true, value: self.operand(&mut cx, arg), base });
-                } else if !place && plan.is_live(&mut cx, entry.label, binding.name) {
+                } else if !place && plan.is_live(&cx, entry.label, binding.name) {
                     moves.push(&mut cx, Move.{ dst: self.cname(&mut cx, entry.label, binding.name), ty: binding.ty, place: false, value: self.value_name(&mut cx, arg), base: self.value_base(&mut cx, arg) });
                 }
                 p = p + 1usize;
@@ -4232,7 +4230,7 @@ impl Backend['k] {
             }
             c = c + 1usize;
         }
-        if !same || self.the_plan(&mut cx).has_alloca(&mut cx) || !scalar {
+        if !same || self.the_plan(&cx).has_alloca(&cx) || !scalar {
             return false;
         }
         line(&mut lines, Buffer!::new().put("KUR_MUSTTAIL return ").write(&cx, symbol).put("(").write(&cx, self.operands(&mut cx, &mut lines, args, ArenaVec::new(&mut cx))).put(");"));
@@ -4249,7 +4247,7 @@ fn wrap(&mut cx: Domain!['k], expr: Str['k], suffix: Option[Str['k]], ct: Str['k
 }
 
 forall 'k.
-fn last_member(&mut cx: Domain!['k], members: ArenaVec[Member['k], 'k], name: Str['k]) -> Type['k] {
+fn last_member(&cx: Domain!['k], members: ArenaVec[Member['k], 'k], name: Str['k]) -> Type['k] {
     let mut found: Option[Type['k]] = Option::None;
     let mut i = 0usize;
     while i < members.len(&cx) {
@@ -4260,7 +4258,7 @@ fn last_member(&mut cx: Domain!['k], members: ArenaVec[Member['k], 'k], name: St
     }
     match found {
         Some(t) => t,
-        None => fail_text(&mut cx, Str::from_static(&mut cx, "internal error: no such variant")),
+        None => fail_text(Buffer!::new().put("internal error: no such variant")),
     }
 }
 
@@ -4284,7 +4282,7 @@ exposed struct Walk {
 forall 'k.
 impl Walk['k] {
     fn apply(self, &mut cx: Domain!['k], row: Row['k], component: Str['k]) -> Str['k] {
-        let bound = self.backend.types.binding(&mut cx, self.t, row.item);
+        let bound = self.backend.types.binding(&cx, self.t, row.item);
         // What the mapper is given: the source's component, or the mapped operand's at this row.
         let given = match self.mapped {
             Some(o) => mapped_component(&mut cx, o, bound, self.backend.counter),
@@ -4336,7 +4334,7 @@ fn emit_c(&mut cx: Domain!['k], program: Program['k], typed: ArenaMap[FunKey['k]
 
 // The place path or out pointer `away` sends component `k` to (`Backend::away`).
 forall 'k.
-fn home_of(&mut cx: Domain!['k], away: ArenaVec[(usize, Str['k]), 'k], k: usize) -> Option[Str['k]] {
+fn home_of(&cx: Domain!['k], away: ArenaVec[(usize, Str['k]), 'k], k: usize) -> Option[Str['k]] {
     let mut i = 0usize;
     while i < away.len(&cx) {
         let (at, target) = away.at(&cx, i);
@@ -4362,7 +4360,7 @@ fn read_at(&mut cx: Domain!['k], reads: ArenaMap[Str['k], ArenaVec[usize, 'k], '
 }
 
 forall 'k.
-fn reads_once(&mut cx: Domain!['k], reads: ArenaMap[Str['k], ArenaVec[usize, 'k], 'k], name: Str['k]) -> bool {
+fn reads_once(&cx: Domain!['k], reads: ArenaMap[Str['k], ArenaVec[usize, 'k], 'k], name: Str['k]) -> bool {
     match reads.get(&cx, name) {
         Some(found) => found.len(&cx) == 1usize,
         None => false,
@@ -4397,7 +4395,7 @@ fn apart(&mut cx: Domain!['k], empty: ArenaSet[Str['k], 'k], local: Str['k], pat
     let mut m = 0usize;
     while m < empty.positions(&cx) {
         match empty.key_at(&cx, m) {
-            Some(e) => if prefix(&mut cx, e, local) || prefix(&mut cx, e, path) {
+            Some(e) => if prefix(&cx, e, local) || prefix(&cx, e, path) {
                 return true;
             },
             None => (),

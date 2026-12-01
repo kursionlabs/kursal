@@ -78,7 +78,7 @@ fn root_of(&mut cx: Domain!['k], path: Str['k]) -> Str['k] {
 }
 
 forall 'k.
-fn last_segment(&mut cx: Domain!['k], path: Str['k]) -> Str['k] {
+fn last_segment(&cx: Domain!['k], path: Str['k]) -> Str['k] {
     match path.rfind_byte(&cx, b'.') {
         Some(at) => path.skip(at + 1usize),
         None => path,
@@ -92,12 +92,12 @@ fn child_of(&mut cx: Domain!['k], path: Str['k], label: Str['k]) -> Str['k] {
 
 // Whether `path` lies under `parent`: `parent` and a `.` begin it.
 forall 'k.
-fn under(&mut cx: Domain!['k], path: Str['k], parent: Str['k]) -> bool {
+fn under(&cx: Domain!['k], path: Str['k], parent: Str['k]) -> bool {
     path.len() > parent.len() && path.starts_with(&cx, parent) && path.byte_or_zero(&cx, parent.len()) == b'.'
 }
 
 forall 'k.
-fn parent_of(&mut cx: Domain!['k], path: Str['k]) -> Str['k] {
+fn parent_of(&cx: Domain!['k], path: Str['k]) -> Str['k] {
     match path.rfind_byte(&cx, b'.') {
         Some(at) => path.slice(0usize, at),
         None => path,
@@ -123,22 +123,22 @@ impl Promotion['k] {
     }
 
     fn unsupported(self, &mut cx: Domain!['k], path: Str['k]) -> ! {
-        self.r.fail(&mut cx, Buffer!::new().put("frontend limitation: locally branded value '").write(&cx, place_name(&mut cx, path))
-            .put("' requires structural SSA lowering; pass it by value to a generic function").save(&mut cx), self.fun.pos)
+        self.r.fail(&cx, Buffer!::new().put("frontend limitation: locally branded value '").write(&cx, place_name(&mut cx, path))
+            .put("' requires structural SSA lowering; pass it by value to a generic function"), self.fun.pos)
     }
 
     fn expose(self, &mut cx: Domain!['k], path: Str['k]) {
         if self.path_types.contains(&cx, path) {
             return;
         }
-        let parent = parent_of(&mut cx, path);
+        let parent = parent_of(&cx, path);
         self.expose(&mut cx, parent);
         if !self.shapes.contains(&cx, parent) {
             let fields: ArenaVec[Binding['k], 'k] = ArenaVec::new(&mut cx);
             let shape = self.types.shape(&mut cx, self.path_types.at(&cx, parent), self.fun.home);
             match shape {
                 Enum(variants) => {
-                    let label = last_segment(&mut cx, path);
+                    let label = last_segment(&cx, path);
                     let mut k = 0usize;
                     while k < variants.len(&cx) {
                         if variants.at(&cx, k).name.eq(&cx, label) {
@@ -216,7 +216,7 @@ impl Promotion['k] {
                 let mut q = 0usize;
                 while q < refined.positions(&cx) {
                     match refined.key_at(&cx, q) {
-                        Some(other) => if under(&mut cx, path, other) {
+                        Some(other) => if under(&cx, path, other) {
                             nested = true;
                         },
                         None => (),
@@ -317,11 +317,11 @@ impl Promotion['k] {
         }
     }
 
-    fn under_sum(self, &mut cx: Domain!['k], path: Str['k]) -> bool {
+    fn under_sum(self, &cx: Domain!['k], path: Str['k]) -> bool {
         let mut k = 0usize;
         while k < self.sums.positions(&cx) {
             match self.sums.key_at(&cx, k) {
-                Some(q) => if under(&mut cx, path, q) {
+                Some(q) => if under(&cx, path, q) {
                     return true;
                 },
                 None => (),
@@ -342,7 +342,7 @@ impl Promotion['k] {
     fn read(self, &mut cx: Domain!['k], w: Rewrite['k], path: Str['k]) -> Str['k] {
         match w.contents.get(&cx, path) {
             Some(v) => v,
-            None => self.r.fail(&mut cx, Buffer!::new().put("locally branded value '").write(&cx, place_name(&mut cx, path)).put("' is unavailable").save(&mut cx), self.fun.pos),
+            None => self.r.fail(&cx, Buffer!::new().put("locally branded value '").write(&cx, place_name(&mut cx, path)).put("' is unavailable"), self.fun.pos),
         }
     }
 
@@ -454,13 +454,13 @@ impl Promotion['k] {
             }
             let method = match found {
                 Some(x) => x,
-                None => self.r.fail(&mut cx, Str::from_static(&mut cx, "internal error: an unknown trait method"), ins.pos),
+                None => self.r.fail(&cx, Buffer!::new().put("internal error: an unknown trait method"), ins.pos),
             };
             (t.params, method.ptypes)
         } else if indirect {
             return match self.value_types.at(&cx, callee) {
                 Fn(f) => f.params,
-                _ => self.r.fail(&mut cx, Str::from_static(&mut cx, "internal error: an indirect callee is not a function"), ins.pos),
+                _ => self.r.fail(&cx, Buffer!::new().put("internal error: an indirect callee is not a function"), ins.pos),
             };
         } else {
             match program.externs.get(&cx, callee) {
@@ -517,8 +517,8 @@ impl Promotion['k] {
             let mut j = k + 1usize;
             while j < paths.len(&cx) {
                 let (b, q) = paths.at(&cx, j);
-                if overlap(&mut cx, p, q) && !(shared.contains(&cx, a) && shared.contains(&cx, b)) {
-                    self.r.fail(&mut cx, Str::from_static(&mut cx, "lent places overlap"), ins.pos);
+                if overlap(&cx, p, q) && !(shared.contains(&cx, a) && shared.contains(&cx, b)) {
+                    self.r.fail(&cx, Buffer!::new().put("lent places overlap"), ins.pos);
                 }
                 j = j + 1usize;
             }
@@ -847,7 +847,7 @@ fn promote_locals(&mut cx: Domain!['k], fun: Fun['k], types: Types['k], params: 
     let paths = p.path_types.keys(&mut cx);
     i = 0usize;
     while i < paths.len(&cx) {
-        if !p.shapes.contains(&cx, paths.at(&cx, i)) && !p.under_sum(&mut cx, paths.at(&cx, i)) {
+        if !p.shapes.contains(&cx, paths.at(&cx, i)) && !p.under_sum(&cx, paths.at(&cx, i)) {
             leaves.insert(&mut cx, paths.at(&cx, i), p.path_types.at(&cx, paths.at(&cx, i)));
         }
         i = i + 1usize;
@@ -880,7 +880,7 @@ fn promote_locals(&mut cx: Domain!['k], fun: Fun['k], types: Types['k], params: 
             let mut k = 0usize;
             while k < leaf_paths.len(&cx) {
                 let leaf = leaf_paths.at(&cx, k);
-                if !ancestor_in(&mut cx, empty, leaf) {
+                if !ancestor_in(&cx, empty, leaf) {
                     let v = p.fresh(&mut cx);
                     contents.insert(&mut cx, leaf, v);
                 }

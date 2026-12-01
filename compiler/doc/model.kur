@@ -135,7 +135,7 @@ fn read_source(&mut cx: Domain!['k], r: Resolver['k], home: ModuleId['k]) -> Sou
     let file = package.files.at(&cx, home);
     let text = match read_to_arena(&mut cx, file) {
         Ok(bytes) => bytes,
-        Err(_) => package::support::base::fail(&mut cx, Buffer!::new().put("cannot read ").write(&cx, file).save(&mut cx)),
+        Err(_) => package::support::base::fail(Buffer!::new().put("cannot read ").write(&cx, file)),
     };
     let lines: ArenaVec[usize, 'k] = ArenaVec::one(&mut cx, 0usize);
     let mut at = 0usize;
@@ -169,7 +169,7 @@ fn source(&mut cx: Domain!['k], g: Gen['k], home: ModuleId['k]) -> Source['k] {
 
 // The offset of the first byte of a line, numbered from 1; the end of the text past its last line.
 forall 'k.
-fn line_start(&mut cx: Domain!['k], src: Source['k], line: u32) -> usize {
+fn line_start(&cx: Domain!['k], src: Source['k], line: u32) -> usize {
     if line == 0u32 { return 0usize; }
     match src.lines.get(&cx, (line - 1u32) as usize) {
         Some(at) => at,
@@ -179,19 +179,19 @@ fn line_start(&mut cx: Domain!['k], src: Source['k], line: u32) -> usize {
 
 // A line without its newline and surrounding whitespace.
 forall 'k.
-fn line_text(&mut cx: Domain!['k], src: Source['k], line: u32) -> Str['k] {
-    let start = line_start(&mut cx, src, line);
-    let end = line_start(&mut cx, src, line + 1u32);
+fn line_text(&cx: Domain!['k], src: Source['k], line: u32) -> Str['k] {
+    let start = line_start(&cx, src, line);
+    let end = line_start(&cx, src, line + 1u32);
     src.text.slice(start, end).trim(&cx)
 }
 
 forall 'k.
-fn offset(&mut cx: Domain!['k], src: Source['k], pos: S::Pos) -> usize {
-    line_start(&mut cx, src, pos.line) + (pos.col as usize) - 1usize
+fn offset(&cx: Domain!['k], src: Source['k], pos: S::Pos) -> usize {
+    line_start(&cx, src, pos.line) + (pos.col as usize) - 1usize
 }
 
 forall 'k.
-fn named(&mut cx: Domain!['k], r: Resolver['k], id: u32) -> Option[NameRef['k]] {
+fn named(&cx: Domain!['k], r: Resolver['k], id: u32) -> Option[NameRef['k]] {
     r.refs.get(&cx, id)
 }
 
@@ -202,7 +202,7 @@ fn impl_owner(&mut cx: Domain!['k], r: Resolver['k], block: S::Impl['k]) -> Opti
         Name(t) => t,
         _ => return Option::None,
     };
-    match named(&mut cx, r, t.id) {
+    match named(&cx, r, t.id) {
         // an impl written through a type alias gives methods to the type it stands for
         Some(found) => match found {
             Decl(d) => if d.kind.is(&cx, "alias") {
@@ -228,7 +228,7 @@ forall 'k.
 fn head_mentions(&mut cx: Domain!['k], r: Resolver['k], t: S::Type['k], types: ArenaVec[u32, 'k], prims: ArenaVec[Str['k], 'k]) {
     match t {
         Name(n) => {
-            match named(&mut cx, r, n.id) {
+            match named(&cx, r, n.id) {
                 Some(found) => match found {
                     Decl(d) => if !types.contains(&cx, d.id) { types.push(&mut cx, d.id); },
                     Prim(name) => if !prims.contains(&cx, name) { prims.push(&mut cx, name); },
@@ -335,7 +335,7 @@ fn canonical(&mut cx: Domain!['k], out: Buffer!, t: S::Type['k]) -> Buffer! {
 // What an instance is of, as its source spells it: `Ord[u8, u8]` for `instance Ord[u8, u8] {`.
 forall 'k.
 fn instance_head(&mut cx: Domain!['k], src: Source['k], pos: S::Pos) -> Str['k] {
-    let text = line_text(&mut cx, src, pos.line);
+    let text = line_text(&cx, src, pos.line);
     let start = match text.find(&cx, lit(&mut cx, "instance "), 0usize) {
         Some(n) => n + 9usize,
         None => 0usize,
@@ -400,7 +400,7 @@ fn build(&mut cx: Domain!['k], r: Resolver['k]) -> Gen['k] {
         let mut trait_decl = Option::None;
         match decl.ty {
             Name(t) => {
-                match named(&mut cx, r, t.id) {
+                match named(&cx, r, t.id) {
                     Some(found) => match found {
                         Decl(d) => { trait_decl = Option::Some.(d); },
                         _ => (),
@@ -415,7 +415,7 @@ fn build(&mut cx: Domain!['k], r: Resolver['k]) -> Gen['k] {
             },
             _ => (),
         }
-        let anchor = encode(&mut cx, Buffer!::new().put("instance."), canonical(&mut cx, Buffer!::new(), decl.ty).save(&mut cx)).save(&mut cx);
+        let anchor = encode(&cx, Buffer!::new().put("instance."), canonical(&mut cx, Buffer!::new(), decl.ty).save(&mut cx)).save(&mut cx);
         g.instances.push(&mut cx, Inst.{ home, decl, head: instance_head(&mut cx, source(&mut cx, g, home), decl.pos), anchor, trait_decl, types, prims });
         n = n + 1usize;
     }
@@ -425,14 +425,14 @@ fn build(&mut cx: Domain!['k], r: Resolver['k]) -> Gen['k] {
 // The location of module `actual` that pages of package `view` link to: the shortest path `view`
 // exposes it at, else the shortest its own package does, else any.
 forall 'k.
-fn loc_of(&mut cx: Domain!['k], g: Gen['k], view: usize, actual: ModuleId['k]) -> Option[Loc['k]] {
+fn loc_of(&cx: Domain!['k], g: Gen['k], view: usize, actual: ModuleId['k]) -> Option[Loc['k]] {
     let found = match g.by_actual.get(&cx, actual) {
         Some(list) => list,
         None => return Option::None,
     };
-    match best(&mut cx, g, found, view) {
+    match best(&cx, g, found, view) {
         Some(l) => Option::Some.(l),
-        None => match best(&mut cx, g, found, actual.package) {
+        None => match best(&cx, g, found, actual.package) {
             Some(l) => Option::Some.(l),
             None => Option::Some.(g.locs.at(&cx, found.at(&cx, 0usize))),
         },
@@ -440,7 +440,7 @@ fn loc_of(&mut cx: Domain!['k], g: Gen['k], view: usize, actual: ModuleId['k]) -
 }
 
 forall 'k.
-fn best(&mut cx: Domain!['k], g: Gen['k], found: ArenaVec[usize, 'k], view: usize) -> Option[Loc['k]] {
+fn best(&cx: Domain!['k], g: Gen['k], found: ArenaVec[usize, 'k], view: usize) -> Option[Loc['k]] {
     let mut chosen = Option::None;
     let mut i = 0usize;
     while i < found.len(&cx) {
@@ -448,7 +448,7 @@ fn best(&mut cx: Domain!['k], g: Gen['k], found: ArenaVec[usize, 'k], view: usiz
         if l.package == view {
             chosen = match chosen {
                 None => Option::Some.(l),
-                Some(c) => if shorter(&mut cx, l, c) { Option::Some.(l) } else { Option::Some.(c) },
+                Some(c) => if shorter(&cx, l, c) { Option::Some.(l) } else { Option::Some.(c) },
             };
         }
         i = i + 1usize;
@@ -457,7 +457,7 @@ fn best(&mut cx: Domain!['k], g: Gen['k], found: ArenaVec[usize, 'k], view: usiz
 }
 
 forall 'k.
-fn shorter(&mut cx: Domain!['k], a: Loc['k], b: Loc['k]) -> bool {
+fn shorter(&cx: Domain!['k], a: Loc['k], b: Loc['k]) -> bool {
     let n = a.path.len(&cx);
     let m = b.path.len(&cx);
     if n != m { return n < m; }
@@ -479,7 +479,7 @@ fn page_kind(&mut cx: Domain!['k], d: Decl['k]) -> Str['k] {
 // The page of a type or trait under a module location: `/std/io/struct.File~.html`.
 forall 'k.
 fn item_url(&mut cx: Domain!['k], l: Loc['k], kind: Str['k], name: Str['k]) -> Str['k] {
-    encode(&mut cx, Buffer!::new().write(&cx, l.url).write(&cx, kind).put("."), name).put(".html").save(&mut cx)
+    encode(&cx, Buffer!::new().write(&cx, l.url).write(&cx, kind).put("."), name).put(".html").save(&mut cx)
 }
 
 // The page of type or trait `d` that pages of package `view` link to, if it has one.
@@ -487,7 +487,7 @@ forall 'k.
 fn decl_url(&mut cx: Domain!['k], g: Gen['k], view: usize, d: Decl['k]) -> Option[Str['k]] {
     let kind = page_kind(&mut cx, d);
     if kind.is_empty() { return Option::None; }
-    match loc_of(&mut cx, g, view, d.home) {
+    match loc_of(&cx, g, view, d.home) {
         Some(l) => Option::Some.(item_url(&mut cx, l, kind, d.name)),
         None => Option::None,
     }
@@ -497,7 +497,7 @@ forall 'k.
 fn mention_type(&mut cx: Domain!['k], g: Gen['k], out: ArenaVec[Mention['k], 'k], t: S::Type['k]) {
     match t {
         Name(n) => {
-            match named(&mut cx, g.r, n.id) {
+            match named(&cx, g.r, n.id) {
                 Some(found) => match found {
                     Decl(d) => out.push(&mut cx, Mention.{ pos: n.pos, path: n.path, decl: d }),
                     _ => (),
@@ -556,7 +556,7 @@ fn mention_forall(&mut cx: Domain!['k], g: Gen['k], out: ArenaVec[Mention['k], '
             let mut i = 0usize;
             while i < f.premises.len(&cx) {
                 let premise = f.premises.at(&cx, i);
-                match named(&mut cx, g.r, premise.args.id) {
+                match named(&cx, g.r, premise.args.id) {
                     Some(found) => match found {
                         Decl(d) => out.push(&mut cx, Mention.{ pos: premise.pos, path: premise.trait_path, decl: d }),
                         _ => (),
@@ -632,7 +632,7 @@ fn mentions(&mut cx: Domain!['k], g: Gen['k], it: S::Item['k]) -> ArenaVec[Menti
             mention_forall(&mut cx, g, out, d.quantifier);
             match d.ty {
                 Name(t) => {
-                    match named(&mut cx, g.r, t.id) {
+                    match named(&cx, g.r, t.id) {
                         Some(found) => match found {
                             Decl(trait_decl) => out.push(&mut cx, Mention.{ pos: t.pos, path: t.path, decl: trait_decl }),
                             _ => (),
@@ -658,7 +658,7 @@ fn links(&mut cx: Domain!['k], g: Gen['k], view: usize, page: Str['k], src: Sour
     let mut i = 0usize;
     while i < found.len(&cx) {
         let m = found.at(&cx, i);
-        let at = offset(&mut cx, src, m.pos);
+        let at = offset(&cx, src, m.pos);
         let spelled = m.path.join(&mut cx, "::");
         if at >= start && at + spelled.len() <= end && src.text.slice(at, at + spelled.len()).eq(&cx, spelled) {
             match decl_url(&mut cx, g, view, m.decl) {
