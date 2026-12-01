@@ -40,7 +40,7 @@ use alloc::heap::{HeapAllocator, checked_add, checked_mul};
 use core::process::trap;
 use core::cap::{Access, Exclusive!, Reads};
 use core::cmp::Order;
-use core::hash::{HashIn, HashState};
+use core::hash::{Eq, Hash, HashState};
 use core::mem::{Ref, alignof, sizeof};
 use core::option::Option;
 use core::str::Str;
@@ -348,8 +348,8 @@ impl ArenaVec[T, 'k] {
     }
 
     /// The first element, or `None` when empty.
-    forall C, R where Access[C -> 'k, R], Reads[C -> 'k].
-    fn first(self, &mut cx: C) -> Option[T] {
+    forall C where Reads[C -> 'k].
+    fn first(self, &cx: C) -> Option[T] {
         self.get(&cx, 0usize)
     }
 
@@ -721,53 +721,71 @@ impl ArenaVec[T, 'k] {
     }
 }
 
-// Elements compared as keys are, through `HashIn` under the context.
+// Elements compared as keys are, through `Eq` under the context.
 forall T, 'k where Copy[T], Sized[T].
 impl ArenaVec[T, 'k] {
     /// The index of the first element equal to `value`.
-    forall C, R where Access[C -> 'k, R], HashIn[T, C], Reads[C -> 'k].
-    fn index_of(self, &mut cx: C, value: T) -> Option[usize] {
-        self.position(&mut cx, |&mut c, x| HashIn[T, C]::eq_in(&mut c, x, value))
+    forall C where Eq[T, T, C], Reads[C -> 'k].
+    fn index_of(self, &cx: C, value: T) -> Option[usize] {
+        let n = self.len(&cx);
+        let mut i = 0usize;
+        let mut found = Option::None;
+        while found.is_none() && i < n {
+            let x = self.at(&cx, i);
+            if Eq[T, T, C]::eq(&cx, &x, &value) {
+                found = Option::Some.(i);
+            }
+            i = i + 1usize;
+        }
+        found
     }
 
     /// Whether some element equals `value`.
-    forall C, R where Access[C -> 'k, R], HashIn[T, C], Reads[C -> 'k].
-    fn contains(self, &mut cx: C, value: T) -> bool {
-        self.index_of(&mut cx, value).is_some()
+    forall C where Eq[T, T, C], Reads[C -> 'k].
+    fn contains(self, &cx: C, value: T) -> bool {
+        self.index_of(&cx, value).is_some()
     }
 
     /// Whether `other` has the same length, and equal elements in the same
-    /// order.
-    forall C, R where Access[C -> 'k, R], HashIn[T, C], Reads[C -> 'k].
-    fn eq(self, &mut cx: C, other: ArenaVec[T, 'k]) -> bool {
+    /// order (`Eq`); the `Eq` instance below is this.
+    forall C where Eq[T, T, C], Reads[C -> 'k].
+    fn eq(self, &cx: C, other: ArenaVec[T, 'k]) -> bool {
         let n = self.len(&cx);
         let mut same = n == other.len(&cx);
         let mut i = 0usize;
         while same && i < n {
-            same = HashIn[T, C]::eq_in(&mut cx, self.at(&cx, i), other.at(&cx, i));
+            let x = self.at(&cx, i);
+            let y = other.at(&cx, i);
+            same = Eq[T, T, C]::eq(&cx, &x, &y);
             i = i + 1usize;
         }
         same
     }
 }
 
-/// A vec as a key, hashed and compared element by element under the
-/// domain's context.
-forall T, 'k where Copy[T], Sized[T], HashIn[T, Domain!['k]].
-instance HashIn[ArenaVec[T, 'k], Domain!['k]] {
-    fn hash_in(&mut cx: Domain!['k], key: ArenaVec[T, 'k], state: HashState) -> HashState {
+/// A vec as a key, hashed element by element under a context that reads
+/// its domain.
+forall T, 'k, C where Copy[T], Sized[T], Hash[T, C], Reads[C -> 'k].
+instance Hash[ArenaVec[T, 'k], C] {
+    fn hash(&cx: C, &key: ArenaVec[T, 'k], state: HashState) -> HashState {
         let n = key.len(&cx);
         let mut state = state.write_u64(n as u64);
         let mut i = 0usize;
         while i < n {
-            state = HashIn[T, Domain!['k]]::hash_in(&mut cx, key.at(&cx, i), state);
+            let x = key.at(&cx, i);
+            state = Hash[T, C]::hash(&cx, &x, state);
             i = i + 1usize;
         }
         state
     }
+}
 
-    fn eq_in(&mut cx: Domain!['k], a: ArenaVec[T, 'k], b: ArenaVec[T, 'k]) -> bool {
-        a.eq(&mut cx, b)
+/// Vecs are equal when they have the same length, and equal elements in the
+/// same order.
+forall T, 'k, C where Copy[T], Sized[T], Eq[T, T, C], Reads[C -> 'k].
+instance Eq[ArenaVec[T, 'k], ArenaVec[T, 'k], C] {
+    fn eq(&cx: C, &a: ArenaVec[T, 'k], &b: ArenaVec[T, 'k]) -> bool {
+        a.eq(&cx, b)
     }
 }
 

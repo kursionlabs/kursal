@@ -4,7 +4,7 @@
 // `Access` (reads and writes), `Allocate` (allocation) and `ReadBytes` (the
 // bytes of text), so every call takes the one `&mut mem`. The text is built in
 // an `ArenaVec[u8, 'k]` and read as `Str`s; the table of distinct words is
-// an `ArenaVec` of `(Str, u32)` rows, compared through `HashIn`. Every
+// an `ArenaVec` of `(Str, u32)` rows, compared through `Eq`. Every
 // handle is `Copy`, and nothing here is unsafe or freed one at a time:
 // destroying the arena frees it all. Each line printed is built in a
 // `Buffer!` on the heap, numbers in decimal included, and saved into the
@@ -19,7 +19,7 @@ use std::fmt::Writer;
 use std::cap::{Access, Exclusive!, Reads, Witness!};
 use std::cmp::Order;
 use std::collections::arena_vec::ArenaVec;
-use std::hash::{HashIn, HashState, key_hash};
+use std::hash::{key_eq, key_hash};
 use std::io::{print, stdout};
 use std::option::Option;
 use std::process::{exit, hash_seed};
@@ -78,7 +78,8 @@ forall 'k.
 fn count(&mut mem: Mem!['k], table: ArenaVec[(Str['k], u32), 'k], word: Str['k]) {
     match table.position(&mut mem, |&mut m, row| {
         let (seen, n) = row;
-        HashIn[Str['k], Mem!['k]]::eq_in(&mut m, seen, word)
+        let w = word;
+        key_eq(&m, &seen, &w)
     }) {
         Some(i) => {
             let (seen, n) = table.at(&mem, i);
@@ -90,7 +91,8 @@ fn count(&mut mem: Mem!['k], table: ArenaVec[(Str['k], u32), 'k], word: Str['k])
 
 forall 'k.
 fn hash(&mut mem: Mem!['k], key: (Str['k], u32)) -> u64 {
-    HashIn[(Str['k], u32), Mem!['k]]::hash_in(&mut mem, key, HashState::new(seed(&mut mem))).finish()
+    let seed = seed(&mut mem);
+    key_hash(&mem, &key, seed)
 }
 
 fn check(ok: bool, what: Str['static]) {
@@ -141,9 +143,10 @@ fn run(&mut mem: Mem!['k]) {
     check(ws.join(&mut mem, "_").is(&mem, "the_cat_and_the_hat") && ws.slice(&mut mem, 1usize, 3usize).join(&mut mem, "").is(&mem, "catand"), "join");
     let padded = Str::from_static(&mut mem, " \t cat \n");
     check(padded.trim(&mem).is(&mem, "cat") && padded.trim_start(&mem).is(&mem, "cat \n") && padded.trim_end(&mem).is(&mem, " \t cat"), "trim");
-    check(key_hash(&mut mem, catch, seed(&mut mem)) == key_hash(&mut mem, Str::from_static(&mut mem, "catch"), seed(&mut mem)), "hash");
+    let (catch2, s) = (Str::from_static(&mut mem, "catch"), seed(&mut mem));
+    check(key_hash(&mem, &catch, s) == key_hash(&mem, &catch2, s), "hash");
     // Equal tuple keys hash alike, whatever text they view.
-    check(hash(&mut mem, (ws.at(&mem, 0usize), 7u32)) == hash(&mut mem, (ws.at(&mem, 3usize), 7u32)), "hash_in");
+    check(hash(&mut mem, (ws.at(&mem, 0usize), 7u32)) == hash(&mut mem, (ws.at(&mem, 3usize), 7u32)), "tuple hash");
 
     // Text moves between arenas: copied out of this one under its capability.
     let mut exists 'o. other = Domain!::new(hash_seed());
@@ -163,16 +166,16 @@ fn run(&mut mem: Mem!['k]) {
     check(ys.len(&mem) == 4usize && ys.fold(&mut mem, 0u32, |&mut m, a, x| a + x) == 22u32 && xs.len(&mem) == 2usize, "append");
     ys.insert(&mut mem, 1usize, 1u32);
     ys.insert(&mut mem, 5usize, 7u32);
-    check(ys.remove(&mut mem, 0usize) == 5u32 && ys.first(&mut mem).unwrap_or(0u32) == 1u32, "insert, remove");
+    check(ys.remove(&mut mem, 0usize) == 5u32 && ys.first(&mem).unwrap_or(0u32) == 1u32, "insert, remove");
     ys.sort_by(&mut mem, |&mut m, a, b| by_value(&mut m, a, b));
     let sorted = ys.map(&mut mem, |&mut m, x| x * 10u32);
-    check(sorted.eq(&mut mem, ArenaVec::two(&mut mem, 10u32, 50u32).slice(&mut mem, 0usize, 1usize)) == false, "eq");
-    check(sorted.at(&mem, 0usize) == 10u32 && sorted.at(&mem, 4usize) == 70u32 && sorted.index_of(&mut mem, 60u32).unwrap_or(9usize) == 2usize, "sort_by, map, index_of");
+    check(sorted.eq(&mem, ArenaVec::two(&mut mem, 10u32, 50u32).slice(&mut mem, 0usize, 1usize)) == false, "eq");
+    check(sorted.at(&mem, 0usize) == 10u32 && sorted.at(&mem, 4usize) == 70u32 && sorted.index_of(&mem, 60u32).unwrap_or(9usize) == 2usize, "sort_by, map, index_of");
     sorted.reverse(&mut mem);
-    check(sorted.at(&mem, 0usize) == 70u32 && sorted.skip(&mut mem, 3usize).eq(&mut mem, ArenaVec::two(&mut mem, 50u32, 10u32)), "reverse, skip");
+    check(sorted.at(&mem, 0usize) == 70u32 && sorted.skip(&mut mem, 3usize).eq(&mem, ArenaVec::two(&mut mem, 50u32, 10u32)), "reverse, skip");
     check(sorted.any(&mut mem, |&mut m, x| x == 50u32) && !sorted.all(&mut mem, |&mut m, x| x > 10u32) && sorted.count(&mut mem, |&mut m, x| x > 40u32) == 4usize, "any, all, count");
     check(sorted.find(&mut mem, |&mut m, x| x < 60u32).unwrap_or(0u32) == 50u32 && sorted.filter(&mut mem, |&mut m, x| x < 60u32).len(&mem) == 2usize, "find, filter");
-    check(sorted.contains(&mut mem, 10u32) && !sorted.contains(&mut mem, 11u32) && ArenaVec::one(&mut mem, 4u32).len(&mem) == 1usize, "contains");
+    check(sorted.contains(&mem, 10u32) && !sorted.contains(&mem, 11u32) && ArenaVec::one(&mut mem, 4u32).len(&mem) == 1usize, "contains");
     // Elements never move: a place taken before the vec grew is still its element.
     let early = xs.get_ref(&mem, 0usize);
     xs.resize(&mut mem, 100usize, 0u32);

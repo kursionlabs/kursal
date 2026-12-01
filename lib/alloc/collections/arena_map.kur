@@ -8,8 +8,9 @@
 // and are read and written whole; nothing hands out a reference into the
 // map, so growing never leaves one dangling.
 //
-// Keys are hashed and compared through `core::hash::HashIn[K, C]`, under
-// the same context `C` that lends the domain's capability (`Access`) and,
+// Keys are hashed and compared through `core::hash::Hash[K, C]` and
+// `Eq[K, K, C]`, under the same context `C` that lends the domain's
+// capability (`Reads`) and,
 // to insert, the arena (`Allocate`): a key that points into the domain
 // (text, a vec, a program's own tree) is read under that context.
 // Every map of an arena hashes under the arena's seed (`Arena!::seed`,
@@ -41,7 +42,7 @@ use alloc::collections::arena_vec::ArenaVec;
 use alloc::heap::{checked_add, checked_mul};
 use core::process::trap;
 use core::cap::{Access, Reads};
-use core::hash::{HashIn, Seed, key_hash};
+use core::hash::{Eq, Hash, Seed, key_hash};
 use core::mem::Ref;
 use core::option::Option;
 use core::slice::Slice;
@@ -81,9 +82,9 @@ struct Entry {
 }
 
 /// The bits of a key's hash under `seed` an entry keeps.
-forall K, C where HashIn[K, C].
-fn entry_hash(&mut cx: C, key: K, seed: Seed) -> u32 {
-    key_hash(&mut cx, key, seed) as u32
+forall K, C where Hash[K, C].
+fn entry_hash(&cx: C, &key: K, seed: Seed) -> u32 {
+    key_hash(&cx, &key, seed) as u32
 }
 
 /// Slot `i` of `slots`, read under `cx`; stops the program past the end.
@@ -226,15 +227,15 @@ forall K, V, 'k where Copy[K], Copy[V], Sized[K], Sized[V].
 impl ArenaMap[K, V, 'k] {
     /// The slot holding `key`, whose hash bits are `hash`, or the empty slot
     /// where it would go, and what that slot holds.
-    forall C, R where Access[C -> 'k, R], HashIn[K, C], Reads[C -> 'k].
-    fn slot(self, &mut cx: C, slots: Slice[usize, 'k], entries: ArenaVec[Entry[K, V], 'k], key: K, hash: u32) -> (usize, usize) {
+    forall C where Hash[K, C], Eq[K, K, C], Reads[C -> 'k].
+    fn slot(self, &cx: C, slots: Slice[usize, 'k], entries: ArenaVec[Entry[K, V], 'k], key: K, hash: u32) -> (usize, usize) {
         let mask = slots.len() - 1usize;
         let mut i = (hash as usize) & mask;
         let mut entry = slot_at(&cx, slots, i);
         let mut found = false;
         while !found && entry != 0usize {
             let e = entries.at(&cx, entry - 1usize);
-            found = e.hash == hash && HashIn[K, C]::eq_in(&mut cx, e.key, key);
+            found = e.hash == hash && Eq[K, K, C]::eq(&cx, &e.key, &key);
             if !found {
                 i = (i + 1usize) & mask;
                 entry = slot_at(&cx, slots, i);
@@ -244,14 +245,15 @@ impl ArenaMap[K, V, 'k] {
     }
 
     /// The position of a live key.
-    forall C, R where Access[C -> 'k, R], HashIn[K, C], Reads[C -> 'k].
-    fn index(self, &mut cx: C, key: K) -> Option[usize] {
+    forall C where Hash[K, C], Eq[K, K, C], Reads[C -> 'k].
+    fn index(self, &cx: C, key: K) -> Option[usize] {
         let h = self.state.copy(&cx);
         let slots = match h.slots {
             Some(s) => s,
             None => return Option::None,
         };
-        let (slot, entry) = self.slot(&mut cx, slots, h.entries, key, entry_hash(&mut cx, key, h.seed));
+        let hash = entry_hash(&cx, &key, h.seed);
+        let (slot, entry) = self.slot(&cx, slots, h.entries, key, hash);
         if entry == 0usize || !h.entries.at(&cx, entry - 1usize).live {
             Option::None
         } else {
@@ -260,15 +262,15 @@ impl ArenaMap[K, V, 'k] {
     }
 
     /// Whether `key` is in the map.
-    forall C, R where Access[C -> 'k, R], HashIn[K, C], Reads[C -> 'k].
-    fn contains(self, &mut cx: C, key: K) -> bool {
-        self.index(&mut cx, key).is_some()
+    forall C where Hash[K, C], Eq[K, K, C], Reads[C -> 'k].
+    fn contains(self, &cx: C, key: K) -> bool {
+        self.index(&cx, key).is_some()
     }
 
     /// The value of `key`, or `None` when it is not in the map.
-    forall C, R where Access[C -> 'k, R], HashIn[K, C], Reads[C -> 'k].
-    fn get(self, &mut cx: C, key: K) -> Option[V] {
-        match self.index(&mut cx, key) {
+    forall C where Hash[K, C], Eq[K, K, C], Reads[C -> 'k].
+    fn get(self, &cx: C, key: K) -> Option[V] {
+        match self.index(&cx, key) {
             Some(i) => Option::Some.(self.state.copy(&cx).entries.at(&cx, i).value),
             None => Option::None,
         }
@@ -276,18 +278,18 @@ impl ArenaMap[K, V, 'k] {
 
     /// The value of a key that must be in the map: without it, the process
     /// stops (`core::process::trap`).
-    forall C, R where Access[C -> 'k, R], HashIn[K, C], Reads[C -> 'k].
-    fn at(self, &mut cx: C, key: K) -> V {
-        match self.get(&mut cx, key) {
+    forall C where Hash[K, C], Eq[K, K, C], Reads[C -> 'k].
+    fn at(self, &cx: C, key: K) -> V {
+        match self.get(&cx, key) {
             Some(v) => v,
             None => trap(),
         }
     }
 
     /// The value of `key`, or `default` when it is not in the map.
-    forall C, R where Access[C -> 'k, R], HashIn[K, C], Reads[C -> 'k].
-    fn get_or(self, &mut cx: C, key: K, default: V) -> V {
-        match self.get(&mut cx, key) {
+    forall C where Hash[K, C], Eq[K, K, C], Reads[C -> 'k].
+    fn get_or(self, &cx: C, key: K, default: V) -> V {
+        match self.get(&cx, key) {
             Some(v) => v,
             None => default,
         }
@@ -298,7 +300,7 @@ impl ArenaMap[K, V, 'k] {
     /// `alloc::collections::hashmap` replaces one, and keeps its place in
     /// the order; a new key goes at the end, and so does a removed one
     /// coming back.
-    forall C, R, Q where Access[C -> 'k, R], Allocate[C -> 'k, Q], HashIn[K, C], Reads[C -> 'k].
+    forall C, R, Q where Access[C -> 'k, R], Allocate[C -> 'k, Q], Hash[K, C], Eq[K, K, C], Reads[C -> 'k].
     fn insert(self, &mut cx: C, key: K, value: V) -> Option[V] {
         let h = self.state.copy(&cx);
         let slots = match h.slots {
@@ -309,8 +311,8 @@ impl ArenaMap[K, V, 'k] {
                 fresh
             },
         };
-        let hash = entry_hash(&mut cx, key, h.seed);
-        let (slot, entry) = self.slot(&mut cx, slots, h.entries, key, hash);
+        let hash = entry_hash(&cx, &key, h.seed);
+        let (slot, entry) = self.slot(&cx, slots, h.entries, key, hash);
         if entry != 0usize && h.entries.at(&cx, entry - 1usize).live {
             let old = h.entries.replace(&mut cx, entry - 1usize, Entry.{ key, value, live: true, hash });
             return Option::Some.(old.value);
@@ -326,9 +328,9 @@ impl ArenaMap[K, V, 'k] {
 
     /// The value of `key`; when it is not in the map, `default` is inserted
     /// under it first.
-    forall C, R, Q where Access[C -> 'k, R], Allocate[C -> 'k, Q], HashIn[K, C], Reads[C -> 'k].
+    forall C, R, Q where Access[C -> 'k, R], Allocate[C -> 'k, Q], Hash[K, C], Eq[K, K, C], Reads[C -> 'k].
     fn get_or_insert(self, &mut cx: C, key: K, default: V) -> V {
-        match self.get(&mut cx, key) {
+        match self.get(&cx, key) {
             Some(v) => v,
             None => {
                 let none = self.insert(&mut cx, key, default);
@@ -340,17 +342,17 @@ impl ArenaMap[K, V, 'k] {
     /// Maps `key` to `f` of its value, or of `default` when it is not in the
     /// map, and returns the new value. `f` is lent the context, as the
     /// combinators are. (`update`, elsewhere, lends a value in place.)
-    forall Env, C, R, Q where Access[C -> 'k, R], Allocate[C -> 'k, Q], HashIn[K, C], Copy[Env], Reads[C -> 'k].
+    forall Env, C, R, Q where Access[C -> 'k, R], Allocate[C -> 'k, Q], Hash[K, C], Eq[K, K, C], Copy[Env], Reads[C -> 'k].
     fn upsert(self, &mut cx: C, key: K, default: V, f: closure[Env](&mut _: C, V) -> V) -> V {
-        let value = f(&mut cx, self.get_or(&mut cx, key, default));
+        let value = f(&mut cx, self.get_or(&cx, key, default));
         let old = self.insert(&mut cx, key, value);
         value
     }
 
     /// Takes `key` out of the map, handing back its value, if it was there.
-    forall C, R where Access[C -> 'k, R], HashIn[K, C], Reads[C -> 'k].
+    forall C, R where Access[C -> 'k, R], Hash[K, C], Eq[K, K, C], Reads[C -> 'k].
     fn remove(self, &mut cx: C, key: K) -> Option[V] {
-        match self.index(&mut cx, key) {
+        match self.index(&cx, key) {
             Some(i) => {
                 let h = self.state.copy(&cx);
                 let e = h.entries.at(&cx, i);
@@ -634,15 +636,15 @@ impl ArenaSet[K, 'k] {
     }
 
     /// Whether `key` is in the set.
-    forall C, R where Access[C -> 'k, R], HashIn[K, C], Reads[C -> 'k].
-    fn contains(self, &mut cx: C, key: K) -> bool {
-        self.map.contains(&mut cx, key)
+    forall C where Hash[K, C], Eq[K, K, C], Reads[C -> 'k].
+    fn contains(self, &cx: C, key: K) -> bool {
+        self.map.contains(&cx, key)
     }
 
     /// Whether all of this set's keys belong to `other`. Both sets use the
     /// arena's seed, so a live entry can probe the other set with its stored hash.
-    forall C, R where Access[C -> 'k, R], HashIn[K, C], Reads[C -> 'k].
-    fn is_subset(self, &mut cx: C, other: ArenaSet[K, 'k]) -> bool {
+    forall C where Hash[K, C], Eq[K, K, C], Reads[C -> 'k].
+    fn is_subset(self, &cx: C, other: ArenaSet[K, 'k]) -> bool {
         let from = self.map.state.copy(&cx);
         let to = other.map.state.copy(&cx);
         if from.count == 0usize || self.address() == other.address() {
@@ -656,7 +658,7 @@ impl ArenaSet[K, 'k] {
         while i < from.entries.len(&cx) {
             let e = from.entries.at(&cx, i);
             if e.live {
-                let (_slot, entry) = other.map.slot(&mut cx, slots, to.entries, e.key, e.hash);
+                let (_slot, entry) = other.map.slot(&cx, slots, to.entries, e.key, e.hash);
                 if entry == 0usize || !to.entries.at(&cx, entry - 1usize).live {
                     return false;
                 }
@@ -667,13 +669,13 @@ impl ArenaSet[K, 'k] {
     }
 
     /// Adds `key`; whether it was not there before.
-    forall C, R, Q where Access[C -> 'k, R], Allocate[C -> 'k, Q], HashIn[K, C], Reads[C -> 'k].
+    forall C, R, Q where Access[C -> 'k, R], Allocate[C -> 'k, Q], Hash[K, C], Eq[K, K, C], Reads[C -> 'k].
     fn insert(self, &mut cx: C, key: K) -> bool {
         self.map.insert(&mut cx, key, true).is_none()
     }
 
     /// Adds each of `keys`, in order.
-    forall C, R, Q where Access[C -> 'k, R], Allocate[C -> 'k, Q], HashIn[K, C], Reads[C -> 'k].
+    forall C, R, Q where Access[C -> 'k, R], Allocate[C -> 'k, Q], Hash[K, C], Eq[K, K, C], Reads[C -> 'k].
     fn insert_all(self, &mut cx: C, keys: ArenaVec[K, 'k]) {
         let mut i = 0usize;
         while i < keys.len(&cx) {
@@ -683,7 +685,7 @@ impl ArenaSet[K, 'k] {
     }
 
     /// The keys of `self`, then those of `other` it lacks, in a new set.
-    forall C, R, Q where Access[C -> 'k, R], Allocate[C -> 'k, Q], HashIn[K, C], Reads[C -> 'k].
+    forall C, R, Q where Access[C -> 'k, R], Allocate[C -> 'k, Q], Hash[K, C], Eq[K, K, C], Reads[C -> 'k].
     fn union(self, &mut cx: C, other: ArenaSet[K, 'k]) -> ArenaSet[K, 'k] {
         let out = self.clone(&mut cx);
         out.insert_all(&mut cx, other.keys(&mut cx));
@@ -692,19 +694,19 @@ impl ArenaSet[K, 'k] {
 
     /// The keys of `self` that `other` holds too, in `self`'s order, in a
     /// new set.
-    forall C, R, Q where Access[C -> 'k, R], Allocate[C -> 'k, Q], HashIn[K, C], Reads[C -> 'k].
+    forall C, R, Q where Access[C -> 'k, R], Allocate[C -> 'k, Q], Hash[K, C], Eq[K, K, C], Reads[C -> 'k].
     fn intersection(self, &mut cx: C, other: ArenaSet[K, 'k]) -> ArenaSet[K, 'k] {
         let out = self.clone(&mut cx);
-        out.retain(&mut cx, |&mut c, k| other.contains(&mut c, k));
+        out.retain(&mut cx, |&mut c, k| other.contains(&c, k));
         out
     }
 
     /// The keys of `self` that `other` lacks, in `self`'s order, in a new
     /// set.
-    forall C, R, Q where Access[C -> 'k, R], Allocate[C -> 'k, Q], HashIn[K, C], Reads[C -> 'k].
+    forall C, R, Q where Access[C -> 'k, R], Allocate[C -> 'k, Q], Hash[K, C], Eq[K, K, C], Reads[C -> 'k].
     fn difference(self, &mut cx: C, other: ArenaSet[K, 'k]) -> ArenaSet[K, 'k] {
         let out = self.clone(&mut cx);
-        out.retain(&mut cx, |&mut c, k| !other.contains(&mut c, k));
+        out.retain(&mut cx, |&mut c, k| !other.contains(&c, k));
         out
     }
 
@@ -715,13 +717,13 @@ impl ArenaSet[K, 'k] {
     }
 
     /// Takes `key` out; whether it was there.
-    forall C, R where Access[C -> 'k, R], HashIn[K, C], Reads[C -> 'k].
+    forall C, R where Access[C -> 'k, R], Hash[K, C], Eq[K, K, C], Reads[C -> 'k].
     fn remove(self, &mut cx: C, key: K) -> bool {
         self.map.remove(&mut cx, key).is_some()
     }
 
     /// The same keys, in the same order, in a set of their own.
-    forall C, R, Q where Access[C -> 'k, R], Allocate[C -> 'k, Q], HashIn[K, C], Reads[C -> 'k].
+    forall C, R, Q where Access[C -> 'k, R], Allocate[C -> 'k, Q], Hash[K, C], Eq[K, K, C], Reads[C -> 'k].
     fn clone(self, &mut cx: C) -> ArenaSet[K, 'k] {
         ArenaSet.{ map: self.map.clone(&mut cx) }
     }

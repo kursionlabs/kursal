@@ -383,9 +383,8 @@ callback's type, and the difference matters:
 
 | Function | Caller must guarantee |
 |---|---|
-| `alloc::collections::hashmap::hash_key`, `keys_equal` | the pointers address live keys of type `K`; each key is moved out and put back |
-| `alloc::collections::hashmap::find_chain`, `find_chain_by`, `key_matches`, `put_chain`, `take_chain`, `rehash_bucket_hashed`, `resize_hashed` | the map's own chain and bucket invariants; reached from the safe `get`/`find`/`insert`/`remove` |
-| `alloc::collections::hashmap::find_chain_in`, `put_chain_in`, `take_chain_in`, `rehash_bucket_in`, `resize_in` | the same invariants, for keys read through a domain's capability; reached from the safe `get_in`/`insert_in`/`remove_in` |
+| `alloc::collections::hashmap::key_matches` | the pointer addresses a live key of type `K`, read where it is |
+| `alloc::collections::hashmap::find_chain`, `put_chain`, `take_chain`, `rehash_bucket`, `resize` | the map's own chain and bucket invariants; reached from the safe `get`/`insert`/`remove` |
 
 | `libc::thread::spawn` | see section 2.1 |
 
@@ -401,7 +400,7 @@ thread. `std::thread::spawn` discharges it once, for the payload it
 builds, and is safe.
 
 `HashMap!::get`/`insert`/`remove` are
-class C: they dispatch through the `Hash[K]`/`Eq[K]` traits instead of raw
+class C: they dispatch through the `Hash[K, C]`/`Eq[K, Q, C]` traits instead of raw
 function pointers, and they hand back every key and value they do not keep,
 so a linear one is never lost.
 

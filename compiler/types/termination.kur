@@ -63,7 +63,7 @@ exposed struct Tarjan! {
 // The number `numbers` gives `node`, which it must have.
 forall 'k.
 fn number(&mut cx: Domain!['k], &mut numbers: OwnedMap![ArenaVec[Str['k], 'k], usize], node: ArenaVec[Str['k], 'k]) -> usize {
-    match &mut numbers.get_in(&mut cx, node) {
+    match &mut numbers.get(&cx, &node) {
         Some(n) => n,
         None => fail(&mut cx, Str::from_static(&mut cx, "internal error: a node the walk has not numbered")),
     }
@@ -72,7 +72,7 @@ fn number(&mut cx: Domain!['k], &mut numbers: OwnedMap![ArenaVec[Str['k], 'k], u
 forall 'k.
 impl Tarjan!['k] {
     fn numbered(&mut self, &mut cx: Domain!['k], node: ArenaVec[Str['k], 'k]) -> bool {
-        match &mut self.indices.get_in(&mut cx, node) {
+        match &mut self.indices.get(&cx, &node) {
             Some(n) => true,
             None => false,
         }
@@ -80,11 +80,11 @@ impl Tarjan!['k] {
 
     fn visit(&mut self, &mut cx: Domain!['k], graph: ArenaMap[ArenaVec[Str['k], 'k], ArenaSet[ArenaVec[Str['k], 'k], 'k], 'k], result: ArenaMap[ArenaVec[Str['k], 'k], usize, 'k], node: ArenaVec[Str['k], 'k]) {
         let index = &mut self.indices.len();
-        let fresh = &mut self.indices.insert_in(&mut cx, node, index);
-        let first = &mut self.low.insert_in(&mut cx, node, index);
+        let fresh = &mut self.indices.insert(&cx, node, index);
+        let first = &mut self.low.insert(&cx, node, index);
         &mut self.stack.push(node);
-        let entered = &mut self.active.insert_in(&mut cx, node, true);
-        let targets = graph.at(&mut cx, node);
+        let entered = &mut self.active.insert(&cx, node, true);
+        let targets = graph.at(&cx, node);
         let mut i = 0usize;
         while i < targets.positions(&cx) {
             match targets.key_at(&cx, i) {
@@ -92,12 +92,12 @@ impl Tarjan!['k] {
                     if !&mut self.numbered(&mut cx, target) {
                         &mut self.visit(&mut cx, graph, result, target);
                         let lowest = min(number(&mut cx, &mut self.low, node), number(&mut cx, &mut self.low, target));
-                        let old = &mut self.low.insert_in(&mut cx, node, lowest);
+                        let old = &mut self.low.insert(&cx, node, lowest);
                     } else {
-                        match &mut self.active.get_in(&mut cx, target) {
+                        match &mut self.active.get(&cx, &target) {
                             Some(on_stack) => {
                                 let lowest = min(number(&mut cx, &mut self.low, node), number(&mut cx, &mut self.indices, target));
-                                let old = &mut self.low.insert_in(&mut cx, node, lowest);
+                                let old = &mut self.low.insert(&cx, node, lowest);
                             },
                             None => (),
                         };
@@ -113,9 +113,9 @@ impl Tarjan!['k] {
             while going {
                 match &mut self.stack.pop() {
                     Some(member) => {
-                        let left = &mut self.active.remove_in(&mut cx, member);
+                        let left = &mut self.active.remove(&cx, &member);
                         result.insert(&mut cx, member, own);
-                        going = !member.eq(&mut cx, node);
+                        going = !member.eq(&cx, node);
                     },
                     None => {
                         going = false;
@@ -157,7 +157,7 @@ fn reaches(&mut cx: Domain!['k], inst: Instance['k], tys: ArenaVec[Type['k], 'k]
 
 forall 'k.
 fn add_node(&mut cx: Domain!['k], graph: ArenaMap[ArenaVec[Str['k], 'k], ArenaSet[ArenaVec[Str['k], 'k], 'k], 'k], node: ArenaVec[Str['k], 'k]) {
-    if !graph.contains(&mut cx, node) {
+    if !graph.contains(&cx, node) {
         graph.insert(&mut cx, node, ArenaSet::new(&mut cx));
     }
 }
@@ -179,7 +179,7 @@ fn check_instance_termination(&mut cx: Domain!['k], headers: ArenaVec[(Premise['
         let mut j = 0usize;
         while j < premises.len(&cx) {
             add_node(&mut cx, graph, node1(&mut cx, premises.at(&cx, j).trait_name));
-            graph.at(&mut cx, node1(&mut cx, head.trait_name)).insert(&mut cx, node1(&mut cx, premises.at(&cx, j).trait_name));
+            graph.at(&cx, node1(&mut cx, head.trait_name)).insert(&mut cx, node1(&mut cx, premises.at(&cx, j).trait_name));
             j = j + 1usize;
         }
         i = i + 1usize;
@@ -191,7 +191,7 @@ fn check_instance_termination(&mut cx: Domain!['k], headers: ArenaVec[(Premise['
         let mut j = 0usize;
         while j < premises.len(&cx) {
             let premise = premises.at(&cx, j);
-            if scc.at(&mut cx, node1(&mut cx, head.trait_name)) == scc.at(&mut cx, node1(&mut cx, premise.trait_name)) {
+            if scc.at(&cx, node1(&mut cx, head.trait_name)) == scc.at(&cx, node1(&mut cx, premise.trait_name)) {
                 if head.args.is_empty(&cx) || premise.args.is_empty(&cx) || !strict_subterm(&mut cx, premise.args.at(&cx, 0usize), head.args.at(&cx, 0usize)) {
                     let (from, to) = if in_surface {
                         let spelling = surface(&mut cx, ArenaVec::new(&mut cx), ArenaVec::two(&mut cx, head.trait_name, premise.trait_name), ArenaMap::new(&mut cx));
@@ -292,7 +292,7 @@ fn check_mono_termination(&mut cx: Domain!['k], program: Program['k]) {
                     targets.push(&mut cx, node1(&mut cx, instr.args.at(&cx, 0usize)));
                 } else if instr.op.is(&cx, "trait_call") {
                     let trait_name = instr.args.at(&cx, 0usize);
-                    let instances = program.instances.get_or(&mut cx, trait_name, ArenaVec::new(&mut cx));
+                    let instances = program.instances.get_or(&cx, trait_name, ArenaVec::new(&mut cx));
                     let mut n = 0usize;
                     while n < instances.len(&cx) {
                         if reaches(&mut cx, instances.at(&cx, n), instr.tys, params, counter) {
@@ -306,8 +306,8 @@ fn check_mono_termination(&mut cx: Domain!['k], program: Program['k]) {
                 let mut t = 0usize;
                 while t < targets.len(&cx) {
                     let target = targets.at(&cx, t);
-                    if graph.contains(&mut cx, target) {
-                        graph.at(&mut cx, key).insert(&mut cx, target);
+                    if graph.contains(&cx, target) {
+                        graph.at(&cx, key).insert(&mut cx, target);
                         sites.push(&mut cx, Site.{ caller: key, callee: target, scope, instr });
                     }
                     t = t + 1usize;
@@ -322,7 +322,7 @@ fn check_mono_termination(&mut cx: Domain!['k], program: Program['k]) {
     let mut s = 0usize;
     while s < sites.len(&cx) {
         let site = sites.at(&cx, s);
-        if scc.at(&mut cx, site.caller) == scc.at(&mut cx, site.callee) {
+        if scc.at(&cx, site.caller) == scc.at(&cx, site.callee) {
             check_site(&mut cx, site);
         }
         s = s + 1usize;
@@ -337,7 +337,7 @@ fn check_site(&mut cx: Domain!['k], site: Site['k]) {
     while i < instr.tys.len(&cx) {
         let ty = instr.tys.at(&cx, i);
         let unchanged = match ty {
-            Named(name, args) => args.is_empty(&cx) && site.scope.contains(&mut cx, name),
+            Named(name, args) => args.is_empty(&cx) && site.scope.contains(&cx, name),
             _ => false,
         };
         if !unchanged && overlap(&mut cx, free_names(&mut cx, ty), site.scope) {
