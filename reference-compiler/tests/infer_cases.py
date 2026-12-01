@@ -74,7 +74,7 @@ INFERENCES = (
     "    peek(&c) + peek(&d) + twice(&k, &k) + twice(&c.n, &d.n) + &d.get() + m\n}\n",
     # `f"...".write(&cx, out)` reads each `{text}` through the context lent from a `let mut`'s place.
     CONTEXT + "forall 'k. fn f(&mut cx: Domain!['k], s: Str['k], n: u32) -> Buffer! { f\"{s}: {n}\".write(&cx, Buffer!::new()) }\n"
-    "fn g() -> u32 { let mut exists 'k. cx = Domain!::new(std::process::hash_seed()); let s = Str::from_static(&mut cx, \"x\");\n"
+    "fn g() -> u32 { let mut exists 'k. cx = Domain!::new(std::process::hash_seed()); let s = Str::from_static(&cx, \"x\");\n"
     "    let b = f\"{s}{s}\".write(&cx, f\"[{s}]\".write(&cx, Buffer!::new())); b.dispose(); cx.dispose(); 0u32 }\n"
     "forall 'k. fn h(&mut p: (u32, Domain!['k]), n: u32, s: Str['k]) -> Buffer! { f\"{n} {s} {\"static\"}\".write(&p.1, Buffer!::new()) }\n",
     # A type alias stands for its body in a body's annotations, casts and type arguments too.
@@ -303,9 +303,9 @@ INFER_ERRORS = (
     ('fn f() -> u32 { let p = core::mem::alloca(); 0u32 }\n', 'alloca takes 1 type argument'),
     ('use std::buffer::Buffer!;\nfn f() -> u32 { let b = f"x".write(); 0u32 }\n', 'write takes the writer, or a lent context and the writer'),
     ('use std::buffer::Buffer!;\nfn f(x: *u8) -> Buffer! { f"x = {x}" }\n', '2:34: no instance of Format[*u8, Buffer!, ()]'),
-    # Branded text is read through a context, which `.write(out)` does not lend.
+    # Branded text is read through its domain's context; `.write(out)` lends `()`, which reads only 'static.
     ("use std::buffer::Buffer!;\nuse std::str::Str;\nforall 'k. fn f(s: Str['k]) -> Buffer! { f\"{s}\".write(Buffer!::new()) }\n",
-     "3:45: no instance of Reads[(), 'k]"),
+     "3:45: brand mismatch: 'static and 'k"),
     ('use std::buffer::Buffer!;\nforall T. fn f(x: T) -> Buffer! { f"{x}" }\n', 'no instance of Format[T, Buffer!, ()]'),
     # A literal is read-only text, not a byte slice: nothing writes through a `Str`, which hands out no `Ref`,
     # is no `Slice`, and is built only by its own module.

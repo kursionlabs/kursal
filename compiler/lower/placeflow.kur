@@ -37,25 +37,25 @@ use std::option::{Option, Result};
 
 // A place's root and its fields, from the first `.`, without the `&` a local's name starts with.
 forall 'k.
-fn place_parts(&mut cx: Domain!['k], path: Str['k]) -> (Str['k], Str['k]) {
-    let stripped = if path.starts_with(&cx, Str::from_static(&mut cx, "&")) { path.skip(1usize) } else { path };
+fn place_parts(&cx: Domain!['k], path: Str['k]) -> (Str['k], Str['k]) {
+    let stripped = if path.starts_with(&cx, Str::from_static(&cx, "&")) { path.skip(1usize) } else { path };
     match stripped.find_byte(&cx, b'.', 0usize) {
         Some(at) => (stripped.take(at), stripped.skip(at)),
-        None => (stripped, Str::from_static(&mut cx, "")),
+        None => (stripped, Str::from_static(&cx, "")),
     }
 }
 
 forall 'k.
-fn lends(&mut cx: Domain!['k], arg: Str['k]) -> bool {
-    arg.starts_with(&cx, Str::from_static(&mut cx, "&")) && !arg.starts_with(&cx, Str::from_static(&mut cx, "&*"))
+fn lends(&cx: Domain!['k], arg: Str['k]) -> bool {
+    arg.starts_with(&cx, Str::from_static(&cx, "&")) && !arg.starts_with(&cx, Str::from_static(&cx, "&*"))
 }
 
 // How a message names the place `path`: its variable and fields, or a temporary expression result.
 forall 'k.
 fn place_name(&mut cx: Domain!['k], path: Str['k]) -> Str['k] {
-    let (root, fields) = place_parts(&mut cx, path);
-    let name = if root.starts_with(&cx, Str::from_static(&mut cx, "#tmp")) {
-        Str::from_static(&mut cx, "temporary expression result")
+    let (root, fields) = place_parts(&cx, path);
+    let name = if root.starts_with(&cx, Str::from_static(&cx, "#tmp")) {
+        Str::from_static(&cx, "temporary expression result")
     } else {
         match root.find_byte(&cx, b'#', 0usize) {
             Some(at) => root.take(at),
@@ -68,13 +68,13 @@ fn place_name(&mut cx: Domain!['k], path: Str['k]) -> Str['k] {
 // How a message names the function `name`: a closure or foreach body lifted out of a function by
 // that function's name.
 forall 'k.
-fn function_name(&mut cx: Domain!['k], name: Str['k]) -> Str['k] {
+fn function_name(&cx: Domain!['k], name: Str['k]) -> Str['k] {
     let mut end = name.len();
-    let unit = match name.find(&cx, Str::from_static(&mut cx, "#closure"), 0usize) {
+    let unit = match name.find(&cx, Str::from_static(&cx, "#closure"), 0usize) {
         Some(at) => { end = at; },
         None => (),
     };
-    let unit = match name.find(&cx, Str::from_static(&mut cx, "#foreach"), 0usize) {
+    let unit = match name.find(&cx, Str::from_static(&cx, "#foreach"), 0usize) {
         Some(at) => if at < end { end = at; },
         None => (),
     };
@@ -94,13 +94,13 @@ exposed struct PlaceEffect {
 forall 'k.
 fn place_op(&mut cx: Domain!['k], instr: C::Instr['k], first: Str['k]) -> Option[PlaceOp] {
     let op = instr.op;
-    if op.is(&cx, "load") || op.is(&cx, "destruct") && first.starts_with(&cx, Str::from_static(&mut cx, "&")) {
+    if op.is(&cx, "load") || op.is(&cx, "destruct") && first.starts_with(&cx, Str::from_static(&cx, "&")) {
         Option::Some.(PlaceOp::Load)
     } else if op.is(&cx, "store") {
         Option::Some.(PlaceOp::Store)
     } else if op.is(&cx, "call") || op.is(&cx, "trait_call") {
-        if instr.args.any(&mut cx, |&mut cx, arg: Str['k]| lends(&mut cx, arg)) { Option::Some.(PlaceOp::Call) } else { Option::None }
-    } else if first.starts_with(&cx, Str::from_static(&mut cx, "&")) {
+        if instr.args.any(&mut cx, |&mut cx, arg: Str['k]| lends(&cx, arg)) { Option::Some.(PlaceOp::Call) } else { Option::None }
+    } else if first.starts_with(&cx, Str::from_static(&cx, "&")) {
         if op.is(&cx, "variant_tag") {
             Option::Some.(PlaceOp::Tag)
         } else if op.is(&cx, "open") {
@@ -121,7 +121,7 @@ fn place_effects(&mut cx: Domain!['k], instrs: ArenaVec[C::Instr['k], 'k]) -> Op
     let mut i = 0usize;
     while i < instrs.len(&cx) {
         let instr = instrs.at(&cx, i);
-        let first = if instr.args.is_empty(&cx) { Str::from_static(&mut cx, "") } else { instr.args.at(&cx, 0usize) };
+        let first = if instr.args.is_empty(&cx) { Str::from_static(&cx, "") } else { instr.args.at(&cx, 0usize) };
         match place_op(&mut cx, instr, first) {
             Some(op) => {
                 let effect = PlaceEffect.{ op, index: i, first };
@@ -207,13 +207,13 @@ fn edge_count(&cx: Domain!['k], block: Block['k]) -> usize {
 
 // A block's outgoing edge `i`, with the variant it makes known of a switched place.
 forall 'k.
-fn edge_at(&mut cx: Domain!['k], block: Block['k], i: usize) -> (Edge['k], Option[(Str['k], Str['k])]) {
+fn edge_at(&cx: Domain!['k], block: Block['k], i: usize) -> (Edge['k], Option[(Str['k], Str['k])]) {
     match block.term {
         Jmp(e, _p) => (e, Option::None),
         Jnz(_c, a, b, _p) => (if i == 0usize { a } else { b }, Option::None),
         Switch(scrutinee, _t, arms, _p) => {
             let arm = arms.at(&cx, i);
-            let place = scrutinee.starts_with(&cx, Str::from_static(&mut cx, "&"));
+            let place = scrutinee.starts_with(&cx, Str::from_static(&cx, "&"));
             (arm.edge, if place { Option::Some.((scrutinee, arm.variant)) } else { Option::None })
         },
         _ => fail(Buffer!::new().put("internal error: an edge of a block that has none")),
@@ -292,7 +292,7 @@ fn reverse_postorder(&mut cx: Domain!['k], plan: Plan['k]) -> ArenaVec[usize, 'k
                 let block = fun.blocks.at(&cx, b);
                 if e < edge_count(&cx, block) {
                     &mut path.push((b, e + 1usize));
-                    let (edge, _known) = edge_at(&mut cx, block, e);
+                    let (edge, _known) = edge_at(&cx, block, e);
                     let t = plan.index.at(&cx, edge.target);
                     match &mut seen.insert(&cx, t, true) {
                         None => {
@@ -396,7 +396,7 @@ impl PlaceFlow['k] {
         let entry = fun.blocks.at(&cx, 0usize);
         i = 0usize;
         while i < entry.params.len(&cx) {
-            if entry.params.at(&cx, i).name.starts_with(&cx, Str::from_static(&mut cx, "&")) {
+            if entry.params.at(&cx, i).name.starts_with(&cx, Str::from_static(&cx, "&")) {
                 roots.insert(&mut cx, entry.params.at(&cx, i).name, entry.params.at(&cx, i).ty);
             }
             i = i + 1usize;
@@ -430,7 +430,7 @@ impl PlaceFlow['k] {
             }
             i = i + 1usize;
         }
-        global.insert(&mut cx, Str::from_static(&mut cx, "static"));
+        global.insert(&mut cx, Str::from_static(&cx, "static"));
         let local_brands: ArenaVec[ArenaSet[Str['k], 'k], 'k] = ArenaVec::new(&mut cx);
         let local_copy: ArenaVec[Option[bool], 'k] = ArenaVec::new(&mut cx);
         let branded: ArenaVec[usize, 'k] = ArenaVec::new(&mut cx);
@@ -578,7 +578,7 @@ impl PlaceFlow['k] {
         let edge_total = edge_count(&cx, block);
         let mut e = 0usize;
         while e < edge_total {
-            let (edge, arm_known) = edge_at(&mut cx, block, e);
+            let (edge, arm_known) = edge_at(&cx, block, e);
             let t = plan.index.at(&cx, edge.target);
             if plan.rank.at(&cx, t) <= plan.rank.at(&cx, b) {
                 plan.back_edges.push(&mut cx, (b, e));
@@ -704,7 +704,7 @@ impl PlaceFlow['k] {
             }
             i = i + 1usize;
         }
-        out.insert(&mut cx, Str::from_static(&mut cx, "static"));
+        out.insert(&mut cx, Str::from_static(&cx, "static"));
         out
     }
 
@@ -722,10 +722,10 @@ impl PlaceFlow['k] {
     // Stops with `message` about the place `path`: the message reads `before`, the variable's name,
     // then `after`.
     fn ownership_error(self, &mut cx: Domain!['k], path: Str['k], before: Str['static], after: Str['k], pos: Pos) -> ! {
-        let (root, _fields) = place_parts(&mut cx, path);
+        let (root, _fields) = place_parts(&cx, path);
         let fun = self.fun(&cx);
         let mut at = pos;
-        if root.starts_with(&cx, Str::from_static(&mut cx, "#tmp")) {
+        if root.starts_with(&cx, Str::from_static(&cx, "#tmp")) {
             let target = Buffer!::new().put("&").write(&cx, root).save(&mut cx);
             let first_store = fun.blocks.find_map(&mut cx, |&mut cx, block: Block['k]| {
                 block.instrs.find_map(&mut cx, |&mut cx, instr: C::Instr['k]| {
@@ -741,7 +741,7 @@ impl PlaceFlow['k] {
                 at = fun.pos;
             }
         }
-        self.r.fail(&cx, Buffer!::new().write(&cx, function_name(&mut cx, fun.name)).put(": ").put(before).write(&cx, place_name(&mut cx, path)).write(&cx, after), at)
+        self.r.fail(&cx, Buffer!::new().write(&cx, function_name(&cx, fun.name)).put(": ").put(before).write(&cx, place_name(&mut cx, path)).write(&cx, after), at)
     }
 
     // Reports a back edge that does not bring its loop's head the state the loop started in, before
@@ -755,9 +755,9 @@ impl PlaceFlow['k] {
         while i < plan.back_edges.len(&cx) {
             let (b, e) = plan.back_edges.at(&cx, i);
             let block = fun.blocks.at(&cx, b);
-            let (edge, arm_known) = edge_at(&mut cx, block, e);
+            let (edge, arm_known) = edge_at(&cx, block, e);
             let head = fun.blocks.at(&cx, plan.index.at(&cx, edge.target));
-            let site = sites.get_or(&cx, Buffer!::new().write(&cx, edge.target).put(" loop").save(&mut cx), Str::from_static(&mut cx, "a loop"));
+            let site = sites.get_or(&cx, Buffer!::new().write(&cx, edge.target).put(" loop").save(&mut cx), Str::from_static(&cx, "a loop"));
             let incoming = if b == 0usize { locals_empty(&mut cx, fun) } else { plan.header.at(&cx, b).unwrap() };
             match plan.effects.at(&cx, b) {
                 Some(ops) => {
@@ -837,7 +837,7 @@ impl PlaceFlow['k] {
         let entry = fun.blocks.at(&cx, 0usize);
         let mut i = 0usize;
         while i < entry.params.len(&cx) {
-            if entry.params.at(&cx, i).name.starts_with(&cx, Str::from_static(&mut cx, "&")) {
+            if entry.params.at(&cx, i).name.starts_with(&cx, Str::from_static(&cx, "&")) {
                 parameters.insert(&mut cx, entry.params.at(&cx, i).name);
             }
             i = i + 1usize;
@@ -867,12 +867,12 @@ impl PlaceFlow['k] {
                                 Some(root) => {
                                     if parameters.contains(&cx, root) {
                                         if !flow.places(&cx).full(&mut cx, root) {
-                                            flow.ownership_error(&mut cx, root, "lent value '", Str::from_static(&mut cx, "' must be restored before return"), pos);
+                                            flow.ownership_error(&mut cx, root, "lent value '", Str::from_static(&cx, "' must be restored before return"), pos);
                                         }
                                     } else {
                                         match c.discardable(&mut cx, root, roots.at(&cx, root)) {
                                             Ok(free) => if !free {
-                                                flow.ownership_error(&mut cx, root, "linear value '", Str::from_static(&mut cx, "' is not consumed before return"), pos);
+                                                flow.ownership_error(&mut cx, root, "linear value '", Str::from_static(&cx, "' is not consumed before return"), pos);
                                             },
                                             Err(_m) => (),
                                         };
@@ -888,7 +888,7 @@ impl PlaceFlow['k] {
                 let edge_total = edge_count(&cx, block);
                 let mut e = 0usize;
                 while e < edge_total {
-                    let (edge, known) = edge_at(&mut cx, block, e);
+                    let (edge, known) = edge_at(&cx, block, e);
                     let saved = flow.places(&cx);
                     match known {
                         Some(pair) => {
@@ -907,7 +907,7 @@ impl PlaceFlow['k] {
                         if !facts.proves_discardable(&cx, outgoing, path, false) {
                             match c.storage_discardable(&mut cx, path) {
                                 Ok(free) => if !free {
-                                    let site = sites.get_or(&cx, edge.target, Str::from_static(&mut cx, "on some paths"));
+                                    let site = sites.get_or(&cx, edge.target, Str::from_static(&cx, "on some paths"));
                                     flow.ownership_error(&mut cx, path, "linear value '", Buffer!::new().put("' remains live ").write(&cx, site).save(&mut cx), term_pos(block.term));
                                 },
                                 Err(_m) => (),
@@ -1014,8 +1014,8 @@ impl PlaceFlow['k] {
             return;
         }
         match self.checker.place_storage(&mut cx, path) {
-            Err(message) => if Str::from_static(&mut cx, message).is(&cx, "known") {
-                self.ownership_error(&mut cx, path, "'", Str::from_static(&mut cx, "' is used after its enum was assigned; match it again"), pos);
+            Err(message) => if Str::from_static(&cx, message).is(&cx, "known") {
+                self.ownership_error(&mut cx, path, "'", Str::from_static(&cx, "' is used after its enum was assigned; match it again"), pos);
             },
             Ok(_t) => (),
         };
@@ -1027,9 +1027,9 @@ impl PlaceFlow['k] {
         let mut i = 0usize;
         while i < instr.args.len(&cx) {
             let arg = instr.args.at(&cx, i);
-            if lends(&mut cx, arg) {
+            if lends(&cx, arg) {
                 if !places.full(&mut cx, arg) {
-                    self.ownership_error(&mut cx, arg, "value '", Str::from_static(&mut cx, "' has been moved and cannot be lent"), instr.pos);
+                    self.ownership_error(&mut cx, arg, "value '", Str::from_static(&cx, "' has been moved and cannot be lent"), instr.pos);
                 }
                 self.variant_known(&mut cx, arg, instr.pos);
                 count = count + 1usize;
@@ -1038,14 +1038,14 @@ impl PlaceFlow['k] {
         }
         if count > 1usize {
             let reads = self.shared_reads(&mut cx, instr);
-            let whole = instr.args.filter(&mut cx, |&mut cx, arg| lends(&mut cx, arg) && !reads.contains(&cx, arg));
+            let whole = instr.args.filter(&mut cx, |&mut cx, arg| lends(&cx, arg) && !reads.contains(&cx, arg));
             self.lent_apart(&mut cx, whole, instr.pos);
             let mut w = 0usize;
             while w < whole.len(&cx) {
                 let mut r = 0usize;
                 while r < reads.len(&cx) {
                     if overlap(&cx, whole.at(&cx, w), reads.at(&cx, r)) {
-                        self.ownership_error(&mut cx, reads.at(&cx, r), "'", Str::from_static(&mut cx, "' overlaps another place the same call lends"), instr.pos);
+                        self.ownership_error(&mut cx, reads.at(&cx, r), "'", Str::from_static(&cx, "' overlaps another place the same call lends"), instr.pos);
                     }
                     r = r + 1usize;
                 }
@@ -1079,7 +1079,7 @@ impl PlaceFlow['k] {
                 Some(x) => x,
                 None => return out,
             }
-        } else if callee.starts_with(&cx, Str::from_static(&mut cx, "%")) {
+        } else if callee.starts_with(&cx, Str::from_static(&cx, "%")) {
             return out;
         } else {
             match program.funs.get(&cx, callee) {
@@ -1090,7 +1090,7 @@ impl PlaceFlow['k] {
         let mut k = fixed;
         while k < instr.args.len(&cx) {
             let arg = instr.args.at(&cx, k);
-            if shared.contains(&cx, k - fixed) && lends(&mut cx, arg) {
+            if shared.contains(&cx, k - fixed) && lends(&cx, arg) {
                 match self.checker.place_type(&mut cx, arg) {
                     Ok(t) => if self.checker.copy_type(&mut cx, t) {
                         out.push(&mut cx, arg);
@@ -1112,7 +1112,7 @@ impl PlaceFlow['k] {
             let mut j = i + 1usize;
             while j < paths.len(&cx) {
                 if overlap(&cx, paths.at(&cx, i), paths.at(&cx, j)) {
-                    self.ownership_error(&mut cx, paths.at(&cx, j), "'", Str::from_static(&mut cx, "' overlaps another place the same call lends"), pos);
+                    self.ownership_error(&mut cx, paths.at(&cx, j), "'", Str::from_static(&cx, "' overlaps another place the same call lends"), pos);
                 }
                 j = j + 1usize;
             }
@@ -1121,18 +1121,18 @@ impl PlaceFlow['k] {
         let nested: ArenaVec[Str['k], 'k] = ArenaVec::new(&mut cx);
         i = 0usize;
         while i < paths.len(&cx) {
-            if paths.at(&cx, i).contains(&cx, Str::from_static(&mut cx, ".")) {
+            if paths.at(&cx, i).contains(&cx, Str::from_static(&cx, ".")) {
                 nested.push(&mut cx, paths.at(&cx, i));
             }
             i = i + 1usize;
         }
         if nested.len(&cx) > 2usize {
-            self.ownership_error(&mut cx, nested.at(&cx, 2usize), "a call lends at most two parts of places; '", Str::from_static(&mut cx, "' is a third"), pos);
+            self.ownership_error(&mut cx, nested.at(&cx, 2usize), "a call lends at most two parts of places; '", Str::from_static(&cx, "' is a third"), pos);
         }
         if nested.len(&cx) == 2usize {
             match self.checker.parts_at_product(&mut cx, nested) {
                 Ok(apart) => if !apart {
-                    self.ownership_error(&mut cx, nested.at(&cx, 0usize), "'", Str::from_static(&mut cx, "' and another part of a place are lent by one call, but they do not part at a struct or tuple field reached through no enum"), pos);
+                    self.ownership_error(&mut cx, nested.at(&cx, 0usize), "'", Str::from_static(&cx, "' and another part of a place are lent by one call, but they do not part at a struct or tuple field reached through no enum"), pos);
                 },
                 Err(_m) => (),
             };
@@ -1158,7 +1158,7 @@ impl PlaceFlow['k] {
             match effect.op {
                 Load => {
                     if diagnose && !places.full(&mut cx, first) {
-                        self.ownership_error(&mut cx, first, "value '", Str::from_static(&mut cx, "' has been moved or is only partially available"), instr.pos);
+                        self.ownership_error(&mut cx, first, "value '", Str::from_static(&cx, "' has been moved or is only partially available"), instr.pos);
                     }
                     if diagnose {
                         self.variant_known(&mut cx, first, instr.pos);
@@ -1166,7 +1166,7 @@ impl PlaceFlow['k] {
                     match c.place_type(&mut cx, first) {
                         Ok(t) => if !c.copy_type(&mut cx, t) {
                             if diagnose && c.shared_roots.contains(&cx, root_of(&cx, first)) {
-                                self.ownership_error(&mut cx, first, "'", Str::from_static(&mut cx, "' is lent shared (&) and cannot be moved out of"), instr.pos);
+                                self.ownership_error(&mut cx, first, "'", Str::from_static(&cx, "' is lent shared (&) and cannot be moved out of"), instr.pos);
                             }
                             places.empty.insert(&mut cx, first);
                             places.forget(&mut cx, first, true);
@@ -1181,7 +1181,7 @@ impl PlaceFlow['k] {
                         known = match c.storage_discardable(&mut cx, first) {
                             Ok(free) => {
                                 if !free {
-                                    self.ownership_error(&mut cx, first, "cannot overwrite live linear value '", Str::from_static(&mut cx, "'"), instr.pos);
+                                    self.ownership_error(&mut cx, first, "cannot overwrite live linear value '", Str::from_static(&cx, "'"), instr.pos);
                                 }
                                 true
                             },
@@ -1195,7 +1195,7 @@ impl PlaceFlow['k] {
                 },
                 Tag => {
                     if diagnose && !places.full(&mut cx, first) {
-                        self.ownership_error(&mut cx, first, "enum value '", Str::from_static(&mut cx, "' has been moved or is only partially available; its tag is unavailable"), instr.pos);
+                        self.ownership_error(&mut cx, first, "enum value '", Str::from_static(&cx, "' has been moved or is only partially available; its tag is unavailable"), instr.pos);
                     }
                     if diagnose {
                         self.variant_known(&mut cx, first, instr.pos);
@@ -1208,7 +1208,7 @@ impl PlaceFlow['k] {
                     if !places.known.is_empty(&cx) || !places.opened.is_empty(&cx) {
                         let reads = self.shared_reads(&mut cx, instr);
                         instr.args.each(&mut cx, |&mut cx, arg: Str['k]| {
-                            if lends(&mut cx, arg) && !reads.contains(&cx, arg) {
+                            if lends(&cx, arg) && !reads.contains(&cx, arg) {
                                 places.forget(&mut cx, arg, true);
                             }
                         });

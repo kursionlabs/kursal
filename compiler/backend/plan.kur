@@ -51,10 +51,10 @@ exposed struct Adapter {
 
 // The SSA value an operand reads: `%x`, or the pointer of a raw target `&*%x`; none for a place.
 forall 'k.
-fn value_read(&mut cx: Domain!['k], arg: Str['k]) -> Option[Str['k]] {
-    if arg.starts_with(&cx, Str::from_static(&mut cx, "%")) {
+fn value_read(&cx: Domain!['k], arg: Str['k]) -> Option[Str['k]] {
+    if arg.starts_with(&cx, Str::from_static(&cx, "%")) {
         Option::Some.(arg)
-    } else if arg.starts_with(&cx, Str::from_static(&mut cx, "&*")) {
+    } else if arg.starts_with(&cx, Str::from_static(&cx, "&*")) {
         Option::Some.(arg.skip(2usize))
     } else {
         Option::None
@@ -63,13 +63,13 @@ fn value_read(&mut cx: Domain!['k], arg: Str['k]) -> Option[Str['k]] {
 
 // Whether an operand is a place path (not a raw target).
 forall 'k.
-fn is_place(&mut cx: Domain!['k], arg: Str['k]) -> bool {
-    arg.starts_with(&cx, Str::from_static(&mut cx, "&")) && !arg.starts_with(&cx, Str::from_static(&mut cx, "&*"))
+fn is_place(&cx: Domain!['k], arg: Str['k]) -> bool {
+    arg.starts_with(&cx, Str::from_static(&cx, "&")) && !arg.starts_with(&cx, Str::from_static(&cx, "&*"))
 }
 
 forall 'k.
-fn root(&mut cx: Domain!['k], path: Str['k]) -> Str['k] {
-    match path.find(&cx, Str::from_static(&mut cx, "."), 0usize) {
+fn root(&cx: Domain!['k], path: Str['k]) -> Str['k] {
+    match path.find(&cx, Str::from_static(&cx, "."), 0usize) {
         Some(at) => path.slice(0usize, at),
         None => path,
     }
@@ -80,7 +80,7 @@ forall 'k.
 fn add_reads(&mut cx: Domain!['k], used: ArenaSet[Str['k], 'k], instr: Instr['k]) {
     let mut i = 0usize;
     while i < instr.args.len(&cx) {
-        match value_read(&mut cx, instr.args.at(&cx, i)) {
+        match value_read(&cx, instr.args.at(&cx, i)) {
             Some(v) => {
                 let added = used.insert(&mut cx, v);
             },
@@ -102,7 +102,7 @@ fn term_edges(&mut cx: Domain!['k], term: Terminator['k]) -> ArenaVec[(Edge['k],
             out.push(&mut cx, (other, 0usize));
         },
         Switch(scrutinee, _ty, arms, _pos) => {
-            let skip = if scrutinee.starts_with(&cx, Str::from_static(&mut cx, "&")) { 0usize } else { 1usize };
+            let skip = if scrutinee.starts_with(&cx, Str::from_static(&cx, "&")) { 0usize } else { 1usize };
             let mut a = 0usize;
             while a < arms.len(&cx) {
                 out.push(&mut cx, (arms.at(&cx, a).edge, skip));
@@ -331,7 +331,7 @@ impl Plan['k] {
                 let mut a = 0usize;
                 while a < instr.args.len(&cx) {
                     let arg = instr.args.at(&cx, a);
-                    if is_place(&mut cx, arg) {
+                    if is_place(&cx, arg) {
                         name_place(&mut cx, named, (b, i, instr.op, arg));
                     }
                     a = a + 1usize;
@@ -340,8 +340,8 @@ impl Plan['k] {
             }
             match block.term {
                 Switch(scrutinee, _ty, _arms, _pos) => {
-                    if scrutinee.starts_with(&cx, Str::from_static(&mut cx, "&")) {
-                        name_place(&mut cx, named, (b, block.instrs.len(&cx), Str::from_static(&mut cx, ""), scrutinee));
+                    if scrutinee.starts_with(&cx, Str::from_static(&cx, "&")) {
+                        name_place(&mut cx, named, (b, block.instrs.len(&cx), Str::from_static(&cx, ""), scrutinee));
                     }
                 },
                 _ => (),
@@ -382,8 +382,8 @@ impl Plan['k] {
             let mut i = 0usize;
             while i < block.instrs.len(&cx) {
                 let instr = block.instrs.at(&cx, i);
-                let first = if instr.args.is_empty(&cx) { Str::from_static(&mut cx, "") } else { instr.args.at(&cx, 0usize) };
-                let source = if instr.op.is(&cx, "copy") && first.starts_with(&cx, Str::from_static(&mut cx, "%")) {
+                let first = if instr.args.is_empty(&cx) { Str::from_static(&cx, "") } else { instr.args.at(&cx, 0usize) };
+                let source = if instr.op.is(&cx, "copy") && first.starts_with(&cx, Str::from_static(&cx, "%")) {
                     Option::Some.(first)
                 } else if instr.op.is(&cx, "store") && self.forwarded.contains(&cx, first) {
                     let unit = stored.insert(&mut cx, first, instr.args.at(&cx, 1usize));
@@ -482,7 +482,7 @@ impl Plan['k] {
                             let args = block.instrs.at(&cx, index).args;
                             let mut a = 0usize;
                             while a < args.len(&cx) {
-                                match value_read(&mut cx, args.at(&cx, a)) {
+                                match value_read(&cx, args.at(&cx, a)) {
                                     Some(read) => pending.push(&mut cx, (label, read)),
                                     None => (),
                                 };
@@ -509,7 +509,7 @@ impl Plan['k] {
                 let added = used.insert(&mut cx, cond);
             },
             Switch(scrutinee, _ty, _arms, _pos) => {
-                if !scrutinee.starts_with(&cx, Str::from_static(&mut cx, "&")) {
+                if !scrutinee.starts_with(&cx, Str::from_static(&cx, "&")) {
                     let added = used.insert(&mut cx, scrutinee);
                 }
             },
@@ -665,7 +665,7 @@ impl Plan['k] {
             let instr = block.instrs.at(&cx, i);
             let mut g = 0usize;
             while g < instr.args.len(&cx) {
-                match value_read(&mut cx, instr.args.at(&cx, g)) {
+                match value_read(&cx, instr.args.at(&cx, g)) {
                     Some(v) => {
                         reads.insert(&mut cx, v, reads.get_or(&cx, v, 0usize) + 1usize);
                     },
@@ -779,7 +779,7 @@ impl Plan['k] {
                     Never => false,
                     _ => true,
                 };
-                if represented && binding.name.starts_with(&cx, Str::from_static(&mut cx, "%")) && self.live.contains(&cx, key) {
+                if represented && binding.name.starts_with(&cx, Str::from_static(&cx, "%")) && self.live.contains(&cx, key) {
                     indices.insert(&mut cx, key, keys.len(&cx));
                     keys.push(&mut cx, key);
                 }
@@ -979,7 +979,7 @@ impl Plan['k] {
             let instr = instrs.at(&cx, i);
             let op = instr.op;
             let a = instr.args;
-            if (op.is(&cx, "copy") || op.is(&cx, "open") || op.is(&cx, "pack")) && a.at(&cx, 0usize).starts_with(&cx, Str::from_static(&mut cx, "%")) {
+            if (op.is(&cx, "copy") || op.is(&cx, "open") || op.is(&cx, "pack")) && a.at(&cx, 0usize).starts_with(&cx, Str::from_static(&cx, "%")) {
                 alias.insert(&mut cx, instr.lhs.at(&cx, 0usize), find(&cx, alias, a.at(&cx, 0usize)));
             } else if op.is(&cx, "store") && self.forwarded.contains(&cx, a.at(&cx, 0usize)) {
                 stored.insert(&mut cx, a.at(&cx, 0usize), a.at(&cx, 1usize));
@@ -994,7 +994,7 @@ impl Plan['k] {
             if !(instr.op.is(&cx, "store") && self.forwarded.contains(&cx, instr.args.at(&cx, 0usize))) {
                 let mut g = 0usize;
                 while g < instr.args.len(&cx) {
-                    match value_read(&mut cx, instr.args.at(&cx, g)) {
+                    match value_read(&cx, instr.args.at(&cx, g)) {
                         Some(v) => count_read(&mut cx, reads, find(&cx, alias, v), j),
                         None => (),
                     };
@@ -1107,8 +1107,8 @@ impl Plan['k] {
     fn homes_at(self, &mut cx: Domain!['k], target: Block['k], s: usize, d: usize, class: Str['k], alias: ArenaMap[Str['k], Str['k], 'k]) -> bool {
         let store = target.instrs.at(&cx, s);
         let path = store.args.at(&cx, 0usize);
-        if !find(&cx, alias, store.args.at(&cx, 1usize)).eq(&cx, class) || !is_place(&mut cx, path)
-            || self.forwarded.contains(&cx, root(&mut cx, path)) || s <= d {
+        if !find(&cx, alias, store.args.at(&cx, 1usize)).eq(&cx, class) || !is_place(&cx, path)
+            || self.forwarded.contains(&cx, root(&cx, path)) || s <= d {
             return false;
         }
         let mut empty = false;
@@ -1125,7 +1125,7 @@ impl Plan['k] {
             let args = target.instrs.at(&cx, i).args;
             let mut g = 0usize;
             while g < args.len(&cx) {
-                if is_place(&mut cx, args.at(&cx, g)) && overlap(&cx, args.at(&cx, g), path) {
+                if is_place(&cx, args.at(&cx, g)) && overlap(&cx, args.at(&cx, g), path) {
                     return false;
                 }
                 g = g + 1usize;
@@ -1180,7 +1180,7 @@ impl Plan['k] {
             let args = instrs.at(&cx, i).args;
             let mut g = 0usize;
             while g < args.len(&cx) {
-                if is_place(&mut cx, args.at(&cx, g)) && overlap(&cx, args.at(&cx, g), path) {
+                if is_place(&cx, args.at(&cx, g)) && overlap(&cx, args.at(&cx, g), path) {
                     return false;
                 }
                 g = g + 1usize;
@@ -1189,7 +1189,7 @@ impl Plan['k] {
         }
         if made {
             let switched = match block.term {
-                Switch(scrutinee, _ty, _arms, _pos) => scrutinee.starts_with(&cx, Str::from_static(&mut cx, "&")) && overlap(&cx, scrutinee, path),
+                Switch(scrutinee, _ty, _arms, _pos) => scrutinee.starts_with(&cx, Str::from_static(&cx, "&")) && overlap(&cx, scrutinee, path),
                 _ => false,
             };
             if switched {
@@ -1202,7 +1202,7 @@ impl Plan['k] {
             let args = instrs.at(&cx, r).args;
             let mut g = 0usize;
             while g < args.len(&cx) {
-                match value_read(&mut cx, args.at(&cx, g)) {
+                match value_read(&cx, args.at(&cx, g)) {
                     Some(v) => if self.lies_over(&cx, label, v, path) {
                         return false;
                     },
@@ -1235,7 +1235,7 @@ impl Plan['k] {
             return true;
         }
         let source = if construct {
-            self.resident.get_or(&cx, (label, instrs.at(&cx, at).args.at(&cx, k)), Str::from_static(&mut cx, "%"))
+            self.resident.get_or(&cx, (label, instrs.at(&cx, at).args.at(&cx, k)), Str::from_static(&cx, "%"))
         } else {
             // Nor in a variable the edge assigns before it.
             match self.variable(&mut cx, label, arg) {
@@ -1249,7 +1249,7 @@ impl Plan['k] {
             };
             match self.resident.get(&cx, (label, arg)) {
                 Some(whole) => f"{whole}.{part}".write(&cx, Buffer!::new()).save(&mut cx),
-                None => Str::from_static(&mut cx, "%"),
+                None => Str::from_static(&cx, "%"),
             }
         };
         if !source.eq(&cx, path) && overlap(&cx, source, path) {
@@ -1270,10 +1270,10 @@ impl Plan['k] {
     // arrive from; none when it lies in a place.
     fn variable(self, &mut cx: Domain!['k], label: Str['k], name: Str['k]) -> Option[(Str['k], Str['k])] {
         let path = self.resident.get_or(&cx, (label, name), self.copied.get_or(&cx, (label, name), name));
-        if path.starts_with(&cx, Str::from_static(&mut cx, "&")) {
+        if path.starts_with(&cx, Str::from_static(&cx, "&")) {
             return Option::None;
         }
-        let value = root(&mut cx, path);
+        let value = root(&cx, path);
         match self.arrived.get(&cx, (label, value)) {
             Some(found) => {
                 let (source, scrutinee, _variant) = found;
@@ -1331,17 +1331,17 @@ impl Plan['k] {
             let instr = instrs.at(&cx, i);
             let op = instr.op;
             let a = instr.args;
-            if (op.is(&cx, "copy") || op.is(&cx, "open") || op.is(&cx, "pack")) && a.at(&cx, 0usize).starts_with(&cx, Str::from_static(&mut cx, "%")) {
+            if (op.is(&cx, "copy") || op.is(&cx, "open") || op.is(&cx, "pack")) && a.at(&cx, 0usize).starts_with(&cx, Str::from_static(&cx, "%")) {
                 alias.insert(&mut cx, instr.lhs.at(&cx, 0usize), find(&cx, alias, a.at(&cx, 0usize)));
             } else if op.is(&cx, "store") && self.forwarded.contains(&cx, a.at(&cx, 0usize)) {
                 stored.insert(&mut cx, a.at(&cx, 0usize), a.at(&cx, 1usize));
             } else if op.is(&cx, "load") && self.forwarded.contains(&cx, a.at(&cx, 0usize)) {
                 alias.insert(&mut cx, instr.lhs.at(&cx, 0usize), find(&cx, alias, stored.at(&cx, a.at(&cx, 0usize))));
-            } else if op.is(&cx, "load") && is_place(&mut cx, a.at(&cx, 0usize)) {
+            } else if op.is(&cx, "load") && is_place(&cx, a.at(&cx, 0usize)) {
                 candidates.insert(&mut cx, instr.lhs.at(&cx, 0usize), (a.at(&cx, 0usize), i + 1usize, Option::None));
             } else if op.is(&cx, "destruct") && components.contains(&cx, (label, i)) && !(i > 0usize && lent.contains(&cx, i - 1usize)) {
                 let source = a.at(&cx, 0usize);
-                let (path, from, waits) = if is_place(&mut cx, source) {
+                let (path, from, waits) = if is_place(&cx, source) {
                     (source, i + 1usize, Option::None)
                 } else {
                     let c = find(&cx, alias, source);
@@ -1361,7 +1361,7 @@ impl Plan['k] {
                 let mut m = 0usize;
                 while m < adapter.borrowed.len(&cx) {
                     let x = find(&cx, alias, a.at(&cx, 1usize + adapter.borrowed.at(&cx, m)));
-                    values = values && x.starts_with(&cx, Str::from_static(&mut cx, "%"));
+                    values = values && x.starts_with(&cx, Str::from_static(&cx, "%"));
                     actuals.push(&mut cx, x);
                     m = m + 1usize;
                 }
@@ -1403,7 +1403,7 @@ impl Plan['k] {
             let args = instrs.at(&cx, j).args;
             let mut g = 0usize;
             while g < args.len(&cx) {
-                match value_read(&mut cx, args.at(&cx, g)) {
+                match value_read(&cx, args.at(&cx, g)) {
                     Some(v) => {
                         let c = find(&cx, alias, v);
                         last.insert(&mut cx, c, j);
@@ -1436,7 +1436,7 @@ impl Plan['k] {
             match candidates.key_at(&cx, v) {
                 Some(c) => {
                     let (path, from, _waits) = candidates.at(&cx, c);
-                    if kept(&mut cx, instrs, alias, last, lent, c, path, from, Option::None) {
+                    if kept(&cx, instrs, alias, last, lent, c, path, from, Option::None) {
                         valid.insert(&mut cx, c);
                     }
                 },
@@ -1458,14 +1458,14 @@ impl Plan['k] {
                             Some(w) => self.in_place.contains(&cx, (label, w)),
                             None => true,
                         };
-                        let unseen = if q.starts_with(&cx, Str::from_static(&mut cx, "%")) {
-                            let r = root(&mut cx, q);
+                        let unseen = if q.starts_with(&cx, Str::from_static(&cx, "%")) {
+                            let r = root(&cx, q);
                             !self.shared_params.contains(&cx, (label, r)) && (match last.get(&cx, r) {
                                 Some(read) => read <= at,
                                 None => true,
                             })
                         } else {
-                            stored_back(&mut cx, label, instrs, alias, components, at, k, q)
+                            stored_back(&cx, label, instrs, alias, components, at, k, q)
                         };
                         ok = valid.contains(&cx, x) && is_at(last.get(&cx, x), at) && ready && unseen;
                         let mut p = k + 1usize;
@@ -1477,7 +1477,7 @@ impl Plan['k] {
                         let args = instrs.at(&cx, at).args;
                         let mut o = 1usize;
                         while ok && o < args.len(&cx) {
-                            ok = !(is_place(&mut cx, args.at(&cx, o)) && overlap(&cx, q, args.at(&cx, o)));
+                            ok = !(is_place(&cx, args.at(&cx, o)) && overlap(&cx, q, args.at(&cx, o)));
                             o = o + 1usize;
                         }
                         k = k + 1usize;
@@ -1527,7 +1527,7 @@ impl Plan['k] {
                                             None => true,
                                         };
                                         ready && is_member(&cx, at, whole, parts.at(&cx, k))
-                                            && kept(&mut cx, instrs, alias, last, lent, c, at, from, Option::Some.(u))
+                                            && kept(&cx, instrs, alias, last, lent, c, at, from, Option::Some.(u))
                                     },
                                     None => false,
                                 };
@@ -1536,7 +1536,7 @@ impl Plan['k] {
                             if fits {
                                 let made = instr.lhs.at(&cx, 0usize);
                                 candidates.insert(&mut cx, made, (whole, u + 1usize, Option::None));
-                                if kept(&mut cx, instrs, alias, last, lent, made, whole, u + 1usize, Option::None) {
+                                if kept(&cx, instrs, alias, last, lent, made, whole, u + 1usize, Option::None) {
                                     valid.insert(&mut cx, made);
                                 }
                             }
@@ -1586,7 +1586,7 @@ impl Plan['k] {
                 let store = instrs.at(&cx, s + 1usize);
                 let made = find(&cx, alias, instr.lhs.at(&cx, 0usize));
                 if store.op.is(&cx, "store") && store.args.at(&cx, 1usize).eq(&cx, instr.lhs.at(&cx, 0usize))
-                    && !self.forwarded.contains(&cx, root(&mut cx, store.args.at(&cx, 0usize)))
+                    && !self.forwarded.contains(&cx, root(&cx, store.args.at(&cx, 0usize)))
                     && is_at(reads.get(&cx, made), 1usize) && is_at(last.get(&cx, made), s + 1usize) {
                     let target = store.args.at(&cx, 0usize);
                     let parts = components.at(&cx, (label, s));
@@ -1678,7 +1678,7 @@ impl Plan['k] {
 forall 'k.
 fn name_place(&mut cx: Domain!['k], named: ArenaMap[Str['k], ArenaVec[(usize, usize, Str['k], Str['k]), 'k], 'k], use_: (usize, usize, Str['k], Str['k])) {
     let (_b, _i, _op, path) = use_;
-    let key = root(&mut cx, path);
+    let key = root(&cx, path);
     match named.get(&cx, key) {
         Some(uses) => uses.push(&mut cx, use_),
         None => {
@@ -1696,7 +1696,7 @@ fn term_reads(&mut cx: Domain!['k], term: Terminator['k]) -> ArenaVec[Str['k], '
     match term {
         Ret(value, _pos) => out.push(&mut cx, value),
         Jnz(cond, _then, _other, _pos) => out.push(&mut cx, cond),
-        Switch(scrutinee, _ty, _arms, _pos) => if !scrutinee.starts_with(&cx, Str::from_static(&mut cx, "&")) {
+        Switch(scrutinee, _ty, _arms, _pos) => if !scrutinee.starts_with(&cx, Str::from_static(&cx, "&")) {
             out.push(&mut cx, scrutinee);
         },
         _ => (),
@@ -1757,7 +1757,7 @@ fn is_member(&cx: Domain!['k], path: Str['k], parent: Str['k], part: Str['k]) ->
 // Nothing writes a path overlapping `path` from the instruction at `from` to the last read of the
 // class `c`, but what reads the class last, or to the instruction `until` (`Plan::residences`).
 forall 'k.
-fn kept(&mut cx: Domain!['k], instrs: ArenaVec[Instr['k], 'k], alias: ArenaMap[Str['k], Str['k], 'k], last: ArenaMap[Str['k], usize, 'k],
+fn kept(&cx: Domain!['k], instrs: ArenaVec[Instr['k], 'k], alias: ArenaMap[Str['k], Str['k], 'k], last: ArenaMap[Str['k], usize, 'k],
     lent: ArenaMap[usize, ArenaVec[(Str['k], Str['k]), 'k], 'k], c: Str['k], path: Str['k], from: usize,
     until: Option[usize]) -> bool {
     let end = match until {
@@ -1782,7 +1782,7 @@ fn kept(&mut cx: Domain!['k], instrs: ArenaVec[Instr['k], 'k], alias: ArenaMap[S
         } else if is_call(&cx, op) {
             let mut g = 0usize;
             while g < a.len(&cx) {
-                if is_place(&mut cx, a.at(&cx, g)) && overlap(&cx, a.at(&cx, g), path) {
+                if is_place(&cx, a.at(&cx, g)) && overlap(&cx, a.at(&cx, g), path) {
                     return false;
                 }
                 g = g + 1usize;
@@ -1809,7 +1809,7 @@ fn kept(&mut cx: Domain!['k], instrs: ArenaVec[Instr['k], 'k], alias: ArenaMap[S
 // The value the adapter call at `at` hands back `k`th is stored into the place `path` again before
 // any other instruction names a path overlapping it.
 forall 'k.
-fn stored_back(&mut cx: Domain!['k], label: Str['k], instrs: ArenaVec[Instr['k], 'k], alias: ArenaMap[Str['k], Str['k], 'k],
+fn stored_back(&cx: Domain!['k], label: Str['k], instrs: ArenaVec[Instr['k], 'k], alias: ArenaMap[Str['k], Str['k], 'k],
     components: ArenaMap[(Str['k], usize), ArenaVec[Str['k], 'k], 'k], at: usize, k: usize, path: Str['k]) -> bool {
     let back = find(&cx, alias, instrs.at(&cx, at + 1usize).lhs.at(&cx, k));
     let n = instrs.len(&cx);
@@ -1819,7 +1819,7 @@ fn stored_back(&mut cx: Domain!['k], label: Str['k], instrs: ArenaVec[Instr['k],
         let mut named = false;
         let mut g = 0usize;
         while g < instr.args.len(&cx) {
-            if is_place(&mut cx, instr.args.at(&cx, g)) && overlap(&cx, instr.args.at(&cx, g), path) {
+            if is_place(&cx, instr.args.at(&cx, g)) && overlap(&cx, instr.args.at(&cx, g), path) {
                 named = true;
             }
             g = g + 1usize;

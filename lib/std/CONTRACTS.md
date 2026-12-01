@@ -617,7 +617,7 @@ Types whose hidden representation protects authority or bounds:
 | `SharedJoin!['r,'q,'a,'b]` | `core::cap` | the only route from two specific child nodes back to their parent |
 | `SharedResume!['r,'q]` | `core::cap` | the inverse of `share`; demands the exact root node back |
 | `Slice[T,'k]` | `core::slice` | pairs a pointer with an independent `len`; a forged `len` reads and writes past the allocation through the bounds-checked accessors |
-| `StaticRead` | `core::str` | the read capability for `'static` text; harmless to duplicate, since it grants no write, resume or deallocation |
+| `Reads[() -> 'static]` | `core::str` | `()` as the read capability for `'static` text; harmless to duplicate, since it grants no write, resume or deallocation |
 | `Str['k]` | `core::str` | text: bytes in domain `'k`, readable in safe code only through a capability that may read the domain (`ReadBytes`: its `Exclusive!`, a node of its shared-read tree, a context lending one), and never written through: it hands out no `Ref`, so a literal's read-only bytes may stand in any domain; built only by `from_static`, `Slice::as_str` or the unsafe constructors |
 | `CStr` | `core::cstr` | a live NUL-terminated string, built only by unsafe adoption or `Args::get`; so `len` and `bytes`, which read it as a `'static` view, are safe |
 | `Array![T]` | `core::array` | storage with exactly `len` initialized elements |

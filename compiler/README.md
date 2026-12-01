@@ -115,7 +115,7 @@ bounded by `core::cap::Access` where it reads or writes the domain and by `alloc
 where it allocates there, so `&mut cx` is all a call needs. Every value of the storage is a `Copy` view
 branded `'k`:
 
-- Text is a `std::str::Str['k]`: the bytes of a literal (`Str::from_static(&mut cx, "x")`), of a file
+- Text is a `std::str::Str['k]`: the bytes of a literal (`Str::from_static(&cx, "x")`), of a file
   copied into the arena, or of text the compiler built.
 - A sequence is a `std::collections::arena_vec::ArenaVec[T, 'k]`: a header in the arena naming
   segments of elements that double in size, so elements never move and growing copies nothing.
@@ -226,7 +226,7 @@ write fails.
 
 | Python | Kursal |
 |---|---|
-| `str` | `Str['k]` (a byte view; `Str::from_static(&mut cx, "literal")`, `t.is(&mut cx, "literal")`, `t.eq(&mut cx, u)`, `t.cmp(&mut cx, u)`, `t.len()`, `slice`, `skip`, `find`, `split`, `starts_with`, `byte_or_zero`) |
+| `str` | `Str['k]` (a byte view; `Str::from_static(&cx, "literal")`, `t.is(&cx, "literal")`, `t.eq(&cx, u)`, `t.cmp(&cx, u)`, `t.len()`, `slice`, `skip`, `find`, `split`, `starts_with`, `byte_or_zero`) |
 | building a `str` | `Buffer!::new().put("a").write(&mut cx, t).put(n).save(&mut cx)`; in a loop, `let mut out = Buffer!::new();` and `out = out.put(", ");` |
 | `list`, `tuple` of values | `ArenaVec[T, 'k]` (`push`, `at`, `get` → `Option`, `set`, `len`, `pop` → `Option`, `clone`, `slice`, `skip`, `append`, `insert`, `remove`, `sort_by`, `contains`, `each`, `any`, `fold`, ...; each takes `&mut cx`) |
 | `dict` | `ArenaMap[K, V, 'k]` (insertion-ordered like `dict`: `insert`, `get` → `Option`, `at`, `get_or`, `contains`, `remove`, `keys`, `values`, `each`, `any`) |
