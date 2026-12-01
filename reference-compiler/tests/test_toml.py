@@ -45,7 +45,7 @@ fn string(&mut cx: Domain!['k], out: Buffer!, s: Str['k]) -> Buffer! {
     let mut out = out.write_byte(b'"');
     let mut i = 0usize;
     while i < s.len() {
-        let b = s.byte_or_zero(&mut cx, i);
+        let b = s.byte_or_zero(&cx, i);
         if b == b'"' || b == b'\\' {
             out = out.write_byte(b'\\').write_byte(b);
         } else if b < 32u8 || b == 127u8 {
@@ -77,11 +77,11 @@ fn value(&mut cx: Domain!['k], out: Buffer!, v: TomlValue['k]) -> Buffer! {
         TomlValue::Array(a) => {
             let mut o = out.put("[");
             let mut i = 0usize;
-            while i < a.len(&mut cx) {
+            while i < a.len(&cx) {
                 if i > 0usize {
                     o = o.put(",");
                 }
-                o = value(&mut cx, o, a.at(&mut cx, i));
+                o = value(&mut cx, o, a.at(&cx, i));
                 i = i + 1usize;
             }
             o.put("]")
@@ -95,8 +95,8 @@ fn table(&mut cx: Domain!['k], out: Buffer!, t: ArenaMap[Str['k], TomlValue['k],
     let mut o = out.put("{");
     let mut first = true;
     let mut i = 0usize;
-    while i < t.positions(&mut cx) {
-        match t.key_at(&mut cx, i) {
+    while i < t.positions(&cx) {
+        match t.key_at(&cx, i) {
             Option::Some(k) => {
                 if !first {
                     o = o.put(",");
@@ -130,7 +130,7 @@ fn main() -> i32 {
             0
         },
         Result::Err(e) => {
-            let (line, column) = line_column(&mut cx, src, e.offset);
+            let (line, column) = line_column(&cx, src, e.offset);
             print(Buffer!::new().put(e.offset).put(" ").put(line).put(" ")
                 .put(column).put(" ").put(e.message));
             1

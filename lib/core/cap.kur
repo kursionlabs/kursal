@@ -126,6 +126,75 @@ impl Exclusive!['r] {
     }
 }
 
+/// Evidence, for one read, that the capability of domain `'k` is lent to the
+/// reader: linear and zero-size, and only `core` makes one, from an
+/// `Exclusive!['k]` or a `Shared!['k, 'q]` lent shared (`witness`). A reader
+/// asks a context for one (`Reads`), reads, and consumes it.
+///
+/// That is what makes a shared lend of a context a proof of read access. An
+/// instance of `Reads` for some other context must hand back a fresh witness
+/// on every call: through the shared `&cx` it cannot move a witness it kept
+/// out of the context, so it lends a capability it really holds to `witness`.
+/// A witness kept elsewhere proves nothing either: no reader takes one, only a
+/// `Reads` instance can return one, and only out of a shared lend.
+forall 'k.
+exposed(package) struct Witness! {
+    marker: Brand['k],
+}
+
+/// A witness is consumed by the read it was made for; dropping one unused is harmless.
+forall 'k.
+instance Disposable[Witness!['k] -> ()] {
+    fn dispose(witness: Witness!['k]) -> () {
+        let { marker } = witness;
+        ()
+    }
+}
+
+forall 'k.
+impl Exclusive!['k] {
+    /// Evidence that this capability is lent for one read.
+    fn witness(&self) -> Witness!['k] {
+        Witness!.{ marker: self.marker }
+    }
+}
+
+forall 'r, 'q.
+impl Shared!['r, 'q] {
+    /// Evidence that this node of the shared-read tree is lent for one read.
+    fn witness(&self) -> Witness!['r] {
+        Witness!.{ marker: self.marker }
+    }
+}
+
+/// A context that permits reading domain `'k` while it is lent shared: the
+/// `Exclusive!['k]` itself, a node of its shared-read tree, or a value holding
+/// one, such as an arena with its capability (`alloc::arena::Domain!`). Code
+/// that only reads the domain takes `&cx: C` with `where Reads[C -> 'k]` and
+/// asks `cx` for a witness before each read (`Witness!`). Writing still needs
+/// the capability itself, through `Access`.
+forall Self -> 'k.
+trait Reads {
+    /// Evidence that `cx` lends the capability of `'k` for one read.
+    fn witness(&cx: Self) -> Witness!['k];
+}
+
+/// An `Exclusive!` permits reading its domain.
+forall 'k.
+instance Reads[Exclusive!['k] -> 'k] {
+    fn witness(&cx: Exclusive!['k]) -> Witness!['k] {
+        &cx.witness()
+    }
+}
+
+/// Any node of a shared-read tree permits reading its domain.
+forall 'k, 'q.
+instance Reads[Shared!['k, 'q] -> 'k] {
+    fn witness(&cx: Shared!['k, 'q]) -> Witness!['k] {
+        &cx.witness()
+    }
+}
+
 /// A context that lends the capability of domain `'k`: the `Exclusive!['k]`
 /// itself, or a value holding it, such as an arena with its capability
 /// (`alloc::arena::Domain!`) or a program's own context. Code that reads or

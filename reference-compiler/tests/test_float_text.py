@@ -107,7 +107,7 @@ use std::option::Option;
 // TEXT read back: 0 when it gives `bits` again (some NaN for a NaN), else 1.
 fn misread(text: Buffer!, bits: u64, single: bool) -> u32 {
     let mut exists 'b. (tag, bytes, restore) = text.open();
-    let parsed = parse_f64(&mut tag, bytes);
+    let parsed = parse_f64(&tag, bytes);
     restore.restore(tag).dispose();
     let x = match parsed {
         Option::Some(x) => x,
@@ -134,7 +134,7 @@ fn single(out: Buffer!, bits: u32) -> (Buffer!, u32) {
 
 fn parsed(text: Buffer!) -> f64 {
     let mut exists 'b. (tag, bytes, restore) = text.open();
-    let x = parse_f64(&mut tag, bytes);
+    let x = parse_f64(&tag, bytes);
     restore.restore(tag).dispose();
     match x {
         Option::Some(x) => x,

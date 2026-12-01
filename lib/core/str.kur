@@ -15,7 +15,7 @@ use package as core;
 
 use core::option::Option;
 use core::slice::{Slice, ReadBytes, byte_or_zero, bytes_cmp_within, bytes_eq, bytes_eq_within, find_byte, find_bytes, hash_bytes, rfind_byte};
-use core::cap::{Access, Brand, Exclusive!, Shared!};
+use core::cap::{Access, Brand, Exclusive!, Reads, Shared!, Witness!, static_brand};
 use core::ptr::offset;
 use core::raw::raw_byte_at;
 use core::ascii::{space_prefix, space_suffix};
@@ -177,15 +177,15 @@ impl Str['k] {
 
     /// Byte `i`, or `None` past the end.
     forall C where ReadBytes[C, Str['k]].
-    fn get(self, &mut cx: C, i: usize) -> Option[u8] {
-        ReadBytes[C, Str['k]]::get(&mut cx, self, i)
+    fn get(self, &cx: C, i: usize) -> Option[u8] {
+        ReadBytes[C, Str['k]]::get(&cx, self, i)
     }
 
     /// Byte `i`; stops the program (`core::process::trap`) past the end.
     /// `get` is the form for an index that may miss.
     forall C where ReadBytes[C, Str['k]].
-    fn at(self, &mut cx: C, i: usize) -> u8 {
-        match self.get(&mut cx, i) {
+    fn at(self, &cx: C, i: usize) -> u8 {
+        match self.get(&cx, i) {
             Some(b) => b,
             None => trap(),
         }
@@ -195,85 +195,85 @@ impl Str['k] {
     /// character-class tests already treat `0u8` as matching nothing
     /// (`core::slice::byte_or_zero`).
     forall C where ReadBytes[C, Str['k]].
-    fn byte_or_zero(self, &mut cx: C, i: usize) -> u8 {
-        byte_or_zero(&mut cx, self, i)
+    fn byte_or_zero(self, &cx: C, i: usize) -> u8 {
+        byte_or_zero(&cx, self, i)
     }
 
     /// Without the ASCII whitespace at its start (`core::ascii::is_space`).
     forall C where ReadBytes[C, Str['k]].
-    fn trim_start(self, &mut cx: C) -> Str['k] {
-        self.skip(space_prefix(&mut cx, self))
+    fn trim_start(self, &cx: C) -> Str['k] {
+        self.skip(space_prefix(&cx, self))
     }
 
     /// Without the ASCII whitespace at its end.
     forall C where ReadBytes[C, Str['k]].
-    fn trim_end(self, &mut cx: C) -> Str['k] {
-        self.take(self.len() - space_suffix(&mut cx, self))
+    fn trim_end(self, &cx: C) -> Str['k] {
+        self.take(self.len() - space_suffix(&cx, self))
     }
 
     /// Without the ASCII whitespace at either end.
     forall C where ReadBytes[C, Str['k]].
-    fn trim(self, &mut cx: C) -> Str['k] {
-        self.trim_start(&mut cx).trim_end(&mut cx)
+    fn trim(self, &cx: C) -> Str['k] {
+        self.trim_start(&cx).trim_end(&cx)
     }
 
     /// Byte equality with other text of the domain.
     forall C where ReadBytes[C, Str['k]].
-    fn eq(self, &mut cx: C, other: Str['k]) -> bool {
+    fn eq(self, &cx: C, other: Str['k]) -> bool {
         // Text cut from one buffer often shares its bytes; skip the byte walk.
-        (self.address() == other.address() && self.len() == other.len()) || bytes_eq_within(&mut cx, self, other)
+        (self.address() == other.address() && self.len() == other.len()) || bytes_eq_within(&cx, self, other)
     }
 
     /// Byte equality with a literal.
     forall C where ReadBytes[C, Str['k]].
-    fn is(self, &mut cx: C, literal: Str['static]) -> bool {
+    fn is(self, &cx: C, literal: Str['static]) -> bool {
         let mut sr = StaticRead::new();
-        bytes_eq(&mut cx, self, &mut sr, literal)
+        bytes_eq(&cx, self, &sr, literal)
     }
 
     /// Byte order, as unsigned values, a shorter prefix first
     /// (`core::slice::bytes_cmp`).
     forall C where ReadBytes[C, Str['k]].
-    fn cmp(self, &mut cx: C, other: Str['k]) -> Order {
-        bytes_cmp_within(&mut cx, self, other)
+    fn cmp(self, &cx: C, other: Str['k]) -> Order {
+        bytes_cmp_within(&cx, self, other)
     }
 
     /// Whether the bytes start with `prefix`'s.
     forall C where ReadBytes[C, Str['k]].
-    fn starts_with(self, &mut cx: C, prefix: Str['k]) -> bool {
-        prefix.len() <= self.len() && self.take(prefix.len()).eq(&mut cx, prefix)
+    fn starts_with(self, &cx: C, prefix: Str['k]) -> bool {
+        prefix.len() <= self.len() && self.take(prefix.len()).eq(&cx, prefix)
     }
 
     /// Whether the bytes end with `suffix`'s.
     forall C where ReadBytes[C, Str['k]].
-    fn ends_with(self, &mut cx: C, suffix: Str['k]) -> bool {
-        suffix.len() <= self.len() && self.skip(self.len() - suffix.len()).eq(&mut cx, suffix)
+    fn ends_with(self, &cx: C, suffix: Str['k]) -> bool {
+        suffix.len() <= self.len() && self.skip(self.len() - suffix.len()).eq(&cx, suffix)
     }
 
     /// The first index at or after `start` where `needle`'s bytes appear
     /// (`core::slice::find_bytes`).
     forall C where ReadBytes[C, Str['k]].
-    fn find(self, &mut cx: C, needle: Str['k], start: usize) -> Option[usize] {
-        find_bytes(&mut cx, self, needle, start)
+    fn find(self, &cx: C, needle: Str['k], start: usize) -> Option[usize] {
+        find_bytes(&cx, self, needle, start)
     }
 
     /// Whether `needle`'s bytes appear in the text.
     forall C where ReadBytes[C, Str['k]].
-    fn contains(self, &mut cx: C, needle: Str['k]) -> bool {
-        self.find(&mut cx, needle, 0usize).is_some()
+    fn contains(self, &cx: C, needle: Str['k]) -> bool {
+        self.find(&cx, needle, 0usize).is_some()
     }
 
     /// The first index at or after `start` holding `byte`
     /// (`core::slice::find_byte`).
     forall C where ReadBytes[C, Str['k]].
-    fn find_byte(self, &mut cx: C, byte: u8, start: usize) -> Option[usize] {
-        find_byte(&mut cx, self, byte, start)
+    fn find_byte(self, &cx: C, byte: u8, start: usize) -> Option[usize] {
+        find_byte(&cx, self, byte, start)
     }
 
     /// The last index holding `byte` (`core::slice::rfind_byte`).
     forall C where ReadBytes[C, Str['k]].
-    fn rfind_byte(self, &mut cx: C, byte: u8) -> Option[usize] {
-        rfind_byte(&mut cx, self, byte)
+    fn rfind_byte(self, &cx: C, byte: u8) -> Option[usize] {
+        rfind_byte(&cx, self, byte)
     }
 }
 
@@ -320,35 +320,27 @@ unsafe fn str_byte_at(s: Str['k], index: usize) -> Option[u8] {
     }
 }
 
-/// Text is read through its domain's `Exclusive!`.
-forall 'r.
-instance ReadBytes[Exclusive!['r], Str['r]] {
-    fn get(&mut cx: Exclusive!['r], bytes: Str['r], index: usize) -> Option[u8] {
-        unsafe str_byte_at(bytes, index)
+/// Text is read through any context that permits reading its domain
+/// (`Reads`): its `Exclusive!`, a node of its shared-read tree, a context
+/// holding one, or `StaticRead` for `'static` text.
+forall C, 'r where Reads[C -> 'r].
+instance ReadBytes[C, Str['r]] {
+    fn get(&cx: C, bytes: Str['r], index: usize) -> Option[u8] {
+        let witness = Reads[C -> 'r]::witness(&cx);
+        let b = unsafe str_byte_at(bytes, index);
+        let { marker } = witness;
+        b
     }
-    fn len(&mut cx: Exclusive!['r], bytes: Str['r]) -> usize {
+    fn len(&cx: C, bytes: Str['r]) -> usize {
         bytes.len()
     }
 }
 
-/// Text is read through any node of its domain's shared-read tree.
-forall 'r, 'q.
-instance ReadBytes[Shared!['r, 'q], Str['r]] {
-    fn get(&mut cx: Shared!['r, 'q], bytes: Str['r], index: usize) -> Option[u8] {
-        unsafe str_byte_at(bytes, index)
-    }
-    fn len(&mut cx: Shared!['r, 'q], bytes: Str['r]) -> usize {
-        bytes.len()
-    }
-}
-
-/// `'static` text is read through `StaticRead`.
-instance ReadBytes[StaticRead, Str['static]] {
-    fn get(&mut cx: StaticRead, bytes: Str['static], index: usize) -> Option[u8] {
-        unsafe str_byte_at(bytes, index)
-    }
-    fn len(&mut cx: StaticRead, bytes: Str['static]) -> usize {
-        bytes.len()
+/// `'static` bytes stay unchanged for the rest of the process, so reading
+/// them needs no capability: `StaticRead` permits it.
+instance Reads[StaticRead -> 'static] {
+    fn witness(&cx: StaticRead) -> Witness!['static] {
+        Witness!.{ marker: unsafe static_brand() }
     }
 }
 
@@ -359,12 +351,12 @@ instance ReadBytes[StaticRead, Str['static]] {
 forall C, 't where ReadBytes[C, Str['t]].
 instance HashIn[Str['t], C] {
     fn hash_in(&mut cx: C, key: Str['t], state: HashState) -> HashState {
-        hash_bytes(&mut cx, key, state)
+        hash_bytes(&cx, key, state)
     }
 
     // Text cut from one buffer often shares its bytes; equal addresses and
     // lengths skip the byte walk.
     fn eq_in(&mut cx: C, a: Str['t], b: Str['t]) -> bool {
-        (a.address() == b.address() && a.len() == b.len()) || bytes_eq_within(&mut cx, a, b)
+        (a.address() == b.address() && a.len() == b.len()) || bytes_eq_within(&cx, a, b)
     }
 }

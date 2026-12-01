@@ -38,7 +38,7 @@
 //                        what a `Ref` must be presented alongside
 //                        (`with`, `copy`). A `Region!` holds it.
 //   Shared!['r,'q]       `core::cap`'s read-tree node over 'r: read-only
-//                        authority at lineage 'q (`Ref::read`).
+//                        authority at lineage 'q (`Ref::copy`, `Reads`).
 //                        `Exclusive!::share` mints the root; `split`,
 //                        `join` and `SharedResume!::resume` are `core::cap`'s.
 //
@@ -153,7 +153,7 @@
 //
 use package as core;
 
-use core::cap::{Access, Brand, Exclusive!, Shared!};
+use core::cap::{Access, Brand, Exclusive!, Reads, Shared!};
 use core::ptr::NonNull;
 
 // The size of a type in bytes, `sizeof[T]()` (0 for a zero-size type);
@@ -415,21 +415,20 @@ impl Ref[T, 'k] {
 
 forall T, 'k where Copy[T], Sized[T].
 impl Ref[T, 'k] {
-    /// A copy of the value, read under the capability `cx` lends.
+    /// A copy of the value, read through `cx`, lent shared: the capability, a
+    /// node of its shared-read tree, or a context holding one (`Reads`).
     ///
     /// `with`'s most common case: read the current value without changing
-    /// it. `T` comes from `r`'s own type, so a bare `r.copy(&mut tag)` needs no
+    /// it. `T` comes from `r`'s own type, so a bare `r.copy(&tag)` needs no
     /// annotation. Needs `T: Copy` because the value is handed back as the
     /// result while also staying in place, which duplicates it.
-    forall C, R where Access[C -> 'k, R].
-    fn copy(self, &mut cx: C) -> T {
-        // The same read `with(&mut cx, |v| (v, v))` performs, without the
-        // closure call and the store of an unchanged value.
-        let (tag, rest) = Access[C -> 'k, R]::open(cx);
+    forall C where Reads[C -> 'k].
+    fn copy(self, &cx: C) -> T {
+        let witness = Reads[C -> 'k]::witness(&cx);
         let { ptr: nn, marker: m } = self;
         let p = nn.as_ptr();
         let v = unsafe *p;
-        cx = Access[C -> 'k, R]::close(tag, rest);
+        let { marker } = witness;
         v
     }
 
@@ -438,17 +437,6 @@ impl Ref[T, 'k] {
     forall C, R where Access[C -> 'k, R].
     fn set(self, &mut cx: C, val: T) {
         let old = self.replace(&mut cx, val);
-    }
-
-    /// A copy of the value, read through one node of the domain's
-    /// shared-read tree. Any node
-    /// will do: they all permit reading, and none permits writing.
-    forall 'q.
-    fn read(self, &mut cx: Shared!['k, 'q]) -> T {
-        let { ptr: nn, marker: m } = self;
-        let p = nn.as_ptr();
-        let v = unsafe *p;
-        v
     }
 
     // There is no scoped, callback-shaped form of a read tree (a `view`

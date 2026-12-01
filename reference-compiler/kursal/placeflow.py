@@ -54,6 +54,7 @@ class PlaceFlow(Checker):
         `sites` saying where in the source paths meet, by a block's label."""
         params = (instance.params if instance else ()) + fun.params
         self.fun, self.params, self.where = fun, params, fun.name
+        self.shared_roots = {fun.blocks[0].params[i][0] for i in fun.shared}
         self.kinds = {p.name: p.kind for p in params}
         self.module = fun.module
         self.roots = dict(fun.locals)
@@ -284,6 +285,8 @@ class PlaceFlow(Checker):
                     if diagnose:
                         self.variant_known(path, i.pos)
                     if not self.copy_type(self.path_type(path)):
+                        if diagnose and root_of(path) in self.shared_roots:
+                            self.ownership_error(path, "'{name}' is lent shared (&) and cannot be moved out of", i.pos)
                         self.places.empty.add(path)
                         self.places.forget(path)
                 elif i.op == "store":
