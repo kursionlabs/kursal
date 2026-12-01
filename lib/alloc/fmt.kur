@@ -18,16 +18,14 @@ use core::raw::raw_byte_at;
 use core::option::Result;
 use alloc::buffer::Buffer!;
 
-/// Formats an owned buffer as its contents. The buffer is handed back, not
-/// freed: an f-string formats a linear value only through `{&name}`.
+/// Formats an owned buffer as its contents, read where it is: an f-string
+/// formats a linear value only through `{&name}`, which lends it.
 forall W where Writer[W].
 instance Format[Buffer!, W] {
-    fn format(value: Buffer!, out: W) -> (Buffer!, W) {
-        let exists 'b. (tag, bytes, restore) = value.open();
-        // `unsafe`: the open buffer's bytes stay readable until `restore`.
-        let (ptr, len, marker) = bytes.into_parts();
-        let o = unsafe Writer[W]::write_raw(out, ptr, len);
-        (restore.restore(tag), o)
+    fn format(&value: Buffer!, out: W) -> W {
+        // `unsafe`: the buffer's `len` bytes at its pointer stay readable while
+        // it is lent, through the write.
+        unsafe Writer[W]::write_raw(out, unsafe &value.as_ptr(), &value.len())
     }
 }
 
@@ -36,8 +34,8 @@ forall W where Writer[W].
 instance Printable[Buffer!, W] {
     fn print(value: Buffer!, out: W) -> W {
         let mut value = value;
-        let p = unsafe &mut value.as_ptr();
-        let n = &mut value.len();
+        let p = unsafe &value.as_ptr();
+        let n = &value.len();
         // `p` addresses the `n` bytes `value` holds until it is freed below.
         let o = unsafe Writer[W]::write_raw(out, p, n);
         value.dispose();
@@ -79,7 +77,7 @@ impl FixedWriter! {
 instance Writer[FixedWriter!] {
     fn write_byte(self: FixedWriter!, byte: u8) -> FixedWriter! {
         let mut { buf, cap, full } = self;
-        let n = &mut buf.len();
+        let n = &buf.len();
         if full || n >= cap {
             FixedWriter!.{ buf, cap, full: true }
         } else {

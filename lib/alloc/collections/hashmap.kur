@@ -309,21 +309,15 @@ impl HashMap![K, V, 'k] {
 
 /// The hash of the key `k`, which is lent, under `seed`.
 forall K where Hash[K].
-fn hash_key(seed: Seed, &mut k: K) -> u64 {
-    let (back, state) = k.hash(HashState::new(seed));
-    k = back;
-    state.finish()
+fn hash_key(seed: Seed, &k: K) -> u64 {
+    Hash[K]::hash(&k, HashState::new(seed)).finish()
 }
 
-/// Whether the stored key at `a` equals `b`; both are put back. Caller: `a`
-/// is a live key block nothing else touches during the call.
+/// Whether the stored key at `a` equals `b`, both read where they are.
+/// Caller: `a` is a live key block nothing else touches during the call.
 forall K where Eq[K, K], Sized[K].
-unsafe fn keys_equal(a: *K, &mut b: K) -> bool {
-    let x = unsafe *a;
-    let (x, y, same) = Eq[K, K]::eq(x, b);
-    unsafe *a = x;
-    b = y;
-    same
+unsafe fn keys_equal(a: *K, &b: K) -> bool {
+    Eq[K, K]::eq(unsafe &*a, &b)
 }
 
 /// The value block of the entry in the chain at `head` whose key equals
@@ -336,7 +330,7 @@ unsafe fn find_chain(head: *Entry[K, V], &mut key: K) -> Option[*V] {
     while unsafe (cur as usize) != 0usize {
         let e = unsafe *cur;
         let { key: k, val: vp, next: nx } = e;
-        cur = if unsafe keys_equal[K](k, &mut key) {
+        cur = if unsafe keys_equal[K](k, &key) {
             found = Option::Some.(vp);
             null()
         } else {
@@ -358,7 +352,7 @@ unsafe fn put_chain(head: *Entry[K, V], key_ptr: *K, val: V) -> (*Entry[K, V], O
     while !is_null(cur) {
         let { key: k, val: vp, next: nx } = unsafe *cur;
         // `key_ptr` is the new key's own block, which nothing else reaches.
-        if unsafe keys_equal[K](k, unsafe &mut *key_ptr) {
+        if unsafe keys_equal[K](k, unsafe &*key_ptr) {
             let stored = unsafe *k;
             unsafe free_one[K](k);
             unsafe *cur = Entry.{ key: key_ptr, val: vp, next: nx };
@@ -382,7 +376,7 @@ unsafe fn take_chain(head: *Entry[K, V], &mut key: K) -> (*Entry[K, V], Option[(
     let mut cur = head;
     while !is_null(cur) {
         let { key: k, val: vp, next: nx } = unsafe *cur;
-        if unsafe keys_equal[K](k, &mut key) {
+        if unsafe keys_equal[K](k, &key) {
             let stored = unsafe *k;
             let old = unsafe *vp;
             unsafe free_one[K](k);
@@ -406,7 +400,7 @@ unsafe fn rehash_bucket_hashed(seed: Seed, head: *Entry[K, V], new_base: *(*Entr
         let e = unsafe *cur;
         let { key: k, val: vp, next: nx } = e;
         // `k` is this entry's key block, which only the entry reaches.
-        let idx = (hash_key[K](seed, unsafe &mut *k) as usize) % new_bc;
+        let idx = (hash_key[K](seed, unsafe &*k) as usize) % new_bc;
         let slot = unsafe offset(new_base, idx);
         let old_head = unsafe *slot;
         unsafe *cur = Entry.{ key: k, val: vp, next: old_head };
@@ -643,7 +637,7 @@ impl HashMap![K, V, 'k] {
     fn get(&mut self, &mut tag: Exclusive!['k], &mut key: K) -> Option[Ref[V, 'k]] {
         let { alloc: a, back: bk, buckets: r, bucket_count: bc, len: n, seed } = self;
         let (base, m) = r.into_parts();
-        let idx = (hash_key[K](seed, &mut key) as usize) % bc;
+        let idx = (hash_key[K](seed, &key) as usize) % bc;
         let head = unsafe *(unsafe offset(base, idx));
         let found_vp = unsafe find_chain[K, V](head, &mut key);
         let found: Option[Ref[V, 'k]] = match found_vp {
@@ -661,7 +655,7 @@ impl HashMap![K, V, 'k] {
         let { alloc: a, back: bk, buckets: r, bucket_count: bc, len: n, seed } = self;
         let (base, m) = r.into_parts();
         let mut key = key;
-        let idx = (hash_key[K](seed, &mut key) as usize) % bc;
+        let idx = (hash_key[K](seed, &key) as usize) % bc;
         let key_ptr = unsafe alloc_one[K](key);
         let s = unsafe offset(base, idx);
         let head = unsafe *s;
@@ -688,7 +682,7 @@ impl HashMap![K, V, 'k] {
     fn remove(self, tag: Exclusive!['k], &mut key: K) -> exists '2. (Exclusive!['2], HashMap![K, V, '2], Option[(K, V)]) {
         let { alloc: a, back: bk, buckets: r, bucket_count: bc, len: n, seed } = self;
         let (base, m) = r.into_parts();
-        let idx = (hash_key[K](seed, &mut key) as usize) % bc;
+        let idx = (hash_key[K](seed, &key) as usize) % bc;
         let s = unsafe offset(base, idx);
         let head = unsafe *s;
         let (new_head, found, removed) = unsafe take_chain[K, V](head, &mut key);
@@ -704,15 +698,11 @@ impl HashMap![K, V, 'k] {
     }
 }
 
-/// Whether the stored key at `k` equals the probe `q`; both are put back.
-/// Caller: `k` is a live key block nothing else touches during the call.
+/// Whether the stored key at `k` equals the probe `q`, both read where they
+/// are. Caller: `k` is a live key block nothing else touches during the call.
 forall K, Q where Eq[K, Q], Sized[K].
-unsafe fn key_matches(k: *K, &mut q: Q) -> bool {
-    let x = unsafe *k;
-    let (x, y, same) = Eq[K, Q]::eq(x, q);
-    unsafe *k = x;
-    q = y;
-    same
+unsafe fn key_matches(k: *K, &q: Q) -> bool {
+    Eq[K, Q]::eq(unsafe &*k, &q)
 }
 
 /// `find_chain` by a probe of another type (`Eq[K, Q]`). Caller: `head` is null or the first entry of a chain of live entries the map owns, which nothing else touches during the call.
@@ -724,7 +714,7 @@ unsafe fn find_chain_by(head: *Entry[K, V], &mut probe: Q) -> Option[*V] {
     while unsafe (cur as usize) != 0usize {
         let e = unsafe *cur;
         let { key: k, val: vp, next: nx } = e;
-        cur = if unsafe key_matches[K, Q](k, &mut probe) {
+        cur = if unsafe key_matches[K, Q](k, &probe) {
             found = Option::Some.(vp);
             null()
         } else {
@@ -744,7 +734,7 @@ impl HashMap![K, V, 'k] {
     fn find(&mut self, &mut tag: Exclusive!['k], &mut probe: Q) -> Option[Ref[V, 'k]] {
         let { alloc: a, back: bk, buckets: r, bucket_count: bc, len: n, seed } = self;
         let (base, m) = r.into_parts();
-        let idx = (hash_key[Q](seed, &mut probe) as usize) % bc;
+        let idx = (hash_key[Q](seed, &probe) as usize) % bc;
         let head = unsafe *(unsafe offset(base, idx));
         let found_vp = unsafe find_chain_by[K, V, Q](head, &mut probe);
         let found: Option[Ref[V, 'k]] = match found_vp {

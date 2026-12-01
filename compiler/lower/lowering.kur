@@ -3155,8 +3155,8 @@ impl FnLower['k] {
     }
 
     // Writes each piece into the writer: text, and `{x}` of type `Str['static]`, through
-    // `Writer::write_static`, any other `{x}` through `Format::format`, which hands the value back
-    // (`{&x}` stores it again).
+    // `Writer::write_static`, any other `{x}` through `Format::format`, which is lent the value:
+    // `{&x}`'s place, or a temporary holding a Copy value.
     fn fstring(self, &mut cx: Domain!['k], f: S::FStr['k], start: Str['k]) -> Option[Str['k]] {
         let mut writer = start;
         let wty = self.vty.at(&mut cx, writer);
@@ -3177,35 +3177,43 @@ impl FnLower['k] {
                         Unary(u) => if (u.op.is(&cx, "&") || u.op.is(&cx, "&mut")) { (true, u.operand.copy(&cx)) } else { (false, part) },
                         _ => (false, part),
                     };
-                    let values = match self.operands(&mut cx, ArenaVec::two(&mut cx, Item::Path.(writer), Item::Expr.(operand)), Option::None) {
-                        Some(v) => v,
-                        None => return Option::None,
-                    };
-                    writer = values.at(&cx, 0usize);
-                    let v = values.at(&cx, 1usize);
-                    if self.results(&mut cx).static_parts.contains(&mut cx, expr_id(part)) {
-                        let args = ArenaVec::two(&mut cx, writer_trait, Str::from_static(&mut cx, "write_static"));
-                        args.push(&mut cx, writer);
-                        args.push(&mut cx, v);
-                        writer = self.emit(&mut cx, Op::new(&mut cx, "trait_call", wty, args).with_tys(ArenaVec::one(&mut cx, wty)));
-                    } else {
-                        let vty = self.vty.at(&mut cx, v);
-                        if !lend && !self.copy(&mut cx, vty) {
-                            match written_place(&mut cx, part) {
-                                Some(place) => self.fail(&mut cx, f"{{{place}}} in an f-string drops a linear value; lend it with {{&{place}}}".write(&mut cx, Buffer!::new()).save(&mut cx), expr_pos(part)),
-                                None => self.fails(&mut cx, "a value in an f-string is formatted and dropped, and this one is linear; bind it to a let and lend that", expr_pos(part)),
-                            }
-                        }
-                        let pair = Type::Tuple.(ArenaVec::two(&mut cx, vty, wty));
+                    if lend && !self.results(&mut cx).static_parts.contains(&mut cx, expr_id(part)) {
+                        let path = match self.place_path(&mut cx, operand) {
+                            Some(p) => p,
+                            None => self.fails(&mut cx, "{&x} in an f-string needs a local or a place", expr_pos(part)),
+                        };
+                        let vty = self.substitute_type(&mut cx, self.type_of(&mut cx, expr_id(operand)));
                         let args = ArenaVec::two(&mut cx, format, Str::from_static(&mut cx, "format"));
-                        args.push(&mut cx, v);
+                        args.push(&mut cx, path);
                         args.push(&mut cx, writer);
-                        let both = self.emit(&mut cx, Op::new(&mut cx, "trait_call", pair, args).with_tys(ArenaVec::two(&mut cx, vty, wty)));
-                        let parts = self.destruct(&mut cx, both, pair);
-                        writer = parts.at(&cx, 1usize).name;
-                        if lend {
-                            self.put_back(&mut cx, operand, parts.at(&cx, 0usize).name);
-                        }
+                        writer = self.emit(&mut cx, Op::new(&mut cx, "trait_call", wty, args).with_tys(ArenaVec::two(&mut cx, vty, wty)));
+                    } else {
+                        let values = match self.operands(&mut cx, ArenaVec::two(&mut cx, Item::Path.(writer), Item::Expr.(operand)), Option::None) {
+                            Some(v) => v,
+                            None => return Option::None,
+                        };
+                        writer = values.at(&cx, 0usize);
+                        let v = values.at(&cx, 1usize);
+                        if self.results(&mut cx).static_parts.contains(&mut cx, expr_id(part)) {
+                            let args = ArenaVec::two(&mut cx, writer_trait, Str::from_static(&mut cx, "write_static"));
+                            args.push(&mut cx, writer);
+                            args.push(&mut cx, v);
+                            writer = self.emit(&mut cx, Op::new(&mut cx, "trait_call", wty, args).with_tys(ArenaVec::one(&mut cx, wty)));
+                        } else {
+                            let vty = self.vty.at(&mut cx, v);
+                            if !lend && !self.copy(&mut cx, vty) {
+                                match written_place(&mut cx, part) {
+                                    Some(place) => self.fail(&mut cx, f"{{{place}}} in an f-string drops a linear value; lend it with {{&{place}}}".write(&mut cx, Buffer!::new()).save(&mut cx), expr_pos(part)),
+                                    None => self.fails(&mut cx, "a value in an f-string is formatted and dropped, and this one is linear; bind it to a let and lend that", expr_pos(part)),
+                                }
+                            }
+                            let held = self.temporary(&mut cx, vty);
+                            let unit = self.emit(&mut cx, Op::new(&mut cx, "store", C::unit(&mut cx), ArenaVec::two(&mut cx, held, v)));
+                            let args = ArenaVec::two(&mut cx, format, Str::from_static(&mut cx, "format"));
+                            args.push(&mut cx, held);
+                            args.push(&mut cx, writer);
+                            writer = self.emit(&mut cx, Op::new(&mut cx, "trait_call", wty, args).with_tys(ArenaVec::two(&mut cx, vty, wty)));
+                    }
                     }
                 },
             };

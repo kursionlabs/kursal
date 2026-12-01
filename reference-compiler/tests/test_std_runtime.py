@@ -95,7 +95,7 @@ IO_PROGRAMS: dict[str, tuple[str, str, str]] = {
         let short = (&mut last.read_exact(&mut empty, 4usize)).unwrap_or(9usize);
         empty.dispose();
         let mut left = done(last);
-        let n = &mut left.len();
+        let n = &left.len();
         left.dispose();
         out = out.put(f" {end} {short} {n}");
         let failed = match File!::open_read(&sr, ".") {
@@ -201,7 +201,7 @@ IO_PROGRAMS: dict[str, tuple[str, str, str]] = {
         shown(&mut out, &mut second.read_line());
         done(second).dispose();
         let third = match stdin() { Result::Ok(i) => i, Result::Err(e) => trap(), };
-        let none = match third.read_to_end() { Result::Ok(text) => { let mut text = text; let n = &mut text.len(); text.dispose(); n }, Result::Err(e) => 9usize };
+        let none = match third.read_to_end() { Result::Ok(text) => { let mut text = text; let n = &text.len(); text.dispose(); n }, Result::Err(e) => 9usize };
         let mut fourth = match stdin() { Result::Ok(i) => i, Result::Err(e) => trap(), };
         shown(&mut out, &mut fourth.read_line());
         done(fourth).dispose();
@@ -398,7 +398,7 @@ class StdRuntimeTests(unittest.TestCase):
                     Result::Err(e) => "refused",
                 };
                 let buffer = match Buffer!::try_with_capacity(2usize) {
-                    Result::Ok(b) => { let mut b = b.put("abc"); let n = &mut b.len(); b.dispose(); n },
+                    Result::Ok(b) => { let mut b = b.put("abc"); let n = &b.len(); b.dispose(); n },
                     Result::Err(e) => 0usize,
                 };
                 let vec = match Vec!::try_new[u64]() {
@@ -497,7 +497,7 @@ class StdRuntimeTests(unittest.TestCase):
             use std::option::Result;
             fn main() -> i32 {
                 let owned = Buffer!::new().put("abc");
-                match thread::spawn(|| -> usize { let mut b = owned; let n = &mut b.len(); b.dispose(); n }) {
+                match thread::spawn(|| -> usize { let mut b = owned; let n = &b.len(); b.dispose(); n }) {
                     Result::Err(failed) => {
                         let (f, error) = failed;
                         if f() == 3usize && error.errno > 0i32 { 7 } else { 1 }
@@ -842,8 +842,8 @@ class StdRuntimeTests(unittest.TestCase):
                     Result::Ok(captured) => {
                         let mut { exit, stdout, stderr } = captured;
                         let code = match exit { Exit::Code(c) => c, Exit::Signal(s) => 0i32 - s };
-                        let out = &mut stdout.len();
-                        let err = &mut stderr.len();
+                        let out = &stdout.len();
+                        let err = &stderr.len();
                         let success = exit.success();
                         let sizes = f"{code} {out} {err} {success}";
                         stdout.dispose();
@@ -986,7 +986,7 @@ class StdRuntimeTests(unittest.TestCase):
                         let kinds = found(e) && denied(Error.{ errno: 13i32 }) && present(Error.{ errno: 17i32 })
                             && other(Error.{ errno: 9999i32 });
                         let mut message = e.message();
-                        let n = &mut message.len();
+                        let n = &message.len();
                         print(f"{e}; {n} {kinds}");
                         message.dispose();
                         0
@@ -1020,12 +1020,13 @@ class StdRuntimeTests(unittest.TestCase):
                 let sums = second.add(half).as_millis() == 1500u64 && second.sub(half).as_millis() == 500u64
                     && half.sub(second).is_zero() && half.mul(3u64).as_millis() == 1500u64
                     && most.add(second).as_nanos() == 18446744073709551615u64 && most.mul(2u64).as_nanos() == 18446744073709551615u64;
-                let (a, b, order) = Ord[Duration, Duration]::cmp(half, second);
-                let (c, d, same) = Eq[Duration, Duration]::eq(half, Duration::from_nanos(500000000u64));
+                let order = Ord[Duration, Duration]::cmp(&half, &second);
+                let nanos = Duration::from_nanos(500000000u64);
+                let same = Eq[Duration, Duration]::eq(&half, &nanos);
                 let compared = order.is_lt() && same && max(half, second).as_secs() == 1u64 && min(half, second).as_millis() == 500u64;
                 let start = Instant::now();
                 let later = start.add(second);
-                let (x, y, before) = Ord[Instant, Instant]::cmp(start, later);
+                let before = Ord[Instant, Instant]::cmp(&start, &later);
                 let instants = later.since(start).as_secs() == 1u64 && start.since(later).is_zero() && before.is_lt()
                     && start.elapsed().as_secs() < 60u64;
                 if sums && compared && instants { 0 } else { 1 }
@@ -1093,7 +1094,7 @@ class StdRuntimeTests(unittest.TestCase):
             use std::str::StaticRead;
             fn length(r: Result[Buffer!, Error]) -> i32 {
                 match r {
-                    Result::Ok(b) => { let mut b = b; let n = &mut b.len(); b.dispose(); n as i32 },
+                    Result::Ok(b) => { let mut b = b; let n = &b.len(); b.dispose(); n as i32 },
                     Result::Err(e) => 0i32 - e.errno,
                 }
             }
@@ -1173,7 +1174,7 @@ class StdRuntimeTests(unittest.TestCase):
                 let reads = unsafe probe_reads();
                 let input = match File!::open_read(&sr, "big.txt") { Result::Ok(f) => f.input(), Result::Err(e) => trap(), };
                 let n = match input.read_to_end() {
-                    Result::Ok(all) => { let mut all = all; let n = &mut all.len(); all.dispose(); n },
+                    Result::Ok(all) => { let mut all = all; let n = &all.len(); all.dispose(); n },
                     Result::Err(e) => 0usize,
                 };
                 let allocated = unsafe probe_allocated() - allocated;
@@ -1426,7 +1427,7 @@ class StdRuntimeTests(unittest.TestCase):
                     Result::Err(e) => return 6,
                 };
                 let length = match reader.read_to_end() {
-                    Result::Ok(text) => { let mut text = text; let n = &mut text.len(); text.dispose(); n },
+                    Result::Ok(text) => { let mut text = text; let n = &text.len(); text.dispose(); n },
                     Result::Err(e) => 0usize,
                 };
                 if !written { 2 } else if !printed { 3 } else if line != 0 { line } else if length != 15usize { 7 } else { 0 }
@@ -1491,7 +1492,7 @@ class StdRuntimeTests(unittest.TestCase):
                         Result::Ok(found) => match found {
                             Option::Some(text) => {
                                 let mut text = text;
-                                let n = &mut text.len();
+                                let n = &text.len();
                                 if n > longest { longest = n; }
                                 text.dispose();
                                 lines = lines + 1u64;
@@ -1536,12 +1537,12 @@ class StdRuntimeTests(unittest.TestCase):
             use std::fmt::Writer;
             fn main() -> i32 {
                 let mut b = Buffer!::with_capacity(0usize).write_byte(b'a').put("bc");
-                let n = &mut b.len();
+                let n = &b.len();
                 b.dispose();
                 let mut z = Buffer!::new_zeroed(0usize);
                 let mut c = &mut z.clone();
                 let mut c = c.write_byte(b'x');
-                let m = &mut c.len();
+                let m = &c.len();
                 z.dispose();
                 c.dispose();
                 if n == 3usize && m == 1usize { 0 } else { 1 }
@@ -1634,10 +1635,10 @@ class StdRuntimeTests(unittest.TestCase):
             use std::option::Option;
             exposed struct Key { n: u32 }
             instance Hash[Key] {
-                fn hash(self: Key, state: HashState) -> (Key, HashState) { (self, state) }
+                fn hash(&key: Key, state: HashState) -> HashState { state }
             }
             instance Eq[Key, Key] {
-                fn eq(a: Key, b: Key) -> (Key, Key, bool) { (a, b, a.n == b.n) }
+                fn eq(&a: Key, &b: Key) -> bool { a.n == b.n }
             }
             fn drop_entry(key: Key, value: u32) {}
             fn one(f: Option[(Key, u32)]) -> i32 {
@@ -1875,17 +1876,21 @@ class StdRuntimeTests(unittest.TestCase):
                     && none.unwrap_or_else(|| 8u32) == 8u32 && Option::Some.(2u32).unwrap_or_else(|| 8u32) == 2u32;
                 let p = null[u32]();
                 let pointers = is_null(p) && !is_null(unsafe offset(p, 1usize));
-                let (t, h1) = Hash[(u32, u64)]::hash((1u32, 2u64), HashState::new(Seed::new(3u64, 4u64)));
-                let (u, h2) = Hash[(u32, u64)]::hash((1u32, 2u64), HashState::new(Seed::new(3u64, 4u64)));
-                let (x, y, same) = Eq[(u32, u64), (u32, u64)]::eq((1u32, 2u64), (1u32, 2u64));
-                let (x2, y2, diff) = Eq[(u32, u32, u32), (u32, u32, u32)]::eq((1u32, 2u32, 3u32), (1u32, 2u32, 4u32));
+                let pair = (1u32, 2u64);
+                let twin = (1u32, 2u64);
+                let h1 = Hash[(u32, u64)]::hash(&pair, HashState::new(Seed::new(3u64, 4u64)));
+                let h2 = Hash[(u32, u64)]::hash(&twin, HashState::new(Seed::new(3u64, 4u64)));
+                let same = Eq[(u32, u64), (u32, u64)]::eq(&pair, &twin);
+                let low = (1u32, 2u32, 3u32);
+                let high = (1u32, 2u32, 4u32);
+                let diff = Eq[(u32, u32, u32), (u32, u32, u32)]::eq(&low, &high);
                 let tuples = same && !diff && h1.finish() == h2.finish();
                 let good = Buffer!::new().write_byte(104u8).write_byte(195u8).write_byte(169u8);
                 let bad = Buffer!::new().write_byte(237u8).write_byte(160u8).write_byte(128u8);
                 let mut exists 'g. (gt, gs, gr) = good.open();
                 let mut exists 'b. (bt, bs, br) = bad.open();
                 let mut text = encode(encode(encode(Buffer!::new(), 233u32), 128512u32), 55296u32);
-                let n = &mut text.len();
+                let n = &text.len();
                 text.dispose();
                 let utf8 = validate(&gt, gs) && !validate(&bt, bs) && width(55296u32) == 0usize && width(128u32) == 2usize
                     && width(1114112u32) == 0usize && n == 2usize + 4usize + 3usize;
@@ -1894,7 +1899,7 @@ class StdRuntimeTests(unittest.TestCase):
                 let empty: Str['static] = "";
                 let slices = empty.is_empty() && !"a".is_empty();
                 let mut store = Buffer!::new_zeroed(12usize);
-                let base = unsafe (unsafe &mut store.as_ptr() as *u32);
+                let base = unsafe (unsafe &store.as_ptr() as *u32);
                 let mut array = unsafe Array!::from_parts(base, 3usize);
                 let old = &mut array.set(1usize, 7u32);
                 let missed = &mut array.set(3usize, 9u32);
@@ -2358,7 +2363,7 @@ class StdRuntimeTests(unittest.TestCase):
                 let mut total = (0u64, 0usize);
                 &mut m.each_in(&mut total, |&mut word, &mut n, &mut acc| {
                     let (sum, letters) = acc;
-                    acc = (sum + n, letters + &mut word.len());
+                    acc = (sum + n, letters + &word.len());
                 });
                 &mut m.each(|&mut word, &mut n| { n = n + 100u64; });
                 let mut shown = Buffer!::new();
@@ -2420,7 +2425,7 @@ class StdRuntimeTests(unittest.TestCase):
                 &mut v.swap(0usize, 3usize);
                 &mut v.reverse();
                 let taken = match &mut v.remove(1usize) {
-                    Option::Some(b) => { let mut b = b; let n = &mut b.len(); b.dispose(); n },
+                    Option::Some(b) => { let mut b = b; let n = &b.len(); b.dispose(); n },
                     Option::None => 9usize,
                 };
                 let missed = match &mut v.remove(7usize) {
@@ -2728,11 +2733,11 @@ class StdRuntimeTests(unittest.TestCase):
             use std::fmt::Writer;
             fn main() -> i32 {
                 let mut b = Buffer!::new().put("hello").truncate(2usize).put("y");
-                let n = &mut b.len();
+                let n = &b.len();
                 let mut b = b.truncate(10usize);
-                let m = &mut b.len();
+                let m = &b.len();
                 let mut b = b.clear();
-                let z = &mut b.len();
+                let z = &b.len();
                 b.dispose();
                 if n == 3usize && m == 3usize && z == 0usize { 0 } else { 1 }
             }''')

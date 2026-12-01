@@ -352,17 +352,15 @@ impl Vec![T, 'k] {
 // moves, so linear elements sort as well as `Copy` ones, but equal
 // elements may change order.
 
-/// Whether the element at `i` orders before the one at `j`; both stay put.
-/// Caller: both indices are below the number of initialized elements at
-/// `p`, which nothing else touches during the call.
+/// Whether the element at `i` orders before the one at `j`, both lent to
+/// `cmp` where they are. Caller: the indices differ and are below the
+/// number of initialized elements at `p`, which nothing else touches during
+/// the call.
 forall T, Env where Copy[Env], Sized[T].
-unsafe fn before(p: *T, i: usize, j: usize, cmp: closure[Env](T, T) -> (T, T, Order)) -> bool {
-    let a = unsafe *(unsafe offset(p, i));
-    let b = unsafe *(unsafe offset(p, j));
-    let (a, b, order) = cmp(a, b);
-    unsafe *(unsafe offset(p, i)) = a;
-    unsafe *(unsafe offset(p, j)) = b;
-    match order {
+unsafe fn before(p: *T, i: usize, j: usize, cmp: closure[Env](&_: T, &_: T) -> Order) -> bool {
+    let a = unsafe offset(p, i);
+    let b = unsafe offset(p, j);
+    match cmp(unsafe &*a, unsafe &*b) {
         Less => true,
         _ => false,
     }
@@ -385,7 +383,7 @@ unsafe fn swap_at(p: *T, i: usize, j: usize) -> () {
 /// Caller: `end` is at most the number of initialized elements at `p`,
 /// which nothing else touches during the call.
 forall T, Env where Copy[Env], Sized[T].
-unsafe fn sift_down(p: *T, root: usize, end: usize, cmp: closure[Env](T, T) -> (T, T, Order)) -> () {
+unsafe fn sift_down(p: *T, root: usize, end: usize, cmp: closure[Env](&_: T, &_: T) -> Order) -> () {
     let mut at = root;
     let mut going = true;
     while going {
@@ -416,7 +414,7 @@ impl Vec![T, 'k] {
     /// Sorts the elements so `cmp` never says a later one orders before an
     /// earlier one. Not stable; any `T`.
     forall Env where Copy[Env].
-    fn sort_unstable_by(&mut self, &mut tag: Exclusive!['k], cmp: closure[Env](T, T) -> (T, T, Order)) {
+    fn sort_unstable_by(&mut self, &mut tag: Exclusive!['k], cmp: closure[Env](&_: T, &_: T) -> Order) {
         let { alloc: a, back: bk, buf: r, len: n, cap: c } = self;
         let (p, m) = r.into_parts();
         // Indices below `n` are inside the elements this vector owns.
@@ -439,7 +437,7 @@ forall T, 'k where Ord[T, T], Sized[T].
 impl Vec![T, 'k] {
     /// Sorts the elements in ascending `Ord` order. Not stable; any `T`.
     fn sort_unstable(&mut self, &mut tag: Exclusive!['k]) {
-        &mut self.sort_unstable_by(&mut tag, |a: T, b: T| Ord[T, T]::cmp(a, b))
+        &mut self.sort_unstable_by(&mut tag, |&a: T, &b: T| Ord[T, T]::cmp(&a, &b))
     }
 }
 
@@ -488,10 +486,7 @@ impl Vec![T, 'k] {
     /// Sorts the elements in ascending `Ord` order, stably.
     fn sort(&mut self, &mut tag: Exclusive!['k]) {
         let mut none = ();
-        &mut self.sort_by(&mut tag, &mut none, |&mut none, a: T, b: T| {
-            let (x, y, order) = Ord[T, T]::cmp(a, b);
-            order
-        })
+        &mut self.sort_by(&mut tag, &mut none, |&mut none, a: T, b: T| Ord[T, T]::cmp(&a, &b))
     }
 }
 
@@ -671,7 +666,7 @@ impl OwnedVec![T] {
     /// Sorts the elements so `cmp` never says a later one orders before an
     /// earlier one. Not stable; any `T`.
     forall Env where Copy[Env].
-    fn sort_unstable_by(&mut self, cmp: closure[Env](T, T) -> (T, T, Order)) {
+    fn sort_unstable_by(&mut self, cmp: closure[Env](&_: T, &_: T) -> Order) {
         let mut exists 'k. (tag, v) = self.inner;
         &mut v.sort_unstable_by(&mut tag, cmp);
         self = OwnedVec!.{ inner: pack 'k. (tag, v) };
@@ -784,8 +779,8 @@ impl OwnedVec![T] {
         let mut i = 0usize;
         let mut found = false;
         while !found && i < &mut self.len() {
-            let (a, b, same) = Eq[T, T]::eq(&mut self.at(i), value);
-            found = same;
+            let x = &mut self.at(i);
+            found = Eq[T, T]::eq(&x, &value);
             i = i + 1usize;
         }
         found
