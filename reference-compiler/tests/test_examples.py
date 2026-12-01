@@ -149,7 +149,6 @@ RUNS: dict[str, tuple[tuple, ...]] = {
     "arena_text": (((), "", "the 2\ncat 1\nand 1\nhat 1\n", 3),),
     "arena_tables": (((), "", "to 2\nbe 2\nor 1\nnot 1\nbe 2\nor 1\nnot 1\nto 7\n", 0),),
     "at_sugar": (((), "", "", 0),),
-    "borrow_trait": (((), "", "", 0),),
     "box_store_liveness": (((), "", "", 2),),
     "convert_trait": (((), "", "", 0),),
     "core_only": (((), "", "", 55),),

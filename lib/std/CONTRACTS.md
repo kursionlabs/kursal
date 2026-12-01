@@ -664,8 +664,7 @@ that restricting a type costs nothing: it only sees the code it is run on.
   it), `core::fmt::ReadingWriter!` (a writer and a context),
   `std::process::Captured!` (an `Exit` and two `Buffer!`s), `core::cursor::Cursor` (a
   `Slice` and a position; every read is checked whatever the position),
-  `core::slice::Readable` (a capability and a view), `core::borrow::
-  Borrowed!` and `NoCap`, `std::fs::DirEntry!` (an owned name and a
+  `std::fs::DirEntry!` (an owned name and a
   flag), `std::fs::Metadata`, `std::time::Duration`, `core::fmt::CountingWriter` and `alloc::fmt::Full`.
   Taking one apart gives back only parts the builder held.
 - **`core::iter`'s `Range`, `Pair`, `Map`, `Filter`, `Zip`, `Enumerate`,
