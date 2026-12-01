@@ -26,7 +26,7 @@ use core::mem::Region!;
 use core::mem::RegionResume!;
 use core::slice::Slice;
 use core::str::Str;
-use core::slice::{ReadBytes, Readable, hash_bytes, bytes_eq, bytes_cmp};
+use core::slice::{ReadBytes, Readable, hash_bytes, bytes_eq, bytes_cmp, bytes_cmp_within, bytes_eq_within};
 use core::cmp::{Ord, Order};
 use core::hash::{Hash, Eq, HashState};
 use core::option::Result;
@@ -182,37 +182,28 @@ impl Buffer! {
 
     /// A new buffer holding the same bytes; `self` comes back unchanged.
     fn clone(&mut self) -> Buffer! {
-        let p = unsafe &mut self.as_ptr();
-        let n = &mut self.len();
+        let p = unsafe &self.as_ptr();
+        let n = &self.len();
         // `p` points at the `n` initialized bytes of `self`, which stays
         // alive until the copy is made.
         unsafe Writer[Buffer!]::write_raw(Buffer!::with_capacity(n), p, n)
     }
 
-    /// Number of initialized bytes.
-    ///
-    /// `&mut self`: `self` is linear, so even a query hands the buffer back
-    /// first, as `&mut b.len()` at the call site.
-    fn len(&mut self) -> usize {
-        let { ptr: p, len: n, cap: c } = self;
-        self = Buffer!.{ ptr: p, len: n, cap: c };
-        n
+    /// Number of initialized bytes, read through a shared lend: `&b.len()`.
+    fn len(&self) -> usize {
+        self.len
     }
 
     /// How many more bytes fit before the next grow: `cap - len`.
-    fn remaining_capacity(&mut self) -> usize {
-        let { ptr: p, len: n, cap: c } = self;
-        self = Buffer!.{ ptr: p, len: n, cap: c };
-        c - n
+    fn remaining_capacity(&self) -> usize {
+        self.cap - self.len
     }
 
     /// Address of the first byte, valid until the next grow. Caller: uses it
     /// only for the buffer's first `len` bytes, and not after the next grow
     /// or `dispose`.
-    unsafe fn as_ptr(&mut self) -> *u8 {
-        let { ptr: p, len: n, cap: c } = self;
-        self = Buffer!.{ ptr: p, len: n, cap: c };
-        p
+    unsafe fn as_ptr(&self) -> *u8 {
+        self.ptr
     }
 
     /// Address of the first unused byte, writable up to the room `reserve`
@@ -347,24 +338,38 @@ impl BufferRestore!['k] {
     }
 }
 
+// A buffer lent shared is read where it is: its bytes, seen as text of a
+// domain minted for the read (`viewed`), are read through that domain's
+// capability, which is ended before the buffer is given back.
+
+/// The bytes of `b` as text of the fresh domain `'v`, read through `tag`.
+/// Caller: reads them only while `b` is lent to it, and ends `tag` before.
+forall 'v.
+unsafe fn viewed(&b: Buffer!, brand: Brand['v]) -> Str['v] {
+    // `b.ptr[0..b.len)` is initialized, and stays so while `b` is lent: the
+    // buffer is not written through a shared lend.
+    unsafe Str::from_raw_parts_branded(b.ptr, b.len, brand)
+}
+
 /// Hashes the buffer's bytes in order.
 ///
 /// A buffer hashes and compares by its contents, so it can key a map.
 instance Hash[Buffer!] {
-    fn hash(self: Buffer!, state: HashState) -> (Buffer!, HashState) {
-        let mut exists 'b. (tag, bytes, restore) = self.open();
-        let state = hash_bytes(&tag, bytes, state);
-        (restore.restore(tag), state)
+    fn hash(&value: Buffer!, state: HashState) -> HashState {
+        let exists 'v. (brand, tag) = Exclusive!::fresh();
+        let state = hash_bytes(&tag, unsafe viewed(&value, brand), state);
+        tag.dispose();
+        state
     }
 }
 
 /// Byte equality of two buffers.
 instance Eq[Buffer!, Buffer!] {
-    fn eq(a: Buffer!, b: Buffer!) -> (Buffer!, Buffer!, bool) {
-        let mut exists 'x. (xtag, xs, xback) = a.open();
-        let mut exists 'y. (ytag, ys, yback) = b.open();
-        let same = bytes_eq(&xtag, xs, &ytag, ys);
-        (xback.restore(xtag), yback.restore(ytag), same)
+    fn eq(&a: Buffer!, &b: Buffer!) -> bool {
+        let exists 'v. (brand, tag) = Exclusive!::fresh();
+        let same = bytes_eq_within(&tag, unsafe viewed(&a, brand), unsafe viewed(&b, brand));
+        tag.dispose();
+        same
     }
 }
 
@@ -373,21 +378,21 @@ instance Eq[Buffer!, Buffer!] {
 /// `Hash` instances agree: both hash the bytes in order.
 forall C, S where ReadBytes[C, S], Copy[S].
 instance Eq[Buffer!, Readable[C, S]] {
-    fn eq(a: Buffer!, b: Readable[C, S]) -> (Buffer!, Readable[C, S], bool) {
-        let mut exists 'x. (xtag, xs, xback) = a.open();
-        let mut { cap, bytes } = b;
-        let same = bytes_eq(&xtag, xs, &cap, bytes);
-        (xback.restore(xtag), Readable.{ cap, bytes }, same)
+    fn eq(&a: Buffer!, &b: Readable[C, S]) -> bool {
+        let exists 'v. (brand, tag) = Exclusive!::fresh();
+        let same = bytes_eq(&tag, unsafe viewed(&a, brand), &b.cap, b.bytes);
+        tag.dispose();
+        same
     }
 }
 
 /// Buffers order by their bytes, as unsigned values, a shorter prefix first.
 instance Ord[Buffer!, Buffer!] {
-    fn cmp(a: Buffer!, b: Buffer!) -> (Buffer!, Buffer!, Order) {
-        let mut exists 'x. (xtag, xs, xback) = a.open();
-        let mut exists 'y. (ytag, ys, yback) = b.open();
-        let order = bytes_cmp(&xtag, xs, &ytag, ys);
-        (xback.restore(xtag), yback.restore(ytag), order)
+    fn cmp(&a: Buffer!, &b: Buffer!) -> Order {
+        let exists 'v. (brand, tag) = Exclusive!::fresh();
+        let order = bytes_cmp_within(&tag, unsafe viewed(&a, brand), unsafe viewed(&b, brand));
+        tag.dispose();
+        order
     }
 }
 

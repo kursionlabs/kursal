@@ -1156,8 +1156,8 @@ These are the places where Kursal differs from what one might expect.
   with the type's own. Another package writes a function, or a trait and its instance. A blanket
   impl, `forall M where Tr[M]. impl M`, is no inherent impl: its methods are found through its
   bounding traits, as every writer's `put` and `write` are found where `Writer` is imported.
-- **F-strings.** `{x}` formats `x` by `Format::format`, which hands the value back; `{x}` drops it,
-  so a linear `x` is written `{&x}`, which lends it (`{x} in an f-string drops a linear value; lend
+- **F-strings.** `{x}` formats `x` by `Format::format`, which is lent the value; `{x}` of a Copy
+  value lends a copy, and a linear `x` is written `{&x}`, which lends its place (`{x} in an f-string drops a linear value; lend
   it with {&x}`). An `x` of type `Str['static]` is written as the text around it is, by
   `Writer::write_static`, with no `Format` instance. `f"...".write(out)` writes into the writer `out` and hands it back.
   `f"...".write(&mut cx, out)` also lends the f-string the capability in the place `cx`, a `let mut` as for any `&mut`

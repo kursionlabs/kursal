@@ -1470,8 +1470,8 @@ class FnLower[N: S.Fn | S.Closure | S.Foreach]:
 
     def fstring(self, expr: S.FStr, writer: str) -> Optional[str]:
         """Write each segment into the writer `w`: literals, and `{x}` of type `Str['static]`,
-        through `Writer::write_static`, any other `{x}` through `Format::format`, which hands the value
-        back (`{&x}` stores it again)."""
+        through `Writer::write_static`, any other `{x}` through `Format::format`, which is lent the value:
+        `{&x}`'s place, or a temporary holding a Copy value."""
         module, wty = self.module, self.vty[writer]
         writer_trait, fmt = self.lowering.library_name("Writer", module), self.lowering.library_name("Format", module)
         for index, part in enumerate(expr.parts):
@@ -1481,6 +1481,13 @@ class FnLower[N: S.Fn | S.Closure | S.Foreach]:
                 continue
             lend = isinstance(part, S.Unary) and part.op in S.LENDS
             operand = part.operand if isinstance(part, S.Unary) and lend else part
+            if lend and index not in expr.static_parts:
+                path = self.place_path(operand)
+                if path is None:
+                    fail("{&x} in an f-string needs a local or a place", part.pos)
+                vty = self.substitute_type(operand.ty)
+                writer = self.emit("trait_call", wty, (fmt, "format", path, writer), tys=(vty, wty))
+                continue
             values = self.operands([writer, operand])
             if values is None:
                 return None
@@ -1493,11 +1500,10 @@ class FnLower[N: S.Fn | S.Closure | S.Foreach]:
                 if place is None:
                     fail("a value in an f-string is formatted and dropped, and this one is linear; bind it to a let and lend that", part.pos)
                 fail(f"{{{place}}} in an f-string drops a linear value; lend it with {{&{place}}}", part.pos)
-            vty, pair = self.vty[v], C.Tuple((self.vty[v], wty))
-            both = self.emit("trait_call", pair, (fmt, "format", v, writer), tys=(vty, wty))
-            (v2, _), (writer, _) = self.destruct(both, pair)
-            if lend:
-                self.put_back(operand, v2)
+            vty = self.vty[v]
+            held = self.temporary(vty)
+            self.emit("store", C.UNIT, (held, v))
+            writer = self.emit("trait_call", wty, (fmt, "format", held, writer), tys=(vty, wty))
         return writer
 
     def fstring_reading(self, string: S.FStr, out_expr: S.Expr, place: S.Expr) -> Optional[str]:
@@ -1520,7 +1526,7 @@ class FnLower[N: S.Fn | S.Closure | S.Foreach]:
         return out
 
     def put_back(self, place: S.Expr, value: str) -> None:
-        """Stores `value` in the place it was moved out of: a lent `{&x}`'s or a written f-string's context."""
+        """Stores `value` in the place it was moved out of: a written f-string's context."""
         if isinstance(place, S.Path) and self.is_plain_local(place):
             self.write(self.bindings[place.binder], value)
         else:

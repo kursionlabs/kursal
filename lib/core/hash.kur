@@ -26,17 +26,16 @@
 // `each` and `drain`, follows the seed; `ArenaMap` keeps insertion order
 // whatever the seed.
 //
-// `Hash::hash` threads both the value and a running `HashState` through:
-// it takes `self` by value and hands it back (`-> (Self, HashState)`), so a
-// linear key can be hashed without being consumed. A composite key feeds
-// each of its fields through the same state in turn
-// (`state = field.hash(state)`).
+// `Hash::hash` reads a value lent shared and threads a running `HashState`
+// through (`fn hash(&value: Self, state) -> HashState`), so a linear key is
+// hashed without being consumed. A composite key feeds each of its fields,
+// lent in turn, through the same state.
 //
 // `Eq` is `Eq[A, B]`: the two sides may be different types. This lets
 // values that differ only in brand be compared, as
 // `core::borrow::Borrowed!`'s instance does for two lineage brands `'q1` and
-// `'q2`. Both sides are handed back (`-> (A, B, bool)`). It is called by its
-// full name: `Eq[K, K]::eq(a, b)`.
+// `'q2`. Both sides are lent shared (`fn eq(&a: A, &b: B) -> bool`). It is
+// called by its full name: `Eq[K, K]::eq(&a, &b)`.
 //
 // There are no derived instances: the primitives and tuples of them have
 // instances here, and every other key type writes its own.
@@ -129,20 +128,20 @@ impl HashState {
     }
 }
 
-/// Hashing: a value writes its encoding into a running `HashState` and is
-/// handed back, so a linear key is not consumed.
+/// Hashing: a value, lent shared, writes its encoding into a running
+/// `HashState`; a linear key is only read, never consumed.
 forall Self.
 trait Hash {
-    /// The state with `self` written, and `self` handed back.
-    fn hash(self: Self, state: HashState) -> (Self, HashState);
+    /// The state with `value` written.
+    fn hash(&value: Self, state: HashState) -> HashState;
 }
 
-/// Equality of an `A` with a `B`, handing both back so linear values can be
-/// compared.
+/// Equality of an `A` with a `B`, both lent shared, so linear values are
+/// compared where they are.
 forall A, B.
 trait Eq {
-    /// Whether `a` equals `b`, with both handed back.
-    fn eq(a: A, b: B) -> (A, B, bool);
+    /// Whether `a` equals `b`.
+    fn eq(&a: A, &b: B) -> bool;
 }
 
 /// Hashing and equality for a `Copy` key that points into a domain, read
@@ -177,206 +176,190 @@ fn key_eq(&mut cx: C, a: K, b: K) -> bool {
 
 /// A `u8` hashes as its 64-bit value.
 instance Hash[u8] {
-    fn hash(self: u8, state: HashState) -> (u8, HashState) {
-        (self, state.write_u64((self as u64)))
+    fn hash(&value: u8, state: HashState) -> HashState {
+        state.write_u64((value as u64))
     }
 }
 
 /// `u8`s are equal when their values are.
 instance Eq[u8, u8] {
-    fn eq(a: u8, b: u8) -> (u8, u8, bool) {
-        (a, b, a == b)
+    fn eq(&a: u8, &b: u8) -> bool {
+        a == b
     }
 }
 
 /// A `u16` hashes as its 64-bit value.
 instance Hash[u16] {
-    fn hash(self: u16, state: HashState) -> (u16, HashState) {
-        (self, state.write_u64((self as u64)))
+    fn hash(&value: u16, state: HashState) -> HashState {
+        state.write_u64((value as u64))
     }
 }
 
 /// `u16`s are equal when their values are.
 instance Eq[u16, u16] {
-    fn eq(a: u16, b: u16) -> (u16, u16, bool) {
-        (a, b, a == b)
+    fn eq(&a: u16, &b: u16) -> bool {
+        a == b
     }
 }
 
 /// A `u32` hashes as its 64-bit value.
 instance Hash[u32] {
-    fn hash(self: u32, state: HashState) -> (u32, HashState) {
-        (self, state.write_u64((self as u64)))
+    fn hash(&value: u32, state: HashState) -> HashState {
+        state.write_u64((value as u64))
     }
 }
 
 /// `u32`s are equal when their values are.
 instance Eq[u32, u32] {
-    fn eq(a: u32, b: u32) -> (u32, u32, bool) {
-        (a, b, a == b)
+    fn eq(&a: u32, &b: u32) -> bool {
+        a == b
     }
 }
 
 /// A `u64` hashes as its 64-bit value.
 instance Hash[u64] {
-    fn hash(self: u64, state: HashState) -> (u64, HashState) {
-        (self, state.write_u64(self))
+    fn hash(&value: u64, state: HashState) -> HashState {
+        state.write_u64(value)
     }
 }
 
 /// `u64`s are equal when their values are.
 instance Eq[u64, u64] {
-    fn eq(a: u64, b: u64) -> (u64, u64, bool) {
-        (a, b, a == b)
+    fn eq(&a: u64, &b: u64) -> bool {
+        a == b
     }
 }
 
 /// A `usize` hashes as its 64-bit value.
 instance Hash[usize] {
-    fn hash(self: usize, state: HashState) -> (usize, HashState) {
-        (self, state.write_u64((self as u64)))
+    fn hash(&value: usize, state: HashState) -> HashState {
+        state.write_u64((value as u64))
     }
 }
 
 /// `usize`s are equal when their values are.
 instance Eq[usize, usize] {
-    fn eq(a: usize, b: usize) -> (usize, usize, bool) {
-        (a, b, a == b)
+    fn eq(&a: usize, &b: usize) -> bool {
+        a == b
     }
 }
 
 /// A `i8` hashes as its 64-bit value.
 instance Hash[i8] {
-    fn hash(self: i8, state: HashState) -> (i8, HashState) {
-        (self, state.write_u64((self as u64)))
+    fn hash(&value: i8, state: HashState) -> HashState {
+        state.write_u64((value as u64))
     }
 }
 
 /// `i8`s are equal when their values are.
 instance Eq[i8, i8] {
-    fn eq(a: i8, b: i8) -> (i8, i8, bool) {
-        (a, b, a == b)
+    fn eq(&a: i8, &b: i8) -> bool {
+        a == b
     }
 }
 
 /// A `i16` hashes as its 64-bit value.
 instance Hash[i16] {
-    fn hash(self: i16, state: HashState) -> (i16, HashState) {
-        (self, state.write_u64((self as u64)))
+    fn hash(&value: i16, state: HashState) -> HashState {
+        state.write_u64((value as u64))
     }
 }
 
 /// `i16`s are equal when their values are.
 instance Eq[i16, i16] {
-    fn eq(a: i16, b: i16) -> (i16, i16, bool) {
-        (a, b, a == b)
+    fn eq(&a: i16, &b: i16) -> bool {
+        a == b
     }
 }
 
 /// A `i32` hashes as its 64-bit value.
 instance Hash[i32] {
-    fn hash(self: i32, state: HashState) -> (i32, HashState) {
-        (self, state.write_u64((self as u64)))
+    fn hash(&value: i32, state: HashState) -> HashState {
+        state.write_u64((value as u64))
     }
 }
 
 /// `i32`s are equal when their values are.
 instance Eq[i32, i32] {
-    fn eq(a: i32, b: i32) -> (i32, i32, bool) {
-        (a, b, a == b)
+    fn eq(&a: i32, &b: i32) -> bool {
+        a == b
     }
 }
 
 /// A `i64` hashes as its 64-bit value.
 instance Hash[i64] {
-    fn hash(self: i64, state: HashState) -> (i64, HashState) {
-        (self, state.write_u64((self as u64)))
+    fn hash(&value: i64, state: HashState) -> HashState {
+        state.write_u64((value as u64))
     }
 }
 
 /// `i64`s are equal when their values are.
 instance Eq[i64, i64] {
-    fn eq(a: i64, b: i64) -> (i64, i64, bool) {
-        (a, b, a == b)
+    fn eq(&a: i64, &b: i64) -> bool {
+        a == b
     }
 }
 
 /// A `isize` hashes as its 64-bit value.
 instance Hash[isize] {
-    fn hash(self: isize, state: HashState) -> (isize, HashState) {
-        (self, state.write_u64((self as u64)))
+    fn hash(&value: isize, state: HashState) -> HashState {
+        state.write_u64((value as u64))
     }
 }
 
 /// `isize`s are equal when their values are.
 instance Eq[isize, isize] {
-    fn eq(a: isize, b: isize) -> (isize, isize, bool) {
-        (a, b, a == b)
+    fn eq(&a: isize, &b: isize) -> bool {
+        a == b
     }
 }
 
 /// A `bool` hashes as 0 or 1.
 instance Hash[bool] {
-    fn hash(self: bool, state: HashState) -> (bool, HashState) {
-        (self, state.write_u64(if self { 1u64 } else { 0u64 }))
+    fn hash(&value: bool, state: HashState) -> HashState {
+        state.write_u64(if value { 1u64 } else { 0u64 })
     }
 }
 
 /// `bool`s are equal when their values are.
 instance Eq[bool, bool] {
-    fn eq(a: bool, b: bool) -> (bool, bool, bool) {
-        (a, b, a == b)
+    fn eq(&a: bool, &b: bool) -> bool {
+        a == b
     }
 }
 
 // Tuples hash their parts in order through one state and compare part by
-// part, handing every part back, so linear parts work too.
+// part, each part lent where it is, so linear parts work too.
 
 /// A pair hashes its parts in order.
 forall A, B where Hash[A], Hash[B].
 instance Hash[(A, B)] {
-    fn hash(self: (A, B), state: HashState) -> ((A, B), HashState) {
-        let (a, b) = self;
-        let (a, state) = Hash[A]::hash(a, state);
-        let (b, state) = Hash[B]::hash(b, state);
-        ((a, b), state)
+    fn hash(&value: (A, B), state: HashState) -> HashState {
+        Hash[B]::hash(&value.1, Hash[A]::hash(&value.0, state))
     }
 }
 
 /// A triple hashes its parts in order.
 forall A, B, D where Hash[A], Hash[B], Hash[D].
 instance Hash[(A, B, D)] {
-    fn hash(self: (A, B, D), state: HashState) -> ((A, B, D), HashState) {
-        let (a, b, d) = self;
-        let (a, state) = Hash[A]::hash(a, state);
-        let (b, state) = Hash[B]::hash(b, state);
-        let (d, state) = Hash[D]::hash(d, state);
-        ((a, b, d), state)
+    fn hash(&value: (A, B, D), state: HashState) -> HashState {
+        Hash[D]::hash(&value.2, Hash[B]::hash(&value.1, Hash[A]::hash(&value.0, state)))
     }
 }
 
 /// Pairs are equal when their parts are, part by part.
 forall A1, B1, A2, B2 where Eq[A1, A2], Eq[B1, B2].
 instance Eq[(A1, B1), (A2, B2)] {
-    fn eq(x: (A1, B1), y: (A2, B2)) -> ((A1, B1), (A2, B2), bool) {
-        let (a1, b1) = x;
-        let (a2, b2) = y;
-        let (a1, a2, first) = Eq[A1, A2]::eq(a1, a2);
-        let (b1, b2, second) = Eq[B1, B2]::eq(b1, b2);
-        ((a1, b1), (a2, b2), first && second)
+    fn eq(&x: (A1, B1), &y: (A2, B2)) -> bool {
+        Eq[A1, A2]::eq(&x.0, &y.0) && Eq[B1, B2]::eq(&x.1, &y.1)
     }
 }
 
 /// Triples are equal when their parts are, part by part.
 forall A1, B1, D1, A2, B2, D2 where Eq[A1, A2], Eq[B1, B2], Eq[D1, D2].
 instance Eq[(A1, B1, D1), (A2, B2, D2)] {
-    fn eq(x: (A1, B1, D1), y: (A2, B2, D2)) -> ((A1, B1, D1), (A2, B2, D2), bool) {
-        let (a1, b1, d1) = x;
-        let (a2, b2, d2) = y;
-        let (a1, a2, first) = Eq[A1, A2]::eq(a1, a2);
-        let (b1, b2, second) = Eq[B1, B2]::eq(b1, b2);
-        let (d1, d2, third) = Eq[D1, D2]::eq(d1, d2);
-        ((a1, b1, d1), (a2, b2, d2), first && second && third)
+    fn eq(&x: (A1, B1, D1), &y: (A2, B2, D2)) -> bool {
+        Eq[A1, A2]::eq(&x.0, &y.0) && Eq[B1, B2]::eq(&x.1, &y.1) && Eq[D1, D2]::eq(&x.2, &y.2)
     }
 }
 
