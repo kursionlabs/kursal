@@ -34,7 +34,7 @@ fn fail_on(message: Str['static], form: Form['k]) -> ! {
 // An empty list with no position.
 forall 'k.
 fn no_form(&mut cx: Domain!['k]) -> Form['k] {
-    Form.{ kind: FormKind::List, text: Str::from_static(&mut cx, ""), items: ArenaVec::new(&mut cx), pos: Pos.{ line: 0u32, col: 0u32 } }
+    Form.{ kind: FormKind::List, text: Str::from_static(&cx, ""), items: ArenaVec::new(&mut cx), pos: Pos.{ line: 0u32, col: 0u32 } }
 }
 
 // `form` is an atom (or string) whose text is `word`.
@@ -75,14 +75,14 @@ fn atom_of(&cx: Domain!['k], form: Form['k]) -> Form['k] {
 forall 'k.
 fn str_of(&mut cx: Domain!['k], form: Form['k]) -> Str['k] {
     if form.is_list() {
-        repr_list(&mut cx, Buffer!::new(), form).save(&mut cx)
+        repr_list(&cx, Buffer!::new(), form).save(&mut cx)
     } else {
         form.text
     }
 }
 
 forall 'k.
-fn repr_list(&mut cx: Domain!['k], out: Buffer!, form: Form['k]) -> Buffer! {
+fn repr_list(&cx: Domain!['k], out: Buffer!, form: Form['k]) -> Buffer! {
     let mut out = out;
     out = out.write_byte(b'[');
     let mut i = 0usize;
@@ -91,7 +91,7 @@ fn repr_list(&mut cx: Domain!['k], out: Buffer!, form: Form['k]) -> Buffer! {
             out = out.put(", ");
         }
         let item = form.at(&cx, i);
-        out = if item.is_list() { repr_list(&mut cx, out, item) } else { repr_text(&mut cx, out, item.text) };
+        out = if item.is_list() { repr_list(&cx, out, item) } else { repr_text(&cx, out, item.text) };
         i = i + 1usize;
     }
     out.write_byte(b']')
@@ -99,9 +99,9 @@ fn repr_list(&mut cx: Domain!['k], out: Buffer!, form: Form['k]) -> Buffer! {
 
 // A string as Python's `repr` writes it.
 forall 'k.
-fn repr_text(&mut cx: Domain!['k], out: Buffer!, t: Str['k]) -> Buffer! {
+fn repr_text(&cx: Domain!['k], out: Buffer!, t: Str['k]) -> Buffer! {
     let mut out = out;
-    let quote = if t.contains(&cx, Str::from_static(&mut cx, "'")) && !t.contains(&cx, Str::from_static(&mut cx, "\"")) { b'"' } else { b'\'' };
+    let quote = if t.contains(&cx, Str::from_static(&cx, "'")) && !t.contains(&cx, Str::from_static(&cx, "\"")) { b'"' } else { b'\'' };
     out = out.write_byte(quote);
     let mut i = 0usize;
     while i < t.len() {
@@ -115,7 +115,7 @@ fn repr_text(&mut cx: Domain!['k], out: Buffer!, t: Str['k]) -> Buffer! {
         } else if b == b'\r' {
             out.put("\\r")
         } else if b < 32u8 || b == 127u8 {
-            hex_escape(&mut cx, out, b)
+            hex_escape(&cx, out, b)
         } else {
             out.write_byte(b)
         };
@@ -125,8 +125,8 @@ fn repr_text(&mut cx: Domain!['k], out: Buffer!, t: Str['k]) -> Buffer! {
 }
 
 forall 'k.
-fn hex_escape(&mut cx: Domain!['k], out: Buffer!, b: u8) -> Buffer! {
-    let digits = Str::from_static(&mut cx, "0123456789abcdef");
+fn hex_escape(&cx: Domain!['k], out: Buffer!, b: u8) -> Buffer! {
+    let digits = Str::from_static(&cx, "0123456789abcdef");
     out.put("\\x").write_byte(digits.byte_or_zero(&cx, (b / 16u8) as usize)).write_byte(digits.byte_or_zero(&cx, (b % 16u8) as usize))
 }
 
@@ -143,7 +143,7 @@ fn strs(&mut cx: Domain!['k], forms: ArenaVec[Form['k], 'k]) -> ArenaVec[Str['k]
 
 forall 'k.
 fn brand_of(&mut cx: Domain!['k], form: Form['k]) -> Str['k] {
-    if form.is_list() || !form.text.starts_with(&cx, Str::from_static(&mut cx, "$")) || form.text.len() < 2usize {
+    if form.is_list() || !form.text.starts_with(&cx, Str::from_static(&cx, "$")) || form.text.len() < 2usize {
         fail_text_on(Buffer!::new().put("expected a brand such as $k, got ").write(&cx, write_form(&mut cx, form)), form);
     }
     form.text.skip(1usize)
@@ -219,7 +219,7 @@ fn parse_type(&mut cx: Domain!['k], form: Form['k]) -> Type['k] {
         if t.is(&cx, "!") {
             return Type::Never;
         }
-        if t.starts_with(&cx, Str::from_static(&mut cx, "$")) {
+        if t.starts_with(&cx, Str::from_static(&cx, "$")) {
             return Type::Skolem.(brand_of(&mut cx, form));
         }
         if C::is_prim(&cx, t) {
@@ -385,7 +385,7 @@ fn parse_forall(&mut cx: Domain!['k], params_form: Form['k], premises_form: Form
     i = 0usize;
     while i < param_forms.len(&cx) {
         let a = atom_of(&cx, param_forms.at(&cx, i)).text;
-        params.push(&mut cx, if a.starts_with(&cx, Str::from_static(&mut cx, "$")) {
+        params.push(&mut cx, if a.starts_with(&cx, Str::from_static(&cx, "$")) {
             Param.{ name: a.skip(1usize), kind: Kind::Brand }
         } else {
             Param.{ name: a, kind: if copy.contains(&cx, a) { Kind::Copy } else { Kind::Any } }
@@ -547,7 +547,7 @@ fn parse_instr(&mut cx: Domain!['k], form: Form['k]) -> Instr['k] {
         args.append(&mut cx, strs(&mut cx, rest.skip(&mut cx, 3usize)));
         return make_instr(&mut cx, lhs, op, pos, args, Option::None, parse_types(&mut cx, list_of(&cx, rest.at(&cx, 2usize)).items), Option::None);
     }
-    if C::atomic_kind(&mut cx, op).is_some() {
+    if C::atomic_kind(&cx, op).is_some() {
         let lit = str_of(&mut cx, rest.at(&cx, 0usize));
         return make_instr(&mut cx, lhs, op, pos, strs(&mut cx, rest.skip(&mut cx, 1usize)), Option::None, none, Option::Some.(lit));
     }
@@ -556,11 +556,11 @@ fn parse_instr(&mut cx: Domain!['k], form: Form['k]) -> Instr['k] {
 
 // A form is a block's brands: a non-empty list of atoms that start with `$`.
 forall 'k.
-fn is_brand_list(&mut cx: Domain!['k], form: Form['k]) -> bool {
+fn is_brand_list(&cx: Domain!['k], form: Form['k]) -> bool {
     let mut all = form.is_list() && form.len(&cx) > 0usize;
     let mut i = 0usize;
     while all && i < form.len(&cx) {
-        all = !form.at(&cx, i).is_list() && form.at(&cx, i).text.starts_with(&cx, Str::from_static(&mut cx, "$"));
+        all = !form.at(&cx, i).is_list() && form.at(&cx, i).text.starts_with(&cx, Str::from_static(&cx, "$"));
         i = i + 1usize;
     }
     all
@@ -573,7 +573,7 @@ fn parse_block(&mut cx: Domain!['k], form: Form['k]) -> Block['k] {
     // `k` is the start of the rest of the block
     let mut k = 1usize;
     let mut brands: ArenaVec[Str['k], 'k] = ArenaVec::new(&mut cx);
-    if k < form.len(&cx) && is_brand_list(&mut cx, form.at(&cx, k)) {
+    if k < form.len(&cx) && is_brand_list(&cx, form.at(&cx, k)) {
         brands = brands_of(&mut cx, form.at(&cx, k));
         k = k + 1usize;
     }
@@ -633,7 +633,7 @@ fn parse_fun(&mut cx: Domain!['k], forms: ArenaVec[Form['k], 'k], name: Str['k],
         body = body.skip(&mut cx, 1usize);
     }
     if body.is_empty(&cx) {
-        let message = Str::from_static(&mut cx, "a function needs an entry block");
+        let message = Str::from_static(&cx, "a function needs an entry block");
         if pos.line == 0u32 { fail(Buffer!::new().write(&cx, message)) } else { fail(located(Buffer!::new().write(&cx, message), pos)) }
     }
     let ret = parse_type(&mut cx, forms.at(&cx, 0usize));
@@ -815,7 +815,7 @@ fn write_string(&mut cx: Domain!['k], t: Str['k]) -> Str['k] {
         } else if c == b'\\' || c == b'"' {
             out.write_byte(b'\\').write_byte(c)
         } else if c < 32u8 || c == 127u8 {
-            hex_escape(&mut cx, out, c)
+            hex_escape(&cx, out, c)
         } else {
             out.write_byte(c)
         };
@@ -854,7 +854,7 @@ fn form_text(&mut cx: Domain!['k], parts: ArenaVec[Str['k], 'k]) -> Str['k] {
 // `(head part*)`
 forall 'k.
 fn headed(&mut cx: Domain!['k], head: Str['static], parts: ArenaVec[Str['k], 'k]) -> Str['k] {
-    let all = ArenaVec::one(&mut cx, Str::from_static(&mut cx, head));
+    let all = ArenaVec::one(&mut cx, Str::from_static(&cx, head));
     all.append(&mut cx, parts);
     form_text(&mut cx, all)
 }
@@ -900,13 +900,13 @@ fn atoms(&mut cx: Domain!['k], names: ArenaVec[Str['k], 'k]) -> ArenaVec[Str['k]
 
 forall 'k.
 fn brand_atom(&mut cx: Domain!['k], label: Str['k]) -> Str['k] {
-    write_atom(&mut cx, concat(&mut cx, Str::from_static(&mut cx, "$"), label))
+    write_atom(&mut cx, concat(&mut cx, Str::from_static(&cx, "$"), label))
 }
 
 forall 'k.
 fn write_type(&mut cx: Domain!['k], ty: Type['k]) -> Str['k] {
     match ty {
-        Never => Str::from_static(&mut cx, "!"),
+        Never => Str::from_static(&cx, "!"),
         Skolem(label) => brand_atom(&mut cx, label),
         Prim(name) => name,
         Named(name, args) => if args.is_empty(&cx) {
@@ -924,27 +924,27 @@ fn write_type(&mut cx: Domain!['k], ty: Type['k]) -> Str['k] {
         NonNull(inner) => headed(&mut cx, "non_null", ArenaVec::one(&mut cx, write_type(&mut cx, inner.copy(&cx)))),
         Brand(brand) => match brand.copy(&cx) {
             Skolem(label) => headed(&mut cx, "brand", ArenaVec::one(&mut cx, brand_atom(&mut cx, label))),
-            _ => cannot(&cx, Str::from_static(&mut cx, "a brand witness type of a brand that is not a variable")),
+            _ => cannot(&cx, Str::from_static(&cx, "a brand witness type of a brand that is not a variable")),
         },
         Exists(binders, body) => headed(&mut cx, "exists", ArenaVec::two(&mut cx, brands_text(&mut cx, binders), write_type(&mut cx, body.copy(&cx)))),
         Foreach(f) => write_foreach(&mut cx, f),
         Fn(f) => {
-            let parts: ArenaVec[Str['k], 'k] = ArenaVec::one(&mut cx, Str::from_static(&mut cx, "fn"));
+            let parts: ArenaVec[Str['k], 'k] = ArenaVec::one(&mut cx, Str::from_static(&cx, "fn"));
             if f.is_unsafe {
-                parts.push(&mut cx, Str::from_static(&mut cx, "(unsafe)"));
+                parts.push(&mut cx, Str::from_static(&cx, "(unsafe)"));
             }
             parts.push(&mut cx, write_ptypes(&mut cx, f.params, f.places, f.shared));
             parts.push(&mut cx, write_type(&mut cx, f.ret.copy(&cx)));
             form_text(&mut cx, parts)
         },
-        Meta(m) => cannot(&cx, Str::from_static(&mut cx, "an inference variable")),
+        Meta(m) => cannot(&cx, Str::from_static(&cx, "an inference variable")),
     }
 }
 
 forall 'k.
 fn write_foreach(&mut cx: Domain!['k], f: ForeachType['k]) -> Str['k] {
     let pattern = if f.indirect { headed(&mut cx, "ptr", ArenaVec::one(&mut cx, write_atom(&mut cx, f.binder))) } else { write_atom(&mut cx, f.binder) };
-    let parts = ArenaVec::one(&mut cx, Str::from_static(&mut cx, "foreach"));
+    let parts = ArenaVec::one(&mut cx, Str::from_static(&cx, "foreach"));
     parts.push(&mut cx, form_text(&mut cx, ArenaVec::two(&mut cx, pattern, write_type(&mut cx, f.source.copy(&cx)))));
     parts.push(&mut cx, write_type(&mut cx, f.body.copy(&cx)));
     form_text(&mut cx, parts)
@@ -991,7 +991,7 @@ fn write_ptypes(&mut cx: Domain!['k], ptypes: ArenaVec[Type['k], 'k], places: Ar
     let mut i = 0usize;
     while i < ptypes.len(&cx) {
         let t = write_type(&mut cx, ptypes.at(&cx, i));
-        let mode = if shared.contains(&cx, i) { Str::from_static(&mut cx, "&") } else { Str::from_static(&mut cx, "&mut") };
+        let mode = if shared.contains(&cx, i) { Str::from_static(&cx, "&") } else { Str::from_static(&cx, "&mut") };
         parts.push(&mut cx, if places.contains(&cx, i) { form_text(&mut cx, ArenaVec::two(&mut cx, mode, t)) } else { t });
         i = i + 1usize;
     }
@@ -1010,7 +1010,7 @@ fn write_forall(&mut cx: Domain!['k], params: ArenaVec[Param['k], 'k], premises:
             Brand => names.push(&mut cx, brand_atom(&mut cx, p.name)),
             Copy => {
                 names.push(&mut cx, write_atom(&mut cx, p.name));
-                bounds.push(&mut cx, form_text(&mut cx, ArenaVec::two(&mut cx, Str::from_static(&mut cx, "Copy"), write_atom(&mut cx, p.name))));
+                bounds.push(&mut cx, form_text(&mut cx, ArenaVec::two(&mut cx, Str::from_static(&cx, "Copy"), write_atom(&mut cx, p.name))));
             },
             Any => names.push(&mut cx, write_atom(&mut cx, p.name)),
         };
@@ -1049,7 +1049,7 @@ forall 'k.
 fn write_term(&mut cx: Domain!['k], term: Terminator['k]) -> Str['k] {
     match term {
         Ret(value, pos) => headed(&mut cx, "ret", ArenaVec::one(&mut cx, write_atom(&mut cx, value))),
-        Unreachable(pos) => Str::from_static(&mut cx, "(unreachable)"),
+        Unreachable(pos) => Str::from_static(&cx, "(unreachable)"),
         Jmp(edge, pos) => headed(&mut cx, "jmp", write_edge(&mut cx, edge)),
         Jnz(cond, then, other, pos) => {
             let parts = ArenaVec::two(&mut cx, write_atom(&mut cx, cond), form_text(&mut cx, write_edge(&mut cx, then)));
@@ -1075,7 +1075,7 @@ forall 'k.
 fn type_operand(&mut cx: Domain!['k], instr: Instr['k]) -> Str['k] {
     match instr.ty {
         Some(t) => write_type(&mut cx, t),
-        None => cannot(&cx, concat(&mut cx, instr.op, Str::from_static(&mut cx, " without a type operand"))),
+        None => cannot(&cx, concat(&mut cx, instr.op, Str::from_static(&cx, " without a type operand"))),
     }
 }
 
@@ -1083,7 +1083,7 @@ forall 'k.
 fn literal(&mut cx: Domain!['k], instr: Instr['k]) -> Str['k] {
     match instr.lit {
         Some(l) => write_atom(&mut cx, l),
-        None => cannot(&cx, concat(&mut cx, instr.op, Str::from_static(&mut cx, " without a literal"))),
+        None => cannot(&cx, concat(&mut cx, instr.op, Str::from_static(&cx, " without a literal"))),
     }
 }
 
@@ -1128,7 +1128,7 @@ fn write_instr(&mut cx: Domain!['k], instr: Instr['k]) -> Str['k] {
         operation.push(&mut cx, args.at(&cx, 1usize));
         operation.push(&mut cx, form_text(&mut cx, write_types(&mut cx, instr.tys)));
         operation.append(&mut cx, args.skip(&mut cx, 2usize));
-    } else if C::atomic_kind(&mut cx, op).is_some() {
+    } else if C::atomic_kind(&cx, op).is_some() {
         operation.push(&mut cx, literal(&mut cx, instr));
         operation.append(&mut cx, args);
     } else {
@@ -1142,7 +1142,7 @@ fn write_instr(&mut cx: Domain!['k], instr: Instr['k]) -> Str['k] {
 // Appends `suffix` to the last line.
 forall 'k.
 fn close(&mut cx: Domain!['k], lines: ArenaVec[Str['k], 'k], suffix: Str['static]) {
-    lines.set(&mut cx, lines.len(&cx) - 1usize, concat(&mut cx, lines.at(&cx, lines.len(&cx) - 1usize), Str::from_static(&mut cx, suffix)));
+    lines.set(&mut cx, lines.len(&cx) - 1usize, concat(&mut cx, lines.at(&cx, lines.len(&cx) - 1usize), Str::from_static(&cx, suffix)));
 }
 
 forall 'k.
@@ -1158,8 +1158,8 @@ fn write_block(&mut cx: Domain!['k], block: Block['k], indent: Str['k]) -> Arena
         header.push(&mut cx, brands_text(&mut cx, block.brands));
     }
     header.push(&mut cx, form_text(&mut cx, bindings(&mut cx, block.params)));
-    let inner = concat(&mut cx, indent, Str::from_static(&mut cx, "  "));
-    let lines = ArenaVec::one(&mut cx, concat(&mut cx, concat(&mut cx, indent, Str::from_static(&mut cx, "(")), header.join(&mut cx, " ")));
+    let inner = concat(&mut cx, indent, Str::from_static(&cx, "  "));
+    let lines = ArenaVec::one(&mut cx, concat(&mut cx, concat(&mut cx, indent, Str::from_static(&cx, "(")), header.join(&mut cx, " ")));
     if !block.empty.is_empty(&cx) {
         lines.push(&mut cx, indented(&mut cx, inner, headed(&mut cx, "empty", atoms(&mut cx, block.empty))));
     }
@@ -1192,12 +1192,12 @@ fn write_fun(&mut cx: Domain!['k], fun: Fun['k], head: ArenaVec[Str['k], 'k], in
     let first = head.clone(&mut cx);
     first.push(&mut cx, write_atom(&mut cx, fun.name));
     if generic {
-        first.push(&mut cx, concat(&mut cx, Str::from_static(&mut cx, "("), write_forall(&mut cx, fun.params, fun.premises)));
+        first.push(&mut cx, concat(&mut cx, Str::from_static(&cx, "("), write_forall(&mut cx, fun.params, fun.premises)));
     }
     first.push(&mut cx, write_type(&mut cx, fun.ret));
     first.push(&mut cx, write_ptypes(&mut cx, fun.ptypes, fun.places(&mut cx), fun.shared));
-    let lines = ArenaVec::one(&mut cx, concat(&mut cx, concat(&mut cx, indent, Str::from_static(&mut cx, "(")), first.join(&mut cx, " ")));
-    let inner = concat(&mut cx, indent, Str::from_static(&mut cx, "  "));
+    let lines = ArenaVec::one(&mut cx, concat(&mut cx, concat(&mut cx, indent, Str::from_static(&cx, "(")), first.join(&mut cx, " ")));
+    let inner = concat(&mut cx, indent, Str::from_static(&cx, "  "));
     if !fun.locals.is_empty(&cx) {
         lines.push(&mut cx, indented(&mut cx, inner, headed(&mut cx, "locals", bindings(&mut cx, fun.locals))));
     }
@@ -1212,7 +1212,7 @@ fn write_fun(&mut cx: Domain!['k], fun: Fun['k], head: ArenaVec[Str['k], 'k], in
 
 forall 'k.
 fn write_module(&mut cx: Domain!['k], home: ModuleId['k]) -> Str['k] {
-    let parts = ArenaVec::two(&mut cx, Str::from_static(&mut cx, "module"), Buffer!::new().put(home.package).save(&mut cx));
+    let parts = ArenaVec::two(&mut cx, Str::from_static(&cx, "module"), Buffer!::new().put(home.package).save(&mut cx));
     parts.append(&mut cx, atoms(&mut cx, home.path));
     form_text(&mut cx, parts)
 }
@@ -1223,7 +1223,7 @@ fn in_clause(&mut cx: Domain!['k], home: Option[ModuleId['k]], policy: Option[St
     match home {
         None => ArenaVec::new(&mut cx),
         Some(m) => {
-            let parts = ArenaVec::two(&mut cx, Str::from_static(&mut cx, "in"), write_module(&mut cx, m));
+            let parts = ArenaVec::two(&mut cx, Str::from_static(&cx, "in"), write_module(&mut cx, m));
             let unit = match policy {
                 Some(p) => parts.push(&mut cx, p),
                 None => (),
@@ -1237,8 +1237,8 @@ fn in_clause(&mut cx: Domain!['k], home: Option[ModuleId['k]], policy: Option[St
 forall 'k.
 fn fun_clause(&mut cx: Domain!['k], home: Option[ModuleId['k]], is_unsafe: bool) -> ArenaVec[Str['k], 'k] {
     match home {
-        None => if is_unsafe { ArenaVec::one(&mut cx, Str::from_static(&mut cx, "(unsafe)")) } else { ArenaVec::new(&mut cx) },
-        Some(m) => in_clause(&mut cx, home, if is_unsafe { Option::Some.(Str::from_static(&mut cx, "unsafe")) } else { Option::None }),
+        None => if is_unsafe { ArenaVec::one(&mut cx, Str::from_static(&cx, "(unsafe)")) } else { ArenaVec::new(&mut cx) },
+        Some(m) => in_clause(&mut cx, home, if is_unsafe { Option::Some.(Str::from_static(&cx, "unsafe")) } else { Option::None }),
     }
 }
 
@@ -1263,9 +1263,9 @@ fn write_type_decl(&mut cx: Domain!['k], decl: TypeDecl['k]) -> Str['k] {
                 Within => false,
             };
             if decl.home.is_none() || owner && !same_module(&cx, Option::Some.(e.home), decl.home) {
-                cannot(&cx, concat(&mut cx, Str::from_static(&mut cx, "the exposure of "), decl.name));
+                cannot(&cx, concat(&mut cx, Str::from_static(&cx, "the exposure of "), decl.name));
             }
-            policy = Option::Some.(if owner { Str::from_static(&mut cx, "abstract") } else { headed(&mut cx, "exposed", ArenaVec::one(&mut cx, write_module(&mut cx, e.home))) });
+            policy = Option::Some.(if owner { Str::from_static(&cx, "abstract") } else { headed(&mut cx, "exposed", ArenaVec::one(&mut cx, write_module(&mut cx, e.home))) });
         },
         None => (),
     };
@@ -1281,7 +1281,7 @@ fn write_type_decl(&mut cx: Domain!['k], decl: TypeDecl['k]) -> Str['k] {
 
 forall 'k.
 fn write_extern(&mut cx: Domain!['k], ext: Extern['k]) -> Str['k] {
-    let parts = ArenaVec::two(&mut cx, Str::from_static(&mut cx, "fun"), write_atom(&mut cx, ext.name));
+    let parts = ArenaVec::two(&mut cx, Str::from_static(&cx, "fun"), write_atom(&mut cx, ext.name));
     parts.push(&mut cx, write_type(&mut cx, ext.ret));
     parts.push(&mut cx, form_text(&mut cx, write_types(&mut cx, ext.ptypes)));
     headed(&mut cx, "extern", parts)
@@ -1304,27 +1304,27 @@ fn write_trait(&mut cx: Domain!['k], tr: Trait['k]) -> ArenaVec[Str['k], 'k] {
         let kind = if tr.param_kinds.is_empty(&cx) { Kind::Any } else { tr.param_kinds.at(&cx, i) };
         let unit = match kind {
             Brand => params.push(&mut cx, brand_atom(&mut cx, tr.params.at(&cx, i))),
-            Copy => cannot(&cx, concat(&mut cx, Str::from_static(&mut cx, "the Copy parameter of trait "), tr.name)),
+            Copy => cannot(&cx, concat(&mut cx, Str::from_static(&cx, "the Copy parameter of trait "), tr.name)),
             Any => params.push(&mut cx, write_atom(&mut cx, tr.params.at(&cx, i))),
         };
         i = i + 1usize;
     }
-    let first = ArenaVec::one(&mut cx, Str::from_static(&mut cx, "trait"));
+    let first = ArenaVec::one(&mut cx, Str::from_static(&cx, "trait"));
     first.append(&mut cx, in_clause(&mut cx, tr.home, Option::None));
     first.push(&mut cx, write_atom(&mut cx, tr.name));
     first.push(&mut cx, form_text(&mut cx, params));
-    let lines = ArenaVec::one(&mut cx, concat(&mut cx, Str::from_static(&mut cx, "("), first.join(&mut cx, " ")));
+    let lines = ArenaVec::one(&mut cx, concat(&mut cx, Str::from_static(&cx, "("), first.join(&mut cx, " ")));
     i = 0usize;
     while i < tr.methods.len(&cx) {
         let m = tr.methods.at(&cx, i);
         let parts: ArenaVec[Str['k], 'k] = ArenaVec::new(&mut cx);
         if m.is_unsafe {
-            parts.push(&mut cx, Str::from_static(&mut cx, "(unsafe)"));
+            parts.push(&mut cx, Str::from_static(&cx, "(unsafe)"));
         }
         parts.push(&mut cx, write_atom(&mut cx, m.name));
         parts.push(&mut cx, write_type(&mut cx, m.ret));
         parts.push(&mut cx, write_ptypes(&mut cx, m.ptypes, m.places, m.shared));
-        lines.push(&mut cx, concat(&mut cx, Str::from_static(&mut cx, "  "), form_text(&mut cx, parts)));
+        lines.push(&mut cx, concat(&mut cx, Str::from_static(&cx, "  "), form_text(&mut cx, parts)));
         i = i + 1usize;
     }
     close(&mut cx, lines, ")");
@@ -1337,22 +1337,22 @@ fn write_instance(&mut cx: Domain!['k], inst: Instance['k]) -> ArenaVec[Str['k],
     if !inst.params.is_empty(&cx) || !inst.premises.is_empty(&cx) {
         head = Buffer!::new().put("(").write(&cx, write_forall(&mut cx, inst.params, inst.premises)).put(" ").write(&cx, head).put(")").save(&mut cx);
     }
-    let first = ArenaVec::one(&mut cx, Str::from_static(&mut cx, "instance"));
+    let first = ArenaVec::one(&mut cx, Str::from_static(&cx, "instance"));
     first.append(&mut cx, in_clause(&mut cx, inst.home, Option::None));
     first.push(&mut cx, write_atom(&mut cx, inst.trait_name));
     first.push(&mut cx, head);
-    let lines = ArenaVec::one(&mut cx, concat(&mut cx, Str::from_static(&mut cx, "("), first.join(&mut cx, " ")));
+    let lines = ArenaVec::one(&mut cx, concat(&mut cx, Str::from_static(&cx, "("), first.join(&mut cx, " ")));
     let mut i = 0usize;
     while i < inst.methods.len(&cx) {
         let method = inst.methods.at(&cx, i);
         if !same_module(&cx, method.home, inst.home) {
             cannot(&cx, f"the method {method.name} of an instance of {inst.trait_name} from another module".write(&cx, Buffer!::new()).save(&mut cx));
         }
-        let method_head = ArenaVec::one(&mut cx, Str::from_static(&mut cx, "fun"));
+        let method_head = ArenaVec::one(&mut cx, Str::from_static(&cx, "fun"));
         if method.is_unsafe {
-            method_head.push(&mut cx, Str::from_static(&mut cx, "(unsafe)"));
+            method_head.push(&mut cx, Str::from_static(&cx, "(unsafe)"));
         }
-        lines.append(&mut cx, write_fun(&mut cx, method, method_head, Str::from_static(&mut cx, "  ")));
+        lines.append(&mut cx, write_fun(&mut cx, method, method_head, Str::from_static(&cx, "  ")));
         i = i + 1usize;
     }
     close(&mut cx, lines, ")");
@@ -1373,9 +1373,9 @@ fn write_program(&mut cx: Domain!['k], program: Program['k]) -> Str['k] {
     i = 0usize;
     while i < funs.len(&cx) {
         let fun = funs.at(&cx, i);
-        let head = ArenaVec::one(&mut cx, Str::from_static(&mut cx, "fun"));
+        let head = ArenaVec::one(&mut cx, Str::from_static(&cx, "fun"));
         head.append(&mut cx, fun_clause(&mut cx, fun.home, fun.is_unsafe));
-        lines.append(&mut cx, write_fun(&mut cx, fun, head, Str::from_static(&mut cx, "")));
+        lines.append(&mut cx, write_fun(&mut cx, fun, head, Str::from_static(&cx, "")));
         i = i + 1usize;
     }
     let externs = program.externs.values(&mut cx);

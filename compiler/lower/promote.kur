@@ -66,12 +66,12 @@ exposed struct Rewrite {
 
 forall 'k.
 fn instr(&mut cx: Domain!['k], lhs: ArenaVec[Str['k], 'k], op: Str['static], args: ArenaVec[Str['k], 'k], ty: Option[Type['k]], pos: Pos) -> Instr['k] {
-    Instr.{ lhs, op: Str::from_static(&mut cx, op), args, ty, tys: ArenaVec::new(&mut cx), lit: Option::None, is_unsafe: false, binders: ArenaVec::new(&mut cx), pos }
+    Instr.{ lhs, op: Str::from_static(&cx, op), args, ty, tys: ArenaVec::new(&mut cx), lit: Option::None, is_unsafe: false, binders: ArenaVec::new(&mut cx), pos }
 }
 
 forall 'k.
-fn root_of(&mut cx: Domain!['k], path: Str['k]) -> Str['k] {
-    match path.find(&cx, Str::from_static(&mut cx, "."), 0usize) {
+fn root_of(&cx: Domain!['k], path: Str['k]) -> Str['k] {
+    match path.find(&cx, Str::from_static(&cx, "."), 0usize) {
         Some(at) => path.slice(0usize, at),
         None => path,
     }
@@ -107,7 +107,7 @@ fn parent_of(&cx: Domain!['k], path: Str['k]) -> Str['k] {
 forall 'k.
 impl Promotion['k] {
     fn fresh(self, &mut cx: Domain!['k]) -> Str['k] {
-        let mut name = Str::from_static(&mut cx, "");
+        let mut name = Str::from_static(&cx, "");
         let mut going = true;
         while going {
             name = Buffer!::new().put("%#contents").put(self.serial.copy(&cx)).save(&mut cx);
@@ -118,8 +118,8 @@ impl Promotion['k] {
         name
     }
 
-    fn restricted(self, &mut cx: Domain!['k], path: Str['k]) -> bool {
-        self.roots.contains(&cx, root_of(&mut cx, path))
+    fn restricted(self, &cx: Domain!['k], path: Str['k]) -> bool {
+        self.roots.contains(&cx, root_of(&cx, path))
     }
 
     fn unsupported(self, &mut cx: Domain!['k], path: Str['k]) -> ! {
@@ -196,7 +196,7 @@ impl Promotion['k] {
     // A path the validation names in a block header: exposed, and recorded as refined when the header
     // knows its variant.
     fn header_path(self, &mut cx: Domain!['k], block: Block['k], path: Str['k]) {
-        if !self.restricted(&mut cx, path) {
+        if !self.restricted(&cx, path) {
             return;
         }
         let mut k = 0usize;
@@ -284,7 +284,7 @@ impl Promotion['k] {
                 let mut k = 0usize;
                 while k < ins.args.len(&cx) {
                     let arg = ins.args.at(&cx, k);
-                    if self.restricted(&mut cx, arg) {
+                    if self.restricted(&cx, arg) {
                         let path_operand = k == 0usize && (ins.op.is(&cx, "load") || ins.op.is(&cx, "store") || ins.op.is(&cx, "destruct"));
                         if !(path_operand || ins.op.is(&cx, "call") || ins.op.is(&cx, "trait_call")) {
                             self.unsupported(&mut cx, arg);
@@ -296,7 +296,7 @@ impl Promotion['k] {
                 i = i + 1usize;
             }
             match block.term {
-                Switch(s, _t, arms, _p) => if self.restricted(&mut cx, s) {
+                Switch(s, _t, arms, _p) => if self.restricted(&cx, s) {
                     self.expose(&mut cx, s);
                     if !self.is_sum(&mut cx, s) {
                         self.unsupported(&mut cx, s);
@@ -384,7 +384,7 @@ impl Promotion['k] {
                     let variant = w.known.at(&cx, path);
                     let inner = self.extract(&mut cx, w, child_of(&mut cx, path, variant), copy);
                     let name = self.fresh(&mut cx);
-                    w.instructions.push(&mut cx, Instr.{ lhs: ArenaVec::one(&mut cx, name), op: Str::from_static(&mut cx, "construct_variant"),
+                    w.instructions.push(&mut cx, Instr.{ lhs: ArenaVec::one(&mut cx, name), op: Str::from_static(&cx, "construct_variant"),
                         args: ArenaVec::one(&mut cx, inner), ty: Option::Some.(self.path_types.at(&cx, path)), tys: ArenaVec::new(&mut cx),
                         lit: Option::Some.(variant), is_unsafe: false, binders: ArenaVec::new(&mut cx), pos: self.fun.pos });
                     if !copy {
@@ -405,7 +405,7 @@ impl Promotion['k] {
     }
 
     fn value(self, &mut cx: Domain!['k], w: Rewrite['k], name: Str['k]) -> Str['k] {
-        if name.starts_with(&cx, Str::from_static(&mut cx, "&*")) {
+        if name.starts_with(&cx, Str::from_static(&cx, "&*")) {
             let inner = name.skip(2usize);
             return Buffer!::new().put("&*").write(&cx, w.aliases.get_or(&cx, inner, inner)).save(&mut cx);
         }
@@ -501,15 +501,15 @@ impl Promotion['k] {
         let mut k = 0usize;
         while k < operands.len(&cx) {
             let p = operands.at(&cx, k);
-            if self.restricted(&mut cx, p) {
+            if self.restricted(&cx, p) {
                 borrowed.push(&mut cx, k);
             }
-            if lends(&mut cx, p) {
+            if lends(&cx, p) {
                 paths.push(&mut cx, (k, p));
             }
             k = k + 1usize;
         }
-        let indirect = ins.op.is(&cx, "call") && ins.args.at(&cx, 0usize).starts_with(&cx, Str::from_static(&mut cx, "%"));
+        let indirect = ins.op.is(&cx, "call") && ins.args.at(&cx, 0usize).starts_with(&cx, Str::from_static(&cx, "%"));
         let shared = self.callee_shared(&mut cx, ins, indirect);
         k = 0usize;
         while k < paths.len(&cx) {
@@ -540,7 +540,7 @@ impl Promotion['k] {
         k = 0usize;
         while k < operands.len(&cx) {
             let p = operands.at(&cx, k);
-            argument_names.push(&mut cx, Buffer!::new().put(if p.starts_with(&cx, Str::from_static(&mut cx, "&")) && !self.restricted(&mut cx, p) { "&a" } else { "%a" }).put(k).save(&mut cx));
+            argument_names.push(&mut cx, Buffer!::new().put(if p.starts_with(&cx, Str::from_static(&cx, "&")) && !self.restricted(&cx, p) { "&a" } else { "%a" }).put(k).save(&mut cx));
             k = k + 1usize;
         }
         let bindings: ArenaVec[Binding['k], 'k] = ArenaVec::new(&mut cx);
@@ -553,14 +553,14 @@ impl Promotion['k] {
         k = 0usize;
         while k < operands.len(&cx) {
             let p = operands.at(&cx, k);
-            actuals.push(&mut cx, if self.restricted(&mut cx, p) { self.extract(&mut cx, w, p, false) } else { p });
+            actuals.push(&mut cx, if self.restricted(&cx, p) { self.extract(&mut cx, w, p, false) } else { p });
             k = k + 1usize;
         }
         let mut head = ins.args.slice(&mut cx, 0usize, offset);
         if indirect {
-            bindings.insert(&mut cx, 0usize, Binding.{ name: Str::from_static(&mut cx, "%callee"), ty: self.value_types.at(&cx, ins.args.at(&cx, 0usize)) });
+            bindings.insert(&mut cx, 0usize, Binding.{ name: Str::from_static(&cx, "%callee"), ty: self.value_types.at(&cx, ins.args.at(&cx, 0usize)) });
             actuals.insert(&mut cx, 0usize, ins.args.at(&cx, 0usize));
-            head = ArenaVec::one(&mut cx, Str::from_static(&mut cx, "%callee"));
+            head = ArenaVec::one(&mut cx, Str::from_static(&cx, "%callee"));
         }
         let locals: ArenaVec[Binding['k], 'k] = ArenaVec::new(&mut cx);
         let body: ArenaVec[Instr['k], 'k] = ArenaVec::new(&mut cx);
@@ -576,7 +576,7 @@ impl Promotion['k] {
         }
         let call_args = head.clone(&mut cx);
         call_args.append(&mut cx, forwarded);
-        body.push(&mut cx, Instr.{ lhs: ArenaVec::one(&mut cx, Str::from_static(&mut cx, "%result")), op: ins.op, args: call_args, ty: Option::None, tys: ins.tys,
+        body.push(&mut cx, Instr.{ lhs: ArenaVec::one(&mut cx, Str::from_static(&cx, "%result")), op: ins.op, args: call_args, ty: Option::None, tys: ins.tys,
             lit: Option::None, is_unsafe: ins.is_unsafe, binders: ArenaVec::new(&mut cx), pos: ins.pos });
         let never = match result {
             Never => true,
@@ -598,9 +598,9 @@ impl Promotion['k] {
             }
             elems.push(&mut cx, result);
             let ret = Type::Tuple.(elems);
-            restored.push(&mut cx, Str::from_static(&mut cx, "%result"));
-            body.push(&mut cx, instr(&mut cx, ArenaVec::one(&mut cx, Str::from_static(&mut cx, "%out")), "construct", restored, Option::Some.(ret), ins.pos));
-            (ret, Terminator::Ret.(Str::from_static(&mut cx, "%out"), ins.pos))
+            restored.push(&mut cx, Str::from_static(&cx, "%result"));
+            body.push(&mut cx, instr(&mut cx, ArenaVec::one(&mut cx, Str::from_static(&cx, "%out")), "construct", restored, Option::Some.(ret), ins.pos));
+            (ret, Terminator::Ret.(Str::from_static(&cx, "%out"), ins.pos))
         };
         let ptys: ArenaVec[Type['k], 'k] = ArenaVec::new(&mut cx);
         k = 0usize;
@@ -613,13 +613,13 @@ impl Promotion['k] {
         k = 0usize;
         while k < shared.len(&cx) {
             let at = shared.at(&cx, k);
-            if at < argument_names.len(&cx) && argument_names.at(&cx, at).starts_with(&cx, Str::from_static(&mut cx, "&")) {
+            if at < argument_names.len(&cx) && argument_names.at(&cx, at).starts_with(&cx, Str::from_static(&cx, "&")) {
                 let shift = if indirect { 1usize } else { 0usize };
                 lent_shared.push(&mut cx, at + shift);
             }
             k = k + 1usize;
         }
-        let entry = Block.{ label: Str::from_static(&mut cx, "entry"), params: bindings, instrs: body, term, brands: ArenaVec::new(&mut cx), empty: ArenaVec::new(&mut cx),
+        let entry = Block.{ label: Str::from_static(&cx, "entry"), params: bindings, instrs: body, term, brands: ArenaVec::new(&mut cx), empty: ArenaVec::new(&mut cx),
             known: ArenaVec::new(&mut cx), opened: ArenaVec::new(&mut cx), pos: Pos.{ line: 0u32, col: 0u32 } };
         self.helpers.push(&mut cx, Fun.{ name, params: generic, premises: self.premises, ret, ptypes: ptys, blocks: ArenaVec::one(&mut cx, entry), locals,
             is_unsafe: ins.is_unsafe, home: self.fun.home, pos: ins.pos, shared: lent_shared });
@@ -633,12 +633,12 @@ impl Promotion['k] {
         let call_args = ArenaVec::one(&mut cx, name);
         call_args.append(&mut cx, actuals);
         if never {
-            w.instructions.push(&mut cx, Instr.{ lhs: ins.lhs, op: Str::from_static(&mut cx, "call"), args: call_args, ty: Option::None, tys, lit: Option::None,
+            w.instructions.push(&mut cx, Instr.{ lhs: ins.lhs, op: Str::from_static(&cx, "call"), args: call_args, ty: Option::None, tys, lit: Option::None,
                 is_unsafe: ins.is_unsafe, binders: ArenaVec::new(&mut cx), pos: ins.pos });
             return;
         }
         let output = self.fresh(&mut cx);
-        w.instructions.push(&mut cx, Instr.{ lhs: ArenaVec::one(&mut cx, output), op: Str::from_static(&mut cx, "call"), args: call_args, ty: Option::None, tys, lit: Option::None,
+        w.instructions.push(&mut cx, Instr.{ lhs: ArenaVec::one(&mut cx, output), op: Str::from_static(&cx, "call"), args: call_args, ty: Option::None, tys, lit: Option::None,
             is_unsafe: ins.is_unsafe, binders: ArenaVec::new(&mut cx), pos: ins.pos });
         let replacements: ArenaVec[Str['k], 'k] = ArenaVec::new(&mut cx);
         k = 0usize;
@@ -704,12 +704,12 @@ impl Promotion['k] {
             if ins.op.is(&cx, "open") {
                 w.brands.append(&mut cx, ins.binders);
             }
-            let first = if ins.args.is_empty(&cx) { Str::from_static(&mut cx, "") } else { ins.args.at(&cx, 0usize) };
-            if ins.op.is(&cx, "store") && self.restricted(&mut cx, first) {
+            let first = if ins.args.is_empty(&cx) { Str::from_static(&cx, "") } else { ins.args.at(&cx, 0usize) };
+            if ins.op.is(&cx, "store") && self.restricted(&cx, first) {
                 w.known.remove(&mut cx, first);
                 self.install(&mut cx, w, first, ins.args.at(&cx, 1usize));
                 w.instructions.push(&mut cx, instr(&mut cx, ins.lhs, "construct", ArenaVec::new(&mut cx), Option::Some.(C::unit(&mut cx)), ins.pos));
-            } else if (ins.op.is(&cx, "load") || ins.op.is(&cx, "destruct")) && self.restricted(&mut cx, first) {
+            } else if (ins.op.is(&cx, "load") || ins.op.is(&cx, "destruct")) && self.restricted(&cx, first) {
                 let operand = self.extract(&mut cx, w, first, self.types.is_copy(&mut cx, self.path_types.at(&cx, first), self.kinds));
                 if ins.op.is(&cx, "destruct") {
                     let { args: _old, ..rest } = ins;
@@ -718,7 +718,7 @@ impl Promotion['k] {
                     w.aliases.insert(&mut cx, ins.lhs.at(&cx, 0usize), operand);
                     self.value_types.insert(&mut cx, operand, self.path_types.at(&cx, first));
                 }
-            } else if (ins.op.is(&cx, "call") || ins.op.is(&cx, "trait_call")) && self.any_restricted(&mut cx, ins.args) {
+            } else if (ins.op.is(&cx, "call") || ins.op.is(&cx, "trait_call")) && self.any_restricted(&cx, ins.args) {
                 self.adapt_call(&mut cx, w, ins);
             } else {
                 w.instructions.push(&mut cx, ins);
@@ -739,7 +739,7 @@ impl Promotion['k] {
             },
             Switch(s, t, arms, p) => {
                 // The enum moves into the switch, and each arm's block holds its payload.
-                let scrutinee = if self.restricted(&mut cx, s) { self.extract(&mut cx, w, s, false) } else { self.value(&mut cx, w, s) };
+                let scrutinee = if self.restricted(&cx, s) { self.extract(&mut cx, w, s, false) } else { self.value(&mut cx, w, s) };
                 let mut k = 0usize;
                 while k < arms.len(&cx) {
                     self.edge(&mut cx, w, incoming, arms.at(&cx, k).edge);
@@ -754,7 +754,7 @@ impl Promotion['k] {
         let empty: ArenaVec[Str['k], 'k] = ArenaVec::new(&mut cx);
         i = 0usize;
         while i < block.empty.len(&cx) {
-            if !self.restricted(&mut cx, block.empty.at(&cx, i)) {
+            if !self.restricted(&cx, block.empty.at(&cx, i)) {
                 empty.push(&mut cx, block.empty.at(&cx, i));
             }
             i = i + 1usize;
@@ -762,7 +762,7 @@ impl Promotion['k] {
         let known: ArenaVec[C::Known['k], 'k] = ArenaVec::new(&mut cx);
         i = 0usize;
         while i < block.known.len(&cx) {
-            if !self.restricted(&mut cx, block.known.at(&cx, i).path) {
+            if !self.restricted(&cx, block.known.at(&cx, i).path) {
                 known.push(&mut cx, block.known.at(&cx, i));
             }
             i = i + 1usize;
@@ -771,10 +771,10 @@ impl Promotion['k] {
         self.fun.blocks.set(&mut cx, b, Block.{ term, empty, known, ..rest });
     }
 
-    fn any_restricted(self, &mut cx: Domain!['k], args: ArenaVec[Str['k], 'k]) -> bool {
+    fn any_restricted(self, &cx: Domain!['k], args: ArenaVec[Str['k], 'k]) -> bool {
         let mut k = 0usize;
         while k < args.len(&cx) {
-            if self.restricted(&mut cx, args.at(&cx, k)) {
+            if self.restricted(&cx, args.at(&cx, k)) {
                 return true;
             }
             k = k + 1usize;

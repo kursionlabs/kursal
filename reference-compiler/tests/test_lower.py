@@ -27,13 +27,11 @@ ITER = "use package::option::Option;\nforall Self -> Item.\ntrait Iterator { fn 
 
 FSTRING_BRANCHES = """
 use std::slice::bytes_eq;
-use std::str::StaticRead;
 fn main() -> i32 {
     let mut n = 5u32;
     let msg = f"{if n == 5 { 7u32 } else { 8u32 }}:{match n { 5 => 9u32, _ => 10u32 }}:{&n}:{n}";
     let mut exists 'opened. (tag, bytes, restore) = msg.open();
-    let mut sr = StaticRead::new();
-    let good = bytes_eq(&tag, bytes, &sr, "7:9:5:5");
+    let good = bytes_eq(&tag, bytes, &(), "7:9:5:5");
     restore.restore(tag).dispose();
     if good && n == 5 { 0i32 } else { 1i32 }
 }

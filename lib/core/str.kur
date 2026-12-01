@@ -31,14 +31,14 @@ use core::process::trap;
 /// `Exclusive!['k]` itself, a node of its shared-read tree, or a context that
 /// lends one (an arena's `alloc::arena::Domain!`, a program's own context),
 /// so a `Str` cannot be read once its domain's `Exclusive!['k]` is gone; a
-/// `Str['static]` is read through `StaticRead`. `marker: Brand['k]` costs
+/// `Str['static]` is read through `&()`. `marker: Brand['k]` costs
 /// nothing at runtime (`Brand` is Copy and zero-size) and does not make
 /// `Str` linear.
 ///
 /// A literal is a `Str['static]`, and enters a domain through
 /// `Str::from_static`; text over memory the caller just filled uses
 /// `unsafe Str::from_raw_parts`. Both take the domain's capability, so text
-/// is planted only in a domain its maker holds. `from_raw_parts_branded`
+/// is planted only in a domain its maker may read. `from_raw_parts_branded`
 /// takes a brand instead, for a module whose own object holds it (an
 /// arena), and is `unsafe` for that reason: a brand is `Copy` and proves
 /// nothing. A writable `Slice[u8, 'k]` is seen as text by `as_str`.
@@ -77,27 +77,26 @@ impl Str['k] {
     /// Caller: as for `from_raw_parts`, and `marker` is a witness that object
     /// really holds: text planted in someone else's domain reads their bytes.
     /// With the `'static` brand the bytes stay unchanged for the rest of the
-    /// process, as `StaticRead` assumes.
+    /// process, as reading it through `()` assumes.
     unsafe fn from_raw_parts_branded(ptr: *u8, len: usize, marker: Brand['k]) -> Str['k] {
         Str.{ ptr, len, marker }
     }
 
     /// No bytes at all; nothing to read.
-    forall C, R where Access[C -> 'k, R].
-    fn empty(&mut cx: C) -> Str['k] {
-        Str::from_static(&mut cx, "")
+    forall C where Reads[C -> 'k].
+    fn empty(&cx: C) -> Str['k] {
+        Str::from_static(&cx, "")
     }
 
     /// A literal as text of domain 'k. Static bytes outlive every domain, and
     /// nothing writes through a `Str`, so reading them under 'k's capability
-    /// is always valid.
-    forall C, R where Access[C -> 'k, R].
-    fn from_static(&mut cx: C, text: Str['static]) -> Str['k] {
+    /// is always valid. Planting them needs only read access to 'k: the brand
+    /// comes from a witness of it, so text lands only in a domain its maker
+    /// may read.
+    forall C where Reads[C -> 'k].
+    fn from_static(&cx: C, text: Str['static]) -> Str['k] {
         let (ptr, len) = text.into_parts();
-        let mut (tag, rest) = Access[C -> 'k, R]::open(cx);
-        let stamp = &mut tag.stamp();
-        let { marker } = stamp;
-        cx = Access[C -> 'k, R]::close(tag, rest);
+        let { marker } = Reads[C -> 'k]::witness(&cx);
         Str.{ ptr, len, marker }
     }
 
@@ -227,8 +226,7 @@ impl Str['k] {
     /// Byte equality with a literal.
     forall C where ReadBytes[C, Str['k]].
     fn is(self, &cx: C, literal: Str['static]) -> bool {
-        let mut sr = StaticRead::new();
-        bytes_eq(&cx, self, &sr, literal)
+        bytes_eq(&cx, self, &(), literal)
     }
 
     /// Byte order, as unsigned values, a shorter prefix first
@@ -291,21 +289,6 @@ impl Slice[u8, 'k] {
 
 // ------------------------------------------------------------- reading --
 
-/// Permanent read access to the immutable `'static` byte domain. Copy and
-/// zero-sized; it has no write, resume, or deallocation operation, so
-/// duplicating it is harmless. It authorizes reads of `Str['static]` only:
-/// `Str` is restricted and built only by its constructors, whose `'static`
-/// obligation (extent, initialization, permanence, immutability)
-/// string-literal lowering discharges for literals.
-struct StaticRead {}
-
-impl StaticRead {
-    /// The capability to read `'static` bytes.
-    fn new() -> StaticRead {
-        StaticRead.{}
-    }
-}
-
 /// Byte `index` of `s`, or `None` past its end, read with no capability.
 ///
 /// The shared body of the `ReadBytes` instances. Caller: holds a capability
@@ -322,7 +305,7 @@ unsafe fn str_byte_at(s: Str['k], index: usize) -> Option[u8] {
 
 /// Text is read through any context that permits reading its domain
 /// (`Reads`): its `Exclusive!`, a node of its shared-read tree, a context
-/// holding one, or `StaticRead` for `'static` text.
+/// holding one, or `()` for `'static` text.
 forall C, 'r where Reads[C -> 'r].
 instance ReadBytes[C, Str['r]] {
     fn get(&cx: C, bytes: Str['r], index: usize) -> Option[u8] {
@@ -337,9 +320,12 @@ instance ReadBytes[C, Str['r]] {
 }
 
 /// `'static` bytes stay unchanged for the rest of the process, so reading
-/// them needs no capability: `StaticRead` permits it.
-instance Reads[StaticRead -> 'static] {
-    fn witness(&cx: StaticRead) -> Witness!['static] {
+/// them needs no capability: `()` permits it, as `&()`. It authorizes reads of
+/// `'static` only, and `Str` is restricted and built only by its constructors,
+/// whose `'static` obligation (extent, initialization, permanence,
+/// immutability) string-literal lowering discharges for literals.
+instance Reads[() -> 'static] {
+    fn witness(&cx: ()) -> Witness!['static] {
         Witness!.{ marker: unsafe static_brand() }
     }
 }

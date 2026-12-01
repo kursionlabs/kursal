@@ -52,7 +52,6 @@ IO_PROGRAMS: dict[str, tuple[str, str, str]] = {
     use std::io::{Error, File!, Input!, print};
     use std::option::{Option, Result};
     use std::process::trap;
-    use std::str::StaticRead;
     fn shown(&mut out: Buffer!, line: Result[Option[Buffer!], Error]) {
         out = match line {
             Result::Ok(found) => match found {
@@ -69,10 +68,9 @@ IO_PROGRAMS: dict[str, tuple[str, str, str]] = {
         }
     }
     fn main() -> i32 {
-        let mut sr = StaticRead::new();
-        let made = write(&sr, "in.txt", Buffer!::new().put("first\\nsecond\\nthird line\\nrest of it"));
+        let made = write(&(), "in.txt", Buffer!::new().put("first\\nsecond\\nthird line\\nrest of it"));
         let mut out = Buffer!::new();
-        let mut input = match File!::open_read(&sr, "in.txt") { Result::Ok(f) => f.input(), Result::Err(e) => trap(), };
+        let mut input = match File!::open_read(&(), "in.txt") { Result::Ok(f) => f.input(), Result::Err(e) => trap(), };
         shown(&mut out, &mut input.read_line());
         let mut chunk = Buffer!::with_capacity(0usize);
         let some = (&mut input.read(&mut chunk, 3usize)).unwrap_or(9usize);
@@ -84,11 +82,11 @@ IO_PROGRAMS: dict[str, tuple[str, str, str]] = {
             Result::Ok(text) => out.put(" (").put(text).put(") "),
             Result::Err(e) => out.put(" error ").put(e.errno),
         };
-        let mut second = match File!::open_read(&sr, "in.txt") { Result::Ok(f) => f.input(), Result::Err(e) => trap(), };
+        let mut second = match File!::open_read(&(), "in.txt") { Result::Ok(f) => f.input(), Result::Err(e) => trap(), };
         shown(&mut out, &mut second.read_line());
         out = out.put(" ahead ").put(done(second)).put(" ");
-        let emptied = write(&sr, "empty.txt", Buffer!::new());
-        let mut last = match File!::open_read(&sr, "empty.txt") { Result::Ok(f) => f.input(), Result::Err(e) => trap(), };
+        let emptied = write(&(), "empty.txt", Buffer!::new());
+        let mut last = match File!::open_read(&(), "empty.txt") { Result::Ok(f) => f.input(), Result::Err(e) => trap(), };
         shown(&mut out, &mut last.read_line());
         let mut empty = Buffer!::with_capacity(0usize);
         let end = (&mut last.read(&mut empty, 4usize)).unwrap_or(9usize);
@@ -98,7 +96,7 @@ IO_PROGRAMS: dict[str, tuple[str, str, str]] = {
         let n = &left.len();
         left.dispose();
         out = out.put(f" {end} {short} {n}");
-        let failed = match File!::open_read(&sr, ".") {
+        let failed = match File!::open_read(&(), ".") {
             Result::Err(e) => 0i32,
             Result::Ok(dir) => {
                 let mut dir = dir.input();
@@ -122,7 +120,6 @@ IO_PROGRAMS: dict[str, tuple[str, str, str]] = {
     use std::io::{Error, File!, Output!, print};
     use std::option::Result;
     use std::process::trap;
-    use std::str::StaticRead;
     fn large() -> Buffer! {
         let mut big = Buffer!::new();
         let mut i = 0usize;
@@ -139,17 +136,15 @@ IO_PROGRAMS: dict[str, tuple[str, str, str]] = {
         }
     }
     fn full() -> Output! {
-        let mut sr = StaticRead::new();
-        match File!::create(&sr, "/dev/full") {
+        match File!::create(&(), "/dev/full") {
             Result::Ok(f) => f.output(),
             Result::Err(e) => trap(),
         }
     }
     fn main() -> i32 {
-        let mut sr = StaticRead::new();
-        let out = match File!::create(&sr, "out.txt") { Result::Ok(f) => f.output(), Result::Err(e) => trap(), };
-        let written = errno(out.put("one ").write(&sr, "two ").put(f"{3i32} ").put(large()).put(" end").dispose());
-        let back = match read(&sr, "out.txt") {
+        let out = match File!::create(&(), "out.txt") { Result::Ok(f) => f.output(), Result::Err(e) => trap(), };
+        let written = errno(out.put("one ").write(&(), "two ").put(f"{3i32} ").put(large()).put(" end").dispose());
+        let back = match read(&(), "out.txt") {
             Result::Ok(text) => text,
             Result::Err(e) => trap(),
         };
@@ -536,10 +531,10 @@ class StdRuntimeTests(unittest.TestCase):
             use std::str::Str;
             fn main() -> i32 {
                 let mut exists 'k. cx = Domain!::new(std::process::hash_seed());
-                let prefix = Str::from_static(&mut cx, "%value");
+                let prefix = Str::from_static(&cx, "%value");
                 let zero = append_decimal(&mut cx, prefix, 0u64);
                 let ten = append_decimal(&mut cx, prefix, 10u64);
-                let max = append_decimal(&mut cx, Str::from_static(&mut cx, ""), 18446744073709551615u64);
+                let max = append_decimal(&mut cx, Str::from_static(&cx, ""), 18446744073709551615u64);
                 let ok = zero.is(&cx, "%value0") && ten.is(&cx, "%value10")
                     && max.is(&cx, "18446744073709551615") && prefix.is(&cx, "%value");
                 cx.dispose();
@@ -573,7 +568,7 @@ class StdRuntimeTests(unittest.TestCase):
             fn main() -> i32 {
                 let mut exists 'k. cx = Domain!::new(std::process::hash_seed());
                 let mut cx = cx;
-                let dir = Str::from_static(&mut cx, "d.dir/");
+                let dir = Str::from_static(&cx, "d.dir/");
                 let dir = dir.take(5usize);
                 let a = Buffer!::new().put("d.dir/a").save(&mut cx);
                 let b = Buffer!::new().put("d.dir/b").save(&mut cx);
@@ -606,7 +601,7 @@ class StdRuntimeTests(unittest.TestCase):
                 match canonicalize(&cx, b) {
                     Result::Ok(path) => {
                         let full = path.save(&mut cx);
-                        if !full.starts_with(&cx, Str::from_static(&mut cx, "/")) || !full.ends_with(&cx, Str::from_static(&mut cx, "/d.dir/b")) { status = 8; }
+                        if !full.starts_with(&cx, Str::from_static(&cx, "/")) || !full.ends_with(&cx, Str::from_static(&cx, "/d.dir/b")) { status = 8; }
                     },
                     Result::Err(e) => { status = 8; },
                 }
@@ -652,16 +647,14 @@ class StdRuntimeTests(unittest.TestCase):
                 use std::env::variable;
                 use std::io::print;
                 use std::option::Option;
-                use std::str::StaticRead;
                 fn main() -> i32 {
-                    let mut sr = StaticRead::new();
-                    match variable(&sr, "KURSAL_TEST_VARIABLE") {
+                    match variable(&(), "KURSAL_TEST_VARIABLE") {
                         Option::Some(value) => { print(value); },
                         Option::None => (),
                     }
-                    match variable(&sr, "KURSAL_TEST_UNSET_VARIABLE") {
+                    match variable(&(), "KURSAL_TEST_UNSET_VARIABLE") {
                         Option::Some(value) => { value.dispose(); 1 },
-                        Option::None => match variable(&sr, "KURSAL=TEST") {
+                        Option::None => match variable(&(), "KURSAL=TEST") {
                             Option::Some(value) => { value.dispose(); 2 },
                             Option::None => 0,
                         },
@@ -700,11 +693,9 @@ class StdRuntimeTests(unittest.TestCase):
             use std::io::{Error, File!, print};
             use std::option::Result;
             use std::process::Args;
-            use std::str::StaticRead;
         '''
         missing = '''
-                let mut read = StaticRead::new();
-                let file = File!::open_read(&read, "missing")?;
+                let file = File!::open_read(&(), "missing")?;
                 file.dispose()'''
         cases = (
             ('fn main() { print("unit"); }', (), "unit", 0, ""),
@@ -744,7 +735,6 @@ class StdRuntimeTests(unittest.TestCase):
             use std::io::print;
             use std::option::Result;
             use std::process::{Command!, Exit};
-            use std::str::StaticRead;
             fn outcome(command: Command!) -> Buffer! {
                 match command.run() {
                     Result::Ok(exit) => match exit {
@@ -755,14 +745,13 @@ class StdRuntimeTests(unittest.TestCase):
                 }
             }
             fn main() -> i32 {
-                let mut sr = StaticRead::new();
-                let made = write(&sr, "not-executable", Buffer!::new().put("#!/bin/sh"));
-                print(outcome(Command!::new(&sr, "sh").arg(&sr, "-c").arg(&sr, "exit 7")).put(","));
-                print(outcome(Command!::new(&sr, "sh").arg(&sr, "-c").arg(&sr, "kill -15 $$")).put(","));
-                print(outcome(Command!::new(&sr, "no-such-program-for-kursal")).put(","));
-                print(outcome(Command!::new(&sr, "./not-executable")).put(","));
-                print(outcome(Command!::new(&sr, "true").arg(&sr, "a\\x00b")));
-                Command!::new(&sr, "never").arg(&sr, "run").dispose();
+                let made = write(&(), "not-executable", Buffer!::new().put("#!/bin/sh"));
+                print(outcome(Command!::new(&(), "sh").arg(&(), "-c").arg(&(), "exit 7")).put(","));
+                print(outcome(Command!::new(&(), "sh").arg(&(), "-c").arg(&(), "kill -15 $$")).put(","));
+                print(outcome(Command!::new(&(), "no-such-program-for-kursal")).put(","));
+                print(outcome(Command!::new(&(), "./not-executable")).put(","));
+                print(outcome(Command!::new(&(), "true").arg(&(), "a\\x00b")));
+                Command!::new(&(), "never").arg(&(), "run").dispose();
                 0
             }''', stdout="code 7,signal 15,errno 2,errno 13,errno 22")
 
@@ -773,7 +762,6 @@ class StdRuntimeTests(unittest.TestCase):
             use std::fmt::Writer;
             use std::option::Result;
             use std::process::{Child!, Command!, Exit, Polled!, available_parallelism, trap};
-            use std::str::StaticRead;
             fn started(command: Command!) -> Child! {
                 match command.spawn() {
                     Result::Ok(child) => child,
@@ -787,9 +775,8 @@ class StdRuntimeTests(unittest.TestCase):
                 }
             }
             fn main() -> i32 {
-                let mut sr = StaticRead::new();
-                let slow = started(Command!::new(&sr, "sh").arg(&sr, "-c").arg(&sr, "sleep 0.2; exit 3"));
-                let quick = started(Command!::new(&sr, "sh").arg(&sr, "-c").arg(&sr, "exit 4"));
+                let slow = started(Command!::new(&(), "sh").arg(&(), "-c").arg(&(), "sleep 0.2; exit 3"));
+                let quick = started(Command!::new(&(), "sh").arg(&(), "-c").arg(&(), "exit 4"));
                 let mut polls = 0usize;
                 let mut state = Polled!::Running.(slow);
                 let mut polling = true;
@@ -816,7 +803,7 @@ class StdRuntimeTests(unittest.TestCase):
                     Result::Ok(exit) => code(exit),
                     Result::Err(e) => trap(),
                 };
-                let missing = match Command!::new(&sr, "no-such-program-for-kursal").spawn() {
+                let missing = match Command!::new(&(), "no-such-program-for-kursal").spawn() {
                     Result::Ok(child) => { let ended = child.wait(); 0usize },
                     Result::Err(e) => e.errno as usize,
                 };
@@ -834,11 +821,9 @@ class StdRuntimeTests(unittest.TestCase):
             use std::io::print;
             use std::option::Result;
             use std::process::{Captured!, Command!, Exit};
-            use std::str::StaticRead;
             fn main() -> i32 {
-                let mut sr = StaticRead::new();
                 let script = "head -c 1048576 /dev/zero >&2; head -c 1048576 /dev/zero; echo out; echo err >&2; exit 3";
-                match Command!::new(&sr, "sh").arg(&sr, "-c").arg(&sr, script).output() {
+                match Command!::new(&(), "sh").arg(&(), "-c").arg(&(), script).output() {
                     Result::Ok(captured) => {
                         let mut { exit, stdout, stderr } = captured;
                         let code = match exit { Exit::Code(c) => c, Exit::Signal(s) => 0i32 - s };
@@ -863,7 +848,6 @@ class StdRuntimeTests(unittest.TestCase):
             use std::io::{File!, print};
             use std::option::{Option, Result};
             use std::process::{Captured!, Command!, Exit, Stdio!};
-            use std::str::StaticRead;
             // What `command` writes to its standard output, its standard error after a `|`.
             fn run(command: Command!) -> Buffer! {
                 match command.output() {
@@ -875,19 +859,18 @@ class StdRuntimeTests(unittest.TestCase):
                 }
             }
             fn main() -> i32 {
-                let mut sr = StaticRead::new();
-                let made = write(&sr, "input.txt", Buffer!::new().put("from a file"));
-                let dir = mkdir(&sr, "sub");
-                let marked = write(&sr, "sub/marker", Buffer!::new().put("here"));
+                let made = write(&(), "input.txt", Buffer!::new().put("from a file"));
+                let dir = mkdir(&(), "sub");
+                let marked = write(&(), "sub/marker", Buffer!::new().put("here"));
                 let sh = "sh";
-                let mut out = run(Command!::new(&sr, sh).arg(&sr, "-c").arg(&sr, "printf %s \\"$KURSAL_A$KURSAL_B\\"; printf e >&2")
-                    .env(&sr, "KURSAL_A", "set").env(&sr, "KURSAL_B", "gone").env_remove(&sr, "KURSAL_B"));
-                out = out.put(",").put(run(Command!::new(&sr, "/usr/bin/env").env_clear().env(&sr, "ONLY", "1")));
-                out = out.put(",").put(run(Command!::new(&sr, "cat").arg(&sr, "marker").current_dir(&sr, "sub")));
-                let input = match File!::open_read(&sr, "input.txt") { Result::Ok(f) => Stdio!::File.(f), Result::Err(e) => Stdio!::Null };
-                out = out.put(",").put(run(Command!::new(&sr, "cat").stdin(input)));
-                out = out.put(",").put(run(Command!::new(&sr, "cat").stdin(Stdio!::Null)));
-                out = out.put(",").put(match Command!::new(&sr, sh).arg(&sr, "-c").arg(&sr, "echo hidden").stdout(Stdio!::Null).spawn() {
+                let mut out = run(Command!::new(&(), sh).arg(&(), "-c").arg(&(), "printf %s \\"$KURSAL_A$KURSAL_B\\"; printf e >&2")
+                    .env(&(), "KURSAL_A", "set").env(&(), "KURSAL_B", "gone").env_remove(&(), "KURSAL_B"));
+                out = out.put(",").put(run(Command!::new(&(), "/usr/bin/env").env_clear().env(&(), "ONLY", "1")));
+                out = out.put(",").put(run(Command!::new(&(), "cat").arg(&(), "marker").current_dir(&(), "sub")));
+                let input = match File!::open_read(&(), "input.txt") { Result::Ok(f) => Stdio!::File.(f), Result::Err(e) => Stdio!::Null };
+                out = out.put(",").put(run(Command!::new(&(), "cat").stdin(input)));
+                out = out.put(",").put(run(Command!::new(&(), "cat").stdin(Stdio!::Null)));
+                out = out.put(",").put(match Command!::new(&(), sh).arg(&(), "-c").arg(&(), "echo hidden").stdout(Stdio!::Null).spawn() {
                     Result::Ok(child) => {
                         let mut child = child;
                         let held = match &mut child.take_stdout() {
@@ -899,10 +882,10 @@ class StdRuntimeTests(unittest.TestCase):
                     },
                     Result::Err(e) => Buffer!::new(),
                 });
-                out = out.put(",").put(run(Command!::new(&sr, "true").env(&sr, "A=B", "x")));
-                out = out.put(",").put(run(Command!::new(&sr, "true").current_dir(&sr, "no-such-directory")));
+                out = out.put(",").put(run(Command!::new(&(), "true").env(&(), "A=B", "x")));
+                out = out.put(",").put(run(Command!::new(&(), "true").current_dir(&(), "no-such-directory")));
                 // Into a pipe and out of another: the child reads to the end once this process closes its end.
-                match Command!::new(&sr, "tr").arg(&sr, "a-z").arg(&sr, "A-Z").stdin(Stdio!::Pipe).stdout(Stdio!::Pipe).spawn() {
+                match Command!::new(&(), "tr").arg(&(), "a-z").arg(&(), "A-Z").stdin(Stdio!::Pipe).stdout(Stdio!::Pipe).spawn() {
                     Result::Ok(child) => {
                         let mut child = child;
                         match &mut child.take_stdin() {
@@ -937,7 +920,6 @@ class StdRuntimeTests(unittest.TestCase):
             use std::io::print;
             use std::option::Result;
             use std::process::{Command!, Exit, Polled!};
-            use std::str::StaticRead;
             fn ended(result: Result[Exit, std::io::Error]) -> i32 {
                 match result {
                     Result::Ok(exit) => match exit { Exit::Code(c) => c, Exit::Signal(s) => 100i32 + s },
@@ -945,8 +927,7 @@ class StdRuntimeTests(unittest.TestCase):
                 }
             }
             fn main() -> i32 {
-                let mut sr = StaticRead::new();
-                let killed = match Command!::new(&sr, "sleep").arg(&sr, "30").spawn() {
+                let killed = match Command!::new(&(), "sleep").arg(&(), "30").spawn() {
                     Result::Ok(child) => {
                         let mut child = child;
                         let sent = (&mut child.kill()).is_ok();
@@ -955,7 +936,7 @@ class StdRuntimeTests(unittest.TestCase):
                     },
                     Result::Err(e) => 0i32,
                 };
-                let terminated = match Command!::new(&sr, "sleep").arg(&sr, "30").spawn() {
+                let terminated = match Command!::new(&(), "sleep").arg(&(), "30").spawn() {
                     Result::Ok(child) => {
                         let mut child = child;
                         let sent = &mut child.signal(15i32);
@@ -973,14 +954,12 @@ class StdRuntimeTests(unittest.TestCase):
         self.expect('''
             use std::io::{Error, ErrorKind, File!, print};
             use std::option::Result;
-            use std::str::StaticRead;
             fn found(e: Error) -> bool { match e.kind() { ErrorKind::NotFound => true, _ => false } }
             fn denied(e: Error) -> bool { match e.kind() { ErrorKind::PermissionDenied => true, _ => false } }
             fn present(e: Error) -> bool { match e.kind() { ErrorKind::AlreadyExists => true, _ => false } }
             fn other(e: Error) -> bool { match e.kind() { ErrorKind::Other => true, _ => false } }
             fn main() -> i32 {
-                let mut sr = StaticRead::new();
-                match File!::open_read(&sr, "no-such-file") {
+                match File!::open_read(&(), "no-such-file") {
                     Result::Ok(f) => { let closed = f.dispose(); 1 },
                     Result::Err(e) => {
                         let kinds = found(e) && denied(Error.{ errno: 13i32 }) && present(Error.{ errno: 17i32 })
@@ -1068,10 +1047,8 @@ class StdRuntimeTests(unittest.TestCase):
         self.expect('''
             use std::option::Result;
             use std::io::File!;
-            use std::str::StaticRead;
             fn main() -> i32 {
-                let mut sr = StaticRead::new();
-                match File!::open_read(&sr, ".") {
+                match File!::open_read(&(), ".") {
                     Result::Err(code) => 1,
                     Result::Ok(file) => match file.input().read_to_end() {
                         Result::Ok(contents) => { contents.dispose(); 2 },
@@ -1091,7 +1068,6 @@ class StdRuntimeTests(unittest.TestCase):
             use std::fs::{read, write};
             use std::io::{Error, File!, print};
             use std::option::Result;
-            use std::str::StaticRead;
             fn length(r: Result[Buffer!, Error]) -> i32 {
                 match r {
                     Result::Ok(b) => { let mut b = b; let n = &b.len(); b.dispose(); n as i32 },
@@ -1099,12 +1075,11 @@ class StdRuntimeTests(unittest.TestCase):
                 }
             }
             fn main() -> i32 {
-                let mut sr = StaticRead::new();
-                let none = length(read(&sr, "/dev/null"));
-                let directory = length(read(&sr, "."));
-                let written = write(&sr, "file.txt", Buffer!::new().put("12345")).is_ok();
-                let regular = length(read(&sr, "file.txt"));
-                let piped = match File!::open_read(&sr, "/dev/stdin") {
+                let none = length(read(&(), "/dev/null"));
+                let directory = length(read(&(), "."));
+                let written = write(&(), "file.txt", Buffer!::new().put("12345")).is_ok();
+                let regular = length(read(&(), "file.txt"));
+                let piped = match File!::open_read(&(), "/dev/stdin") {
                     Result::Ok(file) => length(file.input().read_to_end()),
                     Result::Err(e) => 0i32 - e.errno,
                 };
@@ -1124,16 +1099,14 @@ class StdRuntimeTests(unittest.TestCase):
                 self.expect(f'''
                     use std::fs::path_exists;
                     use std::option::Result;
-                    use std::str::StaticRead;
                     fn main() -> i32 {{
-                        let mut sr = StaticRead::new();
-                        let found = path_exists(&sr, "{base}/file");
-                        let missing = path_exists(&sr, "{base}/missing");
-                        let through_a_file = path_exists(&sr, "{base}/file/inner");
+                        let found = path_exists(&(), "{base}/file");
+                        let missing = path_exists(&(), "{base}/missing");
+                        let through_a_file = path_exists(&(), "{base}/file/inner");
                         if !found.unwrap_or(false) || missing.unwrap_or(true) || through_a_file.unwrap_or(true) {{
                             return 1;
                         }}
-                        match path_exists(&sr, "{base}/locked/inner") {{
+                        match path_exists(&(), "{base}/locked/inner") {{
                             Result::Ok(found) => 0,
                             Result::Err(e) => e.errno,
                         }}
@@ -1158,21 +1131,19 @@ class StdRuntimeTests(unittest.TestCase):
             use std::io::File!;
             use std::option::Result;
             use std::process::trap;
-            use std::str::StaticRead;
             extern "C" fn probe_allocated() -> u64;
             extern "C" fn probe_reads() -> u64;
             fn main() -> i32 {
-                let mut sr = StaticRead::new();
                 let mut text = Buffer!::new();
                 let mut i = 0usize;
                 while i < 20000usize {
                     text = text.write_byte(b'a');
                     i = i + 1usize;
                 }
-                let made = write(&sr, "big.txt", text);
+                let made = write(&(), "big.txt", text);
                 let allocated = unsafe probe_allocated();
                 let reads = unsafe probe_reads();
-                let input = match File!::open_read(&sr, "big.txt") { Result::Ok(f) => f.input(), Result::Err(e) => trap(), };
+                let input = match File!::open_read(&(), "big.txt") { Result::Ok(f) => f.input(), Result::Err(e) => trap(), };
                 let n = match input.read_to_end() {
                     Result::Ok(all) => { let mut all = all; let n = &all.len(); all.dispose(); n },
                     Result::Err(e) => 0usize,
@@ -1195,19 +1166,17 @@ class StdRuntimeTests(unittest.TestCase):
             use std::fmt::Writer;
             use std::io::{eprint, stderr, print, stdout};
             use std::str::Str;
-            use std::str::StaticRead;
             fn main() {
-                let mut read = StaticRead::new();
                 let mut exists 'k. cx = Domain!::new(std::process::hash_seed());
                 let mut cx = cx;
                 print("a");
-                stdout().write(&read, "b").dispose();
+                stdout().write(&(), "b").dispose();
                 print(Buffer!::new().put("c"));
-                stdout().write(&cx, Str::from_static(&mut cx, "d")).dispose();
+                stdout().write(&cx, Str::from_static(&cx, "d")).dispose();
                 eprint("A");
-                stderr().write(&read, "B").dispose();
+                stderr().write(&(), "B").dispose();
                 eprint(Buffer!::new().put("C"));
-                stderr().write(&cx, Str::from_static(&mut cx, "D")).dispose();
+                stderr().write(&cx, Str::from_static(&cx, "D")).dispose();
                 cx.dispose();
             }''')
         self.assertEqual((result.stdout, result.stderr, result.returncode), ("abcd", "ABCD", 0))
@@ -1219,10 +1188,8 @@ class StdRuntimeTests(unittest.TestCase):
             use std::fmt::Writer;
             use std::io::{Error, File!, print};
             use std::option::Result;
-            use std::str::StaticRead;
             fn error() -> Error {
-                let mut sr = StaticRead::new();
-                match File!::open_read(&sr, "/nonexistent/kursal") {
+                match File!::open_read(&(), "/nonexistent/kursal") {
                     Result::Ok(f) => {
                         let closed = f.dispose();
                         Error::io()
@@ -1252,22 +1219,20 @@ class StdRuntimeTests(unittest.TestCase):
             use std::io::{print, stdout};
             use std::option::Result;
             use std::str::Str;
-            use std::str::StaticRead;
             fn main() -> i32 {
-                let mut sr = StaticRead::new();
                 let mut exists 'k. cx = Domain!::new(std::process::hash_seed());
                 let mut cx = cx;
-                let word = Str::from_static(&mut cx, "text");
+                let word = Str::from_static(&cx, "text");
                 let printed = stdout().put("output ").put(1u8).put(" ").write(&cx, word).put("\n").dispose();
-                print(Buffer!::new().put("buffer ").put(2u16).put(" ").write(&sr, "static").put("\n"));
-                let (fixed, status) = FixedWriter!::new(9usize).put("fixed ").put(345u32).write(&sr, "dropped").finish();
+                print(Buffer!::new().put("buffer ").put(2u16).put(" ").write(&(), "static").put("\n"));
+                let (fixed, status) = FixedWriter!::new(9usize).put("fixed ").put(345u32).write(&(), "dropped").finish();
                 let full = match status {
                     Result::Ok(nothing) => false,
                     Result::Err(e) => true,
                 };
                 print(fixed.put("\n"));
-                let { count } = CountingWriter::new().put("count ").put(-12i32).write(&sr, "xyz");
-                let out = Buffer!::new().put("reading ").put(true).put(" ").write(&sr, "x");
+                let { count } = CountingWriter::new().put("count ").put(-12i32).write(&(), "xyz");
+                let out = Buffer!::new().put("reading ").put(true).put(" ").write(&(), "x");
                 print(out.put(" ").write(&cx, word).put("\n"));
                 cx.dispose();
                 if printed.is_ok() && full && count == 12usize { 0 } else { 1 }
@@ -1297,17 +1262,19 @@ class StdRuntimeTests(unittest.TestCase):
                 print(f"{&lent}\n".write(out));
             }''', stdout="<tag> 7, 7 lent\n")
 
-    def test_static_text_has_no_format_instance(self):
-        self.reject('''
+    def test_static_text_formats_under_unit(self):
+        # `()` reads 'static (`Reads[() -> 'static]`), so a literal formats where `.write(out)` lends it.
+        self.expect('''
             use std::buffer::Buffer!;
             use std::fmt::{Format, Writer};
+            use std::io::print;
             forall T, W where Format[T, W, ()], Writer[W], Copy[T].
             fn show(out: W, x: T) -> W {
                 f"{x}".write(out)
             }
             fn main() {
-                show(Buffer!::new(), "text").dispose();
-            }''', r"no instance of Reads\[\(\), 'static\]")
+                print(show(Buffer!::new(), "text\\n"));
+            }''', stdout="text\n")
 
     def test_branded_text_formats_through_the_lent_context(self):
         # `Format[Str['t], W, C]`: text reads through the capability `.write(&cx, out)`
@@ -1327,7 +1294,7 @@ class StdRuntimeTests(unittest.TestCase):
                 let mut { tag: t, arena } = cx;
                 let zs = (&mut arena.alloc_slice(&mut t, 3usize, b'z')).as_str();
                 let mut cx = Domain!.{ tag: t, arena };
-                let planted = Str::from_static(&mut cx, "planted");
+                let planted = Str::from_static(&cx, "planted");
                 let line = f"{&text} {zs} {planted}\n".write(&cx, Buffer!::new());
                 text.dispose();
                 print(line);
@@ -1358,10 +1325,8 @@ class StdRuntimeTests(unittest.TestCase):
                 use std::io::print;
                 use std::option::Result;
                 use std::process::{Command!, Exit};
-                use std::str::StaticRead;
                 fn main() -> i32 {
-                    let mut sr = StaticRead::new();
-                    let child = match Command!::new(&sr, "sh").arg(&sr, "-c").arg(&sr, "kill -s PIPE $$; exit 3").run() {
+                    let child = match Command!::new(&(), "sh").arg(&(), "-c").arg(&(), "kill -s PIPE $$; exit 3").run() {
                         Result::Ok(exit) => match exit {
                             Exit::Signal(s) => s,
                             Exit::Code(c) => 100 + c,
@@ -1394,10 +1359,8 @@ class StdRuntimeTests(unittest.TestCase):
             use std::fmt::Writer;
             use std::io::{File!, eprint, print, stdin};
             use std::option::{Option, Result};
-            use std::str::StaticRead;
             fn main() -> i32 {
-                let mut sr = StaticRead::new();
-                let out = match File!::create(&sr, "owned.txt") {
+                let out = match File!::create(&(), "owned.txt") {
                     Result::Ok(f) => f.output(),
                     Result::Err(e) => return 1,
                 };
@@ -1421,7 +1384,7 @@ class StdRuntimeTests(unittest.TestCase):
                     Result::Err(e) => 5,
                 };
                 let written = out.dispose().is_ok();
-                let reader = match File!::open_read(&sr, "owned.txt") {
+                let reader = match File!::open_read(&(), "owned.txt") {
                     Result::Ok(f) => f.input(),
                     Result::Err(e) => return 6,
                 };
@@ -1554,9 +1517,9 @@ class StdRuntimeTests(unittest.TestCase):
             use std::str::Str;
             fn main() -> i32 {
                 let mut exists 'k. cx = Domain!::new(std::process::hash_seed());
-                let text = Str::from_static(&mut cx, "a,b");
-                let whole = ArenaVec::split(&mut cx, text, Str::from_static(&mut cx, ""));
-                let parts = ArenaVec::split(&mut cx, text, Str::from_static(&mut cx, ","));
+                let text = Str::from_static(&cx, "a,b");
+                let whole = ArenaVec::split(&mut cx, text, Str::from_static(&cx, ""));
+                let parts = ArenaVec::split(&mut cx, text, Str::from_static(&cx, ","));
                 let status = if whole.len(&cx) == 1usize && whole.at(&cx, 0usize).len() == 3usize
                     && parts.len(&cx) == 2usize { 0 } else { 1 };
                 cx.dispose();
@@ -1878,7 +1841,7 @@ class StdRuntimeTests(unittest.TestCase):
             use std::mem::{alignof, swap};
             use std::option::{Option, Result};
             use std::ptr::{null, is_null, offset};
-            use std::str::{Str, StaticRead};
+            use std::str::Str;
             use std::utf8::{encode, validate, width};
             use std::buffer::Buffer!;
             use std::fmt::Writer;
@@ -1951,7 +1914,7 @@ class StdRuntimeTests(unittest.TestCase):
                     sum = sum * 10u32 + x;
                 }
                 let mut cx = it.finish();
-                let name = Str::from_static(&mut cx, "world");
+                let name = Str::from_static(&cx, "world");
                 let text = f"hello {name}".write(&cx, Buffer!::new());
                 let exists 'b. (tag, bytes, restore) = text.open();
                 let mut bit = bytes.iter(tag);
@@ -1972,13 +1935,11 @@ class StdRuntimeTests(unittest.TestCase):
     def test_cursor_reads_through_any_reader(self):
         self.expect('''
             use std::cursor::Cursor;
-            use std::str::StaticRead;
             use std::ascii::is_alpha;
             fn main() -> i32 {
-                let mut sr = StaticRead::new();
                 let cur = Cursor::new("abc1");
-                let (cur, word) = cur.take_matching(&sr, is_alpha);
-                if word.len() == 3usize && cur.peek(&sr).unwrap_or(0u8) == b'1' && cur.starts_with(&sr, "1") { 0 } else { 1 }
+                let (cur, word) = cur.take_matching(&(), is_alpha);
+                if word.len() == 3usize && cur.peek(&()).unwrap_or(0u8) == b'1' && cur.starts_with(&(), "1") { 0 } else { 1 }
             }''')
 
     def test_split_and_merge_round_trip(self):
@@ -2054,18 +2015,17 @@ class StdRuntimeTests(unittest.TestCase):
             use std::fmt::Writer;
             use std::hash::{Hash, HashState, Seed, key_eq, key_hash};
             use std::cap::Exclusive!;
-            use std::str::{Str, StaticRead};
+            use std::str::Str;
             fn main() -> i32 {
                 let mut exists 'b. (tag, bytes, restore) = Buffer!::new().put("name").open();
                 let text = bytes.as_str();
-                let sr = StaticRead::new();
                 let literal: Str['static] = "name";
                 let seed = std::process::hash_seed();
                 let mut exists 'k. cx = Domain!::new(seed);
-                let planted = Str::from_static(&mut cx, literal);
-                let name = Str::from_static(&mut cx, "name");
-                let nam = Str::from_static(&mut cx, "nam");
-                let same = key_hash(&tag, &text, seed) == key_hash(&sr, &literal, seed) && key_hash(&cx, &planted, seed) == key_hash(&sr, &literal, seed)
+                let planted = Str::from_static(&cx, literal);
+                let name = Str::from_static(&cx, "name");
+                let nam = Str::from_static(&cx, "nam");
+                let same = key_hash(&tag, &text, seed) == key_hash(&(), &literal, seed) && key_hash(&cx, &planted, seed) == key_hash(&(), &literal, seed)
                     && key_eq(&cx, &planted, &name) && !key_eq(&cx, &planted, &nam)
                     && Hash[Str['b], Exclusive!['b]]::hash(&tag, &text, HashState::new(seed)).finish() == key_hash(&tag, &text, seed);
                 cx.dispose();
@@ -2089,16 +2049,14 @@ class StdRuntimeTests(unittest.TestCase):
             data = text[:length].encode()
             words = [int.from_bytes(data[i:i + 8], "little") for i in range(0, length, 8)]
             cases.append((f'"{text[:length]}"', [length, *words]))
-        lines = "".join(f"                let h{i} = key_hash(&sr, &({key}), seed);\n                out = f\"{{h{i}}}\\n\".write(out);\n"
+        lines = "".join(f"                let h{i} = key_hash(&(), &({key}), seed);\n                out = f\"{{h{i}}}\\n\".write(out);\n"
                         for i, (key, _) in enumerate(cases))
         self.expect('''
             use std::hash::{Hash, Seed, key_hash};
-            use std::str::StaticRead;
             use std::io::{Error, stdout};
             use std::fmt::Writer;
             use std::option::Result;
             fn main() -> Result[(), Error] {
-                let sr = StaticRead::new();
                 let seed = Seed::new(''' + f"{seed[0]}u64, {seed[1]}u64" + ''');
                 let mut out = stdout();
 ''' + lines + '''                out.dispose()
@@ -2111,7 +2069,6 @@ class StdRuntimeTests(unittest.TestCase):
         result = self.run_program('''
             use std::buffer::Buffer!;
             use std::hash::{Hash, Seed, key_hash};
-            use std::str::StaticRead;
             use std::collections::vec::OwnedVec!;
 
             use std::io::{Error, stdout};
@@ -2149,10 +2106,9 @@ class StdRuntimeTests(unittest.TestCase):
                 most
             }
             fn apart(seed: Seed) -> bool {
-                let sr = StaticRead::new();
-                let a = key_hash(&sr, &"aBaBaB", seed);
-                let b = key_hash(&sr, &"b!b!b!", seed);
-                let c = key_hash(&sr, &"aBb!aB", seed);
+                let a = key_hash(&(), &"aBaBaB", seed);
+                let b = key_hash(&(), &"b!b!b!", seed);
+                let c = key_hash(&(), &"aBb!aB", seed);
                 a != b && b != c && a != c
             }
             fn main() -> Result[(), Error] {
@@ -2178,14 +2134,12 @@ class StdRuntimeTests(unittest.TestCase):
         source = '''
             use std::hash::{Hash, Seed, key_hash};
             use std::process::hash_seed;
-            use std::str::StaticRead;
             use std::io::{Error, stdout};
             use std::fmt::Writer;
             use std::option::Result;
             fn main() -> Result[(), Error] {
-                let sr = StaticRead::new();
-                let first = key_hash(&sr, &"a fixed string", hash_seed());
-                let second = key_hash(&sr, &"a fixed string", hash_seed());
+                let first = key_hash(&(), &"a fixed string", hash_seed());
+                let second = key_hash(&(), &"a fixed string", hash_seed());
                 let mut out = stdout();
                 out = f"{first} {second}\\n".write(out);
                 out.dispose()
@@ -2238,12 +2192,10 @@ class StdRuntimeTests(unittest.TestCase):
     def test_c_strings_read_their_bytes_safely(self):
         self.expect('''
             use std::process::Args;
-            use std::str::StaticRead;
             use std::option::Option;
             fn main(args: Args) -> i32 {
-                let mut sr = StaticRead::new();
                 match args.get(1usize) {
-                    Option::Some(arg) => if arg.len() == 5usize && arg.bytes().is(&sr, "hello") && args.bytes(1usize).unwrap().is(&sr, "hello") { 0 } else { 1 },
+                    Option::Some(arg) => if arg.len() == 5usize && arg.bytes().is(&(), "hello") && args.bytes(1usize).unwrap().is(&(), "hello") { 0 } else { 1 },
                     Option::None => 2,
                 }
             }''', args=("hello",))
