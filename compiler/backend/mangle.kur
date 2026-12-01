@@ -18,7 +18,7 @@ use std::utf8::validate;
 
 // The number of characters of UTF-8 text: its bytes that do not continue a character.
 forall 'k.
-fn char_count(&mut cx: Domain!['k], t: Str['k]) -> usize {
+fn char_count(&cx: Domain!['k], t: Str['k]) -> usize {
     let mut n = 0usize;
     let mut i = 0usize;
     while i < t.len() {
@@ -36,7 +36,7 @@ fn encode(&mut cx: Domain!['k], parts: ArenaVec[Str['k], 'k]) -> Str['k] {
     let mut out = Buffer!::new();
     let mut i = 0usize;
     while i < parts.len(&cx) {
-        out = out.put(char_count(&mut cx, parts.at(&cx, i))).put(":").write(&cx, parts.at(&cx, i));
+        out = out.put(char_count(&cx, parts.at(&cx, i))).put(":").write(&cx, parts.at(&cx, i));
         i = i + 1usize;
     }
     out.save(&mut cx)
@@ -64,10 +64,10 @@ fn keys(&mut cx: Domain!['k], types: ArenaVec[Type['k], 'k], scope: ArenaVec[Str
 }
 
 forall 'k.
-fn any_branded(&mut cx: Domain!['k], types: ArenaVec[Type['k], 'k]) -> bool {
+fn any_branded(&cx: Domain!['k], types: ArenaVec[Type['k], 'k]) -> bool {
     let mut i = 0usize;
     while i < types.len(&cx) {
-        if branded(&mut cx, types.at(&cx, i)) {
+        if branded(&cx, types.at(&cx, i)) {
             return true;
         }
         i = i + 1usize;
@@ -76,10 +76,10 @@ fn any_branded(&mut cx: Domain!['k], types: ArenaVec[Type['k], 'k]) -> bool {
 }
 
 forall 'k.
-fn members_branded(&mut cx: Domain!['k], members: ArenaVec[Member['k], 'k]) -> bool {
+fn members_branded(&cx: Domain!['k], members: ArenaVec[Member['k], 'k]) -> bool {
     let mut i = 0usize;
     while i < members.len(&cx) {
-        if branded(&mut cx, members.at(&cx, i).ty) {
+        if branded(&cx, members.at(&cx, i).ty) {
             return true;
         }
         i = i + 1usize;
@@ -89,20 +89,20 @@ fn members_branded(&mut cx: Domain!['k], members: ArenaVec[Member['k], 'k]) -> b
 
 // Whether `ty` mentions a brand.
 forall 'k.
-fn branded(&mut cx: Domain!['k], ty: Type['k]) -> bool {
+fn branded(&cx: Domain!['k], ty: Type['k]) -> bool {
     match ty {
         Skolem(_label) => true,
-        Named(_name, args) => any_branded(&mut cx, args),
-        Brand(brand) => branded(&mut cx, brand.copy(&cx)),
-        Ptr(inner) => branded(&mut cx, inner.copy(&cx)),
-        NonNull(inner) => branded(&mut cx, inner.copy(&cx)),
-        Array(elem, _length) => branded(&mut cx, elem.copy(&cx)),
-        Tuple(elems) => any_branded(&mut cx, elems),
-        Struct(fields) => members_branded(&mut cx, fields),
-        Enum(variants) => members_branded(&mut cx, variants),
-        Exists(_binders, body) => branded(&mut cx, body.copy(&cx)),
-        Foreach(f) => branded(&mut cx, f.source.copy(&cx)) || branded(&mut cx, f.body.copy(&cx)),
-        Fn(f) => any_branded(&mut cx, f.params) || branded(&mut cx, f.ret.copy(&cx)),
+        Named(_name, args) => any_branded(&cx, args),
+        Brand(brand) => branded(&cx, brand.copy(&cx)),
+        Ptr(inner) => branded(&cx, inner.copy(&cx)),
+        NonNull(inner) => branded(&cx, inner.copy(&cx)),
+        Array(elem, _length) => branded(&cx, elem.copy(&cx)),
+        Tuple(elems) => any_branded(&cx, elems),
+        Struct(fields) => members_branded(&cx, fields),
+        Enum(variants) => members_branded(&cx, variants),
+        Exists(_binders, body) => branded(&cx, body.copy(&cx)),
+        Foreach(f) => branded(&cx, f.source.copy(&cx)) || branded(&cx, f.body.copy(&cx)),
+        Fn(f) => any_branded(&cx, f.params) || branded(&cx, f.ret.copy(&cx)),
         _ => false,
     }
 }
@@ -115,7 +115,7 @@ forall 'k.
 fn unbranded(&mut cx: Domain!['k], ty: Type['k]) -> Type['k] {
     match ty {
         Skolem(_label) => Type::Skolem.(Str::from_static(&mut cx, "_")),
-        _ => if branded(&mut cx, ty) { map_children(&mut cx, ty, |&mut cx, child: Type['k]| unbranded(&mut cx, child)) } else { ty },
+        _ => if branded(&cx, ty) { map_children(&mut cx, ty, |&mut cx, child: Type['k]| unbranded(&mut cx, child)) } else { ty },
     }
 }
 
@@ -231,7 +231,7 @@ fn type_key(&mut cx: Domain!['k], ty: Type['k], scope: ArenaVec[Str['k], 'k]) ->
             parts.push(&mut cx, encode(&mut cx, keys(&mut cx, f.params, scope)));
             parts.push(&mut cx, type_key(&mut cx, f.ret.copy(&cx), scope));
         },
-        Meta(_m) => kurs_error(&mut cx, Str::from_static(&mut cx, "cannot mangle an inference variable"), no_pos()),
+        Meta(_m) => kurs_error(Buffer!::new().put("cannot mangle an inference variable"), no_pos()),
     };
     encode(&mut cx, parts)
 }
@@ -331,7 +331,7 @@ fn mangle(&mut cx: Domain!['k], path: ArenaVec[Str['k], 'k], identity: Str['k], 
     let mut out = Buffer!::new().put("_ZN");
     let mut i = 0usize;
     while i < parts.len(&cx) {
-        out = out.put(char_count(&mut cx, parts.at(&cx, i))).write(&cx, parts.at(&cx, i));
+        out = out.put(char_count(&cx, parts.at(&cx, i))).write(&cx, parts.at(&cx, i));
         i = i + 1usize;
     }
     out.put("E").save(&mut cx)
@@ -372,7 +372,7 @@ fn push8(&mut cx: Domain!['k], k: ArenaVec[u32, 'k], a: u32, b: u32, c: u32, d: 
 // Byte `i` of `data` padded as SHA-256 pads it to `total` bytes: a 1 bit, zeros, and the length in
 // bits, big-endian, in the last 8 bytes.
 forall 'k.
-fn padded_byte(&mut cx: Domain!['k], data: Str['k], total: usize, i: usize) -> u32 {
+fn padded_byte(&cx: Domain!['k], data: Str['k], total: usize, i: usize) -> u32 {
     let n = data.len();
     if i < n {
         data.byte_or_zero(&cx, i) as u32
@@ -387,9 +387,9 @@ fn padded_byte(&mut cx: Domain!['k], data: Str['k], total: usize, i: usize) -> u
 
 // The big-endian word at byte `i` of the padded message.
 forall 'k.
-fn padded_word(&mut cx: Domain!['k], data: Str['k], total: usize, i: usize) -> u32 {
-    (padded_byte(&mut cx, data, total, i) << 24u32) | (padded_byte(&mut cx, data, total, i + 1usize) << 16u32)
-        | (padded_byte(&mut cx, data, total, i + 2usize) << 8u32) | padded_byte(&mut cx, data, total, i + 3usize)
+fn padded_word(&cx: Domain!['k], data: Str['k], total: usize, i: usize) -> u32 {
+    (padded_byte(&cx, data, total, i) << 24u32) | (padded_byte(&cx, data, total, i + 1usize) << 16u32)
+        | (padded_byte(&cx, data, total, i + 2usize) << 8u32) | padded_byte(&cx, data, total, i + 3usize)
 }
 
 forall 'k.
@@ -413,22 +413,22 @@ fn sha256_hex(&mut cx: Domain!['k], data: Str['k]) -> Str['k] {
     let total = (data.len() + 9usize + 63usize) / 64usize * 64usize;
     let mut chunk = 0usize;
     while chunk < total {
-        let mut w0 = padded_word(&mut cx, data, total, chunk);
-        let mut w1 = padded_word(&mut cx, data, total, chunk + 4usize);
-        let mut w2 = padded_word(&mut cx, data, total, chunk + 8usize);
-        let mut w3 = padded_word(&mut cx, data, total, chunk + 12usize);
-        let mut w4 = padded_word(&mut cx, data, total, chunk + 16usize);
-        let mut w5 = padded_word(&mut cx, data, total, chunk + 20usize);
-        let mut w6 = padded_word(&mut cx, data, total, chunk + 24usize);
-        let mut w7 = padded_word(&mut cx, data, total, chunk + 28usize);
-        let mut w8 = padded_word(&mut cx, data, total, chunk + 32usize);
-        let mut w9 = padded_word(&mut cx, data, total, chunk + 36usize);
-        let mut w10 = padded_word(&mut cx, data, total, chunk + 40usize);
-        let mut w11 = padded_word(&mut cx, data, total, chunk + 44usize);
-        let mut w12 = padded_word(&mut cx, data, total, chunk + 48usize);
-        let mut w13 = padded_word(&mut cx, data, total, chunk + 52usize);
-        let mut w14 = padded_word(&mut cx, data, total, chunk + 56usize);
-        let mut w15 = padded_word(&mut cx, data, total, chunk + 60usize);
+        let mut w0 = padded_word(&cx, data, total, chunk);
+        let mut w1 = padded_word(&cx, data, total, chunk + 4usize);
+        let mut w2 = padded_word(&cx, data, total, chunk + 8usize);
+        let mut w3 = padded_word(&cx, data, total, chunk + 12usize);
+        let mut w4 = padded_word(&cx, data, total, chunk + 16usize);
+        let mut w5 = padded_word(&cx, data, total, chunk + 20usize);
+        let mut w6 = padded_word(&cx, data, total, chunk + 24usize);
+        let mut w7 = padded_word(&cx, data, total, chunk + 28usize);
+        let mut w8 = padded_word(&cx, data, total, chunk + 32usize);
+        let mut w9 = padded_word(&cx, data, total, chunk + 36usize);
+        let mut w10 = padded_word(&cx, data, total, chunk + 40usize);
+        let mut w11 = padded_word(&cx, data, total, chunk + 44usize);
+        let mut w12 = padded_word(&cx, data, total, chunk + 48usize);
+        let mut w13 = padded_word(&cx, data, total, chunk + 52usize);
+        let mut w14 = padded_word(&cx, data, total, chunk + 56usize);
+        let mut w15 = padded_word(&cx, data, total, chunk + 60usize);
         let mut a = h0;
         let mut b = h1;
         let mut c = h2;

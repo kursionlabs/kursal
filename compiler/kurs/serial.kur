@@ -18,17 +18,17 @@ use std::option::Option;
 // ---------------------------------------------------------------- parsing --
 
 forall 'k.
-fn fail_text_on(&mut cx: Domain!['k], message: Str['k], form: Form['k]) -> ! {
+fn fail_text_on(message: Buffer!, form: Form['k]) -> ! {
     if form.pos.line == 0u32 {
-        fail(&mut cx, message)
+        fail(message)
     } else {
-        fail(&mut cx, located(&mut cx, message, form.pos))
+        fail(located(message, form.pos))
     }
 }
 
 forall 'k.
-fn fail_on(&mut cx: Domain!['k], message: Str['static], form: Form['k]) -> ! {
-    fail_text_on(&mut cx, Str::from_static(&mut cx, message), form)
+fn fail_on(message: Str['static], form: Form['k]) -> ! {
+    fail_text_on(Buffer!::new().put(message), form)
 }
 
 // An empty list with no position.
@@ -39,34 +39,34 @@ fn no_form(&mut cx: Domain!['k]) -> Form['k] {
 
 // `form` is an atom (or string) whose text is `word`.
 forall 'k.
-fn is_word(&mut cx: Domain!['k], form: Form['k], word: Str['static]) -> bool {
+fn is_word(&cx: Domain!['k], form: Form['k], word: Str['static]) -> bool {
     !form.is_list() && form.text.is(&cx, word)
 }
 
 // `form` is a non-empty list headed by `head`.
 forall 'k.
-fn is_form(&mut cx: Domain!['k], form: Form['k], head: Str['static]) -> bool {
-    form.is_list() && form.len(&mut cx) > 0usize && is_word(&mut cx, form.at(&mut cx, 0usize), head)
+fn is_form(&cx: Domain!['k], form: Form['k], head: Str['static]) -> bool {
+    form.is_list() && form.len(&cx) > 0usize && is_word(&cx, form.at(&cx, 0usize), head)
 }
 
 // ... with exactly `length` items.
 forall 'k.
-fn is_form_of(&mut cx: Domain!['k], form: Form['k], head: Str['static], length: usize) -> bool {
-    is_form(&mut cx, form, head) && form.len(&mut cx) == length
+fn is_form_of(&cx: Domain!['k], form: Form['k], head: Str['static], length: usize) -> bool {
+    is_form(&cx, form, head) && form.len(&cx) == length
 }
 
 forall 'k.
-fn list_of(&mut cx: Domain!['k], form: Form['k]) -> Form['k] {
+fn list_of(&cx: Domain!['k], form: Form['k]) -> Form['k] {
     if !form.is_list() {
-        fail_on(&mut cx, "expected a list", form);
+        fail_on("expected a list", form);
     }
     form
 }
 
 forall 'k.
-fn atom_of(&mut cx: Domain!['k], form: Form['k]) -> Form['k] {
+fn atom_of(&cx: Domain!['k], form: Form['k]) -> Form['k] {
     if form.is_list() {
-        fail_on(&mut cx, "expected an atom", form);
+        fail_on("expected an atom", form);
     }
     form
 }
@@ -86,11 +86,11 @@ fn repr_list(&mut cx: Domain!['k], out: Buffer!, form: Form['k]) -> Buffer! {
     let mut out = out;
     out = out.write_byte(b'[');
     let mut i = 0usize;
-    while i < form.len(&mut cx) {
+    while i < form.len(&cx) {
         if i > 0usize {
             out = out.put(", ");
         }
-        let item = form.at(&mut cx, i);
+        let item = form.at(&cx, i);
         out = if item.is_list() { repr_list(&mut cx, out, item) } else { repr_text(&mut cx, out, item.text) };
         i = i + 1usize;
     }
@@ -144,7 +144,7 @@ fn strs(&mut cx: Domain!['k], forms: ArenaVec[Form['k], 'k]) -> ArenaVec[Str['k]
 forall 'k.
 fn brand_of(&mut cx: Domain!['k], form: Form['k]) -> Str['k] {
     if form.is_list() || !form.text.starts_with(&cx, Str::from_static(&mut cx, "$")) || form.text.len() < 2usize {
-        fail_text_on(&mut cx, Buffer!::new().put("expected a brand such as $k, got ").write(&cx, write_form(&mut cx, form)).save(&mut cx), form);
+        fail_text_on(Buffer!::new().put("expected a brand such as $k, got ").write(&cx, write_form(&mut cx, form)), form);
     }
     form.text.skip(1usize)
 }
@@ -153,8 +153,8 @@ forall 'k.
 fn brands_of(&mut cx: Domain!['k], form: Form['k]) -> ArenaVec[Str['k], 'k] {
     let out: ArenaVec[Str['k], 'k] = ArenaVec::new(&mut cx);
     let mut i = 0usize;
-    while i < form.len(&mut cx) {
-        out.push(&mut cx, brand_of(&mut cx, form.at(&mut cx, i)));
+    while i < form.len(&cx) {
+        out.push(&mut cx, brand_of(&mut cx, form.at(&cx, i)));
         i = i + 1usize;
     }
     out
@@ -165,7 +165,7 @@ forall 'k.
 fn int_of(&mut cx: Domain!['k], form: Form['k]) -> usize {
     match parse_usize(&cx, form.text) {
         Some(n) => n,
-        None => fail_text_on(&mut cx, Buffer!::new().write(&cx, write_form(&mut cx, form)).put(" is not a usize").save(&mut cx), form),
+        None => fail_text_on(Buffer!::new().write(&cx, write_form(&mut cx, form)).put(" is not a usize"), form),
     }
 }
 
@@ -187,9 +187,9 @@ fn parse_members(&mut cx: Domain!['k], forms: ArenaVec[Form['k], 'k]) -> ArenaVe
     let out: ArenaVec[Member['k], 'k] = ArenaVec::new(&mut cx);
     let mut i = 0usize;
     while i < forms.len(&cx) {
-        let f = list_of(&mut cx, forms.at(&cx, i));
-        let name = str_of(&mut cx, f.at(&mut cx, 0usize));
-        out.push(&mut cx, Member.{ name, ty: parse_type(&mut cx, f.at(&mut cx, 1usize)) });
+        let f = list_of(&cx, forms.at(&cx, i));
+        let name = str_of(&mut cx, f.at(&cx, 0usize));
+        out.push(&mut cx, Member.{ name, ty: parse_type(&mut cx, f.at(&cx, 1usize)) });
         i = i + 1usize;
     }
     out
@@ -201,9 +201,9 @@ fn parse_bindings(&mut cx: Domain!['k], forms: ArenaVec[Form['k], 'k]) -> ArenaV
     let out: ArenaVec[Binding['k], 'k] = ArenaVec::new(&mut cx);
     let mut i = 0usize;
     while i < forms.len(&cx) {
-        let p = list_of(&mut cx, forms.at(&cx, i));
-        let name = str_of(&mut cx, p.at(&mut cx, 0usize));
-        out.push(&mut cx, Binding.{ name, ty: parse_type(&mut cx, p.at(&mut cx, 1usize)) });
+        let p = list_of(&cx, forms.at(&cx, i));
+        let name = str_of(&mut cx, p.at(&cx, 0usize));
+        out.push(&mut cx, Binding.{ name, ty: parse_type(&mut cx, p.at(&cx, 1usize)) });
         i = i + 1usize;
     }
     out
@@ -214,7 +214,7 @@ fn parse_type(&mut cx: Domain!['k], form: Form['k]) -> Type['k] {
     if !form.is_list() {
         let t = form.text;
         if t.is(&cx, "_") {
-            fail_on(&mut cx, "_ is not a type: a function value names every brand of its function", form);
+            fail_on("_ is not a type: a function value names every brand of its function", form);
         }
         if t.is(&cx, "!") {
             return Type::Never;
@@ -222,15 +222,15 @@ fn parse_type(&mut cx: Domain!['k], form: Form['k]) -> Type['k] {
         if t.starts_with(&cx, Str::from_static(&mut cx, "$")) {
             return Type::Skolem.(brand_of(&mut cx, form));
         }
-        if C::is_prim(&mut cx, t) {
+        if C::is_prim(&cx, t) {
             return Type::Prim.(t);
         }
         return Type::Named.(t, ArenaVec::new(&mut cx));
     }
-    if form.len(&mut cx) == 0usize {
-        fail_on(&mut cx, "empty type", form);
+    if form.len(&cx) == 0usize {
+        fail_on("empty type", form);
     }
-    let head = atom_of(&mut cx, form.at(&mut cx, 0usize)).text;
+    let head = atom_of(&cx, form.at(&cx, 0usize)).text;
     let rest = form.items.skip(&mut cx, 1usize);
     if head.is(&cx, "struct") {
         return Type::Struct.(parse_members(&mut cx, rest));
@@ -243,7 +243,7 @@ fn parse_type(&mut cx: Domain!['k], form: Form['k]) -> Type['k] {
     }
     if head.is(&cx, "array") {
         let elem = parse_type(&mut cx, rest.at(&cx, 0usize));
-        return Type::Array.(ref_in(&mut cx, elem), int_of(&mut cx, atom_of(&mut cx, rest.at(&cx, 1usize))) as u64);
+        return Type::Array.(ref_in(&mut cx, elem), int_of(&mut cx, atom_of(&cx, rest.at(&cx, 1usize))) as u64);
     }
     if head.is(&cx, "ptr") {
         return C::ptr(&mut cx, parse_type(&mut cx, rest.at(&cx, 0usize)));
@@ -255,7 +255,7 @@ fn parse_type(&mut cx: Domain!['k], form: Form['k]) -> Type['k] {
         return Type::Brand.(ref_in(&mut cx, Type::Skolem.(brand_of(&mut cx, rest.at(&cx, 0usize)))));
     }
     if head.is(&cx, "exists") {
-        let binders = brands_of(&mut cx, list_of(&mut cx, rest.at(&cx, 0usize)));
+        let binders = brands_of(&mut cx, list_of(&cx, rest.at(&cx, 0usize)));
         return Type::Exists.(binders, ref_in(&mut cx, parse_type(&mut cx, rest.at(&cx, 1usize))));
     }
     if head.is(&cx, "foreach") {
@@ -269,16 +269,16 @@ fn parse_type(&mut cx: Domain!['k], form: Form['k]) -> Type['k] {
 
 forall 'k.
 fn parse_foreach(&mut cx: Domain!['k], form: Form['k], rest: ArenaVec[Form['k], 'k]) -> Type['k] {
-    let pair = list_of(&mut cx, rest.at(&cx, 0usize));
-    if pair.len(&mut cx) != 2usize {
-        fail(&mut cx, Str::from_static(&mut cx, "internal error: a foreach pattern and source are two forms"));
+    let pair = list_of(&cx, rest.at(&cx, 0usize));
+    if pair.len(&cx) != 2usize {
+        fail(Buffer!::new().put("internal error: a foreach pattern and source are two forms"));
     }
-    let pattern = pair.at(&mut cx, 0usize);
-    let source = pair.at(&mut cx, 1usize);
-    let indirect = is_form_of(&mut cx, pattern, "ptr", 2usize);
-    let binder = str_of(&mut cx, if indirect { list_of(&mut cx, pattern).at(&mut cx, 1usize) } else { pattern });
+    let pattern = pair.at(&cx, 0usize);
+    let source = pair.at(&cx, 1usize);
+    let indirect = is_form_of(&cx, pattern, "ptr", 2usize);
+    let binder = str_of(&mut cx, if indirect { list_of(&cx, pattern).at(&cx, 1usize) } else { pattern });
     if rest.len(&cx) != 2usize {
-        fail_on(&mut cx, "foreach requires source and body", form);
+        fail_on("foreach requires source and body", form);
     }
     let source = parse_type(&mut cx, source);
     let body = parse_type(&mut cx, rest.at(&cx, 1usize));
@@ -287,11 +287,11 @@ fn parse_foreach(&mut cx: Domain!['k], form: Form['k], rest: ArenaVec[Form['k], 
 
 forall 'k.
 fn parse_fn_type(&mut cx: Domain!['k], rest: ArenaVec[Form['k], 'k]) -> Type['k] {
-    let is_unsafe = is_form_of(&mut cx, rest.at(&cx, 0usize), "unsafe", 1usize);
+    let is_unsafe = is_form_of(&cx, rest.at(&cx, 0usize), "unsafe", 1usize);
     let rest = if is_unsafe { rest.skip(&mut cx, 1usize) } else { rest };
     let header = rest.at(&cx, 0usize);
-    if is_form(&mut cx, header, "forall") {
-        fail_on(&mut cx, "a function type quantifies nothing", header);
+    if is_form(&cx, header, "forall") {
+        fail_on("a function type quantifies nothing", header);
     }
     let p = parse_ptypes(&mut cx, header);
     C::fn_type(&mut cx, p.types, parse_type(&mut cx, rest.at(&cx, 1usize)), is_unsafe, p.places, p.shared)
@@ -310,20 +310,20 @@ exposed struct Ptypes {
 // parameter of type T is `(& T)`, lent shared (read only), or `(&mut T)`, lent exclusively.
 forall 'k.
 fn parse_ptypes(&mut cx: Domain!['k], form: Form['k]) -> Ptypes['k] {
-    let forms = list_of(&mut cx, form);
+    let forms = list_of(&cx, form);
     let types: ArenaVec[Type['k], 'k] = ArenaVec::new(&mut cx);
     let places: ArenaVec[usize, 'k] = ArenaVec::new(&mut cx);
     let shared: ArenaVec[usize, 'k] = ArenaVec::new(&mut cx);
     let mut i = 0usize;
-    while i < forms.len(&mut cx) {
-        let f = forms.at(&mut cx, i);
-        let is_shared = is_form_of(&mut cx, f, "&", 2usize);
-        if is_shared || is_form_of(&mut cx, f, "&mut", 2usize) {
+    while i < forms.len(&cx) {
+        let f = forms.at(&cx, i);
+        let is_shared = is_form_of(&cx, f, "&", 2usize);
+        if is_shared || is_form_of(&cx, f, "&mut", 2usize) {
             places.push(&mut cx, i);
             if is_shared {
                 shared.push(&mut cx, i);
             }
-            types.push(&mut cx, parse_type(&mut cx, f.at(&mut cx, 1usize)));
+            types.push(&mut cx, parse_type(&mut cx, f.at(&cx, 1usize)));
         } else {
             types.push(&mut cx, parse_type(&mut cx, f));
         }
@@ -342,11 +342,11 @@ exposed struct Quantified {
 forall 'k.
 fn parse_forall(&mut cx: Domain!['k], params_form: Form['k], premises_form: Form['k]) -> Quantified['k] {
     let all: ArenaVec[Premise['k], 'k] = ArenaVec::new(&mut cx);
-    let premise_forms = list_of(&mut cx, premises_form);
+    let premise_forms = list_of(&cx, premises_form);
     let mut i = 0usize;
-    while i < premise_forms.len(&mut cx) {
-        let p = list_of(&mut cx, premise_forms.at(&mut cx, i));
-        let trait_name = str_of(&mut cx, p.at(&mut cx, 0usize));
+    while i < premise_forms.len(&cx) {
+        let p = list_of(&cx, premise_forms.at(&cx, i));
+        let trait_name = str_of(&mut cx, p.at(&cx, 0usize));
         all.push(&mut cx, Premise.{ trait_name, args: parse_types(&mut cx, p.items.skip(&mut cx, 1usize)) });
         i = i + 1usize;
     }
@@ -356,35 +356,35 @@ fn parse_forall(&mut cx: Domain!['k], params_form: Form['k], premises_form: Form
         let p = all.at(&cx, i);
         if p.trait_name.is(&cx, "Copy") {
             if p.args.len(&cx) != 1usize {
-                fail_on(&mut cx, "Copy requires a type parameter name", premises_form);
+                fail_on("Copy requires a type parameter name", premises_form);
             }
             let name = match p.args.at(&cx, 0usize) {
                 Named(name, args) => name,
                 Prim(name) => name,
-                _ => fail_on(&mut cx, "Copy requires a type parameter name", premises_form),
+                _ => fail_on("Copy requires a type parameter name", premises_form),
             };
             copy.push(&mut cx, name);
         }
         i = i + 1usize;
     }
-    let param_forms = list_of(&mut cx, params_form);
+    let param_forms = list_of(&cx, params_form);
     let names: ArenaVec[Str['k], 'k] = ArenaVec::new(&mut cx);
     i = 0usize;
-    while i < param_forms.len(&mut cx) {
-        names.push(&mut cx, str_of(&mut cx, atom_of(&mut cx, param_forms.at(&mut cx, i))));
+    while i < param_forms.len(&cx) {
+        names.push(&mut cx, str_of(&mut cx, atom_of(&cx, param_forms.at(&cx, i))));
         i = i + 1usize;
     }
     i = 0usize;
     while i < copy.len(&cx) {
         if !names.contains(&cx, copy.at(&cx, i)) {
-            fail_on(&mut cx, "Copy requires a type parameter name", premises_form);
+            fail_on("Copy requires a type parameter name", premises_form);
         }
         i = i + 1usize;
     }
     let params: ArenaVec[Param['k], 'k] = ArenaVec::new(&mut cx);
     i = 0usize;
-    while i < param_forms.len(&mut cx) {
-        let a = atom_of(&mut cx, param_forms.at(&mut cx, i)).text;
+    while i < param_forms.len(&cx) {
+        let a = atom_of(&cx, param_forms.at(&cx, i)).text;
         params.push(&mut cx, if a.starts_with(&cx, Str::from_static(&mut cx, "$")) {
             Param.{ name: a.skip(1usize), kind: Kind::Brand }
         } else {
@@ -406,7 +406,7 @@ fn parse_forall(&mut cx: Domain!['k], params_form: Form['k], premises_form: Form
 forall 'k.
 fn parse_edge(&mut cx: Domain!['k], target: Form['k], args: ArenaVec[Form['k], 'k]) -> Edge['k] {
     if target.is_list() {
-        let name = str_of(&mut cx, target.at(&mut cx, 0usize));
+        let name = str_of(&mut cx, target.at(&cx, 0usize));
         return Edge.{ target: name, args: strs(&mut cx, args), tys: parse_types(&mut cx, target.items.skip(&mut cx, 1usize)) };
     }
     Edge.{ target: str_of(&mut cx, target), args: strs(&mut cx, args), tys: ArenaVec::new(&mut cx) }
@@ -415,42 +415,42 @@ fn parse_edge(&mut cx: Domain!['k], target: Form['k], args: ArenaVec[Form['k], '
 // An edge written as one list: `(TARGET ARG*)`.
 forall 'k.
 fn parse_edge_form(&mut cx: Domain!['k], form: Form['k]) -> Edge['k] {
-    let target = list_of(&mut cx, form).at(&mut cx, 0usize);
-    parse_edge(&mut cx, target, list_of(&mut cx, form).items.skip(&mut cx, 1usize))
+    let target = list_of(&cx, form).at(&cx, 0usize);
+    parse_edge(&mut cx, target, list_of(&cx, form).items.skip(&mut cx, 1usize))
 }
 
 forall 'k.
 fn parse_term(&mut cx: Domain!['k], form: Form['k]) -> Terminator['k] {
-    let form = list_of(&mut cx, form);
-    let head = form.at(&mut cx, 0usize);
+    let form = list_of(&cx, form);
+    let head = form.at(&cx, 0usize);
     let pos = form.pos;
-    if is_word(&mut cx, head, "ret") {
-        return Terminator::Ret.(str_of(&mut cx, form.at(&mut cx, 1usize)), pos);
+    if is_word(&cx, head, "ret") {
+        return Terminator::Ret.(str_of(&mut cx, form.at(&cx, 1usize)), pos);
     }
-    if is_word(&mut cx, head, "unreachable") {
+    if is_word(&cx, head, "unreachable") {
         return Terminator::Unreachable.(pos);
     }
-    if is_word(&mut cx, head, "jmp") {
-        return Terminator::Jmp.(parse_edge(&mut cx, form.at(&mut cx, 1usize), form.items.skip(&mut cx, 2usize)), pos);
+    if is_word(&cx, head, "jmp") {
+        return Terminator::Jmp.(parse_edge(&mut cx, form.at(&cx, 1usize), form.items.skip(&mut cx, 2usize)), pos);
     }
-    if is_word(&mut cx, head, "jnz") {
-        let cond = str_of(&mut cx, form.at(&mut cx, 1usize));
-        let then = parse_edge_form(&mut cx, form.at(&mut cx, 2usize));
-        return Terminator::Jnz.(cond, then, parse_edge_form(&mut cx, form.at(&mut cx, 3usize)), pos);
+    if is_word(&cx, head, "jnz") {
+        let cond = str_of(&mut cx, form.at(&cx, 1usize));
+        let then = parse_edge_form(&mut cx, form.at(&cx, 2usize));
+        return Terminator::Jnz.(cond, then, parse_edge_form(&mut cx, form.at(&cx, 3usize)), pos);
     }
-    if is_word(&mut cx, head, "switch") {
+    if is_word(&cx, head, "switch") {
         let arms: ArenaVec[Arm['k], 'k] = ArenaVec::new(&mut cx);
         let mut i = 3usize;
-        while i < form.len(&mut cx) {
-            let arm = list_of(&mut cx, form.at(&mut cx, i));
-            let variant = atom_of(&mut cx, arm.at(&mut cx, 0usize)).text;
-            arms.push(&mut cx, Arm.{ variant, edge: parse_edge(&mut cx, arm.at(&mut cx, 1usize), arm.items.skip(&mut cx, 2usize)) });
+        while i < form.len(&cx) {
+            let arm = list_of(&cx, form.at(&cx, i));
+            let variant = atom_of(&cx, arm.at(&cx, 0usize)).text;
+            arms.push(&mut cx, Arm.{ variant, edge: parse_edge(&mut cx, arm.at(&cx, 1usize), arm.items.skip(&mut cx, 2usize)) });
             i = i + 1usize;
         }
-        let scrutinee = str_of(&mut cx, form.at(&mut cx, 1usize));
-        return Terminator::Switch.(scrutinee, parse_type(&mut cx, form.at(&mut cx, 2usize)), arms, pos);
+        let scrutinee = str_of(&mut cx, form.at(&cx, 1usize));
+        return Terminator::Switch.(scrutinee, parse_type(&mut cx, form.at(&cx, 2usize)), arms, pos);
     }
-    fail_text_on(&mut cx, Buffer!::new().put("unknown terminator ").write(&cx, write_form(&mut cx, head)).save(&mut cx), form)
+    fail_text_on(Buffer!::new().put("unknown terminator ").write(&cx, write_form(&mut cx, head)), form)
 }
 
 forall 'k.
@@ -463,7 +463,7 @@ exposed struct Applied {
 forall 'k.
 fn parse_applied(&mut cx: Domain!['k], form: Form['k]) -> Applied['k] {
     if form.is_list() {
-        let name = str_of(&mut cx, form.at(&mut cx, 0usize));
+        let name = str_of(&mut cx, form.at(&cx, 0usize));
         return Applied.{ name, tys: parse_types(&mut cx, form.items.skip(&mut cx, 1usize)) };
     }
     Applied.{ name: str_of(&mut cx, form), tys: ArenaVec::new(&mut cx) }
@@ -476,24 +476,24 @@ fn make_instr(&mut cx: Domain!['k], lhs: ArenaVec[Str['k], 'k], op: Str['k], pos
 
 forall 'k.
 fn parse_instr(&mut cx: Domain!['k], form: Form['k]) -> Instr['k] {
-    let form = list_of(&mut cx, form);
-    if is_form_of(&mut cx, form, "unsafe", 2usize) {
-        let i = parse_instr(&mut cx, form.at(&mut cx, 1usize));
+    let form = list_of(&cx, form);
+    if is_form_of(&cx, form, "unsafe", 2usize) {
+        let i = parse_instr(&mut cx, form.at(&cx, 1usize));
         return Instr.{ lhs: i.lhs, op: i.op, args: i.args, ty: i.ty, tys: i.tys, lit: i.lit, is_unsafe: true, binders: i.binders, pos: i.pos };
     }
     // selected evidence is not consumed yet
-    let form = if form.len(&mut cx) == 4usize && is_form(&mut cx, form.at(&mut cx, 3usize), "evidence") {
+    let form = if form.len(&cx) == 4usize && is_form(&cx, form.at(&cx, 3usize), "evidence") {
         Form.{ kind: FormKind::List, text: form.text, items: form.items.slice(&mut cx, 0usize, 3usize), pos: form.pos }
     } else {
         form
     };
-    if !is_form_of(&mut cx, form, "=", 3usize) || !form.at(&mut cx, 2usize).is_list() {
-        fail_on(&mut cx, "an instruction is (= lhs (op arg*))", form);
+    if !is_form_of(&cx, form, "=", 3usize) || !form.at(&cx, 2usize).is_list() {
+        fail_on("an instruction is (= lhs (op arg*))", form);
     }
-    let lhs_form = form.at(&mut cx, 1usize);
-    let operation = list_of(&mut cx, form.at(&mut cx, 2usize));
+    let lhs_form = form.at(&cx, 1usize);
+    let operation = list_of(&cx, form.at(&cx, 2usize));
     let lhs = if lhs_form.is_list() { strs(&mut cx, lhs_form.items) } else { ArenaVec::one(&mut cx, str_of(&mut cx, lhs_form)) };
-    let op = str_of(&mut cx, operation.at(&mut cx, 0usize));
+    let op = str_of(&mut cx, operation.at(&cx, 0usize));
     let rest = operation.items.skip(&mut cx, 1usize);
     let pos = form.pos;
     let none: ArenaVec[Type['k], 'k] = ArenaVec::new(&mut cx);
@@ -526,7 +526,7 @@ fn parse_instr(&mut cx: Domain!['k], form: Form['k]) -> Instr['k] {
     }
     if op.is(&cx, "open") {
         let args = ArenaVec::one(&mut cx, str_of(&mut cx, rest.at(&cx, 0usize)));
-        let binders = brands_of(&mut cx, list_of(&mut cx, rest.at(&cx, 1usize)));
+        let binders = brands_of(&mut cx, list_of(&cx, rest.at(&cx, 1usize)));
         return Instr.{ lhs, op, args, ty: Option::None, tys: none, lit: Option::None, is_unsafe: false, binders, pos };
     }
     if op.is(&cx, "call") || op.is(&cx, "fn") {
@@ -545,7 +545,7 @@ fn parse_instr(&mut cx: Domain!['k], form: Form['k]) -> Instr['k] {
     if op.is(&cx, "trait_call") {
         let args = ArenaVec::two(&mut cx, str_of(&mut cx, rest.at(&cx, 0usize)), str_of(&mut cx, rest.at(&cx, 1usize)));
         args.append(&mut cx, strs(&mut cx, rest.skip(&mut cx, 3usize)));
-        return make_instr(&mut cx, lhs, op, pos, args, Option::None, parse_types(&mut cx, list_of(&mut cx, rest.at(&cx, 2usize)).items), Option::None);
+        return make_instr(&mut cx, lhs, op, pos, args, Option::None, parse_types(&mut cx, list_of(&cx, rest.at(&cx, 2usize)).items), Option::None);
     }
     if C::atomic_kind(&mut cx, op).is_some() {
         let lit = str_of(&mut cx, rest.at(&cx, 0usize));
@@ -557,10 +557,10 @@ fn parse_instr(&mut cx: Domain!['k], form: Form['k]) -> Instr['k] {
 // A form is a block's brands: a non-empty list of atoms that start with `$`.
 forall 'k.
 fn is_brand_list(&mut cx: Domain!['k], form: Form['k]) -> bool {
-    let mut all = form.is_list() && form.len(&mut cx) > 0usize;
+    let mut all = form.is_list() && form.len(&cx) > 0usize;
     let mut i = 0usize;
-    while all && i < form.len(&mut cx) {
-        all = !form.at(&mut cx, i).is_list() && form.at(&mut cx, i).text.starts_with(&cx, Str::from_static(&mut cx, "$"));
+    while all && i < form.len(&cx) {
+        all = !form.at(&cx, i).is_list() && form.at(&cx, i).text.starts_with(&cx, Str::from_static(&mut cx, "$"));
         i = i + 1usize;
     }
     all
@@ -568,45 +568,45 @@ fn is_brand_list(&mut cx: Domain!['k], form: Form['k]) -> bool {
 
 forall 'k.
 fn parse_block(&mut cx: Domain!['k], form: Form['k]) -> Block['k] {
-    let form = list_of(&mut cx, form);
-    let label = str_of(&mut cx, form.at(&mut cx, 0usize));
+    let form = list_of(&cx, form);
+    let label = str_of(&mut cx, form.at(&cx, 0usize));
     // `k` is the start of the rest of the block
     let mut k = 1usize;
     let mut brands: ArenaVec[Str['k], 'k] = ArenaVec::new(&mut cx);
-    if k < form.len(&mut cx) && is_brand_list(&mut cx, form.at(&mut cx, k)) {
-        brands = brands_of(&mut cx, form.at(&mut cx, k));
+    if k < form.len(&cx) && is_brand_list(&mut cx, form.at(&cx, k)) {
+        brands = brands_of(&mut cx, form.at(&cx, k));
         k = k + 1usize;
     }
-    let params = parse_bindings(&mut cx, list_of(&mut cx, form.at(&mut cx, k)).items);
+    let params = parse_bindings(&mut cx, list_of(&cx, form.at(&cx, k)).items);
     k = k + 1usize;
     let empty: ArenaVec[Str['k], 'k] = ArenaVec::new(&mut cx);
     let known: ArenaVec[Known['k], 'k] = ArenaVec::new(&mut cx);
     let opened: ArenaVec[Opened['k], 'k] = ArenaVec::new(&mut cx);
-    while form.len(&mut cx) - k > 1usize && (is_form(&mut cx, form.at(&mut cx, k), "empty") || is_form(&mut cx, form.at(&mut cx, k), "known") || is_form(&mut cx, form.at(&mut cx, k), "opened")) {
-        let clause = form.at(&mut cx, k);
-        if is_word(&mut cx, clause.at(&mut cx, 0usize), "empty") {
+    while form.len(&cx) - k > 1usize && (is_form(&cx, form.at(&cx, k), "empty") || is_form(&cx, form.at(&cx, k), "known") || is_form(&cx, form.at(&cx, k), "opened")) {
+        let clause = form.at(&cx, k);
+        if is_word(&cx, clause.at(&cx, 0usize), "empty") {
             empty.append(&mut cx, strs(&mut cx, clause.items.skip(&mut cx, 1usize)));
-        } else if is_word(&mut cx, clause.at(&mut cx, 0usize), "known") {
-            known.push(&mut cx, Known.{ path: str_of(&mut cx, clause.at(&mut cx, 1usize)), variant: str_of(&mut cx, clause.at(&mut cx, 2usize)) });
+        } else if is_word(&cx, clause.at(&cx, 0usize), "known") {
+            known.push(&mut cx, Known.{ path: str_of(&mut cx, clause.at(&cx, 1usize)), variant: str_of(&mut cx, clause.at(&cx, 2usize)) });
         } else {
-            if clause.len(&mut cx) != 3usize {
-                fail_on(&mut cx, "an opened contract is (opened PLACE ($brand*))", clause);
+            if clause.len(&cx) != 3usize {
+                fail_on("an opened contract is (opened PLACE ($brand*))", clause);
             }
-            let path = atom_of(&mut cx, clause.at(&mut cx, 1usize)).text;
-            opened.push(&mut cx, Opened.{ path, brands: brands_of(&mut cx, list_of(&mut cx, clause.at(&mut cx, 2usize))) });
+            let path = atom_of(&cx, clause.at(&cx, 1usize)).text;
+            opened.push(&mut cx, Opened.{ path, brands: brands_of(&mut cx, list_of(&cx, clause.at(&cx, 2usize))) });
         }
         k = k + 1usize;
     }
-    if k >= form.len(&mut cx) {
+    if k >= form.len(&cx) {
         // there is no terminator
-        let unit = form.at(&mut cx, form.len(&mut cx));
+        let unit = form.at(&cx, form.len(&cx));
     }
     let instrs: ArenaVec[Instr['k], 'k] = ArenaVec::new(&mut cx);
-    while k + 1usize < form.len(&mut cx) {
-        instrs.push(&mut cx, parse_instr(&mut cx, form.at(&mut cx, k)));
+    while k + 1usize < form.len(&cx) {
+        instrs.push(&mut cx, parse_instr(&mut cx, form.at(&cx, k)));
         k = k + 1usize;
     }
-    let term = parse_term(&mut cx, form.at(&mut cx, k));
+    let term = parse_term(&mut cx, form.at(&cx, k));
     Block.{ label, params, instrs, term, brands, empty, known, opened, pos: form.pos }
 }
 
@@ -617,24 +617,24 @@ fn parse_fun(&mut cx: Domain!['k], forms: ArenaVec[Form['k], 'k], name: Str['k],
     let mut premises: ArenaVec[Premise['k], 'k] = ArenaVec::new(&mut cx);
     let mut forms = forms;
     let header = forms.at(&cx, 0usize);
-    if is_form(&mut cx, header, "forall") {
+    if is_form(&cx, header, "forall") {
         if forms.len(&cx) > 1usize {
-            fail_on(&mut cx, "a generic function's blocks are inside its forall", forms.at(&cx, 1usize));
+            fail_on("a generic function's blocks are inside its forall", forms.at(&cx, 1usize));
         }
-        let q = parse_forall(&mut cx, header.at(&mut cx, 1usize), header.at(&mut cx, 2usize));
+        let q = parse_forall(&mut cx, header.at(&cx, 1usize), header.at(&cx, 2usize));
         params = q.params;
         premises = q.premises;
         forms = header.items.skip(&mut cx, 3usize);
     }
     let mut body = forms.skip(&mut cx, 2usize);
     let mut locals: ArenaVec[Binding['k], 'k] = ArenaVec::new(&mut cx);
-    if body.len(&cx) > 0usize && is_form(&mut cx, body.at(&cx, 0usize), "locals") {
+    if body.len(&cx) > 0usize && is_form(&cx, body.at(&cx, 0usize), "locals") {
         locals = parse_bindings(&mut cx, body.at(&cx, 0usize).items.skip(&mut cx, 1usize));
         body = body.skip(&mut cx, 1usize);
     }
     if body.is_empty(&cx) {
         let message = Str::from_static(&mut cx, "a function needs an entry block");
-        if pos.line == 0u32 { fail(&mut cx, message) } else { fail(&mut cx, located(&mut cx, message, pos)) }
+        if pos.line == 0u32 { fail(Buffer!::new().write(&cx, message)) } else { fail(located(Buffer!::new().write(&cx, message), pos)) }
     }
     let ret = parse_type(&mut cx, forms.at(&cx, 0usize));
     let p = parse_ptypes(&mut cx, forms.at(&cx, 1usize));
@@ -646,15 +646,15 @@ fn parse_fun(&mut cx: Domain!['k], forms: ArenaVec[Form['k], 'k], name: Str['k],
     }
     let fun = Fun.{ name, params, premises, ret, ptypes: p.types, blocks, locals, is_unsafe, home, pos, shared: p.shared };
     if !fun.places(&mut cx).eq(&cx, p.places) {
-        fail_on(&mut cx, "a place parameter is written (& T) or (&mut T) in the signature and named &x in the entry block", forms.at(&cx, 1usize));
+        fail_on("a place parameter is written (& T) or (&mut T) in the signature and named &x in the entry block", forms.at(&cx, 1usize));
     }
     fun
 }
 
 forall 'k.
 fn parse_module(&mut cx: Domain!['k], form: Form['k]) -> ModuleId['k] {
-    let form = list_of(&mut cx, form);
-    ModuleId.{ package: int_of(&mut cx, atom_of(&mut cx, form.at(&mut cx, 1usize))), path: strs(&mut cx, form.items.skip(&mut cx, 2usize)) }
+    let form = list_of(&cx, form);
+    ModuleId.{ package: int_of(&mut cx, atom_of(&cx, form.at(&cx, 1usize))), path: strs(&mut cx, form.items.skip(&mut cx, 2usize)) }
 }
 
 // A declaration's optional `(unsafe)` or `(in OWNER POLICY?)` clause, after its head.
@@ -670,24 +670,24 @@ forall 'k.
 fn parse_clause(&mut cx: Domain!['k], form: Form['k]) -> Clause['k] {
     let rest = form.items.skip(&mut cx, 1usize);
     let none = Option::None;
-    if form.len(&mut cx) > 1usize && is_form_of(&mut cx, form.at(&mut cx, 1usize), "unsafe", 1usize) {
+    if form.len(&cx) > 1usize && is_form_of(&cx, form.at(&cx, 1usize), "unsafe", 1usize) {
         return Clause.{ rest: rest.skip(&mut cx, 1usize), home: none, is_unsafe: true, exposure: Option::None };
     }
-    if !(form.len(&mut cx) > 1usize && is_form(&mut cx, form.at(&mut cx, 1usize), "in")) {
+    if !(form.len(&cx) > 1usize && is_form(&cx, form.at(&cx, 1usize), "in")) {
         return Clause.{ rest, home: none, is_unsafe: false, exposure: Option::None };
     }
-    let clause = form.at(&mut cx, 1usize);
-    let home = parse_module(&mut cx, clause.at(&mut cx, 1usize));
+    let clause = form.at(&cx, 1usize);
+    let home = parse_module(&mut cx, clause.at(&cx, 1usize));
     let mut is_unsafe = false;
     let mut exposure = Option::None;
-    if clause.len(&mut cx) > 2usize {
-        let policy = clause.at(&mut cx, 2usize);
-        if is_word(&mut cx, policy, "abstract") {
+    if clause.len(&cx) > 2usize {
+        let policy = clause.at(&cx, 2usize);
+        if is_word(&cx, policy, "abstract") {
             exposure = Option::Some.(Exposure.{ mode: ExposureMode::Owner, home });
-        } else if is_form(&mut cx, policy, "exposed") {
-            exposure = Option::Some.(Exposure.{ mode: ExposureMode::Within, home: parse_module(&mut cx, policy.at(&mut cx, 1usize)) });
+        } else if is_form(&cx, policy, "exposed") {
+            exposure = Option::Some.(Exposure.{ mode: ExposureMode::Within, home: parse_module(&mut cx, policy.at(&cx, 1usize)) });
         }
-        is_unsafe = is_word(&mut cx, policy, "unsafe");
+        is_unsafe = is_word(&cx, policy, "unsafe");
     }
     Clause.{ rest: rest.skip(&mut cx, 1usize), home: Option::Some.(home), is_unsafe, exposure }
 }
@@ -697,43 +697,43 @@ fn parse_program(&mut cx: Domain!['k], source: Str['k]) -> Program['k] {
     let program = Program::new(&mut cx);
     let top = read(&mut cx, source);
     let mut n = 0usize;
-    while n < top.len(&mut cx) {
-        let form = list_of(&mut cx, top.at(&mut cx, n));
+    while n < top.len(&cx) {
+        let form = list_of(&cx, top.at(&cx, n));
         let clause = parse_clause(&mut cx, form);
         let rest = clause.rest;
         let home = clause.home;
-        let head = form.at(&mut cx, 0usize);
-        if is_word(&mut cx, head, "type") {
+        let head = form.at(&cx, 0usize);
+        if is_word(&cx, head, "type") {
             let raw = str_of(&mut cx, rest.at(&cx, 0usize));
             let mut params: ArenaVec[Param['k], 'k] = ArenaVec::new(&mut cx);
             let mut premises: ArenaVec[Premise['k], 'k] = ArenaVec::new(&mut cx);
             let mut body = rest.at(&cx, 1usize);
-            while is_form(&mut cx, body, "forall") {
-                let q = parse_forall(&mut cx, body.at(&mut cx, 1usize), body.at(&mut cx, 2usize));
+            while is_form(&cx, body, "forall") {
+                let q = parse_forall(&mut cx, body.at(&cx, 1usize), body.at(&cx, 2usize));
                 params = params.clone(&mut cx);
                 params.append(&mut cx, q.params);
                 premises = premises.clone(&mut cx);
                 premises.append(&mut cx, q.premises);
-                body = body.at(&mut cx, 3usize);
+                body = body.at(&cx, 3usize);
             }
             program.types.insert(&mut cx, raw, TypeDecl.{ name: raw, params, premises, body: parse_type(&mut cx, body), home, exposure: clause.exposure });
-        } else if is_word(&mut cx, head, "fun") {
+        } else if is_word(&cx, head, "fun") {
             let name = str_of(&mut cx, rest.at(&cx, 0usize));
             program.funs.insert(&mut cx, name, parse_fun(&mut cx, rest.skip(&mut cx, 1usize), name, home, clause.is_unsafe, form.pos));
-        } else if is_word(&mut cx, head, "extern") {
-            if form.len(&mut cx) != 5usize || !is_word(&mut cx, form.at(&mut cx, 1usize), "fun") {
-                fail_on(&mut cx, "an extern is (extern fun NAME RET (PTYPE*))", form);
+        } else if is_word(&cx, head, "extern") {
+            if form.len(&cx) != 5usize || !is_word(&cx, form.at(&cx, 1usize), "fun") {
+                fail_on("an extern is (extern fun NAME RET (PTYPE*))", form);
             }
-            let name = str_of(&mut cx, form.at(&mut cx, 2usize));
-            let ret = parse_type(&mut cx, form.at(&mut cx, 3usize));
-            let ptypes = parse_types(&mut cx, list_of(&mut cx, form.at(&mut cx, 4usize)).items);
+            let name = str_of(&mut cx, form.at(&cx, 2usize));
+            let ret = parse_type(&mut cx, form.at(&cx, 3usize));
+            let ptypes = parse_types(&mut cx, list_of(&cx, form.at(&cx, 4usize)).items);
             program.externs.insert(&mut cx, name, Extern.{ name, ret, ptypes, pos: form.pos });
-        } else if is_word(&mut cx, head, "trait") {
+        } else if is_word(&cx, head, "trait") {
             let methods: ArenaVec[Method['k], 'k] = ArenaVec::new(&mut cx);
             let mut i = 2usize;
             while i < rest.len(&cx) {
-                let method = list_of(&mut cx, rest.at(&cx, i));
-                let m_unsafe = is_form_of(&mut cx, method.at(&mut cx, 0usize), "unsafe", 1usize);
+                let method = list_of(&cx, rest.at(&cx, i));
+                let m_unsafe = is_form_of(&cx, method.at(&cx, 0usize), "unsafe", 1usize);
                 let m = if m_unsafe { method.items.skip(&mut cx, 1usize) } else { method.items };
                 let ret = parse_type(&mut cx, m.at(&cx, 1usize));
                 let p = parse_ptypes(&mut cx, m.at(&cx, 2usize));
@@ -751,20 +751,20 @@ fn parse_program(&mut cx: Domain!['k], source: Str['k]) -> Program['k] {
             }
             let name = str_of(&mut cx, rest.at(&cx, 0usize));
             program.traits.insert(&mut cx, name, Trait.{ name, params: names, methods, home, param_kinds: kinds });
-        } else if is_word(&mut cx, head, "instance") {
+        } else if is_word(&cx, head, "instance") {
             let mut head_form = rest.at(&cx, 1usize);
             let mut params: ArenaVec[Param['k], 'k] = ArenaVec::new(&mut cx);
             let mut premises: ArenaVec[Premise['k], 'k] = ArenaVec::new(&mut cx);
-            if is_form(&mut cx, head_form, "forall") {
-                let q = parse_forall(&mut cx, head_form.at(&mut cx, 1usize), head_form.at(&mut cx, 2usize));
+            if is_form(&cx, head_form, "forall") {
+                let q = parse_forall(&mut cx, head_form.at(&cx, 1usize), head_form.at(&cx, 2usize));
                 params = q.params;
                 premises = q.premises;
-                head_form = head_form.at(&mut cx, 3usize);
+                head_form = head_form.at(&cx, 3usize);
             }
             let methods: ArenaVec[Fun['k], 'k] = ArenaVec::new(&mut cx);
             let mut i = 2usize;
             while i < rest.len(&cx) {
-                let m = list_of(&mut cx, rest.at(&cx, i));
+                let m = list_of(&cx, rest.at(&cx, i));
                 let m_clause = parse_clause(&mut cx, m);
                 let m_rest = m_clause.rest;
                 let m_name = str_of(&mut cx, m_rest.at(&cx, 0usize));
@@ -772,16 +772,16 @@ fn parse_program(&mut cx: Domain!['k], source: Str['k]) -> Program['k] {
                 i = i + 1usize;
             }
             let trait_name = str_of(&mut cx, rest.at(&cx, 0usize));
-            let decl = Instance.{ trait_name, params, premises, head: parse_types(&mut cx, list_of(&mut cx, head_form).items), methods, home, pos: form.pos };
+            let decl = Instance.{ trait_name, params, premises, head: parse_types(&mut cx, list_of(&cx, head_form).items), methods, home, pos: form.pos };
             match program.instances.get(&cx, trait_name) {
                 Some(list) => list.push(&mut cx, decl),
                 None => { program.instances.insert(&mut cx, trait_name, ArenaVec::one(&mut cx, decl)); },
             };
-        } else if is_word(&mut cx, head, "data") {
+        } else if is_word(&cx, head, "data") {
             let name = str_of(&mut cx, rest.at(&cx, 0usize));
             program.datas.insert(&mut cx, name, Data.{ name, ty: parse_type(&mut cx, rest.at(&cx, 1usize)), init: rest.at(&cx, 2usize), home });
         } else {
-            fail_text_on(&mut cx, Buffer!::new().put("unknown declaration ").write(&cx, write_form(&mut cx, head)).save(&mut cx), form);
+            fail_text_on(Buffer!::new().put("unknown declaration ").write(&cx, write_form(&mut cx, head)), form);
         }
         n = n + 1usize;
     }
@@ -795,8 +795,8 @@ fn parse_program(&mut cx: Domain!['k], source: Str['k]) -> Program['k] {
 // spelling, so equal programs are written as equal text.
 
 forall 'k.
-fn cannot(&mut cx: Domain!['k], what: Str['k]) -> ! {
-    fail(&mut cx, f"cannot write {what} as KURS".write(&cx, Buffer!::new()).save(&mut cx))
+fn cannot(&cx: Domain!['k], what: Str['k]) -> ! {
+    fail(f"cannot write {what} as KURS".write(&cx, Buffer!::new()))
 }
 
 // `t` as a string literal.
@@ -865,8 +865,8 @@ fn write_form(&mut cx: Domain!['k], form: Form['k]) -> Str['k] {
         List => {
             let parts: ArenaVec[Str['k], 'k] = ArenaVec::new(&mut cx);
             let mut i = 0usize;
-            while i < form.len(&mut cx) {
-                parts.push(&mut cx, write_form(&mut cx, form.at(&mut cx, i)));
+            while i < form.len(&cx) {
+                parts.push(&mut cx, write_form(&mut cx, form.at(&cx, i)));
                 i = i + 1usize;
             }
             form_text(&mut cx, parts)
@@ -924,7 +924,7 @@ fn write_type(&mut cx: Domain!['k], ty: Type['k]) -> Str['k] {
         NonNull(inner) => headed(&mut cx, "non_null", ArenaVec::one(&mut cx, write_type(&mut cx, inner.copy(&cx)))),
         Brand(brand) => match brand.copy(&cx) {
             Skolem(label) => headed(&mut cx, "brand", ArenaVec::one(&mut cx, brand_atom(&mut cx, label))),
-            _ => cannot(&mut cx, Str::from_static(&mut cx, "a brand witness type of a brand that is not a variable")),
+            _ => cannot(&cx, Str::from_static(&mut cx, "a brand witness type of a brand that is not a variable")),
         },
         Exists(binders, body) => headed(&mut cx, "exists", ArenaVec::two(&mut cx, brands_text(&mut cx, binders), write_type(&mut cx, body.copy(&cx)))),
         Foreach(f) => write_foreach(&mut cx, f),
@@ -937,7 +937,7 @@ fn write_type(&mut cx: Domain!['k], ty: Type['k]) -> Str['k] {
             parts.push(&mut cx, write_type(&mut cx, f.ret.copy(&cx)));
             form_text(&mut cx, parts)
         },
-        Meta(m) => cannot(&mut cx, Str::from_static(&mut cx, "an inference variable")),
+        Meta(m) => cannot(&cx, Str::from_static(&mut cx, "an inference variable")),
     }
 }
 
@@ -1075,7 +1075,7 @@ forall 'k.
 fn type_operand(&mut cx: Domain!['k], instr: Instr['k]) -> Str['k] {
     match instr.ty {
         Some(t) => write_type(&mut cx, t),
-        None => cannot(&mut cx, concat(&mut cx, instr.op, Str::from_static(&mut cx, " without a type operand"))),
+        None => cannot(&cx, concat(&mut cx, instr.op, Str::from_static(&mut cx, " without a type operand"))),
     }
 }
 
@@ -1083,7 +1083,7 @@ forall 'k.
 fn literal(&mut cx: Domain!['k], instr: Instr['k]) -> Str['k] {
     match instr.lit {
         Some(l) => write_atom(&mut cx, l),
-        None => cannot(&mut cx, concat(&mut cx, instr.op, Str::from_static(&mut cx, " without a literal"))),
+        None => cannot(&cx, concat(&mut cx, instr.op, Str::from_static(&mut cx, " without a literal"))),
     }
 }
 
@@ -1243,7 +1243,7 @@ fn fun_clause(&mut cx: Domain!['k], home: Option[ModuleId['k]], is_unsafe: bool)
 }
 
 forall 'k.
-fn same_module(&mut cx: Domain!['k], a: Option[ModuleId['k]], b: Option[ModuleId['k]]) -> bool {
+fn same_module(&cx: Domain!['k], a: Option[ModuleId['k]], b: Option[ModuleId['k]]) -> bool {
     match a {
         None => b.is_none(),
         Some(x) => match b {
@@ -1262,8 +1262,8 @@ fn write_type_decl(&mut cx: Domain!['k], decl: TypeDecl['k]) -> Str['k] {
                 Owner => true,
                 Within => false,
             };
-            if decl.home.is_none() || owner && !same_module(&mut cx, Option::Some.(e.home), decl.home) {
-                cannot(&mut cx, concat(&mut cx, Str::from_static(&mut cx, "the exposure of "), decl.name));
+            if decl.home.is_none() || owner && !same_module(&cx, Option::Some.(e.home), decl.home) {
+                cannot(&cx, concat(&mut cx, Str::from_static(&mut cx, "the exposure of "), decl.name));
             }
             policy = Option::Some.(if owner { Str::from_static(&mut cx, "abstract") } else { headed(&mut cx, "exposed", ArenaVec::one(&mut cx, write_module(&mut cx, e.home))) });
         },
@@ -1304,7 +1304,7 @@ fn write_trait(&mut cx: Domain!['k], tr: Trait['k]) -> ArenaVec[Str['k], 'k] {
         let kind = if tr.param_kinds.is_empty(&cx) { Kind::Any } else { tr.param_kinds.at(&cx, i) };
         let unit = match kind {
             Brand => params.push(&mut cx, brand_atom(&mut cx, tr.params.at(&cx, i))),
-            Copy => cannot(&mut cx, concat(&mut cx, Str::from_static(&mut cx, "the Copy parameter of trait "), tr.name)),
+            Copy => cannot(&cx, concat(&mut cx, Str::from_static(&mut cx, "the Copy parameter of trait "), tr.name)),
             Any => params.push(&mut cx, write_atom(&mut cx, tr.params.at(&cx, i))),
         };
         i = i + 1usize;
@@ -1345,8 +1345,8 @@ fn write_instance(&mut cx: Domain!['k], inst: Instance['k]) -> ArenaVec[Str['k],
     let mut i = 0usize;
     while i < inst.methods.len(&cx) {
         let method = inst.methods.at(&cx, i);
-        if !same_module(&mut cx, method.home, inst.home) {
-            cannot(&mut cx, f"the method {method.name} of an instance of {inst.trait_name} from another module".write(&cx, Buffer!::new()).save(&mut cx));
+        if !same_module(&cx, method.home, inst.home) {
+            cannot(&cx, f"the method {method.name} of an instance of {inst.trait_name} from another module".write(&cx, Buffer!::new()).save(&mut cx));
         }
         let method_head = ArenaVec::one(&mut cx, Str::from_static(&mut cx, "fun"));
         if method.is_unsafe {

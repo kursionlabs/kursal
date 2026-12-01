@@ -15,13 +15,13 @@ use std::collections::hashmap::OwnedMap!;
 use std::option::Option;
 
 forall 'k.
-fn prune(&mut cx: Domain!['k], ty: Type['k]) -> Type['k] {
+fn prune(&cx: Domain!['k], ty: Type['k]) -> Type['k] {
     let mut ty = ty;
     let mut going = true;
     while going {
         going = false;
         let unit = match ty {
-            Meta(m) => match m.solution(&mut cx) {
+            Meta(m) => match m.solution(&cx) {
                 Some(t) => {
                     ty = t;
                     going = true;
@@ -37,7 +37,7 @@ fn prune(&mut cx: Domain!['k], ty: Type['k]) -> Type['k] {
 // `ty` with every solved metavariable replaced by its solution.
 forall 'k.
 fn zonk(&mut cx: Domain!['k], ty: Type['k]) -> Type['k] {
-    let ty = prune(&mut cx, ty);
+    let ty = prune(&cx, ty);
     if has_solution(&mut cx, ty) {
         zonk_all_children(&mut cx, ty)
     } else {
@@ -48,7 +48,7 @@ fn zonk(&mut cx: Domain!['k], ty: Type['k]) -> Type['k] {
 forall 'k.
 fn has_solution(&mut cx: Domain!['k], ty: Type['k]) -> bool {
     match ty {
-        Meta(m) => m.solution(&mut cx).is_some(),
+        Meta(m) => m.solution(&cx).is_some(),
         _ => T::any_type_child(&mut cx, ty, |&mut cx, child: Type['k]| has_solution(&mut cx, child)),
     }
 }
@@ -57,13 +57,13 @@ fn has_solution(&mut cx: Domain!['k], ty: Type['k]) -> bool {
 // for solutions could visit a long branch once per ancestor.
 forall 'k.
 fn zonk_all_children(&mut cx: Domain!['k], ty: Type['k]) -> Type['k] {
-    map_children(&mut cx, prune(&mut cx, ty), |&mut cx, child: Type['k]| zonk_all_children(&mut cx, child))
+    map_children(&mut cx, prune(&cx, ty), |&mut cx, child: Type['k]| zonk_all_children(&mut cx, child))
 }
 
 // `ty` mentions no unsolved metavariable.
 forall 'k.
 fn ground(&mut cx: Domain!['k], ty: Type['k]) -> bool {
-    let ty = prune(&mut cx, ty);
+    let ty = prune(&cx, ty);
     match ty {
         Meta(_m) => false,
         _ => !T::any_type_child(&mut cx, ty, |&mut cx, child: Type['k]| !ground(&mut cx, child)),
@@ -97,19 +97,19 @@ fn is_meta(ty: Type['k], meta: Meta['k]) -> bool {
 
 forall 'k.
 fn occurs(&mut cx: Domain!['k], meta: Meta['k], ty: Type['k]) -> bool {
-    let ty = prune(&mut cx, ty);
+    let ty = prune(&cx, ty);
     is_meta(ty, meta) || T::any_type_child(&mut cx, ty, |&mut cx, child: Type['k]| occurs(&mut cx, meta, child))
 }
 
 forall 'k.
-fn fits_kind(&mut cx: Domain!['k], kind: MetaKind, ty: Type['k]) -> bool {
+fn fits_kind(&cx: Domain!['k], kind: MetaKind, ty: Type['k]) -> bool {
     match kind {
         Int => match ty {
-            Prim(name) => C::is_integer(&mut cx, name),
+            Prim(name) => C::is_integer(&cx, name),
             _ => false,
         },
         Float => match ty {
-            Prim(name) => C::is_float(&mut cx, name),
+            Prim(name) => C::is_float(&cx, name),
             _ => false,
         },
         Brand => match ty {
@@ -148,7 +148,7 @@ fn metas(&mut cx: Domain!['k], ty: Type['k]) -> ArenaVec[Meta['k], 'k] {
 
 forall 'k.
 fn metas_into(&mut cx: Domain!['k], ty: Type['k], out: ArenaVec[Meta['k], 'k], &mut seen: OwnedMap![usize, bool]) {
-    let ty = prune(&mut cx, ty);
+    let ty = prune(&cx, ty);
     match ty {
         Meta(m) => match &mut seen.insert(&cx, m.id(), true) {
             None => out.push(&mut cx, m),
@@ -166,8 +166,8 @@ fn metas_into(&mut cx: Domain!['k], ty: Type['k], out: ArenaVec[Meta['k], 'k], &
 }
 
 forall 'k.
-fn kinds_differ(&mut cx: Domain!['k], left: ArenaVec[Param['k], 'k], right: ArenaVec[Param['k], 'k]) -> bool {
-    !T::same_kinds(&mut cx, left, right)
+fn kinds_differ(&cx: Domain!['k], left: ArenaVec[Param['k], 'k], right: ArenaVec[Param['k], 'k]) -> bool {
+    !T::same_kinds(&cx, left, right)
 }
 
 forall 'k.
@@ -182,7 +182,7 @@ fn concat(&mut cx: Domain!['k], xs: ArenaVec[Type['k], 'k], ys: ArenaVec[Type['k
 // variable lives outside the binders, and a solution naming one fails.
 forall 'k.
 fn quantified(&mut cx: Domain!['k], left: ArenaVec[Param['k], 'k], right: ArenaVec[Param['k], 'k], xs: ArenaVec[Type['k], 'k], ys: ArenaVec[Type['k], 'k], closed: bool, scoped: bool, counter: Fresh['k]) -> bool {
-    if kinds_differ(&mut cx, left, right) || xs.len(&cx) != ys.len(&cx) {
+    if kinds_differ(&cx, left, right) || xs.len(&cx) != ys.len(&cx) {
         return false;
     }
     if scoped && !closed {
@@ -319,8 +319,8 @@ fn unify_members(&mut cx: Domain!['k], xs: ArenaVec[Member['k], 'k], ys: ArenaVe
 // Two identical metavariables unify at once; any other pair is compared by structure.
 forall 'k.
 fn unify(&mut cx: Domain!['k], a: Type['k], b: Type['k], closed: bool, counter: Fresh['k]) -> bool {
-    let a = prune(&mut cx, a);
-    let b = prune(&mut cx, b);
+    let a = prune(&cx, a);
+    let b = prune(&cx, b);
     let unit = match a {
         Meta(x) => {
             if is_meta(b, x) {
@@ -389,10 +389,10 @@ fn solve(&mut cx: Domain!['k], a: Meta['k], b: Type['k]) -> bool {
         Meta(other) => {
             let mut x = a;
             let mut y = other;
-            if !is_type_kind(x.kind(&mut cx)) && !is_type_kind(y.kind(&mut cx)) && meta_kind_index(x.kind(&mut cx)) != meta_kind_index(y.kind(&mut cx)) {
+            if !is_type_kind(x.kind(&cx)) && !is_type_kind(y.kind(&cx)) && meta_kind_index(x.kind(&cx)) != meta_kind_index(y.kind(&cx)) {
                 return false;
             }
-            if !is_type_kind(x.kind(&mut cx)) {
+            if !is_type_kind(x.kind(&cx)) {
                 let t = x;
                 x = y;
                 y = t;
@@ -401,7 +401,7 @@ fn solve(&mut cx: Domain!['k], a: Meta['k], b: Type['k]) -> bool {
             true
         },
         _ => {
-            if !fits_kind(&mut cx, a.kind(&mut cx), b) || occurs(&mut cx, a, b) {
+            if !fits_kind(&cx, a.kind(&cx), b) || occurs(&mut cx, a, b) {
                 return false;
             }
             a.solve(&mut cx, b);
@@ -450,7 +450,7 @@ fn match_ground_head(&mut cx: Domain!['k], params: ArenaVec[Param['k], 'k], head
     if count > head.len(&cx) || (full && count != head.len(&cx)) {
         return Option::None;
     }
-    if count > 0usize && first_head_mismatch(&mut cx, params, head.at(&cx, 0usize), prune(&mut cx, query.at(&cx, 0usize))) {
+    if count > 0usize && first_head_mismatch(&mut cx, params, head.at(&cx, 0usize), prune(&cx, query.at(&cx, 0usize))) {
         return Option::None;
     }
     let sub = instantiate(&mut cx, params);

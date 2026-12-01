@@ -134,15 +134,15 @@ impl NodeTable[T, 'k] {
         NodeTable.{ entries }
     }
 
-    fn get(self, &mut cx: Domain!['k], id: u32) -> Option[T] {
+    fn get(self, &cx: Domain!['k], id: u32) -> Option[T] {
         match self.entries.get_ref(id as usize) {
             Some(slot) => slot.copy(&cx),
             None => Option::None,
         }
     }
 
-    fn at(self, &mut cx: Domain!['k], id: u32) -> T {
-        self.get(&mut cx, id).unwrap()
+    fn at(self, &cx: Domain!['k], id: u32) -> T {
+        self.get(&cx, id).unwrap()
     }
 
     fn insert(self, &mut cx: Domain!['k], id: u32, value: T) {
@@ -405,8 +405,8 @@ exposed enum Lookup {
 // ---------------------------------------------------------------- helpers --
 
 forall 'k.
-fn is_never(&mut cx: Domain!['k], t: Type['k]) -> bool {
-    match prune(&mut cx, t) {
+fn is_never(&cx: Domain!['k], t: Type['k]) -> bool {
+    match prune(&cx, t) {
         Never => true,
         _ => false,
     }
@@ -414,23 +414,23 @@ fn is_never(&mut cx: Domain!['k], t: Type['k]) -> bool {
 
 // The last segment of a path.
 forall 'k.
-fn last_name(&mut cx: Domain!['k], p: S::Path['k]) -> Str['k] {
+fn last_name(&cx: Domain!['k], p: S::Path['k]) -> Str['k] {
     p.segments.at(&cx, p.segments.len(&cx) - 1usize).name
 }
 
 forall 'k.
-fn is_unsolved(&mut cx: Domain!['k], t: Type['k]) -> bool {
-    match prune(&mut cx, t) {
+fn is_unsolved(&cx: Domain!['k], t: Type['k]) -> bool {
+    match prune(&cx, t) {
         Meta(_m) => true,
         _ => false,
     }
 }
 
 forall 'k.
-fn all_settled(&mut cx: Domain!['k], ts: ArenaVec[Type['k], 'k]) -> bool {
+fn all_settled(&cx: Domain!['k], ts: ArenaVec[Type['k], 'k]) -> bool {
     let mut i = 0usize;
     while i < ts.len(&cx) {
-        if !settled(&mut cx, ts.at(&cx, i)) {
+        if !settled(&cx, ts.at(&cx, i)) {
             return false;
         }
         i = i + 1usize;
@@ -439,10 +439,10 @@ fn all_settled(&mut cx: Domain!['k], ts: ArenaVec[Type['k], 'k]) -> bool {
 }
 
 forall 'k.
-fn members_settled(&mut cx: Domain!['k], ms: ArenaVec[Member['k], 'k]) -> bool {
+fn members_settled(&cx: Domain!['k], ms: ArenaVec[Member['k], 'k]) -> bool {
     let mut i = 0usize;
     while i < ms.len(&cx) {
-        if !settled(&mut cx, ms.at(&cx, i).ty) {
+        if !settled(&cx, ms.at(&cx, i).ty) {
             return false;
         }
         i = i + 1usize;
@@ -452,20 +452,20 @@ fn members_settled(&mut cx: Domain!['k], ms: ArenaVec[Member['k], 'k]) -> bool {
 
 // `ty` mentions no unsolved metavariable (`unify::ground`, without building the zonked type).
 forall 'k.
-fn settled(&mut cx: Domain!['k], ty: Type['k]) -> bool {
-    match prune(&mut cx, ty) {
+fn settled(&cx: Domain!['k], ty: Type['k]) -> bool {
+    match prune(&cx, ty) {
         Meta(_m) => false,
-        Ptr(inner) => settled(&mut cx, inner.copy(&cx)),
-        NonNull(inner) => settled(&mut cx, inner.copy(&cx)),
-        Brand(inner) => settled(&mut cx, inner.copy(&cx)),
-        Array(elem, _n) => settled(&mut cx, elem.copy(&cx)),
-        Tuple(elems) => all_settled(&mut cx, elems),
-        Named(_name, args) => all_settled(&mut cx, args),
-        Struct(fields) => members_settled(&mut cx, fields),
-        Enum(variants) => members_settled(&mut cx, variants),
-        Exists(_b, body) => settled(&mut cx, body.copy(&cx)),
-        Foreach(f) => settled(&mut cx, f.source.copy(&cx)) && settled(&mut cx, f.body.copy(&cx)),
-        Fn(f) => all_settled(&mut cx, f.params) && settled(&mut cx, f.ret.copy(&cx)),
+        Ptr(inner) => settled(&cx, inner.copy(&cx)),
+        NonNull(inner) => settled(&cx, inner.copy(&cx)),
+        Brand(inner) => settled(&cx, inner.copy(&cx)),
+        Array(elem, _n) => settled(&cx, elem.copy(&cx)),
+        Tuple(elems) => all_settled(&cx, elems),
+        Named(_name, args) => all_settled(&cx, args),
+        Struct(fields) => members_settled(&cx, fields),
+        Enum(variants) => members_settled(&cx, variants),
+        Exists(_b, body) => settled(&cx, body.copy(&cx)),
+        Foreach(f) => settled(&cx, f.source.copy(&cx)) && settled(&cx, f.body.copy(&cx)),
+        Fn(f) => all_settled(&cx, f.params) && settled(&cx, f.ret.copy(&cx)),
         _ => true,
     }
 }
@@ -498,7 +498,7 @@ fn is_copy_kind(kind: Kind) -> bool {
 }
 
 forall 'k.
-fn has_args(&mut cx: Domain!['k], path: S::Path['k]) -> bool {
+fn has_args(&cx: Domain!['k], path: S::Path['k]) -> bool {
     let mut i = 0usize;
     while i < path.segments.len(&cx) {
         if !path.segments.at(&cx, i).args.is_empty(&cx) {
@@ -510,7 +510,7 @@ fn has_args(&mut cx: Domain!['k], path: S::Path['k]) -> bool {
 }
 
 forall 'k.
-fn is_pointer_method(&mut cx: Domain!['k], name: Str['k]) -> bool {
+fn is_pointer_method(&cx: Domain!['k], name: Str['k]) -> bool {
     name.is(&cx, "load") || name.is(&cx, "load_volatile") || name.is(&cx, "store") || name.is(&cx, "store_volatile") || name.is(&cx, "atomic_load")
         || name.is(&cx, "atomic_store") || name.is(&cx, "compare_exchange") || name.is(&cx, "atomic_swap") || name.is(&cx, "fetch_add")
         || name.is(&cx, "fetch_sub") || name.is(&cx, "fetch_and") || name.is(&cx, "fetch_or") || name.is(&cx, "fetch_xor")
@@ -534,7 +534,7 @@ fn pointer_params(&mut cx: Domain!['k], name: Str['k]) -> Str['k] {
 
 // Its result: `T`, `U` for `()`, or `B` for `(T, bool)`.
 forall 'k.
-fn pointer_result(&mut cx: Domain!['k], name: Str['k]) -> u8 {
+fn pointer_result(&cx: Domain!['k], name: Str['k]) -> u8 {
     if name.is(&cx, "store") || name.is(&cx, "store_volatile") || name.is(&cx, "atomic_store") {
         b'U'
     } else if name.is(&cx, "compare_exchange") {
@@ -546,7 +546,7 @@ fn pointer_result(&mut cx: Domain!['k], name: Str['k]) -> u8 {
 
 // A builtin's number of value arguments, or none for an unknown builtin.
 forall 'k.
-fn builtin_arity(&mut cx: Domain!['k], name: Str['k]) -> Option[usize] {
+fn builtin_arity(&cx: Domain!['k], name: Str['k]) -> Option[usize] {
     if name.is(&cx, "fresh") || name.is(&cx, "static_brand") || name.is(&cx, "sizeof") || name.is(&cx, "alloca") || name.is(&cx, "trap") {
         Option::Some.(0usize)
     } else if name.is(&cx, "enum_variant") || name.is(&cx, "fence") || name.is(&cx, "load_volatile") {
@@ -559,18 +559,18 @@ fn builtin_arity(&mut cx: Domain!['k], name: Str['k]) -> Option[usize] {
 }
 
 forall 'k.
-fn is_comparison(&mut cx: Domain!['k], op: Str['k]) -> bool {
+fn is_comparison(&cx: Domain!['k], op: Str['k]) -> bool {
     op.is(&cx, "==") || op.is(&cx, "!=") || op.is(&cx, "<") || op.is(&cx, "<=") || op.is(&cx, ">") || op.is(&cx, ">=")
 }
 
 forall 'k.
-fn has_place(&mut cx: Domain!['k], places: ArenaVec[usize, 'k], k: usize) -> bool {
+fn has_place(&cx: Domain!['k], places: ArenaVec[usize, 'k], k: usize) -> bool {
     places.contains(&cx, k)
 }
 
 // Whether a unary operator lends: `&` (shared) or `&mut` (exclusive).
 forall 'k.
-fn is_lend(&mut cx: Domain!['k], op: Str['k]) -> bool {
+fn is_lend(&cx: Domain!['k], op: Str['k]) -> bool {
     op.is(&cx, "&") || op.is(&cx, "&mut")
 }
 
@@ -633,7 +633,7 @@ impl Infer['k] {
             let head = Premise.{ trait_name: inst.trait_name, args: inst.head };
             headers.push(&mut cx, (head, inst.premises, inst.pos));
             ranges.push(&mut cx, (head, inst.params, inst.pos));
-            files.push(&mut cx, r.file(&mut cx, home));
+            files.push(&mut cx, r.file(&cx, home));
             i = i + 1usize;
         }
         check_instance_termination(&mut cx, headers, files, true);
@@ -774,7 +774,7 @@ impl Infer['k] {
         let ids: ArenaVec[u32, 'k] = ArenaVec::new(&mut cx);
         i = 0usize;
         while i < sig.pnames.len(&cx) {
-            let local = Local.{ ty: sig.ptypes.at(&cx, i), mutable: has_place(&mut cx, sig.places, i) && !has_place(&mut cx, sig.shared, i), rest: Option::None, depth: 0usize, id: self.next_id(&mut cx) };
+            let local = Local.{ ty: sig.ptypes.at(&cx, i), mutable: has_place(&cx, sig.places, i) && !has_place(&cx, sig.shared, i), rest: Option::None, depth: 0usize, id: self.next_id(&mut cx) };
             level.names.insert(&mut cx, sig.pnames.at(&cx, i), local);
             ids.push(&mut cx, local.id);
             i = i + 1usize;
@@ -1001,20 +1001,20 @@ exposed struct Body {
 
 forall 'k.
 impl Body['k] {
-    fn fail(self, &mut cx: Domain!['k], message: Str['k], pos: Pos) -> ! {
-        self.inf.copy(&cx).r.fail(&mut cx, message, pos)
+    fn fail(self, &cx: Domain!['k], message: Buffer!, pos: Pos) -> ! {
+        self.inf.copy(&cx).r.fail(&cx, message, pos)
     }
 
-    fn fails(self, &mut cx: Domain!['k], message: Str['static], pos: Pos) -> ! {
-        self.inf.copy(&cx).r.fail(&mut cx, Str::from_static(&mut cx, message), pos)
+    fn fails(self, &cx: Domain!['k], message: Str['static], pos: Pos) -> ! {
+        self.inf.copy(&cx).r.fail(&cx, Buffer!::new().put(message), pos)
     }
 
-    fn results(self, &mut cx: Domain!['k]) -> Results['k] {
+    fn results(self, &cx: Domain!['k]) -> Results['k] {
         self.inf.copy(&cx).out
     }
 
-    fn type_of(self, &mut cx: Domain!['k], id: u32) -> Type['k] {
-        self.inf.copy(&cx).out.types.at(&mut cx, id)
+    fn type_of(self, &cx: Domain!['k], id: u32) -> Type['k] {
+        self.inf.copy(&cx).out.types.at(&cx, id)
     }
 
     // Finish pending inference, report unresolved requirements, and normalize annotations for lowering.
@@ -1022,21 +1022,21 @@ impl Body['k] {
         self.solve(&mut cx);
         self.run_defaults(&mut cx);
         if !self.waiting.is_empty(&cx) {
-            self.fails(&mut cx, "a type here is not known yet; annotate it", self.waiting.at(&cx, 0usize).pos);
+            self.fails(&cx, "a type here is not known yet; annotate it", self.waiting.at(&cx, 0usize).pos);
         }
         let mut i = 0usize;
         while i < self.literals.len(&cx) {
             let m = self.literals.at(&cx, i);
-            if is_unsolved(&mut cx, Type::Meta.(m)) {
-                let what = match m.kind(&mut cx) {
+            if is_unsolved(&cx, Type::Meta.(m)) {
+                let what = match m.kind(&cx) {
                     Float => "a float",
                     _ => "an integer",
                 };
-                self.fail(&mut cx, Buffer!::new().put(what).put(" literal's type is not determined; write a suffix").save(&mut cx), m.pos(&mut cx));
+                self.fail(&cx, Buffer!::new().put(what).put(" literal's type is not determined; write a suffix"), m.pos(&cx));
             }
             i = i + 1usize;
         }
-        let out = self.results(&mut cx);
+        let out = self.results(&cx);
         i = 0usize;
         while i < self.annotations.len(&cx) {
             let annotation = self.annotations.at(&cx, i);
@@ -1070,7 +1070,7 @@ impl Body['k] {
             let unit = match least {
                 Some(b) => {
                     let (item, pos) = self.foreaches.at(&cx, b);
-                    self.fail(&mut cx, f"the type of foreach item {item} escapes its lexical scope".write(&cx, Buffer!::new()).save(&mut cx), pos)
+                    self.fail(&cx, f"the type of foreach item {item} escapes its lexical scope".write(&cx, Buffer!::new()), pos)
                 },
                 None => (),
             };
@@ -1080,7 +1080,7 @@ impl Body['k] {
         while i < self.unwritten.len(&cx) {
             let (ty, what, pos) = self.unwritten.at(&cx, i);
             if !ground(&mut cx, ty) {
-                self.fail(&mut cx, Buffer!::new().put("cannot infer the ").write(&cx, what).save(&mut cx), pos);
+                self.fail(&cx, Buffer!::new().put("cannot infer the ").write(&cx, what), pos);
             }
             i = i + 1usize;
         }
@@ -1092,7 +1092,7 @@ impl Body['k] {
                 let p = params.at(&cx, k);
                 if !ground(&mut cx, sub.at(&cx, p.name)) {
                     let argument = if is_brand(p.kind) { brand_name(&mut cx, p.name) } else { surface(&mut cx, ArenaVec::new(&mut cx), ArenaVec::new(&mut cx), ArenaMap::new(&mut cx)).name(&mut cx, p.name) };
-                    self.fail(&mut cx, f"cannot infer the type argument {argument} of {owner}".write(&cx, Buffer!::new()).save(&mut cx), pos);
+                    self.fail(&cx, f"cannot infer the type argument {argument} of {owner}".write(&cx, Buffer!::new()), pos);
                 }
                 k = k + 1usize;
             }
@@ -1102,7 +1102,7 @@ impl Body['k] {
         while i < self.capture_checks.len(&cx) {
             let (name, ty, pos) = self.capture_checks.at(&cx, i);
             if !self.inf.copy(&cx).types.is_copy(&mut cx, zonk(&mut cx, ty), self.kinds) {
-                self.fail(&mut cx, Buffer!::new().write(&cx, name).put(" is captured by a foreach body, which runs once for each component: a capture must be Copy").save(&mut cx), pos);
+                self.fail(&cx, Buffer!::new().write(&cx, name).put(" is captured by a foreach body, which runs once for each component: a capture must be Copy"), pos);
             }
             i = i + 1usize;
         }
@@ -1116,7 +1116,7 @@ impl Body['k] {
         i = 0usize;
         while i < self.calls_to_finish.len(&cx) {
             let id = self.calls_to_finish.at(&cx, i);
-            if out.types.get(&mut cx, id).is_some() {
+            if out.types.get(&cx, id).is_some() {
                 match out.calls.at(&cx, id) {
                     Fn(f) => zonk_map(&mut cx, f.sub),
                     Trait(t) => zonk_all(&mut cx, t.targs),
@@ -1150,7 +1150,7 @@ impl Body['k] {
             i = i + 1usize;
         }
         let unit = match least {
-            Some(b) => self.fail(&mut cx, Buffer!::new().put("brand ").write(&cx, self.shown(&mut cx, Type::Skolem.(b))).put(" escapes its lexical scope").save(&mut cx), pos),
+            Some(b) => self.fail(&cx, Buffer!::new().put("brand ").write(&cx, self.shown(&mut cx, Type::Skolem.(b))).put(" escapes its lexical scope"), pos),
             None => (),
         };
     }
@@ -1167,13 +1167,13 @@ impl Body['k] {
         self.wait(&mut cx, Ready::Head.(ty), action, pos);
     }
 
-    fn ready(self, &mut cx: Domain!['k], r: Ready['k]) -> bool {
+    fn ready(self, &cx: Domain!['k], r: Ready['k]) -> bool {
         match r {
-            Head(t) => !is_unsolved(&mut cx, t),
+            Head(t) => !is_unsolved(&cx, t),
             Ground(ts, n) => {
                 let mut i = 0usize;
                 while i < n && i < ts.len(&cx) {
-                    if !settled(&mut cx, ts.at(&cx, i)) {
+                    if !settled(&cx, ts.at(&cx, i)) {
                         return false;
                     }
                     i = i + 1usize;
@@ -1181,7 +1181,7 @@ impl Body['k] {
                 true
             },
             Filled(b) => b.filled.copy(&cx),
-            Both(a, b) => !is_unsolved(&mut cx, a) && !is_unsolved(&mut cx, b),
+            Both(a, b) => !is_unsolved(&cx, a) && !is_unsolved(&cx, b),
         }
     }
 
@@ -1201,7 +1201,7 @@ impl Body['k] {
             let mut i = 0usize;
             while i < n {
                 let item = self.waiting.at(&cx, i);
-                if self.ready(&mut cx, item.ready) {
+                if self.ready(&cx, item.ready) {
                     self.act(&mut cx, item.action, item.pos);
                     progress = true;
                 } else {
@@ -1225,7 +1225,7 @@ impl Body['k] {
     fn run_defaults(self, &mut cx: Domain!['k]) {
         while !self.defaults.is_empty(&cx) {
             let wait = self.defaults.remove(&mut cx, 0usize);
-            if is_unsolved(&mut cx, wait.result) {
+            if is_unsolved(&cx, wait.result) {
                 self.pack_default(&mut cx, wait);
                 self.solve(&mut cx);
             }
@@ -1235,14 +1235,14 @@ impl Body['k] {
     fn act(self, &mut cx: Domain!['k], action: Action['k], pos: Pos) {
         match action {
             Copy(ty) => if !self.inf.copy(&cx).types.is_copy(&mut cx, zonk(&mut cx, ty), self.kinds) {
-                self.fails(&mut cx, "type argument must satisfy Copy", pos);
+                self.fails(&cx, "type argument must satisfy Copy", pos);
             },
             CopyTemporary(ty) => if !self.inf.copy(&cx).types.is_copy(&mut cx, zonk(&mut cx, ty), self.kinds) {
-                self.fails(&mut cx, "a temporary lent shared must be Copy; bind the value and lend the place", pos);
+                self.fails(&cx, "a temporary lent shared must be Copy; bind the value and lend the place", pos);
             },
             Discharge(trait_name, args, n) => self.discharge(&mut cx, trait_name, args, n, pos),
             Placeholder(p) => if equal(&mut cx, zonk(&mut cx, p.value), self.static_str(&mut cx)) {
-                self.results(&mut cx).static_parts.insert(&mut cx, p.id);
+                self.results(&cx).static_parts.insert(&mut cx, p.id);
             } else {
                 let args = ArenaVec::two(&mut cx, p.value, p.writer);
                 args.push(&mut cx, p.context);
@@ -1254,7 +1254,7 @@ impl Body['k] {
             Fill(result, elem) => {
                 match self.shape(&mut cx, result, pos) {
                     Array(want, _n) => self.unify_at(&mut cx, elem, want.copy(&cx), pos),
-                    _ => self.fails(&mut cx, "an array literal with `..` needs its length from the expected type", pos),
+                    _ => self.fails(&cx, "an array literal with `..` needs its length from the expected type", pos),
                 }
             },
             Spread(s) => {
@@ -1265,7 +1265,7 @@ impl Body['k] {
                     if !s.given.contains(&cx, name) {
                         let have = match s.bundle.types.get(&cx, name) {
                             Some(t) => t,
-                            None => self.fail(&mut cx, f"..{s.spread} has no field {name}".write(&cx, Buffer!::new()).save(&mut cx), pos),
+                            None => self.fail(&cx, f"..{s.spread} has no field {name}".write(&cx, Buffer!::new()), pos),
                         };
                         self.unify_at(&mut cx, have, s.fields.at(&cx, name), pos);
                     }
@@ -1275,21 +1275,21 @@ impl Body['k] {
             VisibleShape(ty) => self.require_visible_shape(&mut cx, ty, pos),
             Integer(ty) => {
                 let integer = match self.shape(&mut cx, ty, pos) {
-                    Prim(name) => C::is_integer(&mut cx, name),
+                    Prim(name) => C::is_integer(&cx, name),
                     _ => false,
                 };
                 if !integer {
-                    self.fails(&mut cx, "value patterns need an integer scrutinee", pos);
+                    self.fails(&cx, "value patterns need an integer scrutinee", pos);
                 }
             },
             Pack(p) => {
                 let want = self.shape(&mut cx, p.result, pos);
                 let (binders, body) = match want {
                     Exists(binders, body) => (binders, body.copy(&cx)),
-                    _ => self.fails(&mut cx, "pack does not match the type it is used at", pos),
+                    _ => self.fails(&cx, "pack does not match the type it is used at", pos),
                 };
                 if binders.len(&cx) != p.labels.len(&cx) {
-                    self.fails(&mut cx, "pack does not match the type it is used at", pos);
+                    self.fails(&cx, "pack does not match the type it is used at", pos);
                 }
                 let sub: ArenaMap[Str['k], Type['k], 'k] = ArenaMap::new(&mut cx);
                 let mut i = 0usize;
@@ -1313,7 +1313,7 @@ impl Body['k] {
                 self.require_visible_shape(&mut cx, operand, pos);
                 match self.shape(&mut cx, operand, pos) {
                     Enum(_v) => (),
-                    _ => self.fails(&mut cx, "enum_variant requires an enum operand", pos),
+                    _ => self.fails(&cx, "enum_variant requires an enum operand", pos),
                 }
             },
             Pointer(p) => self.pointer_known(&mut cx, p, pos),
@@ -1330,7 +1330,7 @@ impl Body['k] {
 
     fn unify_at(self, &mut cx: Domain!['k], a: Type['k], b: Type['k], pos: Pos) {
         if !unify(&mut cx, a, b, false, self.inf.copy(&cx).counter) {
-            self.fail(&mut cx, self.mismatch(&mut cx, zonk(&mut cx, a), zonk(&mut cx, b)), pos);
+            self.fail(&cx, Buffer!::new().write(&cx, self.mismatch(&mut cx, zonk(&mut cx, a), zonk(&mut cx, b))), pos);
         }
         self.solve(&mut cx);
     }
@@ -1372,7 +1372,7 @@ impl Body['k] {
 
     fn coerce(self, &mut cx: Domain!['k], actual: Type['k], expected: Option[Type['k]], pos: Pos) {
         let unit = match expected {
-            Some(want) => if !is_never(&mut cx, actual) {
+            Some(want) => if !is_never(&cx, actual) {
                 self.unify_at(&mut cx, actual, want, pos);
             },
             None => (),
@@ -1380,10 +1380,10 @@ impl Body['k] {
     }
 
     fn join(self, &mut cx: Domain!['k], a: Type['k], b: Type['k], pos: Pos) -> Type['k] {
-        if is_never(&mut cx, a) {
+        if is_never(&cx, a) {
             return b;
         }
-        if !is_never(&mut cx, b) {
+        if !is_never(&cx, b) {
             self.unify_at(&mut cx, a, b, pos);
         }
         a
@@ -1391,13 +1391,13 @@ impl Body['k] {
 
     // The structure of `ty`, needed now: a type still unknown takes its defaults, else it is an error.
     fn shape(self, &mut cx: Domain!['k], ty: Type['k], pos: Pos) -> Type['k] {
-        if is_unsolved(&mut cx, ty) {
+        if is_unsolved(&cx, ty) {
             self.solve(&mut cx);
             self.run_defaults(&mut cx);
         }
         let ty = zonk(&mut cx, ty);
         match ty {
-            Meta(_m) => self.fails(&mut cx, "the type here is not known yet; annotate it", pos),
+            Meta(_m) => self.fails(&cx, "the type here is not known yet; annotate it", pos),
             Named(name, _args) => if self.inf.copy(&cx).types.program.types.contains(&cx, name) {
                 self.inf.copy(&cx).types.shape(&mut cx, ty, Option::None)
             } else {
@@ -1416,10 +1416,10 @@ impl Body['k] {
     // ---- premises
     // Check nominal authority at shape-using source operations, not type uses.
     fn require_visible_shape(self, &mut cx: Domain!['k], ty: Type['k], pos: Pos) {
-        let unit = match prune(&mut cx, ty) {
+        let unit = match prune(&cx, ty) {
             Named(name, _args) => match self.inf.copy(&cx).types.program.types.get(&cx, name) {
                 Some(decl) => if !self.inf.copy(&cx).types.is_exposed(&mut cx, decl, Option::Some.(self.home)) {
-                    self.fail(&mut cx, f"the shape of {name} is not exposed here".write(&cx, Buffer!::new()).save(&mut cx), pos);
+                    self.fail(&cx, f"the shape of {name} is not exposed here".write(&cx, Buffer!::new()), pos);
                 },
                 None => (),
             },
@@ -1455,20 +1455,20 @@ impl Body['k] {
             if !self.inf.copy(&cx).types.exposure_available(&mut cx, source, Option::Some.(self.home), self.kinds, self.assumptions) {
                 // Neither a foreach type nor a pointer to a sum is exposed by its shape.
                 let unit = match source {
-                    Foreach(_f) => self.fails(&mut cx, FOREACH_OF_FOREACH, pos),
+                    Foreach(_f) => self.fails(&cx, FOREACH_OF_FOREACH, pos),
                     _ => (),
                 };
                 if self.inf.copy(&cx).types.points_to_sum(&mut cx, source, self.kinds) {
-                    self.fails(&mut cx, POINTER_TO_SUM, pos);
+                    self.fails(&cx, POINTER_TO_SUM, pos);
                 }
                 let shown = self.shown(&mut cx, source);
-                self.fail(&mut cx, f"the shape of {shown} is not visible here: write `where Exposed[{shown}]`, or expose its declaration to this module".write(&cx, Buffer!::new()).save(&mut cx), pos);
+                self.fail(&cx, f"the shape of {shown} is not visible here: write `where Exposed[{shown}]`, or expose its declaration to this module".write(&cx, Buffer!::new()), pos);
             }
             return;
         }
         if trait_name.is(&cx, "Sized") {
             if !self.inf.copy(&cx).types.sized_available(&mut cx, zonk(&mut cx, args.at(&cx, 0usize)), self.assumptions) {
-                self.fails(&mut cx, "Sized requires an exact premise or a part whose size is not zero whatever the type parameters are", pos);
+                self.fails(&cx, "Sized requires an exact premise or a part whose size is not zero whatever the type parameters are", pos);
             }
             return;
         }
@@ -1532,7 +1532,7 @@ impl Body['k] {
                 shown = shown.write(&cx, spelling.show(&mut cx, concrete.at(&cx, k)));
                 k = k + 1usize;
             }
-            self.fail(&mut cx, shown.put("]").save(&mut cx), pos);
+            self.fail(&cx, shown.put("]"), pos);
         }
         let (inst, sub) = found.at(&cx, 0usize);
         i = 0usize;
@@ -1590,12 +1590,12 @@ impl Body['k] {
     }
 
     fn annotate(self, &mut cx: Domain!['k], id: u32, ty: Type['k], scope: Option[ArenaSet[Str['k], 'k]], pos: Pos) {
-        self.results(&mut cx).types.insert(&mut cx, id, ty);
+        self.results(&cx).types.insert(&mut cx, id, ty);
         self.annotations.push(&mut cx, Annotation.{ ty, node: Option::Some.(id), scope, pos });
     }
 
     fn annotate_call(self, &mut cx: Domain!['k], id: u32, callee: Callee['k]) {
-        self.results(&mut cx).calls.insert(&mut cx, id, callee);
+        self.results(&cx).calls.insert(&mut cx, id, callee);
         self.calls_to_finish.push(&mut cx, id);
     }
 
@@ -1627,7 +1627,7 @@ impl Body['k] {
         self.annotations.push(&mut cx, Annotation.{ ty, node: Option::None, scope: Option::Some.(self.allowed_brands(&mut cx)), pos: no_pos() });
         self.binder_checks.push(&mut cx, (ty, self.open_binders.copy(&cx)));
         let local = Local.{ ty: ty, mutable, rest, depth: self.frames.len(&cx) - 1usize, id: self.inf.copy(&cx).next_id(&mut cx) };
-        self.level(&mut cx).names.insert(&mut cx, name, local);
+        self.level(&cx).names.insert(&mut cx, name, local);
         local
     }
 
@@ -1650,7 +1650,7 @@ impl Body['k] {
     }
 
     // The innermost scope.
-    fn level(self, &mut cx: Domain!['k]) -> Level['k] {
+    fn level(self, &cx: Domain!['k]) -> Level['k] {
         match self.scopes.copy(&cx).first(&cx) {
             Some(level) => level,
             None => fail_static("internal error: no scope is open"),
@@ -1658,7 +1658,7 @@ impl Body['k] {
     }
 
     fn leave(self, &mut cx: Domain!['k]) {
-        let level = self.level(&mut cx);
+        let level = self.level(&cx);
         self.scopes.set(&mut cx, self.scopes.copy(&cx).tail(&cx));
         if level.brands.len(&cx) != 0usize {
             self.allowed.set(&mut cx, Option::None);
@@ -1709,8 +1709,8 @@ impl Body['k] {
         // a foreach binder as written names the binder of its own `foreach`
         let sub: ArenaMap[Str['k], Type['k], 'k] = ArenaMap::new(&mut cx);
         self.open_binders.copy(&cx).each(&mut cx, |&mut cx, b: Str['k]| {
-            if !made_from(&mut cx, b).is_empty() {
-                sub.insert(&mut cx, made_from(&mut cx, b), C::named(b, ArenaVec::new(&mut cx)));
+            if !made_from(&cx, b).is_empty() {
+                sub.insert(&mut cx, made_from(&cx, b), C::named(b, ArenaVec::new(&mut cx)));
             }
         });
         i = 0usize;
@@ -1718,7 +1718,7 @@ impl Body['k] {
             sub.insert(&mut cx, names.at(&cx, i), brands.at(&cx, names.at(&cx, i)));
             i = i + 1usize;
         }
-        subst(&mut cx, self.inf.copy(&cx).sigs.got(&mut cx, self.inf.copy(&cx).sigs.ty(&mut cx, type_expr, scope)), sub, self.inf.copy(&cx).counter)
+        subst(&mut cx, self.inf.copy(&cx).sigs.got(&cx, self.inf.copy(&cx).sigs.ty(&mut cx, type_expr, scope)), sub, self.inf.copy(&cx).counter)
     }
 
     fn opt_type(self, &mut cx: Domain!['k], t: Option[S::Type['k]]) -> Option[Type['k]] {
@@ -1760,16 +1760,16 @@ impl Body['k] {
                     Some(t) => t,
                     None => got,
                 }, l.pos, l.mutable);
-                is_never(&mut cx, got)
+                is_never(&cx, got)
             },
             Const(c) => {
-                let value = self.inf.copy(&cx).sigs.got(&mut cx, self.inf.copy(&cx).sigs.typed(&mut cx, c.name, c.value, self.core_type(&mut cx, c.ty), self.home));
-                self.results(&mut cx).folded.insert(&mut cx, c.id, value);
+                let value = self.inf.copy(&cx).sigs.got(&cx, self.inf.copy(&cx).sigs.typed(&mut cx, c.name, c.value, self.core_type(&mut cx, c.ty), self.home));
+                self.results(&cx).folded.insert(&mut cx, c.id, value);
                 let ty = match const_type(&mut cx, value) {
                     Some(t) => t,
-                    None => self.fails(&mut cx, "internal error: an untyped local constant", c.pos),
+                    None => self.fails(&cx, "internal error: an untyped local constant", c.pos),
                 };
-                self.results(&mut cx).binders.insert(&mut cx, c.id, self.bind(&mut cx, c.name, ty, false, Option::None).id);
+                self.results(&cx).binders.insert(&mut cx, c.id, self.bind(&mut cx, c.name, ty, false, Option::None).id);
                 false
             },
             Assign(a) => {
@@ -1777,7 +1777,7 @@ impl Body['k] {
                 let unit = self.check(&mut cx, a.value, Option::Some.(target));
                 false
             },
-            Expr(n) => is_never(&mut cx, self.expr(&mut cx, n.value)),
+            Expr(n) => is_never(&cx, self.expr(&mut cx, n.value)),
         }
     }
 
@@ -1791,7 +1791,7 @@ impl Body['k] {
         };
         let (binders, body) = match opened {
             Some(pair) => pair,
-            None => self.fail(&mut cx, Buffer!::new().put(form).put(" opens ").write(&cx, counted(&mut cx, l.brands.len(&cx), "brand")).put(" of ").write(&cx, self.shown(&mut cx, zonk(&mut cx, package))).save(&mut cx), l.pos),
+            None => self.fail(&cx, Buffer!::new().put(form).put(" opens ").put(counted(l.brands.len(&cx), "brand")).put(" of ").write(&cx, self.shown(&mut cx, zonk(&mut cx, package))), l.pos),
         };
         let names: ArenaVec[Str['k], 'k] = ArenaVec::new(&mut cx);
         let distinct: ArenaSet[Str['k], 'k] = ArenaSet::new(&mut cx);
@@ -1803,19 +1803,19 @@ impl Body['k] {
             i = i + 1usize;
         }
         if distinct.len(&cx) != names.len(&cx) {
-            self.fails(&mut cx, "an existential opening repeats a brand name", l.pos);
+            self.fails(&cx, "an existential opening repeats a brand name", l.pos);
         }
         let opened_before = self.brand_sub(&mut cx);
         i = 0usize;
         while i < names.len(&cx) {
             let name = names.at(&cx, i);
             if name.is(&cx, "static") || opened_before.contains(&cx, name) || self.params.any(&mut cx, |&mut cx, p: Param['k]| is_brand(p.kind) && p.name.eq(&cx, name)) {
-                self.fail(&mut cx, f"{form} '{name} reuses a brand already in scope".write(&cx, Buffer!::new()).save(&mut cx), l.pos);
+                self.fail(&cx, f"{form} '{name} reuses a brand already in scope".write(&cx, Buffer!::new()), l.pos);
             }
             i = i + 1usize;
         }
         let labels: ArenaVec[Str['k], 'k] = ArenaVec::new(&mut cx);
-        let level = self.level(&mut cx);
+        let level = self.level(&cx);
         let sub: ArenaMap[Str['k], Type['k], 'k] = ArenaMap::new(&mut cx);
         i = 0usize;
         while i < names.len(&cx) {
@@ -1829,7 +1829,7 @@ impl Body['k] {
             sub.insert(&mut cx, binders.at(&cx, i), Type::Skolem.(label));
             i = i + 1usize;
         }
-        self.results(&mut cx).opened.insert(&mut cx, l.id, labels);
+        self.results(&cx).opened.insert(&mut cx, l.id, labels);
         let payload = subst(&mut cx, body, sub, self.inf.copy(&cx).counter);
         let unit = match l.ty {
             Some(t) => self.unify_at(&mut cx, payload, self.core_type(&mut cx, t), l.pos),
@@ -1843,7 +1843,7 @@ impl Body['k] {
         let id = S::pattern_id(p);
         self.annotate(&mut cx, id, ty, Option::None, pos);
         match p {
-            Bind(n) => { self.results(&mut cx).binders.insert(&mut cx, n.id, self.bind(&mut cx, n.value, ty, mutable, Option::None).id); },
+            Bind(n) => { self.results(&cx).binders.insert(&mut cx, n.id, self.bind(&mut cx, n.value, ty, mutable, Option::None).id); },
             Wild(_id) => (),
             Tuple(n) => self.elements_pattern(&mut cx, false, n.value, ty, pos, mutable),
             Array(n) => self.elements_pattern(&mut cx, true, n.value, ty, pos, mutable),
@@ -1864,7 +1864,7 @@ impl Body['k] {
                     i = i + 1usize;
                 }
                 let unit = match ps.rest {
-                    Some(rest) => { self.results(&mut cx).rest_ids.insert(&mut cx, ps.id, self.bind(&mut cx, rest, C::unit(&mut cx), false, Option::Some.(bundle)).id); },
+                    Some(rest) => { self.results(&cx).rest_ids.insert(&mut cx, ps.id, self.bind(&mut cx, rest, C::unit(&mut cx), false, Option::Some.(bundle)).id); },
                     None => (),
                 };
             },
@@ -1916,7 +1916,7 @@ impl Body['k] {
             }
         };
         if !fits {
-            self.fail(&mut cx, Buffer!::new().put("pattern does not match ").write(&cx, self.shown(&mut cx, zonk(&mut cx, e.ty))).save(&mut cx), pos);
+            self.fail(&cx, Buffer!::new().put("pattern does not match ").write(&cx, self.shown(&mut cx, zonk(&mut cx, e.ty))), pos);
         }
         let mut i = 0usize;
         while i < actual.len(&cx) {
@@ -1929,7 +1929,7 @@ impl Body['k] {
         self.require_visible_shape(&mut cx, f.ty, pos);
         let fields = match self.shape(&mut cx, f.ty, pos) {
             Struct(fields) => fields,
-            _ => self.fail(&mut cx, Buffer!::new().put("a struct pattern needs a struct, not ").write(&cx, self.shown(&mut cx, zonk(&mut cx, f.ty))).save(&mut cx), pos),
+            _ => self.fail(&cx, Buffer!::new().put("a struct pattern needs a struct, not ").write(&cx, self.shown(&mut cx, zonk(&mut cx, f.ty))), pos),
         };
         let by_name: ArenaMap[Str['k], Type['k], 'k] = ArenaMap::new(&mut cx);
         let mut i = 0usize;
@@ -1943,7 +1943,7 @@ impl Body['k] {
             let name = names.at(&cx, i);
             let have = match by_name.get(&cx, name) {
                 Some(t) => t,
-                None => self.fail(&mut cx, Buffer!::new().put("no field ").write(&cx, name).save(&mut cx), pos),
+                None => self.fail(&cx, Buffer!::new().put("no field ").write(&cx, name), pos),
             };
             self.unify_at(&mut cx, f.metas.at(&cx, name), have, pos);
             i = i + 1usize;
@@ -1977,8 +1977,8 @@ impl Body['k] {
                 None => {
                     let unit = self.apply(&mut cx, ArenaVec::one(&mut cx, (n.cond.copy(&cx), Pat::Bool)), Pat::Unit, n.pos);
                     let then = self.expr(&mut cx, Expr::Block.(n.then));
-                    if !is_never(&mut cx, then) && !unify(&mut cx, then, unit, false, self.inf.copy(&cx).counter) {
-                        self.fail(&mut cx, Buffer!::new().put("an `if` without `else` has type (), but its block has type ").write(&cx, self.shown(&mut cx, zonk(&mut cx, then))).save(&mut cx), n.pos);
+                    if !is_never(&cx, then) && !unify(&mut cx, then, unit, false, self.inf.copy(&cx).counter) {
+                        self.fail(&cx, Buffer!::new().put("an `if` without `else` has type (), but its block has type ").write(&cx, self.shown(&mut cx, zonk(&mut cx, then))), n.pos);
                     }
                     self.solve(&mut cx);
                     unit
@@ -1990,12 +1990,12 @@ impl Body['k] {
                 },
             },
             Binop(b) => self.expr_binop(&mut cx, b),
-            Unary(u) => if is_lend(&mut cx, u.op) {
+            Unary(u) => if is_lend(&cx, u.op) {
                 self.expr_unary(&mut cx, u)
             } else {
                 let result = self.apply(&mut cx, ArenaVec::one(&mut cx, (u.operand.copy(&cx), if u.op.is(&cx, "*") { Pat::PtrT } else { Pat::T })), Pat::T, u.pos);
                 if u.op.is(&cx, "-") || u.op.is(&cx, "!") {
-                    self.require_primitive(&mut cx, u.op, self.type_of(&mut cx, S::expr_id(u.operand.copy(&cx))), u.pos, true);
+                    self.require_primitive(&mut cx, u.op, self.type_of(&cx, S::expr_id(u.operand.copy(&cx))), u.pos, true);
                 }
                 result
             },
@@ -2048,7 +2048,7 @@ impl Body['k] {
 
     // Primitive applicability waits for inference, without unfolding nominal types.
     fn require_primitive(self, &mut cx: Domain!['k], op: Str['k], operand: Type['k], pos: Pos, unary: bool) {
-        if is_never(&mut cx, operand) {
+        if is_never(&cx, operand) {
             // No operand value reaches this operation.
             return;
         }
@@ -2058,7 +2058,7 @@ impl Body['k] {
     fn primitive(self, &mut cx: Domain!['k], op: Str['k], operand: Type['k], unary: bool, pos: Pos) {
         let ty = zonk(&mut cx, operand);
         let (prim, integer, numeric, boolean) = match ty {
-            Prim(name) => (true, C::is_integer(&mut cx, name), C::is_integer(&mut cx, name) || C::is_float(&mut cx, name), name.is(&cx, "bool")),
+            Prim(name) => (true, C::is_integer(&cx, name), C::is_integer(&cx, name) || C::is_float(&cx, name), name.is(&cx, "bool")),
             _ => (false, false, false, false),
         };
         let pointer = match ty {
@@ -2076,7 +2076,7 @@ impl Body['k] {
             numeric
         };
         if !valid {
-            self.fail(&mut cx, Buffer!::new().put("operator ").write(&cx, op).put(" is not defined for ").write(&cx, self.shown(&mut cx, ty)).save(&mut cx), pos);
+            self.fail(&cx, Buffer!::new().put("operator ").write(&cx, op).put(" is not defined for ").write(&cx, self.shown(&mut cx, ty)), pos);
         }
     }
 
@@ -2133,14 +2133,14 @@ impl Body['k] {
         let right = b.right.copy(&cx);
         let common = self.binop_operand(&mut cx, self.expr(&mut cx, right), shared, b.pos);
         if !short {
-            let operand = if is_never(&mut cx, left) { self.type_of(&mut cx, S::expr_id(right)) } else { left };
+            let operand = if is_never(&cx, left) { self.type_of(&cx, S::expr_id(right)) } else { left };
             self.require_primitive(&mut cx, b.op, operand, b.pos, false);
         }
-        if !short && is_comparison(&mut cx, b.op) { C::bool_type(&mut cx) } else { common.unwrap_or(Type::Never) }
+        if !short && is_comparison(&cx, b.op) { C::bool_type(&mut cx) } else { common.unwrap_or(Type::Never) }
     }
 
     fn binop_operand(self, &mut cx: Domain!['k], operand: Type['k], expected: Option[Type['k]], pos: Pos) -> Option[Type['k]] {
-        if is_never(&mut cx, operand) {
+        if is_never(&cx, operand) {
             return expected;
         }
         let want = match expected {
@@ -2159,7 +2159,7 @@ impl Body['k] {
             let (child, p) = premises.at(&cx, i);
             let got = self.expr(&mut cx, child);
             // a child that diverges fits anywhere
-            if !is_never(&mut cx, got) {
+            if !is_never(&cx, got) {
                 self.unify_at(&mut cx, got, self.pat_type(&mut cx, p, t), pos);
             }
             i = i + 1usize;
@@ -2209,9 +2209,9 @@ impl Body['k] {
             let unit = match f.parts.at(&cx, i) {
                 Expr(part) => {
                     let (lent, operand) = match part {
-                        Unary(u) => if is_lend(&mut cx, u.op) {
+                        Unary(u) => if is_lend(&cx, u.op) {
                             if u.op.is(&cx, "&mut") {
-                                self.fails(&mut cx, "an f-string lends what it formats shared: {&x}", u.pos);
+                                self.fails(&cx, "an f-string lends what it formats shared: {&x}", u.pos);
                             }
                             (true, u.operand.copy(&cx))
                         } else {
@@ -2238,15 +2238,15 @@ impl Body['k] {
             Unary(u) => if u.op.is(&cx, "&") && self.is_place(&mut cx, u.operand.copy(&cx)) {
                 u.operand.copy(&cx)
             } else {
-                self.fails(&mut cx, "write lends its context shared first: .write(&cx, out)", S::expr_pos(lent))
+                self.fails(&cx, "write lends its context shared first: .write(&cx, out)", S::expr_pos(lent))
             },
-            _ => self.fails(&mut cx, "write lends its context shared first: .write(&cx, out)", S::expr_pos(lent)),
+            _ => self.fails(&cx, "write lends its context shared first: .write(&cx, out)", S::expr_pos(lent)),
         };
         let context = self.place_type(&mut cx, place, false, Str::from_static(&mut cx, "&"));
         let out = self.expr(&mut cx, c.args.at(&cx, 1usize));
         self.require(&mut cx, self.library(&mut cx, "Writer"), ArenaVec::one(&mut cx, out), c.pos);
         let unit = self.record(&mut cx, f.id, f.pos, self.expr_fstring(&mut cx, f, out, context));
-        self.results(&mut cx).calls.insert(&mut cx, c.id, Callee::FStringWrite.(f, Option::Some.(place)));
+        self.results(&cx).calls.insert(&mut cx, c.id, Callee::FStringWrite.(f, Option::Some.(place)));
         out
     }
 
@@ -2255,29 +2255,29 @@ impl Body['k] {
         let unit = match r {
             Some(r) => match r {
                 Local(name) => {
-                    if has_args(&mut cx, p) {
-                        self.fails(&mut cx, "explicit type arguments on local values are not supported; specialize the named function before binding", p.pos);
+                    if has_args(&cx, p) {
+                        self.fails(&cx, "explicit type arguments on local values are not supported; specialize the named function before binding", p.pos);
                     }
                     let local = match self.lookup(&mut cx, name, p.pos) {
                         Some(l) => l,
-                        None => self.fail(&mut cx, Buffer!::new().put("unknown local ").write(&cx, name).save(&mut cx), p.pos),
+                        None => self.fail(&cx, Buffer!::new().put("unknown local ").write(&cx, name), p.pos),
                     };
                     if local.rest.is_some() {
-                        self.fail(&mut cx, Buffer!::new().write(&cx, name).put(" is a ..rest bundle, not a value").save(&mut cx), p.pos);
+                        self.fail(&cx, Buffer!::new().write(&cx, name).put(" is a ..rest bundle, not a value"), p.pos);
                     }
-                    self.results(&mut cx).binders.insert(&mut cx, p.id, local.id);
+                    self.results(&cx).binders.insert(&mut cx, p.id, local.id);
                     return local.ty;
                 },
                 Decl(decl) => {
                     if decl.kind.is(&cx, "const") {
-                        if has_args(&mut cx, p) {
-                            self.fails(&mut cx, "constant paths take no type arguments", p.pos);
+                        if has_args(&cx, p) {
+                            self.fails(&cx, "constant paths take no type arguments", p.pos);
                         }
-                        let value = self.inf.copy(&cx).sigs.got(&mut cx, self.inf.copy(&cx).sigs.const_decl(&mut cx, decl));
-                        self.results(&mut cx).folded.insert(&mut cx, p.id, value);
+                        let value = self.inf.copy(&cx).sigs.got(&cx, self.inf.copy(&cx).sigs.const_decl(&mut cx, decl));
+                        self.results(&cx).folded.insert(&mut cx, p.id, value);
                         let ty = match const_type(&mut cx, value) {
                             Some(t) => t,
-                            None => self.fails(&mut cx, "internal error: an untyped constant", p.pos),
+                            None => self.fails(&cx, "internal error: an untyped constant", p.pos),
                         };
                         return ty;
                     }
@@ -2290,14 +2290,14 @@ impl Body['k] {
             },
             None => (),
         };
-        self.fail(&mut cx, Buffer!::new().write(&cx, p.names(&mut cx).join(&mut cx, "::")).put(" is not a value").save(&mut cx), p.pos)
+        self.fail(&cx, Buffer!::new().write(&cx, p.names(&mut cx).join(&mut cx, "::")).put(" is not a value"), p.pos)
     }
 
     // A named function keeps its declared parameter modes and result type. A function value quantifies
     // nothing: every parameter, brands included, is instantiated at the occurrence, written or inferred
     // from how the value is used.
     fn function_value(self, &mut cx: Domain!['k], p: S::Path['k], sig: Sig['k]) -> Type['k] {
-        let sub = self.instantiate_at(&mut cx, sig.params, last_name(&mut cx, p), p.pos);
+        let sub = self.instantiate_at(&mut cx, sig.params, last_name(&cx, p), p.pos);
         self.explicit_args(&mut cx, p, sig, sub);
         self.annotate_call(&mut cx, p.id, Callee::Fn.(FnCall.{ sig, sub, receiver: Option::None }));
         self.require_signature(&mut cx, sig, sub, p.pos);
@@ -2317,7 +2317,7 @@ impl Body['k] {
         let mut index = 0usize;
         while index + 1usize < count {
             if !segments.at(&cx, index).args.is_empty(&cx) && !(index + 2usize == count && impl_block.is_some()) {
-                self.fails(&mut cx, "function type arguments cannot appear on a namespace", path.pos);
+                self.fails(&cx, "function type arguments cannot appear on a namespace", path.pos);
             }
             index = index + 1usize;
         }
@@ -2347,7 +2347,7 @@ impl Body['k] {
             } else if outer.len(&cx) == own.len(&cx) {
                 outer
             } else {
-                self.fail(&mut cx, Buffer!::new().write(&cx, segments.at(&cx, count - 1usize).name).put(" takes ").write(&cx, counted(&mut cx, mine.len(&cx), "type argument")).save(&mut cx), path.pos)
+                self.fail(&cx, Buffer!::new().write(&cx, segments.at(&cx, count - 1usize).name).put(" takes ").put(counted(mine.len(&cx), "type argument")), path.pos)
             };
             i = 0usize;
             while i < params.len(&cx) {
@@ -2366,11 +2366,11 @@ impl Body['k] {
         if count >= 2usize && !segments.at(&cx, count - 2usize).args.is_empty(&cx) {
             let unit = match impl_block {
                 Some(b) => {
-                    let (_params, _premises, scope) = self.inf.copy(&cx).sigs.got(&mut cx, self.inf.copy(&cx).sigs.quantifier(&mut cx, b.quantifier, new_scope(&mut cx)));
-                    let target = self.inf.copy(&cx).sigs.got(&mut cx, self.inf.copy(&cx).sigs.ty(&mut cx, b.ty, scope));
+                    let (_params, _premises, scope) = self.inf.copy(&cx).sigs.got(&cx, self.inf.copy(&cx).sigs.quantifier(&mut cx, b.quantifier, new_scope(&mut cx)));
+                    let target = self.inf.copy(&cx).sigs.got(&cx, self.inf.copy(&cx).sigs.ty(&mut cx, b.ty, scope));
                     let (name, args) = match target {
                         Named(name, args) => (name, args),
-                        _ => self.fails(&mut cx, "type arguments on a method path need a named impl target", path.pos),
+                        _ => self.fails(&cx, "type arguments on a method path need a named impl target", path.pos),
                     };
                     let names = path.names(&mut cx);
                     let same = match self.inf.copy(&cx).r.need(&mut cx, self.home, names.slice(&mut cx, 0usize, names.len(&cx) - 1usize), path.pos) {
@@ -2378,11 +2378,11 @@ impl Body['k] {
                         _ => false,
                     };
                     if !same {
-                        self.fails(&mut cx, "method type arguments belong on the impl type, not a namespace", path.pos);
+                        self.fails(&cx, "method type arguments belong on the impl type, not a namespace", path.pos);
                     }
                     let written = segments.at(&cx, count - 2usize).args;
                     if written.len(&cx) != args.len(&cx) {
-                        self.fail(&mut cx, Buffer!::new().put("the impl type qualifier takes ").write(&cx, counted(&mut cx, args.len(&cx), "type argument")).save(&mut cx), path.pos);
+                        self.fail(&cx, Buffer!::new().put("the impl type qualifier takes ").put(counted(args.len(&cx), "type argument")), path.pos);
                     }
                     let given: ArenaVec[Type['k], 'k] = ArenaVec::new(&mut cx);
                     let mut i = 0usize;
@@ -2409,7 +2409,7 @@ impl Body['k] {
                 None => false,
             };
             if !path.segments.at(&cx, i).args.is_empty(&cx) && !at_owner {
-                self.fail(&mut cx, f"type arguments belong on {declaration.name}, not a namespace or member".write(&cx, Buffer!::new()).save(&mut cx), path.pos);
+                self.fail(&cx, f"type arguments belong on {declaration.name}, not a namespace or member".write(&cx, Buffer!::new()), path.pos);
             }
             i = i + 1usize;
         }
@@ -2424,7 +2424,7 @@ impl Body['k] {
                 _ => false,
             };
             if !same {
-                self.fail(&mut cx, f"type arguments belong on {declaration.name}, not a namespace".write(&cx, Buffer!::new()).save(&mut cx), path.pos);
+                self.fail(&cx, f"type arguments belong on {declaration.name}, not a namespace".write(&cx, Buffer!::new()), path.pos);
             }
         }
         written
@@ -2436,7 +2436,7 @@ impl Body['k] {
         let td = self.inf.copy(&cx).sigs.types.at(&cx, self.inf.copy(&cx).sigs.name(&mut cx, decl));
         self.require_visible_shape(&mut cx, C::named(td.name, ArenaVec::new(&mut cx)), pos);
         if written.len(&cx) > td.params.len(&cx) {
-            self.fail(&mut cx, Buffer!::new().write(&cx, td.name).put(" accepts at most ").write(&cx, counted(&mut cx, td.params.len(&cx), "type argument")).put(", got ").put(written.len(&cx)).save(&mut cx), pos);
+            self.fail(&cx, Buffer!::new().write(&cx, td.name).put(" accepts at most ").put(counted(td.params.len(&cx), "type argument")).put(", got ").put(written.len(&cx)), pos);
         }
         let sub = self.instantiate_at(&mut cx, td.params, surface(&mut cx, ArenaVec::new(&mut cx), ArenaVec::one(&mut cx, td.name), ArenaMap::new(&mut cx)).name(&mut cx, td.name), pos);
         let mut i = 0usize;
@@ -2469,13 +2469,13 @@ impl Body['k] {
             },
             _ => (),
         };
-        self.fail(&mut cx, Buffer!::new().write(&cx, self.shown(&mut cx, zonk(&mut cx, ty))).put(" has no variant ").write(&cx, name).save(&mut cx), at)
+        self.fail(&cx, Buffer!::new().write(&cx, self.shown(&mut cx, zonk(&mut cx, ty))).put(" has no variant ").write(&cx, name), at)
     }
 
     fn payload_of(self, &mut cx: Domain!['k], td: TypeDecl['k], name: Str['k], sub: ArenaMap[Str['k], Type['k], 'k]) -> Type['k] {
         let variants = match td.body {
             Enum(variants) => variants,
-            _ => self.fails(&mut cx, "internal error: a variant of a type that is not an enum", no_pos()),
+            _ => self.fails(&cx, "internal error: a variant of a type that is not an enum", no_pos()),
         };
         let mut i = 0usize;
         while i < variants.len(&cx) {
@@ -2484,16 +2484,16 @@ impl Body['k] {
             }
             i = i + 1usize;
         }
-        self.fails(&mut cx, "internal error: an unknown variant", no_pos())
+        self.fails(&cx, "internal error: an unknown variant", no_pos())
     }
 
     fn variant(self, &mut cx: Domain!['k], path: S::Path['k], enum_decl: Decl['k], name: Str['k], payload_args: Option[ArenaVec[Expr['k], 'k]]) -> Type['k] {
         let (td, sub, result) = self.construct(&mut cx, path.pos, enum_decl, self.path_arguments(&mut cx, path, enum_decl, true));
         let payload = self.payload_of(&mut cx, td, name, sub);
-        self.results(&mut cx).calls.insert(&mut cx, path.id, Callee::Variant.(name));
+        self.results(&cx).calls.insert(&mut cx, path.id, Callee::Variant.(name));
         let unit = match payload_args {
             None => if !C::same(&cx, payload, C::unit(&mut cx)) {
-                self.fail(&mut cx, f"variant {name} carries a payload".write(&cx, Buffer!::new()).save(&mut cx), path.pos);
+                self.fail(&cx, f"variant {name} carries a payload".write(&cx, Buffer!::new()), path.pos);
             },
             Some(args) => if args.len(&cx) == 1usize {
                 let unit = self.check(&mut cx, args.at(&cx, 0usize), Option::Some.(payload));
@@ -2510,7 +2510,7 @@ impl Body['k] {
                             i = i + 1usize;
                         }
                     },
-                    None => self.fail(&mut cx, f"variant {name} takes one payload".write(&cx, Buffer!::new()).save(&mut cx), path.pos),
+                    None => self.fail(&cx, f"variant {name} takes one payload".write(&cx, Buffer!::new()), path.pos),
                 }
             },
         };
@@ -2519,7 +2519,7 @@ impl Body['k] {
 
     fn expr_array(self, &mut cx: Domain!['k], a: S::ArrayLit['k]) -> Type['k] {
         if a.elems.is_empty(&cx) {
-            self.fails(&mut cx, "an array has at least one element", a.pos);
+            self.fails(&cx, "an array has at least one element", a.pos);
         }
         let elem = new_meta(&mut cx);
         let mut i = 0usize;
@@ -2540,14 +2540,14 @@ impl Body['k] {
         let decl = match self.inf.copy(&cx).r.refs.get(&cx, s.path.id) {
             Some(r) => match r {
                 Decl(d) => d,
-                _ => self.fails(&mut cx, "internal error: a struct literal of something other than a struct", s.pos),
+                _ => self.fails(&cx, "internal error: a struct literal of something other than a struct", s.pos),
             },
-            None => self.fails(&mut cx, "internal error: an unresolved struct literal", s.pos),
+            None => self.fails(&cx, "internal error: an unresolved struct literal", s.pos),
         };
         let (td, sub, result) = self.construct(&mut cx, s.pos, decl, self.path_arguments(&mut cx, s.path, decl, false));
         let members = match td.body {
             Struct(members) => members,
-            _ => self.fails(&mut cx, "internal error: a struct literal of something other than a struct", s.pos),
+            _ => self.fails(&cx, "internal error: a struct literal of something other than a struct", s.pos),
         };
         let fields: ArenaMap[Str['k], Type['k], 'k] = ArenaMap::new(&mut cx);
         let mut i = 0usize;
@@ -2557,12 +2557,12 @@ impl Body['k] {
         }
         let given: ArenaSet[Str['k], 'k] = ArenaSet::new(&mut cx);
         let field_ids: ArenaMap[Str['k], u32, 'k] = ArenaMap::new(&mut cx);
-        self.results(&mut cx).field_ids.insert(&mut cx, s.id, field_ids);
+        self.results(&cx).field_ids.insert(&mut cx, s.id, field_ids);
         i = 0usize;
         while i < s.fields.len(&cx) {
             let f = s.fields.at(&cx, i);
             if !fields.contains(&cx, f.name) || given.contains(&cx, f.name) {
-                self.fail(&mut cx, f"field {f.name} is unknown or given twice".write(&cx, Buffer!::new()).save(&mut cx), s.pos);
+                self.fail(&cx, f"field {f.name} is unknown or given twice".write(&cx, Buffer!::new()), s.pos);
             }
             given.insert(&mut cx, f.name);
             let unit = match f.value {
@@ -2572,7 +2572,7 @@ impl Body['k] {
                 None => {
                     let local = match self.lookup(&mut cx, f.name, s.pos) {
                         Some(l) => l,
-                        None => self.fail(&mut cx, Buffer!::new().put("unknown local ").write(&cx, f.name).save(&mut cx), s.pos),
+                        None => self.fail(&cx, Buffer!::new().put("unknown local ").write(&cx, f.name), s.pos),
                     };
                     field_ids.insert(&mut cx, f.name, local.id);
                     self.unify_at(&mut cx, local.ty, fields.at(&cx, f.name), s.pos);
@@ -2585,12 +2585,12 @@ impl Body['k] {
                 let bundle = match self.lookup(&mut cx, spread, s.pos) {
                     Some(rest) => match rest.rest {
                         Some(b) => {
-                            self.results(&mut cx).spread_ids.insert(&mut cx, s.id, rest.id);
+                            self.results(&cx).spread_ids.insert(&mut cx, s.id, rest.id);
                             b
                         },
-                        None => self.fail(&mut cx, Buffer!::new().write(&cx, spread).put(" is not a ..rest bundle").save(&mut cx), s.pos),
+                        None => self.fail(&cx, Buffer!::new().write(&cx, spread).put(" is not a ..rest bundle"), s.pos),
                     },
-                    None => self.fail(&mut cx, Buffer!::new().write(&cx, spread).put(" is not a ..rest bundle").save(&mut cx), s.pos),
+                    None => self.fail(&cx, Buffer!::new().write(&cx, spread).put(" is not a ..rest bundle"), s.pos),
                 };
                 self.wait(&mut cx, Ready::Filled.(bundle), Action::Spread.(Spread.{ spread, fields, given, bundle }), s.pos);
             },
@@ -2605,8 +2605,8 @@ impl Body['k] {
                     i = i + 1usize;
                 }
                 missing.sort_by(&mut cx, |&mut cx, a, b| a.cmp(&cx, b));
-                self.fail(&mut cx, Buffer!::new().put(if missing.len(&cx) > 1usize { "missing fields " } else { "missing field " })
-                    .write(&cx, listed(&mut cx, missing)).save(&mut cx), s.pos);
+                self.fail(&cx, Buffer!::new().put(if missing.len(&cx) > 1usize { "missing fields " } else { "missing field " })
+                    .write(&cx, listed(&mut cx, missing)), s.pos);
             },
         };
         result
@@ -2619,19 +2619,19 @@ impl Body['k] {
         };
         let operand = match target {
             Some(t) => t,
-            None => self.fails(&mut cx, "a for loop lends its iterator: `for x in &mut it`", f.pos),
+            None => self.fails(&cx, "a for loop lends its iterator: `for x in &mut it`", f.pos),
         };
         let it = self.place_type(&mut cx, operand, false, Str::from_static(&mut cx, "&mut"));
         let item = new_meta(&mut cx);
         let next = TraitCall.{ trait_name: self.library(&mut cx, "Iterator"), method: Str::from_static(&mut cx, "next"), targs: ArenaVec::two(&mut cx, it, item), receiver: Option::None };
-        self.results(&mut cx).next_calls.insert(&mut cx, f.id, next);
+        self.results(&cx).next_calls.insert(&mut cx, f.id, next);
         self.require(&mut cx, next.trait_name, next.targs, f.pos);
         let option = C::named(self.library(&mut cx, "Option"), ArenaVec::one(&mut cx, item));
-        self.results(&mut cx).options.insert(&mut cx, f.id, option);
+        self.results(&cx).options.insert(&mut cx, f.id, option);
         self.loops_to_finish.push(&mut cx, f.id);
         self.require_visible_shape(&mut cx, option, f.pos);
         self.enter(&mut cx);
-        self.results(&mut cx).binders.insert(&mut cx, f.id, self.bind(&mut cx, f.name, item, false, Option::None).id);
+        self.results(&cx).binders.insert(&mut cx, f.id, self.bind(&mut cx, f.name, item, false, Option::None).id);
         let unit = self.check(&mut cx, Expr::Block.(f.body), Option::Some.(C::unit(&mut cx)));
         self.leave(&mut cx);
         C::unit(&mut cx)
@@ -2640,7 +2640,7 @@ impl Body['k] {
     fn expr_match(self, &mut cx: Domain!['k], m: S::Match['k]) -> Type['k] {
         let scrutinee = m.scrutinee.copy(&cx);
         let place = match scrutinee {
-            Unary(u) => if is_lend(&mut cx, u.op) && self.is_place(&mut cx, u.operand.copy(&cx)) { Option::Some.((u.operand.copy(&cx), u.op)) } else { Option::None },
+            Unary(u) => if is_lend(&cx, u.op) && self.is_place(&mut cx, u.operand.copy(&cx)) { Option::Some.((u.operand.copy(&cx), u.op)) } else { Option::None },
             _ => Option::None,
         };
         let lent = place.is_some();
@@ -2651,7 +2651,7 @@ impl Body['k] {
             },
             None => false,
         };
-        self.results(&mut cx).lent.insert(&mut cx, m.id, lent);
+        self.results(&cx).lent.insert(&mut cx, m.id, lent);
         let ty = match place {
             Some(pair) => {
                 let (p, op) = pair;
@@ -2695,7 +2695,7 @@ impl Body['k] {
         };
         let path = match c.path {
             Some(p) => p,
-            None => self.fails(&mut cx, "internal error: a variant case without a path", pos),
+            None => self.fails(&cx, "internal error: a variant case without a path", pos),
         };
         let (name, payload) = match self.inf.copy(&cx).r.refs.get(&cx, path.id) {
             Some(r) => match r {
@@ -2704,7 +2704,7 @@ impl Body['k] {
                     self.unify_at(&mut cx, scrutinee, ty, pos);
                     (name, self.payload_of(&mut cx, td, name, sub))
                 },
-                _ => self.fails(&mut cx, "internal error: a variant case that names no variant", pos),
+                _ => self.fails(&cx, "internal error: a variant case that names no variant", pos),
             },
             // a bare label: a variant of the scrutinee's sum
             None => {
@@ -2713,15 +2713,15 @@ impl Body['k] {
             },
         };
         self.annotate(&mut cx, c.id, payload, Option::None, c.pos);
-        self.results(&mut cx).case_labels.insert(&mut cx, c.id, name);
+        self.results(&cx).case_labels.insert(&mut cx, c.id, name);
         let ids: ArenaVec[Option[u32], 'k] = ArenaVec::new(&mut cx);
-        self.results(&mut cx).case_binders.insert(&mut cx, c.id, ids);
+        self.results(&cx).case_binders.insert(&mut cx, c.id, ids);
         let binders = match c.binders {
             Some(b) => b,
             None => return,
         };
         if !alone {
-            self.fails(&mut cx, "a grouped arm binds no payload", pos);
+            self.fails(&cx, "a grouped arm binds no payload", pos);
         }
         let types = if binders.len(&cx) == 1usize {
             ArenaVec::one(&mut cx, payload)
@@ -2730,9 +2730,9 @@ impl Body['k] {
                 Tuple(elems) => if elems.len(&cx) == binders.len(&cx) {
                     elems
                 } else {
-                    self.fail(&mut cx, Buffer!::new().put("variant ").write(&cx, name).put(" does not carry ").write(&cx, counted(&mut cx, binders.len(&cx), "value")).save(&mut cx), pos)
+                    self.fail(&cx, Buffer!::new().put("variant ").write(&cx, name).put(" does not carry ").put(counted(binders.len(&cx), "value")), pos)
                 },
-                _ => self.fail(&mut cx, Buffer!::new().put("variant ").write(&cx, name).put(" does not carry ").write(&cx, counted(&mut cx, binders.len(&cx), "value")).save(&mut cx), pos),
+                _ => self.fail(&cx, Buffer!::new().put("variant ").write(&cx, name).put(" does not carry ").put(counted(binders.len(&cx), "value")), pos),
             }
         };
         let mut i = 0usize;
@@ -2794,13 +2794,13 @@ impl Body['k] {
             ids.push(&mut cx, self.bind(&mut cx, p.name, params.at(&cx, i), p.lend.is(&cx, "&mut"), Option::None).id);
             i = i + 1usize;
         }
-        self.results(&mut cx).param_ids.insert(&mut cx, c.id, ids);
+        self.results(&cx).param_ids.insert(&mut cx, c.id, ids);
         self.returns.push(&mut cx, ret);
         let unit = self.check(&mut cx, c.body.copy(&cx), Option::Some.(ret));
         let unit = self.returns.pop(&mut cx);
         self.leave(&mut cx);
         let unit = self.frames.pop(&mut cx);
-        self.results(&mut cx).captures.insert(&mut cx, c.id, self.captures(&mut cx, frame));
+        self.results(&cx).captures.insert(&mut cx, c.id, self.captures(&mut cx, frame));
         let env_types: ArenaVec[Type['k], 'k] = ArenaVec::new(&mut cx);
         i = 0usize;
         while i < frame.locals.len(&cx) {
@@ -2829,7 +2829,7 @@ impl Body['k] {
                 k = k + 1usize;
             }
             if !known {
-                self.fail(&mut cx, f"pack brand {name} is not in scope".write(&cx, Buffer!::new()).save(&mut cx), p.pos);
+                self.fail(&cx, f"pack brand {name} is not in scope".write(&cx, Buffer!::new()), p.pos);
             }
             i = i + 1usize;
         }
@@ -2844,7 +2844,7 @@ impl Body['k] {
             });
             i = i + 1usize;
         }
-        self.results(&mut cx).witnesses.insert(&mut cx, p.id, witnesses);
+        self.results(&cx).witnesses.insert(&mut cx, p.id, witnesses);
         let value = self.expr(&mut cx, p.value.copy(&cx));
         let result = new_meta(&mut cx);
         let wait = PackWait.{ result, value, labels, pos: p.pos };
@@ -2871,7 +2871,7 @@ impl Body['k] {
 
     fn expr_foreach(self, &mut cx: Domain!['k], f: S::Foreach['k]) -> Type['k] {
         let mut operand = zonk(&mut cx, self.expr(&mut cx, f.source.copy(&cx)));
-        if is_unsolved(&mut cx, operand) {
+        if is_unsolved(&cx, operand) {
             operand = self.shape(&mut cx, operand, f.pos);
         }
         // A value of a foreach type is mapped (the map form): the result has its source, binder and
@@ -2885,11 +2885,11 @@ impl Body['k] {
             None => operand,
         };
         match source {
-            Foreach(_s) => self.fails(&mut cx, FOREACH_OF_FOREACH, f.pos),
+            Foreach(_s) => self.fails(&cx, FOREACH_OF_FOREACH, f.pos),
             _ => (),
         }
         if self.inf.copy(&cx).types.points_to_sum(&mut cx, source, self.kinds) {
-            self.fails(&mut cx, POINTER_TO_SUM, f.pos);
+            self.fails(&cx, POINTER_TO_SUM, f.pos);
         }
         self.require(&mut cx, Str::from_static(&mut cx, "Exposed"), ArenaVec::one(&mut cx, source), f.pos);
         // Each `foreach` binds a binder of its own, named after the one written, as `F#F12` for `F`.
@@ -2898,8 +2898,8 @@ impl Body['k] {
             None => Str::from_static(&mut cx, ""),
         };
         if !written.is_empty() && (self.params.any(&mut cx, |&mut cx, p: Param['k]| p.name.eq(&cx, written))
-            || self.open_binders.copy(&cx).any(&mut cx, |&mut cx, b: Str['k]| made_from(&mut cx, b).eq(&cx, written))) {
-            self.fail(&mut cx, f"foreach binder {written} shadows another type named {written}".write(&cx, Buffer!::new()).save(&mut cx), f.pos);
+            || self.open_binders.copy(&cx).any(&mut cx, |&mut cx, b: Str['k]| made_from(&cx, b).eq(&cx, written))) {
+            self.fail(&cx, f"foreach binder {written} shadows another type named {written}".write(&cx, Buffer!::new()), f.pos);
         }
         let binder = Buffer!::new().write(&cx, written).put("#F").put(self.inf.copy(&cx).next_id(&mut cx)).save(&mut cx);
         self.foreaches.insert(&mut cx, binder, (f.name, f.pos));
@@ -2920,12 +2920,12 @@ impl Body['k] {
         let frame = new_frame(&mut cx);
         self.frames.push(&mut cx, frame);
         self.enter(&mut cx);
-        self.results(&mut cx).binders.insert(&mut cx, f.id, self.bind(&mut cx, f.name, item, false, Option::None).id);
+        self.results(&cx).binders.insert(&mut cx, f.id, self.bind(&mut cx, f.name, item, false, Option::None).id);
         let body = zonk(&mut cx, self.expr(&mut cx, Expr::Block.(f.body)));
         self.leave(&mut cx);
         let unit = self.frames.pop(&mut cx);
         self.open_binders.set(&mut cx, outer);
-        self.results(&mut cx).captures.insert(&mut cx, f.id, self.captures(&mut cx, frame));
+        self.results(&cx).captures.insert(&mut cx, f.id, self.captures(&mut cx, frame));
         // The body runs once for each component, so what it captures is used as many times.
         let mut i = 0usize;
         while i < frame.locals.len(&cx) {
@@ -2939,13 +2939,13 @@ impl Body['k] {
     // The other operators have rules; `&` lends the receiver of a call.
     fn expr_unary(self, &mut cx: Domain!['k], u: S::Unary['k]) -> Type['k] {
         let found = match self.lend_kind(&mut cx, u) {
-            Temporary => self.fails(&mut cx, "a temporary `&(e)` is lent only as a call argument", u.pos),
+            Temporary => self.fails(&cx, "a temporary `&(e)` is lent only as a call argument", u.pos),
             Receiver => self.first_call(&mut cx, u.operand.copy(&cx), u.group),
             _ => Option::None,
         };
         let first = match found {
             Some(c) => c,
-            None => self.fail(&mut cx, f"{u.op} lends a place only as a call argument `f({u.op}x)`, a receiver `{u.op}x.m()` or a match scrutinee `match {u.op}x`".write(&cx, Buffer!::new()).save(&mut cx), u.pos),
+            None => self.fail(&cx, f"{u.op} lends a place only as a call argument `f({u.op}x)`, a receiver `{u.op}x.m()` or a match scrutinee `match {u.op}x`".write(&cx, Buffer!::new()), u.pos),
         };
         let unit = self.inf.copy(&cx).lend_marked.insert(&mut cx, first.id, u.op);
         self.expr(&mut cx, u.operand.copy(&cx))
@@ -2983,7 +2983,7 @@ impl Body['k] {
         };
         if whole_group {
             if u.op.is(&cx, "&mut") {
-                self.fails(&mut cx, "a temporary is lent shared only: &(e)", u.pos);
+                self.fails(&cx, "a temporary is lent shared only: &(e)", u.pos);
             }
             return LendKind::Temporary;
         }
@@ -2991,9 +2991,9 @@ impl Body['k] {
             return LendKind::Receiver;
         }
         if u.group.is_some() {
-            self.fail(&mut cx, f"{u.op}(e) lends the whole of a group as a temporary: `{u.op}(e)`, not `{u.op}(e).m()`".write(&cx, Buffer!::new()).save(&mut cx), u.pos)
+            self.fail(&cx, f"{u.op}(e) lends the whole of a group as a temporary: `{u.op}(e)`, not `{u.op}(e).m()`".write(&cx, Buffer!::new()), u.pos)
         } else {
-            self.fail(&mut cx, f"{u.op} lends a place, the receiver of a call `{u.op}x.m()`, or a temporary `&(e)`".write(&cx, Buffer!::new()).save(&mut cx), u.pos)
+            self.fail(&cx, f"{u.op} lends a place, the receiver of a call `{u.op}x.m()`, or a temporary `&(e)`".write(&cx, Buffer!::new()), u.pos)
         }
     }
 
@@ -3042,14 +3042,14 @@ impl Body['k] {
         };
         let fits = !family.is_empty() && self.family(&mut cx, returned).eq(&cx, family) && name.eq(&cx, other_name);
         if !fits {
-            self.fails(&mut cx, "? needs the operand and the function result to be the same Option or Result of core::option", pos);
+            self.fails(&cx, "? needs the operand and the function result to be the same Option or Result of core::option", pos);
         }
         let result = family.is(&cx, "result");
         let ok = Str::from_static(&mut cx, if result { "Ok" } else { "Some" });
         let error = Str::from_static(&mut cx, if result { "Err" } else { "None" });
         let td = self.inf.copy(&cx).types.program.types.at(&cx, name);
         self.unify_at(&mut cx, self.variant_type(&mut cx, td, args, error), self.variant_type(&mut cx, td, other_args, error), pos);
-        self.results(&mut cx).try_kinds.insert(&mut cx, t.id, family);
+        self.results(&cx).try_kinds.insert(&mut cx, t.id, family);
         self.variant_type(&mut cx, td, args, ok)
     }
 
@@ -3100,18 +3100,18 @@ impl Body['k] {
                     Some(name) => {
                         let local = match self.lookup(&mut cx, name, p.pos) {
                             Some(l) => l,
-                            None => self.fail(&mut cx, Buffer!::new().put("unknown local ").write(&cx, name).save(&mut cx), p.pos),
+                            None => self.fail(&cx, Buffer!::new().put("unknown local ").write(&cx, name), p.pos),
                         };
                         let lent = !lend.is_empty();
                         if (assign || lend.is(&cx, "&mut")) && !local.mutable {
-                            self.fail(&mut cx, Buffer!::new().write(&cx, name).put(if lent { " is not mutable; a place lent &mut must be a `let mut`" } else { " is not mutable" }).save(&mut cx), p.pos);
+                            self.fail(&cx, Buffer!::new().write(&cx, name).put(if lent { " is not mutable; a place lent &mut must be a `let mut`" } else { " is not mutable" }), p.pos);
                         }
                         if (assign || lent) && local.depth != self.frames.len(&cx) - 1usize {
-                            self.fail(&mut cx, Buffer!::new().write(&cx, name).put(if lent { " is captured, and a body cannot lend what it captures; lend it outside, or give a closure a place parameter for it" } else { " is captured, and a body cannot assign what it captures; assign it outside, or give a closure a place parameter for it" }).save(&mut cx), p.pos);
+                            self.fail(&cx, Buffer!::new().write(&cx, name).put(if lent { " is captured, and a body cannot lend what it captures; lend it outside, or give a closure a place parameter for it" } else { " is captured, and a body cannot assign what it captures; assign it outside, or give a closure a place parameter for it" }), p.pos);
                         }
-                        self.results(&mut cx).binders.insert(&mut cx, p.id, local.id);
+                        self.results(&cx).binders.insert(&mut cx, p.id, local.id);
                         if lent || projected {
-                            self.results(&mut cx).required_places.insert(&mut cx, local.id);
+                            self.results(&cx).required_places.insert(&mut cx, local.id);
                         }
                         return self.record(&mut cx, p.id, p.pos, local.ty);
                     },
@@ -3123,7 +3123,7 @@ impl Body['k] {
             _ => (),
         };
         if assign {
-            self.fails(&mut cx, "not an assignable place", S::expr_pos(e));
+            self.fails(&cx, "not an assignable place", S::expr_pos(e));
         }
         self.expr(&mut cx, e)
     }
@@ -3166,7 +3166,7 @@ impl Body['k] {
             Some(name) => name,
             None => Buffer!::new().put(c.index).save(&mut cx),
         };
-        self.fail(&mut cx, Buffer!::new().write(&cx, self.shown(&mut cx, zonk(&mut cx, c.owner))).put(" has no component ").write(&cx, what).save(&mut cx), pos)
+        self.fail(&cx, Buffer!::new().write(&cx, self.shown(&mut cx, zonk(&mut cx, c.owner))).put(" has no component ").write(&cx, what), pos)
     }
 
     fn is_place(self, &mut cx: Domain!['k], e: Expr['k]) -> bool {
@@ -3193,7 +3193,7 @@ impl Body['k] {
             _ => (),
         };
         if !lent_receiver.is_empty() {
-            self.fail(&mut cx, f"{lent_receiver} before a call lends its receiver: `{lent_receiver}x.method()`".write(&cx, Buffer!::new()).save(&mut cx), c.pos);
+            self.fail(&cx, f"{lent_receiver} before a call lends its receiver: `{lent_receiver}x.method()`".write(&cx, Buffer!::new()), c.pos);
         }
         let path = match callee {
             Path(p) => p,
@@ -3206,12 +3206,12 @@ impl Body['k] {
         match r {
             Variant(enum_decl, name) => {
                 let ty = self.variant(&mut cx, path, enum_decl, name, Option::Some.(c.args));
-                self.results(&mut cx).calls.insert(&mut cx, c.id, self.results(&mut cx).calls.at(&cx, path.id));
+                self.results(&cx).calls.insert(&mut cx, c.id, self.results(&cx).calls.at(&cx, path.id));
                 self.record(&mut cx, path.id, path.pos, ty)
             },
             Decl(decl) => if decl.kind.is(&cx, "fn") || decl.kind.is(&cx, "method") || decl.kind.is(&cx, "extern") {
                 let sig = self.inf.copy(&cx).sigs.sigs.at(&cx, decl.id);
-                let sub = self.instantiate_at(&mut cx, sig.params, last_name(&mut cx, path), c.pos);
+                let sub = self.instantiate_at(&mut cx, sig.params, last_name(&cx, path), c.pos);
                 self.explicit_args(&mut cx, path, sig, sub);
                 let call = FnCall.{ sig, sub, receiver: Option::None };
                 self.annotate_call(&mut cx, c.id, Callee::Fn.(call));
@@ -3220,17 +3220,17 @@ impl Body['k] {
                 let (td, sub, result) = self.construct(&mut cx, c.pos, decl, self.path_arguments(&mut cx, path, decl, false));
                 let elems = match td.body {
                     Tuple(elems) => elems,
-                    _ => self.fails(&mut cx, "internal error: a tuple declaration that is not a tuple", c.pos),
+                    _ => self.fails(&cx, "internal error: a tuple declaration that is not a tuple", c.pos),
                 };
                 if c.args.len(&cx) != elems.len(&cx) {
-                    self.fail(&mut cx, Buffer!::new().write(&cx, td.name).put(" has ").write(&cx, counted(&mut cx, elems.len(&cx), "element")).save(&mut cx), c.pos);
+                    self.fail(&cx, Buffer!::new().write(&cx, td.name).put(" has ").put(counted(elems.len(&cx), "element")), c.pos);
                 }
                 let mut i = 0usize;
                 while i < elems.len(&cx) {
                     let unit = self.check(&mut cx, c.args.at(&cx, i), Option::Some.(subst(&mut cx, elems.at(&cx, i), sub, self.inf.copy(&cx).counter)));
                     i = i + 1usize;
                 }
-                self.results(&mut cx).calls.insert(&mut cx, c.id, Callee::Tuple);
+                self.results(&cx).calls.insert(&mut cx, c.id, Callee::Tuple);
                 self.record(&mut cx, path.id, path.pos, result)
             } else {
                 self.call_value(&mut cx, c)
@@ -3274,18 +3274,18 @@ impl Body['k] {
             Some(fields) => {
                 self.require_visible_shape(&mut cx, w.callee, pos);
                 if fields.len(&cx) != 2usize || !fields.at(&cx, 0usize).name.is(&cx, "env") || !fields.at(&cx, 1usize).name.is(&cx, "code") {
-                    self.fails(&mut cx, "a closure must have exactly env and code fields, in that order", pos);
+                    self.fails(&cx, "a closure must have exactly env and code fields, in that order", pos);
                 }
                 let env = fields.at(&cx, 0usize).ty;
                 let code = match self.shape(&mut cx, fields.at(&cx, 1usize).ty, pos) {
                     Fn(f) => f,
-                    _ => self.fails(&mut cx, "a closure code field must have a function type", pos),
+                    _ => self.fails(&cx, "a closure code field must have a function type", pos),
                 };
                 if code.params.is_empty(&cx) || code.places.contains(&cx, 0usize) {
-                    self.fails(&mut cx, "a closure code function must take its environment by value first", pos);
+                    self.fails(&cx, "a closure code function must take its environment by value first", pos);
                 }
                 self.unify_at(&mut cx, env, code.params.at(&cx, 0usize), pos);
-                self.results(&mut cx).calls.insert(&mut cx, w.call.id, Callee::Closure);
+                self.results(&cx).calls.insert(&mut cx, w.call.id, Callee::Closure);
                 ptypes.append(&mut cx, code.params.skip(&mut cx, 1usize));
                 let mut i = 0usize;
                 while i < code.places.len(&cx) {
@@ -3301,13 +3301,13 @@ impl Body['k] {
             },
             None => match s {
                 Fn(f) => {
-                    self.results(&mut cx).calls.insert(&mut cx, w.call.id, Callee::Value);
+                    self.results(&cx).calls.insert(&mut cx, w.call.id, Callee::Value);
                     ptypes.append(&mut cx, f.params);
                     places.append(&mut cx, f.places);
                     shared.append(&mut cx, f.shared);
                     f.ret.copy(&cx)
                 },
-                _ => self.fail(&mut cx, Buffer!::new().write(&cx, self.shown(&mut cx, zonk(&mut cx, w.callee))).put(" is not callable").save(&mut cx), pos),
+                _ => self.fail(&cx, Buffer!::new().write(&cx, self.shown(&mut cx, zonk(&mut cx, w.callee))).put(" is not callable"), pos),
             },
         };
         self.bind_operands(&mut cx, w.call, w.got, ptypes, places, shared);
@@ -3332,7 +3332,7 @@ impl Body['k] {
                 let inner = u.operand.copy(&cx);
                 if u.op.is(&cx, "unsafe") {
                     let unit = match inner {
-                        Unary(lend) => if is_lend(&mut cx, lend.op) {
+                        Unary(lend) => if is_lend(&cx, lend.op) {
                             let call = match lend.operand.copy(&cx) {
                                 Call(_c) => true,
                                 _ => false,
@@ -3344,7 +3344,7 @@ impl Body['k] {
                         },
                         _ => (),
                     };
-                } else if is_lend(&mut cx, u.op) {
+                } else if is_lend(&cx, u.op) {
                     let unit = match inner {
                         // `&mut *p`: a raw pointer's target
                         Unary(deref) => if deref.op.is(&cx, "*") {
@@ -3363,7 +3363,7 @@ impl Body['k] {
                     if temporary {
                         let value = self.expr(&mut cx, inner);
                         self.wait(&mut cx, Ready::Ground.(ArenaVec::one(&mut cx, value), 1usize), Action::CopyTemporary.(value), u.pos);
-                        self.results(&mut cx).temporaries.insert(&mut cx, u.id);
+                        self.results(&cx).temporaries.insert(&mut cx, u.id);
                         return (self.record(&mut cx, u.id, u.pos, value), Str::from_static(&mut cx, "&"));
                     }
                 }
@@ -3377,7 +3377,7 @@ impl Body['k] {
     // receiver is none.
     fn bind_operands(self, &mut cx: Domain!['k], c: S::Call['k], got: ArenaVec[Option[(Type['k], Str['k])], 'k], ptypes: ArenaVec[Type['k], 'k], places: ArenaVec[usize, 'k], shared: ArenaVec[usize, 'k]) {
         if got.len(&cx) != ptypes.len(&cx) {
-            self.fail(&mut cx, Buffer!::new().put("expected ").write(&cx, counted(&mut cx, ptypes.len(&cx), "argument")).put(", got ").put(got.len(&cx)).save(&mut cx), c.pos);
+            self.fail(&cx, Buffer!::new().put("expected ").put(counted(ptypes.len(&cx), "argument")).put(", got ").put(got.len(&cx)), c.pos);
         }
         let mut k = 0usize;
         while k < got.len(&cx) {
@@ -3386,7 +3386,7 @@ impl Body['k] {
                     let (ty, lend) = operand;
                     let mode = lend_mode(&mut cx, k, places, shared);
                     if !mode.eq(&cx, lend) {
-                        self.fail(&mut cx, mode_mismatch(&mut cx, mode), c.pos);
+                        self.fail(&cx, Buffer!::new().write(&cx, mode_mismatch(&mut cx, mode)), c.pos);
                     }
                     self.unify_at(&mut cx, ty, ptypes.at(&cx, k), c.pos);
                 },
@@ -3416,7 +3416,7 @@ impl Body['k] {
         let tr = self.inf.copy(&cx).sigs.traits.at(&cx, self.inf.copy(&cx).sigs.name(&mut cx, trait_decl));
         let written = self.path_arguments(&mut cx, path, trait_decl, true);
         if written.len(&cx) > tr.params.len(&cx) {
-            self.fail(&mut cx, Buffer!::new().write(&cx, tr.name).put(" accepts at most ").write(&cx, counted(&mut cx, tr.params.len(&cx), "type argument")).put(", got ").put(written.len(&cx)).save(&mut cx), c.pos);
+            self.fail(&cx, Buffer!::new().write(&cx, tr.name).put(" accepts at most ").put(counted(tr.params.len(&cx), "type argument")).put(", got ").put(written.len(&cx)), c.pos);
         }
         let targs: ArenaVec[Type['k], 'k] = ArenaVec::new(&mut cx);
         let mut i = 0usize;
@@ -3435,7 +3435,7 @@ impl Body['k] {
         self.trait_method(&mut cx, c, tr, method, targs, self.operands(&mut cx, c.args), Option::None)
     }
 
-    fn method_of(self, &mut cx: Domain!['k], tr: C::Trait['k], method: Str['k]) -> C::Method['k] {
+    fn method_of(self, &cx: Domain!['k], tr: C::Trait['k], method: Str['k]) -> C::Method['k] {
         let mut i = 0usize;
         while i < tr.methods.len(&cx) {
             if tr.methods.at(&cx, i).name.eq(&cx, method) {
@@ -3443,12 +3443,12 @@ impl Body['k] {
             }
             i = i + 1usize;
         }
-        self.fails(&mut cx, "internal error: an unknown trait method", no_pos())
+        self.fails(&cx, "internal error: an unknown trait method", no_pos())
     }
 
     fn trait_method(self, &mut cx: Domain!['k], c: S::Call['k], tr: C::Trait['k], method: Str['k], targs: ArenaVec[Type['k], 'k], got: ArenaVec[Option[(Type['k], Str['k])], 'k],
                     receiver: Option[Receiver['k]]) -> Type['k] {
-        let m = self.method_of(&mut cx, tr, method);
+        let m = self.method_of(&cx, tr, method);
         let sub: ArenaMap[Str['k], Type['k], 'k] = ArenaMap::new(&mut cx);
         let mut i = 0usize;
         while i < tr.params.len(&cx) && i < targs.len(&cx) {
@@ -3471,8 +3471,8 @@ impl Body['k] {
 
     // `T::name(args)` for a type parameter `T`: the one bound of `T` with that method.
     fn assoc_call(self, &mut cx: Domain!['k], c: S::Call['k], path: S::Path['k], param: Str['k], name: Str['k]) -> Type['k] {
-        if has_args(&mut cx, path) {
-            self.fails(&mut cx, "an associated parameter call takes its type arguments from its trait premise", c.pos);
+        if has_args(&cx, path) {
+            self.fails(&cx, "an associated parameter call takes its type arguments from its trait premise", c.pos);
         }
         let found: ArenaVec[Premise['k], 'k] = ArenaVec::new(&mut cx);
         let mut i = 0usize;
@@ -3497,37 +3497,37 @@ impl Body['k] {
             i = i + 1usize;
         }
         if found.len(&cx) != 1usize {
-            self.fail(&mut cx, f"{param}::{name} needs exactly one bound of {param} with that method".write(&cx, Buffer!::new()).save(&mut cx), c.pos);
+            self.fail(&cx, f"{param}::{name} needs exactly one bound of {param} with that method".write(&cx, Buffer!::new()), c.pos);
         }
         let p = found.at(&cx, 0usize);
         self.trait_method(&mut cx, c, self.inf.copy(&cx).sigs.traits.at(&cx, p.trait_name), name, p.args.clone(&mut cx), self.operands(&mut cx, c.args), Option::None)
     }
 
     fn builtin(self, &mut cx: Domain!['k], c: S::Call['k], path: S::Path['k], name: Str['k]) -> Type['k] {
-        let arity = match builtin_arity(&mut cx, name) {
+        let arity = match builtin_arity(&cx, name) {
             Some(n) => n,
-            None => self.fail(&mut cx, Buffer!::new().put("unknown builtin ").write(&cx, name).save(&mut cx), c.pos),
+            None => self.fail(&cx, Buffer!::new().put("unknown builtin ").write(&cx, name), c.pos),
         };
         if c.args.len(&cx) != arity {
             if name.is(&cx, "fence") {
-                self.fails(&mut cx, "fence takes one ordering argument", c.pos);
+                self.fails(&cx, "fence takes one ordering argument", c.pos);
             }
-            self.fail(&mut cx, Buffer!::new().write(&cx, name).put(" takes ").write(&cx, counted(&mut cx, arity, "value argument")).save(&mut cx), c.pos);
+            self.fail(&cx, Buffer!::new().write(&cx, name).put(" takes ").put(counted(arity, "value argument")), c.pos);
         }
         let count = path.segments.len(&cx);
         let targs = path.segments.at(&cx, count - 1usize).args;
         let mut i = 0usize;
         while i + 1usize < count {
             if !path.segments.at(&cx, i).args.is_empty(&cx) {
-                self.fail(&mut cx, f"type arguments belong on {name}, not a namespace".write(&cx, Buffer!::new()).save(&mut cx), c.pos);
+                self.fail(&cx, f"type arguments belong on {name}, not a namespace".write(&cx, Buffer!::new()), c.pos);
             }
             i = i + 1usize;
         }
         let expected = if name.is(&cx, "alloca") || name.is(&cx, "sizeof") { 1usize } else { 0usize };
         if targs.len(&cx) != expected {
-            self.fail(&mut cx, Buffer!::new().write(&cx, name).put(" takes ").write(&cx, counted(&mut cx, expected, "type argument")).save(&mut cx), c.pos);
+            self.fail(&cx, Buffer!::new().write(&cx, name).put(" takes ").put(counted(expected, "type argument")), c.pos);
         }
-        self.results(&mut cx).calls.insert(&mut cx, c.id, Callee::Builtin.(name));
+        self.results(&cx).calls.insert(&mut cx, c.id, Callee::Builtin.(name));
         if name.is(&cx, "fresh") {
             Type::Exists.(ArenaVec::one(&mut cx, Str::from_static(&mut cx, "x")), ref_in(&mut cx, Type::Brand.(ref_in(&mut cx, Type::Skolem.(Str::from_static(&mut cx, "x"))))))
         } else if name.is(&cx, "static_brand") {
@@ -3538,19 +3538,19 @@ impl Body['k] {
             let arg = c.args.at(&cx, 0usize);
             let arg_pos = S::expr_pos(arg);
             let lent = match arg {
-                Unary(u) => if is_lend(&mut cx, u.op) { Option::Some.(u) } else { Option::None },
+                Unary(u) => if is_lend(&cx, u.op) { Option::Some.(u) } else { Option::None },
                 _ => Option::None,
             };
             let operand = match lent {
                 Some(u) => {
                     if !self.is_place(&mut cx, u.operand.copy(&cx)) {
-                        self.fails(&mut cx, "enum_variant(&place) requires a place", arg_pos);
+                        self.fails(&cx, "enum_variant(&place) requires a place", arg_pos);
                     }
                     self.record(&mut cx, u.id, u.pos, self.place_type(&mut cx, u.operand.copy(&cx), false, u.op))
                 },
                 None => self.expr(&mut cx, arg),
             };
-            if !is_never(&mut cx, operand) {
+            if !is_never(&cx, operand) {
                 self.later(&mut cx, operand, Action::EnumOperand.(operand), arg_pos);
             }
             if lent.is_some() { C::u32_type(&mut cx) } else { Type::Tuple.(ArenaVec::two(&mut cx, operand, C::u32_type(&mut cx))) }
@@ -3595,9 +3595,9 @@ impl Body['k] {
                 }
                 let writer = new_meta(&mut cx);
                 let unit = self.record(&mut cx, f.id, f.pos, self.expr_fstring(&mut cx, f, writer, C::unit(&mut cx)));
-                self.results(&mut cx).calls.insert(&mut cx, c.id, Callee::FStringWrite.(f, Option::None));
+                self.results(&cx).calls.insert(&mut cx, c.id, Callee::FStringWrite.(f, Option::None));
                 if c.args.len(&cx) != 1usize {
-                    self.fails(&mut cx, "write takes the writer, or a lent context and the writer", c.pos);
+                    self.fails(&cx, "write takes the writer, or a lent context and the writer", c.pos);
                 }
                 let out = self.expr(&mut cx, c.args.at(&cx, 0usize));
                 self.unify_at(&mut cx, writer, out, c.pos);
@@ -3613,13 +3613,13 @@ impl Body['k] {
             _ => receiver,
         };
         let unit = match lend {
-            Unary(u) => if is_lend(&mut cx, u.op) && self.first_call(&mut cx, u.operand.copy(&cx), u.group).is_none() {
-                self.fails(&mut cx, "a lend in parentheses is no receiver: a local's or a field's is lent as `&x.m()`, and a raw pointer's target as an argument, `T::m(unsafe &*p)`", S::expr_pos(receiver));
+            Unary(u) => if is_lend(&cx, u.op) && self.first_call(&mut cx, u.operand.copy(&cx), u.group).is_none() {
+                self.fails(&cx, "a lend in parentheses is no receiver: a local's or a field's is lent as `&x.m()`, and a raw pointer's target as an argument, `T::m(unsafe &*p)`", S::expr_pos(receiver));
             },
             _ => (),
         };
         if !lent_receiver.is_empty() && !self.is_place(&mut cx, receiver) {
-            self.fail(&mut cx, f"{lent_receiver} lends a local or a field of one".write(&cx, Buffer!::new()).save(&mut cx), c.pos);
+            self.fail(&cx, f"{lent_receiver} lends a local or a field of one".write(&cx, Buffer!::new()), c.pos);
         }
         let receiver_ty = if !lent_receiver.is_empty() { self.place_type(&mut cx, receiver, false, lent_receiver) } else { self.expr(&mut cx, receiver) };
         let actual = Receiver.{ value: receiver, lend: lent_receiver };
@@ -3634,7 +3634,7 @@ impl Body['k] {
     fn resolve_method(self, &mut cx: Domain!['k], c: S::Call['k], receiver_ty: Type['k], name: Str['k], receiver: Receiver['k], got: ArenaVec[Option[(Type['k], Str['k])], 'k]) -> Type['k] {
         match self.find_method(&mut cx, receiver_ty, name, c.pos) {
             Pointer => {
-                self.results(&mut cx).calls.insert(&mut cx, c.id, Callee::Pointer.(name, receiver.value));
+                self.results(&cx).calls.insert(&mut cx, c.id, Callee::Pointer.(name, receiver.value));
                 let operand_types: ArenaVec[Type['k], 'k] = ArenaVec::new(&mut cx);
                 let mut i = 1usize;
                 while i < got.len(&cx) {
@@ -3650,13 +3650,13 @@ impl Body['k] {
                 self.pointer_op(&mut cx, c, name, receiver_ty, operand_types)
             },
             Trait(tr, targs) => {
-                let m = self.method_of(&mut cx, tr, name);
+                let m = self.method_of(&cx, tr, name);
                 self.receiver_mode(&mut cx, name, m.places, m.shared, receiver, c.pos);
                 self.trait_method(&mut cx, c, tr, name, targs, got, Option::Some.(receiver))
             },
             Method(sig) => {
                 if sig.ptypes.is_empty(&cx) {
-                    self.fail(&mut cx, Buffer!::new().write(&cx, name).put(" takes no receiver").save(&mut cx), c.pos);
+                    self.fail(&cx, Buffer!::new().write(&cx, name).put(" takes no receiver"), c.pos);
                 }
                 self.receiver_mode(&mut cx, name, sig.places, sig.shared, receiver, c.pos);
                 let sub = self.instantiate_at(&mut cx, sig.params, name, c.pos);
@@ -3672,7 +3672,7 @@ impl Body['k] {
         let mode = lend_mode(&mut cx, 0usize, places, shared);
         if !mode.eq(&cx, receiver.lend) {
             let by = if mode.is_empty() { Str::from_static(&mut cx, "by value") } else { f"by {mode}".write(&cx, Buffer!::new()).save(&mut cx) };
-            self.fail(&mut cx, Buffer!::new().write(&cx, name).put(" takes its receiver ").write(&cx, by).save(&mut cx), pos);
+            self.fail(&cx, Buffer!::new().write(&cx, name).put(" takes its receiver ").write(&cx, by), pos);
         }
     }
 
@@ -3683,7 +3683,7 @@ impl Body['k] {
         let t = zonk(&mut cx, receiver_ty);
         let owner = match t {
             Ptr(_i) => {
-                if is_pointer_method(&mut cx, name) {
+                if is_pointer_method(&cx, name) {
                     return Lookup::Pointer;
                 }
                 Option::None
@@ -3738,10 +3738,10 @@ impl Body['k] {
             }
         }
         if candidates.len(&cx) > 1usize {
-            self.fail(&mut cx, Buffer!::new().write(&cx, self.shown(&mut cx, t)).put(" has several methods named ").write(&cx, name).save(&mut cx), pos);
+            self.fail(&cx, Buffer!::new().write(&cx, self.shown(&mut cx, t)).put(" has several methods named ").write(&cx, name), pos);
         }
         if candidates.is_empty(&cx) {
-            self.fail(&mut cx, Buffer!::new().write(&cx, self.shown(&mut cx, t)).put(" has no method ").write(&cx, name).write(&cx, self.import_hint(&mut cx, name)).save(&mut cx), pos);
+            self.fail(&cx, Buffer!::new().write(&cx, self.shown(&mut cx, t)).put(" has no method ").write(&cx, name).write(&cx, self.import_hint(&mut cx, name)), pos);
         }
         candidates.at(&cx, 0usize)
     }
@@ -3793,7 +3793,7 @@ impl Body['k] {
     fn pointer_op(self, &mut cx: Domain!['k], c: S::Call['k], name: Str['k], pointer: Type['k], operands: ArenaVec[Type['k], 'k]) -> Type['k] {
         let params = pointer_params(&mut cx, name);
         if operands.len(&cx) != params.len() {
-            self.fail(&mut cx, Buffer!::new().write(&cx, name).put(" takes ").write(&cx, counted(&mut cx, params.len(), "argument")).save(&mut cx), c.pos);
+            self.fail(&cx, Buffer!::new().write(&cx, name).put(" takes ").put(counted(params.len(), "argument")), c.pos);
         }
         let out = new_meta(&mut cx);
         self.later(&mut cx, pointer, Action::Pointer.(PointerWait.{ name, pointer, operands, out }), c.pos);
@@ -3803,7 +3803,7 @@ impl Body['k] {
     fn pointer_known(self, &mut cx: Domain!['k], w: PointerWait['k], pos: Pos) {
         let inner = match self.shape(&mut cx, w.pointer, pos) {
             Ptr(inner) => inner.copy(&cx),
-            _ => self.fail(&mut cx, Buffer!::new().write(&cx, w.name).put(" needs a pointer").save(&mut cx), pos),
+            _ => self.fail(&cx, Buffer!::new().write(&cx, w.name).put(" needs a pointer"), pos),
         };
         let params = pointer_params(&mut cx, w.name);
         let mut i = 0usize;
@@ -3812,7 +3812,7 @@ impl Body['k] {
             self.unify_at(&mut cx, w.operands.at(&cx, i), want, pos);
             i = i + 1usize;
         }
-        let result = pointer_result(&mut cx, w.name);
+        let result = pointer_result(&cx, w.name);
         let ret = if result == b'T' {
             inner
         } else if result == b'U' {

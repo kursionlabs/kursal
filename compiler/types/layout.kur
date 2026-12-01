@@ -20,7 +20,7 @@ use package::kurs::core::{ForeachType, Kind, Member, Program, Type};
 use package::kurs::core as C;
 use package::syntax::ast::{Pos, no_pos};
 use package::types::termination::components;
-use package::types::ops::{Fresh, Row, Rows, children, equal, free_brands, free_names, is_ptr, kurs_error_in, member_types, overlap, subst, with_names, wrap};
+use package::types::ops::{Fresh, Row, Rows, children, equal, free_brands, free_names, is_ptr, kurs_error, kurs_error_in, member_types, overlap, subst, with_names, wrap};
 use std::option::{Option, Result};
 
 // A `*F` pattern binds its binder to the pointee of each component. Where a type parameter decides
@@ -153,9 +153,14 @@ impl Expansion['k] {
     }
 
     // Stops with `message`, at the declaration named `owner` when `places` has it.
-    fn fail(self, &mut cx: Domain!['k], owner: Str['k], message: Str['k]) -> ! {
-        let (file, pos) = self.places.get_or(&cx, owner, (Str::from_static(&mut cx, ""), no_pos()));
-        kurs_error_in(&mut cx, message, file, pos)
+    fn fail(self, &cx: Domain!['k], owner: Str['k], message: Buffer!) -> ! {
+        match self.places.get(&cx, owner) {
+            Some(place) => {
+                let (file, pos) = place;
+                kurs_error_in(&cx, message, file, pos)
+            },
+            None => kurs_error(message, no_pos()),
+        }
     }
 
     // Demand just the outer shape needed by foreach rows (one pointer layer, which only the pointer
@@ -306,7 +311,7 @@ impl Expansion['k] {
 
     // Whether `bound` leaves every declared type name meaning the declaration, so that a key walks
     // the same way under it as under any other such set.
-    fn plain(self, &mut cx: Domain!['k], bound: ArenaSet[Str['k], 'k]) -> bool {
+    fn plain(self, &cx: Domain!['k], bound: ArenaSet[Str['k], 'k]) -> bool {
         let mut i = 0usize;
         while i < bound.positions(&cx) {
             let unit = match bound.key_at(&cx, i) {
@@ -334,7 +339,7 @@ impl Expansion['k] {
                         return Result::Err.(f"type {name}: {reason}".write(&cx, Buffer!::new()).save(&mut cx));
                     }
                     let done = if aliases { self.aliased } else { self.walked };
-                    let plain = self.plain(&mut cx, bound);
+                    let plain = self.plain(&cx, bound);
                     if !(plain && done.contains(&cx, current)) {
                         self.walk(&mut cx, owner, found, with_type(&mut cx, active, current), bound, aliases)?;
                         if plain {
@@ -494,7 +499,7 @@ fn check_type_expansion(&mut cx: Domain!['k], program: Program['k], counter: Fre
                     _ => false,
                 };
                 if overlap(&mut cx, names, site.derived) || (overlap(&mut cx, names, site.params) && !bare) {
-                    state.fail(&mut cx, site.owner, f"recursive type expansion {site.owner} -> {site.name}: arguments must be unchanged parameters or independent of them; foreach components of parameter-dependent sources may grow".write(&cx, Buffer!::new()).save(&mut cx));
+                    state.fail(&cx, site.owner, f"recursive type expansion {site.owner} -> {site.name}: arguments must be unchanged parameters or independent of them; foreach components of parameter-dependent sources may grow".write(&cx, Buffer!::new()));
                 }
                 a = a + 1usize;
             }
@@ -524,7 +529,7 @@ fn check_type_expansion(&mut cx: Domain!['k], program: Program['k], counter: Fre
         };
         match walked {
             Ok(_u) => (),
-            Err(message) => state.fail(&mut cx, decl.name, message),
+            Err(message) => state.fail(&cx, decl.name, Buffer!::new().write(&cx, message)),
         }
         r = r + 1usize;
     }

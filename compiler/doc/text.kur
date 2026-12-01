@@ -16,7 +16,7 @@ fn lit(&mut cx: Domain!['k], value: Str['static]) -> Str['k] {
 
 // `text` for HTML text or a quoted attribute value.
 forall 'k.
-fn html(&mut cx: Domain!['k], out: Buffer!, text: Str['k]) -> Buffer! {
+fn html(&cx: Domain!['k], out: Buffer!, text: Str['k]) -> Buffer! {
     let mut out = out;
     let mut i = 0usize;
     while i < text.len() {
@@ -33,7 +33,7 @@ fn html(&mut cx: Domain!['k], out: Buffer!, text: Str['k]) -> Buffer! {
 
 // `text` as a TOML basic string, with its quotes.
 forall 'k.
-fn toml(&mut cx: Domain!['k], out: Buffer!, text: Str['k]) -> Buffer! {
+fn toml(&cx: Domain!['k], out: Buffer!, text: Str['k]) -> Buffer! {
     let mut out = out.write_byte(b'"');
     let mut i = 0usize;
     while i < text.len() {
@@ -51,7 +51,7 @@ fn hex_digit(n: u8) -> u8 {
 // `text` as a JSON string, with its quotes. A `{` is written `\u007b`, so a string never holds a
 // Krayon template tag (`{{`, `{%`).
 forall 'k.
-fn json(&mut cx: Domain!['k], out: Buffer!, text: Str['k]) -> Buffer! {
+fn json(&cx: Domain!['k], out: Buffer!, text: Str['k]) -> Buffer! {
     let mut out = out.write_byte(b'"');
     let mut i = 0usize;
     while i < text.len() {
@@ -74,7 +74,7 @@ fn word_byte(c: u8) -> bool {
 // is a URL's unreserved character, so a link needs no percent-encoding, and no two texts share a
 // spelling.
 forall 'k.
-fn encode(&mut cx: Domain!['k], out: Buffer!, name: Str['k]) -> Buffer! {
+fn encode(&cx: Domain!['k], out: Buffer!, name: Str['k]) -> Buffer! {
     let mut out = out;
     let mut i = 0usize;
     while i < name.len() {
@@ -130,7 +130,7 @@ fn relative(&mut cx: Domain!['k], from: Str['k], to: Str['k]) -> Str['k] {
 // Whether the `.` at `at` closes an abbreviation that leaves its sentence going: `e.g.`, `i.e.`,
 // `cf.` or `vs.`, a word of its own.
 forall 'k.
-fn abbreviation(&mut cx: Domain!['k], text: Str['k], at: usize) -> bool {
+fn abbreviation(&cx: Domain!['k], text: Str['k], at: usize) -> bool {
     let mut start = at;
     while start > 0usize && text.byte_or_zero(&cx, start - 1usize) != b' ' && text.byte_or_zero(&cx, start - 1usize) != b'(' {
         start = start - 1usize;
@@ -165,7 +165,7 @@ fn summary(&mut cx: Domain!['k], doc: Str['k]) -> Str['k] {
     while i < paragraph.len() {
         let c = paragraph.byte_or_zero(&cx, i);
         if c == b'`' { code = !code; }
-        if c == b'.' && !code && !abbreviation(&mut cx, paragraph, i) {
+        if c == b'.' && !code && !abbreviation(&cx, paragraph, i) {
             let next = paragraph.byte_or_zero(&cx, i + 2usize);
             if i + 1usize == paragraph.len()
                 || (paragraph.byte_or_zero(&cx, i + 1usize) == b' ' && !(next >= b'a' && next <= b'z')) {
@@ -179,7 +179,7 @@ fn summary(&mut cx: Domain!['k], doc: Str['k]) -> Str['k] {
 
 // A summary as HTML: code between backticks, and the text of a Markdown link without its target.
 forall 'k.
-fn inline(&mut cx: Domain!['k], out: Buffer!, text: Str['k]) -> Buffer! {
+fn inline(&cx: Domain!['k], out: Buffer!, text: Str['k]) -> Buffer! {
     let mut out = out;
     let mut i = 0usize;
     while i < text.len() {
@@ -187,7 +187,7 @@ fn inline(&mut cx: Domain!['k], out: Buffer!, text: Str['k]) -> Buffer! {
         let close = if c == b'`' { text.find_byte(&cx, b'`', i + 1usize) } else { Option::None };
         match close {
             Some(end) => {
-                out = html(&mut cx, out.put("<code>"), text.slice(i + 1usize, end)).put("</code>");
+                out = html(&cx, out.put("<code>"), text.slice(i + 1usize, end)).put("</code>");
                 i = end + 1usize;
             },
             None => {
@@ -199,11 +199,11 @@ fn inline(&mut cx: Domain!['k], out: Buffer!, text: Str['k]) -> Buffer! {
                 match link_end {
                     Some(end) => {
                         let label = match label_end { Some(n) => n, None => i };
-                        out = inline(&mut cx, out, text.slice(i + 1usize, label));
+                        out = inline(&cx, out, text.slice(i + 1usize, label));
                         i = end + 1usize;
                     },
                     None => {
-                        out = html(&mut cx, out, text.slice(i, i + 1usize));
+                        out = html(&cx, out, text.slice(i, i + 1usize));
                         i = i + 1usize;
                     },
                 }
@@ -238,13 +238,13 @@ exposed struct Link {
 
 // `text` in a `<span>` of the token class `class`, a `<span>` to each line, the newlines between them.
 forall 'k.
-fn token(&mut cx: Domain!['k], out: Buffer!, class: Str['static], text: Str['k]) -> Buffer! {
+fn token(&cx: Domain!['k], out: Buffer!, class: Str['static], text: Str['k]) -> Buffer! {
     let mut out = out;
     let mut start = 0usize;
     while start <= text.len() {
         let end = match text.find_byte(&cx, b'\n', start) { Some(n) => n, None => text.len() };
         if end > start {
-            out = html(&mut cx, out.put("<span class=\"tok-").put(class).put("\">"), text.slice(start, end)).put("</span>");
+            out = html(&cx, out.put("<span class=\"tok-").put(class).put("\">"), text.slice(start, end)).put("</span>");
         }
         if end < text.len() { out = out.write_byte(b'\n'); }
         start = end + 1usize;
@@ -253,7 +253,7 @@ fn token(&mut cx: Domain!['k], out: Buffer!, class: Str['static], text: Str['k])
 }
 
 forall 'k.
-fn quoted_end(&mut cx: Domain!['k], text: Str['k], start: usize, quote: u8) -> usize {
+fn quoted_end(&cx: Domain!['k], text: Str['k], start: usize, quote: u8) -> usize {
     let mut end = start;
     let mut closed = false;
     while end < text.len() && !closed {
@@ -287,43 +287,43 @@ fn highlight(&mut cx: Domain!['k], text: Str['k], base: usize, links: ArenaVec[L
         let after_word = i > 0usize && is_name_byte(text.byte_or_zero(&cx, i - 1usize));
         if c == b'/' && next == b'/' {
             let end = match text.find_byte(&cx, b'\n', i) { Some(n) => n, None => text.len() };
-            out = token(&mut cx, out, "comment", text.slice(i, end));
+            out = token(&cx, out, "comment", text.slice(i, end));
             i = end;
         } else if c == b'/' && next == b'*' {
             let end = match text.find(&cx, lit(&mut cx, "*/"), i + 2usize) { Some(n) => n + 2usize, None => text.len() };
-            out = token(&mut cx, out, "comment", text.slice(i, end));
+            out = token(&cx, out, "comment", text.slice(i, end));
             i = end;
         } else if c == b'"' {
-            let end = quoted_end(&mut cx, text, i + 1usize, b'"');
-            out = token(&mut cx, out, "string", text.slice(i, end));
+            let end = quoted_end(&cx, text, i + 1usize, b'"');
+            out = token(&cx, out, "string", text.slice(i, end));
             i = end;
         } else if !after_word && c == b'f' && next == b'"' {
-            let end = quoted_end(&mut cx, text, i + 2usize, b'"');
-            out = token(&mut cx, out, "string", text.slice(i, end));
+            let end = quoted_end(&cx, text, i + 2usize, b'"');
+            out = token(&cx, out, "string", text.slice(i, end));
             i = end;
         } else if !after_word && c == b'b' && next == b'\'' {
-            let end = quoted_end(&mut cx, text, i + 2usize, b'\'');
-            out = token(&mut cx, out, "string", text.slice(i, end));
+            let end = quoted_end(&cx, text, i + 2usize, b'\'');
+            out = token(&cx, out, "string", text.slice(i, end));
             i = end;
         } else if is_name_start(c) && !after_word {
             while li < links.len(&cx) && links.at(&cx, li).start < base + i { li = li + 1usize; }
             if li < links.len(&cx) && links.at(&cx, li).start == base + i {
                 let link = links.at(&cx, li);
                 out = out.put("<a class=\"sig-link sig-").write(&cx, link.kind).put("\" href=\"");
-                out = html(&mut cx, out, link.url).put("\">");
-                out = html(&mut cx, out, text.slice(i, link.end - base)).put("</a>");
+                out = html(&cx, out, link.url).put("\">");
+                out = html(&cx, out, text.slice(i, link.end - base)).put("</a>");
                 i = link.end - base;
             } else {
                 let mut end = i + 1usize;
                 while end < text.len() && is_name_byte(text.byte_or_zero(&cx, end)) { end = end + 1usize; }
                 let word = text.slice(i, end);
                 if is_keyword(&mut cx, word) {
-                    out = token(&mut cx, out, "keyword", word);
+                    out = token(&cx, out, "keyword", word);
                 } else if is_prim(&mut cx, word) {
-                    out = token(&mut cx, out, "type", word);
+                    out = token(&cx, out, "type", word);
                 } else {
                     if text.byte_or_zero(&cx, end) == b'!' && text.byte_or_zero(&cx, end + 1usize) != b'=' { end = end + 1usize; }
-                    out = html(&mut cx, out, text.slice(i, end));
+                    out = html(&cx, out, text.slice(i, end));
                 }
                 i = end;
             }
@@ -339,11 +339,11 @@ fn highlight(&mut cx: Domain!['k], text: Str['k], base: usize, links: ArenaVec[L
                     while end < text.len() && digit(text.byte_or_zero(&cx, end)) { end = end + 1usize; }
                 }
             }
-            out = token(&mut cx, out, "number", text.slice(i, end));
+            out = token(&cx, out, "number", text.slice(i, end));
             let mut suffix = end;
             while suffix < text.len() && is_name_byte(text.byte_or_zero(&cx, suffix)) { suffix = suffix + 1usize; }
             if suffix > end && is_prim(&mut cx, text.slice(end, suffix)) {
-                out = token(&mut cx, out, "type", text.slice(end, suffix));
+                out = token(&cx, out, "type", text.slice(end, suffix));
                 end = suffix;
             }
             i = end;
@@ -361,7 +361,7 @@ fn highlight(&mut cx: Domain!['k], text: Str['k], base: usize, links: ArenaVec[L
                 && text.byte_or_zero(&cx, end) != b'/' && text.byte_or_zero(&cx, end) != b'"' {
                 end = end + 1usize;
             }
-            out = html(&mut cx, out, text.slice(i, end));
+            out = html(&cx, out, text.slice(i, end));
             i = end;
         }
     }

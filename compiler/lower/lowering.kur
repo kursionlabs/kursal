@@ -59,7 +59,7 @@ fn written_place(&mut cx: Domain!['k], e: Expr['k]) -> Option[Str['k]] {
 // atomic one through a raw pointer, or a call of `alloca`, `static_brand` or `fence`. A cast is not
 // here: `expr_cast` says which casts need unsafe where the cast is written.
 forall 'k.
-fn unsafe_written(&mut cx: Domain!['k], op: Str['k]) -> Str['static] {
+fn unsafe_written(&cx: Domain!['k], op: Str['k]) -> Str['static] {
     if op.is(&cx, "ptr_load") {
         "reading through a raw pointer"
     } else if op.is(&cx, "ptr_store") {
@@ -81,7 +81,7 @@ fn unsafe_written(&mut cx: Domain!['k], op: Str['k]) -> Str['static] {
 
 // An `Ordering` variant's core spelling.
 forall 'k.
-fn ordering_name(&mut cx: Domain!['k], variant: Str['k]) -> Option[Str['static]] {
+fn ordering_name(&cx: Domain!['k], variant: Str['k]) -> Option[Str['static]] {
     if variant.is(&cx, "Relaxed") {
         Option::Some.("relaxed")
     } else if variant.is(&cx, "Acquire") {
@@ -296,31 +296,31 @@ impl Lowering['k] {
     fn foreign_signature(self, &mut cx: Domain!['k], node: S::Extern['k], sig: Sig['k]) {
         let name = node.name;
         if !sig.params.is_empty(&cx) {
-            self.foreign_fail(&mut cx, name, " takes no type or brand parameters", no_pos());
+            self.foreign_fail(&cx, name, " takes no type or brand parameters", no_pos());
         }
         let mut p = 0usize;
         while p < node.params.len(&cx) {
             let param = node.params.at(&cx, p);
             if !param.lend.is_empty() {
-                self.foreign_fail(&mut cx, name, " takes a place parameter; foreign code takes values", param.pos);
+                self.foreign_fail(&cx, name, " takes a place parameter; foreign code takes values", param.pos);
             }
             p = p + 1usize;
         }
         p = 0usize;
         while p < sig.ptypes.len(&cx) {
             if self.types.zero_size(&mut cx, sig.ptypes.at(&cx, p)) {
-                self.foreign_fail(&mut cx, name, " takes a zero-size type, which has no memory form", node.params.at(&cx, p).pos);
+                self.foreign_fail(&cx, name, " takes a zero-size type, which has no memory form", node.params.at(&cx, p).pos);
             }
             p = p + 1usize;
         }
         if !is_never(sig.ret) && contains(&mut cx, self.types, sig.ret, |&mut cx, t: Type['k]| checked_only(t)) {
-            self.foreign_fail(&mut cx, name, " cannot return a package, a brand witness, a safe function value, a transform or Never, which only checked code makes", node.ret_pos);
+            self.foreign_fail(&cx, name, " cannot return a package, a brand witness, a safe function value, a transform or Never, which only checked code makes", node.ret_pos);
         }
         if self.types.chosen_layout(&mut cx, sig.ret) {
-            self.foreign_fail(&mut cx, name, " cannot return an enum or a NonNull, whose layout the compiler chooses", node.ret_pos);
+            self.foreign_fail(&cx, name, " cannot return an enum or a NonNull, whose layout the compiler chooses", node.ret_pos);
         }
         if !is_never(sig.ret) && self.types.zero_size(&mut cx, sig.ret) && !self.types.is_copy(&mut cx, sig.ret, ArenaMap::new(&mut cx)) {
-            self.foreign_fail(&mut cx, name, " returns a zero-size linear type, which foreign code would make from nothing", node.ret_pos);
+            self.foreign_fail(&cx, name, " returns a zero-size linear type, which foreign code would make from nothing", node.ret_pos);
         }
         // Each part of the signature, a parameter's type or the result, with where it is written.
         let parts: ArenaVec[(Type['k], Pos), 'k] = ArenaVec::new(&mut cx);
@@ -334,7 +334,7 @@ impl Lowering['k] {
         while q < parts.len(&cx) {
             let (part, pos) = parts.at(&cx, q);
             if function_types(&mut cx, self.types, part).any(&mut cx, |&mut cx, f: FnType['k]| !f.is_unsafe) {
-                self.foreign_fail(&mut cx, name, " has a safe function type in its signature; foreign code makes and calls only unsafe fn values", pos);
+                self.foreign_fail(&cx, name, " has a safe function type in its signature; foreign code makes and calls only unsafe fn values", pos);
             }
             q = q + 1usize;
         }
@@ -349,19 +349,19 @@ impl Lowering['k] {
                 while k <= fun.params.len(&cx) {
                     let t = if k < fun.params.len(&cx) { fun.params.at(&cx, k) } else { fun.ret.copy(&cx) };
                     if k < fun.params.len(&cx) && self.types.zero_size(&mut cx, t) {
-                        self.foreign_fail(&mut cx, name, " has an unsafe fn type in its signature that takes a zero-size type, which has no memory form", pos);
+                        self.foreign_fail(&cx, name, " has an unsafe fn type in its signature that takes a zero-size type, which has no memory form", pos);
                     }
                     if contains(&mut cx, self.types, t, |&mut cx, u: Type['k]| checked_only(u)) {
-                        self.foreign_fail(&mut cx, name, " has an unsafe fn type in its signature that takes or returns a package, a brand witness, a safe function value, a transform or Never, which only checked code makes", pos);
+                        self.foreign_fail(&cx, name, " has an unsafe fn type in its signature that takes or returns a package, a brand witness, a safe function value, a transform or Never, which only checked code makes", pos);
                     }
                     if self.types.chosen_layout(&mut cx, t) {
-                        self.foreign_fail(&mut cx, name, " has an unsafe fn type in its signature that takes or returns an enum or a NonNull, whose layout the compiler chooses", pos);
+                        self.foreign_fail(&cx, name, " has an unsafe fn type in its signature that takes or returns an enum or a NonNull, whose layout the compiler chooses", pos);
                     }
                     k = k + 1usize;
                 }
                 let result = fun.ret.copy(&cx);
                 if self.types.zero_size(&mut cx, result) && !self.types.is_copy(&mut cx, result, ArenaMap::new(&mut cx)) {
-                    self.foreign_fail(&mut cx, name, " has an unsafe fn type in its signature that returns a zero-size linear type, which C's void would make vanish", pos);
+                    self.foreign_fail(&cx, name, " has an unsafe fn type in its signature that returns a zero-size linear type, which C's void would make vanish", pos);
                 }
                 f = f + 1usize;
             }
@@ -369,8 +369,8 @@ impl Lowering['k] {
         }
     }
 
-    fn foreign_fail(self, &mut cx: Domain!['k], name: Str['k], message: Str['static], pos: Pos) -> ! {
-        self.r.fail(&mut cx, f"extern {name}{message}".write(&cx, Buffer!::new()).save(&mut cx), pos)
+    fn foreign_fail(self, &cx: Domain!['k], name: Str['k], message: Str['static], pos: Pos) -> ! {
+        self.r.fail(&cx, f"extern {name}{message}".write(&cx, Buffer!::new()), pos)
     }
 
     fn run(self, &mut cx: Domain!['k]) -> Program['k] {
@@ -634,14 +634,14 @@ impl ValueTypes['k] {
     }
 
     fn parameter(self, &mut cx: Domain!['k], param: C::Binding['k]) {
-        match value_number(&mut cx, param.name) {
+        match value_number(&cx, param.name) {
             Some(index) => self.record(&mut cx, index, param.name, param.ty),
             None => { let previous = self.named.insert(&mut cx, param.name, param.ty); },
         };
     }
 
-    fn get(self, &mut cx: Domain!['k], name: Str['k]) -> Option[Type['k]] {
-        let numbered = match value_number(&mut cx, name) {
+    fn get(self, &cx: Domain!['k], name: Str['k]) -> Option[Type['k]] {
+        let numbered = match value_number(&cx, name) {
             Some(index) => self.numbered.get(&cx, index).unwrap_or(Option::None),
             None => Option::None,
         };
@@ -655,8 +655,8 @@ impl ValueTypes['k] {
         }
     }
 
-    fn at(self, &mut cx: Domain!['k], name: Str['k]) -> Type['k] {
-        self.get(&mut cx, name).unwrap()
+    fn at(self, &cx: Domain!['k], name: Str['k]) -> Type['k] {
+        self.get(&cx, name).unwrap()
     }
 
     // Promotion can add values of its own. Only functions with branded locals need this map.
@@ -677,7 +677,7 @@ impl ValueTypes['k] {
 // Read the suffix of an SSA operand. Compare the full name at the slot, since a named
 // parameter may also end in digits.
 forall 'k.
-fn value_number(&mut cx: Domain!['k], name: Str['k]) -> Option[usize] {
+fn value_number(&cx: Domain!['k], name: Str['k]) -> Option[usize] {
     if name.len() < 3usize || name.at(&cx, 0usize) != b'%' {
         return Option::None;
     }
@@ -741,7 +741,7 @@ impl FnLower['k] {
         }
         let home = match sig.home {
             Some(m) => m,
-            None => lowering.copy(&cx).r.fail(&mut cx, Str::from_static(&mut cx, "internal error: a function without a module"), node_pos),
+            None => lowering.copy(&cx).r.fail(&cx, Buffer!::new().put("internal error: a function without a module"), node_pos),
         };
         FnLower.{
             lowering, sig: ref_in(&mut cx, sig), name, home, node_pos, mode: ref_in(&mut cx, mode), kinds, copies: ArenaMap::new(&mut cx), blocks: ArenaVec::new(&mut cx), cur: ref_in(&mut cx, Option::None), vty: ValueTypes::new(&mut cx),
@@ -754,33 +754,33 @@ impl FnLower['k] {
     }
 
     // ---- machinery
-    fn fail(self, &mut cx: Domain!['k], message: Str['k], pos: Pos) -> ! {
-        self.lowering.copy(&cx).r.fail(&mut cx, message, pos)
+    fn fail(self, &cx: Domain!['k], message: Buffer!, pos: Pos) -> ! {
+        self.lowering.copy(&cx).r.fail(&cx, message, pos)
     }
 
-    fn fails(self, &mut cx: Domain!['k], message: Str['static], pos: Pos) -> ! {
-        self.lowering.copy(&cx).r.fail(&mut cx, Str::from_static(&mut cx, message), pos)
+    fn fails(self, &cx: Domain!['k], message: Str['static], pos: Pos) -> ! {
+        self.lowering.copy(&cx).r.fail(&cx, Buffer!::new().put(message), pos)
     }
 
-    fn results(self, &mut cx: Domain!['k]) -> Results['k] {
+    fn results(self, &cx: Domain!['k]) -> Results['k] {
         self.lowering.copy(&cx).results
     }
 
-    fn type_of(self, &mut cx: Domain!['k], id: u32) -> Type['k] {
-        match self.lowering.copy(&cx).results.types.get(&mut cx, id) {
+    fn type_of(self, &cx: Domain!['k], id: u32) -> Type['k] {
+        match self.lowering.copy(&cx).results.types.get(&cx, id) {
             Some(t) => t,
-            None => self.fails(&mut cx, "internal error: a node without a type", self.at.copy(&cx)),
+            None => self.fails(&cx, "internal error: a node without a type", self.at.copy(&cx)),
         }
     }
 
-    fn current(self, &mut cx: Domain!['k]) -> BlockB['k] {
+    fn current(self, &cx: Domain!['k]) -> BlockB['k] {
         match self.cur.copy(&cx) {
             Some(b) => b,
-            None => self.fails(&mut cx, "internal error: no current block", self.at.copy(&cx)),
+            None => self.fails(&cx, "internal error: no current block", self.at.copy(&cx)),
         }
     }
 
-    fn live(self, &mut cx: Domain!['k]) -> bool {
+    fn live(self, &cx: Domain!['k]) -> bool {
         self.cur.copy(&cx).is_some()
     }
 
@@ -801,7 +801,7 @@ impl FnLower['k] {
         name
     }
 
-    fn lifted(self, &mut cx: Domain!['k]) -> bool {
+    fn lifted(self, &cx: Domain!['k]) -> bool {
         match self.mode.copy(&cx) {
             Plain(_f) => false,
             _ => true,
@@ -813,7 +813,7 @@ impl FnLower['k] {
     fn substitute_type(self, &mut cx: Domain!['k], ty: Type['k]) -> Type['k] {
         let mapping = self.brand_map.copy(&cx);
         let t = if mapping.is_empty(&cx) { ty } else { subst(&mut cx, ty, mapping, self.lowering.copy(&cx).counter) };
-        if self.lifted(&mut cx) {
+        if self.lifted(&cx) {
             self.check_closed(&mut cx, t, self.open_brands.copy(&cx));
         }
         t
@@ -840,7 +840,7 @@ impl FnLower['k] {
         }
     }
 
-    fn authorized(self, &mut cx: Domain!['k], id: u32) -> bool {
+    fn authorized(self, &cx: Domain!['k], id: u32) -> bool {
         self.unsafe_nodes.contains(&cx, id)
     }
 
@@ -861,7 +861,7 @@ impl FnLower['k] {
                 Some(t) => match t {
                     Prim(prim) => match o.lit {
                         Some(lit) => if !valid_literal(&mut cx, t, lit) {
-                            self.fail(&mut cx, f"literal {lit} does not fit {prim}".write(&cx, Buffer!::new()).save(&mut cx),
+                            self.fail(&cx, f"literal {lit} does not fit {prim}".write(&cx, Buffer!::new()),
                                 if pos.line != 0u32 { pos } else { self.at.copy(&cx) });
                         },
                         None => (),
@@ -895,12 +895,12 @@ impl FnLower['k] {
         };
         let discharged = o.discharged || marked;
         if C::is_unsafe_op(&mut cx, o.name) && !discharged {
-            self.fail(&mut cx, Buffer!::new().put(unsafe_written(&mut cx, o.name)).put(" needs unsafe").save(&mut cx), pos);
+            self.fail(&cx, Buffer!::new().put(unsafe_written(&cx, o.name)).put(" needs unsafe"), pos);
         }
         if C::is_unsafe_op(&mut cx, o.name) {
             self.memory_operation(&mut cx, o, pos);
         }
-        self.current(&mut cx).instrs.push(&mut cx, Instr.{ lhs: ArenaVec::one(&mut cx, name), op: o.name, args: o.args, ty: o.ty, tys: o.tys, lit: o.lit,
+        self.current(&cx).instrs.push(&mut cx, Instr.{ lhs: ArenaVec::one(&mut cx, name), op: o.name, args: o.args, ty: o.ty, tys: o.tys, lit: o.lit,
             is_unsafe: discharged, binders: o.binders, pos });
         name
     }
@@ -914,7 +914,7 @@ impl FnLower['k] {
     // it needs `Sized` of the type, so `Sized[T]` at a type parameter `T`, as nothing is checked at an
     // instantiation.
     fn memory_operation(self, &mut cx: Domain!['k], o: Op['k], pos: Pos) {
-        let target = if o.args.is_empty(&cx) { Option::None } else { self.vty.get(&mut cx, o.args.at(&cx, 0usize)) };
+        let target = if o.args.is_empty(&cx) { Option::None } else { self.vty.get(&cx, o.args.at(&cx, 0usize)) };
         let pointee = match target {
             Some(t) => match t {
                 Ptr(inner) => Option::Some.(inner.copy(&cx)),
@@ -934,7 +934,7 @@ impl FnLower['k] {
         match accessed {
             Some(inner) => {
                 if load && contains(&mut cx, self.lowering.copy(&cx).types, inner, |&mut cx, t: Type['k]| is_never(t)) {
-                    self.fail(&mut cx, Str::from_static(&mut cx, "an unsafe read cannot produce a value that holds Never"), pos);
+                    self.fail(&cx, Buffer!::new().put("an unsafe read cannot produce a value that holds Never"), pos);
                 }
                 self.raw_access(&mut cx, inner, pos);
                 return;
@@ -965,53 +965,53 @@ impl FnLower['k] {
     fn raw_access(self, &mut cx: Domain!['k], ty: Type['k], pos: Pos) {
         if !self.lowering.copy(&cx).types.sized_available(&mut cx, ty, self.sig.copy(&cx).premises) {
             if self.lowering.copy(&cx).types.closed(&mut cx, ty) {
-                self.fail(&mut cx, Str::from_static(&mut cx, "a raw read, write or alloca at a zero-size type"), pos);
+                self.fail(&cx, Buffer!::new().put("a raw read, write or alloca at a zero-size type"), pos);
             }
             let written = surface(&mut cx, ArenaVec::one(&mut cx, ty), ArenaVec::new(&mut cx), ArenaMap::new(&mut cx)).show(&mut cx, ty);
-            self.fail(&mut cx, f"a raw read, write or alloca at {written} needs Sized[{written}]".write(&cx, Buffer!::new()).save(&mut cx), pos);
+            self.fail(&cx, f"a raw read, write or alloca at {written} needs Sized[{written}]".write(&cx, Buffer!::new()), pos);
         }
     }
 
     fn cast_operation(self, &mut cx: Domain!['k], from: Type['k], to: Type['k], pos: Pos) {
         let types = self.lowering.copy(&cx).types;
-        if contains(&mut cx, types, from, |&mut cx, t: Type['k]| self.uncastable(&mut cx, t))
-            || contains(&mut cx, types, to, |&mut cx, t: Type['k]| self.uncastable(&mut cx, t)) {
-            self.fail(&mut cx, Str::from_static(&mut cx, "an unsafe cast cannot produce or take apart a package, a brand witness, a function value, a transform, a value of a type parameter or Never"), pos);
+        if contains(&mut cx, types, from, |&mut cx, t: Type['k]| self.uncastable(&cx, t))
+            || contains(&mut cx, types, to, |&mut cx, t: Type['k]| self.uncastable(&cx, t)) {
+            self.fail(&cx, Buffer!::new().put("an unsafe cast cannot produce or take apart a package, a brand witness, a function value, a transform, a value of a type parameter or Never"), pos);
         }
         if types.zero_size(&mut cx, from) || types.zero_size(&mut cx, to) {
-            self.fail(&mut cx, Str::from_static(&mut cx, "a zero-size type has no memory form"), pos);
+            self.fail(&cx, Buffer!::new().put("a zero-size type has no memory form"), pos);
         }
         if is_non_null(from) || is_non_null(to) {
             if !(is_pointer(from) && is_pointer(to)) {
-                self.fail(&mut cx, Str::from_static(&mut cx, "an unsafe cast converts a NonNull only to or from a pointer"), pos);
+                self.fail(&cx, Buffer!::new().put("an unsafe cast converts a NonNull only to or from a pointer"), pos);
             }
         } else if types.chosen_layout(&mut cx, from) || types.chosen_layout(&mut cx, to) {
-            self.fail(&mut cx, Str::from_static(&mut cx, "an unsafe cast cannot reinterpret an enum or a NonNull, whose layout the compiler chooses"), pos);
+            self.fail(&cx, Buffer!::new().put("an unsafe cast cannot reinterpret an enum or a NonNull, whose layout the compiler chooses"), pos);
         } else if !pointer_cast_fits(&mut cx, types, from, to) {
-            self.fail(&mut cx, Str::from_static(&mut cx, "an unsafe cast converts a pointer only to or from a pointer or an integer"), pos);
+            self.fail(&cx, Buffer!::new().put("an unsafe cast converts a pointer only to or from a pointer or an integer"), pos);
         }
     }
 
     fn atomic_operation(self, &mut cx: Domain!['k], kind: Str['k], inner: Type['k], pos: Pos) {
         let integer = match inner {
-            Prim(name) => C::is_integer(&mut cx, name),
+            Prim(name) => C::is_integer(&cx, name),
             _ => false,
         };
         if kind.starts_with(&cx, Str::from_static(&mut cx, "fetch_")) && !integer {
-            self.fail(&mut cx, f"atomic {kind} works on a pointer to an integer".write(&cx, Buffer!::new()).save(&mut cx), pos);
+            self.fail(&cx, f"atomic {kind} works on a pointer to an integer".write(&cx, Buffer!::new()), pos);
         }
         let pointer = match inner {
             Ptr(_x) => true,
             _ => false,
         };
         if !(integer || C::same(&cx, inner, C::bool_type(&mut cx)) || pointer) {
-            self.fail(&mut cx, f"atomic {kind} works on a pointer to an integer, a bool or a pointer".write(&cx, Buffer!::new()).save(&mut cx), pos);
+            self.fail(&cx, f"atomic {kind} works on a pointer to an integer, a bool or a pointer".write(&cx, Buffer!::new()), pos);
         }
     }
 
     // What no unsafe cast may conjure in a value: a package, a brand witness, a function value, a
     // transform, a value of a type parameter, or Never.
-    fn uncastable(self, &mut cx: Domain!['k], ty: Type['k]) -> bool {
+    fn uncastable(self, &cx: Domain!['k], ty: Type['k]) -> bool {
         match ty {
             Exists(_binders, _body) => true,
             Brand(_brand) => true,
@@ -1043,7 +1043,7 @@ impl FnLower['k] {
             out.push(&mut cx, C::Binding.{ name, ty });
             i = i + 1usize;
         }
-        self.current(&mut cx).instrs.push(&mut cx, Instr.{ lhs: names, op: Str::from_static(&mut cx, "destruct"), args: ArenaVec::one(&mut cx, value), ty: Option::Some.(ty), tys: ArenaVec::new(&mut cx),
+        self.current(&cx).instrs.push(&mut cx, Instr.{ lhs: names, op: Str::from_static(&mut cx, "destruct"), args: ArenaVec::one(&mut cx, value), ty: Option::Some.(ty), tys: ArenaVec::new(&mut cx),
             lit: Option::None, is_unsafe: false, binders: ArenaVec::new(&mut cx), pos: self.at.copy(&cx) });
         out
     }
@@ -1079,7 +1079,7 @@ impl FnLower['k] {
                 i = i + 1usize;
             }
         }
-        self.current(&mut cx).term.set(&mut cx, Option::Some.(term));
+        self.current(&cx).term.set(&mut cx, Option::Some.(term));
         self.cur.set(&mut cx, Option::None);
     }
 
@@ -1177,7 +1177,7 @@ impl FnLower['k] {
         }
     }
 
-    fn local_ref(self, &mut cx: Domain!['k], p: S::Path['k]) -> bool {
+    fn local_ref(self, &cx: Domain!['k], p: S::Path['k]) -> bool {
         match self.lowering.copy(&cx).r.refs.get(&cx, p.id) {
             Some(r) => match r {
                 Local(_n) => true,
@@ -1233,7 +1233,7 @@ impl FnLower['k] {
                     };
                     if place {
                         let path = self.place_path(&mut cx, e);
-                        let unit = self.substitute_type(&mut cx, self.type_of(&mut cx, expr_id(e)));
+                        let unit = self.substitute_type(&mut cx, self.type_of(&cx, expr_id(e)));
                         path
                     } else { Option::None }
                 },
@@ -1287,7 +1287,7 @@ impl FnLower['k] {
             let raw = v.starts_with(&cx, Str::from_static(&mut cx, "&*"));
             let name = if raw { v.skip(2usize) } else { v };
             if !name.starts_with(&cx, Str::from_static(&mut cx, "&")) && i + 1usize < items.len(&cx) {
-                let ty = self.vty.at(&mut cx, name);
+                let ty = self.vty.at(&cx, name);
                 let origin = match item {
                     Expr(e) => expr_pos(e),
                     _ => self.at.copy(&cx),
@@ -1328,8 +1328,8 @@ impl FnLower['k] {
                 while i < reads.len(&cx) {
                     let mut k = 0usize;
                     while k < lent.len(&cx) {
-                        if overlap(&mut cx, reads.at(&cx, i), lent.at(&cx, k)) {
-                            self.fails(&mut cx, "a plain read overlaps a lend in the same operand group; bind the value before the expression", self.at.copy(&cx));
+                        if overlap(&cx, reads.at(&cx, i), lent.at(&cx, k)) {
+                            self.fails(&cx, "a plain read overlaps a lend in the same operand group; bind the value before the expression", self.at.copy(&cx));
                         }
                         k = k + 1usize;
                     }
@@ -1408,7 +1408,7 @@ impl FnLower['k] {
             match self.cur.copy(&cx) {
                 Some(b) => match result {
                     Some(v) => ends.push(&mut cx, (b, v)),
-                    None => self.fails(&mut cx, "internal error: an arm continues without a value", self.at.copy(&cx)),
+                    None => self.fails(&cx, "internal error: an arm continues without a value", self.at.copy(&cx)),
                 },
                 None => (),
             };
@@ -1443,7 +1443,7 @@ impl FnLower['k] {
     fn restore_scope(self, &mut cx: Domain!['k], saved: (ArenaVec[Str['k], 'k], ArenaMap[Str['k], Type['k], 'k])) {
         let (brands, mapping) = saved;
         self.brand_map.set(&mut cx, mapping);
-        if self.live(&mut cx) {
+        if self.live(&cx) {
             self.open_brands.set(&mut cx, brands);
         }
     }
@@ -1452,9 +1452,9 @@ impl FnLower['k] {
     // Keep a Copy local in SSA when no use needs its address.
     fn declare(self, &mut cx: Domain!['k], bid: u32, name: Str['k], ty: Type['k], value: Str['k]) {
         let ty = self.substitute_type(&mut cx, ty);
-        if !self.results(&mut cx).required_places.contains(&cx, bid) && self.open_brands.copy(&cx).is_empty(&cx) && self.copy(&mut cx, ty) {
+        if !self.results(&cx).required_places.contains(&cx, bid) && self.open_brands.copy(&cx).is_empty(&cx) && self.copy(&mut cx, ty) {
             self.bindings.insert(&mut cx, bid, Binding.{ name, ty, path: Option::None, fields: Option::None, slot: Option::Some.(bid) });
-            self.definitions.insert(&mut cx, (self.current(&mut cx).index, bid), value);
+            self.definitions.insert(&mut cx, (self.current(&cx).index, bid), value);
         } else {
             let root = Buffer!::new().put("&").write(&cx, name).put("#").put(bid).save(&mut cx);
             self.bindings.insert(&mut cx, bid, Binding.{ name, ty, path: Option::Some.(root), fields: Option::None, slot: Option::None });
@@ -1470,7 +1470,7 @@ impl FnLower['k] {
     fn read(self, &mut cx: Domain!['k], binding: Binding['k]) -> Str['k] {
         match binding.slot {
             Some(slot) => {
-                let block = self.current(&mut cx).index;
+                let block = self.current(&cx).index;
                 let value = match self.definitions.get(&cx, (block, slot)) {
                     Some(value) => value,
                     None => self.ssa_input(&mut cx, block, slot, binding.ty),
@@ -1481,18 +1481,18 @@ impl FnLower['k] {
         };
         match binding.path {
             Some(path) => self.emit(&mut cx, Op::new(&mut cx, "load", binding.ty, ArenaVec::one(&mut cx, path))),
-            None => self.fail(&mut cx, Buffer!::new().write(&cx, binding.name).put(" is a ..rest bundle, not a value").save(&mut cx), self.at.copy(&cx)),
+            None => self.fail(&cx, Buffer!::new().write(&cx, binding.name).put(" is a ..rest bundle, not a value"), self.at.copy(&cx)),
         }
     }
 
-    fn local(self, &mut cx: Domain!['k], id: u32) -> Binding['k] {
-        self.bindings.at(&cx, self.results(&mut cx).binders.at(&mut cx, id))
+    fn local(self, &cx: Domain!['k], id: u32) -> Binding['k] {
+        self.bindings.at(&cx, self.results(&cx).binders.at(&cx, id))
     }
 
     // The place path `e` names, or none if it is not rooted at a place.
     fn place_path(self, &mut cx: Domain!['k], e: Expr['k]) -> Option[Str['k]] {
         match e {
-            Path(p) => if self.local_ref(&mut cx, p) { self.local(&mut cx, p.id).path } else { Option::None },
+            Path(p) => if self.local_ref(&cx, p) { self.local(&cx, p.id).path } else { Option::None },
             Field(f) => match self.place_path(&mut cx, f.value.copy(&cx)) {
                 Some(base) => Option::Some.(f"{base}.{f.name}".write(&cx, Buffer!::new()).save(&mut cx)),
                 None => Option::None,
@@ -1527,7 +1527,7 @@ impl FnLower['k] {
             } else {
                 Buffer!::new().put(if place { "&" } else { "%a_" }).write(&cx, name).save(&mut cx)
             };
-            self.current(&mut cx).params.push(&mut cx, C::Binding.{ name: source, ty: ty });
+            self.current(&cx).params.push(&mut cx, C::Binding.{ name: source, ty: ty });
             if place {
                 self.bindings.insert(&mut cx, bid, Binding.{ name, ty: ty, path: Option::Some.(source), fields: Option::None, slot: Option::None });
             } else {
@@ -1542,16 +1542,16 @@ impl FnLower['k] {
         match self.mode.copy(&cx) {
             Plain(node) => {
                 self.start_entry(&mut cx, ArenaVec::new(&mut cx));
-                self.parameters(&mut cx, self.results(&mut cx).param_ids.get_or(&cx, node.id, ArenaVec::new(&mut cx)), 0usize, ArenaVec::new(&mut cx));
+                self.parameters(&mut cx, self.results(&cx).param_ids.get_or(&cx, node.id, ArenaVec::new(&mut cx)), 0usize, ArenaVec::new(&mut cx));
                 match node.body {
                     Some(body) => self.finish_body(&mut cx, Expr::Block.(body)),
-                    None => self.fails(&mut cx, "internal error: a function without a body", node.pos),
+                    None => self.fails(&cx, "internal error: a function without a body", node.pos),
                 }
             },
             Closure(e, env_ty) => {
                 self.start_entry(&mut cx, ArenaVec::one(&mut cx, C::Binding.{ name: Str::from_static(&mut cx, "%env"), ty: env_ty }));
-                self.parameters(&mut cx, self.results(&mut cx).param_ids.get_or(&cx, e.id, ArenaVec::new(&mut cx)), 1usize, ArenaVec::new(&mut cx));
-                let captures = self.results(&mut cx).captures.get_or(&cx, e.id, ArenaVec::new(&mut cx));
+                self.parameters(&mut cx, self.results(&cx).param_ids.get_or(&cx, e.id, ArenaVec::new(&mut cx)), 1usize, ArenaVec::new(&mut cx));
+                let captures = self.results(&cx).captures.get_or(&cx, e.id, ArenaVec::new(&mut cx));
                 let parts = self.destruct(&mut cx, Str::from_static(&mut cx, "%env"), env_ty);
                 let mut i = 0usize;
                 while i < captures.len(&cx) && i < parts.len(&cx) {
@@ -1563,8 +1563,8 @@ impl FnLower['k] {
             },
             Mapper(e) => {
                 self.start_entry(&mut cx, ArenaVec::new(&mut cx));
-                let captures = self.results(&mut cx).captures.get_or(&cx, e.id, ArenaVec::new(&mut cx));
-                let ids = ArenaVec::one(&mut cx, self.results(&mut cx).binders.at(&mut cx, e.id));
+                let captures = self.results(&cx).captures.get_or(&cx, e.id, ArenaVec::new(&mut cx));
+                let ids = ArenaVec::one(&mut cx, self.results(&cx).binders.at(&cx, e.id));
                 let sources = ArenaVec::one(&mut cx, Str::from_static(&mut cx, "%item"));
                 let mut i = 0usize;
                 while i < captures.len(&cx) {
@@ -1580,7 +1580,7 @@ impl FnLower['k] {
 
     fn finish_body(self, &mut cx: Domain!['k], body: Expr['k]) -> Fun['k] {
         let value = self.expr(&mut cx, body);
-        if self.live(&mut cx) {
+        if self.live(&cx) {
             // A body's value is its tail's; a block with none ends, and drops what it holds, at its `}`.
             let result_pos = match body {
                 Block(b) => match b.tail {
@@ -1591,7 +1591,7 @@ impl FnLower['k] {
             };
             match value {
                 Some(v) => self.terminate(&mut cx, Terminator::Ret.(v, result_pos)),
-                None => self.fails(&mut cx, "internal error: a body continues without a value", result_pos),
+                None => self.fails(&cx, "internal error: a body continues without a value", result_pos),
             };
         }
         self.finish(&mut cx)
@@ -1606,7 +1606,7 @@ impl FnLower['k] {
             let b = self.blocks.at(&cx, i);
             let term = match b.term.copy(&cx) {
                 Some(t) => t,
-                None => self.fails(&mut cx, "internal error: an unterminated block", self.node_pos),
+                None => self.fails(&cx, "internal error: an unterminated block", self.node_pos),
             };
             blocks.push(&mut cx, Block.{ label: b.label, params: b.params, instrs: b.instrs, term, brands: b.brands, empty: ArenaVec::new(&mut cx),
                 known: ArenaVec::new(&mut cx), opened: ArenaVec::new(&mut cx), pos: no_pos() });
@@ -1677,7 +1677,7 @@ impl FnLower['k] {
             i = i + 1usize;
         }
         match least {
-            Some(b) => self.fail(&mut cx, Buffer!::new().put("a closure or foreach body cannot mention the block-local brand ").write(&cx, brand_name(&mut cx, b)).save(&mut cx), self.at.copy(&cx)),
+            Some(b) => self.fail(&cx, Buffer!::new().put("a closure or foreach body cannot mention the block-local brand ").write(&cx, brand_name(&mut cx, b)), self.at.copy(&cx)),
             None => (),
         };
     }
@@ -1685,7 +1685,7 @@ impl FnLower['k] {
     // ---- expressions
     // The expression's value in the current block, or none if control cannot continue.
     fn expr(self, &mut cx: Domain!['k], e: Expr['k]) -> Option[Str['k]] {
-        if !self.live(&mut cx) {
+        if !self.live(&cx) {
             return Option::None;
         }
         let previous = self.at.copy(&cx);
@@ -1727,7 +1727,7 @@ impl FnLower['k] {
     }
 
     fn expr_lit(self, &mut cx: Domain!['k], l: S::Lit['k]) -> Str['k] {
-        let ty = self.substitute_type(&mut cx, self.type_of(&mut cx, l.id));
+        let ty = self.substitute_type(&mut cx, self.type_of(&cx, l.id));
         match l.kind {
             Str => self.string(&mut cx, l.text),
             Bool => self.constant(&mut cx, ty, Str::from_static(&mut cx, if l.int != 0u64 { "true" } else { "false" })),
@@ -1759,18 +1759,18 @@ impl FnLower['k] {
             Some(v) => v,
             None => return Option::None,
         };
-        let ty = self.substitute_type(&mut cx, self.type_of(&mut cx, id));
+        let ty = self.substitute_type(&mut cx, self.type_of(&cx, id));
         Option::Some.(self.emit(&mut cx, Op::new(&mut cx, "construct", ty, vals).typed(ty)))
     }
 
     fn expr_block(self, &mut cx: Domain!['k], b: S::Block['k]) -> Option[Str['k]] {
         let saved = self.save_scope(&mut cx);
         let mut i = 0usize;
-        while self.live(&mut cx) && i < b.stmts.len(&cx) {
+        while self.live(&cx) && i < b.stmts.len(&cx) {
             self.stmt(&mut cx, b.stmts.at(&cx, i));
             i = i + 1usize;
         }
-        let v = if !self.live(&mut cx) {
+        let v = if !self.live(&cx) {
             Option::None
         } else {
             match b.tail {
@@ -1783,20 +1783,20 @@ impl FnLower['k] {
     }
 
     fn expr_path(self, &mut cx: Domain!['k], p: S::Path['k]) -> Option[Str['k]] {
-        if self.local_ref(&mut cx, p) {
-            return Option::Some.(self.read(&mut cx, self.local(&mut cx, p.id)));
+        if self.local_ref(&cx, p) {
+            return Option::Some.(self.read(&mut cx, self.local(&cx, p.id)));
         }
-        match self.results(&mut cx).folded.get(&cx, p.id) {
+        match self.results(&cx).folded.get(&cx, p.id) {
             Some(value) => return Option::Some.(self.constant_value(&mut cx, value)),
             None => (),
         };
-        match self.results(&mut cx).calls.get(&cx, p.id) {
+        match self.results(&cx).calls.get(&cx, p.id) {
             Some(call) => match call {
                 Fn(f) => {
-                    let ty = self.substitute_type(&mut cx, self.type_of(&mut cx, p.id));
+                    let ty = self.substitute_type(&mut cx, self.type_of(&cx, p.id));
                     return Option::Some.(self.emit(&mut cx, Op::new(&mut cx, "fn", ty, ArenaVec::one(&mut cx, f.call_name())).with_tys(self.substitute_all(&mut cx, f.targs(&mut cx)))));
                 },
-                Variant(name) => return self.variant(&mut cx, name, self.type_of(&mut cx, p.id), Option::None),
+                Variant(name) => return self.variant(&mut cx, name, self.type_of(&cx, p.id), Option::None),
                 _ => (),
             },
             None => (),
@@ -1811,7 +1811,7 @@ impl FnLower['k] {
             message = message.write(&cx, names.at(&cx, i));
             i = i + 1usize;
         }
-        self.fail(&mut cx, message.save(&mut cx), p.pos)
+        self.fail(&cx, message, p.pos)
     }
 
     fn constant_value(self, &mut cx: Domain!['k], value: ConstValue['k]) -> Str['k] {
@@ -1839,7 +1839,7 @@ impl FnLower['k] {
             };
             return match result {
                 Some(r) => r,
-                None => self.fails(&mut cx, "internal error: a constant operation without a value", no_pos()),
+                None => self.fails(&cx, "internal error: a constant operation without a value", no_pos()),
             };
         }
         let args: ArenaVec[Str['k], 'k] = ArenaVec::new(&mut cx);
@@ -1862,10 +1862,10 @@ impl FnLower['k] {
     fn expr_binop(self, &mut cx: Domain!['k], b: S::Binop['k]) -> Option[Str['k]] {
         // A chain `a + b - c ...` or `a && b || c ...` nests to the left, and is lowered by a loop over
         // its links rather than by recursion.
-        let short = is_short_circuit(&mut cx, b.op);
+        let short = is_short_circuit(&cx, b.op);
         let left = b.left.copy(&cx);
         let nested = match left {
-            Binop(l) => is_short_circuit(&mut cx, l.op) == short,
+            Binop(l) => is_short_circuit(&cx, l.op) == short,
             _ => false,
         };
         if !nested {
@@ -1885,7 +1885,7 @@ impl FnLower['k] {
         let mut going = true;
         while going {
             going = match chain.at(&cx, chain.len(&cx) - 1usize).left.copy(&cx) {
-                Binop(l) => if is_short_circuit(&mut cx, l.op) == short {
+                Binop(l) => if is_short_circuit(&cx, l.op) == short {
                     chain.push(&mut cx, l);
                     true
                 } else {
@@ -1940,7 +1940,7 @@ impl FnLower['k] {
     }
 
     fn emit_binop(self, &mut cx: Domain!['k], b: S::Binop['k], args: ArenaVec[Str['k], 'k]) -> Str['k] {
-        self.emit(&mut cx, Op::new(&mut cx, binop_name(&mut cx, b.op), self.substitute_type(&mut cx, self.type_of(&mut cx, b.id)), args))
+        self.emit(&mut cx, Op::new(&mut cx, binop_name(&cx, b.op), self.substitute_type(&mut cx, self.type_of(&cx, b.id)), args))
     }
 
     // `&&` or `||` once its left operand is `c`.
@@ -1980,12 +1980,12 @@ impl FnLower['k] {
         }
         if op.is(&cx, "*") {
             return match self.expr(&mut cx, u.operand.copy(&cx)) {
-                Some(p) => Option::Some.(self.emit(&mut cx, Op::new(&mut cx, "ptr_load", self.substitute_type(&mut cx, self.type_of(&mut cx, u.id)), ArenaVec::one(&mut cx, p))
+                Some(p) => Option::Some.(self.emit(&mut cx, Op::new(&mut cx, "ptr_load", self.substitute_type(&mut cx, self.type_of(&cx, u.id)), ArenaVec::one(&mut cx, p))
                     .from_node(u.id, u.pos))),
                 None => Option::None,
             };
         }
-        let ty = self.substitute_type(&mut cx, self.type_of(&mut cx, u.id));
+        let ty = self.substitute_type(&mut cx, self.type_of(&cx, u.id));
         if op.is(&cx, "-") {
             match u.operand.copy(&cx) {
                 Lit(l) => match l.kind {
@@ -2006,12 +2006,12 @@ impl FnLower['k] {
     fn unary_prim(self, &mut cx: Domain!['k], ty: Type['k], pos: Pos) -> Str['k] {
         match self.lowering.copy(&cx).types.shape(&mut cx, ty, Option::None) {
             Prim(name) => name,
-            _ => self.fails(&mut cx, "internal error: a unary operator on a non-primitive", pos),
+            _ => self.fails(&cx, "internal error: a unary operator on a non-primitive", pos),
         }
     }
 
     fn negate(self, &mut cx: Domain!['k], v: Str['k], ty: Type['k], pos: Pos) -> Str['k] {
-        if C::is_float(&mut cx, self.unary_prim(&mut cx, ty, pos)) {
+        if C::is_float(&cx, self.unary_prim(&mut cx, ty, pos)) {
             let minus = self.constant(&mut cx, ty, Str::from_static(&mut cx, "-1.0"));
             return self.emit(&mut cx, Op::new(&mut cx, "mul", ty, ArenaVec::two(&mut cx, v, minus)));
         }
@@ -2026,10 +2026,10 @@ impl FnLower['k] {
             let f = self.constant(&mut cx, ty, Str::from_static(&mut cx, "false"));
             return self.emit(&mut cx, Op::new(&mut cx, "eq", ty, ArenaVec::two(&mut cx, v, f)));
         }
-        let bits = C::integer_bits(&mut cx, prim);
+        let bits = C::integer_bits(&cx, prim);
         let mask = if prim.starts_with(&cx, Str::from_static(&mut cx, "i")) {
             self.constant(&mut cx, ty, Str::from_static(&mut cx, "-1"))
-        } else if C::is_pointer_sized(&mut cx, prim) {
+        } else if C::is_pointer_sized(&cx, prim) {
             // All ones at the target's width, `0 - 1`, which the C compiler folds.
             let zero = self.constant(&mut cx, ty, Str::from_static(&mut cx, "0"));
             let one = self.constant(&mut cx, ty, Str::from_static(&mut cx, "1"));
@@ -2047,14 +2047,14 @@ impl FnLower['k] {
             Some(v) => v,
             None => return Option::None,
         };
-        let src = self.vty.at(&mut cx, v);
-        let dst = self.substitute_type(&mut cx, self.type_of(&mut cx, c.id));
+        let src = self.vty.at(&cx, v);
+        let dst = self.substitute_type(&mut cx, self.type_of(&cx, c.id));
         // A number to a number is a conversion by value, which needs no `unsafe`.
         let conversion = match src {
             Prim(a) => match dst {
-                Prim(b) => if C::is_integer(&mut cx, a) && C::is_integer(&mut cx, b) {
+                Prim(b) => if C::is_integer(&cx, a) && C::is_integer(&cx, b) {
                     Option::Some.("int_cast")
-                } else if (C::is_integer(&mut cx, a) || C::is_float(&mut cx, a)) && (C::is_integer(&mut cx, b) || C::is_float(&mut cx, b)) {
+                } else if (C::is_integer(&cx, a) || C::is_float(&cx, a)) && (C::is_integer(&cx, b) || C::is_float(&cx, b)) {
                     Option::Some.("float_cast")
                 } else {
                     Option::None
@@ -2088,17 +2088,17 @@ impl FnLower['k] {
             },
         };
         if package {
-            self.fails(&mut cx, "a cast cannot consume or produce an outer existential package; use opening or packing", c.pos);
+            self.fails(&cx, "a cast cannot consume or produce an outer existential package; use opening or packing", c.pos);
         }
-        if !self.authorized(&mut cx, c.id) {
-            self.fails(&mut cx, "a safe `as` converts only between number types and from a NonNull to its pointer; any other cast reinterprets bits and needs unsafe", c.pos);
+        if !self.authorized(&cx, c.id) {
+            self.fails(&cx, "a safe `as` converts only between number types and from a NonNull to its pointer; any other cast reinterprets bits and needs unsafe", c.pos);
         }
         Option::Some.(self.emit(&mut cx, Op::new(&mut cx, "cast", dst, ArenaVec::one(&mut cx, v)).typed(dst).from_node(c.id, c.pos)))
     }
 
     fn expr_field(self, &mut cx: Domain!['k], e: Expr['k], id: u32) -> Option[Str['k]] {
         match self.place_path(&mut cx, e) {
-            Some(path) => Option::Some.(self.emit(&mut cx, Op::new(&mut cx, "load", self.substitute_type(&mut cx, self.type_of(&mut cx, id)), ArenaVec::one(&mut cx, path)))),
+            Some(path) => Option::Some.(self.emit(&mut cx, Op::new(&mut cx, "load", self.substitute_type(&mut cx, self.type_of(&cx, id)), ArenaVec::one(&mut cx, path)))),
             None => self.project(&mut cx, e),
         }
     }
@@ -2128,7 +2128,7 @@ impl FnLower['k] {
             Some(v) => v,
             None => return Option::None,
         };
-        let mut ty = self.vty.at(&mut cx, v);
+        let mut ty = self.vty.at(&cx, v);
         let mut i = steps.len(&cx);
         while i > 0usize {
             i = i - 1usize;
@@ -2141,7 +2141,7 @@ impl FnLower['k] {
             let mut k = 0usize;
             while k < parts.len(&cx) {
                 if k != selected && !self.copy(&mut cx, parts.at(&cx, k).ty) {
-                    self.fails(&mut cx, "a projection cannot discard a linear sibling; destructure the value explicitly", expr_pos(e));
+                    self.fails(&cx, "a projection cannot discard a linear sibling; destructure the value explicitly", expr_pos(e));
                 }
                 k = k + 1usize;
             }
@@ -2161,18 +2161,18 @@ impl FnLower['k] {
                     }
                     i = i + 1usize;
                 }
-                self.fails(&mut cx, "internal error: no such field", self.at.copy(&cx))
+                self.fails(&cx, "internal error: no such field", self.at.copy(&cx))
             },
-            _ => self.fails(&mut cx, "internal error: a field of a non-struct", self.at.copy(&cx)),
+            _ => self.fails(&cx, "internal error: a field of a non-struct", self.at.copy(&cx)),
         }
     }
 
     // ---- constructors
     fn expr_struct_lit(self, &mut cx: Domain!['k], s: S::StructLit['k]) -> Option[Str['k]] {
-        let ty = self.substitute_type(&mut cx, self.type_of(&mut cx, s.id));
+        let ty = self.substitute_type(&mut cx, self.type_of(&cx, s.id));
         let shape = match self.lowering.copy(&cx).types.shape(&mut cx, ty, Option::None) {
             Struct(fields) => fields,
-            _ => self.fails(&mut cx, "internal error: a struct literal of a non-struct", s.pos),
+            _ => self.fails(&cx, "internal error: a struct literal of a non-struct", s.pos),
         };
         let names: ArenaVec[Str['k], 'k] = ArenaVec::new(&mut cx);
         let items: ArenaVec[Item['k], 'k] = ArenaVec::new(&mut cx);
@@ -2182,15 +2182,15 @@ impl FnLower['k] {
             names.push(&mut cx, f.name);
             items.push(&mut cx, match f.value {
                 Some(v) => Item::Expr.(v),
-                None => Item::Bind.(self.bindings.at(&cx, self.results(&mut cx).field_ids.at(&cx, s.id).at(&cx, f.name))),
+                None => Item::Bind.(self.bindings.at(&cx, self.results(&cx).field_ids.at(&cx, s.id).at(&cx, f.name))),
             });
             i = i + 1usize;
         }
         if s.spread.is_some() {
-            let rest = self.bindings.at(&cx, self.results(&mut cx).spread_ids.at(&cx, s.id));
+            let rest = self.bindings.at(&cx, self.results(&cx).spread_ids.at(&cx, s.id));
             let fields = match rest.fields {
                 Some(f) => f,
-                None => self.fails(&mut cx, "internal error: a spread of a non-bundle", s.pos),
+                None => self.fails(&cx, "internal error: a spread of a non-bundle", s.pos),
             };
             i = 0usize;
             while i < shape.len(&cx) {
@@ -2226,7 +2226,7 @@ impl FnLower['k] {
         let enum_ty = self.substitute_type(&mut cx, ty);
         let variants = match self.lowering.copy(&cx).types.shape(&mut cx, enum_ty, Option::None) {
             Enum(vs) => vs,
-            _ => self.fails(&mut cx, "internal error: a variant of a non-enum", self.at.copy(&cx)),
+            _ => self.fails(&cx, "internal error: a variant of a non-enum", self.at.copy(&cx)),
         };
         let mut payload_ty = C::unit(&mut cx);
         let mut i = 0usize;
@@ -2242,7 +2242,7 @@ impl FnLower['k] {
         };
         let payload = if given.is_empty(&cx) {
             if !is_unit(&mut cx, payload_ty) {
-                self.fail(&mut cx, f"variant {name} used as a function value".write(&cx, Buffer!::new()).save(&mut cx), self.at.copy(&cx));
+                self.fail(&cx, f"variant {name} used as a function value".write(&cx, Buffer!::new()), self.at.copy(&cx));
             }
             Option::Some.(self.emit(&mut cx, Op::new(&mut cx, "construct", C::unit(&mut cx), ArenaVec::new(&mut cx)).typed(C::unit(&mut cx))))
         } else if given.len(&cx) == 1usize {
@@ -2261,23 +2261,23 @@ impl FnLower['k] {
 
     // ---- calls
     fn expr_call(self, &mut cx: Domain!['k], c: S::Call['k]) -> Option[Str['k]] {
-        let call = match self.results(&mut cx).calls.get(&cx, c.id) {
+        let call = match self.results(&cx).calls.get(&cx, c.id) {
             Some(call) => call,
-            None => self.fails(&mut cx, "internal error: an unresolved call", c.pos),
+            None => self.fails(&cx, "internal error: an unresolved call", c.pos),
         };
         let items: ArenaVec[Item['k], 'k] = ArenaVec::new(&mut cx);
         let receiver = match call {
-            Variant(name) => return self.variant(&mut cx, name, self.type_of(&mut cx, c.id), Option::Some.(c.args)),
+            Variant(name) => return self.variant(&mut cx, name, self.type_of(&cx, c.id), Option::Some.(c.args)),
             Tuple => {
                 let vals = self.operands(&mut cx, FnLower::exprs(&mut cx, c.args), Option::None);
-                let ty = self.substitute_type(&mut cx, self.type_of(&mut cx, c.id));
+                let ty = self.substitute_type(&mut cx, self.type_of(&cx, c.id));
                 return match vals {
                     Some(v) => Option::Some.(self.emit(&mut cx, Op::new(&mut cx, "construct", ty, v).typed(ty))),
                     None => Option::None,
                 };
             },
             TypedBuiltin(name, target) => {
-                let rty = self.substitute_type(&mut cx, self.type_of(&mut cx, c.id));
+                let rty = self.substitute_type(&mut cx, self.type_of(&cx, c.id));
                 return Option::Some.(self.emit(&mut cx, Op::named(&mut cx, name, rty, ArenaVec::new(&mut cx)).typed(self.substitute_type(&mut cx, target)).from_node(c.id, c.pos)));
             },
             Builtin(name) => return self.builtin(&mut cx, c, name),
@@ -2295,9 +2295,9 @@ impl FnLower['k] {
                     Some(place) => {
                         let path = match self.place_path(&mut cx, place) {
                             Some(p) => p,
-                            None => self.fails(&mut cx, "write lends its context shared: .write(&cx, out), with cx a local or a field of one", c.pos),
+                            None => self.fails(&cx, "write lends its context shared: .write(&cx, out), with cx a local or a field of one", c.pos),
                         };
-                        let cty = self.substitute_type(&mut cx, self.type_of(&mut cx, expr_id(place)));
+                        let cty = self.substitute_type(&mut cx, self.type_of(&cx, expr_id(place)));
                         self.fstring(&mut cx, f, out, path, cty)
                     },
                     None => {
@@ -2321,7 +2321,7 @@ impl FnLower['k] {
             Some(r) => if !r.lend.is_empty() {
                 match self.place_path(&mut cx, r.value) {
                     Some(path) => items.push(&mut cx, Item::Path.(path)),
-                    None => self.fails(&mut cx, "a lent receiver is not a place", c.pos),
+                    None => self.fails(&cx, "a lent receiver is not a place", c.pos),
                 };
             } else {
                 items.push(&mut cx, Item::Expr.(r.value));
@@ -2345,13 +2345,13 @@ impl FnLower['k] {
         match call {
             Closure => {
                 // a closure is {env, code}: the code takes the environment first
-                let parts = self.destruct(&mut cx, callee_value, self.vty.at(&mut cx, callee_value));
+                let parts = self.destruct(&mut cx, callee_value, self.vty.at(&cx, callee_value));
                 callee_value = parts.at(&cx, 1usize).name;
                 operands.insert(&mut cx, 0usize, parts.at(&cx, 0usize).name);
             },
             _ => (),
         };
-        let rty = self.substitute_type(&mut cx, self.type_of(&mut cx, c.id));
+        let rty = self.substitute_type(&mut cx, self.type_of(&cx, c.id));
         let (target, targs, requires_unsafe) = match call {
             Trait(t) => {
                 let mut needs = false;
@@ -2368,10 +2368,10 @@ impl FnLower['k] {
                 (ArenaVec::two(&mut cx, t.trait_name, t.method), t.targs, needs)
             },
             Fn(f) => (ArenaVec::one(&mut cx, f.call_name()), f.targs(&mut cx), f.sig.is_unsafe),
-            _ => (ArenaVec::one(&mut cx, callee_value), ArenaVec::new(&mut cx), self.fn_unsafe(&mut cx, callee_value)),
+            _ => (ArenaVec::one(&mut cx, callee_value), ArenaVec::new(&mut cx), self.fn_unsafe(&cx, callee_value)),
         };
-        if requires_unsafe && !self.authorized(&mut cx, c.id) {
-            self.fails(&mut cx, "calling an unsafe function needs unsafe", c.pos);
+        if requires_unsafe && !self.authorized(&cx, c.id) {
+            self.fails(&cx, "calling an unsafe function needs unsafe", c.pos);
         }
         // A raw lend's explicit authorization discharges the core call instruction, but must not
         // authorize an independently unsafe callee in the surface.
@@ -2398,10 +2398,10 @@ impl FnLower['k] {
         }
     }
 
-    fn fn_unsafe(self, &mut cx: Domain!['k], callee: Str['k]) -> bool {
-        match self.vty.at(&mut cx, callee) {
+    fn fn_unsafe(self, &cx: Domain!['k], callee: Str['k]) -> bool {
+        match self.vty.at(&cx, callee) {
             Fn(f) => f.is_unsafe,
-            _ => self.fails(&mut cx, "internal error: a called value is not a function", self.at.copy(&cx)),
+            _ => self.fails(&cx, "internal error: a called value is not a function", self.at.copy(&cx)),
         }
     }
 
@@ -2413,14 +2413,14 @@ impl FnLower['k] {
         };
         // `&(e)`: a temporary holding `e`'s value, lent shared
         let unit = match arg {
-            Unary(u) => if self.results(&mut cx).temporaries.contains(&cx, u.id) {
+            Unary(u) => if self.results(&cx).temporaries.contains(&cx, u.id) {
                 let v = match self.expr(&mut cx, u.operand.copy(&cx)) {
                     Some(v) => v,
                     None => return Option::None,
                 };
-                let ty = match self.vty.get(&mut cx, v) {
+                let ty = match self.vty.get(&cx, v) {
                     Some(ty) => ty,
-                    None => self.fails(&mut cx, "internal error: a temporary's value has no type", u.pos),
+                    None => self.fails(&cx, "internal error: a temporary's value has no type", u.pos),
                 };
                 let place = self.temporary(&mut cx, ty);
                 self.emit(&mut cx, Op::new(&mut cx, "store", C::unit(&mut cx), ArenaVec::two(&mut cx, place, v)).located(u.pos));
@@ -2445,14 +2445,14 @@ impl FnLower['k] {
                         let p = self.expr(&mut cx, deref.operand.copy(&cx));
                         return match p {
                             Some(p) => {
-                                if !(explicit || self.authorized(&mut cx, c.id)) {
-                                    self.fails(&mut cx, "lending a raw pointer's target needs unsafe", expr_pos(arg));
+                                if !(explicit || self.authorized(&cx, c.id)) {
+                                    self.fails(&cx, "lending a raw pointer's target needs unsafe", expr_pos(arg));
                                 }
-                                let unit = match self.vty.get(&mut cx, p) {
+                                let unit = match self.vty.get(&cx, p) {
                                     Some(t) => match t {
                                         Ptr(inner) => {
                                             if contains(&mut cx, self.lowering.copy(&cx).types, inner.copy(&cx), |&mut cx, t: Type['k]| is_never(t)) {
-                                                self.fails(&mut cx, "an unsafe lend of a pointer's target cannot lend a value that holds Never", expr_pos(arg));
+                                                self.fails(&cx, "an unsafe lend of a pointer's target cannot lend a value that holds Never", expr_pos(arg));
                                             }
                                             self.raw_access(&mut cx, inner.copy(&cx), expr_pos(arg));
                                         },
@@ -2479,7 +2479,7 @@ impl FnLower['k] {
     }
 
     fn builtin(self, &mut cx: Domain!['k], c: S::Call['k], name: Str['k]) -> Option[Str['k]] {
-        let rty = self.substitute_type(&mut cx, self.type_of(&mut cx, c.id));
+        let rty = self.substitute_type(&mut cx, self.type_of(&cx, c.id));
         if name.is(&cx, "fresh") {
             return Option::Some.(self.emit(&mut cx, Op::new(&mut cx, "fresh", rty, ArenaVec::new(&mut cx))));
         }
@@ -2497,9 +2497,9 @@ impl FnLower['k] {
                 Unary(u) => if (u.op.is(&cx, "&") || u.op.is(&cx, "&mut")) {
                     let path = match self.place_path(&mut cx, u.operand.copy(&cx)) {
                         Some(p) => p,
-                        None => self.fails(&mut cx, "enum_variant(&x) needs a local", c.pos),
+                        None => self.fails(&cx, "enum_variant(&x) needs a local", c.pos),
                     };
-                    return Option::Some.(self.emit(&mut cx, Op::new(&mut cx, "variant_tag", C::u32_type(&mut cx), ArenaVec::one(&mut cx, path)).typed(self.substitute_type(&mut cx, self.type_of(&mut cx, u.id)))));
+                    return Option::Some.(self.emit(&mut cx, Op::new(&mut cx, "variant_tag", C::u32_type(&mut cx), ArenaVec::one(&mut cx, path)).typed(self.substitute_type(&mut cx, self.type_of(&cx, u.id)))));
                 },
                 _ => (),
             };
@@ -2507,7 +2507,7 @@ impl FnLower['k] {
                 Some(v) => v,
                 None => return Option::None,
             };
-            let tag = self.emit(&mut cx, Op::new(&mut cx, "variant_tag", C::u32_type(&mut cx), ArenaVec::one(&mut cx, v)).typed(self.vty.at(&mut cx, v)));
+            let tag = self.emit(&mut cx, Op::new(&mut cx, "variant_tag", C::u32_type(&mut cx), ArenaVec::one(&mut cx, v)).typed(self.vty.at(&cx, v)));
             return Option::Some.(self.emit(&mut cx, Op::new(&mut cx, "construct", rty, ArenaVec::two(&mut cx, v, tag)).typed(rty)));
         }
         if name.is(&cx, "fence") {
@@ -2528,7 +2528,7 @@ impl FnLower['k] {
         match e {
             Path(p) => match self.lowering.copy(&cx).r.refs.get(&cx, p.id) {
                 Some(r) => match r {
-                    Variant(_d, name) => match ordering_name(&mut cx, name) {
+                    Variant(_d, name) => match ordering_name(&cx, name) {
                         Some(o) => return Str::from_static(&mut cx, o),
                         None => (),
                     },
@@ -2538,7 +2538,7 @@ impl FnLower['k] {
             },
             _ => (),
         };
-        self.fails(&mut cx, "a memory ordering is written as an Ordering variant", expr_pos(e))
+        self.fails(&cx, "a memory ordering is written as an Ordering variant", expr_pos(e))
     }
 
     fn pointer_method(self, &mut cx: Domain!['k], c: S::Call['k], name: Str['k], receiver: Expr['k]) -> Option[Str['k]] {
@@ -2565,7 +2565,7 @@ impl FnLower['k] {
         } else {
             Buffer!::new().put("ptr_atomic_").write(&cx, kind).save(&mut cx)
         };
-        let rty = self.substitute_type(&mut cx, self.type_of(&mut cx, c.id));
+        let rty = self.substitute_type(&mut cx, self.type_of(&cx, c.id));
         Option::Some.(self.emit(&mut cx, Op::named(&mut cx, op, rty, operands).maybe_literal(orders)
             .from_node(c.id, c.pos)))
     }
@@ -2584,12 +2584,12 @@ impl FnLower['k] {
                 || failure.is(&cx, "acquire") && (order.is(&cx, "acquire") || order.is(&cx, "acq_rel") || order.is(&cx, "seq_cst"))
                 || failure.is(&cx, "seq_cst") && order.is(&cx, "seq_cst");
             if !allowed {
-                self.fail(&mut cx, f"compare_exchange failure ordering {failure} is invalid for success ordering {order}".write(&cx, Buffer!::new()).save(&mut cx), expr_pos(args.at(&cx, 1usize)));
+                self.fail(&cx, f"compare_exchange failure ordering {failure} is invalid for success ordering {order}".write(&cx, Buffer!::new()), expr_pos(args.at(&cx, 1usize)));
             }
         } else if kind.is(&cx, "load") && (order.is(&cx, "release") || order.is(&cx, "acq_rel"))
             || kind.is(&cx, "store") && (order.is(&cx, "acquire") || order.is(&cx, "acq_rel"))
             || kind.is(&cx, "fence") && order.is(&cx, "relaxed") {
-            self.fail(&mut cx, f"atomic {kind} does not support ordering {order}".write(&cx, Buffer!::new()).save(&mut cx), expr_pos(args.at(&cx, 0usize)));
+            self.fail(&cx, f"atomic {kind} does not support ordering {order}".write(&cx, Buffer!::new()), expr_pos(args.at(&cx, 0usize)));
         }
         let mut out = Buffer!::new();
         i = 0usize;
@@ -2620,7 +2620,7 @@ impl FnLower['k] {
             Some(o) => ArmBody::Value.(o.copy(&cx)),
             None => ArmBody::Unit,
         };
-        self.branch(&mut cx, c, ArmBody::Value.(Expr::Block.(x.then)), other, self.type_of(&mut cx, x.id), "if")
+        self.branch(&mut cx, c, ArmBody::Value.(Expr::Block.(x.then)), other, self.type_of(&cx, x.id), "if")
     }
 
     fn expr_return(self, &mut cx: Domain!['k], value: Option[Ref[Expr['k], 'k]]) -> Option[Str['k]] {
@@ -2628,7 +2628,7 @@ impl FnLower['k] {
             Some(e) => self.expr(&mut cx, e.copy(&cx)),
             None => Option::Some.(self.unit(&mut cx)),
         };
-        if self.live(&mut cx) {
+        if self.live(&cx) {
             match v {
                 Some(v) => self.terminate(&mut cx, Terminator::Ret.(v, self.at.copy(&cx))),
                 None => (),
@@ -2651,7 +2651,7 @@ impl FnLower['k] {
         self.terminate(&mut cx, Terminator::Jnz.(c, self.edge(&mut cx, body, ArenaVec::new(&mut cx)), self.edge(&mut cx, exit, ArenaVec::new(&mut cx)), self.at.copy(&cx)));
         self.start(&mut cx, body);
         let unit = self.expr(&mut cx, Expr::Block.(w.body));
-        if self.live(&mut cx) {
+        if self.live(&cx) {
             self.jump(&mut cx, head, ArenaVec::new(&mut cx));
         }
         self.start(&mut cx, exit);
@@ -2665,12 +2665,12 @@ impl FnLower['k] {
         };
         let path = match path {
             Some(p) => p,
-            None => self.fails(&mut cx, "a for loop's iterator is not a place", f.pos),
+            None => self.fails(&cx, "a for loop's iterator is not a place", f.pos),
         };
-        let call = self.results(&mut cx).next_calls.at(&cx, f.id);
+        let call = self.results(&cx).next_calls.at(&cx, f.id);
         let iterator_ty = self.substitute_type(&mut cx, call.targs.at(&cx, 0usize));
         let item = self.substitute_type(&mut cx, call.targs.at(&cx, 1usize));
-        let option = self.substitute_type(&mut cx, self.results(&mut cx).options.at(&cx, f.id));
+        let option = self.substitute_type(&mut cx, self.results(&cx).options.at(&cx, f.id));
         let head = self.new_block(&mut cx, ArenaVec::new(&mut cx), "for");
         self.loop_sites(&mut cx, head);
         self.jump(&mut cx, head, ArenaVec::new(&mut cx));
@@ -2687,10 +2687,10 @@ impl FnLower['k] {
         self.terminate(&mut cx, Terminator::Switch.(step, option, arms, self.at.copy(&cx)));
         self.start(&mut cx, some);
         let saved = self.save_scope(&mut cx);
-        self.declare(&mut cx, self.results(&mut cx).binders.at(&mut cx, f.id), f.name, item_ty, item_name);
+        self.declare(&mut cx, self.results(&cx).binders.at(&cx, f.id), f.name, item_ty, item_name);
         let unit = self.expr(&mut cx, Expr::Block.(f.body));
         self.restore_scope(&mut cx, saved);
-        if self.live(&mut cx) {
+        if self.live(&cx) {
             self.jump(&mut cx, head, ArenaVec::new(&mut cx));
         }
         self.start(&mut cx, none);
@@ -2699,7 +2699,7 @@ impl FnLower['k] {
 
     fn discard_pattern(self, &mut cx: Domain!['k], ty: Type['k]) {
         if !self.copy(&mut cx, ty) {
-            self.fails(&mut cx, "a pattern cannot discard a linear value", self.at.copy(&cx));
+            self.fails(&cx, "a pattern cannot discard a linear value", self.at.copy(&cx));
         }
     }
 
@@ -2716,7 +2716,7 @@ impl FnLower['k] {
             while k < cover.len(&cx) {
                 let variant = match cover.at(&cx, k) {
                     Variant(v) => v,
-                    Range(_a, _b) => self.fails(&mut cx, "internal error: a range in an enum match", self.at.copy(&cx)),
+                    Range(_a, _b) => self.fails(&cx, "internal error: a range in an enum match", self.at.copy(&cx)),
                 };
                 if place || !block.params.is_empty(&cx) {
                     arms.push(&mut cx, C::Arm.{ variant, edge: self.edge(&mut cx, block, ArenaVec::new(&mut cx)) });
@@ -2768,7 +2768,7 @@ impl FnLower['k] {
             while k < cover.len(&cx) {
                 let (lo, hi) = match cover.at(&cx, k) {
                     Range(lo, hi) => (lo, hi),
-                    Variant(_v) => self.fails(&mut cx, "internal error: a variant in an integer match", self.at.copy(&cx)),
+                    Variant(_v) => self.fails(&cx, "internal error: a variant in an integer match", self.at.copy(&cx)),
                 };
                 let miss = self.new_block(&mut cx, ArenaVec::new(&mut cx), "b");
                 if int_eq(lo, hi) {
@@ -2793,15 +2793,15 @@ impl FnLower['k] {
     // wildcard resolved: an integer arm's ranges, or an enum arm's variants.
     fn match_coverage(self, &mut cx: Domain!['k], m: S::Match['k], lent: bool, shape: Type['k], covers: ArenaVec[ArenaVec[CoverItem['k], 'k], 'k]) -> ArenaVec[ArenaVec[CoverItem['k], 'k], 'k] {
         let integer = match shape {
-            Prim(name) => if C::is_integer(&mut cx, name) { Option::Some.(name) } else { Option::None },
+            Prim(name) => if C::is_integer(&cx, name) { Option::Some.(name) } else { Option::None },
             _ => Option::None,
         };
         match integer {
             Some(name) => {
                 if covers.is_empty(&cx) || !covers.at(&cx, covers.len(&cx) - 1usize).is_empty(&cx) {
-                    self.fails(&mut cx, "an integer match must end with a wildcard", m.pos);
+                    self.fails(&cx, "an integer match must end with a wildcard", m.pos);
                 }
-                let bits = C::literal_bits(&mut cx, name);
+                let bits = C::literal_bits(&cx, name);
                 let signed = name.starts_with(&cx, Str::from_static(&mut cx, "i"));
                 let top = if bits == 64u32 { 18446744073709551615u64 } else { (1u64 << (bits as u64)) - 1u64 };
                 let half = 1u64 << ((bits - 1u32) as u64);
@@ -2812,13 +2812,13 @@ impl FnLower['k] {
                 while k < covers.len(&cx) {
                     let cover = covers.at(&cx, k);
                     if cover.is_empty(&cx) && k + 1usize != covers.len(&cx) {
-                        self.fails(&mut cx, "a match wildcard must come last", m.pos);
+                        self.fails(&cx, "a match wildcard must come last", m.pos);
                     }
                     let mut j = 0usize;
                     while j < cover.len(&cx) {
                         let (lo, hi) = match cover.at(&cx, j) {
                             Range(lo, hi) => (lo, hi),
-                            Variant(_v) => self.fails(&mut cx, "internal error: a variant in an integer match", m.pos),
+                            Variant(_v) => self.fails(&cx, "internal error: a variant in an integer match", m.pos),
                         };
                         let mut bad = !(int_le(low, lo) && int_le(lo, hi) && int_le(hi, high));
                         let mut s = 0usize;
@@ -2828,7 +2828,7 @@ impl FnLower['k] {
                             s = s + 1usize;
                         }
                         if bad {
-                            self.fails(&mut cx, "match ranges must fit the integer type and not overlap", m.pos);
+                            self.fails(&cx, "match ranges must fit the integer type and not overlap", m.pos);
                         }
                         spans.push(&mut cx, (lo, hi));
                         j = j + 1usize;
@@ -2841,7 +2841,7 @@ impl FnLower['k] {
         };
         let variants = match shape {
             Enum(vs) => vs,
-            _ => self.fails(&mut cx, "a match requires an integer or enum scrutinee", m.pos),
+            _ => self.fails(&cx, "a match requires an integer or enum scrutinee", m.pos),
         };
         // The variants covered so far, freed once every arm is read.
         let mut seen = OwnedMap!::new[Str['k], bool](seed(&mut cx));
@@ -2850,7 +2850,7 @@ impl FnLower['k] {
         while k < covers.len(&cx) {
             let cover = covers.at(&cx, k);
             if cover.is_empty(&cx) && k + 1usize != covers.len(&cx) {
-                self.fails(&mut cx, "a match wildcard must come last", m.pos);
+                self.fails(&cx, "a match wildcard must come last", m.pos);
             }
             let names: ArenaVec[Str['k], 'k] = ArenaVec::new(&mut cx);
             let mut j = 0usize;
@@ -2878,8 +2878,8 @@ impl FnLower['k] {
                     None => false,
                     Some(covered) => true,
                 };
-                if !has_member(&mut cx, variants, name) || repeated {
-                    self.fails(&mut cx, "match variants must not repeat", m.pos);
+                if !has_member(&cx, variants, name) || repeated {
+                    self.fails(&cx, "match variants must not repeat", m.pos);
                 }
                 j = j + 1usize;
             }
@@ -2913,24 +2913,24 @@ impl FnLower['k] {
         }
         seen.dispose();
         if !missing.is_empty(&cx) {
-            self.fail(&mut cx, Buffer!::new().put("a match must cover every enum variant; it misses ").write(&cx, listed(&mut cx, missing)).save(&mut cx), m.pos);
+            self.fail(&cx, Buffer!::new().put("a match must cover every enum variant; it misses ").write(&cx, listed(&mut cx, missing)), m.pos);
         }
         resolved
     }
 
     fn expr_match(self, &mut cx: Domain!['k], m: S::Match['k]) -> Option[Str['k]] {
-        let lent = self.results(&mut cx).lent.get_or(&cx, m.id, false);
+        let lent = self.results(&cx).lent.get_or(&cx, m.id, false);
         let scrutinee = if lent {
             match m.scrutinee.copy(&cx) {
                 Unary(u) => u.operand.copy(&cx),
-                _ => self.fails(&mut cx, "internal error: a lent match without &", m.pos),
+                _ => self.fails(&cx, "internal error: a lent match without &", m.pos),
             }
         } else {
             m.scrutinee.copy(&cx)
         };
         let place = if lent { self.place_path(&mut cx, scrutinee) } else { Option::None };
         if lent && place.is_none() {
-            self.fails(&mut cx, "match & needs a place", m.pos);
+            self.fails(&cx, "match & needs a place", m.pos);
         }
         let s = match place {
             Some(p) => p,
@@ -2939,10 +2939,10 @@ impl FnLower['k] {
                 None => return Option::None,
             },
         };
-        let sty = self.substitute_type(&mut cx, self.type_of(&mut cx, expr_id(scrutinee)));
+        let sty = self.substitute_type(&mut cx, self.type_of(&cx, expr_id(scrutinee)));
         match sty {
             Named(name, _args) => if self.kinds.contains(&cx, name) {
-                self.fails(&mut cx, "a match requires an integer or enum scrutinee; an abstract type has no known matchable shape", m.pos);
+                self.fails(&cx, "a match requires an integer or enum scrutinee; an abstract type has no known matchable shape", m.pos);
             },
             _ => (),
         };
@@ -2960,7 +2960,7 @@ impl FnLower['k] {
             let payload: ArenaVec[C::Binding['k], 'k] = ArenaVec::new(&mut cx);
             if place.is_none() && single {
                 let pay = self.fresh(&mut cx, "%pay");
-                payload.push(&mut cx, C::Binding.{ name: pay, ty: self.substitute_type(&mut cx, self.type_of(&mut cx, arm.cases.at(&cx, 0usize).id)) });
+                payload.push(&mut cx, C::Binding.{ name: pay, ty: self.substitute_type(&mut cx, self.type_of(&cx, arm.cases.at(&cx, 0usize).id)) });
             }
             blocks.push(&mut cx, self.new_block(&mut cx, payload, "b"));
             let cover: ArenaVec[CoverItem['k], 'k] = ArenaVec::new(&mut cx);
@@ -2968,7 +2968,7 @@ impl FnLower['k] {
             while k < arm.cases.len(&cx) {
                 let case = arm.cases.at(&cx, k);
                 match case.kind {
-                    Variant => cover.push(&mut cx, CoverItem::Variant.(self.case_variant(&mut cx, case))),
+                    Variant => cover.push(&mut cx, CoverItem::Variant.(self.case_variant(&cx, case))),
                     Value => match case.low {
                         Some(low) => match case.high {
                             Some(high) => cover.push(&mut cx, CoverItem::Range.(int_of(low), int_of(high))),
@@ -2994,29 +2994,29 @@ impl FnLower['k] {
             bodies.push(&mut cx, ArmBody::Case.(m.arms.at(&cx, i), blocks.at(&cx, i), place));
             i = i + 1usize;
         }
-        self.arms(&mut cx, blocks, bodies, self.type_of(&mut cx, m.id), "match")
+        self.arms(&mut cx, blocks, bodies, self.type_of(&cx, m.id), "match")
     }
 
-    fn case_variant(self, &mut cx: Domain!['k], case: S::Case['k]) -> Str['k] {
-        match self.results(&mut cx).case_labels.get(&cx, case.id) {
+    fn case_variant(self, &cx: Domain!['k], case: S::Case['k]) -> Str['k] {
+        match self.results(&cx).case_labels.get(&cx, case.id) {
             Some(name) => name,
-            None => self.fails(&mut cx, "internal error: a variant case inference did not label", case.pos),
+            None => self.fails(&cx, "internal error: a variant case inference did not label", case.pos),
         }
     }
 
     // Binds the whole payload or its components, by value or by place alias.
     fn bind_payload(self, &mut cx: Domain!['k], case: S::Case['k], payload: Str['k], lent: bool) {
-        let ty = self.substitute_type(&mut cx, self.type_of(&mut cx, case.id));
+        let ty = self.substitute_type(&mut cx, self.type_of(&cx, case.id));
         let binders = match case.binders {
             Some(b) => b,
             None => ArenaVec::new(&mut cx),
         };
-        let ids = self.results(&mut cx).case_binders.get_or(&cx, case.id, ArenaVec::new(&mut cx));
+        let ids = self.results(&cx).case_binders.get_or(&cx, case.id, ArenaVec::new(&mut cx));
         let whole = binders.len(&cx) == 1usize;
         let types = if whole { ArenaVec::one(&mut cx, ty) } else { self.lowering.copy(&cx).types.fields(&mut cx, ty, Option::None) };
         let sources: ArenaVec[Str['k], 'k] = ArenaVec::new(&mut cx);
         if lent {
-            let path = Buffer!::new().write(&cx, payload).put(".").write(&cx, self.case_variant(&mut cx, case)).save(&mut cx);
+            let path = Buffer!::new().write(&cx, payload).put(".").write(&cx, self.case_variant(&cx, case)).save(&mut cx);
             if whole {
                 sources.push(&mut cx, path);
             } else {
@@ -3058,13 +3058,13 @@ impl FnLower['k] {
             Some(v) => v,
             None => return Option::None,
         };
-        let enum_ty = self.vty.at(&mut cx, v);
-        let result = self.results(&mut cx).try_kinds.get_or(&cx, id, Str::from_static(&mut cx, "")).is(&cx, "result");
+        let enum_ty = self.vty.at(&cx, v);
+        let result = self.results(&cx).try_kinds.get_or(&cx, id, Str::from_static(&mut cx, "")).is(&cx, "result");
         let ok = Str::from_static(&mut cx, if result { "Ok" } else { "Some" });
         let err = Str::from_static(&mut cx, if result { "Err" } else { "None" });
         let variants = match self.lowering.copy(&cx).types.shape(&mut cx, enum_ty, Option::None) {
             Enum(vs) => vs,
-            _ => self.fails(&mut cx, "internal error: `?` on a non-enum", self.at.copy(&cx)),
+            _ => self.fails(&cx, "internal error: `?` on a non-enum", self.at.copy(&cx)),
         };
         let ok_name = self.fresh(&mut cx, "%ok");
         let ok_block = self.new_block(&mut cx, ArenaVec::one(&mut cx, C::Binding.{ name: ok_name, ty: member_type(&mut cx, variants, ok) }), "b");
@@ -3098,13 +3098,13 @@ impl FnLower['k] {
     }
 
     fn expr_closure(self, &mut cx: Domain!['k], c: S::Closure['k]) -> Option[Str['k]] {
-        let ty = self.substitute_type(&mut cx, self.type_of(&mut cx, c.id));
+        let ty = self.substitute_type(&mut cx, self.type_of(&cx, c.id));
         self.check_closed(&mut cx, ty, ArenaVec::new(&mut cx));
         let (env_ty, code_ty) = match ty {
             Struct(fields) => (fields.at(&cx, 0usize).ty, fields.at(&cx, 1usize).ty),
-            _ => self.fails(&mut cx, "internal error: a closure type is not a struct", c.pos),
+            _ => self.fails(&cx, "internal error: a closure type is not a struct", c.pos),
         };
-        let captures = self.results(&mut cx).captures.get_or(&cx, c.id, ArenaVec::new(&mut cx));
+        let captures = self.results(&cx).captures.get_or(&cx, c.id, ArenaVec::new(&mut cx));
         let vals = match self.operands(&mut cx, self.capture_items(&mut cx, captures), Option::None) {
             Some(v) => v,
             None => return Option::None,
@@ -3112,7 +3112,7 @@ impl FnLower['k] {
         let env = self.emit(&mut cx, Op::new(&mut cx, "construct", env_ty, vals).typed(env_ty));
         let code = match code_ty {
             Fn(f) => f,
-            _ => self.fails(&mut cx, "internal error: a closure's code is not a function", c.pos),
+            _ => self.fails(&cx, "internal error: a closure's code is not a function", c.pos),
         };
         let name = self.next_lifted(&mut cx, "closure");
         let places: ArenaVec[usize, 'k] = ArenaVec::new(&mut cx);
@@ -3144,9 +3144,9 @@ impl FnLower['k] {
     }
 
     fn expr_foreach(self, &mut cx: Domain!['k], f: S::Foreach['k]) -> Option[Str['k]] {
-        let ty = self.substitute_type(&mut cx, self.type_of(&mut cx, f.id));
+        let ty = self.substitute_type(&mut cx, self.type_of(&cx, f.id));
         self.check_closed(&mut cx, ty, ArenaVec::new(&mut cx));
-        let captures = self.results(&mut cx).captures.get_or(&cx, f.id, ArenaVec::new(&mut cx));
+        let captures = self.results(&cx).captures.get_or(&cx, f.id, ArenaVec::new(&mut cx));
         let items = ArenaVec::one(&mut cx, Item::Expr.(f.source.copy(&cx)));
         items.append(&mut cx, self.capture_items(&mut cx, captures));
         let vals = match self.operands(&mut cx, items, Option::None) {
@@ -3155,10 +3155,10 @@ impl FnLower['k] {
         };
         let each = match ty {
             Foreach(x) => x,
-            _ => self.fails(&mut cx, "internal error: a foreach type is not a foreach", f.pos),
+            _ => self.fails(&cx, "internal error: a foreach type is not a foreach", f.pos),
         };
         // A mapped value (the map form) holds its components.
-        let mapped = mapped_operand(self.vty.at(&mut cx, vals.at(&cx, 0usize)));
+        let mapped = mapped_operand(self.vty.at(&cx, vals.at(&cx, 0usize)));
         let item = match mapped {
             Some(o) => mapped_component(&mut cx, o, C::named(each.binder, ArenaVec::new(&mut cx)), self.lowering.copy(&cx).counter),
             None => foreach_item(&mut cx, each),
@@ -3184,7 +3184,7 @@ impl FnLower['k] {
 
     fn expr_fstring(self, &mut cx: Domain!['k], f: S::FStr['k]) -> Option[Str['k]] {
         let sig = self.lowering.copy(&cx).library_sig(&mut cx, "Buffer!::new", self.home);
-        let writer = self.emit(&mut cx, Op::new(&mut cx, "call", self.substitute_type(&mut cx, self.type_of(&mut cx, f.id)), ArenaVec::one(&mut cx, sig.name)));
+        let writer = self.emit(&mut cx, Op::new(&mut cx, "call", self.substitute_type(&mut cx, self.type_of(&cx, f.id)), ArenaVec::one(&mut cx, sig.name)));
         let unit = self.unit_place(&mut cx);
         self.fstring(&mut cx, f, writer, unit, C::unit(&mut cx))
     }
@@ -3202,7 +3202,7 @@ impl FnLower['k] {
     // `context`, of type `cty`, and the value: `{&x}`'s place, or a temporary holding a Copy value.
     fn fstring(self, &mut cx: Domain!['k], f: S::FStr['k], start: Str['k], context: Str['k], cty: Type['k]) -> Option[Str['k]] {
         let mut writer = start;
-        let wty = self.vty.at(&mut cx, writer);
+        let wty = self.vty.at(&cx, writer);
         let writer_trait = self.lowering.copy(&cx).library_name(&mut cx, "Writer", self.home);
         let format = self.lowering.copy(&cx).library_name(&mut cx, "Format", self.home);
         let mut i = 0usize;
@@ -3220,12 +3220,12 @@ impl FnLower['k] {
                         Unary(u) => if (u.op.is(&cx, "&") || u.op.is(&cx, "&mut")) { (true, u.operand.copy(&cx)) } else { (false, part) },
                         _ => (false, part),
                     };
-                    if lend && !self.results(&mut cx).static_parts.contains(&cx, expr_id(part)) {
+                    if lend && !self.results(&cx).static_parts.contains(&cx, expr_id(part)) {
                         let path = match self.place_path(&mut cx, operand) {
                             Some(p) => p,
-                            None => self.fails(&mut cx, "{&x} in an f-string needs a local or a place", expr_pos(part)),
+                            None => self.fails(&cx, "{&x} in an f-string needs a local or a place", expr_pos(part)),
                         };
-                        let vty = self.substitute_type(&mut cx, self.type_of(&mut cx, expr_id(operand)));
+                        let vty = self.substitute_type(&mut cx, self.type_of(&cx, expr_id(operand)));
                         let args = ArenaVec::two(&mut cx, format, Str::from_static(&mut cx, "format"));
                         args.push(&mut cx, context);
                         args.push(&mut cx, path);
@@ -3240,17 +3240,17 @@ impl FnLower['k] {
                         };
                         writer = values.at(&cx, 0usize);
                         let v = values.at(&cx, 1usize);
-                        if self.results(&mut cx).static_parts.contains(&cx, expr_id(part)) {
+                        if self.results(&cx).static_parts.contains(&cx, expr_id(part)) {
                             let args = ArenaVec::two(&mut cx, writer_trait, Str::from_static(&mut cx, "write_static"));
                             args.push(&mut cx, writer);
                             args.push(&mut cx, v);
                             writer = self.emit(&mut cx, Op::new(&mut cx, "trait_call", wty, args).with_tys(ArenaVec::one(&mut cx, wty)));
                         } else {
-                            let vty = self.vty.at(&mut cx, v);
+                            let vty = self.vty.at(&cx, v);
                             if !lend && !self.copy(&mut cx, vty) {
                                 match written_place(&mut cx, part) {
-                                    Some(place) => self.fail(&mut cx, f"{{{place}}} in an f-string drops a linear value; lend it with {{&{place}}}".write(&cx, Buffer!::new()).save(&mut cx), expr_pos(part)),
-                                    None => self.fails(&mut cx, "a value in an f-string is formatted and dropped, and this one is linear; bind it to a let and lend that", expr_pos(part)),
+                                    Some(place) => self.fail(&cx, f"{{{place}}} in an f-string drops a linear value; lend it with {{&{place}}}".write(&cx, Buffer!::new()), expr_pos(part)),
+                                    None => self.fails(&cx, "a value in an f-string is formatted and dropped, and this one is linear; bind it to a let and lend that", expr_pos(part)),
                                 }
                             }
                             let held = self.temporary(&mut cx, vty);
@@ -3277,8 +3277,8 @@ impl FnLower['k] {
             Some(v) => v,
             None => return Option::None,
         };
-        let witnesses = self.substitute_all(&mut cx, self.results(&mut cx).witnesses.get_or(&cx, p.id, ArenaVec::new(&mut cx)));
-        let ty = self.substitute_type(&mut cx, self.type_of(&mut cx, p.id));
+        let witnesses = self.substitute_all(&mut cx, self.results(&cx).witnesses.get_or(&cx, p.id, ArenaVec::new(&mut cx)));
+        let ty = self.substitute_type(&mut cx, self.type_of(&cx, p.id));
         Option::Some.(self.emit(&mut cx, Op::new(&mut cx, "pack", ty, ArenaVec::one(&mut cx, v)).typed(ty).with_tys(witnesses)))
     }
 
@@ -3295,17 +3295,17 @@ impl FnLower['k] {
         match s {
             Let(l) => self.let_stmt(&mut cx, l),
             Const(c) => {
-                let value = self.results(&mut cx).folded.at(&cx, c.id);
+                let value = self.results(&cx).folded.at(&cx, c.id);
                 let ty = match const_type(&mut cx, value) {
                     Some(t) => t,
-                    None => self.fails(&mut cx, "internal error: an untyped constant", c.pos),
+                    None => self.fails(&cx, "internal error: an untyped constant", c.pos),
                 };
-                self.declare(&mut cx, self.results(&mut cx).binders.at(&mut cx, c.id), c.name, ty, self.constant_value(&mut cx, value));
+                self.declare(&mut cx, self.results(&cx).binders.at(&cx, c.id), c.name, ty, self.constant_value(&mut cx, value));
             },
             Assign(a) => self.assign(&mut cx, a),
             Expr(n) => match self.expr(&mut cx, n.value) {
-                Some(value) => if !self.copy(&mut cx, self.vty.at(&mut cx, value)) {
-                    self.fails(&mut cx, "cannot discard a linear expression result; bind or consume it", expr_pos(n.value));
+                Some(value) => if !self.copy(&mut cx, self.vty.at(&cx, value)) {
+                    self.fails(&cx, "cannot discard a linear expression result; bind or consume it", expr_pos(n.value));
                 },
                 None => (),
             },
@@ -3319,11 +3319,11 @@ impl FnLower['k] {
             None => return,
         };
         if !l.brands.is_empty(&cx) {
-            let (binders, body) = match self.lowering.copy(&cx).types.shape(&mut cx, self.vty.at(&mut cx, v), Option::None) {
+            let (binders, body) = match self.lowering.copy(&cx).types.shape(&mut cx, self.vty.at(&cx, v), Option::None) {
                 Exists(binders, body) => (binders, body.copy(&cx)),
-                _ => self.fails(&mut cx, "internal error: opening a non-package", l.pos),
+                _ => self.fails(&cx, "internal error: opening a non-package", l.pos),
             };
-            let opened = self.results(&mut cx).opened.get_or(&cx, l.id, ArenaVec::new(&mut cx));
+            let opened = self.results(&cx).opened.get_or(&cx, l.id, ArenaVec::new(&mut cx));
             let actual: ArenaVec[Str['k], 'k] = ArenaVec::new(&mut cx);
             let mut i = 0usize;
             while i < opened.len(&cx) {
@@ -3350,16 +3350,16 @@ impl FnLower['k] {
 
     fn pattern(self, &mut cx: Domain!['k], p: Pattern['k], value: Str['k]) {
         match p {
-            Bind(n) => self.declare(&mut cx, self.results(&mut cx).binders.at(&mut cx, n.id), n.value, self.type_of(&mut cx, n.id), value),
-            Wild(_id) => self.discard_pattern(&mut cx, self.vty.at(&mut cx, value)),
+            Bind(n) => self.declare(&mut cx, self.results(&cx).binders.at(&cx, n.id), n.value, self.type_of(&cx, n.id), value),
+            Wild(_id) => self.discard_pattern(&mut cx, self.vty.at(&cx, value)),
             Tuple(n) => self.elements(&mut cx, n.value, value),
             Array(n) => self.elements(&mut cx, n.value, value),
             Struct(ps) => {
-                let ty = self.vty.at(&mut cx, value);
+                let ty = self.vty.at(&cx, value);
                 let comps = self.destruct(&mut cx, value, ty);
                 let fields = match self.lowering.copy(&cx).types.shape(&mut cx, ty, Option::None) {
                     Struct(fields) => fields,
-                    _ => self.fails(&mut cx, "internal error: a struct pattern on a non-struct", self.at.copy(&cx)),
+                    _ => self.fails(&cx, "internal error: a struct pattern on a non-struct", self.at.copy(&cx)),
                 };
                 let named: ArenaMap[Str['k], Pattern['k], 'k] = ArenaMap::new(&mut cx);
                 let mut i = 0usize;
@@ -3368,7 +3368,7 @@ impl FnLower['k] {
                     i = i + 1usize;
                 }
                 let rest: ArenaMap[Str['k], (Str['k], Type['k]), 'k] = ArenaMap::new(&mut cx);
-                let rest_id = self.results(&mut cx).rest_ids.get(&cx, ps.id);
+                let rest_id = self.results(&cx).rest_ids.get(&cx, ps.id);
                 i = 0usize;
                 while i < fields.len(&cx) && i < comps.len(&cx) {
                     let name = fields.at(&cx, i).name;
@@ -3379,7 +3379,7 @@ impl FnLower['k] {
                             Some(_r) => {
                                 let bid = match rest_id {
                                     Some(id) => id,
-                                    None => self.fails(&mut cx, "internal error: a rest pattern without an id", self.at.copy(&cx)),
+                                    None => self.fails(&cx, "internal error: a rest pattern without an id", self.at.copy(&cx)),
                                 };
                                 let root = Buffer!::new().put("&").write(&cx, name).put("#").put(bid).put("_").write(&cx, name).save(&mut cx);
                                 let ty = self.substitute_type(&mut cx, c.ty);
@@ -3403,7 +3403,7 @@ impl FnLower['k] {
     }
 
     fn elements(self, &mut cx: Domain!['k], elems: ArenaVec[Pattern['k], 'k], value: Str['k]) {
-        let parts = self.destruct(&mut cx, value, self.vty.at(&mut cx, value));
+        let parts = self.destruct(&mut cx, value, self.vty.at(&cx, value));
         let mut i = 0usize;
         while i < elems.len(&cx) && i < parts.len(&cx) {
             self.pattern(&mut cx, elems.at(&cx, i), parts.at(&cx, i).name);
@@ -3418,10 +3418,10 @@ impl FnLower['k] {
         };
         let path = match a.target {
             Path(p) => {
-                let binding = self.local(&mut cx, p.id);
+                let binding = self.local(&cx, p.id);
                 match binding.slot {
                     Some(slot) => {
-                        self.definitions.insert(&mut cx, (self.current(&mut cx).index, slot), v);
+                        self.definitions.insert(&mut cx, (self.current(&cx).index, slot), v);
                         return;
                     },
                     None => (),
@@ -3434,7 +3434,7 @@ impl FnLower['k] {
             Some(p) => {
                 let unit = self.emit(&mut cx, Op::new(&mut cx, "store", C::unit(&mut cx), ArenaVec::two(&mut cx, p, v)));
             },
-            None => self.fails(&mut cx, "assignment through a field needs a place", a.pos),
+            None => self.fails(&cx, "assignment through a field needs a place", a.pos),
         };
     }
 }
@@ -3458,7 +3458,7 @@ fn has_successors(term: Terminator['k]) -> bool {
 }
 
 forall 'k.
-fn is_short_circuit(&mut cx: Domain!['k], op: Str['k]) -> bool {
+fn is_short_circuit(&cx: Domain!['k], op: Str['k]) -> bool {
     op.is(&cx, "&&") || op.is(&cx, "||")
 }
 
@@ -3481,7 +3481,7 @@ fn member_type(&mut cx: Domain!['k], members: ArenaVec[C::Member['k], 'k], name:
 }
 
 forall 'k.
-fn has_member(&mut cx: Domain!['k], members: ArenaVec[C::Member['k], 'k], name: Str['k]) -> bool {
+fn has_member(&cx: Domain!['k], members: ArenaVec[C::Member['k], 'k], name: Str['k]) -> bool {
     let mut i = 0usize;
     while i < members.len(&cx) {
         if members.at(&cx, i).name.eq(&cx, name) {
