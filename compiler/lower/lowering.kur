@@ -1703,6 +1703,7 @@ impl FnLower['k] {
             Tuple(n) => self.expr_tuple(&mut cx, n.id, n.value),
             Array(a) => self.expr_tuple(&mut cx, a.id, a.elems),
             StructLit(s) => self.expr_struct_lit(&mut cx, s),
+            ForeachLit(f) => self.expr_foreach_lit(&mut cx, f),
             Block(b) => self.expr_block(&mut cx, b),
             If(x) => self.expr_if(&mut cx, x),
             Match(m) => self.expr_match(&mut cx, m),
@@ -2169,28 +2170,45 @@ impl FnLower['k] {
 
     // ---- constructors
     fn expr_struct_lit(self, &mut cx: Domain!['k], s: S::StructLit['k]) -> Option[Str['k]] {
-        let ty = self.substitute_type(&mut cx, self.type_of(&cx, s.id));
+        self.struct_construct(&mut cx, s.id, s.fields, s.spread, s.pos)
+    }
+
+    // `construct` at the `foreach` type, whose shape orders the components.
+    fn expr_foreach_lit(self, &mut cx: Domain!['k], f: S::ForeachLit['k]) -> Option[Str['k]] {
+        match f.elems {
+            Some(es) => self.expr_tuple(&mut cx, f.id, es),
+            None => match f.fields {
+                Some(inits) => self.struct_construct(&mut cx, f.id, inits, Option::None, f.pos),
+                None => self.fails(&cx, "internal error: a foreach literal with neither fields nor components", f.pos),
+            },
+        }
+    }
+
+    // `construct` at the struct-shaped type of node `id`, from the fields given and, with `spread`, the
+    // rest of a `..rest` bundle.
+    fn struct_construct(self, &mut cx: Domain!['k], id: u32, inits: ArenaVec[S::FieldInit['k], 'k], spread: Option[Str['k]], pos: S::Pos) -> Option[Str['k]] {
+        let ty = self.substitute_type(&mut cx, self.type_of(&cx, id));
         let shape = match self.lowering.copy(&cx).types.shape(&mut cx, ty, Option::None) {
             Struct(fields) => fields,
-            _ => self.fails(&cx, "internal error: a struct literal of a non-struct", s.pos),
+            _ => self.fails(&cx, "internal error: a struct literal of a non-struct", pos),
         };
         let names: ArenaVec[Str['k], 'k] = ArenaVec::new(&mut cx);
         let items: ArenaVec[Item['k], 'k] = ArenaVec::new(&mut cx);
         let mut i = 0usize;
-        while i < s.fields.len(&cx) {
-            let f = s.fields.at(&cx, i);
+        while i < inits.len(&cx) {
+            let f = inits.at(&cx, i);
             names.push(&mut cx, f.name);
             items.push(&mut cx, match f.value {
                 Some(v) => Item::Expr.(v),
-                None => Item::Bind.(self.bindings.at(&cx, self.results(&cx).field_ids.at(&cx, s.id).at(&cx, f.name))),
+                None => Item::Bind.(self.bindings.at(&cx, self.results(&cx).field_ids.at(&cx, id).at(&cx, f.name))),
             });
             i = i + 1usize;
         }
-        if s.spread.is_some() {
-            let rest = self.bindings.at(&cx, self.results(&cx).spread_ids.at(&cx, s.id));
+        if spread.is_some() {
+            let rest = self.bindings.at(&cx, self.results(&cx).spread_ids.at(&cx, id));
             let fields = match rest.fields {
                 Some(f) => f,
-                None => self.fails(&cx, "internal error: a spread of a non-bundle", s.pos),
+                None => self.fails(&cx, "internal error: a spread of a non-bundle", pos),
             };
             i = 0usize;
             while i < shape.len(&cx) {

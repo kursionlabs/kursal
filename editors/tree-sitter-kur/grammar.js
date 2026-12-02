@@ -365,8 +365,9 @@ module.exports = grammar({
 
     exists_type: $ => seq('exists', brandList($), '.', field('body', $._type)),
 
-    foreach_type: $ => seq(
-      'foreach',
+    foreach_type: $ => seq('foreach', $._foreach_type_rest),
+
+    _foreach_type_rest: $ => seq(
       optional(field('indirect', '*')),
       field('binder', $.identifier),
       'of',
@@ -621,6 +622,7 @@ module.exports = grammar({
       $.path_expression,
       $.struct_expression,
       $.construct_expression,
+      $.foreach_literal,
     ),
 
     // `()`, `(e)`, `(e,)`, `(e, f)`.
@@ -663,6 +665,28 @@ module.exports = grammar({
     ),
 
     field_initializer: $ => seq(field('name', $.identifier), optional(seq(':', field('value', $._expression)))),
+
+    // `(foreach *F of *Pair => Ref[F, 'k]).{ a: x, b: y }` and `(foreach F of (u32, u8) => F).(x, y)`: a
+    // value built at a `foreach` type. Inside parentheses `foreach` starts a type, never the value form.
+    // `(` and `foreach` lex as one token where an expression starts, so it always opens a literal, as
+    // in the compilers; the token's `foreach` is the type's own.
+    foreach_literal: $ => seq(
+      alias(token(prec(1, /\(\s*foreach[ \t\r\n]/)), '(foreach'),
+      field('type', alias($._foreach_type_rest, $.foreach_type)),
+      ')',
+      choice(
+        seq(
+          '.{',
+          optional(seq(
+            field('field', $.field_initializer),
+            repeat(seq(',', field('field', $.field_initializer))),
+            optional(','),
+          )),
+          '}',
+        ),
+        seq('.(', commaSep(field('argument', $._expression)), ')'),
+      ),
+    ),
 
     // `Pair.(a, b)`, `Option::Some.(x)`: a tuple struct or a variant with its payload.
     construct_expression: $ => seq(

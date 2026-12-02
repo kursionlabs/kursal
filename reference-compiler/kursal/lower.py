@@ -736,6 +736,7 @@ class FnLower[N: S.Fn | S.Closure | S.Foreach]:
             case S.Tuple(): return self.expr_tuple(expr)
             case S.Array(): return self.expr_tuple(expr)
             case S.StructLit(): return self.expr_struct_lit(expr)
+            case S.ForeachLit(): return self.expr_foreach_lit(expr)
             case S.Block(): return self.expr_block(expr)
             case S.If(): return self.expr_if(expr)
             case S.Match(): return self.expr_match(expr)
@@ -981,6 +982,23 @@ class FnLower[N: S.Fn | S.Closure | S.Foreach]:
         return step
 
     # ---- constructors
+    def expr_foreach_lit(self, expr: S.ForeachLit) -> Optional[str]:
+        """`construct` at the `foreach` type, whose shape orders the components."""
+        ty = self.substitute_type(expr.ty)
+        if expr.elems is not None:
+            vals = self.operands(list(expr.elems))
+            return None if vals is None else self.emit("construct", ty, vals, ty=ty)
+        assert expr.fields is not None
+        shape = self.types.shape(ty)
+        assert isinstance(shape, C.Struct)
+        names = [n for n, _ in expr.fields]
+        items = [value if value is not None else self.bindings[expr.field_ids[name]] for name, value in expr.fields]
+        results = self.operands(items)
+        if results is None:
+            return None
+        values = dict(zip(names, results))
+        return self.emit("construct", ty, [values[n] for n, _ in shape.fields], ty=ty)
+
     def expr_struct_lit(self, expr: S.StructLit) -> Optional[str]:
         ty = self.substitute_type(expr.ty)
         shape = self.types.shape(ty)

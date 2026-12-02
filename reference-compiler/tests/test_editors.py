@@ -20,6 +20,7 @@ KUR = ROOT / "editors/tree-sitter-kur"
 KURS = ROOT / "editors/tree-sitter-kurs"
 
 ACCEPTED = (
+    "fn f() { let p = (foreach F of (u32, u8) => F).(1u32, 2u8); let q = (foreach *F of *P => *F).{ a: x, b }; }",
     "use package::{mem::{Region as R, raw::*}, raw}; export raw;",
     "forall T. exposed(package::mem) struct Node! { value: T }",
     "exposed enum Choice { Some(u32), None } forall T. tuple Pair(T, T,);",
@@ -55,6 +56,7 @@ ACCEPTED = (
 # first, a closure type with no environment outside a parameter, a `return` as a block's tail, a type
 # alias without `=` or `;` or with brackets after its name, and a keyword used as a name.
 REJECTED = (
+    "fn f(x: (u32, u8)) { let p = (foreach f of x { f }); }",
     "fn f() -> Point { Point { x: 1u32 } }",
     "fn f(x: &mut u32) {}",
     "fn f(g: fn(&mut u32) -> u32) {}",

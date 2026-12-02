@@ -175,6 +175,18 @@ class StructLit(Inferred):
 
 
 @dataclass
+class ForeachLit(Inferred):
+    """`(foreach ... => ...).{ a: x, .. }` or `(foreach ... => ...).(x, ..)`: a value built at the `foreach`
+    type written first, from one component per row of its source."""
+    type: Type
+    fields: Optional[tuple[tuple[str, Optional[Expr]], ...]]   # `.{ .. }`: as `StructLit`'s, or None
+    elems: Optional[tuple[Expr, ...]]                          # `.( .. )`, or None
+    pos: Optional[Position] = None
+    # Inference -> lowering: shorthand fields' local IDs.
+    field_ids: dict[str, int] = field(init=False, repr=False, compare=False)
+
+
+@dataclass
 class Block(Inferred):
     stmts: tuple[Statement, ...]
     tail: Optional[Expr] = None
@@ -539,7 +551,7 @@ type Type = (
     | TExists | TForeach | TBrand | TIgnored
 )
 type Expr = (
-    Lit | FStr | Path | Tuple | Array | StructLit | Block | If | Match
+    Lit | FStr | Path | Tuple | Array | StructLit | ForeachLit | Block | If | Match
     | Closure | Return | Pack | Foreach | Binop | Unary | Cast | UnsafeStore
     | Field | Index | Call | Try | While | For
 )

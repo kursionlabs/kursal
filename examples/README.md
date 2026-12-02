@@ -81,6 +81,7 @@ and report through their exit status, 0 when every check holds.
 |---|---|
 | `generic_capabilities` | a user-defined resource protected by `core::cap` |
 | `mem_counter`, `mem_shared_sum`, `mem_shared_view`, `mem_split_fields` | sole ownership, shared access, read trees and field projection through `core::mem` |
+| `field_threads`, with `bad/merge_foreign_part.kur` | a value split into one capability per field, each field written by its own thread, and the parts built back at their `foreach` type and merged |
 | `dlist` | a doubly linked list in one capability domain |
 | `arena_text` | text and tables in one arena, through a context of the program's own that lends the arena and its capability (`Access`, `Allocate`, `Reads`): `ArenaVec` and its combinators, text search and comparison, keys compared through `Eq` under the context, text built in a `Buffer!` (with decimal numbers) and saved into the arena, text copied to another arena |
 | `arena_tables` | an `ArenaMap` and an `ArenaSet` in insertion order, with removal and growth, and scopes as a persistent `List`, in one `Domain!` |
@@ -91,7 +92,7 @@ and report through their exit status, 0 when every check holds.
 | `functions` (with `bad/function_value_at_two_brands.kur`) | function values, indirect calls and closures |
 | `match_labels`, with `bad/match_unknown_label.kur` | match cases that name a variant by its label alone, `Some(x)` or `None`, looked up in the scrutinee's sum, also a sum with no name |
 | `foreach_map`, with `bad/foreach_of_foreach.kur` | a `foreach` over a value of a `foreach` type, mapping each component once, over a source that is no `foreach` type |
-| `foreach_types`, with `bad/foreach_holds_itself.kur`, `bad/foreach_pointer_over_parameter.kur`, `bad/foreach_pointer_over_leaf.kur`, `bad/foreach_through_pointer_to_sum.kur` | a `foreach` type in every type position: a field over a type parameter, a tuple's, an enum's and an array's component, a pointee, a package body, a type argument, a `foreach`'s source and body, through a pointer to a sum; a region split into its parts in one step |
+| `foreach_types`, with `bad/foreach_literal_over_parameter.kur`, `bad/foreach_holds_itself.kur`, `bad/foreach_pointer_over_parameter.kur`, `bad/foreach_pointer_over_leaf.kur`, `bad/foreach_through_pointer_to_sum.kur` | a `foreach` type in every type position: a field over a type parameter, a tuple's, an enum's and an array's component, a pointee, a package body, a type argument, a `foreach`'s source and body, through a pointer to a sum; a value split into its parts in one step; a `foreach` value built at its type |
 | `modules` | a package whose public facade exports a namespace from an internal module |
 | `core_only` | a program that needs only `core`: no allocator, no operating system |
 | `heap` (library) | C-heap interop: `malloc` checked for null, a raw pointer cast, and `free` |
