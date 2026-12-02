@@ -360,7 +360,7 @@ class StdRuntimeTests(unittest.TestCase):
                 let seven = &mut region.replace(8u32);
                 let eight = record.close(region).into_value();
                 let mut exists 'v. (tag, v) = Vec!::new[u8]();
-                let n = &mut v.len();
+                let n = &v.len();
                 let empty = &mut v.is_empty();
                 v.dispose(tag);
                 if seven == 7u32 && eight == 8u32 && n == 0usize && empty { 0 } else { 1 }
@@ -400,7 +400,7 @@ class StdRuntimeTests(unittest.TestCase):
                     Result::Ok(package) => {
                         let mut exists 'v. (tag, v) = package;
                         let mut exists 'w. (tag, v) = v.push(tag, 7u64);
-                        let n = &mut v.len();
+                        let n = &v.len();
                         v.dispose(tag);
                         n
                     },
@@ -410,7 +410,7 @@ class StdRuntimeTests(unittest.TestCase):
                     Result::Ok(package) => {
                         let mut exists 'm. (tag, m) = package;
                         let mut exists 'n. (tag, m, old) = m.insert(tag, &(), 1u32, 2u32);
-                        let n = &mut m.len();
+                        let n = &m.len();
                         m.dispose(tag);
                         n
                     },
@@ -931,7 +931,7 @@ class StdRuntimeTests(unittest.TestCase):
                     Result::Ok(child) => {
                         let mut child = child;
                         let sent = (&mut child.kill()).is_ok();
-                        let pid = &mut child.id() > 0i64;
+                        let pid = &child.id() > 0i64;
                         if sent && pid { ended(child.wait()) } else { ended(child.wait()) - 1000i32 }
                     },
                     Result::Err(e) => 0i32,
@@ -1502,7 +1502,7 @@ class StdRuntimeTests(unittest.TestCase):
                 let n = &b.len();
                 b.dispose();
                 let mut z = Buffer!::new_zeroed(0usize);
-                let mut c = &mut z.clone();
+                let mut c = &z.clone();
                 let mut c = c.write_byte(b'x');
                 let m = &c.len();
                 z.dispose();
@@ -1888,7 +1888,7 @@ class StdRuntimeTests(unittest.TestCase):
                 let mut array = unsafe Array!::from_parts(base, 3usize);
                 let old = &mut array.set(1usize, 7u32);
                 let missed = &mut array.set(3usize, 9u32);
-                let arrays = &mut array.at(1usize) == 7u32 && (&mut array.get(3usize)).is_none() && &mut array.len() == 3usize
+                let arrays = &mut array.at(1usize) == 7u32 && (&array.get(3usize)).is_none() && &array.len() == 3usize
                     && missed.is_err() && old.is_ok();
                 let (pb, pn) = array.into_parts();
                 store.dispose();
@@ -2343,7 +2343,7 @@ class StdRuntimeTests(unittest.TestCase):
                 let mut shown = Buffer!::new();
                 &mut m.each_in(&mut shown, |&mut word, &mut n, &mut out| {
                     if n > 103u64 {
-                        out = out.put(&mut word.clone()).put("=").put(n);
+                        out = out.put(&word.clone()).put("=").put(n);
                     }
                 });
                 let before = &mut m.len();
