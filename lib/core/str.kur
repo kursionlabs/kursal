@@ -14,7 +14,7 @@
 use package as core;
 
 use core::option::Option;
-use core::slice::{Slice, ReadBytes, byte_or_zero, bytes_cmp_within, bytes_eq, bytes_eq_within, find_byte, find_bytes, hash_bytes, rfind_byte};
+use core::slice::{Slice, ReadBytes, byte_or_zero, bytes_eq, find_byte, find_bytes, rfind_byte};
 use core::cap::{Access, Brand, Exclusive!, Reads, Shared!, Witness!, static_brand};
 use core::ptr::offset;
 use core::raw::raw_byte_at;
@@ -22,6 +22,7 @@ use core::ascii::{space_prefix, space_suffix};
 use core::cmp::{Ord, Order};
 use core::hash::{Eq, Hash, HashState};
 use core::process::trap;
+use core::array::Array!;
 
 /// Text: `len` bytes at `ptr`, in domain `'k`, read and never written through.
 ///
@@ -216,11 +217,10 @@ impl Str['k] {
         self.trim_start(&cx).trim_end(&cx)
     }
 
-    /// Byte equality with other text of the domain.
-    forall C where ReadBytes[C, Str['k]].
+    /// Byte equality with other text of the domain (`Eq`).
+    forall C where Reads[C -> 'k].
     fn eq(self, &cx: C, other: Str['k]) -> bool {
-        // Text cut from one buffer often shares its bytes; skip the byte walk.
-        (self.address() == other.address() && self.len() == other.len()) || bytes_eq_within(&cx, self, other)
+        Eq[Str['k], Str['k], C]::eq(&cx, &self, &other)
     }
 
     /// Byte equality with a literal.
@@ -231,19 +231,32 @@ impl Str['k] {
 
     /// Byte order, as unsigned values, a shorter prefix first
     /// (`core::slice::bytes_cmp`).
-    forall C where ReadBytes[C, Str['k]].
+    forall C where Reads[C -> 'k].
     fn cmp(self, &cx: C, other: Str['k]) -> Order {
-        bytes_cmp_within(&cx, self, other)
+        Ord[Str['k], Str['k], C]::cmp(&cx, &self, &other)
+    }
+
+    /// Calls `f` with the bytes, lent shared as an array, read under the
+    /// capability `cx` lends: code that only reads bytes needs no context of
+    /// its own (`s.view(&cx, |&a| ...)`). The array cannot outlive the call.
+    forall Ret, C where Reads[C -> 'k].
+    fn view(self, &cx: C, f: closure(&_: Array![u8]) -> Ret) -> Ret {
+        let witness = Reads[C -> 'k]::witness(&cx);
+        let bytes = unsafe bytes_array(self);
+        let out = f(&bytes);
+        let (p, n) = bytes.into_parts();
+        let { marker } = witness;
+        out
     }
 
     /// Whether the bytes start with `prefix`'s.
-    forall C where ReadBytes[C, Str['k]].
+    forall C where Reads[C -> 'k].
     fn starts_with(self, &cx: C, prefix: Str['k]) -> bool {
         prefix.len() <= self.len() && self.take(prefix.len()).eq(&cx, prefix)
     }
 
     /// Whether the bytes end with `suffix`'s.
-    forall C where ReadBytes[C, Str['k]].
+    forall C where Reads[C -> 'k].
     fn ends_with(self, &cx: C, suffix: Str['k]) -> bool {
         suffix.len() <= self.len() && self.skip(self.len() - suffix.len()).eq(&cx, suffix)
     }
@@ -289,6 +302,18 @@ impl Slice[u8, 'k] {
 
 // ------------------------------------------------------------- reading --
 
+/// The bytes of `s` as an array, for a shared read.
+///
+/// Caller: holds a witness of 'k (`Reads`) while the array exists, lends it
+/// only shared, and ends it with `into_parts` before the witness: the bytes
+/// of text are never written, so others may read them meanwhile (a shared
+/// view, `Array!::from_parts`).
+forall 'k.
+unsafe fn bytes_array(s: Str['k]) -> Array![u8] {
+    let { ptr, len, marker } = s;
+    unsafe Array!::from_parts(ptr, len)
+}
+
 /// Byte `index` of `s`, or `None` past its end, read with no capability.
 ///
 /// The shared body of the `ReadBytes` instances. Caller: holds a capability
@@ -332,30 +357,53 @@ instance Reads[() -> 'static] {
 
 // Text as a map key read through its domain's capability (`HashMap!::get`
 // and friends), hashed as a byte slice is: the same bytes hash the same in
-// either.
-/// Text hashes and compares by its bytes, read through the capability `C`.
-forall C, 't where ReadBytes[C, Str['t]].
+// either. Each instance reads the bytes as arrays under one witness
+// (`bytes_array`), so two texts of one domain are read through one lend.
+/// Text hashes by its bytes, read through the capability `C`.
+forall C, 't where Reads[C -> 't].
 instance Hash[Str['t], C] {
     fn hash(&cx: C, &key: Str['t], state: HashState) -> HashState {
-        hash_bytes(&cx, key, state)
+        let witness = Reads[C -> 't]::witness(&cx);
+        let bytes = unsafe bytes_array(key);
+        let out = &bytes.hash_bytes(state);
+        let (p, n) = bytes.into_parts();
+        let { marker } = witness;
+        out
     }
 }
 
 /// Text is equal when its bytes are, read through the capability `C`.
-forall C, 't where ReadBytes[C, Str['t]].
+forall C, 't where Reads[C -> 't].
 instance Eq[Str['t], Str['t], C] {
     // Text cut from one buffer often shares its bytes; equal addresses and
     // lengths skip the byte walk.
     fn eq(&cx: C, &a: Str['t], &b: Str['t]) -> bool {
-        (a.address() == b.address() && a.len() == b.len()) || bytes_eq_within(&cx, a, b)
+        if a.address() == b.address() && a.len() == b.len() {
+            return true;
+        }
+        let witness = Reads[C -> 't]::witness(&cx);
+        let x = unsafe bytes_array(a);
+        let y = unsafe bytes_array(b);
+        let same = Eq[Array![u8], Array![u8], ()]::eq(&(), &x, &y);
+        let (xp, xn) = x.into_parts();
+        let (yp, yn) = y.into_parts();
+        let { marker } = witness;
+        same
     }
 }
 
 /// Text orders by its bytes, as unsigned values, a shorter prefix first,
-/// read through the capability `C` (`Str::cmp`).
-forall C, 't where ReadBytes[C, Str['t]].
+/// read through the capability `C`.
+forall C, 't where Reads[C -> 't].
 instance Ord[Str['t], Str['t], C] {
     fn cmp(&cx: C, &a: Str['t], &b: Str['t]) -> Order {
-        a.cmp(&cx, b)
+        let witness = Reads[C -> 't]::witness(&cx);
+        let x = unsafe bytes_array(a);
+        let y = unsafe bytes_array(b);
+        let order = Ord[Array![u8], Array![u8], ()]::cmp(&(), &x, &y);
+        let (xp, xn) = x.into_parts();
+        let (yp, yn) = y.into_parts();
+        let { marker } = witness;
+        order
     }
 }

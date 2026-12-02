@@ -2565,6 +2565,54 @@ class StdRuntimeTests(unittest.TestCase):
             }
             fn main() -> i32 { 0 }''', "c is not mutable")
 
+    def test_text_is_read_as_an_array_with_no_context(self):
+        # `view` lends the bytes as an array: the closure reads them with no capability, and text of
+        # one domain compares and orders through the arrays.
+        self.expect('''
+            use std::arena::Domain!;
+            use std::array::Array!;
+            use std::str::Str;
+            fn digits(&a: Array![u8]) -> usize {
+                let mut n = 0usize;
+                let mut i = 0usize;
+                while i < &a.len() {
+                    let b = &a.at(i);
+                    if b >= b'0' && b <= b'9' {
+                        n = n + 1usize;
+                    }
+                    i = i + 1usize;
+                }
+                n
+            }
+            forall 'k.
+            fn check(&cx: Domain!['k]) -> bool {
+                let s = Str::from_static(&cx, "a1b22c333");
+                let t = Str::from_static(&cx, "a1b22c334");
+                s.view(&cx, |&a| digits(&a)) == 6usize
+                    && s.eq(&cx, s.take(9usize)) && !s.eq(&cx, t) && s.take(8usize).eq(&cx, t.take(8usize))
+                    && s.cmp(&cx, t).is_lt() && t.cmp(&cx, s).is_gt() && s.take(3usize).cmp(&cx, s).is_lt()
+            }
+            fn main() -> i32 {
+                let mut exists 'k. cx = Domain!::new(std::process::hash_seed());
+                let ok = check(&cx);
+                cx.dispose();
+                if ok { 0 } else { 1 }
+            }''')
+
+    def test_a_viewed_array_cannot_leave_the_view(self):
+        # The array is lent shared: the closure cannot take it apart (or keep it), so it ends with the
+        # view, before the capability that read it.
+        self.reject('''
+            use std::arena::Domain!;
+            use std::array::Array!;
+            use std::str::Str;
+            forall 'k.
+            fn leak(&cx: Domain!['k]) -> (*u8, usize) {
+                let s = Str::from_static(&cx, "abc");
+                s.view(&cx, |&a| a.into_parts())
+            }
+            fn main() -> i32 { 0 }''', "lent shared")
+
     def test_arena_vec_push_str_of_its_own_bytes(self):
         # `to_str` views the vec's first segment; pushing that view back after a `truncate` copies from
         # bytes the push itself overwrites.
