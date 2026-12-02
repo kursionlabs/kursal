@@ -107,9 +107,9 @@ fn shortest(mantissa: u64, exponent: i32, lower_closer: bool) -> Decimal {
     }
     // The upper end belongs to the interval when f is even.
     let even = (mantissa & 1u64) == 0u64;
-    copy(&mut t, &mut r);
-    add(&mut t, &mut plus);
-    let high = compare(&mut t, &mut s);
+    copy(&mut t, &r);
+    add(&mut t, &plus);
+    let high = compare(&t, &s);
     let point = if high > 0i32 || even && high == 0i32 {
         mul_small(&mut s, 10u32);
         estimate + 1i32
@@ -125,15 +125,15 @@ fn shortest(mantissa: u64, exponent: i32, lower_closer: bool) -> Decimal {
         mul_small(&mut plus, 10u32);
         mul_small(&mut minus, 10u32);
         let mut digit = 0u64;
-        while compare(&mut r, &mut s) >= 0i32 {
-            sub(&mut r, &mut s);
+        while compare(&r, &s) >= 0i32 {
+            sub(&mut r, &s);
             digit = digit + 1u64;
         }
-        let low_cmp = compare(&mut r, &mut minus);
+        let low_cmp = compare(&r, &minus);
         let low = low_cmp < 0i32 || even && low_cmp == 0i32;
-        copy(&mut t, &mut r);
-        add(&mut t, &mut plus);
-        let high_cmp = compare(&mut t, &mut s);
+        copy(&mut t, &r);
+        add(&mut t, &plus);
+        let high_cmp = compare(&t, &s);
         let high = high_cmp > 0i32 || even && high_cmp == 0i32;
         if low || high {
             done = true;
@@ -141,9 +141,9 @@ fn shortest(mantissa: u64, exponent: i32, lower_closer: bool) -> Decimal {
                 digit = digit + 1u64;
             } else if high && low {
                 // Both are inside: the nearer, 2r against s; on a tie the even digit.
-                copy(&mut t, &mut r);
-                add(&mut t, &mut r);
-                let half = compare(&mut t, &mut s);
+                copy(&mut t, &r);
+                add(&mut t, &r);
+                let half = compare(&t, &s);
                 if half > 0i32 || half == 0i32 && (digit & 1u64) == 1u64 {
                     digit = digit + 1u64;
                 }
@@ -197,10 +197,10 @@ fn set(&mut a: Array![u32], value: u64) {
 }
 
 /// Sets the number `a` to the number `b`.
-fn copy(&mut a: Array![u32], &mut b: Array![u32]) {
+fn copy(&mut a: Array![u32], &b: Array![u32]) {
     let mut i = 0usize;
     while i < LIMBS {
-        put(&mut a, i, (&mut b.at(i)));
+        put(&mut a, i, (&b.at(i)));
         i = i + 1usize;
     }
 }
@@ -215,8 +215,8 @@ fn shift(&mut a: Array![u32], n: u32) {
     let mut i = LIMBS;
     while i > 0usize {
         i = i - 1usize;
-        let high = if i >= limbs { (&mut a.at(i - limbs)) as u64 } else { 0u64 };
-        let low = if i >= limbs + 1usize { (&mut a.at(i - limbs - 1usize)) as u64 } else { 0u64 };
+        let high = if i >= limbs { (&a.at(i - limbs)) as u64 } else { 0u64 };
+        let low = if i >= limbs + 1usize { (&a.at(i - limbs - 1usize)) as u64 } else { 0u64 };
         // The 32 bits of high:low that the shift brings to limb `i`.
         put(&mut a, i, (((((high << 32u64) | low) << bits) >> 32u64) & MASK) as u32);
     }
@@ -227,7 +227,7 @@ fn mul_small(&mut a: Array![u32], m: u32) {
     let mut carry = 0u64;
     let mut i = 0usize;
     while i < LIMBS {
-        let x = ((&mut a.at(i)) as u64) * (m as u64) + carry;
+        let x = ((&a.at(i)) as u64) * (m as u64) + carry;
         put(&mut a, i, (x & MASK) as u32);
         carry = x >> 32u64;
         i = i + 1usize;
@@ -253,11 +253,11 @@ fn mul_pow10(&mut a: Array![u32], n: u32) {
 }
 
 /// Adds the number `b` to `a`; a sum past `LIMBS` limbs stops the program.
-fn add(&mut a: Array![u32], &mut b: Array![u32]) {
+fn add(&mut a: Array![u32], &b: Array![u32]) {
     let mut carry = 0u64;
     let mut i = 0usize;
     while i < LIMBS {
-        let x = ((&mut a.at(i)) as u64) + ((&mut b.at(i)) as u64) + carry;
+        let x = ((&a.at(i)) as u64) + ((&b.at(i)) as u64) + carry;
         put(&mut a, i, (x & MASK) as u32);
         carry = x >> 32u64;
         i = i + 1usize;
@@ -268,11 +268,11 @@ fn add(&mut a: Array![u32], &mut b: Array![u32]) {
 }
 
 /// Subtracts the number `b`, which is not above it, from `a`.
-fn sub(&mut a: Array![u32], &mut b: Array![u32]) {
+fn sub(&mut a: Array![u32], &b: Array![u32]) {
     let mut borrow = 0u64;
     let mut i = 0usize;
     while i < LIMBS {
-        let x = ((&mut a.at(i)) as u64) - ((&mut b.at(i)) as u64) - borrow;
+        let x = ((&a.at(i)) as u64) - ((&b.at(i)) as u64) - borrow;
         put(&mut a, i, (x & MASK) as u32);
         borrow = (x >> 32u64) & 1u64;
         i = i + 1usize;
@@ -280,12 +280,12 @@ fn sub(&mut a: Array![u32], &mut b: Array![u32]) {
 }
 
 /// -1, 0 or 1 as the number `a` is below, equal to or above `b`.
-fn compare(&mut a: Array![u32], &mut b: Array![u32]) -> i32 {
+fn compare(&a: Array![u32], &b: Array![u32]) -> i32 {
     let mut i = LIMBS;
     while i > 0usize {
         i = i - 1usize;
-        let x = (&mut a.at(i));
-        let y = (&mut b.at(i));
+        let x = (&a.at(i));
+        let y = (&b.at(i));
         if x != y {
             return if x < y { -1i32 } else { 1i32 };
         }
