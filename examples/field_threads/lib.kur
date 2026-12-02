@@ -1,0 +1,66 @@
+// Two OS threads write two fields of one value at the same time, then the
+// value's writer comes back.
+//
+// `Ref::split` trades the value's `Exclusive!` for one part per field: the
+// field's own fresh `Exclusive!`, a `Ref` to it, and the `Link!` that ties it
+// to the parent. Each part moves into its own thread, which writes its field
+// under it and hands the part back. The parts are then built back into the
+// product `split` made, with a literal at its `foreach` type, and the receipt
+// `split` kept turns them into the parent's `Exclusive!` again, which frees
+// the value. The receipt takes back only parts of its own split (see
+// `bad/merge_foreign_part.kur`).
+//
+// A closure cannot mention a brand its block opened, so each part, whose
+// brand `split` opens, is sent by `scale`, which is generic over it.
+
+use std::owned::Owned!;
+use std::cap::Exclusive!;
+use std::mem::{Link!, Ref};
+use std::io::print;
+use std::option::Result;
+use std::process::trap;
+use std::thread;
+use std::thread::Thread!;
+
+exposed struct Pair {
+    a: u32,
+    b: u32,
+}
+
+// A thread multiplying one field by `by`, under that field's own capability.
+forall 'f, 'r.
+fn scale(tag: Exclusive!['f], field: Ref[u32, 'f], link: Link!['f, 'r], by: u32) -> Thread![(Exclusive!['f], Ref[u32, 'f], Link!['f, 'r])] {
+    match thread::spawn(|| -> (Exclusive!['f], Ref[u32, 'f], Link!['f, 'r]) {
+        let mut tag = tag;
+        let old = field.replace(&mut tag, field.copy(&tag) * by);
+        (tag, field, link)
+    }) {
+        Ok(t) => t,
+        Err(failed) => trap(),
+    }
+}
+
+// Doubles `a` and triples `b`, each in a thread of its own.
+forall 'r.
+fn scale_both(tag: Exclusive!['r], whole: Ref[Pair, 'r]) -> Exclusive!['r] {
+    let (restore, parts) = whole.split(tag);
+    let { a, b } = parts;
+    let exists 'a. (ta, ra, la) = a;
+    let exists 'b. (tb, rb, lb) = b;
+    let first = scale(ta, ra, la, 2u32);
+    let second = scale(tb, rb, lb, 3u32);
+    let (ta, ra, la) = first.join();
+    let (tb, rb, lb) = second.join();
+    let parts = (foreach *F of *Pair => exists 'f. (Exclusive!['f], Ref[F, 'f], Link!['f, 'r])).{
+        a: pack 'a. (ta, ra, la),
+        b: pack 'b. (tb, rb, lb),
+    };
+    restore.merge(parts)
+}
+
+fn main() {
+    let exists 'r. (alloc, tag, whole) = Owned!::new(Pair.{ a: 10u32, b: 20u32 }).open();
+    let tag = scale_both(tag, whole);
+    let { a, b } = alloc.close(tag).into_value();
+    print(f"{a} {b}\n");
+}

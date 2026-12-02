@@ -2014,6 +2014,7 @@ impl Body['k] {
             },
             Array(a) => self.expr_array(&mut cx, a),
             StructLit(s) => self.expr_struct_lit(&mut cx, s),
+            ForeachLit(f) => self.expr_foreach_lit(&mut cx, f),
             Block(b) => self.block(&mut cx, b),
             For(f) => self.expr_for(&mut cx, f),
             Return(n) => {
@@ -2555,31 +2556,7 @@ impl Body['k] {
             fields.insert(&mut cx, members.at(&cx, i).name, subst(&mut cx, members.at(&cx, i).ty, sub, self.inf.copy(&cx).counter));
             i = i + 1usize;
         }
-        let given: ArenaSet[Str['k], 'k] = ArenaSet::new(&mut cx);
-        let field_ids: ArenaMap[Str['k], u32, 'k] = ArenaMap::new(&mut cx);
-        self.results(&cx).field_ids.insert(&mut cx, s.id, field_ids);
-        i = 0usize;
-        while i < s.fields.len(&cx) {
-            let f = s.fields.at(&cx, i);
-            if !fields.contains(&cx, f.name) || given.contains(&cx, f.name) {
-                self.fail(&cx, f"field {f.name} is unknown or given twice".write(&cx, Buffer!::new()), s.pos);
-            }
-            given.insert(&mut cx, f.name);
-            let unit = match f.value {
-                Some(v) => {
-                    let unit = self.check(&mut cx, v, Option::Some.(fields.at(&cx, f.name)));
-                },
-                None => {
-                    let local = match self.lookup(&mut cx, f.name, s.pos) {
-                        Some(l) => l,
-                        None => self.fail(&cx, Buffer!::new().put("unknown local ").write(&cx, f.name), s.pos),
-                    };
-                    field_ids.insert(&mut cx, f.name, local.id);
-                    self.unify_at(&mut cx, local.ty, fields.at(&cx, f.name), s.pos);
-                },
-            };
-            i = i + 1usize;
-        }
+        let given = self.given_fields(&mut cx, s.id, s.fields, fields, s.pos);
         let unit = match s.spread {
             Some(spread) => {
                 let bundle = match self.lookup(&mut cx, spread, s.pos) {
@@ -2594,22 +2571,109 @@ impl Body['k] {
                 };
                 self.wait(&mut cx, Ready::Filled.(bundle), Action::Spread.(Spread.{ spread, fields, given, bundle }), s.pos);
             },
-            None => if given.len(&cx) != fields.len(&cx) {
-                let missing: ArenaVec[Str['k], 'k] = ArenaVec::new(&mut cx);
-                let names = fields.keys(&mut cx);
-                i = 0usize;
-                while i < names.len(&cx) {
-                    if !given.contains(&cx, names.at(&cx, i)) {
-                        missing.push(&mut cx, names.at(&cx, i));
-                    }
-                    i = i + 1usize;
-                }
-                missing.sort_by(&mut cx, |&cx, a, b| a.cmp(&cx, b));
-                self.fail(&cx, Buffer!::new().put(if missing.len(&cx) > 1usize { "missing fields " } else { "missing field " })
-                    .write(&cx, listed(&mut cx, missing)), s.pos);
-            },
+            None => self.no_missing_fields(&mut cx, given, fields, s.pos),
         };
         result
+    }
+
+    // Checks each field a literal gives against `fields`, the types its struct shape asks for, and
+    // records the locals its shorthand fields name; the names given.
+    fn given_fields(self, &mut cx: Domain!['k], id: u32, inits: ArenaVec[S::FieldInit['k], 'k], fields: ArenaMap[Str['k], Type['k], 'k], pos: Pos) -> ArenaSet[Str['k], 'k] {
+        let given: ArenaSet[Str['k], 'k] = ArenaSet::new(&mut cx);
+        let field_ids: ArenaMap[Str['k], u32, 'k] = ArenaMap::new(&mut cx);
+        self.results(&cx).field_ids.insert(&mut cx, id, field_ids);
+        let mut i = 0usize;
+        while i < inits.len(&cx) {
+            let f = inits.at(&cx, i);
+            if !fields.contains(&cx, f.name) || given.contains(&cx, f.name) {
+                self.fail(&cx, f"field {f.name} is unknown or given twice".write(&cx, Buffer!::new()), pos);
+            }
+            given.insert(&mut cx, f.name);
+            let unit = match f.value {
+                Some(v) => {
+                    let unit = self.check(&mut cx, v, Option::Some.(fields.at(&cx, f.name)));
+                },
+                None => {
+                    let local = match self.lookup(&mut cx, f.name, pos) {
+                        Some(l) => l,
+                        None => self.fail(&cx, Buffer!::new().put("unknown local ").write(&cx, f.name), pos),
+                    };
+                    field_ids.insert(&mut cx, f.name, local.id);
+                    self.unify_at(&mut cx, local.ty, fields.at(&cx, f.name), pos);
+                },
+            };
+            i = i + 1usize;
+        }
+        given
+    }
+
+    // Fails unless a literal with no `..rest` gave every one of `fields`.
+    fn no_missing_fields(self, &mut cx: Domain!['k], given: ArenaSet[Str['k], 'k], fields: ArenaMap[Str['k], Type['k], 'k], pos: Pos) {
+        if given.len(&cx) != fields.len(&cx) {
+            let missing: ArenaVec[Str['k], 'k] = ArenaVec::new(&mut cx);
+            let names = fields.keys(&mut cx);
+            let mut i = 0usize;
+            while i < names.len(&cx) {
+                if !given.contains(&cx, names.at(&cx, i)) {
+                    missing.push(&mut cx, names.at(&cx, i));
+                }
+                i = i + 1usize;
+            }
+            missing.sort_by(&mut cx, |&cx, a, b| a.cmp(&cx, b));
+            self.fail(&cx, Buffer!::new().put(if missing.len(&cx) > 1usize { "missing fields " } else { "missing field " })
+                .write(&cx, listed(&mut cx, missing)), pos);
+        }
+    }
+
+    // A value built at the `foreach` type written before it. Its rows must be fixed where the literal
+    // is: a source a type parameter decides has no components here.
+    fn expr_foreach_lit(self, &mut cx: Domain!['k], f: S::ForeachLit['k]) -> Type['k] {
+        let ty = self.core_type(&mut cx, f.ty);
+        let (source, indirect) = match ty {
+            Foreach(g) => (g.source.copy(&cx), g.indirect),
+            _ => self.fails(&cx, "a parenthesised type before `.{` or `.(` is a `foreach` type", f.pos),
+        };
+        if !self.inf.copy(&cx).types.rows_fixed(&mut cx, source, indirect, self.kinds) {
+            self.fail(&cx, Buffer!::new().put("the components of ").write(&cx, self.shown(&mut cx, ty))
+                .put(" are not known here: a type parameter decides its source's shape"), f.pos);
+        }
+        let shape = self.inf.copy(&cx).types.shape(&mut cx, ty, Option::None);
+        match f.elems {
+            Some(es) => {
+                let wanted = match shape {
+                    Tuple(elems) => elems,
+                    _ => self.fail(&cx, Buffer!::new().write(&cx, self.shown(&mut cx, ty)).put(" is not tuple-shaped; build it with `.{ .. }`"), f.pos),
+                };
+                if wanted.len(&cx) != es.len(&cx) {
+                    self.fail(&cx, Buffer!::new().write(&cx, self.shown(&mut cx, ty)).put(" has ").put(wanted.len(&cx))
+                        .put(" components, given ").put(es.len(&cx)), f.pos);
+                }
+                let mut i = 0usize;
+                while i < es.len(&cx) {
+                    let unit = self.check(&mut cx, es.at(&cx, i), Option::Some.(wanted.at(&cx, i)));
+                    i = i + 1usize;
+                }
+            },
+            None => {
+                let members = match shape {
+                    Struct(members) => members,
+                    _ => self.fail(&cx, Buffer!::new().write(&cx, self.shown(&mut cx, ty)).put(" is not struct-shaped; build it with `.( .. )`"), f.pos),
+                };
+                let fields: ArenaMap[Str['k], Type['k], 'k] = ArenaMap::new(&mut cx);
+                let mut i = 0usize;
+                while i < members.len(&cx) {
+                    fields.insert(&mut cx, members.at(&cx, i).name, members.at(&cx, i).ty);
+                    i = i + 1usize;
+                }
+                let inits = match f.fields {
+                    Some(inits) => inits,
+                    None => self.fails(&cx, "internal error: a foreach literal with neither fields nor components", f.pos),
+                };
+                let given = self.given_fields(&mut cx, f.id, inits, fields, f.pos);
+                self.no_missing_fields(&mut cx, given, fields, f.pos);
+            },
+        }
+        ty
     }
 
     fn expr_for(self, &mut cx: Domain!['k], f: S::For['k]) -> Type['k] {

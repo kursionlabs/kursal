@@ -1730,6 +1730,9 @@ impl Parser['k] {
         }
         if k.is(&cx, "(") {
             let unit = self.next(&mut cx);
+            if self.at(&cx, "foreach") {
+                return self.foreach_literal(&mut cx, start);
+            }
             if self.eat(&mut cx, ")") {
                 return Expr::Tuple.(S::Node.{ id: self.id(&mut cx), value: ArenaVec::new(&mut cx), pos: start });
             }
@@ -1793,6 +1796,33 @@ impl Parser['k] {
             return Expr::Call.(S::Call.{ id: self.id(&mut cx), callee: ref_in(&mut cx, Expr::Path.(path)), args, construct: true, pos: start });
         }
         Expr::Path.(path)
+    }
+
+    // `(foreach ... => ...).{ a: x, .. }` or `(foreach ... => ...).(x, ..)`, after its `(`. Inside
+    // parentheses `foreach` starts a type, never the value form, which a `let` binds when its result is
+    // wanted in parentheses.
+    fn foreach_literal(self, &mut cx: Domain!['k], start: Pos) -> Expr['k] {
+        let ty = self.ty(&mut cx);
+        let unit = self.expect(&mut cx, ")");
+        if self.eat(&mut cx, ".{") {
+            let fields: ArenaVec[S::FieldInit['k], 'k] = ArenaVec::new(&mut cx);
+            if !self.at(&cx, "}") {
+                fields.push(&mut cx, self.field_init(&mut cx));
+                let mut going = true;
+                while going && self.eat(&mut cx, ",") {
+                    if self.at(&cx, "}") {
+                        going = false;
+                    } else {
+                        fields.push(&mut cx, self.field_init(&mut cx));
+                    }
+                }
+            }
+            let unit = self.expect(&mut cx, "}");
+            return Expr::ForeachLit.(S::ForeachLit.{ id: self.id(&mut cx), ty, fields: Option::Some.(fields), elems: Option::None, pos: start });
+        }
+        let unit = self.expect(&mut cx, ".(");
+        let elems = self.exprs_until(&mut cx, ")");
+        Expr::ForeachLit.(S::ForeachLit.{ id: self.id(&mut cx), ty, fields: Option::None, elems: Option::Some.(elems), pos: start })
     }
 
     fn field_init(self, &mut cx: Domain!['k]) -> S::FieldInit['k] {

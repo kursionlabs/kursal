@@ -78,7 +78,8 @@ SHOP_OUT = ("a shelf for 10\ndeliver 8: 8 in stock\nsell 3: 5 in stock\ncannot s
 
 FOREACH_TYPES_OUT = ("weighed: 14\nin a tuple, an enum and an array: 28\nbehind a pointer and in a package: 20\n"
                      "through a generic field: 5 6, 1 value\nnested: 40 bytes\n"
-                     "through a pointer to a sum: 32 bytes\nsplit and merged: 30, then 3\n")
+                     "through a pointer to a sum: 32 bytes\nsplit and merged: 30, then 3\n"
+                     "built at its type: 10, 15 weighed 3\n")
 
 # Each program's runs, in order and sharing one directory: (arguments, stdin, stdout, exit status), and the
 # stderr expected after them, where it is checked. `{file}` in the arguments is SAMPLE written beside the
@@ -178,6 +179,7 @@ RUNS: dict[str, tuple[tuple, ...]] = {
     "non_null": (((), "", "", 0),),
     "sayhi": (((), "", "Hello, !\n", 0),),
     "shared_readers": (((), "", "1160\n", 0),),
+    "field_threads": (((), "", "20 60\n", 0),),
     "thread_sum": (((), "", 'first thread, "hello": 532\nsecond thread, "world!!": 618\ntotal: 1150\n', 0),),
     "traits": (((), "", "", 0),),
     "tuple_decl": (((), "", "", 0),),
@@ -204,6 +206,8 @@ REJECTED = {
     "free_while_reading.kur": "33:15: .*value 'tag' has been moved or is only partially available$",
     "lend_after_spawn.kur": "18:17: .*value 'tag' has been moved and cannot be lent$",
     "loop_reassigns_matched_enum.kur": "19:13: .*'o' is assigned in the loop at 19:13, so its variant is not known when the loop repeats; match it again inside the loop$",
+    "foreach_literal_over_parameter.kur": "8:5: the components of foreach F of T => F are not known here: a type parameter decides its source's shape$",
+    "merge_foreign_part.kur": "22:104: brand mismatch: exists 'f\\. \\(Tag!\\['f, 'f\\], Ref\\[u32, 'f\\], Link!\\['f, 's\\]\\) and exists 'f\\. \\(Tag!\\['f, 'f\\], Ref\\[u32, 'f\\], Link!\\['f, 'r\\]\\)$",
     "writer_while_reading.kur": "22:49: brand mismatch: Tag!\\['r, 'b\\] and Tag!\\['r, 'r\\]; 'b was opened at 23:5$",
     "spawn_with_block_brand.kur": "16:39: a closure or foreach body cannot mention the block-local brand 'a$",
     "unjoined_thread.kur": "14:1: .*linear value 'running' is not consumed before return$",

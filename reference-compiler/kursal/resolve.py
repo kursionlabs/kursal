@@ -903,6 +903,17 @@ class Names:
                     if v is None and name not in values:
                         with self.reporting():
                             fail(f"unknown local {name}", pos)
+            case S.ForeachLit(type=ty, fields=fields, elems=elems, pos=pos):
+                self.type(ty, types)
+                for _, v in fields or ():
+                    if v is not None:
+                        walk(v)
+                for name, v in fields or ():
+                    if v is None and name not in values:
+                        with self.reporting():
+                            fail(f"unknown local {name}", pos)
+                for e in elems or ():
+                    walk(e)
             case S.Match(scrutinee=scrutinee, arms=arms):
                 walk(scrutinee)
                 for arm in arms:

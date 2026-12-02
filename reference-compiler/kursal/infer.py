@@ -675,6 +675,7 @@ class Infer:
             case S.Tuple(): return self.expr_tuple(expr)
             case S.Array(): return self.expr_array(expr)
             case S.StructLit(): return self.expr_struct_lit(expr)
+            case S.ForeachLit(): return self.expr_foreach_lit(expr)
             case S.Block(): return self.expr_block(expr)
             case S.For(): return self.expr_for(expr)
             case S.Return(): return self.expr_return(expr)
@@ -936,6 +937,47 @@ class Infer:
             self.unify(elem, want.elem, expr.pos)
         self.later(result, fill, expr.pos)
         return result
+
+    def expr_foreach_lit(self, expr: S.ForeachLit) -> C.Type:
+        """A value built at the `foreach` type written before it. Its rows must be fixed where the literal is:
+        a source a type parameter decides has no components here."""
+        ty = self.type(expr.type)
+        if not isinstance(ty, C.Foreach):
+            fail("a parenthesised type before `.{` or `.(` is a `foreach` type", expr.pos)
+        if not self.types.rows_fixed(ty.source, ty.indirect, self.kinds):
+            fail(f"the components of {self.shown(ty)} are not known here: a type parameter decides its "
+                 "source's shape", expr.pos)
+        shape = self.types.shape(ty)
+        if expr.elems is not None:
+            if not isinstance(shape, C.Tuple):
+                fail(f"{self.shown(ty)} is not tuple-shaped; build it with `.{{ .. }}`", expr.pos)
+            if len(shape.elems) != len(expr.elems):
+                fail(f"{self.shown(ty)} has {len(shape.elems)} components, given {len(expr.elems)}", expr.pos)
+            for x, want in zip(expr.elems, shape.elems):
+                self.check(x, want)
+            return ty
+        assert expr.fields is not None
+        if not isinstance(shape, C.Struct):
+            fail(f"{self.shown(ty)} is not struct-shaped; build it with `.( .. )`", expr.pos)
+        fields = dict(shape.fields)
+        given: set[str] = set()
+        expr.field_ids = {}
+        for name, value in expr.fields:
+            if name not in fields or name in given:
+                fail(f"field {name} is unknown or given twice", expr.pos)
+            given.add(name)
+            if value is not None:
+                self.check(value, fields[name])
+                continue
+            local = self.lookup(name, expr.pos)
+            if local is None:
+                fail(f"unknown local {name}", expr.pos)
+            expr.field_ids[name] = local.id
+            self.unify(local.type, fields[name], expr.pos)
+        if given != set(fields):
+            missing = sorted(set(fields) - given)
+            fail(f"missing field{'s' if len(missing) > 1 else ''} {listed(missing)}", expr.pos)
+        return ty
 
     def expr_struct_lit(self, expr: S.StructLit) -> C.Type:
         ref = expr.path.ref

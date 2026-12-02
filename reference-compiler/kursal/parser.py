@@ -1000,6 +1000,8 @@ class Parser:
             return S.FStr(tuple(parts), start)
         if k == "(":
             self.next()
+            if self.k == "foreach":
+                return self.foreach_literal(start)
             if self.eat(")"):
                 return S.Tuple((), start)
             first = self.expr()
@@ -1029,6 +1031,20 @@ class Parser:
         if self.eat(".("):
             return S.Call(path, tuple(self.list_until(")", self.expr)), True, start)
         return path
+
+    def foreach_literal(self, start: Position) -> S.ForeachLit:
+        """`(foreach ... => ...).{ a: x, .. }` or `(foreach ... => ...).(x, ..)`, after its `(`. Inside
+        parentheses `foreach` starts a type, never the value form, which a `let` binds when its result is
+        wanted in parentheses."""
+        ty = self.type()
+        self.expect(")")
+        if self.eat(".{"):
+            fields, spread = self.braced(self.field_init)
+            if spread is not None:
+                self.fail()
+            return S.ForeachLit(ty, tuple(fields), None, start)
+        self.expect(".(")
+        return S.ForeachLit(ty, None, tuple(self.list_until(")", self.expr)), start)
 
     def field_init(self) -> tuple[str, Optional[S.Expr]]:
         name = self.name()
