@@ -2216,8 +2216,7 @@ class StdRuntimeTests(unittest.TestCase):
                     &mut v.push((i % 3u32, i));
                     i = i + 1u32;
                 }
-                let mut none = ();
-                &mut v.sort_by(&mut none, |&mut n, a: (u32, u32), b: (u32, u32)| by_first(a, b));
+                &mut v.sort_by(&(), |&n, a: (u32, u32), b: (u32, u32)| by_first(a, b));
                 let mut stable = true;
                 let mut j = 1usize;
                 while j < 40usize {
@@ -2484,7 +2483,7 @@ class StdRuntimeTests(unittest.TestCase):
                 let mut c = m.upsert(&mut cx, 1u32, 0u32, |&mut cx, v: u32| v + 5u32);
                 let d = m.upsert(&mut cx, 2u32, 7u32, |&mut cx, v: u32| v * 2u32);
                 let e = m.insert(&mut cx, 3u32, 30u32);
-                m.retain(&mut cx, |&mut c, k: u32, v: u32| k != 2u32);
+                m.retain(&mut cx, |&c, k: u32, v: u32| k != 2u32);
                 let maps = a == 10u32 && b == 10u32 && c == 15u32 && d == 14u32 && !m.contains(&cx, 2u32)
                     && m.len(&cx) == 2usize && m.at(&cx, 3u32) == 30u32 && m.key_at(&cx, 0usize).unwrap_or(0u32) == 1u32;
                 let x: ArenaSet[u32, 'k] = ArenaSet::new(&mut cx);
@@ -2546,34 +2545,25 @@ class StdRuntimeTests(unittest.TestCase):
                 if ok { 0 } else { 1 }
             }''')
 
-    def test_arena_map_retain_counts_what_its_callback_changes(self):
-        # The callback holds a copy of the map's handle and removes key 2 while key 1 is visited, then
-        # rejects key 1: no key is left, and the count says so.
-        self.expect('''
+    def test_arena_map_retain_callback_cannot_change_the_map(self):
+        # `retain` lends its callback the context shared, so a callback holding a copy of the map's
+        # handle cannot remove from it while the entries are visited.
+        self.reject('''
             use std::arena::Domain!;
             use std::collections::arena_map::ArenaMap;
             forall 'k.
-            fn check(&mut cx: Domain!['k]) -> bool {
+            fn check(&mut cx: Domain!['k]) {
                 let map: ArenaMap[u32, u32, 'k] = ArenaMap::new(&mut cx);
                 map.insert(&mut cx, 1u32, 10u32);
                 map.insert(&mut cx, 2u32, 20u32);
-                map.retain(&mut cx, |&mut c, k: u32, v: u32| {
+                map.retain(&mut cx, |&c, k: u32, v: u32| {
                     if k == 1u32 {
                         let gone = map.remove(&mut c, 2u32);
                     }
                     false
                 });
-                let emptied = map.len(&cx) == 0usize && map.keys(&mut cx).len(&cx) == 0usize;
-                map.insert(&mut cx, 3u32, 30u32);
-                let gone = map.remove(&mut cx, 3u32);
-                emptied && map.len(&cx) == 0usize
             }
-            fn main() -> i32 {
-                let mut exists 'k. cx = Domain!::new(std::process::hash_seed());
-                let ok = check(&mut cx);
-                cx.dispose();
-                if ok { 0 } else { 1 }
-            }''')
+            fn main() -> i32 { 0 }''', "c is not mutable")
 
     def test_arena_vec_push_str_of_its_own_bytes(self):
         # `to_str` views the vec's first segment; pushing that view back after a `truncate` copies from

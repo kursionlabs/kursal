@@ -38,7 +38,7 @@ fn nominal_descent(&mut cx: Domain!['k], args: ArenaVec[Type['k], 'k], previous:
 
 // A reference to one brand, respecting nested brand binders.
 forall 'k.
-fn brand_occurs(&mut cx: Domain!['k], ty: Type['k], label: Str['k]) -> bool {
+fn brand_occurs(&cx: Domain!['k], ty: Type['k], label: Str['k]) -> bool {
     let unit = match ty {
         Skolem(found) => {
             return found.eq(&cx, label);
@@ -50,17 +50,17 @@ fn brand_occurs(&mut cx: Domain!['k], ty: Type['k], label: Str['k]) -> bool {
         },
         _ => (),
     };
-    any_type_child(&mut cx, ty, |&mut cx, child: Type['k]| brand_occurs(&mut cx, child, label))
+    any_type_child(&cx, ty, |&cx, child: Type['k]| brand_occurs(&cx, child, label))
 }
 
 // Unfolding a declaration can rename even a binder under a pointer. Keep that unfolding
 // on the ordinary path so it still draws the same fresh names.
 forall 'k.
-fn has_layout_binder(&mut cx: Domain!['k], ty: Type['k]) -> bool {
+fn has_layout_binder(&cx: Domain!['k], ty: Type['k]) -> bool {
     match ty {
         Exists(_names, _body) => true,
         Foreach(_f) => true,
-        _ => any_type_child(&mut cx, ty, |&mut cx, child: Type['k]| has_layout_binder(&mut cx, child)),
+        _ => any_type_child(&cx, ty, |&cx, child: Type['k]| has_layout_binder(&cx, child)),
     }
 }
 
@@ -300,7 +300,7 @@ impl Formation[D, 'k] {
                 };
                 let mut i = 0usize;
                 while i < binders.len(&cx) {
-                    if !brand_occurs(&mut cx, body.copy(&cx), binders.at(&cx, i)) {
+                    if !brand_occurs(&cx, body.copy(&cx), binders.at(&cx, i)) {
                         self.fail_static(&cx, "existential brand binder is unused");
                     }
                     i = i + 1usize;
@@ -532,10 +532,12 @@ impl Formation[D, 'k] {
                 self.written_type(&mut cx, f.ret.copy(&cx), env);
             },
             _ => {
-                let unit = any_type_child(&mut cx, ty, |&mut cx, child: Type['k]| {
-                    self.written_type(&mut cx, child, env);
-                    false
-                });
+                let kids = children(&mut cx, ty);
+                let mut i = 0usize;
+                while i < kids.len(&cx) {
+                    self.written_type(&mut cx, kids.at(&cx, i), env);
+                    i = i + 1usize;
+                }
             },
         };
     }
@@ -753,7 +755,7 @@ impl Formation[D, 'k] {
         }
         // A by-value cycle cannot establish a bound.
         self.nominals.insert(&mut cx, decl.name, (decl, Option::None));
-        if has_layout_binder(&mut cx, decl.body) {
+        if has_layout_binder(&cx, decl.body) {
             return Option::None;
         }
         let words = self.storage_words(&mut cx, decl.body);

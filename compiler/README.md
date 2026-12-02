@@ -1183,7 +1183,7 @@ These are the places where Kursal differs from what one might expect.
   context as a place parameter instead: `closure[Env](&mut _: Domain!['k], Type['k]) -> Type['k]`,
   written `|&mut cx, child: Type['k]| zonk(&mut cx, child)` and called `transform(&mut cx, ty)`. Plain function values
   have types `fn(u32) -> u32`, and a closure parameter does not take one: a comparator is passed
-  as a closure that calls it, `items.sort_by(&mut cx, |&mut cx, a, b| a.cmp(&mut cx, b))`.
+  as a closure that calls it, `items.sort_by(&mut cx, |&cx, a, b| by_name(&cx, a, b))`; a comparator or predicate only reads, so it is lent the context shared (`&_: C`).
 - **Modules.** Each `.kur` file is a module named by its path; `use package::name` imports one, and
   `lib.kur` lists them. `use package::syntax::ast as S;` then `S::Expr`. A directory is a module whose
   `lib.kur` lists its children, as `compiler/lib.kur` lists the phases.

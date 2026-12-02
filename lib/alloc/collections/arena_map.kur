@@ -171,23 +171,23 @@ impl ArenaMap[K, V, 'k] {
     }
 
     /// Whether `f` holds for some key and its value.
-    forall Env, C, R where Access[C -> 'k, R], Copy[Env], Reads[C -> 'k].
-    fn any(self, &mut cx: C, f: closure[Env](&mut _: C, K, V) -> bool) -> bool {
+    forall Env, C where Copy[Env], Reads[C -> 'k].
+    fn any(self, &cx: C, f: closure[Env](&_: C, K, V) -> bool) -> bool {
         let entries = self.state.copy(&cx).entries;
         let mut found = false;
         let mut i = 0usize;
         while !found && i < entries.len(&cx) {
             let e = entries.at(&cx, i);
-            found = e.live && f(&mut cx, e.key, e.value);
+            found = e.live && f(&cx, e.key, e.value);
             i = i + 1usize;
         }
         found
     }
 
     /// Whether `f` holds for every key and its value.
-    forall Env, C, R where Access[C -> 'k, R], Copy[Env], Reads[C -> 'k].
-    fn all(self, &mut cx: C, f: closure[Env](&mut _: C, K, V) -> bool) -> bool {
-        !self.any(&mut cx, |&mut c, k, v| !f(&mut c, k, v))
+    forall Env, C where Copy[Env], Reads[C -> 'k].
+    fn all(self, &cx: C, f: closure[Env](&_: C, K, V) -> bool) -> bool {
+        !self.any(&cx, |&c, k, v| !f(&c, k, v))
     }
 
     /// The live keys, in insertion order, in a new vec.
@@ -423,29 +423,17 @@ impl ArenaMap[K, V, 'k] {
     }
 
     /// Keeps the entries `f` holds for, in their order, and removes the rest.
-    ///
-    /// `f` is lent the context, so it can change the map through a copy of
-    /// its handle. The entries are visited by position as they stand after
-    /// each call, and an entry `f` rejects is removed only if it is still
-    /// live there; the count is the map's own at each removal, so it stays
-    /// the number of live keys whatever `f` did. An insertion that makes the
-    /// map drop its dead entries (`grow`) moves the live ones, so a call
-    /// after it sees the entries from their new positions on.
+    /// `f` is lent the context shared, so it cannot change the map.
     forall Env, C, R where Access[C -> 'k, R], Copy[Env], Reads[C -> 'k].
-    fn retain(self, &mut cx: C, f: closure[Env](&mut _: C, K, V) -> bool) {
-        // The entries vec is the map's for its whole life: `grow`, `clear`
-        // and `assign` change it in place.
+    fn retain(self, &mut cx: C, f: closure[Env](&_: C, K, V) -> bool) {
         let entries = self.state.copy(&cx).entries;
         let mut i = 0usize;
         while i < entries.len(&cx) {
             let e = entries.at(&cx, i);
-            if e.live && !f(&mut cx, e.key, e.value) && i < entries.len(&cx) {
-                let now = entries.at(&cx, i);
-                if now.live {
-                    entries.set(&mut cx, i, Entry.{ key: now.key, value: now.value, live: false, hash: now.hash });
-                    let h = self.state.copy(&cx);
-                    self.state.set(&mut cx, MapState.{ slots: h.slots, entries: h.entries, count: h.count - 1usize, seed: h.seed });
-                }
+            if e.live && !f(&cx, e.key, e.value) {
+                entries.set(&mut cx, i, Entry.{ key: e.key, value: e.value, live: false, hash: e.hash });
+                let h = self.state.copy(&cx);
+                self.state.set(&mut cx, MapState.{ slots: h.slots, entries: h.entries, count: h.count - 1usize, seed: h.seed });
             }
             i = i + 1usize;
         }
@@ -624,15 +612,15 @@ impl ArenaSet[K, 'k] {
     }
 
     /// Whether `f` holds for some key.
-    forall Env, C, R where Access[C -> 'k, R], Copy[Env], Reads[C -> 'k].
-    fn any(self, &mut cx: C, f: closure[Env](&mut _: C, K) -> bool) -> bool {
-        self.map.any(&mut cx, |&mut c, k, v| f(&mut c, k))
+    forall Env, C where Copy[Env], Reads[C -> 'k].
+    fn any(self, &cx: C, f: closure[Env](&_: C, K) -> bool) -> bool {
+        self.map.any(&cx, |&c, k, v| f(&c, k))
     }
 
     /// Whether `f` holds for every key.
-    forall Env, C, R where Access[C -> 'k, R], Copy[Env], Reads[C -> 'k].
-    fn all(self, &mut cx: C, f: closure[Env](&mut _: C, K) -> bool) -> bool {
-        self.map.all(&mut cx, |&mut c, k, v| f(&mut c, k))
+    forall Env, C where Copy[Env], Reads[C -> 'k].
+    fn all(self, &cx: C, f: closure[Env](&_: C, K) -> bool) -> bool {
+        self.map.all(&cx, |&c, k, v| f(&c, k))
     }
 
     /// Whether `key` is in the set.
@@ -697,7 +685,7 @@ impl ArenaSet[K, 'k] {
     forall C, R, Q where Access[C -> 'k, R], Allocate[C -> 'k, Q], Hash[K, C], Eq[K, K, C], Reads[C -> 'k].
     fn intersection(self, &mut cx: C, other: ArenaSet[K, 'k]) -> ArenaSet[K, 'k] {
         let out = self.clone(&mut cx);
-        out.retain(&mut cx, |&mut c, k| other.contains(&c, k));
+        out.retain(&mut cx, |&c, k| other.contains(&c, k));
         out
     }
 
@@ -706,14 +694,14 @@ impl ArenaSet[K, 'k] {
     forall C, R, Q where Access[C -> 'k, R], Allocate[C -> 'k, Q], Hash[K, C], Eq[K, K, C], Reads[C -> 'k].
     fn difference(self, &mut cx: C, other: ArenaSet[K, 'k]) -> ArenaSet[K, 'k] {
         let out = self.clone(&mut cx);
-        out.retain(&mut cx, |&mut c, k| !other.contains(&c, k));
+        out.retain(&mut cx, |&c, k| !other.contains(&c, k));
         out
     }
 
     /// Keeps the keys `f` holds for, in their order (`ArenaMap::retain`).
     forall Env, C, R where Access[C -> 'k, R], Copy[Env], Reads[C -> 'k].
-    fn retain(self, &mut cx: C, f: closure[Env](&mut _: C, K) -> bool) {
-        self.map.retain(&mut cx, |&mut c, k, v| f(&mut c, k));
+    fn retain(self, &mut cx: C, f: closure[Env](&_: C, K) -> bool) {
+        self.map.retain(&mut cx, |&c, k, v| f(&c, k));
     }
 
     /// Takes `key` out; whether it was there.

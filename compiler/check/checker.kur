@@ -24,7 +24,7 @@ use package::types::literals::valid_literal;
 use package::kurs::sexpr::Form;
 use package::syntax::ast::{Pos, no_pos};
 use package::types::termination::check_instance_termination;
-use package::types::ops::{Fresh, Types, children, equal, fits, foreach_item, free_brands, fresh, kurs_error, mapped_component, mapped_operand, subst};
+use package::types::ops::{Fresh, Types, children, equal, has_equal, fits, foreach_item, free_brands, fresh, kurs_error, mapped_component, mapped_operand, subst};
 use package::types::unify::{ground, match_ground_head};
 use std::hash::{Eq, Hash, HashState};
 use std::option::{Option, Result};
@@ -269,7 +269,7 @@ fn function_types_in(&mut cx: Domain!['k], types: Types['k], part: Type['k], see
     match part {
         Fn(f) => found.push(&mut cx, f),
         Named(name, _args) => if types.program.types.contains(&cx, name) {
-            if !seen.any(&mut cx, |&mut cx, s: Type['k]| equal(&mut cx, s, part)) {
+            if !has_equal(&mut cx, seen, part) {
                 seen.push(&mut cx, part);
                 function_types_in(&mut cx, types, types.unfold(&mut cx, part, Option::None), seen, found);
             }
@@ -383,7 +383,7 @@ fn opened_match(&mut cx: Domain!['k], actual: ArenaMap[Str['k], ArenaVec[Str['k]
         });
         wanted.insert(&mut cx, view.path, labels);
     });
-    actual.len(&cx) == wanted.len(&cx) && actual.all(&mut cx, |&mut cx, path, brands| match wanted.get(&cx, path) {
+    actual.len(&cx) == wanted.len(&cx) && actual.all(&cx, |&cx, path, brands| match wanted.get(&cx, path) {
         Some(labels) => brands.eq(&cx, labels),
         None => false,
     })
@@ -463,8 +463,8 @@ impl Places['k] {
     }
 
     // No empty path is `path`, an ancestor or a descendant of it.
-    fn full(self, &mut cx: Domain!['k], path: Str['k]) -> bool {
-        !self.covered(&cx, path) && !self.empty.any(&mut cx, |&mut cx, z: Str['k]| prefix(&cx, path, z))
+    fn full(self, &cx: Domain!['k], path: Str['k]) -> bool {
+        !self.covered(&cx, path) && !self.empty.any(&cx, |&cx, z: Str['k]| prefix(&cx, path, z))
     }
 
     fn forget(self, &mut cx: Domain!['k], path: Str['k], keep_own_view: bool) {
@@ -1182,7 +1182,7 @@ impl Checker['k] {
             return;
         }
         let sorted = block.opened.clone(&mut cx);
-        sorted.sort_by(&mut cx, |&mut cx, a, b| a.path.cmp(&cx, b.path));
+        sorted.sort_by(&mut cx, |&cx, a, b| a.path.cmp(&cx, b.path));
         let mut i = 1usize;
         while i < sorted.len(&cx) {
             if sorted.at(&cx, i - 1usize).path.eq(&cx, sorted.at(&cx, i).path) {
@@ -1208,7 +1208,13 @@ impl Checker['k] {
             if !view_set.is_subset(&cx, block_brands) {
                 self.fail(&cx, "opened_contract_requires_block_brands");
             }
-            if !view.all(&mut cx, |&mut cx, b: Str['k]| claimed.insert(&mut cx, b)) {
+            let mut fresh = true;
+            let mut b = 0usize;
+            while fresh && b < view.len(&cx) {
+                fresh = claimed.insert(&mut cx, view.at(&cx, b));
+                b = b + 1usize;
+            }
+            if !fresh {
                 self.fail(&cx, "opened_contract_brand_names_one_view");
             }
             self.places.copy(&cx).opened.insert(&mut cx, path, view);
@@ -1497,7 +1503,7 @@ impl Checker['k] {
     // `discardable_parts` of a type that is not Copy.
     fn linear_parts_discardable(self, &mut cx: Domain!['k], path: Str['k], ty: Type['k]) -> Result[bool, Str['static]] {
         let places = self.places.copy(&cx);
-        let decomposed = places.empty.any(&mut cx, |&mut cx, z: Str['k]| prefix(&cx, path, z) && !z.eq(&cx, path));
+        let decomposed = places.empty.any(&cx, |&cx, z: Str['k]| prefix(&cx, path, z) && !z.eq(&cx, path));
         let known = places.known.get(&cx, path);
         if !decomposed && known.is_none() {
             // A full non-Copy value cannot be discarded, irrespective of shape.
@@ -1546,18 +1552,18 @@ impl Checker['k] {
     }
 
     // A view opened strictly inside `path` is closed (packed) before `path` is loaded or lent.
-    fn nested_view_closed(self, &mut cx: Domain!['k], path: Str['k]) {
-        if self.places.copy(&cx).opened.any(&mut cx, |&mut cx, q: Str['k], value| prefix(&cx, path, q) && !q.eq(&cx, path)) {
+    fn nested_view_closed(self, &cx: Domain!['k], path: Str['k]) {
+        if self.places.copy(&cx).opened.any(&cx, |&cx, q: Str['k], value| prefix(&cx, path, q) && !q.eq(&cx, path)) {
             self.fail(&cx, "nested_view_open");
         }
     }
 
     fn load(self, &mut cx: Domain!['k], path: Str['k]) -> Type['k] {
         let ty = self.path_type(&mut cx, path);
-        if !self.places.copy(&cx).full(&mut cx, path) {
+        if !self.places.copy(&cx).full(&cx, path) {
             self.fail(&cx, "full");
         }
-        self.nested_view_closed(&mut cx, path);
+        self.nested_view_closed(&cx, path);
         if !self.copy_type(&mut cx, ty) {
             if self.shared_roots.contains(&cx, root_of(&cx, path)) {
                 self.fail(&cx, "shared_place_moved");
@@ -1577,7 +1583,7 @@ impl Checker['k] {
             self.fail(&cx, "storing_into");
         }
         let places = self.places.copy(&cx);
-        if places.empty.any(&mut cx, |&mut cx, z: Str['k]| prefix(&cx, z, path) && !z.eq(&cx, path)) {
+        if places.empty.any(&cx, |&cx, z: Str['k]| prefix(&cx, z, path) && !z.eq(&cx, path)) {
             self.fail(&cx, "empty_ancestor_store_whole");
         }
         let empty = places.empty.keys(&mut cx);
@@ -1616,10 +1622,10 @@ impl Checker['k] {
             if !shared && self.shared_roots.contains(&cx, root_of(&cx, p)) {
                 self.fail(&cx, "shared_place_lent_mut");
             }
-            if !self.places.copy(&cx).full(&mut cx, p) {
+            if !self.places.copy(&cx).full(&cx, p) {
                 self.fail(&cx, "lent_place_full");
             }
-            self.nested_view_closed(&mut cx, p);
+            self.nested_view_closed(&cx, p);
             if self.lent_read(&mut cx, (p, shared)) {
                 reads.push(&mut cx, p);
             } else {
@@ -2108,7 +2114,7 @@ impl Checker['k] {
         let ty = self.type_operand(&cx, instr);
         let arg = instr.args.at(&cx, 0usize);
         let got = if arg.starts_with(&cx, Str::from_static(&cx, "&")) {
-            if !self.places.copy(&cx).full(&mut cx, arg) {
+            if !self.places.copy(&cx).full(&cx, arg) {
                 self.fail(&cx, "readable_tag");
             }
             self.path_type(&mut cx, arg)
@@ -2333,7 +2339,7 @@ impl Checker['k] {
             functions.append(&mut cx, function_types(&mut cx, self.types, part));
             p = p + 1usize;
         }
-        if functions.any(&mut cx, |&mut cx, f: FnType['k]| !f.is_unsafe) {
+        if functions.any(&cx, |&cx, f: FnType['k]| !f.is_unsafe) {
             self.fail(&cx, "extern_safe_function_type");
         }
         let mut f = 0usize;
@@ -2461,7 +2467,7 @@ impl Checker['k] {
             if !equal(&mut cx, self.path_type(&mut cx, arg), payload) {
                 self.fail(&cx, "packing");
             }
-            if !places.full(&mut cx, arg) {
+            if !places.full(&cx, arg) {
                 self.fail(&cx, "pack_place_full");
             }
             places.forget(&mut cx, arg, false);
@@ -2499,7 +2505,7 @@ impl Checker['k] {
                 self.fail(&cx, "place_already_open");
             }
             let ok = match self.path_type(&mut cx, arg) {
-                Exists(binders, _body) => binders.len(&cx) == instr.binders.len(&cx) && places.full(&mut cx, arg),
+                Exists(binders, _body) => binders.len(&cx) == instr.binders.len(&cx) && places.full(&cx, arg),
                 _ => false,
             };
             if !ok {
@@ -2756,10 +2762,10 @@ impl Checker['k] {
                 while i < params.len(&cx) {
                     let root = params.at(&cx, i).name;
                     if root.starts_with(&cx, Str::from_static(&cx, "&")) {
-                        if places.opened.any(&mut cx, |&mut cx, q: Str['k], value| prefix(&cx, root, q)) {
+                        if places.opened.any(&cx, |&cx, q: Str['k], value| prefix(&cx, root, q)) {
                             self.fail(&cx, "place_parameter_sealed");
                         }
-                        if !places.full(&mut cx, root) {
+                        if !places.full(&cx, root) {
                             self.fail(&cx, "place_parameter_restored");
                         }
                     }
@@ -2857,7 +2863,7 @@ impl Checker['k] {
         while r < local_roots.len(&cx) {
             let local = local_roots.at(&cx, r);
             if !ancestor_in(&cx, contract.paths, local.name) {
-                if !local.brands.all(&mut cx, |&mut cx, b: Str['k]| kept_brand(&cx, global, sub, b)) {
+                if !local.brands.all(&cx, |&cx, b: Str['k]| kept_brand(&cx, global, sub, b)) {
                     self.fail(&cx, "full_local_block_brand");
                 }
             }
@@ -2899,7 +2905,7 @@ impl Checker['k] {
         // itself, and no path is newly empty.
         let exact = places.empty.len(&cx) == target_empty.len(&cx) && places.empty.is_subset(&cx, target_empty);
         if !exact {
-            if places.empty.any(&mut cx, |&mut cx, z: Str['k]| !ancestor_in(&cx, target_empty, z)) {
+            if places.empty.any(&cx, |&cx, z: Str['k]| !ancestor_in(&cx, target_empty, z)) {
                 self.fail(&cx, "empty_assumes_full");
             }
             self.check_newly_empty(&mut cx, places, target.empty);
@@ -2954,7 +2960,7 @@ impl Checker['k] {
             }
         });
         groups.each(&mut cx, |&mut cx, _root, paths| {
-            if paths.len(&cx) > 1usize && !(self.product_branches(&mut cx, paths) && places.full(&mut cx, self.common_parent(&mut cx, paths))) {
+            if paths.len(&cx) > 1usize && !(self.product_branches(&mut cx, paths) && places.full(&cx, self.common_parent(&mut cx, paths))) {
                 self.fail(&cx, "edge_empties_one_path_or_product_leaves");
             }
         });
@@ -2966,7 +2972,7 @@ impl Checker['k] {
         let place = arg.starts_with(&cx, Str::from_static(&cx, "&"));
         let got = if place {
             let t = self.path_type(&mut cx, arg);
-            if !self.places.copy(&cx).full(&mut cx, arg) {
+            if !self.places.copy(&cx).full(&cx, arg) {
                 self.fail(&cx, "switch_which_full");
             }
             t
@@ -3088,6 +3094,20 @@ fn check_program(&mut cx: Domain!['k], program: Program['k], counter: Fresh['k],
 // parameters bound to Copy types (under the type parameters `kinds`), as `matching_instance` in
 // check.py: its index among the trait's instances, the instance, and the substitution of its
 // parameters.
+// Whether each Copy-kinded parameter is Copy under `sub`. A loop, not `all`: `is_copy` caches.
+forall 'k.
+fn copy_params_hold(&mut cx: Domain!['k], types: Types['k], params: ArenaVec[Param['k], 'k], sub: ArenaMap[Str['k], Type['k], 'k], kinds: ArenaMap[Str['k], Kind, 'k]) -> bool {
+    let mut i = 0usize;
+    while i < params.len(&cx) {
+        let p = params.at(&cx, i);
+        if C::same_kind(p.kind, Kind::Copy) && !types.is_copy(&mut cx, sub.at(&cx, p.name), kinds) {
+            return false;
+        }
+        i = i + 1usize;
+    }
+    true
+}
+
 forall 'k.
 fn matching_instance(&mut cx: Domain!['k], program: Program['k], counter: Fresh['k], types: Types['k], kinds: ArenaMap[Str['k], Kind, 'k],
     trait_name: Str['k], args: ArenaVec[Type['k], 'k]) -> Option[(usize, Instance['k], ArenaMap[Str['k], Type['k], 'k])] {
@@ -3097,14 +3117,14 @@ fn matching_instance(&mut cx: Domain!['k], program: Program['k], counter: Fresh[
             return Option::None;
         },
     };
-    if !args.all(&mut cx, |&mut cx, t: Type['k]| ground(&mut cx, t)) {
+    if !args.all(&cx, |&cx, t: Type['k]| ground(&cx, t)) {
         return Option::None;
     }
     let mut i = 0usize;
     while i < insts.len(&cx) {
         let inst = insts.at(&cx, i);
         match match_ground_head(&mut cx, inst.params, inst.head, args, true, counter) {
-            Some(sub) => if inst.params.all(&mut cx, |&mut cx, p: Param['k]| !C::same_kind(p.kind, Kind::Copy) || types.is_copy(&mut cx, sub.at(&cx, p.name), kinds)) {
+            Some(sub) => if copy_params_hold(&mut cx, types, inst.params, sub, kinds) {
                 return Option::Some.((i, inst, sub));
             },
             None => (),

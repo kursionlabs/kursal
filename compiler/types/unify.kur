@@ -38,7 +38,7 @@ fn prune(&cx: Domain!['k], ty: Type['k]) -> Type['k] {
 forall 'k.
 fn zonk(&mut cx: Domain!['k], ty: Type['k]) -> Type['k] {
     let ty = prune(&cx, ty);
-    if has_solution(&mut cx, ty) {
+    if has_solution(&cx, ty) {
         zonk_all_children(&mut cx, ty)
     } else {
         ty
@@ -46,10 +46,10 @@ fn zonk(&mut cx: Domain!['k], ty: Type['k]) -> Type['k] {
 }
 
 forall 'k.
-fn has_solution(&mut cx: Domain!['k], ty: Type['k]) -> bool {
+fn has_solution(&cx: Domain!['k], ty: Type['k]) -> bool {
     match ty {
         Meta(m) => m.solution(&cx).is_some(),
-        _ => T::any_type_child(&mut cx, ty, |&mut cx, child: Type['k]| has_solution(&mut cx, child)),
+        _ => T::any_type_child(&cx, ty, |&cx, child: Type['k]| has_solution(&cx, child)),
     }
 }
 
@@ -62,11 +62,11 @@ fn zonk_all_children(&mut cx: Domain!['k], ty: Type['k]) -> Type['k] {
 
 // `ty` mentions no unsolved metavariable.
 forall 'k.
-fn ground(&mut cx: Domain!['k], ty: Type['k]) -> bool {
+fn ground(&cx: Domain!['k], ty: Type['k]) -> bool {
     let ty = prune(&cx, ty);
     match ty {
         Meta(_m) => false,
-        _ => !T::any_type_child(&mut cx, ty, |&mut cx, child: Type['k]| !ground(&mut cx, child)),
+        _ => !T::any_type_child(&cx, ty, |&cx, child: Type['k]| !ground(&cx, child)),
     }
 }
 
@@ -96,9 +96,9 @@ fn is_meta(ty: Type['k], meta: Meta['k]) -> bool {
 }
 
 forall 'k.
-fn occurs(&mut cx: Domain!['k], meta: Meta['k], ty: Type['k]) -> bool {
+fn occurs(&cx: Domain!['k], meta: Meta['k], ty: Type['k]) -> bool {
     let ty = prune(&cx, ty);
-    is_meta(ty, meta) || T::any_type_child(&mut cx, ty, |&mut cx, child: Type['k]| occurs(&mut cx, meta, child))
+    is_meta(ty, meta) || T::any_type_child(&cx, ty, |&cx, child: Type['k]| occurs(&cx, meta, child))
 }
 
 forall 'k.
@@ -401,7 +401,7 @@ fn solve(&mut cx: Domain!['k], a: Meta['k], b: Type['k]) -> bool {
             true
         },
         _ => {
-            if !fits_kind(&cx, a.kind(&cx), b) || occurs(&mut cx, a, b) {
+            if !fits_kind(&cx, a.kind(&cx), b) || occurs(&cx, a, b) {
                 return false;
             }
             a.solve(&mut cx, b);
@@ -413,7 +413,7 @@ fn solve(&mut cx: Domain!['k], a: Meta['k], b: Type['k]) -> bool {
 // A declared parameter may match any type of its kind. Applications and primitives
 // have rigid outer names, so a mismatch here needs no tentative bindings.
 forall 'k.
-fn first_head_mismatch(&mut cx: Domain!['k], params: ArenaVec[Param['k], 'k], pattern: Type['k], actual: Type['k]) -> bool {
+fn first_head_mismatch(&cx: Domain!['k], params: ArenaVec[Param['k], 'k], pattern: Type['k], actual: Type['k]) -> bool {
     match pattern {
         Prim(_name) => !C::same(&cx, pattern, actual),
         Named(name, args) => {
@@ -421,7 +421,7 @@ fn first_head_mismatch(&mut cx: Domain!['k], params: ArenaVec[Param['k], 'k], pa
                 Named(other, parts) => !name.eq(&cx, other) || args.len(&cx) != parts.len(&cx),
                 _ => true,
             };
-            differs && (!args.is_empty(&cx) || !params.any(&mut cx, |&mut cx, p: Param['k]| p.name.eq(&cx, name)))
+            differs && (!args.is_empty(&cx) || !params.any(&cx, |&cx, p: Param['k]| p.name.eq(&cx, name)))
         },
         _ => false,
     }
@@ -430,12 +430,12 @@ fn first_head_mismatch(&mut cx: Domain!['k], params: ArenaVec[Param['k], 'k], pa
 // Match a standalone head, which may not have passed instance coherence.
 forall 'k.
 fn match_head(&mut cx: Domain!['k], params: ArenaVec[Param['k], 'k], head: ArenaVec[Type['k], 'k], query: ArenaVec[Type['k], 'k], require_extractable: bool, counter: Fresh['k]) -> Option[ArenaMap[Str['k], Type['k], 'k]] {
-    if head.len(&cx) != query.len(&cx) || !query.all(&mut cx, |&mut cx, t: Type['k]| ground(&mut cx, t)) {
+    if head.len(&cx) != query.len(&cx) || !query.all(&cx, |&cx, t: Type['k]| ground(&cx, t)) {
         return Option::None;
     }
     if require_extractable {
         let reachable = T::extractable_inputs(&mut cx, head, head.len(&cx));
-        if !params.all(&mut cx, |&mut cx, p: Param['k]| reachable.contains(&cx, p.name)) {
+        if !params.all(&cx, |&cx, p: Param['k]| reachable.contains(&cx, p.name)) {
             return Option::None;
         }
     }
@@ -450,7 +450,7 @@ fn match_ground_head(&mut cx: Domain!['k], params: ArenaVec[Param['k], 'k], head
     if count > head.len(&cx) || (full && count != head.len(&cx)) {
         return Option::None;
     }
-    if count > 0usize && first_head_mismatch(&mut cx, params, head.at(&cx, 0usize), prune(&cx, query.at(&cx, 0usize))) {
+    if count > 0usize && first_head_mismatch(&cx, params, head.at(&cx, 0usize), prune(&cx, query.at(&cx, 0usize))) {
         return Option::None;
     }
     let sub = instantiate(&mut cx, params);
@@ -471,7 +471,7 @@ fn match_ground_head(&mut cx: Domain!['k], params: ArenaVec[Param['k], 'k], head
             None => true,
             Some(names) => names.contains(&cx, name),
         };
-        if extract && ground(&mut cx, t) {
+        if extract && ground(&cx, t) {
             out.insert(&mut cx, name, zonk(&mut cx, t));
         }
     });
