@@ -1,13 +1,14 @@
-//! Heap ownership and the records used to open and close memory regions.
+//! Heap ownership and the records used to open and close a block's domain.
 // `alloc::owned` -- the records that own heap storage: `Owned![T]`
 // (one heap-allocated `T`) and `Allocation![T,'r]` (the right to free a
-// block). The allocator-free half of the vocabulary -- `Ref`, `Region!`
-// and its receipts -- is `core::mem`, whose header describes both.
+// block). The allocator-free half of the vocabulary -- `Ref` and the field
+// split -- is `core::mem`, whose header describes both.
 //
 // `Allocation!::adopt` (unsafe) and `adopt_value` (checked) are the only
 // producers of an `Allocation!`, and they read the base and extent off the
 // allocator's own `Uninit!`; `release`, `release_storage` and `close` demand
-// the complete `Region!` back before giving the storage up. `close` keeps
+// the block's root capability, `Exclusive!['r]`, back by value before giving
+// the storage up. `close` keeps
 // the `T`; `release` gives it up and so takes a `Copy` one only, and
 // `release_storage` (unsafe) leaves it to the caller.
 
@@ -15,8 +16,8 @@ use package as alloc;
 
 use alloc::heap::{Uninit!, HeapAllocator, AllocError, Storage, abort};
 use core::option::Result;
-use core::cap::{Brand, Exclusive!};
-use core::mem::{Region!, lend, lend_in, sizeof};
+use core::cap::{Brand, Exclusive!, Tag!};
+use core::mem::{Ref, lend, lend_in, sizeof};
 
 /// Sole ownership of one heap-allocated `T`. Restricted, like everything in
 /// `core::mem`: only this module may construct or destructure these records.
@@ -34,7 +35,7 @@ struct Owned! {
 
 /// The right to free one heap block, under brand `'r`.
 ///
-/// Freeing goes through `release(self, reg: Region![T, 'r])` (or
+/// Freeing goes through `release(self, cap: Exclusive!['r])` (or
 /// `release_storage`, or `close` and `Owned!::into_value`), which takes no
 /// `Ref`: the base address comes from `self`, and the only producers of an
 /// `Allocation!` are `Allocation!::adopt` and `adopt_value`, which read it
@@ -46,9 +47,9 @@ struct Owned! {
 /// `Uninit!` with its size intact; without it every adopt/release round trip
 /// would reset the size to zero.
 ///
-/// Kept separate from `Region!`: `close`/`release` demand the complete region
-/// back, and merging the two would put the deallocation record and the
-/// access-recovery token in one value.
+/// Kept separate from the `Exclusive!`: the root can be split into readers
+/// and sent elsewhere while the record stays with the owner, and freeing
+/// takes both back.
 forall T, 'r.
 struct Allocation! {
     ptr: *T,
@@ -122,8 +123,9 @@ impl Owned![T] {
         v
     }
 
-    /// Splits sole ownership into a freshly branded pair: the right to free
-    /// (`Allocation!`) and the right to access (`Region!`).
+    /// Splits sole ownership into a fresh domain: the right to free
+    /// (`Allocation!`), the right to access (`Exclusive!`), and a `Ref` to
+    /// the value.
     /// `Allocation!::close` is the exact inverse and the only way back to an
     /// `Owned![T]`.
     ///
@@ -132,7 +134,7 @@ impl Owned![T] {
     /// base of a single live block allocated by `new`/`try_new`; `self` was
     /// consumed above, so no other owner exists; and `sizeof[T]()` is exactly
     /// the size they requested.
-    fn open(self) -> exists '1. (Allocation![T, '1], Region![T, '1]) {
+    fn open(self) -> exists '1. (Allocation![T, '1], Exclusive!['1], Ref[T, '1]) {
         let { ptr: p } = self;
         let raw = unsafe (p as *u8);
         let u = unsafe HeapAllocator::adopt_raw_sized(raw, sizeof[T]());
@@ -145,41 +147,40 @@ impl Owned![T] {
 forall T where Sized[T].
 impl Allocation![T] {
     /// Takes ownership of `u` and returns an allocation record together with
-    /// the `Region!` over the block.
+    /// the new domain's `Exclusive!` and a `Ref` to the block.
     ///
     /// The brand `'1` is fresh per call and returned sealed, so no caller can
     /// name it in advance or ask for a record over a brand that already
     /// exists. The base and extent are read off `u`, never supplied by the
     /// caller, and kept in the linear, restricted, unprojectable record; the
-    /// access side goes out separately as the `Region!`.
+    /// access side goes out separately as the `Exclusive!` and the `Ref`.
     ///
     /// Caller: the block holds an initialized `T`, aligned for `T`, in at
-    /// least `sizeof[T]()` bytes, since the region lets safe code read and
-    /// write the block as a `T` (`Region!::replace`, `share` and the `Ref` it
-    /// hands out). `u`'s base is a `malloc` result, so alignment holds for
+    /// least `sizeof[T]()` bytes, since the `Ref` lets safe code read and
+    /// write the block as a `T` under the `Exclusive!`. `u`'s base is a `malloc` result, so alignment holds for
     /// every type the language has; the size and the contents are the
     /// caller's word. `adopt_value` checks the size
     /// and writes the `T` itself.
-    unsafe fn adopt(u: Uninit!) -> exists '1. (Allocation![T, '1], Region![T, '1]) {
-        let exists '1. (k, cap) = Exclusive!::fresh();
+    unsafe fn adopt(u: Uninit!) -> exists '1. (Allocation![T, '1], Exclusive!['1], Ref[T, '1]) {
+        let exists '1. (k, cap) = Tag!::fresh();
         let (raw, n) = u.into_parts();
         let p = unsafe (raw as *T);
         let a = Allocation!.{ ptr: p, extent: n, marker: k };
-        // `from_raw`'s obligation: `cap` is fresh, so no `Ref` of brand
-        // '1 exists yet; `p` is the base of the block `u` owned outright,
-        // and this function's caller answers for what it holds.
-        let rg = unsafe Region!::from_raw(p, cap);
-        pack '1. (a, rg)
+        // `from_raw`'s obligation: `cap` is fresh, so no other `Ref` of brand
+        // '1 exists; `p` is the non-null base of the block `u` owned
+        // outright, and this function's caller answers for what it holds.
+        let r = unsafe Ref::from_raw(p, k);
+        pack '1. (a, cap, r)
     }
 
     /// Writes `v` into the block `u` owns and returns an allocation record
-    /// together with the `Region!` over it.
+    /// together with the new domain's `Exclusive!` and a `Ref` to it.
     ///
     /// `adopt`, made safe: aborts unless `u`'s recorded extent is at least
     /// `sizeof[T]()` bytes, then writes `v` at the block's base, so the
-    /// region is over an initialized `T`. An `Uninit!` from `adopt_raw`
+    /// `Ref` describes an initialized `T`. An `Uninit!` from `adopt_raw`
     /// records extent 0 and so aborts here for any `T` with bytes.
-    fn adopt_value(u: Uninit!, v: T) -> exists '1. (Allocation![T, '1], Region![T, '1]) {
+    fn adopt_value(u: Uninit!, v: T) -> exists '1. (Allocation![T, '1], Exclusive!['1], Ref[T, '1]) {
         let (raw, n) = u.into_parts();
         if n < sizeof[T]() {
             unsafe abort();
@@ -207,18 +208,21 @@ impl Allocation![T, 'r] {
     /// written, or still tracked by the caller, which keeps the returned storage and what is in it (`Vec!`
     /// releases to grow and adopts the block again over the same elements).
     ///
-    /// Demands the complete `Region![T,'r]`, not merely a witness. A region
-    /// is consumed by `share` and rebuilt only by `RegionResume!::resume`,
-    /// which demands the exact `Exclusive!['r]` back, so presenting one
-    /// proves every access capability of this brand has been returned. `self`
-    /// and `reg` must name the same `'r`, which no caller can arrange for two
-    /// unrelated allocations because `adopt` seals a fresh brand per call.
+    /// Demands the domain's root, `Exclusive!['r]`, by value. The root is
+    /// rebuilt from a split only when every token split from it has joined
+    /// back (`core::cap::Join!`), and from a field split only when every part
+    /// has merged back (`core::mem::Restore!`), so presenting it proves every
+    /// access capability of this brand has been returned; and once it is
+    /// consumed no `Ref` of 'r is usable again, since brands are never
+    /// recycled. `self` and `cap` must name the same `'r`, which no caller can
+    /// arrange for two unrelated allocations because `adopt` seals a fresh
+    /// brand per call.
     ///
     /// The returned `Uninit!` carries the extent `adopt` recorded, so a caller
     /// can release, grow and re-adopt without restating the size.
-    unsafe fn release_storage(self, reg: Region![T, 'r]) -> Uninit! {
+    unsafe fn release_storage(self, cap: Exclusive!['r]) -> Uninit! {
         let { ptr: p, extent: n, marker: m } = self;
-        let retired = reg.retire();
+        let retired = cap.dispose();
         let raw = unsafe (p as *u8);
         unsafe HeapAllocator::adopt_raw_sized(raw, n)
     }
@@ -226,13 +230,10 @@ impl Allocation![T, 'r] {
     /// `Owned!::open`'s exact inverse: retires the brand and hands back sole
     /// ownership of the block as an `Owned![T]`.
     ///
-    /// Demands the complete `Region![T,'r]`. `close` checks nothing; the
-    /// guarantee is what can exist at the call site. The region is linear and
-    /// unique, the only way to get an access capability from it is `share`,
-    /// which consumes it, and only `resume` -- given the exact `Exclusive!['r]`
-    /// `share` handed out -- rebuilds it. So presenting the region proves every
-    /// access capability of this brand has come back, and using the region
-    /// after `close` is rejected because `close` consumed it.
+    /// Demands the domain's root, `Exclusive!['r]`, by value, as
+    /// `release_storage` does: presenting it proves every access capability
+    /// of this brand has come back, and no `Ref` of 'r is usable after
+    /// `close` consumed it.
     ///
     /// Drops `self`'s extent, since `Owned![T]` records its size in its type.
     /// For a record from `Owned!::open` that is exact. For one from `adopt` or
@@ -241,9 +242,9 @@ impl Allocation![T, 'r] {
     /// `Owned!`'s only terminal path is `into_value` -> `adopt_raw` ->
     /// `free`), and the block holds the initialized `T` that `adopt`'s
     /// obligation, or `adopt_value`'s write, put there.
-    fn close(self, reg: Region![T, 'r]) -> Owned![T] {
+    fn close(self, cap: Exclusive!['r]) -> Owned![T] {
         let { ptr: p, extent: n, marker: m } = self;
-        let retired = reg.retire();
+        let retired = cap.dispose();
         Owned!.{ ptr: p }
     }
 }
@@ -254,11 +255,11 @@ impl Allocation![T, 'r] {
     /// the block is given up, which a `Copy` value may be. A linear `T` comes
     /// back through `close` and `Owned!::into_value` instead, or, for storage
     /// whose contents the caller tracks itself, the unsafe `release_storage`.
-    /// Demands the complete region, as `release_storage` does, and the
+    /// Demands the root capability, as `release_storage` does, and the
     /// `Uninit!` carries the extent `adopt` recorded.
-    fn release(self, reg: Region![T, 'r]) -> Uninit! {
+    fn release(self, cap: Exclusive!['r]) -> Uninit! {
         // `release_storage`'s obligation: a `Copy` value needs no consumer,
         // so the `T` in the block may be given up.
-        unsafe self.release_storage(reg)
+        unsafe self.release_storage(cap)
     }
 }

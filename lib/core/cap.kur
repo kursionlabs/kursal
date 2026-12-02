@@ -1,13 +1,16 @@
-//! Branded access capabilities: one exclusive writer or a tree of shared readers.
+//! Branded access capabilities: one token type, split into a tree of readers.
 // Resource-neutral access capabilities. A brand identifies a domain, while
 // the linear token carries authority over it. The brand is Copy and grants
 // no access by itself; a resource's own module must ensure that every safe
 // access path is gated by the matching capability.
 //
-// Exclusive!['r] is the sole writer for a fresh domain. Sharing consumes it
-// and creates the root of a read-only tree. Each split consumes one shared
-// node and returns two freshly identified children plus a join receipt.
-// Only the reassembled root can be turned back into Exclusive!['r].
+// There is one token, `Tag!['k, 'p]`: authority over domain `'k` at node
+// `'p` of a tree. `Tag!::fresh` mints the root, whose node brand IS the
+// domain brand, `Tag!['k, 'k]`, spelled `Exclusive!['k]`. Only the root
+// writes. `split` consumes any node and returns two children with freshly
+// minted node brands, which can never equal `'k`, so they only read, plus
+// the `Join!` receipt that turns exactly those two back into their parent.
+// Joining the root's children gives back `Exclusive!['k]`, the writer.
 //
 // These types prove how access tokens are used, not that a pointer or an OS
 // object was uniquely owned when branded. Resource constructors must
@@ -21,48 +24,46 @@ use package as core;
 // 'static, whose obligation is that what it brands lives forever.
 export builtin::{Brand, fresh, static_brand};
 
-/// The sole read and write capability for domain `'r`.
-forall 'r.
-struct Exclusive! {
-    marker: Brand['r],
+/// Authority over domain `'k` at node `'p` of its tree of tokens.
+///
+/// Every token carries two brands, and the distinction is the design:
+///
+///   'k   the DOMAIN brand. It never changes anywhere in the tree, and it is
+///        what every `Ref`, `Slice` and container of the domain names.
+///   'p   the NODE brand. The root's is `'k` itself; every other node's is
+///        minted fresh by the `split` that made it, and names that one node.
+///
+/// Writing needs the root, `Tag!['k, 'k]`: a child's node brand was minted
+/// fresh, so it never unifies with `'k`, and the rejection is an ordinary
+/// brand mismatch with no special rule. Reading takes any node.
+///
+/// With the domain brand alone every node would be interchangeable, and the
+/// writer could come back from ONE half of a split while the other half still
+/// reads: split, join one half with some other token, free the resource, read
+/// through the sibling. `Join!` demands its two children by node identity.
+forall 'k, 'p.
+struct Tag! {
+    marker: Brand['k],
+    node: Brand['p],
 }
+
+/// The root of domain `'k`'s tree: the sole read and write capability.
+forall 'k.
+type Exclusive! = Tag!['k, 'k];
 
 /// Ends the capability.
 ///
 /// A resource's finalizer can consume its exclusive token here after
 /// retiring the protected state. This does not deallocate anything.
-forall 'r.
-instance Disposable[Exclusive!['r] -> ()] {
-    fn dispose(tag: Exclusive!['r]) -> () {
-        let { marker } = tag;
+forall 'k.
+instance Disposable[Tag!['k, 'k] -> ()] {
+    fn dispose(tag: Tag!['k, 'k]) -> () {
+        let { marker, node } = tag;
         ()
     }
 }
 
-/// A shared read capability for domain `'r`: one node `'q` of a tree of
-/// readers.
-///
-/// Every shared node carries two brands, and the distinction is the design:
-///
-///   'r   the DOMAIN brand, the same one its `Exclusive!['r]` carries. It
-///        never changes anywhere in the tree.
-///   'q   the LINEAGE brand, minted fresh by `share` and twice by every
-///        `split`. It names one specific node of one specific tree.
-///
-/// With the domain brand alone every node would be interchangeable, and the
-/// writer could come back from ONE half of a split while the other half still
-/// reads: share, split, resume from a leaf, free the resource, read through
-/// the sibling.
-/// `SharedResume!['r,'q]` instead demands the root node `Shared!['r,'q]` by
-/// identity, and a leaf's sealed, freshly minted lineage cannot unify with
-/// 'q. The rejection is an ordinary type mismatch, with no special rule.
-forall 'r, 'q.
-struct Shared! {
-    marker: Brand['r],
-    lineage: Brand['q],
-}
-
-/// The receipt a `Shared!::split` keeps back, which `join` turns the two
+/// The receipt a `Tag!::split` keeps back, which `join` turns the two
 /// children back into their parent.
 ///
 /// The join receipt names all FOUR brands: domain, parent, and both
@@ -72,30 +73,45 @@ struct Shared! {
 /// with the INNER pair. The parent brand matches, so the writer comes back
 /// while a sibling leaf of the first split is still live. Naming both
 /// children pins each receipt to the exact pair its own split produced.
-forall 'r, 'q, 'a, 'b.
-struct SharedJoin! {
-    marker: Brand['r],
-    parent: Brand['q],
+forall 'k, 'p, 'a, 'b.
+struct Join! {
+    marker: Brand['k],
+    parent: Brand['p],
     left: Brand['a],
     right: Brand['b],
 }
 
-/// The receipt `Exclusive!::share` keeps back, which `resume` turns the
-/// root of the shared tree back into the `Exclusive!['r]`.
-forall 'r, 'q.
-struct SharedResume! {
-    marker: Brand['r],
-    lineage: Brand['q],
-}
-
-impl Exclusive! {
-    /// A capability for a new domain, with that domain's brand.
+impl Tag! {
+    /// The root capability of a new domain, with that domain's brand.
     ///
     /// The only minting path. Freshness prevents an existing domain from
-    /// acquiring a second Exclusive! token through a copied Brand.
-    fn fresh() -> exists 'r. (Brand['r], Exclusive!['r]) {
-        let exists 'r. brand: Brand['r] = fresh();
-        pack 'r. (brand, Exclusive!.{ marker: brand })
+    /// acquiring a second root through a copied Brand.
+    fn fresh() -> exists 'k. (Brand['k], Exclusive!['k]) {
+        let exists 'k. brand: Brand['k] = fresh();
+        pack 'k. (brand, Tag!.{ marker: brand, node: brand })
+    }
+}
+
+forall 'k, 'p.
+impl Tag!['k, 'p] {
+    /// Two fresh readers in place of this node, and the receipt that joins
+    /// them back.
+    fn split(self) -> exists 'a, 'b. (Tag!['k, 'a], Tag!['k, 'b], Join!['k, 'p, 'a, 'b]) {
+        let { marker, node: parent } = self;
+        let exists 'a. left: Brand['a] = fresh();
+        let exists 'b. right: Brand['b] = fresh();
+        pack 'a, 'b. (Tag!.{ marker, node: left }, Tag!.{ marker, node: right }, Join!.{ marker, parent, left, right })
+    }
+}
+
+forall 'k, 'p, 'a, 'b.
+impl Join!['k, 'p, 'a, 'b] {
+    /// The parent node again, from the two children its split produced.
+    fn join(self, left_node: Tag!['k, 'a], right_node: Tag!['k, 'b]) -> Tag!['k, 'p] {
+        let { marker, parent, left, right } = self;
+        let { marker: left_marker, node: left_brand } = left_node;
+        let { marker: right_marker, node: right_brand } = right_node;
+        Tag!.{ marker, node: parent }
     }
 }
 
@@ -110,25 +126,17 @@ exposed(package) struct Stamp {
     marker: Brand['r],
 }
 
-forall 'r.
-impl Exclusive!['r] {
+forall 'k.
+impl Tag!['k, 'k] {
     /// The domain's brand, sealed in a `Stamp` that only `core` can open.
-    fn stamp(&self) -> Stamp['r] {
+    fn stamp(&self) -> Stamp['k] {
         Stamp.{ marker: self.marker }
-    }
-
-    /// Trades the capability for the root of a tree of shared readers and the
-    /// receipt that turns that root back into it.
-    fn share(self) -> exists 'q. (Shared!['r, 'q], SharedResume!['r, 'q]) {
-        let { marker: brand } = self;
-        let exists 'q. lineage: Brand['q] = fresh();
-        pack 'q. (Shared!.{ marker: brand, lineage }, SharedResume!.{ marker: brand, lineage })
     }
 }
 
 /// Evidence, for one read, that the capability of domain `'k` is lent to the
 /// reader: linear and zero-size, and only `core` makes one, from an
-/// `Exclusive!['k]` or a `Shared!['k, 'q]` lent shared (`witness`). A reader
+/// `Tag!` of the domain lent shared (`witness`). A reader
 /// asks a context for one (`Reads`), reads, and consumes it.
 ///
 /// That is what makes a shared lend of a context a proof of read access. An
@@ -151,24 +159,16 @@ instance Disposable[Witness!['k] -> ()] {
     }
 }
 
-forall 'k.
-impl Exclusive!['k] {
-    /// Evidence that this capability is lent for one read.
+forall 'k, 'p.
+impl Tag!['k, 'p] {
+    /// Evidence that this token is lent for one read.
     fn witness(&self) -> Witness!['k] {
         Witness!.{ marker: self.marker }
     }
 }
 
-forall 'r, 'q.
-impl Shared!['r, 'q] {
-    /// Evidence that this node of the shared-read tree is lent for one read.
-    fn witness(&self) -> Witness!['r] {
-        Witness!.{ marker: self.marker }
-    }
-}
-
 /// A context that permits reading domain `'k` while it is lent shared: the
-/// `Exclusive!['k]` itself, a node of its shared-read tree, or a value holding
+/// `Exclusive!['k]` itself, any node of its tree, or a value holding
 /// one, such as an arena with its capability (`alloc::arena::Domain!`). Code
 /// that only reads the domain takes `&cx: C` with `where Reads[C -> 'k]` and
 /// asks `cx` for a witness before each read (`Witness!`). Writing still needs
@@ -179,18 +179,10 @@ trait Reads {
     fn witness(&cx: Self) -> Witness!['k];
 }
 
-/// An `Exclusive!` permits reading its domain.
-forall 'k.
-instance Reads[Exclusive!['k] -> 'k] {
-    fn witness(&cx: Exclusive!['k]) -> Witness!['k] {
-        &cx.witness()
-    }
-}
-
-/// Any node of a shared-read tree permits reading its domain.
-forall 'k, 'q.
-instance Reads[Shared!['k, 'q] -> 'k] {
-    fn witness(&cx: Shared!['k, 'q]) -> Witness!['k] {
+/// Any token of a domain's tree, the root included, permits reading it.
+forall 'k, 'p.
+instance Reads[Tag!['k, 'p] -> 'k] {
+    fn witness(&cx: Tag!['k, 'p]) -> Witness!['k] {
         &cx.witness()
     }
 }
@@ -218,45 +210,12 @@ trait Access {
 
 /// An `Exclusive!` lends itself, with nothing else held.
 forall 'k.
-instance Access[Exclusive!['k] -> 'k, ()] {
+instance Access[Tag!['k, 'k] -> 'k, ()] {
     fn open(cx: Exclusive!['k]) -> (Exclusive!['k], ()) {
         (cx, ())
     }
 
     fn close(tag: Exclusive!['k], rest: ()) -> Exclusive!['k] {
         tag
-    }
-}
-
-forall 'r, 'q.
-impl Shared!['r, 'q] {
-    /// Two fresh shared readers in place of this one, and the receipt that
-    /// joins them back.
-    fn split(self) -> exists 'a, 'b. (Shared!['r, 'a], Shared!['r, 'b], SharedJoin!['r, 'q, 'a, 'b]) {
-        let { marker: brand, lineage: parent } = self;
-        let exists 'a. left: Brand['a] = fresh();
-        let exists 'b. right: Brand['b] = fresh();
-        pack 'a, 'b. (Shared!.{ marker: brand, lineage: left }, Shared!.{ marker: brand, lineage: right }, SharedJoin!.{ marker: brand, parent, left, right })
-    }
-}
-
-forall 'r, 'q, 'a, 'b.
-impl SharedJoin!['r, 'q, 'a, 'b] {
-    /// The parent node again, from the two children its split produced.
-    fn join(self, left_node: Shared!['r, 'a], right_node: Shared!['r, 'b]) -> Shared!['r, 'q] {
-        let { marker: brand, parent, left, right } = self;
-        let { marker: left_brand, lineage: left_lineage } = left_node;
-        let { marker: right_brand, lineage: right_lineage } = right_node;
-        Shared!.{ marker: brand, lineage: parent }
-    }
-}
-
-forall 'r, 'q.
-impl SharedResume!['r, 'q] {
-    /// The `Exclusive!['r]` again, from the root of the shared tree.
-    fn resume(self, root: Shared!['r, 'q]) -> Exclusive!['r] {
-        let { marker: brand, lineage: lineage } = self;
-        let { marker: root_brand, lineage: root_lineage } = root;
-        Exclusive!.{ marker: brand }
     }
 }

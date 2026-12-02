@@ -1,22 +1,23 @@
 // Sole ownership through std::mem: Owned::new -> open -> a few
-// Region::replace calls -> close -> into_value. No Exclusive! and no Ref
-// appear: `Owned!` carries no brand because nothing else can name its
-// storage, and holding the one linear `Region!` is the proof that nothing
-// else is touching the block. The brand exists only between `open` and
-// `close`, and `close` takes the whole region back, so reclaiming the
-// allocation is a type-level fact rather than a convention.
+// Ref::replace calls -> close -> into_value. `Owned!` carries no brand
+// because nothing else can name its storage; `open` makes a fresh domain
+// for it, with its `Exclusive!` and a `Ref` to the value, and holding the
+// `Exclusive!` is the proof that nothing else is touching the block. The
+// brand exists only between `open` and `close`, and `close` takes the
+// `Exclusive!` back by value, so reclaiming the allocation is a type-level
+// fact rather than a convention.
 
 use std::owned::Owned!;
-use std::mem::Region!;
+use std::cap::Exclusive!;
+use std::mem::Ref;
 
-// Bumps the region's u32 by `step` and returns the value it held before.
-// `replace` is the primitive (there is no `Region!::with`): the first call
-// reads the old value out, leaving a placeholder that the second overwrites
-// with the bumped value.
+// Bumps the u32 `r` describes by `step` and returns the value it held
+// before. The first `replace` reads the old value out, leaving a placeholder
+// that the second overwrites with the bumped value.
 forall 'r.
-fn bump(&mut reg: Region![u32, 'r], step: u32) -> u32 {
-    let v = &mut reg.replace(0);
-    let placeholder = &mut reg.replace(v + step);
+fn bump(&mut tag: Exclusive!['r], r: Ref[u32, 'r], step: u32) -> u32 {
+    let v = r.replace(&mut tag, 0);
+    let placeholder = r.replace(&mut tag, v + step);
     v
 }
 
@@ -24,11 +25,11 @@ fn bump(&mut reg: Region![u32, 'r], step: u32) -> u32 {
 // it held right before the last bump.
 fn bump_three_times(start: u32, step: u32) -> u32 {
     let o = Owned!::new(start);
-    let mut exists 'open1. (alloc, reg) = o.open();
-    let v0 = bump(&mut reg, step);
-    let v1 = bump(&mut reg, step);
-    let v2 = bump(&mut reg, step);
-    let last = alloc.close(reg).into_value();
+    let mut exists 'open1. (alloc, tag, r) = o.open();
+    let v0 = bump(&mut tag, r, step);
+    let v1 = bump(&mut tag, r, step);
+    let v2 = bump(&mut tag, r, step);
+    let last = alloc.close(tag).into_value();
     v2
 }
 
