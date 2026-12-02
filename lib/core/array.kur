@@ -11,8 +11,16 @@
 // hands out `Ref`s to its elements. Without references there is nothing to
 // brand, so the array is simply linear: it owns exclusive access to its
 // storage, and moving it is the only way to share it.
+//
+// An array lent shared (`&a: Array![T]`) is how code reads a run of values
+// with no capability: the lend cannot be moved out of or kept, so it ends
+// with the call. Branded views open one for a read (`Str::view`): the view's
+// domain is read under a witness while the array, built over the view's
+// memory, is lent shared, and it is ended (`into_parts`) before the witness.
 use package as core;
 
+use core::cmp::{Ord, Order};
+use core::hash::{Eq, HashState};
 use core::option::{Option, Result};
 use core::ptr::offset;
 use core::process::trap;
@@ -30,7 +38,9 @@ impl Array![T] {
     /// The array of the `len` values at `base`.
     ///
     /// Caller: `base` addresses `len` initialized `T`s that nothing else
-    /// reads or writes while this array exists.
+    /// reads or writes while this array exists. Or, for a shared view: nothing
+    /// writes them while it exists, and it is only ever lent shared (`&`) and
+    /// then ended with `into_parts`; others may read them meanwhile.
     unsafe fn from_parts(base: *T, len: usize) -> Array![T] {
         Array!.{ base, len }
     }
@@ -88,5 +98,78 @@ impl Array![T] {
             Some(v) => v,
             None => trap(),
         }
+    }
+}
+
+/// Arrays are equal when they are as long and their elements are equal,
+/// pair by pair. The last pair is compared first: names of one length
+/// usually differ at the end (`t_17` and `t_18`, `a::b::x` and `a::b::y`).
+forall A, B, C where Eq[A, B, C], Copy[A], Copy[B], Sized[A], Sized[B].
+instance Eq[Array![A], Array![B], C] {
+    fn eq(&cx: C, &a: Array![A], &b: Array![B]) -> bool {
+        let n = &a.len();
+        if n != &b.len() {
+            return false;
+        }
+        let mut i = n;
+        while i > 0usize {
+            i = i - 1usize;
+            let x = &a.at(i);
+            let y = &b.at(i);
+            if !Eq[A, B, C]::eq(&cx, &x, &y) {
+                return false;
+            }
+        }
+        true
+    }
+}
+
+/// Arrays order by their elements, pair by pair, a shorter prefix first.
+forall T, C where Ord[T, T, C], Copy[T], Sized[T].
+instance Ord[Array![T], Array![T], C] {
+    fn cmp(&cx: C, &a: Array![T], &b: Array![T]) -> Order {
+        let n = &a.len();
+        let m = &b.len();
+        let mut i = 0usize;
+        while i < n && i < m {
+            let x = &a.at(i);
+            let y = &b.at(i);
+            match Ord[T, T, C]::cmp(&cx, &x, &y) {
+                Less => return Order::Less,
+                Greater => return Order::Greater,
+                Equal => (),
+            }
+            i = i + 1usize;
+        }
+        if n < m {
+            Order::Less
+        } else if n > m {
+            Order::Greater
+        } else {
+            Order::Equal
+        }
+    }
+}
+
+impl Array![u8] {
+    /// Writes the bytes into `state`, as `core::hash` encodes a byte string:
+    /// the length, then the bytes eight to a word, little-endian, the last
+    /// word padded with zeros.
+    fn hash_bytes(&self, state: HashState) -> HashState {
+        let n = self.len;
+        let mut s = state.write_u64(n as u64);
+        let mut i = 0usize;
+        while i < n {
+            let mut word = 0u64;
+            let mut shift = 0u64;
+            while i < n && shift < 64u64 {
+                // `i < len`, inside the storage `from_parts` was given.
+                word = word | ((unsafe *(unsafe offset(self.base, i)) as u64) << shift);
+                i = i + 1usize;
+                shift = shift + 8u64;
+            }
+            s = s.write_u64(word);
+        }
+        s
     }
 }
