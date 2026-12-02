@@ -92,14 +92,14 @@ exposed struct PlaceEffect {
 }
 
 forall 'k.
-fn place_op(&mut cx: Domain!['k], instr: C::Instr['k], first: Str['k]) -> Option[PlaceOp] {
+fn place_op(&cx: Domain!['k], instr: C::Instr['k], first: Str['k]) -> Option[PlaceOp] {
     let op = instr.op;
     if op.is(&cx, "load") || op.is(&cx, "destruct") && first.starts_with(&cx, Str::from_static(&cx, "&")) {
         Option::Some.(PlaceOp::Load)
     } else if op.is(&cx, "store") {
         Option::Some.(PlaceOp::Store)
     } else if op.is(&cx, "call") || op.is(&cx, "trait_call") {
-        if instr.args.any(&mut cx, |&mut cx, arg: Str['k]| lends(&cx, arg)) { Option::Some.(PlaceOp::Call) } else { Option::None }
+        if instr.args.any(&cx, |&cx, arg: Str['k]| lends(&cx, arg)) { Option::Some.(PlaceOp::Call) } else { Option::None }
     } else if first.starts_with(&cx, Str::from_static(&cx, "&")) {
         if op.is(&cx, "variant_tag") {
             Option::Some.(PlaceOp::Tag)
@@ -122,7 +122,7 @@ fn place_effects(&mut cx: Domain!['k], instrs: ArenaVec[C::Instr['k], 'k]) -> Op
     while i < instrs.len(&cx) {
         let instr = instrs.at(&cx, i);
         let first = if instr.args.is_empty(&cx) { Str::from_static(&cx, "") } else { instr.args.at(&cx, 0usize) };
-        match place_op(&mut cx, instr, first) {
+        match place_op(&cx, instr, first) {
             Some(op) => {
                 let effect = PlaceEffect.{ op, index: i, first };
                 match effects {
@@ -483,7 +483,7 @@ impl PlaceFlow['k] {
             match header.at(&cx, i) {
                 Some(state) => {
                     let empty = state.empty.keys(&mut cx);
-                    empty.sort_by(&mut cx, |&mut cx, a, b| a.cmp(&cx, b));
+                    empty.sort_by(&mut cx, |&cx, a, b| a.cmp(&cx, b));
                     let known: ArenaVec[Known['k], 'k] = ArenaVec::new(&mut cx);
                     let mut k = 0usize;
                     while k < state.known.positions(&cx) {
@@ -493,7 +493,7 @@ impl PlaceFlow['k] {
                         };
                         k = k + 1usize;
                     }
-                    known.sort_by(&mut cx, |&mut cx, a, b| a.path.cmp(&cx, b.path));
+                    known.sort_by(&mut cx, |&cx, a, b| a.path.cmp(&cx, b.path));
                     let opened: ArenaVec[Opened['k], 'k] = ArenaVec::new(&mut cx);
                     k = 0usize;
                     while k < state.opened.positions(&cx) {
@@ -503,7 +503,7 @@ impl PlaceFlow['k] {
                         };
                         k = k + 1usize;
                     }
-                    opened.sort_by(&mut cx, |&mut cx, a, b| a.path.cmp(&cx, b.path));
+                    opened.sort_by(&mut cx, |&cx, a, b| a.path.cmp(&cx, b.path));
                     let { empty: _e, known: _k, opened: _o, ..rest } = block;
                     fun.blocks.set(&mut cx, i, Block.{ empty, known, opened, ..rest });
                 },
@@ -727,8 +727,8 @@ impl PlaceFlow['k] {
         let mut at = pos;
         if root.starts_with(&cx, Str::from_static(&cx, "#tmp")) {
             let target = Buffer!::new().put("&").write(&cx, root).save(&mut cx);
-            let first_store = fun.blocks.find_map(&mut cx, |&mut cx, block: Block['k]| {
-                block.instrs.find_map(&mut cx, |&mut cx, instr: C::Instr['k]| {
+            let first_store = fun.blocks.find_map(&cx, |&cx, block: Block['k]| {
+                block.instrs.find_map(&cx, |&cx, instr: C::Instr['k]| {
                     if instr.op.is(&cx, "store") && instr.args.at(&cx, 0usize).eq(&cx, target) {
                         Option::Some.(instr.pos)
                     } else { Option::None }
@@ -807,7 +807,7 @@ impl PlaceFlow['k] {
                 k = k + 1usize;
             }
             let consumed = places.empty.keys(&mut cx);
-            consumed.sort_by(&mut cx, |&mut cx, a, z| a.cmp(&cx, z));
+            consumed.sort_by(&mut cx, |&cx, a, z| a.cmp(&cx, z));
             // Whether a path's storage holds a linear value, asked of a state where every path is full.
             c.places.set(&mut cx, no_places(&mut cx));
             k = 0usize;
@@ -866,7 +866,7 @@ impl PlaceFlow['k] {
                             match roots.key_at(&cx, k) {
                                 Some(root) => {
                                     if parameters.contains(&cx, root) {
-                                        if !flow.places(&cx).full(&mut cx, root) {
+                                        if !flow.places(&cx).full(&cx, root) {
                                             flow.ownership_error(&mut cx, root, "lent value '", Str::from_static(&cx, "' must be restored before return"), pos);
                                         }
                                     } else {
@@ -949,7 +949,7 @@ impl PlaceFlow['k] {
             }
             s = s + 1usize;
         }
-        lost.sort_by(&mut cx, |&mut cx, a, b| a.cmp(&cx, b));
+        lost.sort_by(&mut cx, |&cx, a, b| a.cmp(&cx, b));
         let saved = c.places.copy(&cx);
         let mut i = 0usize;
         while i < lost.len(&cx) {
@@ -1028,7 +1028,7 @@ impl PlaceFlow['k] {
         while i < instr.args.len(&cx) {
             let arg = instr.args.at(&cx, i);
             if lends(&cx, arg) {
-                if !places.full(&mut cx, arg) {
+                if !places.full(&cx, arg) {
                     self.ownership_error(&mut cx, arg, "value '", Str::from_static(&cx, "' has been moved and cannot be lent"), instr.pos);
                 }
                 self.variant_known(&mut cx, arg, instr.pos);
@@ -1038,7 +1038,7 @@ impl PlaceFlow['k] {
         }
         if count > 1usize {
             let reads = self.shared_reads(&mut cx, instr);
-            let whole = instr.args.filter(&mut cx, |&mut cx, arg| lends(&cx, arg) && !reads.contains(&cx, arg));
+            let whole = instr.args.filter(&mut cx, |&cx, arg| lends(&cx, arg) && !reads.contains(&cx, arg));
             self.lent_apart(&mut cx, whole, instr.pos);
             let mut w = 0usize;
             while w < whole.len(&cx) {
@@ -1157,7 +1157,7 @@ impl PlaceFlow['k] {
             let first = effect.first;
             match effect.op {
                 Load => {
-                    if diagnose && !places.full(&mut cx, first) {
+                    if diagnose && !places.full(&cx, first) {
                         self.ownership_error(&mut cx, first, "value '", Str::from_static(&cx, "' has been moved or is only partially available"), instr.pos);
                     }
                     if diagnose {
@@ -1194,7 +1194,7 @@ impl PlaceFlow['k] {
                     }
                 },
                 Tag => {
-                    if diagnose && !places.full(&mut cx, first) {
+                    if diagnose && !places.full(&cx, first) {
                         self.ownership_error(&mut cx, first, "enum value '", Str::from_static(&cx, "' has been moved or is only partially available; its tag is unavailable"), instr.pos);
                     }
                     if diagnose {

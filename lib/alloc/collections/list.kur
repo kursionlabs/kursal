@@ -190,8 +190,8 @@ impl List[T, 'k] {
 
     /// Whether both lists have the same length and `eq` holds pairwise, in
     /// order.
-    forall Env, C, R where Access[C -> 'k, R], Copy[Env], Reads[C -> 'k].
-    fn eq_with(self, &mut cx: C, other: List[T, 'k], eq: closure[Env](&mut _: C, T, T) -> bool) -> bool {
+    forall Env, C where Copy[Env], Reads[C -> 'k].
+    fn eq_with(self, &cx: C, other: List[T, 'k], eq: closure[Env](&_: C, T, T) -> bool) -> bool {
         let mut a = self;
         let mut b = other;
         let mut same = true;
@@ -203,7 +203,7 @@ impl List[T, 'k] {
                 Some(u) => {
                     match y {
                         Some(v) => {
-                            same = eq(&mut cx, u, v);
+                            same = eq(&cx, u, v);
                         },
                         None => {
                             same = false;
@@ -226,8 +226,8 @@ impl List[T, 'k] {
     // decides them; results keep the list's order.
 
     /// The first element `f` returns a value for, and that value.
-    forall U, Env, C, R where Access[C -> 'k, R], Copy[U], Copy[Env], Reads[C -> 'k].
-    fn find_map(self, &mut cx: C, f: closure[Env](&mut _: C, T) -> Option[U]) -> Option[U] {
+    forall U, Env, C where Copy[U], Copy[Env], Reads[C -> 'k].
+    fn find_map(self, &cx: C, f: closure[Env](&_: C, T) -> Option[U]) -> Option[U] {
         let mut rest = self;
         let mut found = Option::None;
         let mut going = true;
@@ -235,7 +235,7 @@ impl List[T, 'k] {
             let next = &mut rest.pop(&cx);
             match next {
                 Some(x) => {
-                    found = f(&mut cx, x);
+                    found = f(&cx, x);
                     going = found.is_none();
                 },
                 None => {
@@ -247,21 +247,21 @@ impl List[T, 'k] {
     }
 
     /// The first element `f` holds for.
-    forall Env, C, R where Access[C -> 'k, R], Copy[Env], Reads[C -> 'k].
-    fn find(self, &mut cx: C, f: closure[Env](&mut _: C, T) -> bool) -> Option[T] {
-        self.find_map(&mut cx, |&mut c, x| if f(&mut c, x) { Option::Some.(x) } else { Option::None })
+    forall Env, C where Copy[Env], Reads[C -> 'k].
+    fn find(self, &cx: C, f: closure[Env](&_: C, T) -> bool) -> Option[T] {
+        self.find_map(&cx, |&c, x| if f(&c, x) { Option::Some.(x) } else { Option::None })
     }
 
     /// Whether `f` holds for some element.
-    forall Env, C, R where Access[C -> 'k, R], Copy[Env], Reads[C -> 'k].
-    fn any(self, &mut cx: C, f: closure[Env](&mut _: C, T) -> bool) -> bool {
-        self.find(&mut cx, f).is_some()
+    forall Env, C where Copy[Env], Reads[C -> 'k].
+    fn any(self, &cx: C, f: closure[Env](&_: C, T) -> bool) -> bool {
+        self.find(&cx, f).is_some()
     }
 
     /// Whether `f` holds for every element.
-    forall Env, C, R where Access[C -> 'k, R], Copy[Env], Reads[C -> 'k].
-    fn all(self, &mut cx: C, f: closure[Env](&mut _: C, T) -> bool) -> bool {
-        !self.any(&mut cx, |&mut c, x| !f(&mut c, x))
+    forall Env, C where Copy[Env], Reads[C -> 'k].
+    fn all(self, &cx: C, f: closure[Env](&_: C, T) -> bool) -> bool {
+        !self.any(&cx, |&c, x| !f(&c, x))
     }
 
     /// `f` on each element, for what it does through the context.
@@ -281,9 +281,22 @@ impl List[T, 'k] {
     }
 
     /// How many elements `f` holds for.
-    forall Env, C, R where Access[C -> 'k, R], Copy[Env], Reads[C -> 'k].
-    fn count(self, &mut cx: C, f: closure[Env](&mut _: C, T) -> bool) -> usize {
-        self.fold(&mut cx, 0usize, |&mut c, n, x| if f(&mut c, x) { n + 1usize } else { n })
+    forall Env, C where Copy[Env], Reads[C -> 'k].
+    fn count(self, &cx: C, f: closure[Env](&_: C, T) -> bool) -> usize {
+        let mut rest = self;
+        let mut n = 0usize;
+        let mut going = true;
+        while going {
+            match &mut rest.pop(&cx) {
+                Some(x) => if f(&cx, x) {
+                    n = n + 1usize;
+                },
+                None => {
+                    going = false;
+                },
+            }
+        }
+        n
     }
 
     /// `acc` through `f` with each element, head first.
@@ -383,8 +396,8 @@ impl List[T, 'k] {
 
     /// The elements `f` holds for.
     forall Env, C, R, Q where Access[C -> 'k, R], Allocate[C -> 'k, Q], Copy[Env], Reads[C -> 'k].
-    fn filter(self, &mut cx: C, f: closure[Env](&mut _: C, T) -> bool) -> List[T, 'k] {
-        self.filter_map(&mut cx, |&mut c, x| if f(&mut c, x) { Option::Some.(x) } else { Option::None })
+    fn filter(self, &mut cx: C, f: closure[Env](&_: C, T) -> bool) -> List[T, 'k] {
+        self.filter_map(&mut cx, |&mut c, x| if f(&c, x) { Option::Some.(x) } else { Option::None })
     }
 
     /// Each element through `f`, stopping at the first error.

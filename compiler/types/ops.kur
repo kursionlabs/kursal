@@ -339,7 +339,7 @@ fn subst(&mut cx: Domain!['k], ty: Type['k], sub: ArenaMap[Str['k], Type['k], 'k
 // written.
 forall 'k.
 fn apart(&mut cx: Domain!['k], ty: Type['k], scope: ArenaSet[Str['k], 'k], counter: Fresh['k]) -> Type['k] {
-    if contains_exists(&mut cx, ty) {
+    if contains_exists(&cx, ty) {
         rename_existentials(&mut cx, ty, scope, counter)
     } else {
         ty
@@ -347,10 +347,10 @@ fn apart(&mut cx: Domain!['k], ty: Type['k], scope: ArenaSet[Str['k], 'k], count
 }
 
 forall 'k.
-fn contains_exists(&mut cx: Domain!['k], ty: Type['k]) -> bool {
+fn contains_exists(&cx: Domain!['k], ty: Type['k]) -> bool {
     match ty {
         Exists(_binders, _body) => true,
-        _ => any_type_child(&mut cx, ty, |&mut cx, child: Type['k]| contains_exists(&mut cx, child)),
+        _ => any_type_child(&cx, ty, |&cx, child: Type['k]| contains_exists(&cx, child)),
     }
 }
 
@@ -525,35 +525,35 @@ fn free_names_members(&mut cx: Domain!['k], members: ArenaVec[Member['k], 'k], b
 // Test the immediate type children without allocating a vector. As in free_names_in, a
 // function's value types are its return and parameters.
 forall Env, 'k where Copy[Env].
-fn any_type_child(&mut cx: Domain!['k], ty: Type['k], visit: closure[Env](&mut _: Domain!['k], Type['k]) -> bool) -> bool {
+fn any_type_child(&cx: Domain!['k], ty: Type['k], visit: closure[Env](&_: Domain!['k], Type['k]) -> bool) -> bool {
     match ty {
-        Ptr(inner) => visit(&mut cx, inner.copy(&cx)),
-        NonNull(inner) => visit(&mut cx, inner.copy(&cx)),
-        Brand(inner) => visit(&mut cx, inner.copy(&cx)),
-        Array(elem, _length) => visit(&mut cx, elem.copy(&cx)),
-        Named(_name, args) => args.any(&mut cx, visit),
-        Tuple(elems) => elems.any(&mut cx, visit),
-        Struct(fields) => fields.any(&mut cx, |&mut cx, field: Member['k]| visit(&mut cx, field.ty)),
-        Enum(variants) => variants.any(&mut cx, |&mut cx, variant: Member['k]| visit(&mut cx, variant.ty)),
-        Exists(_binders, body) => visit(&mut cx, body.copy(&cx)),
-        Foreach(f) => visit(&mut cx, f.source.copy(&cx)) || visit(&mut cx, f.body.copy(&cx)),
-        Fn(f) => visit(&mut cx, f.ret.copy(&cx)) || f.params.any(&mut cx, visit),
+        Ptr(inner) => visit(&cx, inner.copy(&cx)),
+        NonNull(inner) => visit(&cx, inner.copy(&cx)),
+        Brand(inner) => visit(&cx, inner.copy(&cx)),
+        Array(elem, _length) => visit(&cx, elem.copy(&cx)),
+        Named(_name, args) => args.any(&cx, visit),
+        Tuple(elems) => elems.any(&cx, visit),
+        Struct(fields) => fields.any(&cx, |&cx, field: Member['k]| visit(&cx, field.ty)),
+        Enum(variants) => variants.any(&cx, |&cx, variant: Member['k]| visit(&cx, variant.ty)),
+        Exists(_binders, body) => visit(&cx, body.copy(&cx)),
+        Foreach(f) => visit(&cx, f.source.copy(&cx)) || visit(&cx, f.body.copy(&cx)),
+        Fn(f) => visit(&cx, f.ret.copy(&cx)) || f.params.any(&cx, visit),
         _ => false,
     }
 }
 
 forall 'k.
-fn mentions_brand(&mut cx: Domain!['k], ty: Type['k]) -> bool {
+fn mentions_brand(&cx: Domain!['k], ty: Type['k]) -> bool {
     match ty {
         Skolem(_label) => true,
-        _ => any_type_child(&mut cx, ty, |&mut cx, child: Type['k]| mentions_brand(&mut cx, child)),
+        _ => any_type_child(&cx, ty, |&cx, child: Type['k]| mentions_brand(&cx, child)),
     }
 }
 
 forall 'k.
 fn free_brands(&mut cx: Domain!['k], ty: Type['k]) -> ArenaSet[Str['k], 'k] {
     let out: ArenaSet[Str['k], 'k] = ArenaSet::new(&mut cx);
-    if !mentions_brand(&mut cx, ty) {
+    if !mentions_brand(&cx, ty) {
         return out;
     }
     let found: ArenaSet[Str['k], 'k] = ArenaSet::new(&mut cx);
@@ -809,6 +809,19 @@ fn bind(&mut cx: Domain!['k], env: Alpha['k], left: ArenaVec[Str['k], 'k], right
 forall 'k.
 fn equal(&mut cx: Domain!['k], a: Type['k], b: Type['k]) -> bool {
     equal_in(&mut cx, a, b, alpha())
+}
+
+// Whether some type of `xs` is `equal` to `ty`. A loop, not `any`: `equal` allocates as it renames.
+forall 'k.
+fn has_equal(&mut cx: Domain!['k], xs: ArenaVec[Type['k], 'k], ty: Type['k]) -> bool {
+    let mut i = 0usize;
+    while i < xs.len(&cx) {
+        if equal(&mut cx, xs.at(&cx, i), ty) {
+            return true;
+        }
+        i = i + 1usize;
+    }
+    false
 }
 
 forall 'k.
@@ -1123,7 +1136,7 @@ impl Types['k] {
                 },
                 Named(name, _args) => {
                     if self.program.types.contains(&cx, name) && !self.closed(&mut cx, part)
-                        && !seen.any(&mut cx, |&mut cx, s: Type['k]| equal(&mut cx, s, part)) {
+                        && !has_equal(&mut cx, seen, part) {
                         seen.push(&mut cx, part);
                         self.pointer_sources_in(&mut cx, self.unfold(&mut cx, part, Option::None), out, seen);
                     }
@@ -1139,7 +1152,7 @@ impl Types['k] {
         if !self.has_open_name(&mut cx, ty, List::empty(), Option::None) {
             return true;
         }
-        if !mentions_brand(&mut cx, ty) {
+        if !mentions_brand(&cx, ty) {
             return false;
         }
         // A free name can have the same spelling as a skolem anywhere in the type. Collect
@@ -1149,11 +1162,23 @@ impl Types['k] {
         !self.has_open_name(&mut cx, ty, List::empty(), Option::Some.(labels))
     }
 
+    // Whether some of `tys` has an open name. A loop, not `any`: `has_open_name` conses binders.
+    fn any_open_name(self, &mut cx: Domain!['k], tys: ArenaVec[Type['k], 'k], bound: List[Str['k], 'k], brands: Option[ArenaSet[Str['k], 'k]]) -> bool {
+        let mut i = 0usize;
+        while i < tys.len(&cx) {
+            if self.has_open_name(&mut cx, tys.at(&cx, i), bound, brands) {
+                return true;
+            }
+            i = i + 1usize;
+        }
+        false
+    }
+
     fn has_open_name(self, &mut cx: Domain!['k], ty: Type['k], bound: List[Str['k], 'k], brands: Option[ArenaSet[Str['k], 'k]]) -> bool {
         match ty {
             Named(name, args) => {
                 if args.is_empty(&cx) {
-                    if self.program.types.contains(&cx, name) || bound.any(&mut cx, |&mut cx, b: Str['k]| b.eq(&cx, name)) {
+                    if self.program.types.contains(&cx, name) || bound.any(&cx, |&cx, b: Str['k]| b.eq(&cx, name)) {
                         return false;
                     }
                     return match brands {
@@ -1161,7 +1186,7 @@ impl Types['k] {
                         None => true,
                     };
                 }
-                args.any(&mut cx, |&mut cx, child: Type['k]| self.has_open_name(&mut cx, child, bound, brands))
+                self.any_open_name(&mut cx, args, bound, brands)
             },
             Exists(binders, body) => {
                 let inner = binders.fold(&mut cx, bound, |&mut cx, scope: List[Str['k], 'k], name: Str['k]| scope.cons(&mut cx, name));
@@ -1169,7 +1194,7 @@ impl Types['k] {
             },
             Foreach(f) => self.has_open_name(&mut cx, f.source.copy(&cx), bound, brands)
                 || self.has_open_name(&mut cx, f.body.copy(&cx), bound.cons(&mut cx, f.binder), brands),
-            _ => any_type_child(&mut cx, ty, |&mut cx, child: Type['k]| self.has_open_name(&mut cx, child, bound, brands)),
+            _ => self.any_open_name(&mut cx, children(&mut cx, ty), bound, brands),
         }
     }
 
@@ -1859,7 +1884,7 @@ fn sorted_kinds(&mut cx: Domain!['k], kinds: ArenaMap[Str['k], Kind, 'k]) -> Are
         out.push(&mut cx, (names.at(&cx, i), C::kind_index(kinds.at(&cx, names.at(&cx, i)))));
         i = i + 1usize;
     }
-    out.sort_by(&mut cx, |&mut cx, a, b| name_order(&cx, a, b));
+    out.sort_by(&mut cx, |&cx, a, b| name_order(&cx, a, b));
     out
 }
 
@@ -1927,7 +1952,7 @@ fn surface(&mut cx: Domain!['k], types: ArenaVec[Type['k], 'k], nominal: ArenaVe
         i = i + 1usize;
     }
     // Any other brand the compiler made that reads as another does reads as its stem numbered anew.
-    made.sort_by(&mut cx, |&mut cx, a, b| a.cmp(&cx, b));
+    made.sort_by(&mut cx, |&cx, a, b| a.cmp(&cx, b));
     let taken: ArenaSet[Str['k], 'k] = ArenaSet::new(&mut cx);
     taken.insert_all(&mut cx, spellings.keys(&mut cx));
     let renamed: ArenaMap[Str['k], Str['k], 'k] = ArenaMap::new(&mut cx);

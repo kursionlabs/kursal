@@ -52,7 +52,7 @@ use core::slice::Slice;
 /// from the left run, which keeps the sort stable. Caller: `src` and `dst`
 /// each hold `n` elements, in blocks that do not overlap.
 forall T, Env, C where Copy[T], Copy[Env], Sized[T].
-unsafe fn merge_runs(&mut cx: C, src: *T, dst: *T, n: usize, width: usize, cmp: closure[Env](&mut _: C, T, T) -> Order) {
+unsafe fn merge_runs(&cx: C, src: *T, dst: *T, n: usize, width: usize, cmp: closure[Env](&_: C, T, T) -> Order) {
     let mut lo = 0usize;
     while lo < n {
         let mid = if width < n - lo { lo + width } else { n };
@@ -63,7 +63,7 @@ unsafe fn merge_runs(&mut cx: C, src: *T, dst: *T, n: usize, width: usize, cmp: 
         while k < hi {
             let mut take_right = l >= mid;
             if !take_right && r < hi {
-                take_right = match cmp(&mut cx, unsafe *(unsafe offset(src, r)), unsafe *(unsafe offset(src, l))) {
+                take_right = match cmp(&cx, unsafe *(unsafe offset(src, r)), unsafe *(unsafe offset(src, l))) {
                     Less => true,
                     _ => false,
                 };
@@ -548,7 +548,7 @@ impl ArenaVec[T, 'k] {
     /// block of twice its length, merge sorted there bottom-up (O(n log n)
     /// comparisons) and copied back, and the block is freed.
     forall Env, C, R where Access[C -> 'k, R], Copy[Env], Reads[C -> 'k].
-    fn sort_by(self, &mut cx: C, cmp: closure[Env](&mut _: C, T, T) -> Order) {
+    fn sort_by(self, &mut cx: C, cmp: closure[Env](&_: C, T, T) -> Order) {
         let n = self.len(&cx);
         if n <= 16usize {
             self.insertion_sort(&mut cx, cmp);
@@ -566,7 +566,7 @@ impl ArenaVec[T, 'k] {
         let mut dst = second;
         let mut width = 1usize;
         while width < n {
-            unsafe merge_runs(&mut cx, src, dst, n, width, cmp);
+            unsafe merge_runs(&cx, src, dst, n, width, cmp);
             let t = src;
             src = dst;
             dst = t;
@@ -583,7 +583,7 @@ impl ArenaVec[T, 'k] {
     /// Sorts in place by `cmp`, stably, by insertion: `sort_by`'s way for a
     /// short vec.
     forall Env, C, R where Access[C -> 'k, R], Copy[Env], Reads[C -> 'k].
-    fn insertion_sort(self, &mut cx: C, cmp: closure[Env](&mut _: C, T, T) -> Order) {
+    fn insertion_sort(self, &mut cx: C, cmp: closure[Env](&_: C, T, T) -> Order) {
         let mut i = 1usize;
         while i < self.len(&cx) {
             let value = self.at(&cx, i);
@@ -591,7 +591,7 @@ impl ArenaVec[T, 'k] {
             let mut moving = true;
             while moving && j > 0usize {
                 let before = self.at(&cx, j - 1usize);
-                moving = match cmp(&mut cx, value, before) {
+                moving = match cmp(&cx, value, before) {
                     Less => true,
                     _ => false,
                 };
@@ -621,32 +621,32 @@ impl ArenaVec[T, 'k] {
     }
 
     /// The first element `f` returns a value for, and that value.
-    forall U, Env, C, R where Access[C -> 'k, R], Copy[U], Copy[Env], Reads[C -> 'k].
-    fn find_map(self, &mut cx: C, f: closure[Env](&mut _: C, T) -> Option[U]) -> Option[U] {
+    forall U, Env, C where Copy[U], Copy[Env], Reads[C -> 'k].
+    fn find_map(self, &cx: C, f: closure[Env](&_: C, T) -> Option[U]) -> Option[U] {
         let n = self.len(&cx);
         let mut i = 0usize;
         let mut found = Option::None;
         while found.is_none() && i < n {
-            found = f(&mut cx, self.at(&cx, i));
+            found = f(&cx, self.at(&cx, i));
             i = i + 1usize;
         }
         found
     }
 
     /// The first element `f` holds for.
-    forall Env, C, R where Access[C -> 'k, R], Copy[Env], Reads[C -> 'k].
-    fn find(self, &mut cx: C, f: closure[Env](&mut _: C, T) -> bool) -> Option[T] {
-        self.find_map(&mut cx, |&mut c, x| if f(&mut c, x) { Option::Some.(x) } else { Option::None })
+    forall Env, C where Copy[Env], Reads[C -> 'k].
+    fn find(self, &cx: C, f: closure[Env](&_: C, T) -> bool) -> Option[T] {
+        self.find_map(&cx, |&c, x| if f(&c, x) { Option::Some.(x) } else { Option::None })
     }
 
     /// The index of the first element `f` holds for.
-    forall Env, C, R where Access[C -> 'k, R], Copy[Env], Reads[C -> 'k].
-    fn position(self, &mut cx: C, f: closure[Env](&mut _: C, T) -> bool) -> Option[usize] {
+    forall Env, C where Copy[Env], Reads[C -> 'k].
+    fn position(self, &cx: C, f: closure[Env](&_: C, T) -> bool) -> Option[usize] {
         let n = self.len(&cx);
         let mut i = 0usize;
         let mut found = Option::None;
         while found.is_none() && i < n {
-            if f(&mut cx, self.at(&cx, i)) {
+            if f(&cx, self.at(&cx, i)) {
                 found = Option::Some.(i);
             }
             i = i + 1usize;
@@ -655,24 +655,24 @@ impl ArenaVec[T, 'k] {
     }
 
     /// Whether `f` holds for some element.
-    forall Env, C, R where Access[C -> 'k, R], Copy[Env], Reads[C -> 'k].
-    fn any(self, &mut cx: C, f: closure[Env](&mut _: C, T) -> bool) -> bool {
-        self.position(&mut cx, f).is_some()
+    forall Env, C where Copy[Env], Reads[C -> 'k].
+    fn any(self, &cx: C, f: closure[Env](&_: C, T) -> bool) -> bool {
+        self.position(&cx, f).is_some()
     }
 
     /// Whether `f` holds for every element.
-    forall Env, C, R where Access[C -> 'k, R], Copy[Env], Reads[C -> 'k].
-    fn all(self, &mut cx: C, f: closure[Env](&mut _: C, T) -> bool) -> bool {
-        !self.any(&mut cx, |&mut c, x| !f(&mut c, x))
+    forall Env, C where Copy[Env], Reads[C -> 'k].
+    fn all(self, &cx: C, f: closure[Env](&_: C, T) -> bool) -> bool {
+        !self.any(&cx, |&c, x| !f(&c, x))
     }
 
     /// How many elements `f` holds for.
-    forall Env, C, R where Access[C -> 'k, R], Copy[Env], Reads[C -> 'k].
-    fn count(self, &mut cx: C, f: closure[Env](&mut _: C, T) -> bool) -> usize {
+    forall Env, C where Copy[Env], Reads[C -> 'k].
+    fn count(self, &cx: C, f: closure[Env](&_: C, T) -> bool) -> usize {
         let mut n = 0usize;
         let mut i = 0usize;
         while i < self.len(&cx) {
-            if f(&mut cx, self.at(&cx, i)) {
+            if f(&cx, self.at(&cx, i)) {
                 n = n + 1usize;
             }
             i = i + 1usize;
@@ -707,12 +707,12 @@ impl ArenaVec[T, 'k] {
 
     /// The elements `f` holds for, in a new vec.
     forall Env, C, R, Q where Allocate[C -> 'k, R], Access[C -> 'k, Q], Copy[Env], Reads[C -> 'k].
-    fn filter(self, &mut cx: C, f: closure[Env](&mut _: C, T) -> bool) -> ArenaVec[T, 'k] {
+    fn filter(self, &mut cx: C, f: closure[Env](&_: C, T) -> bool) -> ArenaVec[T, 'k] {
         let out: ArenaVec[T, 'k] = ArenaVec::new(&mut cx);
         let mut i = 0usize;
         while i < self.len(&cx) {
             let x = self.at(&cx, i);
-            if f(&mut cx, x) {
+            if f(&cx, x) {
                 out.push(&mut cx, x);
             }
             i = i + 1usize;
