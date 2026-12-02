@@ -332,9 +332,9 @@ class StdRuntimeTests(unittest.TestCase):
             use std::heap::HeapAllocator;
             use std::owned::Allocation!;
             fn main() -> i32 {
-                let mut exists 'r. (record, region) = Allocation!::adopt_value(HeapAllocator::alloc(8usize), 41u64);
-                let old = &mut region.replace(1u64);
-                Disposable::dispose(record.release(region));
+                let mut exists 'r. (record, tag, r) = Allocation!::adopt_value(HeapAllocator::alloc(8usize), 41u64);
+                let old = r.replace(&mut tag, 1u64);
+                Disposable::dispose(record.release(tag));
                 if old == 41u64 { 0 } else { 1 }
             }''')
 
@@ -343,9 +343,9 @@ class StdRuntimeTests(unittest.TestCase):
             use std::heap::HeapAllocator;
             use std::owned::Allocation!;
             fn main() -> i32 {
-                let mut exists 'r. (record, region) = Allocation!::adopt_value(HeapAllocator::alloc(4usize), 41u64);
-                let old = &mut region.replace(1u64);
-                Disposable::dispose(record.release(region));
+                let mut exists 'r. (record, tag, r) = Allocation!::adopt_value(HeapAllocator::alloc(4usize), 41u64);
+                let old = r.replace(&mut tag, 1u64);
+                Disposable::dispose(record.release(tag));
                 0
             }''')
         self.assertLess(result.returncode, 0)
@@ -356,9 +356,9 @@ class StdRuntimeTests(unittest.TestCase):
             use std::collections::vec::Vec!;
             use std::buffer::Buffer!;
             fn main() -> i32 {
-                let mut exists 'a. (record, region) = Owned!::new(7u32).open();
-                let seven = &mut region.replace(8u32);
-                let eight = record.close(region).into_value();
+                let mut exists 'a. (record, tag, r) = Owned!::new(7u32).open();
+                let seven = r.replace(&mut tag, 8u32);
+                let eight = record.close(tag).into_value();
                 let mut exists 'v. (tag, v) = Vec!::new[u8]();
                 let n = &v.len();
                 let empty = &v.is_empty();
@@ -1946,11 +1946,11 @@ class StdRuntimeTests(unittest.TestCase):
         self.expect('''
             use std::owned::Owned!;
             fn main() -> i32 {
-                let mut exists 'r. (alloc, region) = Owned!::new((10u32, 20u32)).open();
-                let (restore, parts) = region.split();
-                let mut region = restore.merge(parts);
-                let pair = &mut region.replace((1u32, 2u32));
-                let back = alloc.close(region).into_value();
+                let exists 'r. (alloc, tag, whole) = Owned!::new((10u32, 20u32)).open();
+                let (restore, parts) = whole.split(tag);
+                let mut tag = restore.merge(parts);
+                let pair = whole.replace(&mut tag, (1u32, 2u32));
+                let back = alloc.close(tag).into_value();
                 let fallible = match Owned!::try_new(5u32) {
                     std::option::Result::Ok(owned) => owned.into_value(),
                     std::option::Result::Err(failed) => 0u32,
@@ -1959,16 +1959,15 @@ class StdRuntimeTests(unittest.TestCase):
             }''')
 
     def test_readers_of_a_shared_tree_use_slices_and_text(self):
-        # A `Shared!` node, not the `Exclusive!`, reads a slice's element through `get_ref` and text's bytes
-        # through its read methods; the writer comes back once the tree is joined.
+        # A token split from the `Exclusive!`, not the `Exclusive!`, reads a slice's element through `get_ref`
+        # and text's bytes through its read methods; the writer comes back once the tree is joined.
         self.expect('''
             use std::buffer::Buffer!;
             use std::fmt::Writer;
             use std::str::Str;
             fn main() -> i32 {
                 let mut exists 'b. (tag, bytes, restore) = Buffer!::new().put("  key=value \\n").open();
-                let exists 'q. (root, back) = tag.share();
-                let mut exists 'l, 'r. (left, right, join) = root.split();
+                let mut exists 'l, 'r. (left, right, join) = tag.split();
                 let second = match bytes.get_ref(2usize) {
                     std::option::Option::Some(at) => at.copy(&left),
                     std::option::Option::None => 0u8,
@@ -1983,7 +1982,7 @@ class StdRuntimeTests(unittest.TestCase):
                     && whole.trim_end(&right).len() == 11usize && whole.skip(2usize).starts_with(&left, whole.slice(2usize, 5usize))
                     && whole.find(&right, whole.slice(6usize, 8usize), 0usize).unwrap_or(0usize) == 6usize
                     && whole.rfind_byte(&left, b' ').unwrap_or(0usize) == 11usize && whole.byte_or_zero(&right, 99usize) == 0u8;
-                let mut tag = back.resume(join.join(left, right));
+                let mut tag = join.join(left, right);
                 let written = match bytes.get_ref(0usize) {
                     std::option::Option::Some(at) => { at.set(&mut tag, b'#'); at.copy(&tag) },
                     std::option::Option::None => 0u8,
@@ -1998,12 +1997,12 @@ class StdRuntimeTests(unittest.TestCase):
             use std::fmt::Writer;
             fn main() -> i32 {
                 let exists 'b. (tag, bytes, restore) = Buffer!::new().put("ab").open();
-                let mut exists 'q. (root, back) = tag.share();
+                let mut exists 'l, 'r. (left, right, join) = tag.split();
                 match bytes.get_ref(0usize) {
-                    std::option::Option::Some(at) => at.set(&mut root, b'#'),
+                    std::option::Option::Some(at) => at.set(&mut left, b'#'),
                     std::option::Option::None => (),
                 }
-                restore.restore(back.resume(root)).dispose();
+                restore.restore(join.join(left, right)).dispose();
                 0
             }''', "no instance of Access")
 

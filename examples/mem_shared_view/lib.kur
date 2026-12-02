@@ -1,5 +1,5 @@
-// A read tree: freeze exclusive write authority, split simultaneous
-// read authority, join the children, then resume writing.
+// A read tree: split exclusive write authority into simultaneous read
+// authority, then join the children back into the writer.
 
 use std::owned::Owned!;
 
@@ -8,21 +8,17 @@ exposed struct Pair {
     y: u32,
 }
 
-// Freezes the shared Exclusive! into the root of a read tree, splits the
-// root in two, and reads the Pair through each leaf while both are live,
-// then joins the leaves back into the root and resumes the Exclusive! to
-// close everything. (`mem_split_fields` projects one Ref per field.)
+// Splits the allocation's Exclusive! (the root of its tree) into two readers,
+// reads the Pair through each while both are live, then joins them back
+// into the Exclusive! to close everything. (`mem_split_fields` projects one Ref per field.)
 fn sum_via_split_view(x0: u32, y0: u32) -> u32 {
     let o = Owned!::new(Pair.{ x: x0, y: y0 });
-    let exists 'open1. (alloc, reg) = o.open();
-    let (tag, r, back) = reg.share();
-    let exists 'open3. (rd, rr) = tag.share();
-    let mut exists 'open4, 'open5. (rx, ry, j) = rd.split();
+    let exists 'open1. (alloc, tag, r) = o.open();
+    let mut exists 'open4, 'open5. (rx, ry, j) = tag.split();
     let px = r.copy(&rx);
     let py = r.copy(&ry);
-    let tag = rr.resume(j.join(rx, ry));
-    let reg = back.resume(tag);
-    let pair = alloc.close(reg).into_value();
+    let tag = j.join(rx, ry);
+    let pair = alloc.close(tag).into_value();
     px.x + py.y
 }
 

@@ -22,8 +22,6 @@ use core::cap::{Brand, Exclusive!};
 use core::mem::Ref;
 use core::ptr::offset;
 use alloc::owned::Allocation!;
-use core::mem::Region!;
-use core::mem::RegionResume!;
 use core::slice::Slice;
 use core::str::Str;
 use core::array::Array!;
@@ -62,24 +60,18 @@ instance Disposable[Buffer! -> ()] {
 /// into an owning `Buffer!`, so forging one would yield a freeable buffer
 /// over an arbitrary pointer.
 ///
-/// The address and the brand travel inside the two linear `core::mem`
-/// records that `Allocation!::adopt` and `Region!::share` mint over the
-/// buffer's storage:
-///
-///   * `store: Allocation![u8,'k]` -- the right to retire the block, and the
-///     only thing that remembers its base. Restricted, linear and
-///     unprojectable, so it cannot be offset.
-///   * `back: RegionResume![u8,'k]` -- the receipt for the `Exclusive!['k]`
-///     that `open` handed out. `resume` demands that exact witness back and
-///     returns the complete `Region![u8,'k]` that `Allocation!::release`
-///     requires.
+/// The address and the brand travel inside `store: Allocation![u8,'k]`,
+/// the record `Allocation!::adopt` mints over the buffer's storage: the right
+/// to retire the block, and the only thing that remembers its base.
+/// Restricted, linear and unprojectable, so it cannot be offset. Retiring it
+/// (`Allocation!::release`) takes back the `Exclusive!['k]` that `open`
+/// handed out.
 ///
 /// No separate `Brand['k]` field: everything `restore` builds is brandless,
 /// so the brand is never needed as a value.
 forall 'k.
 struct BufferRestore! {
     store: Allocation![u8, 'k],
-    back: RegionResume![u8, 'k],
     len: usize,
     cap: usize,
 }
@@ -252,9 +244,8 @@ impl Buffer! {
     /// `Slice::sub` can offset).
     ///
     /// `Allocation!::adopt` keeps the base in a linear, restricted,
-    /// unprojectable `Allocation![u8,'1]`; `Region!::share` hands out the
-    /// `Exclusive!`/`Ref` access pair plus the `RegionResume![u8,'1]` receipt
-    /// that `restore` needs.
+    /// unprojectable `Allocation![u8,'1]`, which `restore` needs, and hands
+    /// out the `Exclusive!`/`Ref` access pair.
     ///
     /// Uses `adopt_raw`, not `adopt_raw_sized(p, c)`: the allocation record
     /// holds extent `0usize` ("not recorded") and `BufferRestore!` carries
@@ -268,13 +259,12 @@ impl Buffer! {
         // this module and is never read: `share`'s `Ref` is taken apart into
         // the base address at once, the `Slice` reads only the first `len`
         // bytes, and `restore` resumes the region only to release it.
-        let exists 'open1. (a, rg) = unsafe Allocation!::adopt[u8](unsafe HeapAllocator::adopt_raw(p));
-        let (tag, r, back) = rg.share();
+        let exists 'open1. (a, tag, r) = unsafe Allocation!::adopt[u8](unsafe HeapAllocator::adopt_raw(p));
         let (p2, m) = r.into_parts();
         // `Slice::from_raw_parts`: `n` is this buffer's maintained length
         // invariant (the initialized prefix), not a caller-supplied value.
         let slice = unsafe Slice::from_raw_parts(p2, n, m);
-        let restore = BufferRestore!.{ store: a, back: back, len: n, cap: c };
+        let restore = BufferRestore!.{ store: a, len: n, cap: c };
         pack 'open1. (tag, slice, restore)
     }
 }
@@ -322,18 +312,16 @@ impl BufferRestore!['k] {
     /// from the same `open` was sub-sliced or used, since the address rebuilt
     /// here never came from it.
     ///
-    /// `resume` demands the exact `Exclusive!['k]` that `open`'s `share`
-    /// handed out and rebuilds the complete `Region![u8,'k]`; `release`
-    /// demands that complete region -- proof that every access capability of
-    /// this brand has come back -- and returns the `Uninit!` whose base
+    /// `release` demands the domain's root, the `Exclusive!['k]` `open`
+    /// handed out, by value -- proof that every access capability of this
+    /// brand has come back -- and returns the `Uninit!` whose base
     /// `Allocation!::adopt` recorded. No `Ref` is constructed, and no address
     /// is read out of a field this module wrote. `'k` is sealed fresh per
     /// `open`, and `BufferRestore!` is restricted and linear, so the only
     /// `Exclusive!['k]` that exists for this brand is the one passed here.
     fn restore(self, tag: Exclusive!['k]) -> Buffer! {
-        let { store: a, back: bk, len: n, cap: c } = self;
-        let rg = bk.resume(tag);
-        let uninit = a.release(rg);
+        let { store: a, len: n, cap: c } = self;
+        let uninit = a.release(tag);
         let raw = uninit.into_raw();
         Buffer!.{ ptr: raw, len: n, cap: c }
     }

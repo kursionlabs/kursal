@@ -20,8 +20,8 @@ remain part of the trusted boundary.
 Each function is classified by **signature alone**:
 
 - **class A**: some parameter's type mentions a `Brand` **and** the return
-  type mentions a capability (`core::cap::Exclusive!`/`Shared!`/`SharedJoin!`/
-  `SharedResume!`, or `core::mem::Region!`/`RegionResume!`);
+  type mentions a capability (`core::cap::Tag!`/`Exclusive!`/`Join!`, or
+  `core::mem::Restore!`/`Link!`);
 - **class B**: not class A, and a raw pointer type (`*T`, or the builtin
   `core::ptr::NonNull[T]`) occurs anywhere in a parameter type or the return type;
 - **class C**: neither.
@@ -70,7 +70,7 @@ capability for that brand would therefore make the authority copyable too.
 
 **No library function does this.** The only ways to obtain an
 `Exclusive!['k]` are to be handed one or to mint a fresh brand nobody else
-has. Every minting entry point (`core::cap::Exclusive!::fresh`,
+has. Every minting entry point (`core::cap::Tag!::fresh`,
 `alloc::owned::Allocation!::adopt` and `adopt_value`, `Vec!::new`, `HashMap!::new`,
 `Arena!::new`, `Buffer!::open`, ...) mints its brand internally and returns
 it **sealed** in an `exists`, so the brand is fresh per call and no caller
@@ -88,8 +88,8 @@ return data, not a capability, and are all `unsafe fn` (section 2).
 
 `alloc::arena::Arena!::new` stores the arena's brand as a value in its
 `marker` field, because `Arena!::alloc` brands pointers the arena computes
-itself. It gets the brand from the `Ref` that `Region!::share` hands back
-(`base_ref.into_parts()`). Reading a brand *out* of a capability you were
+itself. It gets the brand from the `Ref` that `Allocation!::adopt_value`
+hands back (`base_ref.into_parts()`). Reading a brand *out* of a capability you were
 just given is not a forgery; it is the direction that stays sound.
 `Arena!::marker` returns it to containers that live in the arena's domain:
 holding the arena is what entitles a caller to place objects there.
@@ -316,7 +316,7 @@ checkers require of a KURS `data` declaration (`data_type_not_copy`).
 | `std::io::write_all` | `ptr[0..len)` is readable, and `fd` is a descriptor the caller may write: standard output or error, or one a `File!` it holds owns. A number taken from anywhere else may name a descriptor a `File!` owns, or one closed and since reused, and the write would go around its owner. The one safe writer, `Output!`, names standard output or error itself (`stdout`, `stderr`, and `print` and `eprint` through them), or writes the descriptor of the `File!` it owns (`File!::output`) |
 
 Every read through a raw pointer (`unsafe *p`, and the functions above) owes the same thing for
-brands: a value of a type that holds a brand witness (`Brand['r]`, `Exclusive!`, `Shared!`, a
+brands: a value of a type that holds a brand witness (`Brand['r]`, a `Tag!`, a
 receipt, anything holding or capturing one), zero-size or not, may be read only from memory that a
 value of that type was moved into and not since moved out of. The checker does not track this; a
 read that conjures a witness some other way breaks the obligation, as a read of any type from
@@ -359,8 +359,7 @@ a checked type; their obligation is the same kind of thing.
 | `core::ptr::offset` | `count` elements of `T` past `base` stay inside the block `base` points into; no bound is passed or checked. The one address computation of the library: every module that steps through a block calls it |
 | `alloc::collections::arena_vec::element_address`, `place` | The initial capacity and width (or the type `T`) match the vec that owns the header. The index is below its capacity. Only indices below its length are guaranteed initialized |
 | `alloc::collections::hashmap::alloc_buckets` | the returned array is owned: exactly one `resize`/`dispose` must free it |
-| `core::mem::make_split_part` | `field` addresses initialized storage of `Field` that no other live capability covers, as for `Region!::from_raw`: the returned `Region!` is fresh authority over it. It returns only the part's fresh brand, never a `Link!`; `Link!` is restricted to `core::mem` and built only by `Region!::split`, so a part over unrelated storage cannot be merged into a parent |
-| `core::mem::Region!::from_raw` | `ptr` is not null, also for a zero-size `T`, and points at an initialized `T`, aligned for `T`, in at least `sizeof[T]()` bytes, that nothing else can reach while `'r` lives, and `cap` is the only capability over `'r` (in practice fresh from `Exclusive!::fresh`): the region's `replace` and `share` read and write the `T` unchecked. `Allocation!::adopt` passes its own obligation on, with a fresh capability over a block its `Uninit!` owned outright |
+| `core::mem::make_split_part` | `field` is not null and addresses initialized storage of `Field` that no other live capability covers: the returned `Exclusive!` and `Ref` are fresh authority over it. It returns only the part's fresh brand, never a `Link!`; `Link!` is restricted to `core::mem` and built only by `Ref::split`, so a part over unrelated storage cannot be merged into a parent |
 | `core::mem::lend`, `lend_in` | `p` points at a live `T` that nothing else reads or writes while `f` runs. `Ref::update`/`update_in` discharge it with the brand's `Exclusive!`; `Owned!::update`/`update_in` with the `Owned!` they hold. `lend_in`'s `cx` carries no obligation |
 | `core::array::Array!::from_parts` | `base` addresses `len` initialized `T`s that nothing else reads or writes while the array exists; or, for a shared view (`Str::view`, `Slice::view`, `Buffer!::view`), nothing writes them while it exists and it is only lent shared, then ended with `into_parts`; every later access is checked against `len` |
 | `alloc::collections::vec::before`, `swap_at`, `sift_down` | `p` addresses the vector's own initialized elements and every index is below its length |
@@ -456,19 +455,17 @@ visibility mechanism.
 Everything else: `core::option`, `core::iter`, the list, vector, map and
 arena facades, formatting and string functions, `core::hash`'s arithmetic
 and traits, and the capability operations that consume or present
-authority rather than manufacturing it (`Exclusive!::share`, `Shared!::split`,
-`SharedJoin!::join`, `SharedResume!::resume`, `Ref::with`/`copy`/`update`,
-`Allocation!::adopt_value`/`close`, `Allocation!::release` (for a `Copy`
-`T` only: it gives up the `T` in the block), `Region!::share`/`split`,
-`Restore!::merge`, `RegionResume!::resume`,
-`Owned!::new`/`update`).
+authority rather than manufacturing it (`Tag!::split`, `Join!::join`,
+`Ref::with`/`copy`/`update`, `Allocation!::adopt_value`/`close`,
+`Allocation!::release` (for a `Copy` `T` only: it gives up the `T` in the
+block), `Ref::split`, `Restore!::merge`, `Owned!::new`/`update`).
 
 Some class-C functions are still `unsafe fn` for an obligation that is not
 about a pointer in the signature:
 
 | Function | Caller must guarantee |
 |---|---|
-| `alloc::owned::Allocation!::adopt` | the block `u` owns holds an initialized `T`, aligned for `T`, in at least `sizeof[T]()` bytes: the `Region!` it returns reads and writes it as one (`Region!::from_raw`'s obligation). A `malloc` result is aligned for every type, so in practice the obligation is the size and the contents. `adopt_value` is the checked form: it aborts on a block smaller than `sizeof[T]()` and writes the `T` itself. The library's own callers (`Vec!`, `HashMap!`, `Buffer!::open`, `Owned!::open`) state at each call why the block qualifies, or why a region over uninitialized slots never leaves the module and is never read as a `T` |
+| `alloc::owned::Allocation!::adopt` | the block `u` owns holds an initialized `T`, aligned for `T`, in at least `sizeof[T]()` bytes: the `Ref` it returns reads and writes it as one, under the fresh `Exclusive!` beside it. A `malloc` result is aligned for every type, so in practice the obligation is the size and the contents. `adopt_value` is the checked form: it aborts on a block smaller than `sizeof[T]()` and writes the `T` itself. The library's own callers (`Vec!`, `HashMap!`, `Buffer!::open`, `Owned!::open`) state at each call why the block qualifies, or why a `Ref` over uninitialized slots never leaves the module and is never read as a `T` |
 | `alloc::owned::Allocation!::release_storage` | every `T` the block holds is accounted for: moved out, never written, or still tracked by the caller, which keeps the returned storage and its contents. The block is given up without reading it, so a linear `T` left in it unaccounted would be dropped. `release` is the safe form, for a `Copy` `T`; the library's one caller is `Vec!` (`push`/`pop` re-adopt the same storage at once and keep tracking the elements below `len`; `destroy_with` moves every element out first) |
 | `std::io::File!::adopt` | the descriptor is live and open, with no other owner |
 | `std::io::read_into`, `read_to_end_from` | `fd` is a descriptor the caller may read: stdin, or one a `File!` it holds owns. Reading advances the descriptor's offset, which is that owner's state. The one safe reader, `Input!`, reads standard input, which it holds, or the descriptor of the `File!` it owns (`File!::input`); `std::process` reads a child's pipe through the `File!` that owns its end, one read at a time, so that `poll` tells when the next can be made |
@@ -517,7 +514,7 @@ containers and allocation functions, `Owned!`, `Vec!`, `OwnedVec!`,
 `HashMap!` and `OwnedMap!` (`Sized[K]` and `Sized[V]`), `Arena!::alloc`
 and `alloc_slice`, `ref_in`, `ArenaVec`, `ArenaMap` and `ArenaSet`, and
 the raw accessors in `core` (`Ref::with`, `update`, `update_in`, `replace`,
-`copy`, `set` and `read`, `Region!::replace`, `Array!::set` and `get`,
+`copy`, `set` and `read`, `Array!::set` and `get`,
 `raw_get`, `lend` and `lend_in`). An element
 type holds bytes: `OwnedVec![()]`, `Owned![()]` and a map to `()` as a set
 are not formed, while a value with zero-size parts beside bytes, as
@@ -543,7 +540,7 @@ is an ordinary, recoverable condition:
 - `core::slice::Slice::get_ref` returns `Option[Ref[T,'k]]`, checked
   against the slice's `len`. It takes no capability: it computes an
   address and reads nothing, like `sub`, and every read or write through
-  the `Ref` presents the brand's capability (`Ref::read` a `Shared!` node,
+  the `Ref` presents the brand's capability (`Ref::read` any `Tag!` of the domain,
   `copy`/`with`/`set` the `Exclusive!`);
 - `core::slice::Slice::sub` returns `Option[Slice[T,'k]]`, checked by
   subtraction (`start > len`, then `count > len - start`) so a `count` near
@@ -608,18 +605,14 @@ Types whose hidden representation protects authority or bounds:
 | `Uninit!` | `alloc::heap` | owns a `malloc` result; forging one is an arbitrary `free` |
 | `Owned![T]` | `alloc::owned` | sole owner of one heap `T` |
 | `Allocation![T,'r]` | `alloc::owned` | the right to free one block |
-| `Region![T,'r]` | `core::mem` | the right to access that block, and what `close`/`release` demand back |
-| `RegionResume![T,'r]` | `core::mem` | the receipt `share` keeps when it trades a `Region!` for an `Exclusive!` and a `Ref`; the only route back to the `Region!` |
-| `Link!['f,'r]` | `core::mem` | names both a split part's fresh brand and the parent brand it was split from, so a forged part cannot be merged into an unrelated region |
-| `Restore![T,'r]` | `core::mem` | `split`'s receipt; holds the parent's `Exclusive!` while the parts are out, and rebuilds `Region![T,'r]` from its own stored pointer, never from a part |
+| `Link!['f,'r]` | `core::mem` | names both a split part's fresh brand and the parent brand it was split from, so a forged part cannot be merged into an unrelated parent |
+| `Restore![T,'r]` | `core::mem` | `Ref::split`'s receipt; holds the parent's `Exclusive!` while the parts are out, and hands it back only for every part, each as its own root |
 | `Ref[T,'k]` | `core::mem` | pairs a pointer with a brand; only the `unsafe fn from_raw` rebuilds one from raw parts |
-| `Exclusive!['r]` | `core::cap` | *the* exclusive witness for a brand; only fresh-brand minting creates one |
-| `Shared!['r,'q]` | `core::cap` | one node of a read tree over `'r`, identified by its lineage `'q` |
-| `SharedJoin!['r,'q,'a,'b]` | `core::cap` | the only route from two specific child nodes back to their parent |
-| `SharedResume!['r,'q]` | `core::cap` | the inverse of `share`; demands the exact root node back |
+| `Tag!['r,'p]` | `core::cap` | authority over domain `'r` at node `'p` of its tree. The root, `Tag!['r,'r]` (`Exclusive!['r]`), is *the* writer for a brand, and what freeing demands back; only fresh-brand minting creates one. Every other node's brand is minted fresh by `split`, so it only reads |
+| `Join!['r,'p,'a,'b]` | `core::cap` | the only route from two specific child nodes back to their parent, the root included |
 | `Slice[T,'k]` | `core::slice` | pairs a pointer with an independent `len`; a forged `len` reads and writes past the allocation through the bounds-checked accessors |
-| `Reads[() -> 'static]` | `core::str` | `()` as the read capability for `'static` text; harmless to duplicate, since it grants no write, resume or deallocation |
-| `Str['k]` | `core::str` | text: bytes in domain `'k`, readable in safe code only through a context that may read the domain (`Reads`: its `Exclusive!`, a node of its shared-read tree, a context lending one), or as an `Array![u8]` it lends shared (`view`), and never written through: it hands out no `Ref`, so a literal's read-only bytes may stand in any domain; built only by `from_static`, `Slice::as_str` or the unsafe constructors |
+| `Reads[() -> 'static]` | `core::str` | `()` as the read capability for `'static` text; harmless to duplicate, since it grants no write, join or deallocation |
+| `Str['k]` | `core::str` | text: bytes in domain `'k`, readable in safe code only through a context that may read the domain (`Reads`: any `Tag!` of the domain, a context lending one), or as an `Array![u8]` it lends shared (`view`), and never written through: it hands out no `Ref`, so a literal's read-only bytes may stand in any domain; built only by `from_static`, `Slice::as_str` or the unsafe constructors |
 | `CStr` | `core::cstr` | a live NUL-terminated string, built only by unsafe adoption or `Args::get`; so `len` and `bytes`, which read it as a `'static` view, are safe |
 | `Array![T]` | `core::array` | storage with exactly `len` initialized elements |
 | `Vec![T,'k]` | `alloc::collections::vec` | a pointer with a `len`/`cap` the module maintains; a forged one is indexed and freed through |

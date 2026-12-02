@@ -6,13 +6,11 @@
 // stays valid. The whole arena is freed as a unit by `Arena!::dispose`, the
 // only place its memory goes away.
 //
-// The `Allocation!`/`RegionResume!` pair in `Arena!` covers the ROOT chunk's
-// data buffer only. An `Allocation!` is the right to free one block, and an
-// arena is many blocks under one brand, so no single record can stand for
-// all of it. `dispose` consumes the caller's `Exclusive!['k]` through
-// `RegionResume!::resume`, passes the rebuilt region to
-// `Allocation!::release`, and frees the root buffer at the extent the
-// allocator recorded. Chunks 2..n are allocated and freed inside this
+// The `Allocation!` in `Arena!` covers the ROOT chunk's data buffer only.
+// An `Allocation!` is the right to free one block, and an arena is many
+// blocks under one brand, so no single record can stand for all of it.
+// `dispose` passes the caller's `Exclusive!['k]` to `Allocation!::release`,
+// and frees the root buffer at the extent the allocator recorded. Chunks 2..n are allocated and freed inside this
 // module, appear in no public signature, and are tracked by raw pointers.
 //
 // Unlike `Owned!` or `Vec!`, an arena does not track what it contains: it
@@ -39,8 +37,6 @@ use alloc::heap::HeapAllocator;
 use core::cap::{Access, Brand, Exclusive!, Reads, Witness!};
 use core::mem::{Ref, alignof, sizeof};
 use alloc::owned::Allocation!;
-use core::mem::Region!;
-use core::mem::RegionResume!;
 use alloc::buffer::Buffer!;
 use core::fmt::Writer;
 use core::str::Str;
@@ -72,7 +68,6 @@ struct Chunk {
 forall 'k.
 struct Arena! {
     root: Allocation![u8, 'k],
-    back: RegionResume![u8, 'k],
     current: *Chunk,
     marker: Brand['k],
     seed: Seed,
@@ -212,14 +207,13 @@ impl Arena! {
         // The root chunk's data buffer goes straight from the allocator into
         // `Allocation!::adopt_value`, which mints and seals a fresh brand over
         // it, with its first byte zeroed.
-        let exists 'open1. (a, rg) = Allocation!::adopt_value[u8](HeapAllocator::alloc(cap), 0u8);
-        let (tag, base_ref, bk) = rg.share();
+        let exists 'open1. (a, tag, base_ref) = Allocation!::adopt_value[u8](HeapAllocator::alloc(cap), 0u8);
         // `share` hands the brand out inside the `Ref`; `Arena!` keeps it as
         // a value in `marker`, because `alloc` brands pointers this module
         // computes itself.
         let (d, am) = base_ref.into_parts();
         let c = unsafe new_header(d, cap, nullchunk);
-        pack 'open1. (tag, Arena!.{ root: a, back: bk, current: c, marker: am, seed })
+        pack 'open1. (tag, Arena!.{ root: a, current: c, marker: am, seed })
     }
 }
 
@@ -241,9 +235,9 @@ impl Arena!['k] {
     /// nonzero power of two. Initialize the storage before reading it or
     /// sharing it as a typed reference under the arena's brand.
     unsafe fn reserve_aligned(&mut self, bytes: usize, alignment: usize) -> *u8 {
-        let { root, back, current, marker, seed } = self;
+        let { root, current, marker, seed } = self;
         let (next, base) = unsafe bump_chunk(current, bytes, alignment);
-        self = Arena!.{ root, back, current: next, marker, seed };
+        self = Arena!.{ root, current: next, marker, seed };
         base
     }
 
@@ -257,7 +251,7 @@ impl Arena!['k] {
     /// so a linear value stored here would never reach its consumer.
     forall T where Copy[T], Sized[T].
     fn alloc(&mut self, &mut tag: Exclusive!['k], val: T) -> Ref[T, 'k] {
-        let { root: a, back: bk, current: cur, marker: m, seed } = self;
+        let { root: a, current: cur, marker: m, seed } = self;
         let (cur2, target) = unsafe bump_chunk(cur, sizeof[T](), alignof[T]());
         let target_t = unsafe (target as *T);
         unsafe *target_t = val;
@@ -268,7 +262,7 @@ impl Arena!['k] {
         // than moving the root, so the result keeps the same brand `'k`
         // whether or not growth happened, and this signature needs no
         // `exists` (unlike `Vec!::push`, which may relocate its one block).
-        self = Arena!.{ root: a, back: bk, current: cur2, marker: m, seed };
+        self = Arena!.{ root: a, current: cur2, marker: m, seed };
         r
     }
 
@@ -281,7 +275,7 @@ impl Arena!['k] {
     /// `Copy` because `fill` is written `count` times.
     forall T where Copy[T], Sized[T].
     fn alloc_slice(&mut self, &mut tag: Exclusive!['k], count: usize, fill: T) -> Slice[T, 'k] {
-        let { root: a, back: bk, current: cur, marker: m, seed } = self;
+        let { root: a, current: cur, marker: m, seed } = self;
         let (cur2, target) = unsafe bump_chunk(cur, checked_mul(count, sizeof[T]()), alignof[T]());
         let base = unsafe (target as *T);
         let mut i = 0usize;
@@ -289,7 +283,7 @@ impl Arena!['k] {
             unsafe *(unsafe offset(base, i)) = fill;
             i = i + 1usize;
         }
-        self = Arena!.{ root: a, back: bk, current: cur2, marker: m, seed };
+        self = Arena!.{ root: a, current: cur2, marker: m, seed };
         // `count` values were just carved out of this arena's own chunk and
         // initialized; the arena's chunks are the domain `m` names.
         unsafe Slice::from_raw_parts(base, count, m)
@@ -299,16 +293,14 @@ impl Arena!['k] {
     /// every contained value through a consumer the way `Vec!`'s teardown
     /// does.
     ///
-    /// The caller's witness is consumed by real work: `resume` demands this
-    /// exact `Exclusive!['k]` and rebuilds the root chunk's `Region![u8,'k]`,
-    /// `release` demands that complete region and returns the `Uninit!` whose
+    /// The caller's witness is consumed by real work: `release` demands this
+    /// domain's root, `Exclusive!['k]`, by value and returns the `Uninit!` whose
     /// base and extent `Allocation!::adopt_value` read off the allocator, and `drop`
     /// frees it. No `Ref` is constructed on the path. The remaining headers
     /// and non-root buffers are freed by `free_chain_after_root_release`.
     fn dispose(self, tag: Exclusive!['k]) -> () {
-        let { root: a, back: bk, current: cur, marker: m, seed } = self;
-        let rg = bk.resume(tag);
-        let u = a.release(rg);
+        let { root: a, current: cur, marker: m, seed } = self;
+        let u = a.release(tag);
         let u2 = Disposable::dispose(u);
         unsafe free_chain_after_root_release(cur)
     }
@@ -323,7 +315,7 @@ impl Arena!['k] {
     /// Caller: writes the `n` bytes before reading any of them, and uses the
     /// pointer only while the arena lives.
     unsafe fn alloc_bytes(&mut self, n: usize) -> *u8 {
-        let { root: a, back: bk, current: cur, marker: m, seed } = self;
+        let { root: a, current: cur, marker: m, seed } = self;
         let { data: d, used: u, cap: c, next: nx } = unsafe *cur;
         let fits = has_room(u, c, 0usize, n);
         let cur2 = if fits {
@@ -335,7 +327,7 @@ impl Arena!['k] {
         let target = unsafe offset(d2, u2);
         let u3 = u2 + n;
         unsafe *cur2 = Chunk.{ data: d2, used: u3, cap: c2, next: n2 };
-        self = Arena!.{ root: a, back: bk, current: cur2, marker: m, seed };
+        self = Arena!.{ root: a, current: cur2, marker: m, seed };
         target
     }
 }
