@@ -283,8 +283,8 @@ impl Parser['k] {
     }
 
     /// The length of the newline at `i`, `\n` or `\r\n`; 0 for anything else.
-    forall C, R, Q where Allocate[C -> 'k, R], Access[C -> 'k, Q], ReadBytes[C, Str['k]], Reads[C -> 'k].
-    fn newline(self, &mut cx: C, i: usize) -> usize {
+    forall C where Reads[C -> 'k].
+    fn newline(self, &cx: C, i: usize) -> usize {
         let b = self.byte(&cx, i);
         if b == b'\n' {
             1usize
@@ -296,8 +296,8 @@ impl Parser['k] {
     }
 
     /// Spaces and tabs.
-    forall C, R, Q where Allocate[C -> 'k, R], Access[C -> 'k, Q], ReadBytes[C, Str['k]], Reads[C -> 'k].
-    fn skip_space(self, &mut cx: C, pos: usize) -> usize {
+    forall C where Reads[C -> 'k].
+    fn skip_space(self, &cx: C, pos: usize) -> usize {
         let mut i = pos;
         while i < self.len && (self.byte(&cx, i) == b' ' || self.byte(&cx, i) == b'\t') {
             i = i + 1usize;
@@ -306,8 +306,8 @@ impl Parser['k] {
     }
 
     /// Spaces, tabs and newlines.
-    forall C, R, Q where Allocate[C -> 'k, R], Access[C -> 'k, Q], ReadBytes[C, Str['k]], Reads[C -> 'k].
-    fn skip_space_and_newlines(self, &mut cx: C, pos: usize) -> usize {
+    forall C where Reads[C -> 'k].
+    fn skip_space_and_newlines(self, &cx: C, pos: usize) -> usize {
         let mut i = pos;
         let mut going = true;
         while going && i < self.len {
@@ -315,7 +315,7 @@ impl Parser['k] {
             if b == b' ' || b == b'\t' {
                 i = i + 1usize;
             } else {
-                let nl = self.newline(&mut cx, i);
+                let nl = self.newline(&cx, i);
                 if nl == 0usize {
                     going = false;
                 } else {
@@ -356,7 +356,7 @@ impl Parser['k] {
         let mut going = true;
         while going {
             let before = i;
-            i = self.skip_space_and_newlines(&mut cx, i);
+            i = self.skip_space_and_newlines(&cx, i);
             i = self.skip_comment(&mut cx, i);
             going = i != before && !self.failed(&cx);
         }
@@ -455,18 +455,18 @@ impl Parser['k] {
             // A line-ending backslash: the whitespace and newlines after it go.
             let mut i = if crlf { pos + 3usize } else { after };
             if id == b' ' || id == b'\t' {
-                i = self.skip_space(&mut cx, i);
+                i = self.skip_space(&cx, i);
                 if i >= self.len {
                     return i;
                 }
-                let nl = self.newline(&mut cx, i);
+                let nl = self.newline(&cx, i);
                 if nl == 0usize {
                     self.fail(&mut cx, i, "invalid escape");
                     return self.len;
                 }
                 i = i + nl;
             }
-            return self.skip_space_and_newlines(&mut cx, i);
+            return self.skip_space_and_newlines(&cx, i);
         }
         if id == b'u' || id == b'U' {
             let count = if id == b'u' { 4usize } else { 8usize };
@@ -513,7 +513,7 @@ impl Parser['k] {
     fn multiline_string(self, &mut cx: C, pos: usize, literal: bool) -> (usize, Str['k]) {
         let delim = if literal { b'\'' } else { b'"' };
         let mut i = pos + 3usize;
-        i = i + self.newline(&mut cx, i);
+        i = i + self.newline(&cx, i);
         let (next, text, copied) = if literal {
             self.multiline_literal(&mut cx, i)
         } else {
@@ -611,12 +611,12 @@ impl Parser['k] {
     fn key(self, &mut cx: C, pos: usize) -> (usize, ArenaVec[Str['k], 'k]) {
         let (first_end, first) = self.key_part(&mut cx, pos);
         let parts: ArenaVec[Str['k], 'k] = ArenaVec::one(&mut cx, first);
-        let mut i = self.skip_space(&mut cx, first_end);
+        let mut i = self.skip_space(&cx, first_end);
         while !self.failed(&cx) && self.byte(&cx, i) == b'.' && i < self.len {
-            i = self.skip_space(&mut cx, i + 1usize);
+            i = self.skip_space(&cx, i + 1usize);
             let (next, part) = self.key_part(&mut cx, i);
             parts.push(&mut cx, part);
-            i = self.skip_space(&mut cx, next);
+            i = self.skip_space(&cx, next);
         }
         (i, parts)
     }
@@ -632,7 +632,7 @@ impl Parser['k] {
             self.fail(&mut cx, i, "expected '=' after a key");
             return (self.len, key, TomlValue::Boolean.(false));
         }
-        let (next, value) = self.value(&mut cx, self.skip_space(&mut cx, i + 1usize), depth);
+        let (next, value) = self.value(&mut cx, self.skip_space(&cx, i + 1usize), depth);
         (next, key, value)
     }
 
@@ -697,7 +697,7 @@ impl Parser['k] {
         if self.failed(&cx) {
             return (self.len, TomlValue::Boolean.(false));
         }
-        let time_end = self.time(&mut cx, pos);
+        let time_end = self.time(&cx, pos);
         if time_end > pos {
             return (time_end, TomlValue::Datetime.(TomlDatetime.{ kind: DatetimeKind::LocalTime, text: self.src.slice(pos, time_end) }));
         }
@@ -764,7 +764,7 @@ impl Parser['k] {
     fn inline_table(self, &mut cx: C, pos: usize, depth: usize) -> (usize, TomlValue['k]) {
         let table: ArenaMap[Str['k], TomlValue['k], 'k] = ArenaMap::new(&mut cx);
         let flags = new_flags(&mut cx);
-        let mut i = self.skip_space(&mut cx, pos + 1usize);
+        let mut i = self.skip_space(&cx, pos + 1usize);
         if self.byte(&cx, i) == b'}' && i < self.len {
             return (i + 1usize, TomlValue::Table.(table));
         }
@@ -794,7 +794,7 @@ impl Parser['k] {
                 return (self.len, TomlValue::Table.(table));
             }
             target.insert(&mut cx, stem, value);
-            i = self.skip_space(&mut cx, i);
+            i = self.skip_space(&cx, i);
             let c = self.byte(&cx, i);
             if c == b'}' && i < self.len {
                 return (i + 1usize, TomlValue::Table.(table));
@@ -808,15 +808,15 @@ impl Parser['k] {
                 Array(a) => set_flag(&mut cx, flags, whole, FROZEN),
                 _ => (),
             }
-            i = self.skip_space(&mut cx, i + 1usize);
+            i = self.skip_space(&cx, i + 1usize);
         }
         (self.len, TomlValue::Table.(table))
     }
 
     /// The value of the `count` digits at `pos`, or `None` unless all are
     /// digits.
-    forall C, R, Q where Allocate[C -> 'k, R], Access[C -> 'k, Q], ReadBytes[C, Str['k]], Reads[C -> 'k].
-    fn digits(self, &mut cx: C, pos: usize, count: usize) -> Option[u32] {
+    forall C where Reads[C -> 'k].
+    fn digits(self, &cx: C, pos: usize, count: usize) -> Option[u32] {
         let mut value = 0u32;
         let mut k = 0usize;
         while k < count {
@@ -831,9 +831,9 @@ impl Parser['k] {
     }
 
     /// Two digits at `pos` no more than `max`.
-    forall C, R, Q where Allocate[C -> 'k, R], Access[C -> 'k, Q], ReadBytes[C, Str['k]], Reads[C -> 'k].
-    fn two_digits(self, &mut cx: C, pos: usize, max: u32) -> bool {
-        match self.digits(&mut cx, pos, 2usize) {
+    forall C where Reads[C -> 'k].
+    fn two_digits(self, &cx: C, pos: usize, max: u32) -> bool {
+        match self.digits(&cx, pos, 2usize) {
             Some(v) => v <= max,
             None => false,
         }
@@ -841,11 +841,11 @@ impl Parser['k] {
 
     /// The end of a time `HH:MM:SS` or `HH:MM:SS.fraction` at `pos`; `pos`
     /// when there is none.
-    forall C, R, Q where Allocate[C -> 'k, R], Access[C -> 'k, Q], ReadBytes[C, Str['k]], Reads[C -> 'k].
-    fn time(self, &mut cx: C, pos: usize) -> usize {
-        let fields = self.two_digits(&mut cx, pos, 23u32) && self.byte(&cx, pos + 2usize) == b':'
-            && self.two_digits(&mut cx, pos + 3usize, 59u32) && self.byte(&cx, pos + 5usize) == b':'
-            && self.two_digits(&mut cx, pos + 6usize, 59u32);
+    forall C where Reads[C -> 'k].
+    fn time(self, &cx: C, pos: usize) -> usize {
+        let fields = self.two_digits(&cx, pos, 23u32) && self.byte(&cx, pos + 2usize) == b':'
+            && self.two_digits(&cx, pos + 3usize, 59u32) && self.byte(&cx, pos + 5usize) == b':'
+            && self.two_digits(&cx, pos + 6usize, 59u32);
         if !fields {
             return pos;
         }
@@ -863,15 +863,15 @@ impl Parser['k] {
     /// end and form. A date that does not exist (`2023-02-29`) is an error.
     forall C, R, R2 where Access[C -> 'k, R2], Allocate[C -> 'k, R], ReadBytes[C, Str['k]], Reads[C -> 'k].
     fn datetime(self, &mut cx: C, pos: usize) -> Option[(usize, DatetimeKind)] {
-        let year = match self.digits(&mut cx, pos, 4usize) {
+        let year = match self.digits(&cx, pos, 4usize) {
             Some(y) => y,
             None => return Option::None,
         };
         if self.byte(&cx, pos + 4usize) != b'-' || self.byte(&cx, pos + 7usize) != b'-' {
             return Option::None;
         }
-        let month = self.digits(&mut cx, pos + 5usize, 2usize).unwrap_or(0u32);
-        let day = self.digits(&mut cx, pos + 8usize, 2usize).unwrap_or(0u32);
+        let month = self.digits(&cx, pos + 5usize, 2usize).unwrap_or(0u32);
+        let day = self.digits(&cx, pos + 8usize, 2usize).unwrap_or(0u32);
         if month < 1u32 || month > 12u32 || day < 1u32 || day > 31u32 {
             return Option::None;
         }
@@ -884,7 +884,7 @@ impl Parser['k] {
         if !(separator == b'T' || separator == b't' || separator == b' ') || date_end >= self.len {
             return Option::Some.((date_end, DatetimeKind::LocalDate));
         }
-        let time_end = self.time(&mut cx, date_end + 1usize);
+        let time_end = self.time(&cx, date_end + 1usize);
         if time_end == date_end + 1usize {
             return Option::Some.((date_end, DatetimeKind::LocalDate));
         }
@@ -892,8 +892,8 @@ impl Parser['k] {
         if (z == b'Z' || z == b'z') && time_end < self.len {
             return Option::Some.((time_end + 1usize, DatetimeKind::OffsetDatetime));
         }
-        let offset = (z == b'+' || z == b'-') && self.two_digits(&mut cx, time_end + 1usize, 23u32)
-            && self.byte(&cx, time_end + 3usize) == b':' && self.two_digits(&mut cx, time_end + 4usize, 59u32);
+        let offset = (z == b'+' || z == b'-') && self.two_digits(&cx, time_end + 1usize, 23u32)
+            && self.byte(&cx, time_end + 3usize) == b':' && self.two_digits(&cx, time_end + 4usize, 59u32);
         if offset {
             Option::Some.((time_end + 6usize, DatetimeKind::OffsetDatetime))
         } else {
@@ -903,17 +903,17 @@ impl Parser['k] {
 
     /// Digits of `base` at `pos`, each but the first after an optional `_`:
     /// their end.
-    forall C, R, Q where Allocate[C -> 'k, R], Access[C -> 'k, Q], ReadBytes[C, Str['k]], Reads[C -> 'k].
-    fn digit_run(self, &mut cx: C, pos: usize, base: u32) -> usize {
-        if !self.is_digit_of(&mut cx, pos, base) {
+    forall C where Reads[C -> 'k].
+    fn digit_run(self, &cx: C, pos: usize, base: u32) -> usize {
+        if !self.is_digit_of(&cx, pos, base) {
             return pos;
         }
         let mut end = pos + 1usize;
         let mut going = true;
         while going {
-            if self.is_digit_of(&mut cx, end, base) {
+            if self.is_digit_of(&cx, end, base) {
                 end = end + 1usize;
-            } else if self.byte(&cx, end) == b'_' && self.is_digit_of(&mut cx, end + 1usize, base) {
+            } else if self.byte(&cx, end) == b'_' && self.is_digit_of(&cx, end + 1usize, base) {
                 end = end + 2usize;
             } else {
                 going = false;
@@ -923,8 +923,8 @@ impl Parser['k] {
     }
 
     /// Whether the byte at `pos` is a digit in `base` (2, 8, 10 or 16).
-    forall C, R, Q where Allocate[C -> 'k, R], Access[C -> 'k, Q], ReadBytes[C, Str['k]], Reads[C -> 'k].
-    fn is_digit_of(self, &mut cx: C, pos: usize, base: u32) -> bool {
+    forall C where Reads[C -> 'k].
+    fn is_digit_of(self, &cx: C, pos: usize, base: u32) -> bool {
         if pos >= self.len {
             return false;
         }
@@ -945,7 +945,7 @@ impl Parser['k] {
             let prefix = self.byte(&cx, pos + 1usize);
             let base = if prefix == b'x' { 16u32 } else if prefix == b'o' { 8u32 } else if prefix == b'b' { 2u32 } else { 0u32 };
             if base != 0u32 {
-                let end = self.digit_run(&mut cx, pos + 2usize, base);
+                let end = self.digit_run(&cx, pos + 2usize, base);
                 if end > pos + 2usize {
                     return Option::Some.((end, TomlValue::Integer.(self.integer(&mut cx, pos, pos + 2usize, end, base, false))));
                 }
@@ -957,13 +957,13 @@ impl Parser['k] {
         let int_end = if first == b'0' && start < self.len {
             start + 1usize
         } else if first >= b'1' && first <= b'9' && start < self.len {
-            self.digit_run(&mut cx, start, 10u32)
+            self.digit_run(&cx, start, 10u32)
         } else {
             return Option::None;
         };
         let mut end = int_end;
         if self.byte(&cx, end) == b'.' {
-            let fraction = self.digit_run(&mut cx, end + 1usize, 10u32);
+            let fraction = self.digit_run(&cx, end + 1usize, 10u32);
             if fraction > end + 1usize {
                 end = fraction;
             }
@@ -972,7 +972,7 @@ impl Parser['k] {
         if (e == b'e' || e == b'E') && end < self.len {
             let sign = self.byte(&cx, end + 1usize);
             let digits = if sign == b'+' || sign == b'-' { end + 2usize } else { end + 1usize };
-            let exponent = self.digit_run(&mut cx, digits, 10u32);
+            let exponent = self.digit_run(&cx, digits, 10u32);
             if exponent > digits {
                 end = exponent;
             }
@@ -1094,7 +1094,7 @@ impl Parser['k] {
     /// `[key]` at `pos`.
     forall C, R, R2 where Access[C -> 'k, R2], Allocate[C -> 'k, R], ReadBytes[C, Str['k]], Reads[C -> 'k].
     fn table_header(self, &mut cx: C, pos: usize) -> usize {
-        let (i, key) = self.key(&mut cx, self.skip_space(&mut cx, pos + 1usize));
+        let (i, key) = self.key(&mut cx, self.skip_space(&cx, pos + 1usize));
         if self.failed(&cx) {
             return self.len;
         }
@@ -1119,7 +1119,7 @@ impl Parser['k] {
     /// `[[key]]` at `pos`.
     forall C, R, R2 where Access[C -> 'k, R2], Allocate[C -> 'k, R], ReadBytes[C, Str['k]], Reads[C -> 'k].
     fn array_header(self, &mut cx: C, pos: usize) -> usize {
-        let (i, key) = self.key(&mut cx, self.skip_space(&mut cx, pos + 2usize));
+        let (i, key) = self.key(&mut cx, self.skip_space(&cx, pos + 2usize));
         if self.failed(&cx) {
             return self.len;
         }
@@ -1169,17 +1169,17 @@ impl Parser['k] {
     fn document(self, &mut cx: C) {
         let mut pos = 0usize;
         while !self.failed(&cx) {
-            pos = self.skip_space(&mut cx, pos);
+            pos = self.skip_space(&cx, pos);
             if pos >= self.len {
                 return;
             }
             let c = self.byte(&cx, pos);
-            let nl = self.newline(&mut cx, pos);
+            let nl = self.newline(&cx, pos);
             if nl > 0usize {
                 pos = pos + nl;
             } else {
                 if c == b'"' || c == b'\'' || is_bare(c) {
-                    pos = self.skip_space(&mut cx, self.assignment(&mut cx, pos));
+                    pos = self.skip_space(&cx, self.assignment(&mut cx, pos));
                 } else if c == b'[' {
                     self.finish_section(&mut cx);
                     if self.byte(&cx, pos + 1usize) == b'[' && pos + 1usize < self.len {
@@ -1187,7 +1187,7 @@ impl Parser['k] {
                     } else {
                         pos = self.table_header(&mut cx, pos);
                     }
-                    pos = self.skip_space(&mut cx, pos);
+                    pos = self.skip_space(&cx, pos);
                 } else if c != b'#' {
                     self.fail(&mut cx, pos, "invalid statement");
                 }
@@ -1195,7 +1195,7 @@ impl Parser['k] {
                     pos = self.skip_comment(&mut cx, pos);
                 }
                 if !self.failed(&cx) && pos < self.len {
-                    let end = self.newline(&mut cx, pos);
+                    let end = self.newline(&cx, pos);
                     if end == 0usize {
                         self.fail(&mut cx, pos, "expected a newline or the end after a statement");
                     }

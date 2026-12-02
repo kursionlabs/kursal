@@ -361,7 +361,7 @@ class StdRuntimeTests(unittest.TestCase):
                 let eight = record.close(region).into_value();
                 let mut exists 'v. (tag, v) = Vec!::new[u8]();
                 let n = &v.len();
-                let empty = &mut v.is_empty();
+                let empty = &v.is_empty();
                 v.dispose(tag);
                 if seven == 7u32 && eight == 8u32 && n == 0usize && empty { 0 } else { 1 }
             }''')
@@ -1888,7 +1888,7 @@ class StdRuntimeTests(unittest.TestCase):
                 let mut array = unsafe Array!::from_parts(base, 3usize);
                 let old = &mut array.set(1usize, 7u32);
                 let missed = &mut array.set(3usize, 9u32);
-                let arrays = &mut array.at(1usize) == 7u32 && (&array.get(3usize)).is_none() && &array.len() == 3usize
+                let arrays = &array.at(1usize) == 7u32 && (&array.get(3usize)).is_none() && &array.len() == 3usize
                     && missed.is_err() && old.is_ok();
                 let (pb, pn) = array.into_parts();
                 store.dispose();
