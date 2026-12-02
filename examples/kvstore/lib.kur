@@ -19,7 +19,6 @@ use std::process::Args;
 use std::buffer::Buffer!;
 use std::fmt::Writer;
 use std::cap::Exclusive!;
-use std::slice::{bytes_eq, bytes_eq_within, bytes_cmp_within, find_byte};
 use std::str::Str;
 use std::ascii::line_at;
 use std::collections::vec::OwnedVec!;
@@ -32,7 +31,7 @@ tuple Entry(Str['t], Str['t]);
 // The text before and after a line's first tab, if it has one.
 forall 't.
 fn split_at_tab(&mut tag: Exclusive!['t], line: Str['t]) -> Option[Entry['t]] {
-    let at = find_byte(&tag, line, b'\t', 0)?;
+    let at = line.find_byte(&tag, b'\t', 0)?;
     let key = line.sub(0, at)?;
     let value = line.sub(at + 1, line.len() - at - 1)?;
     Option::Some.(Entry.(key, value))
@@ -68,7 +67,7 @@ fn entries(&mut tag: Exclusive!['t], text: Str['t]) -> OwnedVec![Entry['t]] {
 // The order of two entries: by key, read under the capability.
 forall 't.
 fn key_order(&tag: Exclusive!['t], a: Entry['t], b: Entry['t]) -> Order {
-    bytes_cmp_within(&tag, a.0, b.0)
+    a.0.cmp(&tag, b.0)
 }
 
 // The store's entries in key order, one per key: the sort is stable, so
@@ -83,7 +82,7 @@ fn latest(&mut tag: Exclusive!['t], text: Str['t]) -> OwnedVec![Entry['t]] {
     while i < n {
         let entry = &mut sorted.get(i).unwrap_or(Entry.(text, text));
         let superseded = if i + 1usize < n {
-            bytes_eq_within(&tag, entry.0, &mut sorted.get(i + 1usize).unwrap_or(entry).0)
+            entry.0.eq(&tag, &mut sorted.get(i + 1usize).unwrap_or(entry).0)
         } else {
             false
         };
@@ -112,7 +111,7 @@ fn render(&mut tag: Exclusive!['t], entries: OwnedVec![Entry['t]], skip: Option[
             },
         };
         let skipped = match skip {
-            Some(key) => bytes_eq(&tag, entry.0, &(), key),
+            Some(key) => entry.0.is(&tag, key),
             None => false,
         };
         if !skipped {
@@ -160,7 +159,7 @@ fn rewrite(path: Str['static], text: Buffer!, skip: Option[Str['static]]) -> i32
         let entry = &mut kept.get(i).unwrap_or(Entry.(bytes.as_str(), bytes.as_str()));
         let unit = match skip {
             Some(key) => {
-                found = found || bytes_eq(&tag, entry.0, &(), key);
+                found = found || entry.0.is(&tag, key);
             },
             None => (),
         };
@@ -193,7 +192,7 @@ fn get(path: Str['static], key: Str['static]) -> i32 {
     let mut i = 0usize;
     while i < n {
         let entry = &mut all.get(i).unwrap_or(Entry.(bytes.as_str(), bytes.as_str()));
-        if bytes_eq(&tag, entry.0, &(), key) {
+        if entry.0.is(&tag, key) {
             value = Option::Some.(entry.1);
         }
         i = i + 1usize;
@@ -219,7 +218,7 @@ fn arg(args: Args, i: usize) -> Str['static] {
 }
 
 fn is(a: Str['static], b: Str['static]) -> bool {
-    bytes_eq_within(&(), a, b)
+    a.eq(&(), b)
 }
 
 fn usage() -> i32 {

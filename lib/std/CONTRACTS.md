@@ -307,7 +307,8 @@ checkers require of a KURS `data` declaration (`data_type_not_copy`).
 | `core::raw::raw_get` | `base[0..len)` is a readable array; an out-of-range `i` returns `None` |
 | `core::raw::raw_byte_at` | the same; out of range returns `0u8`, deliberately, for scanners that treat NUL as matching nothing |
 
-| `core::str::str_byte_at`, `core::slice::slice_byte_at` | the caller has just been handed a read capability for the view's brand; these read with no capability of their own and are the shared bodies of the `ReadBytes` instances |
+| `core::str::read_bytes`, `core::str::read_two` | the caller holds a witness of each text's domain (`Reads`) for the call; the arrays they lend `f` are shared views of bytes nothing writes, ended before they return |
+| `alloc::buffer::head` | `n <= b.len`; the array is lent only shared and ended while `b` is still lent to the caller |
 | `core::cstr::cstr_len` | the pointer addresses a NUL-terminated byte run; there is no length to bound the scan |
 | `core::cstr::CStr::from_raw` | `ptr` names a NUL-terminated byte run that stays readable and unchanged for the rest of the process, as `argv` entries do: a `CStr` is `Copy` and carries no brand, so nothing ends its use earlier |
 | `std::fs::is_dot` | `name` addresses a live NUL-terminated string (a directory entry's name, read before the next read or close of its directory) |
@@ -361,7 +362,7 @@ a checked type; their obligation is the same kind of thing.
 | `core::mem::make_split_part` | `field` addresses initialized storage of `Field` that no other live capability covers, as for `Region!::from_raw`: the returned `Region!` is fresh authority over it. It returns only the part's fresh brand, never a `Link!`; `Link!` is restricted to `core::mem` and built only by `Region!::split`, so a part over unrelated storage cannot be merged into a parent |
 | `core::mem::Region!::from_raw` | `ptr` is not null, also for a zero-size `T`, and points at an initialized `T`, aligned for `T`, in at least `sizeof[T]()` bytes, that nothing else can reach while `'r` lives, and `cap` is the only capability over `'r` (in practice fresh from `Exclusive!::fresh`): the region's `replace` and `share` read and write the `T` unchecked. `Allocation!::adopt` passes its own obligation on, with a fresh capability over a block its `Uninit!` owned outright |
 | `core::mem::lend`, `lend_in` | `p` points at a live `T` that nothing else reads or writes while `f` runs. `Ref::update`/`update_in` discharge it with the brand's `Exclusive!`; `Owned!::update`/`update_in` with the `Owned!` they hold. `lend_in`'s `cx` carries no obligation |
-| `core::array::Array!::from_parts` | `base` addresses `len` initialized `T`s that nothing else reads or writes while the array exists; every later access is checked against `len` |
+| `core::array::Array!::from_parts` | `base` addresses `len` initialized `T`s that nothing else reads or writes while the array exists; or, for a shared view (`Str::view`, `Slice::view`, `Buffer!::view`), nothing writes them while it exists and it is only lent shared, then ended with `into_parts`; every later access is checked against `len` |
 | `alloc::collections::vec::before`, `swap_at`, `sift_down` | `p` addresses the vector's own initialized elements and every index is below its length |
 | `core::ptr::NonNull::new_unchecked` | `p` is not null: it is `unsafe (p as NonNull[T])`, after which the C compiler is told so. A null one is undefined behavior; at best it reads as the dataless variant of any enum in the niche layout that holds it (`Option[NonNull[T]]`, `Option[Ref[T,'k]]`, a `List` link; section 2.6) |
 
@@ -618,7 +619,7 @@ Types whose hidden representation protects authority or bounds:
 | `SharedResume!['r,'q]` | `core::cap` | the inverse of `share`; demands the exact root node back |
 | `Slice[T,'k]` | `core::slice` | pairs a pointer with an independent `len`; a forged `len` reads and writes past the allocation through the bounds-checked accessors |
 | `Reads[() -> 'static]` | `core::str` | `()` as the read capability for `'static` text; harmless to duplicate, since it grants no write, resume or deallocation |
-| `Str['k]` | `core::str` | text: bytes in domain `'k`, readable in safe code only through a capability that may read the domain (`ReadBytes`: its `Exclusive!`, a node of its shared-read tree, a context lending one), and never written through: it hands out no `Ref`, so a literal's read-only bytes may stand in any domain; built only by `from_static`, `Slice::as_str` or the unsafe constructors |
+| `Str['k]` | `core::str` | text: bytes in domain `'k`, readable in safe code only through a context that may read the domain (`Reads`: its `Exclusive!`, a node of its shared-read tree, a context lending one), or as an `Array![u8]` it lends shared (`view`), and never written through: it hands out no `Ref`, so a literal's read-only bytes may stand in any domain; built only by `from_static`, `Slice::as_str` or the unsafe constructors |
 | `CStr` | `core::cstr` | a live NUL-terminated string, built only by unsafe adoption or `Args::get`; so `len` and `bytes`, which read it as a `'static` view, are safe |
 | `Array![T]` | `core::array` | storage with exactly `len` initialized elements |
 | `Vec![T,'k]` | `alloc::collections::vec` | a pointer with a `len`/`cap` the module maintains; a forged one is indexed and freed through |

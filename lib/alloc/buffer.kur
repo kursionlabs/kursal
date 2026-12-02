@@ -26,7 +26,8 @@ use core::mem::Region!;
 use core::mem::RegionResume!;
 use core::slice::Slice;
 use core::str::Str;
-use core::slice::{ReadBytes, hash_bytes, bytes_eq, bytes_cmp, bytes_cmp_within, bytes_eq_within};
+use core::array::Array!;
+use core::cap::Reads;
 use core::cmp::{Ord, Order};
 use core::hash::{Hash, Eq, HashState};
 use core::option::Result;
@@ -338,42 +339,53 @@ impl BufferRestore!['k] {
     }
 }
 
-// A buffer lent shared is read where it is: its bytes, seen as text of a
-// domain minted for the read (`viewed`), are read through that domain's
-// capability, which is ended before the buffer is given back.
+// A buffer lent shared is read where it is: its bytes, lent shared as an
+// array (`view`), are read with no capability, since the buffer is not
+// written while it is lent shared.
 
-/// The bytes of `b` as text of the fresh domain `'v`, read through `tag`.
-/// Caller: reads them only while `b` is lent to it, and ends `tag` before.
-forall 'v.
-unsafe fn viewed(&b: Buffer!, brand: Brand['v]) -> Str['v] {
+/// The first `n` bytes of `b` as an array, a shared view
+/// (`Array!::from_parts`). Caller: `n <= b.len`; lends the array only
+/// shared, and ends it (`into_parts`) while `b` is still lent to it.
+unsafe fn head(&b: Buffer!, n: usize) -> Array![u8] {
     // `b.ptr[0..b.len)` is initialized, and stays so while `b` is lent: the
     // buffer is not written through a shared lend.
-    unsafe Str::from_raw_parts_branded(b.ptr, b.len, brand)
+    unsafe Array!::from_parts(b.ptr, n)
 }
 
-/// Whether the buffer's bytes begin with those of `prefix`, read through `cx`.
-forall C, S where ReadBytes[C, S], Copy[S].
 impl Buffer! {
-    fn starts_with(&self, &cx: C, prefix: S) -> bool {
-        let exists 'v. (brand, tag) = Exclusive!::fresh();
-        let text = unsafe viewed(&self, brand);
-        let n = ReadBytes[C, S]::len(&cx, prefix);
-        let same = n <= text.len() && bytes_eq(&tag, text.take(n), &cx, prefix);
-        tag.dispose();
+    /// Calls `f` with the bytes, lent shared as an array: reading a buffer
+    /// needs no capability (`b.view(|&a| ...)`). The array cannot outlive the
+    /// call.
+    forall Ret.
+    fn view(&self, f: closure(&_: Array![u8]) -> Ret) -> Ret {
+        let n = self.len;
+        let bytes = unsafe head(&self, n);
+        let out = f(&bytes);
+        let (p, k) = bytes.into_parts();
+        out
+    }
+
+    /// Whether the buffer's bytes begin with those of `prefix`, read through `cx`.
+    forall C, 'k where Reads[C -> 'k].
+    fn starts_with(&self, &cx: C, prefix: Str['k]) -> bool {
+        let n = prefix.len();
+        if n > self.len {
+            return false;
+        }
+        let mine = unsafe head(&self, n);
+        let same = prefix.view_beside(&cx, &mine, |&p, &m| Eq[Array![u8], Array![u8], ()]::eq(&(), &m, &p));
+        let (q, k) = mine.into_parts();
         same
     }
 }
 
-/// Hashes the buffer's bytes in order.
+/// Hashes the buffer's bytes in order, as text of the same bytes hashes.
 ///
 /// A buffer hashes and compares by its contents, so it can key a map.
 forall C.
 instance Hash[Buffer!, C] {
     fn hash(&cx: C, &value: Buffer!, state: HashState) -> HashState {
-        let exists 'v. (brand, tag) = Exclusive!::fresh();
-        let state = hash_bytes(&tag, unsafe viewed(&value, brand), state);
-        tag.dispose();
-        state
+        &value.view(|&a| &a.hash_bytes(state))
     }
 }
 
@@ -381,9 +393,13 @@ instance Hash[Buffer!, C] {
 forall C.
 instance Eq[Buffer!, Buffer!, C] {
     fn eq(&cx: C, &a: Buffer!, &b: Buffer!) -> bool {
-        let exists 'v. (brand, tag) = Exclusive!::fresh();
-        let same = bytes_eq_within(&tag, unsafe viewed(&a, brand), unsafe viewed(&b, brand));
-        tag.dispose();
+        let xn = a.len;
+        let x = unsafe head(&a, xn);
+        let yn = b.len;
+        let y = unsafe head(&b, yn);
+        let same = Eq[Array![u8], Array![u8], ()]::eq(&(), &x, &y);
+        let (xp, xk) = x.into_parts();
+        let (yp, yk) = y.into_parts();
         same
     }
 }
@@ -391,12 +407,13 @@ instance Eq[Buffer!, Buffer!, C] {
 /// A buffer equals text with the same bytes, read through `cx`, which lets
 /// a map keyed by `Buffer!` be searched with text (`HashMap!::get`): text
 /// hashes as a buffer of its bytes does.
-forall C, 't where ReadBytes[C, Str['t]].
+forall C, 't where Reads[C -> 't].
 instance Eq[Buffer!, Str['t], C] {
     fn eq(&cx: C, &a: Buffer!, &b: Str['t]) -> bool {
-        let exists 'v. (brand, tag) = Exclusive!::fresh();
-        let same = bytes_eq(&tag, unsafe viewed(&a, brand), &cx, b);
-        tag.dispose();
+        let xn = a.len;
+        let x = unsafe head(&a, xn);
+        let same = b.view_beside(&cx, &x, |&t, &m| Eq[Array![u8], Array![u8], ()]::eq(&(), &m, &t));
+        let (xp, xk) = x.into_parts();
         same
     }
 }
@@ -405,9 +422,13 @@ instance Eq[Buffer!, Str['t], C] {
 forall C.
 instance Ord[Buffer!, Buffer!, C] {
     fn cmp(&cx: C, &a: Buffer!, &b: Buffer!) -> Order {
-        let exists 'v. (brand, tag) = Exclusive!::fresh();
-        let order = bytes_cmp_within(&tag, unsafe viewed(&a, brand), unsafe viewed(&b, brand));
-        tag.dispose();
+        let xn = a.len;
+        let x = unsafe head(&a, xn);
+        let yn = b.len;
+        let y = unsafe head(&b, yn);
+        let order = Ord[Array![u8], Array![u8], ()]::cmp(&(), &x, &y);
+        let (xp, xk) = x.into_parts();
+        let (yp, yk) = y.into_parts();
         order
     }
 }

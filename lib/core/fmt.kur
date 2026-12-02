@@ -19,7 +19,8 @@
 //
 // Every writer has two methods beside the protocol (a blanket impl):
 // `out.put(x)` prints `x` through `Printable[T, W]`, which uses `x` up, and
-// `out.write(&mut cx, bytes)` copies the bytes of any view `cx` can read:
+// `out.write(&cx, text)` copies the bytes of text `cx` can read, and
+// `out.write_array(&bytes)` those of a lent byte array:
 //
 //     Buffer!::new().put("line ").put(n).put(": ").write(&cx, text)
 //
@@ -56,7 +57,8 @@
 use package as core;
 
 use core::dtoa::{Decimal, shortest};
-use core::slice::ReadBytes;
+use core::cap::Reads;
+use core::array::Array!;
 use core::option::Option;
 use core::str::Str;
 
@@ -85,23 +87,23 @@ impl W {
         Printable[T, W]::print(x, self)
     }
 
-    /// Writes the bytes of any readable byte view, read through the
-    /// capability that permits it. Never consumes the view itself.
-    forall C, S where ReadBytes[C, S], Copy[S].
-    fn write(self, &cx: C, bytes: S) -> W {
-        let n = ReadBytes[C, S]::len(&cx, bytes);
-        let mut o = self;
-        let mut i = 0usize;
-        while i < n {
-            let b = ReadBytes[C, S]::get(&cx, bytes, i);
-            let next = match b {
-                Some(x) => Writer[W]::write_byte(o, x),
-                None => o,
-            };
-            o = next;
-            i = i + 1usize;
-        }
-        o
+    /// Writes the bytes of text, read through a context that may read its
+    /// domain, in one bulk write. Never consumes the text itself.
+    forall C, 'k where Reads[C -> 'k].
+    fn write(self, &cx: C, text: Str['k]) -> W {
+        let witness = Reads[C -> 'k]::witness(&cx);
+        let (ptr, len) = text.into_parts();
+        // The text's bytes are readable under the witness for the call.
+        let out = unsafe Writer[W]::write_raw(self, ptr, len);
+        let { marker } = witness;
+        out
+    }
+
+    /// Writes the bytes of a lent array, in one bulk write.
+    fn write_array(self, &bytes: Array![u8]) -> W {
+        let (ptr, len) = &bytes.raw_parts();
+        // The array is lent for the call, so its bytes are readable.
+        unsafe Writer[W]::write_raw(self, ptr, len)
     }
 }
 
@@ -477,7 +479,7 @@ instance Printable[bool, W] {
 /// Text formats as its bytes, read through the context:
 /// `f"{name}".write(&cx, out)` with `name: Str['k]`. A `Str['static]` in an
 /// f-string is written directly, as literal text is.
-forall W, C, 't where Writer[W], ReadBytes[C, Str['t]].
+forall W, C, 't where Writer[W], Reads[C -> 't].
 instance Format[Str['t], W, C] {
     fn format(&cx: C, &value: Str['t], out: W) -> W {
         out.write(&cx, value)

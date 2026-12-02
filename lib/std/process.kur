@@ -13,7 +13,7 @@ use core::mem::alloca;
 use core::ptr::null;
 use core::option::{Option, Result};
 use core::raw::raw_get;
-use core::slice::ReadBytes;
+use core::cap::Reads;
 use core::str::Str;
 use libc::process::{kur_libc_process_spawn, kur_libc_process_wait, kur_libc_process_kill, kur_libc_process_signal,
     kur_libc_process_poll, kur_libc_process_cpus, kur_libc_process_hash_seed, kur_libc_process_exit};
@@ -165,8 +165,8 @@ instance Disposable[Command! -> ()] {
 impl Command! {
     /// A command running `program`, found on the `PATH` as `posix_spawnp`
     /// finds it, with no arguments yet.
-    forall C, S where ReadBytes[C, S], Copy[S].
-    fn new(&cx: C, program: S) -> Command! {
+    forall C, 'p where Reads[C -> 'p].
+    fn new(&cx: C, program: Str['p]) -> Command! {
         Command!.{
             line: c_string(&cx, program), count: 1usize, env: Buffer!::new(), env_ops: 0usize, env_clear: false,
             dir: Option::None, stdin: Stdio!::Inherit, stdout: Stdio!::Inherit, stderr: Stdio!::Inherit,
@@ -174,8 +174,8 @@ impl Command! {
     }
 
     /// The command with `argument` added after its other arguments.
-    forall C, S where ReadBytes[C, S], Copy[S].
-    fn arg(self, &cx: C, argument: S) -> Command! {
+    forall C, 'p where Reads[C -> 'p].
+    fn arg(self, &cx: C, argument: Str['p]) -> Command! {
         let { line, count, ..rest } = self;
         Command!.{ line: line.write(&cx, argument).write_byte(0u8), count: count + 1usize, ..rest }
     }
@@ -185,8 +185,8 @@ impl Command! {
     /// holds an `=`, or a name or value holding a NUL, makes `spawn` fail
     /// with EINVAL. The name and the value may be different kinds of view,
     /// read under the one capability `cx`.
-    forall C, N, V where ReadBytes[C, N], Copy[N], ReadBytes[C, V], Copy[V].
-    fn env(self, &cx: C, name: N, value: V) -> Command! {
+    forall C, 'p where Reads[C -> 'p].
+    fn env(self, &cx: C, name: Str['p], value: Str['p]) -> Command! {
         let { env, env_ops, ..rest } = self;
         let env = env.write_byte(b's').write(&cx, name).write_byte(0u8).write(&cx, value).write_byte(0u8);
         Command!.{ env, env_ops: env_ops + 1usize, ..rest }
@@ -194,8 +194,8 @@ impl Command! {
 
     /// The command with the environment variable `name` unset for the
     /// child, after the changes made before.
-    forall C, S where ReadBytes[C, S], Copy[S].
-    fn env_remove(self, &cx: C, name: S) -> Command! {
+    forall C, 'p where Reads[C -> 'p].
+    fn env_remove(self, &cx: C, name: Str['p]) -> Command! {
         let { env, env_ops, ..rest } = self;
         Command!.{ env: env.write_byte(b'r').write(&cx, name).write_byte(0u8), env_ops: env_ops + 1usize, ..rest }
     }
@@ -211,8 +211,8 @@ impl Command! {
     /// named by a relative path with a `/` in it is then found from there.
     /// Where the C library cannot change a child's directory (the runtime
     /// built with `KUR_LIBC_NO_ADDCHDIR`), `spawn` fails with ENOSYS.
-    forall C, S where ReadBytes[C, S], Copy[S].
-    fn current_dir(self, &cx: C, path: S) -> Command! {
+    forall C, 'p where Reads[C -> 'p].
+    fn current_dir(self, &cx: C, path: Str['p]) -> Command! {
         let { dir, ..rest } = self;
         match dir {
             Some(old) => old.dispose(),
