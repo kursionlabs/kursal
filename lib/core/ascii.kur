@@ -2,12 +2,14 @@
 // core::ascii -- ASCII character classes and case, and the text operations
 // built on them: measuring the whitespace around a byte view (which
 // `Str`'s `trim` methods cut off) and splitting text into lines or words.
-// The bytes are read through whatever capability permits it (`Exclusive!`,
-// `Shared!`, `()` for `'static`), and every line or word is a part of the text.
+// Measuring reads a lent byte array, with no context; splitting reads text
+// through a context that may read it (`Reads`), and every line or word is a
+// part of the text.
 use package as core;
 
 use core::option::Option;
-use core::slice::{ReadBytes, byte_or_zero};
+use core::array::Array!;
+use core::cap::Reads;
 use core::str::Str;
 
 /// Whether `b` is an ASCII uppercase letter.
@@ -57,11 +59,10 @@ fn to_upper(b: u8) -> u8 {
 }
 
 /// How many whitespace bytes (`is_space`) `bytes` starts with.
-forall C, S where ReadBytes[C, S], Copy[S].
-fn space_prefix(&cx: C, bytes: S) -> usize {
-    let n = ReadBytes[C, S]::len(&cx, bytes);
+fn space_prefix(&bytes: Array![u8]) -> usize {
+    let n = &bytes.len();
     let mut start = 0usize;
-    while start < n && is_space(byte_or_zero(&cx, bytes, start)) {
+    while start < n && is_space(&bytes.byte_or_zero(start)) {
         start = start + 1usize;
     }
     start
@@ -69,11 +70,10 @@ fn space_prefix(&cx: C, bytes: S) -> usize {
 
 /// How many whitespace bytes `bytes` ends with: all of them when it is
 /// whitespace throughout.
-forall C, S where ReadBytes[C, S], Copy[S].
-fn space_suffix(&cx: C, bytes: S) -> usize {
-    let n = ReadBytes[C, S]::len(&cx, bytes);
+fn space_suffix(&bytes: Array![u8]) -> usize {
+    let n = &bytes.len();
     let mut end = n;
-    while end > 0usize && is_space(byte_or_zero(&cx, bytes, end - 1usize)) {
+    while end > 0usize && is_space(&bytes.byte_or_zero(end - 1usize)) {
         end = end - 1usize;
     }
     n - end
@@ -82,7 +82,7 @@ fn space_suffix(&cx: C, bytes: S) -> usize {
 /// The line starting at `start`, without its '\n', and where the next line
 /// starts; nothing once `start` is past the end. A final line need not end
 /// with '\n'.
-forall C, 'k where ReadBytes[C, Str['k]].
+forall C, 'k where Reads[C -> 'k].
 fn line_at(&cx: C, bytes: Str['k], start: usize) -> Option[(Str['k], usize)] {
     let n = bytes.len();
     if start >= n {
@@ -91,7 +91,7 @@ fn line_at(&cx: C, bytes: Str['k], start: usize) -> Option[(Str['k], usize)] {
     let mut end = start;
     let mut scanning = true;
     while scanning && end < n {
-        let b = byte_or_zero(&cx, bytes, end);
+        let b = bytes.byte_or_zero(&cx, end);
         if b == b'\n' {
             scanning = false;
         } else {
@@ -107,13 +107,13 @@ fn line_at(&cx: C, bytes: Str['k], start: usize) -> Option[(Str['k], usize)] {
 
 /// The next whitespace-separated word at or after `start`, and where the
 /// search for the one after it starts; nothing when only whitespace is left.
-forall C, 'k where ReadBytes[C, Str['k]].
+forall C, 'k where Reads[C -> 'k].
 fn word_at(&cx: C, bytes: Str['k], start: usize) -> Option[(Str['k], usize)] {
     let n = bytes.len();
     let mut begin = start;
     let mut scanning = true;
     while scanning && begin < n {
-        let b = byte_or_zero(&cx, bytes, begin);
+        let b = bytes.byte_or_zero(&cx, begin);
         if is_space(b) {
             begin = begin + 1usize;
         } else {
@@ -126,7 +126,7 @@ fn word_at(&cx: C, bytes: Str['k], start: usize) -> Option[(Str['k], usize)] {
     let mut end = begin;
     scanning = true;
     while scanning && end < n {
-        let b = byte_or_zero(&cx, bytes, end);
+        let b = bytes.byte_or_zero(&cx, end);
         if is_space(b) {
             scanning = false;
         } else {

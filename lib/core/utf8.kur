@@ -1,25 +1,22 @@
 //! UTF-8 validation and decoding.
-// core::utf8 -- UTF-8: decoding one scalar at a time from a byte view, read
-// through whatever capability permits it (`Exclusive!`, `Shared!`,
-// `()` for `'static`, a context with a `ReadBytes` instance), as in
-// `core::ascii`; checking a whole view; and encoding a scalar into any
-// writer.
+// core::utf8 -- UTF-8: decoding one scalar at a time from a lent byte array
+// (text lends one: `Str::view`); checking a whole array; and encoding a
+// scalar into any writer.
 use package as core;
 
 use core::fmt::Writer;
 use core::option::Option;
-use core::slice::{ReadBytes, byte_or_zero};
+use core::array::Array!;
 
 /// The scalar starting at `start` and the index just past it; `None` for an
 /// overlong encoding, a surrogate, a truncated sequence, a scalar outside
 /// Unicode, or a `start` past the end.
-forall C, S where ReadBytes[C, S], Copy[S].
-fn decode(&cx: C, bytes: S, start: usize) -> Option[(u32, usize)] {
-    let len = ReadBytes[C, S]::len(&cx, bytes);
+fn decode(&bytes: Array![u8], start: usize) -> Option[(u32, usize)] {
+    let len = &bytes.len();
     if start >= len {
         return Option::None;
     }
-    let first = byte_or_zero(&cx, bytes, start);
+    let first = &bytes.byte_or_zero(start);
     let width = if first < 128u8 {
         1usize
     } else if first >= 194u8 && first <= 223u8 {
@@ -47,7 +44,7 @@ fn decode(&cx: C, bytes: S, start: usize) -> Option[(u32, usize)] {
     let mut i = 1usize;
     let mut valid = true;
     while i < width {
-        let byte = byte_or_zero(&cx, bytes, start + i);
+        let byte = &bytes.byte_or_zero(start + i);
         valid = valid && byte >= 128u8 && byte <= 191u8;
         code = code * 64u32 + (byte as u32) % 64u32;
         i = i + 1usize;
@@ -70,12 +67,11 @@ fn decode(&cx: C, bytes: S, start: usize) -> Option[(u32, usize)] {
 
 /// Whether all of `bytes` is UTF-8 that `decode` reads, scalar after
 /// scalar to the end.
-forall C, S where ReadBytes[C, S], Copy[S].
-fn validate(&cx: C, bytes: S) -> bool {
-    let len = ReadBytes[C, S]::len(&cx, bytes);
+fn validate(&bytes: Array![u8]) -> bool {
+    let len = &bytes.len();
     let mut i = 0usize;
     while i < len {
-        match decode(&cx, bytes, i) {
+        match decode(&bytes, i) {
             Some(scalar) => {
                 let (code, next) = scalar;
                 i = next;

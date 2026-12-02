@@ -337,7 +337,7 @@ fn read_file(&mut cx: Domain!['k], file: Str['k]) -> Str['k] {
 forall 'k.
 fn read_kurs(&mut cx: Domain!['k], file: Str['k]) -> Str['k] {
     let text = read_file(&mut cx, file);
-    if !validate(&cx, text) {
+    if !text.view(&cx, |&a| validate(&a)) {
         fail(Buffer!::new().write(&cx, file).put(" is not UTF-8 text"));
     }
     text
@@ -486,9 +486,13 @@ fn back_end(cx: Domain!['k], handoff: Handoff['k], typed: ArenaMap[FunKey['k], A
     let lib = lib_dir(&mut cx);
     // `$KURSAL_JOBS` C compilers at once, else one per processor
     let jobs = match variable(&cx, Str::from_static(&cx, "KURSAL_JOBS")) {
-        Some(text) => match parse_usize(&cx, text.save(&mut cx)) {
-            Some(n) => if n > 0usize { n } else { available_parallelism() },
-            None => available_parallelism(),
+        Some(text) => {
+            let parsed = &text.view(|&a| parse_usize(&a));
+            text.dispose();
+            match parsed {
+                Some(n) => if n > 0usize { n } else { available_parallelism() },
+                None => available_parallelism(),
+            }
         },
         None => available_parallelism(),
     };

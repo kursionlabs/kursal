@@ -55,6 +55,13 @@ impl Array![T] {
     fn len(&self) -> usize {
         self.len
     }
+
+    /// The base pointer and length, for a bulk copy out of a lent array
+    /// (`Writer::write_raw`). Safe: reading through the pointer needs `unsafe`,
+    /// and only while the array is still lent.
+    fn raw_parts(&self) -> (*T, usize) {
+        (self.base, self.len)
+    }
 }
 
 // A separate `impl` block for `set`'s premise: a raw read or write is at a
@@ -152,6 +159,61 @@ instance Ord[Array![T], Array![T], C] {
 }
 
 impl Array![u8] {
+    /// Byte `i`, or `0u8` past the end: a sentinel for scanners whose
+    /// character-class tests already treat `0u8` as matching nothing.
+    fn byte_or_zero(&self, i: usize) -> u8 {
+        if i < self.len {
+            // `i < len`, inside the storage `from_parts` was given.
+            unsafe *(unsafe offset(self.base, i))
+        } else {
+            0u8
+        }
+    }
+
+    /// The first index at or after `start` holding `byte`.
+    fn find_byte(&self, byte: u8, start: usize) -> Option[usize] {
+        let mut i = start;
+        while i < self.len {
+            if &self.byte_or_zero(i) == byte {
+                return Option::Some.(i);
+            }
+            i = i + 1usize;
+        }
+        Option::None
+    }
+
+    /// The last index holding `byte`.
+    fn rfind_byte(&self, byte: u8) -> Option[usize] {
+        let mut i = self.len;
+        while i > 0usize {
+            i = i - 1usize;
+            if &self.byte_or_zero(i) == byte {
+                return Option::Some.(i);
+            }
+        }
+        Option::None
+    }
+
+    /// The first index at or after `start` where `needle`'s bytes appear. An
+    /// empty `needle` is found at `start` itself, when `start` is within the
+    /// bytes.
+    fn find(&self, &needle: Array![u8], start: usize) -> Option[usize] {
+        let n = self.len;
+        let m = &needle.len();
+        let mut i = start;
+        while i <= n && m <= n - i {
+            let mut j = 0usize;
+            while j < m && &self.byte_or_zero(i + j) == &needle.byte_or_zero(j) {
+                j = j + 1usize;
+            }
+            if j == m {
+                return Option::Some.(i);
+            }
+            i = i + 1usize;
+        }
+        Option::None
+    }
+
     /// Writes the bytes into `state`, as `core::hash` encodes a byte string:
     /// the length, then the bytes eight to a word, little-endian, the last
     /// word padded with zeros.
@@ -163,8 +225,8 @@ impl Array![u8] {
             let mut word = 0u64;
             let mut shift = 0u64;
             while i < n && shift < 64u64 {
-                // `i < len`, inside the storage `from_parts` was given.
-                word = word | ((unsafe *(unsafe offset(self.base, i)) as u64) << shift);
+                let b = &self.byte_or_zero(i);
+                word = word | ((b as u64) << shift);
                 i = i + 1usize;
                 shift = shift + 8u64;
             }

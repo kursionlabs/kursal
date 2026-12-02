@@ -82,7 +82,7 @@ and report through their exit status, 0 when every check holds.
 | `generic_capabilities` | a user-defined resource protected by `core::cap` |
 | `mem_counter`, `mem_shared_sum`, `mem_shared_view`, `mem_split_fields` | sole ownership, shared access, read trees and field projection through `core::mem` |
 | `dlist` | a doubly linked list in one capability domain |
-| `arena_text` | text and tables in one arena, through a context of the program's own that lends the arena and its capability (`Access`, `Allocate`, `ReadBytes`): `ArenaVec` and its combinators, text search and comparison, keys compared through `Eq` under the context, text built in a `Buffer!` (with decimal numbers) and saved into the arena, text copied to another arena |
+| `arena_text` | text and tables in one arena, through a context of the program's own that lends the arena and its capability (`Access`, `Allocate`, `Reads`): `ArenaVec` and its combinators, text search and comparison, keys compared through `Eq` under the context, text built in a `Buffer!` (with decimal numbers) and saved into the arena, text copied to another arena |
 | `arena_tables` | an `ArenaMap` and an `ArenaSet` in insertion order, with removal and growth, and scopes as a persistent `List`, in one `Domain!` |
 | `election_tally` | a vote tally on `std::collections::hashmap` |
 | `convert_trait`, `format_trait`, `traits` | traits, including multi-parameter traits and the one behind `{expr}` interpolation |

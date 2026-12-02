@@ -1877,7 +1877,7 @@ class StdRuntimeTests(unittest.TestCase):
                 let mut text = encode(encode(encode(Buffer!::new(), 233u32), 128512u32), 55296u32);
                 let n = &text.len();
                 text.dispose();
-                let utf8 = validate(&gt, gs) && !validate(&bt, bs) && width(55296u32) == 0usize && width(128u32) == 2usize
+                let utf8 = gs.view(&gt, |&a| validate(&a)) && !bs.view(&bt, |&a| validate(&a)) && width(55296u32) == 0usize && width(128u32) == 2usize
                     && width(1114112u32) == 0usize && n == 2usize + 4usize + 3usize;
                 gr.restore(gt).dispose();
                 br.restore(bt).dispose();

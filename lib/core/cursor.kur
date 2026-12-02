@@ -5,14 +5,14 @@
 //
 // `Cursor` is plain `Copy` data: text plus a position. It is exposed
 // because building one from a struct literal grants no authority: its
-// `Str` cannot be forged, and every read goes through `ReadBytes` or
+// `Str` cannot be forged, and every read goes through `Str::get` or
 // `Str::sub`, which check bounds whatever `pos` holds. An out-of-range
 // `pos` therefore reads as end of input, never out of bounds.
 //
-// The methods that read bytes take the context that permits it by place,
-// `&mut cx: C` with `where ReadBytes[C, Str['k]]`: the text's
-// `Exclusive!['k]`, a `Shared!` node of it, `&()` for a literal, or
-// any context with such an instance.
+// The methods that read bytes take a context that may read the text's
+// domain, lent shared, `&cx: C` with `where Reads[C -> 'k]`: the text's
+// `Exclusive!['k]`, a `Shared!` node of it, `&()` for a literal, or any
+// context with such an instance.
 //
 // Every `Cursor` this module builds keeps `pos <= view.len()`. Methods
 // clamp or bounds-check rather than rely on it, so soundness does not rest
@@ -23,7 +23,7 @@
 
 use package as core;
 
-use core::slice::ReadBytes;
+use core::cap::Reads;
 use core::str::Str;
 use core::option::Option;
 
@@ -77,29 +77,29 @@ impl Cursor['k] {
     }
 
     /// The byte at the current position, without advancing.
-    forall C where ReadBytes[C, Str['k]].
+    forall C where Reads[C -> 'k].
     fn peek(self, &cx: C) -> Option[u8] {
         let { view: v, pos: p } = self;
-        ReadBytes[C, Str['k]]::get(&cx, v, p)
+        v.get(&cx, p)
     }
 
     /// The byte `offset` positions ahead of the current one, without
     /// advancing; `None` past the end, however large `offset` is.
-    forall C where ReadBytes[C, Str['k]].
+    forall C where Reads[C -> 'k].
     fn peek_at(self, &cx: C, offset: usize) -> Option[u8] {
         let { view: v, pos: p } = self;
         if p >= v.len() || offset >= v.len() - p {
             return Option::None;
         }
-        ReadBytes[C, Str['k]]::get(&cx, v, p + offset)
+        v.get(&cx, p + offset)
     }
 
     /// Reads the current byte and advances past it; `None`, cursor
     /// unchanged, at end of input.
-    forall C where ReadBytes[C, Str['k]].
+    forall C where Reads[C -> 'k].
     fn next(&mut self, &cx: C) -> Option[u8] {
         let { view: v, pos: p } = self;
-        let out = ReadBytes[C, Str['k]]::get(&cx, v, p);
+        let out = v.get(&cx, p);
         let p2 = if out.is_some() { p + 1usize } else { p };
         self = Cursor.{ view: v, pos: p2 };
         out
@@ -107,7 +107,7 @@ impl Cursor['k] {
 
     /// Whether the remaining input starts with `lit`'s bytes, without
     /// advancing; `false` when fewer than `lit.len()` bytes remain.
-    forall C where ReadBytes[C, Str['k]].
+    forall C where Reads[C -> 'k].
     fn starts_with(self, &cx: C, lit: Str['static]) -> bool {
         let { view: v, pos: p } = self;
         match v.sub(p, lit.len()) {
@@ -118,7 +118,7 @@ impl Cursor['k] {
 
     /// The cursor advanced past every byte, from here on, that satisfies
     /// `pred`; unchanged if the current byte does not or input has ended.
-    forall C where ReadBytes[C, Str['k]].
+    forall C where Reads[C -> 'k].
     fn skip_while(self, &cx: C, pred: fn(u8) -> bool) -> Cursor['k] {
         let { view: v, pos: p } = self;
         let p2 = skip_while_go(&cx, v, p, pred);
@@ -127,7 +127,7 @@ impl Cursor['k] {
 
     /// The text of every byte, from here on, that satisfies `pred`;
     /// advances the cursor past it.
-    forall C where ReadBytes[C, Str['k]].
+    forall C where Reads[C -> 'k].
     fn take_while(&mut self, &cx: C, pred: fn(u8) -> bool) -> Str['k] {
         let { view: v, pos: p } = self;
         let p_start = if p > v.len() { v.len() } else { p };
@@ -141,7 +141,7 @@ impl Cursor['k] {
     ///
     /// `next` returning the cursor, for `&`-sugar:
     /// `let stepped = cur.step(&mut cx);`.
-    forall C where ReadBytes[C, Str['k]].
+    forall C where Reads[C -> 'k].
     fn step(self, &cx: C) -> (Cursor['k], Option[u8]) {
         let mut cursor = self;
         let byte = &mut cursor.next(&cx);
@@ -153,7 +153,7 @@ impl Cursor['k] {
     ///
     /// `take_while` shaped for `&`-sugar:
     /// `let taken = cur.take_matching(&mut cx, is_digit);`.
-    forall C where ReadBytes[C, Str['k]].
+    forall C where Reads[C -> 'k].
     fn take_matching(self, &cx: C, pred: fn(u8) -> bool) -> (Cursor['k], Str['k]) {
         let mut cursor = self;
         let taken = &mut cursor.take_while(&cx, pred);
@@ -181,11 +181,11 @@ impl Cursor['k] {
 /// The first position from `p` on in `v` whose byte `pred` rejects, or the
 /// end. Used by `Cursor::skip_while` and `take_while`; not meant for direct
 /// use.
-forall 'k, C where ReadBytes[C, Str['k]].
+forall 'k, C where Reads[C -> 'k].
 fn skip_while_go(&cx: C, v: Str['k], p: usize, pred: fn(u8) -> bool) -> usize {
     let mut at = p;
     while true {
-        match ReadBytes[C, Str['k]]::get(&cx, v, at) {
+        match v.get(&cx, at) {
             Some(b) => if pred(b) {
                 at = at + 1usize;
             } else {

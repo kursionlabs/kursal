@@ -2,18 +2,17 @@
 // core::slice -- a checked view of a contiguous run of `T`.
 //
 // `Slice[T,'k]` is a Copy, restricted view of `len` elements. Its length
-// must be honest, and every element access presents the domain's
-// capability, lent by a context (`core::cap::Access`): `get_ref` hands back
-// an `Option[Ref[T,'k]]` of the same brand, through which `Ref::with`
-// reads or writes; `get` and `at` copy a `Copy` element out. Byte views
-// are also read through `ReadBytes`, below, whose readers need not hold
-// the `Exclusive!`.
+// must be honest, and every element access presents a context for the
+// domain: `get_ref` hands back an `Option[Ref[T,'k]]` of the same brand,
+// through which `Ref::copy` reads (under `Reads`) and `Ref::set`/`update`
+// write (under `Access`); `get` and `at` copy a `Copy` element out; and
+// `view` lends all of them as an `Array!`, to code that then needs no
+// context (byte views are seen as text by `as_str`).
 //
 // The brand and the bounds are two independent checks: the brand proves
 // the allocation this view names is still live, and says nothing about
 // whether an index is inside it. `get_ref`, `get` and `sub` check both,
-// and return `Option` for an out-of-range request; `at` stops the program,
-// and `byte_or_zero` below returns a `0u8` sentinel instead.
+// and return `Option` for an out-of-range request; `at` stops the program.
 //
 // There is deliberately no unbranded `get`/`set`: a view such
 // as a `Vec!::as_slice` result would silently go stale after the next
@@ -34,11 +33,9 @@ use package as core;
 use core::cap::{Access, Brand, Exclusive!, Reads};
 use core::mem::{Ref, sizeof};
 use core::ptr::offset;
-use core::cap::Shared!;
-use core::hash::{Hash, Eq, HashState};
 use core::option::Option;
-use core::cmp::Order;
 use core::iter::Iterator;
+use core::array::Array!;
 use core::process::trap;
 
 /// A checked view of `len` contiguous `T`s in domain `'k`.
@@ -196,270 +193,26 @@ impl Slice[T, 'k] {
     }
 }
 
-// ---------------------------------------------------------------------
-// Read capabilities.
-//
-// A byte view (a `Slice[u8,'r]`, or text, a `core::str::Str['r]`) only
-// describes bytes; reading them needs a capability for `'r`.
-// `ReadBytes[C, S]` is the one protocol every safe byte reader goes
-// through, with an instance per capability that can authorize the read:
-// `Exclusive!['r]` (exclusive), `Shared!['r,'q]` (a shared-read node), and,
-// for text only, `()` (`core::str`: permanent read access to
-// `'static`). The brand relationship lives in the instance heads; the trait
-// itself needs no brand parameter.
-//
-// Generic code carries `where ReadBytes[C, S], Copy[S]` with bare
-// parameters (a premise may not nest a caller's parameter inside another
-// type) and must read through the trait, never through the slice's raw
-// pointer: a user-written instance can then only return wrong bytes, not
-// read memory it has no authority over.
+// ----------------------------------------------------------- reading --
 
-/// Reading the bytes of a view `S` through the capability `C`.
-forall C, S.
-trait ReadBytes {
-    /// Byte `index` of `bytes`, or `None` when `index` is out of range;
-    /// zero is an ordinary byte.
-    fn get(&cx: C, bytes: S, index: usize) -> Option[u8];
-    /// The number of bytes in `bytes`.
-    ///
-    /// Needs `cx` only so a call can select the instance: generic code
-    /// holding just `S` has no other way to name the view's length.
-    fn len(&cx: C, bytes: S) -> usize;
-}
-
-/// Byte `index` of `s`, or `None` past its end, read with no capability.
-///
-/// The shared body of the two instances below. Caller: holds a capability
-/// of `s`'s brand for the call, since this reads its bytes with none of its
-/// own.
-forall 'k.
-unsafe fn slice_byte_at(s: Slice[u8, 'k], index: usize) -> Option[u8] {
-    let { ptr: p, len: n, marker: m } = s;
-    if index < n {
-        let b = unsafe *(unsafe offset(p, index));
-        Option::Some.(b)
-    } else {
-        Option::None
-    }
-}
-
-/// A byte slice is read through any context that permits reading its domain
-/// (`Reads`): its `Exclusive!`, a node of its shared-read tree, or a context
-/// holding one.
-forall C, 'r where Reads[C -> 'r].
-instance ReadBytes[C, Slice[u8, 'r]] {
-    fn get(&cx: C, bytes: Slice[u8, 'r], index: usize) -> Option[u8] {
-        let witness = Reads[C -> 'r]::witness(&cx);
-        let b = unsafe slice_byte_at(bytes, index);
+forall T, 'k where Copy[T], Sized[T].
+impl Slice[T, 'k] {
+    /// Calls `f` with the elements, lent shared as an array, read under the
+    /// capability `cx` lends: code that only reads them needs no context of
+    /// its own (`s.view(&cx, |&a| ...)`). The array cannot outlive the call,
+    /// and nothing writes the elements while it exists: writing needs the
+    /// capability, which `cx` lends shared for the call.
+    forall Ret, C where Reads[C -> 'k].
+    fn view(self, &cx: C, f: closure(&_: Array![T]) -> Ret) -> Ret {
+        let witness = Reads[C -> 'k]::witness(&cx);
+        let { ptr: p, len: n, marker: m } = self;
+        // A shared view (`Array!::from_parts`): lent only shared, ended here.
+        let elems = unsafe Array!::from_parts(p, n);
+        let out = f(&elems);
+        let (base, len) = elems.into_parts();
         let { marker } = witness;
-        b
+        out
     }
-    fn len(&cx: C, bytes: Slice[u8, 'r]) -> usize {
-        bytes.len()
-    }
-}
-
-/// Byte `index` of a view read through its capability (`ReadBytes::get`),
-/// with `0u8` for out of range: a sentinel for scanners whose
-/// character-class tests already treat `0u8` as matching nothing.
-forall C, S where ReadBytes[C, S].
-fn byte_or_zero(&cx: C, bytes: S, index: usize) -> u8 {
-    let b = ReadBytes[C, S]::get(&cx, bytes, index);
-    let v = match b {
-        Some(x) => x,
-        None => 0u8,
-    };
-    v
-}
-
-/// Content equality of two byte views, of equal or different brands and
-/// capabilities. Two views of one exclusively owned domain cannot both
-/// take its single `Exclusive!`; split shared access first (`Exclusive!::share`,
-/// `Shared!::split`). Compares the last byte first: names of one length
-/// usually differ at the end (`t_17` and `t_18`, `a::b::x` and `a::b::y`).
-forall C1, S1, C2, S2 where ReadBytes[C1, S1], ReadBytes[C2, S2], Copy[S1], Copy[S2].
-fn bytes_eq(&left_cap: C1, left: S1, &right_cap: C2, right: S2) -> bool {
-    let n = ReadBytes[C1, S1]::len(&left_cap, left);
-    let m = ReadBytes[C2, S2]::len(&right_cap, right);
-    let mut same = n == m;
-    let mut i = n;
-    while same && i > 0usize {
-        i = i - 1usize;
-        let a = ReadBytes[C1, S1]::get(&left_cap, left, i);
-        let b = ReadBytes[C2, S2]::get(&right_cap, right, i);
-        let equal = match a {
-            Some(x) => {
-                match b {
-                    Some(y) => x == y,
-                    None => false,
-                }
-            },
-            None => false,
-        };
-        same = equal;
-    }
-    same
-}
-
-/// Byte views in byte order, as unsigned values, a shorter prefix first.
-/// As with `bytes_eq`, each view is read through its own capability.
-forall C1, S1, C2, S2 where ReadBytes[C1, S1], ReadBytes[C2, S2], Copy[S1], Copy[S2].
-fn bytes_cmp(&left_cap: C1, left: S1, &right_cap: C2, right: S2) -> Order {
-    let n = ReadBytes[C1, S1]::len(&left_cap, left);
-    let m = ReadBytes[C2, S2]::len(&right_cap, right);
-    let mut i = 0usize;
-    while i < n && i < m {
-        let x = byte_or_zero(&left_cap, left, i);
-        let y = byte_or_zero(&right_cap, right, i);
-        if x != y {
-            let order = if x < y {
-                Order::Less
-            } else {
-                Order::Greater
-            };
-            return order;
-        }
-        i = i + 1usize;
-    }
-    let order = if n < m {
-        Order::Less
-    } else if n > m {
-        Order::Greater
-    } else {
-        Order::Equal
-    };
-    order
-}
-
-/// `bytes_eq` for two views of one domain, read through its one capability
-/// (which cannot be passed twice when it is linear); the last byte first,
-/// as `bytes_eq` compares.
-forall C, S where ReadBytes[C, S], Copy[S].
-fn bytes_eq_within(&cx: C, left: S, right: S) -> bool {
-    let n = ReadBytes[C, S]::len(&cx, left);
-    let mut same = n == ReadBytes[C, S]::len(&cx, right);
-    let mut i = n;
-    while same && i > 0usize {
-        i = i - 1usize;
-        same = byte_or_zero(&cx, left, i) == byte_or_zero(&cx, right, i);
-    }
-    same
-}
-
-/// `bytes_cmp` for two views of one domain, read through its one capability.
-forall C, S where ReadBytes[C, S], Copy[S].
-fn bytes_cmp_within(&cx: C, left: S, right: S) -> Order {
-    let n = ReadBytes[C, S]::len(&cx, left);
-    let m = ReadBytes[C, S]::len(&cx, right);
-    let mut i = 0usize;
-    while i < n && i < m {
-        let x = byte_or_zero(&cx, left, i);
-        let y = byte_or_zero(&cx, right, i);
-        if x != y {
-            let order = if x < y {
-                Order::Less
-            } else {
-                Order::Greater
-            };
-            return order;
-        }
-        i = i + 1usize;
-    }
-    let order = if n < m {
-        Order::Less
-    } else if n > m {
-        Order::Greater
-    } else {
-        Order::Equal
-    };
-    order
-}
-
-/// The first index at or after `start` holding `needle`. Every search
-/// takes what it looks for before where it starts:
-/// `find_byte(&mut cx, bytes, needle, start)`, as `Str::find` and `Str::find_byte` do.
-forall C, S where ReadBytes[C, S], Copy[S].
-fn find_byte(&cx: C, bytes: S, needle: u8, start: usize) -> Option[usize] {
-    let n = ReadBytes[C, S]::len(&cx, bytes);
-    let mut i = start;
-    let mut found = Option::None;
-    let mut searching = true;
-    while searching && i < n {
-        let b = ReadBytes[C, S]::get(&cx, bytes, i);
-        let hit = match b {
-            Some(x) => x == needle,
-            None => false,
-        };
-        if hit {
-            found = Option::Some.(i);
-            searching = false;
-        }
-        i = i + 1usize;
-    }
-    found
-}
-
-/// The first index at or after `start` where `needle`'s bytes appear in
-/// `bytes`, both views read through the one capability. An empty `needle`
-/// is found at `start` itself, when `start` is within `bytes`.
-forall C, S where ReadBytes[C, S], Copy[S].
-fn find_bytes(&cx: C, bytes: S, needle: S, start: usize) -> Option[usize] {
-    let n = ReadBytes[C, S]::len(&cx, bytes);
-    let m = ReadBytes[C, S]::len(&cx, needle);
-    let mut i = start;
-    let mut found = Option::None;
-    while found.is_none() && i <= n && m <= n - i {
-        let mut j = 0usize;
-        while j < m && byte_or_zero(&cx, bytes, i + j) == byte_or_zero(&cx, needle, j) {
-            j = j + 1usize;
-        }
-        if j == m {
-            found = Option::Some.(i);
-        }
-        i = i + 1usize;
-    }
-    found
-}
-
-/// The last index holding `needle`.
-forall C, S where ReadBytes[C, S], Copy[S].
-fn rfind_byte(&cx: C, bytes: S, needle: u8) -> Option[usize] {
-    let mut i = ReadBytes[C, S]::len(&cx, bytes);
-    let mut found = Option::None;
-    while found.is_none() && i > 0usize {
-        i = i - 1usize;
-        if byte_or_zero(&cx, bytes, i) == needle {
-            found = Option::Some.(i);
-        }
-    }
-    found
-}
-
-/// Writes a byte view into `state` (`core::hash`'s encoding of a byte
-/// string): its length, then its bytes eight to a word, little-endian, the
-/// last word padded with zeros.
-forall C, S where ReadBytes[C, S], Copy[S].
-fn hash_bytes(&cx: C, bytes: S, state: HashState) -> HashState {
-    let n = ReadBytes[C, S]::len(&cx, bytes);
-    let mut s = state.write_u64(n as u64);
-    let mut i = 0usize;
-    while i < n {
-        let mut word = 0u64;
-        let mut shift = 0u64;
-        while i < n && shift < 64u64 {
-            word = word | (byte_word(&cx, bytes, i) << shift);
-            i = i + 1usize;
-            shift = shift + 8u64;
-        }
-        s = s.write_u64(word);
-    }
-    s
-}
-
-/// Byte `i` of a byte view as a word (`byte_or_zero`).
-forall C, S where ReadBytes[C, S], Copy[S].
-fn byte_word(&cx: C, bytes: S, i: usize) -> u64 {
-    byte_or_zero(&cx, bytes, i) as u64
 }
 
 // ------------------------------------------------------------ iteration --

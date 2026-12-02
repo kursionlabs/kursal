@@ -32,7 +32,6 @@ use std::fs::{canonicalize, path_exists, read_dir, read_to_arena};
 use std::cmp::Order;
 use std::hash::{Eq, Hash, HashState};
 use std::option::{Option, Result};
-use std::slice::hash_bytes;
 use std::utf8::validate;
 use toml::parser::parse as parse_toml;
 use toml::value::{TomlValue, line_column};
@@ -426,7 +425,7 @@ instance Hash[Owner['k], Domain!['k]] {
     fn hash(&cx: Domain!['k], &key: Owner['k], state: HashState) -> HashState {
         match key {
             Decl(d) => state.write_u64(1u64).write_u64(d.id as u64),
-            Prim(name) => hash_bytes(&cx, name, state.write_u64(2u64)),
+            Prim(name) => name.hash(&cx, state.write_u64(2u64)),
             Blanket => state.write_u64(3u64),
         }
     }
@@ -587,7 +586,7 @@ fn read_source(&mut cx: Domain!['k], path: Str['k]) -> Str['k] {
         Ok(s) => s,
         Err(e) => fail(Buffer!::new().put("cannot read ").write(&cx, path)),
     };
-    if !validate(&cx, text) {
+    if !text.view(&cx, |&a| validate(&a)) {
         fail(Buffer!::new().write(&cx, path).put(" is not valid UTF-8"));
     }
     text

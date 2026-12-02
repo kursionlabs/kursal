@@ -203,9 +203,9 @@ The checker clears these facts when the roots or kinds maps change.
 
 Text is built in the standard library's linear `Buffer!`, on the heap, threaded by value through
 a chain of writes, the methods every writer has (`std::fmt::Writer`, which a module imports to
-find them): `Buffer!::new().put("(").write(&mut cx, t).put(n)`. `put` prints a literal, a number, a
-`bool` or another buffer, which it frees; `write` copies text or a byte slice, read under the
-domain's capability (`ReadBytes[Domain!['k], Str['k]]`), and `write_byte` one byte. Where the
+find them): `Buffer!::new().put("(").write(&cx, t).put(n)`. `put` prints a literal, a number, a
+`bool` or another buffer, which it frees; `write` copies text, read under a context that may read
+its domain (`Reads[Domain!['k] -> 'k]`), `write_array` a lent byte array, and `write_byte` one byte. Where the
 pieces read better as a sentence, an f-string writes them:
 `f"{line}:{col}: {message}".write(&cx, Buffer!::new())`. Text that must outlive the builder ends
 in the arena through `Buffer!::save`,
