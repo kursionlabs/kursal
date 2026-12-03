@@ -130,7 +130,8 @@ yes. A blanket "class B means `unsafe fn`" rule would get them wrong.
 | `core::mem::Ref::into_parts` | Returns the `(ptr, marker)` a `Ref` was built from; rebuilding one needs the `unsafe fn Ref::from_raw`, so a stale pointer cannot be re-wrapped under a live brand in safe code. |
 | `core::str::Str::into_parts` | Returns the `(ptr, len)` a `Str` was built from, never its brand: text must not hand out a witness for its domain. Reading through the pointer needs `unsafe`, and rebuilding text needs the `unsafe fn Str::from_raw_parts`. |
 | `core::cstr::CStr::as_ptr` | Returns the unchanged pointer of a `CStr`, which only unsafe adoption or `std::process::Args::get` can construct. A raw pointer alone grants no safe dereference or ownership. |
-| `core::array::Array!::into_parts` | Consumes the restricted, linear `Array!` and returns its storage. The only way back is the `unsafe fn from_parts` (section 2.4). |
+| `core::array::Array!::into_parts` | Consumes the restricted, linear `Array!` and returns its storage. Only for a `Copy` `T`, so the elements left there drop nothing; a linear `T` needs the `unsafe fn into_parts_unchecked`. The only way back is the `unsafe fn from_parts` (section 2.4). |
+| `core::array::Array!::raw_parts` | Returns the base pointer and length of a lent array without ending it, for a bulk copy (`Writer::write_raw`). Reading through the pointer needs `unsafe`, and only while the array is still lent. |
 | `core::ptr::NonNull::new` | Checks its argument: a null pointer gives `None`, any other the unsafe cast `p as NonNull[T]`, whose one obligation (not null) the check has just discharged. |
 | `core::ptr::NonNull::as_ptr` | `self as *T`, which the language makes safe: forgetting that a pointer is not null grants nothing. Using the pointer still requires `unsafe`, and turning it back into a `NonNull` goes through `new` or the `unsafe fn new_unchecked`. |
 
@@ -514,7 +515,7 @@ containers and allocation functions, `Owned!`, `Vec!`, `OwnedVec!`,
 `HashMap!` and `OwnedMap!` (`Sized[K]` and `Sized[V]`), `Arena!::alloc`
 and `alloc_slice`, `ref_in`, `ArenaVec`, `ArenaMap` and `ArenaSet`, and
 the raw accessors in `core` (`Ref::update`, `update_in`, `replace`,
-`copy`, `set` and `read`, `Array!::set` and `get`,
+`copy` and `set`, `Array!::replace`, `set` and `get`,
 `raw_get`, `lend` and `lend_in`). An element
 type holds bytes: `OwnedVec![()]`, `Owned![()]` and a map to `()` as a set
 are not formed, while a value with zero-size parts beside bytes, as
@@ -540,7 +541,7 @@ is an ordinary, recoverable condition:
 - `core::slice::Slice::get_ref` returns `Option[Ref[T,'k]]`, checked
   against the slice's `len`. It takes no capability: it computes an
   address and reads nothing, like `sub`, and every read or write through
-  the `Ref` presents the brand's capability (`Ref::read` any `Tag!` of the domain,
+  the `Ref` presents the brand's capability (`Ref::copy` any `Tag!` of the domain,
   `update`/`set` the `Exclusive!`);
 - `core::slice::Slice::sub` returns `Option[Slice[T,'k]]`, checked by
   subtraction (`start > len`, then `count > len - start`) so a `count` near
@@ -626,7 +627,7 @@ Types whose hidden representation protects authority or bounds:
 | `FixedWriter!` | `alloc::fmt` | a buffer that never grows past `cap`; its contents are always a prefix of what was written |
 | `HeapAllocator`, `Storage` | `alloc::heap` | zero-field receivers for the allocator's static methods; they own no memory |
 | `AlignProbe[T]` | `core::mem` | never built; `alignof` takes only its size |
-| `Witness!['k]` | `core::cap` | exposed to `core` alone (`exposed(package)`): evidence for one read that a token of `'k` is lent; only `Tag!::witness` and the `Reads` instances make one, and `core` modules read a domain's brand out of it (`Str::from_raw_parts`), while code outside `core` can hold one but not open it. **No function takes a `Witness!` from its caller**: each one made is consumed in the call that asked for it, so a witness kept past its lend authorizes nothing. A function taking one as proof of access would break this, since the proof outlives the access |
+| `Witness!['k]` | `core::cap` | exposed to `core` alone (`exposed(package)`): evidence for one read that a token of `'k` is lent (or, for `'static`, that `()` is); only the `Reads` instances make one, and `core` modules read a domain's brand out of it (`Str::from_raw_parts`, `Str::from_static`), while code outside `core` can hold one but not open it. **No function takes a `Witness!` from its caller**, apart from its `Disposable` instance, which only ends one: each one made is consumed in the call that asked for it, so a witness kept past its lend authorizes nothing. A function taking one as proof of access would break this, since the proof outlives the access |
 | `File!`, `Output!`, `Input!`, `Sink!`, `Source!` | `std::io` | `File!` owns one open descriptor; forging one closes an arbitrary descriptor. `descriptor` hands out its number, which no safe function takes. `Output!` writes to standard output or error, which it does not own, or to the `File!` it owns (`File!::output`); a forged one could point at any descriptor. `Input!` reads standard input, made only by `stdin` once it holds standard input, so that one reader at a time reads ahead from it, or the `File!` it owns (`File!::input`); a forged one would skip what another has read ahead, and its `read_to_end` or `finish` would give standard input back from under the one that holds it. Each names its stream or file through a private enum (`Sink!`, `Source!`), which no code outside builds. No `File!` owns a standard stream's number: the C `main` of an executable (`kursal build`) opens `/dev/null` on each of descriptors 0, 1 and 2 the process started without, before the program runs |
 | `Args` | `std::process` | `argv` and `argc` as C's `main` received them: made only by the C `main` the compiler writes for an entry function taking one (its `argv` has `count` readable entries, each a NUL-terminated string live for the rest of the process) |
 | `Command!` | `std::process` | a command line of `count` NUL-terminated arguments, which `process.c` splits into the table `posix_spawnp` reads, and `env_ops` environment changes in the form `process.c` parses; a forged one would hand `process.c` a mismatched count. Its streams are `Stdio!` values, whose `File` is a `File!` the command closes after `spawn` |

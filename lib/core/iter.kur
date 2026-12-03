@@ -142,10 +142,11 @@ exposed struct Pair {
     b: B,
 }
 
-/// Pairs the two iterators' items until either runs out. Both sides are
-/// pulled before either is inspected, so an item left over when the other
-/// side ends is dropped: `Copy[ItemA]`, `Copy[ItemB]`. Once one side has
-/// run out, neither is pulled again (`done`).
+/// Pairs the two iterators' items until either runs out. `b` is pulled only
+/// once `a` has given an item, so an `a` that runs out first leaves `b`
+/// unread; when `b` runs out first, the item `a` gave is dropped
+/// (`Copy[ItemA]`). Once one side has run out, neither is pulled again
+/// (`done`).
 forall IA, IB.
 exposed struct Zip {
     a: IA,
@@ -154,13 +155,13 @@ exposed struct Zip {
 }
 
 /// The items of `a` and `b` in pairs, until either runs out.
-forall IA, IB.
+forall IA, IB, ItemA, ItemB where Iterator[IA -> ItemA], Iterator[IB -> ItemB].
 fn zip(a: IA, b: IB) -> Zip[IA, IB] {
     Zip.{ a, b, done: false }
 }
 
 /// `zip`: the next item of each, paired, until either runs out.
-forall IA, IB, ItemA, ItemB where Iterator[IA -> ItemA], Iterator[IB -> ItemB], Copy[ItemA], Copy[ItemB].
+forall IA, IB, ItemA, ItemB where Iterator[IA -> ItemA], Iterator[IB -> ItemB], Copy[ItemA].
 instance Iterator[Zip[IA, IB] -> Pair[ItemA, ItemB]] {
     fn next(&mut z: Zip[IA, IB]) -> Option[Pair[ItemA, ItemB]] {
         let { a, b, done } = z;
@@ -171,15 +172,17 @@ instance Iterator[Zip[IA, IB] -> Pair[ItemA, ItemB]] {
         let mut a = a;
         let mut b = b;
         let a_opt = &mut a.next();
-        let b_opt = &mut b.next();
-        let pair = match a_opt {
-            Some(av) => match b_opt {
-                Some(bv) => Option::Some.(Pair.{ a: av, b: bv }),
-                None => Option::None,
+        let (pair, done) = match a_opt {
+            Some(av) => {
+                let b_opt = &mut b.next();
+                match b_opt {
+                    Some(bv) => (Option::Some.(Pair.{ a: av, b: bv }), false),
+                    None => (Option::None, true),
+                }
             },
-            None => Option::None,
+            None => (Option::None, true),
         };
-        z = Zip.{ a, b, done: pair.is_none() };
+        z = Zip.{ a, b, done };
         pair
     }
 }
@@ -344,7 +347,7 @@ impl I {
     }
 
     /// This iterator's items paired with `other`'s, until either runs out.
-    forall J.
+    forall J, U where Iterator[J -> U].
     fn zip(self, other: J) -> Zip[I, J] {
         zip(self, other)
     }
@@ -367,7 +370,7 @@ impl I {
     }
 
     /// This iterator's items, then `other`'s.
-    forall J.
+    forall J where Iterator[J -> T].
     fn chain(self, other: J) -> Chain[I, J] {
         Chain.{ a: self, b: other, a_done: false }
     }

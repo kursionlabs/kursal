@@ -116,19 +116,20 @@ impl Join!['k, 'p, 'a, 'b] {
 }
 
 /// Evidence, for one read, that the capability of domain `'k` is lent to the
-/// reader: linear and zero-size, and only `core` makes or opens one, from a
-/// `Tag!` of the domain lent shared (`witness`). A reader asks a context for
-/// one (`Reads`), reads, and consumes it. Inside `core` it is also how a
-/// module that holds a token reads the domain's brand out of it, to build an
-/// object in that domain (`Str::from_raw_parts`); outside `core` a witness
-/// can be held but not opened.
+/// reader: linear and zero-size, and only `core` makes or opens one: from a
+/// `Tag!` of the domain lent shared (`Reads[Tag!]`), or for `'static`, whose
+/// bytes never change, from `()` (`Reads[()]`, in `core::str`). A reader asks
+/// a context for one (`Reads`), reads, and consumes it. Inside `core` it is
+/// also how a module reads the domain's brand out of a context, to build an
+/// object in that domain (`Str::from_raw_parts`, `Str::from_static`);
+/// outside `core` a witness can be held but not opened.
 ///
 /// A witness outlives nothing by itself: it is a plain value, and one kept
 /// past the lend it was made under stays a value of type `Witness!['k]`. That
 /// is harmless because of one rule, kept by every function in the library:
-/// NO FUNCTION TAKES A `Witness!` FROM ITS CALLER. Only `Tag!::witness` and
-/// the `Reads` instances return one, and each one made is consumed in the
-/// call that asked for it. A stale witness therefore authorizes nothing,
+/// NO FUNCTION TAKES A `Witness!` FROM ITS CALLER, apart from `dispose`
+/// below, which only ends one. Only the `Reads` instances return one, and
+/// each one made is consumed in the call that asked for it. A stale witness therefore authorizes nothing,
 /// since nothing accepts it, and code outside `core` cannot read the brand
 /// out of it either. A function that took a `Witness!` as proof of access
 /// would break the rule: the proof would outlive the access it stands for.
@@ -153,17 +154,10 @@ instance Disposable[Witness!['k] -> ()] {
     }
 }
 
-forall 'k, 'p.
-impl Tag!['k, 'p] {
-    /// Evidence that this token is lent for one read.
-    fn witness(&self) -> Witness!['k] {
-        Witness!.{ marker: self.marker }
-    }
-}
-
 /// A context that permits reading domain `'k` while it is lent shared: the
-/// `Exclusive!['k]` itself, any node of its tree, or a value holding
-/// one, such as an arena with its capability (`alloc::arena::Domain!`). Code
+/// `Exclusive!['k]` itself, any node of its tree, a value holding one, such
+/// as an arena with its capability (`alloc::arena::Domain!`), or `()` for
+/// `'static`. Code
 /// that only reads the domain takes `&cx: C` with `where Reads[C -> 'k]` and
 /// asks `cx` for a witness before each read (`Witness!`). Writing still needs
 /// the capability itself, through `Access`.
@@ -177,7 +171,7 @@ trait Reads {
 forall 'k, 'p.
 instance Reads[Tag!['k, 'p] -> 'k] {
     fn witness(&cx: Tag!['k, 'p]) -> Witness!['k] {
-        &cx.witness()
+        Witness!.{ marker: cx.marker }
     }
 }
 

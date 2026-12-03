@@ -1768,7 +1768,7 @@ class StdRuntimeTests(unittest.TestCase):
             let mut exists 'b. (tag, bytes, restore) = Buffer!::new().put("pq").open();
             let c = bytes.at(&tag, 0usize);
             let (p, n, m) = bytes.into_parts();
-            let text = unsafe Str::from_raw_parts(&mut tag, p, n);
+            let text = unsafe Str::from_raw_parts(&tag, p, n);
             let d = text.at(&tag, 1usize);
             let status = if a == 3u32 && b == 4u32 && c == b'p' && d == b'q' { MISS } else { 1 };
             restore.restore(tag).dispose();
@@ -1888,9 +1888,10 @@ class StdRuntimeTests(unittest.TestCase):
                 let mut store = Buffer!::new_zeroed(12usize);
                 let base = unsafe (unsafe &store.as_ptr() as *u32);
                 let mut array = unsafe Array!::from_parts(base, 3usize);
-                let old = &mut array.set(1usize, 7u32);
-                let missed = &mut array.set(3usize, 9u32);
-                let arrays = &array.at(1usize) == 7u32 && (&array.get(3usize)).is_none() && &array.len() == 3usize
+                let old = &mut array.replace(1usize, 7u32);
+                let missed = &mut array.replace(3usize, 9u32);
+                &mut array.set(2usize, 5u32);
+                let arrays = &array.at(1usize) == 7u32 && &array.at(2usize) == 5u32 && (&array.get(3usize)).is_none() && &array.len() == 3usize
                     && missed.is_err() && old.is_ok();
                 let (pb, pn) = array.into_parts();
                 store.dispose();
@@ -1963,6 +1964,21 @@ class StdRuntimeTests(unittest.TestCase):
                 let pair = Ord[(u32, u32), (u32, u32), ()]::cmp(&(), &(1u32, 5u32), &(1u32, 7u32));
                 let triple = Ord[(u32, u32, bool), (u32, u32, bool), ()]::cmp(&(), &(2u32, 3u32, true), &(2u32, 3u32, false));
                 if set && pair.is_lt() && triple.is_gt() { 0 } else { 1 }
+            }''')
+
+    def test_zip_leaves_the_longer_side_unread(self):
+        self.expect('''
+            use std::iter::{range, Iterator};
+            fn main() -> i32 {
+                let mut z = range(0usize, 2usize).zip(range(0usize, 10usize));
+                let mut pairs = 0usize;
+                for p in &mut z {
+                    pairs = pairs + 1usize;
+                }
+                let { a, b, done } = z;
+                let mut b = b;
+                let next = (&mut b.next()).unwrap_or(99usize);
+                if pairs == 2usize && next == 2usize { 0 } else { 1 }
             }''')
 
     def test_split_and_merge_round_trip(self):
