@@ -1181,8 +1181,8 @@ class StdRuntimeTests(unittest.TestCase):
             }''')
         self.assertEqual((result.stdout, result.stderr, result.returncode), ("abcd", "ABCD", 0))
 
-    def test_print_and_put_take_every_printable_type(self):
-        # Each instance of `Print`, printed to stdout by `print` and put into a buffer by `put`.
+    def test_print_and_put_take_every_formatted_type(self):
+        # Each type `Format` covers, printed to stdout by `print` and put into a buffer by `put`.
         self.expect('''
             use std::buffer::Buffer!;
             use std::fmt::Write;

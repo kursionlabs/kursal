@@ -2,7 +2,7 @@
 //!
 //! Process I/O over the POSIX `read`/`write`/`open`/`close`/`fstat` calls:
 //! printing to standard output (`print`) and standard error (`eprint`),
-//! any `Print` value: `print("done\n")`, `print(f"{n} files\n")`;
+//! any value that formats (`Format`): `print("done\n")`, `print(f"{n} files\n")`;
 //! the owning descriptor type `File!`; `Output!`, the one buffered writer,
 //! of standard output, standard error or a file (`File!::output`);
 //! `Input!`, the one buffered reader, of standard input (`stdin`) or a file
@@ -17,7 +17,7 @@ use core::mem::alloca;
 use core::ptr::offset;
 use core::cap::Read;
 use core::str::Str;
-use core::fmt::{Format, Print, Write};
+use core::fmt::{Format, Write};
 use core::option::{Option, Result};
 // The system calls: a read or write a signal interrupts is made again,
 // descriptors are opened close-on-exec, and a failure is an errno.
@@ -151,14 +151,6 @@ impl Error {
 forall W, C where Write[W].
 instance Format[Error, W, C] {
     fn format(&cx: C, &value: Error, out: W) -> W {
-        Print[Error, W]::print(value, out)
-    }
-}
-
-/// An error prints as it formats: `No such file or directory (error 2)`.
-forall W where Write[W].
-instance Print[Error, W] {
-    fn print(value: Error, out: W) -> W {
         out.put(value.message()).put(" (error ").put(value.errno).put(")")
     }
 }
@@ -204,15 +196,16 @@ unsafe fn write_all(fd: i32, ptr: *u8, len: usize) -> Result[(), Error] {
 // may write. Each writes through an `Output!` of its own, finished before
 // it returns, so what it prints is written by the time it returns.
 
-/// Prints `x` to standard output (`Print`): `print("done\n")`,
+/// Prints `x` to standard output, formatted (`Format`) and then disposed
+/// of as a writer's `put` does: `print("done\n")`,
 /// `print(f"{n} files\n")`. Returns an I/O error on failure.
-forall T where Print[T, Output!].
+forall T where Format[T, Output!, ()], Dispose[T -> ()].
 fn print(x: T) -> Result[(), Error] {
     stdout().put(x).dispose()
 }
 
 /// Prints `x` to standard error, as `print` does to standard output.
-forall T where Print[T, Output!].
+forall T where Format[T, Output!, ()], Dispose[T -> ()].
 fn eprint(x: T) -> Result[(), Error] {
     stderr().put(x).dispose()
 }
