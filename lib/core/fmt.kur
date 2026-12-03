@@ -1,4 +1,4 @@
-//! The writer protocol and the printing and formatting traits.
+//! The writer protocol and the formatting trait.
 // core::fmt -- the writer protocol and formatting.
 //
 // Allocator-free: everything here works with any writer. `alloc::fmt`
@@ -18,9 +18,9 @@
 // and the writer and every threaded input always come back.
 //
 // Every writer has three methods beside the protocol (a blanket impl):
-// `out.put(x)` prints `x` through `Print[T, W]`, which uses `x` up, and
-// `out.write(&cx, text)` copies the bytes of text `cx` can read, and
-// `out.write_array(&bytes)` those of a lent byte array:
+// `out.put(x)` formats `x` (`Format`, under the context `()`) and then
+// disposes of it, `out.write(&cx, text)` copies the bytes of text `cx` can
+// read, and `out.write_array(&bytes)` those of a lent byte array:
 //
 //     Buffer!::new().put("line ").put(n).put(": ").write(&cx, text)
 //
@@ -58,6 +58,7 @@ use package as core;
 
 use core::dtoa::{Decimal, shortest};
 use core::cap::Read;
+use core::dispose::Dispose;
 use core::array::Array!;
 use core::option::Option;
 use core::str::Str;
@@ -80,11 +81,14 @@ trait Write {
 /// copy in the bytes of any view it can read.
 forall W where Write[W].
 impl W {
-    /// Prints `x` into the writer (`Print`), using `x` up:
-    /// `Buffer!::new().put("line ").put(n)`.
-    forall T where Print[T, W].
+    /// Formats `x` into the writer (`Format`, under the context `()`), then
+    /// disposes of it: `Buffer!::new().put("line ").put(n)`. An owned value,
+    /// such as a `Buffer!`, is freed after it is written.
+    forall T where Format[T, W, ()], Dispose[T -> ()].
     fn put(self, x: T) -> W {
-        Print[T, W]::print(x, self)
+        let out = Format[T, W, ()]::format(&(), &x, self);
+        Dispose[T -> ()]::dispose(x);
+        out
     }
 
     /// Writes the bytes of text, read through a context that may read its
@@ -348,130 +352,6 @@ instance Format[f32, W, C] {
 forall W, C where Write[W].
 instance Format[bool, W, C] {
     fn format(&cx: C, &value: bool, out: W) -> W {
-        Write[W]::write_static(out, if value { "true" } else { "false" })
-    }
-}
-
-/// A value that can be printed into a writer `W`; printing uses it up.
-///
-/// `out.put(x)` prints through it, as does `std::io::print(x)`. Unlike
-/// `Format`, which an f-string's `{x}` goes through and which only reads its
-/// value, it takes the value, so it can take an owned one, a `Buffer!`, and
-/// free it.
-forall T, W.
-trait Print {
-    /// Writes `value` to `out`.
-    fn print(value: T, out: W) -> W;
-}
-
-/// `'static` text, such as a literal, prints as its bytes.
-forall W where Write[W].
-instance Print[Str['static], W] {
-    fn print(value: Str['static], out: W) -> W {
-        Write[W]::write_static(out, value)
-    }
-}
-
-/// A `u8` prints as its decimal digits.
-forall W where Write[W].
-instance Print[u8, W] {
-    fn print(value: u8, out: W) -> W {
-        write_u64(out, (value as u64))
-    }
-}
-
-/// A `u16` prints as its decimal digits.
-forall W where Write[W].
-instance Print[u16, W] {
-    fn print(value: u16, out: W) -> W {
-        write_u64(out, (value as u64))
-    }
-}
-
-/// A `u32` prints as its decimal digits.
-forall W where Write[W].
-instance Print[u32, W] {
-    fn print(value: u32, out: W) -> W {
-        write_u64(out, (value as u64))
-    }
-}
-
-/// A `u64` prints as its decimal digits.
-forall W where Write[W].
-instance Print[u64, W] {
-    fn print(value: u64, out: W) -> W {
-        write_u64(out, value)
-    }
-}
-
-/// A `usize` prints as its decimal digits.
-forall W where Write[W].
-instance Print[usize, W] {
-    fn print(value: usize, out: W) -> W {
-        write_u64(out, (value as u64))
-    }
-}
-
-/// An `i8` prints as its decimal digits, after `-` when negative.
-forall W where Write[W].
-instance Print[i8, W] {
-    fn print(value: i8, out: W) -> W {
-        write_i64(out, (value as i64))
-    }
-}
-
-/// An `i16` prints as its decimal digits, after `-` when negative.
-forall W where Write[W].
-instance Print[i16, W] {
-    fn print(value: i16, out: W) -> W {
-        write_i64(out, (value as i64))
-    }
-}
-
-/// An `i32` prints as its decimal digits, after `-` when negative.
-forall W where Write[W].
-instance Print[i32, W] {
-    fn print(value: i32, out: W) -> W {
-        write_i64(out, (value as i64))
-    }
-}
-
-/// An `i64` prints as its decimal digits, after `-` when negative.
-forall W where Write[W].
-instance Print[i64, W] {
-    fn print(value: i64, out: W) -> W {
-        write_i64(out, value)
-    }
-}
-
-/// An `isize` prints as its decimal digits, after `-` when negative.
-forall W where Write[W].
-instance Print[isize, W] {
-    fn print(value: isize, out: W) -> W {
-        write_i64(out, (value as i64))
-    }
-}
-
-/// An `f32` prints as the shortest decimal that reads back as it (`write_f32`).
-forall W where Write[W].
-instance Print[f32, W] {
-    fn print(value: f32, out: W) -> W {
-        write_f32(out, value)
-    }
-}
-
-/// An `f64` prints as the shortest decimal that reads back as it (`write_f64`).
-forall W where Write[W].
-instance Print[f64, W] {
-    fn print(value: f64, out: W) -> W {
-        write_f64(out, value)
-    }
-}
-
-/// A `bool` prints as `true` or `false`.
-forall W where Write[W].
-instance Print[bool, W] {
-    fn print(value: bool, out: W) -> W {
         Write[W]::write_static(out, if value { "true" } else { "false" })
     }
 }
