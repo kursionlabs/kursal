@@ -17,8 +17,13 @@ intptr_t kur_libc_fs_write(int32_t fd, const uint8_t *buf, uintptr_t len);
 int32_t kur_libc_fs_close(int32_t fd);
 int32_t kur_libc_fs_regular_size(int32_t fd, uint64_t *size);
 intptr_t kur_libc_fs_size_hint(int32_t fd);
-int32_t kur_libc_stdin_claim(void);
-void kur_libc_stdin_release(void);
+void kur_libc_stream_lock(int32_t which);
+void kur_libc_stream_unlock(int32_t which);
+int32_t kur_libc_stream_write(int32_t which, const uint8_t *buf, uintptr_t len);
+int32_t kur_libc_stream_write_byte(int32_t which, uint8_t byte);
+int32_t kur_libc_stream_flush(int32_t which);
+intptr_t kur_libc_stdin_read_line(uint8_t *buf, uintptr_t len);
+intptr_t kur_libc_stdin_read(uint8_t *buf, uintptr_t len);
 
 /* fs.c */
 int32_t kur_libc_fs_error(void);

@@ -18,15 +18,15 @@ LOWER_ERRORS: tuple[tuple[str | dict[str, str], str], ...] = (
     ("exposed enum L { R, A, G }\nfn f(l: L) -> u32 { match l { R => 1u32, G => 2u32 } }\n",
      "2:21: a match must cover every enum variant; it misses A"),
     # `{x}` hands its value to `Format::format` and drops the copy it gets back.
-    ("use std::buffer::Buffer!;\nuse std::io::print;\nfn main() {\n"
-     "    let name = Buffer!::new();\n    print(f\"hi {name}\\n\");\n}\n",
-     "5:17: {name} in an f-string drops a linear value; lend it with {&name}"),
-    ("use std::buffer::Buffer!;\nuse std::io::print;\nstruct P! { b: Buffer! }\nfn main() {\n"
-     "    let p = P!.{ b: Buffer!::new() };\n    print(f\"hi {p.b}\\n\");\n}\n",
-     "6:17: {p.b} in an f-string drops a linear value; lend it with {&p.b}"),
-    ("use std::buffer::Buffer!;\nuse std::io::print;\nfn main() {\n"
-     "    print(f\"hi {Buffer!::new()}\\n\");\n}\n",
-     "4:17: a value in an f-string is formatted and dropped, and this one is linear; bind it to a let and lend that"),
+    ("use std::buffer::Buffer!;\nuse std::io::stdout;\nfn main() {\n"
+     "    let name = Buffer!::new();\n    f\"hi {name}\\n\".write(stdout()).dispose();\n}\n",
+     "5:11: {name} in an f-string drops a linear value; lend it with {&name}"),
+    ("use std::buffer::Buffer!;\nuse std::io::stdout;\nstruct P! { b: Buffer! }\nfn main() {\n"
+     "    let p = P!.{ b: Buffer!::new() };\n    f\"hi {p.b}\\n\".write(stdout()).dispose();\n}\n",
+     "6:11: {p.b} in an f-string drops a linear value; lend it with {&p.b}"),
+    ("use std::buffer::Buffer!;\nuse std::io::stdout;\nfn main() {\n"
+     "    f\"hi {Buffer!::new()}\\n\".write(stdout()).dispose();\n}\n",
+     "4:11: a value in an f-string is formatted and dropped, and this one is linear; bind it to a let and lend that"),
     # A place parameter lent shared is only read: nothing is moved out of it.
     ("exposed struct H! { n: u32 }\nexposed struct B! { h: H!, k: u32 }\n"
      "fn f(&b: B!) -> u32 { let { h, k } = b; let { n } = h; n + k }\n",

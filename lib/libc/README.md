@@ -10,7 +10,7 @@ freestanding kernels.
 
 | C file | Module | For |
 |---|---|---|
-| `io.c` | `libc::io` | `std::io`: descriptors read, written, opened and closed, the claim on standard input, an errno's description and kind |
+| `io.c` | `libc::io` | `std::io`: descriptors read, written, opened and closed, the standard streams through C's `stdin`/`stdout`/`stderr`, an errno's description and kind |
 | `fs.c` | `libc::fs` | `std::fs`: what a path names, directories, removing, renaming, canonicalizing, and freeing the strings C hands back |
 | `env.c` | `libc::env` | `std::env`: a variable's value |
 | `process.c` | `libc::process` | `std::process`: starting, waiting for, signalling and reading other programs; counting processors; ending this process |
@@ -65,11 +65,18 @@ are written in Kursal code.
 
 `kur_libc_fs_size_hint` is what `Input!::read_to_end` sizes its buffer by,
 for a file: a regular file's size, 0 for a pipe, device or socket, which
-are read until they end, EISDIR for a directory. `kur_libc_stdin_claim` and
-`kur_libc_stdin_release` set and clear one process-wide flag, so that one
-reader of standard input at a time (a `std::io::Input!`, from `stdin` until
-its `read_to_end` or `finish`) holds it, and none skips the bytes another
-has read ahead.
+are read until they end, EISDIR for a directory.
+
+The standard streams go through C's `FILE`s, whose buffers are the only
+ones: `kur_libc_stream_write`, `_write_byte` and `_flush` write standard
+output (1) or error (2), and `kur_libc_stdin_read_line` and `_read` read
+standard input, so every `std::io::Input!` of it, and any C code reading
+`stdin`, see its bytes in order. A stdio failure is its errno, EIO when the
+C library set none, with the stream's sticky error cleared.
+`kur_libc_stream_lock` and `_unlock` are C's `flockfile` and `funlockfile`,
+which `std::io` holds for an `Output!`'s life. `start.c` gives standard
+output a static buffer, so printing allocates nothing, and leaves standard
+error unbuffered; `std::io` flushes at the end of every print and `Output!`.
 
 ## `fs.c`
 

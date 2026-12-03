@@ -121,8 +121,10 @@ compiler, and [`compiler/README.md`](compiler/README.md) for the compiler and it
 
 ## Standard library
 
-Text goes out through writers (`std::fmt::Write`): `print("done\n")` and `print(f"{n} files\n")`
-print to standard output, `eprint` to standard error; `out.put(x)` prints a literal, a number, a
+Text goes out through writers (`std::fmt::Write`): `print("done\n")` prints literal text to
+standard output and `eprint` to standard error, allocating nothing; an f-string is written where it
+stands, into a writer, `f"{n} files\n".write(stdout())`. `stdout()` and `stderr()` write through the
+C library's buffers. `out.put(x)` formats a literal, a number, a
 `bool` or a `Buffer!` into any writer, a `Buffer!` or `stdout()` among them, and
 `out.write(&mut cx, bytes)` copies the bytes of a view read through the capability `cx` lends.
 
