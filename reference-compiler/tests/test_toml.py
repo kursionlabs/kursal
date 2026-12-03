@@ -28,7 +28,7 @@ MANIFEST = '[package]\nname="t"\nkind="executable"\nentry="package::main"\nsourc
 DECODER = r'''
 use std::arena::Domain!;
 use std::buffer::Buffer!;
-use std::fmt::Writer;
+use std::fmt::Write;
 use std::collections::arena_map::ArenaMap;
 use std::io::{print, stdin};
 use std::option::{Option, Result};

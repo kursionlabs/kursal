@@ -376,7 +376,7 @@ class For(Inferred):
     iterator: Expr
     body: Block
     pos: Optional[Position] = None
-    # Inference -> lowering: item binding, next() result type, and explicit Iterator call.
+    # Inference -> lowering: item binding, next() result type, and explicit Iterate call.
     binder: int = field(init=False, repr=False, compare=False)
     option: C.Type = field(init=False, repr=False, compare=False)
     next_call: TraitCall = field(init=False, repr=False, compare=False)

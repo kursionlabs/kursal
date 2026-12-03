@@ -4,7 +4,7 @@
 // Allocator-free: everything here works with any writer. `alloc::fmt`
 // re-exports it and adds what needs `Buffer!`.
 //
-// `Writer[W]` is the output protocol: write one byte, a whole
+// `Write[W]` is the output protocol: write one byte, a whole
 // `Str['static]`, or raw bytes. Reading `'static` text needs no capability
 // argument (`core::str` reads it through `&()`), so a bulk write of one can live in
 // the trait itself and lets a writer copy literal segments in one step.
@@ -13,12 +13,12 @@
 //
 // Writers use sticky errors. A writer that can fail records its first
 // failure and ignores every later write; its own `finish` reports the
-// failure together with the underlying resource. Neither `Writer` nor
+// failure together with the underlying resource. Neither `Write` nor
 // `Format` carries an error type, so an f-string never has to infer one,
 // and the writer and every threaded input always come back.
 //
 // Every writer has three methods beside the protocol (a blanket impl):
-// `out.put(x)` prints `x` through `Printable[T, W]`, which uses `x` up, and
+// `out.put(x)` prints `x` through `Print[T, W]`, which uses `x` up, and
 // `out.write(&cx, text)` copies the bytes of text `cx` can read, and
 // `out.write_array(&bytes)` those of a lent byte array:
 //
@@ -28,7 +28,7 @@
 // what it points to through a context `C` lent shared: formatting reads the
 // value where it is and does not consume it. The compiler expands `f"..."` into these
 // calls -- literal segments, and `{x}` of type `Str['static]`, through
-// `Writer::write_static`, every other `{x}` through `Format::format` -- so
+// `Write::write_static`, every other `{x}` through `Format::format` -- so
 // instances are written once, generically over the writer, and work with
 // every writer.
 //
@@ -57,7 +57,7 @@
 use package as core;
 
 use core::dtoa::{Decimal, shortest};
-use core::cap::Reads;
+use core::cap::Read;
 use core::array::Array!;
 use core::option::Option;
 use core::str::Str;
@@ -65,7 +65,7 @@ use core::str::Str;
 /// A destination for bytes: the output protocol that f-strings and `Format`
 /// write to.
 forall Self.
-trait Writer {
+trait Write {
     /// Writes one byte.
     fn write_byte(self: Self, byte: u8) -> Self;
     /// Writes the bytes of `'static` text, such as a literal.
@@ -78,23 +78,23 @@ trait Writer {
 
 /// What every writer can do with the protocol: print a value into it, and
 /// copy in the bytes of any view it can read.
-forall W where Writer[W].
+forall W where Write[W].
 impl W {
-    /// Prints `x` into the writer (`Printable`), using `x` up:
+    /// Prints `x` into the writer (`Print`), using `x` up:
     /// `Buffer!::new().put("line ").put(n)`.
-    forall T where Printable[T, W].
+    forall T where Print[T, W].
     fn put(self, x: T) -> W {
-        Printable[T, W]::print(x, self)
+        Print[T, W]::print(x, self)
     }
 
     /// Writes the bytes of text, read through a context that may read its
     /// domain, in one bulk write. Never consumes the text itself.
-    forall C, 'k where Reads[C -> 'k].
+    forall C, 'k where Read[C -> 'k].
     fn write(self, &cx: C, text: Str['k]) -> W {
-        let witness = Reads[C -> 'k]::witness(&cx);
+        let witness = Read[C -> 'k]::witness(&cx);
         let (ptr, len) = text.into_parts();
         // The text's bytes are readable under the witness for the call.
-        let out = unsafe Writer[W]::write_raw(self, ptr, len);
+        let out = unsafe Write[W]::write_raw(self, ptr, len);
         let { marker } = witness;
         out
     }
@@ -103,12 +103,12 @@ impl W {
     fn write_array(self, &bytes: Array![u8]) -> W {
         let (ptr, len) = &bytes.raw_parts();
         // The array is lent for the call, so its bytes are readable.
-        unsafe Writer[W]::write_raw(self, ptr, len)
+        unsafe Write[W]::write_raw(self, ptr, len)
     }
 }
 
 /// Writes the decimal digits of `n`, most significant first.
-forall W where Writer[W].
+forall W where Write[W].
 fn write_u64(out: W, n: u64) -> W {
     let ten = 10u64;
     let rest = n / ten;
@@ -118,14 +118,14 @@ fn write_u64(out: W, n: u64) -> W {
         out
     };
     let digit = ((n % ten) as u8) + b'0';
-    Writer[W]::write_byte(o, digit)
+    Write[W]::write_byte(o, digit)
 }
 
 /// Writes the decimal digits of `n`, after a `-` when it is negative.
-forall W where Writer[W].
+forall W where Write[W].
 fn write_i64(out: W, n: i64) -> W {
     if n < 0i64 {
-        let o = Writer[W]::write_byte(out, 45u8);
+        let o = Write[W]::write_byte(out, 45u8);
         // Two's-complement negation in `u64`, so `i64::MIN` has a magnitude.
         let magnitude = 0u64 - (n as u64);
         write_u64(o, magnitude)
@@ -137,20 +137,20 @@ fn write_i64(out: W, n: i64) -> W {
 /// Writes `x` as the shortest decimal that reads back as it (see
 /// "Floats" in the module notes): `2.5`, `0.1`, `100`, `1e21`, `5e-324`,
 /// `-0`, `inf`, `-inf`, `NaN`.
-forall W where Writer[W].
+forall W where Write[W].
 fn write_f64(out: W, x: f64) -> W {
     if x.is_nan() {
-        return Writer[W]::write_static(out, "NaN");
+        return Write[W]::write_static(out, "NaN");
     }
     let bits = x.to_bits();
-    let o = if x.is_sign_negative() { Writer[W]::write_byte(out, b'-') } else { out };
+    let o = if x.is_sign_negative() { Write[W]::write_byte(out, b'-') } else { out };
     let biased = (bits >> 52u64) & 2047u64;
     let fraction = bits & 4503599627370495u64;
     if biased == 2047u64 {
-        return Writer[W]::write_static(o, "inf");
+        return Write[W]::write_static(o, "inf");
     }
     if biased == 0u64 && fraction == 0u64 {
-        return Writer[W]::write_byte(o, b'0');
+        return Write[W]::write_byte(o, b'0');
     }
     let decimal = if biased == 0u64 {
         shortest(fraction, -1074i32, false)
@@ -163,20 +163,20 @@ fn write_f64(out: W, x: f64) -> W {
 
 /// Writes `x` as the shortest decimal that reads back as it as an `f32`,
 /// as `write_f64` does for an `f64`: `0.1f32` is `0.1`.
-forall W where Writer[W].
+forall W where Write[W].
 fn write_f32(out: W, x: f32) -> W {
     if x.is_nan() {
-        return Writer[W]::write_static(out, "NaN");
+        return Write[W]::write_static(out, "NaN");
     }
     let bits = x.to_bits();
-    let o = if x.is_sign_negative() { Writer[W]::write_byte(out, b'-') } else { out };
+    let o = if x.is_sign_negative() { Write[W]::write_byte(out, b'-') } else { out };
     let biased = (bits >> 23u32) & 255u32;
     let fraction = (bits & 8388607u32) as u64;
     if biased == 255u32 {
-        return Writer[W]::write_static(o, "inf");
+        return Write[W]::write_static(o, "inf");
     }
     if biased == 0u32 && fraction == 0u64 {
-        return Writer[W]::write_byte(o, b'0');
+        return Write[W]::write_byte(o, b'0');
     }
     let decimal = if biased == 0u32 {
         shortest(fraction, -149i32, false)
@@ -189,7 +189,7 @@ fn write_f32(out: W, x: f32) -> W {
 /// A positive decimal laid out as ECMAScript's `Number::toString` does: an
 /// integer of at most 21 digits in full, a number from 10^-6 on positionally,
 /// anything else as `d.ddde±x`.
-forall W where Writer[W].
+forall W where Write[W].
 fn write_decimal(out: W, decimal: Decimal) -> W {
     let { digits, count, point } = decimal;
     let n = count as i32;
@@ -198,19 +198,19 @@ fn write_decimal(out: W, decimal: Decimal) -> W {
         write_zeros(o, (point - n) as u32)
     } else if 0i32 < point && point <= 21i32 {
         let o = write_digits(out, digits, count, 0u32, point as u32);
-        write_digits(Writer[W]::write_byte(o, b'.'), digits, count, point as u32, count)
+        write_digits(Write[W]::write_byte(o, b'.'), digits, count, point as u32, count)
     } else if -6i32 < point && point <= 0i32 {
-        let o = write_zeros(Writer[W]::write_static(out, "0."), (0i32 - point) as u32);
+        let o = write_zeros(Write[W]::write_static(out, "0."), (0i32 - point) as u32);
         write_digits(o, digits, count, 0u32, count)
     } else {
         let o = write_digits(out, digits, count, 0u32, 1u32);
-        let o = if count > 1u32 { write_digits(Writer[W]::write_byte(o, b'.'), digits, count, 1u32, count) } else { o };
-        write_i64(Writer[W]::write_byte(o, b'e'), ((point - 1i32) as i64))
+        let o = if count > 1u32 { write_digits(Write[W]::write_byte(o, b'.'), digits, count, 1u32, count) } else { o };
+        write_i64(Write[W]::write_byte(o, b'e'), ((point - 1i32) as i64))
     }
 }
 
 /// Writes the digits `from` to `to` of the `count` decimal digits of `digits`, most significant first.
-forall W where Writer[W].
+forall W where Write[W].
 fn write_digits(out: W, digits: u64, count: u32, from: u32, to: u32) -> W {
     let mut o = out;
     let mut i = from;
@@ -221,19 +221,19 @@ fn write_digits(out: W, digits: u64, count: u32, from: u32, to: u32) -> W {
             unit = unit * 10u64;
             j = j + 1u32;
         }
-        o = Writer[W]::write_byte(o, (((digits / unit) % 10u64) as u8) + b'0');
+        o = Write[W]::write_byte(o, (((digits / unit) % 10u64) as u8) + b'0');
         i = i + 1u32;
     }
     o
 }
 
 /// Writes `n` zeros.
-forall W where Writer[W].
+forall W where Write[W].
 fn write_zeros(out: W, n: u32) -> W {
     let mut o = out;
     let mut i = 0u32;
     while i < n {
-        o = Writer[W]::write_byte(o, b'0');
+        o = Write[W]::write_byte(o, b'0');
         i = i + 1u32;
     }
     o
@@ -249,7 +249,7 @@ trait Format {
 }
 
 /// A `u8` formats as its decimal digits.
-forall W, C where Writer[W].
+forall W, C where Write[W].
 instance Format[u8, W, C] {
     fn format(&cx: C, &value: u8, out: W) -> W {
         write_u64(out, (value as u64))
@@ -257,7 +257,7 @@ instance Format[u8, W, C] {
 }
 
 /// A `u16` formats as its decimal digits.
-forall W, C where Writer[W].
+forall W, C where Write[W].
 instance Format[u16, W, C] {
     fn format(&cx: C, &value: u16, out: W) -> W {
         write_u64(out, (value as u64))
@@ -265,7 +265,7 @@ instance Format[u16, W, C] {
 }
 
 /// A `u32` formats as its decimal digits.
-forall W, C where Writer[W].
+forall W, C where Write[W].
 instance Format[u32, W, C] {
     fn format(&cx: C, &value: u32, out: W) -> W {
         write_u64(out, (value as u64))
@@ -273,7 +273,7 @@ instance Format[u32, W, C] {
 }
 
 /// A `u64` formats as its decimal digits.
-forall W, C where Writer[W].
+forall W, C where Write[W].
 instance Format[u64, W, C] {
     fn format(&cx: C, &value: u64, out: W) -> W {
         write_u64(out, value)
@@ -281,7 +281,7 @@ instance Format[u64, W, C] {
 }
 
 /// A `usize` formats as its decimal digits.
-forall W, C where Writer[W].
+forall W, C where Write[W].
 instance Format[usize, W, C] {
     fn format(&cx: C, &value: usize, out: W) -> W {
         write_u64(out, (value as u64))
@@ -289,7 +289,7 @@ instance Format[usize, W, C] {
 }
 
 /// A `i8` formats as its decimal digits, after `-` when negative.
-forall W, C where Writer[W].
+forall W, C where Write[W].
 instance Format[i8, W, C] {
     fn format(&cx: C, &value: i8, out: W) -> W {
         write_i64(out, (value as i64))
@@ -297,7 +297,7 @@ instance Format[i8, W, C] {
 }
 
 /// A `i16` formats as its decimal digits, after `-` when negative.
-forall W, C where Writer[W].
+forall W, C where Write[W].
 instance Format[i16, W, C] {
     fn format(&cx: C, &value: i16, out: W) -> W {
         write_i64(out, (value as i64))
@@ -305,7 +305,7 @@ instance Format[i16, W, C] {
 }
 
 /// A `i32` formats as its decimal digits, after `-` when negative.
-forall W, C where Writer[W].
+forall W, C where Write[W].
 instance Format[i32, W, C] {
     fn format(&cx: C, &value: i32, out: W) -> W {
         write_i64(out, (value as i64))
@@ -313,7 +313,7 @@ instance Format[i32, W, C] {
 }
 
 /// A `i64` formats as its decimal digits, after `-` when negative.
-forall W, C where Writer[W].
+forall W, C where Write[W].
 instance Format[i64, W, C] {
     fn format(&cx: C, &value: i64, out: W) -> W {
         write_i64(out, value)
@@ -321,7 +321,7 @@ instance Format[i64, W, C] {
 }
 
 /// A `isize` formats as its decimal digits, after `-` when negative.
-forall W, C where Writer[W].
+forall W, C where Write[W].
 instance Format[isize, W, C] {
     fn format(&cx: C, &value: isize, out: W) -> W {
         write_i64(out, (value as i64))
@@ -329,7 +329,7 @@ instance Format[isize, W, C] {
 }
 
 /// An `f64` formats as the shortest decimal that reads back as it (`write_f64`).
-forall W, C where Writer[W].
+forall W, C where Write[W].
 instance Format[f64, W, C] {
     fn format(&cx: C, &value: f64, out: W) -> W {
         write_f64(out, value)
@@ -337,7 +337,7 @@ instance Format[f64, W, C] {
 }
 
 /// An `f32` formats as the shortest decimal that reads back as it (`write_f32`).
-forall W, C where Writer[W].
+forall W, C where Write[W].
 instance Format[f32, W, C] {
     fn format(&cx: C, &value: f32, out: W) -> W {
         write_f32(out, value)
@@ -345,10 +345,10 @@ instance Format[f32, W, C] {
 }
 
 /// A `bool` formats as `true` or `false`.
-forall W, C where Writer[W].
+forall W, C where Write[W].
 instance Format[bool, W, C] {
     fn format(&cx: C, &value: bool, out: W) -> W {
-        Writer[W]::write_static(out, if value { "true" } else { "false" })
+        Write[W]::write_static(out, if value { "true" } else { "false" })
     }
 }
 
@@ -359,127 +359,127 @@ instance Format[bool, W, C] {
 /// value, it takes the value, so it can take an owned one, a `Buffer!`, and
 /// free it.
 forall T, W.
-trait Printable {
+trait Print {
     /// Writes `value` to `out`.
     fn print(value: T, out: W) -> W;
 }
 
 /// `'static` text, such as a literal, prints as its bytes.
-forall W where Writer[W].
-instance Printable[Str['static], W] {
+forall W where Write[W].
+instance Print[Str['static], W] {
     fn print(value: Str['static], out: W) -> W {
-        Writer[W]::write_static(out, value)
+        Write[W]::write_static(out, value)
     }
 }
 
 /// A `u8` prints as its decimal digits.
-forall W where Writer[W].
-instance Printable[u8, W] {
+forall W where Write[W].
+instance Print[u8, W] {
     fn print(value: u8, out: W) -> W {
         write_u64(out, (value as u64))
     }
 }
 
 /// A `u16` prints as its decimal digits.
-forall W where Writer[W].
-instance Printable[u16, W] {
+forall W where Write[W].
+instance Print[u16, W] {
     fn print(value: u16, out: W) -> W {
         write_u64(out, (value as u64))
     }
 }
 
 /// A `u32` prints as its decimal digits.
-forall W where Writer[W].
-instance Printable[u32, W] {
+forall W where Write[W].
+instance Print[u32, W] {
     fn print(value: u32, out: W) -> W {
         write_u64(out, (value as u64))
     }
 }
 
 /// A `u64` prints as its decimal digits.
-forall W where Writer[W].
-instance Printable[u64, W] {
+forall W where Write[W].
+instance Print[u64, W] {
     fn print(value: u64, out: W) -> W {
         write_u64(out, value)
     }
 }
 
 /// A `usize` prints as its decimal digits.
-forall W where Writer[W].
-instance Printable[usize, W] {
+forall W where Write[W].
+instance Print[usize, W] {
     fn print(value: usize, out: W) -> W {
         write_u64(out, (value as u64))
     }
 }
 
 /// An `i8` prints as its decimal digits, after `-` when negative.
-forall W where Writer[W].
-instance Printable[i8, W] {
+forall W where Write[W].
+instance Print[i8, W] {
     fn print(value: i8, out: W) -> W {
         write_i64(out, (value as i64))
     }
 }
 
 /// An `i16` prints as its decimal digits, after `-` when negative.
-forall W where Writer[W].
-instance Printable[i16, W] {
+forall W where Write[W].
+instance Print[i16, W] {
     fn print(value: i16, out: W) -> W {
         write_i64(out, (value as i64))
     }
 }
 
 /// An `i32` prints as its decimal digits, after `-` when negative.
-forall W where Writer[W].
-instance Printable[i32, W] {
+forall W where Write[W].
+instance Print[i32, W] {
     fn print(value: i32, out: W) -> W {
         write_i64(out, (value as i64))
     }
 }
 
 /// An `i64` prints as its decimal digits, after `-` when negative.
-forall W where Writer[W].
-instance Printable[i64, W] {
+forall W where Write[W].
+instance Print[i64, W] {
     fn print(value: i64, out: W) -> W {
         write_i64(out, value)
     }
 }
 
 /// An `isize` prints as its decimal digits, after `-` when negative.
-forall W where Writer[W].
-instance Printable[isize, W] {
+forall W where Write[W].
+instance Print[isize, W] {
     fn print(value: isize, out: W) -> W {
         write_i64(out, (value as i64))
     }
 }
 
 /// An `f32` prints as the shortest decimal that reads back as it (`write_f32`).
-forall W where Writer[W].
-instance Printable[f32, W] {
+forall W where Write[W].
+instance Print[f32, W] {
     fn print(value: f32, out: W) -> W {
         write_f32(out, value)
     }
 }
 
 /// An `f64` prints as the shortest decimal that reads back as it (`write_f64`).
-forall W where Writer[W].
-instance Printable[f64, W] {
+forall W where Write[W].
+instance Print[f64, W] {
     fn print(value: f64, out: W) -> W {
         write_f64(out, value)
     }
 }
 
 /// A `bool` prints as `true` or `false`.
-forall W where Writer[W].
-instance Printable[bool, W] {
+forall W where Write[W].
+instance Print[bool, W] {
     fn print(value: bool, out: W) -> W {
-        Writer[W]::write_static(out, if value { "true" } else { "false" })
+        Write[W]::write_static(out, if value { "true" } else { "false" })
     }
 }
 
 /// Text formats as its bytes, read through the context:
 /// `f"{name}".write(&cx, out)` with `name: Str['k]`. A `Str['static]` in an
 /// f-string is written directly, as literal text is.
-forall W, C, 't where Writer[W], Reads[C -> 't].
+forall W, C, 't where Write[W], Read[C -> 't].
 instance Format[Str['t], W, C] {
     fn format(&cx: C, &value: Str['t], out: W) -> W {
         out.write(&cx, value)
@@ -499,7 +499,7 @@ impl CountingWriter {
 }
 
 /// Each write adds its length to the count.
-instance Writer[CountingWriter] {
+instance Write[CountingWriter] {
     fn write_byte(self: CountingWriter, byte: u8) -> CountingWriter {
         let { count } = self;
         CountingWriter.{ count: count + 1usize }
@@ -508,7 +508,7 @@ instance Writer[CountingWriter] {
         let { count } = self;
         CountingWriter.{ count: count + bytes.len() }
     }
-    /// Caller: as for `Writer::write_raw`, `ptr[0..len)` is readable for the
+    /// Caller: as for `Write::write_raw`, `ptr[0..len)` is readable for the
     /// whole call.
     unsafe fn write_raw(self: CountingWriter, ptr: *u8, len: usize) -> CountingWriter {
         let { count } = self;

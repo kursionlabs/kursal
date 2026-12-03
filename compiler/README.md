@@ -111,7 +111,7 @@ exposed struct Domain! {
 ```
 
 It lends both to the standard library: every arena structure takes the context by place, `&mut cx`,
-bounded by `core::cap::Access` where it reads or writes the domain and by `alloc::arena::Allocate`
+bounded by `core::cap::Mutate` where it reads or writes the domain and by `alloc::arena::Allocate`
 where it allocates there, so `&mut cx` is all a call needs. Every value of the storage is a `Copy` view
 branded `'k`:
 
@@ -202,10 +202,10 @@ The checker clears these facts when the roots or kinds maps change.
 ### Text being built
 
 Text is built in the standard library's linear `Buffer!`, on the heap, threaded by value through
-a chain of writes, the methods every writer has (`std::fmt::Writer`, which a module imports to
+a chain of writes, the methods every writer has (`std::fmt::Write`, which a module imports to
 find them): `Buffer!::new().put("(").write(&cx, t).put(n)`. `put` prints a literal, a number, a
 `bool` or another buffer, which it frees; `write` copies text, read under a context that may read
-its domain (`Reads[Domain!['k] -> 'k]`), `write_array` a lent byte array, and `write_byte` one byte. Where the
+its domain (`Read[Domain!['k] -> 'k]`), `write_array` a lent byte array, and `write_byte` one byte. Where the
 pieces read better as a sentence, an f-string writes them:
 `f"{line}:{col}: {message}".write(&cx, Buffer!::new())`. Text that must outlive the builder ends
 in the arena through `Buffer!::save`,
@@ -951,12 +951,12 @@ These are the places where Kursal differs from what one might expect.
 - **Method lookup sees what the caller sees.** `x.name()` looks for `name` among the methods of
   `x`'s type, and otherwise among the single-parameter traits visible in the calling module
   (declared there, imported by name or glob, or re-exported to it), and the methods of blanket impls
-  (`forall I where Iterator[I -> T]. impl I`) whose bounding traits are visible there and whose
-  package is the caller's or one it depends on, directly or not. Import the trait (`use std::iter::Iterator;`)
+  (`forall I where Iterate[I -> T]. impl I`) whose bounding traits are visible there and whose
+  package is the caller's or one it depends on, directly or not. Import the trait (`use std::iter::Iterate;`)
   to call its methods with a dot; two visible traits sharing a method name make such calls ambiguous,
   and are called as `Trait::method(x)`, which works whether or not the trait is imported. Calling
   the standard library's iterator adapters (`range(0, n).map(...)`) needs `core` as a direct
-  dependency and `Iterator` imported.
+  dependency and `Iterate` imported.
 - **No indexing operator.** `a[i]` is not an expression; `[` after a name starts type arguments. Use
   an `ArenaVec` and `at`.
 - **No nested patterns.** A match case binds names: `Option::Some(x) =>`, never
@@ -1165,11 +1165,11 @@ These are the places where Kursal differs from what one might expect.
   Buffer! belongs in the package that declares it`), so no package adds a method that could clash
   with the type's own. Another package writes a function, or a trait and its instance. A blanket
   impl, `forall M where Tr[M]. impl M`, is no inherent impl: its methods are found through its
-  bounding traits, as every writer's `put` and `write` are found where `Writer` is imported.
+  bounding traits, as every writer's `put` and `write` are found where `Write` is imported.
 - **F-strings.** `{x}` formats `x` by `Format::format`, which is lent the value; `{x}` of a Copy
   value lends a copy, and a linear `x` is written `{&x}`, which lends its place (`{x} in an f-string drops a linear value; lend
   it with {&x}`). An `x` of type `Str['static]` is written as the text around it is, by
-  `Writer::write_static`, with no `Format` instance. `Format[T, W, C]` takes a context, lent shared:
+  `Write::write_static`, with no `Format` instance. `Format[T, W, C]` takes a context, lent shared:
   `f"...".write(out)` writes into the writer `out` and hands it back, formatting under the context `()`,
   and `f"...".write(&cx, out)` lends the place `cx` shared to each `{x}`'s `format`. So a `{text}` of a
   domain reads through the domain's context: `f"{line}:{col}: {message}".write(&cx, Buffer!::new())`

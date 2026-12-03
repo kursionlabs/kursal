@@ -34,11 +34,11 @@ use package as alloc;
 
 use alloc::heap::Uninit!;
 use alloc::heap::HeapAllocator;
-use core::cap::{Access, Brand, Exclusive!, Reads, Witness!};
+use core::cap::{Mutate, Brand, Exclusive!, Read, Witness!};
 use core::mem::{Ref, alignof, sizeof};
 use alloc::owned::Allocation!;
 use alloc::buffer::Buffer!;
-use core::fmt::Writer;
+use core::fmt::Write;
 use core::str::Str;
 use core::ptr::offset;
 use core::slice::Slice;
@@ -189,10 +189,10 @@ unsafe fn free_chain_after_root_release(c: *Chunk) -> () {
         let u2 = if n == nullc {
             ()
         } else {
-            Disposable::dispose(unsafe HeapAllocator::adopt_raw(d))
+            Dispose::dispose(unsafe HeapAllocator::adopt_raw(d))
         };
         let hb = unsafe (cur as *u8);
-        let u3 = Disposable::dispose(unsafe HeapAllocator::adopt_raw(hb));
+        let u3 = Dispose::dispose(unsafe HeapAllocator::adopt_raw(hb));
         cur = n;
     }
 }
@@ -301,7 +301,7 @@ impl Arena!['k] {
     fn dispose(self, tag: Exclusive!['k]) -> () {
         let { root: a, current: cur, marker: m, seed } = self;
         let u = a.release(tag);
-        let u2 = Disposable::dispose(u);
+        let u2 = Dispose::dispose(u);
         unsafe free_chain_after_root_release(cur)
     }
 
@@ -336,7 +336,7 @@ impl Arena!['k] {
 /// A context that lends an arena with its capability. It is what code that
 /// allocates in domain `'k` takes, as `&mut cx: C` with
 /// `where Allocate[C -> 'k, R]`, the way code that only reads or writes it
-/// takes `core::cap::Access`. `Domain!['k]` is the plain pair; a program may
+/// takes `core::cap::Mutate`. `Domain!['k]` is the plain pair; a program may
 /// keep both in a context of its own and lend them through these instances.
 ///
 ///     let (tag, arena, rest) = Allocate[C -> 'k, R]::open(cx);
@@ -364,8 +364,8 @@ fn seed(&mut cx: C) -> Seed {
 }
 
 /// An arena with the one capability for its domain: the context for code
-/// that reads, writes and allocates there (`Access`, `Allocate`), and reads
-/// text of it (`Reads`).
+/// that reads, writes and allocates there (`Mutate`, `Allocate`), and reads
+/// text of it (`Read`).
 forall 'k.
 exposed struct Domain! {
     tag: Exclusive!['k],
@@ -374,7 +374,7 @@ exposed struct Domain! {
 
 /// Frees everything in the arena; nothing of its domain can be read after.
 forall 'k.
-instance Disposable[Domain!['k] -> ()] {
+instance Dispose[Domain!['k] -> ()] {
     fn dispose(domain: Domain!['k]) -> () {
         let { tag, arena } = domain;
         arena.dispose(tag);
@@ -393,7 +393,7 @@ impl Domain! {
 
 /// A domain lends its capability, with its arena as the rest.
 forall 'k.
-instance Access[Domain!['k] -> 'k, Arena!['k]] {
+instance Mutate[Domain!['k] -> 'k, Arena!['k]] {
     fn open(cx: Domain!['k]) -> (Exclusive!['k], Arena!['k]) {
         let { tag, arena } = cx;
         (tag, arena)
@@ -419,9 +419,9 @@ instance Allocate[Domain!['k] -> 'k, ()] {
 
 /// A domain permits reading itself: it lends its capability.
 forall 'k.
-instance Reads[Domain!['k] -> 'k] {
+instance Read[Domain!['k] -> 'k] {
     fn witness(&cx: Domain!['k]) -> Witness!['k] {
-        Reads[Exclusive!['k] -> 'k]::witness(&cx.tag)
+        Read[Exclusive!['k] -> 'k]::witness(&cx.tag)
     }
 }
 
@@ -457,9 +457,9 @@ impl Buffer! {
 /// The bytes of `text`, read through `from`, lent shared, copied into the
 /// arena `to` lends: how text moves from one arena to another, so that the
 /// first can be destroyed while the copy lives on.
-forall 'j, 'k, C, D, Q where Reads[C -> 'j], Allocate[D -> 'k, Q].
+forall 'j, 'k, C, D, Q where Read[C -> 'j], Allocate[D -> 'k, Q].
 fn copy_str(text: Str['j], &from: C, &mut to: D) -> Str['k] {
-    let witness = Reads[C -> 'j]::witness(&from);
+    let witness = Read[C -> 'j]::witness(&from);
     let mut (tag, arena, rest) = Allocate[D -> 'k, Q]::open(to);
     let (p, n) = text.into_parts();
     let dest = unsafe &mut arena.alloc_bytes(n);
@@ -511,7 +511,7 @@ fn append_decimal(&mut cx: C, prefix: Str['k], n: u64) -> Str['k] {
 }
 
 /// Copies `count` bytes from `src` to `dest`, byte by byte (the same loop as
-/// `Buffer!`'s `Writer::write_raw`). `alloc_bytes` only reserves room, so its
+/// `Buffer!`'s `Write::write_raw`). `alloc_bytes` only reserves room, so its
 /// callers copy with this. Caller: `src[0..count)` is readable,
 /// `dest[0..count)` writable, and the two do not overlap.
 unsafe fn copy_bytes(dest: *u8, src: *u8, count: usize) -> () {

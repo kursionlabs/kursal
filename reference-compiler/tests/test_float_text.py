@@ -99,7 +99,7 @@ def expected_f32(bits: int) -> str:
 # `{x}`, and reads every TEXT back through `parse_f64`, counting those that do not give the same bits.
 FORMAT_PROGRAM = '''
 use std::buffer::Buffer!;
-use std::fmt::Writer;
+use std::fmt::Write;
 use std::float::parse_f64;
 use std::io::print;
 use std::option::Option;

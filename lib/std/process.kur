@@ -6,14 +6,14 @@ use package as std;
 export core::process::trap;
 
 use alloc::buffer::Buffer!;
-use core::fmt::Writer;
+use core::fmt::Write;
 use core::cstr::CStr;
 use core::hash::Seed;
 use core::mem::alloca;
 use core::ptr::null;
 use core::option::{Option, Result};
 use core::raw::raw_get;
-use core::cap::Reads;
+use core::cap::Read;
 use core::str::Str;
 use libc::process::{kur_libc_process_spawn, kur_libc_process_wait, kur_libc_process_kill, kur_libc_process_signal,
     kur_libc_process_poll, kur_libc_process_cpus, kur_libc_process_hash_seed, kur_libc_process_exit};
@@ -90,7 +90,7 @@ exposed enum Stdio! {
 /// Closes the file of a `File`, which the child has a copy of by now;
 /// nothing for the others. Used by `Command!::spawn`; not meant for
 /// direct use.
-instance Disposable[Stdio! -> ()] {
+instance Dispose[Stdio! -> ()] {
     fn dispose(stdio: Stdio!) -> () {
         match stdio {
             File(f) => {
@@ -147,7 +147,7 @@ struct Command! {
 
 /// Frees a command that is not run, closing the files given as its
 /// streams.
-instance Disposable[Command! -> ()] {
+instance Dispose[Command! -> ()] {
     fn dispose(command: Command!) -> () {
         let { line, count, env, env_ops, env_clear, dir, stdin, stdout, stderr } = command;
         line.dispose();
@@ -165,7 +165,7 @@ instance Disposable[Command! -> ()] {
 impl Command! {
     /// A command running `program`, found on the `PATH` as `posix_spawnp`
     /// finds it, with no arguments yet.
-    forall C, 'p where Reads[C -> 'p].
+    forall C, 'p where Read[C -> 'p].
     fn new(&cx: C, program: Str['p]) -> Command! {
         Command!.{
             line: c_string(&cx, program), count: 1usize, env: Buffer!::new(), env_ops: 0usize, env_clear: false,
@@ -174,7 +174,7 @@ impl Command! {
     }
 
     /// The command with `argument` added after its other arguments.
-    forall C, 'p where Reads[C -> 'p].
+    forall C, 'p where Read[C -> 'p].
     fn arg(self, &cx: C, argument: Str['p]) -> Command! {
         let { line, count, ..rest } = self;
         Command!.{ line: line.write(&cx, argument).write_byte(0u8), count: count + 1usize, ..rest }
@@ -185,7 +185,7 @@ impl Command! {
     /// holds an `=`, or a name or value holding a NUL, makes `spawn` fail
     /// with EINVAL. The name and the value may be different kinds of view,
     /// read under the one capability `cx`.
-    forall C, 'p where Reads[C -> 'p].
+    forall C, 'p where Read[C -> 'p].
     fn env(self, &cx: C, name: Str['p], value: Str['p]) -> Command! {
         let { env, env_ops, ..rest } = self;
         let env = env.write_byte(b's').write(&cx, name).write_byte(0u8).write(&cx, value).write_byte(0u8);
@@ -194,7 +194,7 @@ impl Command! {
 
     /// The command with the environment variable `name` unset for the
     /// child, after the changes made before.
-    forall C, 'p where Reads[C -> 'p].
+    forall C, 'p where Read[C -> 'p].
     fn env_remove(self, &cx: C, name: Str['p]) -> Command! {
         let { env, env_ops, ..rest } = self;
         Command!.{ env: env.write_byte(b'r').write(&cx, name).write_byte(0u8), env_ops: env_ops + 1usize, ..rest }
@@ -211,7 +211,7 @@ impl Command! {
     /// named by a relative path with a `/` in it is then found from there.
     /// Where the C library cannot change a child's directory (the runtime
     /// built with `KUR_LIBC_NO_ADDCHDIR`), `spawn` fails with ENOSYS.
-    forall C, 'p where Reads[C -> 'p].
+    forall C, 'p where Read[C -> 'p].
     fn current_dir(self, &cx: C, path: Str['p]) -> Command! {
         let { dir, ..rest } = self;
         match dir {

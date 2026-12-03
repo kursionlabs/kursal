@@ -563,7 +563,7 @@ class ItemShapeTests(unittest.TestCase):
         self.assertEqual(f.params[0].type.path, ("Exclusive!",))
 
     def test_determined_parameters(self):
-        t = S.parse("forall Self -> Item. trait Iterator { fn next(&mut it: Self) -> Option[Item]; }")[0]
+        t = S.parse("forall Self -> Item. trait Iterate { fn next(&mut it: Self) -> Option[Item]; }")[0]
         self.assertEqual((t.forall.params, t.forall.determined), (("Self",), ("Item",)))
         i = S.parse("forall T. instance ListAccess[Ctx, List[T] -> T] { }")[0]
         self.assertEqual(i.type.determined, 1)

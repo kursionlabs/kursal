@@ -180,7 +180,7 @@ LOWER_ERRORS: tuple[tuple[str | dict[str, str], str], ...] = (
     (TOKEN + BOX + "fn f(b: Box!) -> u32 { let { t, n } = b; let m = take(t); take(t) }\n", "has been moved"),
     (TOKEN + "fn pair(a: Token!, b: u32) -> u32 { take(a) + b }\nfn make() -> Token! { Token!.{ n: 1u32 } }\n"
      "fn f() -> u32 { pair(make(), { return 0u32; 2u32 }) }\n", "temporary expression result"),
-    ("use std::iter::{Iterator, range};\nfn f() -> u32 { let mut s = 0u32; for i in &mut range(0usize, 3usize) { s = s + 1u32; } s }\n",
+    ("use std::iter::{Iterate, range};\nfn f() -> u32 { let mut s = 0u32; for i in &mut range(0usize, 3usize) { s = s + 1u32; } s }\n",
      "iterator is not a place"),
     ("use std::buffer::Buffer!;\nfn g() -> u32 { 1u32 }\nfn f() -> u32 { let mut b = f\"{&g()}\"; 0u32 }\n", "needs a local or a place"),
     # place flow names a closure's body by the function it is in

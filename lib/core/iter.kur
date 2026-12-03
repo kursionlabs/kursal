@@ -1,12 +1,12 @@
 //! The iterator protocol and iterator adapters.
-// core::iter -- `Iterator`, the iteration protocol; a base producer
+// core::iter -- `Iterate`, the iteration protocol; a base producer
 // (`Range`, from `range`); the adapters `map`, `filter`, `zip`,
 // `enumerate`, `take`, `skip`, `take_while` and `chain`; and what drives
 // them: `fold`, `count`, `any`, `all` and `find`. Every iterator has the
 // adapters as methods (`it.map(f)`), and `map`, `filter`, `zip` and `fold`
 // are free functions too.
 //
-// `Iterator[Self -> Item]`: the iterator's own type determines its item
+// `Iterate[Self -> Item]`: the iterator's own type determines its item
 // type, so each iterator type has one instance. Inference solves `Item` from
 // `Self` (`filter(range(0, 10), |x| x % 2 == 0)` types `x` as `usize` with no
 // annotation), and `it.next()` dispatches on the iterator.
@@ -22,7 +22,7 @@ use core::option::Option;
 
 /// A source of items, produced one per call to `next`.
 forall Self -> Item.
-trait Iterator {
+trait Iterate {
     /// The next item, advancing the iterator; `None` once it has run out.
     fn next(&mut it: Self) -> Option[Item];
 }
@@ -39,7 +39,7 @@ fn range(start: usize, end: usize) -> Range {
 }
 
 /// `range`: the next number, and `None` from `end` on, however often it is asked.
-instance Iterator[Range -> usize] {
+instance Iterate[Range -> usize] {
     fn next(&mut it: Range) -> Option[usize] {
         if it.cur < it.end {
             let cur = it.cur;
@@ -54,7 +54,7 @@ instance Iterator[Range -> usize] {
 /// Left-folds `f` over every item, returning the exhausted iterator with the
 /// result. `f` captures freely; `Copy[Env]` lets the one closure be called for
 /// every item.
-forall Self, Item, Acc, Env where Iterator[Self -> Item], Copy[Env].
+forall Self, Item, Acc, Env where Iterate[Self -> Item], Copy[Env].
 fn fold(it: Self, acc: Acc, f: closure[Env](Acc, Item) -> Acc) -> (Self, Acc) {
     let mut it = it;
     let mut acc = acc;
@@ -66,7 +66,7 @@ fn fold(it: Self, acc: Acc, f: closure[Env](Acc, Item) -> Acc) -> (Self, Acc) {
 
 // ------------------------------------------------------------ adapters --
 // Each adapter's instance is conditional on its inner iterator's:
-// `Iterator[Map[I, In, Out, Env] -> Out]` holds when `Iterator[I -> In]`
+// `Iterate[Map[I, In, Out, Env] -> Out]` holds when `Iterate[I -> In]`
 // does. The constructors carry the same bound, so a call's closure is typed
 // from the inner iterator's items. An adapter destructures itself once per
 // `next`, since its inner iterator may be linear.
@@ -79,14 +79,14 @@ exposed struct Map {
 }
 
 /// Each item of `it` through `f`.
-forall I, In, Out, Env where Iterator[I -> In].
+forall I, In, Out, Env where Iterate[I -> In].
 fn map(it: I, f: closure[Env](In) -> Out) -> Map[I, In, Out, Env] {
     Map.{ inner: it, f }
 }
 
 /// `map`: the next item of the inner iterator, through `f`.
-forall I, In, Out, Env where Iterator[I -> In], Copy[Env].
-instance Iterator[Map[I, In, Out, Env] -> Out] {
+forall I, In, Out, Env where Iterate[I -> In], Copy[Env].
+instance Iterate[Map[I, In, Out, Env] -> Out] {
     fn next(&mut m: Map[I, In, Out, Env]) -> Option[Out] {
         let mut { inner, f } = m;
         let item_opt = &mut inner.next();
@@ -106,7 +106,7 @@ exposed struct Filter {
 }
 
 /// The items of `it` that `pred` keeps.
-forall I, In, Env where Iterator[I -> In], Copy[In].
+forall I, In, Env where Iterate[I -> In], Copy[In].
 fn filter(it: I, pred: closure[Env](In) -> bool) -> Filter[I, In, Env] {
     Filter.{ inner: it, pred }
 }
@@ -114,7 +114,7 @@ fn filter(it: I, pred: closure[Env](In) -> bool) -> Filter[I, In, Env] {
 /// Pulls from the inner iterator until `pred` keeps an item or it runs out.
 /// A plain function rather than the instance's own body, so that it can
 /// return from the loop with the inner `I` lent, not taken apart.
-forall I, In, Env where Iterator[I -> In], Copy[In], Copy[Env].
+forall I, In, Env where Iterate[I -> In], Copy[In], Copy[Env].
 fn filter_skip(&mut it: I, pred: closure[Env](In) -> bool) -> Option[In] {
     for item in &mut it {
         if pred(item) {
@@ -125,8 +125,8 @@ fn filter_skip(&mut it: I, pred: closure[Env](In) -> bool) -> Option[In] {
 }
 
 /// `filter`: the next item of the inner iterator that `pred` keeps.
-forall I, In, Env where Iterator[I -> In], Copy[In], Copy[Env].
-instance Iterator[Filter[I, In, Env] -> In] {
+forall I, In, Env where Iterate[I -> In], Copy[In], Copy[Env].
+instance Iterate[Filter[I, In, Env] -> In] {
     fn next(&mut flt: Filter[I, In, Env]) -> Option[In] {
         let mut { inner, pred } = flt;
         let item_opt = filter_skip(&mut inner, pred);
@@ -155,14 +155,14 @@ exposed struct Zip {
 }
 
 /// The items of `a` and `b` in pairs, until either runs out.
-forall IA, IB, ItemA, ItemB where Iterator[IA -> ItemA], Iterator[IB -> ItemB].
+forall IA, IB, ItemA, ItemB where Iterate[IA -> ItemA], Iterate[IB -> ItemB].
 fn zip(a: IA, b: IB) -> Zip[IA, IB] {
     Zip.{ a, b, done: false }
 }
 
 /// `zip`: the next item of each, paired, until either runs out.
-forall IA, IB, ItemA, ItemB where Iterator[IA -> ItemA], Iterator[IB -> ItemB], Copy[ItemA].
-instance Iterator[Zip[IA, IB] -> Pair[ItemA, ItemB]] {
+forall IA, IB, ItemA, ItemB where Iterate[IA -> ItemA], Iterate[IB -> ItemB], Copy[ItemA].
+instance Iterate[Zip[IA, IB] -> Pair[ItemA, ItemB]] {
     fn next(&mut z: Zip[IA, IB]) -> Option[Pair[ItemA, ItemB]] {
         let { a, b, done } = z;
         if done {
@@ -195,8 +195,8 @@ exposed struct Enumerate {
 }
 
 /// `enumerate`: the next item with its index.
-forall I, T where Iterator[I -> T].
-instance Iterator[Enumerate[I] -> Pair[usize, T]] {
+forall I, T where Iterate[I -> T].
+instance Iterate[Enumerate[I] -> Pair[usize, T]] {
     fn next(&mut e: Enumerate[I]) -> Option[Pair[usize, T]] {
         let mut { inner, index } = e;
         let item = &mut inner.next();
@@ -222,8 +222,8 @@ exposed struct Take {
 }
 
 /// `take`: the next item while any of the count is left.
-forall I, T where Iterator[I -> T].
-instance Iterator[Take[I] -> T] {
+forall I, T where Iterate[I -> T].
+instance Iterate[Take[I] -> T] {
     fn next(&mut t: Take[I]) -> Option[T] {
         let mut { inner, left } = t;
         if left == 0usize {
@@ -251,8 +251,8 @@ exposed struct Skip {
 }
 
 /// `skip`: the items after the first `left`.
-forall I, T where Iterator[I -> T], Copy[T].
-instance Iterator[Skip[I] -> T] {
+forall I, T where Iterate[I -> T], Copy[T].
+instance Iterate[Skip[I] -> T] {
     fn next(&mut s: Skip[I]) -> Option[T] {
         let mut { inner, left, done } = s;
         while left > 0usize && !done {
@@ -276,8 +276,8 @@ exposed struct TakeWhile {
 }
 
 /// `take_while`: the next item while `pred` holds of it.
-forall I, T, Env where Iterator[I -> T], Copy[T], Copy[Env].
-instance Iterator[TakeWhile[I, T, Env] -> T] {
+forall I, T, Env where Iterate[I -> T], Copy[T], Copy[Env].
+instance Iterate[TakeWhile[I, T, Env] -> T] {
     fn next(&mut w: TakeWhile[I, T, Env]) -> Option[T] {
         let mut { inner, pred, done } = w;
         if done {
@@ -312,8 +312,8 @@ exposed struct Chain {
 }
 
 /// `chain`: the items of `a`, then those of `b`.
-forall IA, IB, T where Iterator[IA -> T], Iterator[IB -> T].
-instance Iterator[Chain[IA, IB] -> T] {
+forall IA, IB, T where Iterate[IA -> T], Iterate[IB -> T].
+instance Iterate[Chain[IA, IB] -> T] {
     fn next(&mut c: Chain[IA, IB]) -> Option[T] {
         let mut { a, b, a_done } = c;
         let first = if a_done { Option::None } else { &mut a.next() };
@@ -332,7 +332,7 @@ instance Iterator[Chain[IA, IB] -> T] {
 // ------------------------------------------------------------- methods --
 // The adapters as methods of every iterator, through an extension impl:
 // `range(0, 10).filter(|x| x % 2 == 0).map(|x| x * x).fold(0, |a, x| a + x)`.
-forall I, T where Iterator[I -> T].
+forall I, T where Iterate[I -> T].
 impl I {
     /// Each item through `f`.
     forall Out, Env.
@@ -347,7 +347,7 @@ impl I {
     }
 
     /// This iterator's items paired with `other`'s, until either runs out.
-    forall J, U where Iterator[J -> U].
+    forall J, U where Iterate[J -> U].
     fn zip(self, other: J) -> Zip[I, J] {
         zip(self, other)
     }
@@ -370,7 +370,7 @@ impl I {
     }
 
     /// This iterator's items, then `other`'s.
-    forall J where Iterator[J -> T].
+    forall J where Iterate[J -> T].
     fn chain(self, other: J) -> Chain[I, J] {
         Chain.{ a: self, b: other, a_done: false }
     }
@@ -379,7 +379,7 @@ impl I {
 // The methods that drop items they pass over or reject, so `Copy[T]`. Each
 // consumer returns the iterator with its answer, as `fold` does; one that
 // stops early leaves the rest unread.
-forall I, T where Iterator[I -> T], Copy[T].
+forall I, T where Iterate[I -> T], Copy[T].
 impl I {
     /// The items after the first `count`.
     fn skip(self, count: usize) -> Skip[I] {

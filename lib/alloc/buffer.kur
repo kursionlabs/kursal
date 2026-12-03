@@ -3,12 +3,12 @@
 // `u8`. Linear, so a buffer that is built but never consumed is a compile
 // error rather than a leak.
 //
-// It serves two roles: a growable accumulator (`new`, its `Writer`
+// It serves two roles: a growable accumulator (`new`, its `Write`
 // instance, `reserve`/`tail_ptr`/`commit`, `as_ptr`, `len`) and, through
 // `open` and `BufferRestore!`, a checked, branded view of its bytes that can
 // be turned back into a growable buffer.
 //
-// It is written through `core::fmt::Writer` and the methods every writer
+// It is written through `core::fmt::Write` and the methods every writer
 // has: `Buffer!::new().put("n = ").put(n).write(&mut cx, name)`. It is also
 // the default writer for `f"..."` interpolation.
 
@@ -25,12 +25,12 @@ use alloc::owned::Allocation!;
 use core::slice::Slice;
 use core::str::Str;
 use core::array::Array!;
-use core::cap::Reads;
+use core::cap::Read;
 use core::cmp::{Eq, Ord, Order};
 use core::hash::{Hash, HashState};
 use core::option::Result;
-use core::iter::Iterator;
-use core::fmt::Writer;
+use core::iter::Iterate;
+use core::fmt::Write;
 
 /// Growable byte buffer with an explicit owner and initialized length.
 ///
@@ -46,10 +46,10 @@ struct Buffer! {
 
 /// Frees the buffer. Every `Buffer!` must reach this, or be handed on,
 /// before its function returns.
-instance Disposable[Buffer! -> ()] {
+instance Dispose[Buffer! -> ()] {
     fn dispose(b: Buffer!) -> () {
         let { ptr: p, len: n, cap: c } = b;
-        Disposable::dispose(unsafe HeapAllocator::adopt_raw(p))
+        Dispose::dispose(unsafe HeapAllocator::adopt_raw(p))
     }
 }
 
@@ -179,7 +179,7 @@ impl Buffer! {
         let n = &self.len();
         // `p` points at the `n` initialized bytes of `self`, which stays
         // alive until the copy is made.
-        unsafe Writer[Buffer!]::write_raw(Buffer!::with_capacity(n), p, n)
+        unsafe Write[Buffer!]::write_raw(Buffer!::with_capacity(n), p, n)
     }
 
     /// Number of initialized bytes, read through a shared lend: `&b.len()`.
@@ -272,7 +272,7 @@ impl Buffer! {
 /// A buffer as a writer: every write appends, growing first if needed.
 ///
 /// Infallible: `Buffer!` aborts on out-of-memory.
-instance Writer[Buffer!] {
+instance Write[Buffer!] {
     fn write_byte(self: Buffer!, byte: u8) -> Buffer! {
         let { ptr: p, len: n, cap: c } = self.reserve(1usize);
         let dest = unsafe offset(p, n);
@@ -285,10 +285,10 @@ instance Writer[Buffer!] {
     /// capability.
     fn write_static(self: Buffer!, bytes: Str['static]) -> Buffer! {
         let (p, n) = bytes.into_parts();
-        unsafe Writer[Buffer!]::write_raw(self, p, n)
+        unsafe Write[Buffer!]::write_raw(self, p, n)
     }
 
-    /// Caller: as for `Writer::write_raw`, `ptr[0..len)` is readable for the
+    /// Caller: as for `Write::write_raw`, `ptr[0..len)` is readable for the
     /// whole call; and it is not inside this buffer's own storage, which the
     /// grow may free.
     unsafe fn write_raw(self: Buffer!, ptr: *u8, len: usize) -> Buffer! {
@@ -354,7 +354,7 @@ impl Buffer! {
     }
 
     /// Whether the buffer's bytes begin with those of `prefix`, read through `cx`.
-    forall C, 'k where Reads[C -> 'k].
+    forall C, 'k where Read[C -> 'k].
     fn starts_with(&self, &cx: C, prefix: Str['k]) -> bool {
         let n = prefix.len();
         if n > self.len {
@@ -395,7 +395,7 @@ instance Eq[Buffer!, Buffer!, C] {
 /// A buffer equals text with the same bytes, read through `cx`, which lets
 /// a map keyed by `Buffer!` be searched with text (`HashMap!::get`): text
 /// hashes as a buffer of its bytes does.
-forall C, 't where Reads[C -> 't].
+forall C, 't where Read[C -> 't].
 instance Eq[Buffer!, Str['t], C] {
     fn eq(&cx: C, &a: Buffer!, &b: Str['t]) -> bool {
         let xn = a.len;
@@ -422,7 +422,7 @@ instance Ord[Buffer!, Buffer!, C] {
 }
 
 // An iterator's remaining bytes, in order, in a new buffer.
-forall I where Iterator[I -> u8].
+forall I where Iterate[I -> u8].
 impl I {
     /// The iterator's remaining bytes, in order, in a new buffer.
     fn collect_bytes(self) -> (I, Buffer!) {
