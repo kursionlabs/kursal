@@ -17,19 +17,18 @@ exposed enum CalcError {
     TooLarge(usize),
 }
 
-// The next non-space byte, without consuming it.
+// The next non-space byte, without consuming it: the cursor moves past the
+// spaces only.
 forall 't.
-fn peek(&mut tag: Exclusive!['t], cur: Cursor['t]) -> (Cursor['t], Option[u8]) {
-    let cur = cur.skip_while(&tag, is_space);
-    let next = cur.peek(&tag);
-    (cur, next)
+fn peek(&tag: Exclusive!['t], &mut cur: Cursor['t]) -> Option[u8] {
+    &mut cur.skip_while(&tag, is_space);
+    cur.peek(&tag)
 }
 
 forall 't.
-fn number(&mut tag: Exclusive!['t], cur: Cursor['t]) -> Result[(Cursor['t], i64), CalcError] {
+fn number(&tag: Exclusive!['t], &mut cur: Cursor['t]) -> Result[i64, CalcError] {
     let at = cur.pos();
-    let taken = cur.take_matching(&tag, is_digit);
-    let (cur, digits) = taken;
+    let digits = &mut cur.take_while(&tag, is_digit);
     if digits.len() == 0 {
         return Result::Err.(CalcError::Expected.(at));
     }
@@ -44,41 +43,35 @@ fn number(&mut tag: Exclusive!['t], cur: Cursor['t]) -> Result[(Cursor['t], i64)
         None => Option::None,
     };
     match parsed {
-        Some(value) => Result::Ok.((cur, value)),
+        Some(value) => Result::Ok.(value),
         None => Result::Err.(CalcError::TooLarge.(at)),
     }
 }
 
 forall 't.
-fn primary(&mut tag: Exclusive!['t], cur: Cursor['t]) -> Result[(Cursor['t], i64), CalcError] {
-    let peeked = peek(&mut tag, cur);
-    let (cur, next) = peeked;
+fn primary(&tag: Exclusive!['t], &mut cur: Cursor['t]) -> Result[i64, CalcError] {
+    let next = peek(&tag, &mut cur);
     let at = cur.pos();
     match next {
         Some(b) => {
             if b == b'(' {
-                let stepped = cur.step(&tag);
-                let (cur, skipped) = stepped;
-                let (cur, value) = expr(&mut tag, cur)?;
-                let peeked = peek(&mut tag, cur);
-                let (cur, close) = peeked;
-                let closed = match close {
+                &mut cur.next(&tag);
+                let value = expr(&tag, &mut cur)?;
+                let closed = match peek(&tag, &mut cur) {
                     Some(c) => c == b')',
                     None => false,
                 };
                 if !closed {
                     return Result::Err.(CalcError::Expected.(cur.pos()));
                 }
-                let stepped = cur.step(&tag);
-                let (cur, skipped) = stepped;
-                Result::Ok.((cur, value))
+                &mut cur.next(&tag);
+                Result::Ok.(value)
             } else if b == b'-' {
-                let stepped = cur.step(&tag);
-                let (cur, skipped) = stepped;
-                let (cur, value) = primary(&mut tag, cur)?;
-                Result::Ok.((cur, 0 - value))
+                &mut cur.next(&tag);
+                let value = primary(&tag, &mut cur)?;
+                Result::Ok.(0 - value)
             } else if is_digit(b) {
-                number(&mut tag, cur)
+                number(&tag, &mut cur)
             } else {
                 Result::Err.(CalcError::Unexpected.(at))
             }
@@ -88,70 +81,49 @@ fn primary(&mut tag: Exclusive!['t], cur: Cursor['t]) -> Result[(Cursor['t], i64
 }
 
 forall 't.
-fn term(&mut tag: Exclusive!['t], cur: Cursor['t]) -> Result[(Cursor['t], i64), CalcError] {
-    let mut (cur, first) = primary(&mut tag, cur)?;
-    let mut acc = first;
+fn term(&tag: Exclusive!['t], &mut cur: Cursor['t]) -> Result[i64, CalcError] {
+    let mut acc = primary(&tag, &mut cur)?;
     let mut going = true;
     while going {
-        let peeked = peek(&mut tag, cur);
-        let (c, next) = peeked;
-        let op = match next {
-            Some(b) => b,
-            None => 0,
-        };
+        let op = peek(&tag, &mut cur).unwrap_or(0);
         if op == b'*' || op == b'/' {
-            let at = c.pos();
-            let stepped = c.step(&tag);
-            let (c, skipped) = stepped;
-            let (c, rhs) = primary(&mut tag, c)?;
-            if op == 47 && rhs == 0 {
+            let at = cur.pos();
+            &mut cur.next(&tag);
+            let rhs = primary(&tag, &mut cur)?;
+            if op == b'/' && rhs == 0 {
                 return Result::Err.(CalcError::DivideByZero.(at));
             }
-            let product = if op == b'*' { acc * rhs } else { acc / rhs };
-            acc = product;
-            cur = c;
+            acc = if op == b'*' { acc * rhs } else { acc / rhs };
         } else {
-            cur = c;
             going = false;
         }
     }
-    Result::Ok.((cur, acc))
+    Result::Ok.(acc)
 }
 
 forall 't.
-fn expr(&mut tag: Exclusive!['t], cur: Cursor['t]) -> Result[(Cursor['t], i64), CalcError] {
-    let mut (cur, first) = term(&mut tag, cur)?;
-    let mut acc = first;
+fn expr(&tag: Exclusive!['t], &mut cur: Cursor['t]) -> Result[i64, CalcError] {
+    let mut acc = term(&tag, &mut cur)?;
     let mut going = true;
     while going {
-        let peeked = peek(&mut tag, cur);
-        let (c, next) = peeked;
-        let op = match next {
-            Some(b) => b,
-            None => 0,
-        };
+        let op = peek(&tag, &mut cur).unwrap_or(0);
         if op == b'+' || op == b'-' {
-            let stepped = c.step(&tag);
-            let (c, skipped) = stepped;
-            let (c, rhs) = term(&mut tag, c)?;
-            let sum = if op == b'+' { acc + rhs } else { acc - rhs };
-            acc = sum;
-            cur = c;
+            &mut cur.next(&tag);
+            let rhs = term(&tag, &mut cur)?;
+            acc = if op == b'+' { acc + rhs } else { acc - rhs };
         } else {
-            cur = c;
             going = false;
         }
     }
-    Result::Ok.((cur, acc))
+    Result::Ok.(acc)
 }
 
 // A whole line: an expression and nothing after it.
 forall 't.
-fn evaluate(&mut tag: Exclusive!['t], line: Str['t]) -> Result[i64, CalcError] {
-    let (cur, value) = expr(&mut tag, Cursor::new(line))?;
-    let peeked = peek(&mut tag, cur);
-    let (cur, rest) = peeked;
-    match rest {
+fn evaluate(&tag: Exclusive!['t], line: Str['t]) -> Result[i64, CalcError] {
+    let mut cur = Cursor::new(line);
+    let value = expr(&tag, &mut cur)?;
+    match peek(&tag, &mut cur) {
         Some(b) => Result::Err.(CalcError::Unexpected.(cur.pos())),
         None => Result::Ok.(value),
     }
@@ -188,7 +160,7 @@ fn main() -> i32 {
             },
             Some(found) => {
                 let (line, after) = found;
-                let out = match evaluate(&mut tag, line) {
+                let out = match evaluate(&tag, line) {
                     Ok(value) => f"{value}\n",
                     Err(error) => {
                         failures = failures + 1;

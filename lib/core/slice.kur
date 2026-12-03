@@ -5,7 +5,8 @@
 // must be honest, and every element access presents a context for the
 // domain: `get_ref` hands back an `Option[Ref[T,'k]]` of the same brand,
 // through which `Ref::copy` reads (under `Reads`) and `Ref::set`/`update`
-// write (under `Access`); `get` and `at` copy a `Copy` element out; and
+// write (under `Access`); `get` and `at` copy a `Copy` element out and
+// `set` stores one; and
 // `view` lends all of them as an `Array!`, to code that then needs no
 // context (byte views are seen as text by `as_str`).
 //
@@ -30,7 +31,7 @@
 
 use package as core;
 
-use core::cap::{Access, Brand, Exclusive!, Reads};
+use core::cap::{Access, Brand, Reads};
 use core::mem::{Ref, sizeof};
 use core::ptr::offset;
 use core::option::Option;
@@ -92,7 +93,7 @@ impl Slice[T, 'k] {
 
     /// A `Ref` of the same brand to element `i`, or `None` when `i` is out
     /// of range. Reads and writes then go through the `Ref`, under the
-    /// capability its brand asks for: `Ref::with` under the `Exclusive!` a
+    /// capability its brand asks for: `Ref::update` under the `Exclusive!` a
     /// context lends, `Ref::copy` under any context that permits reading
     /// (`Reads`), any `Tag!` of the domain included.
     /// Mirrors `Vec!::get_ref`. Pure address projection with the same brand,
@@ -131,6 +132,17 @@ impl Slice[T, 'k] {
     fn at(self, &cx: C, i: usize) -> T {
         match self.get_ref(i) {
             Some(r) => r.copy(&cx),
+            None => trap(),
+        }
+    }
+
+    /// Puts `val` at element `i`, dropping the element there (`T: Copy`
+    /// allows it), under the capability `cx` lends; stops the program
+    /// (`core::process::trap`) when `i` is out of range, as `at` does.
+    forall C, R where Copy[T], Sized[T], Access[C -> 'k, R].
+    fn set(self, &mut cx: C, i: usize, val: T) {
+        match self.get_ref(i) {
+            Some(r) => r.set(&mut cx, val),
             None => trap(),
         }
     }
@@ -216,46 +228,44 @@ impl Slice[T, 'k] {
 }
 
 // ------------------------------------------------------------ iteration --
-/// A slice's elements in order, read under the capability a context lends
-/// (`Access`). `iter` opens the context and the iterator holds what it
-/// opened while it runs; `finish` closes it and hands the context back:
+/// A slice's elements in order, read under the context the iterator holds:
+/// any context that permits reading (`Reads`), so a reader's `Tag!` can
+/// iterate too. `iter` takes the context and `finish` hands it back:
 /// `let mut it = bytes.iter(cx); for b in &mut it { .. } let cx = it.finish();`.
-forall T, 'k, C, R.
+forall T, 'k, C.
 exposed struct SliceIter! {
-    tag: Exclusive!['k],
-    rest: R,
+    cx: C,
     slice: Slice[T, 'k],
     index: usize,
 }
 
 forall T, 'k where Copy[T].
 impl Slice[T, 'k] {
-    /// The elements in order, read under the capability `cx` lends, which
-    /// the iterator's `finish` hands back.
-    forall C, R where Access[C -> 'k, R].
-    fn iter(self, cx: C) -> SliceIter![T, 'k, C, R] {
-        let (tag, rest) = Access[C -> 'k, R]::open(cx);
-        SliceIter!.{ tag, rest, slice: self, index: 0usize }
+    /// The elements in order, read under the context `cx`, which the
+    /// iterator's `finish` hands back.
+    forall C where Reads[C -> 'k].
+    fn iter(self, cx: C) -> SliceIter![T, 'k, C] {
+        SliceIter!.{ cx, slice: self, index: 0usize }
     }
 }
 
-forall T, 'k, C, R where Access[C -> 'k, R].
-impl SliceIter![T, 'k, C, R] {
+forall T, 'k, C.
+impl SliceIter![T, 'k, C] {
     /// Ends the iteration, handing back the context.
     fn finish(self) -> C {
-        let { tag, rest, slice: _slice, index: _index } = self;
-        Access[C -> 'k, R]::close(tag, rest)
+        let { cx, slice: _slice, index: _index } = self;
+        cx
     }
 }
 
-/// The slice's elements in order, read under the capability the iterator holds.
-forall T, 'k, C, R where Copy[T], Sized[T].
-instance Iterator[SliceIter![T, 'k, C, R] -> T] {
-    fn next(&mut it: SliceIter![T, 'k, C, R]) -> Option[T] {
-        let mut { tag, rest, slice, index } = it;
-        let item = slice.get(&tag, index);
+/// The slice's elements in order, read under the context the iterator holds.
+forall T, 'k, C where Copy[T], Sized[T], Reads[C -> 'k].
+instance Iterator[SliceIter![T, 'k, C] -> T] {
+    fn next(&mut it: SliceIter![T, 'k, C]) -> Option[T] {
+        let mut { cx, slice, index } = it;
+        let item = slice.get(&cx, index);
         let next_index = if item.is_some() { index + 1usize } else { index };
-        it = SliceIter!.{ tag, rest, slice, index: next_index };
+        it = SliceIter!.{ cx, slice, index: next_index };
         item
     }
 }

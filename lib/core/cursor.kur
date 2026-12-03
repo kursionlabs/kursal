@@ -1,7 +1,9 @@
 //! Text cursors for incremental parsing.
 // core::cursor -- checked traversal over text (`Str['k]`): position,
 // `peek`, `next`, `starts_with`, `skip_while`, `take_while`, `take_exact`,
-// and `mark`/`text_since`.
+// and `pos`/`text_since`. The methods that read input advance the cursor
+// in place (`&mut self`); the by-value form of any of them is the `&mut`
+// sugar, `let byte = &mut cur.next(&cx);`.
 //
 // `Cursor` is plain `Copy` data: text plus a position. It is exposed
 // because building one from a struct literal grants no authority: its
@@ -60,12 +62,7 @@ impl Cursor['k] {
         self.remaining() == 0usize
     }
 
-    /// A checkpoint to measure from later: `pos` itself; see `text_since`.
-    fn mark(self) -> usize {
-        self.pos()
-    }
-
-    /// The text from a previous `mark()` up to the current position;
+    /// The text from a previous `pos()` up to the current position;
     /// `None` if `mark` is after it or the range is out of bounds.
     fn text_since(self, mark: usize) -> Option[Str['k]] {
         let { view: v, pos: p } = self;
@@ -116,13 +113,13 @@ impl Cursor['k] {
         }
     }
 
-    /// The cursor advanced past every byte, from here on, that satisfies
-    /// `pred`; unchanged if the current byte does not or input has ended.
+    /// Advances past every byte, from here on, that satisfies `pred`; stays
+    /// put if the current byte does not or input has ended.
     forall C where Reads[C -> 'k].
-    fn skip_while(self, &cx: C, pred: fn(u8) -> bool) -> Cursor['k] {
+    fn skip_while(&mut self, &cx: C, pred: fn(u8) -> bool) {
         let { view: v, pos: p } = self;
         let p2 = skip_while_go(&cx, v, p, pred);
-        Cursor.{ view: v, pos: p2 }
+        self = Cursor.{ view: v, pos: p2 };
     }
 
     /// The text of every byte, from here on, that satisfies `pred`;
@@ -137,38 +134,15 @@ impl Cursor['k] {
         taken
     }
 
-    /// The cursor advanced past the current byte, with that byte.
-    ///
-    /// `next` returning the cursor, for `&`-sugar:
-    /// `let stepped = cur.step(&mut cx);`.
-    forall C where Reads[C -> 'k].
-    fn step(self, &cx: C) -> (Cursor['k], Option[u8]) {
-        let mut cursor = self;
-        let byte = &mut cursor.next(&cx);
-        (cursor, byte)
-    }
-
-    /// The cursor advanced past every byte that satisfies `pred`, with those
-    /// bytes.
-    ///
-    /// `take_while` shaped for `&`-sugar:
-    /// `let taken = cur.take_matching(&mut cx, is_digit);`.
-    forall C where Reads[C -> 'k].
-    fn take_matching(self, &cx: C, pred: fn(u8) -> bool) -> (Cursor['k], Str['k]) {
-        let mut cursor = self;
-        let taken = &mut cursor.take_while(&cx, pred);
-        (cursor, taken)
-    }
-
-    /// Exactly `count` bytes from here and the cursor advanced past them;
-    /// `None` if fewer than `count` remain. `Str::sub` checks the range,
+    /// Exactly `count` bytes from here, advancing past them; `None`, cursor
+    /// unchanged, if fewer than `count` remain. `Str::sub` checks the range,
     /// so no capability is needed.
-    fn take_exact(self, count: usize) -> Option[(Cursor['k], Str['k])] {
+    fn take_exact(&mut self, count: usize) -> Option[Str['k]] {
         let { view: v, pos: p } = self;
-        match v.sub(p, count) {
-            Some(s) => Option::Some.((Cursor.{ view: v, pos: p + count }, s)),
-            None => Option::None,
-        }
+        let out = v.sub(p, count);
+        let p2 = if out.is_some() { p + count } else { p };
+        self = Cursor.{ view: v, pos: p2 };
+        out
     }
 
     /// The whole remaining input as one text, without advancing.

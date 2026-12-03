@@ -17,7 +17,7 @@
 
 use package as alloc;
 
-use core::cap::{Access, Exclusive!, Reads};
+use core::cap::{Access, Reads};
 use core::mem::Ref;
 use alloc::arena::{Allocate, ref_in};
 use core::option::{Option, Result};
@@ -472,45 +472,43 @@ impl ListBuilder![T, 'k] {
 }
 
 // ------------------------------------------------------------ iteration --
-/// A list's items, read under the capability a context lends (`Access`).
-/// `iter` opens the context and the iterator holds what it opened while it
-/// runs; `finish` closes it and hands the context back:
+/// A list's items, read under the context the iterator holds: any context
+/// that permits reading (`Reads`). `iter` takes the context and `finish`
+/// hands it back:
 /// `let mut it = xs.iter(cx); for x in &mut it { .. } let cx = it.finish();`.
-forall T, 'k, C, R.
+forall T, 'k, C.
 exposed struct ListIter! {
-    tag: Exclusive!['k],
-    held: R,
+    cx: C,
     rest: List[T, 'k],
 }
 
 forall T, 'k where Copy[T].
 impl List[T, 'k] {
-    /// An iterator over the list's elements, holding the context `cx` opens
+    /// An iterator over the list's elements, holding the context `cx`
     /// until `ListIter!::finish` hands it back.
-    forall C, R where Access[C -> 'k, R].
-    fn iter(self, cx: C) -> ListIter![T, 'k, C, R] {
-        let (tag, held) = Access[C -> 'k, R]::open(cx);
-        ListIter!.{ tag, held, rest: self }
+    forall C where Reads[C -> 'k].
+    fn iter(self, cx: C) -> ListIter![T, 'k, C] {
+        ListIter!.{ cx, rest: self }
     }
 }
 
-forall T, 'k, C, R where Access[C -> 'k, R].
-impl ListIter![T, 'k, C, R] {
+forall T, 'k, C.
+impl ListIter![T, 'k, C] {
     /// Ends the iteration, handing back the context.
     fn finish(self) -> C {
-        let { tag, held, rest: _rest } = self;
-        Access[C -> 'k, R]::close(tag, held)
+        let { cx, rest: _rest } = self;
+        cx
     }
 }
 
-/// The list's elements in order, read under the capability the iterator holds.
-forall T, 'k, C, R where Copy[T].
-instance Iterator[ListIter![T, 'k, C, R] -> T] {
-    fn next(&mut it: ListIter![T, 'k, C, R]) -> Option[T] {
-        let mut { tag, held, rest } = it;
+/// The list's elements in order, read under the context the iterator holds.
+forall T, 'k, C where Copy[T], Reads[C -> 'k].
+instance Iterator[ListIter![T, 'k, C] -> T] {
+    fn next(&mut it: ListIter![T, 'k, C]) -> Option[T] {
+        let mut { cx, rest } = it;
         let mut rest = rest;
-        let item = &mut rest.pop(&tag);
-        it = ListIter!.{ tag, held, rest };
+        let item = &mut rest.pop(&cx);
+        it = ListIter!.{ cx, rest };
         item
     }
 }

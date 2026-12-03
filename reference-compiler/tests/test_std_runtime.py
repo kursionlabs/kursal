@@ -991,7 +991,7 @@ class StdRuntimeTests(unittest.TestCase):
         self.expect('''
             use std::time::{Duration, Instant};
             use std::cmp::{Ord, max, min};
-            use std::hash::Eq;
+            use std::cmp::Eq;
             fn main() -> i32 {
                 let second = Duration::from_secs(1u64);
                 let half = Duration::from_millis(500u64);
@@ -1593,7 +1593,8 @@ class StdRuntimeTests(unittest.TestCase):
     def test_hash_chains_of_colliding_keys(self):
         self.expect('''
             use std::collections::hashmap::OwnedMap!;
-            use std::hash::{Hash, Eq, HashState};
+            use std::cmp::Eq;
+            use std::hash::{Hash, HashState};
             use std::option::Option;
             exposed struct Key { n: u32 }
             forall C.
@@ -1837,7 +1838,8 @@ class StdRuntimeTests(unittest.TestCase):
     def test_core_helpers(self):
         self.expect('''
             use std::cmp::{Order, min, max};
-            use std::hash::{Hash, Eq, HashState, Seed};
+            use std::cmp::Eq;
+            use std::hash::{Hash, HashState, Seed};
             use std::mem::{alignof, swap};
             use std::option::{Option, Result};
             use std::ptr::{null, is_null, offset};
@@ -1937,9 +1939,30 @@ class StdRuntimeTests(unittest.TestCase):
             use std::cursor::Cursor;
             use std::ascii::is_alpha;
             fn main() -> i32 {
-                let cur = Cursor::new("abc1");
-                let (cur, word) = cur.take_matching(&(), is_alpha);
+                let mut cur = Cursor::new("abc1");
+                let word = &mut cur.take_while(&(), is_alpha);
                 if word.len() == 3usize && cur.peek(&()).unwrap_or(0u8) == b'1' && cur.starts_with(&(), "1") { 0 } else { 1 }
+            }''')
+
+    def test_slice_set_iterate_and_tuple_order(self):
+        self.expect('''
+            use std::buffer::Buffer!;
+            use std::cmp::Ord;
+            use std::fmt::Writer;
+            fn main() -> i32 {
+                let mut exists 't. (tag, bytes, restore) = Buffer!::new().put("abc").open();
+                bytes.set(&mut tag, 1usize, b'x');
+                let mut it = bytes.iter(tag);
+                let mut sum = 0u32;
+                for b in &mut it {
+                    sum = sum + (b as u32);
+                }
+                let tag = it.finish();
+                let set = sum == 97u32 + 120u32 + 99u32;
+                restore.restore(tag).dispose();
+                let pair = Ord[(u32, u32), (u32, u32), ()]::cmp(&(), &(1u32, 5u32), &(1u32, 7u32));
+                let triple = Ord[(u32, u32, bool), (u32, u32, bool), ()]::cmp(&(), &(2u32, 3u32, true), &(2u32, 3u32, false));
+                if set && pair.is_lt() && triple.is_gt() { 0 } else { 1 }
             }''')
 
     def test_split_and_merge_round_trip(self):
@@ -2279,14 +2302,14 @@ class StdRuntimeTests(unittest.TestCase):
                 let replaced = match &mut m.insert(&(), 1u32, 11u32) { Option::Some(kv) => kv.1 == 10u32, Option::None => false };
                 let looked = &mut m.contains(&(), &one) && !&mut m.contains(&(), &two) && &mut m.at(&(), &one) == 11u32 && (&mut m.get(&(), &two)).is_none();
                 let found = find(&mut m, &one) && !find(&mut m, &two);
-                let with = (&mut m.with(&(), &one, |v: u32| (v + 1u32, v))).unwrap_or(0u32) == 11u32 && &mut m.at(&(), &one) == 12u32;
+                let updated = (&mut m.update(&(), &one, |&mut v| { let old = v; v = v + 1u32; old })).unwrap_or(0u32) == 11u32 && &mut m.at(&(), &one) == 12u32;
                 let removed = match &mut m.remove(&(), &one) { Option::Some(kv) => kv.1 == 12u32, Option::None => false };
                 let empty = &mut m.is_empty();
                 let none2 = &mut m.insert(&(), 3u32, 30u32);
                 &mut m.clear();
                 let cleared = &mut m.is_empty() && &mut m.len() == 0usize;
                 m.dispose();
-                if replaced && looked && found && with && removed && empty && cleared { 0 } else { 1 }
+                if replaced && looked && found && updated && removed && empty && cleared { 0 } else { 1 }
             }''')
 
     def test_owned_maps_are_visited_cleared_and_searched_by_a_probe(self):
@@ -2331,7 +2354,7 @@ class StdRuntimeTests(unittest.TestCase):
                 }
                 let probe = text.take(2usize);
                 let to = (&mut m.get(&tag, &probe)).unwrap_or(0u64);
-                let doubled = (&mut m.with(&tag, &probe, |n: u64| (n * 2u64, n))).unwrap_or(0u64);
+                let doubled = (&mut m.update(&tag, &probe, |&mut n| { let old = n; n = n * 2u64; old })).unwrap_or(0u64);
                 let mut total = (0u64, 0usize);
                 &mut m.each_in(&mut total, |&mut word, &mut n, &mut acc| {
                     let (sum, letters) = acc;
@@ -2508,7 +2531,8 @@ class StdRuntimeTests(unittest.TestCase):
         self.expect('''
             use std::arena::Domain!;
             use std::collections::arena_map::ArenaSet;
-            use std::hash::{Eq, Hash, HashState};
+            use std::cmp::Eq;
+            use std::hash::{Hash, HashState};
             struct Key { value: u32 }
             forall C.
             instance Hash[Key, C] {
