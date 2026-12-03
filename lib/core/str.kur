@@ -37,8 +37,8 @@ use core::array::Array!;
 ///
 /// A literal is a `Str['static]`, and enters a domain through
 /// `Str::from_static`; text over memory the caller just filled uses
-/// `unsafe Str::from_raw_parts`. Both take the domain's capability, so text
-/// is planted only in a domain its maker may read. `from_raw_parts_branded`
+/// `unsafe Str::from_raw_parts`. Both need only read access to the domain
+/// (`Reads`), so text is planted only in a domain its maker may read. `from_raw_parts_branded`
 /// takes a brand instead, for a module whose own object holds it (an
 /// arena), and is `unsafe` for that reason: a brand is `Copy` and proves
 /// nothing. A writable `Slice[u8, 'k]` is seen as text by `as_str`.
@@ -61,12 +61,12 @@ impl Str['k] {
     /// Caller: `ptr[0 .. len)` is initialized and stays readable for as long
     /// as the domain 'k's capability exists. Only that capability's holder
     /// may change the bytes, and only through a writable view of them.
-    forall C, R where Access[C -> 'k, R].
-    unsafe fn from_raw_parts(&mut cx: C, ptr: *u8, len: usize) -> Str['k] {
-        let mut (tag, rest) = Access[C -> 'k, R]::open(cx);
-        let witness = &tag.witness();
+    /// Read access is enough, as for `from_static`: the brand comes from a
+    /// witness, so text is planted only in a domain its maker may read.
+    forall C where Reads[C -> 'k].
+    unsafe fn from_raw_parts(&cx: C, ptr: *u8, len: usize) -> Str['k] {
+        let witness = Reads[C -> 'k]::witness(&cx);
         let { marker } = witness;
-        cx = Access[C -> 'k, R]::close(tag, rest);
         Str.{ ptr, len, marker }
     }
 

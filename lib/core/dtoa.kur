@@ -2,8 +2,9 @@
 // core::dtoa -- a float's shortest round-trip digits, for `core::fmt`.
 //
 // `shortest` finds, for a positive finite float v, the decimal with the
-// fewest significant digits that a correctly rounding reader (C's `strtod`,
-// `std::float::parse_f64`) reads back as v, and of those the one nearest v.
+// fewest significant digits that a correctly rounding reader of v's width
+// reads back as v (for an `f64`, C's `strtod` or `std::float::parse_f64`;
+// for an `f32`, `strtof`), and of those the one nearest v.
 // It is Steele and White's free-format algorithm as Burger and Dybvig give it
 // ("Printing Floating-Point Numbers Quickly and Accurately", 1996), in exact
 // integer arithmetic:
@@ -51,6 +52,9 @@ exposed struct Decimal {
 /// those the nearest (`mantissa` is not 0). `lower_closer` says the float
 /// below is nearer than the float above: `mantissa` is the smallest of a
 /// binade above the lowest. The result has at most 17 digits for an `f64`.
+/// `mantissa` and `exponent` are those of a finite, positive `f64` or `f32`
+/// (`core::fmt`'s float writers pass nothing else): the fixed-size
+/// arithmetic stops the program on an exponent far outside that range.
 fn shortest(mantissa: u64, exponent: i32, lower_closer: bool) -> Decimal {
     let zero: [u32; LIMBS] = [0u32, ..];
     let r_storage = unsafe alloca[[u32; LIMBS]]();
@@ -166,14 +170,6 @@ fn release(a: Array![u32]) {
     let (_base, _len) = a.into_parts();
 }
 
-/// Sets limb `i` of `a`; every index used is below `LIMBS`.
-fn put(&mut a: Array![u32], i: usize, limb: u32) {
-    match &mut a.set(i, limb) {
-        Ok(_old) => (),
-        Err(_limb) => trap(),
-    }
-}
-
 /// The number of zero bits above the highest set bit of `x`, 64 for 0.
 fn leading_zeros(x: u64) -> u32 {
     let mut n = 0u32;
@@ -187,11 +183,11 @@ fn leading_zeros(x: u64) -> u32 {
 
 /// Sets the number `a` to `value`.
 fn set(&mut a: Array![u32], value: u64) {
-    put(&mut a, 0usize, (value & MASK) as u32);
-    put(&mut a, 1usize, (value >> 32u64) as u32);
+    &mut a.set(0usize, (value & MASK) as u32);
+    &mut a.set(1usize, (value >> 32u64) as u32);
     let mut i = 2usize;
     while i < LIMBS {
-        put(&mut a, i, 0u32);
+        &mut a.set(i, 0u32);
         i = i + 1usize;
     }
 }
@@ -200,7 +196,7 @@ fn set(&mut a: Array![u32], value: u64) {
 fn copy(&mut a: Array![u32], &b: Array![u32]) {
     let mut i = 0usize;
     while i < LIMBS {
-        put(&mut a, i, (&b.at(i)));
+        &mut a.set(i, (&b.at(i)));
         i = i + 1usize;
     }
 }
@@ -218,7 +214,7 @@ fn shift(&mut a: Array![u32], n: u32) {
         let high = if i >= limbs { (&a.at(i - limbs)) as u64 } else { 0u64 };
         let low = if i >= limbs + 1usize { (&a.at(i - limbs - 1usize)) as u64 } else { 0u64 };
         // The 32 bits of high:low that the shift brings to limb `i`.
-        put(&mut a, i, (((((high << 32u64) | low) << bits) >> 32u64) & MASK) as u32);
+        &mut a.set(i, (((((high << 32u64) | low) << bits) >> 32u64) & MASK) as u32);
     }
 }
 
@@ -228,7 +224,7 @@ fn mul_small(&mut a: Array![u32], m: u32) {
     let mut i = 0usize;
     while i < LIMBS {
         let x = ((&a.at(i)) as u64) * (m as u64) + carry;
-        put(&mut a, i, (x & MASK) as u32);
+        &mut a.set(i, (x & MASK) as u32);
         carry = x >> 32u64;
         i = i + 1usize;
     }
@@ -258,7 +254,7 @@ fn add(&mut a: Array![u32], &b: Array![u32]) {
     let mut i = 0usize;
     while i < LIMBS {
         let x = ((&a.at(i)) as u64) + ((&b.at(i)) as u64) + carry;
-        put(&mut a, i, (x & MASK) as u32);
+        &mut a.set(i, (x & MASK) as u32);
         carry = x >> 32u64;
         i = i + 1usize;
     }
@@ -273,7 +269,7 @@ fn sub(&mut a: Array![u32], &b: Array![u32]) {
     let mut i = 0usize;
     while i < LIMBS {
         let x = ((&a.at(i)) as u64) - ((&b.at(i)) as u64) - borrow;
-        put(&mut a, i, (x & MASK) as u32);
+        &mut a.set(i, (x & MASK) as u32);
         borrow = (x >> 32u64) & 1u64;
         i = i + 1usize;
     }

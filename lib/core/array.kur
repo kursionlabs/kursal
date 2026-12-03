@@ -5,8 +5,9 @@
 // `unsafe` constructor states what it must be, and every access after
 // that is bounds-checked against the length it was given.
 //
-// An array is total: values go in and come out (`get` copies, `set`
-// swaps), and nothing ever references an element inside it. That is the
+// An array is total: values go in and come out (`get` copies, `replace`
+// swaps, `set` overwrites a `Copy` value), and nothing ever references an
+// element inside it. That is the
 // difference from `alloc::collections::vec::Vec!`, which is branded and
 // hands out `Ref`s to its elements. Without references there is nothing to
 // brand, so the array is simply linear: it owns exclusive access to its
@@ -45,8 +46,14 @@ impl Array![T] {
         Array!.{ base, len }
     }
 
-    /// Ends the array and gives its storage back, with every element in it.
-    fn into_parts(self) -> (*T, usize) {
+    /// Ends the array and gives its storage back, with every element in it,
+    /// whatever `T` is.
+    ///
+    /// Caller: every element left in the storage is accounted for (moved
+    /// out through the pointer, or still tracked elsewhere), since a linear
+    /// one would otherwise be dropped unseen. `into_parts` is the safe form,
+    /// for a `Copy` `T`.
+    unsafe fn into_parts_unchecked(self) -> (*T, usize) {
         let { base, len } = self;
         (base, len)
     }
@@ -64,15 +71,26 @@ impl Array![T] {
     }
 }
 
-// A separate `impl` block for `set`'s premise: a raw read or write is at a
-// type of non-zero size, which `Sized[T]` says of `T`.
+forall T where Copy[T].
+impl Array![T] {
+    /// Ends the array and gives its storage back, with every element in it:
+    /// `Copy` elements, so leaving them there drops nothing.
+    fn into_parts(self) -> (*T, usize) {
+        let { base, len } = self;
+        (base, len)
+    }
+}
+
+// A separate `impl` block for `replace`'s premise: a raw read or write is at
+// a type of non-zero size, which `Sized[T]` says of `T`.
 forall T where Sized[T].
 impl Array![T] {
 
     /// Puts `value` at `i` and hands back what was there, or hands `value`
     /// back unplaced when `i` is out of range. Nothing is dropped either way,
-    /// so this works for linear elements too.
-    fn set(&mut self, i: usize, value: T) -> Result[T, T] {
+    /// so this works for linear elements too. `set` is the form that drops
+    /// the old value, for a `Copy` `T`.
+    fn replace(&mut self, i: usize, value: T) -> Result[T, T] {
         let { base, len } = self;
         if i >= len {
             self = Array!.{ base, len };
@@ -104,6 +122,17 @@ impl Array![T] {
         match &self.get(i) {
             Some(v) => v,
             None => trap(),
+        }
+    }
+
+    /// Puts `value` at `i`, dropping the element there (`T: Copy` allows
+    /// it); stops the program when `i` is out of range, as `at` does and as
+    /// `Slice::set` and `OwnedVec!::set` do. `replace` is the form that hands
+    /// the old value back and reports a miss.
+    fn set(&mut self, i: usize, value: T) {
+        match &mut self.replace(i, value) {
+            Ok(old) => (),
+            Err(value) => trap(),
         }
     }
 }
