@@ -6,7 +6,7 @@
 // a literal planted there (`Str::from_static`), bytes copied into an arena
 // (`alloc::arena`'s `save`, `copy_str`), or a writable byte view seen as
 // text (`Slice::as_str`). Every read goes through a context that may read
-// the domain (`core::cap::Reads`), and nothing hands out a `Ref` or
+// the domain (`core::cap::Read`), and nothing hands out a `Ref` or
 // any other way to write, which is what lets a literal's read-only bytes
 // stand in any domain: a `Slice[u8, 'k]` would let the holder of the
 // domain's `Exclusive!` write them.
@@ -15,7 +15,7 @@ use package as core;
 
 use core::option::Option;
 use core::slice::Slice;
-use core::cap::{Access, Brand, Exclusive!, Reads, Witness!, static_brand};
+use core::cap::{Mutate, Brand, Exclusive!, Read, Witness!, static_brand};
 use core::ptr::offset;
 use core::ascii::{space_prefix, space_suffix};
 use core::cmp::{Eq, Ord, Order};
@@ -27,7 +27,7 @@ use core::array::Array!;
 ///
 /// Branded and restricted: a `Str` names bytes in domain 'k, and only this
 /// module can build one or see its pointer. Reading the bytes needs a
-/// context that may read the domain (`core::cap::Reads`): the
+/// context that may read the domain (`core::cap::Read`): the
 /// `Exclusive!['k]` itself, a node of its shared-read tree, or a context that
 /// lends one (an arena's `alloc::arena::Domain!`, a program's own context),
 /// so a `Str` cannot be read once its domain's `Exclusive!['k]` is gone; a
@@ -38,7 +38,7 @@ use core::array::Array!;
 /// A literal is a `Str['static]`, and enters a domain through
 /// `Str::from_static`; text over memory the caller just filled uses
 /// `unsafe Str::from_raw_parts`. Both need only read access to the domain
-/// (`Reads`), so text is planted only in a domain its maker may read. `from_raw_parts_branded`
+/// (`Read`), so text is planted only in a domain its maker may read. `from_raw_parts_branded`
 /// takes a brand instead, for a module whose own object holds it (an
 /// arena), and is `unsafe` for that reason: a brand is `Copy` and proves
 /// nothing. A writable `Slice[u8, 'k]` is seen as text by `as_str`.
@@ -63,9 +63,9 @@ impl Str['k] {
     /// may change the bytes, and only through a writable view of them.
     /// Read access is enough, as for `from_static`: the brand comes from a
     /// witness, so text is planted only in a domain its maker may read.
-    forall C where Reads[C -> 'k].
+    forall C where Read[C -> 'k].
     unsafe fn from_raw_parts(&cx: C, ptr: *u8, len: usize) -> Str['k] {
-        let witness = Reads[C -> 'k]::witness(&cx);
+        let witness = Read[C -> 'k]::witness(&cx);
         let { marker } = witness;
         Str.{ ptr, len, marker }
     }
@@ -84,7 +84,7 @@ impl Str['k] {
     }
 
     /// No bytes at all; nothing to read.
-    forall C where Reads[C -> 'k].
+    forall C where Read[C -> 'k].
     fn empty(&cx: C) -> Str['k] {
         Str::from_static(&cx, "")
     }
@@ -94,10 +94,10 @@ impl Str['k] {
     /// is always valid. Planting them needs only read access to 'k: the brand
     /// comes from a witness of it, so text lands only in a domain its maker
     /// may read.
-    forall C where Reads[C -> 'k].
+    forall C where Read[C -> 'k].
     fn from_static(&cx: C, text: Str['static]) -> Str['k] {
         let (ptr, len) = text.into_parts();
-        let { marker } = Reads[C -> 'k]::witness(&cx);
+        let { marker } = Read[C -> 'k]::witness(&cx);
         Str.{ ptr, len, marker }
     }
 
@@ -170,15 +170,15 @@ impl Str['k] {
     }
 
     // The methods below read the bytes, under a witness of the domain from a
-    // context that may read it (`Reads`): the domain's `Exclusive!`, a node of
+    // context that may read it (`Read`): the domain's `Exclusive!`, a node of
     // its shared-read tree, or a context that lends one (`alloc::arena::Domain!`).
     // Those that look at more than one byte read the text as a lent `Array!`
     // (`view`), where the byte algorithms are, with no context of their own.
 
     /// Byte `i`, or `None` past the end.
-    forall C where Reads[C -> 'k].
+    forall C where Read[C -> 'k].
     fn get(self, &cx: C, i: usize) -> Option[u8] {
-        let witness = Reads[C -> 'k]::witness(&cx);
+        let witness = Read[C -> 'k]::witness(&cx);
         let { ptr, len, marker } = self;
         let b = if i < len {
             // `i < len`, inside the text, read under the witness.
@@ -192,7 +192,7 @@ impl Str['k] {
 
     /// Byte `i`; stops the program (`core::process::trap`) past the end.
     /// `get` is the form for an index that may miss.
-    forall C where Reads[C -> 'k].
+    forall C where Read[C -> 'k].
     fn at(self, &cx: C, i: usize) -> u8 {
         match self.get(&cx, i) {
             Some(b) => b,
@@ -202,7 +202,7 @@ impl Str['k] {
 
     /// Byte `i`, or `0u8` past the end: a sentinel for scanners whose
     /// character-class tests already treat `0u8` as matching nothing.
-    forall C where Reads[C -> 'k].
+    forall C where Read[C -> 'k].
     fn byte_or_zero(self, &cx: C, i: usize) -> u8 {
         match self.get(&cx, i) {
             Some(b) => b,
@@ -213,9 +213,9 @@ impl Str['k] {
     /// Calls `f` with the bytes, lent shared as an array, read under the
     /// capability `cx` lends: code that only reads bytes needs no context of
     /// its own (`s.view(&cx, |&a| ...)`). The array cannot outlive the call.
-    forall Ret, C where Reads[C -> 'k].
+    forall Ret, C where Read[C -> 'k].
     fn view(self, &cx: C, f: closure(&_: Array![u8]) -> Ret) -> Ret {
-        let witness = Reads[C -> 'k]::witness(&cx);
+        let witness = Read[C -> 'k]::witness(&cx);
         let out = unsafe read_bytes(self, f);
         let { marker } = witness;
         out
@@ -224,9 +224,9 @@ impl Str['k] {
     /// Calls `f` with the bytes, lent shared as an array, beside `other`, an
     /// array the caller lends: text read against bytes held elsewhere (a
     /// `Buffer!`'s) with no context inside `f`.
-    forall Ret, C where Reads[C -> 'k].
+    forall Ret, C where Read[C -> 'k].
     fn view_beside(self, &cx: C, &other: Array![u8], f: closure(&_: Array![u8], &_: Array![u8]) -> Ret) -> Ret {
-        let witness = Reads[C -> 'k]::witness(&cx);
+        let witness = Read[C -> 'k]::witness(&cx);
         let { ptr, len, marker } = self;
         // A shared view (`Array!::from_parts`): lent only shared, ended here.
         let bytes = unsafe Array!::from_parts(ptr, len);
@@ -237,33 +237,33 @@ impl Str['k] {
     }
 
     /// Without the ASCII whitespace at its start (`core::ascii::is_space`).
-    forall C where Reads[C -> 'k].
+    forall C where Read[C -> 'k].
     fn trim_start(self, &cx: C) -> Str['k] {
         self.skip(self.view(&cx, |&a| space_prefix(&a)))
     }
 
     /// Without the ASCII whitespace at its end.
-    forall C where Reads[C -> 'k].
+    forall C where Read[C -> 'k].
     fn trim_end(self, &cx: C) -> Str['k] {
         self.take(self.len() - self.view(&cx, |&a| space_suffix(&a)))
     }
 
     /// Without the ASCII whitespace at either end.
-    forall C where Reads[C -> 'k].
+    forall C where Read[C -> 'k].
     fn trim(self, &cx: C) -> Str['k] {
         self.trim_start(&cx).trim_end(&cx)
     }
 
     /// Byte equality with other text of the domain (`Eq`).
-    forall C where Reads[C -> 'k].
+    forall C where Read[C -> 'k].
     fn eq(self, &cx: C, other: Str['k]) -> bool {
         Eq[Str['k], Str['k], C]::eq(&cx, &self, &other)
     }
 
     /// Byte equality with a literal.
-    forall C where Reads[C -> 'k].
+    forall C where Read[C -> 'k].
     fn is(self, &cx: C, literal: Str['static]) -> bool {
-        let witness = Reads[C -> 'k]::witness(&cx);
+        let witness = Read[C -> 'k]::witness(&cx);
         // `'static` text is always readable.
         let same = unsafe read_two(self, literal, |&a, &b| Eq[Array![u8], Array![u8], ()]::eq(&(), &a, &b));
         let { marker } = witness;
@@ -272,53 +272,53 @@ impl Str['k] {
 
     /// `state` with the bytes written, as `core::hash` encodes a byte string
     /// (`Hash`).
-    forall C where Reads[C -> 'k].
+    forall C where Read[C -> 'k].
     fn hash(self, &cx: C, state: HashState) -> HashState {
         Hash[Str['k], C]::hash(&cx, &self, state)
     }
 
     /// Byte order, as unsigned values, a shorter prefix first (`Ord`).
-    forall C where Reads[C -> 'k].
+    forall C where Read[C -> 'k].
     fn cmp(self, &cx: C, other: Str['k]) -> Order {
         Ord[Str['k], Str['k], C]::cmp(&cx, &self, &other)
     }
 
     /// Whether the bytes start with `prefix`'s.
-    forall C where Reads[C -> 'k].
+    forall C where Read[C -> 'k].
     fn starts_with(self, &cx: C, prefix: Str['k]) -> bool {
         prefix.len() <= self.len() && self.take(prefix.len()).eq(&cx, prefix)
     }
 
     /// Whether the bytes end with `suffix`'s.
-    forall C where Reads[C -> 'k].
+    forall C where Read[C -> 'k].
     fn ends_with(self, &cx: C, suffix: Str['k]) -> bool {
         suffix.len() <= self.len() && self.skip(self.len() - suffix.len()).eq(&cx, suffix)
     }
 
     /// The first index at or after `start` where `needle`'s bytes appear
     /// (`Array!::find`).
-    forall C where Reads[C -> 'k].
+    forall C where Read[C -> 'k].
     fn find(self, &cx: C, needle: Str['k], start: usize) -> Option[usize] {
-        let witness = Reads[C -> 'k]::witness(&cx);
+        let witness = Read[C -> 'k]::witness(&cx);
         let found = unsafe read_two(self, needle, |&a, &b| &a.find(&b, start));
         let { marker } = witness;
         found
     }
 
     /// Whether `needle`'s bytes appear in the text.
-    forall C where Reads[C -> 'k].
+    forall C where Read[C -> 'k].
     fn contains(self, &cx: C, needle: Str['k]) -> bool {
         self.find(&cx, needle, 0usize).is_some()
     }
 
     /// The first index at or after `start` holding `byte`.
-    forall C where Reads[C -> 'k].
+    forall C where Read[C -> 'k].
     fn find_byte(self, &cx: C, byte: u8, start: usize) -> Option[usize] {
         self.view(&cx, |&a| &a.find_byte(byte, start))
     }
 
     /// The last index holding `byte`.
-    forall C where Reads[C -> 'k].
+    forall C where Read[C -> 'k].
     fn rfind_byte(self, &cx: C, byte: u8) -> Option[usize] {
         self.view(&cx, |&a| &a.rfind_byte(byte))
     }
@@ -340,7 +340,7 @@ impl Slice[u8, 'k] {
 
 /// `f` of the bytes of `s`, lent shared as an array.
 ///
-/// Caller: holds a witness of 'k (`Reads`) for the call. The bytes of text
+/// Caller: holds a witness of 'k (`Read`) for the call. The bytes of text
 /// are never written, so the array is a shared view (`Array!::from_parts`):
 /// it is only lent shared, and ended before this returns.
 forall Ret, 'k.
@@ -372,7 +372,7 @@ unsafe fn read_two(a: Str['j], b: Str['k], f: closure(&_: Array![u8], &_: Array!
 /// `'static` only, and `Str` is restricted and built only by its constructors,
 /// whose `'static` obligation (extent, initialization, permanence,
 /// immutability) string-literal lowering discharges for literals.
-instance Reads[() -> 'static] {
+instance Read[() -> 'static] {
     fn witness(&cx: ()) -> Witness!['static] {
         Witness!.{ marker: unsafe static_brand() }
     }
@@ -382,7 +382,7 @@ instance Reads[() -> 'static] {
 // and friends), hashed as a byte string is: the same bytes hash the same as
 // in any other byte array (`Array![u8]::hash_bytes`, a `Buffer!`'s).
 /// Text hashes by its bytes, read through the capability `C`.
-forall C, 't where Reads[C -> 't].
+forall C, 't where Read[C -> 't].
 instance Hash[Str['t], C] {
     fn hash(&cx: C, &key: Str['t], state: HashState) -> HashState {
         key.view(&cx, |&a| &a.hash_bytes(state))
@@ -390,7 +390,7 @@ instance Hash[Str['t], C] {
 }
 
 /// Text is equal when its bytes are, read through the capability `C`.
-forall C, 't where Reads[C -> 't].
+forall C, 't where Read[C -> 't].
 instance Eq[Str['t], Str['t], C] {
     // Text cut from one buffer often shares its bytes; equal addresses and
     // lengths skip the byte walk.
@@ -398,7 +398,7 @@ instance Eq[Str['t], Str['t], C] {
         if a.address() == b.address() && a.len() == b.len() {
             return true;
         }
-        let witness = Reads[C -> 't]::witness(&cx);
+        let witness = Read[C -> 't]::witness(&cx);
         let same = unsafe read_two(a, b, |&x, &y| Eq[Array![u8], Array![u8], ()]::eq(&(), &x, &y));
         let { marker } = witness;
         same
@@ -407,10 +407,10 @@ instance Eq[Str['t], Str['t], C] {
 
 /// Text orders by its bytes, as unsigned values, a shorter prefix first,
 /// read through the capability `C`.
-forall C, 't where Reads[C -> 't].
+forall C, 't where Read[C -> 't].
 instance Ord[Str['t], Str['t], C] {
     fn cmp(&cx: C, &a: Str['t], &b: Str['t]) -> Order {
-        let witness = Reads[C -> 't]::witness(&cx);
+        let witness = Read[C -> 't]::witness(&cx);
         let order = unsafe read_two(a, b, |&x, &y| Ord[Array![u8], Array![u8], ()]::cmp(&(), &x, &y));
         let { marker } = witness;
         order

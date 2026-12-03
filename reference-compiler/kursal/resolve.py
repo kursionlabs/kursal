@@ -38,7 +38,7 @@ BUILTIN_VALUES = {"fresh", "static_brand", "sizeof", "alloca", "enum_variant", "
 # Library items in scope in every module, under their own name, unless the module binds the name: the
 # home library, the path there, and the path through std (as `sigs.LIBRARY`). A value's life ends with
 # `dispose` everywhere, as it did with an inherent method.
-EVERYWHERE = {"Disposable": ("core", ("dispose", "Disposable"), ("dispose", "Disposable"))}
+EVERYWHERE = {"Dispose": ("core", ("dispose", "Dispose"), ("dispose", "Dispose"))}
 # The builtin types an impl may give methods, as it may a primitive: `impl NonNull[T]` in core::ptr.
 OWNED_BUILTINS = {"NonNull"}
 CORE = "core"

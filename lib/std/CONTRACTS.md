@@ -44,7 +44,7 @@ in the mapping body is counted. Structural region split/merge over `*T` is
 therefore not a raw-pointer API merely because its shape is selected
 through indirection.
 
-So `Writer[Buffer!]::write_static(self: Buffer!, bytes: Str['static])` is
+So `Write[Buffer!]::write_static(self: Buffer!, bytes: Str['static])` is
 class C even though its body reads through the slice's pointer, while
 `std::io::write_all(fd: i32, ptr: *u8, len: usize)` is class B: the same
 pointer, spelled bare. Unfolding would put nearly every function that takes
@@ -131,7 +131,7 @@ yes. A blanket "class B means `unsafe fn`" rule would get them wrong.
 | `core::str::Str::into_parts` | Returns the `(ptr, len)` a `Str` was built from, never its brand: text must not hand out a witness for its domain. Reading through the pointer needs `unsafe`, and rebuilding text needs the `unsafe fn Str::from_raw_parts`. |
 | `core::cstr::CStr::as_ptr` | Returns the unchanged pointer of a `CStr`, which only unsafe adoption or `std::process::Args::get` can construct. A raw pointer alone grants no safe dereference or ownership. |
 | `core::array::Array!::into_parts` | Consumes the restricted, linear `Array!` and returns its storage. Only for a `Copy` `T`, so the elements left there drop nothing; a linear `T` needs the `unsafe fn into_parts_unchecked`. The only way back is the `unsafe fn from_parts` (section 2.4). |
-| `core::array::Array!::raw_parts` | Returns the base pointer and length of a lent array without ending it, for a bulk copy (`Writer::write_raw`). Reading through the pointer needs `unsafe`, and only while the array is still lent. |
+| `core::array::Array!::raw_parts` | Returns the base pointer and length of a lent array without ending it, for a bulk copy (`Write::write_raw`). Reading through the pointer needs `unsafe`, and only while the array is still lent. |
 | `core::ptr::NonNull::new` | Checks its argument: a null pointer gives `None`, any other the unsafe cast `p as NonNull[T]`, whose one obligation (not null) the check has just discharged. |
 | `core::ptr::NonNull::as_ptr` | `self as *T`, which the language makes safe: forgetting that a pointer is not null grants nothing. Using the pointer still requires `unsafe`, and turning it back into a `NonNull` goes through `new` or the `unsafe fn new_unchecked`. |
 
@@ -308,12 +308,12 @@ checkers require of a KURS `data` declaration (`data_type_not_copy`).
 | `core::raw::raw_get` | `base[0..len)` is a readable array; an out-of-range `i` returns `None` |
 | `core::raw::raw_byte_at` | the same; out of range returns `0u8`, deliberately, for scanners that treat NUL as matching nothing |
 
-| `core::str::read_bytes`, `core::str::read_two` | the caller holds a witness of each text's domain (`Reads`) for the call; the arrays they lend `f` are shared views of bytes nothing writes, ended before they return |
+| `core::str::read_bytes`, `core::str::read_two` | the caller holds a witness of each text's domain (`Read`) for the call; the arrays they lend `f` are shared views of bytes nothing writes, ended before they return |
 | `alloc::buffer::head` | `n <= b.len`; the array is lent only shared and ended while `b` is still lent to the caller |
 | `core::cstr::cstr_len` | the pointer addresses a NUL-terminated byte run; there is no length to bound the scan |
 | `core::cstr::CStr::from_raw` | `ptr` names a NUL-terminated byte run that stays readable and unchanged for the rest of the process, as `argv` entries do: a `CStr` is `Copy` and carries no brand, so nothing ends its use earlier |
 | `std::fs::is_dot` | `name` addresses a live NUL-terminated string (a directory entry's name, read before the next read or close of its directory) |
-| `core::fmt::Writer::write_raw` (and its instances) | `ptr[0..len)` is readable for the whole call; the writer reads the bytes before returning and keeps no pointer to them. `Buffer!`'s also needs them outside its own storage, which the growth on entry may reallocate |
+| `core::fmt::Write::write_raw` (and its instances) | `ptr[0..len)` is readable for the whole call; the writer reads the bytes before returning and keeps no pointer to them. `Buffer!`'s also needs them outside its own storage, which the growth on entry may reallocate |
 | `std::io::write_all` | `ptr[0..len)` is readable, and `fd` is a descriptor the caller may write: standard output or error, or one a `File!` it holds owns. A number taken from anywhere else may name a descriptor a `File!` owns, or one closed and since reused, and the write would go around its owner. The one safe writer, `Output!`, names standard output or error itself (`stdout`, `stderr`, and `print` and `eprint` through them), or writes the descriptor of the `File!` it owns (`File!::output`) |
 
 Every read through a raw pointer (`unsafe *p`, and the functions above) owes the same thing for
@@ -612,8 +612,8 @@ Types whose hidden representation protects authority or bounds:
 | `Tag!['r,'p]` | `core::cap` | authority over domain `'r` at node `'p` of its tree. The root, `Tag!['r,'r]` (`Exclusive!['r]`), is *the* writer for a brand, and what freeing demands back; only fresh-brand minting creates one. Every other node's brand is minted fresh by `split`, so it only reads |
 | `Join!['r,'p,'a,'b]` | `core::cap` | the only route from two specific child nodes back to their parent, the root included |
 | `Slice[T,'k]` | `core::slice` | pairs a pointer with an independent `len`; a forged `len` reads and writes past the allocation through the bounds-checked accessors |
-| `Reads[() -> 'static]` | `core::str` | `()` as the read capability for `'static` text; harmless to duplicate, since it grants no write, join or deallocation |
-| `Str['k]` | `core::str` | text: bytes in domain `'k`, readable in safe code only through a context that may read the domain (`Reads`: any `Tag!` of the domain, a context lending one), or as an `Array![u8]` it lends shared (`view`), and never written through: it hands out no `Ref`, so a literal's read-only bytes may stand in any domain; built only by `from_static`, `Slice::as_str` or the unsafe constructors |
+| `Read[() -> 'static]` | `core::str` | `()` as the read capability for `'static` text; harmless to duplicate, since it grants no write, join or deallocation |
+| `Str['k]` | `core::str` | text: bytes in domain `'k`, readable in safe code only through a context that may read the domain (`Read`: any `Tag!` of the domain, a context lending one), or as an `Array![u8]` it lends shared (`view`), and never written through: it hands out no `Ref`, so a literal's read-only bytes may stand in any domain; built only by `from_static`, `Slice::as_str` or the unsafe constructors |
 | `CStr` | `core::cstr` | a live NUL-terminated string, built only by unsafe adoption or `Args::get`; so `len` and `bytes`, which read it as a `'static` view, are safe |
 | `Array![T]` | `core::array` | storage with exactly `len` initialized elements |
 | `Vec![T,'k]` | `alloc::collections::vec` | a pointer with a `len`/`cap` the module maintains; a forged one is indexed and freed through |
@@ -627,7 +627,7 @@ Types whose hidden representation protects authority or bounds:
 | `FixedWriter!` | `alloc::fmt` | a buffer that never grows past `cap`; its contents are always a prefix of what was written |
 | `HeapAllocator`, `Storage` | `alloc::heap` | zero-field receivers for the allocator's static methods; they own no memory |
 | `AlignProbe[T]` | `core::mem` | never built; `alignof` takes only its size |
-| `Witness!['k]` | `core::cap` | exposed to `core` alone (`exposed(package)`): evidence for one read that a token of `'k` is lent (or, for `'static`, that `()` is); only the `Reads` instances make one, and `core` modules read a domain's brand out of it (`Str::from_raw_parts`, `Str::from_static`), while code outside `core` can hold one but not open it. **No function takes a `Witness!` from its caller**, apart from its `Disposable` instance, which only ends one: each one made is consumed in the call that asked for it, so a witness kept past its lend authorizes nothing. A function taking one as proof of access would break this, since the proof outlives the access |
+| `Witness!['k]` | `core::cap` | exposed to `core` alone (`exposed(package)`): evidence for one read that a token of `'k` is lent (or, for `'static`, that `()` is); only the `Read` instances make one, and `core` modules read a domain's brand out of it (`Str::from_raw_parts`, `Str::from_static`), while code outside `core` can hold one but not open it. **No function takes a `Witness!` from its caller**, apart from its `Dispose` instance, which only ends one: each one made is consumed in the call that asked for it, so a witness kept past its lend authorizes nothing. A function taking one as proof of access would break this, since the proof outlives the access |
 | `File!`, `Output!`, `Input!`, `Sink!`, `Source!` | `std::io` | `File!` owns one open descriptor; forging one closes an arbitrary descriptor. `descriptor` hands out its number, which no safe function takes. `Output!` writes to standard output or error, which it does not own, or to the `File!` it owns (`File!::output`); a forged one could point at any descriptor. `Input!` reads standard input, made only by `stdin` once it holds standard input, so that one reader at a time reads ahead from it, or the `File!` it owns (`File!::input`); a forged one would skip what another has read ahead, and its `read_to_end` or `finish` would give standard input back from under the one that holds it. Each names its stream or file through a private enum (`Sink!`, `Source!`), which no code outside builds. No `File!` owns a standard stream's number: the C `main` of an executable (`kursal build`) opens `/dev/null` on each of descriptors 0, 1 and 2 the process started without, before the program runs |
 | `Args` | `std::process` | `argv` and `argc` as C's `main` received them: made only by the C `main` the compiler writes for an entry function taking one (its `argv` has `count` readable entries, each a NUL-terminated string live for the rest of the process) |
 | `Command!` | `std::process` | a command line of `count` NUL-terminated arguments, which `process.c` splits into the table `posix_spawnp` reads, and `env_ops` environment changes in the form `process.c` parses; a forged one would hand `process.c` a mismatched count. Its streams are `Stdio!` values, whose `File` is a `File!` the command closes after `spawn` |

@@ -47,7 +47,7 @@ COUNTED_LINK = ("-Wl,--wrap=malloc,--wrap=realloc,--wrap=read",)
 IO_PROGRAMS: dict[str, tuple[str, str, str]] = {
     "input over a file": ('''
     use std::buffer::Buffer!;
-    use std::fmt::Writer;
+    use std::fmt::Write;
     use std::fs::write;
     use std::io::{Error, File!, Input!, print};
     use std::option::{Option, Result};
@@ -115,7 +115,7 @@ IO_PROGRAMS: dict[str, tuple[str, str, str]] = {
     }''', "", "[first] 3 0 5 second\nt [hird line] (rest of it) [first] ahead second\nthird line\nrest of it end 0 0 0 kept 21"),
     "output over a file": ('''
     use std::buffer::Buffer!;
-    use std::fmt::Writer;
+    use std::fmt::Write;
     use std::fs::read;
     use std::io::{Error, File!, Output!, print};
     use std::option::Result;
@@ -155,7 +155,7 @@ IO_PROGRAMS: dict[str, tuple[str, str, str]] = {
     }''', "", "one two 3 " + "x" * 8192 + " end 0 28 28"),
     "input over stdin": ('''
     use std::buffer::Buffer!;
-    use std::fmt::Writer;
+    use std::fmt::Write;
     use std::io::{Error, Input!, print, stdin};
     use std::process::trap;
     use std::option::{Option, Result};
@@ -288,7 +288,7 @@ class StdRuntimeTests(unittest.TestCase):
     # ---------------------------------------------------------- core::dispose --
 
     def test_every_value_is_disposed_of_by_one_trait(self):
-        # `Disposable` is in scope with no import. A `Copy` value has nothing to end; a collection
+        # `Dispose` is in scope with no import. A `Copy` value has nothing to end; a collection
         # disposes of its elements by their own instances, so a map of vectors of buffers ends with
         # one call, through the same generic function as a number; `truncate` and `clear` dispose of
         # the elements they drop.
@@ -296,9 +296,9 @@ class StdRuntimeTests(unittest.TestCase):
             use std::buffer::Buffer!;
             use std::collections::vec::OwnedVec!;
             use std::collections::hashmap::OwnedMap!;
-            use std::fmt::Writer;
+            use std::fmt::Write;
             use std::option::Option;
-            forall T where Disposable[T -> ()].
+            forall T where Dispose[T -> ()].
             fn end(value: T) {
                 value.dispose()
             }
@@ -334,7 +334,7 @@ class StdRuntimeTests(unittest.TestCase):
             fn main() -> i32 {
                 let mut exists 'r. (record, tag, r) = Allocation!::adopt_value(HeapAllocator::alloc(8usize), 41u64);
                 let old = r.replace(&mut tag, 1u64);
-                Disposable::dispose(record.release(tag));
+                Dispose::dispose(record.release(tag));
                 if old == 41u64 { 0 } else { 1 }
             }''')
 
@@ -345,7 +345,7 @@ class StdRuntimeTests(unittest.TestCase):
             fn main() -> i32 {
                 let mut exists 'r. (record, tag, r) = Allocation!::adopt_value(HeapAllocator::alloc(4usize), 41u64);
                 let old = r.replace(&mut tag, 1u64);
-                Disposable::dispose(record.release(tag));
+                Dispose::dispose(record.release(tag));
                 0
             }''')
         self.assertLess(result.returncode, 0)
@@ -373,7 +373,7 @@ class StdRuntimeTests(unittest.TestCase):
             resource.setrlimit(resource.RLIMIT_AS, (256 << 20, 256 << 20))
         self.expect('''
             use std::buffer::Buffer!;
-            use std::fmt::Writer;
+            use std::fmt::Write;
             use std::collections::hashmap::{HashMap!, OwnedMap!};
             use std::collections::vec::{OwnedVec!, Vec!};
             use std::io::print;
@@ -488,7 +488,7 @@ class StdRuntimeTests(unittest.TestCase):
         self.expect('''
             use std::thread;
             use std::buffer::Buffer!;
-            use std::fmt::Writer;
+            use std::fmt::Write;
             use std::option::Result;
             fn main() -> i32 {
                 let owned = Buffer!::new().put("abc");
@@ -560,7 +560,7 @@ class StdRuntimeTests(unittest.TestCase):
         self.expect('''
             use std::arena::Domain!;
             use std::buffer::Buffer!;
-            use std::fmt::Writer;
+            use std::fmt::Write;
             use std::io::{Error, File!};
             use std::fs::{FileKind, canonicalize, metadata, mkdir, path_exists, read_dir, read_to_arena, remove, rename, write};
             use std::option::{Option, Result};
@@ -668,7 +668,7 @@ class StdRuntimeTests(unittest.TestCase):
     def test_args_are_the_entry_parameter(self):
         self.expect('''
             use std::buffer::Buffer!;
-            use std::fmt::Writer;
+            use std::fmt::Write;
             use std::io::print;
             use std::option::Option;
             use std::process::Args;
@@ -730,7 +730,7 @@ class StdRuntimeTests(unittest.TestCase):
     def test_run_reports_exit_signal_and_spawn_errors(self):
         self.expect('''
             use std::buffer::Buffer!;
-            use std::fmt::Writer;
+            use std::fmt::Write;
             use std::fs::write;
             use std::io::print;
             use std::option::Result;
@@ -759,7 +759,7 @@ class StdRuntimeTests(unittest.TestCase):
         self.expect('''
             use std::io::print;
             use std::buffer::Buffer!;
-            use std::fmt::Writer;
+            use std::fmt::Write;
             use std::option::Result;
             use std::process::{Child!, Command!, Exit, Polled!, available_parallelism, trap};
             fn started(command: Command!) -> Child! {
@@ -843,7 +843,7 @@ class StdRuntimeTests(unittest.TestCase):
     def test_commands_take_their_streams_environment_and_directory(self):
         self.expect('''
             use std::buffer::Buffer!;
-            use std::fmt::Writer;
+            use std::fmt::Write;
             use std::fs::{mkdir, write};
             use std::io::{File!, print};
             use std::option::{Option, Result};
@@ -1064,7 +1064,7 @@ class StdRuntimeTests(unittest.TestCase):
         text = "line\n" * 20000
         self.expect('''
             use std::buffer::Buffer!;
-            use std::fmt::Writer;
+            use std::fmt::Write;
             use std::fs::{read, write};
             use std::io::{Error, File!, print};
             use std::option::Result;
@@ -1126,7 +1126,7 @@ class StdRuntimeTests(unittest.TestCase):
         # with another, and never makes the 64 KiB buffer `read_line` reads ahead into.
         self.expect('''
             use std::buffer::Buffer!;
-            use std::fmt::Writer;
+            use std::fmt::Write;
             use std::fs::write;
             use std::io::File!;
             use std::option::Result;
@@ -1163,7 +1163,7 @@ class StdRuntimeTests(unittest.TestCase):
         result = self.run_program('''
             use std::arena::Domain!;
             use std::buffer::Buffer!;
-            use std::fmt::Writer;
+            use std::fmt::Write;
             use std::io::{eprint, stderr, print, stdout};
             use std::str::Str;
             fn main() {
@@ -1182,10 +1182,10 @@ class StdRuntimeTests(unittest.TestCase):
         self.assertEqual((result.stdout, result.stderr, result.returncode), ("abcd", "ABCD", 0))
 
     def test_print_and_put_take_every_printable_type(self):
-        # Each instance of `Printable`, printed to stdout by `print` and put into a buffer by `put`.
+        # Each instance of `Print`, printed to stdout by `print` and put into a buffer by `put`.
         self.expect('''
             use std::buffer::Buffer!;
-            use std::fmt::Writer;
+            use std::fmt::Write;
             use std::io::{Error, File!, print};
             use std::option::Result;
             fn error() -> Error {
@@ -1215,7 +1215,7 @@ class StdRuntimeTests(unittest.TestCase):
         self.expect('''
             use std::arena::Domain!;
             use std::buffer::Buffer!;
-            use std::fmt::{CountingWriter, FixedWriter!, Writer};
+            use std::fmt::{CountingWriter, FixedWriter!, Write};
             use std::io::{print, stdout};
             use std::option::Result;
             use std::str::Str;
@@ -1240,18 +1240,18 @@ class StdRuntimeTests(unittest.TestCase):
 
     def test_a_static_placeholder_is_written_as_text_is(self):
         # No `Format` instance takes a `Str['static]`: an f-string writes one with `write_static`, as it writes
-        # its literal text, here into writers a generic function knows only by `Writer`, and lent.
+        # its literal text, here into writers a generic function knows only by `Write`, and lent.
         self.expect('''
             use std::buffer::Buffer!;
-            use std::fmt::{Format, Writer};
+            use std::fmt::{Format, Write};
             use std::io::print;
             use std::str::Str;
-            forall W where Writer[W].
+            forall W where Write[W].
             fn label(out: W, name: Str['static]) -> W {
                 let open = "<";
                 f"{open}{name}>".write(out)
             }
-            forall T, W where Format[T, W, ()], Writer[W], Copy[T].
+            forall T, W where Format[T, W, ()], Write[W], Copy[T].
             fn twice(out: W, x: T) -> W {
                 let sep: Str['static] = ", ";
                 f" {x}{sep}{x}".write(out)
@@ -1263,12 +1263,12 @@ class StdRuntimeTests(unittest.TestCase):
             }''', stdout="<tag> 7, 7 lent\n")
 
     def test_static_text_formats_under_unit(self):
-        # `()` reads 'static (`Reads[() -> 'static]`), so a literal formats where `.write(out)` lends it.
+        # `()` reads 'static (`Read[() -> 'static]`), so a literal formats where `.write(out)` lends it.
         self.expect('''
             use std::buffer::Buffer!;
-            use std::fmt::{Format, Writer};
+            use std::fmt::{Format, Write};
             use std::io::print;
-            forall T, W where Format[T, W, ()], Writer[W], Copy[T].
+            forall T, W where Format[T, W, ()], Write[W], Copy[T].
             fn show(out: W, x: T) -> W {
                 f"{x}".write(out)
             }
@@ -1282,7 +1282,7 @@ class StdRuntimeTests(unittest.TestCase):
         self.expect('''
             use std::arena::Domain!;
             use std::buffer::Buffer!;
-            use std::fmt::Writer;
+            use std::fmt::Write;
             use std::io::print;
             use std::str::Str;
             fn main() {
@@ -1356,7 +1356,7 @@ class StdRuntimeTests(unittest.TestCase):
             for fd in (0, 1, 2):
                 os.close(fd)
         self.expect('''
-            use std::fmt::Writer;
+            use std::fmt::Write;
             use std::io::{File!, eprint, print, stdin};
             use std::option::{Option, Result};
             fn main() -> i32 {
@@ -1399,7 +1399,7 @@ class StdRuntimeTests(unittest.TestCase):
         self.expect('''
             use std::io::{print, stdin};
             use std::buffer::Buffer!;
-            use std::fmt::Writer;
+            use std::fmt::Write;
             use std::option::{Option, Result};
             fn main() -> i32 {
                 let mut input = match stdin() { Result::Ok(i) => i, Result::Err(e) => return 8, };
@@ -1496,7 +1496,7 @@ class StdRuntimeTests(unittest.TestCase):
     def test_a_zero_capacity_buffer_grows(self):
         self.expect('''
             use std::buffer::Buffer!;
-            use std::fmt::Writer;
+            use std::fmt::Write;
             fn main() -> i32 {
                 let mut b = Buffer!::with_capacity(0usize).write_byte(b'a').put("bc");
                 let n = &b.len();
@@ -1638,7 +1638,7 @@ class StdRuntimeTests(unittest.TestCase):
             use std::arena::Domain!;
             use std::collections::list::List;
             use std::buffer::Buffer!;
-            use std::fmt::Writer;
+            use std::fmt::Write;
             use std::cursor::Cursor;
             use std::option::Result;
             fn is_a(b: u8) -> bool { b == b'a' }
@@ -1680,11 +1680,11 @@ class StdRuntimeTests(unittest.TestCase):
 
     def test_chain_and_zip_stop_pulling_a_finished_side(self):
         self.expect('''
-            use std::iter::{Iterator, zip};
+            use std::iter::{Iterate, zip};
             use std::option::Option;
             // Ends after three items, then would start again: a side that is pulled after it ended.
             exposed struct Flaky { n: u32 }
-            instance Iterator[Flaky -> u32] {
+            instance Iterate[Flaky -> u32] {
                 fn next(&mut it: Flaky) -> Option[u32] {
                     let n = it.n;
                     it = Flaky.{ n: n + 1u32 };
@@ -1717,11 +1717,11 @@ class StdRuntimeTests(unittest.TestCase):
 
     def test_take_and_skip_stop_pulling_a_finished_iterator(self):
         self.expect('''
-            use std::iter::Iterator;
+            use std::iter::Iterate;
             use std::option::Option;
             // Ends after three items, then would start again: an iterator pulled after it ended.
             exposed struct Flaky { n: u32 }
-            instance Iterator[Flaky -> u32] {
+            instance Iterate[Flaky -> u32] {
                 fn next(&mut it: Flaky) -> Option[u32] {
                     let n = it.n;
                     it = Flaky.{ n: n + 1u32 };
@@ -1760,7 +1760,7 @@ class StdRuntimeTests(unittest.TestCase):
         use std::option::{Option, Result};
         use std::str::Str;
         use std::buffer::Buffer!;
-        use std::fmt::Writer;
+        use std::fmt::Write;
         fn main() -> i32 {
             let a = Option::Some.(3u32).unwrap();
             let r: Result[u32, u32] = Result::Ok.(4u32);
@@ -1846,7 +1846,7 @@ class StdRuntimeTests(unittest.TestCase):
             use std::str::Str;
             use std::utf8::{encode, validate, width};
             use std::buffer::Buffer!;
-            use std::fmt::Writer;
+            use std::fmt::Write;
             use std::array::Array!;
             fn main() -> i32 {
                 let mut a = 1u32;
@@ -1903,7 +1903,7 @@ class StdRuntimeTests(unittest.TestCase):
             use std::arena::Domain!;
             use std::collections::list::List;
             use std::buffer::Buffer!;
-            use std::fmt::Writer;
+            use std::fmt::Write;
             use std::str::Str;
             use std::slice::Slice;
             forall 'k.
@@ -1949,7 +1949,7 @@ class StdRuntimeTests(unittest.TestCase):
         self.expect('''
             use std::buffer::Buffer!;
             use std::cmp::Ord;
-            use std::fmt::Writer;
+            use std::fmt::Write;
             fn main() -> i32 {
                 let mut exists 't. (tag, bytes, restore) = Buffer!::new().put("abc").open();
                 bytes.set(&mut tag, 1usize, b'x');
@@ -1968,7 +1968,7 @@ class StdRuntimeTests(unittest.TestCase):
 
     def test_zip_leaves_the_longer_side_unread(self):
         self.expect('''
-            use std::iter::{range, Iterator};
+            use std::iter::{range, Iterate};
             fn main() -> i32 {
                 let mut z = range(0usize, 2usize).zip(range(0usize, 10usize));
                 let mut pairs = 0usize;
@@ -2002,7 +2002,7 @@ class StdRuntimeTests(unittest.TestCase):
         # and text's bytes through its read methods; the writer comes back once the tree is joined.
         self.expect('''
             use std::buffer::Buffer!;
-            use std::fmt::Writer;
+            use std::fmt::Write;
             use std::str::Str;
             fn main() -> i32 {
                 let mut exists 'b. (tag, bytes, restore) = Buffer!::new().put("  key=value \\n").open();
@@ -2033,7 +2033,7 @@ class StdRuntimeTests(unittest.TestCase):
     def test_readers_of_a_shared_tree_cannot_write(self):
         self.reject('''
             use std::buffer::Buffer!;
-            use std::fmt::Writer;
+            use std::fmt::Write;
             fn main() -> i32 {
                 let exists 'b. (tag, bytes, restore) = Buffer!::new().put("ab").open();
                 let mut exists 'l, 'r. (left, right, join) = tag.split();
@@ -2043,14 +2043,14 @@ class StdRuntimeTests(unittest.TestCase):
                 }
                 restore.restore(join.join(left, right)).dispose();
                 0
-            }''', "no instance of Access")
+            }''', "no instance of Mutate")
 
     def test_text_of_the_same_bytes_hashes_alike(self):
         # Text over a buffer's bytes, a literal, and that literal planted in a domain hash alike.
         self.expect('''
             use std::arena::Domain!;
             use std::buffer::Buffer!;
-            use std::fmt::Writer;
+            use std::fmt::Write;
             use std::hash::{Hash, HashState, Seed, key_eq, key_hash};
             use std::cap::Exclusive!;
             use std::str::Str;
@@ -2092,7 +2092,7 @@ class StdRuntimeTests(unittest.TestCase):
         self.expect('''
             use std::hash::{Hash, Seed, key_hash};
             use std::io::{Error, stdout};
-            use std::fmt::Writer;
+            use std::fmt::Write;
             use std::option::Result;
             fn main() -> Result[(), Error] {
                 let seed = Seed::new(''' + f"{seed[0]}u64, {seed[1]}u64" + ''');
@@ -2110,7 +2110,7 @@ class StdRuntimeTests(unittest.TestCase):
             use std::collections::vec::OwnedVec!;
 
             use std::io::{Error, stdout};
-            use std::fmt::Writer;
+            use std::fmt::Write;
             use std::option::Result;
             fn most_in_one_bucket(seed: Seed) -> u32 {
                 let mut counts = OwnedVec!::new[u32]();
@@ -2173,7 +2173,7 @@ class StdRuntimeTests(unittest.TestCase):
             use std::hash::{Hash, Seed, key_hash};
             use std::process::hash_seed;
             use std::io::{Error, stdout};
-            use std::fmt::Writer;
+            use std::fmt::Write;
             use std::option::Result;
             fn main() -> Result[(), Error] {
                 let first = key_hash(&(), &"a fixed string", hash_seed());
@@ -2335,7 +2335,7 @@ class StdRuntimeTests(unittest.TestCase):
         self.expect('''
             use std::collections::hashmap::OwnedMap!;
             use std::buffer::Buffer!;
-            use std::fmt::Writer;
+            use std::fmt::Write;
             use std::cap::Exclusive!;
             use std::str::Str;
             use std::ascii::word_at;
@@ -2421,7 +2421,7 @@ class StdRuntimeTests(unittest.TestCase):
         self.expect('''
             use std::collections::vec::{OwnedVec!, Vec!};
             use std::buffer::Buffer!;
-            use std::fmt::Writer;
+            use std::fmt::Write;
             use std::option::Option;
             fn label(n: u64) -> Buffer! { Buffer!::new().put(n) }
             fn drop(b: Buffer!) { b.dispose(); }
@@ -2658,7 +2658,7 @@ class StdRuntimeTests(unittest.TestCase):
         self.expect('''
             use std::arena::Domain!;
             use std::collections::arena_vec::ArenaVec;
-            use std::fmt::Writer;
+            use std::fmt::Write;
             forall 'k.
             fn check(&mut cx: Domain!['k]) -> bool {
                 let v: ArenaVec[u8, 'k] = ArenaVec::new(&mut cx);
@@ -2783,7 +2783,7 @@ class StdRuntimeTests(unittest.TestCase):
     def test_buffers_truncate_and_clear(self):
         self.expect('''
             use std::buffer::Buffer!;
-            use std::fmt::Writer;
+            use std::fmt::Write;
             fn main() -> i32 {
                 let mut b = Buffer!::new().put("hello").truncate(2usize).put("y");
                 let n = &b.len();

@@ -30,8 +30,8 @@
 use package::value::{DatetimeKind, TomlDatetime, TomlError, TomlValue};
 use std::arena::{Allocate, ref_in};
 use std::buffer::Buffer!;
-use std::fmt::Writer;
-use std::cap::{Access, Reads};
+use std::fmt::Write;
+use std::cap::{Mutate, Read};
 use std::collections::arena_map::ArenaMap;
 use std::collections::arena_vec::ArenaVec;
 use std::float::parse_f64;
@@ -131,7 +131,7 @@ fn days_in_month(year: u32, month: u32) -> u32 {
 
 /// A flag node with no flags and nothing under it. Used by the parser; not
 /// meant for direct use.
-forall 'k, C, R, Q where Allocate[C -> 'k, R], Access[C -> 'k, Q], Reads[C -> 'k].
+forall 'k, C, R, Q where Allocate[C -> 'k, R], Mutate[C -> 'k, Q], Read[C -> 'k].
 fn new_flags(&mut cx: C) -> FlagNode['k] {
     FlagNode.{ bits: ref_in(&mut cx, 0u32), nested: ArenaMap::new(&mut cx) }
 }
@@ -139,13 +139,13 @@ fn new_flags(&mut cx: C) -> FlagNode['k] {
 forall 'k.
 impl KeyPath['k] {
     /// How many parts the path has.
-    forall C where Reads[C -> 'k].
+    forall C where Read[C -> 'k].
     fn len(self, &cx: C) -> usize {
         self.header.len(&cx) + self.count
     }
 
     /// Part `i` of the path, which is below its `len`.
-    forall C where Reads[C -> 'k].
+    forall C where Read[C -> 'k].
     fn part(self, &cx: C, i: usize) -> Str['k] {
         let h = self.header.len(&cx);
         if i < h { self.header.at(&cx, i) } else { self.key.at(&cx, i - h) }
@@ -154,7 +154,7 @@ impl KeyPath['k] {
 
 /// Whether `path` has the flag `bit`: explicit at the path itself, frozen at
 /// the path or any table above it.
-forall 'k, C where Reads[C -> 'k].
+forall 'k, C where Read[C -> 'k].
 fn has_flag(&cx: C, root: FlagNode['k], path: KeyPath['k], bit: u32) -> bool {
     let n = path.len(&cx);
     if n == 0usize {
@@ -180,7 +180,7 @@ fn has_flag(&cx: C, root: FlagNode['k], path: KeyPath['k], bit: u32) -> bool {
 
 /// Sets `bit` on `path`'s node under `root`, making the nodes on the way.
 /// Used by the parser; not meant for direct use.
-forall 'k, C, R, R2 where Access[C -> 'k, R2], Allocate[C -> 'k, R], Reads[C -> 'k].
+forall 'k, C, R, R2 where Mutate[C -> 'k, R2], Allocate[C -> 'k, R], Read[C -> 'k].
 fn set_flag(&mut cx: C, root: FlagNode['k], path: KeyPath['k], bit: u32) {
     let n = path.len(&cx);
     let mut node = root;
@@ -201,7 +201,7 @@ fn set_flag(&mut cx: C, root: FlagNode['k], path: KeyPath['k], bit: u32) {
 }
 
 /// Forgets every flag at `path` and under it.
-forall 'k, C, R, R2 where Access[C -> 'k, R2], Allocate[C -> 'k, R], Reads[C -> 'k].
+forall 'k, C, R, R2 where Mutate[C -> 'k, R2], Allocate[C -> 'k, R], Read[C -> 'k].
 fn unset_all(&mut cx: C, root: FlagNode['k], path: KeyPath['k]) {
     let n = path.len(&cx);
     let mut node = root;
@@ -221,7 +221,7 @@ fn unset_all(&mut cx: C, root: FlagNode['k], path: KeyPath['k]) {
 /// The table `path` names under `table`, made where missing; through an array
 /// (of tables) when `arrays`, its last element. `None` when a part is
 /// another value.
-forall 'k, C, R, R2 where Access[C -> 'k, R2], Allocate[C -> 'k, R], Reads[C -> 'k].
+forall 'k, C, R, R2 where Mutate[C -> 'k, R2], Allocate[C -> 'k, R], Read[C -> 'k].
 fn nest(&mut cx: C, table: ArenaMap[Str['k], TomlValue['k], 'k], path: KeyPath['k], arrays: bool) -> Option[ArenaMap[Str['k], TomlValue['k], 'k]] {
     let n = path.len(&cx);
     let mut t = table;
@@ -263,13 +263,13 @@ fn nest(&mut cx: C, table: ArenaMap[Str['k], TomlValue['k], 'k], path: KeyPath['
 forall 'k.
 impl Parser['k] {
     /// Byte `i` of the document, or 0 past its end.
-    forall C where Reads[C -> 'k].
+    forall C where Read[C -> 'k].
     fn byte(self, &cx: C, i: usize) -> u8 {
         self.src.byte_or_zero(&cx, i)
     }
 
     /// Records the first error; later ones are what it caused.
-    forall C, R, R2 where Access[C -> 'k, R2], Allocate[C -> 'k, R], Reads[C -> 'k].
+    forall C, R, R2 where Mutate[C -> 'k, R2], Allocate[C -> 'k, R], Read[C -> 'k].
     fn fail(self, &mut cx: C, at: usize, message: Str['static]) {
         if self.error.copy(&cx).is_none() {
             self.error.set(&mut cx, Option::Some.(TomlError.{ offset: at, message }));
@@ -277,13 +277,13 @@ impl Parser['k] {
     }
 
     /// Whether an error has been recorded.
-    forall C where Reads[C -> 'k].
+    forall C where Read[C -> 'k].
     fn failed(self, &cx: C) -> bool {
         self.error.copy(&cx).is_some()
     }
 
     /// The length of the newline at `i`, `\n` or `\r\n`; 0 for anything else.
-    forall C where Reads[C -> 'k].
+    forall C where Read[C -> 'k].
     fn newline(self, &cx: C, i: usize) -> usize {
         let b = self.byte(&cx, i);
         if b == b'\n' {
@@ -296,7 +296,7 @@ impl Parser['k] {
     }
 
     /// Spaces and tabs.
-    forall C where Reads[C -> 'k].
+    forall C where Read[C -> 'k].
     fn skip_space(self, &cx: C, pos: usize) -> usize {
         let mut i = pos;
         while i < self.len && (self.byte(&cx, i) == b' ' || self.byte(&cx, i) == b'\t') {
@@ -306,7 +306,7 @@ impl Parser['k] {
     }
 
     /// Spaces, tabs and newlines.
-    forall C where Reads[C -> 'k].
+    forall C where Read[C -> 'k].
     fn skip_space_and_newlines(self, &cx: C, pos: usize) -> usize {
         let mut i = pos;
         let mut going = true;
@@ -327,7 +327,7 @@ impl Parser['k] {
     }
 
     /// A comment at `pos`, up to the newline that ends it, which is left.
-    forall C, R, R2 where Access[C -> 'k, R2], Allocate[C -> 'k, R], Reads[C -> 'k].
+    forall C, R, R2 where Mutate[C -> 'k, R2], Allocate[C -> 'k, R], Read[C -> 'k].
     fn skip_comment(self, &mut cx: C, pos: usize) -> usize {
         if self.byte(&cx, pos) != b'#' {
             return pos;
@@ -350,7 +350,7 @@ impl Parser['k] {
 
     /// Spaces, tabs, newlines and comments, as an array may hold between its
     /// values.
-    forall C, R, R2 where Access[C -> 'k, R2], Allocate[C -> 'k, R], Reads[C -> 'k].
+    forall C, R, R2 where Mutate[C -> 'k, R2], Allocate[C -> 'k, R], Read[C -> 'k].
     fn skip_comments_and_array_space(self, &mut cx: C, pos: usize) -> usize {
         let mut i = pos;
         let mut going = true;
@@ -366,7 +366,7 @@ impl Parser['k] {
     // ------------------------------------------------------------ strings --
 
     /// A literal string's text, from after its opening quote.
-    forall C, R, R2 where Access[C -> 'k, R2], Allocate[C -> 'k, R], Reads[C -> 'k].
+    forall C, R, R2 where Mutate[C -> 'k, R2], Allocate[C -> 'k, R], Read[C -> 'k].
     fn literal_string(self, &mut cx: C, pos: usize) -> (usize, Str['k]) {
         let start = pos + 1usize;
         let end = match self.src.find_byte(&cx, b'\'', start) {
@@ -390,7 +390,7 @@ impl Parser['k] {
     /// A basic string's text, from after its opening quote (or quotes), with
     /// its escapes replaced; a multiline one's `\r\n`s are `\n`s. Also whether
     /// the text had to be copied rather than viewed in `src`.
-    forall C, R, R2 where Access[C -> 'k, R2], Allocate[C -> 'k, R], Reads[C -> 'k].
+    forall C, R, R2 where Mutate[C -> 'k, R2], Allocate[C -> 'k, R], Read[C -> 'k].
     fn basic_string(self, &mut cx: C, pos: usize, multiline: bool) -> (usize, Str['k], bool) {
         let mut out = Buffer!::new();
         let mut copied = false;
@@ -446,7 +446,7 @@ impl Parser['k] {
 
     /// The escape at `pos` (its backslash) written to `out`; where the string
     /// goes on.
-    forall C, R, R2 where Access[C -> 'k, R2], Allocate[C -> 'k, R], Reads[C -> 'k].
+    forall C, R, R2 where Mutate[C -> 'k, R2], Allocate[C -> 'k, R], Read[C -> 'k].
     fn escape(self, &mut cx: C, pos: usize, multiline: bool, &mut out: Buffer!) -> usize {
         let id = self.byte(&cx, pos + 1usize);
         let after = pos + 2usize;
@@ -509,7 +509,7 @@ impl Parser['k] {
     }
 
     /// A multiline string at `pos`, its first quote.
-    forall C, R, R2 where Access[C -> 'k, R2], Allocate[C -> 'k, R], Reads[C -> 'k].
+    forall C, R, R2 where Mutate[C -> 'k, R2], Allocate[C -> 'k, R], Read[C -> 'k].
     fn multiline_string(self, &mut cx: C, pos: usize, literal: bool) -> (usize, Str['k]) {
         let delim = if literal { b'\'' } else { b'"' };
         let mut i = pos + 3usize;
@@ -547,7 +547,7 @@ impl Parser['k] {
 
     /// A multiline literal string's text, from after its opening quotes and
     /// newline.
-    forall C, R, R2 where Access[C -> 'k, R2], Allocate[C -> 'k, R], Reads[C -> 'k].
+    forall C, R, R2 where Mutate[C -> 'k, R2], Allocate[C -> 'k, R], Read[C -> 'k].
     fn multiline_literal(self, &mut cx: C, pos: usize) -> (usize, Str['k], bool) {
         let end = match self.src.find(&cx, Str::from_static(&cx, "'''"), pos) {
             Some(e) => e,
@@ -586,7 +586,7 @@ impl Parser['k] {
     // --------------------------------------------------------------- keys --
 
     /// One part of a key: bare, or a literal or basic string's text.
-    forall C, R, R2 where Access[C -> 'k, R2], Allocate[C -> 'k, R], Reads[C -> 'k].
+    forall C, R, R2 where Mutate[C -> 'k, R2], Allocate[C -> 'k, R], Read[C -> 'k].
     fn key_part(self, &mut cx: C, pos: usize) -> (usize, Str['k]) {
         let b = self.byte(&cx, pos);
         if pos < self.len && is_bare(b) {
@@ -607,7 +607,7 @@ impl Parser['k] {
     }
 
     /// A dotted key, and the spaces after it.
-    forall C, R, R2 where Access[C -> 'k, R2], Allocate[C -> 'k, R], Reads[C -> 'k].
+    forall C, R, R2 where Mutate[C -> 'k, R2], Allocate[C -> 'k, R], Read[C -> 'k].
     fn key(self, &mut cx: C, pos: usize) -> (usize, ArenaVec[Str['k], 'k]) {
         let (first_end, first) = self.key_part(&mut cx, pos);
         let parts: ArenaVec[Str['k], 'k] = ArenaVec::one(&mut cx, first);
@@ -622,7 +622,7 @@ impl Parser['k] {
     }
 
     /// A key, its `=` and its value, at nesting `depth`.
-    forall C, R, R2 where Access[C -> 'k, R2], Allocate[C -> 'k, R], Reads[C -> 'k].
+    forall C, R, R2 where Mutate[C -> 'k, R2], Allocate[C -> 'k, R], Read[C -> 'k].
     fn key_value(self, &mut cx: C, pos: usize, depth: usize) -> (usize, ArenaVec[Str['k], 'k], TomlValue['k]) {
         let (i, key) = self.key(&mut cx, pos);
         if self.failed(&cx) {
@@ -639,7 +639,7 @@ impl Parser['k] {
     // ------------------------------------------------------------- values --
 
     /// Whether the document holds `text` at `pos`.
-    forall C where Reads[C -> 'k].
+    forall C where Read[C -> 'k].
     fn starts_with(self, &cx: C, pos: usize, text: Str['static]) -> bool {
         match self.src.sub(pos, text.len()) {
             Some(s) => s.is(&cx, text),
@@ -648,7 +648,7 @@ impl Parser['k] {
     }
 
     /// The value at `pos`, nested `depth` arrays and inline tables deep.
-    forall C, R, R2 where Access[C -> 'k, R2], Allocate[C -> 'k, R], Reads[C -> 'k].
+    forall C, R, R2 where Mutate[C -> 'k, R2], Allocate[C -> 'k, R], Read[C -> 'k].
     fn value(self, &mut cx: C, pos: usize, depth: usize) -> (usize, TomlValue['k]) {
         let b = self.byte(&cx, pos);
         if pos >= self.len {
@@ -730,7 +730,7 @@ impl Parser['k] {
     }
 
     /// The array whose `[` is at `pos`, at nesting `depth`.
-    forall C, R, R2 where Access[C -> 'k, R2], Allocate[C -> 'k, R], Reads[C -> 'k].
+    forall C, R, R2 where Mutate[C -> 'k, R2], Allocate[C -> 'k, R], Read[C -> 'k].
     fn array(self, &mut cx: C, pos: usize, depth: usize) -> (usize, TomlValue['k]) {
         let items: ArenaVec[TomlValue['k], 'k] = ArenaVec::new(&mut cx);
         let mut i = self.skip_comments_and_array_space(&mut cx, pos + 1usize);
@@ -760,7 +760,7 @@ impl Parser['k] {
     }
 
     /// The inline table whose `{` is at `pos`, at nesting `depth`.
-    forall C, R, R2 where Access[C -> 'k, R2], Allocate[C -> 'k, R], Reads[C -> 'k].
+    forall C, R, R2 where Mutate[C -> 'k, R2], Allocate[C -> 'k, R], Read[C -> 'k].
     fn inline_table(self, &mut cx: C, pos: usize, depth: usize) -> (usize, TomlValue['k]) {
         let table: ArenaMap[Str['k], TomlValue['k], 'k] = ArenaMap::new(&mut cx);
         let flags = new_flags(&mut cx);
@@ -815,7 +815,7 @@ impl Parser['k] {
 
     /// The value of the `count` digits at `pos`, or `None` unless all are
     /// digits.
-    forall C where Reads[C -> 'k].
+    forall C where Read[C -> 'k].
     fn digits(self, &cx: C, pos: usize, count: usize) -> Option[u32] {
         let mut value = 0u32;
         let mut k = 0usize;
@@ -831,7 +831,7 @@ impl Parser['k] {
     }
 
     /// Two digits at `pos` no more than `max`.
-    forall C where Reads[C -> 'k].
+    forall C where Read[C -> 'k].
     fn two_digits(self, &cx: C, pos: usize, max: u32) -> bool {
         match self.digits(&cx, pos, 2usize) {
             Some(v) => v <= max,
@@ -841,7 +841,7 @@ impl Parser['k] {
 
     /// The end of a time `HH:MM:SS` or `HH:MM:SS.fraction` at `pos`; `pos`
     /// when there is none.
-    forall C where Reads[C -> 'k].
+    forall C where Read[C -> 'k].
     fn time(self, &cx: C, pos: usize) -> usize {
         let fields = self.two_digits(&cx, pos, 23u32) && self.byte(&cx, pos + 2usize) == b':'
             && self.two_digits(&cx, pos + 3usize, 59u32) && self.byte(&cx, pos + 5usize) == b':'
@@ -861,7 +861,7 @@ impl Parser['k] {
 
     /// A date, or a date and time with or without an offset, at `pos`: its
     /// end and form. A date that does not exist (`2023-02-29`) is an error.
-    forall C, R, R2 where Access[C -> 'k, R2], Allocate[C -> 'k, R], Reads[C -> 'k].
+    forall C, R, R2 where Mutate[C -> 'k, R2], Allocate[C -> 'k, R], Read[C -> 'k].
     fn datetime(self, &mut cx: C, pos: usize) -> Option[(usize, DatetimeKind)] {
         let year = match self.digits(&cx, pos, 4usize) {
             Some(y) => y,
@@ -903,7 +903,7 @@ impl Parser['k] {
 
     /// Digits of `base` at `pos`, each but the first after an optional `_`:
     /// their end.
-    forall C where Reads[C -> 'k].
+    forall C where Read[C -> 'k].
     fn digit_run(self, &cx: C, pos: usize, base: u32) -> usize {
         if !self.is_digit_of(&cx, pos, base) {
             return pos;
@@ -923,7 +923,7 @@ impl Parser['k] {
     }
 
     /// Whether the byte at `pos` is a digit in `base` (2, 8, 10 or 16).
-    forall C where Reads[C -> 'k].
+    forall C where Read[C -> 'k].
     fn is_digit_of(self, &cx: C, pos: usize, base: u32) -> bool {
         if pos >= self.len {
             return false;
@@ -938,7 +938,7 @@ impl Parser['k] {
 
     /// An integer or a float at `pos`. An integer out of the range of `i64`
     /// is an error.
-    forall C, R, R2 where Access[C -> 'k, R2], Allocate[C -> 'k, R], Reads[C -> 'k].
+    forall C, R, R2 where Mutate[C -> 'k, R2], Allocate[C -> 'k, R], Read[C -> 'k].
     fn number(self, &mut cx: C, pos: usize) -> Option[(usize, TomlValue['k])] {
         let b = self.byte(&cx, pos);
         if b == b'0' {
@@ -1004,7 +1004,7 @@ impl Parser['k] {
 
     /// The integer whose digits of `base` are `[start, end)`, negated when
     /// `negative`; an error at `pos` past the range of `i64`.
-    forall C, R, R2 where Access[C -> 'k, R2], Allocate[C -> 'k, R], Reads[C -> 'k].
+    forall C, R, R2 where Mutate[C -> 'k, R2], Allocate[C -> 'k, R], Read[C -> 'k].
     fn integer(self, &mut cx: C, pos: usize, start: usize, end: usize, base: u32, negative: bool) -> i64 {
         // 2^63: the magnitude of the most negative value.
         let limit = 9223372036854775808u64;
@@ -1035,7 +1035,7 @@ impl Parser['k] {
     // --------------------------------------------------------- statements --
 
     /// `key = value` in the current section.
-    forall C, R, R2 where Access[C -> 'k, R2], Allocate[C -> 'k, R], Reads[C -> 'k].
+    forall C, R, R2 where Mutate[C -> 'k, R2], Allocate[C -> 'k, R], Read[C -> 'k].
     fn assignment(self, &mut cx: C, pos: usize) -> usize {
         let (i, key, value) = self.key_value(&mut cx, pos, 0usize);
         if self.failed(&cx) {
@@ -1081,7 +1081,7 @@ impl Parser['k] {
     }
 
     /// The dotted keys' tables of the section that ends become explicit.
-    forall C, R, R2 where Access[C -> 'k, R2], Allocate[C -> 'k, R], Reads[C -> 'k].
+    forall C, R, R2 where Mutate[C -> 'k, R2], Allocate[C -> 'k, R], Read[C -> 'k].
     fn finish_section(self, &mut cx: C) {
         let mut k = 0usize;
         while k < self.pending.len(&cx) {
@@ -1092,7 +1092,7 @@ impl Parser['k] {
     }
 
     /// `[key]` at `pos`.
-    forall C, R, R2 where Access[C -> 'k, R2], Allocate[C -> 'k, R], Reads[C -> 'k].
+    forall C, R, R2 where Mutate[C -> 'k, R2], Allocate[C -> 'k, R], Read[C -> 'k].
     fn table_header(self, &mut cx: C, pos: usize) -> usize {
         let (i, key) = self.key(&mut cx, self.skip_space(&cx, pos + 1usize));
         if self.failed(&cx) {
@@ -1117,7 +1117,7 @@ impl Parser['k] {
     }
 
     /// `[[key]]` at `pos`.
-    forall C, R, R2 where Access[C -> 'k, R2], Allocate[C -> 'k, R], Reads[C -> 'k].
+    forall C, R, R2 where Mutate[C -> 'k, R2], Allocate[C -> 'k, R], Read[C -> 'k].
     fn array_header(self, &mut cx: C, pos: usize) -> usize {
         let (i, key) = self.key(&mut cx, self.skip_space(&cx, pos + 2usize));
         if self.failed(&cx) {
@@ -1165,7 +1165,7 @@ impl Parser['k] {
 
     /// Reads the whole document, statement by statement, until its end or
     /// the first error.
-    forall C, R, R2 where Access[C -> 'k, R2], Allocate[C -> 'k, R], Reads[C -> 'k].
+    forall C, R, R2 where Mutate[C -> 'k, R2], Allocate[C -> 'k, R], Read[C -> 'k].
     fn document(self, &mut cx: C) {
         let mut pos = 0usize;
         while !self.failed(&cx) {
@@ -1208,7 +1208,7 @@ impl Parser['k] {
 
 /// The first byte of `src` that does not start a UTF-8 scalar `decode`
 /// reads, if any.
-forall 'k, C where Reads[C -> 'k].
+forall 'k, C where Read[C -> 'k].
 fn invalid_utf8(&cx: C, src: Str['k]) -> Option[usize] {
     src.view(&cx, |&bytes| first_invalid(&bytes))
 }
@@ -1238,7 +1238,7 @@ fn first_invalid(&bytes: Array![u8]) -> Option[usize] {
 /// The root table of the TOML document `src`, in `src`'s arena, or the first
 /// error. Arrays and inline tables nested more than 128 deep are an error
 /// ("nesting too deep"), which TOML itself does not make one.
-forall 'k, C, R, R2 where Access[C -> 'k, R2], Allocate[C -> 'k, R], Reads[C -> 'k].
+forall 'k, C, R, R2 where Mutate[C -> 'k, R2], Allocate[C -> 'k, R], Read[C -> 'k].
 fn parse(&mut cx: C, src: Str['k]) -> Result[ArenaMap[Str['k], TomlValue['k], 'k], TomlError] {
     match invalid_utf8(&cx, src) {
         Some(at) => return Result::Err.(TomlError.{ offset: at, message: "invalid UTF-8" }),

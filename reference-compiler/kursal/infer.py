@@ -805,7 +805,7 @@ class Infer:
         place = lent.operand
         context = self.place_type(place, lend="&")
         out = self.expr(out_expr)
-        self.require(self.library("Writer"), [out], expr.pos)
+        self.require(self.library("Write"), [out], expr.pos)
         self.record(string, self.expr_fstring(string, out, context))
         expr.call = FStringWrite(string, place)
         return out
@@ -1025,7 +1025,7 @@ class Infer:
         if not (isinstance(iterator, S.Unary) and iterator.op == "&mut"):
             fail("a for loop lends its iterator: `for x in &mut it`", expr.pos)
         it, item = self.place_type(iterator.operand, lend="&mut"), Meta()
-        expr.next_call = TraitCall(self.library("Iterator"), "next", (it, item))
+        expr.next_call = TraitCall(self.library("Iterate"), "next", (it, item))
         self.require(expr.next_call.trait, expr.next_call.targs, expr.pos)
         expr.option = C.Named(self.library("Option"), (item,))
         self.require_visible_shape(expr.option, expr.pos)
@@ -1554,7 +1554,7 @@ class Infer:
                 fail("write takes the writer, or a lent context and the writer", expr.pos)
             out = self.expr(expr.args[0])
             self.unify(writer, out, expr.pos)
-            self.require(self.library("Writer"), [out], expr.pos)
+            self.require(self.library("Write"), [out], expr.pos)
             return out
         # `&` is a way to pass a place, never a value: `(&x).m()` and `(unsafe &*p).m()` lend nothing, while
         # `(&x.m()).n()` lends the receiver of `m`.

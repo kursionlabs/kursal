@@ -56,7 +56,7 @@ type Exclusive! = Tag!['k, 'k];
 /// A resource's finalizer can consume its exclusive token here after
 /// retiring the protected state. This does not deallocate anything.
 forall 'k.
-instance Disposable[Tag!['k, 'k] -> ()] {
+instance Dispose[Tag!['k, 'k] -> ()] {
     fn dispose(tag: Tag!['k, 'k]) -> () {
         let { marker, node } = tag;
         ()
@@ -117,9 +117,9 @@ impl Join!['k, 'p, 'a, 'b] {
 
 /// Evidence, for one read, that the capability of domain `'k` is lent to the
 /// reader: linear and zero-size, and only `core` makes or opens one: from a
-/// `Tag!` of the domain lent shared (`Reads[Tag!]`), or for `'static`, whose
-/// bytes never change, from `()` (`Reads[()]`, in `core::str`). A reader asks
-/// a context for one (`Reads`), reads, and consumes it. Inside `core` it is
+/// `Tag!` of the domain lent shared (`Read[Tag!]`), or for `'static`, whose
+/// bytes never change, from `()` (`Read[()]`, in `core::str`). A reader asks
+/// a context for one (`Read`), reads, and consumes it. Inside `core` it is
 /// also how a module reads the domain's brand out of a context, to build an
 /// object in that domain (`Str::from_raw_parts`, `Str::from_static`);
 /// outside `core` a witness can be held but not opened.
@@ -128,18 +128,18 @@ impl Join!['k, 'p, 'a, 'b] {
 /// past the lend it was made under stays a value of type `Witness!['k]`. That
 /// is harmless because of one rule, kept by every function in the library:
 /// NO FUNCTION TAKES A `Witness!` FROM ITS CALLER, apart from `dispose`
-/// below, which only ends one. Only the `Reads` instances return one, and
+/// below, which only ends one. Only the `Read` instances return one, and
 /// each one made is consumed in the call that asked for it. A stale witness therefore authorizes nothing,
 /// since nothing accepts it, and code outside `core` cannot read the brand
 /// out of it either. A function that took a `Witness!` as proof of access
 /// would break the rule: the proof would outlive the access it stands for.
 ///
 /// That is what makes a shared lend of a context a proof of read access. An
-/// instance of `Reads` for some other context must hand back a fresh witness
+/// instance of `Read` for some other context must hand back a fresh witness
 /// on every call: through the shared `&cx` it cannot move a witness it kept
 /// out of the context, so it lends a capability it really holds to `witness`.
 /// A witness kept elsewhere proves nothing either: no reader takes one, only a
-/// `Reads` instance can return one, and only out of a shared lend.
+/// `Read` instance can return one, and only out of a shared lend.
 forall 'k.
 exposed(package) struct Witness! {
     marker: Brand['k],
@@ -147,7 +147,7 @@ exposed(package) struct Witness! {
 
 /// A witness is consumed by the read it was made for; dropping one unused is harmless.
 forall 'k.
-instance Disposable[Witness!['k] -> ()] {
+instance Dispose[Witness!['k] -> ()] {
     fn dispose(witness: Witness!['k]) -> () {
         let { marker } = witness;
         ()
@@ -158,18 +158,18 @@ instance Disposable[Witness!['k] -> ()] {
 /// `Exclusive!['k]` itself, any node of its tree, a value holding one, such
 /// as an arena with its capability (`alloc::arena::Domain!`), or `()` for
 /// `'static`. Code
-/// that only reads the domain takes `&cx: C` with `where Reads[C -> 'k]` and
+/// that only reads the domain takes `&cx: C` with `where Read[C -> 'k]` and
 /// asks `cx` for a witness before each read (`Witness!`). Writing still needs
-/// the capability itself, through `Access`.
+/// the capability itself, through `Mutate`.
 forall Self -> 'k.
-trait Reads {
+trait Read {
     /// Evidence that `cx` lends the capability of `'k` for one read.
     fn witness(&cx: Self) -> Witness!['k];
 }
 
 /// Any token of a domain's tree, the root included, permits reading it.
 forall 'k, 'p.
-instance Reads[Tag!['k, 'p] -> 'k] {
+instance Read[Tag!['k, 'p] -> 'k] {
     fn witness(&cx: Tag!['k, 'p]) -> Witness!['k] {
         Witness!.{ marker: cx.marker }
     }
@@ -178,18 +178,18 @@ instance Reads[Tag!['k, 'p] -> 'k] {
 /// A context that lends the capability of domain `'k`: the `Exclusive!['k]`
 /// itself, or a value holding it, such as an arena with its capability
 /// (`alloc::arena::Domain!`) or a program's own context. Code that reads or
-/// writes the domain takes `&mut cx: C` with `where Access[C -> 'k, R]`, opens
+/// writes the domain takes `&mut cx: C` with `where Mutate[C -> 'k, R]`, opens
 /// it for the capability, and closes it again before it returns:
 ///
-///     let (tag, rest) = Access[C -> 'k, R]::open(cx);
+///     let (tag, rest) = Mutate[C -> 'k, R]::open(cx);
 ///     ... &tag ...
-///     cx = Access[C -> 'k, R]::close(tag, rest);
+///     cx = Mutate[C -> 'k, R]::close(tag, rest);
 ///
 /// `R` is what the context holds besides the capability, handed back whole.
 /// The capability is really taken out and put back, never assumed: an
 /// instance cannot make an `Exclusive!['k]` it does not hold.
 forall Self -> 'k, R.
-trait Access {
+trait Mutate {
     /// The capability taken out of `cx`, and the rest of the context.
     fn open(cx: Self) -> (Exclusive!['k], R);
     /// The context again, from the capability and the rest `open` returned.
@@ -198,7 +198,7 @@ trait Access {
 
 /// An `Exclusive!` lends itself, with nothing else held.
 forall 'k.
-instance Access[Tag!['k, 'k] -> 'k, ()] {
+instance Mutate[Tag!['k, 'k] -> 'k, ()] {
     fn open(cx: Exclusive!['k]) -> (Exclusive!['k], ()) {
         (cx, ())
     }

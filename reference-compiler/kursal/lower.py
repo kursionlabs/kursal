@@ -1508,10 +1508,10 @@ class FnLower[N: S.Fn | S.Closure | S.Foreach]:
 
     def fstring(self, expr: S.FStr, writer: str, context: str, cty: C.Type) -> Optional[str]:
         """Write each segment into the writer `w`: literals, and `{x}` of type `Str['static]`,
-        through `Writer::write_static`, any other `{x}` through `Format::format`, which is lent the place
+        through `Write::write_static`, any other `{x}` through `Format::format`, which is lent the place
         `context`, of type `cty`, and the value: `{&x}`'s place, or a temporary holding a Copy value."""
         module, wty = self.module, self.vty[writer]
-        writer_trait, fmt = self.lowering.library_name("Writer", module), self.lowering.library_name("Format", module)
+        writer_trait, fmt = self.lowering.library_name("Write", module), self.lowering.library_name("Format", module)
         for index, part in enumerate(expr.parts):
             if isinstance(part, str):
                 if part:

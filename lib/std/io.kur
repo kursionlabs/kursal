@@ -2,7 +2,7 @@
 //!
 //! Process I/O over the POSIX `read`/`write`/`open`/`close`/`fstat` calls:
 //! printing to standard output (`print`) and standard error (`eprint`),
-//! any `Printable` value: `print("done\n")`, `print(f"{n} files\n")`;
+//! any `Print` value: `print("done\n")`, `print(f"{n} files\n")`;
 //! the owning descriptor type `File!`; `Output!`, the one buffered writer,
 //! of standard output, standard error or a file (`File!::output`);
 //! `Input!`, the one buffered reader, of standard input (`stdin`) or a file
@@ -15,9 +15,9 @@ use package as std;
 use alloc::buffer::Buffer!;
 use core::mem::alloca;
 use core::ptr::offset;
-use core::cap::Reads;
+use core::cap::Read;
 use core::str::Str;
-use core::fmt::{Format, Printable, Writer};
+use core::fmt::{Format, Print, Write};
 use core::option::{Option, Result};
 // The system calls: a read or write a signal interrupts is made again,
 // descriptors are opened close-on-exec, and a failure is an errno.
@@ -30,7 +30,7 @@ use libc::io::{kur_libc_fs_read, kur_libc_fs_write, kur_libc_fs_open_read, kur_l
 /// frees once the call is made. The C functions (`libc`) that take one also
 /// take its length, and fail with EINVAL when the bytes hold a NUL of their
 /// own, which C would read as the end.
-forall C, 'p where Reads[C -> 'p].
+forall C, 'p where Read[C -> 'p].
 fn c_string(&cx: C, bytes: Str['p]) -> Buffer! {
     Buffer!::new().write(&cx, bytes).write_byte(0u8)
 }
@@ -148,16 +148,16 @@ impl Error {
 
 /// An error formats as its description and its errno:
 /// `No such file or directory (error 2)`.
-forall W, C where Writer[W].
+forall W, C where Write[W].
 instance Format[Error, W, C] {
     fn format(&cx: C, &value: Error, out: W) -> W {
-        Printable[Error, W]::print(value, out)
+        Print[Error, W]::print(value, out)
     }
 }
 
 /// An error prints as it formats: `No such file or directory (error 2)`.
-forall W where Writer[W].
-instance Printable[Error, W] {
+forall W where Write[W].
+instance Print[Error, W] {
     fn print(value: Error, out: W) -> W {
         out.put(value.message()).put(" (error ").put(value.errno).put(")")
     }
@@ -204,15 +204,15 @@ unsafe fn write_all(fd: i32, ptr: *u8, len: usize) -> Result[(), Error] {
 // may write. Each writes through an `Output!` of its own, finished before
 // it returns, so what it prints is written by the time it returns.
 
-/// Prints `x` to standard output (`Printable`): `print("done\n")`,
+/// Prints `x` to standard output (`Print`): `print("done\n")`,
 /// `print(f"{n} files\n")`. Returns an I/O error on failure.
-forall T where Printable[T, Output!].
+forall T where Print[T, Output!].
 fn print(x: T) -> Result[(), Error] {
     stdout().put(x).dispose()
 }
 
 /// Prints `x` to standard error, as `print` does to standard output.
-forall T where Printable[T, Output!].
+forall T where Print[T, Output!].
 fn eprint(x: T) -> Result[(), Error] {
     stderr().put(x).dispose()
 }
@@ -285,7 +285,7 @@ enum Source! {
 
 /// Gives standard input back, or closes the file and reports a failed
 /// `close(2)`.
-instance Disposable[Source! -> Result[(), Error]] {
+instance Dispose[Source! -> Result[(), Error]] {
     fn dispose(source: Source!) -> Result[(), Error] {
         match source {
             Stdin => {
@@ -380,7 +380,7 @@ impl Input! {
             while end < n && unsafe *(unsafe offset(p, end)) != b'\n' {
                 end = end + 1usize;
             }
-            line = unsafe Writer[Buffer!]::write_raw(line, unsafe offset(p, start), end - start);
+            line = unsafe Write[Buffer!]::write_raw(line, unsafe offset(p, start), end - start);
             if end < n {
                 self = Input!.{ source, ahead: Option::Some.(buf), start: end + 1usize };
                 return Result::Ok.(Option::Some.(line));
@@ -469,7 +469,7 @@ impl Input! {
                     let count = if n - start < max { n - start } else { max };
                     let p = unsafe &held.as_ptr();
                     // `p[start..n)` are bytes `held` holds, and `count <= n - start`.
-                    buf = unsafe Writer[Buffer!]::write_raw(buf, unsafe offset(p, start), count);
+                    buf = unsafe Write[Buffer!]::write_raw(buf, unsafe offset(p, start), count);
                     self = Input!.{ source, ahead: Option::Some.(held), start: start + count };
                     return Result::Ok.(count);
                 }
@@ -533,7 +533,7 @@ fn rest_of(buf: Buffer!, start: usize, room: usize) -> Buffer! {
     let n = &buf.len();
     let p = unsafe &buf.as_ptr();
     // `p[start..n)` are bytes `buf` holds, and `buf` is freed after the copy.
-    let rest = unsafe Writer[Buffer!]::write_raw(Buffer!::with_capacity(n - start + room), unsafe offset(p, start), n - start);
+    let rest = unsafe Write[Buffer!]::write_raw(Buffer!::with_capacity(n - start + room), unsafe offset(p, start), n - start);
     buf.dispose();
     rest
 }
@@ -567,7 +567,7 @@ struct File! {
 /// The terminal operation: the checker requires every `File!` to reach
 /// `close`. The `File!` is consumed even when `close(2)` fails, which is
 /// reported with its errno.
-instance Disposable[File! -> Result[(), Error]] {
+instance Dispose[File! -> Result[(), Error]] {
     fn dispose(file: File!) -> Result[(), Error] {
         let { fd } = file;
         let status = unsafe kur_libc_fs_close(fd);
@@ -584,7 +584,7 @@ impl File! {
     /// read-only. Safe: the descriptor it wraps is always one this call
     /// opened. Fails with the errno of `open(2)`, or EINVAL for a path
     /// holding a NUL.
-    forall C, 'p where Reads[C -> 'p].
+    forall C, 'p where Read[C -> 'p].
     fn open_read(&cx: C, path: Str['p]) -> Result[File!, Error] {
         let mut text = c_string(&cx, path);
         let p = unsafe &text.as_ptr();
@@ -600,7 +600,7 @@ impl File! {
 
     /// Creates the file at `path`, or empties it, and opens it for writing;
     /// a new file gets mode 0644 less the umask. Fails as `open_read` does.
-    forall C, 'p where Reads[C -> 'p].
+    forall C, 'p where Read[C -> 'p].
     fn create(&cx: C, path: Str['p]) -> Result[File!, Error] {
         let mut text = c_string(&cx, path);
         let p = unsafe &text.as_ptr();
@@ -680,7 +680,7 @@ enum Sink! {
 }
 
 /// Closes the file, reporting a failed `close(2)`; a stream stays open.
-instance Disposable[Sink! -> Result[(), Error]] {
+instance Dispose[Sink! -> Result[(), Error]] {
     fn dispose(sink: Sink!) -> Result[(), Error] {
         match sink {
             Stream(fd) => Result::Ok.(()),
@@ -715,7 +715,7 @@ struct Output! {
 
 /// Writes what is left, closes the file of one over a file, and reports
 /// the first failure, if any: a failed write before a failed close.
-instance Disposable[Output! -> Result[(), Error]] {
+instance Dispose[Output! -> Result[(), Error]] {
     fn dispose(out: Output!) -> Result[(), Error] {
         let { sink, buf, error } = out.flush();
         buf.dispose();
@@ -769,7 +769,7 @@ impl Output! {
 }
 
 /// Output as a writer: bytes gather and are written 4 KiB at a time.
-instance Writer[Output!] {
+instance Write[Output!] {
     fn write_byte(self: Output!, byte: u8) -> Output! {
         let { sink, buf, error } = self;
         Output!.{ sink, buf: buf.write_byte(byte), error }.gathered()
@@ -779,11 +779,11 @@ instance Writer[Output!] {
         Output!.{ sink, buf: buf.write_static(bytes), error }.gathered()
     }
     /// Caller: `ptr[0..len)` is readable for the whole call
-    /// (`Writer::write_raw`).
+    /// (`Write::write_raw`).
     unsafe fn write_raw(self: Output!, ptr: *u8, len: usize) -> Output! {
         if len < 4096usize {
             let { sink, buf, error } = self;
-            return Output!.{ sink, buf: unsafe Writer[Buffer!]::write_raw(buf, ptr, len), error }.gathered();
+            return Output!.{ sink, buf: unsafe Write[Buffer!]::write_raw(buf, ptr, len), error }.gathered();
         }
         // 4 KiB or more is written where it lies, after what has gathered,
         // rather than copied: `print` of a whole buffer.

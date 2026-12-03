@@ -23,7 +23,7 @@ MANIFEST = '[package]\nname="t"\nkind="executable"\nentry="package::main"\nsourc
 CORE = f'[dependencies.core]\npath="{LIB / "core"}"\n'
 
 OPTION = "forall T. exposed enum Option { Some(T), None }\n"
-ITER = "use package::option::Option;\nforall Self -> Item.\ntrait Iterator { fn next(&mut it: Self) -> Option[Item]; }\n"
+ITER = "use package::option::Option;\nforall Self -> Item.\ntrait Iterate { fn next(&mut it: Self) -> Option[Item]; }\n"
 
 FSTRING_BRANCHES = """
 fn main() -> i32 {
@@ -253,10 +253,10 @@ fn main() -> i32 {
 }
 """},
     "for": {"option.kur": OPTION, "iter.kur": ITER, "lib.kur": """
-use package::iter::Iterator;
+use package::iter::Iterate;
 use package::option::Option;
 exposed struct Count { n: u32, end: u32 }
-instance Iterator[Count -> u32] {
+instance Iterate[Count -> u32] {
     fn next(&mut it: Count) -> Option[u32] {
         if it.n >= it.end { Option::None } else {
             let v = it.n;

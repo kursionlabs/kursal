@@ -55,7 +55,7 @@ use core::option::{Option, Result};
 use alloc::owned::Allocation!;
 use core::slice::Slice;
 use core::cmp::{Eq, Ord, Order};
-use core::iter::Iterator;
+use core::iter::Iterate;
 use core::process::trap;
 use alloc::collections::arena_vec::merge_runs;
 
@@ -293,7 +293,7 @@ impl Vec![T, 'k] {
 
 
     /// Consumes the vec: hands every element to `f`, then frees the buffer.
-    /// For elements that are not `Disposable` to `()`; `dispose` is the form
+    /// For elements that have no `Dispose` to `()`; `dispose` is the form
     /// for those that are. `f` is a plain function pointer, not a capturing
     /// closure: it is called an unbounded number of times, and only a
     /// captureless `fn` is provably Copy generically. The address freed
@@ -316,12 +316,12 @@ impl Vec![T, 'k] {
 }
 
 /// Disposes of one element: the function `dispose` hands `dispose_with`.
-forall T where Disposable[T -> ()].
+forall T where Dispose[T -> ()].
 fn dispose_element(value: T) -> () {
     value.dispose()
 }
 
-forall T, 'k where Disposable[T -> ()], Sized[T].
+forall T, 'k where Dispose[T -> ()], Sized[T].
 impl Vec![T, 'k] {
     /// Consumes the vec: disposes of every element, then frees the buffer.
     fn dispose(self, tag: Exclusive!['k]) -> () {
@@ -462,7 +462,7 @@ impl Vec![T, 'k] {
                 i = i + 1usize;
             }
         }
-        let u = Disposable::dispose(unsafe HeapAllocator::adopt_raw_sized(raw, extent));
+        let u = Dispose::dispose(unsafe HeapAllocator::adopt_raw_sized(raw, extent));
         self = Vec!.{ alloc: a, buf: r, len: n, cap: c };
     }
 }
@@ -509,8 +509,8 @@ exposed struct OwnedVec! {
 }
 
 /// Frees the vector, disposing of every element first.
-forall T where Disposable[T -> ()], Sized[T].
-instance Disposable[OwnedVec![T] -> ()] {
+forall T where Dispose[T -> ()], Sized[T].
+instance Dispose[OwnedVec![T] -> ()] {
     fn dispose(v: OwnedVec![T]) -> () {
         let exists 'k. (tag, inner) = v.inner;
         inner.dispose(tag)
@@ -641,7 +641,7 @@ impl OwnedVec![T] {
     }
 
     /// Frees the vector, handing each element to `f` first: for elements
-    /// that are not `Disposable` to `()` (`Vec!::dispose_with`).
+    /// that have no `Dispose` to `()` (`Vec!::dispose_with`).
     fn dispose_with(self, f: fn(T) -> ()) -> () {
         let exists 'k. (tag, v) = self.inner;
         v.dispose_with(tag, f)
@@ -721,7 +721,7 @@ impl OwnedVec![T] {
     }
 }
 
-forall T where Disposable[T -> ()], Sized[T].
+forall T where Dispose[T -> ()], Sized[T].
 impl OwnedVec![T] {
     /// Keeps the first `len` elements, disposing of the rest; nothing
     /// changes when there are no more than `len`.
@@ -798,7 +798,7 @@ impl VecIter![T, 'k] {
 
 /// The vec's elements in order, copied out under its capability.
 forall T, 'k where Copy[T], Sized[T].
-instance Iterator[VecIter![T, 'k] -> T] {
+instance Iterate[VecIter![T, 'k] -> T] {
     fn next(&mut it: VecIter![T, 'k]) -> Option[T] {
         let mut { vec, tag, index } = it;
         let slot = &mut vec.get_ref(&mut tag, index);
@@ -845,7 +845,7 @@ impl OwnedVecIter![T] {
 
 /// The vector's elements in order, copied out.
 forall T where Copy[T], Sized[T].
-instance Iterator[OwnedVecIter![T] -> T] {
+instance Iterate[OwnedVecIter![T] -> T] {
     fn next(&mut it: OwnedVecIter![T]) -> Option[T] {
         let mut { vec, index } = it;
         let item = &mut vec.get(index);
@@ -859,7 +859,7 @@ instance Iterator[OwnedVecIter![T] -> T] {
 }
 
 // Every iterator's remaining items, in order, in a new vector.
-forall I, T where Iterator[I -> T], Sized[T].
+forall I, T where Iterate[I -> T], Sized[T].
 impl I {
     /// The iterator's remaining items, in order, in a new vector.
     fn collect_vec(self) -> (I, OwnedVec![T]) {

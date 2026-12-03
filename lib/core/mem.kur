@@ -137,7 +137,7 @@
 //
 use package as core;
 
-use core::cap::{Access, Brand, Exclusive!, Reads, Tag!};
+use core::cap::{Mutate, Brand, Exclusive!, Read, Tag!};
 use core::ptr::NonNull;
 
 // The size of a type in bytes, `sizeof[T]()` (0 for a zero-size type);
@@ -307,40 +307,40 @@ impl Ref[T, 'k] {
     /// and its changes land in place, with no copy of the value in or out.
     ///
     /// Requires presenting the live `Exclusive!` of the matching brand, lent
-    /// by a context that holds it (`core::cap::Access`); nothing about `self`
+    /// by a context that holds it (`core::cap::Mutate`); nothing about `self`
     /// or the capability is inspected at runtime, the brand match is already
     /// enforced by the call's own type-check.
-    forall Ret, C, R where Access[C -> 'k, R], Sized[T].
+    forall Ret, C, R where Mutate[C -> 'k, R], Sized[T].
     fn update(self, &mut cx: C, f: closure(&mut _: T) -> Ret) -> Ret {
-        let (tag, rest) = Access[C -> 'k, R]::open(cx);
+        let (tag, rest) = Mutate[C -> 'k, R]::open(cx);
         let { ptr: nn, marker: m } = self;
         let ret = unsafe lend(nn.as_ptr(), f);
-        cx = Access[C -> 'k, R]::close(tag, rest);
+        cx = Mutate[C -> 'k, R]::close(tag, rest);
         ret
     }
 
     /// Puts `val` in the place and hands back the value that was there:
     /// a store with no closure. The same capability as `update`, through
-    /// `Access`.
-    forall C, R where Access[C -> 'k, R], Sized[T].
+    /// `Mutate`.
+    forall C, R where Mutate[C -> 'k, R], Sized[T].
     fn replace(self, &mut cx: C, val: T) -> T {
-        let (tag, rest) = Access[C -> 'k, R]::open(cx);
+        let (tag, rest) = Mutate[C -> 'k, R]::open(cx);
         let { ptr: nn, marker: m } = self;
         let p = nn.as_ptr();
         let old = unsafe *p;
         unsafe *p = val;
-        cx = Access[C -> 'k, R]::close(tag, rest);
+        cx = Mutate[C -> 'k, R]::close(tag, rest);
         old
     }
 
     /// `update`, with a second place `other` lent to `f` beside the value
     /// (`lend_in`).
-    forall X, Ret, C, R where Access[C -> 'k, R], Sized[T].
+    forall X, Ret, C, R where Mutate[C -> 'k, R], Sized[T].
     fn update_in(self, &mut cx: C, &mut other: X, f: closure(&mut _: T, &mut _: X) -> Ret) -> Ret {
-        let (tag, rest) = Access[C -> 'k, R]::open(cx);
+        let (tag, rest) = Mutate[C -> 'k, R]::open(cx);
         let { ptr: nn, marker: m } = self;
         let ret = unsafe lend_in(nn.as_ptr(), &mut other, f);
-        cx = Access[C -> 'k, R]::close(tag, rest);
+        cx = Mutate[C -> 'k, R]::close(tag, rest);
         ret
     }
 }
@@ -348,14 +348,14 @@ impl Ref[T, 'k] {
 forall T, 'k where Copy[T], Sized[T].
 impl Ref[T, 'k] {
     /// A copy of the value, read through `cx`, lent shared: the capability, a
-    /// node of its shared-read tree, or a context holding one (`Reads`).
+    /// node of its shared-read tree, or a context holding one (`Read`).
     ///
     /// Reads the current value without changing it. `T` comes from `r`'s own type, so a bare `r.copy(&tag)` needs no
     /// annotation. Needs `T: Copy` because the value is handed back as the
     /// result while also staying in place, which duplicates it.
-    forall C where Reads[C -> 'k].
+    forall C where Read[C -> 'k].
     fn copy(self, &cx: C) -> T {
-        let witness = Reads[C -> 'k]::witness(&cx);
+        let witness = Read[C -> 'k]::witness(&cx);
         let { ptr: nn, marker: m } = self;
         let p = nn.as_ptr();
         let v = unsafe *p;
@@ -365,7 +365,7 @@ impl Ref[T, 'k] {
 
     /// Puts `val` in the place; the value there before is dropped, which
     /// `T: Copy` allows. `replace` hands it back.
-    forall C, R where Access[C -> 'k, R].
+    forall C, R where Mutate[C -> 'k, R].
     fn set(self, &mut cx: C, val: T) {
         let old = self.replace(&mut cx, val);
     }

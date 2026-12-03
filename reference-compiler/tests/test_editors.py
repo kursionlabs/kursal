@@ -25,7 +25,7 @@ ACCEPTED = (
     "forall T. exposed(package::mem) struct Node! { value: T }",
     "exposed enum Choice { Some(u32), None } forall T. tuple Pair(T, T,);",
     'extern "C" fn abort() -> !; const LIMIT: u32 = 9u32;',
-    "forall Self -> Item. trait Iterator { fn next(&mut self: Self) -> Option[Item]; }",
+    "forall Self -> Item. trait Iterate { fn next(&mut self: Self) -> Option[Item]; }",
     "instance Send[Cell[u32]] { } impl i8 { const MIN: i8 = -128; forall T. fn f(self) {} }",
     "fn f(&mut x: u32, g: fn(&mut _: u32, u8) -> u32, h: closure(&mut it: u32) -> ()) -> exists 'a, 'b. Pair['a, 'b] {"
     " pack 'a, 'b. Pair.(x, x) }",
