@@ -456,7 +456,7 @@ Everything else: `core::option`, `core::iter`, the list, vector, map and
 arena facades, formatting and string functions, `core::hash`'s arithmetic
 and traits, and the capability operations that consume or present
 authority rather than manufacturing it (`Tag!::split`, `Join!::join`,
-`Ref::with`/`copy`/`update`, `Allocation!::adopt_value`/`close`,
+`Ref::copy`/`update`, `Allocation!::adopt_value`/`close`,
 `Allocation!::release` (for a `Copy` `T` only: it gives up the `T` in the
 block), `Ref::split`, `Restore!::merge`, `Owned!::new`/`update`).
 
@@ -513,7 +513,7 @@ every function that reads or writes an element through a pointer takes
 containers and allocation functions, `Owned!`, `Vec!`, `OwnedVec!`,
 `HashMap!` and `OwnedMap!` (`Sized[K]` and `Sized[V]`), `Arena!::alloc`
 and `alloc_slice`, `ref_in`, `ArenaVec`, `ArenaMap` and `ArenaSet`, and
-the raw accessors in `core` (`Ref::with`, `update`, `update_in`, `replace`,
+the raw accessors in `core` (`Ref::update`, `update_in`, `replace`,
 `copy`, `set` and `read`, `Array!::set` and `get`,
 `raw_get`, `lend` and `lend_in`). An element
 type holds bytes: `OwnedVec![()]`, `Owned![()]` and a map to `()` as a set
@@ -541,7 +541,7 @@ is an ordinary, recoverable condition:
   against the slice's `len`. It takes no capability: it computes an
   address and reads nothing, like `sub`, and every read or write through
   the `Ref` presents the brand's capability (`Ref::read` any `Tag!` of the domain,
-  `copy`/`with`/`set` the `Exclusive!`);
+  `update`/`set` the `Exclusive!`);
 - `core::slice::Slice::sub` returns `Option[Slice[T,'k]]`, checked by
   subtraction (`start > len`, then `count > len - start`) so a `count` near
   `usize::MAX` cannot wrap into range;

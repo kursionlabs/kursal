@@ -93,14 +93,14 @@
 // ---------------------------------------------------------------------
 // WHY THE ACCESS OPERATIONS HAVE THE SHAPES THEY DO
 //
-// For any `T`, the contained value is looked at or changed only by
-// operations that touch it exactly once each way -- moved out, moved back
-// in: `Ref::with`, `update`, `update_in` and `replace`. None is a plain
+// For any `T`, the contained value is looked at or changed only in place,
+// through a `&mut` lend (`Ref::update`, `update_in`), or by swapping it for
+// another (`replace`). None is a plain
 // `read`/`write` pair. That is forced, not stylistic: a `read` would have
 // to duplicate, and a `write` would have to silently discard, a value of a
 // still-abstract, generic `T`, and whether either is legal can only be
 // judged where `T` is known. The plain forms exist where `T: Copy` says
-// so: `Ref::copy` (what `with(&mut cx, |v| (v, v))` returns), `Ref::set`
+// so: `Ref::copy`, `Ref::set`
 // and `Ref::read`.
 //
 // Each needs the matching capability, which is the same mechanism that
@@ -180,7 +180,7 @@ struct Ref {
 // the root `Tag!['r,'r]`, is the one writer for domain 'r and the tokens
 // split from it the readers (the node brands and four-brand join receipt
 // are documented there). This module only pairs them with memory: a
-// `Ref[T,'r]` describes a place in domain 'r, and `Ref::with`/`copy`/`read`
+// `Ref[T,'r]` describes a place in domain 'r, and `Ref::update`/`copy`/`read`
 // demand the matching capability. Memory types that own a domain hold its
 // `Exclusive!` rather than a bare brand, because only `Tag!::fresh` can
 // create one.
@@ -277,7 +277,7 @@ impl Ref[T, 'k] {
     ///
     /// The one way to build a `Ref` outside this module. Caller: `ptr`
     /// points at a live `T` inside the domain `marker` names, so that
-    /// presenting that domain's capability (`with`, `copy`, `read`) really
+    /// presenting that domain's capability (`update`, `copy`, `read`) really
     /// authorizes the access. So `ptr` is never null.
     unsafe fn from_raw(ptr: *T, marker: Brand['k]) -> Ref[T, 'k] {
         let p = unsafe NonNull::new_unchecked(ptr);
@@ -304,28 +304,13 @@ impl Ref[T, 'k] {
         unsafe (raw as usize)
     }
 
-    /// Calls `f` on the value, moved out, and puts back the value `f` returns,
-    /// under the capability `cx` lends.
+    /// Calls `f` on the value where it lives: `f` gets it through `&mut`
+    /// and its changes land in place, with no copy of the value in or out.
     ///
     /// Requires presenting the live `Exclusive!` of the matching brand, lent
-    /// by a context that holds it (`core::cap::Access`); nothing about `self` or
-    /// the capability is inspected at runtime, the brand match is already
+    /// by a context that holds it (`core::cap::Access`); nothing about `self`
+    /// or the capability is inspected at runtime, the brand match is already
     /// enforced by the call's own type-check.
-    forall Ret, C, R where Access[C -> 'k, R], Sized[T].
-    fn with(self, &mut cx: C, f: closure(T) -> (T, Ret)) -> Ret {
-        let (tag, rest) = Access[C -> 'k, R]::open(cx);
-        let { ptr: nn, marker: m } = self;
-        let p = nn.as_ptr();
-        let v = unsafe *p;
-        let (v2, ret) = f(v);
-        unsafe *p = v2;
-        cx = Access[C -> 'k, R]::close(tag, rest);
-        ret
-    }
-
-    /// Calls `f` on the value where it lives: `f` gets it through `&` and
-    /// its changes land in place, with no copy of the value in or out. The
-    /// same witness as `with`.
     forall Ret, C, R where Access[C -> 'k, R], Sized[T].
     fn update(self, &mut cx: C, f: closure(&mut _: T) -> Ret) -> Ret {
         let (tag, rest) = Access[C -> 'k, R]::open(cx);
@@ -336,7 +321,7 @@ impl Ref[T, 'k] {
     }
 
     /// Puts `val` in the place and hands back the value that was there:
-    /// `with`'s store, with no closure. The same witness as `with`.
+    /// a store with no closure. The same witness as `update`.
     forall C, R where Access[C -> 'k, R], Sized[T].
     fn replace(self, &mut cx: C, val: T) -> T {
         let (tag, rest) = Access[C -> 'k, R]::open(cx);
@@ -365,8 +350,7 @@ impl Ref[T, 'k] {
     /// A copy of the value, read through `cx`, lent shared: the capability, a
     /// node of its shared-read tree, or a context holding one (`Reads`).
     ///
-    /// `with`'s most common case: read the current value without changing
-    /// it. `T` comes from `r`'s own type, so a bare `r.copy(&tag)` needs no
+    /// Reads the current value without changing it. `T` comes from `r`'s own type, so a bare `r.copy(&tag)` needs no
     /// annotation. Needs `T: Copy` because the value is handed back as the
     /// result while also staying in place, which duplicates it.
     forall C where Reads[C -> 'k].

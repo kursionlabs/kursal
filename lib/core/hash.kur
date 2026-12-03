@@ -37,16 +37,16 @@
 // linear key is hashed without being consumed. A composite key feeds each
 // of its fields, lent in turn, through the same state.
 //
-// `Eq` is `Eq[A, B, C]`: the two sides may be different types. This lets a
-// map be searched with a probe that stands for a key, as one keyed by
-// `Buffer!` is with text (`Eq[Buffer!, Str['t], C]`). Both sides are lent
-// shared (`fn eq(&cx: C, &a: A, &b: B) -> bool`). It is called by its full
-// name: `Eq[K, K, C]::eq(&cx, &a, &b)`.
+// A map compares keys with `core::cmp::Eq`, whose two sides may be
+// different types: a map keyed by `Buffer!` is searched with text
+// (`Eq[Buffer!, Str['t], C]`).
 //
 // There are no derived instances: the primitives and tuples of them have
 // instances here, and every other key type writes its own.
 
 use package as core;
+
+use core::cmp::Eq;
 
 /// The 128-bit key of the hash: which of SipHash's functions every map made
 /// with it computes. Keys hash alike only under one seed, so a map hashes
@@ -143,14 +143,6 @@ trait Hash {
     fn hash(&cx: C, &value: Self, state: HashState) -> HashState;
 }
 
-/// Equality of an `A` with a `B`, both lent shared, so linear values are
-/// compared where they are.
-forall A, B, C.
-trait Eq {
-    /// Whether `a` equals `b`, whatever they point to read through `cx`.
-    fn eq(&cx: C, &a: A, &b: B) -> bool;
-}
-
 /// A key's hash under `seed`, read through `cx`.
 forall K, C where Hash[K, C].
 fn key_hash(&cx: C, &key: K, seed: Seed) -> u64 {
@@ -176,27 +168,11 @@ instance Hash[u8, C] {
     }
 }
 
-/// `u8`s are equal when their values are.
-forall C.
-instance Eq[u8, u8, C] {
-    fn eq(&cx: C, &a: u8, &b: u8) -> bool {
-        a == b
-    }
-}
-
 /// A `u16` hashes as its 64-bit value.
 forall C.
 instance Hash[u16, C] {
     fn hash(&cx: C, &value: u16, state: HashState) -> HashState {
         state.write_u64((value as u64))
-    }
-}
-
-/// `u16`s are equal when their values are.
-forall C.
-instance Eq[u16, u16, C] {
-    fn eq(&cx: C, &a: u16, &b: u16) -> bool {
-        a == b
     }
 }
 
@@ -208,27 +184,11 @@ instance Hash[u32, C] {
     }
 }
 
-/// `u32`s are equal when their values are.
-forall C.
-instance Eq[u32, u32, C] {
-    fn eq(&cx: C, &a: u32, &b: u32) -> bool {
-        a == b
-    }
-}
-
 /// A `u64` hashes as its 64-bit value.
 forall C.
 instance Hash[u64, C] {
     fn hash(&cx: C, &value: u64, state: HashState) -> HashState {
         state.write_u64(value)
-    }
-}
-
-/// `u64`s are equal when their values are.
-forall C.
-instance Eq[u64, u64, C] {
-    fn eq(&cx: C, &a: u64, &b: u64) -> bool {
-        a == b
     }
 }
 
@@ -240,27 +200,11 @@ instance Hash[usize, C] {
     }
 }
 
-/// `usize`s are equal when their values are.
-forall C.
-instance Eq[usize, usize, C] {
-    fn eq(&cx: C, &a: usize, &b: usize) -> bool {
-        a == b
-    }
-}
-
 /// A `i8` hashes as its 64-bit value.
 forall C.
 instance Hash[i8, C] {
     fn hash(&cx: C, &value: i8, state: HashState) -> HashState {
         state.write_u64((value as u64))
-    }
-}
-
-/// `i8`s are equal when their values are.
-forall C.
-instance Eq[i8, i8, C] {
-    fn eq(&cx: C, &a: i8, &b: i8) -> bool {
-        a == b
     }
 }
 
@@ -272,27 +216,11 @@ instance Hash[i16, C] {
     }
 }
 
-/// `i16`s are equal when their values are.
-forall C.
-instance Eq[i16, i16, C] {
-    fn eq(&cx: C, &a: i16, &b: i16) -> bool {
-        a == b
-    }
-}
-
 /// A `i32` hashes as its 64-bit value.
 forall C.
 instance Hash[i32, C] {
     fn hash(&cx: C, &value: i32, state: HashState) -> HashState {
         state.write_u64((value as u64))
-    }
-}
-
-/// `i32`s are equal when their values are.
-forall C.
-instance Eq[i32, i32, C] {
-    fn eq(&cx: C, &a: i32, &b: i32) -> bool {
-        a == b
     }
 }
 
@@ -304,27 +232,11 @@ instance Hash[i64, C] {
     }
 }
 
-/// `i64`s are equal when their values are.
-forall C.
-instance Eq[i64, i64, C] {
-    fn eq(&cx: C, &a: i64, &b: i64) -> bool {
-        a == b
-    }
-}
-
 /// A `isize` hashes as its 64-bit value.
 forall C.
 instance Hash[isize, C] {
     fn hash(&cx: C, &value: isize, state: HashState) -> HashState {
         state.write_u64((value as u64))
-    }
-}
-
-/// `isize`s are equal when their values are.
-forall C.
-instance Eq[isize, isize, C] {
-    fn eq(&cx: C, &a: isize, &b: isize) -> bool {
-        a == b
     }
 }
 
@@ -336,16 +248,8 @@ instance Hash[bool, C] {
     }
 }
 
-/// `bool`s are equal when their values are.
-forall C.
-instance Eq[bool, bool, C] {
-    fn eq(&cx: C, &a: bool, &b: bool) -> bool {
-        a == b
-    }
-}
-
-// Tuples hash their parts in order through one state and compare part by
-// part, each part lent where it is, so linear parts work too.
+// Tuples hash their parts in order through one state, each part lent where
+// it is, so linear parts work too.
 
 /// A pair hashes its parts in order.
 forall A, B, C where Hash[A, C], Hash[B, C].
@@ -363,18 +267,3 @@ instance Hash[(A, B, D), C] {
     }
 }
 
-/// Pairs are equal when their parts are, part by part.
-forall A1, B1, A2, B2, C where Eq[A1, A2, C], Eq[B1, B2, C].
-instance Eq[(A1, B1), (A2, B2), C] {
-    fn eq(&cx: C, &x: (A1, B1), &y: (A2, B2)) -> bool {
-        Eq[A1, A2, C]::eq(&cx, &x.0, &y.0) && Eq[B1, B2, C]::eq(&cx, &x.1, &y.1)
-    }
-}
-
-/// Triples are equal when their parts are, part by part.
-forall A1, B1, D1, A2, B2, D2, C where Eq[A1, A2, C], Eq[B1, B2, C], Eq[D1, D2, C].
-instance Eq[(A1, B1, D1), (A2, B2, D2), C] {
-    fn eq(&cx: C, &x: (A1, B1, D1), &y: (A2, B2, D2)) -> bool {
-        Eq[A1, A2, C]::eq(&cx, &x.0, &y.0) && Eq[B1, B2, C]::eq(&cx, &x.1, &y.1) && Eq[D1, D2, C]::eq(&cx, &x.2, &y.2)
-    }
-}
