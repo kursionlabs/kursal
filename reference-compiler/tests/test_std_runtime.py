@@ -49,7 +49,7 @@ IO_PROGRAMS: dict[str, tuple[str, str, str]] = {
     use std::buffer::Buffer!;
     use std::fmt::Write;
     use std::fs::write;
-    use std::io::{Error, File!, Input!, print};
+    use std::io::{Error, File!, Input!, stdout};
     use std::option::{Option, Result};
     use std::process::trap;
     fn shown(&mut out: Buffer!, line: Result[Option[Buffer!], Error]) {
@@ -110,14 +110,14 @@ IO_PROGRAMS: dict[str, tuple[str, str, str]] = {
                 }
             },
         };
-        print(out.put(f" {failed}"));
+        stdout().put(out.put(f" {failed}")).dispose();
         0
     }''', "", "[first] 3 0 5 second\nt [hird line] (rest of it) [first] ahead second\nthird line\nrest of it end 0 0 0 kept 21"),
     "output over a file": ('''
     use std::buffer::Buffer!;
     use std::fmt::Write;
     use std::fs::read;
-    use std::io::{Error, File!, Output!, print};
+    use std::io::{Error, File!, Output!, stdout};
     use std::option::Result;
     use std::process::trap;
     fn large() -> Buffer! {
@@ -150,13 +150,13 @@ IO_PROGRAMS: dict[str, tuple[str, str, str]] = {
         };
         let small = errno(full().put("full").dispose());
         let big = errno(full().put(large()).put("after").dispose());
-        print(back.put(f" {written} {small} {big}"));
+        stdout().put(back.put(f" {written} {small} {big}")).dispose();
         0
     }''', "", "one two 3 " + "x" * 8192 + " end 0 28 28"),
     "input over stdin": ('''
     use std::buffer::Buffer!;
     use std::fmt::Write;
-    use std::io::{Error, Input!, print, stdin};
+    use std::io::{Error, Input!, stdin, stdout};
     use std::process::trap;
     use std::option::{Option, Result};
     fn shown(&mut out: Buffer!, line: Result[Option[Buffer!], Error]) {
@@ -174,35 +174,28 @@ IO_PROGRAMS: dict[str, tuple[str, str, str]] = {
             Result::Err(e) => trap(),
         }
     }
-    fn errno(r: Result[Input!, Error]) -> i32 {
-        match r {
-            Result::Ok(input) => { done(input).dispose(); 0i32 },
-            Result::Err(e) => e.errno,
-        }
-    }
     fn main() -> i32 {
         let mut out = Buffer!::new();
-        let mut input = match stdin() { Result::Ok(i) => i, Result::Err(e) => trap(), };
+        let mut input = stdin();
         shown(&mut out, &mut input.read_line());
         shown(&mut out, &mut input.read_line());
-        let again = errno(stdin());
         let mut chunk = Buffer!::new();
         let some = (&mut input.read(&mut chunk, 1usize)).unwrap_or(9usize);
         let exact = (&mut input.read_exact(&mut chunk, 2usize)).unwrap_or(9usize);
         out = out.put(f" {some} {exact} ").put(chunk);
         shown(&mut out, &mut input.read_line());
         out = out.put(" ahead ").put(done(input));
-        let mut second = match stdin() { Result::Ok(i) => i, Result::Err(e) => trap(), };
+        let mut second = stdin();
         shown(&mut out, &mut second.read_line());
         done(second).dispose();
-        let third = match stdin() { Result::Ok(i) => i, Result::Err(e) => trap(), };
+        let third = stdin();
         let none = match third.read_to_end() { Result::Ok(text) => { let mut text = text; let n = &text.len(); text.dispose(); n }, Result::Err(e) => 9usize };
-        let mut fourth = match stdin() { Result::Ok(i) => i, Result::Err(e) => trap(), };
+        let mut fourth = stdin();
         shown(&mut out, &mut fourth.read_line());
         done(fourth).dispose();
-        let printed = print(out);
-        if again == 16i32 && none == 0usize { 0 } else { 4 }
-    }''', "a\n\nb\ncd\ne\nlast", "[a][] 1 2 b\nc[d] ahead e\nlastendend"),
+        let printed = stdout().put(out).dispose();
+        if none == 4usize { 0 } else { 4 }
+    }''', "a\n\nb\ncd\ne\nlast", "[a][] 1 2 b\nc[d] ahead [e]end"),
 }
 
 
@@ -376,7 +369,7 @@ class StdRuntimeTests(unittest.TestCase):
             use std::fmt::Write;
             use std::collections::hashmap::{HashMap!, OwnedMap!};
             use std::collections::vec::{OwnedVec!, Vec!};
-            use std::io::print;
+            use std::io::stdout;
             use std::option::Result;
             fn forget(k: u32, v: u32) -> () { () }
             fn main() -> i32 {
@@ -424,7 +417,7 @@ class StdRuntimeTests(unittest.TestCase):
                     Result::Ok(m) => { let mut m = m; let old = &mut m.insert(&(), 1u32, 2u32); let n = &mut m.len(); m.dispose_with(forget); n },
                     Result::Err(e) => 0usize,
                 };
-                print(f"{big_buffer} {big_vec} {buffer} {vec} {map} {owned_vec} {owned_map}");
+                f"{big_buffer} {big_vec} {buffer} {vec} {map} {owned_vec} {owned_map}".write(stdout()).dispose();
                 0
             }''', stdout="refused refused 3 1 1 2 1", preexec=limit)
 
@@ -645,11 +638,12 @@ class StdRuntimeTests(unittest.TestCase):
         try:
             self.expect('''
                 use std::env::variable;
-                use std::io::print;
+                use std::io::stdout;
+use std::fmt::Write;
                 use std::option::Option;
                 fn main() -> i32 {
                     match variable(&(), "KURSAL_TEST_VARIABLE") {
-                        Option::Some(value) => { print(value); },
+                        Option::Some(value) => { stdout().put(value).dispose(); },
                         Option::None => (),
                     }
                     match variable(&(), "KURSAL_TEST_UNSET_VARIABLE") {
@@ -669,7 +663,7 @@ class StdRuntimeTests(unittest.TestCase):
         self.expect('''
             use std::buffer::Buffer!;
             use std::fmt::Write;
-            use std::io::print;
+            use std::io::stdout;
             use std::option::Option;
             use std::process::Args;
             fn main(args: Args) -> i32 {
@@ -682,7 +676,7 @@ class StdRuntimeTests(unittest.TestCase):
                     }
                     i = i + 1usize;
                 }
-                print(out);
+                stdout().put(out).dispose();
                 if args.bytes(args.len()).is_none() { args.len() as i32 } else { 99 }
             }''', status=4, stdout="one|two words||", args=("one", "two words", ""))
 
@@ -732,7 +726,7 @@ class StdRuntimeTests(unittest.TestCase):
             use std::buffer::Buffer!;
             use std::fmt::Write;
             use std::fs::write;
-            use std::io::print;
+            use std::io::stdout;
             use std::option::Result;
             use std::process::{Command!, Exit};
             fn outcome(command: Command!) -> Buffer! {
@@ -746,18 +740,18 @@ class StdRuntimeTests(unittest.TestCase):
             }
             fn main() -> i32 {
                 let made = write(&(), "not-executable", Buffer!::new().put("#!/bin/sh"));
-                print(outcome(Command!::new(&(), "sh").arg(&(), "-c").arg(&(), "exit 7")).put(","));
-                print(outcome(Command!::new(&(), "sh").arg(&(), "-c").arg(&(), "kill -15 $$")).put(","));
-                print(outcome(Command!::new(&(), "no-such-program-for-kursal")).put(","));
-                print(outcome(Command!::new(&(), "./not-executable")).put(","));
-                print(outcome(Command!::new(&(), "true").arg(&(), "a\\x00b")));
+                stdout().put(outcome(Command!::new(&(), "sh").arg(&(), "-c").arg(&(), "exit 7")).put(",")).dispose();
+                stdout().put(outcome(Command!::new(&(), "sh").arg(&(), "-c").arg(&(), "kill -15 $$")).put(",")).dispose();
+                stdout().put(outcome(Command!::new(&(), "no-such-program-for-kursal")).put(",")).dispose();
+                stdout().put(outcome(Command!::new(&(), "./not-executable")).put(",")).dispose();
+                stdout().put(outcome(Command!::new(&(), "true").arg(&(), "a\\x00b"))).dispose();
                 Command!::new(&(), "never").arg(&(), "run").dispose();
                 0
             }''', stdout="code 7,signal 15,errno 2,errno 13,errno 22")
 
     def test_spawned_children_are_polled_and_waited_for(self):
         self.expect('''
-            use std::io::print;
+            use std::io::stdout;
             use std::buffer::Buffer!;
             use std::fmt::Write;
             use std::option::Result;
@@ -807,9 +801,9 @@ class StdRuntimeTests(unittest.TestCase):
                     Result::Ok(child) => { let ended = child.wait(); 0usize },
                     Result::Err(e) => e.errno as usize,
                 };
-                print(Buffer!::new().put(slow_code).put(",").put(quick_code).put(",")
+                stdout().put(Buffer!::new().put(slow_code).put(",").put(quick_code).put(",")
                     .put(missing).put(if polls > 1usize { ",polled" } else { ",ended at once" })
-                    .put(if available_parallelism() > 0usize { ",cpus" } else { ",none" }));
+                    .put(if available_parallelism() > 0usize { ",cpus" } else { ",none" })).dispose();
                 0
             }''', stdout="3,4,2,polled,cpus")
 
@@ -818,22 +812,21 @@ class StdRuntimeTests(unittest.TestCase):
         # while this process would wait on the other: both are read as they come.
         self.expect('''
             use std::buffer::Buffer!;
-            use std::io::print;
+            use std::io::stdout;
             use std::option::Result;
             use std::process::{Captured!, Command!, Exit};
             fn main() -> i32 {
                 let script = "head -c 1048576 /dev/zero >&2; head -c 1048576 /dev/zero; echo out; echo err >&2; exit 3";
                 match Command!::new(&(), "sh").arg(&(), "-c").arg(&(), script).output() {
                     Result::Ok(captured) => {
-                        let mut { exit, stdout, stderr } = captured;
+                        let mut { exit, stdout: from_out, stderr: from_err } = captured;
                         let code = match exit { Exit::Code(c) => c, Exit::Signal(s) => 0i32 - s };
-                        let out = &stdout.len();
-                        let err = &stderr.len();
+                        let out = &from_out.len();
+                        let err = &from_err.len();
                         let success = exit.success();
-                        let sizes = f"{code} {out} {err} {success}";
-                        stdout.dispose();
-                        stderr.dispose();
-                        print(sizes);
+                        from_out.dispose();
+                        from_err.dispose();
+                        f"{code} {out} {err} {success}".write(stdout()).dispose();
                         0
                     },
                     Result::Err(e) => 1,
@@ -845,7 +838,7 @@ class StdRuntimeTests(unittest.TestCase):
             use std::buffer::Buffer!;
             use std::fmt::Write;
             use std::fs::{mkdir, write};
-            use std::io::{File!, print};
+            use std::io::{File!, stdout};
             use std::option::{Option, Result};
             use std::process::{Captured!, Command!, Exit, Stdio!};
             // What `command` writes to its standard output, its standard error after a `|`.
@@ -911,13 +904,13 @@ class StdRuntimeTests(unittest.TestCase):
                     },
                     Result::Err(e) => (),
                 }
-                print(out);
+                stdout().put(out).dispose();
                 0
             }''', stdout="set|e,ONLY=1\n|,here|,from a file|,|,null,error 22,error 2,PIPED")
 
     def test_children_are_killed_and_signalled(self):
         self.expect('''
-            use std::io::print;
+            use std::io::stdout;
             use std::option::Result;
             use std::process::{Command!, Exit, Polled!};
             fn ended(result: Result[Exit, std::io::Error]) -> i32 {
@@ -946,13 +939,13 @@ class StdRuntimeTests(unittest.TestCase):
                     },
                     Result::Err(e) => 0i32,
                 };
-                print(f"{killed} {terminated}");
+                f"{killed} {terminated}".write(stdout()).dispose();
                 0
             }''', stdout="109 115")
 
     def test_errors_describe_themselves(self):
         self.expect('''
-            use std::io::{Error, ErrorKind, File!, print};
+            use std::io::{Error, ErrorKind, File!, stdout};
             use std::option::Result;
             fn found(e: Error) -> bool { match e.kind() { ErrorKind::NotFound => true, _ => false } }
             fn denied(e: Error) -> bool { match e.kind() { ErrorKind::PermissionDenied => true, _ => false } }
@@ -966,7 +959,7 @@ class StdRuntimeTests(unittest.TestCase):
                             && other(Error.{ errno: 9999i32 });
                         let mut message = e.message();
                         let n = &message.len();
-                        print(f"{e}; {n} {kinds}");
+                        f"{e}; {n} {kinds}".write(stdout()).dispose();
                         message.dispose();
                         0
                     },
@@ -1018,12 +1011,12 @@ class StdRuntimeTests(unittest.TestCase):
         started = time.monotonic_ns()
         result = self.run_program('''
             use std::time::{Duration, Instant, sleep};
-            use std::io::print;
+            use std::io::stdout;
             fn main() -> i32 {
                 let start = Instant::now();
                 sleep(Duration::from_millis(30u64));
                 let elapsed = Instant::now().since(start).as_nanos();
-                let printed = print(f"{elapsed}");
+                let printed = f"{elapsed}".write(stdout()).dispose();
                 0
             }''')
         whole = time.monotonic_ns() - started
@@ -1047,6 +1040,7 @@ class StdRuntimeTests(unittest.TestCase):
         self.expect('''
             use std::option::Result;
             use std::io::File!;
+use std::fmt::Write;
             fn main() -> i32 {
                 match File!::open_read(&(), ".") {
                     Result::Err(code) => 1,
@@ -1066,7 +1060,7 @@ class StdRuntimeTests(unittest.TestCase):
             use std::buffer::Buffer!;
             use std::fmt::Write;
             use std::fs::{read, write};
-            use std::io::{Error, File!, print};
+            use std::io::{Error, File!, stdout};
             use std::option::Result;
             fn length(r: Result[Buffer!, Error]) -> i32 {
                 match r {
@@ -1083,7 +1077,7 @@ class StdRuntimeTests(unittest.TestCase):
                     Result::Ok(file) => length(file.input().read_to_end()),
                     Result::Err(e) => 0i32 - e.errno,
                 };
-                let printed = print(f"{none} {directory} {regular} {piped}");
+                let printed = f"{none} {directory} {regular} {piped}".write(stdout()).dispose();
                 if written { 0 } else { 1 }
             }''', stdout=f"0 -21 5 {len(text)}", stdin=text)
 
@@ -1164,29 +1158,29 @@ class StdRuntimeTests(unittest.TestCase):
             use std::arena::Domain!;
             use std::buffer::Buffer!;
             use std::fmt::Write;
-            use std::io::{eprint, stderr, print, stdout};
+            use std::io::{eprint, print, stderr, stdout};
             use std::str::Str;
             fn main() {
                 let mut exists 'k. cx = Domain!::new(std::process::hash_seed());
                 let mut cx = cx;
                 print("a");
                 stdout().write(&(), "b").dispose();
-                print(Buffer!::new().put("c"));
+                stdout().put(Buffer!::new().put("c")).dispose();
                 stdout().write(&cx, Str::from_static(&cx, "d")).dispose();
                 eprint("A");
                 stderr().write(&(), "B").dispose();
-                eprint(Buffer!::new().put("C"));
+                stderr().put(Buffer!::new().put("C")).dispose();
                 stderr().write(&cx, Str::from_static(&cx, "D")).dispose();
                 cx.dispose();
             }''')
         self.assertEqual((result.stdout, result.stderr, result.returncode), ("abcd", "ABCD", 0))
 
-    def test_print_and_put_take_every_formatted_type(self):
-        # Each type `Format` covers, printed to stdout by `print` and put into a buffer by `put`.
+    def test_put_takes_every_formatted_type_into_stdout_and_a_buffer(self):
+        # Each type `Format` covers, put straight into stdout, and into a buffer that is put there.
         self.expect('''
             use std::buffer::Buffer!;
             use std::fmt::Write;
-            use std::io::{Error, File!, print};
+            use std::io::{Error, File!, stdout};
             use std::option::Result;
             fn error() -> Error {
                 match File!::open_read(&(), "/nonexistent/kursal") {
@@ -1198,15 +1192,14 @@ class StdRuntimeTests(unittest.TestCase):
                 }
             }
             fn main() {
-                print("str ");
-                print(1u8); print(" "); print(2u16); print(" "); print(3u32); print(" "); print(4u64); print(" ");
-                print(5usize); print(" "); print(-6i8); print(" "); print(-7i16); print(" "); print(-8i32); print(" ");
-                print(-9i64); print(" "); print(-10isize); print(" "); print(0.1f32); print(" "); print(2.5f64); print(" ");
-                print(true); print(" "); print(Buffer!::new().put("buf")); print(" "); print(error()); print("\n");
-                print(Buffer!::new().put("str ").put(1u8).put(" ").put(2u16).put(" ").put(3u32).put(" ").put(4u64).put(" ")
+                let wrote = stdout().put("str ").put(1u8).put(" ").put(2u16).put(" ").put(3u32).put(" ").put(4u64).put(" ")
+                    .put(5usize).put(" ").put(-6i8).put(" ").put(-7i16).put(" ").put(-8i32).put(" ").put(-9i64).put(" ")
+                    .put(-10isize).put(" ").put(0.1f32).put(" ").put(2.5f64).put(" ").put(true).put(" ")
+                    .put(Buffer!::new().put("buf")).put(" ").put(error()).put("\n").dispose();
+                let again = stdout().put(Buffer!::new().put("str ").put(1u8).put(" ").put(2u16).put(" ").put(3u32).put(" ").put(4u64).put(" ")
                     .put(5usize).put(" ").put(-6i8).put(" ").put(-7i16).put(" ").put(-8i32).put(" ").put(-9i64).put(" ")
                     .put(-10isize).put(" ").put(0.1f32).put(" ").put(2.5f64).put(" ").put(false).put(" ")
-                    .put(Buffer!::new().put("buf")).put(" ").put(error()).put("\n"));
+                    .put(Buffer!::new().put("buf")).put(" ").put(error()).put("\n")).dispose();
             }''', stdout="str 1 2 3 4 5 -6 -7 -8 -9 -10 0.1 2.5 true buf No such file or directory (error 2)\n"
                          "str 1 2 3 4 5 -6 -7 -8 -9 -10 0.1 2.5 false buf No such file or directory (error 2)\n")
 
@@ -1216,7 +1209,7 @@ class StdRuntimeTests(unittest.TestCase):
             use std::arena::Domain!;
             use std::buffer::Buffer!;
             use std::fmt::{CountingWriter, FixedWriter!, Write};
-            use std::io::{print, stdout};
+            use std::io::stdout;
             use std::option::Result;
             use std::str::Str;
             fn main() -> i32 {
@@ -1224,19 +1217,59 @@ class StdRuntimeTests(unittest.TestCase):
                 let mut cx = cx;
                 let word = Str::from_static(&cx, "text");
                 let printed = stdout().put("output ").put(1u8).put(" ").write(&cx, word).put("\n").dispose();
-                print(Buffer!::new().put("buffer ").put(2u16).put(" ").write(&(), "static").put("\n"));
+                stdout().put(Buffer!::new().put("buffer ").put(2u16).put(" ").write(&(), "static").put("\n")).dispose();
                 let (fixed, status) = FixedWriter!::new(9usize).put("fixed ").put(345u32).write(&(), "dropped").finish();
                 let full = match status {
                     Result::Ok(nothing) => false,
                     Result::Err(e) => true,
                 };
-                print(fixed.put("\n"));
+                stdout().put(fixed.put("\n")).dispose();
                 let { count } = CountingWriter::new().put("count ").put(-12i32).write(&(), "xyz");
                 let out = Buffer!::new().put("reading ").put(true).put(" ").write(&(), "x");
-                print(out.put(" ").write(&cx, word).put("\n"));
+                stdout().put(out.put(" ").write(&cx, word).put("\n")).dispose();
                 cx.dispose();
                 if printed.is_ok() && full && count == 12usize { 0 } else { 1 }
             }''', stdout="output 1 text\nbuffer 2 static\nfixed 345\nreading true x text\n")
+
+    def test_an_output_holds_its_stream_so_threads_never_mix_inside_one(self):
+        # Two threads print lines of five parts each into the same pipe; an `Output!` holds the stream's
+        # lock from `stdout()` to its end, so no part of one line lands inside another. The lock is the
+        # thread's: one holding an `Output!` may print again without waiting on itself.
+        result = self.run_program('''
+            use std::fmt::Write;
+            use std::io::{print, stdout};
+            use std::option::Result;
+            use std::process::trap;
+            use std::thread;
+            fn lines(open: u8, close: u8) {
+                let mut i = 0u32;
+                while i < 3000u32 {
+                    let done = f"{open} {i}|{i} {close}\\n".write(stdout()).dispose();
+                    i = i + 1;
+                }
+            }
+            fn main() -> i32 {
+                let other = match thread::spawn(|| -> () { lines(1u8, 2u8) }) {
+                    Result::Err(failed) => {
+                        let (f, error) = failed;
+                        f();
+                        trap()
+                    },
+                    Result::Ok(t) => t,
+                };
+                lines(3u8, 4u8);
+                other.join();
+                let held = stdout().put("held ");
+                let inner = print("inner ");
+                let done = held.put("end\\n").dispose();
+                0
+            }''')
+        self.assertEqual(result.returncode, 0, result.stderr[:500])
+        *body, last = result.stdout.split("\n")[:-1]
+        self.assertEqual(last, "held inner end")
+        self.assertEqual(len(body), 6000)
+        for line in body:
+            self.assertRegex(line, r"^(1 (\d+)\|\2 2|3 (\d+)\|\3 4)$")
 
     def test_a_static_placeholder_is_written_as_text_is(self):
         # No `Format` instance takes a `Str['static]`: an f-string writes one with `write_static`, as it writes
@@ -1244,7 +1277,7 @@ class StdRuntimeTests(unittest.TestCase):
         self.expect('''
             use std::buffer::Buffer!;
             use std::fmt::{Format, Write};
-            use std::io::print;
+            use std::io::stdout;
             use std::str::Str;
             forall W where Write[W].
             fn label(out: W, name: Str['static]) -> W {
@@ -1259,7 +1292,7 @@ class StdRuntimeTests(unittest.TestCase):
             fn main() {
                 let mut lent = " lent";
                 let out = twice(label(Buffer!::new(), "tag"), 7u32);
-                print(f"{&lent}\n".write(out));
+                stdout().put(f"{&lent}\n".write(out)).dispose();
             }''', stdout="<tag> 7, 7 lent\n")
 
     def test_static_text_formats_under_unit(self):
@@ -1267,13 +1300,13 @@ class StdRuntimeTests(unittest.TestCase):
         self.expect('''
             use std::buffer::Buffer!;
             use std::fmt::{Format, Write};
-            use std::io::print;
+            use std::io::stdout;
             forall T, W where Format[T, W, ()], Write[W], Copy[T].
             fn show(out: W, x: T) -> W {
                 f"{x}".write(out)
             }
             fn main() {
-                print(show(Buffer!::new(), "text\\n"));
+                stdout().put(show(Buffer!::new(), "text\\n")).dispose();
             }''', stdout="text\n")
 
     def test_branded_text_formats_through_the_lent_context(self):
@@ -1283,7 +1316,7 @@ class StdRuntimeTests(unittest.TestCase):
             use std::arena::Domain!;
             use std::buffer::Buffer!;
             use std::fmt::Write;
-            use std::io::print;
+            use std::io::stdout;
             use std::str::Str;
             fn main() {
                 let mut exists 'b. (tag, bytes, restore) = Buffer!::new().put(42u32).open();
@@ -1297,7 +1330,7 @@ class StdRuntimeTests(unittest.TestCase):
                 let planted = Str::from_static(&cx, "planted");
                 let line = f"{&text} {zs} {planted}\n".write(&cx, Buffer!::new());
                 text.dispose();
-                print(line);
+                stdout().put(line).dispose();
                 cx.dispose();
             }''', stdout="[42] zzz planted\n")
 
@@ -1366,21 +1399,16 @@ class StdRuntimeTests(unittest.TestCase):
                 };
                 let out = out.put("the file's own\\n");
                 let printed = print("stdout\\n").is_ok() && eprint("stderr\\n").is_ok();
-                let line = match stdin() {
-                    Result::Ok(input) => {
-                        let mut input = input;
-                        let line = match &mut input.read_line() {
-                            Result::Ok(found) => match found {
-                                Option::Some(text) => { text.dispose(); 4 },
-                                Option::None => 0,
-                            },
-                            Result::Err(e) => 5,
-                        };
-                        match input.finish() {
-                            Result::Ok(rest) => { rest.dispose(); line },
-                            Result::Err(e) => 5,
-                        }
+                let mut input = stdin();
+                let line = match &mut input.read_line() {
+                    Result::Ok(found) => match found {
+                        Option::Some(text) => { text.dispose(); 4 },
+                        Option::None => 0,
                     },
+                    Result::Err(e) => 5,
+                };
+                let line = match input.finish() {
+                    Result::Ok(rest) => { rest.dispose(); line },
                     Result::Err(e) => 5,
                 };
                 let written = out.dispose().is_ok();
@@ -1397,12 +1425,12 @@ class StdRuntimeTests(unittest.TestCase):
 
     def test_read_line_tells_an_empty_line_from_the_end(self):
         self.expect('''
-            use std::io::{print, stdin};
+            use std::io::{stdin, stdout};
             use std::buffer::Buffer!;
             use std::fmt::Write;
             use std::option::{Option, Result};
             fn main() -> i32 {
-                let mut input = match stdin() { Result::Ok(i) => i, Result::Err(e) => return 8, };
+                let mut input = stdin();
                 let mut lines = 0i32;
                 let mut reading = true;
                 while reading {
@@ -1417,7 +1445,7 @@ class StdRuntimeTests(unittest.TestCase):
                             },
                             Option::Some(text) => {
                                 lines = lines + 1i32;
-                                print(Buffer!::new().write_byte(b'[').put(text).write_byte(b']'));
+                                stdout().put(Buffer!::new().write_byte(b'[').put(text).write_byte(b']')).dispose();
                             },
                         },
                     }
@@ -1429,11 +1457,11 @@ class StdRuntimeTests(unittest.TestCase):
                 lines
             }''', status=3, stdout="[a][][b]", stdin="a\n\nb")
 
-    def test_input_reads_lines_ahead_and_loses_no_byte(self):
-        # An `Input!` over standard input returns lines, and `read` and `read_exact` hand out what it read
-        # ahead first; while it holds standard input, another `stdin` fails with EBUSY (16) rather than
-        # skip what it read ahead; `finish` hands back what was read ahead and not returned, and standard
-        # input with it, as `read_to_end` gives it back with the rest.
+    def test_stdin_readers_share_the_c_librarys_buffer_and_lose_no_byte(self):
+        # An `Input!` over standard input returns lines; `read` stops after a newline and `read_exact`
+        # goes on past it. Standard input reads through the C library's buffer, so any number of
+        # `stdin` readers may live at once and none skips a byte another read ahead: `finish` has
+        # nothing of its own to hand back, and the next reader goes on where the last stopped.
         self.expect_program(*IO_PROGRAMS["input over stdin"])
 
     def test_input_reads_many_lines_in_few_reads(self):
@@ -1445,7 +1473,7 @@ class StdRuntimeTests(unittest.TestCase):
             use std::option::{Option, Result};
             extern "C" fn probe_reads() -> u64;
             fn main() -> i32 {
-                let mut input = match stdin() { Result::Ok(i) => i, Result::Err(e) => return 1, };
+                let mut input = stdin();
                 let mut lines = 0u64;
                 let mut longest = 0usize;
                 let mut reading = true;
@@ -1479,12 +1507,9 @@ class StdRuntimeTests(unittest.TestCase):
                 use std::io::stdin;
                 use std::option::Result;
                 fn main() -> i32 {
-                    match stdin() {
-                        Result::Ok(input) => match input.read_to_end() {
-                            Result::Ok(text) => { text.dispose(); 1 },
-                            Result::Err(e) => e.errno,
-                        },
-                        Result::Err(e) => 1,
+                    match stdin().read_to_end() {
+                        Result::Ok(text) => { text.dispose(); 1 },
+                        Result::Err(e) => e.errno,
                     }
                 }''', stdin_fd=directory)
         finally:

@@ -1,8 +1,9 @@
 /* Descriptors and errors: `std::io`'s reads, writes, opens and closes, the
- * claim on standard input, and the description and kind of an errno. */
+ * standard streams through the C library's, and the description and kind
+ * of an errno. */
 #include "common.h"
 #include <fcntl.h>
-#include <stdatomic.h>
+#include <stdio.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -121,17 +122,84 @@ intptr_t kur_libc_fs_size_hint(int32_t fd) {
     return (intptr_t)info.st_size;
 }
 
-/* Whether a `std::io::Input!` holds standard input: the one reader of it
- * at a time, so that no bytes it has read ahead are skipped by another. */
-static atomic_flag stdin_claimed = ATOMIC_FLAG_INIT;
-
-/* Claims standard input for one reader: 0, or EBUSY while another holds
- * it. */
-int32_t kur_libc_stdin_claim(void) {
-    return atomic_flag_test_and_set(&stdin_claimed) ? EBUSY : 0;
+/* The standard streams, by the descriptor number Kursal names them with:
+ * C's `stdin`, `stdout` (1) and `stderr` (2). Their buffering is the C
+ * library's: `std::io` keeps no buffer of its own for them. */
+static FILE *output_stream(int32_t which) {
+    return which == 2 ? stderr : stdout;
 }
 
-/* Gives standard input back, for the next `kur_libc_stdin_claim`. */
-void kur_libc_stdin_release(void) {
-    atomic_flag_clear(&stdin_claimed);
+/* The errno of a failed stdio call, EIO when the C library set none, with
+ * the stream's sticky error cleared so that the next call starts afresh. */
+static int32_t stream_failure(FILE *f) {
+    int e = errno ? errno : EIO;
+    clearerr(f);
+    return e;
+}
+
+/* Takes standard output (1) or error (2) for the calling thread, waiting
+ * while another thread holds it: C's `flockfile`, which a thread may take
+ * again while it holds it, so its own writes never wait on themselves. */
+void kur_libc_stream_lock(int32_t which) {
+    flockfile(output_stream(which));
+}
+
+/* Gives back what `kur_libc_stream_lock` took. */
+void kur_libc_stream_unlock(int32_t which) {
+    funlockfile(output_stream(which));
+}
+
+/* Writes `buf[0..len)` to standard output (1) or error (2), into the C
+ * library's buffer: 0, or the errno. */
+int32_t kur_libc_stream_write(int32_t which, const uint8_t *buf, uintptr_t len) {
+    FILE *f = output_stream(which);
+    errno = 0;
+    if (len != 0 && fwrite(buf, 1, len, f) != len) return stream_failure(f);
+    return 0;
+}
+
+/* Writes one byte to standard output (1) or error (2): 0, or the errno. */
+int32_t kur_libc_stream_write_byte(int32_t which, uint8_t byte) {
+    FILE *f = output_stream(which);
+    errno = 0;
+    if (putc(byte, f) == EOF) return stream_failure(f);
+    return 0;
+}
+
+/* Writes what the C library holds for standard output (1) or error (2):
+ * 0, or the errno. */
+int32_t kur_libc_stream_flush(int32_t which) {
+    FILE *f = output_stream(which);
+    errno = 0;
+    if (fflush(f) != 0) return stream_failure(f);
+    return 0;
+}
+
+/* Reads standard input into `buf`, at most `len` bytes, stopping after a
+ * newline: the count, which ends in the newline when one was read, 0 at the
+ * end of the input (or for a `len` of 0), or a negative errno. Bytes the C
+ * library reads ahead stay in its buffer for the next read. */
+intptr_t kur_libc_stdin_read_line(uint8_t *buf, uintptr_t len) {
+    uintptr_t n = 0;
+    flockfile(stdin);
+    errno = 0;
+    while (n < len) {
+        int c = getc_unlocked(stdin);
+        if (c == EOF) break;
+        buf[n++] = (uint8_t)c;
+        if (c == '\n') break;
+    }
+    intptr_t result = (intptr_t)n;
+    if (n == 0 && ferror(stdin)) result = -(intptr_t)stream_failure(stdin);
+    funlockfile(stdin);
+    return result;
+}
+
+/* Reads standard input into `buf` until `len` bytes or the end: the count,
+ * fewer only at the end of the input, or a negative errno. */
+intptr_t kur_libc_stdin_read(uint8_t *buf, uintptr_t len) {
+    errno = 0;
+    size_t n = fread(buf, 1, len, stdin);
+    if (n < len && ferror(stdin)) return -(intptr_t)stream_failure(stdin);
+    return (intptr_t)n;
 }

@@ -30,7 +30,7 @@ use std::arena::Domain!;
 use std::buffer::Buffer!;
 use std::fmt::Write;
 use std::collections::arena_map::ArenaMap;
-use std::io::{print, stdin};
+use std::io::{stdin, stdout};
 use std::option::{Option, Result};
 use std::str::Str;
 use toml::parse;
@@ -115,10 +115,7 @@ fn table(&mut cx: Domain!['k], out: Buffer!, t: ArenaMap[Str['k], TomlValue['k],
 fn main() -> i32 {
     let mut exists 'k. cx = Domain!::new(std::process::hash_seed());
     let mut cx = cx;
-    let read = match stdin() {
-        Result::Ok(reader) => reader.read_to_end(),
-        Result::Err(e) => Result::Err.(e),
-    };
+    let read = stdin().read_to_end();
     let input = match read {
         Result::Ok(b) => b,
         Result::Err(e) => Buffer!::new(),
@@ -126,13 +123,13 @@ fn main() -> i32 {
     let src = input.save(&mut cx);
     let status = match parse(&mut cx, src) {
         Result::Ok(root) => {
-            print(table(&mut cx, Buffer!::new(), root));
+            stdout().put(table(&mut cx, Buffer!::new(), root)).dispose();
             0
         },
         Result::Err(e) => {
             let (line, column) = line_column(&cx, src, e.offset);
-            print(Buffer!::new().put(e.offset).put(" ").put(line).put(" ")
-                .put(column).put(" ").put(e.message));
+            stdout().put(Buffer!::new().put(e.offset).put(" ").put(line).put(" ")
+                .put(column).put(" ").put(e.message)).dispose();
             1
         },
     };
