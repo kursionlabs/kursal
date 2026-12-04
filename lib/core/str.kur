@@ -65,8 +65,7 @@ impl Str['k] {
     /// witness, so text is planted only in a domain its maker may read.
     forall C where Read[C -> 'k].
     unsafe fn from_raw_parts(&cx: C, ptr: *u8, len: usize) -> Str['k] {
-        let witness = Read[C -> 'k]::witness(&cx);
-        let { marker } = witness;
+        let marker = Read[C -> 'k]::read(&cx, |&w| w.marker);
         Str.{ ptr, len, marker }
     }
 
@@ -97,7 +96,7 @@ impl Str['k] {
     forall C where Read[C -> 'k].
     fn from_static(&cx: C, text: Str['static]) -> Str['k] {
         let (ptr, len) = text.into_parts();
-        let { marker } = Read[C -> 'k]::witness(&cx);
+        let marker = Read[C -> 'k]::read(&cx, |&w| w.marker);
         Str.{ ptr, len, marker }
     }
 
@@ -178,16 +177,9 @@ impl Str['k] {
     /// Byte `i`, or `None` past the end.
     forall C where Read[C -> 'k].
     fn get(self, &cx: C, i: usize) -> Option[u8] {
-        let witness = Read[C -> 'k]::witness(&cx);
         let { ptr, len, marker } = self;
-        let b = if i < len {
-            // `i < len`, inside the text, read under the witness.
-            Option::Some.(unsafe *(unsafe offset(ptr, i)))
-        } else {
-            Option::None
-        };
-        let { marker } = witness;
-        b
+        // `i < len`, inside the text, read under the witness.
+        Read[C -> 'k]::read(&cx, |&w| if i < len { Option::Some.(unsafe *(unsafe offset(ptr, i))) } else { Option::None })
     }
 
     /// Byte `i`; stops the program (`core::process::trap`) past the end.
@@ -215,10 +207,8 @@ impl Str['k] {
     /// its own (`s.view(&cx, |&a| ...)`). The array cannot outlive the call.
     forall Ret, C where Read[C -> 'k].
     fn view(self, &cx: C, f: closure(&_: Array![u8]) -> Ret) -> Ret {
-        let witness = Read[C -> 'k]::witness(&cx);
-        let out = unsafe read_bytes(self, f);
-        let { marker } = witness;
-        out
+        let shown = Read[C -> 'k]::read(&cx, |&w| ());
+        unsafe read_bytes(self, f)
     }
 
     /// Calls `f` with the bytes, lent shared as an array, beside `other`, an
@@ -226,13 +216,12 @@ impl Str['k] {
     /// `Buffer!`'s) with no context inside `f`.
     forall Ret, C where Read[C -> 'k].
     fn view_beside(self, &cx: C, &other: Array![u8], f: closure(&_: Array![u8], &_: Array![u8]) -> Ret) -> Ret {
-        let witness = Read[C -> 'k]::witness(&cx);
+        let shown = Read[C -> 'k]::read(&cx, |&w| ());
         let { ptr, len, marker } = self;
         // A shared view (`Array!::from_parts`): lent only shared, ended here.
         let bytes = unsafe Array!::from_parts(ptr, len);
         let out = f(&bytes, &other);
         let (p, n) = bytes.into_parts();
-        let { marker } = witness;
         out
     }
 
@@ -263,11 +252,8 @@ impl Str['k] {
     /// Byte equality with a literal.
     forall C where Read[C -> 'k].
     fn is(self, &cx: C, literal: Str['static]) -> bool {
-        let witness = Read[C -> 'k]::witness(&cx);
         // `'static` text is always readable.
-        let same = unsafe read_two(self, literal, |&a, &b| Eq[Array![u8], Array![u8], ()]::eq(&(), &a, &b));
-        let { marker } = witness;
-        same
+        Read[C -> 'k]::read(&cx, |&w| unsafe read_two(self, literal, |&a, &b| Eq[Array![u8], Array![u8], ()]::eq(&(), &a, &b)))
     }
 
     /// `state` with the bytes written, as `core::hash` encodes a byte string
@@ -299,10 +285,7 @@ impl Str['k] {
     /// (`Array!::find`).
     forall C where Read[C -> 'k].
     fn find(self, &cx: C, needle: Str['k], start: usize) -> Option[usize] {
-        let witness = Read[C -> 'k]::witness(&cx);
-        let found = unsafe read_two(self, needle, |&a, &b| &a.find(&b, start));
-        let { marker } = witness;
-        found
+        Read[C -> 'k]::read(&cx, |&w| unsafe read_two(self, needle, |&a, &b| &a.find(&b, start)))
     }
 
     /// Whether `needle`'s bytes appear in the text.
@@ -373,8 +356,12 @@ unsafe fn read_two(a: Str['j], b: Str['k], f: closure(&_: Array![u8], &_: Array!
 /// whose `'static` obligation (extent, initialization, permanence,
 /// immutability) string-literal lowering discharges for literals.
 instance Read[() -> 'static] {
-    fn witness(&cx: ()) -> Witness!['static] {
-        Witness!.{ marker: unsafe static_brand() }
+    forall Ret.
+    fn read(&cx: (), f: closure(&_: Witness!['static]) -> Ret) -> Ret {
+        let witness = Witness!.{ marker: unsafe static_brand() };
+        let out = f(&witness);
+        let { marker } = witness;
+        out
     }
 }
 
@@ -398,10 +385,7 @@ instance Eq[Str['t], Str['t], C] {
         if a.address() == b.address() && a.len() == b.len() {
             return true;
         }
-        let witness = Read[C -> 't]::witness(&cx);
-        let same = unsafe read_two(a, b, |&x, &y| Eq[Array![u8], Array![u8], ()]::eq(&(), &x, &y));
-        let { marker } = witness;
-        same
+        Read[C -> 't]::read(&cx, |&w| unsafe read_two(a, b, |&x, &y| Eq[Array![u8], Array![u8], ()]::eq(&(), &x, &y)))
     }
 }
 
@@ -410,9 +394,6 @@ instance Eq[Str['t], Str['t], C] {
 forall C, 't where Read[C -> 't].
 instance Ord[Str['t], Str['t], C] {
     fn cmp(&cx: C, &a: Str['t], &b: Str['t]) -> Order {
-        let witness = Read[C -> 't]::witness(&cx);
-        let order = unsafe read_two(a, b, |&x, &y| Ord[Array![u8], Array![u8], ()]::cmp(&(), &x, &y));
-        let { marker } = witness;
-        order
+        Read[C -> 't]::read(&cx, |&w| unsafe read_two(a, b, |&x, &y| Ord[Array![u8], Array![u8], ()]::cmp(&(), &x, &y)))
     }
 }

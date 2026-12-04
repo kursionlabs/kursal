@@ -115,43 +115,28 @@ impl Join!['k, 'p, 'a, 'b] {
     }
 }
 
-/// Evidence, for one read, that the capability of domain `'k` is lent to the
-/// reader: linear and zero-size, and only `core` makes or opens one: from a
+/// Evidence that the capability of domain `'k` is lent to a reader, for the
+/// length of one call: zero-size, and only `core` makes or opens one, from a
 /// `Tag!` of the domain lent shared (`Read[Tag!]`), or for `'static`, whose
-/// bytes never change, from `()` (`Read[()]`, in `core::str`). A reader asks
-/// a context for one (`Read`), reads, and consumes it. Inside `core` it is
-/// also how a module reads the domain's brand out of a context, to build an
-/// object in that domain (`Str::from_raw_parts`, `Str::from_static`);
-/// outside `core` a witness can be held but not opened.
+/// bytes never change, from `()` (`Read[()]`, in `core::str`).
 ///
-/// A witness outlives nothing by itself: it is a plain value, and one kept
-/// past the lend it was made under stays a value of type `Witness!['k]`. That
-/// is harmless because of one rule, kept by every function in the library:
-/// NO FUNCTION TAKES A `Witness!` FROM ITS CALLER, apart from `dispose`
-/// below, which only ends one. Only the `Read` instances return one, and
-/// each one made is consumed in the call that asked for it. A stale witness therefore authorizes nothing,
-/// since nothing accepts it, and code outside `core` cannot read the brand
-/// out of it either. A function that took a `Witness!` as proof of access
-/// would break the rule: the proof would outlive the access it stands for.
+/// A witness never exists as a value outside `core`. The one place each is
+/// made is a `Read` instance in `core`, which builds it, lends it shared to
+/// the closure its caller passed, and takes it apart before it returns. Code
+/// anywhere else meets a witness only as that closure's parameter, `&w`:
+/// a lend, which cannot be moved out of, stored, captured or returned, so
+/// it ends with the call, while the capability it stands for is still lent.
+/// The type is not exposed outside `core`, so no other package can build
+/// one, open one or read its brand. Inside `core` it is also how a module
+/// reads the domain's brand out of a context, to build an object in that
+/// domain (`Str::from_raw_parts`, `Str::from_static`).
 ///
-/// That is what makes a shared lend of a context a proof of read access. An
-/// instance of `Read` for some other context must hand back a fresh witness
-/// on every call: through the shared `&cx` it cannot move a witness it kept
-/// out of the context, so it lends a capability it really holds to `witness`.
-/// A witness kept elsewhere proves nothing either: no reader takes one, only a
-/// `Read` instance can return one, and only out of a shared lend.
+/// An instance of `Read` for some other context cannot make a witness
+/// either: it has to pass the closure on to an instance that can, lending a
+/// capability it really holds (`Read[Exclusive!['k] -> 'k]::read(&cx.tag, f)`).
 forall 'k.
 exposed(package) struct Witness! {
     marker: Brand['k],
-}
-
-/// A witness is consumed by the read it was made for; dropping one unused is harmless.
-forall 'k.
-instance Dispose[Witness!['k] -> ()] {
-    fn dispose(witness: Witness!['k]) -> () {
-        let { marker } = witness;
-        ()
-    }
 }
 
 /// A context that permits reading domain `'k` while it is lent shared: the
@@ -159,19 +144,25 @@ instance Dispose[Witness!['k] -> ()] {
 /// as an arena with its capability (`alloc::arena::Domain!`), or `()` for
 /// `'static`. Code
 /// that only reads the domain takes `&cx: C` with `where Read[C -> 'k]` and
-/// asks `cx` for a witness before each read (`Witness!`). Writing still needs
-/// the capability itself, through `Mutate`.
+/// has `cx` show it, `Read[C -> 'k]::read(&cx, |&w| ...)`, before it reads
+/// (`Witness!`). Writing still needs the capability itself, through `Mutate`.
 forall Self -> 'k.
 trait Read {
-    /// Evidence that `cx` lends the capability of `'k` for one read.
-    fn witness(&cx: Self) -> Witness!['k];
+    /// Calls `f` with a witness that `cx` lends the capability of `'k`, lent
+    /// for the call.
+    forall Ret.
+    fn read(&cx: Self, f: closure(&_: Witness!['k]) -> Ret) -> Ret;
 }
 
 /// Any token of a domain's tree, the root included, permits reading it.
 forall 'k, 'p.
 instance Read[Tag!['k, 'p] -> 'k] {
-    fn witness(&cx: Tag!['k, 'p]) -> Witness!['k] {
-        Witness!.{ marker: cx.marker }
+    forall Ret.
+    fn read(&cx: Tag!['k, 'p], f: closure(&_: Witness!['k]) -> Ret) -> Ret {
+        let witness = Witness!.{ marker: cx.marker };
+        let out = f(&witness);
+        let { marker } = witness;
+        out
     }
 }
 

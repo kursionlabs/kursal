@@ -250,7 +250,14 @@ class Formation:
                         self.fail("the foreach binder requires a value parameter")
                     self.arguments(mapper.params[count:], i.tys, scope)
                 elif i.op == "trait_call":
-                    self.premise(C.Premise(i.args[0], i.tys), scope)
+                    # The trait's arguments, then the method's own.
+                    trait = self.program.traits.get(i.args[0])
+                    n = len(trait.params) if trait is not None else len(i.tys)
+                    self.premise(C.Premise(i.args[0], i.tys[:n]), scope)
+                    if trait is not None:
+                        method = next((m for m in trait.methods if m.name == i.args[1]), None)
+                        if method is not None:
+                            self.arguments(method.params, i.tys[n:], scope)
                 else:
                     for t in i.tys:
                         self.kind(t, scope)
@@ -307,8 +314,8 @@ class Formation:
             self.unmarked(decl)
         for trait in self.program.traits.values():
             self.module, self.premises = trait.module, ()
-            scope = self.extend(env, self.trait_params(trait))
             for method in trait.methods:
+                scope = self.extend(env, self.trait_params(trait) + method.params)
                 for t in (*method.ptypes, method.ret):
                     self.fits(t, C.ANY, scope)
                 self.written((*method.ptypes, method.ret), scope)

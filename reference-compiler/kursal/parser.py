@@ -314,7 +314,10 @@ class Parser:
             self.expect("{")
             methods = []
             while self.k != "}":
-                methods.append(self.trait_method())
+                forall = self.forall() if self.k == "forall" else None
+                method = self.trait_method()
+                method.forall = forall
+                methods.append(method)
             self.next()
             return S.TraitDecl(name, tuple(methods), None, start)
         if k == "const":
@@ -511,7 +514,10 @@ class Parser:
         self.expect("{")
         methods = []
         while self.k != "}":
-            methods.append(self.fn_decl())
+            forall = self.forall() if self.k == "forall" else None
+            method = self.fn_decl()
+            method.forall = forall
+            methods.append(method)
         self.next()
         return S.InstanceDecl(ty, tuple(methods), None, start)
 

@@ -52,7 +52,8 @@ REJECTED = {
           (entry () (= %n (const u32 0)) (ret %n))
           (done ((%r u32)) (known &x A) (ret %r)))"""),
 
-    # An instance method has no quantifiers of its own: its premises would never be discharged.
+    # An instance method takes its trait method's own parameters, in order and kind, and no premises:
+    # those would never be discharged.
     "instance_method_premise": ("instance_method_has_own_quantifier", """
         (trait K (T) (keep T (T)))
         (trait Z (T))
@@ -71,6 +72,17 @@ REJECTED = {
         (trait K (T) (keep u32 ((&mut T))))
         (instance K (u32) (method keep u32 (u32) (entry ((%x u32)) (ret %x))))"""),
     "duplicate_trait_method": ("duplicate_trait_method", "(trait K (T) (keep T (T)) (keep T (T)))"),
+    "instance_method_lacks_own_parameter": ("instance_method_has_own_quantifier", """
+        (trait K (T) (pick R (T R) (forall (R) ())))
+        (instance K (u32) (method pick u32 (u32 u32) (entry ((%x u32) (%r u32)) (ret %r))))"""),
+    "instance_method_own_parameter_kind": ("instance_method_has_own_quantifier", """
+        (trait K (T) (pick R (T R) (forall (R) ())))
+        (instance K (u32) (method pick (forall ($r) () (brand $r) (u32 (brand $r)) (entry ((%x u32) (%r (brand $r))) (ret %r)))))"""),
+    # A trait call gives the method's own type arguments after the trait's.
+    "trait_call_lacks_method_arguments": ("wrong number of type arguments", """
+        (trait K (T) (pick R (T R) (forall (R) ())))
+        (instance K (u32) (method pick (forall (R) () R (u32 R) (entry ((%x u32) (%r R)) (ret %r)))))
+        (fun f u32 () (entry () (= %a (const u32 1)) (= %b (const u32 2)) (= %y (trait_call K pick (u32) %a %b)) (ret %y)))"""),
 
     # Code with no module has no shape authority over a restricted declaration.
     "moduleless_destruct": ("not exposed", """
@@ -588,6 +600,12 @@ class CoreSoundnessTests(unittest.TestCase):
 
     def test_the_sound_forms_are_accepted(self):
         for source in (
+            # A trait method with a parameter of its own, called at two types.
+            """(trait K (T) (pick R (T R) (forall (R) ())))
+               (instance K (u32) (method pick (forall (S) () S (u32 S) (entry ((%x u32) (%r S)) (ret %r)))))
+               (fun f u32 () (entry () (= %a (const u32 1)) (= %b (const u64 2))
+                 (= %y (trait_call K pick (u32 u64) %a %b)) (= %c (const u32 3)) (= %d (const u32 4))
+                 (= %z (trait_call K pick (u32 u32) %c %d)) (ret %z)))""",
             # Each edge can pass the same linear value, including two edges to the same block.
             """(fun f (forall (T) () T (bool T)
                  (entry ((%c bool) (%x T)) (jnz %c (done %x) (done %x)))

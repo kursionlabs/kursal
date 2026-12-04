@@ -368,6 +368,41 @@ fn is_copy_trait(&cx: Domain!['k], path: ArenaVec[Str['k], 'k]) -> bool {
     path.len(&cx) == 1usize && path.at(&cx, 0usize).is(&cx, "Copy")
 }
 
+// A trait's or an instance's method quantifies only over its own parameters: no premise but `Copy`,
+// none determined, and none named as one of the trait's or instance's.
+forall 'k.
+fn own_forall(&mut cx: Domain!['k], m: S::Fn['k], outer: ArenaVec[Param['k], 'k]) -> Result[bool, SigError['k]] {
+    let q = match m.quantifier {
+        Some(q) => q,
+        None => return Result::Ok.(true),
+    };
+    let mut only_copy = q.determined.is_empty(&cx);
+    let mut i = 0usize;
+    while i < q.premises.len(&cx) {
+        if !is_copy_trait(&cx, q.premises.at(&cx, i).trait_path) {
+            only_copy = false;
+        }
+        i = i + 1usize;
+    }
+    if !only_copy {
+        return sig_error(f"method {m.name} may take its own parameters, but no premise but Copy on them".write(&cx, Buffer!::new()).save(&mut cx), m.pos);
+    }
+    i = 0usize;
+    while i < q.params.len(&cx) {
+        let p = q.params.at(&cx, i);
+        let name = if p.byte_or_zero(&cx, 0usize) == b'\'' { p.skip(1usize) } else { p };
+        let mut o = 0usize;
+        while o < outer.len(&cx) {
+            if outer.at(&cx, o).name.eq(&cx, name) {
+                return sig_error(f"method {m.name}'s parameter {p} is already a parameter of its trait or instance".write(&cx, Buffer!::new()).save(&mut cx), m.pos);
+            }
+            o = o + 1usize;
+        }
+        i = i + 1usize;
+    }
+    Result::Ok.(true)
+}
+
 forall 'k.
 fn is_skolem(ty: Type['k]) -> bool {
     match ty {
@@ -1498,11 +1533,10 @@ impl Signatures['k] {
                 }
                 d = d + 1usize;
             }
+            let own = own_forall(&mut cx, m, params)?;
             let sig = self.signature(&mut cx, Option::None, fn_header(m), ArenaVec::new(&mut cx), ArenaVec::new(&mut cx), Option::Some.(scope), Option::Some.(m.name))?;
-            if !sig.params.is_empty(&cx) {
-                return sig_error(f"trait method {m.name} cannot be generic itself".write(&cx, Buffer!::new()).save(&mut cx), no_pos());
-            }
-            methods.push(&mut cx, C::Method.{ name: m.name, ret: sig.ret, ptypes: sig.ptypes, is_unsafe: sig.is_unsafe, places: sig.places, shared: sig.shared });
+            methods.push(&mut cx, C::Method.{ name: m.name, ret: sig.ret, ptypes: sig.ptypes, is_unsafe: sig.is_unsafe, places: sig.places, shared: sig.shared,
+                params: sig.params });
             i = i + 1usize;
         }
         let names: ArenaVec[Str['k], 'k] = ArenaVec::new(&mut cx);
@@ -1536,6 +1570,7 @@ impl Signatures['k] {
         let mut i = 0usize;
         while i < item.methods.len(&cx) {
             let m = item.methods.at(&cx, i);
+            let own = own_forall(&mut cx, m, params)?;
             let sig = self.signature(&mut cx, Option::None, fn_header(m), params, premises, Option::Some.(scope), Option::Some.(m.name))?;
             methods.push(&mut cx, Sig.{ name: sig.name, decl: sig.decl, params: sig.params, premises: sig.premises, pnames: sig.pnames,
                                ptypes: sig.ptypes, places: sig.places, ret: sig.ret, is_unsafe: sig.is_unsafe, home: Option::Some.(home), shared: sig.shared });
@@ -1589,16 +1624,18 @@ impl Signatures['k] {
             };
             let sig = inst.methods.at(&cx, at);
             let node = item.methods.at(&cx, at);
-            if sig.params.len(&cx) > inst.params.len(&cx) || sig.premises.len(&cx) > inst.premises.len(&cx) {
-                return sig_error(f"instance method {method.name} cannot be generic itself".write(&cx, Buffer!::new()).save(&mut cx), node.pos);
+            let at = head.clone(&mut cx);
+            let own = sig.params.skip(&mut cx, inst.params.len(&cx));
+            if !C::rename_method_params(&mut cx, method, own, at) || sig.premises.len(&cx) > inst.premises.len(&cx) {
+                return sig_error(f"method {method.name} does not take the parameters its declaration in trait {written} does".write(&cx, Buffer!::new()).save(&mut cx), node.pos);
             }
             let wanted: ArenaVec[Type['k], 'k] = ArenaVec::new(&mut cx);
             let mut k = 0usize;
             while k < method.ptypes.len(&cx) {
-                wanted.push(&mut cx, subst(&mut cx, method.ptypes.at(&cx, k), head, self.counter));
+                wanted.push(&mut cx, subst(&mut cx, method.ptypes.at(&cx, k), at, self.counter));
                 k = k + 1usize;
             }
-            let want = C::fn_type(&mut cx, wanted, subst(&mut cx, method.ret, head, self.counter), false, method.places, method.shared);
+            let want = C::fn_type(&mut cx, wanted, subst(&mut cx, method.ret, at, self.counter), false, method.places, method.shared);
             let got = C::fn_type(&mut cx, sig.ptypes, sig.ret, false, sig.places, sig.shared);
             if !equal(&mut cx, got, want) || sig.is_unsafe && !method.is_unsafe {
                 return sig_error(f"method {method.name} does not match its declaration in trait {written}".write(&cx, Buffer!::new()).save(&mut cx), node.pos);

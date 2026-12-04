@@ -177,7 +177,7 @@ module.exports = grammar({
       optional(seq('(', commaSep1(field('payload', $._type)), ')')),
     ),
 
-    // A function or an impl's method; `forall` comes before neither a trait's nor an instance's.
+    // A function, or an impl's or an instance's method.
     function_declaration: $ => seq(optional($.forall_clause), $._function),
 
     _function: $ => seq(
@@ -191,6 +191,7 @@ module.exports = grammar({
 
     // A trait method: a signature, which each instance gives a body.
     function_signature: $ => seq(
+      optional($.forall_clause),
       optional('unsafe'),
       'fn',
       field('name', $.identifier),
@@ -259,7 +260,7 @@ module.exports = grammar({
       'instance',
       field('trait', $._type),
       '{',
-      repeat(field('method', alias($._function, $.function_declaration))),
+      repeat(field('method', $.function_declaration)),
       '}',
     ),
 

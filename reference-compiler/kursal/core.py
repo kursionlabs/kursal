@@ -7,6 +7,7 @@ Types are frozen and compared structurally; language-level equality
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from collections.abc import Sequence
 from typing import Literal, Optional
 from .sexpr import Form, Position
 
@@ -103,6 +104,20 @@ class Exists(Type):
 class Param:
     name: str
     kind: Kind = ANY
+
+
+def param_type(p: Param) -> Type:
+    """The type that names parameter `p`: its brand, or the type variable."""
+    return Skolem(p.name) if p.kind == BRAND else Named(p.name)
+
+
+def method_renaming(method: Method, own: Sequence[Param]) -> Optional[dict[str, Type]]:
+    """How an instance's method, whose own parameters are `own`, names the trait method's: each of the
+    trait method's parameters as the one in the same position, or None when the two differ in number or
+    kind."""
+    if len(own) != len(method.params) or any(p.kind != q.kind for p, q in zip(method.params, own)):
+        return None
+    return {p.name: param_type(q) for p, q in zip(method.params, own)}
 
 
 @dataclass(frozen=True)
@@ -284,6 +299,9 @@ class Method:
     unsafe: bool = False
     places: frozenset[int] = frozenset()
     shared: frozenset[int] = frozenset()
+    # The method's own parameters, after the trait's: a call gives their types after the trait's
+    # arguments, and each instance's method declares as many, of the same kinds, as its own.
+    params: tuple[Param, ...] = ()
 
 
 @dataclass

@@ -483,12 +483,14 @@ class Backend:
     def resolve_trait(self, trait_name: str, method: str, tys: tuple[Type, ...]) -> tuple[Fun, dict[str, Type]]:
         # Checking already discharged authority at the use site. Specialization
         # selects its coherent head; the callee's module need not own that shape.
-        found = self.checker.matching_instance(trait_name, tys)
+        # The trait's arguments pick the instance; the method's own parameters take the types after them.
+        n = len(self.program.traits[trait_name].params)
+        found = self.checker.matching_instance(trait_name, tys[:n])
         if found is None:
             raise KursError(f"no instance of {trait_name} for these types")
         inst, sub = found
         fun = next(m for m in inst.methods if m.name == method)
-        return fun, sub
+        return fun, sub | {p.name: t for p, t in zip(fun.params, tys[n:])}
 
     # ------------------------------------------------------------ program --
 

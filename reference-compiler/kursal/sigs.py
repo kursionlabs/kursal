@@ -621,10 +621,9 @@ class Signatures:
         for m in node.methods:
             if any(other.name == m.name for other in methods):
                 fail(f"method {m.name} is declared twice", m.pos)
+            self.own_forall(m, params)
             sig = self.signature(m, outer_scope=scope, name=m.name)
-            if sig.params:
-                fail(f"trait method {m.name} cannot be generic itself")
-            methods.append(C.Method(m.name, sig.ret, sig.ptypes, sig.unsafe, sig.places, sig.shared))
+            methods.append(C.Method(m.name, sig.ret, sig.ptypes, sig.unsafe, sig.places, sig.shared, sig.params))
         return C.Trait(self.name(decl), tuple(p.name for p in params), tuple(methods), decl.module,
                        tuple(p.kind for p in params))
 
@@ -637,12 +636,28 @@ class Signatures:
         trait = ref[1]
         arguments = tuple(self.type(a, scope) for a in head.args)
         self.check_arguments(trait, arguments, scope, head.pos)
+        for node in item.methods:
+            self.own_forall(node, params)
         methods = tuple(self.signature(m, params, premises, scope, name=m.name) for m in item.methods)
         for m in methods:
             m.module = module
         inst = InstanceSig(self.name(trait), params, premises, arguments,
                           methods, module, item.pos)
         return inst, item, module
+
+    @staticmethod
+    def own_forall(m: S.Fn, outer: Sequence[C.Param]) -> None:
+        """A trait's or an instance's method quantifies only over its own parameters: no premise but
+        `Copy`, none determined, and none named as one of the trait's or instance's."""
+        forall = m.forall
+        if forall is None:
+            return
+        if forall.determined or any(trait != ("Copy",) for trait, _ in forall.premises):
+            fail(f"method {m.name} may take its own parameters, but no premise but Copy on them", m.pos)
+        taken = {p.name for p in outer}
+        for p in forall.params:
+            if p.lstrip("'") in taken:
+                fail(f"method {m.name}'s parameter {p} is already a parameter of its trait or instance", m.pos)
 
     def conforms(self, inst: InstanceSig, item: S.InstanceDecl) -> None:
         """An instance defines its trait's methods, once each, each with the trait's signature at the
@@ -663,9 +678,12 @@ class Signatures:
             if method.name not in defined:
                 fail(f"the instance lacks trait method {method.name}")
             sig, node = defined[method.name]
-            if sig.params[len(inst.params):] or sig.premises[len(inst.premises):]:
-                fail(f"instance method {method.name} cannot be generic itself", node.pos)
-            want = C.Fn(tuple(subst(t, head) for t in method.ptypes), subst(method.ret, head), places=method.places,
+            renaming = C.method_renaming(method, sig.params[len(inst.params):])
+            if renaming is None or sig.premises[len(inst.premises):]:
+                fail(f"method {method.name} does not take the parameters its declaration in trait {written} does",
+                     node.pos)
+            at = head | renaming
+            want = C.Fn(tuple(subst(t, at) for t in method.ptypes), subst(method.ret, at), places=method.places,
                         shared=method.shared)
             got = C.Fn(sig.ptypes, sig.ret, places=sig.places, shared=sig.shared)
             if not equal(got, want) or sig.unsafe and not method.unsafe:

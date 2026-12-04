@@ -354,7 +354,7 @@ def signatures_dump(sigs: Signatures) -> str:
         out.append(f"trait {write_atom(trait.name)} {params} {kinds}")
         out.append(f"  module {'_' if trait.module is None else module_text(trait.module)}")
         out.extend(f"  method {write_atom(m.name)} {'unsafe ' if m.unsafe else ''}{_write_ptypes(m.ptypes, m.places, m.shared)} "
-                   f"{write_type(m.ret)}" for m in trait.methods)
+                   f"{write_type(m.ret)} ({write_forall(m.params, ())})" for m in trait.methods)
     for sig in sigs.sigs.values():
         sig_lines(sig, "", out)
     for inst, _, module in sigs.instances:
@@ -1143,6 +1143,9 @@ RESOLVED: tuple[tuple[dict[str, str], str], ...] = (
 # Packages of one module, without dependencies, for signatures: sources the reference accepts, and
 # sources it rejects at the signature stage.
 SIGNATURES = (
+    "trait Show { fn show(x: Self, f: closure(u32) -> u32) -> u32; }\n",
+    "trait Lend { forall Ret. fn lend(&x: Self, f: closure(&_: u32) -> Ret) -> Ret; }\n"
+    "instance Lend[u32] { forall R. fn lend(&x: u32, f: closure(&_: u32) -> R) -> R { f(&x) } }\n",
     "use std::str::Str;\nconst T: Str['static] = \"te\\\"xt\\n\";\n",
     "const A: u8 = 200u8 + 100u8;\nconst B: i8 = -128;\nconst C: i8 = -B;\nconst D: i32 = -7 / 2;\n"
     "const E: i32 = -7 % 2;\nconst F: i64 = -9223372036854775808 / -1;\nconst G: u64 = 18446744073709551615 * 3;\n"
@@ -1239,7 +1242,10 @@ SIGNATURE_ERRORS = (
     "forall T where Copy[T]. struct B { a: T }\nstruct L! { x: u32 }\nstruct S { b: B[L] }\n",
     "forall T where Copy[T]. struct B { a: T }\nstruct L! { x: u32 }\nfn f(b: B[L]) {}\n",
     "trait Show { fn show(x: Self) -> u32; }\nforall T where Show[T]. trait Bad { fn bad(x: T) -> u32; }\n",
-    "trait Show { fn show(x: Self, f: closure(u32) -> u32) -> u32; }\n",
+    "forall T. trait Hold { forall T. fn hold(x: T) -> T; }\n",
+    "trait Pick { forall Ret where Sized[Ret]. fn pick(x: Self) -> Ret; }\n",
+    "trait Lend { forall Ret. fn lend(&x: Self, f: closure(&_: u32) -> Ret) -> Ret; }\n"
+    "instance Lend[u32] { fn lend(&x: u32, f: closure(&_: u32) -> u32) -> u32 { f(&x) } }\n",
     'extern "C" fn take(f: closure(u32) -> u32) -> u32;\n',
     'extern "C" fn take(n: u32, f: closure(u32) -> u32) -> u32;\n',
     'extern "system" fn g();\n',

@@ -446,6 +446,25 @@ class StdRuntimeTests(unittest.TestCase):
 
     # ---------------------------------------------------------------- thread --
 
+    def test_a_witness_is_never_a_value_outside_core(self):
+        # A `Witness!` is made and taken apart by `core`'s `Read` instances alone, and reaches other code
+        # only as the `&w` its closure is lent: it cannot be built, opened, or kept past the call.
+        header = '''
+            use std::cap::{Brand, Exclusive!, Read, Witness!};
+            forall 'k.
+        '''
+        cases = (
+            ("fn make(brand: Brand['k]) -> Witness!['k] { Witness!.{ marker: brand } }",
+             "the shape of core::cap::Witness! is not exposed here"),
+            ("fn open(&tag: Exclusive!['k]) -> Brand['k] { Read[Exclusive!['k] -> 'k]::read(&tag, |&w| w.marker) }",
+             "the shape of core::cap::Witness! is not exposed here"),
+            ("fn keep(&tag: Exclusive!['k]) -> Witness!['k] { Read[Exclusive!['k] -> 'k]::read(&tag, |&w| w) }",
+             "'w' is lent shared \(&\) and cannot be moved out of"),
+        )
+        for body, message in cases:
+            with self.subTest(body=body):
+                self.reject(header + body + "\nfn main() -> i32 { 0 }", message)
+
     def test_trampoline_is_unsafe(self):
         self.reject('''
             use std::thread::trampoline;
