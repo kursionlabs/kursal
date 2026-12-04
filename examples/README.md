@@ -24,7 +24,7 @@ printf 'the cat and the hat\n' | /tmp/wordfreq
 
 `bin/kursal build PACKAGE -o OUTPUT` writes the C into `OUTPUT.build`, a file per module, and
 compiles it, with the C runtime (`lib/libc`), into `OUTPUT`; with `--single-c` it writes one
-file, `OUTPUT.c`. Without `-o` it writes `a.out` and `a.out.build` in the current directory.
+file, `OUTPUT.c`, and with `--full-lto` Clang links it with full LTO rather than ThinLTO. Without `-o` it writes `a.out` and `a.out.build` in the current directory.
 A library has no executable to build, so `build` of one needs `--emit-c`, which prints its C:
 `bin/kursal build examples/linear --emit-c > /dev/null` checks it.
 `bin/kursal build examples/bad/type_mismatch.kur` shows a rejected program's diagnostic.

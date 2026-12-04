@@ -9,12 +9,14 @@
 // `kursal c FILE [--entry NAME]` also prints its C, entered from C's `main` through the function
 // NAME; `kursal readable FILE` prints it as readable KURS.
 // `kursal lower PATH` lowers the package at PATH to core and prints it as KURS. `kursal build PATH
-// [-o OUTPUT] [--emit-c] [--single-c] [--times]` runs the whole pipeline. It compiles an executable
+// [-o OUTPUT] [--emit-c] [--single-c | --full-lto] [--times]` runs the whole pipeline. It compiles an executable
 // to OUTPUT (default a.out), or prints generated C with --emit-c. With --times it prints timings
 // for each stage, including the copies and arena releases between them. With Clang or GCC, the C is
 // split into a file per module in OUTPUT.build, compiled in parallel, `$KURSAL_JOBS` files at once
-// or else one per processor, and linked with link-time optimization; --single-c writes it as one
-// file, OUTPUT.c, compiled whole, which builds slower and runs a little faster.
+// or else one per processor, and linked with link-time optimization: Clang's ThinLTO, or with
+// --full-lto its full LTO, which links slower and inlines across modules where ThinLTO cannot (a
+// closure passed to a function of another module); GCC's is always full. --single-c writes it as
+// one file, OUTPUT.c, compiled whole, which builds slower and runs a little faster.
 // `kursal doc PATH -o DIR` writes the pages of a Krayon documentation site from resolved source.
 // A command line no command takes stops with its usage and status 2; a program the compiler rejects
 // stops with the error and status 1.
@@ -70,7 +72,7 @@ exposed enum Goal {
     Check,
     // `kursal c FILE [--entry NAME]`
     C,
-    // `kursal build PATH [-o OUTPUT] [--emit-c] [--single-c] [--times]`
+    // `kursal build PATH [-o OUTPUT] [--emit-c] [--single-c | --full-lto] [--times]`
     Build,
 }
 
@@ -88,6 +90,8 @@ exposed struct Handoff {
     c_sources: ArenaVec[Str['k], 'k],
     // `build --single-c`
     single_c: bool,
+    // `build --full-lto`
+    full_lto: bool,
     times: bool,
     // when the current stage started
     started: Instant,
@@ -99,7 +103,7 @@ fn carry(&mut from: Domain!['a], &mut to: Domain!['b], handoff: Handoff['a]) -> 
     Handoff.{ goal: handoff.goal, program: copy_program(&mut from, &mut to, handoff.program), counter: carry_fresh(&from, &mut to, handoff.counter),
         entry: copy_option_text(&from, &mut to, handoff.entry), output: copy_option_text(&from, &mut to, handoff.output),
         link_flags: copy_texts(&from, &mut to, handoff.link_flags), c_sources: copy_texts(&from, &mut to, handoff.c_sources), single_c: handoff.single_c,
-        times: handoff.times, started: handoff.started }
+        full_lto: handoff.full_lto, times: handoff.times, started: handoff.started }
 }
 
 fn main(args: Args) -> i32 {
@@ -163,7 +167,7 @@ fn front_end(&mut cx: Domain!['k], process_args: Args) -> Option[Handoff['k]] {
     }
     if args.len(&cx) == 2usize && (args.at(&cx, 1usize).is(&cx, "--help") || args.at(&cx, 1usize).is(&cx, "-h")) {
         let (synopsis, details) = if command.is(&cx, "build") {
-            (BUILD, "Build an executable at OUTPUT (default: a.out). --emit-c prints generated C instead.\nPATH is a package directory, kur.toml, or a .kur file. --times prints stage timings to stderr.\nWith Clang or GCC the C goes to OUTPUT.build, a file per module, compiled in parallel and\nlinked with link-time optimization; --single-c compiles it as one file, OUTPUT.c.\n")
+            (BUILD, "Build an executable at OUTPUT (default: a.out). --emit-c prints generated C instead.\nPATH is a package directory, kur.toml, or a .kur file. --times prints stage timings to stderr.\nWith Clang or GCC the C goes to OUTPUT.build, a file per module, compiled in parallel and\nlinked with link-time optimization (Clang's ThinLTO; --full-lto for its full LTO, which links\nslower and inlines across modules); --single-c compiles it as one file, OUTPUT.c.\n")
         } else if command.is(&cx, "doc") {
             (DOC, "Write the pages and search index of the public modules of PATH into DIR, which must not exist.\nDIR is the input directory of a Krayon site; the site supplies krayon.toml and the theme\n(docs/site in the Kursal repository).\n")
         } else if command.is(&cx, "c") {
@@ -228,7 +232,7 @@ fn front_end(&mut cx: Domain!['k], process_args: Args) -> Option[Handoff['k]] {
         Option::None
     } else if command.is(&cx, "check") {
         Option::Some.(Handoff.{ goal: Goal::Check, program: parse_program(&mut cx, read_kurs(&mut cx, operand(&cx, args, CHECK))), counter: Fresh::new(&mut cx),
-            entry: Option::None, output: Option::None, link_flags: ArenaVec::new(&mut cx), c_sources: ArenaVec::new(&mut cx), single_c: true, times: false, started: Instant::now() })
+            entry: Option::None, output: Option::None, link_flags: ArenaVec::new(&mut cx), c_sources: ArenaVec::new(&mut cx), single_c: true, full_lto: false, times: false, started: Instant::now() })
     } else if command.is(&cx, "c") {
         let mut file: Option[Str['k]] = Option::None;
         let mut entry: Option[Str['k]] = Option::None;
@@ -255,7 +259,7 @@ fn front_end(&mut cx: Domain!['k], process_args: Args) -> Option[Handoff['k]] {
             None => usage(C_FILE),
         };
         Option::Some.(Handoff.{ goal: Goal::C, program: parse_program(&mut cx, read_kurs(&mut cx, path)), counter: Fresh::new(&mut cx),
-            entry, output: Option::None, link_flags: ArenaVec::new(&mut cx), c_sources: ArenaVec::new(&mut cx), single_c: true, times: false, started: Instant::now() })
+            entry, output: Option::None, link_flags: ArenaVec::new(&mut cx), c_sources: ArenaVec::new(&mut cx), single_c: true, full_lto: false, times: false, started: Instant::now() })
     } else if command.is(&cx, "lower") {
         let counter = Fresh::new(&mut cx);
         let r = resolve(&mut cx, operand(&cx, args, LOWER));
@@ -280,7 +284,7 @@ fn front_end(&mut cx: Domain!['k], process_args: Args) -> Option[Handoff['k]] {
 }
 
 // The synopsis of each command, for its --help and its usage errors.
-const BUILD: Str['static] = "kursal build PATH [-o OUTPUT] [--emit-c] [--single-c] [--times]";
+const BUILD: Str['static] = "kursal build PATH [-o OUTPUT] [--emit-c] [--single-c | --full-lto] [--times]";
 const DOC: Str['static] = "kursal doc PATH -o DIR";
 const PARSE: Str['static] = "kursal parse FILE...";
 const RESOLVE: Str['static] = "kursal resolve PATH";
@@ -355,7 +359,7 @@ fn stage(times: bool, name: Str['static], started: Instant) -> Instant {
     }
 }
 
-// The front end of `kursal build PATH [-o OUTPUT] [--emit-c] [--single-c] [--times]`: the package resolved, its
+// The front end of `kursal build PATH [-o OUTPUT] [--emit-c] [--single-c | --full-lto] [--times]`: the package resolved, its
 // signatures built, and its bodies inferred and lowered.
 forall 'k.
 fn build(&mut cx: Domain!['k], args: ArenaVec[Str['k], 'k]) -> Handoff['k] {
@@ -364,6 +368,7 @@ fn build(&mut cx: Domain!['k], args: ArenaVec[Str['k], 'k]) -> Handoff['k] {
     let mut times = false;
     let mut emit_c_only = false;
     let mut single_c = false;
+    let mut full_lto = false;
     let mut i = 0usize;
     while i < args.len(&cx) {
         let arg = args.at(&cx, i);
@@ -375,6 +380,9 @@ fn build(&mut cx: Domain!['k], args: ArenaVec[Str['k], 'k]) -> Handoff['k] {
             i = i + 1usize;
         } else if arg.is(&cx, "--single-c") {
             single_c = true;
+            i = i + 1usize;
+        } else if arg.is(&cx, "--full-lto") {
+            full_lto = true;
             i = i + 1usize;
         } else if arg.is(&cx, "-o") {
             if i + 1usize == args.len(&cx) || output.is_some() {
@@ -397,6 +405,10 @@ fn build(&mut cx: Domain!['k], args: ArenaVec[Str['k], 'k]) -> Handoff['k] {
     };
     if emit_c_only && output.is_some() {
         f"--emit-c and -o cannot be used together\nusage: {BUILD}\n".write(stderr()).dispose();
+        exit(2);
+    }
+    if full_lto && (single_c || emit_c_only) {
+        f"--full-lto links a file per module; it cannot be used with --single-c or --emit-c\nusage: {BUILD}\n".write(stderr()).dispose();
         exit(2);
     }
     let mut started = Instant::now();
@@ -441,14 +453,14 @@ fn build(&mut cx: Domain!['k], args: ArenaVec[Str['k], 'k]) -> Handoff['k] {
         }
         p = p + 1usize;
     }
-    Handoff.{ goal: Goal::Build, program, counter, entry, output: destination, link_flags, c_sources, single_c: single_c || emit_c_only, times, started }
+    Handoff.{ goal: Goal::Build, program, counter, entry, output: destination, link_flags, c_sources, single_c: single_c || emit_c_only, full_lto, times, started }
 }
 
 // The back end, in the arena `cx`, which it destroys: the C of `handoff`'s program, printed or, for
 // `build` with OUTPUT, compiled into OUTPUT with the C runtime (`lib/libc`): written to
 // OUTPUT.c and compiled whole for `--single-c` or a C compiler other than Clang and GCC, else
 // written to OUTPUT.build as a file per module, which are compiled in parallel and linked with
-// link-time optimization. The command's exit status: 1 when the C compiler cannot be started, exits
+// link-time optimization, full for `--full-lto`. The command's exit status: 1 when the C compiler cannot be started, exits
 // with another status than 0 or is killed, which is reported on stderr.
 forall 'k.
 fn back_end(cx: Domain!['k], handoff: Handoff['k], typed: ArenaMap[FunKey['k], ArenaMap[(Str['k], Str['k]), Type['k], 'k], 'k], started: Instant) -> i32 {
@@ -460,7 +472,7 @@ fn back_end(cx: Domain!['k], handoff: Handoff['k], typed: ArenaMap[FunKey['k], A
         None => Str::from_static(&cx, ""),
     };
     let compiler = if compiler.is_empty() { Str::from_static(&cx, "clang") } else { compiler };
-    let lto = if handoff.single_c { Option::None } else { link_time_optimization(&cx, compiler) };
+    let lto = if handoff.single_c { Option::None } else { link_time_optimization(&cx, compiler, handoff.full_lto) };
     // `kursal build` links the C with the C runtime, whose start-up (`lib/libc/start.c`) its C `main`
     // calls first.
     let hosted = match handoff.goal {
@@ -625,10 +637,13 @@ fn forget_stale(&mut cx: Domain!['k], dir: Str['k], files: ArenaVec[(Str['k], St
     }
 }
 
-// The link-time optimization flag of the C compiler `compiler`, by its name: ThinLTO for Clang, GCC's
-// own for GCC; none for another, whose C is then compiled as one file.
+// The link-time optimization flag of the C compiler `compiler`, by its name: for Clang, ThinLTO, or
+// its full LTO when `full`; GCC's own, always full, for GCC; none for another, whose C is then
+// compiled as one file. ThinLTO imports a function into another module only where it is called, so
+// a closure that a function of one module passes to a function of another, which calls it, is
+// never inlined there (`core::mem::Ref::copy`'s reader); full LTO optimizes all modules as one.
 forall 'k.
-fn link_time_optimization(&cx: Domain!['k], compiler: Str['k]) -> Option[Str['static]] {
+fn link_time_optimization(&cx: Domain!['k], compiler: Str['k], full: bool) -> Option[Str['static]] {
     let mut start = 0usize;
     let mut more = true;
     while more {
@@ -642,7 +657,7 @@ fn link_time_optimization(&cx: Domain!['k], compiler: Str['k]) -> Option[Str['st
     }
     let name = compiler.skip(start);
     if name.contains(&cx, Str::from_static(&cx, "clang")) {
-        Option::Some.("-flto=thin")
+        Option::Some.(if full { "-flto=full" } else { "-flto=thin" })
     } else if name.contains(&cx, Str::from_static(&cx, "gcc")) {
         Option::Some.("-flto=auto")
     } else {

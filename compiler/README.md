@@ -74,7 +74,11 @@ the thunks (`kursal-thunks.c`), and each module's functions, in files of about 5
 (`kursal.check.checker.c`, `kursal.check.checker.2.c`), a generic's instances with it. With Clang
 (`-flto=thin`) or GCC (`-flto=auto`) as `$KURSAL_CC`, the files are compiled in parallel,
 `$KURSAL_JOBS` at once or else one per processor, and linked with link-time optimization, which restores the inlining across files; a
-build removes the files an earlier one left that it does not write. With `--single-c`, or another C
+build removes the files an earlier one left that it does not write. ThinLTO brings a function of
+another file in only where it is called, so a closure that one module's function passes to another
+module's function, which calls it, stays a call through a pointer (`core::mem::Ref::copy`'s
+reader); `--full-lto` links with Clang's full LTO (`-flto=full`), which optimizes the files as one
+and inlines it, at several times the link time. GCC's is always full. With `--single-c`, or another C
 compiler, the C is one file, `a.out.c`, compiled whole: slower to build, a few percent faster to
 run.
 `build --emit-c` prints generated C, which also works for library packages. The compiler

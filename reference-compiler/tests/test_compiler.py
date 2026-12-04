@@ -2024,6 +2024,35 @@ class CompilerTests(unittest.TestCase):
             running = subprocess.run([str(Path(directory) / "a.out")], capture_output=True, text=True)
             self.assertEqual((running.returncode, running.stdout), (0, "Hello, world!\n"))
 
+        with tempfile.TemporaryDirectory() as directory:
+            reader = Path(directory) / "reader.kur"
+            reader.write_text("""use std::arena::Arena!;
+use std::process::hash_seed;
+fn main() -> i32 {
+    let exists 'k. (tag, arena) = Arena!::new(hash_seed());
+    let mut tag = tag;
+    let mut arena = arena;
+    let r = &mut arena.alloc(&mut tag, 41u64);
+    let v = r.copy(&tag) + 1u64;
+    arena.dispose(tag);
+    v as i32
+}
+""")
+            # ThinLTO leaves `Ref::copy`'s reader, a closure of `core::mem` called from
+            # `core::cap`, a call through a pointer in `main`; full LTO inlines it.
+            calls = {}
+            for flags in ((), ("--full-lto",)):
+                out = Path(directory) / ("full" if flags else "thin")
+                result = subprocess.run([str(self.binary), "build", str(reader), "-o", str(out), *flags],
+                                        capture_output=True, text=True, timeout=TIME_LIMIT, preexec_fn=limit_memory,
+                                        env=dict(os.environ, KURSAL_LIB=str(LIB), KURSAL_CC="clang"))
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(subprocess.run([str(out)]).returncode, 42)
+                listing = subprocess.run(["objdump", "-d", str(out)], capture_output=True, text=True, check=True).stdout
+                calls[flags] = len(re.findall(r"call.*Ref\d*copy\w*closure", listing))
+            self.assertGreater(calls[()], 0)
+            self.assertEqual(calls[("--full-lto",)], 0)
+
         bad = subprocess.run([str(self.binary), "build", str(ROOT / "examples/bad/type_mismatch.kur")],
                              capture_output=True, text=True, timeout=TIME_LIMIT,
                              env=dict(os.environ, KURSAL_LIB=str(LIB)))
@@ -2038,7 +2067,7 @@ class CompilerTests(unittest.TestCase):
 
     def test_misused_command_lines(self):
         """A command line no command takes: its usage on stderr, with status 2."""
-        build = "usage: kursal build PATH [-o OUTPUT] [--emit-c] [--single-c] [--times]\n"
+        build = "usage: kursal build PATH [-o OUTPUT] [--emit-c] [--single-c | --full-lto] [--times]\n"
         cases = [((), "Kursal compiler\n\n" + build + "       kursal COMMAND --help\n\nRun kursal --help for commands.\n"),
                  (("frob",), "unknown command frob\nRun kursal --help for commands.\n"),
                  (("frob", "--help"), "unknown command frob\nRun kursal --help for commands.\n"),
@@ -2048,6 +2077,10 @@ class CompilerTests(unittest.TestCase):
                  (("build", "a", "b"), build),
                  (("build", "a", "-o"), build),
                  (("build", "a", "--emit-c", "-o", "b"), "--emit-c and -o cannot be used together\n" + build),
+                 (("build", "a", "--full-lto", "--single-c"),
+                  "--full-lto links a file per module; it cannot be used with --single-c or --emit-c\n" + build),
+                 (("build", "a", "--full-lto", "--emit-c"),
+                  "--full-lto links a file per module; it cannot be used with --single-c or --emit-c\n" + build),
                  (("c",), "usage: kursal c FILE [--entry NAME]\n"),
                  (("c", "a", "--entry"), "usage: kursal c FILE [--entry NAME]\n"),
                  (("c", "-x"), "unknown option -x\nusage: kursal c FILE [--entry NAME]\n"),
