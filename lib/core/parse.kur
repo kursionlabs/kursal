@@ -1,96 +1,304 @@
-//! Parsing integers from byte views.
-// core::parse -- integers from text. Each reads a lent byte array (text
-// lends one: `s.view(&cx, |&a| parse_u64(&a))`), and gives nothing rather
-// than a wrong number: for an empty view, any byte that is not part of the number, or a
-// value that does not fit.
+//! Parsing values from text: the inverse of formatting.
+// core::parse -- `Parse[T, S, C]` reads a `T` from a source `S` under a
+// context `C`, as `Format[T, W, C]` writes one into a writer `W`. A source is
+// anything that can show the bytes ahead of it and move past them (`Scan`);
+// `core::cursor::Cursor`, over text, is the standard one, as
+// `CountingWriter` and `Buffer!` are writers.
+//
+// The rules every instance keeps:
+//
+// - It reads a prefix, as `Format` writes one: `parse` takes exactly the
+//   value and leaves the source just past it, so parsers compose. A number,
+//   a comma and a number are three calls. `parse_all` reads all of a text
+//   and nothing else.
+// - On an error the source is unchanged: an instance looks ahead
+//   (`Scan::peek_at`) and moves (`Scan::advance`) only once the value is
+//   whole, so a caller can try something else at the same place.
+// - It reads back what `Format` writes: `parse(format(v))` is `v` for every
+//   `v`. It reads nothing `Format` does not write, either, except leading
+//   zeros: no `+`, no spaces, no `_`.
+// - A `ParseError` says what went wrong and where, in bytes from where the
+//   parse began.
+//
+// Integers are decimal digits, after a `-` for a signed type; a value past
+// the type's range is an `Overflow`, not a wrapped number. A `bool` is
+// `true` or `false`. Text has no instance: `Format` writes its bytes with
+// nothing to mark where they end, so nothing can read them back.
 use package as core;
 
-use core::option::Option;
-use core::array::Array!;
+use core::cmp::Eq;
+use core::cursor::Cursor;
+use core::cap::Read;
+use core::option::{Option, Result};
+use core::str::Str;
 use core::ascii::is_digit;
+use core::mem::enum_variant;
 
-/// The `u64` that `bytes` spells in decimal digits.
-fn parse_u64(&bytes: Array![u8]) -> Option[u64] {
-    let n = &bytes.len();
-    if n == 0usize {
-        return Option::None;
+/// Why text did not parse.
+exposed enum ParseErrorKind {
+    /// The input ended where the value needed another byte: empty input,
+    /// or `-` with no digits after it.
+    End,
+    /// A byte that cannot come next in the value.
+    Unexpected,
+    /// Digits that spell a number past the type's range.
+    Overflow,
+}
+
+/// Why and where a parse stopped: `at` counts bytes from where it began.
+exposed struct ParseError {
+    kind: ParseErrorKind,
+    at: usize,
+}
+
+/// Two kinds are equal when they are the same variant.
+forall C.
+instance Eq[ParseErrorKind, ParseErrorKind, C] {
+    fn eq(&cx: C, &a: ParseErrorKind, &b: ParseErrorKind) -> bool {
+        enum_variant(&a) == enum_variant(&b)
     }
-    let max = u64::MAX;
+}
+
+/// Two errors are equal when they have the same kind at the same place.
+forall C.
+instance Eq[ParseError, ParseError, C] {
+    fn eq(&cx: C, &a: ParseError, &b: ParseError) -> bool {
+        Eq[ParseErrorKind, ParseErrorKind, C]::eq(&cx, &a.kind, &b.kind) && a.at == b.at
+    }
+}
+
+/// A source of bytes to parse, read through a context `C`: `Write`'s
+/// counterpart.
+forall Self, C.
+trait Scan {
+    /// The byte `offset` places ahead, without moving; `None` past the end.
+    fn peek_at(&cx: C, &src: Self, offset: usize) -> Option[u8];
+    /// Moves `count` bytes ahead; no further than the end.
+    fn advance(&mut src: Self, count: usize);
+}
+
+/// Reading a `T` from a source `S` under a context `C`: `Format`'s inverse.
+forall T, S, C.
+trait Parse {
+    /// The value at the front of `src`, with `src` moved past it; on an
+    /// error, `src` as it was.
+    fn parse(&cx: C, &mut src: S) -> Result[T, ParseError];
+}
+
+/// The `T` that all of `text` spells: `Parse`, then the end of the text.
+/// Bytes after the value are an `Unexpected` error at the first of them.
+forall T, C, 'k where Parse[T, Cursor['k], C], Read[C -> 'k], Dispose[T -> ()].
+fn parse_all(&cx: C, text: Str['k]) -> Result[T, ParseError] {
+    let mut cur = Cursor::new(text);
+    match Parse[T, Cursor['k], C]::parse(&cx, &mut cur) {
+        Ok(value) => if cur.at_end() {
+            Result::Ok.(value)
+        } else {
+            value.dispose();
+            Result::Err.(ParseError.{ kind: ParseErrorKind::Unexpected, at: cur.pos() })
+        },
+        Err(e) => Result::Err.(e),
+    }
+}
+
+/// The error for a value that needed a byte at `at` and found `found`.
+/// Used by the instances here; not meant for direct use.
+fn missing(found: Option[u8], at: usize) -> ParseError {
+    let kind = match found {
+        Some(_b) => ParseErrorKind::Unexpected,
+        None => ParseErrorKind::End,
+    };
+    ParseError.{ kind, at }
+}
+
+/// The decimal number of the digits of `src` from `from` on, at most
+/// `limit`, and where they end; without moving `src`. Used by the integer
+/// instances; not meant for direct use.
+forall S, C where Scan[S, C].
+fn scan_digits(&cx: C, &src: S, from: usize, limit: u64) -> Result[(u64, usize), ParseError] {
+    let first = Scan[S, C]::peek_at(&cx, &src, from);
+    let leads = match first {
+        Some(b) => is_digit(b),
+        None => false,
+    };
+    if !leads {
+        return Result::Err.(missing(first, from));
+    }
     let mut value = 0u64;
-    let mut i = 0usize;
-    let mut ok = true;
-    while ok && i < n {
-        let b = &bytes.byte_or_zero(i);
-        if !is_digit(b) {
-            ok = false;
-        } else {
-            let digit = ((b - b'0') as u64);
-            if value >(max - digit) / 10u64 {
-                ok = false;
-            } else {
+    let mut at = from;
+    let mut more = true;
+    while more {
+        match Scan[S, C]::peek_at(&cx, &src, at) {
+            Some(b) => if is_digit(b) {
+                let digit = (b - b'0') as u64;
+                if value > (limit - digit) / 10u64 {
+                    return Result::Err.(ParseError.{ kind: ParseErrorKind::Overflow, at });
+                }
                 value = value * 10u64 + digit;
-            }
-        }
-        i = i + 1usize;
-    }
-    let parsed = if ok {
-        Option::Some.(value)
-    } else {
-        Option::None
-    };
-    parsed
-}
-
-/// The `usize` that `bytes` spells in decimal digits: `parse_u64`'s number,
-/// or nothing when it is past `usize::MAX`, which is the target's (`usize`
-/// is pointer-sized).
-fn parse_usize(&bytes: Array![u8]) -> Option[usize] {
-    match parse_u64(&bytes) {
-        Some(v) => if v <= (usize::MAX as u64) { Option::Some.(v as usize) } else { Option::None },
-        None => Option::None,
-    }
-}
-
-/// The `i64` that `bytes` spells in decimal digits after an optional '-'.
-fn parse_i64(&bytes: Array![u8]) -> Option[i64] {
-    let n = &bytes.len();
-    let negative = n > 0usize && &bytes.byte_or_zero(0usize) == b'-';
-    let skip = if negative { 1usize } else { 0usize };
-    if n == skip {
-        return Option::None;
-    }
-    let mut magnitude = 0u64;
-    let mut i = skip;
-    let mut ok = true;
-    // 2^63: the magnitude of the most negative value, one past the most
-    // positive one.
-    let limit = 9223372036854775808u64;
-    while ok && i < n {
-        let b = &bytes.byte_or_zero(i);
-        if !is_digit(b) {
-            ok = false;
-        } else {
-            let digit = ((b - b'0') as u64);
-            if magnitude >(limit - digit) / 10u64 {
-                ok = false;
+                at = at + 1usize;
             } else {
-                magnitude = magnitude * 10u64 + digit;
-            }
+                more = false;
+            },
+            None => {
+                more = false;
+            },
+        }
+    }
+    Result::Ok.((value, at))
+}
+
+/// An unsigned number of at most `limit` at the front of `src`, moving past
+/// it. Used by the unsigned instances; not meant for direct use.
+forall S, C where Scan[S, C].
+fn parse_unsigned(&cx: C, &mut src: S, limit: u64) -> Result[u64, ParseError] {
+    match scan_digits(&cx, &src, 0usize, limit) {
+        Ok(found) => {
+            let (value, end) = found;
+            Scan[S, C]::advance(&mut src, end);
+            Result::Ok.(value)
+        },
+        Err(e) => Result::Err.(e),
+    }
+}
+
+/// A signed number from `-max - 1` to `max` at the front of `src`, moving
+/// past it. Used by the signed instances; not meant for direct use.
+forall S, C where Scan[S, C].
+fn parse_signed(&cx: C, &mut src: S, max: u64) -> Result[i64, ParseError] {
+    let negative = match Scan[S, C]::peek_at(&cx, &src, 0usize) {
+        Some(b) => b == b'-',
+        None => false,
+    };
+    let from = if negative { 1usize } else { 0usize };
+    // The magnitude of the most negative value is one past the most positive.
+    let limit = if negative { max + 1u64 } else { max };
+    match scan_digits(&cx, &src, from, limit) {
+        Ok(found) => {
+            let (magnitude, end) = found;
+            Scan[S, C]::advance(&mut src, end);
+            // Two's complement: negating in `u64` gives every negative value,
+            // the most negative included.
+            Result::Ok.(if negative { (0u64 - magnitude) as i64 } else { magnitude as i64 })
+        },
+        Err(e) => Result::Err.(e),
+    }
+}
+
+/// A `u8` is decimal digits.
+forall S, C where Scan[S, C].
+instance Parse[u8, S, C] {
+    fn parse(&cx: C, &mut src: S) -> Result[u8, ParseError] {
+        parse_unsigned(&cx, &mut src, u8::MAX as u64).map(|v| v as u8)
+    }
+}
+
+/// A `u16` is decimal digits.
+forall S, C where Scan[S, C].
+instance Parse[u16, S, C] {
+    fn parse(&cx: C, &mut src: S) -> Result[u16, ParseError] {
+        parse_unsigned(&cx, &mut src, u16::MAX as u64).map(|v| v as u16)
+    }
+}
+
+/// A `u32` is decimal digits.
+forall S, C where Scan[S, C].
+instance Parse[u32, S, C] {
+    fn parse(&cx: C, &mut src: S) -> Result[u32, ParseError] {
+        parse_unsigned(&cx, &mut src, u32::MAX as u64).map(|v| v as u32)
+    }
+}
+
+/// A `u64` is decimal digits.
+forall S, C where Scan[S, C].
+instance Parse[u64, S, C] {
+    fn parse(&cx: C, &mut src: S) -> Result[u64, ParseError] {
+        parse_unsigned(&cx, &mut src, u64::MAX)
+    }
+}
+
+/// A `usize` is decimal digits, up to the target's `usize::MAX`.
+forall S, C where Scan[S, C].
+instance Parse[usize, S, C] {
+    fn parse(&cx: C, &mut src: S) -> Result[usize, ParseError] {
+        parse_unsigned(&cx, &mut src, usize::MAX as u64).map(|v| v as usize)
+    }
+}
+
+/// An `i8` is decimal digits after an optional `-`.
+forall S, C where Scan[S, C].
+instance Parse[i8, S, C] {
+    fn parse(&cx: C, &mut src: S) -> Result[i8, ParseError] {
+        parse_signed(&cx, &mut src, i8::MAX as u64).map(|v| v as i8)
+    }
+}
+
+/// An `i16` is decimal digits after an optional `-`.
+forall S, C where Scan[S, C].
+instance Parse[i16, S, C] {
+    fn parse(&cx: C, &mut src: S) -> Result[i16, ParseError] {
+        parse_signed(&cx, &mut src, i16::MAX as u64).map(|v| v as i16)
+    }
+}
+
+/// An `i32` is decimal digits after an optional `-`.
+forall S, C where Scan[S, C].
+instance Parse[i32, S, C] {
+    fn parse(&cx: C, &mut src: S) -> Result[i32, ParseError] {
+        parse_signed(&cx, &mut src, i32::MAX as u64).map(|v| v as i32)
+    }
+}
+
+/// An `i64` is decimal digits after an optional `-`.
+forall S, C where Scan[S, C].
+instance Parse[i64, S, C] {
+    fn parse(&cx: C, &mut src: S) -> Result[i64, ParseError] {
+        parse_signed(&cx, &mut src, i64::MAX as u64)
+    }
+}
+
+/// An `isize` is decimal digits after an optional `-`, within the target's
+/// range.
+forall S, C where Scan[S, C].
+instance Parse[isize, S, C] {
+    fn parse(&cx: C, &mut src: S) -> Result[isize, ParseError] {
+        parse_signed(&cx, &mut src, isize::MAX as u64).map(|v| v as isize)
+    }
+}
+
+/// How many bytes of `word` the front of `src` matches. Used by
+/// `Parse[bool]`; not meant for direct use.
+forall S, C where Scan[S, C].
+fn matched(&cx: C, &src: S, word: Str['static]) -> usize {
+    let mut i = 0usize;
+    while i < word.len() {
+        let same = match Scan[S, C]::peek_at(&cx, &src, i) {
+            Some(b) => b == word.byte_or_zero(&(), i),
+            None => false,
+        };
+        if !same {
+            return i;
         }
         i = i + 1usize;
     }
-    let fits = ok && (negative || magnitude < limit);
-    // Two's complement: negating the magnitude in `u64` and reinterpreting
-    // gives every negative value, including the most negative one.
-    let value = if negative {
-        ((0u64 - magnitude) as i64)
-    } else {
-        (magnitude as i64)
-    };
-    let parsed = if fits {
-        Option::Some.(value)
-    } else {
-        Option::None
-    };
-    parsed
+    i
+}
+
+/// A `bool` is `true` or `false`.
+forall S, C where Scan[S, C].
+instance Parse[bool, S, C] {
+    fn parse(&cx: C, &mut src: S) -> Result[bool, ParseError] {
+        let t = matched(&cx, &src, "true");
+        if t == 4usize {
+            Scan[S, C]::advance(&mut src, 4usize);
+            return Result::Ok.(true);
+        }
+        let f = matched(&cx, &src, "false");
+        if f == 5usize {
+            Scan[S, C]::advance(&mut src, 5usize);
+            return Result::Ok.(false);
+        }
+        // The error is where the longer partial match stops.
+        let at = if t > f { t } else { f };
+        Result::Err.(missing(Scan[S, C]::peek_at(&cx, &src, at), at))
+    }
 }

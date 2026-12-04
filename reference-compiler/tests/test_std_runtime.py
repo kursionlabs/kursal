@@ -1956,6 +1956,98 @@ use std::fmt::Write;
         self.assertEqual(result.returncode, 0, result.stderr[:500])
         self.assertEqual(result.stdout.splitlines(), lines)
 
+    # ------------------------------------------------------------ core::parse --
+
+    def test_parsing_reads_back_what_formatting_writes(self):
+        """`parse_all` of what `Format` writes is the value written, for every integer type (edge values
+        and a fixed random sample) and `bool`."""
+        import random
+        rng = random.Random(7)
+        types = {"i8": (8, True), "i16": (16, True), "i32": (32, True), "i64": (64, True), "isize": (64, True),
+                 "u8": (8, False), "u16": (16, False), "u32": (32, False), "u64": (64, False), "usize": (64, False)}
+
+        def literal(t: str, v: int) -> str:
+            bits, signed = types[t]
+            if signed and v == -(1 << (bits - 1)):
+                return f"{t}::MIN"
+            return f"(-{-v}{t})" if v < 0 else f"{v}{t}"
+
+        functions, calls = [], []
+        for t, (bits, signed) in [*types.items(), ("bool", (1, False))]:
+            functions.append(f"""
+            fn round_{t}(v: {t}) -> u32 {{
+                let mut exists 'b. (tag, bytes, restore) = Buffer!::new().put(v).open();
+                let back: Result[{t}, ParseError] = parse_all(&tag, bytes.as_str());
+                let same = match back {{ Ok(w) => w == v, Err(_e) => false }};
+                restore.restore(tag).dispose();
+                if same {{ 0u32 }} else {{ 1u32 }}
+            }}""")
+            if t == "bool":
+                calls += ["round_bool(true)", "round_bool(false)"]
+                continue
+            low, high = (-(1 << (bits - 1)), (1 << (bits - 1)) - 1) if signed else (0, (1 << bits) - 1)
+            values = {low, low + 1, high, high - 1, 0, 1, 9, 10, 99, 100, *(rng.randint(low, high) for _ in range(20))}
+            if signed:
+                values |= {-1, -9, -10}
+            calls += [f"round_{t}({literal(t, v)})" for v in sorted(values)]
+        source = """use std::buffer::Buffer!;
+use std::fmt::Write;
+use std::option::Result;
+use std::parse::{ParseError, parse_all};
+""" + "\n".join(functions) + "\nfn main() -> i32 {\n    let failed = " + " + ".join(calls) + ";\n    failed as i32\n}\n"
+        self.expect(source)
+
+    def test_a_parse_reads_a_prefix_and_reports_what_and_where(self):
+        """`parse` reads the value at the front and moves past it; an error names its kind and the byte
+        it is at, and leaves the source where it was; `parse_all` also needs the end of the text."""
+        cases = [("u8", "0", "ok 0 1"), ("u8", "255", "ok 255 3"), ("u8", "007", "ok 7 3"), ("u8", "12,34", "ok 12 2"),
+                 ("u8", "256", "overflow 2 0"), ("u8", "", "end 0 0"), ("u8", "x", "unexpected 0 0"),
+                 ("u8", "-1", "unexpected 0 0"), ("u8", "+1", "unexpected 0 0"), ("u8", " 1", "unexpected 0 0"),
+                 ("i8", "-128", "ok -128 4"), ("i8", "127", "ok 127 3"), ("i8", "-129", "overflow 3 0"),
+                 ("i8", "128", "overflow 2 0"), ("i8", "-", "end 1 0"), ("i8", "-x", "unexpected 1 0"),
+                 ("i8", "-0", "ok 0 2"), ("i8", "--1", "unexpected 1 0"),
+                 ("u64", "18446744073709551615", "ok 18446744073709551615 20"),
+                 ("u64", "18446744073709551616", "overflow 19 0"),
+                 ("i64", "-9223372036854775808", "ok -9223372036854775808 20"),
+                 ("i64", "9223372036854775808", "overflow 18 0"),
+                 ("bool", "true", "ok true 4"), ("bool", "false!", "ok false 5"), ("bool", "tru", "end 3 0"),
+                 ("bool", "trux", "unexpected 3 0"), ("bool", "fals", "end 4 0"), ("bool", "", "end 0 0"),
+                 ("bool", "yes", "unexpected 0 0"), ("bool", "True", "unexpected 0 0")]
+        alls = [("u32", "42", "ok 42"), ("u32", "42 ", "unexpected 2"), ("u32", "4x2", "unexpected 1"),
+                ("bool", "true", "ok true"), ("bool", "truer", "unexpected 4"), ("i16", "", "end 0")]
+        calls = []
+        for t, text, _ in cases:
+            calls.append(f'{{ let mut cur = Cursor::new("{text}"); let r: Result[{t}, ParseError] = Parse[{t}, Cursor[\'static], ()]::parse(&(), &mut cur); '
+                         f'report(r, cur.pos()); }}')
+        for t, text, _ in alls:
+            calls.append(f'{{ let r: Result[{t}, ParseError] = parse_all(&(), "{text}"); whole(r); }}')
+        source = """use std::cursor::Cursor;
+use std::fmt::{Format, Write};
+use std::io::stdout;
+use std::option::Result;
+use std::parse::{Parse, ParseError, ParseErrorKind, parse_all};
+fn kind(e: ParseError) -> Str['static] {
+    match e.kind { End => "end", Unexpected => "unexpected", Overflow => "overflow" }
+}
+forall T where Format[T, Output!, ()], Dispose[T -> ()].
+fn report(r: Result[T, ParseError], pos: usize) {
+    match r {
+        Ok(v) => { let done = stdout().put("ok ").put(v).put(" ").put(pos).put("\\n").dispose(); },
+        Err(e) => { let done = f"{kind(e)} {e.at} {pos}\\n".write(stdout()).dispose(); },
+    }
+}
+forall T where Format[T, Output!, ()], Dispose[T -> ()].
+fn whole(r: Result[T, ParseError]) {
+    match r {
+        Ok(v) => { let done = stdout().put("ok ").put(v).put("\\n").dispose(); },
+        Err(e) => { let done = f"{kind(e)} {e.at}\\n".write(stdout()).dispose(); },
+    }
+}
+fn main() {
+""" + "\n".join("    " + c for c in calls) + "\n}\n"
+        source = source.replace("use std::io::stdout;", "use std::io::{Output!, stdout};\nuse std::str::Str;")
+        self.expect(source, stdout="".join(f"{want}\n" for *_, want in cases) + "".join(f"{want}\n" for *_, want in alls))
+
     # ------------------------------------------------------- core accessors --
 
     ACCESSORS = '''
@@ -2540,7 +2632,7 @@ use std::fmt::Write;
             use std::fmt::Write;
             use std::cap::Exclusive!;
             use std::str::Str;
-            use std::ascii::word_at;
+            use std::cursor::Cursor;
             use std::option::Option;
             forall 'b.
             fn count(&mut m: OwnedMap![Buffer!, u64], &tag: Exclusive!['b], word: Str['b]) {
@@ -2557,15 +2649,11 @@ use std::fmt::Write;
                 let mut exists 'b. (tag, bytes, restore) = Buffer!::new().put("to be or not to be again").open();
                 let text = bytes.as_str();
                 let mut tag = tag;
-                let mut at = 0usize;
+                let mut cur = Cursor::new(text);
                 let mut words = 0usize;
                 while words < 6usize {
-                    match word_at(&tag, text, at) {
-                        Option::Some(found) => {
-                            let mut (word, next) = found;
-                            count(&mut m, &tag, word);
-                            at = next;
-                        },
+                    match &mut cur.word(&tag) {
+                        Option::Some(word) => count(&mut m, &tag, word),
                         Option::None => (),
                     }
                     words = words + 1usize;

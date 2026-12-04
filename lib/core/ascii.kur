@@ -1,16 +1,12 @@
 //! ASCII character classes and case conversion.
-// core::ascii -- ASCII character classes and case, and the text operations
-// built on them: measuring the whitespace around a byte view (which
-// `Str`'s `trim` methods cut off) and splitting text into lines or words.
-// Measuring reads a lent byte array, with no context; splitting reads text
-// through a context that may read it (`Read`), and every line or word is a
-// part of the text.
+// core::ascii -- ASCII character classes and case, and measuring the
+// whitespace around a byte view (which `Str`'s `trim` methods cut off),
+// from a lent byte array, with no context. Splitting text into lines or
+// words is `core::cursor::Cursor`'s `line` and `word`.
 use package as core;
 
 use core::option::Option;
 use core::array::Array!;
-use core::cap::Read;
-use core::str::Str;
 
 /// Whether `b` is an ASCII uppercase letter.
 fn is_upper(b: u8) -> bool {
@@ -77,65 +73,4 @@ fn space_suffix(&bytes: Array![u8]) -> usize {
         end = end - 1usize;
     }
     n - end
-}
-
-/// The line starting at `start`, without its '\n', and where the next line
-/// starts; nothing once `start` is past the end. A final line need not end
-/// with '\n'.
-forall C, 'k where Read[C -> 'k].
-fn line_at(&cx: C, bytes: Str['k], start: usize) -> Option[(Str['k], usize)] {
-    let n = bytes.len();
-    if start >= n {
-        return Option::None;
-    }
-    let mut end = start;
-    let mut scanning = true;
-    while scanning && end < n {
-        let b = bytes.byte_or_zero(&cx, end);
-        if b == b'\n' {
-            scanning = false;
-        } else {
-            end = end + 1usize;
-        }
-    }
-    let line = match bytes.sub(start, end - start) {
-        Some(view) => view,
-        None => bytes,
-    };
-    Option::Some.((line, end + 1usize))
-}
-
-/// The next whitespace-separated word at or after `start`, and where the
-/// search for the one after it starts; nothing when only whitespace is left.
-forall C, 'k where Read[C -> 'k].
-fn word_at(&cx: C, bytes: Str['k], start: usize) -> Option[(Str['k], usize)] {
-    let n = bytes.len();
-    let mut begin = start;
-    let mut scanning = true;
-    while scanning && begin < n {
-        let b = bytes.byte_or_zero(&cx, begin);
-        if is_space(b) {
-            begin = begin + 1usize;
-        } else {
-            scanning = false;
-        }
-    }
-    if begin >= n {
-        return Option::None;
-    }
-    let mut end = begin;
-    scanning = true;
-    while scanning && end < n {
-        let b = bytes.byte_or_zero(&cx, end);
-        if is_space(b) {
-            scanning = false;
-        } else {
-            end = end + 1usize;
-        }
-    }
-    let word = match bytes.sub(begin, end - begin) {
-        Some(view) => view,
-        None => bytes,
-    };
-    Option::Some.((word, end))
 }

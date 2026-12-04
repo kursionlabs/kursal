@@ -1,7 +1,10 @@
 //! Text cursors for incremental parsing.
 // core::cursor -- checked traversal over text (`Str['k]`): position,
 // `peek`, `next`, `starts_with`, `skip_while`, `take_while`, `take_exact`,
-// and `pos`/`text_since`. The methods that read input advance the cursor
+// `line`, `word`, and `pos`/`text_since`. A cursor is the standard source
+// that `core::parse::Parse` reads values from (`Scan`), so a number in the
+// text is `Parse[u32, Cursor['k], C]::parse(&cx, &mut cur)`, which moves the
+// cursor past it. The methods that read input advance the cursor
 // in place (`&mut self`); the by-value form of any of them is the `&mut`
 // sugar, `let byte = &mut cur.next(&cx);`.
 //
@@ -28,6 +31,8 @@ use package as core;
 use core::cap::Read;
 use core::str::Str;
 use core::option::Option;
+use core::parse::Scan;
+use core::ascii::is_space;
 
 /// A position in text, for reading it from front to back.
 forall 'k.
@@ -145,6 +150,32 @@ impl Cursor['k] {
         out
     }
 
+    /// The text up to the next `\n` or the end of input, moving past the
+    /// `\n`; `None` at the end of input. The `\n` is in neither line.
+    forall C where Read[C -> 'k].
+    fn line(&mut self, &cx: C) -> Option[Str['k]] {
+        let { view: v, pos: p } = self;
+        if p >= v.len() {
+            return Option::None;
+        }
+        let end = skip_while_go(&cx, v, p, in_line);
+        let next = if end < v.len() { end + 1usize } else { end };
+        self = Cursor.{ view: v, pos: next };
+        Option::Some.(v.slice(p, end))
+    }
+
+    /// The next whitespace-separated word, moving past the whitespace before
+    /// it and the word; `None`, at the end of input, when only whitespace is
+    /// left.
+    forall C where Read[C -> 'k].
+    fn word(&mut self, &cx: C) -> Option[Str['k]] {
+        let { view: v, pos: p } = self;
+        let begin = skip_while_go(&cx, v, p, is_space);
+        let end = skip_while_go(&cx, v, begin, in_word);
+        self = Cursor.{ view: v, pos: end };
+        if begin == end { Option::None } else { Option::Some.(v.slice(begin, end)) }
+    }
+
     /// The whole remaining input as one text, without advancing.
     fn remaining_view(self) -> Str['k] {
         let { view: v, pos: p } = self;
@@ -171,4 +202,31 @@ fn skip_while_go(&cx: C, v: Str['k], p: usize, pred: fn(u8) -> bool) -> usize {
         }
     }
     at
+}
+
+/// Whether `b` belongs to a line rather than ending it. Used by
+/// `Cursor::line`; not meant for direct use.
+fn in_line(b: u8) -> bool {
+    b != b'\n'
+}
+
+/// Whether `b` belongs to a word rather than separating words. Used by
+/// `Cursor::word`; not meant for direct use.
+fn in_word(b: u8) -> bool {
+    !is_space(b)
+}
+
+/// A cursor is a source of the text after it; moving never passes the end.
+forall 'k, C where Read[C -> 'k].
+instance Scan[Cursor['k], C] {
+    fn peek_at(&cx: C, &src: Cursor['k], offset: usize) -> Option[u8] {
+        src.peek_at(&cx, offset)
+    }
+
+    fn advance(&mut src: Cursor['k], count: usize) {
+        let { view: v, pos: p } = src;
+        let n = v.len();
+        let to = if p >= n || count >= n - p { n } else { p + count };
+        src = Cursor.{ view: v, pos: to };
+    }
 }

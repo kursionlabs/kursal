@@ -15,8 +15,8 @@
 use std::io::{stdin, stdout, stderr, Output!};
 use std::cap::Exclusive!;
 use std::str::Str;
-use std::ascii::{line_at, word_at};
-use std::parse::parse_u64;
+use std::cursor::Cursor;
+use std::parse::parse_all;
 use std::fmt::Write;
 use std::collections::hashmap::OwnedMap!;
 use std::collections::vec::OwnedVec!;
@@ -144,19 +144,6 @@ fn add_road(&mut tag: Exclusive!['t], graph: Graph!['t], from: Str['t], to: Str[
 
 // ------------------------------------------------------------- parsing --
 
-// The word of `line` at or after `at`, and where the next search starts.
-forall 't.
-fn next_word(&mut tag: Exclusive!['t], line: Str['t], at: usize) -> (Option[Str['t]], usize) {
-    let (word, next) = match word_at(&tag, line, at) {
-        None => (Option::None, line.len()),
-        Some(found) => {
-            let (word, next) = found;
-            (Option::Some.(word), next)
-        },
-    };
-    (word, next)
-}
-
 forall 't.
 fn is(&mut tag: Exclusive!['t], word: Str['t], lit: Str['static]) -> bool {
     let same = word.is(&tag, lit);
@@ -167,8 +154,8 @@ fn is(&mut tag: Exclusive!['t], word: Str['t], lit: Str['static]) -> bool {
 // if it is.
 forall 't.
 fn parse_line(&mut tag: Exclusive!['t], input: Input!['t], line: Str['t], number: usize) -> (Input!['t], Option[Str['static]]) {
-    let (command, at) = next_word(&mut tag, line, 0usize);
-    let command = match command {
+    let mut words = Cursor::new(line);
+    let command = match &mut words.word(&tag) {
         None => {
             return (input, Option::None);
         },
@@ -177,10 +164,10 @@ fn parse_line(&mut tag: Exclusive!['t], input: Input!['t], line: Str['t], number
     if command.byte_or_zero(&tag, 0usize) == b'#' {
         return (input, Option::None);
     }
-    let (first, at) = next_word(&mut tag, line, at);
-    let (second, at) = next_word(&mut tag, line, at);
-    let (third, at) = next_word(&mut tag, line, at);
-    let (fourth, at) = next_word(&mut tag, line, at);
+    let first = &mut words.word(&tag);
+    let second = &mut words.word(&tag);
+    let third = &mut words.word(&tag);
+    let fourth = &mut words.word(&tag);
     let { graph, queries } = input;
     if is(&mut tag, command, "edge") {
         let (from, to, weight) = match first {
@@ -206,9 +193,9 @@ fn parse_line(&mut tag: Exclusive!['t], input: Input!['t], line: Str['t], number
         if extra {
             return (Input!.{ graph, queries }, Option::Some.("an edge takes two nodes and a weight"));
         }
-        let weight = match weight.view(&tag, |&a| parse_u64(&a)) {
-            Some(w) => w,
-            None => {
+        let weight = match parse_all(&tag, weight) {
+            Ok(w) => w,
+            Err(_e) => {
                 return (Input!.{ graph, queries }, Option::Some.("the weight must be a whole number"));
             },
         };
@@ -245,17 +232,15 @@ fn parse_line(&mut tag: Exclusive!['t], input: Input!['t], line: Str['t], number
 forall 't.
 fn parse(&mut tag: Exclusive!['t], text: Str['t]) -> Result[Input!['t], Bad] {
     let mut input = Input!.{ graph: empty_graph['t](), queries: OwnedVec!::new[Query['t]]() };
-    let mut start = 0usize;
+    let mut lines = Cursor::new(text);
     let mut number = 0usize;
     let mut reading = true;
     while reading {
-        let unit = match line_at(&tag, text, start) {
+        let unit = match &mut lines.line(&tag) {
             None => {
                 reading = false;
             },
-            Some(found) => {
-                let (line, next) = found;
-                start = next;
+            Some(line) => {
                 number = number + 1usize;
                 let (checked, bad) = parse_line(&mut tag, input, line, number);
                 input = checked;
