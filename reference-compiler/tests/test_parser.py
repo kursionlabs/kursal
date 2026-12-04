@@ -263,8 +263,12 @@ class UnsafeItemTests(unittest.TestCase):
         (impl,) = S.parse("impl P { const N: u32 = 1u32; forall T. fn m(x: T) {} }")
         self.assertEqual(impl.items[1].forall.params, ("T",))
         rejected(self, "fn f() { forall T. const N: u32 = 1u32; }")
-        rejected(self, "forall T. trait Tr { forall U. fn m(x: T, u: U); }")
-        rejected(self, "forall T. instance Tr[T] { forall U. fn m(x: T) {} }")
+        # A trait's and an instance's methods may take parameters of their own, as an impl's do.
+        (trait,) = S.parse("forall T. trait Tr { forall U. fn m(x: T, u: U); }")
+        self.assertEqual(trait.methods[0].forall.params, ("U",))
+        (inst,) = S.parse("forall T. instance Tr[T] { forall U. fn m(x: T, u: U) {} }")
+        self.assertEqual(inst.methods[0].forall.params, ("U",))
+        rejected(self, "trait Tr { forall U. const N: u32; }")
 
     def test_type_aliases(self):
         """`type Name = Type;`, after a `forall` when generic, and `type` is a keyword. An `exposed` one parses,

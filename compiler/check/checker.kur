@@ -957,10 +957,12 @@ impl Checker['k] {
                 Some(fun) => fun,
                 None => self.fail(&cx, "instance_lacks_method"),
             };
-            if !fun.params.is_empty(&cx) || !fun.premises.is_empty(&cx) {
+            // The method's own parameters are the trait method's, in order and kind; it has no premises.
+            let at = head.clone(&mut cx);
+            if !C::rename_method_params(&mut cx, sig, fun.params, at) || !fun.premises.is_empty(&cx) {
                 self.fail(&cx, "instance_method_has_own_quantifier");
             }
-            let want = C::fn_type(&mut cx, subst_all(&mut cx, sig.ptypes, head, self.counter), subst(&mut cx, sig.ret, head, self.counter), false, sig.places, sig.shared);
+            let want = C::fn_type(&mut cx, subst_all(&mut cx, sig.ptypes, at, self.counter), subst(&mut cx, sig.ret, at, self.counter), false, sig.places, sig.shared);
             let got = C::fn_type(&mut cx, fun.ptypes, fun.ret, false, fun.places(&mut cx), fun.shared);
             if !equal(&mut cx, got, want) || (fun.is_unsafe && !sig.is_unsafe) {
                 self.fail(&cx, "method_does_match_trait");
@@ -2267,7 +2269,7 @@ impl Checker['k] {
             Some(tr) => tr,
             None => self.fail(&cx, "unknown_trait_wrong_arity"),
         };
-        if tr.params.len(&cx) != instr.tys.len(&cx) {
+        if tr.params.len(&cx) > instr.tys.len(&cx) {
             self.fail(&cx, "unknown_trait_wrong_arity");
         }
         let mut found: Option[Method['k]] = Option::None;
@@ -2282,10 +2284,12 @@ impl Checker['k] {
             Some(m) => m,
             None => self.fail(&cx, "trait_method"),
         };
-        if !self.holds(&mut cx, tr.name, instr.tys) {
+        // The trait's arguments, then the method's own.
+        let n = tr.params.len(&cx);
+        if !self.holds(&mut cx, tr.name, instr.tys.slice(&mut cx, 0usize, n)) {
             self.fail(&cx, "evidence");
         }
-        let sub: ArenaMap[Str['k], Type['k], 'k] = ArenaMap::new(&mut cx);
+        let sub = self.instantiate(&mut cx, sig.params, ArenaVec::new(&mut cx), instr.tys.skip(&mut cx, n));
         let mut p = 0usize;
         while p < tr.params.len(&cx) {
             sub.insert(&mut cx, tr.params.at(&cx, p), instr.tys.at(&cx, p));

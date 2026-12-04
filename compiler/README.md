@@ -919,9 +919,22 @@ These are the places where Kursal differs from what one might expect.
   function needs a body; only a trait method or an extern is a signature`). A trait method is a
   signature ending in `;`, and every instance gives it a body: there are no default methods (`a
   trait method is a signature; its body belongs in each instance`). `forall` comes before a
-  struct, tuple, enum, type alias, function, impl, trait or instance, and before an impl's method;
-  never before a `use` or a `const` (`` `forall` comes before a struct, tuple, enum, type alias,
-  function, impl, trait or instance ``, `` in an impl, `forall` comes before a method ``).
+  struct, tuple, enum, type alias, function, impl, trait or instance, and before an impl's,
+  a trait's or an instance's method; never before a `use` or a `const` (`` `forall` comes before a
+  struct, tuple, enum, type alias, function, impl, trait or instance ``, `` in an impl, `forall`
+  comes before a method ``).
+- **A trait method's own parameters.** `forall Ret. fn read(&cx: Self, f: closure(&_: W) -> Ret)
+  -> Ret;` in a trait declares a method generic over `Ret` as well as the trait's parameters; a
+  closure parameter's hidden environment is one of its own parameters too. They take no premise
+  but `Copy` (`method read may take its own parameters, but no premise but Copy on them`), and none
+  is named as a parameter of the trait or the instance (`method read's parameter Ret is already a
+  parameter of its trait or instance`). Each instance's method declares as many, of the same kinds,
+  in the same order, under names of its own (`method read does not take the parameters its
+  declaration in trait Read does`). A call instantiates them afresh, as a generic function's call
+  does: in KURS, a `trait_call` gives their types after the trait's arguments, and the trait
+  declares them after its method's parameter types, `(read Ret ((& Self) F) (forall (Ret Env#1)
+  ()))`. The instance is chosen by the trait's arguments alone, and each type given for the
+  method's own parameters is one more argument of the method's specialization.
 - **Type aliases.** `forall 'k. type Bytes = Slice[u8, 'k];` names a type. The alias is transparent:
   wherever a type is written, signatures put the body in its place, its parameters replaced by the
   arguments (`Bytes['k]` is `Slice[u8, 'k]`, and the two mix freely), so inference, KURS and the C

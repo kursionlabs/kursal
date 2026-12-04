@@ -240,6 +240,9 @@ def emit_kurs(program: C.Program) -> str:
         for method in trait.methods:
             modes = ", ".join(lend_mode(index, method.places, method.shared) + type_text(ty, 1)
                               for index, ty in enumerate(method.ptypes))
+            quant = quantifier(method.params, ())
+            if quant:
+                lines.append("    " + quant.rstrip())
             lines.append("    " + ("unsafe " if method.unsafe else "") + f"fn {method.name}({modes}) -> {type_text(method.ret, 1)};")
         sections.append("\n".join([*lines, "}"]))
     for instances in program.instances.values():

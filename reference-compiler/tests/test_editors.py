@@ -26,6 +26,8 @@ ACCEPTED = (
     "exposed enum Choice { Some(u32), None } forall T. tuple Pair(T, T,);",
     'extern "C" fn abort() -> !; const LIMIT: u32 = 9u32;',
     "forall Self -> Item. trait Iterate { fn next(&mut self: Self) -> Option[Item]; }",
+    "forall Self. trait Show { forall T. fn show(self: Self, t: T) -> u32; }",
+    "instance Show[u32] { forall T. fn show(self: u32, t: T) -> u32 { 1u32 } }",
     "instance Send[Cell[u32]] { } impl i8 { const MIN: i8 = -128; forall T. fn f(self) {} }",
     "fn f(&mut x: u32, g: fn(&mut _: u32, u8) -> u32, h: closure(&mut it: u32) -> ()) -> exists 'a, 'b. Pair['a, 'b] {"
     " pack 'a, 'b. Pair.(x, x) }",
@@ -74,8 +76,6 @@ REJECTED = (
     "forall T. const N: u32 = 1u32;",
     "impl P { forall T. const N: u32 = 1u32; }",
     "fn f() { forall T. const N: u32 = 1u32; }",
-    "forall Self. trait Show { forall T. fn show(self: Self, t: T) -> u32; }",
-    "instance Show[u32] { forall T. fn show(self: u32) -> u32 { 1u32 } }",
     "fn f(x: u32, self) {}",
     "fn f() { let g: closure() -> u32 = h; }",
     "fn f() -> u32 { return 1u32 }",

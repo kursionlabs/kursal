@@ -1459,11 +1459,13 @@ class Infer:
     def trait_method(self, expr: S.Call, trait: C.Trait, method: str, targs: Sequence[C.Type],
                      got: Sequence[Optional[Operand]], receiver: Optional[Receiver]) -> C.Type:
         sig = next(m for m in trait.methods if m.name == method)
-        sub = dict(zip(trait.params, targs))
+        # The method's own parameters, after the trait's, are instantiated afresh at each call.
+        own = self.instantiate(sig.params, method, expr.pos)
+        sub = dict(zip(trait.params, targs)) | own
         for kind, arg in zip(trait.param_kinds, targs):
             if kind == C.COPY:
                 self.require_copy(arg, expr.pos)
-        expr.call = TraitCall(trait.name, method, tuple(targs), receiver)
+        expr.call = TraitCall(trait.name, method, (*targs, *(own[p.name] for p in sig.params)), receiver)
         self.require(trait.name, targs, expr.pos)
         self.bind_operands(expr, got, [subst(t, sub) for t in sig.ptypes], sig.places, sig.shared)
         return subst(sig.ret, sub)

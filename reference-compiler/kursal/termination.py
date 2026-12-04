@@ -120,7 +120,7 @@ def check_mono_termination(program: Program) -> None:
                 elif instr.op == "trait_call":
                     targets = [(instr.args[0], instr.args[1], str(n))
                                for n, inst in enumerate(program.instances.get(instr.args[0], ()))
-                               if reaches(inst, instr.tys, params)]
+                               if reaches(inst, instr.tys[:len(program.traits[instr.args[0]].params)], params)]
                 elif instr.op == "foreach":
                     targets = [(instr.args[1],)]
                 else:

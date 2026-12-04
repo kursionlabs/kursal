@@ -114,6 +114,31 @@ class SignatureTests(unittest.TestCase):
         inst = s.instances[0][0]
         self.assertEqual(inst.head, (C.Named("p::N"), C.U32))
 
+    def test_a_trait_method_may_take_parameters_of_its_own(self):
+        s = sigs_of("trait Lend { forall Ret. fn lend(&x: Self, f: closure(&_: u32) -> Ret) -> Ret; }\n"
+                    "instance Lend[u32] { forall R. fn lend(&x: u32, f: closure(&_: u32) -> R) -> R { f(&x) } }\n")
+        method = s.traits["p::Lend"].methods[0]
+        # Its own parameter, then the closure's hidden environment.
+        self.assertEqual([p.kind for p in method.params], [C.ANY, C.ANY])
+        self.assertEqual(method.params[0].name, "Ret")
+
+    def test_a_method_takes_exactly_its_declarations_own_parameters(self):
+        trait = "trait Lend { forall Ret. fn lend(&x: Self, f: closure(&_: u32) -> Ret) -> Ret; }\n"
+        cases = (
+            (trait + "instance Lend[u32] { fn lend(&x: u32, f: closure(&_: u32) -> u32) -> u32 { f(&x) } }\n",
+             "method lend does not take the parameters its declaration in trait Lend does"),
+            (trait + "instance Lend[u32] { forall 'r. fn lend(&x: u32, f: closure(&_: u32) -> core::cap::Brand['r]) "
+                     "-> core::cap::Brand['r] { f(&x) } }\n",
+             "method lend does not take the parameters its declaration in trait Lend does"),
+            ("trait Pick { forall Ret where Sized[Ret]. fn pick(x: Self) -> Ret; }\n",
+             "method pick may take its own parameters, but no premise but Copy on them"),
+            ("forall T. trait Hold { forall T. fn hold(x: T) -> T; }\n",
+             "method hold's parameter T is already a parameter of its trait or instance"),
+        )
+        for source, message in cases:
+            with self.subTest(source=source), self.assertRaisesRegex(Exception, message):
+                sigs_of(source)
+
     def test_type_arity(self):
         with self.assertRaises(SigError):
             sigs_of("forall T. struct B { v: T }\nfn f(b: B) -> u32 { 0u32 }\n")

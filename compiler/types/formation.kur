@@ -671,7 +671,23 @@ impl Formation[D, 'k] {
                 }
                 self.arguments(&mut cx, mapper.params.skip(&mut cx, count), instr.tys, scope);
             } else if instr.op.is(&cx, "trait_call") {
-                self.premise(&mut cx, Premise.{ trait_name: instr.args.at(&cx, 0usize), args: instr.tys }, scope);
+                // The trait's arguments, then the method's own.
+                let trait_name = instr.args.at(&cx, 0usize);
+                match self.program.traits.get(&cx, trait_name) {
+                    Some(tr) => {
+                        let n = tr.params.len(&cx);
+                        let n = if n > instr.tys.len(&cx) { instr.tys.len(&cx) } else { n };
+                        self.premise(&mut cx, Premise.{ trait_name, args: instr.tys.slice(&mut cx, 0usize, n) }, scope);
+                        let mut m = 0usize;
+                        while m < tr.methods.len(&cx) {
+                            if tr.methods.at(&cx, m).name.eq(&cx, instr.args.at(&cx, 1usize)) {
+                                self.arguments(&mut cx, tr.methods.at(&cx, m).params, instr.tys.skip(&mut cx, n), scope);
+                            }
+                            m = m + 1usize;
+                        }
+                    },
+                    None => self.premise(&mut cx, Premise.{ trait_name, args: instr.tys }, scope),
+                }
             } else {
                 let mut t = 0usize;
                 while t < instr.tys.len(&cx) {
@@ -862,10 +878,12 @@ impl Formation[D, 'k] {
             let tr = traits.at(&cx, t);
             self.home.set(&mut cx, tr.home);
             self.premises.set(&mut cx, ArenaVec::new(&mut cx));
-            let scope = self.extend(&mut cx, env, self.trait_params(&mut cx, tr));
             let mut m = 0usize;
             while m < tr.methods.len(&cx) {
                 let method = tr.methods.at(&cx, m);
+                let all = self.trait_params(&mut cx, tr);
+                all.append(&mut cx, method.params);
+                let scope = self.extend(&mut cx, env, all);
                 let mut k = 0usize;
                 while k < method.ptypes.len(&cx) {
                     self.fits(&mut cx, method.ptypes.at(&cx, k), Kind::Any, scope);

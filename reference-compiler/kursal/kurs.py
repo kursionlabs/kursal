@@ -315,7 +315,15 @@ def parse_program(text: str) -> Program:
                 m = method[1:] if m_unsafe else method
                 ret = parse_type(m[1])
                 ptypes, places, shared = _ptypes(m[2])
-                trait_methods.append(Method(str(m[0]), ret, ptypes, m_unsafe, places, shared))
+                # A method's own parameters: a trailing `(forall (PARAM*) ((Copy T)*))`.
+                own: tuple[Param, ...] = ()
+                if len(m) == 4 and _is(m[3], "forall", 3):
+                    own, own_premises = parse_forall(m[3][1], m[3][2])
+                    if own_premises:
+                        _fail("a trait method's own parameters take no premise but Copy", m[3])
+                elif len(m) != 3:
+                    _fail("a trait method is (NAME RET (PTYPE*) (forall (PARAM*) (PREMISE*))?)", method)
+                trait_methods.append(Method(str(m[0]), ret, ptypes, m_unsafe, places, shared, own))
             params, _ = parse_forall(rest[1], List())
             program.traits[str(rest[0])] = Trait(str(rest[0]), tuple(p.name for p in params),
                                                 tuple(trait_methods), module, tuple(p.kind for p in params))
@@ -588,8 +596,10 @@ def write_trait(trait: Trait) -> list[str]:
     params = [write_atom("$" + name if kind == BRAND else name) for name, kind in zip(trait.params, kinds)]
     lines = ["(" + " ".join(["trait", *_in(trait.module), write_atom(trait.name), _form(params)])]
     for method in trait.methods:
+        own = ["(" + write_forall(method.params, ()) + ")"] if method.params else []
         lines.append("  " + _form([*(["(unsafe)"] if method.unsafe else []), write_atom(method.name),
-                                   write_type(method.ret), _write_ptypes(method.ptypes, method.places, method.shared)]))
+                                   write_type(method.ret), _write_ptypes(method.ptypes, method.places, method.shared),
+                                   *own]))
     lines[-1] += ")"
     return lines
 

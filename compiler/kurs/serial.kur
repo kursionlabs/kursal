@@ -737,7 +737,21 @@ fn parse_program(&mut cx: Domain!['k], source: Str['k]) -> Program['k] {
                 let m = if m_unsafe { method.items.skip(&mut cx, 1usize) } else { method.items };
                 let ret = parse_type(&mut cx, m.at(&cx, 1usize));
                 let p = parse_ptypes(&mut cx, m.at(&cx, 2usize));
-                methods.push(&mut cx, Method.{ name: str_of(&mut cx, m.at(&cx, 0usize)), ret, ptypes: p.types, is_unsafe: m_unsafe, places: p.places, shared: p.shared });
+                // A method's own parameters: a trailing `(forall (PARAM*) ((Copy T)*))`.
+                let own = if m.len(&cx) == 4usize && is_form_of(&cx, m.at(&cx, 3usize), "forall", 3usize) {
+                    let q = parse_forall(&mut cx, m.at(&cx, 3usize).at(&cx, 1usize), m.at(&cx, 3usize).at(&cx, 2usize));
+                    if !q.premises.is_empty(&cx) {
+                        fail_on("a trait method's own parameters take no premise but Copy", m.at(&cx, 3usize));
+                    }
+                    q.params
+                } else {
+                    if m.len(&cx) != 3usize {
+                        fail_on("a trait method is (NAME RET (PTYPE*) (forall (PARAM*) (PREMISE*))?)", method);
+                    }
+                    ArenaVec::new(&mut cx)
+                };
+                methods.push(&mut cx, Method.{ name: str_of(&mut cx, m.at(&cx, 0usize)), ret, ptypes: p.types, is_unsafe: m_unsafe, places: p.places, shared: p.shared,
+                    params: own });
                 i = i + 1usize;
             }
             let params = parse_forall(&mut cx, rest.at(&cx, 1usize), no_form(&mut cx)).params;
@@ -1324,6 +1338,10 @@ fn write_trait(&mut cx: Domain!['k], tr: Trait['k]) -> ArenaVec[Str['k], 'k] {
         parts.push(&mut cx, write_atom(&mut cx, m.name));
         parts.push(&mut cx, write_type(&mut cx, m.ret));
         parts.push(&mut cx, write_ptypes(&mut cx, m.ptypes, m.places, m.shared));
+        if !m.params.is_empty(&cx) {
+            let own = concat(&mut cx, Str::from_static(&cx, "("), write_forall(&mut cx, m.params, ArenaVec::new(&mut cx)));
+            parts.push(&mut cx, concat(&mut cx, own, Str::from_static(&cx, ")")));
+        }
         lines.push(&mut cx, concat(&mut cx, Str::from_static(&cx, "  "), form_text(&mut cx, parts)));
         i = i + 1usize;
     }

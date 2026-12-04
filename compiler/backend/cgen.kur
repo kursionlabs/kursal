@@ -1537,14 +1537,22 @@ impl Backend['k] {
     fn resolve_trait(self, &mut cx: Domain!['k], trait_name: Str['k], method: Str['k], tys: ArenaVec[Type['k], 'k]) -> (FunKey['k], Fun['k], ArenaMap[Str['k], Type['k], 'k]) {
         // Checking already discharged authority at the use site. Specialization selects its
         // coherent head; the callee's module need not own that shape.
-        let (index, inst, sub) = match matching_instance(&mut cx, self.program, self.counter, self.types, ArenaMap::new(&mut cx), trait_name, tys) {
+        // The trait's arguments pick the instance; the method's own parameters take the types after them.
+        let n = self.program.traits.at(&cx, trait_name).params.len(&cx);
+        let (index, inst, sub) = match matching_instance(&mut cx, self.program, self.counter, self.types, ArenaMap::new(&mut cx), trait_name, tys.slice(&mut cx, 0usize, n)) {
             Some(found) => found,
             None => fail_text(f"no instance of {trait_name} for these types".write(&cx, Buffer!::new())),
         };
         let mut i = 0usize;
         while i < inst.methods.len(&cx) {
-            if inst.methods.at(&cx, i).name.eq(&cx, method) {
-                return (FunKey::Method.(trait_name, index, method), inst.methods.at(&cx, i), sub);
+            let fun = inst.methods.at(&cx, i);
+            if fun.name.eq(&cx, method) {
+                let mut p = 0usize;
+                while p < fun.params.len(&cx) && n + p < tys.len(&cx) {
+                    sub.insert(&mut cx, fun.params.at(&cx, p).name, tys.at(&cx, n + p));
+                    p = p + 1usize;
+                }
+                return (FunKey::Method.(trait_name, index, method), fun, sub);
             }
             i = i + 1usize;
         }

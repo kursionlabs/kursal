@@ -687,6 +687,38 @@ exposed struct Method {
     is_unsafe: bool,
     places: ArenaVec[usize, 'k],
     shared: ArenaVec[usize, 'k],
+    // The method's own parameters, after the trait's: a call gives their types after the trait's
+    // arguments, and each instance's method declares as many, of the same kinds, as its own.
+    params: ArenaVec[Param['k], 'k],
+}
+
+/// The type that names parameter `p`: its brand, or the type variable.
+forall 'k.
+fn param_type(&mut cx: Domain!['k], p: Param['k]) -> Type['k] {
+    if same_kind(p.kind, Kind::Brand) { Type::Skolem.(p.name) } else { Type::Named.(p.name, ArenaVec::new(&mut cx)) }
+}
+
+/// Adds to `sub` how an instance's method, whose own parameters are `own`, names the trait method's:
+/// each of the trait method's parameters as the one in the same position. False, adding nothing, when
+/// the two differ in number or kind.
+forall 'k.
+fn rename_method_params(&mut cx: Domain!['k], method: Method['k], own: ArenaVec[Param['k], 'k], sub: ArenaMap[Str['k], Type['k], 'k]) -> bool {
+    if own.len(&cx) != method.params.len(&cx) {
+        return false;
+    }
+    let mut i = 0usize;
+    while i < own.len(&cx) {
+        if !same_kind(own.at(&cx, i).kind, method.params.at(&cx, i).kind) {
+            return false;
+        }
+        i = i + 1usize;
+    }
+    i = 0usize;
+    while i < own.len(&cx) {
+        sub.insert(&mut cx, method.params.at(&cx, i).name, param_type(&mut cx, own.at(&cx, i)));
+        i = i + 1usize;
+    }
+    true
 }
 
 forall 'k.

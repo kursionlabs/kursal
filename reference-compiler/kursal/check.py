@@ -8,7 +8,8 @@ from typing import Never as NoReturn, Optional
 from dataclasses import dataclass, field
 from .core import (ATOMIC_OPS, UNSAFE_OPS, BOOL, BRAND, COPY, FLOATS, INTEGERS, U32, UNIT, USIZE, Array, Brand, Enum, Exists, Fn,
                    Foreach, Jmp, Jnz, Named, Never, NonNull, Prim, Ptr, Ret, Skolem, Struct, Switch, Tuple,
-                   Unreachable, Type, Kind, Program, Fun, Instance, Param, Premise, Block, Instr, Terminator, Edge, ModuleId)
+                   Unreachable, Type, Kind, Program, Fun, Instance, Param, Premise, Block, Instr, Terminator, Edge, ModuleId,
+                   method_renaming)
 from .sexpr import Form, KursError, List, Position, Str
 from .types import Kinds, children, foreach_item, mapped_component, mapped_operand, Types, equal, fits, free_brands, fresh, subst
 from .termination import check_instance_termination
@@ -249,9 +250,12 @@ class Checker:
             fun = by_name.get(sig.name)
             if fun is None:
                 self.fail("instance_lacks_method")
-            if fun.params or fun.premises:
+            # The method's own parameters are the trait method's, in order and kind; it has no premises.
+            renaming = method_renaming(sig, fun.params)
+            if renaming is None or fun.premises:
                 self.fail("instance_method_has_own_quantifier")
-            want = Fn(tuple(subst(t, head) for t in sig.ptypes), subst(sig.ret, head), places=sig.places,
+            at = head | renaming
+            want = Fn(tuple(subst(t, at) for t in sig.ptypes), subst(sig.ret, at), places=sig.places,
                       shared=sig.shared)
             got = Fn(fun.ptypes, fun.ret, places=fun.places, shared=fun.shared)
             if not equal(got, want) or (fun.unsafe and not sig.unsafe):
@@ -852,14 +856,16 @@ class Checker:
 
     def op_trait_call(self, instr: Instr) -> Type:
         trait = self.program.traits.get(instr.args[0])
-        if trait is None or len(trait.params) != len(instr.tys):
+        if trait is None or len(trait.params) > len(instr.tys):
             self.fail("unknown_trait_wrong_arity")
         sig = next((m for m in trait.methods if m.name == instr.args[1]), None)
         if sig is None:
             self.fail("trait_method")
-        if not self.holds(trait.name, instr.tys):
+        # The trait's arguments, then the method's own.
+        n = len(trait.params)
+        if not self.holds(trait.name, instr.tys[:n]):
             self.fail("evidence")
-        sub = dict(zip(trait.params, instr.tys))
+        sub = dict(zip(trait.params, instr.tys[:n])) | self.instantiate(sig.params, (), instr.tys[n:])
         self.authorize(instr, sig.unsafe)
         self.after_call(self.arguments([subst(t, sub) for t in sig.ptypes], instr.args[2:], sig.places, sig.shared))
         return subst(sig.ret, sub)

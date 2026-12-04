@@ -202,7 +202,7 @@ def promote_locals(fun: C.Fun, types: Types, params: Sequence[C.Param],
             if instr.op == 'trait_call':
                 trait = types.program.traits[instr.args[0]]
                 method = next(m for m in trait.methods if m.name == instr.args[1])
-                sub = dict(zip(trait.params, instr.tys))
+                sub = dict(zip((*trait.params, *(p.name for p in method.params)), instr.tys))
                 ptypes = tuple(subst(t, sub) for t in method.ptypes)
                 shared = method.shared
             else:

@@ -574,7 +574,7 @@ def devalue(program: Program) -> Program:
 
     def method(m: Method) -> Method:
         ptypes, ret = devalue_signature(m.ptypes, m.ret, m.places)
-        return Method(m.name, ret, ptypes, m.unsafe)
+        return Method(m.name, ret, ptypes, m.unsafe, params=m.params)
 
     def instance(inst: Instance) -> Instance:
         return replace(inst, premises=tuple(map(devalue_premise, inst.premises)),
