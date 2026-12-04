@@ -8,8 +8,8 @@ use std::buffer::Buffer!;
 use std::cap::Exclusive!;
 use std::str::Str;
 use std::option::{Option, Result};
-use std::ascii::{is_digit, is_space, line_at};
-use std::parse::parse_u64;
+use std::ascii::{is_digit, is_space};
+use std::parse::parse_all;
 
 exposed enum CalcError {
     Expected(usize),
@@ -33,19 +33,10 @@ fn number(&tag: Exclusive!['t], &mut cur: Cursor['t]) -> Result[i64, CalcError] 
     if digits.len() == 0 {
         return Result::Err.(CalcError::Expected.(at));
     }
-    let parsed = match digits.view(&tag, |&a| parse_u64(&a)) {
-        Some(v) => {
-            if v > 9223372036854775807u64 {
-                Option::None
-            } else {
-                Option::Some.((v as i64))
-            }
-        },
-        None => Option::None,
-    };
-    match parsed {
-        Some(value) => Result::Ok.(value),
-        None => Result::Err.(CalcError::TooLarge.(at)),
+    // Only digits, at least one: the one error left is a number past `i64`.
+    match parse_all(&tag, digits) {
+        Ok(value) => Result::Ok.(value),
+        Err(_e) => Result::Err.(CalcError::TooLarge.(at)),
     }
 }
 
@@ -147,17 +138,15 @@ fn main() -> i32 {
         Err(error) => return 1,
     };
     let mut exists 't. (tag, bytes, restore) = text.open();
-    let mut start = 0usize;
+    let mut lines = Cursor::new(bytes.as_str());
     let mut failures = 0i32;
     let mut reading = true;
     while reading {
-        let next = line_at(&tag, bytes.as_str(), start);
-        let unit = match next {
+        let unit = match &mut lines.line(&tag) {
             None => {
                 reading = false;
             },
-            Some(found) => {
-                let (line, after) = found;
+            Some(line) => {
                 let out = match evaluate(&tag, line) {
                     Ok(value) => f"{value}\n",
                     Err(error) => {
@@ -166,7 +155,6 @@ fn main() -> i32 {
                     },
                 };
                 stdout().put(out).dispose();
-                start = after;
             },
         };
     }
