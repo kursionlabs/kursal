@@ -21,7 +21,7 @@
 use package as core;
 
 use core::cmp::{Eq, Ord, Order};
-use core::hash::HashState;
+use core::hash::{Hash, HashState};
 use core::option::{Option, Result};
 use core::ptr::offset;
 use core::process::trap;
@@ -137,22 +137,28 @@ impl Array![T] {
     }
 }
 
+// Arrays compare and hash their elements lent where they lie, so linear
+// elements work too: each is read through the array's pointer while the
+// array is lent, as `raw_parts` allows, at an index below its length.
+
 /// Arrays are equal when they are as long and their elements are equal,
 /// pair by pair. The last pair is compared first: names of one length
 /// usually differ at the end (`t_17` and `t_18`, `a::b::x` and `a::b::y`).
-forall A, B, C where Eq[A, B, C], Copy[A], Copy[B], Sized[A], Sized[B].
+forall A, B, C where Eq[A, B, C], Sized[A], Sized[B].
 instance Eq[Array![A], Array![B], C] {
     fn eq(&cx: C, &a: Array![A], &b: Array![B]) -> bool {
-        let n = &a.len();
-        if n != &b.len() {
+        let (pa, n) = &a.raw_parts();
+        let (pb, m) = &b.raw_parts();
+        if n != m {
             return false;
         }
         let mut i = n;
         while i > 0usize {
             i = i - 1usize;
-            let x = &a.at(i);
-            let y = &b.at(i);
-            if !Eq[A, B, C]::eq(&cx, &x, &y) {
+            // `i < n`, and both arrays are lent for the whole comparison.
+            let x = unsafe offset(pa, i);
+            let y = unsafe offset(pb, i);
+            if !Eq[A, B, C]::eq(&cx, unsafe &*x, unsafe &*y) {
                 return false;
             }
         }
@@ -161,16 +167,17 @@ instance Eq[Array![A], Array![B], C] {
 }
 
 /// Arrays order by their elements, pair by pair, a shorter prefix first.
-forall T, C where Ord[T, T, C], Copy[T], Sized[T].
+forall T, C where Ord[T, T, C], Sized[T].
 instance Ord[Array![T], Array![T], C] {
     fn cmp(&cx: C, &a: Array![T], &b: Array![T]) -> Order {
-        let n = &a.len();
-        let m = &b.len();
+        let (pa, n) = &a.raw_parts();
+        let (pb, m) = &b.raw_parts();
         let mut i = 0usize;
         while i < n && i < m {
-            let x = &a.at(i);
-            let y = &b.at(i);
-            match Ord[T, T, C]::cmp(&cx, &x, &y) {
+            // `i` is below both lengths, and both arrays are lent.
+            let x = unsafe offset(pa, i);
+            let y = unsafe offset(pb, i);
+            match Ord[T, T, C]::cmp(&cx, unsafe &*x, unsafe &*y) {
                 Less => return Order::Less,
                 Greater => return Order::Greater,
                 Equal => (),
@@ -184,6 +191,24 @@ instance Ord[Array![T], Array![T], C] {
         } else {
             Order::Equal
         }
+    }
+}
+
+/// An array hashes its length, then its elements in order through one
+/// state.
+forall T, C where Hash[T, C], Sized[T].
+instance Hash[Array![T], C] {
+    fn hash(&cx: C, &value: Array![T], state: HashState) -> HashState {
+        let (p, n) = &value.raw_parts();
+        let mut s = state.write_u64(n as u64);
+        let mut i = 0usize;
+        while i < n {
+            // `i < n`, and the array is lent.
+            let x = unsafe offset(p, i);
+            s = Hash[T, C]::hash(&cx, unsafe &*x, s);
+            i = i + 1usize;
+        }
+        s
     }
 }
 

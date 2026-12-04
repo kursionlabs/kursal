@@ -459,7 +459,7 @@ class StdRuntimeTests(unittest.TestCase):
             ("fn open(&tag: Exclusive!['k]) -> Brand['k] { Read[Exclusive!['k] -> 'k]::read(&tag, |&w| w.marker) }",
              "the shape of core::cap::Witness! is not exposed here"),
             ("fn keep(&tag: Exclusive!['k]) -> Witness!['k] { Read[Exclusive!['k] -> 'k]::read(&tag, |&w| w) }",
-             "'w' is lent shared \(&\) and cannot be moved out of"),
+             r"'w' is lent shared \(&\) and cannot be moved out of"),
         )
         for body, message in cases:
             with self.subTest(body=body):
@@ -1021,6 +1021,96 @@ use std::fmt::Write;
                 let instants = later.since(start).as_secs() == 1u64 && start.since(later).is_zero() && before.is_lt()
                     && start.elapsed().as_secs() < 60u64;
                 if sums && compared && instants { 0 } else { 1 }
+            }''')
+
+    def test_options_results_orders_and_units_compare_and_hash(self):
+        """`Eq` and `Hash` for every enum in core, each payload lent where it lies, so a linear one works;
+        `Ord` for `Order` and `()`, and none for `Option` or `Result`."""
+        self.expect('''
+            use std::buffer::Buffer!;
+            use std::cmp::{Eq, Ord, Order};
+            use std::fmt::Write;
+            use std::hash::{Seed, key_hash};
+            use std::option::{Option, Result};
+            fn h(o: Option[u32]) -> u64 { key_hash(&(), &o, Seed::new(1u64, 2u64)) }
+            fn end(o: Option[Buffer!]) {
+                match o {
+                    Some(b) => b.dispose(),
+                    None => (),
+                }
+            }
+            fn main() -> i32 {
+                let some = Option::Some.(3u32);
+                let other = Option::Some.(4u32);
+                let none: Option[u32] = Option::None;
+                let options = Eq[Option[u32], Option[u32], ()]::eq(&(), &some, &some)
+                    && !Eq[Option[u32], Option[u32], ()]::eq(&(), &some, &other)
+                    && !Eq[Option[u32], Option[u32], ()]::eq(&(), &some, &none)
+                    && Eq[Option[u32], Option[u32], ()]::eq(&(), &none, &none)
+                    && h(some) == h(Option::Some.(3u32)) && h(some) != h(other) && h(some) != h(none);
+                let ok: Result[u32, bool] = Result::Ok.(1u32);
+                let err: Result[u32, bool] = Result::Err.(true);
+                let results = Eq[Result[u32, bool], Result[u32, bool], ()]::eq(&(), &ok, &ok)
+                    && !Eq[Result[u32, bool], Result[u32, bool], ()]::eq(&(), &ok, &err)
+                    && Eq[Result[u32, bool], Result[u32, bool], ()]::eq(&(), &err, &err)
+                    && key_hash(&(), &ok, Seed::new(1u64, 2u64)) != key_hash(&(), &err, Seed::new(1u64, 2u64));
+                let less = Order::Less;
+                let orders = Ord[Order, Order, ()]::cmp(&(), &less, &(Order::Greater)).is_lt()
+                    && Eq[Order, Order, ()]::eq(&(), &less, &(Order::Less))
+                    && Ord[(), (), ()]::cmp(&(), &(), &()).is_eq() && Eq[(), (), ()]::eq(&(), &(), &());
+                let a = Option::Some.(Buffer!::new().put("text"));
+                let b = Option::Some.(Buffer!::new().put("text"));
+                let linear = Eq[Option[Buffer!], Option[Buffer!], ()]::eq(&(), &a, &b)
+                    && key_hash(&(), &a, Seed::new(1u64, 2u64)) == key_hash(&(), &b, Seed::new(1u64, 2u64));
+                end(a);
+                end(b);
+                if options && results && orders && linear { 0 } else { 1 }
+            }''')
+
+    def test_option_and_result_have_no_order(self):
+        for ty in ("Option[u32]", "Result[u32, u32]"):
+            with self.subTest(ty=ty):
+                self.reject(f'''
+                    use std::cmp::Ord;
+                    use std::option::{{Option, Result}};
+                    fn f(a: {ty}, b: {ty}) -> bool {{ Ord[{ty}, {ty}, ()]::cmp(&(), &a, &b).is_lt() }}
+                    fn main() -> i32 {{ 0 }}''',
+                            "no instance")
+
+    def test_arrays_of_linear_elements_compare_and_hash_in_place(self):
+        """An array's `Eq`, `Ord` and `Hash` lend each element where it lies: one of `Buffer!`s, which are not
+        `Copy`, works."""
+        self.expect('''
+            use std::array::Array!;
+            use std::buffer::Buffer!;
+            use std::cmp::{Eq, Ord};
+            use std::fmt::Write;
+            use std::hash::{Seed, key_hash};
+            use std::mem::alloca;
+            fn ends(a: Array![Buffer!]) {
+                let (p, n) = unsafe a.into_parts_unchecked();
+                (unsafe *p).dispose();
+            }
+            fn main() -> i32 {
+                let px = unsafe alloca[Buffer!]();
+                unsafe *px = Buffer!::new().put("b");
+                let py = unsafe alloca[Buffer!]();
+                unsafe *py = Buffer!::new().put("b");
+                let pz = unsafe alloca[Buffer!]();
+                unsafe *pz = Buffer!::new().put("c");
+                let x = unsafe Array!::from_parts(px, 1usize);
+                let y = unsafe Array!::from_parts(py, 1usize);
+                let z = unsafe Array!::from_parts(pz, 1usize);
+                let seed = Seed::new(5u64, 6u64);
+                let ok = Eq[Array![Buffer!], Array![Buffer!], ()]::eq(&(), &x, &y)
+                    && !Eq[Array![Buffer!], Array![Buffer!], ()]::eq(&(), &x, &z)
+                    && Ord[Array![Buffer!], Array![Buffer!], ()]::cmp(&(), &x, &z).is_lt()
+                    && key_hash(&(), &x, seed) == key_hash(&(), &y, seed)
+                    && key_hash(&(), &x, seed) != key_hash(&(), &z, seed);
+                ends(x);
+                ends(y);
+                ends(z);
+                if ok { 0 } else { 1 }
             }''')
 
     def test_instant_reads_the_monotonic_clock_through_the_c_library(self):

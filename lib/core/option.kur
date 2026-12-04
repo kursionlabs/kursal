@@ -4,6 +4,8 @@
 
 use package as core;
 
+use core::cmp::Eq;
+use core::hash::{Hash, HashState};
 use core::process::trap;
 
 /// A value that is either present as `Some(T)` or absent as `None`.
@@ -206,6 +208,70 @@ impl Result[T, E] {
         match self {
             Ok(v) => v,
             Err(_e) => trap(),
+        }
+    }
+}
+
+// Options and results compare and hash their payloads lent where they lie,
+// so linear payloads work too. They have no `Ord`: neither variant comes
+// before the other by meaning, and an order by declaration would be a
+// convention a reader cannot see where it is used. A key that needs an
+// order maps the option to one explicitly.
+
+/// Options are equal when both are `None`, or both `Some` with equal
+/// values.
+forall A, B, C where Eq[A, B, C].
+instance Eq[Option[A], Option[B], C] {
+    fn eq(&cx: C, &a: Option[A], &b: Option[B]) -> bool {
+        match &a {
+            Some(x) => match &b {
+                Some(y) => Eq[A, B, C]::eq(&cx, &x, &y),
+                None => false,
+            },
+            None => match &b {
+                Some(_y) => false,
+                None => true,
+            },
+        }
+    }
+}
+
+/// Results are equal when both are `Ok` with equal values, or both `Err`
+/// with equal errors.
+forall A1, E1, A2, E2, C where Eq[A1, A2, C], Eq[E1, E2, C].
+instance Eq[Result[A1, E1], Result[A2, E2], C] {
+    fn eq(&cx: C, &a: Result[A1, E1], &b: Result[A2, E2]) -> bool {
+        match &a {
+            Ok(x) => match &b {
+                Ok(y) => Eq[A1, A2, C]::eq(&cx, &x, &y),
+                Err(_f) => false,
+            },
+            Err(e) => match &b {
+                Ok(_y) => false,
+                Err(f) => Eq[E1, E2, C]::eq(&cx, &e, &f),
+            },
+        }
+    }
+}
+
+/// `None` hashes as 0; `Some(x)` as 1, then `x`.
+forall T, C where Hash[T, C].
+instance Hash[Option[T], C] {
+    fn hash(&cx: C, &value: Option[T], state: HashState) -> HashState {
+        match &value {
+            Some(x) => Hash[T, C]::hash(&cx, &x, state.write_u64(1u64)),
+            None => state.write_u64(0u64),
+        }
+    }
+}
+
+/// `Ok(x)` hashes as 0, then `x`; `Err(e)` as 1, then `e`.
+forall T, E, C where Hash[T, C], Hash[E, C].
+instance Hash[Result[T, E], C] {
+    fn hash(&cx: C, &value: Result[T, E], state: HashState) -> HashState {
+        match &value {
+            Ok(x) => Hash[T, C]::hash(&cx, &x, state.write_u64(0u64)),
+            Err(e) => Hash[E, C]::hash(&cx, &e, state.write_u64(1u64)),
         }
     }
 }
