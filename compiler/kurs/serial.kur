@@ -10,7 +10,7 @@ use std::arena::{Domain!, concat, ref_in};
 use std::buffer::Buffer!;
 use std::fmt::Write;
 use package::kurs::core as C;
-use package::kurs::core::{Arm, Binding, Block, Data, Edge, Exposure, ExposureMode, Extern, Fun, ForeachType, Instance, Instr, Kind, Known, Member, Method, ModuleId, Opened, Param, Premise, Program, Terminator, Trait, Type, TypeDecl};
+use package::kurs::core::{Arm, Binding, Block, Data, Edge, Exposure, ExposureMode, Extern, Fun, ForeachType, Inline, Instance, Instr, Kind, Known, Member, Method, ModuleId, Opened, Param, Premise, Program, Terminator, Trait, Type, TypeDecl};
 use package::kurs::sexpr::{Form, FormKind, located, read};
 use package::syntax::ast::Pos;
 use std::option::Option;
@@ -610,24 +610,30 @@ fn parse_block(&mut cx: Domain!['k], form: Form['k]) -> Block['k] {
     Block.{ label, params, instrs, term, brands, empty, known, opened, pos: form.pos }
 }
 
-// A function's optional `(inline never)` clause, which comes before its name: the rest, and whether it
-// was there.
+// A function's optional `(inline never)` or `(inline always)` clause, which comes before its name: the
+// rest, and what it says.
 forall 'k.
-fn noinline_clause(&mut cx: Domain!['k], rest: ArenaVec[Form['k], 'k]) -> (ArenaVec[Form['k], 'k], bool) {
+fn inline_clause(&mut cx: Domain!['k], rest: ArenaVec[Form['k], 'k]) -> (ArenaVec[Form['k], 'k], Inline) {
     if rest.len(&cx) > 0usize && is_form(&cx, rest.at(&cx, 0usize), "inline") {
         let clause = rest.at(&cx, 0usize);
-        if clause.len(&cx) != 2usize || !is_word(&cx, clause.at(&cx, 1usize), "never") {
-            fail_on("an inline clause is (inline never)", clause);
+        if clause.len(&cx) != 2usize {
+            fail_on("an inline clause is (inline never) or (inline always)", clause);
         }
-        return (rest.skip(&mut cx, 1usize), true);
+        if is_word(&cx, clause.at(&cx, 1usize), "never") {
+            return (rest.skip(&mut cx, 1usize), Inline::Never);
+        }
+        if !is_word(&cx, clause.at(&cx, 1usize), "always") {
+            fail_on("an inline clause is (inline never) or (inline always)", clause);
+        }
+        return (rest.skip(&mut cx, 1usize), Inline::Always);
     }
-    (rest, false)
+    (rest, Inline::Free)
 }
 
 // `RET (PARAM...) (locals ...)? BLOCK+`, possibly forall-wrapped.
 forall 'k.
 fn parse_fun(&mut cx: Domain!['k], forms: ArenaVec[Form['k], 'k], name: Str['k], home: Option[ModuleId['k]], is_unsafe: bool, pos: Pos,
-             noinline: bool) -> Fun['k] {
+             inline: Inline) -> Fun['k] {
     let mut params: ArenaVec[Param['k], 'k] = ArenaVec::new(&mut cx);
     let mut premises: ArenaVec[Premise['k], 'k] = ArenaVec::new(&mut cx);
     let mut forms = forms;
@@ -659,7 +665,7 @@ fn parse_fun(&mut cx: Domain!['k], forms: ArenaVec[Form['k], 'k], name: Str['k],
         blocks.push(&mut cx, parse_block(&mut cx, body.at(&cx, i)));
         i = i + 1usize;
     }
-    let fun = Fun.{ name, params, premises, ret, ptypes: p.types, blocks, locals, is_unsafe, home, pos, shared: p.shared, noinline };
+    let fun = Fun.{ name, params, premises, ret, ptypes: p.types, blocks, locals, is_unsafe, home, pos, shared: p.shared, inline };
     if !fun.places(&mut cx).eq(&cx, p.places) {
         fail_on("a place parameter is written (& T) or (&mut T) in the signature and named &x in the entry block", forms.at(&cx, 1usize));
     }
@@ -733,9 +739,9 @@ fn parse_program(&mut cx: Domain!['k], source: Str['k]) -> Program['k] {
             }
             program.types.insert(&mut cx, raw, TypeDecl.{ name: raw, params, premises, body: parse_type(&mut cx, body), home, exposure: clause.exposure });
         } else if is_word(&cx, head, "fun") {
-            let (rest, noinline) = noinline_clause(&mut cx, rest);
+            let (rest, inline) = inline_clause(&mut cx, rest);
             let name = str_of(&mut cx, rest.at(&cx, 0usize));
-            program.funs.insert(&mut cx, name, parse_fun(&mut cx, rest.skip(&mut cx, 1usize), name, home, clause.is_unsafe, form.pos, noinline));
+            program.funs.insert(&mut cx, name, parse_fun(&mut cx, rest.skip(&mut cx, 1usize), name, home, clause.is_unsafe, form.pos, inline));
         } else if is_word(&cx, head, "extern") {
             if form.len(&cx) != 5usize || !is_word(&cx, form.at(&cx, 1usize), "fun") {
                 fail_on("an extern is (extern fun NAME RET (PTYPE*))", form);
@@ -796,10 +802,10 @@ fn parse_program(&mut cx: Domain!['k], source: Str['k]) -> Program['k] {
             while i < rest.len(&cx) {
                 let m = list_of(&cx, rest.at(&cx, i));
                 let m_clause = parse_clause(&mut cx, m);
-                let (m_rest, m_noinline) = noinline_clause(&mut cx, m_clause.rest);
+                let (m_rest, m_inline) = inline_clause(&mut cx, m_clause.rest);
                 let m_name = str_of(&mut cx, m_rest.at(&cx, 0usize));
                 methods.push(&mut cx, parse_fun(&mut cx, m_rest.skip(&mut cx, 1usize), m_name, home, clause.is_unsafe || m_clause.is_unsafe, m.pos,
-                    m_noinline));
+                    m_inline));
                 i = i + 1usize;
             }
             let trait_name = str_of(&mut cx, rest.at(&cx, 0usize));
@@ -1216,15 +1222,17 @@ fn write_block(&mut cx: Domain!['k], block: Block['k], indent: Str['k]) -> Arena
     lines
 }
 
-// `(HEAD... (inline never)? NAME RET (PTYPES) (locals ...)? BLOCK+)`, forall-wrapped from RET on when
+// `(HEAD... (inline never|always)? NAME RET (PTYPES) (locals ...)? BLOCK+)`, forall-wrapped from RET on when
 // generic.
 forall 'k.
 fn write_fun(&mut cx: Domain!['k], fun: Fun['k], head: ArenaVec[Str['k], 'k], indent: Str['k]) -> ArenaVec[Str['k], 'k] {
     let generic = !fun.params.is_empty(&cx) || !fun.premises.is_empty(&cx);
     let first = head.clone(&mut cx);
-    if fun.noinline {
-        first.push(&mut cx, Str::from_static(&cx, "(inline never)"));
-    }
+    match fun.inline {
+        Free => (),
+        Never => first.push(&mut cx, Str::from_static(&cx, "(inline never)")),
+        Always => first.push(&mut cx, Str::from_static(&cx, "(inline always)")),
+    };
     first.push(&mut cx, write_atom(&mut cx, fun.name));
     if generic {
         first.push(&mut cx, concat(&mut cx, Str::from_static(&cx, "("), write_forall(&mut cx, fun.params, fun.premises)));

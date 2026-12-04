@@ -19,7 +19,7 @@ from .sexpr import ESCAPES, KursError, Position
 # The attributes a declaration may carry: each name, with the argument lists it takes. Every one goes
 # before a function with a body.
 ATTRIBUTES: dict[str, tuple[tuple[str, ...], ...]] = {
-    "inline": (("never",),),
+    "inline": (("never",), ("always",)),
 }
 
 KEYWORDS = frozenset(

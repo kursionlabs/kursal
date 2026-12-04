@@ -514,6 +514,31 @@ fn main(args: Args) -> i32 {
             self.assertIn("4kept", symbols)
             self.assertNotIn("6folded", symbols)
 
+    def test_a_function_marked_inline_always_is_inlined_even_unoptimized(self):
+        """At -O0 the C compiler inlines nothing of its own accord, and still folds a function marked
+        `#[inline(always)]` into each caller."""
+        with tempfile.TemporaryDirectory(prefix="kursal-always-inline-") as base:
+            directory = Path(base)
+            write(directory, {"lib.kur": """
+#[inline(always)]
+fn folded(x: u32) -> u32 { x * 3u32 + 1u32 }
+fn kept(x: u32) -> u32 { x * 3u32 + 1u32 }
+fn main() -> i32 { (folded(2u32) + folded(3u32) + kept(2u32)) as i32 }
+"""})
+            resolver = resolve(directory)
+            sigs = signatures(resolver)
+            program = lower(resolver, sigs)
+            checker = check_program(program)
+            c_file = directory / "main.c"
+            c_file.write_text(emit_c(program, checker, sigs.name(resolver.packages[0].entry_decl)))
+            out = directory / "main"
+            built = subprocess.run(cc_command([str(c_file)], str(out), "-O0"), capture_output=True, text=True)
+            self.assertEqual(built.returncode, 0, built.stderr[:300])
+            self.assertEqual(subprocess.run([str(out)], timeout=20).returncode, 24)
+            symbols = subprocess.run(["nm", str(out)], capture_output=True, text=True, check=True).stdout
+            self.assertNotIn("6folded", symbols)
+            self.assertIn("4kept", symbols)
+
     def test_copy_locals_use_ssa_across_joins_and_back_edges(self):
         with tempfile.TemporaryDirectory(prefix="kursal-ssa-") as base:
             directory = Path(base)

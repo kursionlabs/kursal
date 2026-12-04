@@ -271,8 +271,8 @@ class UnsafeItemTests(unittest.TestCase):
         rejected(self, "trait Tr { forall U. const N: u32; }")
 
     def test_attributes(self):
-        """`#[inline(never)]` comes before a function with a body, its `forall` included; it is the only
-        attribute, and is written once."""
+        """`#[inline(never)]` and `#[inline(always)]` come before a function with a body, its `forall`
+        included; `inline` is the only attribute, and is written once."""
         plain, generic, impl, inst = S.parse(
             "#[inline(never)] fn f() {} #[inline(never)] forall T. fn g(x: T) {} "
             "impl P { #[inline(never)] fn m(self: P) {} } instance Tr[P] { #[inline(never)] fn n(self: P) {} }")
@@ -280,9 +280,13 @@ class UnsafeItemTests(unittest.TestCase):
             self.assertEqual([(a.name, a.args) for a in fn.attributes], [("inline", ("never",))])
         self.assertEqual(generic.attributes[0].pos, (1, 28))
         self.assertEqual(S.parse("fn f() {}")[0].attributes, ())
+        (always,) = S.parse("#[inline(always)] fn f() {}")
+        self.assertEqual([(a.name, a.args) for a in always.attributes], [("inline", ("always",))])
         for src, message in (
                 ("#[cold] fn f() {}", "1:1: unknown attribute `cold`"),
-                ("#[inline] fn f() {}", "1:1: the attribute `inline` is written `#\\[inline\\(never\\)\\]`"),
+                ("#[inline] fn f() {}",
+                 "1:1: the attribute `inline` is written `#\\[inline\\(never\\)\\]` or `#\\[inline\\(always\\)\\]`"),
+                ("#[inline(always)] #[inline(never)] fn f() {}", "1:19: the attribute `inline` is written twice"),
                 ("#[inline(never)] #[inline(never)] fn f() {}", "1:18: the attribute `inline` is written twice"),
                 ("#[inline(never)] struct S { a: u32 }", "1:1: `#\\[inline\\(never\\)\\]` goes before a function with a body"),
                 ("forall T. trait Tr { #[inline(never)] fn m(x: T); }",

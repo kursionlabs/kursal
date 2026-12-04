@@ -72,11 +72,14 @@ fn prelude() -> Buffer! {
         .put("#ifndef KUR_MUSTTAIL\n")
         .put("#define KUR_MUSTTAIL\n")
         .put("#endif\n")
-        .put("/* A function the C compiler must not inline (`#[inline(never)]`), where it can be told so. */\n")
+        .put("/* A function the C compiler must not inline (`#[inline(never)]`), or must inline wherever it is called\n")
+        .put("   (`#[inline(always)]`), where it can be told so. */\n")
         .put("#if defined(__GNUC__)\n")
         .put("#define KUR_NOINLINE __attribute__((noinline))\n")
+        .put("#define KUR_ALWAYS_INLINE inline __attribute__((always_inline))\n")
         .put("#else\n")
         .put("#define KUR_NOINLINE\n")
+        .put("#define KUR_ALWAYS_INLINE inline\n")
         .put("#endif\n")
         .put("/* A component's address by integer arithmetic: projection never dereferences, so it is defined for any\n")
         .put("   pointer value, null and dangling included. The `__typeof__` operands are not evaluated. */\n")
@@ -276,7 +279,7 @@ fn c_keywords(&mut cx: Domain!['k]) -> ArenaSet[Str['k], 'k] {
 forall 'k.
 fn runtime_names(&mut cx: Domain!['k]) -> ArenaSet[Str['k], 'k] {
     let out: ArenaSet[Str['k], 'k] = ArenaSet::new(&mut cx);
-    add_words(&mut cx, out, "KUR_TRAP KUR_MUSTTAIL KUR_NOINLINE KUR_FIELD KUR_PTR_BITS kur_dec_i8 kur_dec_i16 kur_dec_i32 kur_dec_i64 kur_dec_isize");
+    add_words(&mut cx, out, "KUR_TRAP KUR_MUSTTAIL KUR_NOINLINE KUR_ALWAYS_INLINE KUR_FIELD KUR_PTR_BITS kur_dec_i8 kur_dec_i16 kur_dec_i32 kur_dec_i64 kur_dec_isize");
     add_words(&mut cx, out, "SIZE_MAX PTRDIFF_MIN PTRDIFF_MAX SIG_ATOMIC_MIN SIG_ATOMIC_MAX WCHAR_MIN WCHAR_MAX WINT_MIN WINT_MAX");
     add_words(&mut cx, out, "__ATOMIC_RELAXED __ATOMIC_ACQUIRE __ATOMIC_RELEASE __ATOMIC_ACQ_REL __ATOMIC_SEQ_CST");
     let stems = ArenaVec::split(&mut cx, Str::from_static(&cx, "8 16 32 64 _LEAST8 _LEAST16 _LEAST32 _LEAST64 _FAST8 _FAST16 _FAST32 _FAST64 PTR MAX"), Str::from_static(&cx, " "));
@@ -593,8 +596,9 @@ exposed struct Backend {
     heads: ArenaMap[Str['k], (Str['k], bool, ArenaVec[CParam['k], 'k]), 'k],
     // functions whose tail call to themselves moves a place parameter
     looping: ArenaSet[Str['k], 'k],
-    // the symbols of `#[inline(never)]` functions
+    // the symbols of `#[inline(never)]` and of `#[inline(always)]` functions
     noinline: ArenaSet[Str['k], 'k],
+    always_inline: ArenaSet[Str['k], 'k],
     datas: ArenaMap[Str['k], (Str['k], Data['k]), 'k],
     // One conservative pool for ordinary identifiers, including function locals: later global
     // declarations must not be shadowed by earlier locals.
@@ -752,6 +756,7 @@ impl Backend['k] {
             heads: ArenaMap::new(&mut cx),
             looping: ArenaSet::new(&mut cx),
             noinline: ArenaSet::new(&mut cx),
+            always_inline: ArenaSet::new(&mut cx),
             datas: ArenaMap::new(&mut cx),
             taken: Pool::new(&mut cx, taken),
             component_names: ArenaMap::new(&mut cx),
@@ -1907,9 +1912,11 @@ impl Backend['k] {
         self.fun.set(&mut cx, Option::Some.(fun));
         self.sub.set(&mut cx, sub);
         self.symbol.set(&mut cx, symbol);
-        if fun.noinline {
-            self.noinline.insert(&mut cx, symbol);
-        }
+        let marked = match fun.inline {
+            Free => false,
+            Never => self.noinline.insert(&mut cx, symbol),
+            Always => self.always_inline.insert(&mut cx, symbol),
+        };
         self.substituted.copy(&cx).clear(&mut cx);
         self.erasure.copy(&cx).clear(&mut cx);
         let components: ArenaMap[(Str['k], usize), ArenaVec[Str['k], 'k], 'k] = ArenaMap::new(&mut cx);
@@ -2514,7 +2521,11 @@ impl Backend['k] {
         let block = fun.blocks.at(&cx, 0usize);
         let k = fun.locals.len(&cx);
         let instrs = block.instrs;
-        if fun.blocks.len(&cx) != 1usize || k == 0usize || instrs.len(&cx) < k + 1usize || fun.noinline {
+        let never = match fun.inline {
+            Never => true,
+            _ => false,
+        };
+        if fun.blocks.len(&cx) != 1usize || k == 0usize || instrs.len(&cx) < k + 1usize || never {
             return Option::None;
         }
         let names: ArenaVec[Str['k], 'k] = ArenaVec::new(&mut cx);
@@ -2611,7 +2622,7 @@ impl Backend['k] {
             params.push(&mut cx, f"{ctype}* {cname}".write(&cx, Buffer!::new()).save(&mut cx));
             o = o + 1usize;
         }
-        Buffer!::new().put(if self.noinline.contains(&cx, symbol) { "KUR_NOINLINE " } else { "" }).put(if noreturn { "_Noreturn " } else { "" })
+        Buffer!::new().put(if self.noinline.contains(&cx, symbol) { "KUR_NOINLINE " } else if self.always_inline.contains(&cx, symbol) { "KUR_ALWAYS_INLINE " } else { "" }).put(if noreturn { "_Noreturn " } else { "" })
             .write(&cx, self.linkage).write(&cx, ret).put(" ").write(&cx, symbol)
             .put("(").write(&cx, or_void(&cx, params.join(&mut cx, ", "))).put(")").save(&mut cx)
     }

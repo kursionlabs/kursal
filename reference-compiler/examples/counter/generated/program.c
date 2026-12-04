@@ -10,11 +10,14 @@
 #ifndef KUR_MUSTTAIL
 #define KUR_MUSTTAIL
 #endif
-/* A function the C compiler must not inline (`#[inline(never)]`), where it can be told so. */
+/* A function the C compiler must not inline (`#[inline(never)]`), or must inline wherever it is called
+   (`#[inline(always)]`), where it can be told so. */
 #if defined(__GNUC__)
 #define KUR_NOINLINE __attribute__((noinline))
+#define KUR_ALWAYS_INLINE inline __attribute__((always_inline))
 #else
 #define KUR_NOINLINE
+#define KUR_ALWAYS_INLINE inline
 #endif
 /* A component's address by integer arithmetic: projection never dereferences, so it is defined for any
    pointer value, null and dangling included. The `__typeof__` operands are not evaluated. */
