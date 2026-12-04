@@ -68,8 +68,7 @@ REJECTED = (
      "let tag = match &mut e { E!::A(t) => { let moved = t; let tag = core::mem::enum_variant(&mut e); t = moved; tag }, "
      "E!::B(n) => n }; eat(e) + tag }\n",
      "enum value 'e' has been moved or is only partially available; its tag is unavailable"),
-    # The places one call lends are apart: no two overlap, and beside whole locals at most two parts of
-    # places are lent, which part at a struct or tuple field reached through no enum.
+    # The places one call lends are apart: no two overlap.
     (TOKEN + "fn two(&mut a: Token!, &mut b: Token!) -> u32 { 0u32 }\n"
      "fn f() -> u32 { let mut x = make(1u32); let r = two(&mut x, &mut x); take(x) + r }\n",
      "'x' overlaps another place the same call lends"),
@@ -78,12 +77,6 @@ REJECTED = (
      "'b.t' overlaps another place the same call lends"),
     ("fn two(&mut a: u32, &mut b: u32) -> u32 { a + b }\nfn f() -> u32 { let mut x = 1u32; two(&mut x, &mut x) }\n",
      "'x' overlaps another place the same call lends"),
-    ("fn three(&mut a: u32, &mut b: u32, &mut c: u32) -> u32 { 0u32 }\n"
-     "fn f() -> u32 { let mut x = (1u32, 2u32); let mut y = (3u32, 4u32); let mut z = (5u32, 6u32); three(&mut x.0, &mut y.0, &mut z.0) }\n",
-     "a call lends at most two parts of places; 'z.0' is a third"),
-    (TOKEN + "fn two(&mut a: Token!, &mut b: u32) -> u32 { 0u32 }\n"
-     "fn f(&mut e: E!, &mut p: (u32, u32)) -> u32 { match &mut e { E!::A(t) => two(&mut t, &mut p.0), E!::B(n) => 0u32 } }\n",
-     "'e.A' and another part of a place are lent by one call, but they do not part at a struct or tuple field"),
     # An `unsafe` marker does not lift the core's rules for memory: a cast takes and produces no zero-size
     # type, conjures no package, brand, function, transform, type parameter or Never and reinterprets no
     # layout the compiler chooses, an extern takes no zero-size type, a raw read, write or alloca is never

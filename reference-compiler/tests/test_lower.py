@@ -539,6 +539,40 @@ fn main() -> i32 { (folded(2u32) + folded(3u32) + kept(2u32)) as i32 }
             self.assertNotIn("6folded", symbols)
             self.assertIn("4kept", symbols)
 
+    def test_a_call_lends_any_number_of_disjoint_parts(self):
+        """Three fields of one struct, and two fields of one enum payload, each lent `&mut` to one call:
+        the C writes through every pointer it was given."""
+        with tempfile.TemporaryDirectory(prefix="kursal-parts-") as base:
+            directory = Path(base)
+            write(directory, {"lib.kur": """
+struct T3 { a: u32, b: u32, c: u32 }
+enum E { A(u32, u32), B(u32) }
+fn bump(&mut a: u32, &mut b: u32, &mut c: u32) { a = a + 1u32; b = b + 2u32; c = c + 3u32; }
+fn swap(&mut x: u32, &mut y: u32) { let t = x; x = y; y = t; }
+fn main() -> i32 {
+    let mut t = T3.{ a: 1u32, b: 2u32, c: 3u32 };
+    bump(&mut t.a, &mut t.b, &mut t.c);
+    let mut e = E::A.(10u32, 20u32);
+    match &mut e {
+        A(x, y) => swap(&mut x, &mut y),
+        B(n) => (),
+    };
+    let first = match e {
+        A(x, y) => x * 100u32 + y,
+        B(n) => n,
+    };
+    // 2 + 4 + 6 = 12, and 20 * 100 + 10 = 2010: 2022 - 2000 = 22
+    (t.a + t.b + t.c + first - 2000u32) as i32
+}
+"""})
+            resolver = resolve(directory)
+            sigs = signatures(resolver)
+            program = lower(resolver, sigs)
+            checker = check_program(program)
+            c_file = directory / "main.c"
+            c_file.write_text(emit_c(program, checker, sigs.name(resolver.packages[0].entry_decl)))
+            self.assertEqual(compile_and_run(c_file, directory / "main"), 22)
+
     def test_copy_locals_use_ssa_across_joins_and_back_edges(self):
         with tempfile.TemporaryDirectory(prefix="kursal-ssa-") as base:
             directory = Path(base)
