@@ -1,4 +1,4 @@
-//! Number limits, float classification and rounding, and float bits.
+//! Number limits, integer overflow and bits, float classification and rounding, and float bits.
 // The limits of each integer type, read as `u32::MAX`, `i8::MIN` and
 // `u64::BITS`. `isize` and `usize` are pointer-sized, 32 or 64 bits wide:
 // their limits and widths are computed from `!0usize`, constant arithmetic
@@ -11,6 +11,18 @@
 // `f64::MAX as i32` is `i32::MAX`); and a float becomes the nearest float of the
 // other width, ties to even, past the largest an infinity. `f64::to_f32` and
 // `f32::to_f64` are those last conversions by name.
+//
+// `+`, `-` and `*` on integers wrap. Each integer type also has the sum,
+// difference and product with the overflow detected: `overflowing_add`
+// gives the wrapped result and whether it overflowed, `checked_add` gives
+// `None` on overflow, and `saturating_add` the nearer bound. They are
+// written with the wrapping operators: an unsigned sum overflowed when it is
+// below an operand, a signed one when its sign is neither operand's, and a
+// product of types narrower than 64 bits is computed in 64 bits. A 64-bit
+// product is checked in 32-bit halves, with no 128-bit type and no division.
+// `count_ones`, `leading_zeros` and `trailing_zeros` are builtins, the C
+// compiler's own bit counts; `rotate_left` and `rotate_right` are the shift
+// pair C compilers turn into one rotate instruction.
 //
 // The IEEE 754 bits of a float are a separate, named conversion:
 // `x.to_bits()` and `f64::from_bits(b)`. Every bit pattern is some float, and
@@ -31,6 +43,85 @@ impl i8 {
     const MAX: i8 = 127;
     /// The width of `i8` in bits.
     const BITS: u32 = 8;
+
+    /// `self + rhs`, wrapped as `+` wraps, and whether the sum overflowed `i8`.
+    fn overflowing_add(self, rhs: i8) -> (i8, bool) {
+        let wide = (self as i64) + (rhs as i64);
+        (wide as i8, wide < (i8::MIN as i64) || wide > (i8::MAX as i64))
+    }
+
+    /// `self + rhs`, or `None` when the sum overflows `i8`.
+    fn checked_add(self, rhs: i8) -> Option[i8] {
+        let (sum, over) = self.overflowing_add(rhs);
+        if over { Option::None } else { Option::Some.(sum) }
+    }
+
+    /// `self + rhs`, or the nearer bound when it would be outside them.
+    fn saturating_add(self, rhs: i8) -> i8 {
+        let (sum, over) = self.overflowing_add(rhs);
+        if !over { sum } else if rhs < 0i8 { i8::MIN } else { i8::MAX }
+    }
+
+    /// `self - rhs`, wrapped as `-` wraps, and whether the difference overflowed `i8`.
+    fn overflowing_sub(self, rhs: i8) -> (i8, bool) {
+        let wide = (self as i64) - (rhs as i64);
+        (wide as i8, wide < (i8::MIN as i64) || wide > (i8::MAX as i64))
+    }
+
+    /// `self - rhs`, or `None` when the difference overflows `i8`.
+    fn checked_sub(self, rhs: i8) -> Option[i8] {
+        let (difference, over) = self.overflowing_sub(rhs);
+        if over { Option::None } else { Option::Some.(difference) }
+    }
+
+    /// `self - rhs`, or the nearer bound when it would be outside them.
+    fn saturating_sub(self, rhs: i8) -> i8 {
+        let (difference, over) = self.overflowing_sub(rhs);
+        if !over { difference } else if rhs >= 0i8 { i8::MIN } else { i8::MAX }
+    }
+
+    /// `self * rhs`, wrapped as `*` wraps, and whether the product overflowed `i8`.
+    fn overflowing_mul(self, rhs: i8) -> (i8, bool) {
+        let wide = (self as i64) * (rhs as i64);
+        (wide as i8, wide < (i8::MIN as i64) || wide > (i8::MAX as i64))
+    }
+
+    /// `self * rhs`, or `None` when the product overflows `i8`.
+    fn checked_mul(self, rhs: i8) -> Option[i8] {
+        let (product, over) = self.overflowing_mul(rhs);
+        if over { Option::None } else { Option::Some.(product) }
+    }
+
+    /// `self * rhs`, or the nearer bound when it would be outside them.
+    fn saturating_mul(self, rhs: i8) -> i8 {
+        let (product, over) = self.overflowing_mul(rhs);
+        if !over { product } else if (self < 0i8) != (rhs < 0i8) { i8::MIN } else { i8::MAX }
+    }
+
+    /// The number of one bits in `self`, in two's complement.
+    fn count_ones(self) -> u32 {
+        builtin::count_ones(self)
+    }
+
+    /// The number of zero bits above the highest one bit of `self`: `i8::BITS` for 0.
+    fn leading_zeros(self) -> u32 {
+        builtin::leading_zeros(self)
+    }
+
+    /// The number of zero bits below the lowest one bit of `self`: `i8::BITS` for 0.
+    fn trailing_zeros(self) -> u32 {
+        builtin::trailing_zeros(self)
+    }
+
+    /// `self`'s bits rotated `n` places toward the high end, those shifted out coming back in at the low end. `n` counts modulo `i8::BITS`.
+    fn rotate_left(self, n: u32) -> i8 {
+        (self as u8).rotate_left(n) as i8
+    }
+
+    /// `self`'s bits rotated `n` places toward the low end, those shifted out coming back in at the high end. `n` counts modulo `i8::BITS`.
+    fn rotate_right(self, n: u32) -> i8 {
+        (self as u8).rotate_right(n) as i8
+    }
 }
 
 impl i16 {
@@ -40,6 +131,85 @@ impl i16 {
     const MAX: i16 = 32767;
     /// The width of `i16` in bits.
     const BITS: u32 = 16;
+
+    /// `self + rhs`, wrapped as `+` wraps, and whether the sum overflowed `i16`.
+    fn overflowing_add(self, rhs: i16) -> (i16, bool) {
+        let wide = (self as i64) + (rhs as i64);
+        (wide as i16, wide < (i16::MIN as i64) || wide > (i16::MAX as i64))
+    }
+
+    /// `self + rhs`, or `None` when the sum overflows `i16`.
+    fn checked_add(self, rhs: i16) -> Option[i16] {
+        let (sum, over) = self.overflowing_add(rhs);
+        if over { Option::None } else { Option::Some.(sum) }
+    }
+
+    /// `self + rhs`, or the nearer bound when it would be outside them.
+    fn saturating_add(self, rhs: i16) -> i16 {
+        let (sum, over) = self.overflowing_add(rhs);
+        if !over { sum } else if rhs < 0i16 { i16::MIN } else { i16::MAX }
+    }
+
+    /// `self - rhs`, wrapped as `-` wraps, and whether the difference overflowed `i16`.
+    fn overflowing_sub(self, rhs: i16) -> (i16, bool) {
+        let wide = (self as i64) - (rhs as i64);
+        (wide as i16, wide < (i16::MIN as i64) || wide > (i16::MAX as i64))
+    }
+
+    /// `self - rhs`, or `None` when the difference overflows `i16`.
+    fn checked_sub(self, rhs: i16) -> Option[i16] {
+        let (difference, over) = self.overflowing_sub(rhs);
+        if over { Option::None } else { Option::Some.(difference) }
+    }
+
+    /// `self - rhs`, or the nearer bound when it would be outside them.
+    fn saturating_sub(self, rhs: i16) -> i16 {
+        let (difference, over) = self.overflowing_sub(rhs);
+        if !over { difference } else if rhs >= 0i16 { i16::MIN } else { i16::MAX }
+    }
+
+    /// `self * rhs`, wrapped as `*` wraps, and whether the product overflowed `i16`.
+    fn overflowing_mul(self, rhs: i16) -> (i16, bool) {
+        let wide = (self as i64) * (rhs as i64);
+        (wide as i16, wide < (i16::MIN as i64) || wide > (i16::MAX as i64))
+    }
+
+    /// `self * rhs`, or `None` when the product overflows `i16`.
+    fn checked_mul(self, rhs: i16) -> Option[i16] {
+        let (product, over) = self.overflowing_mul(rhs);
+        if over { Option::None } else { Option::Some.(product) }
+    }
+
+    /// `self * rhs`, or the nearer bound when it would be outside them.
+    fn saturating_mul(self, rhs: i16) -> i16 {
+        let (product, over) = self.overflowing_mul(rhs);
+        if !over { product } else if (self < 0i16) != (rhs < 0i16) { i16::MIN } else { i16::MAX }
+    }
+
+    /// The number of one bits in `self`, in two's complement.
+    fn count_ones(self) -> u32 {
+        builtin::count_ones(self)
+    }
+
+    /// The number of zero bits above the highest one bit of `self`: `i16::BITS` for 0.
+    fn leading_zeros(self) -> u32 {
+        builtin::leading_zeros(self)
+    }
+
+    /// The number of zero bits below the lowest one bit of `self`: `i16::BITS` for 0.
+    fn trailing_zeros(self) -> u32 {
+        builtin::trailing_zeros(self)
+    }
+
+    /// `self`'s bits rotated `n` places toward the high end, those shifted out coming back in at the low end. `n` counts modulo `i16::BITS`.
+    fn rotate_left(self, n: u32) -> i16 {
+        (self as u16).rotate_left(n) as i16
+    }
+
+    /// `self`'s bits rotated `n` places toward the low end, those shifted out coming back in at the high end. `n` counts modulo `i16::BITS`.
+    fn rotate_right(self, n: u32) -> i16 {
+        (self as u16).rotate_right(n) as i16
+    }
 }
 
 impl i32 {
@@ -49,6 +219,85 @@ impl i32 {
     const MAX: i32 = 2147483647;
     /// The width of `i32` in bits.
     const BITS: u32 = 32;
+
+    /// `self + rhs`, wrapped as `+` wraps, and whether the sum overflowed `i32`.
+    fn overflowing_add(self, rhs: i32) -> (i32, bool) {
+        let wide = (self as i64) + (rhs as i64);
+        (wide as i32, wide < (i32::MIN as i64) || wide > (i32::MAX as i64))
+    }
+
+    /// `self + rhs`, or `None` when the sum overflows `i32`.
+    fn checked_add(self, rhs: i32) -> Option[i32] {
+        let (sum, over) = self.overflowing_add(rhs);
+        if over { Option::None } else { Option::Some.(sum) }
+    }
+
+    /// `self + rhs`, or the nearer bound when it would be outside them.
+    fn saturating_add(self, rhs: i32) -> i32 {
+        let (sum, over) = self.overflowing_add(rhs);
+        if !over { sum } else if rhs < 0i32 { i32::MIN } else { i32::MAX }
+    }
+
+    /// `self - rhs`, wrapped as `-` wraps, and whether the difference overflowed `i32`.
+    fn overflowing_sub(self, rhs: i32) -> (i32, bool) {
+        let wide = (self as i64) - (rhs as i64);
+        (wide as i32, wide < (i32::MIN as i64) || wide > (i32::MAX as i64))
+    }
+
+    /// `self - rhs`, or `None` when the difference overflows `i32`.
+    fn checked_sub(self, rhs: i32) -> Option[i32] {
+        let (difference, over) = self.overflowing_sub(rhs);
+        if over { Option::None } else { Option::Some.(difference) }
+    }
+
+    /// `self - rhs`, or the nearer bound when it would be outside them.
+    fn saturating_sub(self, rhs: i32) -> i32 {
+        let (difference, over) = self.overflowing_sub(rhs);
+        if !over { difference } else if rhs >= 0i32 { i32::MIN } else { i32::MAX }
+    }
+
+    /// `self * rhs`, wrapped as `*` wraps, and whether the product overflowed `i32`.
+    fn overflowing_mul(self, rhs: i32) -> (i32, bool) {
+        let wide = (self as i64) * (rhs as i64);
+        (wide as i32, wide < (i32::MIN as i64) || wide > (i32::MAX as i64))
+    }
+
+    /// `self * rhs`, or `None` when the product overflows `i32`.
+    fn checked_mul(self, rhs: i32) -> Option[i32] {
+        let (product, over) = self.overflowing_mul(rhs);
+        if over { Option::None } else { Option::Some.(product) }
+    }
+
+    /// `self * rhs`, or the nearer bound when it would be outside them.
+    fn saturating_mul(self, rhs: i32) -> i32 {
+        let (product, over) = self.overflowing_mul(rhs);
+        if !over { product } else if (self < 0i32) != (rhs < 0i32) { i32::MIN } else { i32::MAX }
+    }
+
+    /// The number of one bits in `self`, in two's complement.
+    fn count_ones(self) -> u32 {
+        builtin::count_ones(self)
+    }
+
+    /// The number of zero bits above the highest one bit of `self`: `i32::BITS` for 0.
+    fn leading_zeros(self) -> u32 {
+        builtin::leading_zeros(self)
+    }
+
+    /// The number of zero bits below the lowest one bit of `self`: `i32::BITS` for 0.
+    fn trailing_zeros(self) -> u32 {
+        builtin::trailing_zeros(self)
+    }
+
+    /// `self`'s bits rotated `n` places toward the high end, those shifted out coming back in at the low end. `n` counts modulo `i32::BITS`.
+    fn rotate_left(self, n: u32) -> i32 {
+        (self as u32).rotate_left(n) as i32
+    }
+
+    /// `self`'s bits rotated `n` places toward the low end, those shifted out coming back in at the high end. `n` counts modulo `i32::BITS`.
+    fn rotate_right(self, n: u32) -> i32 {
+        (self as u32).rotate_right(n) as i32
+    }
 }
 
 impl i64 {
@@ -58,6 +307,92 @@ impl i64 {
     const MAX: i64 = 9223372036854775807;
     /// The width of `i64` in bits.
     const BITS: u32 = 64;
+
+    /// `self + rhs`, wrapped as `+` wraps, and whether the sum overflowed `i64`.
+    fn overflowing_add(self, rhs: i64) -> (i64, bool) {
+        let sum = self + rhs;
+        // The sum overflowed when it has the sign of neither operand.
+        (sum, ((self ^ sum) & (rhs ^ sum)) < 0i64)
+    }
+
+    /// `self + rhs`, or `None` when the sum overflows `i64`.
+    fn checked_add(self, rhs: i64) -> Option[i64] {
+        let (sum, over) = self.overflowing_add(rhs);
+        if over { Option::None } else { Option::Some.(sum) }
+    }
+
+    /// `self + rhs`, or the nearer bound when it would be outside them.
+    fn saturating_add(self, rhs: i64) -> i64 {
+        let (sum, over) = self.overflowing_add(rhs);
+        if !over { sum } else if rhs < 0i64 { i64::MIN } else { i64::MAX }
+    }
+
+    /// `self - rhs`, wrapped as `-` wraps, and whether the difference overflowed `i64`.
+    fn overflowing_sub(self, rhs: i64) -> (i64, bool) {
+        let difference = self - rhs;
+        // The difference overflowed when the operands' signs differ and it has `rhs`'s.
+        (difference, ((self ^ rhs) & (self ^ difference)) < 0i64)
+    }
+
+    /// `self - rhs`, or `None` when the difference overflows `i64`.
+    fn checked_sub(self, rhs: i64) -> Option[i64] {
+        let (difference, over) = self.overflowing_sub(rhs);
+        if over { Option::None } else { Option::Some.(difference) }
+    }
+
+    /// `self - rhs`, or the nearer bound when it would be outside them.
+    fn saturating_sub(self, rhs: i64) -> i64 {
+        let (difference, over) = self.overflowing_sub(rhs);
+        if !over { difference } else if rhs >= 0i64 { i64::MIN } else { i64::MAX }
+    }
+
+    /// `self * rhs`, wrapped as `*` wraps, and whether the product overflowed `i64`.
+    fn overflowing_mul(self, rhs: i64) -> (i64, bool) {
+        // The product of the magnitudes, which fits when it is at most 2^63 - 1, or 2^63 for
+        // a negative product.
+        let a = if self < 0i64 { 0u64 - (self as u64) } else { self as u64 };
+        let b = if rhs < 0i64 { 0u64 - (rhs as u64) } else { rhs as u64 };
+        let (magnitude, over) = a.overflowing_mul(b);
+        let limit = if (self < 0i64) != (rhs < 0i64) { 9223372036854775808u64 } else { 9223372036854775807u64 };
+        (self * rhs, over || magnitude > limit)
+    }
+
+    /// `self * rhs`, or `None` when the product overflows `i64`.
+    fn checked_mul(self, rhs: i64) -> Option[i64] {
+        let (product, over) = self.overflowing_mul(rhs);
+        if over { Option::None } else { Option::Some.(product) }
+    }
+
+    /// `self * rhs`, or the nearer bound when it would be outside them.
+    fn saturating_mul(self, rhs: i64) -> i64 {
+        let (product, over) = self.overflowing_mul(rhs);
+        if !over { product } else if (self < 0i64) != (rhs < 0i64) { i64::MIN } else { i64::MAX }
+    }
+
+    /// The number of one bits in `self`, in two's complement.
+    fn count_ones(self) -> u32 {
+        builtin::count_ones(self)
+    }
+
+    /// The number of zero bits above the highest one bit of `self`: `i64::BITS` for 0.
+    fn leading_zeros(self) -> u32 {
+        builtin::leading_zeros(self)
+    }
+
+    /// The number of zero bits below the lowest one bit of `self`: `i64::BITS` for 0.
+    fn trailing_zeros(self) -> u32 {
+        builtin::trailing_zeros(self)
+    }
+
+    /// `self`'s bits rotated `n` places toward the high end, those shifted out coming back in at the low end. `n` counts modulo `i64::BITS`.
+    fn rotate_left(self, n: u32) -> i64 {
+        (self as u64).rotate_left(n) as i64
+    }
+
+    /// `self`'s bits rotated `n` places toward the low end, those shifted out coming back in at the high end. `n` counts modulo `i64::BITS`.
+    fn rotate_right(self, n: u32) -> i64 {
+        (self as u64).rotate_right(n) as i64
+    }
 }
 
 impl isize {
@@ -67,6 +402,87 @@ impl isize {
     const MAX: isize = (usize::MAX >> 1usize) as isize;
     /// The width of `isize` in bits.
     const BITS: u32 = usize::BITS;
+
+    /// `self + rhs`, wrapped as `+` wraps, and whether the sum overflowed `isize`.
+    fn overflowing_add(self, rhs: isize) -> (isize, bool) {
+        let sum = self + rhs;
+        // The sum overflowed when it has the sign of neither operand.
+        (sum, ((self ^ sum) & (rhs ^ sum)) < 0isize)
+    }
+
+    /// `self + rhs`, or `None` when the sum overflows `isize`.
+    fn checked_add(self, rhs: isize) -> Option[isize] {
+        let (sum, over) = self.overflowing_add(rhs);
+        if over { Option::None } else { Option::Some.(sum) }
+    }
+
+    /// `self + rhs`, or the nearer bound when it would be outside them.
+    fn saturating_add(self, rhs: isize) -> isize {
+        let (sum, over) = self.overflowing_add(rhs);
+        if !over { sum } else if rhs < 0isize { isize::MIN } else { isize::MAX }
+    }
+
+    /// `self - rhs`, wrapped as `-` wraps, and whether the difference overflowed `isize`.
+    fn overflowing_sub(self, rhs: isize) -> (isize, bool) {
+        let difference = self - rhs;
+        // The difference overflowed when the operands' signs differ and it has `rhs`'s.
+        (difference, ((self ^ rhs) & (self ^ difference)) < 0isize)
+    }
+
+    /// `self - rhs`, or `None` when the difference overflows `isize`.
+    fn checked_sub(self, rhs: isize) -> Option[isize] {
+        let (difference, over) = self.overflowing_sub(rhs);
+        if over { Option::None } else { Option::Some.(difference) }
+    }
+
+    /// `self - rhs`, or the nearer bound when it would be outside them.
+    fn saturating_sub(self, rhs: isize) -> isize {
+        let (difference, over) = self.overflowing_sub(rhs);
+        if !over { difference } else if rhs >= 0isize { isize::MIN } else { isize::MAX }
+    }
+
+    /// `self * rhs`, wrapped as `*` wraps, and whether the product overflowed `isize`.
+    fn overflowing_mul(self, rhs: isize) -> (isize, bool) {
+        let (wide, over) = (self as i64).overflowing_mul(rhs as i64);
+        (self * rhs, over || wide < (isize::MIN as i64) || wide > (isize::MAX as i64))
+    }
+
+    /// `self * rhs`, or `None` when the product overflows `isize`.
+    fn checked_mul(self, rhs: isize) -> Option[isize] {
+        let (product, over) = self.overflowing_mul(rhs);
+        if over { Option::None } else { Option::Some.(product) }
+    }
+
+    /// `self * rhs`, or the nearer bound when it would be outside them.
+    fn saturating_mul(self, rhs: isize) -> isize {
+        let (product, over) = self.overflowing_mul(rhs);
+        if !over { product } else if (self < 0isize) != (rhs < 0isize) { isize::MIN } else { isize::MAX }
+    }
+
+    /// The number of one bits in `self`, in two's complement.
+    fn count_ones(self) -> u32 {
+        builtin::count_ones(self)
+    }
+
+    /// The number of zero bits above the highest one bit of `self`: `isize::BITS` for 0.
+    fn leading_zeros(self) -> u32 {
+        builtin::leading_zeros(self)
+    }
+
+    /// The number of zero bits below the lowest one bit of `self`: `isize::BITS` for 0.
+    fn trailing_zeros(self) -> u32 {
+        builtin::trailing_zeros(self)
+    }
+
+    /// `self`'s bits rotated `n` places toward the high end, those shifted out coming back in at the low end. `n` counts modulo `isize::BITS`.
+    fn rotate_left(self, n: u32) -> isize {
+        (self as usize).rotate_left(n) as isize
+    }
+
+    /// `self`'s bits rotated `n` places toward the low end, those shifted out coming back in at the high end. `n` counts modulo `isize::BITS`.
+    fn rotate_right(self, n: u32) -> isize {
+        (self as usize).rotate_right(n) as isize
+    }
 }
 
 impl u8 {
@@ -76,6 +492,88 @@ impl u8 {
     const MAX: u8 = 0xff;
     /// The width of `u8` in bits.
     const BITS: u32 = 8;
+
+    /// `self + rhs`, wrapped as `+` wraps, and whether the sum overflowed `u8`.
+    fn overflowing_add(self, rhs: u8) -> (u8, bool) {
+        let sum = self + rhs;
+        (sum, sum < self)
+    }
+
+    /// `self + rhs`, or `None` when the sum overflows `u8`.
+    fn checked_add(self, rhs: u8) -> Option[u8] {
+        let (sum, over) = self.overflowing_add(rhs);
+        if over { Option::None } else { Option::Some.(sum) }
+    }
+
+    /// `self + rhs`, or `u8::MAX` when it would be above.
+    fn saturating_add(self, rhs: u8) -> u8 {
+        let (sum, over) = self.overflowing_add(rhs);
+        if over { u8::MAX } else { sum }
+    }
+
+    /// `self - rhs`, wrapped as `-` wraps, and whether the difference overflowed `u8`.
+    fn overflowing_sub(self, rhs: u8) -> (u8, bool) {
+        (self - rhs, self < rhs)
+    }
+
+    /// `self - rhs`, or `None` when the difference overflows `u8`.
+    fn checked_sub(self, rhs: u8) -> Option[u8] {
+        let (difference, over) = self.overflowing_sub(rhs);
+        if over { Option::None } else { Option::Some.(difference) }
+    }
+
+    /// `self - rhs`, or `u8::MIN` when it would be below.
+    fn saturating_sub(self, rhs: u8) -> u8 {
+        let (difference, over) = self.overflowing_sub(rhs);
+        if over { u8::MIN } else { difference }
+    }
+
+    /// `self * rhs`, wrapped as `*` wraps, and whether the product overflowed `u8`.
+    fn overflowing_mul(self, rhs: u8) -> (u8, bool) {
+        let wide = (self as u64) * (rhs as u64);
+        (wide as u8, wide > (u8::MAX as u64))
+    }
+
+    /// `self * rhs`, or `None` when the product overflows `u8`.
+    fn checked_mul(self, rhs: u8) -> Option[u8] {
+        let (product, over) = self.overflowing_mul(rhs);
+        if over { Option::None } else { Option::Some.(product) }
+    }
+
+    /// `self * rhs`, or `u8::MAX` when it would be above.
+    fn saturating_mul(self, rhs: u8) -> u8 {
+        let (product, over) = self.overflowing_mul(rhs);
+        if over { u8::MAX } else { product }
+    }
+
+    /// The number of one bits in `self`.
+    fn count_ones(self) -> u32 {
+        builtin::count_ones(self)
+    }
+
+    /// The number of zero bits above the highest one bit of `self`: `u8::BITS` for 0.
+    fn leading_zeros(self) -> u32 {
+        builtin::leading_zeros(self)
+    }
+
+    /// The number of zero bits below the lowest one bit of `self`: `u8::BITS` for 0.
+    fn trailing_zeros(self) -> u32 {
+        builtin::trailing_zeros(self)
+    }
+
+    /// `self`'s bits rotated `n` places toward the high end, those shifted out coming back in at
+    /// the low end. `n` counts modulo `u8::BITS`.
+    fn rotate_left(self, n: u32) -> u8 {
+        let k = n & (u8::BITS - 1u32);
+        (self << (k as u8)) | (self >> (((u8::BITS - k) & (u8::BITS - 1u32)) as u8))
+    }
+
+    /// `self`'s bits rotated `n` places toward the low end, those shifted out coming back in at
+    /// the high end. `n` counts modulo `u8::BITS`.
+    fn rotate_right(self, n: u32) -> u8 {
+        let k = n & (u8::BITS - 1u32);
+        (self >> (k as u8)) | (self << (((u8::BITS - k) & (u8::BITS - 1u32)) as u8))
+    }
 }
 
 impl u16 {
@@ -85,6 +583,88 @@ impl u16 {
     const MAX: u16 = 0xffff;
     /// The width of `u16` in bits.
     const BITS: u32 = 16;
+
+    /// `self + rhs`, wrapped as `+` wraps, and whether the sum overflowed `u16`.
+    fn overflowing_add(self, rhs: u16) -> (u16, bool) {
+        let sum = self + rhs;
+        (sum, sum < self)
+    }
+
+    /// `self + rhs`, or `None` when the sum overflows `u16`.
+    fn checked_add(self, rhs: u16) -> Option[u16] {
+        let (sum, over) = self.overflowing_add(rhs);
+        if over { Option::None } else { Option::Some.(sum) }
+    }
+
+    /// `self + rhs`, or `u16::MAX` when it would be above.
+    fn saturating_add(self, rhs: u16) -> u16 {
+        let (sum, over) = self.overflowing_add(rhs);
+        if over { u16::MAX } else { sum }
+    }
+
+    /// `self - rhs`, wrapped as `-` wraps, and whether the difference overflowed `u16`.
+    fn overflowing_sub(self, rhs: u16) -> (u16, bool) {
+        (self - rhs, self < rhs)
+    }
+
+    /// `self - rhs`, or `None` when the difference overflows `u16`.
+    fn checked_sub(self, rhs: u16) -> Option[u16] {
+        let (difference, over) = self.overflowing_sub(rhs);
+        if over { Option::None } else { Option::Some.(difference) }
+    }
+
+    /// `self - rhs`, or `u16::MIN` when it would be below.
+    fn saturating_sub(self, rhs: u16) -> u16 {
+        let (difference, over) = self.overflowing_sub(rhs);
+        if over { u16::MIN } else { difference }
+    }
+
+    /// `self * rhs`, wrapped as `*` wraps, and whether the product overflowed `u16`.
+    fn overflowing_mul(self, rhs: u16) -> (u16, bool) {
+        let wide = (self as u64) * (rhs as u64);
+        (wide as u16, wide > (u16::MAX as u64))
+    }
+
+    /// `self * rhs`, or `None` when the product overflows `u16`.
+    fn checked_mul(self, rhs: u16) -> Option[u16] {
+        let (product, over) = self.overflowing_mul(rhs);
+        if over { Option::None } else { Option::Some.(product) }
+    }
+
+    /// `self * rhs`, or `u16::MAX` when it would be above.
+    fn saturating_mul(self, rhs: u16) -> u16 {
+        let (product, over) = self.overflowing_mul(rhs);
+        if over { u16::MAX } else { product }
+    }
+
+    /// The number of one bits in `self`.
+    fn count_ones(self) -> u32 {
+        builtin::count_ones(self)
+    }
+
+    /// The number of zero bits above the highest one bit of `self`: `u16::BITS` for 0.
+    fn leading_zeros(self) -> u32 {
+        builtin::leading_zeros(self)
+    }
+
+    /// The number of zero bits below the lowest one bit of `self`: `u16::BITS` for 0.
+    fn trailing_zeros(self) -> u32 {
+        builtin::trailing_zeros(self)
+    }
+
+    /// `self`'s bits rotated `n` places toward the high end, those shifted out coming back in at
+    /// the low end. `n` counts modulo `u16::BITS`.
+    fn rotate_left(self, n: u32) -> u16 {
+        let k = n & (u16::BITS - 1u32);
+        (self << (k as u16)) | (self >> (((u16::BITS - k) & (u16::BITS - 1u32)) as u16))
+    }
+
+    /// `self`'s bits rotated `n` places toward the low end, those shifted out coming back in at
+    /// the high end. `n` counts modulo `u16::BITS`.
+    fn rotate_right(self, n: u32) -> u16 {
+        let k = n & (u16::BITS - 1u32);
+        (self >> (k as u16)) | (self << (((u16::BITS - k) & (u16::BITS - 1u32)) as u16))
+    }
 }
 
 impl u32 {
@@ -94,6 +674,88 @@ impl u32 {
     const MAX: u32 = 0xffff_ffff;
     /// The width of `u32` in bits.
     const BITS: u32 = 32;
+
+    /// `self + rhs`, wrapped as `+` wraps, and whether the sum overflowed `u32`.
+    fn overflowing_add(self, rhs: u32) -> (u32, bool) {
+        let sum = self + rhs;
+        (sum, sum < self)
+    }
+
+    /// `self + rhs`, or `None` when the sum overflows `u32`.
+    fn checked_add(self, rhs: u32) -> Option[u32] {
+        let (sum, over) = self.overflowing_add(rhs);
+        if over { Option::None } else { Option::Some.(sum) }
+    }
+
+    /// `self + rhs`, or `u32::MAX` when it would be above.
+    fn saturating_add(self, rhs: u32) -> u32 {
+        let (sum, over) = self.overflowing_add(rhs);
+        if over { u32::MAX } else { sum }
+    }
+
+    /// `self - rhs`, wrapped as `-` wraps, and whether the difference overflowed `u32`.
+    fn overflowing_sub(self, rhs: u32) -> (u32, bool) {
+        (self - rhs, self < rhs)
+    }
+
+    /// `self - rhs`, or `None` when the difference overflows `u32`.
+    fn checked_sub(self, rhs: u32) -> Option[u32] {
+        let (difference, over) = self.overflowing_sub(rhs);
+        if over { Option::None } else { Option::Some.(difference) }
+    }
+
+    /// `self - rhs`, or `u32::MIN` when it would be below.
+    fn saturating_sub(self, rhs: u32) -> u32 {
+        let (difference, over) = self.overflowing_sub(rhs);
+        if over { u32::MIN } else { difference }
+    }
+
+    /// `self * rhs`, wrapped as `*` wraps, and whether the product overflowed `u32`.
+    fn overflowing_mul(self, rhs: u32) -> (u32, bool) {
+        let wide = (self as u64) * (rhs as u64);
+        (wide as u32, wide > (u32::MAX as u64))
+    }
+
+    /// `self * rhs`, or `None` when the product overflows `u32`.
+    fn checked_mul(self, rhs: u32) -> Option[u32] {
+        let (product, over) = self.overflowing_mul(rhs);
+        if over { Option::None } else { Option::Some.(product) }
+    }
+
+    /// `self * rhs`, or `u32::MAX` when it would be above.
+    fn saturating_mul(self, rhs: u32) -> u32 {
+        let (product, over) = self.overflowing_mul(rhs);
+        if over { u32::MAX } else { product }
+    }
+
+    /// The number of one bits in `self`.
+    fn count_ones(self) -> u32 {
+        builtin::count_ones(self)
+    }
+
+    /// The number of zero bits above the highest one bit of `self`: `u32::BITS` for 0.
+    fn leading_zeros(self) -> u32 {
+        builtin::leading_zeros(self)
+    }
+
+    /// The number of zero bits below the lowest one bit of `self`: `u32::BITS` for 0.
+    fn trailing_zeros(self) -> u32 {
+        builtin::trailing_zeros(self)
+    }
+
+    /// `self`'s bits rotated `n` places toward the high end, those shifted out coming back in at
+    /// the low end. `n` counts modulo `u32::BITS`.
+    fn rotate_left(self, n: u32) -> u32 {
+        let k = n & (u32::BITS - 1u32);
+        (self << (k as u32)) | (self >> (((u32::BITS - k) & (u32::BITS - 1u32)) as u32))
+    }
+
+    /// `self`'s bits rotated `n` places toward the low end, those shifted out coming back in at
+    /// the high end. `n` counts modulo `u32::BITS`.
+    fn rotate_right(self, n: u32) -> u32 {
+        let k = n & (u32::BITS - 1u32);
+        (self >> (k as u32)) | (self << (((u32::BITS - k) & (u32::BITS - 1u32)) as u32))
+    }
 }
 
 impl u64 {
@@ -103,6 +765,105 @@ impl u64 {
     const MAX: u64 = 0xffff_ffff_ffff_ffff;
     /// The width of `u64` in bits.
     const BITS: u32 = 64;
+
+    /// `self + rhs`, wrapped as `+` wraps, and whether the sum overflowed `u64`.
+    fn overflowing_add(self, rhs: u64) -> (u64, bool) {
+        let sum = self + rhs;
+        (sum, sum < self)
+    }
+
+    /// `self + rhs`, or `None` when the sum overflows `u64`.
+    fn checked_add(self, rhs: u64) -> Option[u64] {
+        let (sum, over) = self.overflowing_add(rhs);
+        if over { Option::None } else { Option::Some.(sum) }
+    }
+
+    /// `self + rhs`, or `u64::MAX` when it would be above.
+    fn saturating_add(self, rhs: u64) -> u64 {
+        let (sum, over) = self.overflowing_add(rhs);
+        if over { u64::MAX } else { sum }
+    }
+
+    /// `self - rhs`, wrapped as `-` wraps, and whether the difference overflowed `u64`.
+    fn overflowing_sub(self, rhs: u64) -> (u64, bool) {
+        (self - rhs, self < rhs)
+    }
+
+    /// `self - rhs`, or `None` when the difference overflows `u64`.
+    fn checked_sub(self, rhs: u64) -> Option[u64] {
+        let (difference, over) = self.overflowing_sub(rhs);
+        if over { Option::None } else { Option::Some.(difference) }
+    }
+
+    /// `self - rhs`, or `u64::MIN` when it would be below.
+    fn saturating_sub(self, rhs: u64) -> u64 {
+        let (difference, over) = self.overflowing_sub(rhs);
+        if over { u64::MIN } else { difference }
+    }
+
+    /// `self * rhs`, wrapped as `*` wraps, and whether the product overflowed `u64`.
+    fn overflowing_mul(self, rhs: u64) -> (u64, bool) {
+        // Each operand in 32-bit halves: the product overflows when both high halves are
+        // nonzero, or the one cross product does not fit in 32 bits, or adding it, shifted,
+        // to the product of the low halves carries.
+        let product = self * rhs;
+        let high_a = self >> 32u64;
+        let high_b = rhs >> 32u64;
+        if high_a == 0u64 && high_b == 0u64 {
+            return (product, false);
+        }
+        if high_a != 0u64 && high_b != 0u64 {
+            return (product, true);
+        }
+        let low = 4294967295u64;
+        let cross = high_a * (rhs & low) + (self & low) * high_b;
+        if cross >> 32u64 != 0u64 {
+            return (product, true);
+        }
+        let bottom = (self & low) * (rhs & low);
+        (product, bottom + (cross << 32u64) < bottom)
+    }
+
+    /// `self * rhs`, or `None` when the product overflows `u64`.
+    fn checked_mul(self, rhs: u64) -> Option[u64] {
+        let (product, over) = self.overflowing_mul(rhs);
+        if over { Option::None } else { Option::Some.(product) }
+    }
+
+    /// `self * rhs`, or `u64::MAX` when it would be above.
+    fn saturating_mul(self, rhs: u64) -> u64 {
+        let (product, over) = self.overflowing_mul(rhs);
+        if over { u64::MAX } else { product }
+    }
+
+    /// The number of one bits in `self`.
+    fn count_ones(self) -> u32 {
+        builtin::count_ones(self)
+    }
+
+    /// The number of zero bits above the highest one bit of `self`: `u64::BITS` for 0.
+    fn leading_zeros(self) -> u32 {
+        builtin::leading_zeros(self)
+    }
+
+    /// The number of zero bits below the lowest one bit of `self`: `u64::BITS` for 0.
+    fn trailing_zeros(self) -> u32 {
+        builtin::trailing_zeros(self)
+    }
+
+    /// `self`'s bits rotated `n` places toward the high end, those shifted out coming back in at
+    /// the low end. `n` counts modulo `u64::BITS`.
+    fn rotate_left(self, n: u32) -> u64 {
+        let k = n & (u64::BITS - 1u32);
+        (self << (k as u64)) | (self >> (((u64::BITS - k) & (u64::BITS - 1u32)) as u64))
+    }
+
+    /// `self`'s bits rotated `n` places toward the low end, those shifted out coming back in at
+    /// the high end. `n` counts modulo `u64::BITS`.
+    fn rotate_right(self, n: u32) -> u64 {
+        let k = n & (u64::BITS - 1u32);
+        (self >> (k as u64)) | (self << (((u64::BITS - k) & (u64::BITS - 1u32)) as u64))
+    }
 }
 
 impl usize {
@@ -113,6 +874,88 @@ impl usize {
     /// The width of `usize` in bits, the target's pointer width.
     /// 64 when the bits above the low 32 are set, else 32.
     const BITS: u32 = 32 + 32 * (((usize::MAX >> 31usize >> 1usize) & 1usize) as u32);
+
+    /// `self + rhs`, wrapped as `+` wraps, and whether the sum overflowed `usize`.
+    fn overflowing_add(self, rhs: usize) -> (usize, bool) {
+        let sum = self + rhs;
+        (sum, sum < self)
+    }
+
+    /// `self + rhs`, or `None` when the sum overflows `usize`.
+    fn checked_add(self, rhs: usize) -> Option[usize] {
+        let (sum, over) = self.overflowing_add(rhs);
+        if over { Option::None } else { Option::Some.(sum) }
+    }
+
+    /// `self + rhs`, or `usize::MAX` when it would be above.
+    fn saturating_add(self, rhs: usize) -> usize {
+        let (sum, over) = self.overflowing_add(rhs);
+        if over { usize::MAX } else { sum }
+    }
+
+    /// `self - rhs`, wrapped as `-` wraps, and whether the difference overflowed `usize`.
+    fn overflowing_sub(self, rhs: usize) -> (usize, bool) {
+        (self - rhs, self < rhs)
+    }
+
+    /// `self - rhs`, or `None` when the difference overflows `usize`.
+    fn checked_sub(self, rhs: usize) -> Option[usize] {
+        let (difference, over) = self.overflowing_sub(rhs);
+        if over { Option::None } else { Option::Some.(difference) }
+    }
+
+    /// `self - rhs`, or `usize::MIN` when it would be below.
+    fn saturating_sub(self, rhs: usize) -> usize {
+        let (difference, over) = self.overflowing_sub(rhs);
+        if over { usize::MIN } else { difference }
+    }
+
+    /// `self * rhs`, wrapped as `*` wraps, and whether the product overflowed `usize`.
+    fn overflowing_mul(self, rhs: usize) -> (usize, bool) {
+        let (wide, over) = (self as u64).overflowing_mul(rhs as u64);
+        (self * rhs, over || wide > (usize::MAX as u64))
+    }
+
+    /// `self * rhs`, or `None` when the product overflows `usize`.
+    fn checked_mul(self, rhs: usize) -> Option[usize] {
+        let (product, over) = self.overflowing_mul(rhs);
+        if over { Option::None } else { Option::Some.(product) }
+    }
+
+    /// `self * rhs`, or `usize::MAX` when it would be above.
+    fn saturating_mul(self, rhs: usize) -> usize {
+        let (product, over) = self.overflowing_mul(rhs);
+        if over { usize::MAX } else { product }
+    }
+
+    /// The number of one bits in `self`.
+    fn count_ones(self) -> u32 {
+        builtin::count_ones(self)
+    }
+
+    /// The number of zero bits above the highest one bit of `self`: `usize::BITS` for 0.
+    fn leading_zeros(self) -> u32 {
+        builtin::leading_zeros(self)
+    }
+
+    /// The number of zero bits below the lowest one bit of `self`: `usize::BITS` for 0.
+    fn trailing_zeros(self) -> u32 {
+        builtin::trailing_zeros(self)
+    }
+
+    /// `self`'s bits rotated `n` places toward the high end, those shifted out coming back in at
+    /// the low end. `n` counts modulo `usize::BITS`.
+    fn rotate_left(self, n: u32) -> usize {
+        let k = n & (usize::BITS - 1u32);
+        (self << (k as usize)) | (self >> (((usize::BITS - k) & (usize::BITS - 1u32)) as usize))
+    }
+
+    /// `self`'s bits rotated `n` places toward the low end, those shifted out coming back in at
+    /// the high end. `n` counts modulo `usize::BITS`.
+    fn rotate_right(self, n: u32) -> usize {
+        let k = n & (usize::BITS - 1u32);
+        (self >> (k as usize)) | (self << (((usize::BITS - k) & (usize::BITS - 1u32)) as usize))
+    }
 }
 
 /// The representation of an `f64` alone: a cast from it to a `u64`, or

@@ -810,6 +810,20 @@ v3 = (v2 == -1) ? 0 : (int8_t)(v1 % v2);
 v3 = kur_dec_i8(((uint64_t)(uint8_t)(v1) >> ((uint64_t)(v2) & 7)) | (v1 < 0 && ((uint64_t)(v2) & 7) ? (UINT64_MAX << (8 - ((uint64_t)(v2) & 7))) : 0));
 ```
 
+`core::num` builds the rest of integer arithmetic on these: `overflowing_`, `checked_` and
+`saturating_add`, `_sub` and `_mul`, which detect the overflow the operators wrap through, and
+`rotate_left` and `rotate_right`, written as the shift pair C compilers turn into a rotate. The bit
+counts are instructions of their own, `count_ones`, `leading_zeros` and `trailing_zeros`, which
+`core::num`'s methods of the same names call as builtins: each takes one integer and gives a `u32`,
+the type's width for the zero counts of 0. The C widens the operand from its unsigned N-bit type to
+64 bits and calls `kur_count_ones`, `kur_leading_zeros` or `kur_trailing_zeros`, over GCC's and
+Clang's `__builtin_popcountll`, `__builtin_clzll` and `__builtin_ctzll`, which are undefined for 0,
+so the zero counts test for it:
+
+```c
+v2 = kur_leading_zeros((uint64_t)(uint16_t)(v1), 16);
+```
+
 A division or remainder is never left out as dead (see "The C backend"): its trap happens wherever
 the operation is evaluated, whether or not its result is read.
 

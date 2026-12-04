@@ -24,6 +24,11 @@ EDGE_EMPTIES_TWO_ROOTS = """
           (b () (known &e B) (= %r (const u32 0)) (ret %r)))"""
 
 REJECTED = {
+    # A bit count takes one integer.
+    "bit_count_of_a_float": ("does_apply", """
+        (fun f u32 (f64) (entry ((%x f64)) (= %n (count_ones %x)) (ret %n)))"""),
+    "bit_count_of_two_operands": ("takes_one_operand", """
+        (fun f u32 (u8 u8) (entry ((%x u8) (%y u8)) (= %n (leading_zeros %x %y)) (ret %n)))"""),
     # A block brand parameter cannot rebind `static` or a function brand: the jump would turn a fresh
     # witness into `Brand[static]` or into the caller's brand.
     "block_brand_rebinds_static": ("cannot rebind a function brand", """
@@ -587,6 +592,10 @@ class CoreSoundnessTests(unittest.TestCase):
 
     def test_the_sound_forms_are_accepted(self):
         for source in (
+            # The bit counts of any integer are `u32`s.
+            """(fun f u32 (u8 isize) (entry ((%x u8) (%y isize))
+                 (= %z (copy %x)) (= %a (count_ones %x)) (= %b (leading_zeros %y)) (= %c (trailing_zeros %z))
+                 (= %d (add %a %b)) (= %e (add %d %c)) (ret %e)))""",
             # A trait method with a parameter of its own, called at two types.
             """(trait K (T) (pick R (T R) (forall (R) ())))
                (instance K (u32) (method pick (forall (S) () S (u32 S) (entry ((%x u32) (%r S)) (ret %r)))))

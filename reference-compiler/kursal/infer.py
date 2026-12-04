@@ -50,7 +50,8 @@ POINTER_OPS = {
 }
 POINTER_METHODS = set(POINTER_OPS)
 BUILTIN_ARITY = {"fresh": 0, "static_brand": 0, "sizeof": 0, "alloca": 0, "enum_variant": 1,
-                 "fence": 1, "load_volatile": 1, "store_volatile": 2, "trap": 0}
+                 "fence": 1, "load_volatile": 1, "store_volatile": 2, "trap": 0,
+                 **{name: 1 for name in C.BIT_COUNTS}}
 
 
 ARITH = {"+", "-", "*", "/", "%", "&", "|", "^", "<<", ">>"}
@@ -1541,6 +1542,15 @@ class Infer:
             case "load_volatile" | "store_volatile":
                 pointer, rest = self.expr(expr.args[0]), [self.expr(a) for a in expr.args[1:]]
                 return self.pointer_op(expr, name, pointer, rest)
+            case _ if name in C.BIT_COUNTS:
+                operand, pos = self.expr(expr.args[0]), expr.args[0].pos
+
+                def integer() -> None:
+                    s = self.shape(operand, pos)
+                    if not (isinstance(s, C.Prim) and s.name in INTS):
+                        fail(f"{name} needs an integer", pos)
+                self.later(operand, integer, pos)
+                return C.U32
         fail(f"unknown builtin {name}", expr.pos)
 
     def method_call(self, expr: S.Call, lent_receiver: str) -> C.Type:

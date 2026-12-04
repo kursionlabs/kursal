@@ -21,6 +21,9 @@ INTEGERS = frozenset(WIDTHS) | POINTER_SIZED
 # The range of an integer literal, in bits: its type's width, and 64 bits for `usize` and `isize`.
 LITERAL_BITS = {**WIDTHS, "isize": 64, "usize": 64}
 FLOATS = {"f32", "f64"}
+# The bit counts of an integer, each a `u32`: its one bits, and its zero bits above the highest one bit
+# and below the lowest, which are its width for 0.
+BIT_COUNTS = ("count_ones", "leading_zeros", "trailing_zeros")
 PRIMS = set(INTEGERS) | FLOATS | {"bool"}
 
 # Kinds: a brand, a Copy value type, or any value type.

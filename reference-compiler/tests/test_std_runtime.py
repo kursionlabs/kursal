@@ -1888,6 +1888,74 @@ use std::fmt::Write;
                 if took == 3u32 && past == 0u32 && sum == 1u32 + 2u32 { 0 } else { 1 }
             }''')
 
+    # -------------------------------------------------------------- core::num --
+
+    def test_integer_overflow_and_bit_operations_match_exact_arithmetic(self):
+        """For every integer type and edge values of it (its bounds, 0, +-1, halves), the overflowing,
+        checked and saturating sums, differences and products, the bit counts and the rotations agree
+        with exact arithmetic (pointer-sized types at 64 bits)."""
+        types = {"i8": (8, True), "i16": (16, True), "i32": (32, True), "i64": (64, True), "isize": (64, True),
+                 "u8": (8, False), "u16": (16, False), "u32": (32, False), "u64": (64, False), "usize": (64, False)}
+
+        def literal(t: str, v: int) -> str:
+            bits, signed = types[t]
+            if signed and v == -(1 << (bits - 1)):
+                return f"{t}::MIN"
+            return f"(-{-v}{t})" if v < 0 else f"{v}{t}"
+
+        def wrap(v: int, bits: int, signed: bool) -> int:
+            v &= (1 << bits) - 1
+            return v - (1 << bits) if signed and v >> (bits - 1) else v
+
+        functions, calls, lines = [], [], []
+        for t, (bits, signed) in types.items():
+            low, high = (-(1 << (bits - 1)), (1 << (bits - 1)) - 1) if signed else (0, (1 << bits) - 1)
+            values = sorted({low, low + 1, high, high - 1, 0, 1, 2, high // 2, high // 2 + 1, 3 * high // 4,
+                             *((-1, -2, low // 2) if signed else ())})
+            functions.append(f"""
+            fn arith_{t}(a: {t}, b: {t}) {{
+                let (s, so) = a.overflowing_add(b);
+                let (d, dov) = a.overflowing_sub(b);
+                let (p, po) = a.overflowing_mul(b);
+                let cs = match a.checked_add(b) {{ Some(x) => f"{{x}}", None => f"-" }};
+                let cd = match a.checked_sub(b) {{ Some(x) => f"{{x}}", None => f"-" }};
+                let cp = match a.checked_mul(b) {{ Some(x) => f"{{x}}", None => f"-" }};
+                let (ss, sd, sp) = (a.saturating_add(b), a.saturating_sub(b), a.saturating_mul(b));
+                f"{{s}} {{so}} {{d}} {{dov}} {{p}} {{po}} {{&cs}} {{&cd}} {{&cp}} {{ss}} {{sd}} {{sp}}\\n".write(stdout()).dispose();
+                cs.dispose();
+                cd.dispose();
+                cp.dispose();
+            }}
+            fn bits_{t}(a: {t}, n: u32) {{
+                let (o, l, z) = (a.count_ones(), a.leading_zeros(), a.trailing_zeros());
+                let (rl, rr) = (a.rotate_left(n), a.rotate_right(n));
+                f"{{o}} {{l}} {{z}} {{rl}} {{rr}}\\n".write(stdout()).dispose();
+            }}""")
+            for a in values:
+                for b in values:
+                    calls.append(f"arith_{t}({literal(t, a)}, {literal(t, b)});")
+                    exact = {"+": a + b, "-": a - b, "*": a * b}
+                    fields = []
+                    for op in "+-*":
+                        fields += [str(wrap(exact[op], bits, signed)), str(not low <= exact[op] <= high).lower()]
+                    fields += [str(exact[op]) if low <= exact[op] <= high else "-" for op in "+-*"]
+                    fields += [str(min(max(exact[op], low), high)) for op in "+-*"]
+                    lines.append(" ".join(fields))
+                for n in (0, 1, 3, bits - 1, bits, bits + 5):
+                    calls.append(f"bits_{t}({literal(t, a)}, {n}u32);")
+                    u = a & ((1 << bits) - 1)
+                    k = n % bits
+                    left = ((u << k) | (u >> (bits - k))) & ((1 << bits) - 1)
+                    right = ((u >> k) | (u << (bits - k))) & ((1 << bits) - 1)
+                    lead = bits - u.bit_length()
+                    trail = (u & -u).bit_length() - 1 if u else bits
+                    lines.append(f"{bin(u).count('1')} {lead} {trail} {wrap(left, bits, signed)} {wrap(right, bits, signed)}")
+        source = "use std::fmt::Write;\nuse std::io::stdout;\n" + "\n".join(functions) + \
+            "\nfn main() {\n" + "\n".join("    " + c for c in calls) + "\n}\n"
+        result = self.run_program(source)
+        self.assertEqual(result.returncode, 0, result.stderr[:500])
+        self.assertEqual(result.stdout.splitlines(), lines)
+
     # ------------------------------------------------------- core accessors --
 
     ACCESSORS = '''

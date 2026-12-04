@@ -375,6 +375,8 @@ exposed enum Action {
     CallValue(CallWait['k]),
     Method(MethodWait['k]),
     EnumOperand(Type['k]),
+    // a bit count builtin, and its operand
+    BitCount(Str['k], Type['k]),
     Pointer(PointerWait['k]),
     Placeholder(PlaceholderWait['k]),
 }
@@ -549,7 +551,7 @@ forall 'k.
 fn builtin_arity(&cx: Domain!['k], name: Str['k]) -> Option[usize] {
     if name.is(&cx, "fresh") || name.is(&cx, "static_brand") || name.is(&cx, "sizeof") || name.is(&cx, "alloca") || name.is(&cx, "trap") {
         Option::Some.(0usize)
-    } else if name.is(&cx, "enum_variant") || name.is(&cx, "fence") || name.is(&cx, "load_volatile") {
+    } else if name.is(&cx, "enum_variant") || name.is(&cx, "fence") || name.is(&cx, "load_volatile") || C::is_bit_count(&cx, name) {
         Option::Some.(1usize)
     } else if name.is(&cx, "store_volatile") {
         Option::Some.(2usize)
@@ -1280,6 +1282,15 @@ impl Body['k] {
                 };
                 if !integer {
                     self.fails(&cx, "value patterns need an integer scrutinee", pos);
+                }
+            },
+            BitCount(name, ty) => {
+                let integer = match self.shape(&mut cx, ty, pos) {
+                    Prim(n) => C::is_integer(&cx, n),
+                    _ => false,
+                };
+                if !integer {
+                    self.fail(&cx, f"{name} needs an integer".write(&cx, Buffer!::new()), pos);
                 }
             },
             Pack(p) => {
@@ -3647,6 +3658,11 @@ impl Body['k] {
         } else if name.is(&cx, "fence") {
             let unit = self.check(&mut cx, c.args.at(&cx, 0usize), Option::Some.(C::named(self.library(&mut cx, "Ordering"), ArenaVec::new(&mut cx))));
             C::unit(&mut cx)
+        } else if C::is_bit_count(&cx, name) {
+            let arg = c.args.at(&cx, 0usize);
+            let operand = self.expr(&mut cx, arg);
+            self.later(&mut cx, operand, Action::BitCount.(name, operand), S::expr_pos(arg));
+            C::u32_type(&cx)
         } else {
             let pointer = self.expr(&mut cx, c.args.at(&cx, 0usize));
             let rest: ArenaVec[Type['k], 'k] = ArenaVec::new(&mut cx);
