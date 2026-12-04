@@ -16,6 +16,12 @@ from . import syntax as S
 from .core import LITERAL_BITS
 from .sexpr import ESCAPES, KursError, Position
 
+# The attributes a declaration may carry: each name, with the argument lists it takes. Every one goes
+# before a function with a body.
+ATTRIBUTES: dict[str, tuple[tuple[str, ...], ...]] = {
+    "inline": (("never",),),
+}
+
 KEYWORDS = frozenset(
     "use export module struct tuple enum type fn extern impl trait instance const forall where as exposed unsafe "
     "closure exists foreach of in for while if else match let mut return pack true false self _".split())
@@ -31,7 +37,7 @@ SCAN = re.compile(r"""
  |(?P<INT>(?:0x[0-9a-fA-F_]+|0o[0-7_]+|0b[01_]+|[0-9][0-9_]*)(?:i8|i16|i32|i64|isize|u8|u16|u32|u64|usize)?)
  |(?P<TUPLE_INDEX>\.[0-9]+)
  |(?P<NAME>[^\W\d]\w*(?:!(?!=))?)
- |(?P<OP>\.\.=|\.\{|\.\(|\.\.|::|->|=>|==|!=|<=|>=|<<|>>|\|\||&&|[-+*/%&|^!<>=.,;:()\[\]{}?])
+ |(?P<OP>\#\[|\.\.=|\.\{|\.\(|\.\.|::|->|=>|==|!=|<=|>=|<<|>>|\|\||&&|[-+*/%&|^!<>=.,;:()\[\]{}?])
 """, re.VERBOSE)
 
 
@@ -232,13 +238,49 @@ class Parser:
         return items
 
     def item(self) -> S.Item:
+        attributes = self.attributes()
         if self.k != "forall":
-            return self.item_body()
+            return self.attach(attributes, self.item_body())
         forall = self.forall()
         if self.k in ("use", "export", "const"):
             self.error(self.t[self.i], "`forall` comes before a struct, tuple, enum, type alias, function, impl, trait or instance")
         decl = self.item_body()
         decl.forall = forall
+        return self.attach(attributes, decl)
+
+    def attributes(self) -> list[tuple[Tok, S.Attribute]]:
+        """`("#[" NAME ("(" NAME ("," NAME)* ")")? "]")*`: each attribute, checked against `ATTRIBUTES`,
+        with the token it starts at."""
+        out: list[tuple[Tok, S.Attribute]] = []
+        while self.k == "#[":
+            tok = self.next()
+            name = self.name()
+            args: list[str] = []
+            if self.eat("("):
+                args.append(self.name())
+                while self.eat(","):
+                    args.append(self.name())
+                self.expect(")")
+            self.expect("]")
+            forms = ATTRIBUTES.get(name)
+            if forms is None:
+                self.error(tok, f"unknown attribute `{name}`")
+            if tuple(args) not in forms:
+                written = " or ".join(f"`{attribute_text(S.Attribute(name, form))}`" for form in forms)
+                self.error(tok, f"the attribute `{name}` is written {written}")
+            if any(other.name == name for _, other in out):
+                self.error(tok, f"the attribute `{name}` is written twice")
+            out.append((tok, S.Attribute(name, tuple(args), (tok.line, tok.col))))
+        return out
+
+    def attach[D](self, attributes: list[tuple[Tok, S.Attribute]], decl: D) -> D:
+        """`decl` with `attributes`, each of which goes before a function with a body."""
+        if not attributes:
+            return decl
+        if not isinstance(decl, S.Fn) or decl.body is None:
+            tok, attribute = attributes[0]
+            self.error(tok, f"`{attribute_text(attribute)}` goes before a function with a body")
+        decl.attributes = tuple(attribute for _, attribute in attributes)
         return decl
 
     def brands(self) -> tuple[str, ...]:
@@ -314,10 +356,11 @@ class Parser:
             self.expect("{")
             methods = []
             while self.k != "}":
+                attributes = self.attributes()
                 forall = self.forall() if self.k == "forall" else None
                 method = self.trait_method()
                 method.forall = forall
-                methods.append(method)
+                methods.append(self.attach(attributes, method))
             self.next()
             return S.TraitDecl(name, tuple(methods), None, start)
         if k == "const":
@@ -496,6 +539,7 @@ class Parser:
         decls = []
         while self.k != "}":
             decl: S.Fn | S.Const
+            attributes = self.attributes()
             if self.k == "const":
                 decl = self.const_decl()
             else:
@@ -504,7 +548,7 @@ class Parser:
                     self.error(self.t[self.i], "in an impl, `forall` comes before a method")
                 decl = self.fn_decl()
                 decl.forall = forall
-            decls.append(decl)
+            decls.append(self.attach(attributes, decl))
         self.next()
         return S.Impl(ty, tuple(decls), None, start)
 
@@ -514,10 +558,11 @@ class Parser:
         self.expect("{")
         methods = []
         while self.k != "}":
+            attributes = self.attributes()
             forall = self.forall() if self.k == "forall" else None
             method = self.fn_decl()
             method.forall = forall
-            methods.append(method)
+            methods.append(self.attach(attributes, method))
         self.next()
         return S.InstanceDecl(ty, tuple(methods), None, start)
 
@@ -1124,6 +1169,12 @@ class Parser:
 
     def error(self, tok: Tok, message: str) -> Never:
         raise KursError(f"{self.filename}:{tok.line}:{tok.col}: {message}")
+
+
+def attribute_text(attribute: S.Attribute) -> str:
+    """How `attribute` is written: `#[NAME]` or `#[NAME(ARG, ...)]`."""
+    args = f"({', '.join(attribute.args)})" if attribute.args else ""
+    return f"#[{attribute.name}{args}]"
 
 
 def hex_digits(text: str) -> bool:

@@ -28,6 +28,8 @@ ACCEPTED = (
     "forall Self -> Item. trait Iterate { fn next(&mut self: Self) -> Option[Item]; }",
     "forall Self. trait Show { forall T. fn show(self: Self, t: T) -> u32; }",
     "instance Show[u32] { forall T. fn show(self: u32, t: T) -> u32 { 1u32 } }",
+    "#[inline(never)] forall T. fn f(x: T) -> T { x } impl P { #[inline(never)] fn g(self: P) {} }",
+    "instance Show[u32] { #[inline(never)] fn show(self: u32) -> u32 { 1u32 } }",
     "instance Send[Cell[u32]] { } impl i8 { const MIN: i8 = -128; forall T. fn f(self) {} }",
     "fn f(&mut x: u32, g: fn(&mut _: u32, u8) -> u32, h: closure(&mut it: u32) -> ()) -> exists 'a, 'b. Pair['a, 'b] {"
     " pack 'a, 'b. Pair.(x, x) }",
@@ -59,6 +61,10 @@ ACCEPTED = (
 # alias without `=` or `;` or with brackets after its name, and a keyword used as a name.
 REJECTED = (
     "fn f(x: (u32, u8)) { let p = (foreach f of x { f }); }",
+    "forall T. #[inline(never)] fn f(x: T) {}",
+    "#[inline(never)] struct S { a: u32 }",
+    "forall T. trait Tr { #[inline(never)] fn m(x: T); }",
+    "#[inline(never) fn f() {}",
     "fn f() -> Point { Point { x: 1u32 } }",
     "fn f(x: &mut u32) {}",
     "fn f(g: fn(&mut u32) -> u32) {}",

@@ -484,6 +484,36 @@ def compile_and_run(c_file, out):
 
 
 class LoweringTests(unittest.TestCase):
+    @unittest.skipUnless((LIB / "std" / "kur.toml").exists(), "needs the standard library")
+    def test_a_function_marked_inline_never_keeps_its_own_c_function(self):
+        """At -O3 the C compiler folds a small static function into its caller, and leaves one marked
+        `#[inline(never)]` a function of its own. The argument is known only at run time, so neither
+        call is folded into a constant."""
+        with tempfile.TemporaryDirectory(prefix="kursal-noinline-") as base:
+            directory = Path(base)
+            write(directory, {"lib.kur": """
+use std::process::Args;
+#[inline(never)]
+fn kept(x: u32) -> u32 { x * 3u32 + 1u32 }
+fn folded(x: u32) -> u32 { x * 3u32 + 1u32 }
+fn main(args: Args) -> i32 {
+    let n = args.len() as u32;
+    (kept(n) + folded(n)) as i32
+}
+"""})
+            with (directory / "kur.toml").open("a") as manifest:
+                manifest.write(f'[dependencies.std]\npath="{LIB / "std"}"\n')
+            resolver = resolve(directory)
+            sigs = signatures(resolver)
+            program = lower(resolver, sigs)
+            checker = check_program(program)
+            c_file = directory / "main.c"
+            c_file.write_text(emit_c(program, checker, sigs.name(resolver.packages[0].entry_decl)))
+            self.assertEqual(compile_and_run(c_file, directory / "main"), 8)
+            symbols = subprocess.run(["nm", str(directory / "main")], capture_output=True, text=True, check=True).stdout
+            self.assertIn("4kept", symbols)
+            self.assertNotIn("6folded", symbols)
+
     def test_copy_locals_use_ssa_across_joins_and_back_edges(self):
         with tempfile.TemporaryDirectory(prefix="kursal-ssa-") as base:
             directory = Path(base)

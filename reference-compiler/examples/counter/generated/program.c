@@ -10,6 +10,12 @@
 #ifndef KUR_MUSTTAIL
 #define KUR_MUSTTAIL
 #endif
+/* A function the C compiler must not inline (`#[inline(never)]`), where it can be told so. */
+#if defined(__GNUC__)
+#define KUR_NOINLINE __attribute__((noinline))
+#else
+#define KUR_NOINLINE
+#endif
 /* A component's address by integer arithmetic: projection never dereferences, so it is defined for any
    pointer value, null and dangling included. The `__typeof__` operands are not evaluated. */
 #define KUR_FIELD(p, m) ((__typeof__(&(p)->m))((uintptr_t)(p) + offsetof(__typeof__(*(p)), m)))

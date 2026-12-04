@@ -220,8 +220,18 @@ def parse_block(form: Form) -> Block:
                  brands, tuple(empty), tuple(known), tuple(opened), form.pos)
 
 
+def _noinline(rest: list[Form]) -> tuple[list[Form], bool]:
+    """A function's optional `(inline never)` clause, which comes before its name: the rest, and whether
+    it was there."""
+    if rest and _is(rest[0], "inline"):
+        if len(rest[0]) != 2 or rest[0][1] != "never":
+            _fail("an inline clause is (inline never)", rest[0])
+        return rest[1:], True
+    return rest, False
+
+
 def parse_fun(forms: Sequence[Form], name: str, module: Optional[ModuleId] = None,
-              unsafe: bool = False, pos: Optional[Position] = None) -> Fun:
+              unsafe: bool = False, pos: Optional[Position] = None, noinline: bool = False) -> Fun:
     """`RET (PARAM...) (locals ...)? BLOCK+`, possibly forall-wrapped."""
     params: tuple[Param, ...] = ()
     premises: tuple[Premise, ...] = ()
@@ -241,7 +251,7 @@ def parse_fun(forms: Sequence[Form], name: str, module: Optional[ModuleId] = Non
         raise KursError("a function needs an entry block", pos)
     ptypes, places, shared = _ptypes(forms[1])
     fun = Fun(name, params, premises, parse_type(forms[0]), ptypes, tuple(parse_block(b) for b in body), locals_,
-              unsafe, module, pos, shared)
+              unsafe, module, pos, shared, noinline)
     if fun.places != places:
         _fail("a place parameter is written (& T) or (&mut T) in the signature and named &x in the entry block",
               forms[1])
@@ -302,7 +312,8 @@ def parse_program(text: str) -> Program:
             program.types[raw] = TypeDecl(raw, params, premises, parse_type(body),
                                            module, exposure)
         elif head == "fun":
-            program.funs[str(rest[0])] = parse_fun(rest[1:], str(rest[0]), module, unsafe, form.pos)
+            rest, noinline = _noinline(rest)
+            program.funs[str(rest[0])] = parse_fun(rest[1:], str(rest[0]), module, unsafe, form.pos, noinline)
         elif head == "extern":
             if len(form) != 5 or form[1] != "fun":
                 _fail("an extern is (extern fun NAME RET (PTYPE*))", form)
@@ -335,7 +346,8 @@ def parse_program(text: str) -> Program:
             methods: list[Fun] = []
             for m in map(_list, rest[2:]):
                 m_rest, _, m_unsafe, _ = _clause(m)
-                methods.append(parse_fun(m_rest[1:], str(m_rest[0]), module, unsafe or m_unsafe, m.pos))
+                m_rest, m_noinline = _noinline(m_rest)
+                methods.append(parse_fun(m_rest[1:], str(m_rest[0]), module, unsafe or m_unsafe, m.pos, m_noinline))
             program.instances.setdefault(str(rest[0]), []).append(Instance(
                 str(rest[0]), params, premises, tuple(parse_type(t) for t in _list(head_form)),
                 tuple(methods), module, form.pos))
@@ -534,8 +546,11 @@ def write_block(block: Block, indent: str) -> list[str]:
 
 
 def write_fun(fun: Fun, head: Sequence[str], indent: str = "") -> list[str]:
-    """`(HEAD... NAME RET (PTYPES) (locals ...)? BLOCK+)`, forall-wrapped from RET on when generic."""
+    """`(HEAD... (inline never)? NAME RET (PTYPES) (locals ...)? BLOCK+)`, forall-wrapped from RET on when
+    generic."""
     signature = [write_type(fun.ret), _write_ptypes(fun.ptypes, fun.places, fun.shared)]
+    if fun.noinline:
+        head = [*head, "(inline never)"]
     generic = bool(fun.params or fun.premises)
     if generic:
         signature = ["(" + write_forall(fun.params, fun.premises), *signature]

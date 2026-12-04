@@ -43,6 +43,9 @@
 ; -------------------------------------------------------------- functions --
 
 (function_declaration name: (identifier) @function)
+(attribute name: (identifier) @attribute)
+(attribute argument: (identifier) @attribute)
+(attribute "#[" @punctuation.special "]" @punctuation.special)
 (function_signature name: (identifier) @function)
 (extern_function name: (identifier) @function)
 

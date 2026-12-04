@@ -1376,10 +1376,28 @@ SYNTAX_ERRORS = (
     # A store through a raw pointer is written `unsafe *p = v;`.
     "fn f() { *p = 1u32; }",
     "fn f() { (*p) = 1u32; }",
+    # The only attribute is `#[inline(never)]`, once, before a function with a body and before its
+    # `forall`.
+    "#[cold] fn f() {}",
+    "#[inline] fn f() {}",
+    "#[inline(always)] fn f() {}",
+    "#[inline(never, always)] fn f() {}",
+    "#[inline(never)] #[inline(never)] fn f() {}",
+    "#[inline(never)] struct S { a: u32 }",
+    "#[inline(never)] use a::b;",
+    '#[inline(never)] extern "C" fn g();',
+    "forall T. trait Tr { #[inline(never)] fn m(x: T); }",
+    "impl P { #[inline(never)] const N: u32 = 1u32; }",
+    "forall T. #[inline(never)] fn f(x: T) {}",
+    "#[inline(never) fn f() {}",
+    "#[Inline!(never)] fn f() {}",
 )
 
 KURS_ERRORS = (
     "garbage",
+    # A function's only inline clause is (inline never).
+    "(fun (inline always) g u32 ())",
+    "(fun (inline) g u32 ())",
     "(fun main i32 () garbage)",
     # A function has an entry block, and a generic one's are inside its forall.
     "(fun g u32 ())",

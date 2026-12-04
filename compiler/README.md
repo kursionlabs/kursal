@@ -377,6 +377,8 @@ Then, while writing the C (`backend::cgen`, `cgen.py`):
     integer, floating or pointer type; the call lends no local place; and the caller has no
     `alloca`, so no argument can point into the frame the tail call frees. `KUR_MUSTTAIL` is
     `__attribute__((musttail))` under Clang and nothing elsewhere.
+- **`#[inline(never)]`.** A function so marked is `KUR_NOINLINE`, `__attribute__((noinline))` under
+  GCC and Clang, on its prototype and its definition (see "The language, for a compiler author").
 - **Aggregates by pointer.** A value parameter whose C representation is more than four 8-byte words
   (`Backend::by_pointer`, from `Backend::words`, an estimate from the type's structure) is a
   `T const*`: the caller passes the address of where the value lies, or of a copy of it (see "Why
@@ -923,6 +925,17 @@ These are the places where Kursal differs from what one might expect.
   a trait's or an instance's method; never before a `use` or a `const` (`` `forall` comes before a
   struct, tuple, enum, type alias, function, impl, trait or instance ``, `` in an impl, `forall`
   comes before a method ``).
+- **Attributes.** `#[NAME]` or `#[NAME(ARG, ...)]` comes first, before a declaration's `forall`.
+  The parser knows each attribute there is, which arguments it takes and what it may come before,
+  and rejects anything else where it is written (`` unknown attribute `cold` ``, `` the attribute
+  `inline` is written `#[inline(never)]` ``, `` the attribute `inline` is written twice ``,
+  `` `#[inline(never)]` goes before a function with a body ``). The syntax tree keeps the
+  attributes as written; lowering turns each into what the core program records. There is one:
+  `#[inline(never)]`, before a function, an impl's method or an instance's method, which is
+  `noinline` on the core function, `(fun (in ...) (inline never) NAME ...)` in KURS, and
+  `KUR_NOINLINE` on its C function: `__attribute__((noinline))` under GCC and Clang, and nothing
+  elsewhere. The backend never makes a call of one in place of it as it does a lend adapter's. It
+  stops inlining only: the C compiler may still fold a call whose arguments it knows.
 - **A trait method's own parameters.** `forall Ret. fn read(&cx: Self, f: closure(&_: W) -> Ret)
   -> Ret;` in a trait declares a method generic over `Ret` as well as the trait's parameters; a
   closure parameter's hidden environment is one of its own parameters too. They take no premise

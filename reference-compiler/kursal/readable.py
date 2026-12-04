@@ -159,6 +159,8 @@ def metadata(module: Optional[C.ModuleId], depth: int = 0) -> list[str]:
 def function_lines(fun: C.Fun, depth: int = 0) -> list[str]:
     indent = "    " * depth
     lines = metadata(fun.module, depth)
+    if fun.noinline:
+        lines.append(indent + "#[inline(never)]")
     quant = quantifier(fun.params, fun.premises)
     if quant:
         lines.append(indent + quant.rstrip())
