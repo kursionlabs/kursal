@@ -180,7 +180,7 @@ module.exports = grammar({
     // A function, or an impl's or an instance's method. Attributes come first.
     function_declaration: $ => seq(repeat($.attribute), optional($.forall_clause), $._function),
 
-    // `#[inline(never)]`: the compiler knows which names and arguments there are.
+    // `#[inline(never)]`, `#[inline(always)]`: the compiler knows which names and arguments there are.
     attribute: $ => seq(
       '#[',
       field('name', $.identifier),

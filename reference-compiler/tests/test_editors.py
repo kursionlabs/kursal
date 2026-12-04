@@ -30,6 +30,7 @@ ACCEPTED = (
     "instance Show[u32] { forall T. fn show(self: u32, t: T) -> u32 { 1u32 } }",
     "#[inline(never)] forall T. fn f(x: T) -> T { x } impl P { #[inline(never)] fn g(self: P) {} }",
     "instance Show[u32] { #[inline(never)] fn show(self: u32) -> u32 { 1u32 } }",
+    "#[inline(always)] fn f() {} impl P { #[inline(always)] fn g(self: P) {} }",
     "instance Send[Cell[u32]] { } impl i8 { const MIN: i8 = -128; forall T. fn f(self) {} }",
     "fn f(&mut x: u32, g: fn(&mut _: u32, u8) -> u32, h: closure(&mut it: u32) -> ()) -> exists 'a, 'b. Pair['a, 'b] {"
     " pack 'a, 'b. Pair.(x, x) }",

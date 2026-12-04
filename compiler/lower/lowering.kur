@@ -23,7 +23,7 @@ use std::arena::{Domain!, append_decimal, ref_in, seed};
 use std::buffer::Buffer!;
 use std::fmt::Write;
 use package::check::checker::{checked_only, contains, function_types, is_never, overlap, pointer_cast_fits};
-use package::kurs::core::{Block, Data, Edge, Extern, FnType, Fun, Instance, Instr, Kind, ModuleId, Param, Program, Terminator, Type};
+use package::kurs::core::{Block, Data, Edge, Extern, FnType, Fun, Inline, Instance, Instr, Kind, ModuleId, Param, Program, Terminator, Type};
 use package::kurs::core as C;
 use package::infer::inference::{Callee, Capture, Results, infer, pointer_params};
 use package::types::literals::valid_literal;
@@ -801,20 +801,22 @@ impl FnLower['k] {
         name
     }
 
-    // Whether the function is `#[inline(never)]`; a lifted one never is.
-    fn noinline(self, &cx: Domain!['k]) -> bool {
+    // The function's `#[inline(...)]`; a lifted one has none.
+    fn inline(self, &cx: Domain!['k]) -> Inline {
         match self.mode.copy(&cx) {
             Plain(f) => {
                 let mut i = 0usize;
-                let mut found = false;
+                let mut found = Inline::Free;
                 while i < f.attributes.len(&cx) {
                     let a = f.attributes.at(&cx, i);
-                    found = found || a.name.is(&cx, "inline") && a.args.len(&cx) == 1usize && a.args.at(&cx, 0usize).is(&cx, "never");
+                    if a.name.is(&cx, "inline") && a.args.len(&cx) == 1usize {
+                        found = if a.args.at(&cx, 0usize).is(&cx, "never") { Inline::Never } else { Inline::Always };
+                    }
                     i = i + 1usize;
                 }
                 found
             },
-            _ => false,
+            _ => Inline::Free,
         }
     }
 
@@ -1631,7 +1633,7 @@ impl FnLower['k] {
         }
         let fun = Fun.{ name: self.name, params: sig.params, premises: sig.premises, ret: sig.ret, ptypes: sig.ptypes, blocks,
             locals: self.locals, is_unsafe: sig.is_unsafe, home: Option::Some.(self.home), pos: self.node_pos, shared: sig.shared,
-            noinline: self.noinline(&cx) };
+            inline: self.inline(&cx) };
         let brands: ArenaSet[Str['k], 'k] = ArenaSet::new(&mut cx);
         i = 0usize;
         while i < sig.params.len(&cx) {

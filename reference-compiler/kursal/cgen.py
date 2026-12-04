@@ -50,11 +50,14 @@ PRELUDE = """#include <stddef.h>
 #ifndef KUR_MUSTTAIL
 #define KUR_MUSTTAIL
 #endif
-/* A function the C compiler must not inline (`#[inline(never)]`), where it can be told so. */
+/* A function the C compiler must not inline (`#[inline(never)]`), or must inline wherever it is called
+   (`#[inline(always)]`), where it can be told so. */
 #if defined(__GNUC__)
 #define KUR_NOINLINE __attribute__((noinline))
+#define KUR_ALWAYS_INLINE inline __attribute__((always_inline))
 #else
 #define KUR_NOINLINE
+#define KUR_ALWAYS_INLINE inline
 #endif
 /* A component's address by integer arithmetic: projection never dereferences, so it is defined for any
    pointer value, null and dangling included. The `__typeof__` operands are not evaluated. */
@@ -97,7 +100,7 @@ REPORT_ERROR = "kur_libc_process_report_error"
 # The C function, in `lib/libc/start.c`, that a hosted C `main` calls first: it opens /dev/null on each
 # standard descriptor the process started without, and ignores SIGPIPE.
 START = "kur_libc_process_start"
-RUNTIME_NAMES = {"KUR_TRAP", "KUR_MUSTTAIL", "KUR_NOINLINE", "KUR_FIELD", "KUR_PTR_BITS", *(f"kur_dec_i{n}" for n in SIGNED.values()),
+RUNTIME_NAMES = {"KUR_TRAP", "KUR_MUSTTAIL", "KUR_NOINLINE", "KUR_ALWAYS_INLINE", "KUR_FIELD", "KUR_PTR_BITS", *(f"kur_dec_i{n}" for n in SIGNED.values()),
                  "SIZE_MAX", "PTRDIFF_MIN", "PTRDIFF_MAX", "SIG_ATOMIC_MIN", "SIG_ATOMIC_MAX",
                  "WCHAR_MIN", "WCHAR_MAX", "WINT_MIN", "WINT_MAX", *C_ORDER.values()}
 for _stem in ("8", "16", "32", "64", "_LEAST8", "_LEAST16", "_LEAST32", "_LEAST64",
@@ -192,7 +195,7 @@ class Backend:
         # symbol -> its C result, whether it never returns, and its parameters: (C type, C name, whether a
         # place); a parameter of a zero-size type has the C type `void` and no name, and is not written
         self.heads: dict[str, tuple[str, bool, list[tuple[str, str, str]]]] = {}  # (C type, C name, lend mode)
-        self.noinline: set[str] = set()  # the symbols of `#[inline(never)]` functions
+        self.inline: dict[str, str] = {}  # the symbols of `#[inline(...)]` functions, and each one's word
         self.looping: set[str] = set()     # functions whose tail call to themselves moves a place parameter
         self.adapters: dict[str, Optional[tuple[Adapter, Fun]]] = {}  # lend adapters by name (`adapter`)
         # symbol -> for each of its parameters, whether it takes an aggregate by pointer (`by_ref`)
@@ -622,8 +625,8 @@ class Backend:
 
     def emit_function(self, fun: Fun, sub: Mapping[str, Type], symbol: str) -> None:
         self.fun, self.sub, self.symbol = fun, sub, symbol
-        if fun.noinline:
-            self.noinline.add(symbol)
+        if fun.inline is not None:
+            self.inline[symbol] = fun.inline
         components: dict[tuple[str, int], tuple[str, ...]] = {}
         shapes: dict[tuple[str, int], Type] = {}
         adapters: dict[str, Adapter] = {}
@@ -877,7 +880,7 @@ class Backend:
             names = [n for n, _ in block.params]
             k = len(fun.locals)
             instrs = block.instrs
-            if len(fun.blocks) != 1 or k == 0 or len(instrs) < k + 1 or fun.noinline:
+            if len(fun.blocks) != 1 or k == 0 or len(instrs) < k + 1 or fun.inline == "never":
                 return None
             slots = [n for n, _ in fun.locals]
             stores = instrs[:k]
@@ -958,8 +961,8 @@ class Backend:
                 ctype += " const*"
             params.append(f"{ctype} {cname}")
         params.extend(f"{ctype}* {cname}" for ctype, cname in self.out_params.get(symbol, ()))
-        noinline = "KUR_NOINLINE " if symbol in self.noinline else ""
-        return f"{noinline}{'_Noreturn ' if noreturn else ''}static {ret} {symbol}({', '.join(params) or 'void'})"
+        inline = {"never": "KUR_NOINLINE ", "always": "KUR_ALWAYS_INLINE "}.get(self.inline.get(symbol, ""), "")
+        return f"{inline}{'_Noreturn ' if noreturn else ''}static {ret} {symbol}({', '.join(params) or 'void'})"
 
     def substitute_type(self, ty: Type) -> Type:
         """`ty` at the specialization's type arguments. A type that mentions a parameter is checked again
