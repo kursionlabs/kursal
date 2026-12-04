@@ -250,19 +250,6 @@ REJECTED = {
         (fun f bool (bool) (entry ((%c bool)) (jnz %c (done %c) (done %c)))
           (done ((%c bool)) (ret %c)))"""),
 
-    # Any number of whole roots may be lent at once, but at most two paths below roots, parting at a
-    # struct or tuple.
-    "three_nested_lends": ("at_most_two_nested_lends", """
-        (type T3 (struct (a u32) (b u32) (c u32)))
-        (fun three u32 ((&mut u32) (&mut u32) (&mut u32)) (entry ((&a u32) (&b u32) (&c u32)) (= %r (const u32 0)) (ret %r)))
-        (fun f u32 ((&mut T3)) (entry ((&t T3)) (= %r (call three &t.a &t.b &t.c)) (ret %r)))"""),
-    "nested_lends_through_a_variant": ("nested_lends_part_at_a_product", """
-        (type E (enum (A (tuple u32 u32)) (B u32)))
-        (fun two u32 ((&mut u32) (&mut u32)) (entry ((&a u32) (&b u32)) (= %r (const u32 0)) (ret %r)))
-        (fun f u32 ((&mut E)) (entry ((&e E)) (switch &e E (A a) (B b)))
-          (a () (known &e A) (= %r (call two &e.A.0 &e.A.1)) (ret %r))
-          (b () (known &e B) (= %r (const u32 0)) (ret %r)))"""),
-
     # An edge newly assumes one path empty per root, or the leaves of one full struct/tuple tree.
     "edge_empties_through_a_variant": ("edge_empties_one_path_or_product_leaves", """
         (type E (enum (A (tuple u32 u32)) (B u32)))

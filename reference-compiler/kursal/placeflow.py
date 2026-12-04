@@ -356,24 +356,11 @@ class PlaceFlow(Checker):
             return set()
 
     def lent_apart(self, paths: list[str], pos: Optional[Position]) -> None:
-        """The places one call lends are apart: none overlaps another, and beside whole locals a call lends
-        at most two parts of places, which part at a field of a struct or tuple reached through structs
-        and tuples only."""
+        """The places one call lends are apart: none overlaps another."""
         for k, path in enumerate(paths):
             for other in paths[k + 1:]:
                 if overlap(path, other):
                     self.ownership_error(other, "'{name}' overlaps another place the same call lends", pos)
-        nested = [path for path in paths if "." in path]
-        if len(nested) > 2:
-            self.ownership_error(nested[2], "a call lends at most two parts of places; '{name}' is a third", pos)
-        if len(nested) == 2:
-            try:
-                apart = self.product_branches(nested)
-            except CheckError:
-                return
-            if not apart:
-                self.ownership_error(nested[0], "'{name}' and another part of a place are lent by one call, but "
-                                     "they do not part at a struct or tuple field reached through no enum", pos)
 
     @staticmethod
     def edges(block: C.Block) -> list[tuple[C.Edge, Optional[tuple[str, str]]]]:

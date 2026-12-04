@@ -497,9 +497,9 @@ class Checker:
 
     def lend(self, lent: Sequence[tuple[str, bool]]) -> None:
         """Lends one call makes, each a path and whether it is lent shared. A path lent exclusively, or
-        lent shared at a linear type, is lent whole and given back: those are any number of whole roots,
-        and at most two paths below roots, which part at a struct or tuple, all disjoint. A path lent
-        shared at a Copy type is read, not given back: it may overlap other such paths, and no other."""
+        lent shared at a linear type, is lent whole and given back: any number of whole roots and paths
+        below them, all disjoint. A path lent shared at a Copy type is read, not given back: it may
+        overlap other such paths, and no other."""
         reads = [p for p, shared in lent if shared and self.copy_type(self.path_type(p))]
         whole = [(p, shared) for p, shared in lent if not (shared and p in reads)]
         for p, shared in lent:
@@ -514,12 +514,6 @@ class Checker:
                     self.fail("shared_linear_overlap" if shared and other else "lent_places_overlap")
             if any(overlap(p, q) for q in reads):
                 self.fail("lent_places_overlap")
-        paths = [p for p, _ in whole]
-        nested = [p for p in paths if "." in p]
-        if len(nested) > 2:
-            self.fail("at_most_two_nested_lends")
-        if len(nested) == 2 and not self.product_branches(nested):
-            self.fail("nested_lends_part_at_a_product")
 
     def common_parent(self, paths: Sequence[str]) -> str:
         parts = [segments(p) for p in paths]

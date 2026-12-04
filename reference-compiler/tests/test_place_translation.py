@@ -32,6 +32,21 @@ FOCUSED = {
  (fun f u32 ((&mut Holder!) Box!) (locals (&b Box!)) (entry ((&x Holder!) (%box Box!))
    (= %u (store &b %box)) (= %r (call both &b.h &b.n)) (= %s (call touch &b.h))
    (= %whole (load &b)) (= (%h %n) (destruct %whole Box!)) (= %t (call eat %h)) (ret %r)))""",
+    # A call lends any number of disjoint parts of places: below each, the translation takes the
+    # product or the known variant apart and puts it back together after the call.
+    "three_nested_lends": """(type T3 (struct (a u32) (b u32) (c u32)))
+ (fun three u32 ((&mut u32) (&mut u32) (&mut u32)) (entry ((&a u32) (&b u32) (&c u32)) (= %r (const u32 0)) (ret %r)))
+ (fun f u32 ((&mut T3)) (entry ((&t T3)) (= %r (call three &t.a &t.b &t.c)) (ret %r)))""",
+    "nested_lends_inside_a_variant": """(type E2 (enum (A (tuple u32 u32)) (B u32)))
+ (fun pair2 u32 ((&mut u32) (&mut u32)) (entry ((&a u32) (&b u32)) (= %r (const u32 0)) (ret %r)))
+ (fun f u32 ((&mut E2)) (entry ((&e E2)) (switch &e E2 (A a) (B b)))
+   (a () (known &e A) (= %r (call pair2 &e.A.0 &e.A.1)) (ret %r))
+   (b () (known &e B) (= %r (const u32 0)) (ret %r)))""",
+    "payloads_of_two_enums_lent_together": """(fun lend_both u32 ((& H!) (& H!)) (entry ((&a H!) (&b H!)) (= %r (const u32 0)) (ret %r)))
+ (fun f u32 ((& E!) (& E!)) (entry ((&x E!) (&y E!)) (switch &x E! (A a) (B none)))
+   (a () (known &x A) (switch &y E! (A both) (B none)))
+   (both () (known &x A) (known &y A) (= %r (call lend_both &x.A &y.A)) (ret %r))
+   (none () (= %r (const u32 0)) (ret %r)))""",
     "place_switch_then_payload_load": """(fun f u32 ((&mut Holder!)) (entry ((&x Holder!)) (switch &x.e E! (A a) (B b)))
    (a () (known &x.e A) (= %h (load &x.e.A)) (= %r (call eat %h)) (= %r2 (copy %r))
      (= %nb (construct_variant E! B %r2)) (= %u (store &x.e %nb)) (ret %r))
