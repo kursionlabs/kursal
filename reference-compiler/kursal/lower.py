@@ -1178,6 +1178,8 @@ class FnLower[N: S.Fn | S.Closure | S.Foreach]:
         operands = self.operands(list(expr.args))
         if operands is None:
             return None
+        if name in C.BIT_COUNTS:
+            return self.emit(name, C.U32, operands, node=expr)
         if name == "load_volatile":
             return self.emit("ptr_load_volatile", rty, operands, node=expr)
         return self.emit("ptr_store_volatile", C.UNIT, operands, node=expr)

@@ -24,7 +24,7 @@ from typing import Literal, Never, cast, Optional
 from pathlib import Path
 from . import syntax as S
 from .sexpr import KursError, Position, located
-from .core import ModuleId
+from .core import BIT_COUNTS, ModuleId
 
 PRIMS = {"i8", "i16", "i32", "i64", "isize", "u8", "u16", "u32", "u64", "usize", "f32", "f64", "bool"}
 # Always in scope, like the primitives: the type `Never` and the traits.
@@ -34,7 +34,7 @@ BUILTIN_TRAITS = {"Copy", "Exposed", "Sized"}
 # the module it belongs to (`export builtin::NonNull;` in core::ptr); everyone else imports it from there.
 BUILTIN_TYPES = {"Brand", "NonNull"}
 BUILTIN_VALUES = {"fresh", "static_brand", "sizeof", "alloca", "enum_variant", "fence", "load_volatile", "store_volatile",
-                  "trap"}
+                  "trap", *BIT_COUNTS}
 # Library items in scope in every module, under their own name, unless the module binds the name: the
 # home library, the path there, and the path through std (as `sigs.LIBRARY`). A value's life ends with
 # `dispose` everywhere, as it did with an inherent method.

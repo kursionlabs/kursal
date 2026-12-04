@@ -6,7 +6,7 @@ from __future__ import annotations
 from collections.abc import Callable, Iterable, Mapping, Sequence, Set
 from typing import Never as NoReturn, Optional
 from dataclasses import dataclass, field
-from .core import (ATOMIC_OPS, UNSAFE_OPS, BOOL, BRAND, COPY, FLOATS, INTEGERS, U32, UNIT, USIZE, Array, Brand, Enum, Exists, Fn,
+from .core import (ATOMIC_OPS, BIT_COUNTS, UNSAFE_OPS, BOOL, BRAND, COPY, FLOATS, INTEGERS, U32, UNIT, USIZE, Array, Brand, Enum, Exists, Fn,
                    Foreach, Jmp, Jnz, Named, Never, NonNull, Prim, Ptr, Ret, Skolem, Struct, Switch, Tuple,
                    Unreachable, Type, Kind, Program, Fun, Instance, Param, Premise, Block, Instr, Terminator, Edge, ModuleId,
                    method_renaming)
@@ -951,6 +951,14 @@ class Checker:
     def op_trap(self, instr: Instr) -> Type:
         return Never()
 
+    def op_bit_count(self, instr: Instr) -> Type:
+        if len(instr.args) != 1:
+            self.fail("takes_one_operand")
+        x = self.use(instr.args[0])
+        if not (isinstance(x, Prim) and x.name in INTEGERS):
+            self.fail("does_apply")
+        return U32
+
     def op_fresh(self, instr: Instr) -> Type:
         return Exists(("k",), Brand(Skolem("k")))
 
@@ -1256,6 +1264,7 @@ OPERATIONS: dict[str, Callable[[Checker, Instr], Type | list[Type]]] = {
     "static_brand": Checker.op_static_brand,
     "fresh": Checker.op_fresh,
     "trap": Checker.op_trap,
+    **{name: Checker.op_bit_count for name in BIT_COUNTS},
     "pack": Checker.op_pack,
     "open": Checker.op_open,
     "ptr_load": Checker.op_ptr_load,

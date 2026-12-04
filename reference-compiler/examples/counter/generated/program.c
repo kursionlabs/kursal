@@ -29,6 +29,11 @@ static inline int64_t kur_dec_i64(uint64_t b) { return b <= (uint64_t)INT64_MAX 
 /* usize and isize are pointer-sized: uintptr_t and intptr_t, of KUR_PTR_BITS bits. */
 #define KUR_PTR_BITS (8 * sizeof(uintptr_t))
 static inline intptr_t kur_dec_isize(uintptr_t b) { return b <= (uintptr_t)INTPTR_MAX ? (intptr_t)b : -(intptr_t)1 - (intptr_t)(UINTPTR_MAX - b); }
+/* The bit counts of an integer of `w` bits, zero-extended to 64: its one bits, and its zero bits above
+   the highest one bit and below the lowest, `w` for 0. */
+static inline uint32_t kur_count_ones(uint64_t b) { return (uint32_t)__builtin_popcountll(b); }
+static inline uint32_t kur_leading_zeros(uint64_t b, uint32_t w) { return b ? (uint32_t)__builtin_clzll(b) - (64 - w) : w; }
+static inline uint32_t kur_trailing_zeros(uint64_t b, uint32_t w) { return b ? (uint32_t)__builtin_ctzll(b) : w; }
 
 typedef struct K_counter_Counter K_counter_Counter;
 struct K_counter_Counter { uint32_t f_value; };

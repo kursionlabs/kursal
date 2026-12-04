@@ -28,7 +28,7 @@ from dataclasses import replace
 import re
 from typing import Optional
 
-from .core import (ATOMIC_OPS, FLOATS, INTEGERS, POINTER_SIZED, UNIT, WIDTHS, Array, Block, Brand, Enum, Exists, Fn,
+from .core import (ATOMIC_OPS, BIT_COUNTS, FLOATS, INTEGERS, POINTER_SIZED, UNIT, WIDTHS, Array, Block, Brand, Enum, Exists, Fn,
                    Foreach, Jmp, Jnz, Named, Never, NonNull, Param, Prim, Ptr, Ret, Skolem, Struct, Switch,
                    Tuple, Unreachable, Type, Program, Fun, Data, Instr, Edge, Terminator)
 from .check import Checker, overlap, prefix
@@ -69,6 +69,11 @@ static inline int64_t kur_dec_i64(uint64_t b) { return b <= (uint64_t)INT64_MAX 
 /* usize and isize are pointer-sized: uintptr_t and intptr_t, of KUR_PTR_BITS bits. */
 #define KUR_PTR_BITS (8 * sizeof(uintptr_t))
 static inline intptr_t kur_dec_isize(uintptr_t b) { return b <= (uintptr_t)INTPTR_MAX ? (intptr_t)b : -(intptr_t)1 - (intptr_t)(UINTPTR_MAX - b); }
+/* The bit counts of an integer of `w` bits, zero-extended to 64: its one bits, and its zero bits above
+   the highest one bit and below the lowest, `w` for 0. */
+static inline uint32_t kur_count_ones(uint64_t b) { return (uint32_t)__builtin_popcountll(b); }
+static inline uint32_t kur_leading_zeros(uint64_t b, uint32_t w) { return b ? (uint32_t)__builtin_clzll(b) - (64 - w) : w; }
+static inline uint32_t kur_trailing_zeros(uint64_t b, uint32_t w) { return b ? (uint32_t)__builtin_ctzll(b) : w; }
 """
 
 C_PRIMS = {"bool": "_Bool", "f32": "float", "f64": "double", "usize": "uintptr_t", "isize": "intptr_t",
@@ -101,6 +106,7 @@ REPORT_ERROR = "kur_libc_process_report_error"
 # standard descriptor the process started without, and ignores SIGPIPE.
 START = "kur_libc_process_start"
 RUNTIME_NAMES = {"KUR_TRAP", "KUR_MUSTTAIL", "KUR_NOINLINE", "KUR_ALWAYS_INLINE", "KUR_FIELD", "KUR_PTR_BITS", *(f"kur_dec_i{n}" for n in SIGNED.values()),
+                 *(f"kur_{name}" for name in BIT_COUNTS),
                  "SIZE_MAX", "PTRDIFF_MIN", "PTRDIFF_MAX", "SIG_ATOMIC_MIN", "SIG_ATOMIC_MAX",
                  "WCHAR_MIN", "WCHAR_MAX", "WINT_MIN", "WINT_MAX", *C_ORDER.values()}
 for _stem in ("8", "16", "32", "64", "_LEAST8", "_LEAST16", "_LEAST32", "_LEAST64",
@@ -1144,6 +1150,9 @@ class Backend:
             self.line(f"{dst} = ({self.ctype(self.program.datas[a[0]].ty)}*)&{self.data_symbol(a[0])};")
         elif op == "trap":
             self.line("KUR_TRAP();")
+        elif op in BIT_COUNTS:
+            assert dst is not None
+            self.bit_count(dst, op, a[0])
         elif op in ("pack", "open"):
             self.line(f"{dst} = {self.value_name(a[0])};")
         elif op == "ptr_load":
@@ -1305,6 +1314,16 @@ class Backend:
     def reinterpret(self, dst: str, expr: str) -> None:
         self.line(f'_Static_assert(sizeof({dst}) == sizeof({expr}), "KURS cast requires equal representation sizes");')
         self.line(f"__builtin_memcpy(&{dst}, &{expr}, sizeof({dst}));")
+
+    def bit_count(self, dst: str, op: str, arg: str) -> None:
+        t = self.shape(self.type_of(arg))
+        assert isinstance(t, Prim)
+        x = self.value_name(arg)
+        if t.name in POINTER_SIZED:
+            bits, extended = "KUR_PTR_BITS", f"(uint64_t)(uintptr_t)({x})"
+        else:
+            bits, extended = str(WIDTHS[t.name]), f"(uint64_t)(uint{WIDTHS[t.name]}_t)({x})"
+        self.line(f"{dst} = kur_count_ones({extended});" if op == "count_ones" else f"{dst} = kur_{op}({extended}, {bits});")
 
     def primitive(self, dst: str, op: str, args: tuple[str, ...]) -> None:
         x, y = (self.value_name(a) for a in args)

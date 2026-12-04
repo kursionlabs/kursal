@@ -91,6 +91,11 @@ fn prelude() -> Buffer! {
         .put("/* usize and isize are pointer-sized: uintptr_t and intptr_t, of KUR_PTR_BITS bits. */\n")
         .put("#define KUR_PTR_BITS (8 * sizeof(uintptr_t))\n")
         .put("static inline intptr_t kur_dec_isize(uintptr_t b) { return b <= (uintptr_t)INTPTR_MAX ? (intptr_t)b : -(intptr_t)1 - (intptr_t)(UINTPTR_MAX - b); }\n")
+        .put("/* The bit counts of an integer of `w` bits, zero-extended to 64: its one bits, and its zero bits above\n")
+        .put("   the highest one bit and below the lowest, `w` for 0. */\n")
+        .put("static inline uint32_t kur_count_ones(uint64_t b) { return (uint32_t)__builtin_popcountll(b); }\n")
+        .put("static inline uint32_t kur_leading_zeros(uint64_t b, uint32_t w) { return b ? (uint32_t)__builtin_clzll(b) - (64 - w) : w; }\n")
+        .put("static inline uint32_t kur_trailing_zeros(uint64_t b, uint32_t w) { return b ? (uint32_t)__builtin_ctzll(b) : w; }\n")
 }
 
 // The header every file of a split build includes: the program's types, externs, data declarations
@@ -279,7 +284,7 @@ fn c_keywords(&mut cx: Domain!['k]) -> ArenaSet[Str['k], 'k] {
 forall 'k.
 fn runtime_names(&mut cx: Domain!['k]) -> ArenaSet[Str['k], 'k] {
     let out: ArenaSet[Str['k], 'k] = ArenaSet::new(&mut cx);
-    add_words(&mut cx, out, "KUR_TRAP KUR_MUSTTAIL KUR_NOINLINE KUR_ALWAYS_INLINE KUR_FIELD KUR_PTR_BITS kur_dec_i8 kur_dec_i16 kur_dec_i32 kur_dec_i64 kur_dec_isize");
+    add_words(&mut cx, out, "KUR_TRAP KUR_MUSTTAIL KUR_NOINLINE KUR_ALWAYS_INLINE KUR_FIELD KUR_PTR_BITS kur_dec_i8 kur_dec_i16 kur_dec_i32 kur_dec_i64 kur_dec_isize kur_count_ones kur_leading_zeros kur_trailing_zeros");
     add_words(&mut cx, out, "SIZE_MAX PTRDIFF_MIN PTRDIFF_MAX SIG_ATOMIC_MIN SIG_ATOMIC_MAX WCHAR_MIN WCHAR_MAX WINT_MIN WINT_MAX");
     add_words(&mut cx, out, "__ATOMIC_RELAXED __ATOMIC_ACQUIRE __ATOMIC_RELEASE __ATOMIC_ACQ_REL __ATOMIC_SEQ_CST");
     let stems = ArenaVec::split(&mut cx, Str::from_static(&cx, "8 16 32 64 _LEAST8 _LEAST16 _LEAST32 _LEAST64 _FAST8 _FAST16 _FAST32 _FAST64 PTR MAX"), Str::from_static(&cx, " "));
@@ -3030,6 +3035,8 @@ impl Backend['k] {
             line(&mut lines, Buffer!::new().write(&cx, d).put(" = (").write(&cx, ct).put("*)&").write(&cx, self.data_symbol(&mut cx, a.at(&cx, 0usize))).put(";"));
         } else if op.is(&cx, "trap") {
             line(&mut lines, Buffer!::new().put("KUR_TRAP();"));
+        } else if C::is_bit_count(&cx, op) {
+            self.bit_count(&mut cx, &mut lines, d, op, a.at(&cx, 0usize));
         } else if op.is(&cx, "pack") || op.is(&cx, "open") {
             line(&mut lines, Buffer!::new().write(&cx, d).put(" = ").write(&cx, self.value_name(&mut cx, a.at(&cx, 0usize))).put(";"));
         } else if op.is(&cx, "ptr_load") {
@@ -3391,6 +3398,25 @@ impl Backend['k] {
         line(&mut lines, Buffer!::new().put("_Static_assert(sizeof(").write(&cx, dst).put(") == sizeof(").write(&cx, expr)
             .put("), \"KURS cast requires equal representation sizes\");"));
         line(&mut lines, Buffer!::new().put("__builtin_memcpy(&").write(&cx, dst).put(", &").write(&cx, expr).put(", sizeof(").write(&cx, dst).put("));"));
+    }
+
+    fn bit_count(self, &mut cx: Domain!['k], &mut lines: Buffer!, dst: Str['k], op: Str['k], arg: Str['k]) {
+        let x = self.value_name(&mut cx, arg);
+        let name = match self.shape(&mut cx, self.type_of(&mut cx, arg)) {
+            Prim(n) => n,
+            _ => fail_text(Buffer!::new().put("internal error: a bit count of a value that is not an integer")),
+        };
+        let (bits, extended) = if C::is_pointer_sized(&cx, name) {
+            (Str::from_static(&cx, "KUR_PTR_BITS"), f"(uint64_t)(uintptr_t)({x})".write(&cx, Buffer!::new()).save(&mut cx))
+        } else {
+            let width = C::integer_bits(&cx, name);
+            (Buffer!::new().put(width).save(&mut cx), f"(uint64_t)(uint{width}_t)({x})".write(&cx, Buffer!::new()).save(&mut cx))
+        };
+        if op.is(&cx, "count_ones") {
+            line(&mut lines, f"{dst} = kur_count_ones({extended});".write(&cx, Buffer!::new()));
+        } else {
+            line(&mut lines, f"{dst} = kur_{op}({extended}, {bits});".write(&cx, Buffer!::new()));
+        }
     }
 
     fn primitive(self, &mut cx: Domain!['k], &mut lines: Buffer!, dst: Str['k], op: Str['k], args: ArenaVec[Str['k], 'k]) {
