@@ -421,6 +421,15 @@ class Declaration:
 
 
 @dataclass
+class Attribute:
+    """`#[NAME]` or `#[NAME(ARG, ...)]` before a declaration. The parser accepts only the attributes in
+    `parser.ATTRIBUTES`, each where it applies."""
+    name: str
+    args: tuple[str, ...] = ()
+    pos: Optional[Position] = None
+
+
+@dataclass
 class Forall:
     params: tuple[str, ...]          # names; brands keep their quote
     determined: tuple[str, ...] = () # params after `->`
@@ -493,6 +502,7 @@ class Fn(Declaration):
     unsafe: bool = False
     forall: Optional[Forall] = None
     pos: Optional[Position] = None
+    attributes: tuple[Attribute, ...] = ()
     # Inference -> lowering, functions with bodies only: IDs in parameter order.
     param_ids: list[int] = field(init=False, repr=False, compare=False)
 

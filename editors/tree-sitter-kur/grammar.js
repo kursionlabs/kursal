@@ -177,8 +177,16 @@ module.exports = grammar({
       optional(seq('(', commaSep1(field('payload', $._type)), ')')),
     ),
 
-    // A function, or an impl's or an instance's method.
-    function_declaration: $ => seq(optional($.forall_clause), $._function),
+    // A function, or an impl's or an instance's method. Attributes come first.
+    function_declaration: $ => seq(repeat($.attribute), optional($.forall_clause), $._function),
+
+    // `#[inline(never)]`: the compiler knows which names and arguments there are.
+    attribute: $ => seq(
+      '#[',
+      field('name', $.identifier),
+      optional(seq('(', commaSep1(field('argument', $.identifier)), ')')),
+      ']',
+    ),
 
     _function: $ => seq(
       optional('unsafe'),

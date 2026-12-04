@@ -178,6 +178,7 @@ RUNS: dict[str, tuple[tuple, ...]] = {
     "modules": (((), "", "", 0),),
     "non_null": (((), "", "", 0),),
     "sayhi": (((), "", "Hello, !\n", 0),),
+    "noinline": (((), "", "", 0),),
     "shared_readers": (((), "", "1160\n", 0),),
     "field_threads": (((), "", "20 60\n", 0),),
     "thread_sum": (((), "", 'first thread, "hello": 532\nsecond thread, "world!!": 618\ntotal: 1150\n', 0),),

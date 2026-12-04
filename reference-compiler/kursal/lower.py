@@ -698,8 +698,10 @@ class FnLower[N: S.Fn | S.Closure | S.Foreach]:
         for b in self.blocks:
             assert b.term is not None
             blocks.append(C.Block(b.label, tuple(b.params), tuple(b.instrs), b.term, b.brands))
+        noinline = isinstance(self.node, S.Fn) and \
+            any((a.name, a.args) == ("inline", ("never",)) for a in self.node.attributes)
         fun = C.Fun(self.name, sig.params, sig.premises, sig.ret, sig.ptypes, tuple(blocks), tuple(self.locals),
-                    sig.unsafe, self.module, self.node.pos, sig.shared)
+                    sig.unsafe, self.module, self.node.pos, sig.shared, noinline)
         brands = {p.name for p in sig.params if p.kind == C.BRAND}
         if any(not free_brands(t) <= brands for _, t in self.locals):
             self.lowering.value_types[id(fun)] = dict(self.vty)

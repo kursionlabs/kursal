@@ -276,6 +276,7 @@ class Fun:
     module: Optional[ModuleId] = None
     pos: Optional[Position] = None
     shared: frozenset[int] = frozenset()  # the place parameters lent shared (read only); the rest are exclusive
+    noinline: bool = False  # `#[inline(never)]`: its C is never inlined
 
     @property
     def places(self) -> frozenset[int]:
