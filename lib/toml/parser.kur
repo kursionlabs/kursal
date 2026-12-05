@@ -34,7 +34,7 @@ use std::fmt::Write;
 use std::cap::{Mutate, Read};
 use std::collections::arena_map::ArenaMap;
 use std::collections::arena_vec::ArenaVec;
-use std::float::parse_f64;
+use std::parse::{ParseError, parse_all};
 use std::mem::Ref;
 use std::option::{Option, Result};
 use std::str::Str;
@@ -980,22 +980,25 @@ impl Parser['k] {
         if end == int_end {
             return Option::Some.((end, TomlValue::Integer.(self.integer(&mut cx, pos, start, end, 10u32, b == b'-'))));
         }
-        // A float: its digits without underscores, as `strtod` reads them.
+        // A float, spelled as `Format` writes floats for `Parse` to read: without underscores
+        // or `+`, and with `e` for `E`.
         let mut text = Buffer!::new();
         let mut i = pos;
         while i < end {
             let d = self.byte(&cx, i);
-            if d != b'_' {
+            if d == b'E' {
+                text = text.write_byte(b'e');
+            } else if d != b'_' && d != b'+' {
                 text = text.write_byte(d);
             }
             i = i + 1usize;
         }
         let mut exists 'b. (tag, bytes, restore) = text.open();
-        let parsed = parse_f64(&tag, bytes.as_str());
+        let parsed: Result[f64, ParseError] = parse_all(&tag, bytes.as_str());
         restore.restore(tag).dispose();
         match parsed {
-            Some(x) => Option::Some.((end, TomlValue::Float.(x))),
-            None => {
+            Ok(x) => Option::Some.((end, TomlValue::Float.(x))),
+            Err(_e) => {
                 self.fail(&mut cx, pos, "invalid float");
                 Option::None
             },

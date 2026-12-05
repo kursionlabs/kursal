@@ -200,8 +200,7 @@ none and calls `libc`'s:
   aborts if it drew none);
 - `libc::time` (`time.c`): `kur_libc_time_monotonic`, which reads the
   host's `CLOCK_MONOTONIC` (and aborts where it has none), and
-  `kur_libc_time_sleep`, which sleeps on after a signal; `libc::float`:
-  the C library's `strtod`;
+  `kur_libc_time_sleep`, which sleeps on after a signal;
 - `libc::thread` (`thread.c`): `kur_libc_thread_error`, `_create` and
   `_join`. A thread `_create` starts runs `entry` to its return; it is
   never cancelled and never calls `pthread_exit`.

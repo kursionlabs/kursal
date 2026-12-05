@@ -301,7 +301,8 @@ it paths as text in the arena, which it reads in place:
 
 The standard library's directory, without `KURSAL_LIB`, is found from `/proc/self/exe` (Linux),
 the one path the compiler names. Times come from `std::time::Instant`, and float literals are read
-with `std::float::parse_f64` and taken apart with `f64::to_bits` and `f64::to_f32`. The compiler
+with `Parse[f64]` (`std::parse::parse_all`, after spelling them as `Format` writes floats) and
+taken apart with `f64::to_bits` and `f64::to_f32`. The compiler
 has no `unsafe` operation and no `extern` declaration of its own.
 
 ## The C backend

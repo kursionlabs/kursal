@@ -22,7 +22,11 @@
 //
 // Integers are decimal digits, after a `-` for a signed type; a value past
 // the type's range is an `Overflow`, not a wrapped number. A `bool` is
-// `true` or `false`. Text has no instance: `Format` writes its bytes with
+// `true` or `false`. A float is a decimal such as `-2.5e-3`, or `inf`,
+// `-inf` or `NaN`, read as the nearest float (`core::atof`); past the
+// largest it is an infinity, as IEEE 754 rounds, not an `Overflow`, and a
+// point or an `e` with no digits after it ends the number before it. Text
+// has no instance: `Format` writes its bytes with
 // nothing to mark where they end, so nothing can read them back.
 use package as core;
 
@@ -33,6 +37,7 @@ use core::option::{Option, Result};
 use core::str::Str;
 use core::ascii::is_digit;
 use core::mem::enum_variant;
+use core::atof::{double, parse_float, single};
 
 /// Why text did not parse.
 exposed enum ParseErrorKind {
@@ -265,34 +270,35 @@ instance Parse[isize, S, C] {
     }
 }
 
-/// How many bytes of `word` the front of `src` matches. Used by
-/// `Parse[bool]`; not meant for direct use.
+/// How many bytes of `word` the bytes of `src` from `from` on match, counted
+/// from the start of `src`. Used by the `bool` and float instances; not
+/// meant for direct use.
 forall S, C where Scan[S, C].
-fn matched(&cx: C, &src: S, word: Str['static]) -> usize {
+fn matched(&cx: C, &src: S, from: usize, word: Str['static]) -> usize {
     let mut i = 0usize;
     while i < word.len() {
-        let same = match Scan[S, C]::peek_at(&cx, &src, i) {
+        let same = match Scan[S, C]::peek_at(&cx, &src, from + i) {
             Some(b) => b == word.byte_or_zero(&(), i),
             None => false,
         };
         if !same {
-            return i;
+            return from + i;
         }
         i = i + 1usize;
     }
-    i
+    from + i
 }
 
 /// A `bool` is `true` or `false`.
 forall S, C where Scan[S, C].
 instance Parse[bool, S, C] {
     fn parse(&cx: C, &mut src: S) -> Result[bool, ParseError] {
-        let t = matched(&cx, &src, "true");
+        let t = matched(&cx, &src, 0usize, "true");
         if t == 4usize {
             Scan[S, C]::advance(&mut src, 4usize);
             return Result::Ok.(true);
         }
-        let f = matched(&cx, &src, "false");
+        let f = matched(&cx, &src, 0usize, "false");
         if f == 5usize {
             Scan[S, C]::advance(&mut src, 5usize);
             return Result::Ok.(false);
@@ -300,5 +306,25 @@ instance Parse[bool, S, C] {
         // The error is where the longer partial match stops.
         let at = if t > f { t } else { f };
         Result::Err.(missing(Scan[S, C]::peek_at(&cx, &src, at), at))
+    }
+}
+
+/// An `f64` is what `Format` writes for one: decimal digits after an
+/// optional `-`, with a fraction and an exponent if any (`-2.5e-3`), or
+/// `inf`, `-inf` or `NaN`. It is the double nearest the decimal, ties to
+/// even, and an infinity past the largest.
+forall S, C where Scan[S, C].
+instance Parse[f64, S, C] {
+    fn parse(&cx: C, &mut src: S) -> Result[f64, ParseError] {
+        parse_float(&cx, &mut src, &(double())).map(|bits| f64::from_bits(bits))
+    }
+}
+
+/// An `f32` is spelled as an `f64` is, and is the single-precision float
+/// nearest the decimal: rounded once, never through a double.
+forall S, C where Scan[S, C].
+instance Parse[f32, S, C] {
+    fn parse(&cx: C, &mut src: S) -> Result[f32, ParseError] {
+        parse_float(&cx, &mut src, &(single())).map(|bits| f32::from_bits(bits as u32))
     }
 }
