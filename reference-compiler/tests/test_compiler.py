@@ -2053,6 +2053,21 @@ fn main() -> i32 {
             self.assertGreater(calls[()], 0)
             self.assertEqual(calls[("--full-lto",)], 0)
 
+        # A split build declares each function in its header without `inline`, so a function
+        # `#[inline(always)]`, an impl's method in a file of its own included, still has the external
+        # definition the other files call, and is inlined into them. (That `#[inline(never)]` stays a
+        # call is checked unoptimized-free in test_lower: here full LTO folds the whole program.)
+        with tempfile.TemporaryDirectory() as directory:
+            for flags in ((), ("--full-lto",), ("--single-c",)):
+                out = Path(directory) / ("_".join(flags) or "split")
+                result = subprocess.run([str(self.binary), "build", str(ROOT / "reference-compiler/tests/fixtures/inline"),
+                                         "-o", str(out), *flags], capture_output=True, text=True, timeout=TIME_LIMIT,
+                                        preexec_fn=limit_memory, env=dict(os.environ, KURSAL_LIB=str(LIB), KURSAL_CC="clang"))
+                self.assertEqual(result.returncode, 0, (flags, result.stderr))
+                self.assertEqual(subprocess.run([str(out)]).returncode, 0, flags)
+                listing = subprocess.run(["objdump", "-d", str(out)], capture_output=True, text=True, check=True).stdout
+                self.assertEqual(re.findall(r"call.*(?:millimeters|hot)[^>]*>", listing), [], flags)
+
         bad = subprocess.run([str(self.binary), "build", str(ROOT / "examples/bad/type_mismatch.kur")],
                              capture_output=True, text=True, timeout=TIME_LIMIT,
                              env=dict(os.environ, KURSAL_LIB=str(LIB)))

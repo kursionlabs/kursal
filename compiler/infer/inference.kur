@@ -223,6 +223,8 @@ exposed struct Local {
     rest: Option[Bundle['k]],
     // how many closures deep it was bound
     depth: usize,
+    // a place parameter lent `&`, read only
+    shared: bool,
     id: u32,
 }
 
@@ -776,7 +778,7 @@ impl Infer['k] {
         let ids: ArenaVec[u32, 'k] = ArenaVec::new(&mut cx);
         i = 0usize;
         while i < sig.pnames.len(&cx) {
-            let local = Local.{ ty: sig.ptypes.at(&cx, i), mutable: has_place(&cx, sig.places, i) && !has_place(&cx, sig.shared, i), rest: Option::None, depth: 0usize, id: self.next_id(&mut cx) };
+            let local = Local.{ ty: sig.ptypes.at(&cx, i), mutable: has_place(&cx, sig.places, i) && !has_place(&cx, sig.shared, i), rest: Option::None, depth: 0usize, shared: has_place(&cx, sig.shared, i), id: self.next_id(&mut cx) };
             level.names.insert(&mut cx, sig.pnames.at(&cx, i), local);
             ids.push(&mut cx, local.id);
             i = i + 1usize;
@@ -1635,9 +1637,14 @@ impl Body['k] {
     }
 
     fn bind(self, &mut cx: Domain!['k], name: Str['k], ty: Type['k], mutable: bool, rest: Option[Bundle['k]]) -> Local['k] {
+        self.bind_as(&mut cx, name, ty, mutable, false, rest)
+    }
+
+    // `bind`, saying whether the local is a place parameter lent `&`.
+    fn bind_as(self, &mut cx: Domain!['k], name: Str['k], ty: Type['k], mutable: bool, shared: bool, rest: Option[Bundle['k]]) -> Local['k] {
         self.annotations.push(&mut cx, Annotation.{ ty, node: Option::None, scope: Option::Some.(self.allowed_brands(&mut cx)), pos: no_pos() });
         self.binder_checks.push(&mut cx, (ty, self.open_binders.copy(&cx)));
-        let local = Local.{ ty: ty, mutable, rest, depth: self.frames.len(&cx) - 1usize, id: self.inf.copy(&cx).next_id(&mut cx) };
+        let local = Local.{ ty: ty, mutable, rest, depth: self.frames.len(&cx) - 1usize, shared, id: self.inf.copy(&cx).next_id(&mut cx) };
         self.level(&cx).names.insert(&mut cx, name, local);
         local
     }
@@ -2866,7 +2873,7 @@ impl Body['k] {
         i = 0usize;
         while i < c.params.len(&cx) {
             let p = c.params.at(&cx, i);
-            ids.push(&mut cx, self.bind(&mut cx, p.name, params.at(&cx, i), p.lend.is(&cx, "&mut"), Option::None).id);
+            ids.push(&mut cx, self.bind_as(&mut cx, p.name, params.at(&cx, i), p.lend.is(&cx, "&mut"), p.lend.is(&cx, "&"), Option::None).id);
             i = i + 1usize;
         }
         self.results(&cx).param_ids.insert(&mut cx, c.id, ids);
@@ -3020,7 +3027,10 @@ impl Body['k] {
         };
         let first = match found {
             Some(c) => c,
-            None => self.fail(&cx, f"{u.op} lends a place only as a call argument `f({u.op}x)`, a receiver `{u.op}x.m()` or a match scrutinee `match {u.op}x`".write(&cx, Buffer!::new()), u.pos),
+            None => {
+                let lend = if u.op.is(&cx, "&mut") { "&mut " } else { "&" };
+                self.fail(&cx, f"{u.op} lends a place only as a call argument `f({lend}x)`, a receiver `{lend}x.m()` or a match scrutinee `match {lend}x`".write(&cx, Buffer!::new()), u.pos)
+            },
         };
         let unit = self.inf.copy(&cx).lend_marked.insert(&mut cx, first.id, u.op);
         self.expr(&mut cx, u.operand.copy(&cx))
@@ -3178,6 +3188,10 @@ impl Body['k] {
                             None => self.fail(&cx, Buffer!::new().put("unknown local ").write(&cx, name), p.pos),
                         };
                         let lent = !lend.is_empty();
+                        if (assign || lend.is(&cx, "&mut")) && !local.mutable && local.shared {
+                            let done = if lent { "lent &mut" } else { "assigned" };
+                            self.fail(&cx, f"{name} is lent shared (&) and cannot be {done}; take it `&mut {name}` to change it".write(&cx, Buffer!::new()), p.pos);
+                        }
                         if (assign || lend.is(&cx, "&mut")) && !local.mutable {
                             self.fail(&cx, Buffer!::new().write(&cx, name).put(if lent { " is not mutable; a place lent &mut must be a `let mut`" } else { " is not mutable" }), p.pos);
                         }

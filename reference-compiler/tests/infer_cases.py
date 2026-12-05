@@ -235,9 +235,9 @@ INFERENCES = (
 
 INFER_ERRORS = (
     # A place lent `&` is only read: not assigned, not lent `&mut`, and its match binders are not changed.
-    ("exposed struct C { n: u32 }\nfn f(&c: C) -> u32 { c.n = 1u32; c.n }\n", "2:22: c is not mutable"),
+    ("exposed struct C { n: u32 }\nfn f(&c: C) -> u32 { c.n = 1u32; c.n }\n", "2:22: c is lent shared (&) and cannot be assigned; take it `&mut c` to change it"),
     ("exposed struct C { n: u32 }\nfn g(&mut c: C) -> u32 { c.n }\nfn f(&c: C) -> u32 { g(&mut c) }\n",
-     "3:29: c is not mutable; a place lent &mut must be a `let mut`"),
+     "3:29: c is lent shared (&) and cannot be lent &mut; take it `&mut c` to change it"),
     ("exposed struct C { n: u32 }\nfn g(&c: C) -> u32 { c.n }\nfn f(c: C) -> u32 { let mut d = c; g(&mut d) }\n",
      "an & parameter takes `&place`"),
     ("exposed struct C { n: u32 }\nfn g(&mut c: C) -> u32 { c.n }\nfn f(c: C) -> u32 { let mut d = c; g(&d) }\n",
@@ -293,6 +293,15 @@ INFER_ERRORS = (
      'fn g(x: u32) -> u32 { x }\nfn f() -> u32 { g(&(mk()).get()) }\n',
      "&(e) lends the whole of a group as a temporary: `&(e)`, not `&(e).m()`"),
     ('fn f() -> u32 { let y = &(1u32 + 2u32); 0u32 }\n', 'a temporary `&(e)` is lent only as a call argument'),
+    # A closure's place parameter lent `&` is read only, as a function's is.
+    ('fn f() -> u32 { let g = |&x: u32| -> u32 { x = 1u32; x }; let y = 2u32; g(&y) }\n',
+     "1:44: x is lent shared (&) and cannot be assigned"),
+    # A lend outside a call names the forms it may take, in its own mode.
+    ('fn f(x: u32) -> u32 { let y = &x; y }\n',
+     "1:31: & lends a place only as a call argument `f(&x)`, a receiver `&x.m()` or a match scrutinee `match &x`"),
+    ('fn f(x: u32) -> u32 { let mut z = x; let y = &mut z; y }\n',
+     "1:46: &mut lends a place only as a call argument `f(&mut x)`, a receiver `&mut x.m()` or a match scrutinee "
+     "`match &mut x`"),
     ('exposed struct K { env: (), code: u32 }\nfn f(k: K) -> u32 { k(1u32) }\n', 'must have a function type'),
     ('fn g(x: u32) -> u32 { x }\nfn f() -> u32 { g(1u32, 2u32) }\n', 'expected 1 argument, got 2'),
     ('trait Show { fn show(x: Self) -> u32; }\nforall T. fn f(x: T) -> u32 { T::show(x) }\n', 'needs exactly one bound'),
