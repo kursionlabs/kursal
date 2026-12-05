@@ -1091,12 +1091,13 @@ These are the places where Kursal differs from what one might expect.
   `&(e).m()`, lends neither and is an error. A local's type may mention a generic brand or `'static`,
   which is in scope everywhere, so a `Str['static]` literal can be lent.
 - **Only a `let mut` is lent `&mut` or assigned.** The root of a place that is lent `&mut` (`&mut x`,
-  `&mut x.f`, `&mut x.m()`, `f(&mut x)`, `match &mut x`, `for v in &mut it`, `f"...".write(&x, out)`)
+  `&mut x.f`, `&mut x.m()`, `f(&mut x)`, `match &mut x`, `for v in &mut it`)
   or assigned is a `let mut`, an `&mut` place parameter (`&mut x: T`, `&mut self`), or a binder of a case
   of a match lent `&mut`. A `let` never changes after it is bound (`a is not mutable; a place lent &mut
   must be a `let mut``), nor does a parameter taken by value or `&`, `self` included, nor the binder of a
   case of a match on a value or lent `&`: such a value is changed after `let mut x = x;` (`let mut self =
-  self;`). Any binding may be lent `&` (`&x`, `match &x`, `{&x}` in an f-string). Two `&` lends of one
+  self;`). Any binding may be lent `&` (`&x`, `match &x`, `{&x}` in an f-string, the context of
+  `f"...".write(&x, out)`). Two `&` lends of one
   call may overlap only where they are `Copy`. A closure or `foreach` body holds its own value of what it
   captures, a copy or the value moved in, so it neither assigns nor lends a captured name, a `let mut`
   included (`a is captured, and a body cannot lend what it captures; ...`); it takes a place parameter

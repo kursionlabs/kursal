@@ -189,6 +189,7 @@ class Local:
     mutable: bool = False   # a `let mut`, an `&mut` parameter, or a binder of a case of a match lent `&mut`
     rest: Optional[Bundle] = None     # a `..rest` bundle
     depth: int = 0          # how many closures deep it was bound
+    shared: bool = False    # a place parameter lent `&`, read only
     id: int = field(default_factory=lambda: next(_ids))
 
 
@@ -274,7 +275,7 @@ class Infer:
         level, node.param_ids = Level(), []
         self.scopes, self.frames = [level], [Frame()]
         for k, (name, ty) in enumerate(zip(sig.pnames, sig.ptypes)):
-            level.names[name] = Local(ty, mutable=k in sig.places and k not in sig.shared)
+            level.names[name] = Local(ty, mutable=k in sig.places and k not in sig.shared, shared=k in sig.shared)
             node.param_ids.append(level.names[name].id)
         assert node.body is not None
         self.check(node.body, sig.ret)
@@ -510,10 +511,11 @@ class Infer:
                 return local
         return None
 
-    def bind(self, name: str, ty: C.Type, mutable: bool = False, rest: Optional[Bundle] = None) -> Local:
+    def bind(self, name: str, ty: C.Type, mutable: bool = False, rest: Optional[Bundle] = None,
+             shared: bool = False) -> Local:
         self.check_brand_scope(ty, None)
         self.binder_checks.append((ty, self.open_binders))
-        local = self.scopes[-1].names[name] = Local(ty, mutable, rest, len(self.frames) - 1)
+        local = self.scopes[-1].names[name] = Local(ty, mutable, rest, len(self.frames) - 1, shared)
         return local
 
     def brand_sub(self) -> dict[str, C.Skolem]:
@@ -1116,7 +1118,8 @@ class Infer:
         frame = Frame()
         self.frames.append(frame)
         self.scopes.append(Level())
-        expr.param_ids = [self.bind(name, ty, mutable=lend == "&mut").id for (lend, name, _), ty in zip(expr.params, params)]
+        expr.param_ids = [self.bind(name, ty, mutable=lend == "&mut", shared=lend == "&").id
+                          for (lend, name, _), ty in zip(expr.params, params)]
         self.returns.append(ret)
         self.check(expr.body, ret)
         self.returns.pop()
@@ -1202,8 +1205,9 @@ class Infer:
             fail("a temporary `&(e)` is lent only as a call argument", expr.pos)
         first = self.first_call(expr.operand, expr.group)
         if kind != "receiver" or first is None:
-            fail(f"{expr.op} lends a place only as a call argument `f({expr.op}x)`, a receiver `{expr.op}x.m()` or a match "
-                 f"scrutinee `match {expr.op}x`", expr.pos)
+            lend = "&mut " if expr.op == "&mut" else "&"
+            fail(f"{expr.op} lends a place only as a call argument `f({lend}x)`, a receiver `{lend}x.m()` or a match "
+                 f"scrutinee `match {lend}x`", expr.pos)
         first.lend_marked = expr.op
         return self.expr(expr.operand)
 
@@ -1295,6 +1299,9 @@ class Infer:
                 if local is None:
                     fail(f"unknown local {name}", expr.pos)
                 if (assign or lend == "&mut") and not local.mutable:
+                    if local.shared:
+                        fail(f"{name} is lent shared (&) and cannot be {'lent &mut' if lend else 'assigned'}; "
+                             f"take it `&mut {name}` to change it", expr.pos)
                     fail(f"{name} is not mutable; a place lent &mut must be a `let mut`" if lend
                          else f"{name} is not mutable", expr.pos)
                 if (assign or lend) and local.depth != len(self.frames) - 1:
