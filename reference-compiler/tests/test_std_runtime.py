@@ -2905,7 +2905,7 @@ fn main() {
                     false
                 });
             }
-            fn main() -> i32 { 0 }''', "c is not mutable")
+            fn main() -> i32 { 0 }''', "c is lent shared \\(&\\) and cannot be lent &mut")
 
     def test_text_is_read_as_an_array_with_no_context(self):
         # `view` lends the bytes as an array: the closure reads them with no capability, and text of

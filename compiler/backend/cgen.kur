@@ -1678,11 +1678,19 @@ impl Backend['k] {
         }
         started = c_stage(times, "C definitions", started);
         let heads: ArenaVec[Str['k], 'k] = ArenaVec::new(&mut cx);
+        // A split build's header declares each function without `inline`: C99 gives a function every
+        // declaration of which in a file is `inline` no external definition there, and the files that
+        // call it would find none (`#[inline(always)]`).
+        let declarations: ArenaVec[Str['k], 'k] = ArenaVec::new(&mut cx);
         let mut h = 0usize;
         while h < self.emitted.len(&cx) {
             let (symbol, fixed, _body, _file) = self.emitted.at(&cx, h);
             heads.push(&mut cx, match symbol {
-                Some(s) => self.head(&mut cx, s),
+                Some(s) => self.head(&mut cx, s, true),
+                None => fixed,
+            });
+            declarations.push(&mut cx, match symbol {
+                Some(s) => self.head(&mut cx, s, false),
                 None => fixed,
             });
             h = h + 1usize;
@@ -1703,8 +1711,8 @@ impl Backend['k] {
         let result = if self.linkage.is_empty() {
             c = text_lines(&cx, c, declared);
             let mut p = 0usize;
-            while p < heads.len(&cx) {
-                c = c.write(&cx, heads.at(&cx, p)).put(";\n");
+            while p < declarations.len(&cx) {
+                c = c.write(&cx, declarations.at(&cx, p)).put(";\n");
                 p = p + 1usize;
             }
             let files: ArenaVec[(Str['k], Str['k]), 'k] = ArenaVec::new(&mut cx);
@@ -2602,8 +2610,9 @@ impl Backend['k] {
     }
 
     // A function's head. Its place parameters are `restrict` unless its tail call to itself moves one
-    // (`looping`), as compiler/README.md, "Why `restrict` is sound where it is written", argues.
-    fn head(self, &mut cx: Domain!['k], symbol: Str['k]) -> Str['k] {
+    // (`looping`), as compiler/README.md, "Why `restrict` is sound where it is written", argues. Only a
+    // `definition` says `inline` for `#[inline(always)]`.
+    fn head(self, &mut cx: Domain!['k], symbol: Str['k], definition: bool) -> Str['k] {
         let (ret, noreturn, cparams) = self.heads.at(&cx, symbol);
         let params: ArenaVec[Str['k], 'k] = ArenaVec::new(&mut cx);
         let mut k = 0usize;
@@ -2627,7 +2636,7 @@ impl Backend['k] {
             params.push(&mut cx, f"{ctype}* {cname}".write(&cx, Buffer!::new()).save(&mut cx));
             o = o + 1usize;
         }
-        Buffer!::new().put(if self.noinline.contains(&cx, symbol) { "KUR_NOINLINE " } else if self.always_inline.contains(&cx, symbol) { "KUR_ALWAYS_INLINE " } else { "" }).put(if noreturn { "_Noreturn " } else { "" })
+        Buffer!::new().put(if self.noinline.contains(&cx, symbol) { "KUR_NOINLINE " } else if definition && self.always_inline.contains(&cx, symbol) { "KUR_ALWAYS_INLINE " } else { "" }).put(if noreturn { "_Noreturn " } else { "" })
             .write(&cx, self.linkage).write(&cx, ret).put(" ").write(&cx, symbol)
             .put("(").write(&cx, or_void(&cx, params.join(&mut cx, ", "))).put(")").save(&mut cx)
     }
