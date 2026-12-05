@@ -1,0 +1,197 @@
+//! Arithmetic on large natural numbers, for `core::dtoa` and `core::atof`.
+// core::bignum -- a natural number as 32-bit limbs, least significant first,
+// in an `Array![u32]` over storage in the caller's frame: every operation
+// works in place over all of the array's limbs, so a number never grows past
+// it. A caller sizes the array for the largest value it makes; a carry past
+// the top limb stops the program rather than losing bits. No allocator and
+// no C library: `core` stays freestanding.
+use package as core;
+
+use core::array::Array!;
+use core::process::trap;
+
+/// 2^32 - 1, the bits of one limb.
+const MASK: u64 = 4294967295u64;
+
+/// Ends an array over a caller's storage.
+fn release(a: Array![u32]) {
+    let (_base, _len) = a.into_parts();
+}
+
+/// Sets the number `a` to `value`.
+fn set(&mut a: Array![u32], value: u64) {
+    let n = &a.len();
+    &mut a.set(0usize, (value & MASK) as u32);
+    &mut a.set(1usize, (value >> 32u64) as u32);
+    let mut i = 2usize;
+    while i < n {
+        &mut a.set(i, 0u32);
+        i = i + 1usize;
+    }
+}
+
+/// Sets the number `a` to the number `b`, which has as many limbs.
+fn copy(&mut a: Array![u32], &b: Array![u32]) {
+    let n = &a.len();
+    let mut i = 0usize;
+    while i < n {
+        &mut a.set(i, (&b.at(i)));
+        i = i + 1usize;
+    }
+}
+
+/// Multiplies the number `a` by 2^n; a shift past the array's limbs stops
+/// the program.
+fn shift(&mut a: Array![u32], n: u32) {
+    let len = &a.len();
+    let limbs = (n / 32u32) as usize;
+    let bits = (n % 32u32) as u64;
+    if limbs >= len {
+        trap();
+    }
+    // No set bit may leave the top limb: neither a limb that moves past it
+    // nor the high bits of the one that moves into it.
+    let mut j = len - limbs;
+    while j < len {
+        if (&a.at(j)) != 0u32 {
+            trap();
+        }
+        j = j + 1usize;
+    }
+    if ((((&a.at(len - 1usize - limbs)) as u64) << bits) >> 32u64) != 0u64 {
+        trap();
+    }
+    let mut i = len;
+    while i > 0usize {
+        i = i - 1usize;
+        let high = if i >= limbs { (&a.at(i - limbs)) as u64 } else { 0u64 };
+        let low = if i >= limbs + 1usize { (&a.at(i - limbs - 1usize)) as u64 } else { 0u64 };
+        // The 32 bits of high:low that the shift brings to limb `i`.
+        &mut a.set(i, (((((high << 32u64) | low) << bits) >> 32u64) & MASK) as u32);
+    }
+}
+
+/// Halves the number `a`, rounding down.
+fn halve(&mut a: Array![u32]) {
+    let n = &a.len();
+    let mut i = 0usize;
+    while i < n {
+        let high = if i + 1usize < n { (&a.at(i + 1usize)) as u64 } else { 0u64 };
+        let x = (high << 32u64) | ((&a.at(i)) as u64);
+        &mut a.set(i, ((x >> 1u64) & MASK) as u32);
+        i = i + 1usize;
+    }
+}
+
+/// Multiplies the number `a` by `m`; a product past the array's limbs stops
+/// the program.
+fn mul_small(&mut a: Array![u32], m: u32) {
+    let n = &a.len();
+    let mut carry = 0u64;
+    let mut i = 0usize;
+    while i < n {
+        let x = ((&a.at(i)) as u64) * (m as u64) + carry;
+        &mut a.set(i, (x & MASK) as u32);
+        carry = x >> 32u64;
+        i = i + 1usize;
+    }
+    if carry != 0u64 {
+        trap();
+    }
+}
+
+/// Adds `m` to the number `a`; a sum past the array's limbs stops the
+/// program.
+fn add_small(&mut a: Array![u32], m: u32) {
+    let n = &a.len();
+    let mut carry = m as u64;
+    let mut i = 0usize;
+    while i < n && carry != 0u64 {
+        let x = ((&a.at(i)) as u64) + carry;
+        &mut a.set(i, (x & MASK) as u32);
+        carry = x >> 32u64;
+        i = i + 1usize;
+    }
+    if carry != 0u64 {
+        trap();
+    }
+}
+
+/// Multiplies the number `a` by 10^n.
+fn mul_pow10(&mut a: Array![u32], n: u32) {
+    let mut rest = n;
+    while rest >= 9u32 {
+        mul_small(&mut a, 1000000000u32);
+        rest = rest - 9u32;
+    }
+    let mut p = 1u32;
+    while rest > 0u32 {
+        p = p * 10u32;
+        rest = rest - 1u32;
+    }
+    mul_small(&mut a, p);
+}
+
+/// Adds the number `b`, which has as many limbs, to `a`; a sum past the
+/// array's limbs stops the program.
+fn add(&mut a: Array![u32], &b: Array![u32]) {
+    let n = &a.len();
+    let mut carry = 0u64;
+    let mut i = 0usize;
+    while i < n {
+        let x = ((&a.at(i)) as u64) + ((&b.at(i)) as u64) + carry;
+        &mut a.set(i, (x & MASK) as u32);
+        carry = x >> 32u64;
+        i = i + 1usize;
+    }
+    if carry != 0u64 {
+        trap();
+    }
+}
+
+/// Subtracts the number `b`, which has as many limbs and is not above it,
+/// from `a`.
+fn sub(&mut a: Array![u32], &b: Array![u32]) {
+    let n = &a.len();
+    let mut borrow = 0u64;
+    let mut i = 0usize;
+    while i < n {
+        let x = ((&a.at(i)) as u64) - ((&b.at(i)) as u64) - borrow;
+        &mut a.set(i, (x & MASK) as u32);
+        borrow = (x >> 32u64) & 1u64;
+        i = i + 1usize;
+    }
+}
+
+/// -1, 0 or 1 as the number `a` is below, equal to or above `b`, which has
+/// as many limbs.
+fn compare(&a: Array![u32], &b: Array![u32]) -> i32 {
+    let mut i = &a.len();
+    while i > 0usize {
+        i = i - 1usize;
+        let x = (&a.at(i));
+        let y = (&b.at(i));
+        if x != y {
+            return if x < y { -1i32 } else { 1i32 };
+        }
+    }
+    0i32
+}
+
+/// The number of bits of the number `a` up to its highest set bit, 0 for 0.
+fn bit_length(&a: Array![u32]) -> u32 {
+    let mut i = &a.len();
+    while i > 0usize {
+        i = i - 1usize;
+        let x = (&a.at(i));
+        if x != 0u32 {
+            return (i as u32) * 32u32 + 32u32 - x.leading_zeros();
+        }
+    }
+    0u32
+}
+
+/// Whether the number `a` is 0.
+fn is_zero(&a: Array![u32]) -> bool {
+    bit_length(&a) == 0u32
+}

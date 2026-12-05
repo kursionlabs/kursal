@@ -2012,9 +2012,22 @@ use std::parse::{ParseError, parse_all};
                  ("i64", "9223372036854775808", "overflow 18 0"),
                  ("bool", "true", "ok true 4"), ("bool", "false!", "ok false 5"), ("bool", "tru", "end 3 0"),
                  ("bool", "trux", "unexpected 3 0"), ("bool", "fals", "end 4 0"), ("bool", "", "end 0 0"),
-                 ("bool", "yes", "unexpected 0 0"), ("bool", "True", "unexpected 0 0")]
+                 ("bool", "yes", "unexpected 0 0"), ("bool", "True", "unexpected 0 0"),
+                 ("f64", "1.5", "ok 1.5 3"), ("f64", "007.50", "ok 7.5 6"), ("f64", "2.5e-3x", "ok 0.0025 6"),
+                 ("f64", "-0", "ok -0 2"), ("f64", "1.", "ok 1 1"), ("f64", "1e", "ok 1 1"), ("f64", "1e-", "ok 1 1"),
+                 ("f64", "1E5", "ok 1 1"), ("f64", "1e+5", "ok 1 1"), ("f64", ".5", "unexpected 0 0"),
+                 ("f64", "-.5", "unexpected 1 0"), ("f64", "+1", "unexpected 0 0"), ("f64", "-", "end 1 0"),
+                 ("f64", "", "end 0 0"), ("f64", "inf", "ok inf 3"), ("f64", "-inf", "ok -inf 4"),
+                 ("f64", "info", "ok inf 3"), ("f64", "in", "end 2 0"), ("f64", "-ix", "unexpected 2 0"),
+                 ("f64", "NaN", "ok NaN 3"), ("f64", "Na", "end 2 0"), ("f64", "nan", "unexpected 0 0"),
+                 ("f64", "-NaN", "unexpected 1 0"), ("f64", "1e400", "ok inf 5"), ("f64", "-1e-400", "ok -0 7"),
+                 ("f64", "1e99999999999999999999", "ok inf 22"), ("f64", "5e-324", "ok 5e-324 6"),
+                 ("f64", "2e-324", "ok 0 6"), ("f64", "3e-324", "ok 5e-324 6"),
+                 ("f32", "0.1", "ok 0.1 3"), ("f32", "3.4028235e38", "ok 3.4028235e38 12"),
+                 ("f32", "3.4028236e38", "ok inf 12"), ("f32", "1e-45", "ok 1e-45 5"), ("f32", "-NaN", "unexpected 1 0")]
         alls = [("u32", "42", "ok 42"), ("u32", "42 ", "unexpected 2"), ("u32", "4x2", "unexpected 1"),
-                ("bool", "true", "ok true"), ("bool", "truer", "unexpected 4"), ("i16", "", "end 0")]
+                ("bool", "true", "ok true"), ("bool", "truer", "unexpected 4"), ("i16", "", "end 0"),
+                ("f64", "0.1", "ok 0.1"), ("f64", "1.", "unexpected 1"), ("f64", "1e5x", "unexpected 3")]
         calls = []
         for t, text, _ in cases:
             calls.append(f'{{ let mut cur = Cursor::new("{text}"); let r: Result[{t}, ParseError] = Parse[{t}, Cursor[\'static], ()]::parse(&(), &mut cur); '

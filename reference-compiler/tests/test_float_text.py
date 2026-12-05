@@ -1,6 +1,6 @@
 """Floats at run time: `as` between numbers, `core::num`'s float functions, and `core::fmt`'s shortest
-round-trip formatting, checked against Python's `repr` (itself the shortest round trip) and read back
-through `std::float::parse_f64`."""
+round-trip formatting, checked against Python's `repr` (itself the shortest round trip), and
+`core::parse`'s float instances, read back from what is formatted and checked against exact rounding."""
 
 import random
 import struct
@@ -65,7 +65,8 @@ def nearest_f32(q: Fraction) -> int:
     below, above = Fraction(f32_value(lo)), (Fraction(f32_value(hi)) if hi < 0x7F800000 else None)
     if above is None:
         top = Fraction(f32_value(0x7F7FFFFF))
-        return lo if q - top < (Fraction(2) ** 104) else 0x7F800000
+        # Half an ulp past the largest (2^128 - 2^103) rounds to infinity, as IEEE 754 says.
+        return lo if q - top < (Fraction(2) ** 103) else 0x7F800000
     if q - below != above - q:
         return lo if q - below < above - q else hi
     return lo if lo % 2 == 0 else hi
@@ -96,49 +97,56 @@ def expected_f32(bits: int) -> str:
 
 
 # A program that prints `d BITS TEXT` for many doubles and `f BITS TEXT` for many floats, TEXT being
-# `{x}`, and reads every TEXT back through `parse_f64`, counting those that do not give the same bits.
+# `{x}`, and reads every TEXT back through `parse_all` as the same type, counting those that do not give the
+# same bits.
 FORMAT_PROGRAM = '''
 use std::buffer::Buffer!;
 use std::fmt::Write;
-use std::float::parse_f64;
 use std::io::stdout;
-use std::option::Option;
+use std::option::Result;
+use std::parse::{ParseError, parse_all};
 
-// TEXT read back: 0 when it gives `bits` again (some NaN for a NaN), else 1.
-fn misread(text: Buffer!, bits: u64, single: bool) -> u32 {
+// TEXT read back as an `f64`: 0 when it gives `bits` again (some NaN for a NaN), else 1.
+fn misread(text: Buffer!, bits: u64) -> u32 {
     let mut exists 'b. (tag, bytes, restore) = text.open();
-    let parsed = parse_f64(&tag, bytes.as_str());
+    let parsed: Result[f64, ParseError] = parse_all(&tag, bytes.as_str());
     restore.restore(tag).dispose();
-    let x = match parsed {
-        Option::Some(x) => x,
-        Option::None => return 1u32,
+    let same = match parsed {
+        Ok(x) => x.to_bits() == bits || x.is_nan() && f64::from_bits(bits).is_nan(),
+        Err(_e) => false,
     };
-    let same = if single {
-        let y = x.to_f32();
-        y.to_bits() == (bits as u32) || y.is_nan() && f32::from_bits((bits as u32)).is_nan()
-    } else {
-        x.to_bits() == bits || x.is_nan() && f64::from_bits(bits).is_nan()
+    if same { 0u32 } else { 1u32 }
+}
+
+// TEXT read back as an `f32`, as `misread`.
+fn misread_single(text: Buffer!, bits: u32) -> u32 {
+    let mut exists 'b. (tag, bytes, restore) = text.open();
+    let parsed: Result[f32, ParseError] = parse_all(&tag, bytes.as_str());
+    restore.restore(tag).dispose();
+    let same = match parsed {
+        Ok(y) => y.to_bits() == bits || y.is_nan() && f32::from_bits(bits).is_nan(),
+        Err(_e) => false,
     };
     if same { 0u32 } else { 1u32 }
 }
 
 fn double(out: Buffer!, bits: u64) -> (Buffer!, u32) {
     let x = f64::from_bits(bits);
-    (out.put(f"d {bits} {x}\\n"), misread(f"{x}", bits, false))
+    (out.put(f"d {bits} {x}\\n"), misread(f"{x}", bits))
 }
 
 fn single(out: Buffer!, bits: u32) -> (Buffer!, u32) {
     let x = f32::from_bits(bits);
-    (out.put(f"f {bits} {x}\\n"), misread(f"{x}", (bits as u64), true))
+    (out.put(f"f {bits} {x}\\n"), misread_single(f"{x}", bits))
 }
 
 fn parsed(text: Buffer!) -> f64 {
     let mut exists 'b. (tag, bytes, restore) = text.open();
-    let x = parse_f64(&tag, bytes.as_str());
+    let x: Result[f64, ParseError] = parse_all(&tag, bytes.as_str());
     restore.restore(tag).dispose();
     match x {
-        Option::Some(x) => x,
-        Option::None => 0.0,
+        Ok(x) => x,
+        Err(_e) => 0.0,
     }
 }
 
@@ -215,6 +223,121 @@ fn main() -> i32 {
 '''
 
 
+# A program that reads lines `d TEXT` and `f TEXT` and prints, for each, the bits of the `f64` or `f32`
+# that `parse_all` reads from TEXT, or 2^64 - 1 for an error.
+PARSE_PROGRAM = '''
+use std::buffer::Buffer!;
+use std::cap::Read;
+use std::cursor::Cursor;
+use std::fmt::Write;
+use std::io::{stdin, stdout};
+use std::option::{Option, Result};
+use std::parse::{ParseError, parse_all};
+use std::process::trap;
+use std::str::Str;
+
+forall C, 'k where Read[C -> 'k].
+fn bits(&cx: C, line: Str['k]) -> u64 {
+    let text = line.skip(2usize);
+    if line.byte_or_zero(&cx, 0usize) == b'd' {
+        let r: Result[f64, ParseError] = parse_all(&cx, text);
+        match r { Ok(x) => x.to_bits(), Err(_e) => 18446744073709551615u64 }
+    } else {
+        let r: Result[f32, ParseError] = parse_all(&cx, text);
+        match r { Ok(x) => x.to_bits() as u64, Err(_e) => 18446744073709551615u64 }
+    }
+}
+
+fn main() -> i32 {
+    let input = match stdin().read_to_end() { Result::Ok(t) => t, Result::Err(_e) => trap() };
+    let mut exists 'b. (tag, bytes, restore) = input.open();
+    let mut lines = Cursor::new(bytes.as_str());
+    let mut out = Buffer!::new();
+    let mut reading = true;
+    while reading {
+        let unit = match &mut lines.line(&tag) {
+            None => {
+                reading = false;
+            },
+            Some(line) => {
+                out = out.put(bits(&tag, line)).put("\\n");
+            },
+        };
+    }
+    restore.restore(tag).dispose();
+    let printed = stdout().put(out).dispose();
+    0i32
+}
+'''
+
+
+def exact_decimal(q: Fraction) -> str:
+    """The positive dyadic rational `q` as a decimal, every digit of it."""
+    num, den = q.numerator, q.denominator
+    shift = den.bit_length() - 1
+    assert den == 1 << shift
+    digits = str(num * 5 ** shift)
+    if shift == 0:
+        return digits
+    digits = digits.rjust(shift + 1, "0")
+    return digits[:-shift] + "." + digits[-shift:]
+
+
+def f64_value(bits: int) -> float:
+    return struct.unpack("<d", struct.pack("<Q", bits))[0]
+
+
+def hard_decimals(rng: random.Random) -> list[str]:
+    """Decimals that are hard to round: exactly halfway between two floats of a width and just either side,
+    long ones, and the edges of the subnormals and of the largest float."""
+    texts = []
+
+    def around(mid: Fraction) -> None:
+        text = exact_decimal(mid)
+        point = text if "." in text else text + "."
+        texts.append(text)
+        texts.append(point + "0000000000000000000000001")     # just above
+        if text[-1] != "0":                                    # just below: the last digit lowered, nines after
+            texts.append(point[:-1] + str(int(text[-1]) - 1) + "999999999" if "." in text
+                         else text[:-1] + str(int(text[-1]) - 1) + ".999999999")
+
+    for _ in range(300):
+        bits = rng.choice([rng.getrandbits(63) % 0x7FEFFFFFFFFFFFFF, rng.getrandbits(52), 0x10000000000000 + rng.getrandbits(8)])
+        around((Fraction(f64_value(bits)) + Fraction(f64_value(bits + 1))) / 2)
+    for _ in range(200):
+        bits = rng.getrandbits(31) % 0x7F7FFFFF
+        around((Fraction(f32_value(bits)) + Fraction(f32_value(bits + 1))) / 2)
+    around(Fraction(f64_value(0x7FEFFFFFFFFFFFFF)) + Fraction(2) ** 970)   # halfway to 2^1024
+    around(Fraction(f32_value(0x7F7FFFFF)) + Fraction(2) ** 103)
+    around(Fraction(2) ** -1075)                                         # halfway to the smallest
+    around(Fraction(2) ** -150)
+    for _ in range(300):
+        digits = "".join(rng.choice("0123456789") for _ in range(rng.randint(1, 30)))
+        frac = "".join(rng.choice("0123456789") for _ in range(rng.randint(0, 30)))
+        text = digits + ("." + frac if frac else "")
+        if rng.random() < 0.7:
+            text += f"e{rng.randint(-360, 330)}"
+        texts.append(text)
+    for _ in range(20):
+        texts.append("".join(rng.choice("0123456789") for _ in range(rng.randint(700, 1300))) + f"e{rng.randint(-1500, 0)}")
+    texts += ["0", "0.000", "0e999999", "1" + "0" * 400 + "e-400", "0." + "0" * 400 + "1e400", "9" * 25,
+              "4.9406564584124654e-324", "2.4703282292062327e-324", "2.4703282292062328e-324",
+              "1.7976931348623157e308", "1.7976931348623158e308", "1.7976931348623159e308",
+              "2.2250738585072011e-308", "2.2250738585072012e-308", "9007199254740993", "123456789012345678901234567890"]
+    return texts
+
+
+def expected_bits(kind: str, text: str) -> int:
+    """The bits of the float nearest TEXT, ties to even, as Python's correctly rounded `float` and the
+    exact `nearest_f32` give them."""
+    negative = text.startswith("-")
+    if kind == "d":
+        return struct.unpack("<Q", struct.pack("<d", float(text)))[0]
+    q = Fraction(text.lstrip("-"))
+    magnitude = 0 if q == 0 else nearest_f32(q)
+    return magnitude | (0x80000000 if negative else 0)
+
+
 class FloatTextTests(unittest.TestCase):
     run_program = test_std_runtime.StdRuntimeTests.run_program
     expect = test_std_runtime.StdRuntimeTests.expect
@@ -235,6 +358,20 @@ class FloatTextTests(unittest.TestCase):
         self.assertEqual(mismatches[:10], [])
         self.assertGreater(checked["d"], 40000)
         self.assertGreater(checked["f"], 35000)
+
+    def test_parsing_rounds_correctly(self):
+        """`Parse[f64]` and `Parse[f32]` give the float nearest the decimal, ties to even, on halfway cases
+        and their neighbours, long and extreme decimals, and random ones: each width rounded once."""
+        texts = hard_decimals(random.Random(11))
+        texts += ["-" + t for t in texts[::7]]
+        cases = [(kind, text) for text in texts for kind in ("d", "f")]
+        result = self.run_program(PARSE_PROGRAM, stdin="".join(f"{kind} {text}\n" for kind, text in cases))
+        self.assertEqual(result.returncode, 0, result.stderr[:500])
+        got = result.stdout.splitlines()
+        self.assertEqual(len(got), len(cases))
+        wrong = [(kind, text[:60], int(bits), expected_bits(kind, text))
+                 for (kind, text), bits in zip(cases, got) if int(bits) != expected_bits(kind, text)]
+        self.assertEqual(wrong[:10], [])
 
     def test_python_model_of_the_layout(self):
         # The cases the module notes of `core::fmt` give.

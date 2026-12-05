@@ -1,0 +1,380 @@
+//! The float nearest a decimal.
+// core::atof -- reading a float from text, for `core::parse`'s `Parse[f64]`
+// and `Parse[f32]`: the inverse of `core::dtoa`.
+//
+// The text is what `core::fmt` writes for a float: an optional `-`, decimal
+// digits, a point and digits after it, then `e`, an optional `-` and digits;
+// or `inf`, `-inf` or `NaN`. The value is the float nearest the decimal,
+// ties to the even one, and an infinity past the largest float (`1e400` is
+// `inf`), so every decimal reads as some float and none is an `Overflow`.
+//
+// It is exact, in two steps:
+//
+// - Clinger's fast path ("How to Read Floating Point Numbers Accurately",
+//   1990): when the digits D fit the float's mantissa and 10^|e| is exact
+//   in it, D * 10^e or D / 10^e is one correctly rounded operation.
+// - Otherwise in integers: the value is N / M with N the digits (times 10^e
+//   when e >= 0) and M = 10^-e (when e < 0). Scaling one of them by a power
+//   of two b makes the quotient 55 or 56 bits; long division gives it and
+//   whether a remainder is left, and those round to the float's mantissa at
+//   exponent b. A subnormal keeps fewer bits, at the lowest exponent.
+//
+// A float is decided by its first 767 significant digits and whether any
+// digit after them is not 0 (the halfway point between two doubles has at
+// most 767), so digits past `CAP` count only as a final 1. The numbers then
+// stay under 3800 bits, `LIMBS` limbs, in this frame; the arrays are sized to
+// each input, so a short decimal costs a few limbs.
+use package as core;
+
+use core::array::Array!;
+use core::ascii::is_digit;
+use core::bignum::{add_small, bit_length, compare, halve, is_zero, mul_pow10, mul_small, release, set, shift, sub};
+use core::mem::alloca;
+use core::option::{Option, Result};
+use core::parse::{ParseError, Scan, matched, missing};
+use core::process::trap;
+
+/// The significant digits kept before the final 1 that stands for the rest.
+const CAP: usize = 768usize;
+
+/// The limbs of the largest number: 3840 bits.
+const LIMBS: usize = 120usize;
+
+/// The binary format a float is read into.
+struct Binary {
+    /// Bits of the mantissa, its leading 1 included: 53 for an `f64`.
+    mantissa: u32,
+    /// The exponent of the mantissa's lowest bit in the smallest subnormal:
+    /// -1074 for an `f64`.
+    min_exponent: i64,
+    /// The biased exponent of the infinities: 2047 for an `f64`.
+    max_biased: u64,
+    /// The bits of the sign and of a NaN.
+    sign: u64,
+    nan: u64,
+    /// Decimals of at least 10^`max_decimal` are past the largest float, and
+    /// those below 10^`min_decimal` nearer 0 than the smallest.
+    max_decimal: i64,
+    min_decimal: i64,
+}
+
+/// The format of an `f64`.
+fn double() -> Binary {
+    Binary.{
+        mantissa: 53u32,
+        min_exponent: -1074i64,
+        max_biased: 2047u64,
+        sign: 9223372036854775808u64,
+        nan: f64::NAN.to_bits(),
+        max_decimal: 309i64,
+        min_decimal: -324i64,
+    }
+}
+
+/// The format of an `f32`.
+fn single() -> Binary {
+    Binary.{
+        mantissa: 24u32,
+        min_exponent: -149i64,
+        max_biased: 255u64,
+        sign: 2147483648u64,
+        nan: f32::NAN.to_bits() as u64,
+        max_decimal: 39i64,
+        min_decimal: -46i64,
+    }
+}
+
+/// Where a decimal's digits are in a source: the value is the digits at
+/// `[int_start, int_end)` followed by those at `[frac_start, frac_end)`, as
+/// one integer, times 10^(`exponent` minus the fraction's length).
+struct Spelling {
+    int_start: usize,
+    int_end: usize,
+    frac_start: usize,
+    frac_end: usize,
+    exponent: i64,
+}
+
+/// The byte of `src` at `at`, 0 past its end.
+forall S, C where Scan[S, C].
+fn byte_at(&cx: C, &src: S, at: usize) -> u8 {
+    match Scan[S, C]::peek_at(&cx, &src, at) {
+        Some(b) => b,
+        None => 0u8,
+    }
+}
+
+/// Where the digits of `src` from `from` on end.
+forall S, C where Scan[S, C].
+fn digits_end(&cx: C, &src: S, from: usize) -> usize {
+    let mut at = from;
+    while is_digit(byte_at(&cx, &src, at)) {
+        at = at + 1usize;
+    }
+    at
+}
+
+/// The float in `bin`'s format, as its bits, at the front of `src`, moving
+/// past it; on an error, `src` as it was.
+forall S, C where Scan[S, C].
+fn parse_float(&cx: C, &mut src: S, &bin: Binary) -> Result[u64, ParseError] {
+    if byte_at(&cx, &src, 0usize) == b'N' {
+        let m = matched(&cx, &src, 0usize, "NaN");
+        if m == 3usize {
+            Scan[S, C]::advance(&mut src, 3usize);
+            return Result::Ok.(bin.nan);
+        }
+        return Result::Err.(missing(Scan[S, C]::peek_at(&cx, &src, m), m));
+    }
+    let negative = byte_at(&cx, &src, 0usize) == b'-';
+    let start = if negative { 1usize } else { 0usize };
+    let sign = if negative { bin.sign } else { 0u64 };
+    if byte_at(&cx, &src, start) == b'i' {
+        let m = matched(&cx, &src, start, "inf");
+        if m == start + 3usize {
+            Scan[S, C]::advance(&mut src, m);
+            return Result::Ok.(sign | infinity(&bin));
+        }
+        return Result::Err.(missing(Scan[S, C]::peek_at(&cx, &src, m), m));
+    }
+    let int_end = digits_end(&cx, &src, start);
+    if int_end == start {
+        return Result::Err.(missing(Scan[S, C]::peek_at(&cx, &src, start), start));
+    }
+    // A point or an `e` without digits after it is not part of the number.
+    let fraction = byte_at(&cx, &src, int_end) == b'.' && is_digit(byte_at(&cx, &src, int_end + 1usize));
+    let frac_start = if fraction { int_end + 1usize } else { int_end };
+    let frac_end = digits_end(&cx, &src, frac_start);
+    let mut end = frac_end;
+    let mut exponent = 0i64;
+    if byte_at(&cx, &src, end) == b'e' {
+        let below = byte_at(&cx, &src, end + 1usize) == b'-';
+        let from = if below { end + 2usize } else { end + 1usize };
+        let stop = digits_end(&cx, &src, from);
+        if stop > from {
+            // Past 10^15 every decimal here is an infinity or 0 alike.
+            let mut e = 0i64;
+            let mut i = from;
+            while i < stop {
+                if e < 1000000000000000i64 {
+                    e = e * 10i64 + ((byte_at(&cx, &src, i) - b'0') as i64);
+                }
+                i = i + 1usize;
+            }
+            exponent = if below { 0i64 - e } else { e };
+            end = stop;
+        }
+    }
+    let spelling = Spelling.{ int_start: start, int_end, frac_start, frac_end, exponent };
+    let bits = nearest(&cx, &src, &spelling, &bin);
+    Scan[S, C]::advance(&mut src, end);
+    Result::Ok.(sign | bits)
+}
+
+/// The bits of `bin`'s positive infinity.
+fn infinity(&bin: Binary) -> u64 {
+    bin.max_biased << ((bin.mantissa - 1u32) as u64)
+}
+
+/// Digit `i` of the decimal `sp` spells, from its first.
+forall S, C where Scan[S, C].
+fn digit(&cx: C, &src: S, &sp: Spelling, i: usize) -> u64 {
+    let int_len = sp.int_end - sp.int_start;
+    let at = if i < int_len { sp.int_start + i } else { sp.frac_start + (i - int_len) };
+    (byte_at(&cx, &src, at) - b'0') as u64
+}
+
+/// The bits of the positive float in `bin`'s format nearest the decimal
+/// `sp` spells in `src`, ties to even.
+forall S, C where Scan[S, C].
+fn nearest(&cx: C, &src: S, &sp: Spelling, &bin: Binary) -> u64 {
+    let frac_len = sp.frac_end - sp.frac_start;
+    let total = (sp.int_end - sp.int_start) + frac_len;
+    let mut first = 0usize;
+    while first < total && digit(&cx, &src, &sp, first) == 0u64 {
+        first = first + 1usize;
+    }
+    if first == total {
+        return 0u64;
+    }
+    let mut last = total - 1usize;
+    while digit(&cx, &src, &sp, last) == 0u64 {
+        last = last - 1usize;
+    }
+    // The value is D * 10^e, D the `count` digits from `first` to `last`,
+    // and 10^(magnitude - 1) <= it < 10^magnitude.
+    let count = last - first + 1usize;
+    let e = sp.exponent - (frac_len as i64) + ((total - 1usize - last) as i64);
+    let magnitude = (count as i64) + e;
+    if magnitude > bin.max_decimal {
+        return infinity(&bin);
+    }
+    if magnitude <= bin.min_decimal {
+        return 0u64;
+    }
+    if count <= 19usize {
+        let mut d = 0u64;
+        let mut i = 0usize;
+        while i < count {
+            d = d * 10u64 + digit(&cx, &src, &sp, first + i);
+            i = i + 1usize;
+        }
+        let fast = fast_path(d, e, &bin);
+        if fast != 0u64 {
+            return fast;
+        }
+    }
+    exact(&cx, &src, &sp, &bin, first, count, e)
+}
+
+/// Clinger's fast path: the bits of `d * 10^e` when `d` and `10^|e|` are
+/// exact in `bin`'s format, so one operation rounds correctly; 0 when they
+/// are not (`d` is not 0).
+fn fast_path(d: u64, e: i64, &bin: Binary) -> u64 {
+    let power = if e < 0i64 { 0i64 - e } else { e };
+    if bin.mantissa == 53u32 {
+        // 10^22 = 2^22 * 5^22, and 5^22 is below 2^53.
+        if d > 9007199254740992u64 || power > 22i64 {
+            return 0u64;
+        }
+        let mut p = 1.0;
+        let mut k = 0i64;
+        while k < power {
+            p = p * 10.0;
+            k = k + 1i64;
+        }
+        let x = d as f64;
+        (if e < 0i64 { x / p } else { x * p }).to_bits()
+    } else {
+        // 10^10 = 2^10 * 5^10, and 5^10 is below 2^24.
+        if d > 16777216u64 || power > 10i64 {
+            return 0u64;
+        }
+        let mut p: f32 = 1.0;
+        let mut k = 0i64;
+        while k < power {
+            p = p * 10.0;
+            k = k + 1i64;
+        }
+        let x = d as f32;
+        (if e < 0i64 { x / p } else { x * p }).to_bits() as u64
+    }
+}
+
+/// The bits of the float nearest `D * 10^e`, D the `count` digits of `sp`
+/// from digit `first`, in integers.
+forall S, C where Scan[S, C].
+fn exact(&cx: C, &src: S, &sp: Spelling, &bin: Binary, first: usize, count: usize, e: i64) -> u64 {
+    // Past `CAP` digits, a final 1 stands for the rest: the last is not 0.
+    let cut = count > CAP + 1usize;
+    let kept = if cut { CAP } else { count };
+    let digits = if cut { CAP + 1usize } else { count };
+    let scale = if cut { e + ((count - CAP - 1usize) as i64) } else { e };
+
+    // Bits enough for N and M, scaled: log2(10) is below 851/256.
+    let up = if scale > 0i64 { scale as u64 } else { 0u64 };
+    let down = if scale < 0i64 { (0i64 - scale) as u64 } else { 0u64 };
+    let n_bits = ((digits as u64) + up) * 851u64 / 256u64 + 1u64;
+    let m_bits = down * 851u64 / 256u64 + 1u64;
+    let bits = if n_bits > m_bits { n_bits } else { m_bits };
+    let limbs = ((bits + 128u64) / 32u64 + 1u64) as usize;
+    if limbs > LIMBS {
+        trap();
+    }
+    let zero: [u32; LIMBS] = [0u32, ..];
+    let n_storage = unsafe alloca[[u32; LIMBS]]();
+    let m_storage = unsafe alloca[[u32; LIMBS]]();
+    unsafe *n_storage = zero;
+    unsafe *m_storage = zero;
+    // Each storage is this frame's, initialized, and has one array over it.
+    let mut n = unsafe Array!::from_parts(unsafe (n_storage as *u32), limbs);
+    let mut m = unsafe Array!::from_parts(unsafe (m_storage as *u32), limbs);
+
+    // N: the digits, nine at a time.
+    set(&mut n, 0u64);
+    let mut chunk = 0u32;
+    let mut size = 0u32;
+    let mut i = 0usize;
+    while i < digits {
+        let d = if i < kept { digit(&cx, &src, &sp, first + i) as u32 } else { 1u32 };
+        chunk = chunk * 10u32 + d;
+        size = size + 1u32;
+        if size == 9u32 {
+            mul_small(&mut n, 1000000000u32);
+            add_small(&mut n, chunk);
+            chunk = 0u32;
+            size = 0u32;
+        }
+        i = i + 1usize;
+    }
+    if size > 0u32 {
+        mul_pow10(&mut n, size);
+        add_small(&mut n, chunk);
+    }
+    mul_pow10(&mut n, up as u32);
+    set(&mut m, 1u64);
+    mul_pow10(&mut m, down as u32);
+
+    // With b = bits(N) - bits(M) - 55, N / (M * 2^b) is in [2^54, 2^56).
+    let b = (bit_length(&n) as i64) - (bit_length(&m) as i64) - 55i64;
+    if b > 0i64 {
+        shift(&mut m, b as u32);
+    } else {
+        shift(&mut n, (0i64 - b) as u32);
+    }
+    // Long division, a bit at a time from 2^55.
+    shift(&mut m, 55u32);
+    let mut q = 0u64;
+    let mut bit = 56u64;
+    while bit > 0u64 {
+        bit = bit - 1u64;
+        if compare(&n, &m) >= 0i32 {
+            sub(&mut n, &m);
+            q = q | (1u64 << bit);
+        }
+        if bit > 0u64 {
+            halve(&mut m);
+        }
+    }
+    let sticky = !is_zero(&n);
+    release(n);
+    release(m);
+    round(q, sticky, b, &bin)
+}
+
+/// The bits of the float nearest `(q + r) * 2^b`, `q` in [2^54, 2^56) and
+/// `r` in [0, 1), not 0 when `sticky`, ties to even.
+fn round(q: u64, sticky: bool, b: i64, &bin: Binary) -> u64 {
+    // Keep the mantissa's bits of q, or fewer for a subnormal.
+    let mut drop = (64u32 - q.leading_zeros() - bin.mantissa) as i64;
+    let mut exponent = b + drop;
+    if exponent < bin.min_exponent {
+        drop = drop + (bin.min_exponent - exponent);
+        exponent = bin.min_exponent;
+    }
+    // q is below 2^56, and so below half of 2^57: nearer 0 than the smallest.
+    if drop > 56i64 {
+        return 0u64;
+    }
+    let d = drop as u64;
+    let kept = q >> d;
+    let rest = q & ((1u64 << d) - 1u64);
+    let half = 1u64 << (d - 1u64);
+    let up = rest > half || rest == half && (sticky || (kept & 1u64) == 1u64);
+    let mut m = if up { kept + 1u64 } else { kept };
+    let width = bin.mantissa as u64;
+    if m == (1u64 << width) {
+        m = m >> 1u64;
+        exponent = exponent + 1i64;
+    }
+    let hidden = 1u64 << (width - 1u64);
+    if m < hidden {
+        // A subnormal, at the lowest exponent: its biased exponent is 0.
+        return m;
+    }
+    let biased = (exponent - bin.min_exponent + 1i64) as u64;
+    if biased >= bin.max_biased {
+        return infinity(&bin);
+    }
+    (biased << (width - 1u64)) | (m - hidden)
+}

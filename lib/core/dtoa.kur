@@ -3,8 +3,8 @@
 //
 // `shortest` finds, for a positive finite float v, the decimal with the
 // fewest significant digits that a correctly rounding reader of v's width
-// reads back as v (for an `f64`, C's `strtod` or `std::float::parse_f64`;
-// for an `f32`, `strtof`), and of those the one nearest v.
+// reads back as v (for an `f64` or an `f32`, `core::parse`'s
+// `Parse` of that type), and of those the one nearest v.
 // It is Steele and White's free-format algorithm as Burger and Dybvig give it
 // ("Printing Floating-Point Numbers Quickly and Accurately", 1996), in exact
 // integer arithmetic:
@@ -23,21 +23,16 @@
 //   (r + m+ >= s); when both are, at the one nearer v, the even one on a tie.
 //
 // The numbers reach about 1100 bits (s at 2^1076 for a subnormal f64, r and
-// m+ scaled to it by up to 10^324), kept as 32-bit limbs in a `core::array::Array!` over
-// storage in `shortest`'s frame. No allocator and no C library: `core` stays
-// freestanding.
+// m+ scaled to it by up to 10^324), kept as `core::bignum` numbers of 32-bit
+// limbs over storage in `shortest`'s frame.
 use package as core;
 
 use core::array::Array!;
+use core::bignum::{add, compare, copy, mul_pow10, mul_small, release, set, shift, sub};
 use core::mem::alloca;
-use core::option::Result;
-use core::process::trap;
 
 /// The limbs of each number: 1280 bits, above the most any of them takes.
 const LIMBS: usize = 40usize;
-
-/// 2^32 - 1, the bits of one limb.
-const MASK: u64 = 4294967295u64;
 
 /// A positive decimal: `digits` (`count` of them, the first not 0) with the
 /// decimal point after the first `point` of them, so it is
@@ -91,7 +86,7 @@ fn shortest(mantissa: u64, exponent: i32, lower_closer: bool) -> Decimal {
 
     // k0 = ceil(log10 2^L) for L = floor(log2 v), which is floor(L * log10 2) + 1 unless L is 0,
     // and is k or k - 1: floor(L * log10 2) is (L * 78913) >> 18 for |L| below 1650.
-    let top = exponent + 63i32 - (leading_zeros(mantissa) as i32);
+    let top = exponent + 63i32 - (mantissa.leading_zeros() as i32);
     let scaled = (top as i64) * 78913i64;
     let estimate = if top == 0i32 {
         0i32
@@ -163,128 +158,4 @@ fn shortest(mantissa: u64, exponent: i32, lower_closer: bool) -> Decimal {
     release(minus);
     release(t);
     Decimal.{ digits, count, point }
-}
-
-/// Ends an array over `shortest`'s storage.
-fn release(a: Array![u32]) {
-    let (_base, _len) = a.into_parts();
-}
-
-/// The number of zero bits above the highest set bit of `x`, 64 for 0.
-fn leading_zeros(x: u64) -> u32 {
-    let mut n = 0u32;
-    let mut rest = x;
-    while n < 64u32 && (rest & 9223372036854775808u64) == 0u64 {
-        rest = rest << 1u64;
-        n = n + 1u32;
-    }
-    n
-}
-
-/// Sets the number `a` to `value`.
-fn set(&mut a: Array![u32], value: u64) {
-    &mut a.set(0usize, (value & MASK) as u32);
-    &mut a.set(1usize, (value >> 32u64) as u32);
-    let mut i = 2usize;
-    while i < LIMBS {
-        &mut a.set(i, 0u32);
-        i = i + 1usize;
-    }
-}
-
-/// Sets the number `a` to the number `b`.
-fn copy(&mut a: Array![u32], &b: Array![u32]) {
-    let mut i = 0usize;
-    while i < LIMBS {
-        &mut a.set(i, (&b.at(i)));
-        i = i + 1usize;
-    }
-}
-
-/// Multiplies the number `a` by 2^n.
-fn shift(&mut a: Array![u32], n: u32) {
-    let limbs = (n / 32u32) as usize;
-    let bits = (n % 32u32) as u64;
-    if limbs >= LIMBS {
-        trap();
-    }
-    let mut i = LIMBS;
-    while i > 0usize {
-        i = i - 1usize;
-        let high = if i >= limbs { (&a.at(i - limbs)) as u64 } else { 0u64 };
-        let low = if i >= limbs + 1usize { (&a.at(i - limbs - 1usize)) as u64 } else { 0u64 };
-        // The 32 bits of high:low that the shift brings to limb `i`.
-        &mut a.set(i, (((((high << 32u64) | low) << bits) >> 32u64) & MASK) as u32);
-    }
-}
-
-/// Multiplies the number `a` by `m`; a product past `LIMBS` limbs stops the program.
-fn mul_small(&mut a: Array![u32], m: u32) {
-    let mut carry = 0u64;
-    let mut i = 0usize;
-    while i < LIMBS {
-        let x = ((&a.at(i)) as u64) * (m as u64) + carry;
-        &mut a.set(i, (x & MASK) as u32);
-        carry = x >> 32u64;
-        i = i + 1usize;
-    }
-    if carry != 0u64 {
-        trap();
-    }
-}
-
-/// Multiplies the number `a` by 10^n.
-fn mul_pow10(&mut a: Array![u32], n: u32) {
-    let mut rest = n;
-    while rest >= 9u32 {
-        mul_small(&mut a, 1000000000u32);
-        rest = rest - 9u32;
-    }
-    let mut p = 1u32;
-    while rest > 0u32 {
-        p = p * 10u32;
-        rest = rest - 1u32;
-    }
-    mul_small(&mut a, p);
-}
-
-/// Adds the number `b` to `a`; a sum past `LIMBS` limbs stops the program.
-fn add(&mut a: Array![u32], &b: Array![u32]) {
-    let mut carry = 0u64;
-    let mut i = 0usize;
-    while i < LIMBS {
-        let x = ((&a.at(i)) as u64) + ((&b.at(i)) as u64) + carry;
-        &mut a.set(i, (x & MASK) as u32);
-        carry = x >> 32u64;
-        i = i + 1usize;
-    }
-    if carry != 0u64 {
-        trap();
-    }
-}
-
-/// Subtracts the number `b`, which is not above it, from `a`.
-fn sub(&mut a: Array![u32], &b: Array![u32]) {
-    let mut borrow = 0u64;
-    let mut i = 0usize;
-    while i < LIMBS {
-        let x = ((&a.at(i)) as u64) - ((&b.at(i)) as u64) - borrow;
-        &mut a.set(i, (x & MASK) as u32);
-        borrow = (x >> 32u64) & 1u64;
-        i = i + 1usize;
-    }
-}
-
-/// -1, 0 or 1 as the number `a` is below, equal to or above `b`.
-fn compare(&a: Array![u32], &b: Array![u32]) -> i32 {
-    let mut i = LIMBS;
-    while i > 0usize {
-        i = i - 1usize;
-        let x = (&a.at(i));
-        let y = (&b.at(i));
-        if x != y {
-            return if x < y { -1i32 } else { 1i32 };
-        }
-    }
-    0i32
 }

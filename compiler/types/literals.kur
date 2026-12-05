@@ -8,8 +8,8 @@ use std::fmt::Write;
 use std::arena::Domain!;
 use package::kurs::core::Type;
 use package::kurs::core as C;
-use std::float::parse_f64;
-use std::option::Option;
+use std::option::{Option, Result};
+use std::parse::{ParseError, parse_all};
 
 
 // The end of the digits of `t` starting at `i`.
@@ -94,6 +94,38 @@ fn bounds(&cx: Domain!['k], name: Str['k]) -> (Str['static], Str['static]) {
     }
 }
 
+// The double nearest the float literal `t`, which `float_syntax` accepts: spelled as `Format` writes
+// floats, with no `+`, a 0 before a bare point, no point without digits after it and `e` for `E`, and
+// read by `Parse`.
+forall 'k.
+fn float_value(&cx: Domain!['k], t: Str['k]) -> f64 {
+    let mut text = Buffer!::new();
+    let mut i = 0usize;
+    while i < t.len() {
+        let b = t.byte_or_zero(&cx, i);
+        if b == b'.' {
+            if i == 0usize || !is_digit(t.byte_or_zero(&cx, i - 1usize)) {
+                text = text.write_byte(b'0');
+            }
+            if is_digit(t.byte_or_zero(&cx, i + 1usize)) {
+                text = text.write_byte(b);
+            }
+        } else if b == b'E' {
+            text = text.write_byte(b'e');
+        } else if b != b'+' {
+            text = text.write_byte(b);
+        }
+        i = i + 1usize;
+    }
+    let mut exists 'b. (tag, bytes, restore) = text.open();
+    let parsed: Result[f64, ParseError] = parse_all(&tag, bytes.as_str());
+    restore.restore(tag).dispose();
+    match parsed {
+        Ok(v) => v,
+        Err(_e) => fail(Buffer!::new().put("internal error: a float literal Parse does not read")),
+    }
+}
+
 forall 'k.
 fn valid_literal(&cx: Domain!['k], ty: Type['k], t: Str['k]) -> bool {
     let name = match ty {
@@ -107,10 +139,7 @@ fn valid_literal(&cx: Domain!['k], ty: Type['k], t: Str['k]) -> bool {
         if !float_syntax(&cx, t) {
             return false;
         }
-        let value = match parse_f64(&cx, t) {
-            Some(v) => v,
-            None => fail(Buffer!::new().put("internal error: a float literal strtod does not read")),
-        };
+        let value = float_value(&cx, t);
         if ((value.to_bits() >> 52u64) & 2047u64) == 2047u64 {
             return false;
         }

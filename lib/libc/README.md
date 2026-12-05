@@ -17,7 +17,6 @@ freestanding kernels.
 | `start.c` | `libc::process` (the hash seed) | the C `main` of an executable: start-up and the report of an entry's error |
 | `time.c` | `libc::time` | `std::time`: the monotonic clock and `sleep` |
 | `thread.c` | `libc::thread` | `std::thread`: start and join a thread |
-| (the C library) | `libc::float` | `std::float`: `strtod` |
 
 Each module declares once, as `extern "C"`, the functions of its area that
 Kursal code calls, with only raw types: an errno is an `i32`, a path a
