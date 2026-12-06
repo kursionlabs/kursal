@@ -21,10 +21,9 @@ use std::arena::{Domain!, concat, ref_in};
 use std::buffer::Buffer!;
 use std::fmt::Write;
 use package::check::checker::{FunKey, matching_instance};
-use package::kurs::core::{Arm, Binding, Block, Data, Edge, Fun, ForeachType, Instr, Kind, Member, Param, Program, Terminator, Type, same};
+use package::kurs::core::{Arm, Binding, Block, Data, Edge, Fun, ForeachType, Instr, Kind, Member, Param, Program, Terminator, Type, overlap, prefix, root_of, same};
 use package::kurs::core as C;
-use package::backend::plan::{Adapter, Plan, is_member, is_place, is_pure, root, term_edges, term_reads, value_read};
-use package::check::checker::{overlap, prefix};
+use package::backend::plan::{Adapter, Plan, is_member, is_place, is_pure, term_edges, term_reads, value_read};
 use package::backend::mangle::{decode_segment, encode, mangle, path_segments, signature_key, type_key, unbranded};
 use package::kurs::sexpr::Form;
 use package::syntax::ast::{Pos, no_pos};
@@ -1533,7 +1532,7 @@ impl Backend['k] {
                     let mut k = 0usize;
                     while k < paths.len(&cx) {
                         if paths.at(&cx, k).starts_with(&cx, Str::from_static(&cx, "%")) {
-                            match plan.variable(&mut cx, label, root(&cx, paths.at(&cx, k))) {
+                            match plan.variable(&mut cx, label, root_of(&cx, paths.at(&cx, k))) {
                                 Some(home) => {
                                     let (block, name) = home;
                                     if block.eq(&cx, entry) {
@@ -2176,7 +2175,7 @@ impl Backend['k] {
         self.emitted.push(&mut cx, (Option::Some.(symbol), Str::from_static(&cx, ""), body.put(lines).put("}\n").save(&mut cx), module_file(&mut cx, fun.name)));
     }
 
-    // The local places that share the storage of a place path; `Backend.homes` in cgen.py states the
+    // The local places that share the storage of a place path; `Plan.homes` in plan.py states the
     // rules. `Plan` decides the rest on the function with their paths rewritten (`homed`).
     fn homes(self, &mut cx: Domain!['k], key: FunKey['k], fun: Fun['k], typed: ArenaMap[(Str['k], Str['k]), Type['k], 'k], plan: Plan['k]) -> ArenaMap[Str['k], Str['k], 'k] {
         let kinds: ArenaMap[Str['k], Kind, 'k] = ArenaMap::new(&mut cx);
@@ -2233,8 +2232,8 @@ impl Backend['k] {
         while s < seen.positions(&cx) {
             match seen.key_at(&cx, s) {
                 Some(local) => match seen.at(&cx, local) {
-                    Some(path) => if !plan.forwarded.contains(&cx, local) && !plan.forwarded.contains(&cx, root(&cx, path))
-                        && !root(&cx, path).eq(&cx, local) {
+                    Some(path) => if !plan.forwarded.contains(&cx, local) && !plan.forwarded.contains(&cx, root_of(&cx, path))
+                        && !root_of(&cx, path).eq(&cx, local) {
                         first.insert(&mut cx, local, path);
                     },
                     None => (),
@@ -2249,7 +2248,7 @@ impl Backend['k] {
             match first.key_at(&cx, f) {
                 Some(local) => {
                     let path = first.at(&cx, local);
-                    let mut fits = !first.contains(&cx, root(&cx, path));
+                    let mut fits = !first.contains(&cx, root_of(&cx, path));
                     let mut o = 0usize;
                     while fits && o < first.positions(&cx) {
                         match first.key_at(&cx, o) {
@@ -2317,7 +2316,7 @@ impl Backend['k] {
                 let mut g = 0usize;
                 while g < a.len(&cx) {
                     let arg = a.at(&cx, g);
-                    let local = if is_place(&cx, arg) { root(&cx, arg) } else { Str::from_static(&cx, "") };
+                    let local = if is_place(&cx, arg) { root_of(&cx, arg) } else { Str::from_static(&cx, "") };
                     let call = instr.op.is(&cx, "call") || instr.op.is(&cx, "trait_call");
                     let skip = !found.contains(&cx, local) || (call || instr.op.is(&cx, "store")) && !arg.eq(&cx, local)
                         || instr.op.is(&cx, "store") && g == 0usize;
@@ -2372,7 +2371,7 @@ impl Backend['k] {
             }
             match block.term {
                 Switch(scrutinee, _ty, _arms, _pos) => if scrutinee.starts_with(&cx, Str::from_static(&cx, "&")) {
-                    found.remove(&mut cx, root(&cx, scrutinee));
+                    found.remove(&mut cx, root_of(&cx, scrutinee));
                 },
                 _ => (),
             };
@@ -2748,7 +2747,7 @@ impl Backend['k] {
         let label = self.label.copy(&cx);
         match plan.resident.get(&cx, (label, name)) {
             Some(path) => {
-                let r = root(&cx, path);
+                let r = root_of(&cx, path);
                 if path.starts_with(&cx, Str::from_static(&cx, "%")) {
                     let (block, param) = plan.param_origins.get_or(&cx, (label, r), (label, r));
                     self.cname(&mut cx, block, param)
@@ -4118,7 +4117,7 @@ impl Backend['k] {
         while k < moves.len(&cx) {
             let mut later = k + 1usize;
             while later < moves.len(&cx) {
-                if root(&cx, moves.at(&cx, k).dst).eq(&cx, moves.at(&cx, later).base) {
+                if root_of(&cx, moves.at(&cx, k).dst).eq(&cx, moves.at(&cx, later).base) {
                     conflict = true;
                 }
                 later = later + 1usize;
@@ -4230,7 +4229,7 @@ impl Backend['k] {
         while g < args.len(&cx) {
             let arg = args.at(&cx, g);
             if arg.starts_with(&cx, Str::from_static(&cx, "&")) && !arg.starts_with(&cx, Str::from_static(&cx, "&*"))
-                && self.param_index(&cx, root(&cx, arg)).is_none() {
+                && self.param_index(&cx, root_of(&cx, arg)).is_none() {
                 return false;
             }
             g = g + 1usize;
@@ -4250,7 +4249,7 @@ impl Backend['k] {
                 if cparams.at(&cx, p).ctype.is(&cx, "void") {
                 } else if place && !arg.eq(&cx, binding.name) {
                     let added = self.looping.insert(&mut cx, current);
-                    let base = if arg.starts_with(&cx, Str::from_static(&cx, "&*")) { self.value_name(&mut cx, arg.skip(2usize)) } else { self.cname(&mut cx, entry.label, root(&cx, arg)) };
+                    let base = if arg.starts_with(&cx, Str::from_static(&cx, "&*")) { self.value_name(&mut cx, arg.skip(2usize)) } else { self.cname(&mut cx, entry.label, root_of(&cx, arg)) };
                     moves.push(&mut cx, Move.{ dst: self.cname(&mut cx, entry.label, binding.name), ty: binding.ty, place: true, value: self.operand(&mut cx, arg), base });
                 } else if !place && plan.is_live(&cx, entry.label, binding.name) {
                     moves.push(&mut cx, Move.{ dst: self.cname(&mut cx, entry.label, binding.name), ty: binding.ty, place: false, value: self.value_name(&mut cx, arg), base: self.value_base(&mut cx, arg) });
@@ -4443,7 +4442,7 @@ fn names(&cx: Domain!['k], local: Str['k], block: Block['k], start: usize) -> bo
         let args = block.instrs.at(&cx, i).args;
         let mut g = 0usize;
         while g < args.len(&cx) {
-            if is_place(&cx, args.at(&cx, g)) && root(&cx, args.at(&cx, g)).eq(&cx, local) {
+            if is_place(&cx, args.at(&cx, g)) && root_of(&cx, args.at(&cx, g)).eq(&cx, local) {
                 return true;
             }
             g = g + 1usize;
@@ -4451,7 +4450,7 @@ fn names(&cx: Domain!['k], local: Str['k], block: Block['k], start: usize) -> bo
         i = i + 1usize;
     }
     match block.term {
-        Switch(scrutinee, _ty, _arms, _pos) => is_place(&cx, scrutinee) && root(&cx, scrutinee).eq(&cx, local),
+        Switch(scrutinee, _ty, _arms, _pos) => is_place(&cx, scrutinee) && root_of(&cx, scrutinee).eq(&cx, local),
         _ => false,
     }
 }
@@ -4493,7 +4492,7 @@ fn rehome(&mut cx: Domain!['k], homes: ArenaMap[Str['k], Str['k], 'k], arg: Str[
     if !is_place(&cx, arg) {
         return arg;
     }
-    let local = root(&cx, arg);
+    let local = root_of(&cx, arg);
     match homes.get(&cx, local) {
         Some(path) => Buffer!::new().write(&cx, path).write(&cx, arg.skip(local.len())).save(&mut cx),
         None => arg,

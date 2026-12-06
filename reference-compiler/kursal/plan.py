@@ -33,16 +33,18 @@ a parallel assignment through scratch variables. `plan` finds where less does th
   that parameter's C variable; at a loop's head, when its back edges bring back its own value.
   Only edges into the original parameter's block, and a self tail call when it is an entry
   parameter, write it.
+- Homes. A local place that only holds what was moved out of one place path shares that path's
+  storage (`homes`): cgen.py rewrites the function's paths under it and plans the function again.
 
 The plan only reads the program; the KURS the checker accepted is what cgen.py translates."""
 
 from __future__ import annotations
 
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from typing import Optional
 
-from .check import overlap
-from .core import BIT_COUNTS, Block, Edge, Fun, Instr, Jmp, Jnz, Never, Ret, Switch, Terminator, Type
+from .core import BIT_COUNTS, Block, Edge, Fun, Instr, Jmp, Jnz, Never, Ret, Switch, Terminator, Type, overlap, prefix, root_of
 
 # Instructions whose C writes only their results: left out when every result is dead.
 PURE = frozenset({"const", "copy", "construct", "construct_variant", "destruct", "variant_tag", "load",
@@ -99,10 +101,6 @@ def term_edges(term: Terminator) -> list[tuple[Edge, int]]:
         payload = 0 if term.scrutinee.startswith("&") else 1
         return [(arm.edge, payload) for arm in term.arms]
     return []
-
-
-def root(path: str) -> str:
-    return path.split(".")[0]
 
 
 def is_place(arg: str) -> bool:
@@ -169,10 +167,10 @@ class Plan:
             for i, instr in enumerate(block.instrs):
                 for arg in instr.args:
                     if arg.startswith("&") and not arg.startswith("&*"):
-                        named.setdefault(root(arg), []).append((b, i, instr, arg))
+                        named.setdefault(root_of(arg), []).append((b, i, instr, arg))
             term = block.term
             if isinstance(term, Switch) and term.scrutinee.startswith("&"):
-                named.setdefault(root(term.scrutinee), []).append((b, len(block.instrs), None, term.scrutinee))
+                named.setdefault(root_of(term.scrutinee), []).append((b, len(block.instrs), None, term.scrutinee))
         out: set[str] = set()
         for name, _ in self.fun.locals:
             uses = named.get(name, [])
@@ -418,7 +416,7 @@ class Plan:
         path = self.resident.get((label, name), self.copied.get((label, name), name))
         if path.startswith("&"):
             return None
-        value = root(path)
+        value = root_of(path)
         if (label, value) in self.arrived:
             source, scrutinee, _ = self.arrived[label, value]
             return self.variable(source, scrutinee)
@@ -490,7 +488,7 @@ class Plan:
                     store = target.instrs[s]
                     path = store.args[0]
                     if store.op != "store" or find(store.args[1]) != find(c) or not is_place(path) or \
-                            root(path) in self.forwarded or s <= d or \
+                            root_of(path) in self.forwarded or s <= d or \
                             not any(e == path or path.startswith(e + ".") for e in target.empty) or \
                             any(is_place(arg) and overlap(arg, path) for instr in target.instrs[:s] for arg in instr.args):
                         continue
@@ -682,7 +680,7 @@ class Plan:
             others = [arg for arg in instrs[i].args[1:] if is_place(arg)]
             if all(x in valid and last.get(x) == i and
                    (candidates[x][2] == -1 or (label, candidates[x][2]) in self.in_place) and
-                   ((label, root(q)) not in self.shared_params and last.get(root(q), -1) <= i
+                   ((label, root_of(q)) not in self.shared_params and last.get(root_of(q), -1) <= i
                     if q.startswith("%") else stored_back(i, k, q))
                    for k, (x, q) in enumerate(lent[i])) and \
                     not any(overlap(p, q) for k, p in enumerate(paths) for q in paths[k + 1:]) and \
@@ -725,7 +723,7 @@ class Plan:
             elif instr.op == "construct" and (label, i) in components and i + 1 < n and \
                     (label, instr.lhs[0]) not in self.resident:
                 store, made = instrs[i + 1], find(instr.lhs[0])
-                if store.op != "store" or store.args[1] != instr.lhs[0] or root(store.args[0]) in self.forwarded \
+                if store.op != "store" or store.args[1] != instr.lhs[0] or root_of(store.args[0]) in self.forwarded \
                         or reads.get(made) != 1 or last.get(made) != i + 1:
                     continue
                 target = store.args[0]
@@ -733,6 +731,120 @@ class Plan:
                        self.resident[label, arg] == f"{target}.{part}" for arg, part in zip(a, components[label, i])):
                     self.fused.add((label, i))
 
+
+    # ------------------------------------------------------------------- homes --
+
+    def homes(self, components: dict[tuple[str, int], tuple[str, ...]], typed: Mapping[tuple[str, str], Type],
+              is_copy: Callable[[Type], bool], shares: Callable[[str, str], bool]) -> dict[str, str]:
+        """The local places that share the storage of a place path (`Plan` decides the rest on the
+        function with their paths rewritten to it): a local L whose every whole store stores a value
+        lying at one place path P, of L's type, that is never full where P is full. Each block's header
+        declares which places are empty at its entry; a load or a place destruct of a value that is not
+        `Copy` empties its path, and a store fills its path, and the paths around it, conservatively.
+        `components` are the plan's; `typed` gives each value's type, `is_copy` tells a `Copy` type, and
+        `shares` whether a local is of a path's type, with storage."""
+        seen: dict[str, Optional[str]] = {}
+        for block in self.fun.blocks:
+            for instr in block.instrs:
+                a = instr.args
+                # A forwarded place has no storage to share.
+                if instr.op == "store" and a[0] not in self.forwarded and a[0] in seen.keys() | {n for n, _ in self.fun.locals}:
+                    path = self.resident.get((block.label, a[1]))
+                    known = seen.get(a[0], "")
+                    if path is None or not path.startswith("&") or known not in ("", path):
+                        seen[a[0]] = None
+                    else:
+                        seen[a[0]] = path
+        found = {local: path for local, path in seen.items() if path is not None and local not in self.forwarded
+                 and root_of(path) not in self.forwarded and root_of(path) != local}
+        found = {local: path for local, path in found.items() if root_of(path) not in found and
+                 not any(overlap(path, other) for o, other in found.items() if o != local) and
+                 shares(local, path)}
+        if not found:
+            return found
+        # A local whose contents C reads as a value stays a variable the C compiler can keep in registers:
+        # each whole load of it is moved back to the path alone, directly or as the member at the path of
+        # a construction stored in place, and nothing reads part of it but a lend.
+        for block in self.fun.blocks:
+            reads: dict[str, list[int]] = {}
+            for i, instr in enumerate(block.instrs):
+                for name in instr_reads(instr):
+                    reads.setdefault(name, []).append(i)
+            for name in term_reads(block.term) + [name for edge, _ in term_edges(block.term) for name in edge.args]:
+                reads.setdefault(name, []).append(len(block.instrs))
+            for i, instr in enumerate(block.instrs):
+                a = instr.args
+                for k, arg in enumerate(a):
+                    local = root_of(arg) if is_place(arg) else ""
+                    if local not in found or instr.op in ("call", "trait_call", "store") and arg != local or \
+                            instr.op == "store" and k == 0:
+                        continue
+                    back = instr.op == "load" and arg == local and len(reads.get(instr.lhs[0], ())) == 1
+                    if back:
+                        value, j = instr.lhs[0], reads[instr.lhs[0]][0]
+                        # A value waiting in a forwarded place is read where it is loaded again.
+                        while j < len(block.instrs) and block.instrs[j].op == "store" and \
+                                block.instrs[j].args[0] in self.forwarded:
+                            again = next(m for m in range(j + 1, len(block.instrs)) if block.instrs[m].op == "load"
+                                         and block.instrs[m].args == (block.instrs[j].args[0],))
+                            value = block.instrs[again].lhs[0]
+                            j = reads[value][0] if len(reads.get(value, ())) == 1 else len(block.instrs) + 1
+                        user = block.instrs[j] if j < len(block.instrs) else None
+                        if user is None or not (user.op == "store" and user.args == (found[local], value) or
+                                                user.op == "construct" and (block.label, j) in self.fused and
+                                                any(arg2 == value and f"{block.instrs[j + 1].args[0]}.{part}" == found[local]
+                                                    for arg2, part in zip(user.args, components.get((block.label, j)) or ()))):
+                            back = False
+                    if not back and instr.op not in ("call", "trait_call"):
+                        found.pop(local, None)
+            if isinstance(block.term, Switch) and block.term.scrutinee.startswith("&"):
+                found.pop(root_of(block.term.scrutinee), None)
+        reach: dict[str, set[str]] = {}
+        for block in self.fun.blocks:
+            seen_blocks: set[str] = set()
+            todo = [edge.target for edge, _ in term_edges(block.term)]
+            while todo:
+                label = todo.pop()
+                if label not in seen_blocks:
+                    seen_blocks.add(label)
+                    todo.extend(edge.target for edge, _ in term_edges(self.blocks[label].term))
+            reach[block.label] = seen_blocks
+
+        def names(local: str, block: Block, start: int) -> bool:
+            """An instruction of `block` from `start` on, or its terminator, names a path under `local`."""
+            places = [arg for instr in block.instrs[start:] for arg in instr.args]
+            if isinstance(block.term, Switch):
+                places.append(block.term.scrutinee)
+            return any(is_place(arg) and root_of(arg) == local for arg in places)
+
+        out: dict[str, str] = {}
+        for local, path in found.items():
+            def apart(empty: set[str], block: Block, at: int) -> bool:
+                """`local` is empty or named no more from instruction `at` of `block` on, or `path` is empty."""
+                return any(prefix(e, local) for e in empty) or any(prefix(e, path) for e in empty) or \
+                    not names(local, block, at) and not any(names(local, self.blocks[b], 0) for b in reach[block.label])
+            fits = True
+            for block in self.fun.blocks:
+                # Every local place is empty where the function starts.
+                empty = set(block.empty) | ({n for n, _ in self.fun.locals} if block is self.fun.blocks[0] else set())
+                fits = fits and apart(empty, block, 0)
+                for i, instr in enumerate(block.instrs):
+                    if not fits:
+                        break
+                    a = instr.args
+                    if instr.op == "load" and is_place(a[0]):
+                        if not is_copy(typed[block.label, instr.lhs[0]]):
+                            empty.add(a[0])
+                    elif instr.op == "destruct" and a[0].startswith("&"):
+                        assert instr.ty is not None
+                        if not is_copy(instr.ty):
+                            empty.add(a[0])
+                    elif instr.op == "store":
+                        empty = {e for e in empty if not overlap(e, a[0])}
+                    fits = apart(empty, block, i + 1)
+            if fits:
+                out[local] = path
+        return out
 
     # ----------------------------------------------------------------- returns --
 

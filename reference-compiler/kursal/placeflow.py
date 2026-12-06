@@ -15,7 +15,8 @@ from types import MappingProxyType
 from typing import Never, Optional
 
 from . import core as C
-from .check import Checker, CheckError, Places, ancestor_in, overlap, prefix, root_of, strict_ancestor_in
+from .check import Checker, CheckError, Places
+from .core import ancestor_in, overlap, prefix, root_of, strict_ancestor_in
 from .types import free_brands
 from .sexpr import KursError, Position
 
@@ -158,7 +159,7 @@ class PlaceFlow(Checker):
         header[block.label] = merged
 
     def ownership_error(self, path: str, message: str, pos: Optional[Position]) -> Never:
-        root = path.removeprefix("&").partition(".")[0]
+        root = root_of(path.removeprefix("&"))
         if root.startswith("#tmp"):
             pos = self.origins.get("&" + root) or self.fun.pos or pos
         raise OwnershipError(f"{function_name(self.fun.name)}: {message.format(name=place_name(path))}", pos)

@@ -9,9 +9,10 @@ from dataclasses import dataclass, field
 from .core import (ATOMIC_OPS, BIT_COUNTS, UNSAFE_OPS, BOOL, BRAND, COPY, FLOATS, INTEGERS, U32, UNIT, USIZE, Array, Brand, Enum, Exists, Fn,
                    Foreach, Jmp, Jnz, Named, Never, NonNull, Prim, Ptr, Ret, Skolem, Struct, Switch, Tuple,
                    Unreachable, Type, Kind, Program, Fun, Instance, Param, Premise, Block, Instr, Terminator, Edge, ModuleId,
-                   method_renaming)
+                   ancestor_in, method_renaming, overlap, prefix, root_of)
 from .sexpr import Form, KursError, List, Position, Str
-from .types import Kinds, children, foreach_item, mapped_component, mapped_operand, Types, equal, fits, free_brands, fresh, subst
+from .types import (Kinds, checked_only, contains, foreach_item, function_types, mapped_component, mapped_operand, pointer_cast_fits,
+                    Types, equal, fits, free_brands, fresh, subst)
 from .termination import check_instance_termination
 from .formation import Formation
 from .layout import check_type_expansion
@@ -36,59 +37,6 @@ NOWHERE = ModuleId(-1, ("<no module>",))
 SEALED = {"Copy", "Exposed", "Sized"}     # compiler-reserved trait names: no user trait or instance
 
 
-def contains(types: Types, ty: Type, pred: Callable[[Type], bool]) -> bool:
-    """`pred` holds somewhere in the value representation of `ty`. A named type is unfolded, since its
-    fields are its value; its arguments are part of it only through them. A pointer's target is not part
-    of it, nor what a function value takes and returns. So the walk follows the by-value layout, which is
-    finite (`check_type_expansion`)."""
-    if pred(ty):
-        return True
-    match ty:
-        case Ptr() | NonNull() | Fn():
-            return False
-        case Named():
-            return ty.name in types.program.types and contains(types, types.shape(ty), pred)
-    return any(contains(types, t, pred) for t in children(ty))
-
-
-def checked_only(ty: Type) -> bool:
-    """What only checked code makes, and foreign code never hands the program: a package, a brand witness,
-    a safe function value, a transform, or Never. An `unsafe fn` value may come from C: calling it needs
-    `unsafe`."""
-    return isinstance(ty, (Exists, Brand, Foreach, Never)) or isinstance(ty, Fn) and not ty.unsafe
-
-
-def function_types(types: Types, ty: Type) -> list[Fn]:
-    """Every function type in `ty`, anywhere: behind a pointer, in a function type's parameters and result,
-    and in the fields of named types, each named type unfolded once, whether exposed or not. In order, the
-    outer before the inner."""
-    found: list[Fn] = []
-    seen: list[Type] = []
-
-    def walk(part: Type) -> None:
-        if isinstance(part, Fn):
-            found.append(part)
-        if isinstance(part, Named) and part.name in types.program.types:
-            if not any(equal(part, s) for s in seen):
-                seen.append(part)
-                walk(types.unfold(part))
-            return
-        for child in children(part):
-            walk(child)
-
-    walk(ty)
-    return found
-
-
-def pointer_cast_fits(types: Types, got: Type, want: Type) -> bool:
-    """A cast with a raw pointer on one side has a pointer or an integer on the other: C converts a
-    pointer only to and from those (through `uintptr_t`), and the backend writes no other cast of one.
-    Named types are unfolded, as the backend sees them."""
-    shapes = (types.shape(got), types.shape(want))
-    return not any(isinstance(s, Ptr) for s in shapes) or \
-        all(isinstance(s, Ptr) or isinstance(s, Prim) and s.name in INTEGERS for s in shapes)
-
-
 class CheckError(KursError):
     pass
 
@@ -110,36 +58,6 @@ def canonical_tuple_index(segment: str, arity: int) -> Optional[int]:
     if len(segment) > len(largest) or len(segment) == len(largest) and segment > largest:
         return None
     return int(segment)
-
-
-def prefix(parent: str, other_path: str) -> bool:
-    """`parent` is an ancestor of `other_path`, or the path itself: its segments begin `other_path`'s. A segment
-    holds no `.`, so this compares characters without splitting."""
-    return other_path.startswith(parent) and (len(other_path) == len(parent) or other_path[len(parent)] == ".")
-
-
-def root_of(path: str) -> str:
-    """The root a path starts at: its first segment."""
-    return path.partition(".")[0]
-
-
-def overlap(path: str, other_path: str) -> bool:
-    return prefix(path, other_path) or prefix(other_path, path)
-
-
-def strict_ancestor_in(paths: Set[str], path: str) -> bool:
-    """Some path of `paths` is a proper ancestor of `path`: looked up by each ancestor, not by scanning `paths`."""
-    dot = path.find(".")
-    while dot >= 0:
-        if path[:dot] in paths:
-            return True
-        dot = path.find(".", dot + 1)
-    return False
-
-
-def ancestor_in(paths: Set[str], path: str) -> bool:
-    """Some path of `paths` is `path` or an ancestor of it: `any(prefix(z, path) for z in paths)`."""
-    return path in paths or strict_ancestor_in(paths, path)
 
 
 @dataclass

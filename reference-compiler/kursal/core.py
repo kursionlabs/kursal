@@ -7,7 +7,7 @@ Types are frozen and compared structurally; language-level equality
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from collections.abc import Sequence
+from collections.abc import Sequence, Set
 from typing import Literal, Optional
 from .sexpr import Form, Position
 
@@ -189,6 +189,39 @@ ATOMIC_OPS["fence"] = "fence"
 # The operations that need an unsafe context: the instruction's `(unsafe ...)` marker, or an unsafe function.
 UNSAFE_OPS = frozenset({"cast", "alloca", "static_brand", "ptr_load", "ptr_store", "ptr_load_volatile",
                         "ptr_store_volatile", *ATOMIC_OPS})
+
+
+# Place paths: a root and its fields, `.`-separated (`&b.h.n`).
+
+
+def prefix(parent: str, other_path: str) -> bool:
+    """`parent` is an ancestor of `other_path`, or the path itself: its segments begin `other_path`'s. A segment
+    holds no `.`, so this compares characters without splitting."""
+    return other_path.startswith(parent) and (len(other_path) == len(parent) or other_path[len(parent)] == ".")
+
+
+def root_of(path: str) -> str:
+    """The root a path starts at: its first segment."""
+    return path.partition(".")[0]
+
+
+def overlap(path: str, other_path: str) -> bool:
+    return prefix(path, other_path) or prefix(other_path, path)
+
+
+def strict_ancestor_in(paths: Set[str], path: str) -> bool:
+    """Some path of `paths` is a proper ancestor of `path`: looked up by each ancestor, not by scanning `paths`."""
+    dot = path.find(".")
+    while dot >= 0:
+        if path[:dot] in paths:
+            return True
+        dot = path.find(".", dot + 1)
+    return False
+
+
+def ancestor_in(paths: Set[str], path: str) -> bool:
+    """Some path of `paths` is `path` or an ancestor of it: `any(prefix(z, path) for z in paths)`."""
+    return path in paths or strict_ancestor_in(paths, path)
 
 
 @dataclass

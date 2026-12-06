@@ -29,13 +29,14 @@ from . import syntax as S
 from .placeflow import OwnershipError, PlaceFlow
 from .promote import promote_locals
 from .literals import valid_literal
-from .check import checked_only, contains, function_types, overlap, pointer_cast_fits
+from .core import overlap
 from .infer import (POINTER_OPS, BuiltinCall, ClosureCall, FnCall, FStringWrite, Infer, PointerCall, TypedBuiltinCall,
                     TraitCall, TupleCall, ValueCall, VariantCall)
 from .sexpr import Atom, KursError, List, Position, Str
 from .sigs import OPERATORS, ConstValue, OpConst, Sig, Signatures
 from .resolve import Resolver, listed
-from .types import apart, brand_name, equal, foreach_item, mapped_component, mapped_operand, Surface, Types, free_brands, subst
+from .types import (apart, brand_name, checked_only, contains, equal, foreach_item, function_types, mapped_component, mapped_operand,
+                    pointer_cast_fits, Surface, Types, free_brands, subst)
 
 ORDERINGS = {"Relaxed": "relaxed", "Acquire": "acquire", "Release": "release", "AcqRel": "acq_rel",
              "SeqCst": "seq_cst"}

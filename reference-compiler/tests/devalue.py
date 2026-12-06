@@ -15,12 +15,12 @@ from __future__ import annotations
 from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass, replace
 from typing import Optional
-from .check import NOWHERE, Checker, check_program
-from .core import (U32, UNIT, Arm, Block, Edge, Exists, Extern, Fn, Fun, Instance, Instr, Jmp, Jnz, Kind,
+from kursal.check import NOWHERE, Checker, check_program
+from kursal.core import (U32, UNIT, Arm, Block, Edge, Exists, Extern, Fn, Fun, Instance, Instr, Jmp, Jnz, Kind,
                    Method, Never, Param, Premise, Program, Ptr, Ret, Skolem, Struct, Switch, Trait, Tuple, Type,
                    TypeDecl, Unreachable, Data, Terminator)
-from .sexpr import KursError, Position
-from .types import map_children, subst
+from kursal.sexpr import KursError, Position
+from kursal.types import map_children, subst
 
 
 class DevalueError(KursError):

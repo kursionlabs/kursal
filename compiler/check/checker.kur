@@ -17,6 +17,7 @@ use std::buffer::Buffer!;
 use std::fmt::Write;
 use package::kurs::core::{Arm, Block, Edge, FnType, Fun, Instance, Instr, Kind, Member, Method, ModuleId, Opened, Param, Premise, Program, Terminator, Type};
 use package::kurs::core as C;
+use package::kurs::core::{ancestor_in, overlap, prefix, root_of, segment_end, strict_ancestor_in};
 use package::types::coherence::check_coherence;
 use package::types::formation::{Discharge, Formation, with_kind};
 use package::types::layout::check_type_expansion;
@@ -146,60 +147,6 @@ fn canonical_tuple_index(&mut cx: Domain!['k], segment: Str['k], arity: usize) -
         return Option::None;
     }
     parse_all(&cx, segment).ok()
-}
-
-// `parent` is an ancestor of `other_path`, or the path itself: its segments begin
-// `other_path`'s. A segment holds no `.`, so this compares bytes without splitting.
-forall 'k.
-fn prefix(&cx: Domain!['k], parent: Str['k], other_path: Str['k]) -> bool {
-    other_path.starts_with(&cx, parent) && (other_path.len() == parent.len() || other_path.byte_or_zero(&cx, parent.len()) == b'.')
-}
-
-// The end of the segment of `path` that starts at `start`: the next `.`, or the path's end.
-forall 'k.
-fn segment_end(&cx: Domain!['k], path: Str['k], start: usize) -> usize {
-    let mut i = start;
-    while i < path.len() && path.byte_or_zero(&cx, i) != b'.' {
-        i = i + 1usize;
-    }
-    i
-}
-
-forall 'k.
-fn overlap(&cx: Domain!['k], path: Str['k], other_path: Str['k]) -> bool {
-    prefix(&cx, path, other_path) || prefix(&cx, other_path, path)
-}
-
-// The root `path` starts at: its first segment.
-forall 'k.
-fn root_of(&cx: Domain!['k], path: Str['k]) -> Str['k] {
-    path.slice(0usize, segment_end(&cx, path, 0usize))
-}
-
-// Some path of `paths` is a proper ancestor of `path`, answered by looking up each of its ancestors
-// rather than by scanning the set.
-forall 'k.
-fn strict_ancestor_in(&cx: Domain!['k], paths: ArenaSet[Str['k], 'k], path: Str['k]) -> bool {
-    if paths.is_empty(&cx) {
-        return false;
-    }
-    let mut found = false;
-    let mut dot = path.find_byte(&cx, b'.', 0usize);
-    while !found && dot.is_some() {
-        let at = match dot {
-            Some(i) => i,
-            None => path.len(),
-        };
-        found = paths.contains(&cx, path.slice(0usize, at));
-        dot = path.find_byte(&cx, b'.', at + 1usize);
-    }
-    found
-}
-
-// Some path of `paths` is `path` or an ancestor of it: `paths.any(|z| prefix(z, path))`.
-forall 'k.
-fn ancestor_in(&cx: Domain!['k], paths: ArenaSet[Str['k], 'k], path: Str['k]) -> bool {
-    paths.contains(&cx, path) || strict_ancestor_in(&cx, paths, path)
 }
 
 // `holds` is true somewhere in the value representation of `ty`. A named type is unfolded, since its

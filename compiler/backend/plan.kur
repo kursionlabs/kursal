@@ -8,8 +8,7 @@ use std::str::Str;
 use std::arena::{Domain!, seed};
 use std::buffer::Buffer!;
 use std::fmt::Write;
-use package::kurs::core::{Block, Edge, Fun, Instr, Terminator, Type, is_bit_count, same};
-use package::check::checker::{overlap, prefix};
+use package::kurs::core::{Block, Edge, Fun, Instr, Terminator, Type, is_bit_count, overlap, prefix, root_of, same};
 use std::collections::hashmap::OwnedMap!;
 use std::collections::vec::OwnedVec!;
 use std::option::Option;
@@ -65,14 +64,6 @@ fn value_read(&cx: Domain!['k], arg: Str['k]) -> Option[Str['k]] {
 forall 'k.
 fn is_place(&cx: Domain!['k], arg: Str['k]) -> bool {
     arg.starts_with(&cx, Str::from_static(&cx, "&")) && !arg.starts_with(&cx, Str::from_static(&cx, "&*"))
-}
-
-forall 'k.
-fn root(&cx: Domain!['k], path: Str['k]) -> Str['k] {
-    match path.find(&cx, Str::from_static(&cx, "."), 0usize) {
-        Some(at) => path.slice(0usize, at),
-        None => path,
-    }
 }
 
 // Adds what `instr` reads to `used`.
@@ -1108,7 +1099,7 @@ impl Plan['k] {
         let store = target.instrs.at(&cx, s);
         let path = store.args.at(&cx, 0usize);
         if !find(&cx, alias, store.args.at(&cx, 1usize)).eq(&cx, class) || !is_place(&cx, path)
-            || self.forwarded.contains(&cx, root(&cx, path)) || s <= d {
+            || self.forwarded.contains(&cx, root_of(&cx, path)) || s <= d {
             return false;
         }
         let mut empty = false;
@@ -1273,7 +1264,7 @@ impl Plan['k] {
         if path.starts_with(&cx, Str::from_static(&cx, "&")) {
             return Option::None;
         }
-        let value = root(&cx, path);
+        let value = root_of(&cx, path);
         match self.arrived.get(&cx, (label, value)) {
             Some(found) => {
                 let (source, scrutinee, _variant) = found;
@@ -1459,7 +1450,7 @@ impl Plan['k] {
                             None => true,
                         };
                         let unseen = if q.starts_with(&cx, Str::from_static(&cx, "%")) {
-                            let r = root(&cx, q);
+                            let r = root_of(&cx, q);
                             !self.shared_params.contains(&cx, (label, r)) && (match last.get(&cx, r) {
                                 Some(read) => read <= at,
                                 None => true,
@@ -1586,7 +1577,7 @@ impl Plan['k] {
                 let store = instrs.at(&cx, s + 1usize);
                 let made = find(&cx, alias, instr.lhs.at(&cx, 0usize));
                 if store.op.is(&cx, "store") && store.args.at(&cx, 1usize).eq(&cx, instr.lhs.at(&cx, 0usize))
-                    && !self.forwarded.contains(&cx, root(&cx, store.args.at(&cx, 0usize)))
+                    && !self.forwarded.contains(&cx, root_of(&cx, store.args.at(&cx, 0usize)))
                     && is_at(reads.get(&cx, made), 1usize) && is_at(last.get(&cx, made), s + 1usize) {
                     let target = store.args.at(&cx, 0usize);
                     let parts = components.at(&cx, (label, s));
@@ -1678,7 +1669,7 @@ impl Plan['k] {
 forall 'k.
 fn name_place(&mut cx: Domain!['k], named: ArenaMap[Str['k], ArenaVec[(usize, usize, Str['k], Str['k]), 'k], 'k], use_: (usize, usize, Str['k], Str['k])) {
     let (_b, _i, _op, path) = use_;
-    let key = root(&cx, path);
+    let key = root_of(&cx, path);
     match named.get(&cx, key) {
         Some(uses) => uses.push(&mut cx, use_),
         None => {
