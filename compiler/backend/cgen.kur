@@ -2377,44 +2377,46 @@ impl Backend['k] {
             };
             k = k + 1usize;
         }
-        let blocks: ArenaMap[Str['k], Block['k], 'k] = ArenaMap::new(&mut cx);
-        let mut r = 0usize;
-        while r < fun.blocks.len(&cx) {
-            blocks.insert(&mut cx, fun.blocks.at(&cx, r).label, fun.blocks.at(&cx, r));
-            r = r + 1usize;
-        }
         let out: ArenaMap[Str['k], Str['k], 'k] = ArenaMap::new(&mut cx);
         if found.is_empty(&cx) {
             return out;
         }
-        // block -> the blocks reachable from its successors
-        let reach: ArenaMap[Str['k], ArenaSet[Str['k], 'k], 'k] = ArenaMap::new(&mut cx);
+        // local -> each block naming a path under it -> the index of the last instruction that does, the
+        // block's length when its terminator does; and block -> the blocks with an edge to it
+        let last: ArenaMap[Str['k], ArenaMap[Str['k], usize, 'k], 'k] = ArenaMap::new(&mut cx);
+        let preds: ArenaMap[Str['k], ArenaVec[Str['k], 'k], 'k] = ArenaMap::new(&mut cx);
         let mut u = 0usize;
         while u < fun.blocks.len(&cx) {
             let block = fun.blocks.at(&cx, u);
-            let reached: ArenaSet[Str['k], 'k] = ArenaSet::new(&mut cx);
-            let todo: ArenaVec[Str['k], 'k] = ArenaVec::new(&mut cx);
+            let count = block.instrs.len(&cx);
+            let mut i = 0usize;
+            while i < count {
+                let args = block.instrs.at(&cx, i).args;
+                let mut g = 0usize;
+                while g < args.len(&cx) {
+                    named_at(&mut cx, last, args.at(&cx, g), block.label, i);
+                    g = g + 1usize;
+                }
+                i = i + 1usize;
+            }
+            match block.term {
+                Switch(scrutinee, _ty, _arms, _pos) => named_at(&mut cx, last, scrutinee, block.label, count),
+                _ => (),
+            };
             let edges = term_edges(&mut cx, block.term);
             let mut e = 0usize;
             while e < edges.len(&cx) {
                 let (edge, _skip) = edges.at(&cx, e);
-                todo.push(&mut cx, edge.target);
+                match preds.get(&cx, edge.target) {
+                    Some(into) => into.push(&mut cx, block.label),
+                    None => {
+                        let fresh: ArenaVec[Str['k], 'k] = ArenaVec::new(&mut cx);
+                        fresh.push(&mut cx, block.label);
+                        preds.insert(&mut cx, edge.target, fresh);
+                    },
+                };
                 e = e + 1usize;
             }
-            while !todo.is_empty(&cx) {
-                let label = todo.at(&cx, todo.len(&cx) - 1usize);
-                let popped = todo.pop(&mut cx);
-                if reached.insert(&mut cx, label) {
-                    let next = term_edges(&mut cx, blocks.at(&cx, label).term);
-                    let mut x = 0usize;
-                    while x < next.len(&cx) {
-                        let (edge, _skip) = next.at(&cx, x);
-                        todo.push(&mut cx, edge.target);
-                        x = x + 1usize;
-                    }
-                }
-            }
-            reach.insert(&mut cx, block.label, reached);
             u = u + 1usize;
         }
         let mut h = 0usize;
@@ -2422,6 +2424,34 @@ impl Backend['k] {
             match found.key_at(&cx, h) {
                 Some(local) => {
                     let path = found.at(&cx, local);
+                    let named = match last.get(&cx, local) {
+                        Some(blocks) => blocks,
+                        None => ArenaMap::new(&mut cx),
+                    };
+                    // The blocks from whose successors a block naming a path under `local` is reachable.
+                    let later: ArenaSet[Str['k], 'k] = ArenaSet::new(&mut cx);
+                    let todo: ArenaVec[Str['k], 'k] = ArenaVec::new(&mut cx);
+                    let mut nb = 0usize;
+                    while nb < named.positions(&cx) {
+                        match named.key_at(&cx, nb) {
+                            Some(label) => match preds.get(&cx, label) {
+                                Some(into) => todo.append(&mut cx, into),
+                                None => (),
+                            },
+                            None => (),
+                        };
+                        nb = nb + 1usize;
+                    }
+                    while !todo.is_empty(&cx) {
+                        let label = todo.at(&cx, todo.len(&cx) - 1usize);
+                        let popped = todo.pop(&mut cx);
+                        if later.insert(&mut cx, label) {
+                            match preds.get(&cx, label) {
+                                Some(into) => todo.append(&mut cx, into),
+                                None => (),
+                            };
+                        }
+                    }
                     let mut fits = true;
                     let mut w = 0usize;
                     while w < fun.blocks.len(&cx) {
@@ -2440,7 +2470,7 @@ impl Backend['k] {
                                 y = y + 1usize;
                             }
                         }
-                        fits = fits && apart(&cx, empty, local, path, block, 0usize, blocks, reach);
+                        fits = fits && apart(&cx, empty, local, path, block, 0usize, named, later);
                         let mut i = 0usize;
                         while fits && i < block.instrs.len(&cx) {
                             let instr = block.instrs.at(&cx, i);
@@ -2475,7 +2505,7 @@ impl Backend['k] {
                                     x = x + 1usize;
                                 }
                             }
-                            fits = apart(&cx, empty, local, path, block, i + 1usize, blocks, reach);
+                            fits = apart(&cx, empty, local, path, block, i + 1usize, named, later);
                             i = i + 1usize;
                         }
                         w = w + 1usize;
@@ -4434,31 +4464,28 @@ fn reads_once(&cx: Domain!['k], reads: ArenaMap[Str['k], ArenaVec[usize, 'k], 'k
     }
 }
 
-// An instruction of `block` from `start` on, or its terminator, names a path under `local`.
+// Notes in `last` (`homes`) that `arg`, at `index` of the block `label`, names a path under its local
+// when it is a place.
 forall 'k.
-fn names(&cx: Domain!['k], local: Str['k], block: Block['k], start: usize) -> bool {
-    let mut i = start;
-    while i < block.instrs.len(&cx) {
-        let args = block.instrs.at(&cx, i).args;
-        let mut g = 0usize;
-        while g < args.len(&cx) {
-            if is_place(&cx, args.at(&cx, g)) && root_of(&cx, args.at(&cx, g)).eq(&cx, local) {
-                return true;
-            }
-            g = g + 1usize;
-        }
-        i = i + 1usize;
-    }
-    match block.term {
-        Switch(scrutinee, _ty, _arms, _pos) => is_place(&cx, scrutinee) && root_of(&cx, scrutinee).eq(&cx, local),
-        _ => false,
+fn named_at(&mut cx: Domain!['k], last: ArenaMap[Str['k], ArenaMap[Str['k], usize, 'k], 'k], arg: Str['k], label: Str['k], index: usize) {
+    if is_place(&cx, arg) {
+        match last.get(&cx, root_of(&cx, arg)) {
+            Some(blocks) => {
+                blocks.insert(&mut cx, label, index);
+            },
+            None => {
+                let blocks: ArenaMap[Str['k], usize, 'k] = ArenaMap::new(&mut cx);
+                blocks.insert(&mut cx, label, index);
+                last.insert(&mut cx, root_of(&cx, arg), blocks);
+            },
+        };
     }
 }
 
 // `local` is empty or named no more from instruction `at` of `block` on, or `path` is empty.
 forall 'k.
 fn apart(&cx: Domain!['k], empty: ArenaSet[Str['k], 'k], local: Str['k], path: Str['k], block: Block['k], at: usize,
-    blocks: ArenaMap[Str['k], Block['k], 'k], reach: ArenaMap[Str['k], ArenaSet[Str['k], 'k], 'k]) -> bool {
+    named: ArenaMap[Str['k], usize, 'k], later: ArenaSet[Str['k], 'k]) -> bool {
     let mut m = 0usize;
     while m < empty.positions(&cx) {
         match empty.key_at(&cx, m) {
@@ -4469,21 +4496,11 @@ fn apart(&cx: Domain!['k], empty: ArenaSet[Str['k], 'k], local: Str['k], path: S
         };
         m = m + 1usize;
     }
-    if names(&cx, local, block, at) {
-        return false;
-    }
-    let reached = reach.at(&cx, block.label);
-    let mut r = 0usize;
-    while r < reached.positions(&cx) {
-        match reached.key_at(&cx, r) {
-            Some(label) => if names(&cx, local, blocks.at(&cx, label), 0usize) {
-                return false;
-            },
-            None => (),
-        };
-        r = r + 1usize;
-    }
-    true
+    let named_later = match named.get(&cx, block.label) {
+        Some(index) => index >= at,
+        None => false,
+    };
+    !named_later && !later.contains(&cx, block.label)
 }
 
 // A path, rewritten under the path its local place shares (`homes`).

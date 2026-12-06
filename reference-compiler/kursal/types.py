@@ -303,6 +303,7 @@ class Types:
         self._copy: dict[tuple[Type, tuple[tuple[str, Kind], ...]], bool] = {}
         self._expanding: list[Foreach] = []  # the foreach types whose Copy query is active
         self._layout: dict[Type, Optional[tuple[int, int]]] = {}
+        self._closed: dict[Type, bool] = {}
 
     def decl(self, name: str) -> TypeDecl:
         decl = self.program.types.get(name)
@@ -358,7 +359,9 @@ class Types:
     def closed(self, ty: Type) -> bool:
         """`ty` mentions no type parameter or binder: every name it has is a declaration's. Brands do not
         change a layout."""
-        return all(name in self.program.types for name in free_names(ty) - free_brands(ty))
+        if ty not in self._closed:
+            self._closed[ty] = all(name in self.program.types for name in free_names(ty) - free_brands(ty))
+        return self._closed[ty]
 
     def layout(self, ty: Type) -> Optional[tuple[int, int]]:
         """The size and alignment of a closed type's value as the backend lays it out at the target's

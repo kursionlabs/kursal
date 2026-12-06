@@ -32,7 +32,7 @@ from . import syntax as S
 from .resolve import Decl, ResolveError, Resolver, listed
 from .sigs import InstanceSig, Scope, Sig, Signatures
 from .sexpr import KursError, Position, counted
-from .types import (FOREACH_OF_FOREACH, POINTER_TO_SUM, Surface, Types, brand_differences, brand_name, equal, free_brands, free_names, made_from,
+from .types import (FOREACH_OF_FOREACH, POINTER_TO_SUM, Surface, brand_differences, brand_name, equal, free_brands, free_names, made_from,
                     mapped_component, subst)
 from .termination import check_instance_termination
 from .coherence import check_coherence
@@ -223,7 +223,7 @@ class Infer:
         check_coherence([(C.Premise(inst.trait, inst.head), inst.params, inst.pos)
                          for inst, _, _ in sigs.instances], files, surface=True)
         self.r, self.sigs = resolver, sigs
-        self.types = Types(C.Program(types=sigs.types, traits=sigs.traits))
+        self.types = sigs.queries
         self.decl_of: dict[str, Decl] = {}
         for scope in resolver.scopes.values():
             for decl in scope.decls.values():
@@ -345,13 +345,16 @@ class Infer:
         try:
             progress = True
             while progress:
-                progress = False
-                for item in list(self.waiting):
-                    ready, action, _ = item
-                    if ready():
-                        self.waiting.remove(item)
-                        action()
-                        progress = True
+                # Each pass runs the waiters present when it began, in order; the others stay, in order,
+                # followed by the ones added during the pass.
+                pending, self.waiting, kept = self.waiting, [], []
+                for item in pending:
+                    if item[0]():
+                        item[1]()
+                    else:
+                        kept.append(item)
+                progress = len(kept) < len(pending)
+                self.waiting = kept + self.waiting
         finally:
             self.solving = False
 
