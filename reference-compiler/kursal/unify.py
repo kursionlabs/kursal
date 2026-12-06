@@ -41,7 +41,7 @@ def zonk(ty: C.Type) -> C.Type:
 
 def ground(ty: C.Type) -> bool:
     """`ty` mentions no unsolved metavariable."""
-    ty = zonk(ty)
+    ty = prune(ty)
     return not isinstance(ty, Meta) and all(ground(c) for c in type_children(ty))
 
 

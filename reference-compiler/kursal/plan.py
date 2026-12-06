@@ -115,6 +115,7 @@ class Plan:
         labels of its components in a place path, and in `shapes` its type with brands erased; `adapters`: the lend adapters the function calls."""
         self.fun = fun
         self.blocks = {b.label: b for b in fun.blocks}
+        self.has_alloca = any(instr.op == "alloca" for block in fun.blocks for instr in block.instrs)
         self.forwarded = self.forwarded_places()
         # (block, value) -> the value whose C variable a copy, or a load of a forwarded place, reads
         self.copied = self.copy_sources()
@@ -799,30 +800,36 @@ class Plan:
                         found.pop(local, None)
             if isinstance(block.term, Switch) and block.term.scrutinee.startswith("&"):
                 found.pop(root_of(block.term.scrutinee), None)
-        reach: dict[str, set[str]] = {}
+        # local -> each block naming a path under it -> the index of the last instruction that does, the
+        # block's length when its terminator does
+        last: dict[str, dict[str, int]] = {}
+        preds: dict[str, set[str]] = {}
         for block in self.fun.blocks:
-            seen_blocks: set[str] = set()
-            todo = [edge.target for edge, _ in term_edges(block.term)]
-            while todo:
-                label = todo.pop()
-                if label not in seen_blocks:
-                    seen_blocks.add(label)
-                    todo.extend(edge.target for edge, _ in term_edges(self.blocks[label].term))
-            reach[block.label] = seen_blocks
-
-        def names(local: str, block: Block, start: int) -> bool:
-            """An instruction of `block` from `start` on, or its terminator, names a path under `local`."""
-            places = [arg for instr in block.instrs[start:] for arg in instr.args]
+            places = [(i, arg) for i, instr in enumerate(block.instrs) for arg in instr.args]
             if isinstance(block.term, Switch):
-                places.append(block.term.scrutinee)
-            return any(is_place(arg) and root_of(arg) == local for arg in places)
+                places.append((len(block.instrs), block.term.scrutinee))
+            for i, arg in places:
+                if is_place(arg):
+                    last.setdefault(root_of(arg), {})[block.label] = i
+            for edge, _ in term_edges(block.term):
+                preds.setdefault(edge.target, set()).add(block.label)
 
         out: dict[str, str] = {}
         for local, path in found.items():
+            # The blocks from whose successors a block naming a path under `local` is reachable.
+            later: set[str] = set()
+            named = last.get(local, {})
+            todo = [p for label in named for p in preds.get(label, ())]
+            while todo:
+                label = todo.pop()
+                if label not in later:
+                    later.add(label)
+                    todo.extend(preds.get(label, ()))
+
             def apart(empty: set[str], block: Block, at: int) -> bool:
                 """`local` is empty or named no more from instruction `at` of `block` on, or `path` is empty."""
                 return any(prefix(e, local) for e in empty) or any(prefix(e, path) for e in empty) or \
-                    not names(local, block, at) and not any(names(local, self.blocks[b], 0) for b in reach[block.label])
+                    named.get(block.label, -1) < at and block.label not in later
             fits = True
             for block in self.fun.blocks:
                 # Every local place is empty where the function starts.
@@ -878,6 +885,3 @@ class Plan:
         else:
             return None
         return call if returned == call.lhs[0] else None
-
-    def has_alloca(self) -> bool:
-        return any(instr.op == "alloca" for block in self.fun.blocks for instr in block.instrs)

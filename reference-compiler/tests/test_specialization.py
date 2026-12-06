@@ -5,6 +5,7 @@ import unittest
 from kursal import core as C
 from kursal.cgen import Backend, emit_c
 from kursal.check import check_program
+from kursal.mangle import type_key
 from kursal.sexpr import KursError
 
 
@@ -36,8 +37,7 @@ class SpecializationTests(unittest.TestCase):
         backend = Backend(program, check_program(program))
         backend.emit_program()
         choose = program.funs["choose"]
-        keys = [args for args, _symbol in backend.symbols[id(choose)]]
-        self.assertCountEqual(keys, [(C.Brand(C.Skolem("_")),), (C.UNIT,)])
+        self.assertCountEqual(backend.symbols[id(choose)], [(type_key(C.Brand(C.Skolem("_"))),), (type_key(C.UNIT),)])
         methods = {id(i.methods[0]) for i in program.instances["Pick"]}
         self.assertEqual(set(backend.symbols) & methods, methods)
 

@@ -175,6 +175,8 @@ class Signatures:
         self.foreach_checks: list[tuple[C.Foreach, dict[str, C.Kind], Decl, Optional[Position]]] = []
         self.declaring: Optional[Decl] = None
         self.types_ready = False
+        # The declaration-aware queries over every type, asked once they are all known (`types_ready`).
+        self.queries = Types(C.Program(types=self.types))
         # Each type alias's parameters and the core type it stands for, put in its place wherever it is written.
         self.aliases: dict[Decl, tuple[tuple[C.Param, ...], C.Type]] = {}
         failed: set[Decl] = set()
@@ -210,15 +212,14 @@ class Signatures:
         resolver.stop(SigError)
         self.copy_checks.clear()
         self.foreach_checks.clear()
-        types = Types(C.Program(types=self.types))
         for scope in resolver.scopes.values():
             for decl in scope.decls.values():
                 if decl.kind in ("struct", "enum", "tuple") and not decl.name.endswith("!"):
                     with self.reporting(decl.module, decl.node.pos):
-                        self.unmarked(decl, types)
+                        self.unmarked(decl, self.queries)
         for decl in self.aliases:
             with self.reporting(decl.module, decl.node.pos):
-                self.alias_linearity(decl, types)
+                self.alias_linearity(decl, self.queries)
         resolver.stop(SigError)
         for scope in resolver.scopes.values():
             for decl in scope.decls.values():
@@ -321,7 +322,7 @@ class Signatures:
         if not self.types_ready:
             assert self.declaring is not None
             self.copy_checks.append((ty, dict(kinds), self.declaring, pos))
-        elif not Types(C.Program(types=self.types)).is_copy(ty, kinds):
+        elif not self.queries.is_copy(ty, kinds):
             fail("type argument must satisfy Copy", pos)
 
     # ---- types
@@ -415,11 +416,10 @@ class Signatures:
             assert self.declaring is not None
             self.foreach_checks.append((ty, dict(kinds), self.declaring, pos))
             return
-        program = C.Program(types=self.types)
-        if ty.indirect and Types(program).rows_fixed(ty.source, True, kinds) and not Types(program).pattern_available(ty):
+        if ty.indirect and self.queries.rows_fixed(ty.source, True, kinds) and not self.queries.pattern_available(ty):
             fail(f"foreach *{ty.binder} needs a source written with pointer components", pos)
         try:
-            check_written_type(program, ty, set(kinds))
+            check_written_type(self.queries.program, ty, set(kinds))
         except KursError as error:
             fail(error.message, pos)
 

@@ -12,7 +12,7 @@ from .core import (ATOMIC_OPS, BIT_COUNTS, UNSAFE_OPS, BOOL, BRAND, COPY, FLOATS
                    ancestor_in, method_renaming, overlap, prefix, root_of)
 from .sexpr import Form, KursError, List, Position, Str
 from .types import (Kinds, checked_only, contains, foreach_item, function_types, mapped_component, mapped_operand, pointer_cast_fits,
-                    Types, equal, fits, free_brands, fresh, subst)
+                    equal, fits, free_brands, fresh, subst)
 from .termination import check_instance_termination
 from .formation import Formation
 from .layout import check_type_expansion
@@ -102,7 +102,7 @@ class Checker:
         check_instance_termination((Premise(inst.trait, inst.head), inst.premises, None)
                                    for instances in program.instances.values() for inst in instances)
         self.program = program
-        self.types = Types(program)
+        self.types = self.formation.types
         self.typed: dict[int, dict[tuple[str, str], Type]] = {}  # id(fun) -> {(block label, SSA name): type}, for the backend
         self.module: Optional[ModuleId] = None
         self.kinds: dict[str, Kind] = {}

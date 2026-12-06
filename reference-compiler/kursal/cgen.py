@@ -186,14 +186,14 @@ def erase(ty: Type, types: Types) -> Type:
 class Backend:
     def __init__(self, program: Program, checker: Checker) -> None:
         self.program, self.checker = program, checker
-        self.types = Types(program)
+        self.types = checker.types
         self.names: dict[Type, str] = {}        # representation key -> C type name
         self.represented: dict[Type, Type] = {}   # an enum in the niche layout -> its payload's key
         self.sized: set[Type] = set()   # the instantiated types whose size is checked
         self.pending: dict[Type, Tuple | Struct | Array | Enum] = {}      # named but not yet defined aggregates
         self.forward: list[str] = []
         self.defs: list[str] = []
-        self.symbols: dict[int, list[tuple[tuple[Type, ...], str]]] = {}  # function -> its specializations' unbranded arguments and C symbols
+        self.symbols: dict[int, dict[tuple[str, ...], str]] = {}  # function -> its specializations' unbranded arguments' `type_key`s -> C symbol
         self.queue: list[tuple[Fun, Mapping[str, Type], str]] = []
         # Each function in order: its symbol, when its head waits for its body (`looping`), else its head;
         # its body.
@@ -420,17 +420,16 @@ class Backend:
         if set(sub) != {p.name for p in params}:
             raise KursError(f"specialization arguments disagree for {fun.name}")
         # One specialization for type arguments that differ only in brands, made for the first
-        # request's. Otherwise logical alpha-equivalence, not representation equality.
-        # Capture-avoiding substitution may freshen bound names on recursive requests.
-        args = tuple(unbranded(sub[p.name]) for p in params)
-        for previous, symbol in self.symbols.get(id(fun), ()):
-            if all(equal(a, b) for a, b in zip(args, previous)):
-                return symbol
+        # request's. Otherwise logical alpha-equivalence, not representation equality: capture-avoiding
+        # substitution may freshen bound names on recursive requests, and `type_key` names bound names
+        # by their binders.
+        keys = tuple(type_key(unbranded(sub[p.name])) for p in params)
+        made = self.symbols.setdefault(id(fun), {})
+        if keys in made:
+            return made[keys]
         path, function_id = self.function_ids[id(fun)]
         signature = signature_key(params, Fn(fun.ptypes, fun.ret, fun.unsafe, fun.places, fun.shared))
-        symbol = self.function_name(path, encode((function_id, signature,
-                                                  *(type_key(t) for t in args))))
-        self.symbols.setdefault(id(fun), []).append((args, symbol))
+        symbol = made[keys] = self.function_name(path, encode((function_id, signature, *keys)))
         self.queue.append((fun, dict(sub), symbol))
         self.by_ref[symbol] = tuple(not name.startswith("&") and self.by_pointer(subst(ty, sub))
                                     for name, ty in fun.blocks[0].params)
@@ -1694,7 +1693,7 @@ class Backend:
         scalar = set(C_PRIMS.values())
         same = (not isinstance(callee_ret, Never) and self.ctype(callee_ret) == ret and
                 callee_params == [ctype + pointer_to(place) for ctype, _, place in params if ctype != "void"])
-        if not same or self.plan.has_alloca() or \
+        if not same or self.plan.has_alloca or \
                 not all(t in scalar or t.endswith("*") for t in [ret, *callee_params]):
             return False
         self.line(f"KUR_MUSTTAIL return {symbol}({self.operands(args)});")

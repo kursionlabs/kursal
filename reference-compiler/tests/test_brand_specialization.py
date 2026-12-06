@@ -62,7 +62,7 @@ class BrandSpecializationTests(unittest.TestCase):
         self.assertEqual(self.status, 0)
         for name in ("read", "both"):
             # `read` at 'a and at 'b; `both` at ('a, 'b) and at ('b, 'b).
-            ((_, symbol),) = self.backend.symbols[id(self.fun(name))]
+            (symbol,) = self.backend.symbols[id(self.fun(name))].values()
             self.assertEqual(len(self.bodies(symbol)), 1)
 
     def test_aggregates_differing_only_in_brands_share_a_c_type(self):
