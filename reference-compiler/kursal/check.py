@@ -667,6 +667,9 @@ class Checker:
         self.instr = instr
         if op in UNSAFE_OPS:
             self.authorize(instr, True)
+        count = OPERAND_COUNTS.get(op)
+        if count is not None and len(instr.args) != count:
+            self.fail(("takes_no_operands", "takes_one_operand", "takes_two_operands")[count])
         result = OPERATIONS.get(op)
         if result is not None:
             out = result(self, instr)
@@ -1274,6 +1277,15 @@ OPERATIONS: dict[str, Callable[[Checker, Instr], Type | list[Type]]] = {
     "load": Checker.op_load,
     "store": Checker.op_store,
     "foreach": Checker.op_foreach,
+}
+
+# The operands of each instruction whose operands are a fixed number of names, which the reader leaves
+# uncounted. The reader shapes the others' operands, and `primitive`, `atomic` and `op_bit_count` count
+# their own.
+OPERAND_COUNTS = {
+    "static_brand": 0, "fresh": 0, "trap": 0,
+    "copy": 1, "data": 1, "load": 1, "ptr_load": 1, "ptr_load_volatile": 1,
+    "store": 2, "ptr_store": 2, "ptr_store_volatile": 2,
 }
 
 

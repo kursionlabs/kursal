@@ -231,15 +231,15 @@ fn parse_type(&mut cx: Domain!['k], form: Form['k]) -> Type['k] {
         fail_on("empty type", form);
     }
     let head = atom_of(&cx, form.at(&cx, 0usize)).text;
-    let rest = form.items.skip(&mut cx, 1usize);
+    let rest = form.rest(&mut cx, 1usize);
     if head.is(&cx, "struct") {
-        return Type::Struct.(parse_members(&mut cx, rest));
+        return Type::Struct.(parse_members(&mut cx, rest.items));
     }
     if head.is(&cx, "enum") {
-        return Type::Enum.(parse_members(&mut cx, rest));
+        return Type::Enum.(parse_members(&mut cx, rest.items));
     }
     if head.is(&cx, "tuple") {
-        return Type::Tuple.(parse_types(&mut cx, rest));
+        return Type::Tuple.(parse_types(&mut cx, rest.items));
     }
     if head.is(&cx, "array") {
         let elem = parse_type(&mut cx, rest.at(&cx, 0usize));
@@ -264,11 +264,11 @@ fn parse_type(&mut cx: Domain!['k], form: Form['k]) -> Type['k] {
     if head.is(&cx, "fn") {
         return parse_fn_type(&mut cx, rest);
     }
-    Type::Named.(head, parse_types(&mut cx, rest))
+    Type::Named.(head, parse_types(&mut cx, rest.items))
 }
 
 forall 'k.
-fn parse_foreach(&mut cx: Domain!['k], form: Form['k], rest: ArenaVec[Form['k], 'k]) -> Type['k] {
+fn parse_foreach(&mut cx: Domain!['k], form: Form['k], rest: Form['k]) -> Type['k] {
     let pair = list_of(&cx, rest.at(&cx, 0usize));
     if pair.len(&cx) != 2usize {
         fail(Buffer!::new().put("internal error: a foreach pattern and source are two forms"));
@@ -286,9 +286,9 @@ fn parse_foreach(&mut cx: Domain!['k], form: Form['k], rest: ArenaVec[Form['k], 
 }
 
 forall 'k.
-fn parse_fn_type(&mut cx: Domain!['k], rest: ArenaVec[Form['k], 'k]) -> Type['k] {
+fn parse_fn_type(&mut cx: Domain!['k], rest: Form['k]) -> Type['k] {
     let is_unsafe = is_form_of(&cx, rest.at(&cx, 0usize), "unsafe", 1usize);
-    let rest = if is_unsafe { rest.skip(&mut cx, 1usize) } else { rest };
+    let rest = if is_unsafe { rest.rest(&mut cx, 1usize) } else { rest };
     let header = rest.at(&cx, 0usize);
     if is_form(&cx, header, "forall") {
         fail_on("a function type quantifies nothing", header);
@@ -494,7 +494,7 @@ fn parse_instr(&mut cx: Domain!['k], form: Form['k]) -> Instr['k] {
     let operation = list_of(&cx, form.at(&cx, 2usize));
     let lhs = if lhs_form.is_list() { strs(&mut cx, lhs_form.items) } else { ArenaVec::one(&mut cx, str_of(&mut cx, lhs_form)) };
     let op = str_of(&mut cx, operation.at(&cx, 0usize));
-    let rest = operation.items.skip(&mut cx, 1usize);
+    let rest = operation.rest(&mut cx, 1usize);
     let pos = form.pos;
     let none: ArenaVec[Type['k], 'k] = ArenaVec::new(&mut cx);
     if op.is(&cx, "const") {
@@ -503,7 +503,7 @@ fn parse_instr(&mut cx: Domain!['k], form: Form['k]) -> Instr['k] {
     }
     if op.is(&cx, "construct") {
         let ty = parse_type(&mut cx, rest.at(&cx, 0usize));
-        return make_instr(&mut cx, lhs, op, pos, strs(&mut cx, rest.skip(&mut cx, 1usize)), Option::Some.(ty), none, Option::None);
+        return make_instr(&mut cx, lhs, op, pos, strs(&mut cx, rest.items.skip(&mut cx, 1usize)), Option::Some.(ty), none, Option::None);
     }
     if op.is(&cx, "destruct") || op.is(&cx, "variant_tag") || op.is(&cx, "cast") || op.is(&cx, "int_cast")
         || op.is(&cx, "float_cast") || op.is(&cx, "to_ptr") {
@@ -532,26 +532,26 @@ fn parse_instr(&mut cx: Domain!['k], form: Form['k]) -> Instr['k] {
     if op.is(&cx, "call") || op.is(&cx, "fn") {
         let callee = parse_applied(&mut cx, rest.at(&cx, 0usize));
         let args = ArenaVec::one(&mut cx, callee.name);
-        args.append(&mut cx, strs(&mut cx, rest.skip(&mut cx, 1usize)));
+        args.append(&mut cx, strs(&mut cx, rest.items.skip(&mut cx, 1usize)));
         return make_instr(&mut cx, lhs, op, pos, args, Option::None, callee.tys, Option::None);
     }
     if op.is(&cx, "foreach") {
         let mapper = parse_applied(&mut cx, rest.at(&cx, 2usize));
         let ty = parse_type(&mut cx, rest.at(&cx, 0usize));
         let args = ArenaVec::two(&mut cx, str_of(&mut cx, rest.at(&cx, 1usize)), mapper.name);
-        args.append(&mut cx, strs(&mut cx, rest.skip(&mut cx, 3usize)));
+        args.append(&mut cx, strs(&mut cx, rest.items.skip(&mut cx, 3usize)));
         return make_instr(&mut cx, lhs, op, pos, args, Option::Some.(ty), mapper.tys, Option::None);
     }
     if op.is(&cx, "trait_call") {
         let args = ArenaVec::two(&mut cx, str_of(&mut cx, rest.at(&cx, 0usize)), str_of(&mut cx, rest.at(&cx, 1usize)));
-        args.append(&mut cx, strs(&mut cx, rest.skip(&mut cx, 3usize)));
+        args.append(&mut cx, strs(&mut cx, rest.items.skip(&mut cx, 3usize)));
         return make_instr(&mut cx, lhs, op, pos, args, Option::None, parse_types(&mut cx, list_of(&cx, rest.at(&cx, 2usize)).items), Option::None);
     }
     if C::atomic_kind(&cx, op).is_some() {
         let lit = str_of(&mut cx, rest.at(&cx, 0usize));
-        return make_instr(&mut cx, lhs, op, pos, strs(&mut cx, rest.skip(&mut cx, 1usize)), Option::None, none, Option::Some.(lit));
+        return make_instr(&mut cx, lhs, op, pos, strs(&mut cx, rest.items.skip(&mut cx, 1usize)), Option::None, none, Option::Some.(lit));
     }
-    make_instr(&mut cx, lhs, op, pos, strs(&mut cx, rest), Option::None, none, Option::None)
+    make_instr(&mut cx, lhs, op, pos, strs(&mut cx, rest.items), Option::None, none, Option::None)
 }
 
 // A form is a block's brands: a non-empty list of atoms that start with `$`.
@@ -613,26 +613,26 @@ fn parse_block(&mut cx: Domain!['k], form: Form['k]) -> Block['k] {
 // A function's optional `(inline never)` or `(inline always)` clause, which comes before its name: the
 // rest, and what it says.
 forall 'k.
-fn inline_clause(&mut cx: Domain!['k], rest: ArenaVec[Form['k], 'k]) -> (ArenaVec[Form['k], 'k], Inline) {
+fn inline_clause(&mut cx: Domain!['k], rest: Form['k]) -> (Form['k], Inline) {
     if rest.len(&cx) > 0usize && is_form(&cx, rest.at(&cx, 0usize), "inline") {
         let clause = rest.at(&cx, 0usize);
         if clause.len(&cx) != 2usize {
             fail_on("an inline clause is (inline never) or (inline always)", clause);
         }
         if is_word(&cx, clause.at(&cx, 1usize), "never") {
-            return (rest.skip(&mut cx, 1usize), Inline::Never);
+            return (rest.rest(&mut cx, 1usize), Inline::Never);
         }
         if !is_word(&cx, clause.at(&cx, 1usize), "always") {
             fail_on("an inline clause is (inline never) or (inline always)", clause);
         }
-        return (rest.skip(&mut cx, 1usize), Inline::Always);
+        return (rest.rest(&mut cx, 1usize), Inline::Always);
     }
     (rest, Inline::Free)
 }
 
 // `RET (PARAM...) (locals ...)? BLOCK+`, possibly forall-wrapped.
 forall 'k.
-fn parse_fun(&mut cx: Domain!['k], forms: ArenaVec[Form['k], 'k], name: Str['k], home: Option[ModuleId['k]], is_unsafe: bool, pos: Pos,
+fn parse_fun(&mut cx: Domain!['k], forms: Form['k], name: Str['k], home: Option[ModuleId['k]], is_unsafe: bool, pos: Pos,
              inline: Inline) -> Fun['k] {
     let mut params: ArenaVec[Param['k], 'k] = ArenaVec::new(&mut cx);
     let mut premises: ArenaVec[Premise['k], 'k] = ArenaVec::new(&mut cx);
@@ -645,15 +645,15 @@ fn parse_fun(&mut cx: Domain!['k], forms: ArenaVec[Form['k], 'k], name: Str['k],
         let q = parse_forall(&mut cx, header.at(&cx, 1usize), header.at(&cx, 2usize));
         params = q.params;
         premises = q.premises;
-        forms = header.items.skip(&mut cx, 3usize);
+        forms = header.rest(&mut cx, 3usize);
     }
-    let mut body = forms.skip(&mut cx, 2usize);
+    let mut body = forms.rest(&mut cx, 2usize);
     let mut locals: ArenaVec[Binding['k], 'k] = ArenaVec::new(&mut cx);
     if body.len(&cx) > 0usize && is_form(&cx, body.at(&cx, 0usize), "locals") {
         locals = parse_bindings(&mut cx, body.at(&cx, 0usize).items.skip(&mut cx, 1usize));
-        body = body.skip(&mut cx, 1usize);
+        body = body.rest(&mut cx, 1usize);
     }
-    if body.is_empty(&cx) {
+    if body.len(&cx) == 0usize {
         let message = Str::from_static(&cx, "a function needs an entry block");
         if pos.line == 0u32 { fail(Buffer!::new().write(&cx, message)) } else { fail(located(Buffer!::new().write(&cx, message), pos)) }
     }
@@ -681,7 +681,7 @@ fn parse_module(&mut cx: Domain!['k], form: Form['k]) -> ModuleId['k] {
 // A declaration's optional `(unsafe)` or `(in OWNER POLICY?)` clause, after its head.
 forall 'k.
 exposed struct Clause {
-    rest: ArenaVec[Form['k], 'k],
+    rest: Form['k],
     home: Option[ModuleId['k]],
     is_unsafe: bool,
     exposure: Option[Exposure['k]],
@@ -689,10 +689,10 @@ exposed struct Clause {
 
 forall 'k.
 fn parse_clause(&mut cx: Domain!['k], form: Form['k]) -> Clause['k] {
-    let rest = form.items.skip(&mut cx, 1usize);
+    let rest = form.rest(&mut cx, 1usize);
     let none = Option::None;
     if form.len(&cx) > 1usize && is_form_of(&cx, form.at(&cx, 1usize), "unsafe", 1usize) {
-        return Clause.{ rest: rest.skip(&mut cx, 1usize), home: none, is_unsafe: true, exposure: Option::None };
+        return Clause.{ rest: rest.rest(&mut cx, 1usize), home: none, is_unsafe: true, exposure: Option::None };
     }
     if !(form.len(&cx) > 1usize && is_form(&cx, form.at(&cx, 1usize), "in")) {
         return Clause.{ rest, home: none, is_unsafe: false, exposure: Option::None };
@@ -710,7 +710,7 @@ fn parse_clause(&mut cx: Domain!['k], form: Form['k]) -> Clause['k] {
         }
         is_unsafe = is_word(&cx, policy, "unsafe");
     }
-    Clause.{ rest: rest.skip(&mut cx, 1usize), home: Option::Some.(home), is_unsafe, exposure }
+    Clause.{ rest: rest.rest(&mut cx, 1usize), home: Option::Some.(home), is_unsafe, exposure }
 }
 
 forall 'k.
@@ -741,7 +741,7 @@ fn parse_program(&mut cx: Domain!['k], source: Str['k]) -> Program['k] {
         } else if is_word(&cx, head, "fun") {
             let (rest, inline) = inline_clause(&mut cx, rest);
             let name = str_of(&mut cx, rest.at(&cx, 0usize));
-            program.funs.insert(&mut cx, name, parse_fun(&mut cx, rest.skip(&mut cx, 1usize), name, home, clause.is_unsafe, form.pos, inline));
+            program.funs.insert(&mut cx, name, parse_fun(&mut cx, rest.rest(&mut cx, 1usize), name, home, clause.is_unsafe, form.pos, inline));
         } else if is_word(&cx, head, "extern") {
             if form.len(&cx) != 5usize || !is_word(&cx, form.at(&cx, 1usize), "fun") {
                 fail_on("an extern is (extern fun NAME RET (PTYPE*))", form);
@@ -756,7 +756,7 @@ fn parse_program(&mut cx: Domain!['k], source: Str['k]) -> Program['k] {
             while i < rest.len(&cx) {
                 let method = list_of(&cx, rest.at(&cx, i));
                 let m_unsafe = is_form_of(&cx, method.at(&cx, 0usize), "unsafe", 1usize);
-                let m = if m_unsafe { method.items.skip(&mut cx, 1usize) } else { method.items };
+                let m = if m_unsafe { method.rest(&mut cx, 1usize) } else { method };
                 let ret = parse_type(&mut cx, m.at(&cx, 1usize));
                 let p = parse_ptypes(&mut cx, m.at(&cx, 2usize));
                 // A method's own parameters: a trailing `(forall (PARAM*) ((Copy T)*))`.
@@ -804,7 +804,7 @@ fn parse_program(&mut cx: Domain!['k], source: Str['k]) -> Program['k] {
                 let m_clause = parse_clause(&mut cx, m);
                 let (m_rest, m_inline) = inline_clause(&mut cx, m_clause.rest);
                 let m_name = str_of(&mut cx, m_rest.at(&cx, 0usize));
-                methods.push(&mut cx, parse_fun(&mut cx, m_rest.skip(&mut cx, 1usize), m_name, home, clause.is_unsafe || m_clause.is_unsafe, m.pos,
+                methods.push(&mut cx, parse_fun(&mut cx, m_rest.rest(&mut cx, 1usize), m_name, home, clause.is_unsafe || m_clause.is_unsafe, m.pos,
                     m_inline));
                 i = i + 1usize;
             }

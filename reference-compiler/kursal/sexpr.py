@@ -2,9 +2,14 @@
 
 from __future__ import annotations
 
-from typing import Optional
+from typing import Optional, SupportsIndex, overload
 
 type Position = tuple[int, int]
+
+# A list form indexed past its end: a form of KURS that lacks a part its kind needs.
+TOO_SHORT = "this form lacks a part"
+# What `list` takes as a slice.
+type Slice = slice[Optional[SupportsIndex], Optional[SupportsIndex], Optional[SupportsIndex]]
 
 
 ESCAPES = {"n": "\n", "t": "\t", "r": "\r", "0": "\0", "\\": "\\", "'": "'", '"': '"'}
@@ -46,7 +51,25 @@ class Str(Atom):
 
 
 class List(list["Form"]):
+    """A list form. A part it lacks is a clean error at its position, not an `IndexError`, and a slice of
+    it is a `List` at the same position, so a reader may take `form[1:]` and index that."""
     pos: Optional[Position] = None
+
+    @overload
+    def __getitem__(self, i: SupportsIndex) -> Form: ...
+
+    @overload
+    def __getitem__(self, i: Slice) -> List: ...
+
+    def __getitem__(self, i: SupportsIndex | Slice) -> Form | List:
+        if isinstance(i, SupportsIndex):
+            try:
+                return super().__getitem__(i)
+            except IndexError:
+                raise KursError(TOO_SHORT, self.pos) from None
+        part = List(super().__getitem__(i))
+        part.pos = self.pos
+        return part
 
 
 type Form = Atom | List
