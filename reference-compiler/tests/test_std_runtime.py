@@ -2779,6 +2779,44 @@ fn main() {
             }''')
         self.assertLess(result.returncode, 0)
 
+    def test_vector_remove_out_of_range_moves_nothing(self):
+        # An index past the end, `usize::MAX` included (whose `+ 1` wraps to 0), finds nothing and
+        # leaves every element where it was, on `OwnedVec!` and on `Vec!`.
+        self.expect('''
+            use std::collections::vec::{OwnedVec!, Vec!};
+            use std::buffer::Buffer!;
+            use std::fmt::Write;
+            use std::option::Option;
+            fn label(n: u64) -> Buffer! { Buffer!::new().put(n) }
+            fn drop(b: Buffer!) { b.dispose(); }
+            fn main() -> i32 {
+                let mut v = OwnedVec!::new[Buffer!]();
+                &mut v.push(label(1u64));
+                &mut v.push(label(2u64));
+                &mut v.push(label(3u64));
+                let mut missed = true;
+                match &mut v.remove(usize::MAX) { Option::Some(b) => { b.dispose(); missed = false; }, Option::None => (), }
+                match &mut v.remove(3usize) { Option::Some(b) => { b.dispose(); missed = false; }, Option::None => (), }
+                let mut shown = Buffer!::new();
+                while !&mut v.is_empty() {
+                    match &mut v.pop() {
+                        Option::Some(b) => { shown = shown.put(b); },
+                        Option::None => (),
+                    }
+                }
+                v.dispose_with(drop);
+                let exists 'k. (tag, raw) = Vec!::new[u64]();
+                let exists 'k2. (tag, raw) = raw.push(tag, 7u64);
+                let exists 'k3. (tag, raw, none) = raw.remove(tag, usize::MAX);
+                let mut exists 'k4. (tag, raw, none2) = raw.remove(tag, 1usize);
+                let kept = &raw.len() == 1usize && (&mut raw.get(&mut tag, 0usize)).unwrap_or(0u64) == 7u64;
+                raw.dispose(tag);
+                let mut exists 'b. (btag, bytes, restore) = shown.open();
+                let order = bytes.as_str().is(&btag, "321");
+                restore.restore(btag).dispose();
+                if missed && none.is_none() && none2.is_none() && kept && order { 0 } else { 1 }
+            }''')
+
     def test_map_lookups_allocate_nothing(self):
         # A key that is only looked up is lent, not copied into a block of its own: 10000 lookups through
         # each of `get`, `contains`, `HashMap!::get` and a `remove` of a missing key make no allocation.

@@ -179,10 +179,17 @@ fn capacity(h: Header, first_cap: usize) -> usize {
 
 /// Adds uninitialized room for the next segment. The header must belong
 /// to this arena, and the three layout arguments must match its elements.
+/// Stops the program (`checked_add`) when the capacity would pass
+/// `usize::MAX`, so `capacity` never wraps, whatever the arena hands out.
 forall 'k.
 unsafe fn add_segment(&mut tag: Exclusive!['k], &mut arena: Arena!['k], h: Header, first_cap: usize, width: usize, alignment: usize) -> Header {
     let k = h.segments;
-    let base = unsafe &mut arena.reserve_aligned(checked_mul(first_cap << k, width), alignment);
+    // Segment `k` holds `first_cap << k` elements: one more segment 0 than
+    // all the segments before it.
+    let had = capacity(h, first_cap);
+    let room = checked_add(had, first_cap);
+    let total = checked_add(had, room);
+    let base = unsafe &mut arena.reserve_aligned(checked_mul(room, width), alignment);
     if k == 0usize {
         return Header.{ len: h.len, segments: 1usize, first: base, table: h.table };
     }
@@ -804,7 +811,8 @@ impl ArenaVec[u8, 'k] {
         let mut (tag, arena, rest) = Allocate[C -> 'k, R]::open(cx);
         let mut h = self.header.copy(&tag);
         let first = first_capacity[u8]();
-        while capacity(h, first) < h.len + n {
+        let end = checked_add(h.len, n);
+        while capacity(h, first) < end {
             h = unsafe add_segment(&mut tag, &mut arena, h, first, sizeof[u8](), alignof[u8]());
         }
         // `bytes` is read under the domain's capability, which `tag` is.
@@ -828,7 +836,7 @@ impl ArenaVec[u8, 'k] {
                 i = i + 1usize;
             }
         }
-        self.header.set(&mut tag, Header.{ len: h.len + n, segments: h.segments, first: h.first, table: h.table });
+        self.header.set(&mut tag, Header.{ len: end, segments: h.segments, first: h.first, table: h.table });
         cx = Allocate[C -> 'k, R]::close(tag, arena, rest);
     }
 
