@@ -2141,6 +2141,8 @@ fn main() -> i32 {
                                        " (= %r (const u32 0)) (ret %r)))",
                 "copy.kurs": "(fun f u32 () (entry () (= %r (copy)) (ret %r)))",
                 "fresh.kurs": "(fun f u32 () (entry () (= %n (const u32 0)) (= %b (fresh %n)) (ret %n)))",
+                # A line break inside a string starts a new line for the positions after it.
+                "string.kurs": '(data d (array u8 3) ("a\nb"))\n)',
             }
             for name, text in short.items():
                 (base / name).write_text(text)

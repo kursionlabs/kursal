@@ -148,6 +148,11 @@ class KursReaderTests(unittest.TestCase):
         # A character past ASCII is written as itself, as its UTF-8 bytes.
         parse_program('(data d (array u8 2) ("é"))')
 
+    def test_a_line_break_inside_a_string_starts_a_new_line(self):
+        self.assertEqual(read('"a\nb"')[0], "a\nb")
+        with self.assertRaisesRegex(KursError, "^3:4: unbalanced '\\)'$"):
+            read('"a\nb\nc" )')
+
     def test_lists_nest_at_most_256_deep(self):
         self.assertEqual(len(read("(" * 256 + ")" * 256)), 1)
         for text in ("(" * 257 + ")" * 257, "(" * 100_000):

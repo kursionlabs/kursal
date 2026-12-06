@@ -124,6 +124,8 @@ def read(text: str) -> List:
                     chars.append(ESCAPES[text[j + 1]])
                     j += 2
                 else:
+                    if text[j] == "\n":
+                        line, line_start = line + 1, j + 1
                     chars.append(text[j])
                     j += 1
             if j >= n:
