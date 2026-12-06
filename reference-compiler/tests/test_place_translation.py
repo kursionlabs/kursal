@@ -1,4 +1,4 @@
-"""The place translation (`kursal.devalue`) as an oracle: every place program the checker accepts translates
+"""The place translation (`tests/devalue.py`) as an oracle: every place program the checker accepts translates
 to a value-only program it accepts too. The programs are the focused ones here, the place corpus, every core
 program the other test modules check and accept, and every package that builds: the library, each example
 and the compiler itself."""
@@ -12,12 +12,12 @@ from typing import Optional
 
 from kursal import core as C
 from kursal.check import check_program
-from kursal.devalue import devalue
 from kursal.kurs import parse_program
 from kursal.lower import lower
 from kursal.resolve import resolve
 from kursal.sexpr import KursError
 from kursal.sigs import signatures
+from tests.devalue import devalue
 from tests.place_cases import CASES, TYPES
 from tests.test_compiler import COMPILER, core_cases, lowered_programs
 

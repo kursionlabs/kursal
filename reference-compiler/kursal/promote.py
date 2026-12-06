@@ -13,7 +13,7 @@ from itertools import count
 
 from . import core as C
 from .sexpr import KursError
-from .check import ancestor_in, overlap
+from .core import ancestor_in, overlap
 from .placeflow import place_name
 from .types import Types, free_brands, subst
 
