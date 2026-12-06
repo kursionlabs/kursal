@@ -1397,6 +1397,15 @@ SYNTAX_ERRORS = (
 
 KURS_ERRORS = (
     "garbage",
+    # A form that lacks a part its kind needs is an error at the form, never a crash: a block parameter
+    # with no type, an empty operation, a block with no terminator, an array with no length, a constant
+    # with no literal, a branch with one target.
+    "(fun f u32 (u32) (entry ((%x)) (ret %x)))",
+    "(fun f u32 () (entry () (= %r ()) (ret %r)))",
+    "(fun f u32 () (entry ()))",
+    "(type T (array u32))",
+    "(fun f u32 () (entry () (= %r (const u32)) (ret %r)))",
+    "(fun f u32 (bool) (entry ((%c bool)) (jnz %c (a))))",
     # A function's only inline clauses are (inline never) and (inline always).
     "(fun (inline sometimes) g u32 ())",
     "(fun (inline never always) g u32 ())",
@@ -2124,7 +2133,18 @@ fn main() -> i32 {
             (base / "unsound.kurs").write_text("(fun f u32 () (entry () (ret %r)))")
             (base / "latin1.kurs").write_bytes(b'(data d (array u8 1) ("\xe9"))')
             (base / "deep.kurs").write_text("(" * 100_000 + ")" * 100_000)
-            for name in ("sound.kurs", "unsound.kurs", "missing.kurs", "latin1.kurs", "deep.kurs"):
+            # An instruction with the wrong number of operands is rejected by count, not by a crash.
+            cursor = "(type Cur (struct (pos u32)))\n"
+            short = {
+                "load.kurs": cursor + "(fun f u32 ((&mut Cur)) (entry ((&c Cur)) (= %r (load)) (ret %r)))",
+                "store.kurs": cursor + "(fun f u32 ((&mut Cur)) (entry ((&c Cur)) (= %u (store &c.pos))"
+                                       " (= %r (const u32 0)) (ret %r)))",
+                "copy.kurs": "(fun f u32 () (entry () (= %r (copy)) (ret %r)))",
+                "fresh.kurs": "(fun f u32 () (entry () (= %n (const u32 0)) (= %b (fresh %n)) (ret %n)))",
+            }
+            for name, text in short.items():
+                (base / name).write_text(text)
+            for name in ("sound.kurs", "unsound.kurs", "missing.kurs", "latin1.kurs", "deep.kurs", *short):
                 with self.subTest(file=name):
                     ours = self.run_compiler("check", str(base / name))
                     reference = subprocess.run([sys.executable, "-m", "kursal", str(base / name)], capture_output=True,

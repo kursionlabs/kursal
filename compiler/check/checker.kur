@@ -30,6 +30,23 @@ use std::cmp::Eq;
 use std::hash::{Hash, HashState};
 use std::option::{Option, Result};
 
+// The operands of each instruction whose operands are a fixed number of names, which the reader
+// leaves uncounted. The reader shapes the others' operands, and `primitive`, `atomic` and
+// `op_bit_count` count their own.
+forall 'k.
+fn operand_count(&cx: Domain!['k], op: Str['k]) -> Option[usize] {
+    if op.is(&cx, "static_brand") || op.is(&cx, "fresh") || op.is(&cx, "trap") {
+        Option::Some.(0usize)
+    } else if op.is(&cx, "copy") || op.is(&cx, "data") || op.is(&cx, "load") || op.is(&cx, "ptr_load")
+        || op.is(&cx, "ptr_load_volatile") {
+        Option::Some.(1usize)
+    } else if op.is(&cx, "store") || op.is(&cx, "ptr_store") || op.is(&cx, "ptr_store_volatile") {
+        Option::Some.(2usize)
+    } else {
+        Option::None
+    }
+}
+
 forall 'k.
 fn is_arith(&cx: Domain!['k], op: Str['k]) -> bool {
     op.is(&cx, "add") || op.is(&cx, "sub") || op.is(&cx, "mul") || op.is(&cx, "div") || op.is(&cx, "mod")
@@ -1911,6 +1928,14 @@ impl Checker['k] {
         if C::is_unsafe_op(&cx, op) {
             self.authorize(&cx, instr, true);
         }
+        match operand_count(&cx, op) {
+            Some(count) => {
+                if instr.args.len(&cx) != count {
+                    self.fail(&cx, if count == 0usize { "takes_no_operands" } else if count == 1usize { "takes_one_operand" } else { "takes_two_operands" });
+                }
+            },
+            None => (),
+        };
         let outs: ArenaVec[Type['k], 'k] = if op.is(&cx, "const") {
             ArenaVec::one(&mut cx, self.op_const(&cx, instr))
         } else if op.is(&cx, "copy") {
