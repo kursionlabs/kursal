@@ -212,6 +212,14 @@ class MethodVisibilityTests(unittest.TestCase):
             run_modules("use package::m::Show;\nuse package::n::Other;\nfn f(x: u32) -> u32 { x.show() }\n",
                         m=SHOW, n=OTHER)
 
+    def test_a_type_parameter_finds_its_bounds_methods_first(self):
+        r = run_modules("use package::m::Show;\nuse package::n::Other;\n"
+                        "forall T where Other[T]. fn f(x: T) -> u32 { x.show() }\n", m=SHOW, n=OTHER)
+        self.assertEqual(fn(r, "f").body.tail.call.trait, "p::n::Other")
+        with self.assertRaisesRegex(InferError, "T has several methods named show"):
+            run_modules("forall T where package::m::Show[T], package::n::Other[T]. fn f(x: T) -> u32 { x.show() }\n",
+                        m=SHOW, n=OTHER)
+
     def test_blanket_methods_need_their_bound_visible_and_their_package_a_dependency(self):
         run_modules("use package::m::Next;\nfn f(x: u32) -> u32 { x.twice() }\n", m=NEXT)
         with self.assertRaisesRegex(InferError, "u32 has no method twice"):

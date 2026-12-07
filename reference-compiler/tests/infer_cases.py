@@ -50,6 +50,11 @@ VISIBILITY = (
     methods("fn f(x: u32) -> u32 { package::m::Show::show(x) }\n", m=SHOW),
     methods("use package::m::Next;\nfn f(x: u32) -> u32 { x.twice() }\n", m=NEXT),
     chained("use b::Next;\nfn f(x: u32) -> u32 { x.twice() }\n"),
+    # A type parameter's methods are its bounds' first, as `T::show(x)` finds them: another visible trait
+    # with the name does not make the call ambiguous, and the bound's trait needs no import.
+    methods("use package::m::Show;\nuse package::n::Other;\nforall T where Show[T]. fn f(x: T) -> u32 { x.show() }\n",
+            m=SHOW, n=OTHER),
+    methods("forall T where package::m::Show[T]. fn f(x: T) -> u32 { x.show() }\n", m=SHOW),
 )
 
 VISIBILITY_ERRORS = (
@@ -336,6 +341,8 @@ INFER_ERRORS = (
      "2:26: the shape of core::str::Str is not exposed here"),
     ('exposed struct C { n: u32 }\nimpl C { fn get(self) -> u32 { 0u32 } }\nfn f(c: C) -> u32 { let mut d = c; &mut d.get() }\n', 'takes its receiver by value'),
     ('trait A { fn go(x: Self) -> u32; }\ntrait B { fn go(x: Self) -> u32; }\nfn f(x: u8) -> u32 { x.go() }\n', 'has several methods named go'),
+    ('trait A { fn go(x: Self) -> u32; }\ntrait B { fn go(x: Self) -> u32; }\nforall T where A[T], B[T]. fn f(x: T) -> u32 { x.go() }\n',
+     'T has several methods named go'),
     ('fn f(p: *u32) -> u32 { unsafe p.store() }\n', 'store takes 1 argument'),
     ('fn f(p: u32) -> u32 { core::ptr::load_volatile(p) }\n', 'needs a pointer'),
     ('exposed struct P { x: u32 }\nimpl P { fn make() -> P { P.{ x: 1u32 } } }\nfn f(p: P) -> P { p.make() }\n', 'make takes no receiver'),

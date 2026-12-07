@@ -408,6 +408,17 @@ exposed enum Lookup {
 
 // ---------------------------------------------------------------- helpers --
 
+// Whether trait `tr` declares a method `name`.
+forall 'k.
+fn trait_has_method(&cx: Domain!['k], tr: C::Trait['k], name: Str['k]) -> bool {
+    let mut k = 0usize;
+    while k < tr.methods.len(&cx) {
+        if tr.methods.at(&cx, k).name.eq(&cx, name) { return true; }
+        k = k + 1usize;
+    }
+    false
+}
+
 forall 'k.
 fn is_never(&cx: Domain!['k], t: Type['k]) -> bool {
     match prune(&cx, t) {
@@ -3595,15 +3606,7 @@ impl Body['k] {
             let p = self.assumptions.at(&cx, i);
             let unit = match self.inf.copy(&cx).sigs.traits.get(&cx, p.trait_name) {
                 Some(tr) => {
-                    let mut has = false;
-                    let mut k = 0usize;
-                    while k < tr.methods.len(&cx) {
-                        if tr.methods.at(&cx, k).name.eq(&cx, name) {
-                            has = true;
-                        }
-                        k = k + 1usize;
-                    }
-                    if has && !p.args.is_empty(&cx) && C::same(&cx, p.args.at(&cx, 0usize), C::named(param, ArenaVec::new(&mut cx))) {
+                    if trait_has_method(&cx, tr, name) && !p.args.is_empty(&cx) && C::same(&cx, p.args.at(&cx, 0usize), C::named(param, ArenaVec::new(&mut cx))) {
                         found.push(&mut cx, p);
                     }
                 },
@@ -3796,9 +3799,27 @@ impl Body['k] {
         }
     }
 
-    // Method lookup by name: the receiver type's own method, else the one trait (of a single input) or
-    // blanket impl method of that name visible here. A name that several of them share is written
-    // `Trait::name(x)`.
+    // Whether `t` names one of the body's type parameters.
+    fn is_type_param(self, &mut cx: Domain!['k], t: Type['k]) -> bool {
+        match t {
+            Named(n, args) => {
+                if !args.is_empty(&cx) { return false; }
+                let mut i = 0usize;
+                while i < self.params.len(&cx) {
+                    let p = self.params.at(&cx, i);
+                    if p.name.eq(&cx, n) && !is_brand(p.kind) { return true; }
+                    i = i + 1usize;
+                }
+                false
+            },
+            _ => false,
+        }
+    }
+
+    // Method lookup by name: the receiver type's own method; for a type parameter, the one bound of it
+    // with that method, as `T::name(x)` finds; else the one trait (of a single input) or blanket impl
+    // method of that name visible here. A name that several of them share is written `Trait::name(x)`.
+    // Only the receiver type's head, and a type parameter's own bounds, decide it.
     fn find_method(self, &mut cx: Domain!['k], receiver_ty: Type['k], name: Str['k], pos: Pos) -> Lookup['k] {
         let t = zonk(&mut cx, receiver_ty);
         let owner = match t {
@@ -3830,6 +3851,22 @@ impl Body['k] {
             },
             None => (),
         };
+        if candidates.is_empty(&cx) && self.is_type_param(&mut cx, t) {
+            // A type parameter's methods are its bounds' first, as `T::name(x)` finds them.
+            let mut i = 0usize;
+            while i < self.assumptions.len(&cx) {
+                let p = self.assumptions.at(&cx, i);
+                let unit = match self.inf.copy(&cx).sigs.traits.get(&cx, p.trait_name) {
+                    Some(tr) => {
+                        if !p.args.is_empty(&cx) && C::same(&cx, p.args.at(&cx, 0usize), t) && trait_has_method(&cx, tr, name) {
+                            candidates.push(&mut cx, Lookup::Trait.(tr, p.args.clone(&mut cx)));
+                        }
+                    },
+                    None => (),
+                };
+                i = i + 1usize;
+            }
+        }
         if candidates.is_empty(&cx) {
             let visible = self.inf.copy(&cx).visible_traits(&mut cx, self.home);
             match self.inf.copy(&cx).trait_methods.get(&cx, name) {
