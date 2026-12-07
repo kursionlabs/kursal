@@ -242,7 +242,7 @@ fn listed(&mut cx: Domain!['k], names: ArenaVec[Str['k], 'k]) -> Str['k] {
 forall 'k.
 exposed struct Decl {
     id: u32,
-    // struct enum tuple alias fn extern trait const method
+    // struct enum tuple alias named premise fn extern trait const method
     kind: Str['k],
     home: ModuleId['k],
     // a method's name is `Target::method`
@@ -274,6 +274,7 @@ exposed enum Named {
     Enum(S::EnumDecl['k]),
     Tuple(S::TupleDecl['k]),
     Alias(S::TypeAlias['k]),
+    NamedPremise(S::PremiseDecl['k]),
     Fn(S::Fn['k]),
     Extern(S::Extern['k]),
     Trait(S::TraitDecl['k]),
@@ -287,6 +288,7 @@ fn named_pos(n: Named['k]) -> Pos {
         Enum(x) => x.pos,
         Tuple(x) => x.pos,
         Alias(x) => x.pos,
+        NamedPremise(x) => x.pos,
         Fn(x) => x.pos,
         Extern(x) => x.pos,
         Trait(x) => x.pos,
@@ -314,6 +316,7 @@ fn item_pos(item: S::Item['k]) -> Pos {
         Tuple(x) => x.pos,
         Enum(x) => x.pos,
         Alias(x) => x.pos,
+        NamedPremise(x) => x.pos,
         Fn(x) => x.pos,
         Extern(x) => x.pos,
         Const(x) => x.pos,
@@ -922,6 +925,18 @@ fn alias_names_a_type(&mut cx: Domain!['k], alias: Decl['k]) -> Str['k] {
     f"{alias.name} is a type alias; it stands only where a type is written".write(&cx, Buffer!::new()).save(&mut cx)
 }
 
+// The error for a named premise written where a type, a value or a namespace belongs.
+forall 'k.
+fn premise_misplaced(&mut cx: Domain!['k], declared: Decl['k]) -> Str['k] {
+    f"{declared.name} is a premise; it stands only where a premise is written".write(&cx, Buffer!::new()).save(&mut cx)
+}
+
+// The error for an impl or an instance of a named premise.
+forall 'k.
+fn premise_implemented(&mut cx: Domain!['k], declared: Decl['k]) -> Str['k] {
+    f"premise {declared.name} cannot be implemented; implement each of its traits".write(&cx, Buffer!::new()).save(&mut cx)
+}
+
 forall 'k.
 fn problem(message: Str['k]) -> Result[Target['k], Problem['k]] {
     Result::Err.(Problem.{ message, pos: no_pos() })
@@ -1039,6 +1054,7 @@ impl Resolver['k] {
                 Enum(x) => { let declared = self.declare(&mut cx, scope, self.new_decl(&mut cx, "enum", home, x.name, Named::Enum.(x), Option::None)); },
                 Tuple(x) => { let declared = self.declare(&mut cx, scope, self.new_decl(&mut cx, "tuple", home, x.name, Named::Tuple.(x), Option::None)); },
                 Alias(x) => { let declared = self.declare(&mut cx, scope, self.new_decl(&mut cx, "alias", home, x.name, Named::Alias.(x), Option::None)); },
+                NamedPremise(x) => { let declared = self.declare(&mut cx, scope, self.new_decl(&mut cx, "premise", home, x.name, Named::NamedPremise.(x), Option::None)); },
                 Fn(x) => { let declared = self.declare(&mut cx, scope, self.new_decl(&mut cx, "fn", home, x.name, Named::Fn.(x), Option::None)); },
                 Extern(x) => { let declared = self.declare(&mut cx, scope, self.new_decl(&mut cx, "extern", home, x.name, Named::Extern.(x), Option::None)); },
                 Trait(x) => { let declared = self.declare(&mut cx, scope, self.new_decl(&mut cx, "trait", home, x.name, Named::Trait.(x), Option::None)); },
@@ -1163,6 +1179,9 @@ impl Resolver['k] {
                     },
                     None => return,
                 }
+            } else if d.kind.is(&cx, "premise") {
+                // reported where names are resolved
+                return;
             },
             _ => (),
         };
@@ -1680,6 +1699,7 @@ impl Resolver['k] {
     fn associated(self, &mut cx: Domain!['k], owner: Decl['k], name: Str['k]) -> Result[Target['k], Problem['k]] {
         let unit = match owner.node {
             Alias(_a) => return problem(alias_names_a_type(&mut cx, owner)),
+            NamedPremise(_b) => return problem(premise_misplaced(&mut cx, owner)),
             Enum(e) => {
                 let mut i = 0usize;
                 while i < e.variants.len(&cx) {
@@ -1775,6 +1795,7 @@ fn quantifier_of(item: S::Item['k]) -> Option[S::Forall['k]] {
         Tuple(x) => x.quantifier,
         Enum(x) => x.quantifier,
         Alias(x) => x.quantifier,
+        NamedPremise(x) => x.quantifier,
         Fn(x) => x.quantifier,
         Extern(x) => x.quantifier,
         Const(_x) => Option::None,
@@ -1887,29 +1908,55 @@ impl Names['k] {
 
     fn premises(self, &mut cx: Domain!['k], quantifier: Option[S::Forall['k]], types: ArenaVec[Str['k], 'k]) {
         let unit = match quantifier {
-            Some(f) => {
-                let mut i = 0usize;
-                while i < f.premises.len(&cx) {
-                    let premise = f.premises.at(&cx, i);
-                    let trait_path = premise.trait_path;
-                    if trait_path.len(&cx) == 1usize && is_builtin_trait(&mut cx, trait_path.at(&cx, 0usize)) {
-                        self.set(&mut cx, premise.args.id, NameRef::Builtin.(trait_path.at(&cx, 0usize)));
-                    } else {
-                        match self.decl(&mut cx, trait_path, "trait", premise.pos) {
-                            Some(d) => self.set(&mut cx, premise.args.id, NameRef::Decl.(d)),
-                            None => (),
-                        }
-                    }
-                    let mut k = 0usize;
-                    while k < premise.args.args.len(&cx) {
-                        self.ty(&mut cx, premise.args.args.at(&cx, k), types, false);
-                        k = k + 1usize;
-                    }
-                    i = i + 1usize;
-                }
-            },
+            Some(f) => self.premise_list(&mut cx, f.premises, types),
             None => (),
         };
+    }
+
+    // Each premise names a builtin trait, a trait or a named premise.
+    fn premise_list(self, &mut cx: Domain!['k], premises: ArenaVec[S::Premise['k], 'k], types: ArenaVec[Str['k], 'k]) {
+        let mut i = 0usize;
+        while i < premises.len(&cx) {
+            let written = premises.at(&cx, i);
+            let trait_path = written.trait_path;
+            if trait_path.len(&cx) == 1usize && is_builtin_trait(&mut cx, trait_path.at(&cx, 0usize)) {
+                self.set(&mut cx, written.args.id, NameRef::Builtin.(trait_path.at(&cx, 0usize)));
+            } else {
+                match self.decl(&mut cx, trait_path, "where", written.pos) {
+                    Some(d) => self.set(&mut cx, written.args.id, NameRef::Decl.(d)),
+                    None => (),
+                }
+            }
+            let mut k = 0usize;
+            while k < written.args.args.len(&cx) {
+                self.ty(&mut cx, written.args.args.at(&cx, k), types, false);
+                k = k + 1usize;
+            }
+            i = i + 1usize;
+        }
+    }
+
+    // Whether the head `t` of an impl or an instance names no named premise, which is never
+    // implemented; one that does is reported.
+    fn implemented(self, &mut cx: Domain!['k], t: Type['k], types: ArenaVec[Str['k], 'k]) -> bool {
+        let n = match t {
+            Name(n) => n,
+            _ => return true,
+        };
+        if n.path.len(&cx) == 1usize && types.contains(&cx, n.path.at(&cx, 0usize)) {
+            return true;
+        }
+        match self.r.lookup(&mut cx, self.home.copy(&cx), n.path, n.pos) {
+            Ok(target) => match target {
+                Decl(d) => if d.kind.is(&cx, "premise") {
+                    self.r.report(&mut cx, Buffer!::new().write(&cx, premise_implemented(&mut cx, d)), n.pos);
+                    return false;
+                },
+                _ => (),
+            },
+            Err(_e) => (),
+        }
+        true
     }
 
     fn item(self, &mut cx: Domain!['k], item: S::Item['k], types: ArenaVec[Str['k], 'k]) {
@@ -1959,8 +2006,11 @@ impl Names['k] {
                 self.expr(&mut cx, c.value, types, ArenaVec::new(&mut cx));
             },
             Alias(a) => self.ty(&mut cx, a.body, types, false),
+            NamedPremise(b) => self.premise_list(&mut cx, b.premises, types),
             Impl(m) => {
-                self.ty(&mut cx, m.ty, types, false);
+                if self.implemented(&mut cx, m.ty, types) {
+                    self.ty(&mut cx, m.ty, types, false);
+                }
                 let mut i = 0usize;
                 while i < m.items.len(&cx) {
                     let unit = match m.items.at(&cx, i) {
@@ -1979,7 +2029,9 @@ impl Names['k] {
                 }
             },
             Instance(n) => {
-                self.ty(&mut cx, n.ty, types, true);
+                if self.implemented(&mut cx, n.ty, types) {
+                    self.ty(&mut cx, n.ty, types, true);
+                }
                 let mut i = 0usize;
                 while i < n.methods.len(&cx) {
                     self.item(&mut cx, S::Item::Fn.(n.methods.at(&cx, i)), types);
@@ -2038,16 +2090,25 @@ impl Names['k] {
     // otherwise that is reported.
     fn decl_of(self, &mut cx: Domain!['k], path: ArenaVec[Str['k], 'k], target: Target['k], kind: Str['static], pos: Pos) -> Option[Decl['k]] {
         let k = Str::from_static(&cx, kind);
+        let where_kind = k.is(&cx, "where");
         match target {
-            Decl(d) => if k.is_empty() || d.kind.eq(&cx, k) {
-                return Option::Some.(d);
-            } else if d.kind.is(&cx, "alias") {
+            Decl(d) => if d.kind.is(&cx, "alias") && !k.is_empty() && !k.is(&cx, "alias") {
                 self.r.report(&mut cx, Buffer!::new().write(&cx, alias_names_a_type(&mut cx, d)), pos);
                 return Option::None;
+            } else if d.kind.is(&cx, "premise") && !where_kind {
+                self.r.report(&mut cx, Buffer!::new().write(&cx, premise_misplaced(&mut cx, d)), pos);
+                return Option::None;
+            } else if where_kind {
+                if d.kind.is(&cx, "trait") || d.kind.is(&cx, "premise") {
+                    return Option::Some.(d);
+                }
+            } else if k.is_empty() || d.kind.eq(&cx, k) {
+                return Option::Some.(d);
             },
             _ => (),
         }
-        let what = if k.is_empty() { Str::from_static(&cx, "declaration") } else { k };
+        // a premise names a trait or a named premise
+        let what = if k.is_empty() { Str::from_static(&cx, "declaration") } else if where_kind { Str::from_static(&cx, "trait") } else { k };
         self.r.report(&mut cx, Buffer!::new().write(&cx, path.join(&mut cx, "::")).put(" is not a ").write(&cx, what), pos);
         Option::None
     }
@@ -2407,6 +2468,8 @@ impl Names['k] {
                     Module(m) => self.r.report(&mut cx, Buffer!::new().write(&cx, names.join(&mut cx, "::")).put(" is a module, not a value"), p.pos),
                     Decl(d) => if d.kind.is(&cx, "alias") {
                         self.r.report(&mut cx, Buffer!::new().write(&cx, alias_names_a_type(&mut cx, d)), p.pos);
+                    } else if d.kind.is(&cx, "premise") {
+                        self.r.report(&mut cx, Buffer!::new().write(&cx, premise_misplaced(&mut cx, d)), p.pos);
                     } else {
                         self.set(&mut cx, p.id, NameRef::Decl.(d));
                     },

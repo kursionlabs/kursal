@@ -7,11 +7,11 @@
 // ignored on both sides. Results rank, in tiers: an exact match, then a match the name or path starts
 // with, each written in the query's case before any other case; then a path segment the query
 // starts; then names and paths that contain it; then paths and summaries that contain every word of
-// it. Within a tier, types and traits come before the other kinds, then shorter paths first.
+// it. Within a tier, types, traits and premises come before the other kinds, then shorter paths first.
 //
 // `prepare` and `rank` are pure, and Node loads them as a module to test the ranking.
 (() => {
-  const types = new Set(['struct', 'enum', 'tuple', 'type', 'trait', 'primitive', 'builtin']);
+  const types = new Set(['struct', 'enum', 'tuple', 'type', 'trait', 'premise', 'primitive', 'builtin']);
   const unmark = (text) => text.replace(/!/g, '');
 
   const prepare = (records) => records.map((r) => {

@@ -19,7 +19,7 @@ use std::option::Option;
 // Every keyword, each between spaces.
 forall 'k.
 fn keywords(&cx: Domain!['k]) -> Str['k] {
-    Str::from_static(&cx, " use export module struct tuple enum type fn extern impl trait instance const forall where as exposed unsafe closure exists foreach of in for while if else match let mut return pack true false self _ ")
+    Str::from_static(&cx, " use export module struct tuple enum type premise fn extern impl trait instance const forall where as exposed unsafe closure exists foreach of in for while if else match let mut return pack true false self _ ")
 }
 // ------------------------------------------------------------------ lexer --
 
@@ -645,7 +645,7 @@ impl Parser['k] {
         }
         let quantifier = self.forall_clause(&mut cx);
         if self.at(&cx, "use") || self.at(&cx, "export") || self.at(&cx, "const") {
-            self.error(&cx, self.tok(&cx), Buffer!::new().put("`forall` comes before a struct, tuple, enum, type alias, function, impl, trait or instance"));
+            self.error(&cx, self.tok(&cx), Buffer!::new().put("`forall` comes before a struct, tuple, enum, type alias, premise, function, impl, trait or instance"));
         }
         self.attach(&mut cx, attributes, self.item_body(&mut cx, Option::Some.(quantifier)))
     }
@@ -762,16 +762,16 @@ impl Parser['k] {
             }
         }
         if self.eat(&mut cx, "where") {
-            premises.push(&mut cx, self.premise(&mut cx));
+            premises.push(&mut cx, self.premise_clause(&mut cx));
             while self.eat(&mut cx, ",") {
-                premises.push(&mut cx, self.premise(&mut cx));
+                premises.push(&mut cx, self.premise_clause(&mut cx));
             }
         }
         let unit = self.expect(&mut cx, ".");
         S::Forall.{ params, determined, premises }
     }
 
-    fn premise(self, &mut cx: Domain!['k]) -> S::Premise['k] {
+    fn premise_clause(self, &mut cx: Domain!['k]) -> S::Premise['k] {
         let pos = self.pos(&cx);
         let trait_path = self.path(&mut cx);
         let unit = self.expect(&mut cx, "[");
@@ -804,6 +804,9 @@ impl Parser['k] {
         }
         if k.is(&cx, "instance") {
             return S::Item::Instance.(self.instance_decl(&mut cx, start, quantifier));
+        }
+        if k.is(&cx, "premise") {
+            return S::Item::NamedPremise.(self.premise_decl(&mut cx, start, quantifier));
         }
         if k.is(&cx, "fn") {
             return S::Item::Fn.(self.fn_rest(&mut cx, start, false, quantifier));
@@ -944,6 +947,20 @@ impl Parser['k] {
         let body = self.ty(&mut cx);
         let unit = self.expect(&mut cx, ";");
         S::TypeAlias.{ id: self.id(&mut cx), name, body, exposure, quantifier, pos: start, name_pos }
+    }
+
+    // `premise NAME = PREMISE ("," PREMISE)* ;`.
+    fn premise_decl(self, &mut cx: Domain!['k], start: Pos, quantifier: Option[S::Forall['k]]) -> S::PremiseDecl['k] {
+        let unit = self.expect(&mut cx, "premise");
+        let name_pos = self.pos(&cx);
+        let name = self.name(&mut cx);
+        let unit = self.expect(&mut cx, "=");
+        let premises: ArenaVec[S::Premise['k], 'k] = ArenaVec::one(&mut cx, self.premise_clause(&mut cx));
+        while self.eat(&mut cx, ",") {
+            premises.push(&mut cx, self.premise_clause(&mut cx));
+        }
+        let unit = self.expect(&mut cx, ";");
+        S::PremiseDecl.{ id: self.id(&mut cx), name, premises, quantifier, pos: start, name_pos }
     }
 
     // `type ("," type)* ","? ")"`, possibly empty; the `(` was read.

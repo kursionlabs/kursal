@@ -907,9 +907,10 @@ stage.
 These are the places where Kursal differs from what one might expect.
 
 - **Names.** Keywords cannot be field, method or variable names: `use export module struct tuple
-  enum type fn extern impl trait instance const forall where as exposed unsafe closure exists foreach
-  of in for while if else match let mut return pack true false self _`. Fields here are named `ty`,
-  `is_unsafe`, `home`, `quantifier`, `trait_name` and the like instead.
+  enum type premise fn extern impl trait instance const forall where as exposed unsafe closure exists
+  foreach of in for while if else match let mut return pack true false self _`. Fields here are named
+  `ty`, `is_unsafe`, `home`, `quantifier`, `trait_name` and the like instead, and a premise held in a
+  local is `required` (a core one) or `written` (one as the source writes it).
 - **A linear type's name ends with `!`.** `struct Buffer! { ... }` declares the name `Buffer!`, and
   every reference spells it: `Buffer!`, `Buffer!::new()`, `Buffer!.{ ... }`, `Polled!::Running(x)`,
   `use std::buffer::Buffer!;`, `impl Buffer!`, `Option[Buffer!]`; an alias of one ends with
@@ -942,10 +943,10 @@ These are the places where Kursal differs from what one might expect.
   function needs a body; only a trait method or an extern is a signature`). A trait method is a
   signature ending in `;`, and every instance gives it a body: there are no default methods (`a
   trait method is a signature; its body belongs in each instance`). `forall` comes before a
-  struct, tuple, enum, type alias, function, impl, trait or instance, and before an impl's,
-  a trait's or an instance's method; never before a `use` or a `const` (`` `forall` comes before a
-  struct, tuple, enum, type alias, function, impl, trait or instance ``, `` in an impl, `forall`
-  comes before a method ``).
+  struct, tuple, enum, type alias, premise, function, impl, trait or instance, and before an
+  impl's, a trait's or an instance's method; never before a `use` or a `const` (`` `forall` comes
+  before a struct, tuple, enum, type alias, premise, function, impl, trait or instance ``, ``
+  in an impl, `forall` comes before a method ``).
 - **Attributes.** `#[NAME]` or `#[NAME(ARG, ...)]` comes first, before a declaration's `forall`.
   The parser knows each attribute there is, which arguments it takes and what it may come before,
   and rejects anything else where it is written (`` unknown attribute `cold` ``, `` the attribute
@@ -989,6 +990,28 @@ These are the places where Kursal differs from what one might expect.
   stands only where a type is written`). An `impl` or `instance` written through an alias means the
   head it stands for, so `impl Bytes['k]` gives methods to `Slice`, and must be in `Slice`'s package.
   An alias is imported, exported and kept private like any item.
+- **Named premises.** `forall R -> T. premise Timed = Clock[R -> T], Measure[T];` names a list of
+  premises, and `where Timed[R -> T]` stands for them wherever a trait premise is written (a
+  function, a struct, an impl or its method, an instance). Signatures put its premises in its place,
+  its parameters replaced by the arguments and the named premises among them expanded in turn, so
+  inference, KURS and the checker never see one. Its `forall` is written as a trait's, inputs and
+  then `->` and outputs, and lists only parameters (`premise W lists its premises after =, not in a
+  where clause`, `premise N needs a forall naming its parameters`). Its premises use every
+  parameter (`premise Timed does not use its parameter U`) and determine each output from the
+  inputs: an output is determined when it is an output of a premise whose inputs are, to a fixpoint
+  (`premise Timed does not determine its output T from its inputs`). None refers to itself
+  (`premise A refers to itself through B`). A use gives every argument and puts the outputs after
+  `->` (`Timed takes 2 type arguments, got 1`, `premise Timed takes 1 argument after ->, got 0`), as
+  a premise on a trait with outputs does (`trait Clock takes 1 argument after ->, got 0`).
+  `Copy`, `Sized` and `Exposed` may be among the premises, under their own rules: a `Copy[R]` makes
+  the argument for `R` a Copy parameter where the named premise is used, which must therefore be a
+  bare type parameter (`premise F requires Copy[R]: its argument for R must be a bare, in-scope
+  type parameter`). A named premise is never implemented (`premise Timed cannot be implemented;
+  implement each of its traits`) and names no type, value or namespace (`Timed is a premise; it
+  stands only where a premise is written`): a method is called through its trait. A blanket impl
+  bounded by a named premise is bounded by the traits of its premises on its first parameter. A
+  named premise is imported, exported and kept private like any item; the documentation generator
+  does not give it a page yet.
 - **`Sized[T]`** says that `T` has a finite by-value layout of non-zero size. It is a premise of a
   function or an instance (so of each of its methods), never of a type declaration, and no program
   declares an instance of it. It holds of a type that mentions no type parameter when that type is

@@ -68,7 +68,7 @@ fn has_layout_binder(&cx: Domain!['k], ty: Type['k]) -> bool {
 // assumptions and module of the declaration being formed. The assertion checker provides one.
 forall D, 'k.
 trait Discharge {
-    fn discharge_premise(discharger: D, &mut cx: Domain!['k], premise: Premise['k], env: ArenaMap[Str['k], Kind, 'k], premises: ArenaVec[Premise['k], 'k], home: Option[ModuleId['k]]) -> bool;
+    fn discharge_premise(discharger: D, &mut cx: Domain!['k], required: Premise['k], env: ArenaMap[Str['k], Kind, 'k], premises: ArenaVec[Premise['k], 'k], home: Option[ModuleId['k]]) -> bool;
 }
 
 // A formation that discharges nothing: its `discharge` stays none.
@@ -78,7 +78,7 @@ exposed struct NoDischarge {
 
 forall 'k.
 instance Discharge[NoDischarge, 'k] {
-    fn discharge_premise(discharger: NoDischarge, &mut cx: Domain!['k], premise: Premise['k], env: ArenaMap[Str['k], Kind, 'k], premises: ArenaVec[Premise['k], 'k], home: Option[ModuleId['k]]) -> bool {
+    fn discharge_premise(discharger: NoDischarge, &mut cx: Domain!['k], required: Premise['k], env: ArenaMap[Str['k], Kind, 'k], premises: ArenaVec[Premise['k], 'k], home: Option[ModuleId['k]]) -> bool {
         false
     }
 }
@@ -231,16 +231,16 @@ impl Formation[D, 'k] {
         }
     }
 
-    fn premise(self, &mut cx: Domain!['k], premise: Premise['k], env: ArenaMap[Str['k], Kind, 'k]) {
-        let params = if premise.trait_name.is(&cx, "Exposed") || premise.trait_name.is(&cx, "Sized") {
+    fn check_premise(self, &mut cx: Domain!['k], required: Premise['k], env: ArenaMap[Str['k], Kind, 'k]) {
+        let params = if required.trait_name.is(&cx, "Exposed") || required.trait_name.is(&cx, "Sized") {
             ArenaVec::one(&mut cx, Param.{ name: Str::from_static(&cx, "T"), kind: Kind::Any })
         } else {
-            match self.program.traits.get(&cx, premise.trait_name) {
+            match self.program.traits.get(&cx, required.trait_name) {
                 Some(t) => self.trait_params(&mut cx, t),
-                None => self.fail(&cx, Buffer!::new().put("unknown trait ").write(&cx, premise.trait_name)),
+                None => self.fail(&cx, Buffer!::new().put("unknown trait ").write(&cx, required.trait_name)),
             }
         };
-        self.arguments(&mut cx, params, premise.args, env);
+        self.arguments(&mut cx, params, required.args, env);
     }
 
     fn trait_params(self, &mut cx: Domain!['k], t: Trait['k]) -> ArenaVec[Param['k], 'k] {
@@ -473,7 +473,7 @@ impl Formation[D, 'k] {
                 a = a + 1usize;
             }
             let required = Premise.{ trait_name: p.trait_name, args: required_args };
-            self.premise(&mut cx, required, env);
+            self.check_premise(&mut cx, required, env);
             if !Discharge[D, 'k]::discharge_premise(discharger, &mut cx, required, env, self.premises.copy(&cx), self.home.copy(&cx)) {
                 self.fail(&cx, f"unsatisfied nominal premise {required.trait_name} for {name}".write(&cx, Buffer!::new()));
             }
@@ -555,7 +555,7 @@ impl Formation[D, 'k] {
         let env = self.extend(&mut cx, with_kind(&mut cx, ArenaMap::new(&mut cx), Str::from_static(&cx, "static"), Kind::Brand), params);
         let mut i = 0usize;
         while i < all_premises.len(&cx) {
-            self.premise(&mut cx, all_premises.at(&cx, i), env);
+            self.check_premise(&mut cx, all_premises.at(&cx, i), env);
             self.written(&mut cx, all_premises.at(&cx, i).args, env);
             i = i + 1usize;
         }
@@ -677,7 +677,7 @@ impl Formation[D, 'k] {
                     Some(tr) => {
                         let n = tr.params.len(&cx);
                         let n = if n > instr.tys.len(&cx) { instr.tys.len(&cx) } else { n };
-                        self.premise(&mut cx, Premise.{ trait_name, args: instr.tys.slice(&mut cx, 0usize, n) }, scope);
+                        self.check_premise(&mut cx, Premise.{ trait_name, args: instr.tys.slice(&mut cx, 0usize, n) }, scope);
                         let mut m = 0usize;
                         while m < tr.methods.len(&cx) {
                             if tr.methods.at(&cx, m).name.eq(&cx, instr.args.at(&cx, 1usize)) {
@@ -686,7 +686,7 @@ impl Formation[D, 'k] {
                             m = m + 1usize;
                         }
                     },
-                    None => self.premise(&mut cx, Premise.{ trait_name, args: instr.tys }, scope),
+                    None => self.check_premise(&mut cx, Premise.{ trait_name, args: instr.tys }, scope),
                 }
             } else {
                 let mut t = 0usize;
@@ -832,7 +832,7 @@ impl Formation[D, 'k] {
                 if decl.premises.at(&cx, p).trait_name.is(&cx, "Sized") {
                     self.fail(&cx, Buffer!::new().put("Sized is not a premise of a type declaration"));
                 }
-                self.premise(&mut cx, decl.premises.at(&cx, p), scope);
+                self.check_premise(&mut cx, decl.premises.at(&cx, p), scope);
                 p = p + 1usize;
             }
             self.fits(&mut cx, decl.body, Kind::Any, scope);
@@ -908,10 +908,10 @@ impl Formation[D, 'k] {
                 self.home.set(&mut cx, inst.home);
                 self.premises.set(&mut cx, inst.premises);
                 let scope = self.extend(&mut cx, env, inst.params);
-                self.premise(&mut cx, Premise.{ trait_name: inst.trait_name, args: inst.head }, scope);
+                self.check_premise(&mut cx, Premise.{ trait_name: inst.trait_name, args: inst.head }, scope);
                 let mut p = 0usize;
                 while p < inst.premises.len(&cx) {
-                    self.premise(&mut cx, inst.premises.at(&cx, p), scope);
+                    self.check_premise(&mut cx, inst.premises.at(&cx, p), scope);
                     p = p + 1usize;
                 }
                 let parts = inst.head.clone(&mut cx);

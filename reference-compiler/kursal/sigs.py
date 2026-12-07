@@ -5,8 +5,8 @@ identity. Functions, methods, externs and trait methods get core
 signatures, with place modes. Consts are folded to values, except arithmetic
 on `usize` and `isize`, which the C compiler folds.
 
-Errors are reported together, in source order, a step at a time: the type aliases, the type declarations,
-the Copy checks of their type arguments, which declarations and aliases are linear, the other declarations,
+Errors are reported together, in source order, a step at a time: the type aliases, the named premises,
+the type declarations, the Copy checks of their type arguments, which declarations and aliases are linear, the other declarations,
 and whether each instance conforms to its trait. A step runs only when every step before it succeeded, and
 a declaration reports at most its first error. An error in a constant stops at once: it would recur
 wherever the constant is used.
@@ -64,6 +64,11 @@ def fail(message: str, pos: Optional[Position] = None) -> Never:
     raise SigError(message, pos)
 
 
+def spelled(param: C.Param) -> str:
+    """A forall parameter as it is written: a brand with its quote."""
+    return f"'{param.name}" if param.kind == C.BRAND else param.name
+
+
 def aliases_named(ty: S.Type) -> list[Decl]:
     """The type aliases that `ty` names, in the order they are written."""
     out: list[Decl] = []
@@ -96,6 +101,20 @@ def aliases_named(ty: S.Type) -> list[Decl]:
 
     walk(ty)
     return out
+
+
+def premise_decls_named(declared: S.PremiseDecl) -> list[Decl]:
+    """The named premises that `declared`'s premises name, in the order they are written."""
+    return [args.ref[1] for _, args in declared.premises
+            if args.ref is not None and args.ref[0] == "decl" and args.ref[1].kind == "premise"]
+
+
+@dataclass
+class PremiseExpansion:
+    """A named premise's parameters, its inputs then its outputs, and the premises it stands for, with
+    the named premises among them expanded."""
+    params: tuple[C.Param, ...]
+    premises: tuple[C.Premise, ...]
 
 
 @dataclass
@@ -191,6 +210,23 @@ class Signatures:
                 self.alias(decl)
                 failed.discard(decl)
         resolver.stop(SigError)
+        # Each named premise's parameters and the premises it stands for, put in its place wherever it is
+        # written as a premise; and how many arguments each trait takes after `->`.
+        self.expansions: dict[Decl, PremiseExpansion] = {}
+        self.outputs: dict[str, int] = {}
+        self.copies: dict[Decl, tuple[str, ...]] = {}
+        failed.clear()
+        for decl in self.premise_decls_in_order():
+            node = decl.node
+            assert isinstance(node, S.PremiseDecl)
+            if any(named in failed for named in premise_decls_named(node)):
+                failed.add(decl)
+                continue
+            with self.reporting(decl.module, node.pos):
+                failed.add(decl)
+                self.expansion(decl)
+                failed.discard(decl)
+        resolver.stop(SigError)
         for scope in resolver.scopes.values():
             for decl in scope.decls.values():
                 if decl.kind in ("struct", "enum", "tuple"):
@@ -278,12 +314,17 @@ class Signatures:
             if name not in inner.kinds:
                 fail(f"Copy requires an in-scope type parameter, not {name}")
             inner.kinds[name] = C.COPY
-        premises = tuple(self.premise(args, inner) for trait, args in forall.premises if trait != ("Copy",))
+        premises = tuple(p for trait, args in forall.premises if trait != ("Copy",) for p in self.premise(args, inner))
         return params, premises, inner
 
     def copy_names(self, forall: Optional[S.Forall]) -> set[str]:
+        return self.copied(forall.premises if forall else ())
+
+    def copied(self, premises: Sequence[tuple[S.NamePath, S.TypeArgs]]) -> set[str]:
+        """The type parameters that `premises` require Copy of: each written `Copy[T]`, and each argument a
+        named premise requires Copy of."""
         names: set[str] = set()
-        for trait, args in forall.premises if forall else ():
+        for trait, args in premises:
             if trait == ("Copy",):
                 if len(args.args) != 1 or not isinstance(args.args[0], S.TName):
                     fail("Copy requires one type parameter")
@@ -291,19 +332,57 @@ class Signatures:
                 if arg.args or len(arg.path) != 1 or arg.ref is None or arg.ref[0] != "param":
                     fail("Copy requires one bare, in-scope type parameter")
                 names.add(arg.ref[1])
+            elif args.ref is not None and args.ref[0] == "decl" and args.ref[1].kind == "premise":
+                declared = args.ref[1]
+                forall = declared.node.forall
+                params = forall.params + forall.determined if forall else ()
+                if len(args.args) != len(params):
+                    continue  # reported with the named premise's arguments
+                for name in self.premise_copies(declared):
+                    given = args.args[params.index(name)]
+                    if not isinstance(given, S.TName) or given.args or len(given.path) != 1 or given.ref is None \
+                            or given.ref[0] != "param":
+                        fail(f"premise {declared.name} requires Copy[{name}]: its argument for {name} must be "
+                             "a bare, in-scope type parameter", args.pos)
+                    names.add(given.ref[1])
         return names
 
-    def premise(self, args: S.TypeArgs, scope: Scope) -> C.Premise:
+    def premise_copies(self, decl: Decl) -> tuple[str, ...]:
+        """The parameters of the named premise `decl` that it requires Copy of, directly or through the
+        named premises it uses, in the order its forall lists them."""
+        if decl in self.copies:
+            return self.copies[decl]
+        node = decl.node
+        assert isinstance(node, S.PremiseDecl)
+        names = self.copied(node.premises)
+        params = node.forall.params + node.forall.determined if node.forall else ()
+        self.copies[decl] = tuple(p for p in params if p in names)
+        return self.copies[decl]
+
+    def premise(self, args: S.TypeArgs, scope: Scope) -> tuple[C.Premise, ...]:
+        """The core premises of one written premise: one for a trait, those a named premise stands for."""
         for builtin in ("Exposed", "Sized"):
             if args.ref == ("builtin", builtin):
                 if len(args.args) != 1:
                     fail(f"{builtin} takes 1 type argument, got {len(args.args)}", args.pos)
-                return C.Premise(builtin, tuple(self.type(a, scope) for a in args.args))
+                return (C.Premise(builtin, tuple(self.type(a, scope) for a in args.args)),)
         ref = args.ref
         assert ref is not None and ref[0] == "decl"
+        decl = ref[1]
         actual = tuple(self.type(a, scope) for a in args.args)
-        self.check_arguments(ref[1], actual, scope, args.pos)
-        return C.Premise(self.name(ref[1]), actual)
+        self.check_arguments(decl, actual, scope, args.pos)
+        forall = decl.node.forall
+        outputs = len(forall.determined) if forall else 0
+        if args.determined != outputs:
+            fail(f"{decl.kind} {decl.name} takes {counted(outputs, 'argument')} after ->, got {args.determined}",
+                 args.pos)
+        if decl.kind == "premise":
+            declared = self.expansion(decl)
+            sub = {p.name: a for p, a in zip(declared.params, actual)}
+            return tuple(C.Premise(p.trait, tuple(subst(a, sub) for a in p.args)) for p in declared.premises)
+        name = self.name(decl)
+        self.outputs[name] = outputs
+        return (C.Premise(name, actual),)
 
     def check_arguments(self, decl: Decl, args: Sequence[C.Type], scope: Scope, pos: Optional[Position]) -> None:
         """The type arguments `args` of `decl`, written at `pos`."""
@@ -506,6 +585,91 @@ class Signatures:
         if not linear and decl.name.endswith("!"):
             fail(f"type alias {decl.name} stands for a type that is not linear; name it {decl.name[:-1]}",
                  node.name_pos)
+
+    # ---- named premises
+    def premise_decls_in_order(self) -> list[Decl]:
+        """Every named premise, each after the named premises it names. One that refers to itself, directly
+        or through others, is reported, and left out with every named premise that names it."""
+        order: list[Decl] = []
+        done: dict[Decl, bool] = {}
+        stack: list[Decl] = []
+
+        def visit(decl: Decl) -> bool:
+            if decl in done:
+                return done[decl]
+            node = decl.node
+            assert isinstance(node, S.PremiseDecl)
+            if decl in stack:
+                chain = stack[stack.index(decl) + 1:]
+                through = f" through {', '.join(d.name for d in chain)}" if chain else ""
+                self.r.report(SigError(f"premise {decl.name} refers to itself{through}", node.pos),
+                              decl.module)
+                return False
+            stack.append(decl)
+            fine = all([visit(named) for named in premise_decls_named(node)])
+            stack.pop()
+            done[decl] = fine
+            if fine:
+                order.append(decl)
+            return fine
+
+        for scope in self.r.scopes.values():
+            for decl in scope.decls.values():
+                if decl.kind == "premise":
+                    visit(decl)
+        return order
+
+    def expansion(self, decl: Decl) -> PremiseExpansion:
+        """The parameters of the named premise `decl` and the premises it stands for. Its forall lists
+        only parameters, its premises use each parameter, and they determine its outputs from its inputs.
+        A `Copy` among them is kept apart (`premise_copies`): it makes a parameter Copy, as written where the
+        named premise is used."""
+        if decl in self.expansions:
+            return self.expansions[decl]
+        node = decl.node
+        assert isinstance(node, S.PremiseDecl)
+        forall = node.forall
+        if forall is None:
+            fail(f"premise {decl.name} needs a forall naming its parameters", node.pos)
+        if forall.premises:
+            fail(f"premise {decl.name} lists its premises after =, not in a where clause", node.pos)
+        copies = self.premise_copies(decl)
+        declaring, self.declaring = self.declaring, decl
+        try:
+            params, _, scope = self.forall(forall, Scope())
+            for name in copies:
+                scope.kinds[name] = C.COPY
+            premises = tuple(p for trait, args in node.premises if trait != ("Copy",)
+                             for p in self.premise(args, scope))
+        finally:
+            self.declaring = declaring
+        names = {p.name for p in params}
+        used: set[str] = set(copies)
+        for premise in premises:
+            for arg in premise.args:
+                used |= free_names(arg) & names
+        for p in params:
+            if p.name not in used:
+                fail(f"premise {decl.name} does not use its parameter {spelled(p)}", node.pos)
+        # An output is determined when it is an output of a premise whose inputs are determined.
+        known = {p.name for p in params[:len(forall.params)]}
+        changed = True
+        while changed:
+            changed = False
+            for premise in premises:
+                inputs = len(premise.args) - self.outputs.get(premise.trait, 0)
+                if all(free_names(a) & names <= known for a in premise.args[:inputs]):
+                    for arg in premise.args[inputs:]:
+                        new = free_names(arg) & names - known
+                        if new:
+                            known |= new
+                            changed = True
+        for p in params[len(forall.params):]:
+            if p.name not in known:
+                fail(f"premise {decl.name} does not determine its output {spelled(p)} from its inputs",
+                     node.pos)
+        self.expansions[decl] = PremiseExpansion(params, premises)
+        return self.expansions[decl]
 
     # ---- declarations
     def type_decl(self, decl: Decl) -> C.TypeDecl:

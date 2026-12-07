@@ -745,6 +745,10 @@ forall T, U
 fn first(a: T, b: U) -> T {
     a
 }
+
+/// Things with a size that copy.
+forall T.
+premise Measured = Measure[T], Copy[T];
 """
 
 
@@ -1110,6 +1114,14 @@ RESOLUTION_ERRORS: tuple[tuple[dict[str, str], str], ...] = (
     (app("type P = lib::shapes::Point;\nimpl P { fn z(self) -> u32 { 0u32 } }\n"
          "forall T. type Same = T;\nforall T. impl Same[T] { fn w(self) -> u32 { 0u32 } }\n"
          "type Two = (u32, u32);\nimpl Two { fn v(self) -> u32 { 0u32 } }\n"), "app"),
+    # A named premise stands only where a trait premise is written: not as a type, a value or a namespace,
+    # and never as the head of an instance or an impl; a premise names a trait or a named premise.
+    (app("use package::a::Timed;\nfn f() -> u32 { Timed::now(1u32) }\nfn g(t: Timed[u32 -> u32]) {}\n"
+         "fn k() -> u32 { let t = Timed; 0u32 }\nforall T where lib::shapes::Point[T]. fn h(x: T) {}\n"
+         "instance Timed[u32, u32] { fn now(self: u32) -> u32 { self } }\nimpl Timed { fn z(self) -> u32 { 0u32 } }\n",
+         {"app/a.kur": "forall Self -> T. trait Clock { fn now(self: Self) -> T; }\n"
+                       "forall Self. trait Measure { fn ticks(self: Self) -> u32; }\n"
+                       "forall R -> T. premise Timed = Clock[R -> T], Measure[T];\n"}), "app"),
 )
 
 
@@ -1137,6 +1149,14 @@ RESOLVED: tuple[tuple[dict[str, str], str], ...] = (
          {"app/a.kur": "use lib::shapes::Point;\nforall T. type Pair = (T, T);\ntype Spot = Point;\n"
                        "struct L! { x: u32 }\ntype Held! = L!;\nimpl Held! { fn get(self) -> u32 { let { x } = self; x } }\n"}),
      "app"),
+    # A named premise is imported, exported and renamed like any item, and its uses resolve through it.
+    (app("use package::a::{Timed as Clocked, Measure};\nexport Clocked;\n"
+         "forall R -> T. premise Twice = Clocked[R -> T], Measure[R];\n"
+         "forall R, T where Twice[R -> T]. fn f(r: R) -> u32 { r.ticks() }\n"
+         "forall R, T where package::a::Timed[R -> T]. struct S { r: R }\n",
+         {"app/a.kur": "forall Self -> T. trait Clock { fn now(self: Self) -> T; }\n"
+                       "forall Self. trait Measure { fn ticks(self: Self) -> u32; }\n"
+                       "forall R -> T. premise Timed = Clock[R -> T], Measure[T];\n"}), "app"),
 )
 
 
@@ -1193,9 +1213,37 @@ SIGNATURES = (
     "type Point = S;\nimpl Point { fn first(self) -> Pair[u32] { self.p } }\n"
     "trait Show { fn show(x: Self) -> u32; }\ninstance Show[Pair[u32]] { fn show(x: (u32, u32)) -> u32 { 0u32 } }\n"
     "forall T where Show[Pair[T]]. fn f(x: Pair[T], h: Held!, g: Gen[u8]) -> Held! { h }\n",
+    # A named premise stands for its premises, nested ones expanded, wherever a trait premise is written:
+    # functions, structs, impls and their methods, instances; with brands, outputs, Copy, Sized and Exposed.
+    "forall Self -> T. trait Clock { fn now(self: Self) -> T; }\nforall Self. trait Measure { fn ticks(self: Self) -> u32; }\n"
+    "forall Self -> 'k. trait Mint { fn m(self: Self) -> u32; }\n"
+    "forall R -> T. premise Timed = Clock[R -> T], Measure[T];\n"
+    "forall R -> T, 'k. premise Runtime = Timed[R -> T], Mint[R -> 'k], Copy[R], Sized[R], Exposed[T];\n"
+    "forall R -> T. premise Chain = Measure[T], Clock[T -> R], Clock[R -> T];\n"
+    "forall R, T, 'k where Runtime[R -> T, 'k]. fn serve(r: R) -> (R, R) { (r, r) }\n"
+    "forall R, T where Timed[R -> T]. struct Holder { r: R }\n"
+    "forall R, T where Timed[R -> T]. impl Holder[R, T] { forall U where Timed[U -> u32]. fn get(self, u: U) -> u32 { 0u32 } }\n"
+    "trait Show { fn show(x: Self) -> u32; }\n"
+    "forall R, T where Timed[R -> T]. instance Show[Holder[R, T]] { fn show(x: Holder[R, T]) -> u32 { 0u32 } }\n"
+    "forall R, T where Chain[R -> T]. fn chained(r: R) {}\n",
 )
 
 SIGNATURE_ERRORS = (
+    # A named premise names its parameters in a forall and its premises after `=`, uses every parameter,
+    # determines its outputs from its inputs, refers to itself through no named premise, and is given Copy
+    # arguments that are bare type parameters; errors in the named premises come first, and stop the rest.
+    "forall Self -> T. trait Clock { fn now(self: Self) -> T; }\nforall Self. trait Measure { fn ticks(self: Self) -> u32; }\n"
+    "forall R, U -> T. premise Unused = Clock[R -> T];\nforall R -> T, V. premise Loose = Clock[R -> T], Measure[V];\n"
+    "forall R -> T. premise A = B[R -> T];\nforall R -> T. premise B = A[R -> T], Clock[R -> T];\n"
+    "forall R where Measure[R]. premise W = Measure[R];\npremise N = Measure[u32];\n"
+    "forall R. premise Bare = Measure[R], Copy[(R, R)];\n",
+    # A use gives a named premise its arguments, with its outputs after `->`, and it stands for its
+    # premises wherever they are checked: a brand where it takes one, Sized only on a function or instance.
+    "forall Self -> T. trait Clock { fn now(self: Self) -> T; }\nforall R -> T. premise C = Clock[R -> T];\n"
+    "forall R where C[R]. fn f(r: R) {}\nforall R, T where C[R, T]. fn g(r: R) {}\n"
+    "forall Self -> 'k. trait Mint { fn m(self: Self) -> u32; }\nforall R -> 'k. premise M = Mint[R -> 'k];\n"
+    "forall R where M[R -> u32]. fn h(r: R) {}\nforall R. premise F = Copy[R];\nforall R where F[*R]. fn k(r: R) {}\n",
+    "forall R. premise Z = Sized[R];\nforall R where Z[R]. struct S { r: R }\n",
     # A type alias uses every parameter, takes no premise, refers to itself through no alias, and has the
     # `!` exactly when it stands for a linear type; a use gives it its arguments.
     "forall T, U. type Unused = (T, T);\ntype A = (u32, B);\ntype B = *A;\ntype C = C;\n"
@@ -1313,9 +1361,16 @@ SIGNATURE_ERRORS = (
 # The examples in examples/bad/ that resolution rejects.
 UNRESOLVED = {"private_import.kur", "unused_unknown_import.kur", "glob_of_unknown_module.kur",
               "unknown_name_in_use_tree.kur", "constructor_call.kur",
-              "type_alias_as_namespace.kur", "impl_through_alias_elsewhere.kur"}
+              "type_alias_as_namespace.kur", "impl_through_alias_elsewhere.kur",
+              "premise_as_namespace.kur", "premise_impl.kur", "premise_instance.kur"}
 
 SYNTAX_ERRORS = (
+    # `premise` is a keyword, and a named premise is written `premise Name = Premise, ...;`.
+    "fn f() { let premise = 1u32; }",
+    "forall R. premise P[R] = Tr[R];",
+    "forall R. premise P = Tr[R]",
+    "forall R. premise P = Tr;",
+    "premise P = ;",
     # `type` is a keyword, and a type alias is written `type Name = Type;`.
     "fn f() { let type = 1u32; }",
     "type P: u32;",
@@ -2613,7 +2668,7 @@ fn observe(p: exists 'q. (Brand['q], Brand['a])) {
     def test_doc_writes_comments_and_signatures(self):
         """`kursal doc` on a small package: the `//!` overview, a table of each kind of item with its summary
         line, functions, constants and instances in full on the module's page, a page for each type and
-        trait, each declaration with its signature highlighted and the types and traits it names linked, a
+        trait and premise, each declaration with its signature highlighted and the types and traits it names linked, a
         `forall` premise of several lines kept whole, and no plain comment or extern outside the source."""
         with tempfile.TemporaryDirectory() as directory:
             package, src = Path(directory) / "gizmo", Path(directory) / "site"
@@ -2627,11 +2682,13 @@ fn observe(p: exists 'q. (Brand['q], Brand['a])) {
             front, _, _ = (src / "gizmo/index.md").read_text().partition("+++\n<div")
             body = page_body(src / "gizmo/index.md")
             point, measure = page_body(src / "gizmo/struct.Point.md"), page_body(src / "gizmo/trait.Measure.md")
+            measured = page_body(src / "gizmo/premise.Measured.md")
             pages = [p.read_text() for p in src.rglob("*.md") if p.relative_to(src).parts[0] != "src"]
             source = (src / "src/gizmo/lib.kur.md").read_text()
             summaries = {r["p"]: r["s"] for r in json.loads((src / "search-index.json").read_text())}
         self.assertIn('layout = "doc.html"', front)
         for name, section, url in (("Point", "Types", "/gizmo/struct.Point.html"), ("Measure", "Traits", "/gizmo/trait.Measure.html"),
+                                   ("Measured", "Traits", "/gizmo/premise.Measured.html"),
                                    ("first", "Functions", "#fn.first"), ("LIMIT", "Constants", "#const.LIMIT"),
                                    ("Measure[Point]", "Instances", "#instance.Measure-5bPoint-5d")):
             self.assertIn(f'section = "{section}"\nname = "{name}"\nurl = "{url}"', front)
@@ -2641,6 +2698,7 @@ fn observe(p: exists 'q. (Brand['q], Brand['a])) {
         self.assertEqual(rows, [
             ("struct", "struct.Point.html", "Point", "A point on a grid."),
             ("trait", "trait.Measure.html", "Measure", "Things with a size."),
+            ("premise", "premise.Measured.html", "Measured", "Things with a size that copy."),
             ("fn", "#fn.first", "first", "The first of two values."),
             ("const", "#const.LIMIT", "LIMIT", "The largest coordinate."),
             ("instance", "#instance.Measure-5bPoint-5d", "Measure[Point]", "A point's size is the sum of its coordinates."),
@@ -2669,6 +2727,10 @@ fn observe(p: exists 'q. (Brand['q], Brand['a])) {
                     self.assertIn(f"\n{prose}\n\n</section>", entry[:entry.index("</section>") + 10])
         self.assertEqual(summaries["gizmo::Point::sum"], "The sum of both coordinates, e.g. 3 for (1, 2), i.e. x + y.")
         self.assertEqual(first_signature(point), "exposed struct Point {\n    x: u32,\n    y: u32,\n}")
+        self.assertEqual(first_signature(measured), "forall T.\npremise Measured = Measure[T], Copy[T];")
+        self.assertIn('<p class="item-kind kind-premise">Premise</p>', measured)
+        self.assertIn('<a class="sig-link sig-trait" href="trait.Measure.html">Measure</a>[T]', measured)
+        self.assertEqual(summaries["gizmo::Measured"], "Things with a size that copy.")
         self.assertIn("\nA point on a grid.\n", point)
         self.assertIn('<span class="tok-keyword">forall</span> T, U', body)
         self.assertIn('<span class="tok-type">u32</span> = <span class="tok-number">100</span><span class="tok-type">u32</span>;', body)

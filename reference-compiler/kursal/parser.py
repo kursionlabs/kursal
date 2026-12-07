@@ -23,7 +23,7 @@ ATTRIBUTES: dict[str, tuple[tuple[str, ...], ...]] = {
 }
 
 KEYWORDS = frozenset(
-    "use export module struct tuple enum type fn extern impl trait instance const forall where as exposed unsafe "
+    "use export module struct tuple enum type premise fn extern impl trait instance const forall where as exposed unsafe "
     "closure exists foreach of in for while if else match let mut return pack true false self _".split())
 
 SCAN = re.compile(r"""
@@ -243,7 +243,7 @@ class Parser:
             return self.attach(attributes, self.item_body())
         forall = self.forall()
         if self.k in ("use", "export", "const"):
-            self.error(self.t[self.i], "`forall` comes before a struct, tuple, enum, type alias, function, impl, trait or instance")
+            self.error(self.t[self.i], "`forall` comes before a struct, tuple, enum, type alias, premise, function, impl, trait or instance")
         decl = self.item_body()
         decl.forall = forall
         return self.attach(attributes, decl)
@@ -344,6 +344,8 @@ class Parser:
             return self.fn_decl(start, unsafe=True)
         if k == "instance":
             return self.instance(start)
+        if k == "premise":
+            return self.premise_decl(start)
         if k == "fn":
             return self.fn_decl(start)
         if k == "extern":
@@ -438,6 +440,20 @@ class Parser:
         alias = S.TypeAlias(name, body, exposed, None, start)
         alias.name_pos = name_pos
         return alias
+
+    def premise_decl(self, start: Position) -> S.PremiseDecl:
+        """`premise NAME = PREMISE ("," PREMISE)* ;`."""
+        self.expect("premise")
+        name_pos = self.pos()
+        name = self.name()
+        self.expect("=")
+        premises = [self.premise()]
+        while self.eat(","):
+            premises.append(self.premise())
+        self.expect(";")
+        declared = S.PremiseDecl(name, tuple(premises), None, start)
+        declared.name_pos = name_pos
+        return declared
 
     def field(self) -> tuple[str, S.Type]:
         name = self.name()
