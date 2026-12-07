@@ -9,7 +9,7 @@
 // domain brand, `Tag!['k, 'k]`, spelled `Exclusive!['k]`. Only the root
 // writes. `split` consumes any node and returns two children with freshly
 // minted node brands, which can never equal `'k`, so they only read, plus
-// the `Join!` receipt that turns exactly those two back into their parent.
+// the `Split!` receipt that turns exactly those two back into their parent.
 // Joining the root's children gives back `Exclusive!['k]`, the writer.
 //
 // These types prove how access tokens are used, not that a pointer or an OS
@@ -40,7 +40,7 @@ export builtin::{Brand, fresh, static_brand};
 /// With the domain brand alone every node would be interchangeable, and the
 /// writer could come back from ONE half of a split while the other half still
 /// reads: split, join one half with some other token, free the resource, read
-/// through the sibling. `Join!` demands its two children by node identity.
+/// through the sibling. `Split!` demands its two children by node identity.
 forall 'k, 'p.
 struct Tag! {
     marker: Brand['k],
@@ -63,18 +63,18 @@ instance Dispose[Tag!['k, 'k] -> ()] {
     }
 }
 
-/// The receipt a `Tag!::split` keeps back, which `join` turns the two
+/// The receipt a `Tag!::split` keeps back, which, discharged, turns the two
 /// children back into their parent.
 ///
-/// The join receipt names all FOUR brands: domain, parent, and both
-/// children. The obvious simplification, a receipt naming only its parent
-/// with `join` generic over the children, re-admits a nested-split attack:
-/// split the root, split one child again, then discharge the OUTER receipt
-/// with the INNER pair. The parent brand matches, so the writer comes back
-/// while a sibling leaf of the first split is still live. Naming both
+/// The split receipt names all FOUR brands: domain, parent, and both children.
+/// The obvious simplification, a receipt naming only its parent with its
+/// instance generic over the children, re-admits a nested-split attack: split
+/// the root, split one child again, then discharge the OUTER receipt with the
+/// INNER pair. The parent brand matches, so the writer comes back while a
+/// sibling leaf of the first split is still live. Naming both
 /// children pins each receipt to the exact pair its own split produced.
 forall 'k, 'p, 'a, 'b.
-struct Join! {
+struct Split! {
     marker: Brand['k],
     parent: Brand['p],
     left: Brand['a],
@@ -96,19 +96,20 @@ forall 'k, 'p.
 impl Tag!['k, 'p] {
     /// Two fresh readers in place of this node, and the receipt that joins
     /// them back.
-    fn split(self) -> exists 'a, 'b. (Tag!['k, 'a], Tag!['k, 'b], Join!['k, 'p, 'a, 'b]) {
+    fn split(self) -> exists 'a, 'b. (Tag!['k, 'a], Tag!['k, 'b], Split!['k, 'p, 'a, 'b]) {
         let { marker, node: parent } = self;
         let exists 'a. left: Brand['a] = fresh();
         let exists 'b. right: Brand['b] = fresh();
-        pack 'a, 'b. (Tag!.{ marker, node: left }, Tag!.{ marker, node: right }, Join!.{ marker, parent, left, right })
+        pack 'a, 'b. (Tag!.{ marker, node: left }, Tag!.{ marker, node: right }, Split!.{ marker, parent, left, right })
     }
 }
 
+/// The parent node again, from the two children its split produced.
 forall 'k, 'p, 'a, 'b.
-impl Join!['k, 'p, 'a, 'b] {
-    /// The parent node again, from the two children its split produced.
-    fn join(self, left_node: Tag!['k, 'a], right_node: Tag!['k, 'b]) -> Tag!['k, 'p] {
-        let { marker, parent, left, right } = self;
+instance Discharge[Split!['k, 'p, 'a, 'b] -> (Tag!['k, 'a], Tag!['k, 'b]), Tag!['k, 'p]] {
+    fn discharge(receipt: Split!['k, 'p, 'a, 'b], owed: (Tag!['k, 'a], Tag!['k, 'b])) -> Tag!['k, 'p] {
+        let { marker, parent, left, right } = receipt;
+        let (left_node, right_node) = owed;
         let { marker: left_marker, node: left_brand } = left_node;
         let { marker: right_marker, node: right_brand } = right_node;
         Tag!.{ marker, node: parent }

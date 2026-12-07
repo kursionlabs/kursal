@@ -6,12 +6,12 @@
 //! root capability of a fresh domain `'m`, the lock's own. The handle is
 //! `Copy` and does nothing by itself: `lock` takes any token of `'m`'s tree,
 //! lent shared, waits for the lock, and moves the value out with a `Held!`,
-//! the proof of holding it; `unlock` takes both back and frees the lock. So
-//! threads share a lock as they share any domain: split `'m`'s capability
-//! and move a node, with a copy of the handle, into each thread, as
-//! `std::thread` describes.
+//! the receipt of holding it; discharging it with the value puts the value
+//! back and frees the lock. So threads share a lock as they share any domain:
+//! split `'m`'s capability and move a node, with a copy of the handle, into
+//! each thread, as `std::thread` describes.
 //!
-//! `Held!` is linear, so every `lock` reaches an `unlock` or `dispose`, and
+//! `Held!` is linear, so every `lock` reaches a `discharge` or `dispose`, and
 //! it may move to another thread, which may then unlock. `dispose` takes
 //! the root capability, so no node of `'m` is left to lock with, and a
 //! `Held!`, so no thread holds the lock: it frees the lock and hands back
@@ -53,7 +53,7 @@ struct Cell {
 }
 
 /// A lock over a value of type `V`, in domain `'m`. `Copy`: every
-/// operation takes a token of `'m` or a `Held!['m]`.
+/// operation takes a token of `'m` or a `Held!['m, V]`.
 forall 'm, V.
 struct Mutex {
     marker: Brand['m],
@@ -61,11 +61,27 @@ struct Mutex {
     cell: *Cell[V],
 }
 
-/// The proof that the caller holds the lock of domain `'m`, which `unlock`
-/// or `dispose` takes back.
-forall 'm.
+/// The receipt of holding `lock`, owed its value: discharging it with the
+/// value puts the value back and frees the lock. `Mutex::dispose` takes it
+/// back too.
+forall 'm, V.
 struct Held! {
-    marker: Brand['m],
+    lock: Mutex['m, V],
+}
+
+/// Moves the value back in and frees the lock for the next thread.
+forall 'm, V.
+instance Discharge[Held!['m, V] -> V, ()] {
+    fn discharge(receipt: Held!['m, V], value: V) -> () {
+        let { lock } = receipt;
+        let { marker, raw, cell } = lock;
+        // The receipt is the proof that this caller holds the lock.
+        unsafe *cell = Cell.{ value, present: true };
+        match unsafe raw.release() {
+            Err(errno) => trap(),
+            Ok(freed) => freed,
+        }
+    }
 }
 
 impl Mutex {
@@ -94,7 +110,7 @@ impl Mutex['m, V] {
     /// `pthread` fails here only for a lock that is not one, and the lock
     /// outlives every token of `'m`, so a failure traps.
     forall C where Read[C -> 'm].
-    fn lock(self, &cx: C) -> (V, Held!['m]) {
+    fn lock(self, &cx: C) -> (V, Held!['m, V]) {
         let { marker, raw, cell } = self;
         // Taken while `cx` is shown: the lock is still alive.
         Read[C -> 'm]::read(&cx, |&w| -> () {
@@ -105,12 +121,12 @@ impl Mutex['m, V] {
         });
         // This thread holds the lock, so it alone reaches the cell.
         let { value, present } = unsafe *cell;
-        (value, Held!.{ marker })
+        (value, Held!.{ lock: self })
     }
 
     /// `lock`, without waiting: `None` when another thread holds the lock.
     forall C where Read[C -> 'm].
-    fn try_lock(self, &cx: C) -> Option[(V, Held!['m])] {
+    fn try_lock(self, &cx: C) -> Option[(V, Held!['m, V])] {
         let { marker, raw, cell } = self;
         let took = Read[C -> 'm]::read(&cx, |&w| -> bool {
             match unsafe raw.try_acquire() {
@@ -120,21 +136,9 @@ impl Mutex['m, V] {
         });
         if took {
             let { value, present } = unsafe *cell;
-            Option::Some.((value, Held!.{ marker }))
+            Option::Some.((value, Held!.{ lock: self }))
         } else {
             Option::None
-        }
-    }
-
-    /// Moves `value` back in and frees the lock for the next thread.
-    fn unlock(self, value: V, held: Held!['m]) {
-        let { marker: proof } = held;
-        let { marker, raw, cell } = self;
-        // `held` is the proof that this caller holds the lock.
-        unsafe *cell = Cell.{ value, present: true };
-        match unsafe raw.release() {
-            Err(errno) => trap(),
-            Ok(freed) => freed,
         }
     }
 
@@ -145,7 +149,7 @@ impl Mutex['m, V] {
         let (taken, held) = self.lock(&cx);
         let mut value = taken;
         let ret = f(&mut value);
-        self.unlock(value, held);
+        held.discharge(value);
         ret
     }
 
@@ -153,8 +157,8 @@ impl Mutex['m, V] {
     /// `'m`, so every node split from it was joined back and no thread can
     /// lock again; `held` is the proof that the caller holds the lock, so
     /// no other thread does.
-    fn dispose(self, owner: Exclusive!['m], value: V, held: Held!['m]) -> V {
-        let { marker: proof } = held;
+    fn dispose(self, owner: Exclusive!['m], value: V, held: Held!['m, V]) -> V {
+        let { lock } = held;
         let ended = Dispose::dispose(owner);
         let { marker, raw, cell } = self;
         unsafe raw.free();
@@ -189,9 +193,9 @@ impl Condvar {
 
 forall 'm, 'c.
 impl Condvar['m, 'c] {
-    /// Puts `value` back in `lock`, frees the lock and sleeps, in one step;
-    /// once woken, by a notify or spuriously, takes the lock again and
-    /// moves the value out. `lock_cx` is a token of `'m`, or a value holding
+    /// Puts `value` back in the lock `held` holds, frees the lock and
+    /// sleeps, in one step; once woken, by a notify or spuriously, takes the
+    /// lock again and moves the value out. `lock_cx` is a token of `'m`, or a value holding
     /// one, and `node` a token of `'c`, both lent for the whole wait.
     ///
     /// `node` is a `Tag!` itself, not any context that can show one: the
@@ -199,14 +203,14 @@ impl Condvar['m, 'c] {
     /// wait, and a closure cannot lend what it captures, so the second
     /// token is one whose lend alone proves it held.
     forall V, M, 'q where Read[M -> 'm].
-    fn wait(self, lock: Mutex['m, V], &lock_cx: M, &node: Tag!['c, 'q], value: V, held: Held!['m]) -> (V, Held!['m]) {
-        let { marker: proof } = held;
+    fn wait(self, &lock_cx: M, &node: Tag!['c, 'q], value: V, held: Held!['m, V]) -> (V, Held!['m, V]) {
+        let { lock } = held;
         let { lock_marker, marker, raw } = self;
         let { marker: lock_marker, raw: lock_raw, cell } = lock;
         // `held` is the proof that this caller holds the lock.
         unsafe *cell = Cell.{ value, present: true };
         // Waited while `lock_cx` is shown and `node` lent: the lock and the
-        // condition stay alive, and the brand `'m` makes `lock` the
+        // condition stay alive, and the brand `'m` makes the held lock the
         // condition's own.
         Read[M -> 'm]::read(&lock_cx, |&lock_w| -> () {
             match unsafe raw.wait(lock_raw) {
@@ -216,17 +220,17 @@ impl Condvar['m, 'c] {
         });
         // This thread holds the lock again, so it alone reaches the cell.
         let { value, present } = unsafe *cell;
-        (value, Held!.{ marker: lock_marker })
+        (value, Held!.{ lock })
     }
 
     /// `wait` until `pred` is false for the value, checking it first and
     /// after every wake.
     forall V, M, 'q, Env where Copy[Env], Read[M -> 'm].
-    fn wait_while(self, lock: Mutex['m, V], &lock_cx: M, &node: Tag!['c, 'q], value: V, held: Held!['m], pred: closure[Env](&_: V) -> bool) -> (V, Held!['m]) {
+    fn wait_while(self, &lock_cx: M, &node: Tag!['c, 'q], value: V, held: Held!['m, V], pred: closure[Env](&_: V) -> bool) -> (V, Held!['m, V]) {
         let mut value = value;
         let mut held = held;
         while pred(&value) {
-            let (woken, again) = self.wait(lock, &lock_cx, &node, value, held);
+            let (woken, again) = self.wait(&lock_cx, &node, value, held);
             value = woken;
             held = again;
         }

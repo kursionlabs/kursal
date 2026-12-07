@@ -211,7 +211,7 @@ REJECTED = {
     "lend_after_spawn.kur": "18:17: .*value 'tag' has been moved and cannot be lent$",
     "loop_reassigns_matched_enum.kur": "19:13: .*'o' is assigned in the loop at 19:13, so its variant is not known when the loop repeats; match it again inside the loop$",
     "foreach_literal_over_parameter.kur": "8:5: the components of foreach F of T => F are not known here: a type parameter decides its source's shape$",
-    "merge_foreign_part.kur": "22:104: brand mismatch: exists 'f\\. \\(Tag!\\['f, 'f\\], Ref\\[u32, 'f\\], Link!\\['f, 's\\]\\) and exists 'f\\. \\(Tag!\\['f, 'f\\], Ref\\[u32, 'f\\], Link!\\['f, 'r\\]\\)$",
+    "discharge_foreign_part.kur": "22:107: brand mismatch: exists 'f\\. \\(Tag!\\['f, 'f\\], Ref\\[u32, 'f\\], Link!\\['f, 's\\]\\) and exists 'f\\. \\(Tag!\\['f, 'f\\], Ref\\[u32, 'f\\], Link!\\['f, 'r\\]\\)$",
     "writer_while_reading.kur": "22:49: brand mismatch: Tag!\\['r, 'b\\] and Tag!\\['r, 'r\\]; 'b was opened at 23:5$",
     "spawn_with_block_brand.kur": "16:39: a closure or foreach body cannot mention the block-local brand 'a$",
     "unjoined_thread.kur": "14:1: .*linear value 'running' is not consumed before return$",

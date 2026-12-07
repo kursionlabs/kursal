@@ -6,11 +6,11 @@
 //
 // `Allocation!::adopt` (unsafe) and `adopt_value` (checked) are the only
 // producers of an `Allocation!`, and they read the base and extent off the
-// allocator's own `Uninit!`; `release`, `release_storage` and `close` demand
-// the block's root capability, `Exclusive!['r]`, back by value before giving
-// the storage up. `close` keeps
-// the `T`; `release` gives it up and so takes a `Copy` one only, and
-// `release_storage` (unsafe) leaves it to the caller.
+// allocator's own `Uninit!`; `release`, `release_storage` and its `Discharge`
+// instance demand the block's root capability, `Exclusive!['r]`, back by value
+// before giving the storage up. Discharging keeps the `T`; `release` gives it
+// up and so takes a `Copy` one only, and `release_storage` (unsafe) leaves it
+// to the caller.
 
 use package as alloc;
 
@@ -23,11 +23,12 @@ use core::mem::{Ref, lend, lend_in, sizeof};
 /// `core::mem`: only this module may construct or destructure these records.
 ///
 /// Carries no brand: an `Owned!` is unshared, so there is nothing for a brand
-/// to witness. One appears when `open` splits it and goes away when `close`
-/// rejoins it. Carries no extent: the block's size is `sizeof[T]()`, which
+/// to witness. One appears when `open` splits it and goes away when its
+/// `Allocation!` is discharged. Carries no extent: the block's size is `sizeof[T]()`, which
 /// `new`/`try_new` allocate and `open` recomputes, so the
-/// `Owned!` -> `open` -> `close` -> `Owned!` round trip is lossless without
-/// storing it. See `Allocation!::close` for the one narrowing direction.
+/// `Owned!` -> `open` -> `discharge` -> `Owned!` round trip is lossless without
+/// storing it. See `Allocation!`'s `Discharge` instance for the one narrowing
+/// direction.
 forall T.
 struct Owned! {
     ptr: *T,
@@ -36,7 +37,7 @@ struct Owned! {
 /// The right to free one heap block, under brand `'r`.
 ///
 /// Freeing goes through `release(self, cap: Exclusive!['r])` (or
-/// `release_storage`, or `close` and `Owned!::into_value`), which takes no
+/// `release_storage`, or `discharge` and `Owned!::into_value`), which takes no
 /// `Ref`: the base address comes from `self`, and the only producers of an
 /// `Allocation!` are `Allocation!::adopt` and `adopt_value`, which read it
 /// straight off the allocator's `Uninit!`. The record is restricted, and no exported function
@@ -126,7 +127,7 @@ impl Owned![T] {
     /// Splits sole ownership into a fresh domain: the right to free
     /// (`Allocation!`), the right to access (`Exclusive!`), and a `Ref` to
     /// the value.
-    /// `Allocation!::close` is the exact inverse and the only way back to an
+    /// Discharging the `Allocation!` is the exact inverse and the only way back to an
     /// `Owned![T]`.
     ///
     /// Goes through `Allocation!::adopt` so there is one place an allocation
@@ -210,8 +211,8 @@ impl Allocation![T, 'r] {
     ///
     /// Demands the domain's root, `Exclusive!['r]`, by value. The root is
     /// rebuilt from a split only when every token split from it has joined
-    /// back (`core::cap::Join!`), and from a field split only when every part
-    /// has merged back (`core::mem::Restore!`), so presenting it proves every
+    /// back (`core::cap::Split!`), and from a field split only when every part
+    /// has come back (`core::mem::FieldSplit!`), so presenting it proves every
     /// access capability of this brand has been returned; and once it is
     /// consumed no `Ref` of 'r is usable again, since brands are never
     /// recycled. `self` and `cap` must name the same `'r`, which no caller can
@@ -227,23 +228,27 @@ impl Allocation![T, 'r] {
         unsafe HeapAllocator::adopt_raw_sized(raw, n)
     }
 
-    /// `Owned!::open`'s exact inverse: retires the brand and hands back sole
-    /// ownership of the block as an `Owned![T]`.
-    ///
-    /// Demands the domain's root, `Exclusive!['r]`, by value, as
-    /// `release_storage` does: presenting it proves every access capability
-    /// of this brand has come back, and no `Ref` of 'r is usable after
-    /// `close` consumed it.
-    ///
-    /// Drops `self`'s extent, since `Owned![T]` records its size in its type.
-    /// For a record from `Owned!::open` that is exact. For one from `adopt` or
-    /// `adopt_value` over a larger block, `close` narrows the claim to
-    /// `sizeof[T]()`. That cannot break a free (`free` takes no size, and
-    /// `Owned!`'s only terminal path is `into_value` -> `adopt_raw` ->
-    /// `free`), and the block holds the initialized `T` that `adopt`'s
-    /// obligation, or `adopt_value`'s write, put there.
-    fn close(self, cap: Exclusive!['r]) -> Owned![T] {
-        let { ptr: p, extent: n, marker: m } = self;
+}
+
+/// `Owned!::open`'s exact inverse: retires the brand and hands back sole
+/// ownership of the block as an `Owned![T]`.
+///
+/// Demands the domain's root, `Exclusive!['r]`, by value, as
+/// `release_storage` does: presenting it proves every access capability
+/// of this brand has come back, and no `Ref` of 'r is usable after
+/// the discharge consumed it.
+///
+/// Drops the receipt's extent, since `Owned![T]` records its size in its type.
+/// For a record from `Owned!::open` that is exact. For one from `adopt` or
+/// `adopt_value` over a larger block, discharging narrows the claim to
+/// `sizeof[T]()`. That cannot break a free (`free` takes no size, and
+/// `Owned!`'s only terminal path is `into_value` -> `adopt_raw` ->
+/// `free`), and the block holds the initialized `T` that `adopt`'s
+/// obligation, or `adopt_value`'s write, put there.
+forall T, 'r.
+instance Discharge[Allocation![T, 'r] -> Exclusive!['r], Owned![T]] {
+    fn discharge(receipt: Allocation![T, 'r], cap: Exclusive!['r]) -> Owned![T] {
+        let { ptr: p, extent: n, marker: m } = receipt;
         let retired = cap.dispose();
         Owned!.{ ptr: p }
     }
@@ -253,7 +258,7 @@ forall T, 'r where Copy[T].
 impl Allocation![T, 'r] {
     /// Retires the brand and hands back raw, unbranded storage; the `T` in
     /// the block is given up, which a `Copy` value may be. A linear `T` comes
-    /// back through `close` and `Owned!::into_value` instead, or, for storage
+    /// back through `discharge` and `Owned!::into_value` instead, or, for storage
     /// whose contents the caller tracks itself, the unsafe `release_storage`.
     /// Demands the root capability, as `release_storage` does, and the
     /// `Uninit!` carries the extent `adopt` recorded.

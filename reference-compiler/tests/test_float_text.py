@@ -108,9 +108,9 @@ use std::parse::{ParseError, parse_all};
 
 // TEXT read back as an `f64`: 0 when it gives `bits` again (some NaN for a NaN), else 1.
 fn misread(text: Buffer!, bits: u64) -> u32 {
-    let mut exists 'b. (tag, bytes, restore) = text.open();
+    let mut exists 'b. (tag, bytes, open) = text.open();
     let parsed: Result[f64, ParseError] = parse_all(&tag, bytes.as_str());
-    restore.restore(tag).dispose();
+    open.discharge(tag).dispose();
     let same = match parsed {
         Ok(x) => x.to_bits() == bits || x.is_nan() && f64::from_bits(bits).is_nan(),
         Err(_e) => false,
@@ -120,9 +120,9 @@ fn misread(text: Buffer!, bits: u64) -> u32 {
 
 // TEXT read back as an `f32`, as `misread`.
 fn misread_single(text: Buffer!, bits: u32) -> u32 {
-    let mut exists 'b. (tag, bytes, restore) = text.open();
+    let mut exists 'b. (tag, bytes, open) = text.open();
     let parsed: Result[f32, ParseError] = parse_all(&tag, bytes.as_str());
-    restore.restore(tag).dispose();
+    open.discharge(tag).dispose();
     let same = match parsed {
         Ok(y) => y.to_bits() == bits || y.is_nan() && f32::from_bits(bits).is_nan(),
         Err(_e) => false,
@@ -141,9 +141,9 @@ fn single(out: Buffer!, bits: u32) -> (Buffer!, u32) {
 }
 
 fn parsed(text: Buffer!) -> f64 {
-    let mut exists 'b. (tag, bytes, restore) = text.open();
+    let mut exists 'b. (tag, bytes, open) = text.open();
     let x: Result[f64, ParseError] = parse_all(&tag, bytes.as_str());
-    restore.restore(tag).dispose();
+    open.discharge(tag).dispose();
     match x {
         Ok(x) => x,
         Err(_e) => 0.0,
@@ -250,7 +250,7 @@ fn bits(&cx: C, line: Str['k]) -> u64 {
 
 fn main() -> i32 {
     let input = match stdin().read_to_end() { Result::Ok(t) => t, Result::Err(_e) => trap() };
-    let mut exists 'b. (tag, bytes, restore) = input.open();
+    let mut exists 'b. (tag, bytes, open) = input.open();
     let mut lines = Cursor::new(bytes.as_str());
     let mut out = Buffer!::new();
     let mut reading = true;
@@ -264,7 +264,7 @@ fn main() -> i32 {
             },
         };
     }
-    restore.restore(tag).dispose();
+    open.discharge(tag).dispose();
     let printed = stdout().put(out).dispose();
     0i32
 }
