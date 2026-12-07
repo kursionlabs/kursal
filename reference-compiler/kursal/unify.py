@@ -1,8 +1,8 @@
 """First-order type unification, shared by inference and instance coherence."""
 
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Mapping, Sequence, Set
 from itertools import count
-from typing import Literal, Optional
+from typing import Literal, Optional, Protocol
 from . import core as C
 from .sexpr import Position
 from .types import children as type_children, extractable_names, free_names, fresh, map_children, subst
@@ -172,3 +172,38 @@ def match_head(params: tuple[C.Param, ...], head: Sequence[C.Type], query: Seque
     if not all(unify(subst(h, sub), t, closed=True) for h, t in zip(head, query)):
         return None
     return {name: zonk(t) for name, t in sub.items() if name in reachable and ground(t)}
+
+
+def head_constructor(ty: C.Type, params: Set[str] = frozenset()) -> Optional[tuple[type, str]]:
+    """What unification compares first: the constructor of `ty`, with the name of a named type, a
+    primitive or a brand. None for one of `params`, which matches anything."""
+    match ty:
+        case C.Named(name=name, args=()) | C.Skolem(label=name) if name in params:
+            return None
+        case C.Named(name=name) | C.Prim(name=name) | C.Skolem(label=name):
+            return type(ty), name
+    return type(ty), ""
+
+
+class Headed(Protocol):
+    @property
+    def params(self) -> tuple[C.Param, ...]: ...
+    @property
+    def head(self) -> tuple[C.Type, ...]: ...
+
+
+class Candidates[I: Headed]:
+    """The instances of a trait whose head may match a query's types, in order: those whose first head type
+    has the first query type's constructor, or is a parameter. Matching any other fails at once."""
+
+    def __init__(self, instances: Mapping[str, Sequence[I]]) -> None:
+        self.instances = instances
+        self.known: dict[tuple[str, Optional[tuple[type, str]]], list[I]] = {}
+
+    def __call__(self, trait: str, query: Sequence[C.Type]) -> Sequence[I]:
+        key = (trait, head_constructor(query[0]) if query else None)
+        if key not in self.known:
+            self.known[key] = [inst for inst in self.instances.get(trait, ())
+                               if key[1] is None or not inst.head
+                               or head_constructor(inst.head[0], {p.name for p in inst.params}) in (None, key[1])]
+        return self.known[key]

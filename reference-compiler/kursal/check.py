@@ -18,7 +18,7 @@ from .formation import Formation
 from .layout import check_type_expansion
 from .coherence import check_coherence
 from .literals import valid_literal
-from .unify import match_head
+from .unify import Candidates, match_head
 
 ARITH = {"add", "sub", "mul", "div", "mod"}
 ORDER = {"lt", "le", "gt", "ge"}
@@ -102,6 +102,7 @@ class Checker:
         check_instance_termination((Premise(inst.trait, inst.head), inst.premises, None)
                                    for instances in program.instances.values() for inst in instances)
         self.program = program
+        self.candidates = Candidates(program.instances)
         self.types = self.formation.types
         self.typed: dict[int, dict[tuple[str, str], Type]] = {}  # id(fun) -> {(block label, SSA name): type}, for the backend
         self.module: Optional[ModuleId] = None
@@ -482,7 +483,7 @@ class Checker:
         """Select the unique coherent head whose Copy parameters match Copy types; this does not authorize
         its use. Coherence lets a head with a Copy parameter overlap a linear type's head, which then
         matches alone."""
-        for inst in self.program.instances.get(trait, ()):
+        for inst in self.candidates(trait, args):
             sub = match_head(inst.params, inst.head, args, require_extractable=True)
             if sub is not None and all(p.kind != COPY or self.copy_type(sub[p.name]) for p in inst.params):
                 return inst, sub

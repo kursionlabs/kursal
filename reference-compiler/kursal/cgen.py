@@ -187,7 +187,10 @@ class Backend:
     def __init__(self, program: Program, checker: Checker) -> None:
         self.program, self.checker = program, checker
         self.types = checker.types
+        self.keys: dict[Type, Type] = {}        # type -> its representation key (`erase`)
+        self.word_counts: dict[Type, int] = {}  # representation key -> its size in words (`words`)
         self.names: dict[Type, str] = {}        # representation key -> C type name
+        self.defined: dict[Type, str] = {}      # type -> its C type, defined (`ctype`)
         self.represented: dict[Type, Type] = {}   # an enum in the niche layout -> its payload's key
         self.sized: set[Type] = set()   # the instantiated types whose size is checked
         self.pending: dict[Type, Tuple | Struct | Array | Enum] = {}      # named but not yet defined aggregates
@@ -238,14 +241,22 @@ class Backend:
         return allocate(f"K_{readable(hint)[-48:]}", self.taken)
 
     def ctype(self, ty: Type, defined: bool = True) -> str:
-        """The C type of `ty`; through a pointer, an aggregate needs only its name."""
-        ty = erase(ty, self.types)
+        """The C type of `ty`; through a pointer, an aggregate needs only its name. Once a type is defined,
+        asking again changes nothing."""
+        if not defined:
+            return self.c_type(ty, False)
+        if ty not in self.defined:
+            self.defined[ty] = self.c_type(ty, True)
+        return self.defined[ty]
+
+    def c_type(self, ty: Type, defined: bool) -> str:
+        ty = self.erase(ty)
         if isinstance(ty, Prim):
             return C_PRIMS[ty.name]
         if isinstance(ty, Never):
             return "void"
         if isinstance(ty, (Ptr, NonNull)):
-            inner = erase(ty.inner, self.types)
+            inner = self.erase(ty.inner)
             return self.ctype(inner, False) + "*"
         if ty not in self.names:
             self.register(ty)
@@ -270,7 +281,7 @@ class Backend:
                 self.defs.append(f"typedef {result} (*{name})({plist});")
             case Enum(variants=variants) if (niche := self.types.niche_variant(variants)) is not None:
                 # The niche layout: the payload's C type, the other variant a null at the niche.
-                payload = erase(variants[niche][1], self.types)
+                payload = self.erase(variants[niche][1])
                 self.names[ty] = self.ctype(payload, False)
                 self.represented[ty] = payload
             case Tuple() | Struct() | Array() | Enum():
@@ -315,8 +326,13 @@ class Backend:
     def variant(self, name: str) -> str:
         return self.component(name, "v")
 
+    def erase(self, ty: Type) -> Type:
+        if ty not in self.keys:
+            self.keys[ty] = erase(ty, self.types)
+        return self.keys[ty]
+
     def shape(self, ty: Type) -> Type:
-        return self.types.shape(erase(ty, self.types))
+        return self.types.shape(self.erase(ty))
 
     def element(self, ty: Type, k: int) -> Type:
         """Element `k` of a tuple type."""
@@ -331,7 +347,7 @@ class Backend:
         """For an enum in the niche layout (`Types.niche_variant`): the index of the variant it is
         represented as, and the C access from a value of it to the niche's pointer (`""` when the
         payload is that pointer)."""
-        variants = self.types.variants(erase(ty, self.types))
+        variants = self.types.variants(self.erase(ty))
         k = self.types.niche_variant(variants)
         if k is None:
             return None
@@ -364,7 +380,7 @@ class Backend:
         """C that makes `dst` hold `variant` of the enum `ty`, with the payload `value` (None for a payload
         of a zero-size type). In the niche layout, the payload variant is its payload; the other is
         the null at the niche, and the rest of the object is not written."""
-        names = [n for n, _ in self.types.variants(erase(ty, self.types))]
+        names = [n for n, _ in self.types.variants(self.erase(ty))]
         index = names.index(variant)
         layout = self.niche_layout(ty)
         if layout is not None:
@@ -455,7 +471,12 @@ class Backend:
     def words(self, ty: Type) -> int:
         """The size of `ty`'s C representation in 8-byte words, as estimated from its structure: a
         scalar is a word, an enum its tag and its largest payload (in the niche layout, its payload)."""
-        t = erase(ty, self.types)
+        t = self.erase(ty)
+        if t not in self.word_counts:
+            self.word_counts[t] = self.count_words(t)
+        return self.word_counts[t]
+
+    def count_words(self, t: Type) -> int:
         if self.types.zero_size(t):
             return 0
         s = self.types.shape(t)
@@ -630,6 +651,7 @@ class Backend:
 
     def emit_function(self, fun: Fun, sub: Mapping[str, Type], symbol: str) -> None:
         self.fun, self.sub, self.symbol = fun, sub, symbol
+        self.substituted: dict[Type, Type] = {}   # each type at `sub` (`substitute_type`)
         if fun.inline is not None:
             self.inline[symbol] = fun.inline
         components: dict[tuple[str, int], tuple[str, ...]] = {}
@@ -642,7 +664,7 @@ class Backend:
                     labels = self.labels_of(ty)
                     if labels is not None:
                         components[block.label, i] = labels
-                        shapes[block.label, i] = erase(ty, self.types)
+                        shapes[block.label, i] = self.erase(ty)
                 elif instr.op == "call" and instr.args[0] in self.program.funs:
                     adapter = self.adapter(instr.args[0])
                     if adapter is not None:
@@ -656,7 +678,7 @@ class Backend:
         kinds = {p.name: p.kind for p in self.instance_params.get(id(fun), fun.params)}
         homes = self.plan.homes(components, typed, lambda t: self.types.is_copy(t, kinds),
                                 lambda local, path: not self.erased(self.roots[local]) and
-                                erase(self.roots[local], self.types) == erase(self.place(path)[1], self.types))
+                                self.erase(self.roots[local]) == self.erase(self.place(path)[1]))
         if homes:
             fun = homed(fun, homes)
             self.fun = fun
@@ -862,6 +884,11 @@ class Backend:
     def substitute_type(self, ty: Type) -> Type:
         """`ty` at the specialization's type arguments. A type that mentions a parameter is checked again
         here, at each instantiation, for a size below 2^64, as formation checks a closed one."""
+        if ty not in self.substituted:
+            self.substituted[ty] = self.instantiate(ty)
+        return self.substituted[ty]
+
+    def instantiate(self, ty: Type) -> Type:
         out = subst(ty, self.sub)
         if self.sub and out not in self.sized:
             self.sized.add(out)
@@ -1007,7 +1034,7 @@ class Backend:
         elif op == "construct_variant":
             assert instr.lit is not None and dst is not None
             ty = self.type_operand(instr)
-            payload = dict(self.types.variants(erase(ty, self.types)))[instr.lit]
+            payload = dict(self.types.variants(self.erase(ty)))[instr.lit]
             value = None if self.erased(payload) else self.value_name(a[0])
             for statement in self.set_variant(dst, ty, instr.lit, value):
                 self.line(statement)
@@ -1128,7 +1155,7 @@ class Backend:
             source, ty = self.place(arg)
         else:
             source, ty = self.value_name(arg), self.type_of(arg)
-        representation = erase(ty, self.types)
+        representation = self.erase(ty)
         pointer = isinstance(representation, Ptr)
         component_type = representation.inner if isinstance(representation, Ptr) else ty
         s = self.shape(component_type)
@@ -1261,7 +1288,7 @@ class Backend:
     def call(self, instr: Instr) -> None:
         callee, substitute_type = instr.args[0], self.substitute_type
         if callee.startswith("%"):
-            fn = erase(self.type_of(callee), self.types)
+            fn = self.erase(self.type_of(callee))
             assert isinstance(fn, Fn)
             self.emit_call(instr, self.value_name(callee), fn.ret, {}, instr.args[1:])
         elif callee in self.program.externs:
@@ -1625,7 +1652,7 @@ class Backend:
         else:
             source, base = self.value_name(arg), self.value_base(arg)
         ty = self.substitute_type(term.ty)
-        variants = self.types.variants(erase(ty, self.types))
+        variants = self.types.variants(self.erase(ty))
         names = [n for n, _ in variants]
         self.line(f"switch ({self.tag(source, ty)}) {{")
         for arm in term.arms:
