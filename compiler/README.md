@@ -1024,7 +1024,9 @@ These are the places where Kursal differs from what one might expect.
   `Copy` nor `Exposed`. A raw load, store, `alloca` or lend of a raw pointer's target needs it of
   its type ("Zero-size types are erased").
 - **Method lookup sees what the caller sees.** `x.name()` looks for `name` among the methods of
-  `x`'s type, and otherwise among the single-parameter traits visible in the calling module
+  `x`'s type; for a type parameter, among the traits its own premises bound it by (as `T::name(x)`
+  does, so `forall P where Plan[P -> O].` makes `plan.cancel(..)` mean `Plan`'s even beside another
+  visible trait with a `cancel`, and the bound's trait needs no import); and otherwise among the single-parameter traits visible in the calling module
   (declared there, imported by name or glob, or re-exported to it), and the methods of blanket impls
   (`forall I where Iterate[I -> T]. impl I`) whose bounding traits are visible there and whose
   package is the caller's or one it depends on, directly or not. Import the trait (`use std::iter::Iterate;`)

@@ -1626,9 +1626,10 @@ class Infer:
                 return self.call_sig(expr, expr.call, got)
 
     def find_method(self, receiver_ty: C.Type, name: str, pos: Optional[Position]) -> MethodLookup:
-        """Method lookup by name: the receiver type's own method, else the one trait (of a single input) or
-        blanket impl method of that name visible in the calling module. A name that several of them share
-        is written `Trait::name(x)`. Only the receiver type's head decides it."""
+        """Method lookup by name: the receiver type's own method; for a type parameter, the one bound of it
+        with that method, as `T::name(x)` finds; else the one trait (of a single input) or blanket impl
+        method of that name visible in the calling module. A name that several of them share is written
+        `Trait::name(x)`. Only the receiver type's head, and a type parameter's own bounds, decide it."""
         t = prune(receiver_ty)
         if isinstance(t, C.Ptr) and name in POINTER_METHODS:
             return ("pointer",)
@@ -1641,8 +1642,12 @@ class Infer:
             owner = "NonNull"
         own = [d for d in self.r.attached.get((owner, name), []) if d.kind == "method"] if owner else []
         candidates: list[MethodLookup]
+        bounds = [p for p in self.assumptions if p.trait in self.sigs.traits and p.args and equal(p.args[0], t)
+                  and any(m.name == name for m in self.sigs.traits[p.trait].methods)] if self.is_type_param(t) else []
         if own:
             candidates = [("method", self.sigs.sigs[d]) for d in own]
+        elif bounds:
+            candidates = [("trait", self.sigs.traits[p.trait], list(p.args)) for p in bounds]
         else:
             visible = self.visible_traits(self.module)
             candidates = [("trait", tr, [t] + [Meta("brand" if kind == C.BRAND else "type") for kind in tr.param_kinds[1:]]) for n, tr in self.sigs.traits.items()
@@ -1654,6 +1659,10 @@ class Infer:
         if not candidates:
             fail(f"{self.shown(zonk(t))} has no method {name}{self.import_hint(name)}", pos)
         return candidates[0]
+
+    def is_type_param(self, t: C.Type) -> bool:
+        """Whether `t` names one of the body's type parameters."""
+        return isinstance(t, C.Named) and not t.args and any(p.name == t.name and p.kind != C.BRAND for p in self.sig.params)
 
     def import_hint(self, name: str) -> str:
         """For a method no visible trait provides: the traits not visible in the calling module that
