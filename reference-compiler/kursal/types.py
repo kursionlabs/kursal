@@ -31,9 +31,12 @@ POINTER_TO_SUM = "a foreach source cannot be a pointer to a sum"
 FOREACH_OF_FOREACH = "a foreach source cannot be a foreach type"
 
 _fresh = count()
+_drawn = 0  # every fresh name ever drawn, never reset: whether a computation drew one
 
 
 def fresh(label: str) -> str:
+    global _drawn
+    _drawn += 1
     return f"{label.split('#')[0]}#{next(_fresh)}"
 
 
@@ -302,8 +305,11 @@ class Types:
         self.program = program
         self._copy: dict[tuple[Type, tuple[tuple[str, Kind], ...]], bool] = {}
         self._expanding: list[Foreach] = []  # the foreach types whose Copy query is active
+        # Answers that hold once every declaration is known, computed once per type.
         self._layout: dict[Type, Optional[tuple[int, int]]] = {}
         self._closed: dict[Type, bool] = {}
+        self._unfolded: dict[Named, Type] = {}
+        self._zero_size: dict[tuple[Type, bool], bool] = {}
 
     def decl(self, name: str) -> TypeDecl:
         decl = self.program.types.get(name)
@@ -316,6 +322,16 @@ class Types:
         parameter is answered when it is instantiated, or with `parameters` is taken to be zero-size, as
         it may be, and so is a foreach type that mentions one: `ty` then has bytes only through a part
         that has them whatever the parameters are."""
+        key = (ty, parameters)
+        if key in self._zero_size:
+            return self._zero_size[key]
+        before = _drawn  # an answer whose unfoldings drew fresh names is computed again, as `unfold` says
+        answer = self._has_no_bytes(ty, parameters)
+        if _drawn == before:
+            self._zero_size[key] = answer
+        return answer
+
+    def _has_no_bytes(self, ty: Type, parameters: bool) -> bool:
         match ty:
             case Brand() | Never():
                 return True
@@ -481,7 +497,15 @@ class Types:
             raise KursError(f"{ty.name} takes {counted(len(decl.params), 'type argument')}")
         if not self.exposed(decl, module):
             raise KursError(f"the shape of {ty.name} is not exposed here")
-        return subst(decl.body, {p.name: a for p, a in zip(decl.params, ty.args)})
+        if ty in self._unfolded:
+            return self._unfolded[ty]
+        # An unfolding that drew a fresh name is made again each time, so that every unfolding draws the
+        # names it would have, as the self-hosted compiler's does.
+        before = _drawn
+        body = subst(decl.body, {p.name: a for p, a in zip(decl.params, ty.args)})
+        if _drawn == before:
+            self._unfolded[ty] = body
+        return body
 
     def exposed(self, decl: TypeDecl, module: Optional[ModuleId]) -> bool:
         if decl.exposure is None or module is None:

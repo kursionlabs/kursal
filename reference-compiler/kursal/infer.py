@@ -36,7 +36,7 @@ from .types import (FOREACH_OF_FOREACH, POINTER_TO_SUM, Surface, brand_differenc
                     mapped_component, subst)
 from .termination import check_instance_termination
 from .coherence import check_coherence
-from .unify import Meta, ground, instantiate, match_head, prune, unify, zonk
+from .unify import Candidates, Meta, ground, instantiate, match_head, prune, unify, zonk
 
 INTS = set(C.INTEGERS)
 FLOATS = C.FLOATS
@@ -237,6 +237,7 @@ class Infer:
         self.origins: dict[str, Position] = {}    # an opened brand's label -> where its `let exists` is
         for inst, item, module in sigs.instances:
             self.instances.setdefault(inst.trait, []).append(inst)
+        self.candidates = Candidates(self.instances)
 
     def run(self) -> None:
         for decl, sig in self.sigs.sigs.items():
@@ -291,8 +292,15 @@ class Infer:
         for m in self.literals:
             if isinstance(prune(m), Meta):
                 fail(f"{'a float' if m.kind == 'float' else 'an integer'} literal's type is not determined; write a suffix", m.pos)
+        # Many expressions share one type: each is zonked, and its brands found, once.
+        zonked: dict[int, C.Type] = {}
+        brands: dict[int, set[str]] = {}
+        for ty, _, _ in self.brand_checks:
+            if id(ty) not in brands:
+                zonked[id(ty)] = zonk(ty)
+                brands[id(ty)] = free_brands(zonked[id(ty)])
         for ty, allowed, pos in self.brand_checks:
-            escaped = free_brands(zonk(ty)) - allowed
+            escaped = brands[id(ty)] - allowed
             if escaped:
                 fail(f"brand {self.shown(C.Skolem(min(escaped)))} escapes its lexical scope", pos)
         for ty, open_binders in self.binder_checks:
@@ -312,7 +320,7 @@ class Infer:
             if not self.types.is_copy(zonk(ty), self.kinds):
                 fail(f"{name} is captured by a foreach body, which runs once for each component: a capture must be Copy", pos)
         for e in self.recorded:
-            e.ty = zonk(e.ty)
+            e.ty = zonked[id(e.ty)] if id(e.ty) in zonked else zonk(e.ty)
             if isinstance(e, S.For):
                 e.option = zonk(e.option)
                 e.next_call.targs = tuple(zonk(t) for t in e.next_call.targs)
@@ -335,7 +343,7 @@ class Infer:
 
     def later(self, ty: C.Type, action: Callable[[], None], pos: Optional[Position] = None) -> None:
         """Run `action()` once the head of the type `ty` is known."""
-        self.wait(lambda: not isinstance(zonk(ty), Meta), action, pos)
+        self.wait(lambda: not isinstance(prune(ty), Meta), action, pos)
 
     def solve(self) -> None:
         """Drain ready actions; a nested call leaves its work to the active solver loop."""
@@ -465,7 +473,7 @@ class Infer:
                     self.unify(a, b, pos)
                 return
         found: list[tuple[InstanceSig, dict[str, C.Type]]] = []
-        for inst in self.instances.get(trait, ()):
+        for inst in self.candidates(trait, inputs):
             sub = match_head(inst.params, inst.head[:input_count], inputs)
             if sub is not None and self.copy_ok(inst, sub):
                 found.append((inst, sub))
@@ -1620,8 +1628,8 @@ class Infer:
     def find_method(self, receiver_ty: C.Type, name: str, pos: Optional[Position]) -> MethodLookup:
         """Method lookup by name: the receiver type's own method, else the one trait (of a single input) or
         blanket impl method of that name visible in the calling module. A name that several of them share
-        is written `Trait::name(x)`."""
-        t = zonk(receiver_ty)
+        is written `Trait::name(x)`. Only the receiver type's head decides it."""
+        t = prune(receiver_ty)
         if isinstance(t, C.Ptr) and name in POINTER_METHODS:
             return ("pointer",)
         owner: Optional[Decl | str] = None
@@ -1642,9 +1650,9 @@ class Infer:
             candidates.extend(("method", self.sigs.sigs[d]) for d in self.r.attached.get((None, name), [])
                               if d.kind == "method" and self.blanket_visible(d, visible))
         if len(candidates) > 1:
-            fail(f"{self.shown(t)} has several methods named {name}", pos)
+            fail(f"{self.shown(zonk(t))} has several methods named {name}", pos)
         if not candidates:
-            fail(f"{self.shown(t)} has no method {name}{self.import_hint(name)}", pos)
+            fail(f"{self.shown(zonk(t))} has no method {name}{self.import_hint(name)}", pos)
         return candidates[0]
 
     def import_hint(self, name: str) -> str:

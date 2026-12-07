@@ -45,6 +45,10 @@ class Formation:
         self.opened: list[str] = []
         self.declaration: Optional[str] = None
         self.sizes = True   # off while the declarations are being formed (`declarations`)
+        # The types formed outside any nominal premise or binder, each with the kind wanted and what
+        # forming it depends on: forming one again changes nothing.
+        self.formed: set[tuple[C.Type, C.Kind, frozenset[tuple[str, C.Kind]], tuple[C.Premise, ...],
+                               Optional[C.ModuleId], bool, bool]] = set()
 
     def fail(self, message: str) -> None:
         # A type declaration has no position of its own: its name says where.
@@ -66,11 +70,17 @@ class Formation:
         return {**env, **{p.name: p.kind for p in params}}
 
     def fits(self, ty: C.Type, want: C.Kind, env: Kinds) -> None:
+        key = None if self.active or self.opened else \
+            (ty, want, frozenset(env.items()), self.premises, self.module, self.sizes, self.discharge is not None)
+        if key is not None and key in self.formed:
+            return
         got = self.kind(ty, env)
         if (got == C.BRAND) != (want == C.BRAND):
             self.fail(f"expected {want} argument")
         if want == C.COPY and not self.types.is_copy(ty, env):
             self.fail("expected Copy argument")
+        if key is not None:
+            self.formed.add(key)
 
     def arguments(self, params: tuple[C.Param, ...], args: tuple[C.Type, ...], env: Kinds) -> None:
         if len(params) != len(args):
