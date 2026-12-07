@@ -7,8 +7,8 @@
 // operands in one order and, when that fails, in the other, so an error met while folding is one
 // the caller recovers from.
 //
-// Errors are reported together, in source order, a step at a time: the type aliases, the type
-// declarations, the Copy checks of their type arguments, which declarations and aliases are linear,
+// Errors are reported together, in source order, a step at a time: the type aliases, the named
+// premises, the type declarations, the Copy checks of their type arguments, which declarations and aliases are linear,
 // the other declarations, and whether each instance conforms to its trait. A step runs only when every step before it
 // succeeded, and a declaration reports at most its first error. An error in a constant stops at
 // once: it would recur wherever the constant is used.
@@ -339,6 +339,7 @@ fn named_quantifier(node: Named['k]) -> Option[S::Forall['k]] {
         Enum(x) => x.quantifier,
         Tuple(x) => x.quantifier,
         Alias(x) => x.quantifier,
+        NamedPremise(x) => x.quantifier,
         Fn(x) => x.quantifier,
         Extern(x) => x.quantifier,
         Trait(x) => x.quantifier,
@@ -360,6 +361,31 @@ fn alias_node(&cx: Domain!['k], decl: Decl['k]) -> S::TypeAlias['k] {
     match decl.node {
         Alias(a) => a,
         _ => fail(Buffer!::new().put("internal error: a type alias that declares none")),
+    }
+}
+
+// A named premise's parameters, its inputs then its outputs, and the premises it stands for, with
+// the named premises among them expanded.
+forall 'k.
+exposed struct PremiseExpansion {
+    params: ArenaVec[Param['k], 'k],
+    premises: ArenaVec[Premise['k], 'k],
+}
+
+forall 'k.
+fn premise_node(&cx: Domain!['k], decl: Decl['k]) -> S::PremiseDecl['k] {
+    match decl.node {
+        NamedPremise(b) => b,
+        _ => fail(Buffer!::new().put("internal error: a named premise that declares none")),
+    }
+}
+
+// A forall parameter as it is written: a brand with its quote.
+forall 'k.
+fn spelled(&mut cx: Domain!['k], p: Param['k]) -> Str['k] {
+    match p.kind {
+        Brand => Buffer!::new().put("'").write(&cx, p.name).save(&mut cx),
+        _ => p.name,
     }
 }
 
@@ -459,6 +485,12 @@ exposed struct Signatures {
     foreach_checks: ArenaVec[(ForeachType['k], ArenaMap[Str['k], Kind, 'k], Decl['k], Pos), 'k],
     // decl id -> the type alias, in the order they were translated
     aliases: ArenaMap[u32, AliasType['k], 'k],
+    // decl id -> the named premise's parameters and the premises it stands for
+    expansions: ArenaMap[u32, PremiseExpansion['k], 'k],
+    // trait's core name -> how many of its arguments come after `->`
+    outputs: ArenaMap[Str['k], usize, 'k],
+    // decl id -> the parameters a named premise requires Copy of
+    copies: ArenaMap[u32, ArenaVec[Str['k], 'k], 'k],
     // the type declaration or alias being translated
     declaring: Ref[Option[Decl['k]], 'k],
     types_ready: Ref[bool, 'k],
@@ -501,6 +533,9 @@ impl Signatures['k] {
             copy_checks: ArenaVec::new(&mut cx),
             foreach_checks: ArenaVec::new(&mut cx),
             aliases: ArenaMap::new(&mut cx),
+            expansions: ArenaMap::new(&mut cx),
+            outputs: ArenaMap::new(&mut cx),
+            copies: ArenaMap::new(&mut cx),
             declaring: ref_in(&mut cx, Option::None),
             types_ready: ref_in(&mut cx, false),
             counter,
@@ -523,6 +558,31 @@ impl Signatures['k] {
                 resolver.locate(&mut cx, decl.home, named_pos(decl.node));
                 let unit = match s.reported(&mut cx, s.alias(&mut cx, decl)) {
                     Some(_t) => (),
+                    None => { failed.insert(&mut cx, decl.id); },
+                };
+                resolver.unlocate(&mut cx);
+            }
+            a = a + 1usize;
+        }
+        resolver.stop(&mut cx);
+        let premise_order = s.premise_decls_in_order(&mut cx);
+        failed.clear(&mut cx);
+        a = 0usize;
+        while a < premise_order.len(&cx) {
+            let decl = premise_order.at(&cx, a);
+            let named = s.premise_decls_named(&mut cx, premise_node(&cx, decl));
+            let mut blocked = false;
+            let mut n = 0usize;
+            while n < named.len(&cx) {
+                blocked = blocked || failed.contains(&cx, named.at(&cx, n).id);
+                n = n + 1usize;
+            }
+            if blocked {
+                failed.insert(&mut cx, decl.id);
+            } else {
+                resolver.locate(&mut cx, decl.home, named_pos(decl.node));
+                let unit = match s.reported(&mut cx, s.expansion(&mut cx, decl)) {
+                    Some(_b) => (),
                     None => { failed.insert(&mut cx, decl.id); },
                 };
                 resolver.unlocate(&mut cx);
@@ -757,9 +817,9 @@ impl Signatures['k] {
         let premises: ArenaVec[Premise['k], 'k] = ArenaVec::new(&mut cx);
         i = 0usize;
         while i < f.premises.len(&cx) {
-            let premise = f.premises.at(&cx, i);
-            if !is_copy_trait(&cx, premise.trait_path) {
-                premises.push(&mut cx, self.premise(&mut cx, premise.args, inner, premise.pos)?);
+            let written = f.premises.at(&cx, i);
+            if !is_copy_trait(&cx, written.trait_path) {
+                premises.append(&mut cx, self.core_premises(&mut cx, written.args, inner, written.pos)?);
             }
             i = i + 1usize;
         }
@@ -767,16 +827,22 @@ impl Signatures['k] {
     }
 
     fn copy_names(self, &mut cx: Domain!['k], header: Option[S::Forall['k]]) -> Result[ArenaSet[Str['k], 'k], SigError['k]] {
-        let names: ArenaSet[Str['k], 'k] = ArenaSet::new(&mut cx);
         let premises = match header {
             Some(f) => f.premises,
             None => ArenaVec::new(&mut cx),
         };
+        self.copied(&mut cx, premises)
+    }
+
+    // The type parameters that `premises` require Copy of: each written `Copy[T]`, and each argument
+    // a named premise requires Copy of.
+    fn copied(self, &mut cx: Domain!['k], premises: ArenaVec[S::Premise['k], 'k]) -> Result[ArenaSet[Str['k], 'k], SigError['k]] {
+        let names: ArenaSet[Str['k], 'k] = ArenaSet::new(&mut cx);
         let mut i = 0usize;
         while i < premises.len(&cx) {
-            let premise = premises.at(&cx, i);
-            if is_copy_trait(&cx, premise.trait_path) {
-                let args = premise.args.args;
+            let written = premises.at(&cx, i);
+            if is_copy_trait(&cx, written.trait_path) {
+                let args = written.args.args;
                 if args.len(&cx) != 1usize {
                     return sig_error_static(&cx, "Copy requires one type parameter");
                 }
@@ -798,14 +864,88 @@ impl Signatures['k] {
                     Some(name) => { names.insert(&mut cx, name); },
                     None => (),
                 };
+            } else {
+                let declared = match self.r.refs.get(&cx, written.args.id) {
+                    Some(r) => match r {
+                        Decl(d) => if d.kind.is(&cx, "premise") { Option::Some.(d) } else { Option::None },
+                        _ => Option::None,
+                    },
+                    None => Option::None,
+                };
+                let unit = match declared {
+                    Some(d) => {
+                        let params = match named_quantifier(d.node) {
+                            Some(f) => all_params(&mut cx, f),
+                            None => ArenaVec::new(&mut cx),
+                        };
+                        // otherwise reported with the named premise's arguments
+                        if written.args.args.len(&cx) == params.len(&cx) {
+                            let required = self.premise_copies(&mut cx, d)?;
+                            let mut c = 0usize;
+                            while c < required.len(&cx) {
+                                let name = required.at(&cx, c);
+                                let mut at = 0usize;
+                                while !params.at(&cx, at).eq(&cx, name) {
+                                    at = at + 1usize;
+                                }
+                                let param = match written.args.args.at(&cx, at) {
+                                    Name(n) => if n.args.is_empty(&cx) && n.path.len(&cx) == 1usize {
+                                        match self.r.refs.get(&cx, n.id) {
+                                            Some(r) => match r {
+                                                Param(p) => Option::Some.(p),
+                                                _ => Option::None,
+                                            },
+                                            None => Option::None,
+                                        }
+                                    } else {
+                                        Option::None
+                                    },
+                                    _ => Option::None,
+                                };
+                                match param {
+                                    Some(p) => { names.insert(&mut cx, p); },
+                                    None => return sig_error(f"premise {d.name} requires Copy[{name}]: its argument for {name} must be a bare, in-scope type parameter".write(&cx, Buffer!::new()).save(&mut cx), written.pos),
+                                }
+                                c = c + 1usize;
+                            }
+                        }
+                    },
+                    None => (),
+                };
             }
             i = i + 1usize;
         }
         Result::Ok.(names)
     }
 
-    // The premise whose trait's path, written at `pos`, has the arguments `args`.
-    fn premise(self, &mut cx: Domain!['k], args: S::TypeArgs['k], scope: Scope['k], pos: Pos) -> Result[Premise['k], SigError['k]] {
+    // The parameters of the named premise `decl` that it requires Copy of, directly or through the
+    // named premises it uses, in the order its forall lists them.
+    fn premise_copies(self, &mut cx: Domain!['k], decl: Decl['k]) -> Result[ArenaVec[Str['k], 'k], SigError['k]] {
+        match self.copies.get(&cx, decl.id) {
+            Some(c) => return Result::Ok.(c),
+            None => (),
+        }
+        let node = premise_node(&cx, decl);
+        let names = self.copied(&mut cx, node.premises)?;
+        let params = match node.quantifier {
+            Some(f) => all_params(&mut cx, f),
+            None => ArenaVec::new(&mut cx),
+        };
+        let out: ArenaVec[Str['k], 'k] = ArenaVec::new(&mut cx);
+        let mut i = 0usize;
+        while i < params.len(&cx) {
+            if names.contains(&cx, params.at(&cx, i)) {
+                out.push(&mut cx, params.at(&cx, i));
+            }
+            i = i + 1usize;
+        }
+        self.copies.insert(&mut cx, decl.id, out);
+        Result::Ok.(out)
+    }
+
+    // The core premises of the premise whose path, written at `pos`, has the arguments `args`: one
+    // for a trait, those a named premise stands for.
+    fn core_premises(self, &mut cx: Domain!['k], args: S::TypeArgs['k], scope: Scope['k], pos: Pos) -> Result[ArenaVec[Premise['k], 'k], SigError['k]] {
         let r = match self.r.refs.get(&cx, args.id) {
             Some(r) => r,
             None => fail(Buffer!::new().put("internal error: an unresolved premise")),
@@ -822,7 +962,7 @@ impl Signatures['k] {
         };
         let actual = self.type_list(&mut cx, args.args, scope)?;
         match builtin {
-            Some(name) => { return Result::Ok.(Premise.{ trait_name: name, args: actual }); },
+            Some(name) => { return Result::Ok.(ArenaVec::one(&mut cx, Premise.{ trait_name: name, args: actual })); },
             None => (),
         };
         let decl = match r {
@@ -830,7 +970,39 @@ impl Signatures['k] {
             _ => fail(Buffer!::new().put("internal error: a premise that names no trait")),
         };
         let unit = self.check_arguments(&mut cx, decl, actual, scope, pos)?;
-        Result::Ok.(Premise.{ trait_name: self.name(&mut cx, decl), args: actual })
+        let outputs = match named_quantifier(decl.node) {
+            Some(f) => f.determined.len(&cx),
+            None => 0usize,
+        };
+        if args.determined != outputs {
+            return sig_error(Buffer!::new().write(&cx, decl.kind).put(" ").write(&cx, decl.name).put(" takes ").put(counted(outputs, "argument")).put(" after ->, got ").put(args.determined).save(&mut cx), pos);
+        }
+        if decl.kind.is(&cx, "premise") {
+            let declared = self.expansion(&mut cx, decl)?;
+            let sub: ArenaMap[Str['k], Type['k], 'k] = ArenaMap::new(&mut cx);
+            let mut i = 0usize;
+            while i < declared.params.len(&cx) {
+                sub.insert(&mut cx, declared.params.at(&cx, i).name, actual.at(&cx, i));
+                i = i + 1usize;
+            }
+            let out: ArenaVec[Premise['k], 'k] = ArenaVec::new(&mut cx);
+            i = 0usize;
+            while i < declared.premises.len(&cx) {
+                let required = declared.premises.at(&cx, i);
+                let substituted: ArenaVec[Type['k], 'k] = ArenaVec::new(&mut cx);
+                let mut a = 0usize;
+                while a < required.args.len(&cx) {
+                    substituted.push(&mut cx, subst(&mut cx, required.args.at(&cx, a), sub, self.counter));
+                    a = a + 1usize;
+                }
+                out.push(&mut cx, Premise.{ trait_name: required.trait_name, args: substituted });
+                i = i + 1usize;
+            }
+            return Result::Ok.(out);
+        }
+        let name = self.name(&mut cx, decl);
+        self.outputs.insert(&mut cx, name, outputs);
+        Result::Ok.(ArenaVec::one(&mut cx, Premise.{ trait_name: name, args: actual }))
     }
 
     // The type arguments `args` of `decl`, written at `pos`.
@@ -1062,6 +1234,207 @@ impl Signatures['k] {
             Op(_o, _a, _t) => sig_error_static(&cx, "an array length cannot use arithmetic on usize or isize"),
             _ => sig_error_static(&cx, "an array length is an integer constant"),
         }
+    }
+
+    // ---- named premises
+    // Every named premise, each after the named premises it names. One that refers to itself,
+    // directly or through others, is reported, and left out with every named premise that names it.
+    fn premise_decls_in_order(self, &mut cx: Domain!['k]) -> ArenaVec[Decl['k], 'k] {
+        let order: ArenaVec[Decl['k], 'k] = ArenaVec::new(&mut cx);
+        let done: ArenaMap[u32, bool, 'k] = ArenaMap::new(&mut cx);
+        let stack: ArenaVec[Decl['k], 'k] = ArenaVec::new(&mut cx);
+        let scopes = self.r.scopes.values(&mut cx);
+        let mut i = 0usize;
+        while i < scopes.len(&cx) {
+            let decls = scopes.at(&cx, i).decls.values(&mut cx);
+            let mut k = 0usize;
+            while k < decls.len(&cx) {
+                if decls.at(&cx, k).kind.is(&cx, "premise") {
+                    let fine = self.visit_premise_decl(&mut cx, decls.at(&cx, k), order, done, stack);
+                }
+                k = k + 1usize;
+            }
+            i = i + 1usize;
+        }
+        order
+    }
+
+    // Whether `decl` and every named premise it names expand, with no cycle; `stack` holds the
+    // named premises whose visit is under way.
+    fn visit_premise_decl(self, &mut cx: Domain!['k], decl: Decl['k], order: ArenaVec[Decl['k], 'k], done: ArenaMap[u32, bool, 'k], stack: ArenaVec[Decl['k], 'k]) -> bool {
+        match done.get(&cx, decl.id) {
+            Some(fine) => return fine,
+            None => (),
+        }
+        let node = premise_node(&cx, decl);
+        let mut at = 0usize;
+        while at < stack.len(&cx) {
+            if stack.at(&cx, at).id == decl.id {
+                let mut message = Buffer!::new().put("premise ").write(&cx, decl.name).put(" refers to itself");
+                let mut k = at + 1usize;
+                while k < stack.len(&cx) {
+                    message = message.put(if k == at + 1usize { " through " } else { ", " }).write(&cx, stack.at(&cx, k).name);
+                    k = k + 1usize;
+                }
+                self.r.locate(&mut cx, decl.home, node.pos);
+                self.r.report(&mut cx, message, node.pos);
+                self.r.unlocate(&mut cx);
+                return false;
+            }
+            at = at + 1usize;
+        }
+        stack.push(&mut cx, decl);
+        let named = self.premise_decls_named(&mut cx, node);
+        let mut fine = true;
+        let mut i = 0usize;
+        while i < named.len(&cx) {
+            fine = self.visit_premise_decl(&mut cx, named.at(&cx, i), order, done, stack) && fine;
+            i = i + 1usize;
+        }
+        let top = stack.pop(&mut cx);
+        done.insert(&mut cx, decl.id, fine);
+        if fine {
+            order.push(&mut cx, decl);
+        }
+        fine
+    }
+
+    // The named premises that `declared`'s premises name, in the order they are written.
+    fn premise_decls_named(self, &mut cx: Domain!['k], declared: S::PremiseDecl['k]) -> ArenaVec[Decl['k], 'k] {
+        let out: ArenaVec[Decl['k], 'k] = ArenaVec::new(&mut cx);
+        let mut i = 0usize;
+        while i < declared.premises.len(&cx) {
+            match self.r.refs.get(&cx, declared.premises.at(&cx, i).args.id) {
+                Some(r) => match r {
+                    Decl(d) => if d.kind.is(&cx, "premise") {
+                        out.push(&mut cx, d);
+                    },
+                    _ => (),
+                },
+                None => (),
+            }
+            i = i + 1usize;
+        }
+        out
+    }
+
+    // The parameters of the named premise `decl` and the premises it stands for. Its forall lists
+    // only parameters, its premises name no Copy and use each parameter, and they determine its
+    // outputs from its inputs.
+    fn expansion(self, &mut cx: Domain!['k], decl: Decl['k]) -> Result[PremiseExpansion['k], SigError['k]] {
+        match self.expansions.get(&cx, decl.id) {
+            Some(b) => return Result::Ok.(b),
+            None => (),
+        }
+        let node = premise_node(&cx, decl);
+        let f = match node.quantifier {
+            Some(f) => f,
+            None => return sig_error(f"premise {decl.name} needs a forall naming its parameters".write(&cx, Buffer!::new()).save(&mut cx), node.pos),
+        };
+        if !f.premises.is_empty(&cx) {
+            return sig_error(f"premise {decl.name} lists its premises after =, not in a where clause".write(&cx, Buffer!::new()).save(&mut cx), node.pos);
+        }
+        let copies = self.premise_copies(&mut cx, decl)?;
+        let declaring = self.declaring.copy(&cx);
+        self.declaring.set(&mut cx, Option::Some.(decl));
+        let translated = self.expand_premise_decl(&mut cx, node, copies);
+        self.declaring.set(&mut cx, declaring);
+        let (params, premises) = translated?;
+        let names: ArenaSet[Str['k], 'k] = ArenaSet::new(&mut cx);
+        let mut i = 0usize;
+        while i < params.len(&cx) {
+            names.insert(&mut cx, params.at(&cx, i).name);
+            i = i + 1usize;
+        }
+        let used: ArenaSet[Str['k], 'k] = ArenaSet::new(&mut cx);
+        used.insert_all(&mut cx, copies);
+        i = 0usize;
+        while i < premises.len(&cx) {
+            let args = premises.at(&cx, i).args;
+            let mut a = 0usize;
+            while a < args.len(&cx) {
+                used.insert_all(&mut cx, free_names(&mut cx, args.at(&cx, a)).intersection(&mut cx, names).keys(&mut cx));
+                a = a + 1usize;
+            }
+            i = i + 1usize;
+        }
+        i = 0usize;
+        while i < params.len(&cx) {
+            let p = params.at(&cx, i);
+            if !used.contains(&cx, p.name) {
+                let written = spelled(&mut cx, p);
+                return sig_error(f"premise {decl.name} does not use its parameter {written}".write(&cx, Buffer!::new()).save(&mut cx), node.pos);
+            }
+            i = i + 1usize;
+        }
+        // An output is determined when it is an output of a premise whose inputs are determined.
+        let inputs = f.params.len(&cx);
+        let known: ArenaSet[Str['k], 'k] = ArenaSet::new(&mut cx);
+        i = 0usize;
+        while i < inputs {
+            known.insert(&mut cx, params.at(&cx, i).name);
+            i = i + 1usize;
+        }
+        let mut changed = true;
+        while changed {
+            changed = false;
+            let mut j = 0usize;
+            while j < premises.len(&cx) {
+                let required = premises.at(&cx, j);
+                let given = required.args.len(&cx) - self.outputs.get_or(&cx, required.trait_name, 0usize);
+                let mut ready = true;
+                let mut a = 0usize;
+                while a < given {
+                    ready = ready && free_names(&mut cx, required.args.at(&cx, a)).intersection(&mut cx, names).is_subset(&cx, known);
+                    a = a + 1usize;
+                }
+                if ready {
+                    while a < required.args.len(&cx) {
+                        let found = free_names(&mut cx, required.args.at(&cx, a)).intersection(&mut cx, names).keys(&mut cx);
+                        let mut n = 0usize;
+                        while n < found.len(&cx) {
+                            if known.insert(&mut cx, found.at(&cx, n)) {
+                                changed = true;
+                            }
+                            n = n + 1usize;
+                        }
+                        a = a + 1usize;
+                    }
+                }
+                j = j + 1usize;
+            }
+        }
+        i = inputs;
+        while i < params.len(&cx) {
+            let p = params.at(&cx, i);
+            if !known.contains(&cx, p.name) {
+                let written = spelled(&mut cx, p);
+                return sig_error(f"premise {decl.name} does not determine its output {written} from its inputs".write(&cx, Buffer!::new()).save(&mut cx), node.pos);
+            }
+            i = i + 1usize;
+        }
+        let declared = PremiseExpansion.{ params, premises };
+        self.expansions.insert(&mut cx, decl.id, declared);
+        Result::Ok.(declared)
+    }
+
+    fn expand_premise_decl(self, &mut cx: Domain!['k], node: S::PremiseDecl['k], copies: ArenaVec[Str['k], 'k]) -> Result[(ArenaVec[Param['k], 'k], ArenaVec[Premise['k], 'k]), SigError['k]] {
+        let (params, _premises, scope) = self.quantifier(&mut cx, node.quantifier, new_scope(&mut cx))?;
+        let mut i = 0usize;
+        while i < copies.len(&cx) {
+            scope.kinds.insert(&mut cx, copies.at(&cx, i), Kind::Copy);
+            i = i + 1usize;
+        }
+        let premises: ArenaVec[Premise['k], 'k] = ArenaVec::new(&mut cx);
+        i = 0usize;
+        while i < node.premises.len(&cx) {
+            let written = node.premises.at(&cx, i);
+            if !is_copy_trait(&cx, written.trait_path) {
+                premises.append(&mut cx, self.core_premises(&mut cx, written.args, scope, written.pos)?);
+            }
+            i = i + 1usize;
+        }
+        Result::Ok.((params, premises))
     }
 
     // ---- type aliases

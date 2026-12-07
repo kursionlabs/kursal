@@ -64,6 +64,15 @@ VISIBILITY_ERRORS = (
 CONTEXT = "use std::arena::Domain!;\nuse std::buffer::Buffer!;\nuse std::str::Str;\n"
 
 INFERENCES = (
+    # A named premise stands for its premises, a nested one's too: a call through one of its traits, an
+    # output determined through it, Copy from it, and a blanket impl bounded by one, called where its traits
+    # are visible.
+    "forall Self -> T. trait Clock { fn now(self: Self) -> T; }\nforall Self. trait Measure { fn ticks(self: Self) -> u32; }\n"
+    "forall R -> T. premise Timed = Clock[R -> T], Measure[T];\nforall R -> T. premise Runtime = Timed[R -> T], Copy[R];\n"
+    "instance Clock[u32, u8] { fn now(self: u32) -> u8 { 1u8 } }\ninstance Measure[u8] { fn ticks(self: u8) -> u32 { 2u32 } }\n"
+    "forall R, T where Runtime[R -> T]. fn serve(r: R) -> u32 { r.now().ticks() + r.now().ticks() }\n"
+    "forall R, T where Timed[R -> T]. impl R { fn total(self) -> u32 { self.now().ticks() } }\n"
+    "fn g() -> u32 { serve(3u32) + 4u32.total() }\n",
     # Shared lends: any binding is lent `&`, a Copy place may be lent twice, and a match may lend `&`.
     "exposed struct C { n: u32 }\nimpl C { fn get(&self) -> u32 { self.n } }\n"
     "fn peek(&c: C) -> u32 { c.n }\nfn twice(&a: u32, &b: u32) -> u32 { a + b }\n"

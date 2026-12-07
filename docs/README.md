@@ -55,11 +55,14 @@ Ordinary `//` comments stay in source and are omitted from the site.
   mention it.
 - **Trait pages.** Each trait has a page with its definition, its methods, and
   its implementors: every instance of it in every documented package.
+- **Premise pages.** Each named premise has a page with its declaration, the
+  traits and premises it stands for linked; the module's page lists it with
+  the traits.
 - **Blanket methods.** The methods of an `impl` over a type parameter
   (`impl I` under a premise) are listed in full on their module's page.
 - **Signatures** are highlighted with the classes of Krayon's highlighter
   (`tok-keyword`, `tok-type`, `tok-string`, `tok-number`, `tok-comment`), and
-  each type and trait they name is a link to its page. The resolver decides
+  each type, trait and premise they name is a link to its page. The resolver decides
   what a name means, through the module's imports; a type parameter, a
   primitive or a builtin has no page and is not linked.
 - **Source.** Each source file has a page, its lines numbered and anchored,
@@ -96,7 +99,7 @@ The search index lists each item once, at the path the documented package
 |---|---|
 | package root module | `/std/` |
 | module | `/std/io/`, `/std/cmp/` |
-| type, trait | `/std/io/struct.File~.html`, `/std/option/enum.Option.html`, `/std/str/struct.Str.html`, `/std/cmp/trait.Ord.html` |
+| type, trait, premise | `/std/io/struct.File~.html`, `/std/option/enum.Option.html`, `/std/str/struct.Str.html`, `/std/cmp/trait.Ord.html`, `/app/premise.Runtime.html` |
 | primitive or builtin type | `/core/num/primitive.u8.html`, `/core/ptr/builtin.NonNull.html` |
 | source file | `/src/core/cmp.kur.html#L44` |
 
@@ -136,7 +139,7 @@ against names, or against paths when it contains `::` (`io::print`,
 exact match first, then names or paths the query starts, each written in the
 query's case before any other case; then path segments it starts, then names
 and paths containing it, then paths and summaries containing every word.
-Within a tier, types and traits come before functions, methods, modules,
+Within a tier, types, traits and premises come before functions, methods, modules,
 constants and instances, then shorter paths first: `Buffer` lists `Buffer!`,
 then the module `buffer`. Press `/` to focus the box, the arrow keys to choose a
 result, Enter to open it and Escape to close the list.

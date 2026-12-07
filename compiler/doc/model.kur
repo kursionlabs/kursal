@@ -467,11 +467,11 @@ fn shorter(&cx: Domain!['k], a: Loc['k], b: Loc['k]) -> bool {
     }
 }
 
-// The kind of declaration a type or trait page documents, as its file name starts: `struct`,
-// `enum`, `tuple`, `type` (a type alias) or `trait`; empty for any other declaration.
+// The kind of declaration a type, trait or premise page documents, as its file name starts: `struct`,
+// `enum`, `tuple`, `type` (a type alias), `trait` or `premise`; empty for any other declaration.
 forall 'k.
 fn page_kind(&cx: Domain!['k], d: Decl['k]) -> Str['k] {
-    if d.kind.is(&cx, "struct") || d.kind.is(&cx, "enum") || d.kind.is(&cx, "tuple") || d.kind.is(&cx, "trait") { d.kind }
+    if d.kind.is(&cx, "struct") || d.kind.is(&cx, "enum") || d.kind.is(&cx, "tuple") || d.kind.is(&cx, "trait") || d.kind.is(&cx, "premise") { d.kind }
     else if d.kind.is(&cx, "alias") { lit(&cx, "type") }
     else { lit(&cx, "") }
 }
@@ -552,22 +552,26 @@ fn mention_slots(&mut cx: Domain!['k], g: Gen['k], out: ArenaVec[Mention['k], 'k
 forall 'k.
 fn mention_forall(&mut cx: Domain!['k], g: Gen['k], out: ArenaVec[Mention['k], 'k], q: Option[S::Forall['k]]) {
     match q {
-        Some(f) => {
-            let mut i = 0usize;
-            while i < f.premises.len(&cx) {
-                let premise = f.premises.at(&cx, i);
-                match named(&cx, g.r, premise.args.id) {
-                    Some(found) => match found {
-                        Decl(d) => out.push(&mut cx, Mention.{ pos: premise.pos, path: premise.trait_path, decl: d }),
-                        _ => (),
-                    },
-                    None => (),
-                }
-                mention_types(&mut cx, g, out, premise.args.args);
-                i = i + 1usize;
-            }
-        },
+        Some(f) => mention_premises(&mut cx, g, out, f.premises),
         None => (),
+    }
+}
+
+// The traits and named premises of written premises, and the types in their arguments.
+forall 'k.
+fn mention_premises(&mut cx: Domain!['k], g: Gen['k], out: ArenaVec[Mention['k], 'k], premises: ArenaVec[S::Premise['k], 'k]) {
+    let mut i = 0usize;
+    while i < premises.len(&cx) {
+        let written = premises.at(&cx, i);
+        match named(&cx, g.r, written.args.id) {
+            Some(found) => match found {
+                Decl(d) => out.push(&mut cx, Mention.{ pos: written.pos, path: written.trait_path, decl: d }),
+                _ => (),
+            },
+            None => (),
+        }
+        mention_types(&mut cx, g, out, written.args.args);
+        i = i + 1usize;
     }
 }
 
@@ -617,6 +621,10 @@ fn mentions(&mut cx: Domain!['k], g: Gen['k], it: S::Item['k]) -> ArenaVec[Menti
                 mention_types(&mut cx, g, out, d.variants.at(&cx, i).payload);
                 i = i + 1usize;
             }
+        },
+        NamedPremise(d) => {
+            mention_forall(&mut cx, g, out, d.quantifier);
+            mention_premises(&mut cx, g, out, d.premises);
         },
         Trait(d) => {
             mention_forall(&mut cx, g, out, d.quantifier);

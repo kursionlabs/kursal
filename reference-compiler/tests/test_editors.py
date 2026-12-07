@@ -48,6 +48,8 @@ ACCEPTED = (
     "fn f() -> f64 { 1_000.5f64 + 0x_ff as f64 + 0b1010u8 as f64 + 2f32 as f64 }",
     "use a::{B!, C! as D!}; fn f(x: B!) -> bool { let y = D!::new(); let z = B!.{ x }; a!=b && !c && a != b }",
     "fn f(self, g: fn(closure() -> u32) -> u32) -> u32 { let mut self = self; let (self, x) = y; return x; }",
+    "forall R -> T, 'k. premise Runtime = Clock[R -> T], a::Mint[R -> 'k], Sized[R], Copy[R];"
+    " forall R, T, 'k where Runtime[R -> T, 'k]. fn f(r: R) {}",
     "forall 'k. type Bytes = Slice[u8, 'k]; type Held! = (L!, u8); exposed type P = u32; impl Bytes['static] {}",
     "fn f(&mut cx: C, s: Str['k]) -> Buffer! { f\"{s}: {1u32}\".write(&cx, Buffer!::new()) }",
     "fn f() -> u32 { g(&x, &x.f, &(p.0).1, &x.m(), &7u32, &\"text\", &(h(x)), &(a + 1u32), &(&x.m())) }",
@@ -59,7 +61,8 @@ ACCEPTED = (
 # that begins with the reserved word `module`, a trait method with a body, a function without one, a
 # `forall` before a `use`, a `const`, a trait's method or an instance's, a `self` parameter after the
 # first, a closure type with no environment outside a parameter, a `return` as a block's tail, a type
-# alias without `=` or `;` or with brackets after its name, and a keyword used as a name.
+# alias without `=` or `;` or with brackets after its name, a named premise without `;` or with a
+# premise that has no arguments, and a keyword used as a name.
 REJECTED = (
     "fn f(x: (u32, u8)) { let p = (foreach f of x { f }); }",
     "forall T. #[inline(never)] fn f(x: T) {}",
@@ -91,6 +94,9 @@ REJECTED = (
     "type P: u32;",
     "type P = u32",
     "forall T. type P[T] = (T, T);",
+    "fn f() { let premise = 1u32; }",
+    "forall R. premise P = Tr[R]",
+    "forall R. premise P = Tr;",
 )
 
 READABLE_PACKAGES = ("shapes", "option_result", "skolems", "mint_join", "generic_capabilities", "iter_combinators")

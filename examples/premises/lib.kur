@@ -1,0 +1,87 @@
+// A named premise names a list of trait premises once, so that each
+// function over a runtime writes one premise instead of all of them. The
+// front end puts the named premise's premises in its place: what is checked is
+// exactly what the `where` would say written out.
+
+// What a runtime is made of: a clock whose readings have their own type,
+// a measure of those readings, and a name.
+forall Self -> T.
+trait Clock {
+    fn now(self: Self) -> T;
+}
+
+forall Self.
+trait Measure {
+    fn ticks(self: Self) -> u32;
+}
+
+forall Self.
+trait Named {
+    fn id(self: Self) -> u32;
+}
+
+// The input `R` determines the output `T` through `Clock[R -> T]`.
+forall R -> T.
+premise Timed = Clock[R -> T], Measure[T];
+
+// A named premise may use another, and the built-in premises: a runtime is a
+// small value passed around freely, of a known size.
+forall R -> T.
+premise Runtime = Named[R], Timed[R -> T], Copy[R], Sized[R];
+
+exposed struct Fast {
+    id: u32,
+}
+
+exposed struct Slow {
+    id: u32,
+    start: u8,
+}
+
+instance Named[Fast] {
+    fn id(self: Fast) -> u32 {
+        self.id
+    }
+}
+
+instance Clock[Fast, u32] {
+    fn now(self: Fast) -> u32 {
+        self.id + 1u32
+    }
+}
+
+instance Measure[u32] {
+    fn ticks(self: u32) -> u32 {
+        self * 2u32
+    }
+}
+
+instance Named[Slow] {
+    fn id(self: Slow) -> u32 {
+        self.id
+    }
+}
+
+instance Clock[Slow, u8] {
+    fn now(self: Slow) -> u8 {
+        self.start + 3u8
+    }
+}
+
+instance Measure[u8] {
+    fn ticks(self: u8) -> u32 {
+        self as u32
+    }
+}
+
+// Checked once, with `R` and `T` abstract: `r` is used twice, which only
+// the `Copy` in the named premise allows.
+forall R, T where Runtime[R -> T].
+fn serve(r: R) -> u32 {
+    r.id() + r.now().ticks() + r.now().ticks()
+}
+
+// Fast: 3 + 4 * 2 + 4 * 2 = 19. Slow: 10 + 7 + 7 = 24.
+fn main() -> i32 {
+    (serve(Fast.{ id: 3u32 }) + serve(Slow.{ id: 10u32, start: 4u8 })) as i32
+}

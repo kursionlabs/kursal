@@ -931,6 +931,13 @@ impl Infer['k] {
             Some(f) => f.premises,
             None => return bounds,
         };
+        self.bounding(&mut cx, premises, param, bounds);
+        bounds
+    }
+
+    // The traits of `premises` whose first argument is the type parameter `param`, added to `out`; a
+    // named premise's are those of its own premises on its first parameter.
+    fn bounding(self, &mut cx: Domain!['k], premises: ArenaVec[S::Premise['k], 'k], param: Str['k], out: ArenaVec[Decl['k], 'k]) {
         let mut i = 0usize;
         while i < premises.len(&cx) {
             let args = premises.at(&cx, i).args;
@@ -945,7 +952,17 @@ impl Infer['k] {
             if bounding {
                 let unit = match self.r.refs.get(&cx, args.id) {
                     Some(r) => match r {
-                        Decl(d) => bounds.push(&mut cx, d),
+                        Decl(d) => if !d.kind.is(&cx, "premise") {
+                            out.push(&mut cx, d);
+                        } else {
+                            match d.node {
+                                NamedPremise(b) => match b.quantifier {
+                                    Some(f) => self.bounding(&mut cx, b.premises, f.params.at(&cx, 0usize), out),
+                                    None => (),
+                                },
+                                _ => (),
+                            }
+                        },
                         _ => (),
                     },
                     None => (),
@@ -953,7 +970,6 @@ impl Infer['k] {
             }
             i = i + 1usize;
         }
-        bounds
     }
 }
 
@@ -1563,8 +1579,8 @@ impl Body['k] {
         }
         i = 0usize;
         while i < inst.premises.len(&cx) {
-            let premise = inst.premises.at(&cx, i);
-            self.require(&mut cx, premise.trait_name, self.subst_all(&mut cx, premise.args, sub), pos);
+            let required = inst.premises.at(&cx, i);
+            self.require(&mut cx, required.trait_name, self.subst_all(&mut cx, required.args, sub), pos);
             i = i + 1usize;
         }
     }
@@ -3489,8 +3505,8 @@ impl Body['k] {
         self.require_parameter_kinds(&mut cx, sig.params, sub, pos);
         let mut i = 0usize;
         while i < sig.premises.len(&cx) {
-            let premise = sig.premises.at(&cx, i);
-            self.require(&mut cx, premise.trait_name, self.subst_all(&mut cx, premise.args, sub), pos);
+            let required = sig.premises.at(&cx, i);
+            self.require(&mut cx, required.trait_name, self.subst_all(&mut cx, required.args, sub), pos);
             i = i + 1usize;
         }
     }

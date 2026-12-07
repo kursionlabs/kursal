@@ -53,7 +53,7 @@ class ResolveError(KursError):
 
 @dataclass(eq=False)
 class Decl:
-    kind: str              # struct enum tuple alias fn extern trait const method
+    kind: str              # struct enum tuple alias premise fn extern trait const method
     module: ModuleId
     name: str              # a method's name is `Target::method`
     node: NamedItem
@@ -90,7 +90,8 @@ class Scope:
     items: list[S.Item] = field(default_factory=list)
 
 
-type NamedItem = S.Struct | S.EnumDecl | S.TupleDecl | S.TypeAlias | S.Fn | S.Extern | S.TraitDecl | S.Const
+type NamedItem = (S.Struct | S.EnumDecl | S.TupleDecl | S.TypeAlias | S.PremiseDecl | S.Fn | S.Extern | S.TraitDecl
+                  | S.Const)
 type Target = Decl | ModuleId | S.VariantRef | S.TraitMethodRef | S.BuiltinRef
 type LookupKey = (
     tuple[Literal["path"], ModuleId, S.NamePath]
@@ -300,16 +301,16 @@ class Resolver:
 
     def collect(self, module: ModuleId, items: list[S.Item]) -> None:
         scope = self.scopes[module] = Scope(module, items=items)
-        kinds = {S.Struct: "struct", S.EnumDecl: "enum", S.TupleDecl: "tuple", S.TypeAlias: "alias", S.Fn: "fn",
-                 S.Extern: "extern", S.TraitDecl: "trait", S.Const: "const"}
+        kinds = {S.Struct: "struct", S.EnumDecl: "enum", S.TupleDecl: "tuple", S.TypeAlias: "alias",
+                 S.PremiseDecl: "premise", S.Fn: "fn", S.Extern: "extern", S.TraitDecl: "trait", S.Const: "const"}
         for item in items:
             match item:
                 case S.Use():
                     self.use(scope, (), item.tree, item.export)
                 case S.InstanceDecl():
                     self.instances.append((module, item))
-                case S.Struct() | S.EnumDecl() | S.TupleDecl() | S.TypeAlias() | S.Fn() | S.Extern() | S.TraitDecl() \
-                        | S.Const():
+                case S.Struct() | S.EnumDecl() | S.TupleDecl() | S.TypeAlias() | S.PremiseDecl() | S.Fn() | S.Extern() \
+                        | S.TraitDecl() | S.Const():
                     with self.reporting(module, item.pos):
                         self.declare(scope, Decl(kinds[type(item)], module, item.name, item))
 
@@ -367,6 +368,8 @@ class Resolver:
                 owner = None  # a blanket impl: its methods are found by method calls only
             else:
                 owner = self.impl_owner(scope.module, target)
+                if isinstance(owner, Decl) and owner.kind == "premise":
+                    continue  # reported where names are resolved
                 if isinstance(owner, Decl) and owner.kind == "alias":
                     try:
                         owner = self.aliased(owner)
@@ -668,6 +671,8 @@ class Resolver:
         """`Owner::name`: an enum variant, or a method or const attached to `Owner`."""
         if owner.kind == "alias":
             fail(alias_names_a_type(owner))
+        if owner.kind == "premise":
+            fail(premise_misplaced(owner))
         if isinstance(owner.node, S.EnumDecl) and name in (v for v, _ in owner.node.variants):
             return ("variant", owner, name)
         if isinstance(owner.node, S.TraitDecl) and name in (m.name for m in owner.node.methods):
@@ -691,6 +696,16 @@ class Resolver:
 def alias_names_a_type(alias: Decl) -> str:
     """The error for a type alias written where a value, a constructor or a namespace belongs."""
     return f"{alias.name} is a type alias; it stands only where a type is written"
+
+
+def premise_misplaced(declared: Decl) -> str:
+    """The error for a named premise written where a type, a value or a namespace belongs."""
+    return f"{declared.name} is a premise; it stands only where a premise is written"
+
+
+def premise_implemented(declared: Decl) -> str:
+    """The error for an impl or an instance of a named premise."""
+    return f"premise {declared.name} cannot be implemented; implement each of its traits"
 
 
 def respelling(name: str) -> str:
@@ -732,13 +747,28 @@ class Names:
         return frozenset(p for p in (forall.params + forall.determined if forall else ()) if not p.startswith("'"))
 
     def premises(self, forall: Optional[S.Forall], types: Set[str]) -> None:
-        for trait, args in (forall.premises if forall else ()):
+        self.premise_list(forall.premises if forall else (), types)
+
+    def premise_list(self, premises: Sequence[tuple[S.NamePath, S.TypeArgs]], types: Set[str]) -> None:
+        """Each premise names a builtin trait, a trait or a named premise."""
+        for trait, args in premises:
             with self.reporting():
                 trait_ref: S.DeclRef | tuple[Literal["builtin"], str] = (
-                    ("builtin", trait[0]) if len(trait) == 1 and trait[0] in BUILTIN_TRAITS else self.decl(trait, "trait", args.pos))
+                    ("builtin", trait[0]) if len(trait) == 1 and trait[0] in BUILTIN_TRAITS else self.decl(trait, "where", args.pos))
                 args.ref = trait_ref
             for a in args.args:
                 self.type(a, types)
+
+    def implemented(self, ty: S.Type, types: Set[str]) -> None:
+        """The head `ty` of an impl or an instance names no named premise, which is never implemented."""
+        if not isinstance(ty, S.TName) or len(ty.path) == 1 and ty.path[0] in types:
+            return
+        try:
+            target = self.r.lookup(self.module, ty.path)
+        except ResolveError:
+            return
+        if isinstance(target, Decl) and target.kind == "premise":
+            fail(premise_implemented(target), ty.pos)
 
     def item(self, item: S.Item, types: Set[str]) -> None:
         if isinstance(item, S.Use):
@@ -771,8 +801,12 @@ class Names:
                 self.expr(value, types, frozenset())
             case S.TypeAlias(body=body):
                 self.type(body, types)
+            case S.PremiseDecl(premises=premises):
+                self.premise_list(premises, types)
             case S.Impl(type=ty, items=members):
-                self.type(ty, types)
+                with self.reporting():
+                    self.implemented(ty, types)
+                    self.type(ty, types)
                 for member in members:
                     self.item(member, types)
             case S.TraitDecl(methods=methods, forall=forall):
@@ -780,7 +814,9 @@ class Names:
                 for m in methods:
                     self.fn(m, trait_types)
             case S.InstanceDecl(type=ty, methods=methods):
-                self.type(ty, types, trait=True)
+                with self.reporting():
+                    self.implemented(ty, types)
+                    self.type(ty, types, trait=True)
                 for m in methods:
                     self.item(m, types)
 
@@ -819,6 +855,12 @@ class Names:
         target = self.r.lookup(self.module, path, pos)
         if isinstance(target, Decl) and target.kind == "alias" and kind not in (None, "alias"):
             fail(alias_names_a_type(target), pos)
+        if isinstance(target, Decl) and target.kind == "premise" and kind != "where":
+            fail(premise_misplaced(target), pos)
+        if kind == "where":
+            if not isinstance(target, Decl) or target.kind not in ("trait", "premise"):
+                fail(f"{'::'.join(path)} is not a trait", pos)
+            return ("decl", target)
         if not isinstance(target, Decl) or kind and target.kind != kind:
             fail(f"{'::'.join(path)} is not a {kind or 'declaration'}", pos)
         return ("decl", target)
@@ -1022,6 +1064,8 @@ class Names:
                     fail(f"{'::'.join(names)} is a module, not a value", expr.pos)
                 if isinstance(target, Decl) and target.kind == "alias":
                     fail(alias_names_a_type(target), expr.pos)
+                if isinstance(target, Decl) and target.kind == "premise":
+                    fail(premise_misplaced(target), expr.pos)
                 expr.ref = target if isinstance(target, tuple) else ("decl", target)
 
     def construction(self, callee: S.Path, construct: bool) -> None:

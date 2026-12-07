@@ -28,6 +28,7 @@
 (tuple_declaration name: (identifier) @type)
 (enum_declaration name: (identifier) @type)
 (type_alias name: (identifier) @type)
+(premise_declaration name: (identifier) @type)
 (trait_declaration name: (identifier) @type)
 (variant_declaration name: (identifier) @constant)
 
@@ -102,6 +103,7 @@
   "tuple"
   "enum"
   "type"
+  "premise"
   "impl"
   "trait"
   "instance"

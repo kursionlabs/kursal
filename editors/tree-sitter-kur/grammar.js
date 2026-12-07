@@ -55,7 +55,7 @@ module.exports = grammar({
   // The reference parser's keywords, which are never a name; `module` is left out, as above.
   reserved: {
     global: _ => [
-      'use', 'export', 'struct', 'tuple', 'enum', 'type', 'fn', 'extern', 'impl', 'trait', 'instance', 'const',
+      'use', 'export', 'struct', 'tuple', 'enum', 'type', 'premise', 'fn', 'extern', 'impl', 'trait', 'instance', 'const',
       'forall', 'where', 'as', 'exposed', 'unsafe', 'closure', 'exists', 'foreach', 'of', 'in', 'for',
       'while', 'if', 'else', 'match', 'let', 'mut', 'return', 'pack', 'true', 'false', 'self', '_',
     ],
@@ -80,6 +80,7 @@ module.exports = grammar({
       $.tuple_declaration,
       $.enum_declaration,
       $.type_alias,
+      $.premise_declaration,
       $.function_declaration,
       $.extern_function,
       $.impl_block,
@@ -161,6 +162,17 @@ module.exports = grammar({
 
     // `type Name = Type;`. An `exposed` one parses, and the compiler rejects it: an alias has no
     // representation of its own.
+    // `forall R -> T. premise Name = Trait[R -> T], Other[T];`: a name for its premises.
+    premise_declaration: $ => seq(
+      optional($.forall_clause),
+      'premise',
+      field('name', $.identifier),
+      '=',
+      $.premise,
+      repeat(seq(',', $.premise)),
+      ';',
+    ),
+
     type_alias: $ => seq(
       optional($.forall_clause),
       optional($.exposure),

@@ -256,7 +256,8 @@ class UnsafeItemTests(unittest.TestCase):
     def test_what_forall_comes_before(self):
         for src in ("forall T. use a::b;", "forall T. export a::b;", "forall T. const N: u32 = 1u32;"):
             with self.subTest(src=src), self.assertRaisesRegex(
-                    KursError, "1:11: `forall` comes before a struct, tuple, enum, type alias, function, impl, trait or instance$"):
+                    KursError, "1:11: `forall` comes before a struct, tuple, enum, type alias, premise, function, impl, trait "
+                             "or instance$"):
                 S.parse(src)
         with self.assertRaisesRegex(KursError, "1:20: in an impl, `forall` comes before a method$"):
             S.parse("impl P { forall T. const N: u32 = 1u32; }")
@@ -295,6 +296,31 @@ class UnsafeItemTests(unittest.TestCase):
             with self.subTest(src=src), self.assertRaisesRegex(KursError, message + "$"):
                 S.parse(src)
         rejected(self, "forall T. #[inline(never)] fn f(x: T) {}")
+
+    def test_premise_declarations(self):
+        """`premise Name = Premise, ...;`, after a `forall` whose `->` splits inputs from outputs; each premise is
+        written as in a `where`, a named premise's use too. `premise` is a keyword."""
+        declared, nested, use = S.parse(
+            "forall R -> T, 'k. premise Runtime = Clock[R -> T], Mint[R -> 'k], Sized[R];\n"
+            "forall R. premise Outer = Runtime[R -> u32, 'static], Copy[R];\n"
+            "forall R, T, 'k where Runtime[R -> T, 'k]. fn f(r: R) {}")
+        self.assertEqual((type(declared), declared.name, declared.forall.params, declared.forall.determined, declared.pos),
+                         (S.PremiseDecl, "Runtime", ("R",), ("T", "'k"), (1, 20)))
+        self.assertEqual(declared.name_pos, (1, 28))
+        self.assertEqual([(path, args.args, args.determined) for path, args in declared.premises], [
+            (("Clock",), (S.TName(("R",)), S.TName(("T",))), 1),
+            (("Mint",), (S.TName(("R",)), S.TBrand("'k")), 1),
+            (("Sized",), (S.TName(("R",)),), 0)])
+        self.assertEqual([path for path, _ in nested.premises], [("Runtime",), ("Copy",)])
+        self.assertEqual(nested.premises[0][1].determined, 2)
+        (path, args), = use.forall.premises
+        self.assertEqual((path, args.determined), (("Runtime",), 2))
+        rejected(self, "premise P = ;")
+        rejected(self, "forall R. premise P[R] = Tr[R];")
+        rejected(self, "forall R. premise P = Tr[R]")
+        rejected(self, "forall R. premise P = Tr;")
+        rejected(self, "fn f() { let premise = 1u32; }")
+        rejected(self, "exposed premise P = Tr[u8];")
 
     def test_type_aliases(self):
         """`type Name = Type;`, after a `forall` when generic, and `type` is a keyword. An `exposed` one parses,

@@ -87,6 +87,7 @@ and report through their exit status, 0 when every check holds.
 | `arena_tables` | an `ArenaMap` and an `ArenaSet` in insertion order, with removal and growth, and scopes as a persistent `List`, in one `Domain!` |
 | `election_tally` | a vote tally on `std::collections::hashmap` |
 | `convert_trait`, `format_trait`, `traits` | traits, including multi-parameter traits and the one behind `{expr}` interpolation |
+| `premises` | a named premise names trait premises once, with a nested named premise and `Copy` and `Sized` inside, for a function over two runtimes |
 | `format_strings` | `f"..."` strings |
 | `iter_basics`, `iter_combinators`, `iter_custom`, `iter_for_loops`, `iter_collections` | iterators, adapters, custom iterators, `for` loops and collecting |
 | `functions` (with `bad/function_value_at_two_brands.kur`) | function values, indirect calls and closures |
@@ -147,6 +148,14 @@ Ordinary errors:
 | `exposed_type_alias.kur` | a type alias is `exposed`, and it has no representation of its own |
 | `type_alias_as_namespace.kur` | a type alias names a member, where only the type it stands for does |
 | `impl_through_alias_elsewhere.kur` | an `impl` through a type alias adds methods to `Slice` outside its package |
+| `premise_unused_parameter.kur` | a named premise's premises leave out one of its parameters |
+| `premise_undetermined_output.kur` | no premise of a named premise determines one of its outputs from its inputs |
+| `premise_cycle.kur` | a named premise refers to itself through another |
+| `premise_arity.kur`, `premise_arrow.kur` | a use of a named premise gives it too few arguments, or puts its outputs before `->` |
+| `trait_arrow.kur` | a premise on a trait with outputs puts them before `->` |
+| `premise_instance.kur`, `premise_impl.kur` | an `instance` or an `impl` of a named premise, which is never implemented |
+| `premise_as_namespace.kur` | a method is called through a named premise, not through its trait |
+| `premise_copy_argument.kur` | a `Copy` in a named premise is given an argument that is not a bare type parameter |
 
 Ownership, brands and authority:
 

@@ -1714,9 +1714,7 @@ class Infer:
         impl = method.impl
         assert impl is not None and impl.forall is not None and isinstance(impl.type, S.TName)
         param = impl.type.path[0]
-        return [args.ref[1] for _, args in impl.forall.premises
-                if args.args and isinstance(args.args[0], S.TName) and args.args[0].path == (param,)
-                and args.ref is not None and args.ref[0] == "decl"]
+        return bounding(impl.forall.premises, param)
 
     def depends_on(self, package: int, target: int) -> bool:
         """`package` is `target` or depends on it, directly or through other packages."""
@@ -1752,3 +1750,19 @@ class Infer:
 
 def infer(resolver: Resolver, sigs: Signatures) -> None:
     Infer(resolver, sigs).run()
+
+
+def bounding(premises: Sequence[tuple[S.NamePath, S.TypeArgs]], param: str) -> list[Decl]:
+    """The traits of `premises` whose first argument is the type parameter `param`; a named premise's are
+    those of its own premises on its first parameter."""
+    out: list[Decl] = []
+    for _, args in premises:
+        if not (args.args and isinstance(args.args[0], S.TName) and args.args[0].path == (param,)
+                and args.ref is not None and args.ref[0] == "decl"):
+            continue
+        decl = args.ref[1]
+        if decl.kind != "premise":
+            out.append(decl)
+        elif isinstance(decl.node, S.PremiseDecl) and decl.node.forall is not None:
+            out += bounding(decl.node.premises, decl.node.forall.params[0])
+    return out
