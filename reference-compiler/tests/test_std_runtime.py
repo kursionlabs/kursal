@@ -516,6 +516,87 @@ class StdRuntimeTests(unittest.TestCase):
                 }
             }''', status=7, preexec=no_more_processes)
 
+    # ------------------------------------------------------------------ sync --
+
+    def test_a_lock_hands_its_value_to_one_holder_at_a_time(self):
+        # While the value is out, `try_lock` finds the lock held; `update` takes it around one call; a
+        # value of no size is held as any other.
+        self.expect('''
+            use std::option::Option;
+            use std::sync::Mutex;
+            fn main() -> i32 {
+                let exists 'm. (lock, owner) = Mutex::new(5u64);
+                let (five, held) = lock.lock(&owner);
+                let busy = match lock.try_lock(&owner) { Option::Some(taken) => { let (v, h) = taken; lock.unlock(v, h); 1i32 }, Option::None => 0i32 };
+                lock.unlock(five + 1u64, held);
+                let six = lock.update(&owner, |&mut v| -> u64 { v = v + 1u64; v - 1u64 });
+                let (seven, held) = match lock.try_lock(&owner) { Option::Some(taken) => taken, Option::None => (0u64, lock.lock(&owner).1) };
+                let seven = lock.dispose(owner, seven, held);
+                let exists 'n. (unit, unit_owner) = Mutex::new(());
+                let (nothing, unit_held) = unit.lock(&unit_owner);
+                let nothing = unit.dispose(unit_owner, nothing, unit_held);
+                if busy == 0i32 && six == 6u64 && seven == 7u64 { 0 } else { 1 }
+            }''')
+
+    def test_another_thread_may_release_a_held_lock(self):
+        # `Held!` is a value like any other: a thread it moves to unlocks, and the lock is free again.
+        self.expect('''
+            use std::option::{Option, Result};
+            use std::process::trap;
+            use std::sync::{Held!, Mutex};
+            use std::thread::spawn;
+            forall 'm.
+            fn release(lock: Mutex['m, u32], value: u32, held: Held!['m]) {
+                match spawn(|| -> () { lock.unlock(value + 1u32, held) }) {
+                    Result::Err(failed) => trap(),
+                    Result::Ok(t) => t.join(),
+                }
+            }
+            fn main() -> i32 {
+                let exists 'm. (lock, owner) = Mutex::new(1u32);
+                let (one, held) = lock.lock(&owner);
+                release(lock, one, held);
+                match lock.try_lock(&owner) {
+                    Option::Some(taken) => {
+                        let (two, held) = taken;
+                        let two = lock.dispose(owner, two, held);
+                        if two == 2u32 { 0 } else { 1 }
+                    },
+                    Option::None => trap(),
+                }
+            }''')
+
+    def test_a_lock_is_used_only_as_its_proofs_allow(self):
+        header = '''
+            use std::arena::Arena!;
+            use std::cap::{Brand, Exclusive!, Tag!};
+            use std::mem::Ref;
+            use std::sync::{Held!, Mutex};
+            forall 'm, 'k.
+        '''
+        cases = (
+            # every lock reaches an unlock
+            ("fn f(lock: Mutex['m, u32], owner: Exclusive!['m]) -> Exclusive!['m] { let (v, held) = lock.lock(&owner); owner }",
+             "linear value 'held' is not consumed before return"),
+            # the capability went back into the lock
+            ("fn f(lock: Mutex['m, Exclusive!['k]], &owner: Exclusive!['m], r: Ref[u32, 'k]) -> u32 "
+             "{ let (tag, held) = lock.lock(&owner); lock.unlock(tag, held); r.copy(&tag) }",
+             "'tag' has been moved"),
+            # a node is still out, so the root is not there to end the lock with
+            ("fn f(lock: Mutex['m, u32], owner: Exclusive!['m]) -> u32 { let exists 'a, 'b. (a, b, join) = owner.split(); "
+             "let (v, held) = lock.lock(&a); lock.dispose(owner, v, held) }",
+             "'owner' has been moved"),
+            # the lock's own capability is no capability over the value's domain
+            ("fn f(&mut node: Tag!['m, 'm], r: Ref[u32, 'k]) { r.set(&mut node, 1u32) }",
+             "brand mismatch: 'm and 'k"),
+            # nothing outside std::sync makes a proof of holding
+            ("fn f(brand: Brand['m]) -> Held!['m] { Held!.{ marker: brand } }",
+             "the shape of std::sync::Held! is not exposed here"),
+        )
+        for body, message in cases:
+            with self.subTest(body=body):
+                self.reject(header + body + "\nfn main() -> i32 { 0 }", message)
+
     # ----------------------------------------------------------------- arena --
 
     def test_arena_aligns_addresses(self):

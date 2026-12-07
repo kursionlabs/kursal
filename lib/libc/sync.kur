@@ -1,0 +1,69 @@
+//! Raw locks, under `std::sync`.
+// sync.c, linked with `-lpthread`.
+//
+// A binary lock over a pthread mutex and condition variable, which any
+// thread may release, not only the one that took it. `Lock` is a Copy
+// handle: every operation on it is `unsafe`, since nothing here tracks
+// whether it is held, by whom, or whether it was freed. `std::sync::Mutex`
+// is the safe layer built on this one. A failure is the errno.
+
+use core::option::Result;
+
+/// The errno of the failed `kur_libc_sync_lock_new`, read at once.
+extern "C" fn kur_libc_sync_error() -> i32;
+/// A new, free lock, as an opaque handle; or NULL.
+extern "C" fn kur_libc_sync_lock_new() -> *u8;
+/// Waits until the lock is free and takes it: 0, or the errno.
+extern "C" fn kur_libc_sync_lock_acquire(handle: *u8) -> i32;
+/// Takes the lock if it is free: 1 when it did, 0 when it is held, or the
+/// negated errno.
+extern "C" fn kur_libc_sync_lock_try(handle: *u8) -> i32;
+/// Frees the lock and wakes one thread waiting for it: 0, or the errno.
+extern "C" fn kur_libc_sync_lock_release(handle: *u8) -> i32;
+/// Destroys the lock and frees its memory.
+extern "C" fn kur_libc_sync_lock_free(handle: *u8);
+
+/// A lock, free or held. No raw handle extraction or safe construction
+/// outside this module.
+struct Lock {
+    handle: *u8,
+}
+
+/// A new lock, free; or the errno. Never freed unless `free` is called.
+fn new() -> Result[Lock, i32] {
+    let handle = unsafe kur_libc_sync_lock_new();
+    if unsafe (handle as usize) == 0usize {
+        Result::Err.(unsafe kur_libc_sync_error())
+    } else {
+        Result::Ok.(Lock.{ handle })
+    }
+}
+
+impl Lock {
+    /// Waits until the lock is free and takes it; or the errno. Caller:
+    /// the lock was not freed, and is not freed while this call waits.
+    unsafe fn acquire(self) -> Result[(), i32] {
+        let status = unsafe kur_libc_sync_lock_acquire(self.handle);
+        if status != 0i32 { Result::Err.(status) } else { Result::Ok.(()) }
+    }
+
+    /// Takes the lock if it is free, without waiting: whether it did; or
+    /// the errno. Caller: as for `acquire`.
+    unsafe fn try_acquire(self) -> Result[bool, i32] {
+        let status = unsafe kur_libc_sync_lock_try(self.handle);
+        if status < 0i32 { Result::Err.(0i32 - status) } else { Result::Ok.(status == 1i32) }
+    }
+
+    /// Frees the lock, from any thread; or the errno. Caller: the lock was
+    /// not freed, and is held, by a taking that no other release answers.
+    unsafe fn release(self) -> Result[(), i32] {
+        let status = unsafe kur_libc_sync_lock_release(self.handle);
+        if status != 0i32 { Result::Err.(status) } else { Result::Ok.(()) }
+    }
+
+    /// Destroys the lock and frees its memory. Caller: the lock was not
+    /// freed, no thread waits for it, and none uses it again.
+    unsafe fn free(self) {
+        unsafe kur_libc_sync_lock_free(self.handle);
+    }
+}

@@ -17,15 +17,16 @@ freestanding kernels.
 | `start.c` | `libc::process` (the hash seed) | the C `main` of an executable: start-up and the report of an entry's error |
 | `time.c` | `libc::time` | `std::time`: the monotonic clock and `sleep` |
 | `thread.c` | `libc::thread` | `std::thread`: start and join a thread |
+| `sync.c` | `libc::sync` | `std::sync`: a lock any thread may release |
 
 Each module declares once, as `extern "C"`, the functions of its area that
 Kursal code calls, with only raw types: an errno is an `i32`, a path a
-pointer and a length. `libc::thread` adds the one raw Kursal type, the
-linear handle `Thread!`. `libc.h` declares the whole C ABI by file;
+pointer and a length. `libc::thread` and `libc::sync` add the two raw Kursal
+types, the linear handle `Thread!` and the Copy handle `Lock`. `libc.h` declares the whole C ABI by file;
 `common.h`, which every C file includes first, sets the feature macros (64-bit
 file offsets and times, `_FILE_OFFSET_BITS` and `_TIME_BITS`, on 32-bit hosts)
 and holds the check of a path's bytes. Platform structure layouts (`DIR`,
-`dirent`, `stat`, `timespec`, `pthread_t`) never cross the boundary.
+`dirent`, `stat`, `timespec`, `pthread_t`, `pthread_mutex_t`) never cross the boundary.
 
 A `read`, `write`, `waitpid`, `poll` or `nanosleep` a signal interrupts is
 made again; a `close` is not (`kur_libc_fs_close`): Linux has released the
@@ -36,7 +37,7 @@ where the result is otherwise a count or a descriptor).
 Package discovery neither compiles nor links C sources: the build does.
 `kursal build`, and the reference compiler's `tools/build.py` and tests,
 compile every program with all of `io.c`, `fs.c`, `env.c`, `process.c`,
-`start.c`, `time.c` and `thread.c` and link it with `-lpthread`
+`start.c`, `time.c`, `thread.c` and `sync.c` and link it with `-lpthread`
 (`kursal.cc.RUNTIME`, `compiler/main.kur`'s `linked`), as in
 `cc generated.c lib/libc/*.c -lpthread -o tool`. glibc 2.34 and later fold
 the threads library into libc, so a link without `-lpthread` may happen to
@@ -187,3 +188,18 @@ about it; `spawn`'s caller vouches that `entry(arg)` meets it
 (`std/CONTRACTS.md`, section 2.5). `join` is `unsafe` because it returns
 the raw `*u8` that `entry` produced, with no static knowledge of what it
 points to.
+
+## `sync.c` and `libc::sync`
+
+A binary lock any thread may release. A pthread mutex must be unlocked by
+the thread that locked it, and `std::sync::Held!`, the proof of holding a
+`std::sync::Mutex`, is a value that may move to another thread. So the lock
+is a `held` flag, and the pthread mutex guards only that flag: each call
+holds it for its own length, on its own thread. A condition variable wakes
+the threads waiting for the flag to clear. Every acquire and release goes
+through the mutex, which orders what a thread wrote before releasing before
+whatever the next thread to acquire reads.
+
+`Lock` is a Copy handle, and every operation on it but `new` is `unsafe`:
+nothing here tracks whether the lock is held, by whom, or freed. A failure
+is the errno; `try_acquire` returns whether it took the lock.

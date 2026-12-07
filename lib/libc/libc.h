@@ -62,6 +62,14 @@ void kur_libc_process_report_error(int32_t code);
 uint64_t kur_libc_time_monotonic(void);
 void kur_libc_time_sleep(uint64_t nanos);
 
+/* sync.c */
+int32_t kur_libc_sync_error(void);
+uint8_t *kur_libc_sync_lock_new(void);
+int32_t kur_libc_sync_lock_acquire(uint8_t *handle);
+int32_t kur_libc_sync_lock_try(uint8_t *handle);
+int32_t kur_libc_sync_lock_release(uint8_t *handle);
+void kur_libc_sync_lock_free(uint8_t *handle);
+
 /* thread.c */
 int32_t kur_libc_thread_error(void);
 uint8_t *kur_libc_thread_create(uint8_t *(*entry)(uint8_t *), uint8_t *arg);
