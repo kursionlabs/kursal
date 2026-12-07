@@ -75,3 +75,52 @@ void kur_libc_sync_lock_free(uint8_t *handle) {
     pthread_mutex_destroy(&lock->m);
     free(lock);
 }
+
+/* A condition threads wait on under a lock: one `pthread_cond_t`, at a fixed
+ * address, since a condition is shared by its address (the futex words of
+ * glibc's live in it) and a copy is not the same condition. It is always
+ * waited on with its lock's `m`, so every wait on it uses the same mutex. */
+typedef struct {
+    pthread_cond_t c;
+} kur_cond;
+
+uint8_t *kur_libc_sync_cond_new(void) {
+    kur_cond *cond = malloc(sizeof *cond);
+    if (!cond) { errno = ENOMEM; return NULL; }
+    int status = pthread_cond_init(&cond->c, NULL);
+    if (status != 0) { free(cond); errno = status; return NULL; }
+    return (uint8_t *)cond;
+}
+
+/* Frees the held lock and sleeps on the condition, as one step under the
+ * lock's `m`, so no notify between the two is lost; once woken, waits until
+ * the lock is free and takes it again: 0, or the errno. */
+int32_t kur_libc_sync_cond_wait(uint8_t *cond_handle, uint8_t *lock_handle) {
+    kur_cond *cond = (kur_cond *)cond_handle;
+    kur_lock *lock = (kur_lock *)lock_handle;
+    int status = pthread_mutex_lock(&lock->m);
+    if (status != 0) return status;
+    lock->held = false;
+    status = pthread_cond_signal(&lock->c);
+    if (status == 0) status = pthread_cond_wait(&cond->c, &lock->m);
+    while (status == 0 && lock->held) status = pthread_cond_wait(&lock->c, &lock->m);
+    if (status == 0) lock->held = true;
+    int unlocked = pthread_mutex_unlock(&lock->m);
+    return status != 0 ? status : unlocked;
+}
+
+/* Wakes one thread waiting on the condition, or all of them (`all`): 0, or
+ * the errno. Takes no lock: a waiter frees its lock and starts sleeping in
+ * one step under the lock's `m`, so a thread that changed the state under
+ * the lock signals after the waiter sleeps. */
+int32_t kur_libc_sync_cond_notify(uint8_t *cond_handle, uint8_t all) {
+    kur_cond *cond = (kur_cond *)cond_handle;
+    return all ? pthread_cond_broadcast(&cond->c) : pthread_cond_signal(&cond->c);
+}
+
+/* Destroys the condition and frees its memory. */
+void kur_libc_sync_cond_free(uint8_t *cond_handle) {
+    kur_cond *cond = (kur_cond *)cond_handle;
+    pthread_cond_destroy(&cond->c);
+    free(cond);
+}
