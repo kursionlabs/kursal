@@ -1,11 +1,13 @@
-//! Raw locks, under `std::sync`.
+//! Raw locks and conditions, under `std::sync`.
 // sync.c, linked with `-lpthread`.
 //
 // A binary lock over a pthread mutex and condition variable, which any
 // thread may release, not only the one that took it. `Lock` is a Copy
 // handle: every operation on it is `unsafe`, since nothing here tracks
 // whether it is held, by whom, or whether it was freed. `std::sync::Mutex`
-// is the safe layer built on this one. A failure is the errno.
+// is the safe layer built on this one. A `Cond` is a condition threads wait
+// on under a lock, its own allocation, also a Copy handle with `unsafe`
+// operations; `std::sync::Condvar` is its safe layer. A failure is the errno.
 
 use core::option::Result;
 
@@ -22,6 +24,17 @@ extern "C" fn kur_libc_sync_lock_try(handle: *u8) -> i32;
 extern "C" fn kur_libc_sync_lock_release(handle: *u8) -> i32;
 /// Destroys the lock and frees its memory.
 extern "C" fn kur_libc_sync_lock_free(handle: *u8);
+
+/// A new condition, as an opaque handle; or NULL.
+extern "C" fn kur_libc_sync_cond_new() -> *u8;
+/// Frees the held lock and sleeps on the condition in one step; once woken,
+/// takes the lock again: 0, or the errno.
+extern "C" fn kur_libc_sync_cond_wait(cond_handle: *u8, lock_handle: *u8) -> i32;
+/// Wakes one thread waiting on the condition, or all of them when `all` is
+/// 1: 0, or the errno.
+extern "C" fn kur_libc_sync_cond_notify(cond_handle: *u8, all: u8) -> i32;
+/// Destroys the condition and frees its memory.
+extern "C" fn kur_libc_sync_cond_free(cond_handle: *u8);
 
 /// A lock, free or held. No raw handle extraction or safe construction
 /// outside this module.
@@ -65,5 +78,49 @@ impl Lock {
     /// freed, no thread waits for it, and none uses it again.
     unsafe fn free(self) {
         unsafe kur_libc_sync_lock_free(self.handle);
+    }
+}
+
+/// A condition threads wait on under a lock. No raw handle extraction or
+/// safe construction outside this module.
+struct Cond {
+    handle: *u8,
+}
+
+/// A new condition; or the errno. Never freed unless `free` is called.
+fn new_cond() -> Result[Cond, i32] {
+    let handle = unsafe kur_libc_sync_cond_new();
+    if unsafe (handle as usize) == 0usize {
+        Result::Err.(unsafe kur_libc_sync_error())
+    } else {
+        Result::Ok.(Cond.{ handle })
+    }
+}
+
+impl Cond {
+    /// Frees `lock` and sleeps on the condition in one step; once woken,
+    /// spuriously or by a notify, takes `lock` again; or the errno. Caller:
+    /// the condition and `lock` were not freed, and are not freed while
+    /// this call runs; this caller holds `lock`, by a taking no other
+    /// release answers; and every wait on the condition that overlaps this
+    /// one is with the same `lock`.
+    unsafe fn wait(self, lock: Lock) -> Result[(), i32] {
+        let status = unsafe kur_libc_sync_cond_wait(self.handle, lock.handle);
+        if status != 0i32 { Result::Err.(status) } else { Result::Ok.(()) }
+    }
+
+    /// Wakes one thread waiting on the condition, or every one when `all`;
+    /// or the errno. Caller: the condition was not freed, and is not freed
+    /// while this call runs.
+    unsafe fn notify(self, all: bool) -> Result[(), i32] {
+        let status = unsafe kur_libc_sync_cond_notify(self.handle, if all { 1u8 } else { 0u8 });
+        if status != 0i32 { Result::Err.(status) } else { Result::Ok.(()) }
+    }
+
+    /// Destroys the condition and frees its memory. Caller: the condition
+    /// was not freed, no thread is inside `wait` or `notify` on it, and
+    /// none uses it again.
+    unsafe fn free(self) {
+        unsafe kur_libc_sync_cond_free(self.handle);
     }
 }

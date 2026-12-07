@@ -597,6 +597,79 @@ class StdRuntimeTests(unittest.TestCase):
             with self.subTest(body=body):
                 self.reject(header + body + "\nfn main() -> i32 { 0 }", message)
 
+    def test_notify_all_wakes_every_waiter(self):
+        # Two threads wait for a flag; the main thread sets it under the lock and wakes both with one
+        # `notify_all`. Each waiter hands back its nodes, which join back into the roots `dispose` takes.
+        self.expect('''
+            use std::cap::{Exclusive!, Tag!};
+            use std::option::Result;
+            use std::process::trap;
+            use std::sync::{Condvar, Mutex};
+            use std::thread::{spawn, Thread!};
+            forall 'm, 'c, 'p, 'q.
+            fn wait_for(flag: Mutex['m, bool], go: Condvar['m, 'c], lock: Tag!['m, 'p], node: Tag!['c, 'q]) -> (Tag!['m, 'p], Tag!['c, 'q]) {
+                let (set, held) = flag.lock(&lock);
+                let (set, held) = go.wait_while(flag, &lock, &node, set, held, |&set| -> bool { !set });
+                flag.unlock(set, held);
+                (lock, node)
+            }
+            forall 'm, 'c, 'p, 'q.
+            fn waiter(flag: Mutex['m, bool], go: Condvar['m, 'c], lock: Tag!['m, 'p], node: Tag!['c, 'q]) -> Thread![(Tag!['m, 'p], Tag!['c, 'q])] {
+                match spawn(|| -> (Tag!['m, 'p], Tag!['c, 'q]) { wait_for(flag, go, lock, node) }) {
+                    Result::Err(failed) => trap(),
+                    Result::Ok(t) => t,
+                }
+            }
+            forall 'm, 'c.
+            fn run(flag: Mutex['m, bool], lock_owner: Exclusive!['m], go: Condvar['m, 'c], go_owner: Exclusive!['c]) -> i32 {
+                let exists 'a, 'r. (la, lr, lj) = lock_owner.split();
+                let exists 'b, 'd. (lb, ld, lk) = lr.split();
+                let exists 'x, 's. (ca, cr, cj) = go_owner.split();
+                let exists 'y, 'z. (cb, cd, ck) = cr.split();
+                let first = waiter(flag, go, la, ca);
+                let second = waiter(flag, go, lb, cb);
+                let (set, held) = flag.lock(&ld);
+                flag.unlock(true, held);
+                go.notify_all(&cd);
+                let (la, ca) = first.join();
+                let (lb, cb) = second.join();
+                go.dispose(cj.join(ca, ck.join(cb, cd)));
+                let lock_owner = lj.join(la, lk.join(lb, ld));
+                let (set, held) = flag.lock(&lock_owner);
+                if flag.dispose(lock_owner, set, held) { 0 } else { 1 }
+            }
+            fn main() -> i32 {
+                let exists 'm. (flag, lock_owner) = Mutex::new(false);
+                let exists 'c. (go, go_owner) = Condvar::new(flag);
+                run(flag, lock_owner, go, go_owner)
+            }''')
+
+    def test_a_condition_is_used_only_as_its_proofs_allow(self):
+        header = '''
+            use std::cap::{Brand, Exclusive!, Tag!};
+            use std::sync::{Condvar, Held!, Mutex};
+            forall 'm, 'n, 'c.
+        '''
+        cases = (
+            # a node is still out, so the root is not there to end the condition with
+            ("fn f(go: Condvar['m, 'c], owner: Exclusive!['c]) { let exists 'a, 'b. (a, b, join) = owner.split(); "
+             "go.notify_one(&a); go.dispose(owner) }",
+             "'owner' has been moved"),
+            # a condition waits only with its own lock
+            ("fn f(go: Condvar['m, 'c], other: Mutex['n, u32], &lock: Exclusive!['n], &node: Exclusive!['c], held: Held!['n]) "
+             "-> (u32, Held!['n]) { go.wait(other, &lock, &node, 1u32, held) }",
+             r"type mismatch: Mutex\['n, u32\] and Mutex\['m, _\]"),
+            # the lock's token is no token of the condition
+            ("fn f(go: Condvar['m, 'c], &lock: Exclusive!['m]) { go.notify_one(&lock) }",
+             "brand mismatch: 'c and 'm|brand mismatch: 'm and 'c"),
+            # nothing outside std::sync makes a condition
+            ("fn f(a: Brand['m], b: Brand['c]) -> Condvar['m, 'c] { Condvar.{ lock_marker: a, marker: b, raw: a } }",
+             "the shape of std::sync::Condvar is not exposed here"),
+        )
+        for body, message in cases:
+            with self.subTest(body=body):
+                self.reject(header + body + "\nfn main() -> i32 { 0 }", message)
+
     # ----------------------------------------------------------------- arena --
 
     def test_arena_aligns_addresses(self):

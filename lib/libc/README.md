@@ -17,16 +17,16 @@ freestanding kernels.
 | `start.c` | `libc::process` (the hash seed) | the C `main` of an executable: start-up and the report of an entry's error |
 | `time.c` | `libc::time` | `std::time`: the monotonic clock and `sleep` |
 | `thread.c` | `libc::thread` | `std::thread`: start and join a thread |
-| `sync.c` | `libc::sync` | `std::sync`: a lock any thread may release |
+| `sync.c` | `libc::sync` | `std::sync`: a lock any thread may release, and conditions to wait on under it |
 
 Each module declares once, as `extern "C"`, the functions of its area that
 Kursal code calls, with only raw types: an errno is an `i32`, a path a
 pointer and a length. `libc::thread` and `libc::sync` add the two raw Kursal
-types, the linear handle `Thread!` and the Copy handle `Lock`. `libc.h` declares the whole C ABI by file;
+types, the linear handle `Thread!` and the Copy handles `Lock` and `Cond`. `libc.h` declares the whole C ABI by file;
 `common.h`, which every C file includes first, sets the feature macros (64-bit
 file offsets and times, `_FILE_OFFSET_BITS` and `_TIME_BITS`, on 32-bit hosts)
 and holds the check of a path's bytes. Platform structure layouts (`DIR`,
-`dirent`, `stat`, `timespec`, `pthread_t`, `pthread_mutex_t`) never cross the boundary.
+`dirent`, `stat`, `timespec`, `pthread_t`, `pthread_mutex_t`, `pthread_cond_t`) never cross the boundary.
 
 A `read`, `write`, `waitpid`, `poll` or `nanosleep` a signal interrupts is
 made again; a `close` is not (`kur_libc_fs_close`): Linux has released the
@@ -203,3 +203,12 @@ whatever the next thread to acquire reads.
 `Lock` is a Copy handle, and every operation on it but `new` is `unsafe`:
 nothing here tracks whether the lock is held, by whom, or freed. A failure
 is the errno; `try_acquire` returns whether it took the lock.
+
+A `Cond` is a condition threads wait on under a lock: a `pthread_cond_t`
+in its own allocation, since a condition is shared by its address and a
+copy is not the same condition. Its `wait` frees the lock and sleeps in one
+step under the lock's pthread mutex, which every wait on the condition
+uses, so a notify that follows a change made under the lock always finds
+the waiter asleep; once woken it takes the lock again. `notify` takes no
+lock. `Cond` is a Copy handle too, every operation on it but `new_cond`
+`unsafe`.
