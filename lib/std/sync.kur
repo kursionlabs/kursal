@@ -1,0 +1,152 @@
+//! Locks: a `Mutex` holds a value that one thread at a time takes out and
+//! puts back.
+//!
+//! `Mutex::new` moves the value in and returns the lock's handle with the
+//! root capability of a fresh domain `'m`, the lock's own. The handle is
+//! `Copy` and does nothing by itself: `lock` takes any token of `'m`'s tree,
+//! lent shared, waits for the lock, and moves the value out with a `Held!`,
+//! the proof of holding it; `unlock` takes both back and frees the lock. So
+//! threads share a lock as they share any domain: split `'m`'s capability
+//! and move a node, with a copy of the handle, into each thread, as
+//! `std::thread` describes.
+//!
+//! `Held!` is linear, so every `lock` reaches an `unlock` or `dispose`, and
+//! it may move to another thread, which may then unlock. `dispose` takes
+//! the root capability, so no node of `'m` is left to lock with, and a
+//! `Held!`, so no thread holds the lock: it frees the lock and hands back
+//! the value.
+//!
+//! The value is any type. One lock over a whole domain is
+//! `Mutex['m, Exclusive!['k]]`: the domain's `Ref`s and `Slice`s are `Copy`
+//! and go to every thread, and only the thread holding the lock has the
+//! capability to write through them.
+// Built on `libc::sync`'s lock, which any thread may release. The value
+// lives in a heap `Cell[V]`; holding the lock is the only access to it.
+use package as std;
+
+use alloc::heap::HeapAllocator;
+use core::cap::{Brand, Exclusive!, Read, Tag!};
+use core::mem::sizeof;
+use core::option::{Option, Result};
+use core::process::trap;
+use libc::sync::{new as raw_new, Lock};
+
+/// The heap box of a `Mutex`'s value. `present` gives it bytes even when
+/// `V` has none (`()`, a capability), so it can be stored and loaded
+/// through a pointer.
+forall V.
+struct Cell {
+    value: V,
+    present: bool,
+}
+
+/// A lock over a value of type `V`, in domain `'m`. `Copy`: every
+/// operation takes a token of `'m` or a `Held!['m]`.
+forall 'm, V.
+struct Mutex {
+    marker: Brand['m],
+    raw: Lock,
+    cell: *Cell[V],
+}
+
+/// The proof that the caller holds the lock of domain `'m`, which `unlock`
+/// or `dispose` takes back.
+forall 'm.
+struct Held! {
+    marker: Brand['m],
+}
+
+impl Mutex {
+    /// A lock holding `value`, with the root capability of its fresh domain.
+    /// Traps when no lock can be made, as `HeapAllocator::alloc` does when
+    /// it can allocate nothing.
+    forall V.
+    fn new(value: V) -> exists 'm. (Mutex['m, V], Exclusive!['m]) {
+        let raw = match raw_new() {
+            Err(errno) => trap(),
+            Ok(made) => made,
+        };
+        let box = HeapAllocator::alloc(sizeof[Cell[V]]()).into_raw();
+        let cell = unsafe (box as *Cell[V]);
+        unsafe *cell = Cell.{ value, present: true };
+        let exists 'm. (marker, owner) = Tag!::fresh();
+        pack 'm. (Mutex.{ marker, raw, cell }, owner)
+    }
+}
+
+forall 'm, V.
+impl Mutex['m, V] {
+    /// Waits until no thread holds the lock, takes it, and moves the value
+    /// out. `cx` is any token of `'m`'s tree, or a value holding one.
+    ///
+    /// `pthread` fails here only for a lock that is not one, and the lock
+    /// outlives every token of `'m`, so a failure traps.
+    forall C where Read[C -> 'm].
+    fn lock(self, &cx: C) -> (V, Held!['m]) {
+        let { marker, raw, cell } = self;
+        // Taken while `cx` is shown: the lock is still alive.
+        Read[C -> 'm]::read(&cx, |&w| -> () {
+            match unsafe raw.acquire() {
+                Err(errno) => trap(),
+                Ok(taken) => taken,
+            }
+        });
+        // This thread holds the lock, so it alone reaches the cell.
+        let { value, present } = unsafe *cell;
+        (value, Held!.{ marker })
+    }
+
+    /// `lock`, without waiting: `None` when another thread holds the lock.
+    forall C where Read[C -> 'm].
+    fn try_lock(self, &cx: C) -> Option[(V, Held!['m])] {
+        let { marker, raw, cell } = self;
+        let took = Read[C -> 'm]::read(&cx, |&w| -> bool {
+            match unsafe raw.try_acquire() {
+                Err(errno) => trap(),
+                Ok(took) => took,
+            }
+        });
+        if took {
+            let { value, present } = unsafe *cell;
+            Option::Some.((value, Held!.{ marker }))
+        } else {
+            Option::None
+        }
+    }
+
+    /// Moves `value` back in and frees the lock for the next thread.
+    fn unlock(self, value: V, held: Held!['m]) {
+        let { marker: proof } = held;
+        let { marker, raw, cell } = self;
+        // `held` is the proof that this caller holds the lock.
+        unsafe *cell = Cell.{ value, present: true };
+        match unsafe raw.release() {
+            Err(errno) => trap(),
+            Ok(freed) => freed,
+        }
+    }
+
+    /// Takes the lock, calls `f` on the value, and frees the lock again,
+    /// with what `f` returned.
+    forall C, Ret where Read[C -> 'm].
+    fn update(self, &cx: C, f: closure(&mut _: V) -> Ret) -> Ret {
+        let (taken, held) = self.lock(&cx);
+        let mut value = taken;
+        let ret = f(&mut value);
+        self.unlock(value, held);
+        ret
+    }
+
+    /// Ends the lock and hands back its value. `owner` is the root of
+    /// `'m`, so every node split from it was joined back and no thread can
+    /// lock again; `held` is the proof that the caller holds the lock, so
+    /// no other thread does.
+    fn dispose(self, owner: Exclusive!['m], value: V, held: Held!['m]) -> V {
+        let { marker: proof } = held;
+        let ended = Dispose::dispose(owner);
+        let { marker, raw, cell } = self;
+        unsafe raw.free();
+        let freed = Dispose::dispose(unsafe HeapAllocator::adopt_raw(unsafe (cell as *u8)));
+        value
+    }
+}

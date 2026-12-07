@@ -203,7 +203,11 @@ none and calls `libc`'s:
   `kur_libc_time_sleep`, which sleeps on after a signal;
 - `libc::thread` (`thread.c`): `kur_libc_thread_error`, `_create` and
   `_join`. A thread `_create` starts runs `entry` to its return; it is
-  never cancelled and never calls `pthread_exit`.
+  never cancelled and never calls `pthread_exit`;
+- `libc::sync` (`sync.c`): `kur_libc_sync_error`, `_lock_new`,
+  `_lock_acquire`, `_lock_try`, `_lock_release` and `_lock_free`. Each
+  holds the lock's pthread mutex only for its own length, and
+  `_lock_acquire` waits on the condition variable until the lock is free.
 
 `start.c`'s `kur_libc_process_start` and `_report_error` are called by the
 C `main` the compiler writes, not declared in Kursal; they return normally
@@ -471,6 +475,9 @@ about a pointer in the signature:
 | `std::io::File!::adopt` | the descriptor is live and open, with no other owner |
 | `std::io::read_into`, `read_to_end_from` | `fd` is a descriptor the caller may read: stdin, or one a `File!` it holds owns. Reading advances the descriptor's offset, which is that owner's state. The one safe reader, `Input!`, reads standard input, which it holds, or the descriptor of the `File!` it owns (`File!::input`); `std::process` reads a child's pipe through the `File!` that owns its end, one read at a time, so that `poll` tells when the next can be made |
 | `std::process::pipe_end` | `fd` is -1 or a descriptor nothing else owns, which the `File!` made of it closes: the parent's end of a pipe `kur_libc_process_spawn` made for the child |
+| `libc::sync::Lock::acquire`, `try_acquire` | the lock was not freed, and is not freed while the call runs. `std::sync::Mutex` calls them while a token of the lock's domain is shown, and the lock is freed only for that domain's root |
+| `libc::sync::Lock::release` | the lock was not freed and is held, by a taking no other release answers. Any thread may release it. `std::sync::Mutex::unlock` and `update` release it for the `Held!` they consume, which only a taking made |
+| `libc::sync::Lock::free` | the lock was not freed, no thread waits for it, and none uses it again. `std::sync::Mutex::dispose` frees it for the domain's root and a `Held!`: no token is left to lock with, and the caller holds the lock, so no thread waits |
 
 **Class C means "no brand-to-authority conversion and no raw pointer in the
 signature". It does not mean "verified correct".**
@@ -635,6 +642,8 @@ Types whose hidden representation protects authority or bounds:
 | `Instant` | `std::time` | a monotonic clock reading; nothing outside makes one |
 | `Directory!` | `std::fs` | owns one open `DIR *`; forging one hands `readdir`/`closedir` an arbitrary pointer |
 | `Thread!` | `libc::thread` | owns one `pthread_t` handle that `join` frees; forging one joins and frees an arbitrary pointer |
+| `Lock` | `libc::sync` | owns one lock `kur_libc_sync_lock_new` made; every operation on it is `unsafe`, so a forged one grants nothing safe |
+| `Mutex['m, V]`, `Held!['m]`, `Cell[V]` | `std::sync` | a lock whose cell holds a `V` while no thread holds the lock, and whose domain `'m` is the lock's own: a token of `'m` shown proves the lock alive, and a `Held!['m]` that the caller holds it. A forged `Held!` would release a lock another thread holds; a forged `Mutex` would name a lock and cell of another type. Both hold a brand, so no unsafe cast makes one (section 4) |
 | `Thread![Ret]`, `SpawnPayload`, `ResultBox` | `std::thread` | a spawned thread whose `join` reads back a `ResultBox[Ret]`; a forged one would read any thread's result as a `Ret`. The boxes never leave the module |
 | `Parser`, `FlagNode`, `KeyPath` | `toml::parser` | the parser's own state and its record of what a document has defined; nothing outside reads or makes them |
 

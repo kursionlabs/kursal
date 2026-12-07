@@ -181,6 +181,7 @@ RUNS: dict[str, tuple[tuple, ...]] = {
     "inline": (((), "", "", 0),),
     "shared_readers": (((), "", "1160\n", 0),),
     "field_threads": (((), "", "20 60\n", 0),),
+    "mutex_count": (((), "", "total: 40000\n", 0),),
     "thread_sum": (((), "", 'first thread, "hello": 532\nsecond thread, "world!!": 618\ntotal: 1150\n', 0),),
     "premises": (((), "", "", 43),),
     "traits": (((), "", "", 0),),

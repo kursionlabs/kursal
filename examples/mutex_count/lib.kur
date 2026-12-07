@@ -1,0 +1,69 @@
+// Four threads count to 10000 each into one total, under one lock.
+//
+// The total lives in an arena domain `'k`. Its `Ref` is `Copy`, so each
+// thread gets a copy, but writing through it needs `'k`'s capability, and
+// that capability lives inside the `Mutex`: a thread writes only between
+// `lock` and `unlock`. The lock's own domain `'m` is split into a node for
+// each thread, and joined back once every thread is joined, which gives
+// back the root `dispose` takes.
+
+use std::arena::Arena!;
+use std::cap::{Exclusive!, Tag!};
+use std::fmt::Write;
+use std::io::stdout;
+use std::mem::Ref;
+use std::option::Result;
+use std::process::{hash_seed, trap};
+use std::sync::Mutex;
+use std::thread::{spawn, Thread!};
+
+// One thread's share: `count` times, take the lock, add one, free it.
+forall 'm, 'p, 'k.
+fn count(lock: Mutex['m, Exclusive!['k]], node: Tag!['m, 'p], total: Ref[u64, 'k], times: u32) -> Tag!['m, 'p] {
+    let mut i = 0u32;
+    while i < times {
+        let (taken, held) = lock.lock(&node);
+        let mut tag = taken;
+        total.set(&mut tag, total.copy(&tag) + 1u64);
+        lock.unlock(tag, held);
+        i = i + 1u32;
+    }
+    node
+}
+
+// A thread running `count`, which hands back its node of `'m` when joined.
+forall 'm, 'p, 'k.
+fn start(lock: Mutex['m, Exclusive!['k]], node: Tag!['m, 'p], total: Ref[u64, 'k]) -> Thread![Tag!['m, 'p]] {
+    match spawn(|| -> Tag!['m, 'p] { count(lock, node, total, 10000u32) }) {
+        Err(failed) => trap(),
+        Ok(t) => t,
+    }
+}
+
+// Runs four counting threads, then reads the total under the lock, ends
+// the lock, and hands back the arena's capability it held.
+forall 'm, 'k.
+fn run(lock: Mutex['m, Exclusive!['k]], owner: Exclusive!['m], total: Ref[u64, 'k]) -> (u64, Exclusive!['k]) {
+    let exists 'l, 'r. (left, right, top) = owner.split();
+    let exists 'a, 'b. (a, b, lower) = left.split();
+    let exists 'c, 'd. (c, d, upper) = right.split();
+    let ta = start(lock, a, total);
+    let tb = start(lock, b, total);
+    let tc = start(lock, c, total);
+    let td = start(lock, d, total);
+    let owner = top.join(lower.join(ta.join(), tb.join()), upper.join(tc.join(), td.join()));
+
+    // `update` takes the lock around one call of its closure.
+    let seen = lock.update(&owner, |&mut tag| -> u64 { total.copy(&tag) });
+    let (tag, held) = lock.lock(&owner);
+    (seen, lock.dispose(owner, tag, held))
+}
+
+fn main() {
+    let mut exists 'k. (tag, arena) = Arena!::new(hash_seed());
+    let total = &mut arena.alloc(&mut tag, 0u64);
+    let exists 'm. (lock, owner) = Mutex::new(tag);
+    let (seen, tag) = run(lock, owner, total);
+    arena.dispose(tag);
+    f"total: {seen}\n".write(stdout()).dispose();
+}
