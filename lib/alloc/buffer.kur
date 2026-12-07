@@ -5,7 +5,7 @@
 //
 // It serves two roles: a growable accumulator (`new`, its `Write`
 // instance, `reserve`/`tail_ptr`/`commit`, `as_ptr`, `len`) and, through
-// `open` and `BufferRestore!`, a checked, branded view of its bytes that can
+// `open` and `OpenBuffer!`, a checked, branded view of its bytes that can
 // be turned back into a growable buffer.
 //
 // It is written through `core::fmt::Write` and the methods every writer
@@ -56,7 +56,7 @@ instance Dispose[Buffer! -> ()] {
 /// The way back from `Buffer!::open` to a growable `Buffer!`. Carries `cap`
 /// as well as `len`, so a restored buffer keeps growing as before.
 ///
-/// Restricted: `restore` turns one of these plus a matching `Exclusive!['k]`
+/// Restricted: discharging turns one of these plus a matching `Exclusive!['k]`
 /// into an owning `Buffer!`, so forging one would yield a freeable buffer
 /// over an arbitrary pointer.
 ///
@@ -67,10 +67,10 @@ instance Dispose[Buffer! -> ()] {
 /// (`Allocation!::release`) takes back the `Exclusive!['k]` that `open`
 /// handed out.
 ///
-/// No separate `Brand['k]` field: everything `restore` builds is brandless,
+/// No separate `Brand['k]` field: everything discharging builds is brandless,
 /// so the brand is never needed as a value.
 forall 'k.
-struct BufferRestore! {
+struct OpenBuffer! {
     store: Allocation![u8, 'k],
     len: usize,
     cap: usize,
@@ -238,34 +238,34 @@ impl Buffer! {
     /// record that restores the buffer.
     ///
     /// Mints a fresh brand over this buffer's storage and returns a
-    /// `Slice[u8,'1]` to read and write through, plus `BufferRestore!`, the
+    /// `Slice[u8,'1]` to read and write through, plus `OpenBuffer!`, the
     /// only way back to a growable `Buffer!`. The address the way back uses
     /// is captured here from `self`, never from the `Slice` (which
     /// `Slice::sub` can offset).
     ///
     /// `Allocation!::adopt` keeps the base in a linear, restricted,
-    /// unprojectable `Allocation![u8,'1]`, which `restore` needs, and hands
+    /// unprojectable `Allocation![u8,'1]`, which discharging needs, and hands
     /// out the `Exclusive!`/`Ref` access pair.
     ///
     /// Uses `adopt_raw`, not `adopt_raw_sized(p, c)`: the allocation record
-    /// holds extent `0usize` ("not recorded") and `BufferRestore!` carries
+    /// holds extent `0usize` ("not recorded") and `OpenBuffer!` carries
     /// `cap` itself. Nothing reads the
-    /// record's extent: `restore` discards it via `into_raw`.
-    fn open(self) -> exists '1. (Exclusive!['1], Slice[u8, '1], BufferRestore!['1]) {
+    /// record's extent: discharging discards it via `into_raw`.
+    fn open(self) -> exists '1. (Exclusive!['1], Slice[u8, '1], OpenBuffer!['1]) {
         let { ptr: p, len: n, cap: c } = self;
         // `adopt`'s obligation, at `u8`: the block is a `malloc` result of at
         // least one byte (`alloc` asks for one where 0 were requested). Its
         // bytes past `len` may be uninitialized, but the region never leaves
         // this module and is never read: `share`'s `Ref` is taken apart into
         // the base address at once, the `Slice` reads only the first `len`
-        // bytes, and `restore` resumes the region only to release it.
+        // bytes, and discharging resumes the region only to release it.
         let exists 'open1. (a, tag, r) = unsafe Allocation!::adopt[u8](unsafe HeapAllocator::adopt_raw(p));
         let (p2, m) = r.into_parts();
         // `Slice::from_raw_parts`: `n` is this buffer's maintained length
         // invariant (the initialized prefix), not a caller-supplied value.
         let slice = unsafe Slice::from_raw_parts(p2, n, m);
-        let restore = BufferRestore!.{ store: a, len: n, cap: c };
-        pack 'open1. (tag, slice, restore)
+        let open = OpenBuffer!.{ store: a, len: n, cap: c };
+        pack 'open1. (tag, slice, open)
     }
 }
 
@@ -303,24 +303,24 @@ instance Write[Buffer!] {
     }
 }
 
+/// Rebuilds the growable `Buffer!` from this record and the capability
+/// `open` handed out.
+///
+/// The only way back to a growable `Buffer!`. Sound however the `Slice`
+/// from the same `open` was sub-sliced or used, since the address rebuilt
+/// here never came from it.
+///
+/// `release` demands the domain's root, the `Exclusive!['k]` `open`
+/// handed out, by value -- proof that every access capability of this
+/// brand has come back -- and returns the `Uninit!` whose base
+/// `Allocation!::adopt` recorded. No `Ref` is constructed, and no address
+/// is read out of a field this module wrote. `'k` is sealed fresh per
+/// `open`, and `OpenBuffer!` is restricted and linear, so the only
+/// `Exclusive!['k]` that exists for this brand is the one passed here.
 forall 'k.
-impl BufferRestore!['k] {
-    /// Rebuilds the growable `Buffer!` from this record and the capability
-    /// `open` handed out.
-    ///
-    /// The only way back to a growable `Buffer!`. Sound however the `Slice`
-    /// from the same `open` was sub-sliced or used, since the address rebuilt
-    /// here never came from it.
-    ///
-    /// `release` demands the domain's root, the `Exclusive!['k]` `open`
-    /// handed out, by value -- proof that every access capability of this
-    /// brand has come back -- and returns the `Uninit!` whose base
-    /// `Allocation!::adopt` recorded. No `Ref` is constructed, and no address
-    /// is read out of a field this module wrote. `'k` is sealed fresh per
-    /// `open`, and `BufferRestore!` is restricted and linear, so the only
-    /// `Exclusive!['k]` that exists for this brand is the one passed here.
-    fn restore(self, tag: Exclusive!['k]) -> Buffer! {
-        let { store: a, len: n, cap: c } = self;
+instance Discharge[OpenBuffer!['k] -> Exclusive!['k], Buffer!] {
+    fn discharge(receipt: OpenBuffer!['k], tag: Exclusive!['k]) -> Buffer! {
+        let { store: a, len: n, cap: c } = receipt;
         let uninit = a.release(tag);
         let raw = uninit.into_raw();
         Buffer!.{ ptr: raw, len: n, cap: c }

@@ -351,7 +351,7 @@ class StdRuntimeTests(unittest.TestCase):
             fn main() -> i32 {
                 let mut exists 'a. (record, tag, r) = Owned!::new(7u32).open();
                 let seven = r.replace(&mut tag, 8u32);
-                let eight = record.close(tag).into_value();
+                let eight = record.discharge(tag).into_value();
                 let mut exists 'v. (tag, v) = Vec!::new[u8]();
                 let n = &v.len();
                 let empty = &v.is_empty();
@@ -527,8 +527,8 @@ class StdRuntimeTests(unittest.TestCase):
             fn main() -> i32 {
                 let exists 'm. (lock, owner) = Mutex::new(5u64);
                 let (five, held) = lock.lock(&owner);
-                let busy = match lock.try_lock(&owner) { Option::Some(taken) => { let (v, h) = taken; lock.unlock(v, h); 1i32 }, Option::None => 0i32 };
-                lock.unlock(five + 1u64, held);
+                let busy = match lock.try_lock(&owner) { Option::Some(taken) => { let (v, h) = taken; h.discharge(v); 1i32 }, Option::None => 0i32 };
+                held.discharge(five + 1u64);
                 let six = lock.update(&owner, |&mut v| -> u64 { v = v + 1u64; v - 1u64 });
                 let (seven, held) = match lock.try_lock(&owner) { Option::Some(taken) => taken, Option::None => (0u64, lock.lock(&owner).1) };
                 let seven = lock.dispose(owner, seven, held);
@@ -546,8 +546,8 @@ class StdRuntimeTests(unittest.TestCase):
             use std::sync::{Held!, Mutex};
             use std::thread::spawn;
             forall 'm.
-            fn release(lock: Mutex['m, u32], value: u32, held: Held!['m]) {
-                match spawn(|| -> () { lock.unlock(value + 1u32, held) }) {
+            fn release(value: u32, held: Held!['m, u32]) {
+                match spawn(|| -> () { held.discharge(value + 1u32) }) {
                     Result::Err(failed) => trap(),
                     Result::Ok(t) => t.join(),
                 }
@@ -555,7 +555,7 @@ class StdRuntimeTests(unittest.TestCase):
             fn main() -> i32 {
                 let exists 'm. (lock, owner) = Mutex::new(1u32);
                 let (one, held) = lock.lock(&owner);
-                release(lock, one, held);
+                release(one, held);
                 match lock.try_lock(&owner) {
                     Option::Some(taken) => {
                         let (two, held) = taken;
@@ -569,28 +569,28 @@ class StdRuntimeTests(unittest.TestCase):
     def test_a_lock_is_used_only_as_its_proofs_allow(self):
         header = '''
             use std::arena::Arena!;
-            use std::cap::{Brand, Exclusive!, Tag!};
+            use std::cap::{Exclusive!, Tag!};
             use std::mem::Ref;
             use std::sync::{Held!, Mutex};
             forall 'm, 'k.
         '''
         cases = (
-            # every lock reaches an unlock
+            # every lock reaches a discharge
             ("fn f(lock: Mutex['m, u32], owner: Exclusive!['m]) -> Exclusive!['m] { let (v, held) = lock.lock(&owner); owner }",
              "linear value 'held' is not consumed before return"),
             # the capability went back into the lock
             ("fn f(lock: Mutex['m, Exclusive!['k]], &owner: Exclusive!['m], r: Ref[u32, 'k]) -> u32 "
-             "{ let (tag, held) = lock.lock(&owner); lock.unlock(tag, held); r.copy(&tag) }",
+             "{ let (tag, held) = lock.lock(&owner); held.discharge(tag); r.copy(&tag) }",
              "'tag' has been moved"),
             # a node is still out, so the root is not there to end the lock with
-            ("fn f(lock: Mutex['m, u32], owner: Exclusive!['m]) -> u32 { let exists 'a, 'b. (a, b, join) = owner.split(); "
+            ("fn f(lock: Mutex['m, u32], owner: Exclusive!['m]) -> u32 { let exists 'a, 'b. (a, b, split) = owner.split(); "
              "let (v, held) = lock.lock(&a); lock.dispose(owner, v, held) }",
              "'owner' has been moved"),
             # the lock's own capability is no capability over the value's domain
             ("fn f(&mut node: Tag!['m, 'm], r: Ref[u32, 'k]) { r.set(&mut node, 1u32) }",
              "brand mismatch: 'm and 'k"),
             # nothing outside std::sync makes a proof of holding
-            ("fn f(brand: Brand['m]) -> Held!['m] { Held!.{ marker: brand } }",
+            ("fn f(lock: Mutex['m, u32]) -> Held!['m, u32] { Held!.{ lock } }",
              "the shape of std::sync::Held! is not exposed here"),
         )
         for body, message in cases:
@@ -609,8 +609,8 @@ class StdRuntimeTests(unittest.TestCase):
             forall 'm, 'c, 'p, 'q.
             fn wait_for(flag: Mutex['m, bool], go: Condvar['m, 'c], lock: Tag!['m, 'p], node: Tag!['c, 'q]) -> (Tag!['m, 'p], Tag!['c, 'q]) {
                 let (set, held) = flag.lock(&lock);
-                let (set, held) = go.wait_while(flag, &lock, &node, set, held, |&set| -> bool { !set });
-                flag.unlock(set, held);
+                let (set, held) = go.wait_while(&lock, &node, set, held, |&set| -> bool { !set });
+                held.discharge(set);
                 (lock, node)
             }
             forall 'm, 'c, 'p, 'q.
@@ -629,12 +629,12 @@ class StdRuntimeTests(unittest.TestCase):
                 let first = waiter(flag, go, la, ca);
                 let second = waiter(flag, go, lb, cb);
                 let (set, held) = flag.lock(&ld);
-                flag.unlock(true, held);
+                held.discharge(true);
                 go.notify_all(&cd);
                 let (la, ca) = first.join();
                 let (lb, cb) = second.join();
-                go.dispose(cj.join(ca, ck.join(cb, cd)));
-                let lock_owner = lj.join(la, lk.join(lb, ld));
+                go.dispose(cj.discharge((ca, ck.discharge((cb, cd)))));
+                let lock_owner = lj.discharge((la, lk.discharge((lb, ld))));
                 let (set, held) = flag.lock(&lock_owner);
                 if flag.dispose(lock_owner, set, held) { 0 } else { 1 }
             }
@@ -652,13 +652,13 @@ class StdRuntimeTests(unittest.TestCase):
         '''
         cases = (
             # a node is still out, so the root is not there to end the condition with
-            ("fn f(go: Condvar['m, 'c], owner: Exclusive!['c]) { let exists 'a, 'b. (a, b, join) = owner.split(); "
+            ("fn f(go: Condvar['m, 'c], owner: Exclusive!['c]) { let exists 'a, 'b. (a, b, split) = owner.split(); "
              "go.notify_one(&a); go.dispose(owner) }",
              "'owner' has been moved"),
             # a condition waits only with its own lock
-            ("fn f(go: Condvar['m, 'c], other: Mutex['n, u32], &lock: Exclusive!['n], &node: Exclusive!['c], held: Held!['n]) "
-             "-> (u32, Held!['n]) { go.wait(other, &lock, &node, 1u32, held) }",
-             r"type mismatch: Mutex\['n, u32\] and Mutex\['m, _\]"),
+            ("fn f(go: Condvar['m, 'c], &lock: Exclusive!['n], &node: Exclusive!['c], held: Held!['n, u32]) "
+             "-> (u32, Held!['n, u32]) { go.wait(&lock, &node, 1u32, held) }",
+             r"brand mismatch: Held!\['n, u32\] and Held!\['m, u32\]"),
             # the lock's token is no token of the condition
             ("fn f(go: Condvar['m, 'c], &lock: Exclusive!['m]) { go.notify_one(&lock) }",
              "brand mismatch: 'c and 'm|brand mismatch: 'm and 'c"),
@@ -1582,10 +1582,10 @@ use std::fmt::Write;
             use std::io::stdout;
             use std::str::Str;
             fn main() {
-                let mut exists 'b. (tag, bytes, restore) = Buffer!::new().put(42u32).open();
+                let mut exists 'b. (tag, bytes, open) = Buffer!::new().put(42u32).open();
                 let digits = bytes.as_str();
                 let mut text = f"[{digits}]".write(&tag, Buffer!::new());
-                restore.restore(tag).dispose();
+                open.discharge(tag).dispose();
                 let mut exists 'k. cx = Domain!::new(std::process::hash_seed());
                 let mut { tag: t, arena } = cx;
                 let zs = (&mut arena.alloc_slice(&mut t, 3usize, b'z')).as_str();
@@ -1958,11 +1958,11 @@ use std::fmt::Write;
                     b = b.write_byte(b'a');
                     j = j + 1usize;
                 }
-                let mut exists 't. (tag, bytes, restore) = b.open();
+                let mut exists 't. (tag, bytes, open) = b.open();
                 let mut cur = Cursor::new(bytes.as_str());
                 let run = &mut cur.take_while(&tag, is_a);
                 let beyond = cur.peek_at(&tag, 18446744073709551615usize);
-                restore.restore(tag).dispose();
+                open.discharge(tag).dispose();
                 if listed && run.len() == 1000000usize && beyond.is_none() { 0 } else { 1 }
             }''')
 
@@ -2130,10 +2130,10 @@ use std::fmt::Write;
         for t, (bits, signed) in [*types.items(), ("bool", (1, False))]:
             functions.append(f"""
             fn round_{t}(v: {t}) -> u32 {{
-                let mut exists 'b. (tag, bytes, restore) = Buffer!::new().put(v).open();
+                let mut exists 'b. (tag, bytes, open) = Buffer!::new().put(v).open();
                 let back: Result[{t}, ParseError] = parse_all(&tag, bytes.as_str());
                 let same = match back {{ Ok(w) => w == v, Err(_e) => false }};
-                restore.restore(tag).dispose();
+                open.discharge(tag).dispose();
                 if same {{ 0u32 }} else {{ 1u32 }}
             }}""")
             if t == "bool":
@@ -2226,13 +2226,13 @@ fn main() {
             let a = Option::Some.(3u32).unwrap();
             let r: Result[u32, u32] = Result::Ok.(4u32);
             let b = r.unwrap();
-            let mut exists 'b. (tag, bytes, restore) = Buffer!::new().put("pq").open();
+            let mut exists 'b. (tag, bytes, open) = Buffer!::new().put("pq").open();
             let c = bytes.at(&tag, 0usize);
             let (p, n, m) = bytes.into_parts();
             let text = unsafe Str::from_raw_parts(&tag, p, n);
             let d = text.at(&tag, 1usize);
             let status = if a == 3u32 && b == 4u32 && c == b'p' && d == b'q' { MISS } else { 1 };
-            restore.restore(tag).dispose();
+            open.discharge(tag).dispose();
             status
         }'''
 
@@ -2342,8 +2342,8 @@ fn main() {
                 text.dispose();
                 let utf8 = gs.view(&gt, |&a| validate(&a)) && !bs.view(&bt, |&a| validate(&a)) && width(55296u32) == 0usize && width(128u32) == 2usize
                     && width(1114112u32) == 0usize && n == 2usize + 4usize + 3usize;
-                gr.restore(gt).dispose();
-                br.restore(bt).dispose();
+                gr.discharge(gt).dispose();
+                br.discharge(bt).dispose();
                 let empty: Str['static] = "";
                 let slices = empty.is_empty() && !"a".is_empty();
                 let mut store = Buffer!::new_zeroed(12usize);
@@ -2380,13 +2380,13 @@ fn main() {
                 let mut cx = it.finish();
                 let name = Str::from_static(&cx, "world");
                 let text = f"hello {name}".write(&cx, Buffer!::new());
-                let exists 'b. (tag, bytes, restore) = text.open();
+                let exists 'b. (tag, bytes, open) = text.open();
                 let mut bit = bytes.iter(tag);
                 let mut count = 0usize;
                 for b in &mut bit {
                     count = count + 1usize;
                 }
-                restore.restore(bit.finish()).dispose();
+                open.discharge(bit.finish()).dispose();
                 (cx, sum == 123u32 && count == 11usize)
             }
             fn main() -> i32 {
@@ -2412,7 +2412,7 @@ fn main() {
             use std::cmp::Ord;
             use std::fmt::Write;
             fn main() -> i32 {
-                let mut exists 't. (tag, bytes, restore) = Buffer!::new().put("abc").open();
+                let mut exists 't. (tag, bytes, open) = Buffer!::new().put("abc").open();
                 bytes.set(&mut tag, 1usize, b'x');
                 let mut it = bytes.iter(tag);
                 let mut sum = 0u32;
@@ -2421,7 +2421,7 @@ fn main() {
                 }
                 let tag = it.finish();
                 let set = sum == 97u32 + 120u32 + 99u32;
-                restore.restore(tag).dispose();
+                open.discharge(tag).dispose();
                 let pair = Ord[(u32, u32), (u32, u32), ()]::cmp(&(), &(1u32, 5u32), &(1u32, 7u32));
                 let triple = Ord[(u32, u32, bool), (u32, u32, bool), ()]::cmp(&(), &(2u32, 3u32, true), &(2u32, 3u32, false));
                 if set && pair.is_lt() && triple.is_gt() { 0 } else { 1 }
@@ -2447,10 +2447,10 @@ fn main() {
             use std::owned::Owned!;
             fn main() -> i32 {
                 let exists 'r. (alloc, tag, whole) = Owned!::new((10u32, 20u32)).open();
-                let (restore, parts) = whole.split(tag);
-                let mut tag = restore.merge(parts);
+                let (fields, parts) = whole.split(tag);
+                let mut tag = fields.discharge(parts);
                 let pair = whole.replace(&mut tag, (1u32, 2u32));
-                let back = alloc.close(tag).into_value();
+                let back = alloc.discharge(tag).into_value();
                 let fallible = match Owned!::try_new(5u32) {
                     std::option::Result::Ok(owned) => owned.into_value(),
                     std::option::Result::Err(failed) => 0u32,
@@ -2466,8 +2466,8 @@ fn main() {
             use std::fmt::Write;
             use std::str::Str;
             fn main() -> i32 {
-                let mut exists 'b. (tag, bytes, restore) = Buffer!::new().put("  key=value \\n").open();
-                let mut exists 'l, 'r. (left, right, join) = tag.split();
+                let mut exists 'b. (tag, bytes, open) = Buffer!::new().put("  key=value \\n").open();
+                let mut exists 'l, 'r. (left, right, split) = tag.split();
                 let second = match bytes.get_ref(2usize) {
                     std::option::Option::Some(at) => at.copy(&left),
                     std::option::Option::None => 0u8,
@@ -2482,12 +2482,12 @@ fn main() {
                     && whole.trim_end(&right).len() == 11usize && whole.skip(2usize).starts_with(&left, whole.slice(2usize, 5usize))
                     && whole.find(&right, whole.slice(6usize, 8usize), 0usize).unwrap_or(0usize) == 6usize
                     && whole.rfind_byte(&left, b' ').unwrap_or(0usize) == 11usize && whole.byte_or_zero(&right, 99usize) == 0u8;
-                let mut tag = join.join(left, right);
+                let mut tag = split.discharge((left, right));
                 let written = match bytes.get_ref(0usize) {
                     std::option::Option::Some(at) => { at.set(&mut tag, b'#'); at.copy(&tag) },
                     std::option::Option::None => 0u8,
                 };
-                restore.restore(tag).dispose();
+                open.discharge(tag).dispose();
                 if second == b'k' && trimmed && searched && written == b'#' { 0 } else { 1 }
             }''')
 
@@ -2496,13 +2496,13 @@ fn main() {
             use std::buffer::Buffer!;
             use std::fmt::Write;
             fn main() -> i32 {
-                let exists 'b. (tag, bytes, restore) = Buffer!::new().put("ab").open();
-                let mut exists 'l, 'r. (left, right, join) = tag.split();
+                let exists 'b. (tag, bytes, open) = Buffer!::new().put("ab").open();
+                let mut exists 'l, 'r. (left, right, split) = tag.split();
                 match bytes.get_ref(0usize) {
                     std::option::Option::Some(at) => at.set(&mut left, b'#'),
                     std::option::Option::None => (),
                 }
-                restore.restore(join.join(left, right)).dispose();
+                open.discharge(split.discharge((left, right))).dispose();
                 0
             }''', "no instance of Mutate")
 
@@ -2516,7 +2516,7 @@ fn main() {
             use std::cap::Exclusive!;
             use std::str::Str;
             fn main() -> i32 {
-                let mut exists 'b. (tag, bytes, restore) = Buffer!::new().put("name").open();
+                let mut exists 'b. (tag, bytes, open) = Buffer!::new().put("name").open();
                 let text = bytes.as_str();
                 let literal: Str['static] = "name";
                 let seed = std::process::hash_seed();
@@ -2528,7 +2528,7 @@ fn main() {
                     && key_eq(&cx, &planted, &name) && !key_eq(&cx, &planted, &nam)
                     && Hash[Str['b], Exclusive!['b]]::hash(&tag, &text, HashState::new(seed)).finish() == key_hash(&tag, &text, seed);
                 cx.dispose();
-                restore.restore(tag).dispose();
+                open.discharge(tag).dispose();
                 if same { 0 } else { 1 }
             }''')
 
@@ -2589,10 +2589,10 @@ fn main() {
                         key = if (i >> bit) % 2usize == 0usize { key.put("aB") } else { key.put("b!") };
                         bit = bit + 1usize;
                     }
-                    let mut exists 'k. (tag, bytes, restore) = key.open();
+                    let mut exists 'k. (tag, bytes, open) = key.open();
                     let text = bytes.as_str();
                     let bucket = (key_hash(&tag, &text, seed) % 4096u64) as usize;
-                    restore.restore(tag).dispose();
+                    open.discharge(tag).dispose();
                     let before = &mut counts.at(bucket);
                     let n = before + 1u32;
                     &mut counts.set(bucket, n);
@@ -2813,7 +2813,7 @@ fn main() {
             }
             fn main() -> i32 {
                 let mut m = OwnedMap!::new[Buffer!, u64](std::process::hash_seed());
-                let mut exists 'b. (tag, bytes, restore) = Buffer!::new().put("to be or not to be again").open();
+                let mut exists 'b. (tag, bytes, open) = Buffer!::new().put("to be or not to be again").open();
                 let text = bytes.as_str();
                 let mut tag = tag;
                 let mut cur = Cursor::new(text);
@@ -2845,12 +2845,12 @@ fn main() {
                 let cleared = &mut m.is_empty() && (&mut m.get(&tag, &probe)).is_none();
                 count(&mut m, &tag, text.skip(19usize));
                 let after = &mut m.len();
-                restore.restore(tag).dispose();
+                open.discharge(tag).dispose();
                 m.dispose();
                 let (sum, letters) = total;
-                let mut exists 's. (stag, sbytes, srestore) = shown.open();
+                let mut exists 's. (stag, sbytes, sopen) = shown.open();
                 let one = sbytes.as_str().is(&stag, "to=104");
-                srestore.restore(stag).dispose();
+                sopen.discharge(stag).dispose();
                 if to == 2u64 && doubled == 2u64 && sum == 8u64 && letters == 9usize && one && before == 4usize && cleared && after == 1usize { 0 } else { 1 }
             }''')
 
@@ -2916,9 +2916,9 @@ fn main() {
                 let mut exists 'k2. (tag, raw) = raw.push(tag, 4u32);
                 let branded = (&mut raw.get(&mut tag, 0usize)).unwrap_or(0u32) == 4u32 && &mut raw.at(&mut tag, 0usize) == 4u32 && (&mut raw.get(&mut tag, 1usize)).is_none();
                 raw.dispose(tag);
-                let mut exists 'b. (btag, bytes, restore) = shown.open();
+                let mut exists 'b. (btag, bytes, open) = shown.open();
                 let order = bytes.as_str().is(&btag, "310");
-                restore.restore(btag).dispose();
+                open.discharge(btag).dispose();
                 if taken == 1usize && missed && order && copies && branded { 0 } else { 1 }
             }''')
 
@@ -2965,9 +2965,9 @@ fn main() {
                 let mut exists 'k4. (tag, raw, none2) = raw.remove(tag, 1usize);
                 let kept = &raw.len() == 1usize && (&mut raw.get(&mut tag, 0usize)).unwrap_or(0u64) == 7u64;
                 raw.dispose(tag);
-                let mut exists 'b. (btag, bytes, restore) = shown.open();
+                let mut exists 'b. (btag, bytes, open) = shown.open();
                 let order = bytes.as_str().is(&btag, "321");
-                restore.restore(btag).dispose();
+                open.discharge(btag).dispose();
                 if missed && none.is_none() && none2.is_none() && kept && order { 0 } else { 1 }
             }''')
 

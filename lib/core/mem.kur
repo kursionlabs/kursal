@@ -7,7 +7,7 @@
 // vocabulary: `Ref`, and the field split (`Ref::split`) with its receipts.
 // The records that own heap storage -- `Owned!` and `Allocation!`, with
 // `Owned!::new`/`into_value`, `Allocation!::adopt`, `adopt_value`,
-// `release` and `close` -- live in `alloc::owned`, the allocator layer,
+// `release` and their `Discharge` instance -- live in `alloc::owned`, the allocator layer,
 // which mints a domain per block with `core::cap::Tag!::fresh`, builds its
 // `Ref` with `unsafe Ref::from_raw`, and reaches an `Owned!`'s value in
 // place with `lend`/`lend_in`. The rest of this header describes the whole
@@ -27,11 +27,11 @@
 //   Exclusive!['r]       `core::cap`'s root token for domain 'r,
 //                        `Tag!['r,'r]`: the right to ACCESS, read and
 //                        write. `split` trades it for read-only tokens
-//                        (`Tag!['r,'a]`) and a `Join!` receipt.
+//                        (`Tag!['r,'a]`) and a `Split!` receipt.
 //   Ref[T,'r]            a `Copy`, freely-duplicated DESCRIPTION of a
 //                        place inside 'r's domain. Carries no
 //                        authority of its own whatsoever.
-//   Restore![T,'r]       the receipt `Ref::split` keeps back while the
+//   FieldSplit![T,'r]    the receipt `Ref::split` keeps back while the
 //   Link!['f,'r]         parts of a `T` are out, each part tied to the
 //                        parent by a `Link!`.
 //
@@ -42,14 +42,14 @@
 // forgotten with no disposal ceremony at all.
 //
 // ---------------------------------------------------------------------
-// THE LIFECYCLE, AND WHY `close` TAKES THE ROOT BY VALUE
+// THE LIFECYCLE, AND WHY DISCHARGING TAKES THE ROOT BY VALUE
 //
 //     Owned::new(v)            -> Owned![T]
 //     owned.open()             -> (Allocation![T,'1], Exclusive!['1], Ref[T,'1])
 //     r.replace(&mut tag, v2)  -> T        -- read and write under the root
-//     tag.split()              -> (Tag!['1,'a], Tag!['1,'b], Join!['1,'1,'a,'b])
-//     join.join(a, b)          -> Exclusive!['1]
-//     alloc.close(tag)         -> Owned![T]
+//     tag.split()              -> (Tag!['1,'a], Tag!['1,'b], Split!['1,'1,'a,'b])
+//     split.discharge((a, b))  -> Exclusive!['1]
+//     alloc.discharge(tag)     -> Owned![T]
 //     owned.into_value()       -> T        -- frees the storage
 //
 // and, for raw storage that is not a single `T` value at all (what
@@ -62,23 +62,23 @@
 //     unsafe alloc.release_storage(tag) -> Uninit!
 //                                          -- any `T` the caller accounts for
 //
-// `close` and `release` demand the domain's ROOT, `Exclusive!['r]`, by
-// value, never merely evidence of 'r. Every block gets a fresh brand, so
-// the root is the one capability over that block, and it can only exist
-// whole: a split gives it up until `Join!::join` takes back both children,
-// and a field split gives it up until `Restore!::merge` takes back every
-// part, each part again as its own root. So presenting the root proves
-// every token over the block has come home, and consuming it ends every
-// `Ref` of the brand, since brands are never recycled. `open` immediately
-// followed by `close` round-trips; `open`, then `close`, then a use of the
-// `Ref` does not compile, because no capability of its brand is left.
+// Discharging and `release` demand the domain's ROOT, `Exclusive!['r]`, by
+// value, never merely evidence of 'r. Every block gets a fresh brand, so the
+// root is the one capability over that block, and it can only exist whole: a
+// split gives it up until its `Split!` is discharged with both children, and a
+// field split gives it up until its `FieldSplit!` is discharged with every part,
+// each part again as its own root. So presenting the root proves every token
+// over the block has come home, and consuming it ends every `Ref` of the
+// brand, since brands are never recycled. `open` immediately followed by
+// `discharge` round-trips; `open`, then `discharge`, then a use of the `Ref`
+// does not compile, because no capability of its brand is left.
 //
 // The same sentence, from the other end: `Allocation!` alone can never
 // free anything, and the root alone frees nothing either. Deallocation
 // takes both.
 //
 // ---------------------------------------------------------------------
-// EVERY TYPE IN THIS FILE IS `restricted` (`Ref`, `Link!`, `Restore!`): no
+// EVERY TYPE IN THIS FILE IS `restricted` (`Ref`, `Link!`, `FieldSplit!`): no
 // other module can write their struct literals or destructure them. The
 // capability types are `core::cap`'s, restricted there, which is what makes
 // a `Witness!` unforgeable; for `Ref`, see the comment on the struct below. Restriction governs only who may
@@ -122,13 +122,13 @@
 // disposing of an `Exclusive!` ends a capability without touching storage.
 // Every other method converts one linear resource into another (`Owned!`
 // <-> `Allocation!`+`Exclusive!`, `Uninit!` <-> `Allocation!`+`Exclusive!`,
-// a `Tag!` <-> two `Tag!`s + a `Join!`, an `Exclusive!` <-> a `Restore!` +
+// a `Tag!` <-> two `Tag!`s + a `Split!`, an `Exclusive!` <-> a `FieldSplit!` +
 // one part per field) and makes none disappear. Without terminal
 // operations, a function whose return carries no linear resource (`main`,
 // most notably) could never close out an allocation it obtained.
 //
 // ---------------------------------------------------------------------
-// A NOTE ON SENDABILITY. `Tag!`, `Join!`, `Link!` -- every capability
+// A NOTE ON SENDABILITY. `Tag!`, `Split!`, `Link!` -- every capability
 // struct whose fields are all `Brand`s -- are permissions, not data. Any
 // notion of sending values between threads must not be derived for them
 // merely because their runtime representation is empty: an empty
@@ -177,14 +177,14 @@ struct Ref {
 
 // Access authority is `core::cap`'s, not this module's: `Exclusive!['r]`,
 // the root `Tag!['r,'r]`, is the one writer for domain 'r and the tokens
-// split from it the readers (the node brands and four-brand join receipt
+// split from it the readers (the node brands and four-brand split receipt
 // are documented there). This module only pairs them with memory: a
 // `Ref[T,'r]` describes a place in domain 'r, and `Ref::update`/`copy`/`set`
 // demand the matching capability. Memory types that own a domain hold its
 // `Exclusive!` rather than a bare brand, because only `Tag!::fresh` can
 // create one.
 
-// `Ref::split` and `Restore!::merge` below decompose the `T` a `Ref`
+// `Ref::split` and `FieldSplit!`'s `Discharge` instance below decompose the `T` a `Ref`
 // describes into one independently branded part per FIELD, each with its
 // own fresh `Exclusive!` capability, and a receipt that reunites them.
 
@@ -194,7 +194,7 @@ struct Ref {
 /// minted under, and the parent brand `'r` it was split from. If `Link!`
 /// named only the parent, a caller could build a fake part (any
 /// `Exclusive!['f2]` and `Ref[F,'f2]` it already owns, paired with a
-/// `Link!['r]` naming the real parent) and feed it to `merge` in place of a
+/// `Link!['r]` naming the real parent) and discharge the receipt with it in place of a
 /// real one, keeping the real part, and with it access to the parent's
 /// memory, after the parent's writer is back. Naming the child too means a
 /// `Link!` is only ever produced alongside the exact part `split` made it
@@ -208,9 +208,10 @@ struct Link! {
 
 /// The receipt `Ref::split` keeps back: the parent's own `Exclusive!['r]`,
 /// held while the parts are out, and the `T` whose fields they are.
-/// Restricted, and `merge` is the only way to the `Exclusive!['r]` again.
+/// Restricted, and discharging it is the only way to the `Exclusive!['r]`
+/// again.
 forall T, 'r.
-struct Restore! {
+struct FieldSplit! {
     whole: Ref[T, 'r],
     cap: Exclusive!['r],
 }
@@ -376,7 +377,7 @@ impl Ref[T, 'k] {
     // sealed fresh brand; and closure types have no higher-rank binders,
     // while `exists` is result-only. The same holds for any freshly branded
     // capability, so every read-tree protocol is written flat at the call
-    // site: `split`, read, `join`.
+    // site: `split`, read, `discharge`.
 }
 
 // A separate `impl` block because splitting alone needs premises on `T`.
@@ -387,7 +388,7 @@ impl Ref[T, 'k] {
 // the layout whose field offsets it computes.
 forall T, 'r where Exposed[*T], Sized[T].
 impl Ref[T, 'r] {
-    /// Splits the `T` this describes into the receipt that merges it back
+    /// Splits the `T` this describes into the receipt that takes it back
     /// and one part per field of `T`: its own fresh `Exclusive!`, a `Ref` to
     /// the field under that brand, and the `Link!` tying it to the parent.
     ///
@@ -396,16 +397,16 @@ impl Ref[T, 'r] {
     /// needs that capability, or a token split from it, which a root by
     /// value proves is not out. The parts cover disjoint fields of one live
     /// `T` (a `Ref` always describes one), so no two of them alias. Each
-    /// part is first-class: stored, returned or sent anywhere, and `merge`d
-    /// back whenever its owner is done.
-    fn split(self, cap: Exclusive!['r]) -> (Restore![T, 'r], foreach *F of *T => exists 'f. (Exclusive!['f], Ref[F, 'f], Link!['f, 'r])) {
+    /// part is first-class: stored, returned or sent anywhere, and handed
+    /// back to the receipt whenever its owner is done.
+    fn split(self, cap: Exclusive!['r]) -> (FieldSplit![T, 'r], foreach *F of *T => exists 'f. (Exclusive!['f], Ref[F, 'f], Link!['f, 'r])) {
         let { ptr, marker: parent } = self;
         let p = ptr.as_ptr();
         let parts = foreach f: F of p {
             let exists 'f. (child, field, k) = unsafe make_split_part[F](f);
             pack 'f. (child, field, Link!.{ child: k, parent })
         };
-        (Restore!.{ whole: self, cap }, parts)
+        (FieldSplit!.{ whole: self, cap }, parts)
     }
 }
 
@@ -433,35 +434,35 @@ unsafe fn make_split_part(field: *Field) -> exists 'f. (Exclusive!['f], Ref[Fiel
     pack '1. (cap, r, k)
 }
 
-// `where Exposed[*T], Sized[T]`: `merge`'s `foreach` maps `parts`, a value
+// `where Exposed[*T], Sized[T]`: `discharge`'s `foreach` maps the parts, a value
 // of a `foreach` type over `*T`, and a map needs the shape of that source,
 // as the traversal of the pointer in `split` does.
+/// The parent's `Exclusive!` again, from every part `Ref::split` made.
+///
+/// `Ref::split`'s exact inverse. Consumes the WHOLE product -- every
+/// part, in whatever order the caller hands them back -- and the receipt
+/// `split` kept. Four properties carry the soundness:
+///
+///   1. `Link!` names both brands (see the struct).
+///   2. `FieldSplit!` is one-shot: it is consumed by value here, so a
+///      second `discharge` on the same receipt is unspellable.
+///   3. No public operation consumes a single `Link!` in isolation: the
+///      only way to discharge one is inside this `foreach`, which maps
+///      the whole product together with `self`, or not at all (a map
+///      consumes each component of its operand exactly once, and a
+///      product holding linear parts cannot be dropped).
+///   4. Each part hands back its ROOT, `Exclusive!['f]`: a part whose
+///      capability was split into readers is merged only after they
+///      have all joined back.
+///
+/// Each part is destructured only to CONSUME it: the child's capability
+/// is retired and its link discarded. What the map makes,
+/// `foreach *F of *T => ()`, is `Copy`, as its body mentions no `F`.
 forall T, 'r where Exposed[*T], Sized[T].
-impl Restore![T, 'r] {
-    /// The parent's `Exclusive!` again, from every part `Ref::split` made.
-    ///
-    /// `Ref::split`'s exact inverse. Consumes the WHOLE product -- every
-    /// part, in whatever order the caller hands them back -- and `self`, the
-    /// receipt `split` kept. Four properties carry the soundness:
-    ///
-    ///   1. `Link!` names both brands (see the struct).
-    ///   2. `Restore!` is one-shot: it is consumed by value here, so a
-    ///      second `merge` on the same receipt is unspellable.
-    ///   3. No public operation consumes a single `Link!` in isolation: the
-    ///      only way to discharge one is inside this `foreach`, which maps
-    ///      the whole product together with `self`, or not at all (a map
-    ///      consumes each component of its operand exactly once, and a
-    ///      product holding linear parts cannot be dropped).
-    ///   4. Each part hands back its ROOT, `Exclusive!['f]`: a part whose
-    ///      capability was split into readers is merged only after they
-    ///      have all joined back.
-    ///
-    /// Each part is destructured only to CONSUME it: the child's capability
-    /// is retired and its link discarded. What the map makes,
-    /// `foreach *F of *T => ()`, is `Copy`, as its body mentions no `F`.
-    fn merge(self, parts: foreach *F of * T => exists 'f. (Exclusive!['f], Ref[F, 'f], Link!['f, 'r])) -> Exclusive!['r] {
-        let { whole, cap } = self;
-        let done = foreach part of parts {
+instance Discharge[FieldSplit![T, 'r] -> foreach *F of *T => exists 'f. (Exclusive!['f], Ref[F, 'f], Link!['f, 'r]), Exclusive!['r]] {
+    fn discharge(receipt: FieldSplit![T, 'r], owed: foreach *F of *T => exists 'f. (Exclusive!['f], Ref[F, 'f], Link!['f, 'r])) -> Exclusive!['r] {
+        let { whole, cap } = receipt;
+        let done = foreach part of owed {
             let exists 'f. (child_cap, field, link) = part;
             let retired = child_cap.dispose();
             let { child: lc, parent: lp } = link;

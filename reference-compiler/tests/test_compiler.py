@@ -2895,7 +2895,7 @@ fn observe(p: exists 'q. (Brand['q], Brand['a])) {
         if node is None:
             self.skipTest("node is not on the PATH; install Node.js to check the search ranking")
         records = [("module", "std::buffer"), ("struct", "std::buffer::Buffer!"),
-                   ("struct", "std::buffer::BufferRestore!"), ("method", "std::buffer::Buffer!::new"),
+                   ("struct", "std::buffer::OpenBuffer!"), ("method", "std::buffer::Buffer!::new"),
                    ("fn", "std::fmt::to_buffer"), ("method", "std::io::Input!::read_line"), ("fn", "std::io::read_into"),
                    ("fn", "std::io::read_to_end_from"), ("method", "std::io::Input!::read_exact"), ("module", "std::io"),
                    ("module", "std::fs"),
@@ -2912,12 +2912,12 @@ fn observe(p: exists 'q. (Brand['q], Brand['a])) {
                                  json.dumps(queries)], capture_output=True, text=True, timeout=TIME_LIMIT)
         self.assertEqual(result.returncode, 0, result.stderr)
         ranked = dict(zip(queries, json.loads(result.stdout)))
-        buffer = ["std::buffer::Buffer!", "std::buffer", "std::buffer::BufferRestore!",
+        buffer = ["std::buffer::Buffer!", "std::buffer", "std::buffer::OpenBuffer!",
                   "std::buffer::Buffer!::new", "std::fmt::to_buffer"]
         self.assertEqual(ranked["Buffer"], buffer)
         self.assertEqual(ranked["Buffer!"], buffer)
         self.assertEqual(ranked["buffer"][:3], ["std::buffer", "std::buffer::Buffer!",
-                                                "std::buffer::BufferRestore!"])
+                                                "std::buffer::OpenBuffer!"])
         self.assertEqual(ranked["read_line"], ["std::io::Input!::read_line"])
         self.assertEqual(ranked["Ord"], ["std::cmp::Ord", "std::cmp::Order", "std::cmp::Ord[u8, u8]", "std::cmp::Ord::cmp"])
         self.assertEqual(ranked["io::read"], ["std::io::read_into", "std::io::read_to_end_from"])

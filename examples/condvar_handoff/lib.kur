@@ -35,8 +35,8 @@ fn produce(slot: Mutex['m, Slot], not_full: Condvar['m, 'f], not_empty: Condvar[
     let mut i = 1u64;
     while i <= 100u64 {
         let (taken, held) = slot.lock(&lock);
-        let (emptied, held) = not_full.wait_while(slot, &lock, &full_node, taken, held, |&s| -> bool { s.full });
-        slot.unlock(Slot.{ value: i, full: true }, held);
+        let (emptied, held) = not_full.wait_while(&lock, &full_node, taken, held, |&s| -> bool { s.full });
+        held.discharge(Slot.{ value: i, full: true });
         not_empty.notify_one(&empty_node);
         i = i + 1u64;
     }
@@ -50,9 +50,9 @@ fn consume(slot: Mutex['m, Slot], not_full: Condvar['m, 'f], not_empty: Condvar[
     let mut n = 0u32;
     while n < 100u32 {
         let (taken, held) = slot.lock(&lock);
-        let (filled, held) = not_empty.wait_while(slot, &lock, &empty_node, taken, held, |&s| -> bool { !s.full });
+        let (filled, held) = not_empty.wait_while(&lock, &empty_node, taken, held, |&s| -> bool { !s.full });
         total = total + filled.value;
-        slot.unlock(Slot.{ value: 0u64, full: false }, held);
+        held.discharge(Slot.{ value: 0u64, full: false });
         not_full.notify_one(&full_node);
         n = n + 1u32;
     }
@@ -70,17 +70,17 @@ fn start(slot: Mutex['m, Slot], not_full: Condvar['m, 'f], not_empty: Condvar['m
 
 forall 'm, 'f, 'e.
 fn run(slot: Mutex['m, Slot], lock_owner: Exclusive!['m], not_full: Condvar['m, 'f], full_owner: Exclusive!['f], not_empty: Condvar['m, 'e], empty_owner: Exclusive!['e]) -> u64 {
-    let exists 'a, 'b. (lock_a, lock_b, lock_join) = lock_owner.split();
-    let exists 'c, 'd. (full_a, full_b, full_join) = full_owner.split();
-    let exists 'g, 'h. (empty_a, empty_b, empty_join) = empty_owner.split();
+    let exists 'a, 'b. (lock_a, lock_b, lock_split) = lock_owner.split();
+    let exists 'c, 'd. (full_a, full_b, full_split) = full_owner.split();
+    let exists 'g, 'h. (empty_a, empty_b, empty_split) = empty_owner.split();
     let producer = Side!.{ lock: lock_a, not_full: full_a, not_empty: empty_a };
     let thread = start(slot, not_full, not_empty, producer);
     let (total, consumer) = consume(slot, not_full, not_empty, Side!.{ lock: lock_b, not_full: full_b, not_empty: empty_b });
     let { lock: lock_a, not_full: full_a, not_empty: empty_a } = thread.join();
     let { lock: lock_b, not_full: full_b, not_empty: empty_b } = consumer;
-    not_full.dispose(full_join.join(full_a, full_b));
-    not_empty.dispose(empty_join.join(empty_a, empty_b));
-    let lock_owner = lock_join.join(lock_a, lock_b);
+    not_full.dispose(full_split.discharge((full_a, full_b)));
+    not_empty.dispose(empty_split.discharge((empty_a, empty_b)));
+    let lock_owner = lock_split.discharge((lock_a, lock_b));
     let (last, held) = slot.lock(&lock_owner);
     let last = slot.dispose(lock_owner, last, held);
     total

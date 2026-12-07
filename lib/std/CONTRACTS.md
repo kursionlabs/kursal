@@ -20,8 +20,8 @@ remain part of the trusted boundary.
 Each function is classified by **signature alone**:
 
 - **class A**: some parameter's type mentions a `Brand` **and** the return
-  type mentions a capability (`core::cap::Tag!`/`Exclusive!`/`Join!`, or
-  `core::mem::Restore!`/`Link!`);
+  type mentions a capability (`core::cap::Tag!`/`Exclusive!`/`Split!`, or
+  `core::mem::FieldSplit!`/`Link!`);
 - **class B**: not class A, and a raw pointer type (`*T`, or the builtin
   `core::ptr::NonNull[T]`) occurs anywhere in a parameter type or the return type;
 - **class C**: neither.
@@ -463,10 +463,10 @@ visibility mechanism.
 Everything else: `core::option`, `core::iter`, the list, vector, map and
 arena facades, formatting and string functions, `core::hash`'s arithmetic
 and traits, and the capability operations that consume or present
-authority rather than manufacturing it (`Tag!::split`, `Join!::join`,
-`Ref::copy`/`update`, `Allocation!::adopt_value`/`close`,
+authority rather than manufacturing it (`Tag!::split`, discharging a `Split!`,
+`Ref::copy`/`update`, `Allocation!::adopt_value` and discharging one,
 `Allocation!::release` (for a `Copy` `T` only: it gives up the `T` in the
-block), `Ref::split`, `Restore!::merge`, `Owned!::new`/`update`).
+block), `Ref::split`, discharging a `FieldSplit!`, `Owned!::new`/`update`).
 
 Some class-C functions are still `unsafe fn` for an obligation that is not
 about a pointer in the signature:
@@ -479,8 +479,8 @@ about a pointer in the signature:
 | `std::io::read_into`, `read_to_end_from` | `fd` is a descriptor the caller may read: stdin, or one a `File!` it holds owns. Reading advances the descriptor's offset, which is that owner's state. The one safe reader, `Input!`, reads standard input, which it holds, or the descriptor of the `File!` it owns (`File!::input`); `std::process` reads a child's pipe through the `File!` that owns its end, one read at a time, so that `poll` tells when the next can be made |
 | `std::process::pipe_end` | `fd` is -1 or a descriptor nothing else owns, which the `File!` made of it closes: the parent's end of a pipe `kur_libc_process_spawn` made for the child |
 | `libc::sync::Lock::acquire`, `try_acquire` | the lock was not freed, and is not freed while the call runs. `std::sync::Mutex` calls them while a token of the lock's domain is shown, and the lock is freed only for that domain's root |
-| `libc::sync::Lock::release` | the lock was not freed and is held, by a taking no other release answers. Any thread may release it. `std::sync::Mutex::unlock` and `update` release it for the `Held!` they consume, which only a taking made |
-| `libc::sync::Cond::wait` | the condition and `lock` were not freed and are not freed while the call runs; the caller holds `lock`, by a taking no other release answers; and every wait on the condition that overlaps this one is with the same `lock`. `std::sync::Condvar::wait` calls it for the `Held!['m]` it was given and the `Mutex['m, V]` whose brand the condition's type names, while a token of `'m` is shown and one of the condition's domain lent |
+| `libc::sync::Lock::release` | the lock was not freed and is held, by a taking no other release answers. Any thread may release it. `std::sync::Held!`'s `Discharge` instance and `Mutex::update` release it for the `Held!` they consume, which only a taking made |
+| `libc::sync::Cond::wait` | the condition and `lock` were not freed and are not freed while the call runs; the caller holds `lock`, by a taking no other release answers; and every wait on the condition that overlaps this one is with the same `lock`. `std::sync::Condvar::wait` calls it for the `Held!['m, V]` it was given, whose lock's brand is the one the condition's type names, while a token of `'m` is shown and one of the condition's domain lent |
 | `libc::sync::Cond::notify` | the condition was not freed and is not freed while the call runs. `std::sync::Condvar::notify_one` and `notify_all` call it while a token of the condition's domain is shown |
 | `libc::sync::Cond::free` | the condition was not freed, no thread is inside `wait` or `notify` on it, and none uses it again. `std::sync::Condvar::dispose` frees it for the root of the condition's domain: every waiter and notifier keeps a node of it lent, and no token of it is left afterwards |
 | `libc::sync::Lock::free` | the lock was not freed, no thread waits for it, and none uses it again. `std::sync::Mutex::dispose` frees it for the domain's root and a `Held!`: no token is left to lock with, and the caller holds the lock, so no thread waits |
@@ -620,10 +620,10 @@ Types whose hidden representation protects authority or bounds:
 | `Owned![T]` | `alloc::owned` | sole owner of one heap `T` |
 | `Allocation![T,'r]` | `alloc::owned` | the right to free one block |
 | `Link!['f,'r]` | `core::mem` | names both a split part's fresh brand and the parent brand it was split from, so a forged part cannot be merged into an unrelated parent |
-| `Restore![T,'r]` | `core::mem` | `Ref::split`'s receipt; holds the parent's `Exclusive!` while the parts are out, and hands it back only for every part, each as its own root |
+| `FieldSplit![T,'r]` | `core::mem` | `Ref::split`'s receipt; holds the parent's `Exclusive!` while the parts are out, and hands it back only for every part, each as its own root |
 | `Ref[T,'k]` | `core::mem` | pairs a pointer with a brand; only the `unsafe fn from_raw` rebuilds one from raw parts |
 | `Tag!['r,'p]` | `core::cap` | authority over domain `'r` at node `'p` of its tree. The root, `Tag!['r,'r]` (`Exclusive!['r]`), is *the* writer for a brand, and what freeing demands back; only fresh-brand minting creates one. Every other node's brand is minted fresh by `split`, so it only reads |
-| `Join!['r,'p,'a,'b]` | `core::cap` | the only route from two specific child nodes back to their parent, the root included |
+| `Split!['r,'p,'a,'b]` | `core::cap` | the only route from two specific child nodes back to their parent, the root included |
 | `Slice[T,'k]` | `core::slice` | pairs a pointer with an independent `len`; a forged `len` reads and writes past the allocation through the bounds-checked accessors |
 | `Read[() -> 'static]` | `core::str` | `()` as the read capability for `'static` text; harmless to duplicate, since it grants no write, join or deallocation |
 | `Str['k]` | `core::str` | text: bytes in domain `'k`, readable in safe code only through a context that may read the domain (`Read`: any `Tag!` of the domain, a context lending one), or as an `Array![u8]` it lends shared (`view`), and never written through: it hands out no `Ref`, so a literal's read-only bytes may stand in any domain; built only by `from_static`, `Slice::as_str` or the unsafe constructors |
@@ -636,7 +636,7 @@ Types whose hidden representation protects authority or bounds:
 | `ArenaMap[K,V,'k]`, `ArenaSet[K,'k]`, `MapState`, `Entry` | `alloc::collections::arena_map` | slots that index live entries; a forged map probes out of range, which `trap` stops |
 | `List[T,'k]`, `Cons[T,'k]`, `ListBuilder![T,'k]` | `alloc::collections::list` | a list is persistent: no code outside the module reaches a cell's `Ref`, so none can rewrite a cell a list holds (and make it cyclic). `ListBuilder!` writes only the cells of the list it is building, and is linear so that `finish` leaves no copy to link more cells onto the list it hands out |
 | `Arena!['k]`, `Chunk` | `alloc::arena` | one long-lived brand tied to a chunk chain this module built. It holds only `Copy` values (`alloc`, `alloc_slice`, `ref_in` and `List::cons` require `Copy`), so freeing its chunks unread loses nothing linear |
-| `Buffer!`, `BufferRestore!['k]` | `alloc::buffer` | `Buffer!` owns a heap byte run that `dispose` frees with no capability; `BufferRestore!` plus the matching `Exclusive!` yields the owning `Buffer!` back |
+| `Buffer!`, `OpenBuffer!['k]` | `alloc::buffer` | `Buffer!` owns a heap byte run that `dispose` frees with no capability; `OpenBuffer!` plus the matching `Exclusive!` yields the owning `Buffer!` back |
 | `FixedWriter!` | `alloc::fmt` | a buffer that never grows past `cap`; its contents are always a prefix of what was written |
 | `HeapAllocator`, `Storage` | `alloc::heap` | zero-field receivers for the allocator's static methods; they own no memory |
 | `AlignProbe[T]` | `core::mem` | never built; `alignof` takes only its size |
@@ -649,7 +649,7 @@ Types whose hidden representation protects authority or bounds:
 | `Directory!` | `std::fs` | owns one open `DIR *`; forging one hands `readdir`/`closedir` an arbitrary pointer |
 | `Thread!` | `libc::thread` | owns one `pthread_t` handle that `join` frees; forging one joins and frees an arbitrary pointer |
 | `Lock`, `Cond` | `libc::sync` | each owns one lock or condition `sync.c` made; every operation on one is `unsafe`, so a forged one grants nothing safe |
-| `Mutex['m, V]`, `Held!['m]`, `Cell[V]` | `std::sync` | a lock whose cell holds a `V` while no thread holds the lock, and whose domain `'m` is the lock's own: a token of `'m` shown proves the lock alive, and a `Held!['m]` that the caller holds it. A forged `Held!` would release a lock another thread holds; a forged `Mutex` would name a lock and cell of another type. Both hold a brand, so no unsafe cast makes one (section 4) |
+| `Mutex['m, V]`, `Held!['m, V]`, `Cell[V]` | `std::sync` | a lock whose cell holds a `V` while no thread holds the lock, and whose domain `'m` is the lock's own: a token of `'m` shown proves the lock alive, and a `Held!['m, V]` that the caller holds it. A forged `Held!` would release a lock another thread holds; a forged `Mutex` would name a lock and cell of another type. Both hold a brand, so no unsafe cast makes one (section 4) |
 | `Condvar['m, 'c]` | `std::sync` | a condition on the lock of `'m`, alive while a token of its own domain `'c` is: a forged one would wait with another lock, which POSIX leaves undefined, or outlive its condition. It holds brands, so no unsafe cast makes one (section 4) |
 | `Thread![Ret]`, `SpawnPayload`, `ResultBox` | `std::thread` | a spawned thread whose `join` reads back a `ResultBox[Ret]`; a forged one would read any thread's result as a `Ret`. The boxes never leave the module |
 | `Parser`, `FlagNode`, `KeyPath` | `toml::parser` | the parser's own state and its record of what a document has defined; nothing outside reads or makes them |

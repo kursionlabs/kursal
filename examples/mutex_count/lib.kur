@@ -3,7 +3,7 @@
 // The total lives in an arena domain `'k`. Its `Ref` is `Copy`, so each
 // thread gets a copy, but writing through it needs `'k`'s capability, and
 // that capability lives inside the `Mutex`: a thread writes only between
-// `lock` and `unlock`. The lock's own domain `'m` is split into a node for
+// `lock` and discharging the `Held!` it gives. The lock's own domain `'m` is split into a node for
 // each thread, and joined back once every thread is joined, which gives
 // back the root `dispose` takes.
 
@@ -25,7 +25,7 @@ fn count(lock: Mutex['m, Exclusive!['k]], node: Tag!['m, 'p], total: Ref[u64, 'k
         let (taken, held) = lock.lock(&node);
         let mut tag = taken;
         total.set(&mut tag, total.copy(&tag) + 1u64);
-        lock.unlock(tag, held);
+        held.discharge(tag);
         i = i + 1u32;
     }
     node
@@ -51,7 +51,7 @@ fn run(lock: Mutex['m, Exclusive!['k]], owner: Exclusive!['m], total: Ref[u64, '
     let tb = start(lock, b, total);
     let tc = start(lock, c, total);
     let td = start(lock, d, total);
-    let owner = top.join(lower.join(ta.join(), tb.join()), upper.join(tc.join(), td.join()));
+    let owner = top.discharge((lower.discharge((ta.join(), tb.join())), upper.discharge((tc.join(), td.join()))));
 
     // `update` takes the lock around one call of its closure.
     let seen = lock.update(&owner, |&mut tag| -> u64 { total.copy(&tag) });

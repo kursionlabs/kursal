@@ -544,7 +544,7 @@ INFER_ERRORS = (
      "Sized requires an exact premise"),
     # A zero-size value has no heap block, so no region to split.
     ("use std::owned::Owned!;\nfn main() -> i32 {\n    let exists 'r. (alloc, region) = Owned!::new(((), ())).open();\n"
-     "    let (restore, parts) = region.split();\n    0i32\n}\n", "Sized requires an exact premise"),
+     "    let (fields, parts) = region.split();\n    0i32\n}\n", "Sized requires an exact premise"),
     # Only a `let mut` is lent `&mut` or assigned, and a closure holds a copy of what it captures.
     ("exposed struct C { n: u32 }\nimpl C { fn tick(&mut self) -> u32 { self.n } }\n"
      "fn f() -> u32 { let a = C.{ n: 0u32 }; &mut a.tick() }\n", "3:45: a is not mutable; a place lent &mut must be a `let mut`"),
