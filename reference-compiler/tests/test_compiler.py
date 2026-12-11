@@ -56,7 +56,7 @@ from kursal.core import ModuleId
 from kursal.resolve import LIB, Decl, Resolver, resolve
 from kursal.kurs import (_form, _write_ptypes, parse_program, write_atom, write_forall, write_program, write_type,
                          write_type_decl)
-from kursal.cgen import emit_c
+from kursal.cgen import emit_c, type_header
 from kursal.check import check_program
 from kursal import lower as lower_module
 from kursal.lower import lower
@@ -66,6 +66,7 @@ from tests.infer_cases import INFER_ERRORS, INFERENCES
 from tests.lower_cases import LOWER_ERRORS
 from tests.test_kurs import CANONICAL, VARIANTS, packages
 from tests.test_std_runtime import IO_PROGRAMS
+from tests.test_type_header import SOURCE as TYPE_HEADER_SOURCE
 
 ROOT = Path(__file__).resolve().parents[2]
 COMPILER = ROOT / "compiler"
@@ -2188,6 +2189,7 @@ fn main() -> i32 {
     def test_misused_command_lines(self):
         """A command line no command takes: its usage on stderr, with status 2."""
         build = "usage: kursal build PATH [-o OUTPUT] [--emit-c] [--single-c | --full-lto] [--times]\n"
+        c_file = "usage: kursal c FILE [--entry NAME] [--type-header HEADER --header-type TYPE...]\n"
         cases = [((), "Kursal compiler\n\n" + build + "       kursal COMMAND --help\n\nRun kursal --help for commands.\n"),
                  (("frob",), "unknown command frob\nRun kursal --help for commands.\n"),
                  (("frob", "--help"), "unknown command frob\nRun kursal --help for commands.\n"),
@@ -2201,9 +2203,13 @@ fn main() -> i32 {
                   "--full-lto links a file per module; it cannot be used with --single-c or --emit-c\n" + build),
                  (("build", "a", "--full-lto", "--emit-c"),
                   "--full-lto links a file per module; it cannot be used with --single-c or --emit-c\n" + build),
-                 (("c",), "usage: kursal c FILE [--entry NAME]\n"),
-                 (("c", "a", "--entry"), "usage: kursal c FILE [--entry NAME]\n"),
-                 (("c", "-x"), "unknown option -x\nusage: kursal c FILE [--entry NAME]\n"),
+                 (("c",), c_file),
+                 (("c", "a", "--entry"), c_file),
+                 (("c", "-x"), "unknown option -x\n" + c_file),
+                 (("c", "a", "--type-header"), c_file),
+                 (("c", "a", "--type-header", "h", "--type-header", "h", "--header-type", "T"), c_file),
+                 (("c", "a", "--type-header", "h"), c_file),
+                 (("c", "a", "--header-type", "T"), c_file),
                  (("doc", "a"), "usage: kursal doc PATH -o DIR\n")]
         for command in ("resolve", "sigs", "infer", "lower"):
             cases += [((command,), f"usage: kursal {command} PATH\n"), ((command, "a", "b"), f"usage: kursal {command} PATH\n")]
@@ -3074,6 +3080,37 @@ fn noted() -> u32 {
             self.assertEqual(result.stderr, f"two documented packages are named arch, in {(base / 'left').resolve()} and "
                                             f"{(base / 'right').resolve()}; their pages would share /arch/\n")
             self.assertFalse((base / "site").exists())
+
+    def test_type_header_matches_reference(self):
+        """`kursal c --type-header` writes the reference's header (`cgen.type_header`), or stops with its error,
+        and leaves a header that would not change as it was."""
+        program = parse_program(TYPE_HEADER_SOURCE)
+        checker = check_program(program)
+        cases = (("Nope",), ("Box",), ("Hidden",), ("Within",), ("Empty",), ("Maybe",), ("Registers", "Mode"),
+                 ("Pair", "Registers"))
+        with tempfile.TemporaryDirectory() as directory:
+            kurs, header = Path(directory) / "p.kurs", Path(directory) / "types.h"
+            kurs.write_text(TYPE_HEADER_SOURCE)
+            for names in cases:
+                with self.subTest(names=names):
+                    header.unlink(missing_ok=True)
+                    try:
+                        expected, message = type_header(program, checker, names), ""
+                    except KursError as e:
+                        expected, message = None, str(e)
+                    chosen = [arg for name in names for arg in ("--header-type", name)]
+                    result = self.run_compiler("c", str(kurs), "--type-header", str(header), *chosen)
+                    if expected is None:
+                        self.assertEqual((result.returncode, result.stderr), (1, message + "\n"))
+                        self.assertFalse(header.exists())
+                    else:
+                        self.assertEqual((result.returncode, result.stderr), (0, ""))
+                        self.assertEqual(result.stdout, emit_c(program, checker))
+                        self.assertEqual(header.read_text(), expected)
+            os.utime(header, (1_000_000_000, 1_000_000_000))
+            result = self.run_compiler("c", str(kurs), "--type-header", str(header), "--header-type", "Pair",
+                                       "--header-type", "Registers")
+            self.assertEqual((result.returncode, header.stat().st_mtime), (0, 1_000_000_000))
 
     def test_packages_that_depend_on_each_other(self):
         """Packages may depend on each other. Rules that cross packages hold across the cycle as within one

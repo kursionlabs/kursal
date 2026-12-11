@@ -1727,6 +1727,33 @@ class Backend:
         return True
 
 
+def type_header(program: Program, checker: Checker, names: Sequence[str]) -> str:
+    """A C header of the definitions of the types `names`, and of the types their fields need, as `emit_c`
+    defines them, so C can use their fields by name. Each type is exposed, not generic and has a C struct of
+    its own. The header is made by a backend of its own, so its C names depend on those types alone and on
+    nothing else in the program."""
+    backend = Backend(program, checker)
+    for name in names:
+        decl = program.types.get(name)
+        if decl is None:
+            raise KursError(f"backend: no type {name} for the type header")
+        if decl.params:
+            raise KursError(f"backend: {name} is generic; a type header holds only types that are not")
+        if decl.exposure is not None:
+            raise KursError(f"backend: {name} does not expose its shape, so it cannot be in a type header")
+        ty = Named(name)
+        shape = backend.shape(ty)
+        shaped = isinstance(shape, (Struct, Tuple, Array)) or \
+            isinstance(shape, Enum) and backend.types.niche_variant(shape.variants) is None
+        if not shaped or backend.types.zero_size(ty):
+            raise KursError(f"backend: {name} has no C struct of its own, so it cannot be in a type header")
+        backend.ctype(ty)
+    while backend.pending:
+        backend.define(next(iter(backend.pending)))
+    return "\n".join(["#ifndef KURSAL_TYPES_H", "#define KURSAL_TYPES_H", "#include <stddef.h>", "#include <stdint.h>",
+                      *backend.forward, *backend.defs, "#endif"]) + "\n"
+
+
 def emit_c(program: Program, checker: Checker, entry: Optional[str] = None, hosted: bool = False) -> str:
     """The C of `program`; with an `entry`, also C's `main`, which calls it (`Backend.entry_wrapper`),
     `hosted` for an executable `kursal build` links with the standard library's C."""

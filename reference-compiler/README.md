@@ -235,6 +235,21 @@ rather than ending it. The C of a KURS file with an entry (`python3 -m kursal
 their own start-up code and C library, or none, and its `main` calls only the
 entry.
 
+Such a target's own C and assembly can use the program's types by name. `--type-header HEADER` with
+one `--header-type TYPE` or more (`python3 -m kursal FILE.kurs --type-header types.h --header-type
+arch::registers::Registers`, the same with `kursal c`) writes HEADER: the C definitions of each TYPE
+and of the types its fields need, exactly as the program's C defines them, in dependency order
+behind an include guard. A chosen type is `exposed`, not generic, and has a C struct of its own (it
+is not zero-size, and not an enum in the niche layout). A struct's field `name` is the member
+`f_name`, a tuple's element `k` is `ek`, and an enum is `uint32_t tag` (its variants numbered in
+order) with a union `payload` of the members `v_Variant`; assembly can take offsets from a file that
+the C compiler makes from the header with `offsetof`. The header is made apart from the program's C,
+so its names depend only on the chosen types and those their fields need: a type is `K_` and its
+path, `K_arch_registers_Registers`, and a generic instance or a type with no name, such as an
+array, is named from its kind (`K_core_option_Option`, `K_array`), numbered when two share a name.
+HEADER is rewritten only when its text changes, so a build tool sees it changed only when the types
+did.
+
 Every `.kur` file under the source root is a module, named by its path
 (`a/lib.kur` and `a.kur` are both module `a`). A single `.kur` file can also be
 compiled on its own; it then depends on the standard library `std` when one is
@@ -247,6 +262,7 @@ cd reference-compiler
 uv sync
 uv run python -m kursal FILE.kurs                         # check serialized KURS
 uv run python -m kursal FILE.kurs --emit-c --entry main   # check, then emit C
+uv run python -m kursal FILE.kurs --emit-c --type-header types.h --header-type T   # and T in a C header
 uv run python -m kursal FILE.kurs --emit-kurs             # readable KURS
 ```
 

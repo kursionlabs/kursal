@@ -4429,6 +4429,55 @@ fn emit_c(&mut cx: Domain!['k], program: Program['k], typed: ArenaMap[FunKey['k]
     Backend::new(&mut cx, program, typed, counter, split).emit_program(&mut cx, entry, hosted, times)
 }
 
+// A C header of the definitions of the types `names`, and of the types their fields need, as `emit_c`
+// defines them, so C can use their fields by name. Each type is exposed, not generic and has a C struct
+// of its own. The header is made by a backend of its own, so its C names depend on those types alone and
+// on nothing else in the program.
+forall 'k.
+fn type_header(&mut cx: Domain!['k], program: Program['k], typed: ArenaMap[FunKey['k], ArenaMap[(Str['k], Str['k]), Type['k], 'k], 'k], names: ArenaVec[Str['k], 'k],
+    counter: Fresh['k]) -> Buffer! {
+    let backend = Backend::new(&mut cx, program, typed, counter, false);
+    let mut i = 0usize;
+    while i < names.len(&cx) {
+        let name = names.at(&cx, i);
+        let decl = match program.types.get(&cx, name) {
+            Some(d) => d,
+            None => fail_text(f"backend: no type {name} for the type header".write(&cx, Buffer!::new())),
+        };
+        if !decl.params.is_empty(&cx) {
+            fail_text(f"backend: {name} is generic; a type header holds only types that are not".write(&cx, Buffer!::new()));
+        }
+        if decl.exposure.is_some() {
+            fail_text(f"backend: {name} does not expose its shape, so it cannot be in a type header".write(&cx, Buffer!::new()));
+        }
+        let ty = Type::Named.(name, ArenaVec::new(&mut cx));
+        let shaped = match backend.shape(&mut cx, ty) {
+            Struct(_fields) => true,
+            Tuple(_elems) => true,
+            Array(_elem, _length) => true,
+            Enum(variants) => backend.types.niche_variant(&mut cx, variants).is_none(),
+            _ => false,
+        };
+        if !shaped || backend.types.zero_size(&mut cx, ty) {
+            fail_text(f"backend: {name} has no C struct of its own, so it cannot be in a type header".write(&cx, Buffer!::new()));
+        }
+        let unit = backend.c(&mut cx, ty);
+        i = i + 1usize;
+    }
+    // The first pending type each time, as in `emit_program`.
+    let mut first = 0usize;
+    while first < backend.pending.positions(&cx) {
+        match backend.pending.key_at(&cx, first) {
+            Some(ty) => backend.define(&mut cx, ty),
+            None => {
+                first = first + 1usize;
+            },
+        };
+    }
+    let start = Buffer!::new().put("#ifndef KURSAL_TYPES_H\n#define KURSAL_TYPES_H\n#include <stddef.h>\n#include <stdint.h>\n");
+    text_lines(&cx, text_lines(&cx, start, backend.forward), backend.defs).put("#endif\n")
+}
+
 // The place path or out pointer `away` sends component `k` to (`Backend::away`).
 forall 'k.
 fn home_of(&cx: Domain!['k], away: ArenaVec[(usize, Str['k]), 'k], k: usize) -> Option[Str['k]] {

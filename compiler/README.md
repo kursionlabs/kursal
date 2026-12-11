@@ -50,6 +50,7 @@ uv run python tools/build.py ../examples/wc /tmp/wc --kurs /tmp/wc.kurs   # also
 /tmp/kursal kurs /tmp/wc.kurs                                   # read KURS and write it back
 /tmp/kursal check /tmp/wc.kurs                                  # check it: silent when it is sound
 /tmp/kursal c /tmp/wc.kurs --entry example_wc::main             # its C, as `python -m kursal --emit-c`
+/tmp/kursal c /tmp/wc.kurs --type-header /tmp/wc.h --header-type std::io::Error   # and a type header
 /tmp/kursal readable /tmp/wc.kurs                               # readable KURS
 /tmp/kursal lower ../examples/wc                                 # the package lowered to KURS
 /tmp/kursal build ../examples/wc -o /tmp/wc2 --times             # the whole pipeline, as tools/build.py
