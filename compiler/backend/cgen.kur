@@ -31,6 +31,7 @@ use package::types::termination::check_mono_termination;
 use package::types::ops::{Fresh, Row, Types, alpha_hashes, equal, kurs_error, map_children, mapped_component, mapped_operand, show, subst, walk};
 use std::option::Option;
 use std::time::Instant;
+use std::parse::parse_all;
 use std::io::stderr;
 
 fn c_stage(times: bool, name: Str['static], started: Instant) -> Instant {
@@ -4430,12 +4431,44 @@ fn emit_c(&mut cx: Domain!['k], program: Program['k], typed: ArenaMap[FunKey['k]
 }
 
 // A C header of the definitions of the types `names`, and of the types their fields need, as `emit_c`
-// defines them, so C can use their fields by name. Each type is exposed, not generic and has a C struct
-// of its own. The header is made by a backend of its own, so its C names depend on those types alone and
-// on nothing else in the program.
+// defines them, so C can use their fields by name; and a `#define` of each of the constants `consts`, by
+// the last segment of its path, for C and for assembly that the C preprocessor reads. Each type is
+// exposed, not generic and has a C struct of its own; each constant is an integer or a bool whose value
+// is known before the target (`Program.consts`). The definitions of types are for C alone, so assembly can
+// include the header too. The header is made by a backend of its own, so its C names depend on those
+// types alone and on nothing else in the program.
 forall 'k.
 fn type_header(&mut cx: Domain!['k], program: Program['k], typed: ArenaMap[FunKey['k], ArenaMap[(Str['k], Str['k]), Type['k], 'k], 'k], names: ArenaVec[Str['k], 'k],
-    counter: Fresh['k]) -> Buffer! {
+    consts: ArenaVec[Str['k], 'k], counter: Fresh['k]) -> Buffer! {
+    // each `#define`'s name -> the constant's path
+    let defines: ArenaMap[Str['k], Str['k], 'k] = ArenaMap::new(&mut cx);
+    let keywords = c_keywords(&mut cx);
+    let mut c = 0usize;
+    while c < consts.len(&cx) {
+        let path = consts.at(&cx, c);
+        if program.consts.get(&cx, path).is_none() {
+            fail_text(f"backend: no integer or bool constant {path} with a value for the type header".write(&cx, Buffer!::new()));
+        }
+        let name = last_segment(&cx, path);
+        match defines.get(&cx, name) {
+            Some(other) => fail_text(f"backend: the constants {other} and {path} are both {name} in the type header".write(&cx, Buffer!::new())),
+            None => (),
+        };
+        if keywords.contains(&cx, name) {
+            fail_text(f"backend: the constant {path} is named {name}, a C keyword".write(&cx, Buffer!::new()));
+        }
+        defines.insert(&mut cx, name, path);
+        c = c + 1usize;
+    }
+    let mut start = Buffer!::new().put("#ifndef KURSAL_TYPES_H\n#define KURSAL_TYPES_H\n");
+    let named = defines.keys(&mut cx);
+    c = 0usize;
+    while c < named.len(&cx) {
+        let name = named.at(&cx, c);
+        let value = c_value(&mut cx, program.consts.at(&cx, defines.at(&cx, name)));
+        start = start.put("#define ").write(&cx, name).put(" ").write(&cx, value).put("\n");
+        c = c + 1usize;
+    }
     let backend = Backend::new(&mut cx, program, typed, counter, false);
     let mut i = 0usize;
     while i < names.len(&cx) {
@@ -4474,8 +4507,52 @@ fn type_header(&mut cx: Domain!['k], program: Program['k], typed: ArenaMap[FunKe
             },
         };
     }
-    let start = Buffer!::new().put("#ifndef KURSAL_TYPES_H\n#define KURSAL_TYPES_H\n#include <stddef.h>\n#include <stdint.h>\n");
-    text_lines(&cx, text_lines(&cx, start, backend.forward), backend.defs).put("#endif\n")
+    let start = start.put("#ifndef __ASSEMBLER__\n#include <stddef.h>\n#include <stdint.h>\n");
+    text_lines(&cx, text_lines(&cx, start, backend.forward), backend.defs).put("#endif\n#endif\n")
+}
+
+// What follows the last `::` of `path`, or all of it.
+forall 'k.
+fn last_segment(&cx: Domain!['k], path: Str['k]) -> Str['k] {
+    let mut at = path.len();
+    while at >= 2usize && !(path.byte_or_zero(&cx, at - 1usize) == b':' && path.byte_or_zero(&cx, at - 2usize) == b':') {
+        at = at - 1usize;
+    }
+    if at < 2usize { path } else { path.skip(at) }
+}
+
+// The value of `c` as C and assembly both read it, with no suffix, which assembly does not take: a
+// bool is 1 or 0, an integer above the largest `int64_t` is in hexadecimal, as C reads an unsigned one,
+// and a negative one is in parentheses.
+forall 'k.
+fn c_value(&mut cx: Domain!['k], c: C::ConstDecl['k]) -> Str['k] {
+    if c.lit.is(&cx, "true") {
+        return Str::from_static(&cx, "1");
+    }
+    if c.lit.is(&cx, "false") {
+        return Str::from_static(&cx, "0");
+    }
+    if c.lit.is(&cx, "-9223372036854775808") {
+        return Str::from_static(&cx, "(-9223372036854775807-1)");
+    }
+    if c.lit.byte_or_zero(&cx, 0usize) == b'-' {
+        return Buffer!::new().put("(").write(&cx, c.lit).put(")").save(&mut cx);
+    }
+    let value: u64 = match parse_all(&cx, c.lit).ok() {
+        Some(v) => v,
+        None => fail_text(Buffer!::new().put("internal error: a constant's literal is not a number")),
+    };
+    if value < 0x8000_0000_0000_0000u64 {
+        return c.lit;
+    }
+    let mut out = Buffer!::new().put("0x");
+    let mut shift = 64u64;
+    while shift > 0u64 {
+        shift = shift - 4u64;
+        let digit = ((value >> shift) & 15u64) as u8;
+        out = out.write_byte(if digit < 10u8 { b'0' + digit } else { b'a' + digit - 10u8 });
+    }
+    out.save(&mut cx)
 }
 
 // The place path or out pointer `away` sends component `k` to (`Backend::away`).

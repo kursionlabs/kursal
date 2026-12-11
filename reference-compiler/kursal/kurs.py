@@ -9,7 +9,7 @@ from collections.abc import Sequence
 from dataclasses import replace
 from typing import NoReturn, TypeGuard, Optional
 from .sexpr import Atom, Form, KursError, List, Position, Str, read
-from .core import (ANY, ATOMIC_OPS, BRAND, COPY, LITERAL_BITS, PRIMS, Array, Arm, Block, Brand, Data,
+from .core import (ANY, ATOMIC_OPS, BRAND, COPY, LITERAL_BITS, PRIMS, Array, Arm, Block, Brand, Const, Data,
                    Edge, Enum, Exists, Exposure, Extern, Fn, Foreach, Fun, Instance,
                    Instr, Jmp, Jnz, Method, ModuleId, Named, Never, Param, Premise,
                    NonNull, Prim, Program, Ptr, Ret, Skolem, Struct, Switch, Trait, Tuple,
@@ -353,6 +353,11 @@ def parse_program(text: str) -> Program:
                 tuple(methods), module, form.pos))
         elif head == "data":
             program.datas[str(rest[0])] = Data(str(rest[0]), parse_type(rest[1]), rest[2], module)
+        elif head == "const":
+            ty = parse_type(rest[1]) if len(rest) == 3 else None
+            if not isinstance(ty, Prim) or isinstance(rest[2], List):
+                _fail("a const is (const NAME PRIM LITERAL)", form)
+            program.consts[str(rest[0])] = Const(str(rest[0]), ty, str(rest[2]), module)
         else:
             _fail(f"unknown declaration {write_form(head)}", form)
     return program
@@ -604,6 +609,10 @@ def write_data(data: Data) -> str:
     return _form(["data", *_in(data.module), write_atom(data.name), write_type(data.ty), write_form(data.init)])
 
 
+def write_const(const: Const) -> str:
+    return _form(["const", *_in(const.module), write_atom(const.name), write_type(const.ty), write_atom(const.lit)])
+
+
 def write_trait(trait: Trait) -> list[str]:
     kinds = trait.param_kinds or (ANY,) * len(trait.params)
     if COPY in kinds:
@@ -639,6 +648,7 @@ def write_program(program: Program) -> str:
         lines += write_fun(fun, ["fun", *_fun_clause(fun.module, fun.unsafe)])
     lines += [write_extern(extern) for extern in program.externs.values()]
     lines += [write_data(data) for data in program.datas.values()]
+    lines += [write_const(const) for const in program.consts.values()]
     for trait in program.traits.values():
         lines += write_trait(trait)
     for instances in program.instances.values():

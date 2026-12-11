@@ -232,6 +232,8 @@ def emit_kurs(program: C.Program) -> str:
         sections.append(f"extern fn {external.name}({extern_params}) -> {type_text(external.ret)};")
     for data in program.datas.values():
         sections.append("\n".join([*metadata(data.module), f"data {data.name}: {type_text(data.ty)} = {initializer_text(data.init)};"]))
+    for const in program.consts.values():
+        sections.append("\n".join([*metadata(const.module), f"const {const.name}: {type_text(const.ty)} = {const.lit};"]))
     for trait in program.traits.values():
         kinds = trait.param_kinds or (C.ANY,) * len(trait.params)
         params = tuple(C.Param(name, kind) for name, kind in zip(trait.params, kinds))
