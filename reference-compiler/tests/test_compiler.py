@@ -2776,6 +2776,50 @@ fn observe(p: exists 'q. (Brand['q], Brand['a])) {
         for hidden in ("implementation note", "fn abs", "extern"):
             self.assertFalse(any(hidden in page for page in pages), hidden)
 
+    def test_doc_above_attributes(self):
+        """A declaration's `///` lines may stand above its attributes, which neither its documentation nor
+        its signature shows; a plain comment between them still ends the documentation."""
+        with tempfile.TemporaryDirectory() as directory:
+            package, src = Path(directory) / "gizmo", Path(directory) / "site"
+            write_files(package, {
+                "kur.toml": manifest("gizmo"),
+                "lib.kur": """\
+//! Attributes.
+
+/// Kept out of line.
+/// Rarely called.
+#[inline(never)]
+fn slow() -> u32 {
+    1u32
+}
+
+/// Also out of line, under a premise.
+#[inline(never)]
+forall T where Copy[T].
+fn keep(t: T) -> T {
+    t
+}
+
+/// Not published.
+// Why the attribute.
+#[inline(never)]
+fn noted() -> u32 {
+    2u32
+}
+""",
+            })
+            result = self.run_compiler("doc", str(package), "-o", str(src))
+            self.assertEqual((result.returncode, result.stdout, result.stderr), (0, "", ""))
+            body = page_body(src / "gizmo/index.md")
+            summaries = {r["p"]: r["s"] for r in json.loads((src / "search-index.json").read_text())}
+        self.assertEqual((summaries["gizmo::slow"], summaries["gizmo::keep"], summaries["gizmo::noted"]),
+                         ("Kept out of line.", "Also out of line, under a premise.", ""))
+        self.assertEqual(signature_after(body, "fn.slow"), "fn slow() -> u32 { ... }")
+        self.assertEqual(signature_after(body, "fn.keep"), "forall T where Copy[T].\nfn keep(t: T) -> T { ... }")
+        self.assertIn("\nKept out of line.\nRarely called.\n\n</section>", body)
+        self.assertNotIn("Not published", body)
+        self.assertNotIn("inline", body)
+
     def test_doc_re_exported_modules_instances_and_search(self):
         """A module one package re-exports from another has its pages under both, with a note on the
         re-exporting package's pointing to the other; a type's page lists its methods wherever they are
