@@ -1098,6 +1098,16 @@ These are the places where Kursal differs from what one might expect.
   says `Copy[T]`. Using a value twice, or dropping it on one path (`a && b` drops `b` when `a` is
   false), needs `Copy[T]`. The arena collections (`ArenaVec`, `ArenaMap`, `ArenaSet`, `List`) require
   it of their elements.
+- **Parking is divergence.** Linearity makes a value be consumed exactly once on every path of a
+  function, and storing it counts as consuming it. A linear value stored where nothing reaches it
+  again is parked, and parking counts as divergence, as `trap`, `exit` and an endless loop do: what
+  it holds is never released, and nothing is released early either. A program can park an owner
+  in memory that owner frees (an `Allocation!` in its own block, a `Guarded!` in its own lock), but
+  only in a program with recursion or a call that never returns (`trap`, `exit`, an extern declared
+  `-> !`): the types cannot tell the owner's slot is empty, and the branch that holds what may come
+  out of it needs one of them, even if it never runs. A loop is no escape, since what it carries is
+  still owed after it. So "every linear value is consumed" holds modulo divergence,
+  as in any linear language with recursion (`lib/std/CONTRACTS.md`, section 0.4).
 - **Places.** A value is lent by place, shared or exclusively. `fn f(&mut cx: Domain!['k])` is called
   `f(&mut cx)`, and the callee's changes to `cx` are the caller's; `fn g(&x: T)` is called `g(&x)`, and
   the callee only reads `x`: it neither assigns it, moves out of it, lends it `&mut` nor opens it. The

@@ -62,6 +62,35 @@ like any other function, not filtered out. A closure has no declaration
 site on which to write `unsafe fn`, so a closure in class B would need a
 written ruling (section 2.0b).
 
+### 0.4 What linearity promises, and parking
+
+The checker makes every linear value be consumed exactly once on every path
+of a function. Storing a value counts as consuming it, through a `Ref`,
+into a lock or a collection, or through a raw pointer, as a call that takes
+it does. So linearity promises that nothing is used twice and nothing is
+dropped where the code stands, not that every resource is eventually ended.
+
+A linear value stored where nothing reaches it again is **parked**, and
+parking counts as divergence, as `trap`, `exit` and a loop that never ends
+do: what it holds is never released. A safe program can park a value. It can
+give up a domain's root (`Dispose` of a `Tag!['k, 'k]` is safe), and it can
+store an owner in memory that owner frees: an `Allocation!` in its own
+block, a `std::sync::Guarded!` in its own lock's cell, a `Vec!` among its own
+elements. That needs a value type with room for an owner of any brand
+(`Option[exists 'r. Allocation![T, 'r]]`), since a value's type is fixed
+before its block's brand exists. What comes back out of that slot may hold
+an owner nobody holds the root of, and its branch is satisfied only in a
+program with recursion or a call that never returns (`trap`, `exit`, an
+extern declared `-> !`). A loop is no escape: the checker counts a loop as
+one that may end, so what it carries is still owed after it. The branch
+itself may never run, so with recursion every function involved can still
+return.
+
+Parking is a leak, never an early release: nothing a parked value owns is
+freed, and nothing is reached without the capability it needs. Every
+guarantee in this document that a value "comes back", "reaches a `join`" or
+"is disposed" holds unless the program parks it.
+
 ## 1. Class A: brand-to-authority constructors (empty)
 
 A brand value is `Copy` and can be read from any `Ref` or `Slice`
@@ -109,7 +138,10 @@ The obligation shared by every entry below, not repeated in each row: any
 `*T` passed in must be non-null, correctly aligned for `T`, point at a live
 allocation of at least the implied extent, and not be aliased by any live
 `Ref`/`Slice`/capability whose invariant the call would break. Any `*T`
-handed back must not outlive the structure it came from.
+handed back must not outlive the structure it came from. No other thread
+accesses the memory during an access through a raw pointer, unless every
+overlapping access is a read or atomic (section 2.8): a race is undefined
+behavior, as in C.
 
 A further obligation applies to every `extern "C"` declaration, class B or
 not; see section 2.0c. Another applies to every lend of a raw pointer's
@@ -217,6 +249,13 @@ none and calls `libc`'s:
 C `main` the compiler writes, not declared in Kursal; they return normally
 or abort.
 
+Other threads keep running while `exit` runs: a parked `Thread!`'s thread,
+or every thread when one calls `std::process::exit`. They touch only what
+they own, which `exit` does not free; standard output's buffer is static.
+The environment is read (`getenv`, `environ`) without a lock, and the
+library never changes it; foreign code that calls `setenv` or `putenv`
+while a Kursal thread reads it races, and owes not to.
+
 An extern that can `longjmp`, throw, or resume from a handler into its
 caller is not made safe by this library's vocabulary or by an `unsafe`
 marker.
@@ -273,8 +312,8 @@ double free.
 
 | Function | Caller must guarantee |
 |---|---|
-| `alloc::collections::hashmap::free_one` | `p` is a live, uniquely owned `alloc_one` result; no `Ref`, `Slice` or other pointer to it is still live |
-| `alloc::collections::hashmap::dispose_chain` | `head` is a well-formed, uniquely owned entry chain; every entry, key box and value box along it is freed |
+| `alloc::collections::hashmap::free_one` | `p` is a live, uniquely owned `alloc_one` result; no `Ref`, `Slice` or other pointer to it is still live; and the `T` in it has been moved out, or is `Copy`, since the block is freed without reading it |
+| `alloc::collections::hashmap::dispose_chain` | `head` is null or the first entry of a well-formed, uniquely owned chain, which nothing else touches during the call; every entry, key box and value box along it is freed, so no entry of it is reached again |
 | `alloc::collections::hashmap::resize` | `u_old` is the map's bucket array, released from its record, and `base` its base, holding `old_bc` chains the map owns; `u_old` is freed and replaced, so every pointer into it dies |
 | `alloc::collections::hashmap::take_chain` | `head` is null or the first entry of a chain of live entries the map owns, which nothing else touches during the call; the matching entry and its key and value blocks are freed, so no pointer to them is used afterwards |
 | `alloc::arena::free_chain_after_root_release` | `c` heads a chunk chain this arena built, **and** `Arena!::dispose` has already retired the root chunk's data buffer through `Allocation!::release`. Every header and every non-root data buffer is freed, so every arena pointer dies. Calling it without the prior `release` leaks the root buffer; calling it on a chain whose root was freed some other way double-frees it |
@@ -292,9 +331,9 @@ double free.
 | `alloc::collections::hashmap::alloc_entry` | `key`, `val` and `next` are taken over by the new entry; none may be freed separately afterwards |
 | `alloc::collections::hashmap::put_chain` | `head` is null or the first entry of a chain of live entries the map owns, which nothing else touches during the call; `key_ptr` is an `alloc_one` block the chain takes over either way: in a new entry, or in place of the matching entry's key, whose own block is freed and whose key comes back. The caller never frees or reads `key_ptr` afterwards |
 | `alloc::collections::hashmap::link_after` | `last` is null or an entry of the chain `head` starts; `rest` replaces what followed it |
-| `alloc::collections::hashmap::rehash_bucket` | `new_base[0..new_bc)` is a live bucket array; every entry on `head` is relinked into it, and `head` must not be walked afterwards |
+| `alloc::collections::hashmap::rehash_bucket` | `head` is null or the first entry of a chain the map owns, which nothing else touches during the call; `new_base[0..new_bc)` is a live bucket array with `new_bc` at least 1 (each key's index is its hash modulo `new_bc`); every entry on `head` is relinked into it, and `head` must not be walked afterwards |
 | `alloc::arena::bump_chunk` | `cur` is the arena's live current chunk, and the alignment is a nonzero power of two; the reserved bytes and the returned chunk belong to that arena. The padding aligns the address itself, not the offset into the chunk |
-| `alloc::arena::Arena!::reserve_aligned` | The alignment is a nonzero power of two. The returned bytes belong to this arena and must be initialized before reading or sharing them as a typed reference |
+| `alloc::arena::Arena!::reserve_aligned` | The alignment is a nonzero power of two. The returned bytes belong to this arena, must be initialized before reading or sharing them as a typed reference, and must not outlive the arena |
 | `alloc::collections::arena_vec::add_segment` | The header is the vec's current one (its segment table is written in place, so the returned header replaces it and an older copy is never used again) and belongs to the supplied arena. Its initial capacity, element size and alignment match the vec, and the alignment is a nonzero power of two. The new segment is uninitialized until its elements are written |
 | `alloc::arena::new_chunk` | `next` is the arena's live current chunk, never the terminator: its capacity is read; the returned header is owned by the chain |
 | `alloc::arena::new_header` | `next` is the arena's live current chunk or the terminator, and `data` is a live buffer of at least `cap` bytes. With a chunk for `next`, the returned header takes `data` over, and passing a `data` still owned elsewhere makes two owners of one block. With the terminator, the header is the root's, whose buffer the arena's `Allocation!` keeps (`Arena!::new`) and `free_chain_after_root_release` never frees |
@@ -314,9 +353,8 @@ checkers require of a KURS `data` declaration (`data_type_not_copy`).
 
 | Function | Caller must guarantee |
 |---|---|
-| `core::raw::raw_get` | `base[0..len)` is a readable array; an out-of-range `i` returns `None` |
+| `core::raw::raw_get` | `base[0..len)` is a readable array of initialized elements; an out-of-range `i` returns `None` |
 | `core::raw::raw_byte_at` | the same; out of range returns `0u8`, deliberately, for scanners that treat NUL as matching nothing |
-
 | `core::str::read_bytes`, `core::str::read_two` | a context that may read each text's domain (`Read`) stays lent for the call, so no capability of the domain can be consumed meanwhile; the arrays they lend `f` are shared views of bytes nothing writes, ended before they return |
 | `alloc::buffer::head` | `n <= b.len`; the array is lent only shared and ended while `b` is still lent to the caller |
 | `core::cstr::cstr_len` | the pointer addresses a NUL-terminated byte run; there is no length to bound the scan |
@@ -356,23 +394,22 @@ a checked type; their obligation is the same kind of thing.
 
 | Function | Caller must guarantee |
 |---|---|
-
-| `core::slice::Slice::from_raw_parts` | `ptr[0..len)` is live, initialized and accessible under `marker`'s brand, and `ptr` is not null, even when `len` is 0 or `T` is zero-size: `get_ref` makes a `Ref` of it, which is never null |
-| `core::mem::Ref::from_raw` | `ptr` points at a live `T` inside the domain `marker` names, so presenting that domain's capability really authorizes the access |
-| `core::str::Str::from_raw_parts` | `ptr[0..len)` is initialized and stays readable while the domain of the context `&mut cx` lends has its capability. Literal-backed text uses the safe `Str::from_static` |
+| `core::slice::Slice::from_raw_parts` | `ptr[0..len)` is initialized and stays live, and is read or written only under a capability of `marker`'s brand (or through views whose own contracts allow it), until every capability of the brand is consumed; and `ptr` is not null, even when `len` is 0 or `T` is zero-size: `get_ref` makes a `Ref` of it, which is never null |
+| `core::mem::Ref::from_raw` | `ptr` points at an aligned, initialized `T` inside the domain `marker` names, which stays live, and is read or written only under a capability of that domain, until every capability of it is consumed: so presenting the capability really authorizes the access, and `update`'s lend is exclusive (section 2.0d). Wrapping one pointer under two brands breaks it |
+| `core::str::Str::from_raw_parts` | `ptr[0..len)` is initialized and stays readable while the domain of the context `&cx` reads has its capability; only that capability's holder changes the bytes, and only through a writable view of them. At `'static`, which `()` reads anywhere, the bytes stay readable and unchanged for the rest of the process. Literal-backed text uses the safe `Str::from_static` |
 | `core::str::Str::from_raw_parts_branded` | as `from_raw_parts`, for a module whose own object holds the domain's brand (an arena's `marker`); `marker` must be a witness that object really holds, since text planted in another domain reads that domain's bytes. With the `'static` brand (string literals, `CStr::bytes`), the bytes stay readable and unchanged for the rest of the process |
 | `alloc::buffer::Buffer!::as_ptr` | the pointer is used only for the buffer's first `len` bytes, the initialized ones, and is invalidated by any later growth of the same buffer (which may reallocate) and by `dispose` |
-| `alloc::buffer::Buffer!::tail_ptr` | the same; the bytes it addresses are uninitialized until written externally and committed |
-
+| `alloc::buffer::Buffer!::tail_ptr` | the caller writes at most `remaining_capacity()` bytes (`cap - len` at the time of the call) through it, which `reserve(n)` makes at least `n`; the bytes are uninitialized until written and committed, and the pointer is invalidated by any later growth of the buffer and by `dispose` |
 | `alloc::arena::Arena!::alloc_bytes` | the returned run is reserved but **uninitialized** and unaligned; it must not outlive the arena |
+| `core::array::Array!::into_parts_unchecked` | every element left in the storage is accounted for (moved out through the pointer, or still tracked elsewhere), since a linear one would otherwise be dropped unseen; `into_parts` is the safe form, for a `Copy` `T` |
 | `core::mem::alloca` | the returned `*T` is used only until the calling function returns, when its storage is freed; and a linear value written there is moved out (or otherwise accounted for) before then. The checker tracks values and places, not raw storage: a linear `T` left in an `alloca` slot at return is dropped unseen |
-| `core::ptr::offset` | `count` elements of `T` past `base` stay inside the block `base` points into; no bound is passed or checked. The one address computation of the library: every module that steps through a block calls it |
+| `core::ptr::offset` | `count` elements of `T` past `base` stay inside the block `base` points into, or one past its end, and `count * sizeof[T]()` does not wrap; no bound is passed or checked. A pointer one past the end (`Str::skip`, `Slice::sub` at the end) is never read. The one address computation of the library: every module that steps through a block calls it |
 | `alloc::collections::arena_vec::element_address`, `place` | The initial capacity and width (or the type `T`) match the vec that owns the header. The index is below its capacity. Only indices below its length are guaranteed initialized |
 | `alloc::collections::hashmap::try_alloc_buckets`, `alloc_buckets` | the returned array is owned: exactly one `resize`/`dispose` must free it, and its base is used only while the returned block, or the record that adopts it, owns the storage |
 | `core::mem::make_split_part` | `field` is not null and addresses aligned, initialized storage of `Field` that stays live, and is reached only through the returned capability, until that capability's root and every token split from it are consumed: the returned `Exclusive!` and `Ref` are fresh authority over it, tied to no `Allocation!`, so nothing in the types keeps the storage alive. `Ref::split` meets it by holding the parent's `Exclusive!` inside the `FieldSplit!` until every part is back. It returns only the part's fresh brand, never a `Link!`; `Link!` is restricted to `core::mem` and built only by `Ref::split`, so a part over unrelated storage cannot be merged into a parent |
 | `core::mem::lend`, `lend_in` | `p` points at a live `T` that nothing else reads or writes while `f` runs. `Ref::update`/`update_in` discharge it with the brand's `Exclusive!`; `Owned!::update`/`update_in` with the `Owned!` they hold. `lend_in`'s `cx` carries no obligation |
 | `core::array::Array!::from_parts` | `base` addresses `len` initialized `T`s that nothing else reads or writes while the array exists; or, for a shared view (`Str::view`, `Slice::view`, `Buffer!::view`), nothing writes them while it exists and it is only lent shared, then ended with `into_parts`; every later access is checked against `len` |
-| `alloc::collections::vec::before`, `swap_at`, `sift_down` | `p` addresses the vector's own initialized elements and every index is below its length |
+| `alloc::collections::vec::before`, `swap_at`, `sift_down` | `p` addresses the vector's own initialized elements, which nothing else touches during the call, and every index is below its length (`sift_down`'s `end` at most the length); `swap_at`'s `i` and `j` may be equal |
 | `core::ptr::NonNull::new_unchecked` | `p` is not null: it is `unsafe (p as NonNull[T])`, after which the C compiler is told so. A null one is undefined behavior; at best it reads as the dataless variant of any enum in the niche layout that holds it (`Option[NonNull[T]]`, `Option[Ref[T,'k]]`, a `List` link; section 2.6) |
 
 ### 2.5 Hands a raw pointer to caller-supplied code
@@ -395,7 +432,6 @@ callback's type, and the difference matters:
 |---|---|
 | `alloc::collections::hashmap::key_matches` | the pointer addresses a live key of type `K`, read where it is |
 | `alloc::collections::hashmap::find_chain`, `put_chain`, `take_chain`, `rehash_bucket`, `resize` | the map's own chain and bucket invariants; reached from the safe `get`/`insert`/`remove` |
-
 | `libc::thread::spawn` | see section 2.1 |
 
 `libc::thread::spawn` is the one function whose callback type is itself
@@ -459,6 +495,18 @@ Class B is an inventory of trusted obligations, not a deprecation list.
 `unsafe fn` changes nothing about what is callable: it records who owes
 what, and the checker requires each call to discharge it. It is not a
 visibility mechanism.
+
+### 2.8 Unsafe builtins
+
+`core` exports operations the compiler builds in, each needing `unsafe`
+where it is written. Their obligations, beside the shared one of section 2:
+
+| Builtin | Caller must guarantee |
+|---|---|
+| `p.load_volatile()`, `p.store_volatile(v)` (`core::ptr::load_volatile`, `store_volatile`) | as a plain load or store through `p`; volatile only keeps the access in the program (for memory the program hands back, or a device), and orders nothing between threads |
+| `p.atomic_load(o)`, `p.atomic_store(v, o)`, `p.atomic_swap(v, o)`, `p.compare_exchange(old, new, s, f)`, `p.fetch_add` / `fetch_sub` / `fetch_and` / `fetch_or` / `fetch_xor(v, o)` | `p` points at a live, initialized `T` aligned for an atomic access of its width, and every access to that location that may overlap another thread's is atomic. The orderings are C11's (`core::atomic::Ordering`), written literally; the compiler rejects an ordering the operation does not take |
+| `fence(o)` (`core::atomic::fence`) | none beyond its meaning: C11's `atomic_thread_fence` |
+| `static_brand()` (`core::cap::static_brand`) | what the witness brands lives and stays unchanged for the rest of the process: `Read[() -> 'static]` lets any code, on any thread, read `'static` data with no token |
 
 ## 3. Class C: safe as is
 
@@ -564,7 +612,7 @@ is an ordinary, recoverable condition:
 - `alloc::collections::vec::Vec!::get_ref` returns `Option[Ref[T,'k]]`,
   checked against `len`, **not** `cap`: the slots in between are
   uninitialized;
-- `core::slice::byte_or_zero` returns `0u8` out of range, matching
+- `core::array::Array![u8]::byte_or_zero` and `core::str::Str::byte_or_zero` return `0u8` out of range, matching
   `core::raw::raw_byte_at`.
 
 **`trap` where a miss is a bug.** The accessors whose result has no room
@@ -646,7 +694,7 @@ Types whose hidden representation protects authority or bounds:
 | `File!`, `Output!`, `Input!`, `Sink!`, `Source!` | `std::io` | `File!` owns one open descriptor; forging one closes an arbitrary descriptor. `descriptor` hands out its number, which no safe function takes. `Output!` writes to standard output or error, which it does not own, or to the `File!` it owns (`File!::output`); a forged one could point at any descriptor. `Input!` reads standard input, through the C library's `stdin`, or the `File!` it owns (`File!::input`); a forged one could point at any descriptor. Each names its stream or file through a private enum (`Sink!`, `Source!`), which no code outside builds. No `File!` owns a standard stream's number: the C `main` of an executable (`kursal build`) opens `/dev/null` on each of descriptors 0, 1 and 2 the process started without, before the program runs |
 | `Args` | `std::process` | `argv` and `argc` as C's `main` received them: made only by the C `main` the compiler writes for an entry function taking one (its `argv` has `count` readable entries, each a NUL-terminated string live for the rest of the process) |
 | `Command!` | `std::process` | a command line of `count` NUL-terminated arguments, which `process.c` splits into the table `posix_spawnp` reads, and `env_ops` environment changes in the form `process.c` parses; a forged one would hand `process.c` a mismatched count. Its streams are `Stdio!` values, whose `File` is a `File!` the command closes after `spawn` |
-| `Child!` | `std::process` | a child this process started and has not waited for, so its process id names it and no other: `wait`, `kill` and `signal` reach it. A forged one would `waitpid` or signal an arbitrary process, and reap a child another component owns. Its pipe ends are `File!`s |
+| `Child!` | `std::process` | a child this process started and has not waited for, so its process id names it and no other: `wait`, `kill` and `signal` reach it. That needs SIGCHLD at its default action, which start-up sets (`kur_libc_process_start`), since a parent may have left it ignored and the kernel would then reap children by itself. A forged one would `waitpid` or signal an arbitrary process, and reap a child another component owns. Its pipe ends are `File!`s |
 | `Instant` | `std::time` | a monotonic clock reading; nothing outside makes one |
 | `Directory!` | `std::fs` | owns one open `DIR *`; forging one hands `readdir`/`closedir` an arbitrary pointer |
 | `Thread!` | `libc::thread` | owns one `pthread_t` handle that `join` frees; forging one joins and frees an arbitrary pointer |

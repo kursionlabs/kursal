@@ -3,6 +3,7 @@ checking its own results; and programs that misuse it, rejected."""
 
 import os
 import resource
+import signal
 import subprocess
 import sys
 import tempfile
@@ -1123,6 +1124,44 @@ use std::fmt::Write;
                 f"{killed} {terminated}".write(stdout()).dispose();
                 0
             }''', stdout="109 115")
+
+    def test_a_child_is_reaped_only_by_its_wait_whatever_sigchld_the_parent_left(self):
+        # A parent that ignores SIGCHLD hands that on through `exec`, and the kernel would then reap
+        # children by itself, so a `Child!`'s pid could name another process by the time it is waited
+        # for. Start-up sets the default action back: the child ended long ago, and `wait` still finds it.
+        def ignore_sigchld() -> None:
+            signal.signal(signal.SIGCHLD, signal.SIG_IGN)
+        self.expect('''
+            use std::io::stdout;
+            use std::option::Result;
+            use std::process::{Command!, Exit};
+            use std::time::{Duration, sleep};
+            fn main() -> i32 {
+                match Command!::new(&(), "true").spawn() {
+                    Result::Ok(child) => {
+                        sleep(Duration::from_millis(300u64));
+                        match child.wait() {
+                            Result::Ok(exit) => match exit { Exit::Code(c) => c, Exit::Signal(s) => 100i32 + s },
+                            Result::Err(e) => 1000i32 + e.errno,
+                        }
+                    },
+                    Result::Err(e) => 2000i32,
+                }
+            }''', preexec=ignore_sigchld)
+
+    def test_rest_of_stops_on_a_start_past_the_end(self):
+        # `rest_of` is public: a start past the buffer's length would read before its block (the length
+        # arithmetic wraps), so it traps instead.
+        result = self.run_program('''
+            use std::buffer::Buffer!;
+            use std::fmt::Write;
+            use std::io::rest_of;
+            fn main() -> i32 {
+                let b = rest_of(Buffer!::new().put("ab"), 18446744072635809792usize, 0usize);
+                b.dispose();
+                0
+            }''')
+        self.assertLess(result.returncode, 0)
 
     def test_errors_describe_themselves(self):
         self.expect('''

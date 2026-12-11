@@ -2,16 +2,21 @@
 //! waits for it and returns what it returned.
 //!
 //! The closure moves what it captured into the new thread. There is no
-//! `detach`: every spawned thread's result must reach a `join`, so a linear
-//! value it produces can never be stranded with nobody left to dispose of it.
+//! `detach`: a spawned thread's result reaches a `join` unless the program
+//! parks its `Thread!`, stores it where nothing reaches it again, which
+//! counts as divergence (`std/CONTRACTS.md`, section 0.4), as `trap` and
+//! `exit` do. A parked thread runs on, and holds only what it captured.
 //!
 //! `spawn` is safe to call. Holding a value does not by itself grant
 //! permission to act on it, so moving an environment into another thread is
 //! inert by itself: a linear environment transfers exclusive ownership, and
 //! the checker rejects any further use of what was captured; one that is
-//! `Copy` with no raw pointer in it is plain data, with nothing to race on;
-//! and one that is or holds a raw pointer grants no access by existing,
-//! since every dereference of it, in either thread, needs its own `unsafe`.
+//! `Copy` grants nothing either: a `Ref`, `Slice`, `Str` or `Mutex` in it
+//! is read only with a token of its domain and written only with the
+//! domain's root, and while any token is split off to another thread no
+//! root exists, so no write overlaps a read; and a bare raw pointer grants
+//! no access by existing, since every dereference of it, in either thread,
+//! needs its own `unsafe`.
 //!
 //! Shared mutable state should cross as `std::cap::Exclusive!` or a `Tag!` split from it
 //! rather than a bare pointer: both are linear, so moving or splitting one

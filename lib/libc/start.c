@@ -1,5 +1,5 @@
 /* What the C `main` of an executable calls: start-up, which readies the
- * standard descriptors, SIGPIPE and the hash seed, and the report of an
+ * standard descriptors, SIGPIPE, SIGCHLD and the hash seed, and the report of an
  * error the entry returned; and the hash seed start-up drew. */
 #include "common.h"
 #include <fcntl.h>
@@ -46,6 +46,14 @@ void kur_libc_process_start(void) {
      * so what is written to it is out at once. */
     setvbuf(stdout, stdout_buffer, isatty(1) ? _IOLBF : _IOFBF, sizeof stdout_buffer);
     signal(SIGPIPE, SIG_IGN);
+    /* A parent may have left SIGCHLD ignored, or set SA_NOCLDWAIT, both of
+     * which `execve` keeps: the kernel would then reap children by itself,
+     * and a `std::process::Child!`'s pid could name another process by the
+     * time it is waited for or signalled. The default action reaps nothing. */
+    struct sigaction child = {0};
+    child.sa_handler = SIG_DFL;
+    sigemptyset(&child.sa_mask);
+    if (sigaction(SIGCHLD, &child, NULL) != 0) abort();
     if (getentropy(hash_seed, sizeof hash_seed) != 0) abort();
     hash_seed_drawn = 1;
 }
@@ -68,5 +76,9 @@ uint64_t kur_libc_process_hash_seed(uint32_t word) {
  * (error 2)`. The C `main` the compiler writes for an entry returning
  * `Result[(), std::io::Error]` calls it before exiting with status 1. */
 void kur_libc_process_report_error(int32_t code) {
-    fprintf(stderr, "error: %s (error %d)\n", strerror(code), (int)code);
+    /* `strerror` may share a buffer between threads, and other threads may
+     * still run here, so the description is read thread-safely. */
+    uint8_t text[256];
+    uintptr_t n = kur_libc_error_message(code, text, sizeof text);
+    fprintf(stderr, "error: %.*s (error %d)\n", (int)n, (const char *)text, (int)code);
 }

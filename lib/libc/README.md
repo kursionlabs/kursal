@@ -29,7 +29,9 @@ and holds the check of a path's bytes. Platform structure layouts (`DIR`,
 `dirent`, `stat`, `timespec`, `pthread_t`, `pthread_mutex_t`, `pthread_cond_t`) never cross the boundary.
 
 A `read`, `write`, `waitpid`, `poll` or `nanosleep` a signal interrupts is
-made again; a `close` is not (`kur_libc_fs_close`): Linux has released the
+made again (the C library's stdio, through which the standard streams go,
+is not retried: an interrupted read of standard input is `EINTR`, and the
+runtime installs no handler that could interrupt one); a `close` is not (`kur_libc_fs_close`): Linux has released the
 descriptor by then, and a retry could close one another thread opened.
 Descriptors are opened close-on-exec, and a failure is an errno (negative
 where the result is otherwise a count or a descriptor).
@@ -151,7 +153,10 @@ It ignores SIGPIPE, so a write to a closed pipe fails with EPIPE, which the
 output functions return, instead of ending the process. The children
 `kur_libc_process_spawn` starts get the default action back
 (`posix_spawnattr_setsigdefault`), since an ignored signal stays ignored
-across `exec`.
+across `exec`. It also sets SIGCHLD to its default action, which reaps
+nothing: a parent that left it ignored (or set `SA_NOCLDWAIT`) would have
+the kernel reap this process's children by itself, and a `Child!`'s pid
+could name another process by the time it is waited for or signalled.
 It draws the process's hash seed, 16 bytes from `getentropy`, and aborts
 when the operating system has none to give; `kur_libc_process_hash_seed`
 reads it, a word at a time, for `std::process::hash_seed`, and aborts,
@@ -176,8 +181,9 @@ number is written in Kursal code, and aborts where the host has none;
 A thin wrapper over `pthread_create`/`pthread_join`. `Thread!` is
 restricted and linear: each spawned thread is joined exactly once, as a
 `std::fs::Directory!` is closed once. `join` consumes the handle even when
-`pthread_join` fails. There is no detach: a thread's result always reaches
-a `join`. A failure is the errno.
+`pthread_join` fails. There is no detach: a thread's result reaches a
+`join` unless the program parks its `Thread!`, which counts as divergence
+(`std/CONTRACTS.md`, section 0.4). A failure is the errno.
 
 `spawn` is `unsafe fn`. Its `arg: *u8` becomes reachable from two
 independently scheduled call stacks as soon as the new thread starts, with
