@@ -93,6 +93,24 @@ package's own.
 The search index lists each item once, at the path the documented package
 (the one `kursal doc` was given) links to.
 
+An item exported from a module that has no page, because no package exposes
+that module, is documented where it is exported, as if declared there. If
+`mem`'s root does `use package::frame; export frame::{Frames!};` and keeps
+`frame` to itself, `Frames!` has its page at `/mem/struct.Frames~.html`, with its
+methods and instances. It is listed with `mem`'s types, and its summary comes
+from its own `///` comment. A function or constant is shown in full on the
+exporting module's page. Its source link still leads to the file it is declared
+in. When several modules export the item, each documents it, and links and the
+search index use the location chosen as for a module: the shortest path the
+linking package exposes it at.
+
+## Package names
+
+Pages go by package name, so `kursal doc` refuses two packages with the same
+name among those it documents, before it writes anything: `two documented
+packages are named arch, in .../arch/host and .../arch/x86_64; their pages
+would share /arch/`. Document such packages in separate runs.
+
 ## URLs and anchors
 
 | Page | URL |

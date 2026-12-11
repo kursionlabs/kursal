@@ -1010,8 +1010,8 @@ These are the places where Kursal differs from what one might expect.
   implement each of its traits`) and names no type, value or namespace (`Timed is a premise; it
   stands only where a premise is written`): a method is called through its trait. A blanket impl
   bounded by a named premise is bounded by the traits of its premises on its first parameter. A
-  named premise is imported, exported and kept private like any item; the documentation generator
-  does not give it a page yet.
+  named premise is imported, exported and kept private like any item, and the documentation site
+  gives it a page, as it does a trait.
 - **`Sized[T]`** says that `T` has a finite by-value layout of non-zero size. It is a premise of a
   function or an instance (so of each of its methods), never of a type declaration, and no program
   declares an instance of it. It holds of a type that mentions no type parameter when that type is
