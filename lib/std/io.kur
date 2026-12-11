@@ -14,12 +14,14 @@
 use package as std;
 
 use alloc::buffer::Buffer!;
+use alloc::heap::checked_add;
 use core::mem::alloca;
 use core::ptr::offset;
 use core::cap::Read;
 use core::str::Str;
 use core::fmt::{Format, Write};
 use core::option::{Option, Result};
+use core::process::trap;
 // The system calls: a read or write a signal interrupts is made again,
 // descriptors are opened close-on-exec, and a failure is an errno.
 use libc::io::{kur_libc_fs_read, kur_libc_fs_write, kur_libc_fs_open_read, kur_libc_fs_create, kur_libc_fs_close,
@@ -73,7 +75,7 @@ exposed enum ErrorKind {
     WouldBlock,
     // ETIMEDOUT.
     TimedOut,
-    // EBUSY: in use, such as standard input held by an `Input!`.
+    // EBUSY: in use.
     Busy,
     // ENOSPC: no space left on the device.
     StorageFull,
@@ -602,13 +604,19 @@ impl Input! {
 }
 
 /// `buf[start..)` in a buffer of its own, with room for `room` bytes more;
-/// `buf` is freed.
+/// `buf` is freed. Stops the program (`trap`) when `start` is past `buf`'s
+/// length, and when the room would pass `usize::MAX`.
 fn rest_of(buf: Buffer!, start: usize, room: usize) -> Buffer! {
     let mut buf = buf;
     let n = &buf.len();
+    if start > n {
+        buf.dispose();
+        trap();
+    }
     let p = unsafe &buf.as_ptr();
-    // `p[start..n)` are bytes `buf` holds, and `buf` is freed after the copy.
-    let rest = unsafe Write[Buffer!]::write_raw(Buffer!::with_capacity(n - start + room), unsafe offset(p, start), n - start);
+    // `start <= n`, so `p[start..n)` are bytes `buf` holds, and `buf` is
+    // freed after the copy.
+    let rest = unsafe Write[Buffer!]::write_raw(Buffer!::with_capacity(checked_add(n - start, room)), unsafe offset(p, start), n - start);
     buf.dispose();
     rest
 }

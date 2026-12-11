@@ -17,9 +17,12 @@
 //! linear too, and only its `dispose` consumes it, which takes the root
 //! capability, so no node of `'m` is left to lock with, and a `Held!`, so no
 //! thread holds the lock: it frees the lock and hands back the value. So
-//! the value always comes back out: a program that gives up `'m`'s root
-//! (`Dispose` of a `Tag!`) is left with a `Guarded!` it cannot consume,
-//! and moving that into another lock only makes another one.
+//! the value comes back out unless the program parks it, which counts as
+//! divergence (`std/CONTRACTS.md`, section 0.4): a program that gives up
+//! `'m`'s root (`Dispose` of a `Tag!`) is left with a `Guarded!` it cannot
+//! consume, and moving that into another lock only makes another one. Only
+//! a `Guarded!` stored where nothing reaches it again, such as its own
+//! lock's cell, escapes, and that is parking.
 //!
 //! The value is any type. One lock over a whole domain is
 //! `Mutex['m, Exclusive!['k]]`: the domain's `Ref`s and `Slice`s are `Copy`
@@ -90,7 +93,7 @@ instance Discharge[Held!['m, V] -> V, ()] {
 
 /// The record that `lock` holds a value, which only `dispose` consumes, with
 /// the root of `'m` and the lock held: whatever goes into a lock comes back
-/// out. Not `exposed`, so only `Mutex::new` makes one.
+/// out, unless it is parked. Not `exposed`, so only `Mutex::new` makes one.
 forall 'm, V.
 struct Guarded! {
     lock: Mutex['m, V],

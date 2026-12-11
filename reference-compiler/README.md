@@ -230,7 +230,8 @@ links `lib/libc/start.c`, first calls `kur_libc_process_start` there: it opens
 `/dev/null` on each of the descriptors 0, 1 and 2 the process started
 without, so no file the program opens takes a standard stream's number, and
 ignores SIGPIPE, so a write to a closed pipe returns EPIPE to the program
-rather than ending it. It ends through `kur_libc_process_exit` with the exit
+rather than ending it, and sets SIGCHLD to its default action, so that only
+`std::process` reaps the children it started. It ends through `kur_libc_process_exit` with the exit
 status, never by returning: a `main` that returned would run C's `exit`
 without the flag that lets only one `exit` run, beside a thread still in
 `std::process::exit`. The C of a KURS file with an entry (`python3 -m kursal

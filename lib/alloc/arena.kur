@@ -59,7 +59,7 @@ struct Chunk {
 /// A bump allocator over a chain of heap chunks, every value in it under the
 /// one brand `'k`.
 ///
-/// `root`/`back` describe the root chunk's data buffer -- the block
+/// `root` describes the root chunk's data buffer -- the block
 /// `Arena!::new` allocates, over which `'k` was minted (see the module comment
 /// for why only the root). `current` is the head of the chunk chain, and
 /// `marker` is the same brand as a value, which `alloc` needs to brand the
@@ -211,7 +211,7 @@ impl Arena! {
         // `Allocation!::adopt_value`, which mints and seals a fresh brand over
         // it, with its first byte zeroed.
         let exists 'open1. (a, tag, base_ref) = Allocation!::adopt_value[u8](HeapAllocator::alloc(cap), 0u8);
-        // `share` hands the brand out inside the `Ref`; `Arena!` keeps it as
+        // `adopt_value` hands the brand out inside the `Ref`; `Arena!` keeps it as
         // a value in `marker`, because `alloc` brands pointers this module
         // computes itself.
         let (d, am) = base_ref.into_parts();
@@ -236,7 +236,8 @@ impl Arena!['k] {
 
     /// Reserves uninitialized storage in this arena. `alignment` must be a
     /// nonzero power of two. Initialize the storage before reading it or
-    /// sharing it as a typed reference under the arena's brand.
+    /// sharing it as a typed reference under the arena's brand, and use it
+    /// no longer than the arena lives.
     unsafe fn reserve_aligned(&mut self, bytes: usize, alignment: usize) -> *u8 {
         let { root, current, marker, seed } = self;
         let (next, base) = unsafe bump_chunk(current, bytes, alignment);
@@ -261,7 +262,7 @@ impl Arena!['k] {
         // `target_t` was just carved out of this arena's own chunk and
         // initialized; the arena's chunks are the domain `m` names.
         let r = unsafe Ref::from_raw(target_t, m);
-        // `root`/`back` pass through untouched: growth adds a chunk rather
+        // `root` passes through untouched: growth adds a chunk rather
         // than moving the root, so the result keeps the same brand `'k`
         // whether or not growth happened, and this signature needs no
         // `exists` (unlike `Vec!::push`, which may relocate its one block).
@@ -298,8 +299,8 @@ impl Arena!['k] {
     ///
     /// The caller's witness is consumed by real work: `release` demands this
     /// domain's root, `Exclusive!['k]`, by value and returns the `Uninit!` whose
-    /// base and extent `Allocation!::adopt_value` read off the allocator, and `drop`
-    /// frees it. No `Ref` is constructed on the path. The remaining headers
+    /// base and extent `Allocation!::adopt_value` read off the allocator, and
+    /// disposing of it frees it. No `Ref` is constructed on the path. The remaining headers
     /// and non-root buffers are freed by `free_chain_after_root_release`.
     fn dispose(self, tag: Exclusive!['k]) -> () {
         let { root: a, current: cur, marker: m, seed } = self;
