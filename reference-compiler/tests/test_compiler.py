@@ -1267,6 +1267,9 @@ SIGNATURES = (
 )
 
 SIGNATURE_ERRORS = (
+    # A trait's method gives its receiver a type; without one, an instance of the trait is not checked.
+    "forall Self. trait Saved { fn registers(&self) -> u32; }\nstruct F { r: u32 }\n"
+    "instance Saved[F] { fn registers(&self: F) -> u32 { self.r } }\n",
     # A named premise names its parameters in a forall and its premises after `=`, uses every parameter,
     # determines its outputs from its inputs, refers to itself through no named premise, and is given Copy
     # arguments that are bare type parameters; errors in the named premises come first, and stop the rest.
