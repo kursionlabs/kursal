@@ -818,6 +818,41 @@ fn larger(a: T, b: T) -> u32 {
 }
 
 
+# Packages whose API comes from a private module: `holder` keeps `inner` to itself and exports a
+# struct with a method, a function and a constant from it, at its root and the constant again from its
+# public `tools`; `user` names the struct.
+DOC_PRIVATE = {
+    "holder/kur.toml": manifest("holder"),
+    "holder/lib.kur": "//! Holders.\nuse package::{inner, tools};\nexport inner::{Thing, LIMIT, make};\nexport tools;\n",
+    "holder/inner.kur": """\
+//! Kept inside the package.
+
+/// A thing to hold.
+exposed struct Thing {
+    n: u32,
+}
+
+impl Thing {
+    /// The thing's number.
+    fn number(self: Thing) -> u32 {
+        self.n
+    }
+}
+
+/// A new thing.
+fn make(n: u32) -> Thing {
+    Thing.{ n }
+}
+
+/// The most a holder holds.
+const LIMIT: u32 = 3u32;
+""",
+    "holder/tools.kur": "//! Tools for holders.\nuse package::inner;\nexport inner::LIMIT;\n",
+    "user/kur.toml": manifest("user", ("holder",)),
+    "user/lib.kur": "//! Uses holders.\nuse holder::Thing;\n\n/// Twice a thing's number.\nfn twice(t: Thing) -> u32 {\n    t.number() * 2u32\n}\n",
+}
+
+
 # Declarations added before the others of DOC_PACKAGES' `gadget`, to `shapes.kur` and to `measures.kur`.
 EARLY_SHAPES = "/// Early.\nexposed struct Early {\n    n: u32,\n}\n\n/// Early too.\nfn early() -> u32 {\n    1u32\n}\n\n"
 EARLY_MEASURES = ("impl Circle {\n    fn zero() -> Circle {\n        Circle.{ radius: 0u32 }\n    }\n}\n\n"
@@ -2861,7 +2896,8 @@ fn observe(p: exists 'q. (Brand['q], Brand['a])) {
         self.assertNotIn("core::cmp::Ord", found)
 
     def test_doc_site_builds_with_krayon(self):
-        """Krayon builds the standard library's site and the re-exporting packages' site, the pages
+        """Krayon builds the standard library's site, the re-exporting packages' site and the site of an API
+        exported from a private module, the pages
         `kursal doc` writes with docs/site's configuration and theme copied over them: every local link
         and anchor of their HTML resolves, no page has an id twice, and the pages link the theme's
         assets by their fingerprinted names."""
@@ -2870,8 +2906,8 @@ fn observe(p: exists 'q. (Brand['q], Brand['a])) {
             self.skipTest("krayon is not on the PATH; build Krayon and put it on the PATH to check the site's HTML")
         with tempfile.TemporaryDirectory() as directory:
             base = Path(directory)
-            write_files(base, DOC_PACKAGES)
-            for name, path, least in (("std", LIB / "std", 250), ("gizmo", base / "gizmo", 10)):
+            write_files(base, DOC_PACKAGES | DOC_PRIVATE)
+            for name, path, least in (("std", LIB / "std", 250), ("gizmo", base / "gizmo", 10), ("user", base / "user", 4)):
                 with self.subTest(site=name):
                     site = base / f"site-{name}"
                     result = self.run_compiler("doc", str(path), "-o", str(site / "src"))
@@ -2926,6 +2962,68 @@ fn observe(p: exists 'q. (Brand['q], Brand['a])) {
                                              "std::collections::vec::VecIter!"])
         self.assertEqual(ranked["Vec"][:3], ["std::collections::vec::Vec!", "std::collections::vec",
                                              "std::collections::vec::VecIter!"])
+
+    def test_doc_items_exported_from_a_private_module(self):
+        """An item a package exports from a module without a page of its own is documented where it is
+        exported, as if declared there: a type gets its page beside the exporting module, with its
+        methods; a function or constant is shown in full on that module's page; links lead there, to
+        the shortest path when several modules export it; and the search index lists it once."""
+        with tempfile.TemporaryDirectory() as directory:
+            base, src = Path(directory), Path(directory) / "site"
+            write_files(base, DOC_PRIVATE)
+            result = self.run_compiler("doc", str(base / "user"), "-o", str(src))
+            self.assertEqual((result.returncode, result.stdout, result.stderr), (0, "", ""))
+            self.assertEqual(markdown_link_errors(src), [])
+            self.assertFalse((src / "holder/inner").exists())
+            root = page_body(src / "holder/index.md")
+            tools = page_body(src / "holder/tools/index.md")
+            thing = page_body(src / "holder/struct.Thing.md")
+            user = page_body(src / "user/index.md")
+            index = json.loads((src / "search-index.json").read_text())
+        self.assertNotIn("Re-export", root)
+        self.assertIn('<td><a class="item-link kind-struct" href="struct.Thing.html"><code>Thing</code></a></td><td>A thing to hold.</td>', root)
+        self.assertIn('<td><a class="item-link kind-fn" href="#fn.make"><code>make</code></a></td><td>A new thing.</td>', root)
+        self.assertEqual(signature_after(root, "fn.make"), "fn make(n: u32) -> Thing { ... }")
+        self.assertEqual(signature_after(root, "const.LIMIT"), "const LIMIT: u32 = 3u32;")
+        self.assertIn('<a class="src-link" href="../src/holder/inner.kur.html#L', root)
+        self.assertEqual(signature_after(tools, "const.LIMIT"), "const LIMIT: u32 = 3u32;")
+        self.assertIn("\nA thing to hold.\n", thing)
+        self.assertNotIn("re-export-note", thing)
+        self.assertEqual(signature_after(thing, "method.number"), "fn number(self: Thing) -> u32 { ... }")
+        self.assertNotIn("item-note", thing)
+        link = re.search(r'<a class="sig-link sig-struct" href="([^"]+)">Thing</a>', user)
+        self.assertIsNotNone(link)
+        self.assertEqual(urllib.parse.urljoin("http://site/user/", link.group(1)), "http://site/holder/struct.Thing.html")
+        records = {(r["p"], r["k"]): (r["n"], r["u"], r["s"]) for r in index}
+        self.assertEqual(len(records), len(index))
+        for path, kind, name, url, line in (
+            ("holder::Thing", "struct", "Thing", "/holder/struct.Thing.html", "A thing to hold."),
+            ("holder::Thing::number", "method", "number", "/holder/struct.Thing.html#method.number", "The thing's number."),
+            ("holder::make", "fn", "make", "/holder/#fn.make", "A new thing."),
+            ("holder::LIMIT", "const", "LIMIT", "/holder/#const.LIMIT", "The most a holder holds."),
+        ):
+            with self.subTest(path=path):
+                self.assertEqual(records.get((path, kind)), (name, url, line))
+        self.assertFalse(any("inner" in p or p == "holder::tools::LIMIT" for p, _ in records))
+
+    def test_doc_refuses_two_packages_with_one_name(self):
+        """Pages go by package name, so `kursal doc` refuses two packages of the same name, before it
+        writes anything."""
+        with tempfile.TemporaryDirectory() as directory:
+            base = Path(directory)
+            write_files(base, {
+                "app/kur.toml": manifest("app") + '[dependencies.left]\npath="../left"\n[dependencies.right]\npath="../right"\n',
+                "app/lib.kur": "//! An app.\n",
+                "left/kur.toml": manifest("arch"),
+                "left/lib.kur": "//! One arch.\n",
+                "right/kur.toml": manifest("arch"),
+                "right/lib.kur": "//! Another.\n",
+            })
+            result = self.run_compiler("doc", str(base / "app"), "-o", str(base / "site"))
+            self.assertEqual((result.returncode, result.stdout), (1, ""))
+            self.assertEqual(result.stderr, f"two documented packages are named arch, in {(base / 'left').resolve()} and "
+                                            f"{(base / 'right').resolve()}; their pages would share /arch/\n")
+            self.assertFalse((base / "site").exists())
 
     def test_doc_refuses_an_existing_output_and_needs_no_theme(self):
         """`kursal doc` writes no pages over an existing path, says why and leaves it as it was; and it

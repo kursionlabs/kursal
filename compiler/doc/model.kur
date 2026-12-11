@@ -2,7 +2,7 @@
 // ones it re-exports; each module's source; every type's methods, wherever they are defined; every
 // instance and what its head mentions; and the URL of each documented declaration.
 use package::doc::text::{Link, encode, lit, relative};
-use package::resolve::resolver::{Decl, ModuleId, NameRef, Resolver, Target, is_prim};
+use package::resolve::resolver::{Decl, ModuleId, NameRef, Named, Resolver, Target, is_prim};
 use package::syntax::ast as S;
 use std::arena::Domain!;
 use std::buffer::Buffer!;
@@ -64,12 +64,24 @@ exposed struct Mention {
     decl: Decl['k],
 }
 
+// A declaration of a module without a page, which modules with pages export: it is documented on each
+// of their pages, as if declared there.
+forall 'k.
+exposed struct Adopted {
+    decl: Decl['k],
+    // the exporting locations, by index into `locs`
+    locs: ArenaVec[usize, 'k],
+}
+
 forall 'k.
 exposed struct Gen {
     r: Resolver['k],
     locs: ArenaVec[Loc['k], 'k],
     // module -> its locations, by index into `locs`
     by_actual: ArenaMap[ModuleId['k], ArenaVec[usize, 'k], 'k],
+    adopted: ArenaVec[Adopted['k], 'k],
+    // declaration id -> its index in `adopted`
+    adopted_by_id: ArenaMap[u32, usize, 'k],
     sources: ArenaMap[ModuleId['k], Source['k], 'k],
     // type declaration id -> the members of its impls, in every package
     methods: ArenaMap[u32, ArenaVec[Member['k], 'k], 'k],
@@ -126,6 +138,73 @@ fn walk(&mut cx: Domain!['k], g: Gen['k], package: usize, path: ArenaVec[Str['k]
             Err(_) => (),
         }
         e = e + 1usize;
+    }
+}
+
+// Whether a declaration is one a page documents: a type, trait or premise with a page of its own, or
+// a function or constant shown in full on its module's.
+forall 'k.
+fn documented(&cx: Domain!['k], d: Decl['k]) -> bool {
+    !page_kind(&cx, d).is_empty() || d.kind.is(&cx, "fn") || d.kind.is(&cx, "const")
+}
+
+// Each documented declaration that a location exports from a module without a page of its own.
+forall 'k.
+fn adopt(&mut cx: Domain!['k], g: Gen['k]) {
+    let mut li = 0usize;
+    while li < g.locs.len(&cx) {
+        let actual = g.locs.at(&cx, li).actual;
+        match g.r.scopes.get(&cx, actual) {
+            Some(scope) => {
+                let exports = scope.exports.keys(&mut cx);
+                let mut e = 0usize;
+                while e < exports.len(&cx) {
+                    match g.r.lookup(&mut cx, actual, ArenaVec::one(&mut cx, exports.at(&cx, e)), S::Pos.{ line: 0u32, col: 0u32 }) {
+                        Ok(found) => match found {
+                            Decl(d) => if documented(&cx, d) && !g.by_actual.contains(&cx, d.home) {
+                                match g.adopted_by_id.get(&cx, d.id) {
+                                    Some(at) => {
+                                        let locs = g.adopted.at(&cx, at).locs;
+                                        if !locs.contains(&cx, li) { locs.push(&mut cx, li); }
+                                    },
+                                    None => {
+                                        let unit = g.adopted_by_id.insert(&mut cx, d.id, g.adopted.len(&cx));
+                                        g.adopted.push(&mut cx, Adopted.{ decl: d, locs: ArenaVec::one(&mut cx, li) });
+                                    },
+                                }
+                            },
+                            _ => (),
+                        },
+                        Err(_) => (),
+                    }
+                    e = e + 1usize;
+                }
+            },
+            None => (),
+        }
+        li = li + 1usize;
+    }
+}
+
+// Whether `d` is declared in a module without a page, and documented where it is exported instead.
+forall 'k.
+fn is_adopted(&cx: Domain!['k], g: Gen['k], d: Decl['k]) -> bool {
+    g.adopted_by_id.contains(&cx, d.id)
+}
+
+// The item a declaration declares, if a page shows it.
+forall 'k.
+fn item_of(n: Named['k]) -> Option[S::Item['k]] {
+    match n {
+        Struct(x) => Option::Some.(S::Item::Struct.(x)),
+        Enum(x) => Option::Some.(S::Item::Enum.(x)),
+        Tuple(x) => Option::Some.(S::Item::Tuple.(x)),
+        Alias(x) => Option::Some.(S::Item::Alias.(x)),
+        NamedPremise(x) => Option::Some.(S::Item::NamedPremise.(x)),
+        Fn(x) => Option::Some.(S::Item::Fn.(x)),
+        Trait(x) => Option::Some.(S::Item::Trait.(x)),
+        Const(x) => Option::Some.(S::Item::Const.(x)),
+        Extern(_) => Option::None,
     }
 }
 
@@ -349,14 +428,16 @@ fn instance_head(&cx: Domain!['k], src: Source['k], pos: S::Pos) -> Str['k] {
 
 forall 'k.
 fn build(&mut cx: Domain!['k], r: Resolver['k]) -> Gen['k] {
-    let g = Gen.{ r, locs: ArenaVec::new(&mut cx), by_actual: ArenaMap::new(&mut cx), sources: ArenaMap::new(&mut cx),
-        methods: ArenaMap::new(&mut cx), instances: ArenaVec::new(&mut cx) };
+    let g = Gen.{ r, locs: ArenaVec::new(&mut cx), by_actual: ArenaMap::new(&mut cx), adopted: ArenaVec::new(&mut cx),
+        adopted_by_id: ArenaMap::new(&mut cx), sources: ArenaMap::new(&mut cx), methods: ArenaMap::new(&mut cx),
+        instances: ArenaVec::new(&mut cx) };
     let mut p = 0usize;
     while p < r.packages.len(&cx) {
         let root = ModuleId::root(&mut cx, p);
         if r.scopes.contains(&cx, root) { walk(&mut cx, g, p, ArenaVec::new(&mut cx), root, ArenaVec::one(&mut cx, root)); }
         p = p + 1usize;
     }
+    adopt(&mut cx, g);
     let homes = r.scopes.keys(&mut cx);
     let mut h = 0usize;
     while h < homes.len(&cx) {
@@ -467,6 +548,27 @@ fn shorter(&cx: Domain!['k], a: Loc['k], b: Loc['k]) -> bool {
     }
 }
 
+// The location whose page documents declaration `d` for pages of package `view`: its module's, else,
+// for a declaration of a module without a page, the location exporting it that `loc_of` would choose.
+forall 'k.
+fn item_loc(&cx: Domain!['k], g: Gen['k], view: usize, d: Decl['k]) -> Option[Loc['k]] {
+    match loc_of(&cx, g, view, d.home) {
+        Some(l) => return Option::Some.(l),
+        None => (),
+    }
+    let found = match g.adopted_by_id.get(&cx, d.id) {
+        Some(at) => g.adopted.at(&cx, at).locs,
+        None => return Option::None,
+    };
+    match best(&cx, g, found, view) {
+        Some(l) => Option::Some.(l),
+        None => match best(&cx, g, found, d.home.package) {
+            Some(l) => Option::Some.(l),
+            None => Option::Some.(g.locs.at(&cx, found.at(&cx, 0usize))),
+        },
+    }
+}
+
 // The kind of declaration a type, trait or premise page documents, as its file name starts: `struct`,
 // `enum`, `tuple`, `type` (a type alias), `trait` or `premise`; empty for any other declaration.
 forall 'k.
@@ -487,7 +589,7 @@ forall 'k.
 fn decl_url(&mut cx: Domain!['k], g: Gen['k], view: usize, d: Decl['k]) -> Option[Str['k]] {
     let kind = page_kind(&cx, d);
     if kind.is_empty() { return Option::None; }
-    match loc_of(&cx, g, view, d.home) {
+    match item_loc(&cx, g, view, d) {
         Some(l) => Option::Some.(item_url(&mut cx, l, kind, d.name)),
         None => Option::None,
     }
