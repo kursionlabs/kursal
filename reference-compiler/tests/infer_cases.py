@@ -225,6 +225,8 @@ INFERENCES = (
     # A function value quantifies nothing: its brand is inferred from its call, here h's 'b.
     BRAND_VALUE + "forall 'b. fn h(w: core::cap::Brand['b]) -> fn(core::cap::Brand['b], u32) -> u32 {\n"
     "    let f = g;\n    let n = f(w, 1u32);\n    f\n}\n",
+    # A function value keeps its parameters' modes: one lent shared (`&`) is called with `&x`.
+    "fn rd(&t: u32) -> u32 { t }\nfn main() -> i32 {\n    let x = 5u32;\n    let f = rd;\n    f(&x) as i32\n}\n",
     # A map's binder may be named as the binder of the value it maps, which binds nothing in its body.
     "exposed struct S { a: u32, b: u32 }\nfn main() -> i32 {\n    let s = S.{ a: 7u32, b: 9u32 };\n"
     "    let t = foreach a: A of s { (a, 1u8) };\n    let u = foreach b: A of t { let mut (c, n) = b; let d: A = c; d };\n"
@@ -483,6 +485,9 @@ INFER_ERRORS = (
     ("exposed struct Token! { n: u32 }\nfn peek(&mut t: Token!) -> u32 { t.n }\n"
      "fn f() -> u32 {\n    let g: fn(Token!) -> u32 = peek;\n    0u32\n}\n",
      "4:32: type mismatch: fn(&mut _: Token!) -> u32 and fn(Token!) -> u32"),
+    ("fn rd(&t: u32) -> u32 { t }\nexposed struct H { f: fn(&mut _: u32) -> u32 }\n"
+     "fn main() -> i32 {\n    let h = H.{ f: rd };\n    0i32\n}\n",
+     "4:20: type mismatch: fn(&_: u32) -> u32 and fn(&mut _: u32) -> u32"),
     # A nominal type reads as its last path segment, or as its full path where another reads the same.
     ("exposed struct Error { n: u32 }\nfn f(e: std::io::Error) -> Error { e }\n",
      "2:34: type mismatch: std::io::Error and "),

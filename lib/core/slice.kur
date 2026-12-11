@@ -215,16 +215,19 @@ impl Slice[T, 'k] {
     /// capability `cx` lends: code that only reads them needs no context of
     /// its own (`s.view(&cx, |&a| ...)`). The array cannot outlive the call,
     /// and nothing writes the elements while it exists: writing needs the
-    /// capability, which `cx` lends shared for the call.
+    /// capability, which `cx` lends while `f` runs, inside `read`.
     forall Ret, C where Read[C -> 'k].
     fn view(self, &cx: C, f: closure(&_: Array![T]) -> Ret) -> Ret {
-        let shown = Read[C -> 'k]::read(&cx, |&w| ());
         let { ptr: p, len: n, marker: m } = self;
-        // A shared view (`Array!::from_parts`): lent only shared, ended here.
-        let elems = unsafe Array!::from_parts(p, n);
-        let out = f(&elems);
-        let (base, len) = elems.into_parts();
-        out
+        // Read inside the witness's closure: a context need lend the
+        // capability only while `read` runs (`Read`).
+        Read[C -> 'k]::read(&cx, |&w| {
+            // A shared view (`Array!::from_parts`): lent only shared, ended here.
+            let elems = unsafe Array!::from_parts(p, n);
+            let out = f(&elems);
+            let (base, len) = elems.into_parts();
+            out
+        })
     }
 }
 

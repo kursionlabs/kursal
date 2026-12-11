@@ -209,8 +209,9 @@ impl Str['k] {
     /// its own (`s.view(&cx, |&a| ...)`). The array cannot outlive the call.
     forall Ret, C where Read[C -> 'k].
     fn view(self, &cx: C, f: closure(&_: Array![u8]) -> Ret) -> Ret {
-        let shown = Read[C -> 'k]::read(&cx, |&w| ());
-        unsafe read_bytes(self, f)
+        // Read inside the witness's closure: a context need lend the
+        // capability only while `read` runs (`Read`).
+        Read[C -> 'k]::read(&cx, |&w| unsafe read_bytes(self, f))
     }
 
     /// Calls `f` with the bytes, lent shared as an array, beside `other`, an
@@ -218,13 +219,20 @@ impl Str['k] {
     /// `Buffer!`'s) with no context inside `f`.
     forall Ret, C where Read[C -> 'k].
     fn view_beside(self, &cx: C, &other: Array![u8], f: closure(&_: Array![u8], &_: Array![u8]) -> Ret) -> Ret {
-        let shown = Read[C -> 'k]::read(&cx, |&w| ());
         let { ptr, len, marker } = self;
-        // A shared view (`Array!::from_parts`): lent only shared, ended here.
-        let bytes = unsafe Array!::from_parts(ptr, len);
-        let out = f(&bytes, &other);
-        let (p, n) = bytes.into_parts();
-        out
+        let (optr, olen) = &other.raw_parts();
+        // Read inside the witness's closure, as `view`. A closure cannot
+        // lend what it captures, so `other` is viewed again in there.
+        Read[C -> 'k]::read(&cx, |&w| {
+            // Shared views (`Array!::from_parts`): lent only shared, ended
+            // here; `other` is lent shared for the whole call.
+            let bytes = unsafe Array!::from_parts(ptr, len);
+            let beside = unsafe Array!::from_parts(optr, olen);
+            let out = f(&bytes, &beside);
+            let (p, n) = bytes.into_parts();
+            let (q, m) = beside.into_parts();
+            out
+        })
     }
 
     /// Without the ASCII whitespace at its start (`core::ascii::is_space`).
@@ -325,8 +333,10 @@ impl Slice[u8, 'k] {
 
 /// `f` of the bytes of `s`, lent shared as an array.
 ///
-/// Caller: a context that may read 'k (`Read`) stays lent for the call, so
-/// no capability of the domain can be consumed meanwhile. The bytes of text
+/// Caller: it is called inside the closure a `Read` instance for 'k calls,
+/// so the capability is lent for the call and none of the domain's can be
+/// consumed meanwhile (a context merely lent shared may hold its token only
+/// while `read` runs). The bytes of text
 /// are never written, so the array is a shared view (`Array!::from_parts`):
 /// it is only lent shared, and ended before this returns.
 forall Ret, 'k.
