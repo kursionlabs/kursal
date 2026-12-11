@@ -423,6 +423,38 @@ impl Lowering['k] {
             };
             i = i + 1usize;
         }
+        // Each constant whose value is known before the target, though code uses only its value.
+        let scopes = self.r.scopes.values(&mut cx);
+        i = 0usize;
+        while i < scopes.len(&cx) {
+            let decls = scopes.at(&cx, i).decls.values(&mut cx);
+            let mut k = 0usize;
+            while k < decls.len(&cx) {
+                let decl = decls.at(&cx, k);
+                let known = if decl.kind.is(&cx, "const") { self.sigs.consts.get(&cx, decl.id) } else { Option::None };
+                let found = match known {
+                    Some(value) => match value {
+                        Int(v, ty) => match ty {
+                            Prim(name) => Option::Some.((ty, int_text(&mut cx, v, name))),
+                            _ => Option::None,
+                        },
+                        Bool(b) => Option::Some.((C::bool_type(&cx), Str::from_static(&cx, if b { "true" } else { "false" }))),
+                        _ => Option::None,
+                    },
+                    None => Option::None,
+                };
+                match found {
+                    Some(pair) => {
+                        let (ty, lit) = pair;
+                        let name = self.sigs.name(&mut cx, decl);
+                        program.consts.insert(&mut cx, name, C::ConstDecl.{ name, ty, lit, home: Option::Some.(decl.home) });
+                    },
+                    None => (),
+                };
+                k = k + 1usize;
+            }
+            i = i + 1usize;
+        }
         let flow = PlaceFlow::new(&mut cx, program, self.r, self.counter);
         // functions' formation errors are located in their files
         flow.checker.formation.reporter.set(&mut cx, Option::Some.(self.r));
@@ -3544,7 +3576,7 @@ fn lower(&mut cx: Domain!['k], r: Resolver['k], sigs: Signatures['k], counter: F
 // measure inference and lowering independently without doing either work twice.
 forall 'k.
 fn lower_inferred(&mut cx: Domain!['k], r: Resolver['k], sigs: Signatures['k], results: Results['k], counter: Fresh['k]) -> Program['k] {
-    let program = Program.{ types: sigs.types, funs: ArenaMap::new(&mut cx), externs: ArenaMap::new(&mut cx), datas: ArenaMap::new(&mut cx), traits: sigs.traits, instances: ArenaMap::new(&mut cx) };
+    let program = Program.{ types: sigs.types, funs: ArenaMap::new(&mut cx), externs: ArenaMap::new(&mut cx), datas: ArenaMap::new(&mut cx), consts: ArenaMap::new(&mut cx), traits: sigs.traits, instances: ArenaMap::new(&mut cx) };
     let lowering = Lowering.{ r, sigs, results, program, types: Types::new(&mut cx, program, counter), counter, datas: ArenaMap::new(&mut cx),
         closures: ref_in(&mut cx, 0u64), value_types: ArenaMap::new(&mut cx), sites: ArenaMap::new(&mut cx) };
     lowering.run(&mut cx)

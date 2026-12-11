@@ -30,7 +30,7 @@ from typing import Optional
 
 from .core import (ATOMIC_OPS, BIT_COUNTS, FLOATS, INTEGERS, POINTER_SIZED, UNIT, WIDTHS, Array, Brand, Enum, Exists, Fn,
                    Foreach, Jmp, Jnz, Named, Never, NonNull, Param, Prim, Ptr, Ret, Skolem, Struct, Switch,
-                   Tuple, Unreachable, Type, Program, Fun, Data, Instr, Edge, Terminator, overlap, root_of)
+                   Tuple, Unreachable, Type, Program, Fun, Const, Data, Instr, Edge, Terminator, overlap, root_of)
 from .check import Checker
 from .sexpr import Form, KursError, List, Str
 from .types import ForeachRow, Types, equal, map_children, mapped_component, mapped_operand, show, subst, walk
@@ -1727,11 +1727,26 @@ class Backend:
         return True
 
 
-def type_header(program: Program, checker: Checker, names: Sequence[str]) -> str:
+def type_header(program: Program, checker: Checker, names: Sequence[str], consts: Sequence[str] = ()) -> str:
     """A C header of the definitions of the types `names`, and of the types their fields need, as `emit_c`
-    defines them, so C can use their fields by name. Each type is exposed, not generic and has a C struct of
-    its own. The header is made by a backend of its own, so its C names depend on those types alone and on
-    nothing else in the program."""
+    defines them, so C can use their fields by name; and a `#define` of each of the constants `consts`, by
+    the last segment of its path, for C and for assembly that the C preprocessor reads. Each type is
+    exposed, not generic and has a C struct of its own; each constant is an integer or a bool whose value
+    is known before the target (`Program.consts`). The definitions of types are for C alone, so assembly can
+    include the header too. The header is made by a backend of its own, so its C names depend on those
+    types alone and on nothing else in the program."""
+    defines: dict[str, str] = {}
+    for path in consts:
+        const = program.consts.get(path)
+        if const is None:
+            raise KursError(f"backend: no integer or bool constant {path} with a value for the type header")
+        name = path.rsplit("::", 1)[-1]
+        if name in defines:
+            raise KursError(f"backend: the constants {defines[name]} and {path} are both {name} in the type header")
+        if name in C_KEYWORDS:
+            raise KursError(f"backend: the constant {path} is named {name}, a C keyword")
+        defines[name] = path
+    lines = [f"#define {name} {c_value(program.consts[path])}" for name, path in defines.items()]
     backend = Backend(program, checker)
     for name in names:
         decl = program.types.get(name)
@@ -1750,8 +1765,22 @@ def type_header(program: Program, checker: Checker, names: Sequence[str]) -> str
         backend.ctype(ty)
     while backend.pending:
         backend.define(next(iter(backend.pending)))
-    return "\n".join(["#ifndef KURSAL_TYPES_H", "#define KURSAL_TYPES_H", "#include <stddef.h>", "#include <stdint.h>",
-                      *backend.forward, *backend.defs, "#endif"]) + "\n"
+    return "\n".join(["#ifndef KURSAL_TYPES_H", "#define KURSAL_TYPES_H", *lines, "#ifndef __ASSEMBLER__",
+                      "#include <stddef.h>", "#include <stdint.h>", *backend.forward, *backend.defs, "#endif", "#endif"]) + "\n"
+
+
+def c_value(const: Const) -> str:
+    """The value of `const` as C and assembly both read it, with no suffix, which assembly does not take: a
+    bool is 1 or 0, an integer above the largest `int64_t` is in hexadecimal, as C reads an unsigned one,
+    and a negative one is in parentheses."""
+    if const.ty.name == "bool":
+        return "1" if const.lit == "true" else "0"
+    value = int(const.lit)
+    if value < -(1 << 63) + 1:
+        return f"(-{(1 << 63) - 1}-1)"
+    if value < 0:
+        return f"({value})"
+    return hex(value) if value >= 1 << 63 else str(value)
 
 
 def emit_c(program: Program, checker: Checker, entry: Optional[str] = None, hosted: bool = False) -> str:

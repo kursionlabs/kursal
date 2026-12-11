@@ -151,6 +151,11 @@ class Checker:
             if not self.types.is_copy(data.ty):
                 self.fail("data_type_not_copy")
             self.check_data(data.ty, data.init)
+        for const in self.program.consts.values():
+            self.where = f"const {const.name}"
+            if const.ty.name not in INTEGERS and const.ty != BOOL:
+                self.fail("const_scalar_type")
+            self.scalar_literal(const.ty, const.lit)
 
     def check_instance(self, inst: Instance) -> None:
         trait = self.program.traits.get(inst.trait)

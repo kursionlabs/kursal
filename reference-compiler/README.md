@@ -247,8 +247,21 @@ the C compiler makes from the header with `offsetof`. The header is made apart f
 so its names depend only on the chosen types and those their fields need: a type is `K_` and its
 path, `K_arch_registers_Registers`, and a generic instance or a type with no name, such as an
 array, is named from its kind (`K_core_option_Option`, `K_array`), numbered when two share a name.
+
+The header also carries constants: each `--header-const CONST` (`--header-const arch::trap::RUN_SYSCALL`)
+is a `#define` by the last segment of its path, `#define RUN_SYSCALL 1`, and two chosen constants
+with one last name, or one named as a C keyword, are an error. A constant there is an integer or a
+`bool` whose value is known before the target: lowering records each such `const` in KURS, as
+`(const (in MODULE) PATH TYPE LITERAL)`, which code does not use, since it uses the value. A constant
+of `usize` or `isize` computed with arithmetic is not one, since the C compiler folds that at the
+target's width, nor is a float or a string. Its value is one that C and the assembler both read, with
+no suffix: a `bool` is `1` or `0`, an integer above the largest `int64_t` is in hexadecimal
+(`0xffffff0000000000`), and a negative one is in parentheses (`(-5)`). The `#define`s come first, and
+the type definitions are inside `#ifndef __ASSEMBLER__`, so an assembly file the C preprocessor reads
+(`.S`) can include the header for its constants.
+
 HEADER is rewritten only when its text changes, so a build tool sees it changed only when the types
-did.
+or constants did.
 
 Every `.kur` file under the source root is a module, named by its path
 (`a/lib.kur` and `a.kur` are both module `a`). A single `.kur` file can also be
@@ -262,7 +275,7 @@ cd reference-compiler
 uv sync
 uv run python -m kursal FILE.kurs                         # check serialized KURS
 uv run python -m kursal FILE.kurs --emit-c --entry main   # check, then emit C
-uv run python -m kursal FILE.kurs --emit-c --type-header types.h --header-type T   # and T in a C header
+uv run python -m kursal FILE.kurs --emit-c --type-header types.h --header-type T --header-const N   # and T and N in a C header
 uv run python -m kursal FILE.kurs --emit-kurs             # readable KURS
 ```
 

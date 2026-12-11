@@ -370,10 +370,22 @@ class Data:
 
 
 @dataclass
+class Const:
+    """A source constant whose value is known before the target: an integer or a bool, written as a
+    `const` instruction's literal is. Code uses its value, not it; it is there for what outside the
+    program needs the value, as a type header (`cgen.type_header`)."""
+    name: str
+    ty: Prim
+    lit: str
+    module: Optional[ModuleId] = None
+
+
+@dataclass
 class Program:
     types: dict[str, TypeDecl] = field(default_factory=dict)
     funs: dict[str, Fun] = field(default_factory=dict)
     externs: dict[str, Extern] = field(default_factory=dict)
     datas: dict[str, Data] = field(default_factory=dict)
+    consts: dict[str, Const] = field(default_factory=dict)
     traits: dict[str, Trait] = field(default_factory=dict)
     instances: dict[str, list[Instance]] = field(default_factory=dict)  # trait -> [Instance]

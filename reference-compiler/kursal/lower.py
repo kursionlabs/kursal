@@ -172,6 +172,15 @@ class Lowering:
                     methods.append(fun)
             program.instances.setdefault(inst.trait, []).append(
                 C.Instance(inst.trait, inst.params, inst.premises, inst.head, tuple(methods), inst.module, inst.pos))
+        # Each constant whose value is known before the target, though code uses only its value.
+        for scope in self.r.scopes.values():
+            for decl in scope.decls.values():
+                value = self.sigs.consts.get(decl) if decl.kind == "const" else None
+                if value is not None and value[0] in ("int", "bool"):
+                    kind, v, ty = value
+                    assert isinstance(ty, C.Prim)
+                    name = self.sigs.name(decl)
+                    program.consts[name] = C.Const(name, ty, ("true" if v else "false") if kind == "bool" else str(v), decl.module)
         try:
             flow = PlaceFlow(program)
         except KursError as error:

@@ -10,7 +10,7 @@ use std::arena::{Domain!, concat, ref_in};
 use std::buffer::Buffer!;
 use std::fmt::Write;
 use package::kurs::core as C;
-use package::kurs::core::{Arm, Binding, Block, Data, Edge, Exposure, ExposureMode, Extern, Fun, ForeachType, Inline, Instance, Instr, Kind, Known, Member, Method, ModuleId, Opened, Param, Premise, Program, Terminator, Trait, Type, TypeDecl};
+use package::kurs::core::{Arm, Binding, Block, ConstDecl, Data, Edge, Exposure, ExposureMode, Extern, Fun, ForeachType, Inline, Instance, Instr, Kind, Known, Member, Method, ModuleId, Opened, Param, Premise, Program, Terminator, Trait, Type, TypeDecl};
 use package::kurs::sexpr::{Form, FormKind, located, read};
 use package::syntax::ast::Pos;
 use std::option::Option;
@@ -817,6 +817,24 @@ fn parse_program(&mut cx: Domain!['k], source: Str['k]) -> Program['k] {
         } else if is_word(&cx, head, "data") {
             let name = str_of(&mut cx, rest.at(&cx, 0usize));
             program.datas.insert(&mut cx, name, Data.{ name, ty: parse_type(&mut cx, rest.at(&cx, 1usize)), init: rest.at(&cx, 2usize), home });
+        } else if is_word(&cx, head, "const") {
+            let ty = if rest.len(&cx) == 3usize { Option::Some.(parse_type(&mut cx, rest.at(&cx, 1usize))) } else { Option::None };
+            let prim = match ty {
+                Some(t) => match t {
+                    Prim(_name) => Option::Some.(t),
+                    _ => Option::None,
+                },
+                None => Option::None,
+            };
+            let t = match prim {
+                Some(t) => t,
+                None => fail_text_on(Buffer!::new().put("a const is (const NAME PRIM LITERAL)"), form),
+            };
+            if rest.at(&cx, 2usize).is_list() {
+                fail_text_on(Buffer!::new().put("a const is (const NAME PRIM LITERAL)"), form);
+            }
+            let name = str_of(&mut cx, rest.at(&cx, 0usize));
+            program.consts.insert(&mut cx, name, ConstDecl.{ name, ty: t, lit: str_of(&mut cx, rest.at(&cx, 2usize)), home });
         } else {
             fail_text_on(Buffer!::new().put("unknown declaration ").write(&cx, write_form(&mut cx, head)), form);
         }
@@ -1331,6 +1349,15 @@ fn write_extern(&mut cx: Domain!['k], ext: Extern['k]) -> Str['k] {
 }
 
 forall 'k.
+fn write_const(&mut cx: Domain!['k], c: ConstDecl['k]) -> Str['k] {
+    let parts = in_clause(&mut cx, c.home, Option::None);
+    parts.push(&mut cx, write_atom(&mut cx, c.name));
+    parts.push(&mut cx, write_type(&mut cx, c.ty));
+    parts.push(&mut cx, write_atom(&mut cx, c.lit));
+    headed(&mut cx, "const", parts)
+}
+
+forall 'k.
 fn write_data(&mut cx: Domain!['k], data: Data['k]) -> Str['k] {
     let parts = in_clause(&mut cx, data.home, Option::None);
     parts.push(&mut cx, write_atom(&mut cx, data.name));
@@ -1435,6 +1462,12 @@ fn write_program(&mut cx: Domain!['k], program: Program['k]) -> Str['k] {
     i = 0usize;
     while i < datas.len(&cx) {
         lines.push(&mut cx, write_data(&mut cx, datas.at(&cx, i)));
+        i = i + 1usize;
+    }
+    let consts = program.consts.values(&mut cx);
+    i = 0usize;
+    while i < consts.len(&cx) {
+        lines.push(&mut cx, write_const(&mut cx, consts.at(&cx, i)));
         i = i + 1usize;
     }
     let traits = program.traits.values(&mut cx);
