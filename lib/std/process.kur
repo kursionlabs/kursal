@@ -138,6 +138,9 @@ struct Command! {
     env: Buffer!,
     env_ops: usize,
     env_clear: bool,
+    // whether a change's name or value held a NUL, which would read as
+    // the end of it and start a change of its own: `spawn` fails with EINVAL
+    env_nul: bool,
     // the working directory and its NUL, or nothing to keep this process's
     dir: Option[Buffer!],
     stdin: Stdio!,
@@ -149,7 +152,7 @@ struct Command! {
 /// streams.
 instance Dispose[Command! -> ()] {
     fn dispose(command: Command!) -> () {
-        let { line, count, env, env_ops, env_clear, dir, stdin, stdout, stderr } = command;
+        let { line, count, env, env_ops, env_clear, env_nul, dir, stdin, stdout, stderr } = command;
         line.dispose();
         env.dispose();
         match dir {
@@ -168,7 +171,7 @@ impl Command! {
     forall C, 'p where Read[C -> 'p].
     fn new(&cx: C, program: Str['p]) -> Command! {
         Command!.{
-            line: c_string(&cx, program), count: 1usize, env: Buffer!::new(), env_ops: 0usize, env_clear: false,
+            line: c_string(&cx, program), count: 1usize, env: Buffer!::new(), env_ops: 0usize, env_clear: false, env_nul: false,
             dir: Option::None, stdin: Stdio!::Inherit, stdout: Stdio!::Inherit, stderr: Stdio!::Inherit,
         }
     }
@@ -187,24 +190,27 @@ impl Command! {
     /// read under the one capability `cx`.
     forall C, 'p where Read[C -> 'p].
     fn env(self, &cx: C, name: Str['p], value: Str['p]) -> Command! {
-        let { env, env_ops, ..rest } = self;
+        let { env, env_ops, env_nul, ..rest } = self;
+        let nul = name.find_byte(&cx, 0u8, 0usize).is_some() || value.find_byte(&cx, 0u8, 0usize).is_some();
         let env = env.write_byte(b's').write(&cx, name).write_byte(0u8).write(&cx, value).write_byte(0u8);
-        Command!.{ env, env_ops: env_ops + 1usize, ..rest }
+        Command!.{ env, env_ops: env_ops + 1usize, env_nul: env_nul || nul, ..rest }
     }
 
     /// The command with the environment variable `name` unset for the
-    /// child, after the changes made before.
+    /// child, after the changes made before. A name holding a NUL makes
+    /// `spawn` fail with EINVAL, as for `env`.
     forall C, 'p where Read[C -> 'p].
     fn env_remove(self, &cx: C, name: Str['p]) -> Command! {
-        let { env, env_ops, ..rest } = self;
-        Command!.{ env: env.write_byte(b'r').write(&cx, name).write_byte(0u8), env_ops: env_ops + 1usize, ..rest }
+        let { env, env_ops, env_nul, ..rest } = self;
+        let nul = name.find_byte(&cx, 0u8, 0usize).is_some();
+        Command!.{ env: env.write_byte(b'r').write(&cx, name).write_byte(0u8), env_ops: env_ops + 1usize, env_nul: env_nul || nul, ..rest }
     }
 
     /// The command with an empty environment for the child, and none of the
     /// changes made before: only the variables `env` sets after this.
     fn env_clear(self) -> Command! {
-        let { env, env_ops, env_clear, ..rest } = self;
-        Command!.{ env: env.clear(), env_ops: 0usize, env_clear: true, ..rest }
+        let { env, env_ops, env_clear, env_nul, ..rest } = self;
+        Command!.{ env: env.clear(), env_ops: 0usize, env_clear: true, env_nul: false, ..rest }
     }
 
     /// The command with `path` as the child's working directory. A program
@@ -273,7 +279,7 @@ impl Command! {
     /// a NUL or a name is not one; and the errno of a pipe or of opening
     /// `/dev/null`. The files given as streams are closed either way.
     fn spawn(self) -> Result[Child!, Error] {
-        let mut { line, count, env, env_ops, env_clear, dir, stdin, stdout, stderr } = self;
+        let mut { line, count, env, env_ops, env_clear, env_nul, dir, stdin, stdout, stderr } = self;
         let streams = unsafe alloca[(i32, i32, i32)]();
         unsafe *streams = (&mut stdin.code(), &mut stdout.code(), &mut stderr.code());
         let p = unsafe &line.as_ptr();
@@ -294,7 +300,9 @@ impl Command! {
         // bytes and its NUL; `streams` is three `i32`s process.c reads and
         // writes. The descriptors in it are the `File!`s `stdin`, `stdout`
         // and `stderr` hold, open until they are closed below.
-        let pid = unsafe kur_libc_process_spawn(p, n, count, e, en, env_ops, if env_clear { 1u8 } else { 0u8 }, d, dn, unsafe (streams as *i32));
+        let pid = if env_nul { 0i64 - 22i64 } else {
+            unsafe kur_libc_process_spawn(p, n, count, e, en, env_ops, if env_clear { 1u8 } else { 0u8 }, d, dn, unsafe (streams as *i32))
+        };
         let (child_in, child_out, child_err) = unsafe *streams;
         line.dispose();
         env.dispose();

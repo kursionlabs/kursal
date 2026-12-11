@@ -1149,6 +1149,97 @@ use std::fmt::Write;
                 }
             }''', preexec=ignore_sigchld)
 
+    def test_text_is_read_while_the_context_holds_its_token(self):
+        # A `Read` context may hold its token only while `read` runs, here keeping it in a mutex the
+        # rest of the time. `view` reads, and runs its closure, inside `read`: the token is out of the
+        # mutex then, so nobody can take it and free the bytes being read.
+        self.expect('''
+            use std::buffer::{Buffer!, OpenBuffer!};
+            use std::cap::{Exclusive!, Read, Tag!, Witness!};
+            use std::fmt::Write;
+            use std::io::stdout;
+            use std::option::Option;
+            use std::process::{exit, trap};
+            use std::str::Str;
+            use std::sync::Mutex;
+
+            forall 'm, 'q, 'k.
+            struct Ctx! { lock: Mutex['m, Option[(Exclusive!['k], OpenBuffer!['k])]], node: Tag!['m, 'q] }
+
+            // A context holding its token only while `read` runs: the rest of the time
+            // the token is in the mutex, for anyone with a node of 'm to take.
+            forall 'm, 'q, 'k.
+            instance Read[Ctx!['m, 'q, 'k] -> 'k] {
+                forall Ret.
+                fn read(&cx: Ctx!['m, 'q, 'k], f: closure(&_: Witness!['k]) -> Ret) -> Ret {
+                    let (v, held) = cx.lock.lock(&cx.node);
+                    match v {
+                        Some(pair) => {
+                            let (tag, ob) = pair;
+                            let out = Read[Exclusive!['k] -> 'k]::read(&tag, f);
+                            held.discharge(Option::Some.((tag, ob)));
+                            out
+                        },
+                        None => trap(),
+                    }
+                }
+            }
+
+            // Whether the token is out of the mutex, so nobody else can take it.
+            forall 'm, 'r, 'k.
+            fn held(lock: Mutex['m, Option[(Exclusive!['k], OpenBuffer!['k])]], n: Tag!['m, 'r]) -> (bool, Tag!['m, 'r]) {
+                match lock.try_lock(&n) {
+                    Some(pair) => { let (v, h) = pair; h.discharge(v); (false, n) },
+                    None => (true, n),
+                }
+            }
+
+            // Whether the token is held while `view` runs `f`, for text and for a
+            // slice, and after.
+            forall 'm, 'q, 'r, 'k.
+            fn probe(&ctx: Ctx!['m, 'q, 'k], s: Str['k], slice: std::slice::Slice[u8, 'k], lock: Mutex['m, Option[(Exclusive!['k], OpenBuffer!['k])]], n: Tag!['m, 'r]) -> (bool, bool, bool, Tag!['m, 'r]) {
+                let (in_str, n) = s.view(&ctx, |&a| held(lock, n));
+                let (in_slice, n) = slice.view(&ctx, |&a| held(lock, n));
+                let (after, n) = held(lock, n);
+                (in_str, in_slice, after, n)
+            }
+
+            fn main() -> i32 {
+                let b = Buffer!::new().put("text");
+                let exists 'k. (tag, slice, ob) = b.open();
+                let s = slice.as_str();
+                let exists 'm. (lock, owner, guarded) = Mutex::new(Option::Some.((tag, ob)));
+                let exists 'q, 'r. (n1, n2, sp) = owner.split();
+                let ctx = Ctx!.{ lock, node: n1 };
+                let (in_str, in_slice, after, n2) = probe(&ctx, s, slice, lock, n2);
+                f"{in_str} {in_slice} {after}".write(stdout()).dispose();
+                exit(0i32)
+            }''', stdout="true true false")
+
+    def test_a_nul_in_an_environment_change_fails_the_spawn(self):
+        # A NUL would end a name or value early and start a change of its own in the bytes `spawn`
+        # hands the C runtime: `x`, NUL, `sB` would set B and swallow the `env_remove` after it.
+        self.expect('''
+            use std::io::stdout;
+            use std::option::Result;
+            use std::process::{Command!, Exit};
+            fn run(c: Command!) -> i32 {
+                match c.spawn() {
+                    Result::Ok(child) => match child.wait() {
+                        Result::Ok(exit) => match exit { Exit::Code(c) => c, Exit::Signal(s) => 100i32 + s },
+                        Result::Err(e) => 1000i32 + e.errno,
+                    },
+                    Result::Err(e) => 0i32 - e.errno,
+                }
+            }
+            fn main() -> i32 {
+                let value = run(Command!::new(&(), "true").env(&(), "A", "x\\x00sB").env_remove(&(), "C"));
+                let removed = run(Command!::new(&(), "true").env_remove(&(), "C\\x00sB"));
+                let cleared = run(Command!::new(&(), "true").env(&(), "A\\x00", "x").env_clear().env(&(), "A", "x"));
+                f"{value} {removed} {cleared}".write(stdout()).dispose();
+                0
+            }''', stdout="-22 -22 0")
+
     def test_rest_of_stops_on_a_start_past_the_end(self):
         # `rest_of` is public: a start past the buffer's length would read before its block (the length
         # arithmetic wraps), so it traps instead.

@@ -464,11 +464,12 @@ impl Buffer! {
 /// first can be destroyed while the copy lives on.
 forall 'j, 'k, C, D, Q where Read[C -> 'j], Allocate[D -> 'k, Q].
 fn copy_str(text: Str['j], &from: C, &mut to: D) -> Str['k] {
-    let shown = Read[C -> 'j]::read(&from, |&w| ());
     let mut (tag, arena, rest) = Allocate[D -> 'k, Q]::open(to);
     let (p, n) = text.into_parts();
     let dest = unsafe &mut arena.alloc_bytes(n);
-    let u = unsafe copy_bytes(dest, p, n);
+    // Read inside the witness's closure: a context need lend the capability
+    // only while `read` runs (`Read`).
+    let u = Read[C -> 'j]::read(&from, |&w| unsafe copy_bytes(dest, p, n));
     let copied = unsafe Str::from_raw_parts_branded(dest, n, arena.marker);
     to = Allocate[D -> 'k, Q]::close(tag, arena, rest);
     copied

@@ -857,7 +857,7 @@ class Infer:
         self.explicit_args(expr, sig, sub)
         expr.call = FnCall(sig, sub)
         self.require_signature(sig, sub, expr.pos)
-        return C.Fn(tuple(subst(t, sub) for t in sig.ptypes), subst(sig.ret, sub), sig.unsafe, sig.places)
+        return C.Fn(tuple(subst(t, sub) for t in sig.ptypes), subst(sig.ret, sub), sig.unsafe, sig.places, sig.shared)
 
     def explicit_args(self, path: S.Path, sig: Sig, sub: dict[str, C.Type]) -> None:
         """Type arguments written on a callee path: on its last segment, the function's own; on the type
