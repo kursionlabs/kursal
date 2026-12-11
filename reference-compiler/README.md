@@ -230,10 +230,13 @@ links `lib/libc/start.c`, first calls `kur_libc_process_start` there: it opens
 `/dev/null` on each of the descriptors 0, 1 and 2 the process started
 without, so no file the program opens takes a standard stream's number, and
 ignores SIGPIPE, so a write to a closed pipe returns EPIPE to the program
-rather than ending it. The C of a KURS file with an entry (`python3 -m kursal
+rather than ending it. It ends through `kur_libc_process_exit` with the exit
+status, never by returning: a `main` that returned would run C's `exit`
+without the flag that lets only one `exit` run, beside a thread still in
+`std::process::exit`. The C of a KURS file with an entry (`python3 -m kursal
 --emit-c --entry NAME`, `kursal c --entry NAME`) is for targets that bring
 their own start-up code and C library, or none, and its `main` calls only the
-entry.
+entry and returns its status.
 
 Such a target's own C and assembly can use the program's types by name. `--type-header HEADER` with
 one `--header-type TYPE` or more (`python3 -m kursal FILE.kurs --type-header types.h --header-type

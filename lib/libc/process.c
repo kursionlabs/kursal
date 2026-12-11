@@ -262,7 +262,9 @@ uintptr_t kur_libc_process_cpus(void) {
  * first is running undefined, and two threads can call this at once, so
  * only the first call runs `exit`. A later one never returns: from another
  * thread it waits for the first to end the process; from an `atexit`
- * handler, which that `exit` is itself waiting on, it waits for good. */
+ * handler, which that `exit` is itself waiting on, it waits for good. The
+ * C `main` of an executable ends here too, never by returning, since a
+ * return runs `exit` around the flag. */
 _Noreturn void kur_libc_process_exit(int32_t status) {
     static atomic_flag exiting = ATOMIC_FLAG_INIT;
     if (atomic_flag_test_and_set(&exiting)) for (;;) pause();

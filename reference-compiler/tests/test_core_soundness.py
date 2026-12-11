@@ -824,6 +824,16 @@ class EntryTests(unittest.TestCase):
                (fun main i32 (Args)
                  (entry ((%a Args)) (= %r (const i32 0)) (ret %r)))"""))
 
+    def test_a_hosted_main_ends_through_the_exit_once_call(self):
+        # Returning from C's `main` would run `exit` beside a thread in `std::process::exit`; a hosted one
+        # ends through `kur_libc_process_exit`, which lets one `exit` run, and a freestanding one returns.
+        from kursal.cgen import emit_c
+        program = parse_program("(fun main i32 () (entry () (= %r (const i32 3)) (ret %r)))")
+        hosted = emit_c(program, check_program(program), "main", hosted=True)
+        self.assertIn("kur_libc_process_exit((int32_t)", hosted)
+        self.assertNotIn("return (int)", hosted)
+        self.assertIn("return (int)", self.emit("(fun main i32 () (entry () (= %r (const i32 3)) (ret %r)))"))
+
     def test_other_entries_are_rejected(self):
         for source in (
             "(fun main u32 () (entry () (= %r (const u32 0)) (ret %r)))",

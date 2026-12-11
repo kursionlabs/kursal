@@ -109,8 +109,10 @@ fn has_room(used: usize, cap: usize, padding: usize, need: usize) -> bool {
 /// it into the front of `data`, at the cost of one extra alloc/drop pair
 /// per chunk), and is arena-private in every chunk including the root.
 ///
-/// Caller: `data` is a live block of `cap` bytes that the chunk now owns,
-/// and `next` is null or the arena's live current chunk.
+/// Caller: `data` is a live block of `cap` bytes, and `next` is null or
+/// the arena's live current chunk. Behind a chunk, the new one owns `data`
+/// from now on; with a null `next` it is the root, whose block the arena's
+/// `Allocation!` keeps (`Arena!::new`) and the free walk skips.
 unsafe fn new_header(data: *u8, cap: usize, next: *Chunk) -> *Chunk {
     let hdr_uninit = HeapAllocator::alloc(sizeof[Chunk]());
     let hdr_bytes = hdr_uninit.into_raw();
@@ -153,7 +155,8 @@ unsafe fn new_chunk(min_cap: usize, next: *Chunk) -> *Chunk {
 /// address. Everything in `Arena!::alloc` that does not depend on its `T`,
 /// kept out of it so each instantiation stays a few statements.
 ///
-/// Caller: `cur` is the arena's live current chunk.
+/// Caller: `cur` is the arena's live current chunk, and `alignment` is a
+/// nonzero power of two.
 unsafe fn bump_chunk(cur: *Chunk, need: usize, alignment: usize) -> (*Chunk, *u8) {
     let { data: d, used: u, cap: c, next: n } = unsafe *cur;
     let padding = padding_for(unsafe (d as usize) + u, alignment);

@@ -50,6 +50,8 @@ const REPORT_ERROR: Str['static] = "kur_libc_process_report_error";
 // The C function, in `lib/libc/start.c`, that a hosted C `main` calls first: it opens /dev/null on each
 // standard descriptor the process started without, and ignores SIGPIPE.
 const START: Str['static] = "kur_libc_process_start";
+// How a hosted program ends: C's `exit`, run once however many threads end the process (`lib/libc/process.c`).
+const EXIT: Str['static] = "kur_libc_process_exit";
 
 // How C's `main` makes an entry's result its exit status (`Backend::entry_result`).
 enum EntryResult {
@@ -1805,18 +1807,23 @@ impl Backend['k] {
             (Str::from_static(&cx, "int main(void)"), Buffer!::new().write(&cx, symbol).put("()").save(&mut cx))
         };
         let (declare, start) = if hosted {
-            (f"void {START}(void);\n".write(&cx, Buffer!::new()).save(&mut cx),
+            (f"void {START}(void);\n_Noreturn void {EXIT}(int32_t);\n".write(&cx, Buffer!::new()).save(&mut cx),
                 Buffer!::new().put(START).put("(); ").save(&mut cx))
         } else {
             (Str::from_static(&cx, ""), Str::from_static(&cx, ""))
         };
+        // A hosted `main` ends through `EXIT` rather than by returning, so that it never runs C's `exit`
+        // beside a thread in `std::process::exit`.
+        let (end, close) = if hosted { (Buffer!::new().put(EXIT).put("(").save(&mut cx), Str::from_static(&cx, ");")) }
+            else { (Str::from_static(&cx, "return "), Str::from_static(&cx, ";")) };
+        let cast = if hosted { Str::from_static(&cx, "(int32_t)") } else { Str::from_static(&cx, "(int)") };
         let kind = match self.entry_result(&mut cx, fun.ret) {
             Some(kind) => kind,
             None => fail_text(Buffer!::new().put("internal error: an entry whose result is no exit status")),
         };
         match kind {
-            Status => f"{declare}{head} {{ {start}return (int){call}; }}".write(&cx, Buffer!::new()).save(&mut cx),
-            Zero => f"{declare}{head} {{ {start}{call}; return 0; }}".write(&cx, Buffer!::new()).save(&mut cx),
+            Status => f"{declare}{head} {{ {start}{end}{cast}{call}{close} }}".write(&cx, Buffer!::new()).save(&mut cx),
+            Zero => f"{declare}{head} {{ {start}{call}; {end}0{close} }}".write(&cx, Buffer!::new()).save(&mut cx),
             Report => {
                 let error = match self.shape(&mut cx, fun.ret) {
                     Enum(variants) => self.shape(&mut cx, variants.at(&cx, 1usize).ty),
@@ -1831,9 +1838,9 @@ impl Backend['k] {
                 Buffer!::new().write(&cx, declare).put("void ").put(REPORT_ERROR).put("(int32_t);\n")
                     .write(&cx, head).put(" { ").write(&cx, start).write(&cx, self.c(&mut cx, fun.ret)).put(" ").write(&cx, status)
                     .put(" = ").write(&cx, call).put("; if (").write(&cx, self.tag(&mut cx, status, fun.ret))
-                    .put(" == 0) return 0; ").put(REPORT_ERROR).put("(")
+                    .put(" == 0) ").write(&cx, end).put("0").write(&cx, close).put(" ").put(REPORT_ERROR).put("(")
                     .write(&cx, self.payload(&mut cx, status, fun.ret, Str::from_static(&cx, "Err"))).put(".").write(&cx, member)
-                    .put("); return 1; }").save(&mut cx)
+                    .put("); ").write(&cx, end).put("1").write(&cx, close).put(" }").save(&mut cx)
             },
         }
     }

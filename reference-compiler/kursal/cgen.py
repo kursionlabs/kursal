@@ -105,6 +105,8 @@ REPORT_ERROR = "kur_libc_process_report_error"
 # The C function, in `lib/libc/start.c`, that a hosted C `main` calls first: it opens /dev/null on each
 # standard descriptor the process started without, and ignores SIGPIPE.
 START = "kur_libc_process_start"
+# How a hosted program ends: C's `exit`, run once however many threads end the process (`lib/libc/process.c`).
+EXIT = "kur_libc_process_exit"
 RUNTIME_NAMES = {"KUR_TRAP", "KUR_MUSTTAIL", "KUR_NOINLINE", "KUR_ALWAYS_INLINE", "KUR_FIELD", "KUR_PTR_BITS", *(f"kur_dec_i{n}" for n in SIGNED.values()),
                  *(f"kur_{name}" for name in BIT_COUNTS),
                  "SIZE_MAX", "PTRDIFF_MIN", "PTRDIFF_MAX", "SIG_ATOMIC_MIN", "SIG_ATOMIC_MAX",
@@ -580,8 +582,10 @@ class Backend:
     def entry_wrapper(self, fun: Fun, symbol: str, hosted: bool) -> str:
         """C's `main`: it calls the entry `fun`, whose C is `symbol`, with `Args` from `argv` and `argc` if
         `fun` takes them, and makes its result the exit status (`entry_result`). A `hosted` one, for an
-        executable `kursal build` links with `lib/libc/start.c`, calls `START` first; any other (`kursal c`,
-        whose C a freestanding target may enter from start-up code of its own) does not."""
+        executable `kursal build` links with `lib/libc/start.c`, calls `START` first and ends through `EXIT`
+        rather than by returning, so that it never runs C's `exit` beside a thread in `std::process::exit`;
+        any other (`kursal c`, whose C a freestanding target may enter from start-up code of its own)
+        returns its status."""
         if fun.ptypes:
             shape = self.shape(fun.ptypes[0])
             assert isinstance(shape, Struct)
@@ -590,12 +594,15 @@ class Backend:
             call = f"{symbol}(({self.ctype(fun.ptypes[0])}){{ ({self.ctype(argv)})argv, ({self.ctype(count)})argc }})"
         else:
             head, call = "int main(void)", f"{symbol}()"
-        declare, start = (f"void {START}(void);\n", f"{START}(); ") if hosted else ("", "")
+        declare, start = (f"void {START}(void);\n_Noreturn void {EXIT}(int32_t);\n", f"{START}(); ") if hosted else ("", "")
+
+        def end(status: str) -> str:
+            return f"{EXIT}({status});" if hosted else f"return {status};"
         kind = self.entry_result(fun.ret)
         if kind == "status":
-            return f"{declare}{head} {{ {start}return (int){call}; }}"
+            return f"{declare}{head} {{ {start}{end(f'(int32_t){call}' if hosted else f'(int){call}')} }}"
         if kind == "zero":
-            return f"{declare}{head} {{ {start}{call}; return 0; }}"
+            return f"{declare}{head} {{ {start}{call}; {end('0')} }}"
         result = self.shape(fun.ret)
         assert isinstance(result, Enum)
         error = self.shape(result.variants[1][1])
@@ -603,8 +610,8 @@ class Backend:
         member, _ = self.member_of(error, error.fields[0][0])
         status = self.fresh_name("status")
         return (f"{declare}void {REPORT_ERROR}(int32_t);\n{head} {{ {start}{self.ctype(fun.ret)} {status} = {call}; "
-                f"if ({self.tag(status, fun.ret)} == 0) return 0; "
-                f"{REPORT_ERROR}({self.payload(status, fun.ret, 'Err')}.{member}); return 1; }}")
+                f"if ({self.tag(status, fun.ret)} == 0) {end('0')} "
+                f"{REPORT_ERROR}({self.payload(status, fun.ret, 'Err')}.{member}); {end('1')} }}")
 
     # -------------------------------------------------------------- data --
 
