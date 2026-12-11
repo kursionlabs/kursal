@@ -1,7 +1,9 @@
-"""python3 -m kursal FILE.kurs [--emit-c | --emit-kurs] [--entry NAME] [-o OUT]
+"""python3 -m kursal FILE.kurs [--emit-c | --emit-kurs] [--entry NAME] [-o OUT] [--type-header HEADER --header-type TYPE...]
 
 Checks serialized KURS, printing nothing when it is sound; with --emit-c or --emit-kurs, also prints
-its C or its readable form. An error goes to stderr, with status 1; a misused command line has status 2.
+its C or its readable form. With --type-header, it also writes HEADER: the C definitions of each
+--header-type TYPE and of the types its fields need (`cgen.type_header`), rewritten only when they
+change. An error goes to stderr, with status 1; a misused command line has status 2.
 """
 
 from collections.abc import Sequence
@@ -9,7 +11,7 @@ import argparse
 import sys
 from typing import Optional
 
-from .cgen import emit_c
+from .cgen import emit_c, type_header
 from .check import check_program
 from .kurs import parse_program
 from .readable import emit_kurs
@@ -22,6 +24,8 @@ class Arguments(argparse.Namespace):
     emit_kurs: bool
     entry: Optional[str]
     o: Optional[str]
+    type_header: Optional[str]
+    header_type: Optional[list[str]]
 
 
 def main(argv: Optional[Sequence[str]] = None) -> int:
@@ -32,7 +36,11 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     output_mode.add_argument("--emit-kurs", action="store_true", help="emit readable KURS (input remains S-expressions)")
     parser.add_argument("--entry", help="the function entered from C main")
     parser.add_argument("-o", metavar="OUTPUT")
+    parser.add_argument("--type-header", metavar="HEADER", help="write the C definitions of the --header-type types")
+    parser.add_argument("--header-type", metavar="TYPE", action="append", help="a type for --type-header")
     args = parser.parse_args(argv, namespace=Arguments())
+    if (args.type_header is None) != (args.header_type is None):
+        parser.error("--type-header and --header-type go together")
     try:
         with open(args.file, "rb") as f:
             data = f.read()
@@ -45,6 +53,15 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     try:
         program = parse_program(text)
         checker = check_program(program)
+        if args.type_header is not None:
+            assert args.header_type is not None
+            header = type_header(program, checker, args.header_type)
+            if not unchanged(args.type_header, header):
+                try:
+                    with open(args.type_header, "w") as f:
+                        f.write(header)
+                except OSError as e:
+                    return failure(f"cannot write {args.type_header} (error {e.errno})")
         if args.emit_c:
             output = emit_c(program, checker, args.entry)
         elif args.emit_kurs:
@@ -62,6 +79,15 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     else:
         sys.stdout.write(output)
     return 0
+
+
+def unchanged(path: str, text: str) -> bool:
+    """Whether the file at `path` already holds `text`, so writing it again would only change its time."""
+    try:
+        with open(path) as f:
+            return f.read() == text
+    except (OSError, UnicodeDecodeError):
+        return False
 
 
 def failure(message: str) -> int:
