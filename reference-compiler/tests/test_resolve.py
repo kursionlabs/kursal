@@ -162,12 +162,6 @@ class GraphTests(unittest.TestCase):
         with self.assertRaises(ResolveError):
             resolve(root / "p")
 
-    def test_dependency_cycle(self):
-        root = tree({"a/kur.toml": manifest("a", ["b"]), "a/lib.kur": "",
-                     "b/kur.toml": manifest("b", ["a"]), "b/lib.kur": ""})
-        with self.assertRaises(ResolveError):
-            resolve(root / "a")
-
     def test_entry(self):
         root = tree({"p/kur.toml": manifest("p", entry="package::run::main"), "p/lib.kur": "",
                      "p/run.kur": "fn main() -> i32 { 0i32 }\n"})
@@ -237,6 +231,22 @@ class NameTests(unittest.TestCase):
         for source, message in cases:
             with self.subTest(source=source), self.assertRaisesRegex(ResolveError, message):
                 resolve(app(source, lin))
+
+    def test_packages_that_depend_on_each_other(self):
+        """Two packages may depend on each other, and a package on itself: each package is loaded once
+        and keeps its own namespace, and a module it keeps private stays private to the other."""
+        files = {"a/kur.toml": manifest("a", ["b", "a"]), "b/kur.toml": manifest("b", ["a"]),
+                 "a/lib.kur": "struct T { n: u32 }\nfn one() -> u32 { 1 }\nfn f() -> u32 { b::g() + a::one() }\n",
+                 "a/hidden.kur": "fn secret() -> u32 { 0 }\n",
+                 "b/lib.kur": "use a::T;\nfn g() -> u32 { a::one() }\nfn h(t: T) -> T { t }\n"}
+        r = resolve(tree(files) / "a")
+        self.assertEqual([(p.name, p.deps) for p in r.packages], [("a", {"b": 1, "a": 0}), ("b", {"a": 0})])
+        self.assertEqual(body_of(r, "f").tail.left.callee.ref[1].module, ModuleId(1))
+        g = r.scopes[ModuleId(1)].decls["g"].node.body
+        self.assertEqual(g.tail.callee.ref[1].module, ModuleId(0))
+        files["b/lib.kur"] = "fn peek() -> u32 { a::hidden::secret() }\n"
+        with self.assertRaisesRegex(ResolveError, "unknown or private member hidden of a$"):
+            resolve(tree(files) / "a")
 
     def test_private_module_of_a_dependency(self):
         with self.assertRaises(ResolveError):

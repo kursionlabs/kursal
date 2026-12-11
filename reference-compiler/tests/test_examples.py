@@ -183,6 +183,7 @@ RUNS: dict[str, tuple[tuple, ...]] = {
     "field_threads": (((), "", "20 60\n", 0),),
     "condvar_handoff": (((), "", "total: 5050\n", 0),),
     "mutex_count": (((), "", "total: 40000\n", 0),),
+    "toy_kernel": (((), "", "switching away saves 17 registers; 1 frame in use\nafter the thread ends: 0 frames in use\n", 0),),
     "thread_sum": (((), "", 'first thread, "hello": 532\nsecond thread, "world!!": 618\ntotal: 1150\n', 0),),
     "premises": (((), "", "", 43),),
     "traits": (((), "", "", 0),),

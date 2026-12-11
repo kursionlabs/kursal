@@ -57,6 +57,7 @@ then `greet`, then `linear`, which declares a linear type of its own and consume
 | `shared_readers`, with `bad/writer_while_reading.kur`, `bad/spawn_with_block_brand.kur`, `bad/free_while_reading.kur`, `bad/lend_after_spawn.kur`, `bad/unjoined_thread.kur` | two OS threads reading one buffer at once through shared leaves of its capability, then the writer coming back, and the programs that get it wrong |
 | `config` | a TOML configuration read with the `toml` package, with defaults and its errors reported |
 | `shop`, `stock` | a program and the library it depends on, which keeps its type's representation to itself |
+| `toy_kernel`, `toy_arch` | two packages that depend on each other: a kernel that hands out frames, and a machine layer that takes one to handle its own trap and implements the kernel's trait for its state |
 | `consts` | module constants and associated constants |
 
 ## Advanced showcases

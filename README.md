@@ -80,6 +80,16 @@ path = "../lib/std"
 | `c_sources` | an array of C source paths, relative to the package, compiled with the generated C into every executable that depends on the package |
 | `[dependencies.NAME]` | a dependency, imported as `NAME` (`use NAME::module::Item;`); `path`, its only key, is its directory or its `kur.toml`, relative to the manifest |
 
+Dependencies may form a cycle: two packages may depend on each other, as
+[`examples/toy_kernel`](examples/toy_kernel/kur.toml) and
+[`examples/toy_arch`](examples/toy_arch/kur.toml) do. A build reads the manifests it reaches from
+the package it is given, each directory once, and compiles every package it reaches into one
+program, so a call from one package of a cycle to another is an ordinary direct call. Each package
+keeps its own namespace: it sees another's items only through that package's exports, and a module
+the other keeps private stays private. Rules that cross packages apply as they do within one: two
+structs that hold each other by value are an infinite layout, and constants that refer to each other
+are rejected.
+
 A manifest is checked when it is read, before its sources or its dependencies are. Any other key
 in the manifest, in `[package]` or in a dependency's table is an error (`.../kur.toml: unknown
 manifest key version`), as are a `kind` other than those two (`.../kur.toml: manifest kind must be

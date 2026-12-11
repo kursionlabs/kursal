@@ -229,7 +229,6 @@ def load(path: str | Path) -> list[Package]:
             package.files = discover(package)
             if ModuleId(package.id) not in package.files:
                 fail(f"package {package.name} has no lib.kur in {package.source_root}")
-    check_acyclic(packages)
     return packages
 
 
@@ -252,21 +251,6 @@ def discover(package: Package) -> dict[ModuleId, Path]:
                 fail(f"two files define module {'::'.join(path)} of {package.name}")
             files[module] = here / name
     return files
-
-
-def check_acyclic(packages: Sequence[Package]) -> None:
-    state: dict[int, int] = {}
-
-    def visit(package_id: int) -> None:
-        if state.get(package_id) == 1:
-            fail("dependency cycle through package " + packages[package_id].name)
-        if state.get(package_id) is None:
-            state[package_id] = 1
-            for d in packages[package_id].deps.values():
-                visit(d)
-            state[package_id] = 2
-    for p in range(len(packages)):
-        visit(p)
 
 
 # ------------------------------------------------------------ namespaces --

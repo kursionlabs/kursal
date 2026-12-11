@@ -1066,7 +1066,6 @@ RESOLUTION_ERRORS: tuple[tuple[dict[str, str], str], ...] = (
     ({"p/kur.toml": manifest("p"), "p/a.kur": ""}, "p"),
     ({"p/kur.toml": '[package]\nname="p"\nsource_root="missing"\n'}, "p"),
     ({"p/kur.toml": manifest("p"), "p/m.kur": "", "p/m/lib.kur": ""}, "p"),
-    ({"a/kur.toml": manifest("a", ("b",)), "a/lib.kur": "", "b/kur.toml": manifest("b", ("a",)), "b/lib.kur": ""}, "a"),
     ({"p/kur.toml": '[package]\nname=12\nsource_root="."\n', "p/lib.kur": ""}, "p"),
     ({"p/kur.toml": '[package]\nname="p"\nsource_root=false\n', "p/lib.kur": ""}, "p"),
     ({"p/kur.toml": '[package]\nname="p"\nsyntax=12\nversion="1"\n[extra]\n', "p/lib.kur": ""}, "p"),
@@ -1162,6 +1161,10 @@ RESOLUTION_ERRORS: tuple[tuple[dict[str, str], str], ...] = (
 
 # Packages that resolution accepts, spelled in other ways than the repository's.
 RESOLVED: tuple[tuple[dict[str, str], str], ...] = (
+    # packages that depend on each other, and one that depends on itself
+    ({"a/kur.toml": manifest("a", ("b",)), "a/lib.kur": "fn f() -> u32 { b::g() }\n",
+      "b/kur.toml": manifest("b", ("a",)), "b/lib.kur": "fn g() -> u32 { 1u32 }\nfn h() -> u32 { a::f() }\n"}, "a"),
+    ({"a/kur.toml": manifest("a", ("a",)), "a/lib.kur": "fn f() -> u32 { a::g() }\nfn g() -> u32 { 1u32 }\n"}, "a"),
     (app("use lib::shapes::*;\nfn f(a: u32) -> Point { make(a) }\n",
          {"app/kur.toml": "# app\n[package]\n'name' = 'app'   # literal\nsource_root = \"\"\"\n.\"\"\"\n"
                           "[dependencies]\nlib = { path = \"../lib/kur.toml\" }\n"}), "app/../app"),
@@ -3068,6 +3071,30 @@ fn noted() -> u32 {
             self.assertEqual(result.stderr, f"two documented packages are named arch, in {(base / 'left').resolve()} and "
                                             f"{(base / 'right').resolve()}; their pages would share /arch/\n")
             self.assertFalse((base / "site").exists())
+
+    def test_packages_that_depend_on_each_other(self):
+        """Packages may depend on each other. Rules that cross packages hold across the cycle as within one
+        package: structs that hold each other by value are an infinite layout, constants that refer to each
+        other are rejected, and a private module stays private. Constants that only refer across are fine."""
+        cases = (
+            ("struct A { b: y::B }\n", "struct B { a: x::A }\n", "x/lib.kur:1:8: type x::A: infinite by-value layout"),
+            ("const P: u32 = y::Q + 1u32;\n", "const Q: u32 = x::P;\n", "x/lib.kur:1:1: const P depends on itself"),
+            ("use package::hidden;\n", "fn peek() -> u32 { x::hidden::secret() }\n",
+             "y/lib.kur:1:20: unknown or private member hidden of x"),
+            ("const P: u32 = y::Q + 1u32;\nconst R: u32 = 3u32;\n", "const Q: u32 = x::R * 2u32;\n", ""),
+        )
+        for x, y, message in cases:
+            with self.subTest(message=message), tempfile.TemporaryDirectory() as directory:
+                base = Path(directory)
+                write_files(base, {"x/kur.toml": manifest("x", ("y",)), "y/kur.toml": manifest("y", ("x",)),
+                                   "x/lib.kur": x, "y/lib.kur": y, "x/hidden.kur": "fn secret() -> u32 { 0u32 }\n"})
+                result = self.run_compiler("lower", str(base / "x"))
+                if message:
+                    self.assertEqual(result.returncode, 1)
+                    self.assertTrue(result.stderr.startswith(f"{base.resolve()}/{message}\n"),
+                                    result.stderr)
+                else:
+                    self.assertEqual((result.returncode, result.stderr), (0, ""))
 
     def test_doc_refuses_an_existing_output_and_needs_no_theme(self):
         """`kursal doc` writes no pages over an existing path, says why and leaves it as it was; and it
