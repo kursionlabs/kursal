@@ -1,0 +1,72 @@
+// A kernel and its machine layer, as two packages that use each other:
+// `toy_kernel` depends on `examples/toy_arch`, and `toy_arch` depends back on
+// `toy_kernel`. The kernel hands out frames and runs threads; the machine
+// layer handles its own floating-point trap, and for that it asks the kernel
+// for a frame. Neither has to hold the other's concepts: the kernel never
+// sees inside `toy_arch::Fpu!`, and `toy_arch` keeps a `Frame!` without
+// knowing how frames are counted.
+//
+// Each package keeps its own namespace and exports, and its private items
+// stay private to it. Calls between them are ordinary direct calls.
+
+use std::io::stdout;
+use toy_arch::{Fpu!, claim_fpu, release_fpu};
+
+// A page frame, handed out to the machine layer.
+exposed struct Frame! {
+    number: u32,
+}
+
+// The kernel's frame counter.
+struct Frames {
+    next: u32,
+    in_use: u32,
+}
+
+impl Frames {
+    fn new() -> Frames {
+        Frames.{ next: 1u32, in_use: 0u32 }
+    }
+
+    // A frame for the running thread.
+    fn take(&mut self) -> Frame! {
+        let number = self.next;
+        self = Frames.{ next: self.next + 1u32, in_use: self.in_use + 1u32 };
+        Frame!.{ number }
+    }
+
+    // A frame back.
+    fn give(&mut self, frame: Frame!) {
+        let { number } = frame;
+        self = Frames.{ next: self.next, in_use: self.in_use - 1u32 };
+    }
+
+    fn in_use(self) -> u32 {
+        self.in_use
+    }
+}
+
+// What the kernel asks of a thread's machine state, whoever declares it.
+forall Self.
+trait Saved {
+    // How many registers switching away from the thread saves.
+    fn registers(&self: Self) -> u32;
+}
+
+// Switches away from a thread, whatever machine state it carries.
+forall S where Saved[S].
+fn switch_away(&state: S) -> u32 {
+    &state.registers()
+}
+
+fn main() {
+    let mut frames = Frames::new();
+    // The first floating-point instruction traps, and the machine layer claims state for it.
+    let fpu = claim_fpu(&mut frames);
+    let saved = switch_away(&fpu);
+    let held = frames.in_use();
+    f"switching away saves {saved} registers; {held} frame in use\n".write(stdout()).dispose();
+    release_fpu(&mut frames, fpu);
+    let held = frames.in_use();
+    f"after the thread ends: {held} frames in use\n".write(stdout()).dispose();
+}
