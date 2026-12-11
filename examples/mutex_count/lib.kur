@@ -14,7 +14,7 @@ use std::io::stdout;
 use std::mem::Ref;
 use std::option::Result;
 use std::process::{hash_seed, trap};
-use std::sync::Mutex;
+use std::sync::{Guarded!, Mutex};
 use std::thread::{spawn, Thread!};
 
 // One thread's share: `count` times, take the lock, add one, free it.
@@ -43,7 +43,7 @@ fn start(lock: Mutex['m, Exclusive!['k]], node: Tag!['m, 'p], total: Ref[u64, 'k
 // Runs four counting threads, then reads the total under the lock, ends
 // the lock, and hands back the arena's capability it held.
 forall 'm, 'k.
-fn run(lock: Mutex['m, Exclusive!['k]], owner: Exclusive!['m], total: Ref[u64, 'k]) -> (u64, Exclusive!['k]) {
+fn run(lock: Mutex['m, Exclusive!['k]], owner: Exclusive!['m], guarded: Guarded!['m, Exclusive!['k]], total: Ref[u64, 'k]) -> (u64, Exclusive!['k]) {
     let exists 'l, 'r. (left, right, top) = owner.split();
     let exists 'a, 'b. (a, b, lower) = left.split();
     let exists 'c, 'd. (c, d, upper) = right.split();
@@ -56,14 +56,14 @@ fn run(lock: Mutex['m, Exclusive!['k]], owner: Exclusive!['m], total: Ref[u64, '
     // `update` takes the lock around one call of its closure.
     let seen = lock.update(&owner, |&mut tag| -> u64 { total.copy(&tag) });
     let (tag, held) = lock.lock(&owner);
-    (seen, lock.dispose(owner, tag, held))
+    (seen, guarded.dispose(owner, tag, held))
 }
 
 fn main() {
     let mut exists 'k. (tag, arena) = Arena!::new(hash_seed());
     let total = &mut arena.alloc(&mut tag, 0u64);
-    let exists 'm. (lock, owner) = Mutex::new(tag);
-    let (seen, tag) = run(lock, owner, total);
+    let exists 'm. (lock, owner, guarded) = Mutex::new(tag);
+    let (seen, tag) = run(lock, owner, guarded, total);
     arena.dispose(tag);
     f"total: {seen}\n".write(stdout()).dispose();
 }

@@ -13,7 +13,7 @@ use std::fmt::Write;
 use std::io::stdout;
 use std::option::Result;
 use std::process::trap;
-use std::sync::{Condvar, Mutex};
+use std::sync::{Condvar, Guarded!, Mutex};
 use std::thread::{spawn, Thread!};
 
 struct Slot {
@@ -69,7 +69,7 @@ fn start(slot: Mutex['m, Slot], not_full: Condvar['m, 'f], not_empty: Condvar['m
 }
 
 forall 'm, 'f, 'e.
-fn run(slot: Mutex['m, Slot], lock_owner: Exclusive!['m], not_full: Condvar['m, 'f], full_owner: Exclusive!['f], not_empty: Condvar['m, 'e], empty_owner: Exclusive!['e]) -> u64 {
+fn run(slot: Mutex['m, Slot], lock_owner: Exclusive!['m], guarded: Guarded!['m, Slot], not_full: Condvar['m, 'f], full_owner: Exclusive!['f], not_empty: Condvar['m, 'e], empty_owner: Exclusive!['e]) -> u64 {
     let exists 'a, 'b. (lock_a, lock_b, lock_split) = lock_owner.split();
     let exists 'c, 'd. (full_a, full_b, full_split) = full_owner.split();
     let exists 'g, 'h. (empty_a, empty_b, empty_split) = empty_owner.split();
@@ -82,14 +82,14 @@ fn run(slot: Mutex['m, Slot], lock_owner: Exclusive!['m], not_full: Condvar['m, 
     not_empty.dispose(empty_split.discharge((empty_a, empty_b)));
     let lock_owner = lock_split.discharge((lock_a, lock_b));
     let (last, held) = slot.lock(&lock_owner);
-    let last = slot.dispose(lock_owner, last, held);
+    let last = guarded.dispose(lock_owner, last, held);
     total
 }
 
 fn main() {
-    let exists 'm. (slot, lock_owner) = Mutex::new(Slot.{ value: 0u64, full: false });
+    let exists 'm. (slot, lock_owner, guarded) = Mutex::new(Slot.{ value: 0u64, full: false });
     let exists 'f. (not_full, full_owner) = Condvar::new(slot);
     let exists 'e. (not_empty, empty_owner) = Condvar::new(slot);
-    let total = run(slot, lock_owner, not_full, full_owner, not_empty, empty_owner);
+    let total = run(slot, lock_owner, guarded, not_full, full_owner, not_empty, empty_owner);
     f"total: {total}\n".write(stdout()).dispose();
 }

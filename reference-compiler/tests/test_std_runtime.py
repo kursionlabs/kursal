@@ -525,16 +525,16 @@ class StdRuntimeTests(unittest.TestCase):
             use std::option::Option;
             use std::sync::Mutex;
             fn main() -> i32 {
-                let exists 'm. (lock, owner) = Mutex::new(5u64);
+                let exists 'm. (lock, owner, guarded) = Mutex::new(5u64);
                 let (five, held) = lock.lock(&owner);
                 let busy = match lock.try_lock(&owner) { Option::Some(taken) => { let (v, h) = taken; h.discharge(v); 1i32 }, Option::None => 0i32 };
                 held.discharge(five + 1u64);
                 let six = lock.update(&owner, |&mut v| -> u64 { v = v + 1u64; v - 1u64 });
                 let (seven, held) = match lock.try_lock(&owner) { Option::Some(taken) => taken, Option::None => (0u64, lock.lock(&owner).1) };
-                let seven = lock.dispose(owner, seven, held);
-                let exists 'n. (unit, unit_owner) = Mutex::new(());
+                let seven = guarded.dispose(owner, seven, held);
+                let exists 'n. (unit, unit_owner, unit_guarded) = Mutex::new(());
                 let (nothing, unit_held) = unit.lock(&unit_owner);
-                let nothing = unit.dispose(unit_owner, nothing, unit_held);
+                let nothing = unit_guarded.dispose(unit_owner, nothing, unit_held);
                 if busy == 0i32 && six == 6u64 && seven == 7u64 { 0 } else { 1 }
             }''')
 
@@ -553,13 +553,13 @@ class StdRuntimeTests(unittest.TestCase):
                 }
             }
             fn main() -> i32 {
-                let exists 'm. (lock, owner) = Mutex::new(1u32);
+                let exists 'm. (lock, owner, guarded) = Mutex::new(1u32);
                 let (one, held) = lock.lock(&owner);
                 release(one, held);
                 match lock.try_lock(&owner) {
                     Option::Some(taken) => {
                         let (two, held) = taken;
-                        let two = lock.dispose(owner, two, held);
+                        let two = guarded.dispose(owner, two, held);
                         if two == 2u32 { 0 } else { 1 }
                     },
                     Option::None => trap(),
@@ -571,7 +571,9 @@ class StdRuntimeTests(unittest.TestCase):
             use std::arena::Arena!;
             use std::cap::{Exclusive!, Tag!};
             use std::mem::Ref;
-            use std::sync::{Held!, Mutex};
+            use std::dispose::Dispose;
+            use std::sync::{Guarded!, Held!, Mutex};
+            use std::thread::Thread!;
             forall 'm, 'k.
         '''
         cases = (
@@ -583,9 +585,15 @@ class StdRuntimeTests(unittest.TestCase):
              "{ let (tag, held) = lock.lock(&owner); held.discharge(tag); r.copy(&tag) }",
              "'tag' has been moved"),
             # a node is still out, so the root is not there to end the lock with
-            ("fn f(lock: Mutex['m, u32], owner: Exclusive!['m]) -> u32 { let exists 'a, 'b. (a, b, split) = owner.split(); "
-             "let (v, held) = lock.lock(&a); lock.dispose(owner, v, held) }",
+            ("fn f(lock: Mutex['m, u32], owner: Exclusive!['m], guarded: Guarded!['m, u32]) -> u32 { "
+             "let exists 'a, 'b. (a, b, split) = owner.split(); let (v, held) = lock.lock(&a); guarded.dispose(owner, v, held) }",
              "'owner' has been moved"),
+            # giving up the root strands no value: the `Guarded!` still owes it back, and only the root ends it
+            ("fn f(t: Thread![()]) { let exists 'n. (lock, owner, guarded) = Mutex::new(t); let ended = Dispose::dispose(owner); }",
+             "linear value 'guarded' is not consumed before return"),
+            # nothing outside std::sync makes the record that ends a lock
+            ("fn f(lock: Mutex['m, u32]) -> Guarded!['m, u32] { Guarded!.{ lock } }",
+             "the shape of std::sync::Guarded! is not exposed here"),
             # the lock's own capability is no capability over the value's domain
             ("fn f(&mut node: Tag!['m, 'm], r: Ref[u32, 'k]) { r.set(&mut node, 1u32) }",
              "brand mismatch: 'm and 'k"),
@@ -604,7 +612,7 @@ class StdRuntimeTests(unittest.TestCase):
             use std::cap::{Exclusive!, Tag!};
             use std::option::Result;
             use std::process::trap;
-            use std::sync::{Condvar, Mutex};
+            use std::sync::{Condvar, Guarded!, Mutex};
             use std::thread::{spawn, Thread!};
             forall 'm, 'c, 'p, 'q.
             fn wait_for(flag: Mutex['m, bool], go: Condvar['m, 'c], lock: Tag!['m, 'p], node: Tag!['c, 'q]) -> (Tag!['m, 'p], Tag!['c, 'q]) {
@@ -621,7 +629,7 @@ class StdRuntimeTests(unittest.TestCase):
                 }
             }
             forall 'm, 'c.
-            fn run(flag: Mutex['m, bool], lock_owner: Exclusive!['m], go: Condvar['m, 'c], go_owner: Exclusive!['c]) -> i32 {
+            fn run(flag: Mutex['m, bool], lock_owner: Exclusive!['m], guarded: Guarded!['m, bool], go: Condvar['m, 'c], go_owner: Exclusive!['c]) -> i32 {
                 let exists 'a, 'r. (la, lr, lj) = lock_owner.split();
                 let exists 'b, 'd. (lb, ld, lk) = lr.split();
                 let exists 'x, 's. (ca, cr, cj) = go_owner.split();
@@ -636,12 +644,12 @@ class StdRuntimeTests(unittest.TestCase):
                 go.dispose(cj.discharge((ca, ck.discharge((cb, cd)))));
                 let lock_owner = lj.discharge((la, lk.discharge((lb, ld))));
                 let (set, held) = flag.lock(&lock_owner);
-                if flag.dispose(lock_owner, set, held) { 0 } else { 1 }
+                if guarded.dispose(lock_owner, set, held) { 0 } else { 1 }
             }
             fn main() -> i32 {
-                let exists 'm. (flag, lock_owner) = Mutex::new(false);
+                let exists 'm. (flag, lock_owner, guarded) = Mutex::new(false);
                 let exists 'c. (go, go_owner) = Condvar::new(flag);
-                run(flag, lock_owner, go, go_owner)
+                run(flag, lock_owner, guarded, go, go_owner)
             }''')
 
     def test_a_condition_is_used_only_as_its_proofs_allow(self):

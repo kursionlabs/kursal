@@ -2,8 +2,9 @@
 //! takes out and puts back, and a `Condvar` is where threads holding it
 //! sleep until another changes the value.
 //!
-//! `Mutex::new` moves the value in and returns the lock's handle with the
-//! root capability of a fresh domain `'m`, the lock's own. The handle is
+//! `Mutex::new` moves the value in and returns the lock's handle, the
+//! root capability of a fresh domain `'m`, the lock's own, and a `Guarded!`,
+//! the linear record that the lock holds a value. The handle is
 //! `Copy` and does nothing by itself: `lock` takes any token of `'m`'s tree,
 //! lent shared, waits for the lock, and moves the value out with a `Held!`,
 //! the receipt of holding it; discharging it with the value puts the value
@@ -12,10 +13,13 @@
 //! each thread, as `std::thread` describes.
 //!
 //! `Held!` is linear, so every `lock` reaches a `discharge` or `dispose`, and
-//! it may move to another thread, which may then unlock. `dispose` takes
-//! the root capability, so no node of `'m` is left to lock with, and a
-//! `Held!`, so no thread holds the lock: it frees the lock and hands back
-//! the value.
+//! it may move to another thread, which may then unlock. `Guarded!` is
+//! linear too, and only its `dispose` consumes it, which takes the root
+//! capability, so no node of `'m` is left to lock with, and a `Held!`, so no
+//! thread holds the lock: it frees the lock and hands back the value. So
+//! the value always comes back out: a program that gives up `'m`'s root
+//! (`Dispose` of a `Tag!`) is left with a `Guarded!` it cannot consume,
+//! and moving that into another lock only makes another one.
 //!
 //! The value is any type. One lock over a whole domain is
 //! `Mutex['m, Exclusive!['k]]`: the domain's `Ref`s and `Slice`s are `Copy`
@@ -62,8 +66,8 @@ struct Mutex {
 }
 
 /// The receipt of holding `lock`, owed its value: discharging it with the
-/// value puts the value back and frees the lock. `Mutex::dispose` takes it
-/// back too.
+/// value puts the value back and frees the lock. `Guarded!::dispose` takes
+/// it back too.
 forall 'm, V.
 struct Held! {
     lock: Mutex['m, V],
@@ -84,12 +88,20 @@ instance Discharge[Held!['m, V] -> V, ()] {
     }
 }
 
+/// The record that `lock` holds a value, which only `dispose` consumes, with
+/// the root of `'m` and the lock held: whatever goes into a lock comes back
+/// out. Not `exposed`, so only `Mutex::new` makes one.
+forall 'm, V.
+struct Guarded! {
+    lock: Mutex['m, V],
+}
+
 impl Mutex {
-    /// A lock holding `value`, with the root capability of its fresh domain.
-    /// Traps when no lock can be made, as `HeapAllocator::alloc` does when
-    /// it can allocate nothing.
+    /// A lock holding `value`, with the root capability of its fresh domain
+    /// and the `Guarded!` that ends it. Traps when no lock can be made, as
+    /// `HeapAllocator::alloc` does when it can allocate nothing.
     forall V.
-    fn new(value: V) -> exists 'm. (Mutex['m, V], Exclusive!['m]) {
+    fn new(value: V) -> exists 'm. (Mutex['m, V], Exclusive!['m], Guarded!['m, V]) {
         let raw = match raw_new() {
             Err(errno) => trap(),
             Ok(made) => made,
@@ -98,7 +110,8 @@ impl Mutex {
         let cell = unsafe (box as *Cell[V]);
         unsafe *cell = Cell.{ value, present: true };
         let exists 'm. (marker, owner) = Tag!::fresh();
-        pack 'm. (Mutex.{ marker, raw, cell }, owner)
+        let lock = Mutex.{ marker, raw, cell };
+        pack 'm. (lock, owner, Guarded!.{ lock })
     }
 }
 
@@ -152,15 +165,19 @@ impl Mutex['m, V] {
         held.discharge(value);
         ret
     }
+}
 
+forall 'm, V.
+impl Guarded!['m, V] {
     /// Ends the lock and hands back its value. `owner` is the root of
     /// `'m`, so every node split from it was joined back and no thread can
     /// lock again; `held` is the proof that the caller holds the lock, so
     /// no other thread does.
     fn dispose(self, owner: Exclusive!['m], value: V, held: Held!['m, V]) -> V {
-        let { lock } = held;
+        let { lock: taken } = held;
+        let { lock } = self;
         let ended = Dispose::dispose(owner);
-        let { marker, raw, cell } = self;
+        let { marker, raw, cell } = lock;
         unsafe raw.free();
         let freed = Dispose::dispose(unsafe HeapAllocator::adopt_raw(unsafe (cell as *u8)));
         value
