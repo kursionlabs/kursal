@@ -23,7 +23,7 @@ use core::option::{Option, Result};
 // The system calls: a read or write a signal interrupts is made again,
 // descriptors are opened close-on-exec, and a failure is an errno.
 use libc::io::{kur_libc_fs_read, kur_libc_fs_write, kur_libc_fs_open_read, kur_libc_fs_create, kur_libc_fs_close,
-    kur_libc_fs_regular_size, kur_libc_fs_size_hint, kur_libc_stream_lock, kur_libc_stream_unlock, kur_libc_stream_write, kur_libc_stream_write_byte,
+    kur_libc_fs_regular_size, kur_libc_fs_size_hint, kur_libc_stream_write, kur_libc_stream_write_byte,
     kur_libc_stream_flush,
     kur_libc_stdin_read_line, kur_libc_stdin_read, kur_libc_error_kind, kur_libc_error_message};
 
@@ -319,14 +319,15 @@ fn stdin_line() -> Result[Option[Buffer!], Error] {
 }
 
 /// The rest of standard input, appended to `b`, as `read_to_end_from` reads
-/// a descriptor.
+/// a descriptor. A short read may come before a failure, which the next
+/// read reports, so only a read of nothing is the end.
 fn stdin_to_end(b: Buffer!) -> Result[Buffer!, Error] {
     let mut b = b;
     while true {
         let room = &b.remaining_capacity();
         let want = if room == 0usize { 4096usize } else { room };
         match read_stdin_into(&mut b, want, false) {
-            Ok(n) => if n < want {
+            Ok(n) => if n == 0usize {
                 return Result::Ok.(b);
             },
             Err(e) => {
@@ -742,13 +743,11 @@ impl File! {
 // Over standard output or error, an `Output!` writes into the C library's
 // `stdout` or `stderr` and keeps no buffer of its own: making one and
 // writing to it allocates nothing. Its end, `dispose`, flushes the stream,
-// so what it wrote is written by the time it ends. It holds the stream's
-// lock, C's `flockfile`, from `stdout()` or `stderr()` to its end, so
-// another thread's output never lands inside what it writes, as Rust's
-// `println!` and `StdoutLock` hold theirs. The lock is the thread's: one
-// holding it may make another `Output!` of the same stream; but while one
-// is alive, every other thread printing to that stream waits, so a thread
-// that keeps one should not wait on a thread that prints. Over a file, it collects
+// so what it wrote is written by the time it ends. It holds no lock: each
+// write and flush is one call of the C library, which locks the stream for
+// that call alone, so the bytes of one write stay together, but another
+// thread's output may land between two writes. An `Output!` is a value
+// like any other, and may move to another thread. Over a file, it collects
 // bytes in a buffer of its own and writes them once 4 KiB have gathered,
 // on `flush`, or at its end; one raw write of 4 KiB or more goes out at
 // once, after them. Its error is sticky: once a write fails, the rest is
@@ -763,15 +762,11 @@ enum Sink! {
     File(File!, Buffer!),
 }
 
-/// Closes the file, reporting a failed `close(2)`; a stream stays open,
-/// and its lock is given back.
+/// Closes the file, reporting a failed `close(2)`; a stream stays open.
 instance Dispose[Sink! -> Result[(), Error]] {
     fn dispose(sink: Sink!) -> Result[(), Error] {
         match sink {
-            Stream(which) => {
-                let unit = unsafe kur_libc_stream_unlock(which);
-                Result::Ok.(())
-            },
+            Stream(which) => Result::Ok.(()),
             File(f, buf) => {
                 buf.dispose();
                 f.dispose()
@@ -802,17 +797,13 @@ instance Dispose[Output! -> Result[(), Error]] {
     }
 }
 
-/// A writer to standard output, through the C library's `stdout`, holding
-/// its lock until it ends.
+/// A writer to standard output, through the C library's `stdout`.
 fn stdout() -> Output! {
-    let unit = unsafe kur_libc_stream_lock(1i32);
     Output!.{ sink: Sink!::Stream.(1i32), error: 0i32 }
 }
 
-/// A writer to standard error, through the C library's `stderr`, holding
-/// its lock until it ends.
+/// A writer to standard error, through the C library's `stderr`.
 fn stderr() -> Output! {
-    let unit = unsafe kur_libc_stream_lock(2i32);
     Output!.{ sink: Sink!::Stream.(2i32), error: 0i32 }
 }
 

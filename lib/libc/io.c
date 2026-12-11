@@ -137,18 +137,6 @@ static int32_t stream_failure(FILE *f) {
     return e;
 }
 
-/* Takes standard output (1) or error (2) for the calling thread, waiting
- * while another thread holds it: C's `flockfile`, which a thread may take
- * again while it holds it, so its own writes never wait on themselves. */
-void kur_libc_stream_lock(int32_t which) {
-    flockfile(output_stream(which));
-}
-
-/* Gives back what `kur_libc_stream_lock` took. */
-void kur_libc_stream_unlock(int32_t which) {
-    funlockfile(output_stream(which));
-}
-
 /* Writes `buf[0..len)` to standard output (1) or error (2), into the C
  * library's buffer: 0, or the errno. */
 int32_t kur_libc_stream_write(int32_t which, const uint8_t *buf, uintptr_t len) {
@@ -175,13 +163,36 @@ int32_t kur_libc_stream_flush(int32_t which) {
     return 0;
 }
 
+/* The errno of a failed read of standard input that came after some bytes:
+ * the read returns those bytes, and the next one reports it. Only touched
+ * with `stdin` locked. */
+static int32_t stdin_pending;
+
+/* The end of a read of standard input that took `n` bytes, with `stdin`
+ * locked: `n`, or after a failure the negative errno, or `n` again with the
+ * errno kept for the next read when `n` bytes came before it. */
+static intptr_t stdin_result(uintptr_t n) {
+    if (!ferror(stdin)) return (intptr_t)n;
+    int32_t e = stream_failure(stdin);
+    if (n == 0) return -(intptr_t)e;
+    stdin_pending = e;
+    return (intptr_t)n;
+}
+
 /* Reads standard input into `buf`, at most `len` bytes, stopping after a
  * newline: the count, which ends in the newline when one was read, 0 at the
  * end of the input (or for a `len` of 0), or a negative errno. Bytes the C
- * library reads ahead stay in its buffer for the next read. */
+ * library reads ahead stay in its buffer for the next read; a failure after
+ * some bytes returns them, and the next read reports it. */
 intptr_t kur_libc_stdin_read_line(uint8_t *buf, uintptr_t len) {
     uintptr_t n = 0;
     flockfile(stdin);
+    if (stdin_pending != 0) {
+        int32_t e = stdin_pending;
+        stdin_pending = 0;
+        funlockfile(stdin);
+        return -(intptr_t)e;
+    }
     errno = 0;
     while (n < len) {
         int c = getc_unlocked(stdin);
@@ -189,17 +200,25 @@ intptr_t kur_libc_stdin_read_line(uint8_t *buf, uintptr_t len) {
         buf[n++] = (uint8_t)c;
         if (c == '\n') break;
     }
-    intptr_t result = (intptr_t)n;
-    if (n == 0 && ferror(stdin)) result = -(intptr_t)stream_failure(stdin);
+    intptr_t result = stdin_result(n);
     funlockfile(stdin);
     return result;
 }
 
 /* Reads standard input into `buf` until `len` bytes or the end: the count,
- * fewer only at the end of the input, or a negative errno. */
+ * fewer only at the end of the input or before a failure, which the next
+ * read reports; or a negative errno. */
 intptr_t kur_libc_stdin_read(uint8_t *buf, uintptr_t len) {
+    flockfile(stdin);
+    if (stdin_pending != 0) {
+        int32_t e = stdin_pending;
+        stdin_pending = 0;
+        funlockfile(stdin);
+        return -(intptr_t)e;
+    }
     errno = 0;
     size_t n = fread(buf, 1, len, stdin);
-    if (n < len && ferror(stdin)) return -(intptr_t)stream_failure(stdin);
-    return (intptr_t)n;
+    intptr_t result = stdin_result(n);
+    funlockfile(stdin);
+    return result;
 }

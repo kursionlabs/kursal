@@ -72,9 +72,12 @@ ones: `kur_libc_stream_write`, `_write_byte` and `_flush` write standard
 output (1) or error (2), and `kur_libc_stdin_read_line` and `_read` read
 standard input, so every `std::io::Input!` of it, and any C code reading
 `stdin`, see its bytes in order. A stdio failure is its errno, EIO when the
-C library set none, with the stream's sticky error cleared.
-`kur_libc_stream_lock` and `_unlock` are C's `flockfile` and `funlockfile`,
-which `std::io` holds for an `Output!`'s life. `start.c` gives standard
+C library set none, with the stream's sticky error cleared. A read of
+standard input that fails after some bytes returns those bytes, and the next
+read reports the failure, so no byte read is lost.
+Each of those calls takes the stream's lock itself, for that call alone: no
+lock is held between calls, so an `Output!` may move between threads.
+`start.c` gives standard
 output a static buffer, so printing allocates nothing, and leaves standard
 error unbuffered; `std::io` flushes at the end of every print and `Output!`.
 
@@ -134,7 +137,8 @@ mask (`sched_getaffinity`, where the C library has it), else those online.
 `exit` while the first runs undefined, and safe code can call
 `std::process::exit` from two threads at once, so an atomic flag lets only
 the first call through; any later call never returns (another thread waits
-for the first to end the process).
+for the first to end the process). The C `main` of an executable ends through
+it too, rather than returning, so the end of `main` is one more such call.
 
 ## `start.c`
 

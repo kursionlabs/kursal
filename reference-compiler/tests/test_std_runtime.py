@@ -1502,11 +1502,13 @@ use std::fmt::Write;
                 if printed.is_ok() && full && count == 12usize { 0 } else { 1 }
             }''', stdout="output 1 text\nbuffer 2 static\nfixed 345\nreading true x text\n")
 
-    def test_an_output_holds_its_stream_so_threads_never_mix_inside_one(self):
-        # Two threads print lines of five parts each into the same pipe; an `Output!` holds the stream's
-        # lock from `stdout()` to its end, so no part of one line lands inside another. The lock is the
-        # thread's: one holding an `Output!` may print again without waiting on itself.
+    def test_one_write_of_an_output_never_mixes_with_another_threads(self):
+        # Two threads print lines into the same pipe, each line gathered in a buffer and written in one
+        # call; the C library locks the stream for that call, so no line lands inside another. An
+        # `Output!` holds no lock between calls: one may move to another thread and print there, and a
+        # thread holding one may print again.
         result = self.run_program('''
+            use std::buffer::Buffer!;
             use std::fmt::Write;
             use std::io::{print, stdout};
             use std::option::Result;
@@ -1515,7 +1517,7 @@ use std::fmt::Write;
             fn lines(open: u8, close: u8) {
                 let mut i = 0u32;
                 while i < 3000u32 {
-                    let done = f"{open} {i}|{i} {close}\\n".write(stdout()).dispose();
+                    let done = stdout().put(f"{open} {i}|{i} {close}\\n".write(Buffer!::new())).dispose();
                     i = i + 1;
                 }
             }
@@ -1530,13 +1532,24 @@ use std::fmt::Write;
                 };
                 lines(3u8, 4u8);
                 other.join();
+                let moved = stdout().put("moved ");
+                let mover = match thread::spawn(|| -> () { let done = moved.put("away\\n").dispose(); }) {
+                    Result::Err(failed) => {
+                        let (f, error) = failed;
+                        f();
+                        trap()
+                    },
+                    Result::Ok(t) => t,
+                };
+                mover.join();
                 let held = stdout().put("held ");
                 let inner = print("inner ");
                 let done = held.put("end\\n").dispose();
                 0
             }''')
         self.assertEqual(result.returncode, 0, result.stderr[:500])
-        *body, last = result.stdout.split("\n")[:-1]
+        *body, moved, last = result.stdout.split("\n")[:-1]
+        self.assertEqual(moved, "moved away")
         self.assertEqual(last, "held inner end")
         self.assertEqual(len(body), 6000)
         for line in body:
