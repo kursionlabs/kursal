@@ -1171,9 +1171,42 @@ use std::fmt::Write;
             ("use std::sync::Guarded!;\nuse std::option::Option;\n"
              "struct Knot! { g: Option[exists 'm. Guarded!['m, Knot!]] }\n",
              "lib.kur:3:8: .*Guarded!\\['m, Knot!\\] cannot be stored inside Knot!; break the cycle$"),
+            # A closure's environment is a component of its type.
+            ("use std::owned::Allocation!;\nuse std::option::Option;\n"
+             "struct C! { f: closure[Option[exists 'r. Allocation![C!, 'r]]]() -> () }\n",
+             "lib.kur:3:8: .*Allocation!\\[C!, 'r\\] cannot be stored inside C!; break the cycle$"),
+            # A marker is followed after substitution, as are a foreach's components.
+            ("use std::owned::Allocation!;\nuse std::marker::Ownership;\n"
+             "forall T. struct H! { o: Ownership[T] }\n"
+             "struct L! { h: H![exists 'r. Allocation![L!, 'r]] }\n",
+             "lib.kur:4:8: .*Allocation!\\[L!, 'r\\] cannot be stored inside L!; break the cycle$"),
+            ("use std::owned::Allocation!;\nuse std::option::Option;\n"
+             "forall T. struct Spread! { f: foreach F of T => Option[F] }\n"
+             "struct D! { s: Spread![(u32, exists 'r. Allocation![D!, 'r])] }\n",
+             "lib.kur:4:8: .*Allocation!\\[D!, 'r\\] cannot be stored inside D!; break the cycle$"),
+            # A fused owner's elements may not owe the type that holds it.
+            ("use std::collections::vec::OwnedVec!;\nuse std::owned::Allocation!;\nuse std::option::Option;\n"
+             "struct U! { a: Option[exists 'r. Allocation![T!, 'r]] }\n"
+             "struct T! { v: OwnedVec![U!] }\n",
+             "lib.kur:4:8: .*Allocation!\\[T!, 'r\\] cannot be stored inside U!; break the cycle$"),
         ):
             with self.subTest(source=source):
                 self.reject(source + "fn main() -> i32 { 0 }\n", message)
+
+    def test_what_owes_nothing_for_its_holder_is_no_cycle(self):
+        # A pointer back to the holder, an obligation for another type, a parameter that holds nothing, and a
+        # mutex handle, whose value is owed by its `Guarded!`, not by the handle.
+        self.expect("""
+            use std::owned::{Allocation!, Owned!};
+            use std::sync::Mutex;
+            use std::option::Option;
+            struct Node! { back: *Node!, debt: Option[exists 'r. Allocation![u32, 'r]], next: Option[Owned![Node!]] }
+            forall T. struct Ph { n: u8 }
+            struct L! { p: Ph[Option[exists 'r. Allocation![L!, 'r]]] }
+            struct W! { a: Option[exists 'r. Allocation![Leak!, 'r]] }
+            struct Leak! { m: Option[exists 'm. Mutex['m, W!]] }
+            fn main() -> i32 { 0 }
+        """)
 
     def test_an_owner_may_hold_its_own_type(self):
         # A tree: each node owns its children, and nothing it holds is owed for it.
