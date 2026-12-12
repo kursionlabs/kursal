@@ -224,6 +224,8 @@ fn type_tag(t: Type['k]) -> u32 {
         Fn(_x) => 12u32,
         Meta(_x) => 14u32,
         NonNull(_x) => 15u32,
+        Obligation(_x) => 16u32,
+        Ownership(_x) => 17u32,
     }
 }
 
@@ -252,6 +254,8 @@ fn map_children(&mut cx: Domain!['k], ty: Type['k], transform: closure[Env](&mut
         Brand(brand) => Type::Brand.(ref_in(&mut cx, transform(&mut cx, brand.copy(&cx)))),
         Ptr(inner) => Type::Ptr.(ref_in(&mut cx, transform(&mut cx, inner.copy(&cx)))),
         NonNull(inner) => Type::NonNull.(ref_in(&mut cx, transform(&mut cx, inner.copy(&cx)))),
+        Obligation(inner) => Type::Obligation.(ref_in(&mut cx, transform(&mut cx, inner.copy(&cx)))),
+        Ownership(inner) => Type::Ownership.(ref_in(&mut cx, transform(&mut cx, inner.copy(&cx)))),
         Array(elem, length) => Type::Array.(ref_in(&mut cx, transform(&mut cx, elem.copy(&cx))), length),
         Tuple(elems) => {
             let out: ArenaVec[Type['k], 'k] = ArenaVec::new(&mut cx);
@@ -483,6 +487,8 @@ fn free_names_in(&mut cx: Domain!['k], ty: Type['k], bound: ArenaSet[Str['k], 'k
         },
         Ptr(inner) => free_names_in(&mut cx, inner.copy(&cx), bound, only, out),
         NonNull(inner) => free_names_in(&mut cx, inner.copy(&cx), bound, only, out),
+        Obligation(inner) => free_names_in(&mut cx, inner.copy(&cx), bound, only, out),
+        Ownership(inner) => free_names_in(&mut cx, inner.copy(&cx), bound, only, out),
         Brand(brand) => free_names_in(&mut cx, brand.copy(&cx), bound, only, out),
         Array(elem, _length) => free_names_in(&mut cx, elem.copy(&cx), bound, only, out),
         Tuple(elems) => free_names_all(&mut cx, elems, bound, only, out),
@@ -528,6 +534,8 @@ fn any_type_child(&cx: Domain!['k], ty: Type['k], visit: closure[Env](&_: Domain
     match ty {
         Ptr(inner) => visit(&cx, inner.copy(&cx)),
         NonNull(inner) => visit(&cx, inner.copy(&cx)),
+        Obligation(inner) => visit(&cx, inner.copy(&cx)),
+        Ownership(inner) => visit(&cx, inner.copy(&cx)),
         Brand(inner) => visit(&cx, inner.copy(&cx)),
         Array(elem, _length) => visit(&cx, elem.copy(&cx)),
         Named(_name, args) => args.any(&cx, visit),
@@ -573,6 +581,8 @@ fn skolems(&mut cx: Domain!['k], part: Type['k], found: ArenaSet[Str['k], 'k]) {
         Array(elem, _length) => skolems(&mut cx, elem.copy(&cx), found),
         Ptr(inner) => skolems(&mut cx, inner.copy(&cx), found),
         NonNull(inner) => skolems(&mut cx, inner.copy(&cx), found),
+        Obligation(inner) => skolems(&mut cx, inner.copy(&cx), found),
+        Ownership(inner) => skolems(&mut cx, inner.copy(&cx), found),
         Brand(brand) => skolems(&mut cx, brand.copy(&cx), found),
         Exists(_binders, body) => skolems(&mut cx, body.copy(&cx), found),
         Foreach(f) => {
@@ -610,6 +620,8 @@ fn children(&mut cx: Domain!['k], ty: Type['k]) -> ArenaVec[Type['k], 'k] {
     match ty {
         Ptr(inner) => ArenaVec::one(&mut cx, inner.copy(&cx)),
         NonNull(inner) => ArenaVec::one(&mut cx, inner.copy(&cx)),
+        Obligation(inner) => ArenaVec::one(&mut cx, inner.copy(&cx)),
+        Ownership(inner) => ArenaVec::one(&mut cx, inner.copy(&cx)),
         Brand(brand) => ArenaVec::one(&mut cx, brand.copy(&cx)),
         Array(elem, _length) => ArenaVec::one(&mut cx, elem.copy(&cx)),
         Tuple(elems) => elems,
@@ -907,6 +919,14 @@ fn equal_in(&mut cx: Domain!['k], a: Type['k], b: Type['k], env: Alpha['k]) -> b
             NonNull(y) => equal_in(&mut cx, x.copy(&cx), y.copy(&cx), env),
             _ => false,
         },
+        Obligation(x) => match b {
+            Obligation(y) => equal_in(&mut cx, x.copy(&cx), y.copy(&cx), env),
+            _ => false,
+        },
+        Ownership(x) => match b {
+            Ownership(y) => equal_in(&mut cx, x.copy(&cx), y.copy(&cx), env),
+            _ => false,
+        },
         Brand(x) => match b {
             Brand(y) => equal_in(&mut cx, x.copy(&cx), y.copy(&cx), env),
             _ => false,
@@ -937,6 +957,8 @@ fn alpha_hash(&cx: Domain!['k], t: Type['k], state: HashState) -> HashState {
         Foreach(f) => alpha_hash(&cx, f.body.copy(&cx), alpha_hash(&cx, f.source.copy(&cx), state.write_u64(12u64))),
         Fn(f) => alpha_hash(&cx, f.ret.copy(&cx), alpha_types(&cx, state.write_u64(13u64), f.params)),
         NonNull(x) => alpha_hash(&cx, x.copy(&cx), state.write_u64(16u64)),
+        Obligation(x) => alpha_hash(&cx, x.copy(&cx), state.write_u64(17u64)),
+        Ownership(x) => alpha_hash(&cx, x.copy(&cx), state.write_u64(18u64)),
         _ => state.write_u64(type_tag(t) as u64),
     }
 }
@@ -1049,6 +1071,12 @@ impl Types['k] {
     fn zero_size_at(self, &mut cx: Domain!['k], ty: Type['k], parameters: bool) -> bool {
         let unit = match ty {
             Brand(_b) => {
+                return true;
+            },
+            Obligation(_inner) => {
+                return true;
+            },
+            Ownership(_inner) => {
                 return true;
             },
             Never => {
@@ -1404,6 +1432,8 @@ impl Types['k] {
             Ptr(_inner) => false,
             Fn(_f) => false,
             Brand(_brand) => false,
+            Obligation(_inner) => false,
+            Ownership(_inner) => false,
             Named(name, args) => {
                 if args.is_empty(&cx) && !self.program.types.contains(&cx, name) {
                     false
@@ -1601,6 +1631,8 @@ impl Types['k] {
             Ptr(_i) => true,
             NonNull(_i) => true,
             Brand(_b) => true,
+            Obligation(_i) => true,
+            Ownership(_i) => true,
             Fn(_f) => true,
             Never => true,
             Named(name, args) => {
@@ -2183,6 +2215,8 @@ fn source(&mut cx: Domain!['k], ty: Type['k], surface: Surface['k]) -> Str['k] {
         Brand(brand) => Buffer!::new().put("Brand[").write(&cx, source(&mut cx, brand.copy(&cx), surface)).put("]").save(&mut cx),
         Ptr(inner) => Buffer!::new().put("*").write(&cx, source(&mut cx, inner.copy(&cx), surface)).save(&mut cx),
         NonNull(inner) => Buffer!::new().put("NonNull[").write(&cx, source(&mut cx, inner.copy(&cx), surface)).put("]").save(&mut cx),
+        Obligation(inner) => Buffer!::new().put("Obligation[").write(&cx, source(&mut cx, inner.copy(&cx), surface)).put("]").save(&mut cx),
+        Ownership(inner) => Buffer!::new().put("Ownership[").write(&cx, source(&mut cx, inner.copy(&cx), surface)).put("]").save(&mut cx),
         Tuple(elems) => {
             let out = source_all(&mut cx, Buffer!::new().put("("), elems, surface);
             (if elems.len(&cx) == 1usize { out.put(",)") } else { out.put(")") }).save(&mut cx)
@@ -2281,6 +2315,8 @@ fn render(&mut cx: Domain!['k], ty: Type['k]) -> Str['k] {
         Brand(brand) => Buffer!::new().put("(brand ").write(&cx, render(&mut cx, brand.copy(&cx))).put(")").save(&mut cx),
         Ptr(inner) => Buffer!::new().put("(ptr ").write(&cx, render(&mut cx, inner.copy(&cx))).put(")").save(&mut cx),
         NonNull(inner) => Buffer!::new().put("(non_null ").write(&cx, render(&mut cx, inner.copy(&cx))).put(")").save(&mut cx),
+        Obligation(inner) => Buffer!::new().put("(obligation ").write(&cx, render(&mut cx, inner.copy(&cx))).put(")").save(&mut cx),
+        Ownership(inner) => Buffer!::new().put("(ownership ").write(&cx, render(&mut cx, inner.copy(&cx))).put(")").save(&mut cx),
         Tuple(elems) => replace_all(&mut cx, render_all(&mut cx, Buffer!::new().put("(tuple "), elems).put(")").save(&mut cx), Str::from_static(&cx, " )"), Str::from_static(&cx, ")")),
         Array(elem, length) => Buffer!::new().put("(array ").write(&cx, render(&mut cx, elem.copy(&cx))).put(" ").put(length).put(")").save(&mut cx),
         Struct(fields) => render_members(&mut cx, Buffer!::new().put("(struct "), fields).put(")").save(&mut cx),
@@ -2422,6 +2458,14 @@ fn differ_in(&mut cx: Domain!['k], a: Type['k], b: Type['k], env: Alpha['k], fou
         },
         NonNull(x) => match b {
             NonNull(y) => differ_in(&mut cx, x.copy(&cx), y.copy(&cx), env, found),
+            _ => false,
+        },
+        Obligation(x) => match b {
+            Obligation(y) => differ_in(&mut cx, x.copy(&cx), y.copy(&cx), env, found),
+            _ => false,
+        },
+        Ownership(x) => match b {
+            Ownership(y) => differ_in(&mut cx, x.copy(&cx), y.copy(&cx), env, found),
             _ => false,
         },
         Brand(x) => match b {

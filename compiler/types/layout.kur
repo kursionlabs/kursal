@@ -20,7 +20,7 @@ use package::kurs::core::{ForeachType, Kind, Member, Program, Type};
 use package::kurs::core as C;
 use package::syntax::ast::{Pos, no_pos};
 use package::types::termination::components;
-use package::types::ops::{Fresh, Row, Rows, children, equal, free_brands, free_names, is_ptr, kurs_error, kurs_error_in, member_types, overlap, subst, with_names, wrap};
+use package::types::ops::{Fresh, Row, Rows, children, equal, free_brands, free_names, is_ptr, kurs_error, kurs_error_in, member_types, overlap, subst, surface, with_names, wrap};
 use std::option::{Option, Result};
 
 // A `*F` pattern binds its binder to the pointee of each component. Where a type parameter decides
@@ -394,6 +394,8 @@ impl Expansion['k] {
                 }
             },
             Brand(_b) => Result::Ok.(()),
+            Obligation(_i) => Result::Ok.(()),
+            Ownership(_i) => Result::Ok.(()),
             Ptr(_i) => if !aliases { Result::Ok.(()) } else { self.walk_children(&mut cx, owner, ty, active, bound, aliases) },
             NonNull(_i) => if !aliases { Result::Ok.(()) } else { self.walk_children(&mut cx, owner, ty, active, bound, aliases) },
             Fn(_f) => if !aliases { Result::Ok.(()) } else { self.walk_children(&mut cx, owner, ty, active, bound, aliases) },
@@ -532,5 +534,97 @@ fn check_type_expansion(&mut cx: Domain!['k], program: Program['k], counter: Fre
             Err(message) => state.fail(&cx, decl.name, Buffer!::new().write(&cx, message)),
         }
         r = r + 1usize;
+    }
+    check_cycles(&mut cx, state, decls);
+}
+
+// No type holds, by value or through what it owns, an obligation for itself. An obligation for a
+// value held elsewhere carries an `Obligation[T]` (`Allocation![T, 'k]`, which frees a `T`'s block);
+// an owner of one carries an `Ownership[T]` (`Owned![T]`). The walk follows what a value owns: its
+// components, the bodies of packages, and the `T` of either marker, not a pointer's target. A type
+// `D` that reaches `D` again through at least one `Obligation` could be stored inside what it is the
+// obligation for, and be ended by nothing (`lib/std/CONTRACTS.md`, section 0.4); one that reaches it
+// through `Ownership` alone is a tree, a list's `Owned![Node!]` in a `Node!`.
+forall 'k.
+fn check_cycles(&mut cx: Domain!['k], state: Expansion['k], decls: ArenaVec[C::TypeDecl['k], 'k]) {
+    let mut d = 0usize;
+    while d < decls.len(&cx) {
+        let decl = decls.at(&cx, d);
+        let bound: ArenaSet[Str['k], 'k] = ArenaSet::new(&mut cx);
+        let mut p = 0usize;
+        while p < decl.params.len(&cx) {
+            bound.insert(&mut cx, decl.params.at(&cx, p).name);
+            p = p + 1usize;
+        }
+        let cycles = Cycles.{ decl: decl.name, bound, free: ArenaSet::new(&mut cx), owing: ArenaSet::new(&mut cx) };
+        cycles.walk(&mut cx, state, decl.body, Option::None, Option::None);
+        d = d + 1usize;
+    }
+}
+
+// One declaration's ownership-cycle walk: the named types it has unfolded, keyed as
+// `Expansion::key` keys them, apart for whether an obligation was crossed on the way.
+forall 'k.
+struct Cycles {
+    decl: Str['k],
+    bound: ArenaSet[Str['k], 'k],
+    free: ArenaSet[Type['k], 'k],
+    owing: ArenaSet[Type['k], 'k],
+}
+
+forall 'k.
+impl Cycles['k] {
+    // `holder` is the named type `ty` is in; `owed` the last obligation crossed, the one that closes
+    // the cycle.
+    fn walk(self, &mut cx: Domain!['k], state: Expansion['k], ty: Type['k], holder: Option[Type['k]], owed: Option[Type['k]]) {
+        match ty {
+            Named(name, args) => {
+                match owed {
+                    Some(obligation) => if name.eq(&cx, self.decl) {
+                        let spelled = surface(&mut cx, ArenaVec::two(&mut cx, obligation, ty), ArenaVec::new(&mut cx), ArenaMap::new(&mut cx));
+                        state.fail(&cx, self.decl, Buffer!::new().write(&cx, spelled.show(&mut cx, obligation)).put(" cannot be stored inside ")
+                            .write(&cx, spelled.show(&mut cx, ty)).put("; break the cycle"));
+                    },
+                    None => (),
+                };
+                if self.bound.contains(&cx, name) || !state.program.types.contains(&cx, name) {
+                    return;
+                }
+                let key = state.key(&mut cx, ty);
+                let seen = if owed.is_some() { self.owing } else { self.free };
+                if seen.contains(&cx, key) {
+                    return;
+                }
+                seen.insert(&mut cx, key);
+                let target = state.program.types.at(&cx, name);
+                let sub: ArenaMap[Str['k], Type['k], 'k] = ArenaMap::new(&mut cx);
+                let mut i = 0usize;
+                while i < target.params.len(&cx) && i < args.len(&cx) {
+                    sub.insert(&mut cx, target.params.at(&cx, i).name, args.at(&cx, i));
+                    i = i + 1usize;
+                }
+                self.walk(&mut cx, state, subst(&mut cx, target.body, sub, state.counter), Option::Some.(ty), owed);
+            },
+            Obligation(inner) => {
+                let closing = match holder {
+                    Some(h) => h,
+                    None => ty,
+                };
+                self.walk(&mut cx, state, inner.copy(&cx), holder, Option::Some.(closing));
+            },
+            Ownership(inner) => self.walk(&mut cx, state, inner.copy(&cx), holder, owed),
+            Ptr(_i) => (),
+            NonNull(_i) => (),
+            Fn(_f) => (),
+            Brand(_b) => (),
+            _ => {
+                let parts = children(&mut cx, ty);
+                let mut i = 0usize;
+                while i < parts.len(&cx) {
+                    self.walk(&mut cx, state, parts.at(&cx, i), holder, owed);
+                    i = i + 1usize;
+                }
+            },
+        }
     }
 }
