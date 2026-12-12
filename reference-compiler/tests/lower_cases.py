@@ -31,6 +31,17 @@ LOWER_ERRORS: tuple[tuple[str | dict[str, str], str], ...] = (
     ("exposed struct H! { n: u32 }\nexposed struct B! { h: H!, k: u32 }\n"
      "fn f(&b: B!) -> u32 { let { h, k } = b; let { n } = h; n + k }\n",
      "'b' is lent shared (&) and cannot be moved out of"),
+    # So is the place a `match &` lends, while its arms run: they neither move out of it, assign it nor
+    # lend it `&mut`, and a binder of a payload is read, not moved.
+    (OPTION + TOKEN + "fn f() -> u32 {\n    let o = Option::Some.(Token!.{ n: 1u32 });\n"
+     "    match &o { Some(t) => take(t), None => 0u32 }\n}\n",
+     "'o' is lent shared (&) by the match at 6:5 and cannot be moved out of"),
+    ("exposed enum E { A(u32), B(u32) }\nfn f() -> u32 {\n    let mut e = E::A.(1u32);\n"
+     "    match &e { A(n) => { e = E::B.(2u32); n }, B(n) => n }\n}\n",
+     "'e' is lent shared (&) by the match at 4:5 and cannot be assigned"),
+    ("exposed enum E { A(u32), B(u32) }\nfn set(&mut e: E) { e = E::B.(2u32); }\nfn f() -> u32 {\n"
+     "    let mut e = E::A.(1u32);\n    match &e { A(n) => { set(&mut e); n }, B(n) => n }\n}\n",
+     "'e' is lent shared (&) by the match at 5:5 and cannot be lent &mut"),
     # lowering
     ("fn f() -> i8 { -129i8 }\n", "does not fit"),
     ("fn f() -> u8 { let mut x: u8 = 300; x }\n", "does not fit"),

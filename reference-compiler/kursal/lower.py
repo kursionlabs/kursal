@@ -26,7 +26,7 @@ from functools import partial
 from itertools import count
 from . import core as C
 from . import syntax as S
-from .placeflow import OwnershipError, PlaceFlow
+from .placeflow import OwnershipError, PlaceFlow, place_name
 from .promote import promote_locals
 from .literals import valid_literal
 from .core import overlap
@@ -317,6 +317,8 @@ class FnLower[N: S.Fn | S.Closure | S.Foreach]:
         self.brand_map: dict[str, C.Type] = {}
         self.unsafe_nodes: set[int] = set()
         self.lend_frames: list[list[str]] = []
+        # The places a `match &` lends shared while its arms run, each with where that match is.
+        self.shared_matches: list[tuple[str, str]] = []
         self.pending_operands: list[OperandValue] = []
         self.n = 0
         self.pos: Optional[Position] = None
@@ -346,6 +348,11 @@ class FnLower[N: S.Fn | S.Closure | S.Foreach]:
         pos = pos or (node.pos if node is not None else self.pos)
         if op == "const" and isinstance(ty, C.Prim) and lit is not None and not valid_literal(ty, lit):
             fail(f"literal {lit} does not fit {ty.name}", pos or self.pos)
+        if self.shared_matches:
+            if op == "load" and not self.copy(rty):
+                self.unshared(args[0], "moved out of", pos)
+            elif op == "store":
+                self.unshared(args[0], "assigned", pos)
         name = self.fresh()
         if op in {"call", "trait_call"}:
             for frame in self.lend_frames:
@@ -415,6 +422,8 @@ class FnLower[N: S.Fn | S.Closure | S.Foreach]:
     def destruct(self, value: str, ty: C.Type) -> list[tuple[str, C.Type]]:
         comps = self.types.fields(ty)
         names = [self.fresh("c") for _ in comps]
+        if value.startswith("&") and not self.copy(ty):
+            self.unshared(value, "moved out of", self.pos)
         self.current.instrs.append(C.Instr(tuple(names), "destruct", (value,), ty=ty, pos=self.pos))
         self.vty.update(zip(names, comps))
         return list(zip(names, comps))
@@ -573,6 +582,13 @@ class FnLower[N: S.Fn | S.Closure | S.Foreach]:
         finally:
             del self.pending_operands[pending:]
             self.lend_frames.pop()
+
+    def unshared(self, path: str, what: str, pos: Optional[Position]) -> None:
+        """`path` is not moved out of, assigned or lent `&mut` while a `match &` lends an overlapping place
+        shared: its arms only read the scrutinee, as a function only reads a place parameter lent `&`."""
+        for lent, at in self.shared_matches:
+            if overlap(path, lent):
+                fail(f"'{place_name(lent)}' is lent shared (&) by the match at {at} and cannot be {what}", pos)
 
     def here(self) -> str:
         line, col = self.pos or (0, 0)
@@ -1084,6 +1100,8 @@ class FnLower[N: S.Fn | S.Closure | S.Foreach]:
                 path = self.place_path(receiver.value)
                 if path is None:
                     fail("a lent receiver is not a place", expr.pos)
+                if receiver.lend == "&mut":
+                    self.unshared(path, "lent &mut", expr.pos)
                 items.append(path)
             else:
                 items.append(receiver.value)
@@ -1156,6 +1174,8 @@ class FnLower[N: S.Fn | S.Closure | S.Foreach]:
                 return None if p is None else "&*" + p
             path = self.place_path(target)
             if path is not None:
+                if node.op == "&mut":
+                    self.unshared(path, "lent &mut", arg.pos)
                 return path
         return self.expr(arg)  # `&x.m().n`: the & lends the receiver of the first call, not the argument
 
@@ -1274,6 +1294,8 @@ class FnLower[N: S.Fn | S.Closure | S.Foreach]:
         path = self.place_path(expr.iterator.operand)
         if path is None:
             fail("a for loop's iterator is not a place", expr.pos)
+        if expr.iterator.op == "&mut":
+            self.unshared(path, "lent &mut", expr.pos)
         call = expr.next_call
         iterator_ty, item = [self.substitute_type(a) for a in call.targs]
         option = self.substitute_type(expr.option)
@@ -1407,6 +1429,9 @@ class FnLower[N: S.Fn | S.Closure | S.Foreach]:
             place = None
         if expr.lent and place is None:
             fail("match & needs a place", expr.pos)
+        shared = expr.lent and isinstance(expr.scrutinee, S.Unary) and expr.scrutinee.op == "&"
+        if place is not None and not shared:
+            self.unshared(place, "lent &mut", expr.pos)
         s = place or self.expr(expr.scrutinee)
         if s is None:
             return None
@@ -1435,11 +1460,21 @@ class FnLower[N: S.Fn | S.Closure | S.Foreach]:
         else:
             self.integer_tests(s, sty, covers, blocks)
 
+        at = f"{expr.pos[0]}:{expr.pos[1]}" if expr.pos else self.here()
+
         def body(arm: S.Arm, block: BlockB) -> Optional[str]:
             case = arm.cases[0]
             if len(arm.cases) == 1 and case.kind == "variant" and case.binders is not None:
                 self.bind_payload(case, place or block.params[0][0], lent=bool(place))
-            return self.scoped(lambda: self.expr(arm.body))
+            if not shared:
+                return self.scoped(lambda: self.expr(arm.body))
+            # The arms of a `match &` only read the place it lends (`unshared`).
+            assert place is not None
+            self.shared_matches.append((place, at))
+            try:
+                return self.scoped(lambda: self.expr(arm.body))
+            finally:
+                self.shared_matches.pop()
         return self.arms([(block, partial(body, arm, block)) for arm, block in zip(expr.arms, blocks)],
                          expr.ty, "match")
 

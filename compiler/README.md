@@ -1133,7 +1133,10 @@ These are the places where Kursal differs from what one might expect.
   must be a `let mut``), nor does a parameter taken by value or `&`, `self` included, nor the binder of a
   case of a match on a value or lent `&`: such a value is changed after `let mut x = x;` (`let mut self =
   self;`). Any binding may be lent `&` (`&x`, `match &x`, `{&x}` in an f-string, the context of
-  `f"...".write(&x, out)`). Two `&` lends of one
+  `f"...".write(&x, out)`). A `match &x` lends `x` shared while its arms run, as a function only reads
+  a place parameter lent `&`: an arm moves no linear value out of `x` or its payload, binders included,
+  and neither assigns `x` nor lends it `&mut` (`'x' is lent shared (&) by the match at 4:5 and cannot
+  be moved out of`); `match x` takes the value, and `match &mut x` changes it in place. Two `&` lends of one
   call may overlap only where they are `Copy`. A closure or `foreach` body holds its own value of what it
   captures, a copy or the value moved in, so it neither assigns nor lends a captured name, a `let mut`
   included (`a is captured, and a body cannot lend what it captures; ...`); it takes a place parameter
