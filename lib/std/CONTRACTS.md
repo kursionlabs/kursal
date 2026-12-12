@@ -71,35 +71,42 @@ it does. So linearity promises that nothing is used twice and nothing is
 dropped where the code stands, not that every resource is eventually ended.
 
 A linear value stored where nothing reaches it again is **parked**: what it
-holds is never released. An obligation, such as an `Allocation!` (the duty
-to free a block), is ended only with what it is owed for, and only by a
-frame that holds it. So it can be parked only inside what it is owed for:
-an `Allocation!` in its own block, a `std::sync::Guarded!` in its own lock's
-cell, a `Vec!` among its own elements, or the same through other types
-(`Leak!`'s block owning a `W!` block that holds the obligation for
-`Leak!`'s). The ownership-cycle check rejects each of these as a type
-(section 0.5): no type holds, by value or through what it owns, an
-obligation for itself. What every obligation is held in then ends in a
-frame, and a frame consumes every linear value it holds before it returns,
-so **parking is divergence**: a program that parks an obligation never
-returns from the frame that holds it, as with `trap`, `exit` and a loop
-that never ends.
+holds is never released. A value stored in a block comes back to a frame
+when whatever owns the block is ended, and an obligation, such as an
+`Allocation!` (the duty to free a block), is ended only with what it is owed
+for, and only by a frame that holds it. So a value can be parked only in a
+block that is itself never freed, and following "stored in a block" from
+block to block, on finitely many blocks, comes back around: a cycle. Its
+types close the same way, and every such cycle passes through an
+obligation, since no fused owner lets itself be written into its own
+storage (section 0.5). An `Allocation!` in its own block, a
+`std::sync::Guarded!` in its own lock's cell, a `Vec!` among its own
+elements, or the same through other types (`Leak!`'s block owning a `W!`
+block that holds the obligation for `Leak!`'s): the ownership-cycle check
+rejects each as a type (section 0.5).
 
-That holds on four conditions:
+So **a program that ends normally has consumed every linear value**: one
+that parks a value never returns from the frame that held it last, as with
+`trap`, `exit` and a loop that never ends. A program that parks nothing can
+still diverge. That holds on five conditions:
 
-- every library type that owns or owes a value behind a pointer carries the
-  marker for it (section 0.5), since the check does not look through a
-  pointer;
-- no safe function hands out a capability to write a `'static` domain, which
-  would be memory that outlives every frame (`static_brand` is `unsafe`);
-- a value handed to the host (an `extern` that takes an owner) is outside
-  it;
-- it holds per thread: a thread can return while an obligation of its own
-  sits in memory another thread holds.
+1. every library type that owns or owes a value behind a pointer carries
+   the marker for it (section 0.5), since the check does not look through a
+   pointer;
+2. no fused owner gives out write access to its storage and itself by value
+   together (section 0.5);
+3. no safe function hands out a capability to write a `'static` domain,
+   which would be memory that outlives every frame (`static_brand` is
+   `unsafe`);
+4. a value handed to the host (an `extern` that takes an owner) is outside
+   it, as is one an `unsafe` store puts behind a pointer without a type that
+   carries its marker;
+5. it holds per thread: a thread can return while a value of its own sits in
+   memory another thread holds.
 
 A program can still give up a domain's root (`Dispose` of a `Tag!['k, 'k]`
-is safe), which leaves the obligation for its block unendable: the frame
-holding it can then only diverge.
+is safe). That is a leak of the root, not a stored value: the obligation
+for its block is then unendable, so the frame holding it can only diverge.
 
 Parking is a leak, never an early release: nothing a parked value owns is
 freed, and nothing is reached without the capability it needs. Every
@@ -126,13 +133,32 @@ std's holders:
 | `Vec![T,'k]` | `alloc::collections::vec` | its `Allocation![T,'k]` |
 | `OwnedVec![T]` | `alloc::collections::vec` | `Ownership[T]`: holds the block and its root's place, not a `Vec!`, so a `T` may hold one |
 | `HashMap![K,V,'k]` | `alloc::collections::hashmap` | `Obligation[(K, V)]`: its `Allocation!` is over the bucket array, whose entries hold the keys and values behind pointers |
-| `OwnedMap![K,V]`, `Drain![K,V,'k]` | `alloc::collections::hashmap` | `Ownership[(K, V)]`: each holds the map's storage with its root |
+| `OwnedMap![K,V]` | `alloc::collections::hashmap` | `Ownership[(K, V)]`: holds the bucket array, released with its root |
+| `Drain![K,V,'k]` | `alloc::collections::hashmap` | `Ownership[(K, V)]`: holds the map's `Allocation!` together with its root, `Exclusive!['k]`, so it is a fused owner, not an obligation |
 | `Guarded!['m, V]` | `std::sync` | `Obligation[V]`: the value in the lock, owed back |
 | `Thread![Ret]` | `std::thread` | `Ownership[Ret]`: the result `join` hands back |
 
 The arena's types (`Arena!`, `ArenaVec`, `ArenaMap`, `List`) hold only
 `Copy` values, which owe nothing, and `Ref`, `Slice`, `Str` and `Mutex`
-own nothing.
+own nothing: a `Mutex['m, V]` is a `Copy` handle, and the value in its
+cell is owed back by the one `Guarded!['m, V]`. `Buffer!` and `Uninit!`
+hold bytes; a linear value written into them by an `unsafe` store is
+outside the check (condition 4 above) unless a type that carries its marker
+wraps them, as `OwnedVec!` wraps its `Uninit!`.
+
+A **fused owner** (`Owned!`, `Array!`, `OwnedVec!`, `OwnedMap!`, `Drain!`,
+`Thread!`) carries `Ownership` where the parts it holds would carry
+`Obligation`, and so may sit inside what it owns (a tree). That is sound
+only while none of its operations gives out write access to its storage
+together with the owner itself by value: each takes `&mut self`, lending
+the storage only for the call, or consumes `self` and gives back parts that
+carry their `Obligation` again (`OwnedVec!::into_vec`'s `Vec!`,
+`Owned!::open`'s `Allocation!`). A function taking `self` and lending
+`&mut T` of its storage at once would let the owner be written into its own
+storage. Every value of a type that carries a marker is ended only by an
+operation that accounts for what it owns or owes: none has a safe `Dispose`
+or forget that drops it unread (the `Dispose` of `OwnedVec!`, `OwnedMap!`
+and `Drain!` disposes of every element first).
 
 ## 1. Class A: brand-to-authority constructors (empty)
 
