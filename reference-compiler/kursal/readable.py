@@ -58,6 +58,10 @@ def type_text(ty: C.Type, depth: int = 0) -> str:
             return brand(label)
         case C.Brand(brand=witness):
             return "Brand[" + type_text(witness, depth) + "]"
+        case C.Obligation(inner=inner):
+            return "Obligation[" + type_text(inner, depth) + "]"
+        case C.Ownership(inner=inner):
+            return "Ownership[" + type_text(inner, depth) + "]"
         case C.NonNull(inner=inner):
             return "NonNull[" + type_text(inner, depth) + "]"
         case C.Ptr(inner=inner):
@@ -123,7 +127,7 @@ def instruction_text(instr: C.Instr, depth: int, omit_unit: bool = False) -> str
             operands = [ty, literal, *args]
         elif op in ("int_cast", "float_cast", "cast", "to_ptr"):
             operands = [*args, ty]
-        elif op in ("alloca", "sizeof"):
+        elif op in ("alloca", "sizeof", "obligation", "ownership"):
             operands = [ty]
         elif instr.lit is not None:
             operands = [literal, *args]

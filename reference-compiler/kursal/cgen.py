@@ -28,7 +28,7 @@ from dataclasses import replace
 import re
 from typing import Optional
 
-from .core import (ATOMIC_OPS, BIT_COUNTS, FLOATS, INTEGERS, POINTER_SIZED, UNIT, WIDTHS, Array, Brand, Enum, Exists, Fn,
+from .core import (ATOMIC_OPS, BIT_COUNTS, FLOATS, INTEGERS, POINTER_SIZED, UNIT, WIDTHS, Array, Brand, Obligation, Ownership, Enum, Exists, Fn,
                    Foreach, Jmp, Jnz, Named, Never, NonNull, Param, Prim, Ptr, Ret, Skolem, Struct, Switch,
                    Tuple, Unreachable, Type, Program, Fun, Const, Data, Instr, Edge, Terminator, overlap, root_of)
 from .check import Checker
@@ -174,7 +174,7 @@ def erase(ty: Type, types: Types) -> Type:
     """The representation key: brands erased, packages unwrapped, transforms expanded."""
     if isinstance(ty, Skolem):
         return Skolem("_")
-    if isinstance(ty, Brand):
+    if isinstance(ty, (Brand, Obligation, Ownership)):
         return UNIT
     if isinstance(ty, Exists):
         return erase(ty.body, types)

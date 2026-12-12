@@ -32,6 +32,7 @@
 use package as std;
 
 use alloc::heap::HeapAllocator;
+use core::marker::{Ownership, ownership};
 use core::mem::sizeof;
 use core::option::Result;
 use core::process::trap;
@@ -58,6 +59,8 @@ struct ResultBox {
 forall Ret.
 struct Thread! {
     raw: RawThread!,
+    // `join` hands back the `Ret` the thread made (`core::marker`)
+    owns: Ownership[Ret],
 }
 
 /// Runs on the new thread, instantiated once per `(Env, Ret)`. Takes
@@ -105,7 +108,7 @@ fn spawn(f: closure[Env]() -> Ret) -> Result[Thread![Ret], (closure[Env]() -> Re
             let freed = Dispose::dispose(unsafe HeapAllocator::adopt_raw(raw));
             Result::Err.((f, Error.{ errno }))
         },
-        Ok(raw_thread) => Result::Ok.(Thread!.{ raw: raw_thread }),
+        Ok(raw_thread) => Result::Ok.(Thread!.{ raw: raw_thread, owns: ownership() }),
     }
 }
 
@@ -124,7 +127,7 @@ impl Thread![Ret] {
     /// handle and so is not it. A failure would leave the result
     /// unreachable, so it traps rather than return without one.
     fn join(self) -> Ret {
-        let { raw } = self;
+        let { raw, owns: _ } = self;
         let joined = unsafe raw.join();
         match joined {
             Err(errno) => trap(),

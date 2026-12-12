@@ -6,7 +6,7 @@ from __future__ import annotations
 from collections.abc import Callable, Iterable, Mapping, Sequence, Set
 from typing import Never as NoReturn, Optional
 from dataclasses import dataclass, field
-from .core import (ATOMIC_OPS, BIT_COUNTS, UNSAFE_OPS, BOOL, BRAND, COPY, FLOATS, INTEGERS, U32, UNIT, USIZE, Array, Brand, Enum, Exists, Fn,
+from .core import (ATOMIC_OPS, BIT_COUNTS, UNSAFE_OPS, BOOL, BRAND, COPY, FLOATS, INTEGERS, U32, UNIT, USIZE, Array, Brand, Obligation, Ownership, Enum, Exists, Fn,
                    Foreach, Jmp, Jnz, Named, Never, NonNull, Prim, Ptr, Ret, Skolem, Struct, Switch, Tuple,
                    Unreachable, Type, Kind, Program, Fun, Instance, Param, Premise, Block, Instr, Terminator, Edge, ModuleId,
                    ancestor_in, method_renaming, overlap, prefix, root_of)
@@ -872,6 +872,18 @@ class Checker:
             self.fail("unknown_data")
         return Ptr(data.ty)
 
+    def op_obligation(self, instr: Instr) -> Type:
+        """`obligation T`: the value of `Obligation[T]`, which has no bytes and grants nothing."""
+        if instr.ty is None:
+            self.fail("instruction_requires_type")
+        return Obligation(instr.ty)
+
+    def op_ownership(self, instr: Instr) -> Type:
+        """`ownership T`: the value of `Ownership[T]`, which has no bytes and grants nothing."""
+        if instr.ty is None:
+            self.fail("instruction_requires_type")
+        return Ownership(instr.ty)
+
     def op_static_brand(self, instr: Instr) -> Type:
         return Brand(Skolem(STATIC))
 
@@ -1189,6 +1201,8 @@ OPERATIONS: dict[str, Callable[[Checker, Instr], Type | list[Type]]] = {
     "sizeof": Checker.op_sizeof,
     "data": Checker.op_data,
     "static_brand": Checker.op_static_brand,
+    "obligation": Checker.op_obligation,
+    "ownership": Checker.op_ownership,
     "fresh": Checker.op_fresh,
     "trap": Checker.op_trap,
     **{name: Checker.op_bit_count for name in BIT_COUNTS},
@@ -1207,7 +1221,7 @@ OPERATIONS: dict[str, Callable[[Checker, Instr], Type | list[Type]]] = {
 # uncounted. The reader shapes the others' operands, and `primitive`, `atomic` and `op_bit_count` count
 # their own.
 OPERAND_COUNTS = {
-    "static_brand": 0, "fresh": 0, "trap": 0,
+    "static_brand": 0, "obligation": 0, "ownership": 0, "fresh": 0, "trap": 0,
     "copy": 1, "data": 1, "load": 1, "ptr_load": 1, "ptr_load_volatile": 1,
     "store": 2, "ptr_store": 2, "ptr_store_volatile": 2,
 }

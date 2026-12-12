@@ -1186,6 +1186,9 @@ class FnLower[N: S.Fn | S.Closure | S.Foreach]:
             return self.emit("fresh", rty)
         if name == "static_brand":
             return self.emit("static_brand", rty, node=expr)
+        if name in ("obligation", "ownership"):
+            assert isinstance(rty, (C.Obligation, C.Ownership))
+            return self.emit(name, rty, ty=rty.inner, node=expr)
         if name == "trap":
             self.emit("trap", C.Never(), node=expr)
             self.terminate(C.Unreachable(self.pos))
