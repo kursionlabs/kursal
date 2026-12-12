@@ -2916,9 +2916,9 @@ fn main() {
             use std::option::Option;
             // `HashMap::get`, through the map's parts.
             fn find(&mut named: OwnedMap![u32, u32], &probe: u32) -> bool {
-                let mut exists 'm. (tag, map) = named.inner;
+                let mut exists 'm. (tag, map) = named.into_map();
                 let found = match &mut map.get(&mut tag, &(), &probe) { Option::Some(r) => r.copy(&tag) == 11u32, Option::None => false };
-                named = OwnedMap!.{ inner: pack 'm. (tag, map) };
+                named = OwnedMap!::from_map(pack 'm. (tag, map));
                 found
             }
             fn main() -> i32 {
@@ -3130,9 +3130,9 @@ fn main() {
             use std::option::Option;
             extern "C" fn probe_allocations() -> u64;
             fn find(&mut named: OwnedMap![u64, u64], &probe: u64) -> bool {
-                let mut exists 'm. (tag, map) = named.inner;
+                let mut exists 'm. (tag, map) = named.into_map();
                 let found = (&mut map.get(&mut tag, &(), &probe)).is_some();
-                named = OwnedMap!.{ inner: pack 'm. (tag, map) };
+                named = OwnedMap!::from_map(pack 'm. (tag, map));
                 found
             }
             fn main() -> i32 {

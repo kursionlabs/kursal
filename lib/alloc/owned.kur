@@ -17,6 +17,7 @@ use package as alloc;
 use alloc::heap::{Uninit!, HeapAllocator, AllocError, Storage, abort};
 use core::option::Result;
 use core::cap::{Brand, Exclusive!, Tag!};
+use core::marker::{Obligation, Ownership, obligation, ownership};
 use core::mem::{Ref, lend, lend_in, sizeof};
 
 /// Sole ownership of one heap-allocated `T`. Restricted, like everything in
@@ -29,9 +30,14 @@ use core::mem::{Ref, lend, lend_in, sizeof};
 /// `Owned!` -> `open` -> `discharge` -> `Owned!` round trip is lossless without
 /// storing it. See `Allocation!`'s `Discharge` instance for the one narrowing
 /// direction.
+///
+/// It owns the `T` in its block, and carries an `Ownership[T]` for the
+/// ownership-cycle check (`core::marker`): an `Owned![Node!]` in a `Node!` is
+/// a list.
 forall T.
 struct Owned! {
     ptr: *T,
+    owns: Ownership[T],
 }
 
 /// The right to free one heap block, under brand `'r`.
@@ -51,11 +57,17 @@ struct Owned! {
 /// Kept separate from the `Exclusive!`: the root can be split into readers
 /// and sent elsewhere while the record stays with the owner, and freeing
 /// takes both back.
+///
+/// It is an obligation for the `T` in the block, and carries an
+/// `Obligation[T]` (`core::marker`): no `T` may hold one, by value or
+/// through what it owns. Stored in its own block, it could be ended by
+/// nothing. Recursive data goes through `Owned!`, which owns its block.
 forall T, 'r.
 struct Allocation! {
     ptr: *T,
     extent: usize,
     marker: Brand['r],
+    owes: Obligation[T],
 }
 
 forall T where Sized[T].
@@ -73,7 +85,7 @@ impl Owned![T] {
         let raw = u.into_raw();
         let p = unsafe (raw as *T);
         unsafe *p = value;
-        Owned!.{ ptr: p }
+        Owned!.{ ptr: p, owns: ownership() }
     }
 
     /// Moves `value` into a new heap block, or hands it back with the
@@ -88,7 +100,7 @@ impl Owned![T] {
                 let raw = u.into_raw();
                 let p = unsafe (raw as *T);
                 unsafe *p = value;
-                Result::Ok.(Owned!.{ ptr: p })
+                Result::Ok.(Owned!.{ ptr: p, owns: ownership() })
             } Err(e) => Result::Err.((e, value)),
         }
     }
@@ -98,18 +110,18 @@ impl Owned![T] {
     /// to the value, so nothing else reads or writes it while `f` runs.
     forall Ret.
     fn update(&mut self, f: closure(&mut _: T) -> Ret) -> Ret {
-        let { ptr: p } = self;
+        let { ptr: p, owns: _ } = self;
         let ret = unsafe lend(p, f);
-        self = Owned!.{ ptr: p };
+        self = Owned!.{ ptr: p, owns: ownership() };
         ret
     }
 
     /// `update`, with a context `cx` lent to `f` beside the value.
     forall C, Ret.
     fn update_in(&mut self, &mut cx: C, f: closure(&mut _: T, &mut _: C) -> Ret) -> Ret {
-        let { ptr: p } = self;
+        let { ptr: p, owns: _ } = self;
         let ret = unsafe lend_in(p, &mut cx, f);
-        self = Owned!.{ ptr: p };
+        self = Owned!.{ ptr: p, owns: ownership() };
         ret
     }
 
@@ -117,7 +129,7 @@ impl Owned![T] {
     /// storage does not consume what is in it: a linear `T` (a nested
     /// `Owned!`, say) must go back to the caller rather than be dropped.
     fn into_value(self) -> T {
-        let { ptr: p } = self;
+        let { ptr: p, owns: _ } = self;
         let v = unsafe *p;
         let raw = unsafe (p as *u8);
         let u = Dispose::dispose(unsafe HeapAllocator::adopt_raw(raw));
@@ -136,7 +148,7 @@ impl Owned![T] {
     /// consumed above, so no other owner exists; and `sizeof[T]()` is exactly
     /// the size they requested.
     fn open(self) -> exists '1. (Allocation![T, '1], Exclusive!['1], Ref[T, '1]) {
-        let { ptr: p } = self;
+        let { ptr: p, owns: _ } = self;
         let raw = unsafe (p as *u8);
         let u = unsafe HeapAllocator::adopt_raw_sized(raw, sizeof[T]());
         // `adopt`'s obligation: an `Owned![T]` holds an initialized `T` at
@@ -166,7 +178,7 @@ impl Allocation![T] {
         let exists '1. (k, cap) = Tag!::fresh();
         let (raw, n) = u.into_parts();
         let p = unsafe (raw as *T);
-        let a = Allocation!.{ ptr: p, extent: n, marker: k };
+        let a = Allocation!.{ ptr: p, extent: n, marker: k, owes: obligation() };
         // `from_raw`'s obligation: `cap` is fresh, so no other `Ref` of brand
         // '1 exists; `p` is the non-null base of the block `u` owned
         // outright, and this function's caller answers for what it holds.
@@ -222,7 +234,7 @@ impl Allocation![T, 'r] {
     /// The returned `Uninit!` carries the extent `adopt` recorded, so a caller
     /// can release, grow and re-adopt without restating the size.
     unsafe fn release_storage(self, cap: Exclusive!['r]) -> Uninit! {
-        let { ptr: p, extent: n, marker: m } = self;
+        let { ptr: p, extent: n, marker: m, owes: _ } = self;
         let retired = cap.dispose();
         let raw = unsafe (p as *u8);
         unsafe HeapAllocator::adopt_raw_sized(raw, n)
@@ -248,9 +260,9 @@ impl Allocation![T, 'r] {
 forall T, 'r.
 instance Discharge[Allocation![T, 'r] -> Exclusive!['r], Owned![T]] {
     fn discharge(receipt: Allocation![T, 'r], cap: Exclusive!['r]) -> Owned![T] {
-        let { ptr: p, extent: n, marker: m } = receipt;
+        let { ptr: p, extent: n, marker: m, owes: _ } = receipt;
         let retired = cap.dispose();
-        Owned!.{ ptr: p }
+        Owned!.{ ptr: p, owns: ownership() }
     }
 }
 

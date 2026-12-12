@@ -21,6 +21,7 @@
 use package as core;
 
 use core::cmp::{Eq, Ord, Order};
+use core::marker::{Ownership, ownership};
 use core::hash::{Hash, HashState};
 use core::option::{Option, Result};
 use core::ptr::offset;
@@ -28,10 +29,14 @@ use core::process::trap;
 
 /// Exclusive access to a fixed-length run of initialized values in
 /// caller-provided storage. `into_parts` returns that storage to the caller.
+///
+/// It owns the values, and carries an `Ownership[T]` for the
+/// ownership-cycle check (`core::marker`).
 forall T.
 struct Array! {
     base: *T,
     len: usize,
+    owns: Ownership[T],
 }
 
 forall T.
@@ -43,7 +48,7 @@ impl Array![T] {
     /// writes them while it exists, and it is only ever lent shared (`&`) and
     /// then ended with `into_parts`; others may read them meanwhile.
     unsafe fn from_parts(base: *T, len: usize) -> Array![T] {
-        Array!.{ base, len }
+        Array!.{ base, len, owns: ownership() }
     }
 
     /// Ends the array and gives its storage back, with every element in it,
@@ -54,7 +59,7 @@ impl Array![T] {
     /// one would otherwise be dropped unseen. `into_parts` is the safe form,
     /// for a `Copy` `T`.
     unsafe fn into_parts_unchecked(self) -> (*T, usize) {
-        let { base, len } = self;
+        let { base, len, owns: _ } = self;
         (base, len)
     }
 
@@ -76,7 +81,7 @@ impl Array![T] {
     /// Ends the array and gives its storage back, with every element in it:
     /// `Copy` elements, so leaving them there drops nothing.
     fn into_parts(self) -> (*T, usize) {
-        let { base, len } = self;
+        let { base, len, owns: _ } = self;
         (base, len)
     }
 }
@@ -91,16 +96,16 @@ impl Array![T] {
     /// so this works for linear elements too. `set` is the form that drops
     /// the old value, for a `Copy` `T`.
     fn replace(&mut self, i: usize, value: T) -> Result[T, T] {
-        let { base, len } = self;
+        let { base, len, owns: _ } = self;
         if i >= len {
-            self = Array!.{ base, len };
+            self = Array!.{ base, len, owns: ownership() };
             return Result::Err.(value);
         }
         // `i < len`, inside the storage `from_parts` was given.
         let slot = unsafe offset(base, i);
         let old = unsafe *slot;
         unsafe *slot = value;
-        self = Array!.{ base, len };
+        self = Array!.{ base, len, owns: ownership() };
         Result::Ok.(old)
     }
 }

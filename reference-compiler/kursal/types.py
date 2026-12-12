@@ -7,7 +7,7 @@ from collections.abc import Callable, Iterable, Iterator, Mapping, Set
 from itertools import count
 from typing import Optional
 
-from .core import (COPY, INTEGERS, WIDTHS, Array, Brand, Enum, Exists, Fn, Foreach, Named, Never, NonNull, Prim,
+from .core import (COPY, INTEGERS, WIDTHS, Array, Brand, Enum, Obligation, Ownership, Exists, Fn, Foreach, Named, Never, NonNull, Prim,
                    Ptr, Kind, ModuleId, Premise, Program, Skolem, Struct, Tuple, Type, TypeDecl)
 from .sexpr import KursError, Position, counted
 
@@ -68,6 +68,10 @@ def map_children(ty: Type, transform: Callable[[Type], Type]) -> Type:
             return Named(name, tuple(transform(a) for a in args))
         case Brand(brand=brand):
             return Brand(transform(brand))
+        case Obligation(inner=inner):
+            return Obligation(transform(inner))
+        case Ownership(inner=inner):
+            return Ownership(transform(inner))
         case Ptr(inner=inner):
             return Ptr(transform(inner))
         case NonNull(inner=inner):
@@ -190,7 +194,7 @@ def free_brands(ty: Type) -> set[str]:
 
 def children(ty: Type) -> tuple[Type, ...]:
     match ty:
-        case Ptr(inner=inner) | NonNull(inner=inner):
+        case Ptr(inner=inner) | NonNull(inner=inner) | Obligation(inner=inner) | Ownership(inner=inner):
             return (inner,)
         case Brand(brand=brand):
             return (brand,)
@@ -279,7 +283,7 @@ def equal(a: Type, b: Type, env: Optional[AlphaEnv] = None) -> bool:
             return a.length == b.length and equal(a.elem, b.elem, env)
         case Tuple(elems=xs), Tuple(elems=ys):
             return len(xs) == len(ys) and all(equal(x, y, env) for x, y in zip(xs, ys))
-        case (Ptr() | NonNull() | Brand()), _:
+        case (Ptr() | NonNull() | Brand() | Obligation() | Ownership()), _:
             return equal(children(a)[0], children(b)[0], env)
     return a == b
 
@@ -333,7 +337,7 @@ class Types:
 
     def _has_no_bytes(self, ty: Type, parameters: bool) -> bool:
         match ty:
-            case Brand() | Never():
+            case Brand() | Obligation() | Ownership() | Never():
                 return True
             case Named(args=()) if ty.name not in self.program.types:
                 return parameters
@@ -480,7 +484,7 @@ class Types:
         match ty:
             case Enum() | NonNull():
                 return True
-            case Ptr() | Fn() | Brand():
+            case Ptr() | Fn() | Brand() | Obligation() | Ownership():
                 return False
             case Named(args=()) if ty.name not in self.program.types:
                 return False
@@ -582,7 +586,7 @@ class Types:
     def is_copy(self, ty: Type, kinds: Optional[Kinds] = None) -> bool:
         kinds = kinds or {}
         match ty:
-            case Prim() | Ptr() | NonNull() | Brand() | Fn() | Never():
+            case Prim() | Ptr() | NonNull() | Brand() | Obligation() | Ownership() | Fn() | Never():
                 return True
             case Named(name=name, args=()) if name in kinds:
                 return kinds[name] == COPY
@@ -744,7 +748,7 @@ def contains(types: Types, ty: Type, pred: Callable[[Type], bool]) -> bool:
     if pred(ty):
         return True
     match ty:
-        case Ptr() | NonNull() | Fn():
+        case Ptr() | NonNull() | Fn() | Obligation() | Ownership():
             return False
         case Named():
             return ty.name in types.program.types and contains(types, types.shape(ty), pred)
@@ -913,6 +917,10 @@ def _source(ty: Type, surface: Surface) -> str:
             return surface.brand(label)
         case Brand(brand=inner):
             return f"Brand[{go(inner)}]"
+        case Obligation(inner=inner):
+            return f"Obligation[{go(inner)}]"
+        case Ownership(inner=inner):
+            return f"Ownership[{go(inner)}]"
         case Ptr(inner=inner):
             return f"*{go(inner)}"
         case NonNull(inner=inner):
@@ -970,6 +978,10 @@ def _render(ty: Type) -> str:
             return brand(label)
         case Brand(brand=inner):
             return f"(brand {go(inner)})"
+        case Obligation(inner=inner):
+            return f"(obligation {go(inner)})"
+        case Ownership(inner=inner):
+            return f"(ownership {go(inner)})"
         case Ptr(inner=inner):
             return f"(ptr {go(inner)})"
         case NonNull(inner=inner):
@@ -1029,7 +1041,7 @@ def brand_differences(a: Type, b: Type) -> Optional[list[str]]:
                 return x.length == y.length and same(x.elem, y.elem, env)
             case Tuple(elems=xs), Tuple(elems=ys):
                 return len(xs) == len(ys) and same_all(xs, ys, env)
-            case (Ptr() | NonNull() | Brand()), _:
+            case (Ptr() | NonNull() | Brand() | Obligation() | Ownership()), _:
                 return same(children(x)[0], children(y)[0], env)
         return x == y
 

@@ -9,7 +9,7 @@ from collections.abc import Sequence
 from dataclasses import replace
 from typing import NoReturn, TypeGuard, Optional
 from .sexpr import Atom, Form, KursError, List, Position, Str, read
-from .core import (ANY, ATOMIC_OPS, BRAND, COPY, LITERAL_BITS, PRIMS, Array, Arm, Block, Brand, Const, Data,
+from .core import (ANY, ATOMIC_OPS, BRAND, COPY, LITERAL_BITS, PRIMS, Array, Arm, Block, Brand, Obligation, Ownership, Const, Data,
                    Edge, Enum, Exists, Exposure, Extern, Fn, Foreach, Fun, Instance,
                    Instr, Jmp, Jnz, Method, ModuleId, Named, Never, Param, Premise,
                    NonNull, Prim, Program, Ptr, Ret, Skolem, Struct, Switch, Trait, Tuple,
@@ -73,6 +73,10 @@ def parse_type(form: Form) -> Type:
         return NonNull(parse_type(rest[0]))
     if head == "brand":
         return Brand(Skolem(_brand(rest[0])))
+    if head == "obligation":
+        return Obligation(parse_type(rest[0]))
+    if head == "ownership":
+        return Ownership(parse_type(rest[0]))
     if head == "exists":
         return Exists(tuple(_brand(b) for b in _list(rest[0])), parse_type(rest[1]))
     if head == "foreach":
@@ -171,7 +175,7 @@ def parse_instr(form: Form) -> Instr:
         return Instr(lhs, op, pos=pos, args=(str(rest[0]),), ty=parse_type(rest[1]))
     if op == "construct_variant":
         return Instr(lhs, op, pos=pos, ty=parse_type(rest[0]), lit=str(rest[1]), args=(str(rest[2]),))
-    if op in ("alloca", "sizeof"):
+    if op in ("alloca", "sizeof", "obligation", "ownership"):
         return Instr(lhs, op, pos=pos, ty=parse_type(rest[0]))
     if op == "pack":
         witnesses = rest[1] if isinstance(rest[1], List) else [rest[1]]
@@ -434,6 +438,10 @@ def write_type(ty: Type) -> str:
             return _form(["non_null", write_type(inner)])
         case Brand(brand=Skolem(label=label)):
             return _form(["brand", write_atom("$" + label)])
+        case Obligation(inner=inner):
+            return _form(["obligation", write_type(inner)])
+        case Ownership(inner=inner):
+            return _form(["ownership", write_type(inner)])
         case Exists(binders=binders, body=body):
             return _form(["exists", _brands(binders), write_type(body)])
         case Foreach(binder=binder, indirect=indirect, source=source, body=body):
@@ -514,7 +522,7 @@ def write_instr(instr: Instr) -> str:
         operation = [op, args[0], _type_operand(instr)]
     elif op == "construct_variant":
         operation = [op, _type_operand(instr), _literal(instr), args[0]]
-    elif op in ("alloca", "sizeof"):
+    elif op in ("alloca", "sizeof", "obligation", "ownership"):
         operation = [op, _type_operand(instr)]
     elif op == "pack":
         operation = [op, _type_operand(instr), _form([write_type(t) for t in instr.tys]), args[0]]

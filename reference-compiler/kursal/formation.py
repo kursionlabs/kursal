@@ -178,7 +178,7 @@ class Formation:
                 self.fail("an enum has at least one variant")
             case C.Struct(fields=fields) | C.Enum(variants=fields) if len({n for n, _ in fields}) != len(fields):
                 self.fail("duplicate component name")
-            case C.Ptr() | C.NonNull() | C.Tuple() | C.Array() | C.Struct() | C.Enum() | C.Never():
+            case C.Ptr() | C.NonNull() | C.Obligation() | C.Ownership() | C.Tuple() | C.Array() | C.Struct() | C.Enum() | C.Never():
                 for t in children(ty):
                     self.fits(t, C.ANY, env)
             case _:

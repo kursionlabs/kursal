@@ -422,6 +422,14 @@ class Signatures:
                         if len(args) != 1 or not isinstance(args[0], C.Skolem):
                             fail("Brand requires exactly one brand argument", pos)
                         return C.Brand(args[0])
+                    case ("builtin", "Obligation"):
+                        if len(args) != 1 or isinstance(args[0], C.Skolem):
+                            fail("Obligation requires exactly one type argument", pos)
+                        return C.Obligation(args[0])
+                    case ("builtin", "Ownership"):
+                        if len(args) != 1 or isinstance(args[0], C.Skolem):
+                            fail("Ownership requires exactly one type argument", pos)
+                        return C.Ownership(args[0])
                     case ("builtin", "NonNull"):
                         if len(args) != 1 or isinstance(args[0], C.Skolem):
                             fail("NonNull requires exactly one type argument", pos)

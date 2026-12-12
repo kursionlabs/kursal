@@ -48,7 +48,7 @@ from .core import BIT_COUNTS, Block, Edge, Fun, Instr, Jmp, Jnz, Never, Ret, Swi
 
 # Instructions whose C writes only their results: left out when every result is dead.
 PURE = frozenset({"const", "copy", "construct", "construct_variant", "destruct", "variant_tag", "load",
-                  "int_cast", "float_cast", "to_ptr", "pack", "open", "static_brand",
+                  "int_cast", "float_cast", "to_ptr", "pack", "open", "static_brand", "obligation", "ownership",
                   "fresh",
                   "add", "sub", "mul", "bit_and", "bit_or", "bit_xor", "shl", "shr", *BIT_COUNTS,
                   "eq", "ne", "lt", "le", "gt", "ge"})

@@ -98,6 +98,21 @@ class Brand(Type):
 
 
 @dataclass(frozen=True)
+class Ownership(Type):
+    """`ownership T`: no bytes and Copy; marks a value that owns a `T` held elsewhere (`Owned!`'s heap
+    block). The ownership-cycle check (`layout.check_cycles`) follows it to the `T`."""
+    inner: Type
+
+
+@dataclass(frozen=True)
+class Obligation(Type):
+    """`obligation T`: no bytes and Copy; marks a value that is an obligation for a `T` held elsewhere
+    (`Allocation!`'s, to free its block). The ownership-cycle check (`layout.check_cycles`) rejects a `T`
+    that holds one: stored there, nothing could end it."""
+    inner: Type
+
+
+@dataclass(frozen=True)
 class Exists(Type):
     binders: tuple[str, ...]  # brand labels
     body: Type

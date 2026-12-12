@@ -17,7 +17,7 @@ from typing import NoReturn, Optional
 from . import core as C
 from .sexpr import KursError, Position, located
 from .termination import Key, components
-from .types import children, equal, free_brands, free_names, subst
+from .types import Surface, children, equal, free_brands, free_names, subst
 
 type Rows = tuple[Optional[C.Type], list[tuple[str, C.Type]]]
 
@@ -162,7 +162,7 @@ class Walk:
             if any(equal(current, prior) for prior in active):
                 self.fail(owner, f"type {owner}: infinite by-value layout" if owner else "infinite by-value layout")
             self.walk(owner, expanded, (*active, current), bound, aliases)
-        elif isinstance(ty, C.Brand):
+        elif isinstance(ty, (C.Brand, C.Obligation, C.Ownership)):
             return
         elif isinstance(ty, (C.Ptr, C.NonNull, C.Fn)) and not aliases:
             return
@@ -250,3 +250,46 @@ def check_type_expansion(program: C.Program, places: Optional[Mapping[str, tuple
         walker.walk(decl.name, decl.body, (root,), bound, False)
         walker.walk(decl.name, decl.body, (root,), bound, True)
         walker.represent(decl.name, decl.body, (), bound)
+    check_cycles(program, fail)
+
+
+def check_cycles(program: C.Program, fail: Callable[[Optional[str], str], NoReturn]) -> None:
+    """No type holds, by value or through what it owns, an obligation for itself. An obligation for a value
+    held elsewhere carries an `Obligation[T]` (`Allocation![T, 'k]`, which frees a `T`'s block); an owner
+    of one carries an `Ownership[T]` (`Owned![T]`). The walk follows what a value owns: its components, the
+    bodies of packages, and the `T` of either marker, not a pointer's target. A type `D` that reaches `D`
+    again through at least one `Obligation` could be stored inside what it is the obligation for, and be
+    ended by nothing (`lib/std/CONTRACTS.md`, section 0.4); one that reaches it through `Ownership` alone
+    is a tree, a list's `Owned![Node!]` in a `Node!`."""
+    for decl in program.types.values():
+        bound = {p.name for p in decl.params}
+        seen: set[tuple[C.Type, bool]] = set()
+
+        def walk(ty: C.Type, holder: Optional[C.Type], owed: Optional[C.Type]) -> None:
+            """`holder` is the named type `ty` is in; `owed` the last obligation crossed, the one that closes
+            the cycle."""
+            match ty:
+                case C.Named(name=name, args=args):
+                    if owed is not None and name == decl.name:
+                        surface = Surface((owed, ty), {})
+                        fail(decl.name, f"{surface.show(owed)} cannot be stored inside {surface.show(ty)}; "
+                                        "break the cycle")
+                    if name in bound or name not in program.types:
+                        return
+                    key = (Walk.key(ty), owed is not None)
+                    if key in seen:
+                        return
+                    seen.add(key)
+                    target = program.types[name]
+                    walk(subst(target.body, {p.name: a for p, a in zip(target.params, args)}), ty, owed)
+                case C.Obligation(inner=inner):
+                    walk(inner, holder, holder or ty)
+                case C.Ownership(inner=inner):
+                    walk(inner, holder, owed)
+                case C.Ptr() | C.NonNull() | C.Fn() | C.Brand():
+                    return
+                case _:
+                    for child in children(ty):
+                        walk(child, holder, owed)
+
+        walk(decl.body, None, None)

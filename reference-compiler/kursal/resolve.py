@@ -32,8 +32,8 @@ NEVER = "Never"
 BUILTIN_TRAITS = {"Copy", "Exposed", "Sized"}
 # What `builtin::name` names. Only package `core` writes such a path, and it exports each builtin from
 # the module it belongs to (`export builtin::NonNull;` in core::ptr); everyone else imports it from there.
-BUILTIN_TYPES = {"Brand", "NonNull"}
-BUILTIN_VALUES = {"fresh", "static_brand", "sizeof", "alloca", "enum_variant", "fence", "load_volatile", "store_volatile",
+BUILTIN_TYPES = {"Brand", "NonNull", "Obligation", "Ownership"}
+BUILTIN_VALUES = {"fresh", "static_brand", "obligation", "ownership", "sizeof", "alloca", "enum_variant", "fence", "load_volatile", "store_volatile",
                   "trap", *BIT_COUNTS}
 # Library items in scope in every module, under their own name, unless the module binds the name: the
 # home library, the path there, and the path through std (as `sigs.LIBRARY`). A value's life ends with

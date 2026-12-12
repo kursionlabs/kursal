@@ -45,6 +45,7 @@ use package as std;
 
 use alloc::heap::HeapAllocator;
 use core::cap::{Brand, Exclusive!, Read, Tag!};
+use core::marker::{Obligation, obligation};
 use core::mem::sizeof;
 use core::option::{Option, Result};
 use core::process::trap;
@@ -97,6 +98,8 @@ instance Discharge[Held!['m, V] -> V, ()] {
 forall 'm, V.
 struct Guarded! {
     lock: Mutex['m, V],
+    // an obligation for the `V` in the lock: no `V` holds one (`core::marker`)
+    owes: Obligation[V],
 }
 
 impl Mutex {
@@ -114,7 +117,7 @@ impl Mutex {
         unsafe *cell = Cell.{ value, present: true };
         let exists 'm. (marker, owner) = Tag!::fresh();
         let lock = Mutex.{ marker, raw, cell };
-        pack 'm. (lock, owner, Guarded!.{ lock })
+        pack 'm. (lock, owner, Guarded!.{ lock, owes: obligation() })
     }
 }
 
@@ -178,7 +181,7 @@ impl Guarded!['m, V] {
     /// no other thread does.
     fn dispose(self, owner: Exclusive!['m], value: V, held: Held!['m, V]) -> V {
         let { lock: taken } = held;
-        let { lock } = self;
+        let { lock, owes: _ } = self;
         let ended = Dispose::dispose(owner);
         let { marker, raw, cell } = lock;
         unsafe raw.free();

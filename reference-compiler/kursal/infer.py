@@ -49,7 +49,7 @@ POINTER_OPS = {
     **{name: (("T", "O"), "T") for name in ("atomic_swap", "fetch_add", "fetch_sub", "fetch_and", "fetch_or", "fetch_xor")},
 }
 POINTER_METHODS = set(POINTER_OPS)
-BUILTIN_ARITY = {"fresh": 0, "static_brand": 0, "sizeof": 0, "alloca": 0, "enum_variant": 1,
+BUILTIN_ARITY = {"fresh": 0, "static_brand": 0, "obligation": 0, "ownership": 0, "sizeof": 0, "alloca": 0, "enum_variant": 1,
                  "fence": 1, "load_volatile": 1, "store_volatile": 2, "trap": 0,
                  **{name: 1 for name in C.BIT_COUNTS}}
 
@@ -1514,6 +1514,11 @@ class Infer:
         if any(args for _, args in expr.callee.segments[:-1]):
             fail(f"type arguments belong on {name}, not a namespace", expr.pos)
         expected_types = 1 if name in ("alloca", "sizeof") else 0
+        # A marker's type may be written, `ownership[T]()`, where nothing else decides it.
+        if name in ("obligation", "ownership") and len(targs) > 1:
+            fail(f"{name} takes at most one type argument", expr.pos)
+        if name in ("obligation", "ownership") and len(targs) == 1:
+            expected_types = 1
         if len(targs) != expected_types:
             fail(f"{name} takes {counted(expected_types, 'type argument')}", expr.pos)
         expr.call = BuiltinCall(name)
@@ -1522,6 +1527,11 @@ class Infer:
                 return C.Exists(("x",), C.Brand(C.Skolem("x")))
             case "static_brand":
                 return C.Brand(C.Skolem("static"))
+            case "obligation" | "ownership":
+                inner = self.type(targs[0]) if targs else Meta()
+                if not targs:
+                    self.unwritten.append((inner, f"type argument T of {name}; write {name}[T]()", expr.pos))
+                return C.Obligation(inner) if name == "obligation" else C.Ownership(inner)
             case "trap":
                 return C.Never()
             case "enum_variant":

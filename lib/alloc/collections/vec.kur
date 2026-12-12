@@ -35,7 +35,9 @@
 // (grown or not) at once: the elements below `len` stay in it, and the
 // function goes on to track them (`pop` moves the last one out of the
 // adopted block). `dispose_with`, which `dispose` calls, moves every
-// element out and disposes of it before it releases.
+// element out and disposes of it before it releases. `OwnedVec!::from_vec`
+// releases to keep the block, with its `len` and `cap`, and `into_vec`
+// adopts it again over the same elements.
 //
 // `Vec!` is not `exposed`: a foreign module cannot build or destructure
 // it. A forged `Vec!` could pair an arbitrary `buf` with an arbitrary
@@ -50,6 +52,7 @@ use alloc::heap::{AllocError, HeapAllocator, Storage, abort};
 use alloc::heap::checked_add;
 use alloc::heap::checked_mul;
 use core::cap::Exclusive!;
+use core::marker::{Ownership, ownership};
 use core::mem::{Ref, sizeof};
 use core::ptr::offset;
 use core::option::{Option, Result};
@@ -496,47 +499,77 @@ impl Vec![T, 'k] {
 }
 
 // ------------------------------------------------------------ OwnedVec! --
-/// A `Vec!` packaged with its capability, for a vector kept across calls or
-/// in a loop variable without naming its brand. Each method opens the
-/// package, calls the `Vec!` method and repacks the result under whatever
-/// brand it returned, so a growing vector needs no `let exists`/`pack` at
-/// the call site. `inner` is the package itself: open it for the branded
-/// API, such as `get_ref` or `as_slice`, and pack it back afterwards.
+/// A vector that owns its storage outright, for one kept across calls, in a
+/// loop variable or in another value without naming a brand. Each method
+/// adopts the block as a `Vec!` under a fresh brand, calls the `Vec!` method
+/// and releases the block again, so a growing vector needs no
+/// `let exists`/`pack` at the call site. `into_vec` gives the branded `Vec!`
+/// for its own API, such as `get_ref` or `as_slice`, and `from_vec` takes it
+/// back.
+///
+/// It holds the block (`Uninit!`), not a `Vec!`, and carries an
+/// `Ownership[T]` rather than the `Allocation!`'s `Obligation[T]`
+/// (`core::marker`): it owns its elements, so a `T` may hold an
+/// `OwnedVec![T]`, as a tree's node holds its children.
 forall T.
-exposed struct OwnedVec! {
-    inner: exists 'k. (Exclusive!['k], Vec![T, 'k]),
+struct OwnedVec! {
+    block: Uninit!,
+    len: usize,
+    cap: usize,
+    owns: Ownership[T],
 }
 
-/// Frees the vector, disposing of every element first.
 forall T where Dispose[T -> ()], Sized[T].
 instance Dispose[OwnedVec![T] -> ()] {
     fn dispose(v: OwnedVec![T]) -> () {
-        let exists 'k. (tag, inner) = v.inner;
+        let exists 'k. (tag, inner) = v.into_vec();
         inner.dispose(tag)
     }
 }
 
 forall T where Sized[T].
 impl OwnedVec![T] {
+    /// Takes a branded vector over: the root goes with it, so whoever holds
+    /// the `OwnedVec!` holds everything that may end it.
+    fn from_vec(v: exists 'k. (Exclusive!['k], Vec![T, 'k])) -> OwnedVec![T] {
+        let exists 'k. (tag, v) = v;
+        let { alloc: a, buf: r, len: n, cap: c } = v;
+        // `release_storage`'s obligation: see "Releasing the block" in the
+        // header; the `OwnedVec!` keeps the block and `len`.
+        let block = unsafe a.release_storage(tag);
+        OwnedVec!.{ block, len: n, cap: c, owns: ownership() }
+    }
+
+    /// The vector as a `Vec!` under a fresh brand, with its root: for the
+    /// branded API. `from_vec` takes it back.
+    fn into_vec(self) -> exists 'k. (Exclusive!['k], Vec![T, 'k]) {
+        let { block, len: n, cap: c, owns: _ } = self;
+        // `adopt`'s obligation: see "Adopting the block" in the header; the
+        // block is the one `from_vec` released, with `cap` slots and the
+        // first `len` initialized.
+        let exists 'k. (a, tag, r) = unsafe Allocation!::adopt[T](block);
+        pack 'k. (tag, Vec!.{ alloc: a, buf: r, len: n, cap: c })
+    }
+
     /// An empty vector, aborting when allocation fails.
     fn new() -> OwnedVec![T] {
-        OwnedVec!.{ inner: Vec!::new[T]() }
+        OwnedVec!::from_vec(Vec!::new[T]())
     }
 
     /// An empty vector, or the allocation failure: `Vec!::try_new`'s vec,
     /// packaged.
     fn try_new() -> Result[OwnedVec![T], AllocError] {
         match Vec!::try_new[T]() {
-            Ok(inner) => Result::Ok.(OwnedVec!.{ inner }),
+            Ok(inner) => Result::Ok.(OwnedVec!::from_vec(inner)),
             Err(e) => Result::Err.(e),
         }
     }
 
     /// How many elements the vector holds.
     fn len(&mut self) -> usize {
-        let mut exists 'k. (tag, v) = self.inner;
+        let mut exists 'k. (tag, v) = self.into_vec();
         let n = &v.len();
-        self = OwnedVec!.{ inner: pack 'k. (tag, v) };
+        self = OwnedVec!::from_vec(pack 'k. (tag, v));
         n
     }
 
@@ -547,17 +580,17 @@ impl OwnedVec![T] {
 
     /// Adds `val` at the end.
     fn push(&mut self, val: T) {
-        let exists 'k. (tag, v) = self.inner;
+        let exists 'k. (tag, v) = self.into_vec();
         let exists '2. (tag, v) = v.push(tag, val);
-        self = OwnedVec!.{ inner: pack '2. (tag, v) };
+        self = OwnedVec!::from_vec(pack '2. (tag, v));
     }
 
     /// Removes the last element and hands it back, or `None` when there is
     /// none.
     fn pop(&mut self) -> Option[T] {
-        let exists 'k. (tag, v) = self.inner;
+        let exists 'k. (tag, v) = self.into_vec();
         let exists '2. (tag, v, popped) = v.pop(tag);
-        self = OwnedVec!.{ inner: pack '2. (tag, v) };
+        self = OwnedVec!::from_vec(pack '2. (tag, v));
         popped
     }
 
@@ -565,33 +598,33 @@ impl OwnedVec![T] {
     /// up; stops the program when `i` is past the length
     /// (`Vec!::insert`).
     fn insert(&mut self, i: usize, val: T) {
-        let exists 'k. (tag, v) = self.inner;
+        let exists 'k. (tag, v) = self.into_vec();
         let exists '2. (tag, v) = v.insert(tag, i, val);
-        self = OwnedVec!.{ inner: pack '2. (tag, v) };
+        self = OwnedVec!::from_vec(pack '2. (tag, v));
     }
 
     /// Takes the element at index `i` out, moving the ones after it one
     /// place down, or `None` when `i` is out of range (`Vec!::remove`).
     fn remove(&mut self, i: usize) -> Option[T] {
-        let exists 'k. (tag, v) = self.inner;
+        let exists 'k. (tag, v) = self.into_vec();
         let exists '2. (tag, v, removed) = v.remove(tag, i);
-        self = OwnedVec!.{ inner: pack '2. (tag, v) };
+        self = OwnedVec!::from_vec(pack '2. (tag, v));
         removed
     }
 
     /// Exchanges the elements at `i` and `j`; stops the program when either
     /// is out of range (`Vec!::swap`).
     fn swap(&mut self, i: usize, j: usize) {
-        let mut exists 'k. (tag, v) = self.inner;
+        let mut exists 'k. (tag, v) = self.into_vec();
         &mut v.swap(&mut tag, i, j);
-        self = OwnedVec!.{ inner: pack 'k. (tag, v) };
+        self = OwnedVec!::from_vec(pack 'k. (tag, v));
     }
 
     /// Reverses the order of the elements (`Vec!::reverse`).
     fn reverse(&mut self) {
-        let mut exists 'k. (tag, v) = self.inner;
+        let mut exists 'k. (tag, v) = self.into_vec();
         &mut v.reverse(&mut tag);
-        self = OwnedVec!.{ inner: pack 'k. (tag, v) };
+        self = OwnedVec!::from_vec(pack 'k. (tag, v));
     }
 
     /// Calls `f` on element `i` where it lives: `f` gets it through `&mut`,
@@ -599,7 +632,7 @@ impl OwnedVec![T] {
     /// which case `f` is dropped uncalled, so what it captures must be `Copy`.
     forall Ret, Env where Copy[Env].
     fn update(&mut self, i: usize, f: closure[Env](&mut _: T) -> Ret) -> Option[Ret] {
-        let mut exists 'k. (tag, v) = self.inner;
+        let mut exists 'k. (tag, v) = self.into_vec();
         let slot = &mut v.get_ref(&mut tag, i);
         let (tag, result) = match slot {
             Some(r) => {
@@ -608,7 +641,7 @@ impl OwnedVec![T] {
             },
             None => (tag, Option::None),
         };
-        self = OwnedVec!.{ inner: pack 'k. (tag, v) };
+        self = OwnedVec!::from_vec(pack 'k. (tag, v));
         result
     }
 
@@ -617,7 +650,7 @@ impl OwnedVec![T] {
     /// cannot capture. Bundle several into one struct.
     forall C, Ret, Env where Copy[Env].
     fn update_in(&mut self, i: usize, &mut cx: C, f: closure[Env](&mut _: T, &mut _: C) -> Ret) -> Option[Ret] {
-        let mut exists 'k. (tag, v) = self.inner;
+        let mut exists 'k. (tag, v) = self.into_vec();
         let slot = &mut v.get_ref(&mut tag, i);
         let (tag, result) = match slot {
             Some(r) => {
@@ -626,7 +659,7 @@ impl OwnedVec![T] {
             },
             None => (tag, Option::None),
         };
-        self = OwnedVec!.{ inner: pack 'k. (tag, v) };
+        self = OwnedVec!::from_vec(pack 'k. (tag, v));
         result
     }
 
@@ -634,15 +667,15 @@ impl OwnedVec![T] {
     /// earlier one. Not stable; any `T`.
     forall Env where Copy[Env].
     fn sort_unstable_by(&mut self, cmp: closure[Env](&_: T, &_: T) -> Order) {
-        let mut exists 'k. (tag, v) = self.inner;
+        let mut exists 'k. (tag, v) = self.into_vec();
         &mut v.sort_unstable_by(&mut tag, cmp);
-        self = OwnedVec!.{ inner: pack 'k. (tag, v) };
+        self = OwnedVec!::from_vec(pack 'k. (tag, v));
     }
 
     /// Frees the vector, handing each element to `f` first: for elements
     /// that have no `Dispose` to `()` (`Vec!::dispose_with`).
     fn dispose_with(self, f: fn(T) -> ()) -> () {
-        let exists 'k. (tag, v) = self.inner;
+        let exists 'k. (tag, v) = self.into_vec();
         v.dispose_with(tag, f)
     }
 }
@@ -651,9 +684,9 @@ forall T where Ord[T, T, ()], Sized[T].
 impl OwnedVec![T] {
     /// Sorts the elements in ascending `Ord` order. Not stable; any `T`.
     fn sort_unstable(&mut self) {
-        let mut exists 'k. (tag, v) = self.inner;
+        let mut exists 'k. (tag, v) = self.into_vec();
         &mut v.sort_unstable(&mut tag);
-        self = OwnedVec!.{ inner: pack 'k. (tag, v) };
+        self = OwnedVec!::from_vec(pack 'k. (tag, v));
     }
 }
 
@@ -661,9 +694,9 @@ forall T where Copy[T], Ord[T, T, ()], Sized[T].
 impl OwnedVec![T] {
     /// Sorts the elements in ascending `Ord` order, stably.
     fn sort(&mut self) {
-        let mut exists 'k. (tag, v) = self.inner;
+        let mut exists 'k. (tag, v) = self.into_vec();
         &mut v.sort(&mut tag);
-        self = OwnedVec!.{ inner: pack 'k. (tag, v) };
+        self = OwnedVec!::from_vec(pack 'k. (tag, v));
     }
 }
 
@@ -671,7 +704,7 @@ forall T where Copy[T], Sized[T].
 impl OwnedVec![T] {
     /// A copy of element `i`, or `None` when it is out of range.
     fn get(&mut self, i: usize) -> Option[T] {
-        let mut exists 'k. (tag, v) = self.inner;
+        let mut exists 'k. (tag, v) = self.into_vec();
         let slot = &mut v.get_ref(&mut tag, i);
         let (tag, value) = match slot {
             Some(r) => {
@@ -680,7 +713,7 @@ impl OwnedVec![T] {
             },
             None => (tag, Option::None),
         };
-        self = OwnedVec!.{ inner: pack 'k. (tag, v) };
+        self = OwnedVec!::from_vec(pack 'k. (tag, v));
         value
     }
 
@@ -707,7 +740,7 @@ impl OwnedVec![T] {
     /// Puts `value` at `i`, dropping the element there; stops the program
     /// when `i` is out of range.
     fn set(&mut self, i: usize, value: T) {
-        let mut exists 'k. (tag, v) = self.inner;
+        let mut exists 'k. (tag, v) = self.into_vec();
         let slot = &mut v.get_ref(&mut tag, i);
         let tag = match slot {
             Some(r) => {
@@ -716,7 +749,7 @@ impl OwnedVec![T] {
             },
             None => trap(),
         };
-        self = OwnedVec!.{ inner: pack 'k. (tag, v) };
+        self = OwnedVec!::from_vec(pack 'k. (tag, v));
     }
 }
 
@@ -761,9 +794,9 @@ impl OwnedVec![T] {
     /// comparison (`Vec!::sort_by`).
     forall C, Env where Copy[Env].
     fn sort_by(&mut self, &cx: C, cmp: closure[Env](&_: C, T, T) -> Order) {
-        let mut exists 'k. (tag, v) = self.inner;
+        let mut exists 'k. (tag, v) = self.into_vec();
         &mut v.sort_by(&mut tag, &cx, cmp);
-        self = OwnedVec!.{ inner: pack 'k. (tag, v) };
+        self = OwnedVec!::from_vec(pack 'k. (tag, v));
     }
 }
 
