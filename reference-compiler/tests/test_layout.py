@@ -183,6 +183,67 @@ class LayoutTests(unittest.TestCase):
                     signatures(resolve(root / "p"))
 
 
+class OwnershipCycleTests(unittest.TestCase):
+    """No type holds an obligation for itself: one that reaches itself through an `Obligation` is rejected,
+    one that reaches itself through `Ownership` alone is a tree (`layout.check_cycles`)."""
+
+    # An owner and an obligation of the heap's shape: a pointer, beside the marker for what it points to.
+    HEAP = """(type Box (forall (T) () (struct (ptr (ptr T)) (owns (ownership T)))))
+              (type Debt (forall (T) () (struct (ptr (ptr T)) (owes (obligation T)))))
+              (type Option (forall (T) () (enum (Some T) (None (tuple)))))
+"""
+
+    def rejects(self, source, message):
+        with self.assertRaisesRegex(KursError, message):
+            check_program(parse_program(self.HEAP + source))
+
+    def accepts(self, source):
+        check_program(parse_program(self.HEAP + source))
+
+    def test_an_obligation_for_a_type_cannot_be_stored_inside_it(self):
+        for source in ("(type Leak (struct (debt (Option (Debt Leak)))))",
+                       "(type Leak (struct (debt (Option (exists ($r) (tuple (Debt Leak) (brand $r)))))))",
+                       "(type Leak (struct (debt (Option (obligation Leak)))))"):
+            with self.subTest(source=source):
+                self.rejects(source, "^\\(Debt Leak\\)|^\\(obligation Leak\\)|cannot be stored inside Leak; "
+                                     "break the cycle")
+
+    def test_the_cycle_may_pass_through_owners_and_other_types(self):
+        for source in (
+                # Leak's block owns a W block, which holds the obligation for Leak's.
+                "(type W (struct (debt (Option (Debt Leak))))) (type Leak (struct (w (Option (Box W)))))",
+                # Each holds the obligation for the other.
+                "(type A (struct (b (Option (Debt B))))) (type B (struct (a (Option (Debt A)))))",
+                # A generic holder hides it until its argument is substituted.
+                "(type Hold (forall (T) () (struct (x T)))) (type Leak (struct (h (Hold (Option (Debt Leak))))))",
+                # An obligation for a pair still owes each half.
+                "(type Map (forall (K V) () (struct (owes (obligation (tuple K V))))))"
+                " (type Leak (struct (m (Option (Map u32 Leak)))))"):
+            with self.subTest(source=source):
+                self.rejects(source, "cannot be stored inside [AW]|cannot be stored inside Leak")
+
+    def test_ownership_alone_is_a_tree(self):
+        for source in ("(type Node (struct (value u32) (next (Option (Box Node)))))",
+                       "(type Json (enum (Num u32) (List (Box Json))))",
+                       "(type A (struct (b (Option (Box B))))) (type B (struct (a (Option (Box A)))))",
+                       # An obligation for something else is no cycle.
+                       "(type Node (struct (debt (Option (Debt u32))) (next (Option (Box Node)))))"):
+            with self.subTest(source=source):
+                self.accepts(source)
+
+    def test_a_pointer_hides_what_it_points_to(self):
+        # The check sees only the markers: a holder behind a pointer must carry one (`core::marker`).
+        self.accepts("(type Raw (forall (T) () (struct (ptr (ptr T))))) (type Leak (struct (r (Raw (Debt Leak)))))")
+
+    def test_markers_have_no_bytes_and_are_copy(self):
+        types = Types(parse_program(self.HEAP))
+        for written in ("(obligation u64)", "(ownership (array u64 4))"):
+            with self.subTest(type=written):
+                ty = parse_type(read(written)[0])
+                self.assertEqual(types.layout(ty), (0, 1))
+                self.assertTrue(types.is_copy(ty))
+
+
 class SizeLimitTests(unittest.TestCase):
     """Every formed type is smaller than the 64-bit address space, 2^64 bytes, as the
     backend lays it out: zero-size parts erased, C's padding, a `uint32_t` tag beside a union."""

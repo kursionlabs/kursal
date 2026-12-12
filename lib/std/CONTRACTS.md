@@ -70,26 +70,69 @@ into a lock or a collection, or through a raw pointer, as a call that takes
 it does. So linearity promises that nothing is used twice and nothing is
 dropped where the code stands, not that every resource is eventually ended.
 
-A linear value stored where nothing reaches it again is **parked**, and
-parking counts as divergence, as `trap`, `exit` and a loop that never ends
-do: what it holds is never released. A safe program can park a value. It can
-give up a domain's root (`Dispose` of a `Tag!['k, 'k]` is safe), and it can
-store an owner in memory that owner frees: an `Allocation!` in its own
-block, a `std::sync::Guarded!` in its own lock's cell, a `Vec!` among its own
-elements. That needs a value type with room for an owner of any brand
-(`Option[exists 'r. Allocation![T, 'r]]`), since a value's type is fixed
-before its block's brand exists. What comes back out of that slot may hold
-an owner nobody holds the root of, and its branch is satisfied only in a
-program with recursion or a call that never returns (`trap`, `exit`, an
-extern declared `-> !`). A loop is no escape: the checker counts a loop as
-one that may end, so what it carries is still owed after it. The branch
-itself may never run, so with recursion every function involved can still
-return.
+A linear value stored where nothing reaches it again is **parked**: what it
+holds is never released. An obligation, such as an `Allocation!` (the duty
+to free a block), is ended only with what it is owed for, and only by a
+frame that holds it. So it can be parked only inside what it is owed for:
+an `Allocation!` in its own block, a `std::sync::Guarded!` in its own lock's
+cell, a `Vec!` among its own elements, or the same through other types
+(`Leak!`'s block owning a `W!` block that holds the obligation for
+`Leak!`'s). The ownership-cycle check rejects each of these as a type
+(section 0.5): no type holds, by value or through what it owns, an
+obligation for itself. What every obligation is held in then ends in a
+frame, and a frame consumes every linear value it holds before it returns,
+so **parking is divergence**: a program that parks an obligation never
+returns from the frame that holds it, as with `trap`, `exit` and a loop
+that never ends.
+
+That holds on four conditions:
+
+- every library type that owns or owes a value behind a pointer carries the
+  marker for it (section 0.5), since the check does not look through a
+  pointer;
+- no safe function hands out a capability to write a `'static` domain, which
+  would be memory that outlives every frame (`static_brand` is `unsafe`);
+- a value handed to the host (an `extern` that takes an owner) is outside
+  it;
+- it holds per thread: a thread can return while an obligation of its own
+  sits in memory another thread holds.
+
+A program can still give up a domain's root (`Dispose` of a `Tag!['k, 'k]`
+is safe), which leaves the obligation for its block unendable: the frame
+holding it can then only diverge.
 
 Parking is a leak, never an early release: nothing a parked value owns is
 freed, and nothing is reached without the capability it needs. Every
 guarantee in this document that a value "comes back", "reaches a `join`" or
-"is disposed" holds unless the program parks it.
+"is disposed" holds unless the program diverges.
+
+### 0.5 Markers: what a type owns and what it owes
+
+`core::marker` has two zero-size, `Copy` types that tell the
+ownership-cycle check what a value does with a `T` held elsewhere:
+`Ownership[T]` (it owns one) and `Obligation[T]` (it is an obligation for
+one, ended with it). The check follows components, package bodies and the
+`T` of either marker, never a pointer, and rejects a type that reaches
+itself through an `Obligation`; one that reaches itself through `Ownership`
+alone is a tree. A type that owns or owes a value behind a pointer must
+carry the marker for it: one left out is a cycle the check cannot see.
+std's holders:
+
+| Type | Module | Marker |
+|---|---|---|
+| `Owned![T]` | `alloc::owned` | `Ownership[T]`: the heap `T` |
+| `Allocation![T,'r]` | `alloc::owned` | `Obligation[T]`: the block to free |
+| `Array![T]` | `core::array` | `Ownership[T]`: the initialized elements |
+| `Vec![T,'k]` | `alloc::collections::vec` | its `Allocation![T,'k]` |
+| `OwnedVec![T]` | `alloc::collections::vec` | `Ownership[T]`: holds the block and its root's place, not a `Vec!`, so a `T` may hold one |
+| `HashMap![K,V,'k]` | `alloc::collections::hashmap` | `Obligation[(K, V)]`: its `Allocation!` is over the bucket array, whose entries hold the keys and values behind pointers |
+| `OwnedMap![K,V]`, `Drain![K,V,'k]` | `alloc::collections::hashmap` | `Ownership[(K, V)]`: each holds the map's storage with its root |
+| `Guarded!['m, V]` | `std::sync` | `Obligation[V]`: the value in the lock, owed back |
+| `Thread![Ret]` | `std::thread` | `Ownership[Ret]`: the result `join` hands back |
+
+The arena's types (`Arena!`, `ArenaVec`, `ArenaMap`, `List`) hold only
+`Copy` values, which owe nothing, and `Ref`, `Slice`, `Str` and `Mutex`
+own nothing.
 
 ## 1. Class A: brand-to-authority constructors (empty)
 
@@ -680,7 +723,9 @@ Types whose hidden representation protects authority or bounds:
 | `CStr` | `core::cstr` | a live NUL-terminated string, built only by unsafe adoption or `Args::get`; so `len` and `bytes`, which read it as a `'static` view, are safe |
 | `Array![T]` | `core::array` | storage with exactly `len` initialized elements |
 | `Vec![T,'k]` | `alloc::collections::vec` | a pointer with a `len`/`cap` the module maintains; a forged one is indexed and freed through |
+| `OwnedVec![T]` | `alloc::collections::vec` | a `Vec!`'s block, `len` and `cap`, released with its root (`from_vec`) and adopted again under a fresh brand (`into_vec`); a forged one is indexed and freed through |
 | `HashMap![K,V,'k]`, `Entry[K,V]` | `alloc::collections::hashmap` | `buckets` matches `bucket_count`; entries are the chain nodes `free_one`/`dispose_chain` free |
+| `OwnedMap![K,V]` | `alloc::collections::hashmap` | a `HashMap!`'s bucket array and counts, released with its root (`from_map`) and adopted again (`into_map`); a forged one walks and frees arbitrary chains |
 | `Drain!` | `alloc::collections::hashmap` | a map being taken apart; holds the map's capability so nothing else touches the entries meanwhile |
 | `ArenaVec[T,'k]`, `Header` | `alloc::collections::arena_vec` | a header naming segments of the sizes `locate_segment` computes, with `len` within them; a forged one is read and written through |
 | `ArenaMap[K,V,'k]`, `ArenaSet[K,'k]`, `MapState`, `Entry` | `alloc::collections::arena_map` | slots that index live entries; a forged map probes out of range, which `trap` stops |
@@ -717,9 +762,7 @@ that restricting a type costs nothing: it only sees the code it is run on.
   itself, an `i32`). Any number is a valid one, so building one grants
   nothing.
 - **Values that hold only what their builder already had:**
-  `alloc::collections::hashmap::OwnedMap!` and
-  `alloc::collections::vec::OwnedVec!` (a map or vector packed with its
-  capability), the iterators `core::slice::SliceIter!`,
+  the iterators `core::slice::SliceIter!`,
   `alloc::collections::list::ListIter!`, `alloc::collections::vec::VecIter!`
   and `OwnedVecIter!` (a view or collection with the capability that reads
   it),

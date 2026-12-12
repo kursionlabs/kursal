@@ -1149,6 +1149,71 @@ use std::fmt::Write;
                 }
             }''', preexec=ignore_sigchld)
 
+    # ------------------------------------------------------------ core::marker --
+
+    def test_no_obligation_is_stored_inside_what_it_is_owed_for(self):
+        # Each would park an obligation where nothing can reach it to end it (`core::marker`). The first is
+        # a box holding the obligation for its own block; the rest hide the same cycle in std's holders.
+        for source, message in (
+            ("use std::owned::Allocation!;\nuse std::option::Option;\n"
+             "struct Leak! { a: Option[exists 'r. Allocation![Leak!, 'r]] }\n",
+             "lib.kur:3:8: .*Allocation!\\[Leak!, 'r\\] cannot be stored inside Leak!; break the cycle$"),
+            ("use std::owned::{Allocation!, Owned!};\nuse std::option::Option;\n"
+             "struct W! { a: Option[exists 'r. Allocation![Leak!, 'r]] }\n"
+             "struct Leak! { w: Option[Owned![W!]] }\n",
+             "lib.kur:3:8: .*Allocation!\\[Leak!, 'r\\] cannot be stored inside W!; break the cycle$"),
+            ("use std::collections::vec::Vec!;\nuse std::option::Option;\n"
+             "struct Leak! { v: Option[exists 'k. Vec![Leak!, 'k]] }\n",
+             "lib.kur:3:8: .*Allocation!\\[Leak!, 'k\\] cannot be stored inside Leak!; break the cycle$"),
+            ("use std::collections::hashmap::HashMap!;\nuse std::option::Option;\n"
+             "struct Leak! { m: Option[exists 'k. HashMap![u32, Leak!, 'k]] }\n",
+             "lib.kur:3:8: .*HashMap!\\[u32, Leak!, 'k\\] cannot be stored inside Leak!; break the cycle$"),
+            ("use std::sync::Guarded!;\nuse std::option::Option;\n"
+             "struct Knot! { g: Option[exists 'm. Guarded!['m, Knot!]] }\n",
+             "lib.kur:3:8: .*Guarded!\\['m, Knot!\\] cannot be stored inside Knot!; break the cycle$"),
+        ):
+            with self.subTest(source=source):
+                self.reject(source + "fn main() -> i32 { 0 }\n", message)
+
+    def test_an_owner_may_hold_its_own_type(self):
+        # A tree: each node owns its children, and nothing it holds is owed for it.
+        self.expect("""
+            use std::collections::vec::OwnedVec!;
+            use std::collections::hashmap::OwnedMap!;
+            use std::owned::Owned!;
+            use std::option::Option;
+            struct Tree! { value: u32, kids: OwnedVec![Tree!] }
+            struct Dir! { size: u32, subdirs: OwnedMap![u32, Dir!] }
+            struct Node! { value: u32, next: Option[Owned![Node!]] }
+            fn sum(t: Tree!) -> u32 {
+                let { value, kids } = t;
+                let mut kids = kids;
+                let mut total = value;
+                while &mut kids.len() > 0usize {
+                    match &mut kids.pop() { Option::Some(k) => { total = total + sum(k); }, Option::None => () }
+                }
+                kids.dispose_with(drop_tree);
+                total
+            }
+            fn drop_tree(t: Tree!) -> () { let n = sum(t); }
+            fn length(n: Node!) -> u32 {
+                let { value, next } = n;
+                match next { Option::Some(b) => 1u32 + length(b.into_value()), Option::None => 1u32 }
+            }
+            fn main() -> i32 {
+                let leaf = Tree!.{ value: 4u32, kids: OwnedVec!::new() };
+                let mut grand = OwnedVec!::new[Tree!]();
+                &mut grand.push(leaf);
+                let mut kids = OwnedVec!::new[Tree!]();
+                &mut kids.push(Tree!.{ value: 2u32, kids: OwnedVec!::new() });
+                &mut kids.push(Tree!.{ value: 3u32, kids: grand });
+                let total = sum(Tree!.{ value: 1u32, kids });
+                let tail = Node!.{ value: 2u32, next: Option::None };
+                let list = Node!.{ value: 1u32, next: Option::Some.(Owned!::new(tail)) };
+                (total + length(list)) as i32
+            }
+        """, status=12)
+
     def test_text_is_read_while_the_context_holds_its_token(self):
         # A `Read` context may hold its token only while `read` runs, here keeping it in a mutex the
         # rest of the time. `view` reads, and runs its closure, inside `read`: the token is out of the
