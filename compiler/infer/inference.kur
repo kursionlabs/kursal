@@ -472,6 +472,8 @@ fn settled(&cx: Domain!['k], ty: Type['k]) -> bool {
         Meta(_m) => false,
         Ptr(inner) => settled(&cx, inner.copy(&cx)),
         NonNull(inner) => settled(&cx, inner.copy(&cx)),
+        Obligation(inner) => settled(&cx, inner.copy(&cx)),
+        Ownership(inner) => settled(&cx, inner.copy(&cx)),
         Brand(inner) => settled(&cx, inner.copy(&cx)),
         Array(elem, _n) => settled(&cx, elem.copy(&cx)),
         Tuple(elems) => all_settled(&cx, elems),
@@ -562,7 +564,8 @@ fn pointer_result(&cx: Domain!['k], name: Str['k]) -> u8 {
 // A builtin's number of value arguments, or none for an unknown builtin.
 forall 'k.
 fn builtin_arity(&cx: Domain!['k], name: Str['k]) -> Option[usize] {
-    if name.is(&cx, "fresh") || name.is(&cx, "static_brand") || name.is(&cx, "sizeof") || name.is(&cx, "alloca") || name.is(&cx, "trap") {
+    if name.is(&cx, "fresh") || name.is(&cx, "static_brand") || name.is(&cx, "obligation") || name.is(&cx, "ownership")
+        || name.is(&cx, "sizeof") || name.is(&cx, "alloca") || name.is(&cx, "trap") {
         Option::Some.(0usize)
     } else if name.is(&cx, "enum_variant") || name.is(&cx, "fence") || name.is(&cx, "load_volatile") || C::is_bit_count(&cx, name) {
         Option::Some.(1usize)
@@ -3641,7 +3644,12 @@ impl Body['k] {
             }
             i = i + 1usize;
         }
-        let expected = if name.is(&cx, "alloca") || name.is(&cx, "sizeof") { 1usize } else { 0usize };
+        let marker = name.is(&cx, "obligation") || name.is(&cx, "ownership");
+        // A marker's type may be written, `ownership[T]()`, where nothing else decides it.
+        if marker && targs.len(&cx) > 1usize {
+            self.fail(&cx, Buffer!::new().write(&cx, name).put(" takes at most one type argument"), c.pos);
+        }
+        let expected = if name.is(&cx, "alloca") || name.is(&cx, "sizeof") || marker && targs.len(&cx) == 1usize { 1usize } else { 0usize };
         if targs.len(&cx) != expected {
             self.fail(&cx, Buffer!::new().write(&cx, name).put(" takes ").put(counted(expected, "type argument")), c.pos);
         }
@@ -3652,6 +3660,15 @@ impl Body['k] {
             Type::Brand.(ref_in(&mut cx, Type::Skolem.(Str::from_static(&cx, "static"))))
         } else if name.is(&cx, "trap") {
             Type::Never
+        } else if marker {
+            let inner = if targs.is_empty(&cx) {
+                let meta = new_meta(&mut cx);
+                self.unwritten.push(&mut cx, (meta, Buffer!::new().put("type argument T of ").write(&cx, name).put("; write ").write(&cx, name).put("[T]()").save(&mut cx), c.pos));
+                meta
+            } else {
+                self.core_type(&mut cx, targs.at(&cx, 0usize))
+            };
+            if name.is(&cx, "obligation") { Type::Obligation.(ref_in(&mut cx, inner)) } else { Type::Ownership.(ref_in(&mut cx, inner)) }
         } else if name.is(&cx, "enum_variant") {
             let arg = c.args.at(&cx, 0usize);
             let arg_pos = S::expr_pos(arg);

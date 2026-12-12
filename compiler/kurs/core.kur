@@ -141,6 +141,13 @@ exposed enum Type {
     // `non_null T`: a pointer like `*T` that is never null. Its all-zero value is no value of the
     // type, the niche an enum's layout may use (`types::ops::Types::niche`).
     NonNull(Ref[Type['k], 'k]),
+    // `obligation T`: no bytes and Copy; marks a value that is an obligation for a `T` held elsewhere
+    // (`Allocation!`'s, to free its block). The ownership-cycle check (`types::layout::check_cycles`)
+    // rejects a `T` that holds one: stored there, nothing could end it.
+    Obligation(Ref[Type['k], 'k]),
+    // `ownership T`: no bytes and Copy; marks a value that owns a `T` held elsewhere (`Owned!`'s heap
+    // block). The ownership-cycle check follows it to the `T`.
+    Ownership(Ref[Type['k], 'k]),
     // A brand variable or identity; of kind Brand, never a value type.
     Skolem(Str['k]),
     // `brand $k`, the Copy witness type of brand `$k`: a Skolem in checked IR; inference may
@@ -383,6 +390,14 @@ fn same(&cx: Domain!['k], a: Type['k], b: Type['k]) -> bool {
             NonNull(y) => same_ref(&cx, x, y),
             _ => false,
         },
+        Obligation(x) => match b {
+            Obligation(y) => same_ref(&cx, x, y),
+            _ => false,
+        },
+        Ownership(x) => match b {
+            Ownership(y) => same_ref(&cx, x, y),
+            _ => false,
+        },
         Skolem(x) => match b {
             Skolem(y) => x.eq(&cx, y),
             _ => false,
@@ -454,6 +469,8 @@ fn hash(&cx: Domain!['k], t: Type['k], state: HashState) -> HashState {
         Fn(x) => hash(&cx, x.ret.copy(&cx), hash_types(&cx, state.write_u64(13u64), x.params)),
         Meta(x) => state.write_u64(15u64).write_u64(x.id() as u64),
         NonNull(x) => hash(&cx, x.copy(&cx), state.write_u64(16u64)),
+        Obligation(x) => hash(&cx, x.copy(&cx), state.write_u64(17u64)),
+        Ownership(x) => hash(&cx, x.copy(&cx), state.write_u64(18u64)),
     }
 }
 
