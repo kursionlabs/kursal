@@ -27,7 +27,7 @@ use package::kurs::core::{Block, Data, Edge, Extern, FnType, Fun, Inline, Instan
 use package::kurs::core as C;
 use package::infer::inference::{Callee, Capture, Results, infer, pointer_params};
 use package::types::literals::valid_literal;
-use package::lower::placeflow::{PlaceFlow, lends};
+use package::lower::placeflow::{PlaceFlow, lends, place_name};
 use package::lower::promote::promote_locals;
 use package::resolve::resolver::{NameRef, Named, Resolver, listed};
 use package::kurs::sexpr::{Form, FormKind};
@@ -564,8 +564,9 @@ exposed enum ArmBody {
     Constant(Str['k]),
     // a constant the C compiler folds
     Folded(ConstValue['k]),
-    // a match arm, its block, and the place a lent match switches on
-    Case(S::Arm['k], BlockB['k], Option[Str['k]]),
+    // a match arm, its block, the place a lent match switches on, and where the match is when it lends
+    // that place shared (`match &`)
+    Case(S::Arm['k], BlockB['k], Option[Str['k]], Option[Str['k]]),
 }
 
 // An instruction to emit: its operation, result type and arguments; the node it comes from, whose
@@ -754,6 +755,8 @@ exposed struct FnLower {
     brand_map: Ref[ArenaMap[Str['k], Type['k], 'k], 'k],
     unsafe_nodes: ArenaSet[u32, 'k],
     lend_frames: ArenaVec[ArenaVec[Str['k], 'k], 'k],
+    // the places a `match &` lends shared while its arms run, each with where that match is
+    shared_matches: ArenaVec[(Str['k], Str['k]), 'k],
     pending_operands: ArenaVec[OperandValue['k], 'k],
     n: Ref[u64, 'k],
     at: Ref[Pos, 'k],
@@ -779,7 +782,7 @@ impl FnLower['k] {
             lowering, sig: ref_in(&mut cx, sig), name, home, node_pos, mode: ref_in(&mut cx, mode), kinds, copies: ArenaMap::new(&mut cx), blocks: ArenaVec::new(&mut cx), cur: ref_in(&mut cx, Option::None), vty: ValueTypes::new(&mut cx),
             bindings: ArenaMap::new(&mut cx), locals: ArenaVec::new(&mut cx), open_brands: ref_in(&mut cx, ArenaVec::new(&mut cx)), brand_map: ref_in(&mut cx, ArenaMap::new(&mut cx)),
             definitions: ArenaMap::new(&mut cx), inputs: ArenaMap::new(&mut cx), pending_inputs: ArenaVec::new(&mut cx),
-            unsafe_nodes: ArenaSet::new(&mut cx), lend_frames: ArenaVec::new(&mut cx), pending_operands: ArenaVec::new(&mut cx),
+            unsafe_nodes: ArenaSet::new(&mut cx), lend_frames: ArenaVec::new(&mut cx), shared_matches: ArenaVec::new(&mut cx), pending_operands: ArenaVec::new(&mut cx),
             n: ref_in(&mut cx, 0u64), at: ref_in(&mut cx, no_pos()),
             sites: ArenaMap::new(&mut cx),
         }
@@ -921,6 +924,13 @@ impl FnLower['k] {
                 },
                 None => (),
             };
+        }
+        if self.shared_matches.len(&cx) > 0usize {
+            if o.name.is(&cx, "load") && !self.copy(&mut cx, o.rty) {
+                self.unshared(&mut cx, o.args.at(&cx, 0usize), "moved out of", pos);
+            } else if o.name.is(&cx, "store") {
+                self.unshared(&mut cx, o.args.at(&cx, 0usize), "assigned", pos);
+            }
         }
         let name = self.fresh_value(&mut cx, "%v", o.rty);
         if o.name.is(&cx, "call") || o.name.is(&cx, "trait_call") {
@@ -1093,6 +1103,9 @@ impl FnLower['k] {
             names.push(&mut cx, name);
             out.push(&mut cx, C::Binding.{ name, ty });
             i = i + 1usize;
+        }
+        if value.starts_with(&cx, Str::from_static(&cx, "&")) && !self.copy(&mut cx, ty) {
+            self.unshared(&mut cx, value, "moved out of", self.at.copy(&cx));
         }
         self.current(&cx).instrs.push(&mut cx, Instr.{ lhs: names, op: Str::from_static(&cx, "destruct"), args: ArenaVec::one(&mut cx, value), ty: Option::Some.(ty), tys: ArenaVec::new(&mut cx),
             lit: Option::None, is_unsafe: false, binders: ArenaVec::new(&mut cx), pos: self.at.copy(&cx) });
@@ -1409,7 +1422,7 @@ impl FnLower['k] {
             Unit => Option::Some.(self.unit(&mut cx)),
             Constant(lit) => Option::Some.(self.constant(&mut cx, C::bool_type(&cx), lit)),
             Folded(value) => Option::Some.(self.constant_value(&mut cx, value)),
-            Case(arm, block, place) => {
+            Case(arm, block, place, shared_at) => {
                 let case = arm.cases.at(&cx, 0usize);
                 let variant = match case.kind {
                     Variant => case.binders.is_some(),
@@ -1423,15 +1436,40 @@ impl FnLower['k] {
                     };
                     self.bind_payload(&mut cx, case, payload, place.is_some());
                 }
+                // The arms of a `match &` only read the place it lends (`unshared`).
+                let shared = match place {
+                    Some(p) => match shared_at {
+                        Some(at) => { self.shared_matches.push(&mut cx, (p, at)); true },
+                        None => false,
+                    },
+                    None => false,
+                };
                 let saved = self.save_scope(&mut cx);
                 let v = self.expr(&mut cx, arm.body);
                 self.restore_scope(&mut cx, saved);
+                if shared {
+                    let top = self.shared_matches.pop(&mut cx);
+                }
                 v
             },
         }
     }
 
     // `line:col` of the current position.
+    // `path` is not moved out of, assigned or lent `&mut` while a `match &` lends an overlapping place
+    // shared: its arms only read the scrutinee, as a function only reads a place parameter lent `&`.
+    fn unshared(self, &mut cx: Domain!['k], path: Str['k], what: Str['static], pos: Pos) {
+        let mut i = 0usize;
+        while i < self.shared_matches.len(&cx) {
+            let (lent, at) = self.shared_matches.at(&cx, i);
+            if overlap(&cx, path, lent) {
+                let name = place_name(&mut cx, lent);
+                self.fail(&cx, f"'{name}' is lent shared (&) by the match at {at} and cannot be {what}".write(&cx, Buffer!::new()), pos);
+            }
+            i = i + 1usize;
+        }
+    }
+
     fn here(self, &mut cx: Domain!['k]) -> Str['k] {
         let at = self.at.copy(&cx);
         f"{at.line}:{at.col}".write(&cx, Buffer!::new()).save(&mut cx)
@@ -2390,7 +2428,12 @@ impl FnLower['k] {
         match receiver {
             Some(r) => if !r.lend.is_empty() {
                 match self.place_path(&mut cx, r.value) {
-                    Some(path) => items.push(&mut cx, Item::Path.(path)),
+                    Some(path) => {
+                        if r.lend.is(&cx, "&mut") {
+                            self.unshared(&mut cx, path, "lent &mut", c.pos);
+                        }
+                        items.push(&mut cx, Item::Path.(path));
+                    },
                     None => self.fails(&cx, "a lent receiver is not a place", c.pos),
                 };
             } else {
@@ -2538,7 +2581,12 @@ impl FnLower['k] {
                     _ => (),
                 };
                 match self.place_path(&mut cx, target) {
-                    Some(path) => return Option::Some.(path),
+                    Some(path) => {
+                        if u.op.is(&cx, "&mut") {
+                            self.unshared(&mut cx, path, "lent &mut", expr_pos(arg));
+                        }
+                        return Option::Some.(path);
+                    },
                     None => (),
                 };
             },
@@ -2732,14 +2780,17 @@ impl FnLower['k] {
     }
 
     fn expr_for(self, &mut cx: Domain!['k], f: S::For['k]) -> Option[Str['k]] {
-        let path = match f.iterator.copy(&cx) {
-            Unary(u) => self.place_path(&mut cx, u.operand.copy(&cx)),
-            _ => Option::None,
+        let (path, exclusive) = match f.iterator.copy(&cx) {
+            Unary(u) => (self.place_path(&mut cx, u.operand.copy(&cx)), u.op.is(&cx, "&mut")),
+            _ => (Option::None, false),
         };
         let path = match path {
             Some(p) => p,
             None => self.fails(&cx, "a for loop's iterator is not a place", f.pos),
         };
+        if exclusive {
+            self.unshared(&mut cx, path, "lent &mut", f.pos);
+        }
         let call = self.results(&cx).next_calls.at(&cx, f.id);
         let iterator_ty = self.substitute_type(&mut cx, call.targs.at(&cx, 0usize));
         let item = self.substitute_type(&mut cx, call.targs.at(&cx, 1usize));
@@ -3005,6 +3056,20 @@ impl FnLower['k] {
         if lent && place.is_none() {
             self.fails(&cx, "match & needs a place", m.pos);
         }
+        let shared = if lent {
+            match m.scrutinee.copy(&cx) {
+                Unary(u) => u.op.is(&cx, "&"),
+                _ => false,
+            }
+        } else {
+            false
+        };
+        match place {
+            Some(p) => if !shared { self.unshared(&mut cx, p, "lent &mut", m.pos); },
+            None => (),
+        };
+        // where a `match &` is, for the message of what its arms may not do (`unshared`)
+        let at = if shared { Option::Some.(f"{m.pos.line}:{m.pos.col}".write(&cx, Buffer!::new()).save(&mut cx)) } else { Option::None };
         let s = match place {
             Some(p) => p,
             None => match self.expr(&mut cx, m.scrutinee.copy(&cx)) {
@@ -3064,7 +3129,7 @@ impl FnLower['k] {
         let bodies: ArenaVec[ArmBody['k], 'k] = ArenaVec::new(&mut cx);
         i = 0usize;
         while i < m.arms.len(&cx) {
-            bodies.push(&mut cx, ArmBody::Case.(m.arms.at(&cx, i), blocks.at(&cx, i), place));
+            bodies.push(&mut cx, ArmBody::Case.(m.arms.at(&cx, i), blocks.at(&cx, i), place, at));
             i = i + 1usize;
         }
         self.arms(&mut cx, blocks, bodies, self.type_of(&cx, m.id), "match")
