@@ -85,10 +85,14 @@ elements, or the same through other types (`Leak!`'s block owning a `W!`
 block that holds the obligation for `Leak!`'s): the ownership-cycle check
 rejects each as a type (section 0.5).
 
-So **a program that ends normally has consumed every linear value**: one
-that parks a value never returns from the frame that held it last, as with
-`trap`, `exit` and a loop that never ends. A program that parks nothing can
-still diverge. That holds on five conditions:
+So **in a program that ends normally, every block has ended, and every
+linear value it held has been consumed**: each block's owner or obligation
+is back in a frame, which consumes it, and a value stored in a block comes
+back to a frame when the block ends. One that parks a value never returns
+from the frame that held it last, as with `trap`, `exit` and a loop that
+never ends. This is a claim about how a program that ends normally ends,
+not that it ends: a program that parks nothing can still diverge. It holds
+on five conditions:
 
 1. every library type that owns or owes a value behind a pointer carries
    the marker for it (section 0.5), since the check does not look through a
