@@ -1099,15 +1099,18 @@ These are the places where Kursal differs from what one might expect.
   false), needs `Copy[T]`. The arena collections (`ArenaVec`, `ArenaMap`, `ArenaSet`, `List`) require
   it of their elements.
 - **Parking is divergence.** Linearity makes a value be consumed exactly once on every path of a
-  function, and storing it counts as consuming it. A linear value stored where nothing reaches it
-  again is parked, and parking counts as divergence, as `trap`, `exit` and an endless loop do: what
-  it holds is never released, and nothing is released early either. A program can park an owner
-  in memory that owner frees (an `Allocation!` in its own block, a `Guarded!` in its own lock), but
-  only in a program with recursion or a call that never returns (`trap`, `exit`, an extern declared
-  `-> !`): the types cannot tell the owner's slot is empty, and the branch that holds what may come
-  out of it needs one of them, even if it never runs. A loop is no escape, since what it carries is
-  still owed after it. So "every linear value is consumed" holds modulo divergence,
-  as in any linear language with recursion (`lib/std/CONTRACTS.md`, section 0.4).
+  function, and storing it counts as consuming it: through a `Ref`, into a lock or a collection, or
+  through a raw pointer. A linear value stored where nothing reaches it again is parked: what it
+  holds is never released. A value can be parked only in a block that is itself never freed, and an
+  obligation (an `Allocation!`, the duty to free a block) is ended only with what it is owed for, so
+  parking needs a cycle of types through an obligation: an `Allocation!` in its own block, a
+  `Guarded!` in its own lock's cell, a `Vec!` among its own elements. The ownership-cycle check
+  rejects each such type (see "No obligation is stored inside what it is owed for" below). So in a
+  program that ends normally, every block has ended, and every linear value it held has been
+  consumed; one that parks a value never returns from the frame that held it last, as with `trap`,
+  `exit` and a loop that never ends. This is a claim about how a program that ends normally ends,
+  not that it ends. It holds per thread, and on the five conditions `lib/std/CONTRACTS.md` lists in
+  section 0.4.
 - **Places.** A value is lent by place, shared or exclusively. `fn f(&mut cx: Domain!['k])` is called
   `f(&mut cx)`, and the callee's changes to `cx` are the caller's; `fn g(&x: T)` is called `g(&x)`, and
   the callee only reads `x`: it neither assigns it, moves out of it, lends it `&mut` nor opens it. The
@@ -1184,6 +1187,17 @@ These are the places where Kursal differs from what one might expect.
   of it included (a pointee too; a closed `foreach` through its expansion), is below 2^64 bytes,
   checked where it is written; the
   backend's check of each specialization's types is the one check made at an instantiation.
+- **No obligation is stored inside what it is owed for** (`check_cycles`, `types::layout`, run with
+  `check_type_expansion`). Two zero-size, `Copy` builtin markers, re-exported as `core::marker`,
+  say what a type holds behind a pointer: `Ownership[T]` (it owns a `T` held elsewhere: `Owned!`,
+  `Array!`, `Thread!`) and `Obligation[T]` (it is an obligation for a `T` held elsewhere:
+  `Allocation!`, `Guarded!`), made by `ownership()` and `obligation()`. A declaration that reaches
+  itself through at least one `Obligation` is rejected: `Allocation![Leak!, 'r] cannot be stored
+  inside Leak!; break the cycle`. The walk follows components, the bodies of packages and either
+  marker's `T`, never a pointer's target, so a library type that owns or owes a value behind a
+  pointer must carry the marker. A cycle through `Ownership` alone is a tree (an `Owned![Node!]` in
+  a `Node!` is a list) and is accepted. Layout, `Copy` and `foreach` treat both markers as leaves.
+  Which std types carry which marker is listed in `lib/std/CONTRACTS.md`, section 0.5.
 - **A `foreach` type stands in every type position**: a field or element, a tuple's or an enum's
   component, a pointee, a package body, a `foreach`'s source or body, and a type argument, a
   premise's included, besides a value's, a parameter's or a result's type
