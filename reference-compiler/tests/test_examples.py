@@ -90,6 +90,7 @@ RUNS: dict[str, tuple[tuple, ...]] = {
               "7\n9\n-12\ndivision by zero at column 4\nexpected a number or '(' at column 4\n", 2),),
     "wc": ((("{file}",), "", "2 5 24 {file}\n", 0),),
     "ring": (((), "", "", 211),),
+    "loop_exits": (((), "", "1 15 10 8 3 8 5 12 7 ", 0),),
     "host": ((("one", "two"), "", HOST_OUT, 0),),
     "kvstore": (
         (("{store}", "list"), "", "", 0),
@@ -193,6 +194,8 @@ RUNS: dict[str, tuple[tuple, ...]] = {
 
 # examples/bad/: each program, and the diagnostic that rejects it.
 REJECTED = {
+    "break_outside_loop.kur": "8:32: a `break` is outside the body of any loop of its function$",
+    "live_at_break.kur": "11:13: .*linear value 'b' remains live on some paths out of the loop at 8:5$",
     "branch_inconsistent.kur": "22:5: .*linear value 'h' remains live on some paths to the end of the `if` at 22:5$",
     "close_by_number.kur": "calling an unsafe function needs unsafe",
     "constructor_call.kur": "8:5: `Option::Some` is a constructor; write `Option::Some\\.\\(\\.\\.\\.\\)`$",

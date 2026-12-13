@@ -1093,6 +1093,8 @@ def children(expr: S.Expr) -> Sequence[S.Expr]:
             return [cond, then] + ([other] if other is not None else [])
         case S.Return(value=value):
             return [value] if value is not None else []
+        case S.Break() | S.Continue():
+            return []
         case S.Pack(value=value):
             return [value]
         case S.Unary(operand=operand):

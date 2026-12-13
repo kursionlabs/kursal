@@ -24,7 +24,7 @@ ATTRIBUTES: dict[str, tuple[tuple[str, ...], ...]] = {
 
 KEYWORDS = frozenset(
     "use export module struct tuple enum type premise fn extern impl trait instance const forall where as exposed unsafe "
-    "closure exists foreach of in for while if else match let mut return pack true false self _".split())
+    "closure exists foreach of in for while break continue if else match let mut return pack true false self _".split())
 
 SCAN = re.compile(r"""
   (?P<ws>\s+|//[^\n]*|/\*(?:.|\n)*?\*/)
@@ -156,7 +156,7 @@ class Lexer:
 BLOCK_LIKE = frozenset(("{", "if", "match", "while", "for", "foreach"))
 EXPR_START = BLOCK_LIKE | frozenset((
     "INT", "FLOAT", "BYTE", "STRING", "FSTRING_START", "true", "false", "NAME", "self", "(", "[",
-    "-", "!", "*", "&", "unsafe", "|", "||", "return", "pack"))
+    "-", "!", "*", "&", "unsafe", "|", "||", "return", "break", "continue", "pack"))
 LEVELS = (("||",), ("&&",), ("==", "!=", "<=", ">=", "<", ">"), ("|",), ("^",), ("&",), ("<<", ">>"),
           ("+", "-"), ("*", "/", "%"))
 COMPARE = 2
@@ -770,8 +770,9 @@ class Parser:
             return S.Assign(e, value, start)
         if self.eat(";"):
             return S.ExprStmt(e, start)
-        if self.k == "}" and isinstance(e, S.Return):
-            self.error(self.t[self.i], "a `return` at the end of a block ends with `;`")
+        if self.k == "}" and isinstance(e, (S.Return, S.Break, S.Continue)):
+            word = "return" if isinstance(e, S.Return) else "break" if isinstance(e, S.Break) else "continue"
+            self.error(self.t[self.i], f"a `{word}` at the end of a block ends with `;`")
         if self.k == "}":
             return e
         self.fail()
@@ -872,6 +873,10 @@ class Parser:
             start = self.pos()
             self.next()
             return S.Return(self.expr() if self.k in EXPR_START else None, start)
+        if k == "break" or k == "continue":
+            start = self.pos()
+            self.next()
+            return S.Break(start) if k == "break" else S.Continue(start)
         if k == "pack":
             start = self.pos()
             self.next()
@@ -933,7 +938,8 @@ class Parser:
             self.expect("=>")
             block_like = self.k in BLOCK_LIKE                 # its comma is optional; any other body needs one
             body = self.expr()                                # unless the arm is last (and is not a `return`)
-            if not (self.eat(",") or block_like or self.k == "}" and not isinstance(body, S.Return)):
+            if not (self.eat(",") or block_like or
+                    self.k == "}" and not isinstance(body, (S.Return, S.Break, S.Continue))):
                 self.fail()
             arms.append(S.Arm(tuple(cases), body, at))
         self.expect("}")

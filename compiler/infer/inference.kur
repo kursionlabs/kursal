@@ -786,7 +786,7 @@ impl Infer['k] {
         let b = Body.{
             inf, home, params: sig.params, kinds, assumptions, waiting: ArenaVec::new(&mut cx), defaults: ArenaVec::new(&mut cx), annotations: ArenaVec::new(&mut cx), calls_to_finish: ArenaVec::new(&mut cx), loops_to_finish: ArenaVec::new(&mut cx),
             literals: ArenaVec::new(&mut cx), foreaches: ArenaMap::new(&mut cx), open_binders: ref_in(&mut cx, List::empty()),
-            binder_checks: ArenaVec::new(&mut cx), capture_checks: ArenaVec::new(&mut cx), instantiations: ArenaVec::new(&mut cx), unwritten: ArenaVec::new(&mut cx), solving: ref_in(&mut cx, false), returns: ArenaVec::one(&mut cx, sig.ret),
+            binder_checks: ArenaVec::new(&mut cx), capture_checks: ArenaVec::new(&mut cx), instantiations: ArenaVec::new(&mut cx), unwritten: ArenaVec::new(&mut cx), solving: ref_in(&mut cx, false), returns: ArenaVec::one(&mut cx, sig.ret), loops: ArenaVec::one(&mut cx, 0u32),
             scopes: ref_in(&mut cx, List::empty().cons(&mut cx, level)), frames: ArenaVec::one(&mut cx, new_frame(&mut cx)), allowed: ref_in(&mut cx, Option::None),
         };
         let ids: ArenaVec[u32, 'k] = ArenaVec::new(&mut cx);
@@ -1026,6 +1026,8 @@ exposed struct Body {
     unwritten: ArenaVec[(Type['k], Str['k], Pos), 'k],
     solving: Ref[bool, 'k],
     returns: ArenaVec[Type['k], 'k],
+    // the loops around the current expression, in the function, closure or foreach body it is in
+    loops: ArenaVec[u32, 'k],
     // the scopes open, innermost first
     scopes: Ref[List[Level['k], 'k], 'k],
     frames: ArenaVec[Frame['k], 'k],
@@ -2020,7 +2022,23 @@ impl Body['k] {
 
     fn infer_expr(self, &mut cx: Domain!['k], e: Expr['k]) -> Type['k] {
         match e {
-            While(w) => self.apply(&mut cx, ArenaVec::two(&mut cx, (w.cond.copy(&cx), Pat::Bool), (Expr::Block.(w.body), Pat::Unit)), Pat::Unit, w.pos),
+            While(w) => {
+                // The body is in the loop, not the condition: a `break` there leaves this loop.
+                let t: Ref[Option[Type['k]], 'k] = ref_in(&mut cx, Option::None);
+                let cond = self.expr(&mut cx, w.cond.copy(&cx));
+                if !is_never(&cx, cond) {
+                    self.unify_at(&mut cx, cond, self.pat_type(&mut cx, Pat::Bool, t), w.pos);
+                }
+                self.count_loop(&mut cx, 1u32);
+                let body = self.expr(&mut cx, Expr::Block.(w.body));
+                if !is_never(&cx, body) {
+                    self.unify_at(&mut cx, body, self.pat_type(&mut cx, Pat::Unit, t), w.pos);
+                }
+                self.count_loop(&mut cx, 0u32);
+                self.pat_type(&mut cx, Pat::Unit, t)
+            },
+            Break(n) => self.leave_or_repeat(&cx, "break", n.pos),
+            Continue(n) => self.leave_or_repeat(&cx, "continue", n.pos),
             If(n) => match n.other {
                 None => {
                     let unit = self.apply(&mut cx, ArenaVec::one(&mut cx, (n.cond.copy(&cx), Pat::Bool)), Pat::Unit, n.pos);
@@ -2724,6 +2742,22 @@ impl Body['k] {
         ty
     }
 
+    // One loop more around the expressions inferred next, in the current body, or with `entering`
+    // false one fewer.
+    fn count_loop(self, &mut cx: Domain!['k], entering: u32) {
+        let top = self.loops.len(&cx) - 1usize;
+        let depth = self.loops.at(&cx, top);
+        self.loops.set(&mut cx, top, if entering == 1u32 { depth + 1u32 } else { depth - 1u32 });
+    }
+
+    // A `break` or `continue`, `word`: it diverges, inside the body of a loop of its own function.
+    fn leave_or_repeat(self, &cx: Domain!['k], word: Str['static], pos: Pos) -> Type['k] {
+        if self.loops.at(&cx, self.loops.len(&cx) - 1usize) == 0u32 {
+            self.fail(&cx, Buffer!::new().put("a `").put(word).put("` is outside the body of any loop of its function"), pos);
+        }
+        Type::Never
+    }
+
     fn expr_for(self, &mut cx: Domain!['k], f: S::For['k]) -> Type['k] {
         let target = match f.iterator.copy(&cx) {
             Unary(u) => if u.op.is(&cx, "&mut") { Option::Some.(u.operand.copy(&cx)) } else { Option::None },
@@ -2744,7 +2778,9 @@ impl Body['k] {
         self.require_visible_shape(&mut cx, option, f.pos);
         self.enter(&mut cx);
         self.results(&cx).binders.insert(&mut cx, f.id, self.bind(&mut cx, f.name, item, false, Option::None).id);
+        self.count_loop(&mut cx, 1u32);
         let unit = self.check(&mut cx, Expr::Block.(f.body), Option::Some.(C::unit(&mut cx)));
+        self.count_loop(&mut cx, 0u32);
         self.leave(&mut cx);
         C::unit(&mut cx)
     }
@@ -2908,7 +2944,9 @@ impl Body['k] {
         }
         self.results(&cx).param_ids.insert(&mut cx, c.id, ids);
         self.returns.push(&mut cx, ret);
+        self.loops.push(&mut cx, 0u32);
         let unit = self.check(&mut cx, c.body.copy(&cx), Option::Some.(ret));
+        let unit = self.loops.pop(&mut cx);
         let unit = self.returns.pop(&mut cx);
         self.leave(&mut cx);
         let unit = self.frames.pop(&mut cx);
@@ -3033,7 +3071,9 @@ impl Body['k] {
         self.frames.push(&mut cx, frame);
         self.enter(&mut cx);
         self.results(&cx).binders.insert(&mut cx, f.id, self.bind(&mut cx, f.name, item, false, Option::None).id);
+        self.loops.push(&mut cx, 0u32);
         let body = zonk(&mut cx, self.expr(&mut cx, Expr::Block.(f.body)));
+        let unit = self.loops.pop(&mut cx);
         self.leave(&mut cx);
         let unit = self.frames.pop(&mut cx);
         self.open_binders.set(&mut cx, outer);

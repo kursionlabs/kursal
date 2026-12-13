@@ -138,6 +138,11 @@
 
 "return" @keyword.return
 
+[
+  (break_expression)
+  (continue_expression)
+] @keyword.repeat
+
 ; -------------------------------------------------------------- operators --
 
 [

@@ -273,6 +273,8 @@ class Infer:
         self.solving = False
         # the local whose place `f"...".write(&cx, out)` lends while its `{x}` are inferred
         self.returns = [sig.ret]
+        # The loops around the current expression, in the function, closure or foreach body it is in.
+        self.loops = [0]
         level, node.param_ids = Level(), []
         self.scopes, self.frames = [level], [Frame()]
         for k, (name, ty) in enumerate(zip(sig.pnames, sig.ptypes)):
@@ -663,7 +665,16 @@ class Infer:
     def infer_expr(self, expr: S.Expr) -> C.Type:
         match expr:
             case S.While():
-                return self.apply(((expr.cond, "bool"), (expr.body, "()")), "()", expr.pos)
+                cond = self.expr(expr.cond)
+                self.loops[-1] += 1       # the body's, not the condition's: a `break` there leaves this loop
+                ty = self.apply(((expr.cond, "bool"), (expr.body, "()")), "()", expr.pos, first=cond)
+                self.loops[-1] -= 1
+                return ty
+            case S.Break() | S.Continue():
+                if not self.loops[-1]:
+                    word = "break" if isinstance(expr, S.Break) else "continue"
+                    fail(f"a `{word}` is outside the body of any loop of its function", expr.pos)
+                return C.Never()
             case S.If(other=None):
                 self.apply(((expr.cond, "bool"),), "()", expr.pos)
                 then = self.expr(expr.then)
@@ -1045,7 +1056,9 @@ class Infer:
         self.require_visible_shape(expr.option, expr.pos)
         self.scopes.append(Level())
         expr.binder = self.bind(expr.name, item).id
+        self.loops[-1] += 1
         self.check(expr.body, C.UNIT)
+        self.loops[-1] -= 1
         self.scopes.pop()
         return C.UNIT
 
@@ -1132,7 +1145,9 @@ class Infer:
         expr.param_ids = [self.bind(name, ty, mutable=lend == "&mut", shared=lend == "&").id
                           for (lend, name, _), ty in zip(expr.params, params)]
         self.returns.append(ret)
+        self.loops.append(0)
         self.check(expr.body, ret)
+        self.loops.pop()
         self.returns.pop()
         self.scopes.pop()
         self.frames.pop()
@@ -1197,7 +1212,9 @@ class Infer:
         self.frames.append(frame)
         self.scopes.append(Level())
         expr.name_id = self.bind(expr.name, item).id
+        self.loops.append(0)
         body = zonk(self.expr(expr.body))
+        self.loops.pop()
         self.scopes.pop()
         self.frames.pop()
         self.open_binders = outer

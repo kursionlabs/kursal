@@ -57,7 +57,8 @@ module.exports = grammar({
     global: _ => [
       'use', 'export', 'struct', 'tuple', 'enum', 'type', 'premise', 'fn', 'extern', 'impl', 'trait', 'instance', 'const',
       'forall', 'where', 'as', 'exposed', 'unsafe', 'closure', 'exists', 'foreach', 'of', 'in', 'for',
-      'while', 'if', 'else', 'match', 'let', 'mut', 'return', 'pack', 'true', 'false', 'self', '_',
+      'while', 'break', 'continue', 'if', 'else', 'match', 'let', 'mut', 'return', 'pack', 'true', 'false', 'self',
+      '_',
     ],
   },
 
@@ -400,7 +401,7 @@ module.exports = grammar({
 
     // --------------------------------------------------------- statements --
 
-    // A `return` ends with `;`, so it is never the tail.
+    // A `return`, `break` or `continue` ends with `;`, so it is never the tail.
     block: $ => seq('{', repeat($._statement), optional(field('tail', $._tail)), '}'),
 
     _tail: $ => choice(
@@ -482,6 +483,8 @@ module.exports = grammar({
       $._block_like,
       $.closure_expression,
       $.return_expression,
+      $.break_expression,
+      $.continue_expression,
       $.pack_expression,
       $._operator_expression,
     ),
@@ -573,6 +576,11 @@ module.exports = grammar({
     ),
 
     return_expression: $ => prec.right(seq('return', optional(field('value', $._expression)))),
+
+    // `break` leaves the innermost loop, `continue` starts its next pass.
+    break_expression: _ => 'break',
+
+    continue_expression: _ => 'continue',
 
     // `pack 'a, 'b. value`: the brands are the witnesses the package hides.
     pack_expression: $ => seq('pack', brandList($), '.', field('value', $._expression)),

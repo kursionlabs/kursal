@@ -20,6 +20,7 @@ KUR = ROOT / "editors/tree-sitter-kur"
 KURS = ROOT / "editors/tree-sitter-kurs"
 
 ACCEPTED = (
+    "fn f() { while c { if d { break; } continue; } for x in &mut it { match x { A => break, B => continue, } } }",
     "fn f() { let p = (foreach F of (u32, u8) => F).(1u32, 2u8); let q = (foreach *F of *P => *F).{ a: x, b }; }",
     "use package::{mem::{Region as R, raw::*}, raw}; export raw;",
     "forall T. exposed(package::mem) struct Node! { value: T }",
@@ -64,6 +65,8 @@ ACCEPTED = (
 # alias without `=` or `;` or with brackets after its name, a named premise without `;` or with a
 # premise that has no arguments, and a keyword used as a name.
 REJECTED = (
+    "fn f() { while c { break } }",
+    "fn f() { let continue = 1u32; }",
     "fn f(x: (u32, u8)) { let p = (foreach f of x { f }); }",
     "forall T. #[inline(never)] fn f(x: T) {}",
     "#[inline(never)] struct S { a: u32 }",

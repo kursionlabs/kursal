@@ -88,6 +88,16 @@ class BlockB:
 
 
 @dataclass
+class Loop:
+    """A loop being lowered: `continue` jumps to its head, `break` to its exit, which a `for` loop makes at
+    its first `break`, open on the brands open where the loop is."""
+    head: BlockB
+    exit: Optional[BlockB]
+    brands: tuple[str, ...]
+    where: str
+
+
+@dataclass
 class OperandValue:
     index: int
     value: str
@@ -306,6 +316,7 @@ class FnLower[N: S.Fn | S.Closure | S.Foreach]:
         # Where paths meet, for place-flow messages: a block's label, or `source>target` for one edge, ->
         # where in the source.
         self.sites: dict[str, str] = {}
+        self.loops: list[Loop] = []
         self.cur: Optional[BlockB] = None
         self.vty: dict[str, C.Type] = {}
         self.bindings: dict[BindingId, Binding] = {}
@@ -770,6 +781,8 @@ class FnLower[N: S.Fn | S.Closure | S.Foreach]:
             case S.Match(): return self.expr_match(expr)
             case S.Closure(): return self.expr_closure(expr)
             case S.Return(): return self.expr_return(expr)
+            case S.Break(): return self.expr_break()
+            case S.Continue(): return self.expr_continue()
             case S.Pack(): return self.expr_pack(expr)
             case S.Foreach(): return self.expr_foreach(expr)
             case S.Binop(): return self.expr_binop(expr)
@@ -1275,6 +1288,24 @@ class FnLower[N: S.Fn | S.Closure | S.Foreach]:
             self.terminate(C.Ret(v, self.pos))
         return None
 
+    def expr_break(self) -> Optional[str]:
+        """Jumps to the innermost loop's exit, where the paths out of the loop meet."""
+        loop = self.loops[-1]
+        if loop.exit is None:
+            inner, self.open_brands = self.open_brands, list(loop.brands)
+            loop.exit = self.new_block(hint="after")
+            self.open_brands = inner
+        self.sites[loop.exit.label] = f"on some paths out of {loop.where}"
+        if self.cur is not None:
+            self.jump(loop.exit)
+        return None
+
+    def expr_continue(self) -> Optional[str]:
+        """Jumps to the innermost loop's head, as the end of its body does."""
+        if self.cur is not None:
+            self.jump(self.loops[-1].head)
+        return None
+
     def expr_while(self, expr: S.While) -> Optional[str]:
         head = self.new_block(hint="while")
         self.loop_sites(head)
@@ -1286,7 +1317,9 @@ class FnLower[N: S.Fn | S.Closure | S.Foreach]:
         body, exit_ = self.new_block(), self.new_block(hint="after")
         self.terminate(C.Jnz(c, self.edge(body), self.edge(exit_), self.pos))
         self.start(body)
+        self.loops.append(Loop(head, exit_, tuple(head.brands), f"the loop at {self.here()}"))
         self.expr(expr.body)
+        self.loops.pop()
         if self.cur is not None:
             self.jump(head)
         self.start(exit_)
@@ -1313,14 +1346,20 @@ class FnLower[N: S.Fn | S.Closure | S.Foreach]:
         self.terminate(C.Switch(step, option, (C.Arm("Some", self.edge(some)), C.Arm("None", self.edge(none))),
                                 self.pos))
         self.start(some)
+        loop = Loop(head, None, tuple(head.brands), f"the loop at {self.here()}")
 
         def body() -> None:
             self.declare(expr.binder, expr.name, item_ty, some.params[0][0])
+            self.loops.append(loop)
             self.expr(expr.body)
+            self.loops.pop()
         self.scoped(body)
         if self.cur is not None:
             self.jump(head)
         self.start(none)
+        if loop.exit is not None:
+            self.jump(loop.exit)
+            self.start(loop.exit)
         return self.unit()
 
     def discard_pattern(self, ty: C.Type) -> None:
