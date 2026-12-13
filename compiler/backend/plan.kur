@@ -116,28 +116,28 @@ fn brings_back(&mut cx: Domain!['k], head: usize, arg: usize, incoming: ArenaVec
     &mut todo.push(arg);
     let mut seen = OwnedMap!::new[usize, bool](seed(&mut cx));
     let mut only = true;
-    let mut going = true;
-    while going && only {
-        match &mut todo.pop() {
-            Some(key) => if key != head {
-                match &mut seen.insert(&cx, key, true) {
-                    None => if key == unknown || fixed.contains(&cx, key) {
-                        only = false;
-                    } else {
-                        let (start, end) = incoming.at(&cx, key);
-                        let mut a = start;
-                        while a < end {
-                            &mut todo.push(args.at(&cx, a));
-                            a = a + 1usize;
-                        }
-                    },
-                    Some(old) => (),
-                };
-            },
-            None => {
-                going = false;
-            },
+    while true {
+        let key = match &mut todo.pop() {
+            Some(key) => key,
+            None => break,
         };
+        if key == head {
+            continue;
+        }
+        match &mut seen.insert(&cx, key, true) {
+            Some(old) => continue,
+            None => (),
+        };
+        if key == unknown || fixed.contains(&cx, key) {
+            only = false;
+            break;
+        }
+        let (start, end) = incoming.at(&cx, key);
+        let mut a = start;
+        while a < end {
+            &mut todo.push(args.at(&cx, a));
+            a = a + 1usize;
+        }
     }
     todo.dispose();
     seen.dispose();
@@ -894,31 +894,26 @@ impl Plan['k] {
         &mut path.push((0usize, 0usize));
         let mut seen = OwnedMap!::new[usize, bool](seed(&mut cx));
         let fresh = &mut seen.insert(&cx, 0usize, true);
-        let mut going = true;
-        while going {
-            match &mut path.pop() {
-                Some(top) => {
-                    let (b, e) = top;
-                    let edges = self.outgoing.at(&cx, self.emitted.at(&cx, b).label);
-                    if e < edges.len(&cx) {
-                        &mut path.push((b, e + 1usize));
-                        let (edge, _skip) = edges.at(&cx, e);
-                        match position.get(&cx, edge.target) {
-                            Some(t) => match &mut seen.insert(&cx, t, true) {
-                                None => {
-                                    &mut path.push((t, 0usize));
-                                },
-                                Some(old) => (),
-                            },
-                            None => (),
-                        };
-                    } else {
-                        post.push(&mut cx, b);
-                    }
+        while true {
+            let (b, e) = match &mut path.pop() {
+                Some(top) => top,
+                None => break,
+            };
+            let edges = self.outgoing.at(&cx, self.emitted.at(&cx, b).label);
+            if e >= edges.len(&cx) {
+                post.push(&mut cx, b);
+                continue;
+            }
+            &mut path.push((b, e + 1usize));
+            let (edge, _skip) = edges.at(&cx, e);
+            match position.get(&cx, edge.target) {
+                Some(t) => match &mut seen.insert(&cx, t, true) {
+                    None => {
+                        &mut path.push((t, 0usize));
+                    },
+                    Some(old) => (),
                 },
-                None => {
-                    going = false;
-                },
+                None => (),
             };
         }
         path.dispose();
@@ -1700,15 +1695,10 @@ fn term_reads(&mut cx: Domain!['k], term: Terminator['k]) -> ArenaVec[Str['k], '
 forall 'k.
 fn find(&cx: Domain!['k], alias: ArenaMap[Str['k], Str['k], 'k], name: Str['k]) -> Str['k] {
     let mut at = name;
-    let mut more = true;
-    while more {
-        match alias.get(&cx, at) {
-            Some(next) => {
-                at = next;
-            },
-            None => {
-                more = false;
-            },
+    while true {
+        at = match alias.get(&cx, at) {
+            Some(next) => next,
+            None => break,
         };
     }
     at
