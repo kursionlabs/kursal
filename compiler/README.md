@@ -826,6 +826,12 @@ so the zero counts test for it:
 v2 = kur_leading_zeros((uint64_t)(uint16_t)(v1), 16);
 ```
 
+A float's square root is an instruction too, `sqrt`, which `f32::sqrt` and `f64::sqrt` call as a
+builtin: it takes an `f32` or `f64` and gives one of the same type, correctly rounded. The C is
+`__builtin_sqrtf` or `__builtin_sqrt`, one instruction where the target has one; every compile
+passes `-fno-math-errno`, so nothing calls the C library's `sqrt` to set `errno` for a negative
+operand, and no program needs `-lm` for it.
+
 A division or remainder is never left out as dead (see "The C backend"): its trap happens wherever
 the operation is evaluated, whether or not its result is read.
 
@@ -841,11 +847,13 @@ constant that is one, is an error there; a divisor that is 0 only once computed
 
 ### The C compiler
 
-`kursal build` compiles the C with `$KURSAL_CC`, else `clang`, with `-O3 -w -fno-builtin`, and so do
+`kursal build` compiles the C with `$KURSAL_CC`, else `clang`, with `-O3 -w -fno-builtin -fno-math-errno`, and so do
 `tools/build.py` and every test (the reference's `kursal/cc.py`). `-w` silences warnings about
 generated code (unused labels, the standard library's own prototypes of C functions);
 `-fno-builtin` keeps the C compiler from giving a function the meaning of the C library function of
 the same name, which an extern or a Kursal function may declare with another type.
+`-fno-math-errno` lets the `sqrt` builtin be one instruction: no Kursal code reads `errno` after
+floating-point arithmetic.
 
 What the C compiler writes goes to stderr as it writes it. When it fails, `kursal build` and
 `tools/build.py` add the same line and exit with status 1: `cannot run the C compiler CC (error

@@ -576,6 +576,7 @@ where it is written. Their obligations, beside the shared one of section 2:
 
 | Builtin | Caller must guarantee |
 |---|---|
+| `p.offset(n)` (and `core::ptr::offset(p, n)`, built on it) | the result stays inside the block `p` points into, or one past its end, and `n * sizeof[T]()` does not wrap: it is C's `p + n`, undefined past those bounds, where the integer arithmetic it replaces only made a wild address |
 | `p.load_volatile()`, `p.store_volatile(v)` (`core::ptr::load_volatile`, `store_volatile`) | as a plain load or store through `p`; volatile only keeps the access in the program (for memory the program hands back, or a device), and orders nothing between threads |
 | `p.atomic_load(o)`, `p.atomic_store(v, o)`, `p.atomic_swap(v, o)`, `p.compare_exchange(old, new, s, f)`, `p.fetch_add` / `fetch_sub` / `fetch_and` / `fetch_or` / `fetch_xor(v, o)` | `p` points at a live, initialized `T` aligned for an atomic access of its width, and every access to that location that may overlap another thread's is atomic. The orderings are C11's (`core::atomic::Ordering`), written literally; the compiler rejects an ordering the operation does not take |
 | `fence(o)` (`core::atomic::fence`) | none beyond its meaning: C11's `atomic_thread_fence` |

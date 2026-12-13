@@ -12,7 +12,7 @@ import os
 
 from .resolve import LIB
 
-FLAGS = ("-O3", "-w", "-fno-builtin")
+FLAGS = ("-O3", "-w", "-fno-builtin", "-fno-math-errno")
 RUNTIME = tuple(LIB / "libc" / f"{name}.c" for name in ("io", "fs", "env", "process", "start", "time", "thread", "sync"))
 
 

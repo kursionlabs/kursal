@@ -44,13 +44,14 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from typing import Optional
 
-from .core import BIT_COUNTS, Block, Edge, Fun, Instr, Jmp, Jnz, Never, Ret, Switch, Terminator, Type, overlap, prefix, root_of
+from .core import BIT_COUNTS, FLOAT_OPS, Block, Edge, Fun, Instr, Jmp, Jnz, Never, Ret, Switch, Terminator, Type, overlap, prefix, root_of
 
 # Instructions whose C writes only their results: left out when every result is dead.
 PURE = frozenset({"const", "copy", "construct", "construct_variant", "destruct", "variant_tag", "load",
                   "int_cast", "float_cast", "to_ptr", "pack", "open", "static_brand", "obligation", "ownership",
                   "fresh",
-                  "add", "sub", "mul", "bit_and", "bit_or", "bit_xor", "shl", "shr", *BIT_COUNTS,
+                  "add", "sub", "mul", "bit_and", "bit_or", "bit_xor", "shl", "shr", *BIT_COUNTS, *FLOAT_OPS,
+                  "ptr_offset",
                   "eq", "ne", "lt", "le", "gt", "ge"})
 # Instructions whose dead result the C does not assign: unit results of stores, and call results.
 UNASSIGNED = frozenset({"store", "ptr_store", "ptr_store_volatile",

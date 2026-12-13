@@ -28,7 +28,7 @@ from dataclasses import replace
 import re
 from typing import Optional
 
-from .core import (ATOMIC_OPS, BIT_COUNTS, FLOATS, INTEGERS, POINTER_SIZED, UNIT, WIDTHS, Array, Brand, Obligation, Ownership, Enum, Exists, Fn,
+from .core import (ATOMIC_OPS, BIT_COUNTS, FLOAT_OPS, FLOATS, INTEGERS, POINTER_SIZED, UNIT, WIDTHS, Array, Brand, Obligation, Ownership, Enum, Exists, Fn,
                    Foreach, Jmp, Jnz, Named, Never, NonNull, Param, Prim, Ptr, Ret, Skolem, Struct, Switch,
                    Tuple, Unreachable, Type, Program, Fun, Const, Data, Instr, Edge, ModuleId, Terminator, overlap, root_of)
 from .check import Checker
@@ -1077,12 +1077,24 @@ class Backend:
         elif op in BIT_COUNTS:
             assert dst is not None
             self.bit_count(dst, op, a[0])
+        elif op == "sqrt":
+            # The C compiler's own square root, one instruction where the target has one: the C runs
+            # with -fno-math-errno, so nothing calls libm to set errno for a negative operand.
+            suffix = "f" if self.shape(self.type_of(a[0])) == Prim("f32") else ""
+            self.line(f"{dst} = __builtin_sqrt{suffix}({self.value_name(a[0])});")
         elif op in ("pack", "open"):
             self.line(f"{dst} = {self.value_name(a[0])};")
         elif op == "ptr_load":
             self.line(f"{dst} = *{self.value_name(a[0])};")
         elif op == "ptr_load_volatile":
             self.line(f"{dst} = *({self.ctype(self.pointee(a[0]))} volatile*){self.value_name(a[0])};")
+        elif op == "ptr_offset":
+            # Pointer arithmetic, not arithmetic on the address as an integer, which the C compiler cannot
+            # follow (no vectorizing): `count` elements of the pointee past the base. A zero-size pointee is
+            # `void`, and stays where it is.
+            base = self.value_name(a[0])
+            self.line(f"{dst} = {base};" if self.ctype(self.pointee(a[0])) == "void"
+                      else f"{dst} = {base} + {self.value_name(a[1])};")
         elif op in ("ptr_store", "ptr_store_volatile"):
             qual = f"({self.ctype(self.pointee(a[0]))} volatile*)" if op.endswith("volatile") else ""
             self.line(f"*{qual}{self.value_name(a[0])} = {self.value_name(a[1])};")

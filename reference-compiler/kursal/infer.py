@@ -42,7 +42,7 @@ INTS = set(C.INTEGERS)
 FLOATS = C.FLOATS
 # Pointer operations, as (parameter types, result): "T" is the pointee, "O" a memory ordering.
 POINTER_OPS = {
-    "load": ((), "T"), "load_volatile": ((), "T"),
+    "load": ((), "T"), "load_volatile": ((), "T"), "offset": (("usize",), "*T"),
     "store": (("T",), "()"), "store_volatile": (("T",), "()"),
     "atomic_load": (("O",), "T"), "atomic_store": (("T", "O"), "()"),
     "compare_exchange": (("T", "T", "O", "O"), "(T, bool)"),
@@ -51,7 +51,7 @@ POINTER_OPS = {
 POINTER_METHODS = set(POINTER_OPS)
 BUILTIN_ARITY = {"fresh": 0, "static_brand": 0, "obligation": 0, "ownership": 0, "sizeof": 0, "alloca": 0, "enum_variant": 1,
                  "fence": 1, "load_volatile": 1, "store_volatile": 2, "trap": 0,
-                 **{name: 1 for name in C.BIT_COUNTS}}
+                 **{name: 1 for name in C.BIT_COUNTS}, **{name: 1 for name in C.FLOAT_OPS}}
 
 
 ARITH = {"+", "-", "*", "/", "%", "&", "|", "^", "<<", ">>"}
@@ -1596,6 +1596,15 @@ class Infer:
                         fail(f"{name} needs an integer", pos)
                 self.later(operand, integer, pos)
                 return C.U32
+            case _ if name in C.FLOAT_OPS:
+                operand, pos = self.expr(expr.args[0]), expr.args[0].pos
+
+                def floating() -> None:
+                    s = self.shape(operand, pos)
+                    if not (isinstance(s, C.Prim) and s.name in FLOATS):
+                        fail(f"{name} needs a float", pos)
+                self.later(operand, floating, pos)
+                return operand
         fail(f"unknown builtin {name}", expr.pos)
 
     def method_call(self, expr: S.Call, lent_receiver: str) -> C.Type:
@@ -1776,7 +1785,7 @@ class Infer:
             if not isinstance(p, C.Ptr):
                 fail(f"{name} needs a pointer", expr.pos)
             types = {"T": p.inner, "O": C.Named(self.library("Ordering")), "()": C.UNIT,
-                     "(T, bool)": C.Tuple((p.inner, C.BOOL))}
+                     "(T, bool)": C.Tuple((p.inner, C.BOOL)), "usize": C.USIZE, "*T": p}
             for operand, want in zip(operands, params):
                 self.unify(operand, types[want], expr.pos)
             self.unify(out, types[result], expr.pos)

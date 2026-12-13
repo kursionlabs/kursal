@@ -379,6 +379,8 @@ exposed enum Action {
     EnumOperand(Type['k]),
     // a bit count builtin, and its operand
     BitCount(Str['k], Type['k]),
+    // a float builtin, and its operand
+    FloatOp(Str['k], Type['k]),
     Pointer(PointerWait['k]),
     Placeholder(PlaceholderWait['k]),
 }
@@ -528,16 +530,20 @@ fn has_args(&cx: Domain!['k], path: S::Path['k]) -> bool {
 
 forall 'k.
 fn is_pointer_method(&cx: Domain!['k], name: Str['k]) -> bool {
-    name.is(&cx, "load") || name.is(&cx, "load_volatile") || name.is(&cx, "store") || name.is(&cx, "store_volatile") || name.is(&cx, "atomic_load")
+    name.is(&cx, "load") || name.is(&cx, "load_volatile") || name.is(&cx, "store") || name.is(&cx, "store_volatile") || name.is(&cx, "offset")
+        || name.is(&cx, "atomic_load")
         || name.is(&cx, "atomic_store") || name.is(&cx, "compare_exchange") || name.is(&cx, "atomic_swap") || name.is(&cx, "fetch_add")
         || name.is(&cx, "fetch_sub") || name.is(&cx, "fetch_and") || name.is(&cx, "fetch_or") || name.is(&cx, "fetch_xor")
 }
 
-// A pointer operation's parameter types, `T` for the pointee and `O` for a memory ordering.
+// A pointer operation's parameter types, `T` for the pointee, `O` for a memory ordering and `N` for
+// `usize`.
 forall 'k.
 fn pointer_params(&cx: Domain!['k], name: Str['k]) -> Str['k] {
     if name.is(&cx, "load") || name.is(&cx, "load_volatile") {
         Str::from_static(&cx, "")
+    } else if name.is(&cx, "offset") {
+        Str::from_static(&cx, "N")
     } else if name.is(&cx, "store") || name.is(&cx, "store_volatile") {
         Str::from_static(&cx, "T")
     } else if name.is(&cx, "atomic_load") {
@@ -549,10 +555,12 @@ fn pointer_params(&cx: Domain!['k], name: Str['k]) -> Str['k] {
     }
 }
 
-// Its result: `T`, `U` for `()`, or `B` for `(T, bool)`.
+// Its result: `T`, `U` for `()`, `B` for `(T, bool)`, or `P` for the pointer's own type.
 forall 'k.
 fn pointer_result(&cx: Domain!['k], name: Str['k]) -> u8 {
-    if name.is(&cx, "store") || name.is(&cx, "store_volatile") || name.is(&cx, "atomic_store") {
+    if name.is(&cx, "offset") {
+        b'P'
+    } else if name.is(&cx, "store") || name.is(&cx, "store_volatile") || name.is(&cx, "atomic_store") {
         b'U'
     } else if name.is(&cx, "compare_exchange") {
         b'B'
@@ -567,7 +575,8 @@ fn builtin_arity(&cx: Domain!['k], name: Str['k]) -> Option[usize] {
     if name.is(&cx, "fresh") || name.is(&cx, "static_brand") || name.is(&cx, "obligation") || name.is(&cx, "ownership")
         || name.is(&cx, "sizeof") || name.is(&cx, "alloca") || name.is(&cx, "trap") {
         Option::Some.(0usize)
-    } else if name.is(&cx, "enum_variant") || name.is(&cx, "fence") || name.is(&cx, "load_volatile") || C::is_bit_count(&cx, name) {
+    } else if name.is(&cx, "enum_variant") || name.is(&cx, "fence") || name.is(&cx, "load_volatile") || C::is_bit_count(&cx, name)
+        || C::is_float_op(&cx, name) {
         Option::Some.(1usize)
     } else if name.is(&cx, "store_volatile") {
         Option::Some.(2usize)
@@ -1319,6 +1328,15 @@ impl Body['k] {
                 };
                 if !integer {
                     self.fail(&cx, f"{name} needs an integer".write(&cx, Buffer!::new()), pos);
+                }
+            },
+            FloatOp(name, ty) => {
+                let float = match self.shape(&mut cx, ty, pos) {
+                    Prim(n) => C::is_float(&cx, n),
+                    _ => false,
+                };
+                if !float {
+                    self.fail(&cx, f"{name} needs a float".write(&cx, Buffer!::new()), pos);
                 }
             },
             Pack(p) => {
@@ -3744,6 +3762,11 @@ impl Body['k] {
             let operand = self.expr(&mut cx, arg);
             self.later(&mut cx, operand, Action::BitCount.(name, operand), S::expr_pos(arg));
             C::u32_type(&cx)
+        } else if C::is_float_op(&cx, name) {
+            let arg = c.args.at(&cx, 0usize);
+            let operand = self.expr(&mut cx, arg);
+            self.later(&mut cx, operand, Action::FloatOp.(name, operand), S::expr_pos(arg));
+            operand
         } else {
             let pointer = self.expr(&mut cx, c.args.at(&cx, 0usize));
             let rest: ArenaVec[Type['k], 'k] = ArenaVec::new(&mut cx);
@@ -4006,20 +4029,30 @@ impl Body['k] {
     }
 
     fn pointer_known(self, &mut cx: Domain!['k], w: PointerWait['k], pos: Pos) {
-        let inner = match self.shape(&mut cx, w.pointer, pos) {
+        let pointer = self.shape(&mut cx, w.pointer, pos);
+        let inner = match pointer {
             Ptr(inner) => inner.copy(&cx),
             _ => self.fail(&cx, Buffer!::new().write(&cx, w.name).put(" needs a pointer"), pos),
         };
         let params = pointer_params(&cx, w.name);
         let mut i = 0usize;
         while i < w.operands.len(&cx) {
-            let want = if params.byte_or_zero(&cx, i) == b'T' { inner } else { C::named(self.library(&mut cx, "Ordering"), ArenaVec::new(&mut cx)) };
+            let code = params.byte_or_zero(&cx, i);
+            let want = if code == b'T' {
+                inner
+            } else if code == b'N' {
+                C::usize_type(&cx)
+            } else {
+                C::named(self.library(&mut cx, "Ordering"), ArenaVec::new(&mut cx))
+            };
             self.unify_at(&mut cx, w.operands.at(&cx, i), want, pos);
             i = i + 1usize;
         }
         let result = pointer_result(&cx, w.name);
         let ret = if result == b'T' {
             inner
+        } else if result == b'P' {
+            pointer
         } else if result == b'U' {
             C::unit(&mut cx)
         } else {
