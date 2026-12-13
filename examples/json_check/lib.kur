@@ -42,34 +42,40 @@ exposed struct JsonError {
     expected: Str['static],
 }
 
-fn free_json(j: Json!) -> () {
-    match j {
-        Null | True | False => (),
-        Number(text) => text.dispose(),
-        Str(text) => text.dispose(),
-        Array(items) => free_items(items),
-        Object(members) => free_members(members),
+instance Dispose[Json! -> ()] {
+    fn dispose(j: Json!) -> () {
+        match j {
+            Null | True | False => (),
+            Number(text) => text.dispose(),
+            Str(text) => text.dispose(),
+            Array(items) => items.dispose(),
+            Object(members) => members.dispose(),
+        }
     }
 }
 
-fn free_items(items: Items!) -> () {
-    match items {
-        End => (),
-        Item(head, rest) => {
-            free_json(head.into_value());
-            free_items(rest.into_value())
-        },
+instance Dispose[Items! -> ()] {
+    fn dispose(items: Items!) -> () {
+        match items {
+            End => (),
+            Item(head, rest) => {
+                head.dispose();
+                rest.dispose()
+            },
+        }
     }
 }
 
-fn free_members(members: Members!) -> () {
-    match members {
-        End => (),
-        Member(key, value, rest) => {
-            key.dispose();
-            free_json(value.into_value());
-            free_members(rest.into_value())
-        },
+instance Dispose[Members! -> ()] {
+    fn dispose(members: Members!) -> () {
+        match members {
+            End => (),
+            Member(key, value, rest) => {
+                key.dispose();
+                value.dispose();
+                rest.dispose()
+            },
+        }
     }
 }
 
@@ -217,7 +223,7 @@ fn array(&tag: Exclusive!['t], &mut cur: Cursor['t]) -> Result[Json!, JsonError]
         let item = match parsed {
             Ok(item) => item,
             Err(e) => {
-                free_items(items);
+                items.dispose();
                 return Result::Err.(e);
             },
         };
@@ -229,7 +235,7 @@ fn array(&tag: Exclusive!['t], &mut cur: Cursor['t]) -> Result[Json!, JsonError]
             &mut cur.take_exact(1);
             break;
         } else {
-            free_items(items);
+            items.dispose();
             return Result::Err.(fail(cur.pos(), "',' or ']'"));
         }
     }
@@ -248,21 +254,21 @@ fn object(&tag: Exclusive!['t], &mut cur: Cursor['t]) -> Result[Json!, JsonError
     while true {
         &mut cur.skip_while(&tag, is_space);
         if !peek_is(&tag, cur, b'"') {
-            free_members(members);
+            members.dispose();
             return Result::Err.(fail(cur.pos(), "a string key"));
         }
         let parsed = string(&tag, &mut cur);
         let key = match parsed {
             Ok(key) => key,
             Err(e) => {
-                free_members(members);
+                members.dispose();
                 return Result::Err.(e);
             },
         };
         &mut cur.skip_while(&tag, is_space);
         if !peek_is(&tag, cur, b':') {
             key.dispose();
-            free_members(members);
+            members.dispose();
             return Result::Err.(fail(cur.pos(), "':'"));
         }
         &mut cur.take_exact(1);
@@ -271,7 +277,7 @@ fn object(&tag: Exclusive!['t], &mut cur: Cursor['t]) -> Result[Json!, JsonError
             Ok(item) => item,
             Err(e) => {
                 key.dispose();
-                free_members(members);
+                members.dispose();
                 return Result::Err.(e);
             },
         };
@@ -283,7 +289,7 @@ fn object(&tag: Exclusive!['t], &mut cur: Cursor['t]) -> Result[Json!, JsonError
             &mut cur.take_exact(1);
             break;
         } else {
-            free_members(members);
+            members.dispose();
             return Result::Err.(fail(cur.pos(), "',' or '}'"));
         }
     }
@@ -332,7 +338,7 @@ fn document(&tag: Exclusive!['t], text: Str['t]) -> Result[Json!, JsonError] {
     if cur.at_end() {
         Result::Ok.(json)
     } else {
-        free_json(json);
+        json.dispose();
         Result::Err.(fail(cur.pos(), "the end of the input"))
     }
 }
