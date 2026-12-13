@@ -153,7 +153,7 @@ def compile_and_run(c_file: Path, work: Path, out: Outcome) -> None:
     if status != 0:
         out.bug, out.detail = CC_FAILS, err[-3000:]
         return
-    sanitize = ["-O0", "-g", "-w", "-fno-builtin", "-fsanitize=undefined,address", "-fno-sanitize-recover=all"]
+    sanitize = ["-O0", "-g", "-w", "-fno-builtin", "-fno-math-errno", "-fsanitize=undefined,address", "-fno-sanitize-recover=all"]
     status, _, err = run([cc, *sanitize, str(c_file), *map(str, RUNTIME), "-lpthread", "-o", str(checked)],
                          timeout=120)
     if status != 0:

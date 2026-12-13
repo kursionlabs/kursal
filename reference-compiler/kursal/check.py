@@ -6,7 +6,7 @@ from __future__ import annotations
 from collections.abc import Callable, Iterable, Mapping, Sequence, Set
 from typing import Never as NoReturn, Optional
 from dataclasses import dataclass, field
-from .core import (ATOMIC_OPS, BIT_COUNTS, UNSAFE_OPS, BOOL, BRAND, COPY, FLOATS, INTEGERS, U32, UNIT, USIZE, Array, Brand, Obligation, Ownership, Enum, Exists, Fn,
+from .core import (ATOMIC_OPS, BIT_COUNTS, FLOAT_OPS, UNSAFE_OPS, BOOL, BRAND, COPY, FLOATS, INTEGERS, U32, UNIT, USIZE, Array, Brand, Obligation, Ownership, Enum, Exists, Fn,
                    Foreach, Jmp, Jnz, Named, Never, NonNull, Prim, Ptr, Ret, Skolem, Struct, Switch, Tuple,
                    Unreachable, Type, Kind, Program, Fun, Instance, Param, Premise, Block, Instr, Terminator, Edge, ModuleId,
                    ancestor_in, method_renaming, overlap, prefix, root_of)
@@ -898,6 +898,14 @@ class Checker:
             self.fail("does_apply")
         return U32
 
+    def op_float(self, instr: Instr) -> Type:
+        if len(instr.args) != 1:
+            self.fail("takes_one_operand")
+        x = self.use(instr.args[0])
+        if not (isinstance(x, Prim) and x.name in FLOATS):
+            self.fail("does_apply")
+        return x
+
     def op_fresh(self, instr: Instr) -> Type:
         return Exists(("k",), Brand(Skolem("k")))
 
@@ -969,6 +977,12 @@ class Checker:
         return UNIT
 
     op_ptr_store_volatile = op_ptr_store
+
+    def op_ptr_offset(self, instr: Instr) -> Type:
+        p, n = self.use(instr.args[0]), self.use(instr.args[1])
+        if not isinstance(p, Ptr) or not fits(n, USIZE):
+            self.fail("ptr_offset_operands")
+        return p
 
     def raw_access(self, ty: Type) -> None:
         """A raw load, store, `alloca` or lend of a raw pointer's target (`&*p`, a read
@@ -1206,11 +1220,13 @@ OPERATIONS: dict[str, Callable[[Checker, Instr], Type | list[Type]]] = {
     "fresh": Checker.op_fresh,
     "trap": Checker.op_trap,
     **{name: Checker.op_bit_count for name in BIT_COUNTS},
+    **{name: Checker.op_float for name in FLOAT_OPS},
     "pack": Checker.op_pack,
     "open": Checker.op_open,
     "ptr_load": Checker.op_ptr_load,
     "ptr_load_volatile": Checker.op_ptr_load_volatile,
     "ptr_store": Checker.op_ptr_store,
+    "ptr_offset": Checker.op_ptr_offset,
     "ptr_store_volatile": Checker.op_ptr_store_volatile,
     "load": Checker.op_load,
     "store": Checker.op_store,
@@ -1223,7 +1239,7 @@ OPERATIONS: dict[str, Callable[[Checker, Instr], Type | list[Type]]] = {
 OPERAND_COUNTS = {
     "static_brand": 0, "obligation": 0, "ownership": 0, "fresh": 0, "trap": 0,
     "copy": 1, "data": 1, "load": 1, "ptr_load": 1, "ptr_load_volatile": 1,
-    "store": 2, "ptr_store": 2, "ptr_store_volatile": 2,
+    "store": 2, "ptr_store": 2, "ptr_store_volatile": 2, "ptr_offset": 2,
 }
 
 

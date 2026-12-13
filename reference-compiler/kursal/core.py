@@ -24,6 +24,8 @@ FLOATS = {"f32", "f64"}
 # The bit counts of an integer, each a `u32`: its one bits, and its zero bits above the highest one bit
 # and below the lowest, which are its width for 0.
 BIT_COUNTS = ("count_ones", "leading_zeros", "trailing_zeros")
+# The float builtins: an `f32` or `f64` to one of the same type, rounded correctly (IEEE 754).
+FLOAT_OPS = ("sqrt",)
 PRIMS = set(INTEGERS) | FLOATS | {"bool"}
 
 # Kinds: a brand, a Copy value type, or any value type.
@@ -203,7 +205,7 @@ ATOMIC_OPS = {"ptr_atomic_" + kind: kind for kind in ("load", "store", "swap", "
 ATOMIC_OPS["fence"] = "fence"
 # The operations that need an unsafe context: the instruction's `(unsafe ...)` marker, or an unsafe function.
 UNSAFE_OPS = frozenset({"cast", "alloca", "static_brand", "ptr_load", "ptr_store", "ptr_load_volatile",
-                        "ptr_store_volatile", *ATOMIC_OPS})
+                        "ptr_store_volatile", "ptr_offset", *ATOMIC_OPS})
 
 
 # Place paths: a root and its fields, `.`-separated (`&b.h.n`).

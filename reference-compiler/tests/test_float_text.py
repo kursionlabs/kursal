@@ -435,6 +435,19 @@ class FloatTextTests(unittest.TestCase):
                          "-9223372036854775808 42 42 -2 0 4294967295 -128|"
                          "true true true true 4612811918334230528 2.5 1065353216")
 
+    def test_square_root(self):
+        # Correctly rounded, through the `sqrt` builtin: -0.0 for -0.0, a NaN below zero and for a NaN.
+        self.expect('''
+            use std::io::stdout;
+            fn main() -> i32 {
+                let a = (2.0f64.sqrt(), 2.0f64.sqrt().to_bits(), 16.0f64.sqrt(), 1e-300f64.sqrt(), 0.5f64.sqrt());
+                let b = (0.0f64.sqrt(), (-0.0f64).sqrt(), (-1.0f64).sqrt().is_nan(), f64::NAN.sqrt().is_nan(), f64::INFINITY.sqrt());
+                let c = (2.0f32.sqrt(), 2.0f32.sqrt().to_bits(), 16.0f32.sqrt(), (-0.0f32).sqrt(), (-4.0f32).sqrt().is_nan());
+                f"{a.0} {a.1} {a.2} {a.3} {a.4}|{b.0} {b.1} {b.2} {b.3} {b.4}|{c.0} {c.1} {c.2} {c.3} {c.4}".write(stdout()).dispose();
+                0i32
+            }''', stdout="1.4142135623730951 4609047870845172685 4 1e-150 0.7071067811865476|0 -0 true true inf|"
+                         "1.4142135 1068827891 4 -0 true")
+
 
 if __name__ == "__main__":
     unittest.main()

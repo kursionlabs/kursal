@@ -29,6 +29,18 @@ REJECTED = {
         (fun f u32 (f64) (entry ((%x f64)) (= %n (count_ones %x)) (ret %n)))"""),
     "bit_count_of_two_operands": ("takes_one_operand", """
         (fun f u32 (u8 u8) (entry ((%x u8) (%y u8)) (= %n (leading_zeros %x %y)) (ret %n)))"""),
+    # A square root takes one float, and gives one of the same type.
+    "sqrt_of_an_integer": ("does_apply", """
+        (fun f u32 (u32) (entry ((%x u32)) (= %n (sqrt %x)) (ret %n)))"""),
+    "sqrt_of_two_operands": ("takes_one_operand", """
+        (fun f f64 (f64 f64) (entry ((%x f64) (%y f64)) (= %n (sqrt %x %y)) (ret %n)))"""),
+    "sqrt_changes_the_type": ("returning_function", """
+        (fun f f32 (f64) (entry ((%x f64)) (= %n (sqrt %x)) (ret %n)))"""),
+    # A pointer offset takes a pointer and a `usize`, and gives a pointer of the same type.
+    "ptr_offset_of_a_non_pointer": ("ptr_offset_operands", """
+        (fun f usize (usize) (entry ((%x usize)) (= %y (copy %x)) (unsafe (= %n (ptr_offset %x %y))) (ret %n)))"""),
+    "ptr_offset_by_a_u32": ("ptr_offset_operands", """
+        (fun f (ptr u8) ((ptr u8) u32) (entry ((%p (ptr u8)) (%x u32)) (unsafe (= %n (ptr_offset %p %x))) (ret %n)))"""),
     # A block brand parameter cannot rebind `static` or a function brand: the jump would turn a fresh
     # witness into `Brand[static]` or into the caller's brand.
     "block_brand_rebinds_static": ("cannot rebind a function brand", """
@@ -596,6 +608,11 @@ class CoreSoundnessTests(unittest.TestCase):
             """(fun f u32 (u8 isize) (entry ((%x u8) (%y isize))
                  (= %z (copy %x)) (= %a (count_ones %x)) (= %b (leading_zeros %y)) (= %c (trailing_zeros %z))
                  (= %d (add %a %b)) (= %e (add %d %c)) (ret %e)))""",
+            # A square root of either float, and a pointer offset by a `usize`, at a zero-size pointee too.
+            """(fun f f32 (f64 f32) (entry ((%x f64) (%y f32)) (= %a (sqrt %x)) (= %b (sqrt %y)) (ret %b)))""",
+            """(fun (unsafe) f (ptr (tuple)) ((ptr u64) (ptr (tuple)) usize)
+                 (entry ((%p (ptr u64)) (%q (ptr (tuple))) (%n usize))
+                   (= %m (copy %n)) (unsafe (= %a (ptr_offset %p %n))) (unsafe (= %b (ptr_offset %q %m))) (ret %b)))""",
             # A trait method with a parameter of its own, called at two types.
             """(trait K (T) (pick R (T R) (forall (R) ())))
                (instance K (u32) (method pick (forall (S) () S (u32 S) (entry ((%x u32) (%r S)) (ret %r)))))
@@ -767,6 +784,7 @@ UNSAFE_INSTRUCTIONS = {
     "ptr_store": "(= %v (ptr_store %p %x))",
     "ptr_load_volatile": "(= %v (ptr_load_volatile %p))",
     "ptr_store_volatile": "(= %v (ptr_store_volatile %p %x))",
+    "ptr_offset": "(= %v (ptr_offset %p %n))",
     "ptr_atomic_load": "(= %v (ptr_atomic_load acquire %p))",
     "ptr_atomic_store": "(= %v (ptr_atomic_store release %p %x))",
     "ptr_atomic_swap": "(= %v (ptr_atomic_swap seq_cst %p %x))",
@@ -784,7 +802,8 @@ class UnsafeOperationTests(unittest.TestCase):
     """Each operation of `UNSAFE_OPS` needs the `(unsafe ...)` marker, in an unsafe function too, and only those do."""
 
     def program(self, instr: str) -> str:
-        return f"(fun f u32 ((ptr u32) u32 u32) (entry ((%p (ptr u32)) (%x u32) (%y u32)) {instr} (= %r (const u32 0)) (ret %r)))"
+        return (f"(fun f u32 ((ptr u32) u32 u32 usize) (entry ((%p (ptr u32)) (%x u32) (%y u32) (%n usize)) {instr} "
+                "(= %r (const u32 0)) (ret %r)))")
 
     def test_every_unsafe_operation_is_covered(self):
         from kursal.core import UNSAFE_OPS

@@ -44,6 +44,7 @@ ORDERINGS = {"Relaxed": "relaxed", "Acquire": "acquire", "Release": "release", "
 # which casts need unsafe where the cast is written.
 UNSAFE_WRITTEN = {"ptr_load": "reading through a raw pointer", "ptr_store": "writing through a raw pointer",
                   "ptr_load_volatile": "a volatile read through a raw pointer",
+                  "ptr_offset": "offsetting a raw pointer",
                   "ptr_store_volatile": "a volatile write through a raw pointer",
                   "alloca": "calling alloca", "static_brand": "calling static_brand", "fence": "calling fence",
                   **{op: "an atomic access through a raw pointer" for op in C.ATOMIC_OPS if op != "fence"}}
@@ -1226,6 +1227,8 @@ class FnLower[N: S.Fn | S.Closure | S.Foreach]:
             return None
         if name in C.BIT_COUNTS:
             return self.emit(name, C.U32, operands, node=expr)
+        if name in C.FLOAT_OPS:
+            return self.emit(name, rty, operands, node=expr)
         if name == "load_volatile":
             return self.emit("ptr_load_volatile", rty, operands, node=expr)
         return self.emit("ptr_store_volatile", C.UNIT, operands, node=expr)
@@ -1245,7 +1248,8 @@ class FnLower[N: S.Fn | S.Closure | S.Foreach]:
         operands = self.operands([call.receiver, *values])
         if operands is None:
             return None
-        op = "ptr_" + name if name in ("load", "store", "load_volatile", "store_volatile") else "ptr_atomic_" + kind
+        op = ("ptr_" + name if name in ("load", "store", "load_volatile", "store_volatile", "offset")
+              else "ptr_atomic_" + kind)
         return self.emit(op, self.substitute_type(expr.ty), operands, lit=orders, node=expr)
 
     def atomic_ordering(self, kind: str, args: Sequence[S.Expr]) -> str:

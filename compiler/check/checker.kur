@@ -42,7 +42,7 @@ fn operand_count(&cx: Domain!['k], op: Str['k]) -> Option[usize] {
     } else if op.is(&cx, "copy") || op.is(&cx, "data") || op.is(&cx, "load") || op.is(&cx, "ptr_load")
         || op.is(&cx, "ptr_load_volatile") {
         Option::Some.(1usize)
-    } else if op.is(&cx, "store") || op.is(&cx, "ptr_store") || op.is(&cx, "ptr_store_volatile") {
+    } else if op.is(&cx, "store") || op.is(&cx, "ptr_store") || op.is(&cx, "ptr_store_volatile") || op.is(&cx, "ptr_offset") {
         Option::Some.(2usize)
     } else {
         Option::None
@@ -1943,6 +1943,8 @@ impl Checker['k] {
             ArenaVec::one(&mut cx, self.op_fresh(&mut cx, instr))
         } else if op.is(&cx, "trap") {
             ArenaVec::one(&mut cx, Type::Never)
+        } else if C::is_float_op(&cx, op) {
+            ArenaVec::one(&mut cx, self.op_float(&mut cx, instr))
         } else if C::is_bit_count(&cx, op) {
             ArenaVec::one(&mut cx, self.op_bit_count(&mut cx, instr))
         } else if op.is(&cx, "pack") {
@@ -1953,6 +1955,8 @@ impl Checker['k] {
             ArenaVec::one(&mut cx, self.op_ptr_load(&mut cx, instr))
         } else if op.is(&cx, "ptr_store") || op.is(&cx, "ptr_store_volatile") {
             ArenaVec::one(&mut cx, self.op_ptr_store(&mut cx, instr))
+        } else if op.is(&cx, "ptr_offset") {
+            ArenaVec::one(&mut cx, self.op_ptr_offset(&mut cx, instr))
         } else if op.is(&cx, "load") {
             ArenaVec::one(&mut cx, self.op_load(&mut cx, instr))
         } else if op.is(&cx, "store") {
@@ -2221,6 +2225,21 @@ impl Checker['k] {
             self.fail(&cx, "does_apply");
         }
         C::u32_type(&cx)
+    }
+
+    fn op_float(self, &mut cx: Domain!['k], instr: Instr['k]) -> Type['k] {
+        if instr.args.len(&cx) != 1usize {
+            self.fail(&cx, "takes_one_operand");
+        }
+        let x = self.use_value(&mut cx, instr.args.at(&cx, 0usize));
+        let float = match x {
+            Prim(name) => C::is_float(&cx, name),
+            _ => false,
+        };
+        if !float {
+            self.fail(&cx, "does_apply");
+        }
+        x
     }
 
     fn primitive(self, &mut cx: Domain!['k], instr: Instr['k]) -> Type['k] {
@@ -2556,6 +2575,19 @@ impl Checker['k] {
         }
         self.raw_access(&mut cx, inner);
         C::unit(&mut cx)
+    }
+
+    fn op_ptr_offset(self, &mut cx: Domain!['k], instr: Instr['k]) -> Type['k] {
+        let p = self.use_value(&mut cx, instr.args.at(&cx, 0usize));
+        let n = self.use_value(&mut cx, instr.args.at(&cx, 1usize));
+        match p {
+            Ptr(_inner) => (),
+            _ => self.fail(&cx, "ptr_offset_operands"),
+        }
+        if !fits(&mut cx, n, C::usize_type(&cx)) {
+            self.fail(&cx, "ptr_offset_operands");
+        }
+        p
     }
 
     // A raw load, store, `alloca` or lend of a raw pointer's target (`&mut *p`, a read

@@ -437,7 +437,7 @@ PARITY = """
   (t () (= %one (const i32 1)) (ret %one))
   (f () (= %two (const i32 2)) (ret %two)))"""
 
-UNOPTIMIZED = ["-O0", "-w", "-fno-builtin"]
+UNOPTIMIZED = ["-O0", "-w", "-fno-builtin", "-fno-math-errno"]
 
 
 BIG = "(type Big (struct (a u64) (b u64) (c u64) (d u64) (e u64)))"
@@ -638,7 +638,7 @@ class TailCallTests(unittest.TestCase):
 
     @unittest.skipUnless(shutil.which("gcc"), "gcc is not installed")
     def test_other_c_compilers_ignore_musttail(self):
-        self.assertEqual(run(c_of(PARITY), ["gcc", "-O2", "-w", "-fno-builtin"]), 2)
+        self.assertEqual(run(c_of(PARITY), ["gcc", "-O2", "-w", "-fno-builtin", "-fno-math-errno"]), 2)
 
     def test_no_musttail_where_signatures_differ(self):
         c = c_of("""

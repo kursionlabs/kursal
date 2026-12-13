@@ -122,9 +122,12 @@ builtin::NonNull;`, the `export` form of `use`), and every other package imports
 | `core::process` | `trap()` | stops the program at once (C's `__builtin_trap`); its type is `fn() -> !` |
 
 `sizeof` is a function of one type argument, like `alloca`, not syntax. The operations of a raw
-pointer (`p.load()`, `p.store(v)`, `p.atomic_load(o)`, `p.compare_exchange(...)`, `p.fetch_add(...)`)
-are methods of `*T`, and need no import. A raw load, store or `alloca` needs `Sized` of its type, so
-never at a zero-size type, and `Sized[T]` at a type parameter `T`.
+pointer (`p.load()`, `p.store(v)`, `p.offset(n)`, `p.atomic_load(o)`, `p.compare_exchange(...)`,
+`p.fetch_add(...)`) are methods of `*T`, and need no import. A raw load, store or `alloca` needs
+`Sized` of its type, so never at a zero-size type, and `Sized[T]` at a type parameter `T`. `p.offset(n)`
+is the address `n` elements of `T` past `p` (`core::ptr::offset`), C's `p + n`, pointer arithmetic
+the C compiler follows where arithmetic on the address as an integer would hide it; at a zero-size
+`T` it is `p`.
 
 ## KURS names
 
@@ -150,8 +153,10 @@ leaves it out (`K_alloc_buffer_Buffer`).
   saturating, NaN to 0; a float to the nearest of the other width), `to_ptr` (a `non_null` as its
   `ptr`), `cast` (a reinterpretation, never from a number to a number), `sizeof`,
   `alloca`, `fresh`, `static_brand` and `trap` (of type `!`, so the block ends with `unreachable`);
+  `sqrt` (of an `f32` or `f64`, correctly rounded, the C compiler's `__builtin_sqrt`);
   through a raw pointer `ptr_load`, `ptr_store`,
-  `ptr_load_volatile` and `ptr_store_volatile`; and the atomics, each with its ordering: one
+  `ptr_load_volatile`, `ptr_store_volatile` and `ptr_offset` (a pointer and a `usize`, to a pointer
+  of the same type); and the atomics, each with its ordering: one
   `ptr_atomic_KIND` per atomic method of `*T`, whatever the method's own spelling (`ptr_atomic_load`,
   `ptr_atomic_store`, `ptr_atomic_swap`, `ptr_atomic_compare_exchange`, `ptr_atomic_fetch_add`,
   `_sub`, `_and`, `_or`, `_xor`), and `fence`, which takes no pointer.
@@ -316,7 +321,7 @@ Each test module runs in a process of its own, and fails if it runs longer than 
 each is skipped without them.
 
 End-to-end tests build C with the command of `kursal/cc.py` (`$KURSAL_CC`, else `clang`, with
-`-O3 -w -fno-builtin`), the one `tools/build.py` and the self-hosted compiler use, and run it; each
+`-O3 -w -fno-builtin -fno-math-errno`), the one `tools/build.py` and the self-hosted compiler use, and run it; each
 test program's exit code is a checksum of its behavior. The C's requirements of its C compiler and
 target are in [`compiler/README.md`](../compiler/README.md), "The C compiler".
 

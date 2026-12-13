@@ -3082,6 +3082,15 @@ impl Backend['k] {
             line(&mut lines, Buffer!::new().put("KUR_TRAP();"));
         } else if C::is_bit_count(&cx, op) {
             self.bit_count(&mut cx, &mut lines, d, op, a.at(&cx, 0usize));
+        } else if op.is(&cx, "sqrt") {
+            // The C compiler's own square root, one instruction where the target has one: the C runs
+            // with -fno-math-errno, so nothing calls libm to set errno for a negative operand.
+            let x = self.value_name(&mut cx, a.at(&cx, 0usize));
+            let suffix = match self.shape(&mut cx, self.type_of(&mut cx, a.at(&cx, 0usize))) {
+                Prim(n) => if n.is(&cx, "f32") { "f" } else { "" },
+                _ => "",
+            };
+            line(&mut lines, f"{d} = __builtin_sqrt{suffix}({x});".write(&cx, Buffer!::new()));
         } else if op.is(&cx, "pack") || op.is(&cx, "open") {
             line(&mut lines, Buffer!::new().write(&cx, d).put(" = ").write(&cx, self.value_name(&mut cx, a.at(&cx, 0usize))).put(";"));
         } else if op.is(&cx, "ptr_load") {
@@ -3089,6 +3098,17 @@ impl Backend['k] {
         } else if op.is(&cx, "ptr_load_volatile") {
             let ct = self.c(&mut cx, self.pointee(&cx, self.type_of(&mut cx, a.at(&cx, 0usize))));
             line(&mut lines, Buffer!::new().write(&cx, d).put(" = *(").write(&cx, ct).put(" volatile*)").write(&cx, self.value_name(&mut cx, a.at(&cx, 0usize))).put(";"));
+        } else if op.is(&cx, "ptr_offset") {
+            // Pointer arithmetic, not arithmetic on the address as an integer, which the C compiler
+            // cannot follow (no vectorizing): `count` elements of the pointee past the base. A
+            // zero-size pointee is `void`, and stays where it is.
+            let ct = self.c(&mut cx, self.pointee(&cx, self.type_of(&mut cx, a.at(&cx, 0usize))));
+            let base = self.value_name(&mut cx, a.at(&cx, 0usize));
+            if ct.is(&cx, "void") {
+                line(&mut lines, Buffer!::new().write(&cx, d).put(" = ").write(&cx, base).put(";"));
+            } else {
+                line(&mut lines, Buffer!::new().write(&cx, d).put(" = ").write(&cx, base).put(" + ").write(&cx, self.value_name(&mut cx, a.at(&cx, 1usize))).put(";"));
+            }
         } else if op.is(&cx, "ptr_store") || op.is(&cx, "ptr_store_volatile") {
             let inner = self.pointee(&cx, self.type_of(&mut cx, a.at(&cx, 0usize)));
             let qual = if op.ends_with(&cx, Str::from_static(&cx, "volatile")) { Buffer!::new().put("(").write(&cx, self.c(&mut cx, inner)).put(" volatile*)").save(&mut cx) } else { Str::from_static(&cx, "") };
