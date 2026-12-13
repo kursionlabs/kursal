@@ -1,12 +1,17 @@
 """Specialization is finite before C emission starts; runtime recursion is allowed."""
 
+import tempfile
 import unittest
+from pathlib import Path
 
 from kursal.cgen import emit_c
 from kursal.check import check_program
 from kursal.core import (U32, UNIT, Block, Foreach, Fun, Instr, Instance, Method, Named, Param,
                        Program, Premise, Ret, Trait, Tuple)
 from kursal.kurs import parse_program
+from kursal.lower import lower
+from kursal.resolve import resolve
+from kursal.sigs import signatures
 from kursal.sexpr import KursError
 from kursal.termination import check_mono_termination
 
@@ -71,6 +76,70 @@ class TerminationTests(unittest.TestCase):
         check_program(program)
         with self.assertRaisesRegex(KursError, "recursive specialization"):
             check_mono_termination(program)
+
+    @staticmethod
+    def visiting(heads_and_calls):
+        """A program whose instances of `Visit`, each over `T` at a head, call `Visit` at a type."""
+        program = Program()
+        program.traits["Visit"] = Trait("Visit", ("T",), (Method("run", U32, ()),))
+        program.instances["Visit"] = []
+        for head, call in heads_and_calls:
+            method = function("run", ("Visit", "run"), (call,), "trait_call")
+            method.params = ()
+            program.instances["Visit"].append(Instance("Visit", (Param("T"),), (), (head,), (method,)))
+        return program
+
+    def test_an_instance_selected_at_its_callers_parameters_is_not_growth(self):
+        # Visiting an Outer[T] visits an Inner[T], which visits a T: that may be an Outer again, so the
+        # instances form a cycle. The trait's argument Inner[T] is not a bare parameter, but the instance
+        # it selects is specialized at T unchanged, and the T it visits next is a part of the one before.
+        t = Named("T")
+        program = self.visiting([(Named("Outer", (t,)), Named("Inner", (t,))), (Named("Inner", (t,)), t)])
+        check_mono_termination(program)
+
+    def test_an_instance_selected_at_a_grown_parameter_is_growth(self):
+        # Visiting an Outer[T] visits an Outer[Outer[T]]: the instance is specialized at Outer[T].
+        t = Named("T")
+        program = self.visiting([(Named("Outer", (t,)), Named("Outer", (Named("Outer", (t,)),)))])
+        with self.assertRaisesRegex(KursError, r"recursive specialization Visit::run::0 -> Visit::run::0: "
+                                               r"\(Outer \(Outer T\)\)"):
+            check_mono_termination(program)
+
+    def test_a_rejected_source_program_names_its_file(self):
+        # The check runs on the lowered program, where an instruction knows its line alone: the error names
+        # the file of the body that requests the specialization.
+        source = """use std::collections::vec::OwnedVec!;
+use std::dispose::Dispose;
+
+forall T.
+struct Wrap! { items: OwnedVec![T] }
+
+forall T where Dispose[T -> ()], Sized[T].
+instance Dispose[Wrap![T] -> ()] {
+    fn dispose(w: Wrap![T]) -> () {
+        let deeper = Wrap!.{ items: OwnedVec!::new[Wrap![T]]() };
+        deeper.dispose();
+        w.items.dispose()
+    }
+}
+
+fn main() {
+    let w = Wrap!.{ items: OwnedVec!::new[u32]() };
+    w.dispose();
+}
+"""
+        with tempfile.TemporaryDirectory(prefix="kursal-termination-") as directory:
+            path = Path(directory) / "growing.kur"
+            path.write_text(source)
+            resolver = resolve(path)
+            sigs = signatures(resolver)
+            program = lower(resolver, sigs)
+            checker = check_program(program)
+            entry = resolver.packages[0].entry_decl
+            assert entry is not None
+            with self.assertRaisesRegex(KursError, rf"^{path}:11:9: recursive specialization "
+                                                   r".*\(growing::Wrap! \(growing::Wrap! T\)\)"):
+                emit_c(program, checker, sigs.name(entry), hosted=True, files=resolver.file)
 
     def test_foreach_mapper_cannot_hide_a_cycle(self):
         program = Program()

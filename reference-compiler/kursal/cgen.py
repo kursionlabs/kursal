@@ -23,14 +23,14 @@ the backend makes calls in tail position jumps (`tail_call`), and qualifies plac
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import replace
 import re
 from typing import Optional
 
 from .core import (ATOMIC_OPS, BIT_COUNTS, FLOATS, INTEGERS, POINTER_SIZED, UNIT, WIDTHS, Array, Brand, Obligation, Ownership, Enum, Exists, Fn,
                    Foreach, Jmp, Jnz, Named, Never, NonNull, Param, Prim, Ptr, Ret, Skolem, Struct, Switch,
-                   Tuple, Unreachable, Type, Program, Fun, Const, Data, Instr, Edge, Terminator, overlap, root_of)
+                   Tuple, Unreachable, Type, Program, Fun, Const, Data, Instr, Edge, ModuleId, Terminator, overlap, root_of)
 from .check import Checker
 from .sexpr import Form, KursError, List, Str
 from .types import ForeachRow, Types, equal, map_children, mapped_component, mapped_operand, show, subst, walk
@@ -532,8 +532,9 @@ class Backend:
 
     # ------------------------------------------------------------ program --
 
-    def emit_program(self, entry: Optional[str] = None, hosted: bool = False) -> str:
-        check_mono_termination(self.program)
+    def emit_program(self, entry: Optional[str] = None, hosted: bool = False,
+                     files: Optional[Callable[[ModuleId], object]] = None) -> str:
+        check_mono_termination(self.program, files)
         externs = []
         for ext in self.program.externs.values():
             if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", ext.name) or ext.name in C_KEYWORDS:
@@ -1790,7 +1791,9 @@ def c_value(const: Const) -> str:
     return hex(value) if value >= 1 << 63 else str(value)
 
 
-def emit_c(program: Program, checker: Checker, entry: Optional[str] = None, hosted: bool = False) -> str:
+def emit_c(program: Program, checker: Checker, entry: Optional[str] = None, hosted: bool = False,
+           files: Optional[Callable[[ModuleId], object]] = None) -> str:
     """The C of `program`; with an `entry`, also C's `main`, which calls it (`Backend.entry_wrapper`),
-    `hosted` for an executable `kursal build` links with the standard library's C."""
-    return Backend(program, checker).emit_program(entry, hosted)
+    `hosted` for an executable `kursal build` links with the standard library's C. `files` names the file
+    of a module of a program lowered from source, for the errors of the specialization check."""
+    return Backend(program, checker).emit_program(entry, hosted, files)

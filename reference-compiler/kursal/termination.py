@@ -1,6 +1,9 @@
 """SCC restrictions for instance search and function specialization.
 
 For specialization inside a recursive component, pass parameters unchanged or choose fixed types.
+A trait call specializes the instance it selects, at the parameters matching its head binds, so
+those count rather than the trait's arguments: a call at Vec[T] of an instance over Vec[U] passes
+T unchanged, and one at T of an instance over Wrap[U] binds U to a part of T.
 Across components, arbitrary construction is finite because the SCC graph is a
 DAG. Instance matching only extracts subterms of the trait arguments. Thus each
 component draws from a finite set of incoming types, constants and subterms;
@@ -9,14 +12,14 @@ rejected cycle need not actually grow (another edge might reset its arguments).
 Instance search instead requires structural descent on every recursive edge.
 """
 
-from collections.abc import Iterable, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from typing import Optional
 
 from .coherence import binders_as_wildcards, copy_meets_linear
-from .core import BRAND, Foreach, Fun, Instance, Instr, Named, Param, Premise, Program, Type
+from .core import BRAND, Foreach, Fun, Instance, Instr, ModuleId, Named, Param, Premise, Program, Type
 from .sexpr import KursError, Position, located
 from .types import Surface, free_names, show, strict_subterm, subst
-from .unify import instantiate, unify
+from .unify import Meta, instantiate, metas, prune, unify, zonk
 
 type Key = tuple[str, ...]  # (function,) or (trait, method, instance index)
 
@@ -95,7 +98,27 @@ def reaches(inst: Instance, tys: Sequence[Type], caller: Sequence[Param]) -> boo
         not copy_meets_linear(inst.params, mine)
 
 
-def check_mono_termination(program: Program) -> None:
+def unchanged_bindings(inst: Instance, tys: Sequence[Type], caller: Sequence[Param]) -> bool:
+    """A trait call with the type arguments `tys`, in a function over the parameters `caller`, specializes
+    `inst` at parameters that do not grow: matching its head binds each of them to a caller's parameter
+    unchanged, to a part of one, or to a type independent of them. A parameter the match leaves unbound
+    stands inside a caller's parameter, so a specialization binds it to a part of what that parameter is
+    bound to. Binders are compared as they are written, not as wildcards: a parameter bound to a type
+    under a binder is not unchanged."""
+    mine, theirs = instantiate(inst.params), instantiate(caller)
+    if len(inst.head) != len(tys) or \
+            not all(unify(subst(h, mine), subst(t, theirs), closed=True) for h, t in zip(inst.head, tys)):
+        return False
+    for param in inst.params:
+        if param.kind == BRAND:
+            continue  # brands have no type constructors and cannot grow
+        bound = zonk(mine[param.name])
+        if not isinstance(prune(bound), Meta) and metas(bound):
+            return False
+    return True
+
+
+def check_mono_termination(program: Program, files: Optional[Callable[[ModuleId], object]] = None) -> None:
     """Check every specialization request before starting the backend worklist.
 
     Each instance method is a node of its own. A trait call reaches the instances it can select
@@ -103,15 +126,16 @@ def check_mono_termination(program: Program) -> None:
     its caller every instance. Indirect calls require no edge: their code was already requested at a
     statically named `fn` site.
     Lifted closures and foreach mappers are ordinary functions in this graph.
+    `files` names the file of a module, when the program was lowered from source: an error then names the
+    file of the body that requests the specialization.
     """
-    bodies: list[tuple[Key, Fun, tuple[Param, ...]]] = [
-        ((fun.name,), fun, fun.params) for fun in program.funs.values()]
-    bodies.extend(((inst.trait, fun.name, str(n)), fun, inst.params + fun.params)
+    bodies: list[tuple[Key, Fun, tuple[Param, ...], Optional[ModuleId]]] = [
+        ((fun.name,), fun, fun.params, fun.module) for fun in program.funs.values()]
+    bodies.extend(((inst.trait, fun.name, str(n)), fun, inst.params + fun.params, fun.module or inst.module)
                   for instances in program.instances.values() for n, inst in enumerate(instances) for fun in inst.methods)
-    graph: dict[Key, set[Key]] = {key: set() for key, _, _ in bodies}
-    sites: list[tuple[Key, Key, set[str], Instr]] = []
-    for key, fun, params in bodies:
-        scope = {p.name for p in params if p.kind != BRAND}  # brands have no type constructors and cannot grow
+    graph: dict[Key, set[Key]] = {key: set() for key, _, _, _ in bodies}
+    sites: list[tuple[Key, Key, tuple[Param, ...], Optional[ModuleId], Instr]] = []
+    for key, fun, params, module in bodies:
         for block in fun.blocks:
             for instr in block.instrs:
                 targets: list[Key]
@@ -128,22 +152,39 @@ def check_mono_termination(program: Program) -> None:
                 for target in targets:
                     if target in graph:
                         graph[key].add(target)
-                        sites.append((key, target, scope, instr))
+                        sites.append((key, target, params, module, instr))
     scc = components(graph)
-    for caller, callee, scope, instr in sites:
+    for caller, callee, params, module, instr in sites:
         if scc[caller] != scc[callee]:
             continue
-        context = f"recursive specialization {'::'.join(caller)} -> {'::'.join(callee)}"
-        for ty in instr.tys:
-            if isinstance(ty, Named) and not ty.args and ty.name in scope:
-                continue
-            if free_names(ty) & scope:
-                raise KursError(f"{context}: {show(ty)} must be an unchanged parameter or independent of "
-                                "the caller's parameters", instr.pos)
-        # A nominal component need not be a subterm of its source: unfolding
-        # Node[T] may yield Node[(tuple T T)]. Without a separate structural
-        # descent proof, only parameter-independent traversal is safe in a cycle.
-        if isinstance(instr.ty, Foreach) and instr.op == "foreach":
-            if free_names(instr.ty.source) & scope:
-                raise KursError(f"{context}: recursive foreach requires a parameter-independent source",
-                                instr.pos)
+        try:
+            check_site(program, caller, callee, params, instr)
+        except KursError as error:
+            raise located(error, files(module), None) if files and module else error
+
+
+def check_site(program: Program, caller: Key, callee: Key, params: tuple[Param, ...], instr: Instr) -> None:
+    """A specialization request within a recursive component does not grow its parameters."""
+    scope = {p.name for p in params if p.kind != BRAND}  # brands have no type constructors and cannot grow
+    context = f"recursive specialization {'::'.join(caller)} -> {'::'.join(callee)}"
+    # A trait call specializes the instance it selects, at the parameters matching its head binds:
+    # those, rather than the trait's arguments, must not grow.
+    trait_args = 0
+    if instr.op == "trait_call":
+        trait_args = len(program.traits[instr.args[0]].params)
+        inst = program.instances[instr.args[0]][int(callee[2])]
+        if not unchanged_bindings(inst, instr.tys[:trait_args], params):
+            trait_args = 0
+    for ty in instr.tys[trait_args:]:
+        if isinstance(ty, Named) and not ty.args and ty.name in scope:
+            continue
+        if free_names(ty) & scope:
+            raise KursError(f"{context}: {show(ty)} must be an unchanged parameter or independent of "
+                            "the caller's parameters", instr.pos)
+    # A nominal component need not be a subterm of its source: unfolding
+    # Node[T] may yield Node[(tuple T T)]. Without a separate structural
+    # descent proof, only parameter-independent traversal is safe in a cycle.
+    if isinstance(instr.ty, Foreach) and instr.op == "foreach":
+        if free_names(instr.ty.source) & scope:
+            raise KursError(f"{context}: recursive foreach requires a parameter-independent source",
+                            instr.pos)
