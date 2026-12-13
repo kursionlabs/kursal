@@ -680,27 +680,21 @@ fn forget_stale(&mut cx: Domain!['k], dir: Str['k], files: ArenaVec[(Str['k], St
     match read_dir(&cx, dir) {
         Ok(directory) => {
             let mut directory = directory;
-            let mut going = true;
-            while going {
-                match &mut directory.next() {
+            while true {
+                let entry = match &mut directory.next() {
                     Ok(next) => match next {
-                        Some(entry) => {
-                            let { name, is_directory } = entry;
-                            let name = name.save(&mut cx);
-                            let generated = name.ends_with(&cx, Str::from_static(&cx, ".c")) || name.ends_with(&cx, Str::from_static(&cx, ".h"))
-                                || name.ends_with(&cx, Str::from_static(&cx, ".o"));
-                            if !is_directory && generated && !kept.contains(&cx, name) {
-                                stale.push(&mut cx, name);
-                            }
-                        },
-                        None => {
-                            going = false;
-                        },
+                        Some(entry) => entry,
+                        None => break,
                     },
-                    Err(e) => {
-                        going = false;
-                    },
+                    Err(e) => break,
                 };
+                let { name, is_directory } = entry;
+                let name = name.save(&mut cx);
+                let generated = name.ends_with(&cx, Str::from_static(&cx, ".c")) || name.ends_with(&cx, Str::from_static(&cx, ".h"))
+                    || name.ends_with(&cx, Str::from_static(&cx, ".o"));
+                if !is_directory && generated && !kept.contains(&cx, name) {
+                    stale.push(&mut cx, name);
+                }
             }
             let closed = directory.dispose();
         },
@@ -721,14 +715,10 @@ fn forget_stale(&mut cx: Domain!['k], dir: Str['k], files: ArenaVec[(Str['k], St
 forall 'k.
 fn link_time_optimization(&cx: Domain!['k], compiler: Str['k], full: bool) -> Option[Str['static]] {
     let mut start = 0usize;
-    let mut more = true;
-    while more {
-        more = match compiler.find_byte(&cx, b'/', start) {
-            Some(slash) => {
-                start = slash + 1usize;
-                true
-            },
-            None => false,
+    while true {
+        start = match compiler.find_byte(&cx, b'/', start) {
+            Some(slash) => slash + 1usize,
+            None => break,
         };
     }
     let name = compiler.skip(start);
@@ -787,69 +777,59 @@ fn run_all(commands: OwnedVec![Command!], jobs: usize, &cc: Buffer!) -> Option[B
     let mut running = OwnedVec!::new[Child!]();
     let mut first = Buffer!::new();
     let mut failed = false;
-    let mut going = true;
-    while going {
-        let mut starting = !failed;
-        while starting && &mut running.len() < jobs {
-            match &mut pending.pop() {
-                Some(command) => {
-                    match failure(&cc, spawned(command, &mut running)) {
-                        None => (),
-                        Some(message) => {
-                            first.dispose();
-                            first = message;
-                            failed = true;
-                            starting = false;
-                        },
-                    };
-                },
-                None => {
-                    starting = false;
+    while true {
+        while !failed && &mut running.len() < jobs {
+            let command = match &mut pending.pop() {
+                Some(command) => command,
+                None => break,
+            };
+            match failure(&cc, spawned(command, &mut running)) {
+                None => (),
+                Some(message) => {
+                    first.dispose();
+                    first = message;
+                    failed = true;
                 },
             };
         }
         // Each running child polled once; those still running kept.
         let mut still = OwnedVec!::new[Child!]();
-        let mut polling = true;
-        while polling {
-            match &mut running.pop() {
-                Some(child) => {
-                    match child.try_wait() {
-                        Ok(polled) => match polled {
-                            Running(child) => {
-                                &mut still.push(child);
-                            },
-                            Ended(exit) => {
-                                if !failed {
-                                    match failure(&cc, Result::Ok.(exit)) {
-                                        None => (),
-                                        Some(message) => {
-                                            first.dispose();
-                                            first = message;
-                                            failed = true;
-                                        },
-                                    };
-                                }
-                            },
-                        },
-                        Err(e) => if !failed {
-                            first.dispose();
-                            first = Buffer!::new().put("cannot wait for the C compiler (error ").put(e.errno).put(")");
-                            failed = true;
-                        },
-                    };
+        while true {
+            let child = match &mut running.pop() {
+                Some(child) => child,
+                None => break,
+            };
+            match child.try_wait() {
+                Ok(polled) => match polled {
+                    Running(child) => {
+                        &mut still.push(child);
+                    },
+                    Ended(exit) => {
+                        if !failed {
+                            match failure(&cc, Result::Ok.(exit)) {
+                                None => (),
+                                Some(message) => {
+                                    first.dispose();
+                                    first = message;
+                                    failed = true;
+                                },
+                            };
+                        }
+                    },
                 },
-                None => {
-                    polling = false;
+                Err(e) => if !failed {
+                    first.dispose();
+                    first = Buffer!::new().put("cannot wait for the C compiler (error ").put(e.errno).put(")");
+                    failed = true;
                 },
             };
         }
         running.dispose_with(forget_child);
         running = still;
-        going = &mut running.len() > 0usize || !failed && &mut pending.len() > 0usize;
-        if going {
-            sleep(Duration::from_millis(2u64));
+        if &mut running.len() == 0usize && (failed || &mut pending.len() == 0usize) {
+            break;
         }
+        sleep(Duration::from_millis(2u64));
     }
     running.dispose_with(forget_child);
     pending.dispose();

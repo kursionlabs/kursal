@@ -1989,17 +1989,15 @@ impl FnLower['k] {
             return Option::Some.(self.emit_binop(&mut cx, b, args));
         }
         let chain = ArenaVec::one(&mut cx, b);
-        let mut going = true;
-        while going {
-            going = match chain.at(&cx, chain.len(&cx) - 1usize).left.copy(&cx) {
-                Binop(l) => if is_short_circuit(&cx, l.op) == short {
-                    chain.push(&mut cx, l);
-                    true
-                } else {
-                    false
-                },
-                _ => false,
+        while true {
+            let l = match chain.at(&cx, chain.len(&cx) - 1usize).left.copy(&cx) {
+                Binop(l) => l,
+                _ => break,
             };
+            if is_short_circuit(&cx, l.op) != short {
+                break;
+            }
+            chain.push(&mut cx, l);
         }
         if short {
             let mut c = self.expr(&mut cx, chain.at(&cx, chain.len(&cx) - 1usize).left.copy(&cx));
@@ -2063,20 +2061,15 @@ impl FnLower['k] {
         let op = u.op;
         if op.is(&cx, "unsafe") {
             let mut node = u.operand.copy(&cx);
-            let mut going = true;
-            while going {
+            while true {
                 node = match node {
                     Try(t) => t.value.copy(&cx),
-                    Unary(inner) => if (inner.op.is(&cx, "&") || inner.op.is(&cx, "&mut")) {
+                    Unary(inner) => if inner.op.is(&cx, "&") || inner.op.is(&cx, "&mut") {
                         inner.operand.copy(&cx)
                     } else {
-                        going = false;
-                        node
+                        break;
                     },
-                    _ => {
-                        going = false;
-                        node
-                    },
+                    _ => break,
                 };
             }
             self.unsafe_nodes.insert(&mut cx, expr_id(node));
@@ -2214,8 +2207,7 @@ impl FnLower['k] {
     fn project(self, &mut cx: Domain!['k], e: Expr['k]) -> Option[Str['k]] {
         let steps: ArenaVec[(Option[Str['k]], usize), 'k] = ArenaVec::new(&mut cx);
         let mut base = e;
-        let mut going = true;
-        while going {
+        while true {
             base = match base {
                 Field(f) => {
                     steps.push(&mut cx, (Option::Some.(f.name), 0usize));
@@ -2225,10 +2217,7 @@ impl FnLower['k] {
                     steps.push(&mut cx, (Option::None, x.index));
                     x.value.copy(&cx)
                 },
-                _ => {
-                    going = false;
-                    base
-                },
+                _ => break,
             };
         }
         let mut v = match self.expr(&mut cx, base) {
