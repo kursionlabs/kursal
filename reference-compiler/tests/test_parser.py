@@ -176,6 +176,13 @@ class WholeExpressionTests(unittest.TestCase):
         self.assertIsInstance(body("pack 'a. (tag, acc)").tail, S.Pack)
         self.assertIsInstance(body("g(|x| x, 2)").tail.args[0], S.Closure)
 
+    def test_break_and_continue_are_expressions(self):
+        loop = body("while c { if d { break; } continue; }").stmts[0].value
+        self.assertIsInstance(loop.body.stmts[0].value.then.stmts[0].value, S.Break)
+        self.assertIsInstance(loop.body.stmts[1].value, S.Continue)
+        arms = body("while c { match x { A => break, B => continue, } }").stmts[0].value.body.tail.arms
+        self.assertEqual([type(a.body).__name__ for a in arms], ["Break", "Continue"])
+
     def test_a_block_like_form_ends_a_statement(self):
         b = body("if c { f(); } -x")
         self.assertEqual((len(b.stmts), b.tail.op), (1, "-"))

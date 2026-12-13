@@ -909,7 +909,7 @@ These are the places where Kursal differs from what one might expect.
 
 - **Names.** Keywords cannot be field, method or variable names: `use export module struct tuple
   enum type premise fn extern impl trait instance const forall where as exposed unsafe closure exists
-  foreach of in for while if else match let mut return pack true false self _`. Fields here are named
+  foreach of in for while break continue if else match let mut return pack true false self _`. Fields here are named
   `ty`, `is_unsafe`, `home`, `quantifier`, `trait_name` and the like instead, and a premise held in a
   local is `required` (a core one) or `written` (one as the source writes it).
 - **A linear type's name ends with `!`.** `struct Buffer! { ... }` declares the name `Buffer!`, and
@@ -1245,6 +1245,14 @@ These are the places where Kursal differs from what one might expect.
   expression, without a `;`. `return` is allowed anywhere, and ends with `;` at the end of a block
   (``a `return` at the end of a block ends with `;` ``); a function whose type is `!` (such as `fail`)
   can stand in any expression position.
+- **`break` and `continue`** leave the innermost `while` or `for` loop, or start its next pass. They
+  carry no label and no value, have type `!`, and end with `;` at the end of a block, as `return`
+  does. Only a loop of the same function counts: a closure's or a `foreach` body's is its own, and a
+  loop's condition is not in its body (``a `break` is outside the body of any loop of its function``).
+  The paths out of a loop meet after it, so a linear value is in the same state on each: settled
+  before a `break` that skips where the end of the loop settles it (`linear value 'b' remains live
+  on some paths out of the loop at 8:5`), and given its new value before a `continue`, as before
+  the end of the body.
 - **`if` and `match` are expressions** and need an `else`/every case when their value is used: an
   `if` without `else` has type `()`. A `match` names each variant it misses (`a match must cover
   every enum variant; it misses Amber`).

@@ -763,6 +763,19 @@ exposed struct FnLower {
     // where paths meet, for place-flow messages: a block's label, or `source>target` for one edge, ->
     // where in the source
     sites: ArenaMap[Str['k], Str['k], 'k],
+    // the loops being lowered, innermost last
+    loops: ArenaVec[Loop['k], 'k],
+}
+
+// A loop being lowered: `continue` jumps to its head, `break` to its exit, which a `for` loop makes at
+// its first `break`, open on the brands open where the loop is.
+forall 'k.
+exposed struct Loop {
+    head: BlockB['k],
+    exit: Ref[Option[BlockB['k]], 'k],
+    brands: ArenaVec[Str['k], 'k],
+    // the loop, for place-flow messages
+    place: Str['k],
 }
 
 forall 'k.
@@ -785,6 +798,7 @@ impl FnLower['k] {
             unsafe_nodes: ArenaSet::new(&mut cx), lend_frames: ArenaVec::new(&mut cx), shared_matches: ArenaVec::new(&mut cx), pending_operands: ArenaVec::new(&mut cx),
             n: ref_in(&mut cx, 0u64), at: ref_in(&mut cx, no_pos()),
             sites: ArenaMap::new(&mut cx),
+            loops: ArenaVec::new(&mut cx),
         }
     }
 
@@ -1799,6 +1813,8 @@ impl FnLower['k] {
             Match(m) => self.expr_match(&mut cx, m),
             Closure(c) => self.expr_closure(&mut cx, c),
             Return(n) => self.expr_return(&mut cx, n.value),
+            Break(n) => self.expr_break(&mut cx),
+            Continue(n) => self.expr_continue(&mut cx),
             Pack(p) => self.expr_pack(&mut cx, p),
             Foreach(f) => self.expr_foreach(&mut cx, f),
             Binop(b) => self.expr_binop(&mut cx, b),
@@ -2766,6 +2782,43 @@ impl FnLower['k] {
         Option::None
     }
 
+    // Jumps to the innermost loop's exit, where the paths out of the loop meet.
+    fn expr_break(self, &mut cx: Domain!['k]) -> Option[Str['k]] {
+        let lp = self.loops.at(&cx, self.loops.len(&cx) - 1usize);
+        let exit = match lp.exit.copy(&cx) {
+            Some(b) => b,
+            None => {
+                let inner = self.open_brands.copy(&cx);
+                self.open_brands.set(&mut cx, lp.brands.clone(&mut cx));
+                let b = self.new_block(&mut cx, ArenaVec::new(&mut cx), "after");
+                self.open_brands.set(&mut cx, inner);
+                lp.exit.set(&mut cx, Option::Some.(b));
+                b
+            },
+        };
+        self.sites.insert(&mut cx, exit.label, f"on some paths out of {lp.place}".write(&cx, Buffer!::new()).save(&mut cx));
+        if self.live(&cx) {
+            self.jump(&mut cx, exit, ArenaVec::new(&mut cx));
+        }
+        Option::None
+    }
+
+    // Jumps to the innermost loop's head, as the end of its body does.
+    fn expr_continue(self, &mut cx: Domain!['k]) -> Option[Str['k]] {
+        if self.live(&cx) {
+            self.jump(&mut cx, self.loops.at(&cx, self.loops.len(&cx) - 1usize).head, ArenaVec::new(&mut cx));
+        }
+        Option::None
+    }
+
+    // The loop at the current position, through `head`, for `break` and `continue`.
+    fn enter_loop(self, &mut cx: Domain!['k], head: BlockB['k], exit: Option[BlockB['k]]) -> Loop['k] {
+        let at = self.here(&mut cx);
+        let lp = Loop.{ head, exit: ref_in(&mut cx, exit), brands: head.brands.clone(&mut cx), place: f"the loop at {at}".write(&cx, Buffer!::new()).save(&mut cx) };
+        self.loops.push(&mut cx, lp);
+        lp
+    }
+
     fn expr_while(self, &mut cx: Domain!['k], w: S::While['k]) -> Option[Str['k]] {
         let head = self.new_block(&mut cx, ArenaVec::new(&mut cx), "while");
         self.loop_sites(&mut cx, head);
@@ -2779,7 +2832,9 @@ impl FnLower['k] {
         let exit = self.new_block(&mut cx, ArenaVec::new(&mut cx), "after");
         self.terminate(&mut cx, Terminator::Jnz.(c, self.edge(&mut cx, body, ArenaVec::new(&mut cx)), self.edge(&mut cx, exit, ArenaVec::new(&mut cx)), self.at.copy(&cx)));
         self.start(&mut cx, body);
+        let lp = self.enter_loop(&mut cx, head, Option::Some.(exit));
         let unit = self.expr(&mut cx, Expr::Block.(w.body));
+        let unit = self.loops.pop(&mut cx);
         if self.live(&cx) {
             self.jump(&mut cx, head, ArenaVec::new(&mut cx));
         }
@@ -2820,12 +2875,21 @@ impl FnLower['k] {
         self.start(&mut cx, some);
         let saved = self.save_scope(&mut cx);
         self.declare(&mut cx, self.results(&cx).binders.at(&cx, f.id), f.name, item_ty, item_name);
+        let lp = self.enter_loop(&mut cx, head, Option::None);
         let unit = self.expr(&mut cx, Expr::Block.(f.body));
+        let unit = self.loops.pop(&mut cx);
         self.restore_scope(&mut cx, saved);
         if self.live(&cx) {
             self.jump(&mut cx, head, ArenaVec::new(&mut cx));
         }
         self.start(&mut cx, none);
+        match lp.exit.copy(&cx) {
+            Some(exit) => {
+                self.jump(&mut cx, exit, ArenaVec::new(&mut cx));
+                self.start(&mut cx, exit);
+            },
+            None => (),
+        }
         Option::Some.(self.unit(&mut cx))
     }
 

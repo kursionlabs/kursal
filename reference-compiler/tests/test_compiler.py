@@ -476,6 +476,7 @@ WALKED = {
     S.StructLit: ("struct", lambda n: tuple(v for _, v in n.fields)), S.If: ("if", lambda n: (n.cond, n.then, n.other)),
     S.ForeachLit: ("foreachlit", lambda n: tuple(v for _, v in n.fields) if n.fields is not None else n.elems),
     S.Closure: ("closure", lambda n: (n.body,)), S.Return: ("return", lambda n: (n.value,)),
+    S.Break: ("break", lambda n: ()), S.Continue: ("continue", lambda n: ()),
     S.Pack: ("pack", lambda n: (n.value,)), S.Foreach: ("foreach", lambda n: (n.source, n.body)),
     S.Binop: ("binop", lambda n: (n.left, n.right)), S.Unary: ("unary", lambda n: (n.operand,)),
     S.Cast: ("cast", lambda n: (n.value,)), S.UnsafeStore: ("store", lambda n: (n.pointer, n.value)),
@@ -1407,6 +1408,10 @@ UNRESOLVED = {"private_import.kur", "unused_unknown_import.kur", "glob_of_unknow
               "premise_as_namespace.kur", "premise_impl.kur", "premise_instance.kur"}
 
 SYNTAX_ERRORS = (
+    # `break` and `continue` are keywords, and one at the end of a block ends with `;`, as `return` does.
+    "fn f() { let break = 1u32; }",
+    "fn f() { while true { break } }",
+    "fn f() { while true { continue } }",
     # `premise` is a keyword, and a named premise is written `premise Name = Premise, ...;`.
     "fn f() { let premise = 1u32; }",
     "forall R. premise P[R] = Tr[R];",

@@ -19,7 +19,7 @@ use std::option::Option;
 // Every keyword, each between spaces.
 forall 'k.
 fn keywords(&cx: Domain!['k]) -> Str['k] {
-    Str::from_static(&cx, " use export module struct tuple enum type premise fn extern impl trait instance const forall where as exposed unsafe closure exists foreach of in for while if else match let mut return pack true false self _ ")
+    Str::from_static(&cx, " use export module struct tuple enum type premise fn extern impl trait instance const forall where as exposed unsafe closure exists foreach of in for while break continue if else match let mut return pack true false self _ ")
 }
 // ------------------------------------------------------------------ lexer --
 
@@ -506,7 +506,7 @@ fn is_expr_start(&cx: Domain!['k], kind: Str['k]) -> bool {
     is_block_like(&cx, kind) || kind.is(&cx, "INT") || kind.is(&cx, "FLOAT") || kind.is(&cx, "BYTE") || kind.is(&cx, "STRING")
         || kind.is(&cx, "FSTRING_START") || kind.is(&cx, "true") || kind.is(&cx, "false") || kind.is(&cx, "NAME") || kind.is(&cx, "self")
         || kind.is(&cx, "(") || kind.is(&cx, "[") || kind.is(&cx, "-") || kind.is(&cx, "!") || kind.is(&cx, "*")
-        || kind.is(&cx, "&") || kind.is(&cx, "unsafe") || kind.is(&cx, "|") || kind.is(&cx, "||") || kind.is(&cx, "return") || kind.is(&cx, "pack")
+        || kind.is(&cx, "&") || kind.is(&cx, "unsafe") || kind.is(&cx, "|") || kind.is(&cx, "||") || kind.is(&cx, "return") || kind.is(&cx, "break") || kind.is(&cx, "continue") || kind.is(&cx, "pack")
 }
 
 // The binary operators of each precedence level, loosest first.
@@ -1379,12 +1379,17 @@ impl Parser['k] {
         if self.eat(&mut cx, ";") {
             return Parsed::Stmt.(self.expr_stmt(&mut cx, e, start));
         }
-        let returning = match e {
-            Return(r) => true,
-            _ => false,
+        let jumping = match e {
+            Return(r) => Option::Some.("return"),
+            Break(b) => Option::Some.("break"),
+            Continue(c) => Option::Some.("continue"),
+            _ => Option::None,
         };
-        if self.at(&cx, "}") && returning {
-            self.error(&cx, self.tok(&cx), Buffer!::new().put("a `return` at the end of a block ends with `;`"));
+        match jumping {
+            Some(word) => if self.at(&cx, "}") {
+                self.error(&cx, self.tok(&cx), Buffer!::new().put("a `").put(word).put("` at the end of a block ends with `;`"));
+            },
+            None => (),
         }
         if self.at(&cx, "}") {
             return Parsed::Tail.(e);
@@ -1520,6 +1525,12 @@ impl Parser['k] {
             let value = if is_expr_start(&cx, self.k(&cx)) { Option::Some.(ref_in(&mut cx, self.expr(&mut cx))) } else { Option::None };
             return Expr::Return.(S::Node.{ id: self.id(&mut cx), value, pos: start });
         }
+        if k.is(&cx, "break") || k.is(&cx, "continue") {
+            let start = self.pos(&cx);
+            let unit = self.next(&mut cx);
+            let node = S::Node.{ id: self.id(&mut cx), value: (), pos: start };
+            return if k.is(&cx, "break") { Expr::Break.(node) } else { Expr::Continue.(node) };
+        }
         if k.is(&cx, "pack") {
             let start = self.pos(&cx);
             let unit = self.next(&mut cx);
@@ -1606,6 +1617,8 @@ impl Parser['k] {
                 let body = self.expr(&mut cx);
                 let returning = match body {
                     Return(r) => true,
+                    Break(b) => true,
+                    Continue(c) => true,
                     _ => false,
                 };
                 if !(self.eat(&mut cx, ",") || block_like || (self.at(&cx, "}") && !returning)) {

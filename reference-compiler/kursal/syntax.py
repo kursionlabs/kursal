@@ -251,6 +251,18 @@ class Return(Inferred):
 
 
 @dataclass
+class Break(Inferred):
+    """`break`: leaves the innermost loop of its function."""
+    pos: Optional[Position] = None
+
+
+@dataclass
+class Continue(Inferred):
+    """`continue`: starts the next pass of the innermost loop of its function."""
+    pos: Optional[Position] = None
+
+
+@dataclass
 class Pack(Inferred):
     brands: tuple[str, ...]
     value: Expr
@@ -573,7 +585,7 @@ type Type = (
 )
 type Expr = (
     Lit | FStr | Path | Tuple | Array | StructLit | ForeachLit | Block | If | Match
-    | Closure | Return | Pack | Foreach | Binop | Unary | Cast | UnsafeStore
+    | Closure | Return | Break | Continue | Pack | Foreach | Binop | Unary | Cast | UnsafeStore
     | Field | Index | Call | Try | While | For
 )
 type Pattern = PBind | PWild | PTuple | PArray | PStruct
