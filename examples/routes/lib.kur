@@ -234,25 +234,21 @@ fn parse(&mut tag: Exclusive!['t], text: Str['t]) -> Result[Input!['t], Bad] {
     let mut input = Input!.{ graph: empty_graph['t](), queries: OwnedVec!::new[Query['t]]() };
     let mut lines = Cursor::new(text);
     let mut number = 0usize;
-    let mut reading = true;
-    while reading {
-        let unit = match &mut lines.line(&tag) {
-            None => {
-                reading = false;
-            },
-            Some(line) => {
-                number = number + 1usize;
-                let (checked, bad) = parse_line(&mut tag, input, line, number);
-                input = checked;
-                let unit = match bad {
-                    None => (),
-                    Some(reason) => {
-                        let { graph, queries } = input;
-                        free_graph(graph);
-                        queries.dispose();
-                        return Result::Err.(Bad.{ line: number, reason });
-                    },
-                };
+    while true {
+        let line = match &mut lines.line(&tag) {
+            Some(line) => line,
+            None => break,
+        };
+        number = number + 1usize;
+        let (checked, bad) = parse_line(&mut tag, input, line, number);
+        input = checked;
+        let unit = match bad {
+            None => (),
+            Some(reason) => {
+                let { graph, queries } = input;
+                free_graph(graph);
+                queries.dispose();
+                return Result::Err.(Bad.{ line: number, reason });
             },
         };
     }
@@ -282,15 +278,13 @@ fn heap_push(heap: OwnedVec![(u64, u32)], item: (u64, u32)) -> OwnedVec![(u64, u
     let mut heap = heap;
     &mut heap.push(item);
     let mut i = &mut heap.len() - 1usize;
-    let mut rising = true;
-    while rising && i > 0usize {
+    while i > 0usize {
         let parent = (i - 1usize) / 2usize;
-        if less(at(&mut heap, i, item), at(&mut heap, parent, item)) {
-            heap = swap(heap, i, parent);
-            i = parent;
-        } else {
-            rising = false;
+        if !less(at(&mut heap, i, item), at(&mut heap, parent, item)) {
+            break;
         }
+        heap = swap(heap, i, parent);
+        i = parent;
     }
     heap
 }
@@ -312,8 +306,7 @@ fn heap_pop(heap: OwnedVec![(u64, u32)]) -> (OwnedVec![(u64, u32)], Option[(u64,
     heap = set(heap, 0usize, last);
     let size = n - 1usize;
     let mut i = 0usize;
-    let mut sinking = true;
-    while sinking {
+    while true {
         let left = 2usize * i + 1usize;
         let right = left + 1usize;
         let mut smallest = i;
@@ -324,11 +317,10 @@ fn heap_pop(heap: OwnedVec![(u64, u32)]) -> (OwnedVec![(u64, u32)], Option[(u64,
             smallest = right;
         }
         if smallest == i {
-            sinking = false;
-        } else {
-            heap = swap(heap, i, smallest);
-            i = smallest;
+            break;
         }
+        heap = swap(heap, i, smallest);
+        i = smallest;
     }
     (heap, Option::Some.(top))
 }
@@ -356,32 +348,28 @@ fn dijkstra(&mut graph: Graph!['t], source: u32) -> Paths! {
     }
     dist = set(dist, (source as usize), 0u64);
     let mut heap = heap_push(OwnedVec!::new[(u64, u32)](), (0u64, source));
-    let mut searching = true;
-    while searching {
+    while true {
         let (h, popped) = heap_pop(heap);
         heap = h;
-        let unit = match popped {
-            None => {
-                searching = false;
-            },
-            Some(entry) => {
-                let (d, u) = entry;
-                // A stale entry: `u` was reached more cheaply since.
-                if d == at(&mut dist, (u as usize), infinity()) {
-                    let mut road = at(&mut graph.first, (u as usize), none());
-                    while road != none() {
-                        let r = at(&mut graph.roads, (road as usize), Road.{ to: 0u32, weight: 0u64, next: none() });
-                        let through = d + r.weight;
-                        if through < at(&mut dist, (r.to as usize), infinity()) {
-                            dist = set(dist, (r.to as usize), through);
-                            prev = set(prev, (r.to as usize), u);
-                            heap = heap_push(heap, (through, r.to));
-                        }
-                        road = r.next;
-                    }
-                }
-            },
+        let (d, u) = match popped {
+            Some(entry) => entry,
+            None => break,
         };
+        // A stale entry: `u` was reached more cheaply since.
+        if d != at(&mut dist, (u as usize), infinity()) {
+            continue;
+        }
+        let mut road = at(&mut graph.first, (u as usize), none());
+        while road != none() {
+            let r = at(&mut graph.roads, (road as usize), Road.{ to: 0u32, weight: 0u64, next: none() });
+            let through = d + r.weight;
+            if through < at(&mut dist, (r.to as usize), infinity()) {
+                dist = set(dist, (r.to as usize), through);
+                prev = set(prev, (r.to as usize), u);
+                heap = heap_push(heap, (through, r.to));
+            }
+            road = r.next;
+        }
     }
     heap.dispose();
     Paths!.{ dist, prev }
