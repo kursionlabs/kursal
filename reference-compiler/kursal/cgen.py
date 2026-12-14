@@ -32,6 +32,7 @@ from .core import (ATOMIC_OPS, BIT_COUNTS, FLOAT_OPS, FLOATS, INTEGERS, POINTER_
                    Foreach, Jmp, Jnz, Named, Never, NonNull, Param, Prim, Ptr, Ret, Skolem, Struct, Switch,
                    Tuple, Unreachable, Type, Program, Fun, Const, Data, Instr, Edge, ModuleId, Terminator, overlap, root_of)
 from .check import Checker
+from .copies import propagate_copies
 from .sexpr import Form, KursError, List, Str
 from .types import ForeachRow, Types, equal, map_children, mapped_component, mapped_operand, show, subst, walk
 from .termination import check_mono_termination
@@ -186,8 +187,11 @@ def erase(ty: Type, types: Types) -> Type:
 
 
 class Backend:
-    def __init__(self, program: Program, checker: Checker) -> None:
+    def __init__(self, program: Program, checker: Checker,
+                 fun_types: Optional[dict[int, dict[tuple[str, str], Type]]] = None) -> None:
         self.program, self.checker = program, checker
+        # id(fun) -> {(block label, SSA name): type}: the checker's, or a later pass's (`propagate_copies`)
+        self.fun_types = checker.typed if fun_types is None else fun_types
         self.types = checker.types
         self.keys: dict[Type, Type] = {}        # type -> its representation key (`erase`)
         self.word_counts: dict[Type, int] = {}  # representation key -> its size in words (`words`)
@@ -527,6 +531,9 @@ class Backend:
         if found is None:
             raise KursError(f"no instance of {trait_name} for these types")
         inst, sub = found
+        # The checker's instance, at its place among the trait's in the program written (`propagate_copies`).
+        place = next(k for k, i in enumerate(self.checker.program.instances[trait_name]) if i is inst)
+        inst = self.program.instances[trait_name][place]
         fun = next(m for m in inst.methods if m.name == method)
         return fun, sub | {p.name: t for p, t in zip(fun.params, tys[n:])}
 
@@ -677,7 +684,7 @@ class Backend:
                     adapter = self.adapter(instr.args[0])
                     if adapter is not None:
                         adapters[instr.args[0]] = adapter[0]
-        typed = self.checker.typed[id(fun)]
+        typed = self.fun_types[id(fun)]
         # A `pack` or `open` of a value whose C type is its result's reads the value's C variable.
         renames = frozenset((block.label, i) for block in fun.blocks for i, instr in enumerate(block.instrs)
                             if instr.op in ("pack", "open") and instr.args[0].startswith("%") and
@@ -1849,4 +1856,5 @@ def emit_c(program: Program, checker: Checker, entry: Optional[str] = None, host
     """The C of `program`; with an `entry`, also C's `main`, which calls it (`Backend.entry_wrapper`),
     `hosted` for an executable `kursal build` links with the standard library's C. `files` names the file
     of a module of a program lowered from source, for the errors of the specialization check."""
-    return Backend(program, checker).emit_program(entry, hosted, files)
+    program, fun_types = propagate_copies(program, checker.typed)
+    return Backend(program, checker, fun_types).emit_program(entry, hosted, files)
