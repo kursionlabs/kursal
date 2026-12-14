@@ -36,7 +36,7 @@ from .sexpr import Form, KursError, List, Str
 from .types import ForeachRow, Types, equal, map_children, mapped_component, mapped_operand, show, subst, walk
 from .termination import check_mono_termination
 from .mangle import encode, mangle, path_segments, signature_key, type_key, unbranded
-from .plan import PURE, Adapter, Plan, instr_reads, term_edges, term_reads
+from .plan import PURE, Adapter, Plan, instr_reads, is_place, term_edges, term_reads
 
 PRELUDE = """#include <stddef.h>
 #include <stdint.h>
@@ -677,8 +677,13 @@ class Backend:
                     adapter = self.adapter(instr.args[0])
                     if adapter is not None:
                         adapters[instr.args[0]] = adapter[0]
-        self.plan = Plan(fun, components, adapters, shapes)
         typed = self.checker.typed[id(fun)]
+        # A `pack` or `open` of a value whose C type is its result's reads the value's C variable.
+        renames = frozenset((block.label, i) for block in fun.blocks for i, instr in enumerate(block.instrs)
+                            if instr.op in ("pack", "open") and instr.args[0].startswith("%") and
+                            self.erase(self.substitute_type(typed[block.label, instr.args[0]])) ==
+                            self.erase(self.substitute_type(typed[block.label, instr.lhs[0]])))
+        self.plan = Plan(fun, components, adapters, shapes, renames)
         substitute_type = self.substitute_type
         self.place_c: dict[str, str] = {}
         self.roots = {**{n: substitute_type(t) for n, t in fun.blocks[0].params if n.startswith("&")},
@@ -690,7 +695,7 @@ class Backend:
         if homes:
             fun = homed(fun, homes)
             self.fun = fun
-            self.plan = Plan(fun, components, adapters, shapes)
+            self.plan = Plan(fun, components, adapters, shapes, renames)
         self.locals: dict[tuple[str, str], str] = {}
         self.aliases: dict[tuple[str, str], str] = {}
         self.forwards: dict[str, str] = {}
@@ -739,8 +744,11 @@ class Backend:
             self.heads[symbol] = (self.ctype(ret_type), isinstance(ret_type, Never), cparams)
         # (block, value, element) of each element of a returned value already in its out pointer's pointee
         self.at_out: set[tuple[str, str, int]] = set()
+        self.param_homes = self.read_through(fun)
+        for local, param in self.param_homes.items():
+            self.place_c[local] = f"(*{self.cname(entry.label, param)})"
         for name, ty in fun.locals:
-            if name in self.plan.forwarded or self.erased(substitute_type(ty)):
+            if name in self.plan.forwarded or name in self.param_homes or self.erased(substitute_type(ty)):
                 continue
             cname = allocate("p_" + readable(name), self.taken)
             self.place_c[name] = cname
@@ -825,6 +833,39 @@ class Backend:
                     term.value == rest[k].lhs[0]:
                 self.adapters[name] = (Adapter(borrowed, True), fun)
         return self.adapters[name]
+
+    def read_through(self, fun: Fun) -> dict[str, str]:
+        """The local places read through the pointer of a value parameter (local -> parameter): a local
+        whose one store is of a parameter taken by pointer and read through it (`deref`), in the entry
+        block, and which nothing but loads and switches names otherwise. The parameter's pointee is not
+        written while the function runs, as reading the parameter through it already needs, and the
+        local is never written again, so the two hold the same value wherever the local is read."""
+        entry = fun.blocks[0].label
+        stores: dict[str, list[tuple[str, int, str]]] = {}
+        named: set[str] = set()
+        for block in fun.blocks:
+            for i, instr in enumerate(block.instrs):
+                for k, arg in enumerate(instr.args):
+                    if not is_place(arg):
+                        continue
+                    local = root_of(arg)
+                    if instr.op == "store" and k == 0 and arg == local:
+                        stores.setdefault(local, []).append((block.label, i, instr.args[1]))
+                    elif instr.op != "load":
+                        named.add(local)
+        out: dict[str, str] = {}
+        params = dict(fun.blocks[0].params)
+        for local, ty in fun.locals:
+            found = stores.get(local, [])
+            if len(found) != 1 or local in named or local in self.plan.forwarded:
+                continue
+            label, _, value = found[0]
+            if label != entry or value not in self.deref or (label, value) in self.plan.resident or \
+                    (label, value) in self.plan.shared or \
+                    self.ctype(self.substitute_type(ty)) != self.ctype(self.substitute_type(params[value])):
+                continue
+            out[local] = value
+        return out
 
     def written_params(self, fun: Fun) -> set[str]:
         """The value parameters the function being written assigns: every one where it may call itself
@@ -1011,12 +1052,12 @@ class Backend:
             else:
                 self.destruct(instr)
             return
-        if here in plan.unwritten:
+        if here in plan.unwritten or op == "store" and a[0] in self.param_homes:
             return
         if op == "store" and (self.label, self.index - 1) in plan.fused:
             self.store_in_place(a[0], self.blocks[self.label].instrs[self.index - 1])
             return
-        if op == "copy":
+        if plan.is_copy(self.label, self.index, instr):
             self.aliases[self.label, instr.lhs[0]] = self.value_name(a[0])
             return
         if op == "load" and a[0] in plan.forwarded:

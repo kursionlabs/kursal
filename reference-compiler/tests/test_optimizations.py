@@ -384,6 +384,32 @@ class ByPointerTests(unittest.TestCase):
         self.assertRegex(c, r"static uint64_t \w*sum\w*_value\(K_Big entry_p\w*\) \{\n  return \w*sum\w*\(&entry_p\w*\);")
         self.assertEqual(run(c), 60)
 
+    def test_a_local_only_read_after_a_parameter_is_stored_in_it_is_read_through_the_pointer(self):
+        c = c_of("""
+(type Big (struct (a u64) (b u64) (c u64) (d u64) (e u64)))
+(fun sum u64 (Big) (locals (&r Big)) (entry ((%p Big)) (= %u (store &r %p)) (= %a (load &r.a)) (= %e (load &r.e))
+  (= %s (add %a %e)) (ret %s)))
+(fun twice u64 (Big) (locals (&r Big)) (entry ((%p Big)) (= %u (store &r %p)) (= %a (load &r.a)) (= %v (const u64 7))
+  (= %w (store &r.a %v)) (= %b (load &r.a)) (= %s (add %a %b)) (ret %s)))
+(fun tag (forall ($k) () u64 ((brand $k))
+  (entry ((%k (brand $k))) (= %one (const u64 1)) (= %two (const u64 2)) (= %three (const u64 3)) (= %four (const u64 4))
+    (= %five (const u64 5)) (= %big (construct Big %one %two %three %four %five)) (= %t (construct (tuple Big (brand $k)) %big %k))
+    (= %p (pack (exists ($a) (tuple Big (brand $a))) ($k) %t)) (= %o (open %p ($b))) (= (%x %y) (destruct %o (tuple Big (brand $b))))
+    (= %r (call sum %x)) (ret %r))))
+(fun main i32 () (entry () (= %f (fresh)) (= %w (open %f ($a)))
+  (= %one (const u64 1)) (= %two (const u64 2)) (= %three (const u64 3)) (= %four (const u64 4))
+    (= %five (const u64 5)) (= %big (construct Big %one %two %three %four %five)) (= %b2 (copy %big))
+  (= %s (call sum %big)) (= %t (call twice %b2)) (= %g (call (tag $a) %w)) (= %st (add %s %t)) (= %all (add %st %g))
+  (= %i (int_cast %all i32)) (ret %i)))""")
+        # Only loads name `&r` after the parameter is stored there: it is the parameter's pointee.
+        self.assertNotIn("p_r", body(c, "sum"))
+        self.assertRegex(body(c, "sum"), r"\(\*entry_p\w*\)\.f_a")
+        # A local written again keeps a copy of its own: the caller's value must not change.
+        self.assertRegex(body(c, "twice"), r"p_r = \(\*entry_p\w*\);")
+        # A `pack` and an `open` whose C type is their source's read the source's variable.
+        self.assertNotRegex(body(c, "tag"), r"\bentry_[po](_\d+)?\b")
+        self.assertEqual(run(c), 20)
+
     def test_a_payload_lent_in_place_is_lent_from_a_copy_of_a_parameter_taken_by_pointer(self):
         # The arm reads its payload where the scrutinee lies: in the parameter taken by pointer, or in a
         # component of it. A lend of the payload in place writes there, so the function copies the
