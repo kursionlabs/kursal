@@ -266,10 +266,31 @@ impl SliceIter![T, 'k, C] {
 forall T, 'k, C where Copy[T], Sized[T], Read[C -> 'k].
 instance Iterate[SliceIter![T, 'k, C] -> T] {
     fn next(&mut it: SliceIter![T, 'k, C]) -> Option[T] {
+        // Decided on the index alone, so that a caller's match on the
+        // result folds into this branch once inlined: a loop over the
+        // iterator is then a counted loop.
         let mut { cx, slice, index } = it;
-        let item = slice.get(&cx, index);
-        let next_index = if item.is_some() { index + 1usize } else { index };
-        it = SliceIter!.{ cx, slice, index: next_index };
-        item
+        if index < slice.len() {
+            let item = slice.at(&cx, index);
+            it = SliceIter!.{ cx, slice, index: index + 1usize };
+            Option::Some.(item)
+        } else {
+            it = SliceIter!.{ cx, slice, index };
+            Option::None
+        }
+    }
+
+    /// The elements left, in one loop over their indices.
+    forall Acc, Env where Copy[Env].
+    fn fold(it: SliceIter![T, 'k, C], acc: Acc, f: closure[Env](Acc, T) -> Acc) -> (SliceIter![T, 'k, C], Acc) {
+        let { cx, slice, index } = it;
+        let n = slice.len();
+        let mut i = index;
+        let mut acc = acc;
+        while i < n {
+            acc = f(acc, slice.at(&cx, i));
+            i = i + 1usize;
+        }
+        (SliceIter!.{ cx, slice, index: i }, acc)
     }
 }

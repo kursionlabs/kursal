@@ -2215,9 +2215,76 @@ use std::fmt::Write;
                 if listed && run.len() == 1000000usize && beyond.is_none() { 0 } else { 1 }
             }''')
 
+    def test_every_iterators_fold_gives_what_next_gives(self):
+        # Each iterator's own `fold` against `fold_by_next` over a copy, both after one item taken by
+        # `next`: the same items in the same order (an order-sensitive digest), and both run out after.
+        self.expect('''
+            use std::collections::vec::{OwnedVec!, OwnedVecIter!};
+            use std::iter::{Iterate, fold_by_next, range};
+            use std::option::Option;
+            fn mix(acc: u64, x: u64) -> u64 {
+                acc * 31u64 + x + 1u64
+            }
+            fn numbers(n: u64) -> OwnedVec![u64] {
+                let mut v = OwnedVec!::new[u64]();
+                let mut i = 0u64;
+                while i < n {
+                    &mut v.push((i * 2654435761u64) % 1000u64);
+                    i = i + 1u64;
+                }
+                v
+            }
+            // Whether the two copies agree, with the copies.
+            forall I where Iterate[I -> u64].
+            fn agree(a: I, b: I) -> (I, I, bool) {
+                let mut a = a;
+                let mut b = b;
+                let x = &mut a.next();
+                let y = &mut b.next();
+                let (a, s1) = a.fold(7u64, |acc, x| mix(acc, x));
+                let (b, s2) = fold_by_next(b, 7u64, |acc, x| mix(acc, x));
+                let mut a = a;
+                let mut b = b;
+                let done = (&mut a.next()).is_none() && (&mut b.next()).is_none();
+                (a, b, s1 == s2 && done)
+            }
+            fn main() -> i32 {
+                let mut bad = 0i32;
+                let (a, b, ok) = agree(range(3usize, 40usize).map(|x| x as u64), range(3usize, 40usize).map(|x| x as u64));
+                if !ok { bad = bad + 1i32; }
+                let (a, b, ok) = agree(numbers(50u64).iter(), numbers(50u64).iter());
+                a.dispose(); b.dispose();
+                if !ok { bad = bad + 2i32; }
+                let (a, b, ok) = agree(numbers(50u64).iter().filter(|x| x % 3u64 != 0u64), numbers(50u64).iter().filter(|x| x % 3u64 != 0u64));
+                let { inner: ai, pred: _p } = a; let { inner: bi, pred: _q } = b; ai.dispose(); bi.dispose();
+                if !ok { bad = bad + 4i32; }
+                let (a, b, ok) = agree(numbers(30u64).iter().enumerate().map(|p| (p.a as u64) * 1000u64 + p.b), numbers(30u64).iter().enumerate().map(|p| (p.a as u64) * 1000u64 + p.b));
+                let { inner: ai, f: _f } = a; let { inner: bi, f: _g } = b;
+                let { inner: ai, index: _i } = ai; let { inner: bi, index: _j } = bi; ai.dispose(); bi.dispose();
+                if !ok { bad = bad + 8i32; }
+                let (a, b, ok) = agree(numbers(20u64).iter().chain(numbers(9u64).iter()), numbers(20u64).iter().chain(numbers(9u64).iter()));
+                let { a: aa, b: ab, a_done: _d } = a; let { a: ba, b: bb, a_done: _e } = b;
+                aa.dispose(); ab.dispose(); ba.dispose(); bb.dispose();
+                if !ok { bad = bad + 16i32; }
+                // A first side that runs out at once: the one item taken comes from the second.
+                let (a, b, ok) = agree(range(5usize, 5usize).map(|x| x as u64).chain(range(0usize, 9usize).map(|x| x as u64)), range(5usize, 5usize).map(|x| x as u64).chain(range(0usize, 9usize).map(|x| x as u64)));
+                if !ok { bad = bad + 32i32; }
+                let (a, b, ok) = agree(numbers(40u64).iter().zip(range(0usize, 25usize)).map(|p| p.a ^ (p.b as u64)), numbers(40u64).iter().zip(range(0usize, 25usize)).map(|p| p.a ^ (p.b as u64)));
+                let { inner: ai, f: _f } = a; let { inner: bi, f: _g } = b;
+                let { a: ai, b: _r, done: _d } = ai; let { a: bi, b: _s, done: _e } = bi; ai.dispose(); bi.dispose();
+                if !ok { bad = bad + 64i32; }
+                let (a, b, ok) = agree(range(0usize, 100usize).map(|x| x as u64).take(7usize), range(0usize, 100usize).map(|x| x as u64).take(7usize));
+                if !ok { bad = bad + 128i32; }
+                let (a, b, ok) = agree(range(0usize, 30usize).map(|x| x as u64).skip(4usize), range(0usize, 30usize).map(|x| x as u64).skip(4usize));
+                if !ok { bad = bad + 256i32; }
+                let (a, b, ok) = agree(range(0usize, 30usize).map(|x| x as u64).take_while(|x| x < 17u64), range(0usize, 30usize).map(|x| x as u64).take_while(|x| x < 17u64));
+                if !ok { bad = bad + 512i32; }
+                bad
+            }''')
+
     def test_chain_and_zip_stop_pulling_a_finished_side(self):
         self.expect('''
-            use std::iter::{Iterate, zip};
+            use std::iter::{Iterate, fold_by_next, zip};
             use std::option::Option;
             // Ends after three items, then would start again: a side that is pulled after it ended.
             exposed struct Flaky { n: u32 }
@@ -2226,6 +2293,10 @@ use std::fmt::Write;
                     let n = it.n;
                     it = Flaky.{ n: n + 1u32 };
                     if n == 3u32 { Option::None } else { Option::Some.(n) }
+                }
+                forall Acc, Env where Copy[Env].
+                fn fold(it: Flaky, acc: Acc, f: closure[Env](Acc, u32) -> Acc) -> (Flaky, Acc) {
+                    fold_by_next(it, acc, f)
                 }
             }
             fn main() -> i32 {
@@ -2254,7 +2325,7 @@ use std::fmt::Write;
 
     def test_take_and_skip_stop_pulling_a_finished_iterator(self):
         self.expect('''
-            use std::iter::Iterate;
+            use std::iter::{Iterate, fold_by_next};
             use std::option::Option;
             // Ends after three items, then would start again: an iterator pulled after it ended.
             exposed struct Flaky { n: u32 }
@@ -2263,6 +2334,10 @@ use std::fmt::Write;
                     let n = it.n;
                     it = Flaky.{ n: n + 1u32 };
                     if n == 3u32 { Option::None } else { Option::Some.(n) }
+                }
+                forall Acc, Env where Copy[Env].
+                fn fold(it: Flaky, acc: Acc, f: closure[Env](Acc, u32) -> Acc) -> (Flaky, Acc) {
+                    fold_by_next(it, acc, f)
                 }
             }
             fn main() -> i32 {
