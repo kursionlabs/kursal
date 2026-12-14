@@ -9,9 +9,11 @@ a parallel assignment through scratch variables. `plan` finds where less does th
   their definitions and incoming edges. A pure instruction (`PURE`)
   whose results are all dead is left out; a store's unit result and a call's result that are dead are
   not assigned. A dead parameter is assigned by no edge.
-- Copies. A `copy` reads its source's C variable instead of having one of its own. Within a block every
-  C variable is assigned once before it is read, and a block's parameters only on the edges into it, so
-  the source holds the value wherever the copy is read.
+- Copies. A `copy` reads its source's C variable instead of having one of its own, and so does a `pack`
+  or an `open` of a value whose C type is its source's (`renames`: an `exists` is its body in the C, and
+  every brand is erased, so the two hold the same bits). Within a block every C variable is assigned
+  once before it is read, and a block's parameters only on the edges into it, so the source holds the
+  value wherever the copy is read.
 - Forwarded places. A local place named by exactly two instructions of the whole function, a store of
   the whole place followed in the same block by a load of the whole place, holds the stored value from
   one to the other and is read nowhere else: the load reads the stored value's C variable, the store
@@ -111,10 +113,13 @@ def is_place(arg: str) -> bool:
 class Plan:
     def __init__(self, fun: Fun, components: Optional[dict[tuple[str, int], tuple[str, ...]]] = None,
                  adapters: Optional[dict[str, Adapter]] = None,
-                 shapes: Optional[dict[tuple[str, int], Type]] = None) -> None:
+                 shapes: Optional[dict[tuple[str, int], Type]] = None,
+                 renames: frozenset[tuple[str, int]] = frozenset()) -> None:
         """`components`: for each (block, index) of a `destruct` or `construct` of a struct or tuple, the
-        labels of its components in a place path, and in `shapes` its type with brands erased; `adapters`: the lend adapters the function calls."""
+        labels of its components in a place path, and in `shapes` its type with brands erased; `adapters`: the lend adapters the function calls;
+        `renames`: the (block, index) of each `pack` and `open` of a value whose C type is its result's."""
         self.fun = fun
+        self.renames = renames
         self.blocks = {b.label: b for b in fun.blocks}
         self.has_alloca = any(instr.op == "alloca" for block in fun.blocks for instr in block.instrs)
         self.forwarded = self.forwarded_places()
@@ -187,14 +192,18 @@ class Plan:
     def is_forwarded_load(self, instr: Instr) -> bool:
         return instr.op == "load" and instr.args[0] in self.forwarded
 
+    def is_copy(self, label: str, i: int, instr: Instr) -> bool:
+        """Whether instruction `i` of block `label` reads its source's C variable: a `copy`, or a rename."""
+        return instr.op == "copy" or (label, i) in self.renames
+
     def copy_sources(self) -> dict[tuple[str, str], str]:
         """The value whose C variable each copy, and each load of a forwarded place, reads: its
         source's, or the stored value's, followed through copies and forwarded loads."""
         out: dict[tuple[str, str], str] = {}
         for block in self.fun.blocks:
             stored: dict[str, str] = {}
-            for instr in block.instrs:
-                if instr.op == "copy" and instr.args[0].startswith("%"):
+            for i, instr in enumerate(block.instrs):
+                if self.is_copy(block.label, i, instr) and instr.args[0].startswith("%"):
                     source = instr.args[0]
                 elif instr.op == "store" and instr.args[0] in self.forwarded:
                     stored[instr.args[0]] = instr.args[1]
@@ -349,7 +358,7 @@ class Plan:
                        if (block.label, name) in self.live and (block.label, name) not in self.arrived
                        and (block.label, name) not in self.param_origins)
             for i, instr in enumerate(block.instrs):
-                if instr.op == "copy" or self.is_forwarded_load(instr) or (block.label, i) in self.fused or \
+                if self.is_copy(block.label, i, instr) or self.is_forwarded_load(instr) or (block.label, i) in self.fused or \
                         (block.label, i) in self.in_place:
                     continue
                 for name in instr.lhs:
@@ -399,7 +408,7 @@ class Plan:
                     [name for edge, _ in edges for name in edge.args]:
                 reads[name] = reads.get(name, 0) + 1
             assigned = {name for i, instr in enumerate(block.instrs) for name in instr.lhs
-                        if instr.op != "copy" and not self.is_forwarded_load(instr) and (label, i) not in self.fused
+                        if not self.is_copy(label, i, instr) and not self.is_forwarded_load(instr) and (label, i) not in self.fused
                         and (label, i) not in self.in_place}
             for edge, skip in edges:
                 target = self.blocks[edge.target]

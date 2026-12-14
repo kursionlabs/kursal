@@ -208,6 +208,8 @@ exposed struct Plan {
     forwarded: ArenaSet[Str['k], 'k],
     // (block label, value) -> the value whose C variable a copy, or a load of a forwarded place, reads
     copied: ArenaMap[(Str['k], Str['k]), Str['k], 'k],
+    // (block label, index) of each `pack` and `open` of a value whose C type is its result's
+    renames: ArenaSet[(Str['k], usize), 'k],
     // a return join -> the position of the parameter it returns
     return_index: ArenaMap[Str['k], usize, 'k],
     // the blocks the C has: every edge into a return join returns instead
@@ -253,16 +255,18 @@ forall 'k.
 impl Plan['k] {
     // `components`: for each (block, index) of a `destruct` or `construct` of a struct or tuple, the
     // labels of its components in a place path, and in `shapes` its type with brands erased;
-    // `adapters`: the lend adapters the function calls.
+    // `adapters`: the lend adapters the function calls; `renames`: the (block, index) of each `pack`
+    // and `open` of a value whose C type is its result's.
     fn new(&mut cx: Domain!['k], fun: Fun['k], components: ArenaMap[(Str['k], usize), ArenaVec[Str['k], 'k], 'k],
-        adapters: ArenaMap[Str['k], Adapter['k], 'k], shapes: ArenaMap[(Str['k], usize), Type['k], 'k]) -> Plan['k] {
+        adapters: ArenaMap[Str['k], Adapter['k], 'k], shapes: ArenaMap[(Str['k], usize), Type['k], 'k],
+        renames: ArenaSet[(Str['k], usize), 'k]) -> Plan['k] {
         let blocks: ArenaMap[Str['k], Block['k], 'k] = ArenaMap::new(&mut cx);
         let mut b = 0usize;
         while b < fun.blocks.len(&cx) {
             let unit = blocks.insert(&mut cx, fun.blocks.at(&cx, b).label, fun.blocks.at(&cx, b));
             b = b + 1usize;
         }
-        let plan = Plan.{ fun, blocks, forwarded: ArenaSet::new(&mut cx), copied: ArenaMap::new(&mut cx), return_index: ArenaMap::new(&mut cx), emitted: ArenaVec::new(&mut cx),
+        let plan = Plan.{ fun, blocks, forwarded: ArenaSet::new(&mut cx), copied: ArenaMap::new(&mut cx), renames, return_index: ArenaMap::new(&mut cx), emitted: ArenaVec::new(&mut cx),
             outgoing: ArenaMap::new(&mut cx), param_origins: ArenaMap::new(&mut cx), shared_params: ArenaSet::new(&mut cx),
             live: ArenaSet::new(&mut cx), read_scratch: ArenaSet::new(&mut cx),
             variables: ArenaSet::new(&mut cx), resident: ArenaMap::new(&mut cx), in_place: ArenaMap::new(&mut cx),
@@ -364,6 +368,11 @@ impl Plan['k] {
         instr.op.is(&cx, "load") && self.forwarded.contains(&cx, instr.args.at(&cx, 0usize))
     }
 
+    // Whether instruction `i` of block `label` reads its source's C variable: a `copy`, or a rename.
+    fn is_copy(self, &cx: Domain!['k], label: Str['k], i: usize, instr: Instr['k]) -> bool {
+        instr.op.is(&cx, "copy") || self.renames.contains(&cx, (label, i))
+    }
+
     // The value whose C variable each copy, and each load of a forwarded place, reads: its source's,
     // or the stored value's, followed through copies and forwarded loads.
     fn copy_sources(self, &mut cx: Domain!['k]) {
@@ -376,7 +385,7 @@ impl Plan['k] {
             while i < block.instrs.len(&cx) {
                 let instr = block.instrs.at(&cx, i);
                 let first = if instr.args.is_empty(&cx) { Str::from_static(&cx, "") } else { instr.args.at(&cx, 0usize) };
-                let source = if instr.op.is(&cx, "copy") && first.starts_with(&cx, Str::from_static(&cx, "%")) {
+                let source = if self.is_copy(&cx, block.label, i, instr) && first.starts_with(&cx, Str::from_static(&cx, "%")) {
                     Option::Some.(first)
                 } else if instr.op.is(&cx, "store") && self.forwarded.contains(&cx, first) {
                     let unit = stored.insert(&mut cx, first, instr.args.at(&cx, 1usize));
@@ -567,7 +576,7 @@ impl Plan['k] {
             let mut i = 0usize;
             while i < block.instrs.len(&cx) {
                 let instr = block.instrs.at(&cx, i);
-                if !instr.op.is(&cx, "copy") && !self.is_forwarded_load(&cx, instr) && !self.fused.contains(&cx, (block.label, i))
+                if !self.is_copy(&cx, block.label, i, instr) && !self.is_forwarded_load(&cx, instr) && !self.fused.contains(&cx, (block.label, i))
                     && !self.in_place.contains(&cx, (block.label, i)) {
                     let mut l = 0usize;
                     while l < instr.lhs.len(&cx) {
@@ -666,7 +675,7 @@ impl Plan['k] {
                 };
                 g = g + 1usize;
             }
-            if !instr.op.is(&cx, "copy") && !self.is_forwarded_load(&cx, instr) && !self.fused.contains(&cx, (label, i))
+            if !self.is_copy(&cx, label, i, instr) && !self.is_forwarded_load(&cx, instr) && !self.fused.contains(&cx, (label, i))
                 && !self.in_place.contains(&cx, (label, i)) {
                 let mut l = 0usize;
                 while l < instr.lhs.len(&cx) {

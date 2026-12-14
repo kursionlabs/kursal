@@ -649,6 +649,9 @@ exposed struct Backend {
     thunks: ArenaMap[Str['k], Str['k], 'k],
     // the parameters of the function being written read through their pointer
     deref: Ref[ArenaSet[Str['k], 'k], 'k],
+    // the local places of the function being written read through a parameter's pointer -> the
+    // parameter (`read_through`)
+    param_homes: Ref[ArenaMap[Str['k], Str['k], 'k], 'k],
     // symbol -> the elements of its tuple result it writes through out pointers (`request`)
     outs: ArenaMap[Str['k], ArenaVec[usize, 'k], 'k],
     // symbol -> the C type and name of each out pointer's pointee, in element order
@@ -793,6 +796,7 @@ impl Backend['k] {
             by_ref: ArenaMap::new(&mut cx),
             thunks: ArenaMap::new(&mut cx),
             deref: ref_in(&mut cx, ArenaSet::new(&mut cx)),
+            param_homes: ref_in(&mut cx, ArenaMap::new(&mut cx)),
             outs: ArenaMap::new(&mut cx),
             out_params: ArenaMap::new(&mut cx),
             results: ArenaMap::new(&mut cx),
@@ -1503,6 +1507,75 @@ impl Backend['k] {
         (head, body.save(&mut cx))
     }
 
+    // The local places read through the pointer of a value parameter, each with the parameter
+    // (`read_through` in cgen.py): a local whose one store is of a parameter taken by pointer and read
+    // through it, in the entry block, and which nothing but loads and switches names otherwise.
+    fn read_through(self, &mut cx: Domain!['k], fun: Fun['k]) -> ArenaMap[Str['k], Str['k], 'k] {
+        let plan = self.the_plan(&cx);
+        let deref = self.deref.copy(&cx);
+        let entry = fun.blocks.at(&cx, 0usize);
+        // local -> (block, value) of each whole store into it
+        let stores: ArenaMap[Str['k], ArenaVec[(Str['k], Str['k]), 'k], 'k] = ArenaMap::new(&mut cx);
+        let named: ArenaSet[Str['k], 'k] = ArenaSet::new(&mut cx);
+        let mut b = 0usize;
+        while b < fun.blocks.len(&cx) {
+            let block = fun.blocks.at(&cx, b);
+            let mut i = 0usize;
+            while i < block.instrs.len(&cx) {
+                let instr = block.instrs.at(&cx, i);
+                let mut k = 0usize;
+                while k < instr.args.len(&cx) {
+                    let arg = instr.args.at(&cx, k);
+                    if arg.starts_with(&cx, Str::from_static(&cx, "&")) && !arg.starts_with(&cx, Str::from_static(&cx, "&*")) {
+                        let local = root_of(&cx, arg);
+                        if instr.op.is(&cx, "store") && k == 0usize && arg.eq(&cx, local) {
+                            if !stores.contains(&cx, local) {
+                                let unit = stores.insert(&mut cx, local, ArenaVec::new(&mut cx));
+                            }
+                            stores.at(&cx, local).push(&mut cx, (block.label, instr.args.at(&cx, 1usize)));
+                        } else if !instr.op.is(&cx, "load") {
+                            let added = named.insert(&mut cx, local);
+                        }
+                    }
+                    k = k + 1usize;
+                }
+                i = i + 1usize;
+            }
+            b = b + 1usize;
+        }
+        let out: ArenaMap[Str['k], Str['k], 'k] = ArenaMap::new(&mut cx);
+        let mut l = 0usize;
+        while l < fun.locals.len(&cx) {
+            let binding = fun.locals.at(&cx, l);
+            let local = binding.name;
+            match stores.get(&cx, local) {
+                Some(found) => {
+                    if found.len(&cx) == 1usize && !named.contains(&cx, local) && !plan.forwarded.contains(&cx, local) {
+                        let (label, value) = found.at(&cx, 0usize);
+                        if label.eq(&cx, entry.label) && deref.contains(&cx, value)
+                            && !plan.resident.contains(&cx, (label, value)) && !plan.shared.contains(&cx, (label, value)) {
+                            let mut p = 0usize;
+                            while p < entry.params.len(&cx) {
+                                let param = entry.params.at(&cx, p);
+                                if param.name.eq(&cx, value) {
+                                    let local_c = self.c(&mut cx, self.substitute_type(&mut cx, binding.ty));
+                                    let param_c = self.c(&mut cx, self.substitute_type(&mut cx, param.ty));
+                                    if local_c.eq(&cx, param_c) {
+                                        let unit = out.insert(&mut cx, local, value);
+                                    }
+                                }
+                                p = p + 1usize;
+                            }
+                        }
+                    }
+                },
+                None => (),
+            };
+            l = l + 1usize;
+        }
+        out
+    }
+
     // The value parameters the function being written assigns (`written_params` in cgen.py).
     fn written_params(self, &mut cx: Domain!['k], fun: Fun['k]) -> ArenaSet[Str['k], 'k] {
         let plan = self.the_plan(&cx);
@@ -1969,9 +2042,29 @@ impl Backend['k] {
             }
             cb = cb + 1usize;
         }
-        let mut plan = Plan::new(&mut cx, fun, components, adapters, shapes);
-        self.plan.set(&mut cx, Option::Some.(plan));
         let typed = self.recorded.at(&cx, key);
+        // A `pack` or `open` of a value whose C type is its result's reads the value's C variable.
+        let renames: ArenaSet[(Str['k], usize), 'k] = ArenaSet::new(&mut cx);
+        let mut rb = 0usize;
+        while rb < fun.blocks.len(&cx) {
+            let block = fun.blocks.at(&cx, rb);
+            let mut ri = 0usize;
+            while ri < block.instrs.len(&cx) {
+                let instr = block.instrs.at(&cx, ri);
+                if (instr.op.is(&cx, "pack") || instr.op.is(&cx, "open"))
+                    && instr.args.at(&cx, 0usize).starts_with(&cx, Str::from_static(&cx, "%")) {
+                    let source = self.substitute_type(&mut cx, typed.at(&cx, (block.label, instr.args.at(&cx, 0usize))));
+                    let result = self.substitute_type(&mut cx, typed.at(&cx, (block.label, instr.lhs.at(&cx, 0usize))));
+                    if same(&cx, erase(&mut cx, source, self.types), erase(&mut cx, result, self.types)) {
+                        let added = renames.insert(&mut cx, (block.label, ri));
+                    }
+                }
+                ri = ri + 1usize;
+            }
+            rb = rb + 1usize;
+        }
+        let mut plan = Plan::new(&mut cx, fun, components, adapters, shapes, renames);
+        self.plan.set(&mut cx, Option::Some.(plan));
         let first_roots: ArenaMap[Str['k], Type['k], 'k] = ArenaMap::new(&mut cx);
         let mut fr = 0usize;
         while fr < fun.blocks.at(&cx, 0usize).params.len(&cx) {
@@ -1992,7 +2085,7 @@ impl Backend['k] {
         let fun = if has_homes { homed(&mut cx, fun, homes) } else { fun };
         if has_homes {
             self.fun.set(&mut cx, Option::Some.(fun));
-            plan = Plan::new(&mut cx, fun, components, adapters, shapes);
+            plan = Plan::new(&mut cx, fun, components, adapters, shapes, renames);
             self.plan.set(&mut cx, Option::Some.(plan));
         }
         self.locals.copy(&cx).clear(&mut cx);
@@ -2074,10 +2167,24 @@ impl Backend['k] {
             let unit = self.heads.insert(&mut cx, symbol, (self.c(&mut cx, self.reduced(&mut cx, ret_type, outs)), false, cparams));
         }
         self.at_out.set(&mut cx, ArenaSet::new(&mut cx));
+        let param_homes = self.read_through(&mut cx, fun);
+        self.param_homes.set(&mut cx, param_homes);
+        let mut h = 0usize;
+        while h < param_homes.positions(&cx) {
+            match param_homes.key_at(&cx, h) {
+                Some(local) => {
+                    let cname = self.cname(&mut cx, entry.label, param_homes.at(&cx, local));
+                    place_c.insert(&mut cx, local, f"(*{cname})".write(&cx, Buffer!::new()).save(&mut cx));
+                },
+                None => (),
+            };
+            h = h + 1usize;
+        }
         let mut l = 0usize;
         while l < fun.locals.len(&cx) {
             let binding = fun.locals.at(&cx, l);
-            if !plan.forwarded.contains(&cx, binding.name) && !self.erased(&mut cx, self.substitute_type(&mut cx, binding.ty)) {
+            if !plan.forwarded.contains(&cx, binding.name) && !param_homes.contains(&cx, binding.name)
+                && !self.erased(&mut cx, self.substitute_type(&mut cx, binding.ty)) {
                 let cname = allocate(&mut cx, Buffer!::new().put("p_").write(&cx, self.readable(&mut cx, binding.name)).save(&mut cx), self.taken);
                 place_c.insert(&mut cx, binding.name, cname);
                 decls.push(&mut cx, Buffer!::new().write(&cx, self.c(&mut cx, self.substitute_type(&mut cx, binding.ty))).put(" ").write(&cx, cname).put(";").save(&mut cx));
@@ -2976,14 +3083,15 @@ impl Backend['k] {
             }
             return;
         }
-        if plan.unwritten.contains(&cx, (label, index)) {
+        if plan.unwritten.contains(&cx, (label, index))
+            || op.is(&cx, "store") && self.param_homes.copy(&cx).contains(&cx, a.at(&cx, 0usize)) {
             return;
         }
         if op.is(&cx, "store") && index > 0usize && plan.fused.contains(&cx, (label, index - 1usize)) {
             self.store_in_place(&mut cx, &mut lines, a.at(&cx, 0usize), self.blocks.copy(&cx).at(&cx, label).instrs.at(&cx, index - 1usize));
             return;
         }
-        if op.is(&cx, "copy") {
+        if plan.is_copy(&cx, label, index, instr) {
             let unit = self.aliases.copy(&cx).insert(&mut cx, (label, instr.lhs.at(&cx, 0usize)), self.value_name(&mut cx, a.at(&cx, 0usize)));
             return;
         }
