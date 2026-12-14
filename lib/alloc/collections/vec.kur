@@ -61,7 +61,7 @@ use core::slice::Slice;
 use core::cmp::{Eq, Ord, Order};
 use core::iter::Iterate;
 use core::process::trap;
-use alloc::collections::arena_vec::merge_runs;
+use alloc::collections::sort::{sort_stable_at, sort_unstable_at};
 
 /// A growable array that owns its heap block, under brand `'k`.
 ///
@@ -332,26 +332,13 @@ impl Vec![T, 'k] {
 }
 
 // ---------------------------------------------------------------------
-// Sorting. `sort_by` and `sort` are stable: a bottom-up merge sort through
-// a scratch block (O(n log n) comparisons, O(n) extra space), for `Copy`
-// elements, as `ArenaVec::sort_by`. `sort_unstable_by` and
-// `sort_unstable` are a heapsort in place: O(n log n) comparisons and only
-// moves, so linear elements sort as well as `Copy` ones, but equal
-// elements may change order.
-
-/// Whether the element at `i` orders before the one at `j`, both lent to
-/// `cmp` where they are. Caller: the indices differ and are below the
-/// number of initialized elements at `p`, which nothing else touches during
-/// the call.
-forall T, Env where Copy[Env], Sized[T].
-unsafe fn before(p: *T, i: usize, j: usize, cmp: closure[Env](&_: T, &_: T) -> Order) -> bool {
-    let a = unsafe offset(p, i);
-    let b = unsafe offset(p, j);
-    match cmp(unsafe &*a, unsafe &*b) {
-        Less => true,
-        _ => false,
-    }
-}
+// Sorting, by `alloc::collections::sort`. `sort_by` and `sort` are stable:
+// runs of 16 sorted by insertion, then merged bottom-up through a scratch
+// block (O(n log n) comparisons, O(n) extra space), for `Copy` elements, as
+// `ArenaVec::sort_by`. `sort_unstable_by` and `sort_unstable` are a
+// pattern-defeating quicksort in place, with a heapsort past 2 log2(n)
+// levels: O(n log n) comparisons and only moves, so linear elements sort as
+// well as `Copy` ones, but equal elements may change order.
 
 /// Exchanges the elements at `i` and `j` of the block at `p`, by moves.
 /// Caller: both indices are below the number of initialized elements at
@@ -366,36 +353,6 @@ unsafe fn swap_at(p: *T, i: usize, j: usize) -> () {
     ()
 }
 
-/// Restores the max-heap below `root` within the first `end` elements.
-/// Caller: `end` is at most the number of initialized elements at `p`,
-/// which nothing else touches during the call.
-forall T, Env where Copy[Env], Sized[T].
-unsafe fn sift_down(p: *T, root: usize, end: usize, cmp: closure[Env](&_: T, &_: T) -> Order) -> () {
-    let mut at = root;
-    let mut going = true;
-    while going {
-        let child = at * 2usize + 1usize;
-        if child >= end {
-            going = false;
-        } else {
-            let right = child + 1usize;
-            let right_first = if right < end {
-                unsafe before(p, child, right, cmp)
-            } else {
-                false
-            };
-            let pick = if right_first { right } else { child };
-            let below = unsafe before(p, at, pick, cmp);
-            if below {
-                let u = unsafe swap_at[T](p, at, pick);
-                at = pick;
-            } else {
-                going = false;
-            }
-        }
-    }
-}
-
 forall T, 'k where Sized[T].
 impl Vec![T, 'k] {
     /// Sorts the elements so `cmp` never says a later one orders before an
@@ -404,18 +361,8 @@ impl Vec![T, 'k] {
     fn sort_unstable_by(&mut self, &mut tag: Exclusive!['k], cmp: closure[Env](&_: T, &_: T) -> Order) {
         let { alloc: a, buf: r, len: n, cap: c } = self;
         let (p, m) = r.into_parts();
-        // Indices below `n` are inside the elements this vector owns.
-        let mut i = n / 2usize;
-        while i > 0usize {
-            i = i - 1usize;
-            let u = unsafe sift_down(p, i, n, cmp);
-        }
-        let mut end = n;
-        while end > 1usize {
-            end = end - 1usize;
-            let u1 = unsafe swap_at[T](p, 0usize, end);
-            let u2 = unsafe sift_down(p, 0usize, end, cmp);
-        }
+        // The `n` elements this vector owns, which `tag` keeps from anyone else.
+        unsafe sort_unstable_at(p, n, cmp);
         self = Vec!.{ alloc: a, buf: r, len: n, cap: c };
     }
 }
@@ -444,26 +391,8 @@ impl Vec![T, 'k] {
         }
         let (raw, extent) = HeapAllocator::alloc(checked_mul(n, size)).into_parts();
         let scratch = unsafe (raw as *T);
-        // Indices below `n` are inside this vector's elements and inside
-        // the scratch block, and the two do not overlap.
-        let mut src = p;
-        let mut dst = scratch;
-        let mut width = 1usize;
-        while width < n {
-            unsafe merge_runs(&cx, src, dst, n, width, cmp);
-            let t = src;
-            src = dst;
-            dst = t;
-            width = width * 2usize;
-        }
-        // An odd number of passes left the sorted elements in the scratch.
-        if unsafe (src as usize) != unsafe (p as usize) {
-            let mut i = 0usize;
-            while i < n {
-                unsafe *(unsafe offset(p, i)) = unsafe *(unsafe offset(scratch, i));
-                i = i + 1usize;
-            }
-        }
+        // This vector's `n` elements, and a fresh block with room for `n`.
+        unsafe sort_stable_at(&cx, p, scratch, n, cmp);
         let u = Dispose::dispose(unsafe HeapAllocator::adopt_raw_sized(raw, extent));
         self = Vec!.{ alloc: a, buf: r, len: n, cap: c };
     }

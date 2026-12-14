@@ -2996,6 +2996,118 @@ fn main() {
                 if stable && set && truncated && cleared && sorted { 0 } else { 1 }
             }''')
 
+    def test_sorts_keep_order_and_elements_on_every_shape(self):
+        # Every length around the insertion-sort and pivot thresholds and every pattern quicksorts and
+        # merge sorts handle apart: each sort orders the elements and keeps them all (a sum and an xor),
+        # and the stable one keeps equal keys in their first order. Linear elements sort unstably by
+        # moves alone: disposing of each buffer once afterwards frees each block once.
+        self.expect('''
+            use std::buffer::Buffer!;
+            use std::collections::vec::OwnedVec!;
+            use std::cmp::Order;
+            use std::fmt::Write;
+            fn next(s: u64) -> u64 {
+                let mut x = s ^ (s << 13u64);
+                x = x ^ (x >> 7u64);
+                x ^ (x << 17u64)
+            }
+            // Element `i` of `n` in pattern `k`: random, few distinct, ascending, descending, organ pipe, all equal.
+            fn value(k: u32, i: u64, n: u64, r: u64) -> u64 {
+                if k == 0u32 { r } else if k == 1u32 { r % 4u64 } else if k == 2u32 { i } else if k == 3u32 { n - i }
+                else if k == 4u32 { if i < n / 2u64 { i } else { n - i } } else { 7u64 }
+            }
+            fn order(a: u64, b: u64) -> Order {
+                if a < b { Order::Less } else if a > b { Order::Greater } else { Order::Equal }
+            }
+            fn check(n: u64, k: u32, seed: u64) -> bool {
+                let mut s = seed;
+                let mut stable = OwnedVec!::new[u64]();
+                let mut unstable = OwnedVec!::new[u64]();
+                let mut pairs = OwnedVec!::new[(u64, u64)]();
+                let mut sum = 0u64;
+                let mut xor = 0u64;
+                let mut i = 0u64;
+                while i < n {
+                    s = next(s);
+                    let v = value(k, i, n, s);
+                    &mut stable.push(v);
+                    &mut unstable.push(v);
+                    &mut pairs.push((v % 8u64, i));
+                    sum = sum + v;
+                    xor = xor ^ v;
+                    i = i + 1u64;
+                }
+                &mut stable.sort();
+                &mut unstable.sort_unstable();
+                &mut pairs.sort_by(&(), |&none, a: (u64, u64), b: (u64, u64)| order(a.0, b.0));
+                let mut ok = true;
+                let mut sums = (0u64, 0u64, 0u64, 0u64);
+                let mut j = 0usize;
+                while j < (n as usize) {
+                    let a = &mut stable.at(j);
+                    let b = &mut unstable.at(j);
+                    sums = (sums.0 + a, sums.1 ^ a, sums.2 + b, sums.3 ^ b);
+                    if j > 0usize {
+                        let p = &mut pairs.at(j - 1usize);
+                        let q = &mut pairs.at(j);
+                        ok = ok && &mut stable.at(j - 1usize) <= a && &mut unstable.at(j - 1usize) <= b
+                            && (p.0 < q.0 || (p.0 == q.0 && p.1 < q.1));
+                    }
+                    j = j + 1usize;
+                }
+                stable.dispose();
+                unstable.dispose();
+                pairs.dispose();
+                ok && sums.0 == sum && sums.1 == xor && sums.2 == sum && sums.3 == xor
+            }
+            fn by_len(&a: Buffer!, &b: Buffer!) -> Order {
+                order((&a.len() as u64), (&b.len() as u64))
+            }
+            fn main() -> i32 {
+                let sizes = (0u64, 1u64, 2u64, 3u64, 7u64, 20u64, 21u64, 22u64, 63u64, 64u64, 65u64, 100u64, 1000u64, 5000u64);
+                let mut failures = 0i32;
+                let mut k = 0u32;
+                while k < 6u32 {
+                    let mut t = 0usize;
+                    while t < 14usize {
+                        let n = if t == 0usize { sizes.0 } else if t == 1usize { sizes.1 } else if t == 2usize { sizes.2 }
+                            else if t == 3usize { sizes.3 } else if t == 4usize { sizes.4 } else if t == 5usize { sizes.5 }
+                            else if t == 6usize { sizes.6 } else if t == 7usize { sizes.7 } else if t == 8usize { sizes.8 }
+                            else if t == 9usize { sizes.9 } else if t == 10usize { sizes.10 } else if t == 11usize { sizes.11 }
+                            else if t == 12usize { sizes.12 } else { sizes.13 };
+                        if !check(n, k, 88172645463325252u64 + (n * 31u64) + (k as u64)) { failures = failures + 1i32; }
+                        t = t + 1usize;
+                    }
+                    k = k + 1u32;
+                }
+                let mut buffers = OwnedVec!::new[Buffer!]();
+                let mut i = 0usize;
+                while i < 300usize {
+                    let mut b = Buffer!::new();
+                    let mut len = (i * 7919usize) % 300usize;
+                    while len > 0usize {
+                        b = b.put("x");
+                        len = len - 1usize;
+                    }
+                    &mut buffers.push(b);
+                    i = i + 1usize;
+                }
+                &mut buffers.sort_unstable_by(|&a: Buffer!, &b: Buffer!| by_len(&a, &b));
+                let mut j = 0usize;
+                let mut lens_ok = true;
+                while true {
+                    let b = match &mut buffers.pop() {
+                        Some(b) => b,
+                        None => break,
+                    };
+                    j = j + 1usize;
+                    lens_ok = lens_ok && &b.len() == 300usize - j;
+                    b.dispose();
+                }
+                buffers.dispose();
+                if failures == 0i32 && lens_ok && j == 300usize { 0 } else { 1 }
+            }''')
+
     def test_vector_at_stops_on_a_miss(self):
         result = self.run_program('''
             use std::collections::vec::OwnedVec!;
