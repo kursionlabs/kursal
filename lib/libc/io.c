@@ -1,8 +1,9 @@
 /* Descriptors and errors: `std::io`'s reads, writes, opens and closes, the
- * standard streams through the C library's, and the description and kind
- * of an errno. */
+ * standard streams (input through the C library's, output by descriptor),
+ * and the description and kind of an errno. */
 #include "common.h"
 #include <fcntl.h>
+#include <pthread.h>
 #include <stdio.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -122,45 +123,136 @@ intptr_t kur_libc_fs_size_hint(int32_t fd) {
     return (intptr_t)info.st_size;
 }
 
-/* The standard streams, by the descriptor number Kursal names them with:
- * C's `stdin`, `stdout` (1) and `stderr` (2). Their buffering is the C
- * library's: `std::io` keeps no buffer of its own for them. */
-static FILE *output_stream(int32_t which) {
-    return which == 2 ? stderr : stdout;
+/* Standard output (1) and error (2), written by descriptor rather than
+ * through the C library's `stdout` and `stderr`. Standard error is
+ * unbuffered: each write goes out at once. Standard output gathers in one
+ * buffer in static storage, so printing allocates nothing, shared by every
+ * thread and every `Output!` under a lock, so bytes come out in the order
+ * they were written whichever writer or thread wrote them, and no one write
+ * lands inside another. The lock is skipped while the process has only the
+ * one thread (`one_thread`). It goes out when the buffer fills, at each `flush`
+ * (`std::io` flushes at the end of every `print` and `Output!`), when the
+ * program exits, before a read of standard input when it is by line, and,
+ * on a terminal, at each newline. */
+static struct {
+    pthread_mutex_t lock;
+    uintptr_t len;
+    uint8_t bytes[8192];
+} stdout_pending = { PTHREAD_MUTEX_INITIALIZER, 0, {0} };
+
+/* Whether the process has only its first thread, so no lock is needed:
+ * under glibc, its `__libc_single_threaded`, which stays true until any
+ * thread is created, by Kursal or by foreign code, and is false before the
+ * second thread runs; elsewhere, never assumed. */
+#if defined(__GLIBC__) && (__GLIBC__ > 2 || (__GLIBC__ == 2 && __GLIBC_MINOR__ >= 32))
+#include <sys/single_threaded.h>
+static inline int one_thread(void) { return __libc_single_threaded; }
+#else
+static inline int one_thread(void) { return 0; }
+#endif
+
+/* Whether standard output goes out at each newline: on a terminal, as the
+ * C library buffers it there. Set once by `kur_libc_stream_start`, before
+ * any thread but the first runs. */
+static int stdout_by_line;
+
+void kur_libc_stream_start(void) {
+    stdout_by_line = isatty(1);
 }
 
-/* The errno of a failed stdio call, EIO when the C library set none, with
- * the stream's sticky error cleared so that the next call starts afresh. */
-static int32_t stream_failure(FILE *f) {
-    int e = errno ? errno : EIO;
-    clearerr(f);
+/* Writes all of `buf[0..len)` to descriptor `fd`, again after a signal or
+ * a short write: 0, or the errno. */
+static int32_t write_out(int fd, const uint8_t *buf, uintptr_t len) {
+    while (len != 0) {
+        ssize_t n = write(fd, buf, len);
+        if (n < 0) {
+            if (errno == EINTR) continue;
+            return errno ? errno : EIO;
+        }
+        buf += n;
+        len -= (uintptr_t)n;
+    }
+    return 0;
+}
+
+/* Writes what standard output holds, and empties it whether or not the
+ * write succeeds, with its lock held or with one thread: 0, or the errno. */
+static int32_t drain_locked(void) {
+    uintptr_t n = stdout_pending.len;
+    stdout_pending.len = 0;
+    return write_out(1, stdout_pending.bytes, n);
+}
+
+int32_t kur_libc_stdout_drain(void) {
+    if (one_thread()) return drain_locked();
+    pthread_mutex_lock(&stdout_pending.lock);
+    int32_t e = drain_locked();
+    pthread_mutex_unlock(&stdout_pending.lock);
     return e;
 }
 
-/* Writes `buf[0..len)` to standard output (1) or error (2), into the C
- * library's buffer: 0, or the errno. */
+/* Puts `buf[0..len)` in standard output's buffer, with its lock held or
+ * with one thread: 0, or
+ * the errno of a write that failed. A run at least as long as the buffer is
+ * written where it lies, after what the buffer holds. */
+static int32_t gather_locked(const uint8_t *buf, uintptr_t len) {
+    uintptr_t room = sizeof stdout_pending.bytes - stdout_pending.len;
+    if (len >= room) {
+        int32_t e = drain_locked();
+        if (e != 0) return e;
+        if (len >= sizeof stdout_pending.bytes) return write_out(1, buf, len);
+    }
+    memcpy(stdout_pending.bytes + stdout_pending.len, buf, len);
+    stdout_pending.len += len;
+    if (stdout_by_line && memchr(buf, '\n', len)) return drain_locked();
+    return 0;
+}
+
+/* Writes `buf[0..len)` to standard output (1), into its buffer, or to
+ * standard error (2): 0, or the errno of a write that failed. */
 int32_t kur_libc_stream_write(int32_t which, const uint8_t *buf, uintptr_t len) {
-    FILE *f = output_stream(which);
-    errno = 0;
-    if (len != 0 && fwrite(buf, 1, len, f) != len) return stream_failure(f);
+    if (which == 2) return write_out(2, buf, len);
+    if (one_thread()) return gather_locked(buf, len);
+    pthread_mutex_lock(&stdout_pending.lock);
+    int32_t e = gather_locked(buf, len);
+    pthread_mutex_unlock(&stdout_pending.lock);
+    return e;
+}
+
+/* Puts one byte in standard output's buffer, with its lock held or with
+ * one thread: 0, or the errno of a write that failed. */
+static int32_t gather_byte_locked(uint8_t byte) {
+    if (stdout_pending.len == sizeof stdout_pending.bytes) {
+        int32_t e = drain_locked();
+        if (e != 0) return e;
+    }
+    stdout_pending.bytes[stdout_pending.len++] = byte;
+    if (stdout_by_line && byte == '\n') return drain_locked();
     return 0;
 }
 
 /* Writes one byte to standard output (1) or error (2): 0, or the errno. */
 int32_t kur_libc_stream_write_byte(int32_t which, uint8_t byte) {
-    FILE *f = output_stream(which);
-    errno = 0;
-    if (putc(byte, f) == EOF) return stream_failure(f);
-    return 0;
+    if (which == 2) return write_out(2, &byte, 1);
+    if (one_thread()) return gather_byte_locked(byte);
+    pthread_mutex_lock(&stdout_pending.lock);
+    int32_t e = gather_byte_locked(byte);
+    pthread_mutex_unlock(&stdout_pending.lock);
+    return e;
 }
 
-/* Writes what the C library holds for standard output (1) or error (2):
+/* Writes what standard output (1) holds; standard error (2) holds nothing.
  * 0, or the errno. */
 int32_t kur_libc_stream_flush(int32_t which) {
-    FILE *f = output_stream(which);
-    errno = 0;
-    if (fflush(f) != 0) return stream_failure(f);
-    return 0;
+    return which == 2 ? 0 : kur_libc_stdout_drain();
+}
+
+/* The errno of a failed stdio read, EIO when the C library set none, with
+ * the stream's sticky error cleared so that the next call starts afresh. */
+static int32_t stream_failure(FILE *f) {
+    int e = errno ? errno : EIO;
+    clearerr(f);
+    return e;
 }
 
 /* The errno of a failed read of standard input that came after some bytes:
@@ -186,6 +278,9 @@ static intptr_t stdin_result(uintptr_t n) {
  * some bytes returns them, and the next read reports it. */
 intptr_t kur_libc_stdin_read_line(uint8_t *buf, uintptr_t len) {
     uintptr_t n = 0;
+    /* A prompt on a terminal is out before the read waits, as the C library
+     * flushes its line-buffered streams. */
+    if (stdout_by_line) kur_libc_stdout_drain();
     flockfile(stdin);
     if (stdin_pending != 0) {
         int32_t e = stdin_pending;
@@ -209,6 +304,7 @@ intptr_t kur_libc_stdin_read_line(uint8_t *buf, uintptr_t len) {
  * fewer only at the end of the input or before a failure, which the next
  * read reports; or a negative errno. */
 intptr_t kur_libc_stdin_read(uint8_t *buf, uintptr_t len) {
+    if (stdout_by_line) kur_libc_stdout_drain();
     flockfile(stdin);
     if (stdin_pending != 0) {
         int32_t e = stdin_pending;
