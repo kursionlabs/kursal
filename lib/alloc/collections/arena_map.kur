@@ -317,7 +317,10 @@ impl ArenaMap[K, V, 'k] {
         trap()
     }
 
-    /// The position of a live key, and its entry.
+    /// The position of a live key, and its entry. Inlined wherever it is
+    /// called: out of line, its result, an option of a position and an
+    /// entry, goes back through memory, and the caller waits on reading it.
+    #[inline(always)]
     forall C where Hash[K, C], Eq[K, K, C], Read[C -> 'k].
     fn find(self, &cx: C, key: K) -> Option[(usize, Entry[K, V])] {
         let h = self.state.copy(&cx);
@@ -326,12 +329,30 @@ impl ArenaMap[K, V, 'k] {
             None => return Option::None,
         };
         let hash = entry_hash(&cx, &key, h.seed);
-        let (slot, entry) = self.slot(&cx, slots.ctrl, slots.index, h.entries, key, hash);
-        if entry == 0usize {
-            return Option::None;
+        let ctrl = slots.ctrl;
+        let index = slots.index;
+        let mask = index.len() - 1usize;
+        let tag = tag_of(hash);
+        let mut start = (hash as usize) & (mask ^ 7usize);
+        // As `slot` probes, keeping the entry it compared, which an entry
+        // read again by its position would locate in the arena vec again.
+        while true {
+            let g = group(&cx, ctrl, start);
+            let mut candidates = matching(g, tag);
+            while candidates != 0u64 {
+                let entry = slot_at(&cx, index, start + lowest_byte(candidates));
+                let e = h.entries.at(&cx, entry - 1usize);
+                if e.hash == hash && Eq[K, K, C]::eq(&cx, &e.key, &key) {
+                    return if e.live { Option::Some.((entry - 1usize, e)) } else { Option::None };
+                }
+                candidates = rest(candidates);
+            }
+            if not_full(g) != 0u64 {
+                return Option::None;
+            }
+            start = (start + 8usize) & mask;
         }
-        let e = h.entries.at(&cx, entry - 1usize);
-        if e.live { Option::Some.((entry - 1usize, e)) } else { Option::None }
+        trap()
     }
 
     /// The position of a live key.
