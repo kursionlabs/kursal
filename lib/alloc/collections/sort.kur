@@ -2,8 +2,9 @@
 // alloc::collections::sort -- what `Vec!::sort_unstable_by`, `Vec!::sort_by`
 // and `ArenaVec::sort_by` run once they have their elements in one block.
 //
-// The unstable sort is a pattern-defeating quicksort: insertion sort below
-// 20 elements, a median of three (of nine from 64 elements) as the pivot, a
+// The unstable sort is a pattern-defeating quicksort: below 21 elements, a
+// sorting network on the first 13 (or nine) and insertion for the rest; a
+// recursive pseudo-median of the slice's eighths as the pivot; a
 // branchless partition that swaps every element with the boundary and moves
 // the boundary by the comparison, so a random order costs no mispredicted
 // branch, and the smaller side sorted first so the stack stays O(log n). A
@@ -13,11 +14,18 @@
 // to a heapsort, which bounds the worst case at O(n log n). It only moves
 // elements and lends them to the comparison, so it sorts linear ones too.
 //
-// The stable sort, for `Copy` elements, insertion sorts runs of 16, then
-// merges them bottom-up through a scratch block. A merge takes from the
-// right run only when its head orders strictly before the left run's, which
-// keeps equal elements in their order, and chooses by a select rather than
-// a branch; two runs already in order are copied without comparing.
+// The stable sort, for `Copy` elements, is the same quicksort over stable
+// partitions: each element goes, by a select, to the front or the back of
+// a scratch block, which is copied back with the back reversed, so each
+// part keeps its order. Below 33 elements, each half is put in order in
+// the scratch by networks of four, a merge to eight and insertions, and
+// the halves merged back; past 2 log2(n) levels, a top-down merge sort
+// takes over. Its merges go from both ends at once, half the elements
+// each, with no test in the loop but its count; a merge takes from the
+// right run only when its head orders strictly before the left run's (and
+// the back from the left only when strictly after), which keeps equal
+// elements in their order. However the comparison answers, no read or
+// write leaves the block.
 
 use package as alloc;
 
@@ -47,13 +55,129 @@ unsafe fn swap_ptr(a: *T, b: *T) {
     unsafe *b = x;
 }
 
-/// Sorts the `n` elements at `p` by insertion, holding the one being placed
-/// out of the block while the larger ones before it move up. Caller: `p`
-/// addresses `n` initialized elements that nothing else touches during the
-/// call.
+/// Orders the elements at indices `a` and `b` of `p`, `a` before `b`, by
+/// moves from addresses chosen by a select, not by a branch. Caller: the
+/// two are distinct initialized elements of the block at `p`, that nothing
+/// else touches during the call.
 forall T, Env where Copy[Env], Sized[T].
-unsafe fn insertion_sort_unstable(p: *T, n: usize, cmp: closure[Env](&_: T, &_: T) -> Order) {
-    let mut i = 1usize;
+unsafe fn swap_if_less(p: *T, a: usize, b: usize, cmp: closure[Env](&_: T, &_: T) -> Order) {
+    let at_a = unsafe offset(p, a);
+    let at_b = unsafe offset(p, b);
+    let swap = unsafe before_at(at_b, at_a, cmp);
+    let first = if swap { at_b } else { at_a };
+    let second = if swap { at_a } else { at_b };
+    let held = unsafe *second;
+    unsafe *at_a = unsafe *first;
+    unsafe *at_b = held;
+}
+
+/// Sorts the nine elements at `p` by an optimal network of 25
+/// `swap_if_less`es. Caller: as `swap_if_less`, for nine elements.
+forall T, Env where Copy[Env], Sized[T].
+unsafe fn sort9(p: *T, cmp: closure[Env](&_: T, &_: T) -> Order) {
+    unsafe swap_if_less(p, 0usize, 3usize, cmp);
+    unsafe swap_if_less(p, 1usize, 7usize, cmp);
+    unsafe swap_if_less(p, 2usize, 5usize, cmp);
+    unsafe swap_if_less(p, 4usize, 8usize, cmp);
+    unsafe swap_if_less(p, 0usize, 7usize, cmp);
+    unsafe swap_if_less(p, 2usize, 4usize, cmp);
+    unsafe swap_if_less(p, 3usize, 8usize, cmp);
+    unsafe swap_if_less(p, 5usize, 6usize, cmp);
+    unsafe swap_if_less(p, 0usize, 2usize, cmp);
+    unsafe swap_if_less(p, 1usize, 3usize, cmp);
+    unsafe swap_if_less(p, 4usize, 5usize, cmp);
+    unsafe swap_if_less(p, 7usize, 8usize, cmp);
+    unsafe swap_if_less(p, 1usize, 4usize, cmp);
+    unsafe swap_if_less(p, 3usize, 6usize, cmp);
+    unsafe swap_if_less(p, 5usize, 7usize, cmp);
+    unsafe swap_if_less(p, 0usize, 1usize, cmp);
+    unsafe swap_if_less(p, 2usize, 4usize, cmp);
+    unsafe swap_if_less(p, 3usize, 5usize, cmp);
+    unsafe swap_if_less(p, 6usize, 8usize, cmp);
+    unsafe swap_if_less(p, 2usize, 3usize, cmp);
+    unsafe swap_if_less(p, 4usize, 5usize, cmp);
+    unsafe swap_if_less(p, 6usize, 7usize, cmp);
+    unsafe swap_if_less(p, 1usize, 2usize, cmp);
+    unsafe swap_if_less(p, 3usize, 4usize, cmp);
+    unsafe swap_if_less(p, 5usize, 6usize, cmp);
+}
+
+/// Sorts the 13 elements at `p` by an optimal network of 45
+/// `swap_if_less`es. Caller: as `swap_if_less`, for 13 elements.
+forall T, Env where Copy[Env], Sized[T].
+unsafe fn sort13(p: *T, cmp: closure[Env](&_: T, &_: T) -> Order) {
+    unsafe swap_if_less(p, 0usize, 12usize, cmp);
+    unsafe swap_if_less(p, 1usize, 10usize, cmp);
+    unsafe swap_if_less(p, 2usize, 9usize, cmp);
+    unsafe swap_if_less(p, 3usize, 7usize, cmp);
+    unsafe swap_if_less(p, 5usize, 11usize, cmp);
+    unsafe swap_if_less(p, 6usize, 8usize, cmp);
+    unsafe swap_if_less(p, 1usize, 6usize, cmp);
+    unsafe swap_if_less(p, 2usize, 3usize, cmp);
+    unsafe swap_if_less(p, 4usize, 11usize, cmp);
+    unsafe swap_if_less(p, 7usize, 9usize, cmp);
+    unsafe swap_if_less(p, 8usize, 10usize, cmp);
+    unsafe swap_if_less(p, 0usize, 4usize, cmp);
+    unsafe swap_if_less(p, 1usize, 2usize, cmp);
+    unsafe swap_if_less(p, 3usize, 6usize, cmp);
+    unsafe swap_if_less(p, 7usize, 8usize, cmp);
+    unsafe swap_if_less(p, 9usize, 10usize, cmp);
+    unsafe swap_if_less(p, 11usize, 12usize, cmp);
+    unsafe swap_if_less(p, 4usize, 6usize, cmp);
+    unsafe swap_if_less(p, 5usize, 9usize, cmp);
+    unsafe swap_if_less(p, 8usize, 11usize, cmp);
+    unsafe swap_if_less(p, 10usize, 12usize, cmp);
+    unsafe swap_if_less(p, 0usize, 5usize, cmp);
+    unsafe swap_if_less(p, 3usize, 8usize, cmp);
+    unsafe swap_if_less(p, 4usize, 7usize, cmp);
+    unsafe swap_if_less(p, 6usize, 11usize, cmp);
+    unsafe swap_if_less(p, 9usize, 10usize, cmp);
+    unsafe swap_if_less(p, 0usize, 1usize, cmp);
+    unsafe swap_if_less(p, 2usize, 5usize, cmp);
+    unsafe swap_if_less(p, 6usize, 9usize, cmp);
+    unsafe swap_if_less(p, 7usize, 8usize, cmp);
+    unsafe swap_if_less(p, 10usize, 11usize, cmp);
+    unsafe swap_if_less(p, 1usize, 3usize, cmp);
+    unsafe swap_if_less(p, 2usize, 4usize, cmp);
+    unsafe swap_if_less(p, 5usize, 6usize, cmp);
+    unsafe swap_if_less(p, 9usize, 10usize, cmp);
+    unsafe swap_if_less(p, 1usize, 2usize, cmp);
+    unsafe swap_if_less(p, 3usize, 4usize, cmp);
+    unsafe swap_if_less(p, 5usize, 7usize, cmp);
+    unsafe swap_if_less(p, 6usize, 8usize, cmp);
+    unsafe swap_if_less(p, 2usize, 3usize, cmp);
+    unsafe swap_if_less(p, 4usize, 5usize, cmp);
+    unsafe swap_if_less(p, 6usize, 7usize, cmp);
+    unsafe swap_if_less(p, 8usize, 9usize, cmp);
+    unsafe swap_if_less(p, 3usize, 4usize, cmp);
+    unsafe swap_if_less(p, 5usize, 6usize, cmp);
+}
+
+/// Sorts the `n` elements at `p`: the first 13 (or nine) by a network,
+/// whose comparisons decide no branch, then the rest by insertion. Caller:
+/// `p` addresses `n` initialized elements that nothing else touches during
+/// the call.
+forall T, Env where Copy[Env], Sized[T].
+unsafe fn small_sort_unstable(p: *T, n: usize, cmp: closure[Env](&_: T, &_: T) -> Order) {
+    if n >= 13usize {
+        unsafe sort13(p, cmp);
+        unsafe insertion_sort_unstable(p, 13usize, n, cmp);
+    } else if n >= 9usize {
+        unsafe sort9(p, cmp);
+        unsafe insertion_sort_unstable(p, 9usize, n, cmp);
+    } else {
+        unsafe insertion_sort_unstable(p, 1usize, n, cmp);
+    }
+}
+
+/// Sorts the `n` elements at `p`, the first `from` of them already in
+/// order, by insertion, holding the one being placed out of the block while
+/// the larger ones before it move up. Caller: `p` addresses `n` initialized
+/// elements that nothing else touches during the call, and `from` is at
+/// least 1.
+forall T, Env where Copy[Env], Sized[T].
+unsafe fn insertion_sort_unstable(p: *T, from: usize, n: usize, cmp: closure[Env](&_: T, &_: T) -> Order) {
+    let mut i = from;
     while i < n {
         let at = unsafe offset(p, i);
         if unsafe before_at(at, unsafe offset(p, i - 1usize), cmp) {
@@ -129,21 +253,34 @@ unsafe fn median3(p: *T, a: usize, b: usize, c: usize, cmp: closure[Env](&_: T, 
     if ab == bc { b } else if ab == ac { c } else { a }
 }
 
-/// The index of the pivot for the `n` elements at `p`: the median of three
-/// spread elements, or from 64 elements the median of three such medians.
-/// Caller: `p` addresses `n` initialized elements, `n` at least 8.
+/// Of the `n`-element runs at indices `a`, `b` and `c` of `p`, the index
+/// of a pseudo-median: from 64 elements, each run's own, of three runs an
+/// eighth as long at its start, middle and end, and of those the median.
+/// Caller: the three runs are initialized elements of the block at `p`.
+forall T, Env where Copy[Env], Sized[T].
+unsafe fn median3_rec(p: *T, a: usize, b: usize, c: usize, n: usize, cmp: closure[Env](&_: T, &_: T) -> Order) -> usize {
+    if n * 8usize >= 64usize {
+        let n8 = n / 8usize;
+        let ma = unsafe median3_rec(p, a, a + n8 * 4usize, a + n8 * 7usize, n8, cmp);
+        let mb = unsafe median3_rec(p, b, b + n8 * 4usize, b + n8 * 7usize, n8, cmp);
+        let mc = unsafe median3_rec(p, c, c + n8 * 4usize, c + n8 * 7usize, n8, cmp);
+        return unsafe median3(p, ma, mb, mc, cmp);
+    }
+    unsafe median3(p, a, b, c, cmp)
+}
+
+/// The index of the pivot for the `n` elements at `p`: the median of the
+/// first, fifth and eighth eighths' first elements, or from 64 elements
+/// their runs' pseudo-medians (`median3_rec`), which sample enough of a
+/// large slice that its parts come out close to halves. Caller: `p`
+/// addresses `n` initialized elements, `n` at least 8.
 forall T, Env where Copy[Env], Sized[T].
 unsafe fn choose_pivot(p: *T, n: usize, cmp: closure[Env](&_: T, &_: T) -> Order) -> usize {
-    let a = n / 4usize;
-    let b = n / 2usize;
-    let c = a + b;
+    let n8 = n / 8usize;
     if n < 64usize {
-        return unsafe median3(p, a, b, c, cmp);
+        return unsafe median3(p, 0usize, n8 * 4usize, n8 * 7usize, cmp);
     }
-    let ma = unsafe median3(p, a - 1usize, a, a + 1usize, cmp);
-    let mb = unsafe median3(p, b - 1usize, b, b + 1usize, cmp);
-    let mc = unsafe median3(p, c - 1usize, c, c + 1usize, cmp);
-    unsafe median3(p, ma, mb, mc, cmp)
+    unsafe median3_rec(p, 0usize, n8 * 4usize, n8 * 7usize, n8, cmp)
 }
 
 /// Whether the element at `x` goes left of the pivot at `pivot`: when it
@@ -213,7 +350,7 @@ unsafe fn quicksort(p: *T, n: usize, bounded: bool, floor: *T, limit: usize, cmp
     let mut levels = limit;
     while true {
         if len <= 20usize {
-            unsafe insertion_sort_unstable(base, len, cmp);
+            unsafe small_sort_unstable(base, len, cmp);
             return;
         }
         if levels == 0usize {
@@ -307,63 +444,290 @@ unsafe fn copy_range(src: *T, dst: *T, from: usize, to: usize) {
     }
 }
 
-/// One bottom-up merge pass: each pair of adjacent sorted runs of `width`
-/// elements of `src`, merged into `dst`. Ties take from the left run, which
-/// keeps the sort stable; the choice is a select, not a branch, and a pair
-/// already in order is copied. Caller: `src` holds `n` initialized elements
-/// and `dst` room for `n`, in blocks that do not overlap, and `width` is at
-/// least 1.
+/// The sorted runs `src[lo..mid)` and `src[mid..hi)`, `mid` the middle
+/// `lo + (hi - lo) / 2`, merged into `dst[lo..hi)`, from both ends at once:
+/// each step the front takes the smaller head, the left on a tie, and the
+/// back the larger tail, the right on a tie, by selects. Each end takes
+/// half the elements, so neither run can run out under it and the loop
+/// needs no test but its count; an odd one left goes from whichever run
+/// still has it. However `cmp` answers, every read and write stays in
+/// `[lo, hi)`. Caller: `src` holds the elements and `dst` room for them at
+/// those indices, in blocks that do not overlap, and `hi - lo` is at least
+/// 2.
 forall T, Env, C where Copy[T], Copy[Env], Sized[T].
-unsafe fn merge_runs(&cx: C, src: *T, dst: *T, n: usize, width: usize, cmp: closure[Env](&_: C, T, T) -> Order) {
-    let mut lo = 0usize;
-    while lo < n {
-        let mid = if width < n - lo { lo + width } else { n };
-        let hi = if width < n - mid { mid + width } else { n };
-        if mid == hi || !before_value(&cx, unsafe *(unsafe offset(src, mid)), unsafe *(unsafe offset(src, mid - 1usize)), cmp) {
-            unsafe copy_range(src, dst, lo, hi);
-        } else {
-            // From both ends at once, two chains of loads that do not wait on
-            // each other: the front takes the smaller head, the left on a tie,
-            // and the back the larger tail, the right on a tie. The runs left
-            // are [l, le) and [r, re), the slots [k, ke).
-            let mut l = lo;
-            let mut le = mid;
-            let mut r = mid;
-            let mut re = hi;
-            let mut k = lo;
-            let mut ke = hi;
-            while l < le && r < re {
-                let a = unsafe *(unsafe offset(src, l));
-                let b = unsafe *(unsafe offset(src, r));
-                let take_right = before_value(&cx, b, a, cmp);
-                unsafe *(unsafe offset(dst, k)) = if take_right { b } else { a };
-                r = r + (if take_right { 1usize } else { 0usize });
-                l = l + (if take_right { 0usize } else { 1usize });
-                k = k + 1usize;
-                if l == le || r == re {
-                    break;
-                }
-                let x = unsafe *(unsafe offset(src, le - 1usize));
-                let y = unsafe *(unsafe offset(src, re - 1usize));
-                let take_left = before_value(&cx, y, x, cmp);
-                ke = ke - 1usize;
-                unsafe *(unsafe offset(dst, ke)) = if take_left { x } else { y };
-                le = le - (if take_left { 1usize } else { 0usize });
-                re = re - (if take_left { 0usize } else { 1usize });
-            }
-            // One run is empty; the other fills the slots between.
-            while l < le {
-                unsafe *(unsafe offset(dst, k)) = unsafe *(unsafe offset(src, l));
-                l = l + 1usize;
-                k = k + 1usize;
-            }
-            while r < re {
-                unsafe *(unsafe offset(dst, k)) = unsafe *(unsafe offset(src, r));
-                r = r + 1usize;
-                k = k + 1usize;
-            }
+unsafe fn merge_halves(&cx: C, src: *T, dst: *T, lo: usize, hi: usize, cmp: closure[Env](&_: C, T, T) -> Order) {
+    let half = (hi - lo) / 2usize;
+    let mut l = lo;
+    let mut r = lo + half;
+    let mut k = lo;
+    let mut le = lo + half;
+    let mut re = hi;
+    let mut ke = hi;
+    let mut i = 0usize;
+    while i < half {
+        let a = unsafe *(unsafe offset(src, l));
+        let b = unsafe *(unsafe offset(src, r));
+        let take_right = before_value(&cx, b, a, cmp);
+        unsafe *(unsafe offset(dst, k)) = if take_right { b } else { a };
+        r = r + (if take_right { 1usize } else { 0usize });
+        l = l + (if take_right { 0usize } else { 1usize });
+        k = k + 1usize;
+        let x = unsafe *(unsafe offset(src, le - 1usize));
+        let y = unsafe *(unsafe offset(src, re - 1usize));
+        let take_left = before_value(&cx, y, x, cmp);
+        ke = ke - 1usize;
+        unsafe *(unsafe offset(dst, ke)) = if take_left { x } else { y };
+        le = le - (if take_left { 1usize } else { 0usize });
+        re = re - (if take_left { 0usize } else { 1usize });
+        i = i + 1usize;
+    }
+    if k < ke {
+        let from = if l < le { l } else { r };
+        unsafe *(unsafe offset(dst, k)) = unsafe *(unsafe offset(src, from));
+    }
+}
+
+/// `merge_halves`, or a copy when the runs are already in order. Caller: as
+/// `merge_halves`, with `mid` its middle.
+forall T, Env, C where Copy[T], Copy[Env], Sized[T].
+unsafe fn merge_pair(&cx: C, src: *T, dst: *T, lo: usize, mid: usize, hi: usize, cmp: closure[Env](&_: C, T, T) -> Order) {
+    if before_value(&cx, unsafe *(unsafe offset(src, mid)), unsafe *(unsafe offset(src, mid - 1usize)), cmp) {
+        unsafe merge_halves(&cx, src, dst, lo, hi, cmp);
+    } else {
+        unsafe copy_range(src, dst, lo, hi);
+    }
+}
+
+/// Sorts the four elements at `p` stably, by a network of five comparisons
+/// and selects: each pair ordered, then the smaller heads and the larger
+/// tails compared, which settles the least and the greatest, then the two
+/// left between them. Caller: `p` addresses four initialized elements that
+/// nothing else touches during the call.
+forall T, Env, C where Copy[T], Copy[Env], Sized[T].
+unsafe fn sort4_stable(&cx: C, p: *T, cmp: closure[Env](&_: C, T, T) -> Order) {
+    let v0 = unsafe *p;
+    let v1 = unsafe *(unsafe offset(p, 1usize));
+    let v2 = unsafe *(unsafe offset(p, 2usize));
+    let v3 = unsafe *(unsafe offset(p, 3usize));
+    let c1 = before_value(&cx, v1, v0, cmp);
+    let c2 = before_value(&cx, v3, v2, cmp);
+    let a = if c1 { v1 } else { v0 };
+    let b = if c1 { v0 } else { v1 };
+    let c = if c2 { v3 } else { v2 };
+    let d = if c2 { v2 } else { v3 };
+    let c3 = before_value(&cx, c, a, cmp);
+    let c4 = before_value(&cx, d, b, cmp);
+    let least = if c3 { c } else { a };
+    let greatest = if c4 { b } else { d };
+    let left = if c3 { a } else if c4 { c } else { b };
+    let right = if c4 { d } else if c3 { b } else { c };
+    let c5 = before_value(&cx, right, left, cmp);
+    unsafe *p = least;
+    unsafe *(unsafe offset(p, 1usize)) = if c5 { right } else { left };
+    unsafe *(unsafe offset(p, 2usize)) = if c5 { left } else { right };
+    unsafe *(unsafe offset(p, 3usize)) = greatest;
+}
+
+/// Puts `v` into the sorted `p[0..i)`, stably, past only the elements it
+/// orders strictly before, leaving `p[0..i]` sorted. Caller: `p` addresses
+/// `i` initialized elements and room for one more, that nothing else
+/// touches during the call.
+forall T, Env, C where Copy[T], Copy[Env], Sized[T].
+unsafe fn insert_stable(&cx: C, p: *T, i: usize, v: T, cmp: closure[Env](&_: C, T, T) -> Order) {
+    let mut j = i;
+    while j > 0usize {
+        let prev = unsafe *(unsafe offset(p, j - 1usize));
+        if !before_value(&cx, v, prev, cmp) {
+            break;
         }
-        lo = hi;
+        unsafe *(unsafe offset(p, j)) = prev;
+        j = j - 1usize;
+    }
+    unsafe *(unsafe offset(p, j)) = v;
+}
+
+/// Sorts the `n` elements at `p` stably through `scratch`: each half put
+/// in order into `scratch`, its first eight (from 16 elements) by two
+/// `sort4_stable`s and a merge, or its first four (from 8) by one, and the
+/// rest inserted one by one; then the halves merged back. Few branches
+/// that depend on the order, for runs of up to some 32. Caller: as
+/// `sort_stable_at`.
+forall T, Env, C where Copy[T], Copy[Env], Sized[T].
+unsafe fn small_sort_stable(&cx: C, p: *T, scratch: *T, n: usize, cmp: closure[Env](&_: C, T, T) -> Order) {
+    if n < 2usize {
+        return;
+    }
+    let half = n / 2usize;
+    let presorted = if n >= 16usize {
+        unsafe sort4_stable(&cx, p, cmp);
+        unsafe sort4_stable(&cx, unsafe offset(p, 4usize), cmp);
+        unsafe merge_halves(&cx, p, scratch, 0usize, 8usize, cmp);
+        unsafe sort4_stable(&cx, unsafe offset(p, half), cmp);
+        unsafe sort4_stable(&cx, unsafe offset(p, half + 4usize), cmp);
+        unsafe merge_halves(&cx, p, scratch, half, half + 8usize, cmp);
+        8usize
+    } else if n >= 8usize {
+        unsafe sort4_stable(&cx, p, cmp);
+        unsafe copy_range(p, scratch, 0usize, 4usize);
+        unsafe sort4_stable(&cx, unsafe offset(p, half), cmp);
+        unsafe copy_range(p, scratch, half, half + 4usize);
+        4usize
+    } else {
+        unsafe *scratch = unsafe *p;
+        unsafe *(unsafe offset(scratch, half)) = unsafe *(unsafe offset(p, half));
+        1usize
+    };
+    let mut i = presorted;
+    while i < half {
+        unsafe insert_stable(&cx, scratch, i, unsafe *(unsafe offset(p, i)), cmp);
+        i = i + 1usize;
+    }
+    let right = unsafe offset(scratch, half);
+    let mut j = presorted;
+    while j < n - half {
+        unsafe insert_stable(&cx, right, j, unsafe *(unsafe offset(p, half + j)), cmp);
+        j = j + 1usize;
+    }
+    unsafe merge_halves(&cx, scratch, p, 0usize, n, cmp);
+}
+
+/// Sorts `a[lo..hi)` stably, leaving it in `a` or, `into_b`, in
+/// `b[lo..hi)`: each half sorted into the other block, then the two merged
+/// into this one. Depth first, so a slice whose halves fit in the cache is
+/// sorted there, where merging every run of the whole block pass by pass
+/// would stream all of it through memory each time. Caller: as
+/// `sort_stable_at`, for indices `lo <= hi` of both blocks.
+forall T, Env, C where Copy[T], Copy[Env], Sized[T].
+unsafe fn merge_sort(&cx: C, a: *T, b: *T, lo: usize, hi: usize, into_b: bool, cmp: closure[Env](&_: C, T, T) -> Order) {
+    if hi - lo <= 16usize {
+        unsafe insertion_sort_stable(&cx, unsafe offset(a, lo), hi - lo, cmp);
+        if into_b {
+            unsafe copy_range(a, b, lo, hi);
+        }
+        return;
+    }
+    let mid = lo + (hi - lo) / 2usize;
+    unsafe merge_sort(&cx, a, b, lo, mid, !into_b, cmp);
+    unsafe merge_sort(&cx, a, b, mid, hi, !into_b, cmp);
+    if into_b {
+        unsafe merge_pair(&cx, a, b, lo, mid, hi, cmp);
+    } else {
+        unsafe merge_pair(&cx, b, a, lo, mid, hi, cmp);
+    }
+}
+
+/// Of the values at indices `a`, `b` and `c` of `p`, the index of the
+/// median. Caller: the three are initialized elements of the block at `p`.
+forall T, Env, C where Copy[T], Copy[Env], Sized[T].
+unsafe fn median3_stable(&cx: C, p: *T, a: usize, b: usize, c: usize, cmp: closure[Env](&_: C, T, T) -> Order) -> usize {
+    let x = unsafe *(unsafe offset(p, a));
+    let y = unsafe *(unsafe offset(p, b));
+    let z = unsafe *(unsafe offset(p, c));
+    let xy = before_value(&cx, x, y, cmp);
+    let yz = before_value(&cx, y, z, cmp);
+    let xz = before_value(&cx, x, z, cmp);
+    if xy == yz { b } else if xy == xz { c } else { a }
+}
+
+/// `median3_rec`, by `cmp` lent the context `cx`.
+forall T, Env, C where Copy[T], Copy[Env], Sized[T].
+unsafe fn median3_rec_stable(&cx: C, p: *T, a: usize, b: usize, c: usize, n: usize, cmp: closure[Env](&_: C, T, T) -> Order) -> usize {
+    if n * 8usize >= 64usize {
+        let n8 = n / 8usize;
+        let ma = unsafe median3_rec_stable(&cx, p, a, a + n8 * 4usize, a + n8 * 7usize, n8, cmp);
+        let mb = unsafe median3_rec_stable(&cx, p, b, b + n8 * 4usize, b + n8 * 7usize, n8, cmp);
+        let mc = unsafe median3_rec_stable(&cx, p, c, c + n8 * 4usize, c + n8 * 7usize, n8, cmp);
+        return unsafe median3_stable(&cx, p, ma, mb, mc, cmp);
+    }
+    unsafe median3_stable(&cx, p, a, b, c, cmp)
+}
+
+/// The pivot for the `n` elements at `p`, as `choose_pivot` picks one, by
+/// value. Caller: `p` addresses `n` initialized elements, `n` at least 8.
+forall T, Env, C where Copy[T], Copy[Env], Sized[T].
+unsafe fn choose_pivot_value(&cx: C, p: *T, n: usize, cmp: closure[Env](&_: C, T, T) -> Order) -> T {
+    let n8 = n / 8usize;
+    let at = if n < 64usize {
+        unsafe median3_stable(&cx, p, 0usize, n8 * 4usize, n8 * 7usize, cmp)
+    } else {
+        unsafe median3_rec_stable(&cx, p, 0usize, n8 * 4usize, n8 * 7usize, n8, cmp)
+    };
+    unsafe *(unsafe offset(p, at))
+}
+
+/// Partitions the `n` elements at `p` stably by `pivot`: those that go left
+/// (that order before it or, with `not_greater`, that it does not order
+/// before) first, the rest after, each part in its order; gives how many go
+/// left. Each element is written to `scratch`, from the front if it goes
+/// left and from the back if not, by a select rather than a branch, and the
+/// input is read in order, so no load waits on a comparison; then the front
+/// is copied back, and the back in reverse, which restores its order.
+/// Caller: as `sort_stable_at`.
+forall T, Env, C where Copy[T], Copy[Env], Sized[T].
+unsafe fn partition_stable(&cx: C, p: *T, scratch: *T, n: usize, pivot: T, not_greater: bool, cmp: closure[Env](&_: C, T, T) -> Order) -> usize {
+    let mut lt = 0usize;
+    let mut ge = n;
+    let mut i = 0usize;
+    while i < n {
+        let x = unsafe *(unsafe offset(p, i));
+        let left = if not_greater { !before_value(&cx, pivot, x, cmp) } else { before_value(&cx, x, pivot, cmp) };
+        ge = ge - 1usize;
+        unsafe *(unsafe offset(scratch, if left { lt } else { ge })) = x;
+        lt = lt + (if left { 1usize } else { 0usize });
+        ge = ge + (if left { 1usize } else { 0usize });
+        i = i + 1usize;
+    }
+    unsafe copy_range(scratch, p, 0usize, lt);
+    let mut j = lt;
+    while j < n {
+        unsafe *(unsafe offset(p, j)) = unsafe *(unsafe offset(scratch, n - 1usize - (j - lt)));
+        j = j + 1usize;
+    }
+    lt
+}
+
+/// Sorts the `n` elements at `p` stably by stable partitions through
+/// `scratch`, given at most `limit` more levels before the merge sort and,
+/// when `bounded`, `floor`, a value that orders after none of them (the
+/// pivot of the level above). As in `quicksort`, a pivot equal to the floor
+/// means every element not above it equals it: those are partitioned off,
+/// in their order, and left. Caller: as `sort_stable_at`.
+forall T, Env, C where Copy[T], Copy[Env], Sized[T].
+unsafe fn quicksort_stable(&cx: C, p: *T, scratch: *T, n: usize, bounded: bool, floor: T, limit: usize, cmp: closure[Env](&_: C, T, T) -> Order) {
+    let mut base = p;
+    let mut len = n;
+    let mut has_floor = bounded;
+    let mut below = floor;
+    let mut levels = limit;
+    while true {
+        if len <= 32usize {
+            unsafe small_sort_stable(&cx, base, scratch, len, cmp);
+            return;
+        }
+        if levels == 0usize {
+            unsafe merge_sort(&cx, base, scratch, 0usize, len, false, cmp);
+            return;
+        }
+        levels = levels - 1usize;
+        let pivot = unsafe choose_pivot_value(&cx, base, len, cmp);
+        if has_floor && !before_value(&cx, below, pivot, cmp) {
+            let equal = unsafe partition_stable(&cx, base, scratch, len, pivot, true, cmp);
+            base = unsafe offset(base, equal);
+            len = len - equal;
+            continue;
+        }
+        let m = unsafe partition_stable(&cx, base, scratch, len, pivot, false, cmp);
+        let right = len - m;
+        if m < right {
+            unsafe quicksort_stable(&cx, base, scratch, m, has_floor, below, levels, cmp);
+            has_floor = true;
+            below = pivot;
+            base = unsafe offset(base, m);
+            len = right;
+        } else {
+            unsafe quicksort_stable(&cx, unsafe offset(base, m), scratch, right, true, pivot, levels, cmp);
+            len = m;
+        }
     }
 }
 
@@ -373,26 +737,14 @@ unsafe fn merge_runs(&cx: C, src: *T, dst: *T, n: usize, width: usize, cmp: clos
 /// overlap and that nothing else touches during the call.
 forall T, Env, C where Copy[T], Copy[Env], Sized[T].
 unsafe fn sort_stable_at(&cx: C, p: *T, scratch: *T, n: usize, cmp: closure[Env](&_: C, T, T) -> Order) {
-    let run = 16usize;
-    let mut lo = 0usize;
-    while lo < n {
-        let len = if run < n - lo { run } else { n - lo };
-        unsafe insertion_sort_stable(&cx, unsafe offset(p, lo), len, cmp);
-        lo = lo + len;
+    if n < 2usize {
+        return;
     }
-    let mut src = p;
-    let mut dst = scratch;
-    let mut in_scratch = false;
-    let mut width = run;
-    while width < n {
-        unsafe merge_runs(&cx, src, dst, n, width, cmp);
-        let t = src;
-        src = dst;
-        dst = t;
-        in_scratch = !in_scratch;
-        width = width * 2usize;
+    let mut limit = 0usize;
+    let mut m = n;
+    while m > 0usize {
+        limit = limit + 2usize;
+        m = m / 2usize;
     }
-    if in_scratch {
-        unsafe copy_range(scratch, p, 0usize, n);
-    }
+    unsafe quicksort_stable(&cx, p, scratch, n, false, unsafe *p, limit, cmp);
 }

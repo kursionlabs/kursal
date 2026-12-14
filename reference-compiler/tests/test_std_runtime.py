@@ -3109,8 +3109,8 @@ fn main() {
             }''')
 
     def test_sorts_keep_order_and_elements_on_every_shape(self):
-        # Every length around the insertion-sort and pivot thresholds and every pattern quicksorts and
-        # merge sorts handle apart: each sort orders the elements and keeps them all (a sum and an xor),
+        # Every length up to past the small sorts' thresholds (their networks of 4, 9 and 13, the halves
+        # of 8 and 16) and the pivot's, some long ones, and every pattern quicksorts handle apart: each sort orders the elements and keeps them all (a sum and an xor),
         # and the stable one keeps equal keys in their first order. Linear elements sort unstably by
         # moves alone: disposing of each buffer once afterwards frees each block once.
         self.expect('''
@@ -3176,17 +3176,13 @@ fn main() {
                 order((&a.len() as u64), (&b.len() as u64))
             }
             fn main() -> i32 {
-                let sizes = (0u64, 1u64, 2u64, 3u64, 7u64, 20u64, 21u64, 22u64, 63u64, 64u64, 65u64, 100u64, 1000u64, 5000u64);
                 let mut failures = 0i32;
                 let mut k = 0u32;
                 while k < 6u32 {
                     let mut t = 0usize;
-                    while t < 14usize {
-                        let n = if t == 0usize { sizes.0 } else if t == 1usize { sizes.1 } else if t == 2usize { sizes.2 }
-                            else if t == 3usize { sizes.3 } else if t == 4usize { sizes.4 } else if t == 5usize { sizes.5 }
-                            else if t == 6usize { sizes.6 } else if t == 7usize { sizes.7 } else if t == 8usize { sizes.8 }
-                            else if t == 9usize { sizes.9 } else if t == 10usize { sizes.10 } else if t == 11usize { sizes.11 }
-                            else if t == 12usize { sizes.12 } else { sizes.13 };
+                    while t < 74usize {
+                        let n = if t < 71usize { t as u64 } else if t == 71usize { 100u64 } else if t == 72usize { 1000u64 }
+                            else { 5000u64 };
                         if !check(n, k, 88172645463325252u64 + (n * 31u64) + (k as u64)) { failures = failures + 1i32; }
                         t = t + 1usize;
                     }
