@@ -104,6 +104,34 @@ fn byte_at(&cx: C, &src: S, at: usize) -> u8 {
     }
 }
 
+/// Decimal digits read so far: the integer of the significant ones (from the first that is not 0
+/// on, wrapping past 19 of them), how many significant ones there are, and where they end.
+struct Digits {
+    value: u64,
+    significant: usize,
+    end: usize,
+}
+
+/// `so_far` followed by the digits of `src` from `from` on.
+forall S, C where Scan[S, C].
+fn scan(&cx: C, &src: S, from: usize, so_far: Digits) -> Digits {
+    let mut value = so_far.value;
+    let mut significant = so_far.significant;
+    let mut at = from;
+    while true {
+        let b = byte_at(&cx, &src, at);
+        if !is_digit(b) {
+            break;
+        }
+        value = value * 10u64 + ((b - b'0') as u64);
+        if value != 0u64 {
+            significant = significant + 1usize;
+        }
+        at = at + 1usize;
+    }
+    Digits.{ value, significant, end: at }
+}
+
 /// Where the digits of `src` from `from` on end.
 forall S, C where Scan[S, C].
 fn digits_end(&cx: C, &src: S, from: usize) -> usize {
@@ -137,14 +165,18 @@ fn parse_float(&cx: C, &mut src: S, &bin: Binary) -> Result[u64, ParseError] {
         }
         return Result::Err.(missing(Scan[S, C]::peek_at(&cx, &src, m), m));
     }
-    let int_end = digits_end(&cx, &src, start);
+    // The digits are read once, into `Digits`: the first 19 significant ones as an integer, for the
+    // fast path, and how many there are.
+    let int_part = scan(&cx, &src, start, Digits.{ value: 0u64, significant: 0usize, end: start });
+    let int_end = int_part.end;
     if int_end == start {
         return Result::Err.(missing(Scan[S, C]::peek_at(&cx, &src, start), start));
     }
     // A point or an `e` without digits after it is not part of the number.
     let fraction = byte_at(&cx, &src, int_end) == b'.' && is_digit(byte_at(&cx, &src, int_end + 1usize));
     let frac_start = if fraction { int_end + 1usize } else { int_end };
-    let frac_end = digits_end(&cx, &src, frac_start);
+    let all = scan(&cx, &src, frac_start, int_part);
+    let frac_end = all.end;
     let mut end = frac_end;
     let mut exponent = 0i64;
     if byte_at(&cx, &src, end) == b'e' {
@@ -165,8 +197,16 @@ fn parse_float(&cx: C, &mut src: S, &bin: Binary) -> Result[u64, ParseError] {
             end = stop;
         }
     }
-    let spelling = Spelling.{ int_start: start, int_end, frac_start, frac_end, exponent };
-    let bits = nearest(&cx, &src, &spelling, &bin);
+    // Clinger's fast path straight from the digits as read, trailing zeros and all; when it does
+    // not apply, `nearest` takes the digits apart.
+    let mut bits = 0u64;
+    if all.significant <= 19usize {
+        bits = if all.value == 0u64 { 0u64 } else { fast_path(all.value, exponent - ((frac_end - frac_start) as i64), &bin) };
+    }
+    if (all.value != 0u64 && bits == 0u64) || all.significant > 19usize {
+        let spelling = Spelling.{ int_start: start, int_end, frac_start, frac_end, exponent };
+        bits = nearest(&cx, &src, &spelling, &bin);
+    }
     Scan[S, C]::advance(&mut src, end);
     Result::Ok.(sign | bits)
 }
@@ -227,6 +267,37 @@ fn nearest(&cx: C, &src: S, &sp: Spelling, &bin: Binary) -> u64 {
     exact(&cx, &src, &sp, &bin, first, count, e)
 }
 
+/// 10^`k` for `k` from 0 to 22, the powers of ten a double holds exactly: a table, not a product of
+/// `k` dependent multiplications.
+fn exact_power(k: i64) -> f64 {
+    match k {
+        0i64 => 1.0,
+        1i64 => 10.0,
+        2i64 => 100.0,
+        3i64 => 1000.0,
+        4i64 => 10000.0,
+        5i64 => 100000.0,
+        6i64 => 1000000.0,
+        7i64 => 10000000.0,
+        8i64 => 100000000.0,
+        9i64 => 1000000000.0,
+        10i64 => 10000000000.0,
+        11i64 => 100000000000.0,
+        12i64 => 1000000000000.0,
+        13i64 => 10000000000000.0,
+        14i64 => 100000000000000.0,
+        15i64 => 1000000000000000.0,
+        16i64 => 10000000000000000.0,
+        17i64 => 100000000000000000.0,
+        18i64 => 1000000000000000000.0,
+        19i64 => 10000000000000000000.0,
+        20i64 => 100000000000000000000.0,
+        21i64 => 1000000000000000000000.0,
+        22i64 => 10000000000000000000000.0,
+        _ => trap(),
+    }
+}
+
 /// Clinger's fast path: the bits of `d * 10^e` when `d` and `10^|e|` are
 /// exact in `bin`'s format, so one operation rounds correctly; 0 when they
 /// are not (`d` is not 0).
@@ -237,12 +308,7 @@ fn fast_path(d: u64, e: i64, &bin: Binary) -> u64 {
         if d > 9007199254740992u64 || power > 22i64 {
             return 0u64;
         }
-        let mut p = 1.0;
-        let mut k = 0i64;
-        while k < power {
-            p = p * 10.0;
-            k = k + 1i64;
-        }
+        let p = exact_power(power);
         let x = d as f64;
         (if e < 0i64 { x / p } else { x * p }).to_bits()
     } else {
@@ -250,12 +316,8 @@ fn fast_path(d: u64, e: i64, &bin: Binary) -> u64 {
         if d > 16777216u64 || power > 10i64 {
             return 0u64;
         }
-        let mut p: f32 = 1.0;
-        let mut k = 0i64;
-        while k < power {
-            p = p * 10.0;
-            k = k + 1i64;
-        }
+        // Every power up to 10^10 is exact as an `f32`, so narrowing the double does not round.
+        let p = exact_power(power) as f32;
         let x = d as f32;
         (if e < 0i64 { x / p } else { x * p }).to_bits() as u64
     }
