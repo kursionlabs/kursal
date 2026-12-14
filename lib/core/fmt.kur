@@ -60,7 +60,9 @@ use core::dtoa::{Decimal, shortest};
 use core::cap::Read;
 use core::dispose::Dispose;
 use core::array::Array!;
+use core::mem::alloca;
 use core::option::Option;
+use core::ptr::offset;
 use core::str::Str;
 
 /// A destination for bytes: the output protocol that f-strings and `Format`
@@ -110,31 +112,53 @@ impl W {
     }
 }
 
+// Numbers are spelled into scratch bytes in the writing function's own
+// frame (`alloca`, freed when it returns) and go to the writer in one
+// `write_raw`: one call of the writer for a number, not one a digit, and no
+// allocation. The scratch lies outside any storage of the writer's, and
+// the writer reads it before `write_raw` returns.
+
+/// Spells `n` in decimal in `base` so that its last digit is at `end - 1`,
+/// and gives the index of its first digit. Caller: `base[end-20..end)` is
+/// writable, as many bytes as a `u64` has digits.
+unsafe fn spell_u64(base: *u8, end: usize, n: u64) -> usize {
+    let mut at = end;
+    let mut rest = n;
+    while true {
+        at = at - 1usize;
+        unsafe *(unsafe offset(base, at)) = ((rest % 10u64) as u8) + b'0';
+        rest = rest / 10u64;
+        if rest == 0u64 {
+            break;
+        }
+    }
+    at
+}
+
 /// Writes the decimal digits of `n`, most significant first.
 forall W where Write[W].
 fn write_u64(out: W, n: u64) -> W {
-    let ten = 10u64;
-    let rest = n / ten;
-    let o = if rest != 0u64 {
-        write_u64(out, rest)
-    } else {
-        out
-    };
-    let digit = ((n % ten) as u8) + b'0';
-    Write[W]::write_byte(o, digit)
+    let scratch = unsafe (unsafe alloca[[u8; 20]]() as *u8);
+    // The 20 bytes of `scratch` are this frame's.
+    let first = unsafe spell_u64(scratch, 20usize, n);
+    unsafe Write[W]::write_raw(out, unsafe offset(scratch, first), 20usize - first)
 }
 
 /// Writes the decimal digits of `n`, after a `-` when it is negative.
 forall W where Write[W].
 fn write_i64(out: W, n: i64) -> W {
-    if n < 0i64 {
-        let o = Write[W]::write_byte(out, 45u8);
-        // Two's-complement negation in `u64`, so `i64::MIN` has a magnitude.
-        let magnitude = 0u64 - (n as u64);
-        write_u64(o, magnitude)
+    let scratch = unsafe (unsafe alloca[[u8; 21]]() as *u8);
+    // Two's-complement negation in `u64`, so `i64::MIN` has a magnitude.
+    let magnitude = if n < 0i64 { 0u64 - (n as u64) } else { n as u64 };
+    // The 21 bytes of `scratch` are this frame's: the digits, and a sign before them.
+    let digits = unsafe spell_u64(scratch, 21usize, magnitude);
+    let first = if n < 0i64 {
+        unsafe *(unsafe offset(scratch, digits - 1usize)) = b'-';
+        digits - 1usize
     } else {
-        write_u64(out, (n as u64))
-    }
+        digits
+    };
+    unsafe Write[W]::write_raw(out, unsafe offset(scratch, first), 21usize - first)
 }
 
 /// Writes `x` as the shortest decimal that reads back as it (see
@@ -146,14 +170,14 @@ fn write_f64(out: W, x: f64) -> W {
         return Write[W]::write_static(out, "NaN");
     }
     let bits = x.to_bits();
-    let o = if x.is_sign_negative() { Write[W]::write_byte(out, b'-') } else { out };
+    let negative = x.is_sign_negative();
     let biased = (bits >> 52u64) & 2047u64;
     let fraction = bits & 4503599627370495u64;
     if biased == 2047u64 {
-        return Write[W]::write_static(o, "inf");
+        return Write[W]::write_static(out, if negative { "-inf" } else { "inf" });
     }
     if biased == 0u64 && fraction == 0u64 {
-        return Write[W]::write_byte(o, b'0');
+        return Write[W]::write_static(out, if negative { "-0" } else { "0" });
     }
     let decimal = if biased == 0u64 {
         shortest(fraction, -1074i32, false)
@@ -161,7 +185,7 @@ fn write_f64(out: W, x: f64) -> W {
         // The implicit leading bit; the gap below is the smaller at the bottom of a binade.
         shortest(fraction | 4503599627370496u64, (biased as i32) - 1075i32, fraction == 0u64 && biased > 1u64)
     };
-    write_decimal(o, decimal)
+    write_decimal(out, decimal, negative)
 }
 
 /// Writes `x` as the shortest decimal that reads back as it as an `f32`,
@@ -172,74 +196,93 @@ fn write_f32(out: W, x: f32) -> W {
         return Write[W]::write_static(out, "NaN");
     }
     let bits = x.to_bits();
-    let o = if x.is_sign_negative() { Write[W]::write_byte(out, b'-') } else { out };
+    let negative = x.is_sign_negative();
     let biased = (bits >> 23u32) & 255u32;
     let fraction = (bits & 8388607u32) as u64;
     if biased == 255u32 {
-        return Write[W]::write_static(o, "inf");
+        return Write[W]::write_static(out, if negative { "-inf" } else { "inf" });
     }
     if biased == 0u32 && fraction == 0u64 {
-        return Write[W]::write_byte(o, b'0');
+        return Write[W]::write_static(out, if negative { "-0" } else { "0" });
     }
     let decimal = if biased == 0u32 {
         shortest(fraction, -149i32, false)
     } else {
         shortest(fraction | 8388608u64, (biased as i32) - 150i32, fraction == 0u64 && biased > 1u32)
     };
-    write_decimal(o, decimal)
+    write_decimal(out, decimal, negative)
 }
 
-/// A positive decimal laid out as ECMAScript's `Number::toString` does: an
-/// integer of at most 21 digits in full, a number from 10^-6 on positionally,
-/// anything else as `d.ddde±x`.
+/// Copies `n` bytes from `src` to `dst[at..)`, and gives the index after
+/// the last one written. Caller: `src[0..n)` is readable, `dst[at..at+n)`
+/// writable.
+unsafe fn copy_bytes(dst: *u8, at: usize, src: *u8, n: usize) -> usize {
+    let mut i = 0usize;
+    while i < n {
+        unsafe *(unsafe offset(dst, at + i)) = unsafe *(unsafe offset(src, i));
+        i = i + 1usize;
+    }
+    at + n
+}
+
+/// Writes `n` copies of `byte` to `dst[at..)`, and gives the index after the
+/// last one written. Caller: `dst[at..at+n)` is writable.
+unsafe fn fill_bytes(dst: *u8, at: usize, byte: u8, n: usize) -> usize {
+    let mut i = 0usize;
+    while i < n {
+        unsafe *(unsafe offset(dst, at + i)) = byte;
+        i = i + 1usize;
+    }
+    at + n
+}
+
+/// A decimal laid out as ECMAScript's `Number::toString` does, after `-`
+/// when `negative`: an integer of at most 21 digits in full, a number from
+/// 10^-6 on positionally, anything else as `d.ddde±x`. It is spelled into
+/// scratch in this frame, at most 26 bytes (a sign, then `0.`, five zeros
+/// and 17 digits), and written at once.
 forall W where Write[W].
-fn write_decimal(out: W, decimal: Decimal) -> W {
+fn write_decimal(out: W, decimal: Decimal, negative: bool) -> W {
     let { digits, count, point } = decimal;
     let n = count as i32;
+    let c = count as usize;
+    let d = unsafe (unsafe alloca[[u8; 20]]() as *u8);
+    let s = unsafe (unsafe alloca[[u8; 32]]() as *u8);
+    // `d` and `s` are this frame's: `d` takes the at most 20 digits, `s`
+    // the at most 26 bytes laid out below.
+    let first = unsafe spell_u64(d, c, digits);
+    let mut at = if negative { unsafe fill_bytes(s, 0usize, b'-', 1usize) } else { 0usize };
     if n <= point && point <= 21i32 {
-        let o = write_digits(out, digits, count, 0u32, count);
-        write_zeros(o, (point - n) as u32)
+        at = unsafe copy_bytes(s, at, d, c);
+        at = unsafe fill_bytes(s, at, b'0', (point - n) as usize);
     } else if 0i32 < point && point <= 21i32 {
-        let o = write_digits(out, digits, count, 0u32, point as u32);
-        write_digits(Write[W]::write_byte(o, b'.'), digits, count, point as u32, count)
+        let p = point as usize;
+        at = unsafe copy_bytes(s, at, d, p);
+        at = unsafe fill_bytes(s, at, b'.', 1usize);
+        at = unsafe copy_bytes(s, at, unsafe offset(d, p), c - p);
     } else if -6i32 < point && point <= 0i32 {
-        let o = write_zeros(Write[W]::write_static(out, "0."), (0i32 - point) as u32);
-        write_digits(o, digits, count, 0u32, count)
+        at = unsafe fill_bytes(s, at, b'0', 1usize);
+        at = unsafe fill_bytes(s, at, b'.', 1usize);
+        at = unsafe fill_bytes(s, at, b'0', (0i32 - point) as usize);
+        at = unsafe copy_bytes(s, at, d, c);
     } else {
-        let o = write_digits(out, digits, count, 0u32, 1u32);
-        let o = if count > 1u32 { write_digits(Write[W]::write_byte(o, b'.'), digits, count, 1u32, count) } else { o };
-        write_i64(Write[W]::write_byte(o, b'e'), ((point - 1i32) as i64))
-    }
-}
-
-/// Writes the digits `from` to `to` of the `count` decimal digits of `digits`, most significant first.
-forall W where Write[W].
-fn write_digits(out: W, digits: u64, count: u32, from: u32, to: u32) -> W {
-    let mut o = out;
-    let mut i = from;
-    while i < to {
-        let mut unit = 1u64;
-        let mut j = i + 1u32;
-        while j < count {
-            unit = unit * 10u64;
-            j = j + 1u32;
+        at = unsafe copy_bytes(s, at, d, 1usize);
+        if c > 1usize {
+            at = unsafe fill_bytes(s, at, b'.', 1usize);
+            at = unsafe copy_bytes(s, at, unsafe offset(d, 1usize), c - 1usize);
         }
-        o = Write[W]::write_byte(o, (((digits / unit) % 10u64) as u8) + b'0');
-        i = i + 1u32;
+        at = unsafe fill_bytes(s, at, b'e', 1usize);
+        // The exponent has at most three digits: 10^-324 to 10^308.
+        let e = point - 1i32;
+        if e < 0i32 {
+            at = unsafe fill_bytes(s, at, b'-', 1usize);
+        }
+        let magnitude = (if e < 0i32 { 0i32 - e } else { e }) as u64;
+        let width = if magnitude >= 100u64 { 3usize } else if magnitude >= 10u64 { 2usize } else { 1usize };
+        let unused = unsafe spell_u64(s, at + width, magnitude);
+        at = at + width;
     }
-    o
-}
-
-/// Writes `n` zeros.
-forall W where Write[W].
-fn write_zeros(out: W, n: u32) -> W {
-    let mut o = out;
-    let mut i = 0u32;
-    while i < n {
-        o = Write[W]::write_byte(o, b'0');
-        i = i + 1u32;
-    }
-    o
+    unsafe Write[W]::write_raw(out, s, at)
 }
 
 /// Formatting of a `T`, lent shared, into any writer `W`, reading what it
