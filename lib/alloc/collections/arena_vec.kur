@@ -45,42 +45,8 @@ use core::mem::{Ref, alignof, sizeof};
 use core::option::Option;
 use core::str::Str;
 use core::ptr::{null, offset};
+use alloc::collections::sort::sort_stable_at;
 use core::slice::Slice;
-
-/// One bottom-up merge pass of `ArenaVec::sort_by`: merges each pair of
-/// adjacent sorted runs of `width` elements of `src` into `dst`. Ties take
-/// from the left run, which keeps the sort stable. Caller: `src` holds `n`
-/// initialized elements and `dst` room for `n`, in blocks that do not
-/// overlap, and `width` is at least 1.
-forall T, Env, C where Copy[T], Copy[Env], Sized[T].
-unsafe fn merge_runs(&cx: C, src: *T, dst: *T, n: usize, width: usize, cmp: closure[Env](&_: C, T, T) -> Order) {
-    let mut lo = 0usize;
-    while lo < n {
-        let mid = if width < n - lo { lo + width } else { n };
-        let hi = if width < n - mid { mid + width } else { n };
-        let mut l = lo;
-        let mut r = mid;
-        let mut k = lo;
-        while k < hi {
-            let mut take_right = l >= mid;
-            if !take_right && r < hi {
-                take_right = match cmp(&cx, unsafe *(unsafe offset(src, r)), unsafe *(unsafe offset(src, l))) {
-                    Less => true,
-                    _ => false,
-                };
-            }
-            if take_right {
-                unsafe *(unsafe offset(dst, k)) = unsafe *(unsafe offset(src, r));
-                r = r + 1usize;
-            } else {
-                unsafe *(unsafe offset(dst, k)) = unsafe *(unsafe offset(src, l));
-                l = l + 1usize;
-            }
-            k = k + 1usize;
-        }
-        lo = hi;
-    }
-}
 
 /// An `ArenaVec`'s length and segments, in the arena: segment 0, and a
 /// table of the later ones, each twice as long as the one before. The
@@ -555,8 +521,9 @@ impl ArenaVec[T, 'k] {
 
     /// Sorts in place by `cmp`, keeping equal elements in their order. A
     /// short vec is sorted by insertion; a longer one is copied into a heap
-    /// block of twice its length, merge sorted there bottom-up (O(n log n)
-    /// comparisons) and copied back, and the block is freed.
+    /// block of twice its length, sorted there as `Vec!::sort_by` sorts
+    /// (`alloc::collections::sort`: O(n log n) comparisons) and copied back,
+    /// and the block is freed.
     forall Env, C, R where Mutate[C -> 'k, R], Copy[Env], Read[C -> 'k].
     fn sort_by(self, &mut cx: C, cmp: closure[Env](&_: C, T, T) -> Order) {
         let n = self.len(&cx);
@@ -572,19 +539,11 @@ impl ArenaVec[T, 'k] {
             unsafe *(unsafe offset(first, i)) = self.at(&cx, i);
             i = i + 1usize;
         }
-        let mut src = first;
-        let mut dst = second;
-        let mut width = 1usize;
-        while width < n {
-            unsafe merge_runs(&cx, src, dst, n, width, cmp);
-            let t = src;
-            src = dst;
-            dst = t;
-            width = width * 2usize;
-        }
+        // `first` holds the `n` elements, `second` room for `n`, in one fresh block.
+        unsafe sort_stable_at(&cx, first, second, n, cmp);
         i = 0usize;
         while i < n {
-            self.set(&mut cx, i, unsafe *(unsafe offset(src, i)));
+            self.set(&mut cx, i, unsafe *(unsafe offset(first, i)));
             i = i + 1usize;
         }
         let u = Dispose::dispose(unsafe HeapAllocator::adopt_raw_sized(raw, extent));
