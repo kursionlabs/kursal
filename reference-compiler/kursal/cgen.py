@@ -1153,7 +1153,7 @@ class Backend:
         elif op == "store":
             path, ty = self.place(a[0])
             if not self.erased(ty):
-                self.line(f"{path} = {self.value_name(a[1])};")
+                self.store(path, ty, a[1])
         elif op == "foreach":
             self.foreach(instr, dst)
         else:
@@ -1597,6 +1597,23 @@ class Backend:
             else:
                 component = f"{source}.{s_member}"
             self.line(assign(f"{dst}.{d_member}", result, apply(row, component)))
+
+    def store(self, path: str, ty: Type, value: str) -> None:
+        """Writes `value` at the place `path` of type `ty`. A struct or tuple parameter is copied a member
+        at a time: copied whole into a variable the function then updates and returns, clang may make
+        that variable the caller's result slot from the start, and a loop updating it then stores it to
+        memory on each turn, since a store through any byte pointer may change it there
+        (`Buffer!::write_byte`). Taken apart, its members stay in registers."""
+        source = self.value_name(value)
+        shape = self.shape(self.substitute_type(ty))
+        entry = self.fun.blocks[0].label
+        params = {self.locals[entry, p] for p in self.params if (entry, p) in self.locals}
+        if source in params and isinstance(shape, (Struct, Tuple)):
+            for member, t in self.members(shape):
+                if not self.erased(t):
+                    self.line(f"{path}.{member} = {source}.{member};")
+        else:
+            self.line(f"{path} = {source};")
 
     # -------------------------------------------------------- terminators --
 

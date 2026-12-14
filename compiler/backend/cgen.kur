@@ -3231,7 +3231,7 @@ impl Backend['k] {
         } else if op.is(&cx, "store") {
             let (expr, ty) = self.place(&mut cx, a.at(&cx, 0usize));
             if !self.erased(&mut cx, ty) {
-                line(&mut lines, Buffer!::new().write(&cx, expr).put(" = ").write(&cx, self.value_name(&mut cx, a.at(&cx, 1usize))).put(";"));
+                self.store(&mut cx, &mut lines, expr, ty, a.at(&cx, 1usize));
             }
         } else if op.is(&cx, "foreach") {
             self.foreach_instr(&mut cx, &mut lines, instr, d);
@@ -4353,6 +4353,52 @@ impl Backend['k] {
         }
         line(&mut lines, Buffer!::new().put("default: KUR_TRAP();"));
         line(&mut lines, Buffer!::new().put("}"));
+    }
+
+    // Writes `value` at the place `path` of type `ty`. A struct or tuple parameter is copied a member
+    // at a time: copied whole into a variable the function then updates and returns, clang may make
+    // that variable the caller's result slot from the start, and a loop updating it then stores it to
+    // memory on each turn, since a store through any byte pointer may change it there
+    // (`Buffer!::write_byte`). Taken apart, its members stay in registers.
+    fn store(self, &mut cx: Domain!['k], &mut lines: Buffer!, path: Str['k], ty: Type['k], value: Str['k]) {
+        let source = self.value_name(&mut cx, value);
+        let shape = self.shape(&mut cx, self.substitute_type(&mut cx, ty));
+        let aggregate = match shape {
+            Tuple(_) => true,
+            Struct(_) => true,
+            _ => false,
+        };
+        if aggregate && self.names_param(&cx, source) {
+            let members = self.members(&mut cx, shape);
+            let mut k = 0usize;
+            while k < members.len(&cx) {
+                let (member, t) = members.at(&cx, k);
+                if !self.erased(&mut cx, t) {
+                    line(&mut lines, Buffer!::new().write(&cx, path).put(".").write(&cx, member).put(" = ").write(&cx, source).put(".").write(&cx, member).put(";"));
+                }
+                k = k + 1usize;
+            }
+        } else {
+            line(&mut lines, Buffer!::new().write(&cx, path).put(" = ").write(&cx, source).put(";"));
+        }
+    }
+
+    // Whether the C variable `source` is one of the entry block's parameters.
+    fn names_param(self, &cx: Domain!['k], source: Str['k]) -> bool {
+        let entry = self.fun_entry_label(&cx);
+        let locals = self.locals.copy(&cx);
+        let params = self.params.copy(&cx);
+        let mut p = 0usize;
+        while p < params.len(&cx) {
+            match locals.get(&cx, (entry, params.at(&cx, p))) {
+                Some(known) => if known.eq(&cx, source) {
+                    return true;
+                },
+                None => (),
+            }
+            p = p + 1usize;
+        }
+        false
     }
 
     // ----------------------------------------------------------------- tail calls --
