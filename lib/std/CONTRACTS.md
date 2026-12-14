@@ -28,7 +28,7 @@ Each function is classified by **signature alone**:
 
 Classification is **never by name.** There is no function visibility: every
 function a module declares can be named and called by any module that can
-reach that module, so `alloc::collections::hashmap::free_one` is public API
+reach that module, so `alloc::collections::hashmap::fill` is public API
 even though it reads like an internal helper. "Make it module-private" is
 not an available remedy for anything in this document.
 
@@ -136,8 +136,8 @@ std's holders:
 | `Array![T]` | `core::array` | `Ownership[T]`: the initialized elements |
 | `Vec![T,'k]` | `alloc::collections::vec` | its `Allocation![T,'k]` |
 | `OwnedVec![T]` | `alloc::collections::vec` | `Ownership[T]`: holds the block and its root's place, not a `Vec!`, so a `T` may hold one |
-| `HashMap![K,V,'k]` | `alloc::collections::hashmap` | `Obligation[(K, V)]`: its `Allocation!` is over the bucket array, whose entries hold the keys and values behind pointers |
-| `OwnedMap![K,V]` | `alloc::collections::hashmap` | `Ownership[(K, V)]`: holds the bucket array, released with its root |
+| `HashMap![K,V,'k]` | `alloc::collections::hashmap` | `Obligation[(K, V)]`: its `Allocation!` is over the table, whose slots hold the keys and values, read through pointers |
+| `OwnedMap![K,V]` | `alloc::collections::hashmap` | `Ownership[(K, V)]`: holds the table, released with its root |
 | `Drain![K,V,'k]` | `alloc::collections::hashmap` | `Ownership[(K, V)]`: holds the map's `Allocation!` together with its root, `Exclusive!['k]`, so it is a fused owner, not an obligation |
 | `Guarded!['m, V]` | `std::sync` | `Obligation[V]`: the value in the lock, owed back |
 | `Thread![Ret]` | `std::thread` | `Ownership[Ret]`: the result `join` hands back |
@@ -385,10 +385,7 @@ double free.
 
 | Function | Caller must guarantee |
 |---|---|
-| `alloc::collections::hashmap::free_one` | `p` is a live, uniquely owned `alloc_one` result; no `Ref`, `Slice` or other pointer to it is still live; and the `T` in it has been moved out, or is `Copy`, since the block is freed without reading it |
-| `alloc::collections::hashmap::dispose_chain` | `head` is null or the first entry of a well-formed, uniquely owned chain, which nothing else touches during the call; every entry, key box and value box along it is freed, so no entry of it is reached again |
-| `alloc::collections::hashmap::resize` | `u_old` is the map's bucket array, released from its record, and `base` its base, holding `old_bc` chains the map owns; `u_old` is freed and replaced, so every pointer into it dies |
-| `alloc::collections::hashmap::take_chain` | `head` is null or the first entry of a chain of live entries the map owns, which nothing else touches during the call; the matching entry and its key and value blocks are freed, so no pointer to them is used afterwards |
+| `alloc::collections::hashmap::rebuild` | `old` is the map's table of `old_cap` slots, released from its record, and `new_cap` a power of two with room for its entries and an empty slot left; every entry moves to the new table and `old` is freed, so every pointer into it dies |
 | `alloc::arena::free_chain_after_root_release` | `c` heads a chunk chain this arena built, **and** `Arena!::dispose` has already retired the root chunk's data buffer through `Allocation!::release`. Every header and every non-root data buffer is freed, so every arena pointer dies. Calling it without the prior `release` leaks the root buffer; calling it on a chain whose root was freed some other way double-frees it |
 | `alloc::heap::HeapAllocator::adopt_raw` | `p` is a live `malloc`/`realloc` result with no other owner; it becomes a linear, freeable `Uninit!`. Records extent 0, since the size did not travel with the address |
 | `alloc::heap::HeapAllocator::adopt_raw_sized` | `adopt_raw`'s obligation, **plus** `extent` is the size most recently requested for that block. With `adopt_raw`, the only way into an `Uninit!` from a bare pointer |
@@ -400,11 +397,7 @@ double free.
 
 | Function | Caller must guarantee |
 |---|---|
-| `alloc::collections::hashmap::alloc_one` | the returned `*T` is a fresh owning allocation that must reach `free_one` exactly once |
-| `alloc::collections::hashmap::alloc_entry` | `key`, `val` and `next` are taken over by the new entry; none may be freed separately afterwards |
-| `alloc::collections::hashmap::put_chain` | `head` is null or the first entry of a chain of live entries the map owns, which nothing else touches during the call; `key_ptr` is an `alloc_one` block the chain takes over either way: in a new entry, or in place of the matching entry's key, whose own block is freed and whose key comes back. The caller never frees or reads `key_ptr` afterwards |
-| `alloc::collections::hashmap::link_after` | `last` is null or an entry of the chain `head` starts; `rest` replaces what followed it |
-| `alloc::collections::hashmap::rehash_bucket` | `head` is null or the first entry of a chain the map owns, which nothing else touches during the call; `new_base[0..new_bc)` is a live bucket array with `new_bc` at least 1 (each key's index is its hash modulo `new_bc`); every entry on `head` is relinked into it, and `head` must not be walked afterwards |
+| `alloc::collections::hashmap::fill` | `t` is a live table of the map, which nothing else touches during the call, and slot `i` is at most its mask and not full; the table owns the entry from then on |
 | `alloc::arena::bump_chunk` | `cur` is the arena's live current chunk, and the alignment is a nonzero power of two; the reserved bytes and the returned chunk belong to that arena. The padding aligns the address itself, not the offset into the chunk |
 | `alloc::arena::Arena!::reserve_aligned` | The alignment is a nonzero power of two. The returned bytes belong to this arena, must be initialized before reading or sharing them as a typed reference, and must not outlive the arena |
 | `alloc::collections::arena_vec::add_segment` | The header is the vec's current one (its segment table is written in place, so the returned header replaces it and an older copy is never used again) and belongs to the supplied arena. Its initial capacity, element size and alignment match the vec, and the alignment is a nonzero power of two. The new segment is uninitialized until its elements are written |
@@ -428,6 +421,7 @@ checkers require of a KURS `data` declaration (`data_type_not_copy`).
 | Function | Caller must guarantee |
 |---|---|
 | `core::raw::raw_get` | `base[0..len)` is a readable array of initialized elements; an out-of-range `i` returns `None` |
+| `alloc::collections::hashmap::find`, `free_slot` | `t` is a live table of the map, which nothing else touches during the call, with an empty slot, so the probe ends; `find` compares keys only in full slots |
 | `core::raw::raw_byte_at` | the same; out of range returns `0u8`, deliberately, for scanners that treat NUL as matching nothing |
 | `core::str::read_bytes`, `core::str::read_two` | they run inside the closure a `Read` instance calls for each text's domain, so the capability is lent for the call and none of the domain's can be consumed meanwhile (a context lent shared is not enough: it may hold its token only while `read` runs); the arrays they lend `f` are shared views of bytes nothing writes, ended before they return |
 | `alloc::buffer::head` | `n <= b.len`; the array is lent only shared and ended while `b` is still lent to the caller |
@@ -479,7 +473,7 @@ a checked type; their obligation is the same kind of thing.
 | `core::mem::alloca` | the returned `*T` is used only until the calling function returns, when its storage is freed; and a linear value written there is moved out (or otherwise accounted for) before then. The checker tracks values and places, not raw storage: a linear `T` left in an `alloca` slot at return is dropped unseen |
 | `core::ptr::offset` | `count` elements of `T` past `base` stay inside the block `base` points into, or one past its end, and `count * sizeof[T]()` does not wrap; no bound is passed or checked. A pointer one past the end (`Str::skip`, `Slice::sub` at the end) is never read. The one address computation of the library: every module that steps through a block calls it |
 | `alloc::collections::arena_vec::element_address`, `place` | The initial capacity and width (or the type `T`) match the vec that owns the header. The index is below its capacity. Only indices below its length are guaranteed initialized |
-| `alloc::collections::hashmap::try_alloc_buckets`, `alloc_buckets` | the returned array is owned: exactly one `resize`/`dispose` must free it, and its base is used only while the returned block, or the record that adopts it, owns the storage |
+| `alloc::collections::hashmap::table`, `key_at`, `value_at` | `base` is a block of the size `layout` gives for `cap` and `i` at most `cap - 1`; the pointers are used only while the block is live, and a key or value is read only in a slot whose control byte says it is full |
 | `core::mem::make_split_part` | `field` is not null and addresses aligned, initialized storage of `Field` that stays live, and is reached only through the returned capability, until that capability's root and every token split from it are consumed: the returned `Exclusive!` and `Ref` are fresh authority over it, tied to no `Allocation!`, so nothing in the types keeps the storage alive. `Ref::split` meets it by holding the parent's `Exclusive!` inside the `FieldSplit!` until every part is back. It returns only the part's fresh brand, never a `Link!`; `Link!` is restricted to `core::mem` and built only by `Ref::split`, so a part over unrelated storage cannot be merged into a parent |
 | `core::mem::lend`, `lend_in` | `p` points at a live `T` that nothing else reads or writes while `f` runs. `Ref::update`/`update_in` discharge it with the brand's `Exclusive!`; `Owned!::update`/`update_in` with the `Owned!` they hold. `lend_in`'s `cx` carries no obligation |
 | `core::array::Array!::from_parts` | `base` addresses `len` initialized `T`s that nothing else reads or writes while the array exists; or, for a shared view (`Str::view`, `Slice::view`, `Buffer!::view`), nothing writes them while it exists and it is only lent shared, then ended with `into_parts`; every later access is checked against `len` |
@@ -505,7 +499,7 @@ callback's type, and the difference matters:
 | Function | Caller must guarantee |
 |---|---|
 | `alloc::collections::hashmap::key_matches` | the pointer addresses a live key of type `K`, read where it is |
-| `alloc::collections::hashmap::find_chain`, `put_chain`, `take_chain`, `rehash_bucket`, `resize` | the map's own chain and bucket invariants; reached from the safe `get`/`insert`/`remove` |
+| `alloc::collections::hashmap::find`, `rebuild` | the map's own table invariants; reached from the safe `get`/`insert`/`remove` |
 | `libc::thread::spawn` | see section 2.1 |
 
 `libc::thread::spawn` is the one function whose callback type is itself
@@ -756,8 +750,8 @@ Types whose hidden representation protects authority or bounds:
 | `Array![T]` | `core::array` | storage with exactly `len` initialized elements |
 | `Vec![T,'k]` | `alloc::collections::vec` | a pointer with a `len`/`cap` the module maintains; a forged one is indexed and freed through |
 | `OwnedVec![T]` | `alloc::collections::vec` | a `Vec!`'s block, `len` and `cap`, released with its root (`from_vec`) and adopted again under a fresh brand (`into_vec`); a forged one is indexed and freed through |
-| `HashMap![K,V,'k]`, `Entry[K,V]` | `alloc::collections::hashmap` | `buckets` matches `bucket_count`; entries are the chain nodes `free_one`/`dispose_chain` free |
-| `OwnedMap![K,V]` | `alloc::collections::hashmap` | a `HashMap!`'s bucket array and counts, released with its root (`from_map`) and adopted again (`into_map`); a forged one walks and frees arbitrary chains |
+| `HashMap![K,V,'k]`, `Table[K,V]` | `alloc::collections::hashmap` | `table` matches `cap`, and its control bytes say which slots hold entries; a forged one indexes past the block or reads slots never written |
+| `OwnedMap![K,V]` | `alloc::collections::hashmap` | a `HashMap!`'s table and counts, released with its root (`from_map`) and adopted again (`into_map`); a forged one reads and frees arbitrary memory |
 | `Drain!` | `alloc::collections::hashmap` | a map being taken apart; holds the map's capability so nothing else touches the entries meanwhile |
 | `ArenaVec[T,'k]`, `Header` | `alloc::collections::arena_vec` | a header naming segments of the sizes `locate_segment` computes, with `len` within them; a forged one is read and written through |
 | `ArenaMap[K,V,'k]`, `ArenaSet[K,'k]`, `MapState`, `Entry` | `alloc::collections::arena_map` | slots that index live entries; a forged map probes out of range, which `trap` stops |

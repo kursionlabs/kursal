@@ -3332,6 +3332,148 @@ fn main() {
                 if missed && none.is_none() && none2.is_none() && kept && order { 0 } else { 1 }
             }''')
 
+    def test_maps_agree_with_a_model_under_churn(self):
+        # 20000 random inserts, replacements, removals, lookups and updates over 512 keys, checked against
+        # an array of the values each key should have: the removed slots pile up, and the table is built
+        # again both larger and at its own size. A second map holds the same entries as linear buffers, each
+        # as long as its value modulo 37, so every entry it hands back is checked by length and disposed of.
+        # Then a visit, a partial drain disposed of with entries left, `clear`, and the map used again.
+        self.expect('''
+            use std::buffer::Buffer!;
+            use std::collections::hashmap::OwnedMap!;
+            use std::collections::vec::OwnedVec!;
+            use std::fmt::Write;
+            use std::option::Option;
+            fn next(s: u64) -> u64 {
+                let mut x = s ^ (s << 13u64);
+                x = x ^ (x >> 7u64);
+                x ^ (x << 17u64)
+            }
+            fn buffer(v: u64) -> Buffer! {
+                let mut b = Buffer!::new();
+                let mut n = v % 37u64;
+                while n > 0u64 {
+                    b = b.put("x");
+                    n = n - 1u64;
+                }
+                b
+            }
+            // Whether `b`, handed back for a key whose value was `v`, is its buffer; disposes of it.
+            fn is_buffer_of(b: Buffer!, v: u64) -> bool {
+                let ok = (&b.len() as u64) == v % 37u64;
+                b.dispose();
+                ok
+            }
+            fn main() -> i32 {
+                let mut m = OwnedMap!::new[u64, u64](std::process::hash_seed());
+                let mut bufs = OwnedMap!::new[u64, Buffer!](std::process::hash_seed());
+                // model[k] is 0 for an absent key, its value + 1 otherwise.
+                let mut model = OwnedVec!::new[u64]();
+                let mut i = 0usize;
+                while i < 512usize {
+                    &mut model.push(0u64);
+                    i = i + 1usize;
+                }
+                let mut s = 88172645463325252u64;
+                let mut bad = 0u32;
+                let mut live = 0usize;
+                let mut step = 0u32;
+                while step < 20000u32 {
+                    s = next(s);
+                    // Few keys early, all of them later: the map grows, then churns at a steady size.
+                    let range = if step < 4000u32 { 64u64 } else { 512u64 };
+                    let idx = ((s >> 8u64) % range) as usize;
+                    let key = (idx as u64) * 11400714819323198485u64;
+                    let want = &mut model.at(idx);
+                    let op = s % 8u64;
+                    let v = s >> 20u64;
+                    if op < 3u64 {
+                        match &mut m.insert(&(), key, v) {
+                            Option::Some(old) => { if want == 0u64 || old.0 != key || old.1 != want - 1u64 { bad = bad + 1u32; } },
+                            Option::None => { if want != 0u64 { bad = bad + 1u32; } live = live + 1usize; },
+                        }
+                        match &mut bufs.insert(&(), key, buffer(v)) {
+                            Option::Some(old) => { let (k, b) = old; if !is_buffer_of(b, want - 1u64) || k != key { bad = bad + 1u32; } },
+                            Option::None => (),
+                        }
+                        &mut model.set(idx, v + 1u64);
+                    } else if op < 5u64 {
+                        match &mut m.remove(&(), &key) {
+                            Option::Some(old) => { if want == 0u64 || old.1 != want - 1u64 { bad = bad + 1u32; } live = live - 1usize; },
+                            Option::None => { if want != 0u64 { bad = bad + 1u32; } },
+                        }
+                        match &mut bufs.remove(&(), &key) {
+                            Option::Some(old) => { let (k, b) = old; if !is_buffer_of(b, want - 1u64) { bad = bad + 1u32; } },
+                            Option::None => (),
+                        }
+                        &mut model.set(idx, 0u64);
+                    } else if op < 7u64 {
+                        let got = match &mut m.get(&(), &key) { Option::Some(x) => x + 1u64, Option::None => 0u64 };
+                        if got != want || &mut bufs.contains(&(), &key) != (want != 0u64) { bad = bad + 1u32; }
+                    } else {
+                        let r = &mut m.update(&(), &key, |&mut x: u64| -> u64 { x = x + 1u64; x });
+                        match r {
+                            Option::Some(x) => { if want == 0u64 || x != want { bad = bad + 1u32; } &mut model.set(idx, want + 1u64); },
+                            Option::None => { if want != 0u64 { bad = bad + 1u32; } },
+                        }
+                        // The value is now `want`: give the buffer map the buffer of it.
+                        if want != 0u64 {
+                            match &mut bufs.insert(&(), key, buffer(want)) {
+                                Option::Some(old) => { let (k, b) = old; if !is_buffer_of(b, want - 1u64) { bad = bad + 1u32; } },
+                                Option::None => { bad = bad + 1u32; },
+                            }
+                        }
+                    }
+                    step = step + 1u32;
+                }
+                let mut expected = 0u64;
+                let mut j = 0usize;
+                while j < 512usize {
+                    let w = &mut model.at(j);
+                    if w != 0u64 { expected = expected + (w - 1u64); }
+                    j = j + 1usize;
+                }
+                let mut sum = 0u64;
+                &mut m.each_in(&mut sum, |&mut k: u64, &mut v: u64, &mut acc: u64| { acc = acc + v; });
+                let lengths_ok = &mut m.len() == live && &mut bufs.len() == live;
+                // Take a few entries out, then end the drain with the rest still in it.
+                let mut exists 'd. drain = bufs.drain();
+                let mut taken = 0u32;
+                while taken < 5u32 {
+                    match &mut drain.take() { Option::Some(e) => { let (k, b) = e; b.dispose(); }, Option::None => () }
+                    taken = taken + 1u32;
+                }
+                drain.dispose();
+                &mut m.clear();
+                let one = 1u64 * 11400714819323198485u64;
+                let cleared = &mut m.is_empty() && !&mut m.contains(&(), &one);
+                let again = &mut m.insert(&(), one, 5u64);
+                let reused = &mut m.get(&(), &one);
+                let reused_ok = match reused { Option::Some(x) => x == 5u64, Option::None => false };
+                m.dispose();
+                model.dispose();
+                if bad != 0u32 { 1 } else if sum != expected { 2 } else if !lengths_ok { 3 } else if !cleared || !reused_ok { 4 } else { 0 }
+            }''')
+
+    def test_map_entries_allocate_nothing_of_their_own(self):
+        # The entries live in the table: 100000 inserts make only the tables they grow through.
+        self.expect('''
+            use std::collections::hashmap::OwnedMap!;
+            extern "C" fn probe_allocations() -> u64;
+            fn main() -> i32 {
+                let before = unsafe probe_allocations();
+                let mut m = OwnedMap!::new[u64, u64](std::process::hash_seed());
+                let mut i = 0u64;
+                while i < 100000u64 {
+                    let old = &mut m.insert(&(), i * 11400714819323198485u64, i);
+                    i = i + 1u64;
+                }
+                let made = unsafe probe_allocations() - before;
+                let n = &mut m.len();
+                m.dispose();
+                if n != 100000usize { 1 } else if made > 20u64 { 2 } else { 0 }
+            }''', counted=True)
+
     def test_map_lookups_allocate_nothing(self):
         # A key that is only looked up is lent, not copied into a block of its own: 10000 lookups through
         # each of `get`, `contains`, `HashMap!::get` and a `remove` of a missing key make no allocation.

@@ -23,7 +23,7 @@ UNMARKED = {
     "core::mem::Ref": "a view of a domain's memory: owns nothing",
     "core::slice::Slice": "a view of a domain's memory: owns nothing",
     "std::sync::Mutex": "a Copy handle: the value in its cell is owed by the one Guarded!",
-    "alloc::collections::hashmap::Entry": "a chain node, owned by the HashMap! or Drain! that carries the marker",
+    "alloc::collections::hashmap::Table": "pointers into a map's table, owned by the HashMap! or Drain! that carries the marker",
 }
 
 
