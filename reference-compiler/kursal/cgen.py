@@ -392,8 +392,21 @@ class Backend:
         if layout is not None:
             k, access = layout
             return [f"{dst} = {value};" if index == k else f"{dst}{access} = 0;"]
-        payload = [f"{dst}.payload.{self.variant(variant)} = {value};"] if value is not None else []
-        return [*payload, f"{dst}.tag = {index};"]
+        if value is None:
+            return [f"{dst}.tag = {index};"]
+        at = f"{dst}.payload.{self.variant(variant)}"
+        return [*self.copy_parts(at, self.types.variants(self.erase(ty))[index][1], value), f"{dst}.tag = {index};"]
+
+    def copy_parts(self, path: str, ty: Type, value: str) -> list[str]:
+        """C that copies the value named `value` of type `ty` to the place `path`. An enum in the tag and
+        union layout is copied a part at a time: copied whole into another enum's payload, it is one
+        wide store overlapping the narrower store of the outer tag, and clang keeps both in memory, so
+        an outer enum returned or switched on is loaded straight after the stores it spans."""
+        shape = self.shape(ty)
+        if isinstance(shape, Enum) and self.niche_layout(ty) is None and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", value):
+            parts = ["tag", "payload"] if any(not self.erased(t) for _, t in shape.variants) else ["tag"]
+            return [f"{path}.{part} = {value}.{part};" for part in parts]
+        return [f"{path} = {value};"]
 
     def arguments_type(self, ty: Type) -> bool:
         """Whether an entry function may take `ty`, which C's `main` fills from `argv` and `argc`
