@@ -1124,14 +1124,48 @@ impl Backend['k] {
                 let out: ArenaVec[Str['k], 'k] = ArenaVec::new(&mut cx);
                 let unit = match value {
                     Some(v) => {
-                        out.push(&mut cx, Buffer!::new().write(&cx, dst).put(".payload.").write(&cx, self.variant(&mut cx, variant)).put(" = ")
-                            .write(&cx, v).put(";").save(&mut cx));
+                        let at = Buffer!::new().write(&cx, dst).put(".payload.").write(&cx, self.variant(&mut cx, variant)).save(&mut cx);
+                        self.copy_parts(&mut cx, out, at, variants.at(&cx, index).ty, v);
                     },
                     None => (),
                 };
                 out.push(&mut cx, f"{dst}.tag = {index};".write(&cx, Buffer!::new()).save(&mut cx));
                 out
             },
+        }
+    }
+
+    // Pushes onto `out` the C that copies the value named `value` of type `ty` to the place `path`.
+    // An enum in the tag and union layout is copied a part at a time: copied whole into another
+    // enum's payload, it is one wide store overlapping the narrower store of the outer tag, and clang
+    // keeps both in memory, so an outer enum returned or switched on is loaded straight after the
+    // stores it spans.
+    fn copy_parts(self, &mut cx: Domain!['k], out: ArenaVec[Str['k], 'k], path: Str['k], ty: Type['k], value: Str['k]) {
+        let full = match self.shape(&mut cx, ty) {
+            Enum(variants) => {
+                let mut any = false;
+                let mut i = 0usize;
+                while i < variants.len(&cx) {
+                    if !self.erased(&mut cx, variants.at(&cx, i).ty) {
+                        any = true;
+                    }
+                    i = i + 1usize;
+                }
+                Option::Some.(any)
+            },
+            _ => Option::None,
+        };
+        let parts = match full {
+            Some(any) => self.niche_layout(&mut cx, ty).is_none() && is_c_identifier(&cx, value),
+            None => false,
+        };
+        if !parts {
+            out.push(&mut cx, Buffer!::new().write(&cx, path).put(" = ").write(&cx, value).put(";").save(&mut cx));
+            return;
+        }
+        out.push(&mut cx, Buffer!::new().write(&cx, path).put(".tag = ").write(&cx, value).put(".tag;").save(&mut cx));
+        if full.unwrap() {
+            out.push(&mut cx, Buffer!::new().write(&cx, path).put(".payload = ").write(&cx, value).put(".payload;").save(&mut cx));
         }
     }
 
