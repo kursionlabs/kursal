@@ -36,11 +36,14 @@
 // A control byte is 0 for an empty slot, 1 for one whose entry was
 // removed, and, for a full one, the top seven bits of its key's hash with
 // the high bit set, so a probe compares keys only where those bits agree.
-// A key's probe starts at the slot its hash's low bits name (`cap` is a
-// power of two, at least 8) and moves one slot at a time up to the first
-// empty one. Removing an entry leaves 1 behind, so later probes go on past
-// it, or 0 when the next slot is empty, since no probe went through it
-// then. The full and removed slots stay at most seven eighths of `cap`, so
+// The probe reads the control bytes 8 at a time (`alloc::collections::
+// group`): a key's probe starts at the group holding the slot its hash's
+// low bits name (`cap` is a power of two, at least 8) and moves one group
+// at a time up to the first group with an empty slot. Removing an entry
+// leaves 1 behind, so later probes go on past it, or 0 when its group has
+// an empty slot already, since every probe that reaches the group stops
+// there anyway. So a group with no empty slot gets none back until the
+// table is built again, and no probe that went past it is cut short. The full and removed slots stay at most seven eighths of `cap`, so
 // every probe meets an empty slot: past that, `insert` builds the table
 // again (`rebuild`), twice as large when the entries alone are half of
 // that, the same size otherwise, which clears the removed slots.
@@ -70,6 +73,8 @@
 // with the map.
 
 use package as alloc;
+
+use alloc::collections::group::{load, lowest_byte, matching, not_full, rest};
 
 use alloc::heap::Uninit!;
 use alloc::heap::{AllocError, HeapAllocator, Storage, abort};
@@ -224,6 +229,20 @@ unsafe fn key_matches(&cx: C, a: *K, &b: Q) -> bool {
     Eq[K, Q, C]::eq(&cx, unsafe &*a, &b)
 }
 
+/// The first slot of the group a key whose hash is `hash` starts its probe
+/// at.
+forall K, V where Sized[K], Sized[V].
+fn home_group(t: Table[K, V], hash: u64) -> usize {
+    (hash as usize) & (t.mask ^ 7usize)
+}
+
+/// The control bytes of the group from slot `start`. Caller: `t` is a live
+/// table and `start` a multiple of 8 at most its mask.
+forall K, V where Sized[K], Sized[V].
+unsafe fn group_at(t: Table[K, V], start: usize) -> u64 {
+    unsafe load(unsafe offset(t.ctrl, start))
+}
+
 /// The slot of the key equal to `probe`, whose hash is `hash`, or
 /// `t.mask + 1` (the table's `cap`) when there is none. Caller: `t` is a
 /// live table of the map, which nothing else touches during the call, with
@@ -231,17 +250,22 @@ unsafe fn key_matches(&cx: C, a: *K, &b: Q) -> bool {
 forall K, V, Q, C where Eq[K, Q, C], Sized[K], Sized[V].
 unsafe fn find(&cx: C, t: Table[K, V], hash: u64, &probe: Q) -> usize {
     let tag = tag_of(hash);
-    let mut i = (hash as usize) & t.mask;
+    let mut start = home_group(t, hash);
     while true {
-        let c = unsafe *(unsafe offset(t.ctrl, i));
-        if c == tag {
+        let g = unsafe group_at(t, start);
+        // Every byte `matching` names is full (`tag` or one above it).
+        let mut candidates = matching(g, tag);
+        while candidates != 0u64 {
+            let i = start + lowest_byte(candidates);
             if unsafe key_matches[K, Q, C](&cx, unsafe key_at(t, i), &probe) {
                 return i;
             }
-        } else if c == 0u8 {
+            candidates = rest(candidates);
+        }
+        if matching(g, 0u8) != 0u64 {
             return t.mask + 1usize;
         }
-        i = (i + 1usize) & t.mask;
+        start = (start + 8usize) & t.mask;
     }
     t.mask + 1usize
 }
@@ -250,11 +274,13 @@ unsafe fn find(&cx: C, t: Table[K, V], hash: u64, &probe: Q) -> usize {
 /// where a new key goes. Caller: as `find`.
 forall K, V where Sized[K], Sized[V].
 unsafe fn free_slot(t: Table[K, V], hash: u64) -> usize {
-    let mut i = (hash as usize) & t.mask;
-    while is_full(unsafe *(unsafe offset(t.ctrl, i))) {
-        i = (i + 1usize) & t.mask;
+    let mut start = home_group(t, hash);
+    let mut free = not_full(unsafe group_at(t, start));
+    while free == 0u64 {
+        start = (start + 8usize) & t.mask;
+        free = not_full(unsafe group_at(t, start));
     }
-    i
+    start + lowest_byte(free)
 }
 
 /// Fills slot `i` with `key` and `val` under control byte `c`. Caller: `t`
@@ -487,10 +513,11 @@ impl HashMap![K, V, 'k] {
         let i = unsafe find[K, V, Q, C](&cx, t, hash_key[Q, C](&cx, seed, &probe), &probe);
         let (new_len, new_deleted, found) = if i < cap {
             // The slot is full; once its entry moves out, a probe goes on past
-            // it unless the next slot is empty, when none went through it.
+            // it unless its group has an empty slot, where every probe that
+            // reaches the group stops.
             let k = unsafe *(unsafe key_at(t, i));
             let v = unsafe *(unsafe value_at(t, i));
-            let ends = unsafe *(unsafe offset(t.ctrl, (i + 1usize) & t.mask)) == 0u8;
+            let ends = matching(unsafe group_at(t, i & (t.mask ^ 7usize)), 0u8) != 0u64;
             unsafe *(unsafe offset(t.ctrl, i)) = if ends { 0u8 } else { 1u8 };
             (n - 1usize, deleted + (if ends { 0usize } else { 1usize }), Option::Some.((k, v)))
         } else {

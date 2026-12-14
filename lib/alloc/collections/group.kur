@@ -1,0 +1,52 @@
+//! Control bytes read a group at a time, for the open-addressed maps.
+// `hashmap` and `arena_map` keep a control byte per slot: below 128 for a
+// slot that holds no entry, and for a full one 128 plus seven bits of its
+// key's hash. A probe reads the control bytes of 8 slots as one word, the
+// slot at `start + j` in byte `j` from the low end whatever the target's
+// byte order, and finds the bytes it wants with a few word operations
+// (`matching`, `not_full`) instead of a branch per slot. The groups are the
+// runs of 8 slots from each multiple of 8, so a table of a power of two
+// slots, at least 8, holds a whole number of them and no group wraps.
+
+use core::ptr::offset;
+
+/// The 8 control bytes from `p`, the one at `p + j` in byte `j` from the
+/// low end. Read one at a time, so the word is the same on any target; a C
+/// compiler reads them in one load. Caller: `p[0..8)` is readable.
+unsafe fn load(p: *u8) -> u64 {
+    (unsafe *p as u64)
+        | ((unsafe *(unsafe offset(p, 1usize)) as u64) << 8u64)
+        | ((unsafe *(unsafe offset(p, 2usize)) as u64) << 16u64)
+        | ((unsafe *(unsafe offset(p, 3usize)) as u64) << 24u64)
+        | ((unsafe *(unsafe offset(p, 4usize)) as u64) << 32u64)
+        | ((unsafe *(unsafe offset(p, 5usize)) as u64) << 40u64)
+        | ((unsafe *(unsafe offset(p, 6usize)) as u64) << 48u64)
+        | ((unsafe *(unsafe offset(p, 7usize)) as u64) << 56u64)
+}
+
+/// The bytes of `group` that may be `tag`, as their high bits: every byte
+/// that is `tag` is in it, and the lowest one in it is `tag`. A byte just
+/// above one that is `tag` can be in it too, by the borrow, so a probe
+/// checks the key wherever a byte is in it, which that one costs a
+/// comparison and no more.
+fn matching(group: u64, tag: u8) -> u64 {
+    let x = group ^ (0x0101010101010101u64 * (tag as u64));
+    (x - 0x0101010101010101u64) & (x ^ u64::MAX) & 0x8080808080808080u64
+}
+
+/// The bytes of `group` below 128, slots with no entry, as their high bits;
+/// exactly those.
+fn not_full(group: u64) -> u64 {
+    (group ^ u64::MAX) & 0x8080808080808080u64
+}
+
+/// The byte, counted from the low end, of the lowest high bit in `bits`,
+/// which is not 0.
+fn lowest_byte(bits: u64) -> usize {
+    (bits.trailing_zeros() >> 3u32) as usize
+}
+
+/// `bits` without its lowest set bit, which it has.
+fn rest(bits: u64) -> u64 {
+    bits & (bits - 1u64)
+}

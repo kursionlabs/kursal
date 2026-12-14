@@ -39,6 +39,7 @@ use package as alloc;
 
 use alloc::arena::{Allocate, Domain!, ref_in, seed};
 use alloc::collections::arena_vec::ArenaVec;
+use alloc::collections::group::{load, lowest_byte, matching, not_full, rest};
 use alloc::heap::{checked_add, checked_mul};
 use core::process::trap;
 use core::cap::{Mutate, Read};
@@ -46,6 +47,7 @@ use core::cmp::Eq;
 use core::hash::{Hash, Seed, key_hash};
 use core::mem::Ref;
 use core::option::Option;
+use core::ptr::offset;
 use core::slice::Slice;
 
 /// A hash map in an arena, its keys in insertion order: a `Copy` handle
@@ -59,9 +61,9 @@ struct ArenaMap {
 /// and its count. Used by `ArenaMap`; not meant for direct use.
 forall K, V, 'k.
 struct MapState {
-    // Indices into `entries`, plus one; zero for an empty slot. A power of
-    // two long; none until the first key.
-    slots: Option[Slice[usize, 'k]],
+    // The slots, a power of two of them, at least 8; none until the first
+    // key.
+    slots: Option[Slots['k]],
     // Every key inserted, in insertion order; a removed one stays, dead.
     entries: ArenaVec[Entry[K, V], 'k],
     count: usize,
@@ -88,6 +90,59 @@ fn entry_hash(&cx: C, &key: K, seed: Seed) -> u32 {
     key_hash(&cx, &key, seed) as u32
 }
 
+/// A map's slots: for each, a control byte, and the index of its entry
+/// plus one. A control byte is 0 for an empty slot and, for a full one, the
+/// top seven bits of its entry's `hash` with the high bit set (`tag_of`),
+/// so a probe compares keys only where those agree. A slot is never emptied
+/// but by emptying them all: a removed key's slot names its dead entry
+/// until the slots are made again. Used by `ArenaMap`; not meant for direct
+/// use.
+///
+/// A probe reads the control bytes a group at a time
+/// (`alloc::collections::group`). A key's probe starts at the group holding
+/// the slot its hash's low bits name, and goes on a group at a time up to
+/// the first group with an empty slot, the first of which is where the key
+/// goes when it is not there.
+forall 'k.
+struct Slots {
+    ctrl: Slice[u8, 'k],
+    index: Slice[usize, 'k],
+}
+
+forall 'k.
+impl Slots['k] {
+    /// How many slots there are.
+    fn len(self) -> usize {
+        self.index.len()
+    }
+}
+
+/// The control byte of a full slot whose entry's hash bits are `hash`.
+fn tag_of(hash: u32) -> u8 {
+    ((hash >> 25u32) as u8) | 128u8
+}
+
+/// The group of `slots` that `hash`'s probe starts at: its first slot.
+forall 'k.
+fn home_group(slots: Slots['k], hash: u32) -> usize {
+    (hash as usize) & ((slots.len() - 1usize) ^ 7usize)
+}
+
+/// The control bytes of the 8 slots from `start`, slot `start + j` in byte
+/// `j` from the low end; stops the program past the end. Used by
+/// `ArenaMap`; not meant for direct use.
+forall 'k, C where Read[C -> 'k].
+fn group(&cx: C, ctrl: Slice[u8, 'k], start: usize) -> u64 {
+    let (p, n, m) = ctrl.into_parts();
+    if start >= n || n - start < 8usize {
+        trap();
+    }
+    // The 8 bytes from `start` are in bounds of `ctrl`, whose extent is live
+    // under its brand, and `cx` lends the reading of it for this call, as
+    // `ArenaVec::at` reads its elements.
+    unsafe load(unsafe offset(p, start))
+}
+
 /// Slot `i` of `slots`, read under `cx`; stops the program past the end.
 /// Used by `ArenaMap`; not meant for direct use.
 forall 'k, C where Read[C -> 'k].
@@ -98,11 +153,16 @@ fn slot_at(&cx: C, slots: Slice[usize, 'k], i: usize) -> usize {
     }
 }
 
-/// Sets slot `i` of `slots` to `value` under `cx`; stops the program past
-/// the end. Used by `ArenaMap`; not meant for direct use.
+/// Fills slot `i` of `slots` with entry `value` (its index plus one), whose
+/// hash bits are `hash`, under `cx`; stops the program past the end. Used
+/// by `ArenaMap`; not meant for direct use.
 forall 'k, C, R where Mutate[C -> 'k, R].
-fn set_slot(&mut cx: C, slots: Slice[usize, 'k], i: usize, value: usize) {
-    match slots.get_ref(i) {
+fn set_slot(&mut cx: C, slots: Slots['k], i: usize, hash: u32, value: usize) {
+    match slots.ctrl.get_ref(i) {
+        Some(at) => at.set(&mut cx, tag_of(hash)),
+        None => trap(),
+    }
+    match slots.index.get_ref(i) {
         Some(at) => at.set(&mut cx, value),
         None => trap(),
     }
@@ -228,22 +288,33 @@ forall K, V, 'k where Copy[K], Copy[V], Sized[K], Sized[V].
 impl ArenaMap[K, V, 'k] {
     /// The slot holding `key`, whose hash bits are `hash`, or the empty slot
     /// where it would go, and what that slot holds: an entry's position plus
-    /// one, and the entry, or zero and `None`. The entry is the one the probe
-    /// read, so a caller need not read it again.
+    /// one, or zero. It takes the two arrays of the map's `Slots` apart,
+    /// since a C compiler passes a struct of four words in memory, where
+    /// the call is not inlined.
     forall C where Hash[K, C], Eq[K, K, C], Read[C -> 'k].
-    fn slot(self, &cx: C, slots: Slice[usize, 'k], entries: ArenaVec[Entry[K, V], 'k], key: K, hash: u32) -> (usize, usize, Option[Entry[K, V]]) {
-        let mask = slots.len() - 1usize;
-        let mut i = (hash as usize) & mask;
-        let mut entry = slot_at(&cx, slots, i);
-        while entry != 0usize {
-            let e = entries.at(&cx, entry - 1usize);
-            if e.hash == hash && Eq[K, K, C]::eq(&cx, &e.key, &key) {
-                return (i, entry, Option::Some.(e));
+    fn slot(self, &cx: C, ctrl: Slice[u8, 'k], index: Slice[usize, 'k], entries: ArenaVec[Entry[K, V], 'k], key: K, hash: u32) -> (usize, usize) {
+        let mask = index.len() - 1usize;
+        let tag = tag_of(hash);
+        let mut start = (hash as usize) & (mask ^ 7usize);
+        while true {
+            let g = group(&cx, ctrl, start);
+            let mut candidates = matching(g, tag);
+            while candidates != 0u64 {
+                let i = start + lowest_byte(candidates);
+                let entry = slot_at(&cx, index, i);
+                let e = entries.at(&cx, entry - 1usize);
+                if e.hash == hash && Eq[K, K, C]::eq(&cx, &e.key, &key) {
+                    return (i, entry);
+                }
+                candidates = rest(candidates);
             }
-            i = (i + 1usize) & mask;
-            entry = slot_at(&cx, slots, i);
+            let empty = not_full(g);
+            if empty != 0u64 {
+                return (start + lowest_byte(empty), 0usize);
+            }
+            start = (start + 8usize) & mask;
         }
-        (i, 0usize, Option::None)
+        trap()
     }
 
     /// The position of a live key, and its entry.
@@ -255,11 +326,12 @@ impl ArenaMap[K, V, 'k] {
             None => return Option::None,
         };
         let hash = entry_hash(&cx, &key, h.seed);
-        let (slot, entry, found) = self.slot(&cx, slots, h.entries, key, hash);
-        match found {
-            Some(e) => if e.live { Option::Some.((entry - 1usize, e)) } else { Option::None },
-            None => Option::None,
+        let (slot, entry) = self.slot(&cx, slots.ctrl, slots.index, h.entries, key, hash);
+        if entry == 0usize {
+            return Option::None;
         }
+        let e = h.entries.at(&cx, entry - 1usize);
+        if e.live { Option::Some.((entry - 1usize, e)) } else { Option::None }
     }
 
     /// The position of a live key.
@@ -322,15 +394,15 @@ impl ArenaMap[K, V, 'k] {
             },
         };
         let hash = entry_hash(&cx, &key, h.seed);
-        let (slot, entry, found) = self.slot(&cx, slots, h.entries, key, hash);
-        match found {
-            Some(e) => if e.live {
+        let (slot, entry) = self.slot(&cx, slots.ctrl, slots.index, h.entries, key, hash);
+        if entry != 0usize {
+            let e = h.entries.at(&cx, entry - 1usize);
+            if e.live {
                 h.entries.set(&mut cx, entry - 1usize, Entry.{ key, value, live: true, hash });
                 return Option::Some.(e.value);
-            },
-            None => (),
+            }
         }
-        set_slot(&mut cx, slots, slot, h.entries.len(&cx) + 1usize);
+        set_slot(&mut cx, slots, slot, hash, h.entries.len(&cx) + 1usize);
         h.entries.push(&mut cx, Entry.{ key, value, live: true, hash });
         self.state.set(&mut cx, MapState.{ slots: Option::Some.(slots), entries: h.entries, count: h.count + 1usize, seed: h.seed });
         if h.entries.len(&cx) * 2usize > slots.len() {
@@ -538,33 +610,40 @@ impl ArenaMap[K, V, 'k] {
 }
 
 /// Every slot emptied.
-forall 'k, C, R where Mutate[C -> 'k, R].
-fn zero_slots(&mut cx: C, slots: Slice[usize, 'k]) {
+forall 'k, C, R where Mutate[C -> 'k, R], Read[C -> 'k].
+fn zero_slots(&mut cx: C, slots: Slots['k]) {
     let mut i = 0usize;
     while i < slots.len() {
-        set_slot(&mut cx, slots, i, 0usize);
+        match slots.ctrl.get_ref(i) {
+            Some(at) => at.set(&mut cx, 0u8),
+            None => trap(),
+        }
         i = i + 1usize;
     }
 }
 
-/// Puts `entry` in the first empty slot from where `hash` starts probing.
+/// Puts `entry` in the first empty slot of the probe of `hash`.
 forall 'k, C, R where Mutate[C -> 'k, R], Read[C -> 'k].
-fn place(&mut cx: C, slots: Slice[usize, 'k], hash: u32, entry: usize) {
+fn place(&mut cx: C, slots: Slots['k], hash: u32, entry: usize) {
     let mask = slots.len() - 1usize;
-    let mut i = (hash as usize) & mask;
-    while slot_at(&cx, slots, i) != 0usize {
-        i = (i + 1usize) & mask;
+    let mut start = home_group(slots, hash);
+    let mut empty = not_full(group(&cx, slots.ctrl, start));
+    while empty == 0u64 {
+        start = (start + 8usize) & mask;
+        empty = not_full(group(&cx, slots.ctrl, start));
     }
-    set_slot(&mut cx, slots, i, entry);
+    set_slot(&mut cx, slots, start + lowest_byte(empty), hash, entry);
 }
 
-/// `count` zeros in one block of the arena.
+/// `count` empty slots, a power of two of them and at least 8, in the
+/// arena.
 forall 'k, C, R where Allocate[C -> 'k, R].
-fn slice_of_zeros(&mut cx: C, count: usize) -> Slice[usize, 'k] {
+fn slice_of_zeros(&mut cx: C, count: usize) -> Slots['k] {
     let mut (tag, arena, rest) = Allocate[C -> 'k, R]::open(cx);
-    let slots = &mut arena.alloc_slice(&mut tag, count, 0usize);
+    let ctrl = &mut arena.alloc_slice(&mut tag, count, 0u8);
+    let index = &mut arena.alloc_slice(&mut tag, count, 0usize);
     cx = Allocate[C -> 'k, R]::close(tag, arena, rest);
-    slots
+    Slots.{ ctrl, index }
 }
 
 /// A set, in insertion order: an `ArenaMap` whose values say nothing.
@@ -659,10 +738,9 @@ impl ArenaSet[K, 'k] {
         while i < from.entries.len(&cx) {
             let e = from.entries.at(&cx, i);
             if e.live {
-                let (_slot, entry, found) = other.map.slot(&cx, slots, to.entries, e.key, e.hash);
-                match found {
-                    Some(f) => if !f.live { return false; },
-                    None => return false,
+                let (_slot, entry) = other.map.slot(&cx, slots.ctrl, slots.index, to.entries, e.key, e.hash);
+                if entry == 0usize || !to.entries.at(&cx, entry - 1usize).live {
+                    return false;
                 }
             }
             i = i + 1usize;
