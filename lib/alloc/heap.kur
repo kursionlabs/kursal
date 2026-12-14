@@ -19,7 +19,7 @@
 use package as alloc;
 
 use core::option::Result;
-use core::ptr::{null, is_null};
+use core::ptr::{NonNull, is_null};
 
 /// C's `malloc`: a block of `size` bytes, or null. Used by `Storage`; not
 /// meant for direct use.
@@ -96,8 +96,13 @@ struct HeapAllocator {}
 /// what the allocator actually reserved (`malloc` may round up), and not an
 /// alignment. `alloc`/`try_alloc`/`grow`/`try_grow` record it truthfully;
 /// `adopt_raw` cannot and records `0usize` (see there).
+///
+/// The base is never null (`try_alloc` asks for at least one byte and checks
+/// what it gets; `adopt_raw` takes the base of a live block), so it is a
+/// `NonNull` and an `Uninit!` has its niche (`core::ptr`): `Option[Uninit!]`,
+/// and a collection that keeps its block in one, needs no tag.
 struct Uninit! {
-    ptr: *u8,
+    ptr: NonNull[u8],
     extent: usize,
 }
 
@@ -115,7 +120,7 @@ impl Uninit! {
     /// which is `unsafe fn` and carries the real obligation.
     fn into_raw(self) -> *u8 {
         let { ptr: p, extent: n } = self;
-        p
+        p.as_ptr()
     }
 
     /// `into_raw`, keeping the extent; `alloc::owned::Allocation!::adopt`
@@ -123,7 +128,7 @@ impl Uninit! {
     /// plain number.
     fn into_parts(self) -> (*u8, usize) {
         let { ptr: p, extent: n } = self;
-        (p, n)
+        (p.as_ptr(), n)
     }
 }
 
@@ -152,7 +157,8 @@ impl Storage {
         if is_null(raw) {
             Result::Err.(AllocError::OutOfMemory)
         } else {
-            Result::Ok.(Uninit!.{ ptr: raw, extent: size })
+            // `new_unchecked`'s obligation: `raw` was just tested.
+            Result::Ok.(Uninit!.{ ptr: unsafe NonNull::new_unchecked(raw), extent: size })
         }
     }
 
@@ -167,9 +173,11 @@ impl Storage {
         let (raw, old_size) = u.into_parts();
         let raw2 = unsafe realloc(raw, at_least_one(new_size));
         if is_null(raw2) {
-            Result::Err.((AllocError::OutOfMemory, Uninit!.{ ptr: raw, extent: old_size }))
+            // `new_unchecked`'s obligation: `raw` is `u`'s base, never null,
+            // and `raw2` was just tested.
+            Result::Err.((AllocError::OutOfMemory, Uninit!.{ ptr: unsafe NonNull::new_unchecked(raw), extent: old_size }))
         } else {
-            Result::Ok.(Uninit!.{ ptr: raw2, extent: new_size })
+            Result::Ok.(Uninit!.{ ptr: unsafe NonNull::new_unchecked(raw2), extent: new_size })
         }
     }
 }
@@ -182,17 +190,10 @@ impl HeapAllocator {
     /// library (arena chunks, hash entries, `Owned!::new`, ...) use this
     /// form, so they need no error channel.
     ///
-    /// The `Err` arm aborts; its tail still has to be an `Uninit!`. It builds
-    /// the null `Uninit!` directly rather than through `adopt_raw`, whose
-    /// precondition (a live allocation) the null pointer does not meet.
-    /// Constructing the literal in its own module makes no such claim.
     fn alloc(size: usize) -> Uninit! {
         match Storage::try_alloc(size) {
             Ok(u) => u,
-            Err(e) => {
-                let g = unsafe abort();
-                Uninit!.{ ptr: null(), extent: 0usize }
-            },
+            Err(e) => unsafe abort(),
         }
     }
 
@@ -224,7 +225,8 @@ impl HeapAllocator {
     /// indistinguishable from a real zero-byte allocation. A caller that
     /// still knows the size should use `adopt_raw_sized`.
     unsafe fn adopt_raw(p: *u8) -> Uninit! {
-        Uninit!.{ ptr: p, extent: 0usize }
+        // `new_unchecked`'s obligation: the base of a live block is not null.
+        Uninit!.{ ptr: unsafe NonNull::new_unchecked(p), extent: 0usize }
     }
 
     /// `adopt_raw`, for a caller that still knows the block's size, so the
@@ -233,6 +235,7 @@ impl HeapAllocator {
     /// Caller: as for `adopt_raw`, and `extent` is the size most recently
     /// requested for that block.
     unsafe fn adopt_raw_sized(p: *u8, extent: usize) -> Uninit! {
-        Uninit!.{ ptr: p, extent: extent }
+        // `new_unchecked`'s obligation: as in `adopt_raw`.
+        Uninit!.{ ptr: unsafe NonNull::new_unchecked(p), extent: extent }
     }
 }

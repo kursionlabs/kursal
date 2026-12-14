@@ -20,7 +20,7 @@ use alloc::heap::checked_add;
 use alloc::heap::checked_mul;
 use core::cap::{Brand, Exclusive!};
 use core::mem::Ref;
-use core::ptr::offset;
+use core::ptr::{NonNull, offset};
 use alloc::owned::Allocation!;
 use core::slice::Slice;
 use core::str::Str;
@@ -38,8 +38,11 @@ use core::fmt::Write;
 /// let it wrap any pointer (say, one read off a live `Slice`) and `dispose`
 /// of it -- an arbitrary `free` with no `unsafe`. Adopting storage requires
 /// an owned `Uninit!` and an explicit claim about which bytes are initialized.
+///
+/// The base is a `NonNull`, an `Uninit!`'s, so an `Option[Buffer!]` needs no
+/// tag.
 struct Buffer! {
-    ptr: *u8,
+    ptr: NonNull[u8],
     len: usize,
     cap: usize,
 }
@@ -49,7 +52,7 @@ struct Buffer! {
 instance Dispose[Buffer! -> ()] {
     fn dispose(b: Buffer!) -> () {
         let { ptr: p, len: n, cap: c } = b;
-        Dispose::dispose(unsafe HeapAllocator::adopt_raw(p))
+        Dispose::dispose(unsafe HeapAllocator::adopt_raw(p.as_ptr()))
     }
 }
 
@@ -90,7 +93,9 @@ impl Buffer! {
     /// `len` bytes has already been written.
     unsafe fn from_initialized_allocation(storage: Uninit!, len: usize) -> Buffer! {
         let (ptr, cap) = storage.into_parts();
-        let buffer = Buffer!.{ ptr, len: 0usize, cap };
+        // `new_unchecked`'s obligation, here and wherever a `Buffer!` is
+        // built: its base is an `Uninit!`'s, never null.
+        let buffer = Buffer!.{ ptr: unsafe NonNull::new_unchecked(ptr), len: 0usize, cap };
         unsafe buffer.commit(len)
     }
 
@@ -98,7 +103,7 @@ impl Buffer! {
     /// or the allocation failure. Growing it later aborts as `reserve` does.
     fn try_with_capacity(cap: usize) -> Result[Buffer!, AllocError] {
         match Storage::try_alloc(cap) {
-            Ok(u) => Result::Ok.(Buffer!.{ ptr: u.into_raw(), len: 0usize, cap }),
+            Ok(u) => Result::Ok.(Buffer!.{ ptr: unsafe NonNull::new_unchecked(u.into_raw()), len: 0usize, cap }),
             Err(e) => Result::Err.(e),
         }
     }
@@ -132,7 +137,7 @@ impl Buffer! {
         let { ptr: p, len: len_, cap: c } = b;
         let mut i = 0usize;
         while i < n {
-            let d = unsafe offset(p, i);
+            let d = unsafe offset(p.as_ptr(), i);
             unsafe *d = 0u8;
             i = i + 1usize;
         }
@@ -155,8 +160,8 @@ impl Buffer! {
             let doubled = checked_mul(c, 2usize);
             let at_least = if needed > 16usize { needed } else { 16usize };
             let new_cap = if doubled > at_least { doubled } else { at_least };
-            let u2 = HeapAllocator::grow(unsafe HeapAllocator::adopt_raw(p), new_cap);
-            let newp = u2.into_raw();
+            let u2 = HeapAllocator::grow(unsafe HeapAllocator::adopt_raw(p.as_ptr()), new_cap);
+            let newp = unsafe NonNull::new_unchecked(u2.into_raw());
             Buffer!.{ ptr: newp, len: n, cap: new_cap }
         }
     }
@@ -196,7 +201,7 @@ impl Buffer! {
     /// only for the buffer's first `len` bytes, and not after the next grow
     /// or `dispose`.
     unsafe fn as_ptr(&self) -> *u8 {
-        self.ptr
+        self.ptr as *u8
     }
 
     /// Address of the first unused byte, writable for `remaining_capacity()`
@@ -208,7 +213,7 @@ impl Buffer! {
     /// pointer at the next grow or `dispose`.
     unsafe fn tail_ptr(&mut self) -> *u8 {
         let { ptr: p, len: n, cap: c } = self;
-        let addr = unsafe offset(p, n);
+        let addr = unsafe offset(p.as_ptr(), n);
         self = Buffer!.{ ptr: p, len: n, cap: c };
         addr
     }
@@ -260,7 +265,7 @@ impl Buffer! {
         // this module and is never read: `adopt`'s `Ref` is taken apart into
         // the base address at once, the `Slice` reads only the first `len`
         // bytes, and discharging resumes the region only to release it.
-        let exists 'open1. (a, tag, r) = unsafe Allocation!::adopt[u8](unsafe HeapAllocator::adopt_raw(p));
+        let exists 'open1. (a, tag, r) = unsafe Allocation!::adopt[u8](unsafe HeapAllocator::adopt_raw(p.as_ptr()));
         let (p2, m) = r.into_parts();
         // `Slice::from_raw_parts`: `n` is this buffer's maintained length
         // invariant (the initialized prefix), not a caller-supplied value.
@@ -276,7 +281,7 @@ impl Buffer! {
 instance Write[Buffer!] {
     fn write_byte(self: Buffer!, byte: u8) -> Buffer! {
         let { ptr: p, len: n, cap: c } = self.reserve(1usize);
-        let dest = unsafe offset(p, n);
+        let dest = unsafe offset(p.as_ptr(), n);
         unsafe *dest = byte;
         Buffer!.{ ptr: p, len: checked_add(n, 1usize), cap: c }
     }
@@ -297,7 +302,7 @@ instance Write[Buffer!] {
         let mut i = 0usize;
         while i < len {
             let v = unsafe *(unsafe offset(ptr, i));
-            unsafe *(unsafe offset(p, n + i)) = v;
+            unsafe *(unsafe offset(p.as_ptr(), n + i)) = v;
             i = i + 1usize;
         }
         Buffer!.{ ptr: p, len: checked_add(n, len), cap: c }
@@ -324,7 +329,7 @@ instance Discharge[OpenBuffer!['k] -> Exclusive!['k], Buffer!] {
         let { store: a, len: n, cap: c } = receipt;
         let uninit = a.release(tag);
         let raw = uninit.into_raw();
-        Buffer!.{ ptr: raw, len: n, cap: c }
+        Buffer!.{ ptr: unsafe NonNull::new_unchecked(raw), len: n, cap: c }
     }
 }
 
@@ -338,7 +343,7 @@ instance Discharge[OpenBuffer!['k] -> Exclusive!['k], Buffer!] {
 unsafe fn head(&b: Buffer!, n: usize) -> Array![u8] {
     // `b.ptr[0..b.len)` is initialized, and stays so while `b` is lent: the
     // buffer is not written through a shared lend.
-    unsafe Array!::from_parts(b.ptr, n)
+    unsafe Array!::from_parts(b.ptr as *u8, n)
 }
 
 impl Buffer! {
