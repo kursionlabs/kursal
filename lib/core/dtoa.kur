@@ -329,23 +329,30 @@ fn round_weed(digits: u64, count: u32, distance_too_high_w: u64, unsafe_interval
 /// (`core::fmt`'s float writers pass nothing else): the fixed-size
 /// arithmetic stops the program on an exponent far outside that range.
 fn shortest_exact(mantissa: u64, exponent: i32, lower_closer: bool) -> Decimal {
-    let zero: [u32; LIMBS] = [0u32, ..];
+    // Every number stays below 2^(80 + |e|): s is at most 2^(71 + max(e, 0)) when v >= 1 and
+    // 2^(6 - e) when v < 1, and r, plus and t stay below 10 s. So the arrays take that many bits,
+    // not all of the storage: the bignum operations go over every limb of an array, and a double
+    // of ordinary size needs a few.
+    let magnitude = if exponent < 0i32 { (0i32 - exponent) as usize } else { exponent as usize };
+    let wanted = (80usize + magnitude) / 32usize + 1usize;
+    let limbs = if wanted < LIMBS { wanted } else { LIMBS };
     let r_storage = unsafe alloca[[u32; LIMBS]]();
     let s_storage = unsafe alloca[[u32; LIMBS]]();
     let plus_storage = unsafe alloca[[u32; LIMBS]]();
     let minus_storage = unsafe alloca[[u32; LIMBS]]();
     let t_storage = unsafe alloca[[u32; LIMBS]]();
+    let zero: [u32; LIMBS] = [0u32, ..];
     unsafe *r_storage = zero;
     unsafe *s_storage = zero;
     unsafe *plus_storage = zero;
     unsafe *minus_storage = zero;
     unsafe *t_storage = zero;
-    // Each storage is this frame's, initialized, and has one array over it.
-    let mut r = unsafe Array!::from_parts(unsafe (r_storage as *u32), LIMBS);
-    let mut s = unsafe Array!::from_parts(unsafe (s_storage as *u32), LIMBS);
-    let mut plus = unsafe Array!::from_parts(unsafe (plus_storage as *u32), LIMBS);
-    let mut minus = unsafe Array!::from_parts(unsafe (minus_storage as *u32), LIMBS);
-    let mut t = unsafe Array!::from_parts(unsafe (t_storage as *u32), LIMBS);
+    // Each storage is this frame's, initialized, and has one array over its first `limbs` limbs.
+    let mut r = unsafe Array!::from_parts(unsafe (r_storage as *u32), limbs);
+    let mut s = unsafe Array!::from_parts(unsafe (s_storage as *u32), limbs);
+    let mut plus = unsafe Array!::from_parts(unsafe (plus_storage as *u32), limbs);
+    let mut minus = unsafe Array!::from_parts(unsafe (minus_storage as *u32), limbs);
+    let mut t = unsafe Array!::from_parts(unsafe (t_storage as *u32), limbs);
 
     // r / s = v, plus / s and minus / s the half gaps: with a = max(e, 0) and b = max(-e, 0),
     // r = f * 2^(a+1+c), s = 2^(b+1+c), plus = 2^(a+c), minus = 2^a, where c is 1 when the
