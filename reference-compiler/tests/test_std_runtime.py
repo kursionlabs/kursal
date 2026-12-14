@@ -344,6 +344,43 @@ class StdRuntimeTests(unittest.TestCase):
             }''')
         self.assertLess(result.returncode, 0)
 
+    def test_an_optional_owner_needs_no_tag(self):
+        # `Owned!`, `Buffer!` and the block `OwnedVec!` and `OwnedMap!` keep hold a `NonNull`, so an
+        # `Option` of one has the niche layout: the owner alone, `None` a null base. A list through
+        # `Owned!`: built, walked and freed, `None` telling its end.
+        self.expect('''
+            use std::buffer::Buffer!;
+            use std::collections::hashmap::OwnedMap!;
+            use std::collections::vec::OwnedVec!;
+            use std::mem::sizeof;
+            use std::option::Option;
+            use std::owned::Owned!;
+            struct Cell! { value: u64, next: Option[Owned![Cell!]] }
+            fn sum(list: Option[Owned![Cell!]]) -> u64 {
+                match list {
+                    None => 0u64,
+                    Some(b) => {
+                        let { value, next } = b.into_value();
+                        value + sum(next)
+                    },
+                }
+            }
+            fn main() -> i32 {
+                let mut list: Option[Owned![Cell!]] = Option::None;
+                let mut i = 1u64;
+                while i <= 100u64 {
+                    list = Option::Some.(Owned!::new(Cell!.{ value: i, next: list }));
+                    i = i + 1u64;
+                }
+                let one_word = sizeof[Option[Owned![Cell!]]]() == sizeof[*u8]()
+                    && sizeof[Option[Owned![u8]]]() == sizeof[*u8]()
+                    && sizeof[Option[Buffer!]]() == sizeof[Buffer!]()
+                    && sizeof[Option[OwnedVec![u64]]]() == sizeof[OwnedVec![u64]]()
+                    && sizeof[Option[OwnedMap![u64, u64]]]() == sizeof[OwnedMap![u64, u64]]();
+                let total = sum(list);
+                if one_word && total == 5050u64 { 0 } else { 1 }
+            }''')
+
     def test_owned_and_vec_round_trips(self):
         self.expect('''
             use std::owned::Owned!;
