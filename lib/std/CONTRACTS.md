@@ -398,6 +398,7 @@ double free.
 | Function | Caller must guarantee |
 |---|---|
 | `alloc::collections::hashmap::fill` | `t` is a live table of the map, which nothing else touches during the call, and slot `i` is at most its mask and not full; the table owns the entry from then on |
+| `core::fmt::spell_u64`, `copy_bytes`, `fill_bytes` | the bytes they write are writable: `spell_u64`'s `base[end-20..end)`, the others' `dst[at..at+n)`; `copy_bytes`'s `src[0..n)` is readable. The integer and float writers call them only on scratch in their own frame (`alloca`), sized for the most a number spells |
 | `alloc::arena::bump_chunk` | `cur` is the arena's live current chunk, and the alignment is a nonzero power of two; the reserved bytes and the returned chunk belong to that arena. The padding aligns the address itself, not the offset into the chunk |
 | `alloc::arena::Arena!::reserve_aligned` | The alignment is a nonzero power of two. The returned bytes belong to this arena, must be initialized before reading or sharing them as a typed reference, and must not outlive the arena |
 | `alloc::collections::arena_vec::add_segment` | The header is the vec's current one (its segment table is written in place, so the returned header replaces it and an older copy is never used again) and belongs to the supplied arena. Its initial capacity, element size and alignment match the vec, and the alignment is a nonzero power of two. The new segment is uninitialized until its elements are written |

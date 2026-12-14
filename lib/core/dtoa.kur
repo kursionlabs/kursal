@@ -24,12 +24,31 @@
 //
 // The numbers reach about 1100 bits (s at 2^1076 for a subnormal f64, r and
 // m+ scaled to it by up to 10^324), kept as `core::bignum` numbers of 32-bit
-// limbs over storage in `shortest`'s frame.
+// limbs over storage in `shortest_exact`'s frame.
+//
+// That costs microseconds a float, so `shortest` first tries Loitsch's
+// Grisu3 ("Printing Floating-Point Numbers Quickly and Accurately with
+// Integers", 2010), in 64-bit integers alone, as double-conversion gives it:
+//
+// - v and the ends of its interval are scaled by a cached power of ten
+//   (`cached_power`, rounded to 64 bits) so that their binary exponent is
+//   from -60 to -32: the integer part fits in 32 bits, the fraction in 60.
+// - Digits are taken from the upper end widened by the rounding error, one
+//   unit, until what is left is inside the widened interval; the last digit
+//   is then lowered toward v while that brings it nearer (`round_weed`).
+// - It gives up when the error could change the answer: when the digits are
+//   not certainly inside the interval, an end included or not, or when
+//   another candidate is as near as far as it can tell. About one float in
+//   two hundred goes on to the exact algorithm, which also settles every
+//   interval end that round-half-even includes.
+//
+// So `shortest` always gives what `shortest_exact` gives.
 use package as core;
 
 use core::array::Array!;
 use core::bignum::{add, compare, copy, mul_pow10, mul_small, release, set, shift, sub};
 use core::mem::alloca;
+use core::option::Option;
 
 /// The limbs of each number: 1280 bits, above the most any of them takes.
 const LIMBS: usize = 40usize;
@@ -44,13 +63,272 @@ exposed struct Decimal {
 }
 
 /// The shortest decimal that reads back as `mantissa * 2^exponent`, and of
-/// those the nearest (`mantissa` is not 0). `lower_closer` says the float
+/// those the nearest (`mantissa` is not 0): `grisu`'s when it is sure of
+/// it, `shortest_exact`'s otherwise. `lower_closer` says the float below is
+/// nearer than the float above: `mantissa` is the smallest of a binade above
+/// the lowest. `mantissa` and `exponent` are those of a finite, positive
+/// `f64` or `f32`, as `shortest_exact` takes them.
+fn shortest(mantissa: u64, exponent: i32, lower_closer: bool) -> Decimal {
+    match grisu(mantissa, exponent, lower_closer) {
+        Some(decimal) => decimal,
+        None => shortest_exact(mantissa, exponent, lower_closer),
+    }
+}
+
+/// A 64-bit significand and a binary exponent: `f * 2^e`.
+struct Fp {
+    f: u64,
+    e: i32,
+}
+
+/// `x` with its significand shifted up to its top bit set (`x.f` is not 0).
+fn normalize(x: Fp) -> Fp {
+    let z = x.f.leading_zeros();
+    Fp.{ f: x.f << (z as u64), e: x.e - (z as i32) }
+}
+
+/// The product of `a` and `b`, its significand rounded to its top 64 bits.
+fn multiply(a: Fp, b: Fp) -> Fp {
+    let low = 4294967295u64;
+    let ah = a.f >> 32u64;
+    let al = a.f & low;
+    let bh = b.f >> 32u64;
+    let bl = b.f & low;
+    let hh = ah * bh;
+    let hl = ah * bl;
+    let lh = al * bh;
+    let ll = al * bl;
+    // The middle 32 bits, with half of their last unit to round.
+    let mid = (ll >> 32u64) + (hl & low) + (lh & low) + 2147483648u64;
+    Fp.{ f: hh + (hl >> 32u64) + (lh >> 32u64) + (mid >> 32u64), e: a.e + b.e + 64i32 }
+}
+
+/// Entry `i` of the powers of ten 10^k for k from -348 to 340 by 8, each as
+/// its 64-bit significand rounded to nearest, its binary exponent, and k.
+fn power_of_ten(i: u32) -> (u64, i32, i32) {
+    match i {
+        0u32 => (18054884314459144840u64, -1220i32, -348i32),
+        1u32 => (13451937075301367670u64, -1193i32, -340i32),
+        2u32 => (10022474136428063862u64, -1166i32, -332i32),
+        3u32 => (14934650266808366570u64, -1140i32, -324i32),
+        4u32 => (11127181549972568877u64, -1113i32, -316i32),
+        5u32 => (16580792590934885855u64, -1087i32, -308i32),
+        6u32 => (12353653155963782858u64, -1060i32, -300i32),
+        7u32 => (18408377700990114895u64, -1034i32, -292i32),
+        8u32 => (13715310171984221708u64, -1007i32, -284i32),
+        9u32 => (10218702384817765436u64, -980i32, -276i32),
+        10u32 => (15227053142812498563u64, -954i32, -268i32),
+        11u32 => (11345038669416679861u64, -927i32, -260i32),
+        12u32 => (16905424996341287883u64, -901i32, -252i32),
+        13u32 => (12595523146049147757u64, -874i32, -244i32),
+        14u32 => (9384396036005875287u64, -847i32, -236i32),
+        15u32 => (13983839803942852151u64, -821i32, -228i32),
+        16u32 => (10418772551374772303u64, -794i32, -220i32),
+        17u32 => (15525180923007089351u64, -768i32, -212i32),
+        18u32 => (11567161174868858868u64, -741i32, -204i32),
+        19u32 => (17236413322193710309u64, -715i32, -196i32),
+        20u32 => (12842128665889583758u64, -688i32, -188i32),
+        21u32 => (9568131466127621947u64, -661i32, -180i32),
+        22u32 => (14257626930069360058u64, -635i32, -172i32),
+        23u32 => (10622759856335341974u64, -608i32, -164i32),
+        24u32 => (15829145694278690180u64, -582i32, -156i32),
+        25u32 => (11793632577567316726u64, -555i32, -148i32),
+        26u32 => (17573882009934360870u64, -529i32, -140i32),
+        27u32 => (13093562431584567480u64, -502i32, -132i32),
+        28u32 => (9755464219737475723u64, -475i32, -124i32),
+        29u32 => (14536774485912137811u64, -449i32, -116i32),
+        30u32 => (10830740992659433045u64, -422i32, -108i32),
+        31u32 => (16139061738043178685u64, -396i32, -100i32),
+        32u32 => (12024538023802026127u64, -369i32, -92i32),
+        33u32 => (17917957937422433684u64, -343i32, -84i32),
+        34u32 => (13349918974505688015u64, -316i32, -76i32),
+        35u32 => (9946464728195732843u64, -289i32, -68i32),
+        36u32 => (14821387422376473014u64, -263i32, -60i32),
+        37u32 => (11042794154864902060u64, -236i32, -52i32),
+        38u32 => (16455045573212060422u64, -210i32, -44i32),
+        39u32 => (12259964326927110867u64, -183i32, -36i32),
+        40u32 => (18268770466636286478u64, -157i32, -28i32),
+        41u32 => (13611294676837538539u64, -130i32, -20i32),
+        42u32 => (10141204801825835212u64, -103i32, -12i32),
+        43u32 => (15111572745182864684u64, -77i32, -4i32),
+        44u32 => (11258999068426240000u64, -50i32, 4i32),
+        45u32 => (16777216000000000000u64, -24i32, 12i32),
+        46u32 => (12500000000000000000u64, 3i32, 20i32),
+        47u32 => (9313225746154785156u64, 30i32, 28i32),
+        48u32 => (13877787807814456755u64, 56i32, 36i32),
+        49u32 => (10339757656912845936u64, 83i32, 44i32),
+        50u32 => (15407439555097886824u64, 109i32, 52i32),
+        51u32 => (11479437019748901445u64, 136i32, 60i32),
+        52u32 => (17105694144590052135u64, 162i32, 68i32),
+        53u32 => (12744735289059618216u64, 189i32, 76i32),
+        54u32 => (9495567745759798747u64, 216i32, 84i32),
+        55u32 => (14149498560666738074u64, 242i32, 92i32),
+        56u32 => (10542197943230523224u64, 269i32, 100i32),
+        57u32 => (15709099088952724970u64, 295i32, 108i32),
+        58u32 => (11704190886730495818u64, 322i32, 116i32),
+        59u32 => (17440603504673385349u64, 348i32, 124i32),
+        60u32 => (12994262207056124023u64, 375i32, 132i32),
+        61u32 => (9681479787123295682u64, 402i32, 140i32),
+        62u32 => (14426529090290212157u64, 428i32, 148i32),
+        63u32 => (10748601772107342003u64, 455i32, 156i32),
+        64u32 => (16016664761464807395u64, 481i32, 164i32),
+        65u32 => (11933345169920330789u64, 508i32, 172i32),
+        66u32 => (17782069995880619868u64, 534i32, 180i32),
+        67u32 => (13248674568444952270u64, 561i32, 188i32),
+        68u32 => (9871031767461413346u64, 588i32, 196i32),
+        69u32 => (14708983551653345445u64, 614i32, 204i32),
+        70u32 => (10959046745042015199u64, 641i32, 212i32),
+        71u32 => (16330252207878254650u64, 667i32, 220i32),
+        72u32 => (12166986024289022870u64, 694i32, 228i32),
+        73u32 => (18130221999122236476u64, 720i32, 236i32),
+        74u32 => (13508068024458167312u64, 747i32, 244i32),
+        75u32 => (10064294952495520794u64, 774i32, 252i32),
+        76u32 => (14996968138956309548u64, 800i32, 260i32),
+        77u32 => (11173611982879273257u64, 827i32, 268i32),
+        78u32 => (16649979327439178909u64, 853i32, 276i32),
+        79u32 => (12405201291620119593u64, 880i32, 284i32),
+        80u32 => (9242595204427927429u64, 907i32, 292i32),
+        81u32 => (13772540099066387757u64, 933i32, 300i32),
+        82u32 => (10261342003245940623u64, 960i32, 308i32),
+        83u32 => (15290591125556738113u64, 986i32, 316i32),
+        84u32 => (11392378155556871081u64, 1013i32, 324i32),
+        85u32 => (16975966327722178521u64, 1039i32, 332i32),
+        86u32 => (12648080533535911531u64, 1066i32, 340i32),
+        _ => (12648080533535911531u64, 1066i32, 340i32),
+    }
+}
+
+/// A cached power of ten that scales a significand of binary exponent `e`
+/// (a normalized one) to an exponent from -60 to -32, as its significand,
+/// binary exponent and decimal exponent. The estimate from `e`'s
+/// logarithm is moved to the first power that fits: the powers are 8
+/// decimal exponents, about 26.6 binary ones, apart, so one does.
+fn cached_power(e: i32) -> (u64, i32, i32) {
+    // ceil((-61 - e) * log10 2), within one: floor(x * log10 2) is (x * 78913) >> 18.
+    let x = (-61i32 - e) as i64;
+    let k = ((x * 78913i64) >> 18i64) + 1i64;
+    let mut i = ((347i64 + k) / 8i64 + 1i64) as u32;
+    if i > 86u32 {
+        i = 86u32;
+    }
+    while e + power_of_ten(i).1 + 64i32 < -60i32 && i < 86u32 {
+        i = i + 1u32;
+    }
+    while e + power_of_ten(i).1 + 64i32 > -32i32 && i > 0u32 {
+        i = i - 1u32;
+    }
+    power_of_ten(i)
+}
+
+/// The shortest decimal that reads back as `mantissa * 2^exponent`, and of
+/// those the nearest, by Grisu3 (see the module notes), or `None` when the
+/// rounding error leaves it unsure. Takes what `shortest` takes.
+fn grisu(mantissa: u64, exponent: i32, lower_closer: bool) -> Option[Decimal] {
+    let w = normalize(Fp.{ f: mantissa, e: exponent });
+    // The ends of the interval halfway to the neighbours, at `w`'s exponent.
+    let plus = normalize(Fp.{ f: (mantissa << 1u64) + 1u64, e: exponent - 1i32 });
+    let low = if lower_closer {
+        Fp.{ f: (mantissa << 2u64) - 1u64, e: exponent - 2i32 }
+    } else {
+        Fp.{ f: (mantissa << 1u64) - 1u64, e: exponent - 1i32 }
+    };
+    let minus = Fp.{ f: low.f << ((low.e - plus.e) as u64), e: plus.e };
+    let (tf, te, k) = cached_power(w.e);
+    let ten = Fp.{ f: tf, e: te };
+    digit_gen(multiply(minus, ten), multiply(w, ten), multiply(plus, ten), 0i32 - k)
+}
+
+/// Grisu3's digits of `w`, scaled, inside the interval from `low` to `high`
+/// widened by one unit each way for the error of the scaling, and the
+/// decimal exponent to add, `shift10` (the power of ten scaled by). The
+/// three share one exponent, from -60 to -32.
+fn digit_gen(low: Fp, w: Fp, high: Fp, shift10: i32) -> Option[Decimal] {
+    let mut unit = 1u64;
+    let too_low = low.f - unit;
+    let too_high = high.f + unit;
+    let mut unsafe_interval = too_high - too_low;
+    let shift = (0i32 - w.e) as u64;
+    let one = 1u64 << shift;
+    let mask = one - 1u64;
+    let mut integrals = too_high >> shift;
+    let mut fractionals = too_high & mask;
+    // The largest power of ten not above the integer part (below 2^32), and its exponent plus one.
+    let mut divisor = 1u64;
+    let mut kappa = 1i32;
+    while divisor * 10u64 <= integrals {
+        divisor = divisor * 10u64;
+        kappa = kappa + 1i32;
+    }
+    let mut digits = 0u64;
+    let mut count = 0u32;
+    while kappa > 0i32 {
+        digits = digits * 10u64 + integrals / divisor;
+        count = count + 1u32;
+        integrals = integrals % divisor;
+        kappa = kappa - 1i32;
+        let rest = (integrals << shift) + fractionals;
+        if rest < unsafe_interval {
+            return round_weed(digits, count, too_high - w.f, unsafe_interval, rest, divisor << shift, unit, kappa + shift10);
+        }
+        divisor = divisor / 10u64;
+    }
+    // The fraction's digits: below `one` (2^60 at most), so times ten fits.
+    while count < 18u32 {
+        fractionals = fractionals * 10u64;
+        unit = unit * 10u64;
+        unsafe_interval = unsafe_interval * 10u64;
+        digits = digits * 10u64 + (fractionals >> shift);
+        count = count + 1u32;
+        fractionals = fractionals & mask;
+        kappa = kappa - 1i32;
+        if fractionals < unsafe_interval {
+            return round_weed(digits, count, (too_high - w.f) * unit, unsafe_interval, fractionals, one, unit, kappa + shift10);
+        }
+    }
+    Option::None
+}
+
+/// Lowers the last of the `count` digits toward `w` while that brings them
+/// nearer, `rest` being how far they are below the widened upper end and
+/// `ten_kappa` one unit of their last digit, all scaled; then the decimal,
+/// `digits * 10^exp10`, unless another candidate could be as near or the
+/// digits could be outside the interval, for `unit`, the scaling's error.
+fn round_weed(digits: u64, count: u32, distance_too_high_w: u64, unsafe_interval: u64, rest: u64, ten_kappa: u64, unit: u64, exp10: i32) -> Option[Decimal] {
+    let small = distance_too_high_w - unit;
+    let big = distance_too_high_w + unit;
+    let mut d = digits;
+    let mut r = rest;
+    while r < small && unsafe_interval - r >= ten_kappa && (r + ten_kappa < small || small - r >= r + ten_kappa - small) {
+        d = d - 1u64;
+        r = r + ten_kappa;
+    }
+    if r < big && unsafe_interval - r >= ten_kappa && (r + ten_kappa < big || big - r > r + ten_kappa - big) {
+        return Option::None;
+    }
+    if !(2u64 * unit <= r && 4u64 * unit <= unsafe_interval && r <= unsafe_interval - 4u64 * unit) {
+        return Option::None;
+    }
+    // Lowering a lone digit to 0 would leave no leading digit: the exact
+    // algorithm settles it. Trailing zeros go; the value stays.
+    if d == 0u64 {
+        return Option::None;
+    }
+    let mut n = count;
+    while n > 1u32 && d % 10u64 == 0u64 {
+        d = d / 10u64;
+        n = n - 1u32;
+    }
+    Option::Some.(Decimal.{ digits: d, count: n, point: (count as i32) + exp10 })
+}
+
+/// The shortest decimal that reads back as `mantissa * 2^exponent`, and of
+/// those the nearest (`mantissa` is not 0), by the exact algorithm. `lower_closer` says the float
 /// below is nearer than the float above: `mantissa` is the smallest of a
 /// binade above the lowest. The result has at most 17 digits for an `f64`.
 /// `mantissa` and `exponent` are those of a finite, positive `f64` or `f32`
 /// (`core::fmt`'s float writers pass nothing else): the fixed-size
 /// arithmetic stops the program on an exponent far outside that range.
-fn shortest(mantissa: u64, exponent: i32, lower_closer: bool) -> Decimal {
+fn shortest_exact(mantissa: u64, exponent: i32, lower_closer: bool) -> Decimal {
     let zero: [u32; LIMBS] = [0u32, ..];
     let r_storage = unsafe alloca[[u32; LIMBS]]();
     let s_storage = unsafe alloca[[u32; LIMBS]]();
