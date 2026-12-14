@@ -6,6 +6,22 @@
 // adapters as methods (`it.map(f)`), and `map`, `filter`, `zip` and `fold`
 // are free functions too.
 //
+// An iterator gives its items two ways: one at a time (`next`), or all of
+// them to a function (`fold`). `fold` is the protocol's too so that each
+// iterator can run it as its own loop: a vector's or a range's counts its
+// index up, and an adapter's is one loop over its inner iterator's `next`
+// with its own work in the body. `filter`'s then keeps or skips an item
+// with an `if` in that loop, not by leaving a loop of its own once per
+// item kept, and `count` is a fold. An iterator with no loop of its own to
+// offer folds by `next` (`fold_by_next`).
+//
+// An adapter does not hand its inner iterator's `fold` a closure of its
+// own: that closure's type holds the caller's, so each layer would ask for
+// a larger specialization of the same method, which a recursive component
+// may not (specialization passes a trait method's own parameters through
+// it unchanged). `chain`, which passes `f` on as it is, folds by its
+// iterators' own `fold`s.
+//
 // `Iterate[Self -> Item]`: the iterator's own type determines its item
 // type, so each iterator type has one instance. Inference solves `Item` from
 // `Self` (`filter(range(0, 10), |x| x % 2 == 0)` types `x` as `usize` with no
@@ -25,6 +41,14 @@ forall Self -> Item.
 trait Iterate {
     /// The next item, advancing the iterator; `None` once it has run out.
     fn next(&mut it: Self) -> Option[Item];
+
+    /// Left-folds `f` over every item left, handing back the exhausted
+    /// iterator with the result: the items `next` would give, in order.
+    /// `fold_by_next` is the form for an iterator with no loop of its own;
+    /// an adapter passes its inner iterator's `fold` a closure that does
+    /// its work. `Copy[Env]` lets the one closure be called for every item.
+    forall Acc, Env where Copy[Env].
+    fn fold(it: Self, acc: Acc, f: closure[Env](Acc, Item) -> Acc) -> (Self, Acc);
 }
 
 /// The numbers from `cur` up to, not including, `end`.
@@ -49,19 +73,39 @@ instance Iterate[Range -> usize] {
             Option::None
         }
     }
+
+    /// The numbers left, counted up in one loop.
+    forall Acc, Env where Copy[Env].
+    fn fold(it: Range, acc: Acc, f: closure[Env](Acc, usize) -> Acc) -> (Range, Acc) {
+        let { cur, end } = it;
+        let mut i = cur;
+        let mut acc = acc;
+        while i < end {
+            acc = f(acc, i);
+            i = i + 1usize;
+        }
+        (Range.{ cur: i, end }, acc)
+    }
 }
 
-/// Left-folds `f` over every item, returning the exhausted iterator with the
-/// result. `f` captures freely; `Copy[Env]` lets the one closure be called for
-/// every item.
+/// `Iterate::fold` by `next`: `f` over each item `next` gives until it runs
+/// out. The `fold` of an iterator with no loop of its own to offer.
 forall Self, Item, Acc, Env where Iterate[Self -> Item], Copy[Env].
-fn fold(it: Self, acc: Acc, f: closure[Env](Acc, Item) -> Acc) -> (Self, Acc) {
+fn fold_by_next(it: Self, acc: Acc, f: closure[Env](Acc, Item) -> Acc) -> (Self, Acc) {
     let mut it = it;
     let mut acc = acc;
     for item in &mut it {
         acc = f(acc, item);
     }
     (it, acc)
+}
+
+/// Left-folds `f` over every item, returning the exhausted iterator with the
+/// result: the iterator's own `fold` (`Iterate::fold`). `f` captures freely;
+/// `Copy[Env]` lets the one closure be called for every item.
+forall Self, Item, Acc, Env where Iterate[Self -> Item], Copy[Env].
+fn fold(it: Self, acc: Acc, f: closure[Env](Acc, Item) -> Acc) -> (Self, Acc) {
+    Iterate[Self -> Item]::fold(it, acc, f)
 }
 
 // ------------------------------------------------------------ adapters --
@@ -95,6 +139,18 @@ instance Iterate[Map[I, In, Out, Env] -> Out] {
             Some(item) => Option::Some.(f(item)),
             None => Option::None,
         }
+    }
+
+    /// One loop over the inner iterator, each item through `f`, then `g`.
+    forall Acc, G where Copy[G].
+    fn fold(m: Map[I, In, Out, Env], acc: Acc, g: closure[G](Acc, Out) -> Acc) -> (Map[I, In, Out, Env], Acc) {
+        let { inner, f } = m;
+        let mut inner = inner;
+        let mut acc = acc;
+        for item in &mut inner {
+            acc = g(acc, f(item));
+        }
+        (Map.{ inner, f }, acc)
     }
 }
 
@@ -132,6 +188,19 @@ instance Iterate[Filter[I, In, Env] -> In] {
         let item_opt = filter_skip(&mut inner, pred);
         flt = Filter.{ inner, pred };
         item_opt
+    }
+
+    /// One loop over the inner iterator, `f` taking only the items `pred`
+    /// keeps: an `if` in the loop, which need not branch.
+    forall Acc, G where Copy[G].
+    fn fold(flt: Filter[I, In, Env], acc: Acc, f: closure[G](Acc, In) -> Acc) -> (Filter[I, In, Env], Acc) {
+        let { inner, pred } = flt;
+        let mut inner = inner;
+        let mut acc = acc;
+        for item in &mut inner {
+            acc = if pred(item) { f(acc, item) } else { acc };
+        }
+        (Filter.{ inner, pred }, acc)
     }
 }
 
@@ -185,6 +254,12 @@ instance Iterate[Zip[IA, IB] -> Pair[ItemA, ItemB]] {
         z = Zip.{ a, b, done };
         pair
     }
+
+    /// By `next`: the two sides are pulled in step.
+    forall Acc, G where Copy[G].
+    fn fold(z: Zip[IA, IB], acc: Acc, f: closure[G](Acc, Pair[ItemA, ItemB]) -> Acc) -> (Zip[IA, IB], Acc) {
+        fold_by_next(z, acc, f)
+    }
 }
 
 /// Each item with its index, counting from 0: `Pair { a: index, b: item }`.
@@ -210,6 +285,20 @@ instance Iterate[Enumerate[I] -> Pair[usize, T]] {
                 Option::None
             },
         }
+    }
+
+    /// One loop over the inner iterator, the index counted beside it.
+    forall Acc, G where Copy[G].
+    fn fold(e: Enumerate[I], acc: Acc, f: closure[G](Acc, Pair[usize, T]) -> Acc) -> (Enumerate[I], Acc) {
+        let { inner, index } = e;
+        let mut inner = inner;
+        let mut index = index;
+        let mut acc = acc;
+        for item in &mut inner {
+            acc = f(acc, Pair.{ a: index, b: item });
+            index = index + 1usize;
+        }
+        (Enumerate.{ inner, index }, acc)
     }
 }
 
@@ -238,6 +327,12 @@ instance Iterate[Take[I] -> T] {
         t = Take.{ inner, left };
         item
     }
+
+    /// By `next`: it stops at the count.
+    forall Acc, G where Copy[G].
+    fn fold(t: Take[I], acc: Acc, f: closure[G](Acc, T) -> Acc) -> (Take[I], Acc) {
+        fold_by_next(t, acc, f)
+    }
 }
 
 /// The items after the first `left`. `Copy[T]`: the skipped ones are dropped.
@@ -263,6 +358,12 @@ instance Iterate[Skip[I] -> T] {
         let item = if done { Option::None } else { &mut inner.next() };
         s = Skip.{ inner, left: 0usize, done: done || item.is_none() };
         item
+    }
+
+    /// By `next`.
+    forall Acc, G where Copy[G].
+    fn fold(s: Skip[I], acc: Acc, f: closure[G](Acc, T) -> Acc) -> (Skip[I], Acc) {
+        fold_by_next(s, acc, f)
     }
 }
 
@@ -300,6 +401,12 @@ instance Iterate[TakeWhile[I, T, Env] -> T] {
         w = TakeWhile.{ inner, pred, done };
         kept
     }
+
+    /// By `next`: it stops at the first item `pred` rejects.
+    forall Acc, G where Copy[G].
+    fn fold(w: TakeWhile[I, T, Env], acc: Acc, f: closure[G](Acc, T) -> Acc) -> (TakeWhile[I, T, Env], Acc) {
+        fold_by_next(w, acc, f)
+    }
 }
 
 /// The first iterator's items, then the second's. Once the first has run
@@ -327,6 +434,15 @@ instance Iterate[Chain[IA, IB] -> T] {
         c = Chain.{ a, b, a_done };
         item
     }
+
+    /// The first iterator's fold, unless it has run out, then the second's.
+    forall Acc, G where Copy[G].
+    fn fold(c: Chain[IA, IB], acc: Acc, f: closure[G](Acc, T) -> Acc) -> (Chain[IA, IB], Acc) {
+        let { a, b, a_done } = c;
+        let (a, acc) = if a_done { (a, acc) } else { Iterate[IA -> T]::fold(a, acc, f) };
+        let (b, acc) = Iterate[IB -> T]::fold(b, acc, f);
+        (Chain.{ a, b, a_done: true }, acc)
+    }
 }
 
 // ------------------------------------------------------------- methods --
@@ -350,13 +466,6 @@ impl I {
     forall J, U where Iterate[J -> U].
     fn zip(self, other: J) -> Zip[I, J] {
         zip(self, other)
-    }
-
-    /// Left-folds `f` over every item, returning the exhausted iterator with
-    /// the result.
-    forall Acc, Env where Copy[Env].
-    fn fold(self, acc: Acc, f: closure[Env](Acc, T) -> Acc) -> (I, Acc) {
-        fold(self, acc, f)
     }
 
     /// Each item with its index, counting from 0.
@@ -392,14 +501,9 @@ impl I {
         TakeWhile.{ inner: self, pred, done: false }
     }
 
-    /// How many items are left, with the exhausted iterator.
+    /// How many items are left, with the exhausted iterator: a fold.
     fn count(self) -> (I, usize) {
-        let mut it = self;
-        let mut n = 0usize;
-        for x in &mut it {
-            n = n + 1usize;
-        }
-        (it, n)
+        Iterate[I -> T]::fold(self, 0usize, |n: usize, item: T| n + 1usize)
     }
 
     /// Whether `pred` holds for some item, with the iterator, read up to

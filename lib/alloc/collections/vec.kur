@@ -761,21 +761,34 @@ impl VecIter![T, 'k] {
 forall T, 'k where Copy[T], Sized[T].
 instance Iterate[VecIter![T, 'k] -> T] {
     fn next(&mut it: VecIter![T, 'k]) -> Option[T] {
+        // Decided on the index alone, so that a caller's match on the
+        // result folds into this branch once inlined: a loop over the
+        // iterator is then a counted loop.
         let mut { vec, tag, index } = it;
-        let slot = &mut vec.get_ref(&mut tag, index);
-        let (tag, item) = match slot {
-            Some(r) => {
-                let value = r.copy(&tag);
-                (tag, Option::Some.(value))
-            },
-            None => (tag, Option::None),
-        };
-        let next_index = match item {
-            Some(_v) => index + 1usize,
-            None => index,
-        };
-        it = VecIter!.{ vec, tag, index: next_index };
-        item
+        if index < &vec.len() {
+            let item = &mut vec.at(&mut tag, index);
+            it = VecIter!.{ vec, tag, index: index + 1usize };
+            Option::Some.(item)
+        } else {
+            it = VecIter!.{ vec, tag, index };
+            Option::None
+        }
+    }
+
+    /// The elements left, in one loop over their indices.
+    forall Acc, Env where Copy[Env].
+    fn fold(it: VecIter![T, 'k], acc: Acc, f: closure[Env](Acc, T) -> Acc) -> (VecIter![T, 'k], Acc) {
+        let { vec, tag, index } = it;
+        let mut vec = vec;
+        let mut tag = tag;
+        let n = &vec.len();
+        let mut i = index;
+        let mut acc = acc;
+        while i < n {
+            acc = f(acc, &mut vec.at(&mut tag, i));
+            i = i + 1usize;
+        }
+        (VecIter!.{ vec, tag, index: i }, acc)
     }
 }
 
@@ -816,14 +829,31 @@ instance Dispose[OwnedVecIter![T] -> ()] {
 forall T where Copy[T], Sized[T].
 instance Iterate[OwnedVecIter![T] -> T] {
     fn next(&mut it: OwnedVecIter![T]) -> Option[T] {
+        // As `VecIter!`'s: decided on the index alone.
         let mut { vec, index } = it;
-        let item = &mut vec.get(index);
-        let next_index = match item {
-            Some(_v) => index + 1usize,
-            None => index,
-        };
-        it = OwnedVecIter!.{ vec, index: next_index };
-        item
+        if index < &mut vec.len() {
+            let item = &mut vec.at(index);
+            it = OwnedVecIter!.{ vec, index: index + 1usize };
+            Option::Some.(item)
+        } else {
+            it = OwnedVecIter!.{ vec, index };
+            Option::None
+        }
+    }
+
+    /// The elements left, in one loop over their indices.
+    forall Acc, Env where Copy[Env].
+    fn fold(it: OwnedVecIter![T], acc: Acc, f: closure[Env](Acc, T) -> Acc) -> (OwnedVecIter![T], Acc) {
+        let { vec, index } = it;
+        let mut vec = vec;
+        let n = &mut vec.len();
+        let mut i = index;
+        let mut acc = acc;
+        while i < n {
+            acc = f(acc, &mut vec.at(i));
+            i = i + 1usize;
+        }
+        (OwnedVecIter!.{ vec, index: i }, acc)
     }
 }
 
