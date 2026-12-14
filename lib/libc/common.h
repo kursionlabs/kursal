@@ -31,4 +31,10 @@ static inline int text_ok(const uint8_t *bytes, uintptr_t len) {
     return memchr(bytes, 0, len) ? EINVAL : 0;
 }
 
+/* Between the runtime's files, not part of the ABI: `start.c` readies the
+ * standard output (`io.c`) and `process.c` writes what it holds before the
+ * process exits. */
+void kur_libc_stream_start(void);
+int32_t kur_libc_stdout_drain(void);
+
 #endif

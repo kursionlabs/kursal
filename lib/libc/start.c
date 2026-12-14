@@ -16,8 +16,6 @@
  * so threads read it without a lock. */
 static uint64_t hash_seed[2];
 
-/* The C library's buffer for standard output. */
-static char stdout_buffer[BUFSIZ];
 static int hash_seed_drawn;
 
 /* Readies the process for an executable's Kursal code; the C `main` the
@@ -28,8 +26,9 @@ static int hash_seed_drawn;
  * streams; the process aborts when one cannot be opened. SIGPIPE is ignored,
  * so a write to a closed pipe fails with EPIPE, which the output functions
  * return, instead of ending the process (`kur_libc_process_spawn` gives
- * children the default back). Standard output buffers in static storage;
- * standard error stays unbuffered. The hash seed's 16 bytes are drawn with
+ * children the default back). Standard output buffers in static storage, by
+ * line on a terminal (`kur_libc_stream_start`); standard error stays
+ * unbuffered. The hash seed's 16 bytes are drawn with
  * `getentropy`; the process aborts when the operating system has none to
  * give. */
 void kur_libc_process_start(void) {
@@ -39,12 +38,7 @@ void kur_libc_process_start(void) {
             if (open("/dev/null", O_RDWR) != fd) abort();
         }
     }
-    /* Standard output buffers in static storage, so printing never
-     * allocates, in the C library's mode: by line on a terminal, fully
-     * otherwise; `std::io` flushes at the end of each `print` and
-     * `Output!`. Standard error keeps the C library's default, unbuffered,
-     * so what is written to it is out at once. */
-    setvbuf(stdout, stdout_buffer, isatty(1) ? _IOLBF : _IOFBF, sizeof stdout_buffer);
+    kur_libc_stream_start();
     signal(SIGPIPE, SIG_IGN);
     /* A parent may have left SIGCHLD ignored, or set SA_NOCLDWAIT, both of
      * which `execve` keeps: the kernel would then reap children by itself,

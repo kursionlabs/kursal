@@ -264,9 +264,12 @@ uintptr_t kur_libc_process_cpus(void) {
  * thread it waits for the first to end the process; from an `atexit`
  * handler, which that `exit` is itself waiting on, it waits for good. The
  * C `main` of an executable ends here too, never by returning, since a
- * return runs `exit` around the flag. */
+ * return runs `exit` around the flag. It writes what standard output
+ * holds first. */
 _Noreturn void kur_libc_process_exit(int32_t status) {
     static atomic_flag exiting = ATOMIC_FLAG_INIT;
     if (atomic_flag_test_and_set(&exiting)) for (;;) pause();
+    /* What standard output holds (`io.c`). */
+    kur_libc_stdout_drain();
     exit(status);
 }
