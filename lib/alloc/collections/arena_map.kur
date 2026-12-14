@@ -227,38 +227,47 @@ impl ArenaMap[K, V, 'k] {
 forall K, V, 'k where Copy[K], Copy[V], Sized[K], Sized[V].
 impl ArenaMap[K, V, 'k] {
     /// The slot holding `key`, whose hash bits are `hash`, or the empty slot
-    /// where it would go, and what that slot holds.
+    /// where it would go, and what that slot holds: an entry's position plus
+    /// one, and the entry, or zero and `None`. The entry is the one the probe
+    /// read, so a caller need not read it again.
     forall C where Hash[K, C], Eq[K, K, C], Read[C -> 'k].
-    fn slot(self, &cx: C, slots: Slice[usize, 'k], entries: ArenaVec[Entry[K, V], 'k], key: K, hash: u32) -> (usize, usize) {
+    fn slot(self, &cx: C, slots: Slice[usize, 'k], entries: ArenaVec[Entry[K, V], 'k], key: K, hash: u32) -> (usize, usize, Option[Entry[K, V]]) {
         let mask = slots.len() - 1usize;
         let mut i = (hash as usize) & mask;
         let mut entry = slot_at(&cx, slots, i);
-        let mut found = false;
-        while !found && entry != 0usize {
+        while entry != 0usize {
             let e = entries.at(&cx, entry - 1usize);
-            found = e.hash == hash && Eq[K, K, C]::eq(&cx, &e.key, &key);
-            if !found {
-                i = (i + 1usize) & mask;
-                entry = slot_at(&cx, slots, i);
+            if e.hash == hash && Eq[K, K, C]::eq(&cx, &e.key, &key) {
+                return (i, entry, Option::Some.(e));
             }
+            i = (i + 1usize) & mask;
+            entry = slot_at(&cx, slots, i);
         }
-        (i, entry)
+        (i, 0usize, Option::None)
     }
 
-    /// The position of a live key.
+    /// The position of a live key, and its entry.
     forall C where Hash[K, C], Eq[K, K, C], Read[C -> 'k].
-    fn index(self, &cx: C, key: K) -> Option[usize] {
+    fn find(self, &cx: C, key: K) -> Option[(usize, Entry[K, V])] {
         let h = self.state.copy(&cx);
         let slots = match h.slots {
             Some(s) => s,
             None => return Option::None,
         };
         let hash = entry_hash(&cx, &key, h.seed);
-        let (slot, entry) = self.slot(&cx, slots, h.entries, key, hash);
-        if entry == 0usize || !h.entries.at(&cx, entry - 1usize).live {
-            Option::None
-        } else {
-            Option::Some.(entry - 1usize)
+        let (slot, entry, found) = self.slot(&cx, slots, h.entries, key, hash);
+        match found {
+            Some(e) => if e.live { Option::Some.((entry - 1usize, e)) } else { Option::None },
+            None => Option::None,
+        }
+    }
+
+    /// The position of a live key.
+    forall C where Hash[K, C], Eq[K, K, C], Read[C -> 'k].
+    fn index(self, &cx: C, key: K) -> Option[usize] {
+        match self.find(&cx, key) {
+            Some(found) => { let (i, e) = found; Option::Some.(i) },
+            None => Option::None,
         }
     }
 
@@ -271,8 +280,8 @@ impl ArenaMap[K, V, 'k] {
     /// The value of `key`, or `None` when it is not in the map.
     forall C where Hash[K, C], Eq[K, K, C], Read[C -> 'k].
     fn get(self, &cx: C, key: K) -> Option[V] {
-        match self.index(&cx, key) {
-            Some(i) => Option::Some.(self.state.copy(&cx).entries.at(&cx, i).value),
+        match self.find(&cx, key) {
+            Some(found) => { let (i, e) = found; Option::Some.(e.value) },
             None => Option::None,
         }
     }
@@ -313,10 +322,13 @@ impl ArenaMap[K, V, 'k] {
             },
         };
         let hash = entry_hash(&cx, &key, h.seed);
-        let (slot, entry) = self.slot(&cx, slots, h.entries, key, hash);
-        if entry != 0usize && h.entries.at(&cx, entry - 1usize).live {
-            let old = h.entries.replace(&mut cx, entry - 1usize, Entry.{ key, value, live: true, hash });
-            return Option::Some.(old.value);
+        let (slot, entry, found) = self.slot(&cx, slots, h.entries, key, hash);
+        match found {
+            Some(e) => if e.live {
+                h.entries.set(&mut cx, entry - 1usize, Entry.{ key, value, live: true, hash });
+                return Option::Some.(e.value);
+            },
+            None => (),
         }
         set_slot(&mut cx, slots, slot, h.entries.len(&cx) + 1usize);
         h.entries.push(&mut cx, Entry.{ key, value, live: true, hash });
@@ -353,10 +365,10 @@ impl ArenaMap[K, V, 'k] {
     /// Takes `key` out of the map, handing back its value, if it was there.
     forall C, R where Mutate[C -> 'k, R], Hash[K, C], Eq[K, K, C], Read[C -> 'k].
     fn remove(self, &mut cx: C, key: K) -> Option[V] {
-        match self.index(&cx, key) {
-            Some(i) => {
+        match self.find(&cx, key) {
+            Some(found) => {
+                let (i, e) = found;
                 let h = self.state.copy(&cx);
-                let e = h.entries.at(&cx, i);
                 h.entries.set(&mut cx, i, Entry.{ key: e.key, value: e.value, live: false, hash: e.hash });
                 self.state.set(&mut cx, MapState.{ slots: h.slots, entries: h.entries, count: h.count - 1usize, seed: h.seed });
                 Option::Some.(e.value)
@@ -647,9 +659,10 @@ impl ArenaSet[K, 'k] {
         while i < from.entries.len(&cx) {
             let e = from.entries.at(&cx, i);
             if e.live {
-                let (_slot, entry) = other.map.slot(&cx, slots, to.entries, e.key, e.hash);
-                if entry == 0usize || !to.entries.at(&cx, entry - 1usize).live {
-                    return false;
+                let (_slot, entry, found) = other.map.slot(&cx, slots, to.entries, e.key, e.hash);
+                match found {
+                    Some(f) => if !f.live { return false; },
+                    None => return false,
                 }
             }
             i = i + 1usize;
