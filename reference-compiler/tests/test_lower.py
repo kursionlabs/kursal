@@ -433,6 +433,29 @@ fn main() -> i32 {
     ((seen + n + shown) as i32)
 }
 """},
+    "lent_closures_on": {"lib.kur": """
+exposed struct Tok! { n: u32 }
+fn each(n: u32, &mut f: closure(u32) -> ()) { let mut i = 0u32; while i < n { f(i); i = i + 1; } }
+fn look(&f: closure(u32) -> u32) -> u32 { f(1) + f(2) }
+fn forward(n: u32, &mut f: closure(u32) -> ()) { each(n, &mut f); }
+fn twice_look(&f: closure(u32) -> u32) -> u32 { look(&f) + look(&f) }
+fn nested(n: u32, &mut f: closure(u32) -> ()) { each(n, &mut |i| { f(i); f(i + 100); }); }
+fn deeper(&f: closure(u32) -> u32) -> u32 { look(&|i| look(&|j| f(i + j))) }
+fn main() -> i32 {
+    let mut s = 0u32;
+    let k = 3u32;
+    let mut t = Tok!.{ n: 1 };
+    forward(3, &mut |i| { s = s + i * k; });
+    nested(2, &mut |i| { t.n = t.n + i; });
+    let a = twice_look(&|i| i * k);
+    let b = look(&|i| i + 1);
+    let c = deeper(&|i| i * 10);
+    let mut z = 0u32;
+    each(4, &mut |i| { z = z + 1; });
+    let { n } = t;
+    (((s + n + a + b + c + z) % 251) as i32)
+}
+"""},
     "direct_try": {"lib.kur": """
 use core::option::{Option, Result};
 exposed struct Cur { n: u32 }
@@ -492,6 +515,7 @@ CHECKSUMS = {
     "function_entries": 27,
     "capture_order": 77,
     "lent_closures": 70,
+    "lent_closures_on": 108,
     "direct_try": 133,
     "unsafe_pointers": 42,
 }

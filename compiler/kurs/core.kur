@@ -725,9 +725,10 @@ fn lent_closure(&mut cx: Domain!['k], ty: Type['k], shared: bool) -> Type['k] {
     Type::Struct.(ArenaVec::two(&mut cx, fields.at(&cx, 0usize), Member.{ name: fields.at(&cx, 1usize).name, ty: lent }))
 }
 
-// The code of `ty`, a closure whose code takes its environment as a place.
+// The code of `ty` when it is a lent closure's type (`lent_closure`), whose code takes its environment
+// as a place.
 forall 'k.
-fn lent_closure_code(&cx: Domain!['k], ty: Type['k]) -> Option[FnType['k]] {
+fn lent_code(&cx: Domain!['k], ty: Type['k]) -> Option[FnType['k]] {
     match ty {
         Struct(fields) => {
             if fields.len(&cx) != 2usize || !fields.at(&cx, 0usize).name.is(&cx, "env") || !fields.at(&cx, 1usize).name.is(&cx, "code") {
@@ -740,6 +741,47 @@ fn lent_closure_code(&cx: Domain!['k], ty: Type['k]) -> Option[FnType['k]] {
         }
         _ => Option::None,
     }
+}
+
+// Whether a place parameter among `ptypes` is a lent closure.
+forall 'k.
+fn takes_lent_closure(&cx: Domain!['k], ptypes: ArenaVec[Type['k], 'k], places: ArenaVec[usize, 'k]) -> bool {
+    places.any(&cx, |&cx, k: usize| k < ptypes.len(&cx) && lent_code(&cx, ptypes.at(&cx, k)).is_some())
+}
+
+// Parameters as a function takes them: a lent closure parameter is two, its environment, a place
+// lent as the closure is, and its code, a value. The code is never written, so passed by value it is
+// one a C compiler can follow through calls.
+forall 'k.
+fn split_lent(&mut cx: Domain!['k], ptypes: ArenaVec[Type['k], 'k], places: ArenaVec[usize, 'k], shared: ArenaVec[usize, 'k])
+        -> (ArenaVec[Type['k], 'k], ArenaVec[usize, 'k], ArenaVec[usize, 'k]) {
+    let out: ArenaVec[Type['k], 'k] = ArenaVec::new(&mut cx);
+    let out_places: ArenaVec[usize, 'k] = ArenaVec::new(&mut cx);
+    let out_shared: ArenaVec[usize, 'k] = ArenaVec::new(&mut cx);
+    let mut k = 0usize;
+    while k < ptypes.len(&cx) {
+        let ty = ptypes.at(&cx, k);
+        let place = places.contains(&cx, k);
+        if place {
+            out_places.push(&mut cx, out.len(&cx));
+            if shared.contains(&cx, k) {
+                out_shared.push(&mut cx, out.len(&cx));
+            }
+        }
+        let code = if place { lent_code(&cx, ty) } else { Option::None };
+        match code {
+            Some(f) => match ty {
+                Struct(fields) => {
+                    out.push(&mut cx, fields.at(&cx, 0usize).ty);
+                    out.push(&mut cx, Type::Fn.(f));
+                }
+                _ => out.push(&mut cx, ty),
+            },
+            None => out.push(&mut cx, ty),
+        }
+        k = k + 1usize;
+    }
+    (out, out_places, out_shared)
 }
 
 forall 'k.

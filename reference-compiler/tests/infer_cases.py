@@ -589,4 +589,11 @@ INFER_ERRORS = (
     ('exposed struct Tok! { n: u32 }\nfn each(n: u32, &mut f: closure(u32) -> ()) { let mut i = 0u32; while i < n { f(i); i = i + 1u32; } }\nfn look(&f: closure(u32) -> u32) -> u32 { f(1u32) + f(2u32) }\nfn f() -> u32 { let mut m = 0u32; look(&|i| { m = i; i }) }\n', '4:47: m is captured by a closure lent shared (&), which cannot assign it; lend the closure &mut'),
     ('exposed struct Tok! { n: u32 }\nfn each(n: u32, &mut f: closure(u32) -> ()) { let mut i = 0u32; while i < n { f(i); i = i + 1u32; } }\nfn look(&f: closure(u32) -> u32) -> u32 { f(1u32) + f(2u32) }\nfn f() -> u32 { let t = Tok!.{ n: 0u32 }; each(1u32, &mut |i| { let k = t.n; }); let { n } = t; n }\n', '4:73: t is captured by a closure lent &mut, which lends it &mut; a place lent &mut must be a `let mut`'),
     ('exposed struct Tok! { n: u32 }\nfn each(n: u32, &mut f: closure(u32) -> ()) { let mut i = 0u32; while i < n { f(i); i = i + 1u32; } }\nfn look(&f: closure(u32) -> u32) -> u32 { f(1u32) + f(2u32) }\nfn f(&t: Tok!) { each(1u32, &mut |i| { let k = t.n; }); }\n', '4:48: t is lent shared (&) and cannot be captured by a closure lent &mut'),
+    # A lent closure parameter is only called, or lent on to a call or to a closure lent to one.
+    ('fn g(&mut f: closure(u32) -> u32) -> u32 { let t = f; 0u32 }\n', '1:52: f is a closure lent to this function: it is only called, or lent on to a call'),
+    ('fn g(&mut f: closure(u32) -> u32) -> u32 { let c = f.code; 0u32 }\n', '1:52: f is a closure lent to this function: it is only called, or lent on to a call'),
+    ('fn g(&mut f: closure(u32) -> u32) -> u32 { f = f; 0u32 }\n', 'f is a closure lent to this function'),
+    ('fn apply(f: closure(u32) -> u32, x: u32) -> u32 { f(x) }\nfn g(&f: closure(u32) -> u32) -> u32 { apply(|x| f(x), 1u32) }\n', '2:50: f is a closure lent to this function, and only a closure lent to a call can capture it'),
+    ('forall T. fn keep(&x: T) -> u32 { 0u32 }\nfn g(&f: closure(u32) -> u32) -> u32 { keep(&f) }\n', '2:40: a lent closure is lent only to a parameter that takes one'),
+    ('fn look(&f: closure(u32) -> u32) -> u32 { f(1u32) }\nfn g() -> u32 { let h = look; 0u32 }\n', '2:25: look takes a lent closure, so it is called, not taken as a value'),
 )
