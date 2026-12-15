@@ -659,6 +659,10 @@ exposed struct Backend {
     out_params: ArenaMap[Str['k], ArenaVec[(Str['k], Str['k]), 'k], 'k],
     // symbol with out pointers -> its whole result type
     results: ArenaMap[Str['k], Type['k], 'k],
+    // symbol -> its result type
+    returns: ArenaMap[Str['k], Type['k], 'k],
+    // symbol -> whether the function has a loop (`has_loop`)
+    loops: ArenaMap[Str['k], bool, 'k],
     // (block label, value, element) of each element of a returned value already in its out pointer's
     // pointee
     at_out: Ref[ArenaSet[(Str['k], Str['k], usize), 'k], 'k],
@@ -801,6 +805,8 @@ impl Backend['k] {
             outs: ArenaMap::new(&mut cx),
             out_params: ArenaMap::new(&mut cx),
             results: ArenaMap::new(&mut cx),
+            returns: ArenaMap::new(&mut cx),
+            loops: ArenaMap::new(&mut cx),
             at_out: ref_in(&mut cx, ArenaSet::new(&mut cx)),
             returning: ref_in(&mut cx, false),
             out_paths: ref_in(&mut cx, ArenaVec::new(&mut cx)),
@@ -2182,6 +2188,7 @@ impl Backend['k] {
             p = p + 1usize;
         }
         let ret_type = self.substitute_type(&mut cx, fun.ret);
+        self.returns.insert(&mut cx, symbol, ret_type);
         let outs = self.outs.at(&cx, symbol);
         if outs.is_empty(&cx) {
             let unit = self.heads.insert(&mut cx, symbol, (self.c(&mut cx, ret_type), is_never(ret_type), cparams));
@@ -3423,10 +3430,74 @@ impl Backend['k] {
     // Returns the value `value` (of the SSA value `name`, or none: `""`): each element written
     // through an out pointer is assigned to its pointee, unless it is there already, and the rest
     // returned.
+    // Whether the current function has a loop: an edge to a block no later in reverse postorder.
+    fn has_loop(self, &mut cx: Domain!['k]) -> bool {
+        let symbol = self.symbol.copy(&cx);
+        match self.loops.get(&cx, symbol) {
+            Some(known) => return known,
+            None => (),
+        }
+        let plan = self.the_plan(&cx);
+        let order = plan.reverse_postorder(&mut cx);
+        let rank: ArenaMap[Str['k], usize, 'k] = ArenaMap::new(&mut cx);
+        let mut i = 0usize;
+        while i < order.len(&cx) {
+            rank.insert(&mut cx, plan.emitted.at(&cx, order.at(&cx, i)).label, i);
+            i = i + 1usize;
+        }
+        let mut found = false;
+        i = 0usize;
+        while i < order.len(&cx) && !found {
+            let label = plan.emitted.at(&cx, order.at(&cx, i)).label;
+            let edges = plan.outgoing.at(&cx, label);
+            let mut e = 0usize;
+            while e < edges.len(&cx) {
+                let (edge, _skip) = edges.at(&cx, e);
+                match rank.get(&cx, edge.target) {
+                    Some(t) => if t <= i {
+                        found = true;
+                    },
+                    None => (),
+                }
+                e = e + 1usize;
+            }
+            i = i + 1usize;
+        }
+        self.loops.insert(&mut cx, symbol, found);
+        found
+    }
+
     fn give_back(self, &mut cx: Domain!['k], &mut lines: Buffer!, name: Str['k], value: Str['k], indent: Str['k]) {
         let symbol = self.symbol.copy(&cx);
         let outs = self.out_pointers(&mut cx, symbol);
         if outs.is_empty(&cx) {
+            // A struct or tuple variable a function with a loop returns is returned a member at a
+            // time. Returned whole, clang makes the variable the caller's result slot, and each turn of
+            // the loop that updates it then stores it there, since a store through any byte pointer
+            // may change the slot (`Buffer!::write_byte`). Copied out, it stays in registers until
+            // the return. Without a loop that fold saves a copy, and a member-wise return there makes
+            // callers that copy the result whole load it straight after the narrower stores.
+            let ret_type = self.returns.at(&cx, symbol);
+            let shape = self.shape(&mut cx, ret_type);
+            let aggregate = match shape {
+                Struct(_) => true,
+                Tuple(_) => true,
+                _ => false,
+            };
+            if aggregate && is_c_identifier(&cx, value) && self.has_loop(&mut cx) {
+                let members = self.members(&mut cx, shape);
+                let parts: ArenaVec[Str['k], 'k] = ArenaVec::new(&mut cx);
+                let mut k = 0usize;
+                while k < members.len(&cx) {
+                    let (m, t) = members.at(&cx, k);
+                    if !self.erased(&mut cx, t) {
+                        parts.push(&mut cx, f".{m} = {value}.{m}".write(&cx, Buffer!::new()).save(&mut cx));
+                    }
+                    k = k + 1usize;
+                }
+                line(&mut lines, Buffer!::new().write(&cx, indent).put("return (").write(&cx, self.c(&mut cx, ret_type)).put("){ ").write(&cx, parts.join(&mut cx, ", ")).put(" };"));
+                return;
+            }
             line(&mut lines, Buffer!::new().write(&cx, indent).put("return ").write(&cx, value).put(";"));
             return;
         }
