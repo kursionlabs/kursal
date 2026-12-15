@@ -357,12 +357,11 @@ forall T, 'k where Sized[T].
 impl Vec![T, 'k] {
     /// Sorts the elements so `cmp` never says a later one orders before an
     /// earlier one. Not stable; any `T`.
-    forall Env where Copy[Env].
-    fn sort_unstable_by(&mut self, &mut tag: Exclusive!['k], cmp: closure[Env](&_: T, &_: T) -> Order) {
+    fn sort_unstable_by(&mut self, &mut tag: Exclusive!['k], &cmp: closure(&_: T, &_: T) -> Order) {
         let { alloc: a, buf: r, len: n, cap: c } = self;
         let (p, m) = r.into_parts();
         // The `n` elements this vector owns, which `tag` keeps from anyone else.
-        unsafe sort_unstable_at(p, n, cmp);
+        unsafe sort_unstable_at(p, n, &cmp);
         self = Vec!.{ alloc: a, buf: r, len: n, cap: c };
     }
 }
@@ -372,7 +371,7 @@ impl Vec![T, 'k] {
     /// Sorts the elements in ascending `Ord` order, one that needs no context
     /// (`()`; `sort_by` lends one). Not stable; any `T`.
     fn sort_unstable(&mut self, &mut tag: Exclusive!['k]) {
-        &mut self.sort_unstable_by(&mut tag, |&a: T, &b: T| Ord[T, T, ()]::cmp(&(), &a, &b))
+        &mut self.sort_unstable_by(&mut tag, &|&a: T, &b: T| Ord[T, T, ()]::cmp(&(), &a, &b))
     }
 }
 
@@ -380,8 +379,8 @@ forall T, 'k where Copy[T], Sized[T].
 impl Vec![T, 'k] {
     /// Sorts, stably, by `cmp`, which is lent the context `cx` for each
     /// comparison, so the order may read a domain the elements point into.
-    forall C, Env where Copy[Env].
-    fn sort_by(&mut self, &mut tag: Exclusive!['k], &cx: C, cmp: closure[Env](&_: C, T, T) -> Order) {
+    forall C.
+    fn sort_by(&mut self, &mut tag: Exclusive!['k], &cx: C, &cmp: closure(&_: C, T, T) -> Order) {
         let { alloc: a, buf: r, len: n, cap: c } = self;
         let (p, m) = r.into_parts();
         let size = sizeof[T]();
@@ -392,7 +391,7 @@ impl Vec![T, 'k] {
         let (raw, extent) = HeapAllocator::alloc(checked_mul(n, size)).into_parts();
         let scratch = unsafe (raw as *T);
         // This vector's `n` elements, and a fresh block with room for `n`.
-        unsafe sort_stable_at(&cx, p, scratch, n, cmp);
+        unsafe sort_stable_at(&cx, p, scratch, n, &cmp);
         let u = Dispose::dispose(unsafe HeapAllocator::adopt_raw_sized(raw, extent));
         self = Vec!.{ alloc: a, buf: r, len: n, cap: c };
     }
@@ -403,7 +402,7 @@ impl Vec![T, 'k] {
     /// Sorts the elements in ascending `Ord` order, one that needs no context
     /// (`()`; `sort_by` lends one), stably.
     fn sort(&mut self, &mut tag: Exclusive!['k]) {
-        &mut self.sort_by(&mut tag, &(), |&none, a: T, b: T| Ord[T, T, ()]::cmp(&none, &a, &b))
+        &mut self.sort_by(&mut tag, &(), &|&none, a: T, b: T| Ord[T, T, ()]::cmp(&none, &a, &b))
     }
 }
 
@@ -558,32 +557,14 @@ impl OwnedVec![T] {
 
     /// Calls `f` on element `i` where it lives: `f` gets it through `&mut`,
     /// and nothing is copied out or back. `None` when `i` is out of range, in
-    /// which case `f` is dropped uncalled, so what it captures must be `Copy`.
-    forall Ret, Env where Copy[Env].
-    fn update(&mut self, i: usize, f: closure[Env](&mut _: T) -> Ret) -> Option[Ret] {
+    /// which case `f` goes uncalled.
+    forall Ret.
+    fn update(&mut self, i: usize, &mut f: closure(&mut _: T) -> Ret) -> Option[Ret] {
         let mut exists 'k. (tag, v) = self.into_vec();
         let slot = &mut v.get_ref(&mut tag, i);
         let (tag, result) = match slot {
             Some(r) => {
-                let ret = r.update(&mut tag, f);
-                (tag, Option::Some.(ret))
-            },
-            None => (tag, Option::None),
-        };
-        self = OwnedVec!::from_vec(pack 'k. (tag, v));
-        result
-    }
-
-    /// Calls `f` on element `i` where it lives, with a context `cx` lent
-    /// beside it: `update`, with the linear values `f` works on, which it
-    /// cannot capture. Bundle several into one struct.
-    forall C, Ret, Env where Copy[Env].
-    fn update_in(&mut self, i: usize, &mut cx: C, f: closure[Env](&mut _: T, &mut _: C) -> Ret) -> Option[Ret] {
-        let mut exists 'k. (tag, v) = self.into_vec();
-        let slot = &mut v.get_ref(&mut tag, i);
-        let (tag, result) = match slot {
-            Some(r) => {
-                let ret = r.update_in(&mut tag, &mut cx, f);
+                let ret = r.update(&mut tag, &mut f);
                 (tag, Option::Some.(ret))
             },
             None => (tag, Option::None),
@@ -594,10 +575,9 @@ impl OwnedVec![T] {
 
     /// Sorts the elements so `cmp` never says a later one orders before an
     /// earlier one. Not stable; any `T`.
-    forall Env where Copy[Env].
-    fn sort_unstable_by(&mut self, cmp: closure[Env](&_: T, &_: T) -> Order) {
+    fn sort_unstable_by(&mut self, &cmp: closure(&_: T, &_: T) -> Order) {
         let mut exists 'k. (tag, v) = self.into_vec();
-        &mut v.sort_unstable_by(&mut tag, cmp);
+        &mut v.sort_unstable_by(&mut tag, &cmp);
         self = OwnedVec!::from_vec(pack 'k. (tag, v));
     }
 
@@ -721,10 +701,10 @@ forall T where Copy[T], Sized[T].
 impl OwnedVec![T] {
     /// Sorts, stably, by `cmp`, which is lent the context `cx` for each
     /// comparison (`Vec!::sort_by`).
-    forall C, Env where Copy[Env].
-    fn sort_by(&mut self, &cx: C, cmp: closure[Env](&_: C, T, T) -> Order) {
+    forall C.
+    fn sort_by(&mut self, &cx: C, &cmp: closure(&_: C, T, T) -> Order) {
         let mut exists 'k. (tag, v) = self.into_vec();
-        &mut v.sort_by(&mut tag, &cx, cmp);
+        &mut v.sort_by(&mut tag, &cx, &cmp);
         self = OwnedVec!::from_vec(pack 'k. (tag, v));
     }
 }

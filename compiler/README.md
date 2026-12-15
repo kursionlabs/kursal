@@ -1308,7 +1308,7 @@ These are the places where Kursal differs from what one might expect.
   Type['k]) -> Type['k]`, written `|&mut cx, child: Type['k]| zonk(&mut cx, child)` and called
   `transform(&mut cx, ty)`. Plain function values
   have types `fn(u32) -> u32`, and a closure parameter does not take one: a comparator is passed
-  as a closure that calls it, `items.sort_by(&mut cx, |&cx, a, b| by_name(&cx, a, b))`; a comparator or predicate only reads, so it is lent the context shared (`&_: C`).
+  as a closure that calls it, `items.sort_by(&mut cx, &|&cx, a, b| by_name(&cx, a, b))`, lent to the sort; a comparator or predicate only reads, so it is lent the context shared (`&_: C`).
 - **Lent closures.** A closure written `&mut |i| { total = total + i; }` or `&|i| i * k` is lent to
   the call, to a parameter `&mut f: closure(u32) -> ()` or `&f: closure(u32) -> u32`, which calls it
   `f(i)` any number of times and needs no `Copy[Env]`. The closure lends what it captures to the call

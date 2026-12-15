@@ -10,7 +10,7 @@
 // `release` and their `Discharge` instance -- live in `alloc::owned`, the allocator layer,
 // which mints a domain per block with `core::cap::Tag!::fresh`, builds its
 // `Ref` with `unsafe Ref::from_raw`, and reaches an `Owned!`'s value in
-// place with `lend`/`lend_in`. The rest of this header describes the whole
+// place with `lend`. The rest of this header describes the whole
 // vocabulary across both modules.
 //
 // ---------------------------------------------------------------------
@@ -95,7 +95,7 @@
 // WHY THE ACCESS OPERATIONS HAVE THE SHAPES THEY DO
 //
 // For any `T`, the contained value is looked at or changed only in place,
-// through a `&mut` lend (`Ref::update`, `update_in`), or by swapping it for
+// through a `&mut` lend (`Ref::update`), or by swapping it for
 // another (`replace`). None is a plain
 // `read`/`write` pair. That is forced, not stylistic: a `read` would have
 // to duplicate, and a `write` would have to silently discard, a value of a
@@ -222,17 +222,8 @@ struct FieldSplit! {
 /// itself, so the call passes `p`. Caller: `p` points at a live `T` that
 /// nothing else reads or writes while `f` runs.
 forall T, Ret where Sized[T].
-unsafe fn lend(p: *T, f: closure(&mut _: T) -> Ret) -> Ret {
+unsafe fn lend(p: *T, &mut f: closure(&mut _: T) -> Ret) -> Ret {
     f(unsafe &mut *p)
-}
-
-/// `lend`, with a context `cx` lent to `f` beside `*p`: the other values the
-/// closure works on, which it could not capture (a closure that may go
-/// uncalled captures only `Copy` values). Bundle several into one struct.
-/// Caller: as for `lend`.
-forall T, C, Ret where Sized[T].
-unsafe fn lend_in(p: *T, &mut cx: C, f: closure(&mut _: T, &mut _: C) -> Ret) -> Ret {
-    f(unsafe &mut *p, &mut cx)
 }
 
 /// A `u8` followed by a `T`, whose size gives the alignment of `T`.
@@ -315,10 +306,10 @@ impl Ref[T, 'k] {
     /// or the capability is inspected at runtime, the brand match is already
     /// enforced by the call's own type-check.
     forall Ret, C, R where Mutate[C -> 'k, R], Sized[T].
-    fn update(self, &mut cx: C, f: closure(&mut _: T) -> Ret) -> Ret {
+    fn update(self, &mut cx: C, &mut f: closure(&mut _: T) -> Ret) -> Ret {
         let (tag, rest) = Mutate[C -> 'k, R]::open(cx);
         let { ptr: nn, marker: m } = self;
-        let ret = unsafe lend(nn.as_ptr(), f);
+        let ret = unsafe lend(nn.as_ptr(), &mut f);
         cx = Mutate[C -> 'k, R]::close(tag, rest);
         ret
     }
@@ -337,16 +328,6 @@ impl Ref[T, 'k] {
         old
     }
 
-    /// `update`, with a second place `other` lent to `f` beside the value
-    /// (`lend_in`).
-    forall X, Ret, C, R where Mutate[C -> 'k, R], Sized[T].
-    fn update_in(self, &mut cx: C, &mut other: X, f: closure(&mut _: T, &mut _: X) -> Ret) -> Ret {
-        let (tag, rest) = Mutate[C -> 'k, R]::open(cx);
-        let { ptr: nn, marker: m } = self;
-        let ret = unsafe lend_in(nn.as_ptr(), &mut other, f);
-        cx = Mutate[C -> 'k, R]::close(tag, rest);
-        ret
-    }
 }
 
 forall T, 'k where Copy[T], Sized[T].

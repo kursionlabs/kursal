@@ -18,7 +18,7 @@ use alloc::heap::{Uninit!, HeapAllocator, AllocError, Storage, abort};
 use core::option::Result;
 use core::cap::{Brand, Exclusive!, Tag!};
 use core::marker::{Obligation, Ownership, obligation, ownership};
-use core::mem::{Ref, lend, lend_in, sizeof};
+use core::mem::{Ref, lend, sizeof};
 use core::ptr::NonNull;
 
 /// Sole ownership of one heap-allocated `T`. Restricted, like everything in
@@ -115,22 +115,13 @@ impl Owned![T] {
         }
     }
 
-    /// Calls `f` on the owned value where it lives: `f` gets it through `&`,
-    /// and nothing is copied out or back. Holding `self` is the only access
-    /// to the value, so nothing else reads or writes it while `f` runs.
+    /// Calls `f` on the owned value where it lives: `f` gets it through
+    /// `&mut`, and nothing is copied out or back. Holding `self` is the only
+    /// access to the value, so nothing else reads or writes it while `f` runs.
     forall Ret.
-    fn update(&mut self, f: closure(&mut _: T) -> Ret) -> Ret {
+    fn update(&mut self, &mut f: closure(&mut _: T) -> Ret) -> Ret {
         let { ptr: p, owns: _ } = self;
-        let ret = unsafe lend(p.as_ptr(), f);
-        self = Owned!.{ ptr: p, owns: ownership() };
-        ret
-    }
-
-    /// `update`, with a context `cx` lent to `f` beside the value.
-    forall C, Ret.
-    fn update_in(&mut self, &mut cx: C, f: closure(&mut _: T, &mut _: C) -> Ret) -> Ret {
-        let { ptr: p, owns: _ } = self;
-        let ret = unsafe lend_in(p.as_ptr(), &mut cx, f);
+        let ret = unsafe lend(p.as_ptr(), &mut f);
         self = Owned!.{ ptr: p, owns: ownership() };
         ret
     }
