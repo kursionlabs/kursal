@@ -136,6 +136,9 @@ class ClosureCall:
     pass
 
 
+LENT_CLOSURE_USE = "{name} is a closure lent to this function: it is only called, or lent on to a call"
+
+
 @dataclass
 class LentClosureCall:
     """A call of a closure place whose code takes its environment as a place lent in `mode`."""
@@ -196,6 +199,7 @@ class Local:
     rest: Optional[Bundle] = None     # a `..rest` bundle
     depth: int = 0          # how many closures deep it was bound
     shared: bool = False    # a place parameter lent `&`, read only
+    closure: bool = False   # a lent closure parameter, only called or lent on
     id: int = field(default_factory=lambda: next(_ids))
 
 
@@ -286,7 +290,8 @@ class Infer:
         level, node.param_ids = Level(), []
         self.scopes, self.frames = [level], [Frame()]
         for k, (name, ty) in enumerate(zip(sig.pnames, sig.ptypes)):
-            level.names[name] = Local(ty, mutable=k in sig.places and k not in sig.shared, shared=k in sig.shared)
+            level.names[name] = Local(ty, mutable=k in sig.places and k not in sig.shared, shared=k in sig.shared,
+                                      closure=k in sig.places and C.lent_code(ty) is not None)
             node.param_ids.append(level.names[name].id)
         assert node.body is not None
         self.check(node.body, sig.ret)
@@ -527,6 +532,9 @@ class Infer:
             local = level.names.get(name)
             if local is not None:
                 for frame in self.frames[local.depth + 1:]:      # every closure it is used inside captures it
+                    if local.closure and not frame.lent:
+                        fail(f"{name} is a closure lent to this function, and only a closure lent to a call can "
+                             "capture it", pos)
                     if all(l is not local for _, l, _ in frame.locals):
                         frame.locals.append((name, local, pos))
                 return local
@@ -854,6 +862,8 @@ class Infer:
                     fail(f"unknown local {name}", expr.pos)
                 if local.rest is not None:
                     fail(f"{name} is a ..rest bundle, not a value", expr.pos)
+                if local.closure:
+                    fail(LENT_CLOSURE_USE.format(name=name), expr.pos)
                 expr.binder = local.id
                 return local.type
             case ("decl", Decl(kind="const") as decl):
@@ -876,6 +886,8 @@ class Infer:
         self.explicit_args(expr, sig, sub)
         expr.call = FnCall(sig, sub)
         self.require_signature(sig, sub, expr.pos)
+        if any(C.lent_code(t) is not None for k, t in enumerate(sig.ptypes) if k in sig.places):
+            fail(f"{expr.names[-1]} takes a lent closure, so it is called, not taken as a value", expr.pos)
         return C.Fn(tuple(subst(t, sub) for t in sig.ptypes), subst(sig.ret, sub), sig.unsafe, sig.places, sig.shared)
 
     def explicit_args(self, path: S.Path, sig: Sig, sub: dict[str, C.Type]) -> None:
@@ -1363,6 +1375,8 @@ class Infer:
                              f"take it `&mut {name}` to change it", expr.pos)
                     fail(f"{name} is not mutable; a place lent &mut must be a `let mut`" if lend
                          else f"{name} is not mutable", expr.pos)
+                if local.closure and (assign or projected):
+                    fail(LENT_CLOSURE_USE.format(name=name), expr.pos)
                 if (assign or lend) and local.depth != len(self.frames) - 1:
                     self.captured_place(name, local, "assign" if assign else "lend", lend, expr.pos)
                 expr.binder = local.id
@@ -1530,6 +1544,9 @@ class Infer:
                 operand_ty, lend = operand
                 if lend_mode(k, places, shared) != lend:
                     fail(mode_mismatch(lend_mode(k, places, shared)), expr.pos)
+                if lend and C.lent_code(zonk(operand_ty)) is not None and C.lent_code(zonk(want)) is None:
+                    fail("a lent closure is lent only to a parameter that takes one, `&f: closure(...)` or "
+                         "`&mut f: closure(...)`", expr.pos)
                 self.unify(operand_ty, want, expr.pos)
 
     def require_signature(self, sig: Sig, sub: Mapping[str, C.Type], pos: Optional[Position]) -> None:

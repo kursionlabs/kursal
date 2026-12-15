@@ -231,6 +231,8 @@ exposed struct Local {
     depth: usize,
     // a place parameter lent `&`, read only
     shared: bool,
+    // a lent closure parameter, only called or lent on
+    is_closure: bool,
     id: u32,
 }
 
@@ -261,6 +263,12 @@ exposed struct Frame {
 forall 'k.
 fn new_frame(&mut cx: Domain!['k]) -> Frame['k] {
     lent_frame(&mut cx, Str::from_static(&cx, ""))
+}
+
+// What a lent closure parameter `name` is used as, other than called or lent on.
+forall 'k.
+fn lent_closure_use(&cx: Domain!['k], name: Str['k]) -> Buffer! {
+    f"{name} is a closure lent to this function: it is only called, or lent on to a call".write(&cx, Buffer!::new())
 }
 
 forall 'k.
@@ -818,7 +826,7 @@ impl Infer['k] {
         let ids: ArenaVec[u32, 'k] = ArenaVec::new(&mut cx);
         i = 0usize;
         while i < sig.pnames.len(&cx) {
-            let local = Local.{ ty: sig.ptypes.at(&cx, i), mutable: has_place(&cx, sig.places, i) && !has_place(&cx, sig.shared, i), rest: Option::None, depth: 0usize, shared: has_place(&cx, sig.shared, i), id: self.next_id(&mut cx) };
+            let local = Local.{ ty: sig.ptypes.at(&cx, i), mutable: has_place(&cx, sig.places, i) && !has_place(&cx, sig.shared, i), rest: Option::None, depth: 0usize, shared: has_place(&cx, sig.shared, i), is_closure: has_place(&cx, sig.places, i) && C::lent_code(&cx, sig.ptypes.at(&cx, i)).is_some(), id: self.next_id(&mut cx) };
             level.names.insert(&mut cx, sig.pnames.at(&cx, i), local);
             ids.push(&mut cx, local.id);
             i = i + 1usize;
@@ -1694,6 +1702,9 @@ impl Body['k] {
                 let mut f = local.depth + 1usize;
                 while f < self.frames.len(&cx) {
                     let frame = self.frames.at(&cx, f);
+                    if local.is_closure && frame.lent.is_empty() {
+                        self.fail(&cx, f"{name} is a closure lent to this function, and only a closure lent to a call can capture it".write(&cx, Buffer!::new()), pos);
+                    }
                     if !frame.locals.any(&cx, |&cx, seen: (Str['k], Local['k], Pos)| seen.1.id == local.id) {
                         frame.locals.push(&mut cx, (name, local, pos));
                     }
@@ -1713,7 +1724,7 @@ impl Body['k] {
     fn bind_as(self, &mut cx: Domain!['k], name: Str['k], ty: Type['k], mutable: bool, shared: bool, rest: Option[Bundle['k]]) -> Local['k] {
         self.annotations.push(&mut cx, Annotation.{ ty, node: Option::None, scope: Option::Some.(self.allowed_brands(&mut cx)), pos: no_pos() });
         self.binder_checks.push(&mut cx, (ty, self.open_binders.copy(&cx)));
-        let local = Local.{ ty: ty, mutable, rest, depth: self.frames.len(&cx) - 1usize, shared, id: self.inf.copy(&cx).next_id(&mut cx) };
+        let local = Local.{ ty: ty, mutable, rest, depth: self.frames.len(&cx) - 1usize, shared, is_closure: false, id: self.inf.copy(&cx).next_id(&mut cx) };
         self.level(&cx).names.insert(&mut cx, name, local);
         local
     }
@@ -2366,6 +2377,9 @@ impl Body['k] {
                     if local.rest.is_some() {
                         self.fail(&cx, Buffer!::new().write(&cx, name).put(" is a ..rest bundle, not a value"), p.pos);
                     }
+                    if local.is_closure {
+                        self.fail(&cx, lent_closure_use(&cx, name), p.pos);
+                    }
                     self.results(&cx).binders.insert(&mut cx, p.id, local.id);
                     return local.ty;
                 },
@@ -2402,6 +2416,9 @@ impl Body['k] {
         self.explicit_args(&mut cx, p, sig, sub);
         self.annotate_call(&mut cx, p.id, Callee::Fn.(FnCall.{ sig, sub, receiver: Option::None }));
         self.require_signature(&mut cx, sig, sub, p.pos);
+        if C::takes_lent_closure(&cx, sig.ptypes, sig.places) {
+            self.fail(&cx, f"{last_name(&cx, p)} takes a lent closure, so it is called, not taken as a value".write(&cx, Buffer!::new()), p.pos);
+        }
         C::fn_type(&mut cx, self.subst_all(&mut cx, sig.ptypes, sub), subst(&mut cx, sig.ret, sub, self.inf.copy(&cx).counter), sig.is_unsafe, sig.places, sig.shared)
     }
 
@@ -3350,6 +3367,9 @@ impl Body['k] {
                         if (assign || lend.is(&cx, "&mut")) && !local.mutable {
                             self.fail(&cx, Buffer!::new().write(&cx, name).put(if lent { " is not mutable; a place lent &mut must be a `let mut`" } else { " is not mutable" }), p.pos);
                         }
+                        if local.is_closure && (assign || projected) {
+                            self.fail(&cx, lent_closure_use(&cx, name), p.pos);
+                        }
                         if (assign || lent) && local.depth != self.frames.len(&cx) - 1usize {
                             self.captured_place(&mut cx, name, local, assign, lend, p.pos);
                         }
@@ -3491,7 +3511,7 @@ impl Body['k] {
         // a closure place whose code takes its environment as a place, which the call lends
         if self.is_place(&cx, c.callee.copy(&cx)) {
             let s = zonk(&mut cx, self.place_type(&mut cx, c.callee.copy(&cx), false, Str::from_static(&cx, "")));
-            let unit = match C::lent_closure_code(&cx, s) {
+            let unit = match C::lent_code(&cx, s) {
                 Some(code) => {
                     let mode = Str::from_static(&cx, if code.shared.contains(&cx, 0usize) { "&" } else { "&mut" });
                     let unit = self.place_type(&mut cx, c.callee.copy(&cx), false, mode);
@@ -3671,6 +3691,9 @@ impl Body['k] {
                     let mode = lend_mode(&cx, k, places, shared);
                     if !mode.eq(&cx, lend) {
                         self.fail(&cx, Buffer!::new().write(&cx, mode_mismatch(&cx, mode)), c.pos);
+                    }
+                    if !lend.is_empty() && C::lent_code(&cx, zonk(&mut cx, ty)).is_some() && C::lent_code(&cx, zonk(&mut cx, ptypes.at(&cx, k))).is_none() {
+                        self.fails(&cx, "a lent closure is lent only to a parameter that takes one, `&f: closure(...)` or `&mut f: closure(...)`", c.pos);
                     }
                     self.unify_at(&mut cx, ty, ptypes.at(&cx, k), c.pos);
                 },

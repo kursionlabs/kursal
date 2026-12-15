@@ -292,6 +292,38 @@ def lent_closure(ty: Type, mode: str) -> Type:
     return Struct((("env", env), ("code", Fn(code.params, code.ret, code.unsafe, code.places | {0}, shared))))
 
 
+def lent_code(ty: Type) -> Optional[Fn]:
+    """The code of `ty` when it is a lent closure's type (`lent_closure`), whose code takes its environment
+    as a place."""
+    if isinstance(ty, Struct) and [n for n, _ in ty.fields] == ["env", "code"]:
+        code = ty.fields[1][1]
+        if isinstance(code, Fn) and 0 in code.places:
+            return code
+    return None
+
+
+def split_lent(ptypes: Sequence[Type], places: Set[int], shared: Set[int]) \
+        -> tuple[tuple[Type, ...], frozenset[int], frozenset[int]]:
+    """Parameters as a function takes them: a lent closure parameter is two, its environment, a place
+    lent as the closure is, and its code, a value. The code is never written, so passed by value it is
+    one a C compiler can follow through calls."""
+    out: list[Type] = []
+    out_places: set[int] = set()
+    out_shared: set[int] = set()
+    for k, ty in enumerate(ptypes):
+        if k in places:
+            out_places.add(len(out))
+            if k in shared:
+                out_shared.add(len(out))
+        code = lent_code(ty) if k in places else None
+        if code is not None:
+            assert isinstance(ty, Struct)
+            out.extend((ty.fields[0][1], code))
+        else:
+            out.append(ty)
+    return tuple(out), frozenset(out_places), frozenset(out_shared)
+
+
 @dataclass
 class Instr:
     lhs: tuple[str, ...]

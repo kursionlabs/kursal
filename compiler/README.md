@@ -1314,14 +1314,16 @@ These are the places where Kursal differs from what one might expect.
   `f(i)` any number of times and needs no `Copy[Env]`. The closure lends what it captures to the call
   and gets it back after it: lent `&mut`, its body may assign and lend `&mut` what it captures, each
   such capture a `let mut` or an `&mut` place parameter, and a linear capture is lent `&mut` even when
-  only read; lent `&`, it only reads them. A `Copy` capture its body only reads goes in as a copy. In
-  KURS the argument gathers them, `(gather T part...)`: the parts are the captured places and the copies,
-  lent together as one place of the closure type `T`, each checked as if lent alone; the closure's code
-  takes its environment as a place (`(fn ((&mut (tuple ...)) u32) (tuple))`), and a call of `f` lends
-  `&f.env` and calls the code read from `f.code`. The C backend builds each gather in a temporary and,
-  for one lent `&mut`, copies its places back after the call. A function that only calls its lent
-  closure reads the code once, at entry, as lowering arranges in KURS (`hoisted_code`): a call through
-  the environment could otherwise, as far as C knows, change it.
+  only read; lent `&`, it only reads them. A `Copy` capture its body only reads goes in as a copy. A
+  lent closure parameter is only called, or lent on to a call (`each(n, &mut f)`) or captured by a
+  closure lent to one; it is not read, assigned or taken apart, and a trait method or a function
+  value takes none. In KURS a lent closure is two arguments, its environment and its code: the code
+  is a value (`fn(&mut (u32,), u32) -> ()`), passed as a by-value closure's is, so a C compiler follows
+  it through calls it does not inline, and the environment is a place lent as the closure is. A
+  closure literal's environment is its captures, gathered, `(gather T part...)`: the captured places
+  and the copies, lent together as one place of the environment's tuple type `T`, each checked as if
+  lent alone. A call of `f` calls its code with `&f`. The C backend builds each gather in a temporary
+  and, for one lent `&mut`, copies its places back after the call.
 - **Modules.** Each `.kur` file is a module named by its path; `use package::name` imports one, and
   `lib.kur` lists them. `use package::syntax::ast as S;` then `S::Expr`. A directory is a module whose
   `lib.kur` lists its children, as `compiler/lib.kur` lists the phases.
