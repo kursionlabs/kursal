@@ -361,7 +361,7 @@ integers, floats, raw pointers, `()` and `!`, and take one callback,
 ### 2.0d Lending a raw pointer's target
 
 `f(unsafe &mut *p)` lends the memory behind a raw pointer `p: *T` to a place
-parameter, as `core::mem::lend` and `lend_in` do. The `unsafe` marker
+parameter, as `core::mem::lend` does. The `unsafe` marker
 discharges this obligation, which nothing checks:
 
 > **`p` points at a live, initialized `T`, and from the call until it
@@ -476,7 +476,7 @@ a checked type; their obligation is the same kind of thing.
 | `alloc::collections::arena_vec::element_address`, `place` | The initial capacity and width (or the type `T`) match the vec that owns the header. The index is below its capacity. Only indices below its length are guaranteed initialized |
 | `alloc::collections::hashmap::table`, `key_at`, `value_at` | `base` is a block of the size `layout` gives for `cap` and `i` at most `cap - 1`; the pointers are used only while the block is live, and a key or value is read only in a slot whose control byte says it is full |
 | `core::mem::make_split_part` | `field` is not null and addresses aligned, initialized storage of `Field` that stays live, and is reached only through the returned capability, until that capability's root and every token split from it are consumed: the returned `Exclusive!` and `Ref` are fresh authority over it, tied to no `Allocation!`, so nothing in the types keeps the storage alive. `Ref::split` meets it by holding the parent's `Exclusive!` inside the `FieldSplit!` until every part is back. It returns only the part's fresh brand, never a `Link!`; `Link!` is restricted to `core::mem` and built only by `Ref::split`, so a part over unrelated storage cannot be merged into a parent |
-| `core::mem::lend`, `lend_in` | `p` points at a live `T` that nothing else reads or writes while `f` runs. `Ref::update`/`update_in` discharge it with the brand's `Exclusive!`; `Owned!::update`/`update_in` with the `Owned!` they hold. `lend_in`'s `cx` carries no obligation |
+| `core::mem::lend` | `p` points at a live `T` that nothing else reads or writes while `f` runs. `Ref::update` discharges it with the brand's `Exclusive!`; `Owned!::update` with the `Owned!` it holds |
 | `core::array::Array!::from_parts` | `base` addresses `len` initialized `T`s that nothing else reads or writes while the array exists; or, for a shared view (`Str::view`, `Slice::view`, `Buffer!::view`), nothing writes them while it exists and it is only lent shared, then ended with `into_parts`; every later access is checked against `len` |
 | `alloc::collections::vec::swap_at` | `p` addresses the vector's own initialized elements, which nothing else touches during the call, and `i` and `j` are below its length; they may be equal |
 | `core::ptr::NonNull::new_unchecked` | `p` is not null: it is `unsafe (p as NonNull[T])`, after which the C compiler is told so. A null one is undefined behavior; at best it reads as the dataless variant of any enum in the niche layout that holds it (`Option[NonNull[T]]`, `Option[Ref[T,'k]]`, a `List` link; section 2.6) |
@@ -647,9 +647,9 @@ every function that reads or writes an element through a pointer takes
 containers and allocation functions, `Owned!`, `Vec!`, `OwnedVec!`,
 `HashMap!` and `OwnedMap!` (`Sized[K]` and `Sized[V]`), `Arena!::alloc`
 and `alloc_slice`, `ref_in`, `ArenaVec`, `ArenaMap` and `ArenaSet`, and
-the raw accessors in `core` (`Ref::update`, `update_in`, `replace`,
+the raw accessors in `core` (`Ref::update`, `replace`,
 `copy` and `set`, `Array!::replace`, `set` and `get`,
-`raw_get`, `lend` and `lend_in`). An element
+`raw_get` and `lend`). An element
 type holds bytes: `OwnedVec![()]`, `Owned![()]` and a map to `()` as a set
 are not formed, while a value with zero-size parts beside bytes, as
 `(Marker, u32)`, is. A caller discharges `Sized` where it calls: by the

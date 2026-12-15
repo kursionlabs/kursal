@@ -570,7 +570,7 @@ class StdRuntimeTests(unittest.TestCase):
                 let (five, held) = lock.lock(&owner);
                 let busy = match lock.try_lock(&owner) { Option::Some(taken) => { let (v, h) = taken; h.discharge(v); 1i32 }, Option::None => 0i32 };
                 held.discharge(five + 1u64);
-                let six = lock.update(&owner, |&mut v| -> u64 { v = v + 1u64; v - 1u64 });
+                let six = lock.update(&owner, &mut |&mut v| -> u64 { v = v + 1u64; v - 1u64 });
                 let (seven, held) = match lock.try_lock(&owner) { Option::Some(taken) => taken, Option::None => (0u64, lock.lock(&owner).1) };
                 let seven = guarded.dispose(owner, seven, held);
                 let exists 'n. (unit, unit_owner, unit_guarded) = Mutex::new(());
@@ -658,7 +658,7 @@ class StdRuntimeTests(unittest.TestCase):
             forall 'm, 'c, 'p, 'q.
             fn wait_for(flag: Mutex['m, bool], go: Condvar['m, 'c], lock: Tag!['m, 'p], node: Tag!['c, 'q]) -> (Tag!['m, 'p], Tag!['c, 'q]) {
                 let (set, held) = flag.lock(&lock);
-                let (set, held) = go.wait_while(&lock, &node, set, held, |&set| -> bool { !set });
+                let (set, held) = go.wait_while(&lock, &node, set, held, &|&set| -> bool { !set });
                 held.discharge(set);
                 (lock, node)
             }
@@ -3088,7 +3088,7 @@ fn main() {
                     &mut v.push((i % 3u32, i));
                     i = i + 1u32;
                 }
-                &mut v.sort_by(&(), |&n, a: (u32, u32), b: (u32, u32)| by_first(a, b));
+                &mut v.sort_by(&(), &|&n, a: (u32, u32), b: (u32, u32)| by_first(a, b));
                 let mut stable = true;
                 let mut j = 1usize;
                 while j < 40usize {
@@ -3163,7 +3163,7 @@ fn main() {
                 }
                 &mut stable.sort();
                 &mut unstable.sort_unstable();
-                &mut pairs.sort_by(&(), |&none, a: (u64, u64), b: (u64, u64)| order(a.0, b.0));
+                &mut pairs.sort_by(&(), &|&none, a: (u64, u64), b: (u64, u64)| order(a.0, b.0));
                 let mut ok = true;
                 let mut sums = (0u64, 0u64, 0u64, 0u64);
                 let mut j = 0usize;
@@ -3212,7 +3212,7 @@ fn main() {
                     &mut buffers.push(b);
                     i = i + 1usize;
                 }
-                &mut buffers.sort_unstable_by(|&a: Buffer!, &b: Buffer!| by_len(&a, &b));
+                &mut buffers.sort_unstable_by(&|&a: Buffer!, &b: Buffer!| by_len(&a, &b));
                 let mut j = 0usize;
                 let mut lens_ok = true;
                 while true {
@@ -3260,7 +3260,7 @@ fn main() {
                 let replaced = match &mut m.insert(&(), 1u32, 11u32) { Option::Some(kv) => kv.1 == 10u32, Option::None => false };
                 let looked = &mut m.contains(&(), &one) && !&mut m.contains(&(), &two) && &mut m.at(&(), &one) == 11u32 && (&mut m.get(&(), &two)).is_none();
                 let found = find(&mut m, &one) && !find(&mut m, &two);
-                let updated = (&mut m.update(&(), &one, |&mut v| { let old = v; v = v + 1u32; old })).unwrap_or(0u32) == 11u32 && &mut m.at(&(), &one) == 12u32;
+                let updated = (&mut m.update(&(), &one, &mut |&mut v| { let old = v; v = v + 1u32; old })).unwrap_or(0u32) == 11u32 && &mut m.at(&(), &one) == 12u32;
                 let removed = match &mut m.remove(&(), &one) { Option::Some(kv) => kv.1 == 12u32, Option::None => false };
                 let empty = &mut m.is_empty();
                 let none2 = &mut m.insert(&(), 3u32, 30u32);
@@ -3284,7 +3284,7 @@ fn main() {
             use std::option::Option;
             forall 'b.
             fn count(&mut m: OwnedMap![Buffer!, u64], &tag: Exclusive!['b], word: Str['b]) {
-                let bumped = &mut m.update(&tag, &word, |&mut n| { n = n + 1u64; });
+                let bumped = &mut m.update(&tag, &word, &mut |&mut n| { n = n + 1u64; });
                 if bumped.is_none() {
                     match &mut m.insert(&tag, Buffer!::new().write(&tag, word), 1u64) {
                         Option::Some(old) => { let (k, v) = old; k.dispose(); },
@@ -3308,17 +3308,17 @@ fn main() {
                 }
                 let probe = text.take(2usize);
                 let to = (&mut m.get(&tag, &probe)).unwrap_or(0u64);
-                let doubled = (&mut m.update(&tag, &probe, |&mut n| { let old = n; n = n * 2u64; old })).unwrap_or(0u64);
+                let doubled = (&mut m.update(&tag, &probe, &mut |&mut n| { let old = n; n = n * 2u64; old })).unwrap_or(0u64);
                 let mut total = (0u64, 0usize);
-                &mut m.each_in(&mut total, |&mut word, &mut n, &mut acc| {
-                    let (sum, letters) = acc;
-                    acc = (sum + n, letters + &word.len());
+                &mut m.each(&mut |&mut word, &mut n| {
+                    let (sum, letters) = total;
+                    total = (sum + n, letters + &word.len());
                 });
-                &mut m.each(|&mut word, &mut n| { n = n + 100u64; });
+                &mut m.each(&mut |&mut word, &mut n| { n = n + 100u64; });
                 let mut shown = Buffer!::new();
-                &mut m.each_in(&mut shown, |&mut word, &mut n, &mut out| {
+                &mut m.each(&mut |&mut word, &mut n| {
                     if n > 103u64 {
-                        out = out.put(&word.clone()).put("=").put(n);
+                        shown = shown.put(&word.clone()).put("=").put(n);
                     }
                 });
                 let before = &mut m.len();
@@ -3531,7 +3531,7 @@ fn main() {
                         let got = match &mut m.get(&(), &key) { Option::Some(x) => x + 1u64, Option::None => 0u64 };
                         if got != want || &mut bufs.contains(&(), &key) != (want != 0u64) { bad = bad + 1u32; }
                     } else {
-                        let r = &mut m.update(&(), &key, |&mut x: u64| -> u64 { x = x + 1u64; x });
+                        let r = &mut m.update(&(), &key, &mut |&mut x: u64| -> u64 { x = x + 1u64; x });
                         match r {
                             Option::Some(x) => { if want == 0u64 || x != want { bad = bad + 1u32; } &mut model.set(idx, want + 1u64); },
                             Option::None => { if want != 0u64 { bad = bad + 1u32; } },
@@ -3554,7 +3554,7 @@ fn main() {
                     j = j + 1usize;
                 }
                 let mut sum = 0u64;
-                &mut m.each_in(&mut sum, |&mut k: u64, &mut v: u64, &mut acc: u64| { acc = acc + v; });
+                &mut m.each(&mut |&mut k: u64, &mut v: u64| { sum = sum + v; });
                 let lengths_ok = &mut m.len() == live && &mut bufs.len() == live;
                 // Take a few entries out, then end the drain with the rest still in it.
                 let mut exists 'd. drain = bufs.drain();
