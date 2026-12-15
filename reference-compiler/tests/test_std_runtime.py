@@ -200,8 +200,8 @@ IO_PROGRAMS: dict[str, tuple[str, str, str]] = {
 }
 
 
-def siphash13(seed: tuple[int, int], words: list[int]) -> int:
-    """SipHash-1-3 under the key `seed` of the 64-bit `words`, each as its 8 little-endian bytes."""
+def siphash13(seed: tuple[int, int], data: bytes) -> int:
+    """SipHash-1-3 under the key `seed` of the bytes `data`."""
     mask = (1 << 64) - 1
 
     def rotl(x: int, r: int) -> int:
@@ -215,7 +215,10 @@ def siphash13(seed: tuple[int, int], words: list[int]) -> int:
 
     k0, k1 = seed
     v = [k0 ^ 0x736f6d6570736575, k1 ^ 0x646f72616e646f6d, k0 ^ 0x6c7967656e657261, k1 ^ 0x7465646279746573]
-    for m in [*words, ((8 * len(words)) % 256) << 56]:
+    whole = len(data) - len(data) % 8
+    blocks = [int.from_bytes(data[i:i + 8], "little") for i in range(0, whole, 8)]
+    last = int.from_bytes(data[whole:], "little") | ((len(data) % 256) << 56)
+    for m in [*blocks, last]:
         v[3] ^= m
         sip_round(v)
         v[0] ^= m
@@ -2894,21 +2897,30 @@ fn main() {
             }''')
 
     def test_the_hash_is_siphash_1_3_of_the_encoding(self):
-        """A key's hash is SipHash-1-3, under the seed, of the words its instance writes, little-endian: an
-        integer one word, a byte string its length and then its bytes, the last word padded with zeros."""
+        """A key's hash is SipHash-1-3, under the seed, of the bytes its instance writes, little-endian: an
+        integer at its own width (`usize` at 64 bits), a `bool` one byte, a byte string its length as 8 bytes and
+        then its bytes, the last word padded with zeros, and a tuple its parts in order, across word ends."""
         seed = (0x0706050403020100, 0x0f0e0d0c0b0a0908)
         # The reference vectors' key, and their first SipHash-1-3 output, of the empty message.
-        self.assertEqual(siphash13(seed, []), 0xabac0158050fc4dc)
+        self.assertEqual(siphash13(seed, b""), 0xabac0158050fc4dc)
+
+        def le(value: int, width: int) -> bytes:
+            return (value % (1 << (8 * width))).to_bytes(width, "little")
+
         cases = [
-            ("42u64", [42]),
-            ("(1u32, true)", [1, 1]),
-            ('"aBaBaB"', [6, int.from_bytes(b"aBaBaB", "little")]),
+            ("42u64", le(42, 8)),
+            ("42usize", le(42, 8)),
+            ("42u32", le(42, 4)),
+            ("(1u32, true)", le(1, 4) + le(1, 1)),
+            ("(0i16 - 2i16, 9u8)", le(-2, 2) + le(9, 1)),
+            ("(7u8, 0x0102030405060708u64, 0xabcdu16)", le(7, 1) + le(0x0102030405060708, 8) + le(0xabcd, 2)),
+            ("(0x11u8, (0x2233u16, 0x44556677u32), 0i64 - 1i64)", le(0x11, 1) + le(0x2233, 2) + le(0x44556677, 4) + le(-1, 8)),
+            ('"aBaBaB"', le(6, 8) + b"aBaBaB" + bytes(2)),
         ]
         text = "0123456789abcdef!"
         for length in range(len(text) + 1):
             data = text[:length].encode()
-            words = [int.from_bytes(data[i:i + 8], "little") for i in range(0, length, 8)]
-            cases.append((f'"{text[:length]}"', [length, *words]))
+            cases.append((f'"{text[:length]}"', le(length, 8) + data + bytes(-length % 8)))
         lines = "".join(f"                let h{i} = key_hash(&(), &({key}), seed);\n                out = f\"{{h{i}}}\\n\".write(out);\n"
                         for i, (key, _) in enumerate(cases))
         self.expect('''
@@ -2920,7 +2932,7 @@ fn main() {
                 let seed = Seed::new(''' + f"{seed[0]}u64, {seed[1]}u64" + ''');
                 let mut out = stdout();
 ''' + lines + '''                out.dispose()
-            }''', stdout="".join(f"{siphash13(seed, words)}\n" for _, words in cases))
+            }''', stdout="".join(f"{siphash13(seed, data)}\n" for _, data in cases))
 
     def test_keys_that_collide_under_a_multiply_add_hash_do_not_collide(self):
         """`aB` and `b!` make the same `acc * 33 + b`, and so do any two keys that swap one for the other: 4096

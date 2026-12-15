@@ -4,13 +4,14 @@
 // `alloc::collections::arena_map::ArenaMap`.
 //
 // The hash is SipHash-1-3 under a 128-bit `Seed`. A key's hash is
-// SipHash-1-3, under the seed, of the key's encoding: the 64-bit words its
-// `Hash` instance writes (`HashState::write_u64`), each as its 8
-// little-endian bytes. Every instance here writes an encoding that tells the
-// values of its type apart and none of which is a prefix of another's (an
-// integer or `bool` is one word; a byte string is its length, then its bytes
-// eight to a word, the last word padded with zeros; a tuple is its parts in
-// order), so two keys hash alike only where SipHash makes them: whoever does
+// SipHash-1-3, under the seed, of the key's encoding: the bytes its `Hash`
+// instance writes, a little-endian integer at a time (`HashState::write_u64`,
+// `write_u32`, `write_u16`, `write_u8`). Every instance here writes an
+// encoding that tells the values of its type apart and none of which is a
+// prefix of another's (an integer is its bytes at its own width, `usize` and
+// `isize` at 64 bits, and `bool` one byte; a byte string is its length, then
+// its bytes eight to a word, the last word padded with zeros; a tuple is its
+// parts in order), so two keys hash alike only where SipHash makes them: whoever does
 // not know the seed cannot choose many keys that collide, and a map fed
 // chosen keys (HashDoS) stays as fast as one fed any others. An instance of
 // a type of its own keeps this by writing its parts the same way, with a
@@ -65,15 +66,17 @@ impl Seed {
     }
 }
 
-/// SipHash-1-3's running state: its four words, and how many words have
-/// been written. Every field is `u64`, so `HashState` is `Copy` and threads
-/// through repeated `write_u64` calls by value.
+/// SipHash-1-3's running state: its four words, and `last`, the last block
+/// as it stands: the encoding's length in bytes modulo 256 in its top byte,
+/// and the bytes written since the last whole word, little-endian, below it
+/// (`length % 8` of them). Every field is `u64`, so `HashState` is `Copy` and
+/// threads through repeated writes by value.
 struct HashState {
     v0: u64,
     v1: u64,
     v2: u64,
     v3: u64,
-    words: u64,
+    last: u64,
 }
 
 /// `x` rotated left by `r` bits, `0 < r < 64`.
@@ -90,13 +93,13 @@ impl HashState {
             v1: k1 ^ 0x646f_7261_6e64_6f6du64,
             v2: k0 ^ 0x6c79_6765_6e65_7261u64,
             v3: k1 ^ 0x7465_6462_7974_6573u64,
-            words: 0u64,
+            last: 0u64,
         }
     }
 
     /// One SipRound. `u64` arithmetic wraps modulo 2^64.
     fn round(self) -> HashState {
-        let { v0, v1, v2, v3, words } = self;
+        let { v0, v1, v2, v3, last } = self;
         let v0 = v0 + v1;
         let v1 = rotl(v1, 13u64) ^ v0;
         let v0 = rotl(v0, 32u64);
@@ -107,30 +110,69 @@ impl HashState {
         let v2 = v2 + v1;
         let v1 = rotl(v1, 17u64) ^ v2;
         let v2 = rotl(v2, 32u64);
-        HashState.{ v0, v1, v2, v3, words }
+        HashState.{ v0, v1, v2, v3, last }
     }
 
     /// The state with the word `m` compressed in: one SipRound.
     fn compress(self, m: u64) -> HashState {
-        let { v0, v1, v2, v3, words } = self;
-        let { v0, v1, v2, v3, words } = HashState.{ v0, v1, v2, v3: v3 ^ m, words }.round();
-        HashState.{ v0: v0 ^ m, v1, v2, v3, words }
+        let { v0, v1, v2, v3, last } = self;
+        let { v0, v1, v2, v3, last } = HashState.{ v0, v1, v2, v3: v3 ^ m, last }.round();
+        HashState.{ v0: v0 ^ m, v1, v2, v3, last }
     }
 
-    /// The state with the word `v` written: the next 8 bytes of the
-    /// encoding.
+    /// The state with the `n` bytes of `v` written, `1 <= n <= 8`, `v` below
+    /// 2^(8n): they join the pending bytes, and each time those fill a word,
+    /// that word is compressed in.
+    #[inline(always)]
+    fn write_bytes(self, v: u64, n: u64) -> HashState {
+        let length = self.last >> 56u64;
+        let fill = length % 8u64;
+        let count = ((length + n) % 256u64) << 56u64;
+        if fill == 0u64 && n == 8u64 {
+            // A whole word at a word's end: nothing is pending, before or after.
+            let { v0, v1, v2, v3, last } = self.compress(v);
+            return HashState.{ v0, v1, v2, v3, last: count };
+        }
+        let word = (self.last % 0x0100_0000_0000_0000u64) | (v << (fill * 8u64));
+        if fill + n < 8u64 {
+            let { v0, v1, v2, v3, last } = self;
+            return HashState.{ v0, v1, v2, v3, last: count | word };
+        }
+        let { v0, v1, v2, v3, last } = self.compress(word);
+        let rest = if fill == 0u64 { 0u64 } else { v >> (64u64 - fill * 8u64) };
+        HashState.{ v0, v1, v2, v3, last: count | rest }
+    }
+
+    /// The state with `v` written as its 8 little-endian bytes.
+    #[inline(always)]
     fn write_u64(self, v: u64) -> HashState {
-        let { v0, v1, v2, v3, words } = self.compress(v);
-        HashState.{ v0, v1, v2, v3, words: words + 1u64 }
+        self.write_bytes(v, 8u64)
     }
 
-    /// The hash of everything written: SipHash-1-3's last block, which
-    /// holds the encoding's length in bytes (8 per word) modulo 256 in its
-    /// top byte, then its three finishing rounds.
+    /// The state with `v` written as its 4 little-endian bytes.
+    #[inline(always)]
+    fn write_u32(self, v: u32) -> HashState {
+        self.write_bytes((v as u64), 4u64)
+    }
+
+    /// The state with `v` written as its 2 little-endian bytes.
+    #[inline(always)]
+    fn write_u16(self, v: u16) -> HashState {
+        self.write_bytes((v as u64), 2u64)
+    }
+
+    /// The state with the byte `v` written.
+    #[inline(always)]
+    fn write_u8(self, v: u8) -> HashState {
+        self.write_bytes((v as u64), 1u64)
+    }
+
+    /// The hash of everything written: SipHash-1-3's last block, `last`,
+    /// compressed in, then its three finishing rounds.
     fn finish(self) -> u64 {
-        let { v0, v1, v2, v3, words } = self.compress(self.words << 59u64);
-        let s = HashState.{ v0, v1, v2: v2 ^ 0xffu64, v3, words }.round().round().round();
-        let { v0, v1, v2, v3, words } = s;
+        let { v0, v1, v2, v3, last } = self.compress(self.last);
+        let s = HashState.{ v0, v1, v2: v2 ^ 0xffu64, v3, last }.round().round().round();
+        let { v0, v1, v2, v3, last } = s;
         v0 ^ v1 ^ v2 ^ v3
     }
 }
@@ -157,31 +199,32 @@ fn key_eq(&cx: C, &a: A, &b: B) -> bool {
     Eq[A, B, C]::eq(&cx, &a, &b)
 }
 
-// The primitive instances. Every integer writes its 64-bit value (a signed
-// one by its two's-complement bits), so equal values hash equally whatever
-// their width; `bool` writes 0 or 1.
+// The primitive instances. Every integer writes its bytes at its own width
+// (a signed one by its two's-complement bits), and `usize` and `isize` at 64
+// bits whatever the target's, as Rust's SipHash does for fixed widths; `bool`
+// writes the byte 0 or 1. Equal values of different widths hash apart.
 
-/// A `u8` hashes as its 64-bit value.
+/// A `u8` hashes as its byte.
 forall C.
 instance Hash[u8, C] {
     fn hash(&cx: C, &value: u8, state: HashState) -> HashState {
-        state.write_u64((value as u64))
+        state.write_u8(value)
     }
 }
 
-/// A `u16` hashes as its 64-bit value.
+/// A `u16` hashes as its 2 bytes, little-endian.
 forall C.
 instance Hash[u16, C] {
     fn hash(&cx: C, &value: u16, state: HashState) -> HashState {
-        state.write_u64((value as u64))
+        state.write_u16(value)
     }
 }
 
-/// A `u32` hashes as its 64-bit value.
+/// A `u32` hashes as its 4 bytes, little-endian.
 forall C.
 instance Hash[u32, C] {
     fn hash(&cx: C, &value: u32, state: HashState) -> HashState {
-        state.write_u64((value as u64))
+        state.write_u32(value)
     }
 }
 
@@ -201,27 +244,27 @@ instance Hash[usize, C] {
     }
 }
 
-/// A `i8` hashes as its 64-bit value.
+/// A `i8` hashes as its byte.
 forall C.
 instance Hash[i8, C] {
     fn hash(&cx: C, &value: i8, state: HashState) -> HashState {
-        state.write_u64((value as u64))
+        state.write_u8((value as u8))
     }
 }
 
-/// A `i16` hashes as its 64-bit value.
+/// A `i16` hashes as its 2 bytes, little-endian.
 forall C.
 instance Hash[i16, C] {
     fn hash(&cx: C, &value: i16, state: HashState) -> HashState {
-        state.write_u64((value as u64))
+        state.write_u16((value as u16))
     }
 }
 
-/// A `i32` hashes as its 64-bit value.
+/// A `i32` hashes as its 4 bytes, little-endian.
 forall C.
 instance Hash[i32, C] {
     fn hash(&cx: C, &value: i32, state: HashState) -> HashState {
-        state.write_u64((value as u64))
+        state.write_u32((value as u32))
     }
 }
 
@@ -241,22 +284,22 @@ instance Hash[isize, C] {
     }
 }
 
-/// A `bool` hashes as 0 or 1.
+/// A `bool` hashes as the byte 0 or 1.
 forall C.
 instance Hash[bool, C] {
     fn hash(&cx: C, &value: bool, state: HashState) -> HashState {
-        state.write_u64(if value { 1u64 } else { 0u64 })
+        state.write_u8(if value { 1u8 } else { 0u8 })
     }
 }
 
-/// An order hashes as 0, 1 or 2: `Less`, `Equal`, `Greater`.
+/// An order hashes as the byte 0, 1 or 2: `Less`, `Equal`, `Greater`.
 forall C.
 instance Hash[Order, C] {
     fn hash(&cx: C, &value: Order, state: HashState) -> HashState {
-        state.write_u64(match value {
-            Less => 0u64,
-            Equal => 1u64,
-            Greater => 2u64,
+        state.write_u8(match value {
+            Less => 0u8,
+            Equal => 1u8,
+            Greater => 2u8,
         })
     }
 }
