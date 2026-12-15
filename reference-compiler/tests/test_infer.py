@@ -116,17 +116,18 @@ instance Next[Wrap[T] -> I] {
         self.assertEqual(fn(r, "g").body.stmts[0].value.ty, U32)
 
     def test_capture_records_preserve_first_use_identity_and_shadowing(self):
-        r = run("fn f() -> u32 {\n"
+        r = run("fn apply(f: closure(u32) -> u32, x: u32) -> u32 { f(x) }\n"
+                "fn f() -> u32 {\n"
                 "  let a = 3u32; let b = 7u32;\n"
-                "  let outer = |x: u32| { let a = 10u32;\n"
-                "    let inner = |y: u32| b * 100 + a * 10 + x + y; inner(2) + b\n"
-                "  };\n"
-                "  let mapped = foreach item of (1u32, 2u32) { (item, b, a, b) }; outer(a)\n"
+                "  let outer = apply(|x: u32| { let a = 10u32;\n"
+                "    let inner = apply(|y: u32| b * 100 + a * 10 + x + y, 2); inner + b\n"
+                "  }, a);\n"
+                "  let mapped = foreach item of (1u32, 2u32) { (item, b, a, b) }; outer\n"
                 "}\n")
         body = fn(r, "f").body
         a, b = (s.pattern.binder for s in body.stmts[:2])
-        outer = body.stmts[2].value
-        inner = outer.body.stmts[1].value
+        outer = body.stmts[2].value.args[0]
+        inner = outer.body.stmts[1].value.args[0]
         identity = lambda e: [(c.name, c.binder_id) for c in e.captures]
         self.assertEqual(identity(outer), [("b", b)])
         self.assertEqual(identity(inner), [("b", b), ("a", outer.body.stmts[0].pattern.binder),

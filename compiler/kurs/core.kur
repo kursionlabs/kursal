@@ -655,6 +655,93 @@ fn ancestor_in(&cx: Domain!['k], paths: ArenaSet[Str['k], 'k], path: Str['k]) ->
     paths.contains(&cx, path) || strict_ancestor_in(&cx, paths, path)
 }
 
+// Arguments of a call lent together as one place parameter: the arguments from `at` on, one per part
+// of `shape`, are the parts of a value of the structural struct or tuple type `ty`. A part is a lent
+// place's path, or a Copy value that goes into the gather and is not given back. The shape is written
+// in preorder: 0 for a part, and 1 + n for a component that is itself a gather of n components; its first
+// entry is the gather's own.
+forall 'k.
+exposed struct Gather {
+    at: usize,
+    ty: Type['k],
+    shape: ArenaVec[usize, 'k],
+}
+
+// How many arguments a gather of `shape` takes: one per part.
+forall 'k.
+fn shape_parts(&cx: Domain!['k], shape: ArenaVec[usize, 'k]) -> usize {
+    shape.count(&cx, |&cx, s: usize| s == 0usize)
+}
+
+// Where the shape entry after the component at `i` starts.
+forall 'k.
+fn shape_next(&cx: Domain!['k], shape: ArenaVec[usize, 'k], i: usize) -> usize {
+    let mut open = 1usize;
+    let mut k = i;
+    while open > 0usize {
+        let s = shape.at(&cx, k);
+        open = open - 1usize + (if s == 0usize { 0usize } else { s - 1usize });
+        k = k + 1usize;
+    }
+    k
+}
+
+// The gather of a call whose parts start at argument `k`.
+forall 'k.
+fn gather_at(&cx: Domain!['k], gathers: ArenaVec[Gather['k], 'k], k: usize) -> Option[Gather['k]] {
+    gathers.find(&cx, |&cx, b: Gather['k]| b.at == k)
+}
+
+// How many arguments the parameter whose argument starts at `k` takes: a gather's parts, else one.
+forall 'k.
+fn slot_width(&cx: Domain!['k], gathers: ArenaVec[Gather['k], 'k], k: usize) -> usize {
+    match gather_at(&cx, gathers, k) {
+        Some(b) => shape_parts(&cx, b.shape),
+        None => 1usize,
+    }
+}
+
+// The closure type `{env, code}` `ty` with its code taking the environment as a place lent in `mode`:
+// the type of a closure parameter lent `&` or `&mut`, and of a closure literal lent to a call.
+forall 'k.
+fn lent_closure(&mut cx: Domain!['k], ty: Type['k], shared: bool) -> Type['k] {
+    let fields = match ty {
+        Struct(fields) => fields,
+        _ => return ty,
+    };
+    let code = match fields.at(&cx, 1usize).ty {
+        Fn(f) => f,
+        _ => return ty,
+    };
+    let places = code.places.clone(&mut cx);
+    if !places.contains(&cx, 0usize) {
+        places.insert(&mut cx, 0usize, 0usize);
+    }
+    let lent_shared = code.shared.clone(&mut cx);
+    if shared && !lent_shared.contains(&cx, 0usize) {
+        lent_shared.insert(&mut cx, 0usize, 0usize);
+    }
+    let lent = Type::Fn.(FnType.{ params: code.params, ret: code.ret, is_unsafe: code.is_unsafe, places, shared: lent_shared });
+    Type::Struct.(ArenaVec::two(&mut cx, fields.at(&cx, 0usize), Member.{ name: fields.at(&cx, 1usize).name, ty: lent }))
+}
+
+// The code of `ty`, a closure whose code takes its environment as a place.
+forall 'k.
+fn lent_closure_code(&cx: Domain!['k], ty: Type['k]) -> Option[FnType['k]] {
+    match ty {
+        Struct(fields) => {
+            if fields.len(&cx) != 2usize || !fields.at(&cx, 0usize).name.is(&cx, "env") || !fields.at(&cx, 1usize).name.is(&cx, "code") {
+                return Option::None;
+            }
+            match fields.at(&cx, 1usize).ty {
+                Fn(f) => if f.places.contains(&cx, 0usize) { Option::Some.(f) } else { Option::None },
+                _ => Option::None,
+            }
+        }
+        _ => Option::None,
+    }
+}
+
 forall 'k.
 exposed struct Instr {
     lhs: ArenaVec[Str['k], 'k],
@@ -670,6 +757,8 @@ exposed struct Instr {
     // `open`'s brand binders
     binders: ArenaVec[Str['k], 'k],
     pos: Pos,
+    // a call's arguments lent together as one place
+    gathers: ArenaVec[Gather['k], 'k],
 }
 
 forall 'k.

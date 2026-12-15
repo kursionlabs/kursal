@@ -242,6 +242,12 @@ class Closure(Inferred):
     # Inference -> lifted-function lowering: parameter IDs and captures in first-use order.
     param_ids: list[int] = field(init=False, repr=False, compare=False)
     captures: tuple[Capture, ...] = field(init=False, repr=False, compare=False)
+    # Parsing -> inference: written as a call argument; a closure that captures is written nowhere else.
+    argument: bool = field(default=False, init=False, repr=False, compare=False)
+    # Inference -> lowering: "&" or "&mut" for a closure lent to the call it is an argument of, its code
+    # taking its environment as a place lent so; and the captures its body assigns or lends `&mut`.
+    lent_mode: str = field(default="", init=False, repr=False, compare=False)
+    changed: frozenset[int] = field(default=frozenset(), init=False, repr=False, compare=False)
 
 
 @dataclass

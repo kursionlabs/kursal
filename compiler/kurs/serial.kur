@@ -10,7 +10,7 @@ use std::arena::{Domain!, concat, ref_in};
 use std::buffer::Buffer!;
 use std::fmt::Write;
 use package::kurs::core as C;
-use package::kurs::core::{Arm, Binding, Block, ConstDecl, Data, Edge, Exposure, ExposureMode, Extern, Fun, ForeachType, Inline, Instance, Instr, Kind, Known, Member, Method, ModuleId, Opened, Param, Premise, Program, Terminator, Trait, Type, TypeDecl};
+use package::kurs::core::{Arm, Binding, Block, Gather, ConstDecl, Data, Edge, Exposure, ExposureMode, Extern, Fun, ForeachType, Inline, Instance, Instr, Kind, Known, Member, Method, ModuleId, Opened, Param, Premise, Program, Terminator, Trait, Type, TypeDecl};
 use package::kurs::sexpr::{Form, FormKind, located, read};
 use package::syntax::ast::Pos;
 use std::option::Option;
@@ -475,9 +475,51 @@ fn parse_applied(&mut cx: Domain!['k], form: Form['k]) -> Applied['k] {
     Applied.{ name: str_of(&mut cx, form), tys: ArenaVec::new(&mut cx) }
 }
 
+// A call's argument forms after its `fixed` leading arguments, appended to `args`: atoms, and gathers
+// `(gather T part*)`, each part an atom or a parenthesized list of parts for a component that is itself
+// a gather.
+forall 'k.
+fn call_arguments(&mut cx: Domain!['k], forms: ArenaVec[Form['k], 'k], args: ArenaVec[Str['k], 'k]) -> ArenaVec[Gather['k], 'k] {
+    let gathers: ArenaVec[Gather['k], 'k] = ArenaVec::new(&mut cx);
+    let mut i = 0usize;
+    while i < forms.len(&cx) {
+        let form = forms.at(&cx, i);
+        if is_form(&cx, form, "gather") {
+            if form.len(&cx) < 2usize {
+                fail_on("a gather is (gather T part*)", form);
+            }
+            let at = args.len(&cx);
+            let ty = parse_type(&mut cx, form.at(&cx, 1usize));
+            let shape: ArenaVec[usize, 'k] = ArenaVec::new(&mut cx);
+            gather_parts(&mut cx, form.items.skip(&mut cx, 2usize), args, shape);
+            gathers.push(&mut cx, Gather.{ at, ty, shape });
+        } else {
+            args.push(&mut cx, str_of(&mut cx, form));
+        }
+        i = i + 1usize;
+    }
+    gathers
+}
+
+forall 'k.
+fn gather_parts(&mut cx: Domain!['k], items: ArenaVec[Form['k], 'k], args: ArenaVec[Str['k], 'k], shape: ArenaVec[usize, 'k]) {
+    shape.push(&mut cx, items.len(&cx) + 1usize);
+    let mut i = 0usize;
+    while i < items.len(&cx) {
+        let item = items.at(&cx, i);
+        if item.is_list() {
+            gather_parts(&mut cx, item.items, args, shape);
+        } else {
+            args.push(&mut cx, str_of(&mut cx, item));
+            shape.push(&mut cx, 0usize);
+        }
+        i = i + 1usize;
+    }
+}
+
 forall 'k.
 fn make_instr(&mut cx: Domain!['k], lhs: ArenaVec[Str['k], 'k], op: Str['k], pos: Pos, args: ArenaVec[Str['k], 'k], ty: Option[Type['k]], tys: ArenaVec[Type['k], 'k], lit: Option[Str['k]]) -> Instr['k] {
-    Instr.{ lhs, op, args, ty, tys, lit, is_unsafe: false, binders: ArenaVec::new(&mut cx), pos }
+    Instr.{ lhs, op, args, ty, tys, lit, is_unsafe: false, binders: ArenaVec::new(&mut cx), pos, gathers: ArenaVec::new(&mut cx) }
 }
 
 forall 'k.
@@ -485,7 +527,7 @@ fn parse_instr(&mut cx: Domain!['k], form: Form['k]) -> Instr['k] {
     let form = list_of(&cx, form);
     if is_form_of(&cx, form, "unsafe", 2usize) {
         let i = parse_instr(&mut cx, form.at(&cx, 1usize));
-        return Instr.{ lhs: i.lhs, op: i.op, args: i.args, ty: i.ty, tys: i.tys, lit: i.lit, is_unsafe: true, binders: i.binders, pos: i.pos };
+        return Instr.{ lhs: i.lhs, op: i.op, args: i.args, ty: i.ty, tys: i.tys, lit: i.lit, is_unsafe: true, binders: i.binders, pos: i.pos, gathers: i.gathers };
     }
     // selected evidence is not consumed yet
     let form = if form.len(&cx) == 4usize && is_form(&cx, form.at(&cx, 3usize), "evidence") {
@@ -533,13 +575,20 @@ fn parse_instr(&mut cx: Domain!['k], form: Form['k]) -> Instr['k] {
     if op.is(&cx, "open") {
         let args = ArenaVec::one(&mut cx, str_of(&mut cx, rest.at(&cx, 0usize)));
         let binders = brands_of(&mut cx, list_of(&cx, rest.at(&cx, 1usize)));
-        return Instr.{ lhs, op, args, ty: Option::None, tys: none, lit: Option::None, is_unsafe: false, binders, pos };
+        return Instr.{ lhs, op, args, ty: Option::None, tys: none, lit: Option::None, is_unsafe: false, binders, pos, gathers: ArenaVec::new(&mut cx) };
     }
-    if op.is(&cx, "call") || op.is(&cx, "fn") {
+    if op.is(&cx, "fn") {
         let callee = parse_applied(&mut cx, rest.at(&cx, 0usize));
         let args = ArenaVec::one(&mut cx, callee.name);
         args.append(&mut cx, strs(&mut cx, rest.items.skip(&mut cx, 1usize)));
         return make_instr(&mut cx, lhs, op, pos, args, Option::None, callee.tys, Option::None);
+    }
+    if op.is(&cx, "call") {
+        let callee = parse_applied(&mut cx, rest.at(&cx, 0usize));
+        let args = ArenaVec::one(&mut cx, callee.name);
+        let gathers = call_arguments(&mut cx, rest.items.skip(&mut cx, 1usize), args);
+        let { gathers: _none, ..rest } = make_instr(&mut cx, lhs, op, pos, args, Option::None, callee.tys, Option::None);
+        return Instr.{ gathers, ..rest };
     }
     if op.is(&cx, "foreach") {
         let mapper = parse_applied(&mut cx, rest.at(&cx, 2usize));
@@ -550,8 +599,9 @@ fn parse_instr(&mut cx: Domain!['k], form: Form['k]) -> Instr['k] {
     }
     if op.is(&cx, "trait_call") {
         let args = ArenaVec::two(&mut cx, str_of(&mut cx, rest.at(&cx, 0usize)), str_of(&mut cx, rest.at(&cx, 1usize)));
-        args.append(&mut cx, strs(&mut cx, rest.items.skip(&mut cx, 3usize)));
-        return make_instr(&mut cx, lhs, op, pos, args, Option::None, parse_types(&mut cx, list_of(&cx, rest.at(&cx, 2usize)).items), Option::None);
+        let gathers = call_arguments(&mut cx, rest.items.skip(&mut cx, 3usize), args);
+        let { gathers: _none, ..fields } = make_instr(&mut cx, lhs, op, pos, args, Option::None, parse_types(&mut cx, list_of(&cx, rest.at(&cx, 2usize)).items), Option::None);
+        return Instr.{ gathers, ..fields };
     }
     if C::atomic_kind(&cx, op).is_some() {
         let lit = str_of(&mut cx, rest.at(&cx, 0usize));
@@ -1150,6 +1200,47 @@ fn literal(&mut cx: Domain!['k], instr: Instr['k]) -> Str['k] {
     }
 }
 
+// A call's written arguments `args` after its `fixed` leading ones, each gather written `(gather T part*)`.
+forall 'k.
+fn written_arguments(&mut cx: Domain!['k], instr: Instr['k], args: ArenaVec[Str['k], 'k], fixed: usize) -> ArenaVec[Str['k], 'k] {
+    let out: ArenaVec[Str['k], 'k] = ArenaVec::new(&mut cx);
+    let mut k = fixed;
+    while k < args.len(&cx) {
+        match C::gather_at(&cx, instr.gathers, k) {
+            Some(b) => {
+                let mut at = 1usize;
+                let parts = ArenaVec::two(&mut cx, Str::from_static(&cx, "gather"), write_type(&mut cx, b.ty));
+                parts.append(&mut cx, written_parts(&mut cx, b.shape, &mut at, args, &mut k, b.shape.at(&cx, 0usize) - 1usize));
+                out.push(&mut cx, form_text(&mut cx, parts));
+            }
+            None => {
+                out.push(&mut cx, args.at(&cx, k));
+                k = k + 1usize;
+            }
+        }
+    }
+    out
+}
+
+forall 'k.
+fn written_parts(&mut cx: Domain!['k], shape: ArenaVec[usize, 'k], &mut at: usize, args: ArenaVec[Str['k], 'k], &mut k: usize, n: usize) -> ArenaVec[Str['k], 'k] {
+    let out: ArenaVec[Str['k], 'k] = ArenaVec::new(&mut cx);
+    let mut i = 0usize;
+    while i < n {
+        let s = shape.at(&cx, at);
+        at = at + 1usize;
+        if s == 0usize {
+            out.push(&mut cx, args.at(&cx, k));
+            k = k + 1usize;
+        } else {
+            let nested = written_parts(&mut cx, shape, &mut at, args, &mut k, s - 1usize);
+            out.push(&mut cx, form_text(&mut cx, nested));
+        }
+        i = i + 1usize;
+    }
+    out
+}
+
 forall 'k.
 fn write_instr(&mut cx: Domain!['k], instr: Instr['k]) -> Str['k] {
     let op = instr.op;
@@ -1178,7 +1269,10 @@ fn write_instr(&mut cx: Domain!['k], instr: Instr['k]) -> Str['k] {
     } else if op.is(&cx, "open") {
         operation.push(&mut cx, args.at(&cx, 0usize));
         operation.push(&mut cx, brands_text(&mut cx, instr.binders));
-    } else if op.is(&cx, "call") || op.is(&cx, "fn") {
+    } else if op.is(&cx, "call") {
+        operation.push(&mut cx, applied_text(&mut cx, instr.args.at(&cx, 0usize), instr.tys));
+        operation.append(&mut cx, written_arguments(&mut cx, instr, args, 1usize));
+    } else if op.is(&cx, "fn") {
         operation.push(&mut cx, applied_text(&mut cx, instr.args.at(&cx, 0usize), instr.tys));
         operation.append(&mut cx, args.skip(&mut cx, 1usize));
     } else if op.is(&cx, "foreach") {
@@ -1190,7 +1284,7 @@ fn write_instr(&mut cx: Domain!['k], instr: Instr['k]) -> Str['k] {
         operation.push(&mut cx, args.at(&cx, 0usize));
         operation.push(&mut cx, args.at(&cx, 1usize));
         operation.push(&mut cx, form_text(&mut cx, write_types(&mut cx, instr.tys)));
-        operation.append(&mut cx, args.skip(&mut cx, 2usize));
+        operation.append(&mut cx, written_arguments(&mut cx, instr, args, 2usize));
     } else if C::atomic_kind(&cx, op).is_some() {
         operation.push(&mut cx, literal(&mut cx, instr));
         operation.append(&mut cx, args);

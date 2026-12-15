@@ -225,7 +225,7 @@ REJECTED = {
     "implicit_package_open_assignment.kur": "type mismatch: exists '1\\. Tag!\\['1\\] and Tag!\\['a\\]",
     "implicit_package_open_plain_let.kur": "a struct pattern needs a struct, not exists '1\\. Tag!\\['1\\]",
     "leaked_handle.kur": "15:5: .*linear value 'h' is not consumed before return$",
-    "lend_a_capture.kur": "20:24: a is captured, and a body cannot lend what it captures; lend it outside, or give a closure a place parameter for it$",
+    "lend_a_capture.kur": "26:19: a is captured, and a body cannot lend what it captures; lend it outside, lend the closure to the call, or give a closure a place parameter for it$",
     "lend_a_let.kur": "20:18: a is not mutable; a place lent &mut must be a `let mut`$",
     "linear_in_arena.kur": "type argument must satisfy Copy",
     "mismatched_skolem.kur": "15:41: brand mismatch: Ref\\[u32, '2\\] and Ref\\[u32, 'k\\]; '2 was opened at 16:5$",

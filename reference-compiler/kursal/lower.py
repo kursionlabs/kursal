@@ -20,7 +20,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Iterable, Sequence
 from contextlib import AbstractContextManager, nullcontext
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Never, Optional, assert_never
 from functools import partial
 from itertools import count
@@ -30,7 +30,7 @@ from .placeflow import OwnershipError, PlaceFlow, place_name
 from .promote import promote_locals
 from .literals import valid_literal
 from .core import overlap
-from .infer import (POINTER_OPS, BuiltinCall, ClosureCall, FnCall, FStringWrite, Infer, PointerCall, TypedBuiltinCall,
+from .infer import (POINTER_OPS, BuiltinCall, ClosureCall, LentClosureCall, FnCall, FStringWrite, Infer, PointerCall, TypedBuiltinCall,
                     TraitCall, TupleCall, ValueCall, VariantCall)
 from .sexpr import Atom, KursError, List, Position, Str
 from .sigs import OPERATORS, ConstValue, OpConst, Sig, Signatures
@@ -117,6 +117,69 @@ def written_place(expr: S.Expr) -> Optional[str]:
             inner = written_place(value)
             return None if inner is None else f"{inner}.{name}"
     return None
+
+
+def lent_closure_type(ty: C.Type) -> Optional[C.Fn]:
+    """The code of `ty`, a closure whose code takes its environment as a place."""
+    if isinstance(ty, C.Struct) and [n for n, _ in ty.fields] == ["env", "code"]:
+        code = ty.fields[1][1]
+        if isinstance(code, C.Fn) and 0 in code.places:
+            return code
+    return None
+
+
+def edges(term: C.Terminator) -> tuple[C.Edge, ...]:
+    match term:
+        case C.Jmp(edge=edge):
+            return (edge,)
+        case C.Jnz(then=then, other=other):
+            return (then, other)
+        case C.Switch(arms=arms):
+            return tuple(arm.edge for arm in arms)
+    return ()
+
+
+def with_edges(term: C.Terminator, extend: Callable[[C.Edge], C.Edge]) -> C.Terminator:
+    match term:
+        case C.Jmp(edge=edge, pos=pos):
+            return C.Jmp(extend(edge), pos)
+        case C.Jnz(cond=cond, then=then, other=other, pos=pos):
+            return C.Jnz(cond, extend(then), extend(other), pos)
+        case C.Switch(scrutinee=s, ty=ty, arms=arms, pos=pos):
+            return C.Switch(s, ty, tuple(C.Arm(a.variant, extend(a.edge)) for a in arms), pos)
+    return term
+
+
+def hoisted_code(blocks: list[C.Block], root: str, code: C.Fn, fresh: Callable[[], str]) -> list[C.Block]:
+    """A function calling the closure place parameter `root`, which it lends only its environment and
+    reads only its code from, reads the code once, at entry, and passes it to each block: a call of the
+    code through the environment it lends could otherwise, as far as C knows, change the code."""
+    path = f"{root}.code"
+    reads = 0
+    for block in blocks:
+        for instr in block.instrs:
+            for k, arg in enumerate(instr.args):
+                if arg == root or arg.startswith(root + "."):
+                    if instr.op == "load" and arg == path:
+                        reads += 1
+                    elif not (instr.op in ("call", "trait_call") and k > 0 and
+                              (arg == f"{root}.env" or arg.startswith(f"{root}.env."))):
+                        return blocks
+    if reads == 0 or any(e.target == blocks[0].label for b in blocks for e in edges(b.term)):
+        return blocks
+    names = {b.label: fresh() for b in blocks}
+
+    def extend(label: str) -> Callable[[C.Edge], C.Edge]:
+        return lambda e: C.Edge(e.target, (*e.args, names[label]), e.tys)
+    out = []
+    for k, block in enumerate(blocks):
+        value = names[block.label]
+        instrs = [C.Instr((value,), "load", (path,), pos=block.pos)] if k == 0 else []
+        instrs.extend(replace(i, op="copy", args=(value,)) if i.op == "load" and i.args == (path,) else i
+                      for i in block.instrs)
+        params = block.params if k == 0 else (*block.params, (value, code))
+        out.append(replace(block, params=params, instrs=tuple(instrs), term=with_edges(block.term, extend(block.label))))
+    return out
 
 
 def set_apart(fun: C.Fun, outer: tuple[C.Param, ...]) -> None:
@@ -332,6 +395,9 @@ class FnLower[N: S.Fn | S.Closure | S.Foreach]:
         # The places a `match &` lends shared while its arms run, each with where that match is.
         self.shared_matches: list[tuple[str, str]] = []
         self.pending_operands: list[OperandValue] = []
+        # A closure lent to a call, by the marker its argument stands for until the call is emitted: its
+        # gather's type, shape and parts.
+        self.gathers: dict[str, tuple[C.Type, C.Shape, list[str]]] = {}
         self.n = 0
         self.pos: Optional[Position] = None
 
@@ -356,7 +422,8 @@ class FnLower[N: S.Fn | S.Closure | S.Foreach]:
 
     def emit(self, op: str, rty: C.Type, args: Sequence[str] = (), node: Optional[S.Expr] = None,
              unsafe: bool = False, *, ty: Optional[C.Type] = None, tys: tuple[C.Type, ...] = (),
-             lit: Optional[str] = None, binders: tuple[str, ...] = (), pos: Optional[Position] = None) -> str:
+             lit: Optional[str] = None, binders: tuple[str, ...] = (), pos: Optional[Position] = None,
+             gathers: tuple[C.Gather, ...] = ()) -> str:
         pos = pos or (node.pos if node is not None else self.pos)
         if op == "const" and isinstance(ty, C.Prim) and lit is not None and not valid_literal(ty, lit):
             fail(f"literal {lit} does not fit {ty.name}", pos or self.pos)
@@ -374,7 +441,8 @@ class FnLower[N: S.Fn | S.Closure | S.Foreach]:
             fail(f"{UNSAFE_WRITTEN[op]} needs unsafe", pos)
         if op in C.UNSAFE_OPS:
             self.memory_operation(op, args, ty, pos)
-        self.current.instrs.append(C.Instr((name,), op, tuple(args), unsafe=discharged, pos=pos, ty=ty, tys=tys, lit=lit, binders=binders))
+        self.current.instrs.append(C.Instr((name,), op, tuple(args), unsafe=discharged, pos=pos, ty=ty, tys=tys, lit=lit,
+                                           binders=binders, gathers=gathers))
         self.vty[name] = rty
         return name
 
@@ -585,7 +653,8 @@ class FnLower[N: S.Fn | S.Closure | S.Foreach]:
                 if operand.place is not None:
                     values[operand.index] = operand.raw + self.emit("load", operand.ty, (operand.place,))
             result = [values[k] for k in range(len(items))]
-            lends.extend(v for v in result if v.startswith("&") and not v.startswith("&*"))
+            lends.extend(v for v in result if v.startswith("&") and not v.startswith("&*") and v not in self.gathers)
+            lends.extend(part for v in result if v in self.gathers for part in self.gathers[v][2])
             for path in reads:
                 if any(overlap(path, lent) for lent in lends):
                     fail("a plain read overlaps a lend in the same operand group; "
@@ -736,6 +805,10 @@ class FnLower[N: S.Fn | S.Closure | S.Foreach]:
         for b in self.blocks:
             assert b.term is not None
             blocks.append(C.Block(b.label, tuple(b.params), tuple(b.instrs), b.term, b.brands))
+        for name, ty in blocks[0].params if blocks else ():
+            code = lent_closure_type(ty)
+            if name.startswith("&") and code is not None:
+                blocks = hoisted_code(blocks, name, code, self.fresh)
         inline = next((a.args[0] for a in self.node.attributes if a.name == "inline"), None) \
             if isinstance(self.node, S.Fn) else None
         fun = C.Fun(self.name, sig.params, sig.premises, sig.ret, sig.ptypes, tuple(blocks), tuple(self.locals),
@@ -1108,6 +1181,15 @@ class FnLower[N: S.Fn | S.Closure | S.Foreach]:
                     fail("write lends its context shared: .write(&cx, out), with cx a local or a field of one", expr.pos)
                 return self.fstring(call.string, out, context, self.substitute_type(call.context.ty))
         items: list[S.Expr | str] = [expr.callee] if isinstance(call, (ValueCall, ClosureCall)) else []
+        lent_callee: Optional[str] = None
+        if isinstance(call, LentClosureCall):
+            # The closure place lends its environment, and its code is read just before the call.
+            lent_callee = self.place_path(expr.callee)
+            if lent_callee is None:
+                fail("a lent closure is called where it lies: a local or a field of one", expr.pos)
+            if call.mode == "&mut":
+                self.unshared(lent_callee, "lent &mut", expr.pos)
+            items.append(f"{lent_callee}.env")
         if isinstance(call, (FnCall, TraitCall)) and call.receiver is not None:
             receiver = call.receiver
             if receiver.lend:
@@ -1124,6 +1206,10 @@ class FnLower[N: S.Fn | S.Closure | S.Foreach]:
         if operands is None:
             return None
         callee_value = operands.pop(0) if isinstance(call, (ValueCall, ClosureCall)) else None
+        if lent_callee is not None:
+            closure_ty = self.substitute_type(expr.callee.ty)
+            assert isinstance(closure_ty, C.Struct)
+            callee_value = self.emit("load", dict(closure_ty.fields)["code"], (f"{lent_callee}.code",))
         if isinstance(call, ClosureCall):  # a closure is {env, code}: the code takes the environment first
             assert callee_value is not None
             (env, _), (callee_value, _) = self.destruct(callee_value, self.vty[callee_value])
@@ -1139,7 +1225,7 @@ class FnLower[N: S.Fn | S.Closure | S.Foreach]:
                 target = (call.name,)
                 targs = call.targs
                 requires_unsafe = call.sig.unsafe
-            case ValueCall() | ClosureCall():
+            case ValueCall() | ClosureCall() | LentClosureCall():
                 assert callee_value is not None
                 target = (callee_value,)
                 targs = ()
@@ -1151,8 +1237,9 @@ class FnLower[N: S.Fn | S.Closure | S.Foreach]:
         # A raw lend's explicit authorization discharges the core call instruction,
         # but must not authorize an independently unsafe callee in the surface.
         raw_lend = any(o.startswith("&*") for o in operands)
-        result = self.emit("trait_call" if isinstance(call, TraitCall) else "call", rty, (*target, *operands),
-                           tys=tuple(self.substitute_type(t) for t in targs), node=expr, unsafe=raw_lend)
+        args, gathers = self.gathered(operands, len(target))
+        result = self.emit("trait_call" if isinstance(call, TraitCall) else "call", rty, (*target, *args),
+                           tys=tuple(self.substitute_type(t) for t in targs), node=expr, unsafe=raw_lend, gathers=gathers)
         if isinstance(rty, C.Never):
             self.terminate(C.Unreachable(self.pos))
             return None
@@ -1163,6 +1250,8 @@ class FnLower[N: S.Fn | S.Closure | S.Foreach]:
         value lent shared (`&(e)`)."""
         if isinstance(arg, str):
             return arg
+        if isinstance(arg, S.Unary) and arg.op in S.LENDS and isinstance(arg.operand, S.Closure):
+            return self.lent_closure(arg.operand, arg.op)
         if isinstance(arg, S.Unary) and arg.temporary:
             v = self.expr(arg.operand)
             if v is None:
@@ -1192,6 +1281,50 @@ class FnLower[N: S.Fn | S.Closure | S.Foreach]:
                     self.unshared(path, "lent &mut", arg.pos)
                 return path
         return self.expr(arg)  # `&x.m().n`: the & lends the receiver of the first call, not the argument
+
+    def lent_closure(self, expr: S.Closure, mode: str) -> str:
+        """A closure lent to a call: its environment's parts, lent with it in `mode` and given back after
+        the call, are the places it captures; a Copy capture the body only reads goes in as a copy, in a
+        temporary of its own, as does the code. The argument stands for the gather until the call is
+        emitted (`gathered`)."""
+        ty = self.substitute_type(expr.ty)
+        self.check_closed(ty)
+        assert isinstance(ty, C.Struct)
+        env_ty, code_ty = ty.fields[0][1], ty.fields[1][1]
+        assert isinstance(env_ty, C.Tuple)
+        parts: list[str] = []
+        for capture, cty in zip(expr.captures, env_ty.elems):
+            binding = self.bindings[capture.binder_id]
+            if self.copy(cty) and capture.binder_id not in expr.changed:
+                held = self.temporary(cty)
+                self.emit("store", C.UNIT, (held, self.read(binding)), pos=expr.pos)
+                parts.append(held)
+                continue
+            assert binding.path is not None
+            if mode == "&mut":
+                self.unshared(binding.path, "lent &mut", expr.pos)
+            parts.append(binding.path)
+        name = ClosureLower(self, expr, ty).lower()
+        code = self.temporary(code_ty)
+        self.emit("store", C.UNIT, (code, self.emit("fn", code_ty, (name,), tys=self.identity_args())), pos=expr.pos)
+        parts.append(code)
+        marker = f"&@gather{len(self.gathers)}"
+        self.gathers[marker] = (ty, (tuple(None for _ in expr.captures), None), parts)
+        return marker
+
+    def gathered(self, operands: Sequence[str], fixed: int) -> tuple[list[str], tuple[C.Gather, ...]]:
+        """A call's operands with each lent closure's marker replaced by its gather's parts, and the
+        gathers, counted from the call's `fixed` leading arguments."""
+        args: list[str] = []
+        gathers: list[C.Gather] = []
+        for operand in operands:
+            if operand in self.gathers:
+                ty, shape, parts = self.gathers[operand]
+                gathers.append(C.Gather(fixed + len(args), ty, shape))
+                args.extend(parts)
+            else:
+                args.append(operand)
+        return args, tuple(gathers)
 
     def builtin(self, expr: S.Call, call: BuiltinCall) -> Optional[str]:
         name = call.name
@@ -1750,8 +1883,8 @@ class ClosureLower(Lifted[S.Closure]):
         lowering, (env_ty, code_ty) = parent.lowering, (ty.fields[0][1], ty.fields[1][1])
         assert isinstance(code_ty, C.Fn)
         name = f"{parent.name}#closure{next(lowering.closures)}"
-        places = frozenset(i + 1 for i, (lend, _, _) in enumerate(expr.params) if lend)
-        shared = frozenset(i + 1 for i, (lend, _, _) in enumerate(expr.params) if lend == "&")
+        places = frozenset(i + 1 for i, (lend, _, _) in enumerate(expr.params) if lend) | code_ty.places & {0}
+        shared = frozenset(i + 1 for i, (lend, _, _) in enumerate(expr.params) if lend == "&") | code_ty.shared & {0}
         sig = Sig(name, None, parent.sig.params, parent.sig.premises, ("env", *(n for _, n, _ in expr.params)),
                   tuple(code_ty.params), places, code_ty.ret, False, parent.sig.module, shared)
         super().__init__(lowering, sig, expr, name)
@@ -1759,6 +1892,14 @@ class ClosureLower(Lifted[S.Closure]):
 
     def run(self) -> C.Fun:
         e = self.node
+        if e.lent_mode:
+            # The environment is a place lent to the code, and each capture is a place in it.
+            self.start_entry([("&env", self.env_ty)])
+            self.parameters(e.param_ids, offset=1)
+            assert isinstance(self.env_ty, C.Tuple)
+            for k, (capture, ty) in enumerate(zip(e.captures, self.env_ty.elems)):
+                self.bindings[capture.binder_id] = Binding(capture.name, ty, f"&env.{k}")
+            return self.finish_body(e)
         self.start_entry([("%env", self.env_ty)])
         self.parameters(e.param_ids, offset=1)
         for capture, (value, ty) in zip(e.captures, self.destruct("%env", self.env_ty)):

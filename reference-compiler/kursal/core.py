@@ -241,6 +241,57 @@ def ancestor_in(paths: Set[str], path: str) -> bool:
     return path in paths or strict_ancestor_in(paths, path)
 
 
+# A gather's shape: one entry per component of its structural type, `None` for a part that is one argument
+# and a nested shape for a component that is itself a gather of parts.
+type Shape = tuple[Optional[Shape], ...]
+
+
+def shape_parts(shape: Shape) -> int:
+    """How many arguments a gather of this shape takes: one per `None` leaf."""
+    return sum(1 if s is None else shape_parts(s) for s in shape)
+
+
+@dataclass(frozen=True)
+class Gather:
+    """Arguments of a call lent together as one place parameter: the arguments from `at` on, one per leaf of
+    `shape`, are the parts of a value of the structural struct or tuple type `ty`. A part is a lent place's
+    path, or a Copy value that goes into the gather and is not given back."""
+    at: int
+    ty: Type
+    shape: Shape
+
+    @property
+    def parts(self) -> int:
+        return shape_parts(self.shape)
+
+
+def call_slots(args: Sequence[str], gathers: Sequence[Gather], fixed: int) -> list[tuple[Optional[Gather], tuple[str, ...]]]:
+    """A call's arguments after its `fixed` leading ones (the callee), one entry per parameter: a plain
+    argument, or a gather with its parts."""
+    starts = {b.at: b for b in gathers}
+    out: list[tuple[Optional[Gather], tuple[str, ...]]] = []
+    k = fixed
+    while k < len(args):
+        b = starts.get(k)
+        if b is None:
+            out.append((None, (args[k],)))
+            k += 1
+        else:
+            out.append((b, tuple(args[k:k + b.parts])))
+            k += b.parts
+    return out
+
+
+def lent_closure(ty: Type, mode: str) -> Type:
+    """The closure type `{env, code}` `ty` with its code taking the environment as a place lent in `mode`:
+    the type of a closure parameter lent `&` or `&mut`, and of a closure literal lent to a call."""
+    assert isinstance(ty, Struct) and len(ty.fields) == 2
+    (_, env), (_, code) = ty.fields
+    assert isinstance(code, Fn)
+    shared = code.shared | {0} if mode == "&" else code.shared
+    return Struct((("env", env), ("code", Fn(code.params, code.ret, code.unsafe, code.places | {0}, shared))))
+
+
 @dataclass
 class Instr:
     lhs: tuple[str, ...]
@@ -252,6 +303,7 @@ class Instr:
     unsafe: bool = False   # the instruction's discharge marker
     binders: tuple[str, ...] = ()    # `open`'s brand binders
     pos: Optional[Position] = None
+    gathers: tuple[Gather, ...] = ()  # a call's arguments lent together as one place
 
 
 @dataclass

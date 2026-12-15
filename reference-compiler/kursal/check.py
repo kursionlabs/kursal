@@ -3,10 +3,10 @@ declared contract, using only signatures of its successors and callees."""
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterable, Mapping, Sequence, Set
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence, Set
 from typing import Never as NoReturn, Optional
 from dataclasses import dataclass, field
-from .core import (ATOMIC_OPS, BIT_COUNTS, FLOAT_OPS, UNSAFE_OPS, BOOL, BRAND, COPY, FLOATS, INTEGERS, U32, UNIT, USIZE, Array, Brand, Obligation, Ownership, Enum, Exists, Fn,
+from .core import (ATOMIC_OPS, BIT_COUNTS, FLOAT_OPS, UNSAFE_OPS, BOOL, BRAND, COPY, FLOATS, INTEGERS, U32, UNIT, USIZE, Array, Brand, Gather, Shape, call_slots, Obligation, Ownership, Enum, Exists, Fn,
                    Foreach, Jmp, Jnz, Named, Never, NonNull, Prim, Ptr, Ret, Skolem, Struct, Switch, Tuple,
                    Unreachable, Type, Kind, Program, Fun, Instance, Param, Premise, Block, Instr, Terminator, Edge, ModuleId,
                    ancestor_in, method_renaming, overlap, prefix, root_of)
@@ -551,13 +551,23 @@ class Checker:
         return [subst(t, sub) for t in fun.ptypes], subst(fun.ret, sub), fun.unsafe, fun.places, fun.shared
 
     def arguments(self, ptypes: Sequence[Type], args: tuple[str, ...], places: frozenset[int],
-                  shared: frozenset[int]) -> list[tuple[str, bool]]:
+                  shared: frozenset[int], gathers: Sequence[Gather] = (), fixed: int = 0) -> list[tuple[str, bool]]:
         """Checks a call's arguments against its callee's parameters; the places it lends, each with
-        whether it is lent shared. A lend takes its mode from the parameter."""
-        if len(ptypes) != len(args):
+        whether it is lent shared. A lend takes its mode from the parameter. `args` are the call's
+        arguments after its `fixed` leading ones, which `gathers` count."""
+        slots = call_slots(("",) * fixed + tuple(args), gathers, fixed)
+        if len(ptypes) != len(slots):
             self.fail("expected_arguments_got")
-        lent = []
-        for k, (want, arg) in enumerate(zip(ptypes, args)):
+        lent: list[tuple[str, bool]] = []
+        for k, (want, (gather, parts)) in enumerate(zip(ptypes, slots)):
+            if gather is not None:
+                if k not in places:
+                    self.fail("argument_mode")
+                if not equal(gather.ty, want):
+                    self.fail("lent_place_type_expected")
+                self.gather_parts(gather.ty, gather.shape, iter(parts), k in shared, lent)
+                continue
+            arg = parts[0]
             if (k in places) != arg.startswith("&"):
                 self.fail("argument_mode")
             if arg.startswith("&*"):
@@ -578,6 +588,33 @@ class Checker:
                     self.fail("argument_expected")
         self.lend(lent)
         return lent
+
+    def gather_parts(self, ty: Type, shape: Shape, parts: Iterator[str], shared: bool,
+                     lent: list[tuple[str, bool]]) -> None:
+        """The parts of a gather of structural type `ty`: each place is lent in the gather's mode, as if
+        alone, and given back after the call; each value goes into the gather and must be Copy, since
+        nothing gives it back."""
+        if not isinstance(ty, (Struct, Tuple)):
+            self.fail("gather_type_structural")
+        components = [t for _, t in ty.fields] if isinstance(ty, Struct) else list(ty.elems)
+        if len(components) != len(shape):
+            self.fail("gather_parts_count")
+        for want, sub in zip(components, shape):
+            if sub is not None:
+                self.gather_parts(want, sub, parts, shared, lent)
+                continue
+            part = next(parts)
+            if part.startswith("&*"):
+                self.fail("gather_raw_target")
+            if part.startswith("&"):
+                if not equal(self.path_type(part), want):
+                    self.fail("lent_place_type_expected")
+                lent.append((part, shared))
+            else:
+                if not fits(self.use(part), want):
+                    self.fail("argument_expected")
+                if not self.copy_type(want):
+                    self.fail("gather_value_not_copy")
 
     def authorize(self, instr: Instr, unsafe: bool) -> None:
         if unsafe and not instr.unsafe:
@@ -772,7 +809,7 @@ class Checker:
     def op_call(self, instr: Instr) -> Type:
         ptypes, ret, unsafe, places, shared = self.signature(instr)
         self.authorize(instr, unsafe)
-        self.after_call(self.arguments(ptypes, instr.args[1:], places, shared))
+        self.after_call(self.arguments(ptypes, instr.args[1:], places, shared, instr.gathers, 1))
         return ret
 
     def op_trait_call(self, instr: Instr) -> Type:
@@ -788,7 +825,8 @@ class Checker:
             self.fail("evidence")
         sub = dict(zip(trait.params, instr.tys[:n])) | self.instantiate(sig.params, (), instr.tys[n:])
         self.authorize(instr, sig.unsafe)
-        self.after_call(self.arguments([subst(t, sub) for t in sig.ptypes], instr.args[2:], sig.places, sig.shared))
+        self.after_call(self.arguments([subst(t, sub) for t in sig.ptypes], instr.args[2:], sig.places, sig.shared,
+                                       instr.gathers, 2))
         return subst(sig.ret, sub)
 
     def op_fn(self, instr: Instr) -> Type:

@@ -19,8 +19,17 @@ from kursal.check import NOWHERE, Checker, check_program
 from kursal.core import (U32, UNIT, Arm, Block, Edge, Exists, Extern, Fn, Fun, Instance, Instr, Jmp, Jnz, Kind,
                    Method, Never, Param, Premise, Program, Ptr, Ret, Skolem, Struct, Switch, Trait, Tuple, Type,
                    TypeDecl, Unreachable, Data, Terminator)
+from kursal.core import Shape, call_slots
 from kursal.sexpr import KursError, Position
 from kursal.types import map_children, subst
+
+
+@dataclass(frozen=True)
+class Gathered:
+    """Where each component of a gather passed by value goes back: a place part's path, None for a value
+    part or a copied shared part, or a nested gather."""
+    ty: Type
+    parts: tuple[Optional[str | Gathered], ...]
 
 
 class DevalueError(KursError):
@@ -394,6 +403,38 @@ class Function:
         fun = self.program.funs.get(callee)
         return fun.shared if fun is not None else frozenset()
 
+    def gathered(self, ty: Type, shape: Shape, parts: Iterator[str], shared: bool) -> tuple[str, Gathered]:
+        """The value of a gather of type `ty`, and where its components go back after the call."""
+        rows = self.components(ty)
+        values: list[str] = []
+        wheres: list[Optional[str | Gathered]] = []
+        for (_, cty), sub in zip(rows, shape):
+            if sub is not None:
+                value, nested = self.gathered(cty, sub, parts, shared)
+                values.append(value)
+                wheres.append(nested)
+                continue
+            part = next(parts)
+            if not part.startswith("&"):
+                values.append(self.sub(part))
+                wheres.append(None)
+            elif shared and self.copy_type(content(self.look(part)).ty):
+                values.append(self.read(part)[0])
+                wheres.append(None)
+            else:
+                values.append(self.take(part)[0])
+                wheres.append(part)
+        return self.emit("construct", values, ty), Gathered(ty, tuple(wheres))
+
+    def scatter(self, where: Gathered, value: str) -> None:
+        names = [self.fresh() for _ in where.parts]
+        self.emit("destruct", (value,), where.ty, lhs=names)
+        for part, name in zip(where.parts, names):
+            if isinstance(part, Gathered):
+                self.scatter(part, name)
+            elif part is not None:
+                self.put(part, name)
+
     def call(self, instr: Instr) -> None:
         """Each place argument is passed by value and comes back after the result. A path lent shared at
         a Copy type is passed a copy, and what comes back is dropped: the callee cannot change it, and other
@@ -402,8 +443,17 @@ class Function:
         fixed = 1 if instr.op == "call" else 2
         args = [self.sub(a) for a in instr.args[:fixed]]
         shared = self.shared_params(instr)
-        back: list[tuple[Optional[str], Type]] = []
-        for k, arg in enumerate(instr.args[fixed:]):
+        back: list[tuple[Optional[str | Gathered], Type]] = []
+        for k, (gather, slot) in enumerate(call_slots(instr.args, instr.gathers, fixed)):
+            if gather is not None:
+                # A gather is passed as the value built of its parts, taken as each would be alone;
+                # what comes back is taken apart and each place part put back.
+                parts = iter(slot)
+                value, returns = self.gathered(gather.ty, gather.shape, parts, k in shared)
+                args.append(value)
+                back.append((returns, gather.ty))
+                continue
+            arg = slot[0]
             if arg.startswith("&*"):
                 pointer = self.sub(arg[2:])
                 ty = self.typed[self.label][arg[2:]]
@@ -423,15 +473,19 @@ class Function:
             else:
                 args.append(self.sub(arg))
         if not back:
-            self.out.append(replace(instr, args=tuple(args), tys=tuple(devalue_type(t) for t in instr.tys)))
+            self.out.append(replace(instr, args=tuple(args), tys=tuple(devalue_type(t) for t in instr.tys), gathers=()))
             return
         result = self.fresh()
-        self.out.append(replace(instr, lhs=(result,), args=tuple(args), tys=tuple(devalue_type(t) for t in instr.tys)))
+        self.out.append(replace(instr, lhs=(result,), args=tuple(args), tys=tuple(devalue_type(t) for t in instr.tys),
+                                gathers=()))
         returned = [self.fresh() for _ in back]
         ret = self.typed[self.label][instr.lhs[0]]
         self.emit("destruct", (result,), Tuple((ret, *(ty for _, ty in back))), lhs=(instr.lhs[0], *returned))
-        for (where, _), value in zip(back, returned):
+        for (where, ty), value in zip(back, returned):
             if where is None:
+                continue
+            if isinstance(where, Gathered):
+                self.scatter(where, value)
                 continue
             if where.startswith("&"):
                 self.put(where, value)

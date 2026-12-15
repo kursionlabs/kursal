@@ -94,6 +94,21 @@ def edge_text(edge: C.Edge) -> str:
     return edge.target + arguments(edge.tys) + "(" + ", ".join(edge.args) + ")"
 
 
+def call_operands(instr: C.Instr, fixed: int, depth: int) -> list[str]:
+    """A call's operands after its `fixed` leading ones, a gather written `gather T {part, ...}`."""
+    out: list[str] = []
+    for gather, parts in C.call_slots(instr.args, instr.gathers, fixed):
+        if gather is None:
+            out.append(parts[0])
+            continue
+        it = iter(parts)
+
+        def nested(shape: C.Shape) -> str:
+            return "{" + ", ".join(next(it) if s is None else nested(s) for s in shape) + "}"
+        out.append("gather " + type_text(gather.ty, depth) + " " + nested(gather.shape))
+    return out
+
+
 def instruction_text(instr: C.Instr, depth: int, omit_unit: bool = False) -> str:
     op, args = instr.op, instr.args
     ty = type_text(instr.ty, depth) if instr.ty is not None else ""
@@ -108,9 +123,9 @@ def instruction_text(instr: C.Instr, depth: int, omit_unit: bool = False) -> str
     elif op in ("call", "fn"):
         rhs = op + " " + args[0] + arguments(instr.tys, depth)
         if op == "call":
-            rhs += "(" + ", ".join(args[1:]) + ")"
+            rhs += "(" + ", ".join(call_operands(instr, 1, depth)) + ")"
     elif op == "trait_call":
-        rhs = args[0] + arguments(instr.tys, depth) + "::" + args[1] + "(" + ", ".join(args[2:]) + ")"
+        rhs = args[0] + arguments(instr.tys, depth) + "::" + args[1] + "(" + ", ".join(call_operands(instr, 2, depth)) + ")"
         rhs = "trait_call " + rhs
     elif op == "foreach":
         assert isinstance(instr.ty, C.Foreach)

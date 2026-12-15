@@ -1855,7 +1855,15 @@ impl Signatures['k] {
                         None => return sig_error(f"parameter {p.name} needs a type".write(&cx, Buffer!::new()).save(&mut cx), node.pos),
                     }
                 },
-                Some(t) => ptypes.push(&mut cx, self.ty(&mut cx, t, scope)?),
+                Some(t) => {
+                    let ty = self.ty(&mut cx, t, scope)?;
+                    // A closure parameter lent `&` or `&mut`: its code takes the environment as a place lent so.
+                    let lent = match t {
+                        Closure(_c) => !p.lend.is_empty(),
+                        _ => false,
+                    };
+                    ptypes.push(&mut cx, if lent { C::lent_closure(&mut cx, ty, p.lend.is(&cx, "&")) } else { ty });
+                },
             };
             let unit = match decl {
                 Some(d) => if d.kind.is(&cx, "extern") && !implicit.is_empty(&cx) {

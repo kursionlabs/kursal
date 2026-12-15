@@ -332,8 +332,7 @@ fn with_cur(&mut c: Cur, f: closure[Env](&mut _: Cur) -> u32) -> u32 { f(&mut c)
 forall Env.
 fn once(f: closure[Env](u32) -> u32, x: u32) -> u32 { f(x) }
 fn adder(base: u32) -> u32 {
-    let add = |x: u32| x + base;
-    add(5u32)
+    once(|x: u32| x + base, 5u32)
 }
 fn main() -> i32 {
     let k = 10u32;
@@ -377,11 +376,11 @@ fn main() -> i32 {
 exposed struct Cur { n: u32 }
 exposed struct Pair { a: u32, b: u32 }
 fn add(amount: u32, &mut c: Cur) -> u32 { c.n = c.n + amount; c.n }
+fn call_with(f: closure(u32, &mut _: Cur) -> u32, &mut c: Cur) -> u32 { f(2, &mut c) }
 fn main() -> i32 {
     let mut c = Cur.{ n: 1 };
     let bias = 4u32;
-    let f = |amount: u32, &mut cur: Cur| -> u32 { add(amount + bias, &mut cur) };
-    let x = f(2, &mut c);
+    let x = call_with(|amount: u32, &mut cur: Cur| -> u32 { add(amount + bias, &mut cur) }, &mut c);
     let p = Pair.{ a: 2, b: 3 };
     let mapped = foreach item of p { (item, bias) };
     let { a, b } = mapped;
@@ -391,18 +390,47 @@ fn main() -> i32 {
 }
 """},
     "capture_order": {"lib.kur": """
+fn apply(f: closure(u32) -> u32, x: u32) -> u32 { f(x) }
 fn main() -> i32 {
     let a = 3u32;
     let b = 7u32;
-    let outer = |x: u32| {
+    let outer = apply(|x: u32| {
         let a = 10u32;
-        let inner = |y: u32| b * 100 + a * 10 + x + y;
-        inner(2) + b
-    };
+        let inner = apply(|y: u32| b * 100 + a * 10 + x + y, 2);
+        inner + b
+    }, a);
     let mapped = foreach item of (1u32, 2u32) { (item, b, a, b) };
     let (left, right) = mapped;
     let (p, q, r, s) = left;
-    (((outer(a) + p + q + r + s) % 251u32) as i32)
+    (((outer + p + q + r + s) % 251u32) as i32)
+}
+"""},
+    "lent_closures": {"lib.kur": """
+exposed struct Tok! { n: u32 }
+fn each(n: u32, &mut f: closure(u32) -> ()) {
+    let mut i = 0u32;
+    while i < n { f(i); i = i + 1; }
+}
+fn total(n: u32, &f: closure(u32) -> u32) -> u32 {
+    let mut i = 0u32;
+    let mut sum = 0u32;
+    while i < n { sum = sum + f(i); i = i + 1; }
+    sum
+}
+fn bump(&mut t: Tok!) { each(2, &mut |i| { t.n = t.n + i + 1; }); }
+fn peek(&t: Tok!) -> u32 { total(3, &|i| t.n * i) }
+fn main() -> i32 {
+    let mut seen = 0u32;
+    let mut t = Tok!.{ n: 1 };
+    let step = 3u32;
+    each(4, &mut |i| {
+        seen = seen + i;
+        each(2, &mut |j| { t.n = t.n + step * j; });
+    });
+    bump(&mut t);
+    let shown = peek(&t);
+    let { n } = t;
+    ((seen + n + shown) as i32)
 }
 """},
     "direct_try": {"lib.kur": """
@@ -463,6 +491,7 @@ CHECKSUMS = {
     "foreach": 79,
     "function_entries": 27,
     "capture_order": 77,
+    "lent_closures": 70,
     "direct_try": 133,
     "unsafe_pointers": 42,
 }

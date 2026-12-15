@@ -93,7 +93,7 @@ and report through their exit status, 0 when every check holds.
 | `premises` | a named premise names trait premises once, with a nested named premise and `Copy` and `Sized` inside, for a function over two runtimes |
 | `format_strings` | `f"..."` strings |
 | `iter_basics`, `iter_combinators`, `iter_custom`, `iter_for_loops`, `iter_collections` | iterators, adapters, custom iterators, `for` loops and collecting |
-| `functions` (with `bad/function_value_at_two_brands.kur`) | function values, indirect calls and closures |
+| `functions` (with `bad/function_value_at_two_brands.kur`) | function values, indirect calls, and closures passed by value and lent |
 | `match_labels`, with `bad/match_unknown_label.kur` | match cases that name a variant by its label alone, `Some(x)` or `None`, looked up in the scrutinee's sum, also a sum with no name |
 | `foreach_map`, with `bad/foreach_of_foreach.kur` | a `foreach` over a value of a `foreach` type, mapping each component once, over a source that is no `foreach` type |
 | `foreach_types`, with `bad/foreach_literal_over_parameter.kur`, `bad/foreach_holds_itself.kur`, `bad/foreach_pointer_over_parameter.kur`, `bad/foreach_pointer_over_leaf.kur`, `bad/foreach_through_pointer_to_sum.kur` | a `foreach` type in every type position: a field over a type parameter, a tuple's, an enum's and an array's component, a pointee, a package body, a type argument, a `foreach`'s source and body, through a pointer to a sum; a value split into its parts in one step; a `foreach` value built at its type |
@@ -128,7 +128,7 @@ Ordinary errors:
 | `non_exhaustive_match.kur` | a `match` leaves out a variant of the enum |
 | `match_unknown_label.kur` | a match case names a label the scrutinee's sum does not have |
 | `lend_a_let.kur` | a `let` binding is lent `&mut`, which only a `let mut` is |
-| `lend_a_capture.kur` | a closure lends a `let mut` it captures, of which it holds a copy |
+| `lend_a_capture.kur` | a closure passed by value lends a `let mut` it captures, of which it holds a copy |
 | `try_on_own_enum.kur` | `?` is applied to an enum of the program's own, which has the variants of `Option` but is not core's |
 | `constructor_call.kur` | a variant is called like a function, `Option::Some(n)`, where it is built with `Option::Some.(n)` |
 | `overlapping_instances.kur` | two instances of one trait apply to the same type |

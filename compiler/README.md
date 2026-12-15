@@ -1148,10 +1148,10 @@ These are the places where Kursal differs from what one might expect.
   a place parameter lent `&`: an arm moves no linear value out of `x` or its payload, binders included,
   and neither assigns `x` nor lends it `&mut` (`'x' is lent shared (&) by the match at 4:5 and cannot
   be moved out of`); `match x` takes the value, and `match &mut x` changes it in place. Two `&` lends of one
-  call may overlap only where they are `Copy`. A closure or `foreach` body holds its own value of what it
-  captures, a copy or the value moved in, so it neither assigns nor lends a captured name, a `let mut`
-  included (`a is captured, and a body cannot lend what it captures; ...`); it takes a place parameter
-  instead. `let mut` binds what `let` binds, and every name it binds may change: `let mut (tag, arena) =
+  call may overlap only where they are `Copy`. A closure passed by value or a `foreach` body holds its own
+  value of what it captures, a copy or the value moved in, so it neither assigns nor lends a captured
+  name, a `let mut` included (`a is captured, and a body cannot lend what it captures; ...`); it takes a
+  place parameter instead, or the closure is lent to the call (below). `let mut` binds what `let` binds, and every name it binds may change: `let mut (tag, arena) =
   ...;`, `let mut { x, ..rest } = p;`, `let mut [a, b] = xs;`, `let mut exists 'k. (tag, arena) =
   Arena!::new(seed);`.
 - **Brands.** `forall 'k.` binds a brand like a type parameter, and a type that holds branded storage
@@ -1297,15 +1297,31 @@ These are the places where Kursal differs from what one might expect.
   domain reads through the domain's context: `f"{line}:{col}: {message}".write(&cx, Buffer!::new())`
   with `message: Str['k]` and `cx: Domain!['k]`. A `{x}` may use `cx` too, since each `format` lends it
   only for its own call.
-- **Closures** `|x| x + 1u32` have types `closure(u32) -> u32` as parameters. A closure captures
-  the locals of its function it mentions, a linear one by moving it in, which makes the closure
-  linear: it is then called once or handed on, as `std::thread::spawn` takes one that owns a `Buffer!`
-  (`examples/thread_sum`). A parameter that is called many times or may go uncalled requires
-  `Copy[Env]`, so what such a closure captures is `Copy`, and one that touches storage takes the
-  context as a place parameter instead: `closure[Env](&mut _: Domain!['k], Type['k]) -> Type['k]`,
-  written `|&mut cx, child: Type['k]| zonk(&mut cx, child)` and called `transform(&mut cx, ty)`. Plain function values
+- **Closures** `|x| x + 1u32` have types `closure(u32) -> u32` as parameters. A closure that
+  captures is written where it is passed, as a call argument: it is never bound, stored or returned
+  (`let f = |x| x + n;` is an error), while one that captures nothing is a value like any other. A
+  closure passed by value captures the locals of its function it mentions, a linear one by moving it
+  in, which makes the closure linear: it is then called once or handed on, as `std::thread::spawn`
+  takes one that owns a `Buffer!` (`examples/thread_sum`). A by-value parameter that is called many
+  times or may go uncalled requires `Copy[Env]`, so what such a closure captures is `Copy`, and one that
+  touches storage takes the context as a place parameter instead: `closure[Env](&mut _: Domain!['k],
+  Type['k]) -> Type['k]`, written `|&mut cx, child: Type['k]| zonk(&mut cx, child)` and called
+  `transform(&mut cx, ty)`. Plain function values
   have types `fn(u32) -> u32`, and a closure parameter does not take one: a comparator is passed
   as a closure that calls it, `items.sort_by(&mut cx, |&cx, a, b| by_name(&cx, a, b))`; a comparator or predicate only reads, so it is lent the context shared (`&_: C`).
+- **Lent closures.** A closure written `&mut |i| { total = total + i; }` or `&|i| i * k` is lent to
+  the call, to a parameter `&mut f: closure(u32) -> ()` or `&f: closure(u32) -> u32`, which calls it
+  `f(i)` any number of times and needs no `Copy[Env]`. The closure lends what it captures to the call
+  and gets it back after it: lent `&mut`, its body may assign and lend `&mut` what it captures, each
+  such capture a `let mut` or an `&mut` place parameter, and a linear capture is lent `&mut` even when
+  only read; lent `&`, it only reads them. A `Copy` capture its body only reads goes in as a copy. In
+  KURS the argument gathers them, `(gather T part...)`: the parts are the captured places and the copies,
+  lent together as one place of the closure type `T`, each checked as if lent alone; the closure's code
+  takes its environment as a place (`(fn ((&mut (tuple ...)) u32) (tuple))`), and a call of `f` lends
+  `&f.env` and calls the code read from `f.code`. The C backend builds each gather in a temporary and,
+  for one lent `&mut`, copies its places back after the call. A function that only calls its lent
+  closure reads the code once, at entry, as lowering arranges in KURS (`hoisted_code`): a call through
+  the environment could otherwise, as far as C knows, change it.
 - **Modules.** Each `.kur` file is a module named by its path; `use package::name` imports one, and
   `lib.kur` lists them. `use package::syntax::ast as S;` then `S::Expr`. A directory is a module whose
   `lib.kur` lists its children, as `compiler/lib.kur` lists the phases.
