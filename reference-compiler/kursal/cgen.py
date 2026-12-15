@@ -211,6 +211,7 @@ class Backend:
         # place); a parameter of a zero-size type has the C type `void` and no name, and is not written
         self.heads: dict[str, tuple[str, bool, list[tuple[str, str, str]]]] = {}  # (C type, C name, lend mode)
         self.inline: dict[str, str] = {}  # the symbols of `#[inline(...)]` functions, and each one's word
+        self.loops: dict[str, bool] = {}     # whether each function has a loop (`has_loop`)
         self.looping: set[str] = set()     # functions whose tail call to themselves moves a place parameter
         self.adapters: dict[str, Optional[tuple[Adapter, Fun]]] = {}  # lend adapters by name (`adapter`)
         # symbol -> for each of its parameters, whether it takes an aggregate by pointer (`by_ref`)
@@ -1704,11 +1705,31 @@ class Backend:
         if target != value:
             self.line(f"{indent}{target} = {value};")
 
+    def has_loop(self) -> bool:
+        """Whether the current function has a loop: an edge to a block no later in reverse postorder."""
+        if self.symbol not in self.loops:
+            order = self.plan.reverse_postorder()
+            rank = {block.label: i for i, block in enumerate(order)}
+            self.loops[self.symbol] = any(edge.target in rank and rank[edge.target] <= rank[label]
+                                          for label in rank for edge, _ in self.plan.outgoing[label])
+        return self.loops[self.symbol]
+
     def give_back(self, name: Optional[str], value: str, indent: str) -> None:
         """Returns the value `value` (of the SSA value `name`, if known): each element written through an
         out pointer is assigned to its pointee, unless it is there already, and the rest returned."""
         outs = self.out_params.get(self.symbol)
         if not outs:
+            # A struct or tuple variable a function with a loop returns is returned a member at a time.
+            # Returned whole, clang makes the variable the caller's result slot, and each turn of the
+            # loop that updates it then stores it there, since a store through any byte pointer may
+            # change the slot (`Buffer!::write_byte`). Copied out, it stays in registers until the
+            # return. Without a loop that fold saves a copy, and a member-wise return there makes
+            # callers that copy the result whole load it straight after the narrower stores.
+            shape = self.shape(self.ret_type)
+            if isinstance(shape, (Struct, Tuple)) and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", value) and self.has_loop():
+                parts = [f".{m} = {value}.{m}" for m, t in self.members(shape) if not self.erased(t)]
+                self.line(f"{indent}return ({self.ctype(self.ret_type)}){{ {', '.join(parts)} }};")
+                return
             self.line(f"{indent}return {value};")
             return
         ks = self.outs[self.symbol]
