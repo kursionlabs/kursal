@@ -8,6 +8,7 @@ from kursal.cgen import emit_c
 from kursal.infer import InferError
 from kursal.check import check_program
 from kursal.lower import lower
+from kursal.placeflow import OwnershipError
 from kursal.resolve import resolve
 from kursal.sexpr import KursError
 from kursal.sigs import signatures
@@ -29,44 +30,59 @@ class ClosureBoundaryTests(unittest.TestCase):
             self.assertEqual(compile_and_run(path, directory / "program"), expected)
             return program
 
+    APPLY = "fn apply(f: closure(u32) -> u32, x: u32) -> u32 { f(x) }\n"
+
     def test_capture_is_snapshot(self):
-        self.run_source('''fn main() -> i32 {
+        # The closure is built, holding a copy of n, before the next argument assigns n.
+        self.run_source(self.APPLY + '''fn main() -> i32 {
             let mut n = 3u32;
-            let f = |x: u32| n + x;
-            n = 10;
-            (f(2) as i32)
+            (apply(|x: u32| n + x, { n = 10; 2 }) as i32)
         }''', 5)
 
     def test_a_closure_neither_assigns_nor_lends_what_it_captures(self):
         # The closure holds a copy, so a change would reach the copy alone.
-        with self.assertRaisesRegex(InferError, "3:32: n is captured, and a body cannot assign what it captures; "
-                                                "assign it outside, or give a closure a place parameter for it$"):
-            self.run_source('''fn main() -> i32 {
+        with self.assertRaisesRegex(InferError, "4:32: n is captured, and a body cannot assign what it captures; "
+                                                "assign it outside, lend the closure to the call, or give a "
+                                                "closure a place parameter for it$"):
+            self.run_source(self.APPLY + '''fn main() -> i32 {
             let mut n = 3u32;
-            let f = |x: u32| { n = n + x; n };
-            ((f(2) + n) as i32)
+            ((apply(|x: u32| { n = n + x; n }, 2) + n) as i32)
         }''', 0)
 
+    def test_a_capturing_closure_is_written_where_it_is_passed(self):
+        for bound in ("let f = |x: u32| x + n;", "let f = &|x: u32| x + n;"):
+            with self.subTest(bound=bound), self.assertRaises(InferError):
+                self.run_source(f'''fn main() -> i32 {{
+                let n = 3u32;
+                {bound}
+                0
+            }}''', 0)
+        self.run_source(self.APPLY + '''fn main() -> i32 {
+            let f = |x: u32| x + 1u32;
+            (apply(f, 4) as i32)
+        }''', 5)
+
     def test_nested_capture_preserves_binding_identity(self):
-        self.run_source('''fn main() -> i32 {
+        self.run_source(self.APPLY + '''fn main() -> i32 {
             let n = 3u32;
-            let outer = |x: u32| {
-                let inner = |y: u32| n + x + y;
+            (apply(|x: u32| {
+                let inner = apply(|y: u32| n + x + y, 2);
                 let n = 100u32;
-                inner(2) + n
-            };
-            (outer(4) as i32)
+                inner + n
+            }, 4) as i32)
         }''', 109)
 
     def test_linear_environment_consumed_once(self):
         prefix = '''exposed struct Token! { n: u32 }
         fn main() -> i32 {
             let token = Token!.{ n: 7u32 };
-            let once = |x: u32| { let { n } = token; n + x };
         '''
-        self.run_source(prefix + '(once(2) as i32) }', 9)
-        with self.assertRaises(KursError):
-            self.run_source(prefix + 'let a = once(2); ((a + once(3)) as i32) }', 19)
+        self.run_source(self.APPLY + prefix + '(apply(|x: u32| { let { n } = token; n + x }, 2) as i32) }', 9)
+        # A closure passed by value is called once: `twice` calls it a second time after the first
+        # consumed it.
+        with self.assertRaisesRegex(OwnershipError, "value 'f' has been moved"):
+            self.run_source('fn twice(f: closure(u32) -> u32) -> u32 { let a = f(2); a + f(3) }\n' + prefix +
+                            '(twice(|x: u32| { let { n } = token; n + x }) as i32) }', 19)
 
     def test_lifted_place_parameter_follows_environment(self):
         program = self.run_source('''
@@ -74,8 +90,7 @@ class ClosureBoundaryTests(unittest.TestCase):
         fn main() -> i32 {
             let increment = 4u32;
             let mut n = 3u32;
-            let f = |&mut x: u32| { x = x + increment; x };
-            let result = invoke(f, &mut n);
+            let result = invoke(|&mut x: u32| { x = x + increment; x }, &mut n);
             ((result + n) as i32)
         }''', 14)
         lifted = [f for name, f in program.funs.items() if '#closure' in name]
@@ -83,9 +98,8 @@ class ClosureBoundaryTests(unittest.TestCase):
         self.assertEqual(lifted[0].places, frozenset({1}))
 
     def test_enclosing_generic_brand_is_lifted(self):
-        self.run_source('''forall 'a. fn use_brand(w: core::cap::Brand['a]) -> u32 {
-            let f = |n: u32| { let witness = w; n + 1u32 };
-            f(4)
+        self.run_source(self.APPLY + '''forall 'a. fn use_brand(w: core::cap::Brand['a]) -> u32 {
+            apply(|n: u32| { let witness = w; n + 1u32 }, 4)
         }
         fn main() -> i32 {
             let exists 'a. witness = core::cap::fresh();
@@ -94,10 +108,9 @@ class ClosureBoundaryTests(unittest.TestCase):
 
     def test_block_local_brand_capture_is_rejected(self):
         with self.assertRaisesRegex(KursError, 'block-local brand'):
-            self.run_source('''fn main() -> i32 {
+            self.run_source(self.APPLY + '''fn main() -> i32 {
                 let exists 'a. witness = core::cap::fresh();
-                let f = |n: u32| { let w = witness; n };
-                (f(4) as i32)
+                (apply(|n: u32| { let w = witness; n }, 4) as i32)
             }''', 4)
 
     def test_type_only_outer_brand_in_closure_is_rejected_upstream(self):

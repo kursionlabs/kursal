@@ -30,7 +30,7 @@ from typing import Optional
 
 from .core import (ATOMIC_OPS, BIT_COUNTS, FLOAT_OPS, FLOATS, INTEGERS, POINTER_SIZED, UNIT, WIDTHS, Array, Brand, Obligation, Ownership, Enum, Exists, Fn,
                    Foreach, Jmp, Jnz, Named, Never, NonNull, Param, Prim, Ptr, Ret, Skolem, Struct, Switch,
-                   Tuple, Unreachable, Type, Program, Fun, Const, Data, Instr, Edge, ModuleId, Terminator, overlap, root_of)
+                   Tuple, Unreachable, Type, Program, Fun, Const, Data, Instr, Edge, ModuleId, Terminator, Shape, call_slots, overlap, root_of)
 from .check import Checker
 from .copies import propagate_copies
 from .sexpr import Form, KursError, List, Str
@@ -1372,21 +1372,70 @@ class Backend:
         if callee.startswith("%"):
             fn = self.erase(self.type_of(callee))
             assert isinstance(fn, Fn)
-            self.emit_call(instr, self.value_name(callee), fn.ret, {}, instr.args[1:])
+            args, back = self.gathered(instr, 1, fn.shared)
+            self.emit_call(instr, self.value_name(callee), fn.ret, {}, args)
         elif callee in self.program.externs:
             ext = self.program.externs[callee]
-            self.emit_call(instr, callee, ext.ret, {}, instr.args[1:])
+            args, back = self.gathered(instr, 1, frozenset())
+            self.emit_call(instr, callee, ext.ret, {}, args)
         else:
             fun = self.program.funs[callee]
             sub = {p.name: substitute_type(t) for p, t in zip(fun.params, instr.tys)}
             symbol = self.request(fun, sub)
-            self.emit_call(instr, symbol, fun.ret, sub, instr.args[1:], self.by_ref[symbol], self.outs[symbol])
+            args, back = self.gathered(instr, 1, fun.shared)
+            self.emit_call(instr, symbol, fun.ret, sub, args, self.by_ref[symbol], self.outs[symbol])
+        for line in back:
+            self.line(line)
 
     def trait_call(self, instr: Instr) -> None:
         a = instr.args
         fun, sub = self.resolve_trait(a[0], a[1], tuple(self.substitute_type(t) for t in instr.tys))
         symbol = self.request(fun, sub)
-        self.emit_call(instr, symbol, fun.ret, sub, a[2:], self.by_ref[symbol], self.outs[symbol])
+        args, back = self.gathered(instr, 2, fun.shared)
+        self.emit_call(instr, symbol, fun.ret, sub, args, self.by_ref[symbol], self.outs[symbol])
+        for line in back:
+            self.line(line)
+
+    def gathered(self, instr: Instr, fixed: int, shared: frozenset[int]) -> tuple[tuple[str, ...], list[str]]:
+        """A call's arguments after its `fixed` leading ones, each gather as a C temporary filled from its
+        parts and lent in their stead; and the lines after the call that copy the parts of a gather lent
+        exclusively back to their places."""
+        if not instr.gathers:
+            return instr.args[fixed:], []
+        args: list[str] = []
+        back: list[str] = []
+        for k, (gather, parts) in enumerate(call_slots(instr.args, instr.gathers, fixed)):
+            if gather is None:
+                args.extend(parts)
+                continue
+            ty = self.substitute_type(gather.ty)
+            temp = allocate(f"gather_{self.scratch}", self.taken)
+            self.scratch += 1
+            root = f"&@{temp}"
+            self.roots[root], self.place_c[root] = ty, temp
+            args.append(root)
+            if self.erased(ty):
+                continue
+            self.temps.append(f"{self.ctype(ty)} {temp};")
+            it = iter(parts)
+
+            def fill(expr: str, t: Type, shape: Shape) -> None:
+                for (member, mt), sub in zip(self.members(self.shape(t)), shape):
+                    if sub is not None:
+                        fill(f"{expr}.{member}", mt, sub)
+                        continue
+                    part = next(it)
+                    if self.erased(mt):
+                        continue
+                    if part.startswith("&"):
+                        source = self.place(part)[0]
+                        self.line(f"{expr}.{member} = {source};")
+                        if k not in shared:
+                            back.append(f"{source} = {expr}.{member};")
+                    else:
+                        self.line(f"{expr}.{member} = {self.value_name(part)};")
+            fill(temp, ty, gather.shape)
+        return tuple(args), back
 
     def lend_in_place(self, instr: Instr, paths: tuple[str, ...]) -> None:
         """A lend adapter's call (`Plan.residences`) as its own call, lending the callee the places

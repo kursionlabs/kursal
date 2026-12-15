@@ -137,6 +137,12 @@ class ClosureCall:
 
 
 @dataclass
+class LentClosureCall:
+    """A call of a closure place whose code takes its environment as a place lent in `mode`."""
+    mode: str
+
+
+@dataclass
 class VariantCall:
     variant: str
 
@@ -171,7 +177,7 @@ class FStringWrite:
 
 
 type Callee = (
-    FnCall | TraitCall | ValueCall | ClosureCall | VariantCall | TupleCall
+    FnCall | TraitCall | ValueCall | ClosureCall | LentClosureCall | VariantCall | TupleCall
     | BuiltinCall | TypedBuiltinCall | PointerCall | FStringWrite
 )
 
@@ -211,6 +217,8 @@ class Capture:
 class Frame:
     """A closure or foreach body being walked: the outer locals it captures, in first-use order."""
     locals: list[tuple[str, Local, Optional[Position]]] = field(default_factory=list)   # (name, Local, first use)
+    lent: str = ""          # "&" or "&mut": a closure lent to a call, whose captures are places of its environment
+    changed: set[int] = field(default_factory=set)     # the captures its body assigns or lends `&mut`
 
 
 # -------------------------------------------------------------- inference --
@@ -1131,7 +1139,7 @@ class Infer:
             fail(f"variant {name} does not carry {counted(len(binders), 'value')}", pos)
         case.binder_ids = [None if b == "_" else self.bind(b, t, mutable=exclusive).id for b, t in zip(binders, types)]
 
-    def expr_closure(self, expr: S.Closure) -> C.Type:
+    def expr_closure(self, expr: S.Closure, lent: str = "") -> C.Type:
         params = [self.type(t) if t is not None else Meta() for _, _, t in expr.params]
         self.unwritten += [(ty, f"type of closure parameter {name}", expr.pos) for (_, name, t), ty in zip(expr.params, params) if t is None]
         ret = self.type(expr.ret) if expr.ret is not None else Meta()
@@ -1139,7 +1147,7 @@ class Infer:
             self.unwritten.append((ret, "return type of the closure", expr.pos))
         places = frozenset(k + 1 for k, (lend, _, _) in enumerate(expr.params) if lend)
         shared = frozenset(k + 1 for k, (lend, _, _) in enumerate(expr.params) if lend == "&")
-        frame = Frame()
+        frame = Frame(lent=lent)
         self.frames.append(frame)
         self.scopes.append(Level())
         expr.param_ids = [self.bind(name, ty, mutable=lend == "&mut", shared=lend == "&").id
@@ -1152,8 +1160,31 @@ class Infer:
         self.scopes.pop()
         self.frames.pop()
         expr.captures = tuple(Capture(name, local.id) for name, local, _ in frame.locals)
+        if frame.locals and not lent and not expr.argument:
+            fail("a closure that captures is written where it is passed, as a call argument; "
+                 "it cannot be bound, stored or returned", expr.pos)
+        expr.lent_mode, expr.changed = lent, frozenset(frame.changed)
+        if lent == "&mut":
+            # Every capture is lent `&mut` with the environment, but a Copy one the body only reads: that
+            # one goes in as a copy.
+            for name, local, pos in frame.locals:
+                if local.id not in frame.changed and not local.mutable:
+                    self.mutable_capture(name, local, pos)
         env = C.Tuple(tuple(l.type for _, l, _ in frame.locals))
-        return C.Struct((("env", env), ("code", C.Fn((env, *params), ret, places=places, shared=shared))))
+        closure = C.Struct((("env", env), ("code", C.Fn((env, *params), ret, places=places, shared=shared))))
+        return C.lent_closure(closure, lent) if lent else closure
+
+    def mutable_capture(self, name: str, local: Local, pos: Optional[Position]) -> None:
+        """A capture of a closure lent `&mut` that is not Copy is lent `&mut` with the environment, so it
+        is rooted at a `let mut` or an `&mut` place parameter."""
+        def known() -> None:
+            if not self.types.is_copy(zonk(local.type), self.kinds):
+                if local.shared:
+                    fail(f"{name} is lent shared (&) and cannot be captured by a closure lent &mut, which lends "
+                         "what it captures &mut; lend the closure &, or pass it a place parameter", pos)
+                fail(f"{name} is captured by a closure lent &mut, which lends it &mut; a place lent &mut must be "
+                     "a `let mut`", pos)
+        self.wait(lambda: ground(local.type), known, pos)
 
     def expr_pack(self, expr: S.Pack) -> C.Type:
         names = tuple(b[1:] for b in expr.brands)
@@ -1333,9 +1364,7 @@ class Infer:
                     fail(f"{name} is not mutable; a place lent &mut must be a `let mut`" if lend
                          else f"{name} is not mutable", expr.pos)
                 if (assign or lend) and local.depth != len(self.frames) - 1:
-                    verb = "lend" if lend else "assign"
-                    fail(f"{name} is captured, and a body cannot {verb} what it captures; {verb} it outside, or give a "
-                         "closure a place parameter for it", expr.pos)
+                    self.captured_place(name, local, "assign" if assign else "lend", lend, expr.pos)
                 expr.binder = local.id
                 if lend or projected:
                     self.required_places.add(local.id)
@@ -1363,6 +1392,23 @@ class Infer:
                 fail(f"{self.shown(zonk(owner))} has no component {expr.name if isinstance(expr, S.Field) else expr.index}", expr.pos)
         self.later(owner, component, expr.pos)
         return self.record(expr, result)
+
+    def captured_place(self, name: str, local: Local, verb: str, lend: str, pos: Optional[Position]) -> None:
+        """A body assigns or lends `local`, bound outside it. Only a closure lent to a call may: what it
+        captures are places of its environment, which it may lend shared, and assign or lend `&mut` when
+        it is lent `&mut` itself. Each such closure records that it changes the capture."""
+        frames = self.frames[local.depth + 1:]
+        if not all(f.lent for f in frames):
+            fail(f"{name} is captured, and a body cannot {verb} what it captures; {verb} it outside, lend the "
+                 "closure to the call, or give a closure a place parameter for it", pos)
+        if verb == "assign" or lend == "&mut":
+            if any(f.lent != "&mut" for f in frames):
+                what = "assign" if verb == "assign" else "lend &mut"
+                fail(f"{name} is captured by a closure lent shared (&), which cannot {what} it; lend the closure "
+                     "&mut", pos)
+            self.required_places.add(local.id)
+            for f in frames:
+                f.changed.add(local.id)
 
     def is_place(self, expr: S.Expr) -> bool:
         return isinstance(expr, S.Path) and expr.ref is not None and expr.ref[0] == "local" or \
@@ -1405,7 +1451,19 @@ class Infer:
         return self.call_value(expr)
 
     def call_value(self, expr: S.Call) -> C.Type:
-        """A call of a value: a closure `{env, code}`, or a function pointer."""
+        """A call of a value: a closure `{env, code}`, or a function pointer; or of a closure place whose code
+        takes its environment as a place, which the call lends."""
+        if self.is_place(expr.callee):
+            s = zonk(self.place_type(expr.callee))
+            code = dict(s.fields).get("code") if isinstance(s, C.Struct) else None
+            if isinstance(code, C.Fn) and 0 in code.places:
+                mode = "&" if 0 in code.shared else "&mut"
+                self.place_type(expr.callee, lend=mode)
+                expr.call = LentClosureCall(mode)
+                got = self.operands(expr.args)
+                self.bind_operands(expr, got, list(code.params[1:]), {k - 1 for k in code.places if k},
+                                   {k - 1 for k in code.shared if k})
+                return code.ret
         callee, got, result = self.expr(expr.callee), self.operands(expr.args), Meta()
 
         def known() -> None:
@@ -1443,6 +1501,10 @@ class Infer:
 
     def operand(self, arg: S.Expr) -> Operand:
         match arg:
+            case S.Unary(op="&" | "&mut", operand=S.Closure() as closure):
+                return self.record(arg, self.record(closure, self.expr_closure(closure, lent=arg.op))), arg.op
+            case S.Closure():
+                arg.argument = True
             case S.Unary(op="unsafe", operand=S.Unary(op="&" | "&mut", operand=target) as lend) if not isinstance(target, S.Call):
                 operand_ty, lends_place = self.operand(lend)
                 return self.record(arg, operand_ty), lends_place

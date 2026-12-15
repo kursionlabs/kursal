@@ -763,6 +763,9 @@ class Signatures:
                 ptypes.append(self.type(decl.impl.type, scope))
             else:
                 ptypes.append(self.type(p.type, scope))
+                if p.lend and isinstance(p.type, S.TClosure):
+                    # A closure parameter lent `&` or `&mut`: its code takes the environment as a place lent so.
+                    ptypes[-1] = C.lent_closure(ptypes[-1], p.lend)
             if scope.implicit and isinstance(node, S.Extern):
                 fail(f"a closure parameter of extern {node.name} needs [Env]", p.pos)
             pnames.append(p.name)

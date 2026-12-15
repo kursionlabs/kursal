@@ -615,11 +615,15 @@ module.exports = grammar({
 
     // `&x` and `&mut x` lend a place, `&x.m()` the receiver of the innermost method call, and `&"text"` or
     // `&(f(x))` a temporary holding a value; the compiler tells them apart, as the reference parser leaves
-    // it to inference. `unsafe e` authorizes one unsafe operation.
-    unary_expression: $ => prec(PREC.unary, seq(
-      field('operator', choice('-', '!', '*', $.lend, 'unsafe')),
-      field('operand', $._operator_expression),
-    )),
+    // it to inference. `&|x| e` and `&mut |x| e` lend a closure to the call it is an argument of.
+    // `unsafe e` authorizes one unsafe operation.
+    unary_expression: $ => choice(
+      prec(PREC.unary, seq(
+        field('operator', choice('-', '!', '*', $.lend, 'unsafe')),
+        field('operand', $._operator_expression),
+      )),
+      prec(PREC.closure, seq(field('operator', $.lend), field('operand', $.closure_expression))),
+    ),
 
     _postfix_expression: $ => choice(
       $.field_expression,

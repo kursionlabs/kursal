@@ -30,7 +30,8 @@ class GenericOwnershipTests(unittest.TestCase):
         self.reject('forall T. fn bad(pair: (T, T)) -> T { let (a, b) = pair; a }', 'not consumed')
 
     def test_unused_generic_value_inside_lifted_closure(self):
-        self.reject('forall T. fn bad(x: T) -> () { let f = || { let y = x; () }; f() }', 'not consumed')
+        self.reject('fn run(f: closure() -> ()) { f() }\n'
+                    'forall T. fn bad(x: T) -> () { run(|| { let y = x; () }) }', 'not consumed')
 
     def test_generic_identity_and_copy_discard_remain_valid(self):
         self.run_source('''forall T. fn identity(x: T) -> T { x }

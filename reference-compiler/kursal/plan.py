@@ -885,8 +885,8 @@ class Plan:
         if not block.instrs:
             return None
         call = block.instrs[-1]
-        if call.op not in ("call", "trait_call") or len(call.lhs) != 1:
-            return None
+        if call.op not in ("call", "trait_call") or len(call.lhs) != 1 or call.gathers:
+            return None   # a gather's exclusive parts are copied back after the call
         term = block.term
         if isinstance(term, Ret):
             returned = term.value

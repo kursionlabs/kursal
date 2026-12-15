@@ -35,7 +35,7 @@ module.exports = grammar({
       'type', 'struct', 'enum', 'fn', 'unsafe', 'extern', 'data', 'trait', 'instance',
       'forall', 'where', 'exists', 'foreach', 'of', 'using', 'as',
       'locals', 'entry', 'block', 'state', 'empty', 'known', 'open',
-      'return', 'jump', 'branch', 'switch', 'unreachable',
+      'return', 'jump', 'branch', 'switch', 'unreachable', 'gather',
     ),
 
     instruction: _ => choice(

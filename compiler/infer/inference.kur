@@ -100,6 +100,8 @@ exposed enum Callee {
     // a function value
     Value,
     Closure,
+    // a closure place whose code takes its environment as a place lent "&" or "&mut"
+    LentClosure(Str['k]),
     Variant(Str['k]),
     Tuple,
     Builtin(Str['k]),
@@ -176,6 +178,10 @@ exposed struct Results {
     param_ids: ArenaMap[u32, ArenaVec[u32, 'k], 'k],
     // closures and foreach bodies
     captures: ArenaMap[u32, ArenaVec[Capture['k], 'k], 'k],
+    // closures lent to the call they are an argument of: "&" or "&mut", and the captures their bodies
+    // assign or lend `&mut`
+    closure_lent: ArenaMap[u32, Str['k], 'k],
+    changed: ArenaMap[u32, ArenaSet[u32, 'k], 'k],
     // packs
     witnesses: ArenaMap[u32, ArenaVec[Type['k], 'k], 'k],
     // `?`: option or result
@@ -199,7 +205,7 @@ fn new_results(&mut cx: Domain!['k], count: usize) -> Results['k] {
         types: NodeTable::new(&mut cx, count), binders: NodeTable::new(&mut cx, count), required_places: ArenaSet::new(&mut cx),
         folded: ArenaMap::new(&mut cx), calls: ArenaMap::new(&mut cx),
         field_ids: ArenaMap::new(&mut cx), spread_ids: ArenaMap::new(&mut cx), case_binders: ArenaMap::new(&mut cx), case_labels: ArenaMap::new(&mut cx), lent: ArenaMap::new(&mut cx),
-        param_ids: ArenaMap::new(&mut cx), captures: ArenaMap::new(&mut cx), witnesses: ArenaMap::new(&mut cx), try_kinds: ArenaMap::new(&mut cx),
+        param_ids: ArenaMap::new(&mut cx), captures: ArenaMap::new(&mut cx), closure_lent: ArenaMap::new(&mut cx), changed: ArenaMap::new(&mut cx), witnesses: ArenaMap::new(&mut cx), try_kinds: ArenaMap::new(&mut cx),
         opened: ArenaMap::new(&mut cx), options: ArenaMap::new(&mut cx), next_calls: ArenaMap::new(&mut cx), rest_ids: ArenaMap::new(&mut cx),
         static_parts: ArenaSet::new(&mut cx), temporaries: ArenaSet::new(&mut cx),
     }
@@ -246,11 +252,20 @@ forall 'k.
 exposed struct Frame {
     // (name, local, first use)
     locals: ArenaVec[(Str['k], Local['k], Pos), 'k],
+    // "&" or "&mut": a closure lent to a call, whose captures are places of its environment
+    lent: Str['k],
+    // the captures its body assigns or lends `&mut`
+    changed: ArenaSet[u32, 'k],
 }
 
 forall 'k.
 fn new_frame(&mut cx: Domain!['k]) -> Frame['k] {
-    Frame.{ locals: ArenaVec::new(&mut cx) }
+    lent_frame(&mut cx, Str::from_static(&cx, ""))
+}
+
+forall 'k.
+fn lent_frame(&mut cx: Domain!['k], lent: Str['k]) -> Frame['k] {
+    Frame.{ locals: ArenaVec::new(&mut cx), lent, changed: ArenaSet::new(&mut cx) }
 }
 
 // ------------------------------------------------------------- the solver --
@@ -359,6 +374,8 @@ enum LendKind {
 forall 'k.
 exposed enum Action {
     Copy(Type['k]),
+    // a capture of a closure lent `&mut`, its name, and whether it is a place parameter lent `&`
+    MutableCapture(Str['k], Type['k], bool),
     // a temporary lent shared, `&(e)`, holds a Copy value
     CopyTemporary(Type['k]),
     Discharge(Str['k], ArenaVec[Type['k], 'k], usize),
@@ -796,7 +813,7 @@ impl Infer['k] {
             inf, home, params: sig.params, kinds, assumptions, waiting: ArenaVec::new(&mut cx), defaults: ArenaVec::new(&mut cx), annotations: ArenaVec::new(&mut cx), calls_to_finish: ArenaVec::new(&mut cx), loops_to_finish: ArenaVec::new(&mut cx),
             literals: ArenaVec::new(&mut cx), foreaches: ArenaMap::new(&mut cx), open_binders: ref_in(&mut cx, List::empty()),
             binder_checks: ArenaVec::new(&mut cx), capture_checks: ArenaVec::new(&mut cx), instantiations: ArenaVec::new(&mut cx), unwritten: ArenaVec::new(&mut cx), solving: ref_in(&mut cx, false), returns: ArenaVec::one(&mut cx, sig.ret), loops: ArenaVec::one(&mut cx, 0u32),
-            scopes: ref_in(&mut cx, List::empty().cons(&mut cx, level)), frames: ArenaVec::one(&mut cx, new_frame(&mut cx)), allowed: ref_in(&mut cx, Option::None),
+            scopes: ref_in(&mut cx, List::empty().cons(&mut cx, level)), frames: ArenaVec::one(&mut cx, new_frame(&mut cx)), allowed: ref_in(&mut cx, Option::None), arguments: ArenaSet::new(&mut cx),
         };
         let ids: ArenaVec[u32, 'k] = ArenaVec::new(&mut cx);
         i = 0usize;
@@ -1036,6 +1053,8 @@ exposed struct Body {
     frames: ArenaVec[Frame['k], 'k],
     // the brands a type recorded here may mention, until a scope opens or closes some
     allowed: Ref[Option[ArenaSet[Str['k], 'k]], 'k],
+    // closures written as call arguments: a closure that captures is written nowhere else
+    arguments: ArenaSet[u32, 'k],
 }
 
 forall 'k.
@@ -1275,6 +1294,12 @@ impl Body['k] {
         match action {
             Copy(ty) => if !self.inf.copy(&cx).types.is_copy(&mut cx, zonk(&mut cx, ty), self.kinds) {
                 self.fails(&cx, "type argument must satisfy Copy", pos);
+            },
+            MutableCapture(name, ty, shared) => if !self.inf.copy(&cx).types.is_copy(&mut cx, zonk(&mut cx, ty), self.kinds) {
+                if shared {
+                    self.fail(&cx, f"{name} is lent shared (&) and cannot be captured by a closure lent &mut, which lends what it captures &mut; lend the closure &, or pass it a place parameter".write(&cx, Buffer!::new()), pos);
+                }
+                self.fail(&cx, f"{name} is captured by a closure lent &mut, which lends it &mut; a place lent &mut must be a `let mut`".write(&cx, Buffer!::new()), pos);
             },
             CopyTemporary(ty) => if !self.inf.copy(&cx).types.is_copy(&mut cx, zonk(&mut cx, ty), self.kinds) {
                 self.fails(&cx, "a temporary lent shared must be Copy; bind the value and lend the place", pos);
@@ -2105,7 +2130,7 @@ impl Body['k] {
                 Type::Never
             },
             Match(m) => self.expr_match(&mut cx, m),
-            Closure(c) => self.expr_closure(&mut cx, c),
+            Closure(c) => self.expr_closure(&mut cx, c, Str::from_static(&cx, "")),
             Pack(p) => self.expr_pack(&mut cx, p),
             Foreach(f) => self.expr_foreach(&mut cx, f),
             Cast(c) => {
@@ -2911,7 +2936,7 @@ impl Body['k] {
         out
     }
 
-    fn expr_closure(self, &mut cx: Domain!['k], c: S::Closure['k]) -> Type['k] {
+    fn expr_closure(self, &mut cx: Domain!['k], c: S::Closure['k], lent: Str['k]) -> Type['k] {
         let params: ArenaVec[Type['k], 'k] = ArenaVec::new(&mut cx);
         let places: ArenaVec[usize, 'k] = ArenaVec::new(&mut cx);
         let shared: ArenaVec[usize, 'k] = ArenaVec::new(&mut cx);
@@ -2941,7 +2966,7 @@ impl Body['k] {
                 meta
             },
         };
-        let frame = new_frame(&mut cx);
+        let frame = lent_frame(&mut cx, lent);
         self.frames.push(&mut cx, frame);
         self.enter(&mut cx);
         let ids: ArenaVec[u32, 'k] = ArenaVec::new(&mut cx);
@@ -2960,6 +2985,25 @@ impl Body['k] {
         self.leave(&mut cx);
         let unit = self.frames.pop(&mut cx);
         self.results(&cx).captures.insert(&mut cx, c.id, self.captures(&mut cx, frame));
+        if !frame.locals.is_empty(&cx) && lent.is_empty() && !self.arguments.contains(&cx, c.id) {
+            self.fails(&cx, "a closure that captures is written where it is passed, as a call argument; it cannot be bound, stored or returned", c.pos);
+        }
+        if !lent.is_empty() {
+            self.results(&cx).closure_lent.insert(&mut cx, c.id, lent);
+            self.results(&cx).changed.insert(&mut cx, c.id, frame.changed);
+        }
+        if lent.is(&cx, "&mut") {
+            // Every capture is lent `&mut` with the environment, but a Copy one the body only reads: that
+            // one goes in as a copy.
+            i = 0usize;
+            while i < frame.locals.len(&cx) {
+                let (name, local, at) = frame.locals.at(&cx, i);
+                if !frame.changed.contains(&cx, local.id) && !local.mutable {
+                    self.wait(&mut cx, Ready::Ground.(ArenaVec::one(&mut cx, local.ty), 1usize), Action::MutableCapture.(name, local.ty, local.shared), at);
+                }
+                i = i + 1usize;
+            }
+        }
         let env_types: ArenaVec[Type['k], 'k] = ArenaVec::new(&mut cx);
         i = 0usize;
         while i < frame.locals.len(&cx) {
@@ -2971,7 +3015,39 @@ impl Body['k] {
         let code_params = ArenaVec::one(&mut cx, env);
         code_params.append(&mut cx, params);
         let code = C::fn_type(&mut cx, code_params, ret, false, places, shared);
-        Type::Struct.(ArenaVec::two(&mut cx, Member.{ name: Str::from_static(&cx, "env"), ty: env }, Member.{ name: Str::from_static(&cx, "code"), ty: code }))
+        let value = Type::Struct.(ArenaVec::two(&mut cx, Member.{ name: Str::from_static(&cx, "env"), ty: env }, Member.{ name: Str::from_static(&cx, "code"), ty: code }));
+        if lent.is_empty() { value } else { C::lent_closure(&mut cx, value, lent.is(&cx, "&")) }
+    }
+
+    // A body assigns or lends `local`, bound outside it. Only a closure lent to a call may: what it
+    // captures are places of its environment, which it may lend shared, and assign or lend `&mut` when
+    // it is lent `&mut` itself. Each such closure records that it changes the capture.
+    fn captured_place(self, &mut cx: Domain!['k], name: Str['k], local: Local['k], assign: bool, lend: Str['k], pos: Pos) {
+        let verb = if assign { "assign" } else { "lend" };
+        let mut all_lent = true;
+        let mut all_mut = true;
+        let mut f = local.depth + 1usize;
+        while f < self.frames.len(&cx) {
+            let frame = self.frames.at(&cx, f);
+            all_lent = all_lent && !frame.lent.is_empty();
+            all_mut = all_mut && frame.lent.is(&cx, "&mut");
+            f = f + 1usize;
+        }
+        if !all_lent {
+            self.fail(&cx, f"{name} is captured, and a body cannot {verb} what it captures; {verb} it outside, lend the closure to the call, or give a closure a place parameter for it".write(&cx, Buffer!::new()), pos);
+        }
+        if assign || lend.is(&cx, "&mut") {
+            if !all_mut {
+                let what = if assign { "assign" } else { "lend &mut" };
+                self.fail(&cx, f"{name} is captured by a closure lent shared (&), which cannot {what} it; lend the closure &mut".write(&cx, Buffer!::new()), pos);
+            }
+            self.results(&cx).required_places.insert(&mut cx, local.id);
+            f = local.depth + 1usize;
+            while f < self.frames.len(&cx) {
+                self.frames.at(&cx, f).changed.insert(&mut cx, local.id);
+                f = f + 1usize;
+            }
+        }
     }
 
     fn expr_pack(self, &mut cx: Domain!['k], p: S::Pack['k]) -> Type['k] {
@@ -3275,7 +3351,7 @@ impl Body['k] {
                             self.fail(&cx, Buffer!::new().write(&cx, name).put(if lent { " is not mutable; a place lent &mut must be a `let mut`" } else { " is not mutable" }), p.pos);
                         }
                         if (assign || lent) && local.depth != self.frames.len(&cx) - 1usize {
-                            self.fail(&cx, Buffer!::new().write(&cx, name).put(if lent { " is captured, and a body cannot lend what it captures; lend it outside, or give a closure a place parameter for it" } else { " is captured, and a body cannot assign what it captures; assign it outside, or give a closure a place parameter for it" }), p.pos);
+                            self.captured_place(&mut cx, name, local, assign, lend, p.pos);
                         }
                         self.results(&cx).binders.insert(&mut cx, p.id, local.id);
                         if lent || projected {
@@ -3412,6 +3488,37 @@ impl Body['k] {
 
     // A call of a value: a closure `{env, code}`, or a function pointer.
     fn call_value(self, &mut cx: Domain!['k], c: S::Call['k]) -> Type['k] {
+        // a closure place whose code takes its environment as a place, which the call lends
+        if self.is_place(&cx, c.callee.copy(&cx)) {
+            let s = zonk(&mut cx, self.place_type(&mut cx, c.callee.copy(&cx), false, Str::from_static(&cx, "")));
+            let unit = match C::lent_closure_code(&cx, s) {
+                Some(code) => {
+                    let mode = Str::from_static(&cx, if code.shared.contains(&cx, 0usize) { "&" } else { "&mut" });
+                    let unit = self.place_type(&mut cx, c.callee.copy(&cx), false, mode);
+                    self.results(&cx).calls.insert(&mut cx, c.id, Callee::LentClosure.(mode));
+                    let got = self.operands(&mut cx, c.args);
+                    let places: ArenaVec[usize, 'k] = ArenaVec::new(&mut cx);
+                    let shared: ArenaVec[usize, 'k] = ArenaVec::new(&mut cx);
+                    let mut i = 0usize;
+                    while i < code.places.len(&cx) {
+                        if code.places.at(&cx, i) != 0usize {
+                            places.push(&mut cx, code.places.at(&cx, i) - 1usize);
+                        }
+                        i = i + 1usize;
+                    }
+                    i = 0usize;
+                    while i < code.shared.len(&cx) {
+                        if code.shared.at(&cx, i) != 0usize {
+                            shared.push(&mut cx, code.shared.at(&cx, i) - 1usize);
+                        }
+                        i = i + 1usize;
+                    }
+                    self.bind_operands(&mut cx, c, got, code.params.skip(&mut cx, 1usize), places, shared);
+                    return code.ret.copy(&cx);
+                },
+                None => (),
+            };
+        }
         let callee = self.expr(&mut cx, c.callee.copy(&cx));
         let got = self.operands(&mut cx, c.args);
         let result = new_meta(&mut cx);
@@ -3496,8 +3603,17 @@ impl Body['k] {
 
     fn operand(self, &mut cx: Domain!['k], arg: Expr['k]) -> (Type['k], Str['k]) {
         let unit = match arg {
+            Closure(c) => if self.arguments.insert(&mut cx, c.id) {},
             Unary(u) => {
                 let inner = u.operand.copy(&cx);
+                let unit = match inner {
+                    Closure(c) => if is_lend(&cx, u.op) {
+                        let ty = self.expr_closure(&mut cx, c, u.op);
+                        let ty = self.record(&mut cx, c.id, c.pos, ty);
+                        return (self.record(&mut cx, u.id, u.pos, ty), u.op);
+                    },
+                    _ => (),
+                };
                 if u.op.is(&cx, "unsafe") {
                     let unit = match inner {
                         Unary(lend) => if is_lend(&cx, lend.op) {

@@ -411,6 +411,8 @@ def callee_text(call: I.Callee) -> str:
             return "(value)"
         case I.ClosureCall():
             return "(closure)"
+        case I.LentClosureCall():
+            return f"(lent {call.mode})"
         case I.VariantCall():
             return f"(variant {write_atom(call.variant)})"
         case I.TupleCall():
