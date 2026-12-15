@@ -7,76 +7,100 @@ use package as core;
 use core::fmt::Write;
 use core::option::Option;
 use core::array::Array!;
+use core::ptr::offset;
 
 /// The scalar starting at `start` and the index just past it; `None` for an
 /// overlong encoding, a surrogate, a truncated sequence, a scalar outside
 /// Unicode, or a `start` past the end.
 fn decode(&bytes: Array![u8], start: usize) -> Option[(u32, usize)] {
-    let len = &bytes.len();
-    if start >= len {
+    if start >= &bytes.len() {
         return Option::None;
     }
     let first = &bytes.byte_or_zero(start);
-    let width = if first < 128u8 {
-        1usize
-    } else if first >= 194u8 && first <= 223u8 {
-        2usize
-    } else if first >= 224u8 && first <= 239u8 {
-        3usize
-    } else if first >= 240u8 && first <= 244u8 {
-        4usize
-    } else {
-        0usize
-    };
-    if width == 0usize || width > len - start {
+    if first < 128u8 {
+        return Option::Some.((first as u32, start + 1usize));
+    }
+    // The well-formed sequences, Unicode's table 3-7: a lead byte from C2
+    // to F4, then continuation bytes 80 to BF, except that the second byte's
+    // range is narrower after E0 and F0 (overlong), ED (surrogates) and F4
+    // (past U+10FFFF). That is every check: a sequence in these ranges is a
+    // scalar. A byte past the end reads as 0, outside every range, so a
+    // truncated sequence fails like any other.
+    if first < 194u8 || first > 244u8 {
         return Option::None;
     }
-    let modulus = if width == 1usize {
-        128u32
-    } else if width == 2usize {
-        32u32
-    } else if width == 3usize {
-        16u32
-    } else {
-        8u32
-    };
-    let mut code = (first as u32) % modulus;
-    let mut i = 1usize;
-    let mut valid = true;
-    while i < width {
-        let byte = &bytes.byte_or_zero(start + i);
-        valid = valid && byte >= 128u8 && byte <= 191u8;
-        code = code * 64u32 + (byte as u32) % 64u32;
-        i = i + 1usize;
+    let b1 = &bytes.byte_or_zero(start + 1usize);
+    if first < 224u8 {
+        if b1 < 128u8 || b1 > 191u8 {
+            return Option::None;
+        }
+        let code = (((first as u32) & 31u32) << 6u32) | ((b1 as u32) & 63u32);
+        return Option::Some.((code, start + 2usize));
     }
-    let minimum = if width == 1usize {
-        0u32
-    } else if width == 2usize {
-        128u32
-    } else if width == 3usize {
-        2048u32
+    let low = if first == 224u8 {
+        160u8
+    } else if first == 240u8 {
+        144u8
     } else {
-        65536u32
+        128u8
     };
-    if valid && code >= minimum && code <= 1114111u32 && !(code >= 55296u32 && code <= 57343u32) {
-        Option::Some.((code, start + width))
+    let high = if first == 237u8 {
+        159u8
+    } else if first == 244u8 {
+        143u8
     } else {
-        Option::None
+        191u8
+    };
+    if b1 < low || b1 > high {
+        return Option::None;
     }
+    let b2 = &bytes.byte_or_zero(start + 2usize);
+    if b2 < 128u8 || b2 > 191u8 {
+        return Option::None;
+    }
+    let tail = (((b1 as u32) & 63u32) << 6u32) | ((b2 as u32) & 63u32);
+    if first < 240u8 {
+        return Option::Some.(((((first as u32) & 15u32) << 12u32) | tail, start + 3usize));
+    }
+    let b3 = &bytes.byte_or_zero(start + 3usize);
+    if b3 < 128u8 || b3 > 191u8 {
+        return Option::None;
+    }
+    let code = (((first as u32) & 7u32) << 18u32) | (tail << 6u32) | ((b3 as u32) & 63u32);
+    Option::Some.((code, start + 4usize))
 }
 
 /// Whether all of `bytes` is UTF-8 that `decode` reads, scalar after
 /// scalar to the end.
 fn validate(&bytes: Array![u8]) -> bool {
-    let len = &bytes.len();
+    let (base, len) = &bytes.raw_parts();
     let mut i = 0usize;
     while i < len {
-        match decode(&bytes, i) {
-            Some(scalar) => {
-                let (code, next) = scalar;
-                i = next;
-            },
-            None => return false,
+        if &bytes.byte_or_zero(i) < 128u8 {
+            // Text is mostly runs of ASCII: take sixteen bytes at a time
+            // while all of them are, which compiles to a vector test.
+            i = i + 1usize;
+            while len - i >= 16usize {
+                let mut any = 0u8;
+                let mut j = 0usize;
+                while j < 16usize {
+                    // `i + j < len`, inside the lent array.
+                    any = any | unsafe *(unsafe offset(base, i + j));
+                    j = j + 1usize;
+                }
+                if any >= 128u8 {
+                    break;
+                }
+                i = i + 16usize;
+            }
+        } else {
+            match decode(&bytes, i) {
+                Some(scalar) => {
+                    let (code, next) = scalar;
+                    i = next;
+                },
+                None => return false,
+            }
         }
     }
     true
