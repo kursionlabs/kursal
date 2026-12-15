@@ -201,24 +201,29 @@ points to.
 
 ## `sync.c` and `libc::sync`
 
-A binary lock any thread may release. A pthread mutex must be unlocked by
-the thread that locked it, and `std::sync::Held!`, the proof of holding a
-`std::sync::Mutex`, is a value that may move to another thread. So the lock
-is a `held` flag, and the pthread mutex guards only that flag: each call
-holds it for its own length, on its own thread. A condition variable wakes
-the threads waiting for the flag to clear. Every acquire and release goes
-through the mutex, which orders what a thread wrote before releasing before
-whatever the next thread to acquire reads.
+A binary lock any thread may release: `std::sync::Held!`, the proof of
+holding a `std::sync::Mutex`, is a value that may move to another thread.
+On Linux the lock is one futex word, free, held, or held with sleepers,
+and a futex has no owner. Taking it is one atomic exchange when it is free;
+a thread that finds it held spins briefly, then sleeps on the word, and a
+release makes a system call only when someone may be asleep. Elsewhere a
+pthread mutex must be unlocked by the thread that locked it, so the lock is
+a `held` flag the pthread mutex guards, each call holding the mutex for its
+own length, on its own thread, and a condition variable wakes the threads
+waiting for the flag to clear. Either way, taking the lock orders what a
+thread wrote before releasing it before whatever the next taker reads.
 
 `Lock` is a Copy handle, and every operation on it but `new` is `unsafe`:
 nothing here tracks whether the lock is held, by whom, or freed. A failure
 is the errno; `try_acquire` returns whether it took the lock.
 
-A `Cond` is a condition threads wait on under a lock: a `pthread_cond_t`
-in its own allocation, since a condition is shared by its address and a
-copy is not the same condition. Its `wait` frees the lock and sleeps in one
-step under the lock's pthread mutex, which every wait on the condition
-uses, so a notify that follows a change made under the lock always finds
-the waiter asleep; once woken it takes the lock again. `notify` takes no
-lock. `Cond` is a Copy handle too, every operation on it but `new_cond`
-`unsafe`.
+A `Cond` is a condition threads wait on under a lock, in its own
+allocation, since a condition is shared by its address and a copy is not
+the same condition. On Linux it is a futex word every notify advances: a
+waiter reads it before freeing the lock and sleeps only while it is
+unchanged, so a notify that follows a change made under the lock either
+finds the waiter asleep or keeps it from sleeping. Elsewhere it is a
+`pthread_cond_t`, and `wait` frees the lock and sleeps in one step under
+the lock's pthread mutex, which every wait on the condition uses. Once
+woken, a waiter takes the lock again. `notify` takes no lock. `Cond` is a
+Copy handle too, every operation on it but `new_cond` `unsafe`.
