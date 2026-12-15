@@ -205,8 +205,8 @@ A binary lock any thread may release: `std::sync::Held!`, the proof of
 holding a `std::sync::Mutex`, is a value that may move to another thread.
 On Linux the lock is one futex word, free, held, or held with sleepers,
 and a futex has no owner. Taking it is one atomic exchange when it is free;
-a thread that finds it held spins briefly, then sleeps on the word, and a
-release makes a system call only when someone may be asleep. Elsewhere a
+a thread that finds it held sleeps on the word at once, without spinning,
+and a release makes a system call only when someone may be asleep. Elsewhere a
 pthread mutex must be unlocked by the thread that locked it, so the lock is
 a `held` flag the pthread mutex guards, each call holding the mutex for its
 own length, on its own thread, and a condition variable wakes the threads
@@ -219,10 +219,13 @@ is the errno; `try_acquire` returns whether it took the lock.
 
 A `Cond` is a condition threads wait on under a lock, in its own
 allocation, since a condition is shared by its address and a copy is not
-the same condition. On Linux it is a futex word every notify advances: a
-waiter reads it before freeing the lock and sleeps only while it is
-unchanged, so a notify that follows a change made under the lock either
-finds the waiter asleep or keeps it from sleeping. Elsewhere it is a
+the same condition. On Linux it counts its waiters and the signals sent
+them but not yet taken, and its waiters sleep on a futex word that every
+notify sending a signal advances: a waiter counts itself and reads the word
+before freeing the lock and sleeps only while it is unchanged, so a notify
+that follows a change made under the lock either finds the waiter asleep or
+keeps it from sleeping. A notify with no waiter left unsignalled makes no
+system call. Elsewhere it is a
 `pthread_cond_t`, and `wait` frees the lock and sleeps in one step under
 the lock's pthread mutex, which every wait on the condition uses. Once
 woken, a waiter takes the lock again. `notify` takes no lock. `Cond` is a

@@ -29,15 +29,6 @@ static void futex_wake(_Atomic uint32_t *word, int count) {
     syscall(SYS_futex, word, FUTEX_WAKE_PRIVATE, count, NULL, NULL, 0);
 }
 
-/* A hint to the processor that this thread is spinning. */
-static inline void spin_hint(void) {
-#if defined(__x86_64__) || defined(__i386__)
-    __builtin_ia32_pause();
-#elif defined(__aarch64__) || defined(__arm__)
-    __asm__ __volatile__("yield");
-#endif
-}
-
 /* The lock's word: FREE; HELD, with no thread asleep waiting for it; or
  * CONTENDED, held, with threads that may be asleep, so its release wakes
  * one. Taking it is an acquire and freeing it a release, which orders every
@@ -55,32 +46,17 @@ uint8_t *kur_libc_sync_lock_new(void) {
     return (uint8_t *)lock;
 }
 
-/* Takes the lock as CONTENDED, sleeping until it is free: for a thread that
- * has found it held, and for a woken condition waiter, which cannot tell
- * whether others sleep on the lock and so must wake one when it frees it. */
-static void lock_contended(kur_lock *lock) {
-    while (atomic_exchange_explicit(&lock->state, CONTENDED, memory_order_acquire) != FREE)
-        futex_wait(&lock->state, CONTENDED);
-}
-
 /* Waits until the lock is free and takes it: 0. A thread that finds it held
- * spins a while first, as long as nobody sleeps on it, since a holder
- * usually frees it soon and a sleep costs two system calls. */
+ * marks it CONTENDED and sleeps on it, at once: it does not spin first,
+ * which under contention only burns the time the holder needs. */
 int32_t kur_libc_sync_lock_acquire(uint8_t *handle) {
     kur_lock *lock = (kur_lock *)handle;
     uint32_t state = FREE;
     if (atomic_compare_exchange_strong_explicit(&lock->state, &state, HELD,
                                                 memory_order_acquire, memory_order_relaxed))
         return 0;
-    for (int spins = 0; spins < 100 && state == HELD; spins++) {
-        spin_hint();
-        state = atomic_load_explicit(&lock->state, memory_order_relaxed);
-        if (state == FREE &&
-            atomic_compare_exchange_weak_explicit(&lock->state, &state, HELD,
-                                                  memory_order_acquire, memory_order_relaxed))
-            return 0;
-    }
-    lock_contended(lock);
+    while (atomic_exchange_explicit(&lock->state, CONTENDED, memory_order_acquire) != FREE)
+        futex_wait(&lock->state, CONTENDED);
     return 0;
 }
 
@@ -105,42 +81,76 @@ void kur_libc_sync_lock_free(uint8_t *handle) {
     free(handle);
 }
 
-/* A condition is a sequence number every notify advances. A waiter reads it
- * while it still holds the lock, then frees the lock and sleeps only while
- * the number is unchanged: a notify that follows a change made under the
- * lock comes after that reading, so it either finds the waiter asleep or
- * stops it from sleeping. Either way none is lost. Wrapping all the way
- * round while a waiter is between the two would lose its wake, which takes
- * 2^32 notifies in that gap. */
+/* A condition counts its waiters and the signals sent them that no waiter
+ * has taken yet, in one word (`counts`: waiters in the low half, signals in
+ * the high), and sleeps its waiters on `epoch`, which every notify that
+ * sends a signal advances. A waiter reads the epoch and counts itself while
+ * it still holds the lock, then frees the lock and sleeps only while the
+ * epoch is unchanged: a notify that follows a change made under the lock
+ * sees it counted, so it sends a signal and advances the epoch, and the
+ * waiter either is asleep for the wake or does not sleep. Once woken, a
+ * waiter takes a signal if there is one, and sleeps again otherwise. A
+ * notify sends signals only to waiters that have none, so one with nobody
+ * waiting, or with every waiter already signalled, makes no system call.
+ * Wrapping the epoch all the way round while a waiter is between reading
+ * and sleeping would lose its wake, which takes 2^32 notifies in that gap. */
 typedef struct {
-    _Atomic uint32_t seq;
+    _Atomic uint32_t epoch;
+    _Atomic uint64_t counts;
 } kur_cond;
+
+#define WAITER 1ull
+#define SIGNAL (1ull << 32)
+#define WAITERS(c) ((c) & 0xffffffffull)
+#define SIGNALS(c) ((c) >> 32)
 
 uint8_t *kur_libc_sync_cond_new(void) {
     kur_cond *cond = malloc(sizeof *cond);
     if (!cond) { errno = ENOMEM; return NULL; }
-    atomic_init(&cond->seq, 0);
+    atomic_init(&cond->epoch, 0);
+    atomic_init(&cond->counts, 0);
     return (uint8_t *)cond;
 }
 
 /* Frees the held lock and sleeps on the condition, losing no notify between
- * the two; once woken, takes the lock again: 0. */
+ * the two; once signalled, takes the lock again: 0. */
 int32_t kur_libc_sync_cond_wait(uint8_t *cond_handle, uint8_t *lock_handle) {
     kur_cond *cond = (kur_cond *)cond_handle;
-    kur_lock *lock = (kur_lock *)lock_handle;
-    uint32_t seq = atomic_load_explicit(&cond->seq, memory_order_relaxed);
+    /* `acquire`: read before the count below. */
+    uint32_t epoch = atomic_load_explicit(&cond->epoch, memory_order_acquire);
+    atomic_fetch_add_explicit(&cond->counts, WAITER, memory_order_relaxed);
     kur_libc_sync_lock_release(lock_handle);
-    futex_wait(&cond->seq, seq);
-    lock_contended(lock);
-    return 0;
+    for (;;) {
+        futex_wait(&cond->epoch, epoch);
+        epoch = atomic_load_explicit(&cond->epoch, memory_order_acquire);
+        uint64_t counts = atomic_load_explicit(&cond->counts, memory_order_relaxed);
+        while (SIGNALS(counts) > 0) {
+            if (atomic_compare_exchange_weak_explicit(&cond->counts, &counts, counts - WAITER - SIGNAL,
+                                                      memory_order_acquire, memory_order_relaxed)) {
+                kur_libc_sync_lock_acquire(lock_handle);
+                return 0;
+            }
+        }
+    }
 }
 
-/* Wakes one thread waiting on the condition, or all of them (`all`): 0.
- * Takes no lock. */
+/* Signals one waiter that has no signal yet, or all of them (`all`), and
+ * wakes as many: 0. Takes no lock, and makes no system call when every
+ * waiter, if any, already has a signal. */
 int32_t kur_libc_sync_cond_notify(uint8_t *cond_handle, uint8_t all) {
     kur_cond *cond = (kur_cond *)cond_handle;
-    atomic_fetch_add_explicit(&cond->seq, 1, memory_order_relaxed);
-    futex_wake(&cond->seq, all ? INT_MAX : 1);
+    uint64_t counts = atomic_load_explicit(&cond->counts, memory_order_relaxed);
+    while (WAITERS(counts) > SIGNALS(counts)) {
+        uint64_t unsignalled = WAITERS(counts) - SIGNALS(counts);
+        uint64_t sent = all ? unsignalled : 1;
+        if (atomic_compare_exchange_weak_explicit(&cond->counts, &counts, counts + sent * SIGNAL,
+                                                  memory_order_release, memory_order_relaxed)) {
+            /* `release`: ordered after the signals it announces. */
+            atomic_fetch_add_explicit(&cond->epoch, 1, memory_order_release);
+            futex_wake(&cond->epoch, sent > INT_MAX ? INT_MAX : (int)sent);
+            return 0;
+        }
+    }
     return 0;
 }
 
