@@ -282,6 +282,15 @@ def call_slots(args: Sequence[str], gathers: Sequence[Gather], fixed: int) -> li
     return out
 
 
+def gather_leaves(ty: Type, shape: Shape) -> list[Type]:
+    """The types of a gather's parts, in order: the leaves of the structural type `ty` along `shape`."""
+    components = [t for _, t in ty.fields] if isinstance(ty, Struct) else list(ty.elems) if isinstance(ty, Tuple) else []
+    out: list[Type] = []
+    for t, s in zip(components, shape):
+        out.extend([t] if s is None else gather_leaves(t, s))
+    return out
+
+
 def lent_closure(ty: Type, mode: str) -> Type:
     """The closure type `{env, code}` `ty` with its code taking the environment as a place lent in `mode`:
     the type of a closure parameter lent `&` or `&mut`, and of a closure literal lent to a call."""

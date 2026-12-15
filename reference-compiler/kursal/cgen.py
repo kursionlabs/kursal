@@ -1452,7 +1452,7 @@ class Backend:
         after = self.blocks[self.label].instrs[self.index + 1]
         call = Instr((after.lhs[-1],) if adapter.returns else instr.lhs, inner.op,
                      tuple(actual.get(arg, arg) for arg in inner.args), tys=tuple(subst(t, sub) for t in inner.tys),
-                     unsafe=inner.unsafe, pos=inner.pos)
+                     unsafe=inner.unsafe, pos=inner.pos, gathers=inner.gathers)
         if call.op == "call":
             self.call(call)
         else:

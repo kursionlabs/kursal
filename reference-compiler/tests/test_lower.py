@@ -456,6 +456,28 @@ fn main() -> i32 {
     (((s + n + a + b + c + z) % 251) as i32)
 }
 """},
+    "lent_closures_branded": {"lib.kur": """
+forall 'k. exposed struct Tag! { marker: core::cap::Brand['k], n: u32 }
+fn mint(n: u32) -> exists 'r. Tag!['r] {
+    let exists 'a. w: core::cap::Brand['a] = core::cap::fresh();
+    pack 'a. Tag!.{ marker: w, n }
+}
+forall 'k. fn apply(&mut t: Tag!['k], &mut f: closure(&mut _: u32) -> u32) -> u32 { f(&mut t.n) }
+forall 'k. fn peek(&t: Tag!['k], &f: closure(u32) -> u32) -> u32 { f(t.n) }
+fn take(&mut x: u32, n: u32) -> u32 { x = x + n; x }
+fn run(p: exists 'r. Tag!['r], n: u32) -> u32 {
+    let mut exists 'x. t = p;
+    let a = apply(&mut t, &mut |&mut x| take(&mut x, n));
+    let k = 2u32;
+    let b = apply(&mut t, &mut |&mut x| take(&mut x, k + n));
+    let mut seen = 0u32;
+    let c = apply(&mut t, &mut |&mut x| { seen = x; take(&mut x, n) });
+    let d = peek(&t, &|x| x * k);
+    let { marker, n: last } = t;
+    a + b + c + d + seen + last
+}
+fn main() -> i32 { ((run(mint(10), 5) % 251) as i32) }
+"""},
     "direct_try": {"lib.kur": """
 use core::option::{Option, Result};
 exposed struct Cur { n: u32 }
@@ -516,6 +538,7 @@ CHECKSUMS = {
     "capture_order": 77,
     "lent_closures": 70,
     "lent_closures_on": 108,
+    "lent_closures_branded": 167,
     "direct_try": 133,
     "unsafe_pointers": 42,
 }

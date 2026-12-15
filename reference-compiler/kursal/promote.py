@@ -217,8 +217,15 @@ def promote_locals(fun: C.Fun, types: Types, params: Sequence[C.Param],
                     target = types.program.funs[callee]
                     sub = dict(zip((p.name for p in target.params), instr.tys))
                     ptypes, shared = tuple(subst(t, sub) for t in target.ptypes), target.shared
+            # One helper parameter per operand: a gather's parts come in one by one, typed by its leaves, and
+            # the helper gathers them again for the callee.
+            otypes: list[C.Type] = []
+            slot_of: list[int] = []
+            for s, (gather, parts) in enumerate(C.call_slots(instr.args, instr.gathers, offset)):
+                otypes.extend([ptypes[s]] if gather is None else C.gather_leaves(gather.ty, gather.shape))
+                slot_of.extend([s] * len(parts))
             paths = [(k, p) for k, p in enumerate(operands) if p.startswith('&') and not p.startswith('&*')]
-            if any(overlap(p, q) and not (k in shared and j in shared)
+            if any(overlap(p, q) and not (slot_of[k] in shared and slot_of[j] in shared)
                    for i, (k, p) in enumerate(paths) for j, q in paths[i + 1:]):
                 raise KursError('lent places overlap', instr.pos)
             result = value_types[instr.lhs[0]]
@@ -228,21 +235,21 @@ def promote_locals(fun: C.Fun, types: Types, params: Sequence[C.Param],
                 name += '_'
             argument_names = tuple(('&' if p.startswith('&') and not restricted(p) else '%') + f'a{k}'
                                    for k, p in enumerate(operands))
-            bindings = list(zip(argument_names, ptypes))
+            bindings = list(zip(argument_names, otypes))
             actuals = [extract(p) if restricted(p) else p for p in operands]
             head = instr.args[:offset]
             if indirect:
                 bindings.insert(0, ('%callee', value_types[instr.args[0]]))
                 actuals.insert(0, instr.args[0])
                 head = ('%callee',)
-            locals_ = tuple((f'&slot{k}', ptypes[k]) for k, _ in borrowed)
+            locals_ = tuple((f'&slot{k}', otypes[k]) for k, _ in borrowed)
             body = [C.Instr((f'%unit{k}',), 'store', (f'&slot{k}', argument_names[k]), pos=instr.pos)
                     for k, _ in borrowed]
             forwarded = list(argument_names)
             for k, _ in borrowed:
                 forwarded[k] = f'&slot{k}'
             body.append(C.Instr(('%result',), instr.op, (*head, *forwarded), tys=instr.tys,
-                                unsafe=instr.unsafe, pos=instr.pos))
+                                unsafe=instr.unsafe, pos=instr.pos, gathers=instr.gathers))
             ret: C.Type
             if isinstance(result, C.Never):
                 ret = result
@@ -251,12 +258,12 @@ def promote_locals(fun: C.Fun, types: Types, params: Sequence[C.Param],
                 restored = tuple(f'%restored{k}' for k, _ in borrowed)
                 body.extend(C.Instr((n,), 'load', (f'&slot{k}',), pos=instr.pos)
                             for n, (k, _) in zip(restored, borrowed))
-                ret = C.Tuple(tuple(ptypes[k] for k, _ in borrowed) + (result,))
+                ret = C.Tuple(tuple(otypes[k] for k, _ in borrowed) + (result,))
                 body.append(C.Instr(('%out',), 'construct', (*restored, '%result'), ty=ret, pos=instr.pos))
                 term = C.Ret('%out', instr.pos)
             # The helper lends each place on in the mode the callee takes it, so it takes it in that mode too.
-            lent_shared = frozenset(k + (1 if indirect else 0) for k in shared
-                                    if k < len(argument_names) and argument_names[k].startswith('&'))
+            lent_shared = frozenset(k + (1 if indirect else 0) for k, name in enumerate(argument_names)
+                                    if slot_of[k] in shared and name.startswith('&'))
             helper = C.Fun(name, generic, premises, ret, tuple(t for _, t in bindings),
                            (C.Block('entry', tuple(bindings), tuple(body), term),), locals_,
                            instr.unsafe, fun.module, instr.pos, lent_shared)
