@@ -510,20 +510,45 @@ impl Promotion['k] {
         }
         let indirect = ins.op.is(&cx, "call") && ins.args.at(&cx, 0usize).starts_with(&cx, Str::from_static(&cx, "%"));
         let shared = self.callee_shared(&mut cx, ins, indirect);
+        let ptypes = self.param_types(&mut cx, ins, indirect);
+        // One helper parameter per operand: a gather's parts come in one by one, typed by its leaves, and
+        // the helper gathers them again for the callee.
+        let otypes: ArenaVec[Type['k], 'k] = ArenaVec::new(&mut cx);
+        let slot_of: ArenaVec[usize, 'k] = ArenaVec::new(&mut cx);
+        let mut s = 0usize;
+        k = 0usize;
+        while k < operands.len(&cx) {
+            let width = match C::gather_at(&cx, ins.gathers, k + offset) {
+                Some(g) => {
+                    otypes.append(&mut cx, C::gather_leaves(&mut cx, g.ty, g.shape));
+                    C::shape_parts(&cx, g.shape)
+                }
+                None => {
+                    otypes.push(&mut cx, ptypes.at(&cx, s));
+                    1usize
+                }
+            };
+            let mut w = 0usize;
+            while w < width {
+                slot_of.push(&mut cx, s);
+                w = w + 1usize;
+            }
+            k = k + width;
+            s = s + 1usize;
+        }
         k = 0usize;
         while k < paths.len(&cx) {
             let (a, p) = paths.at(&cx, k);
             let mut j = k + 1usize;
             while j < paths.len(&cx) {
                 let (b, q) = paths.at(&cx, j);
-                if overlap(&cx, p, q) && !(shared.contains(&cx, a) && shared.contains(&cx, b)) {
+                if overlap(&cx, p, q) && !(shared.contains(&cx, slot_of.at(&cx, a)) && shared.contains(&cx, slot_of.at(&cx, b))) {
                     self.r.fail(&cx, Buffer!::new().put("lent places overlap"), ins.pos);
                 }
                 j = j + 1usize;
             }
             k = k + 1usize;
         }
-        let ptypes = self.param_types(&mut cx, ins, indirect);
         let result = self.value_types.at(&cx, ins.lhs.at(&cx, 0usize));
         let generic = self.params.clone(&mut cx);
         k = 0usize;
@@ -544,8 +569,8 @@ impl Promotion['k] {
         }
         let bindings: ArenaVec[Binding['k], 'k] = ArenaVec::new(&mut cx);
         k = 0usize;
-        while k < argument_names.len(&cx) && k < ptypes.len(&cx) {
-            bindings.push(&mut cx, Binding.{ name: argument_names.at(&cx, k), ty: ptypes.at(&cx, k) });
+        while k < argument_names.len(&cx) && k < otypes.len(&cx) {
+            bindings.push(&mut cx, Binding.{ name: argument_names.at(&cx, k), ty: otypes.at(&cx, k) });
             k = k + 1usize;
         }
         let actuals: ArenaVec[Str['k], 'k] = ArenaVec::new(&mut cx);
@@ -568,7 +593,7 @@ impl Promotion['k] {
         while k < borrowed.len(&cx) {
             let b = borrowed.at(&cx, k);
             let slot = Buffer!::new().put("&slot").put(b).save(&mut cx);
-            locals.push(&mut cx, Binding.{ name: slot, ty: ptypes.at(&cx, b) });
+            locals.push(&mut cx, Binding.{ name: slot, ty: otypes.at(&cx, b) });
             body.push(&mut cx, instr(&mut cx, ArenaVec::one(&mut cx, Buffer!::new().put("%unit").put(b).save(&mut cx)), "store", ArenaVec::two(&mut cx, slot, argument_names.at(&cx, b)), Option::None, ins.pos));
             forwarded.set(&mut cx, b, slot);
             k = k + 1usize;
@@ -576,7 +601,7 @@ impl Promotion['k] {
         let call_args = head.clone(&mut cx);
         call_args.append(&mut cx, forwarded);
         body.push(&mut cx, Instr.{ lhs: ArenaVec::one(&mut cx, Str::from_static(&cx, "%result")), op: ins.op, args: call_args, ty: Option::None, tys: ins.tys,
-            lit: Option::None, is_unsafe: ins.is_unsafe, binders: ArenaVec::new(&mut cx), pos: ins.pos, gathers: ArenaVec::new(&mut cx) });
+            lit: Option::None, is_unsafe: ins.is_unsafe, binders: ArenaVec::new(&mut cx), pos: ins.pos, gathers: ins.gathers });
         let never = match result {
             Never => true,
             _ => false,
@@ -591,7 +616,7 @@ impl Promotion['k] {
                 let b = borrowed.at(&cx, k);
                 let n = Buffer!::new().put("%restored").put(b).save(&mut cx);
                 restored.push(&mut cx, n);
-                elems.push(&mut cx, ptypes.at(&cx, b));
+                elems.push(&mut cx, otypes.at(&cx, b));
                 body.push(&mut cx, instr(&mut cx, ArenaVec::one(&mut cx, n), "load", ArenaVec::one(&mut cx, Buffer!::new().put("&slot").put(b).save(&mut cx)), Option::None, ins.pos));
                 k = k + 1usize;
             }
@@ -610,11 +635,10 @@ impl Promotion['k] {
         // The helper lends each place on in the mode the callee takes it, so it takes it in that mode too.
         let lent_shared: ArenaVec[usize, 'k] = ArenaVec::new(&mut cx);
         k = 0usize;
-        while k < shared.len(&cx) {
-            let at = shared.at(&cx, k);
-            if at < argument_names.len(&cx) && argument_names.at(&cx, at).starts_with(&cx, Str::from_static(&cx, "&")) {
+        while k < argument_names.len(&cx) {
+            if shared.contains(&cx, slot_of.at(&cx, k)) && argument_names.at(&cx, k).starts_with(&cx, Str::from_static(&cx, "&")) {
                 let shift = if indirect { 1usize } else { 0usize };
-                lent_shared.push(&mut cx, at + shift);
+                lent_shared.push(&mut cx, k + shift);
             }
             k = k + 1usize;
         }

@@ -701,6 +701,38 @@ fn slot_width(&cx: Domain!['k], gathers: ArenaVec[Gather['k], 'k], k: usize) -> 
     }
 }
 
+// The types of a gather's parts, in order: the leaves of the structural type `ty` along `shape`.
+forall 'k.
+fn gather_leaves(&mut cx: Domain!['k], ty: Type['k], shape: ArenaVec[usize, 'k]) -> ArenaVec[Type['k], 'k] {
+    let out: ArenaVec[Type['k], 'k] = ArenaVec::new(&mut cx);
+    let mut at = 1usize;
+    leaves_into(&mut cx, ty, shape, &mut at, out);
+    out
+}
+
+// The leaves of `ty` along `shape` from the component entry at `at`, appended to `out`.
+forall 'k.
+fn leaves_into(&mut cx: Domain!['k], ty: Type['k], shape: ArenaVec[usize, 'k], &mut at: usize, out: ArenaVec[Type['k], 'k]) {
+    let components: ArenaVec[Type['k], 'k] = match ty {
+        Struct(fields) => fields.map(&mut cx, |&mut cx, f: Member['k]| f.ty),
+        Tuple(elems) => elems,
+        _ => ArenaVec::new(&mut cx),
+    };
+    let n = shape.at(&cx, at - 1usize) - 1usize;
+    let mut i = 0usize;
+    while i < n && i < components.len(&cx) {
+        let t = components.at(&cx, i);
+        let s = shape.at(&cx, at);
+        at = at + 1usize;
+        i = i + 1usize;
+        if s != 0usize {
+            leaves_into(&mut cx, t, shape, &mut at, out);
+        } else {
+            out.push(&mut cx, t);
+        }
+    }
+}
+
 // The closure type `{env, code}` `ty` with its code taking the environment as a place lent in `mode`:
 // the type of a closure parameter lent `&` or `&mut`, and of a closure literal lent to a call.
 forall 'k.
