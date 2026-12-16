@@ -720,13 +720,38 @@ impl Infer['k] {
 
     // Each instance's place and head: where it may be declared, its termination, that it overlaps no
     // other on the trait's inputs, and that its outputs follow from them.
+    // A package's instances are checked after those of the packages it depends on, so that an overlap
+    // is reported at the later one, in the code that added it.
     fn check_instances(self, &mut cx: Domain!['k]) {
+        let heights = self.package_heights(&mut cx);
+        let mut top = 0usize;
+        let mut h = 0usize;
+        while h < heights.len(&cx) {
+            if heights.at(&cx, h) > top {
+                top = heights.at(&cx, h);
+            }
+            h = h + 1usize;
+        }
+        let instances: ArenaVec[(InstanceSig['k], S::InstanceDecl['k], ModuleId['k]), 'k] = ArenaVec::new(&mut cx);
+        h = 0usize;
+        while h <= top {
+            let mut j = 0usize;
+            while j < self.sigs.instances.len(&cx) {
+                let entry = self.sigs.instances.at(&cx, j);
+                let (_inst, _item, home) = entry;
+                if heights.at(&cx, home.package) == h {
+                    instances.push(&mut cx, entry);
+                }
+                j = j + 1usize;
+            }
+            h = h + 1usize;
+        }
         let headers: ArenaVec[(Premise['k], ArenaVec[Premise['k], 'k], Pos), 'k] = ArenaVec::new(&mut cx);
         let ranges: ArenaVec[(Premise['k], ArenaVec[Param['k], 'k], Pos), 'k] = ArenaVec::new(&mut cx);
         let files: ArenaVec[Str['k], 'k] = ArenaVec::new(&mut cx);
         let mut i = 0usize;
-        while i < self.sigs.instances.len(&cx) {
-            let (inst, _item, home) = self.sigs.instances.at(&cx, i);
+        while i < instances.len(&cx) {
+            let (inst, _item, home) = instances.at(&cx, i);
             let head = Premise.{ trait_name: inst.trait_name, args: inst.head };
             let file = self.r.file(&cx, home);
             self.home(&mut cx, inst, home, file);
@@ -738,6 +763,46 @@ impl Infer['k] {
         }
         check_instance_termination(&mut cx, headers, files, true);
         check_coherence(&mut cx, ranges, self.counter, files, true, self.inputs);
+    }
+
+    // Each package's height: 0 for one with no dependencies, otherwise one more than its highest
+    // dependency's. Packages that depend on each other stop growing at the number of packages.
+    fn package_heights(self, &mut cx: Domain!['k]) -> ArenaVec[usize, 'k] {
+        let count = self.r.packages.len(&cx);
+        let heights: ArenaVec[usize, 'k] = ArenaVec::new(&mut cx);
+        let mut p = 0usize;
+        while p < count {
+            heights.push(&mut cx, 0usize);
+            p = p + 1usize;
+        }
+        let mut changed = true;
+        while changed {
+            changed = false;
+            p = 0usize;
+            while p < count {
+                let deps = self.r.packages.at(&cx, p).deps;
+                let mut height = 0usize;
+                let mut i = 0usize;
+                while i < deps.positions(&cx) {
+                    match deps.key_at(&cx, i) {
+                        Some(name) => {
+                            let above = heights.at(&cx, deps.at(&cx, name)) + 1usize;
+                            if above > height {
+                                height = above;
+                            }
+                        },
+                        None => (),
+                    };
+                    i = i + 1usize;
+                }
+                if height > heights.at(&cx, p) && height < count {
+                    heights.set(&mut cx, p, height);
+                    changed = true;
+                }
+                p = p + 1usize;
+            }
+        }
+        heights
     }
 
     // An instance is declared in the package of its trait or of the type its first argument names, so
