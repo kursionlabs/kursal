@@ -197,7 +197,6 @@ INFERENCES = (
     'exposed struct Token! { n: u32 }\n            exposed enum E! { A(Token!), B(Token!) }\n            fn take(e: E!) -> u32 {\n                match e {\n                    E!::A(t) => { let mut { n } = t; n },\n                    E!::B(t) => { let mut { n } = t; n + 1 }\n                }\n            }\n            fn main() -> i32 {\n                ((take(E!::A.(Token!.{ n: 7u32 })) + take(E!::B.(Token!.{ n: 9u32 }))) as i32)\n            }',
     'exposed struct Token! { n: u32 }\n            exposed enum E! { A(Token!, u32), B }\n            fn main() -> i32 {\n                match E!::A.(Token!.{ n: 7u32 }, 9u32) {\n                    E!::A(t, _) => { let mut { n } = t; (n as i32) },\n                    E!::B => 0i32\n                }\n            }',
     '\n            forall T. trait P {}\n            instance P[u32] {}\n            forall T where P[T]. exposed struct Box { value: T }\n            forall T where P[T]. fn id(x: Box[T]) -> Box[T] { x }\n            fn main() -> i32 { let mut x = id(Box.{ value: 7u32 }); x.value as i32 }\n        ',
-    'forall T. trait P {} forall T where P[T]. exposed struct Box { value: T } struct Outer { ptr: *Box[u32] } fn main() -> i32 { 7i32 }',
     "\nforall 'a. exposed struct Token! { witness: core::cap::Brand['a] }\nfn branch(c: bool) -> u32 {\n    if c {\n        let exists 'a. witness = core::cap::fresh();\n        let token = Token!['a].{ witness: witness };\n        1u32\n    } else { 2u32 }\n}\n",
     '\nexposed struct Token! { n: u32 }\nfn bump(&mut t: Token!) -> u32 { t.n = t.n + 1u32; t.n }\nfn consume(t: Token!, n: u32) -> u32 { let mut { n: old } = t; old + n }\nfn use_token(t: Token!) -> u32 { let mut t = t; let mut n = bump(&mut t); consume(t, n) }',
     '\nfn bump(&mut x: u32) -> u32 { x = x + 1u32; x }\nfn combine(a: u32, b: u32) -> u32 { a + b }\nfn main() -> u32 { let mut n = 1u32; combine(bump(&mut n), n) }',
@@ -367,6 +366,13 @@ INFER_ERRORS = (
     ('forall T -> O. trait Conv { fn conv(x: T) -> O; }\ninstance Conv[u32 -> u8] { fn conv(x: u32) -> u8 { 8u8 } }\n'
      'instance Conv[u32 -> u64] { fn conv(x: u32) -> u64 { 64u64 } }\n',
      '3:1: overlapping instances of Conv: (u32, u64) and (u32, u8)'),
+    # A type that breaks its declaration's premises is reported where it is written: a struct's field, a
+    # function's parameter.
+    ('forall T. trait P {} forall T where P[T]. exposed struct Box { value: T } struct Outer { ptr: *Box[u32] } fn main() -> i32 { 7i32 }',
+     '1:96: Box[u32] needs P[u32]'),
+    ('forall T -> O. trait Cv { fn cv(x: T) -> O; }\ninstance Cv[u32 -> u64] { fn cv(x: u32) -> u64 { x as u64 } }\n'
+     'forall T, O where Cv[T -> O]. struct S { x: T, o: O }\nfn f(s: S[u32, u8]) -> u32 { 0u32 }\n',
+     '4:9: S[u32, u8] needs Cv[u32 -> u8]'),
     # An overlap with an instance of a dependency is reported at the instance that added it.
     ('struct P { n: u32 }\ninstance std::dispose::Dispose[P -> u8] { fn dispose(p: P) -> u8 { 1u8 } }\n',
      '2:1: overlapping instances of Dispose: (P, u8) and (T, ())'),

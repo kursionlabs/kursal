@@ -158,15 +158,22 @@ def check_mono_termination(program: Program, files: Optional[Callable[[ModuleId]
         if scc[caller] != scc[callee]:
             continue
         try:
-            check_site(program, caller, callee, params, instr)
+            check_site(program, caller, callee, params, instr, surface=files is not None)
         except KursError as error:
             raise located(error, files(module), None) if files and module else error
 
 
-def check_site(program: Program, caller: Key, callee: Key, params: tuple[Param, ...], instr: Instr) -> None:
-    """A specialization request within a recursive component does not grow its parameters."""
+def check_site(program: Program, caller: Key, callee: Key, params: tuple[Param, ...], instr: Instr,
+               surface: bool = False) -> None:
+    """A specialization request within a recursive component does not grow its parameters. `surface`: the
+    program was lowered from source, so a message writes names and types as source does."""
     scope = {p.name for p in params if p.kind != BRAND}  # brands have no type constructors and cannot grow
-    context = f"recursive specialization {'::'.join(caller)} -> {'::'.join(callee)}"
+    def spell(ty: Type) -> str:
+        return Surface((ty,), {}).show(ty) if surface else show(ty)
+    if surface:
+        context = f"recursive specialization {source_node(program, caller)} -> {source_node(program, callee)}"
+    else:
+        context = f"recursive specialization {'::'.join(caller)} -> {'::'.join(callee)}"
     # A trait call specializes the instance it selects, at the parameters matching its head binds:
     # those, rather than the trait's arguments, must not grow.
     trait_args = 0
@@ -179,7 +186,7 @@ def check_site(program: Program, caller: Key, callee: Key, params: tuple[Param, 
         if isinstance(ty, Named) and not ty.args and ty.name in scope:
             continue
         if free_names(ty) & scope:
-            raise KursError(f"{context}: {show(ty)} must be an unchanged parameter or independent of "
+            raise KursError(f"{context}: {spell(ty)} must be an unchanged parameter or independent of "
                             "the caller's parameters", instr.pos)
     # A nominal component need not be a subterm of its source: unfolding
     # Node[T] may yield Node[(tuple T T)]. Without a separate structural
@@ -188,3 +195,20 @@ def check_site(program: Program, caller: Key, callee: Key, params: tuple[Param, 
         if free_names(instr.ty.source) & scope:
             raise KursError(f"{context}: recursive foreach requires a parameter-independent source",
                             instr.pos)
+
+
+def source_node(program: Program, key: Key) -> str:
+    """How a message names a node of the specialization graph: a function by its path without its package
+    and without what the compiler added after `#` (`f`, `Wrap!::go`), an instance method as a source call
+    names it, at the type its instance is for (`Visit::visit at Wrap[T]`). KURS does not mark a trait's
+    outputs, so the rest of the head is left out."""
+    def function(name: str) -> str:
+        path = name.split("#", 1)[0]
+        return path.split("::", 1)[1] if "::" in path else path
+    if len(key) == 1:
+        return function(key[0])
+    trait, method, n = key
+    head = program.instances[trait][int(n)].head
+    spelling = Surface(head[:1], {}, (trait,))
+    at = f" at {spelling.show(head[0])}" if head else ""
+    return f"{spelling.name(trait)}::{function(method).rsplit('::', 1)[-1]}{at}"
