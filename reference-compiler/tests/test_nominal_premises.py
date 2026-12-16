@@ -61,11 +61,11 @@ class NominalPremiseTests(unittest.TestCase):
 
     def test_surface_signature_and_nested_type_fail_before_core_assertion(self):
         from tests import test_closure_boundary
-        from kursal.lower import LowerError
-        for declaration in ('fn unused(x: Box[u32]) -> Box[u32] { x }',
-                            'struct Outer { ptr: *Box[u32] }'):
+        from kursal.infer import InferError
+        for declaration, at in (('fn unused(x: Box[u32]) -> Box[u32] { x }', 88),
+                                ('struct Outer { ptr: *Box[u32] }', 96)):
             with self.subTest(declaration=declaration):
-                with self.assertRaisesRegex(LowerError, 'unsatisfied nominal premise'):
+                with self.assertRaisesRegex(InferError, rf'1:{at}: Box\[u32\] needs P\[u32\]'):
                     test_closure_boundary.ClosureBoundaryTests.run_source(self,
                         'forall T. trait P {} '
                         'forall T where P[T]. exposed struct Box { value: T } '

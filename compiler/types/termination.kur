@@ -380,6 +380,51 @@ fn check_mono_termination(&mut cx: Domain!['k], program: Program['k], files: Are
     }
 }
 
+// How a message names a node of the specialization graph: a function by its path without its package
+// and without what the compiler added after `#` (`f`, `Wrap!::go`), an instance method as a source call
+// names it, at the type its instance is for (`Visit::visit at Wrap[T]`). KURS does not mark a trait's
+// outputs, so the rest of the head is left out.
+forall 'k.
+fn source_node(&mut cx: Domain!['k], program: Program['k], key: ArenaVec[Str['k], 'k]) -> Str['k] {
+    if key.len(&cx) == 1usize {
+        return source_function(&cx, key.at(&cx, 0usize));
+    }
+    let trait_name = key.at(&cx, 0usize);
+    let digits = key.at(&cx, 2usize);
+    let mut n = 0usize;
+    let mut i = 0usize;
+    while i < digits.len() {
+        n = n * 10usize + (digits.at(&cx, i) - b'0') as usize;
+        i = i + 1usize;
+    }
+    let method = source_function(&cx, key.at(&cx, 1usize));
+    let last = match method.rfind_byte(&cx, b':') {
+        Some(at) => method.skip(at + 1usize),
+        None => method,
+    };
+    let head = program.instances.at(&cx, trait_name).at(&cx, n).head;
+    let first = if head.is_empty(&cx) { ArenaVec::new(&mut cx) } else { ArenaVec::one(&mut cx, head.at(&cx, 0usize)) };
+    let spelling = surface(&mut cx, first, ArenaVec::one(&mut cx, trait_name), ArenaMap::new(&mut cx));
+    let mut out = Buffer!::new().write(&cx, spelling.name(&cx, trait_name)).put("::").write(&cx, last);
+    if !head.is_empty(&cx) {
+        out = out.put(" at ").write(&cx, spelling.show(&mut cx, head.at(&cx, 0usize)));
+    }
+    out.save(&mut cx)
+}
+
+// A function's name without its package and without what the compiler added after `#`.
+forall 'k.
+fn source_function(&cx: Domain!['k], name: Str['k]) -> Str['k] {
+    let path = match name.find_byte(&cx, b'#', 0usize) {
+        Some(at) => name.take(at),
+        None => name,
+    };
+    match path.find(&cx, Str::from_static(&cx, "::"), 0usize) {
+        Some(at) => path.skip(at + 2usize),
+        None => path,
+    }
+}
+
 forall 'k.
 fn check_site(&mut cx: Domain!['k], program: Program['k], files: ArenaMap[ModuleId['k], Str['k], 'k], site: Site['k], counter: Fresh['k]) {
     let instr = site.instr;
@@ -387,7 +432,13 @@ fn check_site(&mut cx: Domain!['k], program: Program['k], files: ArenaMap[Module
         Some(home) => files.get_or(&cx, home, Str::from_static(&cx, "")),
         None => Str::from_static(&cx, ""),
     };
-    let context = Buffer!::new().put("recursive specialization ").write(&cx, site.caller.join(&mut cx, "::")).put(" -> ").write(&cx, site.callee.join(&mut cx, "::")).save(&mut cx);
+    // A program lowered from source has its files: a message then writes names and types as source does.
+    let from_source = !files.is_empty(&cx);
+    let context = if from_source {
+        Buffer!::new().put("recursive specialization ").write(&cx, source_node(&mut cx, program, site.caller)).put(" -> ").write(&cx, source_node(&mut cx, program, site.callee)).save(&mut cx)
+    } else {
+        Buffer!::new().put("recursive specialization ").write(&cx, site.caller.join(&mut cx, "::")).put(" -> ").write(&cx, site.callee.join(&mut cx, "::")).save(&mut cx)
+    };
     // A trait call specializes the instance it selects, at the parameters matching its head binds:
     // those, rather than the trait's arguments, must not grow.
     let mut i = match site.selected {
@@ -405,7 +456,8 @@ fn check_site(&mut cx: Domain!['k], program: Program['k], files: ArenaMap[Module
             _ => false,
         };
         if !unchanged && overlap(&mut cx, free_names(&mut cx, ty), site.scope) {
-            kurs_error_in(&cx, Buffer!::new().write(&cx, context).put(": ").write(&cx, show(&mut cx, ty))
+            let spelled = if from_source { surface(&mut cx, ArenaVec::one(&mut cx, ty), ArenaVec::new(&mut cx), ArenaMap::new(&mut cx)).show(&mut cx, ty) } else { show(&mut cx, ty) };
+            kurs_error_in(&cx, Buffer!::new().write(&cx, context).put(": ").write(&cx, spelled)
                 .put(" must be an unchanged parameter or independent of the caller's parameters"), file, instr.pos);
         }
         i = i + 1usize;

@@ -138,7 +138,8 @@ fn main() {
             entry = resolver.packages[0].entry_decl
             assert entry is not None
             with self.assertRaisesRegex(KursError, rf"^{path}:11:9: recursive specialization "
-                                                   r".*\(growing::Wrap! \(growing::Wrap! T\)\)"):
+                                                   r"Dispose::dispose at Wrap!\[T\] -> Dispose::dispose at Wrap!\[T\]: "
+                                                   r"Wrap!\[Wrap!\[T\]\] must be"):
                 emit_c(program, checker, sigs.name(entry), hosted=True, files=resolver.file)
 
     def lower_source(self, source: str) -> None:
@@ -202,7 +203,7 @@ fn main() {{
                                                "lent closures to a recursive call"):
             self.lower_source(source("&mut m.inner.visit(&mut |x| { f(x); c = c + 1; });"))
         self.lower_source(source("&mut m.inner.visit(&mut f);"))
-        with self.assertRaisesRegex(KursError, r"10:14: recursive specialization lent::Visit::visit#s0m1::\d+ -> "):
+        with self.assertRaisesRegex(KursError, r"10:14: recursive specialization Visit::visit at Wrap\[T\] -> Visit::visit at Wrap\[T\]: "):
             self.lower_source(source("&mut m.inner.visit(&mut |x| { f(x * k); });"))
 
     def test_foreach_mapper_cannot_hide_a_cycle(self):

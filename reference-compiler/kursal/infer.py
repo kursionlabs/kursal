@@ -34,6 +34,7 @@ from .sigs import InstanceSig, Scope, Sig, Signatures
 from .sexpr import KursError, Position, counted
 from .types import (FOREACH_OF_FOREACH, POINTER_TO_SUM, Surface, brand_differences, brand_name, equal, free_brands, free_names, made_from,
                     mapped_component, subst)
+from .types import children as type_children
 from .termination import check_instance_termination
 from .coherence import check_coherence, check_coverage
 from .unify import Candidates, Meta, ground, instantiate, match_head, prune, unify, zonk
@@ -279,6 +280,28 @@ class Infer:
                     heights[package.id], changed = height, True
         return heights
 
+    def declarations(self) -> None:
+        """Each struct's, tuple's and enum's parts are formed under its own premises."""
+        for name, decl in self.decl_of.items():
+            node = decl.node
+            if not isinstance(node, (S.Struct, S.TupleDecl, S.EnumDecl)):
+                continue
+            td = self.types.program.types[name]
+            self.module, self.kinds, self.assumptions = decl.module, {p.name: p.kind for p in td.params}, list(td.premises)
+            parts: list[tuple[Sequence[S.Type], C.Type]]
+            match node, td.body:
+                case S.Struct(fields=fields), C.Struct(fields=body):
+                    parts = [((t,), ty) for (_, t), (_, ty) in zip(fields, body)]
+                case S.TupleDecl(elems=elems), C.Tuple(elems=body):
+                    parts = [((t,), ty) for t, ty in zip(elems, body)]
+                case S.EnumDecl(variants=variants), C.Enum(variants=body):
+                    parts = [(written, ty) for (_, written), (_, ty) in zip(variants, body)]
+                case _:
+                    parts = []
+            with self.r.located(decl.module, node.pos):
+                for written, ty in parts:
+                    self.check_formation(ty, written_pos(written[0]) if written else node.pos)
+
     def home(self, inst: InstanceSig, module: C.ModuleId) -> None:
         """An instance is declared in the package of its trait or of the type its first argument names, so
         that no two packages that each check can hold instances that overlap."""
@@ -296,6 +319,7 @@ class Infer:
         fail(f"an instance of {trait_name} belongs in the package that declares {trait_name} or {owner}", inst.pos)
 
     def run(self) -> None:
+        self.declarations()
         for decl, sig in self.sigs.sigs.items():
             if isinstance(decl.node, S.Fn) and decl.node.body is not None:
                 with self.r.located(decl.module, decl.node.pos):
@@ -307,13 +331,19 @@ class Infer:
 
     def function(self, sig: Sig, node: S.Fn, module: C.ModuleId, instance: Optional[InstanceSig] = None) -> None:
         self.module, self.sig = module, sig
-        self.kinds: dict[str, C.Kind] = {p.name: p.kind for p in sig.params}
+        self.kinds = {p.name: p.kind for p in sig.params}
         self.assumptions = list(sig.premises) + ([C.Premise(instance.trait, instance.head)] if instance else [])
         self.waiting: list[tuple[Callable[[], bool], Callable[[], None], Optional[Position]]] = []
         self.defaults: list[tuple[C.Type, Callable[[], None]]] = []
         self.recorded: list[S.Expr | S.Pattern | S.Case] = []
         self.literals: list[Meta] = []
         self.brand_checks: list[tuple[C.Type, set[str], Optional[Position]]] = []
+        # each type the body or signature writes or infers, whose declarations' premises must hold, and where
+        self.formation_checks: list[tuple[C.Type, Optional[Position]]] = []
+        for param, ty in zip(node.params, sig.ptypes):
+            self.formation_checks.append((ty, (written_pos(param.type) if param.type else None) or param.pos))
+        if node.ret is not None:
+            self.formation_checks.append((sig.ret, written_pos(node.ret) or node.pos))
         # The binder of each `foreach`, with its item's name and where it is; the binders whose bodies are
         # open; and each local's type, with the binders open where it was bound.
         self.foreaches: dict[str, tuple[str, Optional[Position]]] = {}
@@ -375,6 +405,11 @@ class Infer:
                 if not ground(sub[p.name]):
                     argument = brand_name(p.name) if p.kind == C.BRAND else Surface((), {}).name(p.name)
                     fail(f"cannot infer the type argument {argument} of {owner}", pos)
+        checked: set[int] = set()
+        for ty, pos in self.formation_checks:
+            if id(ty) not in checked:
+                checked.add(id(ty))
+                self.check_formation(zonk(ty), pos)
         for name, ty, pos in self.capture_checks:
             if not self.types.is_copy(zonk(ty), self.kinds):
                 fail(f"{name} is captured by a foreach body, which runs once for each component: a capture must be Copy", pos)
@@ -537,10 +572,7 @@ class Infer:
             if sub is not None and self.copy_ok(inst, sub):
                 found.append((inst, sub))
         if len(found) != 1:
-            written = [zonk(a) for a in args]
-            surface = Surface(written, self.origins, (trait,))
-            shown = ", ".join(map(surface.show, written))
-            fail(f"{'no instance' if not found else 'several instances'} of {surface.name(trait)}[{shown}]", pos)
+            fail(f"{'no instance' if not found else 'several instances'} of {self.spelled(trait, args)}", pos)
         inst, sub = found[0]
         for param in inst.params:
             sub.setdefault(param.name, Meta("brand" if param.kind == C.BRAND else "type"))
@@ -548,6 +580,54 @@ class Infer:
             self.unify(subst(h, sub), a, pos)
         for premise in inst.premises:
             self.require(premise.trait, [subst(a, sub) for a in premise.args], pos)
+
+    def spelled(self, trait: str, args: Sequence[C.Type]) -> str:
+        """The premise `trait[args]` as a message writes it, its outputs after `->`."""
+        written = [zonk(a) for a in args]
+        surface = Surface(written, self.origins, (trait,))
+        n = self.inputs.get(trait, len(written))
+        inputs, outputs = ", ".join(map(surface.show, written[:n])), ", ".join(map(surface.show, written[n:]))
+        return f"{surface.name(trait)}[{inputs}{' -> ' + outputs if outputs else ''}]"
+
+    def check_formation(self, ty: C.Type, pos: Optional[Position], bound: frozenset[str] = frozenset()) -> None:
+        """Each declaration `ty` names has its premises hold at its arguments. A type under a binder is left
+        to the KURS checker."""
+        match ty:
+            case C.Exists(binders=binders, body=body):
+                self.check_formation(body, pos, bound | set(binders))
+                return
+            case C.Foreach(binder=binder, source=source, body=body):
+                self.check_formation(source, pos, bound)
+                self.check_formation(body, pos, bound | {binder})
+                return
+            case C.Named(name=name, args=args) if name in self.types.program.types:
+                decl = self.types.program.types[name]
+                if decl.premises and ground(ty) and not free_names(ty) & bound:
+                    sub = dict(zip((p.name for p in decl.params), args))
+                    for premise in decl.premises:
+                        required = tuple(subst(a, sub) for a in premise.args)
+                        if not self.holds(premise.trait, required):
+                            fail(f"{self.shown(ty)} needs {self.spelled(premise.trait, required)}", pos)
+        for child in type_children(ty):
+            self.check_formation(child, pos, bound)
+
+    def holds(self, trait: str, args: Sequence[C.Type]) -> bool:
+        """Whether the premise `trait[args]`, its arguments known, holds: by an assumption, or by the instance
+        whose head matches, its own premises holding."""
+        if trait == "Exposed":
+            return self.types.exposure_available(args[0], self.module, self.kinds, self.assumptions)
+        if trait == "Sized":
+            return self.types.sized_available(args[0], self.assumptions)
+        if any(p.trait == trait and len(p.args) == len(args) and all(equal(zonk(a), b) for a, b in zip(p.args, args))
+               for p in self.assumptions):
+            return True
+        for inst in self.candidates(trait, list(args[:self.inputs.get(trait, len(args))])):
+            sub = match_head(inst.params, inst.head, args)
+            if sub is not None and self.copy_ok(inst, sub):
+                if any(p.name not in sub for p in inst.params):
+                    return True     # a parameter only its premises determine: left to the KURS checker
+                return all(self.holds(p.trait, [subst(a, sub) for a in p.args]) for p in inst.premises)
+        return False
 
     def instantiate(self, params: Sequence[C.Param], owner: str, pos: Optional[Position]) -> dict[str, C.Type]:
         """A fresh metavariable for each of `params`, the parameters of `owner` used at `pos`; each must be
@@ -564,6 +644,7 @@ class Infer:
     def record(self, expr: S.Expr, ty: C.Type) -> C.Type:
         expr.ty = ty
         self.check_brand_scope(ty, expr.pos)
+        self.formation_checks.append((ty, expr.pos))
         self.recorded.append(expr)
         return ty
 
@@ -1934,3 +2015,30 @@ def bounding(premises: Sequence[tuple[S.NamePath, S.TypeArgs]], param: str) -> l
         elif isinstance(decl.node, S.PremiseDecl) and decl.node.forall is not None:
             out += bounding(decl.node.premises, decl.node.forall.params[0])
     return out
+
+
+def written_pos(ty: S.Type) -> Optional[Position]:
+    """Where the type `ty` is written: its own position, or the first of the types written in it."""
+    parts: Sequence[S.Type]
+    match ty:
+        case S.TName(pos=pos) | S.TForeach(pos=pos) | S.TIgnored(pos=pos) if pos is not None:
+            return pos
+        case S.TPtr(inner=inner):
+            parts = (inner,)
+        case S.TTuple(elems=elems):
+            parts = elems
+        case S.TArray(elem=elem):
+            parts = (elem,)
+        case S.TFn(params=params, ret=ret):
+            parts = (*(t for _, t in params), ret)
+        case S.TClosure(env=env, params=params, ret=ret):
+            parts = (*((env,) if env is not None else ()), *(t for _, t in params), ret)
+        case S.TExists(body=body):
+            parts = (body,)
+        case _:
+            parts = ()
+    for part in parts:
+        found = written_pos(part)
+        if found is not None:
+            return found
+    return None
