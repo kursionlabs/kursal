@@ -71,7 +71,8 @@ module.exports = grammar({
 
     identifier: _ => NAME,
 
-    operator: _ => choice('=', '->', '=>', '..=', '|', '*', '&', '!', '_'),
+    // `/` joins a compare-exchange's two orderings: `relaxed/relaxed`.
+    operator: _ => choice('=', '->', '=>', '..=', '|', '*', '&', '!', '_', '/'),
 
     comment: _ => token(seq('//', /[^\n]*/)),
   },

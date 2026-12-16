@@ -7,7 +7,7 @@ from collections.abc import Callable, Iterable, Iterator, Mapping, Set
 from itertools import count
 from typing import Optional
 
-from .core import (COPY, INTEGERS, WIDTHS, Array, Brand, Enum, Obligation, Ownership, Exists, Fn, Foreach, Named, Never, NonNull, Prim,
+from .core import (BOOL, COPY, INTEGERS, WIDTHS, Array, Brand, Enum, Obligation, Ownership, Exists, Fn, Foreach, Named, Never, NonNull, Prim,
                    Ptr, Kind, ModuleId, Premise, Program, Skolem, Struct, Tuple, Type, TypeDecl)
 from .sexpr import KursError, Position, counted
 
@@ -540,6 +540,17 @@ class Types:
         if any(p.trait == "Sized" and len(p.args) == 1 and equal(p.args[0], ty) for p in premises):
             return True
         return not self.zero_size(ty, parameters=True)
+
+    def atomic_available(self, trait: str, ty: Type, premises: Iterable[Premise]) -> bool:
+        """`Atomic[ty]`: atomic loads, stores, swaps and compare-exchanges work on a `*ty`, so `ty` is an integer,
+        `bool` or a raw pointer. `AtomicInteger[ty]`: the atomic arithmetic works on it too, so it is an integer.
+        An exact assumption gives either, and `AtomicInteger[ty]` gives `Atomic[ty]`."""
+        accepted = ("AtomicInteger",) if trait == "AtomicInteger" else ("Atomic", "AtomicInteger")
+        if any(p.trait in accepted and len(p.args) == 1 and equal(p.args[0], ty) for p in premises):
+            return True
+        if isinstance(ty, Prim) and ty.name in INTEGERS:
+            return True
+        return trait == "Atomic" and (ty == BOOL or isinstance(ty, Ptr))
 
     def concrete_exposure(self, source: Type, module: Optional[ModuleId], kinds: Kinds) -> bool:
         shape = self.visible_shape(source, module, kinds)

@@ -1537,6 +1537,26 @@ impl Types['k] {
         !self.zero_size_at(&mut cx, ty, true)
     }
 
+    // `Atomic[ty]`: atomic loads, stores, swaps and compare-exchanges work on a `*ty`, so `ty` is an
+    // integer, `bool` or a raw pointer. `AtomicInteger[ty]`: the atomic arithmetic works on it too, so it
+    // is an integer. An exact assumption gives either, and `AtomicInteger[ty]` gives `Atomic[ty]`.
+    fn atomic_available(self, &mut cx: Domain!['k], trait_name: Str['k], ty: Type['k], premises: ArenaVec[Premise['k], 'k]) -> bool {
+        let integer_only = trait_name.is(&cx, "AtomicInteger");
+        let mut i = 0usize;
+        while i < premises.len(&cx) {
+            let p = premises.at(&cx, i);
+            if (p.trait_name.is(&cx, "AtomicInteger") || !integer_only && p.trait_name.is(&cx, "Atomic")) && p.args.len(&cx) == 1usize && equal(&mut cx, p.args.at(&cx, 0usize), ty) {
+                return true;
+            }
+            i = i + 1usize;
+        }
+        match ty {
+            Prim(name) => C::is_integer(&cx, name) || !integer_only && name.is(&cx, "bool"),
+            Ptr(_inner) => !integer_only,
+            _ => false,
+        }
+    }
+
     fn concrete_exposure(self, &mut cx: Domain!['k], source: Type['k], home: Option[ModuleId['k]], kinds: ArenaMap[Str['k], Kind, 'k]) -> bool {
         match self.visible_shape(&mut cx, source, home, kinds) {
             None => false,

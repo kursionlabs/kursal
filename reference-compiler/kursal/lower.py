@@ -608,7 +608,8 @@ class FnLower[N: S.Fn | S.Closure | S.Foreach]:
         through a pointer does not produce a value that holds Never; a cast does not conjure what only a
         checked operation makes, nor reinterpret a layout the compiler chooses, nor take or produce a
         zero-size type, which has no representation to reinterpret, nor convert a pointer but to or from a
-        pointer or an integer; an atomic operation works on an integer, a bool or a pointer. A load, store or
+        pointer or an integer; an atomic operation works on an integer, a bool or a pointer, or a type
+        parameter `T` with `Atomic[T]` (`AtomicInteger[T]` for arithmetic). A load, store or
         `alloca` is never at a zero-size type, which has no memory to touch: it needs `Sized` of the type,
         so `Sized[T]` at a type parameter `T`, as nothing is checked at an instantiation."""
         target = self.vty.get(args[0]) if args else None
@@ -634,11 +635,10 @@ class FnLower[N: S.Fn | S.Closure | S.Foreach]:
                 fail("an unsafe cast converts a pointer only to or from a pointer or an integer", pos)
         elif op in C.ATOMIC_OPS and pointee is not None:
             kind = C.ATOMIC_OPS[op]
-            integer = isinstance(pointee, C.Prim) and pointee.name in C.INTEGERS
-            if kind.startswith("fetch_") and not integer:
-                fail(f"atomic {kind} works on a pointer to an integer", pos)
-            if not (integer or pointee == C.BOOL or isinstance(pointee, C.Ptr)):
-                fail(f"atomic {kind} works on a pointer to an integer, a bool or a pointer", pos)
+            if kind.startswith("fetch_") and not self.types.atomic_available("AtomicInteger", pointee, self.sig.premises):
+                fail(f"atomic {kind} works on a pointer to an integer, or to a T with AtomicInteger[T]", pos)
+            if not self.types.atomic_available("Atomic", pointee, self.sig.premises):
+                fail(f"atomic {kind} works on a pointer to an integer, a bool or a pointer, or to a T with Atomic[T]", pos)
 
     def raw_access(self, ty: C.Type, pos: Optional[Position]) -> None:
         """A raw read, write, `alloca` or lend of a raw pointer's target is at a `Sized` type, never a
@@ -1109,6 +1109,8 @@ class FnLower[N: S.Fn | S.Closure | S.Foreach]:
             return self.string(value[1])
         if value[0] == "op":
             return self.operation(value)
+        if value[0] == "unit":
+            return self.emit("construct", value[2], [], ty=value[2])
         kind, v, ty = value
         assert ty is not None
         lit = ("true" if v else "false") if kind == "bool" else str(v)

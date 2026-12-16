@@ -154,7 +154,9 @@ type StringConst = tuple[Literal["str"], str, Optional[C.Type]]
 # operation. Its operator is a binary operator's instruction (`OPERATORS`), `int_cast`, `float_cast`,
 # `neg`, `not`, `and` or `or`; its type is the result's.
 type OpConst = tuple[Literal["op"], tuple[str, tuple[ConstValue, ...]], C.Prim]
-type ConstValue = IntConst | BoolConst | FloatConst | StringConst | OpConst
+# A struct with no fields and no type parameters, written `Name.{}`: its core name and its type.
+type UnitConst = tuple[Literal["unit"], str, C.Named]
+type ConstValue = IntConst | BoolConst | FloatConst | StringConst | OpConst | UnitConst
 
 
 @dataclass
@@ -361,7 +363,7 @@ class Signatures:
 
     def premise(self, args: S.TypeArgs, scope: Scope) -> tuple[C.Premise, ...]:
         """The core premises of one written premise: one for a trait, those a named premise stands for."""
-        for builtin in ("Exposed", "Sized"):
+        for builtin in ("Exposed", "Sized", "Atomic", "AtomicInteger"):
             if args.ref == ("builtin", builtin):
                 if len(args.args) != 1:
                     fail(f"{builtin} takes 1 type argument, got {len(args.args)}", args.pos)
@@ -684,8 +686,9 @@ class Signatures:
         node = decl.node
         assert isinstance(node, (S.Struct, S.TupleDecl, S.EnumDecl))
         params, premises, scope = self.forall(node.forall, Scope())
-        if any(p.trait == "Sized" for p in premises):
-            fail("Sized is a premise of functions and instances, not of a type declaration", node.pos)
+        for p in premises:
+            if p.trait in ("Sized", "Atomic", "AtomicInteger"):
+                fail(f"{p.trait} is a premise of functions and instances, not of a type declaration", node.pos)
         body: C.Type
         match node:
             case S.Struct(fields=fields):
@@ -971,7 +974,21 @@ class Signatures:
             return self.wrapped(v[1], to)
         if isinstance(expr, S.Binop):
             return self.binop(expr, want, module, evaluate=evaluate)
+        if isinstance(expr, S.StructLit):
+            return self.unit(expr, module)
         fail("not a constant expression", expr.pos)
+
+    def unit(self, expr: S.StructLit, module: Optional[C.ModuleId]) -> ConstValue:
+        """`Name.{}` as a constant: a struct with no fields and no type parameters, whose shape the module sees."""
+        ref = expr.path.ref
+        td = self.types.get(self.name(ref[1])) if ref and ref[0] == "decl" and ref[1].kind == "struct" else None
+        if td is None or td.params or not isinstance(td.body, C.Struct) or td.body.fields or expr.fields or \
+                expr.spread is not None or any(args for _, args in expr.path.segments):
+            fail("a constant struct has no fields and no type parameters: `Name.{}`", expr.pos)
+        ty = C.Named(td.name)
+        if self.queries.visible_shape(ty, module, {}) is None:
+            fail(f"the shape of {Surface((ty,), {}).show(ty)} is not visible here", expr.pos)
+        return ("unit", td.name, ty)
 
     def binop(self, expr: S.Binop, want: Optional[C.Type], module: Optional[C.ModuleId], *, evaluate: bool = True) -> ConstValue:
         if expr.op in ("&&", "||"):

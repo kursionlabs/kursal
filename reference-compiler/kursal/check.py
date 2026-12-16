@@ -34,7 +34,7 @@ STATIC = "static"
 # The module of a declaration that names none: inside no exposure scope, so it has no shape authority over
 # restricted declarations.
 NOWHERE = ModuleId(-1, ("<no module>",))
-SEALED = {"Copy", "Exposed", "Sized"}     # compiler-reserved trait names: no user trait or instance
+SEALED = {"Copy", "Exposed", "Sized", "Atomic", "AtomicInteger"}     # compiler-reserved trait names: no user trait or instance
 
 
 class CheckError(KursError):
@@ -479,6 +479,8 @@ class Checker:
             return len(args) == 1 and self.types.exposure_available(args[0], self.module, self.kinds, self.premises)
         if trait == "Sized":
             return len(args) == 1 and self.types.sized_available(args[0], self.premises)
+        if trait in ("Atomic", "AtomicInteger"):
+            return len(args) == 1 and self.types.atomic_available(trait, args[0], self.premises)
         for p in self.premises:
             if p.trait == trait and len(p.args) == len(args) and all(equal(a, b) for a, b in zip(p.args, args)):
                 return True
@@ -1013,9 +1015,7 @@ class Checker:
         p = self.use(instr.args[0])
         if not isinstance(p, Ptr):
             self.fail("atomic_operation_non_pointer")
-        integer = isinstance(p.inner, Prim) and p.inner.name in INTEGERS
-        if kind.startswith("fetch_") and not integer or \
-                not (integer or p.inner == BOOL or isinstance(p.inner, Ptr)):
+        if not self.types.atomic_available("AtomicInteger" if kind.startswith("fetch_") else "Atomic", p.inner, self.premises):
             self.fail("atomic_pointee_type")
         for arg in instr.args[1:]:
             if not equal(self.use(arg), p.inner):

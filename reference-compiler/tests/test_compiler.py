@@ -342,6 +342,9 @@ def const_text(value: ConstValue) -> str:
     elif kind == "float":
         assert isinstance(v, str)
         spelled = v
+    elif kind == "unit":
+        assert isinstance(v, str)
+        spelled = v
     else:
         spelled = dump(v)
     return f"{kind} {spelled} {'_' if ty is None else write_type(ty)}"

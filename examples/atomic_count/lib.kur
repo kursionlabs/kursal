@@ -1,0 +1,75 @@
+// Four threads count to 10000 each into one total, with no lock and no
+// `unsafe`, and the first to finish claims a one-time job.
+//
+// The total and the claim are `AtomicRef`s in an arena domain `'k`. Every
+// access to one is atomic, so any token of `'k` may change it, not only the
+// root: `'k`'s root is split into a node for each thread, and each thread
+// adds with its own node. The nodes come back with the threads, and joined
+// they give back the root, which ends the domain.
+//
+// The count needs no ordering: it carries no other data, and `main` reads
+// it after `join`, which orders every thread's writes before it. The claim
+// is a compare-exchange from 0 to the thread's number: exactly one succeeds,
+// whatever the timing.
+
+use std::arena::{Arena!, Domain!};
+use std::atomic::{AtomicRef, ACQ_REL, ACQUIRE, RELAXED};
+use std::cap::{Exclusive!, Mutate, Tag!};
+use std::fmt::Write;
+use std::io::stdout;
+use std::process::{hash_seed, trap};
+use std::thread::{spawn, Thread!};
+
+// One thread's share: add one `times` times, then try to claim the job.
+// What it hands back: its node, and whether it made the claim.
+forall 'k, 'p.
+fn count(total: AtomicRef[u64, 'k], claim: AtomicRef[u32, 'k], node: Tag!['k, 'p], me: u32, times: u32) -> (Tag!['k, 'p], bool) {
+    let mut i = 0u32;
+    while i < times {
+        let was = total.fetch_add(&node, 1u64, RELAXED);
+        i = i + 1u32;
+    }
+    let (found, claimed) = claim.compare_exchange(&node, 0u32, me, ACQ_REL, ACQUIRE);
+    (node, claimed)
+}
+
+// A thread running `count`. A closure passed by value names no brand its
+// block opened, so the thread starts in a function generic over them.
+forall 'k, 'p.
+fn start(total: AtomicRef[u64, 'k], claim: AtomicRef[u32, 'k], node: Tag!['k, 'p], me: u32) -> Thread![(Tag!['k, 'p], bool)] {
+    match spawn(|| -> (Tag!['k, 'p], bool) { count(total, claim, node, me, 10000u32) }) {
+        Err(failed) => trap(),
+        Ok(t) => t,
+    }
+}
+
+// Runs four counting threads on nodes of `owner`, and hands it back joined,
+// with the total and how many threads made the claim.
+forall 'k.
+fn run(total: AtomicRef[u64, 'k], claim: AtomicRef[u32, 'k], owner: Exclusive!['k]) -> (Exclusive!['k], u64, u32) {
+    let exists 'l, 'r. (left, right, top) = owner.split();
+    let exists 'a, 'b. (a, b, lower) = left.split();
+    let exists 'c, 'd. (c, d, upper) = right.split();
+    let ta = start(total, claim, a, 1u32);
+    let tb = start(total, claim, b, 2u32);
+    let tc = start(total, claim, c, 3u32);
+    let td = start(total, claim, d, 4u32);
+    let (a, ca) = ta.join();
+    let (b, cb) = tb.join();
+    let (c, cc) = tc.join();
+    let (d, cd) = td.join();
+    let owner = top.discharge((lower.discharge((a, b)), upper.discharge((c, d))));
+    let claims = (if ca { 1u32 } else { 0u32 }) + (if cb { 1u32 } else { 0u32 }) + (if cc { 1u32 } else { 0u32 }) + (if cd { 1u32 } else { 0u32 });
+    let seen = total.load(&owner, ACQUIRE);
+    (owner, seen, claims)
+}
+
+fn main() {
+    let mut exists 'k. cx = Domain!::new(hash_seed());
+    let total = AtomicRef::new(&mut cx, 0u64);
+    let claim = AtomicRef::new(&mut cx, 0u32);
+    let (owner, arena) = Mutate[Domain!['k] -> 'k, Arena!['k]]::open(cx);
+    let (owner, seen, claims) = run(total, claim, owner);
+    Dispose::dispose(Mutate[Domain!['k] -> 'k, Arena!['k]]::close(owner, arena));
+    f"total: {seen}\nclaims: {claims}\n".write(stdout()).dispose();
+}
