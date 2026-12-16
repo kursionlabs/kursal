@@ -203,15 +203,6 @@ fn line(&mut lines: Buffer!, l: Buffer!) {
     lines = lines.put("  ").put(l).put("\n");
 }
 
-forall 'k.
-fn emit_lines(&cx: Domain!['k], &mut lines: Buffer!, items: ArenaVec[Str['k], 'k]) {
-    let mut i = 0usize;
-    while i < items.len(&cx) {
-        line(&mut lines, Buffer!::new().write(&cx, items.at(&cx, i)));
-        i = i + 1usize;
-    }
-}
-
 // The suffix of a signed integer type's `kur_dec_i` decoder (`8` to `64`, or `size`), or none for
 // any other type.
 forall 'k.
@@ -3781,17 +3772,9 @@ impl Backend['k] {
                 Fn(f) => f.ret.copy(&cx),
                 _ => fail_text(Buffer!::new().put("internal error: a call of a value that is not a function")),
             };
-            let shared = match erase(&mut cx, self.type_of(&mut cx, callee), self.types) {
-                Fn(f) => f.shared,
-                _ => ArenaVec::new(&mut cx),
-            };
-            let (args, back) = self.gathered(&mut cx, &mut lines, instr, 1usize, shared);
-            self.emit_call(&mut cx, &mut lines, instr, self.value_name(&mut cx, callee), ret, ArenaMap::new(&mut cx), args, ArenaVec::new(&mut cx), ArenaVec::new(&mut cx));
-            emit_lines(&cx, &mut lines, back);
+            self.emit_call(&mut cx, &mut lines, instr, self.value_name(&mut cx, callee), ret, ArenaMap::new(&mut cx), instr.args.skip(&mut cx, 1usize), ArenaVec::new(&mut cx), ArenaVec::new(&mut cx));
         } else if self.program.externs.contains(&cx, callee) {
-            let (args, back) = self.gathered(&mut cx, &mut lines, instr, 1usize, ArenaVec::new(&mut cx));
-            self.emit_call(&mut cx, &mut lines, instr, callee, self.program.externs.at(&cx, callee).ret, ArenaMap::new(&mut cx), args, ArenaVec::new(&mut cx), ArenaVec::new(&mut cx));
-            emit_lines(&cx, &mut lines, back);
+            self.emit_call(&mut cx, &mut lines, instr, callee, self.program.externs.at(&cx, callee).ret, ArenaMap::new(&mut cx), instr.args.skip(&mut cx, 1usize), ArenaVec::new(&mut cx), ArenaVec::new(&mut cx));
         } else {
             let fun = self.program.funs.at(&cx, callee);
             let sub: ArenaMap[Str['k], Type['k], 'k] = ArenaMap::new(&mut cx);
@@ -3801,9 +3784,7 @@ impl Backend['k] {
                 i = i + 1usize;
             }
             let symbol = self.request(&mut cx, FunKey::Function.(callee), fun, sub);
-            let (args, back) = self.gathered(&mut cx, &mut lines, instr, 1usize, fun.shared);
-            self.emit_call(&mut cx, &mut lines, instr, symbol, fun.ret, sub, args, self.by_ref.at(&cx, symbol), self.outs.at(&cx, symbol));
-            emit_lines(&cx, &mut lines, back);
+            self.emit_call(&mut cx, &mut lines, instr, symbol, fun.ret, sub, instr.args.skip(&mut cx, 1usize), self.by_ref.at(&cx, symbol), self.outs.at(&cx, symbol));
         }
     }
 
@@ -3817,80 +3798,7 @@ impl Backend['k] {
         }
         let (key, fun, sub) = self.resolve_trait(&mut cx, a.at(&cx, 0usize), a.at(&cx, 1usize), tys);
         let symbol = self.request(&mut cx, key, fun, sub);
-        let (args, back) = self.gathered(&mut cx, &mut lines, instr, 2usize, fun.shared);
-        self.emit_call(&mut cx, &mut lines, instr, symbol, fun.ret, sub, args, self.by_ref.at(&cx, symbol), self.outs.at(&cx, symbol));
-        emit_lines(&cx, &mut lines, back);
-    }
-
-    // A call's arguments after its `fixed` leading ones, each gather as a C temporary filled from its
-    // parts and lent in their stead; and the lines after the call that copy the parts of a gather lent
-    // exclusively back to their places.
-    fn gathered(self, &mut cx: Domain!['k], &mut lines: Buffer!, instr: Instr['k], fixed: usize, shared: ArenaVec[usize, 'k]) -> (ArenaVec[Str['k], 'k], ArenaVec[Str['k], 'k]) {
-        let back: ArenaVec[Str['k], 'k] = ArenaVec::new(&mut cx);
-        if instr.gathers.is_empty(&cx) {
-            return (instr.args.skip(&mut cx, fixed), back);
-        }
-        let args: ArenaVec[Str['k], 'k] = ArenaVec::new(&mut cx);
-        let mut a = fixed;
-        let mut k = 0usize;
-        while a < instr.args.len(&cx) {
-            match C::gather_at(&cx, instr.gathers, a) {
-                Some(b) => {
-                    let ty = self.substitute_type(&mut cx, b.ty);
-                    let temp = allocate(&mut cx, Buffer!::new().put("gather_").put(self.scratch.copy(&cx)).save(&mut cx), self.taken);
-                    self.scratch.set(&mut cx, self.scratch.copy(&cx) + 1usize);
-                    let root = Buffer!::new().put("&@").write(&cx, temp).save(&mut cx);
-                    self.roots.copy(&cx).insert(&mut cx, root, ty);
-                    self.place_c.copy(&cx).insert(&mut cx, root, temp);
-                    args.push(&mut cx, root);
-                    if self.erased(&mut cx, ty) {
-                        a = a + C::shape_parts(&cx, b.shape);
-                    } else {
-                        self.temps.copy(&cx).push(&mut cx, Buffer!::new().write(&cx, self.c(&mut cx, ty)).put(" ").write(&cx, temp).put(";").save(&mut cx));
-                        let mut at = 1usize;
-                        self.fill_gather(&mut cx, &mut lines, temp, ty, b.shape, &mut at, instr.args, &mut a, !shared.contains(&cx, k), back);
-                    }
-                }
-                None => {
-                    args.push(&mut cx, instr.args.at(&cx, a));
-                    a = a + 1usize;
-                }
-            }
-            k = k + 1usize;
-        }
-        (args, back)
-    }
-
-    fn fill_gather(self, &mut cx: Domain!['k], &mut lines: Buffer!, expr: Str['k], ty: Type['k], shape: ArenaVec[usize, 'k], &mut at: usize, args: ArenaVec[Str['k], 'k], &mut a: usize,
-                   exclusive: bool, back: ArenaVec[Str['k], 'k]) {
-        let members = self.members(&mut cx, self.shape(&mut cx, ty));
-        let n = shape.at(&cx, at - 1usize) - 1usize;
-        let mut i = 0usize;
-        while i < n {
-            let (member, mt) = members.at(&cx, i);
-            let field = Buffer!::new().write(&cx, expr).put(".").write(&cx, member).save(&mut cx);
-            let s = shape.at(&cx, at);
-            at = at + 1usize;
-            i = i + 1usize;
-            if s != 0usize {
-                self.fill_gather(&mut cx, &mut lines, field, mt, shape, &mut at, args, &mut a, exclusive, back);
-                continue;
-            }
-            let part = args.at(&cx, a);
-            a = a + 1usize;
-            if self.erased(&mut cx, mt) {
-                continue;
-            }
-            if part.starts_with(&cx, Str::from_static(&cx, "&")) {
-                let (source, _ty) = self.place(&mut cx, part);
-                line(&mut lines, Buffer!::new().write(&cx, field).put(" = ").write(&cx, source).put(";"));
-                if exclusive {
-                    back.push(&mut cx, Buffer!::new().write(&cx, source).put(" = ").write(&cx, field).put(";").save(&mut cx));
-                }
-            } else {
-                line(&mut lines, Buffer!::new().write(&cx, field).put(" = ").write(&cx, self.value_name(&mut cx, part)).put(";"));
-            }
-        }
+        self.emit_call(&mut cx, &mut lines, instr, symbol, fun.ret, sub, a.skip(&mut cx, 2usize), self.by_ref.at(&cx, symbol), self.outs.at(&cx, symbol));
     }
 
     // A lend adapter's call (`Plan::residences`) as its own call, lending the callee the places
@@ -3942,7 +3850,7 @@ impl Backend['k] {
         } else {
             instr.lhs
         };
-        let call = Instr.{ lhs, op: inner.op, args, ty: Option::None, tys, lit: Option::None, is_unsafe: inner.is_unsafe, binders: ArenaVec::new(&mut cx), pos: inner.pos, gathers: inner.gathers };
+        let call = Instr.{ lhs, op: inner.op, args, ty: Option::None, tys, lit: Option::None, is_unsafe: inner.is_unsafe, binders: ArenaVec::new(&mut cx), pos: inner.pos };
         if call.op.is(&cx, "call") {
             self.call(&mut cx, &mut lines, call);
         } else {

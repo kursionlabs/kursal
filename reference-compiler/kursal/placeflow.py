@@ -351,9 +351,8 @@ class PlaceFlow(Checker):
             else:
                 fun = self.program.funs.get(i.args[0])
                 shared = fun.shared if fun is not None else frozenset()
-            return {arg for k, (_, parts) in enumerate(C.call_slots(i.args, i.gathers, fixed)) if k in shared
-                    for arg in parts if arg.startswith("&") and not arg.startswith("&*")
-                    and self.copy_type(self.path_type(arg))}
+            return {arg for k, arg in enumerate(i.args[fixed:]) if k in shared and arg.startswith("&")
+                    and not arg.startswith("&*") and self.copy_type(self.path_type(arg))}
         except (CheckError, KeyError, StopIteration):
             return set()
 

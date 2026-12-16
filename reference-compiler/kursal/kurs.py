@@ -9,7 +9,7 @@ from collections.abc import Sequence
 from dataclasses import replace
 from typing import NoReturn, TypeGuard, Optional
 from .sexpr import Atom, Form, KursError, List, Position, Str, read
-from .core import (ANY, ATOMIC_OPS, BRAND, COPY, LITERAL_BITS, PRIMS, Array, Arm, Block, Brand, Gather, Shape, call_slots, Obligation, Ownership, Const, Data,
+from .core import (ANY, ATOMIC_OPS, BRAND, COPY, LITERAL_BITS, PRIMS, Array, Arm, Block, Brand, Obligation, Ownership, Const, Data,
                    Edge, Enum, Exists, Exposure, Extern, Fn, Foreach, Fun, Instance,
                    Instr, Jmp, Jnz, Method, ModuleId, Named, Never, Param, Premise,
                    NonNull, Prim, Program, Ptr, Ret, Skolem, Struct, Switch, Trait, Tuple,
@@ -154,34 +154,6 @@ def _applied(form: Form) -> tuple[str, tuple[Type, ...]]:
     return str(form), ()
 
 
-def _call_arguments(forms: Sequence[Form], fixed: int) -> tuple[tuple[str, ...], tuple[Gather, ...]]:
-    """A call's argument forms, after its `fixed` leading arguments: atoms, and gathers `(gather T part*)`, each
-    part an atom or a parenthesized list of parts for a component that is itself a gather."""
-    args: list[str] = []
-    gathers: list[Gather] = []
-
-    def parts(items: Sequence[Form]) -> Shape:
-        shape: list[Optional[Shape]] = []
-        for item in items:
-            if isinstance(item, List):
-                shape.append(parts(item))
-            else:
-                args.append(str(item))
-                shape.append(None)
-        return tuple(shape)
-
-    for form in forms:
-        if _is(form, "gather", None):
-            items = _list(form)
-            if len(items) < 2:
-                _fail("a gather is (gather T part*)", form)
-            at = fixed + len(args)
-            gathers.append(Gather(at, parse_type(items[1]), parts(items[2:])))
-        else:
-            args.append(str(form))
-    return tuple(args), tuple(gathers)
-
-
 def parse_instr(form: Form) -> Instr:
     form = _list(form)
     if _is(form, "unsafe", 2):
@@ -215,15 +187,13 @@ def parse_instr(form: Form) -> Instr:
         return Instr(lhs, op, pos=pos, args=(callee, *map(str, rest[1:])), tys=tys)
     if op == "call":
         callee, tys = _applied(rest[0])
-        args, gathers = _call_arguments(rest[1:], 1)
-        return Instr(lhs, op, pos=pos, args=(callee, *args), tys=tys, gathers=gathers)
+        return Instr(lhs, op, pos=pos, args=(callee, *map(str, rest[1:])), tys=tys)
     if op == "foreach":
         mapper, tys = _applied(rest[2])
         return Instr(lhs, op, pos=pos, ty=parse_type(rest[0]), args=(str(rest[1]), mapper, *map(str, rest[3:])), tys=tys)
     if op == "trait_call":
-        args, gathers = _call_arguments(rest[3:], 2)
-        return Instr(lhs, op, pos=pos, args=(str(rest[0]), str(rest[1]), *args),
-                     tys=tuple(parse_type(t) for t in _list(rest[2])), gathers=gathers)
+        return Instr(lhs, op, pos=pos, args=(str(rest[0]), str(rest[1]), *map(str, rest[3:])),
+                     tys=tuple(parse_type(t) for t in _list(rest[2])))
     if op in ATOMIC_OPS:
         return Instr(lhs, op, pos=pos, lit=str(rest[0]), args=tuple(map(str, rest[1:])))
     return Instr(lhs, op, pos=pos, args=tuple(map(str, rest)))
@@ -544,27 +514,8 @@ def _literal(instr: Instr) -> str:
     return write_atom(instr.lit)
 
 
-def _written_arguments(instr: Instr, fixed: int) -> list[str]:
-    """A call's arguments after its `fixed` leading ones, each gather written `(gather T part*)`."""
-    out: list[str] = []
-    for gather, parts in call_slots(instr.args, instr.gathers, fixed):
-        if gather is None:
-            out.append(write_atom(parts[0]))
-            continue
-        it = iter(parts)
-
-        def nested(shape: Shape) -> list[str]:
-            return [write_atom(next(it)) if s is None else _form(nested(s)) for s in shape]
-        out.append(_form(["gather", write_type(gather.ty), *nested(gather.shape)]))
-    return out
-
-
 def write_instr(instr: Instr) -> str:
     op, args = instr.op, [write_atom(a) for a in instr.args]
-    if op == "call":
-        args = [args[0], *_written_arguments(instr, 1)]
-    elif op == "trait_call":
-        args = [args[0], args[1], *_written_arguments(instr, 2)]
     operation: list[str]
     if op == "const":
         operation = [op, _type_operand(instr), _literal(instr)]
