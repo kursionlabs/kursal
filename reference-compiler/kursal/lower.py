@@ -77,7 +77,46 @@ class Binding:
     path: Optional[str] = None
     fields: Optional[dict[str, BindingId]] = None    # a `..rest` bundle: field -> binding id
     slot: Optional[str] = None        # a Copy local held as SSA values
-    code: Optional[str] = None        # a lent closure parameter: the slot of its code, `path` its environment
+    lent: Optional[LentSlots] = None  # a lent closure: where its parts are
+
+
+@dataclass
+class LentSlots:
+    """Where a lent closure's parts are in the function being lowered: its Copy captures, one value, in
+    `env`'s slot; the places it lends shared, then `&mut`, with their types; and its code, in `code`'s slot."""
+    env: str
+    env_ty: C.Type
+    shared: list[tuple[str, C.Type]]
+    mutable: list[tuple[str, C.Type]]
+    code: str
+    code_ty: C.Fn
+
+
+@dataclass
+class LentParts:
+    """A lent closure as the arguments it is passed as: its Copy captures, one value; the places it lends
+    shared, then `&mut`; and its code, read just before the call."""
+    env: str
+    env_ty: C.Type
+    shared: list[tuple[str, C.Type]]
+    mutable: list[tuple[str, C.Type]]
+    code: Callable[[], str]
+    code_ty: C.Fn
+
+
+def lent_code_type(code: C.Fn, env_ty: C.Type, shared: Sequence[C.Type], mutable: Sequence[C.Type]) -> C.Fn:
+    """The code of a lent closure whose code type is `code` (taking its environment first), as it is
+    called: its Copy captures, a value of `env_ty`; the places it lends shared, then `&mut`; then its own
+    parameters."""
+    k = len(shared) + len(mutable)
+    places = frozenset(range(1, 1 + k)) | {p + k for p in code.places if p}
+    lent_shared = frozenset(range(1, 1 + len(shared))) | {p + k for p in code.shared if p}
+    return C.Fn((env_ty, *shared, *mutable, *code.params[1:]), code.ret, code.unsafe, places, lent_shared)
+
+
+def lent_params(sig: Sig) -> list[int]:
+    """The indices of `sig`'s lent closure parameters."""
+    return [k for k in sorted(sig.places) if C.lent_code(sig.ptypes[k]) is not None]
 
 
 class BlockB:
@@ -149,6 +188,31 @@ class Lowering:
         # Each function's blocks where paths meet: label -> where in the source, for place-flow messages.
         self.sites: dict[int, dict[str, str]] = {}
         self.required_places: set[int] = set()
+        # Functions that take lent closures, lowered only as specializations: name -> (Sig, node, module).
+        self.lent_takers: dict[str, tuple[Sig, S.Fn, C.ModuleId]] = {}
+        self.specials: dict[tuple[str, tuple[tuple[int, int], ...]], str] = {}
+        self.pending_specials: list[tuple[str, Sig, tuple[tuple[int, int], ...], tuple[tuple[str, tuple[tuple[int, int], ...]], ...]]] = []
+        self.special_envs: dict[str, set[str]] = {}
+
+    def specialize(self, sig: Sig, key: tuple[tuple[int, int], ...],
+                   chain: tuple[tuple[str, tuple[tuple[int, int], ...]], ...], pos: Optional[Position]) -> tuple[str, set[str]]:
+        """The specialization of the function `sig` names to lent closures that lend `key`'s places, shared
+        and `&mut`, one pair per lent closure parameter, and the environment parameters it replaces. A
+        specialization asked for while lowering one of the same function that lends fewer places could
+        lead to ever more (`walk(left, &mut |x| f(x + 1))`), and is rejected, as a specialization that
+        grows is in a recursive component (`termination.check_mono_termination`)."""
+        if sig.name not in self.lent_takers:
+            fail(f"internal error: {sig.name} takes no lent closure", pos)
+        for name, earlier in chain:
+            if name == sig.name and sum(s + m for s, m in key) > sum(s + m for s, m in earlier):
+                fail(f"{sig.name} passes a lent closure that captures one of its own lent closures to a "
+                     "recursive call, so every level would lend more places; pass the closure on unchanged", pos)
+        found = self.specials.get((sig.name, key))
+        if found is None:
+            found = f"{sig.name}#" + "".join(f"s{s}m{m}" for s, m in key)
+            self.specials[sig.name, key] = found
+            self.pending_specials.append((found, sig, key, chain))
+        return found, self.special_envs[sig.name]
 
     def library_name(self, name: str, module: C.ModuleId) -> str:
         return self.sigs.name(self.sigs.library(module, name))
@@ -162,10 +226,17 @@ class Lowering:
         self.required_places = inference.required_places
         program = self.program
         for decl, sig in self.sigs.sigs.items():
+            if isinstance(decl.node, S.Fn) and decl.node.body is not None and lent_params(sig):
+                assert decl.module is not None
+                self.lent_takers[sig.name] = (sig, decl.node, decl.module)
+                self.special_envs[sig.name] = special_envs(sig)
+        for decl, sig in self.sigs.sigs.items():
             if isinstance(decl.node, S.Extern):
                 with self.r.located(decl.module, decl.node.pos):
                     self.foreign_signature(decl.node, sig)
                 program.externs[decl.node.name] = C.Extern(decl.node.name, sig.ret, sig.ptypes)
+            elif sig.name in self.lent_takers:
+                continue
             elif isinstance(decl.node, S.Fn) and decl.node.body is not None:
                 node = decl.node
                 with self.r.located(decl.module, node.pos):
@@ -184,6 +255,14 @@ class Lowering:
                     methods.append(fun)
             program.instances.setdefault(inst.trait, []).append(
                 C.Instance(inst.trait, inst.params, inst.premises, inst.head, tuple(methods), inst.module, inst.pos))
+        while self.pending_specials:
+            name, sig, key, chain = self.pending_specials.pop()
+            _, node, module = self.lent_takers[sig.name]
+            with self.r.located(module, node.pos):
+                fun = self.attempt(strict, name, partial(lambda s, n, nm, k, c: SpecialLower(self, s, n, nm, k, c).run(),
+                                                        sig, node, name, key, chain))
+            if fun is not None:
+                program.funs[name] = fun
         # Each constant whose value is known before the target, though code uses only its value.
         for scope in self.r.scopes.values():
             for decl in scope.decls.values():
@@ -333,11 +412,10 @@ class FnLower[N: S.Fn | S.Closure | S.Foreach]:
         # The places a `match &` lends shared while its arms run, each with where that match is.
         self.shared_matches: list[tuple[str, str]] = []
         self.pending_operands: list[OperandValue] = []
-        # A closure lent to a call, by the marker its argument stands for until the call is emitted: its
-        # gather's type, shape and parts.
-        # Each lent closure argument, by the marker standing for it until its call is emitted: the gather of
-        # its environment's parts, if any, the parts, and how to read its code.
-        self.lent_args: dict[str, tuple[Optional[tuple[C.Type, C.Shape]], list[str], Callable[[], str]]] = {}
+        # Each lent closure argument, by the marker standing for it until its call is emitted: its parts.
+        self.lent_args: dict[str, LentParts] = {}
+        # The specializations whose lowering asked for this one's (`Lowering.specialize`).
+        self.chain: tuple[tuple[str, tuple[tuple[int, int], ...]], ...] = ()
         self.n = 0
         self.pos: Optional[Position] = None
 
@@ -362,8 +440,7 @@ class FnLower[N: S.Fn | S.Closure | S.Foreach]:
 
     def emit(self, op: str, rty: C.Type, args: Sequence[str] = (), node: Optional[S.Expr] = None,
              unsafe: bool = False, *, ty: Optional[C.Type] = None, tys: tuple[C.Type, ...] = (),
-             lit: Optional[str] = None, binders: tuple[str, ...] = (), pos: Optional[Position] = None,
-             gathers: tuple[C.Gather, ...] = ()) -> str:
+             lit: Optional[str] = None, binders: tuple[str, ...] = (), pos: Optional[Position] = None) -> str:
         pos = pos or (node.pos if node is not None else self.pos)
         if op == "const" and isinstance(ty, C.Prim) and lit is not None and not valid_literal(ty, lit):
             fail(f"literal {lit} does not fit {ty.name}", pos or self.pos)
@@ -382,7 +459,7 @@ class FnLower[N: S.Fn | S.Closure | S.Foreach]:
         if op in C.UNSAFE_OPS:
             self.memory_operation(op, args, ty, pos)
         self.current.instrs.append(C.Instr((name,), op, tuple(args), unsafe=discharged, pos=pos, ty=ty, tys=tys, lit=lit,
-                                           binders=binders, gathers=gathers))
+                                           binders=binders))
         self.vty[name] = rty
         return name
 
@@ -594,7 +671,8 @@ class FnLower[N: S.Fn | S.Closure | S.Foreach]:
                     values[operand.index] = operand.raw + self.emit("load", operand.ty, (operand.place,))
             result = [values[k] for k in range(len(items))]
             lends.extend(v for v in result if v.startswith("&") and not v.startswith("&*") and v not in self.lent_args)
-            lends.extend(part for v in result if v in self.lent_args for part in self.lent_args[v][1])
+            lends.extend(path for v in result if v in self.lent_args
+                         for path, _ in (*self.lent_args[v].shared, *self.lent_args[v].mutable))
             for path in reads:
                 if any(overlap(path, lent) for lent in lends):
                     fail("a plain read overlaps a lend in the same operand group; "
@@ -711,16 +789,6 @@ class FnLower[N: S.Fn | S.Closure | S.Foreach]:
         sig = self.sig
         for k, (name, ty, bid) in enumerate(zip(sig.pnames[offset:], sig.ptypes[offset:], ids), offset):
             source = sources[k - offset] if sources else ("&" if k in sig.places else "%a_") + name
-            code = C.lent_code(ty) if k in sig.places and not sources else None
-            if code is not None:
-                # A lent closure is two parameters: its environment, a place, and its code, a value.
-                assert isinstance(ty, C.Struct)
-                value, slot = f"%c_{name}", f"code:{bid}"
-                self.current.params.extend(((source, ty.fields[0][1]), (value, code)))
-                self.vty[value] = code
-                self.definitions[self.current.label, slot] = value
-                self.bindings[bid] = Binding(name, ty, source, code=slot)
-                continue
             self.current.params.append((source, ty))
             if k in sig.places:
                 self.bindings[bid] = Binding(name, ty, source)
@@ -757,9 +825,8 @@ class FnLower[N: S.Fn | S.Closure | S.Foreach]:
             blocks.append(C.Block(b.label, tuple(b.params), tuple(b.instrs), b.term, b.brands))
         inline = next((a.args[0] for a in self.node.attributes if a.name == "inline"), None) \
             if isinstance(self.node, S.Fn) else None
-        ptypes, _, shared = C.split_lent(sig.ptypes, sig.places, sig.shared)
-        fun = C.Fun(self.name, sig.params, sig.premises, sig.ret, ptypes, tuple(blocks), tuple(self.locals),
-                    sig.unsafe, self.module, self.node.pos, shared, inline)
+        fun = C.Fun(self.name, sig.params, sig.premises, sig.ret, sig.ptypes, tuple(blocks), tuple(self.locals),
+                    sig.unsafe, self.module, self.node.pos, sig.shared, inline)
         brands = {p.name for p in sig.params if p.kind == C.BRAND}
         if any(not free_brands(t) <= brands for _, t in self.locals):
             self.lowering.value_types[id(fun)] = dict(self.vty)
@@ -1130,11 +1197,16 @@ class FnLower[N: S.Fn | S.Closure | S.Foreach]:
         items: list[S.Expr | str] = [expr.callee] if isinstance(call, (ValueCall, ClosureCall)) else []
         lent_code: Optional[Callable[[], str]] = None
         if isinstance(call, LentClosureCall):
-            # The call lends the closure's environment, and its code is read just before the call.
-            env, lent_code = self.lent_parts(expr.callee, expr.pos)
-            if call.mode == "&mut":
-                self.unshared(env, "lent &mut", expr.pos)
-            items.append(env)
+            # The call passes the closure's Copy captures and lends its places; its code is read just before
+            # the call.
+            binding = self.lent_binding(expr.callee)
+            if binding is None:
+                fail("a lent closure is called where it lies", expr.pos)
+            parts = self.lent_of(binding)
+            for lent_path, _ in parts.mutable:
+                self.unshared(lent_path, "lent &mut", expr.pos)
+            lent_code = parts.code
+            items.extend((parts.env, *(p for p, _ in parts.shared), *(p for p, _ in parts.mutable)))
         if isinstance(call, (FnCall, TraitCall)) and call.receiver is not None:
             receiver = call.receiver
             if receiver.lend:
@@ -1180,9 +1252,11 @@ class FnLower[N: S.Fn | S.Closure | S.Foreach]:
         # A raw lend's explicit authorization discharges the core call instruction,
         # but must not authorize an independently unsafe callee in the surface.
         raw_lend = any(o.startswith("&*") for o in operands)
-        args, gathers = self.gathered(operands, len(target))
+        special, special_targs, args = self.expand_lent(call if isinstance(call, FnCall) else None, operands, expr.pos)
+        if special is not None:
+            target, targs = (special,), special_targs
         result = self.emit("trait_call" if isinstance(call, TraitCall) else "call", rty, (*target, *args),
-                           tys=tuple(self.substitute_type(t) for t in targs), node=expr, unsafe=raw_lend, gathers=gathers)
+                           tys=tuple(self.substitute_type(t) for t in targs), node=expr, unsafe=raw_lend)
         if isinstance(rty, C.Never):
             self.terminate(C.Unreachable(self.pos))
             return None
@@ -1196,13 +1270,14 @@ class FnLower[N: S.Fn | S.Closure | S.Foreach]:
         if isinstance(arg, S.Unary) and arg.op in S.LENDS and isinstance(arg.operand, S.Closure):
             return self.lent_closure(arg.operand, arg.op)
         if isinstance(arg, S.Unary) and arg.op in S.LENDS and isinstance(arg.operand, S.Path) \
-                and C.lent_code(self.substitute_type(arg.operand.ty)):
-            # A lent closure lent on: its environment, and its code.
-            env, code = self.lent_parts(arg.operand, arg.pos)
+                and (binding := self.lent_binding(arg.operand)) is not None:
+            # A lent closure lent on: its parts.
+            parts = self.lent_of(binding)
             if arg.op == "&mut":
-                self.unshared(env, "lent &mut", arg.pos)
+                for lent_path, _ in parts.mutable:
+                    self.unshared(lent_path, "lent &mut", arg.pos)
             marker = f"&@lent{len(self.lent_args)}"
-            self.lent_args[marker] = (None, [env], code)
+            self.lent_args[marker] = parts
             return marker
         if isinstance(arg, S.Unary) and arg.temporary:
             v = self.expr(arg.operand)
@@ -1235,78 +1310,92 @@ class FnLower[N: S.Fn | S.Closure | S.Foreach]:
         return self.expr(arg)  # `&x.m().n`: the & lends the receiver of the first call, not the argument
 
     def lent_closure(self, expr: S.Closure, mode: str) -> str:
-        """A closure lent to a call: its environment's parts, lent with it in `mode` and given back after
-        the call, are the places it captures; a Copy capture the body only reads goes in as a copy, in a
-        temporary of its own, and a lent closure captured is its environment and a copy of its code. The
-        argument stands for the gather, and the code after it, until the call is emitted (`gathered`)."""
+        """A closure lent to a call, as the arguments it is passed as (`LentParts`): a Copy capture the body
+        only reads goes into its Copy captures, a value; any other capture is a place it lends in `mode`;
+        and a lent closure captured brings its own parts. The argument stands for the parts until the call
+        is emitted (`expand_lent`)."""
         ty = self.substitute_type(expr.ty)
         self.check_closed(ty)
-        assert isinstance(ty, C.Struct)
-        env_ty, code_ty = ty.fields[0][1], ty.fields[1][1]
-        assert isinstance(env_ty, C.Tuple)
-        parts: list[str] = []
-        shape: list[Optional[C.Shape]] = []
-        for capture, cty in zip(expr.captures, env_ty.elems):
+        code = C.lent_code(ty)
+        assert code is not None and isinstance(ty, C.Struct)
+        values: list[tuple[str, C.Type]] = []
+        shared: list[tuple[str, C.Type]] = []
+        mutable: list[tuple[str, C.Type]] = []
+        layout: list[tuple[str, int, int]] = []   # per capture: its kind, and how many places it brings each way
+        for capture in expr.captures:
             binding = self.bindings[capture.binder_id]
-            if binding.code is not None:
-                assert binding.path is not None
+            if binding.lent is not None:
+                parts = self.lent_of(binding)
                 if mode == "&mut":
-                    self.unshared(binding.path, "lent &mut", expr.pos)
-                code = C.lent_code(binding.ty)
-                assert code is not None
-                held = self.temporary(code)
-                self.emit("store", C.UNIT, (held, self.read(Binding(binding.name, code, slot=binding.code))), pos=expr.pos)
-                parts.extend((binding.path, held))
-                shape.append((None, None))
+                    for path, _ in parts.mutable:
+                        self.unshared(path, "lent &mut", expr.pos)
+                values.extend(((parts.env, parts.env_ty), (parts.code(), parts.code_ty)))
+                shared.extend(parts.shared)
+                mutable.extend(parts.mutable)
+                layout.append(("lent", len(parts.shared), len(parts.mutable)))
                 continue
-            shape.append(None)
+            cty = binding.ty
             if self.copy(cty) and capture.binder_id not in expr.changed:
-                held = self.temporary(cty)
-                self.emit("store", C.UNIT, (held, self.read(binding)), pos=expr.pos)
-                parts.append(held)
+                values.append((self.read(binding), cty))
+                layout.append(("value", 0, 0))
                 continue
             assert binding.path is not None
             if mode == "&mut":
                 self.unshared(binding.path, "lent &mut", expr.pos)
-            parts.append(binding.path)
-        name = ClosureLower(self, expr, ty).lower()
+                mutable.append((binding.path, cty))
+                layout.append(("mutable", 0, 1))
+            else:
+                shared.append((binding.path, cty))
+                layout.append(("shared", 1, 0))
+        env_ty = C.Tuple(tuple(t for _, t in values))
+        env = self.emit("construct", env_ty, tuple(v for v, _ in values), ty=env_ty, pos=expr.pos)
+        code_ty = lent_code_type(code, env_ty, [t for _, t in shared], [t for _, t in mutable])
+        name = ClosureLower(self, expr, ty, (env_ty, [t for _, t in shared], [t for _, t in mutable], layout, code_ty)).lower()
         tys = self.identity_args()
         marker = f"&@lent{len(self.lent_args)}"
-        gather = (env_ty, tuple(shape)) if parts else None
-        self.lent_args[marker] = (gather, parts or [self.unit_place()],
-                                  lambda: self.emit("fn", code_ty, (name,), tys=tys))
+        self.lent_args[marker] = LentParts(env, env_ty, shared, mutable,
+                                           lambda: self.emit("fn", code_ty, (name,), tys=tys), code_ty)
         return marker
 
-    def lent_parts(self, closure: S.Expr, pos: Optional[Position]) -> tuple[str, Callable[[], str]]:
-        """The path of a lent closure's environment, and how to read its code: a lent closure parameter's
-        code is a value of the function's own, and a lent closure a closure body captures is a place
-        `{env, code}` of its environment."""
-        binding = self.bindings.get(closure.binder) if isinstance(closure, S.Path) else None
-        if binding is not None and binding.code is not None:
-            code, slot = C.lent_code(binding.ty), binding.code
-            assert binding.path is not None and code is not None
-            return binding.path, lambda: self.read(Binding(binding.name, code, slot=slot))
-        path = self.place_path(closure)
-        code = C.lent_code(self.substitute_type(closure.ty))
-        if path is None or code is None:
-            fail("a lent closure is called, or lent on, where it lies", pos)
-        return f"{path}.env", lambda: self.emit("load", code, (f"{path}.code",))
+    def lent_binding(self, expr: S.Expr) -> Optional[Binding]:
+        """The lent closure `expr` names, if it names one."""
+        if isinstance(expr, S.Path) and expr.ref is not None and expr.ref[0] == "local":
+            binding = self.bindings.get(expr.binder)
+            if binding is not None and binding.lent is not None:
+                return binding
+        return None
 
-    def gathered(self, operands: Sequence[str], fixed: int) -> tuple[list[str], tuple[C.Gather, ...]]:
-        """A call's operands with each lent closure's marker replaced by its environment, the gather's
-        parts or a place, and its code; and the gathers, counted from the call's `fixed` leading arguments."""
+    def lent_of(self, binding: Binding) -> LentParts:
+        """A lent closure binding's parts: its Copy captures read now, its code when the call is emitted."""
+        slots = binding.lent
+        assert slots is not None
+        env = self.read(Binding(binding.name, slots.env_ty, slot=slots.env))
+        return LentParts(env, slots.env_ty, list(slots.shared), list(slots.mutable),
+                         lambda: self.read(Binding(binding.name, slots.code_ty, slot=slots.code)), slots.code_ty)
+
+    def expand_lent(self, call: Optional[FnCall], operands: list[str], pos: Optional[Position]) -> tuple[Optional[str], tuple[C.Type, ...], list[str]]:
+        """A call's operands with each lent closure's marker replaced by its parts; for a call of a function
+        that takes lent closures, the specialization it calls (`Lowering.specialize`) and its type
+        arguments."""
+        if not any(o in self.lent_args for o in operands):
+            return None, (), operands
+        if call is None or not lent_params(call.sig):
+            fail("internal error: a lent closure passed to a callee that takes none", pos)
         args: list[str] = []
-        gathers: list[C.Gather] = []
+        lents: list[LentParts] = []
         for operand in operands:
-            if operand in self.lent_args:
-                gather, parts, code = self.lent_args[operand]
-                if gather is not None:
-                    gathers.append(C.Gather(fixed + len(args), *gather))
-                args.extend(parts)
-                args.append(code())
-            else:
+            parts = self.lent_args.get(operand)
+            if parts is None:
                 args.append(operand)
-        return args, tuple(gathers)
+                continue
+            lents.append(parts)
+            args.extend((parts.env, *(p for p, _ in parts.shared), *(p for p, _ in parts.mutable), parts.code()))
+        key = tuple((len(p.shared), len(p.mutable)) for p in lents)
+        name, envs = self.lowering.specialize(call.sig, key, self.chain, pos)
+        targs = [call.sub[p.name] for p in call.sig.params if p.name not in envs]
+        for parts in lents:
+            targs.extend((parts.env_ty, *(t for _, t in parts.shared), *(t for _, t in parts.mutable)))
+        return name, tuple(targs), args
 
     def builtin(self, expr: S.Call, call: BuiltinCall) -> Optional[str]:
         name = call.name
@@ -1860,33 +1949,167 @@ class Lifted[N: S.Closure | S.Foreach](FnLower[N]):
 
 
 
+type LentLayout = tuple[C.Type, list[C.Type], list[C.Type], list[tuple[str, int, int]], C.Fn]
+
+
 class ClosureLower(Lifted[S.Closure]):
-    def __init__[P: S.Fn | S.Closure | S.Foreach](self, parent: FnLower[P], expr: S.Closure, ty: C.Struct) -> None:
+    """A closure's body. A lent closure's code takes its Copy captures, one value, then the places it lends
+    shared and `&mut`, one parameter apiece (`lent`: their types, and each capture's kind)."""
+
+    def __init__[P: S.Fn | S.Closure | S.Foreach](self, parent: FnLower[P], expr: S.Closure, ty: C.Struct,
+                                                  lent: Optional[LentLayout] = None) -> None:
         lowering, (env_ty, code_ty) = parent.lowering, (ty.fields[0][1], ty.fields[1][1])
         assert isinstance(code_ty, C.Fn)
         name = f"{parent.name}#closure{next(lowering.closures)}"
-        places = frozenset(i + 1 for i, (lend, _, _) in enumerate(expr.params) if lend) | code_ty.places & {0}
-        shared = frozenset(i + 1 for i, (lend, _, _) in enumerate(expr.params) if lend == "&") | code_ty.shared & {0}
-        sig = Sig(name, None, parent.sig.params, parent.sig.premises, ("env", *(n for _, n, _ in expr.params)),
-                  tuple(code_ty.params), places, code_ty.ret, False, parent.sig.module, shared)
+        if lent is not None:
+            env_ty, shared, mutable, _, code_ty = lent
+            k = len(shared) + len(mutable)
+            pnames = ("env", *(f"s{i}" for i in range(len(shared))), *(f"m{i}" for i in range(len(mutable))),
+                      *(n for _, n, _ in expr.params))
+            sig = Sig(name, None, parent.sig.params, parent.sig.premises, pnames, tuple(code_ty.params),
+                      code_ty.places, code_ty.ret, False, parent.sig.module, code_ty.shared)
+        else:
+            places = frozenset(i + 1 for i, (lend, _, _) in enumerate(expr.params) if lend)
+            shared_params = frozenset(i + 1 for i, (lend, _, _) in enumerate(expr.params) if lend == "&")
+            sig = Sig(name, None, parent.sig.params, parent.sig.premises, ("env", *(n for _, n, _ in expr.params)),
+                      tuple(code_ty.params), places, code_ty.ret, False, parent.sig.module, shared_params)
         super().__init__(lowering, sig, expr, name)
         self.env_ty = env_ty
+        self.lent = lent
+        self.chain = parent.chain
 
     def run(self) -> C.Fun:
         e = self.node
-        if e.lent_mode:
-            # The environment is a place lent to the code, and each capture is a place in it.
-            self.start_entry([("&env", self.env_ty)])
-            self.parameters(e.param_ids, offset=1)
-            assert isinstance(self.env_ty, C.Tuple)
-            for k, (capture, ty) in enumerate(zip(e.captures, self.env_ty.elems)):
-                self.bindings[capture.binder_id] = Binding(capture.name, ty, f"&env.{k}")
+        if self.lent is not None:
+            env_ty, shared, mutable, layout, _ = self.lent
+            k = len(shared) + len(mutable)
+            places = [(f"&s{i}", t) for i, t in enumerate(shared)] + [(f"&m{i}", t) for i, t in enumerate(mutable)]
+            self.start_entry([("%env", env_ty), *places])
+            self.parameters(e.param_ids, offset=1 + k)
+            assert isinstance(env_ty, C.Tuple)
+            values = iter(self.destruct("%env", env_ty) if env_ty.elems else [])
+            s = iter(places[:len(shared)])
+            m = iter(places[len(shared):])
+            for capture, (kind, ns, nm) in zip(e.captures, layout):
+                if kind == "value":
+                    value, ty = next(values)
+                    self.declare(capture.binder_id, capture.name, ty, value)
+                elif kind == "shared":
+                    path, ty = next(s)
+                    self.bindings[capture.binder_id] = Binding(capture.name, ty, path)
+                elif kind == "mutable":
+                    path, ty = next(m)
+                    self.bindings[capture.binder_id] = Binding(capture.name, ty, path)
+                else:
+                    (env, env_t), (code, code_t) = next(values), next(values)
+                    assert isinstance(code_t, C.Fn)
+                    slots = LentSlots(f"lentenv:{capture.binder_id}", env_t, [next(s) for _ in range(ns)],
+                                      [next(m) for _ in range(nm)], f"code:{capture.binder_id}", code_t)
+                    self.definitions[self.current.label, slots.env] = env
+                    self.definitions[self.current.label, slots.code] = code
+                    self.bindings[capture.binder_id] = Binding(capture.name, env_t, lent=slots)
             return self.finish_body(e)
         self.start_entry([("%env", self.env_ty)])
         self.parameters(e.param_ids, offset=1)
         for capture, (value, ty) in zip(e.captures, self.destruct("%env", self.env_ty)):
             self.declare(capture.binder_id, capture.name, ty, value)
         return self.finish_body(e)
+
+
+class SpecialLower(FnLower[S.Fn]):
+    """A function that takes lent closures, specialized to how many places each one lends shared and
+    `&mut` (`key`): each lent closure parameter is its Copy captures, a value of a type parameter of its
+    own, then one place parameter per place it lends, each of a type parameter of its own, then its code."""
+
+    def __init__(self, lowering: Lowering, sig: Sig, node: S.Fn, name: str, key: tuple[tuple[int, int], ...],
+                 chain: tuple[tuple[str, tuple[tuple[int, int], ...]], ...]) -> None:
+        lent = lent_params(sig)
+        envs = special_envs(sig)
+        params = [p for p in sig.params if p.name not in envs]
+        pnames: list[str] = []
+        ptypes: list[C.Type] = []
+        places: set[int] = set()
+        shared: set[int] = set()
+        self.expansion: dict[int, tuple[C.Type, list[C.Type], list[C.Type], C.Fn]] = {}
+        for k, (pname, ty) in enumerate(zip(sig.pnames, sig.ptypes)):
+            if k in lent:
+                j = lent.index(k)
+                ns, nm = key[j]
+                captured = C.Param(f"Captured#{j}", C.COPY)
+                lents = [C.Param(f"Lent#{j}_{i}", C.ANY) for i in range(ns)]
+                lent_muts = [C.Param(f"LentMut#{j}_{i}", C.ANY) for i in range(nm)]
+                params.extend((captured, *lents, *lent_muts))
+                code = C.lent_code(ty)
+                assert code is not None
+                env_ty = C.Named(captured.name)
+                s_tys: list[C.Type] = [C.Named(q.name) for q in lents]
+                m_tys: list[C.Type] = [C.Named(q.name) for q in lent_muts]
+                code_ty = lent_code_type(code, env_ty, s_tys, m_tys)
+                self.expansion[k] = (env_ty, s_tys, m_tys, code_ty)
+                pnames.append(f"e_{pname}")
+                ptypes.append(env_ty)
+                for i, st in enumerate(s_tys):
+                    shared.add(len(ptypes))
+                    places.add(len(ptypes))
+                    pnames.append(f"l_{pname}_{i}")
+                    ptypes.append(st)
+                for i, mt in enumerate(m_tys):
+                    places.add(len(ptypes))
+                    pnames.append(f"m_{pname}_{i}")
+                    ptypes.append(mt)
+                pnames.append(f"c_{pname}")
+                ptypes.append(code_ty)
+                continue
+            if k in sig.places:
+                places.add(len(ptypes))
+            if k in sig.shared:
+                shared.add(len(ptypes))
+            pnames.append(pname)
+            ptypes.append(ty)
+        special = Sig(name, sig.decl, tuple(params), sig.premises, tuple(pnames), tuple(ptypes), frozenset(places),
+                      sig.ret, sig.unsafe, sig.module, frozenset(shared))
+        super().__init__(lowering, special, node, name)
+        self.original = sig
+        self.chain = (*chain, (sig.name, key))
+
+    def run(self) -> C.Fun:
+        self.start_entry()
+        sig = self.original
+        for k, (name, ty, bid) in enumerate(zip(sig.pnames, sig.ptypes, self.node.param_ids)):
+            if k in self.expansion:
+                env_ty, s_tys, m_tys, code_ty = self.expansion[k]
+                env, code = f"%a_e_{name}", f"%a_c_{name}"
+                s = [(f"&l_{name}_{i}", st) for i, st in enumerate(s_tys)]
+                m = [(f"&m_{name}_{i}", mt) for i, mt in enumerate(m_tys)]
+                self.current.params.extend(((env, env_ty), *s, *m, (code, code_ty)))
+                self.vty[env], self.vty[code] = env_ty, code_ty
+                slots = LentSlots(f"lentenv:{bid}", env_ty, s, m, f"code:{bid}", code_ty)
+                self.definitions[self.current.label, slots.env] = env
+                self.definitions[self.current.label, slots.code] = code
+                self.bindings[bid] = Binding(name, ty, lent=slots)
+                continue
+            source = ("&" if k in sig.places else "%a_") + name
+            self.current.params.append((source, ty))
+            if k in sig.places:
+                self.bindings[bid] = Binding(name, ty, source)
+            else:
+                self.vty[source] = ty
+                self.declare(bid, name, ty, source)
+        return self.finish_body(self.node)
+
+
+def special_envs(sig: Sig) -> set[str]:
+    """The implicit environment parameters of `sig`'s lent closure parameters, which its specializations
+    replace."""
+    envs = set()
+    for k in lent_params(sig):
+        ty = sig.ptypes[k]
+        assert isinstance(ty, C.Struct)
+        env = ty.fields[0][1]
+        if not isinstance(env, C.Named) or env.args:
+            fail("internal error: a lent closure parameter's environment is not a type parameter")
+        envs.add(env.name)
+    return envs
 
 
 class MapperLower(Lifted[S.Foreach]):
@@ -1901,6 +2124,7 @@ class MapperLower(Lifted[S.Foreach]):
         sig = Sig(name, None, (C.Param(ty.binder, C.ANY), *parent.sig.params), parent.sig.premises,
                   (expr.name, *(c.name for c in expr.captures)), (item, *captured), frozenset(), ty.body, False, parent.sig.module)
         super().__init__(lowering, sig, expr, name)
+        self.chain = parent.chain
 
     def run(self) -> C.Fun:
         e = self.node

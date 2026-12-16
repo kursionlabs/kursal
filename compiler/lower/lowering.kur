@@ -160,18 +160,277 @@ exposed struct Binding {
 }
 
 // How a lent closure argument's code is read, just before its call: a closure lent to the call is its
-// lifted code, by name and type arguments; a lent closure parameter's code is a value in an SSA slot;
-// and a lent closure a closure body captures is a place `{env, code}` of its environment.
+// lifted code, by name and type arguments; the code of a lent closure a function takes or a closure body
+// captures is a value in an SSA slot.
 forall 'k.
 exposed enum LentCode {
     Lifted(Str['k], ArenaVec[Type['k], 'k], Type['k]),
     Slot(Str['k], Type['k], u32),
-    Load(Str['k], Type['k]),
 }
 
-// The SSA slot of the code of the lent closure parameter bound as `bid`: apart from every binding's.
+// Where a lent closure's parts are in the function being lowered: its Copy captures, one value, in the
+// SSA slot `env`; the places it lends shared, then `&mut`, with their types; and its code, in the SSA
+// slot `code`.
+forall 'k.
+exposed struct LentSlots {
+    env: u32,
+    env_ty: Type['k],
+    shared: ArenaVec[C::Binding['k], 'k],
+    mutable: ArenaVec[C::Binding['k], 'k],
+    code: u32,
+    code_ty: FnType['k],
+}
+
+// A lent closure as the arguments it is passed as: its Copy captures, one value; the places it lends
+// shared, then `&mut`; and its code, read just before the call.
+forall 'k.
+exposed struct LentParts {
+    env: Str['k],
+    env_ty: Type['k],
+    shared: ArenaVec[C::Binding['k], 'k],
+    mutable: ArenaVec[C::Binding['k], 'k],
+    code: LentCode['k],
+    code_ty: FnType['k],
+}
+
+// How a lent closure's body takes one capture: a Copy capture it only reads, in its Copy captures; a
+// place it lends shared or `&mut`; or a lent closure, its parts.
+exposed enum CaptureKind {
+    Value,
+    Shared,
+    Mutable,
+    Lent,
+}
+
+// How a lent closure's body takes its captures: its Copy captures, a value of `env_ty`; the places it
+// lends shared, then `&mut`; each capture's kind, with how many places it brings shared and `&mut`; and
+// the code's type.
+forall 'k.
+exposed struct LentLayout {
+    env_ty: Type['k],
+    shared: ArenaVec[Type['k], 'k],
+    mutable: ArenaVec[Type['k], 'k],
+    kinds: ArenaVec[(CaptureKind, usize, usize), 'k],
+    code: FnType['k],
+}
+
+// The SSA slot of the code of the lent closure bound as `bid`: apart from every binding's.
 fn code_slot(bid: u32) -> u32 {
     bid | 0x8000_0000u32
+}
+
+// The SSA slot of the Copy captures of the lent closure bound as `bid`: apart from every binding's.
+fn env_slot(bid: u32) -> u32 {
+    bid | 0x4000_0000u32
+}
+
+// The code of a lent closure whose code type is `code` (taking its environment first), as it is called:
+// its Copy captures, a value of `env_ty`; the places it lends shared, then `&mut`; then its own
+// parameters.
+forall 'k.
+fn lent_code_type(&mut cx: Domain!['k], code: FnType['k], env_ty: Type['k], shared: ArenaVec[Type['k], 'k], mutable: ArenaVec[Type['k], 'k]) -> FnType['k] {
+    let k = shared.len(&cx) + mutable.len(&cx);
+    let params = ArenaVec::one(&mut cx, env_ty);
+    params.append(&mut cx, shared);
+    params.append(&mut cx, mutable);
+    params.append(&mut cx, code.params.skip(&mut cx, 1usize));
+    let places: ArenaVec[usize, 'k] = ArenaVec::new(&mut cx);
+    let lent_shared: ArenaVec[usize, 'k] = ArenaVec::new(&mut cx);
+    let mut i = 1usize;
+    while i <= k {
+        places.push(&mut cx, i);
+        if i <= shared.len(&cx) {
+            lent_shared.push(&mut cx, i);
+        }
+        i = i + 1usize;
+    }
+    i = 0usize;
+    while i < code.places.len(&cx) {
+        if code.places.at(&cx, i) != 0usize {
+            places.push(&mut cx, code.places.at(&cx, i) + k);
+        }
+        i = i + 1usize;
+    }
+    i = 0usize;
+    while i < code.shared.len(&cx) {
+        if code.shared.at(&cx, i) != 0usize {
+            lent_shared.push(&mut cx, code.shared.at(&cx, i) + k);
+        }
+        i = i + 1usize;
+    }
+    FnType.{ params, ret: code.ret, is_unsafe: code.is_unsafe, places, shared: lent_shared }
+}
+
+// The indices of `sig`'s lent closure parameters.
+forall 'k.
+fn lent_params(&mut cx: Domain!['k], sig: Sig['k]) -> ArenaVec[usize, 'k] {
+    let out: ArenaVec[usize, 'k] = ArenaVec::new(&mut cx);
+    let mut i = 0usize;
+    while i < sig.places.len(&cx) {
+        let k = sig.places.at(&cx, i);
+        if k < sig.ptypes.len(&cx) && C::lent_code(&cx, sig.ptypes.at(&cx, k)).is_some() {
+            out.push(&mut cx, k);
+        }
+        i = i + 1usize;
+    }
+    out
+}
+
+// The implicit environment parameters of `sig`'s lent closure parameters, which its specializations
+// replace.
+forall 'k.
+fn special_envs(&mut cx: Domain!['k], sig: Sig['k]) -> ArenaSet[Str['k], 'k] {
+    let envs: ArenaSet[Str['k], 'k] = ArenaSet::new(&mut cx);
+    let lent = lent_params(&mut cx, sig);
+    let mut i = 0usize;
+    while i < lent.len(&cx) {
+        match sig.ptypes.at(&cx, lent.at(&cx, i)) {
+            Struct(fields) => match fields.at(&cx, 0usize).ty {
+                Named(name, args) => if args.is_empty(&cx) {
+                    envs.insert(&mut cx, name);
+                },
+                _ => (),
+            },
+            _ => (),
+        };
+        i = i + 1usize;
+    }
+    envs
+}
+
+// The total number of places a specialization's lent closures lend.
+forall 'k.
+fn key_total(&cx: Domain!['k], key: ArenaVec[(usize, usize), 'k]) -> usize {
+    let mut total = 0usize;
+    let mut i = 0usize;
+    while i < key.len(&cx) {
+        let (s, m) = key.at(&cx, i);
+        total = total + s + m;
+        i = i + 1usize;
+    }
+    total
+}
+
+// The types of `bindings`.
+forall 'k.
+fn binding_types(&mut cx: Domain!['k], bindings: ArenaVec[C::Binding['k], 'k]) -> ArenaVec[Type['k], 'k] {
+    let out: ArenaVec[Type['k], 'k] = ArenaVec::new(&mut cx);
+    let mut i = 0usize;
+    while i < bindings.len(&cx) {
+        out.push(&mut cx, bindings.at(&cx, i).ty);
+        i = i + 1usize;
+    }
+    out
+}
+
+// `prefix` followed by `n` in decimal and `suffix`.
+forall 'k.
+fn numbered(&mut cx: Domain!['k], prefix: Str['k], n: usize, suffix: Str['static]) -> Str['k] {
+    let s = append_decimal(&mut cx, prefix, n as u64);
+    Buffer!::new().write(&cx, s).put(suffix).save(&mut cx)
+}
+
+// The `j`th lent closure parameter, of type `ty`, of a specialization whose closure lends `ns` places
+// shared and `nm` `&mut`: the type parameters it brings, its Copy captures' type, the places' types and
+// its code's type.
+forall 'k.
+fn special_parts(&mut cx: Domain!['k], ty: Type['k], j: usize, ns: usize, nm: usize)
+        -> (ArenaVec[Param['k], 'k], Type['k], ArenaVec[Type['k], 'k], ArenaVec[Type['k], 'k], FnType['k]) {
+    let params: ArenaVec[Param['k], 'k] = ArenaVec::new(&mut cx);
+    let captured = append_decimal(&mut cx, Str::from_static(&cx, "Captured#"), j as u64);
+    params.push(&mut cx, Param.{ name: captured, kind: Kind::Copy });
+    let lent = numbered(&mut cx, Str::from_static(&cx, "Lent#"), j, "_");
+    let lent_mut = numbered(&mut cx, Str::from_static(&cx, "LentMut#"), j, "_");
+    let s_tys: ArenaVec[Type['k], 'k] = ArenaVec::new(&mut cx);
+    let m_tys: ArenaVec[Type['k], 'k] = ArenaVec::new(&mut cx);
+    let mut i = 0usize;
+    while i < ns {
+        let name = append_decimal(&mut cx, lent, i as u64);
+        params.push(&mut cx, Param.{ name, kind: Kind::Any });
+        s_tys.push(&mut cx, C::named(name, ArenaVec::new(&mut cx)));
+        i = i + 1usize;
+    }
+    i = 0usize;
+    while i < nm {
+        let name = append_decimal(&mut cx, lent_mut, i as u64);
+        params.push(&mut cx, Param.{ name, kind: Kind::Any });
+        m_tys.push(&mut cx, C::named(name, ArenaVec::new(&mut cx)));
+        i = i + 1usize;
+    }
+    let code = match C::lent_code(&cx, ty) {
+        Some(f) => f,
+        None => FnType.{ params: ArenaVec::new(&mut cx), ret: ref_in(&mut cx, C::unit(&mut cx)), is_unsafe: false, places: ArenaVec::new(&mut cx), shared: ArenaVec::new(&mut cx) },
+    };
+    let env_ty = C::named(captured, ArenaVec::new(&mut cx));
+    let code_ty = lent_code_type(&mut cx, code, env_ty, s_tys, m_tys);
+    (params, env_ty, s_tys, m_tys, code_ty)
+}
+
+// The signature of the specialization `name` of the function `sig` to lent closures that lend `key`'s
+// places, shared and `&mut` (`FnLower::specialize`): each lent closure parameter is its Copy captures, a
+// value of a type parameter of its own, then one place parameter per place it lends, each of a type
+// parameter of its own, then its code.
+forall 'k.
+fn special_sig(&mut cx: Domain!['k], sig: Sig['k], key: ArenaVec[(usize, usize), 'k], name: Str['k]) -> Sig['k] {
+    let lent = lent_params(&mut cx, sig);
+    let envs = special_envs(&mut cx, sig);
+    let params: ArenaVec[Param['k], 'k] = ArenaVec::new(&mut cx);
+    let mut i = 0usize;
+    while i < sig.params.len(&cx) {
+        if !envs.contains(&cx, sig.params.at(&cx, i).name) {
+            params.push(&mut cx, sig.params.at(&cx, i));
+        }
+        i = i + 1usize;
+    }
+    let pnames: ArenaVec[Str['k], 'k] = ArenaVec::new(&mut cx);
+    let ptypes: ArenaVec[Type['k], 'k] = ArenaVec::new(&mut cx);
+    let places: ArenaVec[usize, 'k] = ArenaVec::new(&mut cx);
+    let shared: ArenaVec[usize, 'k] = ArenaVec::new(&mut cx);
+    let mut j = 0usize;
+    let mut k = 0usize;
+    while k < sig.ptypes.len(&cx) && k < sig.pnames.len(&cx) {
+        let pname = sig.pnames.at(&cx, k);
+        let ty = sig.ptypes.at(&cx, k);
+        if j < lent.len(&cx) && lent.at(&cx, j) == k {
+            let (ns, nm) = key.at(&cx, j);
+            let (brought, env_ty, s_tys, m_tys, code_ty) = special_parts(&mut cx, ty, j, ns, nm);
+            params.append(&mut cx, brought);
+            pnames.push(&mut cx, Buffer!::new().put("e_").write(&cx, pname).save(&mut cx));
+            ptypes.push(&mut cx, env_ty);
+            let l_prefix = Buffer!::new().put("l_").write(&cx, pname).put("_").save(&mut cx);
+            let m_prefix = Buffer!::new().put("m_").write(&cx, pname).put("_").save(&mut cx);
+            i = 0usize;
+            while i < s_tys.len(&cx) {
+                shared.push(&mut cx, ptypes.len(&cx));
+                places.push(&mut cx, ptypes.len(&cx));
+                pnames.push(&mut cx, append_decimal(&mut cx, l_prefix, i as u64));
+                ptypes.push(&mut cx, s_tys.at(&cx, i));
+                i = i + 1usize;
+            }
+            i = 0usize;
+            while i < m_tys.len(&cx) {
+                places.push(&mut cx, ptypes.len(&cx));
+                pnames.push(&mut cx, append_decimal(&mut cx, m_prefix, i as u64));
+                ptypes.push(&mut cx, m_tys.at(&cx, i));
+                i = i + 1usize;
+            }
+            pnames.push(&mut cx, Buffer!::new().put("c_").write(&cx, pname).save(&mut cx));
+            ptypes.push(&mut cx, Type::Fn.(code_ty));
+            j = j + 1usize;
+            k = k + 1usize;
+            continue;
+        }
+        if sig.places.contains(&cx, k) {
+            places.push(&mut cx, ptypes.len(&cx));
+        }
+        if sig.shared.contains(&cx, k) {
+            shared.push(&mut cx, ptypes.len(&cx));
+        }
+        pnames.push(&mut cx, pname);
+        ptypes.push(&mut cx, ty);
+        k = k + 1usize;
+    }
+    Sig.{ name, decl: sig.decl, params, premises: sig.premises, pnames, ptypes, places, ret: sig.ret, is_unsafe: sig.is_unsafe, home: sig.home, shared }
 }
 
 // A block under construction.
@@ -211,6 +470,14 @@ exposed struct Lowering {
     value_types: ArenaMap[usize, ArenaMap[Str['k], Type['k], 'k], 'k],
     // a function (by `fun_key`) -> where its paths meet in the source (`FnLower::sites`)
     sites: ArenaMap[usize, ArenaMap[Str['k], Str['k], 'k], 'k],
+    // functions that take lent closures, lowered only as specializations: name -> its signature, node and
+    // module
+    lent_takers: ArenaMap[Str['k], (Sig['k], S::Fn['k], ModuleId['k]), 'k],
+    // each specialization asked for, by name
+    specials: ArenaSet[Str['k], 'k],
+    // the specializations still to lower: each one's name, the function's signature, its key, and the
+    // chain of specializations that asked for it, each with how many places it lends
+    pending_specials: ArenaVec[(Str['k], Sig['k], ArenaVec[(usize, usize), 'k], ArenaVec[(Str['k], usize), 'k]), 'k],
 }
 
 // `fun` with each package binder of a type it writes that would shadow a brand of `fun` renamed
@@ -399,13 +666,27 @@ impl Lowering['k] {
             let sig = sigs.at(&cx, i);
             match sig.decl {
                 Some(decl) => match decl.node {
+                    Fn(node) => if node.body.is_some() && !lent_params(&mut cx, sig).is_empty(&cx) {
+                        self.lent_takers.insert(&mut cx, sig.name, (sig, node, decl.home));
+                    },
+                    _ => (),
+                },
+                None => (),
+            };
+            i = i + 1usize;
+        }
+        i = 0usize;
+        while i < sigs.len(&cx) {
+            let sig = sigs.at(&cx, i);
+            match sig.decl {
+                Some(decl) => match decl.node {
                     Extern(x) => if decl.kind.is(&cx, "extern") {
                         self.r.locate(&mut cx, decl.home, x.pos);
                         self.foreign_signature(&mut cx, x, sig);
                         self.r.unlocate(&mut cx);
                         program.externs.insert(&mut cx, x.name, Extern.{ name: x.name, ret: sig.ret, ptypes: sig.ptypes, pos: no_pos() });
                     },
-                    Fn(node) => if node.body.is_some() {
+                    Fn(node) => if node.body.is_some() && !self.lent_takers.contains(&cx, sig.name) {
                         self.r.locate(&mut cx, decl.home, node.pos);
                         let fun = FnLower::new(&mut cx, lowering, sig, Mode::Plain.(node), sig.name, node.pos).run(&mut cx);
                         self.r.unlocate(&mut cx);
@@ -439,6 +720,23 @@ impl Lowering['k] {
                 None => { program.instances.insert(&mut cx, inst.trait_name, ArenaVec::one(&mut cx, lowered)); },
             };
             i = i + 1usize;
+        }
+        // The specializations of functions that take lent closures, each lowered once something asks for it.
+        while !self.pending_specials.is_empty(&cx) {
+            match self.pending_specials.pop(&mut cx) {
+                Some(pending) => {
+                    let (name, sig, key, chain) = pending;
+                    let (_taken, node, home) = self.lent_takers.at(&cx, sig.name);
+                    self.r.locate(&mut cx, home, node.pos);
+                    let inner = FnLower::new(&mut cx, lowering, special_sig(&mut cx, sig, key, name), Mode::Special.(node, sig, key), name, node.pos);
+                    inner.chain.append(&mut cx, chain);
+                    inner.chain.push(&mut cx, (sig.name, key_total(&cx, key)));
+                    let fun = inner.run(&mut cx);
+                    self.r.unlocate(&mut cx);
+                    program.funs.insert(&mut cx, name, fun);
+                },
+                None => (),
+            };
         }
         // Each constant whose value is known before the target, though code uses only its value.
         let scopes = self.r.scopes.values(&mut cx);
@@ -561,7 +859,11 @@ impl Lowering['k] {
 forall 'k.
 exposed enum Mode {
     Plain(S::Fn['k]),
+    // a function that takes lent closures, specialized (`special_sig`): its node, its own signature and
+    // the key
+    Special(S::Fn['k], Sig['k], ArenaVec[(usize, usize), 'k]),
     Closure(S::Closure['k], Type['k]),
+    LentClosure(S::Closure['k], LentLayout['k]),
     Mapper(S::Foreach['k]),
 }
 
@@ -653,11 +955,6 @@ impl Op['k] {
     fn located(self, pos: Pos) -> Op['k] {
         let { pos: _p, ..rest } = self;
         Op.{ pos, ..rest }
-    }
-
-    fn gathered(self, gathers: ArenaVec[C::Gather['k], 'k]) -> Op['k] {
-        let { gathers: _b, ..rest } = self;
-        Op.{ gathers, ..rest }
     }
 }
 
@@ -788,11 +1085,13 @@ exposed struct FnLower {
     sites: ArenaMap[Str['k], Str['k], 'k],
     // the loops being lowered, innermost last
     loops: ArenaVec[Loop['k], 'k],
-    // Each lent closure argument, by the marker standing for it until its call is emitted: the gather of
-    // its environment's parts, if any, the parts, and how to read its code.
-    lent_args: ArenaMap[Str['k], (Option[(Type['k], ArenaVec[usize, 'k])], ArenaVec[Str['k], 'k], LentCode['k]), 'k],
-    // the lent closure parameters, by binding id: each a place, its environment, and its code in a slot
-    lent_params: ArenaSet[u32, 'k],
+    // each lent closure argument, by the marker standing for it until its call is emitted: its parts
+    lent_args: ArenaMap[Str['k], LentParts['k], 'k],
+    // the lent closures bound, by binding id: where their parts are
+    lent_slots: ArenaMap[u32, LentSlots['k], 'k],
+    // the specializations whose lowering asked for this one's, each with how many places it lends
+    // (`specialize`)
+    chain: ArenaVec[(Str['k], usize), 'k],
 }
 
 // A loop being lowered: `continue` jumps to its head, `break` to its exit, which a `for` loop makes at
@@ -828,7 +1127,8 @@ impl FnLower['k] {
             sites: ArenaMap::new(&mut cx),
             loops: ArenaVec::new(&mut cx),
             lent_args: ArenaMap::new(&mut cx),
-            lent_params: ArenaSet::new(&mut cx),
+            lent_slots: ArenaMap::new(&mut cx),
+            chain: ArenaVec::new(&mut cx),
         }
     }
 
@@ -1435,7 +1735,18 @@ impl FnLower['k] {
                 i = 0usize;
                 while i < values.len(&cx) {
                     match self.lent_args.get(&cx, values.at(&cx, i)) {
-                        Some(arg) => lent.append(&mut cx, arg.1),
+                        Some(arg) => {
+                            let mut n = 0usize;
+                            while n < arg.shared.len(&cx) {
+                                lent.push(&mut cx, arg.shared.at(&cx, n).name);
+                                n = n + 1usize;
+                            }
+                            n = 0usize;
+                            while n < arg.mutable.len(&cx) {
+                                lent.push(&mut cx, arg.mutable.at(&cx, n).name);
+                                n = n + 1usize;
+                            }
+                        },
                         None => (),
                     };
                     i = i + 1usize;
@@ -1668,27 +1979,6 @@ impl FnLower['k] {
             } else {
                 Buffer!::new().put(if place { "&" } else { "%a_" }).write(&cx, name).save(&mut cx)
             };
-            let code = if place && sources.is_empty(&cx) { C::lent_code(&cx, ty) } else { Option::None };
-            match code {
-                Some(f) => {
-                    // A lent closure is two parameters: its environment, a place, and its code, a value.
-                    let env = match ty {
-                        Struct(fields) => fields.at(&cx, 0usize).ty,
-                        _ => ty,
-                    };
-                    let value = Buffer!::new().put("%c_").write(&cx, name).save(&mut cx);
-                    let code_ty = Type::Fn.(f);
-                    self.current(&cx).params.push(&mut cx, C::Binding.{ name: source, ty: env });
-                    self.current(&cx).params.push(&mut cx, C::Binding.{ name: value, ty: code_ty });
-                    self.vty.named.insert(&mut cx, value, code_ty);
-                    self.definitions.insert(&mut cx, (self.current(&cx).index, code_slot(bid)), value);
-                    self.bindings.insert(&mut cx, bid, Binding.{ name, ty: ty, path: Option::Some.(source), fields: Option::None, slot: Option::None });
-                    if self.lent_params.insert(&mut cx, bid) {}
-                    k = k + 1usize;
-                    continue;
-                },
-                None => (),
-            };
             self.current(&cx).params.push(&mut cx, C::Binding.{ name: source, ty: ty });
             if place {
                 self.bindings.insert(&mut cx, bid, Binding.{ name, ty: ty, path: Option::Some.(source), fields: Option::None, slot: Option::None });
@@ -1698,6 +1988,71 @@ impl FnLower['k] {
             }
             k = k + 1usize;
         }
+    }
+
+    // A specialization's parameters (`special_sig`): each lent closure parameter its parts, bound as a
+    // lent closure; the rest as `parameters` binds them.
+    fn special_parameters(self, &mut cx: Domain!['k], sig: Sig['k], key: ArenaVec[(usize, usize), 'k], ids: ArenaVec[u32, 'k]) {
+        let lent = lent_params(&mut cx, sig);
+        let mut j = 0usize;
+        let mut k = 0usize;
+        while k < sig.ptypes.len(&cx) && k < sig.pnames.len(&cx) && k < ids.len(&cx) {
+            let name = sig.pnames.at(&cx, k);
+            let ty = sig.ptypes.at(&cx, k);
+            let bid = ids.at(&cx, k);
+            let place = sig.places.contains(&cx, k);
+            if j < lent.len(&cx) && lent.at(&cx, j) == k {
+                let (ns, nm) = key.at(&cx, j);
+                let (_params, env_ty, s_tys, m_tys, code_ty) = special_parts(&mut cx, ty, j, ns, nm);
+                let env = Buffer!::new().put("%a_e_").write(&cx, name).save(&mut cx);
+                let code = Buffer!::new().put("%a_c_").write(&cx, name).save(&mut cx);
+                let block = self.current(&cx);
+                block.params.push(&mut cx, C::Binding.{ name: env, ty: env_ty });
+                let l_prefix = Buffer!::new().put("&l_").write(&cx, name).put("_").save(&mut cx);
+                let m_prefix = Buffer!::new().put("&m_").write(&cx, name).put("_").save(&mut cx);
+                let shared: ArenaVec[C::Binding['k], 'k] = ArenaVec::new(&mut cx);
+                let mut i = 0usize;
+                while i < s_tys.len(&cx) {
+                    shared.push(&mut cx, C::Binding.{ name: append_decimal(&mut cx, l_prefix, i as u64), ty: s_tys.at(&cx, i) });
+                    i = i + 1usize;
+                }
+                let mutable: ArenaVec[C::Binding['k], 'k] = ArenaVec::new(&mut cx);
+                i = 0usize;
+                while i < m_tys.len(&cx) {
+                    mutable.push(&mut cx, C::Binding.{ name: append_decimal(&mut cx, m_prefix, i as u64), ty: m_tys.at(&cx, i) });
+                    i = i + 1usize;
+                }
+                block.params.append(&mut cx, shared);
+                block.params.append(&mut cx, mutable);
+                block.params.push(&mut cx, C::Binding.{ name: code, ty: Type::Fn.(code_ty) });
+                self.vty.named.insert(&mut cx, env, env_ty);
+                self.vty.named.insert(&mut cx, code, Type::Fn.(code_ty));
+                self.bind_lent(&mut cx, bid, name, C::Binding.{ name: env, ty: env_ty }, shared, mutable, code, code_ty);
+                j = j + 1usize;
+                k = k + 1usize;
+                continue;
+            }
+            let source = Buffer!::new().put(if place { "&" } else { "%a_" }).write(&cx, name).save(&mut cx);
+            self.current(&cx).params.push(&mut cx, C::Binding.{ name: source, ty: ty });
+            if place {
+                self.bindings.insert(&mut cx, bid, Binding.{ name, ty: ty, path: Option::Some.(source), fields: Option::None, slot: Option::None });
+            } else {
+                self.vty.named.insert(&mut cx, source, ty);
+                self.declare(&mut cx, bid, name, ty, source);
+            }
+            k = k + 1usize;
+        }
+    }
+
+    // Binds `bid` as a lent closure whose Copy captures are the value `env`, whose places are `shared`
+    // and `mutable` and whose code is the value `code`.
+    fn bind_lent(self, &mut cx: Domain!['k], bid: u32, name: Str['k], env: C::Binding['k], shared: ArenaVec[C::Binding['k], 'k],
+                 mutable: ArenaVec[C::Binding['k], 'k], code: Str['k], code_ty: FnType['k]) {
+        let block = self.current(&cx).index;
+        self.definitions.insert(&mut cx, (block, env_slot(bid)), env.name);
+        self.definitions.insert(&mut cx, (block, code_slot(bid)), code);
+        self.lent_slots.insert(&mut cx, bid, LentSlots.{ env: env_slot(bid), env_ty: env.ty, shared, mutable, code: code_slot(bid), code_ty });
+        self.bindings.insert(&mut cx, bid, Binding.{ name, ty: env.ty, path: Option::None, fields: Option::None, slot: Option::None });
     }
 
     fn run(self, &mut cx: Domain!['k]) -> Fun['k] {
@@ -1710,25 +2065,94 @@ impl FnLower['k] {
                     None => self.fails(&cx, "internal error: a function without a body", node.pos),
                 }
             },
-            Closure(e, env_ty) => {
-                if self.results(&cx).closure_lent.contains(&cx, e.id) {
-                    // The environment is a place lent to the code, and each capture is a place in it.
-                    self.start_entry(&mut cx, ArenaVec::one(&mut cx, C::Binding.{ name: Str::from_static(&cx, "&env"), ty: env_ty }));
-                    self.parameters(&mut cx, self.results(&cx).param_ids.get_or(&cx, e.id, ArenaVec::new(&mut cx)), 1usize, ArenaVec::new(&mut cx));
-                    let captures = self.results(&cx).captures.get_or(&cx, e.id, ArenaVec::new(&mut cx));
-                    let elems = match env_ty {
-                        Tuple(elems) => elems,
-                        _ => self.fails(&cx, "internal error: a closure's environment is not a tuple", e.pos),
-                    };
-                    let mut i = 0usize;
-                    while i < captures.len(&cx) {
-                        let capture = captures.at(&cx, i);
-                        let path = append_decimal(&mut cx, Str::from_static(&cx, "&env."), i as u64);
-                        self.bindings.insert(&mut cx, capture.binder, Binding.{ name: capture.name, ty: elems.at(&cx, i), path: Option::Some.(path), fields: Option::None, slot: Option::None });
-                        i = i + 1usize;
-                    }
-                    return self.finish_body(&mut cx, e.body.copy(&cx));
+            Special(node, original, key) => {
+                self.start_entry(&mut cx, ArenaVec::new(&mut cx));
+                self.special_parameters(&mut cx, original, key, self.results(&cx).param_ids.get_or(&cx, node.id, ArenaVec::new(&mut cx)));
+                match node.body {
+                    Some(body) => self.finish_body(&mut cx, Expr::Block.(body)),
+                    None => self.fails(&cx, "internal error: a function without a body", node.pos),
                 }
+            },
+            LentClosure(e, layout) => {
+                // The code takes the Copy captures, one value, then each place the closure lends.
+                let params = ArenaVec::one(&mut cx, C::Binding.{ name: Str::from_static(&cx, "%env"), ty: layout.env_ty });
+                let places: ArenaVec[C::Binding['k], 'k] = ArenaVec::new(&mut cx);
+                let mut i = 0usize;
+                while i < layout.shared.len(&cx) {
+                    places.push(&mut cx, C::Binding.{ name: append_decimal(&mut cx, Str::from_static(&cx, "&s"), i as u64), ty: layout.shared.at(&cx, i) });
+                    i = i + 1usize;
+                }
+                i = 0usize;
+                while i < layout.mutable.len(&cx) {
+                    places.push(&mut cx, C::Binding.{ name: append_decimal(&mut cx, Str::from_static(&cx, "&m"), i as u64), ty: layout.mutable.at(&cx, i) });
+                    i = i + 1usize;
+                }
+                params.append(&mut cx, places);
+                self.start_entry(&mut cx, params);
+                self.parameters(&mut cx, self.results(&cx).param_ids.get_or(&cx, e.id, ArenaVec::new(&mut cx)), 1usize + places.len(&cx), ArenaVec::new(&mut cx));
+                let captures = self.results(&cx).captures.get_or(&cx, e.id, ArenaVec::new(&mut cx));
+                let values = match layout.env_ty {
+                    Tuple(elems) => if elems.is_empty(&cx) {
+                        ArenaVec::new(&mut cx)
+                    } else {
+                        self.destruct(&mut cx, Str::from_static(&cx, "%env"), layout.env_ty)
+                    },
+                    _ => self.fails(&cx, "internal error: a closure's environment is not a tuple", e.pos),
+                };
+                let mut v = 0usize;
+                let mut s = 0usize;
+                let mut m = layout.shared.len(&cx);
+                i = 0usize;
+                while i < captures.len(&cx) && i < layout.kinds.len(&cx) {
+                    let capture = captures.at(&cx, i);
+                    let (kind, ns, nm) = layout.kinds.at(&cx, i);
+                    match kind {
+                        Value => {
+                            let part = values.at(&cx, v);
+                            v = v + 1usize;
+                            self.declare(&mut cx, capture.binder, capture.name, part.ty, part.name);
+                        },
+                        Shared => {
+                            let place = places.at(&cx, s);
+                            s = s + 1usize;
+                            self.bindings.insert(&mut cx, capture.binder, Binding.{ name: capture.name, ty: place.ty, path: Option::Some.(place.name), fields: Option::None, slot: Option::None });
+                        },
+                        Mutable => {
+                            let place = places.at(&cx, m);
+                            m = m + 1usize;
+                            self.bindings.insert(&mut cx, capture.binder, Binding.{ name: capture.name, ty: place.ty, path: Option::Some.(place.name), fields: Option::None, slot: Option::None });
+                        },
+                        Lent => {
+                            // a lent closure captured: its parts
+                            let env = values.at(&cx, v);
+                            let code = values.at(&cx, v + 1usize);
+                            v = v + 2usize;
+                            let code_ty = match code.ty {
+                                Fn(f) => f,
+                                _ => self.fails(&cx, "internal error: a lent closure's code is not a function", e.pos),
+                            };
+                            let shared: ArenaVec[C::Binding['k], 'k] = ArenaVec::new(&mut cx);
+                            let mut n = 0usize;
+                            while n < ns {
+                                shared.push(&mut cx, places.at(&cx, s));
+                                s = s + 1usize;
+                                n = n + 1usize;
+                            }
+                            let mutable: ArenaVec[C::Binding['k], 'k] = ArenaVec::new(&mut cx);
+                            n = 0usize;
+                            while n < nm {
+                                mutable.push(&mut cx, places.at(&cx, m));
+                                m = m + 1usize;
+                                n = n + 1usize;
+                            }
+                            self.bind_lent(&mut cx, capture.binder, capture.name, env, shared, mutable, code.name, code_ty);
+                        },
+                    };
+                    i = i + 1usize;
+                }
+                self.finish_body(&mut cx, e.body.copy(&cx))
+            },
+            Closure(e, env_ty) => {
                 self.start_entry(&mut cx, ArenaVec::one(&mut cx, C::Binding.{ name: Str::from_static(&cx, "%env"), ty: env_ty }));
                 self.parameters(&mut cx, self.results(&cx).param_ids.get_or(&cx, e.id, ArenaVec::new(&mut cx)), 1usize, ArenaVec::new(&mut cx));
                 let captures = self.results(&cx).captures.get_or(&cx, e.id, ArenaVec::new(&mut cx));
@@ -1792,9 +2216,8 @@ impl FnLower['k] {
                 known: ArenaVec::new(&mut cx), opened: ArenaVec::new(&mut cx), pos: no_pos() });
             i = i + 1usize;
         }
-        let (ptypes, _places, shared) = C::split_lent(&mut cx, sig.ptypes, sig.places, sig.shared);
-        let fun = Fun.{ name: self.name, params: sig.params, premises: sig.premises, ret: sig.ret, ptypes, blocks,
-            locals: self.locals, is_unsafe: sig.is_unsafe, home: Option::Some.(self.home), pos: self.node_pos, shared,
+        let fun = Fun.{ name: self.name, params: sig.params, premises: sig.premises, ret: sig.ret, ptypes: sig.ptypes, blocks,
+            locals: self.locals, is_unsafe: sig.is_unsafe, home: Option::Some.(self.home), pos: self.node_pos, shared: sig.shared,
             inline: self.inline(&cx) };
         let brands: ArenaSet[Str['k], 'k] = ArenaSet::new(&mut cx);
         i = 0usize;
@@ -2506,14 +2929,31 @@ impl FnLower['k] {
                 items.push(&mut cx, Item::Expr.(c.callee.copy(&cx)));
                 Option::None
             },
-            LentClosure(mode) => {
-                // The call lends the closure's environment, and its code is read just before the call.
-                let (env, code) = self.lent_parts(&mut cx, c.callee.copy(&cx), c.pos);
-                if mode.is(&cx, "&mut") {
-                    self.unshared(&mut cx, env, "lent &mut", c.pos);
+            LentClosure(_mode) => {
+                // The call passes the closure's Copy captures and lends its places; its code is read just
+                // before the call.
+                let (binding, slots) = match self.lent_binding(&cx, c.callee.copy(&cx)) {
+                    Some(found) => found,
+                    None => self.fails(&cx, "a lent closure is called where it lies", c.pos),
+                };
+                let parts = self.lent_of(&mut cx, binding.name, slots);
+                let mut i = 0usize;
+                while i < parts.mutable.len(&cx) {
+                    self.unshared(&mut cx, parts.mutable.at(&cx, i).name, "lent &mut", c.pos);
+                    i = i + 1usize;
                 }
-                items.push(&mut cx, Item::Path.(env));
-                lent_code = Option::Some.(code);
+                items.push(&mut cx, Item::Path.(parts.env));
+                i = 0usize;
+                while i < parts.shared.len(&cx) {
+                    items.push(&mut cx, Item::Path.(parts.shared.at(&cx, i).name));
+                    i = i + 1usize;
+                }
+                i = 0usize;
+                while i < parts.mutable.len(&cx) {
+                    items.push(&mut cx, Item::Path.(parts.mutable.at(&cx, i).name));
+                    i = i + 1usize;
+                }
+                lent_code = Option::Some.(parts.code);
                 Option::None
             },
             Fn(f) => f.receiver,
@@ -2592,14 +3032,18 @@ impl FnLower['k] {
             raw_lend = raw_lend || operands.at(&cx, i).starts_with(&cx, Str::from_static(&cx, "&*"));
             i = i + 1usize;
         }
-        let args = target.clone(&mut cx);
-        let gathers = self.gathered(&mut cx, operands, args);
+        let (special, special_targs, expanded) = self.expand_lent(&mut cx, call, operands, c.pos);
+        let (args, tys) = match special {
+            Some(name) => (ArenaVec::one(&mut cx, name), special_targs),
+            None => (target.clone(&mut cx), targs),
+        };
+        args.append(&mut cx, expanded);
         let is_trait = match call {
             Trait(_t) => true,
             _ => false,
         };
-        let result = self.emit(&mut cx, Op::new(&mut cx, if is_trait { "trait_call" } else { "call" }, rty, args).with_tys(self.substitute_all(&mut cx, targs))
-            .from_node(c.id, c.pos).discharge(raw_lend).gathered(gathers));
+        let result = self.emit(&mut cx, Op::new(&mut cx, if is_trait { "trait_call" } else { "call" }, rty, args).with_tys(self.substitute_all(&mut cx, tys))
+            .from_node(c.id, c.pos).discharge(raw_lend));
         match rty {
             Never => {
                 self.terminate(&mut cx, Terminator::Unreachable.(self.at.copy(&cx)));
@@ -2609,107 +3053,109 @@ impl FnLower['k] {
         }
     }
 
-    // A closure lent to a call: its environment's parts, lent with it in `mode` and given back after
-    // the call, are the places it captures; a Copy capture the body only reads goes in as a copy, in a
-    // temporary of its own, and a lent closure captured is its environment and a copy of its code. The
-    // argument stands for the gather, and the code after it, until the call is emitted (`gathered`).
+    // A closure lent to a call, as the arguments it is passed as (`LentParts`): a Copy capture the body
+    // only reads goes into its Copy captures, a value; any other capture is a place it lends in `mode`;
+    // and a lent closure captured brings its own parts. The argument stands for the parts until the call
+    // is emitted (`expand_lent`).
     fn lent_closure(self, &mut cx: Domain!['k], c: S::Closure['k], mode: Str['k]) -> Str['k] {
         let ty = self.substitute_type(&mut cx, self.type_of(&cx, c.id));
         self.check_closed(&mut cx, ty, ArenaVec::new(&mut cx));
-        let (env_ty, code_ty) = match ty {
-            Struct(fields) => (fields.at(&cx, 0usize).ty, fields.at(&cx, 1usize).ty),
-            _ => self.fails(&cx, "internal error: a closure type is not a struct", c.pos),
-        };
-        let elems = match env_ty {
-            Tuple(elems) => elems,
-            _ => self.fails(&cx, "internal error: a closure's environment is not a tuple", c.pos),
+        let code = match C::lent_code(&cx, ty) {
+            Some(f) => f,
+            None => self.fails(&cx, "internal error: a lent closure's type has no code", c.pos),
         };
         let captures = self.results(&cx).captures.get_or(&cx, c.id, ArenaVec::new(&mut cx));
         let changed = self.results(&cx).changed.get_or(&cx, c.id, ArenaSet::new(&mut cx));
-        let parts: ArenaVec[Str['k], 'k] = ArenaVec::new(&mut cx);
-        let shape = ArenaVec::one(&mut cx, captures.len(&cx) + 1usize);
+        let exclusive = mode.is(&cx, "&mut");
+        let values: ArenaVec[C::Binding['k], 'k] = ArenaVec::new(&mut cx);
+        let shared: ArenaVec[C::Binding['k], 'k] = ArenaVec::new(&mut cx);
+        let mutable: ArenaVec[C::Binding['k], 'k] = ArenaVec::new(&mut cx);
+        let kinds: ArenaVec[(CaptureKind, usize, usize), 'k] = ArenaVec::new(&mut cx);
         let mut i = 0usize;
         while i < captures.len(&cx) {
             let capture = captures.at(&cx, i);
-            let cty = elems.at(&cx, i);
             let binding = self.bindings.at(&cx, capture.binder);
+            i = i + 1usize;
+            match self.lent_slots.get(&cx, capture.binder) {
+                Some(slots) => {
+                    let parts = self.lent_of(&mut cx, binding.name, slots);
+                    if exclusive {
+                        let mut n = 0usize;
+                        while n < parts.mutable.len(&cx) {
+                            self.unshared(&mut cx, parts.mutable.at(&cx, n).name, "lent &mut", c.pos);
+                            n = n + 1usize;
+                        }
+                    }
+                    values.push(&mut cx, C::Binding.{ name: parts.env, ty: parts.env_ty });
+                    let code_value = self.lent_code_value(&mut cx, parts.code);
+                    values.push(&mut cx, C::Binding.{ name: code_value, ty: Type::Fn.(parts.code_ty) });
+                    shared.append(&mut cx, parts.shared);
+                    mutable.append(&mut cx, parts.mutable);
+                    kinds.push(&mut cx, (CaptureKind::Lent, parts.shared.len(&cx), parts.mutable.len(&cx)));
+                    continue;
+                },
+                None => (),
+            };
+            let cty = binding.ty;
+            if self.copy(&mut cx, cty) && !changed.contains(&cx, capture.binder) {
+                let value = self.read(&mut cx, binding);
+                values.push(&mut cx, C::Binding.{ name: value, ty: cty });
+                kinds.push(&mut cx, (CaptureKind::Value, 0usize, 0usize));
+                continue;
+            }
             let path = match binding.path {
                 Some(p) => p,
-                None => Str::from_static(&cx, ""),
+                None => self.fails(&cx, "internal error: a lent capture has no place", c.pos),
             };
-            if self.lent_params.contains(&cx, capture.binder) {
-                if mode.is(&cx, "&mut") {
-                    self.unshared(&mut cx, path, "lent &mut", c.pos);
-                }
-                let code = match C::lent_code(&cx, binding.ty) {
-                    Some(f) => Type::Fn.(f),
-                    None => self.fails(&cx, "internal error: a lent closure parameter has no code", c.pos),
-                };
-                let held = self.temporary(&mut cx, code);
-                let value = self.read(&mut cx, Binding.{ name: binding.name, ty: code, path: Option::None, fields: Option::None, slot: Option::Some.(code_slot(capture.binder)) });
-                self.emit(&mut cx, Op::new(&mut cx, "store", C::unit(&mut cx), ArenaVec::two(&mut cx, held, value)).located(c.pos));
-                parts.push(&mut cx, path);
-                parts.push(&mut cx, held);
-                shape.push(&mut cx, 3usize);
-                shape.push(&mut cx, 0usize);
-                shape.push(&mut cx, 0usize);
-            } else if self.copy(&mut cx, cty) && !changed.contains(&cx, capture.binder) {
-                let held = self.temporary(&mut cx, cty);
-                let value = self.read(&mut cx, binding);
-                self.emit(&mut cx, Op::new(&mut cx, "store", C::unit(&mut cx), ArenaVec::two(&mut cx, held, value)).located(c.pos));
-                parts.push(&mut cx, held);
-                shape.push(&mut cx, 0usize);
+            if exclusive {
+                self.unshared(&mut cx, path, "lent &mut", c.pos);
+                mutable.push(&mut cx, C::Binding.{ name: path, ty: cty });
+                kinds.push(&mut cx, (CaptureKind::Mutable, 0usize, 1usize));
             } else {
-                if binding.path.is_none() {
-                    self.fails(&cx, "internal error: a lent capture has no place", c.pos);
-                }
-                if mode.is(&cx, "&mut") {
-                    self.unshared(&mut cx, path, "lent &mut", c.pos);
-                }
-                parts.push(&mut cx, path);
-                shape.push(&mut cx, 0usize);
+                shared.push(&mut cx, C::Binding.{ name: path, ty: cty });
+                kinds.push(&mut cx, (CaptureKind::Shared, 1usize, 0usize));
             }
+        }
+        let elems: ArenaVec[Type['k], 'k] = ArenaVec::new(&mut cx);
+        let names: ArenaVec[Str['k], 'k] = ArenaVec::new(&mut cx);
+        i = 0usize;
+        while i < values.len(&cx) {
+            elems.push(&mut cx, values.at(&cx, i).ty);
+            names.push(&mut cx, values.at(&cx, i).name);
             i = i + 1usize;
         }
-        let name = self.closure_lifted(&mut cx, c, ty);
-        let code = LentCode::Lifted.(name, self.identity_args(&mut cx), code_ty);
+        let env_ty = Type::Tuple.(elems);
+        let env = self.emit(&mut cx, Op::new(&mut cx, "construct", env_ty, names).typed(env_ty).located(c.pos));
+        let s_tys = binding_types(&mut cx, shared);
+        let m_tys = binding_types(&mut cx, mutable);
+        let code_ty = lent_code_type(&mut cx, code, env_ty, s_tys, m_tys);
+        let name = self.lent_closure_lifted(&mut cx, c, LentLayout.{ env_ty, shared: s_tys, mutable: m_tys, kinds, code: code_ty });
+        let lifted = LentCode::Lifted.(name, self.identity_args(&mut cx), Type::Fn.(code_ty));
         let marker = append_decimal(&mut cx, Str::from_static(&cx, "&@lent"), self.lent_args.len(&cx) as u64);
-        if parts.is_empty(&cx) {
-            let unit = self.unit_place(&mut cx);
-            self.lent_args.insert(&mut cx, marker, (Option::None, ArenaVec::one(&mut cx, unit), code));
-        } else {
-            self.lent_args.insert(&mut cx, marker, (Option::Some.((env_ty, shape)), parts, code));
-        }
+        self.lent_args.insert(&mut cx, marker, LentParts.{ env, env_ty, shared, mutable, code: lifted, code_ty });
         marker
     }
 
-    // The path of a lent closure's environment, and how to read its code: a lent closure parameter's
-    // code is a value of the function's own, and a lent closure a closure body captures is a place
-    // `{env, code}` of its environment.
-    fn lent_parts(self, &mut cx: Domain!['k], lent: Expr['k], pos: Pos) -> (Str['k], LentCode['k]) {
-        let binding = match lent {
+    // The lent closure `e` names, if it names one: its binding and where its parts are.
+    fn lent_binding(self, &cx: Domain!['k], e: Expr['k]) -> Option[(Binding['k], LentSlots['k])] {
+        match e {
             Path(p) => if self.local_ref(&cx, p) {
                 let bid = self.results(&cx).binders.at(&cx, p.id);
-                Option::Some.((bid, self.bindings.at(&cx, bid)))
-            } else { Option::None },
-            _ => Option::None,
+                match self.lent_slots.get(&cx, bid) {
+                    Some(slots) => return Option::Some.((self.bindings.at(&cx, bid), slots)),
+                    None => (),
+                };
+            },
+            _ => (),
         };
-        let (bid, b) = match binding {
-            Some(found) => found,
-            None => self.fails(&cx, "a lent closure is called, or lent on, where it lies", pos),
-        };
-        let code = match C::lent_code(&cx, b.ty) {
-            Some(f) => Type::Fn.(f),
-            None => self.fails(&cx, "a lent closure is called, or lent on, where it lies", pos),
-        };
-        let path = match b.path {
-            Some(p) => p,
-            None => self.fails(&cx, "a lent closure is called, or lent on, where it lies", pos),
-        };
-        if self.lent_params.contains(&cx, bid) {
-            return (path, LentCode::Slot.(b.name, code, code_slot(bid)));
-        }
-        (f"{path}.env".write(&cx, Buffer!::new()).save(&mut cx), LentCode::Load.(f"{path}.code".write(&cx, Buffer!::new()).save(&mut cx), code))
+        Option::None
+    }
+
+    // A lent closure's parts: its Copy captures read now, its code when the call is emitted.
+    fn lent_of(self, &mut cx: Domain!['k], name: Str['k], slots: LentSlots['k]) -> LentParts['k] {
+        let env = self.read(&mut cx, Binding.{ name, ty: slots.env_ty, path: Option::None, fields: Option::None, slot: Option::Some.(slots.env) });
+        LentParts.{ env, env_ty: slots.env_ty, shared: slots.shared.clone(&mut cx), mutable: slots.mutable.clone(&mut cx),
+            code: LentCode::Slot.(name, Type::Fn.(slots.code_ty), slots.code), code_ty: slots.code_ty }
     }
 
     // A lent closure argument's code, read just before its call.
@@ -2717,36 +3163,113 @@ impl FnLower['k] {
         match code {
             Lifted(name, tys, ty) => self.emit(&mut cx, Op::new(&mut cx, "fn", ty, ArenaVec::one(&mut cx, name)).with_tys(tys)),
             Slot(name, ty, slot) => self.read(&mut cx, Binding.{ name, ty, path: Option::None, fields: Option::None, slot: Option::Some.(slot) }),
-            Load(path, ty) => self.emit(&mut cx, Op::new(&mut cx, "load", ty, ArenaVec::one(&mut cx, path))),
         }
     }
 
-    // A call's `operands` appended to `args`, each lent closure's marker replaced by its environment, the
-    // gather's parts or a place, and its code; and the gathers.
-    fn gathered(self, &mut cx: Domain!['k], operands: ArenaVec[Str['k], 'k], args: ArenaVec[Str['k], 'k]) -> ArenaVec[C::Gather['k], 'k] {
-        let gathers: ArenaVec[C::Gather['k], 'k] = ArenaVec::new(&mut cx);
+    // A call's operands with each lent closure's marker replaced by its parts; for a call of a function
+    // that takes lent closures, the specialization it calls (`specialize`) and its type arguments.
+    fn expand_lent(self, &mut cx: Domain!['k], call: Callee['k], operands: ArenaVec[Str['k], 'k], pos: Pos)
+            -> (Option[Str['k]], ArenaVec[Type['k], 'k], ArenaVec[Str['k], 'k]) {
+        let mut any = false;
         let mut i = 0usize;
+        while i < operands.len(&cx) {
+            any = any || self.lent_args.contains(&cx, operands.at(&cx, i));
+            i = i + 1usize;
+        }
+        if !any {
+            return (Option::None, ArenaVec::new(&mut cx), operands);
+        }
+        let f = match call {
+            Fn(f) => f,
+            _ => self.fails(&cx, "internal error: a lent closure passed to a callee that takes none", pos),
+        };
+        if lent_params(&mut cx, f.sig).is_empty(&cx) {
+            self.fails(&cx, "internal error: a lent closure passed to a callee that takes none", pos);
+        }
+        let args: ArenaVec[Str['k], 'k] = ArenaVec::new(&mut cx);
+        let lents: ArenaVec[LentParts['k], 'k] = ArenaVec::new(&mut cx);
+        i = 0usize;
         while i < operands.len(&cx) {
             let operand = operands.at(&cx, i);
             match self.lent_args.get(&cx, operand) {
-                Some(arg) => {
-                    let (gather, parts, code) = arg;
-                    match gather {
-                        Some(g) => {
-                            let (ty, shape) = g;
-                            gathers.push(&mut cx, C::Gather.{ at: args.len(&cx), ty, shape });
-                        },
-                        None => (),
-                    };
-                    args.append(&mut cx, parts);
-                    let value = self.lent_code_value(&mut cx, code);
-                    args.push(&mut cx, value);
+                Some(parts) => {
+                    lents.push(&mut cx, parts);
+                    args.push(&mut cx, parts.env);
+                    let mut n = 0usize;
+                    while n < parts.shared.len(&cx) {
+                        args.push(&mut cx, parts.shared.at(&cx, n).name);
+                        n = n + 1usize;
+                    }
+                    n = 0usize;
+                    while n < parts.mutable.len(&cx) {
+                        args.push(&mut cx, parts.mutable.at(&cx, n).name);
+                        n = n + 1usize;
+                    }
+                    let code = self.lent_code_value(&mut cx, parts.code);
+                    args.push(&mut cx, code);
                 },
                 None => args.push(&mut cx, operand),
             };
             i = i + 1usize;
         }
-        gathers
+        let key: ArenaVec[(usize, usize), 'k] = ArenaVec::new(&mut cx);
+        i = 0usize;
+        while i < lents.len(&cx) {
+            key.push(&mut cx, (lents.at(&cx, i).shared.len(&cx), lents.at(&cx, i).mutable.len(&cx)));
+            i = i + 1usize;
+        }
+        let name = self.specialize(&mut cx, f.sig, key, pos);
+        let envs = special_envs(&mut cx, f.sig);
+        let targs: ArenaVec[Type['k], 'k] = ArenaVec::new(&mut cx);
+        i = 0usize;
+        while i < f.sig.params.len(&cx) {
+            let param = f.sig.params.at(&cx, i).name;
+            if !envs.contains(&cx, param) {
+                targs.push(&mut cx, f.sub.at(&cx, param));
+            }
+            i = i + 1usize;
+        }
+        i = 0usize;
+        while i < lents.len(&cx) {
+            let parts = lents.at(&cx, i);
+            targs.push(&mut cx, parts.env_ty);
+            targs.append(&mut cx, binding_types(&mut cx, parts.shared));
+            targs.append(&mut cx, binding_types(&mut cx, parts.mutable));
+            i = i + 1usize;
+        }
+        (Option::Some.(name), targs, args)
+    }
+
+    // The specialization of the function `sig` names to lent closures that lend `key`'s places, shared
+    // and `&mut`, one pair per lent closure parameter. A specialization asked for while lowering one of
+    // the same function that lends fewer places could lead to ever more, and is rejected, as a
+    // specialization that grows is in a recursive component (`check_mono_termination`).
+    fn specialize(self, &mut cx: Domain!['k], sig: Sig['k], key: ArenaVec[(usize, usize), 'k], pos: Pos) -> Str['k] {
+        let lowering = self.lowering.copy(&cx);
+        if !lowering.lent_takers.contains(&cx, sig.name) {
+            self.fail(&cx, Buffer!::new().put("internal error: ").write(&cx, sig.name).put(" takes no lent closure"), pos);
+        }
+        let total = key_total(&cx, key);
+        let mut i = 0usize;
+        while i < self.chain.len(&cx) {
+            let (name, earlier) = self.chain.at(&cx, i);
+            if name.eq(&cx, sig.name) && total > earlier {
+                self.fail(&cx, Buffer!::new().write(&cx, sig.name).put(" passes a lent closure that captures one of its own lent closures to a recursive call, so every level would lend more places; pass the closure on unchanged"), pos);
+            }
+            i = i + 1usize;
+        }
+        let mut name = Buffer!::new().write(&cx, sig.name).put("#").save(&mut cx);
+        i = 0usize;
+        while i < key.len(&cx) {
+            let (s, m) = key.at(&cx, i);
+            name = numbered(&mut cx, Buffer!::new().write(&cx, name).put("s").save(&mut cx), s, "m");
+            name = append_decimal(&mut cx, name, m as u64);
+            i = i + 1usize;
+        }
+        if lowering.specials.insert(&mut cx, name) {
+            lowering.pending_specials.push(&mut cx, (name, sig, key, self.chain.clone(&mut cx)));
+        }
+        name
     }
 
     fn fn_unsafe(self, &cx: Domain!['k], callee: Str['k]) -> bool {
@@ -2766,15 +3289,23 @@ impl FnLower['k] {
             Unary(u) => if u.op.is(&cx, "&") || u.op.is(&cx, "&mut") {
                 match u.operand.copy(&cx) {
                     Closure(lit) => return Option::Some.(self.lent_closure(&mut cx, lit, u.op)),
-                    Path(p) => if self.local_ref(&cx, p) && C::lent_code(&cx, self.local(&cx, p.id).ty).is_some() {
-                        // A lent closure lent on: its environment, and its code.
-                        let (env, code) = self.lent_parts(&mut cx, u.operand.copy(&cx), u.pos);
-                        if u.op.is(&cx, "&mut") {
-                            self.unshared(&mut cx, env, "lent &mut", u.pos);
-                        }
-                        let marker = append_decimal(&mut cx, Str::from_static(&cx, "&@lent"), self.lent_args.len(&cx) as u64);
-                        self.lent_args.insert(&mut cx, marker, (Option::None, ArenaVec::one(&mut cx, env), code));
-                        return Option::Some.(marker);
+                    Path(_p) => match self.lent_binding(&cx, u.operand.copy(&cx)) {
+                        Some(found) => {
+                            // A lent closure lent on: its parts.
+                            let (binding, slots) = found;
+                            let parts = self.lent_of(&mut cx, binding.name, slots);
+                            if u.op.is(&cx, "&mut") {
+                                let mut n = 0usize;
+                                while n < parts.mutable.len(&cx) {
+                                    self.unshared(&mut cx, parts.mutable.at(&cx, n).name, "lent &mut", u.pos);
+                                    n = n + 1usize;
+                                }
+                            }
+                            let marker = append_decimal(&mut cx, Str::from_static(&cx, "&@lent"), self.lent_args.len(&cx) as u64);
+                            self.lent_args.insert(&mut cx, marker, parts);
+                            return Option::Some.(marker);
+                        },
+                        None => (),
                     },
                     _ => (),
                 };
@@ -3583,13 +4114,6 @@ impl FnLower['k] {
         let name = self.next_lifted(&mut cx, "closure");
         let places: ArenaVec[usize, 'k] = ArenaVec::new(&mut cx);
         let shared: ArenaVec[usize, 'k] = ArenaVec::new(&mut cx);
-        // a closure lent to a call takes its environment as a place
-        if code.places.contains(&cx, 0usize) {
-            places.push(&mut cx, 0usize);
-        }
-        if code.shared.contains(&cx, 0usize) {
-            shared.push(&mut cx, 0usize);
-        }
         let pnames = ArenaVec::one(&mut cx, Str::from_static(&cx, "env"));
         let mut i = 0usize;
         while i < c.params.len(&cx) {
@@ -3608,9 +4132,37 @@ impl FnLower['k] {
         name
     }
 
+    // The lent closure `c`, which takes its captures as `layout` says, lowered to a function of its own:
+    // its name.
+    fn lent_closure_lifted(self, &mut cx: Domain!['k], c: S::Closure['k], layout: LentLayout['k]) -> Str['k] {
+        let name = self.next_lifted(&mut cx, "closure");
+        let pnames = ArenaVec::one(&mut cx, Str::from_static(&cx, "env"));
+        let mut i = 0usize;
+        while i < layout.shared.len(&cx) {
+            pnames.push(&mut cx, append_decimal(&mut cx, Str::from_static(&cx, "s"), i as u64));
+            i = i + 1usize;
+        }
+        i = 0usize;
+        while i < layout.mutable.len(&cx) {
+            pnames.push(&mut cx, append_decimal(&mut cx, Str::from_static(&cx, "m"), i as u64));
+            i = i + 1usize;
+        }
+        i = 0usize;
+        while i < c.params.len(&cx) {
+            pnames.push(&mut cx, c.params.at(&cx, i).name);
+            i = i + 1usize;
+        }
+        let code = layout.code;
+        let sig = Sig.{ name, decl: Option::None, params: self.sig.copy(&cx).params, premises: self.sig.copy(&cx).premises, pnames, ptypes: code.params,
+            places: code.places, ret: code.ret.copy(&cx), is_unsafe: false, home: self.sig.copy(&cx).home, shared: code.shared };
+        self.lift(&mut cx, sig, Mode::LentClosure.(c, layout), c.pos);
+        name
+    }
+
     // Lowers a closure or foreach body to a function of its own.
     fn lift(self, &mut cx: Domain!['k], sig: Sig['k], mode: Mode['k], pos: Pos) {
         let inner = FnLower::new(&mut cx, self.lowering, sig, mode, sig.name, pos);
+        inner.chain.append(&mut cx, self.chain);
         let fun = inner.run(&mut cx);
         self.lowering.copy(&cx).program.funs.insert(&mut cx, sig.name, fun);
     }
@@ -3977,7 +4529,8 @@ forall 'k.
 fn lower_inferred(&mut cx: Domain!['k], r: Resolver['k], sigs: Signatures['k], results: Results['k], counter: Fresh['k]) -> Program['k] {
     let program = Program.{ types: sigs.types, funs: ArenaMap::new(&mut cx), externs: ArenaMap::new(&mut cx), datas: ArenaMap::new(&mut cx), consts: ArenaMap::new(&mut cx), traits: sigs.traits, instances: ArenaMap::new(&mut cx) };
     let lowering = Lowering.{ r, sigs, results, program, types: Types::new(&mut cx, program, counter), counter, datas: ArenaMap::new(&mut cx),
-        closures: ref_in(&mut cx, 0u64), value_types: ArenaMap::new(&mut cx), sites: ArenaMap::new(&mut cx) };
+        closures: ref_in(&mut cx, 0u64), value_types: ArenaMap::new(&mut cx), sites: ArenaMap::new(&mut cx),
+        lent_takers: ArenaMap::new(&mut cx), specials: ArenaSet::new(&mut cx), pending_specials: ArenaVec::new(&mut cx) };
     lowering.run(&mut cx)
 }
 
