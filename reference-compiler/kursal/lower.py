@@ -33,7 +33,7 @@ from .core import overlap
 from .infer import (POINTER_OPS, BuiltinCall, ClosureCall, LentClosureCall, FnCall, FStringWrite, Infer, PointerCall, TypedBuiltinCall,
                     TraitCall, TupleCall, ValueCall, VariantCall)
 from .sexpr import Atom, KursError, List, Position, Str
-from .sigs import OPERATORS, ConstValue, OpConst, Sig, Signatures
+from .sigs import OPERATORS, ConstValue, InstanceSig, OpConst, Sig, Signatures
 from .resolve import Resolver, listed
 from .types import (apart, brand_name, checked_only, contains, equal, foreach_item, function_types, mapped_component, mapped_operand,
                     pointer_cast_fits, Surface, Types, free_brands, subst)
@@ -114,9 +114,81 @@ def lent_code_type(code: C.Fn, env_ty: C.Type, shared: Sequence[C.Type], mutable
     return C.Fn((env_ty, *shared, *mutable, *code.params[1:]), code.ret, code.unsafe, places, lent_shared)
 
 
-def lent_params(sig: Sig) -> list[int]:
+def lent_params(sig: Sig | C.Method) -> list[int]:
     """The indices of `sig`'s lent closure parameters."""
     return [k for k in sorted(sig.places) if C.lent_code(sig.ptypes[k]) is not None]
+
+
+Key = tuple[tuple[int, int], ...]
+Chain = tuple[tuple[str, Key], ...]
+
+
+@dataclass
+class SpecialSig:
+    """A signature specialized to how many places each lent closure parameter lends shared and `&mut`
+    (`Lowering.specialize`): the type parameters, without the lent closures' environments; the parameters;
+    and, per lent closure parameter, its Copy captures' type, its places' types and its code's type."""
+    params: tuple[C.Param, ...]
+    pnames: tuple[str, ...]
+    ptypes: tuple[C.Type, ...]
+    places: frozenset[int]
+    shared: frozenset[int]
+    expansion: dict[int, tuple[C.Type, list[C.Type], list[C.Type], C.Fn]]
+
+
+def special_signature(sig: Sig | C.Method, pnames: Sequence[str], key: Key) -> SpecialSig:
+    """`sig` specialized to `key`: each lent closure parameter becomes its Copy captures, a value of a type
+    parameter of its own, then one place parameter per place it lends, each of a type parameter of its own,
+    then its code."""
+    lent = lent_params(sig)
+    envs = special_envs(sig)
+    params = [p for p in sig.params if p.name not in envs]
+    names: list[str] = []
+    ptypes: list[C.Type] = []
+    places: set[int] = set()
+    shared: set[int] = set()
+    expansion: dict[int, tuple[C.Type, list[C.Type], list[C.Type], C.Fn]] = {}
+    for k, (pname, ty) in enumerate(zip(pnames, sig.ptypes)):
+        if k in lent:
+            j = lent.index(k)
+            ns, nm = key[j]
+            captured = C.Param(f"Captured#{j}", C.COPY)
+            lents = [C.Param(f"Lent#{j}_{i}", C.ANY) for i in range(ns)]
+            lent_muts = [C.Param(f"LentMut#{j}_{i}", C.ANY) for i in range(nm)]
+            params.extend((captured, *lents, *lent_muts))
+            code = C.lent_code(ty)
+            assert code is not None
+            env_ty = C.Named(captured.name)
+            s_tys: list[C.Type] = [C.Named(q.name) for q in lents]
+            m_tys: list[C.Type] = [C.Named(q.name) for q in lent_muts]
+            code_ty = lent_code_type(code, env_ty, s_tys, m_tys)
+            expansion[k] = (env_ty, s_tys, m_tys, code_ty)
+            names.append(f"e_{pname}")
+            ptypes.append(env_ty)
+            for i, st in enumerate(s_tys):
+                shared.add(len(ptypes))
+                places.add(len(ptypes))
+                names.append(f"l_{pname}_{i}")
+                ptypes.append(st)
+            for i, mt in enumerate(m_tys):
+                places.add(len(ptypes))
+                names.append(f"m_{pname}_{i}")
+                ptypes.append(mt)
+            names.append(f"c_{pname}")
+            ptypes.append(code_ty)
+            continue
+        if k in sig.places:
+            places.add(len(ptypes))
+        if k in sig.shared:
+            shared.add(len(ptypes))
+        names.append(pname)
+        ptypes.append(ty)
+    return SpecialSig(tuple(params), tuple(names), tuple(ptypes), frozenset(places), frozenset(shared), expansion)
+
+
+def special_name(name: str, key: Key) -> str:
+    """The name of `name`'s specialization to `key`: `each#s0m1`."""
+    return f"{name}#" + "".join(f"s{s}m{m}" for s, m in key)
 
 
 class BlockB:
@@ -180,7 +252,7 @@ class Lowering:
 
     def __init__(self, resolver: Resolver, sigs: Signatures) -> None:
         self.r, self.sigs = resolver, sigs
-        self.program = LoweredProgram(types=sigs.types, traits=sigs.traits)
+        self.program = LoweredProgram(types=sigs.types, traits=dict(sigs.traits))
         self.types = Types(self.program)
         self.datas: dict[bytes, str] = {}
         self.closures = count()
@@ -193,6 +265,10 @@ class Lowering:
         self.specials: dict[tuple[str, tuple[tuple[int, int], ...]], str] = {}
         self.pending_specials: list[tuple[str, Sig, tuple[tuple[int, int], ...], tuple[tuple[str, tuple[tuple[int, int], ...]], ...]]] = []
         self.special_envs: dict[str, set[str]] = {}
+        # Trait methods' specializations, each lowered for every instance of the trait: (trait, method, key)
+        # -> the specialized method's name, and those still to lower, with the chain that asked for each.
+        self.method_specials: dict[tuple[str, str, Key], str] = {}
+        self.pending_methods: list[tuple[str, str, Key, Chain]] = []
 
     def specialize(self, sig: Sig, key: tuple[tuple[int, int], ...],
                    chain: tuple[tuple[str, tuple[tuple[int, int], ...]], ...], pos: Optional[Position]) -> tuple[str, set[str]]:
@@ -203,16 +279,36 @@ class Lowering:
         grows is in a recursive component (`termination.check_mono_termination`)."""
         if sig.name not in self.lent_takers:
             fail(f"internal error: {sig.name} takes no lent closure", pos)
-        for name, earlier in chain:
-            if name == sig.name and sum(s + m for s, m in key) > sum(s + m for s, m in earlier):
-                fail(f"{sig.name} passes a lent closure that captures one of its own lent closures to a "
-                     "recursive call, so every level would lend more places; pass the closure on unchanged", pos)
+        self.bounded(sig.name, key, chain, pos)
         found = self.specials.get((sig.name, key))
         if found is None:
-            found = f"{sig.name}#" + "".join(f"s{s}m{m}" for s, m in key)
+            found = special_name(sig.name, key)
             self.specials[sig.name, key] = found
             self.pending_specials.append((found, sig, key, chain))
         return found, self.special_envs[sig.name]
+
+    @staticmethod
+    def bounded(name: str, key: Key, chain: Chain, pos: Optional[Position]) -> None:
+        """A specialization of `name` asked for while lowering one of the same that lends fewer places could
+        lead to ever more, and is rejected."""
+        for earlier_name, earlier in chain:
+            if earlier_name == name and sum(s + m for s, m in key) > sum(s + m for s, m in earlier):
+                fail(f"{name} passes a lent closure that captures one of its own lent closures to a "
+                     "recursive call, so every level would lend more places; pass the closure on unchanged", pos)
+
+    def specialize_method(self, trait: str, method: C.Method, key: Key, chain: Chain,
+                          pos: Optional[Position]) -> tuple[str, set[str]]:
+        """The specialization of the trait method `method` to lent closures that lend `key`'s places, and the
+        environment parameters it replaces. The key comes from the call, never from the instance, so each
+        instance of the trait gets the specialization; a recursive call through any of them that lends more
+        places is rejected as for a function (`specialize`)."""
+        self.bounded(f"{trait}::{method.name}", key, chain, pos)
+        found = self.method_specials.get((trait, method.name, key))
+        if found is None:
+            found = special_name(method.name, key)
+            self.method_specials[trait, method.name, key] = found
+            self.pending_methods.append((trait, method.name, key, chain))
+        return found, special_envs(method)
 
     def library_name(self, name: str, module: C.ModuleId) -> str:
         return self.sigs.name(self.sigs.library(module, name))
@@ -230,6 +326,15 @@ class Lowering:
                 assert decl.module is not None
                 self.lent_takers[sig.name] = (sig, decl.node, decl.module)
                 self.special_envs[sig.name] = special_envs(sig)
+        # Each body that takes lent closures is lowered, so checked, whoever calls it: at least as closures
+        # that lend no places, which checks it as any other key would, since it sees their places only as
+        # type parameters.
+        for taker, _, _ in list(self.lent_takers.values()):
+            self.specialize(taker, tuple((0, 0) for _ in lent_params(taker)), (), None)
+        for owner, declared in self.sigs.traits.items():
+            for m in declared.methods:
+                if lent_params(m):
+                    self.specialize_method(owner, m, tuple((0, 0) for _ in lent_params(m)), (), None)
         for decl, sig in self.sigs.sigs.items():
             if isinstance(decl.node, S.Extern):
                 with self.r.located(decl.module, decl.node.pos):
@@ -243,9 +348,12 @@ class Lowering:
                     fun = self.attempt(strict, sig.name, partial(self.function, sig, node, sig.name))
                 if fun is not None:
                     program.funs[sig.name] = fun
+        lowered_instances: list[tuple[C.Instance, InstanceSig, S.InstanceDecl, C.ModuleId]] = []
         for inst, item, module in self.sigs.instances:
             methods = []
             for sig, node in zip(inst.methods, item.methods):
+                if lent_params(sig):
+                    continue  # lowered only as specializations, below
                 with self.r.located(module, node.pos):
                     fun = self.attempt(strict, f"{inst.trait}::{node.name}",
                                        partial(self.function, sig, node, node.name))
@@ -253,9 +361,26 @@ class Lowering:
                     fun.params = sig.params[len(inst.params):]
                     fun.premises = sig.premises[len(inst.premises):]
                     methods.append(fun)
-            program.instances.setdefault(inst.trait, []).append(
-                C.Instance(inst.trait, inst.params, inst.premises, inst.head, tuple(methods), inst.module, inst.pos))
-        while self.pending_specials:
+            lowered = C.Instance(inst.trait, inst.params, inst.premises, inst.head, tuple(methods), inst.module, inst.pos)
+            program.instances.setdefault(inst.trait, []).append(lowered)
+            lowered_instances.append((lowered, inst, item, module))
+        while self.pending_specials or self.pending_methods:
+            if self.pending_methods:
+                owner, m_name, key, chain = self.pending_methods.pop()
+                name = self.method_specials[owner, m_name, key]
+                for lowered, inst, item, module in lowered_instances:
+                    if inst.trait != owner:
+                        continue
+                    sig, node = next((s, n) for s, n in zip(inst.methods, item.methods) if n.name == m_name)
+                    with self.r.located(module, node.pos):
+                        special = self.attempt(strict, f"{owner}::{name}", partial(
+                            lambda s, n, nm, k, c, cn: SpecialLower(self, s, n, nm, k, c, cn).run(),
+                            sig, node, name, key, chain, f"{owner}::{m_name}"))
+                    if special is not None:
+                        special.params = special.params[len(inst.params):]
+                        special.premises = sig.premises[len(inst.premises):]
+                        lowered.methods = (*lowered.methods, special)
+                continue
             name, sig, key, chain = self.pending_specials.pop()
             _, node, module = self.lent_takers[sig.name]
             with self.r.located(module, node.pos):
@@ -263,6 +388,18 @@ class Lowering:
                                                         sig, node, name, key, chain))
             if fun is not None:
                 program.funs[name] = fun
+        # A trait's methods that take lent closures are its specializations.
+        for t_name, declared in list(program.traits.items()):
+            if not any(lent_params(m) for m in declared.methods):
+                continue
+            kept = [m for m in declared.methods if not lent_params(m)]
+            for (owner, m_name, key), name in self.method_specials.items():
+                if owner != t_name:
+                    continue
+                m = next(m for m in declared.methods if m.name == m_name)
+                spec = special_signature(m, [f"p{k}" for k in range(len(m.ptypes))], key)
+                kept.append(C.Method(name, m.ret, spec.ptypes, m.unsafe, spec.places, spec.shared, spec.params))
+            program.traits[t_name] = replace(declared, methods=tuple(kept))
         # Each constant whose value is known before the target, though code uses only its value.
         for scope in self.r.scopes.values():
             for decl in scope.decls.values():
@@ -1252,9 +1389,11 @@ class FnLower[N: S.Fn | S.Closure | S.Foreach]:
         # A raw lend's explicit authorization discharges the core call instruction,
         # but must not authorize an independently unsafe callee in the surface.
         raw_lend = any(o.startswith("&*") for o in operands)
-        special, special_targs, args = self.expand_lent(call if isinstance(call, FnCall) else None, operands, expr.pos)
+        special, special_targs, args = self.expand_lent(call if isinstance(call, (FnCall, TraitCall)) else None,
+                                                        operands, expr.pos)
         if special is not None:
-            target, targs = (special,), special_targs
+            target = (call.trait, special) if isinstance(call, TraitCall) else (special,)
+            targs = special_targs
         result = self.emit("trait_call" if isinstance(call, TraitCall) else "call", rty, (*target, *args),
                            tys=tuple(self.substitute_type(t) for t in targs), node=expr, unsafe=raw_lend)
         if isinstance(rty, C.Never):
@@ -1373,13 +1512,18 @@ class FnLower[N: S.Fn | S.Closure | S.Foreach]:
         return LentParts(env, slots.env_ty, list(slots.shared), list(slots.mutable),
                          lambda: self.read(Binding(binding.name, slots.code_ty, slot=slots.code)), slots.code_ty)
 
-    def expand_lent(self, call: Optional[FnCall], operands: list[str], pos: Optional[Position]) -> tuple[Optional[str], tuple[C.Type, ...], list[str]]:
+    def expand_lent(self, call: Optional[FnCall | TraitCall], operands: list[str],
+                    pos: Optional[Position]) -> tuple[Optional[str], tuple[C.Type, ...], list[str]]:
         """A call's operands with each lent closure's marker replaced by its parts; for a call of a function
-        that takes lent closures, the specialization it calls (`Lowering.specialize`) and its type
-        arguments."""
+        or a trait method that takes lent closures, the specialization it calls (`Lowering.specialize`,
+        `Lowering.specialize_method`) and its type arguments."""
         if not any(o in self.lent_args for o in operands):
             return None, (), operands
-        if call is None or not lent_params(call.sig):
+        method: Optional[C.Method] = None
+        if isinstance(call, TraitCall):
+            method = next(m for m in self.lowering.sigs.traits[call.trait].methods if m.name == call.method)
+        taker: Optional[Sig | C.Method] = call.sig if isinstance(call, FnCall) else method
+        if taker is None or not lent_params(taker):
             fail("internal error: a lent closure passed to a callee that takes none", pos)
         args: list[str] = []
         lents: list[LentParts] = []
@@ -1391,8 +1535,17 @@ class FnLower[N: S.Fn | S.Closure | S.Foreach]:
             lents.append(parts)
             args.extend((parts.env, *(p for p, _ in parts.shared), *(p for p, _ in parts.mutable), parts.code()))
         key = tuple((len(p.shared), len(p.mutable)) for p in lents)
-        name, envs = self.lowering.specialize(call.sig, key, self.chain, pos)
-        targs = [call.sub[p.name] for p in call.sig.params if p.name not in envs]
+        targs: list[C.Type]
+        if isinstance(call, TraitCall):
+            assert method is not None
+            name, envs = self.lowering.specialize_method(call.trait, method, key, self.chain, pos)
+            # The trait's arguments, then the method's own parameters but its lent closures' environments.
+            n = len(call.targs) - len(method.params)
+            targs = [*call.targs[:n], *(t for p, t in zip(method.params, call.targs[n:]) if p.name not in envs)]
+        else:
+            assert call is not None
+            name, envs = self.lowering.specialize(call.sig, key, self.chain, pos)
+            targs = [call.sub[p.name] for p in call.sig.params if p.name not in envs]
         for parts in lents:
             targs.extend((parts.env_ty, *(t for _, t in parts.shared), *(t for _, t in parts.mutable)))
         return name, tuple(targs), args
@@ -2021,56 +2174,16 @@ class SpecialLower(FnLower[S.Fn]):
     `&mut` (`key`): each lent closure parameter is its Copy captures, a value of a type parameter of its
     own, then one place parameter per place it lends, each of a type parameter of its own, then its code."""
 
-    def __init__(self, lowering: Lowering, sig: Sig, node: S.Fn, name: str, key: tuple[tuple[int, int], ...],
-                 chain: tuple[tuple[str, tuple[tuple[int, int], ...]], ...]) -> None:
-        lent = lent_params(sig)
-        envs = special_envs(sig)
-        params = [p for p in sig.params if p.name not in envs]
-        pnames: list[str] = []
-        ptypes: list[C.Type] = []
-        places: set[int] = set()
-        shared: set[int] = set()
-        self.expansion: dict[int, tuple[C.Type, list[C.Type], list[C.Type], C.Fn]] = {}
-        for k, (pname, ty) in enumerate(zip(sig.pnames, sig.ptypes)):
-            if k in lent:
-                j = lent.index(k)
-                ns, nm = key[j]
-                captured = C.Param(f"Captured#{j}", C.COPY)
-                lents = [C.Param(f"Lent#{j}_{i}", C.ANY) for i in range(ns)]
-                lent_muts = [C.Param(f"LentMut#{j}_{i}", C.ANY) for i in range(nm)]
-                params.extend((captured, *lents, *lent_muts))
-                code = C.lent_code(ty)
-                assert code is not None
-                env_ty = C.Named(captured.name)
-                s_tys: list[C.Type] = [C.Named(q.name) for q in lents]
-                m_tys: list[C.Type] = [C.Named(q.name) for q in lent_muts]
-                code_ty = lent_code_type(code, env_ty, s_tys, m_tys)
-                self.expansion[k] = (env_ty, s_tys, m_tys, code_ty)
-                pnames.append(f"e_{pname}")
-                ptypes.append(env_ty)
-                for i, st in enumerate(s_tys):
-                    shared.add(len(ptypes))
-                    places.add(len(ptypes))
-                    pnames.append(f"l_{pname}_{i}")
-                    ptypes.append(st)
-                for i, mt in enumerate(m_tys):
-                    places.add(len(ptypes))
-                    pnames.append(f"m_{pname}_{i}")
-                    ptypes.append(mt)
-                pnames.append(f"c_{pname}")
-                ptypes.append(code_ty)
-                continue
-            if k in sig.places:
-                places.add(len(ptypes))
-            if k in sig.shared:
-                shared.add(len(ptypes))
-            pnames.append(pname)
-            ptypes.append(ty)
-        special = Sig(name, sig.decl, tuple(params), sig.premises, tuple(pnames), tuple(ptypes), frozenset(places),
-                      sig.ret, sig.unsafe, sig.module, frozenset(shared))
+    def __init__(self, lowering: Lowering, sig: Sig, node: S.Fn, name: str, key: Key, chain: Chain,
+                 chain_name: Optional[str] = None) -> None:
+        spec = special_signature(sig, sig.pnames, key)
+        self.expansion = spec.expansion
+        special = Sig(name, sig.decl, spec.params, sig.premises, spec.pnames, spec.ptypes, spec.places,
+                      sig.ret, sig.unsafe, sig.module, spec.shared)
         super().__init__(lowering, special, node, name)
         self.original = sig
-        self.chain = (*chain, (sig.name, key))
+        # A trait method's specializations are one per instance, but grow as one (`Lowering.specialize_method`).
+        self.chain = (*chain, (chain_name or sig.name, key))
 
     def run(self) -> C.Fun:
         self.start_entry()
@@ -2098,7 +2211,7 @@ class SpecialLower(FnLower[S.Fn]):
         return self.finish_body(self.node)
 
 
-def special_envs(sig: Sig) -> set[str]:
+def special_envs(sig: Sig | C.Method) -> set[str]:
     """The implicit environment parameters of `sig`'s lent closure parameters, which its specializations
     replace."""
     envs = set()

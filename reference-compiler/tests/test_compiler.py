@@ -1401,8 +1401,6 @@ SIGNATURE_ERRORS = (
     "forall T. struct R { r: R[(T, T)] }\n",
     # A foreach type that holds itself by value has no finite layout.
     "struct T { f: foreach *F of *T => F }\n",
-    # A trait method takes no lent closure.
-    "trait Each { fn each(x: Self, &mut f: closure(u32) -> ()) -> (); }\n",
 )
 
 # The examples in examples/bad/ that resolution rejects.
