@@ -1175,7 +1175,7 @@ class Infer:
         if frame.locals and not lent and not expr.argument:
             fail("a closure that captures is written where it is passed, as a call argument; "
                  "it cannot be bound, stored or returned", expr.pos)
-        expr.lent_mode, expr.changed = lent, frozenset(frame.changed)
+        expr.changed = frozenset(frame.changed)
         if lent == "&mut":
             # Every capture is lent `&mut` with the environment, but a Copy one the body only reads: that
             # one goes in as a copy.
