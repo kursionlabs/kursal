@@ -216,6 +216,24 @@ exposed struct LentLayout {
     code: FnType['k],
 }
 
+// The place `root`, then the field path `rest` under it (steps joined by `.`; empty for `root` itself).
+forall 'k.
+fn joined(&mut cx: Domain!['k], root: Str['k], rest: Str['k]) -> Str['k] {
+    if rest.is_empty() { root } else { Buffer!::new().write(&cx, root).put(".").write(&cx, rest).save(&mut cx) }
+}
+
+// The number the decimal digits `text` spell: a tuple field's step in a field path.
+forall 'k.
+fn decimal(&cx: Domain!['k], text: Str['k]) -> usize {
+    let mut n = 0usize;
+    let mut i = 0usize;
+    while i < text.len() {
+        n = n * 10usize + (text.at(&cx, i) - b'0') as usize;
+        i = i + 1usize;
+    }
+    n
+}
+
 // The SSA slot of the code of the lent closure bound as `bid`: apart from every binding's.
 fn code_slot(bid: u32) -> u32 {
     bid | 0x8000_0000u32
@@ -1241,6 +1259,10 @@ exposed struct FnLower {
     cur: Ref[Option[BlockB['k]], 'k],
     vty: ValueTypes['k],
     bindings: ArenaMap[u32, Binding['k], 'k],
+    // A binding a lent closure captured at field paths only (`p.right`): each path, as `Capture::path`
+    // spells it, with the binding that stands for what is at it. The body names the binding only through
+    // those paths.
+    parts: ArenaMap[u32, ArenaVec[(Str['k], Binding['k]), 'k], 'k],
     definitions: ArenaMap[(usize, u32), Str['k], 'k],
     inputs: ArenaMap[(usize, u32), Str['k], 'k],
     pending_inputs: ArenaVec[(usize, u32, C::Binding['k]), 'k],
@@ -1294,7 +1316,7 @@ impl FnLower['k] {
         };
         FnLower.{
             lowering, sig: ref_in(&mut cx, sig), name, home, node_pos, mode: ref_in(&mut cx, mode), kinds, copies: ArenaMap::new(&mut cx), blocks: ArenaVec::new(&mut cx), cur: ref_in(&mut cx, Option::None), vty: ValueTypes::new(&mut cx),
-            bindings: ArenaMap::new(&mut cx), locals: ArenaVec::new(&mut cx), open_brands: ref_in(&mut cx, ArenaVec::new(&mut cx)), brand_map: ref_in(&mut cx, ArenaMap::new(&mut cx)),
+            bindings: ArenaMap::new(&mut cx), parts: ArenaMap::new(&mut cx), locals: ArenaVec::new(&mut cx), open_brands: ref_in(&mut cx, ArenaVec::new(&mut cx)), brand_map: ref_in(&mut cx, ArenaMap::new(&mut cx)),
             definitions: ArenaMap::new(&mut cx), inputs: ArenaMap::new(&mut cx), pending_inputs: ArenaVec::new(&mut cx),
             unsafe_nodes: ArenaSet::new(&mut cx), lend_frames: ArenaVec::new(&mut cx), shared_matches: ArenaVec::new(&mut cx), pending_operands: ArenaVec::new(&mut cx),
             n: ref_in(&mut cx, 0u64), at: ref_in(&mut cx, no_pos()),
@@ -1873,15 +1895,15 @@ impl FnLower['k] {
             if self.lent_slots.contains(&cx, capture.binder) {
                 continue;
             }
-            let binding = match self.bindings.get(&cx, capture.binder) {
-                Some(b) => b,
-                None => continue,
-            };
-            let path = match binding.path {
+            if !self.bindings.contains(&cx, capture.binder) && !self.parts.contains(&cx, capture.binder) {
+                continue;
+            }
+            let (_binding, place, cty) = self.captured_at(&mut cx, capture);
+            let path = match place {
                 Some(p) => p,
                 None => continue,
             };
-            if lent && !(self.copy(&mut cx, binding.ty) && !changed.contains(&cx, capture.binder)) {
+            if lent && !(self.copy(&mut cx, cty) && !changed.contains(&cx, capture.binder)) {
                 // lent to the call, as a place
                 continue;
             }
@@ -2179,18 +2201,90 @@ impl FnLower['k] {
 
     // The place path `e` names, or none if it is not rooted at a place.
     fn place_path(self, &mut cx: Domain!['k], e: Expr['k]) -> Option[Str['k]] {
-        match e {
-            Path(p) => if self.local_ref(&cx, p) { self.local(&cx, p.id).path } else { Option::None },
-            Field(f) => match self.place_path(&mut cx, f.value.copy(&cx)) {
-                Some(base) => Option::Some.(f"{base}.{f.name}".write(&cx, Buffer!::new()).save(&mut cx)),
-                None => Option::None,
-            },
-            Index(x) => match self.place_path(&mut cx, x.value.copy(&cx)) {
-                Some(base) => Option::Some.(f"{base}.{x.index}".write(&cx, Buffer!::new()).save(&mut cx)),
-                None => Option::None,
-            },
-            _ => Option::None,
+        let steps: ArenaVec[Str['k], 'k] = ArenaVec::new(&mut cx);
+        let mut base = e;
+        while true {
+            base = match base {
+                Field(f) => {
+                    steps.push(&mut cx, f.name);
+                    f.value.copy(&cx)
+                },
+                Index(x) => {
+                    steps.push(&mut cx, Buffer!::new().put(x.index).save(&mut cx));
+                    x.value.copy(&cx)
+                },
+                _ => break,
+            };
         }
+        let bid = match base {
+            Path(p) => if self.local_ref(&cx, p) { self.results(&cx).binders.at(&cx, p.id) } else { return Option::None; },
+            _ => return Option::None,
+        };
+        let mut path = Buffer!::new();
+        let mut i = steps.len(&cx);
+        while i > 0usize {
+            i = i - 1usize;
+            path = path.write(&cx, steps.at(&cx, i));
+            if i > 0usize {
+                path = path.put(".");
+            }
+        }
+        let (binding, rest) = self.part(&mut cx, bid, path.save(&mut cx));
+        match binding.path {
+            Some(root) => Option::Some.(joined(&mut cx, root, rest)),
+            None => Option::None,
+        }
+    }
+
+    // The binding that stands for the binding `bid` at the field path `path` (steps joined by `.`), and the
+    // path left under it: the binding itself, but for one a lent closure captured at field paths (`parts`).
+    fn part(self, &mut cx: Domain!['k], bid: u32, path: Str['k]) -> (Binding['k], Str['k]) {
+        match self.parts.get(&cx, bid) {
+            Some(parts) => {
+                let mut i = 0usize;
+                while i < parts.len(&cx) {
+                    let (prefix, part) = parts.at(&cx, i);
+                    if path.eq(&cx, prefix) {
+                        return (part, Str::empty(&cx));
+                    }
+                    if path.starts_with(&cx, prefix) && path.at(&cx, prefix.len()) == b'.' {
+                        return (part, path.skip(prefix.len() + 1usize));
+                    }
+                    i = i + 1usize;
+                }
+                self.fails(&cx, "internal error: a capture at no path that covers a use", self.at.copy(&cx))
+            },
+            None => (self.bindings.at(&cx, bid), path),
+        }
+    }
+
+    // What a lent closure's capture is where it is made: the binding, the place at its path, and the type
+    // there.
+    fn captured_at(self, &mut cx: Domain!['k], capture: Capture['k]) -> (Binding['k], Option[Str['k]], Type['k]) {
+        let (binding, rest) = self.part(&mut cx, capture.binder, capture.path);
+        let mut ty = binding.ty;
+        let mut start = 0usize;
+        while start < rest.len() {
+            let end = match rest.find_byte(&cx, b'.', start) {
+                Some(dot) => dot,
+                None => rest.len(),
+            };
+            let step = rest.slice(start, end);
+            ty = match self.lowering.copy(&cx).types.shape(&mut cx, ty, Option::None) {
+                Struct(fields) => match fields.find(&cx, |&cx, m: C::Member['k]| m.name.eq(&cx, step)) {
+                    Some(m) => m.ty,
+                    None => self.fails(&cx, "internal error: a capture at no such field", self.at.copy(&cx)),
+                },
+                Tuple(elems) => elems.at(&cx, decimal(&cx, step)),
+                _ => self.fails(&cx, "internal error: a capture at a field of a non-struct", self.at.copy(&cx)),
+            };
+            start = end + 1usize;
+        }
+        let place = match binding.path {
+            Some(root) => Option::Some.(joined(&mut cx, root, rest)),
+            None => Option::None,
+        };
+        (binding, place, ty)
     }
 
     // ---- the function
@@ -2363,21 +2457,31 @@ impl FnLower['k] {
                 while i < captures.len(&cx) && i < layout.kinds.len(&cx) {
                     let capture = captures.at(&cx, i);
                     let (kind, ns, nm) = layout.kinds.at(&cx, i);
-                    match kind {
+                    // A capture at a field path binds a part of its binding (`parts`); a value part is a place,
+                    // so that the body's field chains through it name places.
+                    let whole = capture.path.is_empty();
+                    let bound = match kind {
                         Value => {
                             let part = values.at(&cx, v);
                             v = v + 1usize;
-                            self.declare(&mut cx, capture.binder, capture.name, part.ty, part.name);
+                            if whole {
+                                self.declare(&mut cx, capture.binder, capture.name, part.ty, part.name);
+                                Option::None
+                            } else {
+                                let root = Buffer!::new().put("&").write(&cx, capture.name).put("#").put(capture.binder).put("p").put(i).save(&mut cx);
+                                self.declare_place(&mut cx, root, part.ty, part.name);
+                                Option::Some.(Binding.{ name: capture.name, ty: part.ty, path: Option::Some.(root), fields: Option::None, slot: Option::None })
+                            }
                         },
                         Shared => {
                             let place = places.at(&cx, s);
                             s = s + 1usize;
-                            self.bindings.insert(&mut cx, capture.binder, Binding.{ name: capture.name, ty: place.ty, path: Option::Some.(place.name), fields: Option::None, slot: Option::None });
+                            Option::Some.(Binding.{ name: capture.name, ty: place.ty, path: Option::Some.(place.name), fields: Option::None, slot: Option::None })
                         },
                         Mutable => {
                             let place = places.at(&cx, m);
                             m = m + 1usize;
-                            self.bindings.insert(&mut cx, capture.binder, Binding.{ name: capture.name, ty: place.ty, path: Option::Some.(place.name), fields: Option::None, slot: Option::None });
+                            Option::Some.(Binding.{ name: capture.name, ty: place.ty, path: Option::Some.(place.name), fields: Option::None, slot: Option::None })
                         },
                         Lent => {
                             // a lent closure captured: its parts
@@ -2403,7 +2507,23 @@ impl FnLower['k] {
                                 n = n + 1usize;
                             }
                             self.bind_lent(&mut cx, capture.binder, capture.name, env, shared, mutable, code.name, code_ty);
+                            Option::None
                         },
+                    };
+                    match bound {
+                        Some(binding) => if whole {
+                            self.bindings.insert(&mut cx, capture.binder, binding);
+                        } else {
+                            match self.parts.get(&cx, capture.binder) {
+                                Some(parts) => {
+                                    parts.push(&mut cx, (capture.path, binding));
+                                },
+                                None => {
+                                    self.parts.insert(&mut cx, capture.binder, ArenaVec::one(&mut cx, (capture.path, binding)));
+                                },
+                            };
+                        },
+                        None => (),
                     };
                     i = i + 1usize;
                 }
@@ -3345,11 +3465,10 @@ impl FnLower['k] {
         let mut i = 0usize;
         while i < captures.len(&cx) {
             let capture = captures.at(&cx, i);
-            let binding = self.bindings.at(&cx, capture.binder);
             i = i + 1usize;
             match self.lent_slots.get(&cx, capture.binder) {
                 Some(slots) => {
-                    let parts = self.lent_of(&mut cx, binding.name, slots);
+                    let parts = self.lent_of(&mut cx, capture.name, slots);
                     closures.append(&mut cx, parts.closures);
                     if exclusive {
                         let mut n = 0usize;
@@ -3368,14 +3487,18 @@ impl FnLower['k] {
                 },
                 None => (),
             };
-            let cty = binding.ty;
+            let (binding, place, cty) = self.captured_at(&mut cx, capture);
             if self.copy(&mut cx, cty) && !changed.contains(&cx, capture.binder) {
-                let value = self.read(&mut cx, binding);
+                let whole = capture.path.is_empty() && !self.parts.contains(&cx, capture.binder);
+                let value = match place {
+                    Some(at) => if whole { self.read(&mut cx, binding) } else { self.emit(&mut cx, Op::new(&mut cx, "load", cty, ArenaVec::one(&mut cx, at))) },
+                    None => self.read(&mut cx, binding),
+                };
                 values.push(&mut cx, C::Binding.{ name: value, ty: cty });
                 kinds.push(&mut cx, (CaptureKind::Value, 0usize, 0usize));
                 continue;
             }
-            let path = match binding.path {
+            let path = match place {
                 Some(p) => p,
                 None => self.fails(&cx, "internal error: a lent capture has no place", c.pos),
             };

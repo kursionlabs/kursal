@@ -213,9 +213,11 @@ class Level:
 
 @dataclass(frozen=True)
 class Capture:
-    """One captured binding, in first-use order."""
+    """One captured binding, in first-use order, or one field path of it that a lent closure's body uses:
+    `p.right` when the body names only `p.right` and what is under it."""
     name: str
     binder_id: int
+    path: tuple[str, ...] = ()
 
 
 @dataclass
@@ -224,6 +226,20 @@ class Frame:
     locals: list[tuple[str, Local, Optional[Position]]] = field(default_factory=list)   # (name, Local, first use)
     lent: str = ""          # "&" or "&mut": a closure lent to a call, whose captures are places of its environment
     changed: set[int] = field(default_factory=set)     # the captures its body assigns or lends `&mut`
+    # per capture, the field paths its body uses it at: `()` for the binding itself
+    paths: dict[int, set[tuple[str, ...]]] = field(default_factory=dict)
+
+
+def covering(paths: set[tuple[str, ...]]) -> list[tuple[str, ...]]:
+    """The field paths a lent closure captures a binding at: the shortest of those its body uses, each
+    one not under another; the binding itself when the body uses it whole."""
+    if not paths or () in paths:
+        return [()]
+    kept: list[tuple[str, ...]] = []
+    for path in sorted(sorted(paths), key=len):
+        if not any(path[:len(k)] == k for k in kept):
+            kept.append(path)
+    return kept
 
 
 # -------------------------------------------------------------- inference --
@@ -233,6 +249,7 @@ class Infer:
         self.r, self.sigs = resolver, sigs
         self.types = sigs.queries
         self.decl_of: dict[str, Decl] = {}
+        self.chain: Optional[tuple[str, ...]] = None   # the field path `projection` is typing, from a local
         for scope in resolver.scopes.values():
             for decl in scope.decls.values():
                 if decl.kind in ("struct", "enum", "tuple", "trait"):
@@ -363,6 +380,7 @@ class Infer:
         self.loops = [0]
         level, node.param_ids = Level(), []
         self.scopes, self.frames = [level], [Frame()]
+        self.chain = None
         for k, (name, ty) in enumerate(zip(sig.pnames, sig.ptypes)):
             level.names[name] = Local(ty, mutable=k in sig.places and k not in sig.shared, shared=k in sig.shared,
                                       closure=k in sig.places and C.lent_code(ty) is not None)
@@ -660,7 +678,8 @@ class Infer:
         return self.sigs.name(self.sigs.library(self.module, name))
 
     def lookup(self, name: str, pos: Optional[Position]) -> Optional[Local]:
-        """The local `name`, used at `pos`."""
+        """The local `name`, used at `pos`, at the field path `projection` is typing, if any."""
+        chain, self.chain = self.chain or (), None
         for level in reversed(self.scopes):
             local = level.names.get(name)
             if local is not None:
@@ -670,6 +689,7 @@ class Infer:
                              "capture it", pos)
                     if all(l is not local for _, l, _ in frame.locals):
                         frame.locals.append((name, local, pos))
+                    frame.paths.setdefault(local.id, set()).add(chain)
                 return local
         return None
 
@@ -1304,7 +1324,8 @@ class Infer:
         self.returns.pop()
         self.scopes.pop()
         self.frames.pop()
-        expr.captures = tuple(Capture(name, local.id) for name, local, _ in frame.locals)
+        expr.captures = tuple(Capture(name, local.id, path) for name, local, _ in frame.locals
+                              for path in (covering(frame.paths.get(local.id, set())) if lent else [()]))
         if frame.locals and not lent and not expr.argument:
             fail("a closure that captures is written where it is passed, as a call argument; "
                  "it cannot be bound, stored or returned", expr.pos)
@@ -1525,7 +1546,21 @@ class Infer:
     def projection(self, expr: S.Field | S.Index, assign: bool = False, lend: str = "") -> C.Type:
         """The type of `owner.name` or `owner.N`; an owner that is a place is typed as one, so that an
         assignment is checked down to its root local."""
-        owner = self.place_type(expr.value, assign, lend, projected=True) if self.is_place(expr.value) else self.expr(expr.value)
+        # The field path from a local, for a lent closure's captures (`lookup`), set by the outermost step.
+        outermost = self.chain is None
+        if outermost:
+            steps: list[str] = []
+            base: S.Expr = expr
+            while isinstance(base, (S.Field, S.Index)):
+                steps.append(base.name if isinstance(base, S.Field) else str(base.index))
+                base = base.value
+            if isinstance(base, S.Path) and len(base.segments) == 1:
+                self.chain = tuple(reversed(steps))
+        try:
+            owner = self.place_type(expr.value, assign, lend, projected=True) if self.is_place(expr.value) else self.expr(expr.value)
+        finally:
+            if outermost:
+                self.chain = None
         result = Meta()
 
         def component() -> None:
