@@ -506,6 +506,8 @@ exposed struct OperandValue {
     pos: Pos,
     raw: Str['k],
     place: Ref[Option[Str['k]], 'k],
+    // the local it was read from, which names it in a message (`place_name`)
+    hint: Str['k],
 }
 
 // The program-wide state.
@@ -1767,14 +1769,16 @@ impl FnLower['k] {
         }
     }
 
-    fn temporary(self, &mut cx: Domain!['k], ty: Type['k]) -> Str['k] {
-        let root = append_decimal(&mut cx, Str::from_static(&cx, "&#tmp"), self.locals.len(&cx) as u64);
+    // A new local holding an expression's value; `hint`, a local it was read from, names it in a message.
+    fn temporary(self, &mut cx: Domain!['k], ty: Type['k], hint: Str['k]) -> Str['k] {
+        let prefix = Buffer!::new().put("&").write(&cx, hint).put("#tmp").save(&mut cx);
+        let root = append_decimal(&mut cx, prefix, self.locals.len(&cx) as u64);
         self.locals.push(&mut cx, C::Binding.{ name: root, ty: ty });
         root
     }
 
     fn spill_operand(self, &mut cx: Domain!['k], operand: OperandValue['k]) {
-        let root = self.temporary(&mut cx, operand.ty);
+        let root = self.temporary(&mut cx, operand.ty, operand.hint);
         operand.place.set(&mut cx, Option::Some.(root));
         self.emit(&mut cx, Op::new(&mut cx, "store", C::unit(&mut cx), ArenaVec::two(&mut cx, root, operand.value)).located(operand.pos));
     }
@@ -1926,8 +1930,16 @@ impl FnLower['k] {
                     Expr(e) => expr_pos(e),
                     _ => self.at.copy(&cx),
                 };
+                let hint = match item {
+                    Expr(e) => match e {
+                        Path(p) => if self.local_ref(&cx, p) { p.segments.at(&cx, 0usize).name } else { Str::from_static(&cx, "") },
+                        _ => Str::from_static(&cx, ""),
+                    },
+                    Bind(b) => b.name,
+                    Path(_p) => Str::from_static(&cx, ""),
+                };
                 let operand = OperandValue.{ index: i, value: name, ty, pos: origin,
-                    raw: Str::from_static(&cx, if raw { "&*" } else { "" }), place: ref_in(&mut cx, Option::None) };
+                    raw: Str::from_static(&cx, if raw { "&*" } else { "" }), place: ref_in(&mut cx, Option::None), hint };
                 if raw || !(scalar_type(ty) || self.copy(&mut cx, ty)) {
                     self.spill_operand(&mut cx, operand);
                 }
@@ -3665,7 +3677,7 @@ impl FnLower['k] {
                     Some(ty) => ty,
                     None => self.fails(&cx, "internal error: a temporary's value has no type", u.pos),
                 };
-                let place = self.temporary(&mut cx, ty);
+                let place = self.temporary(&mut cx, ty, Str::from_static(&cx, ""));
                 self.emit(&mut cx, Op::new(&mut cx, "store", C::unit(&mut cx), ArenaVec::two(&mut cx, place, v)).located(u.pos));
                 return Option::Some.(place);
             },
@@ -4066,7 +4078,7 @@ impl FnLower['k] {
     fn integer_tests(self, &mut cx: Domain!['k], scrutinee: Str['k], ty: Type['k], covers: ArenaVec[ArenaVec[CoverItem['k], 'k], 'k], blocks: ArenaVec[BlockB['k], 'k]) {
         let mut s = scrutinee;
         if !s.starts_with(&cx, Str::from_static(&cx, "&")) {
-            let root = self.temporary(&mut cx, ty);
+            let root = self.temporary(&mut cx, ty, Str::from_static(&cx, ""));
             let unit = self.emit(&mut cx, Op::new(&mut cx, "store", C::unit(&mut cx), ArenaVec::two(&mut cx, root, s)));
             s = root;
         }
@@ -4567,7 +4579,7 @@ impl FnLower['k] {
 
     // A temporary holding `()`: the context an f-string without one lends its `Format`s.
     fn unit_place(self, &mut cx: Domain!['k]) -> Str['k] {
-        let place = self.temporary(&mut cx, C::unit(&mut cx));
+        let place = self.temporary(&mut cx, C::unit(&mut cx), Str::from_static(&cx, ""));
         let value = self.unit(&mut cx);
         let unit = self.emit(&mut cx, Op::new(&mut cx, "store", C::unit(&mut cx), ArenaVec::two(&mut cx, place, value)));
         place
@@ -4629,7 +4641,7 @@ impl FnLower['k] {
                                     None => self.fails(&cx, "a value in an f-string is formatted and dropped, and this one is linear; bind it to a let and lend that", expr_pos(part)),
                                 }
                             }
-                            let held = self.temporary(&mut cx, vty);
+                            let held = self.temporary(&mut cx, vty, Str::from_static(&cx, ""));
                             let unit = self.emit(&mut cx, Op::new(&mut cx, "store", C::unit(&mut cx), ArenaVec::two(&mut cx, held, v)));
                             let args = ArenaVec::two(&mut cx, format, Str::from_static(&cx, "format"));
                             args.push(&mut cx, context);

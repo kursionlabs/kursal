@@ -26,9 +26,16 @@ class OwnershipError(KursError):
 
 
 def place_name(path: str) -> str:
-    """How a message names the place `path`: its variable and fields, or a temporary expression result."""
+    """How a message names the place `path`: its variable and fields; for a temporary, the local it was read
+    from, or else "temporary expression result"."""
     root, dot, fields = path.removeprefix("&").partition(".")
-    return ("temporary expression result" if root.startswith("#tmp") else root.split("#", 1)[0]) + dot + fields
+    name = root.split("#", 1)[0]
+    return (name or "temporary expression result" if is_temporary(root) else name) + dot + fields
+
+
+def is_temporary(root: str) -> bool:
+    """`root` names a temporary (`lower.FnLower.temporary`): `#tmp3`, or `b#tmp3` for one read from `b`."""
+    return root.partition("#")[2].startswith("tmp")
 
 
 def function_name(name: str) -> str:
@@ -161,7 +168,7 @@ class PlaceFlow(Checker):
 
     def ownership_error(self, path: str, message: str, pos: Optional[Position]) -> Never:
         root = root_of(path.removeprefix("&"))
-        if root.startswith("#tmp"):
+        if is_temporary(root):
             pos = self.origins.get("&" + root) or self.fun.pos or pos
         raise OwnershipError(f"{function_name(self.fun.name)}: {message.format(name=place_name(path))}", pos)
 

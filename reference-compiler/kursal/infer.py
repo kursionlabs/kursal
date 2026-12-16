@@ -249,17 +249,35 @@ class Infer:
 
     def check_instances(self) -> None:
         """Each instance's place and head: where it may be declared, its termination, that it overlaps no
-        other on the trait's inputs, and that its outputs follow from them."""
-        files = [str(self.r.file(module)) for _, _, module in self.sigs.instances]
-        for (inst, _, module), file in zip(self.sigs.instances, files):
+        other on the trait's inputs, and that its outputs follow from them. A package's instances are checked
+        after those of the packages it depends on, so that an overlap is reported at the later one, in the
+        code that added it."""
+        heights = self.package_heights()
+        instances = [entry for h in range(max(heights, default=0) + 1)
+                     for entry in self.sigs.instances if heights[entry[2].package] == h]
+        files = [str(self.r.file(module)) for _, _, module in instances]
+        for (inst, _, module), file in zip(instances, files):
             with self.r.located(module, inst.pos):
                 self.home(inst, module)
                 check_coverage(C.Premise(inst.trait, inst.head), inst.params, inst.premises, self.inputs, inst.pos,
                                surface=True)
         check_instance_termination([(C.Premise(inst.trait, inst.head), inst.premises, inst.pos)
-                                    for inst, _, _ in self.sigs.instances], files, surface=True)
+                                    for inst, _, _ in instances], files, surface=True)
         check_coherence([(C.Premise(inst.trait, inst.head), inst.params, inst.pos)
-                         for inst, _, _ in self.sigs.instances], files, surface=True, inputs=self.inputs)
+                         for inst, _, _ in instances], files, surface=True, inputs=self.inputs)
+
+    def package_heights(self) -> list[int]:
+        """Each package's height: 0 for one with no dependencies, otherwise one more than its highest
+        dependency's. Packages that depend on each other stop growing at the number of packages."""
+        heights = [0] * len(self.r.packages)
+        changed = True
+        while changed:
+            changed = False
+            for package in self.r.packages:
+                height = max((heights[d] + 1 for d in package.deps.values()), default=0)
+                if heights[package.id] < height < len(self.r.packages):
+                    heights[package.id], changed = height, True
+        return heights
 
     def home(self, inst: InstanceSig, module: C.ModuleId) -> None:
         """An instance is declared in the package of its trait or of the type its first argument names, so

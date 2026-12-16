@@ -50,19 +50,30 @@ fn lends(&cx: Domain!['k], arg: Str['k]) -> bool {
     arg.starts_with(&cx, Str::from_static(&cx, "&")) && !arg.starts_with(&cx, Str::from_static(&cx, "&*"))
 }
 
-// How a message names the place `path`: its variable and fields, or a temporary expression result.
+// How a message names the place `path`: its variable and fields; for a temporary, the local it was
+// read from, or else "temporary expression result".
 forall 'k.
 fn place_name(&mut cx: Domain!['k], path: Str['k]) -> Str['k] {
     let (root, fields) = place_parts(&cx, path);
-    let name = if root.starts_with(&cx, Str::from_static(&cx, "#tmp")) {
+    let base = match root.find_byte(&cx, b'#', 0usize) {
+        Some(at) => root.take(at),
+        None => root,
+    };
+    let name = if is_temporary(&cx, root) && base.is_empty() {
         Str::from_static(&cx, "temporary expression result")
     } else {
-        match root.find_byte(&cx, b'#', 0usize) {
-            Some(at) => root.take(at),
-            None => root,
-        }
+        base
     };
     Buffer!::new().write(&cx, name).write(&cx, fields).save(&mut cx)
+}
+
+// `root` names a temporary (`FnLower::temporary`): `#tmp3`, or `b#tmp3` for one read from `b`.
+forall 'k.
+fn is_temporary(&cx: Domain!['k], root: Str['k]) -> bool {
+    match root.find_byte(&cx, b'#', 0usize) {
+        Some(at) => root.skip(at + 1usize).starts_with(&cx, Str::from_static(&cx, "tmp")),
+        None => false,
+    }
 }
 
 // How a message names the function `name`: a closure or foreach body lifted out of a function, or a
@@ -715,7 +726,7 @@ impl PlaceFlow['k] {
         let (root, _fields) = place_parts(&cx, path);
         let fun = self.fun(&cx);
         let mut at = pos;
-        if root.starts_with(&cx, Str::from_static(&cx, "#tmp")) {
+        if is_temporary(&cx, root) {
             let target = Buffer!::new().put("&").write(&cx, root).save(&mut cx);
             let first_store = fun.blocks.find_map(&cx, |&cx, block: Block['k]| {
                 block.instrs.find_map(&cx, |&cx, instr: C::Instr['k]| {

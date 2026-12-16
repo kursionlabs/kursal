@@ -220,6 +220,7 @@ class OperandValue:
     pos: Optional[Position]
     raw: str = ""
     place: Optional[str] = None
+    hint: str = ""      # the local it was read from, which names it in a message (`place_name`)
 
 
 def written_place(expr: S.Expr) -> Optional[str]:
@@ -733,13 +734,14 @@ class FnLower[N: S.Fn | S.Closure | S.Foreach]:
     def is_plain_local(self, expr: S.Expr) -> bool:
         return isinstance(expr, S.Path) and expr.ref is not None and expr.ref[0] == "local"
 
-    def temporary(self, ty: C.Type) -> str:
-        root = f"&#tmp{len(self.locals)}"
+    def temporary(self, ty: C.Type, hint: str = "") -> str:
+        """A new local holding an expression's value; `hint`, a local it was read from, names it in a message."""
+        root = f"&{hint}#tmp{len(self.locals)}"
         self.locals.append((root, ty))
         return root
 
     def spill_operand(self, operand: OperandValue) -> None:
-        operand.place = self.temporary(operand.ty)
+        operand.place = self.temporary(operand.ty, operand.hint)
         self.emit("store", C.UNIT, (operand.place, operand.value), pos=operand.pos)
 
     def value(self, item: S.Expr | Binding | str) -> Optional[str]:
@@ -819,7 +821,9 @@ class FnLower[N: S.Fn | S.Closure | S.Foreach]:
                     ty = self.vty[name]
                     item = items[k]
                     origin = self.pos if isinstance(item, (Binding, str)) else item.pos
-                    operand = OperandValue(k, name, ty, origin, raw)
+                    hint = item.name if isinstance(item, Binding) else \
+                        item.segments[0][0] if isinstance(item, S.Path) and self.is_plain_local(item) else ""
+                    operand = OperandValue(k, name, ty, origin, raw, hint=hint)
                     saved.append(operand)
                     if not raw and (isinstance(ty, C.Prim) or self.copy(ty)):
                         self.pending_operands.append(operand)

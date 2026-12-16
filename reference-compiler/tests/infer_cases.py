@@ -367,6 +367,9 @@ INFER_ERRORS = (
     ('forall T -> O. trait Conv { fn conv(x: T) -> O; }\ninstance Conv[u32 -> u8] { fn conv(x: u32) -> u8 { 8u8 } }\n'
      'instance Conv[u32 -> u64] { fn conv(x: u32) -> u64 { 64u64 } }\n',
      '3:1: overlapping instances of Conv: (u32, u64) and (u32, u8)'),
+    # An overlap with an instance of a dependency is reported at the instance that added it.
+    ('struct P { n: u32 }\ninstance std::dispose::Dispose[P -> u8] { fn dispose(p: P) -> u8 { 1u8 } }\n',
+     '2:1: overlapping instances of Dispose: (P, u8) and (T, ())'),
     ('forall T -> O. trait Conv { fn conv(x: T) -> O; }\nforall O. instance Conv[u32 -> O] { fn conv(x: u32) -> O { std::process::trap() } }\n',
      '2:11: instance of Conv: output parameter O does not follow from its inputs or premises'),
     ("forall 'k, 'p, 'a, 'b. instance std::dispose::Discharge[std::cap::Split!['k, 'p, 'a, 'b] -> u32, std::cap::Tag!['k, 'p]] {\n"
