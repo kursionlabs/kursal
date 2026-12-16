@@ -175,45 +175,6 @@ fn edge_text(&mut cx: Domain!['k], edge: Edge['k]) -> Str['k] {
     Buffer!::new().write(&cx, edge.target).write(&cx, arguments(&mut cx, edge.tys, 0usize)).put("(").write(&cx, edge.args.join(&mut cx, ", ")).put(")").save(&mut cx)
 }
 
-// A call's operands after its `fixed` leading ones, a gather written `gather T {part, ...}`.
-forall 'k.
-fn call_operands(&mut cx: Domain!['k], instr: Instr['k], fixed: usize, depth: usize) -> ArenaVec[Str['k], 'k] {
-    let out: ArenaVec[Str['k], 'k] = ArenaVec::new(&mut cx);
-    let mut k = fixed;
-    while k < instr.args.len(&cx) {
-        match C::gather_at(&cx, instr.gathers, k) {
-            Some(b) => {
-                let mut at = 1usize;
-                let parts = gather_text(&mut cx, b.shape, &mut at, instr.args, &mut k, b.shape.at(&cx, 0usize) - 1usize);
-                out.push(&mut cx, Buffer!::new().put("gather ").write(&cx, type_text(&mut cx, b.ty, depth)).put(" ").write(&cx, parts).save(&mut cx));
-            }
-            None => {
-                out.push(&mut cx, instr.args.at(&cx, k));
-                k = k + 1usize;
-            }
-        }
-    }
-    out
-}
-
-forall 'k.
-fn gather_text(&mut cx: Domain!['k], shape: ArenaVec[usize, 'k], &mut at: usize, args: ArenaVec[Str['k], 'k], &mut k: usize, n: usize) -> Str['k] {
-    let parts: ArenaVec[Str['k], 'k] = ArenaVec::new(&mut cx);
-    let mut i = 0usize;
-    while i < n {
-        let s = shape.at(&cx, at);
-        at = at + 1usize;
-        if s == 0usize {
-            parts.push(&mut cx, args.at(&cx, k));
-            k = k + 1usize;
-        } else {
-            parts.push(&mut cx, gather_text(&mut cx, shape, &mut at, args, &mut k, s - 1usize));
-        }
-        i = i + 1usize;
-    }
-    Buffer!::new().put("{").write(&cx, parts.join(&mut cx, ", ")).put("}").save(&mut cx)
-}
-
 forall 'k.
 fn instruction_text(&mut cx: Domain!['k], instr: Instr['k], depth: usize, omit_unit: bool) -> Str['k] {
     let op = instr.op;
@@ -238,12 +199,12 @@ fn instruction_text(&mut cx: Domain!['k], instr: Instr['k], depth: usize, omit_u
     } else if op.is(&cx, "call") || op.is(&cx, "fn") {
         let mut out = Buffer!::new().write(&cx, op).put(" ").write(&cx, args.at(&cx, 0usize)).write(&cx, arguments(&mut cx, instr.tys, depth));
         if op.is(&cx, "call") {
-            out = out.put("(").write(&cx, call_operands(&mut cx, instr, 1usize, depth).join(&mut cx, ", ")).put(")");
+            out = out.put("(").write(&cx, args.skip(&mut cx, 1usize).join(&mut cx, ", ")).put(")");
         }
         out.save(&mut cx)
     } else if op.is(&cx, "trait_call") {
         Buffer!::new().put("trait_call ").write(&cx, args.at(&cx, 0usize)).write(&cx, arguments(&mut cx, instr.tys, depth)).put("::").write(&cx, args.at(&cx, 1usize))
-            .put("(").write(&cx, call_operands(&mut cx, instr, 2usize, depth).join(&mut cx, ", ")).put(")").save(&mut cx)
+            .put("(").write(&cx, args.skip(&mut cx, 2usize).join(&mut cx, ", ")).put(")").save(&mut cx)
     } else if op.is(&cx, "foreach") {
         let f = match instr.ty {
             Some(t) => match t {
