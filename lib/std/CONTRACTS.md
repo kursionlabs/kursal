@@ -216,6 +216,33 @@ accesses the memory during an access through a raw pointer, unless every
 overlapping access is a read or atomic (section 2.8): a race is undefined
 behavior, as in C.
 
+Memory is typed, as in C. An access through a `*T` must address an object
+of type `T`, or a field of exact type `T` inside one: a `u64` is not read or
+written through an `*f64`, an `*i64` or a pointer to a struct of the same
+size. The C backend relies on it: it compiles with C's type-based alias
+analysis (strict aliasing), so a mismatched access may read a stale value
+or lose a write. Heap memory follows the same rule: once part of a block
+holds a `T`, it is accessed as `T` or as bytes until the block is freed.
+
+The one exception is bytes. A `*u8` or `*i8` may read or write any byte of
+any live object, with no alignment, as a C character type may:
+
+- A byte read of padding, of the unused part of an enum, of a vacant field
+  or of memory never written yields some byte. It may be copied, but it
+  means nothing.
+- Bytes written into an object must form a valid value of its type before
+  it is next read as that type, and, for a type that is not `Copy`, before
+  its storage is retired or freed. No byte is written over a linear value
+  the object still holds.
+- Reading the bytes of an object that holds a linear value moves the value
+  out. Those bytes must be written exactly once into a vacant object of the
+  same type, which then holds the value: copied twice they duplicate it,
+  and dropped they lose it. So a linear object's bytes cannot be inspected
+  without moving it.
+- No byte write builds a value of a type outside that type's exposure
+  (section 4).
+- The bytes of the static image are read, never written (section 2.2).
+
 A further obligation applies to every `extern "C"` declaration, class B or
 not; see section 2.0c. Another applies to every lend of a raw pointer's
 target, whatever the signature; see section 2.0d.
