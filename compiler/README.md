@@ -437,11 +437,13 @@ lent by path:
 3. While a callee runs its caller is suspended, so the caller's own pointer to the place is not
    used.
 
-4. A raw target, `f(unsafe &mut *p)`, lends the memory behind a raw pointer, which a copy of `p`
-   (another argument, a field of something reachable, another thread) could reach. That nothing
-   does while it is lent is the obligation of the unsafe lend (`lib/std/CONTRACTS.md`, section
-   2.0d), which nothing checks; the backend relies on it as it relies on the escape rule for a
-   local place, and a program that breaks it has undefined behavior.
+4. A raw target, `f(unsafe &mut *p)` or `f(unsafe &*p)`, lends the memory behind a raw pointer,
+   which a copy of `p` (another argument, a field of something reachable, another thread) could
+   reach. That nothing does while it is lent `&mut`, and that nothing writes it while it is lent
+   shared, which may then overlap another shared lend only at a `Copy` type, as in safe code, is
+   the obligation of the unsafe lend (`lib/std/CONTRACTS.md`, section 2.0d), which nothing checks;
+   the backend relies on it as it relies on the escape rule for a local place, and a program that
+   breaks it has undefined behavior.
 
 So every place lent is reached only through the parameter while the call runs (by induction on
 the calls, from the locals and the raw targets), whoever the caller is: a direct call, a call
@@ -1148,7 +1150,10 @@ These are the places where Kursal differs from what one might expect.
   a place parameter lent `&`: an arm moves no linear value out of `x` or its payload, binders included,
   and neither assigns `x` nor lends it `&mut` (`'x' is lent shared (&) by the match at 4:5 and cannot
   be moved out of`); `match x` takes the value, and `match &mut x` changes it in place. Two `&` lends of one
-  call may overlap only where they are `Copy`. A closure passed by value or a `foreach` body holds its own
+  call may overlap only where they are `Copy`. A closure argument reads what it captures by value when
+  it is made, all of it passed by value and the `Copy` captures its body only reads lent, so a call that
+  also lends one of those places is rejected, as a plain read beside a lend is (`c is captured by value,
+  read when the closure is made, while the same call lends it; bind the value before the call`). A closure passed by value or a `foreach` body holds its own
   value of what it captures, a copy or the value moved in, so it neither assigns nor lends a captured
   name, a `let mut` included (`a is captured, and a body cannot lend what it captures; ...`); it takes a
   place parameter instead, or the closure is lent to the call (below). `let mut` binds what `let` binds, and every name it binds may change: `let mut (tag, arena) =
@@ -1316,7 +1321,10 @@ These are the places where Kursal differs from what one might expect.
   such capture a `let mut` or an `&mut` place parameter, and a linear capture is lent `&mut` even when
   only read; lent `&`, it only reads them. A `Copy` capture its body only reads goes in as a copy. A
   lent closure parameter is only called, or lent on to a call (`each(n, &mut f)`) or captured by a
-  closure lent to one; it is not read, assigned or taken apart, and a function value takes none. In KURS a lent closure is plain arguments: its `Copy` captures the body only
+  closure lent to one; it is not read, assigned or taken apart, and a function value takes none. One
+  call takes it once: called, lent on or captured, not two of these (`f is lent to the same call twice,
+  directly or by a closure that captures it; lend it once`), since what its places would overlap
+  depends on how many its callers give it. In KURS a lent closure is plain arguments: its `Copy` captures the body only
   reads, one tuple value; each place it captures, lent as the closure is (a lent closure it captures
   brings its own parts); and its code, a value (`fn((u32,), &mut u32, u32) -> ()`), passed as a
   by-value closure's is, so a C compiler follows it through calls it does not inline. A function that

@@ -191,6 +191,8 @@ exposed struct LentParts {
     mutable: ArenaVec[C::Binding['k], 'k],
     code: LentCode['k],
     code_ty: FnType['k],
+    // the lent closures it brings, itself or captured, by their Copy captures' slot: each one's name
+    closures: ArenaVec[(u32, Str['k]), 'k],
 }
 
 // How a lent closure's body takes one capture: a Copy capture it only reads, in its Copy captures; a
@@ -449,8 +451,8 @@ fn special_sig(&mut cx: Domain!['k], sig: Sig['k], key: ArenaVec[(usize, usize),
             params.append(&mut cx, brought);
             pnames.push(&mut cx, Buffer!::new().put("e_").write(&cx, pname).save(&mut cx));
             ptypes.push(&mut cx, env_ty);
-            let l_prefix = Buffer!::new().put("l_").write(&cx, pname).put("_").save(&mut cx);
-            let m_prefix = Buffer!::new().put("m_").write(&cx, pname).put("_").save(&mut cx);
+            let l_prefix = Buffer!::new().write(&cx, pname).put("#l").save(&mut cx);
+            let m_prefix = Buffer!::new().write(&cx, pname).put("#m").save(&mut cx);
             i = 0usize;
             while i < s_tys.len(&cx) {
                 shared.push(&mut cx, ptypes.len(&cx));
@@ -1795,11 +1797,22 @@ impl FnLower['k] {
         self.operand_values(&mut cx, items, group, call, Option::None)
     }
 
-    // Track lends only when the group has a plain read they could overlap.
-    fn operand_group(self, &mut cx: Domain!['k], items: ArenaVec[Item['k], 'k]) -> Option[(ArenaVec[Str['k], 'k], ArenaVec[Str['k], 'k])] {
-        let mut reads: Option[ArenaVec[Str['k], 'k]] = Option::None;
+    // Track lends only when the group has a plain read they could overlap: a place an item is, or one a
+    // closure argument reads when it is made, with the capture's name (`captured_reads`).
+    fn operand_group(self, &mut cx: Domain!['k], items: ArenaVec[Item['k], 'k]) -> Option[(ArenaVec[(Str['k], Option[Str['k]]), 'k], ArenaVec[Str['k], 'k])] {
+        let mut reads: Option[ArenaVec[(Str['k], Option[Str['k]]), 'k]] = Option::None;
         let mut i = 0usize;
         while i < items.len(&cx) {
+            let captured = match items.at(&cx, i) {
+                Expr(e) => self.captured_reads(&mut cx, e),
+                _ => ArenaVec::new(&mut cx),
+            };
+            if !captured.is_empty(&cx) {
+                match reads {
+                    Some(found) => found.append(&mut cx, captured),
+                    None => { reads = Option::Some.(captured); },
+                };
+            }
             let path = match items.at(&cx, i) {
                 Bind(b) => b.path,
                 Expr(e) => {
@@ -1819,8 +1832,8 @@ impl FnLower['k] {
             };
             match path {
                 Some(p) => match reads {
-                    Some(found) => found.push(&mut cx, p),
-                    None => { reads = Option::Some.(ArenaVec::one(&mut cx, p)); },
+                    Some(found) => found.push(&mut cx, (p, Option::None)),
+                    None => { reads = Option::Some.(ArenaVec::one(&mut cx, (p, Option::None))); },
                 },
                 None => (),
             };
@@ -1836,8 +1849,51 @@ impl FnLower['k] {
         }
     }
 
+    // The places a closure argument reads when it is made, each with its capture's name: a closure passed by
+    // value reads all it captures, and one lent the `Copy` captures its body only reads, which go in as
+    // copies.
+    fn captured_reads(self, &mut cx: Domain!['k], e: Expr['k]) -> ArenaVec[(Str['k], Option[Str['k]]), 'k] {
+        let out: ArenaVec[(Str['k], Option[Str['k]]), 'k] = ArenaVec::new(&mut cx);
+        let (lit, lent) = match e {
+            Closure(c) => (c, false),
+            Unary(u) => if u.op.is(&cx, "&") || u.op.is(&cx, "&mut") {
+                match u.operand.copy(&cx) {
+                    Closure(c) => (c, true),
+                    _ => return out,
+                }
+            } else {
+                return out;
+            },
+            _ => return out,
+        };
+        let captures = self.results(&cx).captures.get_or(&cx, lit.id, ArenaVec::new(&mut cx));
+        let changed = self.results(&cx).changed.get_or(&cx, lit.id, ArenaSet::new(&mut cx));
+        let mut i = 0usize;
+        while i < captures.len(&cx) {
+            let capture = captures.at(&cx, i);
+            i = i + 1usize;
+            if self.lent_slots.contains(&cx, capture.binder) {
+                continue;
+            }
+            let binding = match self.bindings.get(&cx, capture.binder) {
+                Some(b) => b,
+                None => continue,
+            };
+            let path = match binding.path {
+                Some(p) => p,
+                None => continue,
+            };
+            if lent && !(self.copy(&mut cx, binding.ty) && !changed.contains(&cx, capture.binder)) {
+                // lent to the call, as a place
+                continue;
+            }
+            out.push(&mut cx, (path, Option::Some.(capture.name)));
+        }
+        out
+    }
+
     // Evaluate the group left to right. `first`, if supplied, is its previously evaluated operand.
-    fn operand_values(self, &mut cx: Domain!['k], items: ArenaVec[Item['k], 'k], group: Option[(ArenaVec[Str['k], 'k], ArenaVec[Str['k], 'k])], call: Option[S::Call['k]], first: Option[Str['k]]) -> Option[ArenaVec[Str['k], 'k]] {
+    fn operand_values(self, &mut cx: Domain!['k], items: ArenaVec[Item['k], 'k], group: Option[(ArenaVec[(Str['k], Option[Str['k]]), 'k], ArenaVec[Str['k], 'k])], call: Option[S::Call['k]], first: Option[Str['k]]) -> Option[ArenaVec[Str['k], 'k]] {
         let values: ArenaVec[Str['k], 'k] = ArenaVec::new(&mut cx);
         let pending = self.pending_operands.len(&cx);
         let mut i = 0usize;
@@ -1923,10 +1979,14 @@ impl FnLower['k] {
                 }
                 i = 0usize;
                 while i < reads.len(&cx) {
+                    let (read, capture) = reads.at(&cx, i);
                     let mut k = 0usize;
                     while k < lent.len(&cx) {
-                        if overlap(&cx, reads.at(&cx, i), lent.at(&cx, k)) {
-                            self.fails(&cx, "a plain read overlaps a lend in the same operand group; bind the value before the expression", self.at.copy(&cx));
+                        if overlap(&cx, read, lent.at(&cx, k)) {
+                            match capture {
+                                Some(name) => self.fail(&cx, Buffer!::new().write(&cx, name).put(" is captured by value, read when the closure is made, while the same call lends it; bind the value before the call"), self.at.copy(&cx)),
+                                None => self.fails(&cx, "a plain read overlaps a lend in the same operand group; bind the value before the expression", self.at.copy(&cx)),
+                            };
                         }
                         k = k + 1usize;
                     }
@@ -2178,8 +2238,8 @@ impl FnLower['k] {
                 let code = Buffer!::new().put("%a_c_").write(&cx, name).save(&mut cx);
                 let block = self.current(&cx);
                 block.params.push(&mut cx, C::Binding.{ name: env, ty: env_ty });
-                let l_prefix = Buffer!::new().put("&l_").write(&cx, name).put("_").save(&mut cx);
-                let m_prefix = Buffer!::new().put("&m_").write(&cx, name).put("_").save(&mut cx);
+                let l_prefix = Buffer!::new().put("&").write(&cx, name).put("#l").save(&mut cx);
+                let m_prefix = Buffer!::new().put("&").write(&cx, name).put("#m").save(&mut cx);
                 let shared: ArenaVec[C::Binding['k], 'k] = ArenaVec::new(&mut cx);
                 let mut i = 0usize;
                 while i < s_tys.len(&cx) {
@@ -2246,21 +2306,42 @@ impl FnLower['k] {
             LentClosure(e, layout) => {
                 // The code takes the Copy captures, one value, then each place the closure lends.
                 let params = ArenaVec::one(&mut cx, C::Binding.{ name: Str::from_static(&cx, "%env"), ty: layout.env_ty });
-                let places: ArenaVec[C::Binding['k], 'k] = ArenaVec::new(&mut cx);
+                let captures = self.results(&cx).captures.get_or(&cx, e.id, ArenaVec::new(&mut cx));
+                // Each place is named for the capture it is, so that a message names it so (`place_name`).
+                let s_names: ArenaVec[Str['k], 'k] = ArenaVec::new(&mut cx);
+                let m_names: ArenaVec[Str['k], 'k] = ArenaVec::new(&mut cx);
                 let mut i = 0usize;
-                while i < layout.shared.len(&cx) {
-                    places.push(&mut cx, C::Binding.{ name: append_decimal(&mut cx, Str::from_static(&cx, "&s"), i as u64), ty: layout.shared.at(&cx, i) });
+                while i < captures.len(&cx) && i < layout.kinds.len(&cx) {
+                    let cname = captures.at(&cx, i).name;
+                    let (_kind, ns, nm) = layout.kinds.at(&cx, i);
+                    let s_prefix = Buffer!::new().put("&").write(&cx, cname).put("#s").save(&mut cx);
+                    let m_prefix = Buffer!::new().put("&").write(&cx, cname).put("#m").save(&mut cx);
+                    let mut n = 0usize;
+                    while n < ns {
+                        s_names.push(&mut cx, append_decimal(&mut cx, s_prefix, s_names.len(&cx) as u64));
+                        n = n + 1usize;
+                    }
+                    n = 0usize;
+                    while n < nm {
+                        m_names.push(&mut cx, append_decimal(&mut cx, m_prefix, m_names.len(&cx) as u64));
+                        n = n + 1usize;
+                    }
+                    i = i + 1usize;
+                }
+                let places: ArenaVec[C::Binding['k], 'k] = ArenaVec::new(&mut cx);
+                i = 0usize;
+                while i < layout.shared.len(&cx) && i < s_names.len(&cx) {
+                    places.push(&mut cx, C::Binding.{ name: s_names.at(&cx, i), ty: layout.shared.at(&cx, i) });
                     i = i + 1usize;
                 }
                 i = 0usize;
-                while i < layout.mutable.len(&cx) {
-                    places.push(&mut cx, C::Binding.{ name: append_decimal(&mut cx, Str::from_static(&cx, "&m"), i as u64), ty: layout.mutable.at(&cx, i) });
+                while i < layout.mutable.len(&cx) && i < m_names.len(&cx) {
+                    places.push(&mut cx, C::Binding.{ name: m_names.at(&cx, i), ty: layout.mutable.at(&cx, i) });
                     i = i + 1usize;
                 }
                 params.append(&mut cx, places);
                 self.start_entry(&mut cx, params);
                 self.parameters(&mut cx, self.results(&cx).param_ids.get_or(&cx, e.id, ArenaVec::new(&mut cx)), 1usize + places.len(&cx), ArenaVec::new(&mut cx));
-                let captures = self.results(&cx).captures.get_or(&cx, e.id, ArenaVec::new(&mut cx));
                 let values = match layout.env_ty {
                     Tuple(elems) => if elems.is_empty(&cx) {
                         ArenaVec::new(&mut cx)
@@ -3051,6 +3132,7 @@ impl FnLower['k] {
         };
         let items: ArenaVec[Item['k], 'k] = ArenaVec::new(&mut cx);
         let mut lent_code: Option[LentCode['k]] = Option::None;
+        let mut called: ArenaVec[(u32, Str['k]), 'k] = ArenaVec::new(&mut cx);
         let receiver = match call {
             Variant(name) => return self.variant(&mut cx, name, self.type_of(&cx, c.id), Option::Some.(c.args)),
             Tuple => {
@@ -3124,6 +3206,7 @@ impl FnLower['k] {
                     i = i + 1usize;
                 }
                 lent_code = Option::Some.(parts.code);
+                called = parts.closures;
                 Option::None
             },
             Fn(f) => f.receiver,
@@ -3150,6 +3233,7 @@ impl FnLower['k] {
             Some(o) => o,
             None => return Option::None,
         };
+        self.lent_once(&mut cx, called, operands, c.pos);
         let by_value = match call {
             Value => true,
             Closure => true,
@@ -3248,6 +3332,7 @@ impl FnLower['k] {
         let shared: ArenaVec[C::Binding['k], 'k] = ArenaVec::new(&mut cx);
         let mutable: ArenaVec[C::Binding['k], 'k] = ArenaVec::new(&mut cx);
         let kinds: ArenaVec[(CaptureKind, usize, usize), 'k] = ArenaVec::new(&mut cx);
+        let closures: ArenaVec[(u32, Str['k]), 'k] = ArenaVec::new(&mut cx);
         let mut i = 0usize;
         while i < captures.len(&cx) {
             let capture = captures.at(&cx, i);
@@ -3256,6 +3341,7 @@ impl FnLower['k] {
             match self.lent_slots.get(&cx, capture.binder) {
                 Some(slots) => {
                     let parts = self.lent_of(&mut cx, binding.name, slots);
+                    closures.append(&mut cx, parts.closures);
                     if exclusive {
                         let mut n = 0usize;
                         while n < parts.mutable.len(&cx) {
@@ -3309,7 +3395,7 @@ impl FnLower['k] {
         let name = self.lent_closure_lifted(&mut cx, c, LentLayout.{ env_ty, shared: s_tys, mutable: m_tys, kinds, code: code_ty });
         let lifted = LentCode::Lifted.(name, self.identity_args(&mut cx), Type::Fn.(code_ty));
         let marker = append_decimal(&mut cx, Str::from_static(&cx, "&@lent"), self.lent_args.len(&cx) as u64);
-        self.lent_args.insert(&mut cx, marker, LentParts.{ env, env_ty, shared, mutable, code: lifted, code_ty });
+        self.lent_args.insert(&mut cx, marker, LentParts.{ env, env_ty, shared, mutable, code: lifted, code_ty, closures });
         marker
     }
 
@@ -3332,7 +3418,38 @@ impl FnLower['k] {
     fn lent_of(self, &mut cx: Domain!['k], name: Str['k], slots: LentSlots['k]) -> LentParts['k] {
         let env = self.read(&mut cx, Binding.{ name, ty: slots.env_ty, path: Option::None, fields: Option::None, slot: Option::Some.(slots.env) });
         LentParts.{ env, env_ty: slots.env_ty, shared: slots.shared.clone(&mut cx), mutable: slots.mutable.clone(&mut cx),
-            code: LentCode::Slot.(name, Type::Fn.(slots.code_ty), slots.code), code_ty: slots.code_ty }
+            code: LentCode::Slot.(name, Type::Fn.(slots.code_ty), slots.code), code_ty: slots.code_ty,
+            closures: ArenaVec::one(&mut cx, (slots.env, name)) }
+    }
+
+    // A lent closure is lent to a call once: called, lent on or captured by a closure lent to it. Lent
+    // twice, whatever its places overlap with depends on how many it has, which its callers decide, so it
+    // is rejected for any.
+    fn lent_once(self, &mut cx: Domain!['k], called: ArenaVec[(u32, Str['k]), 'k], operands: ArenaVec[Str['k], 'k], pos: Pos) {
+        let seen: ArenaSet[u32, 'k] = ArenaSet::new(&mut cx);
+        let mut i = 0usize;
+        while i < called.len(&cx) {
+            let (slot, _name) = called.at(&cx, i);
+            seen.insert(&mut cx, slot);
+            i = i + 1usize;
+        }
+        i = 0usize;
+        while i < operands.len(&cx) {
+            match self.lent_args.get(&cx, operands.at(&cx, i)) {
+                Some(parts) => {
+                    let mut k = 0usize;
+                    while k < parts.closures.len(&cx) {
+                        let (slot, name) = parts.closures.at(&cx, k);
+                        if !seen.insert(&mut cx, slot) {
+                            self.fail(&cx, Buffer!::new().write(&cx, name).put(" is lent to the same call twice, directly or by a closure that captures it; lend it once"), pos);
+                        }
+                        k = k + 1usize;
+                    }
+                },
+                None => (),
+            };
+            i = i + 1usize;
+        }
     }
 
     // A lent closure argument's code, read just before its call.

@@ -49,6 +49,33 @@ LOWER_ERRORS: tuple[tuple[str | dict[str, str], str], ...] = (
     ("fn f() -> *u32 { core::mem::alloca[u32]() }\n", "calling alloca needs unsafe"),
     ("fn bump(&mut x: u32) -> u32 { x = x + 1u32; x }\nfn add(a: u32, b: u32) -> u32 { a + b }\n"
      "fn f() -> u32 { let mut n = 1u32; add(n, bump(&mut n)) }\n", "a plain read overlaps a lend"),
+    # A closure reads what it captures by value when it is made: all of it passed by value, and the `Copy`
+    # captures its body only reads lent. A call that lends the same place is rejected, as a plain read is.
+    ("exposed struct C { n: u32 }\nfn tick(&mut c: C) -> u32 { c.n = c.n + 1u32; c.n }\nfn then(&mut c: C, &f: closure() -> u32) -> u32 { tick(&mut c); f() }\n"
+     "fn g() -> u32 { let mut c = C.{ n: 0u32 }; then(&mut c, &|| c.n) }\n",
+     "4:44: c is captured by value, read when the closure is made, while the same call lends it; bind the value before the call"),
+    ("exposed struct C { n: u32 }\nfn tick(&mut c: C) -> u32 { c.n = c.n + 1u32; c.n }\nfn then(&mut c: C, f: closure() -> u32) -> u32 { tick(&mut c); f() }\n"
+     "fn g() -> u32 { let mut c = C.{ n: 0u32 }; then(&mut c, || c.n) }\n",
+     "4:44: c is captured by value, read when the closure is made"),
+    ("fn both(&mut f: closure(u32) -> (), &g: closure() -> u32) -> u32 { f(5u32); g() }\n"
+     "fn g() -> u32 { let mut x = 0u32; both(&mut |i| { x = x + i; }, &|| x) }\n",
+     "2:35: x is captured by value, read when the closure is made"),
+    ("exposed struct C { n: u32 }\nfn tick(&mut c: C) -> u32 { c.n = c.n + 1u32; c.n }\nfn look(&c: C, &f: closure() -> u32) -> u32 { c.n + f() }\n"
+     "fn g() -> u32 { let c = C.{ n: 0u32 }; look(&c, &|| c.n) }\n",
+     "4:40: c is captured by value, read when the closure is made"),
+    # A message names a lent closure's places by what they capture.
+    ("exposed struct T! { n: u32 }\nfn each(&mut f: closure(u32) -> ()) { f(1u32); }\n"
+     "fn g() -> u32 { let mut t = T!.{ n: 1u32 }; let mut s = 0u32; each(&mut |i| { let { n } = t; s = s + n; }); "
+     "let { n } = t; s }\n",
+     "lent value 't' must be restored before return"),
+    # A lent closure is lent to a call once, whatever places its callers give it: lending it twice overlaps
+    # when it lends any.
+    ("fn twice(&mut f: closure(u32) -> (), &mut g: closure(u32) -> ()) { f(1u32); g(1u32); }\n"
+     "fn inner(&mut f: closure(u32) -> ()) { twice(&mut f, &mut |i| f(i)); }\n",
+     "2:40: f is lent to the same call twice, directly or by a closure that captures it; lend it once"),
+    ("fn both(&f: closure(u32) -> u32, &g: closure(u32) -> u32) -> u32 { f(1u32) + g(2u32) }\n"
+     "fn inner(&f: closure(u32) -> u32) -> u32 { both(&f, &f) }\n",
+     "2:44: f is lent to the same call twice"),
     ("struct P { a: u32, b: u32 }\nfn f(p: P) -> u32 { let { a, ..rest } = p; let q = rest; a }\n", "bundle"),
     ("fn f() -> u32 { let exists 'a. w = core::cap::fresh(); let g = || pack 'a. 7u32; 0u32 }\n", "block-local brand 'a"),
     ("fn f() -> u32 { let exists 'a. w = core::cap::fresh(); let p = pack 'a. w; let c = unsafe (p as u32); 0u32 }\n",
