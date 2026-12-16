@@ -235,3 +235,43 @@ forall 'a. fn weigh(w: core::cap::Brand['a], n: u32) -> u32 { n + core::mem::siz
                 let (x, y) = parts;
                 ((x + y) as i32)
             }''', 3)
+
+    FIELDS = """exposed struct Counter { n: u32 }
+impl Counter { fn tick(&mut self) -> u32 { self.n = self.n + 1u32; self.n } }
+exposed struct Pair { left: Counter, right: Counter }
+fn with(&mut c: Counter, &mut f: closure(u32) -> ()) { &mut c.tick(); f(1u32); }
+fn withr(&c: Counter, &f: closure() -> u32) -> u32 { c.n + f() }
+forall R. fn runm(&mut f: closure() -> R) -> R { f() }
+fn pair() -> Pair { Pair.{ left: Counter.{ n: 3u32 }, right: Counter.{ n: 4u32 } } }
+"""
+
+    def test_lent_closure_captures_the_fields_its_body_uses(self):
+        # The closure captures `p.right`, not `p`, so the call may lend `p.left` beside it.
+        self.run_source(self.FIELDS + '''fn main() -> i32 {
+            let mut p = pair();
+            with(&mut p.left, &mut |i| { p.right.n = p.right.n + i; &mut p.right.tick(); });
+            (p.left.n * 10u32 + p.right.n) as i32
+        }''', 46)
+        # Read only and Copy, `p.right.n` is captured by value beside a shared lend of `p.left`.
+        self.run_source(self.FIELDS + '''fn main() -> i32 {
+            let p = pair();
+            withr(&p.left, &|| -> u32 { p.right.n * 2u32 }) as i32
+        }''', 11)
+        # A tuple's components, and a nested closure that reaches `t.1` through the outer one.
+        self.run_source(self.FIELDS + '''fn main() -> i32 {
+            let mut t = (Counter.{ n: 0u32 }, Counter.{ n: 5u32 });
+            with(&mut t.0, &mut |i| { let r = runm(&mut || -> u32 { &mut t.1.tick() }); });
+            (t.0.n * 10u32 + t.1.n) as i32
+        }''', 16)
+
+    def test_lent_closure_fields_still_overlap_what_the_call_lends(self):
+        cases = (
+            ("&mut |i| { p.left.n = p.left.n + i; }", "'p.left.n' overlaps another place the same call lends"),
+            ("&mut |i| { touch(&mut p); }", "'p' overlaps another place the same call lends"),
+        )
+        for closure, message in cases:
+            with self.subTest(closure=closure), self.assertRaisesRegex(KursError, message):
+                self.run_source(self.FIELDS + 'fn touch(&mut p: Pair) {}\nfn main() -> i32 {\n'
+                                '            let mut p = pair();\n'
+                                f'            with(&mut p.left, {closure});\n'
+                                '            0i32\n        }', 0)

@@ -18,6 +18,7 @@
 // Results are kept in `Results`, by syntax node id, for lowering: each expression's, pattern's and
 // variant case's type, what each call calls (`Callee`), local binding ids, captures and the rest.
 
+use std::cmp::Order;
 use package::support::base::{counted, fail_static};
 use std::collections::list::List;
 use std::collections::arena_vec::ArenaVec;
@@ -118,6 +119,9 @@ forall 'k.
 exposed struct Capture {
     name: Str['k],
     binder: u32,
+    // the field path a lent closure's body uses the binding at, its steps joined by `.` (`right.n`);
+    // empty for the binding itself
+    path: Str['k],
 }
 
 // Annotations of the parser's sequential syntax node IDs. Absent entries
@@ -256,6 +260,9 @@ exposed struct Frame {
     lent: Str['k],
     // the captures its body assigns or lends `&mut`
     changed: ArenaSet[u32, 'k],
+    // per capture, the field paths its body uses it at, as `Capture::path` spells them: empty for the
+    // binding itself
+    paths: ArenaMap[u32, ArenaSet[Str['k], 'k], 'k],
 }
 
 forall 'k.
@@ -271,7 +278,53 @@ fn lent_closure_use(&cx: Domain!['k], name: Str['k]) -> Buffer! {
 
 forall 'k.
 fn lent_frame(&mut cx: Domain!['k], lent: Str['k]) -> Frame['k] {
-    Frame.{ locals: ArenaVec::new(&mut cx), lent, changed: ArenaSet::new(&mut cx) }
+    Frame.{ locals: ArenaVec::new(&mut cx), lent, changed: ArenaSet::new(&mut cx), paths: ArenaMap::new(&mut cx) }
+}
+
+// The field paths a lent closure captures a binding at: the shortest of those its body uses, each one
+// not under another, fewest steps first and then in order; the binding itself, the empty path, when the
+// body uses it whole.
+forall 'k.
+fn covering(&mut cx: Domain!['k], paths: ArenaSet[Str['k], 'k]) -> ArenaVec[Str['k], 'k] {
+    let all = paths.keys(&mut cx);
+    if all.is_empty(&cx) || paths.contains(&cx, Str::empty(&cx)) {
+        return ArenaVec::one(&mut cx, Str::empty(&cx));
+    }
+    all.sort_by(&mut cx, &|&cx, a, b| {
+        let (sa, sb) = (steps_in(&cx, a), steps_in(&cx, b));
+        if sa < sb { Order::Less } else if sa > sb { Order::Greater } else { a.cmp(&cx, b) }
+    });
+    let kept: ArenaVec[Str['k], 'k] = ArenaVec::new(&mut cx);
+    let mut i = 0usize;
+    while i < all.len(&cx) {
+        let path = all.at(&cx, i);
+        let mut covered = false;
+        let mut k = 0usize;
+        while k < kept.len(&cx) {
+            let shorter = kept.at(&cx, k);
+            covered = covered || path.eq(&cx, shorter) || path.starts_with(&cx, shorter) && path.at(&cx, shorter.len()) == b'.';
+            k = k + 1usize;
+        }
+        if !covered {
+            kept.push(&mut cx, path);
+        }
+        i = i + 1usize;
+    }
+    kept
+}
+
+// How many steps the field path `path` has.
+forall 'k.
+fn steps_in(&cx: Domain!['k], path: Str['k]) -> usize {
+    let mut n = 1usize;
+    let mut i = 0usize;
+    while i < path.len() {
+        if path.at(&cx, i) == b'.' {
+            n = n + 1usize;
+        }
+        i = i + 1usize;
+    }
+    n
 }
 
 // ------------------------------------------------------------- the solver --
@@ -1156,7 +1209,7 @@ impl Infer['k] {
             inf, home, params: sig.params, kinds, assumptions, waiting: ArenaVec::new(&mut cx), defaults: ArenaVec::new(&mut cx), annotations: ArenaVec::new(&mut cx), calls_to_finish: ArenaVec::new(&mut cx), loops_to_finish: ArenaVec::new(&mut cx),
             literals: ArenaVec::new(&mut cx), foreaches: ArenaMap::new(&mut cx), open_binders: ref_in(&mut cx, List::empty()),
             binder_checks: ArenaVec::new(&mut cx), capture_checks: ArenaVec::new(&mut cx), instantiations: ArenaVec::new(&mut cx), unwritten: ArenaVec::new(&mut cx), solving: ref_in(&mut cx, false), returns: ArenaVec::one(&mut cx, sig.ret), loops: ArenaVec::one(&mut cx, 0u32),
-            scopes: ref_in(&mut cx, List::empty().cons(&mut cx, level)), frames: ArenaVec::one(&mut cx, new_frame(&mut cx)), allowed: ref_in(&mut cx, Option::None), arguments: ArenaSet::new(&mut cx),
+            scopes: ref_in(&mut cx, List::empty().cons(&mut cx, level)), frames: ArenaVec::one(&mut cx, new_frame(&mut cx)), allowed: ref_in(&mut cx, Option::None), chain: ref_in(&mut cx, Option::None), arguments: ArenaSet::new(&mut cx),
             formation: ArenaVec::new(&mut cx),
         };
         i = 0usize;
@@ -1414,6 +1467,8 @@ exposed struct Body {
     frames: ArenaVec[Frame['k], 'k],
     // the brands a type recorded here may mention, until a scope opens or closes some
     allowed: Ref[Option[ArenaSet[Str['k], 'k]], 'k],
+    // the field path `projection` is typing, from a local, for a lent closure's captures (`lookup`)
+    chain: Ref[Option[Str['k]], 'k],
     // closures written as call arguments: a closure that captures is written nowhere else
     arguments: ArenaSet[u32, 'k],
     // each type the body or signature writes or infers, whose declarations' premises must hold, and where
@@ -2050,6 +2105,11 @@ impl Body['k] {
 
     // The local `name`, used at `pos`.
     fn lookup(self, &mut cx: Domain!['k], name: Str['k], pos: Pos) -> Option[Local['k]] {
+        let chain = match self.chain.copy(&cx) {
+            Some(c) => c,
+            None => Str::empty(&cx),
+        };
+        self.chain.set(&mut cx, Option::None);
         let found = self.scopes.copy(&cx).find_map(&cx, |&cx, level: Level['k]| level.names.get(&cx, name));
         match found {
             Some(local) => {
@@ -2063,6 +2123,16 @@ impl Body['k] {
                     if !frame.locals.any(&cx, |&cx, seen: (Str['k], Local['k], Pos)| seen.1.id == local.id) {
                         frame.locals.push(&mut cx, (name, local, pos));
                     }
+                    match frame.paths.get(&cx, local.id) {
+                        Some(set) => {
+                            set.insert(&mut cx, chain);
+                        },
+                        None => {
+                            let set = ArenaSet::new(&mut cx);
+                            set.insert(&mut cx, chain);
+                            frame.paths.insert(&mut cx, local.id, set);
+                        },
+                    };
                     f = f + 1usize;
                 }
                 Option::Some.(local)
@@ -3302,7 +3372,16 @@ impl Body['k] {
         let mut i = 0usize;
         while i < frame.locals.len(&cx) {
             let (name, local, _at) = frame.locals.at(&cx, i);
-            out.push(&mut cx, Capture.{ name, binder: local.id });
+            let paths = if frame.lent.is_empty() {
+                ArenaVec::one(&mut cx, Str::empty(&cx))
+            } else {
+                covering(&mut cx, frame.paths.get_or(&cx, local.id, ArenaSet::new(&mut cx)))
+            };
+            let mut k = 0usize;
+            while k < paths.len(&cx) {
+                out.push(&mut cx, Capture.{ name, binder: local.id, path: paths.at(&cx, k) });
+                k = k + 1usize;
+            }
             i = i + 1usize;
         }
         out
@@ -3749,7 +3828,57 @@ impl Body['k] {
     // The type of `owner.name` or `owner.N`; an owner that is a place is typed as one, so that an
     // assignment is checked down to its root local.
     fn projection(self, &mut cx: Domain!['k], value: Expr['k], field: Option[Str['k]], index: usize, id: u32, pos: Pos, assign: bool, lend: Str['k]) -> Type['k] {
+        // The field path from a local, for a lent closure's captures (`lookup`), set by the outermost step.
+        let outermost = self.chain.copy(&cx).is_none();
+        if outermost {
+            let steps: ArenaVec[Str['k], 'k] = ArenaVec::one(&mut cx, match field {
+                Some(name) => name,
+                None => Buffer!::new().put(index).save(&mut cx),
+            });
+            let mut base = value;
+            let mut walking = true;
+            while walking {
+                let next = match base {
+                    Field(f) => {
+                        steps.push(&mut cx, f.name);
+                        Option::Some.(f.value.copy(&cx))
+                    },
+                    Index(x) => {
+                        steps.push(&mut cx, Buffer!::new().put(x.index).save(&mut cx));
+                        Option::Some.(x.value.copy(&cx))
+                    },
+                    _ => Option::None,
+                };
+                match next {
+                    Some(inner) => {
+                        base = inner;
+                    },
+                    None => {
+                        walking = false;
+                    },
+                };
+            }
+            let local = match base {
+                Path(p) => p.segments.len(&cx) == 1usize,
+                _ => false,
+            };
+            if local {
+                let mut out = Buffer!::new();
+                let mut k = steps.len(&cx);
+                while k > 0usize {
+                    k = k - 1usize;
+                    out = out.write(&cx, steps.at(&cx, k));
+                    if k > 0usize {
+                        out = out.put(".");
+                    }
+                }
+                self.chain.set(&mut cx, Option::Some.(out.save(&mut cx)));
+            }
+        }
         let owner = if self.is_place(&cx, value) { self.place_type_impl(&mut cx, value, assign, lend, true) } else { self.expr(&mut cx, value) };
+        if outermost {
+            self.chain.set(&mut cx, Option::None);
+        }
         let result = new_meta(&mut cx);
         self.later(&mut cx, owner, Action::Component.(Component.{ field, index, owner, result }), pos);
         self.record(&mut cx, id, pos, result)

@@ -457,7 +457,8 @@ def inferred_line(tag: str, node: object, positioned: bool = True) -> str:
     if isinstance(node, S.Closure) and hasattr(node, "param_ids"):
         parts.append("params " + _form([str(i) for i in node.param_ids]))
     if hasattr(node, "captures"):
-        parts.append("captures " + _form([f"({write_atom(c.name)} {c.binder_id})" for c in node.captures]))
+        parts.append("captures " + _form([f"({write_atom(c.name)} {c.binder_id}{' ' + '.'.join(c.path) if c.path else ''})"
+                                          for c in node.captures]))
     if hasattr(node, "witnesses"):
         parts.append(f"witnesses {inferred_types(node.witnesses)}")
     if isinstance(node, S.Try) and hasattr(node, "kind"):

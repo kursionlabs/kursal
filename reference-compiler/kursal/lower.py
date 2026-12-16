@@ -30,7 +30,7 @@ from .placeflow import OwnershipError, PlaceFlow, place_name
 from .promote import promote_locals
 from .literals import valid_literal
 from .core import overlap
-from .infer import (POINTER_OPS, BuiltinCall, ClosureCall, LentClosureCall, FnCall, FStringWrite, Infer, PointerCall, TypedBuiltinCall,
+from .infer import (POINTER_OPS, BuiltinCall, Capture, ClosureCall, LentClosureCall, FnCall, FStringWrite, Infer, PointerCall, TypedBuiltinCall,
                     TraitCall, TupleCall, ValueCall, VariantCall)
 from .sexpr import Atom, KursError, List, Position, Str
 from .sigs import OPERATORS, ConstValue, InstanceSig, OpConst, Sig, Signatures
@@ -544,6 +544,9 @@ class FnLower[N: S.Fn | S.Closure | S.Foreach]:
         self.definitions: dict[tuple[str, str], str] = {}
         self.inputs: dict[tuple[str, str], str] = {}
         self.pending_inputs: list[tuple[str, str, str]] = []
+        # A binding a lent closure captured at field paths only (`p.right`): each path with the binding that
+        # stands for what is at it. The body names the binding only through those paths.
+        self.parts: dict[BindingId, list[tuple[tuple[str, ...], Binding]]] = {}
         self.locals: list[tuple[str, C.Type]] = []
         self.open_brands: list[str] = []
         self.brand_map: dict[str, C.Type] = {}
@@ -789,12 +792,14 @@ class FnLower[N: S.Fn | S.Closure | S.Foreach]:
             return []
         reads: list[tuple[str, Optional[str]]] = []
         for capture in closure.captures:
-            binding = self.bindings.get(capture.binder_id)
-            if binding is None or binding.path is None or binding.lent is not None:
+            if capture.binder_id not in self.bindings and capture.binder_id not in self.parts:
                 continue
-            if lent and not (self.copy(binding.ty) and capture.binder_id not in closure.changed):
+            binding, place, ty = self.captured_at(capture)
+            if place is None or binding.lent is not None:
+                continue
+            if lent and not (self.copy(ty) and capture.binder_id not in closure.changed):
                 continue  # lent to the call, as a place
-            reads.append((binding.path, capture.name))
+            reads.append((place, capture.name))
         return reads
 
     def operand_values[Item: S.Expr | Binding | str](self, items: Sequence[Item],
@@ -931,14 +936,39 @@ class FnLower[N: S.Fn | S.Closure | S.Foreach]:
 
     def place_path(self, expr: S.Expr) -> Optional[str]:
         """The place path `expr` names, or None if it is not rooted at a place."""
-        if isinstance(expr, S.Path) and expr.ref is not None and expr.ref[0] == "local":
-            return self.bindings[expr.binder].path
-        if isinstance(expr, (S.Field, S.Index)):
-            base = self.place_path(expr.value)
-            if base is None:
-                return None
-            return f"{base}.{expr.name if isinstance(expr, S.Field) else expr.index}"
-        return None
+        steps: list[str] = []
+        base = expr
+        while isinstance(base, (S.Field, S.Index)):
+            steps.append(base.name if isinstance(base, S.Field) else str(base.index))
+            base = base.value
+        if not (isinstance(base, S.Path) and base.ref is not None and base.ref[0] == "local"):
+            return None
+        binding, rest = self.part(base.binder, tuple(reversed(steps)))
+        if binding.path is None:
+            return None
+        return ".".join((binding.path, *rest))
+
+    def part(self, bid: BindingId, steps: tuple[str, ...]) -> tuple[Binding, tuple[str, ...]]:
+        """The binding that stands for the binding `bid` at the field path `steps`, and the steps left under
+        it: the binding itself, but for one a lent closure captured at field paths (`parts`)."""
+        if bid not in self.parts:
+            return self.bindings[bid], steps
+        for prefix, part in self.parts[bid]:
+            if steps[:len(prefix)] == prefix:
+                return part, steps[len(prefix):]
+        raise AssertionError(f"a capture at no path that covers {'.'.join(steps)}")
+
+    def captured_at(self, capture: Capture) -> tuple[Binding, Optional[str], C.Type]:
+        """What a lent closure's capture is where it is made: the binding, the place at its path, and the
+        type there."""
+        binding, rest = self.part(capture.binder_id, capture.path)
+        ty = binding.ty
+        for step in rest:
+            shape = self.types.shape(ty)
+            ty = dict(shape.fields)[step] if isinstance(shape, C.Struct) else shape.elems[int(step)] \
+                if isinstance(shape, C.Tuple) else ty
+        place = None if binding.path is None else ".".join((binding.path, *rest))
+        return binding, place, ty
 
     # ---- the function
     def start_entry(self, params: Sequence[tuple[str, C.Type]] = ()) -> None:
@@ -1499,7 +1529,7 @@ class FnLower[N: S.Fn | S.Closure | S.Foreach]:
         layout: list[tuple[str, int, int]] = []   # per capture: its kind, and how many places it brings each way
         closures: dict[str, str] = {}
         for capture in expr.captures:
-            binding = self.bindings[capture.binder_id]
+            binding, place, cty = self.captured_at(capture)
             if binding.lent is not None:
                 parts = self.lent_of(binding)
                 closures |= parts.closures
@@ -1511,18 +1541,22 @@ class FnLower[N: S.Fn | S.Closure | S.Foreach]:
                 mutable.extend(parts.mutable)
                 layout.append(("lent", len(parts.shared), len(parts.mutable)))
                 continue
-            cty = binding.ty
             if self.copy(cty) and capture.binder_id not in expr.changed:
-                values.append((self.read(binding), cty))
+                whole = not capture.path and capture.binder_id not in self.parts
+                if whole:
+                    values.append((self.read(binding), cty))
+                else:
+                    assert place is not None
+                    values.append((self.emit("load", cty, (place,)), cty))
                 layout.append(("value", 0, 0))
                 continue
-            assert binding.path is not None
+            assert place is not None
             if mode == "&mut":
-                self.unshared(binding.path, "lent &mut", expr.pos)
-                mutable.append((binding.path, cty))
+                self.unshared(place, "lent &mut", expr.pos)
+                mutable.append((place, cty))
                 layout.append(("mutable", 0, 1))
             else:
-                shared.append((binding.path, cty))
+                shared.append((place, cty))
                 layout.append(("shared", 1, 0))
         env_ty = C.Tuple(tuple(t for _, t in values))
         env = self.emit("construct", env_ty, tuple(v for v, _ in values), ty=env_ty, pos=expr.pos)
@@ -2207,17 +2241,21 @@ class ClosureLower(Lifted[S.Closure]):
             values = iter(self.destruct("%env", env_ty) if env_ty.elems else [])
             s = iter(places[:len(shared)])
             m = iter(places[len(shared):])
-            for capture, (kind, ns, nm) in zip(e.captures, layout):
+            for n, (capture, (kind, ns, nm)) in enumerate(zip(e.captures, layout)):
+                # A capture at a field path binds a part of its binding (`Binding.parts`).
+                bid: BindingId = capture.binder_id if not capture.path else f"{capture.binder_id}p{n}"
                 if kind == "value":
                     value, ty = next(values)
-                    self.declare(capture.binder_id, capture.name, ty, value)
+                    self.declare(bid, capture.name, ty, value)
                 elif kind == "shared":
                     path, ty = next(s)
-                    self.bindings[capture.binder_id] = Binding(capture.name, ty, path)
+                    self.bindings[bid] = Binding(capture.name, ty, path)
                 elif kind == "mutable":
                     path, ty = next(m)
-                    self.bindings[capture.binder_id] = Binding(capture.name, ty, path)
-                else:
+                    self.bindings[bid] = Binding(capture.name, ty, path)
+                if capture.path and kind != "lent":
+                    self.parts.setdefault(capture.binder_id, []).append((capture.path, self.bindings.pop(bid)))
+                elif kind == "lent":
                     (env, env_t), (code, code_t) = next(values), next(values)
                     assert isinstance(code_t, C.Fn)
                     slots = LentSlots(f"lentenv:{capture.binder_id}", env_t, [next(s) for _ in range(ns)],
