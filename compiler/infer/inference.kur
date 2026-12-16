@@ -28,7 +28,7 @@ use std::slice::Slice;
 use std::arena::{Domain!, ref_in, seed};
 use std::buffer::Buffer!;
 use std::fmt::Write;
-use package::types::coherence::check_coherence;
+use package::types::coherence::{check_coherence, check_coverage};
 use package::kurs::core::{ForeachType, Kind, Member, Meta, MetaKind, ModuleId, Param, Premise, Program, Type, TypeDecl};
 use package::kurs::core as C;
 use package::resolve::resolver::{Decl, NameRef, Named, Owner, Resolver, Target, listed};
@@ -36,7 +36,7 @@ use package::sigs::signatures::{ConstValue, InstanceSig, Sig, Signatures, const_
 use package::syntax::ast as S;
 use package::syntax::ast::{Expr, Pattern, Pos, Statement, no_pos};
 use package::types::termination::check_instance_termination;
-use package::types::ops::{FOREACH_OF_FOREACH, POINTER_TO_SUM, Fresh, Surface, Types, brand_differences, brand_name, equal, free_brands, free_names, made_from, mapped_component, subst, surface};
+use package::types::ops::{FOREACH_OF_FOREACH, POINTER_TO_SUM, Fresh, Surface, Types, brand_differences, kurs_error_in, brand_name, equal, free_brands, free_names, made_from, mapped_component, subst, surface};
 use package::types::unify::{ground, instantiate, match_ground_head, prune, unify, zonk};
 use std::collections::hashmap::OwnedMap!;
 use std::collections::vec::OwnedVec!;
@@ -674,20 +674,6 @@ exposed struct Infer {
 forall 'k.
 impl Infer['k] {
     fn new(&mut cx: Domain!['k], r: Resolver['k], sigs: Signatures['k], counter: Fresh['k]) -> Infer['k] {
-        let headers: ArenaVec[(Premise['k], ArenaVec[Premise['k], 'k], Pos), 'k] = ArenaVec::new(&mut cx);
-        let ranges: ArenaVec[(Premise['k], ArenaVec[Param['k], 'k], Pos), 'k] = ArenaVec::new(&mut cx);
-        let files: ArenaVec[Str['k], 'k] = ArenaVec::new(&mut cx);
-        let mut i = 0usize;
-        while i < sigs.instances.len(&cx) {
-            let (inst, _item, home) = sigs.instances.at(&cx, i);
-            let head = Premise.{ trait_name: inst.trait_name, args: inst.head };
-            headers.push(&mut cx, (head, inst.premises, inst.pos));
-            ranges.push(&mut cx, (head, inst.params, inst.pos));
-            files.push(&mut cx, r.file(&cx, home));
-            i = i + 1usize;
-        }
-        check_instance_termination(&mut cx, headers, files, true);
-        check_coherence(&mut cx, ranges, counter, files, true);
         let program = Program.{ types: sigs.types, funs: ArenaMap::new(&mut cx), externs: ArenaMap::new(&mut cx), datas: ArenaMap::new(&mut cx), consts: ArenaMap::new(&mut cx), traits: sigs.traits, instances: ArenaMap::new(&mut cx) };
         let inf = Infer.{
             r, sigs, types: Types::new(&mut cx, program, counter), decl_of: ArenaMap::new(&mut cx), inputs: ArenaMap::new(&mut cx),
@@ -696,7 +682,7 @@ impl Infer['k] {
             origins: ArenaMap::new(&mut cx),
         };
         let scopes = r.scopes.values(&mut cx);
-        i = 0usize;
+        let mut i = 0usize;
         while i < scopes.len(&cx) {
             let decls = scopes.at(&cx, i).decls.values(&mut cx);
             let mut k = 0usize;
@@ -718,6 +704,7 @@ impl Infer['k] {
             }
             i = i + 1usize;
         }
+        inf.check_instances(&mut cx);
         inf.index_trait_methods(&mut cx);
         i = 0usize;
         while i < sigs.instances.len(&cx) {
@@ -729,6 +716,57 @@ impl Infer['k] {
             i = i + 1usize;
         }
         inf
+    }
+
+    // Each instance's place and head: where it may be declared, its termination, that it overlaps no
+    // other on the trait's inputs, and that its outputs follow from them.
+    fn check_instances(self, &mut cx: Domain!['k]) {
+        let headers: ArenaVec[(Premise['k], ArenaVec[Premise['k], 'k], Pos), 'k] = ArenaVec::new(&mut cx);
+        let ranges: ArenaVec[(Premise['k], ArenaVec[Param['k], 'k], Pos), 'k] = ArenaVec::new(&mut cx);
+        let files: ArenaVec[Str['k], 'k] = ArenaVec::new(&mut cx);
+        let mut i = 0usize;
+        while i < self.sigs.instances.len(&cx) {
+            let (inst, _item, home) = self.sigs.instances.at(&cx, i);
+            let head = Premise.{ trait_name: inst.trait_name, args: inst.head };
+            let file = self.r.file(&cx, home);
+            self.home(&mut cx, inst, home, file);
+            check_coverage(&mut cx, head, inst.params, inst.premises, self.inputs, file, inst.pos);
+            headers.push(&mut cx, (head, inst.premises, inst.pos));
+            ranges.push(&mut cx, (head, inst.params, inst.pos));
+            files.push(&mut cx, file);
+            i = i + 1usize;
+        }
+        check_instance_termination(&mut cx, headers, files, true);
+        check_coherence(&mut cx, ranges, self.counter, files, true, self.inputs);
+    }
+
+    // An instance is declared in the package of its trait or of the type its first argument names, so
+    // that no two packages that each check can hold instances that overlap.
+    fn home(self, &mut cx: Domain!['k], inst: InstanceSig['k], home: ModuleId['k], file: Str['k]) {
+        match self.decl_of.get(&cx, inst.trait_name) {
+            Some(decl) => if decl.home.package == home.package { return; },
+            None => (),
+        };
+        let mut owner = Str::from_static(&cx, "its first argument's type");
+        let mut names = ArenaVec::one(&mut cx, inst.trait_name);
+        if !inst.head.is_empty(&cx) {
+            match inst.head.at(&cx, 0usize) {
+                Named(name, _args) => {
+                    match self.decl_of.get(&cx, name) {
+                        Some(decl) => if decl.home.package == home.package { return; },
+                        None => (),
+                    };
+                    names.push(&mut cx, name);
+                },
+                _ => (),
+            };
+        }
+        let spelling = surface(&mut cx, ArenaVec::new(&mut cx), names, ArenaMap::new(&mut cx));
+        let trait_name = spelling.name(&cx, inst.trait_name);
+        if names.len(&cx) == 2usize {
+            owner = spelling.name(&cx, names.at(&cx, 1usize));
+        }
+        kurs_error_in(&cx, f"an instance of {trait_name} belongs in the package that declares {trait_name} or {owner}".write(&cx, Buffer!::new()), file, inst.pos);
     }
 
     fn index_trait_methods(self, &mut cx: Domain!['k]) {

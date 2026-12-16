@@ -35,7 +35,7 @@ from .sexpr import KursError, Position, counted
 from .types import (FOREACH_OF_FOREACH, POINTER_TO_SUM, Surface, brand_differences, brand_name, equal, free_brands, free_names, made_from,
                     mapped_component, subst)
 from .termination import check_instance_termination
-from .coherence import check_coherence
+from .coherence import check_coherence, check_coverage
 from .unify import Candidates, Meta, ground, instantiate, match_head, prune, unify, zonk
 
 INTS = set(C.INTEGERS)
@@ -229,11 +229,6 @@ class Frame:
 
 class Infer:
     def __init__(self, resolver: Resolver, sigs: Signatures) -> None:
-        files = [str(resolver.file(module)) for _, _, module in sigs.instances]
-        check_instance_termination([(C.Premise(inst.trait, inst.head), inst.premises, inst.pos)
-                                    for inst, _, _ in sigs.instances], files, surface=True)
-        check_coherence([(C.Premise(inst.trait, inst.head), inst.params, inst.pos)
-                         for inst, _, _ in sigs.instances], files, surface=True)
         self.r, self.sigs = resolver, sigs
         self.types = sigs.queries
         self.decl_of: dict[str, Decl] = {}
@@ -243,6 +238,7 @@ class Infer:
                     self.decl_of[sigs.name(decl)] = decl
         self.inputs = {name: len(decl.node.forall.params) if decl.node.forall else 1
                        for name, decl in self.decl_of.items() if decl.kind == "trait"}
+        self.check_instances()
         self.instances: dict[str, list[InstanceSig]] = {}
         self.visible: dict[C.ModuleId, set[Decl]] = {}
         self.required_places: set[int] = set()
@@ -250,6 +246,36 @@ class Infer:
         for inst, item, module in sigs.instances:
             self.instances.setdefault(inst.trait, []).append(inst)
         self.candidates = Candidates(self.instances)
+
+    def check_instances(self) -> None:
+        """Each instance's place and head: where it may be declared, its termination, that it overlaps no
+        other on the trait's inputs, and that its outputs follow from them."""
+        files = [str(self.r.file(module)) for _, _, module in self.sigs.instances]
+        for (inst, _, module), file in zip(self.sigs.instances, files):
+            with self.r.located(module, inst.pos):
+                self.home(inst, module)
+                check_coverage(C.Premise(inst.trait, inst.head), inst.params, inst.premises, self.inputs, inst.pos,
+                               surface=True)
+        check_instance_termination([(C.Premise(inst.trait, inst.head), inst.premises, inst.pos)
+                                    for inst, _, _ in self.sigs.instances], files, surface=True)
+        check_coherence([(C.Premise(inst.trait, inst.head), inst.params, inst.pos)
+                         for inst, _, _ in self.sigs.instances], files, surface=True, inputs=self.inputs)
+
+    def home(self, inst: InstanceSig, module: C.ModuleId) -> None:
+        """An instance is declared in the package of its trait or of the type its first argument names, so
+        that no two packages that each check can hold instances that overlap."""
+        trait = self.decl_of.get(inst.trait)
+        if trait is not None and trait.module.package == module.package:
+            return
+        first = inst.head[0] if inst.head else None
+        if isinstance(first, C.Named) and (decl := self.decl_of.get(first.name)) is not None \
+                and decl.module.package == module.package:
+            return
+        names = (inst.trait, first.name) if isinstance(first, C.Named) else (inst.trait,)
+        surface = Surface((), {}, names)
+        trait_name = surface.name(inst.trait)
+        owner = surface.name(first.name) if isinstance(first, C.Named) else "its first argument's type"
+        fail(f"an instance of {trait_name} belongs in the package that declares {trait_name} or {owner}", inst.pos)
 
     def run(self) -> None:
         for decl, sig in self.sigs.sigs.items():

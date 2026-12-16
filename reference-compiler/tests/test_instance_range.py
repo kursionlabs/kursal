@@ -71,10 +71,22 @@ forall T where Q[T]. instance P[u32] {}
         with self.assertRaisesRegex(KursError, "parameter T needs a binder-free head occurrence"):
             infer(resolver, signatures(resolver))
 
-    def test_surface_accepts_parameters_only_in_outputs(self):
+    def test_surface_rejects_outputs_no_input_determines(self):
+        # An output names a parameter only when the inputs or a premise determine it.
         source = """
 forall Self -> Item. trait P {}
 forall Item. instance P[u32 -> Item] {}
+"""
+        root = tree({"p/kur.toml": manifest("p"), "p/lib.kur": source})
+        resolver = resolve(root / "p")
+        with self.assertRaisesRegex(KursError, "3:14: instance of P: output parameter Item does not follow from its inputs or premises"):
+            infer(resolver, signatures(resolver))
+
+    def test_surface_accepts_outputs_a_premise_determines(self):
+        source = """
+forall Self -> Item. trait P {}
+instance P[u8 -> u32] {}
+forall T, Item where P[T -> Item]. instance P[(T,) -> Item] {}
 """
         root = tree({"p/kur.toml": manifest("p"), "p/lib.kur": source})
         resolver = resolve(root / "p")
