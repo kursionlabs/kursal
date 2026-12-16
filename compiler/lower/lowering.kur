@@ -3320,7 +3320,9 @@ impl FnLower['k] {
     // is emitted (`expand_lent`).
     fn lent_closure(self, &mut cx: Domain!['k], c: S::Closure['k], mode: Str['k]) -> Str['k] {
         let ty = self.substitute_type(&mut cx, self.type_of(&cx, c.id));
-        self.check_closed(&mut cx, ty, ArenaVec::new(&mut cx));
+        // A lent closure lives only for its call, so it may mention the brands open here; its code takes
+        // them as brand parameters.
+        self.check_closed(&mut cx, ty, self.open_brands.copy(&cx));
         let code = match C::lent_code(&cx, ty) {
             Some(f) => f,
             None => self.fails(&cx, "internal error: a lent closure's type has no code", c.pos),
@@ -3393,7 +3395,14 @@ impl FnLower['k] {
         let m_tys = binding_types(&mut cx, mutable);
         let code_ty = lent_code_type(&mut cx, code, env_ty, s_tys, m_tys);
         let name = self.lent_closure_lifted(&mut cx, c, LentLayout.{ env_ty, shared: s_tys, mutable: m_tys, kinds, code: code_ty });
-        let lifted = LentCode::Lifted.(name, self.identity_args(&mut cx), Type::Fn.(code_ty));
+        let tys = self.identity_args(&mut cx);
+        let opened = self.open_brands.copy(&cx);
+        let mut b = 0usize;
+        while b < opened.len(&cx) {
+            tys.push(&mut cx, Type::Skolem.(opened.at(&cx, b)));
+            b = b + 1usize;
+        }
+        let lifted = LentCode::Lifted.(name, tys, Type::Fn.(code_ty));
         let marker = append_decimal(&mut cx, Str::from_static(&cx, "&@lent"), self.lent_args.len(&cx) as u64);
         self.lent_args.insert(&mut cx, marker, LentParts.{ env, env_ty, shared, mutable, code: lifted, code_ty, closures });
         marker
@@ -4461,7 +4470,7 @@ impl FnLower['k] {
         }
         let sig = Sig.{ name, decl: Option::None, params: self.sig.copy(&cx).params, premises: self.sig.copy(&cx).premises, pnames, ptypes: code.params,
             places, ret: code.ret.copy(&cx), is_unsafe: false, home: self.sig.copy(&cx).home, shared };
-        self.lift(&mut cx, sig, Mode::Closure.(c, env_ty), c.pos);
+        self.lift(&mut cx, sig, Mode::Closure.(c, env_ty), ArenaMap::new(&mut cx), c.pos);
         name
     }
 
@@ -4486,15 +4495,25 @@ impl FnLower['k] {
             i = i + 1usize;
         }
         let code = layout.code;
-        let sig = Sig.{ name, decl: Option::None, params: self.sig.copy(&cx).params, premises: self.sig.copy(&cx).premises, pnames, ptypes: code.params,
+        // The brands open where it is lent are brand parameters of its code (`lent_closure`).
+        let params = self.sig.copy(&cx).params.clone(&mut cx);
+        let opened = self.open_brands.copy(&cx);
+        i = 0usize;
+        while i < opened.len(&cx) {
+            params.push(&mut cx, Param.{ name: opened.at(&cx, i), kind: Kind::Brand });
+            i = i + 1usize;
+        }
+        let sig = Sig.{ name, decl: Option::None, params, premises: self.sig.copy(&cx).premises, pnames, ptypes: code.params,
             places: code.places, ret: code.ret.copy(&cx), is_unsafe: false, home: self.sig.copy(&cx).home, shared: code.shared };
-        self.lift(&mut cx, sig, Mode::LentClosure.(c, layout), c.pos);
+        self.lift(&mut cx, sig, Mode::LentClosure.(c, layout), self.brand_map.copy(&cx).clone(&mut cx), c.pos);
         name
     }
 
     // Lowers a closure or foreach body to a function of its own.
-    fn lift(self, &mut cx: Domain!['k], sig: Sig['k], mode: Mode['k], pos: Pos) {
+    // `brands` maps the source brands it may name to the brands it takes (`brand_map`).
+    fn lift(self, &mut cx: Domain!['k], sig: Sig['k], mode: Mode['k], brands: ArenaMap[Str['k], Type['k], 'k], pos: Pos) {
         let inner = FnLower::new(&mut cx, self.lowering, sig, mode, sig.name, pos);
+        inner.brand_map.set(&mut cx, brands);
         inner.chain.append(&mut cx, self.chain);
         let fun = inner.run(&mut cx);
         self.lowering.copy(&cx).program.funs.insert(&mut cx, sig.name, fun);
@@ -4533,7 +4552,7 @@ impl FnLower['k] {
         }
         let sig = Sig.{ name, decl: Option::None, params, premises: self.sig.copy(&cx).premises, pnames, ptypes, places: ArenaVec::new(&mut cx),
             ret: each.body.copy(&cx), is_unsafe: false, home: self.sig.copy(&cx).home, shared: ArenaVec::new(&mut cx) };
-        self.lift(&mut cx, sig, Mode::Mapper.(f), f.pos);
+        self.lift(&mut cx, sig, Mode::Mapper.(f), ArenaMap::new(&mut cx), f.pos);
         let args = ArenaVec::two(&mut cx, vals.at(&cx, 0usize), name);
         args.append(&mut cx, vals.skip(&mut cx, 1usize));
         Option::Some.(self.emit(&mut cx, Op::new(&mut cx, "foreach", ty, args).typed(ty).with_tys(self.identity_args(&mut cx)).from_node(f.id, f.pos)))

@@ -1482,7 +1482,9 @@ class FnLower[N: S.Fn | S.Closure | S.Foreach]:
         and a lent closure captured brings its own parts. The argument stands for the parts until the call
         is emitted (`expand_lent`)."""
         ty = self.substitute_type(expr.ty)
-        self.check_closed(ty)
+        # A lent closure lives only for its call, so it may mention the brands open here; its code takes
+        # them as brand parameters.
+        self.check_closed(ty, self.open_brands)
         code = C.lent_code(ty)
         assert code is not None and isinstance(ty, C.Struct)
         values: list[tuple[str, C.Type]] = []
@@ -1520,7 +1522,7 @@ class FnLower[N: S.Fn | S.Closure | S.Foreach]:
         env = self.emit("construct", env_ty, tuple(v for v, _ in values), ty=env_ty, pos=expr.pos)
         code_ty = lent_code_type(code, env_ty, [t for _, t in shared], [t for _, t in mutable])
         name = ClosureLower(self, expr, ty, (env_ty, [t for _, t in shared], [t for _, t in mutable], layout, code_ty)).lower()
-        tys = self.identity_args()
+        tys = (*self.identity_args(), *(C.Skolem(b) for b in self.open_brands))
         marker = f"&@lent{len(self.lent_args)}"
         self.lent_args[marker] = LentParts(env, env_ty, shared, mutable,
                                            lambda: self.emit("fn", code_ty, (name,), tys=tys), code_ty, closures)
@@ -2165,7 +2167,9 @@ class ClosureLower(Lifted[S.Closure]):
             k = len(shared) + len(mutable)
             pnames = ("env", *(f"s{i}" for i in range(len(shared))), *(f"m{i}" for i in range(len(mutable))),
                       *(n for _, n, _ in expr.params))
-            sig = Sig(name, None, parent.sig.params, parent.sig.premises, pnames, tuple(code_ty.params),
+            # The brands open where it is lent are brand parameters of its code (`lent_closure`).
+            params = (*parent.sig.params, *(C.Param(b, C.BRAND) for b in parent.open_brands))
+            sig = Sig(name, None, params, parent.sig.premises, pnames, tuple(code_ty.params),
                       code_ty.places, code_ty.ret, False, parent.sig.module, code_ty.shared)
         else:
             places = frozenset(i + 1 for i, (lend, _, _) in enumerate(expr.params) if lend)
@@ -2173,6 +2177,8 @@ class ClosureLower(Lifted[S.Closure]):
             sig = Sig(name, None, parent.sig.params, parent.sig.premises, ("env", *(n for _, n, _ in expr.params)),
                       tuple(code_ty.params), places, code_ty.ret, False, parent.sig.module, shared_params)
         super().__init__(lowering, sig, expr, name)
+        if lent is not None:
+            self.brand_map = dict(parent.brand_map)   # the brands in scope where it is lent
         self.env_ty = env_ty
         self.lent = lent
         self.chain = parent.chain
