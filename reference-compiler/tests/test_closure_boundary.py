@@ -275,3 +275,33 @@ fn pair() -> Pair { Pair.{ left: Counter.{ n: 3u32 }, right: Counter.{ n: 4u32 }
                                 '            let mut p = pair();\n'
                                 f'            with(&mut p.left, {closure});\n'
                                 '            0i32\n        }', 0)
+
+    def test_a_closure_that_takes_a_capture_whole_inside_a_lent_closure(self):
+        # A by-value closure or foreach body takes the variable whole, so the lent closure around it
+        # captures it whole too, beside the field paths its own body uses.
+        takes = ("forall R. fn run(&f: closure() -> R) -> R { f() }\n"
+                 "forall R. fn take(f: closure() -> R) -> R { f() }\n")
+        self.run_source(self.FIELDS + takes + '''fn main() -> i32 {
+            let p = pair();
+            run(&|| take(|| p.right.n)) as i32
+        }''', 4)
+        self.run_source(self.FIELDS + takes + '''fn main() -> i32 {
+            let p = pair();
+            run(&|| p.left.n + take(|| p.right.n)) as i32
+        }''', 7)
+        self.run_source(self.FIELDS + takes + '''fn main() -> i32 {
+            let p = pair();
+            let s = run(&|| {
+                let (u, v) = foreach item of (1u32, 2u32) { (item, p.right.n) };
+                let (a, x) = u;
+                let (b, y) = v;
+                a + b + x + y
+            });
+            s as i32
+        }''', 11)
+        with self.assertRaisesRegex(KursError, "'p' overlaps another place the same call lends"):
+            self.run_source(self.FIELDS + takes + '''fn main() -> i32 {
+            let mut p = pair();
+            with(&mut p.left, &mut |i| { p.right.n = take(|| p.right.n) + i; });
+            0i32
+        }''', 0)

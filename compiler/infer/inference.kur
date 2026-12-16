@@ -2105,7 +2105,7 @@ impl Body['k] {
 
     // The local `name`, used at `pos`.
     fn lookup(self, &mut cx: Domain!['k], name: Str['k], pos: Pos) -> Option[Local['k]] {
-        let chain = match self.chain.copy(&cx) {
+        let mut chain = match self.chain.copy(&cx) {
             Some(c) => c,
             None => Str::empty(&cx),
         };
@@ -2113,9 +2113,12 @@ impl Body['k] {
         let found = self.scopes.copy(&cx).find_map(&cx, |&cx, level: Level['k]| level.names.get(&cx, name));
         match found {
             Some(local) => {
-                // every closure it is used inside captures it
-                let mut f = local.depth + 1usize;
-                while f < self.frames.len(&cx) {
+                // Every closure it is used inside captures it: at the field path, while only lent closures lie
+                // between that closure and the use; whole outside a by-value closure or foreach body, which
+                // takes it whole.
+                let mut f = self.frames.len(&cx);
+                while f > local.depth + 1usize {
+                    f = f - 1usize;
                     let frame = self.frames.at(&cx, f);
                     if local.is_closure && frame.lent.is_empty() {
                         self.fail(&cx, f"{name} is a closure lent to this function, and only a closure lent to a call can capture it".write(&cx, Buffer!::new()), pos);
@@ -2133,7 +2136,9 @@ impl Body['k] {
                             frame.paths.insert(&mut cx, local.id, set);
                         },
                     };
-                    f = f + 1usize;
+                    if frame.lent.is_empty() {
+                        chain = Str::empty(&cx);
+                    }
                 }
                 Option::Some.(local)
             },

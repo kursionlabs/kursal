@@ -683,13 +683,18 @@ class Infer:
         for level in reversed(self.scopes):
             local = level.names.get(name)
             if local is not None:
-                for frame in self.frames[local.depth + 1:]:      # every closure it is used inside captures it
+                # Every closure it is used inside captures it: at the field path, while only lent closures lie
+                # between that closure and the use; whole outside a by-value closure or foreach body, which
+                # takes it whole.
+                for frame in reversed(self.frames[local.depth + 1:]):
                     if local.closure and not frame.lent:
                         fail(f"{name} is a closure lent to this function, and only a closure lent to a call can "
                              "capture it", pos)
                     if all(l is not local for _, l, _ in frame.locals):
                         frame.locals.append((name, local, pos))
                     frame.paths.setdefault(local.id, set()).add(chain)
+                    if not frame.lent:
+                        chain = ()
                 return local
         return None
 
