@@ -369,11 +369,22 @@ discharges this obligation, which nothing checks:
 > other copy of `p` or pointer derived from it, no `Ref`, `Slice` or
 > capability over it, no other thread.
 
-The callee treats the place as any other: it may move the value out and
-must leave a `T` there when it returns. A compiler may rely on the
-exclusivity as it relies on the escape rule for a local place, for example
-to mark the parameter `restrict` or to keep reading a value where it lies
-across a call (compiler/README.md, "Why `restrict` is sound where it is
+`f(unsafe &*p)` lends it shared, to a `&` place parameter, with this
+obligation instead:
+
+> **`p` points at a live, initialized `T`, and from the call until it
+> returns nothing writes that memory:** no other pointer, capability or
+> thread, and no other place the same call lends `&mut`. It may overlap
+> another place the same call lends shared only where `T` is `Copy`, as
+> two shared lends of one place may in safe code; a linear `T` lent shared
+> is lent whole, so two shared raw lends of one linear value break it.
+
+The callee treats the place as any other: lent `&mut`, it may move the
+value out and must leave a `T` there when it returns; lent shared, it only
+reads it. A compiler may rely on
+either as it relies on the escape rule for a local place, for example to
+mark the parameter `restrict` (`const` for a shared lend) or to keep reading
+a value where it lies across a call (compiler/README.md, "Why `restrict` is sound where it is
 written"). A program that breaks it has undefined behavior.
 
 ### 2.1 Frees, or authorizes freeing, an arbitrary pointer

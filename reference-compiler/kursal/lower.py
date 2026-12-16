@@ -102,6 +102,8 @@ class LentParts:
     mutable: list[tuple[str, C.Type]]
     code: Callable[[], str]
     code_ty: C.Fn
+    # The lent closures it brings, itself or captured, by their Copy captures' slot: each one's name.
+    closures: dict[str, str] = field(default_factory=dict)
 
 
 def lent_code_type(code: C.Fn, env_ty: C.Type, shared: Sequence[C.Type], mutable: Sequence[C.Type]) -> C.Fn:
@@ -168,11 +170,11 @@ def special_signature(sig: Sig | C.Method, pnames: Sequence[str], key: Key) -> S
             for i, st in enumerate(s_tys):
                 shared.add(len(ptypes))
                 places.add(len(ptypes))
-                names.append(f"l_{pname}_{i}")
+                names.append(f"{pname}#l{i}")
                 ptypes.append(st)
             for i, mt in enumerate(m_tys):
                 places.add(len(ptypes))
-                names.append(f"m_{pname}_{i}")
+                names.append(f"{pname}#m{i}")
                 ptypes.append(mt)
             names.append(f"c_{pname}")
             ptypes.append(code_ty)
@@ -757,24 +759,44 @@ class FnLower[N: S.Fn | S.Closure | S.Foreach]:
         """
         return self.operand_values(items, self.operand_group(items), evaluate)
 
-    def operand_group(self, items: Sequence[S.Expr | Binding | str]) -> tuple[list[str], list[str]]:
-        """The start of an operand group: the places its items read plainly, and its frame of lends, which
-        is pushed until `operand_values` ends the group."""
-        reads = []
+    def operand_group(self, items: Sequence[S.Expr | Binding | str]) -> tuple[list[tuple[str, Optional[str]]], list[str]]:
+        """The start of an operand group: the places its items read plainly, each with the name of the
+        closure capture that reads it, if one does, and its frame of lends, which is pushed until
+        `operand_values` ends the group. A closure reads what it captures when it is made: a closure passed
+        by value all of it, and one lent the `Copy` captures its body only reads, which go in as copies."""
+        reads: list[tuple[str, Optional[str]]] = []
         for item in items:
             if isinstance(item, Binding):
                 path, ty = item.path, item.ty
             elif isinstance(item, (S.Path, S.Field, S.Index)):
                 path, ty = self.place_path(item), self.substitute_type(item.ty)
             else:
+                reads.extend(self.captured_reads(item))
                 continue
             if path is not None:
-                reads.append(path)
+                reads.append((path, None))
         lends: list[str] = []
         self.lend_frames.append(lends)
         return reads, lends
 
-    def operand_values[Item: S.Expr | Binding | str](self, items: Sequence[Item], group: tuple[list[str], list[str]],
+    def captured_reads(self, item: S.Expr | str) -> list[tuple[str, Optional[str]]]:
+        """The places a closure argument reads when it is made, each with its capture's name."""
+        lent = isinstance(item, S.Unary) and item.op in S.LENDS
+        closure = item.operand if isinstance(item, S.Unary) and item.op in S.LENDS else item
+        if not isinstance(closure, S.Closure):
+            return []
+        reads: list[tuple[str, Optional[str]]] = []
+        for capture in closure.captures:
+            binding = self.bindings.get(capture.binder_id)
+            if binding is None or binding.path is None or binding.lent is not None:
+                continue
+            if lent and not (self.copy(binding.ty) and capture.binder_id not in closure.changed):
+                continue  # lent to the call, as a place
+            reads.append((binding.path, capture.name))
+        return reads
+
+    def operand_values[Item: S.Expr | Binding | str](self, items: Sequence[Item],
+                                                  group: tuple[list[tuple[str, Optional[str]]], list[str]],
                                                   evaluate: Optional[Callable[[Item], Optional[str]]] = None,
                                                   first: Optional[str] = None) -> Optional[list[str]]:
         """The values of the group `operand_group` started, in order; `first`, if given, is the first
@@ -810,8 +832,11 @@ class FnLower[N: S.Fn | S.Closure | S.Foreach]:
             lends.extend(v for v in result if v.startswith("&") and not v.startswith("&*") and v not in self.lent_args)
             lends.extend(path for v in result if v in self.lent_args
                          for path, _ in (*self.lent_args[v].shared, *self.lent_args[v].mutable))
-            for path in reads:
+            for path, capture in reads:
                 if any(overlap(path, lent) for lent in lends):
+                    if capture is not None:
+                        fail(f"{capture} is captured by value, read when the closure is made, while the same "
+                             "call lends it; bind the value before the call", self.pos)
                     fail("a plain read overlaps a lend in the same operand group; "
                          "bind the value before the expression", self.pos)
             return result
@@ -1333,6 +1358,7 @@ class FnLower[N: S.Fn | S.Closure | S.Foreach]:
                 return self.fstring(call.string, out, context, self.substitute_type(call.context.ty))
         items: list[S.Expr | str] = [expr.callee] if isinstance(call, (ValueCall, ClosureCall)) else []
         lent_code: Optional[Callable[[], str]] = None
+        called: dict[str, str] = {}
         if isinstance(call, LentClosureCall):
             # The call passes the closure's Copy captures and lends its places; its code is read just before
             # the call.
@@ -1343,6 +1369,7 @@ class FnLower[N: S.Fn | S.Closure | S.Foreach]:
             for lent_path, _ in parts.mutable:
                 self.unshared(lent_path, "lent &mut", expr.pos)
             lent_code = parts.code
+            called = parts.closures
             items.extend((parts.env, *(p for p, _ in parts.shared), *(p for p, _ in parts.mutable)))
         if isinstance(call, (FnCall, TraitCall)) and call.receiver is not None:
             receiver = call.receiver
@@ -1359,6 +1386,7 @@ class FnLower[N: S.Fn | S.Closure | S.Foreach]:
         operands = self.operands(items, lambda arg: self.operand(arg, expr))
         if operands is None:
             return None
+        self.lent_once(called, operands, expr.pos)
         callee_value = operands.pop(0) if isinstance(call, (ValueCall, ClosureCall)) else None
         if lent_code is not None:
             callee_value = lent_code()
@@ -1461,10 +1489,12 @@ class FnLower[N: S.Fn | S.Closure | S.Foreach]:
         shared: list[tuple[str, C.Type]] = []
         mutable: list[tuple[str, C.Type]] = []
         layout: list[tuple[str, int, int]] = []   # per capture: its kind, and how many places it brings each way
+        closures: dict[str, str] = {}
         for capture in expr.captures:
             binding = self.bindings[capture.binder_id]
             if binding.lent is not None:
                 parts = self.lent_of(binding)
+                closures |= parts.closures
                 if mode == "&mut":
                     for path, _ in parts.mutable:
                         self.unshared(path, "lent &mut", expr.pos)
@@ -1493,8 +1523,23 @@ class FnLower[N: S.Fn | S.Closure | S.Foreach]:
         tys = self.identity_args()
         marker = f"&@lent{len(self.lent_args)}"
         self.lent_args[marker] = LentParts(env, env_ty, shared, mutable,
-                                           lambda: self.emit("fn", code_ty, (name,), tys=tys), code_ty)
+                                           lambda: self.emit("fn", code_ty, (name,), tys=tys), code_ty, closures)
         return marker
+
+    def lent_once(self, called: dict[str, str], operands: Sequence[str], pos: Optional[Position]) -> None:
+        """A lent closure is lent to a call once: called, lent on or captured by a closure lent to it. Lent twice,
+        whatever its places overlap with depends on how many it has, which its callers decide, so it is
+        rejected for any."""
+        seen = dict(called)
+        for operand in operands:
+            parts = self.lent_args.get(operand)
+            if parts is None:
+                continue
+            for slot, name in parts.closures.items():
+                if slot in seen:
+                    fail(f"{name} is lent to the same call twice, directly or by a closure that captures it; "
+                         "lend it once", pos)
+                seen[slot] = name
 
     def lent_binding(self, expr: S.Expr) -> Optional[Binding]:
         """The lent closure `expr` names, if it names one."""
@@ -1510,7 +1555,8 @@ class FnLower[N: S.Fn | S.Closure | S.Foreach]:
         assert slots is not None
         env = self.read(Binding(binding.name, slots.env_ty, slot=slots.env))
         return LentParts(env, slots.env_ty, list(slots.shared), list(slots.mutable),
-                         lambda: self.read(Binding(binding.name, slots.code_ty, slot=slots.code)), slots.code_ty)
+                         lambda: self.read(Binding(binding.name, slots.code_ty, slot=slots.code)), slots.code_ty,
+                         {slots.env: binding.name})
 
     def expand_lent(self, call: Optional[FnCall | TraitCall], operands: list[str],
                     pos: Optional[Position]) -> tuple[Optional[str], tuple[C.Type, ...], list[str]]:
@@ -2136,7 +2182,13 @@ class ClosureLower(Lifted[S.Closure]):
         if self.lent is not None:
             env_ty, shared, mutable, layout, _ = self.lent
             k = len(shared) + len(mutable)
-            places = [(f"&s{i}", t) for i, t in enumerate(shared)] + [(f"&m{i}", t) for i, t in enumerate(mutable)]
+            # Each place is named for the capture it is, so that a message names it so (`place_name`).
+            s_names: list[str] = []
+            m_names: list[str] = []
+            for capture, (kind, ns, nm) in zip(e.captures, layout):
+                s_names.extend(f"&{capture.name}#s{len(s_names) + i}" for i in range(ns))
+                m_names.extend(f"&{capture.name}#m{len(m_names) + i}" for i in range(nm))
+            places = list(zip(s_names, shared)) + list(zip(m_names, mutable))
             self.start_entry([("%env", env_ty), *places])
             self.parameters(e.param_ids, offset=1 + k)
             assert isinstance(env_ty, C.Tuple)
@@ -2192,8 +2244,8 @@ class SpecialLower(FnLower[S.Fn]):
             if k in self.expansion:
                 env_ty, s_tys, m_tys, code_ty = self.expansion[k]
                 env, code = f"%a_e_{name}", f"%a_c_{name}"
-                s = [(f"&l_{name}_{i}", st) for i, st in enumerate(s_tys)]
-                m = [(f"&m_{name}_{i}", mt) for i, mt in enumerate(m_tys)]
+                s = [(f"&{name}#l{i}", st) for i, st in enumerate(s_tys)]
+                m = [(f"&{name}#m{i}", mt) for i, mt in enumerate(m_tys)]
                 self.current.params.extend(((env, env_ty), *s, *m, (code, code_ty)))
                 self.vty[env], self.vty[code] = env_ty, code_ty
                 slots = LentSlots(f"lentenv:{bid}", env_ty, s, m, f"code:{bid}", code_ty)
