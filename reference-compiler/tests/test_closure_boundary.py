@@ -113,6 +113,46 @@ class ClosureBoundaryTests(unittest.TestCase):
                 (apply(|n: u32| { let w = witness; n }, 4) as i32)
             }''', 4)
 
+    LENT = """forall R. fn run(&f: closure() -> R) -> R { f() }
+forall R. fn runm(&mut f: closure() -> R) -> R { f() }
+forall 'a. fn weigh(w: core::cap::Brand['a], n: u32) -> u32 { n + core::mem::sizeof[core::cap::Brand['a]]() as u32 }
+"""
+
+    def test_lent_closure_names_block_local_brand(self):
+        # A lent closure lives only for its call, so its code takes the brand opened here as a parameter.
+        self.run_source(self.LENT + '''fn main() -> i32 {
+            let exists 'a. witness = core::cap::fresh();
+            let mut n = 7u32;
+            let m = runm(&mut || { n = weigh(witness, n) + 1u32; n });
+            let k = run(&|| { let w: core::cap::Brand['a] = witness; weigh(w, 30u32) });
+            (n + m + k) as i32
+        }''', 46)
+
+    def test_nested_lent_closures_name_brands_of_each_block(self):
+        self.run_source(self.LENT + '''fn main() -> i32 {
+            let exists 'a. outer = core::cap::fresh();
+            let mut total = 0u32;
+            let mut i = 0u32;
+            while i < 3u32 {
+                let exists 'b. each = core::cap::fresh();
+                total = total + runm(&mut || {
+                    let exists 'c. inner = core::cap::fresh();
+                    run(&|| weigh(outer, weigh(each, weigh(inner, i))))
+                });
+                i = i + 1u32;
+            }
+            total as i32
+        }''', 3)
+
+    def test_by_value_closure_still_cannot_name_block_local_brand(self):
+        from kursal.lower import LowerError
+        with self.assertRaisesRegex(LowerError, 'block-local brand'):
+            self.run_source(self.LENT + '''forall R. fn take(f: closure() -> R) -> R { f() }
+            fn main() -> i32 {
+                let exists 'a. witness = core::cap::fresh();
+                (take(|| weigh(witness, 1u32)) as i32)
+            }''', 1)
+
     def test_type_only_outer_brand_in_closure_is_rejected_upstream(self):
         from kursal.lower import LowerError
         with self.assertRaisesRegex(LowerError, 'block-local brand'):

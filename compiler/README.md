@@ -1333,7 +1333,11 @@ These are the places where Kursal differs from what one might expect.
   closure lent to one; it is not read, assigned or taken apart, and a function value takes none. One
   call takes it once: called, lent on or captured, not two of these (`f is lent to the same call twice,
   directly or by a closure that captures it; lend it once`), since what its places would overlap
-  depends on how many its callers give it. In KURS a lent closure is plain arguments: its `Copy` captures the body only
+  depends on how many its callers give it. A lent closure lives only for its call, so it may mention
+  a brand its block opened: `a.update(&mut cx, &mut |&mut x| ...)` right after `let mut exists 'k. cx
+  = ...`. Its code takes each brand open where it is written as a brand parameter. A by-value closure
+  or a `foreach` body can't (`a closure or foreach body cannot mention the block-local brand 'k`),
+  since it may run later or on another thread. In KURS a lent closure is plain arguments: its `Copy` captures the body only
   reads, one tuple value; each place it captures, lent as the closure is (a lent closure it captures
   brings its own parts); and its code, a value (`fn((u32,), &mut u32, u32) -> ()`), passed as a
   by-value closure's is, so a C compiler follows it through calls it does not inline. A function that
