@@ -8,6 +8,11 @@ metavariables so coincident parameter names never identify the two instances'
 scopes.
 Every quantified parameter needs a binder-free occurrence in its full head.
 
+A trait's outputs (`forall T -> O.`) are chosen by its inputs: resolution matches inputs alone, so for
+source (`inputs` given) two instances overlap when their inputs do, whatever their outputs, and an
+instance's outputs must follow from its inputs (`check_coverage`). KURS names every argument at each
+use and compares full heads.
+
 Surface inference checks its instances here as KURS does; with `surface` set, a message writes types and
 brands as a message about source does (`types.Surface`), not as KURS does.
 
@@ -16,7 +21,7 @@ is compared as a wildcard. Two heads that differ only under binders count as
 overlapping, so no overlap can hide in how binders are compared.
 """
 
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from typing import Optional
 
 from .core import BRAND, COPY, Exists, Foreach, Named, Param, Premise, Type
@@ -48,28 +53,54 @@ def check_instance_range(head: Premise, params: tuple[Param, ...], pos: Optional
             raise KursError(f"instance of {trait}: parameter {name} needs a binder-free head occurrence", pos)
 
 
+def check_coverage(head: Premise, params: tuple[Param, ...], premises: Sequence[Premise],
+                   inputs: Mapping[str, int], pos: Optional[Position], surface: bool = False) -> None:
+    """Every parameter in an output of `head` follows from its inputs: it is in an input, or in an output of a
+    premise whose own inputs follow (the liberal coverage condition)."""
+    count = inputs.get(head.trait, len(head.args))
+    known = {name for ty in head.args[:count] for name in extractable_names(ty)}
+    grown = True
+    while grown:
+        grown = False
+        for premise in premises:
+            n = inputs.get(premise.trait, len(premise.args))
+            if {x for ty in premise.args[:n] for x in extractable_names(ty)} <= known:
+                outs = {x for ty in premise.args[n:] for x in extractable_names(ty)}
+                if not outs <= known:
+                    known |= outs
+                    grown = True
+    for param in params:
+        if param.name not in known and any(param.name in extractable_names(ty) for ty in head.args[count:]):
+            name = param.name if param.kind != BRAND else f"'{param.name}" if surface else f"${param.name}"
+            trait = Surface((), {}, (head.trait,)).name(head.trait) if surface else head.trait
+            raise KursError(f"instance of {trait}: output parameter {name} does not follow from its inputs or "
+                            "premises", pos)
+
+
 def check_coherence(headers: Iterable[tuple[Premise, tuple[Param, ...], Optional[Position]]],
-                    files: Sequence[str] = (), surface: bool = False) -> None:
-    """`files` names the file of each header, when it has one."""
+                    files: Sequence[str] = (), surface: bool = False, inputs: Mapping[str, int] = {}) -> None:
+    """`files` names the file of each header, when it has one; `inputs` the number of inputs of each trait
+    that has outputs."""
     seen: dict[str, list[tuple[Premise, tuple[Param, ...]]]] = {}
     for k, (head, params, pos) in enumerate(headers):
         try:
-            coherent(head, params, pos, seen, surface)
+            coherent(head, params, pos, seen, surface, inputs.get(head.trait, len(head.args)))
         except KursError as error:
             raise located(error, files[k], pos) if files else error from None
         seen.setdefault(head.trait, []).append((head, params))
 
 
 def coherent(head: Premise, params: tuple[Param, ...], pos: Optional[Position],
-             seen: dict[str, list[tuple[Premise, tuple[Param, ...]]]], surface: bool) -> None:
-    """The instance `head` over `params`: its range, and that it overlaps no instance `seen` before it."""
+             seen: dict[str, list[tuple[Premise, tuple[Param, ...]]]], surface: bool, count: int) -> None:
+    """The instance `head` over `params`: its range, and that it overlaps no instance `seen` before it in its
+    first `count` arguments, the trait's inputs."""
     check_instance_range(head, params, pos, surface)
     for earlier, earlier_params in seen.get(head.trait, ()):
         # Freshen for every comparison: failed unification can leave some
         # variables solved, so its substitutions must not reach another pair.
         left, right = instantiate(params), instantiate(earlier_params)
-        xs: tuple[Type, ...] = tuple(binders_as_wildcards(subst(t, left)) for t in head.args)
-        ys = tuple(binders_as_wildcards(subst(t, right)) for t in earlier.args)
+        xs: tuple[Type, ...] = tuple(binders_as_wildcards(subst(t, left)) for t in head.args[:count])
+        ys = tuple(binders_as_wildcards(subst(t, right)) for t in earlier.args[:count])
         if len(xs) == len(ys) and all(unify(x, y, closed=True) for x, y in zip(xs, ys)) and \
                 not copy_meets_linear(params, left) and not copy_meets_linear(earlier_params, right):
             spelling = Surface((*head.args, *earlier.args), {}, (head.trait,))

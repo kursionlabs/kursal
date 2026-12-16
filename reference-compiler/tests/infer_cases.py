@@ -69,6 +69,9 @@ VISIBILITY_ERRORS = (
 CONTEXT = "use std::arena::Domain!;\nuse std::buffer::Buffer!;\nuse std::str::Str;\n"
 
 INFERENCES = (
+    # An output follows from an instance's premises (the liberal coverage condition).
+    "forall T -> O. trait Conv { fn conv(x: T) -> O; }\nforall T, O where Conv[T -> O]. instance Conv[(T,) -> O] { fn conv(x: (T,)) -> O { let (y,) = x; Conv[T -> O]::conv(y) } }\n"
+    "instance Conv[u32 -> u8] { fn conv(x: u32) -> u8 { 8u8 } }\nfn f() -> u8 { Conv[(u32,) -> _]::conv((1u32,)) }\n",
     # A named premise stands for its premises, a nested one's too: a call through one of its traits, an
     # output determined through it, Copy from it, and a blanket impl bounded by one, called where its traits
     # are visible.
@@ -152,7 +155,6 @@ INFERENCES = (
     '\nforall T. exposed enum Opt { Some(T), None }\nforall T, E. exposed enum Res { Ok(T), Err(E) }\nexposed struct Cur { pos: u32 }\nimpl Cur {\n    fn bump(&mut self, by: u32) -> u32 { by }\n    fn get(self) -> u32 { 0u32 }\n}\nforall Self -> Item. trait Next { fn step(&mut it: Self) -> Opt[Item]; }\ninstance Next[Cur -> u32] { fn step(&mut it: Cur) -> Opt[u32] { Opt::None } }\nforall T. fn id(x: T) -> T { x }\nfn f(c: Cur) -> u32 { let mut d = c; let a = &mut d.bump(1u32); let b = d.get(); a + b }\n',
     "\nforall T. exposed enum Opt { Some(T), None }\nforall T, E. exposed enum Res { Ok(T), Err(E) }\nexposed struct Cur { pos: u32 }\nimpl Cur {\n    fn bump(&mut self, by: u32) -> u32 { by }\n    fn get(self) -> u32 { 0u32 }\n}\nforall Self -> Item. trait Next { fn step(&mut it: Self) -> Opt[Item]; }\ninstance Next[Cur -> u32] { fn step(&mut it: Cur) -> Opt[u32] { Opt::None } }\nforall T. fn id(x: T) -> T { x }\nforall 'k. struct Tag! { b: core::cap::Brand['k] }\nfn mint() -> exists 'r. Tag!['r] { let exists 'a. w = core::cap::fresh(); pack 'a. Tag!.{ b: w } }\nfn f() -> u32 { let mut exists 'x. t = mint(); let { b } = t; 0u32 }\n",
     '\nforall T. exposed enum Opt { Some(T), None }\nforall T, E. exposed enum Res { Ok(T), Err(E) }\nexposed struct Cur { pos: u32 }\nimpl Cur {\n    fn bump(&mut self, by: u32) -> u32 { by }\n    fn get(self) -> u32 { 0u32 }\n}\nforall Self -> Item. trait Next { fn step(&mut it: Self) -> Opt[Item]; }\ninstance Next[Cur -> u32] { fn step(&mut it: Cur) -> Opt[u32] { Opt::None } }\nforall T. fn id(x: T) -> T { x }\nfn f(o: core::option::Option[(u32, bool)]) -> core::option::Option[u32] { let (n, b) = o?; core::option::Option::Some.(n) }\nfn g(r: core::option::Result[u32, u32]) -> core::option::Result[bool, u32] { let n = r?; core::option::Result::Ok.(n == 0) }\n',
-    '\nforall Self -> Item. trait P {}\nforall Item. instance P[u32 -> Item] {}\n',
     'exposed struct Token! { n: u32 }\nfn take(t: Token!) -> u32 { let { n } = t; n }\nfn f(t: Token!, c: bool) -> u32 {\n            if c { let n = take(t); } else { }; 0u32\n        } fn main() -> i32 { 0i32 }',
     'exposed struct Token! { n: u32 }\nfn take(t: Token!) -> u32 { let { n } = t; n }\nfn peek(&mut t: Token!) -> u32 { t.n }\n            fn main() -> i32 {\n                let mut t = Token!.{ n: 7u32 }; let n = take(t); (peek(&mut t) as i32)\n            }',
     'exposed struct Token! { n: u32 }\nfn take(t: Token!) -> u32 { let { n } = t; n }\nfn identity(t: Token!) -> Token! { t }\n            fn main() -> i32 { (take(identity(Token!.{ n: 7u32 })) as i32) }',
@@ -358,6 +360,18 @@ INFER_ERRORS = (
      "exists binder 'a shadows a brand in scope"),
     ('forall T. trait Show { fn show(x: T) -> u32; }\nforall T where Show[(T, T)]. instance Show[T] { fn show(x: T) -> u32 { 0u32 } }\n', 'recursive instance premise Show -> Show:'),
     ('trait Show { fn show(x: Self) -> u32; }\ninstance Show[u32] { fn show(x: u32) -> u32 { 0u32 } }\ninstance Show[u32] { fn show(x: u32) -> u32 { 1u32 } }\n', 'overlapping instances of Show: (u32) and (u32)'),
+    ('\nforall Self -> Item. trait P {}\nforall Item. instance P[u32 -> Item] {}\n',
+     '3:14: instance of P: output parameter Item does not follow from its inputs or premises'),
+    # A trait's outputs follow from its inputs: instances overlap on their inputs alone, an output must follow
+    # from the inputs or the premises, and an instance sits with its trait or the type of its first argument.
+    ('forall T -> O. trait Conv { fn conv(x: T) -> O; }\ninstance Conv[u32 -> u8] { fn conv(x: u32) -> u8 { 8u8 } }\n'
+     'instance Conv[u32 -> u64] { fn conv(x: u32) -> u64 { 64u64 } }\n',
+     '3:1: overlapping instances of Conv: (u32, u64) and (u32, u8)'),
+    ('forall T -> O. trait Conv { fn conv(x: T) -> O; }\nforall O. instance Conv[u32 -> O] { fn conv(x: u32) -> O { std::process::trap() } }\n',
+     '2:11: instance of Conv: output parameter O does not follow from its inputs or premises'),
+    ("forall 'k, 'p, 'a, 'b. instance std::dispose::Discharge[std::cap::Split!['k, 'p, 'a, 'b] -> u32, std::cap::Tag!['k, 'p]] {\n"
+     "    fn discharge(r: std::cap::Split!['k, 'p, 'a, 'b], owed: u32) -> std::cap::Tag!['k, 'p] { std::process::trap() }\n}\n",
+     '1:24: an instance of Discharge belongs in the package that declares Discharge or Split!'),
     ('trait Show { fn show(x: Self) -> u32; }\nfn f() -> u32 { let s = Show; 0u32 }\n', 'is not a value'),
     ("fn f() -> u32 { let g = |x| { let exists 'a. y = x; 0u32 }; 0u32 }\n", 'the type here is not known yet'),
     ('exposed struct P { x: u32 }\nfn f() -> u32 { let p = P.{ x: 1u32, y: 2u32 }; 0u32 }\n', 'is unknown or given twice'),

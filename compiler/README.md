@@ -1293,6 +1293,15 @@ These are the places where Kursal differs from what one might expect.
   with the type's own. Another package writes a function, or a trait and its instance. A blanket
   impl, `forall M where Tr[M]. impl M`, is no inherent impl: its methods are found through its
   bounding traits, as every writer's `put` and `write` are found where `Write` is imported.
+- **Instances.** A trait's inputs choose its instance, and its outputs (`forall T -> O.`) follow from
+  them, so two instances overlap when their inputs do, whatever their outputs (`overlapping
+  instances of Conv: (u32, u64) and (u32, u8)`), and each parameter an output names is in an input or
+  an output of a premise whose inputs are, to a fixpoint (`instance of Conv: output parameter O does
+  not follow from its inputs or premises`). An instance is in the package that declares its trait or
+  the type its first argument names (`an instance of Discharge belongs in the package that declares
+  Discharge or Split!`), so packages that each check never hold overlapping instances together, and
+  no package adds an instance that makes another's resolution ambiguous. KURS names every argument
+  at each use and compares full heads.
 - **F-strings.** `{x}` formats `x` by `Format::format`, which is lent the value; `{x}` of a Copy
   value lends a copy, and a linear `x` is written `{&x}`, which lends its place (`{x} in an f-string drops a linear value; lend
   it with {&x}`). An `x` of type `Str['static]` is written as the text around it is, by

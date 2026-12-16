@@ -6,6 +6,11 @@
 // Each side gets fresh metavariables so coincident parameter names never identify the two
 // instances' scopes. Every quantified parameter needs a binder-free occurrence in its full head.
 //
+// A trait's outputs (`forall T -> O.`) are chosen by its inputs: resolution matches inputs alone, so
+// for source (`inputs` given) two instances overlap when their inputs do, whatever their outputs,
+// and an instance's outputs must follow from its inputs (`check_coverage`). KURS names every
+// argument at each use and compares full heads.
+//
 // Surface inference checks its instances here as KURS does; with `in_surface` set, a message
 // writes types and brands as a message about source does (`types::ops::Surface`), not as KURS
 // does.
@@ -24,6 +29,7 @@ use package::kurs::core::{Kind, Meta, MetaKind, Param, Premise, Type};
 use package::kurs::core as C;
 use package::syntax::ast::Pos;
 use package::types::ops::{Fresh, Surface, extractable_inputs, file_of, kurs_error_in, map_children, show, subst, surface};
+use std::collections::arena_map::ArenaSet;
 use package::types::unify::{instantiate, prune, unify};
 use std::option::Option;
 
@@ -76,6 +82,51 @@ fn check_instance_range(&mut cx: Domain!['k], head: Premise['k], params: ArenaVe
     }
 }
 
+// Every parameter in an output of `head` follows from its inputs: it is in an input, or in an output
+// of a premise whose own inputs follow (the liberal coverage condition). An error is in `file`.
+forall 'k.
+fn check_coverage(&mut cx: Domain!['k], head: Premise['k], params: ArenaVec[Param['k], 'k], premises: ArenaVec[Premise['k], 'k], inputs: ArenaMap[Str['k], usize, 'k], file: Str['k], pos: Pos) {
+    let count = inputs.get_or(&cx, head.trait_name, head.args.len(&cx));
+    let known = extractable_inputs(&mut cx, head.args, count);
+    let mut grown = true;
+    while grown {
+        grown = false;
+        let mut p = 0usize;
+        while p < premises.len(&cx) {
+            let req = premises.at(&cx, p);
+            let n = inputs.get_or(&cx, req.trait_name, req.args.len(&cx));
+            let ins = extractable_inputs(&mut cx, req.args, n);
+            if ins.all(&cx, |&cx, x: Str['k]| known.contains(&cx, x)) {
+                let all = extractable_inputs(&mut cx, req.args, req.args.len(&cx));
+                let names = all.keys(&mut cx);
+                let mut i = 0usize;
+                while i < names.len(&cx) {
+                    if known.insert(&mut cx, names.at(&cx, i)) {
+                        grown = true;
+                    }
+                    i = i + 1usize;
+                }
+            }
+            p = p + 1usize;
+        }
+    }
+    let outputs = extractable_inputs(&mut cx, head.args, head.args.len(&cx));
+    let mut j = 0usize;
+    while j < params.len(&cx) {
+        let param = params.at(&cx, j);
+        if !known.contains(&cx, param.name) && outputs.contains(&cx, param.name) {
+            let name = if !C::same_kind(param.kind, Kind::Brand) {
+                param.name
+            } else {
+                Buffer!::new().put("'").write(&cx, param.name).save(&mut cx)
+            };
+            let trait_name = surface(&mut cx, ArenaVec::new(&mut cx), ArenaVec::one(&mut cx, head.trait_name), ArenaMap::new(&mut cx)).name(&cx, head.trait_name);
+            kurs_error_in(&cx, f"instance of {trait_name}: output parameter {name} does not follow from its inputs or premises".write(&cx, Buffer!::new()), file, pos);
+        }
+        j = j + 1usize;
+    }
+}
+
 forall 'k.
 fn show_args(&mut cx: Domain!['k], args: ArenaVec[Type['k], 'k], spelling: Option[Surface['k]]) -> Str['k] {
     let mut out = Buffer!::new();
@@ -104,9 +155,10 @@ fn wildcards(&mut cx: Domain!['k], args: ArenaVec[Type['k], 'k], sub: ArenaMap[S
     out
 }
 
-// `files` names the file of each header, when it has one.
+// `files` names the file of each header, when it has one; `inputs` the number of inputs of each
+// trait that has outputs.
 forall 'k.
-fn check_coherence(&mut cx: Domain!['k], headers: ArenaVec[(Premise['k], ArenaVec[Param['k], 'k], Pos), 'k], counter: Fresh['k], files: ArenaVec[Str['k], 'k], in_surface: bool) {
+fn check_coherence(&mut cx: Domain!['k], headers: ArenaVec[(Premise['k], ArenaVec[Param['k], 'k], Pos), 'k], counter: Fresh['k], files: ArenaVec[Str['k], 'k], in_surface: bool, inputs: ArenaMap[Str['k], usize, 'k]) {
     let seen: ArenaMap[Str['k], ArenaVec[(Premise['k], ArenaVec[Param['k], 'k]), 'k], 'k] = ArenaMap::new(&mut cx);
     let mut h = 0usize;
     while h < headers.len(&cx) {
@@ -120,8 +172,9 @@ fn check_coherence(&mut cx: Domain!['k], headers: ArenaVec[(Premise['k], ArenaVe
             // so its substitutions must not reach another pair.
             let left = instantiate(&mut cx, params);
             let right = instantiate(&mut cx, earlier_params);
-            let xs = wildcards(&mut cx, head.args, left, counter);
-            let ys = wildcards(&mut cx, earlier.args, right, counter);
+            let count = inputs.get_or(&cx, head.trait_name, head.args.len(&cx));
+            let xs = wildcards(&mut cx, head.args.slice(&mut cx, 0usize, count), left, counter);
+            let ys = wildcards(&mut cx, earlier.args.slice(&mut cx, 0usize, count), right, counter);
             let mut overlapping = xs.len(&cx) == ys.len(&cx);
             let mut i = 0usize;
             while overlapping && i < xs.len(&cx) {
