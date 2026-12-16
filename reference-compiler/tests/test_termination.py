@@ -141,6 +141,70 @@ fn main() {
                                                    r".*\(growing::Wrap! \(growing::Wrap! T\)\)"):
                 emit_c(program, checker, sigs.name(entry), hosted=True, files=resolver.file)
 
+    def lower_source(self, source: str) -> None:
+        """Lower, check and emit `source`, so that monomorphization's termination check runs too."""
+        with tempfile.TemporaryDirectory(prefix="kursal-termination-") as directory:
+            path = Path(directory) / "lent.kur"
+            path.write_text(source)
+            resolver = resolve(path)
+            sigs = signatures(resolver)
+            program = lower(resolver, sigs)
+            checker = check_program(program)
+            entry = resolver.packages[0].entry_decl
+            assert entry is not None
+            emit_c(program, checker, sigs.name(entry), hosted=True, files=resolver.file)
+
+    def test_a_lent_closure_that_lends_more_places_at_each_level_is_rejected(self):
+        # Each level would be a specialization that lends one more place than the last.
+        source = """fn walk(n: u32, &mut f: closure(u32) -> ()) {
+    if n > 0 {
+        let mut c = 0u32;
+        walk(n - 1, &mut |x| { f(x); c = c + 1; });
+    }
+}
+
+fn main() {
+    let mut t = 0u32;
+    walk(3, &mut |x| { t = t + x; });
+}
+"""
+        with self.assertRaisesRegex(KursError, "4:9: lent::walk passes a lent closure that captures one of its own "
+                                               "lent closures to a recursive call"):
+            self.lower_source(source)
+
+    def test_a_trait_method_lent_closure_grows_through_any_instance(self):
+        # Every instance has each specialization of the trait's method, so an instance that lends one more
+        # place to the method than it was lent would need ever more, whichever instance the call reaches.
+        # Passing the closure on unchanged is fine; wrapping it in a closure that lends no more places grows
+        # its Copy captures' type instead, which monomorphization rejects, as for a function.
+        def source(wrapped: str) -> str:
+            return f"""trait Visit {{ fn visit(&mut m: Self, &mut f: closure(u32) -> ()) -> (); }}
+exposed struct Leaf {{ n: u32 }}
+forall T. exposed struct Wrap {{ inner: T, count: u32 }}
+instance Visit[Leaf] {{ fn visit(&mut m: Leaf, &mut f: closure(u32) -> ()) -> () {{ f(m.n); }} }}
+forall T where Visit[T].
+instance Visit[Wrap[T]] {{
+    fn visit(&mut m: Wrap[T], &mut f: closure(u32) -> ()) -> () {{
+        let mut c = 0u32;
+        let k = 2u32;
+        {wrapped}
+        m.count = c;
+    }}
+}}
+
+fn main() {{
+    let mut w = Wrap.{{ inner: Leaf.{{ n: 1u32 }}, count: 0u32 }};
+    let mut t = 0u32;
+    &mut w.visit(&mut |x| {{ t = t + x; }});
+}}
+"""
+        with self.assertRaisesRegex(KursError, "10:14: lent::Visit::visit passes a lent closure that captures one of its own "
+                                               "lent closures to a recursive call"):
+            self.lower_source(source("&mut m.inner.visit(&mut |x| { f(x); c = c + 1; });"))
+        self.lower_source(source("&mut m.inner.visit(&mut f);"))
+        with self.assertRaisesRegex(KursError, r"10:14: recursive specialization lent::Visit::visit#s0m1::\d+ -> "):
+            self.lower_source(source("&mut m.inner.visit(&mut |x| { f(x * k); });"))
+
     def test_foreach_mapper_cannot_hide_a_cycle(self):
         program = Program()
         caller = function("f", ("g",), ())

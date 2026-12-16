@@ -1,0 +1,87 @@
+// A trait method may take a lent closure. Each instance's method is lowered
+// once for each number of places the closures passed to the method lend, as a
+// function's is, whichever instance the call reaches.
+
+forall M.
+trait Update {
+    // Lends the `k`th counter of `m` to `f`; false when there is none.
+    fn update(&mut m: M, k: u32, &mut f: closure(&mut _: u32) -> ()) -> bool;
+    fn size(&m: M) -> u32;
+}
+
+exposed struct Two {
+    a: u32,
+    b: u32,
+}
+
+exposed struct One {
+    a: u32,
+}
+
+instance Update[Two] {
+    fn update(&mut m: Two, k: u32, &mut f: closure(&mut _: u32) -> ()) -> bool {
+        if k == 0 {
+            f(&mut m.a);
+            true
+        } else if k == 1 {
+            f(&mut m.b);
+            true
+        } else {
+            false
+        }
+    }
+
+    fn size(&m: Two) -> u32 {
+        2
+    }
+}
+
+instance Update[One] {
+    fn update(&mut m: One, k: u32, &mut f: closure(&mut _: u32) -> ()) -> bool {
+        if k == 0 {
+            f(&mut m.a);
+            true
+        } else {
+            false
+        }
+    }
+
+    fn size(&m: One) -> u32 {
+        1
+    }
+}
+
+// Generic over the instance: the closure lends `hits`, so the call is to
+// `update#s0m1`, which every instance has.
+forall M where Update[M].
+fn add_all(&mut m: M, by: u32) -> u32 {
+    let mut hits = 0u32;
+    let mut k = 0u32;
+    while k < Update::size(&m) {
+        &mut m.update(k, &mut |&mut v| {
+            v = v + by;
+            hits = hits + 1;
+        });
+        k = k + 1;
+    }
+    hits
+}
+
+// A lent closure parameter lent on to a trait method.
+forall M where Update[M].
+fn first(&mut m: M, &mut f: closure(&mut _: u32) -> ()) -> bool {
+    &mut m.update(0, &mut f)
+}
+
+fn main() -> i32 {
+    let mut two = Two.{ a: 1, b: 2 };
+    let mut one = One.{ a: 10 };
+    let hits = add_all(&mut two, 5) + add_all(&mut one, 1);
+    let mut seen = 0u32;
+    first(&mut two, &mut |&mut v| { seen = v; });
+    // Called by its trait's name, with a closure that lends nothing.
+    let factor = 3u32;
+    Update::update(&mut one, 0, &mut |&mut v| { v = v * factor; });
+    // 6 + 7 + 33 + 3 + 6
+    ((two.a + two.b + one.a + hits + seen) as i32)
+}

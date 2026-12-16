@@ -366,6 +366,58 @@ fn special_parts(&mut cx: Domain!['k], ty: Type['k], j: usize, ns: usize, nm: us
     (params, env_ty, s_tys, m_tys, code_ty)
 }
 
+// The method `name` of the trait `tr`.
+forall 'k.
+fn trait_method(&cx: Domain!['k], tr: C::Trait['k], name: Str['k]) -> Option[C::Method['k]] {
+    let mut i = 0usize;
+    while i < tr.methods.len(&cx) {
+        if tr.methods.at(&cx, i).name.eq(&cx, name) {
+            return Option::Some.(tr.methods.at(&cx, i));
+        }
+        i = i + 1usize;
+    }
+    Option::None
+}
+
+// A trait method as a signature, its own parameters its type parameters, for the functions above.
+forall 'k.
+fn method_sig(&mut cx: Domain!['k], m: C::Method['k]) -> Sig['k] {
+    let pnames: ArenaVec[Str['k], 'k] = ArenaVec::new(&mut cx);
+    let mut i = 0usize;
+    while i < m.ptypes.len(&cx) {
+        pnames.push(&mut cx, append_decimal(&mut cx, Str::from_static(&cx, "p"), i as u64));
+        i = i + 1usize;
+    }
+    Sig.{ name: m.name, decl: Option::None, params: m.params, premises: ArenaVec::new(&mut cx), pnames, ptypes: m.ptypes,
+        places: m.places, ret: m.ret, is_unsafe: m.is_unsafe, home: Option::None, shared: m.shared }
+}
+
+// The key of closures that lend no places, for `n` lent closure parameters.
+forall 'k.
+fn zero_key(&mut cx: Domain!['k], n: usize) -> ArenaVec[(usize, usize), 'k] {
+    let key: ArenaVec[(usize, usize), 'k] = ArenaVec::new(&mut cx);
+    let mut i = 0usize;
+    while i < n {
+        key.push(&mut cx, (0usize, 0usize));
+        i = i + 1usize;
+    }
+    key
+}
+
+// The name of `name`'s specialization to `key`: `each#s0m1`.
+forall 'k.
+fn special_name(&mut cx: Domain!['k], name: Str['k], key: ArenaVec[(usize, usize), 'k]) -> Str['k] {
+    let mut out = Buffer!::new().write(&cx, name).put("#").save(&mut cx);
+    let mut i = 0usize;
+    while i < key.len(&cx) {
+        let (s, m) = key.at(&cx, i);
+        out = numbered(&mut cx, Buffer!::new().write(&cx, out).put("s").save(&mut cx), s, "m");
+        out = append_decimal(&mut cx, out, m as u64);
+        i = i + 1usize;
+    }
+    out
+}
+
 // The signature of the specialization `name` of the function `sig` to lent closures that lend `key`'s
 // places, shared and `&mut` (`FnLower::specialize`): each lent closure parameter is its Copy captures, a
 // value of a type parameter of its own, then one place parameter per place it lends, each of a type
@@ -478,6 +530,12 @@ exposed struct Lowering {
     // the specializations still to lower: each one's name, the function's signature, its key, and the
     // chain of specializations that asked for it, each with how many places it lends
     pending_specials: ArenaVec[(Str['k], Sig['k], ArenaVec[(usize, usize), 'k], ArenaVec[(Str['k], usize), 'k]), 'k],
+    // trait methods' specializations, each lowered for every instance of the trait: each one asked for, as
+    // `trait::name`; each one's trait, method, key and name; and those still to lower, each with the chain
+    // that asked for it
+    method_specials: ArenaSet[Str['k], 'k],
+    method_keys: ArenaVec[(Str['k], Str['k], ArenaVec[(usize, usize), 'k], Str['k]), 'k],
+    pending_methods: ArenaVec[(Str['k], Str['k], ArenaVec[(usize, usize), 'k], ArenaVec[(Str['k], usize), 'k]), 'k],
 }
 
 // `fun` with each package binder of a type it writes that would shadow a brand of `fun` renamed
@@ -675,6 +733,41 @@ impl Lowering['k] {
             };
             i = i + 1usize;
         }
+        // Each body that takes lent closures is lowered, so checked, whoever calls it: at least as closures
+        // that lend no places, which checks it as any other key would, since it sees their places only as
+        // type parameters.
+        let takers = self.lent_takers.values(&mut cx);
+        i = 0usize;
+        while i < takers.len(&cx) {
+            let (sig, _node, _home) = takers.at(&cx, i);
+            let key = zero_key(&mut cx, lent_params(&mut cx, sig).len(&cx));
+            let name = special_name(&mut cx, sig.name, key);
+            if self.specials.insert(&mut cx, name) {
+                self.pending_specials.push(&mut cx, (name, sig, key, ArenaVec::new(&mut cx)));
+            }
+            i = i + 1usize;
+        }
+        let declared = self.sigs.traits.values(&mut cx);
+        i = 0usize;
+        while i < declared.len(&cx) {
+            let tr = declared.at(&cx, i);
+            let mut k = 0usize;
+            while k < tr.methods.len(&cx) {
+                let m = tr.methods.at(&cx, k);
+                let n = lent_params(&mut cx, method_sig(&mut cx, m)).len(&cx);
+                if n > 0usize {
+                    let key = zero_key(&mut cx, n);
+                    let name = special_name(&mut cx, m.name, key);
+                    let entry = Buffer!::new().write(&cx, tr.name).put("::").write(&cx, name).save(&mut cx);
+                    if self.method_specials.insert(&mut cx, entry) {
+                        self.method_keys.push(&mut cx, (tr.name, m.name, key, name));
+                        self.pending_methods.push(&mut cx, (tr.name, m.name, key, ArenaVec::new(&mut cx)));
+                    }
+                }
+                k = k + 1usize;
+            }
+            i = i + 1usize;
+        }
         i = 0usize;
         while i < sigs.len(&cx) {
             let sig = sigs.at(&cx, i);
@@ -698,14 +791,22 @@ impl Lowering['k] {
             };
             i = i + 1usize;
         }
+        // Each instance's methods, in `self.sigs.instances`' order, for the trait methods' specializations.
+        let lowered_methods: ArenaVec[ArenaVec[Fun['k], 'k], 'k] = ArenaVec::new(&mut cx);
         i = 0usize;
         while i < self.sigs.instances.len(&cx) {
             let (inst, item, home) = self.sigs.instances.at(&cx, i);
             let methods: ArenaVec[Fun['k], 'k] = ArenaVec::new(&mut cx);
+            lowered_methods.push(&mut cx, methods);
             let mut k = 0usize;
             while k < inst.methods.len(&cx) && k < item.methods.len(&cx) {
                 let sig = inst.methods.at(&cx, k);
                 let node = item.methods.at(&cx, k);
+                if !lent_params(&mut cx, sig).is_empty(&cx) {
+                    // lowered only as specializations, below
+                    k = k + 1usize;
+                    continue;
+                }
                 self.r.locate(&mut cx, home, node.pos);
                 let fun = FnLower::new(&mut cx, lowering, sig, Mode::Plain.(node), node.name, node.pos).run(&mut cx);
                 self.r.unlocate(&mut cx);
@@ -721,8 +822,42 @@ impl Lowering['k] {
             };
             i = i + 1usize;
         }
-        // The specializations of functions that take lent closures, each lowered once something asks for it.
-        while !self.pending_specials.is_empty(&cx) {
+        // The specializations of functions and trait methods that take lent closures, each lowered once
+        // something asks for it; a trait method's, for every instance of its trait.
+        while !self.pending_specials.is_empty(&cx) || !self.pending_methods.is_empty(&cx) {
+            match self.pending_methods.pop(&mut cx) {
+                Some(pending) => {
+                    let (trait_name, method, key, chain) = pending;
+                    let name = special_name(&mut cx, method, key);
+                    let qualified = Buffer!::new().write(&cx, trait_name).put("::").write(&cx, method).save(&mut cx);
+                    let mut n = 0usize;
+                    while n < self.sigs.instances.len(&cx) {
+                        let (inst, item, home) = self.sigs.instances.at(&cx, n);
+                        if inst.trait_name.eq(&cx, trait_name) {
+                            let mut k = 0usize;
+                            while k < inst.methods.len(&cx) && k < item.methods.len(&cx) {
+                                let node = item.methods.at(&cx, k);
+                                if node.name.eq(&cx, method) {
+                                    let sig = inst.methods.at(&cx, k);
+                                    self.r.locate(&mut cx, home, node.pos);
+                                    let inner = FnLower::new(&mut cx, lowering, special_sig(&mut cx, sig, key, name), Mode::Special.(node, sig, key), name, node.pos);
+                                    inner.chain.append(&mut cx, chain);
+                                    inner.chain.push(&mut cx, (qualified, key_total(&cx, key)));
+                                    let fun = inner.run(&mut cx);
+                                    self.r.unlocate(&mut cx);
+                                    let { params, premises: _q, ..rest } = fun;
+                                    lowered_methods.at(&cx, n).push(&mut cx, Fun.{ params: params.skip(&mut cx, inst.params.len(&cx)),
+                                        premises: sig.premises.skip(&mut cx, inst.premises.len(&cx)), ..rest });
+                                }
+                                k = k + 1usize;
+                            }
+                        }
+                        n = n + 1usize;
+                    }
+                    continue;
+                },
+                None => (),
+            };
             match self.pending_specials.pop(&mut cx) {
                 Some(pending) => {
                     let (name, sig, key, chain) = pending;
@@ -770,6 +905,42 @@ impl Lowering['k] {
             }
             i = i + 1usize;
         }
+        // A trait's methods that take lent closures are its specializations.
+        let traits: ArenaMap[Str['k], C::Trait['k], 'k] = ArenaMap::new(&mut cx);
+        let declared = self.sigs.traits.values(&mut cx);
+        i = 0usize;
+        while i < declared.len(&cx) {
+            let tr = declared.at(&cx, i);
+            let kept: ArenaVec[C::Method['k], 'k] = ArenaVec::new(&mut cx);
+            let mut k = 0usize;
+            while k < tr.methods.len(&cx) {
+                let m = tr.methods.at(&cx, k);
+                if lent_params(&mut cx, method_sig(&mut cx, m)).is_empty(&cx) {
+                    kept.push(&mut cx, m);
+                }
+                k = k + 1usize;
+            }
+            k = 0usize;
+            while k < self.method_keys.len(&cx) {
+                let (trait_name, method, key, name) = self.method_keys.at(&cx, k);
+                if trait_name.eq(&cx, tr.name) {
+                    match trait_method(&cx, tr, method) {
+                        Some(m) => {
+                            let spec = special_sig(&mut cx, method_sig(&mut cx, m), key, name);
+                            kept.push(&mut cx, C::Method.{ name, ret: m.ret, ptypes: spec.ptypes, is_unsafe: m.is_unsafe, places: spec.places,
+                                shared: spec.shared, params: spec.params });
+                        },
+                        None => (),
+                    };
+                }
+                k = k + 1usize;
+            }
+            let { name, params, methods: _m, home, param_kinds } = tr;
+            traits.insert(&mut cx, name, C::Trait.{ name, params, methods: kept, home, param_kinds });
+            i = i + 1usize;
+        }
+        let { traits: _t, ..parts } = program;
+        let program = Program.{ traits, ..parts };
         let flow = PlaceFlow::new(&mut cx, program, self.r, self.counter);
         // functions' formation errors are located in their files
         flow.checker.formation.reporter.set(&mut cx, Option::Some.(self.r));
@@ -3032,15 +3203,22 @@ impl FnLower['k] {
             i = i + 1usize;
         }
         let (special, special_targs, expanded) = self.expand_lent(&mut cx, call, operands, c.pos);
-        let (args, tys) = match special {
-            Some(name) => (ArenaVec::one(&mut cx, name), special_targs),
-            None => (target.clone(&mut cx), targs),
-        };
-        args.append(&mut cx, expanded);
         let is_trait = match call {
             Trait(_t) => true,
             _ => false,
         };
+        let (args, tys) = match special {
+            // a trait method's specialization is a method of the same trait
+            Some(name) => if is_trait {
+                let both = ArenaVec::one(&mut cx, target.at(&cx, 0usize));
+                both.push(&mut cx, name);
+                (both, special_targs)
+            } else {
+                (ArenaVec::one(&mut cx, name), special_targs)
+            },
+            None => (target.clone(&mut cx), targs),
+        };
+        args.append(&mut cx, expanded);
         let result = self.emit(&mut cx, Op::new(&mut cx, if is_trait { "trait_call" } else { "call" }, rty, args).with_tys(self.substitute_all(&mut cx, tys))
             .from_node(c.id, c.pos).discharge(raw_lend));
         match rty {
@@ -3165,8 +3343,9 @@ impl FnLower['k] {
         }
     }
 
-    // A call's operands with each lent closure's marker replaced by its parts; for a call of a function
-    // that takes lent closures, the specialization it calls (`specialize`) and its type arguments.
+    // A call's operands with each lent closure's marker replaced by its parts; for a call of a function or
+    // a trait method that takes lent closures, the specialization it calls (`specialize`,
+    // `specialize_method`) and its type arguments.
     fn expand_lent(self, &mut cx: Domain!['k], call: Callee['k], operands: ArenaVec[Str['k], 'k], pos: Pos)
             -> (Option[Str['k]], ArenaVec[Type['k], 'k], ArenaVec[Str['k], 'k]) {
         let mut any = false;
@@ -3178,11 +3357,16 @@ impl FnLower['k] {
         if !any {
             return (Option::None, ArenaVec::new(&mut cx), operands);
         }
-        let f = match call {
-            Fn(f) => f,
+        // The callee's signature, a trait method's as `method_sig` makes it.
+        let taker = match call {
+            Fn(f) => f.sig,
+            Trait(t) => match trait_method(&cx, self.lowering.copy(&cx).sigs.traits.at(&cx, t.trait_name), t.method) {
+                Some(m) => method_sig(&mut cx, m),
+                None => self.fails(&cx, "internal error: a call of a method its trait lacks", pos),
+            },
             _ => self.fails(&cx, "internal error: a lent closure passed to a callee that takes none", pos),
         };
-        if lent_params(&mut cx, f.sig).is_empty(&cx) {
+        if lent_params(&mut cx, taker).is_empty(&cx) {
             self.fails(&cx, "internal error: a lent closure passed to a callee that takes none", pos);
         }
         let args: ArenaVec[Str['k], 'k] = ArenaVec::new(&mut cx);
@@ -3217,17 +3401,34 @@ impl FnLower['k] {
             key.push(&mut cx, (lents.at(&cx, i).shared.len(&cx), lents.at(&cx, i).mutable.len(&cx)));
             i = i + 1usize;
         }
-        let name = self.specialize(&mut cx, f.sig, key, pos);
-        let envs = special_envs(&mut cx, f.sig);
+        let envs = special_envs(&mut cx, taker);
         let targs: ArenaVec[Type['k], 'k] = ArenaVec::new(&mut cx);
-        i = 0usize;
-        while i < f.sig.params.len(&cx) {
-            let param = f.sig.params.at(&cx, i).name;
-            if !envs.contains(&cx, param) {
-                targs.push(&mut cx, f.sub.at(&cx, param));
-            }
-            i = i + 1usize;
-        }
+        let name = match call {
+            Fn(f) => {
+                i = 0usize;
+                while i < f.sig.params.len(&cx) {
+                    let param = f.sig.params.at(&cx, i).name;
+                    if !envs.contains(&cx, param) {
+                        targs.push(&mut cx, f.sub.at(&cx, param));
+                    }
+                    i = i + 1usize;
+                }
+                self.specialize(&mut cx, f.sig, key, pos)
+            },
+            Trait(t) => {
+                // The trait's arguments, then the method's own parameters but its lent closures' environments.
+                let n = t.targs.len(&cx) - taker.params.len(&cx);
+                i = 0usize;
+                while i < t.targs.len(&cx) {
+                    if i < n || !envs.contains(&cx, taker.params.at(&cx, i - n).name) {
+                        targs.push(&mut cx, t.targs.at(&cx, i));
+                    }
+                    i = i + 1usize;
+                }
+                self.specialize_method(&mut cx, t.trait_name, t.method, key, pos)
+            },
+            _ => self.fails(&cx, "internal error: a lent closure passed to a callee that takes none", pos),
+        };
         i = 0usize;
         while i < lents.len(&cx) {
             let parts = lents.at(&cx, i);
@@ -3248,25 +3449,41 @@ impl FnLower['k] {
         if !lowering.lent_takers.contains(&cx, sig.name) {
             self.fail(&cx, Buffer!::new().put("internal error: ").write(&cx, sig.name).put(" takes no lent closure"), pos);
         }
+        self.bounded(&cx, sig.name, key, pos);
+        let name = special_name(&mut cx, sig.name, key);
+        if lowering.specials.insert(&mut cx, name) {
+            lowering.pending_specials.push(&mut cx, (name, sig, key, self.chain.clone(&mut cx)));
+        }
+        name
+    }
+
+    // A specialization of `name` asked for while lowering one of the same that lends fewer places could
+    // lead to ever more, and is rejected.
+    fn bounded(self, &cx: Domain!['k], name: Str['k], key: ArenaVec[(usize, usize), 'k], pos: Pos) {
         let total = key_total(&cx, key);
         let mut i = 0usize;
         while i < self.chain.len(&cx) {
-            let (name, earlier) = self.chain.at(&cx, i);
-            if name.eq(&cx, sig.name) && total > earlier {
-                self.fail(&cx, Buffer!::new().write(&cx, sig.name).put(" passes a lent closure that captures one of its own lent closures to a recursive call, so every level would lend more places; pass the closure on unchanged"), pos);
+            let (earlier_name, earlier) = self.chain.at(&cx, i);
+            if earlier_name.eq(&cx, name) && total > earlier {
+                self.fail(&cx, Buffer!::new().write(&cx, name).put(" passes a lent closure that captures one of its own lent closures to a recursive call, so every level would lend more places; pass the closure on unchanged"), pos);
             }
             i = i + 1usize;
         }
-        let mut name = Buffer!::new().write(&cx, sig.name).put("#").save(&mut cx);
-        i = 0usize;
-        while i < key.len(&cx) {
-            let (s, m) = key.at(&cx, i);
-            name = numbered(&mut cx, Buffer!::new().write(&cx, name).put("s").save(&mut cx), s, "m");
-            name = append_decimal(&mut cx, name, m as u64);
-            i = i + 1usize;
-        }
-        if lowering.specials.insert(&mut cx, name) {
-            lowering.pending_specials.push(&mut cx, (name, sig, key, self.chain.clone(&mut cx)));
+    }
+
+    // The specialization of the method `method` of the trait `trait_name` to lent closures that lend `key`'s
+    // places. The key comes from the call, never from the instance, so each instance of the trait gets the
+    // specialization; a recursive call through any of them that lends more places is rejected as for a
+    // function (`specialize`).
+    fn specialize_method(self, &mut cx: Domain!['k], trait_name: Str['k], method: Str['k], key: ArenaVec[(usize, usize), 'k], pos: Pos) -> Str['k] {
+        let lowering = self.lowering.copy(&cx);
+        let qualified = Buffer!::new().write(&cx, trait_name).put("::").write(&cx, method).save(&mut cx);
+        self.bounded(&cx, qualified, key, pos);
+        let name = special_name(&mut cx, method, key);
+        let entry = Buffer!::new().write(&cx, trait_name).put("::").write(&cx, name).save(&mut cx);
+        if lowering.method_specials.insert(&mut cx, entry) {
+            lowering.method_keys.push(&mut cx, (trait_name, method, key, name));
+            lowering.pending_methods.push(&mut cx, (trait_name, method, key, self.chain.clone(&mut cx)));
         }
         name
     }
@@ -4529,7 +4746,8 @@ fn lower_inferred(&mut cx: Domain!['k], r: Resolver['k], sigs: Signatures['k], r
     let program = Program.{ types: sigs.types, funs: ArenaMap::new(&mut cx), externs: ArenaMap::new(&mut cx), datas: ArenaMap::new(&mut cx), consts: ArenaMap::new(&mut cx), traits: sigs.traits, instances: ArenaMap::new(&mut cx) };
     let lowering = Lowering.{ r, sigs, results, program, types: Types::new(&mut cx, program, counter), counter, datas: ArenaMap::new(&mut cx),
         closures: ref_in(&mut cx, 0u64), value_types: ArenaMap::new(&mut cx), sites: ArenaMap::new(&mut cx),
-        lent_takers: ArenaMap::new(&mut cx), specials: ArenaSet::new(&mut cx), pending_specials: ArenaVec::new(&mut cx) };
+        lent_takers: ArenaMap::new(&mut cx), specials: ArenaSet::new(&mut cx), pending_specials: ArenaVec::new(&mut cx),
+        method_specials: ArenaSet::new(&mut cx), method_keys: ArenaVec::new(&mut cx), pending_methods: ArenaVec::new(&mut cx) };
     lowering.run(&mut cx)
 }
 

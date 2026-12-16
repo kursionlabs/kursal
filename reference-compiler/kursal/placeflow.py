@@ -32,9 +32,10 @@ def place_name(path: str) -> str:
 
 
 def function_name(name: str) -> str:
-    """How a message names the function `name`: a closure or foreach body lifted out of a function by that
-    function's name."""
-    return name[:min((name.index(mark) for mark in ("#closure", "#foreach") if mark in name), default=len(name))]
+    """How a message names the function `name`: a closure or foreach body lifted out of a function, or a
+    specialization of one to its lent closures (`f#s0m1`), by that function's name. Only the compiler writes
+    `#` in a name."""
+    return name.split("#", 1)[0]
 
 
 class PlaceFlow(Checker):

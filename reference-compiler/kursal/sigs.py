@@ -798,8 +798,6 @@ class Signatures:
                 fail(f"method {m.name} is declared twice", m.pos)
             self.own_forall(m, params)
             sig = self.signature(m, outer_scope=scope, name=m.name)
-            if any(C.lent_code(t) is not None for k, t in enumerate(sig.ptypes) if k in sig.places):
-                fail(f"trait method {m.name} takes a lent closure; only a function or a method of an impl does", m.pos)
             methods.append(C.Method(m.name, sig.ret, sig.ptypes, sig.unsafe, sig.places, sig.shared, sig.params))
         return C.Trait(self.name(decl), tuple(p.name for p in params), tuple(methods), decl.module,
                        tuple(p.kind for p in params))
