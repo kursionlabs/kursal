@@ -9,7 +9,8 @@ Each resolved node gets a `ref` attribute:
   ("param", name)             a type parameter in scope
   ("local", name)             a local value
   ("prim", name)              a primitive type
-  ("builtin", name)           a name the compiler gives meaning: `Copy`, `Exposed`, `Sized`, `Never`, and what
+  ("builtin", name)           a name the compiler gives meaning: `Copy`, `Exposed`, `Sized`, `Atomic`,
+                              `AtomicInteger`, `Never`, and what
                               `builtin::name` names in package core (`Brand`, `fresh`, ...)
 """
 
@@ -29,7 +30,7 @@ from .core import BIT_COUNTS, FLOAT_OPS, ModuleId
 PRIMS = {"i8", "i16", "i32", "i64", "isize", "u8", "u16", "u32", "u64", "usize", "f32", "f64", "bool"}
 # Always in scope, like the primitives: the type `Never` and the traits.
 NEVER = "Never"
-BUILTIN_TRAITS = {"Copy", "Exposed", "Sized"}
+BUILTIN_TRAITS = {"Copy", "Exposed", "Sized", "Atomic", "AtomicInteger"}
 # What `builtin::name` names. Only package `core` writes such a path, and it exports each builtin from
 # the module it belongs to (`export builtin::NonNull;` in core::ptr); everyone else imports it from there.
 BUILTIN_TYPES = {"Brand", "NonNull", "Obligation", "Ownership"}

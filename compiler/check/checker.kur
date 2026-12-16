@@ -121,7 +121,7 @@ fn nowhere(&mut cx: Domain!['k]) -> ModuleId['k] {
 // Compiler-reserved trait names: no user trait or instance.
 forall 'k.
 fn sealed(&cx: Domain!['k], name: Str['k]) -> bool {
-    name.is(&cx, "Copy") || name.is(&cx, "Exposed") || name.is(&cx, "Sized")
+    name.is(&cx, "Copy") || name.is(&cx, "Exposed") || name.is(&cx, "Sized") || name.is(&cx, "Atomic") || name.is(&cx, "AtomicInteger")
 }
 
 forall 'k.
@@ -1703,6 +1703,9 @@ impl Checker['k] {
         if trait_name.is(&cx, "Sized") {
             return args.len(&cx) == 1usize && self.types.sized_available(&mut cx, args.at(&cx, 0usize), self.premises.copy(&cx));
         }
+        if trait_name.is(&cx, "Atomic") || trait_name.is(&cx, "AtomicInteger") {
+            return args.len(&cx) == 1usize && self.types.atomic_available(&mut cx, trait_name, args.at(&cx, 0usize), self.premises.copy(&cx));
+        }
         let premises = self.premises.copy(&cx);
         let mut i = 0usize;
         while i < premises.len(&cx) {
@@ -2641,13 +2644,8 @@ impl Checker['k] {
             Ptr(inner) => inner.copy(&cx),
             _ => self.fail(&cx, "atomic_operation_non_pointer"),
         };
-        let integer = is_integer_type(&cx, inner);
-        let pointer = match inner {
-            Ptr(_x) => true,
-            _ => false,
-        };
-        let transfer = C::same(&cx, inner, C::bool_type(&cx)) || pointer;
-        if kind.starts_with(&cx, Str::from_static(&cx, "fetch_")) && !integer || !(integer || transfer) {
+        let needed = if kind.starts_with(&cx, Str::from_static(&cx, "fetch_")) { "AtomicInteger" } else { "Atomic" };
+        if !self.types.atomic_available(&mut cx, Str::from_static(&cx, needed), inner, self.premises.copy(&cx)) {
             self.fail(&cx, "atomic_pointee_type");
         }
         let mut i = 1usize;

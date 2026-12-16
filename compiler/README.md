@@ -946,8 +946,8 @@ These are the places where Kursal differs from what one might expect.
   spelling that exists. When the name came through a `use` that imports the other spelling, the hint
   names that line too (`unknown name Buffer!; the linear type is Buffer!, imported as Buffer at
   src/lib.kur:1:5`), so the fix goes in the `use`.
-- **Builtins are imported.** Only the primitive types, `Never`, `Copy`, `Exposed` and `Sized` are
-  always in scope. What else the compiler provides, `core` exports from the module it belongs to, and
+- **Builtins are imported.** Only the primitive types, `Never`, `Copy`, `Exposed`, `Sized`, `Atomic`
+  and `AtomicInteger` are always in scope. What else the compiler provides, `core` exports from the module it belongs to, and
   code imports it like any other name (see the reference compiler's README, "Builtins"):
   `use std::ptr::NonNull;`, `use std::mem::sizeof;`, `use std::cap::Brand;`.
 - **Declarations.** A function, an impl's method and an instance's method each have a body (`a

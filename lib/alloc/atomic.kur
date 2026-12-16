@@ -1,0 +1,357 @@
+//! Atomic values in a domain, safe to share between threads.
+// alloc::atomic -- `core::atomic`'s orderings and fence, re-exported, and
+// `AtomicRef`: a value in an arena that every access reads or writes
+// atomically, so any token of its domain may change it.
+//
+// The domain's rule (`core::cap`) is that only the root writes, and while a
+// token is split off to another thread no root exists, so no write overlaps
+// a read. An atomic access never races with another atomic access, so an
+// `AtomicRef`'s value is the one exception: any node of the tree loads,
+// stores, swaps and adds to it, and the threads that hold nodes share it.
+// Nothing reaches its memory but those atomic accesses, as no `Ref` to it
+// is ever handed out, and the memory goes only with the arena, whose
+// `dispose` takes the root, so no token is left to reach it.
+//
+// An `AtomicRef` carries only its own value: data written beside it is not
+// published by it, since writing that data needs the root. Data threads take
+// turns writing goes in a `std::sync::Mutex`.
+//
+// Each operation takes its ordering as a value, `ACQUIRE` of type `Acquire`,
+// and only the orderings C11 allows for that operation have an instance:
+// a load takes `RELAXED`, `ACQUIRE` or `SEQ_CST`; a store `RELAXED`,
+// `RELEASE` or `SEQ_CST`; a read-modify-write any of the five; and a
+// compare-exchange a pair whose failure ordering is no stronger than its
+// success ordering and has no release in it.
+
+use package as alloc;
+
+use core::atomic::{Ordering, fence};
+export Ordering;
+export fence;
+use core::cap::{Brand, Read};
+use alloc::arena::Allocate;
+
+/// The `Relaxed` ordering, as a value an `AtomicRef` operation takes:
+/// `RELAXED`.
+exposed struct Relaxed {}
+/// The `Acquire` ordering, as a value: `ACQUIRE`.
+exposed struct Acquire {}
+/// The `Release` ordering, as a value: `RELEASE`.
+exposed struct Release {}
+/// The `AcqRel` ordering, as a value: `ACQ_REL`.
+exposed struct AcqRel {}
+/// The `SeqCst` ordering, as a value: `SEQ_CST`.
+exposed struct SeqCst {}
+
+const RELAXED: Relaxed = Relaxed.{};
+const ACQUIRE: Acquire = Acquire.{};
+const RELEASE: Release = Release.{};
+const ACQ_REL: AcqRel = AcqRel.{};
+const SEQ_CST: SeqCst = SeqCst.{};
+
+/// An ordering an atomic load of a `T` takes: `Relaxed`, `Acquire` or
+/// `SeqCst`.
+forall T, O.
+trait LoadOrder {
+    /// Caller: `p` points to a live `T` that every thread reaches only
+    /// atomically.
+    unsafe fn load(p: *T, order: O) -> T;
+}
+
+forall T where Atomic[T].
+instance LoadOrder[T, Relaxed] {
+    unsafe fn load(p: *T, order: Relaxed) -> T { unsafe p.atomic_load(Ordering::Relaxed) }
+}
+
+forall T where Atomic[T].
+instance LoadOrder[T, Acquire] {
+    unsafe fn load(p: *T, order: Acquire) -> T { unsafe p.atomic_load(Ordering::Acquire) }
+}
+
+forall T where Atomic[T].
+instance LoadOrder[T, SeqCst] {
+    unsafe fn load(p: *T, order: SeqCst) -> T { unsafe p.atomic_load(Ordering::SeqCst) }
+}
+
+/// An ordering an atomic store of a `T` takes: `Relaxed`, `Release` or
+/// `SeqCst`.
+forall T, O.
+trait StoreOrder {
+    /// Caller: as for `LoadOrder::load`.
+    unsafe fn store(p: *T, value: T, order: O);
+}
+
+forall T where Atomic[T].
+instance StoreOrder[T, Relaxed] {
+    unsafe fn store(p: *T, value: T, order: Relaxed) { unsafe p.atomic_store(value, Ordering::Relaxed) }
+}
+
+forall T where Atomic[T].
+instance StoreOrder[T, Release] {
+    unsafe fn store(p: *T, value: T, order: Release) { unsafe p.atomic_store(value, Ordering::Release) }
+}
+
+forall T where Atomic[T].
+instance StoreOrder[T, SeqCst] {
+    unsafe fn store(p: *T, value: T, order: SeqCst) { unsafe p.atomic_store(value, Ordering::SeqCst) }
+}
+
+/// An ordering an atomic swap of a `T` takes: any of the five.
+forall T, O.
+trait SwapOrder {
+    /// Caller: as for `LoadOrder::load`.
+    unsafe fn swap(p: *T, value: T, order: O) -> T;
+}
+
+forall T where Atomic[T].
+instance SwapOrder[T, Relaxed] {
+    unsafe fn swap(p: *T, value: T, order: Relaxed) -> T { unsafe p.atomic_swap(value, Ordering::Relaxed) }
+}
+
+forall T where Atomic[T].
+instance SwapOrder[T, Acquire] {
+    unsafe fn swap(p: *T, value: T, order: Acquire) -> T { unsafe p.atomic_swap(value, Ordering::Acquire) }
+}
+
+forall T where Atomic[T].
+instance SwapOrder[T, Release] {
+    unsafe fn swap(p: *T, value: T, order: Release) -> T { unsafe p.atomic_swap(value, Ordering::Release) }
+}
+
+forall T where Atomic[T].
+instance SwapOrder[T, AcqRel] {
+    unsafe fn swap(p: *T, value: T, order: AcqRel) -> T { unsafe p.atomic_swap(value, Ordering::AcqRel) }
+}
+
+forall T where Atomic[T].
+instance SwapOrder[T, SeqCst] {
+    unsafe fn swap(p: *T, value: T, order: SeqCst) -> T { unsafe p.atomic_swap(value, Ordering::SeqCst) }
+}
+
+/// An ordering the atomic arithmetic on an integer `T` takes: any of the
+/// five.
+forall T, O.
+trait FetchOrder {
+    /// Caller: as for `LoadOrder::load`, for each.
+    unsafe fn fetch_add(p: *T, value: T, order: O) -> T;
+    unsafe fn fetch_sub(p: *T, value: T, order: O) -> T;
+    unsafe fn fetch_and(p: *T, value: T, order: O) -> T;
+    unsafe fn fetch_or(p: *T, value: T, order: O) -> T;
+    unsafe fn fetch_xor(p: *T, value: T, order: O) -> T;
+}
+
+forall T where AtomicInteger[T].
+instance FetchOrder[T, Relaxed] {
+    unsafe fn fetch_add(p: *T, value: T, order: Relaxed) -> T { unsafe p.fetch_add(value, Ordering::Relaxed) }
+    unsafe fn fetch_sub(p: *T, value: T, order: Relaxed) -> T { unsafe p.fetch_sub(value, Ordering::Relaxed) }
+    unsafe fn fetch_and(p: *T, value: T, order: Relaxed) -> T { unsafe p.fetch_and(value, Ordering::Relaxed) }
+    unsafe fn fetch_or(p: *T, value: T, order: Relaxed) -> T { unsafe p.fetch_or(value, Ordering::Relaxed) }
+    unsafe fn fetch_xor(p: *T, value: T, order: Relaxed) -> T { unsafe p.fetch_xor(value, Ordering::Relaxed) }
+}
+
+forall T where AtomicInteger[T].
+instance FetchOrder[T, Acquire] {
+    unsafe fn fetch_add(p: *T, value: T, order: Acquire) -> T { unsafe p.fetch_add(value, Ordering::Acquire) }
+    unsafe fn fetch_sub(p: *T, value: T, order: Acquire) -> T { unsafe p.fetch_sub(value, Ordering::Acquire) }
+    unsafe fn fetch_and(p: *T, value: T, order: Acquire) -> T { unsafe p.fetch_and(value, Ordering::Acquire) }
+    unsafe fn fetch_or(p: *T, value: T, order: Acquire) -> T { unsafe p.fetch_or(value, Ordering::Acquire) }
+    unsafe fn fetch_xor(p: *T, value: T, order: Acquire) -> T { unsafe p.fetch_xor(value, Ordering::Acquire) }
+}
+
+forall T where AtomicInteger[T].
+instance FetchOrder[T, Release] {
+    unsafe fn fetch_add(p: *T, value: T, order: Release) -> T { unsafe p.fetch_add(value, Ordering::Release) }
+    unsafe fn fetch_sub(p: *T, value: T, order: Release) -> T { unsafe p.fetch_sub(value, Ordering::Release) }
+    unsafe fn fetch_and(p: *T, value: T, order: Release) -> T { unsafe p.fetch_and(value, Ordering::Release) }
+    unsafe fn fetch_or(p: *T, value: T, order: Release) -> T { unsafe p.fetch_or(value, Ordering::Release) }
+    unsafe fn fetch_xor(p: *T, value: T, order: Release) -> T { unsafe p.fetch_xor(value, Ordering::Release) }
+}
+
+forall T where AtomicInteger[T].
+instance FetchOrder[T, AcqRel] {
+    unsafe fn fetch_add(p: *T, value: T, order: AcqRel) -> T { unsafe p.fetch_add(value, Ordering::AcqRel) }
+    unsafe fn fetch_sub(p: *T, value: T, order: AcqRel) -> T { unsafe p.fetch_sub(value, Ordering::AcqRel) }
+    unsafe fn fetch_and(p: *T, value: T, order: AcqRel) -> T { unsafe p.fetch_and(value, Ordering::AcqRel) }
+    unsafe fn fetch_or(p: *T, value: T, order: AcqRel) -> T { unsafe p.fetch_or(value, Ordering::AcqRel) }
+    unsafe fn fetch_xor(p: *T, value: T, order: AcqRel) -> T { unsafe p.fetch_xor(value, Ordering::AcqRel) }
+}
+
+forall T where AtomicInteger[T].
+instance FetchOrder[T, SeqCst] {
+    unsafe fn fetch_add(p: *T, value: T, order: SeqCst) -> T { unsafe p.fetch_add(value, Ordering::SeqCst) }
+    unsafe fn fetch_sub(p: *T, value: T, order: SeqCst) -> T { unsafe p.fetch_sub(value, Ordering::SeqCst) }
+    unsafe fn fetch_and(p: *T, value: T, order: SeqCst) -> T { unsafe p.fetch_and(value, Ordering::SeqCst) }
+    unsafe fn fetch_or(p: *T, value: T, order: SeqCst) -> T { unsafe p.fetch_or(value, Ordering::SeqCst) }
+    unsafe fn fetch_xor(p: *T, value: T, order: SeqCst) -> T { unsafe p.fetch_xor(value, Ordering::SeqCst) }
+}
+
+/// The orderings an atomic compare-exchange of a `T` takes: `S` when it
+/// succeeds and `F` when it fails, `F` no stronger than `S` and with no
+/// release in it.
+forall T, S, F.
+trait ExchangeOrder {
+    /// Caller: as for `LoadOrder::load`.
+    unsafe fn compare_exchange(p: *T, current: T, new: T, success: S, failure: F) -> (T, bool);
+}
+
+forall T where Atomic[T].
+instance ExchangeOrder[T, Relaxed, Relaxed] {
+    unsafe fn compare_exchange(p: *T, current: T, new: T, success: Relaxed, failure: Relaxed) -> (T, bool) {
+        unsafe p.compare_exchange(current, new, Ordering::Relaxed, Ordering::Relaxed)
+    }
+}
+
+forall T where Atomic[T].
+instance ExchangeOrder[T, Acquire, Relaxed] {
+    unsafe fn compare_exchange(p: *T, current: T, new: T, success: Acquire, failure: Relaxed) -> (T, bool) {
+        unsafe p.compare_exchange(current, new, Ordering::Acquire, Ordering::Relaxed)
+    }
+}
+
+forall T where Atomic[T].
+instance ExchangeOrder[T, Acquire, Acquire] {
+    unsafe fn compare_exchange(p: *T, current: T, new: T, success: Acquire, failure: Acquire) -> (T, bool) {
+        unsafe p.compare_exchange(current, new, Ordering::Acquire, Ordering::Acquire)
+    }
+}
+
+forall T where Atomic[T].
+instance ExchangeOrder[T, Release, Relaxed] {
+    unsafe fn compare_exchange(p: *T, current: T, new: T, success: Release, failure: Relaxed) -> (T, bool) {
+        unsafe p.compare_exchange(current, new, Ordering::Release, Ordering::Relaxed)
+    }
+}
+
+forall T where Atomic[T].
+instance ExchangeOrder[T, AcqRel, Relaxed] {
+    unsafe fn compare_exchange(p: *T, current: T, new: T, success: AcqRel, failure: Relaxed) -> (T, bool) {
+        unsafe p.compare_exchange(current, new, Ordering::AcqRel, Ordering::Relaxed)
+    }
+}
+
+forall T where Atomic[T].
+instance ExchangeOrder[T, AcqRel, Acquire] {
+    unsafe fn compare_exchange(p: *T, current: T, new: T, success: AcqRel, failure: Acquire) -> (T, bool) {
+        unsafe p.compare_exchange(current, new, Ordering::AcqRel, Ordering::Acquire)
+    }
+}
+
+forall T where Atomic[T].
+instance ExchangeOrder[T, SeqCst, Relaxed] {
+    unsafe fn compare_exchange(p: *T, current: T, new: T, success: SeqCst, failure: Relaxed) -> (T, bool) {
+        unsafe p.compare_exchange(current, new, Ordering::SeqCst, Ordering::Relaxed)
+    }
+}
+
+forall T where Atomic[T].
+instance ExchangeOrder[T, SeqCst, Acquire] {
+    unsafe fn compare_exchange(p: *T, current: T, new: T, success: SeqCst, failure: Acquire) -> (T, bool) {
+        unsafe p.compare_exchange(current, new, Ordering::SeqCst, Ordering::Acquire)
+    }
+}
+
+forall T where Atomic[T].
+instance ExchangeOrder[T, SeqCst, SeqCst] {
+    unsafe fn compare_exchange(p: *T, current: T, new: T, success: SeqCst, failure: SeqCst) -> (T, bool) {
+        unsafe p.compare_exchange(current, new, Ordering::SeqCst, Ordering::SeqCst)
+    }
+}
+
+/// A `T` in domain `'k`'s arena that every access reaches atomically, so
+/// any token of `'k` may load or change it. `Copy`: the threads holding
+/// nodes of `'k` each take a copy. Not `exposed`: only `new` makes one, so
+/// `at` is always memory nothing else reaches.
+forall T, 'k.
+struct AtomicRef {
+    at: *T,
+    marker: Brand['k],
+}
+
+impl AtomicRef {
+    /// `value`, put in the context's arena, where only atomic accesses
+    /// reach it.
+    forall T, 'k, C, R where Atomic[T], Copy[T], Sized[T], Allocate[C -> 'k, R].
+    fn new(&mut cx: C, value: T) -> AtomicRef[T, 'k] {
+        let mut (tag, arena, rest) = Allocate[C -> 'k, R]::open(cx);
+        let marker = &arena.marker();
+        let r = &mut arena.alloc(&mut tag, value);
+        cx = Allocate[C -> 'k, R]::close(tag, arena, rest);
+        AtomicRef.{ at: unsafe (r.address() as *T), marker }
+    }
+}
+
+// Each operation runs inside `Read::read`, the only place the token is
+// known to be lent (`core::cap::Read`). The obligation of every unsafe call
+// below is `at`'s: memory of the arena of `'k`, live while a token of `'k`
+// is, which every thread reaches only through these atomic accesses.
+forall T, 'k where Atomic[T].
+impl AtomicRef[T, 'k] {
+    /// The value.
+    forall O, C where LoadOrder[T, O], Read[C -> 'k].
+    fn load(self, &cx: C, order: O) -> T {
+        let at = self.at;
+        Read[C -> 'k]::read(&cx, |&w| -> T { unsafe LoadOrder[T, O]::load(at, order) })
+    }
+
+    /// Replaces the value with `value`.
+    forall O, C where StoreOrder[T, O], Read[C -> 'k].
+    fn store(self, &cx: C, value: T, order: O) {
+        let at = self.at;
+        Read[C -> 'k]::read(&cx, |&w| -> () { unsafe StoreOrder[T, O]::store(at, value, order) })
+    }
+
+    /// Replaces the value with `value`, returning the value it replaced.
+    forall O, C where SwapOrder[T, O], Read[C -> 'k].
+    fn swap(self, &cx: C, value: T, order: O) -> T {
+        let at = self.at;
+        Read[C -> 'k]::read(&cx, |&w| -> T { unsafe SwapOrder[T, O]::swap(at, value, order) })
+    }
+
+    /// Replaces the value with `new` if it is `current`: the value it found,
+    /// and whether it replaced it.
+    forall S, F, C where ExchangeOrder[T, S, F], Read[C -> 'k].
+    fn compare_exchange(self, &cx: C, current: T, new: T, success: S, failure: F) -> (T, bool) {
+        let at = self.at;
+        Read[C -> 'k]::read(&cx, |&w| -> (T, bool) { unsafe ExchangeOrder[T, S, F]::compare_exchange(at, current, new, success, failure) })
+    }
+}
+
+// The integer operations, each returning the value it found. They wrap on
+// overflow.
+forall T, 'k where AtomicInteger[T].
+impl AtomicRef[T, 'k] {
+    /// Adds `value`.
+    forall O, C where FetchOrder[T, O], Read[C -> 'k].
+    fn fetch_add(self, &cx: C, value: T, order: O) -> T {
+        let at = self.at;
+        Read[C -> 'k]::read(&cx, |&w| -> T { unsafe FetchOrder[T, O]::fetch_add(at, value, order) })
+    }
+
+    /// Subtracts `value`.
+    forall O, C where FetchOrder[T, O], Read[C -> 'k].
+    fn fetch_sub(self, &cx: C, value: T, order: O) -> T {
+        let at = self.at;
+        Read[C -> 'k]::read(&cx, |&w| -> T { unsafe FetchOrder[T, O]::fetch_sub(at, value, order) })
+    }
+
+    /// Bitwise-ands `value` in.
+    forall O, C where FetchOrder[T, O], Read[C -> 'k].
+    fn fetch_and(self, &cx: C, value: T, order: O) -> T {
+        let at = self.at;
+        Read[C -> 'k]::read(&cx, |&w| -> T { unsafe FetchOrder[T, O]::fetch_and(at, value, order) })
+    }
+
+    /// Bitwise-ors `value` in.
+    forall O, C where FetchOrder[T, O], Read[C -> 'k].
+    fn fetch_or(self, &cx: C, value: T, order: O) -> T {
+        let at = self.at;
+        Read[C -> 'k]::read(&cx, |&w| -> T { unsafe FetchOrder[T, O]::fetch_or(at, value, order) })
+    }
+
+    /// Bitwise-xors `value` in.
+    forall O, C where FetchOrder[T, O], Read[C -> 'k].
+    fn fetch_xor(self, &cx: C, value: T, order: O) -> T {
+        let at = self.at;
+        Read[C -> 'k]::read(&cx, |&w| -> T { unsafe FetchOrder[T, O]::fetch_xor(at, value, order) })
+    }
+}

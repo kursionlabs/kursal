@@ -100,8 +100,8 @@ specialization of a generic function is made once, when first requested.
 
 ## Builtins
 
-The primitive types, `Never` (also written `!`) and the traits `Copy`, `Exposed` and `Sized` are
-always in scope. Everything else the compiler provides is a builtin, named `builtin::name`, and only package
+The primitive types, `Never` (also written `!`) and the traits `Copy`, `Exposed`, `Sized`, `Atomic` and
+`AtomicInteger` are always in scope. Everything else the compiler provides is a builtin, named `builtin::name`, and only package
 `core` writes such a path (anywhere else it is an error, `only package core names builtins`). `core`
 exports each builtin from the module it belongs to, as it would any other name (`export
 builtin::NonNull;`, the `export` form of `use`), and every other package imports it from there:
@@ -124,7 +124,10 @@ builtin::NonNull;`, the `export` form of `use`), and every other package imports
 `sizeof` is a function of one type argument, like `alloca`, not syntax. The operations of a raw
 pointer (`p.load()`, `p.store(v)`, `p.offset(n)`, `p.atomic_load(o)`, `p.compare_exchange(...)`,
 `p.fetch_add(...)`) are methods of `*T`, and need no import. A raw load, store or `alloca` needs
-`Sized` of its type, so never at a zero-size type, and `Sized[T]` at a type parameter `T`. `p.offset(n)`
+`Sized` of its type, so never at a zero-size type, and `Sized[T]` at a type parameter `T`. An atomic
+operation works on a pointer to an integer, a `bool` or a raw pointer, and the arithmetic (`fetch_add`
+and the rest) only on an integer; at a type parameter `T`, `Atomic[T]` and `AtomicInteger[T]` say so,
+and they hold of nothing else, so no instance of either is written. `p.offset(n)`
 is the address `n` elements of `T` past `p` (`core::ptr::offset`), C's `p + n`, pointer arithmetic
 the C compiler follows where arithmetic on the address as an integer would hide it; at a zero-size
 `T` it is `p`.
@@ -147,7 +150,9 @@ leaves it out (`K_alloc_buffer_Buffer`).
   binds the pointee), and `(ptr T)`, `(non_null T)`, `(brand $k)`, `(fn (PTYPE*) RET)` (an
   unsafe function's type `(fn (unsafe) (PTYPE*) RET)`).
 - **Premises**: `(Copy T)`, `(Exposed T)` and `(Sized T)` (a finite by-value layout of non-zero size,
-  which `ptr_load`, `ptr_store` and `alloca` need of their type; not a premise of a type declaration).
+  which `ptr_load`, `ptr_store` and `alloca` need of their type; not a premise of a type declaration),
+  and `(Atomic T)` and `(AtomicInteger T)` (an integer, `bool` or raw pointer, and an integer: the
+  types the atomic operations, and their arithmetic, work on; not premises of a type declaration).
 - **Builtin operations**: `int_cast` (between integers, modular), `float_cast` (by value, with a
   float on one side or both: an integer to the nearest float; a float toward zero to an integer,
   saturating, NaN to 0; a float to the nearest of the other width), `to_ptr` (a `non_null` as its

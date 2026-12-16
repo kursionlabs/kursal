@@ -191,7 +191,20 @@ REJECTED = {
         (fun f (forall ($a) () u32 ((A $a (tuple u32 B)))
           (entry ((%x (A $a (tuple u32 B)))) (= %r (const u32 1)) (ret %r))))"""),
 
-    # Atomic read-modify-write takes integers; other atomics take integers, bools or pointers.
+    # Atomic read-modify-write takes integers; other atomics take integers, bools or pointers. A type
+    # parameter takes them under the premise that says so: `Atomic` for a load, store, swap or
+    # compare-exchange, and `AtomicInteger` for the arithmetic too.
+    "atomic_load_of_parameter": ("atomic_pointee_type", """
+        (fun (unsafe) h (forall (T) () T ((ptr T)) (entry ((%p (ptr T)))
+          (unsafe (= %v (ptr_atomic_load relaxed %p))) (ret %v))))"""),
+    "atomic_fetch_under_atomic": ("atomic_pointee_type", """
+        (fun (unsafe) h (forall (T) ((Atomic T)) T ((ptr T) T) (entry ((%p (ptr T)) (%x T))
+          (unsafe (= %v (ptr_atomic_fetch_add relaxed %p %x))) (ret %v))))"""),
+    "atomic_premise_unmet": ("unsatisfied_premise", """
+        (fun (unsafe) h (forall (T) ((Atomic T)) T ((ptr T)) (entry ((%p (ptr T)))
+          (unsafe (= %v (ptr_atomic_load relaxed %p))) (ret %v))))
+        (fun (unsafe) g (tuple u32 u32) ((ptr (tuple u32 u32))) (entry ((%p (ptr (tuple u32 u32))))
+          (unsafe (= %v (call (h (tuple u32 u32)) %p))) (ret %v)))"""),
     "atomic_fetch_on_struct": ("atomic_pointee_type", """
         (type S (struct (a u32)))
         (fun (unsafe) h u32 ((ptr S) S) (entry ((%p (ptr S)) (%s S))
@@ -560,6 +573,7 @@ REJECTED = {
     # Compiler-reserved traits are sealed, and a Copy premise names a parameter.
     "user_exposed_trait": ("trait_name_is_reserved", "(trait Exposed (T)) (instance Exposed (u32))"),
     "user_sized_trait": ("trait_name_is_reserved", "(trait Sized (T)) (instance Sized (u32))"),
+    "user_atomic_trait": ("trait_name_is_reserved", "(trait Atomic (T)) (instance Atomic ((tuple u32 u32)))"),
 
     # `Sized[T]`: a finite layout of non-zero size. It holds of a type that mentions a parameter by the
     # caller's own premise for exactly it, or by a part with bytes whatever the parameters are; never of
@@ -619,6 +633,13 @@ class CoreSoundnessTests(unittest.TestCase):
                (fun f u32 () (entry () (= %a (const u32 1)) (= %b (const u64 2))
                  (= %y (trait_call K pick (u32 u64) %a %b)) (= %c (const u32 3)) (= %d (const u32 4))
                  (= %z (trait_call K pick (u32 u32) %c %d)) (ret %z)))""",
+            # Atomics on a type parameter under `Atomic` and `AtomicInteger`, called at an integer.
+            """(fun (unsafe) h (forall (T) ((AtomicInteger T)) T ((ptr T) T) (entry ((%p (ptr T)) (%x T))
+                 (unsafe (= %v (ptr_atomic_fetch_add relaxed %p %x))) (ret %v))))
+               (fun (unsafe) l (forall (T) ((Atomic T)) T ((ptr T)) (entry ((%p (ptr T)))
+                 (unsafe (= %v (ptr_atomic_load acquire %p))) (ret %v))))
+               (fun (unsafe) g u64 ((ptr u64) (ptr bool)) (entry ((%p (ptr u64)) (%q (ptr bool)))
+                 (= %one (const u64 1)) (unsafe (= %a (call (h u64) %p %one))) (unsafe (= %b (call (l bool) %q))) (ret %a)))""",
             # Each edge can pass the same linear value, including two edges to the same block.
             """(fun f (forall (T) () T (bool T)
                  (entry ((%c bool) (%x T)) (jnz %c (done %x) (done %x)))

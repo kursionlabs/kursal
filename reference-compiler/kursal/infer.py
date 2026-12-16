@@ -560,6 +560,12 @@ class Infer:
                 fail("Sized requires an exact premise or a part whose size is not zero whatever the type parameters "
                      "are", pos)
             return
+        if trait in ("Atomic", "AtomicInteger"):
+            if not self.types.atomic_available(trait, zonk(args[0]), self.assumptions):
+                shown = self.shown(zonk(args[0]))
+                fail(f"no instance of {trait}[{shown}]: " + ("an integer" if trait == "AtomicInteger" else
+                     "an integer, bool or raw pointer") + " is needed", pos)
+            return
         inputs = [zonk(a) for a in args[:input_count]]
         for p in self.assumptions:
             if p.trait == trait and len(p.args) == len(args) and all(equal(zonk(a), b) for a, b in zip(p.args[:input_count], inputs)):
@@ -618,6 +624,8 @@ class Infer:
             return self.types.exposure_available(args[0], self.module, self.kinds, self.assumptions)
         if trait == "Sized":
             return self.types.sized_available(args[0], self.assumptions)
+        if trait in ("Atomic", "AtomicInteger"):
+            return self.types.atomic_available(trait, args[0], self.assumptions)
         if any(p.trait == trait and len(p.args) == len(args) and all(equal(zonk(a), b) for a, b in zip(p.args, args))
                for p in self.assumptions):
             return True

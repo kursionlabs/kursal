@@ -153,6 +153,8 @@ exposed enum ConstValue {
     Float(Str['k], Type['k]),
     Str(Str['k], Option[Type['k]]),
     Op(Str['k], ArenaVec[ConstValue['k], 'k], Type['k]),
+    // A struct with no fields and no type parameters, written `Name.{}`: its type.
+    Unit(Type['k]),
 }
 
 // `value[2]`: the constant's type.
@@ -164,6 +166,7 @@ fn const_type(&cx: Domain!['k], value: ConstValue['k]) -> Option[Type['k]] {
         Float(_t, ty) => Option::Some.(ty),
         Str(_t, ty) => ty,
         Op(_o, _a, ty) => Option::Some.(ty),
+        Unit(ty) => Option::Some.(ty),
     }
 }
 
@@ -176,6 +179,7 @@ fn const_kind(&cx: Domain!['k], value: ConstValue['k]) -> Str['k] {
         Float(_t, _u) => Str::from_static(&cx, "float"),
         Str(_t, _u) => Str::from_static(&cx, "str"),
         Op(_o, _a, _t) => Str::from_static(&cx, "op"),
+        Unit(_t) => Str::from_static(&cx, "unit"),
     }
 }
 
@@ -758,6 +762,40 @@ impl Signatures['k] {
     }
 
     // ---- naming
+    // `Name.{}` as a constant: a struct with no fields and no type parameters, whose shape the module sees.
+    fn unit(self, &mut cx: Domain!['k], lit: S::StructLit['k], home: Option[ModuleId['k]]) -> Result[ConstValue['k], SigError['k]] {
+        let found = match self.r.refs.get(&cx, lit.path.id) {
+            Some(r) => match r {
+                Decl(d) => if d.kind.is(&cx, "struct") { self.types.get(&cx, self.name(&mut cx, d)) } else { Option::None },
+                _ => Option::None,
+            },
+            None => Option::None,
+        };
+        let mut written = false;
+        let mut i = 0usize;
+        while i < lit.path.segments.len(&cx) {
+            written = written || !lit.path.segments.at(&cx, i).args.is_empty(&cx);
+            i = i + 1usize;
+        }
+        let td = match found {
+            Some(td) => td,
+            None => return sig_error(Str::from_static(&cx, "a constant struct has no fields and no type parameters: `Name.{}`"), lit.pos),
+        };
+        let fieldless = match td.body {
+            Struct(fields) => fields.is_empty(&cx),
+            _ => false,
+        };
+        if !fieldless || !td.params.is_empty(&cx) || !lit.fields.is_empty(&cx) || lit.spread.is_some() || written {
+            return sig_error(Str::from_static(&cx, "a constant struct has no fields and no type parameters: `Name.{}`"), lit.pos);
+        }
+        let ty = Type::Named.(td.name, ArenaVec::new(&mut cx));
+        if Types::new(&mut cx, self.program(&mut cx), self.counter).visible_shape(&mut cx, ty, home, ArenaMap::new(&mut cx)).is_none() {
+            let shown = surface(&mut cx, ArenaVec::one(&mut cx, ty), ArenaVec::new(&mut cx), ArenaMap::new(&mut cx)).show(&mut cx, ty);
+            return sig_error(Buffer!::new().put("the shape of ").write(&cx, shown).put(" is not visible here").save(&mut cx), lit.pos);
+        }
+        Result::Ok.(ConstValue::Unit.(ty))
+    }
+
     fn name(self, &mut cx: Domain!['k], decl: Decl['k]) -> Str['k] {
         let parts = ArenaVec::one(&mut cx, self.package_names.at(&cx, decl.home.package));
         parts.append(&mut cx, decl.home.path);
@@ -952,7 +990,7 @@ impl Signatures['k] {
             None => fail(Buffer!::new().put("internal error: an unresolved premise")),
         };
         let builtin = match r {
-            Builtin(name) => if name.is(&cx, "Exposed") || name.is(&cx, "Sized") { Option::Some.(name) } else { Option::None },
+            Builtin(name) => if name.is(&cx, "Exposed") || name.is(&cx, "Sized") || name.is(&cx, "Atomic") || name.is(&cx, "AtomicInteger") { Option::Some.(name) } else { Option::None },
             _ => Option::None,
         };
         let unit = match builtin {
@@ -1650,8 +1688,9 @@ impl Signatures['k] {
         let (params, premises, scope) = self.quantifier(&mut cx, named_quantifier(decl.node), new_scope(&mut cx))?;
         let mut p = 0usize;
         while p < premises.len(&cx) {
-            if premises.at(&cx, p).trait_name.is(&cx, "Sized") {
-                return sig_error(Str::from_static(&cx, "Sized is a premise of functions and instances, not of a type declaration"), named_pos(decl.node));
+            let name = premises.at(&cx, p).trait_name;
+            if name.is(&cx, "Sized") || name.is(&cx, "Atomic") || name.is(&cx, "AtomicInteger") {
+                return sig_error(Buffer!::new().write(&cx, name).put(" is a premise of functions and instances, not of a type declaration").save(&mut cx), named_pos(decl.node));
             }
             p = p + 1usize;
         }
@@ -2155,6 +2194,7 @@ impl Signatures['k] {
                     None => sig_error(Str::from_static(&cx, "a constant expression names only consts"), path.pos),
                 }
             },
+            StructLit(lit) => self.unit(&mut cx, lit, home),
             Tuple(t) => if t.value.len(&cx) == 1usize {
                 self.fold(&mut cx, t.value.at(&cx, 0usize), want, home, evaluate)
             } else {

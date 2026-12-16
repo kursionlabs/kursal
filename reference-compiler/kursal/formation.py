@@ -90,7 +90,7 @@ class Formation:
 
     def premise(self, premise: C.Premise, env: Kinds) -> None:
         params: tuple[C.Param, ...]
-        if premise.trait in ("Exposed", "Sized"):
+        if premise.trait in ("Exposed", "Sized", "Atomic", "AtomicInteger"):
             params = (C.Param("T"),)
         else:
             trait = self.program.traits.get(premise.trait)
@@ -308,8 +308,8 @@ class Formation:
             self.module, self.premises, self.declaration = decl.module, decl.premises, decl.name
             scope = self.extend(env, decl.params)
             for p in decl.premises:
-                if p.trait == "Sized":
-                    self.fail("Sized is not a premise of a type declaration")
+                if p.trait in ("Sized", "Atomic", "AtomicInteger"):
+                    self.fail(f"{p.trait} is not a premise of a type declaration")
                 self.premise(p, scope)
             self.fits(decl.body, C.ANY, scope)
             self.written((decl.body, *(arg for p in decl.premises for arg in p.args)), scope)

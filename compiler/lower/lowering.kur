@@ -1531,7 +1531,7 @@ impl FnLower['k] {
         } else {
             match C::atomic_kind(&cx, op) {
                 Some(kind) => match pointee {
-                    Some(inner) => self.atomic_operation(&cx, kind, inner, pos),
+                    Some(inner) => self.atomic_operation(&mut cx, kind, inner, pos),
                     None => (),
                 },
                 None => (),
@@ -1571,20 +1571,14 @@ impl FnLower['k] {
         }
     }
 
-    fn atomic_operation(self, &cx: Domain!['k], kind: Str['k], inner: Type['k], pos: Pos) {
-        let integer = match inner {
-            Prim(name) => C::is_integer(&cx, name),
-            _ => false,
-        };
-        if kind.starts_with(&cx, Str::from_static(&cx, "fetch_")) && !integer {
-            self.fail(&cx, f"atomic {kind} works on a pointer to an integer".write(&cx, Buffer!::new()), pos);
+    fn atomic_operation(self, &mut cx: Domain!['k], kind: Str['k], inner: Type['k], pos: Pos) {
+        let types = self.lowering.copy(&cx).types;
+        let premises = self.sig.copy(&cx).premises;
+        if kind.starts_with(&cx, Str::from_static(&cx, "fetch_")) && !types.atomic_available(&mut cx, Str::from_static(&cx, "AtomicInteger"), inner, premises) {
+            self.fail(&cx, f"atomic {kind} works on a pointer to an integer, or to a T with AtomicInteger[T]".write(&cx, Buffer!::new()), pos);
         }
-        let pointer = match inner {
-            Ptr(_x) => true,
-            _ => false,
-        };
-        if !(integer || C::same(&cx, inner, C::bool_type(&cx)) || pointer) {
-            self.fail(&cx, f"atomic {kind} works on a pointer to an integer, a bool or a pointer".write(&cx, Buffer!::new()), pos);
+        if !types.atomic_available(&mut cx, Str::from_static(&cx, "Atomic"), inner, premises) {
+            self.fail(&cx, f"atomic {kind} works on a pointer to an integer, a bool or a pointer, or to a T with Atomic[T]".write(&cx, Buffer!::new()), pos);
         }
     }
 
@@ -2695,6 +2689,7 @@ impl FnLower['k] {
             Bool(b) => self.constant(&mut cx, C::bool_type(&cx), Str::from_static(&cx, if b { "true" } else { "false" })),
             Float(digits, ty) => self.constant(&mut cx, ty, digits),
             Op(name, operands, ty) => self.operation(&mut cx, name, operands, ty),
+            Unit(ty) => self.emit(&mut cx, Op::new(&mut cx, "construct", ty, ArenaVec::new(&mut cx)).typed(ty)),
         }
     }
 

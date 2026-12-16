@@ -250,6 +250,8 @@ INFERENCES = (
     "fn f(p: (C, u32)) -> u32 { let mut (c, k) = p; k = &mut c.tick(); let mut [x, y] = [1u32, 2u32]; y = x; k + y }\n",
     # A closure lent to a call: what it captures is lent with it; the callee calls it any number of times.
     'exposed struct Tok! { n: u32 }\nfn each(n: u32, &mut f: closure(u32) -> ()) { let mut i = 0u32; while i < n { f(i); i = i + 1u32; } }\nfn look(&f: closure(u32) -> u32) -> u32 { f(1u32) + f(2u32) }\nfn forward(n: u32, &mut f: closure(u32) -> ()) { each(n, &mut f); }\nfn wrap(&mut t: Tok!) { each(2u32, &mut |i| { t.n = t.n + i; }); }\nfn peek(&t: Tok!) -> u32 { look(&|i| t.n * i) }\nfn f() -> u32 { let mut s = 0u32; let k = 3u32; let mut t = Tok!.{ n: 1u32 };\n  forward(3u32, &mut |i| { s = s + i * k; each(1u32, &mut |j| { t.n = t.n + j; }); });\n  wrap(&mut t); let p = peek(&t); let { n } = t; s + n + p }\n',
+    # Safe atomics, and atomics on a type parameter under its premise.
+    'use std::arena::Domain!;\nuse std::atomic::{AtomicRef, RELAXED, RELEASE, ACQUIRE};\nuse std::hash::Seed;\nforall T where AtomicInteger[T].\nunsafe fn bump(p: *T, by: T) -> T { unsafe p.fetch_add(by, std::atomic::Ordering::Relaxed) }\nfn main() -> i32 { let mut exists \'k. cx = Domain!::new(Seed::new(1u64, 2u64)); let n = AtomicRef::new(&mut cx, 5u32); n.store(&cx, 7u32, RELEASE); let (seen, ok) = n.compare_exchange(&cx, 7u32, 9u32, ACQUIRE, RELAXED); let v = n.fetch_add(&cx, 1u32, RELAXED); Dispose::dispose(cx); v as i32 }\n',
 )
 
 INFER_ERRORS = (
@@ -366,6 +368,11 @@ INFER_ERRORS = (
     ('forall T -> O. trait Conv { fn conv(x: T) -> O; }\ninstance Conv[u32 -> u8] { fn conv(x: u32) -> u8 { 8u8 } }\n'
      'instance Conv[u32 -> u64] { fn conv(x: u32) -> u64 { 64u64 } }\n',
      '3:1: overlapping instances of Conv: (u32, u64) and (u32, u8)'),
+    # A safe atomic takes only the orderings its raw operation takes, and arithmetic only on an integer.
+    ('use std::arena::Domain!;\nuse std::atomic::{AtomicRef, RELAXED, RELEASE, ACQUIRE};\nuse std::hash::Seed;\nfn main() -> i32 { let mut exists \'k. cx = Domain!::new(Seed::new(1u64, 2u64)); let n = AtomicRef::new(&mut cx, 5u32); let v = n.load(&cx, RELEASE); Dispose::dispose(cx); v as i32 }\n',
+     '4:128: no instance of LoadOrder[u32, Release]'),
+    ('use std::arena::Domain!;\nuse std::atomic::{AtomicRef, RELAXED, RELEASE, ACQUIRE};\nuse std::hash::Seed;\nfn main() -> i32 { let mut exists \'k. cx = Domain!::new(Seed::new(1u64, 2u64)); let f = AtomicRef::new(&mut cx, false); let v = f.fetch_add(&cx, true, RELAXED); Dispose::dispose(cx); 0i32 }\n',
+     'no instance of AtomicInteger[bool]: an integer is needed'),
     # A type that breaks its declaration's premises is reported where it is written: a struct's field, a
     # function's parameter.
     ('forall T. trait P {} forall T where P[T]. exposed struct Box { value: T } struct Outer { ptr: *Box[u32] } fn main() -> i32 { 7i32 }',
