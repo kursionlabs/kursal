@@ -404,7 +404,7 @@ class Parser:
             if self.eat("("):
                 scope = self.path()
                 self.expect(")")
-            exposed = S.Exposed(scope)
+            exposed = S.Visibility(scope)
         kind = self.k
         if kind == "type":
             return self.type_alias(start, exposed)
@@ -429,7 +429,7 @@ class Parser:
         decl.name_pos = name_pos
         return decl
 
-    def type_alias(self, start: Position, exposed: Optional[S.Exposed]) -> S.TypeAlias:
+    def type_alias(self, start: Position, exposed: Optional[S.Visibility]) -> S.TypeAlias:
         """`type NAME = TYPE ;`, after an `exposed` that signatures reject."""
         self.expect("type")
         name_pos = self.pos()

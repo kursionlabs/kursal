@@ -54,6 +54,14 @@ fn is_builtin_trait(&mut cx: Domain!['k], name: Str['k]) -> bool {
     among(&mut cx, name, "Copy Exposed Sized Atomic AtomicInteger")
 }
 
+// Whether `name` is the compiler's in every module, so that no declaration or import takes it: a name
+// resolution reads before any scope (`package`, `builtin`, a primitive, `Never`, a builtin trait). A
+// declaration under it would mean the builtin in some positions and itself in others.
+forall 'k.
+fn sealed(&mut cx: Domain!['k], name: Str['k]) -> bool {
+    among(&mut cx, name, "package builtin Never") || is_prim(&mut cx, name) || is_builtin_trait(&mut cx, name)
+}
+
 // What `builtin::name` names. Only package `core` writes such a path, and it exports each builtin
 // from the module it belongs to (`export builtin::NonNull;` in core::ptr); everyone else imports it
 // from there.
@@ -1031,6 +1039,10 @@ impl Resolver['k] {
 
     // Declares `decl` in `scope`, unless its name is taken, which is reported; whether it did.
     fn declare(self, &mut cx: Domain!['k], scope: Scope['k], decl: Decl['k]) -> bool {
+        if sealed(&mut cx, decl.name) {
+            self.report(&mut cx, Buffer!::new().write(&cx, decl.name).put(" is compiler-sealed"), named_pos(decl.node));
+            return false;
+        }
         if scope.decls.contains(&cx, decl.name) || scope.imports.contains(&cx, decl.name) {
             self.report(&mut cx, f"duplicate name {decl.name}".write(&cx, Buffer!::new()), named_pos(decl.node));
             return false;
@@ -1074,7 +1086,7 @@ impl Resolver['k] {
                 scope.exports.insert(&mut cx, name);
                 return;
             }
-            if name.is(&cx, "package") || name.is(&cx, "builtin") || is_builtin_trait(&mut cx, name) {
+            if sealed(&mut cx, name) {
                 self.report(&mut cx, Buffer!::new().write(&cx, name).put(" is compiler-sealed"), tree.pos);
                 return;
             }

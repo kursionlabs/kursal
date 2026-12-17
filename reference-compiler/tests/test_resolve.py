@@ -260,6 +260,17 @@ class NameTests(unittest.TestCase):
         with self.assertRaisesRegex(ResolveError, "1:5: Copy is compiler-sealed$"):
             resolve(app("use lib::shapes::Point as Copy;\n"))
 
+    def test_a_declaration_takes_no_sealed_name(self):
+        # A builtin trait, `Never` or a primitive is the compiler's in every module: a declaration under
+        # its name would mean the builtin in some positions and itself in others.
+        for source, message in (("trait Sized { fn a(x: i32) -> i32; }\n", "1:1: Sized is compiler-sealed$"),
+                                ("exposed struct Never { x: i32 }\n", "1:1: Never is compiler-sealed$"),
+                                ("exposed struct u8 { x: i32 }\n", "1:1: u8 is compiler-sealed$"),
+                                ("fn Atomic() -> i32 { 0 }\n", "1:1: Atomic is compiler-sealed$"),
+                                ("use lib::shapes::Point as bool;\n", "1:5: bool is compiler-sealed$")):
+            with self.subTest(source=source), self.assertRaisesRegex(ResolveError, message):
+                resolve(app(source))
+
     def test_alias_cycle(self):
         with self.assertRaisesRegex(ResolveError, "2:17: import cycle at X$"):
             resolve(app("use package::a::X;\nfn f() -> u32 { X.() }\n",
