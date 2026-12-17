@@ -217,7 +217,7 @@ fn main() -> i32 {
         bad = bad + b1 + b2;
         i = i + 1u32;
     }
-    stdout().put(out.put(f"misread {bad}\\n")).dispose();
+    stdout().put(out.put(f"misread {bad}\\n")).dispose().ignore();
     0i32
 }
 '''
@@ -265,7 +265,7 @@ fn main() -> i32 {
         };
     }
     open.discharge(tag).dispose();
-    let printed = stdout().put(out).dispose();
+    stdout().put(out).dispose().ignore();
     0i32
 }
 '''
@@ -402,7 +402,7 @@ class FloatTextTests(unittest.TestCase):
                 let y = 0.1f32;
                 let z = 0.1f64 + 0.2f64;
                 let (nan, low, zero, big, tiny) = (f64::NAN, f64::NEG_INFINITY, -0.0f64, f32::MAX, f64::MIN_POSITIVE);
-                f"{x} {y} {z} {nan} {low} {zero} {big} {tiny}".write(stdout()).dispose();
+                f"{x} {y} {z} {nan} {low} {zero} {big} {tiny}".write(stdout()).dispose().ignore();
                 0i32
             }''', stdout="2.5 0.1 0.30000000000000004 NaN -inf -0 3.4028235e38 2.2250738585072014e-308")
 
@@ -426,9 +426,9 @@ class FloatTextTests(unittest.TestCase):
                 let g = (f64::EPSILON == f64::from_bits(4372995238176751616u64), f64::MIN == -f64::MAX,
                          f32::EPSILON == f32::from_bits(872415232u32), f32::MIN_POSITIVE == f32::from_bits(8388608u32),
                          2.5f64.to_bits(), f64::from_bits(4612811918334230528u64), 1.0f32.to_bits());
-                f"{a.0} {a.1} {a.2} {a.3} {a.4}|{b.0} {b.1} {b.2} {b.3} {b.4}|{c.0} {c.1} {c.2} {c.3}|".write(stdout()).dispose();
-                f"{d.0} {d.1} {d.2} {d.3}|{e.0} {e.1} {e.2} {e.3} {e.4} {e.5} {e.6}|".write(stdout()).dispose();
-                f"{f.0} {f.1} {f.2} {f.3} {f.4} {f.5} {f.6}|{g.0} {g.1} {g.2} {g.3} {g.4} {g.5} {g.6}".write(stdout()).dispose();
+                f"{a.0} {a.1} {a.2} {a.3} {a.4}|{b.0} {b.1} {b.2} {b.3} {b.4}|{c.0} {c.1} {c.2} {c.3}|".write(stdout()).dispose().ignore();
+                f"{d.0} {d.1} {d.2} {d.3}|{e.0} {e.1} {e.2} {e.3} {e.4} {e.5} {e.6}|".write(stdout()).dispose().ignore();
+                f"{f.0} {f.1} {f.2} {f.3} {f.4} {f.5} {f.6}|{g.0} {g.1} {g.2} {g.3} {g.4} {g.5} {g.6}".write(stdout()).dispose().ignore();
                 0i32
             }''', stdout="2 -2 -0 2 -3|3 -2 -0 3 -3|0 -0 4503599627370497 inf|"
                          "2 -2 0 8388609|true true true false true 3 -3|"
@@ -443,7 +443,7 @@ class FloatTextTests(unittest.TestCase):
                 let a = (2.0f64.sqrt(), 2.0f64.sqrt().to_bits(), 16.0f64.sqrt(), 1e-300f64.sqrt(), 0.5f64.sqrt());
                 let b = (0.0f64.sqrt(), (-0.0f64).sqrt(), (-1.0f64).sqrt().is_nan(), f64::NAN.sqrt().is_nan(), f64::INFINITY.sqrt());
                 let c = (2.0f32.sqrt(), 2.0f32.sqrt().to_bits(), 16.0f32.sqrt(), (-0.0f32).sqrt(), (-4.0f32).sqrt().is_nan());
-                f"{a.0} {a.1} {a.2} {a.3} {a.4}|{b.0} {b.1} {b.2} {b.3} {b.4}|{c.0} {c.1} {c.2} {c.3} {c.4}".write(stdout()).dispose();
+                f"{a.0} {a.1} {a.2} {a.3} {a.4}|{b.0} {b.1} {b.2} {b.3} {b.4}|{c.0} {c.1} {c.2} {c.3} {c.4}".write(stdout()).dispose().ignore();
                 0i32
             }''', stdout="1.4142135623730951 4609047870845172685 4 1e-150 0.7071067811865476|0 -0 true true inf|"
                          "1.4142135 1068827891 4 -0 true")

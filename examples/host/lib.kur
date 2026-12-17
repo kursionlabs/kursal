@@ -9,7 +9,7 @@ use std::buffer::Buffer!;
 use std::fmt::Write;
 use std::env::variable;
 use std::fs::{FileKind, metadata, mkdir, path_exists, read, read_dir, remove, rename, write};
-use std::io::{print, stdout};
+use std::io::{Error!, print, stdout};
 use std::option::{Option, Result};
 use std::parse::{ParseError, parse_all};
 use std::process::{Args, Command!, Exit};
@@ -30,16 +30,28 @@ fn show_arguments(args: Args) {
         }
         i = i + 1usize;
     }
-    stdout().put(out.put(" (").put(args.len()).put(" with the name)\n")).dispose();
+    stdout().put(out.put(" (").put(args.len()).put(" with the name)\n")).dispose().ignore();
 }
 
 fn show_environment() {
     match variable(&(), "EXAMPLE_HOST_GREETING") {
         Some(value) => {
-            stdout().put(Buffer!::new().put("greeting: ").put(value).write_byte(b'\n')).dispose();
+            stdout().put(Buffer!::new().put("greeting: ").put(value).write_byte(b'\n')).dispose().ignore();
         },
         None => {
-            print("greeting: unset\n");
+            print("greeting: unset\n").ignore();
+        },
+    }
+}
+
+// Whether a step succeeded; its error, if any, is let go, as the line printed says only whether
+// every step did.
+fn succeeded(step: Result[(), Error!]) -> bool {
+    match step {
+        Ok(done) => true,
+        Err(e) => {
+            e.dispose();
+            false
         },
     }
 }
@@ -47,17 +59,18 @@ fn show_environment() {
 // Writes a file in a new directory, reads it back, renames it, lists the
 // directory, and removes both.
 fn show_files() {
-    let made = mkdir(&(), "host.d").is_ok();
-    let written = write(&(), "host.d/a.txt", Buffer!::new().put("written and read back\n")).is_ok();
+    let made = succeeded(mkdir(&(), "host.d"));
+    let written = succeeded(write(&(), "host.d/a.txt", Buffer!::new().put("written and read back\n")));
     match read(&(), "host.d/a.txt") {
         Ok(contents) => {
-            stdout().put(Buffer!::new().put("file: ").put(contents)).dispose();
+            stdout().put(Buffer!::new().put("file: ").put(contents)).dispose().ignore();
         },
         Err(e) => {
-            print("file: unreadable\n");
+            e.dispose();
+            print("file: unreadable\n").ignore();
         },
     }
-    let renamed = rename(&(), "host.d/a.txt", "host.d/b.txt").is_ok();
+    let renamed = succeeded(rename(&(), "host.d/a.txt", "host.d/b.txt"));
     let mut out = Buffer!::new().put("directory:");
     match read_dir(&(), "host.d") {
         Ok(directory) => {
@@ -68,14 +81,18 @@ fn show_files() {
                         Some(entry) => entry,
                         None => break,
                     },
-                    Err(e) => break,
+                    Err(e) => {
+                        e.dispose();
+                        break;
+                    },
                 };
                 let { name, is_directory } = entry;
                 out = out.write_byte(b' ').put(name);
             }
-            let closed = directory.dispose();
+            directory.dispose().ignore();
         },
         Err(e) => {
+            e.dispose();
             out = out.put(" unreadable");
         },
     }
@@ -84,15 +101,22 @@ fn show_files() {
             File => m.size,
             _ => 0u64,
         },
-        Err(e) => 0u64,
+        Err(e) => {
+            e.dispose();
+            0u64
+        },
     };
-    let removed = remove(&(), "host.d/b.txt").is_ok() && remove(&(), "host.d").is_ok();
+    let removed_file = succeeded(remove(&(), "host.d/b.txt"));
+    let removed = removed_file && succeeded(remove(&(), "host.d"));
     let gone = match path_exists(&(), "host.d") {
         Ok(found) => !found,
-        Err(e) => false,
+        Err(e) => {
+            e.dispose();
+            false
+        },
     };
     stdout().put(out.put(", ").put(size).put(" bytes, ")
-        .put(if made && written && renamed && removed && gone { "made and removed\n" } else { "failed\n" })).dispose();
+        .put(if made && written && renamed && removed && gone { "made and removed\n" } else { "failed\n" })).dispose().ignore();
 }
 
 // Runs `command` and prints how it ended.
@@ -108,10 +132,11 @@ fn show_run(command: Command!) {
             },
         },
         Err(e) => {
-            out = f"error: {e}".write(out);
+            out = f"error: {&e}".write(out);
+            e.dispose();
         },
     }
-    stdout().put(out.write_byte(b'\n')).dispose();
+    stdout().put(out.write_byte(b'\n')).dispose().ignore();
 }
 
 fn show_clock() {
@@ -120,9 +145,9 @@ fn show_clock() {
     let later = Instant::now();
     let slept = later.since(start).as_nanos() >= 2000000u64;
     if slept && later.since(start).as_secs() < 60u64 && start.since(later).is_zero() && start.elapsed().as_nanos() >= 2000000u64 {
-        print("clock: monotonic, slept\n");
+        print("clock: monotonic, slept\n").ignore();
     } else {
-        print("clock: wrong\n");
+        print("clock: wrong\n").ignore();
     }
 }
 
@@ -144,7 +169,7 @@ fn show_float(text: Str['static]) {
             out = out.put("none");
         },
     }
-    stdout().put(out.write_byte(b'\n')).dispose();
+    stdout().put(out.write_byte(b'\n')).dispose().ignore();
 }
 
 fn main(args: Args) -> i32 {

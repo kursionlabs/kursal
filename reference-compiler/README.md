@@ -216,12 +216,12 @@ one of three shapes, each with or without a parameter `args: Args` of type
 |---|---|
 | `fn main()` | 0 |
 | `fn main() -> i32` | the result |
-| `fn main() -> Result[(), std::io::Error]` | 0 for `Ok`; for `Err`, 1, once `error: DESCRIPTION (error ERRNO)` is written to stderr |
+| `fn main() -> Result[(), std::io::Error!]` | 0 for `Ok`; for `Err`, 1, once `error: DESCRIPTION (error ERRNO)` is written to stderr |
 
 Any other entry is an error:
 
 ```text
-backend: the entry app::main must be `fn()`, `fn() -> i32` or `fn() -> Result[(), std::io::Error]`, each with or without a parameter `args: std::process::Args`, and safe, not generic and without premises
+backend: the entry app::main must be `fn()`, `fn() -> i32` or `fn() -> Result[(), std::io::Error!]`, each with or without a parameter `args: std::process::Args`, and safe, not generic and without premises
 ```
 
 The backend writes C's `main` for the entry: `main(int argc, char **argv)`,

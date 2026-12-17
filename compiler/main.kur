@@ -64,7 +64,7 @@ use std::process::{Args, Child!, Command!, Exit, Polled!, available_parallelism,
 use std::utf8::validate;
 use std::collections::vec::OwnedVec!;
 use std::cmp::Order;
-use std::io::{Error, ErrorKind, stderr};
+use std::io::{Error!, ErrorKind, stderr};
 use std::time::{Duration, Instant, sleep};
 use std::parse::parse_all;
 
@@ -179,7 +179,7 @@ fn front_end(&mut cx: Domain!['k], process_args: Args) -> Option[Handoff['k]] {
         a = a + 1usize;
     }
     if args.is_empty(&cx) {
-        f"Kursal compiler\n\nusage: {BUILD}\n       kursal COMMAND --help\n\nRun kursal --help for commands.\n".write(stderr()).dispose();
+        f"Kursal compiler\n\nusage: {BUILD}\n       kursal COMMAND --help\n\nRun kursal --help for commands.\n".write(stderr()).dispose().ignore();
         exit(2)
     }
     let command = args.at(&cx, 0usize);
@@ -350,13 +350,13 @@ const READABLE: Str['static] = "kursal readable FILE";
 
 // Stops the compiler for a command line it cannot run, with status 2: `synopsis` is the command's.
 fn usage(synopsis: Str['static]) -> ! {
-    f"usage: {synopsis}\n".write(stderr()).dispose();
+    f"usage: {synopsis}\n".write(stderr()).dispose().ignore();
     exit(2)
 }
 
 forall 'k.
 fn unknown_command(&cx: Domain!['k], command: Str['k]) -> ! {
-    f"unknown command {command}\nRun kursal --help for commands.\n".write(&cx, stderr()).dispose();
+    f"unknown command {command}\nRun kursal --help for commands.\n".write(&cx, stderr()).dispose().ignore();
     exit(2)
 }
 
@@ -365,7 +365,7 @@ fn unknown_command(&cx: Domain!['k], command: Str['k]) -> ! {
 forall 'k.
 fn not_an_option(&cx: Domain!['k], arg: Str['k], synopsis: Str['static]) {
     if arg.len() > 1usize && arg.byte_or_zero(&cx, 0usize) == b'-' {
-        f"unknown option {arg}\nusage: {synopsis}\n".write(&cx, stderr()).dispose();
+        f"unknown option {arg}\nusage: {synopsis}\n".write(&cx, stderr()).dispose().ignore();
         exit(2);
     }
 }
@@ -404,7 +404,7 @@ fn stage(times: bool, name: Str['static], started: Instant) -> Instant {
     let now = Instant::now();
     if times {
         let ms = now.since(started).as_millis();
-        f"{name}: {ms}ms\n".write(stderr()).dispose();
+        f"{name}: {ms}ms\n".write(stderr()).dispose().ignore();
         Instant::now()
     } else {
         now
@@ -456,11 +456,11 @@ fn build(&mut cx: Domain!['k], args: ArenaVec[Str['k], 'k]) -> Handoff['k] {
         None => usage(BUILD),
     };
     if emit_c_only && output.is_some() {
-        f"--emit-c and -o cannot be used together\nusage: {BUILD}\n".write(stderr()).dispose();
+        f"--emit-c and -o cannot be used together\nusage: {BUILD}\n".write(stderr()).dispose().ignore();
         exit(2);
     }
     if full_lto && (single_c || emit_c_only) {
-        f"--full-lto links a file per module; it cannot be used with --single-c or --emit-c\nusage: {BUILD}\n".write(stderr()).dispose();
+        f"--full-lto links a file per module; it cannot be used with --single-c or --emit-c\nusage: {BUILD}\n".write(stderr()).dispose().ignore();
         exit(2);
     }
     let mut started = Instant::now();
@@ -550,10 +550,16 @@ fn back_end(cx: Domain!['k], handoff: Handoff['k], typed: ArenaMap[FunKey['k], A
             let header = type_header(&mut cx, handoff.program, typed, handoff.header_types, handoff.header_consts, handoff.counter).save(&mut cx);
             let unchanged = match read_to_arena(&mut cx, path) {
                 Ok(old) => old.eq(&cx, header),
-                Err(e) => false,
+                Err(e) => {
+                    e.dispose();
+                    false
+                },
             };
-            if !unchanged && write(&cx, path, Buffer!::new().write(&cx, header)).is_err() {
-                fail(Buffer!::new().put("cannot write ").write(&cx, path));
+            if !unchanged {
+                match write(&cx, path, Buffer!::new().write(&cx, header)) {
+                    Ok(written) => (),
+                    Err(e) => fail(Buffer!::new().put("cannot write ").write(&cx, path)),
+                };
             }
         },
         None => (),
@@ -588,9 +594,10 @@ fn back_end(cx: Domain!['k], handoff: Handoff['k], typed: ArenaMap[FunKey['k], A
     let (compiles, link) = match text {
         One(c) => {
             let c_file = Buffer!::new().write(&cx, out).put(".c").save(&mut cx);
-            if write(&cx, c_file, c).is_err() {
-                fail(Buffer!::new().put("cannot write ").write(&cx, c_file));
-            }
+            match write(&cx, c_file, c) {
+                Ok(written) => (),
+                Err(e) => fail(Buffer!::new().put("cannot write ").write(&cx, c_file)),
+            };
             (OwnedVec!::new[Command!](), linked(&mut cx, c_command(&cx, compiler, Option::None).arg(&cx, c_file), handoff, lib, out))
         },
         Split(files) => {
@@ -598,8 +605,8 @@ fn back_end(cx: Domain!['k], handoff: Handoff['k], typed: ArenaMap[FunKey['k], A
             match mkdir(&cx, dir) {
                 Ok(made) => (),
                 // an earlier build's directory, kept: only the files written below are compiled
-                Err(e) => match e.kind() {
-                    AlreadyExists => (),
+                Err(e) => match &e.kind() {
+                    AlreadyExists => e.dispose(),
                     _ => {
                         fail(Buffer!::new().put("cannot make the directory ").write(&cx, dir));
                     },
@@ -612,9 +619,10 @@ fn back_end(cx: Domain!['k], handoff: Handoff['k], typed: ArenaMap[FunKey['k], A
             while f < files.len(&cx) {
                 let (name, body) = files.at(&cx, f);
                 let path = f"{dir}/{name}".write(&cx, Buffer!::new()).save(&mut cx);
-                if write(&cx, path, Buffer!::new().write(&cx, body)).is_err() {
-                    fail(Buffer!::new().put("cannot write ").write(&cx, path));
-                }
+                match write(&cx, path, Buffer!::new().write(&cx, body)) {
+                    Ok(written) => (),
+                    Err(e) => fail(Buffer!::new().put("cannot write ").write(&cx, path)),
+                };
                 if name.ends_with(&cx, Str::from_static(&cx, ".c")) {
                     sized.push(&mut cx, (body.len(), path));
                 }
@@ -656,7 +664,7 @@ fn back_end(cx: Domain!['k], handoff: Handoff['k], typed: ArenaMap[FunKey['k], A
     match failure {
         None => 0i32,
         Some(message) => {
-            let printed = stderr().put(message.put("\n")).dispose();
+            stderr().put(message.put("\n")).dispose().ignore();
             1i32
         },
     }
@@ -686,7 +694,10 @@ fn forget_stale(&mut cx: Domain!['k], dir: Str['k], files: ArenaVec[(Str['k], St
                         Some(entry) => entry,
                         None => break,
                     },
-                    Err(e) => break,
+                    Err(e) => {
+                        e.dispose();
+                        break;
+                    },
                 };
                 let { name, is_directory } = entry;
                 let name = name.save(&mut cx);
@@ -696,13 +707,13 @@ fn forget_stale(&mut cx: Domain!['k], dir: Str['k], files: ArenaVec[(Str['k], St
                     stale.push(&mut cx, name);
                 }
             }
-            let closed = directory.dispose();
+            directory.dispose().ignore();
         },
-        Err(e) => (),
+        Err(e) => e.dispose(),
     };
     let mut s = 0usize;
     while s < stale.len(&cx) {
-        let removed = remove(&cx, Buffer!::new().write(&cx, dir).put("/").write(&cx, stale.at(&cx, s)).save(&mut cx));
+        remove(&cx, Buffer!::new().write(&cx, dir).put("/").write(&cx, stale.at(&cx, s)).save(&mut cx)).ignore();
         s = s + 1usize;
     }
 }
@@ -818,10 +829,13 @@ fn run_all(commands: OwnedVec![Command!], jobs: usize, &cc: Buffer!) -> Option[B
                         }
                     },
                 },
-                Err(e) => if !failed {
-                    first.dispose();
-                    first = Buffer!::new().put("cannot wait for the C compiler (error ").put(e.errno).put(")");
-                    failed = true;
+                Err(e) => {
+                    if !failed {
+                        first.dispose();
+                        first = Buffer!::new().put("cannot wait for the C compiler (error ").put(e.errno).put(")");
+                        failed = true;
+                    }
+                    e.dispose();
                 },
             };
         }
@@ -843,7 +857,7 @@ fn run_all(commands: OwnedVec![Command!], jobs: usize, &cc: Buffer!) -> Option[B
 }
 
 // The outcome of `spawn`ing `command`: the child added to `running`, or the error.
-fn spawned(command: Command!, &mut running: OwnedVec![Child!]) -> Result[Exit, Error] {
+fn spawned(command: Command!, &mut running: OwnedVec![Child!]) -> Result[Exit, Error!] {
     match command.spawn() {
         Ok(child) => {
             &mut running.push(child);
@@ -855,7 +869,7 @@ fn spawned(command: Command!, &mut running: OwnedVec![Child!]) -> Result[Exit, E
 
 // What went wrong running the C compiler `cc`, as `tools/build.py` reports it (its own diagnostics
 // are already on stderr), or `None` when it exited with status 0.
-fn failure(&cc: Buffer!, ran: Result[Exit, Error]) -> Option[Buffer!] {
+fn failure(&cc: Buffer!, ran: Result[Exit, Error!]) -> Option[Buffer!] {
     let (lead, middle, number, end) = match ran {
         Ok(exit) => match exit {
             Code(code) => {
@@ -866,7 +880,11 @@ fn failure(&cc: Buffer!, ran: Result[Exit, Error]) -> Option[Buffer!] {
             },
             Signal(signal) => ("the C compiler ", " was killed by signal ", signal as i64, ""),
         },
-        Err(e) => ("cannot run the C compiler ", " (error ", e.errno as i64, ")"),
+        Err(e) => {
+            let errno = e.errno;
+            e.dispose();
+            ("cannot run the C compiler ", " (error ", errno as i64, ")")
+        },
     };
     let name = &cc.clone();
     Option::Some.(Buffer!::new().put(lead).put(name).put(middle).put(number).put(end))
@@ -875,5 +893,5 @@ fn failure(&cc: Buffer!, ran: Result[Exit, Error]) -> Option[Buffer!] {
 // Waits for a child: what `dispose_with` hands each element of a vector of children, always
 // empty where this file frees one.
 fn forget_child(child: Child!) {
-    let ended = child.wait();
+    child.wait().ignore();
 }

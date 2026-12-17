@@ -127,7 +127,7 @@ for _stem in ("8", "16", "32", "64", "_LEAST8", "_LEAST16", "_LEAST32", "_LEAST6
 # `argv` and `argc`) and the result whose `Err` C's `main` reports as an errno.
 ARGS = "std::process::Args"
 RESULT = "core::option::Result"
-IO_ERROR = "std::io::Error"
+IO_ERROR = "std::io::Error!"
 
 
 class Names(set[str]):
@@ -447,7 +447,7 @@ class Backend:
         """How C's `main` makes an entry function's result `ty` its exit status, or None if it cannot:
         "status" returns it (`i32`), "zero" returns 0 (`()`), and "report" returns 0 for `Ok`, and 1 for
         `Err` once `REPORT_ERROR` has reported its errno on stderr. The last is
-        `core::option::Result[(), std::io::Error]`, by name: another type of the same shape holds no
+        `core::option::Result[(), std::io::Error!]`, by name: another type of the same shape holds no
         errno. Its shape is an enum of `Ok` of `()` and `Err` of a struct of exactly one `i32`."""
         if equal(ty, Prim("i32")):
             return "status"
@@ -604,7 +604,7 @@ class Backend:
             if fun is None or fun.params or fun.premises or fun.unsafe or fun.places or self.entry_result(fun.ret) is None or \
                     not (fun.ptypes == () or len(fun.ptypes) == 1 and self.arguments_type(fun.ptypes[0])):
                 raise KursError(f"backend: the entry {entry} must be `fn()`, `fn() -> i32` or "
-                                "`fn() -> Result[(), std::io::Error]`, each with or without a parameter "
+                                "`fn() -> Result[(), std::io::Error!]`, each with or without a parameter "
                                 "`args: std::process::Args`, and safe, not generic and without premises")
             main = self.request(fun, {})
         else:

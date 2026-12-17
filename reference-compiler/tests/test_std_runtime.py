@@ -50,16 +50,26 @@ IO_PROGRAMS: dict[str, tuple[str, str, str]] = {
     use std::buffer::Buffer!;
     use std::fmt::Write;
     use std::fs::write;
-    use std::io::{Error, File!, Input!, stdout};
+    use std::io::{Error!, File!, Input!, stdout};
     use std::option::{Option, Result};
     use std::process::trap;
-    fn shown(&mut out: Buffer!, line: Result[Option[Buffer!], Error]) {
+    // How many bytes a read gave, or 9 for a failure.
+    fn count(r: Result[usize, Error!]) -> usize {
+        match r {
+            Result::Ok(n) => n,
+            Result::Err(e) => {
+                e.dispose();
+                9usize
+            },
+        }
+    }
+    fn shown(&mut out: Buffer!, line: Result[Option[Buffer!], Error!]) {
         out = match line {
             Result::Ok(found) => match found {
                 Option::Some(text) => out.write_byte(b'[').put(text).write_byte(b']'),
                 Option::None => out.put("end"),
             },
-            Result::Err(e) => out.put("error ").put(e.errno),
+            Result::Err(e) => { let errno = e.errno; e.dispose(); out.put("error ").put(errno) },
         };
     }
     fn done(input: Input!) -> Buffer! {
@@ -69,36 +79,36 @@ IO_PROGRAMS: dict[str, tuple[str, str, str]] = {
         }
     }
     fn main() -> i32 {
-        let made = write(&(), "in.txt", Buffer!::new().put("first\\nsecond\\nthird line\\nrest of it"));
+        write(&(), "in.txt", Buffer!::new().put("first\\nsecond\\nthird line\\nrest of it")).ignore();
         let mut out = Buffer!::new();
         let mut input = match File!::open_read(&(), "in.txt") { Result::Ok(f) => f.input(), Result::Err(e) => trap(), };
         shown(&mut out, &mut input.read_line());
         let mut chunk = Buffer!::with_capacity(0usize);
-        let some = (&mut input.read(&mut chunk, 3usize)).unwrap_or(9usize);
-        let none = (&mut input.read(&mut chunk, 0usize)).unwrap_or(9usize);
-        let exact = (&mut input.read_exact(&mut chunk, 5usize)).unwrap_or(9usize);
+        let some = count(&mut input.read(&mut chunk, 3usize));
+        let none = count(&mut input.read(&mut chunk, 0usize));
+        let exact = count(&mut input.read_exact(&mut chunk, 5usize));
         out = out.put(f" {some} {none} {exact} ").put(chunk).put(" ");
         shown(&mut out, &mut input.read_line());
         out = match input.read_to_end() {
             Result::Ok(text) => out.put(" (").put(text).put(") "),
-            Result::Err(e) => out.put(" error ").put(e.errno),
+            Result::Err(e) => { let errno = e.errno; e.dispose(); out.put(" error ").put(errno) },
         };
         let mut second = match File!::open_read(&(), "in.txt") { Result::Ok(f) => f.input(), Result::Err(e) => trap(), };
         shown(&mut out, &mut second.read_line());
         out = out.put(" ahead ").put(done(second)).put(" ");
-        let emptied = write(&(), "empty.txt", Buffer!::new());
+        write(&(), "empty.txt", Buffer!::new()).ignore();
         let mut last = match File!::open_read(&(), "empty.txt") { Result::Ok(f) => f.input(), Result::Err(e) => trap(), };
         shown(&mut out, &mut last.read_line());
         let mut empty = Buffer!::with_capacity(0usize);
-        let end = (&mut last.read(&mut empty, 4usize)).unwrap_or(9usize);
-        let short = (&mut last.read_exact(&mut empty, 4usize)).unwrap_or(9usize);
+        let end = count(&mut last.read(&mut empty, 4usize));
+        let short = count(&mut last.read_exact(&mut empty, 4usize));
         empty.dispose();
         let mut left = done(last);
         let n = &left.len();
         left.dispose();
         out = out.put(f" {end} {short} {n}");
         let failed = match File!::open_read(&(), ".") {
-            Result::Err(e) => 0i32,
+            Result::Err(e) => { e.dispose(); 0i32 },
             Result::Ok(dir) => {
                 let mut dir = dir.input();
                 let mut bytes = Buffer!::new().put("kept");
@@ -107,18 +117,18 @@ IO_PROGRAMS: dict[str, tuple[str, str, str]] = {
                 out = out.put(" ").put(bytes);
                 match read {
                     Result::Ok(n) => 0i32,
-                    Result::Err(e) => e.errno,
+                    Result::Err(e) => { let errno = e.errno; e.dispose(); errno },
                 }
             },
         };
-        stdout().put(out.put(f" {failed}")).dispose();
+        stdout().put(out.put(f" {failed}")).dispose().ignore();
         0
     }''', "", "[first] 3 0 5 second\nt [hird line] (rest of it) [first] ahead second\nthird line\nrest of it end 0 0 0 kept 21"),
     "output over a file": ('''
     use std::buffer::Buffer!;
     use std::fmt::Write;
     use std::fs::read;
-    use std::io::{Error, File!, Output!, stdout};
+    use std::io::{Error!, File!, Output!, stdout};
     use std::option::Result;
     use std::process::trap;
     fn large() -> Buffer! {
@@ -130,10 +140,10 @@ IO_PROGRAMS: dict[str, tuple[str, str, str]] = {
         }
         big
     }
-    fn errno(r: Result[(), Error]) -> i32 {
+    fn errno(r: Result[(), Error!]) -> i32 {
         match r {
             Result::Ok(nothing) => 0i32,
-            Result::Err(e) => e.errno,
+            Result::Err(e) => { let errno = e.errno; e.dispose(); errno },
         }
     }
     fn full() -> Output! {
@@ -151,22 +161,32 @@ IO_PROGRAMS: dict[str, tuple[str, str, str]] = {
         };
         let small = errno(full().put("full").dispose());
         let big = errno(full().put(large()).put("after").dispose());
-        stdout().put(back.put(f" {written} {small} {big}")).dispose();
+        stdout().put(back.put(f" {written} {small} {big}")).dispose().ignore();
         0
     }''', "", "one two 3 " + "x" * 8192 + " end 0 28 28"),
     "input over stdin": ('''
     use std::buffer::Buffer!;
     use std::fmt::Write;
-    use std::io::{Error, Input!, stdin, stdout};
+    use std::io::{Error!, Input!, stdin, stdout};
     use std::process::trap;
+    // How many bytes a read gave, or 9 for a failure.
+    fn count(r: Result[usize, Error!]) -> usize {
+        match r {
+            Result::Ok(n) => n,
+            Result::Err(e) => {
+                e.dispose();
+                9usize
+            },
+        }
+    }
     use std::option::{Option, Result};
-    fn shown(&mut out: Buffer!, line: Result[Option[Buffer!], Error]) {
+    fn shown(&mut out: Buffer!, line: Result[Option[Buffer!], Error!]) {
         out = match line {
             Result::Ok(found) => match found {
                 Option::Some(text) => out.write_byte(b'[').put(text).write_byte(b']'),
                 Option::None => out.put("end"),
             },
-            Result::Err(e) => out.put("error ").put(e.errno),
+            Result::Err(e) => { let errno = e.errno; e.dispose(); out.put("error ").put(errno) },
         };
     }
     fn done(input: Input!) -> Buffer! {
@@ -181,8 +201,8 @@ IO_PROGRAMS: dict[str, tuple[str, str, str]] = {
         shown(&mut out, &mut input.read_line());
         shown(&mut out, &mut input.read_line());
         let mut chunk = Buffer!::new();
-        let some = (&mut input.read(&mut chunk, 1usize)).unwrap_or(9usize);
-        let exact = (&mut input.read_exact(&mut chunk, 2usize)).unwrap_or(9usize);
+        let some = count(&mut input.read(&mut chunk, 1usize));
+        let exact = count(&mut input.read_exact(&mut chunk, 2usize));
         out = out.put(f" {some} {exact} ").put(chunk);
         shown(&mut out, &mut input.read_line());
         out = out.put(" ahead ").put(done(input));
@@ -190,11 +210,11 @@ IO_PROGRAMS: dict[str, tuple[str, str, str]] = {
         shown(&mut out, &mut second.read_line());
         done(second).dispose();
         let third = stdin();
-        let none = match third.read_to_end() { Result::Ok(text) => { let mut text = text; let n = &text.len(); text.dispose(); n }, Result::Err(e) => 9usize };
+        let none = match third.read_to_end() { Result::Ok(text) => { let mut text = text; let n = &text.len(); text.dispose(); n }, Result::Err(e) => { e.dispose(); 9usize } };
         let mut fourth = stdin();
         shown(&mut out, &mut fourth.read_line());
         done(fourth).dispose();
-        let printed = stdout().put(out).dispose();
+        stdout().put(out).dispose().ignore();
         if none == 4usize { 0 } else { 4 }
     }''', "a\n\nb\ncd\ne\nlast", "[a][] 1 2 b\nc[d] ahead [e]end"),
 }
@@ -458,7 +478,7 @@ class StdRuntimeTests(unittest.TestCase):
                     Result::Ok(m) => { let mut m = m; let old = &mut m.insert(&(), 1u32, 2u32); let n = &mut m.len(); m.dispose_with(forget); n },
                     Result::Err(e) => 0usize,
                 };
-                f"{big_buffer} {big_vec} {buffer} {vec} {map} {owned_vec} {owned_map}".write(stdout()).dispose();
+                f"{big_buffer} {big_vec} {buffer} {vec} {map} {owned_vec} {owned_map}".write(stdout()).dispose().ignore();
                 0
             }''', stdout="refused refused 3 1 1 2 1", preexec=limit)
 
@@ -524,6 +544,7 @@ class StdRuntimeTests(unittest.TestCase):
                 match thread::spawn(|| -> () { () }) {
                     Result::Err(failed) => {
                         let (f, error) = failed;
+                        error.dispose();
                         f();
                         1
                     },
@@ -548,7 +569,9 @@ class StdRuntimeTests(unittest.TestCase):
                 match thread::spawn(|| -> usize { let mut b = owned; let n = &b.len(); b.dispose(); n }) {
                     Result::Err(failed) => {
                         let (f, error) = failed;
-                        if f() == 3usize && error.errno > 0i32 { 7 } else { 1 }
+                        let errno = error.errno;
+                        error.dispose();
+                        if f() == 3usize && errno > 0i32 { 7 } else { 1 }
                     },
                     Result::Ok(t) => {
                         t.join();
@@ -776,10 +799,32 @@ class StdRuntimeTests(unittest.TestCase):
             use std::arena::Domain!;
             use std::buffer::Buffer!;
             use std::fmt::Write;
-            use std::io::{Error, File!};
+            use std::io::{Error!, File!};
             use std::fs::{FileKind, canonicalize, metadata, mkdir, path_exists, read_dir, read_to_arena, remove, rename, write};
             use std::option::{Option, Result};
             use std::str::Str;
+            // The errno of a failure, or 0 for a success.
+            forall T where Copy[T].
+            fn errno_of(r: Result[T, Error!]) -> i32 {
+                match r {
+                    Result::Ok(value) => 0i32,
+                    Result::Err(e) => {
+                        let errno = e.errno;
+                        e.dispose();
+                        errno
+                    },
+                }
+            }
+            // The answer, or `otherwise` for a failure.
+            fn holds(r: Result[bool, Error!], otherwise: bool) -> bool {
+                match r {
+                    Result::Ok(answer) => answer,
+                    Result::Err(e) => {
+                        e.dispose();
+                        otherwise
+                    },
+                }
+            }
             fn main() -> i32 {
                 let mut exists 'k. cx = Domain!::new(std::process::hash_seed());
                 let mut cx = cx;
@@ -787,38 +832,40 @@ class StdRuntimeTests(unittest.TestCase):
                 let dir = dir.take(5usize);
                 let a = Buffer!::new().put("d.dir/a").save(&mut cx);
                 let b = Buffer!::new().put("d.dir/b").save(&mut cx);
-                let none = Error.{ errno: 0i32 };
                 let mut status = 0i32;
-                if mkdir(&cx, dir).is_err() { status = 1; }
-                if mkdir(&cx, dir).err().unwrap_or(none).errno != 17i32 { status = 2; }
-                if write(&cx, a, Buffer!::new().put("abc")).is_err() { status = 3; }
-                if rename(&cx, a, b).is_err() || path_exists(&cx, a).unwrap_or(true) || !path_exists(&cx, b).unwrap_or(false) { status = 4; }
+                if errno_of(mkdir(&cx, dir)) != 0i32 { status = 1; }
+                if errno_of(mkdir(&cx, dir)) != 17i32 { status = 2; }
+                if errno_of(write(&cx, a, Buffer!::new().put("abc"))) != 0i32 { status = 3; }
+                if errno_of(rename(&cx, a, b)) != 0i32 || holds(path_exists(&cx, a), true) || !holds(path_exists(&cx, b), false) { status = 4; }
                 match read_to_arena(&mut cx, b) {
                     Result::Ok(text) => if !text.is(&cx, "abc") { status = 5; },
-                    Result::Err(e) => { status = 5; },
+                    Result::Err(e) => { e.dispose(); status = 5; },
                 }
                 match metadata(&cx, b) {
                     Result::Ok(m) => match m.kind { FileKind::File => if m.size != 3u64 { status = 6; }, _ => { status = 6; } },
-                    Result::Err(e) => { status = 6; },
+                    Result::Err(e) => { e.dispose(); status = 6; },
                 }
                 match File!::open_read(&cx, b) {
                     Result::Ok(f) => {
                         let mut f = f;
-                        if (&mut f.file_size()).unwrap_or(0u64) != 3u64 { status = 6; }
-                        let closed = f.dispose();
+                        match &mut f.file_size() {
+                            Result::Ok(size) => if size != 3u64 { status = 6; },
+                            Result::Err(e) => { e.dispose(); status = 6; },
+                        }
+                        f.dispose().ignore();
                     },
-                    Result::Err(e) => { status = 6; },
+                    Result::Err(e) => { e.dispose(); status = 6; },
                 }
                 match metadata(&cx, dir) {
                     Result::Ok(m) => match m.kind { FileKind::Directory => (), _ => { status = 7; } },
-                    Result::Err(e) => { status = 7; },
+                    Result::Err(e) => { e.dispose(); status = 7; },
                 }
                 match canonicalize(&cx, b) {
                     Result::Ok(path) => {
                         let full = path.save(&mut cx);
                         if !full.starts_with(&cx, Str::from_static(&cx, "/")) || !full.ends_with(&cx, Str::from_static(&cx, "/d.dir/b")) { status = 8; }
                     },
-                    Result::Err(e) => { status = 8; },
+                    Result::Err(e) => { e.dispose(); status = 8; },
                 }
                 let mut names = 0usize;
                 match read_dir(&cx, dir) {
@@ -836,19 +883,19 @@ class StdRuntimeTests(unittest.TestCase):
                                     },
                                     Option::None => { going = false; },
                                 },
-                                Result::Err(e) => { going = false; status = 9; },
+                                Result::Err(e) => { e.dispose(); going = false; status = 9; },
                             }
                         }
-                        let closed = d.dispose();
+                        d.dispose().ignore();
                     },
-                    Result::Err(e) => { status = 9; },
+                    Result::Err(e) => { e.dispose(); status = 9; },
                 }
                 if names != 1usize { status = 10; }
-                if remove(&cx, dir).err().unwrap_or(none).errno != 39i32 { status = 11; }
-                if remove(&cx, b).is_err() || remove(&cx, dir).is_err() || path_exists(&cx, dir).unwrap_or(true) { status = 12; }
-                if metadata(&cx, dir).err().unwrap_or(none).errno != 2i32 { status = 13; }
+                if errno_of(remove(&cx, dir)) != 39i32 { status = 11; }
+                if errno_of(remove(&cx, b)) != 0i32 || errno_of(remove(&cx, dir)) != 0i32 || holds(path_exists(&cx, dir), true) { status = 12; }
+                if errno_of(metadata(&cx, dir)) != 2i32 { status = 13; }
                 let nul = Buffer!::new().put("a").write_byte(0u8).put("b").save(&mut cx);
-                if mkdir(&cx, nul).err().unwrap_or(none).errno != 22i32 { status = 14; }
+                if errno_of(mkdir(&cx, nul)) != 22i32 { status = 14; }
                 cx.dispose();
                 status
             }''')
@@ -865,7 +912,7 @@ use std::fmt::Write;
                 use std::option::Option;
                 fn main() -> i32 {
                     match variable(&(), "KURSAL_TEST_VARIABLE") {
-                        Option::Some(value) => { stdout().put(value).dispose(); },
+                        Option::Some(value) => { stdout().put(value).dispose().ignore(); },
                         Option::None => (),
                     }
                     match variable(&(), "KURSAL_TEST_UNSET_VARIABLE") {
@@ -898,15 +945,15 @@ use std::fmt::Write;
                     }
                     i = i + 1usize;
                 }
-                stdout().put(out).dispose();
+                stdout().put(out).dispose().ignore();
                 if args.bytes(args.len()).is_none() { args.len() as i32 } else { 99 }
             }''', status=4, stdout="one|two words||", args=("one", "two words", ""))
 
     def test_each_entry_shape_makes_its_exit_status(self):
-        """`fn main()`, `-> i32` and `-> Result[(), Error]`, each with and without `Args`: the exit status
+        """`fn main()`, `-> i32` and `-> Result[(), Error!]`, each with and without `Args`: the exit status
         and stderr of each, and the report of an `Err`."""
         imports = '''
-            use std::io::{Error, File!, print};
+            use std::io::{Error!, File!, print};
             use std::option::Result;
             use std::process::Args;
         '''
@@ -914,14 +961,14 @@ use std::fmt::Write;
                 let file = File!::open_read(&(), "missing")?;
                 file.dispose()'''
         cases = (
-            ('fn main() { print("unit"); }', (), "unit", 0, ""),
-            ('fn main(args: Args) { if args.len() == 2usize { print("two"); } }', ("x",), "two", 0, ""),
+            ('fn main() { print("unit").ignore(); }', (), "unit", 0, ""),
+            ('fn main(args: Args) { if args.len() == 2usize { print("two").ignore(); } }', ("x",), "two", 0, ""),
             ("fn main() -> i32 { 7 }", (), "", 7, ""),
             ("fn main(args: Args) -> i32 { args.len() as i32 }", ("x", "y"), "", 3, ""),
-            ('fn main() -> Result[(), Error] { print("ok") }', (), "ok", 0, ""),
-            (f"fn main() -> Result[(), Error] {{{missing}\n}}", (), "", 1,
+            ('fn main() -> Result[(), Error!] { print("ok") }', (), "ok", 0, ""),
+            (f"fn main() -> Result[(), Error!] {{{missing}\n}}", (), "", 1,
              "error: No such file or directory (error 2)\n"),
-            ("fn main(args: Args) -> Result[(), Error] { Result::Err.(Error.{ errno: args.len() as i32 + 11 }) }",
+            ("fn main(args: Args) -> Result[(), Error!] { Result::Err.(Error!.{ errno: args.len() as i32 + 11 }) }",
              ("x",), "", 1, "error: Permission denied (error 13)\n"),
         )
         for source, args, stdout, status, stderr in cases:
@@ -931,12 +978,12 @@ use std::fmt::Write;
 
     def test_an_entry_of_another_shape_is_rejected(self):
         for source in ("fn main(argc: i32, argv: *(*u8)) -> i32 { 0 }\n", "fn main() -> u32 { 0 }\n",
-                       "use std::io::Error;\nuse std::option::Result;\nfn main() -> Result[u32, Error] { Result::Ok.(0) }\n",
-                       # The shape of `Result[(), std::io::Error]` and of `Args` is not enough: their `Err`
+                       "use std::io::Error!;\nuse std::option::Result;\nfn main() -> Result[u32, Error!] { Result::Ok.(0) }\n",
+                       # The shape of `Result[(), std::io::Error!]` and of `Args` is not enough: their `Err`
                        # would be printed as an errno, and a struct filled from `argv`.
                        "use std::option::Result;\nexposed struct ParseError { line: i32 }\n"
                        "fn main() -> Result[(), ParseError] { Result::Ok.(()) }\n",
-                       "use std::io::Error;\nenum Outcome { Ok(()), Err(Error) }\nfn main() -> Outcome { Outcome::Ok.(()) }\n",
+                       "use std::io::Error!;\nenum Outcome! { Ok(()), Err(Error!) }\nfn main() -> Outcome! { Outcome!::Ok.(()) }\n",
                        "exposed struct Line { argv: *(*u8), count: usize }\nfn main(args: Line) -> i32 { 0 }\n"):
             with self.subTest(source=source), tempfile.TemporaryDirectory(prefix="kursal-std-") as base:
                 directory = Path(base)
@@ -946,7 +993,7 @@ use std::fmt::Write;
                     emit_c(program, check_program(program), sigs.name(resolver.packages[0].entry_decl))
                 self.assertEqual(str(raised.exception),
                                  "backend: the entry t::main must be `fn()`, `fn() -> i32` or "
-                                 "`fn() -> Result[(), std::io::Error]`, each with or without a parameter "
+                                 "`fn() -> Result[(), std::io::Error!]`, each with or without a parameter "
                                  "`args: std::process::Args`, and safe, not generic and without premises")
 
     def test_run_reports_exit_signal_and_spawn_errors(self):
@@ -963,16 +1010,16 @@ use std::fmt::Write;
                         Exit::Code(c) => Buffer!::new().put("code ").put(c),
                         Exit::Signal(s) => Buffer!::new().put("signal ").put(s),
                     },
-                    Result::Err(e) => Buffer!::new().put("errno ").put(e.errno),
+                    Result::Err(e) => { let errno = e.errno; e.dispose(); Buffer!::new().put("errno ").put(errno) },
                 }
             }
             fn main() -> i32 {
-                let made = write(&(), "not-executable", Buffer!::new().put("#!/bin/sh"));
-                stdout().put(outcome(Command!::new(&(), "sh").arg(&(), "-c").arg(&(), "exit 7")).put(",")).dispose();
-                stdout().put(outcome(Command!::new(&(), "sh").arg(&(), "-c").arg(&(), "kill -15 $$")).put(",")).dispose();
-                stdout().put(outcome(Command!::new(&(), "no-such-program-for-kursal")).put(",")).dispose();
-                stdout().put(outcome(Command!::new(&(), "./not-executable")).put(",")).dispose();
-                stdout().put(outcome(Command!::new(&(), "true").arg(&(), "a\\x00b"))).dispose();
+                write(&(), "not-executable", Buffer!::new().put("#!/bin/sh")).ignore();
+                stdout().put(outcome(Command!::new(&(), "sh").arg(&(), "-c").arg(&(), "exit 7")).put(",")).dispose().ignore();
+                stdout().put(outcome(Command!::new(&(), "sh").arg(&(), "-c").arg(&(), "kill -15 $$")).put(",")).dispose().ignore();
+                stdout().put(outcome(Command!::new(&(), "no-such-program-for-kursal")).put(",")).dispose().ignore();
+                stdout().put(outcome(Command!::new(&(), "./not-executable")).put(",")).dispose().ignore();
+                stdout().put(outcome(Command!::new(&(), "true").arg(&(), "a\\x00b"))).dispose().ignore();
                 Command!::new(&(), "never").arg(&(), "run").dispose();
                 0
             }''', stdout="code 7,signal 15,errno 2,errno 13,errno 22")
@@ -1026,12 +1073,12 @@ use std::fmt::Write;
                     Result::Err(e) => trap(),
                 };
                 let missing = match Command!::new(&(), "no-such-program-for-kursal").spawn() {
-                    Result::Ok(child) => { let ended = child.wait(); 0usize },
-                    Result::Err(e) => e.errno as usize,
+                    Result::Ok(child) => { child.wait().ignore(); 0usize },
+                    Result::Err(e) => { let errno = e.errno; e.dispose(); errno as usize },
                 };
                 stdout().put(Buffer!::new().put(slow_code).put(",").put(quick_code).put(",")
                     .put(missing).put(if polls > 1usize { ",polled" } else { ",ended at once" })
-                    .put(if available_parallelism() > 0usize { ",cpus" } else { ",none" })).dispose();
+                    .put(if available_parallelism() > 0usize { ",cpus" } else { ",none" })).dispose().ignore();
                 0
             }''', stdout="3,4,2,polled,cpus")
 
@@ -1054,10 +1101,10 @@ use std::fmt::Write;
                         let success = exit.success();
                         from_out.dispose();
                         from_err.dispose();
-                        f"{code} {out} {err} {success}".write(stdout()).dispose();
+                        f"{code} {out} {err} {success}".write(stdout()).dispose().ignore();
                         0
                     },
-                    Result::Err(e) => 1,
+                    Result::Err(e) => { e.dispose(); 1 },
                 }
             }''', stdout="3 1048580 1048580 false")
 
@@ -1076,32 +1123,32 @@ use std::fmt::Write;
                         let { exit, stdout, stderr } = captured;
                         stdout.put("|").put(stderr)
                     },
-                    Result::Err(e) => f"error {e.errno}",
+                    Result::Err(e) => { let errno = e.errno; e.dispose(); f"error {errno}" },
                 }
             }
             fn main() -> i32 {
-                let made = write(&(), "input.txt", Buffer!::new().put("from a file"));
-                let dir = mkdir(&(), "sub");
-                let marked = write(&(), "sub/marker", Buffer!::new().put("here"));
+                write(&(), "input.txt", Buffer!::new().put("from a file")).ignore();
+                mkdir(&(), "sub").ignore();
+                write(&(), "sub/marker", Buffer!::new().put("here")).ignore();
                 let sh = "sh";
                 let mut out = run(Command!::new(&(), sh).arg(&(), "-c").arg(&(), "printf %s \\"$KURSAL_A$KURSAL_B\\"; printf e >&2")
                     .env(&(), "KURSAL_A", "set").env(&(), "KURSAL_B", "gone").env_remove(&(), "KURSAL_B"));
                 out = out.put(",").put(run(Command!::new(&(), "/usr/bin/env").env_clear().env(&(), "ONLY", "1")));
                 out = out.put(",").put(run(Command!::new(&(), "cat").arg(&(), "marker").current_dir(&(), "sub")));
-                let input = match File!::open_read(&(), "input.txt") { Result::Ok(f) => Stdio!::File.(f), Result::Err(e) => Stdio!::Null };
+                let input = match File!::open_read(&(), "input.txt") { Result::Ok(f) => Stdio!::File.(f), Result::Err(e) => { e.dispose(); Stdio!::Null } };
                 out = out.put(",").put(run(Command!::new(&(), "cat").stdin(input)));
                 out = out.put(",").put(run(Command!::new(&(), "cat").stdin(Stdio!::Null)));
                 out = out.put(",").put(match Command!::new(&(), sh).arg(&(), "-c").arg(&(), "echo hidden").stdout(Stdio!::Null).spawn() {
                     Result::Ok(child) => {
                         let mut child = child;
                         let held = match &mut child.take_stdout() {
-                            Option::Some(f) => { let closed = f.dispose(); "piped" },
+                            Option::Some(f) => { f.dispose().ignore(); "piped" },
                             Option::None => "null",
                         };
-                        let ended = child.wait();
+                        child.wait().ignore();
                         Buffer!::new().put(held)
                     },
-                    Result::Err(e) => Buffer!::new(),
+                    Result::Err(e) => { e.dispose(); Buffer!::new() },
                 });
                 out = out.put(",").put(run(Command!::new(&(), "true").env(&(), "A=B", "x")));
                 out = out.put(",").put(run(Command!::new(&(), "true").current_dir(&(), "no-such-directory")));
@@ -1111,7 +1158,7 @@ use std::fmt::Write;
                         let mut child = child;
                         match &mut child.take_stdin() {
                             Option::Some(w) => {
-                                let wrote = w.output().put("piped").dispose();
+                                w.output().put("piped").dispose().ignore();
                             },
                             Option::None => (),
                         }
@@ -1119,20 +1166,20 @@ use std::fmt::Write;
                         match &mut child.take_stdout() {
                             Option::Some(r) => {
                                 let mut r = r.input();
-                                let n = &mut r.read_exact(&mut piped, 100usize);
+                                (&mut r.read_exact(&mut piped, 100usize)).ignore();
                                 match r.finish() {
                                     Result::Ok(rest) => rest.dispose(),
-                                    Result::Err(e) => (),
+                                    Result::Err(e) => { e.dispose(); () },
                                 }
                             },
                             Option::None => (),
                         }
-                        let ended = child.wait();
+                        child.wait().ignore();
                         out = out.put(",").put(piped);
                     },
-                    Result::Err(e) => (),
+                    Result::Err(e) => { e.dispose(); () },
                 }
-                stdout().put(out).dispose();
+                stdout().put(out).dispose().ignore();
                 0
             }''', stdout="set|e,ONLY=1\n|,here|,from a file|,|,null,error 22,error 2,PIPED")
 
@@ -1141,33 +1188,33 @@ use std::fmt::Write;
             use std::io::stdout;
             use std::option::Result;
             use std::process::{Command!, Exit, Polled!};
-            fn ended(result: Result[Exit, std::io::Error]) -> i32 {
+            fn ended(result: Result[Exit, std::io::Error!]) -> i32 {
                 match result {
                     Result::Ok(exit) => match exit { Exit::Code(c) => c, Exit::Signal(s) => 100i32 + s },
-                    Result::Err(e) => 0i32 - e.errno,
+                    Result::Err(e) => { let errno = e.errno; e.dispose(); 0i32 - errno },
                 }
             }
             fn main() -> i32 {
                 let killed = match Command!::new(&(), "sleep").arg(&(), "30").spawn() {
                     Result::Ok(child) => {
                         let mut child = child;
-                        let sent = (&mut child.kill()).is_ok();
+                        let sent = match &mut child.kill() { Result::Ok(u) => true, Result::Err(e) => { e.dispose(); false } };
                         let pid = &child.id() > 0i64;
                         if sent && pid { ended(child.wait()) } else { ended(child.wait()) - 1000i32 }
                     },
-                    Result::Err(e) => 0i32,
+                    Result::Err(e) => { e.dispose(); 0i32 },
                 };
                 let terminated = match Command!::new(&(), "sleep").arg(&(), "30").spawn() {
                     Result::Ok(child) => {
                         let mut child = child;
-                        let sent = &mut child.signal(15i32);
-                        let bad = match &mut child.signal(99999i32) { Result::Err(e) => e.errno, Result::Ok(u) => 0i32 };
+                        let sent = match &mut child.signal(15i32) { Result::Ok(u) => true, Result::Err(e) => { e.dispose(); false } };
+                        let bad = match &mut child.signal(99999i32) { Result::Err(e) => { let errno = e.errno; e.dispose(); errno }, Result::Ok(u) => 0i32 };
                         let code = ended(child.wait());
-                        if sent.is_ok() && bad == 22i32 { code } else { 0i32 }
+                        if sent && bad == 22i32 { code } else { 0i32 }
                     },
-                    Result::Err(e) => 0i32,
+                    Result::Err(e) => { e.dispose(); 0i32 },
                 };
-                f"{killed} {terminated}".write(stdout()).dispose();
+                f"{killed} {terminated}".write(stdout()).dispose().ignore();
                 0
             }''', stdout="109 115")
 
@@ -1188,10 +1235,10 @@ use std::fmt::Write;
                         sleep(Duration::from_millis(300u64));
                         match child.wait() {
                             Result::Ok(exit) => match exit { Exit::Code(c) => c, Exit::Signal(s) => 100i32 + s },
-                            Result::Err(e) => 1000i32 + e.errno,
+                            Result::Err(e) => { let errno = e.errno; e.dispose(); 1000i32 + errno },
                         }
                     },
-                    Result::Err(e) => 2000i32,
+                    Result::Err(e) => { e.dispose(); 2000i32 },
                 }
             }''', preexec=ignore_sigchld)
 
@@ -1356,7 +1403,7 @@ use std::fmt::Write;
                 let exists 'q, 'r. (n1, n2, sp) = owner.split();
                 let ctx = Ctx!.{ lock, node: n1 };
                 let (in_str, in_slice, after, n2) = probe(&ctx, s, slice, lock, n2);
-                f"{in_str} {in_slice} {after}".write(stdout()).dispose();
+                f"{in_str} {in_slice} {after}".write(stdout()).dispose().ignore();
                 exit(0i32)
             }''', stdout="true true false")
 
@@ -1371,16 +1418,16 @@ use std::fmt::Write;
                 match c.spawn() {
                     Result::Ok(child) => match child.wait() {
                         Result::Ok(exit) => match exit { Exit::Code(c) => c, Exit::Signal(s) => 100i32 + s },
-                        Result::Err(e) => 1000i32 + e.errno,
+                        Result::Err(e) => { let errno = e.errno; e.dispose(); 1000i32 + errno },
                     },
-                    Result::Err(e) => 0i32 - e.errno,
+                    Result::Err(e) => { let errno = e.errno; e.dispose(); 0i32 - errno },
                 }
             }
             fn main() -> i32 {
                 let value = run(Command!::new(&(), "true").env(&(), "A", "x\\x00sB").env_remove(&(), "C"));
                 let removed = run(Command!::new(&(), "true").env_remove(&(), "C\\x00sB"));
                 let cleared = run(Command!::new(&(), "true").env(&(), "A\\x00", "x").env_clear().env(&(), "A", "x"));
-                f"{value} {removed} {cleared}".write(stdout()).dispose();
+                f"{value} {removed} {cleared}".write(stdout()).dispose().ignore();
                 0
             }''', stdout="-22 -22 0")
 
@@ -1400,22 +1447,29 @@ use std::fmt::Write;
 
     def test_errors_describe_themselves(self):
         self.expect('''
-            use std::io::{Error, ErrorKind, File!, stdout};
+            use std::io::{Error!, ErrorKind, File!, stdout};
             use std::option::Result;
-            fn found(e: Error) -> bool { match e.kind() { ErrorKind::NotFound => true, _ => false } }
-            fn denied(e: Error) -> bool { match e.kind() { ErrorKind::PermissionDenied => true, _ => false } }
-            fn present(e: Error) -> bool { match e.kind() { ErrorKind::AlreadyExists => true, _ => false } }
-            fn other(e: Error) -> bool { match e.kind() { ErrorKind::Other => true, _ => false } }
+            fn kind_of(errno: i32) -> ErrorKind {
+                let e = Error!.{ errno };
+                let kind = &e.kind();
+                e.dispose();
+                kind
+            }
+            fn found(kind: ErrorKind) -> bool { match kind { ErrorKind::NotFound => true, _ => false } }
+            fn denied(kind: ErrorKind) -> bool { match kind { ErrorKind::PermissionDenied => true, _ => false } }
+            fn present(kind: ErrorKind) -> bool { match kind { ErrorKind::AlreadyExists => true, _ => false } }
+            fn other(kind: ErrorKind) -> bool { match kind { ErrorKind::Other => true, _ => false } }
             fn main() -> i32 {
                 match File!::open_read(&(), "no-such-file") {
-                    Result::Ok(f) => { let closed = f.dispose(); 1 },
+                    Result::Ok(f) => { f.dispose().ignore(); 1 },
                     Result::Err(e) => {
-                        let kinds = found(e) && denied(Error.{ errno: 13i32 }) && present(Error.{ errno: 17i32 })
-                            && other(Error.{ errno: 9999i32 });
-                        let mut message = e.message();
+                        let kinds = found(&e.kind()) && denied(kind_of(13i32)) && present(kind_of(17i32))
+                            && other(kind_of(9999i32));
+                        let mut message = &e.message();
                         let n = &message.len();
-                        f"{e}; {n} {kinds}".write(stdout()).dispose();
+                        f"{&e}; {n} {kinds}".write(stdout()).dispose().ignore();
                         message.dispose();
+                        e.dispose();
                         0
                     },
                 }
@@ -1561,7 +1615,7 @@ use std::fmt::Write;
                 let start = Instant::now();
                 sleep(Duration::from_millis(30u64));
                 let elapsed = Instant::now().since(start).as_nanos();
-                let printed = f"{elapsed}".write(stdout()).dispose();
+                f"{elapsed}".write(stdout()).dispose().ignore();
                 0
             }''')
         whole = time.monotonic_ns() - started
@@ -1588,10 +1642,10 @@ use std::fmt::Write;
 use std::fmt::Write;
             fn main() -> i32 {
                 match File!::open_read(&(), ".") {
-                    Result::Err(code) => 1,
+                    Result::Err(code) => { code.dispose(); 1 },
                     Result::Ok(file) => match file.input().read_to_end() {
                         Result::Ok(contents) => { contents.dispose(); 2 },
-                        Result::Err(e) => if e.errno == 21i32 { 0 } else { 3 },
+                        Result::Err(e) => { let errno = e.errno; e.dispose(); if errno == 21i32 { 0 } else { 3 } },
                     },
                 }
             }''')
@@ -1605,24 +1659,24 @@ use std::fmt::Write;
             use std::buffer::Buffer!;
             use std::fmt::Write;
             use std::fs::{read, write};
-            use std::io::{Error, File!, stdout};
+            use std::io::{Error!, File!, stdout};
             use std::option::Result;
-            fn length(r: Result[Buffer!, Error]) -> i32 {
+            fn length(r: Result[Buffer!, Error!]) -> i32 {
                 match r {
                     Result::Ok(b) => { let mut b = b; let n = &b.len(); b.dispose(); n as i32 },
-                    Result::Err(e) => 0i32 - e.errno,
+                    Result::Err(e) => { let errno = e.errno; e.dispose(); 0i32 - errno },
                 }
             }
             fn main() -> i32 {
                 let none = length(read(&(), "/dev/null"));
                 let directory = length(read(&(), "."));
-                let written = write(&(), "file.txt", Buffer!::new().put("12345")).is_ok();
+                let written = match write(&(), "file.txt", Buffer!::new().put("12345")) { Result::Ok(u) => true, Result::Err(e) => { e.dispose(); false } };
                 let regular = length(read(&(), "file.txt"));
                 let piped = match File!::open_read(&(), "/dev/stdin") {
                     Result::Ok(file) => length(file.input().read_to_end()),
-                    Result::Err(e) => 0i32 - e.errno,
+                    Result::Err(e) => { let errno = e.errno; e.dispose(); 0i32 - errno },
                 };
-                let printed = f"{none} {directory} {regular} {piped}".write(stdout()).dispose();
+                f"{none} {directory} {regular} {piped}".write(stdout()).dispose().ignore();
                 if written { 0 } else { 1 }
             }''', stdout=f"0 -21 5 {len(text)}", stdin=text)
 
@@ -1637,17 +1691,27 @@ use std::fmt::Write;
             try:
                 self.expect(f'''
                     use std::fs::path_exists;
+                    use std::io::Error!;
                     use std::option::Result;
+                    fn holds(r: Result[bool, Error!], otherwise: bool) -> bool {{
+                        match r {{
+                            Result::Ok(answer) => answer,
+                            Result::Err(e) => {{ e.dispose(); otherwise }},
+                        }}
+                    }}
                     fn main() -> i32 {{
                         let found = path_exists(&(), "{base}/file");
                         let missing = path_exists(&(), "{base}/missing");
                         let through_a_file = path_exists(&(), "{base}/file/inner");
-                        if !found.unwrap_or(false) || missing.unwrap_or(true) || through_a_file.unwrap_or(true) {{
+                        let found = holds(found, false);
+                        let missing = holds(missing, true);
+                        let through_a_file = holds(through_a_file, true);
+                        if !found || missing || through_a_file {{
                             return 1;
                         }}
                         match path_exists(&(), "{base}/locked/inner") {{
                             Result::Ok(found) => 0,
-                            Result::Err(e) => e.errno,
+                            Result::Err(e) => {{ let errno = e.errno; e.dispose(); errno }},
                         }}
                     }}''', status=0 if os.geteuid() == 0 else 13)
             finally:
@@ -1679,13 +1743,13 @@ use std::fmt::Write;
                     text = text.write_byte(b'a');
                     i = i + 1usize;
                 }
-                let made = write(&(), "big.txt", text);
+                write(&(), "big.txt", text).ignore();
                 let allocated = unsafe probe_allocated();
                 let reads = unsafe probe_reads();
                 let input = match File!::open_read(&(), "big.txt") { Result::Ok(f) => f.input(), Result::Err(e) => trap(), };
                 let n = match input.read_to_end() {
                     Result::Ok(all) => { let mut all = all; let n = &all.len(); all.dispose(); n },
-                    Result::Err(e) => 0usize,
+                    Result::Err(e) => { e.dispose(); 0usize },
                 };
                 let allocated = unsafe probe_allocated() - allocated;
                 let reads = unsafe probe_reads() - reads;
@@ -1708,14 +1772,14 @@ use std::fmt::Write;
             fn main() {
                 let mut exists 'k. cx = Domain!::new(std::process::hash_seed());
                 let mut cx = cx;
-                print("a");
-                stdout().write(&(), "b").dispose();
-                stdout().put(Buffer!::new().put("c")).dispose();
-                stdout().write(&cx, Str::from_static(&cx, "d")).dispose();
-                eprint("A");
-                stderr().write(&(), "B").dispose();
-                stderr().put(Buffer!::new().put("C")).dispose();
-                stderr().write(&cx, Str::from_static(&cx, "D")).dispose();
+                print("a").ignore();
+                stdout().write(&(), "b").dispose().ignore();
+                stdout().put(Buffer!::new().put("c")).dispose().ignore();
+                stdout().write(&cx, Str::from_static(&cx, "d")).dispose().ignore();
+                eprint("A").ignore();
+                stderr().write(&(), "B").dispose().ignore();
+                stderr().put(Buffer!::new().put("C")).dispose().ignore();
+                stderr().write(&cx, Str::from_static(&cx, "D")).dispose().ignore();
                 cx.dispose();
             }''')
         self.assertEqual((result.stdout, result.stderr, result.returncode), ("abcd", "ABCD", 0))
@@ -1725,26 +1789,26 @@ use std::fmt::Write;
         self.expect('''
             use std::buffer::Buffer!;
             use std::fmt::Write;
-            use std::io::{Error, File!, stdout};
+            use std::io::{Error!, File!, stdout};
             use std::option::Result;
-            fn error() -> Error {
+            fn error() -> Error! {
                 match File!::open_read(&(), "/nonexistent/kursal") {
                     Result::Ok(f) => {
-                        let closed = f.dispose();
-                        Error::io()
+                        f.dispose().ignore();
+                        Error!::io()
                     },
                     Result::Err(e) => e,
                 }
             }
             fn main() {
-                let wrote = stdout().put("str ").put(1u8).put(" ").put(2u16).put(" ").put(3u32).put(" ").put(4u64).put(" ")
+                stdout().put("str ").put(1u8).put(" ").put(2u16).put(" ").put(3u32).put(" ").put(4u64).put(" ")
                     .put(5usize).put(" ").put(-6i8).put(" ").put(-7i16).put(" ").put(-8i32).put(" ").put(-9i64).put(" ")
                     .put(-10isize).put(" ").put(0.1f32).put(" ").put(2.5f64).put(" ").put(true).put(" ")
-                    .put(Buffer!::new().put("buf")).put(" ").put(error()).put("\n").dispose();
-                let again = stdout().put(Buffer!::new().put("str ").put(1u8).put(" ").put(2u16).put(" ").put(3u32).put(" ").put(4u64).put(" ")
+                    .put(Buffer!::new().put("buf")).put(" ").put(error()).put("\n").dispose().ignore();
+                stdout().put(Buffer!::new().put("str ").put(1u8).put(" ").put(2u16).put(" ").put(3u32).put(" ").put(4u64).put(" ")
                     .put(5usize).put(" ").put(-6i8).put(" ").put(-7i16).put(" ").put(-8i32).put(" ").put(-9i64).put(" ")
                     .put(-10isize).put(" ").put(0.1f32).put(" ").put(2.5f64).put(" ").put(false).put(" ")
-                    .put(Buffer!::new().put("buf")).put(" ").put(error()).put("\n")).dispose();
+                    .put(Buffer!::new().put("buf")).put(" ").put(error()).put("\n")).dispose().ignore();
             }''', stdout="str 1 2 3 4 5 -6 -7 -8 -9 -10 0.1 2.5 true buf No such file or directory (error 2)\n"
                          "str 1 2 3 4 5 -6 -7 -8 -9 -10 0.1 2.5 false buf No such file or directory (error 2)\n")
 
@@ -1761,19 +1825,19 @@ use std::fmt::Write;
                 let mut exists 'k. cx = Domain!::new(std::process::hash_seed());
                 let mut cx = cx;
                 let word = Str::from_static(&cx, "text");
-                let printed = stdout().put("output ").put(1u8).put(" ").write(&cx, word).put("\n").dispose();
-                stdout().put(Buffer!::new().put("buffer ").put(2u16).put(" ").write(&(), "static").put("\n")).dispose();
+                let printed = match stdout().put("output ").put(1u8).put(" ").write(&cx, word).put("\n").dispose() { Result::Ok(u) => true, Result::Err(e) => { e.dispose(); false } };
+                stdout().put(Buffer!::new().put("buffer ").put(2u16).put(" ").write(&(), "static").put("\n")).dispose().ignore();
                 let (fixed, status) = FixedWriter!::new(9usize).put("fixed ").put(345u32).write(&(), "dropped").finish();
                 let full = match status {
                     Result::Ok(nothing) => false,
                     Result::Err(e) => true,
                 };
-                stdout().put(fixed.put("\n")).dispose();
+                stdout().put(fixed.put("\n")).dispose().ignore();
                 let { count } = CountingWriter::new().put("count ").put(-12i32).write(&(), "xyz");
                 let out = Buffer!::new().put("reading ").put(true).put(" ").write(&(), "x");
-                stdout().put(out.put(" ").write(&cx, word).put("\n")).dispose();
+                stdout().put(out.put(" ").write(&cx, word).put("\n")).dispose().ignore();
                 cx.dispose();
-                if printed.is_ok() && full && count == 12usize { 0 } else { 1 }
+                if printed && full && count == 12usize { 0 } else { 1 }
             }''', stdout="output 1 text\nbuffer 2 static\nfixed 345\nreading true x text\n")
 
     def test_one_write_of_an_output_never_mixes_with_another_threads(self):
@@ -1791,7 +1855,7 @@ use std::fmt::Write;
             fn lines(open: u8, close: u8) {
                 let mut i = 0u32;
                 while i < 3000u32 {
-                    let done = stdout().put(f"{open} {i}|{i} {close}\\n".write(Buffer!::new())).dispose();
+                    stdout().put(f"{open} {i}|{i} {close}\\n".write(Buffer!::new())).dispose().ignore();
                     i = i + 1;
                 }
             }
@@ -1807,7 +1871,7 @@ use std::fmt::Write;
                 lines(3u8, 4u8);
                 other.join();
                 let moved = stdout().put("moved ");
-                let mover = match thread::spawn(|| -> () { let done = moved.put("away\\n").dispose(); }) {
+                let mover = match thread::spawn(|| -> () { moved.put("away\\n").dispose().ignore(); }) {
                     Result::Err(failed) => {
                         let (f, error) = failed;
                         f();
@@ -1817,8 +1881,8 @@ use std::fmt::Write;
                 };
                 mover.join();
                 let held = stdout().put("held ");
-                let inner = print("inner ");
-                let done = held.put("end\\n").dispose();
+                print("inner ").ignore();
+                held.put("end\\n").dispose().ignore();
                 0
             }''')
         self.assertEqual(result.returncode, 0, result.stderr[:500])
@@ -1850,7 +1914,7 @@ use std::fmt::Write;
             fn main() {
                 let mut lent = " lent";
                 let out = twice(label(Buffer!::new(), "tag"), 7u32);
-                stdout().put(f"{&lent}\n".write(out)).dispose();
+                stdout().put(f"{&lent}\n".write(out)).dispose().ignore();
             }''', stdout="<tag> 7, 7 lent\n")
 
     def test_static_text_formats_under_unit(self):
@@ -1864,7 +1928,7 @@ use std::fmt::Write;
                 f"{x}".write(out)
             }
             fn main() {
-                stdout().put(show(Buffer!::new(), "text\\n")).dispose();
+                stdout().put(show(Buffer!::new(), "text\\n")).dispose().ignore();
             }''', stdout="text\n")
 
     def test_branded_text_formats_through_the_lent_context(self):
@@ -1888,7 +1952,7 @@ use std::fmt::Write;
                 let planted = Str::from_static(&cx, "planted");
                 let line = f"{&text} {zs} {planted}\n".write(&cx, Buffer!::new());
                 text.dispose();
-                stdout().put(line).dispose();
+                stdout().put(line).dispose().ignore();
                 cx.dispose();
             }''', stdout="[42] zzz planted\n")
 
@@ -1900,7 +1964,7 @@ use std::fmt::Write;
                 fn main() -> i32 {
                     match print("lost") {
                         Result::Ok(nothing) => 1,
-                        Result::Err(e) => e.errno,
+                        Result::Err(e) => { let errno = e.errno; e.dispose(); errno },
                     }
                 }''', stdout=full)
         self.assertEqual(result.returncode, 28)
@@ -1922,7 +1986,7 @@ use std::fmt::Write;
                             Exit::Signal(s) => s,
                             Exit::Code(c) => 100 + c,
                         },
-                        Result::Err(e) => 200,
+                        Result::Err(e) => { e.dispose(); 200 },
                     };
                     if child != 13 {
                         return child;
@@ -1931,7 +1995,7 @@ use std::fmt::Write;
                     while i < 3u32 {
                         match print("lost") {
                             Result::Ok(nothing) => (),
-                            Result::Err(e) => return e.errno,
+                            Result::Err(e) => { let errno = e.errno; e.dispose(); return errno; },
                         }
                         i = i + 1u32;
                     }
@@ -1953,30 +2017,32 @@ use std::fmt::Write;
             fn main() -> i32 {
                 let out = match File!::create(&(), "owned.txt") {
                     Result::Ok(f) => f.output(),
-                    Result::Err(e) => return 1,
+                    Result::Err(e) => { e.dispose(); return 1; },
                 };
                 let out = out.put("the file's own\\n");
-                let printed = print("stdout\\n").is_ok() && eprint("stderr\\n").is_ok();
+                let printed = match print("stdout\\n") { Result::Ok(u) => true, Result::Err(e) => { e.dispose(); false } };
+                let printed_error = match eprint("stderr\\n") { Result::Ok(u) => true, Result::Err(e) => { e.dispose(); false } };
+                let printed = printed && printed_error;
                 let mut input = stdin();
                 let line = match &mut input.read_line() {
                     Result::Ok(found) => match found {
                         Option::Some(text) => { text.dispose(); 4 },
                         Option::None => 0,
                     },
-                    Result::Err(e) => 5,
+                    Result::Err(e) => { e.dispose(); 5 },
                 };
                 let line = match input.finish() {
                     Result::Ok(rest) => { rest.dispose(); line },
-                    Result::Err(e) => 5,
+                    Result::Err(e) => { e.dispose(); 5 },
                 };
-                let written = out.dispose().is_ok();
+                let written = match out.dispose() { Result::Ok(u) => true, Result::Err(e) => { e.dispose(); false } };
                 let reader = match File!::open_read(&(), "owned.txt") {
                     Result::Ok(f) => f.input(),
-                    Result::Err(e) => return 6,
+                    Result::Err(e) => { e.dispose(); return 6; },
                 };
                 let length = match reader.read_to_end() {
                     Result::Ok(text) => { let mut text = text; let n = &text.len(); text.dispose(); n },
-                    Result::Err(e) => 0usize,
+                    Result::Err(e) => { e.dispose(); 0usize },
                 };
                 if !written { 2 } else if !printed { 3 } else if line != 0 { line } else if length != 15usize { 7 } else { 0 }
             }''', preexec=close_standard_streams)
@@ -1994,6 +2060,7 @@ use std::fmt::Write;
                 while reading {
                     match &mut input.read_line() {
                         Result::Err(e) => {
+                            e.dispose();
                             lines = 9i32;
                             reading = false;
                         },
@@ -2003,14 +2070,14 @@ use std::fmt::Write;
                             },
                             Option::Some(text) => {
                                 lines = lines + 1i32;
-                                stdout().put(Buffer!::new().write_byte(b'[').put(text).write_byte(b']')).dispose();
+                                stdout().put(Buffer!::new().write_byte(b'[').put(text).write_byte(b']')).dispose().ignore();
                             },
                         },
                     }
                 }
                 match input.finish() {
                     Result::Ok(rest) => rest.dispose(),
-                    Result::Err(e) => return 8,
+                    Result::Err(e) => { e.dispose(); return 8; },
                 }
                 lines
             }''', status=3, stdout="[a][][b]", stdin="a\n\nb")
@@ -2047,12 +2114,12 @@ use std::fmt::Write;
                             },
                             Option::None => { reading = false; },
                         },
-                        Result::Err(e) => { reading = false; },
+                        Result::Err(e) => { e.dispose(); reading = false; },
                     }
                 }
                 match input.finish() {
                     Result::Ok(rest) => rest.dispose(),
-                    Result::Err(e) => return 1,
+                    Result::Err(e) => { e.dispose(); return 1; },
                 }
                 let reads = unsafe probe_reads();
                 if lines != 20002u64 || longest != 100000usize { 2 } else if reads > 64u64 { 3 } else { 0 }
@@ -2067,7 +2134,7 @@ use std::fmt::Write;
                 fn main() -> i32 {
                     match stdin().read_to_end() {
                         Result::Ok(text) => { text.dispose(); 1 },
-                        Result::Err(e) => e.errno,
+                        Result::Err(e) => { let errno = e.errno; e.dispose(); errno },
                     }
                 }''', stdin_fd=directory)
         finally:
@@ -2445,7 +2512,7 @@ use std::fmt::Write;
                 let cd = match a.checked_sub(b) {{ Some(x) => f"{{x}}", None => f"-" }};
                 let cp = match a.checked_mul(b) {{ Some(x) => f"{{x}}", None => f"-" }};
                 let (ss, sd, sp) = (a.saturating_add(b), a.saturating_sub(b), a.saturating_mul(b));
-                f"{{s}} {{so}} {{d}} {{dov}} {{p}} {{po}} {{&cs}} {{&cd}} {{&cp}} {{ss}} {{sd}} {{sp}}\\n".write(stdout()).dispose();
+                f"{{s}} {{so}} {{d}} {{dov}} {{p}} {{po}} {{&cs}} {{&cd}} {{&cp}} {{ss}} {{sd}} {{sp}}\\n".write(stdout()).dispose().ignore();
                 cs.dispose();
                 cd.dispose();
                 cp.dispose();
@@ -2453,7 +2520,7 @@ use std::fmt::Write;
             fn bits_{t}(a: {t}, n: u32) {{
                 let (o, l, z) = (a.count_ones(), a.leading_zeros(), a.trailing_zeros());
                 let (rl, rr) = (a.rotate_left(n), a.rotate_right(n));
-                f"{{o}} {{l}} {{z}} {{rl}} {{rr}}\\n".write(stdout()).dispose();
+                f"{{o}} {{l}} {{z}} {{rl}} {{rr}}\\n".write(stdout()).dispose().ignore();
             }}""")
             for a in values:
                 for b in values:
@@ -2569,15 +2636,15 @@ fn kind(e: ParseError) -> Str['static] {
 forall T where Format[T, Output!, ()], Dispose[T -> ()].
 fn report(r: Result[T, ParseError], pos: usize) {
     match r {
-        Ok(v) => { let done = stdout().put("ok ").put(v).put(" ").put(pos).put("\\n").dispose(); },
-        Err(e) => { let done = f"{kind(e)} {e.at} {pos}\\n".write(stdout()).dispose(); },
+        Ok(v) => { stdout().put("ok ").put(v).put(" ").put(pos).put("\\n").dispose().ignore(); },
+        Err(e) => { f"{kind(e)} {e.at} {pos}\\n".write(stdout()).dispose().ignore(); },
     }
 }
 forall T where Format[T, Output!, ()], Dispose[T -> ()].
 fn whole(r: Result[T, ParseError]) {
     match r {
-        Ok(v) => { let done = stdout().put("ok ").put(v).put("\\n").dispose(); },
-        Err(e) => { let done = f"{kind(e)} {e.at}\\n".write(stdout()).dispose(); },
+        Ok(v) => { stdout().put("ok ").put(v).put("\\n").dispose().ignore(); },
+        Err(e) => { f"{kind(e)} {e.at}\\n".write(stdout()).dispose().ignore(); },
     }
 }
 fn main() {
@@ -2931,10 +2998,10 @@ fn main() {
                         for i, (key, _) in enumerate(cases))
         self.expect('''
             use std::hash::{Hash, Seed, key_hash};
-            use std::io::{Error, stdout};
+            use std::io::{Error!, stdout};
             use std::fmt::Write;
             use std::option::Result;
-            fn main() -> Result[(), Error] {
+            fn main() -> Result[(), Error!] {
                 let seed = Seed::new(''' + f"{seed[0]}u64, {seed[1]}u64" + ''');
                 let mut out = stdout();
 ''' + lines + '''                out.dispose()
@@ -2949,7 +3016,7 @@ fn main() {
             use std::hash::{Hash, Seed, key_hash};
             use std::collections::vec::OwnedVec!;
 
-            use std::io::{Error, stdout};
+            use std::io::{Error!, stdout};
             use std::fmt::Write;
             use std::option::Result;
             fn most_in_one_bucket(seed: Seed) -> u32 {
@@ -2989,7 +3056,7 @@ fn main() {
                 let c = key_hash(&(), &"aBb!aB", seed);
                 a != b && b != c && a != c
             }
-            fn main() -> Result[(), Error] {
+            fn main() -> Result[(), Error!] {
                 let mut out = stdout();
                 let s0 = Seed::new(0u64, 0u64);
                 let s1 = Seed::new(1u64, 2u64);
@@ -3012,10 +3079,10 @@ fn main() {
         source = '''
             use std::hash::{Hash, Seed, key_hash};
             use std::process::hash_seed;
-            use std::io::{Error, stdout};
+            use std::io::{Error!, stdout};
             use std::fmt::Write;
             use std::option::Result;
-            fn main() -> Result[(), Error] {
+            fn main() -> Result[(), Error!] {
                 let first = key_hash(&(), &"a fixed string", hash_seed());
                 let second = key_hash(&(), &"a fixed string", hash_seed());
                 let mut out = stdout();
@@ -3328,7 +3395,7 @@ fn main() {
                     i = i + 1usize;
                 }
                 v.dispose();
-                let r = out.dispose();
+                out.dispose().ignore();
                 divide(1u32, 0u32) as i32
             }''')
         self.assertLess(result.returncode, 0)
