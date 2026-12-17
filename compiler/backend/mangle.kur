@@ -6,12 +6,13 @@
 // keyed `unbranded`, so code made for them does not depend on their brands.
 
 use std::collections::arena_vec::ArenaVec;
+use std::collections::arena_map::ArenaMap;
 use std::str::Str;
 use std::arena::Domain!;
 use std::buffer::Buffer!;
 use std::fmt::Write;
 use package::kurs::core::{Member, Param, Type};
-use package::types::ops::{kind_name, kurs_error, map_children};
+use package::types::ops::{children, kind_name, kurs_error, map_children};
 use package::syntax::ast::no_pos;
 use std::option::Option;
 use std::utf8::validate;
@@ -48,19 +49,8 @@ fn bool_text(&cx: Domain!['k], b: bool) -> Str['k] {
 }
 
 forall 'k.
-fn number(&mut cx: Domain!['k], n: u64) -> Str['k] {
+fn number_text(&mut cx: Domain!['k], n: u64) -> Str['k] {
     Buffer!::new().put(n).save(&mut cx)
-}
-
-forall 'k.
-fn keys(&mut cx: Domain!['k], types: ArenaVec[Type['k], 'k], scope: ArenaVec[Str['k], 'k]) -> ArenaVec[Str['k], 'k] {
-    let out: ArenaVec[Str['k], 'k] = ArenaVec::new(&mut cx);
-    let mut i = 0usize;
-    while i < types.len(&cx) {
-        out.push(&mut cx, type_key(&mut cx, types.at(&cx, i), scope));
-        i = i + 1usize;
-    }
-    out
 }
 
 forall 'k.
@@ -109,16 +99,43 @@ fn branded(&cx: Domain!['k], ty: Type['k]) -> bool {
     }
 }
 
+// What keying a program's types remembers, so that each distinct part of a type is keyed once: a deep
+// type whose parts repeat (`P[x, x]`) costs its distinct parts, not its paths.
+forall 'k.
+exposed struct Keys {
+    // each type with brands written `_` (`unbranded`)
+    unbranded: ArenaMap[Type['k], Type['k], 'k],
+    // each part in a scope, its binders encoded, numbered by what its key says (`number`)
+    numbers: ArenaMap[(Type['k], Str['k]), Str['k], 'k],
+    // the number of each part key whose children are written as their numbers
+    numbered: ArenaMap[Str['k], Str['k], 'k],
+}
+
+forall 'k.
+impl Keys['k] {
+    fn new(&mut cx: Domain!['k]) -> Keys['k] {
+        Keys.{ unbranded: ArenaMap::new(&mut cx), numbers: ArenaMap::new(&mut cx), numbered: ArenaMap::new(&mut cx) }
+    }
+}
+
 // `ty` with every brand, free or bound, written as the one brand `_`.
 //
 // A brand has no representation, and coherence never tells two instance heads apart by brands
-// alone, so specializations whose type arguments differ only in brands make the same C.
+// alone, so specializations whose type arguments differ only in brands make the same C. Each part is
+// rewritten once, and parts the type shares stay shared.
 forall 'k.
-fn unbranded(&mut cx: Domain!['k], ty: Type['k]) -> Type['k] {
+fn unbranded(&mut cx: Domain!['k], keys: Keys['k], ty: Type['k]) -> Type['k] {
     match ty {
-        Skolem(_label) => Type::Skolem.(Str::from_static(&cx, "_")),
-        _ => if branded(&cx, ty) { map_children(&mut cx, ty, |&mut cx, child: Type['k]| unbranded(&mut cx, child)) } else { ty },
-    }
+        Skolem(_label) => return Type::Skolem.(Str::from_static(&cx, "_")),
+        _ => (),
+    };
+    match keys.unbranded.get(&cx, ty) {
+        Some(found) => return found,
+        None => (),
+    };
+    let out = map_children(&mut cx, ty, |&mut cx, child: Type['k]| unbranded(&mut cx, keys, child));
+    keys.unbranded.insert(&mut cx, ty, out);
+    out
 }
 
 // The position of the innermost binder of `name`, counted from the innermost.
@@ -136,8 +153,10 @@ fn bound(&mut cx: Domain!['k], scope: ArenaVec[Str['k], 'k], name: Str['k]) -> S
     Buffer!::new().put(found).save(&mut cx)
 }
 
+// The parts of `ty`'s key in `scope`, the binders around it: its children keyed, when `written`
+// holds the keys written so far, as `key` writes them, and otherwise by their numbers (`number`).
 forall 'k.
-fn type_key(&mut cx: Domain!['k], ty: Type['k], scope: ArenaVec[Str['k], 'k]) -> Str['k] {
+fn parts(&mut cx: Domain!['k], keys: Keys['k], written: Option[ArenaMap[Str['k], u64, 'k]], ty: Type['k], scope: ArenaVec[Str['k], 'k]) -> ArenaVec[Str['k], 'k] {
     let parts: ArenaVec[Str['k], 'k] = ArenaVec::new(&mut cx);
     match ty {
         Skolem(n) => {
@@ -156,7 +175,7 @@ fn type_key(&mut cx: Domain!['k], ty: Type['k], scope: ArenaVec[Str['k], 'k]) ->
             } else {
                 parts.push(&mut cx, Str::from_static(&cx, "named"));
                 parts.push(&mut cx, n);
-                parts.append(&mut cx, keys(&mut cx, args, scope));
+                parts.append(&mut cx, child_keys(&mut cx, keys, written, args, scope));
             }
         },
         Prim(n) => {
@@ -166,13 +185,13 @@ fn type_key(&mut cx: Domain!['k], ty: Type['k], scope: ArenaVec[Str['k], 'k]) ->
         Never => parts.push(&mut cx, Str::from_static(&cx, "never")),
         Tuple(elems) => {
             parts.push(&mut cx, Str::from_static(&cx, "tuple"));
-            parts.append(&mut cx, keys(&mut cx, elems, scope));
+            parts.append(&mut cx, child_keys(&mut cx, keys, written, elems, scope));
         },
         Struct(fields) => {
             parts.push(&mut cx, Str::from_static(&cx, "Struct"));
             let mut i = 0usize;
             while i < fields.len(&cx) {
-                parts.push(&mut cx, encode(&mut cx, ArenaVec::two(&mut cx, fields.at(&cx, i).name, type_key(&mut cx, fields.at(&cx, i).ty, scope))));
+                parts.push(&mut cx, encode(&mut cx, ArenaVec::two(&mut cx, fields.at(&cx, i).name, child_key(&mut cx, keys, written, fields.at(&cx, i).ty, scope))));
                 i = i + 1usize;
             }
         },
@@ -180,51 +199,51 @@ fn type_key(&mut cx: Domain!['k], ty: Type['k], scope: ArenaVec[Str['k], 'k]) ->
             parts.push(&mut cx, Str::from_static(&cx, "Enum"));
             let mut i = 0usize;
             while i < variants.len(&cx) {
-                parts.push(&mut cx, encode(&mut cx, ArenaVec::two(&mut cx, variants.at(&cx, i).name, type_key(&mut cx, variants.at(&cx, i).ty, scope))));
+                parts.push(&mut cx, encode(&mut cx, ArenaVec::two(&mut cx, variants.at(&cx, i).name, child_key(&mut cx, keys, written, variants.at(&cx, i).ty, scope))));
                 i = i + 1usize;
             }
         },
         Array(elem, length) => {
             parts.push(&mut cx, Str::from_static(&cx, "array"));
-            parts.push(&mut cx, number(&mut cx, length));
-            parts.push(&mut cx, type_key(&mut cx, elem.copy(&cx), scope));
+            parts.push(&mut cx, number_text(&mut cx, length));
+            parts.push(&mut cx, child_key(&mut cx, keys, written, elem.copy(&cx), scope));
         },
         Ptr(inner) => {
             parts.push(&mut cx, Str::from_static(&cx, "Ptr"));
-            parts.push(&mut cx, type_key(&mut cx, inner.copy(&cx), scope));
+            parts.push(&mut cx, child_key(&mut cx, keys, written, inner.copy(&cx), scope));
         },
         NonNull(inner) => {
             parts.push(&mut cx, Str::from_static(&cx, "NonNull"));
-            parts.push(&mut cx, type_key(&mut cx, inner.copy(&cx), scope));
+            parts.push(&mut cx, child_key(&mut cx, keys, written, inner.copy(&cx), scope));
         },
         Obligation(inner) => {
             parts.push(&mut cx, Str::from_static(&cx, "Obligation"));
-            parts.push(&mut cx, type_key(&mut cx, inner.copy(&cx), scope));
+            parts.push(&mut cx, child_key(&mut cx, keys, written, inner.copy(&cx), scope));
         },
         Ownership(inner) => {
             parts.push(&mut cx, Str::from_static(&cx, "Ownership"));
-            parts.push(&mut cx, type_key(&mut cx, inner.copy(&cx), scope));
+            parts.push(&mut cx, child_key(&mut cx, keys, written, inner.copy(&cx), scope));
         },
         Brand(brand) => {
             parts.push(&mut cx, Str::from_static(&cx, "Brand"));
-            parts.push(&mut cx, type_key(&mut cx, brand.copy(&cx), scope));
+            parts.push(&mut cx, child_key(&mut cx, keys, written, brand.copy(&cx), scope));
         },
         Exists(names, body) => {
             parts.push(&mut cx, Str::from_static(&cx, "exists"));
-            parts.push(&mut cx, number(&mut cx, names.len(&cx) as u64));
-            parts.push(&mut cx, type_key(&mut cx, body.copy(&cx), scope.concat(&mut cx, names)));
+            parts.push(&mut cx, number_text(&mut cx, names.len(&cx) as u64));
+            parts.push(&mut cx, child_key(&mut cx, keys, written, body.copy(&cx), scope.concat(&mut cx, names)));
         },
         Foreach(f) => {
             parts.push(&mut cx, Str::from_static(&cx, "foreach"));
             parts.push(&mut cx, bool_text(&cx, f.indirect));
-            parts.push(&mut cx, type_key(&mut cx, f.source.copy(&cx), scope));
-            parts.push(&mut cx, type_key(&mut cx, f.body.copy(&cx), scope.concat(&mut cx, ArenaVec::one(&mut cx, f.binder))));
+            parts.push(&mut cx, child_key(&mut cx, keys, written, f.source.copy(&cx), scope));
+            parts.push(&mut cx, child_key(&mut cx, keys, written, f.body.copy(&cx), scope.concat(&mut cx, ArenaVec::one(&mut cx, f.binder))));
         },
         Fn(f) => {
             let places: ArenaVec[Str['k], 'k] = ArenaVec::new(&mut cx);
             let mut j = 0usize;
             while j < f.places.len(&cx) {
-                places.push(&mut cx, number(&mut cx, f.places.at(&cx, j) as u64));
+                places.push(&mut cx, number_text(&mut cx, f.places.at(&cx, j) as u64));
                 j = j + 1usize;
             }
             parts.push(&mut cx, Str::from_static(&cx, "fn"));
@@ -233,21 +252,87 @@ fn type_key(&mut cx: Domain!['k], ty: Type['k], scope: ArenaVec[Str['k], 'k]) ->
             let shared: ArenaVec[Str['k], 'k] = ArenaVec::new(&mut cx);
             j = 0usize;
             while j < f.shared.len(&cx) {
-                shared.push(&mut cx, number(&mut cx, f.shared.at(&cx, j) as u64));
+                shared.push(&mut cx, number_text(&mut cx, f.shared.at(&cx, j) as u64));
                 j = j + 1usize;
             }
             parts.push(&mut cx, encode(&mut cx, shared));
-            parts.push(&mut cx, encode(&mut cx, keys(&mut cx, f.params, scope)));
-            parts.push(&mut cx, type_key(&mut cx, f.ret.copy(&cx), scope));
+            parts.push(&mut cx, encode(&mut cx, child_keys(&mut cx, keys, written, f.params, scope)));
+            parts.push(&mut cx, child_key(&mut cx, keys, written, f.ret.copy(&cx), scope));
         },
         Meta(_m) => kurs_error(Buffer!::new().put("cannot mangle an inference variable"), no_pos()),
     };
-    encode(&mut cx, parts)
+    parts
+}
+
+forall 'k.
+fn child_key(&mut cx: Domain!['k], keys: Keys['k], written: Option[ArenaMap[Str['k], u64, 'k]], ty: Type['k], scope: ArenaVec[Str['k], 'k]) -> Str['k] {
+    match written {
+        Some(w) => key(&mut cx, keys, w, ty, scope),
+        None => number(&mut cx, keys, ty, scope),
+    }
+}
+
+forall 'k.
+fn child_keys(&mut cx: Domain!['k], keys: Keys['k], written: Option[ArenaMap[Str['k], u64, 'k]], types: ArenaVec[Type['k], 'k], scope: ArenaVec[Str['k], 'k]) -> ArenaVec[Str['k], 'k] {
+    let out: ArenaVec[Str['k], 'k] = ArenaVec::new(&mut cx);
+    let mut i = 0usize;
+    while i < types.len(&cx) {
+        out.push(&mut cx, child_key(&mut cx, keys, written, types.at(&cx, i), scope));
+        i = i + 1usize;
+    }
+    out
+}
+
+// The number of `ty` in `scope`: parts with the same number have the same key. A part's number is
+// found from its children's, so each part is numbered once.
+forall 'k.
+fn number(&mut cx: Domain!['k], keys: Keys['k], ty: Type['k], scope: ArenaVec[Str['k], 'k]) -> Str['k] {
+    let at = (ty, encode(&mut cx, scope));
+    match keys.numbers.get(&cx, at) {
+        Some(found) => return found,
+        None => (),
+    };
+    let text = encode(&mut cx, parts(&mut cx, keys, Option::None, ty, scope));
+    let found = match keys.numbered.get(&cx, text) {
+        Some(n) => n,
+        None => {
+            let n = Buffer!::new().put(keys.numbered.len(&cx)).save(&mut cx);
+            keys.numbered.insert(&mut cx, text, n);
+            n
+        },
+    };
+    keys.numbers.insert(&mut cx, at, found);
+    found
+}
+
+// `ty`'s key, a part with children whose key is already in `written` written `ref n` instead.
+forall 'k.
+fn key(&mut cx: Domain!['k], keys: Keys['k], written: ArenaMap[Str['k], u64, 'k], ty: Type['k], scope: ArenaVec[Str['k], 'k]) -> Str['k] {
+    let n = number(&mut cx, keys, ty, scope);
+    match written.get(&cx, n) {
+        Some(index) => return encode(&mut cx, ArenaVec::two(&mut cx, Str::from_static(&cx, "ref"), number_text(&mut cx, index))),
+        None => (),
+    };
+    let text = encode(&mut cx, parts(&mut cx, keys, Option::Some.(written), ty, scope));
+    if !children(&mut cx, ty).is_empty(&cx) {
+        written.insert(&mut cx, n, written.len(&cx) as u64);
+    }
+    text
+}
+
+// `ty`'s key in `scope`, the binders around it: its parts length-framed (`encode`), bound names by their
+// binders. A part with children whose key is written earlier in the same key is written `ref n`
+// instead, `n` counting such parts as their keys end, as the Itanium ABI's substitutions do: a type
+// that shares its parts has a key no longer than its distinct parts, and a type that repeats none has
+// the key of its parts written out.
+forall 'k.
+fn type_key(&mut cx: Domain!['k], keys: Keys['k], ty: Type['k], scope: ArenaVec[Str['k], 'k]) -> Str['k] {
+    key(&mut cx, keys, ArenaMap::new(&mut cx), ty, scope)
 }
 
 // A generic function's signature `ty`, its parameters `params` bound, so renaming them keeps the key.
 forall 'k.
-fn signature_key(&mut cx: Domain!['k], params: ArenaVec[Param['k], 'k], ty: Type['k]) -> Str['k] {
+fn signature_key(&mut cx: Domain!['k], keys: Keys['k], params: ArenaVec[Param['k], 'k], ty: Type['k]) -> Str['k] {
     let names: ArenaVec[Str['k], 'k] = ArenaVec::new(&mut cx);
     let kinds: ArenaVec[Str['k], 'k] = ArenaVec::new(&mut cx);
     let mut i = 0usize;
@@ -256,7 +341,7 @@ fn signature_key(&mut cx: Domain!['k], params: ArenaVec[Param['k], 'k], ty: Type
         kinds.push(&mut cx, kind_name(&cx, params.at(&cx, i).kind));
         i = i + 1usize;
     }
-    encode(&mut cx, ArenaVec::two(&mut cx, encode(&mut cx, kinds), type_key(&mut cx, ty, names)))
+    encode(&mut cx, ArenaVec::two(&mut cx, encode(&mut cx, kinds), type_key(&mut cx, keys, ty, names)))
 }
 
 fn hex_value(b: u8) -> u8 {
@@ -332,7 +417,7 @@ fn hex_byte(&cx: Domain!['k], out: Buffer!, b: u8) -> Buffer! {
 forall 'k.
 fn mangle(&mut cx: Domain!['k], path: ArenaVec[Str['k], 'k], identity: Str['k], salt: u64) -> Str['k] {
     let framed = ArenaVec::two(&mut cx, Str::from_static(&cx, "kurs"), identity);
-    framed.push(&mut cx, number(&mut cx, salt));
+    framed.push(&mut cx, number_text(&mut cx, salt));
     let digest = sha256_hex(&mut cx, encode(&mut cx, framed)).slice(0usize, 16usize);
     let parts: ArenaVec[Str['k], 'k] = ArenaVec::one(&mut cx, Str::from_static(&cx, "kurs"));
     parts.append(&mut cx, path);

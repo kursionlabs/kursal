@@ -25,7 +25,7 @@ use package::kurs::core::{Arm, Binding, Block, Data, Edge, Fun, ForeachType, Ins
 use package::kurs::core as C;
 use package::kurs::copies::propagate_copies;
 use package::backend::plan::{Adapter, Plan, is_member, is_place, is_pure, term_edges, term_reads, value_read};
-use package::backend::mangle::{decode_segment, encode, mangle, path_segments, signature_key, type_key, unbranded};
+use package::backend::mangle::{Keys, decode_segment, encode, mangle, path_segments, signature_key, type_key, unbranded};
 use package::kurs::sexpr::Form;
 use package::syntax::ast::{Pos, no_pos};
 use package::types::termination::{check_mono_termination, source_node};
@@ -415,9 +415,21 @@ fn tail(t: Str['k], n: usize) -> Str['k] {
     if t.len() > n { t.skip(t.len() - n) } else { t }
 }
 
-// The representation key: brands erased, packages unwrapped, transforms expanded.
+// The representation key: brands erased, packages unwrapped, transforms expanded. Each part is erased
+// once, and parts the type shares stay shared.
 forall 'k.
 fn erase(&mut cx: Domain!['k], ty: Type['k], types: Types['k]) -> Type['k] {
+    match types.erased.get(&cx, ty) {
+        Some(found) => return found,
+        None => (),
+    };
+    let out = types.canon(&mut cx, erase_part(&mut cx, ty, types));
+    types.erased.insert(&mut cx, ty, out);
+    out
+}
+
+forall 'k.
+fn erase_part(&mut cx: Domain!['k], ty: Type['k], types: Types['k]) -> Type['k] {
     match ty {
         Skolem(_label) => Type::Skolem.(Str::from_static(&cx, "_")),
         Brand(_brand) => C::unit(&mut cx),
@@ -622,6 +634,8 @@ exposed struct Backend {
     component_taken: Pool['k],
     instance_params: ArenaMap[FunKey['k], ArenaVec[Param['k], 'k], 'k],
     function_ids: ArenaMap[FunKey['k], (ArenaVec[Str['k], 'k], Str['k]), 'k],
+    // what keying the specializations' type arguments remembers
+    keys: Keys['k],
     // Where each specialization was first requested: the instruction's position and module, or none for
     // one the backend starts from; and the instruction being written (`instr`). An error found only at
     // a specialization's type arguments is reported at the call that chose them.
@@ -698,6 +712,7 @@ fn fail_text(message: Buffer!) -> ! {
 forall 'k.
 impl Backend['k] {
     fn new(&mut cx: Domain!['k], program: Program['k], typed: ArenaMap[FunKey['k], ArenaMap[(Str['k], Str['k]), Type['k], 'k], 'k], counter: Fresh['k], split: bool) -> Backend['k] {
+        let keys = Keys::new(&mut cx);
         let taken = c_keywords(&mut cx);
         let runtime = runtime_names(&mut cx).keys(&mut cx);
         let mut r = 0usize;
@@ -739,7 +754,7 @@ impl Backend['k] {
                 let head_keys: ArenaVec[Str['k], 'k] = ArenaVec::new(&mut cx);
                 let mut h = 0usize;
                 while h < inst.head.len(&cx) {
-                    head_keys.push(&mut cx, type_key(&mut cx, inst.head.at(&cx, h), scope));
+                    head_keys.push(&mut cx, type_key(&mut cx, keys, inst.head.at(&cx, h), scope));
                     h = h + 1usize;
                 }
                 let head = encode(&mut cx, head_keys);
@@ -792,6 +807,7 @@ impl Backend['k] {
             component_taken: Pool::new(&mut cx, ArenaSet::new(&mut cx)),
             instance_params,
             function_ids,
+            keys,
             requested_at: ArenaMap::new(&mut cx),
             at: ref_in(&mut cx, (no_pos(), Option::None)),
             files: ref_in(&mut cx, ArenaMap::new(&mut cx)),
@@ -1280,7 +1296,7 @@ impl Backend['k] {
         let args: ArenaVec[Type['k], 'k] = ArenaVec::new(&mut cx);
         let mut a = 0usize;
         while a < params.len(&cx) {
-            args.push(&mut cx, unbranded(&mut cx, sub.at(&cx, params.at(&cx, a).name)));
+            args.push(&mut cx, unbranded(&mut cx, self.keys, sub.at(&cx, params.at(&cx, a).name)));
             a = a + 1usize;
         }
         match self.symbol_index.get(&cx, (key, args)) {
@@ -1317,7 +1333,7 @@ impl Backend['k] {
         let signature_key = match self.signature_keys.get(&cx, key) {
             Some(found) => found,
             None => {
-                let found = signature_key(&mut cx, params, C::fn_type(&mut cx, fun.ptypes, fun.ret, fun.is_unsafe, fun.places(&mut cx), fun.shared));
+                let found = signature_key(&mut cx, self.keys, params, C::fn_type(&mut cx, fun.ptypes, fun.ret, fun.is_unsafe, fun.places(&mut cx), fun.shared));
                 self.signature_keys.insert(&mut cx, key, found);
                 found
             },
@@ -1325,7 +1341,7 @@ impl Backend['k] {
         let identity = ArenaVec::two(&mut cx, function_id, signature_key);
         let mut t = 0usize;
         while t < args.len(&cx) {
-            identity.push(&mut cx, type_key(&mut cx, args.at(&cx, t), ArenaVec::new(&mut cx)));
+            identity.push(&mut cx, type_key(&mut cx, self.keys, args.at(&cx, t), ArenaVec::new(&mut cx)));
             t = t + 1usize;
         }
         let symbol = self.function_name(&mut cx, path, encode(&mut cx, identity));
@@ -2873,7 +2889,7 @@ impl Backend['k] {
             None => (),
         }
         let before = self.counter.next.copy(&cx);
-        let out = subst(&mut cx, ty, sub, self.counter);
+        let out = self.types.canon(&mut cx, subst(&mut cx, ty, sub, self.counter));
         if self.counter.next.copy(&cx) == before {
             done.insert(&mut cx, ty, out);
         }

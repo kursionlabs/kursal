@@ -183,7 +183,15 @@ def homed(fun: Fun, homes: Mapping[str, str]) -> Fun:
 
 
 def erase(ty: Type, types: Types) -> Type:
-    """The representation key: brands erased, packages unwrapped, transforms expanded."""
+    """The representation key: brands erased, packages unwrapped, transforms expanded. Each part is
+    erased once, and parts the type shares stay shared."""
+    found = types.erased.get(ty)
+    if found is None:
+        found = types.erased[ty] = _erase(ty, types)
+    return found
+
+
+def _erase(ty: Type, types: Types) -> Type:
     if isinstance(ty, Skolem):
         return Skolem("_")
     if isinstance(ty, (Brand, Obligation, Ownership)):

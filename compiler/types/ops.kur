@@ -729,20 +729,24 @@ fn extractable_in(&mut cx: Domain!['k], ty: Type['k], out: ArenaSet[Str['k], 'k]
 }
 
 // `ty` and every type inside it, parents first.
+// Each distinct part of `ty`, `ty` first, once: a type shares its parts, so one deep type can have far
+// more paths through it than parts.
 forall 'k.
 fn walk(&mut cx: Domain!['k], ty: Type['k]) -> ArenaVec[Type['k], 'k] {
-    let out: ArenaVec[Type['k], 'k] = ArenaVec::new(&mut cx);
-    walk_into(&mut cx, ty, out);
-    out
+    let seen: ArenaSet[Type['k], 'k] = ArenaSet::new(&mut cx);
+    walk_into(&mut cx, ty, seen);
+    seen.keys(&mut cx)
 }
 
 forall 'k.
-fn walk_into(&mut cx: Domain!['k], ty: Type['k], out: ArenaVec[Type['k], 'k]) {
-    out.push(&mut cx, ty);
+fn walk_into(&mut cx: Domain!['k], ty: Type['k], seen: ArenaSet[Type['k], 'k]) {
+    if !seen.insert(&mut cx, ty) {
+        return;
+    }
     let parts = children(&mut cx, ty);
     let mut i = 0usize;
     while i < parts.len(&cx) {
-        walk_into(&mut cx, parts.at(&cx, i), out);
+        walk_into(&mut cx, parts.at(&cx, i), seen);
         i = i + 1usize;
     }
 }
@@ -939,47 +943,57 @@ fn equal_in(&mut cx: Domain!['k], a: Type['k], b: Type['k], env: Alpha['k]) -> b
 // a binder may rename (a brand, a type without arguments, a binder).
 forall 'k.
 fn alpha_hashes(&mut cx: Domain!['k], ts: ArenaVec[Type['k], 'k]) -> u64 {
-    alpha_types(&cx, HashState::new(seed(&mut cx)), ts).finish()
+    alpha_types(&cx, HashState::new(seed(&mut cx)), ts, C::HASH_DEPTH).finish()
+}
+
+// `t`'s hash up to renaming its binders, down to `HASH_DEPTH` levels, as `core::hash`.
+forall 'k.
+fn alpha_hash(&cx: Domain!['k], t: Type['k], state: HashState) -> HashState {
+    alpha_hash_at(&cx, t, state, C::HASH_DEPTH)
 }
 
 forall 'k.
-fn alpha_hash(&cx: Domain!['k], t: Type['k], state: HashState) -> HashState {
+fn alpha_hash_at(&cx: Domain!['k], t: Type['k], state: HashState, depth: u32) -> HashState {
+    if depth == 0u32 {
+        return state.write_u64(0u64);
+    }
+    let d = depth - 1u32;
     match t {
         Prim(x) => x.hash(&cx, state.write_u64(1u64)),
-        Named(x, xs) => if xs.is_empty(&cx) { state.write_u64(3u64) } else { alpha_types(&cx, x.hash(&cx, state.write_u64(3u64)), xs) },
-        Struct(ms) => alpha_members(&cx, state.write_u64(4u64), ms),
-        Enum(ms) => alpha_members(&cx, state.write_u64(5u64), ms),
-        Tuple(xs) => alpha_types(&cx, state.write_u64(6u64), xs),
-        Array(x, n) => alpha_hash(&cx, x.copy(&cx), state.write_u64(7u64)).write_u64(n),
-        Ptr(x) => alpha_hash(&cx, x.copy(&cx), state.write_u64(8u64)),
-        Brand(x) => alpha_hash(&cx, x.copy(&cx), state.write_u64(10u64)),
-        Exists(xs, x) => alpha_hash(&cx, x.copy(&cx), state.write_u64(11u64).write_u64(xs.len(&cx) as u64)),
-        Foreach(f) => alpha_hash(&cx, f.body.copy(&cx), alpha_hash(&cx, f.source.copy(&cx), state.write_u64(12u64))),
-        Fn(f) => alpha_hash(&cx, f.ret.copy(&cx), alpha_types(&cx, state.write_u64(13u64), f.params)),
-        NonNull(x) => alpha_hash(&cx, x.copy(&cx), state.write_u64(16u64)),
-        Obligation(x) => alpha_hash(&cx, x.copy(&cx), state.write_u64(17u64)),
-        Ownership(x) => alpha_hash(&cx, x.copy(&cx), state.write_u64(18u64)),
+        Named(x, xs) => if xs.is_empty(&cx) { state.write_u64(3u64) } else { alpha_types(&cx, x.hash(&cx, state.write_u64(3u64)), xs, d) },
+        Struct(ms) => alpha_members(&cx, state.write_u64(4u64), ms, d),
+        Enum(ms) => alpha_members(&cx, state.write_u64(5u64), ms, d),
+        Tuple(xs) => alpha_types(&cx, state.write_u64(6u64), xs, d),
+        Array(x, n) => alpha_hash_at(&cx, x.copy(&cx), state.write_u64(7u64), d).write_u64(n),
+        Ptr(x) => alpha_hash_at(&cx, x.copy(&cx), state.write_u64(8u64), d),
+        Brand(x) => alpha_hash_at(&cx, x.copy(&cx), state.write_u64(10u64), d),
+        Exists(xs, x) => alpha_hash_at(&cx, x.copy(&cx), state.write_u64(11u64).write_u64(xs.len(&cx) as u64), d),
+        Foreach(f) => alpha_hash_at(&cx, f.body.copy(&cx), alpha_hash_at(&cx, f.source.copy(&cx), state.write_u64(12u64), d), d),
+        Fn(f) => alpha_hash_at(&cx, f.ret.copy(&cx), alpha_types(&cx, state.write_u64(13u64), f.params, d), d),
+        NonNull(x) => alpha_hash_at(&cx, x.copy(&cx), state.write_u64(16u64), d),
+        Obligation(x) => alpha_hash_at(&cx, x.copy(&cx), state.write_u64(17u64), d),
+        Ownership(x) => alpha_hash_at(&cx, x.copy(&cx), state.write_u64(18u64), d),
         _ => state.write_u64(type_tag(t) as u64),
     }
 }
 
 forall 'k.
-fn alpha_types(&cx: Domain!['k], state: HashState, ts: ArenaVec[Type['k], 'k]) -> HashState {
+fn alpha_types(&cx: Domain!['k], state: HashState, ts: ArenaVec[Type['k], 'k], depth: u32) -> HashState {
     let mut state = state.write_u64(ts.len(&cx) as u64);
     let mut i = 0usize;
     while i < ts.len(&cx) {
-        state = alpha_hash(&cx, ts.at(&cx, i), state);
+        state = alpha_hash_at(&cx, ts.at(&cx, i), state, depth);
         i = i + 1usize;
     }
     state
 }
 
 forall 'k.
-fn alpha_members(&cx: Domain!['k], state: HashState, ms: ArenaVec[Member['k], 'k]) -> HashState {
+fn alpha_members(&cx: Domain!['k], state: HashState, ms: ArenaVec[Member['k], 'k], depth: u32) -> HashState {
     let mut state = state.write_u64(ms.len(&cx) as u64);
     let mut i = 0usize;
     while i < ms.len(&cx) {
-        state = alpha_hash(&cx, ms.at(&cx, i).ty, ms.at(&cx, i).name.hash(&cx, state));
+        state = alpha_hash_at(&cx, ms.at(&cx, i).ty, ms.at(&cx, i).name.hash(&cx, state), depth);
         i = i + 1usize;
     }
     state
@@ -1036,6 +1050,16 @@ exposed struct Types {
     expanding: ArenaVec[Type['k], 'k],
     // a closed type -> its size and alignment, none at 2^64 bytes or more
     layouts: ArenaMap[Type['k], Option[(u64, u64)], 'k],
+    // each type's representation key (`backend::cgen::erase`)
+    erased: ArenaMap[Type['k], Type['k], 'k],
+    // (type, whether parameters may be zero-size) -> whether it is zero-size (`zero_size_at`)
+    zero_sizes: ArenaMap[(Type['k], bool), bool, 'k],
+    // a type -> whether it has a name no declaration or binder in it gives (`has_open_name`)
+    open: ArenaMap[Type['k], bool, 'k],
+    // each type whose parts are shared, as one value (`canon`)
+    interned: ArenaMap[Type['k], Type['k], 'k],
+    // the shared value of each type value made, by its constructor and where its parts are (`canon`)
+    canonical: ArenaMap[(u32, usize, usize), Type['k], 'k],
     counter: Fresh['k],
 }
 
@@ -1049,7 +1073,7 @@ fn name_order(&cx: Domain!['k], a: (Str['k], u32), b: (Str['k], u32)) -> Order {
 forall 'k.
 impl Types['k] {
     fn new(&mut cx: Domain!['k], program: Program['k], counter: Fresh['k]) -> Types['k] {
-        Types.{ program, copy_cache: ArenaMap::new(&mut cx), unfolded: ArenaMap::new(&mut cx), expanding: ArenaVec::new(&mut cx), layouts: ArenaMap::new(&mut cx), counter }
+        Types.{ program, copy_cache: ArenaMap::new(&mut cx), unfolded: ArenaMap::new(&mut cx), expanding: ArenaVec::new(&mut cx), layouts: ArenaMap::new(&mut cx), erased: ArenaMap::new(&mut cx), zero_sizes: ArenaMap::new(&mut cx), open: ArenaMap::new(&mut cx), interned: ArenaMap::new(&mut cx), canonical: ArenaMap::new(&mut cx), counter }
     }
 
     fn decl(self, &cx: Domain!['k], name: Str['k]) -> TypeDecl['k] {
@@ -1061,6 +1085,43 @@ impl Types['k] {
 
     // `ty` has no bytes of its own: unit-like products, arrays of them, brand witnesses, Never. A
     // type parameter is answered when it is instantiated.
+    // `ty` with each of its parts the one value of all equal parts made so far (hash-consing). Equal
+    // types made apart, as two specializations substitute their arguments, then share their parts,
+    // so equality, which compares shared parts by address, stops at them: comparing two towers of
+    // copies otherwise walks every path through them. Each part is visited once, by where it is.
+    fn canon(self, &mut cx: Domain!['k], ty: Type['k]) -> Type['k] {
+        let at = match ty {
+            Named(_name, args) => if args.is_empty(&cx) { return ty; } else { (3u32, args.address(), 0usize) },
+            Struct(fields) => (4u32, fields.address(), 0usize),
+            Enum(variants) => (5u32, variants.address(), 0usize),
+            Tuple(elems) => (6u32, elems.address(), 0usize),
+            Array(elem, _length) => (7u32, elem.address(), 0usize),
+            Ptr(inner) => (8u32, inner.address(), 0usize),
+            Brand(inner) => (10u32, inner.address(), 0usize),
+            Exists(_binders, body) => (11u32, body.address(), 0usize),
+            Foreach(f) => (12u32, f.source.address(), f.body.address()),
+            Fn(f) => (13u32, f.params.address(), f.ret.address()),
+            NonNull(inner) => (16u32, inner.address(), 0usize),
+            Obligation(inner) => (17u32, inner.address(), 0usize),
+            Ownership(inner) => (18u32, inner.address(), 0usize),
+            _ => return ty,
+        };
+        match self.canonical.get(&cx, at) {
+            Some(known) => return known,
+            None => (),
+        };
+        let rebuilt = map_children(&mut cx, ty, |&mut cx, child: Type['k]| self.canon(&mut cx, child));
+        let out = match self.interned.get(&cx, rebuilt) {
+            Some(known) => known,
+            None => {
+                self.interned.insert(&mut cx, rebuilt, rebuilt);
+                rebuilt
+            },
+        };
+        self.canonical.insert(&mut cx, at, out);
+        out
+    }
+
     fn zero_size(self, &mut cx: Domain!['k], ty: Type['k]) -> bool {
         self.zero_size_at(&mut cx, ty, false)
     }
@@ -1068,7 +1129,19 @@ impl Types['k] {
     // `zero_size`, a type parameter taken to be zero-size when `parameters` says so, as it may be, and
     // so a foreach type that mentions one: `ty` then has bytes only through a part that has them
     // whatever the parameters are.
+    // Each part is asked once: a type shares its parts, so one deep type can have far more paths through
+    // it than parts.
     fn zero_size_at(self, &mut cx: Domain!['k], ty: Type['k], parameters: bool) -> bool {
+        match self.zero_sizes.get(&cx, (ty, parameters)) {
+            Some(known) => return known,
+            None => (),
+        };
+        let found = self.zero_size_part(&mut cx, ty, parameters);
+        self.zero_sizes.insert(&mut cx, (ty, parameters), found);
+        found
+    }
+
+    fn zero_size_part(self, &mut cx: Domain!['k], ty: Type['k], parameters: bool) -> bool {
         let unit = match ty {
             Brand(_b) => {
                 return true;
@@ -1201,6 +1274,22 @@ impl Types['k] {
     }
 
     fn has_open_name(self, &mut cx: Domain!['k], ty: Type['k], bound: List[Str['k], 'k], brands: Option[ArenaSet[Str['k], 'k]]) -> bool {
+        // Outside every binder and without labels, a part's answer is its own, and asked once.
+        let plain = bound.is_empty() && brands.is_none();
+        if plain {
+            match self.open.get(&cx, ty) {
+                Some(known) => return known,
+                None => (),
+            };
+        }
+        let found = self.has_open_name_part(&mut cx, ty, bound, brands);
+        if plain {
+            self.open.insert(&mut cx, ty, found);
+        }
+        found
+    }
+
+    fn has_open_name_part(self, &mut cx: Domain!['k], ty: Type['k], bound: List[Str['k], 'k], brands: Option[ArenaSet[Str['k], 'k]]) -> bool {
         match ty {
             Named(name, args) => {
                 if args.is_empty(&cx) {
@@ -1482,7 +1571,7 @@ impl Types['k] {
         // An unfolding that drew a fresh name is made again each time, so that every unfolding
         // draws the names it would have.
         let before = self.counter.next.copy(&cx);
-        let body = subst(&mut cx, decl.body, sub, self.counter);
+        let body = self.canon(&mut cx, subst(&mut cx, decl.body, sub, self.counter));
         if self.counter.next.copy(&cx) == before {
             self.unfolded.insert(&mut cx, ty, body);
         }

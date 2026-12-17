@@ -10,10 +10,11 @@ from __future__ import annotations
 
 import hashlib
 import re
+from collections.abc import Callable
 from typing import Sequence
 
 from . import core as C
-from .types import map_children
+from .types import children, map_children
 
 
 def encode(parts: tuple[str, ...]) -> str:
@@ -22,56 +23,90 @@ def encode(parts: tuple[str, ...]) -> str:
 
 
 BRAND = C.Skolem("_")
+_UNBRANDED: dict[C.Type, C.Type] = {}
 
 
 def unbranded(ty: C.Type) -> C.Type:
     """`ty` with every brand, free or bound, written as the one brand `_`.
 
     A brand has no representation, and coherence never tells two instance heads apart by brands
-    alone, so specializations whose type arguments differ only in brands make the same C."""
+    alone, so specializations whose type arguments differ only in brands make the same C. Each part is
+    rewritten once, and parts the type shares stay shared."""
     if isinstance(ty, C.Skolem):
         return BRAND
-    return map_children(ty, unbranded)
+    found = _UNBRANDED.get(ty)
+    if found is None:
+        found = _UNBRANDED[ty] = map_children(ty, unbranded)
+    return found
 
 
-def type_key(ty: C.Type, scope: tuple[str, ...] = ()) -> str:
-    def key(t: C.Type) -> str:
-        return type_key(t, scope)
-
+def _parts(ty: C.Type, scope: tuple[str, ...], key: Callable[[C.Type, tuple[str, ...]], str]) -> tuple[str, ...]:
+    """The parts of `ty`'s key in `scope`, its children keyed by `key`."""
     def bound(name: str) -> str:
         return str(scope[::-1].index(name))
 
-    parts: tuple[str, ...]
     match ty:
         case C.Skolem(label=n):
-            parts = ("bound-brand", bound(n)) if n in scope else ("brand", n)
+            return ("bound-brand", bound(n)) if n in scope else ("brand", n)
         case C.Named(name=n, args=()) if n in scope:
-            parts = ("bound-type", bound(n))
+            return ("bound-type", bound(n))
         case C.Named(name=n, args=args):
-            parts = ("named", n, *(key(t) for t in args))
+            return ("named", n, *(key(t, scope) for t in args))
         case C.Prim(name=n):
-            parts = ("prim", n)
+            return ("prim", n)
         case C.Never():
-            parts = ("never",)
+            return ("never",)
         case C.Tuple(elems=elems):
-            parts = ("tuple", *(key(t) for t in elems))
+            return ("tuple", *(key(t, scope) for t in elems))
         case C.Struct(fields=fields) | C.Enum(variants=fields):
-            parts = (type(ty).__name__, *(encode((n, key(t))) for n, t in fields))
+            return (type(ty).__name__, *(encode((n, key(t, scope))) for n, t in fields))
         case C.Array(elem=t, length=n):
-            parts = ("array", str(n), key(t))
+            return ("array", str(n), key(t, scope))
         case C.Ptr(inner=t) | C.NonNull(inner=t) | C.Brand(brand=t) | C.Obligation(inner=t) | C.Ownership(inner=t):
-            parts = (type(ty).__name__, key(t))
+            return (type(ty).__name__, key(t, scope))
         case C.Exists(binders=names, body=t):
-            parts = ("exists", str(len(names)), type_key(t, scope + names))
+            return ("exists", str(len(names)), key(t, scope + names))
         case C.Foreach():
-            parts = ("foreach", str(ty.indirect), key(ty.source), type_key(ty.body, (*scope, ty.binder)))
+            return ("foreach", str(ty.indirect), key(ty.source, scope), key(ty.body, (*scope, ty.binder)))
         case C.Fn():
-            parts = ("fn", str(ty.unsafe), encode(tuple(map(str, sorted(ty.places)))),
-                     encode(tuple(map(str, sorted(ty.shared)))),
-                     encode(tuple(key(t) for t in ty.params)), key(ty.ret))
-        case _:
-            raise TypeError(f"cannot mangle type {ty!r}")
-    return encode(parts)
+            return ("fn", str(ty.unsafe), encode(tuple(map(str, sorted(ty.places)))),
+                    encode(tuple(map(str, sorted(ty.shared)))),
+                    encode(tuple(key(t, scope) for t in ty.params)), key(ty.ret, scope))
+    raise TypeError(f"cannot mangle type {ty!r}")
+
+
+# Each part of a type in a scope, numbered by what its key says: parts with the same number have the
+# same key. A part's number is found from its children's, so each part is numbered once.
+_NUMBERS: dict[tuple[C.Type, tuple[str, ...]], str] = {}
+_NUMBERED: dict[tuple[str, ...], str] = {}
+
+
+def _number(ty: C.Type, scope: tuple[str, ...]) -> str:
+    found = _NUMBERS.get((ty, scope))
+    if found is None:
+        parts = _parts(ty, scope, _number)
+        found = _NUMBERED.setdefault(parts, str(len(_NUMBERED)))
+        _NUMBERS[ty, scope] = found
+    return found
+
+
+def type_key(ty: C.Type, scope: tuple[str, ...] = ()) -> str:
+    """`ty`'s key in `scope`, the binders around it: its parts length-framed (`encode`), bound names by
+    their binders. A part with children whose key is written earlier in the same key is written
+    `ref n` instead, `n` counting such parts as their keys end, as the Itanium ABI's substitutions do:
+    a type that shares its parts has a key no longer than its distinct parts, and a type that repeats
+    none has the key of its parts written out."""
+    written: dict[str, int] = {}
+
+    def key(t: C.Type, scope: tuple[str, ...]) -> str:
+        number = _number(t, scope)
+        if number in written:
+            return encode(("ref", str(written[number])))
+        parts = _parts(t, scope, key)
+        if children(t):
+            written[number] = len(written)
+        return encode(parts)
+    return key(ty, scope)
 
 
 def signature_key(params: Sequence[C.Param], ty: C.Fn) -> str:
