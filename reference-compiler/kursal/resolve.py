@@ -62,6 +62,11 @@ class ResolveError(KursError):
     pass
 
 
+class AmbiguousError(ResolveError):
+    """A name two glob imports bring in, naming different things: an error wherever it is used, which
+    no glob search skips past as it skips a glob that lacks the name."""
+
+
 @dataclass(eq=False)
 class Decl:
     kind: str              # struct enum tuple alias premise fn extern trait const method
@@ -97,6 +102,7 @@ class Scope:
     imports: dict[str, S.NamePath] = field(default_factory=dict)   # alias -> path
     import_pos: dict[str, Position] = field(default_factory=dict)  # alias -> where its `use` names it
     globs: list[S.NamePath] = field(default_factory=list)     # paths
+    glob_pos: list[Position] = field(default_factory=list)    # where each glob's `use` starts
     exports: set[str] = field(default_factory=set)
     items: list[S.Item] = field(default_factory=list)
 
@@ -240,6 +246,16 @@ def load(path: str | Path) -> list[Package]:
             package.files = discover(package)
             if ModuleId(package.id) not in package.files:
                 fail(f"package {package.name} has no lib.kur in {package.source_root}")
+    # A package is known by its name: in every qualified name, and `core` by its privileges. So no two
+    # packages share one, and a toolchain library's name is that library's alone.
+    named: dict[str, Package] = {}
+    for package in packages:
+        other = named.setdefault(package.name, package)
+        if other is not package:
+            fail(f"packages {other.manifest} and {package.manifest} are both named {package.name}")
+        library = (LIB / package.name).resolve()
+        if _exists(library / "kur.toml") and package.root != library:
+            fail(f"{package.manifest}: package {package.name} has the name of the toolchain's library in {library}")
     return packages
 
 
@@ -325,6 +341,7 @@ class Resolver:
                 self.builtin_package(scope.module)
             if star:
                 scope.globs.append(path)
+                scope.glob_pos.append(start)
             elif children:
                 for child in children:
                     self.use(scope, path, child, export)
@@ -592,9 +609,13 @@ class Resolver:
             self.searching.discard((module, name))
 
     def globbed(self, module: ModuleId, name: str) -> Optional[Target]:
-        """A glob whose own path is being resolved offers nothing more: its path's first name is unknown in
-        the module itself."""
-        for path in self.scopes[module].globs:
+        """What every glob of the module that has `name` brings in: one thing, or none; two globs that
+        bring in different things make the name ambiguous, whatever order their `use`s are in. A glob
+        whose own path is being resolved offers nothing more: its path's first name is unknown in the
+        module itself."""
+        scope = self.scopes[module]
+        found: Optional[tuple[Target, Position]] = None
+        for path, at in zip(scope.globs, scope.glob_pos):
             if (module, path) in self.globbing:
                 continue
             self.globbing.add((module, path))
@@ -605,10 +626,17 @@ class Resolver:
             if not isinstance(source, ModuleId):
                 fail(f"{'::'.join(path)} is not a module")
             try:
-                return self.member(module, source, name, hint=False)
+                target = self.member(module, source, name, hint=False)
+            except AmbiguousError:
+                raise
             except ResolveError:
                 continue
-        return None
+            if found is None:
+                found = (target, at)
+            elif found[0] != target:
+                raise AmbiguousError(f"{name} is ambiguous: the globs at {found[1][0]}:{found[1][1]} and "
+                                     f"{at[0]}:{at[1]} both bring one in; import the one meant by name")
+        return None if found is None else found[0]
 
     def member(self, caller: ModuleId, module: ModuleId, name: str, hint: bool = True) -> Target:
         """`module::name`, seen from `caller`: its own declarations; within one

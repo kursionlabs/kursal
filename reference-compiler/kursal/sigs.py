@@ -180,8 +180,7 @@ class Signatures:
     def __init__(self, resolver: Resolver) -> None:
         self.r = resolver
         self.packages = resolver.packages
-        clash = len({p.name for p in self.packages}) != len(self.packages)
-        self.package_names = {p.id: f"{p.name}#{p.id}" if clash else p.name for p in self.packages}
+        self.package_names = {p.id: p.name for p in self.packages}   # distinct (`resolve.load`)
         self.types: dict[str, C.TypeDecl] = {}
         self.sigs: dict[Decl, Sig] = {}
         self.traits: dict[str, C.Trait] = {}
