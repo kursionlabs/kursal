@@ -3094,6 +3094,21 @@ fn noted() -> u32 {
                                             f"{(base / 'right/kur.toml').resolve()} are both named arch\n")
             self.assertFalse((base / "site").exists())
 
+    def test_a_single_file_builds_through_any_spelling_of_the_library(self):
+        """A single file's `std` is known by its resolved directory, as a manifest's dependencies are, so a
+        `KURSAL_LIB` through `..` or a link is the toolchain's library, not a package under its name."""
+        with tempfile.TemporaryDirectory() as directory:
+            base = Path(directory)
+            (base / "link").symlink_to(LIB)
+            (base / "three.kur").write_text("fn main() -> i32 { 3i32 }\n")
+            for library in (base / "link", LIB / ".." / LIB.name):
+                with self.subTest(library=library):
+                    result = subprocess.run([str(self.binary), "build", str(base / "three.kur"), "-o", str(base / "three")],
+                                            capture_output=True, text=True, timeout=TIME_LIMIT, preexec_fn=limit_memory,
+                                            env=dict(os.environ, KURSAL_LIB=str(library), KURSAL_JOBS="2"))
+                    self.assertEqual((result.returncode, result.stderr), (0, ""))
+                    self.assertEqual(subprocess.run([str(base / "three")], timeout=TIME_LIMIT).returncode, 3)
+
     def test_type_header_matches_reference(self):
         """`kursal c --type-header` writes the reference's header (`cgen.type_header`), or stops with its error,
         and leaves a header that would not change as it was."""
