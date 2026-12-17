@@ -273,3 +273,79 @@ _Noreturn void kur_libc_process_exit(int32_t status) {
     kur_libc_stdout_drain();
     exit(status);
 }
+
+/* Appends `text[0..len)` to `line`, which holds `*at` of `cap` bytes, as
+ * much as fits. */
+static void put_bytes(char *line, uintptr_t cap, uintptr_t *at, const char *text, uintptr_t len) {
+    while (len != 0 && *at < cap) {
+        line[(*at)++] = *text++;
+        len--;
+    }
+}
+
+static int hex_digit(char c) {
+    return c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'f' ? c - 'a' + 10 : -1;
+}
+
+/* Appends the Kursal path of the C function `symbol` to `line`: a name the
+ * compiler mangled, `_ZN4kurs`, then each segment by its length with every
+ * byte outside `[0-9A-Za-z]` as `_` and two hex digits, then `h` and the
+ * hash, `E`, is written with `::` between its segments and its bytes
+ * restored, as `alloc::collections::vec::OwnedVec!::at`; any other name as
+ * it is. */
+static void put_function(char *line, uintptr_t cap, uintptr_t *at, const char *symbol) {
+    uintptr_t length = strlen(symbol);
+    uintptr_t start = *at;
+    if (length > 8 && memcmp(symbol, "_ZN4kurs", 8) == 0) {
+        const char *p = symbol + 8;
+        const char *end = symbol + length;
+        int first = 1;
+        while (p < end && *p >= '0' && *p <= '9') {
+            uintptr_t n = 0;
+            while (p < end && *p >= '0' && *p <= '9' && n < length) n = n * 10 + (uintptr_t)(*p++ - '0');
+            if (n == 0 || n > (uintptr_t)(end - p)) break;
+            const char *segment = p;
+            p += n;
+            if (p + 1 == end && *p == 'E' && segment[0] == 'h') return;   /* the hash, and the end */
+            if (!first) put_bytes(line, cap, at, "::", 2);
+            first = 0;
+            for (uintptr_t i = 0; i < n; i++) {
+                int hi = i + 2 < n && segment[i] == '_' ? hex_digit(segment[i + 1]) : -1;
+                int lo = hi >= 0 ? hex_digit(segment[i + 2]) : -1;
+                if (lo >= 0) {
+                    char byte = (char)(hi * 16 + lo);
+                    put_bytes(line, cap, at, &byte, 1);
+                    i += 2;
+                } else {
+                    put_bytes(line, cap, at, segment + i, 1);
+                }
+            }
+        }
+        *at = start;   /* not the compiler's shape: the name as it is */
+    }
+    put_bytes(line, cap, at, symbol, length);
+}
+
+/* Stops the process where a check failed: the `trap` of a hosted program's
+ * Kursal code (division by zero, an index out of range, an `unreachable`
+ * reached), the C function `where` it is in. What standard output holds is
+ * written first, as at an exit, if its lock is free, then `trap in` and the
+ * function's Kursal path on stderr, then the trap instruction stops the
+ * process (SIGILL or SIGTRAP), as a freestanding program's trap does. No
+ * Kursal code runs and nothing allocates, so no invariant a trap broke is
+ * relied on. */
+_Noreturn void kur_libc_process_trap(const char *where) {
+    kur_libc_stdout_try_drain();
+    char line[512];
+    uintptr_t at = 0;
+    put_bytes(line, sizeof line - 1, &at, "trap in ", 8);
+    put_function(line, sizeof line - 1, &at, where);
+    line[at++] = '\n';
+    for (uintptr_t done = 0; done < at;) {
+        ssize_t n = write(2, line + done, at - done);
+        if (n < 0 && errno == EINTR) continue;
+        if (n <= 0) break;
+        done += (uintptr_t)n;
+    }
+    __builtin_trap();
+}

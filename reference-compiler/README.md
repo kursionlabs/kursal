@@ -119,7 +119,7 @@ builtin::NonNull;`, the `export` form of `use`), and every other package imports
 | | `unsafe alloca[T]()` | room for a `T` in the calling function's frame; `T` is `Sized` |
 | | `enum_variant(&place)`, `enum_variant(value)` | the index of an enum value's variant, beside the value when it is taken by value |
 | `core::atomic` | `unsafe fence(ordering)` | a memory fence |
-| `core::process` | `trap()` | stops the program at once (C's `__builtin_trap`); its type is `fn() -> !` |
+| `core::process` | `trap()` | stops the program at once (C's `__builtin_trap`; in a hosted executable, after writing standard output and `trap in` and the function on stderr); its type is `fn() -> !` |
 
 `sizeof` is a function of one type argument, like `alloca`, not syntax. The operations of a raw
 pointer (`p.load()`, `p.store(v)`, `p.offset(n)`, `p.atomic_load(o)`, `p.compare_exchange(...)`,

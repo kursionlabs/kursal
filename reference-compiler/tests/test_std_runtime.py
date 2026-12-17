@@ -3234,6 +3234,69 @@ fn main() {
                 if failures == 0i32 && lens_ok && j == 300usize { 0 } else { 1 }
             }''')
 
+    def test_a_stable_sort_keeps_every_element_under_an_order_that_is_not_one(self):
+        # A merge from both ends at once can take an element twice and skip another when its two ends'
+        # answers contradict each other: the usual partial comparator on floats holding NaN, or one
+        # that answers at random, must still give back each element once, in some order.
+        self.expect('''
+            use std::collections::vec::OwnedVec!;
+            use std::cmp::Order;
+            fn next(s: u64) -> u64 {
+                let mut x = s ^ (s << 13u64);
+                x = x ^ (x >> 7u64);
+                x ^ (x << 17u64)
+            }
+            fn main() -> i32 {
+                let mut failures = 0i32;
+                let mut seed = 88172645463325252u64;
+                let mut n = 2usize;
+                while n < 120usize {
+                    let mut floats = OwnedVec!::new[f64]();
+                    let mut ints = OwnedVec!::new[u64]();
+                    let mut sum = 0u64;
+                    let mut xor = 0u64;
+                    let mut total = 0u64;
+                    let mut nans = 0usize;
+                    let mut i = 0usize;
+                    while i < n {
+                        seed = next(seed);
+                        let v = seed % 1000u64;
+                        let nan = seed % 5u64 == 0u64;
+                        &mut floats.push(if nan { 0.0 / 0.0 } else { v as f64 });
+                        nans = nans + (if nan { 1usize } else { 0usize });
+                        sum = sum + (if nan { 0u64 } else { v });
+                        &mut ints.push(v);
+                        xor = xor ^ v;
+                        total = total + v;
+                        i = i + 1usize;
+                    }
+                    &mut floats.sort_by(&(), &|&none, a: f64, b: f64| if a < b { Order::Less } else if a > b { Order::Greater } else { Order::Equal });
+                    // An answer for each ordered pair, at random: neither transitive nor antisymmetric.
+                    &mut ints.sort_by(&seed, &|&salt, a: u64, b: u64| {
+                        let c = next(salt ^ (a * 1000003u64) ^ (b * 7919u64) ^ 1u64);
+                        if c % 3u64 == 0u64 { Order::Less } else if c % 3u64 == 1u64 { Order::Greater } else { Order::Equal }
+                    });
+                    let mut float_sum = 0u64;
+                    let mut float_nans = 0usize;
+                    let mut int_xor = 0u64;
+                    let mut int_sum = 0u64;
+                    let mut j = 0usize;
+                    while j < n {
+                        let f = &mut floats.at(j);
+                        if f.is_nan() { float_nans = float_nans + 1usize; } else { float_sum = float_sum + (f as u64); }
+                        let k = &mut ints.at(j);
+                        int_xor = int_xor ^ k;
+                        int_sum = int_sum + k;
+                        j = j + 1usize;
+                    }
+                    if float_sum != sum || float_nans != nans || int_xor != xor || int_sum != total { failures = failures + 1i32; }
+                    floats.dispose();
+                    ints.dispose();
+                    n = n + 1usize;
+                }
+                failures
+            }''')
+
     def test_vector_at_stops_on_a_miss(self):
         result = self.run_program('''
             use std::collections::vec::OwnedVec!;
@@ -3245,6 +3308,36 @@ fn main() {
                 0
             }''')
         self.assertLess(result.returncode, 0)
+
+    def test_a_trap_writes_standard_output_and_says_where(self):
+        # Into a pipe, standard output waits in its buffer: a trap writes it out, as an exit does, then
+        # names the function it is in, by its Kursal path, before the trap instruction stops the process.
+        result = self.run_program('''
+            use std::io::stdout;
+            use std::fmt::Write;
+            use std::collections::vec::OwnedVec!;
+            fn divide(a: u32, b: u32) -> u32 { a / b }
+            fn main() -> i32 {
+                let mut v = OwnedVec!::new[u32]();
+                &mut v.push(1u32);
+                let mut out = stdout();
+                let mut i = 0usize;
+                while i < 3usize {
+                    out = f"item {i}\\n".write(out);
+                    let x = &mut v.at(i);
+                    i = i + 1usize;
+                }
+                v.dispose();
+                let r = out.dispose();
+                divide(1u32, 0u32) as i32
+            }''')
+        self.assertLess(result.returncode, 0)
+        self.assertEqual((result.stdout, result.stderr), ("item 0\nitem 1\n", "trap in alloc::collections::vec::OwnedVec!::at\n"))
+        result = self.run_program('''
+            fn divide(a: u32, b: u32) -> u32 { a / b }
+            fn main() -> i32 { divide(1u32, 0u32) as i32 }''')
+        self.assertLess(result.returncode, 0)
+        self.assertEqual(result.stderr, "trap in t::divide\n")
 
     def test_owned_maps_look_up_by_place(self):
         self.expect('''

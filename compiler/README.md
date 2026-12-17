@@ -792,7 +792,7 @@ makes the C undefined, and the C compiler needs no flag such as `-fwrapv` for it
 | `-x` | `0 - x`, so the negation of a signed type's minimum is the minimum |
 | `/` | the quotient rounded toward zero (`-7i32 / 2i32` is -3); a signed minimum divided by -1 wraps to the minimum |
 | `%` | `x - (x / y) * y`, with the sign of `x` (`-7i32 % 2i32` is -1); a signed minimum modulo -1 is 0 |
-| `/`, `%` by 0 | the program traps (`KUR_TRAP`, `__builtin_trap()`) |
+| `/`, `%` by 0 | the program traps (`KUR_TRAP`: `__builtin_trap()`, after `kur_libc_process_trap` writes standard output and `trap in` and the function on stderr in a hosted executable) |
 | `<<`, `>>` | the amount is taken modulo N, as a two's complement value: an amount at or above N, or a negative one, shifts by its low log2(N) bits (`1u64 << 65u64` is 2, `1i8 << -1i8` is -128) |
 | `>>` on a signed type | arithmetic: the sign bit fills the vacated bits (`-128i8 >> 1i8` is -64) |
 
