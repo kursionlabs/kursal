@@ -849,13 +849,18 @@ constant that is one, is an error there; a divisor that is 0 only once computed
 
 ### The C compiler
 
-`kursal build` compiles the C with `$KURSAL_CC`, else `clang`, with `-O3 -w -fno-builtin -fno-math-errno`, and so do
+`kursal build` compiles the C with `$KURSAL_CC`, else `clang`, with `-O3 -w -fno-builtin -fno-math-errno
+-fstack-clash-protection`, and so do
 `tools/build.py` and every test (the reference's `kursal/cc.py`). `-w` silences warnings about
 generated code (unused labels, the standard library's own prototypes of C functions);
 `-fno-builtin` keeps the C compiler from giving a function the meaning of the C library function of
 the same name, which an extern or a Kursal function may declare with another type.
 `-fno-math-errno` lets the `sqrt` builtin be one instruction: no Kursal code reads `errno` after
-floating-point arithmetic.
+floating-point arithmetic. `-fstack-clash-protection` makes running out of stack stop the process:
+a frame larger than a page (a big by-value array or enum) touches each of its pages as it is
+reserved, so a deep recursion faults on its own guard page. Without it such a frame could reserve
+past the guard page into other memory, another thread's stack among it, and safe code could
+corrupt it.
 
 What the C compiler writes goes to stderr as it writes it. When it fails, `kursal build` and
 `tools/build.py` add the same line and exit with status 1: `cannot run the C compiler CC (error
