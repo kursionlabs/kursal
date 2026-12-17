@@ -3076,8 +3076,8 @@ fn noted() -> u32 {
         self.assertFalse(any("inner" in p or p == "holder::tools::LIMIT" for p, _ in records))
 
     def test_doc_refuses_two_packages_with_one_name(self):
-        """Pages go by package name, so `kursal doc` refuses two packages of the same name, before it
-        writes anything."""
+        """Pages go by package name, so `kursal doc` refuses two packages of the same name, which the
+        package loader rejects before anything is written."""
         with tempfile.TemporaryDirectory() as directory:
             base = Path(directory)
             write_files(base, {
@@ -3090,8 +3090,8 @@ fn noted() -> u32 {
             })
             result = self.run_compiler("doc", str(base / "app"), "-o", str(base / "site"))
             self.assertEqual((result.returncode, result.stdout), (1, ""))
-            self.assertEqual(result.stderr, f"two documented packages are named arch, in {(base / 'left').resolve()} and "
-                                            f"{(base / 'right').resolve()}; their pages would share /arch/\n")
+            self.assertEqual(result.stderr, f"packages {(base / 'left/kur.toml').resolve()} and "
+                                            f"{(base / 'right/kur.toml').resolve()} are both named arch\n")
             self.assertFalse((base / "site").exists())
 
     def test_type_header_matches_reference(self):

@@ -367,6 +367,8 @@ exposed struct Scope {
     // alias -> where its `use` names it
     import_pos: ArenaMap[Str['k], Pos, 'k],
     globs: ArenaVec[ArenaVec[Str['k], 'k], 'k],
+    // where each glob's `use` starts
+    glob_pos: ArenaVec[Pos, 'k],
     exports: ArenaSet[Str['k], 'k],
     items: ArenaVec[S::Item['k], 'k],
 }
@@ -420,6 +422,9 @@ forall 'k.
 exposed struct Problem {
     message: Str['k],
     pos: Pos,
+    // A name two globs bring in, naming different things: no glob search skips past it as it skips
+    // a glob that lacks the name.
+    ambiguous: bool,
 }
 
 // What a method or associated const is attached to: a type declaration, a primitive type or a
@@ -584,6 +589,26 @@ fn load(&mut cx: Domain!['k], path: Str['k], ids: Ref[u32, 'k]) -> ArenaVec[Pack
             if !package.files.contains(&cx, ModuleId::root(&mut cx, package.id)) {
                 fail(Buffer!::new().put("package ").write(&cx, package.name.copy(&cx)).put(" has no lib.kur in ").write(&cx, package.source_root.copy(&cx)));
             }
+        }
+        p = p + 1usize;
+    }
+    // A package is known by its name: in every qualified name, and `core` by its privileges. So no
+    // two packages share one, and a toolchain library's name is that library's alone.
+    let named: ArenaMap[Str['k], usize, 'k] = ArenaMap::new(&mut cx);
+    let lib = lib_dir(&mut cx);
+    p = 0usize;
+    while p < packages.len(&cx) {
+        let package = packages.at(&cx, p);
+        let name = package.name.copy(&cx);
+        let unit = match named.get(&cx, name) {
+            Some(other) => fail(Buffer!::new().put("packages ").write(&cx, packages.at(&cx, other).manifest).put(" and ")
+                .write(&cx, package.manifest).put(" are both named ").write(&cx, name)),
+            None => named.insert(&mut cx, name, p),
+        };
+        let library = resolved(&mut cx, join(&mut cx, lib, name));
+        if exists_or_fail(&cx, join(&mut cx, library, Str::from_static(&cx, "kur.toml"))) && !package.root.eq(&cx, library) {
+            fail(Buffer!::new().write(&cx, package.manifest).put(": package ").write(&cx, name)
+                .put(" has the name of the toolchain's library in ").write(&cx, library));
         }
         p = p + 1usize;
     }
@@ -908,9 +933,36 @@ fn premise_implemented(&mut cx: Domain!['k], declared: Decl['k]) -> Str['k] {
     f"premise {declared.name} cannot be implemented; implement each of its traits".write(&cx, Buffer!::new()).save(&mut cx)
 }
 
+// Whether two paths name the same thing.
+forall 'k.
+fn same_target(&cx: Domain!['k], a: Target['k], b: Target['k]) -> bool {
+    match a {
+        Decl(x) => match b {
+            Decl(y) => x.id == y.id,
+            _ => false,
+        },
+        Module(x) => match b {
+            Module(y) => x.package == y.package && x.path.eq(&cx, y.path),
+            _ => false,
+        },
+        Variant(x, v) => match b {
+            Variant(y, w) => x.id == y.id && v.eq(&cx, w),
+            _ => false,
+        },
+        TraitMethod(x, m) => match b {
+            TraitMethod(y, n) => x.id == y.id && m.eq(&cx, n),
+            _ => false,
+        },
+        Builtin(x) => match b {
+            Builtin(y) => x.eq(&cx, y),
+            _ => false,
+        },
+    }
+}
+
 forall 'k.
 fn problem(message: Str['k]) -> Result[Target['k], Problem['k]] {
-    Result::Err.(Problem.{ message, pos: no_pos() })
+    Result::Err.(Problem.{ message, pos: no_pos(), ambiguous: false })
 }
 
 forall 'k.
@@ -1013,7 +1065,7 @@ impl Resolver['k] {
     }
 
     fn collect(self, &mut cx: Domain!['k], home: ModuleId['k], items: ArenaVec[S::Item['k], 'k]) {
-        let scope = Scope.{ home, decls: ArenaMap::new(&mut cx), imports: ArenaMap::new(&mut cx), import_pos: ArenaMap::new(&mut cx), globs: ArenaVec::new(&mut cx), exports: ArenaSet::new(&mut cx), items };
+        let scope = Scope.{ home, decls: ArenaMap::new(&mut cx), imports: ArenaMap::new(&mut cx), import_pos: ArenaMap::new(&mut cx), globs: ArenaVec::new(&mut cx), glob_pos: ArenaVec::new(&mut cx), exports: ArenaSet::new(&mut cx), items };
         self.scopes.insert(&mut cx, home, scope);
         let mut i = 0usize;
         while i < items.len(&cx) {
@@ -1061,6 +1113,7 @@ impl Resolver['k] {
         }
         if tree.star {
             scope.globs.push(&mut cx, path);
+            scope.glob_pos.push(&mut cx, tree.pos);
         } else if !tree.children.is_empty(&cx) {
             let mut i = 0usize;
             while i < tree.children.len(&cx) {
@@ -1378,7 +1431,7 @@ impl Resolver['k] {
         match self.solve(&mut cx, lookup_key(&cx, "path", home, path)) {
             Ok(t) => Result::Ok.(t),
             Err(e) => if e.pos.line == 0u32 && pos.line != 0u32 {
-                Result::Err.(Problem.{ message: e.message, pos })
+                Result::Err.(Problem.{ message: e.message, pos, ambiguous: e.ambiguous })
             } else {
                 Result::Err.(e)
             },
@@ -1443,7 +1496,7 @@ impl Resolver['k] {
                     if misspelled.is_empty() {
                         return Result::Err.(e);
                     }
-                    return Result::Err.(Problem.{ message: concat(&mut cx, e.message, misspelled), pos: e.pos });
+                    return Result::Err.(Problem.{ message: concat(&mut cx, e.message, misspelled), pos: e.pos, ambiguous: e.ambiguous });
                 },
             }
         } else {
@@ -1586,8 +1639,13 @@ impl Resolver['k] {
 
     // A glob whose own path is being resolved offers nothing more: its path's first name is unknown
     // in the module itself.
+    // What every glob of the module that has `name` brings in: one thing, or none; two globs that
+    // bring in different things make the name ambiguous, whatever order their `use`s are in.
     fn globbed(self, &mut cx: Domain!['k], home: ModuleId['k], name: Str['k]) -> Result[Option[Target['k]], Problem['k]] {
         let globs = self.scopes.at(&cx, home).globs;
+        let starts = self.scopes.at(&cx, home).glob_pos;
+        let mut brought: Option[Target['k]] = Option::None;
+        let mut brought_at = no_pos();
         let mut i = 0usize;
         while i < globs.len(&cx) {
             let path = globs.at(&cx, i);
@@ -1601,15 +1659,31 @@ impl Resolver['k] {
                 };
                 let unit = match source {
                     Module(m) => match self.member(&mut cx, home, m, name, false) {
-                        Ok(t) => return Result::Ok.(Option::Some.(t)),
-                        Err(e) => (),
+                        Ok(t) => {
+                            let at = starts.at(&cx, i);
+                            let unit = match brought {
+                                None => {
+                                    brought = Option::Some.(t);
+                                    brought_at = at;
+                                },
+                                Some(first) => if !same_target(&cx, first, t) {
+                                    let message = Buffer!::new().write(&cx, name).put(" is ambiguous: the globs at ")
+                                        .put(brought_at.line).put(":").put(brought_at.col).put(" and ").put(at.line).put(":").put(at.col)
+                                        .put(" both bring one in; import the one meant by name").save(&mut cx);
+                                    return Result::Err.(Problem.{ message, pos: no_pos(), ambiguous: true });
+                                },
+                            };
+                        },
+                        Err(e) => if e.ambiguous {
+                            return Result::Err.(e);
+                        },
                     },
-                    _ => return Result::Err.(Problem.{ message: Buffer!::new().write(&cx, path.join(&mut cx, "::")).put(" is not a module").save(&mut cx), pos: no_pos() }),
+                    _ => return Result::Err.(Problem.{ message: Buffer!::new().write(&cx, path.join(&mut cx, "::")).put(" is not a module").save(&mut cx), pos: no_pos(), ambiguous: false }),
                 };
             }
             i = i + 1usize;
         }
-        Result::Ok.(Option::None)
+        Result::Ok.(brought)
     }
 
     // `module::name`, seen from `caller`: its own declarations; within one package also its

@@ -5,6 +5,7 @@ import re
 import shutil
 import tempfile
 import unittest
+from unittest import mock
 from multiprocessing import util
 from pathlib import Path
 
@@ -59,18 +60,22 @@ def body_of(resolver, name):
 
 
 def kernel(core_source, source=""):
-    """A package named core, in `kernel/`, whose lib.kur is `core_source`, and `app`, which depends on it."""
-    return tree({"kernel/kur.toml": manifest("core"), "kernel/lib.kur": core_source,
-                 "app/kur.toml": manifest("app", ["kernel"]), "app/lib.kur": source}) / "app"
+    """Resolve `app`, whose lib.kur is `source`, against a toolchain whose core is only `core_source`,
+    imported as `kernel`."""
+    root = tree({"lib/core/kur.toml": manifest("core"), "lib/core/lib.kur": core_source,
+                 "app/kur.toml": '[package]\nname="app"\nsource_root="."\n[dependencies.kernel]\npath="../lib/core"\n',
+                 "app/lib.kur": source})
+    with mock.patch("kursal.resolve.LIB", root / "lib"):
+        return resolve(root / "app")
 
 
 class BuiltinTests(unittest.TestCase):
     """Only package core names builtins (`builtin::name`); every other package imports them from it."""
 
     def test_core_exports_builtins_under_their_names(self):
-        r = resolve(kernel("export builtin::{Brand, NonNull, fresh};\n",
-                           "use kernel::{Brand, NonNull};\n"
-                           "forall 'k. fn f(b: Brand['k], p: NonNull[u32]) -> u32 { let exists 'a. w = kernel::fresh(); 0u32 }\n"))
+        r = kernel("export builtin::{Brand, NonNull, fresh};\n",
+                   "use kernel::{Brand, NonNull};\n"
+                   "forall 'k. fn f(b: Brand['k], p: NonNull[u32]) -> u32 { let exists 'a. w = kernel::fresh(); 0u32 }\n")
         fn = r.scopes[ModuleId(0)].decls["f"].node
         self.assertEqual([p.type.ref for p in fn.params], [("builtin", "Brand"), ("builtin", "NonNull")])
 
@@ -78,16 +83,16 @@ class BuiltinTests(unittest.TestCase):
         for source in ("fn bad(x: builtin::Brand['static]) -> () { () }\n", "fn bad() -> u32 { builtin::fresh(); 0u32 }\n",
                        "use builtin::fresh;\nfn bad() -> u32 { fresh(); 0u32 }\n", "export builtin::Brand;\n"):
             with self.subTest(source=source), self.assertRaisesRegex(ResolveError, "only package core names builtins"):
-                resolve(kernel("", source))
+                kernel("", source)
 
     def test_unknown_builtins(self):
         for type_name in ("builtin", "builtin::Brand::Extra['static]", "builtin::Phantom"):
             with self.subTest(type_name=type_name), self.assertRaisesRegex(ResolveError, "unknown builtin"):
-                resolve(kernel(f"fn bad(x: {type_name}) -> () {{ () }}\n"))
+                kernel(f"fn bad(x: {type_name}) -> () {{ () }}\n")
 
     def test_a_builtin_value_is_not_a_type(self):
         with self.assertRaisesRegex(ResolveError, "fresh is not a type"):
-            resolve(kernel("export builtin::fresh;\n", "use kernel::fresh;\nfn bad(x: fresh) -> () { () }\n"))
+            kernel("export builtin::fresh;\n", "use kernel::fresh;\nfn bad(x: fresh) -> () { () }\n")
 
 
 class GraphTests(unittest.TestCase):
@@ -151,6 +156,24 @@ class GraphTests(unittest.TestCase):
                     resolve(root / "p")
         root = tree({"p/kur.toml": '[package]\nname="p"\nsource_root="."\n', "p/lib.kur": ""})
         self.assertIsNone(resolve(root / "p").packages[0].entry)
+
+    def test_a_package_name_is_one_package_s(self):
+        # Names are qualified by package name, and core is known by its: two packages under one name, or
+        # under a toolchain library's, would be told apart by nothing.
+        root = tree({"app/kur.toml": manifest("app", ["x", "y"]), "app/lib.kur": "",
+                     "x/kur.toml": manifest("util"), "x/lib.kur": "", "y/kur.toml": manifest("util"), "y/lib.kur": ""})
+        with self.assertRaisesRegex(ResolveError, "^" + re.escape(
+                f"packages {(root / 'x/kur.toml').resolve()} and {(root / 'y/kur.toml').resolve()} are both named util") + "$"):
+            resolve(root / "app")
+        for name in ("core", "std", "alloc"):
+            with self.subTest(name=name):
+                root = tree({"p/kur.toml": manifest(name), "p/lib.kur": "", f"{name}.kur": "fn main() -> i32 { 0i32 }\n"})
+                for path in (root / "p", root / f"{name}.kur"):
+                    manifest_path = (root / "p/kur.toml").resolve() if path.is_dir() else path.resolve()
+                    with self.assertRaisesRegex(ResolveError, "^" + re.escape(
+                            f"{manifest_path}: package {name} has the name of the toolchain's library in "
+                            f"{(LIBRARIES / name).resolve()}") + "$"):
+                        resolve(path)
 
     def test_modules_follow_paths(self):
         root = tree({"p/kur.toml": manifest("p"), "p/lib.kur": "", "p/a.kur": "", "p/b/lib.kur": "", "p/b/c.kur": ""})
@@ -270,6 +293,21 @@ class NameTests(unittest.TestCase):
                                 ("use lib::shapes::Point as bool;\n", "1:5: bool is compiler-sealed$")):
             with self.subTest(source=source), self.assertRaisesRegex(ResolveError, message):
                 resolve(app(source))
+
+    def test_a_name_two_globs_bring_in_is_ambiguous(self):
+        # Which of two globbed names a use means would depend on the order of the `use`s, and a library
+        # adding an item could change what an unrelated name means; a name only one glob has, a local
+        # declaration, and two globs that bring in the same item stay as they were.
+        two = {"app/a.kur": "fn f() -> u32 { 1u32 }\nfn only_a() -> u32 { 5u32 }\n", "app/b.kur": "fn f() -> u32 { 2u32 }\n"}
+        globs = "use package::a::*;\nuse package::b::*;\n"
+        with self.assertRaisesRegex(ResolveError, "3:17: f is ambiguous: the globs at 1:5 and 2:5 both bring one in; "
+                                                  "import the one meant by name$"):
+            resolve(app(globs + "fn g() -> u32 { f() }\n", two))
+        for source, extra in ((globs + "fn g() -> u32 { only_a() }\n", {}),
+                              (globs + "fn f() -> u32 { 7u32 }\nfn g() -> u32 { f() }\n", {}),
+                              (globs + "fn g() -> u32 { f() }\n", {"app/b.kur": "use package::a::f;\n"})):
+            with self.subTest(source=source, extra=extra):
+                resolve(app(source, dict(two, **extra)))
 
     def test_alias_cycle(self):
         with self.assertRaisesRegex(ResolveError, "2:17: import cycle at X$"):
