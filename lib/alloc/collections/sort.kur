@@ -482,8 +482,41 @@ unsafe fn merge_halves(&cx: C, src: *T, dst: *T, lo: usize, hi: usize, &cmp: clo
         i = i + 1usize;
     }
     if k < ke {
-        let from = if l < le { l } else { r };
+        let left = l < le;
+        let from = if left { l } else { r };
         unsafe *(unsafe offset(dst, k)) = unsafe *(unsafe offset(src, from));
+        l = l + (if left { 1usize } else { 0usize });
+        r = r + (if left { 0usize } else { 1usize });
+    }
+    // Under an order that is one, the cursors meet. Under one that is not,
+    // the two ends can both take an element and skip another; `src` is
+    // untouched, so the merge is made again from one end, which takes each
+    // element once.
+    if l != le || r != re {
+        unsafe merge_forward(&cx, src, dst, lo, lo + half, hi, &cmp);
+    }
+}
+
+/// The runs `src[lo..mid)` and `src[mid..hi)` merged into `dst[lo..hi)` from
+/// the front alone, the left on a tie: each element of `src` goes to `dst`
+/// once, however `cmp` answers. Caller: as `merge_halves`.
+forall T, C where Copy[T], Sized[T].
+unsafe fn merge_forward(&cx: C, src: *T, dst: *T, lo: usize, mid: usize, hi: usize, &cmp: closure(&_: C, T, T) -> Order) {
+    let mut l = lo;
+    let mut r = mid;
+    let mut k = lo;
+    while k < hi {
+        let take_right = if l == mid {
+            true
+        } else if r == hi {
+            false
+        } else {
+            before_value(&cx, unsafe *(unsafe offset(src, r)), unsafe *(unsafe offset(src, l)), &cmp)
+        };
+        unsafe *(unsafe offset(dst, k)) = unsafe *(unsafe offset(src, if take_right { r } else { l }));
+        r = r + (if take_right { 1usize } else { 0usize });
+        l = l + (if take_right { 0usize } else { 1usize });
+        k = k + 1usize;
     }
 }
 

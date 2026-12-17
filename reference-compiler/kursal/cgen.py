@@ -108,6 +108,10 @@ REPORT_ERROR = "kur_libc_process_report_error"
 START = "kur_libc_process_start"
 # How a hosted program ends: C's `exit`, run once however many threads end the process (`lib/libc/process.c`).
 EXIT = "kur_libc_process_exit"
+# How a hosted program's `trap` stops it: standard output written, `trap in` and the function on stderr, then
+# the trap instruction (`lib/libc/process.c`). A freestanding one's is the trap instruction alone.
+TRAP = "kur_libc_process_trap"
+HOSTED_TRAP = f"_Noreturn void {TRAP}(const char *);\n#define KUR_TRAP() {TRAP}(__func__)"
 RUNTIME_NAMES = {"KUR_TRAP", "KUR_MUSTTAIL", "KUR_NOINLINE", "KUR_ALWAYS_INLINE", "KUR_FIELD", "KUR_PTR_BITS", *(f"kur_dec_i{n}" for n in SIGNED.values()),
                  *(f"kur_{name}" for name in BIT_COUNTS),
                  "SIZE_MAX", "PTRDIFF_MIN", "PTRDIFF_MAX", "SIG_ATOMIC_MIN", "SIG_ATOMIC_MAX",
@@ -572,7 +576,7 @@ class Backend:
             if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", ext.name) or ext.name in C_KEYWORDS:
                 raise KursError(f"backend: foreign symbol {ext.name} is not a C identifier", ext.pos)
             if ext.name in RUNTIME_NAMES or ext.name.startswith(("__builtin_", "__atomic_")) or \
-                    ext.name in ("main", REPORT_ERROR) and entry is not None or ext.name == START and entry is not None and hosted:
+                    ext.name in ("main", REPORT_ERROR) and entry is not None or ext.name in (START, TRAP) and entry is not None and hosted:
                 raise KursError(f"backend: foreign symbol {ext.name} conflicts with the C runtime prelude or entry wrapper", ext.pos)
             ret = self.ctype(ext.ret)
             noreturn = "_Noreturn " if isinstance(ext.ret, Never) else ""
@@ -606,7 +610,8 @@ class Backend:
                 head = self.head(owner)
             protos.append(head + ";")
             bodies.append(head + body)
-        out = [PRELUDE, *self.forward, *self.defs, *externs, *datas, *protos, *bodies]
+        prelude = PRELUDE.replace("#define KUR_TRAP() __builtin_trap()", HOSTED_TRAP) if hosted and entry is not None else PRELUDE
+        out = [prelude, *self.forward, *self.defs, *externs, *datas, *protos, *bodies]
         if entry is not None:
             assert main is not None
             out.append(self.entry_wrapper(self.program.funs[entry], main, hosted))

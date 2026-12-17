@@ -53,6 +53,9 @@ const REPORT_ERROR: Str['static] = "kur_libc_process_report_error";
 const START: Str['static] = "kur_libc_process_start";
 // How a hosted program ends: C's `exit`, run once however many threads end the process (`lib/libc/process.c`).
 const EXIT: Str['static] = "kur_libc_process_exit";
+// How a hosted program's `trap` stops it: standard output written, `trap in` and the function on stderr, then
+// the trap instruction (`lib/libc/process.c`). A freestanding one's is the trap instruction alone.
+const TRAP: Str['static] = "kur_libc_process_trap";
 
 // How C's `main` makes an entry's result its exit status (`Backend::entry_result`).
 enum EntryResult {
@@ -61,11 +64,16 @@ enum EntryResult {
     Report,
 }
 
-fn prelude() -> Buffer! {
-    Buffer!::new()
+fn prelude(hosted: bool) -> Buffer! {
+    let out = Buffer!::new()
         .put("#include <stddef.h>\n")
-        .put("#include <stdint.h>\n")
-        .put("#define KUR_TRAP() __builtin_trap()\n")
+        .put("#include <stdint.h>\n");
+    let out = if hosted {
+        out.put("_Noreturn void ").put(TRAP).put("(const char *);\n#define KUR_TRAP() ").put(TRAP).put("(__func__)\n")
+    } else {
+        out.put("#define KUR_TRAP() __builtin_trap()\n")
+    };
+    out
         .put("/* A call the C compiler must make a tail call, where it can be told to: Clang's `musttail`. */\n")
         .put("#if defined(__clang__) && defined(__has_attribute)\n")
         .put("#if __has_attribute(musttail)\n")
@@ -1718,7 +1726,7 @@ impl Backend['k] {
             }
             if runtime.contains(&cx, ext.name) || ext.name.starts_with(&cx, Str::from_static(&cx, "__builtin_")) || ext.name.starts_with(&cx, Str::from_static(&cx, "__atomic_"))
                 || (ext.name.is(&cx, "main") || ext.name.is(&cx, REPORT_ERROR)) && entry.is_some()
-                || ext.name.is(&cx, START) && entry.is_some() && hosted {
+                || (ext.name.is(&cx, START) || ext.name.is(&cx, TRAP)) && entry.is_some() && hosted {
                 fail_at(f"backend: foreign symbol {ext.name} conflicts with the C runtime prelude or entry wrapper".write(&cx, Buffer!::new()), ext.pos);
             }
             let result = self.c(&mut cx, ext.ret);
@@ -1830,7 +1838,7 @@ impl Backend['k] {
         };
         // Types, externs and data, then every head, then every body: one file, or a split build's
         // header and the files that include it.
-        let mut c = text_lines(&cx, text_lines(&cx, text_lines(&cx, prelude().put("\n"), self.forward), self.defs), externs);
+        let mut c = text_lines(&cx, text_lines(&cx, text_lines(&cx, prelude(hosted && entry.is_some()).put("\n"), self.forward), self.defs), externs);
         let result = if self.linkage.is_empty() {
             c = text_lines(&cx, c, declared);
             let mut p = 0usize;

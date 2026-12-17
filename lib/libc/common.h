@@ -33,8 +33,9 @@ static inline int text_ok(const uint8_t *bytes, uintptr_t len) {
 
 /* Between the runtime's files, not part of the ABI: `start.c` readies the
  * standard output (`io.c`) and `process.c` writes what it holds before the
- * process exits. */
+ * process exits, or traps. */
 void kur_libc_stream_start(void);
 int32_t kur_libc_stdout_drain(void);
+void kur_libc_stdout_try_drain(void);
 
 #endif

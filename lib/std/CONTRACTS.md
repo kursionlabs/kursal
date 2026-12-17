@@ -446,7 +446,7 @@ double free.
 | `alloc::buffer::Buffer!::commit` | every byte being published (`p[len..len+n)`) has been written since the last reserve/grow. Publishing past `cap` aborts |
 | `alloc::buffer::Buffer!::from_initialized_allocation` | the consumed `Uninit!` records its capacity and the first `len` bytes are initialized. A `len` past the recorded capacity aborts |
 | `alloc::collections::sort::sort_unstable_at`, `quicksort`, `heapsort`, `small_sort_unstable`, `insertion_sort_unstable`, `sort9`, `sort13`, `swap_if_less`, `sift_down`, `partition`, `choose_pivot`, `median3`, `median3_rec`, `before_at`, `goes_left`, `swap_ptr` | `p` (and `a`, `b`, `x`, `pivot`) address initialized elements that nothing else touches during the call: `n` of them from `p` (at least 1 for `partition`, 8 for `choose_pivot`, 9 for `sort9`, 13 for `sort13`, `end` for `sift_down`), every index below that (`median3`'s and `median3_rec`'s runs, `swap_if_less`'s two distinct indices; `insertion_sort_unstable`'s `from` at least 1), and `quicksort`'s `floor`, when `bounded`, one more that orders before none of them. The elements are only moved and lent to `cmp`, so linear ones end each exactly once; `Vec!::sort_unstable_by` runs them on the vector's own elements |
-| `alloc::collections::sort::sort_stable_at`, `quicksort_stable`, `partition_stable`, `choose_pivot_value`, `median3_stable`, `median3_rec_stable`, `small_sort_stable`, `sort4_stable`, `insert_stable`, `merge_sort`, `merge_pair`, `merge_halves`, `insertion_sort_stable`, `copy_range` | `p` (and `src`, `a`) address `n` initialized `Copy` elements and `scratch` (and `dst`, `b`) room for `n`, the two blocks do not overlap, and nothing else touches them during the call; the index arguments (`lo`, `mid`, `hi`, `from`, `to`, `a`, `b`, `c`, `i`) name elements inside both blocks, `merge_halves`'s and `merge_pair`'s `hi - lo` is at least 2 with `mid` its middle, `sort4_stable` has four elements, `insert_stable` room for one past `i`, and `choose_pivot_value` at least 8. However `cmp` answers, the merges and partitions read and write only inside those ranges, so an order that is not one gives wrong contents, never a stray access. `Vec!::sort_by` and `ArenaVec::sort_by` run them on a fresh scratch block |
+| `alloc::collections::sort::sort_stable_at`, `quicksort_stable`, `partition_stable`, `choose_pivot_value`, `median3_stable`, `median3_rec_stable`, `small_sort_stable`, `sort4_stable`, `insert_stable`, `merge_sort`, `merge_pair`, `merge_halves`, `merge_forward`, `insertion_sort_stable`, `copy_range` | `p` (and `src`, `a`) address `n` initialized `Copy` elements and `scratch` (and `dst`, `b`) room for `n`, the two blocks do not overlap, and nothing else touches them during the call; the index arguments (`lo`, `mid`, `hi`, `from`, `to`, `a`, `b`, `c`, `i`) name elements inside both blocks, `merge_halves`'s, `merge_pair`'s and `merge_forward`'s `hi - lo` is at least 2 with `mid` its middle, `sort4_stable` has four elements, `insert_stable` room for one past `i`, and `choose_pivot_value` at least 8. However `cmp` answers, the merges and partitions read and write only inside those ranges, and each element is written once (a merge whose two ends disagree is made again from the front alone), so an order that is not one gives the elements in an unspecified order, never a lost or repeated one or a stray access. `Vec!::sort_by` and `ArenaVec::sort_by` run them on a fresh scratch block |
 
 Every write through a raw pointer also has this obligation: it never addresses the static
 image, the bytes of a string constant (a `Str['static]` the compiler made). The C
@@ -664,6 +664,13 @@ signature". It does not mean "verified correct".**
   unconsumed). A container they make still aborts if it later fails to
   grow. Each aborting constructor is its `try_` form, aborting on the
   error.
+- A trap (`core::process::trap`, a failed bounds or division check, an
+  `unreachable` reached) in an executable `kursal build` makes writes what
+  standard output holds, if no other thread holds its lock, then
+  `trap in` and the function's path on stderr, from a fixed buffer, then
+  stops the process with the trap instruction. No Kursal code runs and
+  nothing allocates. `kursal c` output and freestanding programs trap with
+  the instruction alone.
 - Running out of stack stops the process, on the main thread and on every
   thread `std::thread::spawn` starts: a deep recursion faults on its
   stack's guard page. The C is compiled with `-fstack-clash-protection`

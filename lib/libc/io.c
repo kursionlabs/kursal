@@ -191,6 +191,18 @@ int32_t kur_libc_stdout_drain(void) {
     return e;
 }
 
+/* Writes what standard output holds, as a trap stops the process: only if
+ * its lock is free, since the thread that holds it may never let it go (the
+ * trap may even be on that thread, though no Kursal code runs inside it). */
+void kur_libc_stdout_try_drain(void) {
+    if (one_thread()) {
+        drain_locked();
+    } else if (pthread_mutex_trylock(&stdout_pending.lock) == 0) {
+        drain_locked();
+        pthread_mutex_unlock(&stdout_pending.lock);
+    }
+}
+
 /* Puts `buf[0..len)` in standard output's buffer, with its lock held or
  * with one thread: 0, or
  * the errno of a write that failed. A run at least as long as the buffer is
