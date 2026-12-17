@@ -119,6 +119,13 @@ for _stem in ("8", "16", "32", "64", "_LEAST8", "_LEAST16", "_LEAST32", "_LEAST6
         RUNTIME_NAMES.update(f"{_unsigned}INT{_stem}_{suffix}" for suffix in ("MIN", "MAX", "C", "WIDTH"))
 
 
+# The types an entry function's signature may name, by their names in KURS: its parameter (C's
+# `argv` and `argc`) and the result whose `Err` C's `main` reports as an errno.
+ARGS = "std::process::Args"
+RESULT = "core::option::Result"
+IO_ERROR = "std::io::Error"
+
+
 class Names(set[str]):
     """C identifiers in use, with the last suffix `allocate` gave each base: a name is never released, so
     every earlier one is still taken and the next search starts there."""
@@ -410,22 +417,26 @@ class Backend:
         return [f"{path} = {value};"]
 
     def arguments_type(self, ty: Type) -> bool:
-        """Whether an entry function may take `ty`, which C's `main` fills from `argv` and `argc`
-        (`std::process::Args`): a struct of exactly a `*(*u8)` and a `usize`, in that order."""
+        """Whether an entry function may take `ty`, which C's `main` fills from `argv` and `argc`: it is
+        `std::process::Args`, by name, whose shape is a `*(*u8)` and a `usize`, in that order."""
+        if ty != Named(ARGS):
+            return False
         shape = self.shape(ty)
         return isinstance(shape, Struct) and len(shape.fields) == 2 and \
             equal(shape.fields[0][1], Ptr(Ptr(Prim("u8")))) and equal(shape.fields[1][1], Prim("usize"))
 
     def entry_result(self, ty: Type) -> Optional[str]:
         """How C's `main` makes an entry function's result `ty` its exit status, or None if it cannot:
-        "status" returns it (`i32`), "zero" returns 0 (`()`), and "report" (`Result[(), std::io::Error]`)
-        returns 0 for `Ok`, and 1 for `Err` once `REPORT_ERROR` has reported its errno on stderr. As
-        `Args` is, the result is known by its shape alone: an enum of `Ok` of `()` and `Err` of a struct
-        of exactly one `i32`."""
+        "status" returns it (`i32`), "zero" returns 0 (`()`), and "report" returns 0 for `Ok`, and 1 for
+        `Err` once `REPORT_ERROR` has reported its errno on stderr. The last is
+        `core::option::Result[(), std::io::Error]`, by name: another type of the same shape holds no
+        errno. Its shape is an enum of `Ok` of `()` and `Err` of a struct of exactly one `i32`."""
         if equal(ty, Prim("i32")):
             return "status"
         if equal(ty, UNIT):
             return "zero"
+        if ty != Named(RESULT, (UNIT, Named(IO_ERROR))):
+            return None
         shape = self.shape(ty)
         if not isinstance(shape, Enum) or [name for name, _ in shape.variants] != ["Ok", "Err"]:
             return None

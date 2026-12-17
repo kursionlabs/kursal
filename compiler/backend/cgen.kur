@@ -1175,9 +1175,12 @@ impl Backend['k] {
         }
     }
 
-    // Whether an entry function may take `ty`, which C's `main` fills from `argv` and `argc`
-    // (`std::process::Args`): a struct of exactly a `*(*u8)` and a `usize`, in that order.
+    // Whether an entry function may take `ty`, which C's `main` fills from `argv` and `argc`: it is
+    // `std::process::Args`, by name, whose shape is a `*(*u8)` and a `usize`, in that order.
     fn arguments_type(self, &mut cx: Domain!['k], ty: Type['k]) -> bool {
+        if !equal(&mut cx, ty, C::named(Str::from_static(&cx, "std::process::Args"), ArenaVec::new(&mut cx))) {
+            return false;
+        }
         match self.shape(&mut cx, ty) {
             Struct(fields) => fields.len(&cx) == 2usize
                 && equal(&mut cx, fields.at(&cx, 0usize).ty, C::ptr(&mut cx, C::ptr(&mut cx, C::prim(&cx, "u8"))))
@@ -1187,16 +1190,21 @@ impl Backend['k] {
     }
 
     // How C's `main` makes an entry function's result `ty` its exit status, or none if it cannot:
-    // `Status` returns it (`i32`), `Zero` returns 0 (`()`), and `Report` (`Result[(), std::io::Error]`)
-    // returns 0 for `Ok`, and 1 for `Err` once `REPORT_ERROR` has reported its errno on stderr. As
-    // `Args` is, the result is known by its shape alone: an enum of `Ok` of `()` and `Err` of a struct
-    // of exactly one `i32`.
+    // `Status` returns it (`i32`), `Zero` returns 0 (`()`), and `Report` returns 0 for `Ok`, and 1 for
+    // `Err` once `REPORT_ERROR` has reported its errno on stderr. The last is
+    // `core::option::Result[(), std::io::Error]`, by name: another type of the same shape holds no
+    // errno. Its shape is an enum of `Ok` of `()` and `Err` of a struct of exactly one `i32`.
     fn entry_result(self, &mut cx: Domain!['k], ty: Type['k]) -> Option[EntryResult] {
         if equal(&mut cx, ty, C::prim(&cx, "i32")) {
             return Option::Some.(EntryResult::Status);
         }
         if equal(&mut cx, ty, C::unit(&mut cx)) {
             return Option::Some.(EntryResult::Zero);
+        }
+        let error = C::named(Str::from_static(&cx, "std::io::Error"), ArenaVec::new(&mut cx));
+        let report = C::named(Str::from_static(&cx, "core::option::Result"), ArenaVec::two(&mut cx, C::unit(&mut cx), error));
+        if !equal(&mut cx, ty, report) {
+            return Option::None;
         }
         let variants = match self.shape(&mut cx, ty) {
             Enum(variants) => variants,

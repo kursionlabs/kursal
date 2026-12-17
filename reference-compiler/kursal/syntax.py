@@ -471,7 +471,7 @@ class Use(Declaration):
 class Struct(Declaration):
     name: str              # a linear type's name ends with `!`
     fields: tuple[tuple[str, Type], ...]          # ((name, type), ...)
-    exposed: Optional[Exposed] = None # None (restricted) or Exposed
+    exposed: Optional[Visibility] = None # None (restricted) or Visibility
     forall: Optional[Forall] = None
     pos: Optional[Position] = None
     name_pos: Optional[Position] = field(default=None, init=False, repr=False, compare=False)
@@ -481,7 +481,7 @@ class Struct(Declaration):
 class TupleDecl(Declaration):
     name: str              # a linear type's name ends with `!`
     elems: tuple[Type, ...]
-    exposed: Optional[Exposed] = None
+    exposed: Optional[Visibility] = None
     forall: Optional[Forall] = None
     pos: Optional[Position] = None
     name_pos: Optional[Position] = field(default=None, init=False, repr=False, compare=False)
@@ -491,7 +491,7 @@ class TupleDecl(Declaration):
 class EnumDecl(Declaration):
     name: str              # a linear type's name ends with `!`
     variants: tuple[tuple[str, tuple[Type, ...]], ...]        # ((name, payload types), ...)
-    exposed: Optional[Exposed] = None
+    exposed: Optional[Visibility] = None
     forall: Optional[Forall] = None
     pos: Optional[Position] = None
     name_pos: Optional[Position] = field(default=None, init=False, repr=False, compare=False)
@@ -503,7 +503,7 @@ class TypeAlias(Declaration):
     wherever it is written."""
     name: str              # a linear type's name ends with `!`
     body: Type
-    exposed: Optional[Exposed] = None    # never accepted: an alias has no representation of its own
+    exposed: Optional[Visibility] = None    # never accepted: an alias has no representation of its own
     forall: Optional[Forall] = None
     pos: Optional[Position] = None
     name_pos: Optional[Position] = field(default=None, init=False, repr=False, compare=False)
@@ -614,7 +614,7 @@ def split_suffix(text: str, suffixes: Iterable[str]) -> tuple[str, Optional[str]
 
 
 @dataclass
-class Exposed:
+class Visibility:
     scope: Optional[NamePath] = None  # None: exposed everywhere
 
 

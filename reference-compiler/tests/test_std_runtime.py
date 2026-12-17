@@ -931,7 +931,13 @@ use std::fmt::Write;
 
     def test_an_entry_of_another_shape_is_rejected(self):
         for source in ("fn main(argc: i32, argv: *(*u8)) -> i32 { 0 }\n", "fn main() -> u32 { 0 }\n",
-                       "use std::io::Error;\nuse std::option::Result;\nfn main() -> Result[u32, Error] { Result::Ok.(0) }\n"):
+                       "use std::io::Error;\nuse std::option::Result;\nfn main() -> Result[u32, Error] { Result::Ok.(0) }\n",
+                       # The shape of `Result[(), std::io::Error]` and of `Args` is not enough: their `Err`
+                       # would be printed as an errno, and a struct filled from `argv`.
+                       "use std::option::Result;\nexposed struct ParseError { line: i32 }\n"
+                       "fn main() -> Result[(), ParseError] { Result::Ok.(()) }\n",
+                       "use std::io::Error;\nenum Outcome { Ok(()), Err(Error) }\nfn main() -> Outcome { Outcome::Ok.(()) }\n",
+                       "exposed struct Line { argv: *(*u8), count: usize }\nfn main(args: Line) -> i32 { 0 }\n"):
             with self.subTest(source=source), tempfile.TemporaryDirectory(prefix="kursal-std-") as base:
                 directory = Path(base)
                 package(directory, source, ("std",))

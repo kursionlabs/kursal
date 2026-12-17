@@ -338,7 +338,7 @@ class UnsafeItemTests(unittest.TestCase):
         self.assertEqual((generic.name, generic.forall.params, generic.body),
                          ("Pair", ("T", "'k"), S.TTuple((S.TName(("T",)), S.TName(("Slice",), (S.TName(("T",)), S.TBrand("'k")))))))
         self.assertEqual((linear.name, linear.body), ("H!", S.TName(("L!",))))
-        self.assertEqual((exposed.exposed, exposed.pos), (S.Exposed(), (1, 78)))
+        self.assertEqual((exposed.exposed, exposed.pos), (S.Visibility(), (1, 78)))
         rejected(self, "type P: u32;")
         rejected(self, "type P = u32")
         rejected(self, "fn f() { let type = 1u32; }")

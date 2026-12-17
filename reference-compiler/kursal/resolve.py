@@ -30,12 +30,22 @@ from .core import BIT_COUNTS, FLOAT_OPS, ModuleId
 PRIMS = {"i8", "i16", "i32", "i64", "isize", "u8", "u16", "u32", "u64", "usize", "f32", "f64", "bool"}
 # Always in scope, like the primitives: the type `Never` and the traits.
 NEVER = "Never"
+
 BUILTIN_TRAITS = {"Copy", "Exposed", "Sized", "Atomic", "AtomicInteger"}
 # What `builtin::name` names. Only package `core` writes such a path, and it exports each builtin from
 # the module it belongs to (`export builtin::NonNull;` in core::ptr); everyone else imports it from there.
 BUILTIN_TYPES = {"Brand", "NonNull", "Obligation", "Ownership"}
 BUILTIN_VALUES = {"fresh", "static_brand", "obligation", "ownership", "sizeof", "alloca", "enum_variant", "fence", "load_volatile", "store_volatile",
                   "trap", *BIT_COUNTS, *FLOAT_OPS}
+
+
+def sealed(name: str) -> bool:
+    """Whether `name` is the compiler's in every module, so that no declaration or import takes it: a
+    name resolution reads before any scope (`package`, `builtin`, a primitive, `Never`, a builtin
+    trait). A declaration under it would mean the builtin in some positions and itself in others."""
+    return name in ("package", "builtin", NEVER) or name in PRIMS or name in BUILTIN_TRAITS
+
+
 # Library items in scope in every module, under their own name, unless the module binds the name: the
 # home library, the path there, and the path through std (as `sigs.LIBRARY`). A value's life ends with
 # `dispose` everywhere, as it did with an inherent method, and a receipt's with `discharge`.
@@ -300,6 +310,8 @@ class Resolver:
                         self.declare(scope, Decl(kinds[type(item)], module, item.name, item))
 
     def declare(self, scope: Scope, decl: Decl) -> None:
+        if sealed(decl.name):
+            fail(f"{decl.name} is compiler-sealed", decl.node.pos)
         if decl.name in scope.decls or decl.name in scope.imports:
             fail(f"duplicate name {decl.name}", decl.node.pos)
         scope.decls[decl.name] = decl
@@ -325,7 +337,7 @@ class Resolver:
                 if export and path == (name,):  # `export name;` publishes an existing name
                     scope.exports.add(name)
                     return
-                if name in ("package", "builtin") or name in BUILTIN_TRAITS:
+                if sealed(name):
                     fail(f"{name} is compiler-sealed")
                 if name in scope.imports or name in scope.decls:
                     fail(f"duplicate import {name}")
