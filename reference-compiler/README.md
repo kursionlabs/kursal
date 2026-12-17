@@ -326,7 +326,7 @@ Each test module runs in a process of its own, and fails if it runs longer than 
 each is skipped without them.
 
 End-to-end tests build C with the command of `kursal/cc.py` (`$KURSAL_CC`, else `clang`, with
-`-O3 -w -fno-builtin -fno-math-errno`), the one `tools/build.py` and the self-hosted compiler use, and run it; each
+`-O3 -w -fno-builtin -fno-math-errno -fstack-clash-protection`), the one `tools/build.py` and the self-hosted compiler use, and run it; each
 test program's exit code is a checksum of its behavior. The C's requirements of its C compiler and
 target are in [`compiler/README.md`](../compiler/README.md), "The C compiler".
 

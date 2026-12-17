@@ -664,6 +664,12 @@ signature". It does not mean "verified correct".**
   unconsumed). A container they make still aborts if it later fails to
   grow. Each aborting constructor is its `try_` form, aborting on the
   error.
+- Running out of stack stops the process, on the main thread and on every
+  thread `std::thread::spawn` starts: a deep recursion faults on its
+  stack's guard page. The C is compiled with `-fstack-clash-protection`
+  (compiler/README.md, "The C compiler"), so a frame larger than a page
+  touches each page as it is reserved and cannot step over the guard page
+  into other memory. A C compiler without it breaks this.
 - Growth sizing goes through `alloc::heap::checked_add`/`checked_mul`, which
   abort instead of wrapping. Both guard before computing: the addition
   checks `a > usize::MAX - b`, never a post-hoc test on a wrapped value.
