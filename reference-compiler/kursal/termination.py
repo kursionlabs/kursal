@@ -126,6 +126,11 @@ def check_mono_termination(program: Program, files: Optional[Callable[[ModuleId]
     its caller every instance. Indirect calls require no edge: their code was already requested at a
     statically named `fn` site.
     Lifted closures and foreach mappers are ordinary functions in this graph.
+    A body over no type parameters (brands aside) stands outside it: it has one specialization, every
+    request it makes is at closed types, so a cycle through it restarts from closed types each time, and
+    the components it would join stay a DAG with it as one more source. Then whether another package's
+    instance with no parameters calls back into a library does not decide whether the library's
+    generic code passes.
     `files` names the file of a module, when the program was lowered from source: an error then names the
     file of the body that requests the specialization.
     """
@@ -134,6 +139,7 @@ def check_mono_termination(program: Program, files: Optional[Callable[[ModuleId]
     bodies.extend(((inst.trait, fun.name, str(n)), fun, inst.params + fun.params, fun.module or inst.module)
                   for instances in program.instances.values() for n, inst in enumerate(instances) for fun in inst.methods)
     graph: dict[Key, set[Key]] = {key: set() for key, _, _, _ in bodies}
+    closed = {key for key, _, params, _ in bodies if all(p.kind == BRAND for p in params)}
     sites: list[tuple[Key, Key, tuple[Param, ...], Optional[ModuleId], Instr]] = []
     for key, fun, params, module in bodies:
         for block in fun.blocks:
@@ -150,7 +156,7 @@ def check_mono_termination(program: Program, files: Optional[Callable[[ModuleId]
                 else:
                     continue
                 for target in targets:
-                    if target in graph:
+                    if target in graph and key not in closed and target not in closed:
                         graph[key].add(target)
                         sites.append((key, target, params, module, instr))
     scc = components(graph)

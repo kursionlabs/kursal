@@ -26,16 +26,16 @@ from __future__ import annotations
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import replace
 import re
-from typing import Optional
+from typing import NoReturn, Optional
 
 from .core import (ATOMIC_OPS, BIT_COUNTS, FLOAT_OPS, FLOATS, INTEGERS, POINTER_SIZED, UNIT, WIDTHS, Array, Brand, Obligation, Ownership, Enum, Exists, Fn,
                    Foreach, Jmp, Jnz, Named, Never, NonNull, Param, Prim, Ptr, Ret, Skolem, Struct, Switch,
                    Tuple, Unreachable, Type, Program, Fun, Const, Data, Instr, Edge, ModuleId, Terminator, overlap, root_of)
 from .check import Checker
 from .copies import propagate_copies
-from .sexpr import Form, KursError, List, Str
-from .types import ForeachRow, Types, equal, map_children, mapped_component, mapped_operand, show, subst, walk
-from .termination import check_mono_termination
+from .sexpr import Form, KursError, List, Position, Str, located
+from .types import ForeachRow, Surface, Types, equal, map_children, mapped_component, mapped_operand, show, subst, walk
+from .termination import check_mono_termination, source_node
 from .mangle import encode, mangle, path_segments, signature_key, type_key, unbranded
 from .plan import PURE, Adapter, Plan, instr_reads, is_place, term_edges, term_reads
 
@@ -240,6 +240,12 @@ class Backend:
         self.taken = Names(C_KEYWORDS | RUNTIME_NAMES | {"main", REPORT_ERROR, START} | {e.name for e in program.externs.values()})
         self.component_names: dict[tuple[str, str], str] = {}
         self.component_taken = Names()
+        # Where each specialization was first requested: the instruction's position and module, or none for
+        # one the backend starts from; and the instruction being written (`instr`). An error found only at a
+        # specialization's type arguments is reported at the call that chose them.
+        self.requested_at: dict[str, tuple[Optional[Position], Optional[ModuleId]]] = {}
+        self.at: tuple[Optional[Position], Optional[ModuleId]] = (None, None)
+        self.files: Optional[Callable[[ModuleId], object]] = None
         self.instance_params: dict[int, tuple[Param, ...]] = {}
         self.function_ids = {id(f): (path_segments(f.name), encode(("function", f.name)))
                              for f in program.funs.values()}
@@ -481,6 +487,7 @@ class Backend:
         path, function_id = self.function_ids[id(fun)]
         signature = signature_key(params, Fn(fun.ptypes, fun.ret, fun.unsafe, fun.places, fun.shared))
         symbol = made[keys] = self.function_name(path, encode((function_id, signature, *keys)))
+        self.requested_at[symbol] = self.at
         self.queue.append((fun, dict(sub), symbol))
         self.by_ref[symbol] = tuple(not name.startswith("&") and self.by_pointer(subst(ty, sub))
                                     for name, ty in fun.blocks[0].params)
@@ -571,6 +578,7 @@ class Backend:
     def emit_program(self, entry: Optional[str] = None, hosted: bool = False,
                      files: Optional[Callable[[ModuleId], object]] = None) -> str:
         check_mono_termination(self.program, files)
+        self.files = files
         externs = []
         for ext in self.program.externs.values():
             if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", ext.name) or ext.name in C_KEYWORDS:
@@ -696,6 +704,7 @@ class Backend:
 
     def emit_function(self, fun: Fun, sub: Mapping[str, Type], symbol: str) -> None:
         self.fun, self.sub, self.symbol = fun, sub, symbol
+        self.at = (None, None)
         self.substituted: dict[Type, Type] = {}   # each type at `sub` (`substitute_type`)
         if fun.inline is not None:
             self.inline[symbol] = fun.inline
@@ -980,9 +989,19 @@ class Backend:
             self.sized.add(out)
             for part in walk(out):
                 if self.types.closed(part) and self.types.layout(part) is None:
-                    raise KursError(f"backend: {show(part)} is too large: its size is not below 2^64 bytes, "
-                                    f"in a specialization of {self.fun.name}")
+                    self.too_large(part)
         return out
+
+    def too_large(self, part: Type) -> NoReturn:
+        """`part`, a type of the specialization being written, has no size below 2^64: reported at the call
+        that requested the specialization, as source writes the type, for a program lowered from source."""
+        pos, module = self.requested_at.get(self.symbol, (None, None))
+        if self.files is None:
+            raise KursError(f"backend: {show(part)} is too large: its size is not below 2^64 bytes, "
+                            f"in a specialization of {self.fun.name}")
+        error = KursError(f"{Surface((part,), {}).show(part)} is too large: its size is not below 2^64 bytes, in the "
+                          f"specialization of {source_node(self.program, (self.fun.name,))} this call requests", pos)
+        raise located(error, self.files(module), None) if module is not None and pos is not None else error
 
     def cname(self, label: str, name: str) -> str:
         key = (label, name)
@@ -1072,6 +1091,7 @@ class Backend:
     # -------------------------------------------------------- instructions --
 
     def instr(self, instr: Instr) -> None:
+        self.at = (instr.pos, self.fun.module)
         op, a = instr.op, instr.args
         # A pure instruction is written when the C reads one of its results: one that is live and not of a
         # zero-size type (so never `static_brand`, `fresh`, nor `pack` and `open` of a place).

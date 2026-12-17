@@ -262,7 +262,10 @@ exposed struct Site {
 // (`reaches`), so a call on a concrete type reaches its own instance alone, and one on a parameter
 // of its caller every instance. Indirect calls require no edge: their code was already requested
 // at a statically named `fn` site. Lifted closures and foreach mappers are
-// ordinary functions in this graph. `files` names the file of each module of a program lowered from
+// ordinary functions in this graph. A body over no type parameters (brands aside) stands outside it:
+// it has one specialization, every request it makes is at closed types, so a cycle through it
+// restarts from closed types each time, and the components it would join stay a DAG with it as one
+// more source. `files` names the file of each module of a program lowered from
 // source, and is empty for one read as KURS: an error names the file of the body that requests the
 // specialization.
 forall 'k.
@@ -312,6 +315,21 @@ fn check_mono_termination(&mut cx: Domain!['k], program: Program['k], files: Are
         graph.insert(&mut cx, keys.at(&cx, b), ArenaSet::new(&mut cx));
         b = b + 1usize;
     }
+    let closed: ArenaSet[ArenaVec[Str['k], 'k], 'k] = ArenaSet::new(&mut cx);
+    b = 0usize;
+    while b < keys.len(&cx) {
+        let params = scopes.at(&cx, b);
+        let mut open = false;
+        let mut p = 0usize;
+        while p < params.len(&cx) {
+            open = open || !C::same_kind(params.at(&cx, p).kind, Kind::Brand);
+            p = p + 1usize;
+        }
+        if !open {
+            let unit = closed.insert(&mut cx, keys.at(&cx, b));
+        }
+        b = b + 1usize;
+    }
     let sites: ArenaVec[Site['k], 'k] = ArenaVec::new(&mut cx);
     let mut c = 0usize;
     while c < keys.len(&cx) {
@@ -357,7 +375,7 @@ fn check_mono_termination(&mut cx: Domain!['k], program: Program['k], files: Are
                 let mut t = 0usize;
                 while t < targets.len(&cx) {
                     let target = targets.at(&cx, t);
-                    if graph.contains(&cx, target) {
+                    if graph.contains(&cx, target) && !closed.contains(&cx, key) && !closed.contains(&cx, target) {
                         graph.at(&cx, key).insert(&mut cx, target);
                         sites.push(&mut cx, Site.{ caller: key, callee: target, params, scope, instr, selected: selected.at(&cx, t), home: homes.at(&cx, c) });
                     }

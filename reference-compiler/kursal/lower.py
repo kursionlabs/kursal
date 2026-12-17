@@ -550,6 +550,12 @@ class FnLower[N: S.Fn | S.Closure | S.Foreach]:
         self.locals: list[tuple[str, C.Type]] = []
         self.open_brands: list[str] = []
         self.brand_map: dict[str, C.Type] = {}
+        # Brand parameters that stand for brands opened in a block of the source function: the code of a
+        # lent closure takes the brands open where it is lent (`lent_brands`), and a closure or foreach body
+        # lifted inside it has them too, which it may not mention, as a closure or foreach body made
+        # directly in that block may not (`excluded_brands`, `check_closed`).
+        self.lent_brands: frozenset[str] = frozenset()
+        self.excluded_brands: frozenset[str] = frozenset()
         self.unsafe_nodes: set[int] = set()
         self.lend_frames: list[list[str]] = []
         # The places a `match &` lends shared while its arms run, each with where that match is.
@@ -799,7 +805,7 @@ class FnLower[N: S.Fn | S.Closure | S.Foreach]:
                 continue
             if lent and not (self.copy(ty) and capture.binder_id not in closure.changed):
                 continue  # lent to the call, as a place
-            reads.append((place, capture.name))
+            reads.append((place, capture.spelled))
         return reads
 
     def operand_values[Item: S.Expr | Binding | str](self, items: Sequence[Item],
@@ -1034,8 +1040,11 @@ class FnLower[N: S.Fn | S.Closure | S.Foreach]:
         return tuple(C.Skolem(p.name) if p.kind == C.BRAND else C.Named(p.name) for p in self.sig.params)
 
     def check_closed(self, ty: C.Type, local_brands: Iterable[str] = ()) -> None:
-        """A lifted type may mention function parameters and brands opened inside that body."""
-        allowed = {p.name for p in self.sig.params if p.kind == C.BRAND} | {"static"} | set(local_brands)
+        """A lifted type may mention function parameters and brands opened inside that body, but not a brand
+        parameter that stands for a block-local brand of the source function, in a closure or foreach body
+        that may run after the block ends (`excluded_brands`)."""
+        allowed = ({p.name for p in self.sig.params if p.kind == C.BRAND} - self.excluded_brands) | {"static"} | \
+            set(local_brands)
         local = free_brands(ty) - allowed
         if local:
             fail(f"a closure or foreach body cannot mention the block-local brand {brand_name(min(local))}", self.pos)
@@ -2217,8 +2226,14 @@ class ClosureLower(Lifted[S.Closure]):
             sig = Sig(name, None, parent.sig.params, parent.sig.premises, ("env", *(n for _, n, _ in expr.params)),
                       tuple(code_ty.params), places, code_ty.ret, False, parent.sig.module, shared_params)
         super().__init__(lowering, sig, expr, name)
+        self.pos = expr.pos   # until its body sets one: its parameters' types are where it is written
+        self.excluded_brands = parent.excluded_brands
         if lent is not None:
             self.brand_map = dict(parent.brand_map)   # the brands in scope where it is lent
+            self.lent_brands = parent.lent_brands | frozenset(parent.open_brands)
+        else:
+            self.lent_brands = parent.lent_brands
+            self.excluded_brands = parent.excluded_brands | parent.lent_brands
         self.env_ty = env_ty
         self.lent = lent
         self.chain = parent.chain
@@ -2232,8 +2247,8 @@ class ClosureLower(Lifted[S.Closure]):
             s_names: list[str] = []
             m_names: list[str] = []
             for capture, (kind, ns, nm) in zip(e.captures, layout):
-                s_names.extend(f"&{capture.name}#s{len(s_names) + i}" for i in range(ns))
-                m_names.extend(f"&{capture.name}#m{len(m_names) + i}" for i in range(nm))
+                s_names.extend(f"&{capture.local}#s{len(s_names) + i}" for i in range(ns))
+                m_names.extend(f"&{capture.local}#m{len(m_names) + i}" for i in range(nm))
             places = list(zip(s_names, shared)) + list(zip(m_names, mutable))
             self.start_entry([("%env", env_ty), *places])
             self.parameters(e.param_ids, offset=1 + k)
@@ -2246,13 +2261,13 @@ class ClosureLower(Lifted[S.Closure]):
                 bid: BindingId = capture.binder_id if not capture.path else f"{capture.binder_id}p{n}"
                 if kind == "value":
                     value, ty = next(values)
-                    self.declare(bid, capture.name, ty, value)
+                    self.declare(bid, capture.local, ty, value)
                 elif kind == "shared":
                     path, ty = next(s)
-                    self.bindings[bid] = Binding(capture.name, ty, path)
+                    self.bindings[bid] = Binding(capture.local, ty, path)
                 elif kind == "mutable":
                     path, ty = next(m)
-                    self.bindings[bid] = Binding(capture.name, ty, path)
+                    self.bindings[bid] = Binding(capture.local, ty, path)
                 if capture.path and kind != "lent":
                     self.parts.setdefault(capture.binder_id, []).append((capture.path, self.bindings.pop(bid)))
                 elif kind == "lent":
@@ -2339,6 +2354,9 @@ class MapperLower(Lifted[S.Foreach]):
         sig = Sig(name, None, (C.Param(ty.binder, C.ANY), *parent.sig.params), parent.sig.premises,
                   (expr.name, *(c.name for c in expr.captures)), (item, *captured), frozenset(), ty.body, False, parent.sig.module)
         super().__init__(lowering, sig, expr, name)
+        self.pos = expr.pos   # until its body sets one: its parameters' types are where it is written
+        self.lent_brands = parent.lent_brands
+        self.excluded_brands = parent.excluded_brands | parent.lent_brands
         self.chain = parent.chain
 
     def run(self) -> C.Fun:

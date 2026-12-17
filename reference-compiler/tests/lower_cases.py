@@ -10,6 +10,23 @@ TOKEN = "exposed struct Token! { n: u32 }\nfn take(t: Token!) -> u32 { let mut {
 OPTION = "forall T. exposed enum Option { Some(T), None }\n"
 BOX = "exposed struct Box! { t: Token!, n: u32 }\n"
 
+# Captures at field paths: counters in a pair, and linear tokens in a pair.
+PARTS = ("exposed struct Counter { n: u32 }\n"
+         "exposed struct Pair { left: Counter, right: Counter }\n"
+         "fn with(&mut c: Counter, &mut f: closure(u32) -> ()) { c.n = c.n + 1u32; f(1u32); }\n"
+         "forall R. fn runm(&mut f: closure() -> R) -> R { f() }\n"
+         "fn pair() -> Pair { Pair.{ left: Counter.{ n: 3u32 }, right: Counter.{ n: 4u32 } } }\n"
+         "exposed struct Tok! { id: u32 }\nexposed struct Two! { a: Tok!, b: Tok! }\n"
+         "fn mk() -> Two! { Two!.{ a: Tok!.{ id: 1u32 }, b: Tok!.{ id: 2u32 } } }\n"
+         "fn bump(&mut x: Tok!, &mut f: closure() -> ()) { x.id = x.id + 1u32; f(); }\n"
+         "fn rd(&mut t: Two!, &f: closure() -> u32) -> u32 { f() }\n"
+         "fn two(&mut f: closure() -> (), &g: closure() -> u32) -> u32 { f(); g() }\n"
+         "fn kill(t: Two!) -> u32 { let { a, b } = t; let { id: x } = a; let { id: y } = b; x + y }\n")
+
+# A brand opened in a block, and closures lent and given by value.
+BRANDED = ("use std::arena::Domain!;\nuse std::atomic::{AtomicRef, RELAXED};\nuse std::hash::Seed;\n"
+           "forall R. fn run(&f: closure() -> R) -> R { f() }\nforall R. fn take(f: closure() -> R) -> R { f() }\n")
+
 LOWER_ERRORS: tuple[tuple[str | dict[str, str], str], ...] = (
     # `as` converts between numbers; any other cast is unsafe.
     ("fn f() -> u8 { true as u8 }\n", "1:16: a safe `as` converts only between number types and from a NonNull to its pointer; "
@@ -53,7 +70,7 @@ LOWER_ERRORS: tuple[tuple[str | dict[str, str], str], ...] = (
     # captures its body only reads lent. A call that lends the same place is rejected, as a plain read is.
     ("exposed struct C { n: u32 }\nfn tick(&mut c: C) -> u32 { c.n = c.n + 1u32; c.n }\nfn then(&mut c: C, &f: closure() -> u32) -> u32 { tick(&mut c); f() }\n"
      "fn g() -> u32 { let mut c = C.{ n: 0u32 }; then(&mut c, &|| c.n) }\n",
-     "4:44: c is captured by value, read when the closure is made, while the same call lends it; bind the value before the call"),
+     "4:44: c.n is captured by value, read when the closure is made, while the same call lends it; bind the value before the call"),
     ("exposed struct C { n: u32 }\nfn tick(&mut c: C) -> u32 { c.n = c.n + 1u32; c.n }\nfn then(&mut c: C, f: closure() -> u32) -> u32 { tick(&mut c); f() }\n"
      "fn g() -> u32 { let mut c = C.{ n: 0u32 }; then(&mut c, || c.n) }\n",
      "4:44: c is captured by value, read when the closure is made"),
@@ -62,7 +79,7 @@ LOWER_ERRORS: tuple[tuple[str | dict[str, str], str], ...] = (
      "2:35: x is captured by value, read when the closure is made"),
     ("exposed struct C { n: u32 }\nfn tick(&mut c: C) -> u32 { c.n = c.n + 1u32; c.n }\nfn look(&c: C, &f: closure() -> u32) -> u32 { c.n + f() }\n"
      "fn g() -> u32 { let c = C.{ n: 0u32 }; look(&c, &|| c.n) }\n",
-     "4:40: c is captured by value, read when the closure is made"),
+     "4:40: c.n is captured by value, read when the closure is made"),
     # A message names a lent closure's places by what they capture.
     ("exposed struct T! { n: u32 }\nfn each(&mut f: closure(u32) -> ()) { f(1u32); }\n"
      "fn g() -> u32 { let mut t = T!.{ n: 1u32 }; let mut s = 0u32; each(&mut |i| { let { n } = t; s = s + n; }); "
@@ -231,4 +248,21 @@ LOWER_ERRORS: tuple[tuple[str | dict[str, str], str], ...] = (
      "frontend limitation: locally branded value 'o' requires"),
     ("forall 'k. fn two(&mut a: (core::cap::Brand['k], u32), &mut b: core::cap::Brand['k]) -> u32 { 0u32 }\n"
      "fn f() -> u32 { let exists 'a. w = core::cap::fresh(); let mut p = (w, 1u32); two(&mut p, &mut p.0) }\n", "overlap"),
+    # a part a lent closure captures is named by its whole field path
+    (PARTS + "fn f() -> u32 { let mut t = mk(); bump(&mut t.a, &mut || { let x = t.b; let { id } = x; }); kill(t) }\n",
+     "lent value 't.b' must be restored before return"),
+    (PARTS + "fn f() -> u32 { let mut p = pair(); runm(&mut || { p.right.n = 9u32; with(&mut p.right, &mut |i| { p.right.n = i; }); }); p.right.n }\n",
+     "'p.right.n' overlaps another place the same call lends"),
+    (PARTS + "fn f() -> u32 { let mut p = pair(); two(&mut || { p.left.n = p.left.n + 1u32; }, &|| p.left.n) }\n",
+     "p.left.n is captured by value, read when the closure is made"),
+    (PARTS + "fn f() -> u32 { let mut t = mk(); let v = rd(&mut t, &|| t.b.id); kill(t) + v }\n",
+     "t.b.id is captured by value, read when the closure is made"),
+    # a closure or foreach body inside a lent closure may not mention a brand opened in the block either
+    (BRANDED + "fn f() -> u32 { let mut exists 'k. cx = Domain!::new(Seed::new(1u64, 2u64)); let n = AtomicRef::new(&mut cx, 5u32); "
+     "let m = run(&|| take(|| -> AtomicRef[u32, 'k] { n })); let v = m.load(&cx, RELAXED); Dispose::dispose(cx); v }\n",
+     "a closure or foreach body cannot mention the block-local brand 'k"),
+    (BRANDED + "fn f() -> u32 { let mut exists 'k. cx = Domain!::new(Seed::new(1u64, 2u64)); let n = AtomicRef::new(&mut cx, 5u32); "
+     "let s = run(&|| { let (u, v) = foreach item of (1u32, 2u32) { let m: AtomicRef[u32, 'k] = n; item }; u + v }); "
+     "Dispose::dispose(cx); s }\n",
+     "a closure or foreach body cannot mention the block-local brand 'k"),
 )

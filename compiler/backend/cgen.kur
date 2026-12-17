@@ -28,8 +28,8 @@ use package::backend::plan::{Adapter, Plan, is_member, is_place, is_pure, term_e
 use package::backend::mangle::{decode_segment, encode, mangle, path_segments, signature_key, type_key, unbranded};
 use package::kurs::sexpr::Form;
 use package::syntax::ast::{Pos, no_pos};
-use package::types::termination::check_mono_termination;
-use package::types::ops::{Fresh, Row, Types, alpha_hashes, equal, kurs_error, map_children, mapped_component, mapped_operand, show, subst, walk};
+use package::types::termination::{check_mono_termination, source_node};
+use package::types::ops::{Fresh, Row, Types, alpha_hashes, equal, kurs_error, kurs_error_in, map_children, mapped_component, mapped_operand, show, subst, surface, walk};
 use std::option::Option;
 use std::time::Instant;
 use std::parse::parse_all;
@@ -622,6 +622,13 @@ exposed struct Backend {
     component_taken: Pool['k],
     instance_params: ArenaMap[FunKey['k], ArenaVec[Param['k], 'k], 'k],
     function_ids: ArenaMap[FunKey['k], (ArenaVec[Str['k], 'k], Str['k]), 'k],
+    // Where each specialization was first requested: the instruction's position and module, or none for
+    // one the backend starts from; and the instruction being written (`instr`). An error found only at
+    // a specialization's type arguments is reported at the call that chose them.
+    requested_at: ArenaMap[Str['k], (Pos, Option[ModuleId['k]]), 'k],
+    at: Ref[(Pos, Option[ModuleId['k]]), 'k],
+    // each module's file, for a program lowered from source
+    files: Ref[ArenaMap[ModuleId['k], Str['k], 'k], 'k],
     // the function being emitted
     fun: Ref[Option[Fun['k]], 'k],
     sub: Ref[ArenaMap[Str['k], Type['k], 'k], 'k],
@@ -785,6 +792,9 @@ impl Backend['k] {
             component_taken: Pool::new(&mut cx, ArenaSet::new(&mut cx)),
             instance_params,
             function_ids,
+            requested_at: ArenaMap::new(&mut cx),
+            at: ref_in(&mut cx, (no_pos(), Option::None)),
+            files: ref_in(&mut cx, ArenaMap::new(&mut cx)),
             fun: ref_in(&mut cx, Option::None),
             sub: ref_in(&mut cx, ArenaMap::new(&mut cx)),
             substituted: ref_in(&mut cx, ArenaMap::new(&mut cx)),
@@ -1322,6 +1332,7 @@ impl Backend['k] {
         earlier.push(&mut cx, (args, symbol));
         self.symbol_index.insert(&mut cx, (key, args), symbol);
         self.queue.push(&mut cx, (key, fun, sub.clone(&mut cx), symbol));
+        let unit = self.requested_at.insert(&mut cx, symbol, self.at.copy(&cx));
         let refs: ArenaVec[bool, 'k] = ArenaVec::new(&mut cx);
         let entry = fun.blocks.at(&cx, 0usize);
         let mut r = 0usize;
@@ -1714,6 +1725,7 @@ impl Backend['k] {
     fn emit_program(self, &mut cx: Domain!['k], entry: Option[Str['k]], hosted: bool, times: bool, files: ArenaMap[ModuleId['k], Str['k], 'k]) -> CText!['k] {
         let mut started = Instant::now();
         check_mono_termination(&mut cx, self.program, files);
+        self.files.set(&mut cx, files);
         let keywords = c_keywords(&mut cx);
         let runtime = runtime_names(&mut cx);
         let externs: ArenaVec[Str['k], 'k] = ArenaVec::new(&mut cx);
@@ -2061,6 +2073,7 @@ impl Backend['k] {
         self.fun.set(&mut cx, Option::Some.(fun));
         self.sub.set(&mut cx, sub);
         self.symbol.set(&mut cx, symbol);
+        self.at.set(&mut cx, (no_pos(), Option::None));
         let marked = match fun.inline {
             Free => false,
             Never => self.noinline.insert(&mut cx, symbol),
@@ -2871,12 +2884,7 @@ impl Backend['k] {
         while i < parts.len(&cx) {
             let part = parts.at(&cx, i);
             if self.types.oversized(&mut cx, part) {
-                let owner = match self.fun.copy(&cx) {
-                    Some(fun) => fun.name,
-                    None => Str::from_static(&cx, ""),
-                };
-                fail_text(Buffer!::new().put("backend: ").write(&cx, show(&mut cx, part))
-                    .put(" is too large: its size is not below 2^64 bytes, in a specialization of ").write(&cx, owner));
+                self.too_large(&mut cx, part);
             }
             i = i + 1usize;
         }
@@ -3101,7 +3109,35 @@ impl Backend['k] {
 
     // ------------------------------------------------------------- instructions --
 
+    // `part`, a type of the specialization being written, has no size below 2^64: reported at the call
+    // that requested the specialization, as source writes the type, for a program lowered from source.
+    fn too_large(self, &mut cx: Domain!['k], part: Type['k]) -> ! {
+        let owner = match self.fun.copy(&cx) {
+            Some(fun) => fun.name,
+            None => Str::from_static(&cx, ""),
+        };
+        let files = self.files.copy(&cx);
+        if files.is_empty(&cx) {
+            fail_text(Buffer!::new().put("backend: ").write(&cx, show(&mut cx, part))
+                .put(" is too large: its size is not below 2^64 bytes, in a specialization of ").write(&cx, owner));
+        }
+        let (pos, home) = self.requested_at.get_or(&cx, self.symbol.copy(&cx), (no_pos(), Option::None));
+        let file = match home {
+            Some(m) => files.get_or(&cx, m, Str::from_static(&cx, "")),
+            None => Str::from_static(&cx, ""),
+        };
+        let spelled = surface(&mut cx, ArenaVec::one(&mut cx, part), ArenaVec::new(&mut cx), ArenaMap::new(&mut cx)).show(&mut cx, part);
+        let name = source_node(&mut cx, self.program, ArenaVec::one(&mut cx, owner));
+        kurs_error_in(&cx, Buffer!::new().write(&cx, spelled).put(" is too large: its size is not below 2^64 bytes, in the specialization of ")
+            .write(&cx, name).put(" this call requests"), file, pos)
+    }
+
     fn instr(self, &mut cx: Domain!['k], &mut lines: Buffer!, instr: Instr['k]) {
+        let home = match self.fun.copy(&cx) {
+            Some(fun) => fun.home,
+            None => Option::None,
+        };
+        self.at.set(&mut cx, (instr.pos, home));
         let op = instr.op;
         let a = instr.args;
         // A pure instruction is written when the C reads one of its results: one that is live and not
