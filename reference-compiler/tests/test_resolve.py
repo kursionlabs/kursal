@@ -175,6 +175,16 @@ class GraphTests(unittest.TestCase):
                             f"{(LIBRARIES / name).resolve()}") + "$"):
                         resolve(path)
 
+    def test_a_single_file_resolves_through_any_spelling_of_the_library(self):
+        # A single file's `std` is known by its resolved directory, as a manifest's dependencies are, so
+        # a library path through `..` or a link is still the toolchain's.
+        root = tree({"three.kur": "fn main() -> i32 { 3i32 }\n", "sub/.keep": ""})
+        (root / "link").symlink_to(LIBRARIES)
+        for library in (root / "link", root / "sub" / ".." / "link"):
+            with self.subTest(library=library), mock.patch("kursal.resolve.LIB", library):
+                packages = resolve(root / "three.kur").packages
+                self.assertEqual(packages[packages[0].deps["std"]].root, (LIBRARIES / "std").resolve())
+
     def test_modules_follow_paths(self):
         root = tree({"p/kur.toml": manifest("p"), "p/lib.kur": "", "p/a.kur": "", "p/b/lib.kur": "", "p/b/c.kur": ""})
         r = resolve(root / "p")

@@ -236,7 +236,8 @@ def load(path: str | Path) -> list[Package]:
     if path.suffix == ".kur":
         items = S.parse(read_source(path), str(path))
         main = any(isinstance(i, S.Fn) and i.name == "main" for i in items)
-        std = {"std": LIB / "std"} if _exists(LIB / "std" / "kur.toml") else {}
+        # Resolved, as a manifest's dependency paths are: a package is known by its directory.
+        std = {"std": (LIB / "std").resolve()} if _exists(LIB / "std" / "kur.toml") else {}
         add(path, path.stem, path.parent, std, ("main",) if main else None)
         packages[0].files[ModuleId(0)] = path
     else:
