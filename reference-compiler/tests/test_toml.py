@@ -118,18 +118,21 @@ fn main() -> i32 {
     let read = stdin().read_to_end();
     let input = match read {
         Result::Ok(b) => b,
-        Result::Err(e) => Buffer!::new(),
+        Result::Err(e) => {
+            e.dispose();
+            Buffer!::new()
+        },
     };
     let src = input.save(&mut cx);
     let status = match parse(&mut cx, src) {
         Result::Ok(root) => {
-            stdout().put(table(&mut cx, Buffer!::new(), root)).dispose();
+            stdout().put(table(&mut cx, Buffer!::new(), root)).dispose().ignore();
             0
         },
         Result::Err(e) => {
             let (line, column) = line_column(&cx, src, e.offset);
             stdout().put(Buffer!::new().put(e.offset).put(" ").put(line).put(" ")
-                .put(column).put(" ").put(e.message)).dispose();
+                .put(column).put(" ").put(e.message)).dispose().ignore();
             1
         },
     };

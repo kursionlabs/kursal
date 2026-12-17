@@ -3,7 +3,7 @@
 The `libc` package is the bottom of the hosted library: the C runtime in
 this directory, and the Kursal declarations of it. It depends on `core`
 alone. `std` depends on it and wraps it in safe types (`Buffer!`,
-`std::io::Error`, `File!`, `Command!`, `std::thread::spawn`); `std` does not
+`std::io::Error!`, `File!`, `Command!`, `std::thread::spawn`); `std` does not
 re-export it, so a program that wants a raw binding depends on `libc`
 itself and writes `unsafe` at each call. Everything targets POSIX hosts, not
 freestanding kernels.
@@ -166,7 +166,7 @@ not the one `kursal build` writes (`kursal c --entry`, linked with the
 runtime) calls `kur_libc_process_start` before any Kursal code.
 
 `kur_libc_process_report_error` is called by no Kursal code either: the C
-`main` the compiler writes for an entry returning `Result[(), std::io::Error]`
+`main` the compiler writes for an entry returning `Result[(), std::io::Error!]`
 calls it with an `Err`'s errno, and it writes `error: DESCRIPTION (error
 ERRNO)` to stderr, the description `strerror`'s.
 

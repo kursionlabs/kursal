@@ -50,7 +50,7 @@ uv run python tools/build.py ../examples/wc /tmp/wc --kurs /tmp/wc.kurs   # also
 /tmp/kursal kurs /tmp/wc.kurs                                   # read KURS and write it back
 /tmp/kursal check /tmp/wc.kurs                                  # check it: silent when it is sound
 /tmp/kursal c /tmp/wc.kurs --entry example_wc::main             # its C, as `python -m kursal --emit-c`
-/tmp/kursal c /tmp/wc.kurs --type-header /tmp/wc.h --header-type std::io::Error --header-const core::num::u8::MAX   # and a type header
+/tmp/kursal c /tmp/wc.kurs --type-header /tmp/wc.h --header-type std::io::Error! --header-const core::num::u8::MAX   # and a type header
 /tmp/kursal readable /tmp/wc.kurs                               # readable KURS
 /tmp/kursal lower ../examples/wc                                 # the package lowered to KURS
 /tmp/kursal build ../examples/wc -o /tmp/wc2 --times             # the whole pipeline, as tools/build.py
@@ -282,7 +282,7 @@ The compiler calls the standard library for everything it asks of the operating 
 it paths as text in the arena, which it reads in place:
 
 - **Arguments.** `main` is `fn main(args: std::process::Args) -> i32`, one of the entry shapes the
-  backend accepts (`fn main()`, `fn main() -> i32` and `fn main() -> Result[(), std::io::Error]`,
+  backend accepts (`fn main()`, `fn main() -> i32` and `fn main() -> Result[(), std::io::Error!]`,
   each with or without `args`); the C `main` the backend writes for it fills `Args` from `argv` and
   `argc` and ends with the result as the exit status (see the reference compiler's README,
   "Packages"). `front_end` views each argument as text of the arena (`Str::from_static`), copying nothing.

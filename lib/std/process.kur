@@ -17,7 +17,7 @@ use core::cap::Read;
 use core::str::Str;
 use libc::process::{kur_libc_process_spawn, kur_libc_process_wait, kur_libc_process_kill, kur_libc_process_signal,
     kur_libc_process_poll, kur_libc_process_cpus, kur_libc_process_hash_seed, kur_libc_process_exit};
-use std::io::{Error, File!, c_string, read_into};
+use std::io::{Error!, File!, c_string, read_into};
 
 /// The arguments the process was started with, the program's name first, as
 /// C's `main` received them. A program's entry function may take one,
@@ -93,9 +93,7 @@ exposed enum Stdio! {
 instance Dispose[Stdio! -> ()] {
     fn dispose(stdio: Stdio!) -> () {
         match stdio {
-            File(f) => {
-                let closed = f.dispose();
-            },
+            File(f) => f.dispose().ignore(),
             Inherit => (),
             Null => (),
             Pipe => (),
@@ -253,7 +251,7 @@ impl Command! {
 
     /// Runs the program and waits for it: `spawn`, then `Child!::wait`,
     /// with their errors.
-    fn run(self) -> Result[Exit, Error] {
+    fn run(self) -> Result[Exit, Error!] {
         match self.spawn() {
             Ok(child) => child.wait(),
             Err(e) => Result::Err.(e),
@@ -265,7 +263,7 @@ impl Command! {
     /// `Child!::wait_with_output` of the child `spawn` starts with both
     /// streams piped; its standard input is as set (this process's own,
     /// unless `stdin` says otherwise).
-    fn output(self) -> Result[Captured!, Error] {
+    fn output(self) -> Result[Captured!, Error!] {
         match self.stdout(Stdio!::Pipe).stderr(Stdio!::Pipe).spawn() {
             Ok(child) => child.wait_with_output(),
             Err(e) => Result::Err.(e),
@@ -278,7 +276,7 @@ impl Command! {
     /// EINVAL when the program, an argument or an environment change holds
     /// a NUL or a name is not one; and the errno of a pipe or of opening
     /// `/dev/null`. The files given as streams are closed either way.
-    fn spawn(self) -> Result[Child!, Error] {
+    fn spawn(self) -> Result[Child!, Error!] {
         let mut { line, count, env, env_ops, env_clear, env_nul, dir, stdin, stdout, stderr } = self;
         let streams = unsafe alloca[(i32, i32, i32)]();
         unsafe *streams = (&mut stdin.code(), &mut stdout.code(), &mut stderr.code());
@@ -314,7 +312,7 @@ impl Command! {
         stdout.dispose();
         stderr.dispose();
         if pid < 0i64 {
-            Result::Err.(Error.{ errno: (0i64 - pid) as i32 })
+            Result::Err.(Error!.{ errno: (0i64 - pid) as i32 })
         } else {
             // process.c hands back the parent's end of each pipe it made, a
             // descriptor of its own, and -1 for the other streams.
@@ -389,7 +387,7 @@ impl Child! {
     /// has to be waited for (`wait`), which reports `Exit::Signal` with
     /// SIGKILL's number unless it ended first. The error is what `kill(2)`
     /// reports.
-    fn kill(&mut self) -> Result[(), Error] {
+    fn kill(&mut self) -> Result[(), Error!] {
         let pid = &self.id();
         status_of(unsafe kur_libc_process_kill(pid))
     }
@@ -397,7 +395,7 @@ impl Child! {
     /// Sends the child the signal numbered `signal` (`kill(2)`), such as 15,
     /// SIGTERM, which asks it to end. The error is what `kill(2)` reports:
     /// EINVAL for a number that is no signal.
-    fn signal(&mut self, signal: i32) -> Result[(), Error] {
+    fn signal(&mut self, signal: i32) -> Result[(), Error!] {
         let pid = &self.id();
         status_of(unsafe kur_libc_process_signal(pid, signal))
     }
@@ -406,7 +404,7 @@ impl Child! {
     /// The ends of its pipes this child still holds are closed first, its
     /// standard input's among them, so a child reading it sees its end.
     /// The error is what `waitpid` reports.
-    fn wait(self) -> Result[Exit, Error] {
+    fn wait(self) -> Result[Exit, Error!] {
         let { pid, stdin, stdout, stderr } = self;
         close_end(stdin);
         close_end(stdout);
@@ -417,7 +415,7 @@ impl Child! {
     /// Whether the child has ended, without waiting: the child back while
     /// it runs, else how it ended, with the ends of its pipes it held
     /// closed. The error is what `waitpid` reports.
-    fn try_wait(self) -> Result[Polled!, Error] {
+    fn try_wait(self) -> Result[Polled!, Error!] {
         let { pid, stdin, stdout, stderr } = self;
         let result = unsafe kur_libc_process_wait(pid, 0u8);
         if result == 512i64 {
@@ -439,7 +437,7 @@ impl Child! {
     /// or whose end was taken, gives an empty buffer. Standard input's end,
     /// when this child holds it, is closed first. A read error is returned
     /// after the child has been waited for.
-    fn wait_with_output(self) -> Result[Captured!, Error] {
+    fn wait_with_output(self) -> Result[Captured!, Error!] {
         let { pid, stdin, stdout, stderr } = self;
         close_end(stdin);
         let mut out = Buffer!::new();
@@ -450,6 +448,7 @@ impl Child! {
             Err(e) => {
                 out.dispose();
                 err.dispose();
+                exit.ignore();
                 Result::Err.(e)
             },
             Ok(nothing) => match exit {
@@ -467,10 +466,10 @@ impl Child! {
 /// Reads `a` into `into_a` and `b` into `into_b` until both end, a read
 /// from whichever can be read without waiting at a time; both are closed.
 /// The first read error is returned once both are closed.
-fn read_both(a: Option[File!], b: Option[File!], &mut into_a: Buffer!, &mut into_b: Buffer!) -> Result[(), Error] {
+fn read_both(a: Option[File!], b: Option[File!], &mut into_a: Buffer!, &mut into_b: Buffer!) -> Result[(), Error!] {
     let mut a = a;
     let mut b = b;
-    let mut failed: Option[Error] = Option::None;
+    let mut failed: Option[Error!] = Option::None;
     let mut reading = true;
     while reading {
         let fa = descriptor_of(&mut a);
@@ -482,7 +481,7 @@ fn read_both(a: Option[File!], b: Option[File!], &mut into_a: Buffer!, &mut into
             unsafe kur_libc_process_poll(fa, fb)
         };
         if ready < 0i32 {
-            failed = Option::Some.(Error.{ errno: 0i32 - ready });
+            keep_first(&mut failed, Error!.{ errno: 0i32 - ready });
             close_end(a);
             close_end(b);
             a = Option::None;
@@ -508,7 +507,7 @@ fn read_both(a: Option[File!], b: Option[File!], &mut into_a: Buffer!, &mut into
 /// One read from `end` into `into`: `end` back while it has more, else
 /// closed, at its end or at an error, which goes to `failed` unless one is
 /// there already.
-fn read_some(end: Option[File!], &mut into: Buffer!, &mut failed: Option[Error]) -> Option[File!] {
+fn read_some(end: Option[File!], &mut into: Buffer!, &mut failed: Option[Error!]) -> Option[File!] {
     match end {
         None => Option::None,
         Some(f) => {
@@ -520,12 +519,24 @@ fn read_some(end: Option[File!], &mut into: Buffer!, &mut failed: Option[Error])
                 Ok(n) => if n > 0usize {
                     return Option::Some.(f);
                 },
-                Err(e) => if failed.is_none() {
-                    failed = Option::Some.(e);
-                },
+                Err(e) => keep_first(&mut failed, e),
             }
-            let closed = f.dispose();
+            f.dispose().ignore();
             Option::None
+        },
+    }
+}
+
+/// `e` in `failed` when it holds none yet; else `e` let go, the first
+/// failure being the one reported.
+fn keep_first(&mut failed: Option[Error!], e: Error!) {
+    match failed {
+        Some(first) => {
+            failed = Option::Some.(first);
+            e.dispose();
+        },
+        None => {
+            failed = Option::Some.(e);
         },
     }
 }
@@ -549,24 +560,22 @@ fn descriptor_of(&mut end: Option[File!]) -> i32 {
 /// Closes a pipe's end, when there is one.
 fn close_end(end: Option[File!]) {
     match end {
-        Some(f) => {
-            let closed = f.dispose();
-        },
+        Some(f) => f.dispose().ignore(),
         None => (),
     }
 }
 
 /// The error of a call that returns 0 or an errno. Used by `Child!`'s
 /// `kill` and `signal`; not meant for direct use.
-fn status_of(code: i32) -> Result[(), Error] {
-    if code == 0i32 { Result::Ok.(()) } else { Result::Err.(Error.{ errno: code }) }
+fn status_of(code: i32) -> Result[(), Error!] {
+    if code == 0i32 { Result::Ok.(()) } else { Result::Err.(Error!.{ errno: code }) }
 }
 
 /// How a child ended, from what the C runtime's wait returns for one that
 /// has. Used by `Child!`'s waits; not meant for direct use.
-fn exit_of(result: i64) -> Result[Exit, Error] {
+fn exit_of(result: i64) -> Result[Exit, Error!] {
     if result < 0i64 {
-        Result::Err.(Error.{ errno: (0i64 - result) as i32 })
+        Result::Err.(Error!.{ errno: (0i64 - result) as i32 })
     } else if result < 256i64 {
         Result::Ok.(Exit::Code.(result as i32))
     } else {

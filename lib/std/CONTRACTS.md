@@ -768,7 +768,7 @@ runs, so it breaks no invariant and is safe to call.
   counter would prove that `n` writes happened, not that these `n` slots
   were the ones written. The remaining callers have the kernel write the
   bytes through a raw pointer (`std::io::read_into`, behind every read of
-  an `Input!` and of a child's pipe, and `Error::message`, which the C
+  an `Input!` and of a child's pipe, and `Error!::message`, which the C
   library fills), where no per-slot operation exists to attach a witness to.
   Callers that only need a fully addressable scratch buffer use
   `Buffer!::new_zeroed`, which makes the claim true and carries no
@@ -852,10 +852,11 @@ that restricting a type costs nothing: it only sees the code it is run on.
 - **`alloc::arena::Domain!`.** An arena with its capability, and nothing
   else: building one needs both, and taking one apart gives back only what
   went in.
-- **`std::io::Error`.** An errno value, the one error type of `std::io`,
+- **`std::io::Error!`.** An errno value, the one error type of `std::io`,
   `std::fs`, `std::process` and `std::thread` (`libc` reports the errno
   itself, an `i32`). Any number is a valid one, so building one grants
-  nothing.
+  nothing. It is linear only so that no failure is dropped unseen:
+  disposing of one, or taking it apart, gives back nothing but the number.
 - **Values that hold only what their builder already had:**
   the iterators `core::slice::SliceIter!`,
   `alloc::collections::list::ListIter!`, `alloc::collections::vec::VecIter!`

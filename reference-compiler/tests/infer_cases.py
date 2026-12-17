@@ -521,8 +521,8 @@ INFER_ERRORS = (
      "fn main() -> i32 {\n    let h = H.{ f: rd };\n    0i32\n}\n",
      "4:20: type mismatch: fn(&_: u32) -> u32 and fn(&mut _: u32) -> u32"),
     # A nominal type reads as its last path segment, or as its full path where another reads the same.
-    ("exposed struct Error { n: u32 }\nfn f(e: std::io::Error) -> Error { e }\n",
-     "2:34: type mismatch: std::io::Error and "),
+    ("exposed struct Error! { n: u32 }\nfn f(e: std::io::Error!) -> Error! { e }\n",
+     "2:36: type mismatch: std::io::Error! and "),
     ("fn g(v: (u32, *u8)) -> [u32; 3] { v }\n",
      "1:33: type mismatch: (u32, *u8) and [u32; 3]"),
     ("forall Self. trait P { fn p(x: Self) -> u32; }\nforall 'k. instance P[u32] { fn p(x: u32) -> u32 { x } }\n",

@@ -46,7 +46,7 @@ then `greet`, then `linear`, which declares a linear type of its own and consume
 | Example | What it shows |
 |---|---|
 | `hello` | the smallest program: `fn main()` printing a line with `std::io::print` |
-| `greet` | reading a line from stdin through an `Input!` (`std::io::stdin`) into an owned `Buffer!`, and formatting a reply with `f"..."`; `main` returns `Result[(), std::io::Error]`, so `?` ends it on an I/O error |
+| `greet` | reading a line from stdin through an `Input!` (`std::io::stdin`) into an owned `Buffer!`, and formatting a reply with `f"..."`; `main` returns `Result[(), std::io::Error!]`, so `?` ends it on an I/O error |
 | `linear` (library), with `bad/leaked_handle.kur`, `bad/double_use_handle.kur`, `bad/branch_inconsistent.kur`, `bad/while_consume_without_replacement.kur`, `bad/live_at_break.kur`, `bad/break_outside_loop.kur` | a linear type, `struct Handle! { ... }`, the control flow that consumes it, and the programs that get it wrong |
 | `calc` | an integer calculator over stdin: parsing, and errors reported with their column |
 | `wc`, `wordfreq` | command-line tools: line, word and byte counts of files; word frequencies of stdin |

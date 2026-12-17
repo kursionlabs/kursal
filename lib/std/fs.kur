@@ -4,7 +4,7 @@
 //! its domain, a static literal under `&()`, a `Buffer!`'s bytes
 //! once opened), and copied with a NUL into a buffer freed when the call
 //! returns (`std::io::c_string`); a path holding a NUL is EINVAL. Every
-//! failure is a `std::io::Error` holding the errno. Nothing here prevents
+//! failure is a `std::io::Error!` holding the errno. Nothing here prevents
 //! another process from changing the file system between two calls.
 
 use package as std;
@@ -21,14 +21,14 @@ use core::cap::Read;
 use libc::fs::{kur_libc_fs_error, kur_libc_fs_release, kur_libc_fs_canonicalize, kur_libc_fs_stat, kur_libc_fs_remove,
     kur_libc_fs_rename, kur_libc_fs_mkdir, kur_libc_fs_open_directory, kur_libc_fs_next_entry, kur_libc_fs_entry_name,
     kur_libc_fs_entry_is_directory, kur_libc_fs_close_directory};
-use std::io::{Error, ErrorKind, File!, c_string};
+use std::io::{Error!, ErrorKind, File!, c_string};
 
 /// The error of a C function (`libc::fs`) that returns 0 or an errno.
-fn status(code: i32) -> Result[(), Error] {
+fn status(code: i32) -> Result[(), Error!] {
     if code == 0i32 {
         Result::Ok.(())
     } else {
-        Result::Err.(Error.{ errno: code })
+        Result::Err.(Error!.{ errno: code })
     }
 }
 
@@ -39,7 +39,7 @@ fn status(code: i32) -> Result[(), Error] {
 /// or else to close, is the error: a read error takes precedence, and a
 /// failed close discards what was read.
 forall C, 'p where Read[C -> 'p].
-fn read(&cx: C, path: Str['p]) -> Result[Buffer!, Error] {
+fn read(&cx: C, path: Str['p]) -> Result[Buffer!, Error!] {
     match File!::open_read(&cx, path) {
         Err(e) => Result::Err.(e),
         Ok(file) => file.input().read_to_end(),
@@ -48,7 +48,7 @@ fn read(&cx: C, path: Str['p]) -> Result[Buffer!, Error] {
 
 /// `read`'s bytes in the arena of `cx`, as text of it.
 forall 'k, C, R where Allocate[C -> 'k, R], Read[C -> 'k].
-fn read_to_arena(&mut cx: C, path: Str['k]) -> Result[Str['k], Error] {
+fn read_to_arena(&mut cx: C, path: Str['k]) -> Result[Str['k], Error!] {
     match read(&cx, path) {
         Err(e) => Result::Err.(e),
         Ok(contents) => Result::Ok.(contents.save(&mut cx)),
@@ -60,7 +60,7 @@ fn read_to_arena(&mut cx: C, path: Str['k]) -> Result[Str['k], Error] {
 /// write, or else to close, is the error: a write error takes precedence
 /// (`Output!::finish`).
 forall C, 'p where Read[C -> 'p].
-fn write(&cx: C, path: Str['p], contents: Buffer!) -> Result[(), Error] {
+fn write(&cx: C, path: Str['p], contents: Buffer!) -> Result[(), Error!] {
     match File!::create(&cx, path) {
         Err(e) => {
             contents.dispose();
@@ -87,7 +87,7 @@ exposed struct Metadata {
 
 /// What `stat(2)` says of `path`, following symbolic links.
 forall C, 'p where Read[C -> 'p].
-fn metadata(&cx: C, path: Str['p]) -> Result[Metadata, Error] {
+fn metadata(&cx: C, path: Str['p]) -> Result[Metadata, Error!] {
     let mut text = c_string(&cx, path);
     let p = unsafe &text.as_ptr();
     let size = unsafe alloca[u64]();
@@ -96,7 +96,7 @@ fn metadata(&cx: C, path: Str['p]) -> Result[Metadata, Error] {
     let kind = unsafe kur_libc_fs_stat(p, &text.len() - 1usize, size);
     text.dispose();
     if kind < 0i32 {
-        return Result::Err.(Error.{ errno: 0i32 - kind });
+        return Result::Err.(Error!.{ errno: 0i32 - kind });
     }
     let k = if kind == 1i32 { FileKind::File } else if kind == 2i32 { FileKind::Directory } else { FileKind::Other };
     Result::Ok.(Metadata.{ kind: k, size: unsafe *size })
@@ -107,12 +107,18 @@ fn metadata(&cx: C, path: Str['p]) -> Result[Metadata, Error] {
 /// something other than a directory; any other failure (EACCES, ELOOP,
 /// EIO, ...) says nothing about whether it does, and is the error.
 forall C, 'p where Read[C -> 'p].
-fn path_exists(&cx: C, path: Str['p]) -> Result[bool, Error] {
+fn path_exists(&cx: C, path: Str['p]) -> Result[bool, Error!] {
     match metadata(&cx, path) {
         Ok(found) => Result::Ok.(true),
-        Err(e) => match e.kind() {
-            NotFound => Result::Ok.(false),
-            NotADirectory => Result::Ok.(false),
+        Err(e) => match &e.kind() {
+            NotFound => {
+                e.dispose();
+                Result::Ok.(false)
+            },
+            NotADirectory => {
+                e.dispose();
+                Result::Ok.(false)
+            },
             _ => Result::Err.(e),
         },
     }
@@ -121,14 +127,14 @@ fn path_exists(&cx: C, path: Str['p]) -> Result[bool, Error] {
 /// The absolute path with no `.`, `..` or symbolic link that `path` names,
 /// which must exist (`realpath(3)`).
 forall C, 'p where Read[C -> 'p].
-fn canonicalize(&cx: C, path: Str['p]) -> Result[Buffer!, Error] {
+fn canonicalize(&cx: C, path: Str['p]) -> Result[Buffer!, Error!] {
     let mut text = c_string(&cx, path);
     let p = unsafe &text.as_ptr();
     let result = unsafe kur_libc_fs_canonicalize(p, &text.len() - 1usize);
     let error = unsafe kur_libc_fs_error();
     text.dispose();
     if unsafe (result as usize) == 0usize {
-        Result::Err.(Error.{ errno: error })
+        Result::Err.(Error!.{ errno: error })
     } else {
         // `result` is a NUL-terminated string `realpath` allocated; it is
         // copied, then released to C's allocator.
@@ -141,7 +147,7 @@ fn canonicalize(&cx: C, path: Str['p]) -> Result[Buffer!, Error] {
 
 /// Removes a file, or an empty directory (`remove(3)`).
 forall C, 'p where Read[C -> 'p].
-fn remove(&cx: C, path: Str['p]) -> Result[(), Error] {
+fn remove(&cx: C, path: Str['p]) -> Result[(), Error!] {
     let mut text = c_string(&cx, path);
     let p = unsafe &text.as_ptr();
     let code = unsafe kur_libc_fs_remove(p, &text.len() - 1usize);
@@ -152,7 +158,7 @@ fn remove(&cx: C, path: Str['p]) -> Result[(), Error] {
 /// Renames `from` to `to`, replacing what `to` named (`rename(2)`). The two
 /// paths may be different kinds of view, read under the one capability `cx`.
 forall C, 'p where Read[C -> 'p].
-fn rename(&cx: C, from: Str['p], to: Str['p]) -> Result[(), Error] {
+fn rename(&cx: C, from: Str['p], to: Str['p]) -> Result[(), Error!] {
     let mut a = c_string(&cx, from);
     let mut b = c_string(&cx, to);
     let pa = unsafe &a.as_ptr();
@@ -166,7 +172,7 @@ fn rename(&cx: C, from: Str['p], to: Str['p]) -> Result[(), Error] {
 /// Makes the directory `path`, with mode 0777 less the umask; its parent
 /// must exist.
 forall C, 'p where Read[C -> 'p].
-fn mkdir(&cx: C, path: Str['p]) -> Result[(), Error] {
+fn mkdir(&cx: C, path: Str['p]) -> Result[(), Error!] {
     let mut text = c_string(&cx, path);
     let p = unsafe &text.as_ptr();
     let code = unsafe kur_libc_fs_mkdir(p, &text.len() - 1usize);
@@ -193,8 +199,8 @@ struct Directory! {
 }
 
 /// Releases the handle, whatever `closedir` reports.
-instance Dispose[Directory! -> Result[(), Error]] {
-    fn dispose(dir: Directory!) -> Result[(), Error] {
+instance Dispose[Directory! -> Result[(), Error!]] {
+    fn dispose(dir: Directory!) -> Result[(), Error!] {
         let { handle } = dir;
         status(unsafe kur_libc_fs_close_directory(handle))
     }
@@ -202,14 +208,14 @@ instance Dispose[Directory! -> Result[(), Error]] {
 
 /// Opens the directory at `path` to list its entries.
 forall C, 'p where Read[C -> 'p].
-fn read_dir(&cx: C, path: Str['p]) -> Result[Directory!, Error] {
+fn read_dir(&cx: C, path: Str['p]) -> Result[Directory!, Error!] {
     let mut text = c_string(&cx, path);
     let p = unsafe &text.as_ptr();
     let handle = unsafe kur_libc_fs_open_directory(p, &text.len() - 1usize);
     let error = unsafe kur_libc_fs_error();
     text.dispose();
     if unsafe (handle as usize) == 0usize {
-        Result::Err.(Error.{ errno: error })
+        Result::Err.(Error!.{ errno: error })
     } else {
         Result::Ok.(Directory!.{ handle })
     }
@@ -225,14 +231,14 @@ unsafe fn is_dot(name: *u8) -> bool {
 impl Directory! {
     /// The next entry other than `.` and `..`, `Ok.(None)` at the end, in
     /// the order the system lists them.
-    fn next(&mut self) -> Result[Option[DirEntry!], Error] {
+    fn next(&mut self) -> Result[Option[DirEntry!], Error!] {
         let { handle } = self;
         while true {
             let raw = unsafe kur_libc_fs_next_entry(handle);
             if unsafe (raw as usize) == 0usize {
                 let errno = unsafe kur_libc_fs_error();
                 self = Directory!.{ handle };
-                return if errno == 0i32 { Result::Ok.(Option::None) } else { Result::Err.(Error.{ errno }) };
+                return if errno == 0i32 { Result::Ok.(Option::None) } else { Result::Err.(Error!.{ errno }) };
             }
             // `raw` is the entry just read, valid until the next read or
             // close of `handle`, and its name a NUL-terminated string

@@ -609,23 +609,23 @@ def reference_build(path: Path) -> dict[str, Optional[str]]:
     return in_deep_thread(make)
 
 
-ENTRY_IMPORTS = "use std::io::{Error, print};\nuse std::option::{Option, Result};\nuse std::process::Args;\n"
+ENTRY_IMPORTS = "use std::io::{Error!, print};\nuse std::option::{Option, Result};\nuse std::process::Args;\n"
 
 # An executable's entry functions: the six shapes it may have, then others it may not.
 ENTRIES = (
-    "fn main() { print(\"hello\"); }\n",
-    "fn main(args: Args) { print(\"hello\"); }\n",
+    "fn main() { print(\"hello\").ignore(); }\n",
+    "fn main(args: Args) { print(\"hello\").ignore(); }\n",
     "fn main() -> i32 { 3 }\n",
     "fn main(args: Args) -> i32 { args.len() as i32 }\n",
-    "fn main() -> Result[(), Error] { print(\"hello\") }\n",
-    "fn main(args: Args) -> Result[(), Error] { Result::Err.(Error.{ errno: args.len() as i32 }) }\n",
+    "fn main() -> Result[(), Error!] { print(\"hello\") }\n",
+    "fn main(args: Args) -> Result[(), Error!] { Result::Err.(Error!.{ errno: args.len() as i32 }) }\n",
     "fn main() -> i64 { 0 }\n",
     "fn main() -> u8 { 0 }\n",
     "fn main() -> bool { true }\n",
     "fn main() -> ! { std::process::exit(0) }\n",
     "fn main() -> Result[(), u32] { Result::Ok.(()) }\n",
-    "fn main() -> Result[i32, Error] { Result::Ok.(0) }\n",
-    "fn main() -> Option[Error] { Option::None }\n",
+    "fn main() -> Result[i32, Error!] { Result::Ok.(0) }\n",
+    "fn main() -> Option[Error!] { Option::None }\n",
     "fn main(code: i32) -> i32 { code }\n",
     "fn main(args: Args, more: Args) -> i32 { 0 }\n",
     "unsafe fn main() -> i32 { 0 }\n",

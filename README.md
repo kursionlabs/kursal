@@ -26,11 +26,13 @@ which then builds itself into `bin/kursal`. The program is
 [`examples/hello/lib.kur`](examples/hello/lib.kur):
 
 ```kursal
-// Prints "Hello, world!" to standard output with `std::io::print`.
-use std::io::print;
+// Prints "Hello, world!" to standard output with `std::io::print`. A failed write is the result of
+// `main`, which reports it on standard error and exits with status 1.
+use std::io::{Error!, print};
+use std::option::Result;
 
-fn main() {
-    print("Hello, world!\n");
+fn main() -> Result[(), Error!] {
+    print("Hello, world!\n")
 }
 ```
 
