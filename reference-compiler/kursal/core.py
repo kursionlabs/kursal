@@ -7,7 +7,7 @@ Types are frozen and compared structurally; language-level equality
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from collections.abc import Sequence, Set
+from collections.abc import Callable, Sequence, Set
 from typing import Literal, Optional
 from .sexpr import Form, Position
 
@@ -34,7 +34,20 @@ COPY: Kind = "copy"
 ANY: Kind = "any"
 
 
-class Type:
+_MADE: dict[object, object] = {}
+
+
+class Interned(type):
+    """Each type value made once: making one equal to one already made gives that one back (hash-consing).
+    A type's parts are made before it, so its parts are already shared, and the lookup compares parts by
+    identity: equal types are then the same value, and a deep type whose parts repeat costs its distinct
+    parts, not its paths, to make, hash, compare or walk."""
+    def __call__(cls, *args: object, **kwargs: object) -> object:
+        value: object = super().__call__(*args, **kwargs)
+        return _MADE.setdefault(value, value)
+
+
+class Type(metaclass=Interned):
     pass
 
 
@@ -141,7 +154,7 @@ def method_renaming(method: Method, own: Sequence[Param]) -> Optional[dict[str, 
 
 
 @dataclass(frozen=True)
-class Premise:
+class Premise(metaclass=Interned):
     trait: str
     args: tuple[Type, ...]
 
@@ -161,6 +174,26 @@ class Fn(Type):
     unsafe: bool = False
     places: frozenset[int] = frozenset()  # indices of place parameters
     shared: frozenset[int] = frozenset()  # the place parameters lent shared (read only); the rest are exclusive
+
+
+def _remember_hash(cls: type) -> None:
+    """Give `cls` a hash computed once per value. A type shares its parts (`P[x, x]` holds one `x`), so
+    the parts of a deep type are far fewer than its leaves: hashing it again at each lookup would walk
+    every path through it, and with the hash kept each part is hashed once."""
+    compute: Callable[[object], int] = getattr(cls, "__hash__")
+
+    def __hash__(self: object) -> int:
+        known: Optional[int] = getattr(self, "_hash", None)
+        if known is None:
+            known = compute(self)
+            object.__setattr__(self, "_hash", known)
+        return known
+    setattr(cls, "__hash__", __hash__)
+
+
+for _cls in (Prim, Never, Named, Struct, Enum, Tuple, Array, Ptr, NonNull, Skolem, Brand, Ownership, Obligation,
+             Exists, Premise, Foreach, Fn):
+    _remember_hash(_cls)
 
 
 UNIT = Tuple(())

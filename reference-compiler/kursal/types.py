@@ -98,7 +98,7 @@ def subst(ty: Type, sub: Substitution) -> Type:
 
     `sub` maps type-variable names (written `Named(name)`) and brand labels
     (written `Skolem(label)`) to types; a brand maps to a `Skolem`."""
-    if not sub:
+    if not sub or not _free(ty, frozenset()) & sub.keys():
         return ty
     match ty:
         case Named(name=name, args=()) if name in sub:
@@ -168,26 +168,44 @@ def _rebind(
     return tuple(out), inner
 
 
+# The free names and the brand labels of each type, found once per part (`free_names`, `free_brands`).
+_FREE: dict[tuple[Type, frozenset[str]], frozenset[str]] = {}
+_SKOLEMS: dict[Type, frozenset[str]] = {}
+
+
 def free_names(ty: Type, bound: Set[str] = frozenset()) -> set[str]:
     """Free type-variable names and brand labels of `ty` (over-approximating
     nominal names as variables, which only makes renaming more eager)."""
+    return set(_free(ty, frozenset(bound)))
+
+
+def _free(ty: Type, bound: frozenset[str]) -> frozenset[str]:
+    found = _FREE.get((ty, bound))
+    if found is not None:
+        return found
     match ty:
         case Named(name=name, args=args):
-            own = {name} if not args and name not in bound else set()
-            return own.union(*(free_names(a, bound) for a in args))
+            own = frozenset({name}) if not args and name not in bound else frozenset()
+            found = own.union(*(_free(a, bound) for a in args))
         case Skolem(label=label):
-            return set() if label in bound else {label}
+            found = frozenset() if label in bound else frozenset({label})
         case Exists(binders=binders, body=body):
-            return free_names(body, bound | set(binders))
+            found = _free(body, bound | set(binders))
         case Foreach(binder=binder, source=source, body=body):
-            return free_names(source, bound) | free_names(body, bound | {binder})
-    return set().union(*(free_names(c, bound) for c in children(ty)))
+            found = _free(source, bound) | _free(body, bound | {binder})
+        case _:
+            found = frozenset().union(*(_free(c, bound) for c in children(ty)))
+    _FREE[ty, bound] = found
+    return found
 
 
 def free_brands(ty: Type) -> set[str]:
-    def skolems(part: Type) -> set[str]:
-        found = {part.label} if isinstance(part, Skolem) else set()
-        return found.union(*(skolems(child) for child in children(part)))
+    def skolems(part: Type) -> frozenset[str]:
+        found = _SKOLEMS.get(part)
+        if found is None:
+            own = frozenset({part.label}) if isinstance(part, Skolem) else frozenset()
+            found = _SKOLEMS[part] = own.union(*(skolems(child) for child in children(part)))
+        return found
 
     return free_names(ty) & skolems(ty)
 
@@ -248,9 +266,17 @@ def extractable_names(ty: Type) -> set[str]:
 
 
 def walk(ty: Type) -> Iterator[Type]:
-    yield ty
-    for c in children(ty):
-        yield from walk(c)
+    """Each distinct part of `ty`, `ty` first, once: a type shares its parts, so one deep type can have far
+    more paths through it than parts."""
+    seen: set[Type] = set()
+    stack = [ty]
+    while stack:
+        t = stack.pop()
+        if t in seen:
+            continue
+        seen.add(t)
+        yield t
+        stack.extend(reversed(children(t)))
 
 
 def equal(a: Type, b: Type, env: Optional[AlphaEnv] = None) -> bool:
@@ -312,6 +338,7 @@ class Types:
         # Answers that hold once every declaration is known, computed once per type.
         self._layout: dict[Type, Optional[tuple[int, int]]] = {}
         self._closed: dict[Type, bool] = {}
+        self.erased: dict[Type, Type] = {}   # each type's representation key (`cgen.erase`)
         self._unfolded: dict[Named, Type] = {}
         self._zero_size: dict[tuple[Type, bool], bool] = {}
 

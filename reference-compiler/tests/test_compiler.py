@@ -2474,6 +2474,31 @@ fn main() -> i32 {
                 with self.subTest(source=(path / "lib.kur").read_text()):
                     self.assertEqual(got, want)
 
+    def test_types_whose_parts_repeat_match_reference(self):
+        """A chain of specializations that each pair the last one's type with itself: the type at depth n has
+        2^n leaves but n distinct parts. Both compilers key it by its distinct parts (`mangle.type_key`'s
+        `ref`), in the same keys and so the same C, and at depth 40 in time linear in its parts, where
+        keying, hashing or comparing it along its paths would never finish."""
+        def chain(depth: int, leaf: str) -> str:
+            return "".join(["forall A, B. exposed struct P { a: A, b: B }\n",
+                            *(f"forall T where Copy[T]. fn g{i}(x: T) -> u32 {{ g{i + 1}(P.{{ a: x, b: x }}) }}\n" for i in range(depth)),
+                            f"forall T where Copy[T]. fn g{depth}(x: T) -> u32 {{ 7 }}\n",
+                            f"fn main() -> i32 {{ g0({leaf}) as i32 }}\n"])
+        with tempfile.TemporaryDirectory() as directory:
+            paths = []
+            for index, source in enumerate((chain(6, "1u8"), chain(40, "()"))):
+                root = Path(directory) / f"chain{index}"
+                root.mkdir()
+                (root / "kur.toml").write_text(manifest("app", entry="main") + f'[dependencies.std]\npath="{LIB / "std"}"\n')
+                (root / "lib.kur").write_text(source)
+                paths.append(root)
+            expected = [in_deep_thread(lambda: reference_entry(path)) for path in paths]
+            for want in expected:
+                self.assertFalse(want.startswith("error:"), want)
+            for path, want, got in zip(paths, expected, self.run_batches("build", paths)):
+                with self.subTest(path=path.name):
+                    self.assertEqual(got, want)
+
     def test_word_bound_overflow_uses_the_exact_product_size(self):
         # After 61 doublings a byte still fits, while a pointer occupies 2^64 bytes.
         with tempfile.TemporaryDirectory() as directory:

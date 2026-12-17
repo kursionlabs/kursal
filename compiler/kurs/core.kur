@@ -435,24 +435,28 @@ fn same(&cx: Domain!['k], a: Type['k], b: Type['k]) -> bool {
 }
 
 // A type's hash writes its structure into the state, in the encoding of `std::hash`: each variant's
-// tag first, a vec its length first.
+// tag first, a vec its length first, down to `HASH_DEPTH` levels. Equal types hash alike at any depth,
+// and a deep type whose parts repeat (`P[x, x]`) is hashed in time bounded by the depth, not by its
+// paths: deeper levels are left to equality, which compares shared parts by address.
+const HASH_DEPTH: u32 = 4u32;
+
 forall 'k.
-fn hash_types(&cx: Domain!['k], state: HashState, ts: ArenaVec[Type['k], 'k]) -> HashState {
+fn hash_types(&cx: Domain!['k], state: HashState, ts: ArenaVec[Type['k], 'k], depth: u32) -> HashState {
     let mut state = state.write_u64(ts.len(&cx) as u64);
     let mut i = 0usize;
     while i < ts.len(&cx) {
-        state = hash(&cx, ts.at(&cx, i), state);
+        state = hash_at(&cx, ts.at(&cx, i), state, depth);
         i = i + 1usize;
     }
     state
 }
 
 forall 'k.
-fn hash_members(&cx: Domain!['k], state: HashState, ms: ArenaVec[Member['k], 'k]) -> HashState {
+fn hash_members(&cx: Domain!['k], state: HashState, ms: ArenaVec[Member['k], 'k], depth: u32) -> HashState {
     let mut state = state.write_u64(ms.len(&cx) as u64);
     let mut i = 0usize;
     while i < ms.len(&cx) {
-        state = hash(&cx, ms.at(&cx, i).ty, ms.at(&cx, i).name.hash(&cx, state));
+        state = hash_at(&cx, ms.at(&cx, i).ty, ms.at(&cx, i).name.hash(&cx, state), depth);
         i = i + 1usize;
     }
     state
@@ -460,24 +464,34 @@ fn hash_members(&cx: Domain!['k], state: HashState, ms: ArenaVec[Member['k], 'k]
 
 forall 'k.
 fn hash(&cx: Domain!['k], t: Type['k], state: HashState) -> HashState {
+    hash_at(&cx, t, state, HASH_DEPTH)
+}
+
+// `t`'s hash to `depth` more levels: below them, only that a part is there.
+forall 'k.
+fn hash_at(&cx: Domain!['k], t: Type['k], state: HashState, depth: u32) -> HashState {
+    if depth == 0u32 {
+        return state.write_u64(0u64);
+    }
+    let d = depth - 1u32;
     match t {
         Prim(x) => x.hash(&cx, state.write_u64(1u64)),
         Never => state.write_u64(2u64),
-        Named(x, xs) => hash_types(&cx, x.hash(&cx, state.write_u64(3u64)), xs),
-        Struct(xs) => hash_members(&cx, state.write_u64(4u64), xs),
-        Enum(xs) => hash_members(&cx, state.write_u64(5u64), xs),
-        Tuple(xs) => hash_types(&cx, state.write_u64(6u64), xs),
-        Array(x, n) => hash(&cx, x.copy(&cx), state.write_u64(7u64)).write_u64(n),
-        Ptr(x) => hash(&cx, x.copy(&cx), state.write_u64(8u64)),
+        Named(x, xs) => hash_types(&cx, x.hash(&cx, state.write_u64(3u64)), xs, d),
+        Struct(xs) => hash_members(&cx, state.write_u64(4u64), xs, d),
+        Enum(xs) => hash_members(&cx, state.write_u64(5u64), xs, d),
+        Tuple(xs) => hash_types(&cx, state.write_u64(6u64), xs, d),
+        Array(x, n) => hash_at(&cx, x.copy(&cx), state.write_u64(7u64), d).write_u64(n),
+        Ptr(x) => hash_at(&cx, x.copy(&cx), state.write_u64(8u64), d),
         Skolem(x) => x.hash(&cx, state.write_u64(9u64)),
-        Brand(x) => hash(&cx, x.copy(&cx), state.write_u64(10u64)),
-        Exists(xs, x) => hash(&cx, x.copy(&cx), Hash[ArenaVec[Str['k], 'k], Domain!['k]]::hash(&cx, &xs, state.write_u64(11u64))),
-        Foreach(x) => hash(&cx, x.body.copy(&cx), hash(&cx, x.source.copy(&cx), x.binder.hash(&cx, state.write_u64(12u64)))),
-        Fn(x) => hash(&cx, x.ret.copy(&cx), hash_types(&cx, state.write_u64(13u64), x.params)),
+        Brand(x) => hash_at(&cx, x.copy(&cx), state.write_u64(10u64), d),
+        Exists(xs, x) => hash_at(&cx, x.copy(&cx), Hash[ArenaVec[Str['k], 'k], Domain!['k]]::hash(&cx, &xs, state.write_u64(11u64)), d),
+        Foreach(x) => hash_at(&cx, x.body.copy(&cx), hash_at(&cx, x.source.copy(&cx), x.binder.hash(&cx, state.write_u64(12u64)), d), d),
+        Fn(x) => hash_at(&cx, x.ret.copy(&cx), hash_types(&cx, state.write_u64(13u64), x.params, d), d),
         Meta(x) => state.write_u64(15u64).write_u64(x.id() as u64),
-        NonNull(x) => hash(&cx, x.copy(&cx), state.write_u64(16u64)),
-        Obligation(x) => hash(&cx, x.copy(&cx), state.write_u64(17u64)),
-        Ownership(x) => hash(&cx, x.copy(&cx), state.write_u64(18u64)),
+        NonNull(x) => hash_at(&cx, x.copy(&cx), state.write_u64(16u64), d),
+        Obligation(x) => hash_at(&cx, x.copy(&cx), state.write_u64(17u64), d),
+        Ownership(x) => hash_at(&cx, x.copy(&cx), state.write_u64(18u64), d),
     }
 }
 
@@ -514,7 +528,7 @@ instance Eq[Param['k], Param['k], Domain!['k]] {
 forall 'k.
 instance Hash[Premise['k], Domain!['k]] {
     fn hash(&cx: Domain!['k], &key: Premise['k], state: HashState) -> HashState {
-        hash_types(&cx, key.trait_name.hash(&cx, state), key.args)
+        hash_types(&cx, key.trait_name.hash(&cx, state), key.args, HASH_DEPTH)
     }
 }
 

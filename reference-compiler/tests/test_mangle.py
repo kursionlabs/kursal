@@ -119,3 +119,25 @@ print(emit_c(p, check_program(p)))'''
         key = type_key(ty)
         self.assertLess(len(key), 2000)
         self.assertEqual(key, type_key(ty))
+
+    def test_a_key_writes_each_repeated_part_once(self):
+        # A part with children written earlier in the same key is written `ref n`, n counting such parts as
+        # their keys end; a key with no repeated part is its parts written out, as before.
+        pair = C.Ptr(C.U32)
+        self.assertEqual(type_key(C.Tuple((pair, C.Ptr(C.Prim("i32"))))),
+                         "5:tuple19:3:Ptr11:4:prim3:u3219:3:Ptr11:4:prim3:i32")
+        self.assertEqual(type_key(C.Tuple((pair, pair))), "5:tuple19:3:Ptr11:4:prim3:u328:3:ref1:0")
+        self.assertNotEqual(type_key(C.Tuple((pair, pair))), type_key(C.Tuple((pair, C.Ptr(pair)))))
+        tower = C.U32
+        for _ in range(80):
+            tower = C.Named("P", (tower, tower))
+        self.assertLess(len(type_key(tower)), 4000)
+
+    def test_a_repeated_part_under_renamed_binders_is_the_same_key(self):
+        # Parts are numbered by what their keys say, so a part repeated under binders spelled apart is still
+        # a repeat, and renaming binders keeps the key.
+        def side(name):
+            return C.Exists((name,), C.Ptr(C.Skolem(name)))
+        self.assertEqual(type_key(C.Tuple((side("a"), side("a")))), type_key(C.Tuple((side("a"), side("b")))))
+        self.assertIn("ref", type_key(C.Tuple((side("a"), side("b")))))
+
