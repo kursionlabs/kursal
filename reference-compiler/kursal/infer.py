@@ -219,6 +219,17 @@ class Capture:
     binder_id: int
     path: tuple[str, ...] = ()
 
+    @property
+    def spelled(self) -> str:
+        """The capture as a message names it: its variable and its field path, `p.right`."""
+        return ".".join((self.name, *self.path))
+
+    @property
+    def local(self) -> str:
+        """The name of the capture's slot or local in the lowered program, `p:right`: `.` separates a
+        place's fields there, and `placeflow.place_name` spells it `p.right` again."""
+        return ":".join((self.name, *self.path))
+
 
 @dataclass
 class Frame:

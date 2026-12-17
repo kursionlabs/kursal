@@ -1,4 +1,5 @@
 """Exercise capture lifetime and lifted closure calls through generated C."""
+import re
 import tempfile
 import unittest
 from pathlib import Path
@@ -275,6 +276,29 @@ fn pair() -> Pair { Pair.{ left: Counter.{ n: 3u32 }, right: Counter.{ n: 4u32 }
                                 '            let mut p = pair();\n'
                                 f'            with(&mut p.left, {closure});\n'
                                 '            0i32\n        }', 0)
+
+    def test_a_message_names_a_field_capture_by_its_path(self):
+        # A part a lent closure captures is named by its variable and its whole field path, not by the
+        # variable alone, nor by the variable and the steps under the part.
+        tokens = ("exposed struct Tok! { id: u32 }\nexposed struct Two! { a: Tok!, b: Tok! }\n"
+                  "fn mk() -> Two! { Two!.{ a: Tok!.{ id: 1u32 }, b: Tok!.{ id: 2u32 } } }\n"
+                  "fn bump(&mut x: Tok!, &mut f: closure() -> ()) { x.id = x.id + 1u32; f(); }\n"
+                  "fn rd(&mut t: Two!, &f: closure() -> u32) -> u32 { f() }\n"
+                  "fn two(&mut f: closure() -> (), &g: closure() -> u32) -> u32 { f(); g() }\n"
+                  "fn kill(t: Two!) -> u32 { let { a, b } = t; let { id: x } = a; let { id: y } = b; x + y }\n")
+        cases = (
+            ("let mut t = mk(); bump(&mut t.a, &mut || { let x = t.b; let { id } = x; }); kill(t) as i32",
+             "lent value 't.b' must be restored before return"),
+            ("let mut p = pair(); runm(&mut || { p.right.n = 9u32; with(&mut p.right, &mut |i| { p.right.n = i; }); }); "
+             "p.right.n as i32", "'p.right.n' overlaps another place the same call lends"),
+            ("let mut p = pair(); two(&mut || { p.left.n = p.left.n + 1u32; }, &|| p.left.n) as i32",
+             "p.left.n is captured by value, read when the closure is made, while the same call lends it"),
+            ("let mut t = mk(); let v = rd(&mut t, &|| t.b.id); (kill(t) + v) as i32",
+             "t.b.id is captured by value, read when the closure is made, while the same call lends it"),
+        )
+        for body, message in cases:
+            with self.subTest(body=body), self.assertRaisesRegex(KursError, re.escape(message)):
+                self.run_source(self.FIELDS + tokens + f"fn main() -> i32 {{ {body} }}", 0)
 
     def test_a_closure_that_takes_a_capture_whole_inside_a_lent_closure(self):
         # A by-value closure or foreach body takes the variable whole, so the lent closure around it

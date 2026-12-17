@@ -1,5 +1,6 @@
 """Specialization is finite before C emission starts; runtime recursion is allowed."""
 
+import re
 import tempfile
 import unittest
 from pathlib import Path
@@ -205,6 +206,44 @@ fn main() {{
         self.lower_source(source("&mut m.inner.visit(&mut f);"))
         with self.assertRaisesRegex(KursError, r"10:14: recursive specialization Visit::visit at Wrap\[T\] -> Visit::visit at Wrap\[T\]: "):
             self.lower_source(source("&mut m.inner.visit(&mut |x| { f(x * k); });"))
+
+    def test_a_body_over_no_type_parameters_breaks_a_cycle(self):
+        # `h` wraps its T for `f`, which reaches every instance of `Tr`. An instance over a closed type
+        # that calls `h` back has one specialization, so each pass through it starts again from `BS`:
+        # f[BS], m at BS, h[BS], f[W[BS]], m at W[BS], m at BS, already made. Another package's such
+        # instance must not make the library's generic code fail; an instance over a parameter that
+        # grows it still does.
+        library = """trait Tr { fn m(x: Self) -> u32; }
+forall T. exposed struct W { v: T }
+forall T where Tr[T], Copy[T]. instance Tr[W[T]] { fn m(x: W[T]) -> u32 { Tr::m(x.v) + 1u32 } }
+forall T where Tr[T]. fn f(x: T) -> u32 { Tr::m(x) }
+forall T where Tr[T], Copy[T]. fn h(x: T) -> u32 { f(W.{ v: x }) }
+"""
+        self.lower_source(library + """exposed struct BS { n: u32 }
+instance Tr[BS] { fn m(x: BS) -> u32 { if x.n == 0u32 { 0u32 } else { h(BS.{ n: x.n - 1u32 }) } } }
+fn main() -> i32 { f(BS.{ n: 3u32 }) as i32 }
+""")
+        with self.assertRaisesRegex(KursError, r"7:70: recursive specialization Tr::m at BW\[U\] -> f: BW\[BW\[U\]\] "):
+            self.lower_source(library + """forall U. exposed struct BW { v: U }
+forall U where Copy[U]. instance Tr[BW[U]] { fn m(x: BW[U]) -> u32 { f(BW.{ v: x }) } }
+fn main() -> i32 { 0i32 }
+""")
+
+    def test_a_type_too_large_at_its_arguments_is_reported_at_the_call(self):
+        # `big[u8]` is sized, `big[[u8; 2^40]]` is not: found only at the specialization's arguments, the
+        # error names the type as source writes it, at the call that chose them.
+        source = """use std::mem::sizeof;
+forall T. fn big() -> usize { sizeof[[T; 1099511627776]]() }
+fn main() -> i32 {
+    let a = big[u8]();
+    let b = big[[u8; 1099511627776]]();
+    0i32
+}
+"""
+        with self.assertRaisesRegex(KursError, re.escape(
+                "lent.kur:5:13: [[u8; 1099511627776]; 1099511627776] is too large: its size is not below 2^64 bytes, "
+                "in the specialization of big this call requests")):
+            self.lower_source(source)
 
     def test_foreach_mapper_cannot_hide_a_cycle(self):
         program = Program()

@@ -27,9 +27,10 @@ class OwnershipError(KursError):
 
 def place_name(path: str) -> str:
     """How a message names the place `path`: its variable and fields; for a temporary, the local it was read
-    from, or else "temporary expression result"."""
+    from, or else "temporary expression result". A lent closure's slot for a part of a variable is named
+    with `:` between the variable and the fields (`infer.Capture.local`)."""
     root, dot, fields = path.removeprefix("&").partition(".")
-    name = root.split("#", 1)[0]
+    name = root.split("#", 1)[0].replace(":", ".")
     return (name or "temporary expression result" if is_temporary(root) else name) + dot + fields
 
 

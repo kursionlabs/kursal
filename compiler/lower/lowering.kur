@@ -1269,6 +1269,12 @@ exposed struct FnLower {
     locals: ArenaVec[C::Binding['k], 'k],
     open_brands: Ref[ArenaVec[Str['k], 'k], 'k],
     brand_map: Ref[ArenaMap[Str['k], Type['k], 'k], 'k],
+    // Brand parameters that stand for brands opened in a block of the source function: the code of a
+    // lent closure takes the brands open where it is lent (`lent_brands`), and a closure or foreach
+    // body lifted inside it has them too, which it may not mention, as a closure or foreach body made
+    // directly in that block may not (`excluded_brands`, `check_closed`).
+    lent_brands: ArenaSet[Str['k], 'k],
+    excluded_brands: ArenaSet[Str['k], 'k],
     unsafe_nodes: ArenaSet[u32, 'k],
     lend_frames: ArenaVec[ArenaVec[Str['k], 'k], 'k],
     // the places a `match &` lends shared while its arms run, each with where that match is
@@ -1317,6 +1323,7 @@ impl FnLower['k] {
         FnLower.{
             lowering, sig: ref_in(&mut cx, sig), name, home, node_pos, mode: ref_in(&mut cx, mode), kinds, copies: ArenaMap::new(&mut cx), blocks: ArenaVec::new(&mut cx), cur: ref_in(&mut cx, Option::None), vty: ValueTypes::new(&mut cx),
             bindings: ArenaMap::new(&mut cx), parts: ArenaMap::new(&mut cx), locals: ArenaVec::new(&mut cx), open_brands: ref_in(&mut cx, ArenaVec::new(&mut cx)), brand_map: ref_in(&mut cx, ArenaMap::new(&mut cx)),
+            lent_brands: ArenaSet::new(&mut cx), excluded_brands: ArenaSet::new(&mut cx),
             definitions: ArenaMap::new(&mut cx), inputs: ArenaMap::new(&mut cx), pending_inputs: ArenaVec::new(&mut cx),
             unsafe_nodes: ArenaSet::new(&mut cx), lend_frames: ArenaVec::new(&mut cx), shared_matches: ArenaVec::new(&mut cx), pending_operands: ArenaVec::new(&mut cx),
             n: ref_in(&mut cx, 0u64), at: ref_in(&mut cx, no_pos()),
@@ -1907,7 +1914,7 @@ impl FnLower['k] {
                 // lent to the call, as a place
                 continue;
             }
-            out.push(&mut cx, (path, Option::Some.(capture.name)));
+            out.push(&mut cx, (path, Option::Some.(spelled(&mut cx, capture, false))));
         }
         out
     }
@@ -2412,7 +2419,7 @@ impl FnLower['k] {
                 let m_names: ArenaVec[Str['k], 'k] = ArenaVec::new(&mut cx);
                 let mut i = 0usize;
                 while i < captures.len(&cx) && i < layout.kinds.len(&cx) {
-                    let cname = captures.at(&cx, i).name;
+                    let cname = spelled(&mut cx, captures.at(&cx, i), true);
                     let (_kind, ns, nm) = layout.kinds.at(&cx, i);
                     let s_prefix = Buffer!::new().put("&").write(&cx, cname).put("#s").save(&mut cx);
                     let m_prefix = Buffer!::new().put("&").write(&cx, cname).put("#m").save(&mut cx);
@@ -2468,20 +2475,21 @@ impl FnLower['k] {
                                 self.declare(&mut cx, capture.binder, capture.name, part.ty, part.name);
                                 Option::None
                             } else {
-                                let root = Buffer!::new().put("&").write(&cx, capture.name).put("#").put(capture.binder).put("p").put(i).save(&mut cx);
+                                let local = spelled(&mut cx, capture, true);
+                                let root = Buffer!::new().put("&").write(&cx, local).put("#").put(capture.binder).put("p").put(i).save(&mut cx);
                                 self.declare_place(&mut cx, root, part.ty, part.name);
-                                Option::Some.(Binding.{ name: capture.name, ty: part.ty, path: Option::Some.(root), fields: Option::None, slot: Option::None })
+                                Option::Some.(Binding.{ name: local, ty: part.ty, path: Option::Some.(root), fields: Option::None, slot: Option::None })
                             }
                         },
                         Shared => {
                             let place = places.at(&cx, s);
                             s = s + 1usize;
-                            Option::Some.(Binding.{ name: capture.name, ty: place.ty, path: Option::Some.(place.name), fields: Option::None, slot: Option::None })
+                            Option::Some.(Binding.{ name: spelled(&mut cx, capture, true), ty: place.ty, path: Option::Some.(place.name), fields: Option::None, slot: Option::None })
                         },
                         Mutable => {
                             let place = places.at(&cx, m);
                             m = m + 1usize;
-                            Option::Some.(Binding.{ name: capture.name, ty: place.ty, path: Option::Some.(place.name), fields: Option::None, slot: Option::None })
+                            Option::Some.(Binding.{ name: spelled(&mut cx, capture, true), ty: place.ty, path: Option::Some.(place.name), fields: Option::None, slot: Option::None })
                         },
                         Lent => {
                             // a lent closure captured: its parts
@@ -2649,7 +2657,7 @@ impl FnLower['k] {
                 Some(k) => C::same_kind(k, Kind::Brand),
                 None => false,
             };
-            let allowed = b.is(&cx, "static") || local_brands.contains(&cx, b) || parameter;
+            let allowed = b.is(&cx, "static") || local_brands.contains(&cx, b) || parameter && !self.excluded_brands.contains(&cx, b);
             if !allowed {
                 least = match least {
                     Some(l) => if b.cmp(&cx, l).is_lt() { Option::Some.(b) } else { Option::Some.(l) },
@@ -4642,8 +4650,21 @@ impl FnLower['k] {
     // Lowers a closure or foreach body to a function of its own.
     // `brands` maps the source brands it may name to the brands it takes (`brand_map`).
     fn lift(self, &mut cx: Domain!['k], sig: Sig['k], mode: Mode['k], brands: ArenaMap[Str['k], Type['k], 'k], pos: Pos) {
+        let lent = match mode {
+            LentClosure(_c, _layout) => true,
+            _ => false,
+        };
         let inner = FnLower::new(&mut cx, self.lowering, sig, mode, sig.name, pos);
+        // Until its body sets one: its parameters' types are where it is written.
+        inner.at.set(&mut cx, pos);
         inner.brand_map.set(&mut cx, brands);
+        add_all(&mut cx, inner.excluded_brands, self.excluded_brands.keys(&mut cx));
+        add_all(&mut cx, inner.lent_brands, self.lent_brands.keys(&mut cx));
+        if lent {
+            add_all(&mut cx, inner.lent_brands, self.open_brands.copy(&cx));
+        } else {
+            add_all(&mut cx, inner.excluded_brands, self.lent_brands.keys(&mut cx));
+        }
         inner.chain.append(&mut cx, self.chain);
         let fun = inner.run(&mut cx);
         self.lowering.copy(&cx).program.funs.insert(&mut cx, sig.name, fun);
@@ -5032,5 +5053,41 @@ fn is_pointer(t: Type['k]) -> bool {
         Ptr(_inner) => true,
         NonNull(_inner) => true,
         _ => false,
+    }
+}
+
+// A capture's variable and field path, `p.right` as a message names it, or with `local`, `p:right`
+// as its slot or local in the lowered program, where `.` separates a place's fields
+// (`placeflow::place_name` spells it with `.` again).
+forall 'k.
+fn spelled(&mut cx: Domain!['k], capture: Capture['k], local: bool) -> Str['k] {
+    if capture.path.is_empty() {
+        return capture.name;
+    }
+    let mut out = Buffer!::new().write(&cx, capture.name);
+    let mut rest = capture.path;
+    while true {
+        out = if local { out.put(":") } else { out.put(".") };
+        match rest.find_byte(&cx, b'.', 0usize) {
+            Some(at) => {
+                out = out.write(&cx, rest.take(at));
+                rest = rest.skip(at + 1usize);
+            },
+            None => {
+                out = out.write(&cx, rest);
+                break;
+            },
+        }
+    }
+    out.save(&mut cx)
+}
+
+// Puts each of `names` in `set`.
+forall 'k.
+fn add_all(&mut cx: Domain!['k], set: ArenaSet[Str['k], 'k], names: ArenaVec[Str['k], 'k]) {
+    let mut i = 0usize;
+    while i < names.len(&cx) {
+        let unit = set.insert(&mut cx, names.at(&cx, i));
+        i = i + 1usize;
     }
 }

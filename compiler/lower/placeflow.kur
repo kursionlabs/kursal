@@ -51,14 +51,33 @@ fn lends(&cx: Domain!['k], arg: Str['k]) -> bool {
 }
 
 // How a message names the place `path`: its variable and fields; for a temporary, the local it was
-// read from, or else "temporary expression result".
+// read from, or else "temporary expression result". A lent closure's slot for a part of a variable
+// is named with `:` between the variable and the fields (`lowering::spelled`).
 forall 'k.
 fn place_name(&mut cx: Domain!['k], path: Str['k]) -> Str['k] {
     let (root, fields) = place_parts(&cx, path);
-    let base = match root.find_byte(&cx, b'#', 0usize) {
+    let named = match root.find_byte(&cx, b'#', 0usize) {
         Some(at) => root.take(at),
         None => root,
     };
+    let mut base = named;
+    if named.find_byte(&cx, b':', 0usize).is_some() {
+        let mut out = Buffer!::new();
+        let mut rest = named;
+        while true {
+            match rest.find_byte(&cx, b':', 0usize) {
+                Some(at) => {
+                    out = out.write(&cx, rest.take(at)).put(".");
+                    rest = rest.skip(at + 1usize);
+                },
+                None => {
+                    out = out.write(&cx, rest);
+                    break;
+                },
+            }
+        }
+        base = out.save(&mut cx);
+    }
     let name = if is_temporary(&cx, root) && base.is_empty() {
         Str::from_static(&cx, "temporary expression result")
     } else {

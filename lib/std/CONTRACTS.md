@@ -435,6 +435,7 @@ double free.
 
 | Function | Caller must guarantee |
 |---|---|
+| `alloc::atomic::LoadOrder::load`, `StoreOrder::store`, `SwapOrder::swap`, `FetchOrder::fetch_add`, `fetch_sub`, `fetch_and`, `fetch_or`, `fetch_xor`, `ExchangeOrder::compare_exchange` (and every instance) | `p` points to a live, aligned `T` that every thread reaches only through atomic accesses, as an `AtomicRef`'s `at` is (section 4.1); each reads it, and all but `load` write it, atomically at the ordering its instance names. Section 2.5 says why only `alloc`'s instances receive an `at` |
 | `alloc::collections::hashmap::fill` | `t` is a live table of the map, which nothing else touches during the call, and slot `i` is at most its mask and not full; the table owns the entry from then on |
 | `core::fmt::spell_u64`, `copy_bytes`, `fill_bytes` | the bytes they write are writable: `spell_u64`'s `base[end-20..end)`, the others' `dst[at..at+n)`; `copy_bytes`'s `src[0..n)` is readable. The integer and float writers call them only on scratch in their own frame (`alloca`), sized for the most a number spells |
 | `alloc::arena::bump_chunk` | `cur` is the arena's live current chunk, and the alignment is a nonzero power of two; the reserved bytes and the returned chunk belong to that arena. The padding aligns the address itself, not the offset into the chunk |
@@ -462,6 +463,8 @@ checkers require of a KURS `data` declaration (`data_type_not_copy`).
 | `core::raw::raw_get` | `base[0..len)` is a readable array of initialized elements; an out-of-range `i` returns `None` |
 | `alloc::collections::hashmap::find`, `free_slot` | `t` is a live table of the map, which nothing else touches during the call, with an empty slot, so the probe ends; `find` compares keys only in full slots |
 | `core::raw::raw_byte_at` | the same; out of range returns `0u8`, deliberately, for scanners that treat NUL as matching nothing |
+| `alloc::collections::group::load` | `p[0..8)` is readable |
+| `alloc::collections::hashmap::group_at` | `t` is a live table of the map and `start` a multiple of 8 at most its mask, so the group's 8 control bytes are inside it (its capacity is a power of two, at least 8) |
 | `core::str::read_bytes`, `core::str::read_two` | they run inside the closure a `Read` instance calls for each text's domain, so the capability is lent for the call and none of the domain's can be consumed meanwhile (a context lent shared is not enough: it may hold its token only while `read` runs); the arrays they lend `f` are shared views of bytes nothing writes, ended before they return |
 | `alloc::buffer::head` | `n <= b.len`; the array is lent only shared and ended while `b` is still lent to the caller |
 | `core::cstr::cstr_len` | the pointer addresses a NUL-terminated byte run; there is no length to bound the scan |
@@ -551,6 +554,19 @@ bound to an `unsafe fn` parameter's type in reverse, and `spawn` is itself
 thereby vouches that `entry(arg)` meets `entry`'s obligation on the new
 thread. `std::thread::spawn` discharges it once, for the payload it
 builds, and is safe.
+
+`AtomicRef`'s safe methods (`load`, `store`, `swap`, the `fetch_` ones,
+`compare_exchange`) hand its private `at` to whichever instance of the
+ordering trait (`LoadOrder` and the others, section 2.2) the call resolves
+to, so the obligation runs outward here too: each instance must reach `p`
+only atomically. Only `alloc`'s own instances can receive it. An instance is
+declared in the package of its trait or of the type its first argument
+names, and that argument is the `T` of an `AtomicRef[T, 'k]`, which `new`
+makes only for `Atomic[T]`: a primitive integer, `bool` or a raw pointer,
+none of them a type another package declares. A looser placement rule, such
+as letting a package add an instance for its own ordering type, would let a
+safe call hand `at` to code nothing obliges; these traits would need sealing
+first.
 
 `HashMap!::get`/`insert`/`remove` are
 class C: they dispatch through the `Hash[K, C]`/`Eq[K, Q, C]` traits instead of raw
@@ -793,6 +809,7 @@ Types whose hidden representation protects authority or bounds:
 | `Link!['f,'r]` | `core::mem` | names both a split part's fresh brand and the parent brand it was split from, so a forged part cannot be merged into an unrelated parent |
 | `FieldSplit![T,'r]` | `core::mem` | `Ref::split`'s receipt; holds the parent's `Exclusive!` while the parts are out, and hands it back only for every part, each as its own root |
 | `Ref[T,'k]` | `core::mem` | pairs a pointer with a brand; only the `unsafe fn from_raw` rebuilds one from raw parts |
+| `AtomicRef[T,'k]` | `alloc::atomic` | `at` addresses a `T` in the arena of `'k` that nothing reaches but atomic accesses: no `Ref` to it is handed out, and only `new` makes one. Its safe methods let any token of `'k` write there, so a forged one is an atomic write to any address by any token holder |
 | `Tag!['r,'p]` | `core::cap` | authority over domain `'r` at node `'p` of its tree. The root, `Tag!['r,'r]` (`Exclusive!['r]`), is *the* writer for a brand, and what freeing demands back; only fresh-brand minting creates one. Every other node's brand is minted fresh by `split`, so it only reads |
 | `Split!['r,'p,'a,'b]` | `core::cap` | the only route from two specific child nodes back to their parent, the root included |
 | `Slice[T,'k]` | `core::slice` | pairs a pointer with an independent `len`; a forged `len` reads and writes past the allocation through the bounds-checked accessors |
