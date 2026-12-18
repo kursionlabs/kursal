@@ -183,6 +183,7 @@ RUNS: dict[str, tuple[tuple, ...]] = {
     "shared_readers": (((), "", "1160\n", 0),),
     "dynamic_readers": (((), "", "9 threads, sum 4089\n", 0),),
     "core_shares": (((), "", "", 6),),
+    "core_mutex": (((), "", "", 55),),
     "frame_value": (((), "", "", 31),),
     "frame_buffer": (((), "", "3: frames hold values \n", 0),),
     "field_threads": (((), "", "20 60\n", 0),),

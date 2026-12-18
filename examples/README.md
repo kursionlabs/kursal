@@ -61,6 +61,7 @@ then `greet`, then `linear`, which declares a linear type of its own and consume
 | `frame_value`, with `bad/frame_ref_after.kur`, `bad/frame_kept.kur` | a value in a function's own stack frame with `core::frame::FrameAllocator::with`, no allocator: updated through its `Ref` under the lent root, and handed back when the closure returns; and the programs that read it after its frame, or keep the root |
 | `frame_buffer` | a linear value, a `Buffer!`, in a stack frame: written through its `Ref`, and handed back by `with` so it is disposed of, not lost |
 | `core_shares` | `core::cap::Shared!` with no allocator: the program depends on `core` alone, keeps the shares' cell in its own frame with a linear owner it defines, and gets that owner back with the writer from the last share |
+| `core_mutex` | `core::sync::Mutex` and `Condvar` with no allocator: the program depends on `core` alone, places both in its own frame with a linear owner it defines and a `Park` of its own, and gets each owner back when it ends them |
 | `config` | a TOML configuration read with the `toml` package, with defaults and its errors reported |
 | `shop`, `stock` | a program and the library it depends on, which keeps its type's representation to itself |
 | `toy_kernel`, `toy_arch` | two packages that depend on each other: a kernel that hands out frames, and a machine layer that takes one to handle its own trap and implements the kernel's trait for its state |

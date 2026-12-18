@@ -3,16 +3,17 @@
 //!
 //! `Park` is sleeping while a word holds a value, and waking those asleep
 //! on it: Linux's futex, a table of waiting threads, a kernel's wait queue.
-//! An instance is a `Copy` value with no state of its own, and everything
-//! here is generic over it, so a program with no operating system gets the
+//! An instance is a type, never a value: a park has no state of its own,
+//! its operations are the type's, and everything here is generic over it, so a program with no operating system gets the
 //! same locks by implementing `Park` (`libc::sync::Parker` is the one a
 //! hosted program uses).
 //!
 //! `RawLock` and `RawCond` are a lock and a condition over atomics and a
 //! `Park`, each in memory its maker provides and a `Copy` handle to it, with
 //! every operation `unsafe`: nothing here tracks whether a lock is held, by
-//! whom, or whether its memory still lives. `std::sync::Mutex` and
-//! `Condvar` are the safe layer, which keeps that memory on the heap.
+//! whom, or whether its memory still lives. `core::sync::Mutex` and
+//! `Condvar` are the safe layer, in memory their maker provides, and
+//! `std::sync` makes them on the heap.
 
 use package as core;
 
@@ -28,9 +29,9 @@ trait Park {
     /// the word already differs, or for no reason at all, so callers check
     /// again. Caller: `word` is a live `u32`, aligned, that every thread
     /// changes atomically, for as long as the call runs.
-    unsafe fn wait(self: Self, word: *u32, expected: u32);
+    unsafe fn wait(word: *u32, expected: u32);
     /// Wakes up to `count` threads asleep on `word`. Caller: as for `wait`.
-    unsafe fn wake(self: Self, word: *u32, count: u32);
+    unsafe fn wake(word: *u32, count: u32);
 }
 
 /// A binary lock any thread may release, not only the one that took it: a
@@ -56,15 +57,15 @@ impl RawLock {
     /// held marks it as having sleepers and sleeps at once, without
     /// spinning first, which under contention only burns the time the
     /// holder needs. Caller: the lock's word lives for the call.
-    forall P where Park[P], Copy[P].
-    unsafe fn lock(self, park: P) {
+    forall P where Park[P].
+    unsafe fn lock(self) {
         let word = self.word;
         let (old, took) = unsafe word.compare_exchange(0u32, 1u32, Ordering::Acquire, Ordering::Relaxed);
         if took {
             return;
         }
         while unsafe word.atomic_swap(2u32, Ordering::Acquire) != 0u32 {
-            unsafe Park[P]::wait(park, word, 2u32);
+            unsafe Park[P]::wait(word, 2u32);
         }
     }
 
@@ -78,11 +79,11 @@ impl RawLock {
     /// Frees the lock, and wakes one thread if any may be asleep for it.
     /// Caller: the word lives for the call, and the lock is held, by a
     /// taking no other unlock answers.
-    forall P where Park[P], Copy[P].
-    unsafe fn unlock(self, park: P) {
+    forall P where Park[P].
+    unsafe fn unlock(self) {
         let word = self.word;
         if unsafe word.atomic_swap(0u32, Ordering::Release) == 2u32 {
-            unsafe Park[P]::wake(park, word, 1u32);
+            unsafe Park[P]::wake(word, 1u32);
         }
     }
 }
@@ -137,21 +138,21 @@ impl RawCond {
     /// words and the lock's live for the call; the caller holds `lock`, by a
     /// taking no other unlock answers; and every wait on the condition that
     /// overlaps this one is with the same lock.
-    forall P where Park[P], Copy[P].
-    unsafe fn wait(self, lock: RawLock, park: P) {
+    forall P where Park[P].
+    unsafe fn wait(self, lock: RawLock) {
         let { counts: counts_at, epoch: epoch_at } = self;
         // Acquire: read before the count below.
         let mut epoch = unsafe epoch_at.atomic_load(Ordering::Acquire);
         let counted = unsafe counts_at.fetch_add(1u64, Ordering::Relaxed);
-        unsafe lock.unlock(park);
+        unsafe RawLock::unlock[P](lock);
         while true {
-            unsafe Park[P]::wait(park, epoch_at, epoch);
+            unsafe Park[P]::wait(epoch_at, epoch);
             epoch = unsafe epoch_at.atomic_load(Ordering::Acquire);
             let mut counts = unsafe counts_at.atomic_load(Ordering::Relaxed);
             while signals(counts) > 0u64 {
                 let (seen, took) = unsafe counts_at.compare_exchange(counts, counts - 1u64 - (1u64 << 32u64), Ordering::Acquire, Ordering::Relaxed);
                 if took {
-                    unsafe lock.lock(park);
+                    unsafe RawLock::lock[P](lock);
                     return;
                 }
                 counts = seen;
@@ -163,8 +164,8 @@ impl RawCond {
     /// wakes as many. Takes no lock, and wakes nobody when every waiter, if
     /// any, already has a signal. Caller: the condition's words live for
     /// the call.
-    forall P where Park[P], Copy[P].
-    unsafe fn notify(self, all: bool, park: P) {
+    forall P where Park[P].
+    unsafe fn notify(self, all: bool) {
         let { counts: counts_at, epoch: epoch_at } = self;
         let mut counts = unsafe counts_at.atomic_load(Ordering::Relaxed);
         while waiters(counts) > signals(counts) {
@@ -175,7 +176,7 @@ impl RawCond {
                 // Release: after the signals it announces.
                 let old = unsafe epoch_at.fetch_add(1u32, Ordering::Release);
                 let woken = if sent > 4294967295u64 { 4294967295u32 } else { sent as u32 };
-                unsafe Park[P]::wake(park, epoch_at, woken);
+                unsafe Park[P]::wake(epoch_at, woken);
                 return;
             }
             counts = seen;

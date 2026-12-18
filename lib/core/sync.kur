@@ -1,0 +1,359 @@
+//! Locks and conditions over a domain's tokens, in memory their maker
+//! provides: a `Mutex` holds a value that one thread at a time takes out
+//! and puts back, and a `Condvar` is where threads holding it sleep until
+//! another changes the value. `std::sync` makes both on the heap
+//! (`std::sync::mutex`, `condvar`); a program with no allocator places them
+//! itself.
+//!
+//! `Mutex::place` moves the value in and returns the lock's handle, the
+//! root capability of a fresh domain `'m`, the lock's own, and a `Guarded!`,
+//! the linear record that the lock holds a value, which also keeps the owner
+//! of the lock's memory. The handle is `Copy` and does nothing by itself:
+//! `lock` takes any token of `'m`'s tree, lent shared, waits for the lock,
+//! and moves the value out with a `Held!`, the receipt of holding it;
+//! discharging it with the value puts the value back and frees the lock. So
+//! threads share a lock as they share any domain: split `'m`'s capability
+//! and move a node, with a copy of the handle, into each thread.
+//!
+//! `Held!` is linear, so every `lock` reaches a `discharge` or the end of
+//! the lock, and it may move to another thread, which may then unlock.
+//! `Guarded!` is linear too, and only its `release` or `dispose` consumes
+//! it, which takes the root capability, so no node of `'m` is left to lock
+//! with, and a `Held!`, so no thread holds the lock. `release` hands back
+//! the value and the owner of the lock's memory, for the memory to be
+//! reused; `dispose` hands back the value and disposes of the owner, which
+//! frees the memory. So the value comes back out unless the program parks
+//! it, which counts as divergence (`std/CONTRACTS.md`, section 0.4): a
+//! program that gives up `'m`'s root (`Dispose` of a `Tag!`) is left with a
+//! `Guarded!` it cannot consume, and moving that into another lock only
+//! makes another one. Only a `Guarded!` stored where nothing reaches it
+//! again, such as its own lock's cell, escapes, and that is parking.
+//!
+//! The value is any type. One lock over a whole domain is
+//! `Mutex['m, Exclusive!['k], P]`: the domain's `Ref`s and `Slice`s are
+//! `Copy` and go to every thread, and only the thread holding the lock has
+//! the capability to write through them.
+//!
+//! A `Condvar['m, 'c, P]` is a condition on the lock of `'m`, in a fresh
+//! domain `'c` of its own, so it lives as long as its own capability and
+//! not as its lock's: any node of `'c` waits on it or notifies it. `wait`
+//! puts the value back, frees the lock and sleeps, in one step, so no
+//! notify between the two is lost; once woken it takes the lock again and
+//! moves the value out. A thread may also wake with no notify, and another
+//! may have changed the value first, so a waiter checks its condition again
+//! each time (`wait_while`). `Condvar::place` also returns an `Occupied!`,
+//! the linear record that the condition takes memory, which keeps the
+//! memory's owner; its `release` or `dispose`, which takes the root of
+//! `'c`, ends the condition. A waiter keeps a node of `'m` and one of `'c`
+//! lent for the whole wait, so neither root, and so neither end, can be had
+//! while any thread sleeps.
+//!
+//! Both wait through `P`, the platform's `core::park::Park`, a type the
+//! handles name and never hold (`std::sync`'s is `libc::sync::Parker`).
+//! The memory each takes is `cell_size` bytes aligned to `cell_align`; the
+//! one `unsafe` step is `place`, whose obligation is that the memory is the
+//! lock's or the condition's alone for as long as its owner is kept.
+
+use package as core;
+
+use core::cap::{Brand, Exclusive!, Read, Tag!};
+use core::marker::{Obligation, obligation};
+use core::mem::{alignof, sizeof};
+use core::option::Option;
+use core::park::{CondWords, Park, RawCond, RawLock};
+use core::ptr::offset;
+
+/// A lock's value as it lies in the lock's memory. `present` gives it bytes
+/// even when `V` has none (`()`, a capability), so it can be stored and
+/// loaded through a pointer.
+forall V.
+struct Cell {
+    value: V,
+    present: bool,
+}
+
+/// A lock's memory: its word, then the cell. The cell is only ever written
+/// through its own address, never with the word, which only atomics touch.
+forall V.
+struct Block {
+    word: u32,
+    cell: Cell[V],
+}
+
+/// Where the cell of the block at `at` lies: after the word, at the cell's
+/// alignment, as C lays the block out.
+forall V.
+unsafe fn cell_of(at: *u8) -> *Cell[V] {
+    let align = alignof[Cell[V]]();
+    let start = (sizeof[u32]() + align - 1usize) / align * align;
+    unsafe (unsafe offset(at, start) as *Cell[V])
+}
+
+/// A lock over a value of type `V`, in domain `'m`, waiting through `P`.
+/// `Copy`: every operation takes a token of `'m` or a `Held!`.
+forall 'm, V, P.
+struct Mutex {
+    marker: Brand['m],
+    raw: RawLock,
+    cell: *Cell[V],
+}
+
+/// The receipt of holding `lock`, owed its value: discharging it with the
+/// value puts the value back and frees the lock. Ending the lock takes it
+/// back too.
+forall 'm, V, P.
+struct Held! {
+    lock: Mutex['m, V, P],
+}
+
+/// Moves the value back in and frees the lock for the next thread.
+forall 'm, V, P where Park[P].
+instance Discharge[Held!['m, V, P] -> V, ()] {
+    fn discharge(receipt: Held!['m, V, P], value: V) -> () {
+        let { lock } = receipt;
+        let { marker, raw, cell } = lock;
+        // The receipt is the proof that this caller holds the lock.
+        unsafe *cell = Cell.{ value, present: true };
+        unsafe RawLock::unlock[P](raw)
+    }
+}
+
+/// The record that `lock` holds a value, with the owner of the lock's
+/// memory, which only `dispose` and `release` consume, with the root of
+/// `'m` and the lock held: whatever goes into a lock comes back out, unless
+/// it is parked. Not `exposed`, so only `Mutex::place` makes one.
+forall 'm, V, P, S.
+struct Guarded! {
+    lock: Mutex['m, V, P],
+    owner: S,
+    // an obligation for the `V` in the lock: no `V` holds one (`core::marker`)
+    owes: Obligation[V],
+}
+
+impl Mutex {
+    /// The bytes a lock over a `V` takes.
+    forall V.
+    fn cell_size() -> usize {
+        sizeof[Block[V]]()
+    }
+
+    /// The alignment a lock over a `V` needs.
+    forall V.
+    fn cell_align() -> usize {
+        alignof[Block[V]]()
+    }
+
+    /// A lock holding `value`, at `at`, waiting through `P`, with the
+    /// root capability of its fresh domain and the `Guarded!` that ends it,
+    /// which keeps `owner`.
+    ///
+    /// The caller's obligation: `at` is `cell_size[V]()` bytes aligned to
+    /// `cell_align[V]()`, which nothing but this lock reads or writes for as
+    /// long as `owner` is kept: the `Guarded!` hands it back once the lock
+    /// is ended, for the memory to be reused.
+    forall V, P, S where Park[P].
+    unsafe fn place(value: V, at: *u8, owner: S) -> exists 'm. (Mutex['m, V, P], Exclusive!['m], Guarded!['m, V, P, S]) {
+        let raw = unsafe RawLock::place(unsafe (at as *u32));
+        let cell = unsafe cell_of[V](at);
+        unsafe *cell = Cell.{ value, present: true };
+        let exists 'm. (marker, root) = Tag!::fresh();
+        let lock = Mutex.{ marker, raw, cell };
+        pack 'm. (lock, root, Guarded!.{ lock, owner, owes: obligation() })
+    }
+}
+
+forall 'm, V, P where Park[P].
+impl Mutex['m, V, P] {
+    /// Waits until no thread holds the lock, takes it, and moves the value
+    /// out. `cx` is any token of `'m`'s tree, or a value holding one.
+    forall C where Read[C -> 'm].
+    fn lock(self, &cx: C) -> (V, Held!['m, V, P]) {
+        let { marker, raw, cell } = self;
+        // Taken while `cx` is shown: the lock is still alive.
+        Read[C -> 'm]::read(&cx, |&w| -> () {
+            unsafe RawLock::lock[P](raw)
+        });
+        // This thread holds the lock, so it alone reaches the cell.
+        let { value, present } = unsafe *cell;
+        (value, Held!.{ lock: self })
+    }
+
+    /// `lock`, without waiting: `None` when another thread holds the lock.
+    forall C where Read[C -> 'm].
+    fn try_lock(self, &cx: C) -> Option[(V, Held!['m, V, P])] {
+        let { marker, raw, cell } = self;
+        let took = Read[C -> 'm]::read(&cx, |&w| -> bool {
+            unsafe raw.try_lock()
+        });
+        if took {
+            let { value, present } = unsafe *cell;
+            Option::Some.((value, Held!.{ lock: self }))
+        } else {
+            Option::None
+        }
+    }
+
+    /// Takes the lock, calls `f` on the value, and frees the lock again,
+    /// with what `f` returned.
+    forall C, Ret where Read[C -> 'm].
+    fn update(self, &cx: C, &mut f: closure(&mut _: V) -> Ret) -> Ret {
+        let (taken, held) = self.lock(&cx);
+        let mut value = taken;
+        let ret = f(&mut value);
+        held.discharge(value);
+        ret
+    }
+}
+
+forall 'm, V, P, S.
+impl Guarded!['m, V, P, S] {
+    /// Ends the lock and hands back its value and the owner of its memory.
+    /// `root` is the root of `'m`, so every node split from it was joined
+    /// back and no thread can lock again; `held` is the proof that the
+    /// caller holds the lock, so no other thread does.
+    fn release(self, root: Exclusive!['m], value: V, held: Held!['m, V, P]) -> (V, S) {
+        let { lock: taken } = held;
+        let { lock, owner, owes: _ } = self;
+        let ended = Dispose::dispose(root);
+        (value, owner)
+    }
+}
+
+forall 'm, V, P, S where Dispose[S -> ()].
+impl Guarded!['m, V, P, S] {
+    /// `release`, disposing of the owner of the lock's memory, which frees
+    /// it: hands back the value.
+    fn dispose(self, root: Exclusive!['m], value: V, held: Held!['m, V, P]) -> V {
+        let (value, owner) = self.release(root, value, held);
+        let freed = Dispose::dispose(owner);
+        value
+    }
+}
+
+/// A condition on the lock of domain `'m`, in its own domain `'c`, waiting
+/// through `P`. `Copy`: every operation takes a token of `'c`.
+forall 'm, 'c, P.
+struct Condvar {
+    lock_marker: Brand['m],
+    marker: Brand['c],
+    raw: RawCond,
+}
+
+/// The record that a condition of domain `'c` takes memory, with that
+/// memory's owner, which only `release` and `dispose` consume, with the
+/// root of `'c`: the owner comes back once no thread can wait or notify.
+/// Not `exposed`, so only `Condvar::place` makes one.
+forall 'c, S.
+struct Occupied! {
+    marker: Brand['c],
+    owner: S,
+}
+
+impl Condvar {
+    /// The bytes a condition takes.
+    fn cell_size() -> usize {
+        sizeof[CondWords]()
+    }
+
+    /// The alignment a condition needs.
+    fn cell_align() -> usize {
+        alignof[CondWords]()
+    }
+
+    /// A condition on `lock`, at `at`, with the root capability of its
+    /// fresh domain and the `Occupied!` that keeps `owner` until it ends.
+    ///
+    /// The caller's obligation: `at` is `cell_size()` bytes aligned to
+    /// `cell_align()`, which nothing but this condition reads or writes for
+    /// as long as `owner` is kept.
+    forall 'm, V, P, S.
+    unsafe fn place(lock: Mutex['m, V, P], at: *u8, owner: S) -> exists 'c. (Condvar['m, 'c, P], Exclusive!['c], Occupied!['c, S]) {
+        let { marker: lock_marker, raw: lock_raw, cell } = lock;
+        let raw = unsafe RawCond::place(unsafe (at as *CondWords));
+        let exists 'c. (marker, root) = Tag!::fresh();
+        pack 'c. (Condvar.{ lock_marker, marker, raw }, root, Occupied!.{ marker, owner })
+    }
+}
+
+forall 'm, 'c, P where Park[P].
+impl Condvar['m, 'c, P] {
+    /// Puts `value` back in the lock `held` holds, frees the lock and
+    /// sleeps, in one step; once woken, by a notify or spuriously, takes the
+    /// lock again and moves the value out. `lock_cx` is a token of `'m`, or
+    /// a value holding one, and `node` a token of `'c`, both lent for the
+    /// whole wait.
+    ///
+    /// `node` is a `Tag!` itself, not any context that can show one: the
+    /// wait runs inside `lock_cx`'s `read`, so that it is shown for the whole
+    /// wait, and a closure cannot lend what it captures, so the second
+    /// token is one whose lend alone proves it held.
+    forall V, M, 'q where Read[M -> 'm].
+    fn wait(self, &lock_cx: M, &node: Tag!['c, 'q], value: V, held: Held!['m, V, P]) -> (V, Held!['m, V, P]) {
+        let { lock } = held;
+        let { lock_marker, marker, raw } = self;
+        let { marker: lock_marker, raw: lock_raw, cell } = lock;
+        // `held` is the proof that this caller holds the lock.
+        unsafe *cell = Cell.{ value, present: true };
+        // Waited while `lock_cx` is shown and `node` lent: the lock and the
+        // condition stay alive, and the brand `'m` makes the held lock the
+        // condition's own.
+        Read[M -> 'm]::read(&lock_cx, |&lock_w| -> () {
+            unsafe RawCond::wait[P](raw, lock_raw)
+        });
+        // This thread holds the lock again, so it alone reaches the cell.
+        let { value, present } = unsafe *cell;
+        (value, Held!.{ lock })
+    }
+
+    /// `wait` until `pred` is false for the value, checking it first and
+    /// after every wake.
+    forall V, M, 'q where Read[M -> 'm].
+    fn wait_while(self, &lock_cx: M, &node: Tag!['c, 'q], value: V, held: Held!['m, V, P], &pred: closure(&_: V) -> bool) -> (V, Held!['m, V, P]) {
+        let mut value = value;
+        let mut held = held;
+        while pred(&value) {
+            let (woken, again) = self.wait(&lock_cx, &node, value, held);
+            value = woken;
+            held = again;
+        }
+        (value, held)
+    }
+
+    /// Wakes one thread waiting on the condition, if any.
+    forall C where Read[C -> 'c].
+    fn notify_one(self, &cx: C) {
+        let raw = self.raw;
+        Read[C -> 'c]::read(&cx, |&w| -> () {
+            unsafe RawCond::notify[P](raw, false)
+        })
+    }
+
+    /// Wakes every thread waiting on the condition.
+    forall C where Read[C -> 'c].
+    fn notify_all(self, &cx: C) {
+        let raw = self.raw;
+        Read[C -> 'c]::read(&cx, |&w| -> () {
+            unsafe RawCond::notify[P](raw, true)
+        })
+    }
+}
+
+forall 'c, S.
+impl Occupied!['c, S] {
+    /// Ends the condition and hands back the owner of its memory. `root` is
+    /// the root of `'c`, so every node split from it was joined back: no
+    /// thread waits or notifies, and none can again.
+    fn release(self, root: Exclusive!['c]) -> S {
+        let ended = Dispose::dispose(root);
+        let { marker, owner } = self;
+        owner
+    }
+}
+
+forall 'c, S where Dispose[S -> ()].
+impl Occupied!['c, S] {
+    /// `release`, disposing of the owner of the memory, which frees it.
+    fn dispose(self, root: Exclusive!['c]) {
+        let freed = Dispose::dispose(self.release(root));
+    }
+}
