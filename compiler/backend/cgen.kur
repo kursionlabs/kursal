@@ -349,6 +349,333 @@ impl Pool['k] {
 }
 
 // Allocate a C identifier; the readable spelling is only a hint.
+// The values of `fun` whose code is known, each with the `fn` instruction that made it and whether
+// it is a closure (`{env, code}`) rather than a function value: a function value, a copy of one, a
+// closure made with one, the code taken out of one, and a block parameter every edge to the block
+// passes the same known code, to a fixed point.
+forall 'k.
+fn known_codes(&mut cx: Domain!['k], fun: Fun['k]) -> ArenaMap[Str['k], (Instr['k], bool), 'k] {
+    let known: ArenaMap[Str['k], (Instr['k], bool), 'k] = ArenaMap::new(&mut cx);
+    // each block parameter's incoming arguments, by its block's label
+    let incoming: ArenaMap[Str['k], ArenaVec[ArenaVec[Str['k], 'k], 'k], 'k] = ArenaMap::new(&mut cx);
+    let mut b = 0usize;
+    while b < fun.blocks.len(&cx) {
+        let block = fun.blocks.at(&cx, b);
+        let edges: ArenaVec[(Edge['k], usize), 'k] = ArenaVec::new(&mut cx);
+        match block.term {
+            Jmp(edge, _pos) => edges.push(&mut cx, (edge, 0usize)),
+            Jnz(_cond, then, other, _pos) => {
+                edges.push(&mut cx, (then, 0usize));
+                edges.push(&mut cx, (other, 0usize));
+            },
+            Switch(scrutinee, _ty, arms, _pos) => {
+                let skip = if scrutinee.starts_with(&cx, Str::from_static(&cx, "&")) { 0usize } else { 1usize };
+                let mut a = 0usize;
+                while a < arms.len(&cx) {
+                    edges.push(&mut cx, (arms.at(&cx, a).edge, skip));
+                    a = a + 1usize;
+                }
+            },
+            _ => (),
+        };
+        let mut e = 0usize;
+        while e < edges.len(&cx) {
+            let (edge, skip) = edges.at(&cx, e);
+            let lists = match incoming.get(&cx, edge.target) {
+                Some(found) => found,
+                None => {
+                    let made: ArenaVec[ArenaVec[Str['k], 'k], 'k] = ArenaVec::new(&mut cx);
+                    incoming.insert(&mut cx, edge.target, made);
+                    made
+                },
+            };
+            let args: ArenaVec[Str['k], 'k] = ArenaVec::new(&mut cx);
+            let mut s = 0usize;
+            while s < skip {
+                args.push(&mut cx, Str::from_static(&cx, ""));
+                s = s + 1usize;
+            }
+            let mut a = 0usize;
+            while a < edge.args.len(&cx) {
+                args.push(&mut cx, edge.args.at(&cx, a));
+                a = a + 1usize;
+            }
+            lists.push(&mut cx, args);
+            e = e + 1usize;
+        }
+        b = b + 1usize;
+    }
+    // Optimistically, as constant propagation does: a name in `tracked` is unknown yet until it gets a
+    // state, `Some` code or `None` once it is shown to hold no one code; any other name holds none.
+    let tracked: ArenaSet[Str['k], 'k] = ArenaSet::new(&mut cx);
+    let state: ArenaMap[Str['k], Option[(Instr['k], bool)], 'k] = ArenaMap::new(&mut cx);
+    let mut t = 0usize;
+    while t < fun.blocks.len(&cx) {
+        let block = fun.blocks.at(&cx, t);
+        if t > 0usize {
+            let mut p = 0usize;
+            while p < block.params.len(&cx) {
+                let added = tracked.insert(&mut cx, block.params.at(&cx, p).name);
+                p = p + 1usize;
+            }
+        }
+        let mut i = 0usize;
+        while i < block.instrs.len(&cx) {
+            let instr = block.instrs.at(&cx, i);
+            if instr.op.is(&cx, "fn") || instr.op.is(&cx, "copy") && instr.lhs.len(&cx) == 1usize
+                || instr.op.is(&cx, "construct") && is_closure_type(&cx, instr.ty) {
+                let added = tracked.insert(&mut cx, instr.lhs.at(&cx, 0usize));
+            } else if instr.op.is(&cx, "destruct") && instr.lhs.len(&cx) == 2usize && is_closure_type(&cx, instr.ty) {
+                let added = tracked.insert(&mut cx, instr.lhs.at(&cx, 1usize));
+            }
+            i = i + 1usize;
+        }
+        t = t + 1usize;
+    }
+    let mut changed = true;
+    while changed {
+        changed = false;
+        let mut b = 1usize;
+        while b < fun.blocks.len(&cx) {
+            let block = fun.blocks.at(&cx, b);
+            let lists = match incoming.get(&cx, block.label) {
+                Some(found) => found,
+                None => ArenaVec::new(&mut cx),
+            };
+            let mut p = 0usize;
+            while p < block.params.len(&cx) {
+                let name = block.params.at(&cx, p).name;
+                // the meet of what each edge passes
+                let mut met: Option[Option[(Instr['k], bool)]] = Option::None;
+                let mut l = 0usize;
+                while l < lists.len(&cx) {
+                    let args = lists.at(&cx, l);
+                    let arg = if p < args.len(&cx) { args.at(&cx, p) } else { Str::from_static(&cx, "") };
+                    met = meet(&cx, met, code_state(&cx, tracked, state, arg));
+                    l = l + 1usize;
+                }
+                if lists.is_empty(&cx) {
+                    met = Option::Some.(Option::None);
+                }
+                if settle(&mut cx, state, name, met) {
+                    changed = true;
+                }
+                p = p + 1usize;
+            }
+            b = b + 1usize;
+        }
+        let mut c = 0usize;
+        while c < fun.blocks.len(&cx) {
+            let block = fun.blocks.at(&cx, c);
+            let mut i = 0usize;
+            while i < block.instrs.len(&cx) {
+                let instr = block.instrs.at(&cx, i);
+                if instr.op.is(&cx, "fn") {
+                    let made: Option[Option[(Instr['k], bool)]] = Option::Some.(Option::Some.((instr, false)));
+                    if settle(&mut cx, state, instr.lhs.at(&cx, 0usize), made) {
+                        changed = true;
+                    }
+                } else if instr.op.is(&cx, "copy") && instr.lhs.len(&cx) == 1usize {
+                    if settle(&mut cx, state, instr.lhs.at(&cx, 0usize), code_state(&cx, tracked, state, instr.args.at(&cx, 0usize))) {
+                        changed = true;
+                    }
+                } else if instr.op.is(&cx, "construct") && is_closure_type(&cx, instr.ty) {
+                    let made = if instr.args.len(&cx) != 2usize {
+                        Option::Some.(Option::None)
+                    } else {
+                        match code_state(&cx, tracked, state, instr.args.at(&cx, 1usize)) {
+                            Some(found) => {
+                                match found {
+                                    Some(code) => {
+                                        let (f, wrapped) = code;
+                                        if wrapped { Option::Some.(Option::None) } else { Option::Some.(Option::Some.((f, true))) }
+                                    },
+                                    None => Option::Some.(Option::None),
+                                }
+                            },
+                            None => Option::None,
+                        }
+                    };
+                    if settle(&mut cx, state, instr.lhs.at(&cx, 0usize), made) {
+                        changed = true;
+                    }
+                } else if instr.op.is(&cx, "destruct") && instr.lhs.len(&cx) == 2usize && is_closure_type(&cx, instr.ty) {
+                    let made = match code_state(&cx, tracked, state, instr.args.at(&cx, 0usize)) {
+                        Some(found) => {
+                            match found {
+                                Some(code) => {
+                                    let (f, wrapped) = code;
+                                    if wrapped { Option::Some.(Option::Some.((f, false))) } else { Option::Some.(Option::None) }
+                                },
+                                None => Option::Some.(Option::None),
+                            }
+                        },
+                        None => Option::None,
+                    };
+                    if settle(&mut cx, state, instr.lhs.at(&cx, 1usize), made) {
+                        changed = true;
+                    }
+                }
+                i = i + 1usize;
+            }
+            c = c + 1usize;
+        }
+    }
+    let names = state.keys(&mut cx);
+    let mut n = 0usize;
+    while n < names.len(&cx) {
+        let name = names.at(&cx, n);
+        match state.at(&cx, name) {
+            Some(code) => {
+                known.insert(&mut cx, name, code);
+            },
+            None => (),
+        };
+        n = n + 1usize;
+    }
+    known
+}
+
+// The state of `name` in `known_codes`: `None` while a tracked name is unknown yet, else `Some` of
+// its code or of `None`.
+forall 'k.
+fn code_state(&cx: Domain!['k], tracked: ArenaSet[Str['k], 'k], state: ArenaMap[Str['k], Option[(Instr['k], bool)], 'k], name: Str['k]) -> Option[Option[(Instr['k], bool)]] {
+    match state.get(&cx, name) {
+        Some(found) => Option::Some.(found),
+        None => if tracked.contains(&cx, name) { Option::None } else { Option::Some.(Option::None) },
+    }
+}
+
+// The meet of two states: unknown yet gives way to either, two codes agree or hold none.
+forall 'k.
+fn meet(&cx: Domain!['k], a: Option[Option[(Instr['k], bool)]], b: Option[Option[(Instr['k], bool)]]) -> Option[Option[(Instr['k], bool)]] {
+    match a {
+        None => b,
+        Some(x) => {
+            match b {
+                None => Option::Some.(x),
+                Some(y) => {
+                    match x {
+                        None => Option::Some.(Option::None),
+                        Some(cx_) => {
+                            match y {
+                                None => Option::Some.(Option::None),
+                                Some(cy) => if same_code(&cx, cx_, cy) { Option::Some.(Option::Some.(cx_)) } else { Option::Some.(Option::None) },
+                            }
+                        },
+                    }
+                },
+            }
+        },
+    }
+}
+
+// Lowers `name`'s state to `to`, never back up: whether it changed.
+forall 'k.
+fn settle(&mut cx: Domain!['k], state: ArenaMap[Str['k], Option[(Instr['k], bool)], 'k], name: Str['k], to: Option[Option[(Instr['k], bool)]]) -> bool {
+    let to = match to {
+        Some(found) => found,
+        None => return false,
+    };
+    match state.get(&cx, name) {
+        Some(was) => {
+            match was {
+                Some(code) => {
+                    match to {
+                        Some(new) => {
+                            if same_code(&cx, code, new) {
+                                false
+                            } else {
+                                state.insert(&mut cx, name, Option::None);
+                                true
+                            }
+                        },
+                        None => {
+                            state.insert(&mut cx, name, Option::None);
+                            true
+                        },
+                    }
+                },
+                None => false,
+            }
+        },
+        None => {
+            state.insert(&mut cx, name, to);
+            true
+        },
+    }
+}
+
+// Whether two known codes are the same function at the same type arguments.
+forall 'k.
+fn same_code(&cx: Domain!['k], a: (Instr['k], bool), b: (Instr['k], bool)) -> bool {
+    let (x, xw) = a;
+    let (y, yw) = b;
+    if xw != yw || !x.args.at(&cx, 0usize).eq(&cx, y.args.at(&cx, 0usize)) || x.tys.len(&cx) != y.tys.len(&cx) {
+        return false;
+    }
+    let mut t = 0usize;
+    while t < x.tys.len(&cx) {
+        if !same(&cx, x.tys.at(&cx, t), y.tys.at(&cx, t)) {
+            return false;
+        }
+        t = t + 1usize;
+    }
+    true
+}
+
+// The members of a closure's type, `struct {env, code}`, the code a function value.
+forall 'k.
+fn closure_members(&cx: Domain!['k], ty: Type['k]) -> Option[(Type['k], Type['k])] {
+    match ty {
+        Struct(members) => {
+            if members.len(&cx) != 2usize {
+                return Option::None;
+            }
+            let env = members.at(&cx, 0usize);
+            let code = members.at(&cx, 1usize);
+            if !env.name.is(&cx, "env") || !code.name.is(&cx, "code") {
+                return Option::None;
+            }
+            match code.ty {
+                Fn(f) => Option::Some.((env.ty, code.ty)),
+                _ => Option::None,
+            }
+        },
+        _ => Option::None,
+    }
+}
+
+forall 'k.
+fn is_closure_type(&cx: Domain!['k], ty: Option[Type['k]]) -> bool {
+    match ty {
+        Some(t) => closure_members(&cx, t).is_some(),
+        None => false,
+    }
+}
+
+forall 'k.
+fn closure_code_type(&cx: Domain!['k], ty: Type['k]) -> Option[Type['k]] {
+    match closure_members(&cx, ty) {
+        Some(found) => {
+            let (env, code) = found;
+            Option::Some.(code)
+        },
+        None => Option::None,
+    }
+}
+
+forall 'k.
+fn closure_env_type(&cx: Domain!['k], ty: Type['k]) -> Option[Type['k]] {
+    match closure_members(&cx, ty) {
+        Some(found) => {
+            let (env, code) = found;
+            Option::Some.(env)
+        },
+        None => Option::None,
+    }
+}
+
 forall 'k.
 fn allocate(&mut cx: Domain!['k], base: Str['k], pool: Pool['k]) -> Str['k] {
     let start = if is_digit(base.byte_or_zero(&cx, 0usize)) { Buffer!::new().put("k_").write(&cx, base).save(&mut cx) } else { base };
@@ -607,6 +934,9 @@ exposed struct Backend {
     symbols: ArenaMap[(FunKey['k], u64), ArenaVec[(ArenaVec[Type['k], 'k], Str['k]), 'k], 'k],
     // the same, by structure: an earlier request with these very arguments
     symbol_index: ArenaMap[(FunKey['k], ArenaVec[Type['k], 'k]), Str['k], 'k],
+    // (a specialization's symbol, the closure codes it is called with) -> the copy of it that
+    // knows those codes (`specialize`)
+    special: ArenaMap[(Str['k], Str['k]), Str['k], 'k],
     // the part of a specialization's C identity that depends only on its function definition
     signature_keys: ArenaMap[FunKey['k], Str['k], 'k],
     // Whether a resolved type is passed indirectly in C, shared across function specializations.
@@ -668,6 +998,8 @@ exposed struct Backend {
     // (block label, SSA name) -> whether the value's type is zero-size, as `value_erased_in` finds it
     erasure: Ref[ArenaMap[(Str['k], Str['k]), bool, 'k], 'k],
     blocks: Ref[ArenaMap[Str['k], Block['k], 'k], 'k],
+    // the current function's values whose code is known (`known_codes`)
+    codes: Ref[ArenaMap[Str['k], (Instr['k], bool), 'k], 'k],
     label: Ref[Str['k], 'k],
     // the index of the instruction being written in its block
     index: Ref[usize, 'k],
@@ -792,6 +1124,7 @@ impl Backend['k] {
             defs: ArenaVec::new(&mut cx),
             symbols: ArenaMap::new(&mut cx),
             symbol_index: ArenaMap::new(&mut cx),
+            special: ArenaMap::new(&mut cx),
             signature_keys: ArenaMap::new(&mut cx),
             by_pointer_cache: ArenaMap::new(&mut cx),
             queue: ArenaVec::new(&mut cx),
@@ -829,6 +1162,7 @@ impl Backend['k] {
             typed: ref_in(&mut cx, ArenaMap::new(&mut cx)),
             erasure: ref_in(&mut cx, ArenaMap::new(&mut cx)),
             blocks: ref_in(&mut cx, ArenaMap::new(&mut cx)),
+            codes: ref_in(&mut cx, ArenaMap::new(&mut cx)),
             label: ref_in(&mut cx, Str::from_static(&cx, "")),
             index: ref_in(&mut cx, 0usize),
             adapters: ArenaMap::new(&mut cx),
@@ -1481,6 +1815,133 @@ impl Backend['k] {
         }
         self.taken.taken.insert(&mut cx, symbol);
         symbol
+    }
+
+    // The code a value of the current function is known to hold (`known_codes`): the `fn`
+    // instruction, its type arguments substituted, and whether the value is a closure.
+    fn known_code(self, &mut cx: Domain!['k], arg: Str['k]) -> Option[(Instr['k], bool)] {
+        let (code, wrapped) = match self.codes.copy(&cx).get(&cx, arg) {
+            Some(found) => found,
+            None => return Option::None,
+        };
+        if self.program.externs.contains(&cx, code.args.at(&cx, 0usize)) {
+            return Option::None;
+        }
+        let tys: ArenaVec[Type['k], 'k] = ArenaVec::new(&mut cx);
+        let mut t = 0usize;
+        while t < code.tys.len(&cx) {
+            tys.push(&mut cx, self.substitute_type(&mut cx, code.tys.at(&cx, t)));
+            t = t + 1usize;
+        }
+        Option::Some.((Instr.{ lhs: code.lhs, op: code.op, args: code.args, ty: code.ty, tys, lit: code.lit, is_unsafe: code.is_unsafe, binders: code.binders, pos: code.pos }, wrapped))
+    }
+
+    // The specialization `symbol` of `key` for a call with `args`, or, when some of those arguments are
+    // functions or closures whose code is known (`known_code`), a copy of it that knows that code: its
+    // entry makes those parameters again from the known function, so the C compiler sees each call
+    // of them as a direct call before it decides what to import across files (ThinLTO imports
+    // what a function calls, not what it is handed).
+    fn specialize(self, &mut cx: Domain!['k], key: FunKey['k], fun: Fun['k], sub: ArenaMap[Str['k], Type['k], 'k], symbol: Str['k], args: ArenaVec[Str['k], 'k]) -> Str['k] {
+        let entry = fun.blocks.at(&cx, 0usize);
+        let adapter = match key {
+            Function(name) => self.adapter(&mut cx, name).is_some(),
+            Method(trait_, index, method) => false,
+        };
+        if entry.params.len(&cx) != args.len(&cx) || adapter {
+            return symbol;
+        }
+        let known: ArenaVec[(usize, Instr['k], bool), 'k] = ArenaVec::new(&mut cx);
+        let mut identity = Buffer!::new();
+        let mut i = 0usize;
+        while i < args.len(&cx) {
+            match self.known_code(&mut cx, args.at(&cx, i)) {
+                Some(found) => {
+                    let (code, wrapped) = found;
+                    let address = self.function_address(&mut cx, code);
+                    identity = identity.put(i).put(if wrapped { "c" } else { "f" }).write(&cx, address).put(";");
+                    known.push(&mut cx, (i, code, wrapped));
+                },
+                None => (),
+            };
+            i = i + 1usize;
+        }
+        if known.is_empty(&cx) {
+            identity.dispose();
+            return symbol;
+        }
+        let identity = identity.save(&mut cx);
+        match self.special.get(&cx, (symbol, identity)) {
+            Some(found) => return found,
+            None => (),
+        };
+        let special = allocate(&mut cx, Buffer!::new().write(&cx, symbol).put("_known").save(&mut cx), self.taken);
+        self.special.insert(&mut cx, (symbol, identity), special);
+        let typed = self.recorded.at(&cx, key);
+        let params: ArenaVec[Binding['k], 'k] = ArenaVec::new(&mut cx);
+        let made: ArenaVec[Instr['k], 'k] = ArenaVec::new(&mut cx);
+        let mut p = 0usize;
+        while p < entry.params.len(&cx) {
+            params.push(&mut cx, entry.params.at(&cx, p));
+            p = p + 1usize;
+        }
+        let mut k = 0usize;
+        while k < known.len(&cx) {
+            let (at, code, wrapped) = known.at(&cx, k);
+            let param = entry.params.at(&cx, at);
+            let name = param.name;
+            let incoming = Buffer!::new().write(&cx, name).put("#in").save(&mut cx);
+            let function = Buffer!::new().write(&cx, name).put("#fn").save(&mut cx);
+            params.set(&mut cx, at, Binding.{ name: incoming, ty: param.ty });
+            let added = typed.insert(&mut cx, (entry.label, incoming), param.ty);
+            let code_ty = match closure_code_type(&cx, param.ty) {
+                Some(ty) => ty,
+                None => param.ty,
+            };
+            let added = typed.insert(&mut cx, (entry.label, function), code_ty);
+            made.push(&mut cx, Instr.{ lhs: ArenaVec::one(&mut cx, function), op: code.op, args: code.args, ty: code.ty, tys: code.tys, lit: code.lit,
+                is_unsafe: code.is_unsafe, binders: ArenaVec::new(&mut cx), pos: code.pos });
+            if wrapped {
+                let env = Buffer!::new().write(&cx, name).put("#env").save(&mut cx);
+                let old = Buffer!::new().write(&cx, name).put("#old").save(&mut cx);
+                match closure_env_type(&cx, param.ty) {
+                    Some(ty) => {
+                        let added = typed.insert(&mut cx, (entry.label, env), ty);
+                    },
+                    None => (),
+                };
+                let added = typed.insert(&mut cx, (entry.label, old), code_ty);
+                made.push(&mut cx, Instr.{ lhs: ArenaVec::two(&mut cx, env, old), op: Str::from_static(&cx, "destruct"), args: ArenaVec::one(&mut cx, incoming),
+                    ty: Option::Some.(param.ty), tys: ArenaVec::new(&mut cx), lit: Option::None, is_unsafe: false, binders: ArenaVec::new(&mut cx), pos: code.pos });
+                made.push(&mut cx, Instr.{ lhs: ArenaVec::one(&mut cx, name), op: Str::from_static(&cx, "construct"), args: ArenaVec::two(&mut cx, env, function),
+                    ty: Option::Some.(param.ty), tys: ArenaVec::new(&mut cx), lit: Option::None, is_unsafe: false, binders: ArenaVec::new(&mut cx), pos: code.pos });
+            } else {
+                made.push(&mut cx, Instr.{ lhs: ArenaVec::one(&mut cx, name), op: Str::from_static(&cx, "copy"), args: ArenaVec::one(&mut cx, function),
+                    ty: Option::None, tys: ArenaVec::new(&mut cx), lit: Option::None, is_unsafe: false, binders: ArenaVec::new(&mut cx), pos: code.pos });
+            }
+            k = k + 1usize;
+        }
+        let mut e = 0usize;
+        while e < entry.instrs.len(&cx) {
+            made.push(&mut cx, entry.instrs.at(&cx, e));
+            e = e + 1usize;
+        }
+        let blocks: ArenaVec[Block['k], 'k] = ArenaVec::new(&mut cx);
+        blocks.push(&mut cx, Block.{ label: entry.label, params, instrs: made, term: entry.term, brands: entry.brands, empty: entry.empty,
+            known: entry.known, opened: entry.opened, pos: entry.pos });
+        let mut b = 1usize;
+        while b < fun.blocks.len(&cx) {
+            blocks.push(&mut cx, fun.blocks.at(&cx, b));
+            b = b + 1usize;
+        }
+        let copy = Fun.{ name: fun.name, params: fun.params, premises: fun.premises, ret: fun.ret, ptypes: fun.ptypes, blocks, locals: fun.locals,
+            is_unsafe: fun.is_unsafe, home: fun.home, pos: fun.pos, shared: fun.shared, inline: fun.inline };
+        self.queue.push(&mut cx, (key, copy, sub.clone(&mut cx), special));
+        let unit = self.requested_at.insert(&mut cx, special, self.requested_at.at(&cx, symbol));
+        let refs = self.by_ref.at(&cx, symbol);
+        self.by_ref.insert(&mut cx, special, refs);
+        let outs = self.outs.at(&cx, symbol);
+        self.outs.insert(&mut cx, special, outs);
+        special
     }
 
     fn function_address(self, &mut cx: Domain!['k], instr: Instr['k]) -> Str['k] {
@@ -2174,6 +2635,8 @@ impl Backend['k] {
             plan = Plan::new(&mut cx, fun, components, adapters, shapes, renames);
             self.plan.set(&mut cx, Option::Some.(plan));
         }
+        let codes = known_codes(&mut cx, fun);
+        self.codes.set(&mut cx, codes);
         self.locals.copy(&cx).clear(&mut cx);
         self.aliases.copy(&cx).clear(&mut cx);
         self.forwards.copy(&cx).clear(&mut cx);
@@ -3852,6 +4315,7 @@ impl Backend['k] {
                 i = i + 1usize;
             }
             let symbol = self.request(&mut cx, FunKey::Function.(callee), fun, sub);
+            let symbol = self.specialize(&mut cx, FunKey::Function.(callee), fun, sub, symbol, instr.args.skip(&mut cx, 1usize));
             self.emit_call(&mut cx, &mut lines, instr, symbol, fun.ret, sub, instr.args.skip(&mut cx, 1usize), self.by_ref.at(&cx, symbol), self.outs.at(&cx, symbol));
         }
     }
@@ -3866,6 +4330,7 @@ impl Backend['k] {
         }
         let (key, fun, sub) = self.resolve_trait(&mut cx, a.at(&cx, 0usize), a.at(&cx, 1usize), tys);
         let symbol = self.request(&mut cx, key, fun, sub);
+        let symbol = self.specialize(&mut cx, key, fun, sub, symbol, a.skip(&mut cx, 2usize));
         self.emit_call(&mut cx, &mut lines, instr, symbol, fun.ret, sub, a.skip(&mut cx, 2usize), self.by_ref.at(&cx, symbol), self.outs.at(&cx, symbol));
     }
 

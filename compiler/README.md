@@ -76,10 +76,15 @@ the thunks (`kursal-thunks.c`), and each module's functions, in files of about 5
 (`-flto=thin`) or GCC (`-flto=auto`) as `$KURSAL_CC`, the files are compiled in parallel,
 `$KURSAL_JOBS` at once or else one per processor, and linked with link-time optimization, which restores the inlining across files; a
 build removes the files an earlier one left that it does not write. ThinLTO brings a function of
-another file in only where it is called, so a closure that one module's function passes to another
-module's function, which calls it, stays a call through a pointer (`core::mem::Ref::copy`'s
-reader); `--full-lto` links with Clang's full LTO (`-flto=full`), which optimizes the files as one
-and inlines it, at several times the link time. GCC's is always full. With `--single-c`, or another C
+another file in only where it is called, and a closure that one module's function passes to another
+module's function, which calls it, is only handed over, not called. So a call that passes a closure,
+or a function value, whose code is known gets a copy of the callee that knows it (`_known`, made by
+`Backend::specialize`): its entry makes the parameter again from the known function, the C compiler
+sees the calls of it as direct calls before ThinLTO decides what to import, and `core::mem::Ref::copy`'s
+reader, called by `Read::read`, is inlined wherever a value is copied out of a `Ref`. Copies pass the
+code on through copies, block parameters and loops, so a comparator handed down a recursive sort is
+known in every call. `--full-lto` links with Clang's full LTO (`-flto=full`), which optimizes the
+files as one, at several times the link time. GCC's is always full. With `--single-c`, or another C
 compiler, the C is one file, `a.out.c`, compiled whole: slower to build, a few percent faster to
 run. `--single-c --full-lto` compiles that file with Clang's full LTO (GCC's own LTO with GCC), so the
 optimizer runs over the whole program again at the link: a loop whose trip count only became

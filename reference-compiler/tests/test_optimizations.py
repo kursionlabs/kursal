@@ -766,5 +766,59 @@ class QualifierTests(unittest.TestCase):
         self.assertEqual(run(c), 2)
 
 
+    def test_a_call_passing_known_code_calls_a_copy_that_knows_it(self):
+        # `twice` is handed a closure whose code is `add`, and `many` hands it on around a loop: each
+        # gets a copy (`_known`) whose entry makes the closure again from `add`, so the C compiler
+        # sees its calls of the closure call `add` before it decides what to import across files.
+        closure = "(struct (env u32) (code (fn (u32 u32) u32)))"
+        c = c_of(f"""
+(fun add u32 (u32 u32)
+  (entry ((%e u32) (%x u32))
+    (= %r (add %e %x))
+    (ret %r)))
+(fun twice u32 ({closure} u32)
+  (entry ((%f {closure}) (%x u32))
+    (= (%e %c) (destruct %f {closure}))
+    (= %c1 (copy %c))
+    (= %e1 (copy %e))
+    (= %y (call %c1 %e1 %x))
+    (= %z (call %c %e %y))
+    (ret %z)))
+(fun many u32 ({closure} u32)
+  (entry ((%f {closure}) (%n u32))
+    (= %zero (const u32 0))
+    (jmp head %f %n %zero))
+  (head ((%g {closure}) (%k u32) (%acc u32))
+    (= %none (const u32 0))
+    (= %k1 (copy %k))
+    (= %more (gt %k1 %none))
+    (jnz %more (body %g %k %acc) (done %acc)))
+  (body ((%h {closure}) (%k2 u32) (%a2 u32))
+    (= %h1 (copy %h))
+    (= %a3 (call twice %h1 %a2))
+    (= %one (const u32 1))
+    (= %k3 (sub %k2 %one))
+    (jmp head %h %k3 %a3))
+  (done ((%out u32))
+    (ret %out)))
+(fun main i32 ()
+  (entry ()
+    (= %e (const u32 3))
+    (= %c (fn add))
+    (= %f (construct {closure} %e %c))
+    (= %n (const u32 2))
+    (= %r (call many %f %n))
+    (= %s (int_cast %r i32))
+    (ret %s)))
+""")
+        def known(name: str) -> str:
+            found = re.search(rf"^static [^\n]*\d{name}17h[0-9a-f]+E_known\([^\n]*\) {{\n(.*?)\n}}\n", c, re.M | re.S)
+            assert found is not None, name
+            return found.group(1)
+        self.assertRegex(known("twice"), r"= _ZN\w+3add\w+;")
+        self.assertRegex(known("many"), r"_ZN\w+5twice\w+E_known\(")
+        self.assertRegex(body(c, "main"), r"_ZN\w+4many\w+E_known\(")
+        self.assertEqual(run(c), 12)
+
 if __name__ == "__main__":
     unittest.main()

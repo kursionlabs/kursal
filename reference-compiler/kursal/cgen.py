@@ -205,6 +205,113 @@ def _erase(ty: Type, types: Types) -> Type:
     return map_children(ty, lambda child: erase(child, types))
 
 
+def closure_members(ty: Optional[Type]) -> Optional[tuple[Type, Type]]:
+    """The members of a closure's type, `struct {env, code}`, the code a function value."""
+    if not isinstance(ty, Struct) or len(ty.fields) != 2:
+        return None
+    (env_name, env), (code_name, code) = ty.fields
+    if env_name != "env" or code_name != "code" or not isinstance(code, Fn):
+        return None
+    return env, code
+
+
+def known_codes(fun: Fun) -> dict[str, tuple[Instr, bool]]:
+    """The values of `fun` whose code is known, each with the `fn` instruction that made it and whether
+    it is a closure (`{env, code}`) rather than a function value: a function value, a copy of one, a
+    closure made with one, the code taken out of one, and a block parameter every edge to the block
+    passes the same known code. Optimistically, as constant propagation does: a tracked name is unknown
+    yet until it gets a state, its code or `None` once it is shown to hold no one code; any other name
+    holds none."""
+    incoming: dict[str, list[list[str]]] = {}
+    for block in fun.blocks:
+        term = block.term
+        edges: list[tuple[Edge, int]] = []
+        if isinstance(term, Jmp):
+            edges.append((term.edge, 0))
+        elif isinstance(term, Jnz):
+            edges += [(term.then, 0), (term.other, 0)]
+        elif isinstance(term, Switch):
+            skip = 0 if term.scrutinee.startswith("&") else 1
+            edges += [(arm.edge, skip) for arm in term.arms]
+        for edge, skip in edges:
+            incoming.setdefault(edge.target, []).append([""] * skip + list(edge.args))
+    tracked: set[str] = set()
+    for b, block in enumerate(fun.blocks):
+        if b > 0:
+            tracked.update(name for name, _ in block.params)
+        for instr in block.instrs:
+            if instr.op == "fn" or instr.op == "copy" and len(instr.lhs) == 1 or \
+                    instr.op == "construct" and closure_members(instr.ty) is not None:
+                tracked.add(instr.lhs[0])
+            elif instr.op == "destruct" and len(instr.lhs) == 2 and closure_members(instr.ty) is not None:
+                tracked.add(instr.lhs[1])
+    UNKNOWN = "unknown"
+    state: dict[str, Optional[tuple[Instr, bool]]] = {}
+
+    def code_state(name: str) -> object:
+        if name in state:
+            return state[name]
+        return UNKNOWN if name in tracked else None
+
+    def same_code(a: tuple[Instr, bool], b: tuple[Instr, bool]) -> bool:
+        return a[1] == b[1] and a[0].args[0] == b[0].args[0] and a[0].tys == b[0].tys
+
+    def meet(a: object, b: object) -> object:
+        if a is UNKNOWN:
+            return b
+        if b is UNKNOWN:
+            return a
+        if a is None or b is None:
+            return None
+        assert isinstance(a, tuple) and isinstance(b, tuple)
+        return a if same_code(a, b) else None
+
+    def settle(name: str, to: object) -> bool:
+        if to is UNKNOWN:
+            return False
+        assert to is None or isinstance(to, tuple)
+        if name not in state:
+            state[name] = to
+            return True
+        was = state[name]
+        if was is None:
+            return False
+        if to is not None and same_code(was, to):
+            return False
+        state[name] = None
+        return True
+
+    changed = True
+    while changed:
+        changed = False
+        for block in fun.blocks[1:]:
+            lists = incoming.get(block.label, [])
+            for p, (name, _) in enumerate(block.params):
+                met: object = UNKNOWN
+                for args in lists:
+                    met = meet(met, code_state(args[p] if p < len(args) else ""))
+                if not lists:
+                    met = None
+                changed |= settle(name, met)
+        for block in fun.blocks:
+            for instr in block.instrs:
+                if instr.op == "fn":
+                    changed |= settle(instr.lhs[0], (instr, False))
+                elif instr.op == "copy" and len(instr.lhs) == 1:
+                    changed |= settle(instr.lhs[0], code_state(instr.args[0]))
+                elif instr.op == "construct" and closure_members(instr.ty) is not None:
+                    found = code_state(instr.args[1]) if len(instr.args) == 2 else None
+                    if isinstance(found, tuple):
+                        found = None if found[1] else (found[0], True)
+                    changed |= settle(instr.lhs[0], found)
+                elif instr.op == "destruct" and len(instr.lhs) == 2 and closure_members(instr.ty) is not None:
+                    found = code_state(instr.args[0])
+                    if isinstance(found, tuple):
+                        found = (found[0], False) if found[1] else None
+                    changed |= settle(instr.lhs[1], found)
+    return {name: code for name, code in state.items() if code is not None}
+
+
 class Backend:
     def __init__(self, program: Program, checker: Checker,
                  fun_types: Optional[dict[int, dict[tuple[str, str], Type]]] = None) -> None:
@@ -223,6 +330,12 @@ class Backend:
         self.defs: list[str] = []
         self.symbols: dict[int, dict[tuple[str, ...], str]] = {}  # function -> its specializations' unbranded arguments' `type_key`s -> C symbol
         self.queue: list[tuple[Fun, Mapping[str, Type], str]] = []
+        # (a specialization's symbol, the closure codes it is called with) -> the copy of it that knows
+        # those codes (`specialize`), and each copy, kept so that its id stays its own
+        self.special: dict[tuple[str, tuple[tuple[int, bool, str], ...]], str] = {}
+        self.copies: list[Fun] = []
+        # the current function's values whose code is known (`known_codes`)
+        self.codes: dict[str, tuple[Instr, bool]] = {}
         # Each function in order: its symbol, when its head waits for its body (`looping`), else its head;
         # its body.
         self.emitted: list[tuple[Optional[str], str, str]] = []
@@ -552,6 +665,73 @@ class Backend:
         self.taken.add(symbol)
         return symbol
 
+    def known_code(self, arg: str) -> Optional[tuple[Instr, bool]]:
+        """The code a value of the current function is known to hold (`known_codes`): the `fn`
+        instruction, its type arguments substituted, and whether the value is a closure."""
+        found = self.codes.get(arg)
+        if found is None:
+            return None
+        code, wrapped = found
+        if code.args[0] in self.program.externs:
+            return None
+        return replace(code, tys=tuple(self.substitute_type(t) for t in code.tys)), wrapped
+
+    def specialize(self, fun: Fun, sub: Mapping[str, Type], symbol: str, args: Sequence[str], adapter: bool) -> str:
+        """The specialization `symbol` of `fun` for a call with `args`, or, when some of those arguments
+        are functions or closures whose code is known (`known_code`), a copy of it that knows that code:
+        its entry makes those parameters again from the known function, so the C compiler sees each call
+        of them as a direct call before it decides what to import across files (ThinLTO imports what a
+        function calls, not what it is handed)."""
+        entry = fun.blocks[0]
+        if len(entry.params) != len(args) or adapter:
+            return symbol
+        known: list[tuple[int, Instr, bool]] = []
+        identity: list[tuple[int, bool, str]] = []
+        for i, arg in enumerate(args):
+            found = self.known_code(arg)
+            if found is not None:
+                code, wrapped = found
+                identity.append((i, wrapped, self.function_address(code)))
+                known.append((i, code, wrapped))
+        if not known:
+            return symbol
+        key = (symbol, tuple(identity))
+        if key in self.special:
+            return self.special[key]
+        special = self.special[key] = allocate(f"{symbol}_known", self.taken)
+        typed = self.fun_types[id(fun)]
+        params = list(entry.params)
+        made: list[Instr] = []
+        for at, code, wrapped in known:
+            name, ty = entry.params[at]
+            incoming, function = f"{name}#in", f"{name}#fn"
+            params[at] = (incoming, ty)
+            typed[entry.label, incoming] = ty
+            members = closure_members(ty)
+            code_ty = members[1] if members is not None else ty
+            typed[entry.label, function] = code_ty
+            made.append(replace(code, lhs=(function,), binders=()))
+            if wrapped:
+                env, old = f"{name}#env", f"{name}#old"
+                if members is not None:
+                    typed[entry.label, env] = members[0]
+                typed[entry.label, old] = code_ty
+                made.append(Instr((env, old), "destruct", (incoming,), ty, pos=code.pos))
+                made.append(Instr((name,), "construct", (env, function), ty, pos=code.pos))
+            else:
+                made.append(Instr((name,), "copy", (function,), pos=code.pos))
+        copy = replace(fun, blocks=(replace(entry, params=tuple(params), instrs=(*made, *entry.instrs)), *fun.blocks[1:]))
+        self.copies.append(copy)
+        self.fun_types[id(copy)] = typed
+        if id(fun) in self.instance_params:
+            self.instance_params[id(copy)] = self.instance_params[id(fun)]
+        self.function_ids[id(copy)] = self.function_ids[id(fun)]
+        self.queue.append((copy, dict(sub), special))
+        self.requested_at[special] = self.requested_at[symbol]
+        self.by_ref[special] = self.by_ref[symbol]
+        self.outs[special] = self.outs[symbol]
+        return special
+
     def function_address(self, instr: Instr) -> str:
         name = instr.args[0]
         if name in self.program.externs:
@@ -750,6 +930,7 @@ class Backend:
             fun = homed(fun, homes)
             self.fun = fun
             self.plan = Plan(fun, components, adapters, shapes, renames)
+        self.codes = known_codes(fun)
         self.locals: dict[tuple[str, str], str] = {}
         self.aliases: dict[tuple[str, str], str] = {}
         self.forwards: dict[str, str] = {}
@@ -1424,12 +1605,14 @@ class Backend:
             fun = self.program.funs[callee]
             sub = {p.name: substitute_type(t) for p, t in zip(fun.params, instr.tys)}
             symbol = self.request(fun, sub)
+            symbol = self.specialize(fun, sub, symbol, instr.args[1:], self.adapter(callee) is not None)
             self.emit_call(instr, symbol, fun.ret, sub, instr.args[1:], self.by_ref[symbol], self.outs[symbol])
 
     def trait_call(self, instr: Instr) -> None:
         a = instr.args
         fun, sub = self.resolve_trait(a[0], a[1], tuple(self.substitute_type(t) for t in instr.tys))
         symbol = self.request(fun, sub)
+        symbol = self.specialize(fun, sub, symbol, a[2:], False)
         self.emit_call(instr, symbol, fun.ret, sub, a[2:], self.by_ref[symbol], self.outs[symbol])
 
     def lend_in_place(self, instr: Instr, paths: tuple[str, ...]) -> None:

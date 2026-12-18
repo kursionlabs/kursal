@@ -2155,9 +2155,9 @@ fn main() -> i32 {
     v as i32
 }
 """)
-            # ThinLTO leaves `Ref::copy`'s reader, a closure of `core::mem` called from
-            # `core::cap`, a call through a pointer in `main`; full LTO inlines it, of a file per
-            # module or of one file.
+            # `Ref::copy`'s reader, a closure of `core::mem` called from `core::cap`, is inlined into
+            # `main` by every build: ThinLTO too, since `Read::read` gets a copy that knows the
+            # reader's code, which it then calls directly.
             calls = {}
             for flags in ((), ("--full-lto",), ("--single-c", "--full-lto")):
                 out = Path(directory) / ("_".join(flags) or "thin")
@@ -2168,9 +2168,7 @@ fn main() -> i32 {
                 self.assertEqual(subprocess.run([str(out)]).returncode, 42)
                 listing = subprocess.run(["objdump", "-d", str(out)], capture_output=True, text=True, check=True).stdout
                 calls[flags] = len(re.findall(r"call.*Ref\d*copy\w*closure", listing))
-            self.assertGreater(calls[()], 0)
-            self.assertEqual(calls[("--full-lto",)], 0)
-            self.assertEqual(calls[("--single-c", "--full-lto")], 0)
+            self.assertEqual(calls, {(): 0, ("--full-lto",): 0, ("--single-c", "--full-lto"): 0})
 
         # A split build declares each function in its header without `inline`, so a function
         # `#[inline(always)]`, an impl's method in a file of its own included, still has the external

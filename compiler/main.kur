@@ -16,8 +16,8 @@
 // for each stage, including the copies and arena releases between them. With Clang or GCC, the C is
 // split into a file per module in OUTPUT.build, compiled in parallel, `$KURSAL_JOBS` files at once
 // or else one per processor, and linked with link-time optimization: Clang's ThinLTO, or with
-// --full-lto its full LTO, which links slower and inlines across modules where ThinLTO cannot (a
-// closure passed to a function of another module); GCC's is always full. --single-c writes it as
+// --full-lto its full LTO, which links slower and optimizes the modules as one; GCC's is always
+// full. --single-c writes it as
 // one file, OUTPUT.c, compiled whole, which builds slower and runs a little faster; with --full-lto
 // as well, that file is compiled with link-time optimization too, so the optimizer runs again over
 // the whole program at the link, and unrolls loops whose trip counts only inlining made constant.
@@ -195,7 +195,7 @@ fn front_end(&mut cx: Domain!['k], process_args: Args) -> Option[Handoff['k]] {
     }
     if args.len(&cx) == 2usize && (args.at(&cx, 1usize).is(&cx, "--help") || args.at(&cx, 1usize).is(&cx, "-h")) {
         let (synopsis, details) = if command.is(&cx, "build") {
-            (BUILD, "Build an executable at OUTPUT (default: a.out). --emit-c prints generated C instead.\nPATH is a package directory, kur.toml, or a .kur file. --times prints stage timings to stderr.\nWith Clang or GCC the C goes to OUTPUT.build, a file per module, compiled in parallel and\nlinked with link-time optimization (Clang's ThinLTO; --full-lto for its full LTO, which links\nslower and inlines across modules); --single-c compiles it as one file, OUTPUT.c, and with\n--full-lto as well under full LTO, which optimizes the whole program again at the link.\n")
+            (BUILD, "Build an executable at OUTPUT (default: a.out). --emit-c prints generated C instead.\nPATH is a package directory, kur.toml, or a .kur file. --times prints stage timings to stderr.\nWith Clang or GCC the C goes to OUTPUT.build, a file per module, compiled in parallel and\nlinked with link-time optimization (Clang's ThinLTO; --full-lto for its full LTO, which links\nslower and optimizes the modules as one); --single-c compiles it as one file, OUTPUT.c, and with\n--full-lto as well under full LTO, which optimizes the whole program again at the link.\n")
         } else if command.is(&cx, "doc") {
             (DOC, "Write the pages and search index of the public modules of PATH into DIR, which must not exist.\nDIR is the input directory of a Krayon site; the site supplies krayon.toml and the theme\n(docs/site in the Kursal repository).\n")
         } else if command.is(&cx, "c") {
@@ -727,9 +727,10 @@ fn forget_stale(&mut cx: Domain!['k], dir: Str['k], files: ArenaVec[(Str['k], St
 
 // The link-time optimization flag of the C compiler `compiler`, by its name: for Clang, ThinLTO, or
 // its full LTO when `full`; GCC's own, always full, for GCC; none for another, whose C is then
-// compiled as one file, without it even for `--single-c --full-lto`. ThinLTO imports a function into another module only where it is called, so
-// a closure that a function of one module passes to a function of another, which calls it, is
-// never inlined there (`core::mem::Ref::copy`'s reader); full LTO optimizes all modules as one.
+// compiled as one file, without it even for `--single-c --full-lto`. ThinLTO imports a function
+// into another module only where it is called; a closure handed to a function of another module is
+// called directly in that function's copy that knows its code (`backend::cgen::Backend::specialize`),
+// so it is imported too. Full LTO optimizes all modules as one.
 forall 'k.
 fn link_time_optimization(&cx: Domain!['k], compiler: Str['k], full: bool) -> Option[Str['static]] {
     let mut start = 0usize;
