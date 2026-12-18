@@ -1,0 +1,77 @@
+// A lock and a condition with no allocator and no operating system: the
+// program depends on `core` alone, so the memory a `core::sync::Mutex` and
+// its `Condvar` take is its maker's to provide, as with `core::cap::Shared!`.
+// Here it is scratch in `main`'s own frame (`alloca`), each block with an
+// owner, `Frame!`, a linear value of this program's that stands for it:
+// `place` takes both, and ending the lock or the condition hands the owner
+// back, so the frame's memory can be given up only once neither is in use.
+//
+// The lock and the condition wait through a `core::park::Park`, which a
+// program with threads takes from its platform (`std::sync` uses
+// `libc::sync::Parker`). This one has a single thread, which never finds
+// the lock held, so `Spin` waits by returning at once: the lock checks its
+// word again.
+//
+// The exit code is the sum of 1..=10, counted into the lock's value.
+
+use core::cap::{Exclusive!, Tag!};
+use core::marker::{Obligation, obligation};
+use core::mem::alloca;
+use core::option::Option;
+use core::park::Park;
+use core::process::trap;
+use core::sync::{Condvar, Mutex};
+
+// The scratch in `main`'s frame that a block lies in: linear, so it is
+// handed back rather than forgotten.
+struct Frame! {
+    owes: Obligation[u8],
+}
+
+// Waits by checking again.
+struct Spin {}
+
+instance Park[Spin] {
+    unsafe fn wait(word: *u32, expected: u32) {}
+    unsafe fn wake(word: *u32, count: u32) {}
+}
+
+// Adds `n` to the lock's value, with a token of its domain.
+forall 'm, 'p.
+fn add(lock: Mutex['m, u32, Spin], &node: Tag!['m, 'p], n: u32) {
+    lock.update(&node, &mut |&mut sum| -> () {
+        sum = sum + n;
+    });
+}
+
+fn main() -> i32 {
+    if Mutex::cell_size[u32]() > 32usize || Mutex::cell_align[u32]() > 8usize {
+        trap();
+    }
+    if Condvar::cell_size() > 32usize || Condvar::cell_align() > 8usize {
+        trap();
+    }
+    // 32 bytes each aligned for a `u64`, which hold the blocks (checked
+    // above), and which nothing else in `main` reaches.
+    let lock_at = unsafe (unsafe alloca[[u64; 4]]() as *u8);
+    let cond_at = unsafe (unsafe alloca[[u64; 4]]() as *u8);
+    let exists 'm. (lock, root, guarded) = unsafe Mutex::place[u32, Spin, Frame!](0u32, lock_at, Frame!.{ owes: obligation() });
+    let exists 'c. (ready, ready_root, occupied) = unsafe Condvar::place(lock, cond_at, Frame!.{ owes: obligation() });
+    let mut n = 1u32;
+    while n <= 10u32 {
+        add(lock, &root, n);
+        // Nobody waits, so the notify finds nobody to wake.
+        ready.notify_one(&ready_root);
+        n = n + 1u32;
+    }
+    // Held, the lock cannot be taken again.
+    let (sum, held) = lock.lock(&root);
+    match lock.try_lock(&root) {
+        Some(again) => trap(),
+        None => {},
+    }
+    let { owes: _ } = occupied.release(ready_root);
+    let (sum, frame) = guarded.release(root, sum, held);
+    let { owes: _ } = frame;
+    sum as i32
+}

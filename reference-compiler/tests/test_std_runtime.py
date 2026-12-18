@@ -589,14 +589,14 @@ class StdRuntimeTests(unittest.TestCase):
             use std::option::Option;
             use std::sync::Mutex;
             fn main() -> i32 {
-                let exists 'm. (lock, owner, guarded) = Mutex::new(5u64);
+                let exists 'm. (lock, owner, guarded) = std::sync::mutex(5u64);
                 let (five, held) = lock.lock(&owner);
                 let busy = match lock.try_lock(&owner) { Option::Some(taken) => { let (v, h) = taken; h.discharge(v); 1i32 }, Option::None => 0i32 };
                 held.discharge(five + 1u64);
                 let six = lock.update(&owner, &mut |&mut v| -> u64 { v = v + 1u64; v - 1u64 });
                 let (seven, held) = match lock.try_lock(&owner) { Option::Some(taken) => taken, Option::None => (0u64, lock.lock(&owner).1) };
                 let seven = guarded.dispose(owner, seven, held);
-                let exists 'n. (unit, unit_owner, unit_guarded) = Mutex::new(());
+                let exists 'n. (unit, unit_owner, unit_guarded) = std::sync::mutex(());
                 let (nothing, unit_held) = unit.lock(&unit_owner);
                 let nothing = unit_guarded.dispose(unit_owner, nothing, unit_held);
                 if busy == 0i32 && six == 6u64 && seven == 7u64 { 0 } else { 1 }
@@ -617,7 +617,7 @@ class StdRuntimeTests(unittest.TestCase):
                 }
             }
             fn main() -> i32 {
-                let exists 'm. (lock, owner, guarded) = Mutex::new(1u32);
+                let exists 'm. (lock, owner, guarded) = std::sync::mutex(1u32);
                 let (one, held) = lock.lock(&owner);
                 release(one, held);
                 match lock.try_lock(&owner) {
@@ -653,17 +653,17 @@ class StdRuntimeTests(unittest.TestCase):
              "let exists 'a, 'b. (a, b, split) = owner.split(); let (v, held) = lock.lock(&a); guarded.dispose(owner, v, held) }",
              "'owner' has been moved"),
             # giving up the root strands no value: the `Guarded!` still owes it back, and only the root ends it
-            ("fn f(t: Thread![()]) { let exists 'n. (lock, owner, guarded) = Mutex::new(t); let ended = Dispose::dispose(owner); }",
+            ("fn f(t: Thread![()]) { let exists 'n. (lock, owner, guarded) = std::sync::mutex(t); let ended = Dispose::dispose(owner); }",
              "linear value 'guarded' is not consumed before return"),
-            # nothing outside std::sync makes the record that ends a lock
+            # nothing outside the library makes the record that ends a lock
             ("fn f(lock: Mutex['m, u32]) -> Guarded!['m, u32] { Guarded!.{ lock } }",
-             "the shape of std::sync::Guarded! is not exposed here"),
+             "Guarded! is a type alias; it stands only where a type is written"),
             # the lock's own capability is no capability over the value's domain
             ("fn f(&mut node: Tag!['m, 'm], r: Ref[u32, 'k]) { r.set(&mut node, 1u32) }",
              "brand mismatch: 'm and 'k"),
-            # nothing outside std::sync makes a proof of holding
+            # nothing outside the library makes a proof of holding
             ("fn f(lock: Mutex['m, u32]) -> Held!['m, u32] { Held!.{ lock } }",
-             "the shape of std::sync::Held! is not exposed here"),
+             "Held! is a type alias; it stands only where a type is written"),
         )
         for body, message in cases:
             with self.subTest(body=body):
@@ -676,7 +676,7 @@ class StdRuntimeTests(unittest.TestCase):
             use std::cap::{Exclusive!, Tag!};
             use std::option::Result;
             use std::process::trap;
-            use std::sync::{Condvar, Guarded!, Mutex};
+            use std::sync::{Condvar, Guarded!, Mutex, Occupied!};
             use std::thread::{spawn, Thread!};
             forall 'm, 'c, 'p, 'q.
             fn wait_for(flag: Mutex['m, bool], go: Condvar['m, 'c], lock: Tag!['m, 'p], node: Tag!['c, 'q]) -> (Tag!['m, 'p], Tag!['c, 'q]) {
@@ -693,7 +693,7 @@ class StdRuntimeTests(unittest.TestCase):
                 }
             }
             forall 'm, 'c.
-            fn run(flag: Mutex['m, bool], lock_owner: Exclusive!['m], guarded: Guarded!['m, bool], go: Condvar['m, 'c], go_owner: Exclusive!['c]) -> i32 {
+            fn run(flag: Mutex['m, bool], lock_owner: Exclusive!['m], guarded: Guarded!['m, bool], go: Condvar['m, 'c], go_owner: Exclusive!['c], kept: Occupied!['c]) -> i32 {
                 let exists 'a, 'r. (la, lr, lj) = lock_owner.split();
                 let exists 'b, 'd. (lb, ld, lk) = lr.split();
                 let exists 'x, 's. (ca, cr, cj) = go_owner.split();
@@ -705,38 +705,38 @@ class StdRuntimeTests(unittest.TestCase):
                 go.notify_all(&cd);
                 let (la, ca) = first.join();
                 let (lb, cb) = second.join();
-                go.dispose(cj.discharge((ca, ck.discharge((cb, cd)))));
+                kept.dispose(cj.discharge((ca, ck.discharge((cb, cd)))));
                 let lock_owner = lj.discharge((la, lk.discharge((lb, ld))));
                 let (set, held) = flag.lock(&lock_owner);
                 if guarded.dispose(lock_owner, set, held) { 0 } else { 1 }
             }
             fn main() -> i32 {
-                let exists 'm. (flag, lock_owner, guarded) = Mutex::new(false);
-                let exists 'c. (go, go_owner) = Condvar::new(flag);
-                run(flag, lock_owner, guarded, go, go_owner)
+                let exists 'm. (flag, lock_owner, guarded) = std::sync::mutex(false);
+                let exists 'c. (go, go_owner, kept) = std::sync::condvar(flag);
+                run(flag, lock_owner, guarded, go, go_owner, kept)
             }''')
 
     def test_a_condition_is_used_only_as_its_proofs_allow(self):
         header = '''
             use std::cap::{Brand, Exclusive!, Tag!};
-            use std::sync::{Condvar, Held!, Mutex};
+            use std::sync::{Condvar, Held!, Mutex, Occupied!};
             forall 'm, 'n, 'c.
         '''
         cases = (
             # a node is still out, so the root is not there to end the condition with
-            ("fn f(go: Condvar['m, 'c], owner: Exclusive!['c]) { let exists 'a, 'b. (a, b, split) = owner.split(); "
-             "go.notify_one(&a); go.dispose(owner) }",
+            ("fn f(go: Condvar['m, 'c], owner: Exclusive!['c], kept: Occupied!['c]) { let exists 'a, 'b. (a, b, split) = owner.split(); "
+             "go.notify_one(&a); kept.dispose(owner) }",
              "'owner' has been moved"),
             # a condition waits only with its own lock
             ("fn f(go: Condvar['m, 'c], &lock: Exclusive!['n], &node: Exclusive!['c], held: Held!['n, u32]) "
              "-> (u32, Held!['n, u32]) { go.wait(&lock, &node, 1u32, held) }",
-             r"brand mismatch: Held!\['n, u32\] and Held!\['m, u32\]"),
+             r"brand mismatch: Held!\['n, u32, Parker\] and Held!\['m, u32, Parker\]"),
             # the lock's token is no token of the condition
             ("fn f(go: Condvar['m, 'c], &lock: Exclusive!['m]) { go.notify_one(&lock) }",
              "brand mismatch: 'c and 'm|brand mismatch: 'm and 'c"),
-            # nothing outside std::sync makes a condition
-            ("fn f(a: Brand['m], b: Brand['c]) -> Condvar['m, 'c] { Condvar.{ lock_marker: a, marker: b, raw: a } }",
-             "the shape of std::sync::Condvar is not exposed here"),
+            # nothing outside the library makes a condition
+            ("fn f(a: Brand['m], b: Brand['c]) -> Condvar['m, 'c] { Condvar.{ lock_marker: a, marker: b, raw: a, park: a } }",
+             "Condvar is a type alias; it stands only where a type is written"),
         )
         for body, message in cases:
             with self.subTest(body=body):
@@ -1263,7 +1263,7 @@ use std::fmt::Write;
              "lib.kur:3:8: .*HashMap!\\[u32, Leak!, 'k\\] cannot be stored inside Leak!; break the cycle$"),
             ("use std::sync::Guarded!;\nuse std::option::Option;\n"
              "struct Knot! { g: Option[exists 'm. Guarded!['m, Knot!]] }\n",
-             "lib.kur:3:8: .*Guarded!\\['m, Knot!\\] cannot be stored inside Knot!; break the cycle$"),
+             "lib.kur:3:8: .*Guarded!\\['m, Knot!, Parker, Uninit!\\] cannot be stored inside Knot!; break the cycle$"),
             # A closure's environment is a component of its type.
             ("use std::owned::Allocation!;\nuse std::option::Option;\n"
              "struct C! { f: closure[Option[exists 'r. Allocation![C!, 'r]]]() -> () }\n",
@@ -1399,7 +1399,7 @@ use std::fmt::Write;
                 let b = Buffer!::new().put("text");
                 let exists 'k. (tag, slice, ob) = b.open();
                 let s = slice.as_str();
-                let exists 'm. (lock, owner, guarded) = Mutex::new(Option::Some.((tag, ob)));
+                let exists 'm. (lock, owner, guarded) = std::sync::mutex(Option::Some.((tag, ob)));
                 let exists 'q, 'r. (n1, n2, sp) = owner.split();
                 let ctx = Ctx!.{ lock, node: n1 };
                 let (in_str, in_slice, after, n2) = probe(&ctx, s, slice, lock, n2);

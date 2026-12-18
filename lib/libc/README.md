@@ -204,7 +204,7 @@ points to.
 
 The platform's half of `core::park`: sleeping while a word holds a value,
 and waking those asleep on it. `core::park`'s `RawLock` and `RawCond`, the
-locks and conditions `std::sync::Mutex` and `Condvar` are built on, are
+locks and conditions `core::sync::Mutex` and `Condvar` are built on, are
 written in Kursal over atomics and these two calls, so no lock or condition
 has C of its own, and a program with no C library gets the same ones by
 implementing `Park` itself.
@@ -219,5 +219,6 @@ the word changed, or after the waiter is asleep, and wakes it; waiters on
 other words of the bucket wake too and check again, as on any spurious
 return.
 
-`Parker` holds nothing, and both of its operations are `unsafe`: the word
-must be a live, aligned `u32` that every thread changes atomically.
+`Parker` is a type that is never made, and both of its operations are
+`unsafe`: the word must be a live, aligned `u32` that every thread changes
+atomically.
