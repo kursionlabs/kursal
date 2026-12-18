@@ -1,6 +1,7 @@
-//! Locks and conditions: a `Mutex` holds a value that one thread at a time
-//! takes out and puts back, and a `Condvar` is where threads holding it
-//! sleep until another changes the value.
+//! Locks, conditions and shares: a `Mutex` holds a value that one thread at
+//! a time takes out and puts back, a `Condvar` is where threads holding it
+//! sleep until another changes the value, and `shared` puts a node of a
+//! domain's tree on the heap for any number of threads to read through.
 //!
 //! `Mutex::new` moves the value in and returns the lock's handle, the
 //! root capability of a fresh domain `'m`, the lock's own, and a `Guarded!`,
@@ -29,6 +30,14 @@
 //! and go to every thread, and only the thread holding the lock has the
 //! capability to write through them.
 //!
+//! A `split` fixes in the program how many readers a node has. When the
+//! number is known only at run time, as with a thread for each request, the
+//! node is shared by a count instead (`core::cap::Shared!`), and `shared`
+//! puts it in a cell on the heap: each reader gets a share, and the last
+//! `release` hands back the node with the cell's block, which `dispose`
+//! frees. A share lent to a thread and a lock's node shared this way give
+//! what an `Arc<Mutex<T>>` gives.
+//!
 //! A `Condvar['m, 'c]` is a condition on the lock of `'m`, in a fresh domain
 //! `'c` of its own, so it lives as long as its own capability and not as
 //! its lock's: any node of `'c` waits on it or notifies it, and its root
@@ -44,7 +53,8 @@
 use package as std;
 
 use alloc::heap::HeapAllocator;
-use core::cap::{Brand, Exclusive!, Read, Tag!};
+use alloc::heap::Uninit!;
+use core::cap::{Brand, Exclusive!, Read, Shared!, Tag!};
 use core::marker::{Obligation, obligation};
 use core::mem::sizeof;
 use core::option::{Option, Result};
@@ -291,4 +301,17 @@ impl Condvar['m, 'c] {
         let ended = Dispose::dispose(owner);
         unsafe self.raw.free();
     }
+}
+
+/// `node`, shared, in a cell on the heap: the first of its shares
+/// (`core::cap::Shared!`). The last share's `release` hands back the node and
+/// the cell's block, which `dispose` frees.
+forall 'k, 'p.
+fn shared(node: Tag!['k, 'p]) -> Shared!['k, 'p, Uninit!] {
+    let block = HeapAllocator::alloc(Shared!::cell_size[Uninit!]());
+    let (at, extent) = block.into_parts();
+    // `alloc` gives memory aligned for any type, of the cell's size, that
+    // only this owner reaches; the owner goes into the cell, so the block
+    // lives until the last share hands it back.
+    unsafe Shared!::place(node, at, unsafe HeapAllocator::adopt_raw_sized(at, extent))
 }

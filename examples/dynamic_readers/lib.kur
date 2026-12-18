@@ -1,0 +1,114 @@
+// As many OS threads as a text has words read it at once, then the writer
+// comes back, without knowing beforehand how many readers there are.
+//
+// A split (`shared_readers`) fixes the shape of the readers in the program:
+// each child has its own node brand, and only its own `Split!` receipt joins
+// it back. Here the count is known only once the text is, so the buffer's
+// `Exclusive!` is shared by a count instead (`std::sync::shared`), and every thread
+// gets a share of it (`core::cap::Shared!`, its cell on the heap): `share`
+// makes one with an atomic increment, and reading through it checks nothing
+// at run time. Shares only read, even of the root. Each thread `release`s its
+// own when it is done, and the one that ends last, whichever it turns out to
+// be, gets the `Exclusive!` back with the cell's heap block, to free; the
+// others get `None`. The share is linear, so none can be dropped instead.
+// See `bad/share_dropped.kur`, `bad/write_through_share.kur` and
+// `bad/writer_from_release.kur`.
+
+use std::buffer::Buffer!;
+use std::fmt::Write;
+use std::io::stdout;
+use std::option::{Option, Result};
+use std::slice::Slice;
+use std::cap::{Exclusive!, Read, Tag!};
+use std::process::trap;
+use std::cap::Shared!;
+use std::heap::Uninit!;
+use std::sync;
+use std::thread;
+use std::thread::Thread!;
+
+// The sum of `bytes[from..to)`, read under any token of the domain.
+forall 'r, C where Read[C -> 'r].
+fn sum(&cx: C, bytes: Slice[u8, 'r], from: usize, to: usize) -> u32 {
+    let mut total = 0u32;
+    let mut i = from;
+    while i < to {
+        total = total + (bytes.as_str().byte_or_zero(&cx, i) as u32);
+        i = i + 1;
+    }
+    total
+}
+
+// The sum of `bytes[from..to)` read through `share`, which then ends.
+forall 'r, 'p.
+fn work(share: Shared!['r, 'p, Uninit!], bytes: Slice[u8, 'r], from: usize, to: usize) -> (Option[(Tag!['r, 'p], Uninit!)], u32) {
+    let total = sum(&share, bytes, from, to);
+    (share.release(), total)
+}
+
+// A thread doing `work`.
+forall 'r, 'p.
+fn worker(share: Shared!['r, 'p, Uninit!], bytes: Slice[u8, 'r], from: usize, to: usize) -> Thread![(Option[(Tag!['r, 'p], Uninit!)], u32)] {
+    match thread::spawn(|| -> (Option[(Tag!['r, 'p], Uninit!)], u32) { work(share, bytes, from, to) }) {
+        Ok(t) => t,
+        Err(failed) => trap(),
+    }
+}
+
+// At most one of two releases gave the node back.
+forall 'r, 'p.
+fn either(a: Option[(Tag!['r, 'p], Uninit!)], b: Option[(Tag!['r, 'p], Uninit!)]) -> Option[(Tag!['r, 'p], Uninit!)] {
+    match a {
+        Some(x) => match b {
+            Some(y) => trap(),
+            None => Option::Some.(x),
+        },
+        None => b,
+    }
+}
+
+// Parts `k..parts` of `bytes`, each read by its own thread.
+forall 'r, 'p.
+fn fan(share: Shared!['r, 'p, Uninit!], bytes: Slice[u8, 'r], k: usize, parts: usize) -> (Option[(Tag!['r, 'p], Uninit!)], u32) {
+    let n = bytes.len();
+    let from = n * k / parts;
+    let to = n * (k + 1) / parts;
+    if k + 1 == parts {
+        return worker(share, bytes, from, to).join();
+    }
+    let mine = worker(&share.share(), bytes, from, to);
+    let (rest, y) = fan(share, bytes, k + 1, parts);
+    let (back, x) = mine.join();
+    (either(back, rest), x + y)
+}
+
+// How many words `bytes` has: known only once the text is.
+forall 'r.
+fn words(&tag: Exclusive!['r], bytes: Slice[u8, 'r]) -> usize {
+    let mut count = 1usize;
+    let mut i = 0usize;
+    while i < bytes.len() {
+        if bytes.as_str().byte_or_zero(&tag, i) == b' ' {
+            count = count + 1;
+        }
+        i = i + 1;
+    }
+    count
+}
+
+fn main() -> i32 {
+    let buf = Buffer!::new().put("the quick brown fox jumps over the lazy dog");
+    let mut exists 'b. (tag, bytes, open) = buf.open();
+    let parts = words(&tag, bytes);
+    let (back, total) = fan(sync::shared(tag), bytes, 0usize, parts);
+    match back {
+        Some(found) => {
+            let (tag, block) = found;
+            block.dispose();
+            open.discharge(tag).dispose();
+        },
+        None => trap(),
+    };
+    f"{parts} threads, sum {total}\n".write(stdout()).dispose().ignore();
+    0
+}
