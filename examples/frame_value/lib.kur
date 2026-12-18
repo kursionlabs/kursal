@@ -1,0 +1,43 @@
+// A value in a function's own stack frame (`core::frame`): no allocator,
+// so the program depends on `core` alone. `FrameAllocator::with` puts the
+// tallies in its frame and lends the closure the root of their domain with
+// a `Ref` to them, which it passes to `tally` as any `Ref`; once the closure
+// returns, `with` hands the tallies back and ends the root, before the
+// frame goes.
+//
+// The exit code is how many of 1..=20 are odd, plus their sum over ten.
+
+use core::cap::{Exclusive!, Tag!};
+use core::frame::FrameAllocator;
+use core::mem::Ref;
+
+// Counts so far.
+struct Tallies {
+    odd: u32,
+    sum: u32,
+}
+
+// Counts `n` into the tallies `at` reaches.
+forall 'k.
+fn tally(&mut tag: Exclusive!['k], at: Ref[Tallies, 'k], n: u32) {
+    let { odd, sum } = at.copy(&tag);
+    let odd = if n % 2u32 == 1u32 { odd + 1u32 } else { odd };
+    at.set(&mut tag, Tallies.{ odd, sum: sum + n });
+}
+
+fn main() -> i32 {
+    let exists 'k. (brand, owner) = Tag!::fresh();
+    let (tallies, seen) = FrameAllocator::with(Tallies.{ odd: 0u32, sum: 0u32 }, brand, owner, &mut |&mut tag, at| -> u32 {
+        let mut n = 1u32;
+        while n <= 20u32 {
+            tally(&mut tag, at, n);
+            n = n + 1u32;
+        }
+        n - 1u32
+    });
+    let { odd, sum } = tallies;
+    if seen != 20u32 {
+        return 0i32;
+    }
+    (odd + sum / 10u32) as i32
+}
