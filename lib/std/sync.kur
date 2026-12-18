@@ -48,7 +48,8 @@
 //! condition again each time (`wait_while`). A waiter keeps a node of `'m`
 //! and one of `'c` lent for the whole wait, so neither root, and so neither
 //! `dispose`, can be had while any thread sleeps.
-// Built on `libc::sync`'s lock, which any thread may release. The value
+// Built on `core::park`'s lock and condition, which any thread may release
+// and notify, waiting through `libc::sync`'s parker. The value
 // lives in a heap `Cell[V]`; holding the lock is the only access to it.
 use package as std;
 
@@ -57,9 +58,9 @@ use alloc::heap::Uninit!;
 use core::cap::{Brand, Exclusive!, Read, Shared!, Tag!};
 use core::marker::{Obligation, obligation};
 use core::mem::sizeof;
-use core::option::{Option, Result};
-use core::process::trap;
-use libc::sync::{new as raw_new, new_cond, Cond, Lock};
+use core::option::Option;
+use core::park::{CondWords, RawCond, RawLock};
+use libc::sync::parker;
 
 /// The heap box of a `Mutex`'s value. `present` gives it bytes even when
 /// `V` has none (`()`, a capability), so it can be stored and loaded
@@ -75,7 +76,7 @@ struct Cell {
 forall 'm, V.
 struct Mutex {
     marker: Brand['m],
-    raw: Lock,
+    raw: RawLock,
     cell: *Cell[V],
 }
 
@@ -95,10 +96,7 @@ instance Discharge[Held!['m, V] -> V, ()] {
         let { marker, raw, cell } = lock;
         // The receipt is the proof that this caller holds the lock.
         unsafe *cell = Cell.{ value, present: true };
-        match unsafe raw.release() {
-            Err(errno) => trap(),
-            Ok(freed) => freed,
-        }
+        unsafe raw.unlock(parker())
     }
 }
 
@@ -118,10 +116,8 @@ impl Mutex {
     /// `HeapAllocator::alloc` does when it can allocate nothing.
     forall V.
     fn new(value: V) -> exists 'm. (Mutex['m, V], Exclusive!['m], Guarded!['m, V]) {
-        let raw = match raw_new() {
-            Err(errno) => trap(),
-            Ok(made) => made,
-        };
+        // The word is this lock's alone until `Guarded!::dispose` frees it.
+        let raw = unsafe RawLock::place(unsafe (HeapAllocator::alloc(sizeof[u32]()).into_raw() as *u32));
         let box = HeapAllocator::alloc(sizeof[Cell[V]]()).into_raw();
         let cell = unsafe (box as *Cell[V]);
         unsafe *cell = Cell.{ value, present: true };
@@ -135,18 +131,12 @@ forall 'm, V.
 impl Mutex['m, V] {
     /// Waits until no thread holds the lock, takes it, and moves the value
     /// out. `cx` is any token of `'m`'s tree, or a value holding one.
-    ///
-    /// `pthread` fails here only for a lock that is not one, and the lock
-    /// outlives every token of `'m`, so a failure traps.
     forall C where Read[C -> 'm].
     fn lock(self, &cx: C) -> (V, Held!['m, V]) {
         let { marker, raw, cell } = self;
         // Taken while `cx` is shown: the lock is still alive.
         Read[C -> 'm]::read(&cx, |&w| -> () {
-            match unsafe raw.acquire() {
-                Err(errno) => trap(),
-                Ok(taken) => taken,
-            }
+            unsafe raw.lock(parker())
         });
         // This thread holds the lock, so it alone reaches the cell.
         let { value, present } = unsafe *cell;
@@ -158,10 +148,7 @@ impl Mutex['m, V] {
     fn try_lock(self, &cx: C) -> Option[(V, Held!['m, V])] {
         let { marker, raw, cell } = self;
         let took = Read[C -> 'm]::read(&cx, |&w| -> bool {
-            match unsafe raw.try_acquire() {
-                Err(errno) => trap(),
-                Ok(took) => took,
-            }
+            unsafe raw.try_lock()
         });
         if took {
             let { value, present } = unsafe *cell;
@@ -194,7 +181,8 @@ impl Guarded!['m, V] {
         let { lock, owes: _ } = self;
         let ended = Dispose::dispose(owner);
         let { marker, raw, cell } = lock;
-        unsafe raw.free();
+        let { word } = raw;
+        let unplaced = Dispose::dispose(unsafe HeapAllocator::adopt_raw(unsafe (word as *u8)));
         let freed = Dispose::dispose(unsafe HeapAllocator::adopt_raw(unsafe (cell as *u8)));
         value
     }
@@ -206,7 +194,7 @@ forall 'm, 'c.
 struct Condvar {
     lock_marker: Brand['m],
     marker: Brand['c],
-    raw: Cond,
+    raw: RawCond,
 }
 
 impl Condvar {
@@ -215,10 +203,8 @@ impl Condvar {
     forall 'm, V.
     fn new(lock: Mutex['m, V]) -> exists 'c. (Condvar['m, 'c], Exclusive!['c]) {
         let { marker: lock_marker, raw: lock_raw, cell } = lock;
-        let raw = match new_cond() {
-            Err(errno) => trap(),
-            Ok(made) => made,
-        };
+        // The words are this condition's alone until `dispose` frees them.
+        let raw = unsafe RawCond::place(unsafe (HeapAllocator::alloc(sizeof[CondWords]()).into_raw() as *CondWords));
         let exists 'c. (marker, owner) = Tag!::fresh();
         pack 'c. (Condvar.{ lock_marker, marker, raw }, owner)
     }
@@ -246,10 +232,7 @@ impl Condvar['m, 'c] {
         // condition stay alive, and the brand `'m` makes the held lock the
         // condition's own.
         Read[M -> 'm]::read(&lock_cx, |&lock_w| -> () {
-            match unsafe raw.wait(lock_raw) {
-                Err(errno) => trap(),
-                Ok(woken) => woken,
-            }
+            unsafe raw.wait(lock_raw, parker())
         });
         // This thread holds the lock again, so it alone reaches the cell.
         let { value, present } = unsafe *cell;
@@ -275,10 +258,7 @@ impl Condvar['m, 'c] {
     fn notify_one(self, &cx: C) {
         let raw = self.raw;
         Read[C -> 'c]::read(&cx, |&w| -> () {
-            match unsafe raw.notify(false) {
-                Err(errno) => trap(),
-                Ok(sent) => sent,
-            }
+            unsafe raw.notify(false, parker())
         })
     }
 
@@ -287,10 +267,7 @@ impl Condvar['m, 'c] {
     fn notify_all(self, &cx: C) {
         let raw = self.raw;
         Read[C -> 'c]::read(&cx, |&w| -> () {
-            match unsafe raw.notify(true) {
-                Err(errno) => trap(),
-                Ok(sent) => sent,
-            }
+            unsafe raw.notify(true, parker())
         })
     }
 
@@ -299,7 +276,8 @@ impl Condvar['m, 'c] {
     /// again.
     fn dispose(self, owner: Exclusive!['c]) {
         let ended = Dispose::dispose(owner);
-        unsafe self.raw.free();
+        let { counts, epoch } = self.raw;
+        let freed = Dispose::dispose(unsafe HeapAllocator::adopt_raw(unsafe (counts as *u8)));
     }
 }
 

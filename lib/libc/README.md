@@ -17,12 +17,13 @@ freestanding kernels.
 | `start.c` | `libc::process` (the hash seed) | the C `main` of an executable: start-up and the report of an entry's error |
 | `time.c` | `libc::time` | `std::time`: the monotonic clock and `sleep` |
 | `thread.c` | `libc::thread` | `std::thread`: start and join a thread |
-| `sync.c` | `libc::sync` | `std::sync`: a lock any thread may release, and conditions to wait on under it |
+| `sync.c` | `libc::sync` | `std::sync`: waiting on a word, under `core::park`'s locks and conditions |
 
 Each module declares once, as `extern "C"`, the functions of its area that
 Kursal code calls, with only raw types: an errno is an `i32`, a path a
-pointer and a length. `libc::thread` and `libc::sync` add the two raw Kursal
-types, the linear handle `Thread!` and the Copy handles `Lock` and `Cond`. `libc.h` declares the whole C ABI by file;
+pointer and a length. `libc::thread` adds a raw Kursal type, the linear
+handle `Thread!`, and `libc::sync` the parker `Parker`, the platform's
+`core::park::Park`. `libc.h` declares the whole C ABI by file;
 `common.h`, which every C file includes first, sets the feature macros (64-bit
 file offsets and times, `_FILE_OFFSET_BITS` and `_TIME_BITS`, on 32-bit hosts)
 and holds the check of a path's bytes. Platform structure layouts (`DIR`,
@@ -201,32 +202,22 @@ points to.
 
 ## `sync.c` and `libc::sync`
 
-A binary lock any thread may release: `std::sync::Held!`, the proof of
-holding a `std::sync::Mutex`, is a value that may move to another thread.
-On Linux the lock is one futex word, free, held, or held with sleepers,
-and a futex has no owner. Taking it is one atomic exchange when it is free;
-a thread that finds it held sleeps on the word at once, without spinning,
-and a release makes a system call only when someone may be asleep. Elsewhere a
-pthread mutex must be unlocked by the thread that locked it, so the lock is
-a `held` flag the pthread mutex guards, each call holding the mutex for its
-own length, on its own thread, and a condition variable wakes the threads
-waiting for the flag to clear. Either way, taking the lock orders what a
-thread wrote before releasing it before whatever the next taker reads.
+The platform's half of `core::park`: sleeping while a word holds a value,
+and waking those asleep on it. `core::park`'s `RawLock` and `RawCond`, the
+locks and conditions `std::sync::Mutex` and `Condvar` are built on, are
+written in Kursal over atomics and these two calls, so no lock or condition
+has C of its own, and a program with no C library gets the same ones by
+implementing `Park` itself.
 
-`Lock` is a Copy handle, and every operation on it but `new` is `unsafe`:
-nothing here tracks whether the lock is held, by whom, or freed. A failure
-is the errno; `try_acquire` returns whether it took the lock.
+On Linux the two are a futex. Elsewhere words hash by address to a fixed
+table of buckets, each a pthread mutex and condition variable: a waiter
+checks its word under its bucket's mutex and sleeps on the bucket's
+condition, which frees the mutex in the same step, and a waker, which
+changed the word before it calls, takes the mutex and wakes the whole
+bucket. The waker either takes the mutex first, and the waiter then sees
+the word changed, or after the waiter is asleep, and wakes it; waiters on
+other words of the bucket wake too and check again, as on any spurious
+return.
 
-A `Cond` is a condition threads wait on under a lock, in its own
-allocation, since a condition is shared by its address and a copy is not
-the same condition. On Linux it counts its waiters and the signals sent
-them but not yet taken, and its waiters sleep on a futex word that every
-notify sending a signal advances: a waiter counts itself and reads the word
-before freeing the lock and sleeps only while it is unchanged, so a notify
-that follows a change made under the lock either finds the waiter asleep or
-keeps it from sleeping. A notify with no waiter left unsignalled makes no
-system call. Elsewhere it is a
-`pthread_cond_t`, and `wait` frees the lock and sleeps in one step under
-the lock's pthread mutex, which every wait on the condition uses. Once
-woken, a waiter takes the lock again. `notify` takes no lock. `Cond` is a
-Copy handle too, every operation on it but `new_cond` `unsafe`.
+`Parker` holds nothing, and both of its operations are `unsafe`: the word
+must be a live, aligned `u32` that every thread changes atomically.
