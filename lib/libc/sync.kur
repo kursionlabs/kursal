@@ -1,126 +1,32 @@
-//! Raw locks and conditions, under `std::sync`.
+//! Waiting on a word, under `std::sync`.
 // sync.c, linked with `-lpthread`.
 //
-// A binary lock, a futex on Linux and a pthread mutex and condition variable
-// elsewhere, which any thread may release, not only the one that took it. `Lock` is a Copy
-// handle: every operation on it is `unsafe`, since nothing here tracks
-// whether it is held, by whom, or whether it was freed. `std::sync::Mutex`
-// is the safe layer built on this one. A `Cond` is a condition threads wait
-// on under a lock, its own allocation, also a Copy handle with `unsafe`
-// operations; `std::sync::Condvar` is its safe layer. A failure is the errno.
+// The platform's `core::park::Park`: on Linux a futex; elsewhere a fixed
+// table of buckets that words hash to, each a pthread mutex and condition
+// variable. `core::park`'s `RawLock` and `RawCond` are written over it, and
+// `std::sync::Mutex` and `Condvar` over them.
 
-use core::option::Result;
+use core::park::Park;
 
-/// The errno of the failed `kur_libc_sync_lock_new`, read at once.
-extern "C" fn kur_libc_sync_error() -> i32;
-/// A new, free lock, as an opaque handle; or NULL.
-extern "C" fn kur_libc_sync_lock_new() -> *u8;
-/// Waits until the lock is free and takes it: 0, or the errno.
-extern "C" fn kur_libc_sync_lock_acquire(handle: *u8) -> i32;
-/// Takes the lock if it is free: 1 when it did, 0 when it is held, or the
-/// negated errno.
-extern "C" fn kur_libc_sync_lock_try(handle: *u8) -> i32;
-/// Frees the lock and wakes one thread waiting for it: 0, or the errno.
-extern "C" fn kur_libc_sync_lock_release(handle: *u8) -> i32;
-/// Destroys the lock and frees its memory.
-extern "C" fn kur_libc_sync_lock_free(handle: *u8);
+/// Sleeps while `*word` is `expected`; may return spuriously.
+extern "C" fn kur_libc_park_wait(word: *u32, expected: u32);
+/// Wakes up to `count` threads asleep on `word`.
+extern "C" fn kur_libc_park_wake(word: *u32, count: u32);
 
-/// A new condition, as an opaque handle; or NULL.
-extern "C" fn kur_libc_sync_cond_new() -> *u8;
-/// Frees the held lock and sleeps on the condition in one step; once woken,
-/// takes the lock again: 0, or the errno.
-extern "C" fn kur_libc_sync_cond_wait(cond_handle: *u8, lock_handle: *u8) -> i32;
-/// Wakes one thread waiting on the condition, or all of them when `all` is
-/// 1: 0, or the errno.
-extern "C" fn kur_libc_sync_cond_notify(cond_handle: *u8, all: u8) -> i32;
-/// Destroys the condition and frees its memory.
-extern "C" fn kur_libc_sync_cond_free(cond_handle: *u8);
+/// The platform's wait and wake on a word. Holds nothing; every operation
+/// is `unsafe`, so making one grants nothing.
+exposed struct Parker {}
 
-/// A lock, free or held. No raw handle extraction or safe construction
-/// outside this module.
-struct Lock {
-    handle: *u8,
+/// The parker; there is only the one.
+fn parker() -> Parker {
+    Parker.{}
 }
 
-/// A new lock, free; or the errno. Never freed unless `free` is called.
-fn new() -> Result[Lock, i32] {
-    let handle = unsafe kur_libc_sync_lock_new();
-    if unsafe (handle as usize) == 0usize {
-        Result::Err.(unsafe kur_libc_sync_error())
-    } else {
-        Result::Ok.(Lock.{ handle })
+instance Park[Parker] {
+    unsafe fn wait(self: Parker, word: *u32, expected: u32) {
+        unsafe kur_libc_park_wait(word, expected)
     }
-}
-
-impl Lock {
-    /// Waits until the lock is free and takes it; or the errno. Caller:
-    /// the lock was not freed, and is not freed while this call waits.
-    unsafe fn acquire(self) -> Result[(), i32] {
-        let status = unsafe kur_libc_sync_lock_acquire(self.handle);
-        if status != 0i32 { Result::Err.(status) } else { Result::Ok.(()) }
-    }
-
-    /// Takes the lock if it is free, without waiting: whether it did; or
-    /// the errno. Caller: as for `acquire`.
-    unsafe fn try_acquire(self) -> Result[bool, i32] {
-        let status = unsafe kur_libc_sync_lock_try(self.handle);
-        if status < 0i32 { Result::Err.(0i32 - status) } else { Result::Ok.(status == 1i32) }
-    }
-
-    /// Frees the lock, from any thread; or the errno. Caller: the lock was
-    /// not freed, and is held, by a taking that no other release answers.
-    unsafe fn release(self) -> Result[(), i32] {
-        let status = unsafe kur_libc_sync_lock_release(self.handle);
-        if status != 0i32 { Result::Err.(status) } else { Result::Ok.(()) }
-    }
-
-    /// Destroys the lock and frees its memory. Caller: the lock was not
-    /// freed, no thread waits for it, and none uses it again.
-    unsafe fn free(self) {
-        unsafe kur_libc_sync_lock_free(self.handle);
-    }
-}
-
-/// A condition threads wait on under a lock. No raw handle extraction or
-/// safe construction outside this module.
-struct Cond {
-    handle: *u8,
-}
-
-/// A new condition; or the errno. Never freed unless `free` is called.
-fn new_cond() -> Result[Cond, i32] {
-    let handle = unsafe kur_libc_sync_cond_new();
-    if unsafe (handle as usize) == 0usize {
-        Result::Err.(unsafe kur_libc_sync_error())
-    } else {
-        Result::Ok.(Cond.{ handle })
-    }
-}
-
-impl Cond {
-    /// Frees `lock` and sleeps on the condition in one step; once woken,
-    /// spuriously or by a notify, takes `lock` again; or the errno. Caller:
-    /// the condition and `lock` were not freed, and are not freed while
-    /// this call runs; this caller holds `lock`, by a taking no other
-    /// release answers; and every wait on the condition that overlaps this
-    /// one is with the same `lock`.
-    unsafe fn wait(self, lock: Lock) -> Result[(), i32] {
-        let status = unsafe kur_libc_sync_cond_wait(self.handle, lock.handle);
-        if status != 0i32 { Result::Err.(status) } else { Result::Ok.(()) }
-    }
-
-    /// Wakes one thread waiting on the condition, or every one when `all`;
-    /// or the errno. Caller: the condition was not freed, and is not freed
-    /// while this call runs.
-    unsafe fn notify(self, all: bool) -> Result[(), i32] {
-        let status = unsafe kur_libc_sync_cond_notify(self.handle, if all { 1u8 } else { 0u8 });
-        if status != 0i32 { Result::Err.(status) } else { Result::Ok.(()) }
-    }
-
-    /// Destroys the condition and frees its memory. Caller: the condition
-    /// was not freed, no thread is inside `wait` or `notify` on it, and
-    /// none uses it again.
-    unsafe fn free(self) {
-        unsafe kur_libc_sync_cond_free(self.handle);
+    unsafe fn wake(self: Parker, word: *u32, count: u32) {
+        unsafe kur_libc_park_wake(word, count)
     }
 }

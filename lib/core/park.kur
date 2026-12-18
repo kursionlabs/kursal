@@ -1,0 +1,184 @@
+//! Waiting on a word: the one mechanism locks need from the platform they
+//! run on, and the locks written over it.
+//!
+//! `Park` is sleeping while a word holds a value, and waking those asleep
+//! on it: Linux's futex, a table of waiting threads, a kernel's wait queue.
+//! An instance is a `Copy` value with no state of its own, and everything
+//! here is generic over it, so a program with no operating system gets the
+//! same locks by implementing `Park` (`libc::sync::Parker` is the one a
+//! hosted program uses).
+//!
+//! `RawLock` and `RawCond` are a lock and a condition over atomics and a
+//! `Park`, each in memory its maker provides and a `Copy` handle to it, with
+//! every operation `unsafe`: nothing here tracks whether a lock is held, by
+//! whom, or whether its memory still lives. `std::sync::Mutex` and
+//! `Condvar` are the safe layer, which keeps that memory on the heap.
+
+use package as core;
+
+use core::atomic::Ordering;
+use core::mem::sizeof;
+use core::ptr::offset;
+
+/// Sleeping while a word holds a value, and waking the threads asleep on
+/// it.
+forall Self.
+trait Park {
+    /// Sleeps while `*word` is `expected`: returns once woken, at once when
+    /// the word already differs, or for no reason at all, so callers check
+    /// again. Caller: `word` is a live `u32`, aligned, that every thread
+    /// changes atomically, for as long as the call runs.
+    unsafe fn wait(self: Self, word: *u32, expected: u32);
+    /// Wakes up to `count` threads asleep on `word`. Caller: as for `wait`.
+    unsafe fn wake(self: Self, word: *u32, count: u32);
+}
+
+/// A binary lock any thread may release, not only the one that took it: a
+/// `std::sync::Held!` is a value that may move to another thread. Its word
+/// is free (0), held with no thread asleep for it (1), or held with threads
+/// that may be (2), whose release wakes one. Taking it is an acquire and
+/// releasing it a release, so what a thread wrote before releasing it comes
+/// before whatever the next taker reads.
+exposed struct RawLock {
+    word: *u32,
+}
+
+impl RawLock {
+    /// A free lock, its word at `at`. Caller: `at` is a `u32`, aligned,
+    /// which nothing but this lock's handles reads or writes for as long as
+    /// any of them is used.
+    unsafe fn place(at: *u32) -> RawLock {
+        unsafe *at = 0u32;
+        RawLock.{ word: at }
+    }
+
+    /// Waits until the lock is free and takes it. A thread that finds it
+    /// held marks it as having sleepers and sleeps at once, without
+    /// spinning first, which under contention only burns the time the
+    /// holder needs. Caller: the lock's word lives for the call.
+    forall P where Park[P], Copy[P].
+    unsafe fn lock(self, park: P) {
+        let word = self.word;
+        let (old, took) = unsafe word.compare_exchange(0u32, 1u32, Ordering::Acquire, Ordering::Relaxed);
+        if took {
+            return;
+        }
+        while unsafe word.atomic_swap(2u32, Ordering::Acquire) != 0u32 {
+            unsafe Park[P]::wait(park, word, 2u32);
+        }
+    }
+
+    /// Takes the lock if it is free: whether it did. Caller: as for `lock`.
+    unsafe fn try_lock(self) -> bool {
+        let word = self.word;
+        let (old, took) = unsafe word.compare_exchange(0u32, 1u32, Ordering::Acquire, Ordering::Relaxed);
+        took
+    }
+
+    /// Frees the lock, and wakes one thread if any may be asleep for it.
+    /// Caller: the word lives for the call, and the lock is held, by a
+    /// taking no other unlock answers.
+    forall P where Park[P], Copy[P].
+    unsafe fn unlock(self, park: P) {
+        let word = self.word;
+        if unsafe word.atomic_swap(0u32, Ordering::Release) == 2u32 {
+            unsafe Park[P]::wake(park, word, 1u32);
+        }
+    }
+}
+
+/// A condition threads wait on under a `RawLock`. It counts its waiters and
+/// the signals sent them that none has taken yet, in one word (waiters in
+/// the low half, signals in the high), and its waiters sleep on a second,
+/// the epoch, which every notify that sends a signal advances. A waiter
+/// reads the epoch and counts itself while it still holds the lock, then
+/// frees the lock and sleeps only while the epoch is unchanged: a notify
+/// that follows a change made under the lock finds the waiter counted, so
+/// it signals and advances the epoch, and the waiter is either asleep for
+/// the wake or does not sleep. Once woken, a waiter takes a signal if there
+/// is one and sleeps again if not. A notify signals only waiters that have
+/// none, so one with nobody waiting, or every waiter already signalled,
+/// wakes nobody. Wrapping the epoch all the way round while a waiter is
+/// between reading it and sleeping would lose that waiter's wake, which
+/// takes 2^32 notifies in that gap.
+exposed struct RawCond {
+    counts: *u64,
+    epoch: *u32,
+}
+
+/// The memory a `RawCond` takes: the counts, then the epoch.
+exposed struct CondWords {
+    counts: u64,
+    epoch: u32,
+}
+
+fn waiters(counts: u64) -> u64 {
+    counts & 4294967295u64
+}
+
+fn signals(counts: u64) -> u64 {
+    counts >> 32u64
+}
+
+impl RawCond {
+    /// A condition with no waiters, its words at `at`. Caller: `at` is a
+    /// `CondWords`, aligned, which nothing but this condition's handles
+    /// reads or writes for as long as any of them is used.
+    unsafe fn place(at: *CondWords) -> RawCond {
+        unsafe *at = CondWords.{ counts: 0u64, epoch: 0u32 };
+        let counts = unsafe (at as *u64);
+        // The epoch follows the counts, as C lays the words out.
+        let epoch = unsafe (unsafe offset(unsafe (at as *u8), sizeof[u64]()) as *u32);
+        RawCond.{ counts, epoch }
+    }
+
+    /// Frees `lock` and sleeps on the condition, losing no notify between
+    /// the two; once signalled, takes `lock` again. Caller: the condition's
+    /// words and the lock's live for the call; the caller holds `lock`, by a
+    /// taking no other unlock answers; and every wait on the condition that
+    /// overlaps this one is with the same lock.
+    forall P where Park[P], Copy[P].
+    unsafe fn wait(self, lock: RawLock, park: P) {
+        let { counts: counts_at, epoch: epoch_at } = self;
+        // Acquire: read before the count below.
+        let mut epoch = unsafe epoch_at.atomic_load(Ordering::Acquire);
+        let counted = unsafe counts_at.fetch_add(1u64, Ordering::Relaxed);
+        unsafe lock.unlock(park);
+        while true {
+            unsafe Park[P]::wait(park, epoch_at, epoch);
+            epoch = unsafe epoch_at.atomic_load(Ordering::Acquire);
+            let mut counts = unsafe counts_at.atomic_load(Ordering::Relaxed);
+            while signals(counts) > 0u64 {
+                let (seen, took) = unsafe counts_at.compare_exchange(counts, counts - 1u64 - (1u64 << 32u64), Ordering::Acquire, Ordering::Relaxed);
+                if took {
+                    unsafe lock.lock(park);
+                    return;
+                }
+                counts = seen;
+            }
+        }
+    }
+
+    /// Signals one waiter that has no signal yet, or every one (`all`), and
+    /// wakes as many. Takes no lock, and wakes nobody when every waiter, if
+    /// any, already has a signal. Caller: the condition's words live for
+    /// the call.
+    forall P where Park[P], Copy[P].
+    unsafe fn notify(self, all: bool, park: P) {
+        let { counts: counts_at, epoch: epoch_at } = self;
+        let mut counts = unsafe counts_at.atomic_load(Ordering::Relaxed);
+        while waiters(counts) > signals(counts) {
+            let unsignalled = waiters(counts) - signals(counts);
+            let sent = if all { unsignalled } else { 1u64 };
+            let (seen, took) = unsafe counts_at.compare_exchange(counts, counts + (sent << 32u64), Ordering::Release, Ordering::Relaxed);
+            if took {
+                // Release: after the signals it announces.
+                let old = unsafe epoch_at.fetch_add(1u32, Ordering::Release);
+                let woken = if sent > 4294967295u64 { 4294967295u32 } else { sent as u32 };
+                unsafe Park[P]::wake(park, epoch_at, woken);
+                return;
+            }
+            counts = seen;
+        }
+    }
+}
