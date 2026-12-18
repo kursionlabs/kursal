@@ -1,0 +1,74 @@
+// Shares of a capability with no allocator and no operating system: the
+// program depends on `core` alone, so the memory a `core::cap::Shared!`
+// keeps its count and node in is its maker's to provide. Here it is scratch
+// in `main`'s own frame (`alloca`), and its owner is `Frame!`, a linear value
+// of this program's that stands for it: `Shared!::place` takes both, and the
+// last share's `release` hands the owner back with the node, so the frame's
+// memory can be given up only once no share is left. `place` is `unsafe`
+// for the one thing it cannot see: that the memory is the cell's alone for
+// as long as the owner lives.
+//
+// How many shares there are is decided while the program runs: `spread`
+// makes one more for each step it is asked for, and each releases its own.
+
+use core::cap::{Exclusive!, Shared!, Tag!};
+use core::marker::{Obligation, obligation};
+use core::mem::alloca;
+use core::option::{Option, Result};
+use core::process::trap;
+
+// The scratch in `main`'s frame that the cell lies in: linear, so it is
+// handed back rather than forgotten.
+struct Frame! {
+    owes: Obligation[u8],
+}
+
+// `share` and `steps` more shares, each released as the recursion unwinds:
+// how many of those releases were not the last, and what the last gave back.
+forall 'k, 'p.
+fn spread(share: Shared!['k, 'p, Frame!], steps: u32) -> (Option[(Tag!['k, 'p], Frame!)], u32) {
+    if steps == 0u32 {
+        return (share.release(), 0u32);
+    }
+    let (inner, earlier) = spread(&share.share(), steps - 1u32);
+    let mine = share.release();
+    match inner {
+        Some(found) => match mine {
+            Some(also) => trap(),
+            None => (Option::Some.(found), earlier + 1u32),
+        },
+        None => (mine, earlier + 1u32),
+    }
+}
+
+fn main() -> i32 {
+    let exists 'k. (brand, tag) = Tag!::fresh();
+    if Shared!::cell_size[Frame!]() > 32usize || Shared!::cell_align[Frame!]() > 8usize {
+        trap();
+    }
+    // 32 bytes aligned for a `u64`, which hold the cell (checked above), and
+    // which nothing else in `main` reaches.
+    let at = unsafe (unsafe alloca[[u64; 4]]() as *u8);
+    let first = unsafe Shared!::place(tag, at, Frame!.{ owes: obligation() });
+    // Two shares: neither is the only one.
+    let second = &first.share();
+    let first = match first.try_unique() {
+        Ok(found) => trap(),
+        Err(back) => back,
+    };
+    let lone = match second.release() {
+        Some(found) => trap(),
+        None => first,
+    };
+    // One share, spread to seven, which all end.
+    let (back, others) = spread(lone, 6u32);
+    match back {
+        Some(found) => {
+            let (owner, frame) = found;
+            let { owes: _ } = frame;
+            owner.dispose();
+            others as i32
+        },
+        None => trap(),
+    }
+}

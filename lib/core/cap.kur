@@ -18,6 +18,10 @@
 
 use package as core;
 
+use core::atomic::{Ordering, fence};
+use core::marker::{Obligation, obligation};
+use core::option::{Option, Result};
+
 // A brand's witness type, `Brand['r]`: Copy, zero-size, and the only value
 // that names brand 'r. `fresh()` mints a brand no other value has, returned
 // as `exists 'r. Brand['r]`; `unsafe static_brand()` is the witness of
@@ -201,5 +205,124 @@ instance Mutate[Tag!['k, 'k] -> 'k, ()] {
 
     fn close(tag: Exclusive!['k], rest: ()) -> Exclusive!['k] {
         tag
+    }
+}
+
+/// The cell a `Shared!` keeps in memory its maker provides: how many shares
+/// there are, the node they all read through, and the owner of the memory,
+/// handed back with the node.
+forall 'k, 'p, S.
+struct Counted! {
+    count: usize,
+    tag: Tag!['k, 'p],
+    owner: S,
+}
+
+/// A node of domain `'k`'s tree, shared by a count instead of a split: any
+/// number of holders, as many as come and go at run time, each read the
+/// domain through a share as through the node itself. Shares only read, even
+/// of the root.
+///
+/// The count and the node live in a cell in memory that the maker provides
+/// with its owner, `S` (`place`): a heap block (`std::sync::shared`), a page
+/// frame, a static. `share` makes another share, an atomic increment and the
+/// only cost at run time: reading through one checks nothing. A share is
+/// linear, and `release` ends it; the one released last gets back the node
+/// and the owner of the cell's memory, so what is shared comes back to be
+/// written or joined and the memory to be freed, unless a share is parked.
+///
+/// Each share is an obligation for the owner in the cell (`core::marker`):
+/// an `S` that held a share of its own cell would keep the count from ever
+/// reaching zero, so the ownership-cycle check rejects one.
+forall 'k, 'p, S.
+struct Shared! {
+    cell: *Counted!['k, 'p, S],
+    owes: Obligation[S],
+}
+
+impl Shared! {
+    /// The bytes a cell for owner type `S` takes.
+    forall S.
+    fn cell_size() -> usize {
+        core::mem::sizeof[Counted!['static, 'static, S]]()
+    }
+
+    /// The alignment a cell for owner type `S` needs.
+    forall S.
+    fn cell_align() -> usize {
+        core::mem::alignof[Counted!['static, 'static, S]]()
+    }
+
+    /// `node`, shared, with its cell at `at`: the first of its shares.
+    ///
+    /// The caller's obligation: `at` is `cell_size[S]()` bytes aligned to
+    /// `cell_align[S]()`, which nothing but this share and the ones made from
+    /// it reads or writes for as long as `owner` lives, and `owner` keeps
+    /// them so: it is what the last share hands back for the memory to be
+    /// reused.
+    forall 'k, 'p, S.
+    unsafe fn place(node: Tag!['k, 'p], at: *u8, owner: S) -> Shared!['k, 'p, S] {
+        let cell = unsafe (at as *Counted!['k, 'p, S]);
+        unsafe *cell = Counted!.{ count: 1usize, tag: node, owner };
+        Shared!.{ cell, owes: obligation() }
+    }
+}
+
+forall 'k, 'p, S.
+impl Shared!['k, 'p, S] {
+    /// Another share of the same node.
+    fn share(&self) -> Shared!['k, 'p, S] {
+        let cell = self.cell;
+        // A share is held, so the count is at least one and the cell lives;
+        // the new share needs no ordering with anything the others did.
+        let old = unsafe (unsafe (cell as *usize)).fetch_add(1usize, Ordering::Relaxed);
+        Shared!.{ cell, owes: obligation() }
+    }
+
+    /// Ends this share: the node and the owner of the cell's memory, when it
+    /// was the last.
+    fn release(self) -> Option[(Tag!['k, 'p], S)] {
+        let { cell, owes: _ } = self;
+        // Release, so what this holder read is done before the last share
+        // takes the node back; the last one acquires every other's.
+        let old = unsafe (unsafe (cell as *usize)).fetch_sub(1usize, Ordering::Release);
+        if old != 1usize {
+            return Option::None;
+        }
+        unsafe fence(Ordering::Acquire);
+        let { count, tag, owner } = unsafe *cell;
+        Option::Some.((tag, owner))
+    }
+
+    /// The node and the owner of the cell's memory, when this is the only
+    /// share; else the share back.
+    fn try_unique(self) -> Result[(Tag!['k, 'p], S), Shared!['k, 'p, S]] {
+        let { cell, owes: _ } = self;
+        let (old, swapped) = unsafe (unsafe (cell as *usize)).compare_exchange(1usize, 0usize, Ordering::Acquire, Ordering::Relaxed);
+        if !swapped {
+            return Result::Err.(Shared!.{ cell, owes: obligation() });
+        }
+        let { count, tag, owner } = unsafe *cell;
+        Result::Ok.((tag, owner))
+    }
+}
+
+/// A share reads the domain as its node does.
+forall 'k, 'p, S.
+instance Read[Shared!['k, 'p, S] -> 'k] {
+    forall Ret.
+    fn read(&cx: Shared!['k, 'p, S], f: closure(&_: Witness!['k]) -> Ret) -> Ret {
+        let cell = cx.cell;
+        // The share is lent for the call, so the cell and its node live.
+        Read[Counted!['k, 'p, S] -> 'k]::read(unsafe &*cell, f)
+    }
+}
+
+/// The cell reads through its node.
+forall 'k, 'p, S.
+instance Read[Counted!['k, 'p, S] -> 'k] {
+    forall Ret.
+    fn read(&cx: Counted!['k, 'p, S], f: closure(&_: Witness!['k]) -> Ret) -> Ret {
+        Read[Tag!['k, 'p] -> 'k]::read(&cx.tag, f)
     }
 }
