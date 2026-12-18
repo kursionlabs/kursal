@@ -1,0 +1,43 @@
+// A linear value in a function's own stack frame: a `Buffer!` handle,
+// which owns heap bytes, kept in `FrameAllocator::with`'s frame while a
+// closure writes to it through a `Ref`. `with` takes the value back out
+// before the frame goes and returns it, so the `Buffer!` is not lost, and
+// is disposed of here.
+
+use std::buffer::Buffer!;
+use std::cap::{Exclusive!, Tag!};
+use std::fmt::Write;
+use std::frame::FrameAllocator;
+use std::io::stdout;
+use std::mem::Ref;
+use std::str::Str;
+
+// Appends `word` and a space to the buffer `at` reaches.
+forall 'k.
+fn add(&mut tag: Exclusive!['k], at: Ref[Buffer!, 'k], word: Str['static]) {
+    at.update(&mut tag, &mut |&mut b: Buffer!| -> () {
+        let taken = b;
+        b = taken.put(word).put(" ");
+    });
+}
+
+fn main() -> i32 {
+    let exists 'k. (brand, owner) = Tag!::fresh();
+    let (text, count) = FrameAllocator::with(Buffer!::new(), brand, owner, &mut |&mut tag, at| -> u32 {
+        add(&mut tag, at, "frames");
+        add(&mut tag, at, "hold");
+        add(&mut tag, at, "values");
+        3u32
+    });
+    match f"{count}: {&text}\n".write(stdout()).dispose() {
+        Ok(done) => {
+            text.dispose();
+            0
+        },
+        Err(e) => {
+            text.dispose();
+            e.dispose();
+            1
+        },
+    }
+}

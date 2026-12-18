@@ -639,6 +639,14 @@ authority rather than manufacturing it (`Tag!::split`, discharging a `Split!`,
 `Allocation!::release` (for a `Copy` `T` only: it gives up the `T` in the
 block), `Ref::split`, discharging a `FieldSplit!`, `Owned!::new`/`update`).
 
+`core::frame::FrameAllocator::with` is class C too, though it builds a
+`Ref` into its own stack frame (`alloca`, `Ref::from_raw`), which goes when
+it returns. It takes the root of the `Ref`'s domain, lends it to its
+closure only `&mut`, so the closure has to give back the root itself with
+every node split from it joined, and ends it before returning. No token
+of the domain is left once the frame goes, so a `Ref` that got out can
+never be read or written; the value moves out first and is returned.
+
 Some class-C functions are still `unsafe fn` for an obligation that is not
 about a pointer in the signature:
 
@@ -851,6 +859,8 @@ that restricting a type costs nothing: it only sees the code it is run on.
 - **`alloc::arena::Domain!`.** An arena with its capability, and nothing
   else: building one needs both, and taking one apart gives back only what
   went in.
+- **`core::frame::FrameAllocator`.** No fields: a receiver for `with`,
+  which takes the domain's root from its caller rather than make one.
 - **`std::io::Error!`.** An errno value, the one error type of `std::io`,
   `std::fs`, `std::process` and `std::thread` (`libc` reports the errno
   itself, an `i32`). Any number is a valid one, so building one grants

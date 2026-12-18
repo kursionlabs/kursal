@@ -1,0 +1,56 @@
+//! A value in a function's own stack frame, reached through a `Ref` for as
+//! long as a closure runs.
+//!
+//! `FrameAllocator::with` puts `init`, a `T`, in its own frame (`alloca`),
+//! and calls a closure with a `Ref[T, 'k]` to it and the root of `'k` lent
+//! `&mut`, which reads and writes it, splits it, and passes it on, as any
+//! `Ref` and capability. Once the closure returns, `with` takes the value
+//! back out and ends the root, before the frame goes; it returns the value
+//! with what the closure returned. It needs no allocator, so a program with
+//! none, or code that must not call one, has it too.
+//!
+//! The brand is the caller's: `let exists 'k. (brand, owner) =
+//! Tag!::fresh();` mints a domain with nothing in it, and `with` takes the
+//! two. Taking the root is what makes it sound. The closure has the root
+//! only lent, so it cannot keep it: code that takes it out through `Mutate`
+//! has to put back an `Exclusive!['k]`, and the only one there is the root
+//! itself, with every node split from it joined back. Once the closure
+//! returns, `with` ends the root. So no token of `'k` is left when the
+//! frame goes, and a `Ref['k]` that got out, in what the closure returned or
+//! anywhere else, can never be read or written again: holding a view grants
+//! nothing without a token.
+//!
+//! `T` may be anything, linear included: `with` hands the value back. Its
+//! room is set aside on a stack that is not checked for room: a `T` far
+//! larger than the stack has left overruns it, as any large local does.
+
+use package as core;
+
+use core::cap::{Brand, Exclusive!};
+use core::mem::{Ref, alloca};
+
+/// Values in stack frames. No state: `with` is all there is.
+exposed struct FrameAllocator {}
+
+impl FrameAllocator {
+    /// Puts `init` in this call's own stack frame, under domain `'k`, whose
+    /// brand `marker` and root `owner` are, as `Tag!::fresh` returns them;
+    /// calls `f` with the root lent and a `Ref` to the value; then takes the
+    /// value back out, ends the root, and returns the value with what `f`
+    /// returned.
+    forall T, 'k, Ret where Sized[T].
+    fn with(init: T, marker: Brand['k], owner: Exclusive!['k], &mut f: closure(&mut _: Exclusive!['k], Ref[T, 'k]) -> Ret) -> (T, Ret) {
+        // The room lives until this call returns, and only `'k` reaches it:
+        // its root is lent to `f` and ended below, before the call returns.
+        let at = unsafe alloca[T]();
+        unsafe *at = init;
+        let mut tag = owner;
+        let ret = f(&mut tag, unsafe Ref::from_raw(at, marker));
+        // `tag` is the root again, every node split from it joined back, so
+        // nothing else reads or writes the value: it moves out, and the
+        // room is not reached again.
+        let value = unsafe *at;
+        let ended = Dispose::dispose(tag);
+        (value, ret)
+    }
+}
