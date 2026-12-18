@@ -46,7 +46,7 @@ Hello, world!
 a file per module, which Clang or GCC compiles in parallel and links with link-time optimization;
 another `$KURSAL_CC` gets the C as one file, `a.out.c`. Use `-o OUTPUT` to choose another location,
 `--full-lto` to link Clang's output with its full LTO instead of ThinLTO, which links slower and
-inlines a closure passed to a function of another module, `--single-c` to compile the C as one file
+optimizes the modules as one, `--single-c` to compile the C as one file
 with any compiler, which builds slower and runs a little faster, both for the fastest program (the one
 file compiled with full LTO, so the optimizer runs over it again at the link), or `--emit-c` to print the C. `kursal check` checks a KURS file, the core language the
 compiler lowers to, not a source package; `bin/kursal build PATH --emit-c > /dev/null` checks a
