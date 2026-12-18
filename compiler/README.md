@@ -81,7 +81,9 @@ module's function, which calls it, stays a call through a pointer (`core::mem::R
 reader); `--full-lto` links with Clang's full LTO (`-flto=full`), which optimizes the files as one
 and inlines it, at several times the link time. GCC's is always full. With `--single-c`, or another C
 compiler, the C is one file, `a.out.c`, compiled whole: slower to build, a few percent faster to
-run.
+run. `--single-c --full-lto` compiles that file with Clang's full LTO (GCC's own LTO with GCC), so the
+optimizer runs over the whole program again at the link: a loop whose trip count only became
+constant once its function was inlined and an outer loop unrolled is then unrolled too.
 `build --emit-c` prints generated C, which also works for library packages. The compiler
 passes each package's `[package] link_flags = ["-luv"]` entries as C compiler arguments
 after the generated C and helper sources; flags declared by dependencies are included.

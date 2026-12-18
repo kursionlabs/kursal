@@ -2156,10 +2156,11 @@ fn main() -> i32 {
 }
 """)
             # ThinLTO leaves `Ref::copy`'s reader, a closure of `core::mem` called from
-            # `core::cap`, a call through a pointer in `main`; full LTO inlines it.
+            # `core::cap`, a call through a pointer in `main`; full LTO inlines it, of a file per
+            # module or of one file.
             calls = {}
-            for flags in ((), ("--full-lto",)):
-                out = Path(directory) / ("full" if flags else "thin")
+            for flags in ((), ("--full-lto",), ("--single-c", "--full-lto")):
+                out = Path(directory) / ("_".join(flags) or "thin")
                 result = subprocess.run([str(self.binary), "build", str(reader), "-o", str(out), *flags],
                                         capture_output=True, text=True, timeout=TIME_LIMIT, preexec_fn=limit_memory,
                                         env=dict(os.environ, KURSAL_LIB=str(LIB), KURSAL_CC="clang"))
@@ -2169,13 +2170,14 @@ fn main() -> i32 {
                 calls[flags] = len(re.findall(r"call.*Ref\d*copy\w*closure", listing))
             self.assertGreater(calls[()], 0)
             self.assertEqual(calls[("--full-lto",)], 0)
+            self.assertEqual(calls[("--single-c", "--full-lto")], 0)
 
         # A split build declares each function in its header without `inline`, so a function
         # `#[inline(always)]`, an impl's method in a file of its own included, still has the external
         # definition the other files call, and is inlined into them. (That `#[inline(never)]` stays a
         # call is checked unoptimized-free in test_lower: here full LTO folds the whole program.)
         with tempfile.TemporaryDirectory() as directory:
-            for flags in ((), ("--full-lto",), ("--single-c",)):
+            for flags in ((), ("--full-lto",), ("--single-c",), ("--single-c", "--full-lto")):
                 out = Path(directory) / ("_".join(flags) or "split")
                 result = subprocess.run([str(self.binary), "build", str(ROOT / "reference-compiler/tests/fixtures/inline"),
                                          "-o", str(out), *flags], capture_output=True, text=True, timeout=TIME_LIMIT,
@@ -2199,7 +2201,7 @@ fn main() -> i32 {
 
     def test_misused_command_lines(self):
         """A command line no command takes: its usage on stderr, with status 2."""
-        build = "usage: kursal build PATH [-o OUTPUT] [--emit-c] [--single-c | --full-lto] [--times]\n"
+        build = "usage: kursal build PATH [-o OUTPUT] [--emit-c] [--single-c] [--full-lto] [--times]\n"
         c_file = "usage: kursal c FILE [--entry NAME] [--type-header HEADER (--header-type TYPE | --header-const CONST)...]\n"
         cases = [((), "Kursal compiler\n\n" + build + "       kursal COMMAND --help\n\nRun kursal --help for commands.\n"),
                  (("frob",), "unknown command frob\nRun kursal --help for commands.\n"),
@@ -2210,10 +2212,8 @@ fn main() -> i32 {
                  (("build", "a", "b"), build),
                  (("build", "a", "-o"), build),
                  (("build", "a", "--emit-c", "-o", "b"), "--emit-c and -o cannot be used together\n" + build),
-                 (("build", "a", "--full-lto", "--single-c"),
-                  "--full-lto links a file per module; it cannot be used with --single-c or --emit-c\n" + build),
                  (("build", "a", "--full-lto", "--emit-c"),
-                  "--full-lto links a file per module; it cannot be used with --single-c or --emit-c\n" + build),
+                  "--full-lto is how the C is linked; it cannot be used with --emit-c\n" + build),
                  (("c",), c_file),
                  (("c", "a", "--entry"), c_file),
                  (("c", "-x"), "unknown option -x\n" + c_file),
