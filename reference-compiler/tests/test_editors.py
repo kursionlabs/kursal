@@ -20,31 +20,31 @@ KUR = ROOT / "editors/tree-sitter-kur"
 KURS = ROOT / "editors/tree-sitter-kurs"
 
 ACCEPTED = (
-    "fn f() { while c { if d { break; } continue; } for x in &mut it { match x { A => break, B => continue, } } }",
+    "fn f() { while c { if d { break; } continue; } for x in @it { match x { A => break, B => continue, } } }",
     "fn f() { let p = (foreach F of (u32, u8) => F).(1u32, 2u8); let q = (foreach *F of *P => *F).{ a: x, b }; }",
     "use package::{mem::{Region as R, raw::*}, raw}; export raw;",
     "forall T. exposed(package::mem) struct Node! { value: T }",
     "exposed enum Choice { Some(u32), None } forall T. tuple Pair(T, T,);",
     'extern "C" fn abort() -> !; const LIMIT: u32 = 9u32;',
-    "forall Self -> Item. trait Iterate { fn next(&mut self: Self) -> Option[Item]; }",
+    "forall Self -> Item. trait Iterate { fn next(@self: Self) -> Option[Item]; }",
     "forall Self. trait Show { forall T. fn show(self: Self, t: T) -> u32; }",
     "instance Show[u32] { forall T. fn show(self: u32, t: T) -> u32 { 1u32 } }",
     "#[inline(never)] forall T. fn f(x: T) -> T { x } impl P { #[inline(never)] fn g(self: P) {} }",
     "instance Show[u32] { #[inline(never)] fn show(self: u32) -> u32 { 1u32 } }",
     "#[inline(always)] fn f() {} impl P { #[inline(always)] fn g(self: P) {} }",
     "instance Send[Cell[u32]] { } impl i8 { const MIN: i8 = -128; forall T. fn f(self) {} }",
-    "fn f(&mut x: u32, g: fn(&mut _: u32, u8) -> u32, h: closure(&mut it: u32) -> ()) -> exists 'a, 'b. Pair['a, 'b] {"
+    "fn f(@x: u32, g: fn(@_: u32, u8) -> u32, h: closure(@it: u32) -> ()) -> exists 'a, 'b. Pair['a, 'b] {"
     " pack 'a, 'b. Pair.(x, x) }",
     "fn f(t: foreach *F of (u32, u8) => Box[F], g: fn(T) -> T, a: [u8; 4usize]) -> Map[K, V -> _] {"
     " sizeof[u32]() }",
     "fn f() -> u32 { let exists 'k. { a, b: (c, _), ..rest } = g(); let [x, y,] = h(); let mut n: u32 = 0u32;"
-    " n = n + 1u32; s.a.0 = 3u32; unsafe *p = v; unsafe f(&mut x); n }",
+    " n = n + 1u32; s.a.0 = 3u32; unsafe *p = v; unsafe f(@x); n }",
     "fn f(b: bool, o: Option[u32]) -> u32 { if b { 1u32 } else if !b { 2u32 } else { 3u32 }"
     " match o { Option::Some(v) | Option::Other(v, _) => v, 0 | 1..=9 => { 1u32 } -5..=-1 => 3u32, _ => 0u32 } }",
     "fn f() -> u32 { while x < 3u32 { x = x + 1u32; } for i in it { g(i); } foreach c: C of p { (c, 1u32) } }",
-    "fn f() -> u32 { let g = |&mut x, y: u32| x + y; let h = || -> u32 { 1u32 }; let k = |x| return x; 0u32 }",
+    "fn f() -> u32 { let g = |@x, y: u32| x + y; let h = || -> u32 { 1u32 }; let k = |x| return x; 0u32 }",
     "fn f() -> u32 { let p = Point.{ x: 1u32, y }; let q = Point.{ ..all }; let r = Option[u32]::Some.(3u32);"
-    " let s = Map!['k]::new(); let t = [1u32, 2u32, ..]; let u = (1u32,); let v = -x.m(&mut y)? as u64 * 3; 0u32 }",
+    " let s = Map!['k]::new(); let t = [1u32, 2u32, ..]; let u = (1u32,); let v = -x.m(@y)? as u64 * 3; 0u32 }",
     "fn f(c: u8) -> bool { let s = f\"{{x}} = {x + 1u32} {f\"{y}\"}\\n\"; c == b'\\n' || c == b'\\x41' && c != b' ' }",
     "fn f() -> f64 { 1_000.5f64 + 0x_ff as f64 + 0b1010u8 as f64 + 2f32 as f64 }",
     "use a::{B!, C! as D!}; fn f(x: B!) -> bool { let y = D!::new(); let z = B!.{ x }; a!=b && !c && a != b }",
@@ -52,8 +52,9 @@ ACCEPTED = (
     "forall R -> T, 'k. premise Runtime = Clock[R -> T], a::Mint[R -> 'k], Sized[R], Copy[R];"
     " forall R, T, 'k where Runtime[R -> T, 'k]. fn f(r: R) {}",
     "forall 'k. type Bytes = Slice[u8, 'k]; type Held! = (L!, u8); exposed type P = u32; impl Bytes['static] {}",
-    "fn f(&mut cx: C, s: Str['k]) -> Buffer! { f\"{s}: {1u32}\".write(&cx, Buffer!::new()) }",
-    "fn f() -> u32 { g(&x, &x.f, &(p.0).1, &x.m(), &7u32, &\"text\", &(h(x)), &(a + 1u32), &(&x.m())) }",
+    "fn f(@cx: C, s: Str['k]) -> Buffer! { f\"{s}: {1u32}\".write(&cx, Buffer!::new()) }",
+    "fn f() -> u32 { g(&x, &x.f, &(p.0).1, x.&m(), &7u32, &\"text\", &(h(x)), &(a + 1u32), &(x.&m())) }",
+    "fn f() -> u32 { let n = x.@m(@y, &z).n() + (p.0).1.&k() + s.0.f.@m()?; match @x { _ => b.@g(@|@n| n) } }",
 )
 
 # Forms of the surface syntax that Kursal does not have: a struct literal without `.`, a place written on
@@ -63,7 +64,8 @@ ACCEPTED = (
 # `forall` before a `use`, a `const`, a trait's method or an instance's, a `self` parameter after the
 # first, a closure type with no environment outside a parameter, a `return` as a block's tail, a type
 # alias without `=` or `;` or with brackets after its name, a named premise without `;` or with a
-# premise that has no arguments, and a keyword used as a name.
+# premise that has no arguments, a keyword used as a name, the old `&mut` for `@`, and a lend on the dot
+# that no method call follows.
 REJECTED = (
     "fn f() { while c { break } }",
     "fn f() { let continue = 1u32; }",
@@ -73,8 +75,8 @@ REJECTED = (
     "forall T. trait Tr { #[inline(never)] fn m(x: T); }",
     "#[inline(never) fn f() {}",
     "fn f() -> Point { Point { x: 1u32 } }",
-    "fn f(x: &mut u32) {}",
-    "fn f(g: fn(&mut u32) -> u32) {}",
+    "fn f(x: @u32) {}",
+    "fn f(g: fn(@u32) -> u32) {}",
     "forall T => fn f(x: T) {}",
     "fn f(g: forall 'k. fn(Brand['k]) -> u32) {}",
     "fn f() { let (x) = g(); }",
@@ -100,6 +102,11 @@ REJECTED = (
     "fn f() { let premise = 1u32; }",
     "forall R. premise P = Tr[R]",
     "forall R. premise P = Tr;",
+    "fn f(&mut x: u32) {}",
+    "fn f() { g(&mut x); }",
+    "fn f() { &mut x.m(); }",
+    "fn f() { let a = x.@y; }",
+    "fn f() { let a = x.&0; }",
 )
 
 READABLE_PACKAGES = ("shapes", "option_result", "skolems", "mint_join", "generic_capabilities", "iter_combinators")

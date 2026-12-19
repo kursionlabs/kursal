@@ -50,33 +50,33 @@ exposed struct LibraryItem {
 }
 
 forall 'k.
-fn library_entry(&mut cx: Domain!['k], home: Str['static], path: Str['static], std_path: Str['static]) -> LibraryItem['k] {
-    LibraryItem.{ home: Str::from_static(&cx, home), path: ArenaVec::split(&mut cx, Str::from_static(&cx, path), Str::from_static(&cx, "::")), std_path: ArenaVec::split(&mut cx, Str::from_static(&cx, std_path), Str::from_static(&cx, "::")) }
+fn library_entry(@cx: Domain!['k], home: Str['static], path: Str['static], std_path: Str['static]) -> LibraryItem['k] {
+    LibraryItem.{ home: Str::from_static(&cx, home), path: ArenaVec::split(@cx, Str::from_static(&cx, path), Str::from_static(&cx, "::")), std_path: ArenaVec::split(@cx, Str::from_static(&cx, std_path), Str::from_static(&cx, "::")) }
 }
 
 // The table `LIBRARY`: the item named `name`.
 forall 'k.
-fn library_item(&mut cx: Domain!['k], name: Str['k]) -> LibraryItem['k] {
+fn library_item(@cx: Domain!['k], name: Str['k]) -> LibraryItem['k] {
     if name.is(&cx, "Option") {
-        library_entry(&mut cx, "core", "option::Option", "option::Option")
+        library_entry(@cx, "core", "option::Option", "option::Option")
     } else if name.is(&cx, "Result") {
-        library_entry(&mut cx, "core", "option::Result", "option::Result")
+        library_entry(@cx, "core", "option::Result", "option::Result")
     } else if name.is(&cx, "Str") {
-        library_entry(&mut cx, "core", "str::Str", "str::Str")
+        library_entry(@cx, "core", "str::Str", "str::Str")
     } else if name.is(&cx, "Buffer!") {
-        library_entry(&mut cx, "alloc", "buffer::Buffer!", "buffer::Buffer!")
+        library_entry(@cx, "alloc", "buffer::Buffer!", "buffer::Buffer!")
     } else if name.is(&cx, "Iterate") {
-        library_entry(&mut cx, "core", "iter::Iterate", "iter::Iterate")
+        library_entry(@cx, "core", "iter::Iterate", "iter::Iterate")
     } else if name.is(&cx, "Format") {
-        library_entry(&mut cx, "core", "fmt::Format", "fmt::Format")
+        library_entry(@cx, "core", "fmt::Format", "fmt::Format")
     } else if name.is(&cx, "Write") {
-        library_entry(&mut cx, "core", "fmt::Write", "fmt::Write")
+        library_entry(@cx, "core", "fmt::Write", "fmt::Write")
     } else if name.is(&cx, "Str::from_raw_parts_branded") {
-        library_entry(&mut cx, "core", "str::Str::from_raw_parts_branded", "str::Str::from_raw_parts_branded")
+        library_entry(@cx, "core", "str::Str::from_raw_parts_branded", "str::Str::from_raw_parts_branded")
     } else if name.is(&cx, "Buffer!::new") {
-        library_entry(&mut cx, "alloc", "buffer::Buffer!::new", "buffer::Buffer!::new")
+        library_entry(@cx, "alloc", "buffer::Buffer!::new", "buffer::Buffer!::new")
     } else if name.is(&cx, "Ordering") {
-        library_entry(&mut cx, "core", "atomic::Ordering", "atomic::Ordering")
+        library_entry(@cx, "core", "atomic::Ordering", "atomic::Ordering")
     } else {
         fail(Buffer!::new().put("internal error: no library item ").write(&cx, name))
     }
@@ -118,7 +118,7 @@ exposed struct Sig {
     // parameter names
     pnames: ArenaVec[Str['k], 'k],
     ptypes: ArenaVec[Type['k], 'k],
-    // indices of `&` and `&mut` parameters, ascending
+    // indices of `&` and `@` parameters, ascending
     places: ArenaVec[usize, 'k],
     ret: Type['k],
     is_unsafe: bool,
@@ -277,11 +277,11 @@ fn sign_bit() -> u64 {
 
 // An integer constant's value as Python writes it.
 forall 'k.
-fn int_text(&mut cx: Domain!['k], value: u64, name: Str['k]) -> Str['k] {
+fn int_text(@cx: Domain!['k], value: u64, name: Str['k]) -> Str['k] {
     if is_signed(&cx, name) && value >= sign_bit() {
-        Buffer!::new().put("-").put(0u64 - value).save(&mut cx)
+        Buffer!::new().put("-").put(0u64 - value).save(@cx)
     } else {
-        Buffer!::new().put(value).save(&mut cx)
+        Buffer!::new().put(value).save(@cx)
     }
 }
 
@@ -298,20 +298,20 @@ exposed struct Scope {
 }
 
 forall 'k.
-fn new_scope(&mut cx: Domain!['k]) -> Scope['k] {
-    Scope.{ kinds: ArenaMap::new(&mut cx), brands: ArenaSet::new(&mut cx), implicit: ref_in(&mut cx, Option::None) }
+fn new_scope(@cx: Domain!['k]) -> Scope['k] {
+    Scope.{ kinds: ArenaMap::new(@cx), brands: ArenaSet::new(@cx), implicit: ref_in(@cx, Option::None) }
 }
 
 forall 'k.
 impl Scope['k] {
-    fn extend(self, &mut cx: Domain!['k], params: ArenaVec[Param['k], 'k]) -> Scope['k] {
-        let out = Scope.{ kinds: self.kinds.clone(&mut cx), brands: self.brands.clone(&mut cx), implicit: ref_in(&mut cx, self.implicit.copy(&cx)) };
+    fn extend(self, @cx: Domain!['k], params: ArenaVec[Param['k], 'k]) -> Scope['k] {
+        let out = Scope.{ kinds: self.kinds.clone(@cx), brands: self.brands.clone(@cx), implicit: ref_in(@cx, self.implicit.copy(&cx)) };
         let mut i = 0usize;
         while i < params.len(&cx) {
             let p = params.at(&cx, i);
             let unit = match p.kind {
-                Brand => { out.brands.insert(&mut cx, p.name); },
-                _ => { out.kinds.insert(&mut cx, p.name, p.kind); },
+                Brand => { out.brands.insert(@cx, p.name); },
+                _ => { out.kinds.insert(@cx, p.name, p.kind); },
             };
             i = i + 1usize;
         }
@@ -386,9 +386,9 @@ fn premise_node(&cx: Domain!['k], decl: Decl['k]) -> S::PremiseDecl['k] {
 
 // A forall parameter as it is written: a brand with its quote.
 forall 'k.
-fn spelled(&mut cx: Domain!['k], p: Param['k]) -> Str['k] {
+fn spelled(@cx: Domain!['k], p: Param['k]) -> Str['k] {
     match p.kind {
-        Brand => Buffer!::new().put("'").write(&cx, p.name).save(&mut cx),
+        Brand => Buffer!::new().put("'").write(&cx, p.name).save(@cx),
         _ => p.name,
     }
 }
@@ -401,7 +401,7 @@ fn is_copy_trait(&cx: Domain!['k], path: ArenaVec[Str['k], 'k]) -> bool {
 // A trait's or an instance's method quantifies only over its own parameters: no premise but `Copy`,
 // none determined, and none named as one of the trait's or instance's.
 forall 'k.
-fn own_forall(&mut cx: Domain!['k], m: S::Fn['k], outer: ArenaVec[Param['k], 'k]) -> Result[bool, SigError['k]] {
+fn own_forall(@cx: Domain!['k], m: S::Fn['k], outer: ArenaVec[Param['k], 'k]) -> Result[bool, SigError['k]] {
     let q = match m.quantifier {
         Some(q) => q,
         None => return Result::Ok.(true),
@@ -415,7 +415,7 @@ fn own_forall(&mut cx: Domain!['k], m: S::Fn['k], outer: ArenaVec[Param['k], 'k]
         i = i + 1usize;
     }
     if !only_copy {
-        return sig_error(f"method {m.name} may take its own parameters, but no premise but Copy on them".write(&cx, Buffer!::new()).save(&mut cx), m.pos);
+        return sig_error(f"method {m.name} may take its own parameters, but no premise but Copy on them".write(&cx, Buffer!::new()).save(@cx), m.pos);
     }
     i = 0usize;
     while i < q.params.len(&cx) {
@@ -424,7 +424,7 @@ fn own_forall(&mut cx: Domain!['k], m: S::Fn['k], outer: ArenaVec[Param['k], 'k]
         let mut o = 0usize;
         while o < outer.len(&cx) {
             if outer.at(&cx, o).name.eq(&cx, name) {
-                return sig_error(f"method {m.name}'s parameter {p} is already a parameter of its trait or instance".write(&cx, Buffer!::new()).save(&mut cx), m.pos);
+                return sig_error(f"method {m.name}'s parameter {p} is already a parameter of its trait or instance".write(&cx, Buffer!::new()).save(@cx), m.pos);
             }
             o = o + 1usize;
         }
@@ -442,9 +442,9 @@ fn is_skolem(ty: Type['k]) -> bool {
 }
 
 forall 'k.
-fn all_params(&mut cx: Domain!['k], f: S::Forall['k]) -> ArenaVec[Str['k], 'k] {
-    let out = f.params.clone(&mut cx);
-    out.append(&mut cx, f.determined);
+fn all_params(@cx: Domain!['k], f: S::Forall['k]) -> ArenaVec[Str['k], 'k] {
+    let out = f.params.clone(@cx);
+    out.append(@cx, f.determined);
     out
 }
 
@@ -503,43 +503,43 @@ exposed struct Signatures {
 
 forall 'k.
 impl Signatures['k] {
-    fn new(&mut cx: Domain!['k], resolver: Resolver['k], counter: Fresh['k]) -> Signatures['k] {
+    fn new(@cx: Domain!['k], resolver: Resolver['k], counter: Fresh['k]) -> Signatures['k] {
         let packages = resolver.packages;
         // distinct (`resolve::resolver::load`)
-        let package_names: ArenaMap[usize, Str['k], 'k] = ArenaMap::new(&mut cx);
+        let package_names: ArenaMap[usize, Str['k], 'k] = ArenaMap::new(@cx);
         let mut p = 0usize;
         while p < packages.len(&cx) {
             let package = packages.at(&cx, p);
-            let unit = package_names.insert(&mut cx, package.id, package.name.copy(&cx));
+            let unit = package_names.insert(@cx, package.id, package.name.copy(&cx));
             p = p + 1usize;
         }
         let s = Signatures.{
             r: resolver,
             packages,
             package_names,
-            types: ArenaMap::new(&mut cx),
-            sigs: ArenaMap::new(&mut cx),
-            traits: ArenaMap::new(&mut cx),
-            instances: ArenaVec::new(&mut cx),
-            consts: ArenaMap::new(&mut cx),
-            folding: ArenaSet::new(&mut cx),
-            implicit: ref_in(&mut cx, 0u32),
-            copy_checks: ArenaVec::new(&mut cx),
-            foreach_checks: ArenaVec::new(&mut cx),
-            aliases: ArenaMap::new(&mut cx),
-            expansions: ArenaMap::new(&mut cx),
-            outputs: ArenaMap::new(&mut cx),
-            copies: ArenaMap::new(&mut cx),
-            declaring: ref_in(&mut cx, Option::None),
-            types_ready: ref_in(&mut cx, false),
+            types: ArenaMap::new(@cx),
+            sigs: ArenaMap::new(@cx),
+            traits: ArenaMap::new(@cx),
+            instances: ArenaVec::new(@cx),
+            consts: ArenaMap::new(@cx),
+            folding: ArenaSet::new(@cx),
+            implicit: ref_in(@cx, 0u32),
+            copy_checks: ArenaVec::new(@cx),
+            foreach_checks: ArenaVec::new(@cx),
+            aliases: ArenaMap::new(@cx),
+            expansions: ArenaMap::new(@cx),
+            outputs: ArenaMap::new(@cx),
+            copies: ArenaMap::new(@cx),
+            declaring: ref_in(@cx, Option::None),
+            types_ready: ref_in(@cx, false),
             counter,
         };
-        let order = s.aliases_in_order(&mut cx);
-        let failed: ArenaSet[u32, 'k] = ArenaSet::new(&mut cx);
+        let order = s.aliases_in_order(@cx);
+        let failed: ArenaSet[u32, 'k] = ArenaSet::new(@cx);
         let mut a = 0usize;
         while a < order.len(&cx) {
             let decl = order.at(&cx, a);
-            let named = s.aliases_named(&mut cx, alias_node(&cx, decl).body);
+            let named = s.aliases_named(@cx, alias_node(&cx, decl).body);
             let mut blocked = false;
             let mut n = 0usize;
             while n < named.len(&cx) {
@@ -547,24 +547,24 @@ impl Signatures['k] {
                 n = n + 1usize;
             }
             if blocked {
-                failed.insert(&mut cx, decl.id);
+                failed.insert(@cx, decl.id);
             } else {
-                resolver.locate(&mut cx, decl.home, named_pos(decl.node));
-                let unit = match s.reported(&mut cx, s.alias(&mut cx, decl)) {
+                resolver.locate(@cx, decl.home, named_pos(decl.node));
+                let unit = match s.reported(@cx, s.alias(@cx, decl)) {
                     Some(_t) => (),
-                    None => { failed.insert(&mut cx, decl.id); },
+                    None => { failed.insert(@cx, decl.id); },
                 };
-                resolver.unlocate(&mut cx);
+                resolver.unlocate(@cx);
             }
             a = a + 1usize;
         }
-        resolver.stop(&mut cx);
-        let premise_order = s.premise_decls_in_order(&mut cx);
-        failed.clear(&mut cx);
+        resolver.stop(@cx);
+        let premise_order = s.premise_decls_in_order(@cx);
+        failed.clear(@cx);
         a = 0usize;
         while a < premise_order.len(&cx) {
             let decl = premise_order.at(&cx, a);
-            let named = s.premise_decls_named(&mut cx, premise_node(&cx, decl));
+            let named = s.premise_decls_named(@cx, premise_node(&cx, decl));
             let mut blocked = false;
             let mut n = 0usize;
             while n < named.len(&cx) {
@@ -572,134 +572,134 @@ impl Signatures['k] {
                 n = n + 1usize;
             }
             if blocked {
-                failed.insert(&mut cx, decl.id);
+                failed.insert(@cx, decl.id);
             } else {
-                resolver.locate(&mut cx, decl.home, named_pos(decl.node));
-                let unit = match s.reported(&mut cx, s.expansion(&mut cx, decl)) {
+                resolver.locate(@cx, decl.home, named_pos(decl.node));
+                let unit = match s.reported(@cx, s.expansion(@cx, decl)) {
                     Some(_b) => (),
-                    None => { failed.insert(&mut cx, decl.id); },
+                    None => { failed.insert(@cx, decl.id); },
                 };
-                resolver.unlocate(&mut cx);
+                resolver.unlocate(@cx);
             }
             a = a + 1usize;
         }
-        resolver.stop(&mut cx);
-        let scopes = resolver.scopes.values(&mut cx);
+        resolver.stop(@cx);
+        let scopes = resolver.scopes.values(@cx);
         let mut i = 0usize;
         while i < scopes.len(&cx) {
-            let decls = scopes.at(&cx, i).decls.values(&mut cx);
+            let decls = scopes.at(&cx, i).decls.values(@cx);
             let mut k = 0usize;
             while k < decls.len(&cx) {
                 let decl = decls.at(&cx, k);
                 if decl.kind.is(&cx, "struct") || decl.kind.is(&cx, "enum") || decl.kind.is(&cx, "tuple") {
-                    resolver.locate(&mut cx, decl.home, named_pos(decl.node));
-                    s.declaring.set(&mut cx, Option::Some.(decl));
-                    let unit = match s.reported(&mut cx, s.type_decl(&mut cx, decl)) {
-                        Some(type_decl) => { s.types.insert(&mut cx, s.name(&mut cx, decl), type_decl); },
+                    resolver.locate(@cx, decl.home, named_pos(decl.node));
+                    s.declaring.set(@cx, Option::Some.(decl));
+                    let unit = match s.reported(@cx, s.type_decl(@cx, decl)) {
+                        Some(type_decl) => { s.types.insert(@cx, s.name(@cx, decl), type_decl); },
                         None => (),
                     };
-                    resolver.unlocate(&mut cx);
+                    resolver.unlocate(@cx);
                 }
                 k = k + 1usize;
             }
             i = i + 1usize;
         }
-        resolver.stop(&mut cx);
-        let places: ArenaMap[Str['k], (Str['k], Pos), 'k] = ArenaMap::new(&mut cx);
+        resolver.stop(@cx);
+        let places: ArenaMap[Str['k], (Str['k], Pos), 'k] = ArenaMap::new(@cx);
         i = 0usize;
         while i < scopes.len(&cx) {
-            let decls = scopes.at(&cx, i).decls.values(&mut cx);
+            let decls = scopes.at(&cx, i).decls.values(@cx);
             let mut k = 0usize;
             while k < decls.len(&cx) {
                 let decl = decls.at(&cx, k);
                 if decl.kind.is(&cx, "struct") || decl.kind.is(&cx, "enum") || decl.kind.is(&cx, "tuple") {
-                    places.insert(&mut cx, s.name(&mut cx, decl), (resolver.file(&cx, decl.home), name_pos(decl.node)));
+                    places.insert(@cx, s.name(@cx, decl), (resolver.file(&cx, decl.home), name_pos(decl.node)));
                 }
                 k = k + 1usize;
             }
             i = i + 1usize;
         }
-        check_type_expansion(&mut cx, s.program(&mut cx), counter, places);
-        s.types_ready.set(&mut cx, true);
+        check_type_expansion(@cx, s.program(@cx), counter, places);
+        s.types_ready.set(@cx, true);
         i = 0usize;
         while i < s.copy_checks.len(&cx) {
             let (ty, kinds, declaring, pos) = s.copy_checks.at(&cx, i);
-            resolver.locate(&mut cx, declaring.home, named_pos(declaring.node));
-            let unit = s.reported(&mut cx, s.require_copy(&mut cx, ty, kinds, pos));
-            resolver.unlocate(&mut cx);
+            resolver.locate(@cx, declaring.home, named_pos(declaring.node));
+            let unit = s.reported(@cx, s.require_copy(@cx, ty, kinds, pos));
+            resolver.unlocate(@cx);
             i = i + 1usize;
         }
         i = 0usize;
         while i < s.foreach_checks.len(&cx) {
             let (formed, kinds, declaring, pos) = s.foreach_checks.at(&cx, i);
-            resolver.locate(&mut cx, declaring.home, named_pos(declaring.node));
-            let unit = s.reported(&mut cx, s.foreach_formation(&mut cx, formed, kinds, pos));
-            resolver.unlocate(&mut cx);
+            resolver.locate(@cx, declaring.home, named_pos(declaring.node));
+            let unit = s.reported(@cx, s.foreach_formation(@cx, formed, kinds, pos));
+            resolver.unlocate(@cx);
             i = i + 1usize;
         }
-        resolver.stop(&mut cx);
-        s.copy_checks.clear(&mut cx);
-        s.foreach_checks.clear(&mut cx);
-        let types = Types::new(&mut cx, s.program(&mut cx), counter);
+        resolver.stop(@cx);
+        s.copy_checks.clear(@cx);
+        s.foreach_checks.clear(@cx);
+        let types = Types::new(@cx, s.program(@cx), counter);
         i = 0usize;
         while i < scopes.len(&cx) {
-            let decls = scopes.at(&cx, i).decls.values(&mut cx);
+            let decls = scopes.at(&cx, i).decls.values(@cx);
             let mut k = 0usize;
             while k < decls.len(&cx) {
                 let decl = decls.at(&cx, k);
                 if (decl.kind.is(&cx, "struct") || decl.kind.is(&cx, "enum") || decl.kind.is(&cx, "tuple")) && !decl.name.ends_with(&cx, Str::from_static(&cx, "!")) {
-                    resolver.locate(&mut cx, decl.home, named_pos(decl.node));
-                    let unit = s.reported(&mut cx, s.unmarked(&mut cx, decl, types));
-                    resolver.unlocate(&mut cx);
+                    resolver.locate(@cx, decl.home, named_pos(decl.node));
+                    let unit = s.reported(@cx, s.unmarked(@cx, decl, types));
+                    resolver.unlocate(@cx);
                 }
                 k = k + 1usize;
             }
             i = i + 1usize;
         }
-        let translated = s.aliases.values(&mut cx);
+        let translated = s.aliases.values(@cx);
         a = 0usize;
         while a < translated.len(&cx) {
             let alias = translated.at(&cx, a);
-            resolver.locate(&mut cx, alias.decl.home, named_pos(alias.decl.node));
-            let unit = s.reported(&mut cx, s.alias_linearity(&mut cx, alias, types));
-            resolver.unlocate(&mut cx);
+            resolver.locate(@cx, alias.decl.home, named_pos(alias.decl.node));
+            let unit = s.reported(@cx, s.alias_linearity(@cx, alias, types));
+            resolver.unlocate(@cx);
             a = a + 1usize;
         }
-        resolver.stop(&mut cx);
+        resolver.stop(@cx);
         i = 0usize;
         while i < scopes.len(&cx) {
             let scope = scopes.at(&cx, i);
-            let decls = scope.decls.values(&mut cx);
+            let decls = scope.decls.values(@cx);
             let mut k = 0usize;
             while k < decls.len(&cx) {
                 let decl = decls.at(&cx, k);
-                resolver.locate(&mut cx, decl.home, named_pos(decl.node));
+                resolver.locate(@cx, decl.home, named_pos(decl.node));
                 if decl.kind.is(&cx, "trait") {
-                    let unit = match s.reported(&mut cx, s.trait_decl(&mut cx, decl)) {
-                        Some(t) => { s.traits.insert(&mut cx, s.name(&mut cx, decl), t); },
+                    let unit = match s.reported(@cx, s.trait_decl(@cx, decl)) {
+                        Some(t) => { s.traits.insert(@cx, s.name(@cx, decl), t); },
                         None => (),
                     };
                 } else if decl.kind.is(&cx, "fn") || decl.kind.is(&cx, "method") || decl.kind.is(&cx, "extern") {
-                    let unit = match s.reported(&mut cx, s.decl_signature(&mut cx, decl)) {
-                        Some(sig) => { s.sigs.insert(&mut cx, decl.id, sig); },
+                    let unit = match s.reported(@cx, s.decl_signature(@cx, decl)) {
+                        Some(sig) => { s.sigs.insert(@cx, decl.id, sig); },
                         None => (),
                     };
                 } else if decl.kind.is(&cx, "const") {
-                    let unit = s.reported(&mut cx, s.const_decl(&mut cx, decl));
+                    let unit = s.reported(@cx, s.const_decl(@cx, decl));
                 }
-                resolver.unlocate(&mut cx);
+                resolver.unlocate(@cx);
                 k = k + 1usize;
             }
             let mut n = 0usize;
             while n < scope.items.len(&cx) {
                 let unit = match scope.items.at(&cx, n) {
                     Instance(item) => {
-                        resolver.locate(&mut cx, scope.home, item.pos);
-                        let unit = match s.reported(&mut cx, s.instance_decl(&mut cx, item, scope.home)) {
-                            Some(inst) => { s.instances.push(&mut cx, inst); },
+                        resolver.locate(@cx, scope.home, item.pos);
+                        let unit = match s.reported(@cx, s.instance_decl(@cx, item, scope.home)) {
+                            Some(inst) => { s.instances.push(@cx, inst); },
                             None => (),
                         };
-                        resolver.unlocate(&mut cx);
+                        resolver.unlocate(@cx);
                     },
                     _ => (),
                 };
@@ -707,22 +707,22 @@ impl Signatures['k] {
             }
             i = i + 1usize;
         }
-        resolver.stop(&mut cx);
+        resolver.stop(@cx);
         i = 0usize;
         while i < s.instances.len(&cx) {
             let (inst, item, home) = s.instances.at(&cx, i);
-            resolver.locate(&mut cx, home, item.pos);
-            let unit = s.reported(&mut cx, s.conforms(&mut cx, inst, item));
-            resolver.unlocate(&mut cx);
+            resolver.locate(@cx, home, item.pos);
+            let unit = s.reported(@cx, s.conforms(@cx, inst, item));
+            resolver.unlocate(@cx);
             i = i + 1usize;
         }
-        resolver.stop(&mut cx);
+        resolver.stop(@cx);
         s
     }
 
     // The type declarations so far, as a program.
-    fn program(self, &mut cx: Domain!['k]) -> Program['k] {
-        Program.{ types: self.types, funs: ArenaMap::new(&mut cx), externs: ArenaMap::new(&mut cx), datas: ArenaMap::new(&mut cx), consts: ArenaMap::new(&mut cx), traits: ArenaMap::new(&mut cx), instances: ArenaMap::new(&mut cx) }
+    fn program(self, @cx: Domain!['k]) -> Program['k] {
+        Program.{ types: self.types, funs: ArenaMap::new(@cx), externs: ArenaMap::new(@cx), datas: ArenaMap::new(@cx), consts: ArenaMap::new(@cx), traits: ArenaMap::new(@cx), instances: ArenaMap::new(@cx) }
     }
 
     // ---- errors
@@ -738,13 +738,13 @@ impl Signatures['k] {
     // The value of a step that may fail; if it did, its error is reported, and one in a constant
     // stops with the errors reported.
     forall T.
-    fn reported(self, &mut cx: Domain!['k], result: Result[T, SigError['k]]) -> Option[T] {
+    fn reported(self, @cx: Domain!['k], result: Result[T, SigError['k]]) -> Option[T] {
         match result {
             Ok(value) => Option::Some.(value),
             Err(e) => {
-                self.r.report(&mut cx, Buffer!::new().write(&cx, e.message), e.pos);
+                self.r.report(@cx, Buffer!::new().write(&cx, e.message), e.pos);
                 if e.in_const {
-                    self.r.stop(&mut cx);
+                    self.r.stop(@cx);
                 }
                 Option::None
             },
@@ -753,10 +753,10 @@ impl Signatures['k] {
 
     // ---- naming
     // `Name.{}` as a constant: a struct with no fields and no type parameters, whose shape the module sees.
-    fn unit(self, &mut cx: Domain!['k], lit: S::StructLit['k], home: Option[ModuleId['k]]) -> Result[ConstValue['k], SigError['k]] {
+    fn unit(self, @cx: Domain!['k], lit: S::StructLit['k], home: Option[ModuleId['k]]) -> Result[ConstValue['k], SigError['k]] {
         let found = match self.r.refs.get(&cx, lit.path.id) {
             Some(r) => match r {
-                Decl(d) => if d.kind.is(&cx, "struct") { self.types.get(&cx, self.name(&mut cx, d)) } else { Option::None },
+                Decl(d) => if d.kind.is(&cx, "struct") { self.types.get(&cx, self.name(@cx, d)) } else { Option::None },
                 _ => Option::None,
             },
             None => Option::None,
@@ -778,18 +778,18 @@ impl Signatures['k] {
         if !fieldless || !td.params.is_empty(&cx) || !lit.fields.is_empty(&cx) || lit.spread.is_some() || written {
             return sig_error(Str::from_static(&cx, "a constant struct has no fields and no type parameters: `Name.{}`"), lit.pos);
         }
-        let ty = Type::Named.(td.name, ArenaVec::new(&mut cx));
-        if Types::new(&mut cx, self.program(&mut cx), self.counter).visible_shape(&mut cx, ty, home, ArenaMap::new(&mut cx)).is_none() {
-            let shown = surface(&mut cx, ArenaVec::one(&mut cx, ty), ArenaVec::new(&mut cx), ArenaMap::new(&mut cx)).show(&mut cx, ty);
-            return sig_error(Buffer!::new().put("the shape of ").write(&cx, shown).put(" is not visible here").save(&mut cx), lit.pos);
+        let ty = Type::Named.(td.name, ArenaVec::new(@cx));
+        if Types::new(@cx, self.program(@cx), self.counter).visible_shape(@cx, ty, home, ArenaMap::new(@cx)).is_none() {
+            let shown = surface(@cx, ArenaVec::one(@cx, ty), ArenaVec::new(@cx), ArenaMap::new(@cx)).show(@cx, ty);
+            return sig_error(Buffer!::new().put("the shape of ").write(&cx, shown).put(" is not visible here").save(@cx), lit.pos);
         }
         Result::Ok.(ConstValue::Unit.(ty))
     }
 
-    fn name(self, &mut cx: Domain!['k], decl: Decl['k]) -> Str['k] {
-        let parts = ArenaVec::one(&mut cx, self.package_names.at(&cx, decl.home.package));
-        parts.append(&mut cx, decl.home.path);
-        parts.push(&mut cx, decl.name);
+    fn name(self, @cx: Domain!['k], decl: Decl['k]) -> Str['k] {
+        let parts = ArenaVec::one(@cx, self.package_names.at(&cx, decl.home.package));
+        parts.append(@cx, decl.home.path);
+        parts.push(@cx, decl.name);
         let mut out = Buffer!::new();
         let mut i = 0usize;
         while i < parts.len(&cx) {
@@ -799,13 +799,13 @@ impl Signatures['k] {
             out = out.write(&cx, parts.at(&cx, i));
             i = i + 1usize;
         }
-        out.save(&mut cx)
+        out.save(@cx)
     }
 
     // Resolve a compiler-known library item in the requesting module's package.
-    fn library(self, &mut cx: Domain!['k], home: ModuleId['k], name: Str['k]) -> Decl['k] {
-        let item = library_item(&mut cx, name);
-        match self.r.library(&mut cx, home, item.home, item.path, item.std_path) {
+    fn library(self, @cx: Domain!['k], home: ModuleId['k], name: Str['k]) -> Decl['k] {
+        let item = library_item(@cx, name);
+        match self.r.library(@cx, home, item.home, item.path, item.std_path) {
             Decl(d) => d,
             _ => fail(f"internal error: library item {name} is not a declaration".write(&cx, Buffer!::new())),
         }
@@ -813,60 +813,60 @@ impl Signatures['k] {
 
     // ---- headers
     // Core Params and premises of a `forall` header, and the scope it opens.
-    fn quantifier(self, &mut cx: Domain!['k], header: Option[S::Forall['k]], scope: Scope['k])
+    fn quantifier(self, @cx: Domain!['k], header: Option[S::Forall['k]], scope: Scope['k])
         -> Result[(ArenaVec[Param['k], 'k], ArenaVec[Premise['k], 'k], Scope['k]), SigError['k]] {
         let f = match header {
             Some(f) => f,
-            None => return Result::Ok.((ArenaVec::new(&mut cx), ArenaVec::new(&mut cx), scope)),
+            None => return Result::Ok.((ArenaVec::new(@cx), ArenaVec::new(@cx), scope)),
         };
-        let copy = self.copy_names(&mut cx, header)?;
-        let names = all_params(&mut cx, f);
-        let params: ArenaVec[Param['k], 'k] = ArenaVec::new(&mut cx);
+        let copy = self.copy_names(@cx, header)?;
+        let names = all_params(@cx, f);
+        let params: ArenaVec[Param['k], 'k] = ArenaVec::new(@cx);
         let mut i = 0usize;
         while i < names.len(&cx) {
             let p = names.at(&cx, i);
-            params.push(&mut cx, if p.starts_with(&cx, Str::from_static(&cx, "'")) {
+            params.push(@cx, if p.starts_with(&cx, Str::from_static(&cx, "'")) {
                 Param.{ name: p.skip(1usize), kind: Kind::Brand }
             } else {
                 Param.{ name: p, kind: if copy.contains(&cx, p) { Kind::Copy } else { Kind::Any } }
             });
             i = i + 1usize;
         }
-        let inner = scope.extend(&mut cx, params);
-        let copied = copy.keys(&mut cx);
+        let inner = scope.extend(@cx, params);
+        let copied = copy.keys(@cx);
         i = 0usize;
         while i < copied.len(&cx) {
             let name = copied.at(&cx, i);
             if !inner.kinds.contains(&cx, name) {
-                return sig_error(Buffer!::new().put("Copy requires an in-scope type parameter, not ").write(&cx, name).save(&mut cx), no_pos());
+                return sig_error(Buffer!::new().put("Copy requires an in-scope type parameter, not ").write(&cx, name).save(@cx), no_pos());
             }
-            inner.kinds.insert(&mut cx, name, Kind::Copy);
+            inner.kinds.insert(@cx, name, Kind::Copy);
             i = i + 1usize;
         }
-        let premises: ArenaVec[Premise['k], 'k] = ArenaVec::new(&mut cx);
+        let premises: ArenaVec[Premise['k], 'k] = ArenaVec::new(@cx);
         i = 0usize;
         while i < f.premises.len(&cx) {
             let written = f.premises.at(&cx, i);
             if !is_copy_trait(&cx, written.trait_path) {
-                premises.append(&mut cx, self.core_premises(&mut cx, written.args, inner, written.pos)?);
+                premises.append(@cx, self.core_premises(@cx, written.args, inner, written.pos)?);
             }
             i = i + 1usize;
         }
         Result::Ok.((params, premises, inner))
     }
 
-    fn copy_names(self, &mut cx: Domain!['k], header: Option[S::Forall['k]]) -> Result[ArenaSet[Str['k], 'k], SigError['k]] {
+    fn copy_names(self, @cx: Domain!['k], header: Option[S::Forall['k]]) -> Result[ArenaSet[Str['k], 'k], SigError['k]] {
         let premises = match header {
             Some(f) => f.premises,
-            None => ArenaVec::new(&mut cx),
+            None => ArenaVec::new(@cx),
         };
-        self.copied(&mut cx, premises)
+        self.copied(@cx, premises)
     }
 
     // The type parameters that `premises` require Copy of: each written `Copy[T]`, and each argument
     // a named premise requires Copy of.
-    fn copied(self, &mut cx: Domain!['k], premises: ArenaVec[S::Premise['k], 'k]) -> Result[ArenaSet[Str['k], 'k], SigError['k]] {
-        let names: ArenaSet[Str['k], 'k] = ArenaSet::new(&mut cx);
+    fn copied(self, @cx: Domain!['k], premises: ArenaVec[S::Premise['k], 'k]) -> Result[ArenaSet[Str['k], 'k], SigError['k]] {
+        let names: ArenaSet[Str['k], 'k] = ArenaSet::new(@cx);
         let mut i = 0usize;
         while i < premises.len(&cx) {
             let written = premises.at(&cx, i);
@@ -890,7 +890,7 @@ impl Signatures['k] {
                     return sig_error_static(&cx, "Copy requires one bare, in-scope type parameter");
                 }
                 let unit = match param {
-                    Some(name) => { names.insert(&mut cx, name); },
+                    Some(name) => { names.insert(@cx, name); },
                     None => (),
                 };
             } else {
@@ -904,12 +904,12 @@ impl Signatures['k] {
                 let unit = match declared {
                     Some(d) => {
                         let params = match named_quantifier(d.node) {
-                            Some(f) => all_params(&mut cx, f),
-                            None => ArenaVec::new(&mut cx),
+                            Some(f) => all_params(@cx, f),
+                            None => ArenaVec::new(@cx),
                         };
                         // otherwise reported with the named premise's arguments
                         if written.args.args.len(&cx) == params.len(&cx) {
-                            let required = self.premise_copies(&mut cx, d)?;
+                            let required = self.premise_copies(@cx, d)?;
                             let mut c = 0usize;
                             while c < required.len(&cx) {
                                 let name = required.at(&cx, c);
@@ -932,8 +932,8 @@ impl Signatures['k] {
                                     _ => Option::None,
                                 };
                                 match param {
-                                    Some(p) => { names.insert(&mut cx, p); },
-                                    None => return sig_error(f"premise {d.name} requires Copy[{name}]: its argument for {name} must be a bare, in-scope type parameter".write(&cx, Buffer!::new()).save(&mut cx), written.pos),
+                                    Some(p) => { names.insert(@cx, p); },
+                                    None => return sig_error(f"premise {d.name} requires Copy[{name}]: its argument for {name} must be a bare, in-scope type parameter".write(&cx, Buffer!::new()).save(@cx), written.pos),
                                 }
                                 c = c + 1usize;
                             }
@@ -949,32 +949,32 @@ impl Signatures['k] {
 
     // The parameters of the named premise `decl` that it requires Copy of, directly or through the
     // named premises it uses, in the order its forall lists them.
-    fn premise_copies(self, &mut cx: Domain!['k], decl: Decl['k]) -> Result[ArenaVec[Str['k], 'k], SigError['k]] {
+    fn premise_copies(self, @cx: Domain!['k], decl: Decl['k]) -> Result[ArenaVec[Str['k], 'k], SigError['k]] {
         match self.copies.get(&cx, decl.id) {
             Some(c) => return Result::Ok.(c),
             None => (),
         }
         let node = premise_node(&cx, decl);
-        let names = self.copied(&mut cx, node.premises)?;
+        let names = self.copied(@cx, node.premises)?;
         let params = match node.quantifier {
-            Some(f) => all_params(&mut cx, f),
-            None => ArenaVec::new(&mut cx),
+            Some(f) => all_params(@cx, f),
+            None => ArenaVec::new(@cx),
         };
-        let out: ArenaVec[Str['k], 'k] = ArenaVec::new(&mut cx);
+        let out: ArenaVec[Str['k], 'k] = ArenaVec::new(@cx);
         let mut i = 0usize;
         while i < params.len(&cx) {
             if names.contains(&cx, params.at(&cx, i)) {
-                out.push(&mut cx, params.at(&cx, i));
+                out.push(@cx, params.at(&cx, i));
             }
             i = i + 1usize;
         }
-        self.copies.insert(&mut cx, decl.id, out);
+        self.copies.insert(@cx, decl.id, out);
         Result::Ok.(out)
     }
 
     // The core premises of the premise whose path, written at `pos`, has the arguments `args`: one
     // for a trait, those a named premise stands for.
-    fn core_premises(self, &mut cx: Domain!['k], args: S::TypeArgs['k], scope: Scope['k], pos: Pos) -> Result[ArenaVec[Premise['k], 'k], SigError['k]] {
+    fn core_premises(self, @cx: Domain!['k], args: S::TypeArgs['k], scope: Scope['k], pos: Pos) -> Result[ArenaVec[Premise['k], 'k], SigError['k]] {
         let r = match self.r.refs.get(&cx, args.id) {
             Some(r) => r,
             None => fail(Buffer!::new().put("internal error: an unresolved premise")),
@@ -985,66 +985,66 @@ impl Signatures['k] {
         };
         let unit = match builtin {
             Some(name) => if args.args.len(&cx) != 1usize {
-                return sig_error(Buffer!::new().write(&cx, name).put(" takes 1 type argument, got ").put(args.args.len(&cx)).save(&mut cx), pos);
+                return sig_error(Buffer!::new().write(&cx, name).put(" takes 1 type argument, got ").put(args.args.len(&cx)).save(@cx), pos);
             },
             None => (),
         };
-        let actual = self.type_list(&mut cx, args.args, scope)?;
+        let actual = self.type_list(@cx, args.args, scope)?;
         match builtin {
-            Some(name) => { return Result::Ok.(ArenaVec::one(&mut cx, Premise.{ trait_name: name, args: actual })); },
+            Some(name) => { return Result::Ok.(ArenaVec::one(@cx, Premise.{ trait_name: name, args: actual })); },
             None => (),
         };
         let decl = match r {
             Decl(d) => d,
             _ => fail(Buffer!::new().put("internal error: a premise that names no trait")),
         };
-        let unit = self.check_arguments(&mut cx, decl, actual, scope, pos)?;
+        let unit = self.check_arguments(@cx, decl, actual, scope, pos)?;
         let outputs = match named_quantifier(decl.node) {
             Some(f) => f.determined.len(&cx),
             None => 0usize,
         };
         if args.determined != outputs {
-            return sig_error(Buffer!::new().write(&cx, decl.kind).put(" ").write(&cx, decl.name).put(" takes ").put(counted(outputs, "argument")).put(" after ->, got ").put(args.determined).save(&mut cx), pos);
+            return sig_error(Buffer!::new().write(&cx, decl.kind).put(" ").write(&cx, decl.name).put(" takes ").put(counted(outputs, "argument")).put(" after ->, got ").put(args.determined).save(@cx), pos);
         }
         if decl.kind.is(&cx, "premise") {
-            let declared = self.expansion(&mut cx, decl)?;
-            let sub: ArenaMap[Str['k], Type['k], 'k] = ArenaMap::new(&mut cx);
+            let declared = self.expansion(@cx, decl)?;
+            let sub: ArenaMap[Str['k], Type['k], 'k] = ArenaMap::new(@cx);
             let mut i = 0usize;
             while i < declared.params.len(&cx) {
-                sub.insert(&mut cx, declared.params.at(&cx, i).name, actual.at(&cx, i));
+                sub.insert(@cx, declared.params.at(&cx, i).name, actual.at(&cx, i));
                 i = i + 1usize;
             }
-            let out: ArenaVec[Premise['k], 'k] = ArenaVec::new(&mut cx);
+            let out: ArenaVec[Premise['k], 'k] = ArenaVec::new(@cx);
             i = 0usize;
             while i < declared.premises.len(&cx) {
                 let required = declared.premises.at(&cx, i);
-                let substituted: ArenaVec[Type['k], 'k] = ArenaVec::new(&mut cx);
+                let substituted: ArenaVec[Type['k], 'k] = ArenaVec::new(@cx);
                 let mut a = 0usize;
                 while a < required.args.len(&cx) {
-                    substituted.push(&mut cx, subst(&mut cx, required.args.at(&cx, a), sub, self.counter));
+                    substituted.push(@cx, subst(@cx, required.args.at(&cx, a), sub, self.counter));
                     a = a + 1usize;
                 }
-                out.push(&mut cx, Premise.{ trait_name: required.trait_name, args: substituted });
+                out.push(@cx, Premise.{ trait_name: required.trait_name, args: substituted });
                 i = i + 1usize;
             }
             return Result::Ok.(out);
         }
-        let name = self.name(&mut cx, decl);
-        self.outputs.insert(&mut cx, name, outputs);
-        Result::Ok.(ArenaVec::one(&mut cx, Premise.{ trait_name: name, args: actual }))
+        let name = self.name(@cx, decl);
+        self.outputs.insert(@cx, name, outputs);
+        Result::Ok.(ArenaVec::one(@cx, Premise.{ trait_name: name, args: actual }))
     }
 
     // The type arguments `args` of `decl`, written at `pos`.
-    fn check_arguments(self, &mut cx: Domain!['k], decl: Decl['k], args: ArenaVec[Type['k], 'k], scope: Scope['k], pos: Pos) -> Result[bool, SigError['k]] {
+    fn check_arguments(self, @cx: Domain!['k], decl: Decl['k], args: ArenaVec[Type['k], 'k], scope: Scope['k], pos: Pos) -> Result[bool, SigError['k]] {
         let header = named_quantifier(decl.node);
         let params = match header {
-            Some(f) => all_params(&mut cx, f),
-            None => if decl.kind.is(&cx, "trait") { ArenaVec::one(&mut cx, Str::from_static(&cx, "Self")) } else { ArenaVec::new(&mut cx) },
+            Some(f) => all_params(@cx, f),
+            None => if decl.kind.is(&cx, "trait") { ArenaVec::one(@cx, Str::from_static(&cx, "Self")) } else { ArenaVec::new(@cx) },
         };
         if args.len(&cx) != params.len(&cx) {
-            return sig_error(Buffer!::new().write(&cx, decl.name).put(" takes ").put(counted(params.len(&cx), "type argument")).put(", got ").put(args.len(&cx)).save(&mut cx), pos);
+            return sig_error(Buffer!::new().write(&cx, decl.name).put(" takes ").put(counted(params.len(&cx), "type argument")).put(", got ").put(args.len(&cx)).save(@cx), pos);
         }
-        let copied = match self.copy_names(&mut cx, header) {
+        let copied = match self.copy_names(@cx, header) {
             Ok(c) => c,
             Err(e) => return Result::Err.(e),
         };
@@ -1053,23 +1053,23 @@ impl Signatures['k] {
             let param = params.at(&cx, i);
             let arg = args.at(&cx, i);
             if param.starts_with(&cx, Str::from_static(&cx, "'")) != is_skolem(arg) {
-                return sig_error(f"argument for {param} of {decl.name} has the wrong kind (brand versus type)".write(&cx, Buffer!::new()).save(&mut cx), pos);
+                return sig_error(f"argument for {param} of {decl.name} has the wrong kind (brand versus type)".write(&cx, Buffer!::new()).save(@cx), pos);
             }
             if copied.contains(&cx, param) {
-                let unit = self.require_copy(&mut cx, arg, scope.kinds, pos)?;
+                let unit = self.require_copy(@cx, arg, scope.kinds, pos)?;
             }
             i = i + 1usize;
         }
         Result::Ok.(true)
     }
 
-    fn require_copy(self, &mut cx: Domain!['k], ty: Type['k], kinds: ArenaMap[Str['k], Kind, 'k], pos: Pos) -> Result[bool, SigError['k]] {
+    fn require_copy(self, @cx: Domain!['k], ty: Type['k], kinds: ArenaMap[Str['k], Kind, 'k], pos: Pos) -> Result[bool, SigError['k]] {
         if !self.types_ready.copy(&cx) {
             match self.declaring.copy(&cx) {
-                Some(d) => self.copy_checks.push(&mut cx, (ty, kinds.clone(&mut cx), d, pos)),
+                Some(d) => self.copy_checks.push(@cx, (ty, kinds.clone(@cx), d, pos)),
                 None => fail(Buffer!::new().put("internal error: a Copy check outside a type declaration")),
             }
-        } else if !Types::new(&mut cx, self.program(&mut cx), self.counter).is_copy(&mut cx, ty, kinds) {
+        } else if !Types::new(@cx, self.program(@cx), self.counter).is_copy(@cx, ty, kinds) {
             return sig_error(Str::from_static(&cx, "type argument must satisfy Copy"), pos);
         }
         Result::Ok.(true)
@@ -1079,19 +1079,19 @@ impl Signatures['k] {
     // formation requires: a `*F` pattern's source whose shape is decided is written with pointer
     // components, and the walk of `ty` asks for an explicit pointer where a type parameter decides it.
     // Inside a type declaration it waits until every type is known.
-    fn foreach_formation(self, &mut cx: Domain!['k], ty: ForeachType['k], kinds: ArenaMap[Str['k], Kind, 'k], pos: Pos) -> Result[bool, SigError['k]] {
+    fn foreach_formation(self, @cx: Domain!['k], ty: ForeachType['k], kinds: ArenaMap[Str['k], Kind, 'k], pos: Pos) -> Result[bool, SigError['k]] {
         if !self.types_ready.copy(&cx) {
             match self.declaring.copy(&cx) {
-                Some(d) => self.foreach_checks.push(&mut cx, (ty, kinds.clone(&mut cx), d, pos)),
+                Some(d) => self.foreach_checks.push(@cx, (ty, kinds.clone(@cx), d, pos)),
                 None => fail(Buffer!::new().put("internal error: a foreach formation check outside a type declaration")),
             }
             return Result::Ok.(true);
         }
-        let types = Types::new(&mut cx, self.program(&mut cx), self.counter);
-        if ty.indirect && types.rows_fixed(&mut cx, ty.source.copy(&cx), true, kinds) && !types.pattern_available(&cx, ty) {
-            return sig_error(f"foreach *{ty.binder} needs a source written with pointer components".write(&cx, Buffer!::new()).save(&mut cx), pos);
+        let types = Types::new(@cx, self.program(@cx), self.counter);
+        if ty.indirect && types.rows_fixed(@cx, ty.source.copy(&cx), true, kinds) && !types.pattern_available(&cx, ty) {
+            return sig_error(f"foreach *{ty.binder} needs a source written with pointer components".write(&cx, Buffer!::new()).save(@cx), pos);
         }
-        match check_written_type(&mut cx, self.program(&mut cx), self.counter, Type::Foreach.(ty), with_names(&mut cx, ArenaSet::new(&mut cx), kinds.keys(&mut cx))) {
+        match check_written_type(@cx, self.program(@cx), self.counter, Type::Foreach.(ty), with_names(@cx, ArenaSet::new(@cx), kinds.keys(@cx))) {
             Ok(_u) => Result::Ok.(true),
             Err(message) => sig_error(message, pos),
         }
@@ -1099,43 +1099,43 @@ impl Signatures['k] {
 
     // ---- types
     // The types written in `exprs`, in order.
-    fn type_list(self, &mut cx: Domain!['k], exprs: ArenaVec[S::Type['k], 'k], scope: Scope['k]) -> Result[ArenaVec[Type['k], 'k], SigError['k]] {
-        let out: ArenaVec[Type['k], 'k] = ArenaVec::new(&mut cx);
+    fn type_list(self, @cx: Domain!['k], exprs: ArenaVec[S::Type['k], 'k], scope: Scope['k]) -> Result[ArenaVec[Type['k], 'k], SigError['k]] {
+        let out: ArenaVec[Type['k], 'k] = ArenaVec::new(@cx);
         let mut i = 0usize;
         while i < exprs.len(&cx) {
-            out.push(&mut cx, self.ty(&mut cx, exprs.at(&cx, i), scope)?);
+            out.push(@cx, self.ty(@cx, exprs.at(&cx, i), scope)?);
             i = i + 1usize;
         }
         Result::Ok.(out)
     }
 
-    fn slot_types(self, &mut cx: Domain!['k], slots: ArenaVec[S::Slot['k], 'k], scope: Scope['k]) -> Result[ArenaVec[Type['k], 'k], SigError['k]] {
-        let out: ArenaVec[Type['k], 'k] = ArenaVec::new(&mut cx);
+    fn slot_types(self, @cx: Domain!['k], slots: ArenaVec[S::Slot['k], 'k], scope: Scope['k]) -> Result[ArenaVec[Type['k], 'k], SigError['k]] {
+        let out: ArenaVec[Type['k], 'k] = ArenaVec::new(@cx);
         let mut i = 0usize;
         while i < slots.len(&cx) {
-            out.push(&mut cx, self.ty(&mut cx, slots.at(&cx, i).ty, scope)?);
+            out.push(@cx, self.ty(@cx, slots.at(&cx, i).ty, scope)?);
             i = i + 1usize;
         }
         Result::Ok.(out)
     }
 
-    fn ty(self, &mut cx: Domain!['k], type_expr: S::Type['k], scope: Scope['k]) -> Result[Type['k], SigError['k]] {
+    fn ty(self, @cx: Domain!['k], type_expr: S::Type['k], scope: Scope['k]) -> Result[Type['k], SigError['k]] {
         match type_expr {
             Name(n) => {
-                let args = self.type_list(&mut cx, n.args, scope)?;
-                let not_a_type = Buffer!::new().put("not a type name: ").write(&cx, n.path.join(&mut cx, "::")).save(&mut cx);
+                let args = self.type_list(@cx, n.args, scope)?;
+                let not_a_type = Buffer!::new().put("not a type name: ").write(&cx, n.path.join(@cx, "::")).save(@cx);
                 let r = match self.r.refs.get(&cx, n.id) {
                     Some(r) => r,
                     None => return sig_error(not_a_type, n.pos),
                 };
                 match r {
                     Param(name) => if !args.is_empty(&cx) {
-                        sig_error(f"type parameter {name} takes no type arguments".write(&cx, Buffer!::new()).save(&mut cx), n.pos)
+                        sig_error(f"type parameter {name} takes no type arguments".write(&cx, Buffer!::new()).save(@cx), n.pos)
                     } else {
-                        Result::Ok.(C::named(name, ArenaVec::new(&mut cx)))
+                        Result::Ok.(C::named(name, ArenaVec::new(@cx)))
                     },
                     Prim(name) => if !args.is_empty(&cx) {
-                        sig_error(f"primitive {name} takes no type arguments".write(&cx, Buffer!::new()).save(&mut cx), n.pos)
+                        sig_error(f"primitive {name} takes no type arguments".write(&cx, Buffer!::new()).save(@cx), n.pos)
                     } else {
                         Result::Ok.(Type::Prim.(name))
                     },
@@ -1143,25 +1143,25 @@ impl Signatures['k] {
                         if args.len(&cx) != 1usize || !is_skolem(args.at(&cx, 0usize)) {
                             sig_error(Str::from_static(&cx, "Brand requires exactly one brand argument"), n.pos)
                         } else {
-                            Result::Ok.(Type::Brand.(ref_in(&mut cx, args.at(&cx, 0usize))))
+                            Result::Ok.(Type::Brand.(ref_in(@cx, args.at(&cx, 0usize))))
                         }
                     } else if name.is(&cx, "NonNull") {
                         if args.len(&cx) != 1usize || is_skolem(args.at(&cx, 0usize)) {
                             sig_error(Str::from_static(&cx, "NonNull requires exactly one type argument"), n.pos)
                         } else {
-                            Result::Ok.(C::non_null(&mut cx, args.at(&cx, 0usize)))
+                            Result::Ok.(C::non_null(@cx, args.at(&cx, 0usize)))
                         }
                     } else if name.is(&cx, "Obligation") {
                         if args.len(&cx) != 1usize || is_skolem(args.at(&cx, 0usize)) {
                             sig_error(Str::from_static(&cx, "Obligation requires exactly one type argument"), n.pos)
                         } else {
-                            Result::Ok.(Type::Obligation.(ref_in(&mut cx, args.at(&cx, 0usize))))
+                            Result::Ok.(Type::Obligation.(ref_in(@cx, args.at(&cx, 0usize))))
                         }
                     } else if name.is(&cx, "Ownership") {
                         if args.len(&cx) != 1usize || is_skolem(args.at(&cx, 0usize)) {
                             sig_error(Str::from_static(&cx, "Ownership requires exactly one type argument"), n.pos)
                         } else {
-                            Result::Ok.(Type::Ownership.(ref_in(&mut cx, args.at(&cx, 0usize))))
+                            Result::Ok.(Type::Ownership.(ref_in(@cx, args.at(&cx, 0usize))))
                         }
                     } else if name.is(&cx, "Never") {
                         if !args.is_empty(&cx) {
@@ -1173,18 +1173,18 @@ impl Signatures['k] {
                         sig_error(not_a_type, n.pos)
                     },
                     Decl(decl) => {
-                        let unit = self.check_arguments(&mut cx, decl, args, scope, n.pos)?;
+                        let unit = self.check_arguments(@cx, decl, args, scope, n.pos)?;
                         if decl.kind.is(&cx, "alias") {
-                            let alias = self.alias(&mut cx, decl)?;
-                            let sub: ArenaMap[Str['k], Type['k], 'k] = ArenaMap::new(&mut cx);
+                            let alias = self.alias(@cx, decl)?;
+                            let sub: ArenaMap[Str['k], Type['k], 'k] = ArenaMap::new(@cx);
                             let mut i = 0usize;
                             while i < alias.params.len(&cx) {
-                                sub.insert(&mut cx, alias.params.at(&cx, i).name, args.at(&cx, i));
+                                sub.insert(@cx, alias.params.at(&cx, i).name, args.at(&cx, i));
                                 i = i + 1usize;
                             }
-                            return Result::Ok.(subst(&mut cx, alias.body, sub, self.counter));
+                            return Result::Ok.(subst(@cx, alias.body, sub, self.counter));
                         }
-                        Result::Ok.(C::named(self.name(&mut cx, decl), args))
+                        Result::Ok.(C::named(self.name(@cx, decl), args))
                     },
                     _ => sig_error(not_a_type, n.pos),
                 }
@@ -1192,45 +1192,45 @@ impl Signatures['k] {
             Brand(quoted) => {
                 let label = quoted.skip(1usize);
                 if !scope.brands.contains(&cx, label) && !label.is(&cx, "static") {
-                    return sig_error(f"brand '{label} is not in scope".write(&cx, Buffer!::new()).save(&mut cx), no_pos());
+                    return sig_error(f"brand '{label} is not in scope".write(&cx, Buffer!::new()).save(@cx), no_pos());
                 }
                 Result::Ok.(Type::Skolem.(label))
             },
-            Ptr(inner) => Result::Ok.(C::ptr(&mut cx, self.ty(&mut cx, inner.copy(&cx), scope)?)),
+            Ptr(inner) => Result::Ok.(C::ptr(@cx, self.ty(@cx, inner.copy(&cx), scope)?)),
             Never => Result::Ok.(Type::Never),
-            Tuple(elems) => Result::Ok.(Type::Tuple.(self.type_list(&mut cx, elems, scope)?)),
+            Tuple(elems) => Result::Ok.(Type::Tuple.(self.type_list(@cx, elems, scope)?)),
             Array(elem, length) => {
-                let elem_type = self.ty(&mut cx, elem.copy(&cx), scope)?;
-                let count = self.array_length(&mut cx, length.copy(&cx))?;
-                Result::Ok.(Type::Array.(ref_in(&mut cx, elem_type), count))
+                let elem_type = self.ty(@cx, elem.copy(&cx), scope)?;
+                let count = self.array_length(@cx, length.copy(&cx))?;
+                Result::Ok.(Type::Array.(ref_in(@cx, elem_type), count))
             },
             Fn(f) => {
-                let params = self.slot_types(&mut cx, f.params, scope)?;
-                let ret = self.ty(&mut cx, f.ret.copy(&cx), scope)?;
-                Result::Ok.(C::fn_type(&mut cx, params, ret, f.is_unsafe, places_of(&mut cx, f.params, 0usize), shared_of(&mut cx, f.params, 0usize)))
+                let params = self.slot_types(@cx, f.params, scope)?;
+                let ret = self.ty(@cx, f.ret.copy(&cx), scope)?;
+                Result::Ok.(C::fn_type(@cx, params, ret, f.is_unsafe, places_of(@cx, f.params, 0usize), shared_of(@cx, f.params, 0usize)))
             },
             Closure(c) => {
                 let environment = match c.env {
-                    Some(env) => self.ty(&mut cx, env.copy(&cx), scope)?,
+                    Some(env) => self.ty(@cx, env.copy(&cx), scope)?,
                     None => match scope.implicit.copy(&cx) {
                         Some(implicit) => {
-                            self.implicit.set(&mut cx, self.implicit.copy(&cx) + 1u32);
-                            let name = Buffer!::new().put("Env#").put(self.implicit.copy(&cx)).save(&mut cx);
-                            implicit.push(&mut cx, Param.{ name, kind: Kind::Any });
-                            C::named(name, ArenaVec::new(&mut cx))
+                            self.implicit.set(@cx, self.implicit.copy(&cx) + 1u32);
+                            let name = Buffer!::new().put("Env#").put(self.implicit.copy(&cx)).save(@cx);
+                            implicit.push(@cx, Param.{ name, kind: Kind::Any });
+                            C::named(name, ArenaVec::new(@cx))
                         },
                         None => return sig_error_static(&cx, "a closure type needs [Env] outside a parameter list"),
                     },
                 };
-                let params = ArenaVec::one(&mut cx, environment);
-                params.append(&mut cx, self.slot_types(&mut cx, c.params, scope)?);
-                let ret = self.ty(&mut cx, c.ret.copy(&cx), scope)?;
-                let code = C::fn_type(&mut cx, params, ret, false, places_of(&mut cx, c.params, 1usize), shared_of(&mut cx, c.params, 1usize));
-                Result::Ok.(Type::Struct.(ArenaVec::two(&mut cx, Member.{ name: Str::from_static(&cx, "env"), ty: environment }, Member.{ name: Str::from_static(&cx, "code"), ty: code })))
+                let params = ArenaVec::one(@cx, environment);
+                params.append(@cx, self.slot_types(@cx, c.params, scope)?);
+                let ret = self.ty(@cx, c.ret.copy(&cx), scope)?;
+                let code = C::fn_type(@cx, params, ret, false, places_of(@cx, c.params, 1usize), shared_of(@cx, c.params, 1usize));
+                Result::Ok.(Type::Struct.(ArenaVec::two(@cx, Member.{ name: Str::from_static(&cx, "env"), ty: environment }, Member.{ name: Str::from_static(&cx, "code"), ty: code })))
             },
             Exists(brands, at, body) => {
-                let labels: ArenaVec[Str['k], 'k] = ArenaVec::new(&mut cx);
-                let binders: ArenaVec[Param['k], 'k] = ArenaVec::new(&mut cx);
+                let labels: ArenaVec[Str['k], 'k] = ArenaVec::new(@cx);
+                let binders: ArenaVec[Param['k], 'k] = ArenaVec::new(@cx);
                 let mut i = 0usize;
                 while i < brands.len(&cx) {
                     let label = brands.at(&cx, i).skip(1usize);
@@ -1238,21 +1238,21 @@ impl Signatures['k] {
                         return sig_error(Str::from_static(&cx, "an exists type repeats a binder"), at.at(&cx, i));
                     }
                     if scope.brands.contains(&cx, label) || label.is(&cx, "static") {
-                        return sig_error(f"exists binder '{label} shadows a brand in scope".write(&cx, Buffer!::new()).save(&mut cx), at.at(&cx, i));
+                        return sig_error(f"exists binder '{label} shadows a brand in scope".write(&cx, Buffer!::new()).save(@cx), at.at(&cx, i));
                     }
-                    labels.push(&mut cx, label);
-                    binders.push(&mut cx, Param.{ name: label, kind: Kind::Brand });
+                    labels.push(@cx, label);
+                    binders.push(@cx, Param.{ name: label, kind: Kind::Brand });
                     i = i + 1usize;
                 }
-                let inner = self.ty(&mut cx, body.copy(&cx), scope.extend(&mut cx, binders))?;
-                Result::Ok.(Type::Exists.(labels, ref_in(&mut cx, inner)))
+                let inner = self.ty(@cx, body.copy(&cx), scope.extend(@cx, binders))?;
+                Result::Ok.(Type::Exists.(labels, ref_in(@cx, inner)))
             },
             Foreach(f) => {
-                let source = self.ty(&mut cx, f.source.copy(&cx), scope)?;
-                let bound = ArenaVec::one(&mut cx, Param.{ name: f.binder, kind: Kind::Any });
-                let body = self.ty(&mut cx, f.body.copy(&cx), scope.extend(&mut cx, bound))?;
-                let formed = ForeachType.{ binder: f.binder, indirect: f.indirect, source: ref_in(&mut cx, source), body: ref_in(&mut cx, body) };
-                let unit = self.foreach_formation(&mut cx, formed, scope.kinds, f.pos)?;
+                let source = self.ty(@cx, f.source.copy(&cx), scope)?;
+                let bound = ArenaVec::one(@cx, Param.{ name: f.binder, kind: Kind::Any });
+                let body = self.ty(@cx, f.body.copy(&cx), scope.extend(@cx, bound))?;
+                let formed = ForeachType.{ binder: f.binder, indirect: f.indirect, source: ref_in(@cx, source), body: ref_in(@cx, body) };
+                let unit = self.foreach_formation(@cx, formed, scope.kinds, f.pos)?;
                 Result::Ok.(Type::Foreach.(formed))
             },
             Ignored(at) => sig_error(Str::from_static(&cx, "_ stands for a type argument only in an expression, where inference fills it in"), at),
@@ -1263,8 +1263,8 @@ impl Signatures['k] {
     // own type: the length is the value's 64 bits, so a negative length of a signed type is its
     // two's complement. A type's array length is the compiler's to know, and arithmetic on `usize` and
     // `isize` is the C compiler's to fold.
-    fn array_length(self, &mut cx: Domain!['k], expr: Expr['k]) -> Result[u64, SigError['k]] {
-        match self.fold(&mut cx, expr, Option::Some.(C::usize_type(&cx)), Option::None, true)? {
+    fn array_length(self, @cx: Domain!['k], expr: Expr['k]) -> Result[u64, SigError['k]] {
+        match self.fold(@cx, expr, Option::Some.(C::usize_type(&cx)), Option::None, true)? {
             Int(value, ty) => if is_negative(&cx, value, ty) {
                 sig_error_static(&cx, "negative array length")
             } else if value == 0u64 {
@@ -1280,18 +1280,18 @@ impl Signatures['k] {
     // ---- named premises
     // Every named premise, each after the named premises it names. One that refers to itself,
     // directly or through others, is reported, and left out with every named premise that names it.
-    fn premise_decls_in_order(self, &mut cx: Domain!['k]) -> ArenaVec[Decl['k], 'k] {
-        let order: ArenaVec[Decl['k], 'k] = ArenaVec::new(&mut cx);
-        let done: ArenaMap[u32, bool, 'k] = ArenaMap::new(&mut cx);
-        let stack: ArenaVec[Decl['k], 'k] = ArenaVec::new(&mut cx);
-        let scopes = self.r.scopes.values(&mut cx);
+    fn premise_decls_in_order(self, @cx: Domain!['k]) -> ArenaVec[Decl['k], 'k] {
+        let order: ArenaVec[Decl['k], 'k] = ArenaVec::new(@cx);
+        let done: ArenaMap[u32, bool, 'k] = ArenaMap::new(@cx);
+        let stack: ArenaVec[Decl['k], 'k] = ArenaVec::new(@cx);
+        let scopes = self.r.scopes.values(@cx);
         let mut i = 0usize;
         while i < scopes.len(&cx) {
-            let decls = scopes.at(&cx, i).decls.values(&mut cx);
+            let decls = scopes.at(&cx, i).decls.values(@cx);
             let mut k = 0usize;
             while k < decls.len(&cx) {
                 if decls.at(&cx, k).kind.is(&cx, "premise") {
-                    let fine = self.visit_premise_decl(&mut cx, decls.at(&cx, k), order, done, stack);
+                    let fine = self.visit_premise_decl(@cx, decls.at(&cx, k), order, done, stack);
                 }
                 k = k + 1usize;
             }
@@ -1302,7 +1302,7 @@ impl Signatures['k] {
 
     // Whether `decl` and every named premise it names expand, with no cycle; `stack` holds the
     // named premises whose visit is under way.
-    fn visit_premise_decl(self, &mut cx: Domain!['k], decl: Decl['k], order: ArenaVec[Decl['k], 'k], done: ArenaMap[u32, bool, 'k], stack: ArenaVec[Decl['k], 'k]) -> bool {
+    fn visit_premise_decl(self, @cx: Domain!['k], decl: Decl['k], order: ArenaVec[Decl['k], 'k], done: ArenaMap[u32, bool, 'k], stack: ArenaVec[Decl['k], 'k]) -> bool {
         match done.get(&cx, decl.id) {
             Some(fine) => return fine,
             None => (),
@@ -1317,38 +1317,38 @@ impl Signatures['k] {
                     message = message.put(if k == at + 1usize { " through " } else { ", " }).write(&cx, stack.at(&cx, k).name);
                     k = k + 1usize;
                 }
-                self.r.locate(&mut cx, decl.home, node.pos);
-                self.r.report(&mut cx, message, node.pos);
-                self.r.unlocate(&mut cx);
+                self.r.locate(@cx, decl.home, node.pos);
+                self.r.report(@cx, message, node.pos);
+                self.r.unlocate(@cx);
                 return false;
             }
             at = at + 1usize;
         }
-        stack.push(&mut cx, decl);
-        let named = self.premise_decls_named(&mut cx, node);
+        stack.push(@cx, decl);
+        let named = self.premise_decls_named(@cx, node);
         let mut fine = true;
         let mut i = 0usize;
         while i < named.len(&cx) {
-            fine = self.visit_premise_decl(&mut cx, named.at(&cx, i), order, done, stack) && fine;
+            fine = self.visit_premise_decl(@cx, named.at(&cx, i), order, done, stack) && fine;
             i = i + 1usize;
         }
-        let top = stack.pop(&mut cx);
-        done.insert(&mut cx, decl.id, fine);
+        let top = stack.pop(@cx);
+        done.insert(@cx, decl.id, fine);
         if fine {
-            order.push(&mut cx, decl);
+            order.push(@cx, decl);
         }
         fine
     }
 
     // The named premises that `declared`'s premises name, in the order they are written.
-    fn premise_decls_named(self, &mut cx: Domain!['k], declared: S::PremiseDecl['k]) -> ArenaVec[Decl['k], 'k] {
-        let out: ArenaVec[Decl['k], 'k] = ArenaVec::new(&mut cx);
+    fn premise_decls_named(self, @cx: Domain!['k], declared: S::PremiseDecl['k]) -> ArenaVec[Decl['k], 'k] {
+        let out: ArenaVec[Decl['k], 'k] = ArenaVec::new(@cx);
         let mut i = 0usize;
         while i < declared.premises.len(&cx) {
             match self.r.refs.get(&cx, declared.premises.at(&cx, i).args.id) {
                 Some(r) => match r {
                     Decl(d) => if d.kind.is(&cx, "premise") {
-                        out.push(&mut cx, d);
+                        out.push(@cx, d);
                     },
                     _ => (),
                 },
@@ -1362,7 +1362,7 @@ impl Signatures['k] {
     // The parameters of the named premise `decl` and the premises it stands for. Its forall lists
     // only parameters, its premises name no Copy and use each parameter, and they determine its
     // outputs from its inputs.
-    fn expansion(self, &mut cx: Domain!['k], decl: Decl['k]) -> Result[PremiseExpansion['k], SigError['k]] {
+    fn expansion(self, @cx: Domain!['k], decl: Decl['k]) -> Result[PremiseExpansion['k], SigError['k]] {
         match self.expansions.get(&cx, decl.id) {
             Some(b) => return Result::Ok.(b),
             None => (),
@@ -1370,31 +1370,31 @@ impl Signatures['k] {
         let node = premise_node(&cx, decl);
         let f = match node.quantifier {
             Some(f) => f,
-            None => return sig_error(f"premise {decl.name} needs a forall naming its parameters".write(&cx, Buffer!::new()).save(&mut cx), node.pos),
+            None => return sig_error(f"premise {decl.name} needs a forall naming its parameters".write(&cx, Buffer!::new()).save(@cx), node.pos),
         };
         if !f.premises.is_empty(&cx) {
-            return sig_error(f"premise {decl.name} lists its premises after =, not in a where clause".write(&cx, Buffer!::new()).save(&mut cx), node.pos);
+            return sig_error(f"premise {decl.name} lists its premises after =, not in a where clause".write(&cx, Buffer!::new()).save(@cx), node.pos);
         }
-        let copies = self.premise_copies(&mut cx, decl)?;
+        let copies = self.premise_copies(@cx, decl)?;
         let declaring = self.declaring.copy(&cx);
-        self.declaring.set(&mut cx, Option::Some.(decl));
-        let translated = self.expand_premise_decl(&mut cx, node, copies);
-        self.declaring.set(&mut cx, declaring);
+        self.declaring.set(@cx, Option::Some.(decl));
+        let translated = self.expand_premise_decl(@cx, node, copies);
+        self.declaring.set(@cx, declaring);
         let (params, premises) = translated?;
-        let names: ArenaSet[Str['k], 'k] = ArenaSet::new(&mut cx);
+        let names: ArenaSet[Str['k], 'k] = ArenaSet::new(@cx);
         let mut i = 0usize;
         while i < params.len(&cx) {
-            names.insert(&mut cx, params.at(&cx, i).name);
+            names.insert(@cx, params.at(&cx, i).name);
             i = i + 1usize;
         }
-        let used: ArenaSet[Str['k], 'k] = ArenaSet::new(&mut cx);
-        used.insert_all(&mut cx, copies);
+        let used: ArenaSet[Str['k], 'k] = ArenaSet::new(@cx);
+        used.insert_all(@cx, copies);
         i = 0usize;
         while i < premises.len(&cx) {
             let args = premises.at(&cx, i).args;
             let mut a = 0usize;
             while a < args.len(&cx) {
-                used.insert_all(&mut cx, free_names(&mut cx, args.at(&cx, a)).intersection(&mut cx, names).keys(&mut cx));
+                used.insert_all(@cx, free_names(@cx, args.at(&cx, a)).intersection(@cx, names).keys(@cx));
                 a = a + 1usize;
             }
             i = i + 1usize;
@@ -1403,17 +1403,17 @@ impl Signatures['k] {
         while i < params.len(&cx) {
             let p = params.at(&cx, i);
             if !used.contains(&cx, p.name) {
-                let written = spelled(&mut cx, p);
-                return sig_error(f"premise {decl.name} does not use its parameter {written}".write(&cx, Buffer!::new()).save(&mut cx), node.pos);
+                let written = spelled(@cx, p);
+                return sig_error(f"premise {decl.name} does not use its parameter {written}".write(&cx, Buffer!::new()).save(@cx), node.pos);
             }
             i = i + 1usize;
         }
         // An output is determined when it is an output of a premise whose inputs are determined.
         let inputs = f.params.len(&cx);
-        let known: ArenaSet[Str['k], 'k] = ArenaSet::new(&mut cx);
+        let known: ArenaSet[Str['k], 'k] = ArenaSet::new(@cx);
         i = 0usize;
         while i < inputs {
-            known.insert(&mut cx, params.at(&cx, i).name);
+            known.insert(@cx, params.at(&cx, i).name);
             i = i + 1usize;
         }
         let mut changed = true;
@@ -1426,15 +1426,15 @@ impl Signatures['k] {
                 let mut ready = true;
                 let mut a = 0usize;
                 while a < given {
-                    ready = ready && free_names(&mut cx, required.args.at(&cx, a)).intersection(&mut cx, names).is_subset(&cx, known);
+                    ready = ready && free_names(@cx, required.args.at(&cx, a)).intersection(@cx, names).is_subset(&cx, known);
                     a = a + 1usize;
                 }
                 if ready {
                     while a < required.args.len(&cx) {
-                        let found = free_names(&mut cx, required.args.at(&cx, a)).intersection(&mut cx, names).keys(&mut cx);
+                        let found = free_names(@cx, required.args.at(&cx, a)).intersection(@cx, names).keys(@cx);
                         let mut n = 0usize;
                         while n < found.len(&cx) {
-                            if known.insert(&mut cx, found.at(&cx, n)) {
+                            if known.insert(@cx, found.at(&cx, n)) {
                                 changed = true;
                             }
                             n = n + 1usize;
@@ -1449,29 +1449,29 @@ impl Signatures['k] {
         while i < params.len(&cx) {
             let p = params.at(&cx, i);
             if !known.contains(&cx, p.name) {
-                let written = spelled(&mut cx, p);
-                return sig_error(f"premise {decl.name} does not determine its output {written} from its inputs".write(&cx, Buffer!::new()).save(&mut cx), node.pos);
+                let written = spelled(@cx, p);
+                return sig_error(f"premise {decl.name} does not determine its output {written} from its inputs".write(&cx, Buffer!::new()).save(@cx), node.pos);
             }
             i = i + 1usize;
         }
         let declared = PremiseExpansion.{ params, premises };
-        self.expansions.insert(&mut cx, decl.id, declared);
+        self.expansions.insert(@cx, decl.id, declared);
         Result::Ok.(declared)
     }
 
-    fn expand_premise_decl(self, &mut cx: Domain!['k], node: S::PremiseDecl['k], copies: ArenaVec[Str['k], 'k]) -> Result[(ArenaVec[Param['k], 'k], ArenaVec[Premise['k], 'k]), SigError['k]] {
-        let (params, _premises, scope) = self.quantifier(&mut cx, node.quantifier, new_scope(&mut cx))?;
+    fn expand_premise_decl(self, @cx: Domain!['k], node: S::PremiseDecl['k], copies: ArenaVec[Str['k], 'k]) -> Result[(ArenaVec[Param['k], 'k], ArenaVec[Premise['k], 'k]), SigError['k]] {
+        let (params, _premises, scope) = self.quantifier(@cx, node.quantifier, new_scope(@cx))?;
         let mut i = 0usize;
         while i < copies.len(&cx) {
-            scope.kinds.insert(&mut cx, copies.at(&cx, i), Kind::Copy);
+            scope.kinds.insert(@cx, copies.at(&cx, i), Kind::Copy);
             i = i + 1usize;
         }
-        let premises: ArenaVec[Premise['k], 'k] = ArenaVec::new(&mut cx);
+        let premises: ArenaVec[Premise['k], 'k] = ArenaVec::new(@cx);
         i = 0usize;
         while i < node.premises.len(&cx) {
             let written = node.premises.at(&cx, i);
             if !is_copy_trait(&cx, written.trait_path) {
-                premises.append(&mut cx, self.core_premises(&mut cx, written.args, scope, written.pos)?);
+                premises.append(@cx, self.core_premises(@cx, written.args, scope, written.pos)?);
             }
             i = i + 1usize;
         }
@@ -1481,18 +1481,18 @@ impl Signatures['k] {
     // ---- type aliases
     // Every type alias, each after the aliases its body names. An alias that refers to itself,
     // directly or through others, is reported, and left out with every alias that names it.
-    fn aliases_in_order(self, &mut cx: Domain!['k]) -> ArenaVec[Decl['k], 'k] {
-        let order: ArenaVec[Decl['k], 'k] = ArenaVec::new(&mut cx);
-        let done: ArenaMap[u32, bool, 'k] = ArenaMap::new(&mut cx);
-        let stack: ArenaVec[Decl['k], 'k] = ArenaVec::new(&mut cx);
-        let scopes = self.r.scopes.values(&mut cx);
+    fn aliases_in_order(self, @cx: Domain!['k]) -> ArenaVec[Decl['k], 'k] {
+        let order: ArenaVec[Decl['k], 'k] = ArenaVec::new(@cx);
+        let done: ArenaMap[u32, bool, 'k] = ArenaMap::new(@cx);
+        let stack: ArenaVec[Decl['k], 'k] = ArenaVec::new(@cx);
+        let scopes = self.r.scopes.values(@cx);
         let mut i = 0usize;
         while i < scopes.len(&cx) {
-            let decls = scopes.at(&cx, i).decls.values(&mut cx);
+            let decls = scopes.at(&cx, i).decls.values(@cx);
             let mut k = 0usize;
             while k < decls.len(&cx) {
                 if decls.at(&cx, k).kind.is(&cx, "alias") {
-                    let fine = self.visit_alias(&mut cx, decls.at(&cx, k), order, done, stack);
+                    let fine = self.visit_alias(@cx, decls.at(&cx, k), order, done, stack);
                 }
                 k = k + 1usize;
             }
@@ -1503,7 +1503,7 @@ impl Signatures['k] {
 
     // Whether `decl` and every alias it names stand for a type, with no cycle; `stack` holds the
     // aliases whose visit is under way.
-    fn visit_alias(self, &mut cx: Domain!['k], decl: Decl['k], order: ArenaVec[Decl['k], 'k], done: ArenaMap[u32, bool, 'k], stack: ArenaVec[Decl['k], 'k]) -> bool {
+    fn visit_alias(self, @cx: Domain!['k], decl: Decl['k], order: ArenaVec[Decl['k], 'k], done: ArenaMap[u32, bool, 'k], stack: ArenaVec[Decl['k], 'k]) -> bool {
         match done.get(&cx, decl.id) {
             Some(fine) => return fine,
             None => (),
@@ -1518,93 +1518,93 @@ impl Signatures['k] {
                     message = message.put(if k == at + 1usize { " through " } else { ", " }).write(&cx, stack.at(&cx, k).name);
                     k = k + 1usize;
                 }
-                self.r.locate(&mut cx, decl.home, node.pos);
-                self.r.report(&mut cx, message, node.pos);
-                self.r.unlocate(&mut cx);
+                self.r.locate(@cx, decl.home, node.pos);
+                self.r.report(@cx, message, node.pos);
+                self.r.unlocate(@cx);
                 return false;
             }
             at = at + 1usize;
         }
-        stack.push(&mut cx, decl);
-        let named = self.aliases_named(&mut cx, node.body);
+        stack.push(@cx, decl);
+        let named = self.aliases_named(@cx, node.body);
         let mut fine = true;
         let mut i = 0usize;
         while i < named.len(&cx) {
-            fine = self.visit_alias(&mut cx, named.at(&cx, i), order, done, stack) && fine;
+            fine = self.visit_alias(@cx, named.at(&cx, i), order, done, stack) && fine;
             i = i + 1usize;
         }
-        let top = stack.pop(&mut cx);
-        done.insert(&mut cx, decl.id, fine);
+        let top = stack.pop(@cx);
+        done.insert(@cx, decl.id, fine);
         if fine {
-            order.push(&mut cx, decl);
+            order.push(@cx, decl);
         }
         fine
     }
 
     // The type aliases that `ty` names, in the order they are written.
-    fn aliases_named(self, &mut cx: Domain!['k], ty: S::Type['k]) -> ArenaVec[Decl['k], 'k] {
-        let out: ArenaVec[Decl['k], 'k] = ArenaVec::new(&mut cx);
-        self.add_aliases_named(&mut cx, ty, out);
+    fn aliases_named(self, @cx: Domain!['k], ty: S::Type['k]) -> ArenaVec[Decl['k], 'k] {
+        let out: ArenaVec[Decl['k], 'k] = ArenaVec::new(@cx);
+        self.add_aliases_named(@cx, ty, out);
         out
     }
 
-    fn add_aliases_named(self, &mut cx: Domain!['k], ty: S::Type['k], out: ArenaVec[Decl['k], 'k]) {
+    fn add_aliases_named(self, @cx: Domain!['k], ty: S::Type['k], out: ArenaVec[Decl['k], 'k]) {
         match ty {
             Name(n) => {
                 let unit = match self.r.refs.get(&cx, n.id) {
                     Some(r) => match r {
                         Decl(d) => if d.kind.is(&cx, "alias") {
-                            out.push(&mut cx, d);
+                            out.push(@cx, d);
                         },
                         _ => (),
                     },
                     None => (),
                 };
-                self.add_all_aliases_named(&mut cx, n.args, out);
+                self.add_all_aliases_named(@cx, n.args, out);
             },
-            Ptr(inner) => self.add_aliases_named(&mut cx, inner.copy(&cx), out),
-            Tuple(elems) => self.add_all_aliases_named(&mut cx, elems, out),
-            Array(elem, _length) => self.add_aliases_named(&mut cx, elem.copy(&cx), out),
+            Ptr(inner) => self.add_aliases_named(@cx, inner.copy(&cx), out),
+            Tuple(elems) => self.add_all_aliases_named(@cx, elems, out),
+            Array(elem, _length) => self.add_aliases_named(@cx, elem.copy(&cx), out),
             Fn(f) => {
-                self.add_slot_aliases_named(&mut cx, f.params, out);
-                self.add_aliases_named(&mut cx, f.ret.copy(&cx), out);
+                self.add_slot_aliases_named(@cx, f.params, out);
+                self.add_aliases_named(@cx, f.ret.copy(&cx), out);
             },
             Closure(c) => {
-                self.add_slot_aliases_named(&mut cx, c.params, out);
-                self.add_aliases_named(&mut cx, c.ret.copy(&cx), out);
+                self.add_slot_aliases_named(@cx, c.params, out);
+                self.add_aliases_named(@cx, c.ret.copy(&cx), out);
                 let unit = match c.env {
-                    Some(env) => self.add_aliases_named(&mut cx, env.copy(&cx), out),
+                    Some(env) => self.add_aliases_named(@cx, env.copy(&cx), out),
                     None => (),
                 };
             },
-            Exists(_brands, _at, body) => self.add_aliases_named(&mut cx, body.copy(&cx), out),
+            Exists(_brands, _at, body) => self.add_aliases_named(@cx, body.copy(&cx), out),
             Foreach(f) => {
-                self.add_aliases_named(&mut cx, f.source.copy(&cx), out);
-                self.add_aliases_named(&mut cx, f.body.copy(&cx), out);
+                self.add_aliases_named(@cx, f.source.copy(&cx), out);
+                self.add_aliases_named(@cx, f.body.copy(&cx), out);
             },
             _ => (),
         }
     }
 
-    fn add_all_aliases_named(self, &mut cx: Domain!['k], types: ArenaVec[S::Type['k], 'k], out: ArenaVec[Decl['k], 'k]) {
+    fn add_all_aliases_named(self, @cx: Domain!['k], types: ArenaVec[S::Type['k], 'k], out: ArenaVec[Decl['k], 'k]) {
         let mut i = 0usize;
         while i < types.len(&cx) {
-            self.add_aliases_named(&mut cx, types.at(&cx, i), out);
+            self.add_aliases_named(@cx, types.at(&cx, i), out);
             i = i + 1usize;
         }
     }
 
-    fn add_slot_aliases_named(self, &mut cx: Domain!['k], slots: ArenaVec[S::Slot['k], 'k], out: ArenaVec[Decl['k], 'k]) {
+    fn add_slot_aliases_named(self, @cx: Domain!['k], slots: ArenaVec[S::Slot['k], 'k], out: ArenaVec[Decl['k], 'k]) {
         let mut i = 0usize;
         while i < slots.len(&cx) {
-            self.add_aliases_named(&mut cx, slots.at(&cx, i).ty, out);
+            self.add_aliases_named(@cx, slots.at(&cx, i).ty, out);
             i = i + 1usize;
         }
     }
 
     // The parameters of the type alias `decl` and the core type it stands for. Its forall lists only
     // parameters, and its body uses each of them.
-    fn alias(self, &mut cx: Domain!['k], decl: Decl['k]) -> Result[AliasType['k], SigError['k]] {
+    fn alias(self, @cx: Domain!['k], decl: Decl['k]) -> Result[AliasType['k], SigError['k]] {
         match self.aliases.get(&cx, decl.id) {
             Some(a) => return Result::Ok.(a),
             None => (),
@@ -1615,96 +1615,96 @@ impl Signatures['k] {
         }
         let unit = match node.quantifier {
             Some(f) => if !f.premises.is_empty(&cx) || !f.determined.is_empty(&cx) {
-                return sig_error(f"type alias {decl.name} takes no premises or determined parameters".write(&cx, Buffer!::new()).save(&mut cx), node.pos);
+                return sig_error(f"type alias {decl.name} takes no premises or determined parameters".write(&cx, Buffer!::new()).save(@cx), node.pos);
             },
             None => (),
         };
         let declaring = self.declaring.copy(&cx);
-        self.declaring.set(&mut cx, Option::Some.(decl));
-        let translated = self.alias_body(&mut cx, node);
-        self.declaring.set(&mut cx, declaring);
+        self.declaring.set(@cx, Option::Some.(decl));
+        let translated = self.alias_body(@cx, node);
+        self.declaring.set(@cx, declaring);
         let (params, body) = translated?;
-        let used = free_names(&mut cx, body);
+        let used = free_names(@cx, body);
         let mut i = 0usize;
         while i < params.len(&cx) {
             let p = params.at(&cx, i);
             if !used.contains(&cx, p.name) {
                 let spelled = match p.kind {
-                    Brand => Buffer!::new().put("'").write(&cx, p.name).save(&mut cx),
+                    Brand => Buffer!::new().put("'").write(&cx, p.name).save(@cx),
                     _ => p.name,
                 };
-                return sig_error(f"type alias {decl.name} does not use its parameter {spelled}".write(&cx, Buffer!::new()).save(&mut cx), node.pos);
+                return sig_error(f"type alias {decl.name} does not use its parameter {spelled}".write(&cx, Buffer!::new()).save(@cx), node.pos);
             }
             i = i + 1usize;
         }
         let alias = AliasType.{ decl, params, body };
-        self.aliases.insert(&mut cx, decl.id, alias);
+        self.aliases.insert(@cx, decl.id, alias);
         Result::Ok.(alias)
     }
 
-    fn alias_body(self, &mut cx: Domain!['k], node: S::TypeAlias['k]) -> Result[(ArenaVec[Param['k], 'k], Type['k]), SigError['k]] {
-        let (params, _premises, scope) = self.quantifier(&mut cx, node.quantifier, new_scope(&mut cx))?;
-        Result::Ok.((params, self.ty(&mut cx, node.body, scope)?))
+    fn alias_body(self, @cx: Domain!['k], node: S::TypeAlias['k]) -> Result[(ArenaVec[Param['k], 'k], Type['k]), SigError['k]] {
+        let (params, _premises, scope) = self.quantifier(@cx, node.quantifier, new_scope(@cx))?;
+        Result::Ok.((params, self.ty(@cx, node.body, scope)?))
     }
 
     // A type alias's name ends with `!` exactly when the type it stands for is linear whatever its
     // type arguments are.
-    fn alias_linearity(self, &mut cx: Domain!['k], alias: AliasType['k], types: Types['k]) -> Result[bool, SigError['k]] {
-        let kinds: ArenaMap[Str['k], Kind, 'k] = ArenaMap::new(&mut cx);
+    fn alias_linearity(self, @cx: Domain!['k], alias: AliasType['k], types: Types['k]) -> Result[bool, SigError['k]] {
+        let kinds: ArenaMap[Str['k], Kind, 'k] = ArenaMap::new(@cx);
         let mut i = 0usize;
         while i < alias.params.len(&cx) {
             let p = alias.params.at(&cx, i);
             let unit = match p.kind {
                 Brand => (),
-                _ => { kinds.insert(&mut cx, p.name, Kind::Copy); },
+                _ => { kinds.insert(@cx, p.name, Kind::Copy); },
             };
             i = i + 1usize;
         }
         let name = alias.decl.name;
         let marked = name.ends_with(&cx, Str::from_static(&cx, "!"));
-        let linear = !types.is_copy(&mut cx, alias.body, kinds);
+        let linear = !types.is_copy(@cx, alias.body, kinds);
         let at = alias_node(&cx, alias.decl).name_pos;
         if linear && !marked {
-            return sig_error(f"type alias {name} stands for a linear type; name it {name}!".write(&cx, Buffer!::new()).save(&mut cx), at);
+            return sig_error(f"type alias {name} stands for a linear type; name it {name}!".write(&cx, Buffer!::new()).save(@cx), at);
         }
         if !linear && marked {
-            return sig_error(Buffer!::new().put("type alias ").write(&cx, name).put(" stands for a type that is not linear; name it ").write(&cx, name.take(name.len() - 1usize)).save(&mut cx), at);
+            return sig_error(Buffer!::new().put("type alias ").write(&cx, name).put(" stands for a type that is not linear; name it ").write(&cx, name.take(name.len() - 1usize)).save(@cx), at);
         }
         Result::Ok.(true)
     }
 
     // ---- declarations
-    fn type_decl(self, &mut cx: Domain!['k], decl: Decl['k]) -> Result[TypeDecl['k], SigError['k]] {
-        let (params, premises, scope) = self.quantifier(&mut cx, named_quantifier(decl.node), new_scope(&mut cx))?;
+    fn type_decl(self, @cx: Domain!['k], decl: Decl['k]) -> Result[TypeDecl['k], SigError['k]] {
+        let (params, premises, scope) = self.quantifier(@cx, named_quantifier(decl.node), new_scope(@cx))?;
         let mut p = 0usize;
         while p < premises.len(&cx) {
             let name = premises.at(&cx, p).trait_name;
             if name.is(&cx, "Sized") || name.is(&cx, "Atomic") || name.is(&cx, "AtomicInteger") {
-                return sig_error(Buffer!::new().write(&cx, name).put(" is a premise of functions and instances, not of a type declaration").save(&mut cx), named_pos(decl.node));
+                return sig_error(Buffer!::new().write(&cx, name).put(" is a premise of functions and instances, not of a type declaration").save(@cx), named_pos(decl.node));
             }
             p = p + 1usize;
         }
         let (body, written) = match decl.node {
             Struct(node) => {
-                let fields: ArenaVec[Member['k], 'k] = ArenaVec::new(&mut cx);
+                let fields: ArenaVec[Member['k], 'k] = ArenaVec::new(@cx);
                 let mut i = 0usize;
                 while i < node.fields.len(&cx) {
                     let field = node.fields.at(&cx, i);
-                    fields.push(&mut cx, Member.{ name: field.name, ty: self.ty(&mut cx, field.ty, scope)? });
+                    fields.push(@cx, Member.{ name: field.name, ty: self.ty(@cx, field.ty, scope)? });
                     i = i + 1usize;
                 }
                 (Type::Struct.(fields), node.exposure)
             },
-            Tuple(node) => (Type::Tuple.(self.type_list(&mut cx, node.elems, scope)?), node.exposure),
+            Tuple(node) => (Type::Tuple.(self.type_list(@cx, node.elems, scope)?), node.exposure),
             Enum(node) => {
                 if node.variants.is_empty(&cx) {
-                    return sig_error(f"enum {node.name} has no variant; an enum has at least one".write(&cx, Buffer!::new()).save(&mut cx), node.pos);
+                    return sig_error(f"enum {node.name} has no variant; an enum has at least one".write(&cx, Buffer!::new()).save(@cx), node.pos);
                 }
-                let variants: ArenaVec[Member['k], 'k] = ArenaVec::new(&mut cx);
+                let variants: ArenaVec[Member['k], 'k] = ArenaVec::new(@cx);
                 let mut i = 0usize;
                 while i < node.variants.len(&cx) {
                     let variant = node.variants.at(&cx, i);
-                    variants.push(&mut cx, Member.{ name: variant.name, ty: self.payload(&mut cx, variant.payload, scope)? });
+                    variants.push(@cx, Member.{ name: variant.name, ty: self.payload(@cx, variant.payload, scope)? });
                     i = i + 1usize;
                 }
                 (Type::Enum.(variants), node.exposure)
@@ -1715,35 +1715,35 @@ impl Signatures['k] {
         let unit = match written {
             Some(e) => {
                 exposure = match e.scope {
-                    Some(path) => Option::Some.(Exposure.{ mode: ExposureMode::Within, home: self.scope_module(&mut cx, decl, path)? }),
+                    Some(path) => Option::Some.(Exposure.{ mode: ExposureMode::Within, home: self.scope_module(@cx, decl, path)? }),
                     None => Option::None,
                 };
             },
             None => (),
         };
-        Result::Ok.(TypeDecl.{ name: self.name(&mut cx, decl), params, premises, body, home: Option::Some.(decl.home), exposure })
+        Result::Ok.(TypeDecl.{ name: self.name(@cx, decl), params, premises, body, home: Option::Some.(decl.home), exposure })
     }
 
     // A declaration whose name has no `!` is not linear for every instantiation: it is Copy when its
     // type arguments are.
-    fn unmarked(self, &mut cx: Domain!['k], decl: Decl['k], types: Types['k]) -> Result[bool, SigError['k]] {
-        let td = self.types.at(&cx, self.name(&mut cx, decl));
-        let args: ArenaVec[Type['k], 'k] = ArenaVec::new(&mut cx);
-        let kinds: ArenaMap[Str['k], Kind, 'k] = ArenaMap::new(&mut cx);
+    fn unmarked(self, @cx: Domain!['k], decl: Decl['k], types: Types['k]) -> Result[bool, SigError['k]] {
+        let td = self.types.at(&cx, self.name(@cx, decl));
+        let args: ArenaVec[Type['k], 'k] = ArenaVec::new(@cx);
+        let kinds: ArenaMap[Str['k], Kind, 'k] = ArenaMap::new(@cx);
         let mut generic = false;
         let mut i = 0usize;
         while i < td.params.len(&cx) {
             let p = td.params.at(&cx, i);
             if C::same_kind(p.kind, Kind::Brand) {
-                args.push(&mut cx, Type::Skolem.(p.name));
+                args.push(@cx, Type::Skolem.(p.name));
             } else {
-                args.push(&mut cx, C::named(p.name, ArenaVec::new(&mut cx)));
-                kinds.insert(&mut cx, p.name, Kind::Copy);
+                args.push(@cx, C::named(p.name, ArenaVec::new(@cx)));
+                kinds.insert(@cx, p.name, Kind::Copy);
                 generic = true;
             }
             i = i + 1usize;
         }
-        if types.is_copy(&mut cx, C::named(td.name, args), kinds) {
+        if types.is_copy(@cx, C::named(td.name, args), kinds) {
             return Result::Ok.(true);
         }
         // the first field, variant or element that is linear when every type argument is Copy
@@ -1751,12 +1751,12 @@ impl Signatures['k] {
         let (members, label) = match td.body {
             Struct(fields) => (fields, " in its field "),
             Enum(variants) => (variants, " in its variant "),
-            _ => (ArenaVec::new(&mut cx), ""),
+            _ => (ArenaVec::new(@cx), ""),
         };
         i = 0usize;
         while i < members.len(&cx) && part.is_empty() {
-            if !types.is_copy(&mut cx, members.at(&cx, i).ty, kinds) {
-                part = Buffer!::new().put(label).write(&cx, members.at(&cx, i).name).save(&mut cx);
+            if !types.is_copy(@cx, members.at(&cx, i).ty, kinds) {
+                part = Buffer!::new().put(label).write(&cx, members.at(&cx, i).name).save(@cx);
             }
             i = i + 1usize;
         }
@@ -1764,8 +1764,8 @@ impl Signatures['k] {
             Tuple(elems) => {
                 i = 0usize;
                 while i < elems.len(&cx) && part.is_empty() {
-                    if !types.is_copy(&mut cx, elems.at(&cx, i), kinds) {
-                        part = Buffer!::new().put(" in its element ").put(i).save(&mut cx);
+                    if !types.is_copy(@cx, elems.at(&cx, i), kinds) {
+                        part = Buffer!::new().put(" in its element ").put(i).save(@cx);
                     }
                     i = i + 1usize;
                 }
@@ -1773,35 +1773,35 @@ impl Signatures['k] {
             _ => (),
         };
         sig_error(Buffer!::new().write(&cx, decl.kind).put(" ").write(&cx, decl.name).put(" holds a linear type").write(&cx, part)
-            .put(if generic { " whatever its type arguments" } else { "" }).put("; declare it ").write(&cx, decl.name).put("!").save(&mut cx), name_pos(decl.node))
+            .put(if generic { " whatever its type arguments" } else { "" }).put("; declare it ").write(&cx, decl.name).put("!").save(@cx), name_pos(decl.node))
     }
 
-    fn payload(self, &mut cx: Domain!['k], types: ArenaVec[S::Type['k], 'k], scope: Scope['k]) -> Result[Type['k], SigError['k]] {
+    fn payload(self, @cx: Domain!['k], types: ArenaVec[S::Type['k], 'k], scope: Scope['k]) -> Result[Type['k], SigError['k]] {
         if types.is_empty(&cx) {
-            return Result::Ok.(C::unit(&mut cx));
+            return Result::Ok.(C::unit(@cx));
         }
         if types.len(&cx) == 1usize {
-            return self.ty(&mut cx, types.at(&cx, 0usize), scope);
+            return self.ty(@cx, types.at(&cx, 0usize), scope);
         }
-        Result::Ok.(Type::Tuple.(self.type_list(&mut cx, types, scope)?))
+        Result::Ok.(Type::Tuple.(self.type_list(@cx, types, scope)?))
     }
 
-    fn scope_module(self, &mut cx: Domain!['k], decl: Decl['k], path: ArenaVec[Str['k], 'k]) -> Result[ModuleId['k], SigError['k]] {
-        let target = match self.r.need(&mut cx, decl.home, path, no_pos()) {
+    fn scope_module(self, @cx: Domain!['k], decl: Decl['k], path: ArenaVec[Str['k], 'k]) -> Result[ModuleId['k], SigError['k]] {
+        let target = match self.r.need(@cx, decl.home, path, no_pos()) {
             Module(m) => Option::Some.(m),
             _ => Option::None,
         };
         match target {
-            Some(m) => if decl.home.within(&mut cx, m) {
+            Some(m) => if decl.home.within(@cx, m) {
                 return Result::Ok.(m);
             },
             None => (),
         };
-        sig_error(Buffer!::new().put("an exposure scope is an enclosing module of ").write(&cx, decl.name).save(&mut cx), no_pos())
+        sig_error(Buffer!::new().put("an exposure scope is an enclosing module of ").write(&cx, decl.name).save(@cx), no_pos())
     }
 
     // The signature of a function, method or extern declaration.
-    fn decl_signature(self, &mut cx: Domain!['k], decl: Decl['k]) -> Result[Sig['k], SigError['k]] {
+    fn decl_signature(self, @cx: Domain!['k], decl: Decl['k]) -> Result[Sig['k], SigError['k]] {
         let node = match decl.node {
             Fn(f) => fn_header(f),
             Extern(x) => {
@@ -1812,14 +1812,14 @@ impl Signatures['k] {
             },
             _ => fail(Buffer!::new().put("internal error: a signature of a declaration that is not callable")),
         };
-        self.signature(&mut cx, Option::Some.(decl), node, ArenaVec::new(&mut cx), ArenaVec::new(&mut cx), Option::None, Option::None)
+        self.signature(@cx, Option::Some.(decl), node, ArenaVec::new(@cx), ArenaVec::new(@cx), Option::None, Option::None)
     }
 
-    fn signature(self, &mut cx: Domain!['k], decl: Option[Decl['k]], node: Header['k], outer: ArenaVec[Param['k], 'k], outer_premises: ArenaVec[Premise['k], 'k],
+    fn signature(self, @cx: Domain!['k], decl: Option[Decl['k]], node: Header['k], outer: ArenaVec[Param['k], 'k], outer_premises: ArenaVec[Premise['k], 'k],
                  outer_scope: Option[Scope['k]], name: Option[Str['k]]) -> Result[Sig['k], SigError['k]] {
         let mut scope = match outer_scope {
             Some(s) => s,
-            None => new_scope(&mut cx),
+            None => new_scope(@cx),
         };
         let mut outer = outer;
         let mut outer_premises = outer_premises;
@@ -1833,17 +1833,17 @@ impl Signatures['k] {
         };
         let unit = match method_impl {
             Some(impl_block) => {
-                let (impl_params, impl_premises, inner) = self.quantifier(&mut cx, impl_block.quantifier, scope)?;
-                outer = outer.concat(&mut cx, impl_params);
-                outer_premises = outer_premises.concat(&mut cx, impl_premises);
+                let (impl_params, impl_premises, inner) = self.quantifier(@cx, impl_block.quantifier, scope)?;
+                outer = outer.concat(@cx, impl_params);
+                outer_premises = outer_premises.concat(@cx, impl_premises);
                 scope = inner;
             },
             None => (),
         };
-        let (params, premises, inner) = self.quantifier(&mut cx, node.quantifier, scope)?;
+        let (params, premises, inner) = self.quantifier(@cx, node.quantifier, scope)?;
         let scope = inner;
-        let copied = self.copy_names(&mut cx, node.quantifier)?;
-        let adjusted: ArenaVec[Param['k], 'k] = ArenaVec::new(&mut cx);
+        let copied = self.copy_names(@cx, node.quantifier)?;
+        let adjusted: ArenaVec[Param['k], 'k] = ArenaVec::new(@cx);
         let mut i = 0usize;
         while i < outer.len(&cx) {
             let p = outer.at(&cx, i);
@@ -1851,7 +1851,7 @@ impl Signatures['k] {
                 Any => true,
                 _ => false,
             };
-            adjusted.push(&mut cx, if copied.contains(&cx, p.name) && any { Param.{ name: p.name, kind: Kind::Copy } } else { p });
+            adjusted.push(@cx, if copied.contains(&cx, p.name) && any { Param.{ name: p.name, kind: Kind::Copy } } else { p });
             i = i + 1usize;
         }
         let outer = adjusted;
@@ -1860,16 +1860,16 @@ impl Signatures['k] {
             let p = outer.at(&cx, i);
             let unit = match p.kind {
                 Brand => (),
-                _ => { scope.kinds.insert(&mut cx, p.name, p.kind); },
+                _ => { scope.kinds.insert(@cx, p.name, p.kind); },
             };
             i = i + 1usize;
         }
-        let implicit: ArenaVec[Param['k], 'k] = ArenaVec::new(&mut cx);
-        scope.implicit.set(&mut cx, Option::Some.(implicit));
-        let pnames: ArenaVec[Str['k], 'k] = ArenaVec::new(&mut cx);
-        let ptypes: ArenaVec[Type['k], 'k] = ArenaVec::new(&mut cx);
-        let places: ArenaVec[usize, 'k] = ArenaVec::new(&mut cx);
-        let shared: ArenaVec[usize, 'k] = ArenaVec::new(&mut cx);
+        let implicit: ArenaVec[Param['k], 'k] = ArenaVec::new(@cx);
+        scope.implicit.set(@cx, Option::Some.(implicit));
+        let pnames: ArenaVec[Str['k], 'k] = ArenaVec::new(@cx);
+        let ptypes: ArenaVec[Type['k], 'k] = ArenaVec::new(@cx);
+        let places: ArenaVec[usize, 'k] = ArenaVec::new(@cx);
+        let shared: ArenaVec[usize, 'k] = ArenaVec::new(@cx);
         let mut k = 0usize;
         while k < node.params.len(&cx) {
             let p = node.params.at(&cx, k);
@@ -1880,102 +1880,102 @@ impl Signatures['k] {
                         None => Option::None,
                     };
                     match self_type {
-                        Some(t) => ptypes.push(&mut cx, self.ty(&mut cx, t, scope)?),
-                        None => return sig_error(f"parameter {p.name} needs a type".write(&cx, Buffer!::new()).save(&mut cx), node.pos),
+                        Some(t) => ptypes.push(@cx, self.ty(@cx, t, scope)?),
+                        None => return sig_error(f"parameter {p.name} needs a type".write(&cx, Buffer!::new()).save(@cx), node.pos),
                     }
                 },
                 Some(t) => {
-                    let ty = self.ty(&mut cx, t, scope)?;
-                    // A closure parameter lent `&` or `&mut`: its code takes the environment as a place lent so.
+                    let ty = self.ty(@cx, t, scope)?;
+                    // A closure parameter lent `&` or `@`: its code takes the environment as a place lent so.
                     let lent = match t {
                         Closure(_c) => !p.lend.is_empty(),
                         _ => false,
                     };
-                    ptypes.push(&mut cx, if lent { C::lent_closure(&mut cx, ty, p.lend.is(&cx, "&")) } else { ty });
+                    ptypes.push(@cx, if lent { C::lent_closure(@cx, ty, p.lend.is(&cx, "&")) } else { ty });
                 },
             };
             let unit = match decl {
                 Some(d) => if d.kind.is(&cx, "extern") && !implicit.is_empty(&cx) {
-                    return sig_error(f"a closure parameter of extern {d.name} needs [Env]".write(&cx, Buffer!::new()).save(&mut cx), p.pos);
+                    return sig_error(f"a closure parameter of extern {d.name} needs [Env]".write(&cx, Buffer!::new()).save(@cx), p.pos);
                 },
                 None => (),
             };
-            pnames.push(&mut cx, p.name);
+            pnames.push(@cx, p.name);
             if !p.lend.is_empty() {
-                places.push(&mut cx, k);
+                places.push(@cx, k);
             }
             if p.lend.is(&cx, "&") {
-                shared.push(&mut cx, k);
+                shared.push(@cx, k);
             }
             k = k + 1usize;
         }
-        scope.implicit.set(&mut cx, Option::None);
+        scope.implicit.set(@cx, Option::None);
         let ret = match node.ret {
-            None => C::unit(&mut cx),
-            Some(t) => self.ty(&mut cx, t, scope)?,
+            None => C::unit(@cx),
+            Some(t) => self.ty(@cx, t, scope)?,
         };
         let core_name = match name {
             Some(n) => n,
             None => match decl {
-                Some(d) => self.name(&mut cx, d),
+                Some(d) => self.name(@cx, d),
                 None => fail(Buffer!::new().put("internal error: a signature without a name")),
             },
         };
-        let all = outer.concat(&mut cx, params).concat(&mut cx, implicit);
+        let all = outer.concat(@cx, params).concat(@cx, implicit);
         let home = match decl {
             Some(d) => Option::Some.(d.home),
             None => Option::None,
         };
-        Result::Ok.(Sig.{ name: core_name, decl, params: all, premises: outer_premises.concat(&mut cx, premises), pnames, ptypes, places, ret,
+        Result::Ok.(Sig.{ name: core_name, decl, params: all, premises: outer_premises.concat(@cx, premises), pnames, ptypes, places, ret,
                           is_unsafe: node.is_unsafe, home, shared })
     }
 
-    fn trait_decl(self, &mut cx: Domain!['k], decl: Decl['k]) -> Result[C::Trait['k], SigError['k]] {
+    fn trait_decl(self, @cx: Domain!['k], decl: Decl['k]) -> Result[C::Trait['k], SigError['k]] {
         let node = match decl.node {
             Trait(t) => t,
             _ => fail(Buffer!::new().put("internal error: a trait declaration that declares no trait")),
         };
-        let (declared, premises, declared_scope) = self.quantifier(&mut cx, node.quantifier, new_scope(&mut cx))?;
+        let (declared, premises, declared_scope) = self.quantifier(@cx, node.quantifier, new_scope(@cx))?;
         if !premises.is_empty(&cx) {
             return sig_error(Str::from_static(&cx, "trait declarations cannot have their own trait premises"), node.pos);
         }
         let self_param = Param.{ name: Str::from_static(&cx, "Self"), kind: Kind::Any };
         let (params, scope) = if node.quantifier.is_none() {
-            (ArenaVec::one(&mut cx, self_param), declared_scope.extend(&mut cx, ArenaVec::one(&mut cx, self_param)))
+            (ArenaVec::one(@cx, self_param), declared_scope.extend(@cx, ArenaVec::one(@cx, self_param)))
         } else {
             (declared, declared_scope)
         };
-        let methods: ArenaVec[C::Method['k], 'k] = ArenaVec::new(&mut cx);
+        let methods: ArenaVec[C::Method['k], 'k] = ArenaVec::new(@cx);
         let mut i = 0usize;
         while i < node.methods.len(&cx) {
             let m = node.methods.at(&cx, i);
             let mut d = 0usize;
             while d < methods.len(&cx) {
                 if methods.at(&cx, d).name.eq(&cx, m.name) {
-                    return sig_error(f"method {m.name} is declared twice".write(&cx, Buffer!::new()).save(&mut cx), m.pos);
+                    return sig_error(f"method {m.name} is declared twice".write(&cx, Buffer!::new()).save(@cx), m.pos);
                 }
                 d = d + 1usize;
             }
-            let own = own_forall(&mut cx, m, params)?;
-            let sig = self.signature(&mut cx, Option::None, fn_header(m), ArenaVec::new(&mut cx), ArenaVec::new(&mut cx), Option::Some.(scope), Option::Some.(m.name))?;
-            methods.push(&mut cx, C::Method.{ name: m.name, ret: sig.ret, ptypes: sig.ptypes, is_unsafe: sig.is_unsafe, places: sig.places, shared: sig.shared,
+            let own = own_forall(@cx, m, params)?;
+            let sig = self.signature(@cx, Option::None, fn_header(m), ArenaVec::new(@cx), ArenaVec::new(@cx), Option::Some.(scope), Option::Some.(m.name))?;
+            methods.push(@cx, C::Method.{ name: m.name, ret: sig.ret, ptypes: sig.ptypes, is_unsafe: sig.is_unsafe, places: sig.places, shared: sig.shared,
                 params: sig.params });
             i = i + 1usize;
         }
-        let names: ArenaVec[Str['k], 'k] = ArenaVec::new(&mut cx);
-        let kinds: ArenaVec[Kind, 'k] = ArenaVec::new(&mut cx);
+        let names: ArenaVec[Str['k], 'k] = ArenaVec::new(@cx);
+        let kinds: ArenaVec[Kind, 'k] = ArenaVec::new(@cx);
         i = 0usize;
         while i < params.len(&cx) {
-            names.push(&mut cx, params.at(&cx, i).name);
-            kinds.push(&mut cx, params.at(&cx, i).kind);
+            names.push(@cx, params.at(&cx, i).name);
+            kinds.push(@cx, params.at(&cx, i).kind);
             i = i + 1usize;
         }
-        Result::Ok.(C::Trait.{ name: self.name(&mut cx, decl), params: names, methods, home: Option::Some.(decl.home), param_kinds: kinds })
+        Result::Ok.(C::Trait.{ name: self.name(@cx, decl), params: names, methods, home: Option::Some.(decl.home), param_kinds: kinds })
     }
 
-    fn instance_decl(self, &mut cx: Domain!['k], item: S::InstanceDecl['k], home: ModuleId['k])
+    fn instance_decl(self, @cx: Domain!['k], item: S::InstanceDecl['k], home: ModuleId['k])
         -> Result[(InstanceSig['k], S::InstanceDecl['k], ModuleId['k]), SigError['k]] {
-        let (params, premises, scope) = self.quantifier(&mut cx, item.quantifier, new_scope(&mut cx))?;
+        let (params, premises, scope) = self.quantifier(@cx, item.quantifier, new_scope(@cx))?;
         let head = match item.ty {
             Name(n) => n,
             _ => fail(Buffer!::new().put("internal error: an instance of something other than a trait")),
@@ -1987,55 +1987,55 @@ impl Signatures['k] {
             },
             None => fail(Buffer!::new().put("internal error: an unresolved instance")),
         };
-        let arguments = self.type_list(&mut cx, head.args, scope)?;
-        let unit = self.check_arguments(&mut cx, trait_decl, arguments, scope, head.pos)?;
-        let methods: ArenaVec[Sig['k], 'k] = ArenaVec::new(&mut cx);
+        let arguments = self.type_list(@cx, head.args, scope)?;
+        let unit = self.check_arguments(@cx, trait_decl, arguments, scope, head.pos)?;
+        let methods: ArenaVec[Sig['k], 'k] = ArenaVec::new(@cx);
         let mut i = 0usize;
         while i < item.methods.len(&cx) {
             let m = item.methods.at(&cx, i);
-            let own = own_forall(&mut cx, m, params)?;
-            let sig = self.signature(&mut cx, Option::None, fn_header(m), params, premises, Option::Some.(scope), Option::Some.(m.name))?;
-            methods.push(&mut cx, Sig.{ name: sig.name, decl: sig.decl, params: sig.params, premises: sig.premises, pnames: sig.pnames,
+            let own = own_forall(@cx, m, params)?;
+            let sig = self.signature(@cx, Option::None, fn_header(m), params, premises, Option::Some.(scope), Option::Some.(m.name))?;
+            methods.push(@cx, Sig.{ name: sig.name, decl: sig.decl, params: sig.params, premises: sig.premises, pnames: sig.pnames,
                                ptypes: sig.ptypes, places: sig.places, ret: sig.ret, is_unsafe: sig.is_unsafe, home: Option::Some.(home), shared: sig.shared });
             i = i + 1usize;
         }
-        let inst = InstanceSig.{ trait_name: self.name(&mut cx, trait_decl), params, premises, head: arguments, methods, home, pos: item.pos };
+        let inst = InstanceSig.{ trait_name: self.name(@cx, trait_decl), params, premises, head: arguments, methods, home, pos: item.pos };
         Result::Ok.((inst, item, home))
     }
 
     // An instance defines its trait's methods, once each, each with the trait's signature at the
     // instance's arguments: parameter types, which parameters are places, result, and no `unsafe` the
     // trait's method lacks.
-    fn conforms(self, &mut cx: Domain!['k], inst: InstanceSig['k], item: S::InstanceDecl['k]) -> Result[bool, SigError['k]] {
+    fn conforms(self, @cx: Domain!['k], inst: InstanceSig['k], item: S::InstanceDecl['k]) -> Result[bool, SigError['k]] {
         let tr = match self.traits.get(&cx, inst.trait_name) {
             Some(t) => t,
             None => fail(Buffer!::new().put("internal error: an instance of an unknown trait")),
         };
-        let head: ArenaMap[Str['k], Type['k], 'k] = ArenaMap::new(&mut cx);
+        let head: ArenaMap[Str['k], Type['k], 'k] = ArenaMap::new(@cx);
         let mut h = 0usize;
         while h < tr.params.len(&cx) && h < inst.head.len(&cx) {
-            head.insert(&mut cx, tr.params.at(&cx, h), inst.head.at(&cx, h));
+            head.insert(@cx, tr.params.at(&cx, h), inst.head.at(&cx, h));
             h = h + 1usize;
         }
-        let written = surface(&mut cx, ArenaVec::new(&mut cx), ArenaVec::one(&mut cx, inst.trait_name), ArenaMap::new(&mut cx)).name(&cx, inst.trait_name);
-        let declared: ArenaSet[Str['k], 'k] = ArenaSet::new(&mut cx);
+        let written = surface(@cx, ArenaVec::new(@cx), ArenaVec::one(@cx, inst.trait_name), ArenaMap::new(@cx)).name(&cx, inst.trait_name);
+        let declared: ArenaSet[Str['k], 'k] = ArenaSet::new(@cx);
         let mut d = 0usize;
         while d < tr.methods.len(&cx) {
-            declared.insert(&mut cx, tr.methods.at(&cx, d).name);
+            declared.insert(@cx, tr.methods.at(&cx, d).name);
             d = d + 1usize;
         }
         // method name -> its index in the instance
-        let defined: ArenaMap[Str['k], usize, 'k] = ArenaMap::new(&mut cx);
+        let defined: ArenaMap[Str['k], usize, 'k] = ArenaMap::new(@cx);
         let mut i = 0usize;
         while i < item.methods.len(&cx) {
             let node = item.methods.at(&cx, i);
             if defined.contains(&cx, node.name) {
-                return sig_error(f"method {node.name} is defined twice".write(&cx, Buffer!::new()).save(&mut cx), node.pos);
+                return sig_error(f"method {node.name} is defined twice".write(&cx, Buffer!::new()).save(@cx), node.pos);
             }
             if !declared.contains(&cx, node.name) {
-                return sig_error(f"{node.name} is not a method of trait {written}".write(&cx, Buffer!::new()).save(&mut cx), node.pos);
+                return sig_error(f"{node.name} is not a method of trait {written}".write(&cx, Buffer!::new()).save(@cx), node.pos);
             }
-            defined.insert(&mut cx, node.name, i);
+            defined.insert(@cx, node.name, i);
             i = i + 1usize;
         }
         let mut m = 0usize;
@@ -2043,25 +2043,25 @@ impl Signatures['k] {
             let method = tr.methods.at(&cx, m);
             let at = match defined.get(&cx, method.name) {
                 Some(k) => k,
-                None => return sig_error(Buffer!::new().put("the instance lacks trait method ").write(&cx, method.name).save(&mut cx), no_pos()),
+                None => return sig_error(Buffer!::new().put("the instance lacks trait method ").write(&cx, method.name).save(@cx), no_pos()),
             };
             let sig = inst.methods.at(&cx, at);
             let node = item.methods.at(&cx, at);
-            let at = head.clone(&mut cx);
-            let own = sig.params.skip(&mut cx, inst.params.len(&cx));
-            if !C::rename_method_params(&mut cx, method, own, at) || sig.premises.len(&cx) > inst.premises.len(&cx) {
-                return sig_error(f"method {method.name} does not take the parameters its declaration in trait {written} does".write(&cx, Buffer!::new()).save(&mut cx), node.pos);
+            let at = head.clone(@cx);
+            let own = sig.params.skip(@cx, inst.params.len(&cx));
+            if !C::rename_method_params(@cx, method, own, at) || sig.premises.len(&cx) > inst.premises.len(&cx) {
+                return sig_error(f"method {method.name} does not take the parameters its declaration in trait {written} does".write(&cx, Buffer!::new()).save(@cx), node.pos);
             }
-            let wanted: ArenaVec[Type['k], 'k] = ArenaVec::new(&mut cx);
+            let wanted: ArenaVec[Type['k], 'k] = ArenaVec::new(@cx);
             let mut k = 0usize;
             while k < method.ptypes.len(&cx) {
-                wanted.push(&mut cx, subst(&mut cx, method.ptypes.at(&cx, k), at, self.counter));
+                wanted.push(@cx, subst(@cx, method.ptypes.at(&cx, k), at, self.counter));
                 k = k + 1usize;
             }
-            let want = C::fn_type(&mut cx, wanted, subst(&mut cx, method.ret, at, self.counter), false, method.places, method.shared);
-            let got = C::fn_type(&mut cx, sig.ptypes, sig.ret, false, sig.places, sig.shared);
-            if !equal(&mut cx, got, want) || sig.is_unsafe && !method.is_unsafe {
-                return sig_error(f"method {method.name} does not match its declaration in trait {written}".write(&cx, Buffer!::new()).save(&mut cx), node.pos);
+            let want = C::fn_type(@cx, wanted, subst(@cx, method.ret, at, self.counter), false, method.places, method.shared);
+            let got = C::fn_type(@cx, sig.ptypes, sig.ret, false, sig.places, sig.shared);
+            if !equal(@cx, got, want) || sig.is_unsafe && !method.is_unsafe {
+                return sig_error(f"method {method.name} does not match its declaration in trait {written}".write(&cx, Buffer!::new()).save(@cx), node.pos);
             }
             m = m + 1usize;
         }
@@ -2069,51 +2069,51 @@ impl Signatures['k] {
     }
 
     // ---- consts
-    fn const_decl(self, &mut cx: Domain!['k], decl: Decl['k]) -> Result[ConstValue['k], SigError['k]] {
+    fn const_decl(self, @cx: Domain!['k], decl: Decl['k]) -> Result[ConstValue['k], SigError['k]] {
         let unit = match self.consts.get(&cx, decl.id) {
             Some(value) => return Result::Ok.(value),
             None => (),
         };
         if self.folding.contains(&cx, decl.id) {
-            return sig_error(f"const {decl.name} depends on itself".write(&cx, Buffer!::new()).save(&mut cx), no_pos());
+            return sig_error(f"const {decl.name} depends on itself".write(&cx, Buffer!::new()).save(@cx), no_pos());
         }
-        self.folding.insert(&mut cx, decl.id);
-        let result = self.const_value(&mut cx, decl);
-        self.folding.remove(&mut cx, decl.id);
+        self.folding.insert(@cx, decl.id);
+        let result = self.const_value(@cx, decl);
+        self.folding.remove(@cx, decl.id);
         match result {
             Ok(value) => Result::Ok.(value),
             Err(e) => Result::Err.(SigError.{ message: e.message, pos: e.pos, in_const: true }),
         }
     }
 
-    fn const_value(self, &mut cx: Domain!['k], decl: Decl['k]) -> Result[ConstValue['k], SigError['k]] {
+    fn const_value(self, @cx: Domain!['k], decl: Decl['k]) -> Result[ConstValue['k], SigError['k]] {
         let node = match decl.node {
             Const(c) => c,
             _ => fail(Buffer!::new().put("internal error: a const declaration that declares no const")),
         };
-        let value = self.typed(&mut cx, decl.name, node.value, self.ty(&mut cx, node.ty, new_scope(&mut cx))?, decl.home)?;
-        self.consts.insert(&mut cx, decl.id, value);
+        let value = self.typed(@cx, decl.name, node.value, self.ty(@cx, node.ty, new_scope(@cx))?, decl.home)?;
+        self.consts.insert(@cx, decl.id, value);
         Result::Ok.(value)
     }
 
     // The value of `const name: want = expr`, which must have type `want`.
-    fn typed(self, &mut cx: Domain!['k], name: Str['k], expr: Expr['k], want: Type['k], home: ModuleId['k]) -> Result[ConstValue['k], SigError['k]] {
-        let value = self.fold(&mut cx, expr, Option::Some.(want), Option::Some.(home), true)?;
+    fn typed(self, @cx: Domain!['k], name: Str['k], expr: Expr['k], want: Type['k], home: ModuleId['k]) -> Result[ConstValue['k], SigError['k]] {
+        let value = self.fold(@cx, expr, Option::Some.(want), Option::Some.(home), true)?;
         let got = match const_type(&cx, value) {
             Some(t) => t,
             None => fail(Buffer!::new().put("internal error: an untyped constant")),
         };
         if !C::same(&cx, got, want) {
-            let spelling = surface(&mut cx, ArenaVec::two(&mut cx, got, want), ArenaVec::new(&mut cx), ArenaMap::new(&mut cx));
-            return sig_error(Buffer!::new().put("const ").write(&cx, name).put(" has type ").write(&cx, spelling.show(&mut cx, got))
-                .put(", but its declared type is ").write(&cx, spelling.show(&mut cx, want)).save(&mut cx), S::expr_pos(expr));
+            let spelling = surface(@cx, ArenaVec::two(@cx, got, want), ArenaVec::new(@cx), ArenaMap::new(@cx));
+            return sig_error(Buffer!::new().put("const ").write(&cx, name).put(" has type ").write(&cx, spelling.show(@cx, got))
+                .put(", but its declared type is ").write(&cx, spelling.show(@cx, want)).save(@cx), S::expr_pos(expr));
         }
         Result::Ok.(value)
     }
 
     // `Str['static]`, the type of a string literal.
-    fn string_type(self, &mut cx: Domain!['k], home: ModuleId['k]) -> Type['k] {
-        Type::Named.(self.name(&mut cx, self.library(&mut cx, home, Str::from_static(&cx, "Str"))), ArenaVec::one(&mut cx, Type::Skolem.(Str::from_static(&cx, "static"))))
+    fn string_type(self, @cx: Domain!['k], home: ModuleId['k]) -> Type['k] {
+        Type::Named.(self.name(@cx, self.library(@cx, home, Str::from_static(&cx, "Str"))), ArenaVec::one(@cx, Type::Skolem.(Str::from_static(&cx, "static"))))
     }
 
     // Type a constant expression and, when `evaluate`, its value.
@@ -2122,7 +2122,7 @@ impl Signatures['k] {
     // values (and their division-by-zero traps) are skipped. An operation on `usize` or `isize`, or on
     // the value of one, is not evaluated: it is a `ConstValue::Op`, which the C compiler folds at the
     // target's width.
-    fn fold(self, &mut cx: Domain!['k], expr: Expr['k], want: Option[Type['k]], home: Option[ModuleId['k]], evaluate: bool) -> Result[ConstValue['k], SigError['k]] {
+    fn fold(self, @cx: Domain!['k], expr: Expr['k], want: Option[Type['k]], home: Option[ModuleId['k]], evaluate: bool) -> Result[ConstValue['k], SigError['k]] {
         match expr {
             Lit(lit) => match lit.kind {
                 Int => {
@@ -2131,7 +2131,7 @@ impl Signatures['k] {
                         None => want,
                     };
                     match integer_type(&cx, ty) {
-                        Some(name) => self.literal(&mut cx, lit.int, false, name, lit.pos),
+                        Some(name) => self.literal(@cx, lit.int, false, name, lit.pos),
                         None => sig_error(Str::from_static(&cx, "an integer constant needs a type"), lit.pos),
                     }
                 },
@@ -2146,19 +2146,19 @@ impl Signatures['k] {
                     }
                     let prim = match ty {
                         Some(t) => t,
-                        None => C::unit(&mut cx),
+                        None => C::unit(@cx),
                     };
                     if !valid_literal(&cx, prim, lit.text) {
                         let name = match prim {
                             Prim(n) => n,
                             _ => Str::from_static(&cx, ""),
                         };
-                        return sig_error(f"literal {lit.text} does not fit {name}".write(&cx, Buffer!::new()).save(&mut cx), lit.pos);
+                        return sig_error(f"literal {lit.text} does not fit {name}".write(&cx, Buffer!::new()).save(@cx), lit.pos);
                     }
                     Result::Ok.(ConstValue::Float.(lit.text, prim))
                 },
                 Str => Result::Ok.(ConstValue::Str.(lit.text, match home {
-                    Some(h) => Option::Some.(self.string_type(&mut cx, h)),
+                    Some(h) => Option::Some.(self.string_type(@cx, h)),
                     None => Option::None,
                 })),
             },
@@ -2179,25 +2179,25 @@ impl Signatures['k] {
                             }
                             i = i + 1usize;
                         }
-                        self.const_decl(&mut cx, d)
+                        self.const_decl(@cx, d)
                     },
                     None => sig_error(Str::from_static(&cx, "a constant expression names only consts"), path.pos),
                 }
             },
-            StructLit(lit) => self.unit(&mut cx, lit, home),
+            StructLit(lit) => self.unit(@cx, lit, home),
             Tuple(t) => if t.value.len(&cx) == 1usize {
-                self.fold(&mut cx, t.value.at(&cx, 0usize), want, home, evaluate)
+                self.fold(@cx, t.value.at(&cx, 0usize), want, home, evaluate)
             } else {
                 sig_error(Str::from_static(&cx, "not a constant expression"), t.pos)
             },
             Unary(u) => if u.op.is(&cx, "-") || u.op.is(&cx, "!") {
-                self.unary(&mut cx, u, want, home, evaluate)
+                self.unary(@cx, u, want, home, evaluate)
             } else {
                 sig_error(Str::from_static(&cx, "not a constant expression"), u.pos)
             },
             Cast(c) => {
-                let v = self.fold(&mut cx, c.value.copy(&cx), Option::None, home, evaluate)?;
-                let to = self.ty(&mut cx, c.ty, new_scope(&mut cx))?;
+                let v = self.fold(@cx, c.value.copy(&cx), Option::None, home, evaluate)?;
+                let to = self.ty(@cx, c.ty, new_scope(@cx))?;
                 let source = match integer_of(&cx, v) {
                     Some(name) => name,
                     None => match floating_of(&cx, v) {
@@ -2214,7 +2214,7 @@ impl Signatures['k] {
                     _ => return sig_error(Str::from_static(&cx, "a constant cast converts between number types"), c.pos),
                 };
                 if C::is_float(&cx, source) || C::is_float(&cx, target) {
-                    return Result::Ok.(op_value(&cx, "float_cast", ArenaVec::one(&mut cx, v), to));
+                    return Result::Ok.(op_value(&cx, "float_cast", ArenaVec::one(@cx, v), to));
                 }
                 let unit = match v {
                     Int(value, _ty) => if !C::is_pointer_sized(&cx, source) && !C::is_pointer_sized(&cx, target) {
@@ -2222,15 +2222,15 @@ impl Signatures['k] {
                     },
                     _ => (),
                 };
-                Result::Ok.(op_value(&cx, "int_cast", ArenaVec::one(&mut cx, v), to))
+                Result::Ok.(op_value(&cx, "int_cast", ArenaVec::one(@cx, v), to))
             },
-            Binop(b) => self.binop(&mut cx, b, want, home, evaluate),
+            Binop(b) => self.binop(@cx, b, want, home, evaluate),
             _ => sig_error(Str::from_static(&cx, "not a constant expression"), S::expr_pos(expr)),
         }
     }
 
     // `-` or `!` applied to a constant.
-    fn unary(self, &mut cx: Domain!['k], expr: S::Unary['k], want: Option[Type['k]], home: Option[ModuleId['k]], evaluate: bool) -> Result[ConstValue['k], SigError['k]] {
+    fn unary(self, @cx: Domain!['k], expr: S::Unary['k], want: Option[Type['k]], home: Option[ModuleId['k]], evaluate: bool) -> Result[ConstValue['k], SigError['k]] {
         if expr.op.is(&cx, "-") {
             let unit = match expr.operand.copy(&cx) {
                 Lit(literal) => match literal.kind {
@@ -2240,7 +2240,7 @@ impl Signatures['k] {
                             None => want,
                         };
                         return match integer_type(&cx, ty) {
-                            Some(name) => self.literal(&mut cx, literal.int, true, name, expr.pos),
+                            Some(name) => self.literal(@cx, literal.int, true, name, expr.pos),
                             None => sig_error(Str::from_static(&cx, "an integer constant needs a type"), expr.pos),
                         };
                     },
@@ -2249,19 +2249,19 @@ impl Signatures['k] {
                 _ => (),
             };
         }
-        let v = self.fold(&mut cx, expr.operand.copy(&cx), want, home, evaluate)?;
+        let v = self.fold(@cx, expr.operand.copy(&cx), want, home, evaluate)?;
         match v {
             Float(digits, ty) => if expr.op.is(&cx, "-") {
-                let negated = if digits.starts_with(&cx, Str::from_static(&cx, "-")) { digits.skip(1usize) } else { concat(&mut cx, Str::from_static(&cx, "-"), digits) };
+                let negated = if digits.starts_with(&cx, Str::from_static(&cx, "-")) { digits.skip(1usize) } else { concat(@cx, Str::from_static(&cx, "-"), digits) };
                 return Result::Ok.(ConstValue::Float.(negated, ty));
             },
             Bool(b) => if expr.op.is(&cx, "!") {
                 return Result::Ok.(ConstValue::Bool.(!b));
             },
             Op(_o, _a, ty) => if expr.op.is(&cx, "-") && floating_of(&cx, v).is_some() {
-                return Result::Ok.(op_value(&cx, "neg", ArenaVec::one(&mut cx, v), ty));
+                return Result::Ok.(op_value(&cx, "neg", ArenaVec::one(@cx, v), ty));
             } else if expr.op.is(&cx, "!") && C::same(&cx, ty, C::bool_type(&cx)) {
-                return Result::Ok.(op_value(&cx, "not", ArenaVec::one(&mut cx, v), ty));
+                return Result::Ok.(op_value(&cx, "not", ArenaVec::one(@cx, v), ty));
             },
             _ => (),
         };
@@ -2275,13 +2275,13 @@ impl Signatures['k] {
             },
             _ => (),
         };
-        Result::Ok.(op_value(&cx, if expr.op.is(&cx, "-") { "neg" } else { "not" }, ArenaVec::one(&mut cx, v), Type::Prim.(name)))
+        Result::Ok.(op_value(&cx, if expr.op.is(&cx, "-") { "neg" } else { "not" }, ArenaVec::one(@cx, v), Type::Prim.(name)))
     }
 
-    fn binop(self, &mut cx: Domain!['k], expr: S::Binop['k], want: Option[Type['k]], home: Option[ModuleId['k]], evaluate: bool) -> Result[ConstValue['k], SigError['k]] {
+    fn binop(self, @cx: Domain!['k], expr: S::Binop['k], want: Option[Type['k]], home: Option[ModuleId['k]], evaluate: bool) -> Result[ConstValue['k], SigError['k]] {
         let op = expr.op;
         if op.is(&cx, "&&") || op.is(&cx, "||") {
-            let a = self.fold(&mut cx, expr.left.copy(&cx), Option::Some.(C::bool_type(&cx)), home, evaluate)?;
+            let a = self.fold(@cx, expr.left.copy(&cx), Option::Some.(C::bool_type(&cx)), home, evaluate)?;
             if !is_boolean(&cx, a) {
                 return sig_error(Str::from_static(&cx, "logical constant operands must be booleans"), expr.pos);
             }
@@ -2290,20 +2290,20 @@ impl Signatures['k] {
                 Bool(x) => x == op.is(&cx, "&&"),
                 _ => true,
             };
-            let b = self.fold(&mut cx, expr.right.copy(&cx), Option::Some.(C::bool_type(&cx)), home, evaluate && needed)?;
+            let b = self.fold(@cx, expr.right.copy(&cx), Option::Some.(C::bool_type(&cx)), home, evaluate && needed)?;
             if !is_boolean(&cx, b) {
                 return sig_error(Str::from_static(&cx, "logical constant operands must be booleans"), expr.pos);
             }
             if is_op(a) {
-                return Result::Ok.(op_value(&cx, if op.is(&cx, "&&") { "and" } else { "or" }, ArenaVec::two(&mut cx, a, b), C::bool_type(&cx)));
+                return Result::Ok.(op_value(&cx, if op.is(&cx, "&&") { "and" } else { "or" }, ArenaVec::two(@cx, a, b), C::bool_type(&cx)));
             }
             return Result::Ok.(if needed { b } else { a });
         }
         let comparison = is_comparison(&cx, op);
         let hint = if comparison { Option::None } else { want };
         // The left operand first, giving the right its type; if that fails, the other way round.
-        let first = match self.fold(&mut cx, expr.left.copy(&cx), hint, home, evaluate) {
-            Ok(a) => match self.fold(&mut cx, expr.right.copy(&cx), const_type(&cx, a), home, evaluate) {
+        let first = match self.fold(@cx, expr.left.copy(&cx), hint, home, evaluate) {
+            Ok(a) => match self.fold(@cx, expr.right.copy(&cx), const_type(&cx, a), home, evaluate) {
                 Ok(b) => Option::Some.((a, b)),
                 Err(_e) => Option::None,
             },
@@ -2312,8 +2312,8 @@ impl Signatures['k] {
         let (a, b) = match first {
             Some(pair) => pair,
             None => {
-                let b = self.fold(&mut cx, expr.right.copy(&cx), hint, home, evaluate)?;
-                let a = self.fold(&mut cx, expr.left.copy(&cx), const_type(&cx, b), home, evaluate)?;
+                let b = self.fold(@cx, expr.right.copy(&cx), hint, home, evaluate)?;
+                let a = self.fold(@cx, expr.left.copy(&cx), const_type(&cx, b), home, evaluate)?;
                 (a, b)
             },
         };
@@ -2328,7 +2328,7 @@ impl Signatures['k] {
                 },
                 _ => (),
             };
-            return Result::Ok.(op_value(&cx, binop_name(&cx, op), ArenaVec::two(&mut cx, a, b), C::bool_type(&cx)));
+            return Result::Ok.(op_value(&cx, binop_name(&cx, op), ArenaVec::two(@cx, a, b), C::bool_type(&cx)));
         }
         match floating_of(&cx, a) {
             Some(number) => {
@@ -2339,7 +2339,7 @@ impl Signatures['k] {
                 if same && (comparison || op.is(&cx, "+") || op.is(&cx, "-") || op.is(&cx, "*") || op.is(&cx, "/")) {
                     // The C compiler folds arithmetic on floats.
                     let ty = if comparison { C::bool_type(&cx) } else { Type::Prim.(number) };
-                    return Result::Ok.(op_value(&cx, binop_name(&cx, op), ArenaVec::two(&mut cx, a, b), ty));
+                    return Result::Ok.(op_value(&cx, binop_name(&cx, op), ArenaVec::two(@cx, a, b), ty));
                 }
             },
             None => (),
@@ -2374,7 +2374,7 @@ impl Signatures['k] {
         };
         let (x, y) = match known {
             Some(pair) => pair,
-            None => return Result::Ok.(op_value(&cx, binop_name(&cx, op), ArenaVec::two(&mut cx, a, b), if comparison { C::bool_type(&cx) } else { ty })),
+            None => return Result::Ok.(op_value(&cx, binop_name(&cx, op), ArenaVec::two(@cx, a, b), if comparison { C::bool_type(&cx) } else { ty })),
         };
         if !evaluate {
             return Result::Ok.(if comparison { ConstValue::Bool.(false) } else { wrapped(&cx, 0u64, name) });
@@ -2443,14 +2443,14 @@ impl Signatures['k] {
 
     // A literal's value in the integer type `name`; it must fit (a negated one may reach the
     // minimum).
-    fn literal(self, &mut cx: Domain!['k], magnitude: u64, negative: bool, name: Str['k], pos: Pos) -> Result[ConstValue['k], SigError['k]] {
+    fn literal(self, @cx: Domain!['k], magnitude: u64, negative: bool, name: Str['k], pos: Pos) -> Result[ConstValue['k], SigError['k]] {
         let spelled = if negative && magnitude != 0u64 {
-            Buffer!::new().put("-").put(magnitude).save(&mut cx)
+            Buffer!::new().put("-").put(magnitude).save(@cx)
         } else {
-            Buffer!::new().put(magnitude).save(&mut cx)
+            Buffer!::new().put(magnitude).save(@cx)
         };
         if !valid_literal(&cx, Type::Prim.(name), spelled) {
-            return sig_error(f"{spelled} does not fit {name}".write(&cx, Buffer!::new()).save(&mut cx), pos);
+            return sig_error(f"{spelled} does not fit {name}".write(&cx, Buffer!::new()).save(@cx), pos);
         }
         // A literal fits its type: negated, its 64 bits are already sign-extended.
         Result::Ok.(ConstValue::Int.(if negative { 0u64 - magnitude } else { magnitude }, Type::Prim.(name)))
@@ -2474,12 +2474,12 @@ fn wrapped(&cx: Domain!['k], value: u64, name: Str['k]) -> ConstValue['k] {
 
 // The indices of a function type's place slots, from `first`.
 forall 'k.
-fn places_of(&mut cx: Domain!['k], slots: ArenaVec[S::Slot['k], 'k], first: usize) -> ArenaVec[usize, 'k] {
-    let out: ArenaVec[usize, 'k] = ArenaVec::new(&mut cx);
+fn places_of(@cx: Domain!['k], slots: ArenaVec[S::Slot['k], 'k], first: usize) -> ArenaVec[usize, 'k] {
+    let out: ArenaVec[usize, 'k] = ArenaVec::new(@cx);
     let mut i = 0usize;
     while i < slots.len(&cx) {
         if !slots.at(&cx, i).lend.is_empty() {
-            out.push(&mut cx, i + first);
+            out.push(@cx, i + first);
         }
         i = i + 1usize;
     }
@@ -2488,12 +2488,12 @@ fn places_of(&mut cx: Domain!['k], slots: ArenaVec[S::Slot['k], 'k], first: usiz
 
 // The indices of a function type's slots lent shared (`&`), from `first`.
 forall 'k.
-fn shared_of(&mut cx: Domain!['k], slots: ArenaVec[S::Slot['k], 'k], first: usize) -> ArenaVec[usize, 'k] {
-    let out: ArenaVec[usize, 'k] = ArenaVec::new(&mut cx);
+fn shared_of(@cx: Domain!['k], slots: ArenaVec[S::Slot['k], 'k], first: usize) -> ArenaVec[usize, 'k] {
+    let out: ArenaVec[usize, 'k] = ArenaVec::new(@cx);
     let mut i = 0usize;
     while i < slots.len(&cx) {
         if slots.at(&cx, i).lend.is(&cx, "&") {
-            out.push(&mut cx, i + first);
+            out.push(@cx, i + first);
         }
         i = i + 1usize;
     }
@@ -2501,6 +2501,6 @@ fn shared_of(&mut cx: Domain!['k], slots: ArenaVec[S::Slot['k], 'k], first: usiz
 }
 
 forall 'k.
-fn signatures(&mut cx: Domain!['k], resolver: Resolver['k], counter: Fresh['k]) -> Signatures['k] {
-    Signatures::new(&mut cx, resolver, counter)
+fn signatures(@cx: Domain!['k], resolver: Resolver['k], counter: Fresh['k]) -> Signatures['k] {
+    Signatures::new(@cx, resolver, counter)
 }

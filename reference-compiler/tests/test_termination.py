@@ -158,16 +158,16 @@ fn main() {
 
     def test_a_lent_closure_that_lends_more_places_at_each_level_is_rejected(self):
         # Each level would be a specialization that lends one more place than the last.
-        source = """fn walk(n: u32, &mut f: closure(u32) -> ()) {
+        source = """fn walk(n: u32, @f: closure(u32) -> ()) {
     if n > 0 {
         let mut c = 0u32;
-        walk(n - 1, &mut |x| { f(x); c = c + 1; });
+        walk(n - 1, @|x| { f(x); c = c + 1; });
     }
 }
 
 fn main() {
     let mut t = 0u32;
-    walk(3, &mut |x| { t = t + x; });
+    walk(3, @|x| { t = t + x; });
 }
 """
         with self.assertRaisesRegex(KursError, "4:9: lent::walk passes a lent closure that captures one of its own "
@@ -180,13 +180,13 @@ fn main() {
         # Passing the closure on unchanged is fine; wrapping it in a closure that lends no more places grows
         # its Copy captures' type instead, which monomorphization rejects, as for a function.
         def source(wrapped: str) -> str:
-            return f"""trait Visit {{ fn visit(&mut m: Self, &mut f: closure(u32) -> ()) -> (); }}
+            return f"""trait Visit {{ fn visit(@m: Self, @f: closure(u32) -> ()) -> (); }}
 exposed struct Leaf {{ n: u32 }}
 forall T. exposed struct Wrap {{ inner: T, count: u32 }}
-instance Visit[Leaf] {{ fn visit(&mut m: Leaf, &mut f: closure(u32) -> ()) -> () {{ f(m.n); }} }}
+instance Visit[Leaf] {{ fn visit(@m: Leaf, @f: closure(u32) -> ()) -> () {{ f(m.n); }} }}
 forall T where Visit[T].
 instance Visit[Wrap[T]] {{
-    fn visit(&mut m: Wrap[T], &mut f: closure(u32) -> ()) -> () {{
+    fn visit(@m: Wrap[T], @f: closure(u32) -> ()) -> () {{
         let mut c = 0u32;
         let k = 2u32;
         {wrapped}
@@ -197,15 +197,15 @@ instance Visit[Wrap[T]] {{
 fn main() {{
     let mut w = Wrap.{{ inner: Leaf.{{ n: 1u32 }}, count: 0u32 }};
     let mut t = 0u32;
-    &mut w.visit(&mut |x| {{ t = t + x; }});
+    w.@visit(@|x| {{ t = t + x; }});
 }}
 """
-        with self.assertRaisesRegex(KursError, "10:14: lent::Visit::visit passes a lent closure that captures one of its own "
+        with self.assertRaisesRegex(KursError, "10:9: lent::Visit::visit passes a lent closure that captures one of its own "
                                                "lent closures to a recursive call"):
-            self.lower_source(source("&mut m.inner.visit(&mut |x| { f(x); c = c + 1; });"))
-        self.lower_source(source("&mut m.inner.visit(&mut f);"))
-        with self.assertRaisesRegex(KursError, r"10:14: recursive specialization Visit::visit at Wrap\[T\] -> Visit::visit at Wrap\[T\]: "):
-            self.lower_source(source("&mut m.inner.visit(&mut |x| { f(x * k); });"))
+            self.lower_source(source("m.inner.@visit(@|x| { f(x); c = c + 1; });"))
+        self.lower_source(source("m.inner.@visit(@f);"))
+        with self.assertRaisesRegex(KursError, r"10:9: recursive specialization Visit::visit at Wrap\[T\] -> Visit::visit at Wrap\[T\]: "):
+            self.lower_source(source("m.inner.@visit(@|x| { f(x * k); });"))
 
     def test_a_body_over_no_type_parameters_breaks_a_cycle(self):
         # `h` wraps its T for `f`, which reaches every instance of `Tr`. An instance over a closed type

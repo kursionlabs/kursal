@@ -34,11 +34,11 @@ use package::types::unify::{instantiate, prune, unify};
 use std::option::Option;
 
 forall 'k.
-fn binders_as_wildcards(&mut cx: Domain!['k], ty: Type['k]) -> Type['k] {
+fn binders_as_wildcards(@cx: Domain!['k], ty: Type['k]) -> Type['k] {
     match ty {
-        Exists(_binders, _body) => Type::Meta.(Meta::new(&mut cx, MetaKind::Type)),
-        Foreach(_f) => Type::Meta.(Meta::new(&mut cx, MetaKind::Type)),
-        _ => map_children(&mut cx, ty, |&mut cx, child: Type['k]| binders_as_wildcards(&mut cx, child)),
+        Exists(_binders, _body) => Type::Meta.(Meta::new(@cx, MetaKind::Type)),
+        Foreach(_f) => Type::Meta.(Meta::new(@cx, MetaKind::Type)),
+        _ => map_children(@cx, ty, |@cx, child: Type['k]| binders_as_wildcards(@cx, child)),
     }
 }
 
@@ -60,8 +60,8 @@ fn declared_linear(&cx: Domain!['k], ty: Type['k]) -> bool {
 // Every quantified parameter is extractable without crossing a binder. An error is in `file`, unless
 // it is empty.
 forall 'k.
-fn check_instance_range(&mut cx: Domain!['k], head: Premise['k], params: ArenaVec[Param['k], 'k], file: Str['k], pos: Pos, in_surface: bool) {
-    let used = extractable_inputs(&mut cx, head.args, head.args.len(&cx));
+fn check_instance_range(@cx: Domain!['k], head: Premise['k], params: ArenaVec[Param['k], 'k], file: Str['k], pos: Pos, in_surface: bool) {
+    let used = extractable_inputs(@cx, head.args, head.args.len(&cx));
     let mut j = 0usize;
     while j < params.len(&cx) {
         let param = params.at(&cx, j);
@@ -69,10 +69,10 @@ fn check_instance_range(&mut cx: Domain!['k], head: Premise['k], params: ArenaVe
             let name = if !C::same_kind(param.kind, Kind::Brand) {
                 param.name
             } else {
-                Buffer!::new().put(if in_surface { "'" } else { "$" }).write(&cx, param.name).save(&mut cx)
+                Buffer!::new().put(if in_surface { "'" } else { "$" }).write(&cx, param.name).save(@cx)
             };
             let trait_name = if in_surface {
-                surface(&mut cx, ArenaVec::new(&mut cx), ArenaVec::one(&mut cx, head.trait_name), ArenaMap::new(&mut cx)).name(&cx, head.trait_name)
+                surface(@cx, ArenaVec::new(@cx), ArenaVec::one(@cx, head.trait_name), ArenaMap::new(@cx)).name(&cx, head.trait_name)
             } else {
                 head.trait_name
             };
@@ -85,9 +85,9 @@ fn check_instance_range(&mut cx: Domain!['k], head: Premise['k], params: ArenaVe
 // Every parameter in an output of `head` follows from its inputs: it is in an input, or in an output
 // of a premise whose own inputs follow (the liberal coverage condition). An error is in `file`.
 forall 'k.
-fn check_coverage(&mut cx: Domain!['k], head: Premise['k], params: ArenaVec[Param['k], 'k], premises: ArenaVec[Premise['k], 'k], inputs: ArenaMap[Str['k], usize, 'k], file: Str['k], pos: Pos) {
+fn check_coverage(@cx: Domain!['k], head: Premise['k], params: ArenaVec[Param['k], 'k], premises: ArenaVec[Premise['k], 'k], inputs: ArenaMap[Str['k], usize, 'k], file: Str['k], pos: Pos) {
     let count = inputs.get_or(&cx, head.trait_name, head.args.len(&cx));
-    let known = extractable_inputs(&mut cx, head.args, count);
+    let known = extractable_inputs(@cx, head.args, count);
     let mut grown = true;
     while grown {
         grown = false;
@@ -95,13 +95,13 @@ fn check_coverage(&mut cx: Domain!['k], head: Premise['k], params: ArenaVec[Para
         while p < premises.len(&cx) {
             let req = premises.at(&cx, p);
             let n = inputs.get_or(&cx, req.trait_name, req.args.len(&cx));
-            let ins = extractable_inputs(&mut cx, req.args, n);
+            let ins = extractable_inputs(@cx, req.args, n);
             if ins.all(&cx, |&cx, x: Str['k]| known.contains(&cx, x)) {
-                let all = extractable_inputs(&mut cx, req.args, req.args.len(&cx));
-                let names = all.keys(&mut cx);
+                let all = extractable_inputs(@cx, req.args, req.args.len(&cx));
+                let names = all.keys(@cx);
                 let mut i = 0usize;
                 while i < names.len(&cx) {
-                    if known.insert(&mut cx, names.at(&cx, i)) {
+                    if known.insert(@cx, names.at(&cx, i)) {
                         grown = true;
                     }
                     i = i + 1usize;
@@ -110,7 +110,7 @@ fn check_coverage(&mut cx: Domain!['k], head: Premise['k], params: ArenaVec[Para
             p = p + 1usize;
         }
     }
-    let outputs = extractable_inputs(&mut cx, head.args, head.args.len(&cx));
+    let outputs = extractable_inputs(@cx, head.args, head.args.len(&cx));
     let mut j = 0usize;
     while j < params.len(&cx) {
         let param = params.at(&cx, j);
@@ -118,9 +118,9 @@ fn check_coverage(&mut cx: Domain!['k], head: Premise['k], params: ArenaVec[Para
             let name = if !C::same_kind(param.kind, Kind::Brand) {
                 param.name
             } else {
-                Buffer!::new().put("'").write(&cx, param.name).save(&mut cx)
+                Buffer!::new().put("'").write(&cx, param.name).save(@cx)
             };
-            let trait_name = surface(&mut cx, ArenaVec::new(&mut cx), ArenaVec::one(&mut cx, head.trait_name), ArenaMap::new(&mut cx)).name(&cx, head.trait_name);
+            let trait_name = surface(@cx, ArenaVec::new(@cx), ArenaVec::one(@cx, head.trait_name), ArenaMap::new(@cx)).name(&cx, head.trait_name);
             kurs_error_in(&cx, f"instance of {trait_name}: output parameter {name} does not follow from its inputs or premises".write(&cx, Buffer!::new()), file, pos);
         }
         j = j + 1usize;
@@ -128,7 +128,7 @@ fn check_coverage(&mut cx: Domain!['k], head: Premise['k], params: ArenaVec[Para
 }
 
 forall 'k.
-fn show_args(&mut cx: Domain!['k], args: ArenaVec[Type['k], 'k], spelling: Option[Surface['k]]) -> Str['k] {
+fn show_args(@cx: Domain!['k], args: ArenaVec[Type['k], 'k], spelling: Option[Surface['k]]) -> Str['k] {
     let mut out = Buffer!::new();
     let mut i = 0usize;
     while i < args.len(&cx) {
@@ -136,20 +136,20 @@ fn show_args(&mut cx: Domain!['k], args: ArenaVec[Type['k], 'k], spelling: Optio
             out = out.put(", ");
         }
         out = out.write(&cx, match spelling {
-            Some(s) => s.show(&mut cx, args.at(&cx, i)),
-            None => show(&mut cx, args.at(&cx, i)),
+            Some(s) => s.show(@cx, args.at(&cx, i)),
+            None => show(@cx, args.at(&cx, i)),
         });
         i = i + 1usize;
     }
-    out.save(&mut cx)
+    out.save(@cx)
 }
 
 forall 'k.
-fn wildcards(&mut cx: Domain!['k], args: ArenaVec[Type['k], 'k], sub: ArenaMap[Str['k], Type['k], 'k], counter: Fresh['k]) -> ArenaVec[Type['k], 'k] {
-    let out: ArenaVec[Type['k], 'k] = ArenaVec::new(&mut cx);
+fn wildcards(@cx: Domain!['k], args: ArenaVec[Type['k], 'k], sub: ArenaMap[Str['k], Type['k], 'k], counter: Fresh['k]) -> ArenaVec[Type['k], 'k] {
+    let out: ArenaVec[Type['k], 'k] = ArenaVec::new(@cx);
     let mut i = 0usize;
     while i < args.len(&cx) {
-        out.push(&mut cx, binders_as_wildcards(&mut cx, subst(&mut cx, args.at(&cx, i), sub, counter)));
+        out.push(@cx, binders_as_wildcards(@cx, subst(@cx, args.at(&cx, i), sub, counter)));
         i = i + 1usize;
     }
     out
@@ -158,32 +158,32 @@ fn wildcards(&mut cx: Domain!['k], args: ArenaVec[Type['k], 'k], sub: ArenaMap[S
 // `files` names the file of each header, when it has one; `inputs` the number of inputs of each
 // trait that has outputs.
 forall 'k.
-fn check_coherence(&mut cx: Domain!['k], headers: ArenaVec[(Premise['k], ArenaVec[Param['k], 'k], Pos), 'k], counter: Fresh['k], files: ArenaVec[Str['k], 'k], in_surface: bool, inputs: ArenaMap[Str['k], usize, 'k]) {
-    let seen: ArenaMap[Str['k], ArenaVec[(Premise['k], ArenaVec[Param['k], 'k]), 'k], 'k] = ArenaMap::new(&mut cx);
+fn check_coherence(@cx: Domain!['k], headers: ArenaVec[(Premise['k], ArenaVec[Param['k], 'k], Pos), 'k], counter: Fresh['k], files: ArenaVec[Str['k], 'k], in_surface: bool, inputs: ArenaMap[Str['k], usize, 'k]) {
+    let seen: ArenaMap[Str['k], ArenaVec[(Premise['k], ArenaVec[Param['k], 'k]), 'k], 'k] = ArenaMap::new(@cx);
     let mut h = 0usize;
     while h < headers.len(&cx) {
         let (head, params, pos) = headers.at(&cx, h);
-        check_instance_range(&mut cx, head, params, file_of(&cx, files, h), pos, in_surface);
-        let earlier_heads = seen.get_or(&cx, head.trait_name, ArenaVec::new(&mut cx));
+        check_instance_range(@cx, head, params, file_of(&cx, files, h), pos, in_surface);
+        let earlier_heads = seen.get_or(&cx, head.trait_name, ArenaVec::new(@cx));
         let mut e = 0usize;
         while e < earlier_heads.len(&cx) {
             let (earlier, earlier_params) = earlier_heads.at(&cx, e);
             // Freshen for every comparison: failed unification can leave some variables solved,
             // so its substitutions must not reach another pair.
-            let left = instantiate(&mut cx, params);
-            let right = instantiate(&mut cx, earlier_params);
+            let left = instantiate(@cx, params);
+            let right = instantiate(@cx, earlier_params);
             let count = inputs.get_or(&cx, head.trait_name, head.args.len(&cx));
-            let xs = wildcards(&mut cx, head.args.slice(&mut cx, 0usize, count), left, counter);
-            let ys = wildcards(&mut cx, earlier.args.slice(&mut cx, 0usize, count), right, counter);
+            let xs = wildcards(@cx, head.args.slice(@cx, 0usize, count), left, counter);
+            let ys = wildcards(@cx, earlier.args.slice(@cx, 0usize, count), right, counter);
             let mut overlapping = xs.len(&cx) == ys.len(&cx);
             let mut i = 0usize;
             while overlapping && i < xs.len(&cx) {
-                overlapping = unify(&mut cx, xs.at(&cx, i), ys.at(&cx, i), true, counter);
+                overlapping = unify(@cx, xs.at(&cx, i), ys.at(&cx, i), true, counter);
                 i = i + 1usize;
             }
             if overlapping && !copy_meets_linear(&cx, params, left) && !copy_meets_linear(&cx, earlier_params, right) {
                 let spelling = if in_surface {
-                    Option::Some.(surface(&mut cx, head.args.concat(&mut cx, earlier.args), ArenaVec::one(&mut cx, head.trait_name), ArenaMap::new(&mut cx)))
+                    Option::Some.(surface(@cx, head.args.concat(@cx, earlier.args), ArenaVec::one(@cx, head.trait_name), ArenaMap::new(@cx)))
                 } else {
                     Option::None
                 };
@@ -192,15 +192,15 @@ fn check_coherence(&mut cx: Domain!['k], headers: ArenaVec[(Premise['k], ArenaVe
                     None => head.trait_name,
                 };
                 kurs_error_in(&cx, Buffer!::new().put("overlapping instances of ").write(&cx, trait_name).put(": (")
-                    .write(&cx, show_args(&mut cx, head.args, spelling)).put(") and (").write(&cx, show_args(&mut cx, earlier.args, spelling)).put(")"),
+                    .write(&cx, show_args(@cx, head.args, spelling)).put(") and (").write(&cx, show_args(@cx, earlier.args, spelling)).put(")"),
                     file_of(&cx, files, h), pos);
             }
             e = e + 1usize;
         }
         if !seen.contains(&cx, head.trait_name) {
-            seen.insert(&mut cx, head.trait_name, ArenaVec::new(&mut cx));
+            seen.insert(@cx, head.trait_name, ArenaVec::new(@cx));
         }
-        seen.at(&cx, head.trait_name).push(&mut cx, (head, params));
+        seen.at(&cx, head.trait_name).push(@cx, (head, params));
         h = h + 1usize;
     }
 }

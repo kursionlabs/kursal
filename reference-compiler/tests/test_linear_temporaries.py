@@ -90,8 +90,8 @@ fn main() -> i32 {
 
     def test_temporary_root_does_not_alias_a_parameter(self):
         self.run_source('''fn add(a: u32, b: u32) -> u32 { a + b }
-            fn f(&mut t0: u32) -> u32 { add(1u32, 2u32) + t0 }
-            fn main() -> i32 { let mut n = 7u32; (f(&mut n) as i32) }
+            fn f(@t0: u32) -> u32 { add(1u32, 2u32) + t0 }
+            fn main() -> i32 { let mut n = 7u32; (f(@n) as i32) }
             ''', 10)
 
     def test_copy_expression_results_may_be_discarded(self):

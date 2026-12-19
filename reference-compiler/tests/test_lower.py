@@ -23,7 +23,7 @@ MANIFEST = '[package]\nname="t"\nkind="executable"\nentry="package::main"\nsourc
 CORE = f'[dependencies.core]\npath="{LIB / "core"}"\n'
 
 OPTION = "forall T. exposed enum Option { Some(T), None }\n"
-ITER = "use package::option::Option;\nforall Self -> Item.\ntrait Iterate { fn next(&mut it: Self) -> Option[Item]; }\n"
+ITER = "use package::option::Option;\nforall Self -> Item.\ntrait Iterate { fn next(@it: Self) -> Option[Item]; }\n"
 
 FSTRING_BRANCHES = """
 fn main() -> i32 {
@@ -38,19 +38,19 @@ fn main() -> i32 {
 
 PROGRAMS = {
     "operand_order": {"lib.kur": """
-fn bump(&mut x: u32) -> u32 { x = x + 1; x }
+fn bump(@x: u32) -> u32 { x = x + 1; x }
 fn combine(a: u32, b: u32) -> u32 { a * 10 + b }
 fn select(n: u32) -> fn(u32, u32) -> u32 {
     if n == 1 { combine } else { combine }
 }
 fn main() -> i32 {
     let mut n = 1u32;
-    let bumped = bump(&mut n);
+    let bumped = bump(@n);
     let after = n;
     let a = combine(10, if true { 3 } else { 4 });
     let f = select(1);
     let b = f(4, if true { 5 } else { 6 });
-    let c = combine(bump(&mut n), if true { n } else { 0 });
+    let c = combine(bump(@n), if true { n } else { 0 });
     ((after * 10 + bumped + a + b + c) as i32)
 }
 """},
@@ -185,19 +185,19 @@ fn main() -> i32 {
 """},
     "places": {"lib.kur": """
 exposed struct Cur { pos: u32, steps: u32 }
-fn advance(&mut c: Cur, by: u32) -> u32 {
+fn advance(@c: Cur, by: u32) -> u32 {
     let old = c.pos;
     c.pos = old + by;
     c.steps = c.steps + 1;
     old
 }
 impl Cur {
-    fn total(&mut self) -> u32 { self.pos + self.steps }
-    fn reset(&mut self, to: u32) -> () { self.pos = to; self.steps = 0; }
+    fn total(@self) -> u32 { self.pos + self.steps }
+    fn reset(@self, to: u32) -> () { self.pos = to; self.steps = 0; }
 }
 exposed enum Mode { Idle, Run(u32), Stop(u32, u32) }
-fn score(&mut m: Mode) -> u32 {
-    match &mut m {
+fn score(@m: Mode) -> u32 {
+    match @m {
         Mode::Idle => 0,
         Mode::Run(n) => n,
         Mode::Stop(a, b) => a + b,
@@ -208,16 +208,16 @@ fn main() -> i32 {
     let mut i = 0u32;
     let mut acc = 0u32;
     while i < 5 {
-        acc = acc + advance(&mut c, i);
+        acc = acc + advance(@c, i);
         i = i + 1;
     }
-    let t = &mut c.total();
-    &mut c.reset(3);
-    let u = &mut c.total();
+    let t = c.@total();
+    c.@reset(3);
+    let u = c.@total();
     let mut m = Mode::Run.(7);
-    let s1 = score(&mut m);
+    let s1 = score(@m);
     m = Mode::Stop.(2, 3);
-    let s2 = score(&mut m);
+    let s2 = score(@m);
     (((acc + t + u + s1 + s2) % 251) as i32)
 }
 """},
@@ -225,28 +225,28 @@ fn main() -> i32 {
 exposed struct Box! { v: u32, n: u32 }
 exposed struct Pool! { free: u32, used: u32 }
 impl Pool! {
-    fn take(&mut self) -> u32 {
+    fn take(@self) -> u32 {
         let { free, used } = self;
         self = Pool!.{ free: free - 1, used: used + 1 };
         free
     }
-    fn size(&mut self) -> u32 {
+    fn size(@self) -> u32 {
         let { free, used } = self;
         self = Pool!.{ free, used };
         free + used
     }
 }
-fn open(&mut b: Box!) -> u32 { let { v, n } = b; b = Box!.{ v: v + 1, n }; v + n }
+fn open(@b: Box!) -> u32 { let { v, n } = b; b = Box!.{ v: v + 1, n }; v + n }
 fn main() -> i32 {
     let mut p = Pool!.{ free: 10, used: 0 };
     let mut b = Box!.{ v: 4, n: 5 };
     let mut i = 0u32;
     let mut sum = 0u32;
     while i < 4 {
-        sum = sum + &mut p.take() + open(&mut b);
+        sum = sum + p.@take() + open(@b);
         i = i + 1;
     }
-    let size = &mut p.size();
+    let size = p.@size();
     let { free, used } = p;
     let { v, n } = b;
     (((sum + size + free + used + v + n) % 251) as i32)
@@ -257,7 +257,7 @@ use package::iter::Iterate;
 use package::option::Option;
 exposed struct Count { n: u32, end: u32 }
 instance Iterate[Count -> u32] {
-    fn next(&mut it: Count) -> Option[u32] {
+    fn next(@it: Count) -> Option[u32] {
         if it.n >= it.end { Option::None } else {
             let v = it.n;
             it = Count.{ n: v + 1, end: it.end };
@@ -268,9 +268,9 @@ instance Iterate[Count -> u32] {
 fn main() -> i32 {
     let mut it = Count.{ n: 0, end: 6 };
     let mut s = 0u32;
-    for x in &mut it { s = s + x * x; }
+    for x in @it { s = s + x * x; }
     let mut j = Count.{ n: 3, end: 5 };
-    for y in &mut j { s = s + y; }
+    for y in @j { s = s + y; }
     ((s % 251) as i32)
 }
 """},
@@ -304,10 +304,10 @@ fn main() -> i32 {
     "lend_order": {"lib.kur": """
 exposed struct Tag! { id: u32 }
 exposed struct Ctx! { tag: Tag!, count: u32, extra: u32 }
-fn bump(&mut t: Tag!) -> u32 { let { id } = t; t = Tag!.{ id: id + 1 }; id }
-fn run(&mut ctx: Ctx!) -> u32 {
+fn bump(@t: Tag!) -> u32 { let { id } = t; t = Tag!.{ id: id + 1 }; id }
+fn run(@ctx: Ctx!) -> u32 {
     let mut { tag, ..rest } = ctx;
-    let count = bump(&mut tag);
+    let count = bump(@tag);
     ctx = Ctx!.{ tag, count, ..rest };
     let { tag, count, extra } = ctx;
     ctx = Ctx!.{ tag, count: count + 1, extra };
@@ -315,8 +315,8 @@ fn run(&mut ctx: Ctx!) -> u32 {
 }
 fn main() -> i32 {
     let mut c = Ctx!.{ tag: Tag!.{ id: 7 }, count: 0, extra: 9 };
-    let a = run(&mut c);
-    let b = run(&mut c);
+    let a = run(@c);
+    let b = run(@c);
     let { tag, count, extra } = c;
     let { id } = tag;
     (((a + b + id * 10 + count * 100 + extra) % 251u32) as i32)
@@ -328,7 +328,7 @@ exposed struct Tok! { id: u32 }
 forall Env where Copy[Env].
 fn twice(f: closure[Env](u32) -> u32, x: u32) -> u32 { f(f(x)) }
 forall Env.
-fn with_cur(&mut c: Cur, f: closure[Env](&mut _: Cur) -> u32) -> u32 { f(&mut c) }
+fn with_cur(@c: Cur, f: closure[Env](@_: Cur) -> u32) -> u32 { f(@c) }
 forall Env.
 fn once(f: closure[Env](u32) -> u32, x: u32) -> u32 { f(x) }
 fn adder(base: u32) -> u32 {
@@ -338,7 +338,7 @@ fn main() -> i32 {
     let k = 10u32;
     let a = twice(|x| x * 2 + k, 3);
     let mut c = Cur.{ n: 7 };
-    let b = with_cur(&mut c, |&mut cur| -> u32 { cur.n = cur.n + 1; cur.n * 2 });
+    let b = with_cur(@c, |@cur| -> u32 { cur.n = cur.n + 1; cur.n * 2 });
     let t = Tok!.{ id: 4 };
     let d = once(|x: u32| -> u32 { let { id } = t; id + x }, 3);
     let { n } = c;
@@ -347,7 +347,7 @@ fn main() -> i32 {
 """},
     "fn_values": {"lib.kur": """
 exposed struct Cur { n: u32 }
-fn bump(&mut c: Cur, by: u32) -> u32 { let old = c.n; c.n = old + by; old }
+fn bump(@c: Cur, by: u32) -> u32 { let old = c.n; c.n = old + by; old }
 fn plain(x: u32) -> u32 { x * 3 }
 forall Env where Copy[Env]. fn run(f: closure[Env](Cur, u32) -> (Cur, u32), g: fn(u32) -> u32, c: Cur) -> u32 {
     let (c2, a) = f(c, 2);
@@ -355,7 +355,7 @@ forall Env where Copy[Env]. fn run(f: closure[Env](Cur, u32) -> (Cur, u32), g: f
     a + b + c3.n + g(4)
 }
 fn main() -> i32 {
-    (run(|c: Cur, by: u32| { let mut cur = c; let result = bump(&mut cur, by); (cur, result) },
+    (run(|c: Cur, by: u32| { let mut cur = c; let result = bump(@cur, by); (cur, result) },
          plain, Cur.{ n: 1 }) as i32)
 }
 """},
@@ -375,12 +375,12 @@ fn main() -> i32 {
     "function_entries": {"lib.kur": """
 exposed struct Cur { n: u32 }
 exposed struct Pair { a: u32, b: u32 }
-fn add(amount: u32, &mut c: Cur) -> u32 { c.n = c.n + amount; c.n }
-fn call_with(f: closure(u32, &mut _: Cur) -> u32, &mut c: Cur) -> u32 { f(2, &mut c) }
+fn add(amount: u32, @c: Cur) -> u32 { c.n = c.n + amount; c.n }
+fn call_with(f: closure(u32, @_: Cur) -> u32, @c: Cur) -> u32 { f(2, @c) }
 fn main() -> i32 {
     let mut c = Cur.{ n: 1 };
     let bias = 4u32;
-    let x = call_with(|amount: u32, &mut cur: Cur| -> u32 { add(amount + bias, &mut cur) }, &mut c);
+    let x = call_with(|amount: u32, @cur: Cur| -> u32 { add(amount + bias, @cur) }, @c);
     let p = Pair.{ a: 2, b: 3 };
     let mapped = foreach item of p { (item, bias) };
     let { a, b } = mapped;
@@ -407,7 +407,7 @@ fn main() -> i32 {
 """},
     "lent_closures": {"lib.kur": """
 exposed struct Tok! { n: u32 }
-fn each(n: u32, &mut f: closure(u32) -> ()) {
+fn each(n: u32, @f: closure(u32) -> ()) {
     let mut i = 0u32;
     while i < n { f(i); i = i + 1; }
 }
@@ -417,17 +417,17 @@ fn total(n: u32, &f: closure(u32) -> u32) -> u32 {
     while i < n { sum = sum + f(i); i = i + 1; }
     sum
 }
-fn bump(&mut t: Tok!) { each(2, &mut |i| { t.n = t.n + i + 1; }); }
+fn bump(@t: Tok!) { each(2, @|i| { t.n = t.n + i + 1; }); }
 fn peek(&t: Tok!) -> u32 { total(3, &|i| t.n * i) }
 fn main() -> i32 {
     let mut seen = 0u32;
     let mut t = Tok!.{ n: 1 };
     let step = 3u32;
-    each(4, &mut |i| {
+    each(4, @|i| {
         seen = seen + i;
-        each(2, &mut |j| { t.n = t.n + step * j; });
+        each(2, @|j| { t.n = t.n + step * j; });
     });
-    bump(&mut t);
+    bump(@t);
     let shown = peek(&t);
     let { n } = t;
     ((seen + n + shown) as i32)
@@ -435,23 +435,23 @@ fn main() -> i32 {
 """},
     "lent_closures_on": {"lib.kur": """
 exposed struct Tok! { n: u32 }
-fn each(n: u32, &mut f: closure(u32) -> ()) { let mut i = 0u32; while i < n { f(i); i = i + 1; } }
+fn each(n: u32, @f: closure(u32) -> ()) { let mut i = 0u32; while i < n { f(i); i = i + 1; } }
 fn look(&f: closure(u32) -> u32) -> u32 { f(1) + f(2) }
-fn forward(n: u32, &mut f: closure(u32) -> ()) { each(n, &mut f); }
+fn forward(n: u32, @f: closure(u32) -> ()) { each(n, @f); }
 fn twice_look(&f: closure(u32) -> u32) -> u32 { look(&f) + look(&f) }
-fn nested(n: u32, &mut f: closure(u32) -> ()) { each(n, &mut |i| { f(i); f(i + 100); }); }
+fn nested(n: u32, @f: closure(u32) -> ()) { each(n, @|i| { f(i); f(i + 100); }); }
 fn deeper(&f: closure(u32) -> u32) -> u32 { look(&|i| look(&|j| f(i + j))) }
 fn main() -> i32 {
     let mut s = 0u32;
     let k = 3u32;
     let mut t = Tok!.{ n: 1 };
-    forward(3, &mut |i| { s = s + i * k; });
-    nested(2, &mut |i| { t.n = t.n + i; });
+    forward(3, @|i| { s = s + i * k; });
+    nested(2, @|i| { t.n = t.n + i; });
     let a = twice_look(&|i| i * k);
     let b = look(&|i| i + 1);
     let c = deeper(&|i| i * 10);
     let mut z = 0u32;
-    each(4, &mut |i| { z = z + 1; });
+    each(4, @|i| { z = z + 1; });
     let { n } = t;
     (((s + n + a + b + c + z) % 251) as i32)
 }
@@ -462,16 +462,16 @@ fn mint(n: u32) -> exists 'r. Tag!['r] {
     let exists 'a. w: core::cap::Brand['a] = core::cap::fresh();
     pack 'a. Tag!.{ marker: w, n }
 }
-forall 'k. fn apply(&mut t: Tag!['k], &mut f: closure(&mut _: u32) -> u32) -> u32 { f(&mut t.n) }
+forall 'k. fn apply(@t: Tag!['k], @f: closure(@_: u32) -> u32) -> u32 { f(@t.n) }
 forall 'k. fn peek(&t: Tag!['k], &f: closure(u32) -> u32) -> u32 { f(t.n) }
-fn take(&mut x: u32, n: u32) -> u32 { x = x + n; x }
+fn take(@x: u32, n: u32) -> u32 { x = x + n; x }
 fn run(p: exists 'r. Tag!['r], n: u32) -> u32 {
     let mut exists 'x. t = p;
-    let a = apply(&mut t, &mut |&mut x| take(&mut x, n));
+    let a = apply(@t, @|@x| take(@x, n));
     let k = 2u32;
-    let b = apply(&mut t, &mut |&mut x| take(&mut x, k + n));
+    let b = apply(@t, @|@x| take(@x, k + n));
     let mut seen = 0u32;
-    let c = apply(&mut t, &mut |&mut x| { seen = x; take(&mut x, n) });
+    let c = apply(@t, @|@x| { seen = x; take(@x, n) });
     let d = peek(&t, &|x| x * k);
     let { marker, n: last } = t;
     a + b + c + d + seen + last
@@ -481,7 +481,7 @@ fn main() -> i32 { ((run(mint(10), 5) % 251) as i32) }
     "direct_try": {"lib.kur": """
 use core::option::{Option, Result};
 exposed struct Cur { n: u32 }
-fn get(o: Option[(u32, bool)], &mut c: Cur) -> Option[u32] {
+fn get(o: Option[(u32, bool)], @c: Cur) -> Option[u32] {
     c.n = c.n + 1;
     let (n, b) = o?;
     c.n = c.n + 10;
@@ -494,8 +494,8 @@ fn score(r: Result[bool, u32]) -> u32 {
 }
 fn main() -> i32 {
     let mut c = Cur.{ n: 0 };
-    let a = code(get(Option::Some.((3, true)), &mut c));
-    let b = code(get(Option::None, &mut c));
+    let a = code(get(Option::Some.((3, true)), @c));
+    let b = code(get(Option::None, @c));
     ((a + b + c.n + score(transform(Result::Ok.(0))) + score(transform(Result::Err.(7)))) as i32)
 }
 """},
@@ -616,21 +616,21 @@ fn main() -> i32 { (folded(2u32) + folded(3u32) + kept(2u32)) as i32 }
             self.assertIn("4kept", symbols)
 
     def test_a_call_lends_any_number_of_disjoint_parts(self):
-        """Three fields of one struct, and two fields of one enum payload, each lent `&mut` to one call:
+        """Three fields of one struct, and two fields of one enum payload, each lent `@` to one call:
         the C writes through every pointer it was given."""
         with tempfile.TemporaryDirectory(prefix="kursal-parts-") as base:
             directory = Path(base)
             write(directory, {"lib.kur": """
 struct T3 { a: u32, b: u32, c: u32 }
 enum E { A(u32, u32), B(u32) }
-fn bump(&mut a: u32, &mut b: u32, &mut c: u32) { a = a + 1u32; b = b + 2u32; c = c + 3u32; }
-fn swap(&mut x: u32, &mut y: u32) { let t = x; x = y; y = t; }
+fn bump(@a: u32, @b: u32, @c: u32) { a = a + 1u32; b = b + 2u32; c = c + 3u32; }
+fn swap(@x: u32, @y: u32) { let t = x; x = y; y = t; }
 fn main() -> i32 {
     let mut t = T3.{ a: 1u32, b: 2u32, c: 3u32 };
-    bump(&mut t.a, &mut t.b, &mut t.c);
+    bump(@t.a, @t.b, @t.c);
     let mut e = E::A.(10u32, 20u32);
-    match &mut e {
-        A(x, y) => swap(&mut x, &mut y),
+    match @e {
+        A(x, y) => swap(@x, @y),
         B(n) => (),
     };
     let first = match e {
@@ -654,7 +654,7 @@ fn main() -> i32 {
             directory = Path(base)
             write(directory, {"lib.kur": """
 struct Point { value: u32 }
-fn bump(&mut x: u32) { x = x + 1u32; }
+fn bump(@x: u32) { x = x + 1u32; }
 fn sum(limit: u32, base: u32) -> u32 {
     let step = base + 1u32;
     let mut i = 0u32;
@@ -681,7 +681,7 @@ fn many_blocks(flag: bool) -> u32 {
 fn main() -> i32 {
     let mut point = Point.{ value: sum(3u32, 4u32) };
     point.value = point.value + 1u32;
-    bump(&mut point.value);
+    bump(@point.value);
     (point.value + earlier(true) + many_blocks(true)) as i32
 }
 """})
@@ -737,15 +737,15 @@ fn whole(e: E) -> u32 {
         E::Unit => 0,
     }
 }
-fn change(&mut e: E) -> u32 {
-    match &mut e {
+fn change(@e: E) -> u32 {
+    match @e {
         E::Pair(pair) => { let (a, b) = pair; pair = (a + 1, b + 2); a + b },
         E::Single(x) => { x = x + 3; x },
         E::Unit => 0,
     }
 }
-fn split(&mut e: E) -> u32 {
-    match &mut e { E::Pair(a, _) => { a = a + 4; a }, E::Single(_) => 0, E::Unit => 0 }
+fn split(@e: E) -> u32 {
+    match @e { E::Pair(a, _) => { a = a + 4; a }, E::Single(_) => 0, E::Unit => 0 }
 }
 fn first(e: E) -> u32 {
     match e { E::Pair(a, _) => a, E::Single(_) => 0, E::Unit => 0 }
@@ -753,13 +753,13 @@ fn first(e: E) -> u32 {
 fn main() -> i32 {
     let mut e = E::Pair.(2, 3);
     let a = whole(e);
-    let b = change(&mut e);
-    let c = split(&mut e);
+    let b = change(@e);
+    let c = split(@e);
     let d = whole(e);
     let f = first(e);
     let mut single = E::Single.(1);
     let mut unit = E::Unit;
-    ((a + b + c + d + f + change(&mut single) + change(&mut unit) + whole(unit)) as i32)
+    ((a + b + c + d + f + change(@single) + change(@unit) + whole(unit)) as i32)
 }
 """
         with tempfile.TemporaryDirectory(prefix="kursal-match-payload-") as base:
@@ -775,13 +775,13 @@ fn main() -> i32 {
     def test_named_lending_function_values_preserve_pointer_calls(self):
         source = """
 exposed struct Cur { n: u32 }
-fn bump(&mut c: Cur, by: u32) -> u32 { let old = c.n; c.n = old + by; old }
-fn invoke(f: fn(&mut _: Cur, u32) -> u32, &mut c: Cur) -> u32 { f(&mut c, 2) }
+fn bump(@c: Cur, by: u32) -> u32 { let old = c.n; c.n = old + by; old }
+fn invoke(f: fn(@_: Cur, u32) -> u32, @c: Cur) -> u32 { f(@c, 2) }
 fn main() -> i32 {
     let mut c = Cur.{ n: 1 };
-    let f: fn(&mut _: Cur, u32) -> u32 = bump;
-    let a = invoke(f, &mut c);
-    let b = f(&mut c, 3);
+    let f: fn(@_: Cur, u32) -> u32 = bump;
+    let a = invoke(f, @c);
+    let b = f(@c, 3);
     ((a + b + c.n) as i32)
 }
 """

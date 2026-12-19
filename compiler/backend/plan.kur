@@ -70,12 +70,12 @@ fn is_place(&cx: Domain!['k], arg: Str['k]) -> bool {
 
 // Adds what `instr` reads to `used`.
 forall 'k.
-fn add_reads(&mut cx: Domain!['k], used: ArenaSet[Str['k], 'k], instr: Instr['k]) {
+fn add_reads(@cx: Domain!['k], used: ArenaSet[Str['k], 'k], instr: Instr['k]) {
     let mut i = 0usize;
     while i < instr.args.len(&cx) {
         match value_read(&cx, instr.args.at(&cx, i)) {
             Some(v) => {
-                let added = used.insert(&mut cx, v);
+                let added = used.insert(@cx, v);
             },
             None => (),
         };
@@ -86,19 +86,19 @@ fn add_reads(&mut cx: Domain!['k], used: ArenaSet[Str['k], 'k], instr: Instr['k]
 // Each edge of a terminator, with the number of target parameters before its arguments: a switch
 // on a value passes the variant's payload first.
 forall 'k.
-fn term_edges(&mut cx: Domain!['k], term: Terminator['k]) -> ArenaVec[(Edge['k], usize), 'k] {
-    let out: ArenaVec[(Edge['k], usize), 'k] = ArenaVec::new(&mut cx);
+fn term_edges(@cx: Domain!['k], term: Terminator['k]) -> ArenaVec[(Edge['k], usize), 'k] {
+    let out: ArenaVec[(Edge['k], usize), 'k] = ArenaVec::new(@cx);
     match term {
-        Jmp(edge, _pos) => out.push(&mut cx, (edge, 0usize)),
+        Jmp(edge, _pos) => out.push(@cx, (edge, 0usize)),
         Jnz(_cond, then, other, _pos) => {
-            out.push(&mut cx, (then, 0usize));
-            out.push(&mut cx, (other, 0usize));
+            out.push(@cx, (then, 0usize));
+            out.push(@cx, (other, 0usize));
         },
         Switch(scrutinee, _ty, arms, _pos) => {
             let skip = if scrutinee.starts_with(&cx, Str::from_static(&cx, "&")) { 0usize } else { 1usize };
             let mut a = 0usize;
             while a < arms.len(&cx) {
-                out.push(&mut cx, (arms.at(&cx, a).edge, skip));
+                out.push(@cx, (arms.at(&cx, a).edge, skip));
                 a = a + 1usize;
             }
         },
@@ -111,21 +111,21 @@ fn term_edges(&mut cx: Domain!['k], term: Terminator['k]) -> ArenaVec[(Edge['k],
 // parameters alone (`brings_back` in plan.py): `incoming` holds each parameter's range of `args`, an
 // argument that is no parameter is `unknown`, and `fixed` the parameters no edge passes a value to.
 forall 'k.
-fn brings_back(&mut cx: Domain!['k], head: usize, arg: usize, incoming: ArenaVec[(usize, usize), 'k], args: ArenaVec[usize, 'k],
+fn brings_back(@cx: Domain!['k], head: usize, arg: usize, incoming: ArenaVec[(usize, usize), 'k], args: ArenaVec[usize, 'k],
     fixed: ArenaSet[usize, 'k], unknown: usize) -> bool {
     let mut todo = OwnedVec!::new[usize]();
-    &mut todo.push(arg);
-    let mut seen = OwnedMap!::new[usize, bool](seed(&mut cx));
+    todo.@push(arg);
+    let mut seen = OwnedMap!::new[usize, bool](seed(@cx));
     let mut only = true;
     while true {
-        let key = match &mut todo.pop() {
+        let key = match todo.@pop() {
             Some(key) => key,
             None => break,
         };
         if key == head {
             continue;
         }
-        match &mut seen.insert(&cx, key, true) {
+        match seen.@insert(&cx, key, true) {
             Some(old) => continue,
             None => (),
         };
@@ -136,7 +136,7 @@ fn brings_back(&mut cx: Domain!['k], head: usize, arg: usize, incoming: ArenaVec
         let (start, end) = incoming.at(&cx, key);
         let mut a = start;
         while a < end {
-            &mut todo.push(args.at(&cx, a));
+            todo.@push(args.at(&cx, a));
             a = a + 1usize;
         }
     }
@@ -178,11 +178,11 @@ enum LiveSource {
 }
 
 forall 'k.
-fn live_sources(&mut cx: Domain!['k], block: Block['k]) -> ArenaMap[Str['k], LiveSource, 'k] {
-    let sources: ArenaMap[Str['k], LiveSource, 'k] = ArenaMap::new(&mut cx);
+fn live_sources(@cx: Domain!['k], block: Block['k]) -> ArenaMap[Str['k], LiveSource, 'k] {
+    let sources: ArenaMap[Str['k], LiveSource, 'k] = ArenaMap::new(@cx);
     let mut p = 0usize;
     while p < block.params.len(&cx) {
-        sources.insert(&mut cx, block.params.at(&cx, p).name, LiveSource::ParameterAt.(p));
+        sources.insert(@cx, block.params.at(&cx, p).name, LiveSource::ParameterAt.(p));
         p = p + 1usize;
     }
     let mut i = 0usize;
@@ -191,7 +191,7 @@ fn live_sources(&mut cx: Domain!['k], block: Block['k]) -> ArenaMap[Str['k], Liv
         if is_pure(&cx, instr.op) {
             let mut l = 0usize;
             while l < instr.lhs.len(&cx) {
-                sources.insert(&mut cx, instr.lhs.at(&cx, l), LiveSource::PureAt.(i));
+                sources.insert(@cx, instr.lhs.at(&cx, l), LiveSource::PureAt.(i));
                 l = l + 1usize;
             }
         }
@@ -257,29 +257,29 @@ impl Plan['k] {
     // labels of its components in a place path, and in `shapes` its type with brands erased;
     // `adapters`: the lend adapters the function calls; `renames`: the (block, index) of each `pack`
     // and `open` of a value whose C type is its result's.
-    fn new(&mut cx: Domain!['k], fun: Fun['k], components: ArenaMap[(Str['k], usize), ArenaVec[Str['k], 'k], 'k],
+    fn new(@cx: Domain!['k], fun: Fun['k], components: ArenaMap[(Str['k], usize), ArenaVec[Str['k], 'k], 'k],
         adapters: ArenaMap[Str['k], Adapter['k], 'k], shapes: ArenaMap[(Str['k], usize), Type['k], 'k],
         renames: ArenaSet[(Str['k], usize), 'k]) -> Plan['k] {
-        let blocks: ArenaMap[Str['k], Block['k], 'k] = ArenaMap::new(&mut cx);
+        let blocks: ArenaMap[Str['k], Block['k], 'k] = ArenaMap::new(@cx);
         let mut b = 0usize;
         while b < fun.blocks.len(&cx) {
-            let unit = blocks.insert(&mut cx, fun.blocks.at(&cx, b).label, fun.blocks.at(&cx, b));
+            let unit = blocks.insert(@cx, fun.blocks.at(&cx, b).label, fun.blocks.at(&cx, b));
             b = b + 1usize;
         }
-        let plan = Plan.{ fun, blocks, forwarded: ArenaSet::new(&mut cx), copied: ArenaMap::new(&mut cx), renames, return_index: ArenaMap::new(&mut cx), emitted: ArenaVec::new(&mut cx),
-            outgoing: ArenaMap::new(&mut cx), param_origins: ArenaMap::new(&mut cx), shared_params: ArenaSet::new(&mut cx),
-            live: ArenaSet::new(&mut cx), read_scratch: ArenaSet::new(&mut cx),
-            variables: ArenaSet::new(&mut cx), resident: ArenaMap::new(&mut cx), in_place: ArenaMap::new(&mut cx),
-            unwritten: ArenaSet::new(&mut cx), fused: ArenaSet::new(&mut cx), shared: ArenaMap::new(&mut cx), arrived: ArenaMap::new(&mut cx),
-            moved: ArenaSet::new(&mut cx), homed: ArenaMap::new(&mut cx), made_home: ArenaSet::new(&mut cx) };
-        plan.forwarded_places(&mut cx);
-        plan.copy_sources(&mut cx);
+        let plan = Plan.{ fun, blocks, forwarded: ArenaSet::new(@cx), copied: ArenaMap::new(@cx), renames, return_index: ArenaMap::new(@cx), emitted: ArenaVec::new(@cx),
+            outgoing: ArenaMap::new(@cx), param_origins: ArenaMap::new(@cx), shared_params: ArenaSet::new(@cx),
+            live: ArenaSet::new(@cx), read_scratch: ArenaSet::new(@cx),
+            variables: ArenaSet::new(@cx), resident: ArenaMap::new(@cx), in_place: ArenaMap::new(@cx),
+            unwritten: ArenaSet::new(@cx), fused: ArenaSet::new(@cx), shared: ArenaMap::new(@cx), arrived: ArenaMap::new(@cx),
+            moved: ArenaSet::new(@cx), homed: ArenaMap::new(@cx), made_home: ArenaSet::new(@cx) };
+        plan.forwarded_places(@cx);
+        plan.copy_sources(@cx);
         let mut r = 1usize;
         while r < fun.blocks.len(&cx) {
             let label = fun.blocks.at(&cx, r).label;
-            match plan.returned(&mut cx, label, ArenaSet::new(&mut cx)) {
+            match plan.returned(@cx, label, ArenaSet::new(@cx)) {
                 Some(index) => {
-                    let unit = plan.return_index.insert(&mut cx, label, index);
+                    let unit = plan.return_index.insert(@cx, label, index);
                 },
                 None => (),
             };
@@ -289,23 +289,23 @@ impl Plan['k] {
         while e < fun.blocks.len(&cx) {
             let block = fun.blocks.at(&cx, e);
             if !plan.return_index.contains(&cx, block.label) {
-                plan.emitted.push(&mut cx, block);
+                plan.emitted.push(@cx, block);
             }
             e = e + 1usize;
         }
-        let preds = plan.predecessors(&mut cx);
-        plan.liveness(&mut cx, preds);
-        plan.forwarded_params(&mut cx, preds);
-        let scratch = Scratch.{ alias: ArenaMap::new(&mut cx), stored: ArenaMap::new(&mut cx), held: ArenaMap::new(&mut cx), candidates: ArenaMap::new(&mut cx),
-            lent: ArenaMap::new(&mut cx), last: ArenaMap::new(&mut cx), reads: ArenaMap::new(&mut cx), valid: ArenaSet::new(&mut cx) };
+        let preds = plan.predecessors(@cx);
+        plan.liveness(@cx, preds);
+        plan.forwarded_params(@cx, preds);
+        let scratch = Scratch.{ alias: ArenaMap::new(@cx), stored: ArenaMap::new(@cx), held: ArenaMap::new(@cx), candidates: ArenaMap::new(@cx),
+            lent: ArenaMap::new(@cx), last: ArenaMap::new(@cx), reads: ArenaMap::new(@cx), valid: ArenaSet::new(@cx) };
         let mut s = 0usize;
         while s < plan.emitted.len(&cx) {
-            plan.residences(&mut cx, plan.emitted.at(&cx, s), components, adapters, shapes, scratch);
+            plan.residences(@cx, plan.emitted.at(&cx, s), components, adapters, shapes, scratch);
             s = s + 1usize;
         }
-        plan.share(&mut cx, preds);
-        plan.home_params(&mut cx, preds, components);
-        plan.c_variables(&mut cx);
+        plan.share(@cx, preds);
+        plan.home_params(@cx, preds, components);
+        plan.c_variables(@cx);
         plan
     }
 
@@ -316,9 +316,9 @@ impl Plan['k] {
     // ---------------------------------------------------------------- forwarding --
 
     // The local places a store and a load alone name, the load later in the store's block.
-    fn forwarded_places(self, &mut cx: Domain!['k]) {
+    fn forwarded_places(self, @cx: Domain!['k]) {
         // place root -> each (block, instruction index, opcode or "" for a switch, path) naming it
-        let named: ArenaMap[Str['k], ArenaVec[(usize, usize, Str['k], Str['k]), 'k], 'k] = ArenaMap::new(&mut cx);
+        let named: ArenaMap[Str['k], ArenaVec[(usize, usize, Str['k], Str['k]), 'k], 'k] = ArenaMap::new(@cx);
         let mut b = 0usize;
         while b < self.fun.blocks.len(&cx) {
             let block = self.fun.blocks.at(&cx, b);
@@ -329,7 +329,7 @@ impl Plan['k] {
                 while a < instr.args.len(&cx) {
                     let arg = instr.args.at(&cx, a);
                     if is_place(&cx, arg) {
-                        name_place(&mut cx, named, (b, i, instr.op, arg));
+                        name_place(@cx, named, (b, i, instr.op, arg));
                     }
                     a = a + 1usize;
                 }
@@ -338,7 +338,7 @@ impl Plan['k] {
             match block.term {
                 Switch(scrutinee, _ty, _arms, _pos) => {
                     if scrutinee.starts_with(&cx, Str::from_static(&cx, "&")) {
-                        name_place(&mut cx, named, (b, block.instrs.len(&cx), Str::from_static(&cx, ""), scrutinee));
+                        name_place(@cx, named, (b, block.instrs.len(&cx), Str::from_static(&cx, ""), scrutinee));
                     }
                 },
                 _ => (),
@@ -354,7 +354,7 @@ impl Plan['k] {
                         let (b1, i1, op1, path1) = uses.at(&cx, 0usize);
                         let (b2, i2, op2, path2) = uses.at(&cx, 1usize);
                         if op1.is(&cx, "store") && op2.is(&cx, "load") && path1.eq(&cx, name) && path2.eq(&cx, name) && b1 == b2 && i1 < i2 {
-                            let added = self.forwarded.insert(&mut cx, name);
+                            let added = self.forwarded.insert(@cx, name);
                         }
                     }
                 },
@@ -375,12 +375,12 @@ impl Plan['k] {
 
     // The value whose C variable each copy, and each load of a forwarded place, reads: its source's,
     // or the stored value's, followed through copies and forwarded loads.
-    fn copy_sources(self, &mut cx: Domain!['k]) {
-        let stored: ArenaMap[Str['k], Str['k], 'k] = ArenaMap::new(&mut cx);
+    fn copy_sources(self, @cx: Domain!['k]) {
+        let stored: ArenaMap[Str['k], Str['k], 'k] = ArenaMap::new(@cx);
         let mut b = 0usize;
         while b < self.fun.blocks.len(&cx) {
             let block = self.fun.blocks.at(&cx, b);
-            stored.clear(&mut cx);
+            stored.clear(@cx);
             let mut i = 0usize;
             while i < block.instrs.len(&cx) {
                 let instr = block.instrs.at(&cx, i);
@@ -388,7 +388,7 @@ impl Plan['k] {
                 let source = if self.is_copy(&cx, block.label, i, instr) && first.starts_with(&cx, Str::from_static(&cx, "%")) {
                     Option::Some.(first)
                 } else if instr.op.is(&cx, "store") && self.forwarded.contains(&cx, first) {
-                    let unit = stored.insert(&mut cx, first, instr.args.at(&cx, 1usize));
+                    let unit = stored.insert(@cx, first, instr.args.at(&cx, 1usize));
                     Option::None
                 } else if self.is_forwarded_load(&cx, instr) {
                     Option::Some.(stored.at(&cx, first))
@@ -398,7 +398,7 @@ impl Plan['k] {
                 match source {
                     Some(from) => {
                         let found = self.copied.get_or(&cx, (block.label, from), from);
-                        let unit = self.copied.insert(&mut cx, (block.label, instr.lhs.at(&cx, 0usize)), found);
+                        let unit = self.copied.insert(@cx, (block.label, instr.lhs.at(&cx, 0usize)), found);
                     },
                     None => (),
                 };
@@ -410,25 +410,25 @@ impl Plan['k] {
 
     // ------------------------------------------------------------------ liveness --
 
-    fn liveness(self, &mut cx: Domain!['k], preds: ArenaMap[Str['k], ArenaVec[(Block['k], Edge['k], usize), 'k], 'k]) {
-        let scanned: ArenaSet[Str['k], 'k] = ArenaSet::new(&mut cx);
-        let pending: ArenaVec[(Str['k], Str['k]), 'k] = ArenaVec::new(&mut cx);
+    fn liveness(self, @cx: Domain!['k], preds: ArenaMap[Str['k], ArenaVec[(Block['k], Edge['k], usize), 'k], 'k]) {
+        let scanned: ArenaSet[Str['k], 'k] = ArenaSet::new(@cx);
+        let pending: ArenaVec[(Str['k], Str['k]), 'k] = ArenaVec::new(@cx);
         let mut b = self.emitted.len(&cx);
         while b > 0usize {
             b = b - 1usize;
             let block = self.emitted.at(&cx, b);
-            let used = self.block_reads(&mut cx, block);
+            let used = self.block_reads(@cx, block);
             let mut u = 0usize;
             while u < used.positions(&cx) {
                 match used.key_at(&cx, u) {
                     Some(name) => {
-                        let added = self.live.insert(&mut cx, (block.label, name));
+                        let added = self.live.insert(@cx, (block.label, name));
                     },
                     None => (),
                 };
                 u = u + 1usize;
             }
-            scanned.insert(&mut cx, block.label);
+            scanned.insert(@cx, block.label);
             // Predecessors yet to be scanned will read these live parameters on their own.
             match preds.get(&cx, block.label) {
                 Some(edges) => {
@@ -439,7 +439,7 @@ impl Plan['k] {
                             let mut a = 0usize;
                             while a < edge.args.len(&cx) {
                                 if used.contains(&cx, block.params.at(&cx, skip + a).name) {
-                                    pending.push(&mut cx, (source.label, edge.args.at(&cx, a)));
+                                    pending.push(@cx, (source.label, edge.args.at(&cx, a)));
                                 }
                                 a = a + 1usize;
                             }
@@ -451,17 +451,17 @@ impl Plan['k] {
             };
         }
         // Index definitions in blocks reached by a late read, once per block.
-        let sources: ArenaMap[Str['k], ArenaMap[Str['k], LiveSource, 'k], 'k] = ArenaMap::new(&mut cx);
+        let sources: ArenaMap[Str['k], ArenaMap[Str['k], LiveSource, 'k], 'k] = ArenaMap::new(@cx);
         let mut q = 0usize;
         while q < pending.len(&cx) {
             let (label, name) = pending.at(&cx, q);
-            if self.live.insert(&mut cx, (label, name)) {
+            if self.live.insert(@cx, (label, name)) {
                 let block = self.blocks.at(&cx, label);
                 let definitions = match sources.get(&cx, label) {
                     Some(found) => found,
                     None => {
-                        let found = live_sources(&mut cx, block);
-                        sources.insert(&mut cx, label, found);
+                        let found = live_sources(@cx, block);
+                        sources.insert(@cx, label, found);
                         found
                     },
                 };
@@ -473,7 +473,7 @@ impl Plan['k] {
                                 while e < edges.len(&cx) {
                                     let (source, edge, skip) = edges.at(&cx, e);
                                     if position >= skip {
-                                        pending.push(&mut cx, (source.label, edge.args.at(&cx, position - skip)));
+                                        pending.push(@cx, (source.label, edge.args.at(&cx, position - skip)));
                                     }
                                     e = e + 1usize;
                                 }
@@ -485,7 +485,7 @@ impl Plan['k] {
                             let mut a = 0usize;
                             while a < args.len(&cx) {
                                 match value_read(&cx, args.at(&cx, a)) {
-                                    Some(read) => pending.push(&mut cx, (label, read)),
+                                    Some(read) => pending.push(@cx, (label, read)),
                                     None => (),
                                 };
                                 a = a + 1usize;
@@ -500,19 +500,19 @@ impl Plan['k] {
     }
 
     // The names of `block` the C reads, given which parameters of other blocks are live.
-    fn block_reads(self, &mut cx: Domain!['k], block: Block['k]) -> ArenaSet[Str['k], 'k] {
+    fn block_reads(self, @cx: Domain!['k], block: Block['k]) -> ArenaSet[Str['k], 'k] {
         let used = self.read_scratch;
-        used.clear(&mut cx);
+        used.clear(@cx);
         match block.term {
             Ret(value, _pos) => {
-                let added = used.insert(&mut cx, value);
+                let added = used.insert(@cx, value);
             },
             Jnz(cond, _then, _other, _pos) => {
-                let added = used.insert(&mut cx, cond);
+                let added = used.insert(@cx, cond);
             },
             Switch(scrutinee, _ty, _arms, _pos) => {
                 if !scrutinee.starts_with(&cx, Str::from_static(&cx, "&")) {
-                    let added = used.insert(&mut cx, scrutinee);
+                    let added = used.insert(@cx, scrutinee);
                 }
             },
             _ => (),
@@ -526,14 +526,14 @@ impl Plan['k] {
                 Some(index) => {
                     // The payload, when it is the value returned, is the scrutinee's, which the switch reads.
                     if index >= skip {
-                        let added = used.insert(&mut cx, edge.args.at(&cx, index - skip));
+                        let added = used.insert(@cx, edge.args.at(&cx, index - skip));
                     }
                 },
                 None => {
                     let mut a = 0usize;
                     while a < edge.args.len(&cx) && skip + a < target.params.len(&cx) {
                         if self.live.contains(&cx, (target.label, target.params.at(&cx, skip + a).name)) {
-                            let added = used.insert(&mut cx, edge.args.at(&cx, a));
+                            let added = used.insert(@cx, edge.args.at(&cx, a));
                         }
                         a = a + 1usize;
                     }
@@ -554,14 +554,14 @@ impl Plan['k] {
                 l = l + 1usize;
             }
             if any_used || !is_pure(&cx, instr.op) {
-                add_reads(&mut cx, used, instr);
+                add_reads(@cx, used, instr);
             }
         }
         used
     }
 
     // The values that need a C variable: live parameters, and the results the C assigns.
-    fn c_variables(self, &mut cx: Domain!['k]) {
+    fn c_variables(self, @cx: Domain!['k]) {
         let mut b = 0usize;
         while b < self.emitted.len(&cx) {
             let block = self.emitted.at(&cx, b);
@@ -569,7 +569,7 @@ impl Plan['k] {
             while p < block.params.len(&cx) {
                 let key = (block.label, block.params.at(&cx, p).name);
                 if self.live.contains(&cx, key) && !self.arrived.contains(&cx, key) && !self.param_origins.contains(&cx, key) {
-                    let added = self.variables.insert(&mut cx, key);
+                    let added = self.variables.insert(@cx, key);
                 }
                 p = p + 1usize;
             }
@@ -582,7 +582,7 @@ impl Plan['k] {
                     while l < instr.lhs.len(&cx) {
                         let key = (block.label, instr.lhs.at(&cx, l));
                         if !self.resident.contains(&cx, key) && !self.shared.contains(&cx, key) && (self.live.contains(&cx, key) || !is_pure(&cx, instr.op) && !is_unassigned(&cx, instr.op)) {
-                            let added = self.variables.insert(&mut cx, key);
+                            let added = self.variables.insert(@cx, key);
                         }
                         l = l + 1usize;
                     }
@@ -597,10 +597,10 @@ impl Plan['k] {
 
     // Values that move along one edge share the C variable they move into; `Plan.share` in plan.py
     // states the rules.
-    fn share(self, &mut cx: Domain!['k], preds: ArenaMap[Str['k], ArenaVec[(Block['k], Edge['k], usize), 'k], 'k]) {
+    fn share(self, @cx: Domain!['k], preds: ArenaMap[Str['k], ArenaVec[(Block['k], Edge['k], usize), 'k], 'k]) {
         let mut a = 0usize;
         while a < self.emitted.len(&cx) {
-            self.arrive(&mut cx, self.emitted.at(&cx, a), preds);
+            self.arrive(@cx, self.emitted.at(&cx, a), preds);
             a = a + 1usize;
         }
         let mut k = 0usize;
@@ -616,18 +616,18 @@ impl Plan['k] {
                 q = q + 1usize;
             }
             if moving {
-                self.share_block(&mut cx, block);
+                self.share_block(@cx, block);
             }
             k = k + 1usize;
         }
     }
 
     // The payloads that arrive where the scrutinee of a switch ending `block` lies (`arrived`).
-    fn arrive(self, &mut cx: Domain!['k], block: Block['k], preds: ArenaMap[Str['k], ArenaVec[(Block['k], Edge['k], usize), 'k], 'k]) {
+    fn arrive(self, @cx: Domain!['k], block: Block['k], preds: ArenaMap[Str['k], ArenaVec[(Block['k], Edge['k], usize), 'k], 'k]) {
         let label = block.label;
         match block.term {
             Switch(scrutinee, _ty, arms, _pos) => {
-                let unshared = match self.variable(&mut cx, label, scrutinee) {
+                let unshared = match self.variable(@cx, label, scrutinee) {
                     Some(key) => !self.shared_params.contains(&cx, key),
                     None => false,
                 };
@@ -638,8 +638,8 @@ impl Plan['k] {
                         let target = self.blocks.at(&cx, arm.edge.target);
                         if !self.return_index.contains(&cx, target.label) && !target.label.eq(&cx, label)
                             && preds.at(&cx, target.label).len(&cx) == 1usize && !target.params.is_empty(&cx) {
-                            self.arrived.insert(&mut cx, (target.label, target.params.at(&cx, 0usize).name), (label, scrutinee, arm.variant));
-                            self.moved.insert(&mut cx, (target.label, target.params.at(&cx, 0usize).name));
+                            self.arrived.insert(@cx, (target.label, target.params.at(&cx, 0usize).name), (label, scrutinee, arm.variant));
+                            self.moved.insert(@cx, (target.label, target.params.at(&cx, 0usize).name));
                         }
                         r = r + 1usize;
                     }
@@ -650,18 +650,18 @@ impl Plan['k] {
     }
 
     // `share` in one block that passes something along an edge.
-    fn share_block(self, &mut cx: Domain!['k], block: Block['k]) {
+    fn share_block(self, @cx: Domain!['k], block: Block['k]) {
         let label = block.label;
         // The variable the block's payload is read in (`arrived`), which no value of the block is made in.
         let arrival = if block.params.is_empty(&cx) {
             Option::None
         } else if self.arrived.contains(&cx, (label, block.params.at(&cx, 0usize).name)) {
-            self.variable(&mut cx, label, block.params.at(&cx, 0usize).name)
+            self.variable(@cx, label, block.params.at(&cx, 0usize).name)
         } else {
             Option::None
         };
-        let reads: ArenaMap[Str['k], usize, 'k] = ArenaMap::new(&mut cx);
-        let assigned: ArenaSet[Str['k], 'k] = ArenaSet::new(&mut cx);
+        let reads: ArenaMap[Str['k], usize, 'k] = ArenaMap::new(@cx);
+        let assigned: ArenaSet[Str['k], 'k] = ArenaSet::new(@cx);
         let mut i = 0usize;
         while i < block.instrs.len(&cx) {
             let instr = block.instrs.at(&cx, i);
@@ -669,7 +669,7 @@ impl Plan['k] {
             while g < instr.args.len(&cx) {
                 match value_read(&cx, instr.args.at(&cx, g)) {
                     Some(v) => {
-                        reads.insert(&mut cx, v, reads.get_or(&cx, v, 0usize) + 1usize);
+                        reads.insert(@cx, v, reads.get_or(&cx, v, 0usize) + 1usize);
                     },
                     None => (),
                 };
@@ -679,23 +679,23 @@ impl Plan['k] {
                 && !self.in_place.contains(&cx, (label, i)) {
                 let mut l = 0usize;
                 while l < instr.lhs.len(&cx) {
-                    assigned.insert(&mut cx, instr.lhs.at(&cx, l));
+                    assigned.insert(@cx, instr.lhs.at(&cx, l));
                     l = l + 1usize;
                 }
             }
             i = i + 1usize;
         }
-        let ending = term_reads(&mut cx, block.term);
+        let ending = term_reads(@cx, block.term);
         let edges = self.outgoing.at(&cx, block.label);
         let mut e = 0usize;
         while e < edges.len(&cx) {
             let (edge, _skip) = edges.at(&cx, e);
-            ending.append(&mut cx, edge.args);
+            ending.append(@cx, edge.args);
             e = e + 1usize;
         }
         let mut t = 0usize;
         while t < ending.len(&cx) {
-            reads.insert(&mut cx, ending.at(&cx, t), reads.get_or(&cx, ending.at(&cx, t), 0usize) + 1usize);
+            reads.insert(@cx, ending.at(&cx, t), reads.get_or(&cx, ending.at(&cx, t), 0usize) + 1usize);
             t = t + 1usize;
         }
         let mut f = 0usize;
@@ -716,8 +716,8 @@ impl Plan['k] {
                     };
                     if assigned.contains(&cx, arg) && is_at(reads.get(&cx, arg), 1usize) && !self.resident.contains(&cx, (label, arg))
                         && self.live.contains(&cx, (target.label, param)) && !self.shared_params.contains(&cx, (target.label, param)) && !into {
-                        self.shared.insert(&mut cx, (label, arg), (target.label, param));
-                        self.moved.insert(&mut cx, (label, arg));
+                        self.shared.insert(@cx, (label, arg), (target.label, param));
+                        self.moved.insert(@cx, (label, arg));
                     }
                     a = a + 1usize;
                 }
@@ -728,23 +728,23 @@ impl Plan['k] {
 
     // ---------------------------------------------------------- homed parameters --
 
-    fn predecessors(self, &mut cx: Domain!['k]) -> ArenaMap[Str['k], ArenaVec[(Block['k], Edge['k], usize), 'k], 'k] {
+    fn predecessors(self, @cx: Domain!['k]) -> ArenaMap[Str['k], ArenaVec[(Block['k], Edge['k], usize), 'k], 'k] {
         // block label -> each (block, edge, skip) of an edge into it
-        let preds: ArenaMap[Str['k], ArenaVec[(Block['k], Edge['k], usize), 'k], 'k] = ArenaMap::new(&mut cx);
+        let preds: ArenaMap[Str['k], ArenaVec[(Block['k], Edge['k], usize), 'k], 'k] = ArenaMap::new(@cx);
         let mut b = 0usize;
         while b < self.emitted.len(&cx) {
             let block = self.emitted.at(&cx, b);
-            let edges = term_edges(&mut cx, block.term);
-            self.outgoing.insert(&mut cx, block.label, edges);
+            let edges = term_edges(@cx, block.term);
+            self.outgoing.insert(@cx, block.label, edges);
             let mut e = 0usize;
             while e < edges.len(&cx) {
                 let (edge, skip) = edges.at(&cx, e);
                 match preds.get(&cx, edge.target) {
-                    Some(found) => found.push(&mut cx, (block, edge, skip)),
+                    Some(found) => found.push(@cx, (block, edge, skip)),
                     None => {
-                        let fresh: ArenaVec[(Block['k], Edge['k], usize), 'k] = ArenaVec::new(&mut cx);
-                        fresh.push(&mut cx, (block, edge, skip));
-                        let unit = preds.insert(&mut cx, edge.target, fresh);
+                        let fresh: ArenaVec[(Block['k], Edge['k], usize), 'k] = ArenaVec::new(@cx);
+                        fresh.push(@cx, (block, edge, skip));
+                        let unit = preds.insert(@cx, edge.target, fresh);
                     },
                 };
                 e = e + 1usize;
@@ -756,19 +756,19 @@ impl Plan['k] {
 
     // The original parameter of each block parameter that forwards one, in one pass over the blocks
     // in reverse postorder (`forwarded_params` in plan.py, which states the rule).
-    fn forwarded_params(self, &mut cx: Domain!['k], preds: ArenaMap[Str['k], ArenaVec[(Block['k], Edge['k], usize), 'k], 'k]) {
+    fn forwarded_params(self, @cx: Domain!['k], preds: ArenaMap[Str['k], ArenaVec[(Block['k], Edge['k], usize), 'k], 'k]) {
         if self.emitted.len(&cx) <= 1usize {
             return;
         }
-        let order = self.reverse_postorder(&mut cx);
-        let rank: ArenaMap[Str['k], usize, 'k] = ArenaMap::new(&mut cx);
+        let order = self.reverse_postorder(@cx);
+        let rank: ArenaMap[Str['k], usize, 'k] = ArenaMap::new(@cx);
         let mut r = 0usize;
         while r < order.len(&cx) {
-            rank.insert(&mut cx, self.emitted.at(&cx, order.at(&cx, r)).label, r);
+            rank.insert(@cx, self.emitted.at(&cx, order.at(&cx, r)).label, r);
             r = r + 1usize;
         }
-        let keys: ArenaVec[(Str['k], Str['k]), 'k] = ArenaVec::new(&mut cx);
-        let indices: ArenaMap[(Str['k], Str['k]), usize, 'k] = ArenaMap::new(&mut cx);
+        let keys: ArenaVec[(Str['k], Str['k]), 'k] = ArenaVec::new(@cx);
+        let indices: ArenaMap[(Str['k], Str['k]), usize, 'k] = ArenaMap::new(@cx);
         let mut b = 0usize;
         while b < self.emitted.len(&cx) {
             let block = self.emitted.at(&cx, b);
@@ -782,8 +782,8 @@ impl Plan['k] {
                     _ => true,
                 };
                 if represented && binding.name.starts_with(&cx, Str::from_static(&cx, "%")) && self.live.contains(&cx, key) {
-                    indices.insert(&mut cx, key, keys.len(&cx));
-                    keys.push(&mut cx, key);
+                    indices.insert(@cx, key, keys.len(&cx));
+                    keys.push(@cx, key);
                 }
                 p = p + 1usize;
             }
@@ -792,15 +792,15 @@ impl Plan['k] {
         // Each parameter's range of `args`, each argument with whether a back edge passes it; the
         // parameters no edge passes a value to: payloads, and those no edge reaches.
         let unknown = keys.len(&cx);
-        let incoming: ArenaVec[(usize, usize), 'k] = ArenaVec::new(&mut cx);
-        let args: ArenaVec[usize, 'k] = ArenaVec::new(&mut cx);
-        let backs: ArenaVec[bool, 'k] = ArenaVec::new(&mut cx);
-        let fixed: ArenaSet[usize, 'k] = ArenaSet::new(&mut cx);
-        let payloads: ArenaSet[usize, 'k] = ArenaSet::new(&mut cx);
+        let incoming: ArenaVec[(usize, usize), 'k] = ArenaVec::new(@cx);
+        let args: ArenaVec[usize, 'k] = ArenaVec::new(@cx);
+        let backs: ArenaVec[bool, 'k] = ArenaVec::new(@cx);
+        let fixed: ArenaSet[usize, 'k] = ArenaSet::new(@cx);
+        let payloads: ArenaSet[usize, 'k] = ArenaSet::new(@cx);
         b = 0usize;
         while b < self.emitted.len(&cx) {
             let block = self.emitted.at(&cx, b);
-            let edges = preds.get_or(&cx, block.label, ArenaVec::new(&mut cx));
+            let edges = preds.get_or(&cx, block.label, ArenaVec::new(@cx));
             let mut p = 0usize;
             while p < block.params.len(&cx) {
                 match indices.get(&cx, (block.label, block.params.at(&cx, p).name)) {
@@ -810,21 +810,21 @@ impl Plan['k] {
                         while e < edges.len(&cx) {
                             let (source, edge, skip) = edges.at(&cx, e);
                             if p < skip {
-                                payloads.insert(&mut cx, i);
+                                payloads.insert(@cx, i);
                             } else {
-                                args.push(&mut cx, indices.get_or(&cx, (source.label, edge.args.at(&cx, p - skip)), unknown));
+                                args.push(@cx, indices.get_or(&cx, (source.label, edge.args.at(&cx, p - skip)), unknown));
                                 // A source the entry does not reach comes after every block.
                                 let from = rank.get_or(&cx, source.label, order.len(&cx));
-                                backs.push(&mut cx, match rank.get(&cx, block.label) {
+                                backs.push(@cx, match rank.get(&cx, block.label) {
                                     Some(to) => from >= to,
                                     None => true,
                                 });
                             }
                             e = e + 1usize;
                         }
-                        incoming.push(&mut cx, (start, args.len(&cx)));
+                        incoming.push(@cx, (start, args.len(&cx)));
                         if edges.is_empty(&cx) || payloads.contains(&cx, i) {
-                            fixed.insert(&mut cx, i);
+                            fixed.insert(@cx, i);
                         }
                     },
                     None => (),
@@ -833,10 +833,10 @@ impl Plan['k] {
             }
             b = b + 1usize;
         }
-        let origins: ArenaVec[usize, 'k] = ArenaVec::new(&mut cx);
+        let origins: ArenaVec[usize, 'k] = ArenaVec::new(@cx);
         let mut i = 0usize;
         while i < unknown {
-            origins.push(&mut cx, i);
+            origins.push(@cx, i);
             i = i + 1usize;
         }
         let mut o = 0usize;
@@ -855,7 +855,7 @@ impl Plan['k] {
                         while forwards && a < end {
                             let arg = args.at(&cx, a);
                             if backs.at(&cx, a) {
-                                forwards = brings_back(&mut cx, i, arg, incoming, args, fixed, unknown);
+                                forwards = brings_back(@cx, i, arg, incoming, args, fixed, unknown);
                             } else if arg == unknown {
                                 forwards = false;
                             } else {
@@ -866,7 +866,7 @@ impl Plan['k] {
                             a = a + 1usize;
                         }
                         if forwards && original != unknown {
-                            origins.set(&mut cx, i, original);
+                            origins.set(@cx, i, original);
                         }
                     },
                     None => (),
@@ -881,9 +881,9 @@ impl Plan['k] {
             if origin != i && !payloads.contains(&cx, origin) {
                 let key = keys.at(&cx, i);
                 let original = keys.at(&cx, origin);
-                self.param_origins.insert(&mut cx, key, original);
-                self.shared_params.insert(&mut cx, key);
-                self.shared_params.insert(&mut cx, original);
+                self.param_origins.insert(@cx, key, original);
+                self.shared_params.insert(@cx, key);
+                self.shared_params.insert(@cx, original);
             }
             i = i + 1usize;
         }
@@ -891,35 +891,35 @@ impl Plan['k] {
 
     // The emitted blocks the entry reaches, as indices into `emitted`, in reverse postorder of a
     // depth-first walk that takes each block's edges in order.
-    fn reverse_postorder(self, &mut cx: Domain!['k]) -> ArenaVec[usize, 'k] {
-        let position: ArenaMap[Str['k], usize, 'k] = ArenaMap::new(&mut cx);
+    fn reverse_postorder(self, @cx: Domain!['k]) -> ArenaVec[usize, 'k] {
+        let position: ArenaMap[Str['k], usize, 'k] = ArenaMap::new(@cx);
         let mut k = 0usize;
         while k < self.emitted.len(&cx) {
-            position.insert(&mut cx, self.emitted.at(&cx, k).label, k);
+            position.insert(@cx, self.emitted.at(&cx, k).label, k);
             k = k + 1usize;
         }
-        let post: ArenaVec[usize, 'k] = ArenaVec::new(&mut cx);
+        let post: ArenaVec[usize, 'k] = ArenaVec::new(@cx);
         // The walk's path, each block on it with the edge it takes next, and the blocks it has seen.
         let mut path = OwnedVec!::new[(usize, usize)]();
-        &mut path.push((0usize, 0usize));
-        let mut seen = OwnedMap!::new[usize, bool](seed(&mut cx));
-        let fresh = &mut seen.insert(&cx, 0usize, true);
+        path.@push((0usize, 0usize));
+        let mut seen = OwnedMap!::new[usize, bool](seed(@cx));
+        let fresh = seen.@insert(&cx, 0usize, true);
         while true {
-            let (b, e) = match &mut path.pop() {
+            let (b, e) = match path.@pop() {
                 Some(top) => top,
                 None => break,
             };
             let edges = self.outgoing.at(&cx, self.emitted.at(&cx, b).label);
             if e >= edges.len(&cx) {
-                post.push(&mut cx, b);
+                post.push(@cx, b);
                 continue;
             }
-            &mut path.push((b, e + 1usize));
+            path.@push((b, e + 1usize));
             let (edge, _skip) = edges.at(&cx, e);
             match position.get(&cx, edge.target) {
-                Some(t) => match &mut seen.insert(&cx, t, true) {
+                Some(t) => match seen.@insert(&cx, t, true) {
                     None => {
-                        &mut path.push((t, 0usize));
+                        path.@push((t, 0usize));
                     },
                     Some(old) => (),
                 },
@@ -928,19 +928,19 @@ impl Plan['k] {
         }
         path.dispose();
         seen.dispose();
-        post.reverse(&mut cx);
+        post.reverse(@cx);
         post
     }
 
     // Components of a block parameter written where they end up (`homed`); `Plan.home_params` in
     // plan.py states the rules.
-    fn home_params(self, &mut cx: Domain!['k], preds: ArenaMap[Str['k], ArenaVec[(Block['k], Edge['k], usize), 'k], 'k],
+    fn home_params(self, @cx: Domain!['k], preds: ArenaMap[Str['k], ArenaVec[(Block['k], Edge['k], usize), 'k], 'k],
         components: ArenaMap[(Str['k], usize), ArenaVec[Str['k], 'k], 'k]) {
-        let alias: ArenaMap[Str['k], Str['k], 'k] = ArenaMap::new(&mut cx);
-        let stored: ArenaMap[Str['k], Str['k], 'k] = ArenaMap::new(&mut cx);
+        let alias: ArenaMap[Str['k], Str['k], 'k] = ArenaMap::new(@cx);
+        let stored: ArenaMap[Str['k], Str['k], 'k] = ArenaMap::new(@cx);
         // class -> (how many times the block reads it, where it reads it last: an instruction's index,
         // or the block's length for the terminator or an edge), but stores into forwarded places
-        let reads: ArenaMap[Str['k], (usize, usize), 'k] = ArenaMap::new(&mut cx);
+        let reads: ArenaMap[Str['k], (usize, usize), 'k] = ArenaMap::new(@cx);
         let mut t = 1usize;
         while t < self.emitted.len(&cx) {
             let target = self.emitted.at(&cx, t);
@@ -953,7 +953,7 @@ impl Plan['k] {
             }
             if destructs && !target.params.is_empty(&cx) {
                 match preds.get(&cx, target.label) {
-                    Some(into) => self.home_block(&mut cx, target, into, components, alias, stored, reads),
+                    Some(into) => self.home_block(@cx, target, into, components, alias, stored, reads),
                     None => (),
                 };
             }
@@ -962,26 +962,26 @@ impl Plan['k] {
     }
 
     // `home_params` in one block with edges into it.
-    fn home_block(self, &mut cx: Domain!['k], target: Block['k], preds: ArenaVec[(Block['k], Edge['k], usize), 'k],
+    fn home_block(self, @cx: Domain!['k], target: Block['k], preds: ArenaVec[(Block['k], Edge['k], usize), 'k],
         components: ArenaMap[(Str['k], usize), ArenaVec[Str['k], 'k], 'k], alias: ArenaMap[Str['k], Str['k], 'k],
         stored: ArenaMap[Str['k], Str['k], 'k], reads: ArenaMap[Str['k], (usize, usize), 'k]) {
         let label = target.label;
         let instrs = target.instrs;
         let n = instrs.len(&cx);
-        alias.clear(&mut cx);
-        stored.clear(&mut cx);
-        reads.clear(&mut cx);
+        alias.clear(@cx);
+        stored.clear(@cx);
+        reads.clear(@cx);
         let mut i = 0usize;
         while i < n {
             let instr = instrs.at(&cx, i);
             let op = instr.op;
             let a = instr.args;
             if (op.is(&cx, "copy") || op.is(&cx, "open") || op.is(&cx, "pack")) && a.at(&cx, 0usize).starts_with(&cx, Str::from_static(&cx, "%")) {
-                alias.insert(&mut cx, instr.lhs.at(&cx, 0usize), find(&cx, alias, a.at(&cx, 0usize)));
+                alias.insert(@cx, instr.lhs.at(&cx, 0usize), find(&cx, alias, a.at(&cx, 0usize)));
             } else if op.is(&cx, "store") && self.forwarded.contains(&cx, a.at(&cx, 0usize)) {
-                stored.insert(&mut cx, a.at(&cx, 0usize), a.at(&cx, 1usize));
+                stored.insert(@cx, a.at(&cx, 0usize), a.at(&cx, 1usize));
             } else if op.is(&cx, "load") && self.forwarded.contains(&cx, a.at(&cx, 0usize)) {
-                alias.insert(&mut cx, instr.lhs.at(&cx, 0usize), find(&cx, alias, stored.at(&cx, a.at(&cx, 0usize))));
+                alias.insert(@cx, instr.lhs.at(&cx, 0usize), find(&cx, alias, stored.at(&cx, a.at(&cx, 0usize))));
             }
             i = i + 1usize;
         }
@@ -992,7 +992,7 @@ impl Plan['k] {
                 let mut g = 0usize;
                 while g < instr.args.len(&cx) {
                     match value_read(&cx, instr.args.at(&cx, g)) {
-                        Some(v) => count_read(&mut cx, reads, find(&cx, alias, v), j),
+                        Some(v) => count_read(@cx, reads, find(&cx, alias, v), j),
                         None => (),
                     };
                     g = g + 1usize;
@@ -1000,21 +1000,21 @@ impl Plan['k] {
             }
             j = j + 1usize;
         }
-        let ending = term_reads(&mut cx, target.term);
+        let ending = term_reads(@cx, target.term);
         let edges = self.outgoing.at(&cx, target.label);
         let mut e = 0usize;
         while e < edges.len(&cx) {
             let (edge, _skip) = edges.at(&cx, e);
-            ending.append(&mut cx, edge.args);
+            ending.append(@cx, edge.args);
             e = e + 1usize;
         }
         let mut t = 0usize;
         while t < ending.len(&cx) {
-            count_read(&mut cx, reads, find(&cx, alias, ending.at(&cx, t)), n);
+            count_read(@cx, reads, find(&cx, alias, ending.at(&cx, t)), n);
             t = t + 1usize;
         }
         // the paths homed so far, in the order every edge and construction writes them
-        let chosen: ArenaVec[Str['k], 'k] = ArenaVec::new(&mut cx);
+        let chosen: ArenaVec[Str['k], 'k] = ArenaVec::new(@cx);
         let mut pi = 0usize;
         while pi < target.params.len(&cx) {
             let p = target.params.at(&cx, pi).name;
@@ -1024,7 +1024,7 @@ impl Plan['k] {
                         let destruct = instrs.at(&cx, d);
                         if destruct.op.is(&cx, "destruct") && destruct.args.len(&cx) == 1usize && destruct.args.at(&cx, 0usize).eq(&cx, p)
                             && components.contains(&cx, (label, d)) {
-                            self.home_param(&mut cx, target, preds, pi, d, components.at(&cx, (label, d)), alias, reads, chosen);
+                            self.home_param(@cx, target, preds, pi, d, components.at(&cx, (label, d)), alias, reads, chosen);
                         }
                     },
                     None => (),
@@ -1036,14 +1036,14 @@ impl Plan['k] {
 
     // `home_params` for parameter `pi` of `target`, which the destruct at `d` takes apart into
     // components labelled `parts`, after the components homed at `chosen`.
-    fn home_param(self, &mut cx: Domain!['k], target: Block['k], preds: ArenaVec[(Block['k], Edge['k], usize), 'k], pi: usize, d: usize,
+    fn home_param(self, @cx: Domain!['k], target: Block['k], preds: ArenaVec[(Block['k], Edge['k], usize), 'k], pi: usize, d: usize,
         parts: ArenaVec[Str['k], 'k], alias: ArenaMap[Str['k], Str['k], 'k], reads: ArenaMap[Str['k], (usize, usize), 'k],
         chosen: ArenaVec[Str['k], 'k]) {
         let label = target.label;
         let instrs = target.instrs;
         let n = instrs.len(&cx);
         let destruct = instrs.at(&cx, d);
-        let homes: ArenaVec[(usize, Str['k]), 'k] = ArenaVec::new(&mut cx);
+        let homes: ArenaVec[(usize, Str['k]), 'k] = ArenaVec::new(@cx);
         let mut k = 0usize;
         while k < destruct.lhs.len(&cx) && k < parts.len(&cx) {
             let c = destruct.lhs.at(&cx, k);
@@ -1055,23 +1055,23 @@ impl Plan['k] {
                     let mut q = 0usize;
                     while all && q < preds.len(&cx) {
                         let (block, edge, skip) = preds.at(&cx, q);
-                        all = self.written_on(&mut cx, block, edge, skip, pi, k, parts.at(&cx, k), path, chosen);
+                        all = self.written_on(@cx, block, edge, skip, pi, k, parts.at(&cx, k), path, chosen);
                         q = q + 1usize;
                     }
                     if all {
-                        homes.push(&mut cx, (k, path));
-                        chosen.push(&mut cx, path);
-                        let added = self.unwritten.insert(&mut cx, (label, s));
-                        self.resident.insert(&mut cx, (label, c), path);
-                        let moved = self.moved.insert(&mut cx, (label, c));
+                        homes.push(@cx, (k, path));
+                        chosen.push(@cx, path);
+                        let added = self.unwritten.insert(@cx, (label, s));
+                        self.resident.insert(@cx, (label, c), path);
+                        let moved = self.moved.insert(@cx, (label, c));
                         let mut m = 0usize;
                         while m < n {
                             let lhs = instrs.at(&cx, m).lhs;
                             let mut h = 0usize;
                             while h < lhs.len(&cx) {
                                 if find(&cx, alias, lhs.at(&cx, h)).eq(&cx, class) {
-                                    self.resident.insert(&mut cx, (label, lhs.at(&cx, h)), path);
-                                    let also = self.moved.insert(&mut cx, (label, lhs.at(&cx, h)));
+                                    self.resident.insert(@cx, (label, lhs.at(&cx, h)), path);
+                                    let also = self.moved.insert(@cx, (label, lhs.at(&cx, h)));
                                 }
                                 h = h + 1usize;
                             }
@@ -1085,13 +1085,13 @@ impl Plan['k] {
         }
         if !homes.is_empty(&cx) {
             let param = (label, target.params.at(&cx, pi).name);
-            self.homed.insert(&mut cx, param, homes);
+            self.homed.insert(@cx, param, homes);
             let mut q = 0usize;
             while q < preds.len(&cx) {
                 let (block, edge, skip) = preds.at(&cx, q);
                 let arg = edge.args.at(&cx, pi - skip);
                 if self.made_at(&cx, block, arg, param) < block.instrs.len(&cx) {
-                    let added = self.made_home.insert(&mut cx, (block.label, arg));
+                    let added = self.made_home.insert(@cx, (block.label, arg));
                 }
                 q = q + 1usize;
             }
@@ -1159,7 +1159,7 @@ impl Plan['k] {
 
     // Component `k` (labelled `part`) of the argument `edge` passes to parameter `pi` of its target
     // can be written at `path` in `block` (`home_params`), after the components homed at `chosen`.
-    fn written_on(self, &mut cx: Domain!['k], block: Block['k], edge: Edge['k], skip: usize, pi: usize, k: usize, part: Str['k], path: Str['k],
+    fn written_on(self, @cx: Domain!['k], block: Block['k], edge: Edge['k], skip: usize, pi: usize, k: usize, part: Str['k], path: Str['k],
         chosen: ArenaVec[Str['k], 'k]) -> bool {
         if pi < skip {
             return false;
@@ -1210,12 +1210,12 @@ impl Plan['k] {
             r = r + 1usize;
         }
         if made {
-            let ending = term_reads(&mut cx, block.term);
+            let ending = term_reads(@cx, block.term);
             let edges = self.outgoing.at(&cx, block.label);
             let mut e = 0usize;
             while e < edges.len(&cx) {
                 let (other, _skip) = edges.at(&cx, e);
-                ending.append(&mut cx, other.args);
+                ending.append(@cx, other.args);
                 e = e + 1usize;
             }
             let mut t = 0usize;
@@ -1235,7 +1235,7 @@ impl Plan['k] {
             self.resident.get_or(&cx, (label, instrs.at(&cx, at).args.at(&cx, k)), Str::from_static(&cx, "%"))
         } else {
             // Nor in a variable the edge assigns before it.
-            match self.variable(&mut cx, label, arg) {
+            match self.variable(@cx, label, arg) {
                 Some(held) => {
                     let (into, name) = held;
                     if into.eq(&cx, edge.target) && param_index(&cx, self.blocks.at(&cx, edge.target), name).is_some() {
@@ -1245,7 +1245,7 @@ impl Plan['k] {
                 None => (),
             };
             match self.resident.get(&cx, (label, arg)) {
-                Some(whole) => f"{whole}.{part}".write(&cx, Buffer!::new()).save(&mut cx),
+                Some(whole) => f"{whole}.{part}".write(&cx, Buffer!::new()).save(@cx),
                 None => Str::from_static(&cx, "%"),
             }
         };
@@ -1265,7 +1265,7 @@ impl Plan['k] {
     // The block and value whose C variable the value `name` of block `label` lies in, through the
     // copies and forwarded loads that read another value's variable and the scrutinees payloads
     // arrive from; none when it lies in a place.
-    fn variable(self, &mut cx: Domain!['k], label: Str['k], name: Str['k]) -> Option[(Str['k], Str['k])] {
+    fn variable(self, @cx: Domain!['k], label: Str['k], name: Str['k]) -> Option[(Str['k], Str['k])] {
         let path = self.resident.get_or(&cx, (label, name), self.copied.get_or(&cx, (label, name), name));
         if path.starts_with(&cx, Str::from_static(&cx, "&")) {
             return Option::None;
@@ -1274,7 +1274,7 @@ impl Plan['k] {
         match self.arrived.get(&cx, (label, value)) {
             Some(found) => {
                 let (source, scrutinee, _variant) = found;
-                self.variable(&mut cx, source, scrutinee)
+                self.variable(@cx, source, scrutinee)
             },
             None => Option::Some.(self.param_origins.get_or(&cx, (label, value), (label, value))),
         }
@@ -1293,7 +1293,7 @@ impl Plan['k] {
     // Which values of `block` are read where they lie, and what that saves; `Plan::residences` in
     // plan.py states the rules. A candidate is (path, the first index after the instruction that took
     // the class's first value out of the path, the adapter call it waits on).
-    fn residences(self, &mut cx: Domain!['k], block: Block['k], components: ArenaMap[(Str['k], usize), ArenaVec[Str['k], 'k], 'k],
+    fn residences(self, @cx: Domain!['k], block: Block['k], components: ArenaMap[(Str['k], usize), ArenaVec[Str['k], 'k], 'k],
         adapters: ArenaMap[Str['k], Adapter['k], 'k], shapes: ArenaMap[(Str['k], usize), Type['k], 'k],
         scratch: Scratch['k]) {
         let label = block.label;
@@ -1312,30 +1312,30 @@ impl Plan['k] {
             return;
         }
         let alias = scratch.alias;
-        alias.clear(&mut cx);
+        alias.clear(@cx);
         let stored = scratch.stored;
-        stored.clear(&mut cx);
+        stored.clear(@cx);
         // path -> the type of the value there that a destruct took apart
         let held = scratch.held;
-        held.clear(&mut cx);
+        held.clear(@cx);
         let candidates = scratch.candidates;
-        candidates.clear(&mut cx);
+        candidates.clear(@cx);
         // adapter call index -> (class, path) of each borrowed value, in the order handed back
         let lent = scratch.lent;
-        lent.clear(&mut cx);
+        lent.clear(@cx);
         let mut i = 0usize;
         while i < n {
             let instr = instrs.at(&cx, i);
             let op = instr.op;
             let a = instr.args;
             if (op.is(&cx, "copy") || op.is(&cx, "open") || op.is(&cx, "pack")) && a.at(&cx, 0usize).starts_with(&cx, Str::from_static(&cx, "%")) {
-                alias.insert(&mut cx, instr.lhs.at(&cx, 0usize), find(&cx, alias, a.at(&cx, 0usize)));
+                alias.insert(@cx, instr.lhs.at(&cx, 0usize), find(&cx, alias, a.at(&cx, 0usize)));
             } else if op.is(&cx, "store") && self.forwarded.contains(&cx, a.at(&cx, 0usize)) {
-                stored.insert(&mut cx, a.at(&cx, 0usize), a.at(&cx, 1usize));
+                stored.insert(@cx, a.at(&cx, 0usize), a.at(&cx, 1usize));
             } else if op.is(&cx, "load") && self.forwarded.contains(&cx, a.at(&cx, 0usize)) {
-                alias.insert(&mut cx, instr.lhs.at(&cx, 0usize), find(&cx, alias, stored.at(&cx, a.at(&cx, 0usize))));
+                alias.insert(@cx, instr.lhs.at(&cx, 0usize), find(&cx, alias, stored.at(&cx, a.at(&cx, 0usize))));
             } else if op.is(&cx, "load") && is_place(&cx, a.at(&cx, 0usize)) {
-                candidates.insert(&mut cx, instr.lhs.at(&cx, 0usize), (a.at(&cx, 0usize), i + 1usize, Option::None));
+                candidates.insert(@cx, instr.lhs.at(&cx, 0usize), (a.at(&cx, 0usize), i + 1usize, Option::None));
             } else if op.is(&cx, "destruct") && components.contains(&cx, (label, i)) && !(i > 0usize && lent.contains(&cx, i - 1usize)) {
                 let source = a.at(&cx, 0usize);
                 let (path, from, waits) = if is_place(&cx, source) {
@@ -1344,45 +1344,45 @@ impl Plan['k] {
                     let c = find(&cx, alias, source);
                     candidates.get_or(&cx, c, (c, i + 1usize, Option::None))
                 };
-                held.insert(&mut cx, path, shapes.at(&cx, (label, i)));
+                held.insert(@cx, path, shapes.at(&cx, (label, i)));
                 let parts = components.at(&cx, (label, i));
                 let mut k = 0usize;
                 while k < instr.lhs.len(&cx) && k < parts.len(&cx) {
-                    candidates.insert(&mut cx, instr.lhs.at(&cx, k), (Buffer!::new().write(&cx, path).put(".").write(&cx, parts.at(&cx, k)).save(&mut cx), from, waits));
+                    candidates.insert(@cx, instr.lhs.at(&cx, k), (Buffer!::new().write(&cx, path).put(".").write(&cx, parts.at(&cx, k)).save(@cx), from, waits));
                     k = k + 1usize;
                 }
             } else if op.is(&cx, "call") && adapters.contains(&cx, a.at(&cx, 0usize)) {
                 let adapter = adapters.at(&cx, a.at(&cx, 0usize));
-                let actuals: ArenaVec[Str['k], 'k] = ArenaVec::new(&mut cx);
+                let actuals: ArenaVec[Str['k], 'k] = ArenaVec::new(@cx);
                 let mut values = true;
                 let mut m = 0usize;
                 while m < adapter.borrowed.len(&cx) {
                     let x = find(&cx, alias, a.at(&cx, 1usize + adapter.borrowed.at(&cx, m)));
                     values = values && x.starts_with(&cx, Str::from_static(&cx, "%"));
-                    actuals.push(&mut cx, x);
+                    actuals.push(@cx, x);
                     m = m + 1usize;
                 }
                 let destructed = i + 1usize < n && instrs.at(&cx, i + 1usize).op.is(&cx, "destruct")
                     && instrs.at(&cx, i + 1usize).args.len(&cx) == 1usize && instrs.at(&cx, i + 1usize).args.at(&cx, 0usize).eq(&cx, instr.lhs.at(&cx, 0usize));
                 if values && (!adapter.returns || destructed) {
-                    let entries: ArenaVec[(Str['k], Str['k]), 'k] = ArenaVec::new(&mut cx);
+                    let entries: ArenaVec[(Str['k], Str['k]), 'k] = ArenaVec::new(@cx);
                     let mut x = 0usize;
                     while x < actuals.len(&cx) {
                         let actual = actuals.at(&cx, x);
                         if !candidates.contains(&cx, actual) {
-                            candidates.insert(&mut cx, actual, (actual, 0usize, Option::None));
+                            candidates.insert(@cx, actual, (actual, 0usize, Option::None));
                         }
                         let (path, _from, _waits) = candidates.at(&cx, actual);
-                        entries.push(&mut cx, (actual, path));
+                        entries.push(@cx, (actual, path));
                         x = x + 1usize;
                     }
-                    lent.insert(&mut cx, i, entries);
+                    lent.insert(@cx, i, entries);
                     if adapter.returns {
                         let back = instrs.at(&cx, i + 1usize).lhs;
                         let mut r = 0usize;
                         while r < back.len(&cx) && r < entries.len(&cx) {
                             let (_actual, path) = entries.at(&cx, r);
-                            candidates.insert(&mut cx, back.at(&cx, r), (path, i + 1usize, Option::Some.(i)));
+                            candidates.insert(@cx, back.at(&cx, r), (path, i + 1usize, Option::Some.(i)));
                             r = r + 1usize;
                         }
                     }
@@ -1392,9 +1392,9 @@ impl Plan['k] {
         }
 
         let last = scratch.last;
-        last.clear(&mut cx);
+        last.clear(@cx);
         let reads = scratch.reads;
-        reads.clear(&mut cx);
+        reads.clear(@cx);
         let mut j = 0usize;
         while j < n {
             let args = instrs.at(&cx, j).args;
@@ -1403,8 +1403,8 @@ impl Plan['k] {
                 match value_read(&cx, args.at(&cx, g)) {
                     Some(v) => {
                         let c = find(&cx, alias, v);
-                        last.insert(&mut cx, c, j);
-                        reads.insert(&mut cx, c, reads.get_or(&cx, c, 0usize) + 1usize);
+                        last.insert(@cx, c, j);
+                        reads.insert(@cx, c, reads.get_or(&cx, c, 0usize) + 1usize);
                     },
                     None => (),
                 };
@@ -1412,29 +1412,29 @@ impl Plan['k] {
             }
             j = j + 1usize;
         }
-        let ending = term_reads(&mut cx, block.term);
+        let ending = term_reads(@cx, block.term);
         let edges = self.outgoing.at(&cx, block.label);
         let mut e = 0usize;
         while e < edges.len(&cx) {
             let (edge, _skip) = edges.at(&cx, e);
-            ending.append(&mut cx, edge.args);
+            ending.append(@cx, edge.args);
             e = e + 1usize;
         }
         let mut t = 0usize;
         while t < ending.len(&cx) {
-            last.insert(&mut cx, find(&cx, alias, ending.at(&cx, t)), n);
+            last.insert(@cx, find(&cx, alias, ending.at(&cx, t)), n);
             t = t + 1usize;
         }
 
         let valid = scratch.valid;
-        valid.clear(&mut cx);
+        valid.clear(@cx);
         let mut v = 0usize;
         while v < candidates.positions(&cx) {
             match candidates.key_at(&cx, v) {
                 Some(c) => {
                     let (path, from, _waits) = candidates.at(&cx, c);
                     if kept(&cx, instrs, alias, last, lent, c, path, from, Option::None) {
-                        valid.insert(&mut cx, c);
+                        valid.insert(@cx, c);
                     }
                 },
                 None => (),
@@ -1480,14 +1480,14 @@ impl Plan['k] {
                         k = k + 1usize;
                     }
                     if ok {
-                        let paths: ArenaVec[Str['k], 'k] = ArenaVec::new(&mut cx);
+                        let paths: ArenaVec[Str['k], 'k] = ArenaVec::new(@cx);
                         let mut q = 0usize;
                         while q < entries.len(&cx) {
                             let (_x, path) = entries.at(&cx, q);
-                            paths.push(&mut cx, path);
+                            paths.push(@cx, path);
                             q = q + 1usize;
                         }
-                        self.in_place.insert(&mut cx, (label, at), paths);
+                        self.in_place.insert(@cx, (label, at), paths);
                     }
                 },
                 None => (),
@@ -1532,9 +1532,9 @@ impl Plan['k] {
                             }
                             if fits {
                                 let made = instr.lhs.at(&cx, 0usize);
-                                candidates.insert(&mut cx, made, (whole, u + 1usize, Option::None));
+                                candidates.insert(@cx, made, (whole, u + 1usize, Option::None));
                                 if kept(&cx, instrs, alias, last, lent, made, whole, u + 1usize, Option::None) {
-                                    valid.insert(&mut cx, made);
+                                    valid.insert(@cx, made);
                                 }
                             }
                         }
@@ -1558,8 +1558,8 @@ impl Plan['k] {
                         None => true,
                     };
                     if ready && !path.eq(&cx, name) {
-                        self.resident.insert(&mut cx, (label, name), path);
-                        self.moved.insert(&mut cx, (label, name));
+                        self.resident.insert(@cx, (label, name), path);
+                        self.moved.insert(@cx, (label, name));
                     }
                 }
                 h = h + 1usize;
@@ -1574,7 +1574,7 @@ impl Plan['k] {
             if instr.op.is(&cx, "store") && !self.forwarded.contains(&cx, a.at(&cx, 0usize)) {
                 match self.resident.get(&cx, (label, a.at(&cx, 1usize))) {
                     Some(path) => if path.eq(&cx, a.at(&cx, 0usize)) {
-                        self.unwritten.insert(&mut cx, (label, s));
+                        self.unwritten.insert(@cx, (label, s));
                     },
                     None => (),
                 };
@@ -1599,7 +1599,7 @@ impl Plan['k] {
                         k = k + 1usize;
                     }
                     if fits {
-                        self.fused.insert(&mut cx, (label, s));
+                        self.fused.insert(@cx, (label, s));
                     }
                 }
             }
@@ -1610,9 +1610,9 @@ impl Plan['k] {
     // ------------------------------------------------------------------- returns --
 
     // The position of the parameter a return join returns.
-    fn returned(self, &mut cx: Domain!['k], label: Str['k], seen: ArenaSet[Str['k], 'k]) -> Option[usize] {
+    fn returned(self, @cx: Domain!['k], label: Str['k], seen: ArenaSet[Str['k], 'k]) -> Option[usize] {
         let block = self.blocks.at(&cx, label);
-        if !block.instrs.is_empty(&cx) || !seen.insert(&mut cx, label) {
+        if !block.instrs.is_empty(&cx) || !seen.insert(@cx, label) {
             return Option::None;
         }
         match block.term {
@@ -1625,7 +1625,7 @@ impl Plan['k] {
                     }
                     a = a + 1usize;
                 }
-                match self.returned(&mut cx, edge.target, seen) {
+                match self.returned(@cx, edge.target, seen) {
                     Some(index) => param_index(&cx, block, edge.args.at(&cx, index)),
                     None => Option::None,
                 }
@@ -1673,28 +1673,28 @@ impl Plan['k] {
 }
 
 forall 'k.
-fn name_place(&mut cx: Domain!['k], named: ArenaMap[Str['k], ArenaVec[(usize, usize, Str['k], Str['k]), 'k], 'k], use_: (usize, usize, Str['k], Str['k])) {
+fn name_place(@cx: Domain!['k], named: ArenaMap[Str['k], ArenaVec[(usize, usize, Str['k], Str['k]), 'k], 'k], use_: (usize, usize, Str['k], Str['k])) {
     let (_b, _i, _op, path) = use_;
     let key = root_of(&cx, path);
     match named.get(&cx, key) {
-        Some(uses) => uses.push(&mut cx, use_),
+        Some(uses) => uses.push(@cx, use_),
         None => {
-            let uses: ArenaVec[(usize, usize, Str['k], Str['k]), 'k] = ArenaVec::new(&mut cx);
-            uses.push(&mut cx, use_);
-            let unit = named.insert(&mut cx, key, uses);
+            let uses: ArenaVec[(usize, usize, Str['k], Str['k]), 'k] = ArenaVec::new(@cx);
+            uses.push(@cx, use_);
+            let unit = named.insert(@cx, key, uses);
         },
     };
 }
 
 // What a terminator reads besides its edges' arguments.
 forall 'k.
-fn term_reads(&mut cx: Domain!['k], term: Terminator['k]) -> ArenaVec[Str['k], 'k] {
-    let out: ArenaVec[Str['k], 'k] = ArenaVec::new(&mut cx);
+fn term_reads(@cx: Domain!['k], term: Terminator['k]) -> ArenaVec[Str['k], 'k] {
+    let out: ArenaVec[Str['k], 'k] = ArenaVec::new(@cx);
     match term {
-        Ret(value, _pos) => out.push(&mut cx, value),
-        Jnz(cond, _then, _other, _pos) => out.push(&mut cx, cond),
+        Ret(value, _pos) => out.push(@cx, value),
+        Jnz(cond, _then, _other, _pos) => out.push(@cx, cond),
         Switch(scrutinee, _ty, _arms, _pos) => if !scrutinee.starts_with(&cx, Str::from_static(&cx, "&")) {
-            out.push(&mut cx, scrutinee);
+            out.push(@cx, scrutinee);
         },
         _ => (),
     };
@@ -1716,9 +1716,9 @@ fn find(&cx: Domain!['k], alias: ArenaMap[Str['k], Str['k], 'k], name: Str['k]) 
 
 // Counts a read of `name` at `at` (`home_params`).
 forall 'k.
-fn count_read(&mut cx: Domain!['k], reads: ArenaMap[Str['k], (usize, usize), 'k], name: Str['k], at: usize) {
+fn count_read(@cx: Domain!['k], reads: ArenaMap[Str['k], (usize, usize), 'k], name: Str['k], at: usize) {
     let (count, _last) = reads.get_or(&cx, name, (0usize, 0usize));
-    reads.insert(&mut cx, name, (count + 1usize, at));
+    reads.insert(@cx, name, (count + 1usize, at));
 }
 
 // Where a class is read, when it is read once and not by the terminator or an edge (at `n`).

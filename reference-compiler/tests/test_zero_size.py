@@ -123,21 +123,21 @@ class ZeroSizeTests(unittest.TestCase):
                 let mut v = OwnedVec!::new[(Marker, u32)]();
                 let mut i = 0u32;
                 while i < 100 {
-                    &mut v.push((Marker.{}, i));
+                    v.@push((Marker.{}, i));
                     i = i + 1;
                 }
-                let last = &mut v.pop();
+                let last = v.@pop();
                 v.dispose();
                 let (m, seven) = Owned!::new((Marker.{}, 7u32)).into_value();
                 let mut map = OwnedMap!::new[u32, ((), u8)](std::process::hash_seed());
-                let old = &mut map.insert(&(), 3u32, ((), 4u8));
+                let old = map.@insert(&(), 3u32, ((), 4u8));
                 let key = 3u32;
-                let present = &mut map.contains(&(), &key);
+                let present = map.@contains(&(), &key);
                 map.dispose();
                 let mut exists 'a. cx = Domain!::new(std::process::hash_seed());
-                let r = ref_in(&mut cx, ((), 9u32));
+                let r = ref_in(@cx, ((), 9u32));
                 let (u, nine) = r.copy(&cx);
-                let pairs: ArenaVec[(Marker, u8), 'a] = ArenaVec::filled(&mut cx, 10usize, (Marker.{}, 1u8));
+                let pairs: ArenaVec[(Marker, u8), 'a] = ArenaVec::filled(@cx, 10usize, (Marker.{}, 1u8));
                 let ten = pairs.len(&cx);
                 cx.dispose();
                 if !last.is_some() || seven != 7u32 || !present || nine != 9u32 || ten != 10usize { 1 } else { 0 }

@@ -96,7 +96,7 @@ fn reverse_members(members: Members!, done: Members!) -> Members! {
 
 // --- parsing ---
 //
-// Each parser takes the cursor lent `&mut` and leaves it just past what it
+// Each parser takes the cursor lent `@` and leaves it just past what it
 // read.
 
 forall 't.
@@ -127,16 +127,16 @@ fn fail(at: usize, expected: Str['static]) -> JsonError {
 
 // The escape after a backslash.
 forall 't.
-fn escape(&tag: Exclusive!['t], &mut cur: Cursor['t]) -> Result[(), JsonError] {
+fn escape(&tag: Exclusive!['t], @cur: Cursor['t]) -> Result[(), JsonError] {
     let at = cur.pos();
-    let e = (&mut cur.next(&tag)).unwrap_or(0u8);
+    let e = (cur.@next(&tag)).unwrap_or(0u8);
     if e == b'u' {
         let mut probe = cur;
-        let hex = &mut probe.take_while(&tag, is_hex);
+        let hex = probe.@take_while(&tag, is_hex);
         if hex.len() < 4 {
             return Result::Err.(fail(probe.pos(), "four hex digits"));
         }
-        &mut cur.take_exact(4);
+        cur.@take_exact(4);
         return Result::Ok.(());
     }
     let simple = e == b'"' || e == b'\\' || e == b'/' || e == b'b' || e == b'f' || e == b'n' || e == b'r' || e == b't';
@@ -149,12 +149,12 @@ fn escape(&tag: Exclusive!['t], &mut cur: Cursor['t]) -> Result[(), JsonError] {
 
 // A string literal, starting at its opening quote.
 forall 't.
-fn string(&tag: Exclusive!['t], &mut cur: Cursor['t]) -> Result[Buffer!, JsonError] {
+fn string(&tag: Exclusive!['t], @cur: Cursor['t]) -> Result[Buffer!, JsonError] {
     let start = cur.pos();
-    &mut cur.take_exact(1);
+    cur.@take_exact(1);
     while true {
         let at = cur.pos();
-        let next = &mut cur.next(&tag);
+        let next = cur.@next(&tag);
         let b = match next {
             Some(b) => b,
             None => {
@@ -165,7 +165,7 @@ fn string(&tag: Exclusive!['t], &mut cur: Cursor['t]) -> Result[Buffer!, JsonErr
             break;
         }
         if b == b'\\' {
-            escape(&tag, &mut cur)?;
+            escape(&tag, @cur)?;
         }
         if b < b' ' {
             return Result::Err.(fail(at, "a closing quote"));
@@ -177,12 +177,12 @@ fn string(&tag: Exclusive!['t], &mut cur: Cursor['t]) -> Result[Buffer!, JsonErr
 // A number: an optional minus, an integer part without leading zeros, then
 // an optional fraction and exponent.
 forall 't.
-fn number(&tag: Exclusive!['t], &mut cur: Cursor['t]) -> Result[Buffer!, JsonError] {
+fn number(&tag: Exclusive!['t], @cur: Cursor['t]) -> Result[Buffer!, JsonError] {
     let start = cur.pos();
     if peek_is(&tag, cur, b'-') {
-        &mut cur.take_exact(1);
+        cur.@take_exact(1);
     }
-    let whole = &mut cur.take_while(&tag, is_digit);
+    let whole = cur.@take_while(&tag, is_digit);
     if whole.len() == 0 {
         return Result::Err.(fail(cur.pos(), "a digit"));
     }
@@ -190,18 +190,18 @@ fn number(&tag: Exclusive!['t], &mut cur: Cursor['t]) -> Result[Buffer!, JsonErr
         return Result::Err.(fail(start, "a number without leading zeros"));
     }
     if peek_is(&tag, cur, b'.') {
-        &mut cur.take_exact(1);
-        let fraction = &mut cur.take_while(&tag, is_digit);
+        cur.@take_exact(1);
+        let fraction = cur.@take_while(&tag, is_digit);
         if fraction.len() == 0 {
             return Result::Err.(fail(cur.pos(), "a digit"));
         }
     }
     if peek_is(&tag, cur, b'e') || peek_is(&tag, cur, b'E') {
-        &mut cur.take_exact(1);
+        cur.@take_exact(1);
         if peek_is(&tag, cur, b'+') || peek_is(&tag, cur, b'-') {
-            &mut cur.take_exact(1);
+            cur.@take_exact(1);
         }
-        let exponent = &mut cur.take_while(&tag, is_digit);
+        let exponent = cur.@take_while(&tag, is_digit);
         if exponent.len() == 0 {
             return Result::Err.(fail(cur.pos(), "a digit"));
         }
@@ -210,16 +210,16 @@ fn number(&tag: Exclusive!['t], &mut cur: Cursor['t]) -> Result[Buffer!, JsonErr
 }
 
 forall 't.
-fn array(&tag: Exclusive!['t], &mut cur: Cursor['t]) -> Result[Json!, JsonError] {
-    &mut cur.take_exact(1);
-    &mut cur.skip_while(&tag, is_space);
+fn array(&tag: Exclusive!['t], @cur: Cursor['t]) -> Result[Json!, JsonError] {
+    cur.@take_exact(1);
+    cur.@skip_while(&tag, is_space);
     if peek_is(&tag, cur, b']') {
-        &mut cur.take_exact(1);
+        cur.@take_exact(1);
         return Result::Ok.(Json!::Array.(Items!::End));
     }
     let mut items = Items!::End;
     while true {
-        let parsed = value(&tag, &mut cur);
+        let parsed = value(&tag, @cur);
         let item = match parsed {
             Ok(item) => item,
             Err(e) => {
@@ -228,11 +228,11 @@ fn array(&tag: Exclusive!['t], &mut cur: Cursor['t]) -> Result[Json!, JsonError]
             },
         };
         items = Items!::Item.(Owned!::new(item), Owned!::new(items));
-        &mut cur.skip_while(&tag, is_space);
+        cur.@skip_while(&tag, is_space);
         if peek_is(&tag, cur, b',') {
-            &mut cur.take_exact(1);
+            cur.@take_exact(1);
         } else if peek_is(&tag, cur, b']') {
-            &mut cur.take_exact(1);
+            cur.@take_exact(1);
             break;
         } else {
             items.dispose();
@@ -243,21 +243,21 @@ fn array(&tag: Exclusive!['t], &mut cur: Cursor['t]) -> Result[Json!, JsonError]
 }
 
 forall 't.
-fn object(&tag: Exclusive!['t], &mut cur: Cursor['t]) -> Result[Json!, JsonError] {
-    &mut cur.take_exact(1);
-    &mut cur.skip_while(&tag, is_space);
+fn object(&tag: Exclusive!['t], @cur: Cursor['t]) -> Result[Json!, JsonError] {
+    cur.@take_exact(1);
+    cur.@skip_while(&tag, is_space);
     if peek_is(&tag, cur, b'}') {
-        &mut cur.take_exact(1);
+        cur.@take_exact(1);
         return Result::Ok.(Json!::Object.(Members!::End));
     }
     let mut members = Members!::End;
     while true {
-        &mut cur.skip_while(&tag, is_space);
+        cur.@skip_while(&tag, is_space);
         if !peek_is(&tag, cur, b'"') {
             members.dispose();
             return Result::Err.(fail(cur.pos(), "a string key"));
         }
-        let parsed = string(&tag, &mut cur);
+        let parsed = string(&tag, @cur);
         let key = match parsed {
             Ok(key) => key,
             Err(e) => {
@@ -265,14 +265,14 @@ fn object(&tag: Exclusive!['t], &mut cur: Cursor['t]) -> Result[Json!, JsonError
                 return Result::Err.(e);
             },
         };
-        &mut cur.skip_while(&tag, is_space);
+        cur.@skip_while(&tag, is_space);
         if !peek_is(&tag, cur, b':') {
             key.dispose();
             members.dispose();
             return Result::Err.(fail(cur.pos(), "':'"));
         }
-        &mut cur.take_exact(1);
-        let parsed = value(&tag, &mut cur);
+        cur.@take_exact(1);
+        let parsed = value(&tag, @cur);
         let item = match parsed {
             Ok(item) => item,
             Err(e) => {
@@ -282,11 +282,11 @@ fn object(&tag: Exclusive!['t], &mut cur: Cursor['t]) -> Result[Json!, JsonError
             },
         };
         members = Members!::Member.(key, Owned!::new(item), Owned!::new(members));
-        &mut cur.skip_while(&tag, is_space);
+        cur.@skip_while(&tag, is_space);
         if peek_is(&tag, cur, b',') {
-            &mut cur.take_exact(1);
+            cur.@take_exact(1);
         } else if peek_is(&tag, cur, b'}') {
-            &mut cur.take_exact(1);
+            cur.@take_exact(1);
             break;
         } else {
             members.dispose();
@@ -297,33 +297,33 @@ fn object(&tag: Exclusive!['t], &mut cur: Cursor['t]) -> Result[Json!, JsonError
 }
 
 forall 't.
-fn value(&tag: Exclusive!['t], &mut cur: Cursor['t]) -> Result[Json!, JsonError] {
-    &mut cur.skip_while(&tag, is_space);
+fn value(&tag: Exclusive!['t], @cur: Cursor['t]) -> Result[Json!, JsonError] {
+    cur.@skip_while(&tag, is_space);
     let at = cur.pos();
     if peek_is(&tag, cur, b'{') {
-        return object(&tag, &mut cur);
+        return object(&tag, @cur);
     }
     if peek_is(&tag, cur, b'[') {
-        return array(&tag, &mut cur);
+        return array(&tag, @cur);
     }
     if peek_is(&tag, cur, b'"') {
-        let text = string(&tag, &mut cur)?;
+        let text = string(&tag, @cur)?;
         return Result::Ok.(Json!::Str.(text));
     }
     if peek_is(&tag, cur, b'-') || is_digit(cur.remaining_view().byte_or_zero(&tag, 0)) {
-        let text = number(&tag, &mut cur)?;
+        let text = number(&tag, @cur)?;
         return Result::Ok.(Json!::Number.(text));
     }
     if cur.starts_with(&tag, "null") {
-        &mut cur.take_exact(4);
+        cur.@take_exact(4);
         return Result::Ok.(Json!::Null);
     }
     if cur.starts_with(&tag, "true") {
-        &mut cur.take_exact(4);
+        cur.@take_exact(4);
         return Result::Ok.(Json!::True);
     }
     if cur.starts_with(&tag, "false") {
-        &mut cur.take_exact(5);
+        cur.@take_exact(5);
         return Result::Ok.(Json!::False);
     }
     Result::Err.(fail(at, "a value"))
@@ -333,8 +333,8 @@ fn value(&tag: Exclusive!['t], &mut cur: Cursor['t]) -> Result[Json!, JsonError]
 forall 't.
 fn document(&tag: Exclusive!['t], text: Str['t]) -> Result[Json!, JsonError] {
     let mut cur = Cursor::new(text);
-    let json = value(&tag, &mut cur)?;
-    &mut cur.skip_while(&tag, is_space);
+    let json = value(&tag, @cur)?;
+    cur.@skip_while(&tag, is_space);
     if cur.at_end() {
         Result::Ok.(json)
     } else {

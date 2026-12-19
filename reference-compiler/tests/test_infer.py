@@ -14,11 +14,11 @@ forall T. exposed enum Opt { Some(T), None }
 forall T, E. exposed enum Res { Ok(T), Err(E) }
 exposed struct Cur { pos: u32 }
 impl Cur {
-    fn bump(&mut self, by: u32) -> u32 { by }
+    fn bump(@self, by: u32) -> u32 { by }
     fn get(self) -> u32 { 0u32 }
 }
-forall Self -> Item. trait Next { fn step(&mut it: Self) -> Opt[Item]; }
-instance Next[Cur -> u32] { fn step(&mut it: Cur) -> Opt[u32] { Opt::None } }
+forall Self -> Item. trait Next { fn step(@it: Self) -> Opt[Item]; }
+instance Next[Cur -> u32] { fn step(@it: Cur) -> Opt[u32] { Opt::None } }
 forall T. fn id(x: T) -> T { x }
 """
 
@@ -58,9 +58,9 @@ class TypeTests(unittest.TestCase):
         self.assertEqual(stmt_types(r, "f"), [U32])
 
     def test_methods_and_lent_receivers(self):
-        r = run("fn f(c: Cur) -> u32 { let mut d = c; let a = &mut d.bump(1u32); let b = d.get(); a + b }\n")
+        r = run("fn f(c: Cur) -> u32 { let mut d = c; let a = d.@bump(1u32); let b = d.get(); a + b }\n")
         body = fn(r, "f").body
-        call = body.stmts[1].value.operand
+        call = body.stmts[1].value
         self.assertIsInstance(call.call, FnCall)
         self.assertEqual(call.call.sig.name, "p::Cur::bump")
         self.assertIs(call.call.receiver.value, call.callee.value)
@@ -69,13 +69,13 @@ class TypeTests(unittest.TestCase):
         self.assertEqual(body.stmts[2].value.ty, U32)
 
     def test_trait_dispatch_solves_determined_parameters(self):
-        r = run("fn f(c: Cur) -> u32 { let mut d = c; let o = &mut d.step(); match o { Opt::Some(n) => n, Opt::None => 0u32 } }\n"
-                "forall S, I where Next[S -> I]. fn g(s: S) -> Opt[I] { let mut t = s; &mut t.step() }\n")
-        call = fn(r, "f").body.stmts[1].value.operand
+        r = run("fn f(c: Cur) -> u32 { let mut d = c; let o = d.@step(); match o { Opt::Some(n) => n, Opt::None => 0u32 } }\n"
+                "forall S, I where Next[S -> I]. fn g(s: S) -> Opt[I] { let mut t = s; t.@step() }\n")
+        call = fn(r, "f").body.stmts[1].value
         self.assertIsInstance(call.call, TraitCall)
         self.assertEqual(call.call.trait, "p::Next")
         self.assertEqual(call.call.targs, (named("Cur"), U32))
-        generic = fn(r, "g").body.tail.operand.call
+        generic = fn(r, "g").body.tail.call
         self.assertIsInstance(generic, TraitCall)
         self.assertEqual(generic.trait, "p::Next")
         self.assertEqual(generic.targs, (C.Named("S"), C.Named("I")))
@@ -94,15 +94,15 @@ class TypeTests(unittest.TestCase):
 forall T. exposed struct Wrap { value: T }
 forall T, I where Next[T -> I].
 instance Next[Wrap[T] -> I] {
-    fn step(&mut it: Wrap[T]) -> Opt[I] { Opt::None }
+    fn step(@it: Wrap[T]) -> Opt[I] { Opt::None }
 }
 """
-        r = run(wrapper + "fn f(c: Wrap[Cur]) -> Opt[u32] { let mut d = c; &mut d.step() }")
-        call = fn(r, "f").body.tail.operand.call
+        r = run(wrapper + "fn f(c: Wrap[Cur]) -> Opt[u32] { let mut d = c; d.@step() }")
+        call = fn(r, "f").body.tail.call
         self.assertEqual(call.targs, (C.Named("p::Wrap", (named("Cur"),)), U32))
         with self.assertRaisesRegex(InferError, "no instance of Next\\[Other -> _\\]"):
             run(wrapper + "exposed struct Other {}\n"
-                "fn f(c: Wrap[Other]) -> Opt[u32] { let mut d = c; &mut d.step() }")
+                "fn f(c: Wrap[Other]) -> Opt[u32] { let mut d = c; d.@step() }")
 
     def test_try_unwraps_direct_option(self):
         r = run("fn f(o: core::option::Option[u32]) -> core::option::Option[bool] { let n = o?; core::option::Option::Some.(n == 0) }\n")
@@ -143,7 +143,7 @@ instance Next[Wrap[T] -> I] {
         self.assertEqual(fn(r, "mint").body.tail.ty, C.Exists(("r",), named("Tag!", C.Skolem("r"))))
 
     def test_function_values(self):
-        r = run("fn bump(&mut c: Cur) -> u32 { 0u32 }\nforall 'k. fn take(b: core::cap::Brand['k]) -> u32 { 0u32 }\n"
+        r = run("fn bump(@c: Cur) -> u32 { 0u32 }\nforall 'k. fn take(b: core::cap::Brand['k]) -> u32 { 0u32 }\n"
                 "forall 'r. fn f(b: core::cap::Brand['r]) -> u32 { let g = bump; let h = take; h(b) }\n")
         g, h = stmt_types(r, "f")
         self.assertEqual(g, C.Fn((named("Cur"),), U32, places=frozenset({0})))
@@ -169,7 +169,7 @@ instance Next[Wrap[T] -> I] {
 
     def test_lent_match_and_tuple_constructors(self):
         r = run("exposed tuple Pair(u32, bool);\n"
-                "fn f(o: Opt[u32]) -> Pair { let mut p = o; let n = match &mut p { Opt::Some(v) => v, Opt::None => 0u32 }; "
+                "fn f(o: Opt[u32]) -> Pair { let mut p = o; let n = match @p { Opt::Some(v) => v, Opt::None => 0u32 }; "
                 "Pair.(n, true) }\n")
         body = fn(r, "f").body
         self.assertTrue(body.stmts[1].value.lent)
@@ -247,7 +247,7 @@ class MethodVisibilityTests(unittest.TestCase):
 
 class ErrorTests(unittest.TestCase):
     def test_lending_function_name_does_not_implicitly_return_its_argument(self):
-        self.rejects("fn bump(&mut c: Cur) -> u32 { 0u32 }\n"
+        self.rejects("fn bump(@c: Cur) -> u32 { 0u32 }\n"
                      "fn take(f: fn(Cur) -> (Cur, u32)) -> u32 { 0u32 }\n"
                      "fn f() -> u32 { take(bump) }\n")
 
@@ -263,11 +263,11 @@ class ErrorTests(unittest.TestCase):
 
     def test_lend_must_match_parameter_mode(self):
         self.rejects("fn f(c: Cur) -> u32 { let mut d = c; let n = d.bump(1u32); n }\n")
-        self.rejects("fn g(&mut c: Cur) -> u32 { 0u32 }\nfn f(c: Cur) -> u32 { g(c) }\n")
-        self.rejects("fn f(c: Cur) -> Cur { let mut d = c; id(&mut d) }\n")
+        self.rejects("fn g(@c: Cur) -> u32 { 0u32 }\nfn f(c: Cur) -> u32 { g(c) }\n")
+        self.rejects("fn f(c: Cur) -> Cur { let mut d = c; id(@d) }\n")
 
     def test_no_instance(self):
-        self.rejects("exposed struct Other { x: u32 }\nfn f(o: Other) -> u32 { let mut p = o; let n = &mut p.step(); 0u32 }\n")
+        self.rejects("exposed struct Other { x: u32 }\nfn f(o: Other) -> u32 { let mut p = o; let n = p.@step(); 0u32 }\n")
         self.rejects("exposed struct Other { x: u32 }\nforall S, I where Next[S -> I]. fn g(s: S) -> u32 { 0u32 }\n"
                      "fn f(o: Other) -> u32 { g(o) }\n")
 

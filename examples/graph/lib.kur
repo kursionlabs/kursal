@@ -39,15 +39,15 @@ exposed struct Mem! {
 forall 'k.
 impl Mem!['k] {
     forall T where Copy[T], Sized[T].
-    fn alloc(&mut self, v: T) -> Ref[T, 'k] {
+    fn alloc(@self, v: T) -> Ref[T, 'k] {
         let mut { tag, arena } = self;
-        let at = &mut arena.alloc(&mut tag, v);
+        let at = arena.@alloc(@tag, v);
         self = Mem!.{ tag, arena };
         at
     }
 
     forall T where Copy[T], Sized[T].
-    fn get(&mut self, at: Ref[T, 'k]) -> T {
+    fn get(@self, at: Ref[T, 'k]) -> T {
         let mut { tag, arena } = self;
         let v = at.copy(&tag);
         self = Mem!.{ tag, arena };
@@ -55,9 +55,9 @@ impl Mem!['k] {
     }
 
     forall T where Copy[T], Sized[T].
-    fn set(&mut self, at: Ref[T, 'k], v: T) -> () {
+    fn set(@self, at: Ref[T, 'k], v: T) -> () {
         let mut { tag, arena } = self;
-        let old = at.replace(&mut tag, v);
+        let old = at.replace(@tag, v);
         self = Mem!.{ tag, arena };
     }
 }
@@ -65,10 +65,10 @@ impl Mem!['k] {
 // Adds an edge from `from` to `to`. Both nodes exist already, which is how
 // an edge can close a cycle.
 forall 'k.
-fn connect(&mut mem: Mem!['k], from: Ref[Node['k], 'k], to: Ref[Node['k], 'k]) -> () {
-    let node = &mut mem.get(from);
-    let edge = &mut mem.alloc(Edge.{ to, next: node.edges });
-    &mut mem.set(from, Node.{ id: node.id, edges: Option::Some.(edge) });
+fn connect(@mem: Mem!['k], from: Ref[Node['k], 'k], to: Ref[Node['k], 'k]) -> () {
+    let node = mem.@get(from);
+    let edge = mem.@alloc(Edge.{ to, next: node.edges });
+    mem.@set(from, Node.{ id: node.id, edges: Option::Some.(edge) });
 }
 
 // How many nodes can be reached from `start`, reading the frozen graph
@@ -78,22 +78,22 @@ fn reachable(&view: Tag!['k, 'q], start: Ref[Node['k], 'k], count: usize) -> usi
     let mut visited = OwnedVec!::new[bool]();
     let mut i = 0usize;
     while i < count {
-        &mut visited.push(false);
+        visited.@push(false);
         i = i + 1usize;
     }
     let mut stack = OwnedVec!::new[Ref[Node['k], 'k]]();
-    &mut stack.push(start);
+    stack.@push(start);
     let mut seen = 0usize;
     while true {
-        let at = match &mut stack.pop() {
+        let at = match stack.@pop() {
             Some(at) => at,
             None => break,
         };
         let node = at.copy(&view);
-        if &mut visited.get(node.id).unwrap_or(true) {
+        if visited.@get(node.id).unwrap_or(true) {
             continue;
         }
-        let was = &mut visited.update(node.id, &mut |&mut v| { v = true; });
+        let was = visited.@update(node.id, @|@v| { v = true; });
         seen = seen + 1usize;
         let mut edge = node.edges;
         while true {
@@ -102,7 +102,7 @@ fn reachable(&view: Tag!['k, 'q], start: Ref[Node['k], 'k], count: usize) -> usi
                 None => break,
             };
             let link = e.copy(&view);
-            &mut stack.push(link.to);
+            stack.@push(link.to);
             edge = link.next;
         }
     }
@@ -116,15 +116,15 @@ fn main() {
     let mut mem = Mem!.{ tag, arena };
     // 0 -> 1 -> 2 -> 0 is a cycle; 2 -> 3; 4 stands alone, and 3 -> 4 is
     // added below to check that edges can follow the whole graph.
-    let n0 = &mut mem.alloc(Node.{ id: 0, edges: Option::None });
-    let n1 = &mut mem.alloc(Node.{ id: 1, edges: Option::None });
-    let n2 = &mut mem.alloc(Node.{ id: 2, edges: Option::None });
-    let n3 = &mut mem.alloc(Node.{ id: 3, edges: Option::None });
-    let n4 = &mut mem.alloc(Node.{ id: 4, edges: Option::None });
-    connect(&mut mem, n0, n1);
-    connect(&mut mem, n1, n2);
-    connect(&mut mem, n2, n0);
-    connect(&mut mem, n2, n3);
+    let n0 = mem.@alloc(Node.{ id: 0, edges: Option::None });
+    let n1 = mem.@alloc(Node.{ id: 1, edges: Option::None });
+    let n2 = mem.@alloc(Node.{ id: 2, edges: Option::None });
+    let n3 = mem.@alloc(Node.{ id: 3, edges: Option::None });
+    let n4 = mem.@alloc(Node.{ id: 4, edges: Option::None });
+    connect(@mem, n0, n1);
+    connect(@mem, n1, n2);
+    connect(@mem, n2, n0);
+    connect(@mem, n2, n3);
     // Frozen: every read from here on goes through a shared node.
     let { tag, arena } = mem;
     let exists 'q, 'p. (view, other, receipt) = tag.split();
@@ -132,7 +132,7 @@ fn main() {
     let from_three = reachable(&other, n3, 5usize);
     // Writer again: one more edge, then the walk sees it.
     let mut mem = Mem!.{ tag: receipt.discharge((view, other)), arena };
-    connect(&mut mem, n3, n4);
+    connect(@mem, n3, n4);
     let { tag, arena } = mem;
     let exists 'r, 's. (view, other, receipt) = tag.split();
     let after = reachable(&view, n0, 5usize);

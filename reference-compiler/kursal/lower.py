@@ -1412,7 +1412,7 @@ class FnLower[N: S.Fn | S.Closure | S.Foreach]:
                 fail("a lent closure is called where it lies", expr.pos)
             parts = self.lent_of(binding)
             for lent_path, _ in parts.mutable:
-                self.unshared(lent_path, "lent &mut", expr.pos)
+                self.unshared(lent_path, "lent @", expr.pos)
             lent_code = parts.code
             called = parts.closures
             items.extend((parts.env, *(p for p, _ in parts.shared), *(p for p, _ in parts.mutable)))
@@ -1423,7 +1423,7 @@ class FnLower[N: S.Fn | S.Closure | S.Foreach]:
                 if path is None:
                     fail("a lent receiver is not a place", expr.pos)
                 if receiver.lend == "&mut":
-                    self.unshared(path, "lent &mut", expr.pos)
+                    self.unshared(path, "lent @", expr.pos)
                 items.append(path)
             else:
                 items.append(receiver.value)
@@ -1487,7 +1487,7 @@ class FnLower[N: S.Fn | S.Closure | S.Foreach]:
             parts = self.lent_of(binding)
             if arg.op == "&mut":
                 for lent_path, _ in parts.mutable:
-                    self.unshared(lent_path, "lent &mut", arg.pos)
+                    self.unshared(lent_path, "lent @", arg.pos)
             marker = f"&@lent{len(self.lent_args)}"
             self.lent_args[marker] = parts
             return marker
@@ -1517,9 +1517,9 @@ class FnLower[N: S.Fn | S.Closure | S.Foreach]:
             path = self.place_path(target)
             if path is not None:
                 if node.op == "&mut":
-                    self.unshared(path, "lent &mut", arg.pos)
+                    self.unshared(path, "lent @", arg.pos)
                 return path
-        return self.expr(arg)  # `&x.m().n`: the & lends the receiver of the first call, not the argument
+        return self.expr(arg)  # `x.@m().n`: a value, whose call lends its receiver itself
 
     def lent_closure(self, expr: S.Closure, mode: str) -> str:
         """A closure lent to a call, as the arguments it is passed as (`LentParts`): a Copy capture the body
@@ -1544,7 +1544,7 @@ class FnLower[N: S.Fn | S.Closure | S.Foreach]:
                 closures |= parts.closures
                 if mode == "&mut":
                     for path, _ in parts.mutable:
-                        self.unshared(path, "lent &mut", expr.pos)
+                        self.unshared(path, "lent @", expr.pos)
                 values.extend(((parts.env, parts.env_ty), (parts.code(), parts.code_ty)))
                 shared.extend(parts.shared)
                 mutable.extend(parts.mutable)
@@ -1561,7 +1561,7 @@ class FnLower[N: S.Fn | S.Closure | S.Foreach]:
                 continue
             assert place is not None
             if mode == "&mut":
-                self.unshared(place, "lent &mut", expr.pos)
+                self.unshared(place, "lent @", expr.pos)
                 mutable.append((place, cty))
                 layout.append(("mutable", 0, 1))
             else:
@@ -1789,7 +1789,7 @@ class FnLower[N: S.Fn | S.Closure | S.Foreach]:
         if path is None:
             fail("a for loop's iterator is not a place", expr.pos)
         if expr.iterator.op == "&mut":
-            self.unshared(path, "lent &mut", expr.pos)
+            self.unshared(path, "lent @", expr.pos)
         call = expr.next_call
         iterator_ty, item = [self.substitute_type(a) for a in call.targs]
         option = self.substitute_type(expr.option)
@@ -1931,7 +1931,7 @@ class FnLower[N: S.Fn | S.Closure | S.Foreach]:
             fail("match & needs a place", expr.pos)
         shared = expr.lent and isinstance(expr.scrutinee, S.Unary) and expr.scrutinee.op == "&"
         if place is not None and not shared:
-            self.unshared(place, "lent &mut", expr.pos)
+            self.unshared(place, "lent @", expr.pos)
         s = place or self.expr(expr.scrutinee)
         if s is None:
             return None

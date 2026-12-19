@@ -25,8 +25,8 @@ use std::option::{Option, Result};
 use std::str::Str;
 
 forall 'k.
-fn path(&mut cx: Domain!['k], base: Str['k], name: Str['k]) -> Str['k] {
-    f"{base}/{name}".write(&cx, Buffer!::new()).save(&mut cx)
+fn path(@cx: Domain!['k], base: Str['k], name: Str['k]) -> Str['k] {
+    f"{base}/{name}".write(&cx, Buffer!::new()).save(@cx)
 }
 
 forall 'k.
@@ -38,47 +38,47 @@ fn require(&cx: Domain!['k], result: Result[(), std::io::Error!], message: Str['
 }
 
 forall 'k.
-fn save(&mut cx: Domain!['k], file: Str['k], body: Buffer!) {
-    require(&cx, write(&cx, file, body), Buffer!::new().put("cannot write ").write(&cx, file).save(&mut cx));
+fn save(@cx: Domain!['k], file: Str['k], body: Buffer!) {
+    require(&cx, write(&cx, file, body), Buffer!::new().put("cannot write ").write(&cx, file).save(@cx));
 }
 
 forall 'k.
-fn directory(&mut cx: Domain!['k], file: Str['k]) {
+fn directory(@cx: Domain!['k], file: Str['k]) {
     let present = match path_exists(&cx, file) {
         Ok(found) => found,
         Err(e) => package::support::base::fail(Buffer!::new().put("cannot inspect ").write(&cx, file)),
     };
-    if !present { require(&cx, mkdir(&cx, file), Buffer!::new().put("cannot create ").write(&cx, file).save(&mut cx)); }
+    if !present { require(&cx, mkdir(&cx, file), Buffer!::new().put("cannot create ").write(&cx, file).save(@cx)); }
 }
 
 // The directory `dir`, and each directory above it that is missing.
 forall 'k.
-fn directories(&mut cx: Domain!['k], dir: Str['k]) {
+fn directories(@cx: Domain!['k], dir: Str['k]) {
     let mut at = 1usize;
     while true {
         let n = match dir.find_byte(&cx, b'/', at) {
             Some(n) => n,
             None => break,
         };
-        directory(&mut cx, dir.slice(0usize, n));
+        directory(@cx, dir.slice(0usize, n));
         at = n + 1usize;
     }
-    directory(&mut cx, dir);
+    directory(@cx, dir);
 }
 
 // The file `relative` names under `root`, its directories made.
 forall 'k.
-fn file_in(&mut cx: Domain!['k], root: Str['k], relative: Str['k]) -> Str['k] {
+fn file_in(@cx: Domain!['k], root: Str['k], relative: Str['k]) -> Str['k] {
     let mut at = 0usize;
     while true {
         let n = match relative.find_byte(&cx, b'/', at) {
             Some(n) => n,
             None => break,
         };
-        directory(&mut cx, path(&mut cx, root, relative.slice(0usize, n)));
+        directory(@cx, path(@cx, root, relative.slice(0usize, n)));
         at = n + 1usize;
     }
-    path(&mut cx, root, relative)
+    path(@cx, root, relative)
 }
 
 // ------------------------------------------------------------- source text --
@@ -103,7 +103,7 @@ fn declaration_line(&cx: Domain!['k], src: Source['k], line: u32) -> u32 {
 
 // The `//!` lines a file starts with: its module's overview.
 forall 'k.
-fn module_prose(&mut cx: Domain!['k], src: Source['k]) -> Str['k] {
+fn module_prose(@cx: Domain!['k], src: Source['k]) -> Str['k] {
     let source = src.text;
     let mut at = 0usize;
     let mut out = Buffer!::new();
@@ -114,17 +114,17 @@ fn module_prose(&mut cx: Domain!['k], src: Source['k]) -> Str['k] {
         out = out.write(&cx, source.slice(content, end)).put("\n");
         at = end + 1usize;
     }
-    out.save(&mut cx)
+    out.save(@cx)
 }
 
 // Consecutive /// lines immediately before a declaration are its documentation, each line ending in
 // a newline; its attributes (`#[inline(never)]`) may stand between them and the declaration. Ordinary
 // implementation comments are intentionally not published, and one ends the documentation.
 forall 'k.
-fn prose(&mut cx: Domain!['k], src: Source['k], line: u32) -> Str['k] {
+fn prose(@cx: Domain!['k], src: Source['k], line: u32) -> Str['k] {
     let source = src.text;
     let mut start = line_start(&cx, src, line);
-    let found: ArenaVec[Str['k], 'k] = ArenaVec::new(&mut cx);
+    let found: ArenaVec[Str['k], 'k] = ArenaVec::new(@cx);
     while start > 0usize {
         let end = start - 1usize;
         let mut previous = end;
@@ -142,7 +142,7 @@ fn prose(&mut cx: Domain!['k], src: Source['k], line: u32) -> Str['k] {
         } else {
             content = content + 3usize;
             if content < end && source.byte_or_zero(&cx, content) == b' ' { content = content + 1usize; }
-            found.push(&mut cx, source.slice(content, end));
+            found.push(@cx, source.slice(content, end));
             start = previous;
         }
     }
@@ -152,21 +152,21 @@ fn prose(&mut cx: Domain!['k], src: Source['k], line: u32) -> Str['k] {
         i = i - 1usize;
         out = out.write(&cx, found.at(&cx, i)).put("\n");
     }
-    out.save(&mut cx)
+    out.save(@cx)
 }
 
 // The summary line of the declaration at `pos`.
 forall 'k.
-fn summary_of(&mut cx: Domain!['k], g: Gen['k], home: ModuleId['k], pos: S::Pos) -> Str['k] {
-    let src = source(&mut cx, g, home);
-    summary(&mut cx, prose(&mut cx, src, declaration_line(&cx, src, pos.line)))
+fn summary_of(@cx: Domain!['k], g: Gen['k], home: ModuleId['k], pos: S::Pos) -> Str['k] {
+    let src = source(@cx, g, home);
+    summary(@cx, prose(@cx, src, declaration_line(&cx, src, pos.line)))
 }
 
 // A declaration as its source spells it from `line`, stopping before a function body, with the types
 // and traits of `found` linked. Aggregate definitions are kept whole only when their representation
 // is exposed. Lines after the first lose the first line's indentation.
 forall 'k.
-fn signature(&mut cx: Domain!['k], g: Gen['k], view: usize, page: Str['k], src: Source['k], line: u32, aggregate: bool, is_exposed: bool, found: ArenaVec[Mention['k], 'k]) -> Buffer! {
+fn signature(@cx: Domain!['k], g: Gen['k], view: usize, page: Str['k], src: Source['k], line: u32, aggregate: bool, is_exposed: bool, found: ArenaVec[Mention['k], 'k]) -> Buffer! {
     let text = src.text;
     let first = line_start(&cx, src, line);
     let mut start = first;
@@ -201,9 +201,9 @@ fn signature(&mut cx: Domain!['k], g: Gen['k], view: usize, page: Str['k], src: 
             at = at + 1usize;
         }
     }
-    let mut body = highlight(&mut cx, text.slice(start, end), start, links(&mut cx, g, view, page, src, found, start, end), start - first);
+    let mut body = highlight(@cx, text.slice(start, end), start, links(@cx, g, view, page, src, found, start, end), start - first);
     if tail { body = body.put(" ... }"); }
-    Buffer!::new().put("<pre class=\"sig\"><code class=\"language-kursal\">").put(lines(&cx, body.save(&mut cx), 0u32)).put("</code></pre>\n")
+    Buffer!::new().put("<pre class=\"sig\"><code class=\"language-kursal\">").put(lines(&cx, body.save(@cx), 0u32)).put("</code></pre>\n")
 }
 
 // --------------------------------------------------------------- locations --
@@ -215,15 +215,15 @@ fn package_name(&cx: Domain!['k], g: Gen['k], package: usize) -> Str['k] {
 
 // The page of a module's source file, at a line: `/src/std/io.kur.html#L12`.
 forall 'k.
-fn source_url(&mut cx: Domain!['k], g: Gen['k], home: ModuleId['k], line: u32) -> Str['k] {
-    let src = source(&mut cx, g, home);
+fn source_url(@cx: Domain!['k], g: Gen['k], home: ModuleId['k], line: u32) -> Str['k] {
+    let src = source(@cx, g, home);
     Buffer!::new().put("/src/").write(&cx, package_name(&cx, g, home.package)).put("/").write(&cx, src.file)
-        .put(".html#L").put(line).save(&mut cx)
+        .put(".html#L").put(line).save(@cx)
 }
 
 forall 'k.
-fn source_link(&mut cx: Domain!['k], g: Gen['k], out: Buffer!, page: Str['k], home: ModuleId['k], line: u32) -> Buffer! {
-    out.put("<a class=\"src-link\" href=\"").write(&cx, relative(&mut cx, page, source_url(&mut cx, g, home, line))).put("\">source</a>")
+fn source_link(@cx: Domain!['k], g: Gen['k], out: Buffer!, page: Str['k], home: ModuleId['k], line: u32) -> Buffer! {
+    out.put("<a class=\"src-link\" href=\"").write(&cx, relative(@cx, page, source_url(@cx, g, home, line))).put("\">source</a>")
 }
 
 // Whether a location is a module re-exported by another module than its parent.
@@ -235,13 +235,13 @@ fn re_exported(&cx: Domain!['k], l: Loc['k]) -> bool {
 // A link to module `home` from `page`, by the title of its location for package `view`, or its
 // path as text when it has no page.
 forall 'k.
-fn module_link(&mut cx: Domain!['k], g: Gen['k], out: Buffer!, view: usize, page: Str['k], home: ModuleId['k]) -> Buffer! {
+fn module_link(@cx: Domain!['k], g: Gen['k], out: Buffer!, view: usize, page: Str['k], home: ModuleId['k]) -> Buffer! {
     match loc_of(&cx, g, view, home) {
-        Some(l) => out.put("<a href=\"").write(&cx, relative(&mut cx, page, l.url)).put("\"><code>")
+        Some(l) => out.put("<a href=\"").write(&cx, relative(@cx, page, l.url)).put("\"><code>")
             .write(&cx, l.title).put("</code></a>"),
         None => {
             let name = package_name(&cx, g, home.package);
-            let title = if home.path.is_empty(&cx) { name } else { Buffer!::new().write(&cx, name).put("::").write(&cx, home.path.join(&mut cx, "::")).save(&mut cx) };
+            let title = if home.path.is_empty(&cx) { name } else { Buffer!::new().write(&cx, name).put("::").write(&cx, home.path.join(@cx, "::")).save(@cx) };
             out.put("<code>").write(&cx, title).put("</code>")
         },
     }
@@ -250,8 +250,8 @@ fn module_link(&mut cx: Domain!['k], g: Gen['k], out: Buffer!, view: usize, page
 // The page of the location at `path` under `package` that holds `actual`, else the page its
 // package view links to.
 forall 'k.
-fn child_url(&mut cx: Domain!['k], g: Gen['k], l: Loc['k], name: Str['k], actual: ModuleId['k]) -> Option[Str['k]] {
-    let wanted = f"{l.url}{name}/".write(&cx, Buffer!::new()).save(&mut cx);
+fn child_url(@cx: Domain!['k], g: Gen['k], l: Loc['k], name: Str['k], actual: ModuleId['k]) -> Option[Str['k]] {
+    let wanted = f"{l.url}{name}/".write(&cx, Buffer!::new()).save(@cx);
     match g.by_actual.get(&cx, actual) {
         Some(list) => {
             let mut i = 0usize;
@@ -272,7 +272,7 @@ fn child_url(&mut cx: Domain!['k], g: Gen['k], l: Loc['k], name: Str['k], actual
 
 // A page's title: its kind, then its path with each module linked, and a link to its source.
 forall 'k.
-fn heading(&mut cx: Domain!['k], g: Gen['k], out: Buffer!, l: Loc['k], page: Str['k], kind: Str['k], label: Str['k], item: Option[Str['k]], source: Str['k]) -> Buffer! {
+fn heading(@cx: Domain!['k], g: Gen['k], out: Buffer!, l: Loc['k], page: Str['k], kind: Str['k], label: Str['k], item: Option[Str['k]], source: Str['k]) -> Buffer! {
     let mut out = out.put("<div class=\"item-header\">\n<p class=\"item-kind kind-").write(&cx, kind).put("\">").write(&cx, label).put("</p>\n<h1>");
     let n = l.path.len(&cx);
     let mut i = 0usize;
@@ -280,8 +280,8 @@ fn heading(&mut cx: Domain!['k], g: Gen['k], out: Buffer!, l: Loc['k], page: Str
         if i > 0usize { out = out.put("::<wbr>"); }
         let name = if i == 0usize { package_name(&cx, g, l.package) } else { l.path.at(&cx, i - 1usize) };
         if i < n || item.is_some() {
-            let url = module_url(&mut cx, g.r, l.package, l.path.slice(&mut cx, 0usize, i));
-            out = html(&cx, out.put("<a href=\"").write(&cx, relative(&mut cx, page, url)).put("\">"), name).put("</a>");
+            let url = module_url(@cx, g.r, l.package, l.path.slice(@cx, 0usize, i));
+            out = html(&cx, out.put("<a href=\"").write(&cx, relative(@cx, page, url)).put("\">"), name).put("</a>");
         } else {
             out = html(&cx, out.put("<span class=\"item-name\">"), name).put("</span>");
         }
@@ -293,7 +293,7 @@ fn heading(&mut cx: Domain!['k], g: Gen['k], out: Buffer!, l: Loc['k], page: Str
     }
     out = out.put("</h1>\n");
     if !source.is_empty() {
-        out = out.put("<a class=\"src-link\" href=\"").write(&cx, relative(&mut cx, page, source)).put("\">source</a>\n");
+        out = out.put("<a class=\"src-link\" href=\"").write(&cx, relative(@cx, page, source)).put("\">source</a>\n");
     }
     out.put("</div>\n")
 }
@@ -319,7 +319,7 @@ fn row(&cx: Domain!['k], out: Buffer!, href: Str['k], kind: Str['k], name: Str['
 forall 'k.
 fn table(&cx: Domain!['k], out: Buffer!, id: Str['static], title: Str['static], rows: Buffer!) -> Buffer! {
     let mut rows = rows;
-    if &rows.len() == 0usize {
+    if rows.&len() == 0usize {
         rows.dispose();
         return out;
     }
@@ -330,7 +330,7 @@ fn table(&cx: Domain!['k], out: Buffer!, id: Str['static], title: Str['static], 
 forall 'k.
 fn section(&cx: Domain!['k], out: Buffer!, id: Str['static], title: Str['static], entries: Buffer!) -> Buffer! {
     let mut entries = entries;
-    if &entries.len() == 0usize {
+    if entries.&len() == 0usize {
         entries.dispose();
         return out;
     }
@@ -340,27 +340,27 @@ fn section(&cx: Domain!['k], out: Buffer!, id: Str['static], title: Str['static]
 // One declaration in full: a heading of its kind with its anchor and a link to its source, its
 // signature with the types and traits it names linked, a note, and its documentation.
 forall 'k.
-fn entry(&mut cx: Domain!['k], g: Gen['k], out: Buffer!, view: usize, page: Str['k], home: ModuleId['k], anchor: Str['k], kind: Str['k], name: Str['k],
+fn entry(@cx: Domain!['k], g: Gen['k], out: Buffer!, view: usize, page: Str['k], home: ModuleId['k], anchor: Str['k], kind: Str['k], name: Str['k],
     pos: S::Pos, found: ArenaVec[Mention['k], 'k], aggregate: bool, is_exposed: bool, note: Str['k]) -> Buffer! {
-    let src = source(&mut cx, g, home);
+    let src = source(@cx, g, home);
     let first = declaration_line(&cx, src, pos.line);
     let mut out = out.put("<section class=\"item-entry\" id=\"").write(&cx, anchor).put("\">\n<h3 class=\"item-heading doc-kind-")
         .write(&cx, kind).put("\"><code>").write(&cx, kind).put("</code> <a class=\"item-name\" href=\"#").write(&cx, anchor).put("\">");
     out = html(&cx, out, name).put("</a>");
-    out = source_link(&mut cx, g, out, page, home, first).put("</h3>\n");
-    out = out.put(signature(&mut cx, g, view, page, src, first, aggregate, is_exposed, found));
+    out = source_link(@cx, g, out, page, home, first).put("</h3>\n");
+    out = out.put(signature(@cx, g, view, page, src, first, aggregate, is_exposed, found));
     if !note.is_empty() { out = out.put("<p class=\"item-note\">").write(&cx, note).put("</p>\n"); }
-    let doc = prose(&mut cx, src, first);
+    let doc = prose(@cx, src, first);
     if !doc.is_empty() { out = out.put("\n").write(&cx, doc).put("\n"); }
     out.put("</section>\n\n")
 }
 
 // The anchor of a member of an impl: `method.read_line`, `const.MAX`.
 forall 'k.
-fn member_anchor(&mut cx: Domain!['k], member: S::Member['k]) -> Str['k] {
+fn member_anchor(@cx: Domain!['k], member: S::Member['k]) -> Str['k] {
     match member {
-        Fn(f) => encode(&cx, Buffer!::new().put("method."), f.name).save(&mut cx),
-        Const(c) => encode(&cx, Buffer!::new().put("const."), c.name).save(&mut cx),
+        Fn(f) => encode(&cx, Buffer!::new().put("method."), f.name).save(@cx),
+        Const(c) => encode(&cx, Buffer!::new().put("const."), c.name).save(@cx),
     }
 }
 
@@ -389,24 +389,24 @@ fn member_kind(&cx: Domain!['k], member: S::Member['k]) -> Str['k] {
 }
 
 forall 'k.
-fn member_mentions(&mut cx: Domain!['k], g: Gen['k], member: S::Member['k]) -> ArenaVec[Mention['k], 'k] {
+fn member_mentions(@cx: Domain!['k], g: Gen['k], member: S::Member['k]) -> ArenaVec[Mention['k], 'k] {
     match member {
-        Fn(f) => mentions(&mut cx, g, S::Item::Fn.(f)),
-        Const(c) => mentions(&mut cx, g, S::Item::Const.(c)),
+        Fn(f) => mentions(@cx, g, S::Item::Fn.(f)),
+        Const(c) => mentions(@cx, g, S::Item::Const.(c)),
     }
 }
 
 forall 'k.
-fn member_entry(&mut cx: Domain!['k], g: Gen['k], out: Buffer!, view: usize, page: Str['k], m: Member['k], note: Str['k]) -> Buffer! {
-    entry(&mut cx, g, out, view, page, m.home, member_anchor(&mut cx, m.member), member_kind(&cx, m.member), member_name(m.member),
-        member_pos(m.member), member_mentions(&mut cx, g, m.member), false, false, note)
+fn member_entry(@cx: Domain!['k], g: Gen['k], out: Buffer!, view: usize, page: Str['k], m: Member['k], note: Str['k]) -> Buffer! {
+    entry(@cx, g, out, view, page, m.home, member_anchor(@cx, m.member), member_kind(&cx, m.member), member_name(m.member),
+        member_pos(m.member), member_mentions(@cx, g, m.member), false, false, note)
 }
 
 // The anchors of instances shown on one page: each its own, unless two share it, when each also
 // gets its module's path.
 forall 'k.
-fn instance_anchors(&mut cx: Domain!['k], g: Gen['k], shown: ArenaVec[Inst['k], 'k]) -> ArenaVec[Str['k], 'k] {
-    let out: ArenaVec[Str['k], 'k] = ArenaVec::new(&mut cx);
+fn instance_anchors(@cx: Domain!['k], g: Gen['k], shown: ArenaVec[Inst['k], 'k]) -> ArenaVec[Str['k], 'k] {
+    let out: ArenaVec[Str['k], 'k] = ArenaVec::new(@cx);
     let mut i = 0usize;
     while i < shown.len(&cx) {
         let it = shown.at(&cx, i);
@@ -417,10 +417,10 @@ fn instance_anchors(&mut cx: Domain!['k], g: Gen['k], shown: ArenaVec[Inst['k], 
             j = j + 1usize;
         }
         if shared {
-            let place = Buffer!::new().write(&cx, package_name(&cx, g, it.home.package)).put("::").write(&cx, it.home.path.join(&mut cx, "::")).save(&mut cx);
-            out.push(&mut cx, encode(&cx, Buffer!::new().write(&cx, it.anchor).put("."), place).save(&mut cx));
+            let place = Buffer!::new().write(&cx, package_name(&cx, g, it.home.package)).put("::").write(&cx, it.home.path.join(@cx, "::")).save(@cx);
+            out.push(@cx, encode(&cx, Buffer!::new().write(&cx, it.anchor).put("."), place).save(@cx));
         } else {
-            out.push(&mut cx, it.anchor);
+            out.push(@cx, it.anchor);
         }
         i = i + 1usize;
     }
@@ -428,15 +428,15 @@ fn instance_anchors(&mut cx: Domain!['k], g: Gen['k], shown: ArenaVec[Inst['k], 
 }
 
 forall 'k.
-fn instance_entries(&mut cx: Domain!['k], g: Gen['k], out: Buffer!, view: usize, page: Str['k], shown: ArenaVec[Inst['k], 'k], noted: bool) -> Buffer! {
-    let anchors = instance_anchors(&mut cx, g, shown);
+fn instance_entries(@cx: Domain!['k], g: Gen['k], out: Buffer!, view: usize, page: Str['k], shown: ArenaVec[Inst['k], 'k], noted: bool) -> Buffer! {
+    let anchors = instance_anchors(@cx, g, shown);
     let mut out = out;
     let mut i = 0usize;
     while i < shown.len(&cx) {
         let it = shown.at(&cx, i);
-        let note = if noted { module_link(&mut cx, g, Buffer!::new().put("In "), view, page, it.home).put(".").save(&mut cx) } else { lit(&cx, "") };
-        out = entry(&mut cx, g, out, view, page, it.home, anchors.at(&cx, i), lit(&cx, "instance"), it.head, it.decl.pos,
-            mentions(&mut cx, g, S::Item::Instance.(it.decl)), false, false, note);
+        let note = if noted { module_link(@cx, g, Buffer!::new().put("In "), view, page, it.home).put(".").save(@cx) } else { lit(&cx, "") };
+        out = entry(@cx, g, out, view, page, it.home, anchors.at(&cx, i), lit(&cx, "instance"), it.head, it.decl.pos,
+            mentions(@cx, g, S::Item::Instance.(it.decl)), false, false, note);
         i = i + 1usize;
     }
     out
@@ -475,22 +475,22 @@ forall 'k.
 fn page_text(&cx: Domain!['k], g: Gen['k], head: Buffer!, nav_records: Buffer!, sorted: ArenaVec[Loc['k], 'k], current: Str['k], body: Buffer!) -> Buffer! {
     let mut out = head;
     let mut nav_records = nav_records;
-    if &nav_records.len() == 0usize { out = out.put("nav_items = []\n"); }
+    if nav_records.&len() == 0usize { out = out.put("nav_items = []\n"); }
     out = tree(&cx, g, out.put(nav_records), sorted, current);
     out.put("+++\n").put(body)
 }
 
 // The file of a page under the output directory: `std/io/index.md`, `std/io/struct.File~.md`.
 forall 'k.
-fn page_file(&mut cx: Domain!['k], g: Gen['k], site: Str['k], l: Loc['k], name: Str['k]) -> Str['k] {
-    let mut folder = path(&mut cx, site, package_name(&cx, g, l.package));
+fn page_file(@cx: Domain!['k], g: Gen['k], site: Str['k], l: Loc['k], name: Str['k]) -> Str['k] {
+    let mut folder = path(@cx, site, package_name(&cx, g, l.package));
     let mut i = 0usize;
     while i < l.path.len(&cx) {
-        folder = path(&mut cx, folder, l.path.at(&cx, i));
-        directory(&mut cx, folder);
+        folder = path(@cx, folder, l.path.at(&cx, i));
+        directory(@cx, folder);
         i = i + 1usize;
     }
-    path(&mut cx, folder, name)
+    path(@cx, folder, name)
 }
 
 // --------------------------------------------------------------- the pages --
@@ -498,16 +498,16 @@ fn page_file(&mut cx: Domain!['k], g: Gen['k], site: Str['k], l: Loc['k], name: 
 // What a module's impls give methods to, beside its own types: the primitive and builtin types
 // (`u8`, `NonNull`) by name.
 forall 'k.
-fn primitives(&mut cx: Domain!['k], g: Gen['k], home: ModuleId['k]) -> ArenaVec[Str['k], 'k] {
-    let out: ArenaVec[Str['k], 'k] = ArenaVec::new(&mut cx);
+fn primitives(@cx: Domain!['k], g: Gen['k], home: ModuleId['k]) -> ArenaVec[Str['k], 'k] {
+    let out: ArenaVec[Str['k], 'k] = ArenaVec::new(@cx);
     let items = g.r.scopes.at(&cx, home).items;
     let mut i = 0usize;
     while i < items.len(&cx) {
         match items.at(&cx, i) {
-            Impl(block) => match impl_owner(&mut cx, g.r, block) {
+            Impl(block) => match impl_owner(@cx, g.r, block) {
                 Some(owner) => match owner {
-                    Prim(name) => if !out.contains(&cx, name) { out.push(&mut cx, name); },
-                    Builtin(name) => if !out.contains(&cx, name) { out.push(&mut cx, name); },
+                    Prim(name) => if !out.contains(&cx, name) { out.push(@cx, name); },
+                    Builtin(name) => if !out.contains(&cx, name) { out.push(@cx, name); },
                     _ => (),
                 },
                 None => (),
@@ -520,20 +520,20 @@ fn primitives(&mut cx: Domain!['k], g: Gen['k], home: ModuleId['k]) -> ArenaVec[
 }
 
 forall 'k.
-fn primitive_kind(&mut cx: Domain!['k], name: Str['k]) -> Str['k] {
-    if is_prim(&mut cx, name) { lit(&cx, "primitive") } else { lit(&cx, "builtin") }
+fn primitive_kind(@cx: Domain!['k], name: Str['k]) -> Str['k] {
+    if is_prim(@cx, name) { lit(&cx, "primitive") } else { lit(&cx, "builtin") }
 }
 
 // The members a module's impls give to the primitive or builtin type `name`.
 forall 'k.
-fn primitive_members(&mut cx: Domain!['k], g: Gen['k], home: ModuleId['k], name: Str['k]) -> ArenaVec[Member['k], 'k] {
-    let out: ArenaVec[Member['k], 'k] = ArenaVec::new(&mut cx);
+fn primitive_members(@cx: Domain!['k], g: Gen['k], home: ModuleId['k], name: Str['k]) -> ArenaVec[Member['k], 'k] {
+    let out: ArenaVec[Member['k], 'k] = ArenaVec::new(@cx);
     let items = g.r.scopes.at(&cx, home).items;
     let mut i = 0usize;
     while i < items.len(&cx) {
         match items.at(&cx, i) {
             Impl(block) => {
-                let mine = match impl_owner(&mut cx, g.r, block) {
+                let mine = match impl_owner(@cx, g.r, block) {
                     Some(owner) => match owner {
                         Prim(n) => n.eq(&cx, name),
                         Builtin(n) => n.eq(&cx, name),
@@ -544,7 +544,7 @@ fn primitive_members(&mut cx: Domain!['k], g: Gen['k], home: ModuleId['k], name:
                 if mine {
                     let mut m = 0usize;
                     while m < block.items.len(&cx) {
-                        out.push(&mut cx, Member.{ home, member: block.items.at(&cx, m) });
+                        out.push(@cx, Member.{ home, member: block.items.at(&cx, m) });
                         m = m + 1usize;
                     }
                 }
@@ -570,11 +570,11 @@ fn kind_label(&cx: Domain!['k], kind: Str['k]) -> Str['k] {
 
 // A note on a page of a re-exported module: where the module, or the item, is declared.
 forall 'k.
-fn re_export_note(&mut cx: Domain!['k], g: Gen['k], out: Buffer!, l: Loc['k], page: Str['k], target: Option[Str['k]], title: Str['k]) -> Buffer! {
+fn re_export_note(@cx: Domain!['k], g: Gen['k], out: Buffer!, l: Loc['k], page: Str['k], target: Option[Str['k]], title: Str['k]) -> Buffer! {
     if !re_exported(&cx, l) { return out; }
     let mut out = out.put("<p class=\"re-export-note\">Re-exported from ");
     out = match target {
-        Some(url) => out.put("<a href=\"").write(&cx, relative(&mut cx, page, url)).put("\"><code>").write(&cx, title).put("</code></a>"),
+        Some(url) => out.put("<a href=\"").write(&cx, relative(@cx, page, url)).put("\"><code>").write(&cx, title).put("</code></a>"),
         None => out.put("<code>").write(&cx, title).put("</code>"),
     };
     out.put(".</p>\n")
@@ -584,11 +584,11 @@ fn re_export_note(&mut cx: Domain!['k], g: Gen['k], out: Buffer!, l: Loc['k], pa
 // a module without a page that `l` exports it from), or of a primitive or builtin type the impls of
 // `l`'s module give methods to (`it` none, `home` the module).
 forall 'k.
-fn item_page(&mut cx: Domain!['k], g: Gen['k], site: Str['k], l: Loc['k], sorted: ArenaVec[Loc['k], 'k], siblings: Str['k], kind: Str['k], name: Str['k], home: ModuleId['k], it: Option[S::Item['k]]) {
+fn item_page(@cx: Domain!['k], g: Gen['k], site: Str['k], l: Loc['k], sorted: ArenaVec[Loc['k], 'k], siblings: Str['k], kind: Str['k], name: Str['k], home: ModuleId['k], it: Option[S::Item['k]]) {
     let view = l.package;
-    let url = item_url(&mut cx, l, kind, name);
-    let src = source(&mut cx, g, home);
-    let head = front(&cx, "doc.html", f"{l.title}::{name}".write(&cx, Buffer!::new()).save(&mut cx),
+    let url = item_url(@cx, l, kind, name);
+    let src = source(@cx, g, home);
+    let head = front(&cx, "doc.html", f"{l.title}::{name}".write(&cx, Buffer!::new()).save(@cx),
         kind_label(&cx, kind), name, l.url, l.title, package_name(&cx, g, view));
     let mut head = toml(&cx, head.put("permalink = "), url).put("\n");
     let mut navs = Buffer!::new();
@@ -609,29 +609,29 @@ fn item_page(&mut cx: Domain!['k], g: Gen['k], site: Str['k], l: Loc['k], sorted
                 _ => S::Pos.{ line: 1u32, col: 1u32 },
             };
             let first = declaration_line(&cx, src, pos.line);
-            body = heading(&mut cx, g, body, l, url, kind, kind_label(&cx, kind), Option::Some.(name), source_url(&mut cx, g, home, first));
+            body = heading(@cx, g, body, l, url, kind, kind_label(&cx, kind), Option::Some.(name), source_url(@cx, g, home, first));
             let (canonical, title) = match decl {
-                Some(d) => (decl_url(&mut cx, g, home.package, d), match item_loc(&cx, g, home.package, d) {
+                Some(d) => (decl_url(@cx, g, home.package, d), match item_loc(&cx, g, home.package, d) {
                     Some(c) => c.title,
-                    None => module_title(&mut cx, g.r, home.package, home.path),
+                    None => module_title(@cx, g.r, home.package, home.path),
                 }),
-                None => (Option::None, module_title(&mut cx, g.r, home.package, home.path)),
+                None => (Option::None, module_title(@cx, g.r, home.package, home.path)),
             };
-            body = re_export_note(&mut cx, g, body, l, url, canonical, Buffer!::new().write(&cx, title).put("::").write(&cx, name).save(&mut cx));
+            body = re_export_note(@cx, g, body, l, url, canonical, Buffer!::new().write(&cx, title).put("::").write(&cx, name).save(@cx));
             let (aggregate, is_exposed) = match item {
                 Struct(d) => (true, d.exposure.is_some()),
                 Enum(d) => (true, d.exposure.is_some()),
                 Trait(_) => (true, true),
                 _ => (false, false),
             };
-            body = body.put(signature(&mut cx, g, view, url, src, first, aggregate, is_exposed, mentions(&mut cx, g, item)));
-            let doc = prose(&mut cx, src, first);
+            body = body.put(signature(@cx, g, view, url, src, first, aggregate, is_exposed, mentions(@cx, g, item)));
+            let doc = prose(@cx, src, first);
             if !doc.is_empty() { body = body.put("\n").write(&cx, doc).put("\n"); }
         },
         None => {
-            body = heading(&mut cx, g, body, l, url, kind, kind_label(&cx, kind), Option::Some.(name), lit(&cx, ""));
+            body = heading(@cx, g, body, l, url, kind, kind_label(&cx, kind), Option::Some.(name), lit(&cx, ""));
             body = body.put("<p class=\"item-note\">The methods of <code>").write(&cx, name).put("</code> that ");
-            body = module_link(&mut cx, g, body, view, url, home).put(" defines, and the instances that mention it.</p>\n\n");
+            body = module_link(@cx, g, body, view, url, home).put(" defines, and the instances that mention it.</p>\n\n");
         },
     }
     // methods
@@ -639,18 +639,18 @@ fn item_page(&mut cx: Domain!['k], g: Gen['k], site: Str['k], l: Loc['k], sorted
     let members = match decl {
         Some(d) => match g.methods.get(&cx, d.id) {
             Some(found) => found,
-            None => ArenaVec::new(&mut cx),
+            None => ArenaVec::new(@cx),
         },
-        None => if it.is_none() { primitive_members(&mut cx, g, home, name) } else { ArenaVec::new(&mut cx) },
+        None => if it.is_none() { primitive_members(@cx, g, home, name) } else { ArenaVec::new(@cx) },
     };
     let mut m = 0usize;
     while m < members.len(&cx) {
         let member = members.at(&cx, m);
         let note = if key_eq(&cx, &member.home, &home) { lit(&cx, "") }
-            else { module_link(&mut cx, g, Buffer!::new().put("Defined in "), view, url, member.home).put(".").save(&mut cx) };
-        methods = member_entry(&mut cx, g, methods, view, url, member, note);
-        let anchor = member_anchor(&mut cx, member.member);
-        navs = nav(&cx, navs, lit(&cx, "Methods"), member_name(member.member), Buffer!::new().put("#").write(&cx, anchor).save(&mut cx), member_kind(&cx, member.member));
+            else { module_link(@cx, g, Buffer!::new().put("Defined in "), view, url, member.home).put(".").save(@cx) };
+        methods = member_entry(@cx, g, methods, view, url, member, note);
+        let anchor = member_anchor(@cx, member.member);
+        navs = nav(&cx, navs, lit(&cx, "Methods"), member_name(member.member), Buffer!::new().put("#").write(&cx, anchor).save(@cx), member_kind(&cx, member.member));
         m = m + 1usize;
     }
     match it {
@@ -659,11 +659,11 @@ fn item_page(&mut cx: Domain!['k], g: Gen['k], site: Str['k], l: Loc['k], sorted
                 let mut i = 0usize;
                 while i < t.methods.len(&cx) {
                     let f = t.methods.at(&cx, i);
-                    let anchor = encode(&cx, Buffer!::new().put("method."), f.name).save(&mut cx);
-                    let found: ArenaVec[Mention['k], 'k] = ArenaVec::new(&mut cx);
-                    mention_fn(&mut cx, g, found, f);
-                    methods = entry(&mut cx, g, methods, view, url, home, anchor, lit(&cx, "method"), f.name, f.pos, found, false, false, lit(&cx, ""));
-                    navs = nav(&cx, navs, lit(&cx, "Methods"), f.name, Buffer!::new().put("#").write(&cx, anchor).save(&mut cx), lit(&cx, "method"));
+                    let anchor = encode(&cx, Buffer!::new().put("method."), f.name).save(@cx);
+                    let found: ArenaVec[Mention['k], 'k] = ArenaVec::new(@cx);
+                    mention_fn(@cx, g, found, f);
+                    methods = entry(@cx, g, methods, view, url, home, anchor, lit(&cx, "method"), f.name, f.pos, found, false, false, lit(&cx, ""));
+                    navs = nav(&cx, navs, lit(&cx, "Methods"), f.name, Buffer!::new().put("#").write(&cx, anchor).save(@cx), lit(&cx, "method"));
                     i = i + 1usize;
                 }
             },
@@ -676,37 +676,37 @@ fn item_page(&mut cx: Domain!['k], g: Gen['k], site: Str['k], l: Loc['k], sorted
     let is_trait = kind.is(&cx, "trait");
     let shown = match decl {
         Some(d) => if is_trait {
-            g.instances.filter(&mut cx, |&cx, i| match i.trait_decl { Option::Some(t) => t.id == d.id, Option::None => false })
+            g.instances.filter(@cx, |&cx, i| match i.trait_decl { Option::Some(t) => t.id == d.id, Option::None => false })
         } else {
-            g.instances.filter(&mut cx, |&cx, i| i.types.contains(&cx, d.id))
+            g.instances.filter(@cx, |&cx, i| i.types.contains(&cx, d.id))
         },
-        None => g.instances.filter(&mut cx, |&cx, i| i.prims.contains(&cx, name)),
+        None => g.instances.filter(@cx, |&cx, i| i.prims.contains(&cx, name)),
     };
-    let anchors = instance_anchors(&mut cx, g, shown);
+    let anchors = instance_anchors(@cx, g, shown);
     let mut n = 0usize;
     while n < shown.len(&cx) {
         navs = nav(&cx, navs, if is_trait { lit(&cx, "Implementors") } else { lit(&cx, "Instances") }, shown.at(&cx, n).head,
-            Buffer!::new().put("#").write(&cx, anchors.at(&cx, n)).save(&mut cx), lit(&cx, "instance"));
+            Buffer!::new().put("#").write(&cx, anchors.at(&cx, n)).save(@cx), lit(&cx, "instance"));
         n = n + 1usize;
     }
-    let entries = instance_entries(&mut cx, g, Buffer!::new(), view, url, shown, true);
+    let entries = instance_entries(@cx, g, Buffer!::new(), view, url, shown, true);
     body = if is_trait { section(&cx, body, "implementors", "Implementors", entries) } else { section(&cx, body, "instances", "Instances", entries) };
     navs = navs.write(&cx, siblings);
-    let file = page_file(&mut cx, g, site, l, encode(&cx, Buffer!::new().write(&cx, kind).put("."), name).put(".md").save(&mut cx));
-    save(&mut cx, file, page_text(&cx, g, head, navs, sorted, l.url, body));
+    let file = page_file(@cx, g, site, l, encode(&cx, Buffer!::new().write(&cx, kind).put("."), name).put(".md").save(@cx));
+    save(@cx, file, page_text(&cx, g, head, navs, sorted, l.url, body));
 }
 
 // The page of the module at location `l`, and the pages of its types and traits.
 forall 'k.
-fn module_page(&mut cx: Domain!['k], g: Gen['k], site: Str['k], l: Loc['k], sorted: ArenaVec[Loc['k], 'k]) {
+fn module_page(@cx: Domain!['k], g: Gen['k], site: Str['k], l: Loc['k], sorted: ArenaVec[Loc['k], 'k]) {
     let view = l.package;
     let page = l.url;
     let home = l.actual;
-    let src = source(&mut cx, g, home);
+    let src = source(@cx, g, home);
     let scope = g.r.scopes.at(&cx, home);
     let n = l.path.len(&cx);
-    let parent = if n == 0usize { lit(&cx, "/") } else { module_url(&mut cx, g.r, view, l.path.slice(&mut cx, 0usize, n - 1usize)) };
-    let parent_title = if n == 0usize { lit(&cx, "All packages") } else { module_title(&mut cx, g.r, view, l.path.slice(&mut cx, 0usize, n - 1usize)) };
+    let parent = if n == 0usize { lit(&cx, "/") } else { module_url(@cx, g.r, view, l.path.slice(@cx, 0usize, n - 1usize)) };
+    let parent_title = if n == 0usize { lit(&cx, "All packages") } else { module_title(@cx, g.r, view, l.path.slice(@cx, 0usize, n - 1usize)) };
     let short = if n == 0usize { package_name(&cx, g, view) } else { l.path.at(&cx, n - 1usize) };
     let head = front(&cx, "doc.html", l.title, lit(&cx, "Module"), short, parent, parent_title, package_name(&cx, g, view));
     let mut nav_modules = Buffer!::new();
@@ -717,60 +717,60 @@ fn module_page(&mut cx: Domain!['k], g: Gen['k], site: Str['k], l: Loc['k], sort
     let mut nav_instances = Buffer!::new();
     let mut nav_impls = Buffer!::new();
     let mut nav_blanket = Buffer!::new();
-    let mut body = heading(&mut cx, g, Buffer!::new(), l, page, lit(&cx, "module"), lit(&cx, "Module"), Option::None, source_url(&mut cx, g, home, 1u32));
+    let mut body = heading(@cx, g, Buffer!::new(), l, page, lit(&cx, "module"), lit(&cx, "Module"), Option::None, source_url(@cx, g, home, 1u32));
     let canonical = match loc_of(&cx, g, home.package, home) {
         Some(c) => Option::Some.(c.url),
         None => Option::None,
     };
-    body = re_export_note(&mut cx, g, body, l, page, canonical, module_title(&mut cx, g.r, home.package, home.path));
-    let overview = module_prose(&mut cx, src);
+    body = re_export_note(@cx, g, body, l, page, canonical, module_title(@cx, g.r, home.package, home.path));
+    let overview = module_prose(@cx, src);
     if !overview.is_empty() { body = body.put("\n").write(&cx, overview).put("\n"); }
     // modules and re-exports
     let mut modules = Buffer!::new();
     let mut reexports = Buffer!::new();
     // the module's items, then those it exports from modules without a page, each with its module
-    let shown: ArenaVec[(S::Item['k], ModuleId['k]), 'k] = ArenaVec::new(&mut cx);
+    let shown: ArenaVec[(S::Item['k], ModuleId['k]), 'k] = ArenaVec::new(@cx);
     let mut si = 0usize;
     while si < scope.items.len(&cx) {
-        shown.push(&mut cx, (scope.items.at(&cx, si), home));
+        shown.push(@cx, (scope.items.at(&cx, si), home));
         si = si + 1usize;
     }
-    let exports = scope.exports.keys(&mut cx);
+    let exports = scope.exports.keys(@cx);
     let mut e = 0usize;
     while e < exports.len(&cx) {
         let name = exports.at(&cx, e);
-        match g.r.lookup(&mut cx, home, ArenaVec::one(&mut cx, name), S::Pos.{ line: 0u32, col: 0u32 }) {
+        match g.r.lookup(@cx, home, ArenaVec::one(@cx, name), S::Pos.{ line: 0u32, col: 0u32 }) {
             Ok(found) => match found {
-                Module(m) => match child_url(&mut cx, g, l, name, m) {
+                Module(m) => match child_url(@cx, g, l, name, m) {
                     Some(url) => {
-                        let line = summary(&mut cx, module_prose(&mut cx, source(&mut cx, g, m)));
-                        modules = row(&cx, modules, relative(&mut cx, page, url), lit(&cx, "module"), name, line);
+                        let line = summary(@cx, module_prose(@cx, source(@cx, g, m)));
+                        modules = row(&cx, modules, relative(@cx, page, url), lit(&cx, "module"), name, line);
                         nav_modules = nav(&cx, nav_modules, lit(&cx, "Modules"), name, url, lit(&cx, "module"));
                     },
                     None => (),
                 },
                 Decl(d) => if is_adopted(&cx, g, d) {
                     match item_of(d.node) {
-                        Some(item) => shown.push(&mut cx, (item, d.home)),
+                        Some(item) => shown.push(@cx, (item, d.home)),
                         None => (),
                     }
                 } else {
                     let target = match loc_of(&cx, g, view, d.home) {
                         Some(dl) => {
                             let kind = page_kind(&cx, d);
-                            let path = f"{dl.title}::{d.name}".write(&cx, Buffer!::new()).save(&mut cx);
-                            let url = if !kind.is_empty() { Option::Some.(item_url(&mut cx, dl, kind, d.name)) }
+                            let path = f"{dl.title}::{d.name}".write(&cx, Buffer!::new()).save(@cx);
+                            let url = if !kind.is_empty() { Option::Some.(item_url(@cx, dl, kind, d.name)) }
                                 else if d.kind.is(&cx, "fn") || d.kind.is(&cx, "const") {
-                                    Option::Some.(encode(&cx, Buffer!::new().write(&cx, dl.url).put("#").write(&cx, d.kind).put("."), d.name).save(&mut cx))
+                                    Option::Some.(encode(&cx, Buffer!::new().write(&cx, dl.url).put("#").write(&cx, d.kind).put("."), d.name).save(@cx))
                                 } else { Option::None };
                             (url, path)
                         },
                         None => (Option::None, d.name),
                     };
                     let (url, path) = target;
-                    let line = f"Re-export of `{path}`.".write(&cx, Buffer!::new()).save(&mut cx);
+                    let line = f"Re-export of `{path}`.".write(&cx, Buffer!::new()).save(@cx);
                     reexports = match url {
-                        Some(u) => row(&cx, reexports, relative(&mut cx, page, u), if page_kind(&cx, d).is_empty() { d.kind } else { page_kind(&cx, d) }, name, line),
+                        Some(u) => row(&cx, reexports, relative(@cx, page, u), if page_kind(&cx, d).is_empty() { d.kind } else { page_kind(&cx, d) }, name, line),
                         None => html(&cx, reexports.put("<tr><td><code>"), name).put("</code></td><td>Re-export.</td></tr>\n"),
                     };
                 },
@@ -792,8 +792,8 @@ fn module_page(&mut cx: Domain!['k], g: Gen['k], site: Str['k], l: Loc['k], sort
     let mut const_entries = Buffer!::new();
     let mut blanket = Buffer!::new();
     let mut siblings = Buffer!::new();
-    let section_name = Buffer!::new().put("In ").write(&cx, l.title).save(&mut cx);
-    let pages: ArenaVec[(Str['k], Str['k], ModuleId['k], Option[S::Item['k]]), 'k] = ArenaVec::new(&mut cx);
+    let section_name = Buffer!::new().put("In ").write(&cx, l.title).save(@cx);
+    let pages: ArenaVec[(Str['k], Str['k], ModuleId['k], Option[S::Item['k]]), 'k] = ArenaVec::new(@cx);
     let mut j = 0usize;
     while j < shown.len(&cx) {
         let (it, ih) = shown.at(&cx, j);
@@ -809,48 +809,48 @@ fn module_page(&mut cx: Domain!['k], g: Gen['k], site: Str['k], l: Loc['k], sort
         match named {
             Some(found) => {
                 let (kind, name, pos) = found;
-                let url = item_url(&mut cx, l, kind, name);
-                let line = summary_of(&mut cx, g, ih, pos);
+                let url = item_url(@cx, l, kind, name);
+                let line = summary_of(@cx, g, ih, pos);
                 if kind.is(&cx, "trait") || kind.is(&cx, "premise") {
-                    traits = row(&cx, traits, relative(&mut cx, page, url), kind, name, line);
+                    traits = row(&cx, traits, relative(@cx, page, url), kind, name, line);
                     nav_traits = nav(&cx, nav_traits, lit(&cx, "Traits"), name, url, kind);
                 } else {
-                    types = row(&cx, types, relative(&mut cx, page, url), kind, name, line);
+                    types = row(&cx, types, relative(@cx, page, url), kind, name, line);
                     nav_types = nav(&cx, nav_types, lit(&cx, "Types"), name, url, kind);
                 }
                 siblings = nav(&cx, siblings, section_name, name, url, kind);
-                pages.push(&mut cx, (kind, name, ih, Option::Some.(it)));
+                pages.push(@cx, (kind, name, ih, Option::Some.(it)));
             },
             None => (),
         }
         match it {
             Fn(f) => {
-                let anchor = encode(&cx, Buffer!::new().put("fn."), f.name).save(&mut cx);
-                let target = Buffer!::new().put("#").write(&cx, anchor).save(&mut cx);
-                fns = row(&cx, fns, target, lit(&cx, "fn"), f.name, summary_of(&mut cx, g, ih, f.pos));
+                let anchor = encode(&cx, Buffer!::new().put("fn."), f.name).save(@cx);
+                let target = Buffer!::new().put("#").write(&cx, anchor).save(@cx);
+                fns = row(&cx, fns, target, lit(&cx, "fn"), f.name, summary_of(@cx, g, ih, f.pos));
                 nav_fns = nav(&cx, nav_fns, lit(&cx, "Functions"), f.name, target, lit(&cx, "fn"));
-                fn_entries = entry(&mut cx, g, fn_entries, view, page, ih, anchor, lit(&cx, "fn"), f.name, f.pos, mentions(&mut cx, g, it), false, false, lit(&cx, ""));
+                fn_entries = entry(@cx, g, fn_entries, view, page, ih, anchor, lit(&cx, "fn"), f.name, f.pos, mentions(@cx, g, it), false, false, lit(&cx, ""));
             },
             Const(c) => {
-                let anchor = encode(&cx, Buffer!::new().put("const."), c.name).save(&mut cx);
-                let target = Buffer!::new().put("#").write(&cx, anchor).save(&mut cx);
-                consts = row(&cx, consts, target, lit(&cx, "const"), c.name, summary_of(&mut cx, g, ih, c.pos));
+                let anchor = encode(&cx, Buffer!::new().put("const."), c.name).save(@cx);
+                let target = Buffer!::new().put("#").write(&cx, anchor).save(@cx);
+                consts = row(&cx, consts, target, lit(&cx, "const"), c.name, summary_of(@cx, g, ih, c.pos));
                 nav_consts = nav(&cx, nav_consts, lit(&cx, "Constants"), c.name, target, lit(&cx, "const"));
-                const_entries = entry(&mut cx, g, const_entries, view, page, ih, anchor, lit(&cx, "const"), c.name, c.pos, mentions(&mut cx, g, it), false, false, lit(&cx, ""));
+                const_entries = entry(@cx, g, const_entries, view, page, ih, anchor, lit(&cx, "const"), c.name, c.pos, mentions(@cx, g, it), false, false, lit(&cx, ""));
             },
-            Impl(block) => match impl_owner(&mut cx, g.r, block) {
+            Impl(block) => match impl_owner(@cx, g.r, block) {
                 Some(owner) => match owner {
                     Decl(d) => if !key_eq(&cx, &d.home, &home) {
                         let mut m = 0usize;
                         while m < block.items.len(&cx) {
                             let member = block.items.at(&cx, m);
-                            let name = f"{d.name}::{member_name(member)}".write(&cx, Buffer!::new()).save(&mut cx);
-                            let line = summary_of(&mut cx, g, home, member_pos(member));
-                            impls = match decl_url(&mut cx, g, view, d) {
+                            let name = f"{d.name}::{member_name(member)}".write(&cx, Buffer!::new()).save(@cx);
+                            let line = summary_of(@cx, g, home, member_pos(member));
+                            impls = match decl_url(@cx, g, view, d) {
                                 Some(u) => {
-                                    let target = Buffer!::new().write(&cx, u).put("#").write(&cx, member_anchor(&mut cx, member)).save(&mut cx);
+                                    let target = Buffer!::new().write(&cx, u).put("#").write(&cx, member_anchor(@cx, member)).save(@cx);
                                     nav_impls = nav(&cx, nav_impls, lit(&cx, "Implementations"), name, target, member_kind(&cx, member));
-                                    row(&cx, impls, relative(&mut cx, page, target), member_kind(&cx, member), name, line)
+                                    row(&cx, impls, relative(@cx, page, target), member_kind(&cx, member), name, line)
                                 },
                                 None => html(&cx, impls.put("<tr><td><code>"), name).put("</code></td><td>").put(inline(&cx, Buffer!::new(), line)).put("</td></tr>\n"),
                             };
@@ -858,14 +858,14 @@ fn module_page(&mut cx: Domain!['k], g: Gen['k], site: Str['k], l: Loc['k], sort
                         }
                     },
                     Param(_) => {
-                        let impl_src = source(&mut cx, g, home);
-                        let note = html(&cx, Buffer!::new().put("In <code>"), line_text(&cx, impl_src, declaration_line(&cx, impl_src, block.pos.line))).put("</code>").save(&mut cx);
+                        let impl_src = source(@cx, g, home);
+                        let note = html(&cx, Buffer!::new().put("In <code>"), line_text(&cx, impl_src, declaration_line(&cx, impl_src, block.pos.line))).put("</code>").save(@cx);
                         let mut m = 0usize;
                         while m < block.items.len(&cx) {
                             let member = Member.{ home, member: block.items.at(&cx, m) };
-                            blanket = member_entry(&mut cx, g, blanket, view, page, member, note);
+                            blanket = member_entry(@cx, g, blanket, view, page, member, note);
                             nav_blanket = nav(&cx, nav_blanket, lit(&cx, "Blanket methods"), member_name(member.member),
-                                Buffer!::new().put("#").write(&cx, member_anchor(&mut cx, member.member)).save(&mut cx), member_kind(&cx, member.member));
+                                Buffer!::new().put("#").write(&cx, member_anchor(@cx, member.member)).save(@cx), member_kind(&cx, member.member));
                             m = m + 1usize;
                         }
                     },
@@ -877,27 +877,27 @@ fn module_page(&mut cx: Domain!['k], g: Gen['k], site: Str['k], l: Loc['k], sort
         }
         j = j + 1usize;
     }
-    let prims = primitives(&mut cx, g, home);
+    let prims = primitives(@cx, g, home);
     let mut p = 0usize;
     while p < prims.len(&cx) {
         let name = prims.at(&cx, p);
-        let kind = primitive_kind(&mut cx, name);
-        let url = item_url(&mut cx, l, kind, name);
-        let line = Buffer!::new().put("Methods of the ").put(if kind.is(&cx, "primitive") { "primitive" } else { "builtin" }).put(" type `").write(&cx, name).put("`.").save(&mut cx);
-        types = row(&cx, types, relative(&mut cx, page, url), kind, name, line);
+        let kind = primitive_kind(@cx, name);
+        let url = item_url(@cx, l, kind, name);
+        let line = Buffer!::new().put("Methods of the ").put(if kind.is(&cx, "primitive") { "primitive" } else { "builtin" }).put(" type `").write(&cx, name).put("`.").save(@cx);
+        types = row(&cx, types, relative(@cx, page, url), kind, name, line);
         nav_types = nav(&cx, nav_types, lit(&cx, "Types"), name, url, kind);
         siblings = nav(&cx, siblings, section_name, name, url, kind);
-        pages.push(&mut cx, (kind, name, home, Option::None));
+        pages.push(@cx, (kind, name, home, Option::None));
         p = p + 1usize;
     }
-    let own = g.instances.filter(&mut cx, |&cx, i| { let h = home; key_eq(&cx, &i.home, &h) });
+    let own = g.instances.filter(@cx, |&cx, i| { let h = home; key_eq(&cx, &i.home, &h) });
     let mut instances = Buffer!::new();
-    let anchors = instance_anchors(&mut cx, g, own);
+    let anchors = instance_anchors(@cx, g, own);
     let mut q = 0usize;
     while q < own.len(&cx) {
         let it = own.at(&cx, q);
-        let target = Buffer!::new().put("#").write(&cx, anchors.at(&cx, q)).save(&mut cx);
-        instances = row(&cx, instances, target, lit(&cx, "instance"), it.head, summary_of(&mut cx, g, home, it.decl.pos));
+        let target = Buffer!::new().put("#").write(&cx, anchors.at(&cx, q)).save(@cx);
+        instances = row(&cx, instances, target, lit(&cx, "instance"), it.head, summary_of(@cx, g, home, it.decl.pos));
         nav_instances = nav(&cx, nav_instances, lit(&cx, "Instances"), it.head, target, lit(&cx, "instance"));
         q = q + 1usize;
     }
@@ -909,96 +909,96 @@ fn module_page(&mut cx: Domain!['k], g: Gen['k], site: Str['k], l: Loc['k], sort
     body = table(&cx, body, "implementations", "Methods of other modules' types", impls);
     body = section(&cx, body, "function-declarations", "Function declarations", fn_entries);
     body = section(&cx, body, "constant-declarations", "Constant declarations", const_entries);
-    body = section(&cx, body, "instance-declarations", "Instance declarations", instance_entries(&mut cx, g, Buffer!::new(), view, page, own, false));
+    body = section(&cx, body, "instance-declarations", "Instance declarations", instance_entries(@cx, g, Buffer!::new(), view, page, own, false));
     body = section(&cx, body, "blanket-methods", "Blanket methods", blanket);
     let navs = nav_modules.put(nav_types).put(nav_traits).put(nav_fns).put(nav_consts).put(nav_instances).put(nav_impls).put(nav_blanket);
-    save(&mut cx, page_file(&mut cx, g, site, l, lit(&cx, "index.md")), page_text(&cx, g, head, navs, sorted, page, body));
-    let around = siblings.save(&mut cx);
+    save(@cx, page_file(@cx, g, site, l, lit(&cx, "index.md")), page_text(&cx, g, head, navs, sorted, page, body));
+    let around = siblings.save(@cx);
     let mut k = 0usize;
     while k < pages.len(&cx) {
         let (kind, name, ih, it) = pages.at(&cx, k);
-        item_page(&mut cx, g, site, l, sorted, around, kind, name, ih, it);
+        item_page(@cx, g, site, l, sorted, around, kind, name, ih, it);
         k = k + 1usize;
     }
 }
 
 // The page of a source file, each line with the anchor `L<n>`.
 forall 'k.
-fn source_page(&mut cx: Domain!['k], g: Gen['k], site: Str['k], home: ModuleId['k]) {
-    let src = source(&mut cx, g, home);
+fn source_page(@cx: Domain!['k], g: Gen['k], site: Str['k], home: ModuleId['k]) {
+    let src = source(@cx, g, home);
     let name = package_name(&cx, g, home.package);
-    let title = f"{name}/{src.file}".write(&cx, Buffer!::new()).save(&mut cx);
-    let url = f"/src/{title}.html".write(&cx, Buffer!::new()).save(&mut cx);
+    let title = f"{name}/{src.file}".write(&cx, Buffer!::new()).save(@cx);
+    let url = f"/src/{title}.html".write(&cx, Buffer!::new()).save(@cx);
     let mut out = Buffer!::new().put("+++\nlayout = \"source.html\"\ntitle = ");
     out = toml(&cx, out, title);
     out = toml(&cx, out.put("\npermalink = "), url);
-    out = toml(&cx, out.put("\nparent = "), f"/{name}/".write(&cx, Buffer!::new()).save(&mut cx));
+    out = toml(&cx, out.put("\nparent = "), f"/{name}/".write(&cx, Buffer!::new()).save(@cx));
     out = toml(&cx, out.put("\nparent_title = "), name).put("\n+++\n");
     out = html(&cx, out.put("<h1 class=\"source-title\">"), title).put("</h1>\n");
-    let body = highlight(&mut cx, src.text, 0usize, ArenaVec::new(&mut cx), 0usize).save(&mut cx);
+    let body = highlight(@cx, src.text, 0usize, ArenaVec::new(@cx), 0usize).save(@cx);
     out = out.put("<pre class=\"source\"><code class=\"language-kursal\">").put(lines(&cx, body, 1u32)).put("</code></pre>\n");
-    save(&mut cx, file_in(&mut cx, path(&mut cx, site, lit(&cx, "src")), Buffer!::new().write(&cx, title).put(".md").save(&mut cx)), out);
+    save(@cx, file_in(@cx, path(@cx, site, lit(&cx, "src")), Buffer!::new().write(&cx, title).put(".md").save(@cx)), out);
 }
 
 // ------------------------------------------------------------------ search --
 
 forall 'k.
-fn search_entry(&mut cx: Domain!['k], out: Buffer!, first: bool, name: Str['k], kind: Str['k], full: Str['k], url: Str['k], line: Str['k]) -> Buffer! {
+fn search_entry(@cx: Domain!['k], out: Buffer!, first: bool, name: Str['k], kind: Str['k], full: Str['k], url: Str['k], line: Str['k]) -> Buffer! {
     let mut out = if first { out.put("\n{\"n\":") } else { out.put(",\n{\"n\":") };
     out = json(&cx, out, name).put(",\"k\":");
     out = json(&cx, out, kind).put(",\"p\":");
     out = json(&cx, out, full).put(",\"u\":");
     out = json(&cx, out, url).put(",\"s\":");
-    json(&cx, out, plain(&mut cx, line)).put("}")
+    json(&cx, out, plain(@cx, line)).put("}")
 }
 
 forall 'k.
-fn joined(&mut cx: Domain!['k], a: Str['k], b: Str['k]) -> Str['k] {
-    f"{a}::{b}".write(&cx, Buffer!::new()).save(&mut cx)
+fn joined(@cx: Domain!['k], a: Str['k], b: Str['k]) -> Str['k] {
+    f"{a}::{b}".write(&cx, Buffer!::new()).save(@cx)
 }
 
 // Every documented item once, at the page the documented package (the first) links to: its name,
 // kind, path, URL and summary line. Krayon renders the file as a JSON template and checks that the
 // result is JSON; `text::json` escapes every `{` in a string, so no name or summary opens a tag.
 forall 'k.
-fn search_index(&mut cx: Domain!['k], g: Gen['k]) -> Buffer! {
+fn search_index(@cx: Domain!['k], g: Gen['k]) -> Buffer! {
     let mut out = Buffer!::new().put("[");
     let mut first = true;
-    let homes = g.by_actual.keys(&mut cx);
+    let homes = g.by_actual.keys(@cx);
     let mut h = 0usize;
     while h < homes.len(&cx) {
         let home = homes.at(&cx, h);
         let l = match loc_of(&cx, g, 0usize, home) { Some(found) => found, None => g.locs.at(&cx, 0usize) };
         let short = if l.path.is_empty(&cx) { package_name(&cx, g, l.package) } else { l.path.at(&cx, l.path.len(&cx) - 1usize) };
-        out = search_entry(&mut cx, out, first, short, lit(&cx, "module"), l.title, l.url, summary(&mut cx, module_prose(&mut cx, source(&mut cx, g, home))));
+        out = search_entry(@cx, out, first, short, lit(&cx, "module"), l.title, l.url, summary(@cx, module_prose(@cx, source(@cx, g, home))));
         first = false;
         let scope = g.r.scopes.at(&cx, home);
         let mut j = 0usize;
         while j < scope.items.len(&cx) {
             let it = scope.items.at(&cx, j);
             match it {
-                Struct(d) => { out = search_type(&mut cx, g, out, l, home, lit(&cx, "struct"), d.name, d.pos, Option::None); },
-                Enum(d) => { out = search_type(&mut cx, g, out, l, home, lit(&cx, "enum"), d.name, d.pos, Option::None); },
-                Tuple(d) => { out = search_type(&mut cx, g, out, l, home, lit(&cx, "tuple"), d.name, d.pos, Option::None); },
-                Alias(d) => { out = search_type(&mut cx, g, out, l, home, lit(&cx, "type"), d.name, d.pos, Option::None); },
-                Trait(d) => { out = search_type(&mut cx, g, out, l, home, lit(&cx, "trait"), d.name, d.pos, Option::Some.(d)); },
-                NamedPremise(d) => { out = search_type(&mut cx, g, out, l, home, lit(&cx, "premise"), d.name, d.pos, Option::None); },
+                Struct(d) => { out = search_type(@cx, g, out, l, home, lit(&cx, "struct"), d.name, d.pos, Option::None); },
+                Enum(d) => { out = search_type(@cx, g, out, l, home, lit(&cx, "enum"), d.name, d.pos, Option::None); },
+                Tuple(d) => { out = search_type(@cx, g, out, l, home, lit(&cx, "tuple"), d.name, d.pos, Option::None); },
+                Alias(d) => { out = search_type(@cx, g, out, l, home, lit(&cx, "type"), d.name, d.pos, Option::None); },
+                Trait(d) => { out = search_type(@cx, g, out, l, home, lit(&cx, "trait"), d.name, d.pos, Option::Some.(d)); },
+                NamedPremise(d) => { out = search_type(@cx, g, out, l, home, lit(&cx, "premise"), d.name, d.pos, Option::None); },
                 Fn(f) => {
-                    out = search_entry(&mut cx, out, false, f.name, lit(&cx, "fn"), joined(&mut cx, l.title, f.name),
-                        encode(&cx, Buffer!::new().write(&cx, l.url).put("#fn."), f.name).save(&mut cx), summary_of(&mut cx, g, home, f.pos));
+                    out = search_entry(@cx, out, false, f.name, lit(&cx, "fn"), joined(@cx, l.title, f.name),
+                        encode(&cx, Buffer!::new().write(&cx, l.url).put("#fn."), f.name).save(@cx), summary_of(@cx, g, home, f.pos));
                 },
                 Const(c) => {
-                    out = search_entry(&mut cx, out, false, c.name, lit(&cx, "const"), joined(&mut cx, l.title, c.name),
-                        encode(&cx, Buffer!::new().write(&cx, l.url).put("#const."), c.name).save(&mut cx), summary_of(&mut cx, g, home, c.pos));
+                    out = search_entry(@cx, out, false, c.name, lit(&cx, "const"), joined(@cx, l.title, c.name),
+                        encode(&cx, Buffer!::new().write(&cx, l.url).put("#const."), c.name).save(@cx), summary_of(@cx, g, home, c.pos));
                 },
-                Impl(block) => match impl_owner(&mut cx, g.r, block) {
+                Impl(block) => match impl_owner(@cx, g.r, block) {
                     Some(owner) => match owner {
                         Param(_) => {
                             let mut m = 0usize;
                             while m < block.items.len(&cx) {
                                 let member = block.items.at(&cx, m);
-                                out = search_entry(&mut cx, out, false, member_name(member), member_kind(&cx, member), joined(&mut cx, l.title, member_name(member)),
-                                    Buffer!::new().write(&cx, l.url).put("#").write(&cx, member_anchor(&mut cx, member)).save(&mut cx), summary_of(&mut cx, g, home, member_pos(member)));
+                                out = search_entry(@cx, out, false, member_name(member), member_kind(&cx, member), joined(@cx, l.title, member_name(member)),
+                                    Buffer!::new().write(&cx, l.url).put("#").write(&cx, member_anchor(@cx, member)).save(@cx), summary_of(@cx, g, home, member_pos(member)));
                                 m = m + 1usize;
                             }
                         },
@@ -1010,30 +1010,30 @@ fn search_index(&mut cx: Domain!['k], g: Gen['k]) -> Buffer! {
             }
             j = j + 1usize;
         }
-        let prims = primitives(&mut cx, g, home);
+        let prims = primitives(@cx, g, home);
         let mut p = 0usize;
         while p < prims.len(&cx) {
             let name = prims.at(&cx, p);
-            let kind = primitive_kind(&mut cx, name);
-            let url = item_url(&mut cx, l, kind, name);
-            out = search_entry(&mut cx, out, false, name, kind, joined(&mut cx, l.title, name), url, lit(&cx, ""));
-            let members = primitive_members(&mut cx, g, home, name);
+            let kind = primitive_kind(@cx, name);
+            let url = item_url(@cx, l, kind, name);
+            out = search_entry(@cx, out, false, name, kind, joined(@cx, l.title, name), url, lit(&cx, ""));
+            let members = primitive_members(@cx, g, home, name);
             let mut m = 0usize;
             while m < members.len(&cx) {
                 let member = members.at(&cx, m).member;
-                out = search_entry(&mut cx, out, false, member_name(member), member_kind(&cx, member), joined(&mut cx, joined(&mut cx, l.title, name), member_name(member)),
-                    Buffer!::new().write(&cx, url).put("#").write(&cx, member_anchor(&mut cx, member)).save(&mut cx), summary_of(&mut cx, g, home, member_pos(member)));
+                out = search_entry(@cx, out, false, member_name(member), member_kind(&cx, member), joined(@cx, joined(@cx, l.title, name), member_name(member)),
+                    Buffer!::new().write(&cx, url).put("#").write(&cx, member_anchor(@cx, member)).save(@cx), summary_of(@cx, g, home, member_pos(member)));
                 m = m + 1usize;
             }
             p = p + 1usize;
         }
-        let own = g.instances.filter(&mut cx, |&cx, i| { let h = home; key_eq(&cx, &i.home, &h) });
-        let anchors = instance_anchors(&mut cx, g, own);
+        let own = g.instances.filter(@cx, |&cx, i| { let h = home; key_eq(&cx, &i.home, &h) });
+        let anchors = instance_anchors(@cx, g, own);
         let mut q = 0usize;
         while q < own.len(&cx) {
             let it = own.at(&cx, q);
-            out = search_entry(&mut cx, out, false, it.head, lit(&cx, "instance"), joined(&mut cx, l.title, it.head),
-                Buffer!::new().write(&cx, l.url).put("#").write(&cx, anchors.at(&cx, q)).save(&mut cx), summary_of(&mut cx, g, home, it.decl.pos));
+            out = search_entry(@cx, out, false, it.head, lit(&cx, "instance"), joined(@cx, l.title, it.head),
+                Buffer!::new().write(&cx, l.url).put("#").write(&cx, anchors.at(&cx, q)).save(@cx), summary_of(@cx, g, home, it.decl.pos));
             q = q + 1usize;
         }
         h = h + 1usize;
@@ -1045,19 +1045,19 @@ fn search_index(&mut cx: Domain!['k], g: Gen['k]) -> Buffer! {
         match item_loc(&cx, g, 0usize, d) {
             Some(l) => match item_of(d.node) {
                 Some(it) => match it {
-                    Struct(x) => { out = search_type(&mut cx, g, out, l, d.home, lit(&cx, "struct"), x.name, x.pos, Option::None); },
-                    Enum(x) => { out = search_type(&mut cx, g, out, l, d.home, lit(&cx, "enum"), x.name, x.pos, Option::None); },
-                    Tuple(x) => { out = search_type(&mut cx, g, out, l, d.home, lit(&cx, "tuple"), x.name, x.pos, Option::None); },
-                    Alias(x) => { out = search_type(&mut cx, g, out, l, d.home, lit(&cx, "type"), x.name, x.pos, Option::None); },
-                    Trait(x) => { out = search_type(&mut cx, g, out, l, d.home, lit(&cx, "trait"), x.name, x.pos, Option::Some.(x)); },
-                    NamedPremise(x) => { out = search_type(&mut cx, g, out, l, d.home, lit(&cx, "premise"), x.name, x.pos, Option::None); },
+                    Struct(x) => { out = search_type(@cx, g, out, l, d.home, lit(&cx, "struct"), x.name, x.pos, Option::None); },
+                    Enum(x) => { out = search_type(@cx, g, out, l, d.home, lit(&cx, "enum"), x.name, x.pos, Option::None); },
+                    Tuple(x) => { out = search_type(@cx, g, out, l, d.home, lit(&cx, "tuple"), x.name, x.pos, Option::None); },
+                    Alias(x) => { out = search_type(@cx, g, out, l, d.home, lit(&cx, "type"), x.name, x.pos, Option::None); },
+                    Trait(x) => { out = search_type(@cx, g, out, l, d.home, lit(&cx, "trait"), x.name, x.pos, Option::Some.(x)); },
+                    NamedPremise(x) => { out = search_type(@cx, g, out, l, d.home, lit(&cx, "premise"), x.name, x.pos, Option::None); },
                     Fn(f) => {
-                        out = search_entry(&mut cx, out, false, f.name, lit(&cx, "fn"), joined(&mut cx, l.title, f.name),
-                            encode(&cx, Buffer!::new().write(&cx, l.url).put("#fn."), f.name).save(&mut cx), summary_of(&mut cx, g, d.home, f.pos));
+                        out = search_entry(@cx, out, false, f.name, lit(&cx, "fn"), joined(@cx, l.title, f.name),
+                            encode(&cx, Buffer!::new().write(&cx, l.url).put("#fn."), f.name).save(@cx), summary_of(@cx, g, d.home, f.pos));
                     },
                     Const(c) => {
-                        out = search_entry(&mut cx, out, false, c.name, lit(&cx, "const"), joined(&mut cx, l.title, c.name),
-                            encode(&cx, Buffer!::new().write(&cx, l.url).put("#const."), c.name).save(&mut cx), summary_of(&mut cx, g, d.home, c.pos));
+                        out = search_entry(@cx, out, false, c.name, lit(&cx, "const"), joined(@cx, l.title, c.name),
+                            encode(&cx, Buffer!::new().write(&cx, l.url).put("#const."), c.name).save(@cx), summary_of(@cx, g, d.home, c.pos));
                     },
                     _ => (),
                 },
@@ -1073,18 +1073,18 @@ fn search_index(&mut cx: Domain!['k], g: Gen['k]) -> Buffer! {
         let it = g.instances.at(&cx, n);
         if !g.by_actual.contains(&cx, it.home) {
             match it.trait_decl {
-                Some(t) => match decl_url(&mut cx, g, 0usize, t) {
+                Some(t) => match decl_url(@cx, g, 0usize, t) {
                     Some(url) => {
-                        let shown = g.instances.filter(&mut cx, |&cx, i| match i.trait_decl { Option::Some(o) => o.id == t.id, Option::None => false });
-                        let anchors = instance_anchors(&mut cx, g, shown);
+                        let shown = g.instances.filter(@cx, |&cx, i| match i.trait_decl { Option::Some(o) => o.id == t.id, Option::None => false });
+                        let anchors = instance_anchors(@cx, g, shown);
                         let mut at = 0usize;
                         let mut k = 0usize;
                         while k < shown.len(&cx) {
                             if key_eq(&cx, &(shown.at(&cx, k).home), &it.home) && shown.at(&cx, k).decl.id == it.decl.id { at = k; }
                             k = k + 1usize;
                         }
-                        out = search_entry(&mut cx, out, false, it.head, lit(&cx, "instance"), it.head,
-                            Buffer!::new().write(&cx, url).put("#").write(&cx, anchors.at(&cx, at)).save(&mut cx), summary_of(&mut cx, g, it.home, it.decl.pos));
+                        out = search_entry(@cx, out, false, it.head, lit(&cx, "instance"), it.head,
+                            Buffer!::new().write(&cx, url).put("#").write(&cx, anchors.at(&cx, at)).save(@cx), summary_of(@cx, g, it.home, it.decl.pos));
                     },
                     None => (),
                 },
@@ -1098,19 +1098,19 @@ fn search_index(&mut cx: Domain!['k], g: Gen['k]) -> Buffer! {
 
 // A type or trait in the search index, with its methods.
 forall 'k.
-fn search_type(&mut cx: Domain!['k], g: Gen['k], out: Buffer!, l: Loc['k], home: ModuleId['k], kind: Str['k], name: Str['k], pos: S::Pos, trait_decl: Option[S::TraitDecl['k]]) -> Buffer! {
-    let url = item_url(&mut cx, l, kind, name);
-    let full = joined(&mut cx, l.title, name);
-    let mut out = search_entry(&mut cx, out, false, name, kind, full, url, summary_of(&mut cx, g, home, pos));
+fn search_type(@cx: Domain!['k], g: Gen['k], out: Buffer!, l: Loc['k], home: ModuleId['k], kind: Str['k], name: Str['k], pos: S::Pos, trait_decl: Option[S::TraitDecl['k]]) -> Buffer! {
+    let url = item_url(@cx, l, kind, name);
+    let full = joined(@cx, l.title, name);
+    let mut out = search_entry(@cx, out, false, name, kind, full, url, summary_of(@cx, g, home, pos));
     match g.r.scopes.at(&cx, home).decls.get(&cx, name) {
         Some(d) => match g.methods.get(&cx, d.id) {
             Some(members) => {
                 let mut m = 0usize;
                 while m < members.len(&cx) {
                     let member = members.at(&cx, m);
-                    out = search_entry(&mut cx, out, false, member_name(member.member), member_kind(&cx, member.member), joined(&mut cx, full, member_name(member.member)),
-                        Buffer!::new().write(&cx, url).put("#").write(&cx, member_anchor(&mut cx, member.member)).save(&mut cx),
-                        summary_of(&mut cx, g, member.home, member_pos(member.member)));
+                    out = search_entry(@cx, out, false, member_name(member.member), member_kind(&cx, member.member), joined(@cx, full, member_name(member.member)),
+                        Buffer!::new().write(&cx, url).put("#").write(&cx, member_anchor(@cx, member.member)).save(@cx),
+                        summary_of(@cx, g, member.home, member_pos(member.member)));
                     m = m + 1usize;
                 }
             },
@@ -1123,8 +1123,8 @@ fn search_type(&mut cx: Domain!['k], g: Gen['k], out: Buffer!, l: Loc['k], home:
             let mut i = 0usize;
             while i < t.methods.len(&cx) {
                 let f = t.methods.at(&cx, i);
-                out = search_entry(&mut cx, out, false, f.name, lit(&cx, "method"), joined(&mut cx, full, f.name),
-                    encode(&cx, Buffer!::new().write(&cx, url).put("#method."), f.name).save(&mut cx), summary_of(&mut cx, g, home, f.pos));
+                out = search_entry(@cx, out, false, f.name, lit(&cx, "method"), joined(@cx, full, f.name),
+                    encode(&cx, Buffer!::new().write(&cx, url).put("#method."), f.name).save(@cx), summary_of(@cx, g, home, f.pos));
                 i = i + 1usize;
             }
         },
@@ -1138,49 +1138,49 @@ fn search_type(&mut cx: Domain!['k], g: Gen['k], out: Buffer!, l: Loc['k], home:
 // A package on the landing page: its name, linked to its root module, and the summary line of
 // that module's overview.
 forall 'k.
-fn package_entry(&mut cx: Domain!['k], g: Gen['k], out: Buffer!, package: usize, name: Str['k]) -> Buffer! {
+fn package_entry(@cx: Domain!['k], g: Gen['k], out: Buffer!, package: usize, name: Str['k]) -> Buffer! {
     let mut out = out.put("<li><a class=\"package-link\" href=\"");
-    out = html(&cx, out, relative(&mut cx, lit(&cx, "/"), f"/{name}/".write(&cx, Buffer!::new()).save(&mut cx))).put("\"><code>");
+    out = html(&cx, out, relative(@cx, lit(&cx, "/"), f"/{name}/".write(&cx, Buffer!::new()).save(@cx))).put("\"><code>");
     out = html(&cx, out, name).put("</code></a>");
-    let roots = g.locs.filter(&mut cx, |&cx, l| l.package == package && l.path.is_empty(&cx));
+    let roots = g.locs.filter(@cx, |&cx, l| l.package == package && l.path.is_empty(&cx));
     if !roots.is_empty(&cx) {
-        let line = summary(&mut cx, module_prose(&mut cx, source(&mut cx, g, roots.at(&cx, 0usize).actual)));
+        let line = summary(@cx, module_prose(@cx, source(@cx, g, roots.at(&cx, 0usize).actual)));
         if !line.is_empty() { out = inline(&cx, out.put("<p>"), line).put("</p>"); }
     }
     out.put("</li>\n")
 }
 
 forall 'k.
-fn generate(&mut cx: Domain!['k], r: Resolver['k], site: Str['k]) {
+fn generate(@cx: Domain!['k], r: Resolver['k], site: Str['k]) {
     let present = match path_exists(&cx, site) {
         Ok(found) => found,
         Err(e) => package::support::base::fail(Buffer!::new().put("cannot inspect documentation output")),
     };
     if present { package::support::base::fail(Buffer!::new().put("documentation output already exists; choose a new -o path")); }
-    let g = build(&mut cx, r);
-    directories(&mut cx, site);
+    let g = build(@cx, r);
+    directories(@cx, site);
     let mut index = Buffer!::new().put("+++\nlayout = \"index.html\"\ntitle = \"Packages\"\n+++\n# Package documentation\n\nGenerated from Kursal source.\n\n<ul class=\"package-list\">\n");
     let mut p = 0usize;
     while p < r.packages.len(&cx) {
         let name = package_name(&cx, g, p);
-        directory(&mut cx, path(&mut cx, site, name));
-        index = package_entry(&mut cx, g, index, p, name);
-        let sorted = g.locs.filter(&mut cx, |&cx, l| l.package == p);
-        sorted.sort_by(&mut cx, &|&cx, a, b| a.url.cmp(&cx, b.url));
+        directory(@cx, path(@cx, site, name));
+        index = package_entry(@cx, g, index, p, name);
+        let sorted = g.locs.filter(@cx, |&cx, l| l.package == p);
+        sorted.sort_by(@cx, &|&cx, a, b| a.url.cmp(&cx, b.url));
         let mut i = 0usize;
         while i < sorted.len(&cx) {
-            module_page(&mut cx, g, site, sorted.at(&cx, i), sorted);
+            module_page(@cx, g, site, sorted.at(&cx, i), sorted);
             i = i + 1usize;
         }
         p = p + 1usize;
     }
-    save(&mut cx, path(&mut cx, site, lit(&cx, "index.md")), index.put("</ul>\n"));
-    directory(&mut cx, path(&mut cx, site, lit(&cx, "src")));
-    let homes = r.scopes.keys(&mut cx);
+    save(@cx, path(@cx, site, lit(&cx, "index.md")), index.put("</ul>\n"));
+    directory(@cx, path(@cx, site, lit(&cx, "src")));
+    let homes = r.scopes.keys(@cx);
     let mut h = 0usize;
     while h < homes.len(&cx) {
-        source_page(&mut cx, g, site, homes.at(&cx, h));
+        source_page(@cx, g, site, homes.at(&cx, h));
         h = h + 1usize;
     }
-    save(&mut cx, path(&mut cx, site, lit(&cx, "search-index.json")), search_index(&mut cx, g));
+    save(@cx, path(@cx, site, lit(&cx, "search-index.json")), search_index(@cx, g));
 }

@@ -155,11 +155,11 @@ A **fused owner** (`Owned!`, `Array!`, `OwnedVec!`, `OwnedMap!`, `Drain!`,
 `Thread!`) carries `Ownership` where the parts it holds would carry
 `Obligation`, and so may sit inside what it owns (a tree). That is sound
 only while none of its operations gives out write access to its storage
-together with the owner itself by value: each takes `&mut self`, lending
+together with the owner itself by value: each takes `@self`, lending
 the storage only for the call, or consumes `self` and gives back parts that
 carry their `Obligation` again (`OwnedVec!::into_vec`'s `Vec!`,
 `Owned!::open`'s `Allocation!`). A function taking `self` and lending
-`&mut T` of its storage at once would let the owner be written into its own
+`@T` of its storage at once would let the owner be written into its own
 storage. Every value of a type that carries a marker is ended only by an
 operation that accounts for what it owns or owes: none has a safe `Dispose`
 or forget that drops it unread (the `Dispose` of `OwnedVec!`, `OwnedMap!`
@@ -385,7 +385,7 @@ integers, floats, raw pointers, `()` and `!`, and take one callback,
 
 ### 2.0d Lending a raw pointer's target
 
-`f(unsafe &mut *p)` lends the memory behind a raw pointer `p: *T` to a place
+`f(unsafe @*p)` lends the memory behind a raw pointer `p: *T` to a place
 parameter, as `core::mem::lend` does. The `unsafe` marker
 discharges this obligation, which nothing checks:
 
@@ -399,12 +399,12 @@ obligation instead:
 
 > **`p` points at a live, initialized `T`, and from the call until it
 > returns nothing writes that memory:** no other pointer, capability or
-> thread, and no other place the same call lends `&mut`. It may overlap
+> thread, and no other place the same call lends `@`. It may overlap
 > another place the same call lends shared only where `T` is `Copy`, as
 > two shared lends of one place may in safe code; a linear `T` lent shared
 > is lent whole, so two shared raw lends of one linear value break it.
 
-The callee treats the place as any other: lent `&mut`, it may move the
+The callee treats the place as any other: lent `@`, it may move the
 value out and must leave a `T` there when it returns; lent shared, it only
 reads it. A compiler may rely on
 either as it relies on the escape rule for a local place, for example to
@@ -487,7 +487,7 @@ holds one in its value (a struct, tuple or array of length above 0 with a compon
 with a payload that does, named types' fields included; not what a pointer in it points at), so such a
 read has undefined behavior. The checker rejects a read whose pointee is such a type
 (`unsafe_read_cannot_produce_never`), and so a lend of such a pointer's target
-(`f(unsafe &mut *p)`, section 2.0d), from which the callee could read one. It checks a generic read, `unsafe *p` with `p: *T`, at `T`
+(`f(unsafe @*p)`, section 2.0d), from which the callee could read one. It checks a generic read, `unsafe *p` with `p: *T`, at `T`
 itself, so it cannot see a `T` instantiated with such a type (`rd[!](p)` for
 `forall T. unsafe fn rd(p: *T) -> T { unsafe *p }`): there the obligation is the caller's, as it is
 for every other type the memory must hold.
@@ -643,7 +643,7 @@ block), `Ref::split`, discharging a `FieldSplit!`, `Owned!::new`/`update`).
 `core::frame::FrameAllocator::with` is class C too, though it builds a
 `Ref` into its own stack frame (`alloca`, `Ref::from_raw`), which goes when
 it returns. It takes the root of the `Ref`'s domain, lends it to its
-closure only `&mut`, so the closure has to give back the root itself with
+closure only `@`, so the closure has to give back the root itself with
 every node split from it joined, and ends it before returning. No token
 of the domain is left once the frame goes, so a `Ref` that got out can
 never be read or written; the value moves out first and is returned.
@@ -716,7 +716,7 @@ signature". It does not mean "verified correct".**
 **Zero sizes.** A zero-size type (`()`, a brand, a capability, an empty
 struct, an array of one of them) has size 0: `sizeof[T]()` is `0` and `alignof[T]()` is 1.
 Memory never holds one on its own: a raw load, store or `alloca` at one, or
-a lend of a raw pointer's target of one (`f(unsafe &mut *p)`), is rejected, `Copy` or not (compiler/README.md, "Zero-size types are erased"),
+a lend of a raw pointer's target of one (`f(unsafe @*p)`), is rejected, `Copy` or not (compiler/README.md, "Zero-size types are erased"),
 as are an unsafe cast from or to one and an extern parameter of one. So
 every function that reads or writes an element through a pointer takes
 `Sized` of it, `Sized[T]` for a type parameter (`where Sized[T]`): the

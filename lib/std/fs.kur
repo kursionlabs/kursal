@@ -48,10 +48,10 @@ fn read(&cx: C, path: Str['p]) -> Result[Buffer!, Error!] {
 
 /// `read`'s bytes in the arena of `cx`, as text of it.
 forall 'k, C, R where Allocate[C -> 'k, R], Read[C -> 'k].
-fn read_to_arena(&mut cx: C, path: Str['k]) -> Result[Str['k], Error!] {
+fn read_to_arena(@cx: C, path: Str['k]) -> Result[Str['k], Error!] {
     match read(&cx, path) {
         Err(e) => Result::Err.(e),
-        Ok(contents) => Result::Ok.(contents.save(&mut cx)),
+        Ok(contents) => Result::Ok.(contents.save(@cx)),
     }
 }
 
@@ -89,11 +89,11 @@ exposed struct Metadata {
 forall C, 'p where Read[C -> 'p].
 fn metadata(&cx: C, path: Str['p]) -> Result[Metadata, Error!] {
     let mut text = c_string(&cx, path);
-    let p = unsafe &text.as_ptr();
+    let p = unsafe text.&as_ptr();
     let size = unsafe alloca[u64]();
     unsafe *size = 0u64;
     // `p` holds the path and a NUL; `size` is a live `u64`.
-    let kind = unsafe kur_libc_fs_stat(p, &text.len() - 1usize, size);
+    let kind = unsafe kur_libc_fs_stat(p, text.&len() - 1usize, size);
     text.dispose();
     if kind < 0i32 {
         return Result::Err.(Error!.{ errno: 0i32 - kind });
@@ -110,7 +110,7 @@ forall C, 'p where Read[C -> 'p].
 fn path_exists(&cx: C, path: Str['p]) -> Result[bool, Error!] {
     match metadata(&cx, path) {
         Ok(found) => Result::Ok.(true),
-        Err(e) => match &e.kind() {
+        Err(e) => match e.&kind() {
             NotFound => {
                 e.dispose();
                 Result::Ok.(false)
@@ -129,8 +129,8 @@ fn path_exists(&cx: C, path: Str['p]) -> Result[bool, Error!] {
 forall C, 'p where Read[C -> 'p].
 fn canonicalize(&cx: C, path: Str['p]) -> Result[Buffer!, Error!] {
     let mut text = c_string(&cx, path);
-    let p = unsafe &text.as_ptr();
-    let result = unsafe kur_libc_fs_canonicalize(p, &text.len() - 1usize);
+    let p = unsafe text.&as_ptr();
+    let result = unsafe kur_libc_fs_canonicalize(p, text.&len() - 1usize);
     let error = unsafe kur_libc_fs_error();
     text.dispose();
     if unsafe (result as usize) == 0usize {
@@ -149,8 +149,8 @@ fn canonicalize(&cx: C, path: Str['p]) -> Result[Buffer!, Error!] {
 forall C, 'p where Read[C -> 'p].
 fn remove(&cx: C, path: Str['p]) -> Result[(), Error!] {
     let mut text = c_string(&cx, path);
-    let p = unsafe &text.as_ptr();
-    let code = unsafe kur_libc_fs_remove(p, &text.len() - 1usize);
+    let p = unsafe text.&as_ptr();
+    let code = unsafe kur_libc_fs_remove(p, text.&len() - 1usize);
     text.dispose();
     status(code)
 }
@@ -161,9 +161,9 @@ forall C, 'p where Read[C -> 'p].
 fn rename(&cx: C, from: Str['p], to: Str['p]) -> Result[(), Error!] {
     let mut a = c_string(&cx, from);
     let mut b = c_string(&cx, to);
-    let pa = unsafe &a.as_ptr();
-    let pb = unsafe &b.as_ptr();
-    let code = unsafe kur_libc_fs_rename(pa, &a.len() - 1usize, pb, &b.len() - 1usize);
+    let pa = unsafe a.&as_ptr();
+    let pb = unsafe b.&as_ptr();
+    let code = unsafe kur_libc_fs_rename(pa, a.&len() - 1usize, pb, b.&len() - 1usize);
     a.dispose();
     b.dispose();
     status(code)
@@ -174,8 +174,8 @@ fn rename(&cx: C, from: Str['p], to: Str['p]) -> Result[(), Error!] {
 forall C, 'p where Read[C -> 'p].
 fn mkdir(&cx: C, path: Str['p]) -> Result[(), Error!] {
     let mut text = c_string(&cx, path);
-    let p = unsafe &text.as_ptr();
-    let code = unsafe kur_libc_fs_mkdir(p, &text.len() - 1usize);
+    let p = unsafe text.&as_ptr();
+    let code = unsafe kur_libc_fs_mkdir(p, text.&len() - 1usize);
     text.dispose();
     status(code)
 }
@@ -210,8 +210,8 @@ instance Dispose[Directory! -> Result[(), Error!]] {
 forall C, 'p where Read[C -> 'p].
 fn read_dir(&cx: C, path: Str['p]) -> Result[Directory!, Error!] {
     let mut text = c_string(&cx, path);
-    let p = unsafe &text.as_ptr();
-    let handle = unsafe kur_libc_fs_open_directory(p, &text.len() - 1usize);
+    let p = unsafe text.&as_ptr();
+    let handle = unsafe kur_libc_fs_open_directory(p, text.&len() - 1usize);
     let error = unsafe kur_libc_fs_error();
     text.dispose();
     if unsafe (handle as usize) == 0usize {
@@ -231,7 +231,7 @@ unsafe fn is_dot(name: *u8) -> bool {
 impl Directory! {
     /// The next entry other than `.` and `..`, `Ok.(None)` at the end, in
     /// the order the system lists them.
-    fn next(&mut self) -> Result[Option[DirEntry!], Error!] {
+    fn next(@self) -> Result[Option[DirEntry!], Error!] {
         let { handle } = self;
         while true {
             let raw = unsafe kur_libc_fs_next_entry(handle);

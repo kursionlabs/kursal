@@ -87,11 +87,11 @@ class ClosureBoundaryTests(unittest.TestCase):
 
     def test_lifted_place_parameter_follows_environment(self):
         program = self.run_source('''
-        forall Env. fn invoke(f: closure[Env](&mut _: u32) -> u32, &mut x: u32) -> u32 { f(&mut x) }
+        forall Env. fn invoke(f: closure[Env](@_: u32) -> u32, @x: u32) -> u32 { f(@x) }
         fn main() -> i32 {
             let increment = 4u32;
             let mut n = 3u32;
-            let result = invoke(|&mut x: u32| { x = x + increment; x }, &mut n);
+            let result = invoke(|@x: u32| { x = x + increment; x }, @n);
             ((result + n) as i32)
         }''', 14)
         lifted = [f for name, f in program.funs.items() if '#closure' in name]
@@ -115,7 +115,7 @@ class ClosureBoundaryTests(unittest.TestCase):
             }''', 4)
 
     LENT = """forall R. fn run(&f: closure() -> R) -> R { f() }
-forall R. fn runm(&mut f: closure() -> R) -> R { f() }
+forall R. fn runm(@f: closure() -> R) -> R { f() }
 forall 'a. fn weigh(w: core::cap::Brand['a], n: u32) -> u32 { n + core::mem::sizeof[core::cap::Brand['a]]() as u32 }
 """
 
@@ -124,7 +124,7 @@ forall 'a. fn weigh(w: core::cap::Brand['a], n: u32) -> u32 { n + core::mem::siz
         self.run_source(self.LENT + '''fn main() -> i32 {
             let exists 'a. witness = core::cap::fresh();
             let mut n = 7u32;
-            let m = runm(&mut || { n = weigh(witness, n) + 1u32; n });
+            let m = runm(@|| { n = weigh(witness, n) + 1u32; n });
             let k = run(&|| { let w: core::cap::Brand['a] = witness; weigh(w, 30u32) });
             (n + m + k) as i32
         }''', 46)
@@ -136,7 +136,7 @@ forall 'a. fn weigh(w: core::cap::Brand['a], n: u32) -> u32 { n + core::mem::siz
             let mut i = 0u32;
             while i < 3u32 {
                 let exists 'b. each = core::cap::fresh();
-                total = total + runm(&mut || {
+                total = total + runm(@|| {
                     let exists 'c. inner = core::cap::fresh();
                     run(&|| weigh(outer, weigh(each, weigh(inner, i))))
                 });
@@ -193,7 +193,7 @@ forall 'a. fn weigh(w: core::cap::Brand['a], n: u32) -> u32 { n + core::mem::siz
         from kursal.infer import InferError
         cases = [
             ('fn() -> u32', 'fn code() -> u32 { 4u32 }'),
-            ('fn(&mut _: u32) -> u32', 'fn code(&mut env: u32) -> u32 { env }'),
+            ('fn(@_: u32) -> u32', 'fn code(@env: u32) -> u32 { env }'),
         ]
         for ty, function in cases:
             with self.subTest(ty=ty), self.assertRaisesRegex(InferError, 'closure'):
@@ -238,11 +238,11 @@ forall 'a. fn weigh(w: core::cap::Brand['a], n: u32) -> u32 { n + core::mem::siz
             }''', 3)
 
     FIELDS = """exposed struct Counter { n: u32 }
-impl Counter { fn tick(&mut self) -> u32 { self.n = self.n + 1u32; self.n } }
+impl Counter { fn tick(@self) -> u32 { self.n = self.n + 1u32; self.n } }
 exposed struct Pair { left: Counter, right: Counter }
-fn with(&mut c: Counter, &mut f: closure(u32) -> ()) { &mut c.tick(); f(1u32); }
+fn with(@c: Counter, @f: closure(u32) -> ()) { c.@tick(); f(1u32); }
 fn withr(&c: Counter, &f: closure() -> u32) -> u32 { c.n + f() }
-forall R. fn runm(&mut f: closure() -> R) -> R { f() }
+forall R. fn runm(@f: closure() -> R) -> R { f() }
 fn pair() -> Pair { Pair.{ left: Counter.{ n: 3u32 }, right: Counter.{ n: 4u32 } } }
 """
 
@@ -250,7 +250,7 @@ fn pair() -> Pair { Pair.{ left: Counter.{ n: 3u32 }, right: Counter.{ n: 4u32 }
         # The closure captures `p.right`, not `p`, so the call may lend `p.left` beside it.
         self.run_source(self.FIELDS + '''fn main() -> i32 {
             let mut p = pair();
-            with(&mut p.left, &mut |i| { p.right.n = p.right.n + i; &mut p.right.tick(); });
+            with(@p.left, @|i| { p.right.n = p.right.n + i; p.right.@tick(); });
             (p.left.n * 10u32 + p.right.n) as i32
         }''', 46)
         # Read only and Copy, `p.right.n` is captured by value beside a shared lend of `p.left`.
@@ -261,20 +261,20 @@ fn pair() -> Pair { Pair.{ left: Counter.{ n: 3u32 }, right: Counter.{ n: 4u32 }
         # A tuple's components, and a nested closure that reaches `t.1` through the outer one.
         self.run_source(self.FIELDS + '''fn main() -> i32 {
             let mut t = (Counter.{ n: 0u32 }, Counter.{ n: 5u32 });
-            with(&mut t.0, &mut |i| { let r = runm(&mut || -> u32 { &mut t.1.tick() }); });
+            with(@t.0, @|i| { let r = runm(@|| -> u32 { t.1.@tick() }); });
             (t.0.n * 10u32 + t.1.n) as i32
         }''', 16)
 
     def test_lent_closure_fields_still_overlap_what_the_call_lends(self):
         cases = (
-            ("&mut |i| { p.left.n = p.left.n + i; }", "'p.left.n' overlaps another place the same call lends"),
-            ("&mut |i| { touch(&mut p); }", "'p' overlaps another place the same call lends"),
+            ("@|i| { p.left.n = p.left.n + i; }", "'p.left.n' overlaps another place the same call lends"),
+            ("@|i| { touch(@p); }", "'p' overlaps another place the same call lends"),
         )
         for closure, message in cases:
             with self.subTest(closure=closure), self.assertRaisesRegex(KursError, message):
-                self.run_source(self.FIELDS + 'fn touch(&mut p: Pair) {}\nfn main() -> i32 {\n'
+                self.run_source(self.FIELDS + 'fn touch(@p: Pair) {}\nfn main() -> i32 {\n'
                                 '            let mut p = pair();\n'
-                                f'            with(&mut p.left, {closure});\n'
+                                f'            with(@p.left, {closure});\n'
                                 '            0i32\n        }', 0)
 
     def test_a_message_names_a_field_capture_by_its_path(self):
@@ -282,18 +282,18 @@ fn pair() -> Pair { Pair.{ left: Counter.{ n: 3u32 }, right: Counter.{ n: 4u32 }
         # variable alone, nor by the variable and the steps under the part.
         tokens = ("exposed struct Tok! { id: u32 }\nexposed struct Two! { a: Tok!, b: Tok! }\n"
                   "fn mk() -> Two! { Two!.{ a: Tok!.{ id: 1u32 }, b: Tok!.{ id: 2u32 } } }\n"
-                  "fn bump(&mut x: Tok!, &mut f: closure() -> ()) { x.id = x.id + 1u32; f(); }\n"
-                  "fn rd(&mut t: Two!, &f: closure() -> u32) -> u32 { f() }\n"
-                  "fn two(&mut f: closure() -> (), &g: closure() -> u32) -> u32 { f(); g() }\n"
+                  "fn bump(@x: Tok!, @f: closure() -> ()) { x.id = x.id + 1u32; f(); }\n"
+                  "fn rd(@t: Two!, &f: closure() -> u32) -> u32 { f() }\n"
+                  "fn two(@f: closure() -> (), &g: closure() -> u32) -> u32 { f(); g() }\n"
                   "fn kill(t: Two!) -> u32 { let { a, b } = t; let { id: x } = a; let { id: y } = b; x + y }\n")
         cases = (
-            ("let mut t = mk(); bump(&mut t.a, &mut || { let x = t.b; let { id } = x; }); kill(t) as i32",
+            ("let mut t = mk(); bump(@t.a, @|| { let x = t.b; let { id } = x; }); kill(t) as i32",
              "lent value 't.b' must be restored before return"),
-            ("let mut p = pair(); runm(&mut || { p.right.n = 9u32; with(&mut p.right, &mut |i| { p.right.n = i; }); }); "
+            ("let mut p = pair(); runm(@|| { p.right.n = 9u32; with(@p.right, @|i| { p.right.n = i; }); }); "
              "p.right.n as i32", "'p.right.n' overlaps another place the same call lends"),
-            ("let mut p = pair(); two(&mut || { p.left.n = p.left.n + 1u32; }, &|| p.left.n) as i32",
+            ("let mut p = pair(); two(@|| { p.left.n = p.left.n + 1u32; }, &|| p.left.n) as i32",
              "p.left.n is captured by value, read when the closure is made, while the same call lends it"),
-            ("let mut t = mk(); let v = rd(&mut t, &|| t.b.id); (kill(t) + v) as i32",
+            ("let mut t = mk(); let v = rd(@t, &|| t.b.id); (kill(t) + v) as i32",
              "t.b.id is captured by value, read when the closure is made, while the same call lends it"),
         )
         for body, message in cases:
@@ -326,6 +326,6 @@ fn pair() -> Pair { Pair.{ left: Counter.{ n: 3u32 }, right: Counter.{ n: 4u32 }
         with self.assertRaisesRegex(KursError, "'p' overlaps another place the same call lends"):
             self.run_source(self.FIELDS + takes + '''fn main() -> i32 {
             let mut p = pair();
-            with(&mut p.left, &mut |i| { p.right.n = take(|| p.right.n) + i; });
+            with(@p.left, @|i| { p.right.n = take(|| p.right.n) + i; });
             0i32
         }''', 0)

@@ -63,7 +63,7 @@ IO_PROGRAMS: dict[str, tuple[str, str, str]] = {
             },
         }
     }
-    fn shown(&mut out: Buffer!, line: Result[Option[Buffer!], Error!]) {
+    fn shown(@out: Buffer!, line: Result[Option[Buffer!], Error!]) {
         out = match line {
             Result::Ok(found) => match found {
                 Option::Some(text) => out.write_byte(b'[').put(text).write_byte(b']'),
@@ -82,29 +82,29 @@ IO_PROGRAMS: dict[str, tuple[str, str, str]] = {
         write(&(), "in.txt", Buffer!::new().put("first\\nsecond\\nthird line\\nrest of it")).ignore();
         let mut out = Buffer!::new();
         let mut input = match File!::open_read(&(), "in.txt") { Result::Ok(f) => f.input(), Result::Err(e) => trap(), };
-        shown(&mut out, &mut input.read_line());
+        shown(@out, input.@read_line());
         let mut chunk = Buffer!::with_capacity(0usize);
-        let some = count(&mut input.read(&mut chunk, 3usize));
-        let none = count(&mut input.read(&mut chunk, 0usize));
-        let exact = count(&mut input.read_exact(&mut chunk, 5usize));
+        let some = count(input.@read(@chunk, 3usize));
+        let none = count(input.@read(@chunk, 0usize));
+        let exact = count(input.@read_exact(@chunk, 5usize));
         out = out.put(f" {some} {none} {exact} ").put(chunk).put(" ");
-        shown(&mut out, &mut input.read_line());
+        shown(@out, input.@read_line());
         out = match input.read_to_end() {
             Result::Ok(text) => out.put(" (").put(text).put(") "),
             Result::Err(e) => { let errno = e.errno; e.dispose(); out.put(" error ").put(errno) },
         };
         let mut second = match File!::open_read(&(), "in.txt") { Result::Ok(f) => f.input(), Result::Err(e) => trap(), };
-        shown(&mut out, &mut second.read_line());
+        shown(@out, second.@read_line());
         out = out.put(" ahead ").put(done(second)).put(" ");
         write(&(), "empty.txt", Buffer!::new()).ignore();
         let mut last = match File!::open_read(&(), "empty.txt") { Result::Ok(f) => f.input(), Result::Err(e) => trap(), };
-        shown(&mut out, &mut last.read_line());
+        shown(@out, last.@read_line());
         let mut empty = Buffer!::with_capacity(0usize);
-        let end = count(&mut last.read(&mut empty, 4usize));
-        let short = count(&mut last.read_exact(&mut empty, 4usize));
+        let end = count(last.@read(@empty, 4usize));
+        let short = count(last.@read_exact(@empty, 4usize));
         empty.dispose();
         let mut left = done(last);
-        let n = &left.len();
+        let n = left.&len();
         left.dispose();
         out = out.put(f" {end} {short} {n}");
         let failed = match File!::open_read(&(), ".") {
@@ -112,7 +112,7 @@ IO_PROGRAMS: dict[str, tuple[str, str, str]] = {
             Result::Ok(dir) => {
                 let mut dir = dir.input();
                 let mut bytes = Buffer!::new().put("kept");
-                let read = &mut dir.read(&mut bytes, 4usize);
+                let read = dir.@read(@bytes, 4usize);
                 done(dir).dispose();
                 out = out.put(" ").put(bytes);
                 match read {
@@ -180,7 +180,7 @@ IO_PROGRAMS: dict[str, tuple[str, str, str]] = {
         }
     }
     use std::option::{Option, Result};
-    fn shown(&mut out: Buffer!, line: Result[Option[Buffer!], Error!]) {
+    fn shown(@out: Buffer!, line: Result[Option[Buffer!], Error!]) {
         out = match line {
             Result::Ok(found) => match found {
                 Option::Some(text) => out.write_byte(b'[').put(text).write_byte(b']'),
@@ -198,21 +198,21 @@ IO_PROGRAMS: dict[str, tuple[str, str, str]] = {
     fn main() -> i32 {
         let mut out = Buffer!::new();
         let mut input = stdin();
-        shown(&mut out, &mut input.read_line());
-        shown(&mut out, &mut input.read_line());
+        shown(@out, input.@read_line());
+        shown(@out, input.@read_line());
         let mut chunk = Buffer!::new();
-        let some = count(&mut input.read(&mut chunk, 1usize));
-        let exact = count(&mut input.read_exact(&mut chunk, 2usize));
+        let some = count(input.@read(@chunk, 1usize));
+        let exact = count(input.@read_exact(@chunk, 2usize));
         out = out.put(f" {some} {exact} ").put(chunk);
-        shown(&mut out, &mut input.read_line());
+        shown(@out, input.@read_line());
         out = out.put(" ahead ").put(done(input));
         let mut second = stdin();
-        shown(&mut out, &mut second.read_line());
+        shown(@out, second.@read_line());
         done(second).dispose();
         let third = stdin();
-        let none = match third.read_to_end() { Result::Ok(text) => { let mut text = text; let n = &text.len(); text.dispose(); n }, Result::Err(e) => { e.dispose(); 9usize } };
+        let none = match third.read_to_end() { Result::Ok(text) => { let mut text = text; let n = text.&len(); text.dispose(); n }, Result::Err(e) => { e.dispose(); 9usize } };
         let mut fourth = stdin();
-        shown(&mut out, &mut fourth.read_line());
+        shown(@out, fourth.@read_line());
         done(fourth).dispose();
         stdout().put(out).dispose().ignore();
         if none == 4usize { 0 } else { 4 }
@@ -323,21 +323,21 @@ class StdRuntimeTests(unittest.TestCase):
                 end(7u32);
                 end(Buffer!::new().put("one"));
                 let mut words = OwnedVec!::new[Buffer!]();
-                &mut words.push(Buffer!::new().put("two"));
-                &mut words.push(Buffer!::new().put("three"));
-                &mut words.push(Buffer!::new().put("four"));
-                &mut words.truncate(2usize);
+                words.@push(Buffer!::new().put("two"));
+                words.@push(Buffer!::new().put("three"));
+                words.@push(Buffer!::new().put("four"));
+                words.@truncate(2usize);
                 let mut dropped = OwnedVec!::new[Buffer!]();
-                &mut dropped.push(Buffer!::new().put("five"));
-                &mut dropped.clear();
-                let emptied = &mut dropped.len() == 0usize;
+                dropped.@push(Buffer!::new().put("five"));
+                dropped.@clear();
+                let emptied = dropped.@len() == 0usize;
                 dropped.dispose();
                 let mut nested = OwnedMap!::new[u32, OwnedVec![Buffer!]](std::process::hash_seed());
-                match &mut nested.insert(&(), 1u32, words) {
+                match nested.@insert(&(), 1u32, words) {
                     Option::Some(old) => { let (k, v) = old; v.dispose(); },
                     Option::None => (),
                 }
-                let n = &mut nested.len();
+                let n = nested.@len();
                 end(nested);
                 if n == 1usize && emptied { 0 } else { 1 }
             }''')
@@ -350,7 +350,7 @@ class StdRuntimeTests(unittest.TestCase):
             use std::owned::Allocation!;
             fn main() -> i32 {
                 let mut exists 'r. (record, tag, r) = Allocation!::adopt_value(HeapAllocator::alloc(8usize), 41u64);
-                let old = r.replace(&mut tag, 1u64);
+                let old = r.replace(@tag, 1u64);
                 Dispose::dispose(record.release(tag));
                 if old == 41u64 { 0 } else { 1 }
             }''')
@@ -361,7 +361,7 @@ class StdRuntimeTests(unittest.TestCase):
             use std::owned::Allocation!;
             fn main() -> i32 {
                 let mut exists 'r. (record, tag, r) = Allocation!::adopt_value(HeapAllocator::alloc(4usize), 41u64);
-                let old = r.replace(&mut tag, 1u64);
+                let old = r.replace(@tag, 1u64);
                 Dispose::dispose(record.release(tag));
                 0
             }''')
@@ -411,11 +411,11 @@ class StdRuntimeTests(unittest.TestCase):
             use std::buffer::Buffer!;
             fn main() -> i32 {
                 let mut exists 'a. (record, tag, r) = Owned!::new(7u32).open();
-                let seven = r.replace(&mut tag, 8u32);
+                let seven = r.replace(@tag, 8u32);
                 let eight = record.discharge(tag).into_value();
                 let mut exists 'v. (tag, v) = Vec!::new[u8]();
-                let n = &v.len();
-                let empty = &v.is_empty();
+                let n = v.&len();
+                let empty = v.&is_empty();
                 v.dispose(tag);
                 if seven == 7u32 && eight == 8u32 && n == 0usize && empty { 0 } else { 1 }
             }''')
@@ -447,14 +447,14 @@ class StdRuntimeTests(unittest.TestCase):
                     Result::Err(e) => "refused",
                 };
                 let buffer = match Buffer!::try_with_capacity(2usize) {
-                    Result::Ok(b) => { let mut b = b.put("abc"); let n = &b.len(); b.dispose(); n },
+                    Result::Ok(b) => { let mut b = b.put("abc"); let n = b.&len(); b.dispose(); n },
                     Result::Err(e) => 0usize,
                 };
                 let vec = match Vec!::try_new[u64]() {
                     Result::Ok(package) => {
                         let mut exists 'v. (tag, v) = package;
                         let mut exists 'w. (tag, v) = v.push(tag, 7u64);
-                        let n = &v.len();
+                        let n = v.&len();
                         v.dispose(tag);
                         n
                     },
@@ -464,18 +464,18 @@ class StdRuntimeTests(unittest.TestCase):
                     Result::Ok(package) => {
                         let mut exists 'm. (tag, m) = package;
                         let mut exists 'n. (tag, m, old) = m.insert(tag, &(), 1u32, 2u32);
-                        let n = &m.len();
+                        let n = m.&len();
                         m.dispose(tag);
                         n
                     },
                     Result::Err(e) => 0usize,
                 };
                 let owned_vec = match OwnedVec!::try_new[u32]() {
-                    Result::Ok(v) => { let mut v = v; &mut v.push(3u32); &mut v.push(4u32); let n = &mut v.len(); v.dispose(); n },
+                    Result::Ok(v) => { let mut v = v; v.@push(3u32); v.@push(4u32); let n = v.@len(); v.dispose(); n },
                     Result::Err(e) => 0usize,
                 };
                 let owned_map = match OwnedMap!::try_new[u32, u32](std::process::hash_seed()) {
-                    Result::Ok(m) => { let mut m = m; let old = &mut m.insert(&(), 1u32, 2u32); let n = &mut m.len(); m.dispose_with(forget); n },
+                    Result::Ok(m) => { let mut m = m; let old = m.@insert(&(), 1u32, 2u32); let n = m.@len(); m.dispose_with(forget); n },
                     Result::Err(e) => 0usize,
                 };
                 f"{big_buffer} {big_vec} {buffer} {vec} {map} {owned_vec} {owned_map}".write(stdout()).dispose().ignore();
@@ -494,13 +494,13 @@ class StdRuntimeTests(unittest.TestCase):
                 let mut exists 'm. (tag, map) = HashMap!::new[u32, u32](std::process::hash_seed());
                 let mut exists 'a. (tag, map, old) = map.insert(tag, &(), 1u32, 10u32);
                 let mut exists 'b. (tag, map, removed) = map.remove(tag, &(), &one);
-                let again = match &mut map.get(&mut tag, &(), &one) { Option::Some(r) => 1i32, Option::None => 0i32 };
+                let again = match map.@get(@tag, &(), &one) { Option::Some(r) => 1i32, Option::None => 0i32 };
                 let got = match removed { Option::Some(kv) => kv.1, Option::None => 0u32 };
                 map.dispose_with(tag, drop_entry);
                 let mut owned = OwnedMap!::new[u32, u32](std::process::hash_seed());
-                let none = &mut owned.insert(&(), 2u32, 20u32);
-                let twenty = match &mut owned.remove(&(), &two) { Option::Some(kv) => kv.1, Option::None => 0u32 };
-                let left = &mut owned.len();
+                let none = owned.@insert(&(), 2u32, 20u32);
+                let twenty = match owned.@remove(&(), &two) { Option::Some(kv) => kv.1, Option::None => 0u32 };
+                let left = owned.@len();
                 owned.dispose_with(drop_entry);
                 if again == 0i32 && got == 10u32 && twenty == 20u32 && left == 0usize { 0 } else { 1 }
             }''')
@@ -566,7 +566,7 @@ class StdRuntimeTests(unittest.TestCase):
             use std::option::Result;
             fn main() -> i32 {
                 let owned = Buffer!::new().put("abc");
-                match thread::spawn(|| -> usize { let mut b = owned; let n = &b.len(); b.dispose(); n }) {
+                match thread::spawn(|| -> usize { let mut b = owned; let n = b.&len(); b.dispose(); n }) {
                     Result::Err(failed) => {
                         let (f, error) = failed;
                         let errno = error.errno;
@@ -593,7 +593,7 @@ class StdRuntimeTests(unittest.TestCase):
                 let (five, held) = lock.lock(&owner);
                 let busy = match lock.try_lock(&owner) { Option::Some(taken) => { let (v, h) = taken; h.discharge(v); 1i32 }, Option::None => 0i32 };
                 held.discharge(five + 1u64);
-                let six = lock.update(&owner, &mut |&mut v| -> u64 { v = v + 1u64; v - 1u64 });
+                let six = lock.update(&owner, @|@v| -> u64 { v = v + 1u64; v - 1u64 });
                 let (seven, held) = match lock.try_lock(&owner) { Option::Some(taken) => taken, Option::None => (0u64, lock.lock(&owner).1) };
                 let seven = guarded.dispose(owner, seven, held);
                 let exists 'n. (unit, unit_owner, unit_guarded) = std::sync::mutex(());
@@ -659,7 +659,7 @@ class StdRuntimeTests(unittest.TestCase):
             ("fn f(lock: Mutex['m, u32]) -> Guarded!['m, u32] { Guarded!.{ lock } }",
              "Guarded! is a type alias; it stands only where a type is written"),
             # the lock's own capability is no capability over the value's domain
-            ("fn f(&mut node: Tag!['m, 'm], r: Ref[u32, 'k]) { r.set(&mut node, 1u32) }",
+            ("fn f(@node: Tag!['m, 'm], r: Ref[u32, 'k]) { r.set(@node, 1u32) }",
              "brand mismatch: 'm and 'k"),
             # nothing outside the library makes a proof of holding
             ("fn f(lock: Mutex['m, u32]) -> Held!['m, u32] { Held!.{ lock } }",
@@ -752,8 +752,8 @@ class StdRuntimeTests(unittest.TestCase):
                 let mut bad = 0i32;
                 let mut i = 0usize;
                 while i < 5000usize {
-                    let b = &mut arena.alloc(&mut tag, 1u8);
-                    let w = &mut arena.alloc(&mut tag, 2u64);
+                    let b = arena.@alloc(@tag, 1u8);
+                    let w = arena.@alloc(@tag, 2u64);
                     if w.address() % 8usize != 0usize || w.copy(&tag) != 2u64 || b.copy(&tag) != 1u8 {
                         bad = 1i32;
                     }
@@ -770,9 +770,9 @@ class StdRuntimeTests(unittest.TestCase):
             fn main() -> i32 {
                 let mut exists 'k. cx = Domain!::new(std::process::hash_seed());
                 let prefix = Str::from_static(&cx, "%value");
-                let zero = append_decimal(&mut cx, prefix, 0u64);
-                let ten = append_decimal(&mut cx, prefix, 10u64);
-                let max = append_decimal(&mut cx, Str::from_static(&cx, ""), 18446744073709551615u64);
+                let zero = append_decimal(@cx, prefix, 0u64);
+                let ten = append_decimal(@cx, prefix, 10u64);
+                let max = append_decimal(@cx, Str::from_static(&cx, ""), 18446744073709551615u64);
                 let ok = zero.is(&cx, "%value0") && ten.is(&cx, "%value10")
                     && max.is(&cx, "18446744073709551615") && prefix.is(&cx, "%value");
                 cx.dispose();
@@ -786,7 +786,7 @@ class StdRuntimeTests(unittest.TestCase):
             use std::buffer::Buffer!;
             fn main() -> i32 {
                 let mut exists 'k. cx = Domain!::new(std::process::hash_seed());
-                let list = List::empty().cons(&mut cx, Buffer!::new());
+                let list = List::empty().cons(@cx, Buffer!::new());
                 cx.dispose();
                 0
             }''', "type argument must satisfy Copy")
@@ -830,14 +830,14 @@ class StdRuntimeTests(unittest.TestCase):
                 let mut cx = cx;
                 let dir = Str::from_static(&cx, "d.dir/");
                 let dir = dir.take(5usize);
-                let a = Buffer!::new().put("d.dir/a").save(&mut cx);
-                let b = Buffer!::new().put("d.dir/b").save(&mut cx);
+                let a = Buffer!::new().put("d.dir/a").save(@cx);
+                let b = Buffer!::new().put("d.dir/b").save(@cx);
                 let mut status = 0i32;
                 if errno_of(mkdir(&cx, dir)) != 0i32 { status = 1; }
                 if errno_of(mkdir(&cx, dir)) != 17i32 { status = 2; }
                 if errno_of(write(&cx, a, Buffer!::new().put("abc"))) != 0i32 { status = 3; }
                 if errno_of(rename(&cx, a, b)) != 0i32 || holds(path_exists(&cx, a), true) || !holds(path_exists(&cx, b), false) { status = 4; }
-                match read_to_arena(&mut cx, b) {
+                match read_to_arena(@cx, b) {
                     Result::Ok(text) => if !text.is(&cx, "abc") { status = 5; },
                     Result::Err(e) => { e.dispose(); status = 5; },
                 }
@@ -848,7 +848,7 @@ class StdRuntimeTests(unittest.TestCase):
                 match File!::open_read(&cx, b) {
                     Result::Ok(f) => {
                         let mut f = f;
-                        match &mut f.file_size() {
+                        match f.@file_size() {
                             Result::Ok(size) => if size != 3u64 { status = 6; },
                             Result::Err(e) => { e.dispose(); status = 6; },
                         }
@@ -862,7 +862,7 @@ class StdRuntimeTests(unittest.TestCase):
                 }
                 match canonicalize(&cx, b) {
                     Result::Ok(path) => {
-                        let full = path.save(&mut cx);
+                        let full = path.save(@cx);
                         if !full.starts_with(&cx, Str::from_static(&cx, "/")) || !full.ends_with(&cx, Str::from_static(&cx, "/d.dir/b")) { status = 8; }
                     },
                     Result::Err(e) => { e.dispose(); status = 8; },
@@ -873,11 +873,11 @@ class StdRuntimeTests(unittest.TestCase):
                         let mut d = d;
                         let mut going = true;
                         while going {
-                            match &mut d.next() {
+                            match d.@next() {
                                 Result::Ok(next) => match next {
                                     Option::Some(entry) => {
                                         let { name, is_directory } = entry;
-                                        let n = name.save(&mut cx);
+                                        let n = name.save(@cx);
                                         if !n.is(&cx, "b") || is_directory { status = 9; }
                                         names = names + 1usize;
                                     },
@@ -894,7 +894,7 @@ class StdRuntimeTests(unittest.TestCase):
                 if errno_of(remove(&cx, dir)) != 39i32 { status = 11; }
                 if errno_of(remove(&cx, b)) != 0i32 || errno_of(remove(&cx, dir)) != 0i32 || holds(path_exists(&cx, dir), true) { status = 12; }
                 if errno_of(metadata(&cx, dir)) != 2i32 { status = 13; }
-                let nul = Buffer!::new().put("a").write_byte(0u8).put("b").save(&mut cx);
+                let nul = Buffer!::new().put("a").write_byte(0u8).put("b").save(@cx);
                 if errno_of(mkdir(&cx, nul)) != 22i32 { status = 14; }
                 cx.dispose();
                 status
@@ -1096,8 +1096,8 @@ use std::fmt::Write;
                     Result::Ok(captured) => {
                         let mut { exit, stdout: from_out, stderr: from_err } = captured;
                         let code = match exit { Exit::Code(c) => c, Exit::Signal(s) => 0i32 - s };
-                        let out = &from_out.len();
-                        let err = &from_err.len();
+                        let out = from_out.&len();
+                        let err = from_err.&len();
                         let success = exit.success();
                         from_out.dispose();
                         from_err.dispose();
@@ -1141,7 +1141,7 @@ use std::fmt::Write;
                 out = out.put(",").put(match Command!::new(&(), sh).arg(&(), "-c").arg(&(), "echo hidden").stdout(Stdio!::Null).spawn() {
                     Result::Ok(child) => {
                         let mut child = child;
-                        let held = match &mut child.take_stdout() {
+                        let held = match child.@take_stdout() {
                             Option::Some(f) => { f.dispose().ignore(); "piped" },
                             Option::None => "null",
                         };
@@ -1156,17 +1156,17 @@ use std::fmt::Write;
                 match Command!::new(&(), "tr").arg(&(), "a-z").arg(&(), "A-Z").stdin(Stdio!::Pipe).stdout(Stdio!::Pipe).spawn() {
                     Result::Ok(child) => {
                         let mut child = child;
-                        match &mut child.take_stdin() {
+                        match child.@take_stdin() {
                             Option::Some(w) => {
                                 w.output().put("piped").dispose().ignore();
                             },
                             Option::None => (),
                         }
                         let mut piped = Buffer!::new();
-                        match &mut child.take_stdout() {
+                        match child.@take_stdout() {
                             Option::Some(r) => {
                                 let mut r = r.input();
-                                (&mut r.read_exact(&mut piped, 100usize)).ignore();
+                                (r.@read_exact(@piped, 100usize)).ignore();
                                 match r.finish() {
                                     Result::Ok(rest) => rest.dispose(),
                                     Result::Err(e) => { e.dispose(); () },
@@ -1198,8 +1198,8 @@ use std::fmt::Write;
                 let killed = match Command!::new(&(), "sleep").arg(&(), "30").spawn() {
                     Result::Ok(child) => {
                         let mut child = child;
-                        let sent = match &mut child.kill() { Result::Ok(u) => true, Result::Err(e) => { e.dispose(); false } };
-                        let pid = &child.id() > 0i64;
+                        let sent = match child.@kill() { Result::Ok(u) => true, Result::Err(e) => { e.dispose(); false } };
+                        let pid = child.&id() > 0i64;
                         if sent && pid { ended(child.wait()) } else { ended(child.wait()) - 1000i32 }
                     },
                     Result::Err(e) => { e.dispose(); 0i32 },
@@ -1207,8 +1207,8 @@ use std::fmt::Write;
                 let terminated = match Command!::new(&(), "sleep").arg(&(), "30").spawn() {
                     Result::Ok(child) => {
                         let mut child = child;
-                        let sent = match &mut child.signal(15i32) { Result::Ok(u) => true, Result::Err(e) => { e.dispose(); false } };
-                        let bad = match &mut child.signal(99999i32) { Result::Err(e) => { let errno = e.errno; e.dispose(); errno }, Result::Ok(u) => 0i32 };
+                        let sent = match child.@signal(15i32) { Result::Ok(u) => true, Result::Err(e) => { e.dispose(); false } };
+                        let bad = match child.@signal(99999i32) { Result::Err(e) => { let errno = e.errno; e.dispose(); errno }, Result::Ok(u) => 0i32 };
                         let code = ended(child.wait());
                         if sent && bad == 22i32 { code } else { 0i32 }
                     },
@@ -1315,8 +1315,8 @@ use std::fmt::Write;
                 let { value, kids } = t;
                 let mut kids = kids;
                 let mut total = value;
-                while &mut kids.len() > 0usize {
-                    match &mut kids.pop() { Option::Some(k) => { total = total + sum(k); }, Option::None => () }
+                while kids.@len() > 0usize {
+                    match kids.@pop() { Option::Some(k) => { total = total + sum(k); }, Option::None => () }
                 }
                 kids.dispose_with(drop_tree);
                 total
@@ -1329,10 +1329,10 @@ use std::fmt::Write;
             fn main() -> i32 {
                 let leaf = Tree!.{ value: 4u32, kids: OwnedVec!::new() };
                 let mut grand = OwnedVec!::new[Tree!]();
-                &mut grand.push(leaf);
+                grand.@push(leaf);
                 let mut kids = OwnedVec!::new[Tree!]();
-                &mut kids.push(Tree!.{ value: 2u32, kids: OwnedVec!::new() });
-                &mut kids.push(Tree!.{ value: 3u32, kids: grand });
+                kids.@push(Tree!.{ value: 2u32, kids: OwnedVec!::new() });
+                kids.@push(Tree!.{ value: 3u32, kids: grand });
                 let total = sum(Tree!.{ value: 1u32, kids });
                 let tail = Node!.{ value: 2u32, next: Option::None };
                 let list = Node!.{ value: 1u32, next: Option::Some.(Owned!::new(tail)) };
@@ -1451,7 +1451,7 @@ use std::fmt::Write;
             use std::option::Result;
             fn kind_of(errno: i32) -> ErrorKind {
                 let e = Error!.{ errno };
-                let kind = &e.kind();
+                let kind = e.&kind();
                 e.dispose();
                 kind
             }
@@ -1463,10 +1463,10 @@ use std::fmt::Write;
                 match File!::open_read(&(), "no-such-file") {
                     Result::Ok(f) => { f.dispose().ignore(); 1 },
                     Result::Err(e) => {
-                        let kinds = found(&e.kind()) && denied(kind_of(13i32)) && present(kind_of(17i32))
+                        let kinds = found(e.&kind()) && denied(kind_of(13i32)) && present(kind_of(17i32))
                             && other(kind_of(9999i32));
-                        let mut message = &e.message();
-                        let n = &message.len();
+                        let mut message = e.&message();
+                        let n = message.&len();
                         f"{&e}; {n} {kinds}".write(stdout()).dispose().ignore();
                         message.dispose();
                         e.dispose();
@@ -1663,7 +1663,7 @@ use std::fmt::Write;
             use std::option::Result;
             fn length(r: Result[Buffer!, Error!]) -> i32 {
                 match r {
-                    Result::Ok(b) => { let mut b = b; let n = &b.len(); b.dispose(); n as i32 },
+                    Result::Ok(b) => { let mut b = b; let n = b.&len(); b.dispose(); n as i32 },
                     Result::Err(e) => { let errno = e.errno; e.dispose(); 0i32 - errno },
                 }
             }
@@ -1748,7 +1748,7 @@ use std::fmt::Write;
                 let reads = unsafe probe_reads();
                 let input = match File!::open_read(&(), "big.txt") { Result::Ok(f) => f.input(), Result::Err(e) => trap(), };
                 let n = match input.read_to_end() {
-                    Result::Ok(all) => { let mut all = all; let n = &all.len(); all.dispose(); n },
+                    Result::Ok(all) => { let mut all = all; let n = all.&len(); all.dispose(); n },
                     Result::Err(e) => { e.dispose(); 0usize },
                 };
                 let allocated = unsafe probe_allocated() - allocated;
@@ -1947,7 +1947,7 @@ use std::fmt::Write;
                 open.discharge(tag).dispose();
                 let mut exists 'k. cx = Domain!::new(std::process::hash_seed());
                 let mut { tag: t, arena } = cx;
-                let zs = (&mut arena.alloc_slice(&mut t, 3usize, b'z')).as_str();
+                let zs = (arena.@alloc_slice(@t, 3usize, b'z')).as_str();
                 let mut cx = Domain!.{ tag: t, arena };
                 let planted = Str::from_static(&cx, "planted");
                 let line = f"{&text} {zs} {planted}\n".write(&cx, Buffer!::new());
@@ -2024,7 +2024,7 @@ use std::fmt::Write;
                 let printed_error = match eprint("stderr\\n") { Result::Ok(u) => true, Result::Err(e) => { e.dispose(); false } };
                 let printed = printed && printed_error;
                 let mut input = stdin();
-                let line = match &mut input.read_line() {
+                let line = match input.@read_line() {
                     Result::Ok(found) => match found {
                         Option::Some(text) => { text.dispose(); 4 },
                         Option::None => 0,
@@ -2041,7 +2041,7 @@ use std::fmt::Write;
                     Result::Err(e) => { e.dispose(); return 6; },
                 };
                 let length = match reader.read_to_end() {
-                    Result::Ok(text) => { let mut text = text; let n = &text.len(); text.dispose(); n },
+                    Result::Ok(text) => { let mut text = text; let n = text.&len(); text.dispose(); n },
                     Result::Err(e) => { e.dispose(); 0usize },
                 };
                 if !written { 2 } else if !printed { 3 } else if line != 0 { line } else if length != 15usize { 7 } else { 0 }
@@ -2058,7 +2058,7 @@ use std::fmt::Write;
                 let mut lines = 0i32;
                 let mut reading = true;
                 while reading {
-                    match &mut input.read_line() {
+                    match input.@read_line() {
                         Result::Err(e) => {
                             e.dispose();
                             lines = 9i32;
@@ -2103,11 +2103,11 @@ use std::fmt::Write;
                 let mut longest = 0usize;
                 let mut reading = true;
                 while reading {
-                    match &mut input.read_line() {
+                    match input.@read_line() {
                         Result::Ok(found) => match found {
                             Option::Some(text) => {
                                 let mut text = text;
-                                let n = &text.len();
+                                let n = text.&len();
                                 if n > longest { longest = n; }
                                 text.dispose();
                                 lines = lines + 1u64;
@@ -2149,12 +2149,12 @@ use std::fmt::Write;
             use std::fmt::Write;
             fn main() -> i32 {
                 let mut b = Buffer!::with_capacity(0usize).write_byte(b'a').put("bc");
-                let n = &b.len();
+                let n = b.&len();
                 b.dispose();
                 let mut z = Buffer!::new_zeroed(0usize);
-                let mut c = &z.clone();
+                let mut c = z.&clone();
                 let mut c = c.write_byte(b'x');
-                let m = &c.len();
+                let m = c.&len();
                 z.dispose();
                 c.dispose();
                 if n == 3usize && m == 1usize { 0 } else { 1 }
@@ -2168,8 +2168,8 @@ use std::fmt::Write;
             fn main() -> i32 {
                 let mut exists 'k. cx = Domain!::new(std::process::hash_seed());
                 let text = Str::from_static(&cx, "a,b");
-                let whole = ArenaVec::split(&mut cx, text, Str::from_static(&cx, ""));
-                let parts = ArenaVec::split(&mut cx, text, Str::from_static(&cx, ","));
+                let whole = ArenaVec::split(@cx, text, Str::from_static(&cx, ""));
+                let parts = ArenaVec::split(@cx, text, Str::from_static(&cx, ","));
                 let status = if whole.len(&cx) == 1usize && whole.at(&cx, 0usize).len() == 3usize
                     && parts.len(&cx) == 2usize { 0 } else { 1 };
                 cx.dispose();
@@ -2186,16 +2186,16 @@ use std::fmt::Write;
             }
             fn main() -> i32 {
                 let mut exists 'k. cx = Domain!::new(std::process::hash_seed());
-                let map: ArenaMap[u32, u32, 'k] = ArenaMap::new(&mut cx);
-                map.grow(&mut cx, 3usize);
-                map.insert(&mut cx, 1u32, 10u32);
-                map.grow(&mut cx, 0usize);
-                map.insert(&mut cx, 2u32, 20u32);
-                map.grow(&mut cx, 1000usize);
+                let map: ArenaMap[u32, u32, 'k] = ArenaMap::new(@cx);
+                map.grow(@cx, 3usize);
+                map.insert(@cx, 1u32, 10u32);
+                map.grow(@cx, 0usize);
+                map.insert(@cx, 2u32, 20u32);
+                map.grow(@cx, 1000usize);
                 let mut i = 0u32;
                 while i < 100000u32 {
-                    map.insert(&mut cx, 100u32 + i % 7u32, i);
-                    map.remove(&mut cx, 100u32 + (i + 3u32) % 7u32);
+                    map.insert(@cx, 100u32 + i % 7u32, i);
+                    map.remove(@cx, 100u32 + (i + 3u32) % 7u32);
                     i = i + 1u32;
                 }
                 let mut bad = 0i32;
@@ -2219,21 +2219,21 @@ use std::fmt::Write;
             use std::collections::arena_map::ArenaMap;
             extern "C" fn probe_allocated() -> u64;
             forall 'k.
-            fn churn(&mut cx: Domain!['k], map: ArenaMap[u32, u32, 'k], from: u32, to: u32) {
+            fn churn(@cx: Domain!['k], map: ArenaMap[u32, u32, 'k], from: u32, to: u32) {
                 let mut i = from;
                 while i < to {
-                    map.insert(&mut cx, i % 8u32, i);
-                    map.remove(&mut cx, (i + 3u32) % 8u32);
+                    map.insert(@cx, i % 8u32, i);
+                    map.remove(@cx, (i + 3u32) % 8u32);
                     i = i + 1u32;
                 }
             }
             fn main() -> i32 {
                 let mut exists 'k. cx = Domain!::new(std::process::hash_seed());
                 let mut cx = cx;
-                let map: ArenaMap[u32, u32, 'k] = ArenaMap::new(&mut cx);
-                churn(&mut cx, map, 0u32, 1000u32);
+                let map: ArenaMap[u32, u32, 'k] = ArenaMap::new(@cx);
+                churn(@cx, map, 0u32, 1000u32);
                 let before = unsafe probe_allocated();
-                churn(&mut cx, map, 1000u32, 1001000u32);
+                churn(@cx, map, 1000u32, 1001000u32);
                 let taken = unsafe probe_allocated() - before;
                 let live = map.len(&cx);
                 cx.dispose();
@@ -2263,22 +2263,22 @@ use std::fmt::Write;
                 let mut map = OwnedMap!::new[Key, u32](std::process::hash_seed());
                 let mut i = 0u32;
                 while i < 3000u32 {
-                    let old = &mut map.insert(&(), Key.{ n: i }, i);
+                    let old = map.@insert(&(), Key.{ n: i }, i);
                     i = i + 1u32;
                 }
-                let replaced = match &mut map.insert(&(), Key.{ n: 1500u32 }, 7u32) { Option::Some(kv) => kv.1 == 1500u32, Option::None => false };
+                let replaced = match map.@insert(&(), Key.{ n: 1500u32 }, 7u32) { Option::Some(kv) => kv.1 == 1500u32, Option::None => false };
                 let k0 = Key.{ n: 0u32 };
                 let k1 = Key.{ n: 1000u32 };
                 let k2 = Key.{ n: 2999u32 };
                 let k3 = Key.{ n: 1500u32 };
-                let first = &mut map.remove(&(), &k0);
-                let middle = &mut map.remove(&(), &k1);
-                let last = &mut map.remove(&(), &k2);
-                let again = &mut map.remove(&(), &k1);
+                let first = map.@remove(&(), &k0);
+                let middle = map.@remove(&(), &k1);
+                let last = map.@remove(&(), &k2);
+                let again = map.@remove(&(), &k1);
                 let removed = one(first) + one(middle) + one(last) + one(again);
-                let kept = (&mut map.get(&(), &k3)).unwrap_or(0u32) == 7u32 && &mut map.at(&(), &k3) == 7u32;
-                let present = &mut map.contains(&(), &k3) && !&mut map.contains(&(), &k1);
-                let n = &mut map.len();
+                let kept = (map.@get(&(), &k3)).unwrap_or(0u32) == 7u32 && map.@at(&(), &k3) == 7u32;
+                let present = map.@contains(&(), &k3) && !map.@contains(&(), &k1);
+                let n = map.@len();
                 map.dispose_with(drop_entry);
                 if replaced && removed == 3i32 && kept && present && n == 2997usize { 0 } else { 1 }
             }''')
@@ -2293,17 +2293,17 @@ use std::fmt::Write;
             use std::option::Result;
             fn is_a(b: u8) -> bool { b == b'a' }
             forall 'k.
-            fn lists(&mut cx: Domain!['k]) -> bool {
+            fn lists(@cx: Domain!['k]) -> bool {
                 let mut list: List[u32, 'k] = List::empty();
                 let mut i = 0u32;
                 while i < 1000000u32 {
-                    list = list.cons(&mut cx, i);
+                    list = list.cons(@cx, i);
                     i = i + 1u32;
                 }
-                let doubled = list.map(&mut cx, |&mut c, x: u32| x * 2u32);
-                let evens = doubled.filter_map(&mut cx, |&mut c, x: u32| if x % 4u32 == 0u32 { std::option::Option::Some.(x) } else { std::option::Option::None });
-                let both = doubled.append(&mut cx, evens);
-                let total = both.try_fold(&mut cx, 0u64, |&mut c, acc: u64, x: u32| -> Result[u64, ()] { Result::Ok.(acc + (x as u64)) });
+                let doubled = list.map(@cx, |@c, x: u32| x * 2u32);
+                let evens = doubled.filter_map(@cx, |@c, x: u32| if x % 4u32 == 0u32 { std::option::Option::Some.(x) } else { std::option::Option::None });
+                let both = doubled.append(@cx, evens);
+                let total = both.try_fold(@cx, 0u64, |@c, acc: u64, x: u32| -> Result[u64, ()] { Result::Ok.(acc + (x as u64)) });
                 let long = both.len(&cx);
                 let first = doubled.first(&cx);
                 let sums = match total { Result::Ok(t) => t == 999999000000u64 + 499999000000u64, Result::Err(e) => false };
@@ -2312,7 +2312,7 @@ use std::fmt::Write;
             }
             fn main() -> i32 {
                 let mut exists 'k. cx = Domain!::new(std::process::hash_seed());
-                let listed = lists(&mut cx);
+                let listed = lists(@cx);
                 cx.dispose();
                 let mut b = Buffer!::new();
                 let mut j = 0usize;
@@ -2322,7 +2322,7 @@ use std::fmt::Write;
                 }
                 let mut exists 't. (tag, bytes, open) = b.open();
                 let mut cur = Cursor::new(bytes.as_str());
-                let run = &mut cur.take_while(&tag, is_a);
+                let run = cur.@take_while(&tag, is_a);
                 let beyond = cur.peek_at(&tag, 18446744073709551615usize);
                 open.discharge(tag).dispose();
                 if listed && run.len() == 1000000usize && beyond.is_none() { 0 } else { 1 }
@@ -2342,7 +2342,7 @@ use std::fmt::Write;
                 let mut v = OwnedVec!::new[u64]();
                 let mut i = 0u64;
                 while i < n {
-                    &mut v.push((i * 2654435761u64) % 1000u64);
+                    v.@push((i * 2654435761u64) % 1000u64);
                     i = i + 1u64;
                 }
                 v
@@ -2352,13 +2352,13 @@ use std::fmt::Write;
             fn agree(a: I, b: I) -> (I, I, bool) {
                 let mut a = a;
                 let mut b = b;
-                let x = &mut a.next();
-                let y = &mut b.next();
+                let x = a.@next();
+                let y = b.@next();
                 let (a, s1) = a.fold(7u64, |acc, x| mix(acc, x));
                 let (b, s2) = fold_by_next(b, 7u64, |acc, x| mix(acc, x));
                 let mut a = a;
                 let mut b = b;
-                let done = (&mut a.next()).is_none() && (&mut b.next()).is_none();
+                let done = (a.@next()).is_none() && (b.@next()).is_none();
                 (a, b, s1 == s2 && done)
             }
             fn main() -> i32 {
@@ -2402,7 +2402,7 @@ use std::fmt::Write;
             // Ends after three items, then would start again: a side that is pulled after it ended.
             exposed struct Flaky { n: u32 }
             instance Iterate[Flaky -> u32] {
-                fn next(&mut it: Flaky) -> Option[u32] {
+                fn next(@it: Flaky) -> Option[u32] {
                     let n = it.n;
                     it = Flaky.{ n: n + 1u32 };
                     if n == 3u32 { Option::None } else { Option::Some.(n) }
@@ -2417,7 +2417,7 @@ use std::fmt::Write;
                 let mut sum = 0u32;
                 let mut count = 0u32;
                 while count < 6u32 {
-                    match &mut chained.next() {
+                    match chained.@next() {
                         Option::Some(x) => { sum = sum + x; },
                         Option::None => (),
                     }
@@ -2427,7 +2427,7 @@ use std::fmt::Write;
                 let mut pairs = 0u32;
                 count = 0u32;
                 while count < 8u32 {
-                    match &mut zipped.next() {
+                    match zipped.@next() {
                         Option::Some(p) => { pairs = pairs + 1u32; },
                         Option::None => (),
                     }
@@ -2443,7 +2443,7 @@ use std::fmt::Write;
             // Ends after three items, then would start again: an iterator pulled after it ended.
             exposed struct Flaky { n: u32 }
             instance Iterate[Flaky -> u32] {
-                fn next(&mut it: Flaky) -> Option[u32] {
+                fn next(@it: Flaky) -> Option[u32] {
                     let n = it.n;
                     it = Flaky.{ n: n + 1u32 };
                     if n == 3u32 { Option::None } else { Option::Some.(n) }
@@ -2462,15 +2462,15 @@ use std::fmt::Write;
                 let mut sum = 0u32;
                 let mut count = 0u32;
                 while count < 8u32 {
-                    match &mut taken.next() {
+                    match taken.@next() {
                         Option::Some(x) => { took = took + 1u32; },
                         Option::None => (),
                     }
-                    match &mut skipped_past.next() {
+                    match skipped_past.@next() {
                         Option::Some(x) => { past = past + 1u32; },
                         Option::None => (),
                     }
-                    match &mut skipped.next() {
+                    match skipped.@next() {
                         Option::Some(x) => { sum = sum + x; },
                         Option::None => (),
                     }
@@ -2621,7 +2621,7 @@ use std::parse::{ParseError, parse_all};
                 ("f64", "0.1", "ok 0.1"), ("f64", "1.", "unexpected 1"), ("f64", "1e5x", "unexpected 3")]
         calls = []
         for t, text, _ in cases:
-            calls.append(f'{{ let mut cur = Cursor::new("{text}"); let r: Result[{t}, ParseError] = Parse[{t}, Cursor[\'static], ()]::parse(&(), &mut cur); '
+            calls.append(f'{{ let mut cur = Cursor::new("{text}"); let r: Result[{t}, ParseError] = Parse[{t}, Cursor[\'static], ()]::parse(&(), @cur); '
                          f'report(r, cur.pos()); }}')
         for t, text, _ in alls:
             calls.append(f'{{ let r: Result[{t}, ParseError] = parse_all(&(), "{text}"); whole(r); }}')
@@ -2687,13 +2687,13 @@ fn main() {
             fn twice(&x: u32, &y: u32) -> u32 { x + y }
             fn peek(&t: Token!) -> u32 { t.n }
             fn side(&s: Shape) -> u32 { match &s { Shape::Square(n) => n, Shape::Dot => 0u32 } }
-            fn by_value(p: Pair) -> u32 { &p.sum() + twice(&p.a, &p.a) }
+            fn by_value(p: Pair) -> u32 { p.&sum() + twice(&p.a, &p.a) }
             fn main() -> i32 {
                 let p = Pair.{ a: 3u32, b: 4u32 };
                 let k = 5u32;
                 let token = Token!.{ n: 4u32 };
                 let shape = Shape::Square.(6u32);
-                let total = by_value(p) + twice(&k, &k) + &p.sum() + peek(&token) + side(&shape);
+                let total = by_value(p) + twice(&k, &k) + p.&sum() + peek(&token) + side(&shape);
                 let { n } = token;
                 if total == 7u32 + 6u32 + 10u32 + 7u32 + 4u32 + 6u32 { 0 } else { 1 }
             }
@@ -2713,7 +2713,7 @@ fn main() {
             fn main() -> i32 {
                 let p = P.{ a: 1u32, b: 2u32 };
                 let pair = ((1u32, 5u32), 3u32);
-                let n = add(&7u32, &(twice(3u32))) + add(&(p.a + 1u32), &(&p.sum())) + first(&(pair.0)) + first(&(1u32, 4u32));
+                let n = add(&7u32, &(twice(3u32))) + add(&(p.a + 1u32), &(p.&sum())) + first(&(pair.0)) + first(&(1u32, 4u32));
                 let text: Str['static] = "four";
                 let s = size(&"four") + size(&text);
                 if n == 7u32 + 6u32 + 2u32 + 3u32 + 1u32 + 1u32 && s == 8usize { 0 } else { 1 }
@@ -2749,7 +2749,7 @@ fn main() {
             fn main() -> i32 {
                 let mut a = 1u32;
                 let mut b = 2u32;
-                swap(&mut a, &mut b);
+                swap(@a, @b);
                 let mem = a == 2u32 && b == 1u32 && alignof[u64]() == 8usize && alignof[u8]() == 1usize && alignof[()]() == 1usize;
                 let order = min(3u32, 5u32) == 3u32 && max(3u32, 5u32) == 5u32 && Order::Less.reverse().is_gt()
                     && Order::Equal.reverse().is_eq() && !Order::Greater.is_eq();
@@ -2775,7 +2775,7 @@ fn main() {
                 let mut exists 'g. (gt, gs, gr) = good.open();
                 let mut exists 'b. (bt, bs, br) = bad.open();
                 let mut text = encode(encode(encode(Buffer!::new(), 233u32), 128512u32), 55296u32);
-                let n = &text.len();
+                let n = text.&len();
                 text.dispose();
                 let utf8 = gs.view(&gt, |&a| validate(&a)) && !bs.view(&bt, |&a| validate(&a)) && width(55296u32) == 0usize && width(128u32) == 2usize
                     && width(1114112u32) == 0usize && n == 2usize + 4usize + 3usize;
@@ -2784,12 +2784,12 @@ fn main() {
                 let empty: Str['static] = "";
                 let slices = empty.is_empty() && !"a".is_empty();
                 let mut store = Buffer!::new_zeroed(12usize);
-                let base = unsafe (unsafe &store.as_ptr() as *u32);
+                let base = unsafe (unsafe store.&as_ptr() as *u32);
                 let mut array = unsafe Array!::from_parts(base, 3usize);
-                let old = &mut array.replace(1usize, 7u32);
-                let missed = &mut array.replace(3usize, 9u32);
-                &mut array.set(2usize, 5u32);
-                let arrays = &array.at(1usize) == 7u32 && &array.at(2usize) == 5u32 && (&array.get(3usize)).is_none() && &array.len() == 3usize
+                let old = array.@replace(1usize, 7u32);
+                let missed = array.@replace(3usize, 9u32);
+                array.@set(2usize, 5u32);
+                let arrays = array.&at(1usize) == 7u32 && array.&at(2usize) == 5u32 && (array.&get(3usize)).is_none() && array.&len() == 3usize
                     && missed.is_err() && old.is_ok();
                 let (pb, pn) = array.into_parts();
                 store.dispose();
@@ -2808,10 +2808,10 @@ fn main() {
             fn run(cx: Domain!['k]) -> (Domain!['k], bool) {
                 let mut cx = cx;
                 let mut list: List[u32, 'k] = List::empty();
-                list = list.cons(&mut cx, 3u32).cons(&mut cx, 2u32).cons(&mut cx, 1u32);
+                list = list.cons(@cx, 3u32).cons(@cx, 2u32).cons(@cx, 1u32);
                 let mut it = list.iter(cx);
                 let mut sum = 0u32;
-                for x in &mut it {
+                for x in @it {
                     sum = sum * 10u32 + x;
                 }
                 let mut cx = it.finish();
@@ -2820,7 +2820,7 @@ fn main() {
                 let exists 'b. (tag, bytes, open) = text.open();
                 let mut bit = bytes.iter(tag);
                 let mut count = 0usize;
-                for b in &mut bit {
+                for b in @bit {
                     count = count + 1usize;
                 }
                 open.discharge(bit.finish()).dispose();
@@ -2839,7 +2839,7 @@ fn main() {
             use std::ascii::is_alpha;
             fn main() -> i32 {
                 let mut cur = Cursor::new("abc1");
-                let word = &mut cur.take_while(&(), is_alpha);
+                let word = cur.@take_while(&(), is_alpha);
                 if word.len() == 3usize && cur.peek(&()).unwrap_or(0u8) == b'1' && cur.starts_with(&(), "1") { 0 } else { 1 }
             }''')
 
@@ -2850,10 +2850,10 @@ fn main() {
             use std::fmt::Write;
             fn main() -> i32 {
                 let mut exists 't. (tag, bytes, open) = Buffer!::new().put("abc").open();
-                bytes.set(&mut tag, 1usize, b'x');
+                bytes.set(@tag, 1usize, b'x');
                 let mut it = bytes.iter(tag);
                 let mut sum = 0u32;
-                for b in &mut it {
+                for b in @it {
                     sum = sum + (b as u32);
                 }
                 let tag = it.finish();
@@ -2870,12 +2870,12 @@ fn main() {
             fn main() -> i32 {
                 let mut z = range(0usize, 2usize).zip(range(0usize, 10usize));
                 let mut pairs = 0usize;
-                for p in &mut z {
+                for p in @z {
                     pairs = pairs + 1usize;
                 }
                 let { a, b, done } = z;
                 let mut b = b;
-                let next = (&mut b.next()).unwrap_or(99usize);
+                let next = (b.@next()).unwrap_or(99usize);
                 if pairs == 2usize && next == 2usize { 0 } else { 1 }
             }''')
 
@@ -2886,7 +2886,7 @@ fn main() {
                 let exists 'r. (alloc, tag, whole) = Owned!::new((10u32, 20u32)).open();
                 let (fields, parts) = whole.split(tag);
                 let mut tag = fields.discharge(parts);
-                let pair = whole.replace(&mut tag, (1u32, 2u32));
+                let pair = whole.replace(@tag, (1u32, 2u32));
                 let back = alloc.discharge(tag).into_value();
                 let fallible = match Owned!::try_new(5u32) {
                     std::option::Result::Ok(owned) => owned.into_value(),
@@ -2921,7 +2921,7 @@ fn main() {
                     && whole.rfind_byte(&left, b' ').unwrap_or(0usize) == 11usize && whole.byte_or_zero(&right, 99usize) == 0u8;
                 let mut tag = split.discharge((left, right));
                 let written = match bytes.get_ref(0usize) {
-                    std::option::Option::Some(at) => { at.set(&mut tag, b'#'); at.copy(&tag) },
+                    std::option::Option::Some(at) => { at.set(@tag, b'#'); at.copy(&tag) },
                     std::option::Option::None => 0u8,
                 };
                 open.discharge(tag).dispose();
@@ -2936,7 +2936,7 @@ fn main() {
                 let exists 'b. (tag, bytes, open) = Buffer!::new().put("ab").open();
                 let mut exists 'l, 'r. (left, right, split) = tag.split();
                 match bytes.get_ref(0usize) {
-                    std::option::Option::Some(at) => at.set(&mut left, b'#'),
+                    std::option::Option::Some(at) => at.set(@left, b'#'),
                     std::option::Option::None => (),
                 }
                 open.discharge(split.discharge((left, right))).dispose();
@@ -3023,7 +3023,7 @@ fn main() {
                 let mut counts = OwnedVec!::new[u32]();
                 let mut b = 0usize;
                 while b < 4096usize {
-                    &mut counts.push(0u32);
+                    counts.@push(0u32);
                     b = b + 1usize;
                 }
                 let mut most = 0u32;
@@ -3039,9 +3039,9 @@ fn main() {
                     let text = bytes.as_str();
                     let bucket = (key_hash(&tag, &text, seed) % 4096u64) as usize;
                     open.discharge(tag).dispose();
-                    let before = &mut counts.at(bucket);
+                    let before = counts.@at(bucket);
                     let n = before + 1u32;
-                    &mut counts.set(bucket, n);
+                    counts.@set(bucket, n);
                     if n > most {
                         most = n;
                     }
@@ -3111,13 +3111,13 @@ fn main() {
             fn main() -> i32 {
                 let seed = Seed::new(1u64, 2u64);
                 let mut m = OwnedMap!::new[u64, u64](seed);
-                let old = &mut m.insert(&(), 7u64, 8u64);
+                let old = m.@insert(&(), 7u64, 8u64);
                 let k = 7u64;
-                let seven = &mut m.at(&(), &k);
+                let seven = m.@at(&(), &k);
                 m.dispose();
                 let mut exists 'k. cx = Domain!::new(seed);
-                let a: ArenaMap[u32, u32, 'k] = ArenaMap::new(&mut cx);
-                let none = a.insert(&mut cx, 1u32, 2u32);
+                let a: ArenaMap[u32, u32, 'k] = ArenaMap::new(@cx);
+                let none = a.insert(@cx, 1u32, 2u32);
                 let two = a.at(&cx, 1u32);
                 cx.dispose();
                 (seven + (two as u64)) as i32
@@ -3158,36 +3158,36 @@ fn main() {
                 let mut v = OwnedVec!::new[(u32, u32)]();
                 let mut i = 0u32;
                 while i < 40u32 {
-                    &mut v.push((i % 3u32, i));
+                    v.@push((i % 3u32, i));
                     i = i + 1u32;
                 }
-                &mut v.sort_by(&(), &|&n, a: (u32, u32), b: (u32, u32)| by_first(a, b));
+                v.@sort_by(&(), &|&n, a: (u32, u32), b: (u32, u32)| by_first(a, b));
                 let mut stable = true;
                 let mut j = 1usize;
                 while j < 40usize {
-                    let a = &mut v.at(j - 1usize);
-                    let b = &mut v.at(j);
+                    let a = v.@at(j - 1usize);
+                    let b = v.@at(j);
                     stable = stable && (a.0 < b.0 || (a.0 == b.0 && a.1 < b.1));
                     j = j + 1usize;
                 }
-                &mut v.set(0usize, (9u32, 9u32));
-                let set = &mut v.at(0usize).0 == 9u32 && &mut v.last().unwrap_or((0u32, 0u32)).1 == 38u32;
-                &mut v.truncate(2usize);
-                let truncated = &mut v.len() == 2usize && !&mut v.is_empty();
-                &mut v.clear();
-                let cleared = &mut v.is_empty();
+                v.@set(0usize, (9u32, 9u32));
+                let set = v.@at(0usize).0 == 9u32 && v.@last().unwrap_or((0u32, 0u32)).1 == 38u32;
+                v.@truncate(2usize);
+                let truncated = v.@len() == 2usize && !v.@is_empty();
+                v.@clear();
+                let cleared = v.@is_empty();
                 v.dispose();
                 let mut w = OwnedVec!::new[u32]();
-                &mut w.push(5u32);
-                &mut w.push(1u32);
-                &mut w.push(4u32);
-                &mut w.sort();
+                w.@push(5u32);
+                w.@push(1u32);
+                w.@push(4u32);
+                w.@sort();
                 let mut u = OwnedVec!::new[u32]();
-                &mut u.push(5u32);
-                &mut u.push(1u32);
-                &mut u.push(4u32);
-                &mut u.sort_unstable();
-                let sorted = &mut w.at(0usize) == 1u32 && &mut w.at(2usize) == 5u32 && &mut u.at(1usize) == 4u32;
+                u.@push(5u32);
+                u.@push(1u32);
+                u.@push(4u32);
+                u.@sort_unstable();
+                let sorted = w.@at(0usize) == 1u32 && w.@at(2usize) == 5u32 && u.@at(1usize) == 4u32;
                 w.dispose();
                 u.dispose();
                 if stable && set && truncated && cleared && sorted { 0 } else { 1 }
@@ -3227,27 +3227,27 @@ fn main() {
                 while i < n {
                     s = next(s);
                     let v = value(k, i, n, s);
-                    &mut stable.push(v);
-                    &mut unstable.push(v);
-                    &mut pairs.push((v % 8u64, i));
+                    stable.@push(v);
+                    unstable.@push(v);
+                    pairs.@push((v % 8u64, i));
                     sum = sum + v;
                     xor = xor ^ v;
                     i = i + 1u64;
                 }
-                &mut stable.sort();
-                &mut unstable.sort_unstable();
-                &mut pairs.sort_by(&(), &|&none, a: (u64, u64), b: (u64, u64)| order(a.0, b.0));
+                stable.@sort();
+                unstable.@sort_unstable();
+                pairs.@sort_by(&(), &|&none, a: (u64, u64), b: (u64, u64)| order(a.0, b.0));
                 let mut ok = true;
                 let mut sums = (0u64, 0u64, 0u64, 0u64);
                 let mut j = 0usize;
                 while j < (n as usize) {
-                    let a = &mut stable.at(j);
-                    let b = &mut unstable.at(j);
+                    let a = stable.@at(j);
+                    let b = unstable.@at(j);
                     sums = (sums.0 + a, sums.1 ^ a, sums.2 + b, sums.3 ^ b);
                     if j > 0usize {
-                        let p = &mut pairs.at(j - 1usize);
-                        let q = &mut pairs.at(j);
-                        ok = ok && &mut stable.at(j - 1usize) <= a && &mut unstable.at(j - 1usize) <= b
+                        let p = pairs.@at(j - 1usize);
+                        let q = pairs.@at(j);
+                        ok = ok && stable.@at(j - 1usize) <= a && unstable.@at(j - 1usize) <= b
                             && (p.0 < q.0 || (p.0 == q.0 && p.1 < q.1));
                     }
                     j = j + 1usize;
@@ -3258,7 +3258,7 @@ fn main() {
                 ok && sums.0 == sum && sums.1 == xor && sums.2 == sum && sums.3 == xor
             }
             fn by_len(&a: Buffer!, &b: Buffer!) -> Order {
-                order((&a.len() as u64), (&b.len() as u64))
+                order((a.&len() as u64), (b.&len() as u64))
             }
             fn main() -> i32 {
                 let mut failures = 0i32;
@@ -3282,19 +3282,19 @@ fn main() {
                         b = b.put("x");
                         len = len - 1usize;
                     }
-                    &mut buffers.push(b);
+                    buffers.@push(b);
                     i = i + 1usize;
                 }
-                &mut buffers.sort_unstable_by(&|&a: Buffer!, &b: Buffer!| by_len(&a, &b));
+                buffers.@sort_unstable_by(&|&a: Buffer!, &b: Buffer!| by_len(&a, &b));
                 let mut j = 0usize;
                 let mut lens_ok = true;
                 while true {
-                    let b = match &mut buffers.pop() {
+                    let b = match buffers.@pop() {
                         Some(b) => b,
                         None => break,
                     };
                     j = j + 1usize;
-                    lens_ok = lens_ok && &b.len() == 300usize - j;
+                    lens_ok = lens_ok && b.&len() == 300usize - j;
                     b.dispose();
                 }
                 buffers.dispose();
@@ -3329,17 +3329,17 @@ fn main() {
                         seed = next(seed);
                         let v = seed % 1000u64;
                         let nan = seed % 5u64 == 0u64;
-                        &mut floats.push(if nan { 0.0 / 0.0 } else { v as f64 });
+                        floats.@push(if nan { 0.0 / 0.0 } else { v as f64 });
                         nans = nans + (if nan { 1usize } else { 0usize });
                         sum = sum + (if nan { 0u64 } else { v });
-                        &mut ints.push(v);
+                        ints.@push(v);
                         xor = xor ^ v;
                         total = total + v;
                         i = i + 1usize;
                     }
-                    &mut floats.sort_by(&(), &|&none, a: f64, b: f64| if a < b { Order::Less } else if a > b { Order::Greater } else { Order::Equal });
+                    floats.@sort_by(&(), &|&none, a: f64, b: f64| if a < b { Order::Less } else if a > b { Order::Greater } else { Order::Equal });
                     // An answer for each ordered pair, at random: neither transitive nor antisymmetric.
-                    &mut ints.sort_by(&seed, &|&salt, a: u64, b: u64| {
+                    ints.@sort_by(&seed, &|&salt, a: u64, b: u64| {
                         let c = next(salt ^ (a * 1000003u64) ^ (b * 7919u64) ^ 1u64);
                         if c % 3u64 == 0u64 { Order::Less } else if c % 3u64 == 1u64 { Order::Greater } else { Order::Equal }
                     });
@@ -3349,9 +3349,9 @@ fn main() {
                     let mut int_sum = 0u64;
                     let mut j = 0usize;
                     while j < n {
-                        let f = &mut floats.at(j);
+                        let f = floats.@at(j);
                         if f.is_nan() { float_nans = float_nans + 1usize; } else { float_sum = float_sum + (f as u64); }
-                        let k = &mut ints.at(j);
+                        let k = ints.@at(j);
                         int_xor = int_xor ^ k;
                         int_sum = int_sum + k;
                         j = j + 1usize;
@@ -3369,8 +3369,8 @@ fn main() {
             use std::collections::vec::OwnedVec!;
             fn main() -> i32 {
                 let mut v = OwnedVec!::new[u32]();
-                &mut v.push(1u32);
-                let x = &mut v.at(1usize);
+                v.@push(1u32);
+                let x = v.@at(1usize);
                 v.dispose();
                 0
             }''')
@@ -3386,12 +3386,12 @@ fn main() {
             fn divide(a: u32, b: u32) -> u32 { a / b }
             fn main() -> i32 {
                 let mut v = OwnedVec!::new[u32]();
-                &mut v.push(1u32);
+                v.@push(1u32);
                 let mut out = stdout();
                 let mut i = 0usize;
                 while i < 3usize {
                     out = f"item {i}\\n".write(out);
-                    let x = &mut v.at(i);
+                    let x = v.@at(i);
                     i = i + 1usize;
                 }
                 v.dispose();
@@ -3411,9 +3411,9 @@ fn main() {
             use std::collections::hashmap::{HashMap!, OwnedMap!};
             use std::option::Option;
             // `HashMap::get`, through the map's parts.
-            fn find(&mut named: OwnedMap![u32, u32], &probe: u32) -> bool {
+            fn find(@named: OwnedMap![u32, u32], &probe: u32) -> bool {
                 let mut exists 'm. (tag, map) = named.into_map();
-                let found = match &mut map.get(&mut tag, &(), &probe) { Option::Some(r) => r.copy(&tag) == 11u32, Option::None => false };
+                let found = match map.@get(@tag, &(), &probe) { Option::Some(r) => r.copy(&tag) == 11u32, Option::None => false };
                 named = OwnedMap!::from_map(pack 'm. (tag, map));
                 found
             }
@@ -3422,16 +3422,16 @@ fn main() {
                 let cx = ();
                 let one = 1u32;
                 let two = 2u32;
-                let none = &mut m.insert(&(), 1u32, 10u32);
-                let replaced = match &mut m.insert(&(), 1u32, 11u32) { Option::Some(kv) => kv.1 == 10u32, Option::None => false };
-                let looked = &mut m.contains(&(), &one) && !&mut m.contains(&(), &two) && &mut m.at(&(), &one) == 11u32 && (&mut m.get(&(), &two)).is_none();
-                let found = find(&mut m, &one) && !find(&mut m, &two);
-                let updated = (&mut m.update(&(), &one, &mut |&mut v| { let old = v; v = v + 1u32; old })).unwrap_or(0u32) == 11u32 && &mut m.at(&(), &one) == 12u32;
-                let removed = match &mut m.remove(&(), &one) { Option::Some(kv) => kv.1 == 12u32, Option::None => false };
-                let empty = &mut m.is_empty();
-                let none2 = &mut m.insert(&(), 3u32, 30u32);
-                &mut m.clear();
-                let cleared = &mut m.is_empty() && &mut m.len() == 0usize;
+                let none = m.@insert(&(), 1u32, 10u32);
+                let replaced = match m.@insert(&(), 1u32, 11u32) { Option::Some(kv) => kv.1 == 10u32, Option::None => false };
+                let looked = m.@contains(&(), &one) && !m.@contains(&(), &two) && m.@at(&(), &one) == 11u32 && (m.@get(&(), &two)).is_none();
+                let found = find(@m, &one) && !find(@m, &two);
+                let updated = (m.@update(&(), &one, @|@v| { let old = v; v = v + 1u32; old })).unwrap_or(0u32) == 11u32 && m.@at(&(), &one) == 12u32;
+                let removed = match m.@remove(&(), &one) { Option::Some(kv) => kv.1 == 12u32, Option::None => false };
+                let empty = m.@is_empty();
+                let none2 = m.@insert(&(), 3u32, 30u32);
+                m.@clear();
+                let cleared = m.@is_empty() && m.@len() == 0usize;
                 m.dispose();
                 if replaced && looked && found && updated && removed && empty && cleared { 0 } else { 1 }
             }''')
@@ -3449,10 +3449,10 @@ fn main() {
             use std::cursor::Cursor;
             use std::option::Option;
             forall 'b.
-            fn count(&mut m: OwnedMap![Buffer!, u64], &tag: Exclusive!['b], word: Str['b]) {
-                let bumped = &mut m.update(&tag, &word, &mut |&mut n| { n = n + 1u64; });
+            fn count(@m: OwnedMap![Buffer!, u64], &tag: Exclusive!['b], word: Str['b]) {
+                let bumped = m.@update(&tag, &word, @|@n| { n = n + 1u64; });
                 if bumped.is_none() {
-                    match &mut m.insert(&tag, Buffer!::new().write(&tag, word), 1u64) {
+                    match m.@insert(&tag, Buffer!::new().write(&tag, word), 1u64) {
                         Option::Some(old) => { let (k, v) = old; k.dispose(); },
                         Option::None => (),
                     }
@@ -3466,32 +3466,32 @@ fn main() {
                 let mut cur = Cursor::new(text);
                 let mut words = 0usize;
                 while words < 6usize {
-                    match &mut cur.word(&tag) {
-                        Option::Some(word) => count(&mut m, &tag, word),
+                    match cur.@word(&tag) {
+                        Option::Some(word) => count(@m, &tag, word),
                         Option::None => (),
                     }
                     words = words + 1usize;
                 }
                 let probe = text.take(2usize);
-                let to = (&mut m.get(&tag, &probe)).unwrap_or(0u64);
-                let doubled = (&mut m.update(&tag, &probe, &mut |&mut n| { let old = n; n = n * 2u64; old })).unwrap_or(0u64);
+                let to = (m.@get(&tag, &probe)).unwrap_or(0u64);
+                let doubled = (m.@update(&tag, &probe, @|@n| { let old = n; n = n * 2u64; old })).unwrap_or(0u64);
                 let mut total = (0u64, 0usize);
-                &mut m.each(&mut |&mut word, &mut n| {
+                m.@each(@|@word, @n| {
                     let (sum, letters) = total;
-                    total = (sum + n, letters + &word.len());
+                    total = (sum + n, letters + word.&len());
                 });
-                &mut m.each(&mut |&mut word, &mut n| { n = n + 100u64; });
+                m.@each(@|@word, @n| { n = n + 100u64; });
                 let mut shown = Buffer!::new();
-                &mut m.each(&mut |&mut word, &mut n| {
+                m.@each(@|@word, @n| {
                     if n > 103u64 {
-                        shown = shown.put(&word.clone()).put("=").put(n);
+                        shown = shown.put(word.&clone()).put("=").put(n);
                     }
                 });
-                let before = &mut m.len();
-                &mut m.clear();
-                let cleared = &mut m.is_empty() && (&mut m.get(&tag, &probe)).is_none();
-                count(&mut m, &tag, text.skip(19usize));
-                let after = &mut m.len();
+                let before = m.@len();
+                m.@clear();
+                let cleared = m.@is_empty() && (m.@get(&tag, &probe)).is_none();
+                count(@m, &tag, text.skip(19usize));
+                let after = m.@len();
                 open.discharge(tag).dispose();
                 m.dispose();
                 let (sum, letters) = total;
@@ -3508,14 +3508,14 @@ fn main() {
                 let mut m = OwnedMap!::new[u32, u32](std::process::hash_seed());
                 let mut i = 0u32;
                 while i < 100u32 {
-                    let old = &mut m.insert(&(), i, i * 2u32);
+                    let old = m.@insert(&(), i, i * 2u32);
                     i = i + 1u32;
                 }
-                &mut m.clear();
-                let empty = &mut m.is_empty();
-                let again = &mut m.insert(&(), 7u32, 1u32);
+                m.@clear();
+                let empty = m.@is_empty();
+                let again = m.@insert(&(), 7u32, 1u32);
                 let seven = 7u32;
-                let found = &mut m.at(&(), &seven) == 1u32 && &mut m.len() == 1usize;
+                let found = m.@at(&(), &seven) == 1u32 && m.@len() == 1usize;
                 m.dispose();
                 if empty && found { 0 } else { 1 }
             }''')
@@ -3531,37 +3531,37 @@ fn main() {
             fn drop(b: Buffer!) { b.dispose(); }
             fn main() -> i32 {
                 let mut v = OwnedVec!::new[Buffer!]();
-                &mut v.insert(0usize, label(1u64));
-                &mut v.insert(1usize, label(3u64));
-                &mut v.insert(1usize, label(2u64));
-                &mut v.insert(0usize, label(0u64));
-                &mut v.swap(0usize, 3usize);
-                &mut v.reverse();
-                let taken = match &mut v.remove(1usize) {
-                    Option::Some(b) => { let mut b = b; let n = &b.len(); b.dispose(); n },
+                v.@insert(0usize, label(1u64));
+                v.@insert(1usize, label(3u64));
+                v.@insert(1usize, label(2u64));
+                v.@insert(0usize, label(0u64));
+                v.@swap(0usize, 3usize);
+                v.@reverse();
+                let taken = match v.@remove(1usize) {
+                    Option::Some(b) => { let mut b = b; let n = b.&len(); b.dispose(); n },
                     Option::None => 9usize,
                 };
-                let missed = match &mut v.remove(7usize) {
+                let missed = match v.@remove(7usize) {
                     Option::Some(b) => { b.dispose(); false },
                     Option::None => true,
                 };
                 let mut shown = Buffer!::new();
-                while !&mut v.is_empty() {
-                    match &mut v.pop() {
+                while !v.@is_empty() {
+                    match v.@pop() {
                         Option::Some(b) => { shown = shown.put(b); },
                         Option::None => (),
                     }
                 }
                 v.dispose_with(drop);
                 let mut n = OwnedVec!::new[u32]();
-                &mut n.push(5u32);
-                &mut n.push(6u32);
-                &mut n.push(7u32);
-                let copies = (&mut n.first()).unwrap_or(0u32) == 5u32 && &mut n.contains(&(), 6u32) && !&mut n.contains(&(), 8u32);
+                n.@push(5u32);
+                n.@push(6u32);
+                n.@push(7u32);
+                let copies = (n.@first()).unwrap_or(0u32) == 5u32 && n.@contains(&(), 6u32) && !n.@contains(&(), 8u32);
                 n.dispose();
                 let mut exists 'k. (tag, raw) = Vec!::new[u32]();
                 let mut exists 'k2. (tag, raw) = raw.push(tag, 4u32);
-                let branded = (&mut raw.get(&mut tag, 0usize)).unwrap_or(0u32) == 4u32 && &mut raw.at(&mut tag, 0usize) == 4u32 && (&mut raw.get(&mut tag, 1usize)).is_none();
+                let branded = (raw.@get(@tag, 0usize)).unwrap_or(0u32) == 4u32 && raw.@at(@tag, 0usize) == 4u32 && (raw.@get(@tag, 1usize)).is_none();
                 raw.dispose(tag);
                 let mut exists 'b. (btag, bytes, open) = shown.open();
                 let order = bytes.as_str().is(&btag, "310");
@@ -3574,7 +3574,7 @@ fn main() {
             use std::collections::vec::OwnedVec!;
             fn main() -> i32 {
                 let mut v = OwnedVec!::new[u32]();
-                &mut v.insert(1usize, 5u32);
+                v.@insert(1usize, 5u32);
                 v.dispose();
                 0
             }''')
@@ -3592,15 +3592,15 @@ fn main() {
             fn drop(b: Buffer!) { b.dispose(); }
             fn main() -> i32 {
                 let mut v = OwnedVec!::new[Buffer!]();
-                &mut v.push(label(1u64));
-                &mut v.push(label(2u64));
-                &mut v.push(label(3u64));
+                v.@push(label(1u64));
+                v.@push(label(2u64));
+                v.@push(label(3u64));
                 let mut missed = true;
-                match &mut v.remove(usize::MAX) { Option::Some(b) => { b.dispose(); missed = false; }, Option::None => (), }
-                match &mut v.remove(3usize) { Option::Some(b) => { b.dispose(); missed = false; }, Option::None => (), }
+                match v.@remove(usize::MAX) { Option::Some(b) => { b.dispose(); missed = false; }, Option::None => (), }
+                match v.@remove(3usize) { Option::Some(b) => { b.dispose(); missed = false; }, Option::None => (), }
                 let mut shown = Buffer!::new();
-                while !&mut v.is_empty() {
-                    match &mut v.pop() {
+                while !v.@is_empty() {
+                    match v.@pop() {
                         Option::Some(b) => { shown = shown.put(b); },
                         Option::None => (),
                     }
@@ -3610,7 +3610,7 @@ fn main() {
                 let exists 'k2. (tag, raw) = raw.push(tag, 7u64);
                 let exists 'k3. (tag, raw, none) = raw.remove(tag, usize::MAX);
                 let mut exists 'k4. (tag, raw, none2) = raw.remove(tag, 1usize);
-                let kept = &raw.len() == 1usize && (&mut raw.get(&mut tag, 0usize)).unwrap_or(0u64) == 7u64;
+                let kept = raw.&len() == 1usize && (raw.@get(@tag, 0usize)).unwrap_or(0u64) == 7u64;
                 raw.dispose(tag);
                 let mut exists 'b. (btag, bytes, open) = shown.open();
                 let order = bytes.as_str().is(&btag, "321");
@@ -3646,7 +3646,7 @@ fn main() {
             }
             // Whether `b`, handed back for a key whose value was `v`, is its buffer; disposes of it.
             fn is_buffer_of(b: Buffer!, v: u64) -> bool {
-                let ok = (&b.len() as u64) == v % 37u64;
+                let ok = (b.&len() as u64) == v % 37u64;
                 b.dispose();
                 ok
             }
@@ -3657,7 +3657,7 @@ fn main() {
                 let mut model = OwnedVec!::new[u64]();
                 let mut i = 0usize;
                 while i < 512usize {
-                    &mut model.push(0u64);
+                    model.@push(0u64);
                     i = i + 1usize;
                 }
                 let mut s = 88172645463325252u64;
@@ -3670,41 +3670,41 @@ fn main() {
                     let range = if step < 4000u32 { 64u64 } else { 512u64 };
                     let idx = ((s >> 8u64) % range) as usize;
                     let key = (idx as u64) * 11400714819323198485u64;
-                    let want = &mut model.at(idx);
+                    let want = model.@at(idx);
                     let op = s % 8u64;
                     let v = s >> 20u64;
                     if op < 3u64 {
-                        match &mut m.insert(&(), key, v) {
+                        match m.@insert(&(), key, v) {
                             Option::Some(old) => { if want == 0u64 || old.0 != key || old.1 != want - 1u64 { bad = bad + 1u32; } },
                             Option::None => { if want != 0u64 { bad = bad + 1u32; } live = live + 1usize; },
                         }
-                        match &mut bufs.insert(&(), key, buffer(v)) {
+                        match bufs.@insert(&(), key, buffer(v)) {
                             Option::Some(old) => { let (k, b) = old; if !is_buffer_of(b, want - 1u64) || k != key { bad = bad + 1u32; } },
                             Option::None => (),
                         }
-                        &mut model.set(idx, v + 1u64);
+                        model.@set(idx, v + 1u64);
                     } else if op < 5u64 {
-                        match &mut m.remove(&(), &key) {
+                        match m.@remove(&(), &key) {
                             Option::Some(old) => { if want == 0u64 || old.1 != want - 1u64 { bad = bad + 1u32; } live = live - 1usize; },
                             Option::None => { if want != 0u64 { bad = bad + 1u32; } },
                         }
-                        match &mut bufs.remove(&(), &key) {
+                        match bufs.@remove(&(), &key) {
                             Option::Some(old) => { let (k, b) = old; if !is_buffer_of(b, want - 1u64) { bad = bad + 1u32; } },
                             Option::None => (),
                         }
-                        &mut model.set(idx, 0u64);
+                        model.@set(idx, 0u64);
                     } else if op < 7u64 {
-                        let got = match &mut m.get(&(), &key) { Option::Some(x) => x + 1u64, Option::None => 0u64 };
-                        if got != want || &mut bufs.contains(&(), &key) != (want != 0u64) { bad = bad + 1u32; }
+                        let got = match m.@get(&(), &key) { Option::Some(x) => x + 1u64, Option::None => 0u64 };
+                        if got != want || bufs.@contains(&(), &key) != (want != 0u64) { bad = bad + 1u32; }
                     } else {
-                        let r = &mut m.update(&(), &key, &mut |&mut x: u64| -> u64 { x = x + 1u64; x });
+                        let r = m.@update(&(), &key, @|@x: u64| -> u64 { x = x + 1u64; x });
                         match r {
-                            Option::Some(x) => { if want == 0u64 || x != want { bad = bad + 1u32; } &mut model.set(idx, want + 1u64); },
+                            Option::Some(x) => { if want == 0u64 || x != want { bad = bad + 1u32; } model.@set(idx, want + 1u64); },
                             Option::None => { if want != 0u64 { bad = bad + 1u32; } },
                         }
                         // The value is now `want`: give the buffer map the buffer of it.
                         if want != 0u64 {
-                            match &mut bufs.insert(&(), key, buffer(want)) {
+                            match bufs.@insert(&(), key, buffer(want)) {
                                 Option::Some(old) => { let (k, b) = old; if !is_buffer_of(b, want - 1u64) { bad = bad + 1u32; } },
                                 Option::None => { bad = bad + 1u32; },
                             }
@@ -3715,26 +3715,26 @@ fn main() {
                 let mut expected = 0u64;
                 let mut j = 0usize;
                 while j < 512usize {
-                    let w = &mut model.at(j);
+                    let w = model.@at(j);
                     if w != 0u64 { expected = expected + (w - 1u64); }
                     j = j + 1usize;
                 }
                 let mut sum = 0u64;
-                &mut m.each(&mut |&mut k: u64, &mut v: u64| { sum = sum + v; });
-                let lengths_ok = &mut m.len() == live && &mut bufs.len() == live;
+                m.@each(@|@k: u64, @v: u64| { sum = sum + v; });
+                let lengths_ok = m.@len() == live && bufs.@len() == live;
                 // Take a few entries out, then end the drain with the rest still in it.
                 let mut exists 'd. drain = bufs.drain();
                 let mut taken = 0u32;
                 while taken < 5u32 {
-                    match &mut drain.take() { Option::Some(e) => { let (k, b) = e; b.dispose(); }, Option::None => () }
+                    match drain.@take() { Option::Some(e) => { let (k, b) = e; b.dispose(); }, Option::None => () }
                     taken = taken + 1u32;
                 }
                 drain.dispose();
-                &mut m.clear();
+                m.@clear();
                 let one = 1u64 * 11400714819323198485u64;
-                let cleared = &mut m.is_empty() && !&mut m.contains(&(), &one);
-                let again = &mut m.insert(&(), one, 5u64);
-                let reused = &mut m.get(&(), &one);
+                let cleared = m.@is_empty() && !m.@contains(&(), &one);
+                let again = m.@insert(&(), one, 5u64);
+                let reused = m.@get(&(), &one);
                 let reused_ok = match reused { Option::Some(x) => x == 5u64, Option::None => false };
                 m.dispose();
                 model.dispose();
@@ -3751,11 +3751,11 @@ fn main() {
                 let mut m = OwnedMap!::new[u64, u64](std::process::hash_seed());
                 let mut i = 0u64;
                 while i < 100000u64 {
-                    let old = &mut m.insert(&(), i * 11400714819323198485u64, i);
+                    let old = m.@insert(&(), i * 11400714819323198485u64, i);
                     i = i + 1u64;
                 }
                 let made = unsafe probe_allocations() - before;
-                let n = &mut m.len();
+                let n = m.@len();
                 m.dispose();
                 if n != 100000usize { 1 } else if made > 20u64 { 2 } else { 0 }
             }''', counted=True)
@@ -3767,25 +3767,25 @@ fn main() {
             use std::collections::hashmap::{HashMap!, OwnedMap!};
             use std::option::Option;
             extern "C" fn probe_allocations() -> u64;
-            fn find(&mut named: OwnedMap![u64, u64], &probe: u64) -> bool {
+            fn find(@named: OwnedMap![u64, u64], &probe: u64) -> bool {
                 let mut exists 'm. (tag, map) = named.into_map();
-                let found = (&mut map.get(&mut tag, &(), &probe)).is_some();
+                let found = (map.@get(@tag, &(), &probe)).is_some();
                 named = OwnedMap!::from_map(pack 'm. (tag, map));
                 found
             }
             fn main() -> i32 {
                 let mut m = OwnedMap!::new[u64, u64](std::process::hash_seed());
                 let cx = ();
-                let none = &mut m.insert(&(), 1u64, 10u64);
+                let none = m.@insert(&(), 1u64, 10u64);
                 let before = unsafe probe_allocations();
                 let mut hits = 0u64;
                 let mut i = 0u64;
                 while i < 10000u64 {
                     let key = i % 2u64;
-                    match &mut m.get(&(), &key) { Option::Some(v) => { hits = hits + v; }, Option::None => () }
-                    if &mut m.contains(&(), &key) && find(&mut m, &key) { hits = hits + 1u64; }
+                    match m.@get(&(), &key) { Option::Some(v) => { hits = hits + v; }, Option::None => () }
+                    if m.@contains(&(), &key) && find(@m, &key) { hits = hits + 1u64; }
                     let missing = 2u64;
-                    let gone = &mut m.remove(&(), &missing);
+                    let gone = m.@remove(&(), &missing);
                     i = i + 1u64;
                 }
                 let made = unsafe probe_allocations() - before;
@@ -3798,31 +3798,31 @@ fn main() {
             use std::arena::Domain!;
             use std::collections::arena_map::{ArenaMap, ArenaSet};
             forall 'k.
-            fn check(&mut cx: Domain!['k]) -> bool {
-                let m: ArenaMap[u32, u32, 'k] = ArenaMap::new(&mut cx);
-                let a = m.get_or_insert(&mut cx, 1u32, 10u32);
-                let b = m.get_or_insert(&mut cx, 1u32, 20u32);
-                let mut c = m.upsert(&mut cx, 1u32, 0u32, |&mut cx, v: u32| v + 5u32);
-                let d = m.upsert(&mut cx, 2u32, 7u32, |&mut cx, v: u32| v * 2u32);
-                let e = m.insert(&mut cx, 3u32, 30u32);
-                m.retain(&mut cx, |&c, k: u32, v: u32| k != 2u32);
+            fn check(@cx: Domain!['k]) -> bool {
+                let m: ArenaMap[u32, u32, 'k] = ArenaMap::new(@cx);
+                let a = m.get_or_insert(@cx, 1u32, 10u32);
+                let b = m.get_or_insert(@cx, 1u32, 20u32);
+                let mut c = m.upsert(@cx, 1u32, 0u32, |@cx, v: u32| v + 5u32);
+                let d = m.upsert(@cx, 2u32, 7u32, |@cx, v: u32| v * 2u32);
+                let e = m.insert(@cx, 3u32, 30u32);
+                m.retain(@cx, |&c, k: u32, v: u32| k != 2u32);
                 let maps = a == 10u32 && b == 10u32 && c == 15u32 && d == 14u32 && !m.contains(&cx, 2u32)
                     && m.len(&cx) == 2usize && m.at(&cx, 3u32) == 30u32 && m.key_at(&cx, 0usize).unwrap_or(0u32) == 1u32;
-                let x: ArenaSet[u32, 'k] = ArenaSet::new(&mut cx);
-                let y: ArenaSet[u32, 'k] = ArenaSet::new(&mut cx);
-                x.insert_all(&mut cx, m.keys(&mut cx));
-                let more = x.insert(&mut cx, 2u32);
-                let also = y.insert(&mut cx, 2u32);
-                let other = y.insert(&mut cx, 4u32);
-                let both = x.intersection(&mut cx, y);
-                let only = x.difference(&mut cx, y);
+                let x: ArenaSet[u32, 'k] = ArenaSet::new(@cx);
+                let y: ArenaSet[u32, 'k] = ArenaSet::new(@cx);
+                x.insert_all(@cx, m.keys(@cx));
+                let more = x.insert(@cx, 2u32);
+                let also = y.insert(@cx, 2u32);
+                let other = y.insert(@cx, 4u32);
+                let both = x.intersection(@cx, y);
+                let only = x.difference(@cx, y);
                 let sets = both.len(&cx) == 1usize && both.contains(&cx, 2u32) && only.len(&cx) == 2usize
                     && only.key_at(&cx, 0usize).unwrap_or(0u32) == 1u32 && only.contains(&cx, 3u32);
                 maps && sets
             }
             fn main() -> i32 {
                 let mut exists 'k. cx = Domain!::new(std::process::hash_seed());
-                let ok = check(&mut cx);
+                let ok = check(@cx);
                 cx.dispose();
                 if ok { 0 } else { 1 }
             }''')
@@ -3843,27 +3843,27 @@ fn main() {
                 fn eq(&cx: C, &a: Key, &b: Key) -> bool { a.value == b.value }
             }
             forall 'k.
-            fn check(&mut cx: Domain!['k]) -> bool {
-                let left: ArenaSet[Key, 'k] = ArenaSet::new(&mut cx);
-                let right: ArenaSet[Key, 'k] = ArenaSet::new(&mut cx);
+            fn check(@cx: Domain!['k]) -> bool {
+                let left: ArenaSet[Key, 'k] = ArenaSet::new(@cx);
+                let right: ArenaSet[Key, 'k] = ArenaSet::new(@cx);
                 let a = Key.{ value: 1u32 };
                 let b = Key.{ value: 2u32 };
                 let c = Key.{ value: 3u32 };
                 let empty = left.is_subset(&cx, right);
-                left.insert(&mut cx, a);
-                left.insert(&mut cx, b);
-                right.insert(&mut cx, b);
-                right.insert(&mut cx, a);
+                left.insert(@cx, a);
+                left.insert(@cx, b);
+                right.insert(@cx, b);
+                right.insert(@cx, a);
                 let equal = left.is_subset(&cx, right) && right.is_subset(&cx, left);
-                right.remove(&mut cx, a);
-                right.insert(&mut cx, c);
+                right.remove(@cx, a);
+                right.insert(@cx, c);
                 let distinct = !left.is_subset(&cx, right) && !right.is_subset(&cx, left);
-                left.remove(&mut cx, a);
+                left.remove(@cx, a);
                 empty && equal && distinct && left.is_subset(&cx, right) && !right.is_subset(&cx, left)
             }
             fn main() -> i32 {
                 let mut exists 'k. cx = Domain!::new(std::process::hash_seed());
-                let ok = check(&mut cx);
+                let ok = check(@cx);
                 cx.dispose();
                 if ok { 0 } else { 1 }
             }''')
@@ -3875,18 +3875,18 @@ fn main() {
             use std::arena::Domain!;
             use std::collections::arena_map::ArenaMap;
             forall 'k.
-            fn check(&mut cx: Domain!['k]) {
-                let map: ArenaMap[u32, u32, 'k] = ArenaMap::new(&mut cx);
-                map.insert(&mut cx, 1u32, 10u32);
-                map.insert(&mut cx, 2u32, 20u32);
-                map.retain(&mut cx, |&c, k: u32, v: u32| {
+            fn check(@cx: Domain!['k]) {
+                let map: ArenaMap[u32, u32, 'k] = ArenaMap::new(@cx);
+                map.insert(@cx, 1u32, 10u32);
+                map.insert(@cx, 2u32, 20u32);
+                map.retain(@cx, |&c, k: u32, v: u32| {
                     if k == 1u32 {
-                        let gone = map.remove(&mut c, 2u32);
+                        let gone = map.remove(@c, 2u32);
                     }
                     false
                 });
             }
-            fn main() -> i32 { 0 }''', "c is lent shared \\(&\\) and cannot be lent &mut")
+            fn main() -> i32 { 0 }''', "c is lent shared \\(&\\) and cannot be lent @")
 
     def test_text_is_read_as_an_array_with_no_context(self):
         # `view` lends the bytes as an array: the closure reads them with no capability, and text of
@@ -3898,8 +3898,8 @@ fn main() {
             fn digits(&a: Array![u8]) -> usize {
                 let mut n = 0usize;
                 let mut i = 0usize;
-                while i < &a.len() {
-                    let b = &a.at(i);
+                while i < a.&len() {
+                    let b = a.&at(i);
                     if b >= b'0' && b <= b'9' {
                         n = n + 1usize;
                     }
@@ -3944,21 +3944,21 @@ fn main() {
             use std::collections::arena_vec::ArenaVec;
             use std::fmt::Write;
             forall 'k.
-            fn check(&mut cx: Domain!['k]) -> bool {
-                let v: ArenaVec[u8, 'k] = ArenaVec::new(&mut cx);
-                v.push_static(&mut cx, "abcd");
-                let s = v.to_str(&mut cx);
-                v.truncate(&mut cx, 1usize);
-                v.push_str(&mut cx, s);
-                let grown = v.to_str(&mut cx).is(&cx, "aabcd");
-                let t = v.to_str(&mut cx);
-                v.truncate(&mut cx, 0usize);
-                v.push_str(&mut cx, t.slice(1usize, 4usize));
-                grown && v.to_str(&mut cx).is(&cx, "abc")
+            fn check(@cx: Domain!['k]) -> bool {
+                let v: ArenaVec[u8, 'k] = ArenaVec::new(@cx);
+                v.push_static(@cx, "abcd");
+                let s = v.to_str(@cx);
+                v.truncate(@cx, 1usize);
+                v.push_str(@cx, s);
+                let grown = v.to_str(@cx).is(&cx, "aabcd");
+                let t = v.to_str(@cx);
+                v.truncate(@cx, 0usize);
+                v.push_str(@cx, t.slice(1usize, 4usize));
+                grown && v.to_str(@cx).is(&cx, "abc")
             }
             fn main() -> i32 {
                 let mut exists 'k. cx = Domain!::new(std::process::hash_seed());
-                let ok = check(&mut cx);
+                let ok = check(@cx);
                 cx.dispose();
                 if ok { 0 } else { 1 }
             }''')
@@ -3970,16 +3970,16 @@ fn main() {
             use std::mem::alignof;
             struct Row { tag: u8, number: u64, tail: u8 }
             forall 'k.
-            fn check_rows(&mut cx: Domain!['k], rows: ArenaVec[Row, 'k]) -> bool {
+            fn check_rows(@cx: Domain!['k], rows: ArenaVec[Row, 'k]) -> bool {
                 if rows.is_empty(&cx) {
-                    rows.push(&mut cx, Row.{ tag: 3u8, number: 0u64, tail: 7u8 });
+                    rows.push(@cx, Row.{ tag: 3u8, number: 0u64, tail: 7u8 });
                 }
                 let first = rows.get_ref(&cx, 0usize).unwrap();
                 let alias = rows;
                 let mut i = rows.len(&cx);
                 while i < 65usize {
-                    let pad = ref_in(&mut cx, 0u8);
-                    alias.push(&mut cx, Row.{ tag: 3u8, number: i as u64, tail: 7u8 });
+                    let pad = ref_in(@cx, 0u8);
+                    alias.push(@cx, Row.{ tag: 3u8, number: i as u64, tail: 7u8 });
                     i = i + 1usize;
                 }
                 i = 0usize;
@@ -3998,16 +3998,16 @@ fn main() {
                 same && first.copy(&cx).number == 0u64 && rows.len(&cx) == 65usize
             }
             forall 'k.
-            fn check(&mut cx: Domain!['k]) -> bool {
+            fn check(@cx: Domain!['k]) -> bool {
                 let first = Row.{ tag: 3u8, number: 0u64, tail: 7u8 };
                 let second = Row.{ tag: 3u8, number: 1u64, tail: 7u8 };
-                check_rows(&mut cx, ArenaVec::new(&mut cx))
-                    && check_rows(&mut cx, ArenaVec::one(&mut cx, first))
-                    && check_rows(&mut cx, ArenaVec::two(&mut cx, first, second))
+                check_rows(@cx, ArenaVec::new(@cx))
+                    && check_rows(@cx, ArenaVec::one(@cx, first))
+                    && check_rows(@cx, ArenaVec::two(@cx, first, second))
             }
             fn main() -> i32 {
                 let mut exists 'k. cx = Domain!::new(std::process::hash_seed());
-                let ok = check(&mut cx);
+                let ok = check(@cx);
                 cx.dispose();
                 if ok { 0 } else { 1 }
             }''')
@@ -4032,18 +4032,18 @@ fn main() {
             use std::collections::list::List;
             use std::option::Result;
             forall 'k.
-            fn check(&mut cx: Domain!['k]) -> bool {
-                let list: List[u32, 'k] = List::empty().cons(&mut cx, 3u32).cons(&mut cx, 2u32).cons(&mut cx, 1u32);
-                let doubled = list.map(&mut cx, |&mut c, x: u32| x * 2u32);
-                let joined = list.append(&mut cx, doubled);
-                let halted: Result[List[u32, 'k], u32] = list.try_map(&mut cx, |&mut c, x: u32| if x == 2u32 { Result::Err.(x) } else { Result::Ok.(x) });
+            fn check(@cx: Domain!['k]) -> bool {
+                let list: List[u32, 'k] = List::empty().cons(@cx, 3u32).cons(@cx, 2u32).cons(@cx, 1u32);
+                let doubled = list.map(@cx, |@c, x: u32| x * 2u32);
+                let joined = list.append(@cx, doubled);
+                let halted: Result[List[u32, 'k], u32] = list.try_map(@cx, |@c, x: u32| if x == 2u32 { Result::Err.(x) } else { Result::Ok.(x) });
                 let failed = match halted { Result::Ok(l) => 0u32, Result::Err(e) => e };
                 joined.len(&cx) == 6usize && joined.nth(&cx, 3usize).unwrap_or(0u32) == 2u32
                     && joined.last(&cx).unwrap_or(0u32) == 6u32 && list.len(&cx) == 3usize && failed == 2u32
             }
             fn main() -> i32 {
                 let mut exists 'k. cx = Domain!::new(std::process::hash_seed());
-                let ok = check(&mut cx);
+                let ok = check(@cx);
                 cx.dispose();
                 if ok { 0 } else { 1 }
             }''')
@@ -4055,7 +4055,7 @@ fn main() {
             use std::collections::list::List;
             fn main() -> i32 {
                 let mut exists 'k. cx = Domain!::new(std::process::hash_seed());
-                let list: List[u32, 'k] = List::empty().cons(&mut cx, 1u32);
+                let list: List[u32, 'k] = List::empty().cons(@cx, 1u32);
                 let cells = match list {
                     List::Cell(r) => 1,
                     List::Empty => 0,
@@ -4070,11 +4070,11 @@ fn main() {
             use std::fmt::Write;
             fn main() -> i32 {
                 let mut b = Buffer!::new().put("hello").truncate(2usize).put("y");
-                let n = &b.len();
+                let n = b.&len();
                 let mut b = b.truncate(10usize);
-                let m = &b.len();
+                let m = b.&len();
                 let mut b = b.clear();
-                let z = &b.len();
+                let z = b.&len();
                 b.dispose();
                 if n == 3usize && m == 3usize && z == 0usize { 0 } else { 1 }
             }''')

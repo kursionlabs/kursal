@@ -41,7 +41,7 @@ fn hex(d: u8) -> u8 {
 }
 
 forall 'k.
-fn string(&mut cx: Domain!['k], out: Buffer!, s: Str['k]) -> Buffer! {
+fn string(@cx: Domain!['k], out: Buffer!, s: Str['k]) -> Buffer! {
     let mut out = out.write_byte(b'"');
     let mut i = 0usize;
     while i < s.len() {
@@ -59,9 +59,9 @@ fn string(&mut cx: Domain!['k], out: Buffer!, s: Str['k]) -> Buffer! {
 }
 
 forall 'k.
-fn value(&mut cx: Domain!['k], out: Buffer!, v: TomlValue['k]) -> Buffer! {
+fn value(@cx: Domain!['k], out: Buffer!, v: TomlValue['k]) -> Buffer! {
     match v {
-        TomlValue::String(s) => string(&mut cx, out.put("{\"type\":\"string\",\"value\":"), s).put("}"),
+        TomlValue::String(s) => string(@cx, out.put("{\"type\":\"string\",\"value\":"), s).put("}"),
         TomlValue::Integer(n) => out.put("{\"type\":\"integer\",\"value\":\"").put(n).put("\"}"),
         TomlValue::Float(x) => out.put("{\"type\":\"float\",\"value\":\"").put(x.to_bits()).put("\"}"),
         TomlValue::Boolean(b) => out.put("{\"type\":\"bool\",\"value\":\"").put(if b { "true" } else { "false" }).put("\"}"),
@@ -72,7 +72,7 @@ fn value(&mut cx: Domain!['k], out: Buffer!, v: TomlValue['k]) -> Buffer! {
                 DatetimeKind::LocalDate => "date-local",
                 DatetimeKind::LocalTime => "time-local",
             };
-            string(&mut cx, out.put("{\"type\":\"").put(kind).put("\",\"value\":"), d.text).put("}")
+            string(@cx, out.put("{\"type\":\"").put(kind).put("\",\"value\":"), d.text).put("}")
         },
         TomlValue::Array(a) => {
             let mut o = out.put("[");
@@ -81,17 +81,17 @@ fn value(&mut cx: Domain!['k], out: Buffer!, v: TomlValue['k]) -> Buffer! {
                 if i > 0usize {
                     o = o.put(",");
                 }
-                o = value(&mut cx, o, a.at(&cx, i));
+                o = value(@cx, o, a.at(&cx, i));
                 i = i + 1usize;
             }
             o.put("]")
         },
-        TomlValue::Table(t) => table(&mut cx, out, t),
+        TomlValue::Table(t) => table(@cx, out, t),
     }
 }
 
 forall 'k.
-fn table(&mut cx: Domain!['k], out: Buffer!, t: ArenaMap[Str['k], TomlValue['k], 'k]) -> Buffer! {
+fn table(@cx: Domain!['k], out: Buffer!, t: ArenaMap[Str['k], TomlValue['k], 'k]) -> Buffer! {
     let mut o = out.put("{");
     let mut first = true;
     let mut i = 0usize;
@@ -102,8 +102,8 @@ fn table(&mut cx: Domain!['k], out: Buffer!, t: ArenaMap[Str['k], TomlValue['k],
                     o = o.put(",");
                 }
                 first = false;
-                o = string(&mut cx, o, k).put(":");
-                o = value(&mut cx, o, t.at(&cx, k));
+                o = string(@cx, o, k).put(":");
+                o = value(@cx, o, t.at(&cx, k));
             },
             Option::None => (),
         }
@@ -123,10 +123,10 @@ fn main() -> i32 {
             Buffer!::new()
         },
     };
-    let src = input.save(&mut cx);
-    let status = match parse(&mut cx, src) {
+    let src = input.save(@cx);
+    let status = match parse(@cx, src) {
         Result::Ok(root) => {
-            stdout().put(table(&mut cx, Buffer!::new(), root)).dispose().ignore();
+            stdout().put(table(@cx, Buffer!::new(), root)).dispose().ignore();
             0
         },
         Result::Err(e) => {

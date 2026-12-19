@@ -243,7 +243,7 @@ module.exports = grammar({
       ')',
     ),
 
-    // `x: T`, or a place: `&x: T` (shared) or `&mut x: T` (exclusive).
+    // `x: T`, or a place: `&x: T` (shared) or `@x: T` (exclusive).
     parameter: $ => seq(
       optional(field('place', $.lend)),
       field('name', $.identifier),
@@ -251,7 +251,7 @@ module.exports = grammar({
       field('type', $._parameter_type),
     ),
 
-    // `self`, `&self`, `&mut self`, `self: T`.
+    // `self`, `&self`, `@self`, `self: T`.
     _self_parameter: $ => seq(
       optional(field('place', $.lend)),
       field('name', $.self),
@@ -377,13 +377,13 @@ module.exports = grammar({
       field('return_type', $._type),
     ),
 
-    // A slot of a function or closure type: `T`, or a place `&name: T` or `&mut name: T` (`&_: T`).
+    // A slot of a function or closure type: `T`, or a place `&name: T` or `@name: T` (`&_: T`).
     _slot: $ => choice(field('parameter', $._parameter_type), field('parameter', $.place_slot)),
 
     place_slot: $ => seq($.lend, field('name', choice($.identifier, '_')), ':', field('type', $._type)),
 
-    // A lend: `&` (shared) or `&mut` (exclusive).
-    lend: $ => seq('&', optional('mut')),
+    // A lend: `&` (shared) or `@` (exclusive).
+    lend: $ => choice('&', '@'),
 
     exists_type: $ => seq('exists', brandList($), '.', field('body', $._type)),
 
@@ -613,9 +613,9 @@ module.exports = grammar({
 
     cast_expression: $ => prec.left(PREC.cast, seq(field('value', $._operator_expression), 'as', field('type', $._type))),
 
-    // `&x` and `&mut x` lend a place, `&x.m()` the receiver of the innermost method call, and `&"text"` or
-    // `&(f(x))` a temporary holding a value; the compiler tells them apart, as the reference parser leaves
-    // it to inference. `&|x| e` and `&mut |x| e` lend a closure to the call it is an argument of.
+    // `&x` and `@x` lend a place, `&*p` a raw pointer's target, and `&"text"` or `&(f(x))` a temporary
+    // holding a value; the compiler tells them apart, as the reference parser leaves it to inference.
+    // `&|x| e` and `@|x| e` lend a closure to the call it is an argument of.
     // `unsafe e` authorizes one unsafe operation.
     unary_expression: $ => choice(
       prec(PREC.unary, seq(
@@ -637,7 +637,17 @@ module.exports = grammar({
       choice(seq('.', field('field', $.identifier)), field('field', $.tuple_index)),
     )),
 
-    call_expression: $ => prec(PREC.postfix, seq(field('function', $._postfix_expression), field('arguments', $.arguments))),
+    // `f(x)`, `x.m(y)`, or a method call that lends its receiver, marked on the dot: `x.&m()`, `x.@m()`.
+    call_expression: $ => prec(PREC.postfix, choice(
+      seq(field('function', $._postfix_expression), field('arguments', $.arguments)),
+      seq(
+        field('receiver', $._postfix_expression),
+        '.',
+        field('lend', $.lend),
+        field('method', $.identifier),
+        field('arguments', $.arguments),
+      ),
+    )),
 
     try_expression: $ => prec(PREC.postfix, seq(field('value', $._postfix_expression), '?')),
 

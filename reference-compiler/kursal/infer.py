@@ -87,11 +87,16 @@ def mode_mismatch(mode: str) -> str:
     """The error for an argument whose lend disagrees with its parameter's mode."""
     if mode == "":
         return "this parameter takes a value, not a lent place"
-    return "an & parameter takes `&place`" if mode == "&" else "an &mut parameter takes `&mut place`"
+    return "an & parameter takes `&place`" if mode == "&" else "an @ parameter takes `@place`"
+
+
+def spelled(mode: str) -> str:
+    """A lend mode as it is written: `&`, or `@` for the exclusive "&mut"."""
+    return "@" if mode == "&mut" else mode
 
 
 def receiver_mode(mode: str) -> str:
-    return f"by {mode}" if mode else "by value"
+    return f"by {spelled(mode)}" if mode else "by value"
 
 
 # ------------------------------------------------------- what gets recorded --
@@ -1237,7 +1242,7 @@ class Infer:
     def expr_for(self, expr: S.For) -> C.Type:
         iterator = expr.iterator
         if not (isinstance(iterator, S.Unary) and iterator.op == "&mut"):
-            fail("a for loop lends its iterator: `for x in &mut it`", expr.pos)
+            fail("a for loop lends its iterator: `for x in @it`", expr.pos)
         it, item = self.place_type(iterator.operand, lend="&mut"), Meta()
         expr.next_call = TraitCall(self.library("Iterate"), "next", (it, item))
         self.require(expr.next_call.trait, expr.next_call.targs, expr.pos)
@@ -1362,9 +1367,9 @@ class Infer:
         def known() -> None:
             if not self.types.is_copy(zonk(local.type), self.kinds):
                 if local.shared:
-                    fail(f"{name} is lent shared (&) and cannot be captured by a closure lent &mut, which lends "
-                         "what it captures &mut; lend the closure &, or pass it a place parameter", pos)
-                fail(f"{name} is captured by a closure lent &mut, which lends it &mut; a place lent &mut must be "
+                    fail(f"{name} is lent shared (&) and cannot be captured by a closure lent @, which lends "
+                         "what it captures @; lend the closure &, or pass it a place parameter", pos)
+                fail(f"{name} is captured by a closure lent @, which lends it @; a place lent @ must be "
                      "a `let mut`", pos)
         self.wait(lambda: ground(local.type), known, pos)
 
@@ -1440,22 +1445,18 @@ class Infer:
         self.expr(expr.value)
         return self.type(expr.type)
 
-    def expr_unary(self, expr: S.Unary) -> C.Type:                  # the other operators have rules; `&` lends the receiver of a call
+    def expr_unary(self, expr: S.Unary) -> C.Type:                  # the other operators have rules; a lend here is misplaced
         kind = self.lend_kind(expr)
         if kind == "temporary":
             fail("a temporary `&(e)` is lent only as a call argument", expr.pos)
-        first = self.first_call(expr.operand, expr.group)
-        if kind != "receiver" or first is None:
-            lend = "&mut " if expr.op == "&mut" else "&"
-            fail(f"{expr.op} lends a place only as a call argument `f({lend}x)`, a receiver `{lend}x.m()` or a match "
-                 f"scrutinee `match {lend}x`", expr.pos)
-        first.lend_marked = expr.op
-        return self.expr(expr.operand)
+        lend = spelled(expr.op)
+        fail(f"{lend} lends a place only as a call argument `f({lend}x)` or a match scrutinee `match {lend}x`; "
+             f"a receiver is lent on the dot, `x.{lend}m()`", expr.pos)
 
     def lend_kind(self, lend: S.Unary) -> str:
-        """What `&e` or `&mut e` lends: a `place` (`&x.f`, `&(p.0).1`), a raw pointer's target (`&*p`), the
-        receiver of the innermost method call of a postfix chain (`&x.m()`, `&(p.0).1.m()`), or, for `&`, a
-        `temporary` holding the value of a literal (`&"text"`) or of a whole parenthesized group (`&(f(x))`)."""
+        """What `&e` or `@e` lends: a `place` (`&x.f`, `&(p.0).1`), a raw pointer's target (`&*p`), or, for `&`,
+        a `temporary` holding the value of a literal (`&"text"`) or of a whole parenthesized group (`&(f(x))`).
+        A receiver is lent on the dot (`x.@m()`), so a lend in front of a method call is an error."""
         target = lend.operand
         if isinstance(target, S.Unary) and target.op == "*":
             return "pointer"
@@ -1465,11 +1466,12 @@ class Infer:
             if lend.op == "&mut":
                 fail("a temporary is lent shared only: &(e)", lend.pos)
             return "temporary"
+        mode = spelled(lend.op)
         if self.first_call(target, lend.group) is not None:
-            return "receiver"
+            fail(f"a receiver is lent on the dot: `x.{mode}m()`, not `{mode}x.m()`", lend.pos)
         if lend.group is not None:
-            fail(f"{lend.op}(e) lends the whole of a group as a temporary: `{lend.op}(e)`, not `{lend.op}(e).m()`", lend.pos)
-        fail(f"{lend.op} lends a place, the receiver of a call `{lend.op}x.m()`, or a temporary `&(e)`", lend.pos)
+            fail(f"{mode}(e) lends the whole of a group as a temporary: `{mode}(e)`, not `{mode}(e).m()`", lend.pos)
+        fail(f"{mode} lends a place, a raw pointer's target `{mode}*p`, or a temporary `&(e)`", lend.pos)
 
     def pointee(self, pointer: C.Type, pos: Optional[Position]) -> C.Type:
         """The type behind a pointer."""
@@ -1478,8 +1480,9 @@ class Infer:
         return target
 
     def first_call(self, expr: S.Expr, group: Optional[S.Expr] = None) -> Optional[S.Call]:
-        """The innermost method call of a postfix chain: the one `&` lends the receiver of. A call inside the
-        parenthesized `group` right after the `&` is not one: `&(x.m())` lends a temporary."""
+        """The innermost method call of a postfix chain whose receiver is a place: what a lend in front of the
+        chain, the old spelling of a receiver lend, would have marked. A call inside the parenthesized `group`
+        right after the `&` is not one: `&(x.m())` lends a temporary."""
         while True:
             if expr is group:
                 return None
@@ -1541,9 +1544,9 @@ class Infer:
                     fail(f"unknown local {name}", expr.pos)
                 if (assign or lend == "&mut") and not local.mutable:
                     if local.shared:
-                        fail(f"{name} is lent shared (&) and cannot be {'lent &mut' if lend else 'assigned'}; "
-                             f"take it `&mut {name}` to change it", expr.pos)
-                    fail(f"{name} is not mutable; a place lent &mut must be a `let mut`" if lend
+                        fail(f"{name} is lent shared (&) and cannot be {'lent @' if lend else 'assigned'}; "
+                             f"take it `@{name}` to change it", expr.pos)
+                    fail(f"{name} is not mutable; a place lent @ must be a `let mut`" if lend
                          else f"{name} is not mutable", expr.pos)
                 if local.closure and (assign or projected):
                     fail(LENT_CLOSURE_USE.format(name=name), expr.pos)
@@ -1601,9 +1604,9 @@ class Infer:
                  "closure to the call, or give a closure a place parameter for it", pos)
         if verb == "assign" or lend == "&mut":
             if any(f.lent != "&mut" for f in frames):
-                what = "assign" if verb == "assign" else "lend &mut"
+                what = "assign" if verb == "assign" else "lend @"
                 fail(f"{name} is captured by a closure lent shared (&), which cannot {what} it; lend the closure "
-                     "&mut", pos)
+                     "@", pos)
             self.required_places.add(local.id)
             for f in frames:
                 f.changed.add(local.id)
@@ -1618,7 +1621,7 @@ class Infer:
         if isinstance(callee, S.Field):
             return self.method_call(expr, lent_receiver)
         if lent_receiver:
-            fail(f"{lent_receiver} before a call lends its receiver: `{lent_receiver}x.method()`", expr.pos)
+            fail(f"a lend on the dot is a method call's: `x.{spelled(lent_receiver)}method()`", expr.pos)
         if isinstance(callee, S.Path):
             match callee.ref:
                 case ("variant", enum_decl, name):
@@ -1730,7 +1733,7 @@ class Infer:
                     fail(mode_mismatch(lend_mode(k, places, shared)), expr.pos)
                 if lend and C.lent_code(zonk(operand_ty)) is not None and C.lent_code(zonk(want)) is None:
                     fail("a lent closure is lent only to a parameter that takes one, `&f: closure(...)` or "
-                         "`&mut f: closure(...)`", expr.pos)
+                         "`@f: closure(...)`", expr.pos)
                 self.unify(operand_ty, want, expr.pos)
 
     def require_signature(self, sig: Sig, sub: Mapping[str, C.Type], pos: Optional[Position]) -> None:
@@ -1885,13 +1888,12 @@ class Infer:
             self.unify(writer, out, expr.pos)
             self.require(self.library("Write"), [out], expr.pos)
             return out
-        # `&` is a way to pass a place, never a value: `(&x).m()` and `(unsafe &*p).m()` lend nothing, while
-        # `(&x.m()).n()` lends the receiver of `m`.
+        # `&` is a way to pass a place, never a value: `(&x).m()` and `(unsafe &*p).m()` lend nothing.
         lend = receiver.operand if isinstance(receiver, S.Unary) and receiver.op == "unsafe" else receiver
         if isinstance(lend, S.Unary) and lend.op in S.LENDS and self.first_call(lend.operand, lend.group) is None:
-            fail("a lend in parentheses is no receiver: a local's or a field's is lent as `&x.m()`, and a raw pointer's target as an argument, `T::m(unsafe &*p)`", receiver.pos)
+            fail("a lend in parentheses is no receiver: a local's or a field's is lent on the dot, `x.&m()`, and a raw pointer's target as an argument, `T::m(unsafe &*p)`", receiver.pos)
         if lent_receiver and not self.is_place(receiver):
-            fail(f"{lent_receiver} lends a local or a field of one", expr.pos)
+            fail(f"{spelled(lent_receiver)} lends a local or a field of one", expr.pos)
         receiver_ty = self.place_type(receiver, lend=lent_receiver) if lent_receiver else self.expr(receiver)
         actual = Receiver(receiver, lent_receiver)
         got, result = [None] + self.operands(expr.args), Meta()

@@ -58,7 +58,7 @@ class MatchLoweringTests(unittest.TestCase):
             exposed enum E! { A(Token!), B }
             fn main() -> i32 {
                 let mut e = E!::A.(Token!.{ n: 7u32 });
-                let n = match &mut e { _ => 3u32 };
+                let n = match @e { _ => 3u32 };
                 let m = match e { E!::A(t) => { let { n } = t; n }, E!::B => 0u32 };
                 ((n + m) as i32)
             }''', 10)
@@ -106,7 +106,7 @@ class MatchLoweringTests(unittest.TestCase):
             exposed enum E! { A(Token!), B }
             fn main() -> i32 {
                 let mut e = E!::A.(Token!.{ n: 7u32 });
-                let old = match &mut e {
+                let old = match @e {
                     E!::A(t) => { let { n } = t; t = Token!.{ n: n + 1 }; n },
                     E!::B => 0u32
                 };

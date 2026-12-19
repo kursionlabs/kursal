@@ -37,7 +37,7 @@ SCAN = re.compile(r"""
  |(?P<INT>(?:0x[0-9a-fA-F_]+|0o[0-7_]+|0b[01_]+|[0-9][0-9_]*)(?:i8|i16|i32|i64|isize|u8|u16|u32|u64|usize)?)
  |(?P<TUPLE_INDEX>\.[0-9]+)
  |(?P<NAME>[^\W\d]\w*(?:!(?!=))?)
- |(?P<OP>\#\[|\.\.=|\.\{|\.\(|\.\.|::|->|=>|==|!=|<=|>=|<<|>>|\|\||&&|[-+*/%&|^!<>=.,;:()\[\]{}?])
+ |(?P<OP>\#\[|\.\.=|\.\{|\.\(|\.\.|::|->|=>|==|!=|<=|>=|<<|>>|\|\||&&|[-+*/%&|^!<>=.,;:()\[\]{}?@])
 """, re.VERBOSE)
 
 
@@ -156,7 +156,7 @@ class Lexer:
 BLOCK_LIKE = frozenset(("{", "if", "match", "while", "for", "foreach"))
 EXPR_START = BLOCK_LIKE | frozenset((
     "INT", "FLOAT", "BYTE", "STRING", "FSTRING_START", "true", "false", "NAME", "self", "(", "[",
-    "-", "!", "*", "&", "unsafe", "|", "||", "return", "break", "continue", "pack"))
+    "-", "!", "*", "&", "@", "unsafe", "|", "||", "return", "break", "continue", "pack"))
 LEVELS = (("||",), ("&&",), ("==", "!=", "<=", ">=", "<", ">"), ("|",), ("^",), ("&",), ("<<", ">>"),
           ("+", "-"), ("*", "/", "%"))
 COMPARE = 2
@@ -195,9 +195,14 @@ class Parser:
             self.fail()
         return self.next()
 
-    def fail(self) -> Never:
+    def fail(self, message: str = "syntax error") -> Never:
         t = self.t[self.i]
-        raise KursError(f"{self.filename}:{t.line}:{t.col}: syntax error")
+        raise KursError(f"{self.filename}:{t.line}:{t.col}: {message}")
+
+    def no_and_mut(self) -> None:
+        """`&mut` is the old spelling of an exclusive lend, now `@`."""
+        if self.k == "&" and self.t[self.i + 1].kind == "mut":
+            self.fail("an exclusive lend is written `@`, not `&mut`")
 
     def enter(self) -> None:
         """One level of nesting more; `leave` ends it."""
@@ -472,10 +477,11 @@ class Parser:
         return (name, tuple(payload))
 
     def lend_mode(self) -> str:
-        """`&` (a shared lend), `&mut` (an exclusive one), or nothing: "", by value."""
-        if not self.eat("&"):
-            return ""
-        return "&mut" if self.eat("mut") else "&"
+        """`&` (a shared lend), `@` (an exclusive one, "&mut"), or nothing: "", by value."""
+        self.no_and_mut()
+        if self.eat("@"):
+            return "&mut"
+        return "&" if self.eat("&") else ""
 
     def params(self) -> list[S.Param]:
         out: list[S.Param] = []
@@ -1016,12 +1022,13 @@ class Parser:
 
     def unary(self) -> S.Expr:
         k, start = self.k, self.pos()
-        if k in ("-", "!", "*", "&", "unsafe"):
+        if k in ("-", "!", "*", "&", "@", "unsafe"):
+            self.no_and_mut()
             self.enter()
             self.next()
-            op = "&mut" if k == "&" and self.eat("mut") else k
+            op = "&mut" if k == "@" else k
             if op in S.LENDS and self.k in ("|", "||"):
-                # `&|x| e`, `&mut || e`: a closure lent to the call it is an argument of
+                # `&|x| e`, `@|| e`: a closure lent to the call it is an argument of
                 e = S.Unary(op, self.closure(), start)
             elif op in S.LENDS and self.k == "(":
                 # `&(e)...`: the group is recorded, since it decides what the lend is (`infer.lend_kind`)
@@ -1037,6 +1044,7 @@ class Parser:
     def postfix(self, first: Optional[S.Expr] = None) -> S.Expr:
         start = self.pos()
         e, after_index, ops = first if first is not None else self.atom(), False, 0
+        lent = ""                       # `x.@m(...)`, `x.&m(...)`: the mode the next call lends its receiver in
         while True:
             k = self.k
             if k in (".", "(", "?") or k == "TUPLE_INDEX" and not after_index:   # each operation nests
@@ -1044,10 +1052,20 @@ class Parser:
                 ops += 1
             if k == ".":
                 self.next()
-                e, after_index = S.Field(e, self.name(), start), False
+                if self.k in ("@", "&"):
+                    self.no_and_mut()
+                    lent = "&mut" if self.next().kind == "@" else "&"
+                    e = S.Field(e, self.name(), start)
+                    if self.k != "(":
+                        self.fail("a lend on the dot is a method call's: `x.@m()`, `x.&m()`")
+                else:
+                    e = S.Field(e, self.name(), start)
+                after_index = False
             elif k == "(":
                 self.next()
-                e, after_index = S.Call(e, tuple(self.list_until(")", self.expr)), False, start), False
+                call = S.Call(e, tuple(self.list_until(")", self.expr)), False, start)
+                call.lend_marked, lent = lent, ""
+                e, after_index = call, False
             elif k == "?":
                 self.next()
                 e, after_index = S.Try(e, start), False

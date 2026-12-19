@@ -140,7 +140,7 @@ standard output and `eprint` to standard error, allocating nothing; an f-string 
 stands, into a writer, `f"{n} files\n".write(stdout())`. `stdout()` and `stderr()` write through the
 C library's buffers. `out.put(x)` formats a literal, a number, a
 `bool` or a `Buffer!` into any writer, a `Buffer!` or `stdout()` among them, and
-`out.write(&mut cx, bytes)` copies the bytes of a view read through the capability `cx` lends.
+`out.write(@cx, bytes)` copies the bytes of a view read through the capability `cx` lends.
 
 Running out of memory aborts a program: the library's constructors, and every operation that grows a
 container (`push`, `insert`, a write to a buffer, an arena's allocations), stop it with `abort` when

@@ -105,14 +105,14 @@ impl Stdio! {
     /// What the C runtime's spawn reads for the stream: the descriptor to
     /// copy, or a negative code for the other ways (process.c's
     /// KUR_STREAM_*). Used by `Command!::spawn`; not meant for direct use.
-    fn code(&mut self) -> i32 {
+    fn code(@self) -> i32 {
         let (stdio, code) = match self {
             Inherit => (Stdio!::Inherit, 0i32 - 1i32),
             Null => (Stdio!::Null, 0i32 - 2i32),
             Pipe => (Stdio!::Pipe, 0i32 - 3i32),
             File(f) => {
                 let mut f = f;
-                let fd = &f.descriptor();
+                let fd = f.&descriptor();
                 (Stdio!::File.(f), fd)
             },
         };
@@ -279,16 +279,16 @@ impl Command! {
     fn spawn(self) -> Result[Child!, Error!] {
         let mut { line, count, env, env_ops, env_clear, env_nul, dir, stdin, stdout, stderr } = self;
         let streams = unsafe alloca[(i32, i32, i32)]();
-        unsafe *streams = (&mut stdin.code(), &mut stdout.code(), &mut stderr.code());
-        let p = unsafe &line.as_ptr();
-        let n = &line.len();
-        let e = unsafe &env.as_ptr();
-        let en = &env.len();
+        unsafe *streams = (stdin.@code(), stdout.@code(), stderr.@code());
+        let p = unsafe line.&as_ptr();
+        let n = line.&len();
+        let e = unsafe env.&as_ptr();
+        let en = env.&len();
         let (dir, d, dn) = match dir {
             Some(path) => {
                 let mut path = path;
-                let d = unsafe &path.as_ptr();
-                let dn = &path.len() - 1usize;
+                let d = unsafe path.&as_ptr();
+                let dn = path.&len() - 1usize;
                 (Option::Some.(path), d, dn)
             },
             None => (Option::None, null[u8](), 0usize),
@@ -361,7 +361,7 @@ impl Child! {
 
     /// The write end of the child's standard input, when it is a pipe and
     /// was not taken before. Closing it is the end of the child's input.
-    fn take_stdin(&mut self) -> Option[File!] {
+    fn take_stdin(@self) -> Option[File!] {
         let { pid, stdin, stdout, stderr } = self;
         self = Child!.{ pid, stdin: Option::None, stdout, stderr };
         stdin
@@ -369,7 +369,7 @@ impl Child! {
 
     /// The read end of the child's standard output, when it is a pipe and
     /// was not taken before.
-    fn take_stdout(&mut self) -> Option[File!] {
+    fn take_stdout(@self) -> Option[File!] {
         let { pid, stdin, stdout, stderr } = self;
         self = Child!.{ pid, stdin, stdout: Option::None, stderr };
         stdout
@@ -377,7 +377,7 @@ impl Child! {
 
     /// The read end of the child's standard error, when it is a pipe and
     /// was not taken before.
-    fn take_stderr(&mut self) -> Option[File!] {
+    fn take_stderr(@self) -> Option[File!] {
         let { pid, stdin, stdout, stderr } = self;
         self = Child!.{ pid, stdin, stdout, stderr: Option::None };
         stderr
@@ -387,16 +387,16 @@ impl Child! {
     /// has to be waited for (`wait`), which reports `Exit::Signal` with
     /// SIGKILL's number unless it ended first. The error is what `kill(2)`
     /// reports.
-    fn kill(&mut self) -> Result[(), Error!] {
-        let pid = &self.id();
+    fn kill(@self) -> Result[(), Error!] {
+        let pid = self.&id();
         status_of(unsafe kur_libc_process_kill(pid))
     }
 
     /// Sends the child the signal numbered `signal` (`kill(2)`), such as 15,
     /// SIGTERM, which asks it to end. The error is what `kill(2)` reports:
     /// EINVAL for a number that is no signal.
-    fn signal(&mut self, signal: i32) -> Result[(), Error!] {
-        let pid = &self.id();
+    fn signal(@self, signal: i32) -> Result[(), Error!] {
+        let pid = self.&id();
         status_of(unsafe kur_libc_process_signal(pid, signal))
     }
 
@@ -442,7 +442,7 @@ impl Child! {
         close_end(stdin);
         let mut out = Buffer!::new();
         let mut err = Buffer!::new();
-        let read = read_both(stdout, stderr, &mut out, &mut err);
+        let read = read_both(stdout, stderr, @out, @err);
         let exit = exit_of(unsafe kur_libc_process_wait(pid, 1u8));
         match read {
             Err(e) => {
@@ -466,14 +466,14 @@ impl Child! {
 /// Reads `a` into `into_a` and `b` into `into_b` until both end, a read
 /// from whichever can be read without waiting at a time; both are closed.
 /// The first read error is returned once both are closed.
-fn read_both(a: Option[File!], b: Option[File!], &mut into_a: Buffer!, &mut into_b: Buffer!) -> Result[(), Error!] {
+fn read_both(a: Option[File!], b: Option[File!], @into_a: Buffer!, @into_b: Buffer!) -> Result[(), Error!] {
     let mut a = a;
     let mut b = b;
     let mut failed: Option[Error!] = Option::None;
     let mut reading = true;
     while reading {
-        let fa = descriptor_of(&mut a);
-        let fb = descriptor_of(&mut b);
+        let fa = descriptor_of(@a);
+        let fb = descriptor_of(@b);
         let ready = if fa < 0i32 && fb < 0i32 {
             reading = false;
             0i32
@@ -481,17 +481,17 @@ fn read_both(a: Option[File!], b: Option[File!], &mut into_a: Buffer!, &mut into
             unsafe kur_libc_process_poll(fa, fb)
         };
         if ready < 0i32 {
-            keep_first(&mut failed, Error!.{ errno: 0i32 - ready });
+            keep_first(@failed, Error!.{ errno: 0i32 - ready });
             close_end(a);
             close_end(b);
             a = Option::None;
             b = Option::None;
         } else {
             if ready % 2i32 == 1i32 {
-                a = read_some(a, &mut into_a, &mut failed);
+                a = read_some(a, @into_a, @failed);
             }
             if ready / 2i32 % 2i32 == 1i32 {
-                b = read_some(b, &mut into_b, &mut failed);
+                b = read_some(b, @into_b, @failed);
             }
         }
     }
@@ -507,19 +507,19 @@ fn read_both(a: Option[File!], b: Option[File!], &mut into_a: Buffer!, &mut into
 /// One read from `end` into `into`: `end` back while it has more, else
 /// closed, at its end or at an error, which goes to `failed` unless one is
 /// there already.
-fn read_some(end: Option[File!], &mut into: Buffer!, &mut failed: Option[Error!]) -> Option[File!] {
+fn read_some(end: Option[File!], @into: Buffer!, @failed: Option[Error!]) -> Option[File!] {
     match end {
         None => Option::None,
         Some(f) => {
             let mut f = f;
-            let fd = &f.descriptor();
+            let fd = f.&descriptor();
             // `fd` is the descriptor `f` owns: one read, so that `poll` still
             // tells when the next can be made without waiting.
-            match unsafe read_into(fd, &mut into, 65536usize) {
+            match unsafe read_into(fd, @into, 65536usize) {
                 Ok(n) => if n > 0usize {
                     return Option::Some.(f);
                 },
-                Err(e) => keep_first(&mut failed, e),
+                Err(e) => keep_first(@failed, e),
             }
             f.dispose().ignore();
             Option::None
@@ -529,7 +529,7 @@ fn read_some(end: Option[File!], &mut into: Buffer!, &mut failed: Option[Error!]
 
 /// `e` in `failed` when it holds none yet; else `e` let go, the first
 /// failure being the one reported.
-fn keep_first(&mut failed: Option[Error!], e: Error!) {
+fn keep_first(@failed: Option[Error!], e: Error!) {
     match failed {
         Some(first) => {
             failed = Option::Some.(first);
@@ -542,11 +542,11 @@ fn keep_first(&mut failed: Option[Error!], e: Error!) {
 }
 
 /// The descriptor of `end`, or -1 for none, which `poll` passes over.
-fn descriptor_of(&mut end: Option[File!]) -> i32 {
+fn descriptor_of(@end: Option[File!]) -> i32 {
     match end {
         Some(f) => {
             let mut f = f;
-            let fd = &f.descriptor();
+            let fd = f.&descriptor();
             end = Option::Some.(f);
             fd
         },

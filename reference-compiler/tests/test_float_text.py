@@ -255,7 +255,7 @@ fn main() -> i32 {
     let mut out = Buffer!::new();
     let mut reading = true;
     while reading {
-        let unit = match &mut lines.line(&tag) {
+        let unit = match lines.@line(&tag) {
             None => {
                 reading = false;
             },

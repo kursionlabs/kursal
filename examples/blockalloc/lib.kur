@@ -77,11 +77,11 @@ fn freed(out: Output!, what: Str['static], r: Result[(), FreeError]) -> Output! 
 }
 
 forall 'k.
-fn print_stats(&mut heap: Heap!['k], out: Output!) -> Output! {
+fn print_stats(@heap: Heap!['k], out: Output!) -> Output! {
     let mut out = out;
     let mut class = 0usize;
     while class < class_count() {
-        let s = &mut heap.stats(class);
+        let s = heap.@stats(class);
         out = f"class {s.block}: {s.in_use} of {s.count} in use, peak {s.peak}, {s.failed} failed\n".write(out);
         class = class + 1;
     }
@@ -93,22 +93,22 @@ fn main() -> Result[(), Error!] {
     let mut out = stdout();
 
     // One block of each size class, read and written through its handle.
-    let mut point = expect(&mut heap.alloc(Point.{ x: 3, y: 4 }));
-    let mut segment = expect(&mut heap.alloc(Segment.{ from: Point.{ x: 0, y: 0 }, to: Point.{ x: 6, y: 8 } }));
-    let mut row = expect(&mut heap.alloc(wide(10)));
-    let mut both = expect(&mut heap.alloc(Huge.{ left: wide(1), right: wide(100) }));
-    let p = &mut point.get(&mut heap);
-    &mut point.set(&mut heap, Point.{ x: p.x * 10, y: p.y * 10 });
-    let p = &mut point.get(&mut heap);
-    let s = &mut segment.get(&mut heap);
-    let h = &mut both.get(&mut heap);
-    out = f"point ({p.x}, {p.y}), segment to ({s.to.x}, {s.to.y}), row {wide_sum(&mut row.get(&mut heap))}, huge {wide_sum(h.left) + wide_sum(h.right)}\n".write(out);
+    let mut point = expect(heap.@alloc(Point.{ x: 3, y: 4 }));
+    let mut segment = expect(heap.@alloc(Segment.{ from: Point.{ x: 0, y: 0 }, to: Point.{ x: 6, y: 8 } }));
+    let mut row = expect(heap.@alloc(wide(10)));
+    let mut both = expect(heap.@alloc(Huge.{ left: wide(1), right: wide(100) }));
+    let p = point.@get(@heap);
+    point.@set(@heap, Point.{ x: p.x * 10, y: p.y * 10 });
+    let p = point.@get(@heap);
+    let s = segment.@get(@heap);
+    let h = both.@get(@heap);
+    out = f"point ({p.x}, {p.y}), segment to ({s.to.x}, {s.to.y}), row {wide_sum(row.@get(@heap))}, huge {wide_sum(h.left) + wide_sum(h.right)}\n".write(out);
 
     // Too large for any size class: the value comes back.
     let too_big = TooBig.{ huge: h, extra: 7 };
-    let refused = match &mut heap.alloc(too_big) {
+    let refused = match heap.@alloc(too_big) {
         Ok(b) => {
-            let v = &mut heap.free(b);
+            let v = heap.@free(b);
             0u64
         },
         Err(v) => v.extra,
@@ -119,77 +119,77 @@ fn main() -> Result[(), Error!] {
     let mut blocks = OwnedVec!::new[Block![u64, 'k]]();
     let mut n = 0u64;
     while true {
-        let b = match &mut heap.alloc(n) {
+        let b = match heap.@alloc(n) {
             Ok(b) => b,
             Err(v) => break,
         };
-        &mut blocks.push(b);
+        blocks.@push(b);
         n = n + 1;
     }
     out = f"16-byte class full after {n} more blocks\n".write(out);
-    out = print_stats(&mut heap, out);
+    out = print_stats(@heap, out);
 
     // Free the odd values, keep the even ones, then fill the holes again:
     // the freed blocks are reused.
     let mut kept = OwnedVec!::new[Block![u64, 'k]]();
     let mut sum_freed = 0u64;
     while true {
-        let mut b = match &mut blocks.pop() {
+        let mut b = match blocks.@pop() {
             Some(b) => b,
             None => break,
         };
-        let v = &mut b.get(&mut heap);
+        let v = b.@get(@heap);
         if v % 2 == 1 {
-            sum_freed = sum_freed + &mut heap.free(b);
+            sum_freed = sum_freed + heap.@free(b);
         } else {
-            &mut kept.push(b);
+            kept.@push(b);
         }
     }
     blocks.dispose_with(drop_none);
     let mut reused = 0u64;
     while true {
-        let b = match &mut heap.alloc(1000 + reused) {
+        let b = match heap.@alloc(1000 + reused) {
             Ok(b) => b,
             Err(v) => break,
         };
-        &mut kept.push(b);
+        kept.@push(b);
         reused = reused + 1;
     }
     out = f"freed the odd values (sum {sum_freed}), reused {reused} blocks\n".write(out);
 
     // The raw interface: addresses only, checked on the way back.
-    let raw = match &mut heap.alloc_raw(24) {
+    let raw = match heap.@alloc_raw(24) {
         Some(r) => r,
         None => trap(),
     };
     let inside = unsafe ((unsafe (raw as usize) + 8) as *u8);
     let elsewhere = HeapAllocator::alloc(16).into_raw();
-    let r = unsafe &mut heap.free_raw(raw);
+    let r = unsafe heap.@free_raw(raw);
     out = freed(out, "raw block", r);
-    let r = unsafe &mut heap.free_raw(raw);
+    let r = unsafe heap.@free_raw(raw);
     out = freed(out, "raw block again", r);
-    let r = unsafe &mut heap.free_raw(inside);
+    let r = unsafe heap.@free_raw(inside);
     out = freed(out, "inside a block", r);
-    let r = unsafe &mut heap.free_raw(elsewhere);
+    let r = unsafe heap.@free_raw(elsewhere);
     out = freed(out, "malloc'd memory", r);
     Dispose::dispose(unsafe HeapAllocator::adopt_raw(elsewhere));
 
     // Give everything back.
     let mut sum_kept = 0u64;
     while true {
-        let b = match &mut kept.pop() {
+        let b = match kept.@pop() {
             Some(b) => b,
             None => break,
         };
-        sum_kept = sum_kept + &mut heap.free(b);
+        sum_kept = sum_kept + heap.@free(b);
     }
     kept.dispose_with(drop_none);
-    let last = &mut heap.free(point);
-    let seg = &mut heap.free(segment);
-    let r = &mut heap.free(row);
-    let hh = &mut heap.free(both);
+    let last = heap.@free(point);
+    let seg = heap.@free(segment);
+    let r = heap.@free(row);
+    let hh = heap.@free(both);
     out = f"freed the rest (sum {sum_kept}), last point ({last.x}, {last.y})\n".write(out);
-    out = print_stats(&mut heap, out);
+    out = print_stats(@heap, out);
     heap.dispose();
     out.dispose()
 }

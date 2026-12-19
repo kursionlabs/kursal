@@ -6,7 +6,7 @@
 // are `std::collections::arena_vec::ArenaVec`, maps and sets `std::collections::arena_map::ArenaMap`
 // and `ArenaSet` (in insertion order), single mutable values `std::mem::Ref`, and scopes that are
 // extended and then dropped `std::collections::list::List`. Every operation takes the domain by
-// place, `&mut cx`.
+// place, `@cx`.
 
 use std::arena::Domain!;
 use std::buffer::Buffer!;
@@ -23,7 +23,7 @@ use std::parse::parse_all;
 // Add one source line under a file:line:column error. The first line stays intact for tools
 // that navigate by location. Reading the source is best effort: missing files keep the message.
 forall 'k.
-fn one_source_in(&mut cx: Domain!['k], message: Str['k]) -> Str['k] {
+fn one_source_in(@cx: Domain!['k], message: Str['k]) -> Str['k] {
     let file_end = match message.find_byte(&cx, b':', 0usize) {
         Some(n) => n,
         None => return message,
@@ -45,7 +45,7 @@ fn one_source_in(&mut cx: Domain!['k], message: Str['k]) -> Str['k] {
         None => return message,
     };
     if line == 0usize || col == 0usize { return message; }
-    let source = match read_to_arena(&mut cx, message.slice(0usize, file_end)) {
+    let source = match read_to_arena(@cx, message.slice(0usize, file_end)) {
         Ok(s) => s,
         Err(e) => {
             e.dispose();
@@ -87,13 +87,13 @@ fn one_source_in(&mut cx: Domain!['k], message: Str['k]) -> Str['k] {
         i = i + 1usize;
     }
     marker = marker.put("^");
-    Buffer!::new().write(&cx, message).put(marker).save(&mut cx)
+    Buffer!::new().write(&cx, message).put(marker).save(@cx)
 }
 
 forall 'k.
-fn with_source_in(&mut cx: Domain!['k], message: Str['k]) -> Str['k] {
+fn with_source_in(@cx: Domain!['k], message: Str['k]) -> Str['k] {
     match variable(&cx, Str::from_static(&cx, "KURSAL_DIAGNOSTICS")) {
-        Some(value) => if value.save(&mut cx).is(&cx, "short") { return message; },
+        Some(value) => if value.save(@cx).is(&cx, "short") { return message; },
         None => (),
     }
     let mut out = Buffer!::new();
@@ -103,19 +103,19 @@ fn with_source_in(&mut cx: Domain!['k], message: Str['k]) -> Str['k] {
             Some(n) => n,
             None => message.len(),
         };
-        out = out.write(&cx, one_source_in(&mut cx, message.slice(start, end)));
+        out = out.write(&cx, one_source_in(@cx, message.slice(start, end)));
         if end < message.len() { out = out.put("\n"); }
         start = end + 1usize;
     }
-    out.save(&mut cx)
+    out.save(@cx)
 }
 
 // `message` with a source line under each of its file:line:column errors, worked out in a scratch
 // domain of its own, so that a caller lends its own context only shared.
 fn with_source(message: Buffer!) -> Buffer! {
     let mut exists 's. scratch = Domain!::new(hash_seed());
-    let text = message.save(&mut scratch);
-    let shown = with_source_in(&mut scratch, text);
+    let text = message.save(@scratch);
+    let shown = with_source_in(@scratch, text);
     let out = Buffer!::new().write(&scratch, shown);
     scratch.dispose();
     out
