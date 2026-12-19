@@ -70,7 +70,9 @@ entry = "main"
 source_root = "."
 
 [dependencies.std]
-path = "../lib/std"
+
+[dependencies.util]
+path = "../util"
 ```
 
 | Key | |
@@ -81,7 +83,26 @@ path = "../lib/std"
 | `source_root` | the directory of the sources, relative to the manifest; the default is `"src"` |
 | `link_flags` | an array of nonempty strings, each passed as one argument to the C compiler after the generated C and C sources, without a shell; the flags of every dependency are passed too, so a library can declare its own `-l` |
 | `c_sources` | an array of C source paths, relative to the package, compiled with the generated C into every executable that depends on the package |
-| `[dependencies.NAME]` | a dependency, imported as `NAME` (`use NAME::module::Item;`); `path`, its only key, is its directory or its `kur.toml`, relative to the manifest |
+| `[dependencies.NAME]` | a dependency, imported as `NAME` (`use NAME::module::Item;`); `path`, its only key, is its directory or its `kur.toml`, relative to the manifest; without it, the package is found by its name |
+| `[packages]` `roots` | an array of directories, relative to the manifest, where dependencies written by name are found; read only from the manifest of the package a build is given |
+
+A dependency without a `path` is the package of its name: `core`, `alloc`, `libc` and `std` are the
+toolchain's library, in [`lib/`](lib/) (or `$KURSAL_LIB`), whose names nothing else may take. Any
+other name `NAME` is the directory `ROOT/NAME` that holds a `kur.toml`, looked for first in the
+directories of `$KURSAL_PATH` (separated by `:`), then in the `roots` of the manifest the build is
+given:
+
+```toml
+[packages]
+roots = ["../vendor"]
+```
+
+So `KURSAL_PATH=$HOME/src kursal build app` builds `app` against a checkout of `util` in
+`$HOME/src/util`, without editing a manifest. Every package of a build finds its names in the same roots, those
+of the build's own manifest, so a name is one package throughout a build. A name in two directories
+of `$KURSAL_PATH`, or in two `roots`, is an error (`.../kur.toml: package util is in both ... and
+...; give its path`), as are a name found nowhere and a package whose name is not the one it was
+found by.
 
 Dependencies may form a cycle: two packages may depend on each other, as
 [`examples/toy_kernel`](examples/toy_kernel/kur.toml) and

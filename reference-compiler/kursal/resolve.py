@@ -191,12 +191,49 @@ def _exists(path: Path) -> bool:
     return True
 
 
+def package_roots(manifest: Optional[Path]) -> list[list[Path]]:
+    """Where a dependency written by name is looked for, in tiers searched in order: the directories
+    of `$KURSAL_PATH` (separated by `:`), then the `roots` the build's root manifest lists under
+    `[packages]`. The toolchain's library comes before both, for its own names only."""
+    env = [Path(d).resolve() for d in os.environ.get("KURSAL_PATH", "").split(":") if d]
+    listed_roots: list[Path] = []
+    if manifest is not None and _exists(manifest):
+        config = _manifest(manifest)
+        table = _table(config.get("packages", {}), f"{manifest}: packages")
+        listed_roots = [(manifest.parent / d).resolve() for d in _strings(table, manifest, "roots")]
+    return [env, listed_roots]
+
+
+def find_package(name: str, manifest: Path, roots: list[list[Path]]) -> Path:
+    """The directory of the package a dependency names without a path: the toolchain's library's,
+    when it has one by that name, which no root may shadow; else the one in the first tier of `roots`
+    that has it, where two roots of one tier that both have it are an error."""
+    library = LIB / name
+    if _exists(library / "kur.toml"):
+        return library.resolve()
+    for tier in roots:
+        found: list[Path] = []
+        for root in tier:
+            candidate = (root / name).resolve()
+            if _exists(candidate / "kur.toml") and candidate not in found:
+                found.append(candidate)
+        if len(found) > 1:
+            fail(f"{manifest}: package {name} is in both {found[0].parent} and {found[1].parent}; give its path")
+        if found:
+            return found[0]
+    fail(f"{manifest}: no package {name} in KURSAL_PATH, the package roots or the toolchain's library")
+
+
 def load(path: str | Path) -> list[Package]:
     """The package graph rooted at a package directory, its kur.toml, or one .kur file. A single file
-    depends on the standard library `std` when one is installed (KURSAL_LIB)."""
+    depends on the standard library `std` when one is installed (KURSAL_LIB). A dependency with a
+    `path` is the package there; one without is found by its name (`package_roots`)."""
     path = Path(path).resolve()
     packages: list[Package] = []
     by_dir: dict[Path, int] = {}
+    root_manifest = None if path.suffix == ".kur" else path if path.suffix == ".toml" else path / "kur.toml"
+    roots = package_roots(root_manifest)
+    by_name: dict[int, str] = {}                 # a package found by name, and the name it was found by
 
     def add(manifest: Path, name: Optional[str] = None, source_root: Optional[Path] = None,
             deps: Optional[dict[str, Path]] = None, entry: Optional[S.NamePath] = None) -> int:
@@ -211,8 +248,10 @@ def load(path: str | Path) -> list[Package]:
             info = _table(config.get("package", {}), f"{manifest}: package")
             specs = {alias: _table(spec, f"{manifest}: {alias}")
                      for alias, spec in _table(config.get("dependencies", {}), f"{manifest}: dependencies").items()}
-            unknown = (set(config) - {"package", "dependencies"}
+            packages_table = _table(config.get("packages", {}), f"{manifest}: packages")
+            unknown = (set(config) - {"package", "dependencies", "packages"}
                        | set(info) - {"name", "kind", "source_root", "entry", "link_flags", "c_sources"}
+                       | set(packages_table) - {"roots"}
                        | {key for spec in specs.values() for key in spec if key != "path"})
             if unknown:
                 fail(f"{manifest}: unknown manifest key{'s' if len(unknown) > 1 else ''} {listed(sorted(unknown))}")
@@ -227,17 +266,23 @@ def load(path: str | Path) -> list[Package]:
                 package.entry = tuple(p for p in _string(info, manifest, "entry").split("::") if p != "package")
             elif "entry" in info:
                 fail(f"{manifest}: manifest entry is only for kind \"executable\"")
-            deps = {alias: (root / _string(spec, manifest, "path")).resolve() for alias, spec in specs.items()}
+            _strings(packages_table, manifest, "roots")
+            deps = {alias: (root / _string(spec, manifest, "path")).resolve() if "path" in spec
+                    else find_package(alias, manifest, roots) for alias, spec in specs.items()}
+            named_deps = {alias for alias, spec in specs.items() if "path" not in spec}
+        else:
+            named_deps = set(deps or {})
         for alias, target in (deps or {}).items():
             manifest_path = target if target.suffix == ".toml" else target / "kur.toml"
             package.deps[alias] = add(manifest_path)
+            if alias in named_deps:
+                by_name[package.deps[alias]] = alias
         return package.id
 
     if path.suffix == ".kur":
         items = S.parse(read_source(path), str(path))
         main = any(isinstance(i, S.Fn) and i.name == "main" for i in items)
-        # Resolved, as a manifest's dependency paths are: a package is known by its directory.
-        std = {"std": (LIB / "std").resolve()} if _exists(LIB / "std" / "kur.toml") else {}
+        std = {"std": find_package("std", path, roots)} if _exists(LIB / "std" / "kur.toml") else {}
         add(path, path.stem, path.parent, std, ("main",) if main else None)
         packages[0].files[ModuleId(0)] = path
     else:
@@ -249,6 +294,10 @@ def load(path: str | Path) -> list[Package]:
                 fail(f"package {package.name} has no lib.kur in {package.source_root}")
     # A package is known by its name: in every qualified name, and `core` by its privileges. So no two
     # packages share one, and a toolchain library's name is that library's alone.
+    for id, name in by_name.items():
+        if packages[id].name != name:
+            fail(f"{packages[id].manifest}: package {packages[id].name} was found as {name}; name its directory "
+                 f"{packages[id].name}, or give its path")
     named: dict[str, Package] = {}
     for package in packages:
         other = named.setdefault(package.name, package)

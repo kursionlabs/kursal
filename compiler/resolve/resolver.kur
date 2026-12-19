@@ -543,15 +543,103 @@ fn located(&cx: Domain!['k], full: Buffer!, &message: Buffer!, pos: Pos, file: S
     }
 }
 
+// Where a dependency written by name is looked for, in two tiers searched in order: the directories
+// of `$KURSAL_PATH` (separated by `:`), then the `roots` the build's root manifest lists under
+// `[packages]`. The toolchain's library comes before both, for its own names only.
+forall 'k.
+fn package_roots(@cx: Domain!['k], manifest: Option[Str['k]]) -> (ArenaVec[Str['k], 'k], ArenaVec[Str['k], 'k]) {
+    let env: ArenaVec[Str['k], 'k] = ArenaVec::new(@cx);
+    let configured = match variable(&cx, Str::from_static(&cx, "KURSAL_PATH")) {
+        Some(v) => v.save(@cx),
+        None => Str::from_static(&cx, ""),
+    };
+    let dirs = ArenaVec::split(@cx, configured, Str::from_static(&cx, ":"));
+    var i = 0usize;
+    while i < dirs.len(&cx) {
+        if !dirs.at(&cx, i).is_empty() {
+            env.push(@cx, resolved(@cx, dirs.at(&cx, i)));
+        }
+        i = i + 1usize;
+    }
+    let listed_roots: ArenaVec[Str['k], 'k] = ArenaVec::new(@cx);
+    let unit = match manifest {
+        Some(m) => if exists_or_fail(&cx, m) {
+            let config = manifest_table(@cx, m);
+            let packages = table(&cx, config.get_or(&cx, Str::from_static(&cx, "packages"), TomlValue::Table.(ArenaMap::new(@cx))), in_manifest(@cx, m, Str::from_static(&cx, "packages")));
+            let roots = strings(@cx, packages, m, "roots");
+            var r = 0usize;
+            while r < roots.len(&cx) {
+                listed_roots.push(@cx, resolved(@cx, join(@cx, parent(&cx, m), roots.at(&cx, r))));
+                r = r + 1usize;
+            }
+        },
+        None => (),
+    };
+    (env, listed_roots)
+}
+
+// The directory of the package a dependency names without a path: the toolchain library's, when it
+// has one by that name, which no root may shadow; else the one in the first tier that has it, where
+// two roots of one tier that both have it are an error.
+forall 'k.
+fn find_package(@cx: Domain!['k], name: Str['k], manifest: Str['k], env: ArenaVec[Str['k], 'k], listed_roots: ArenaVec[Str['k], 'k]) -> Str['k] {
+    let library = join(@cx, lib_dir(@cx), name);
+    if exists_or_fail(&cx, join(@cx, library, Str::from_static(&cx, "kur.toml"))) {
+        return resolved(@cx, library);
+    }
+    var tier = 0usize;
+    while tier < 2usize {
+        let roots = if tier == 0usize { env } else { listed_roots };
+        let found: ArenaVec[Str['k], 'k] = ArenaVec::new(@cx);
+        var r = 0usize;
+        while r < roots.len(&cx) {
+            let candidate = resolved(@cx, join(@cx, roots.at(&cx, r), name));
+            var seen = false;
+            var f = 0usize;
+            while f < found.len(&cx) {
+                if found.at(&cx, f).eq(&cx, candidate) {
+                    seen = true;
+                }
+                f = f + 1usize;
+            }
+            if !seen && exists_or_fail(&cx, join(@cx, candidate, Str::from_static(&cx, "kur.toml"))) {
+                found.push(@cx, candidate);
+            }
+            r = r + 1usize;
+        }
+        if found.len(&cx) > 1usize {
+            fail(Buffer!::new().write(&cx, manifest).put(": package ").write(&cx, name).put(" is in both ")
+                .write(&cx, parent(&cx, found.at(&cx, 0usize))).put(" and ").write(&cx, parent(&cx, found.at(&cx, 1usize))).put("; give its path"));
+        }
+        if found.len(&cx) == 1usize {
+            return found.at(&cx, 0usize);
+        }
+        tier = tier + 1usize;
+    }
+    fail(Buffer!::new().write(&cx, manifest).put(": no package ").write(&cx, name).put(" in KURSAL_PATH, the package roots or the toolchain's library"))
+}
+
 // The package graph rooted at a package directory, its kur.toml, or one .kur file. A single file
-// depends on the standard library `std` when one is installed (KURSAL_LIB). `ids` numbers the
-// syntax nodes.
+// depends on the standard library `std` when one is installed (KURSAL_LIB). A dependency with a
+// `path` is the package there; one without is found by its name (`package_roots`). `ids` numbers
+// the syntax nodes.
 forall 'k.
 fn load(@cx: Domain!['k], path: Str['k], ids: Ref[u32, 'k]) -> ArenaVec[Package['k], 'k] {
     let path = resolved(@cx, path);
     let packages: ArenaVec[Package['k], 'k] = ArenaVec::new(@cx);
     let by_dir: ArenaMap[Str['k], usize, 'k] = ArenaMap::new(@cx);
-    if suffix(&cx, path).is(&cx, ".kur") {
+    // a package found by name, and the name it was found by
+    let by_name: ArenaMap[usize, Str['k], 'k] = ArenaMap::new(@cx);
+    let is_file = suffix(&cx, path).is(&cx, ".kur");
+    let root_manifest = if is_file {
+        Option::None
+    } else if suffix(&cx, path).is(&cx, ".toml") {
+        Option::Some.(path)
+    } else {
+        Option::Some.(join(@cx, path, Str::from_static(&cx, "kur.toml")))
+    };
+    let (env, listed_roots) = package_roots(@cx, root_manifest);
+    if is_file {
         let items = parse(@cx, read_source(@cx, path), path, ids);
         var main = false;
         var i = 0usize;
@@ -569,15 +657,14 @@ fn load(@cx: Domain!['k], path: Str['k], ids: Ref[u32, 'k]) -> ArenaVec[Package[
         let std: ArenaMap[Str['k], Str['k], 'k] = ArenaMap::new(@cx);
         let lib = lib_dir(@cx);
         if exists_or_fail(&cx, join(@cx, join(@cx, lib, Str::from_static(&cx, "std")), Str::from_static(&cx, "kur.toml"))) {
-            // Resolved, as a manifest's dependency paths are: a package is known by its directory.
-            std.insert(@cx, Str::from_static(&cx, "std"), resolved(@cx, join(@cx, lib, Str::from_static(&cx, "std"))));
+            std.insert(@cx, Str::from_static(&cx, "std"), find_package(@cx, Str::from_static(&cx, "std"), path, env, listed_roots));
         }
         let entry = if main { Option::Some.(ArenaVec::one(@cx, Str::from_static(&cx, "main"))) } else { Option::None };
-        let unit = add(@cx, packages, by_dir, path, Option::Some.(stem(&cx, path)), Option::Some.(parent(&cx, path)), Option::Some.(std), entry);
+        let unit = add(@cx, packages, by_dir, by_name, env, listed_roots, path, Option::Some.(stem(&cx, path)), Option::Some.(parent(&cx, path)), Option::Some.(std), entry);
         packages.at(&cx, 0usize).files.insert(@cx, ModuleId::root(@cx, 0usize), path);
     } else {
         let manifest = if suffix(&cx, path).is(&cx, ".toml") { path } else { join(@cx, path, Str::from_static(&cx, "kur.toml")) };
-        let unit = add(@cx, packages, by_dir, manifest, Option::None, Option::None, Option::None, Option::None);
+        let unit = add(@cx, packages, by_dir, by_name, env, listed_roots, manifest, Option::None, Option::None, Option::None, Option::None);
     }
     var p = 0usize;
     while p < packages.len(&cx) {
@@ -595,6 +682,18 @@ fn load(@cx: Domain!['k], path: Str['k], ids: Ref[u32, 'k]) -> ArenaVec[Package[
             }
         }
         p = p + 1usize;
+    }
+    let found_ids = by_name.keys(@cx);
+    var f = 0usize;
+    while f < found_ids.len(&cx) {
+        let package = packages.at(&cx, found_ids.at(&cx, f));
+        let alias = by_name.at(&cx, found_ids.at(&cx, f));
+        let name = package.name.copy(&cx);
+        if !name.eq(&cx, alias) {
+            fail(Buffer!::new().write(&cx, package.manifest).put(": package ").write(&cx, name).put(" was found as ").write(&cx, alias)
+                .put("; name its directory ").write(&cx, name).put(", or give its path"));
+        }
+        f = f + 1usize;
     }
     // A package is known by its name: in every qualified name, and `core` by its privileges. So no
     // two packages share one, and a toolchain library's name is that library's alone.
@@ -635,7 +734,8 @@ fn read_source(@cx: Domain!['k], path: Str['k]) -> Str['k] {
 // The package of `manifest` (a kur.toml, or a single .kur file), added with its dependencies
 // unless its directory's manifest was added already.
 forall 'k.
-fn add(@cx: Domain!['k], packages: ArenaVec[Package['k], 'k], by_dir: ArenaMap[Str['k], usize, 'k], manifest: Str['k], name: Option[Str['k]], source_root: Option[Str['k]],
+fn add(@cx: Domain!['k], packages: ArenaVec[Package['k], 'k], by_dir: ArenaMap[Str['k], usize, 'k], by_name: ArenaMap[usize, Str['k], 'k],
+       env: ArenaVec[Str['k], 'k], listed_roots: ArenaVec[Str['k], 'k], manifest: Str['k], name: Option[Str['k]], source_root: Option[Str['k]],
        deps: Option[ArenaMap[Str['k], Str['k], 'k]], entry: Option[ArenaVec[Str['k], 'k]]) -> usize {
     let root = parent(&cx, manifest);
     let is_toml = suffix(&cx, manifest).is(&cx, ".toml");
@@ -663,11 +763,22 @@ fn add(@cx: Domain!['k], packages: ArenaVec[Package['k], 'k], by_dir: ArenaMap[S
         Some(d) => d,
         None => ArenaMap::new(@cx),
     };
+    // the dependencies found by name: all of a single file's, and a manifest's without a path
+    let named_deps: ArenaSet[Str['k], 'k] = ArenaSet::new(@cx);
+    if !is_toml {
+        let given = deps.keys(@cx);
+        var g = 0usize;
+        while g < given.len(&cx) {
+            named_deps.insert(@cx, given.at(&cx, g));
+            g = g + 1usize;
+        }
+    }
     if is_toml {
         by_dir.insert(@cx, root, package.id);
         let config = manifest_table(@cx, manifest);
         let info = table(&cx, config.get_or(&cx, Str::from_static(&cx, "package"), TomlValue::Table.(ArenaMap::new(@cx))), in_manifest(@cx, manifest, Str::from_static(&cx, "package")));
         let deps_table = table(&cx, config.get_or(&cx, Str::from_static(&cx, "dependencies"), TomlValue::Table.(ArenaMap::new(@cx))), in_manifest(@cx, manifest, Str::from_static(&cx, "dependencies")));
+        let packages_table = table(&cx, config.get_or(&cx, Str::from_static(&cx, "packages"), TomlValue::Table.(ArenaMap::new(@cx))), in_manifest(@cx, manifest, Str::from_static(&cx, "packages")));
         let aliases = deps_table.keys(@cx);
         let specs: ArenaVec[ArenaMap[Str['k], TomlValue['k], 'k], 'k] = ArenaVec::new(@cx);
         var k = 0usize;
@@ -680,7 +791,7 @@ fn add(@cx: Domain!['k], packages: ArenaVec[Package['k], 'k], by_dir: ArenaMap[S
         var i = 0usize;
         while i < config_keys.len(&cx) {
             let key = config_keys.at(&cx, i);
-            if !key.is(&cx, "package") && !key.is(&cx, "dependencies") {
+            if !key.is(&cx, "package") && !key.is(&cx, "dependencies") && !key.is(&cx, "packages") {
                 unknown.insert(@cx, key);
             }
             i = i + 1usize;
@@ -691,6 +802,14 @@ fn add(@cx: Domain!['k], packages: ArenaVec[Package['k], 'k], by_dir: ArenaMap[S
             let key = info_keys.at(&cx, i);
             if !among(@cx, key, "name kind source_root entry link_flags c_sources") {
                 unknown.insert(@cx, key);
+            }
+            i = i + 1usize;
+        }
+        let packages_keys = packages_table.keys(@cx);
+        i = 0usize;
+        while i < packages_keys.len(&cx) {
+            if !packages_keys.at(&cx, i).is(&cx, "roots") {
+                unknown.insert(@cx, packages_keys.at(&cx, i));
             }
             i = i + 1usize;
         }
@@ -744,10 +863,18 @@ fn add(@cx: Domain!['k], packages: ArenaVec[Package['k], 'k], by_dir: ArenaMap[S
         } else if info.contains(&cx, Str::from_static(&cx, "entry")) {
             fail(Buffer!::new().write(&cx, manifest).put(": manifest entry is only for kind \"executable\""));
         }
+        let checked_roots = strings(@cx, packages_table, manifest, "roots");
         deps = ArenaMap::new(@cx);
         k = 0usize;
         while k < aliases.len(&cx) {
-            deps.insert(@cx, aliases.at(&cx, k), resolved(@cx, join(@cx, root, string(&cx, specs.at(&cx, k), manifest, "path", Option::None))));
+            let alias = aliases.at(&cx, k);
+            let target = if specs.at(&cx, k).contains(&cx, Str::from_static(&cx, "path")) {
+                resolved(@cx, join(@cx, root, string(&cx, specs.at(&cx, k), manifest, "path", Option::None)))
+            } else {
+                named_deps.insert(@cx, alias);
+                find_package(@cx, alias, manifest, env, listed_roots)
+            };
+            deps.insert(@cx, alias, target);
             k = k + 1usize;
         }
     }
@@ -756,7 +883,11 @@ fn add(@cx: Domain!['k], packages: ArenaVec[Package['k], 'k], by_dir: ArenaMap[S
     while k < aliases.len(&cx) {
         let target = deps.at(&cx, aliases.at(&cx, k));
         let manifest_path = if suffix(&cx, target).is(&cx, ".toml") { target } else { join(@cx, target, Str::from_static(&cx, "kur.toml")) };
-        package.deps.insert(@cx, aliases.at(&cx, k), add(@cx, packages, by_dir, manifest_path, Option::None, Option::None, Option::None, Option::None));
+        let id = add(@cx, packages, by_dir, by_name, env, listed_roots, manifest_path, Option::None, Option::None, Option::None, Option::None);
+        package.deps.insert(@cx, aliases.at(&cx, k), id);
+        if named_deps.contains(&cx, aliases.at(&cx, k)) {
+            by_name.insert(@cx, id, aliases.at(&cx, k));
+        }
         k = k + 1usize;
     }
     package.id

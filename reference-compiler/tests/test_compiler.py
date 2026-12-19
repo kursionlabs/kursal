@@ -1026,6 +1026,21 @@ def app(source: str, files: dict[str, str] | None = None) -> dict[str, str]:
     return {**SHAPES, "app/lib.kur": source, **(files or {})}
 
 
+def by_name(name: str, deps: tuple[str, ...] = (), roots: tuple[str, ...] = ()) -> str:
+    """A package whose dependencies are written by name, found in `roots` (listed when the package is the
+    build's root) or in the toolchain's library."""
+    text = f'[package]\nname="{name}"\nsource_root="."\n'
+    if roots:
+        text += "[packages]\nroots = [" + ", ".join(f'"{r}"' for r in roots) + "]\n"
+    return text + "".join(f"[dependencies.{d}]\n" for d in deps)
+
+
+# Packages whose dependencies are found by name: `util` and `helper` in vendor/, another `util` in local/.
+ROOTS = {"vendor/util/kur.toml": by_name("util", ("helper",)), "vendor/util/lib.kur": "fn u() -> u32 { helper::h() }\n",
+         "vendor/helper/kur.toml": by_name("helper", ("core",)), "vendor/helper/lib.kur": "fn h() -> u32 { 1u32 }\n",
+         "local/util/kur.toml": by_name("util"), "local/util/lib.kur": "",
+         "misnamed/x/kur.toml": by_name("y"), "misnamed/x/lib.kur": ""}
+
 # Packages that resolution rejects: their files, by path, and the path to resolve.
 RESOLUTION_ERRORS: tuple[tuple[dict[str, str], str], ...] = (
     (app("use nothing::*;\nfn f() -> u32 { g() }\n"), "app"),
@@ -1164,11 +1179,22 @@ RESOLUTION_ERRORS: tuple[tuple[dict[str, str], str], ...] = (
          {"app/a.kur": "forall Self -> T. trait Clock { fn now(self: Self) -> T; }\n"
                        "forall Self. trait Measure { fn ticks(self: Self) -> u32; }\n"
                        "forall R -> T. premise Timed = Clock[R -> T], Measure[T];\n"}), "app"),
+    # a dependency written by name: in two roots, in none, or in a directory not of its name
+    ({**ROOTS, "app/kur.toml": by_name("app", ("util",), ("../vendor", "../local")), "app/lib.kur": ""}, "app"),
+    ({**ROOTS, "app/kur.toml": by_name("app", ("nothere",), ("../vendor",)), "app/lib.kur": ""}, "app"),
+    ({**ROOTS, "app/kur.toml": by_name("app", ("x",), ("../misnamed",)), "app/lib.kur": ""}, "app"),
+    ({**ROOTS, "app/kur.toml": by_name("app", ("util",), ("../vendor",)) + "[packages.more]\n", "app/lib.kur": ""}, "app"),
+    ({**ROOTS, "app/kur.toml": by_name("app", ("util",)) + "[packages]\nroots = \"../vendor\"\n", "app/lib.kur": ""}, "app"),
 )
 
 
 # Packages that resolution accepts, spelled in other ways than the repository's.
 RESOLVED: tuple[tuple[dict[str, str], str], ...] = (
+    # dependencies found by name, through a root the root manifest lists, and `core` from the toolchain
+    ({**ROOTS, "app/kur.toml": by_name("app", ("util", "core"), ("../vendor",)),
+      "app/lib.kur": "fn f() -> u32 { util::u() }\n"}, "app"),
+    # a root that is not there, and one listed twice, find nothing more
+    ({**ROOTS, "app/kur.toml": by_name("app", ("util",), ("../none", "../vendor", "../vendor/")), "app/lib.kur": ""}, "app"),
     # packages that depend on each other, and one that depends on itself
     ({"a/kur.toml": manifest("a", ("b",)), "a/lib.kur": "fn f() -> u32 { b::g() }\n",
       "b/kur.toml": manifest("b", ("a",)), "b/lib.kur": "fn g() -> u32 { 1u32 }\nfn h() -> u32 { a::f() }\n"}, "a"),

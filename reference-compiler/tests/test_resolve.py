@@ -175,6 +175,48 @@ class GraphTests(unittest.TestCase):
                             f"{(LIBRARIES / name).resolve()}") + "$"):
                         resolve(path)
 
+    def test_a_dependency_without_a_path_is_found_by_name(self):
+        # By name: the toolchain library's own names first, which no root shadows; then $KURSAL_PATH,
+        # then the roots the build's root manifest lists. A dependency's own named dependencies are
+        # found in the same roots, so one build has one answer for each name.
+        def named(name, deps=(), roots=()):
+            text = f'[package]\nname="{name}"\nsource_root="."\n'
+            if roots:
+                text += "[packages]\nroots = [" + ", ".join(f'"{r}"' for r in roots) + "]\n"
+            return text + "".join(f"[dependencies.{d}]\n" for d in deps)
+
+        files = {"app/kur.toml": named("app", ["util", "core"], ["../vendor"]), "app/lib.kur": "",
+                 "vendor/util/kur.toml": named("util", ["helper"]), "vendor/util/lib.kur": "",
+                 "vendor/helper/kur.toml": named("helper"), "vendor/helper/lib.kur": "",
+                 "vendor/core/kur.toml": named("core"), "vendor/core/lib.kur": "",
+                 "local/util/kur.toml": named("util", ["helper"]), "local/util/lib.kur": ""}
+        root = tree(files)
+        with mock.patch.dict(os.environ, {"KURSAL_PATH": ""}):
+            packages = {p.name: p.root for p in resolve(root / "app").packages}
+        self.assertEqual(packages["util"], (root / "vendor/util").resolve())
+        self.assertEqual(packages["helper"], (root / "vendor/helper").resolve())
+        self.assertEqual(packages["core"], (LIBRARIES / "core").resolve())
+        # $KURSAL_PATH comes first: it overrides the manifest's roots.
+        with mock.patch.dict(os.environ, {"KURSAL_PATH": f"/nonexistent:{root / 'local'}"}):
+            packages = {p.name: p.root for p in resolve(root / "app").packages}
+        self.assertEqual(packages["util"], (root / "local/util").resolve())
+        self.assertEqual(packages["helper"], (root / "vendor/helper").resolve())
+        app_manifest = (root / "app/kur.toml").resolve()
+        cases = (
+            ({"app/kur.toml": named("app", ["util"], ["../vendor", "../local"])},
+             f"{app_manifest}: package util is in both {(root / 'vendor').resolve()} and {(root / 'local').resolve()}; give its path"),
+            ({"app/kur.toml": named("app", ["missing"], ["../vendor"])},
+             f"{app_manifest}: no package missing in KURSAL_PATH, the package roots or the toolchain's library"),
+            ({"vendor/helper/kur.toml": named("helping")},
+             f"{(root / 'vendor/helper/kur.toml').resolve()}: package helping was found as helper; name its directory "
+             f"helping, or give its path"),
+        )
+        for changed, message in cases:
+            with self.subTest(message=message), mock.patch.dict(os.environ, {"KURSAL_PATH": ""}):
+                case = tree(dict(files, **changed))
+                with self.assertRaisesRegex(ResolveError, "^" + re.escape(message.replace(str(root), str(case))) + "$"):
+                    resolve(case / "app")
+
     def test_a_single_file_resolves_through_any_spelling_of_the_library(self):
         # A single file's `std` is known by its resolved directory, as a manifest's dependencies are, so
         # a library path through `..` or a link is still the toolchain's.
