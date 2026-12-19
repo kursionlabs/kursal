@@ -293,10 +293,11 @@ def main() -> int:
     ap.add_argument("paths", nargs="+", type=Path)
     args = ap.parse_args()
     kinds = {".kur": migrate, ".py": migrate_python, ".md": migrate_markdown}
-    files = sorted({f for p in args.paths
+    # One path per file: a file reached by symlinks too is rewritten and counted once.
+    files = sorted({f.resolve(): f for f in (f for p in args.paths
                     for f in ([p] if p.is_file() else (g for g in p.rglob("*") if g.suffix in kinds))
                     if ".venv" not in f.parts and "node_modules" not in f.parts and f.name != "migrate_lend.py"
-                    and not (f.suffix == ".py" and "tests" not in f.parts)})
+                    and not (f.suffix == ".py" and "tests" not in f.parts))}.values())
     changed, failed, notes = 0, 0, []
     for f in files:
         text = f.read_text()
