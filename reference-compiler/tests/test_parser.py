@@ -30,7 +30,7 @@ class ParameterTests(unittest.TestCase):
     """An in-place parameter marks its name."""
 
     def test_in_place_parameters(self):
-        f = S.parse("fn f(&mut self, &mut x: T, y: u32, &z: u8) {}")[0]
+        f = S.parse("fn f(@self, @x: T, y: u32, &z: u8) {}")[0]
         self.assertEqual([(p.name, p.lend) for p in f.params],
                          [("self", "&mut"), ("x", "&mut"), ("y", ""), ("z", "&")])
         self.assertEqual(f.params[1].type.path, ("T",))
@@ -39,24 +39,24 @@ class ParameterTests(unittest.TestCase):
         for first in ("self", "&self", "self: Self", "&self: Cell"):
             self.assertEqual(S.parse(f"fn f({first}, x: u32) {{}}")[0].params[0].name, "self")
         rejected(self, "fn f(x: u32, self) {}")
-        rejected(self, "fn f(x: &mut T) {}")        # `&T` is not a type
+        rejected(self, "fn f(x: @T) {}")        # `&T` is not a type
         rejected(self, "fn f(x) {}")            # a non-self parameter has a type
 
     def test_function_and_closure_types_name_their_in_place_slots(self):
-        f = S.parse("fn f(g: fn(&mut it: Iter, usize) -> bool, h: closure[Env](&mut _: T) -> (), "
-                    "k: closure(&mut a: A, &mut b: B) -> R) {}")[0]
+        f = S.parse("fn f(g: fn(@it: Iter, usize) -> bool, h: closure[Env](@_: T) -> (), "
+                    "k: closure(@a: A, @b: B) -> R) {}")[0]
         g, h, k = (p.type for p in f.params)
         self.assertEqual([lend for lend, _ in g.params], ["&mut", ""])
         self.assertEqual((h.params[0][0], h.env.path), ("&mut", ("Env",)))
         self.assertEqual([lend for lend, _ in k.params], ["&mut", "&mut"])
         shared = S.parse("fn f(g: fn(&it: Iter) -> bool) {}")[0].params[0].type
         self.assertEqual([lend for lend, _ in shared.params], ["&"])
-        rejected(self, "fn f(g: fn(&mut Iter) -> bool) {}")   # an in-place slot has a name
+        rejected(self, "fn f(g: fn(@Iter) -> bool) {}")   # an in-place slot has a name
 
     def test_closure_literals(self):
         e = expr("|&x: T, y| x")
         self.assertEqual([(lend, name) for lend, name, _ in e.params], [("&", "x"), ("", "y")])
-        self.assertEqual(expr("|&mut g| &mut g.wake(now)").params[0][:2], ("&mut", "g"))
+        self.assertEqual(expr("|@g| g.@wake(now)").params[0][:2], ("&mut", "g"))
 
     def test_function_types_need_an_arrow(self):
         rejected(self, "fn f(g: fn(u32)) {}")
@@ -400,7 +400,7 @@ class LexicalTests(unittest.TestCase):
 
     def test_only_a_type_name_ends_with_bang(self):
         for src in ("fn f!() {}", "fn f() { let x! = 1u32; }", "forall T!. fn f() {}", "struct S { a!: u32 }",
-                    "enum E { A! }", "fn f(&mut x!: u32) {}", "fn f() -> u32 { p.x! }", "trait T! {}",
+                    "enum E { A! }", "fn f(@x!: u32) {}", "fn f() -> u32 { p.x! }", "trait T! {}",
                     "const C!: u32 = 0u32;", "fn f() { match x { E::A(y!) => () } }"):
             with self.assertRaisesRegex(KursError, "only a linear type's name ends with !", msg=src):
                 S.parse(src)
@@ -477,9 +477,17 @@ class ExpressionShapeTests(unittest.TestCase):
         e = expr("-x.f(y)?")
         self.assertEqual(e.op, "-")
         self.assertIsInstance(e.operand, S.Try)
-        lend = expr("&ctx.cur.next()")
-        self.assertEqual(lend.op, "&")
-        self.assertIsInstance(lend.operand, S.Call)
+        lend = expr("ctx.cur.&next()")
+        self.assertIsInstance(lend, S.Call)
+        self.assertEqual(lend.lend_marked, "&")
+        self.assertEqual(expr("x.@m(1)").lend_marked, "&mut")
+        self.assertEqual(expr("x.m(1)").lend_marked, "")
+        for old, message in (("fn f(&mut x: u32) {}", "1:6: an exclusive lend is written `@`, not `&mut`"),
+                             ("fn f() { g(&mut x); }", "1:12: an exclusive lend is written `@`, not `&mut`"),
+                             ("fn f() { x.&mut m(); }", "1:12: an exclusive lend is written `@`, not `&mut`"),
+                             ("fn f() { x.@y; }", "a lend on the dot is a method call's")):
+            with self.assertRaisesRegex(KursError, message):
+                S.parse(old)
 
     def test_unsafe_store_is_one_statement(self):
         e = body("unsafe *p = Chunk.{ data, used: zero };").stmts[0].value
@@ -581,8 +589,8 @@ class StatementShapeTests(unittest.TestCase):
         self.assertIsInstance(b.stmts[0].value, S.While)
 
     def test_match_arms(self):
-        m = body("""match &mut j {
-            Json::Number(text) => &mut text.len(),
+        m = body("""match @j {
+            Json::Number(text) => text.@len(),
             Json::Pair(a, _) => { a }
             b'0'..=b'9' | -1 => 1,
             _ => 0usize
@@ -619,14 +627,14 @@ class StatementShapeTests(unittest.TestCase):
 
 class ItemShapeTests(unittest.TestCase):
     def test_generic_declarations(self):
-        f = S.parse("forall T, 'k where Copy[T], Eq[T, T]. fn f(&mut tag: Exclusive!['k], x: T) -> T { x }")[0]
+        f = S.parse("forall T, 'k where Copy[T], Eq[T, T]. fn f(@tag: Exclusive!['k], x: T) -> T { x }")[0]
         self.assertEqual(f.forall.params, ("T", "'k"))
         self.assertEqual(len(f.forall.premises), 2)
         self.assertTrue(f.params[0].lend)
         self.assertEqual(f.params[0].type.path, ("Exclusive!",))
 
     def test_determined_parameters(self):
-        t = S.parse("forall Self -> Item. trait Iterate { fn next(&mut it: Self) -> Option[Item]; }")[0]
+        t = S.parse("forall Self -> Item. trait Iterate { fn next(@it: Self) -> Option[Item]; }")[0]
         self.assertEqual((t.forall.params, t.forall.determined), (("Self",), ("Item",)))
         i = S.parse("forall T. instance ListAccess[Ctx, List[T] -> T] { }")[0]
         self.assertEqual(i.type.determined, 1)
@@ -639,7 +647,7 @@ class ItemShapeTests(unittest.TestCase):
         self.assertTrue(S.parse("use std::io::*;")[0].tree[1])
 
     def test_types(self):
-        f = S.parse("fn f(g: closure[Env](&mut _: C, T) -> bool, p: foreach *F of *T => Region![F, 'f], "
+        f = S.parse("fn f(g: closure[Env](@_: C, T) -> bool, p: foreach *F of *T => Region![F, 'f], "
                     "q: exists 'a. (Tag!['a], u32), r: fn(*u8) -> !) {}")[0]
         g, p, q, r = (x.type for x in f.params)
         self.assertEqual((g.env.path, g.params[0][0]), (("Env",), "&mut"))

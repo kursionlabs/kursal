@@ -33,15 +33,15 @@ class LocalScopeTests(unittest.TestCase):
             }''', 7)
 
     def test_local_witness_lending_uses_generic_adapter(self):
-        self.run_source('''forall 'a. fn touch(&mut x: core::cap::Brand['a]) -> u32 { 7u32 }
-            fn main() -> i32 { let mut exists 'a. w = core::cap::fresh(); touch(&mut w) as i32 }''', 7)
+        self.run_source('''forall 'a. fn touch(@x: core::cap::Brand['a]) -> u32 { 7u32 }
+            fn main() -> i32 { let mut exists 'a. w = core::cap::fresh(); touch(@w) as i32 }''', 7)
 
     def test_indirect_lending_adapter_retains_brand_arguments(self):
-        self.run_source('''forall 'a. fn touch(&mut x: core::cap::Brand['a]) -> u32 { 7u32 }
+        self.run_source('''forall 'a. fn touch(@x: core::cap::Brand['a]) -> u32 { 7u32 }
             fn main() -> i32 {
                 let mut exists 'a. w = core::cap::fresh();
                 let action = touch;
-                action(&mut w) as i32
+                action(@w) as i32
             }''', 7)
 
     def test_partial_linear_product_reconstructs_after_field_store(self):
@@ -60,28 +60,28 @@ class LocalScopeTests(unittest.TestCase):
 
     def test_lending_projected_field_restores_product(self):
         self.run_source('''forall 'a. exposed struct Tagged { witness: core::cap::Brand['a], n: u32 }
-            fn bump(&mut n: u32) -> () { n = n + 1u32; }
+            fn bump(@n: u32) -> () { n = n + 1u32; }
             fn main() -> i32 {
                 let exists 'a. w = core::cap::fresh();
                 let mut tagged = Tagged.{ witness: w, n: 6u32 };
-                bump(&mut tagged.n);
+                bump(@tagged.n);
                 tagged.n as i32
             }''', 7)
 
     def test_trait_lending_adapter(self):
-        self.run_source('''forall 'a. trait Touch { fn touch(&mut x: core::cap::Brand['a]) -> u32; }
+        self.run_source('''forall 'a. trait Touch { fn touch(@x: core::cap::Brand['a]) -> u32; }
             forall 'a. instance Touch['a] {
-                fn touch(&mut x: core::cap::Brand['a]) -> u32 { 7u32 }
+                fn touch(@x: core::cap::Brand['a]) -> u32 { 7u32 }
             }
             fn main() -> i32 {
                 let mut exists 'a. w = core::cap::fresh();
-                Touch['a]::touch(&mut w) as i32
+                Touch['a]::touch(@w) as i32
             }''', 7)
 
     def test_promoted_lends_cannot_hide_overlap(self):
         with self.assertRaisesRegex(KursError, 'overlap'):
-            self.run_source('''forall 'a. fn touch(&mut x: core::cap::Brand['a], &mut y: core::cap::Brand['a]) -> u32 { 7u32 }
-                fn main() -> i32 { let mut exists 'a. w = core::cap::fresh(); touch(&mut w, &mut w) as i32 }''', 7)
+            self.run_source('''forall 'a. fn touch(@x: core::cap::Brand['a], @y: core::cap::Brand['a]) -> u32 { 7u32 }
+                fn main() -> i32 { let mut exists 'a. w = core::cap::fresh(); touch(@w, @w) as i32 }''', 7)
 
     def test_match_on_a_locally_branded_sum_in_place(self):
         # The switch is on the enum's value; each arm holds the payload and rebuilds the enum.
@@ -90,8 +90,8 @@ class LocalScopeTests(unittest.TestCase):
             fn main() -> i32 {
                 let exists 'a. w = core::cap::fresh();
                 let mut value = M.{ e: E::A.(w, 5u32), n: 2u32 };
-                let k = match &mut value.e { E::A(_, k) => k, E::B => 0u32 };
-                let m = match &mut value.e { E::A(_, k) => k + value.n, E::B => 9u32 };
+                let k = match @value.e { E::A(_, k) => k, E::B => 0u32 };
+                let m = match @value.e { E::A(_, k) => k + value.n, E::B => 9u32 };
                 let { e, n } = value;
                 match e { E::A(_, x) => (k + m + x + n) as i32, E::B => 0i32 }
             }''', 5 + 7 + 5 + 2)
@@ -103,6 +103,6 @@ class LocalScopeTests(unittest.TestCase):
                 fn main() -> i32 {
                     let exists 'a. w = core::cap::fresh();
                     let mut value = E::A.(w);
-                    let tag = core::mem::enum_variant(&mut value);
+                    let tag = core::mem::enum_variant(@value);
                     match value { E::A(payload) => tag as i32 }
                 }''', 0)

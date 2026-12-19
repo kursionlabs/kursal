@@ -79,7 +79,7 @@ trait Scan {
     /// The byte `offset` places ahead, without moving; `None` past the end.
     fn peek_at(&cx: C, &src: Self, offset: usize) -> Option[u8];
     /// Moves `count` bytes ahead; no further than the end.
-    fn advance(&mut src: Self, count: usize);
+    fn advance(@src: Self, count: usize);
 }
 
 /// Reading a `T` from a source `S` under a context `C`: `Format`'s inverse.
@@ -87,7 +87,7 @@ forall T, S, C.
 trait Parse {
     /// The value at the front of `src`, with `src` moved past it; on an
     /// error, `src` as it was.
-    fn parse(&cx: C, &mut src: S) -> Result[T, ParseError];
+    fn parse(&cx: C, @src: S) -> Result[T, ParseError];
 }
 
 /// The `T` that all of `text` spells: `Parse`, then the end of the text.
@@ -95,7 +95,7 @@ trait Parse {
 forall T, C, 'k where Parse[T, Cursor['k], C], Read[C -> 'k], Dispose[T -> ()].
 fn parse_all(&cx: C, text: Str['k]) -> Result[T, ParseError] {
     let mut cur = Cursor::new(text);
-    match Parse[T, Cursor['k], C]::parse(&cx, &mut cur) {
+    match Parse[T, Cursor['k], C]::parse(&cx, @cur) {
         Ok(value) => if cur.at_end() {
             Result::Ok.(value)
         } else {
@@ -155,11 +155,11 @@ fn scan_digits(&cx: C, &src: S, from: usize, limit: u64) -> Result[(u64, usize),
 /// An unsigned number of at most `limit` at the front of `src`, moving past
 /// it. Used by the unsigned instances; not meant for direct use.
 forall S, C where Scan[S, C].
-fn parse_unsigned(&cx: C, &mut src: S, limit: u64) -> Result[u64, ParseError] {
+fn parse_unsigned(&cx: C, @src: S, limit: u64) -> Result[u64, ParseError] {
     match scan_digits(&cx, &src, 0usize, limit) {
         Ok(found) => {
             let (value, end) = found;
-            Scan[S, C]::advance(&mut src, end);
+            Scan[S, C]::advance(@src, end);
             Result::Ok.(value)
         },
         Err(e) => Result::Err.(e),
@@ -169,7 +169,7 @@ fn parse_unsigned(&cx: C, &mut src: S, limit: u64) -> Result[u64, ParseError] {
 /// A signed number from `-max - 1` to `max` at the front of `src`, moving
 /// past it. Used by the signed instances; not meant for direct use.
 forall S, C where Scan[S, C].
-fn parse_signed(&cx: C, &mut src: S, max: u64) -> Result[i64, ParseError] {
+fn parse_signed(&cx: C, @src: S, max: u64) -> Result[i64, ParseError] {
     let negative = match Scan[S, C]::peek_at(&cx, &src, 0usize) {
         Some(b) => b == b'-',
         None => false,
@@ -180,7 +180,7 @@ fn parse_signed(&cx: C, &mut src: S, max: u64) -> Result[i64, ParseError] {
     match scan_digits(&cx, &src, from, limit) {
         Ok(found) => {
             let (magnitude, end) = found;
-            Scan[S, C]::advance(&mut src, end);
+            Scan[S, C]::advance(@src, end);
             // Two's complement: negating in `u64` gives every negative value,
             // the most negative included.
             Result::Ok.(if negative { (0u64 - magnitude) as i64 } else { magnitude as i64 })
@@ -192,72 +192,72 @@ fn parse_signed(&cx: C, &mut src: S, max: u64) -> Result[i64, ParseError] {
 /// A `u8` is decimal digits.
 forall S, C where Scan[S, C].
 instance Parse[u8, S, C] {
-    fn parse(&cx: C, &mut src: S) -> Result[u8, ParseError] {
-        parse_unsigned(&cx, &mut src, u8::MAX as u64).map(|v| v as u8)
+    fn parse(&cx: C, @src: S) -> Result[u8, ParseError] {
+        parse_unsigned(&cx, @src, u8::MAX as u64).map(|v| v as u8)
     }
 }
 
 /// A `u16` is decimal digits.
 forall S, C where Scan[S, C].
 instance Parse[u16, S, C] {
-    fn parse(&cx: C, &mut src: S) -> Result[u16, ParseError] {
-        parse_unsigned(&cx, &mut src, u16::MAX as u64).map(|v| v as u16)
+    fn parse(&cx: C, @src: S) -> Result[u16, ParseError] {
+        parse_unsigned(&cx, @src, u16::MAX as u64).map(|v| v as u16)
     }
 }
 
 /// A `u32` is decimal digits.
 forall S, C where Scan[S, C].
 instance Parse[u32, S, C] {
-    fn parse(&cx: C, &mut src: S) -> Result[u32, ParseError] {
-        parse_unsigned(&cx, &mut src, u32::MAX as u64).map(|v| v as u32)
+    fn parse(&cx: C, @src: S) -> Result[u32, ParseError] {
+        parse_unsigned(&cx, @src, u32::MAX as u64).map(|v| v as u32)
     }
 }
 
 /// A `u64` is decimal digits.
 forall S, C where Scan[S, C].
 instance Parse[u64, S, C] {
-    fn parse(&cx: C, &mut src: S) -> Result[u64, ParseError] {
-        parse_unsigned(&cx, &mut src, u64::MAX)
+    fn parse(&cx: C, @src: S) -> Result[u64, ParseError] {
+        parse_unsigned(&cx, @src, u64::MAX)
     }
 }
 
 /// A `usize` is decimal digits, up to the target's `usize::MAX`.
 forall S, C where Scan[S, C].
 instance Parse[usize, S, C] {
-    fn parse(&cx: C, &mut src: S) -> Result[usize, ParseError] {
-        parse_unsigned(&cx, &mut src, usize::MAX as u64).map(|v| v as usize)
+    fn parse(&cx: C, @src: S) -> Result[usize, ParseError] {
+        parse_unsigned(&cx, @src, usize::MAX as u64).map(|v| v as usize)
     }
 }
 
 /// An `i8` is decimal digits after an optional `-`.
 forall S, C where Scan[S, C].
 instance Parse[i8, S, C] {
-    fn parse(&cx: C, &mut src: S) -> Result[i8, ParseError] {
-        parse_signed(&cx, &mut src, i8::MAX as u64).map(|v| v as i8)
+    fn parse(&cx: C, @src: S) -> Result[i8, ParseError] {
+        parse_signed(&cx, @src, i8::MAX as u64).map(|v| v as i8)
     }
 }
 
 /// An `i16` is decimal digits after an optional `-`.
 forall S, C where Scan[S, C].
 instance Parse[i16, S, C] {
-    fn parse(&cx: C, &mut src: S) -> Result[i16, ParseError] {
-        parse_signed(&cx, &mut src, i16::MAX as u64).map(|v| v as i16)
+    fn parse(&cx: C, @src: S) -> Result[i16, ParseError] {
+        parse_signed(&cx, @src, i16::MAX as u64).map(|v| v as i16)
     }
 }
 
 /// An `i32` is decimal digits after an optional `-`.
 forall S, C where Scan[S, C].
 instance Parse[i32, S, C] {
-    fn parse(&cx: C, &mut src: S) -> Result[i32, ParseError] {
-        parse_signed(&cx, &mut src, i32::MAX as u64).map(|v| v as i32)
+    fn parse(&cx: C, @src: S) -> Result[i32, ParseError] {
+        parse_signed(&cx, @src, i32::MAX as u64).map(|v| v as i32)
     }
 }
 
 /// An `i64` is decimal digits after an optional `-`.
 forall S, C where Scan[S, C].
 instance Parse[i64, S, C] {
-    fn parse(&cx: C, &mut src: S) -> Result[i64, ParseError] {
-        parse_signed(&cx, &mut src, i64::MAX as u64)
+    fn parse(&cx: C, @src: S) -> Result[i64, ParseError] {
+        parse_signed(&cx, @src, i64::MAX as u64)
     }
 }
 
@@ -265,8 +265,8 @@ instance Parse[i64, S, C] {
 /// range.
 forall S, C where Scan[S, C].
 instance Parse[isize, S, C] {
-    fn parse(&cx: C, &mut src: S) -> Result[isize, ParseError] {
-        parse_signed(&cx, &mut src, isize::MAX as u64).map(|v| v as isize)
+    fn parse(&cx: C, @src: S) -> Result[isize, ParseError] {
+        parse_signed(&cx, @src, isize::MAX as u64).map(|v| v as isize)
     }
 }
 
@@ -292,15 +292,15 @@ fn matched(&cx: C, &src: S, from: usize, word: Str['static]) -> usize {
 /// A `bool` is `true` or `false`.
 forall S, C where Scan[S, C].
 instance Parse[bool, S, C] {
-    fn parse(&cx: C, &mut src: S) -> Result[bool, ParseError] {
+    fn parse(&cx: C, @src: S) -> Result[bool, ParseError] {
         let t = matched(&cx, &src, 0usize, "true");
         if t == 4usize {
-            Scan[S, C]::advance(&mut src, 4usize);
+            Scan[S, C]::advance(@src, 4usize);
             return Result::Ok.(true);
         }
         let f = matched(&cx, &src, 0usize, "false");
         if f == 5usize {
-            Scan[S, C]::advance(&mut src, 5usize);
+            Scan[S, C]::advance(@src, 5usize);
             return Result::Ok.(false);
         }
         // The error is where the longer partial match stops.
@@ -315,8 +315,8 @@ instance Parse[bool, S, C] {
 /// even, and an infinity past the largest.
 forall S, C where Scan[S, C].
 instance Parse[f64, S, C] {
-    fn parse(&cx: C, &mut src: S) -> Result[f64, ParseError] {
-        parse_float(&cx, &mut src, &(double())).map(|bits| f64::from_bits(bits))
+    fn parse(&cx: C, @src: S) -> Result[f64, ParseError] {
+        parse_float(&cx, @src, &(double())).map(|bits| f64::from_bits(bits))
     }
 }
 
@@ -324,7 +324,7 @@ instance Parse[f64, S, C] {
 /// nearest the decimal: rounded once, never through a double.
 forall S, C where Scan[S, C].
 instance Parse[f32, S, C] {
-    fn parse(&cx: C, &mut src: S) -> Result[f32, ParseError] {
-        parse_float(&cx, &mut src, &(single())).map(|bits| f32::from_bits(bits as u32))
+    fn parse(&cx: C, @src: S) -> Result[f32, ParseError] {
+        parse_float(&cx, @src, &(single())).map(|bits| f32::from_bits(bits as u32))
     }
 }

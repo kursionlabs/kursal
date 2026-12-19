@@ -122,9 +122,9 @@ exposed struct Domain! {
 }
 ```
 
-It lends both to the standard library: every arena structure takes the context by place, `&mut cx`,
+It lends both to the standard library: every arena structure takes the context by place, `@cx`,
 bounded by `core::cap::Mutate` where it reads or writes the domain and by `alloc::arena::Allocate`
-where it allocates there, so `&mut cx` is all a call needs. Every value of the storage is a `Copy` view
+where it allocates there, so `@cx` is all a call needs. Every value of the storage is a `Copy` view
 branded `'k`:
 
 - Text is a `std::str::Str['k]`: the bytes of a literal (`Str::from_static(&cx, "x")`), of a file
@@ -134,7 +134,7 @@ branded `'k`:
 - A map is a `std::collections::arena_map::ArenaMap[K, V, 'k]`, in insertion order like Python's
   `dict`: its entries in one `ArenaVec`, its hash slots in an arena slice made at the first key; a
   set is an `ArenaSet[K, 'k]` on top of one.
-- One mutable value, and a recursive field, is a `std::mem::Ref[T, 'k]` (`std::arena::ref_in(&mut cx, value)`).
+- One mutable value, and a recursive field, is a `std::mem::Ref[T, 'k]` (`std::arena::ref_in(@cx, value)`).
 - The scopes of inference, opened and closed as a body is walked, are a persistent
   `std::collections::list::List` of levels, innermost first.
 
@@ -146,7 +146,7 @@ joined with `ArenaVec::join`, vecs with `concat`, sets with `union` and `insert_
 
 Every type that holds storage carries the brand (`kurs::core::Type['k]`, `syntax::ast::Expr['k]`,
 `lower::lowering::FnLower['k]`), and every function that touches it is `forall 'k.` and takes
-`&mut cx: Domain!['k]`, first or right after `self`. The brand is always a parameter, never one brand
+`@cx: Domain!['k]`, first or right after `self`. The brand is always a parameter, never one brand
 for the whole compiler, so each group of phases runs in an arena of its own.
 
 ### An arena per group of phases
@@ -185,7 +185,7 @@ of Tarjan's algorithm (`types::termination::components`), the open lists of the 
 (`kurs::sexpr::read`), the variables seen while collecting inference variables (`types::unify`),
 the variants a match has covered (`FnLower::match_coverage`), and the walk of package dependencies
 (`Infer::depends_on`). A scratch map hashes and compares its keys through `&cx` (`insert(&cx, k, v)`,
-`get(&cx, &k)`, `remove(&cx, &k)`), which reads keys that point into the arena, and under the arena's seed (`OwnedMap!::new(seed(&mut cx))`,
+`get(&cx, &k)`, `remove(&cx, &k)`), which reads keys that point into the arena, and under the arena's seed (`OwnedMap!::new(seed(@cx))`,
 `std::arena::seed`). State that lives in a struct of handles shared with
 the rest of a phase stays in the arena, and so does everything that ends up in a result.
 
@@ -221,15 +221,15 @@ its domain (`Read[Domain!['k] -> 'k]`), `write_array` a lent byte array, and `wr
 pieces read better as a sentence, an f-string writes them:
 `f"{line}:{col}: {message}".write(&cx, Buffer!::new())`. Text that must outlive the builder ends
 in the arena through `Buffer!::save`,
-`Buffer!::new().put("a").write(&mut cx, t).save(&mut cx)`, which copies the finished bytes into
+`Buffer!::new().put("a").write(@cx, t).save(@cx)`, which copies the finished bytes into
 one block of exactly their length and frees the buffer; a builder that is dropped on a path is
 disposed of there (`out.dispose()`), and the leak check under valgrind would see one that is not.
 
 A helper that adds to text being built either takes the buffer and returns it
-(`fn str(&mut cx, out: Buffer!, t: Str['k]) -> Buffer!`, called `out = str(&mut cx, out, t)`), or, when
+(`fn str(@cx, out: Buffer!, t: Str['k]) -> Buffer!`, called `out = str(@cx, out, t)`), or, when
 it writes many lines from deep in a walk, takes it by place: `resolve::dump::Walk` and
-`infer::dump::Walk` pass `&mut out: Buffer!` to every method, `sigs::dump::sig` takes `&mut out`, and the
-C of a function's body is written into `&mut lines: Buffer!`, which `backend::cgen::line` appends to
+`infer::dump::Walk` pass `@out: Buffer!` to every method, `sigs::dump::sig` takes `@out`, and the
+C of a function's body is written into `@lines: Buffer!`, which `backend::cgen::line` appends to
 and which every method that emits an instruction or a terminator takes. A function's body is
 copied into the arena once, when it is finished (its declarations come first, and emitting the
 lines may add to them), and `emit_c` returns the whole C as a `Buffer!`, written to the file or
@@ -239,8 +239,8 @@ write fails.
 | Python | Kursal |
 |---|---|
 | `str` | `Str['k]` (a byte view; `Str::from_static(&cx, "literal")`, `t.is(&cx, "literal")`, `t.eq(&cx, u)`, `t.cmp(&cx, u)`, `t.len()`, `slice`, `skip`, `find`, `split`, `starts_with`, `byte_or_zero`) |
-| building a `str` | `Buffer!::new().put("a").write(&mut cx, t).put(n).save(&mut cx)`; in a loop, `let mut out = Buffer!::new();` and `out = out.put(", ");` |
-| `list`, `tuple` of values | `ArenaVec[T, 'k]` (`push`, `at`, `get` → `Option`, `set`, `len`, `pop` → `Option`, `clone`, `slice`, `skip`, `append`, `insert`, `remove`, `sort_by`, `contains`, `each`, `any`, `fold`, ...; each takes `&mut cx`) |
+| building a `str` | `Buffer!::new().put("a").write(@cx, t).put(n).save(@cx)`; in a loop, `let mut out = Buffer!::new();` and `out = out.put(", ");` |
+| `list`, `tuple` of values | `ArenaVec[T, 'k]` (`push`, `at`, `get` → `Option`, `set`, `len`, `pop` → `Option`, `clone`, `slice`, `skip`, `append`, `insert`, `remove`, `sort_by`, `contains`, `each`, `any`, `fold`, ...; each takes `@cx`) |
 | `dict` | `ArenaMap[K, V, 'k]` (insertion-ordered like `dict`: `insert`, `get` → `Option`, `at`, `get_or`, `contains`, `remove`, `keys`, `values`, `each`, `any`) |
 | `set` | `ArenaSet[K, 'k]` (insertion-ordered: `insert`, `contains`, `remove`, `keys`, `each`, `any`, `all`) |
 | scopes pushed and popped by a walk | `List[T, 'k]` in a `Ref` (`cons`, `tail`, `first`, `find_map`, `reverse`, `each`) |
@@ -248,7 +248,7 @@ write fails.
 | a mutable attribute | a field holding a `Ref[T, 'k]` (`copy`, `set`), an `ArenaVec` or an `ArenaMap` |
 | a dataclass | an `exposed struct` branded `'k`; `Hash[X['k], Domain!['k]]` and `Eq[X['k], X['k], Domain!['k]]` instances if it is a map key |
 | a union of classes | an `exposed enum` whose variants carry structs |
-| `raise KursError(message, pos)` | `fail(&mut cx, message)` with the same text; see below |
+| `raise KursError(message, pos)` | `fail(@cx, message)` with the same text; see below |
 | `Optional[T]` | `Option[T]` |
 | a recursive field | `Ref[T, 'k]` (or an `ArenaVec`), so the type has a finite size |
 | `x is y` on lists, dicts, refs | `a.address() == b.address()` |
@@ -281,7 +281,7 @@ alpha-equivalent types share; `Backend::request` compares a specialization's arg
 is the same.
 
 A class whose methods mutate `self` becomes a struct of handles (refs, vecs, maps) whose methods
-take `self` by value and `&mut cx`: the copies share the same storage. Its constructor allocates them.
+take `self` by value and `@cx`: the copies share the same storage. Its constructor allocates them.
 
 ### The operating system
 
@@ -416,7 +416,7 @@ Then, while writing the C (`backend::cgen`, `cgen.py`):
   is, else the member of the result's variable; the rest of the C result goes to the other members.
   A function value, and a `foreach` mapper, calls such a function through its by-value entry
   (`thunk`), which returns the whole tuple.
-- **`restrict` place parameters.** A place parameter `&mut x: T` is a `T* restrict`, and one lent
+- **`restrict` place parameters.** A place parameter `@x: T` is a `T* restrict`, and one lent
   shared, `&x: T`, a `T const* restrict`, unless the function's tail call to itself moves a place
   parameter, which makes them `T*` and `T const*` (`head`). The function's own body decides it: the
   language's guarantees for lends, below, hold at every call. The `const` is part of the C type, so a
@@ -444,9 +444,9 @@ lent by path:
 3. While a callee runs its caller is suspended, so the caller's own pointer to the place is not
    used.
 
-4. A raw target, `f(unsafe &mut *p)` or `f(unsafe &*p)`, lends the memory behind a raw pointer,
+4. A raw target, `f(unsafe @*p)` or `f(unsafe &*p)`, lends the memory behind a raw pointer,
    which a copy of `p` (another argument, a field of something reachable, another thread) could
-   reach. That nothing does while it is lent `&mut`, and that nothing writes it while it is lent
+   reach. That nothing does while it is lent `@`, and that nothing writes it while it is lent
    shared, which may then overlap another shared lend only at a `Copy` type, as in safe code, is
    the obligation of the unsafe lend (`lib/std/CONTRACTS.md`, section 2.0d), which nothing checks;
    the backend relies on it as it relies on the escape rule for a local place, and a program that
@@ -458,7 +458,7 @@ through a function value or a `foreach` mapper's by-value entry. Qualifiers on p
 part of a C function's type, so a function pointer's type needs none. `restrict` is not written in
 one case:
 
-- **A tail call to itself that moves a place parameter** (`f(&mut b, &mut a)` from `f(&mut a, &mut b)`): the jump
+- **A tail call to itself that moves a place parameter** (`f(@b, @a)` from `f(@a, @b)`): the jump
   to the entry block reuses the parameters, so one C pointer would reach two places within one
   execution of the function.
 
@@ -498,7 +498,7 @@ plan (`Plan::residences`) allows a residence only where that holds:
    value may overlap (whether or not that lend happens) ends there.
 2. **Who writes a place.** Under the escape rule a local place's C object has no address but the
    ones its lends pass, so only a store or a lend of an overlapping path, in this function, writes
-   it. So is memory under a place parameter: a caller lent it by path, or from a raw target (`&mut *p`),
+   it. So is memory under a place parameter: a caller lent it by path, or from a raw target (`@*p`),
    whose lend promises that nothing else reaches it while it is lent (see "Why `restrict` is sound
    where it is written"). A store of the value into the very place it lies in, as the last read,
    writes nothing.
@@ -572,7 +572,7 @@ an out-result is written through a pointer by the callee instead of returned:
 3. **No write under a later read.** An edge, or a construction making the argument, writes its homed
    components one after another, in the order of the parameters and their components, so a component
    is not homed when it lies at a path overlapping the path of one homed before it in that order: the
-   earlier write would change it (`(b, a)` stored back into `(&mut s.0, &mut s.1)` from `(&mut s.0, &mut s.1)` homes
+   earlier write would change it (`(b, a)` stored back into `(@s.0, @s.1)` from `(@s.0, @s.1)` homes
    one of the two). A component lying at a path that overlaps its own P without being P is not homed
    either (C forbids the overlapping assignment); one lying at P itself is not written. At an edge the
    homed components are written after every other assignment, so the moves read what they read
@@ -627,7 +627,7 @@ function is its own function pointer. A function that takes and returns only zer
 
 Erasing them never changes what a program reads or writes: a zero-size value has no bytes to read or
 write, and memory never holds one on its own. A raw load or store (`ptr_load`, `ptr_store`, volatile
-or not), an `alloca`, or a lend of a raw pointer's target (`f(unsafe &mut *p)`, which reads and writes
+or not), an `alloca`, or a lend of a raw pointer's target (`f(unsafe @*p)`, which reads and writes
 it) is formed only at a type with `Sized`: at a type without parameters, one that is not zero-size,
 so `unsafe *p` at `()`, a `Brand['k]` or a capability is rejected, `Copy` or not
 (`raw_access_at_zero_size`, and at the source `a raw read, write or alloca at a zero-size type`); at
@@ -887,11 +887,11 @@ Resolution reports every error it finds before it stops: `Resolver::report` keep
 its file and position, and `Resolver::stop`, after the last name is resolved, prints the first 20
 in source order (by module, then position), each on its own line, then `and N more errors`. An
 error reported twice is printed once. Every other phase stops at the first error:
-`support::base::fail(&mut cx, message)` prints the message and exits
+`support::base::fail(@cx, message)` prints the message and exits
 with status 1, leaving the open arenas to the operating system; `fail_static(literal)` needs no context. A message is exactly what the reference compiler prints for the same error: `KursError`'s
 `str()`, which is `line:col: message` when it carries a position and the message alone otherwise,
 and the file prefix the front end adds (`resolve.located`). Tests compare messages.
-`types::ops::kurs_error(&mut cx, message, pos)` stops with `KursError(message, pos)`'s text; a `Pos` with line 0
+`types::ops::kurs_error(@cx, message, pos)` stops with `KursError(message, pos)`'s text; a `Pos` with line 0
 stands for no position.
 
 ## Fresh names
@@ -907,15 +907,15 @@ function (a type from another declaration may be) to the first free `b#0`, `b#1`
 shadows a brand in scope.
 
 Where the reference wraps a phase in `with resolver.located(module, pos):`, call
-`r.locate(&mut cx, module, pos)` before it and `r.unlocate(&mut cx)` after, and report errors inside it with
-`r.fail(&mut cx, message, pos)` (a `pos` on line 0 is none): it adds the file, and the item's position when
+`r.locate(@cx, module, pos)` before it and `r.unlocate(@cx)` after, and report errors inside it with
+`r.fail(@cx, message, pos)` (a `pos` on line 0 is none): it adds the file, and the item's position when
 the error has none of its own. Lookups that the reference may catch (`ResolveError`) return a
 `Result[Target, Problem]` instead of stopping (`Resolver.lookup`); `Resolver.need` stops. Where
 the reference reports an error and goes on (`with resolver.reporting(...)`, `resolver.report`),
-resolution calls `r.report(&mut cx, message, pos)`, located the same way, and goes on; `Names::run`
-ends with `r.stop(&mut cx)`. Signatures do the same where the reference reports a `SigError`
+resolution calls `r.report(@cx, message, pos)`, located the same way, and goes on; `Names::run`
+ends with `r.stop(@cx)`. Signatures do the same where the reference reports a `SigError`
 (`with self.reporting(...)`): each step returns a `Result` whose error is a `SigError`,
-`Signatures::reported` reports it, and `r.stop(&mut cx)` ends each group of steps. The checks of
+`Signatures::reported` reports it, and `r.stop(@cx)` ends each group of steps. The checks of
 whole programs that the front end also runs (`check_type_expansion`, `check_instance_termination`,
 `check_coherence`) take the files of the declarations they check, and no files when they check
 KURS.
@@ -1078,7 +1078,7 @@ These are the places where Kursal differs from what one might expect.
   needs a type from context. A float literal has a point (`2.5`), an exponent (`1e-7`, `1.5E+300`)
   or a float suffix (`7f64`); a point needs digits on both sides.
 - **`unsafe`** marks one operation: `unsafe f(x)` calls an unsafe or extern function, `unsafe *p`
-  reads through a pointer, `unsafe (x as *T)` casts, `f(unsafe &mut *p)` lends a pointer's target.
+  reads through a pointer, `unsafe (x as *T)` casts, `f(unsafe @*p)` lends a pointer's target.
   `unsafe (unsafe malloc(n) as *T)` is two operations. A safe function may contain unsafe operations,
   and an `unsafe fn`'s body is no unsafe context: each unsafe operation in it is marked too, and
   `unsafe fn` says only that its callers take on an obligation. A store through a raw pointer is the
@@ -1133,35 +1133,36 @@ These are the places where Kursal differs from what one might expect.
   `exit` and a loop that never ends. This is a claim about how a program that ends normally ends,
   not that it ends. It holds per thread, and on the five conditions `lib/std/CONTRACTS.md` lists in
   section 0.4.
-- **Places.** A value is lent by place, shared or exclusively. `fn f(&mut cx: Domain!['k])` is called
-  `f(&mut cx)`, and the callee's changes to `cx` are the caller's; `fn g(&x: T)` is called `g(&x)`, and
-  the callee only reads `x`: it neither assigns it, moves out of it, lends it `&mut` nor opens it. The
-  mode at the call is the parameter's: `&` for an `&` parameter, `&mut` for an `&mut` one. Fields of a lent struct can be lent in one call
-  (`&mut cx.arena.alloc(&mut cx.tag, value)`), and a call may lend `cx` again in its arguments
-  (`f(&mut cx, g(&mut cx, x))`). A function may move a place parameter out if it puts a value back before it
+- **Places.** A value is lent by place, shared or exclusively. `fn f(@cx: Domain!['k])` is called
+  `f(@cx)`, and the callee's changes to `cx` are the caller's; `fn g(&x: T)` is called `g(&x)`, and
+  the callee only reads `x`: it neither assigns it, moves out of it, lends it `@` nor opens it. The
+  mode at the call is the parameter's: `&` for an `&` parameter, `@` for an `@` one. Fields of a lent struct can be lent in one call
+  (`cx.arena.@alloc(@cx.tag, value)`), and a call may lend `cx` again in its arguments
+  (`f(@cx, g(@cx, x))`). A function may move a place parameter out if it puts a value back before it
   returns: `let { tag, arena } = cx; ...; cx = Domain!.{ tag, arena };`. A
   `match`, `&&` or `if` may lend it in every branch.
-- **What `&` lends.** `&` and `&mut` bind tighter than a method call and lend a place path: `&x`, `&x.f`,
-  `&(p.0).1`, a parenthesized place being still a place. In a postfix chain they lend the receiver of
-  its innermost method call, `&x.m()` and `&x.f.m().n()` lending `x` and `x.f` to `m`, or a raw pointer's
-  target, `unsafe &*p`. A call argument to an `&` parameter may instead be a temporary that holds a
+- **What `&` lends.** `&` and `@` bind tighter than a method call and lend a place path: `&x`, `&x.f`,
+  `&(p.0).1`, a parenthesized place being still a place, or a raw pointer's target, `unsafe &*p`. A
+  method call lends its receiver with the mark on the dot, `x.&m()` and `x.f.@m().n()` lending `x` and
+  `x.f` to `m`; a mark in front of a method call is an error that points to the dot (`a receiver is lent
+  on the dot`), as is the old `&mut` (`an exclusive lend is written `@``). A call argument to an `&` parameter may instead be a temporary that holds a
   value: a literal, `&"text"` or `&7u32`, or a whole parenthesized group, `&(f(x))` or `&(a + 1u32)`; so
-  `&(x.m())` lends `m`'s result where `&x.m()` lends `x`, and `&(&x.m())` lends the result of a call that
+  `&(x.m())` lends `m`'s result where `x.&m()` lends `x`, and `&(x.&m())` lends the result of a call that
   lends `x`. A temporary is lent shared only and holds a `Copy` value (`a temporary lent shared must be
   Copy; ...`); a linear value is bound first and its place lent. A group followed by a method call,
-  `&(e).m()`, lends neither and is an error. A local's type may mention a generic brand or `'static`,
+  `(e).&m()`, lends neither and is an error. A local's type may mention a generic brand or `'static`,
   which is in scope everywhere, so a `Str['static]` literal can be lent.
-- **Only a `let mut` is lent `&mut` or assigned.** The root of a place that is lent `&mut` (`&mut x`,
-  `&mut x.f`, `&mut x.m()`, `f(&mut x)`, `match &mut x`, `for v in &mut it`)
-  or assigned is a `let mut`, an `&mut` place parameter (`&mut x: T`, `&mut self`), or a binder of a case
-  of a match lent `&mut`. A `let` never changes after it is bound (`a is not mutable; a place lent &mut
+- **Only a `let mut` is lent `@` or assigned.** The root of a place that is lent `@` (`@x`,
+  `@x.f`, `x.@m()`, `f(@x)`, `match @x`, `for v in @it`)
+  or assigned is a `let mut`, an `@` place parameter (`@x: T`, `@self`), or a binder of a case
+  of a match lent `@`. A `let` never changes after it is bound (`a is not mutable; a place lent @
   must be a `let mut``), nor does a parameter taken by value or `&`, `self` included, nor the binder of a
   case of a match on a value or lent `&`: such a value is changed after `let mut x = x;` (`let mut self =
   self;`). Any binding may be lent `&` (`&x`, `match &x`, `{&x}` in an f-string, the context of
   `f"...".write(&x, out)`). A `match &x` lends `x` shared while its arms run, as a function only reads
   a place parameter lent `&`: an arm moves no linear value out of `x` or its payload, binders included,
-  and neither assigns `x` nor lends it `&mut` (`'x' is lent shared (&) by the match at 4:5 and cannot
-  be moved out of`); `match x` takes the value, and `match &mut x` changes it in place. Two `&` lends of one
+  and neither assigns `x` nor lends it `@` (`'x' is lent shared (&) by the match at 4:5 and cannot
+  be moved out of`); `match x` takes the value, and `match @x` changes it in place. Two `&` lends of one
   call may overlap only where they are `Copy`. A closure argument reads what it captures by value when
   it is made, all of it passed by value and the `Copy` captures its body only reads lent, so a call that
   also lends one of those places is rejected, as a plain read beside a lend is (`c is captured by value,
@@ -1330,32 +1331,32 @@ These are the places where Kursal differs from what one might expect.
   in, which makes the closure linear: it is then called once or handed on, as `std::thread::spawn`
   takes one that owns a `Buffer!` (`examples/thread_sum`). A by-value parameter that is called many
   times or may go uncalled requires `Copy[Env]`, so what such a closure captures is `Copy`, and one that
-  touches storage takes the context as a place parameter instead: `closure[Env](&mut _: Domain!['k],
-  Type['k]) -> Type['k]`, written `|&mut cx, child: Type['k]| zonk(&mut cx, child)` and called
-  `transform(&mut cx, ty)`. Plain function values
+  touches storage takes the context as a place parameter instead: `closure[Env](@_: Domain!['k],
+  Type['k]) -> Type['k]`, written `|@cx, child: Type['k]| zonk(@cx, child)` and called
+  `transform(@cx, ty)`. Plain function values
   have types `fn(u32) -> u32`, and a closure parameter does not take one: a comparator is passed
-  as a closure that calls it, `items.sort_by(&mut cx, &|&cx, a, b| by_name(&cx, a, b))`, lent to the sort; a comparator or predicate only reads, so it is lent the context shared (`&_: C`).
-- **Lent closures.** A closure written `&mut |i| { total = total + i; }` or `&|i| i * k` is lent to
-  the call, to a parameter `&mut f: closure(u32) -> ()` or `&f: closure(u32) -> u32`, which calls it
+  as a closure that calls it, `items.sort_by(@cx, &|&cx, a, b| by_name(&cx, a, b))`, lent to the sort; a comparator or predicate only reads, so it is lent the context shared (`&_: C`).
+- **Lent closures.** A closure written `@|i| { total = total + i; }` or `&|i| i * k` is lent to
+  the call, to a parameter `@f: closure(u32) -> ()` or `&f: closure(u32) -> u32`, which calls it
   `f(i)` any number of times and needs no `Copy[Env]`. The closure lends what it captures to the call
-  and gets it back after it: lent `&mut`, its body may assign and lend `&mut` what it captures, each
-  such capture a `let mut` or an `&mut` place parameter, and a linear capture is lent `&mut` even when
+  and gets it back after it: lent `@`, its body may assign and lend `@` what it captures, each
+  such capture a `let mut` or an `@` place parameter, and a linear capture is lent `@` even when
   only read; lent `&`, it only reads them. A `Copy` capture its body only reads goes in as a copy. A
-  lent closure parameter is only called, or lent on to a call (`each(n, &mut f)`) or captured by a
+  lent closure parameter is only called, or lent on to a call (`each(n, @f)`) or captured by a
   closure lent to one; it is not read, assigned or taken apart, and a function value takes none. One
   call takes it once: called, lent on or captured, not two of these (`f is lent to the same call twice,
   directly or by a closure that captures it; lend it once`), since what its places would overlap
   depends on how many its callers give it. A lent closure lives only for its call, so it may mention
-  a brand its block opened: `a.update(&mut cx, &mut |&mut x| ...)` right after `let mut exists 'k. cx
+  a brand its block opened: `a.update(@cx, @|@x| ...)` right after `let mut exists 'k. cx
   = ...`. Its code takes each brand open where it is written as a brand parameter. A by-value closure
   or a `foreach` body can't (`a closure or foreach body cannot mention the block-local brand 'k`),
   since it may run later or on another thread, and neither can one inside a lent closure, though
   that lent closure's code has the brand as a parameter. In KURS a lent closure is plain arguments: its `Copy` captures the body only
   reads, one tuple value; each place it captures, lent as the closure is (a lent closure it captures
-  brings its own parts); and its code, a value (`fn((u32,), &mut u32, u32) -> ()`), passed as a
+  brings its own parts); and its code, a value (`fn((u32,), @u32, u32) -> ()`), passed as a
   by-value closure's is, so a C compiler follows it through calls it does not inline. A function that
   takes lent closures is lowered only as specializations, one for each number of places each of its
-  lent closures lends shared and `&mut` (`each#s0m1`), generic over the captures' types; a call of
+  lent closures lends shared and `@` (`each#s0m1`), generic over the captures' types; a call of
   `f` calls its code with those arguments. A trait method may take lent closures too: the key comes from
   the call, never from the instance, so the trait gets a method per key the program calls it with
   (`update#s0m1`), and every instance of the trait gets it, lowered from its method's body; a call
@@ -1365,4 +1366,4 @@ These are the places where Kursal differs from what one might expect.
   `lib.kur` lists them. `use package::syntax::ast as S;` then `S::Expr`. A directory is a module whose
   `lib.kur` lists its children, as `compiler/lib.kur` lists the phases.
 - **Statics.** There are no global variables. State lives in values passed in, usually a struct of
-  handles, and in the context `&mut cx` beside them.
+  handles, and in the context `@cx` beside them.

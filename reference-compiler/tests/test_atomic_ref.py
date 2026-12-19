@@ -35,7 +35,7 @@ def with_counter(*statements: str) -> str:
     body = "\n    ".join(statements)
     return PRELUDE + f'''fn main() -> i32 {{
     let mut exists 'k. cx = Domain!::new(Seed::new(1u64, 2u64));
-    let n = AtomicRef::new(&mut cx, 7u32);
+    let n = AtomicRef::new(@cx, 7u32);
     {body}
     Dispose::dispose(cx);
     0i32
@@ -71,8 +71,8 @@ class AtomicRefTests(unittest.TestCase):
     def test_results_and_updates(self):
         self.assertEqual(run_with_std(PRELUDE + '''fn main() -> i32 {
             let mut exists 'k. cx = Domain!::new(Seed::new(1u64, 2u64));
-            let n = AtomicRef::new(&mut cx, 5u32);
-            let flag = AtomicRef::new(&mut cx, false);
+            let n = AtomicRef::new(@cx, 5u32);
+            let flag = AtomicRef::new(@cx, false);
             n.store(&cx, 7u32, RELEASE);
             let old = n.fetch_add(&cx, 3u32, ACQ_REL);
             let (seen, swapped) = n.compare_exchange(&cx, 10u32, 20u32, SEQ_CST, ACQUIRE);
@@ -88,9 +88,9 @@ class AtomicRefTests(unittest.TestCase):
 
     def test_the_value_is_an_integer_bool_or_raw_pointer(self):
         with self.assertRaisesRegex(InferError, r'no instance of Atomic\[P\]: an integer, bool or raw pointer is needed'):
-            check_with_std(with_counter('let p = AtomicRef::new(&mut cx, P.{ a: 1u32 });').replace('fn main()', 'struct P { a: u32 }\nfn main()'))
+            check_with_std(with_counter('let p = AtomicRef::new(@cx, P.{ a: 1u32 });').replace('fn main()', 'struct P { a: u32 }\nfn main()'))
         with self.assertRaisesRegex(InferError, r'no instance of AtomicInteger\[bool\]: an integer is needed'):
-            check_with_std(with_counter('let f = AtomicRef::new(&mut cx, false);', 'let v = f.fetch_add(&cx, true, RELAXED);'))
+            check_with_std(with_counter('let f = AtomicRef::new(@cx, false);', 'let v = f.fetch_add(&cx, true, RELAXED);'))
 
     def test_every_access_needs_a_token_of_the_domain(self):
         with self.assertRaisesRegex(InferError, "brand mismatch: 'static and 'k"):

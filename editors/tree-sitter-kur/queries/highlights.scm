@@ -54,6 +54,8 @@
   function: (path_expression (path_segment name: (identifier) @function.call) .))
 (call_expression
   function: (field_expression field: (identifier) @function.method.call))
+(call_expression
+  method: (identifier) @function.method.call)
 
 ; Variants and constructors: `Option::Some`, `Pair.(a, b)`.
 (variant_case variant: (path_expression (path_segment name: (identifier) @constant) .))
@@ -190,7 +192,7 @@
 (use_tree alias: (identifier) @type.linear . linear: "!" @type.linear)
 
 ; ----------------------------------------------------------------- places --
-; The `&` or `&mut` of a place parameter or slot and of a lend reads as one unit with its name.
+; The `&` or `@` of a place parameter or slot and of a lend reads as one unit with its name.
 
 (lend) @attribute
 (parameter place: (lend) name: (_) @attribute)

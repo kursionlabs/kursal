@@ -59,8 +59,8 @@ impl Form['k] {
 
     // The parts from `start` on, as a list form at the same position, so a reader may index them as it
     // indexes the form.
-    fn rest(self, &mut cx: Domain!['k], start: usize) -> Form['k] {
-        Form.{ kind: FormKind::List, text: self.text, items: self.items.skip(&mut cx, start), pos: self.pos }
+    fn rest(self, @cx: Domain!['k], start: usize) -> Form['k] {
+        Form.{ kind: FormKind::List, text: self.text, items: self.items.skip(@cx, start), pos: self.pos }
     }
 }
 
@@ -81,11 +81,11 @@ const MAX_DEPTH: usize = 256usize;
 
 // Every top-level form of `source`, as one list.
 forall 'k.
-fn read(&mut cx: Domain!['k], source: Str['k]) -> Form['k] {
-    let top = Form.{ kind: FormKind::List, text: Str::from_static(&cx, ""), items: ArenaVec::new(&mut cx), pos: Pos.{ line: 0u32, col: 0u32 } };
+fn read(@cx: Domain!['k], source: Str['k]) -> Form['k] {
+    let top = Form.{ kind: FormKind::List, text: Str::from_static(&cx, ""), items: ArenaVec::new(@cx), pos: Pos.{ line: 0u32, col: 0u32 } };
     // The lists open at this point, outermost first: the reader's own, freed when it is done.
     let mut stack = OwnedVec!::new[Form['k]]();
-    &mut stack.push(top);
+    stack.@push(top);
     let mut i = 0usize;
     let n = source.len();
     let mut line = 1u32;
@@ -104,20 +104,20 @@ fn read(&mut cx: Domain!['k], source: Str['k]) -> Form['k] {
                 i = i + 1usize;
             }
         } else if c == b'(' {
-            let open = &mut stack.len();
+            let open = stack.@len();
             if open > MAX_DEPTH {
                 fail_at("lists nest deeper than 256", pos);
             }
-            let form = Form.{ kind: FormKind::List, text: Str::from_static(&cx, ""), items: ArenaVec::new(&mut cx), pos };
-            innermost(&mut stack).items.push(&mut cx, form);
-            &mut stack.push(form);
+            let form = Form.{ kind: FormKind::List, text: Str::from_static(&cx, ""), items: ArenaVec::new(@cx), pos };
+            innermost(@stack).items.push(@cx, form);
+            stack.@push(form);
             i = i + 1usize;
         } else if c == b')' {
-            let open = &mut stack.len();
+            let open = stack.@len();
             if open == 1usize {
                 fail_at("unbalanced ')'", pos);
             }
-            let closed = match &mut stack.pop() {
+            let closed = match stack.@pop() {
                 Some(form) => form,
                 None => top,
             };
@@ -169,20 +169,20 @@ fn read(&mut cx: Domain!['k], source: Str['k]) -> Form['k] {
             if j >= n {
                 fail_at("unterminated string literal", pos);
             }
-            innermost(&mut stack).items.push(&mut cx, Form.{ kind: FormKind::Str, text: chars.save(&mut cx), items: ArenaVec::new(&mut cx), pos });
+            innermost(@stack).items.push(@cx, Form.{ kind: FormKind::Str, text: chars.save(@cx), items: ArenaVec::new(@cx), pos });
             i = j + 1usize;
         } else {
             let mut j = i;
             while j < n && !is_delimiter(source.byte_or_zero(&cx, j)) {
                 j = j + 1usize;
             }
-            innermost(&mut stack).items.push(&mut cx, Form.{ kind: FormKind::Atom, text: source.slice(i, j), items: ArenaVec::new(&mut cx), pos });
+            innermost(@stack).items.push(@cx, Form.{ kind: FormKind::Atom, text: source.slice(i, j), items: ArenaVec::new(@cx), pos });
             i = j;
         }
     }
-    let open = &mut stack.len();
+    let open = stack.@len();
     if open != 1usize {
-        fail_at("unclosed '('", innermost(&mut stack).pos);
+        fail_at("unclosed '('", innermost(@stack).pos);
     }
     stack.dispose();
     top
@@ -190,9 +190,9 @@ fn read(&mut cx: Domain!['k], source: Str['k]) -> Form['k] {
 
 // The innermost open list.
 forall 'k.
-fn innermost(&mut stack: OwnedVec![Form['k]]) -> Form['k] {
-    let last = &mut stack.len() - 1usize;
-    match &mut stack.get(last) {
+fn innermost(@stack: OwnedVec![Form['k]]) -> Form['k] {
+    let last = stack.@len() - 1usize;
+    match stack.@get(last) {
         Some(form) => form,
         None => fail_static("internal error: no list is open"),
     }

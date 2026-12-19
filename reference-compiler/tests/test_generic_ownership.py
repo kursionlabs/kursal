@@ -39,8 +39,8 @@ class GenericOwnershipTests(unittest.TestCase):
             fn main() -> i32 { discard(9u32); identity(7i32) }''', 7)
 
     def test_lent_abstract_value_may_remain_full(self):
-        self.run_source('''forall T. fn observe(&mut x: T) -> () { () }
-            fn main() -> i32 { let mut x = 7i32; observe(&mut x); x }''', 7)
+        self.run_source('''forall T. fn observe(@x: T) -> () { () }
+            fn main() -> i32 { let mut x = 7i32; observe(@x); x }''', 7)
 
     def test_core_reports_unconsumed_generic_local(self):
         ty = C.Named('T')

@@ -25,13 +25,13 @@ class EnumVariantTests(unittest.TestCase):
 
     def test_abstract_type_parameter_is_not_known_to_be_an_enum(self):
         with self.assertRaisesRegex(InferError, 'enum'):
-            self.run_source('forall T. fn bad(x: T) -> () { let mut x = x; let result = core::mem::enum_variant(&mut x); () } '
+            self.run_source('forall T. fn bad(x: T) -> () { let mut x = x; let result = core::mem::enum_variant(@x); () } '
                             'fn main() -> i32 { 0i32 }', 0)
 
     def test_lent_operand_must_be_a_place(self):
         with self.assertRaisesRegex(InferError, 'place'):
             self.run_source('exposed enum E { A } fn main() -> i32 { '
-                            'let tag = core::mem::enum_variant(&mut E::A); 0i32 }', 0)
+                            'let tag = core::mem::enum_variant(@E::A); 0i32 }', 0)
 
     def test_owned_copy_enum_returns_value_and_tag(self):
         self.run_source('''exposed enum E { A, B(u32) }
@@ -60,7 +60,7 @@ class EnumVariantTests(unittest.TestCase):
                 'lib.kur': '''use package::hidden::{make, consume};
                     fn main() -> i32 {
                         let mut value = make();
-                        let tag = core::mem::enum_variant(&mut value);
+                        let tag = core::mem::enum_variant(@value);
                         consume(value);
                         (tag + 6u32) as i32
                     }''',
@@ -74,8 +74,8 @@ class EnumVariantTests(unittest.TestCase):
         self.run_source('''exposed enum E! { A, B(u32) }
             fn main() -> i32 {
                 let mut value = E!::B.(5u32);
-                let a = core::mem::enum_variant(&mut value);
-                let b = core::mem::enum_variant(&mut value);
+                let a = core::mem::enum_variant(@value);
+                let b = core::mem::enum_variant(@value);
                 match value { E!::A => 0i32, E!::B(n) => (n + a + b) as i32 }
             }''', 7)
 
@@ -85,7 +85,7 @@ class EnumVariantTests(unittest.TestCase):
                 fn main() -> i32 {
                     let mut value = E!::A;
                     let moved = value;
-                    let tag = core::mem::enum_variant(&mut value);
+                    let tag = core::mem::enum_variant(@value);
                     match moved { E!::A => tag as i32 }
                 }''', 0)
 
@@ -103,9 +103,9 @@ class EnumVariantTests(unittest.TestCase):
             exposed enum E! { B(Token!) }
             fn main() -> i32 {
                 let mut value = E!::B.(Token!.{ n: 7u32 });
-                let tag = match &mut value { E!::B(payload) => {
+                let tag = match @value { E!::B(payload) => {
                     let moved = payload;
-                    let tag = core::mem::enum_variant(&mut value);
+                    let tag = core::mem::enum_variant(@value);
                     payload = moved;
                     tag
                 } };

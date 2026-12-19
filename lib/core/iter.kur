@@ -27,7 +27,7 @@
 // `Self` (`filter(range(0, 10), |x| x % 2 == 0)` types `x` as `usize` with no
 // annotation), and `it.next()` dispatches on the iterator.
 //
-// `next` takes the iterator in-out (`&mut it`): `let item = &mut it.next();` advances
+// `next` takes the iterator in-out (`@it`): `let item = it.@next();` advances
 // `it` in place. A linear iterator threads through like any other linear
 // value, and every function here hands it back when done rather than
 // dropping it.
@@ -40,7 +40,7 @@ use core::option::Option;
 forall Self -> Item.
 trait Iterate {
     /// The next item, advancing the iterator; `None` once it has run out.
-    fn next(&mut it: Self) -> Option[Item];
+    fn next(@it: Self) -> Option[Item];
 
     /// Left-folds `f` over every item left, handing back the exhausted
     /// iterator with the result: the items `next` would give, in order.
@@ -64,7 +64,7 @@ fn range(start: usize, end: usize) -> Range {
 
 /// `range`: the next number, and `None` from `end` on, however often it is asked.
 instance Iterate[Range -> usize] {
-    fn next(&mut it: Range) -> Option[usize] {
+    fn next(@it: Range) -> Option[usize] {
         if it.cur < it.end {
             let cur = it.cur;
             it = Range.{ cur: cur + 1usize, end: it.end };
@@ -94,7 +94,7 @@ forall Self, Item, Acc, Env where Iterate[Self -> Item], Copy[Env].
 fn fold_by_next(it: Self, acc: Acc, f: closure[Env](Acc, Item) -> Acc) -> (Self, Acc) {
     let mut it = it;
     let mut acc = acc;
-    for item in &mut it {
+    for item in @it {
         acc = f(acc, item);
     }
     (it, acc)
@@ -131,9 +131,9 @@ fn map(it: I, f: closure[Env](In) -> Out) -> Map[I, In, Out, Env] {
 /// `map`: the next item of the inner iterator, through `f`.
 forall I, In, Out, Env where Iterate[I -> In], Copy[Env].
 instance Iterate[Map[I, In, Out, Env] -> Out] {
-    fn next(&mut m: Map[I, In, Out, Env]) -> Option[Out] {
+    fn next(@m: Map[I, In, Out, Env]) -> Option[Out] {
         let mut { inner, f } = m;
-        let item_opt = &mut inner.next();
+        let item_opt = inner.@next();
         m = Map.{ inner, f };
         match item_opt {
             Some(item) => Option::Some.(f(item)),
@@ -147,7 +147,7 @@ instance Iterate[Map[I, In, Out, Env] -> Out] {
         let { inner, f } = m;
         let mut inner = inner;
         let mut acc = acc;
-        for item in &mut inner {
+        for item in @inner {
             acc = g(acc, f(item));
         }
         (Map.{ inner, f }, acc)
@@ -171,8 +171,8 @@ fn filter(it: I, pred: closure[Env](In) -> bool) -> Filter[I, In, Env] {
 /// A plain function rather than the instance's own body, so that it can
 /// return from the loop with the inner `I` lent, not taken apart.
 forall I, In, Env where Iterate[I -> In], Copy[In], Copy[Env].
-fn filter_skip(&mut it: I, pred: closure[Env](In) -> bool) -> Option[In] {
-    for item in &mut it {
+fn filter_skip(@it: I, pred: closure[Env](In) -> bool) -> Option[In] {
+    for item in @it {
         if pred(item) {
             return Option::Some.(item);
         }
@@ -183,9 +183,9 @@ fn filter_skip(&mut it: I, pred: closure[Env](In) -> bool) -> Option[In] {
 /// `filter`: the next item of the inner iterator that `pred` keeps.
 forall I, In, Env where Iterate[I -> In], Copy[In], Copy[Env].
 instance Iterate[Filter[I, In, Env] -> In] {
-    fn next(&mut flt: Filter[I, In, Env]) -> Option[In] {
+    fn next(@flt: Filter[I, In, Env]) -> Option[In] {
         let mut { inner, pred } = flt;
-        let item_opt = filter_skip(&mut inner, pred);
+        let item_opt = filter_skip(@inner, pred);
         flt = Filter.{ inner, pred };
         item_opt
     }
@@ -197,7 +197,7 @@ instance Iterate[Filter[I, In, Env] -> In] {
         let { inner, pred } = flt;
         let mut inner = inner;
         let mut acc = acc;
-        for item in &mut inner {
+        for item in @inner {
             acc = if pred(item) { f(acc, item) } else { acc };
         }
         (Filter.{ inner, pred }, acc)
@@ -232,7 +232,7 @@ fn zip(a: IA, b: IB) -> Zip[IA, IB] {
 /// `zip`: the next item of each, paired, until either runs out.
 forall IA, IB, ItemA, ItemB where Iterate[IA -> ItemA], Iterate[IB -> ItemB], Copy[ItemA].
 instance Iterate[Zip[IA, IB] -> Pair[ItemA, ItemB]] {
-    fn next(&mut z: Zip[IA, IB]) -> Option[Pair[ItemA, ItemB]] {
+    fn next(@z: Zip[IA, IB]) -> Option[Pair[ItemA, ItemB]] {
         let { a, b, done } = z;
         if done {
             z = Zip.{ a, b, done };
@@ -240,10 +240,10 @@ instance Iterate[Zip[IA, IB] -> Pair[ItemA, ItemB]] {
         }
         let mut a = a;
         let mut b = b;
-        let a_opt = &mut a.next();
+        let a_opt = a.@next();
         let (pair, done) = match a_opt {
             Some(av) => {
-                let b_opt = &mut b.next();
+                let b_opt = b.@next();
                 match b_opt {
                     Some(bv) => (Option::Some.(Pair.{ a: av, b: bv }), false),
                     None => (Option::None, true),
@@ -272,9 +272,9 @@ exposed struct Enumerate {
 /// `enumerate`: the next item with its index.
 forall I, T where Iterate[I -> T].
 instance Iterate[Enumerate[I] -> Pair[usize, T]] {
-    fn next(&mut e: Enumerate[I]) -> Option[Pair[usize, T]] {
+    fn next(@e: Enumerate[I]) -> Option[Pair[usize, T]] {
         let mut { inner, index } = e;
-        let item = &mut inner.next();
+        let item = inner.@next();
         match item {
             Some(v) => {
                 e = Enumerate.{ inner, index: index + 1usize };
@@ -294,7 +294,7 @@ instance Iterate[Enumerate[I] -> Pair[usize, T]] {
         let mut inner = inner;
         let mut index = index;
         let mut acc = acc;
-        for item in &mut inner {
+        for item in @inner {
             acc = f(acc, Pair.{ a: index, b: item });
             index = index + 1usize;
         }
@@ -313,13 +313,13 @@ exposed struct Take {
 /// `take`: the next item while any of the count is left.
 forall I, T where Iterate[I -> T].
 instance Iterate[Take[I] -> T] {
-    fn next(&mut t: Take[I]) -> Option[T] {
+    fn next(@t: Take[I]) -> Option[T] {
         let mut { inner, left } = t;
         if left == 0usize {
             t = Take.{ inner, left };
             return Option::None;
         }
-        let item = &mut inner.next();
+        let item = inner.@next();
         let (item, left) = match item {
             Some(v) => (Option::Some.(v), left - 1usize),
             None => (Option::None, 0usize),
@@ -348,14 +348,14 @@ exposed struct Skip {
 /// `skip`: the items after the first `left`.
 forall I, T where Iterate[I -> T], Copy[T].
 instance Iterate[Skip[I] -> T] {
-    fn next(&mut s: Skip[I]) -> Option[T] {
+    fn next(@s: Skip[I]) -> Option[T] {
         let mut { inner, left, done } = s;
         while left > 0usize && !done {
-            let skipped = &mut inner.next();
+            let skipped = inner.@next();
             done = skipped.is_none();
             left = left - 1usize;
         }
-        let item = if done { Option::None } else { &mut inner.next() };
+        let item = if done { Option::None } else { inner.@next() };
         s = Skip.{ inner, left: 0usize, done: done || item.is_none() };
         item
     }
@@ -379,13 +379,13 @@ exposed struct TakeWhile {
 /// `take_while`: the next item while `pred` holds of it.
 forall I, T, Env where Iterate[I -> T], Copy[T], Copy[Env].
 instance Iterate[TakeWhile[I, T, Env] -> T] {
-    fn next(&mut w: TakeWhile[I, T, Env]) -> Option[T] {
+    fn next(@w: TakeWhile[I, T, Env]) -> Option[T] {
         let mut { inner, pred, done } = w;
         if done {
             w = TakeWhile.{ inner, pred, done };
             return Option::None;
         }
-        let item = &mut inner.next();
+        let item = inner.@next();
         let kept = match item {
             Some(v) => if pred(v) {
                 Option::Some.(v)
@@ -421,14 +421,14 @@ exposed struct Chain {
 /// `chain`: the items of `a`, then those of `b`.
 forall IA, IB, T where Iterate[IA -> T], Iterate[IB -> T].
 instance Iterate[Chain[IA, IB] -> T] {
-    fn next(&mut c: Chain[IA, IB]) -> Option[T] {
+    fn next(@c: Chain[IA, IB]) -> Option[T] {
         let mut { a, b, a_done } = c;
-        let first = if a_done { Option::None } else { &mut a.next() };
+        let first = if a_done { Option::None } else { a.@next() };
         let item = match first {
             Some(v) => Option::Some.(v),
             None => {
                 a_done = true;
-                &mut b.next()
+                b.@next()
             },
         };
         c = Chain.{ a, b, a_done };
@@ -511,7 +511,7 @@ impl I {
     forall Env where Copy[Env].
     fn any(self, pred: closure[Env](T) -> bool) -> (I, bool) {
         let mut it = self;
-        for x in &mut it {
+        for x in @it {
             if pred(x) {
                 return (it, true);
             }
@@ -524,7 +524,7 @@ impl I {
     forall Env where Copy[Env].
     fn all(self, pred: closure[Env](T) -> bool) -> (I, bool) {
         let mut it = self;
-        for x in &mut it {
+        for x in @it {
             if !pred(x) {
                 return (it, false);
             }
@@ -537,7 +537,7 @@ impl I {
     forall Env where Copy[Env].
     fn find(self, pred: closure[Env](T) -> bool) -> (I, Option[T]) {
         let mut it = self;
-        for x in &mut it {
+        for x in @it {
             if pred(x) {
                 return (it, Option::Some.(x));
             }

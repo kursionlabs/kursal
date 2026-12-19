@@ -31,10 +31,10 @@ fn prune(&cx: Domain!['k], ty: Type['k]) -> Type['k] {
 
 // `ty` with every solved metavariable replaced by its solution.
 forall 'k.
-fn zonk(&mut cx: Domain!['k], ty: Type['k]) -> Type['k] {
+fn zonk(@cx: Domain!['k], ty: Type['k]) -> Type['k] {
     let ty = prune(&cx, ty);
     if has_solution(&cx, ty) {
-        zonk_all_children(&mut cx, ty)
+        zonk_all_children(@cx, ty)
     } else {
         ty
     }
@@ -51,8 +51,8 @@ fn has_solution(&cx: Domain!['k], ty: Type['k]) -> bool {
 // Once a solved variable is found, rebuild in one pass. Rechecking each nested subtree
 // for solutions could visit a long branch once per ancestor.
 forall 'k.
-fn zonk_all_children(&mut cx: Domain!['k], ty: Type['k]) -> Type['k] {
-    map_children(&mut cx, prune(&cx, ty), |&mut cx, child: Type['k]| zonk_all_children(&mut cx, child))
+fn zonk_all_children(@cx: Domain!['k], ty: Type['k]) -> Type['k] {
+    map_children(@cx, prune(&cx, ty), |@cx, child: Type['k]| zonk_all_children(@cx, child))
 }
 
 // `ty` mentions no unsolved metavariable.
@@ -67,8 +67,8 @@ fn ground(&cx: Domain!['k], ty: Type['k]) -> bool {
 
 // A fresh metavariable for each type parameter (brand parameters get brand-kind ones).
 forall 'k.
-fn instantiate(&mut cx: Domain!['k], params: ArenaVec[Param['k], 'k]) -> ArenaMap[Str['k], Type['k], 'k] {
-    let out: ArenaMap[Str['k], Type['k], 'k] = ArenaMap::new(&mut cx);
+fn instantiate(@cx: Domain!['k], params: ArenaVec[Param['k], 'k]) -> ArenaMap[Str['k], Type['k], 'k] {
+    let out: ArenaMap[Str['k], Type['k], 'k] = ArenaMap::new(@cx);
     let mut i = 0usize;
     while i < params.len(&cx) {
         let p = params.at(&cx, i);
@@ -76,7 +76,7 @@ fn instantiate(&mut cx: Domain!['k], params: ArenaVec[Param['k], 'k]) -> ArenaMa
             Brand => MetaKind::Brand,
             _ => MetaKind::Type,
         };
-        out.insert(&mut cx, p.name, Type::Meta.(Meta::new(&mut cx, kind)));
+        out.insert(@cx, p.name, Type::Meta.(Meta::new(@cx, kind)));
         i = i + 1usize;
     }
     out
@@ -133,27 +133,27 @@ fn is_type_kind(k: MetaKind) -> bool {
 
 // The unsolved variables reachable through a type, including premises; each once.
 forall 'k.
-fn metas(&mut cx: Domain!['k], ty: Type['k]) -> ArenaVec[Meta['k], 'k] {
-    let out: ArenaVec[Meta['k], 'k] = ArenaVec::new(&mut cx);
-    let mut seen = OwnedMap!::new[usize, bool](seed(&mut cx));
-    metas_into(&mut cx, ty, out, &mut seen);
+fn metas(@cx: Domain!['k], ty: Type['k]) -> ArenaVec[Meta['k], 'k] {
+    let out: ArenaVec[Meta['k], 'k] = ArenaVec::new(@cx);
+    let mut seen = OwnedMap!::new[usize, bool](seed(@cx));
+    metas_into(@cx, ty, out, @seen);
     seen.dispose();
     out
 }
 
 forall 'k.
-fn metas_into(&mut cx: Domain!['k], ty: Type['k], out: ArenaVec[Meta['k], 'k], &mut seen: OwnedMap![usize, bool]) {
+fn metas_into(@cx: Domain!['k], ty: Type['k], out: ArenaVec[Meta['k], 'k], @seen: OwnedMap![usize, bool]) {
     let ty = prune(&cx, ty);
     match ty {
-        Meta(m) => match &mut seen.insert(&cx, m.id(), true) {
-            None => out.push(&mut cx, m),
+        Meta(m) => match seen.@insert(&cx, m.id(), true) {
+            None => out.push(@cx, m),
             Some(old) => (),
         },
         _ => {
-            let parts = T::children(&mut cx, ty);
+            let parts = T::children(@cx, ty);
             let mut i = 0usize;
             while i < parts.len(&cx) {
-                metas_into(&mut cx, parts.at(&cx, i), out, &mut seen);
+                metas_into(@cx, parts.at(&cx, i), out, @seen);
                 i = i + 1usize;
             }
         },
@@ -166,9 +166,9 @@ fn kinds_differ(&cx: Domain!['k], left: ArenaVec[Param['k], 'k], right: ArenaVec
 }
 
 forall 'k.
-fn concat(&mut cx: Domain!['k], xs: ArenaVec[Type['k], 'k], ys: ArenaVec[Type['k], 'k]) -> ArenaVec[Type['k], 'k] {
-    let out = xs.clone(&mut cx);
-    out.append(&mut cx, ys);
+fn concat(@cx: Domain!['k], xs: ArenaVec[Type['k], 'k], ys: ArenaVec[Type['k], 'k]) -> ArenaVec[Type['k], 'k] {
+    let out = xs.clone(@cx);
+    out.append(@cx, ys);
     out
 }
 
@@ -176,23 +176,23 @@ fn concat(&mut cx: Domain!['k], xs: ArenaVec[Type['k], 'k], ys: ArenaVec[Type['k
 // inference variables of its own, which an open unification may solve to name its binders; any other
 // variable lives outside the binders, and a solution naming one fails.
 forall 'k.
-fn quantified(&mut cx: Domain!['k], left: ArenaVec[Param['k], 'k], right: ArenaVec[Param['k], 'k], xs: ArenaVec[Type['k], 'k], ys: ArenaVec[Type['k], 'k], closed: bool, scoped: bool, counter: Fresh['k]) -> bool {
+fn quantified(@cx: Domain!['k], left: ArenaVec[Param['k], 'k], right: ArenaVec[Param['k], 'k], xs: ArenaVec[Type['k], 'k], ys: ArenaVec[Type['k], 'k], closed: bool, scoped: bool, counter: Fresh['k]) -> bool {
     if kinds_differ(&cx, left, right) || xs.len(&cx) != ys.len(&cx) {
         return false;
     }
     if scoped && !closed {
-        let rename: ArenaMap[Str['k], Type['k], 'k] = ArenaMap::new(&mut cx);
+        let rename: ArenaMap[Str['k], Type['k], 'k] = ArenaMap::new(@cx);
         let mut i = 0usize;
         while i < left.len(&cx) && i < right.len(&cx) {
             let p = left.at(&cx, i);
             let q = right.at(&cx, i);
-            rename.insert(&mut cx, q.name, rigid(&mut cx, p.kind, p.name));
+            rename.insert(@cx, q.name, rigid(@cx, p.kind, p.name));
             i = i + 1usize;
         }
         let mut all = true;
         let mut j = 0usize;
         while all && j < xs.len(&cx) {
-            all = unify(&mut cx, zonk(&mut cx, xs.at(&cx, j)), subst(&mut cx, zonk(&mut cx, ys.at(&cx, j)), rename, counter), false, counter);
+            all = unify(@cx, zonk(@cx, xs.at(&cx, j)), subst(@cx, zonk(@cx, ys.at(&cx, j)), rename, counter), false, counter);
             j = j + 1usize;
         }
         return all;
@@ -201,58 +201,58 @@ fn quantified(&mut cx: Domain!['k], left: ArenaVec[Param['k], 'k], right: ArenaV
         let mut all = true;
         let mut j = 0usize;
         while all && j < xs.len(&cx) {
-            all = unify(&mut cx, xs.at(&cx, j), ys.at(&cx, j), closed, counter);
+            all = unify(@cx, xs.at(&cx, j), ys.at(&cx, j), closed, counter);
             j = j + 1usize;
         }
         return all;
     }
-    let both = concat(&mut cx, xs, ys);
-    let variables: ArenaVec[Meta['k], 'k] = ArenaVec::new(&mut cx);
-    let mut seen = OwnedMap!::new[usize, bool](seed(&mut cx));
+    let both = concat(@cx, xs, ys);
+    let variables: ArenaVec[Meta['k], 'k] = ArenaVec::new(@cx);
+    let mut seen = OwnedMap!::new[usize, bool](seed(@cx));
     let mut k = 0usize;
     while k < both.len(&cx) {
-        metas_into(&mut cx, both.at(&cx, k), variables, &mut seen);
+        metas_into(@cx, both.at(&cx, k), variables, @seen);
         k = k + 1usize;
     }
     seen.dispose();
-    let occupied: ArenaSet[Str['k], 'k] = ArenaSet::new(&mut cx);
+    let occupied: ArenaSet[Str['k], 'k] = ArenaSet::new(@cx);
     let mut k2 = 0usize;
     while k2 < both.len(&cx) {
-        occupied.insert_all(&mut cx, free_names(&mut cx, zonk(&mut cx, both.at(&cx, k2))).keys(&mut cx));
+        occupied.insert_all(@cx, free_names(@cx, zonk(@cx, both.at(&cx, k2))).keys(@cx));
         k2 = k2 + 1usize;
     }
-    let labels: ArenaVec[Str['k], 'k] = ArenaVec::new(&mut cx);
+    let labels: ArenaVec[Str['k], 'k] = ArenaVec::new(@cx);
     let mut n = 0usize;
     while n < left.len(&cx) {
-        let mut label = fresh(&mut cx, Str::from_static(&cx, "rigid"), counter);
+        let mut label = fresh(@cx, Str::from_static(&cx, "rigid"), counter);
         while occupied.contains(&cx, label) {
-            label = fresh(&mut cx, Str::from_static(&cx, "rigid"), counter);
+            label = fresh(@cx, Str::from_static(&cx, "rigid"), counter);
         }
-        labels.push(&mut cx, label);
+        labels.push(@cx, label);
         n = n + 1usize;
     }
-    let a: ArenaMap[Str['k], Type['k], 'k] = ArenaMap::new(&mut cx);
-    let b: ArenaMap[Str['k], Type['k], 'k] = ArenaMap::new(&mut cx);
+    let a: ArenaMap[Str['k], Type['k], 'k] = ArenaMap::new(@cx);
+    let b: ArenaMap[Str['k], Type['k], 'k] = ArenaMap::new(@cx);
     let mut r = 0usize;
     while r < left.len(&cx) {
-        let rigid_type = rigid(&mut cx, left.at(&cx, r).kind, labels.at(&cx, r));
-        a.insert(&mut cx, left.at(&cx, r).name, rigid_type);
+        let rigid_type = rigid(@cx, left.at(&cx, r).kind, labels.at(&cx, r));
+        a.insert(@cx, left.at(&cx, r).name, rigid_type);
         if r < right.len(&cx) {
-            b.insert(&mut cx, right.at(&cx, r).name, rigid_type);
+            b.insert(@cx, right.at(&cx, r).name, rigid_type);
         }
         r = r + 1usize;
     }
     let mut all = true;
     let mut j = 0usize;
     while all && j < xs.len(&cx) {
-        all = unify(&mut cx, subst(&mut cx, zonk(&mut cx, xs.at(&cx, j)), a, counter), subst(&mut cx, zonk(&mut cx, ys.at(&cx, j)), b, counter), closed, counter);
+        all = unify(@cx, subst(@cx, zonk(@cx, xs.at(&cx, j)), a, counter), subst(@cx, zonk(@cx, ys.at(&cx, j)), b, counter), closed, counter);
         j = j + 1usize;
     }
-    let label_set = T::with_names(&mut cx, ArenaSet::new(&mut cx), labels);
+    let label_set = T::with_names(@cx, ArenaSet::new(@cx), labels);
     let mut escaped = false;
     let mut v = 0usize;
     while all && !escaped && v < variables.len(&cx) {
-        escaped = T::overlap(&mut cx, free_names(&mut cx, zonk(&mut cx, Type::Meta.(variables.at(&cx, v)))), label_set);
+        escaped = T::overlap(@cx, free_names(@cx, zonk(@cx, Type::Meta.(variables.at(&cx, v)))), label_set);
         v = v + 1usize;
     }
     if all && !escaped {
@@ -261,7 +261,7 @@ fn quantified(&mut cx: Domain!['k], left: ArenaVec[Param['k], 'k], right: ArenaV
     // a failure leaves no solution naming a rigid label
     let mut u = 0usize;
     while u < variables.len(&cx) {
-        variables.at(&cx, u).unsolve(&mut cx);
+        variables.at(&cx, u).unsolve(@cx);
         u = u + 1usize;
     }
     false
@@ -269,41 +269,41 @@ fn quantified(&mut cx: Domain!['k], left: ArenaVec[Param['k], 'k], right: ArenaV
 
 // A rigid stand-in for a quantified parameter: a brand label or a type variable.
 forall 'k.
-fn rigid(&mut cx: Domain!['k], kind: Kind, name: Str['k]) -> Type['k] {
+fn rigid(@cx: Domain!['k], kind: Kind, name: Str['k]) -> Type['k] {
     match kind {
         Brand => Type::Skolem.(name),
-        _ => C::named(name, ArenaVec::new(&mut cx)),
+        _ => C::named(name, ArenaVec::new(@cx)),
     }
 }
 
 forall 'k.
-fn params_named(&mut cx: Domain!['k], names: ArenaVec[Str['k], 'k], kind: Kind) -> ArenaVec[Param['k], 'k] {
-    let out: ArenaVec[Param['k], 'k] = ArenaVec::new(&mut cx);
+fn params_named(@cx: Domain!['k], names: ArenaVec[Str['k], 'k], kind: Kind) -> ArenaVec[Param['k], 'k] {
+    let out: ArenaVec[Param['k], 'k] = ArenaVec::new(@cx);
     let mut i = 0usize;
     while i < names.len(&cx) {
-        out.push(&mut cx, Param.{ name: names.at(&cx, i), kind });
+        out.push(@cx, Param.{ name: names.at(&cx, i), kind });
         i = i + 1usize;
     }
     out
 }
 
 forall 'k.
-fn unify_all(&mut cx: Domain!['k], xs: ArenaVec[Type['k], 'k], ys: ArenaVec[Type['k], 'k], closed: bool, counter: Fresh['k]) -> bool {
+fn unify_all(@cx: Domain!['k], xs: ArenaVec[Type['k], 'k], ys: ArenaVec[Type['k], 'k], closed: bool, counter: Fresh['k]) -> bool {
     let mut ok = xs.len(&cx) == ys.len(&cx);
     let mut i = 0usize;
     while ok && i < xs.len(&cx) {
-        ok = unify(&mut cx, xs.at(&cx, i), ys.at(&cx, i), closed, counter);
+        ok = unify(@cx, xs.at(&cx, i), ys.at(&cx, i), closed, counter);
         i = i + 1usize;
     }
     ok
 }
 
 forall 'k.
-fn unify_members(&mut cx: Domain!['k], xs: ArenaVec[Member['k], 'k], ys: ArenaVec[Member['k], 'k], closed: bool, counter: Fresh['k]) -> bool {
+fn unify_members(@cx: Domain!['k], xs: ArenaVec[Member['k], 'k], ys: ArenaVec[Member['k], 'k], closed: bool, counter: Fresh['k]) -> bool {
     let mut ok = xs.len(&cx) == ys.len(&cx);
     let mut i = 0usize;
     while ok && i < xs.len(&cx) {
-        ok = xs.at(&cx, i).name.eq(&cx, ys.at(&cx, i).name) && unify(&mut cx, xs.at(&cx, i).ty, ys.at(&cx, i).ty, closed, counter);
+        ok = xs.at(&cx, i).name.eq(&cx, ys.at(&cx, i).name) && unify(@cx, xs.at(&cx, i).ty, ys.at(&cx, i).ty, closed, counter);
         i = i + 1usize;
     }
     ok
@@ -313,7 +313,7 @@ fn unify_members(&mut cx: Domain!['k], xs: ArenaVec[Member['k], 'k], ys: ArenaVe
 //
 // Two identical metavariables unify at once; any other pair is compared by structure.
 forall 'k.
-fn unify(&mut cx: Domain!['k], a: Type['k], b: Type['k], closed: bool, counter: Fresh['k]) -> bool {
+fn unify(@cx: Domain!['k], a: Type['k], b: Type['k], closed: bool, counter: Fresh['k]) -> bool {
     let a = prune(&cx, a);
     let b = prune(&cx, b);
     let unit = match a {
@@ -321,11 +321,11 @@ fn unify(&mut cx: Domain!['k], a: Type['k], b: Type['k], closed: bool, counter: 
             if is_meta(b, x) {
                 return true;
             }
-            return solve(&mut cx, x, b);
+            return solve(@cx, x, b);
         },
         _ => match b {
             Meta(y) => {
-                return solve(&mut cx, y, a);
+                return solve(@cx, y, a);
             },
             _ => (),
         },
@@ -335,27 +335,27 @@ fn unify(&mut cx: Domain!['k], a: Type['k], b: Type['k], closed: bool, counter: 
     }
     match a {
         Named(n, xs) => match b {
-            Named(m, ys) => n.eq(&cx, m) && unify_all(&mut cx, xs, ys, closed, counter),
+            Named(m, ys) => n.eq(&cx, m) && unify_all(@cx, xs, ys, closed, counter),
             _ => false,
         },
         Prim(_n) => C::same(&cx, a, b),
         Skolem(_n) => C::same(&cx, a, b),
         Never => C::same(&cx, a, b),
         Struct(fa) => match b {
-            Struct(fb) => unify_members(&mut cx, fa, fb, closed, counter),
+            Struct(fb) => unify_members(@cx, fa, fb, closed, counter),
             _ => false,
         },
         Enum(fa) => match b {
-            Enum(fb) => unify_members(&mut cx, fa, fb, closed, counter),
+            Enum(fb) => unify_members(@cx, fa, fb, closed, counter),
             _ => false,
         },
         Exists(xs, p) => match b {
-            Exists(ys, q) => quantified(&mut cx, params_named(&mut cx, xs, Kind::Brand), params_named(&mut cx, ys, Kind::Brand), ArenaVec::one(&mut cx, p.copy(&cx)), ArenaVec::one(&mut cx, q.copy(&cx)), closed, false, counter),
+            Exists(ys, q) => quantified(@cx, params_named(@cx, xs, Kind::Brand), params_named(@cx, ys, Kind::Brand), ArenaVec::one(@cx, p.copy(&cx)), ArenaVec::one(@cx, q.copy(&cx)), closed, false, counter),
             _ => false,
         },
         Foreach(x) => match b {
-            Foreach(y) => x.indirect == y.indirect && unify(&mut cx, x.source.copy(&cx), y.source.copy(&cx), closed, counter)
-                && quantified(&mut cx, params_named(&mut cx, ArenaVec::one(&mut cx, x.binder), Kind::Any), params_named(&mut cx, ArenaVec::one(&mut cx, y.binder), Kind::Any), ArenaVec::one(&mut cx, x.body.copy(&cx)), ArenaVec::one(&mut cx, y.body.copy(&cx)), closed, true, counter),
+            Foreach(y) => x.indirect == y.indirect && unify(@cx, x.source.copy(&cx), y.source.copy(&cx), closed, counter)
+                && quantified(@cx, params_named(@cx, ArenaVec::one(@cx, x.binder), Kind::Any), params_named(@cx, ArenaVec::one(@cx, y.binder), Kind::Any), ArenaVec::one(@cx, x.body.copy(&cx)), ArenaVec::one(@cx, y.body.copy(&cx)), closed, true, counter),
             _ => false,
         },
         Fn(x) => match b {
@@ -363,15 +363,15 @@ fn unify(&mut cx: Domain!['k], a: Type['k], b: Type['k], closed: bool, counter: 
                 if x.params.len(&cx) != y.params.len(&cx) || !x.places.eq(&cx, y.places) || !x.shared.eq(&cx, y.shared) || x.is_unsafe != y.is_unsafe {
                     return false;
                 }
-                unify_all(&mut cx, T::children(&mut cx, a), T::children(&mut cx, b), closed, counter)
+                unify_all(@cx, T::children(@cx, a), T::children(@cx, b), closed, counter)
             },
             _ => false,
         },
         Array(_x, n) => match b {
-            Array(_y, m) => n == m && unify_all(&mut cx, T::children(&mut cx, a), T::children(&mut cx, b), closed, counter),
+            Array(_y, m) => n == m && unify_all(@cx, T::children(@cx, a), T::children(@cx, b), closed, counter),
             _ => false,
         },
-        _ => unify_all(&mut cx, T::children(&mut cx, a), T::children(&mut cx, b), closed, counter),
+        _ => unify_all(@cx, T::children(@cx, a), T::children(@cx, b), closed, counter),
     }
 }
 
@@ -379,7 +379,7 @@ fn unify(&mut cx: Domain!['k], a: Type['k], b: Type['k], closed: bool, counter: 
 // Solves the variable `a` with `b`, which is not `a` itself. Of two variables, the less specific
 // is bound to the more specific one.
 forall 'k.
-fn solve(&mut cx: Domain!['k], a: Meta['k], b: Type['k]) -> bool {
+fn solve(@cx: Domain!['k], a: Meta['k], b: Type['k]) -> bool {
     match b {
         Meta(other) => {
             let mut x = a;
@@ -392,14 +392,14 @@ fn solve(&mut cx: Domain!['k], a: Meta['k], b: Type['k]) -> bool {
                 x = y;
                 y = t;
             }
-            x.solve(&mut cx, Type::Meta.(y));
+            x.solve(@cx, Type::Meta.(y));
             true
         },
         _ => {
             if !fits_kind(&cx, a.kind(&cx), b) || occurs(&cx, a, b) {
                 return false;
             }
-            a.solve(&mut cx, b);
+            a.solve(@cx, b);
             true
         },
     }
@@ -424,23 +424,23 @@ fn first_head_mismatch(&cx: Domain!['k], params: ArenaVec[Param['k], 'k], patter
 
 // Match a standalone head, which may not have passed instance coherence.
 forall 'k.
-fn match_head(&mut cx: Domain!['k], params: ArenaVec[Param['k], 'k], head: ArenaVec[Type['k], 'k], query: ArenaVec[Type['k], 'k], require_extractable: bool, counter: Fresh['k]) -> Option[ArenaMap[Str['k], Type['k], 'k]] {
+fn match_head(@cx: Domain!['k], params: ArenaVec[Param['k], 'k], head: ArenaVec[Type['k], 'k], query: ArenaVec[Type['k], 'k], require_extractable: bool, counter: Fresh['k]) -> Option[ArenaMap[Str['k], Type['k], 'k]] {
     if head.len(&cx) != query.len(&cx) || !query.all(&cx, |&cx, t: Type['k]| ground(&cx, t)) {
         return Option::None;
     }
     if require_extractable {
-        let reachable = T::extractable_inputs(&mut cx, head, head.len(&cx));
+        let reachable = T::extractable_inputs(@cx, head, head.len(&cx));
         if !params.all(&cx, |&cx, p: Param['k]| reachable.contains(&cx, p.name)) {
             return Option::None;
         }
     }
-    match_ground_head(&mut cx, params, head, query, require_extractable, counter)
+    match_ground_head(@cx, params, head, query, require_extractable, counter)
 }
 
 // Match the ground inputs of a trait application. For a full head, coherence has
 // already established that every parameter has a binder-free occurrence.
 forall 'k.
-fn match_ground_head(&mut cx: Domain!['k], params: ArenaVec[Param['k], 'k], head: ArenaVec[Type['k], 'k], query: ArenaVec[Type['k], 'k], full: bool, counter: Fresh['k]) -> Option[ArenaMap[Str['k], Type['k], 'k]] {
+fn match_ground_head(@cx: Domain!['k], params: ArenaVec[Param['k], 'k], head: ArenaVec[Type['k], 'k], query: ArenaVec[Type['k], 'k], full: bool, counter: Fresh['k]) -> Option[ArenaMap[Str['k], Type['k], 'k]] {
     let count = query.len(&cx);
     if count > head.len(&cx) || (full && count != head.len(&cx)) {
         return Option::None;
@@ -448,10 +448,10 @@ fn match_ground_head(&mut cx: Domain!['k], params: ArenaVec[Param['k], 'k], head
     if count > 0usize && first_head_mismatch(&cx, params, head.at(&cx, 0usize), prune(&cx, query.at(&cx, 0usize))) {
         return Option::None;
     }
-    let sub = instantiate(&mut cx, params);
+    let sub = instantiate(@cx, params);
     let mut i = 0usize;
     while i < count {
-        if !unify(&mut cx, subst(&mut cx, head.at(&cx, i), sub, counter), query.at(&cx, i), true, counter) {
+        if !unify(@cx, subst(@cx, head.at(&cx, i), sub, counter), query.at(&cx, i), true, counter) {
             return Option::None;
         }
         i = i + 1usize;
@@ -459,15 +459,15 @@ fn match_ground_head(&mut cx: Domain!['k], params: ArenaVec[Param['k], 'k], head
     if params.is_empty(&cx) {
         return Option::Some.(sub);
     }
-    let reachable = if full { Option::None } else { Option::Some.(T::extractable_inputs(&mut cx, head, count)) };
-    let out: ArenaMap[Str['k], Type['k], 'k] = ArenaMap::new(&mut cx);
-    sub.each(&mut cx, |&mut cx, name: Str['k], t: Type['k]| {
+    let reachable = if full { Option::None } else { Option::Some.(T::extractable_inputs(@cx, head, count)) };
+    let out: ArenaMap[Str['k], Type['k], 'k] = ArenaMap::new(@cx);
+    sub.each(@cx, |@cx, name: Str['k], t: Type['k]| {
         let extract = match reachable {
             None => true,
             Some(names) => names.contains(&cx, name),
         };
         if extract && ground(&cx, t) {
-            out.insert(&mut cx, name, zonk(&mut cx, t));
+            out.insert(@cx, name, zonk(@cx, t));
         }
     });
     Option::Some.(out)

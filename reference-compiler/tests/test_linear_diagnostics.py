@@ -44,7 +44,7 @@ class LinearDiagnosticTests(unittest.TestCase):
         }''', "overwrite.*linear value 't'")
 
     def test_lent_parameter_must_be_restored(self):
-        self.rejects('''fn bad(&mut t: Token!) -> u32 { take(t) }
+        self.rejects('''fn bad(@t: Token!) -> u32 { take(t) }
             fn main() -> i32 { 0i32 }''', "lent value 't'.*restored")
 
     def test_both_branches_consume(self):
@@ -72,9 +72,9 @@ class LinearDiagnosticTests(unittest.TestCase):
             ''', "value 't'.*moved")
 
     def test_lending_after_move(self):
-        self.rejects('''fn peek(&mut t: Token!) -> u32 { t.n }
+        self.rejects('''fn peek(@t: Token!) -> u32 { t.n }
             fn main() -> i32 {
-                let mut t = Token!.{ n: 7u32 }; let n = take(t); (peek(&mut t) as i32)
+                let mut t = Token!.{ n: 7u32 }; let n = take(t); (peek(@t) as i32)
             }''', "value 't'.*moved.*lent")
 
     def test_partial_move_preserves_disjoint_copy_field(self):

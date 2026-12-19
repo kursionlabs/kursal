@@ -993,7 +993,7 @@ def lend_text(index: int, fn: Fn) -> str:
     exclusively, nothing when passed by value."""
     if index not in fn.places:
         return ""
-    return "&_: " if index in fn.shared else "&mut _: "
+    return "&_: " if index in fn.shared else "@_: "
 
 
 def _render(ty: Type) -> str:

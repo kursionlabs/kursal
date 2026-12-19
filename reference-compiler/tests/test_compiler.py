@@ -630,7 +630,7 @@ ENTRIES = (
     "fn main(args: Args, more: Args) -> i32 { 0 }\n",
     "unsafe fn main() -> i32 { 0 }\n",
     "forall T. fn main() -> i32 { 0 }\n",
-    "fn main(&mut args: Args) -> i32 { 0 }\n",
+    "fn main(@args: Args) -> i32 { 0 }\n",
 )
 
 
@@ -1226,12 +1226,12 @@ SIGNATURES = (
     "const AG: usize = !0usize >> 1;\nconst AH: u32 = (AG as u32) + 1;\nconst AI: bool = AG > 3 && !(U == 3);\n"
     "const AJ: isize = -(AG as isize) / 2isize - 1;\nconst AK: bool = AI || true;\nconst AL: u8 = 300u32 as usize as u8;\n"
     "struct Arr { a: [u8; U], b: [u8; 2u64 * 3], c: [u8; 2u8] }\n",
-    "forall T where Copy[T]. trait Dup { fn dup(x: T) -> (T, T); }\ntrait Show { fn show(&mut x: Self) -> u32; }\n"
+    "forall T where Copy[T]. trait Dup { fn dup(x: T) -> (T, T); }\ntrait Show { fn show(@x: Self) -> u32; }\n"
     "instance Dup[u32] { fn dup(x: u32) -> (u32, u32) { (x, x) } }\n"
-    "forall T where Exposed[T], Show[T]. instance Show[(T, T)] { fn show(&mut x: (T, T)) -> u32 { 0u32 } }\n"
+    "forall T where Exposed[T], Show[T]. instance Show[(T, T)] { fn show(@x: (T, T)) -> u32 { 0u32 } }\n"
     "forall 'k. exposed struct Tag! { n: u32 }\nforall T, 'a. struct P { p: *T, w: core::cap::Brand['a], e: exists 'b. core::cap::Brand['b] }\n"
-    "forall T. impl P[T, 'static] { fn get(self, f: closure(u32) -> u32, g: closure[u8](&mut _: u32) -> u32) -> u32 { 0u32 } }\n"
-    "forall T where Copy[T]. fn pair(x: T, h: unsafe fn(&mut _: T) -> !, k: fn(core::cap::Brand['static]) -> u32) -> (T, T) { (x, x) }\n"
+    "forall T. impl P[T, 'static] { fn get(self, f: closure(u32) -> u32, g: closure[u8](@_: u32) -> u32) -> u32 { 0u32 } }\n"
+    "forall T where Copy[T]. fn pair(x: T, h: unsafe fn(@_: T) -> !, k: fn(core::cap::Brand['static]) -> u32) -> (T, T) { (x, x) }\n"
     "extern \"C\" fn puts(s: *u8) -> i32;\nenum E { A, B(u32), C(u8, u16) }\ntuple Pt(u32, i64);\n"
     "fn h(g: fn(closure(u32) -> u32) -> u32, k: closure(u8) -> u8) -> u32 { 0u32 }\n",
     # A generic declaration linear only through its arguments has no `!`; one with a `!` is linear even
@@ -1430,7 +1430,7 @@ SYNTAX_ERRORS = (
     "type P = u32",
     "forall T. const N: u32 = 1u32;",
     "fn f() -> Point { Point { x: 1u32 } }",
-    "fn f(x: &mut u32) {}",
+    "fn f(x: @u32) {}",
     "fn f() { let (x) = g(); }",
     "fn f() -> u32 { match x { _ => 1u32, A => 2u32 } }",
     "fn f() -> u32 { 1u32 < 2u32 < 3u32 }",
@@ -1463,7 +1463,7 @@ SYNTAX_ERRORS = (
     "forall T!. fn f(x: T!) {}",
     "struct S { a!: u32 }",
     "enum E { A! }",
-    "fn f(&mut x!: u32) {}",
+    "fn f(@x!: u32) {}",
     "fn f() -> u32 { p.x! }",
     "fn f() -> bool { a!b }",
     # `forall` quantifies a declaration, never a type: a function type quantifies nothing.
@@ -2149,7 +2149,7 @@ fn main() -> i32 {
     let exists 'k. (tag, arena) = Arena!::new(hash_seed());
     let mut tag = tag;
     let mut arena = arena;
-    let r = &mut arena.alloc(&mut tag, 41u64);
+    let r = arena.@alloc(@tag, 41u64);
     let v = r.copy(&tag) + 1u64;
     arena.dispose(tag);
     v as i32
@@ -2444,14 +2444,14 @@ fn main() -> i32 {
         """A container of an element type with zero-size parts beside bytes, and the containers at a zero-size
         element type, which `Sized` rejects: `kursal build` writes the reference's C, or its error."""
         sources = (
-            "fn main() -> i32 { let mut v = OwnedVec!::new[((), u8)](); &mut v.push(((), 1u8)); v.dispose(); 0 }\n",
-            "fn main() -> i32 { let mut m = OwnedMap!::new[u32, ((), u8)](std::process::hash_seed()); let old = &mut m.insert(&(), 1u32, ((), 2u8)); m.dispose(); 0 }\n",
+            "fn main() -> i32 { let mut v = OwnedVec!::new[((), u8)](); v.@push(((), 1u8)); v.dispose(); 0 }\n",
+            "fn main() -> i32 { let mut m = OwnedMap!::new[u32, ((), u8)](std::process::hash_seed()); let old = m.@insert(&(), 1u32, ((), 2u8)); m.dispose(); 0 }\n",
             "fn main() -> i32 { let o = Owned!::new(((), 3u8)); o.into_value(); 0 }\n",
             "forall T where Sized[T]. fn boxed(x: T) -> T { Owned!::new(x).into_value() }\nfn main() -> i32 { boxed(((), 4u8)); 0 }\n",
         )
         rejected = (
-            "fn main() -> i32 { let mut v = OwnedVec!::new[()](); &mut v.push(()); v.dispose(); 0 }\n",
-            "fn main() -> i32 { let mut m = OwnedMap!::new[u32, ()](std::process::hash_seed()); let old = &mut m.insert(&(), 1u32, ()); m.dispose(); 0 }\n",
+            "fn main() -> i32 { let mut v = OwnedVec!::new[()](); v.@push(()); v.dispose(); 0 }\n",
+            "fn main() -> i32 { let mut m = OwnedMap!::new[u32, ()](std::process::hash_seed()); let old = m.@insert(&(), 1u32, ()); m.dispose(); 0 }\n",
             "forall T. fn boxed(x: T) -> T { Owned!::new(x).into_value() }\nfn main() -> i32 { boxed(()); 0 }\n",
         )
         imports = "use std::owned::Owned!;\nuse std::collections::{hashmap::OwnedMap!, vec::OwnedVec!};\n"
@@ -2522,7 +2522,7 @@ forall T.
 struct Outer! { token: Token!, payload: exists 'a. (Brand['a], T) }
 
 forall 'a.
-fn visit(&mut p: Outer![Brand['a]], cond: bool) -> u32 {
+fn visit(@p: Outer![Brand['a]], cond: bool) -> u32 {
     let token = p.token;
     let n = if cond { 3u32 } else { 4u32 };
     p.token = token;
@@ -2542,12 +2542,12 @@ fn visit(p: Handle[Brand['a]]) -> Handle[Brand['a]] { p }
         """Unfolding a type in visit can rename a binder. The next lending helper makes that observable."""
         source = "use core::cap::{Brand, fresh};\n" + visit + """
 forall T, 'j where Copy[T].
-fn touch(&mut tag: Brand['j], arg: exists 'a. (Brand['a], T)) { () }
+fn touch(@tag: Brand['j], arg: exists 'a. (Brand['a], T)) { () }
 forall 'a.
 fn observe(p: exists 'q. (Brand['q], Brand['a])) {
     let exists 'b. witness = fresh();
     let mut local = witness;
-    touch(&mut local, p);
+    touch(@local, p);
 }
 """
         with tempfile.TemporaryDirectory() as directory:
