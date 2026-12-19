@@ -226,7 +226,7 @@ class Arm:
 
 @dataclass
 class Match(Inferred):
-    scrutinee: Expr      # a lent scrutinee is `match &x` (shared) or `match &mut x` (exclusive)
+    scrutinee: Expr      # a lent scrutinee is `match &x` (shared) or `match @x` (exclusive)
     arms: tuple[Arm, ...]
     pos: Optional[Position] = None
     # Inference -> lowering: scrutinee lends a place; payload bindings become place aliases.
@@ -341,7 +341,7 @@ class Call(Inferred):
     pos: Optional[Position] = None
     # Inference -> lowering: resolved call target; filled before Infer.finish succeeds.
     call: Optional[Callee] = field(default=None, init=False, repr=False, compare=False)
-    # Inference-only: `&` or `&mut` on a postfix chain marks the call lending its receiver, in that mode.
+    # Parsed: `x.&m()` or `x.@m()` marks the call lending its receiver, in that mode ("&" or "&mut").
     lend_marked: str = field(default="", init=False, repr=False, compare=False)
 
 
@@ -361,7 +361,7 @@ class Let:
     type: Optional[Type]
     value: Expr
     brands: tuple[str, ...] = ()     # `let exists 'a. ...`
-    mutable: bool = False            # written `let mut`: every name the pattern binds may change
+    mutable: bool = False            # written `var`: every name the pattern binds may change
     pos: Optional[Position] = None
     opened_brands: tuple[str, ...] = field(init=False, repr=False, compare=False)
 

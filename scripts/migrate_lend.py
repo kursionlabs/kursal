@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Rewrites Kursal sources from the `&mut` lend syntax to `@`, with receiver lends on the dot.
+"""Rewrites Kursal sources from the `&mut` lend syntax to `@`, with receiver lends on the dot, and
+`let mut` to `var`.
 
     python3 scripts/migrate_lend.py [--check] PATH...
 
@@ -13,13 +14,14 @@ syntax and is left), and in a `.md` file in
   parameters (`closure(@_: T)`, `|@n|`), arguments (`f(@x)`), lent closures (`@|x| e`), scrutinees
   (`match @x`) and pointer lends (`@*p`);
 - a lend in front of a postfix chain whose first method call lends its receiver moves to that call's
-  dot: `&mut x.f.m(a)` becomes `x.f.@m(a)`, and `&x.m()` becomes `x.&m()`.
+  dot: `&mut x.f.m(a)` becomes `x.f.@m(a)`, and `&x.m()` becomes `x.&m()`;
+- `let mut` becomes `var`: `var x = 0u32;`, `var exists 'k. (a, b) = f();`, `var self = self;`.
 
 The marked call is the first method call of the chain, and the chain before it is a place (a local,
 then fields and tuple indexes, or a parenthesized place): the rule the compiler applied to the old
 syntax, which a program that compiled under it always meets. Code in comments is rewritten the same
-way inside backticks (`` `&mut x.m()` ``); `&mut` left in comment prose and in string literals is
-reported, file and line, for a person to read.
+way inside backticks (`` `&mut x.m()` ``); `&mut` or `let mut` left in comment prose and in string
+literals is reported, file and line, for a person to read.
 
 Only the reference compiler's lexer is used, so the script works on old sources and new ones alike;
 running it twice changes nothing the second time.
@@ -95,10 +97,13 @@ def receiver_dot(toks: list[Tok], j: int) -> int | None:
 
 
 def rewrite_code(text: str, filename: str) -> tuple[str, int]:
-    """`text`, as Kursal code, in the new syntax; and how many lends it rewrote."""
+    """`text`, as Kursal code, in the new syntax; and how many lends and bindings it rewrote."""
     toks = Lexer(text, filename).run()
     edits: list[tuple[int, int, str]] = []
     for i, tok in enumerate(toks):
+        if tok.kind == "let" and toks[i + 1].kind == "mut":
+            edits.append((tok.start, toks[i + 1].end, "var"))      # `let mut x` is `var x`
+            continue
         if tok.kind != "&":
             continue
         mut = toks[i + 1].kind == "mut"
@@ -144,7 +149,7 @@ def rewrite_comment(comment: str, filename: str) -> str:
 
 
 def migrate(text: str, filename: str) -> tuple[str, list[str]]:
-    """The file in the new syntax, and the places a person should read: `&mut` in comment prose or in
+    """The file in the new syntax, and the places a person should read: old syntax in comment prose or in
     a string literal."""
     new, _ = rewrite_code(text, filename)
     toks = Lexer(new, filename).run()
@@ -158,14 +163,15 @@ def migrate(text: str, filename: str) -> tuple[str, list[str]]:
     notes = []
     toks = Lexer(new, filename).run()
     for start, end in comment_spans(new, toks):
-        if "&mut" in re.sub(r"`[^`\n]+`", "", new[start:end]):
-            notes.append(f"{filename}:{new.count(chr(10), 0, start) + 1}: `&mut` in comment prose")
+        if OLD.search(re.sub(r"`[^`\n]+`", "", new[start:end])):
+            notes.append(f"{filename}:{new.count(chr(10), 0, start) + 1}: old syntax in comment prose")
     for tok in toks:
-        if tok.kind in ("STRING", "FSTRING_TEXT") and "&mut" in tok.text:
-            notes.append(f"{filename}:{tok.line}: `&mut` in a string literal")
+        if tok.kind in ("STRING", "FSTRING_TEXT") and OLD.search(tok.text):
+            notes.append(f"{filename}:{tok.line}: old syntax in a string literal")
     return new, notes
 
 
+OLD = re.compile(r"&mut|\blet\s+mut\b")          # the old spellings, reported where they are not code
 KURS = re.compile(r"\s*\(((fun|type|extern|trait|instance|const|struct|enum|program)\b|\()")
 MESSAGE = re.compile(r"\b(lends?|lent|parameter|cannot|must|takes|is not)\b|^\d+:\d+: ")
 CODE_HINT = re.compile(r"\b(fn|let|forall|struct|impl|match|use|instance|trait)\b|[{;]")
@@ -212,9 +218,9 @@ def migrate_python(text: str, filename: str) -> tuple[str, list[str]]:
         return starts[rc[0] - 1] + rc[1]
     edits, notes = [], []
     for tok in tokenize.generate_tokens(io.StringIO(text).readline):
-        if tok.type != tokenize.STRING or "&" not in tok.string:
-            if tok.type == getattr(tokenize, "FSTRING_MIDDLE", -1) and "&mut" in tok.string:
-                notes.append(f"{filename}:{tok.start[0]}: `&mut` in an f-string")
+        if tok.type != tokenize.STRING or ("&" not in tok.string and "mut" not in tok.string):
+            if tok.type == getattr(tokenize, "FSTRING_MIDDLE", -1) and OLD.search(tok.string):
+                notes.append(f"{filename}:{tok.start[0]}: old syntax in an f-string")
             continue
         m = re.match(r"([rRbBuU]*)(\"\"\"|'\'\'|\"|')", tok.string)
         if m is None or "b" in m.group(1).lower():
@@ -229,14 +235,14 @@ def migrate_python(text: str, filename: str) -> tuple[str, list[str]]:
         if KURS.match(value):
             continue                                            # KURS, the core language, keeps its syntax
         if MESSAGE.search(value) and not CODE_HINT.search(value):
-            if "&mut" in value:
-                notes.append(f"{filename}:{tok.start[0]}: a message with `&mut`, left: {inner[:60]!r}")
+            if OLD.search(value):
+                notes.append(f"{filename}:{tok.start[0]}: a message with old syntax, left: {inner[:60]!r}")
             continue                                            # an expected message: changed with the compiler's
         try:
             new = migrate(value, filename)[0]
         except (KursError, ValueError, IndexError):
-            if "&mut" in inner:
-                notes.append(f"{filename}:{tok.start[0]}: a string with `&mut` not read as Kursal")
+            if OLD.search(inner):
+                notes.append(f"{filename}:{tok.start[0]}: a string with old syntax not read as Kursal")
             continue
         if new == value:
             continue
@@ -270,8 +276,8 @@ def migrate_markdown(text: str, filename: str) -> tuple[str, list[str]]:
                     code = migrate(code, filename)[0]
                 except (KursError, ValueError, IndexError):
                     notes.append(f"{filename}:{n}: a kursal block not read")
-            elif "&mut" in code:
-                notes.append(f"{filename}:{n}: `&mut` in a ```{lang} block")
+            elif OLD.search(code):
+                notes.append(f"{filename}:{n}: old syntax in a ```{lang} block")
             out.append(code)
             out.append(line)
             block = None
@@ -279,8 +285,8 @@ def migrate_markdown(text: str, filename: str) -> tuple[str, list[str]]:
             block.append(line)
         else:
             new = rewrite_comment(line, filename)
-            if "&mut" in re.sub(r"`[^`\n]+`", "", new):
-                notes.append(f"{filename}:{n}: `&mut` in prose")
+            if OLD.search(re.sub(r"`[^`\n]+`", "", new)):
+                notes.append(f"{filename}:{n}: old syntax in prose")
             out.append(new)
     if block is not None:
         out.extend(block)

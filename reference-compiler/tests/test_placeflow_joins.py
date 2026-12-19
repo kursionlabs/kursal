@@ -91,7 +91,7 @@ fn branch(c: bool) -> u32 {
     } else { 2u32 }
 }
 fn looping(c: bool) -> u32 {
-    let mut again = c;
+    var again = c;
     while again {
         let exists 'a. witness = core::cap::fresh();
         again = false;
@@ -124,9 +124,9 @@ fn combine(a: u32, b: u32) -> u32 { a + b }
         for expression in ('combine(n, bump(@n))', 'combine(bump(@n), n)'):
             with self.subTest(expression=expression):
                 with self.assertRaisesRegex(KursError, 'plain read overlaps a lend'):
-                    lowered(self.prefix + 'fn main() -> u32 { let mut n = 1u32; ' + expression + ' }')
+                    lowered(self.prefix + 'fn main() -> u32 { var n = 1u32; ' + expression + ' }')
         lowered(self.prefix + """
-fn main() -> u32 { let mut n = 1u32; let before = n; combine(before, bump(@n)) }
+fn main() -> u32 { var n = 1u32; let before = n; combine(before, bump(@n)) }
 """)
 
     def test_field_overlap_is_path_based(self):
@@ -142,5 +142,5 @@ fn bump(@t: Token!) -> u32 { t.n = t.n + 1u32; t.n }
 fn consume(t: Token!, n: u32) -> u32 { let { n: old } = t; old + n }
 """
         with self.assertRaisesRegex(KursError, 'plain read overlaps a lend'):
-            lowered(prefix + "fn use_token(t: Token!) -> u32 { let mut t = t; consume(t, bump(@t)) }")
-        lowered(prefix + "fn use_token(t: Token!) -> u32 { let mut t = t; let n = bump(@t); consume(t, n) }")
+            lowered(prefix + "fn use_token(t: Token!) -> u32 { var t = t; consume(t, bump(@t)) }")
+        lowered(prefix + "fn use_token(t: Token!) -> u32 { var t = t; let n = bump(@t); consume(t, n) }")

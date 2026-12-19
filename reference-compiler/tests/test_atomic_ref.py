@@ -34,7 +34,7 @@ def with_counter(*statements: str) -> str:
     """A program that runs `statements` on `n`, an `AtomicRef[u32, 'k]`, with the domain's context `cx`."""
     body = "\n    ".join(statements)
     return PRELUDE + f'''fn main() -> i32 {{
-    let mut exists 'k. cx = Domain!::new(Seed::new(1u64, 2u64));
+    var exists 'k. cx = Domain!::new(Seed::new(1u64, 2u64));
     let n = AtomicRef::new(@cx, 7u32);
     {body}
     Dispose::dispose(cx);
@@ -70,7 +70,7 @@ class AtomicRefTests(unittest.TestCase):
 
     def test_results_and_updates(self):
         self.assertEqual(run_with_std(PRELUDE + '''fn main() -> i32 {
-            let mut exists 'k. cx = Domain!::new(Seed::new(1u64, 2u64));
+            var exists 'k. cx = Domain!::new(Seed::new(1u64, 2u64));
             let n = AtomicRef::new(@cx, 5u32);
             let flag = AtomicRef::new(@cx, false);
             n.store(&cx, 7u32, RELEASE);

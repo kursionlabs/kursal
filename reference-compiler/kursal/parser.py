@@ -24,7 +24,7 @@ ATTRIBUTES: dict[str, tuple[tuple[str, ...], ...]] = {
 
 KEYWORDS = frozenset(
     "use export module struct tuple enum type premise fn extern impl trait instance const forall where as exposed unsafe "
-    "closure exists foreach of in for while break continue if else match let mut return pack true false self _".split())
+    "closure exists foreach of in for while break continue if else match let var mut return pack true false self _".split())
 
 SCAN = re.compile(r"""
   (?P<ws>\s+|//[^\n]*|/\*(?:.|\n)*?\*/)
@@ -741,7 +741,7 @@ class Parser:
         """A statement; or, when the block ends right after it, a bare expression (its tail)."""
         k, start = self.k, self.pos()
         e: S.Expr
-        if k == "let":
+        if k in ("let", "var"):
             return self.let_stmt()
         if k == "const":
             return self.const_decl()
@@ -784,10 +784,12 @@ class Parser:
         self.fail()
 
     def let_stmt(self) -> S.Let:
-        """`"let" "mut"? ("exists" brands ".")? pattern (":" type)? "=" expr ";"`."""
+        """`("let" | "var") ("exists" brands ".")? pattern (":" type)? "=" expr ";"`: a `var` binds names
+        that may change. `mut` is reserved, so the old `let mut` is an error that names `var`."""
         start = self.pos()
-        self.next()
-        mutable = bool(self.eat("mut"))
+        mutable = self.next().kind == "var"
+        if self.k == "mut":
+            self.fail("a binding that may change is written `var`, not `let mut`")
         brands = self.brands() if self.eat("exists") else ()
         pattern = self.pattern()
         ty = self.type() if self.eat(":") else None
@@ -806,7 +808,7 @@ class Parser:
         k = self.k
         if k == "NAME":
             return S.PBind(self.name())
-        if k == "self":                    # `let mut self = self;`, as `let mut x = x;`
+        if k == "self":                    # `var self = self;`, as `var x = x;`
             self.next()
             return S.PBind("self")
         if k == "_":

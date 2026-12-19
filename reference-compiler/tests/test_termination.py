@@ -160,13 +160,13 @@ fn main() {
         # Each level would be a specialization that lends one more place than the last.
         source = """fn walk(n: u32, @f: closure(u32) -> ()) {
     if n > 0 {
-        let mut c = 0u32;
+        var c = 0u32;
         walk(n - 1, @|x| { f(x); c = c + 1; });
     }
 }
 
 fn main() {
-    let mut t = 0u32;
+    var t = 0u32;
     walk(3, @|x| { t = t + x; });
 }
 """
@@ -187,7 +187,7 @@ instance Visit[Leaf] {{ fn visit(@m: Leaf, @f: closure(u32) -> ()) -> () {{ f(m.
 forall T where Visit[T].
 instance Visit[Wrap[T]] {{
     fn visit(@m: Wrap[T], @f: closure(u32) -> ()) -> () {{
-        let mut c = 0u32;
+        var c = 0u32;
         let k = 2u32;
         {wrapped}
         m.count = c;
@@ -195,8 +195,8 @@ instance Visit[Wrap[T]] {{
 }}
 
 fn main() {{
-    let mut w = Wrap.{{ inner: Leaf.{{ n: 1u32 }}, count: 0u32 }};
-    let mut t = 0u32;
+    var w = Wrap.{{ inner: Leaf.{{ n: 1u32 }}, count: 0u32 }};
+    var t = 0u32;
     w.@visit(@|x| {{ t = t + x; }});
 }}
 """

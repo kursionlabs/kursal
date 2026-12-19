@@ -2147,8 +2147,8 @@ class CompilerTests(unittest.TestCase):
 use std::process::hash_seed;
 fn main() -> i32 {
     let exists 'k. (tag, arena) = Arena!::new(hash_seed());
-    let mut tag = tag;
-    let mut arena = arena;
+    var tag = tag;
+    var arena = arena;
     let r = arena.@alloc(@tag, 41u64);
     let v = r.copy(&tag) + 1u64;
     arena.dispose(tag);
@@ -2444,14 +2444,14 @@ fn main() -> i32 {
         """A container of an element type with zero-size parts beside bytes, and the containers at a zero-size
         element type, which `Sized` rejects: `kursal build` writes the reference's C, or its error."""
         sources = (
-            "fn main() -> i32 { let mut v = OwnedVec!::new[((), u8)](); v.@push(((), 1u8)); v.dispose(); 0 }\n",
-            "fn main() -> i32 { let mut m = OwnedMap!::new[u32, ((), u8)](std::process::hash_seed()); let old = m.@insert(&(), 1u32, ((), 2u8)); m.dispose(); 0 }\n",
+            "fn main() -> i32 { var v = OwnedVec!::new[((), u8)](); v.@push(((), 1u8)); v.dispose(); 0 }\n",
+            "fn main() -> i32 { var m = OwnedMap!::new[u32, ((), u8)](std::process::hash_seed()); let old = m.@insert(&(), 1u32, ((), 2u8)); m.dispose(); 0 }\n",
             "fn main() -> i32 { let o = Owned!::new(((), 3u8)); o.into_value(); 0 }\n",
             "forall T where Sized[T]. fn boxed(x: T) -> T { Owned!::new(x).into_value() }\nfn main() -> i32 { boxed(((), 4u8)); 0 }\n",
         )
         rejected = (
-            "fn main() -> i32 { let mut v = OwnedVec!::new[()](); v.@push(()); v.dispose(); 0 }\n",
-            "fn main() -> i32 { let mut m = OwnedMap!::new[u32, ()](std::process::hash_seed()); let old = m.@insert(&(), 1u32, ()); m.dispose(); 0 }\n",
+            "fn main() -> i32 { var v = OwnedVec!::new[()](); v.@push(()); v.dispose(); 0 }\n",
+            "fn main() -> i32 { var m = OwnedMap!::new[u32, ()](std::process::hash_seed()); let old = m.@insert(&(), 1u32, ()); m.dispose(); 0 }\n",
             "forall T. fn boxed(x: T) -> T { Owned!::new(x).into_value() }\nfn main() -> i32 { boxed(()); 0 }\n",
         )
         imports = "use std::owned::Owned!;\nuse std::collections::{hashmap::OwnedMap!, vec::OwnedVec!};\n"
@@ -2546,7 +2546,7 @@ fn touch(@tag: Brand['j], arg: exists 'a. (Brand['a], T)) { () }
 forall 'a.
 fn observe(p: exists 'q. (Brand['q], Brand['a])) {
     let exists 'b. witness = fresh();
-    let mut local = witness;
+    var local = witness;
     touch(@local, p);
 }
 """

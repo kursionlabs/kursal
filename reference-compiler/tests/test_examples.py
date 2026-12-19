@@ -241,7 +241,7 @@ REJECTED = {
     "uncalled_lent_taker.kur": "12:5: .*lent value 't' must be restored before return$",
     "uncalled_trait_lent_method.kur": "18:9: .*lent value 't' must be restored before return$",
     "lend_a_capture.kur": "26:14: a is captured, and a body cannot lend what it captures; lend it outside, lend the closure to the call, or give a closure a place parameter for it$",
-    "lend_a_let.kur": "20:13: a is not mutable; a place lent @ must be a `let mut`$",
+    "lend_a_let.kur": "20:13: a is not mutable; a place lent @ must be a `var`$",
     "linear_in_arena.kur": "type argument must satisfy Copy",
     "mismatched_skolem.kur": "15:41: brand mismatch: Ref\\[u32, '2\\] and Ref\\[u32, 'k\\]; '2 was opened at 16:5$",
     "match_unknown_label.kur": "9:9: Option\\[u8\\] has no variant Nothing$",

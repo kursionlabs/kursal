@@ -201,7 +201,7 @@ class Bundle:
 @dataclass
 class Local:
     type: C.Type
-    mutable: bool = False   # a `let mut`, an `&mut` parameter, or a binder of a case of a match lent `&mut`
+    mutable: bool = False   # a `var`, an `@` parameter, or a binder of a case of a match lent `@`
     rest: Optional[Bundle] = None     # a `..rest` bundle
     depth: int = 0          # how many closures deep it was bound
     shared: bool = False    # a place parameter lent `&`, read only
@@ -779,7 +779,7 @@ class Infer:
 
     def let_exists(self, stmt: S.Let) -> bool:
         package = self.shape(self.expr(stmt.value), stmt.pos)
-        form = "let mut exists" if stmt.mutable else "let exists"
+        form = "var exists" if stmt.mutable else "let exists"
         if not isinstance(package, C.Exists) or len(package.binders) != len(stmt.brands):
             fail(f"{form} opens {counted(len(stmt.brands), 'brand')} of {self.shown(zonk(package))}", stmt.pos)
         names = tuple(b[1:] for b in stmt.brands)
@@ -1363,14 +1363,14 @@ class Infer:
 
     def mutable_capture(self, name: str, local: Local, pos: Optional[Position]) -> None:
         """A capture of a closure lent `&mut` that is not Copy is lent `&mut` with the environment, so it
-        is rooted at a `let mut` or an `&mut` place parameter."""
+        is rooted at a `var` or an `@` place parameter."""
         def known() -> None:
             if not self.types.is_copy(zonk(local.type), self.kinds):
                 if local.shared:
                     fail(f"{name} is lent shared (&) and cannot be captured by a closure lent @, which lends "
                          "what it captures @; lend the closure &, or pass it a place parameter", pos)
                 fail(f"{name} is captured by a closure lent @, which lends it @; a place lent @ must be "
-                     "a `let mut`", pos)
+                     "a `var`", pos)
         self.wait(lambda: ground(local.type), known, pos)
 
     def expr_pack(self, expr: S.Pack) -> C.Type:
@@ -1533,8 +1533,8 @@ class Infer:
     # ---- places
     def place_type(self, expr: S.Expr, assign: bool = False, lend: str = "", *, projected: bool = False) -> C.Type:
         """The type of a place expression: a local, or fields and tuple elements of one. A place that is
-        assigned or lent `&mut` is rooted at a `let mut`, a `&mut` place parameter or a binder of a case of a
-        match lent `&mut`; one lent `&` may be rooted at any binding. Either is bound in the function, closure
+        assigned or lent `@` is rooted at a `var`, an `@` place parameter or a binder of a case of a
+        match lent `@`; one lent `&` may be rooted at any binding. Either is bound in the function, closure
         or foreach body it is written in: such a body holds its own value of what it captures, a copy or the
         value moved in."""
         match expr:
@@ -1546,7 +1546,7 @@ class Infer:
                     if local.shared:
                         fail(f"{name} is lent shared (&) and cannot be {'lent @' if lend else 'assigned'}; "
                              f"take it `@{name}` to change it", expr.pos)
-                    fail(f"{name} is not mutable; a place lent @ must be a `let mut`" if lend
+                    fail(f"{name} is not mutable; a place lent @ must be a `var`" if lend
                          else f"{name} is not mutable", expr.pos)
                 if local.closure and (assign or projected):
                     fail(LENT_CLOSURE_USE.format(name=name), expr.pos)

@@ -108,7 +108,7 @@ use std::parse::{ParseError, parse_all};
 
 // TEXT read back as an `f64`: 0 when it gives `bits` again (some NaN for a NaN), else 1.
 fn misread(text: Buffer!, bits: u64) -> u32 {
-    let mut exists 'b. (tag, bytes, open) = text.open();
+    var exists 'b. (tag, bytes, open) = text.open();
     let parsed: Result[f64, ParseError] = parse_all(&tag, bytes.as_str());
     open.discharge(tag).dispose();
     let same = match parsed {
@@ -120,7 +120,7 @@ fn misread(text: Buffer!, bits: u64) -> u32 {
 
 // TEXT read back as an `f32`, as `misread`.
 fn misread_single(text: Buffer!, bits: u32) -> u32 {
-    let mut exists 'b. (tag, bytes, open) = text.open();
+    var exists 'b. (tag, bytes, open) = text.open();
     let parsed: Result[f32, ParseError] = parse_all(&tag, bytes.as_str());
     open.discharge(tag).dispose();
     let same = match parsed {
@@ -141,7 +141,7 @@ fn single(out: Buffer!, bits: u32) -> (Buffer!, u32) {
 }
 
 fn parsed(text: Buffer!) -> f64 {
-    let mut exists 'b. (tag, bytes, open) = text.open();
+    var exists 'b. (tag, bytes, open) = text.open();
     let x: Result[f64, ParseError] = parse_all(&tag, bytes.as_str());
     open.discharge(tag).dispose();
     match x {
@@ -151,10 +151,10 @@ fn parsed(text: Buffer!) -> f64 {
 }
 
 fn main() -> i32 {
-    let mut out = Buffer!::new();
-    let mut bad = 0u32;
+    var out = Buffer!::new();
+    var bad = 0u32;
     // Every binade's smallest, next, middle and largest, both signs.
-    let mut e = 0u64;
+    var e = 0u64;
     while e < 2048u64 {
         let fractions = (0u64, 1u64, 2251799813685248u64, 4503599627370495u64);
         let (o1, b1) = double(out, (e << 52u64) | fractions.0);
@@ -165,7 +165,7 @@ fn main() -> i32 {
         bad = bad + b1 + b2 + b3 + b4;
         e = e + 1u64;
     }
-    let mut e32 = 0u32;
+    var e32 = 0u32;
     while e32 < 256u32 {
         let (o1, b1) = single(out, (e32 << 23u32));
         let (o2, b2) = single(o1, (e32 << 23u32) | 1u32);
@@ -176,7 +176,7 @@ fn main() -> i32 {
         e32 = e32 + 1u32;
     }
     // Powers of ten and their neighbours, and the halves between them.
-    let mut k = -330i32;
+    var k = -330i32;
     while k <= 310i32 {
         let ten = parsed(f"1e{k}");
         let five = parsed(f"5e{k}");
@@ -194,7 +194,7 @@ fn main() -> i32 {
         k = k + 1i32;
     }
     // Small integers, and around 2^53 and 2^24.
-    let mut n = 0u64;
+    var n = 0u64;
     while n < 1100u64 {
         let (o1, b1) = double(out, (n as f64).to_bits());
         let (o2, b2) = double(o1, ((9007199254740992u64 + n) as f64).to_bits());
@@ -205,8 +205,8 @@ fn main() -> i32 {
         n = n + 1u64;
     }
     // Bit patterns from xorshift64.
-    let mut state = 88172645463325252u64;
-    let mut i = 0u32;
+    var state = 88172645463325252u64;
+    var i = 0u32;
     while i < 30000u32 {
         state = state ^ (state << 13u64);
         state = state ^ (state >> 7u64);
@@ -250,10 +250,10 @@ fn bits(&cx: C, line: Str['k]) -> u64 {
 
 fn main() -> i32 {
     let input = match stdin().read_to_end() { Result::Ok(t) => t, Result::Err(_e) => trap() };
-    let mut exists 'b. (tag, bytes, open) = input.open();
-    let mut lines = Cursor::new(bytes.as_str());
-    let mut out = Buffer!::new();
-    let mut reading = true;
+    var exists 'b. (tag, bytes, open) = input.open();
+    var lines = Cursor::new(bytes.as_str());
+    var out = Buffer!::new();
+    var reading = true;
     while reading {
         let unit = match lines.@line(&tag) {
             None => {

@@ -36,7 +36,7 @@ class ClosureBoundaryTests(unittest.TestCase):
     def test_capture_is_snapshot(self):
         # The closure is built, holding a copy of n, before the next argument assigns n.
         self.run_source(self.APPLY + '''fn main() -> i32 {
-            let mut n = 3u32;
+            var n = 3u32;
             (apply(|x: u32| n + x, { n = 10; 2 }) as i32)
         }''', 5)
 
@@ -46,7 +46,7 @@ class ClosureBoundaryTests(unittest.TestCase):
                                                 "assign it outside, lend the closure to the call, or give a "
                                                 "closure a place parameter for it$"):
             self.run_source(self.APPLY + '''fn main() -> i32 {
-            let mut n = 3u32;
+            var n = 3u32;
             ((apply(|x: u32| { n = n + x; n }, 2) + n) as i32)
         }''', 0)
 
@@ -90,7 +90,7 @@ class ClosureBoundaryTests(unittest.TestCase):
         forall Env. fn invoke(f: closure[Env](@_: u32) -> u32, @x: u32) -> u32 { f(@x) }
         fn main() -> i32 {
             let increment = 4u32;
-            let mut n = 3u32;
+            var n = 3u32;
             let result = invoke(|@x: u32| { x = x + increment; x }, @n);
             ((result + n) as i32)
         }''', 14)
@@ -123,7 +123,7 @@ forall 'a. fn weigh(w: core::cap::Brand['a], n: u32) -> u32 { n + core::mem::siz
         # A lent closure lives only for its call, so its code takes the brand opened here as a parameter.
         self.run_source(self.LENT + '''fn main() -> i32 {
             let exists 'a. witness = core::cap::fresh();
-            let mut n = 7u32;
+            var n = 7u32;
             let m = runm(@|| { n = weigh(witness, n) + 1u32; n });
             let k = run(&|| { let w: core::cap::Brand['a] = witness; weigh(w, 30u32) });
             (n + m + k) as i32
@@ -132,8 +132,8 @@ forall 'a. fn weigh(w: core::cap::Brand['a], n: u32) -> u32 { n + core::mem::siz
     def test_nested_lent_closures_name_brands_of_each_block(self):
         self.run_source(self.LENT + '''fn main() -> i32 {
             let exists 'a. outer = core::cap::fresh();
-            let mut total = 0u32;
-            let mut i = 0u32;
+            var total = 0u32;
+            var i = 0u32;
             while i < 3u32 {
                 let exists 'b. each = core::cap::fresh();
                 total = total + runm(@|| {
@@ -249,7 +249,7 @@ fn pair() -> Pair { Pair.{ left: Counter.{ n: 3u32 }, right: Counter.{ n: 4u32 }
     def test_lent_closure_captures_the_fields_its_body_uses(self):
         # The closure captures `p.right`, not `p`, so the call may lend `p.left` beside it.
         self.run_source(self.FIELDS + '''fn main() -> i32 {
-            let mut p = pair();
+            var p = pair();
             with(@p.left, @|i| { p.right.n = p.right.n + i; p.right.@tick(); });
             (p.left.n * 10u32 + p.right.n) as i32
         }''', 46)
@@ -260,7 +260,7 @@ fn pair() -> Pair { Pair.{ left: Counter.{ n: 3u32 }, right: Counter.{ n: 4u32 }
         }''', 11)
         # A tuple's components, and a nested closure that reaches `t.1` through the outer one.
         self.run_source(self.FIELDS + '''fn main() -> i32 {
-            let mut t = (Counter.{ n: 0u32 }, Counter.{ n: 5u32 });
+            var t = (Counter.{ n: 0u32 }, Counter.{ n: 5u32 });
             with(@t.0, @|i| { let r = runm(@|| -> u32 { t.1.@tick() }); });
             (t.0.n * 10u32 + t.1.n) as i32
         }''', 16)
@@ -273,7 +273,7 @@ fn pair() -> Pair { Pair.{ left: Counter.{ n: 3u32 }, right: Counter.{ n: 4u32 }
         for closure, message in cases:
             with self.subTest(closure=closure), self.assertRaisesRegex(KursError, message):
                 self.run_source(self.FIELDS + 'fn touch(@p: Pair) {}\nfn main() -> i32 {\n'
-                                '            let mut p = pair();\n'
+                                '            var p = pair();\n'
                                 f'            with(@p.left, {closure});\n'
                                 '            0i32\n        }', 0)
 
@@ -287,13 +287,13 @@ fn pair() -> Pair { Pair.{ left: Counter.{ n: 3u32 }, right: Counter.{ n: 4u32 }
                   "fn two(@f: closure() -> (), &g: closure() -> u32) -> u32 { f(); g() }\n"
                   "fn kill(t: Two!) -> u32 { let { a, b } = t; let { id: x } = a; let { id: y } = b; x + y }\n")
         cases = (
-            ("let mut t = mk(); bump(@t.a, @|| { let x = t.b; let { id } = x; }); kill(t) as i32",
+            ("var t = mk(); bump(@t.a, @|| { let x = t.b; let { id } = x; }); kill(t) as i32",
              "lent value 't.b' must be restored before return"),
-            ("let mut p = pair(); runm(@|| { p.right.n = 9u32; with(@p.right, @|i| { p.right.n = i; }); }); "
+            ("var p = pair(); runm(@|| { p.right.n = 9u32; with(@p.right, @|i| { p.right.n = i; }); }); "
              "p.right.n as i32", "'p.right.n' overlaps another place the same call lends"),
-            ("let mut p = pair(); two(@|| { p.left.n = p.left.n + 1u32; }, &|| p.left.n) as i32",
+            ("var p = pair(); two(@|| { p.left.n = p.left.n + 1u32; }, &|| p.left.n) as i32",
              "p.left.n is captured by value, read when the closure is made, while the same call lends it"),
-            ("let mut t = mk(); let v = rd(@t, &|| t.b.id); (kill(t) + v) as i32",
+            ("var t = mk(); let v = rd(@t, &|| t.b.id); (kill(t) + v) as i32",
              "t.b.id is captured by value, read when the closure is made, while the same call lends it"),
         )
         for body, message in cases:
@@ -325,7 +325,7 @@ fn pair() -> Pair { Pair.{ left: Counter.{ n: 3u32 }, right: Counter.{ n: 4u32 }
         }''', 11)
         with self.assertRaisesRegex(KursError, "'p' overlaps another place the same call lends"):
             self.run_source(self.FIELDS + takes + '''fn main() -> i32 {
-            let mut p = pair();
+            var p = pair();
             with(@p.left, @|i| { p.right.n = take(|| p.right.n) + i; });
             0i32
         }''', 0)
