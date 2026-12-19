@@ -8,14 +8,20 @@
 // Bytes of a domain are read through its capability. `f"...".write(&cx,
 // out)` lends the f-string the context `cx`, through which every `{text}`
 // reads, writes into `out`, and hands `out` back with `cx` restored.
+//
+// Passed to a function, an f-string is a closure lent to the call: the
+// function writes it into the writer it chooses, `msg(&(), out)`, and its
+// `{x}` parts are evaluated then. A `{msg}` part that names such a closure
+// calls it, so a message is passed on (`warned` below).
 
 use std::arena::Domain!;
 use std::buffer::Buffer!;
 use std::process::hash_seed;
 use std::str::Str;
+use std::fmt::Write;
 
 fn birthday_greeting(age: u32) -> Buffer! {
-    f"Happy birthday! You are {age} years old."
+    Buffer!::new().writef(f"Happy birthday! You are {age} years old.")
 }
 
 fn birthday_greeting_matches_expected() -> bool {
@@ -29,7 +35,7 @@ fn birthday_greeting_matches_expected() -> bool {
 // A compiler-diagnostic-shaped message, mixing a name (a string piece)
 // with two counts (integer pieces) in one template.
 fn call_arity_error(callee: Str['static], expected: u32, got: u32) -> Buffer! {
-    f"call to '{callee}' expects {expected} argument(s), got {got}"
+    Buffer!::new().writef(f"call to '{callee}' expects {expected} argument(s), got {got}")
 }
 
 fn call_arity_error_matches_expected() -> bool {
@@ -43,7 +49,7 @@ fn call_arity_error_matches_expected() -> bool {
 // Text of the domain, read through the context lent to the f-string.
 forall 'k.
 fn tally(@cx: Domain!['k], fruit: Str['k], count: u32) -> Buffer! {
-    f"{count} {fruit}, counted".write(&cx, Buffer!::new())
+    Buffer!::new().writef_with(&cx, f"{count} {fruit}, counted")
 }
 
 fn tally_matches_expected() -> bool {
@@ -57,8 +63,28 @@ fn tally_matches_expected() -> bool {
     ok
 }
 
+// The message, tagged: written into a buffer of its own.
+fn tagged(&msg: closure(&_: (), Buffer!) -> Buffer!) -> Buffer! {
+    Buffer!::new().writef(f"[app] {msg}")
+}
+
+// The message as a warning, passed on to `tagged`.
+fn warned(&msg: closure(&_: (), Buffer!) -> Buffer!) -> Buffer! {
+    tagged(f"warning: {msg}")
+}
+
+fn forwarded_matches_expected() -> bool {
+    let n = 7u32;
+    let text = warned(f"disk {n}% full");
+    var exists 'open1. (tag, s, open) = text.open();
+    let ok = s.as_str().is(&tag, "[app] warning: disk 7% full");
+    open.discharge(tag).dispose();
+    ok
+}
+
 fn main() -> i32 {
-    if birthday_greeting_matches_expected() && call_arity_error_matches_expected() && tally_matches_expected() {
+    if birthday_greeting_matches_expected() && call_arity_error_matches_expected() && tally_matches_expected()
+        && forwarded_matches_expected() {
         0
     } else {
         1

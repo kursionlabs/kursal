@@ -157,9 +157,13 @@ compiler, and [`compiler/README.md`](compiler/README.md) for the compiler and it
 ## Standard library
 
 Text goes out through writers (`std::fmt::Write`): `print("done\n")` prints literal text to
-standard output and `eprint` to standard error, allocating nothing; an f-string is written where it
-stands, into a writer, `f"{n} files\n".write(stdout())`. `stdout()` and `stderr()` write through the
-C library's buffers. `out.put(x)` formats a literal, a number, a
+standard output and `eprint` to standard error, allocating nothing, and `printf(f"{n} files\n")` and
+`eprintf` print an f-string. An f-string is a closure lent to a call, which writes into the writer it
+is given: any writer writes one, `out.writef(f"{n} files\n")`, and a function takes one as
+`&msg: closure(&_: (), Output!) -> Output!` and calls it, `msg(&(), out)`. Its `{x}` parts are
+evaluated when it is called. Text kept for later is written into a `Buffer!`,
+`Buffer!::new().writef(f"...")`. `stdout()` and `stderr()` write through the runtime's own buffer, line
+by line on a terminal. `out.put(x)` formats a literal, a number, a
 `bool` or a `Buffer!` into any writer, a `Buffer!` or `stdout()` among them, and
 `out.write(@cx, bytes)` copies the bytes of a view read through the capability `cx` lends.
 

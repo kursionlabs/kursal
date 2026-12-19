@@ -132,12 +132,12 @@ fn misread_single(text: Buffer!, bits: u32) -> u32 {
 
 fn double(out: Buffer!, bits: u64) -> (Buffer!, u32) {
     let x = f64::from_bits(bits);
-    (out.put(f"d {bits} {x}\\n"), misread(f"{x}", bits))
+    (out.put(Buffer!::new().writef(f"d {bits} {x}\\n")), misread(Buffer!::new().writef(f"{x}"), bits))
 }
 
 fn single(out: Buffer!, bits: u32) -> (Buffer!, u32) {
     let x = f32::from_bits(bits);
-    (out.put(f"f {bits} {x}\\n"), misread_single(f"{x}", bits))
+    (out.put(Buffer!::new().writef(f"f {bits} {x}\\n")), misread_single(Buffer!::new().writef(f"{x}"), bits))
 }
 
 fn parsed(text: Buffer!) -> f64 {
@@ -178,8 +178,8 @@ fn main() -> i32 {
     // Powers of ten and their neighbours, and the halves between them.
     var k = -330i32;
     while k <= 310i32 {
-        let ten = parsed(f"1e{k}");
-        let five = parsed(f"5e{k}");
+        let ten = parsed(Buffer!::new().writef(f"1e{k}"));
+        let five = parsed(Buffer!::new().writef(f"5e{k}"));
         let bits = ten.to_bits();
         let (o1, b1) = double(out, bits);
         let (o2, b2) = double(o1, bits + 1u64);
@@ -217,7 +217,7 @@ fn main() -> i32 {
         bad = bad + b1 + b2;
         i = i + 1u32;
     }
-    stdout().put(out.put(f"misread {bad}\\n")).dispose().ignore();
+    stdout().put(out.put(Buffer!::new().writef(f"misread {bad}\\n"))).dispose().ignore();
     0i32
 }
 '''
@@ -394,7 +394,8 @@ class FloatTextTests(unittest.TestCase):
                 self.assertEqual(struct.unpack("<I", struct.pack("<f", float(text)))[0], bits)
 
     def test_interpolation_and_writers(self):
-        self.expect('''
+        self.expect('''use std::io::printf;
+
             use std::buffer::Buffer!;
             use std::io::stdout;
             fn main() -> i32 {
@@ -402,12 +403,13 @@ class FloatTextTests(unittest.TestCase):
                 let y = 0.1f32;
                 let z = 0.1f64 + 0.2f64;
                 let (nan, low, zero, big, tiny) = (f64::NAN, f64::NEG_INFINITY, -0.0f64, f32::MAX, f64::MIN_POSITIVE);
-                f"{x} {y} {z} {nan} {low} {zero} {big} {tiny}".write(stdout()).dispose().ignore();
+                printf(f"{x} {y} {z} {nan} {low} {zero} {big} {tiny}");
                 0i32
             }''', stdout="2.5 0.1 0.30000000000000004 NaN -inf -0 3.4028235e38 2.2250738585072014e-308")
 
     def test_number_functions(self):
-        self.expect('''
+        self.expect('''use std::io::printf;
+
             use std::buffer::Buffer!;
             use std::io::stdout;
             use std::option::Option;
@@ -426,9 +428,9 @@ class FloatTextTests(unittest.TestCase):
                 let g = (f64::EPSILON == f64::from_bits(4372995238176751616u64), f64::MIN == -f64::MAX,
                          f32::EPSILON == f32::from_bits(872415232u32), f32::MIN_POSITIVE == f32::from_bits(8388608u32),
                          2.5f64.to_bits(), f64::from_bits(4612811918334230528u64), 1.0f32.to_bits());
-                f"{a.0} {a.1} {a.2} {a.3} {a.4}|{b.0} {b.1} {b.2} {b.3} {b.4}|{c.0} {c.1} {c.2} {c.3}|".write(stdout()).dispose().ignore();
-                f"{d.0} {d.1} {d.2} {d.3}|{e.0} {e.1} {e.2} {e.3} {e.4} {e.5} {e.6}|".write(stdout()).dispose().ignore();
-                f"{f.0} {f.1} {f.2} {f.3} {f.4} {f.5} {f.6}|{g.0} {g.1} {g.2} {g.3} {g.4} {g.5} {g.6}".write(stdout()).dispose().ignore();
+                printf(f"{a.0} {a.1} {a.2} {a.3} {a.4}|{b.0} {b.1} {b.2} {b.3} {b.4}|{c.0} {c.1} {c.2} {c.3}|");
+                printf(f"{d.0} {d.1} {d.2} {d.3}|{e.0} {e.1} {e.2} {e.3} {e.4} {e.5} {e.6}|");
+                printf(f"{f.0} {f.1} {f.2} {f.3} {f.4} {f.5} {f.6}|{g.0} {g.1} {g.2} {g.3} {g.4} {g.5} {g.6}");
                 0i32
             }''', stdout="2 -2 -0 2 -3|3 -2 -0 3 -3|0 -0 4503599627370497 inf|"
                          "2 -2 0 8388609|true true true false true 3 -3|"
@@ -437,13 +439,14 @@ class FloatTextTests(unittest.TestCase):
 
     def test_square_root(self):
         # Correctly rounded, through the `sqrt` builtin: -0.0 for -0.0, a NaN below zero and for a NaN.
-        self.expect('''
+        self.expect('''use std::io::printf;
+
             use std::io::stdout;
             fn main() -> i32 {
                 let a = (2.0f64.sqrt(), 2.0f64.sqrt().to_bits(), 16.0f64.sqrt(), 1e-300f64.sqrt(), 0.5f64.sqrt());
                 let b = (0.0f64.sqrt(), (-0.0f64).sqrt(), (-1.0f64).sqrt().is_nan(), f64::NAN.sqrt().is_nan(), f64::INFINITY.sqrt());
                 let c = (2.0f32.sqrt(), 2.0f32.sqrt().to_bits(), 16.0f32.sqrt(), (-0.0f32).sqrt(), (-4.0f32).sqrt().is_nan());
-                f"{a.0} {a.1} {a.2} {a.3} {a.4}|{b.0} {b.1} {b.2} {b.3} {b.4}|{c.0} {c.1} {c.2} {c.3} {c.4}".write(stdout()).dispose().ignore();
+                printf(f"{a.0} {a.1} {a.2} {a.3} {a.4}|{b.0} {b.1} {b.2} {b.3} {b.4}|{c.0} {c.1} {c.2} {c.3} {c.4}");
                 0i32
             }''', stdout="1.4142135623730951 4609047870845172685 4 1e-150 0.7071067811865476|0 -0 true true inf|"
                          "1.4142135 1068827891 4 -0 true")

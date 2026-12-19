@@ -41,6 +41,18 @@ SCAN = re.compile(r"""
 """, re.VERBOSE)
 
 
+def lent_fstring(arg: S.Expr) -> S.Expr:
+    """An f-string argument is a closure lent shared to the call, `&|&cx, out| f"...".write(&cx, out)`: it
+    writes into the writer it is given, its `{x}` parts read through the context it is lent."""
+    if not isinstance(arg, S.FStr):
+        return arg
+    pos = arg.pos
+    write = S.Call(S.Field(arg, "write", pos),
+                   (S.Unary("&", S.Path(((S.FSTRING_CONTEXT, ()),), pos), pos), S.Path(((S.FSTRING_WRITER, ()),), pos)),
+                   False, pos)
+    return S.Unary("&", S.Closure((("&", S.FSTRING_CONTEXT, None), ("", S.FSTRING_WRITER, None)), None, write, pos), pos)
+
+
 @dataclass(slots=True)
 class Tok:
     kind: str
@@ -1065,7 +1077,7 @@ class Parser:
                 after_index = False
             elif k == "(":
                 self.next()
-                call = S.Call(e, tuple(self.list_until(")", self.expr)), False, start)
+                call = S.Call(e, tuple(lent_fstring(a) for a in self.list_until(")", self.expr)), False, start)
                 call.lend_marked, lent = lent, ""
                 e, after_index = call, False
             elif k == "?":
@@ -1125,7 +1137,7 @@ class Parser:
             fields, spread = self.braced(self.field_init)
             return S.StructLit(path, tuple(fields), spread, start)
         if self.eat(".("):
-            return S.Call(path, tuple(self.list_until(")", self.expr)), True, start)
+            return S.Call(path, tuple(lent_fstring(a) for a in self.list_until(")", self.expr)), True, start)
         return path
 
     def foreach_literal(self, start: Position) -> S.ForeachLit:

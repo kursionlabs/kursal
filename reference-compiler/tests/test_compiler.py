@@ -1469,7 +1469,7 @@ SYNTAX_ERRORS = (
     "fn f() { let s = \"\\q\"; }",
     # `\x` takes two hex digits; in a string, which is UTF-8, they are at most 7f.
     "fn f() { let s = \"A\\xZZB\"; }",
-    "fn f() { let s = f\"{1u32}\\x4\"; }",
+    "fn f() { let s = Buffer!::new().writef(f\"{1u32}\\x4\"); }",
     "fn f() { let s = \"\\x80\"; }",
     "fn f() { let b = b'\\x'; }",
     "fn f() { let b = b'\u00e9'; }",

@@ -83,6 +83,18 @@ def lend_mode(k: int, places: Set[int], shared: Set[int]) -> str:
     return "&" if k in shared else "&mut"
 
 
+def is_fstring_body(call: S.Call) -> bool:
+    """Whether `call` is the body the parser gives an f-string argument's closure: its writer is the
+    closure's parameter, which no source can name."""
+    return len(call.args) == 2 and isinstance(call.args[1], S.Path) and call.args[1].segments[0][0] == S.FSTRING_WRITER
+
+
+def is_lent_fstring(arg: Optional[S.Expr]) -> bool:
+    """Whether `arg` is an f-string argument, which the parser makes a closure lent to the call."""
+    return (isinstance(arg, S.Unary) and isinstance(arg.operand, S.Closure) and bool(arg.operand.params)
+            and arg.operand.params[0][1] == S.FSTRING_CONTEXT)
+
+
 def mode_mismatch(mode: str) -> str:
     """The error for an argument whose lend disagrees with its parameter's mode."""
     if mode == "":
@@ -181,8 +193,10 @@ class PointerCall:
 
 @dataclass
 class FStringWrite:
+    """The body of the closure an f-string argument is: it writes the f-string into the writer, its `{x}`
+    parts formatted under the context, the closure's parameters."""
     string: S.FStr
-    context: Optional[S.Expr] = None     # the place lent by `.write(&cx, out)`
+    context: S.Expr     # the context parameter, lent shared to each `{x}`'s `Format`
 
 
 type Callee = (
@@ -693,6 +707,13 @@ class Infer:
     def library(self, name: str) -> str:
         return self.sigs.name(self.sigs.library(self.module, name))
 
+    def lent_closure_local(self, name: str) -> bool:
+        """Whether `name` is a local, and a closure lent to this function."""
+        for level in reversed(self.scopes):
+            if name in level.names:
+                return level.names[name].closure
+        return False
+
     def lookup(self, name: str, pos: Optional[Position]) -> Optional[Local]:
         """The local `name`, used at `pos`, at the field path `projection` is typing, if any."""
         chain, self.chain = self.chain or (), None
@@ -885,7 +906,7 @@ class Infer:
             case S.UnsafeStore():
                 return self.apply(((expr.pointer, "*t"), (expr.value, "t")), "()", expr.pos)
             case S.Lit(): return self.expr_lit(expr)
-            case S.FStr(): return self.expr_fstring(expr, C.Named(self.library("Buffer!")), C.UNIT)
+            case S.FStr(): fail("an f-string is a closure lent to a call: pass it as an argument, out.writef(f\"...\")", expr.pos)
             case S.Path(): return self.expr_path(expr)
             case S.Tuple(): return self.expr_tuple(expr)
             case S.Array(): return self.expr_array(expr)
@@ -986,9 +1007,13 @@ class Infer:
     def expr_fstring(self, expr: S.FStr, writer: C.Type, context: C.Type) -> C.Type:
         """Each `{x}` of the f-string needs `Format[X, W, C]`, for `W` the `writer` it is written into and `C`
         the `context` lent to it (`()` but for `.write(&cx, out)`), but one of type `Str['static]`, which is
-        written as the text around it is, by `write_static`."""
+        written as the text around it is, by `write_static`. An `{f}` that names a closure lent to this
+        function is called instead, `f(&cx, w)`: it writes into the writer."""
         for index, part in enumerate(expr.parts):
             if isinstance(part, str):
+                continue
+            if isinstance(part, S.Path) and len(part.segments) == 1 and self.lent_closure_local(part.segments[0][0]):
+                expr.calls[index] = self.fstring_call(part, writer, context)
                 continue
             lent = isinstance(part, S.Unary) and part.op in S.LENDS
             if isinstance(part, S.Unary) and part.op == "&mut":
@@ -996,7 +1021,23 @@ class Infer:
             operand = part.operand if isinstance(part, S.Unary) and lent else part
             value = self.place_type(operand, lend="&") if lent and self.is_place(operand) else self.expr(operand)
             self.wait(partial(ground, value), partial(self.placeholder, expr, index, value, writer, context, part.pos), part.pos)
-        return C.Named(self.library("Buffer!"))
+        return writer
+
+    def fstring_call(self, part: S.Path, writer: C.Type, context: C.Type) -> str:
+        """The `{f}` part of an f-string that names a closure lent to this function, called `f(&cx, w)`: it
+        takes the context lent shared and the writer, and returns the writer. The mode `f` lends its
+        environment in."""
+        name = part.segments[0][0]
+        code = C.lent_code(zonk(self.place_type(part)))
+        if code is None or len(code.params) != 3 or code.places - {0} != {1} or 1 not in code.shared:
+            fail(f"{{{name}}} in an f-string is called {name}(&cx, out): it takes the context lent & and the writer, "
+                 f"and returns the writer", part.pos)
+        mode = "&" if 0 in code.shared else "&mut"
+        self.place_type(part, lend=mode)
+        self.unify(code.params[1], context, part.pos)
+        self.unify(code.params[2], writer, part.pos)
+        self.unify(code.ret, writer, part.pos)
+        return mode
 
     def placeholder(self, expr: S.FStr, index: int, value: C.Type, writer: C.Type, context: C.Type,
                     pos: Optional[Position]) -> None:
@@ -1011,12 +1052,11 @@ class Infer:
         """`Str['static]`, the type of a string literal."""
         return C.Named(self.library("Str"), (C.Skolem("static"),))
 
-    def fstring_reading(self, expr: S.Call, string: S.FStr) -> C.Type:
-        """`f"...".write(&cx, out)`: the place `cx` is lent shared to each `{x}`'s `Format`, so each may read
-        through it."""
+    def fstring_body(self, expr: S.Call, string: S.FStr) -> C.Type:
+        """The body of the closure an f-string argument is, `f"...".write(&cx, out)` with the closure's
+        parameters: the place `cx` is lent shared to each `{x}`'s `Format`, so each may read through it."""
         lent, out_expr = expr.args
-        if not (isinstance(lent, S.Unary) and lent.op == "&" and self.is_place(lent.operand)):
-            fail("write lends its context shared first: .write(&cx, out)", lent.pos)
+        assert isinstance(lent, S.Unary)
         place = lent.operand
         context = self.place_type(place, lend="&")
         out = self.expr(out_expr)
@@ -1730,6 +1770,10 @@ class Infer:
             if operand is not None:
                 operand_ty, lend = operand
                 if lend_mode(k, places, shared) != lend:
+                    arg = expr.args[k - (len(got) - len(expr.args))] if k >= len(got) - len(expr.args) else None
+                    if is_lent_fstring(arg):
+                        fail("an f-string is a closure lent to the call, and this parameter takes none: "
+                             "write it into a value, Buffer!::new().writef(f\"...\")", expr.pos)
                     fail(mode_mismatch(lend_mode(k, places, shared)), expr.pos)
                 if lend and C.lent_code(zonk(operand_ty)) is not None and C.lent_code(zonk(want)) is None:
                     fail("a lent closure is lent only to a parameter that takes one, `&f: closure(...)` or "
@@ -1876,18 +1920,11 @@ class Infer:
     def method_call(self, expr: S.Call, lent_receiver: str) -> C.Type:
         assert isinstance(expr.callee, S.Field)
         receiver, name = expr.callee.value, expr.callee.name
-        if isinstance(receiver, S.FStr) and name == "write":
-            if len(expr.args) == 2:
-                return self.fstring_reading(expr, receiver)
-            writer = Meta()
-            self.record(receiver, self.expr_fstring(receiver, writer, C.UNIT))
-            expr.call = FStringWrite(receiver)
-            if len(expr.args) != 1:
-                fail("write takes the writer, or a lent context and the writer", expr.pos)
-            out = self.expr(expr.args[0])
-            self.unify(writer, out, expr.pos)
-            self.require(self.library("Write"), [out], expr.pos)
-            return out
+        if isinstance(receiver, S.FStr):
+            if name == "write" and is_fstring_body(expr):
+                return self.fstring_body(expr, receiver)
+            fail("an f-string is written by its writer: out.writef(f\"...\"), or out.writef_with(&cx, f\"...\") "
+                 "with a context its parts read through", expr.pos)
         # `&` is a way to pass a place, never a value: `(&x).m()` and `(unsafe &*p).m()` lend nothing.
         lend = receiver.operand if isinstance(receiver, S.Unary) and receiver.op == "unsafe" else receiver
         if isinstance(lend, S.Unary) and lend.op in S.LENDS and self.first_call(lend.operand, lend.group) is None:

@@ -45,14 +45,14 @@ ACCEPTED = (
     "fn f() -> u32 { let g = |@x, y: u32| x + y; let h = || -> u32 { 1u32 }; let k = |x| return x; 0u32 }",
     "fn f() -> u32 { let p = Point.{ x: 1u32, y }; let q = Point.{ ..all }; let r = Option[u32]::Some.(3u32);"
     " let s = Map!['k]::new(); let t = [1u32, 2u32, ..]; let u = (1u32,); let v = -x.m(@y)? as u64 * 3; 0u32 }",
-    "fn f(c: u8) -> bool { let s = f\"{{x}} = {x + 1u32} {f\"{y}\"}\\n\"; c == b'\\n' || c == b'\\x41' && c != b' ' }",
+    "fn f(c: u8) -> bool { let s = Buffer!::new().writef(f\"{{x}} = {x + 1u32} {f\"{y}\"}\\n\"); c == b'\\n' || c == b'\\x41' && c != b' ' }",
     "fn f() -> f64 { 1_000.5f64 + 0x_ff as f64 + 0b1010u8 as f64 + 2f32 as f64 }",
     "use a::{B!, C! as D!}; fn f(x: B!) -> bool { let y = D!::new(); let z = B!.{ x }; a!=b && !c && a != b }",
     "fn f(self, g: fn(closure() -> u32) -> u32) -> u32 { var self = self; let (self, x) = y; return x; }",
     "forall R -> T, 'k. premise Runtime = Clock[R -> T], a::Mint[R -> 'k], Sized[R], Copy[R];"
     " forall R, T, 'k where Runtime[R -> T, 'k]. fn f(r: R) {}",
     "forall 'k. type Bytes = Slice[u8, 'k]; type Held! = (L!, u8); exposed type P = u32; impl Bytes['static] {}",
-    "fn f(@cx: C, s: Str['k]) -> Buffer! { f\"{s}: {1u32}\".write(&cx, Buffer!::new()) }",
+    "fn f(@cx: C, s: Str['k]) -> Buffer! { Buffer!::new().writef_with(&cx, f\"{s}: {1u32}\") }",
     "fn f() -> u32 { g(&x, &x.f, &(p.0).1, x.&m(), &7u32, &\"text\", &(h(x)), &(a + 1u32), &(x.&m())) }",
     "fn f() -> u32 { let n = x.@m(@y, &z).n() + (p.0).1.&k() + s.0.f.@m()?; match @x { _ => b.@g(@|@n| n) } }",
 )

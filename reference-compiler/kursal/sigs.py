@@ -30,13 +30,11 @@ LIBRARY = {  # name: (home library, path there, path through std)
     "Option": ("core", ("option", "Option"), ("option", "Option")),
     "Result": ("core", ("option", "Result"), ("option", "Result")),
     "Str": ("core", ("str", "Str"), ("str", "Str")),
-    "Buffer!": ("alloc", ("buffer", "Buffer!"), ("buffer", "Buffer!")),
     "Iterate": ("core", ("iter", "Iterate"), ("iter", "Iterate")),
     "Format": ("core", ("fmt", "Format"), ("fmt", "Format")),
     "Write": ("core", ("fmt", "Write"), ("fmt", "Write")),
     "Str::from_raw_parts_branded": ("core", ("str", "Str", "from_raw_parts_branded"),
                                     ("str", "Str", "from_raw_parts_branded")),
-    "Buffer!::new": ("alloc", ("buffer", "Buffer!", "new"), ("buffer", "Buffer!", "new")),
     "Ordering": ("core", ("atomic", "Ordering"), ("atomic", "Ordering")),
 }
 

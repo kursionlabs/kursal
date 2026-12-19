@@ -1063,7 +1063,6 @@ class FnLower[N: S.Fn | S.Closure | S.Foreach]:
     def lower_expr(self, expr: S.Expr) -> Optional[str]:
         match expr:
             case S.Lit(): return self.expr_lit(expr)
-            case S.FStr(): return self.expr_fstring(expr)
             case S.Path(): return self.expr_path(expr)
             case S.Tuple(): return self.expr_tuple(expr)
             case S.Array(): return self.expr_tuple(expr)
@@ -1088,6 +1087,7 @@ class FnLower[N: S.Fn | S.Closure | S.Foreach]:
             case S.Try(): return self.expr_try(expr)
             case S.While(): return self.expr_while(expr)
             case S.For(): return self.expr_for(expr)
+            case S.FStr(): raise AssertionError("inference rejects an f-string that is not written or lent")
         assert_never(expr)
 
     def expr_lit(self, expr: S.Lit) -> Optional[str]:
@@ -1391,15 +1391,11 @@ class FnLower[N: S.Fn | S.Closure | S.Foreach]:
             case PointerCall():
                 return self.pointer_method(expr, call)
             case FStringWrite():
-                out_expr = expr.args[0] if call.context is None else expr.args[1]
-                out = self.expr(out_expr)
+                out = self.expr(expr.args[1])
                 if out is None:
                     return None
-                if call.context is None:
-                    return self.fstring(call.string, out, self.unit_place(), C.UNIT)
                 context = self.place_path(call.context)
-                if context is None:
-                    fail("write lends its context shared: .write(&cx, out), with cx a local or a field of one", expr.pos)
+                assert context is not None
                 return self.fstring(call.string, out, context, self.substitute_type(call.context.ty))
         items: list[S.Expr | str] = [expr.callee] if isinstance(call, (ValueCall, ClosureCall)) else []
         lent_code: Optional[Callable[[], str]] = None
@@ -2045,16 +2041,6 @@ class FnLower[N: S.Fn | S.Closure | S.Foreach]:
         name = MapperLower(self, expr, ty, item).lower()
         return self.emit("foreach", ty, (vals[0], name, *vals[1:]), node=expr, ty=ty, tys=self.identity_args())
 
-    def expr_fstring(self, expr: S.FStr) -> Optional[str]:
-        sig = self.lowering.library_sig("Buffer!::new", self.module)
-        return self.fstring(expr, self.emit("call", self.substitute_type(expr.ty), (sig.name,), tys=()), self.unit_place(), C.UNIT)
-
-    def unit_place(self) -> str:
-        """A temporary holding `()`: the context an f-string without one lends its `Format`s."""
-        place = self.temporary(C.UNIT)
-        self.emit("store", C.UNIT, (place, self.unit()))
-        return place
-
     def fstring(self, expr: S.FStr, writer: str, context: str, cty: C.Type) -> Optional[str]:
         """Write each segment into the writer `w`: literals, and `{x}` of type `Str['static]`,
         through `Write::write_static`, any other `{x}` through `Format::format`, which is lent the place
@@ -2065,6 +2051,17 @@ class FnLower[N: S.Fn | S.Closure | S.Foreach]:
             if isinstance(part, str):
                 if part:
                     writer = self.emit("trait_call", wty, (writer_trait, "write_static", writer, self.string(part)), tys=(wty,))
+                continue
+            if index in expr.calls:
+                # `f(&cx, w)`: the closure's Copy captures and its places, then the context and the writer.
+                binding = self.lent_binding(part)
+                assert binding is not None
+                parts = self.lent_of(binding)
+                for lent_path, _ in parts.mutable:
+                    self.unshared(lent_path, "lent @", part.pos)
+                code = parts.code()
+                args = (parts.env, *(p for p, _ in parts.shared), *(p for p, _ in parts.mutable), context, writer)
+                writer = self.emit("call", wty, (code, *args), tys=())
                 continue
             lend = isinstance(part, S.Unary) and part.op in S.LENDS
             operand = part.operand if isinstance(part, S.Unary) and lend else part

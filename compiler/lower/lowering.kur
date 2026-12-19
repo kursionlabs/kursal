@@ -48,7 +48,7 @@ fn written_place(@cx: Domain!['k], e: Expr['k]) -> Option[Str['k]] {
             Option::None
         },
         Field(f) => match written_place(@cx, f.value.copy(&cx)) {
-            Some(inner) => Option::Some.(f"{inner}.{f.name}".write(&cx, Buffer!::new()).save(@cx)),
+            Some(inner) => Option::Some.(Buffer!::new().writef_with(&cx, f"{inner}.{f.name}").save(@cx)),
             None => Option::None,
         },
         _ => Option::None,
@@ -734,7 +734,7 @@ impl Lowering['k] {
     }
 
     fn foreign_fail(self, &cx: Domain!['k], name: Str['k], message: Str['static], pos: Pos) -> ! {
-        self.r.fail(&cx, f"extern {name}{message}".write(&cx, Buffer!::new()), pos)
+        self.r.fail(&cx, Buffer!::new().writef_with(&cx, f"extern {name}{message}"), pos)
     }
 
     fn run(self, @cx: Domain!['k]) -> Program['k] {
@@ -1462,7 +1462,7 @@ impl FnLower['k] {
                 Some(t) => match t {
                     Prim(prim) => match o.lit {
                         Some(lit) => if !valid_literal(&cx, t, lit) {
-                            self.fail(&cx, f"literal {lit} does not fit {prim}".write(&cx, Buffer!::new()),
+                            self.fail(&cx, Buffer!::new().writef_with(&cx, f"literal {lit} does not fit {prim}"),
                                 if pos.line != 0u32 { pos } else { self.at.copy(&cx) });
                         },
                         None => (),
@@ -1576,7 +1576,7 @@ impl FnLower['k] {
                 self.fail(&cx, Buffer!::new().put("a raw read, write or alloca at a zero-size type"), pos);
             }
             let written = surface(@cx, ArenaVec::one(@cx, ty), ArenaVec::new(@cx), ArenaMap::new(@cx)).show(@cx, ty);
-            self.fail(&cx, f"a raw read, write or alloca at {written} needs Sized[{written}]".write(&cx, Buffer!::new()), pos);
+            self.fail(&cx, Buffer!::new().writef_with(&cx, f"a raw read, write or alloca at {written} needs Sized[{written}]"), pos);
         }
     }
 
@@ -1604,10 +1604,10 @@ impl FnLower['k] {
         let types = self.lowering.copy(&cx).types;
         let premises = self.sig.copy(&cx).premises;
         if kind.starts_with(&cx, Str::from_static(&cx, "fetch_")) && !types.atomic_available(@cx, Str::from_static(&cx, "AtomicInteger"), inner, premises) {
-            self.fail(&cx, f"atomic {kind} works on a pointer to an integer, or to a T with AtomicInteger[T]".write(&cx, Buffer!::new()), pos);
+            self.fail(&cx, Buffer!::new().writef_with(&cx, f"atomic {kind} works on a pointer to an integer, or to a T with AtomicInteger[T]"), pos);
         }
         if !types.atomic_available(@cx, Str::from_static(&cx, "Atomic"), inner, premises) {
-            self.fail(&cx, f"atomic {kind} works on a pointer to an integer, a bool or a pointer, or to a T with Atomic[T]".write(&cx, Buffer!::new()), pos);
+            self.fail(&cx, Buffer!::new().writef_with(&cx, f"atomic {kind} works on a pointer to an integer, a bool or a pointer, or to a T with Atomic[T]"), pos);
         }
     }
 
@@ -2092,7 +2092,7 @@ impl FnLower['k] {
             let (lent, at) = self.shared_matches.at(&cx, i);
             if overlap(&cx, path, lent) {
                 let name = place_name(@cx, lent);
-                self.fail(&cx, f"'{name}' is lent shared (&) by the match at {at} and cannot be {what}".write(&cx, Buffer!::new()), pos);
+                self.fail(&cx, Buffer!::new().writef_with(&cx, f"'{name}' is lent shared (&) by the match at {at} and cannot be {what}"), pos);
             }
             i = i + 1usize;
         }
@@ -2100,16 +2100,16 @@ impl FnLower['k] {
 
     fn here(self, @cx: Domain!['k]) -> Str['k] {
         let at = self.at.copy(&cx);
-        f"{at.line}:{at.col}".write(&cx, Buffer!::new()).save(@cx)
+        Buffer!::new().writef_with(&cx, f"{at.line}:{at.col}").save(@cx)
     }
 
     // Where a loop at the current position repeats through its `head`: a linear value its back edges
     // bring live that the loop started without, or bring consumed that it started with.
     fn loop_sites(self, @cx: Domain!['k], head: BlockB['k]) {
         let at = self.here(@cx);
-        self.sites.insert(@cx, head.label, f"when the loop at {at} repeats, but not where it starts".write(&cx, Buffer!::new()).save(@cx));
+        self.sites.insert(@cx, head.label, Buffer!::new().writef_with(&cx, f"when the loop at {at} repeats, but not where it starts").save(@cx));
         let key = Buffer!::new().write(&cx, head.label).put(" loop").save(@cx);
-        self.sites.insert(@cx, key, f"the loop at {at}".write(&cx, Buffer!::new()).save(@cx));
+        self.sites.insert(@cx, key, Buffer!::new().writef_with(&cx, f"the loop at {at}").save(@cx));
     }
 
     // Runs each arm in its block; the arms that finish meet in a join block taking their results, the
@@ -2688,7 +2688,7 @@ impl FnLower['k] {
     fn lower_expr(self, @cx: Domain!['k], e: Expr['k]) -> Option[Str['k]] {
         match e {
             Lit(l) => Option::Some.(self.expr_lit(@cx, l)),
-            FStr(f) => self.expr_fstring(@cx, f),
+            FStr(f) => self.fails(&cx, "internal error: inference rejects an f-string that is not written or lent", f.pos),
             Path(p) => self.expr_path(@cx, p),
             Tuple(n) => self.expr_tuple(@cx, n.id, n.value),
             Array(a) => self.expr_tuple(@cx, a.id, a.elems),
@@ -3242,7 +3242,7 @@ impl FnLower['k] {
         };
         let payload = if given.is_empty(&cx) {
             if !is_unit(@cx, payload_ty) {
-                self.fail(&cx, f"variant {name} used as a function value".write(&cx, Buffer!::new()), self.at.copy(&cx));
+                self.fail(&cx, Buffer!::new().writef_with(&cx, f"variant {name} used as a function value"), self.at.copy(&cx));
             }
             Option::Some.(self.emit(@cx, Op::new(@cx, "construct", C::unit(@cx), ArenaVec::new(@cx)).typed(C::unit(@cx))))
         } else if given.len(&cx) == 1usize {
@@ -3284,29 +3284,17 @@ impl FnLower['k] {
             },
             Builtin(name) => return self.builtin(@cx, c, name),
             Pointer(name, recv) => return self.pointer_method(@cx, c, name, recv),
-            FStringWrite(f, context) => {
-                let out_expr = match context {
-                    Some(_place) => c.args.at(&cx, 1usize),
-                    None => c.args.at(&cx, 0usize),
-                };
-                let out = match self.expr(@cx, out_expr) {
+            FStringWrite(f, place) => {
+                let out = match self.expr(@cx, c.args.at(&cx, 1usize)) {
                     Some(out) => out,
                     None => return Option::None,
                 };
-                return match context {
-                    Some(place) => {
-                        let path = match self.place_path(@cx, place) {
-                            Some(p) => p,
-                            None => self.fails(&cx, "write lends its context shared: .write(&cx, out), with cx a local or a field of one", c.pos),
-                        };
-                        let cty = self.substitute_type(@cx, self.type_of(&cx, expr_id(place)));
-                        self.fstring(@cx, f, out, path, cty)
-                    },
-                    None => {
-                        let unit = self.unit_place(@cx);
-                        self.fstring(@cx, f, out, unit, C::unit(@cx))
-                    },
+                let path = match self.place_path(@cx, place) {
+                    Some(p) => p,
+                    None => self.fails(&cx, "internal error: an f-string's body lends its context", c.pos),
                 };
+                let cty = self.substitute_type(@cx, self.type_of(&cx, expr_id(place)));
+                return self.fstring(@cx, f, out, path, cty);
             },
             Value => {
                 items.push(@cx, Item::Expr.(c.callee.copy(&cx)));
@@ -3985,12 +3973,12 @@ impl FnLower['k] {
                 || failure.is(&cx, "acquire") && (order.is(&cx, "acquire") || order.is(&cx, "acq_rel") || order.is(&cx, "seq_cst"))
                 || failure.is(&cx, "seq_cst") && order.is(&cx, "seq_cst");
             if !allowed {
-                self.fail(&cx, f"compare_exchange failure ordering {failure} is invalid for success ordering {order}".write(&cx, Buffer!::new()), expr_pos(args.at(&cx, 1usize)));
+                self.fail(&cx, Buffer!::new().writef_with(&cx, f"compare_exchange failure ordering {failure} is invalid for success ordering {order}"), expr_pos(args.at(&cx, 1usize)));
             }
         } else if kind.is(&cx, "load") && (order.is(&cx, "release") || order.is(&cx, "acq_rel"))
             || kind.is(&cx, "store") && (order.is(&cx, "acquire") || order.is(&cx, "acq_rel"))
             || kind.is(&cx, "fence") && order.is(&cx, "relaxed") {
-            self.fail(&cx, f"atomic {kind} does not support ordering {order}".write(&cx, Buffer!::new()), expr_pos(args.at(&cx, 0usize)));
+            self.fail(&cx, Buffer!::new().writef_with(&cx, f"atomic {kind} does not support ordering {order}"), expr_pos(args.at(&cx, 0usize)));
         }
         var out = Buffer!::new();
         i = 0usize;
@@ -4052,7 +4040,7 @@ impl FnLower['k] {
                 b
             },
         };
-        self.sites.insert(@cx, exit.label, f"on some paths out of {lp.place}".write(&cx, Buffer!::new()).save(@cx));
+        self.sites.insert(@cx, exit.label, Buffer!::new().writef_with(&cx, f"on some paths out of {lp.place}").save(@cx));
         if self.live(&cx) {
             self.jump(@cx, exit, ArenaVec::new(@cx));
         }
@@ -4070,7 +4058,7 @@ impl FnLower['k] {
     // The loop at the current position, through `head`, for `break` and `continue`.
     fn enter_loop(self, @cx: Domain!['k], head: BlockB['k], exit: Option[BlockB['k]]) -> Loop['k] {
         let at = self.here(@cx);
-        let lp = Loop.{ head, exit: ref_in(@cx, exit), brands: head.brands.clone(@cx), place: f"the loop at {at}".write(&cx, Buffer!::new()).save(@cx) };
+        let lp = Loop.{ head, exit: ref_in(@cx, exit), brands: head.brands.clone(@cx), place: Buffer!::new().writef_with(&cx, f"the loop at {at}").save(@cx) };
         self.loops.push(@cx, lp);
         lp
     }
@@ -4397,7 +4385,7 @@ impl FnLower['k] {
             None => (),
         };
         // where a `match &` is, for the message of what its arms may not do (`unshared`)
-        let at = if shared { Option::Some.(f"{m.pos.line}:{m.pos.col}".write(&cx, Buffer!::new()).save(@cx)) } else { Option::None };
+        let at = if shared { Option::Some.(Buffer!::new().writef_with(&cx, f"{m.pos.line}:{m.pos.col}").save(@cx)) } else { Option::None };
         let s = match place {
             Some(p) => p,
             None => match self.expr(@cx, m.scrutinee.copy(&cx)) {
@@ -4488,7 +4476,7 @@ impl FnLower['k] {
             } else {
                 var k = 0usize;
                 while k < types.len(&cx) {
-                    sources.push(@cx, f"{path}.{k}".write(&cx, Buffer!::new()).save(@cx));
+                    sources.push(@cx, Buffer!::new().writef_with(&cx, f"{path}.{k}").save(@cx));
                     k = k + 1usize;
                 }
             }
@@ -4560,7 +4548,7 @@ impl FnLower['k] {
     fn next_lifted(self, @cx: Domain!['k], kind: Str['static]) -> Str['k] {
         let n = self.lowering.copy(&cx).closures.copy(&cx);
         self.lowering.copy(&cx).closures.set(@cx, n + 1u64);
-        f"{self.name}#{kind}{n}".write(&cx, Buffer!::new()).save(@cx)
+        Buffer!::new().writef_with(&cx, f"{self.name}#{kind}{n}").save(@cx)
     }
 
     fn expr_closure(self, @cx: Domain!['k], c: S::Closure['k]) -> Option[Str['k]] {
@@ -4709,21 +4697,7 @@ impl FnLower['k] {
         Option::Some.(self.emit(@cx, Op::new(@cx, "foreach", ty, args).typed(ty).with_tys(self.identity_args(@cx)).from_node(f.id, f.pos)))
     }
 
-    fn expr_fstring(self, @cx: Domain!['k], f: S::FStr['k]) -> Option[Str['k]] {
-        let sig = self.lowering.copy(&cx).library_sig(@cx, "Buffer!::new", self.home);
-        let writer = self.emit(@cx, Op::new(@cx, "call", self.substitute_type(@cx, self.type_of(&cx, f.id)), ArenaVec::one(@cx, sig.name)));
-        let unit = self.unit_place(@cx);
-        self.fstring(@cx, f, writer, unit, C::unit(@cx))
-    }
-
     // A temporary holding `()`: the context an f-string without one lends its `Format`s.
-    fn unit_place(self, @cx: Domain!['k]) -> Str['k] {
-        let place = self.temporary(@cx, C::unit(@cx), Str::from_static(&cx, ""));
-        let value = self.unit(@cx);
-        let unit = self.emit(@cx, Op::new(@cx, "store", C::unit(@cx), ArenaVec::two(@cx, place, value)));
-        place
-    }
-
     // Writes each piece into the writer: text, and `{x}` of type `Str['static]`, through
     // `Write::write_static`, any other `{x}` through `Format::format`, which is lent the place
     // `context`, of type `cty`, and the value: `{&x}`'s place, or a temporary holding a Copy value.
@@ -4742,7 +4716,34 @@ impl FnLower['k] {
                     args.push(@cx, s);
                     writer = self.emit(@cx, Op::new(@cx, "trait_call", wty, args).with_tys(ArenaVec::one(@cx, wty)));
                 },
-                Expr(part) => {
+                Expr(part) => if self.results(&cx).fstring_calls.contains(&cx, expr_id(part)) {
+                    // `f(&cx, w)`: the closure's Copy captures and its places, then the context and the writer.
+                    let (binding, slots) = match self.lent_binding(&cx, part) {
+                        Some(found) => found,
+                        None => self.fails(&cx, "internal error: an f-string's closure part is not a lent closure", expr_pos(part)),
+                    };
+                    let parts = self.lent_of(@cx, binding.name, slots);
+                    var k = 0usize;
+                    while k < parts.mutable.len(&cx) {
+                        self.unshared(@cx, parts.mutable.at(&cx, k).name, "lent @", expr_pos(part));
+                        k = k + 1usize;
+                    }
+                    let code = self.lent_code_value(@cx, parts.code);
+                    let args = ArenaVec::two(@cx, code, parts.env);
+                    k = 0usize;
+                    while k < parts.shared.len(&cx) {
+                        args.push(@cx, parts.shared.at(&cx, k).name);
+                        k = k + 1usize;
+                    }
+                    k = 0usize;
+                    while k < parts.mutable.len(&cx) {
+                        args.push(@cx, parts.mutable.at(&cx, k).name);
+                        k = k + 1usize;
+                    }
+                    args.push(@cx, context);
+                    args.push(@cx, writer);
+                    writer = self.emit(@cx, Op::new(@cx, "call", wty, args));
+                } else {
                     let (lend, operand) = match part {
                         Unary(u) => if (u.op.is(&cx, "&") || u.op.is(&cx, "&mut")) { (true, u.operand.copy(&cx)) } else { (false, part) },
                         _ => (false, part),
@@ -4776,7 +4777,7 @@ impl FnLower['k] {
                             let vty = self.vty.at(&cx, v);
                             if !lend && !self.copy(@cx, vty) {
                                 match written_place(@cx, part) {
-                                    Some(place) => self.fail(&cx, f"{{{place}}} in an f-string drops a linear value; lend it with {{&{place}}}".write(&cx, Buffer!::new()), expr_pos(part)),
+                                    Some(place) => self.fail(&cx, Buffer!::new().writef_with(&cx, f"{{{place}}} in an f-string drops a linear value; lend it with {{&{place}}}"), expr_pos(part)),
                                     None => self.fails(&cx, "a value in an f-string is formatted and dropped, and this one is linear; bind it to a let and lend that", expr_pos(part)),
                                 }
                             }
