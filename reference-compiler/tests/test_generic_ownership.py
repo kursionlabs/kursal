@@ -21,7 +21,7 @@ class GenericOwnershipTests(unittest.TestCase):
         self.reject('forall T. fn bad(x: T) -> () { let y = x; () }', 'not consumed')
 
     def test_overwritten_generic_value(self):
-        self.reject('forall T. fn bad(x: T, y: T) -> T { let mut value = x; value = y; value }', 'overwrite')
+        self.reject('forall T. fn bad(x: T, y: T) -> T { var value = x; value = y; value }', 'overwrite')
 
     def test_generic_value_live_on_only_one_branch(self):
         self.reject('forall T. fn bad(x: T, y: T, flag: bool) -> T { if flag { x } else { y } }', 'linear value')
@@ -40,7 +40,7 @@ class GenericOwnershipTests(unittest.TestCase):
 
     def test_lent_abstract_value_may_remain_full(self):
         self.run_source('''forall T. fn observe(@x: T) -> () { () }
-            fn main() -> i32 { let mut x = 7i32; observe(@x); x }''', 7)
+            fn main() -> i32 { var x = 7i32; observe(@x); x }''', 7)
 
     def test_core_reports_unconsumed_generic_local(self):
         ty = C.Named('T')

@@ -239,7 +239,7 @@ write fails.
 | Python | Kursal |
 |---|---|
 | `str` | `Str['k]` (a byte view; `Str::from_static(&cx, "literal")`, `t.is(&cx, "literal")`, `t.eq(&cx, u)`, `t.cmp(&cx, u)`, `t.len()`, `slice`, `skip`, `find`, `split`, `starts_with`, `byte_or_zero`) |
-| building a `str` | `Buffer!::new().put("a").write(@cx, t).put(n).save(@cx)`; in a loop, `let mut out = Buffer!::new();` and `out = out.put(", ");` |
+| building a `str` | `Buffer!::new().put("a").write(@cx, t).put(n).save(@cx)`; in a loop, `var out = Buffer!::new();` and `out = out.put(", ");` |
 | `list`, `tuple` of values | `ArenaVec[T, 'k]` (`push`, `at`, `get` → `Option`, `set`, `len`, `pop` → `Option`, `clone`, `slice`, `skip`, `append`, `insert`, `remove`, `sort_by`, `contains`, `each`, `any`, `fold`, ...; each takes `@cx`) |
 | `dict` | `ArenaMap[K, V, 'k]` (insertion-ordered like `dict`: `insert`, `get` → `Option`, `at`, `get_or`, `contains`, `remove`, `keys`, `values`, `each`, `any`) |
 | `set` | `ArenaSet[K, 'k]` (insertion-ordered: `insert`, `contains`, `remove`, `keys`, `each`, `any`, `all`) |
@@ -931,7 +931,7 @@ These are the places where Kursal differs from what one might expect.
 
 - **Names.** Keywords cannot be field, method or variable names: `use export module struct tuple
   enum type premise fn extern impl trait instance const forall where as exposed unsafe closure exists
-  foreach of in for while break continue if else match let mut return pack true false self _`. Fields here are named
+  foreach of in for while break continue if else match let var mut return pack true false self _`. Fields here are named
   `ty`, `is_unsafe`, `home`, `quantifier`, `trait_name` and the like instead, and a premise held in a
   local is `required` (a core one) or `written` (one as the source writes it).
 - **A linear type's name ends with `!`.** `struct Buffer! { ... }` declares the name `Buffer!`, and
@@ -1152,12 +1152,12 @@ These are the places where Kursal differs from what one might expect.
   Copy; ...`); a linear value is bound first and its place lent. A group followed by a method call,
   `(e).&m()`, lends neither and is an error. A local's type may mention a generic brand or `'static`,
   which is in scope everywhere, so a `Str['static]` literal can be lent.
-- **Only a `let mut` is lent `@` or assigned.** The root of a place that is lent `@` (`@x`,
+- **Only a `var` is lent `@` or assigned.** The root of a place that is lent `@` (`@x`,
   `@x.f`, `x.@m()`, `f(@x)`, `match @x`, `for v in @it`)
-  or assigned is a `let mut`, an `@` place parameter (`@x: T`, `@self`), or a binder of a case
+  or assigned is a `var`, an `@` place parameter (`@x: T`, `@self`), or a binder of a case
   of a match lent `@`. A `let` never changes after it is bound (`a is not mutable; a place lent @
-  must be a `let mut``), nor does a parameter taken by value or `&`, `self` included, nor the binder of a
-  case of a match on a value or lent `&`: such a value is changed after `let mut x = x;` (`let mut self =
+  must be a `var``), nor does a parameter taken by value or `&`, `self` included, nor the binder of a
+  case of a match on a value or lent `&`: such a value is changed after `var x = x;` (`var self =
   self;`). Any binding may be lent `&` (`&x`, `match &x`, `{&x}` in an f-string, the context of
   `f"...".write(&x, out)`). A `match &x` lends `x` shared while its arms run, as a function only reads
   a place parameter lent `&`: an arm moves no linear value out of `x` or its payload, binders included,
@@ -1168,13 +1168,13 @@ These are the places where Kursal differs from what one might expect.
   also lends one of those places is rejected, as a plain read beside a lend is (`c is captured by value,
   read when the closure is made, while the same call lends it; bind the value before the call`). A closure passed by value or a `foreach` body holds its own
   value of what it captures, a copy or the value moved in, so it neither assigns nor lends a captured
-  name, a `let mut` included (`a is captured, and a body cannot lend what it captures; ...`); it takes a
-  place parameter instead, or the closure is lent to the call (below). `let mut` binds what `let` binds, and every name it binds may change: `let mut (tag, arena) =
-  ...;`, `let mut { x, ..rest } = p;`, `let mut [a, b] = xs;`, `let mut exists 'k. (tag, arena) =
-  Arena!::new(seed);`.
+  name, a `var` included (`a is captured, and a body cannot lend what it captures; ...`); it takes a
+  place parameter instead, or the closure is lent to the call (below). `var` binds what `let` binds, and every name it binds may change: `var (tag, arena) =
+  ...;`, `var { x, ..rest } = p;`, `var [a, b] = xs;`, `var exists 'k. (tag, arena) =
+  Arena!::new(seed);`. `mut` is reserved, and the old `let mut` is an error that names `var`.
 - **Brands.** `forall 'k.` binds a brand like a type parameter, and a type that holds branded storage
   takes it as its last argument (`ArenaVec[Str['k], 'k]`). A brand is minted by a constructor that
-  returns `exists 'k. ...` and is opened by `let exists 'k. ...`, or `let mut exists 'k. cx = Domain!::new(hash_seed());` to lend what it binds. An opening's
+  returns `exists 'k. ...` and is opened by `let exists 'k. ...`, or `var exists 'k. cx = Domain!::new(hash_seed());` to lend what it binds. An opening's
   names and an `exists` type's binders are distinct and new where they are written: never `'static`,
   a brand parameter, an earlier opening still in scope or an enclosing `exists`'s binder. A trait may
   take a brand as a parameter (`forall D, 'k. trait Discharge`, `instance Discharge[Checker['k], 'k]`). Only a
@@ -1340,14 +1340,14 @@ These are the places where Kursal differs from what one might expect.
   the call, to a parameter `@f: closure(u32) -> ()` or `&f: closure(u32) -> u32`, which calls it
   `f(i)` any number of times and needs no `Copy[Env]`. The closure lends what it captures to the call
   and gets it back after it: lent `@`, its body may assign and lend `@` what it captures, each
-  such capture a `let mut` or an `@` place parameter, and a linear capture is lent `@` even when
+  such capture a `var` or an `@` place parameter, and a linear capture is lent `@` even when
   only read; lent `&`, it only reads them. A `Copy` capture its body only reads goes in as a copy. A
   lent closure parameter is only called, or lent on to a call (`each(n, @f)`) or captured by a
   closure lent to one; it is not read, assigned or taken apart, and a function value takes none. One
   call takes it once: called, lent on or captured, not two of these (`f is lent to the same call twice,
   directly or by a closure that captures it; lend it once`), since what its places would overlap
   depends on how many its callers give it. A lent closure lives only for its call, so it may mention
-  a brand its block opened: `a.update(@cx, @|@x| ...)` right after `let mut exists 'k. cx
+  a brand its block opened: `a.update(@cx, @|@x| ...)` right after `var exists 'k. cx
   = ...`. Its code takes each brand open where it is written as a brand parameter. A by-value closure
   or a `foreach` body can't (`a closure or foreach body cannot mention the block-local brand 'k`),
   since it may run later or on another thread, and neither can one inside a lent closure, though

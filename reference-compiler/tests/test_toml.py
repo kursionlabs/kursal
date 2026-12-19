@@ -42,8 +42,8 @@ fn hex(d: u8) -> u8 {
 
 forall 'k.
 fn string(@cx: Domain!['k], out: Buffer!, s: Str['k]) -> Buffer! {
-    let mut out = out.write_byte(b'"');
-    let mut i = 0usize;
+    var out = out.write_byte(b'"');
+    var i = 0usize;
     while i < s.len() {
         let b = s.byte_or_zero(&cx, i);
         if b == b'"' || b == b'\\' {
@@ -75,8 +75,8 @@ fn value(@cx: Domain!['k], out: Buffer!, v: TomlValue['k]) -> Buffer! {
             string(@cx, out.put("{\"type\":\"").put(kind).put("\",\"value\":"), d.text).put("}")
         },
         TomlValue::Array(a) => {
-            let mut o = out.put("[");
-            let mut i = 0usize;
+            var o = out.put("[");
+            var i = 0usize;
             while i < a.len(&cx) {
                 if i > 0usize {
                     o = o.put(",");
@@ -92,9 +92,9 @@ fn value(@cx: Domain!['k], out: Buffer!, v: TomlValue['k]) -> Buffer! {
 
 forall 'k.
 fn table(@cx: Domain!['k], out: Buffer!, t: ArenaMap[Str['k], TomlValue['k], 'k]) -> Buffer! {
-    let mut o = out.put("{");
-    let mut first = true;
-    let mut i = 0usize;
+    var o = out.put("{");
+    var first = true;
+    var i = 0usize;
     while i < t.positions(&cx) {
         match t.key_at(&cx, i) {
             Option::Some(k) => {
@@ -113,8 +113,8 @@ fn table(@cx: Domain!['k], out: Buffer!, t: ArenaMap[Str['k], TomlValue['k], 'k]
 }
 
 fn main() -> i32 {
-    let mut exists 'k. cx = Domain!::new(std::process::hash_seed());
-    let mut cx = cx;
+    var exists 'k. cx = Domain!::new(std::process::hash_seed());
+    var cx = cx;
     let read = stdin().read_to_end();
     let input = match read {
         Result::Ok(b) => b,

@@ -37,7 +37,7 @@ ACCEPTED = (
     " pack 'a, 'b. Pair.(x, x) }",
     "fn f(t: foreach *F of (u32, u8) => Box[F], g: fn(T) -> T, a: [u8; 4usize]) -> Map[K, V -> _] {"
     " sizeof[u32]() }",
-    "fn f() -> u32 { let exists 'k. { a, b: (c, _), ..rest } = g(); let [x, y,] = h(); let mut n: u32 = 0u32;"
+    "fn f() -> u32 { let exists 'k. { a, b: (c, _), ..rest } = g(); let [x, y,] = h(); var n: u32 = 0u32;"
     " n = n + 1u32; s.a.0 = 3u32; unsafe *p = v; unsafe f(@x); n }",
     "fn f(b: bool, o: Option[u32]) -> u32 { if b { 1u32 } else if !b { 2u32 } else { 3u32 }"
     " match o { Option::Some(v) | Option::Other(v, _) => v, 0 | 1..=9 => { 1u32 } -5..=-1 => 3u32, _ => 0u32 } }",
@@ -48,7 +48,7 @@ ACCEPTED = (
     "fn f(c: u8) -> bool { let s = f\"{{x}} = {x + 1u32} {f\"{y}\"}\\n\"; c == b'\\n' || c == b'\\x41' && c != b' ' }",
     "fn f() -> f64 { 1_000.5f64 + 0x_ff as f64 + 0b1010u8 as f64 + 2f32 as f64 }",
     "use a::{B!, C! as D!}; fn f(x: B!) -> bool { let y = D!::new(); let z = B!.{ x }; a!=b && !c && a != b }",
-    "fn f(self, g: fn(closure() -> u32) -> u32) -> u32 { let mut self = self; let (self, x) = y; return x; }",
+    "fn f(self, g: fn(closure() -> u32) -> u32) -> u32 { var self = self; let (self, x) = y; return x; }",
     "forall R -> T, 'k. premise Runtime = Clock[R -> T], a::Mint[R -> 'k], Sized[R], Copy[R];"
     " forall R, T, 'k where Runtime[R -> T, 'k]. fn f(r: R) {}",
     "forall 'k. type Bytes = Slice[u8, 'k]; type Held! = (L!, u8); exposed type P = u32; impl Bytes['static] {}",
@@ -64,8 +64,8 @@ ACCEPTED = (
 # `forall` before a `use`, a `const`, a trait's method or an instance's, a `self` parameter after the
 # first, a closure type with no environment outside a parameter, a `return` as a block's tail, a type
 # alias without `=` or `;` or with brackets after its name, a named premise without `;` or with a
-# premise that has no arguments, a keyword used as a name, the old `&mut` for `@`, and a lend on the dot
-# that no method call follows.
+# premise that has no arguments, a keyword used as a name, the old `&mut` for `@` and `let mut` for
+# `var`, and a lend on the dot that no method call follows.
 REJECTED = (
     "fn f() { while c { break } }",
     "fn f() { let continue = 1u32; }",
@@ -105,6 +105,7 @@ REJECTED = (
     "fn f(&mut x: u32) {}",
     "fn f() { g(&mut x); }",
     "fn f() { &mut x.m(); }",
+    "fn f() { let mut x = 1u32; }",
     "fn f() { let a = x.@y; }",
     "fn f() { let a = x.&0; }",
 )

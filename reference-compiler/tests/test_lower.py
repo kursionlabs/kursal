@@ -27,9 +27,9 @@ ITER = "use package::option::Option;\nforall Self -> Item.\ntrait Iterate { fn n
 
 FSTRING_BRANCHES = """
 fn main() -> i32 {
-    let mut n = 5u32;
+    var n = 5u32;
     let msg = f"{if n == 5 { 7u32 } else { 8u32 }}:{match n { 5 => 9u32, _ => 10u32 }}:{&n}:{n}";
-    let mut exists 'opened. (tag, bytes, open) = msg.open();
+    var exists 'opened. (tag, bytes, open) = msg.open();
     let good = bytes.as_str().is(&tag, "7:9:5:5");
     open.discharge(tag).dispose();
     if good && n == 5 { 0i32 } else { 1i32 }
@@ -44,7 +44,7 @@ fn select(n: u32) -> fn(u32, u32) -> u32 {
     if n == 1 { combine } else { combine }
 }
 fn main() -> i32 {
-    let mut n = 1u32;
+    var n = 1u32;
     let bumped = bump(@n);
     let after = n;
     let a = combine(10, if true { 3 } else { 4 });
@@ -72,8 +72,8 @@ fn big(a: u64) -> u64 { a * 6364136223846793005u64 + 1442695040888963407u64 }
 """},
     "loops": {"lib.kur": """
 fn collatz(n: u32) -> u32 {
-    let mut x = n;
-    let mut steps = 0u32;
+    var x = n;
+    var steps = 0u32;
     while x != 1 {
         if x % 2 == 0 { x = x / 2; } else { x = 3 * x + 1; }
         steps = steps + 1;
@@ -81,7 +81,7 @@ fn collatz(n: u32) -> u32 {
     steps
 }
 fn find(limit: u32) -> u32 {
-    let mut i = 2u32;
+    var i = 2u32;
     while i < limit {
         if i * i > limit { return i; }
         i = i + 1;
@@ -89,10 +89,10 @@ fn find(limit: u32) -> u32 {
     0
 }
 fn nested(n: u32) -> u32 {
-    let mut total = 0u32;
-    let mut i = 0u32;
+    var total = 0u32;
+    var i = 0u32;
     while i < n {
-        let mut j = 0u32;
+        var j = 0u32;
         while j < i {
             total = total + i * j;
             j = j + 1;
@@ -141,7 +141,7 @@ fn main() -> i32 {
     let pair = ((1u32, 2u32), (3u32, 4u32));
     let (l1, r1) = pair;
     let (a, b) = l1;
-    let mut (c, d) = r1;
+    var (c, d) = r1;
     let l = Line.{ a: Pt.{ x: 1, y: 2 }, b: Pt.{ x: 30, y: 40 } };
     let arr = [a, b, c, d];
     let [p, q, r, s] = arr;
@@ -176,10 +176,10 @@ impl Cube { fn volume(self) -> u32 { self.side * self.side * self.side } }
 forall A, B. trait Pairing { fn pair(a: A, b: B) -> u32; }
 instance Pairing[u32, bool] { fn pair(a: u32, b: bool) -> u32 { if b { a } else { 0 } } }
 fn main() -> i32 {
-    let mut c = twice(Cube.{ side: 2 }, 3);
+    var c = twice(Cube.{ side: 2 }, 3);
     let v = c.volume();
     let n = twice(5u32, 2);
-    let mut p = Pairing[u32, bool]::pair(7, true);
+    var p = Pairing[u32, bool]::pair(7, true);
     (((v + n + p) % 251) as i32)
 }
 """},
@@ -204,9 +204,9 @@ fn score(@m: Mode) -> u32 {
     }
 }
 fn main() -> i32 {
-    let mut c = Cur.{ pos: 1, steps: 0 };
-    let mut i = 0u32;
-    let mut acc = 0u32;
+    var c = Cur.{ pos: 1, steps: 0 };
+    var i = 0u32;
+    var acc = 0u32;
     while i < 5 {
         acc = acc + advance(@c, i);
         i = i + 1;
@@ -214,7 +214,7 @@ fn main() -> i32 {
     let t = c.@total();
     c.@reset(3);
     let u = c.@total();
-    let mut m = Mode::Run.(7);
+    var m = Mode::Run.(7);
     let s1 = score(@m);
     m = Mode::Stop.(2, 3);
     let s2 = score(@m);
@@ -238,10 +238,10 @@ impl Pool! {
 }
 fn open(@b: Box!) -> u32 { let { v, n } = b; b = Box!.{ v: v + 1, n }; v + n }
 fn main() -> i32 {
-    let mut p = Pool!.{ free: 10, used: 0 };
-    let mut b = Box!.{ v: 4, n: 5 };
-    let mut i = 0u32;
-    let mut sum = 0u32;
+    var p = Pool!.{ free: 10, used: 0 };
+    var b = Box!.{ v: 4, n: 5 };
+    var i = 0u32;
+    var sum = 0u32;
     while i < 4 {
         sum = sum + p.@take() + open(@b);
         i = i + 1;
@@ -266,10 +266,10 @@ instance Iterate[Count -> u32] {
     }
 }
 fn main() -> i32 {
-    let mut it = Count.{ n: 0, end: 6 };
-    let mut s = 0u32;
+    var it = Count.{ n: 0, end: 6 };
+    var s = 0u32;
     for x in @it { s = s + x * x; }
-    let mut j = Count.{ n: 3, end: 5 };
+    var j = Count.{ n: 3, end: 5 };
     for y in @j { s = s + y; }
     ((s % 251) as i32)
 }
@@ -282,7 +282,7 @@ fn mint() -> exists 'r. Tag!['r] {
 }
 forall 'k. fn read(t: Tag!['k]) -> (Tag!['k], u32) { (t, 5) }
 fn use_tag(p: exists 'r. Tag!['r]) -> u32 {
-    let mut exists 'x. t = p;
+    var exists 'x. t = p;
     let (t2, n) = read(t);
     let { marker } = t2;
     n
@@ -296,7 +296,7 @@ fn main() -> i32 {
     let x = 5u32;
     let y = 2u32;
     let a = add3(pick(x), match y { 0 => 7, 1..=3 => 4, _ => 9 }, if x > 1 && y > 1 { 3 } else { 8 });
-    let mut t = (if x > 9 { 1u32 } else { 2u32 }, match y { 2 => 5u32, _ => 6u32 }, x);
+    var t = (if x > 9 { 1u32 } else { 2u32 }, match y { 2 => 5u32, _ => 6u32 }, x);
     let (p, q, r) = t;
     (((a + p + q + r) % 251u32) as i32)
 }
@@ -306,7 +306,7 @@ exposed struct Tag! { id: u32 }
 exposed struct Ctx! { tag: Tag!, count: u32, extra: u32 }
 fn bump(@t: Tag!) -> u32 { let { id } = t; t = Tag!.{ id: id + 1 }; id }
 fn run(@ctx: Ctx!) -> u32 {
-    let mut { tag, ..rest } = ctx;
+    var { tag, ..rest } = ctx;
     let count = bump(@tag);
     ctx = Ctx!.{ tag, count, ..rest };
     let { tag, count, extra } = ctx;
@@ -314,7 +314,7 @@ fn run(@ctx: Ctx!) -> u32 {
     count
 }
 fn main() -> i32 {
-    let mut c = Ctx!.{ tag: Tag!.{ id: 7 }, count: 0, extra: 9 };
+    var c = Ctx!.{ tag: Tag!.{ id: 7 }, count: 0, extra: 9 };
     let a = run(@c);
     let b = run(@c);
     let { tag, count, extra } = c;
@@ -337,7 +337,7 @@ fn adder(base: u32) -> u32 {
 fn main() -> i32 {
     let k = 10u32;
     let a = twice(|x| x * 2 + k, 3);
-    let mut c = Cur.{ n: 7 };
+    var c = Cur.{ n: 7 };
     let b = with_cur(@c, |@cur| -> u32 { cur.n = cur.n + 1; cur.n * 2 });
     let t = Tok!.{ id: 4 };
     let d = once(|x: u32| -> u32 { let { id } = t; id + x }, 3);
@@ -355,7 +355,7 @@ forall Env where Copy[Env]. fn run(f: closure[Env](Cur, u32) -> (Cur, u32), g: f
     a + b + c3.n + g(4)
 }
 fn main() -> i32 {
-    (run(|c: Cur, by: u32| { let mut cur = c; let result = bump(@cur, by); (cur, result) },
+    (run(|c: Cur, by: u32| { var cur = c; let result = bump(@cur, by); (cur, result) },
          plain, Cur.{ n: 1 }) as i32)
 }
 """},
@@ -378,7 +378,7 @@ exposed struct Pair { a: u32, b: u32 }
 fn add(amount: u32, @c: Cur) -> u32 { c.n = c.n + amount; c.n }
 fn call_with(f: closure(u32, @_: Cur) -> u32, @c: Cur) -> u32 { f(2, @c) }
 fn main() -> i32 {
-    let mut c = Cur.{ n: 1 };
+    var c = Cur.{ n: 1 };
     let bias = 4u32;
     let x = call_with(|amount: u32, @cur: Cur| -> u32 { add(amount + bias, @cur) }, @c);
     let p = Pair.{ a: 2, b: 3 };
@@ -408,20 +408,20 @@ fn main() -> i32 {
     "lent_closures": {"lib.kur": """
 exposed struct Tok! { n: u32 }
 fn each(n: u32, @f: closure(u32) -> ()) {
-    let mut i = 0u32;
+    var i = 0u32;
     while i < n { f(i); i = i + 1; }
 }
 fn total(n: u32, &f: closure(u32) -> u32) -> u32 {
-    let mut i = 0u32;
-    let mut sum = 0u32;
+    var i = 0u32;
+    var sum = 0u32;
     while i < n { sum = sum + f(i); i = i + 1; }
     sum
 }
 fn bump(@t: Tok!) { each(2, @|i| { t.n = t.n + i + 1; }); }
 fn peek(&t: Tok!) -> u32 { total(3, &|i| t.n * i) }
 fn main() -> i32 {
-    let mut seen = 0u32;
-    let mut t = Tok!.{ n: 1 };
+    var seen = 0u32;
+    var t = Tok!.{ n: 1 };
     let step = 3u32;
     each(4, @|i| {
         seen = seen + i;
@@ -435,22 +435,22 @@ fn main() -> i32 {
 """},
     "lent_closures_on": {"lib.kur": """
 exposed struct Tok! { n: u32 }
-fn each(n: u32, @f: closure(u32) -> ()) { let mut i = 0u32; while i < n { f(i); i = i + 1; } }
+fn each(n: u32, @f: closure(u32) -> ()) { var i = 0u32; while i < n { f(i); i = i + 1; } }
 fn look(&f: closure(u32) -> u32) -> u32 { f(1) + f(2) }
 fn forward(n: u32, @f: closure(u32) -> ()) { each(n, @f); }
 fn twice_look(&f: closure(u32) -> u32) -> u32 { look(&f) + look(&f) }
 fn nested(n: u32, @f: closure(u32) -> ()) { each(n, @|i| { f(i); f(i + 100); }); }
 fn deeper(&f: closure(u32) -> u32) -> u32 { look(&|i| look(&|j| f(i + j))) }
 fn main() -> i32 {
-    let mut s = 0u32;
+    var s = 0u32;
     let k = 3u32;
-    let mut t = Tok!.{ n: 1 };
+    var t = Tok!.{ n: 1 };
     forward(3, @|i| { s = s + i * k; });
     nested(2, @|i| { t.n = t.n + i; });
     let a = twice_look(&|i| i * k);
     let b = look(&|i| i + 1);
     let c = deeper(&|i| i * 10);
-    let mut z = 0u32;
+    var z = 0u32;
     each(4, @|i| { z = z + 1; });
     let { n } = t;
     (((s + n + a + b + c + z) % 251) as i32)
@@ -466,11 +466,11 @@ forall 'k. fn apply(@t: Tag!['k], @f: closure(@_: u32) -> u32) -> u32 { f(@t.n) 
 forall 'k. fn peek(&t: Tag!['k], &f: closure(u32) -> u32) -> u32 { f(t.n) }
 fn take(@x: u32, n: u32) -> u32 { x = x + n; x }
 fn run(p: exists 'r. Tag!['r], n: u32) -> u32 {
-    let mut exists 'x. t = p;
+    var exists 'x. t = p;
     let a = apply(@t, @|@x| take(@x, n));
     let k = 2u32;
     let b = apply(@t, @|@x| take(@x, k + n));
-    let mut seen = 0u32;
+    var seen = 0u32;
     let c = apply(@t, @|@x| { seen = x; take(@x, n) });
     let d = peek(&t, &|x| x * k);
     let { marker, n: last } = t;
@@ -493,7 +493,7 @@ fn score(r: Result[bool, u32]) -> u32 {
     match r { Result::Ok(b) => if b { 1 } else { 2 }, Result::Err(n) => n + 10 }
 }
 fn main() -> i32 {
-    let mut c = Cur.{ n: 0 };
+    var c = Cur.{ n: 0 };
     let a = code(get(Option::Some.((3, true)), @c));
     let b = code(get(Option::None, @c));
     ((a + b + c.n + score(transform(Result::Ok.(0))) + score(transform(Result::Err.(7)))) as i32)
@@ -626,9 +626,9 @@ enum E { A(u32, u32), B(u32) }
 fn bump(@a: u32, @b: u32, @c: u32) { a = a + 1u32; b = b + 2u32; c = c + 3u32; }
 fn swap(@x: u32, @y: u32) { let t = x; x = y; y = t; }
 fn main() -> i32 {
-    let mut t = T3.{ a: 1u32, b: 2u32, c: 3u32 };
+    var t = T3.{ a: 1u32, b: 2u32, c: 3u32 };
     bump(@t.a, @t.b, @t.c);
-    let mut e = E::A.(10u32, 20u32);
+    var e = E::A.(10u32, 20u32);
     match @e {
         A(x, y) => swap(@x, @y),
         B(n) => (),
@@ -657,8 +657,8 @@ struct Point { value: u32 }
 fn bump(@x: u32) { x = x + 1u32; }
 fn sum(limit: u32, base: u32) -> u32 {
     let step = base + 1u32;
-    let mut i = 0u32;
-    let mut total = 0u32;
+    var i = 0u32;
+    var total = 0u32;
     while i < limit {
         total = if i == 0u32 { total + step } else { total + base };
         i = i + 1u32;
@@ -666,12 +666,12 @@ fn sum(limit: u32, base: u32) -> u32 {
     total
 }
 fn earlier(flag: bool) -> u32 {
-    let mut x = 10u32;
+    var x = 10u32;
     let result = x + ({ x = 13u32; if flag { 1u32 } else { 2u32 } });
     result + x
 }
 fn many_blocks(flag: bool) -> u32 {
-    let mut x = 10u32;
+    var x = 10u32;
     if flag { x = x + 1u32; }
     if flag { x = x + 2u32; }
     if flag { x = x + 4u32; }
@@ -679,7 +679,7 @@ fn many_blocks(flag: bool) -> u32 {
     x
 }
 fn main() -> i32 {
-    let mut point = Point.{ value: sum(3u32, 4u32) };
+    var point = Point.{ value: sum(3u32, 4u32) };
     point.value = point.value + 1u32;
     bump(@point.value);
     (point.value + earlier(true) + many_blocks(true)) as i32
@@ -751,14 +751,14 @@ fn first(e: E) -> u32 {
     match e { E::Pair(a, _) => a, E::Single(_) => 0, E::Unit => 0 }
 }
 fn main() -> i32 {
-    let mut e = E::Pair.(2, 3);
+    var e = E::Pair.(2, 3);
     let a = whole(e);
     let b = change(@e);
     let c = split(@e);
     let d = whole(e);
     let f = first(e);
-    let mut single = E::Single.(1);
-    let mut unit = E::Unit;
+    var single = E::Single.(1);
+    var unit = E::Unit;
     ((a + b + c + d + f + change(@single) + change(@unit) + whole(unit)) as i32)
 }
 """
@@ -778,7 +778,7 @@ exposed struct Cur { n: u32 }
 fn bump(@c: Cur, by: u32) -> u32 { let old = c.n; c.n = old + by; old }
 fn invoke(f: fn(@_: Cur, u32) -> u32, @c: Cur) -> u32 { f(@c, 2) }
 fn main() -> i32 {
-    let mut c = Cur.{ n: 1 };
+    var c = Cur.{ n: 1 };
     let f: fn(@_: Cur, u32) -> u32 = bump;
     let a = invoke(f, @c);
     let b = f(@c, 3);

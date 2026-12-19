@@ -124,7 +124,7 @@
 "fn" @keyword.function
 
 [
-  "mut"
+  "var"
   "const"
   "unsafe"
 ] @keyword.modifier
@@ -200,7 +200,7 @@
 (place_slot (lend) name: (_) @attribute)
 
 ; --------------------------------------------------------- reserved words --
-; `module` is reserved: the compiler rejects it wherever it appears.
+; `module` and `mut` are reserved: the compiler rejects them wherever they appear.
 
 ((identifier) @keyword
-  (#eq? @keyword "module"))
+  (#any-of? @keyword "module" "mut"))

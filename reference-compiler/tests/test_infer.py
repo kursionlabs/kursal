@@ -58,7 +58,7 @@ class TypeTests(unittest.TestCase):
         self.assertEqual(stmt_types(r, "f"), [U32])
 
     def test_methods_and_lent_receivers(self):
-        r = run("fn f(c: Cur) -> u32 { let mut d = c; let a = d.@bump(1u32); let b = d.get(); a + b }\n")
+        r = run("fn f(c: Cur) -> u32 { var d = c; let a = d.@bump(1u32); let b = d.get(); a + b }\n")
         body = fn(r, "f").body
         call = body.stmts[1].value
         self.assertIsInstance(call.call, FnCall)
@@ -69,8 +69,8 @@ class TypeTests(unittest.TestCase):
         self.assertEqual(body.stmts[2].value.ty, U32)
 
     def test_trait_dispatch_solves_determined_parameters(self):
-        r = run("fn f(c: Cur) -> u32 { let mut d = c; let o = d.@step(); match o { Opt::Some(n) => n, Opt::None => 0u32 } }\n"
-                "forall S, I where Next[S -> I]. fn g(s: S) -> Opt[I] { let mut t = s; t.@step() }\n")
+        r = run("fn f(c: Cur) -> u32 { var d = c; let o = d.@step(); match o { Opt::Some(n) => n, Opt::None => 0u32 } }\n"
+                "forall S, I where Next[S -> I]. fn g(s: S) -> Opt[I] { var t = s; t.@step() }\n")
         call = fn(r, "f").body.stmts[1].value
         self.assertIsInstance(call.call, TraitCall)
         self.assertEqual(call.call.trait, "p::Next")
@@ -97,12 +97,12 @@ instance Next[Wrap[T] -> I] {
     fn step(@it: Wrap[T]) -> Opt[I] { Opt::None }
 }
 """
-        r = run(wrapper + "fn f(c: Wrap[Cur]) -> Opt[u32] { let mut d = c; d.@step() }")
+        r = run(wrapper + "fn f(c: Wrap[Cur]) -> Opt[u32] { var d = c; d.@step() }")
         call = fn(r, "f").body.tail.call
         self.assertEqual(call.targs, (C.Named("p::Wrap", (named("Cur"),)), U32))
         with self.assertRaisesRegex(InferError, "no instance of Next\\[Other -> _\\]"):
             run(wrapper + "exposed struct Other {}\n"
-                "fn f(c: Wrap[Other]) -> Opt[u32] { let mut d = c; d.@step() }")
+                "fn f(c: Wrap[Other]) -> Opt[u32] { var d = c; d.@step() }")
 
     def test_try_unwraps_direct_option(self):
         r = run("fn f(o: core::option::Option[u32]) -> core::option::Option[bool] { let n = o?; core::option::Option::Some.(n == 0) }\n")
@@ -169,7 +169,7 @@ instance Next[Wrap[T] -> I] {
 
     def test_lent_match_and_tuple_constructors(self):
         r = run("exposed tuple Pair(u32, bool);\n"
-                "fn f(o: Opt[u32]) -> Pair { let mut p = o; let n = match @p { Opt::Some(v) => v, Opt::None => 0u32 }; "
+                "fn f(o: Opt[u32]) -> Pair { var p = o; let n = match @p { Opt::Some(v) => v, Opt::None => 0u32 }; "
                 "Pair.(n, true) }\n")
         body = fn(r, "f").body
         self.assertTrue(body.stmts[1].value.lent)
@@ -262,12 +262,12 @@ class ErrorTests(unittest.TestCase):
         self.rejects("fn f() -> u32 { let x = 5; 0u32 }\n")
 
     def test_lend_must_match_parameter_mode(self):
-        self.rejects("fn f(c: Cur) -> u32 { let mut d = c; let n = d.bump(1u32); n }\n")
+        self.rejects("fn f(c: Cur) -> u32 { var d = c; let n = d.bump(1u32); n }\n")
         self.rejects("fn g(@c: Cur) -> u32 { 0u32 }\nfn f(c: Cur) -> u32 { g(c) }\n")
-        self.rejects("fn f(c: Cur) -> Cur { let mut d = c; id(@d) }\n")
+        self.rejects("fn f(c: Cur) -> Cur { var d = c; id(@d) }\n")
 
     def test_no_instance(self):
-        self.rejects("exposed struct Other { x: u32 }\nfn f(o: Other) -> u32 { let mut p = o; let n = p.@step(); 0u32 }\n")
+        self.rejects("exposed struct Other { x: u32 }\nfn f(o: Other) -> u32 { var p = o; let n = p.@step(); 0u32 }\n")
         self.rejects("exposed struct Other { x: u32 }\nforall S, I where Next[S -> I]. fn g(s: S) -> u32 { 0u32 }\n"
                      "fn f(o: Other) -> u32 { g(o) }\n")
 

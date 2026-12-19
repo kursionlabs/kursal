@@ -6,8 +6,8 @@
  * takes more than a program's shape: a chained comparison, `p.0.1`, an assignment to something that
  * is not a place (`*p = v`, which is written `unsafe *p = v`, among them), a `match` arm with no
  * comma after a body that needs one (any body but a block-like one before the next arm, and a
- * `return` in the last arm), and the reserved word `module` used as a name parse here and are
- * rejected by the compiler.
+ * `return` in the last arm), and the reserved words `module` and `mut` used as names parse here and
+ * are rejected by the compiler.
  */
 
 function commaSep1(rule) {
@@ -52,12 +52,12 @@ module.exports = grammar({
 
   word: $ => $.identifier,
 
-  // The reference parser's keywords, which are never a name; `module` is left out, as above.
+  // The reference parser's keywords, which are never a name; `module` and `mut` are left out, as above.
   reserved: {
     global: _ => [
       'use', 'export', 'struct', 'tuple', 'enum', 'type', 'premise', 'fn', 'extern', 'impl', 'trait', 'instance', 'const',
       'forall', 'where', 'as', 'exposed', 'unsafe', 'closure', 'exists', 'foreach', 'of', 'in', 'for',
-      'while', 'break', 'continue', 'if', 'else', 'match', 'let', 'mut', 'return', 'pack', 'true', 'false', 'self',
+      'while', 'break', 'continue', 'if', 'else', 'match', 'let', 'var', 'return', 'pack', 'true', 'false', 'self',
       '_',
     ],
   },
@@ -418,10 +418,9 @@ module.exports = grammar({
       $.expression_statement,
     ),
 
-    // `let mut` binds what `let` binds, and every name it binds may change.
+    // `var` binds what `let` binds, and every name it binds may change.
     let_statement: $ => seq(
-      'let',
-      optional('mut'),
+      choice('let', 'var'),
       optional(seq('exists', brandList($), '.')),
       field('pattern', $._pattern),
       optional(seq(':', field('type', $._type))),
@@ -440,7 +439,7 @@ module.exports = grammar({
 
     // ----------------------------------------------------------- patterns --
 
-    // `self` binds as a name does: `let mut self = self;`.
+    // `self` binds as a name does: `var self = self;`.
     _pattern: $ => choice(
       $.identifier,
       $.self,

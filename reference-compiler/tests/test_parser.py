@@ -485,6 +485,8 @@ class ExpressionShapeTests(unittest.TestCase):
         for old, message in (("fn f(&mut x: u32) {}", "1:6: an exclusive lend is written `@`, not `&mut`"),
                              ("fn f() { g(&mut x); }", "1:12: an exclusive lend is written `@`, not `&mut`"),
                              ("fn f() { x.&mut m(); }", "1:12: an exclusive lend is written `@`, not `&mut`"),
+                             ("fn f() { let mut x = 1u32; }", "1:14: a binding that may change is written `var`, not `let mut`"),
+                             ("fn f() { let mut = 1u32; }", "1:14: a binding that may change is written `var`, not `let mut`"),
                              ("fn f() { x.@y; }", "a lend on the dot is a method call's")):
             with self.assertRaisesRegex(KursError, message):
                 S.parse(old)
@@ -613,7 +615,7 @@ class StatementShapeTests(unittest.TestCase):
         self.assertIsInstance(b.stmts[2].pattern, S.PArray)
 
     def test_a_var_binds_what_a_let_binds(self):
-        b = body("let mut exists 'k. (tag, s) = buf.open(); let mut { a, ..rest } = t; let mut [x, y] = arr; let mut n: u32 = 0; "
+        b = body("var exists 'k. (tag, s) = buf.open(); var { a, ..rest } = t; var [x, y] = arr; var n: u32 = 0; "
                  "let m = 1; 0")
         self.assertEqual([s.mutable for s in b.stmts], [True, True, True, True, False])
         self.assertEqual(b.stmts[0].brands, ("'k",))
