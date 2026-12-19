@@ -26,9 +26,12 @@ OPTION = "forall T. exposed enum Option { Some(T), None }\n"
 ITER = "use package::option::Option;\nforall Self -> Item.\ntrait Iterate { fn next(@it: Self) -> Option[Item]; }\n"
 
 FSTRING_BRANCHES = """
+use std::buffer::Buffer!;
+use std::fmt::Write;
+
 fn main() -> i32 {
     var n = 5u32;
-    let msg = f"{if n == 5 { 7u32 } else { 8u32 }}:{match n { 5 => 9u32, _ => 10u32 }}:{&n}:{n}";
+    let msg = Buffer!::new().writef(f"{if n == 5 { 7u32 } else { 8u32 }}:{match n { 5 => 9u32, _ => 10u32 }}:{&n}:{n}");
     var exists 'opened. (tag, bytes, open) = msg.open();
     let good = bytes.as_str().is(&tag, "7:9:5:5");
     open.discharge(tag).dispose();
@@ -720,10 +723,10 @@ fn main() -> i32 {
     def test_an_fstring_rejects_a_linear_value_it_would_drop_where_it_is_written(self):
         with tempfile.TemporaryDirectory(prefix="kursal-fstring-") as base:
             path = Path(base) / "fstr_lin.kur"
-            path.write_text("use std::buffer::Buffer!;\nuse std::io::stdout;\nfn main() {\n"
-                            "    let name = Buffer!::new();\n    f\"hi {name}\\n\".write(stdout()).dispose();\n}\n")
+            path.write_text("use std::buffer::Buffer!;\nuse std::fmt::Write;\nuse std::io::stdout;\nfn main() {\n"
+                            "    let name = Buffer!::new();\n    stdout().writef(f\"hi {name}\\n\").dispose();\n}\n")
             resolver = resolve(path)
-            with self.assertRaisesRegex(KursError, r"fstr_lin\.kur:5:11: \{name\} in an f-string drops a linear value; "
+            with self.assertRaisesRegex(KursError, r"fstr_lin\.kur:6:27: \{name\} in an f-string drops a linear value; "
                                                    r"lend it with \{&name\}$"):
                 lower(resolver, signatures(resolver))
 

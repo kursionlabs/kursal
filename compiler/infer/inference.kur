@@ -111,7 +111,7 @@ exposed enum Callee {
     // a pointer method, and its receiver
     Pointer(Str['k], Expr['k]),
     // an f-string written into a writer, and the place `.write(@cx, out)` lends, if any
-    FStringWrite(S::FStr['k], Option[Expr['k]]),
+    FStringWrite(S::FStr['k], Expr['k]),
 }
 
 // One captured binding, in first-use order.
@@ -197,6 +197,9 @@ exposed struct Results {
     rest_ids: ArenaMap[u32, u32, 'k],
     // f-strings: the `{x}` parts of type `Str['static]`, written as text is
     static_parts: ArenaSet[u32, 'k],
+    // f-strings: the `{f}` parts that name a closure lent to the function, called `f(&cx, w)`, and the
+    // mode `f` lends its environment in
+    fstring_calls: ArenaMap[u32, Str['k], 'k],
     // `&(e)` arguments that lend a temporary holding `e`'s value
     temporaries: ArenaSet[u32, 'k],
 }
@@ -209,7 +212,7 @@ fn new_results(@cx: Domain!['k], count: usize) -> Results['k] {
         field_ids: ArenaMap::new(@cx), spread_ids: ArenaMap::new(@cx), case_binders: ArenaMap::new(@cx), case_labels: ArenaMap::new(@cx), lent: ArenaMap::new(@cx),
         param_ids: ArenaMap::new(@cx), captures: ArenaMap::new(@cx), changed: ArenaMap::new(@cx), witnesses: ArenaMap::new(@cx), try_kinds: ArenaMap::new(@cx),
         opened: ArenaMap::new(@cx), options: ArenaMap::new(@cx), next_calls: ArenaMap::new(@cx), rest_ids: ArenaMap::new(@cx),
-        static_parts: ArenaSet::new(@cx), temporaries: ArenaSet::new(@cx),
+        static_parts: ArenaSet::new(@cx), fstring_calls: ArenaMap::new(@cx), temporaries: ArenaSet::new(@cx),
     }
 }
 
@@ -273,7 +276,7 @@ fn new_frame(@cx: Domain!['k]) -> Frame['k] {
 // What a lent closure parameter `name` is used as, other than called or lent on.
 forall 'k.
 fn lent_closure_use(&cx: Domain!['k], name: Str['k]) -> Buffer! {
-    f"{name} is a closure lent to this function: it is only called, or lent on to a call".write(&cx, Buffer!::new())
+    Buffer!::new().writef_with(&cx, f"{name} is a closure lent to this function: it is only called, or lent on to a call")
 }
 
 forall 'k.
@@ -688,6 +691,35 @@ fn lend_mode(&cx: Domain!['k], k: usize, places: ArenaVec[usize, 'k], shared: Ar
     }
 }
 
+// Whether `c` is the body the parser gives an f-string argument's closure: its writer is the closure's
+// parameter, which no source can name.
+forall 'k.
+fn is_fstring_body(&cx: Domain!['k], c: S::Call['k]) -> bool {
+    if c.args.len(&cx) != 2usize {
+        return false;
+    }
+    match c.args.at(&cx, 1usize) {
+        Path(p) => p.segments.at(&cx, 0usize).name.is(&cx, "out$"),
+        _ => false,
+    }
+}
+
+// Whether `arg` is an f-string argument, which the parser makes a closure lent to the call.
+forall 'k.
+fn is_lent_fstring(&cx: Domain!['k], arg: Expr['k]) -> bool {
+    match arg {
+        Unary(u) => if u.op.is(&cx, "&") {
+            match u.operand.copy(&cx) {
+                Closure(made) => made.params.len(&cx) > 0usize && made.params.at(&cx, 0usize).name.is(&cx, "cx$"),
+                _ => false,
+            }
+        } else {
+            false
+        },
+        _ => false,
+    }
+}
+
 // The error for an argument whose lend disagrees with its parameter's mode.
 forall 'k.
 fn mode_mismatch(&cx: Domain!['k], mode: Str['k]) -> Str['k] {
@@ -888,7 +920,7 @@ impl Infer['k] {
         if names.len(&cx) == 2usize {
             owner = spelling.name(&cx, names.at(&cx, 1usize));
         }
-        kurs_error_in(&cx, f"an instance of {trait_name} belongs in the package that declares {trait_name} or {owner}".write(&cx, Buffer!::new()), file, inst.pos);
+        kurs_error_in(&cx, Buffer!::new().writef_with(&cx, f"an instance of {trait_name} belongs in the package that declares {trait_name} or {owner}"), file, inst.pos);
     }
 
     fn index_trait_methods(self, @cx: Domain!['k]) {
@@ -1550,7 +1582,7 @@ impl Body['k] {
             let unit = match least {
                 Some(b) => {
                     let (item, pos) = self.foreaches.at(&cx, b);
-                    self.fail(&cx, f"the type of foreach item {item} escapes its lexical scope".write(&cx, Buffer!::new()), pos)
+                    self.fail(&cx, Buffer!::new().writef_with(&cx, f"the type of foreach item {item} escapes its lexical scope"), pos)
                 },
                 None => (),
             };
@@ -1572,7 +1604,7 @@ impl Body['k] {
                 let p = params.at(&cx, k);
                 if !ground(&cx, sub.at(&cx, p.name)) {
                     let argument = if is_brand(p.kind) { brand_name(@cx, p.name) } else { surface(@cx, ArenaVec::new(@cx), ArenaVec::new(@cx), ArenaMap::new(@cx)).name(&cx, p.name) };
-                    self.fail(&cx, f"cannot infer the type argument {argument} of {owner}".write(&cx, Buffer!::new()), pos);
+                    self.fail(&cx, Buffer!::new().writef_with(&cx, f"cannot infer the type argument {argument} of {owner}"), pos);
                 }
                 k = k + 1usize;
             }
@@ -1725,9 +1757,9 @@ impl Body['k] {
             },
             MutableCapture(name, ty, shared) => if !self.inf.copy(&cx).types.is_copy(@cx, zonk(@cx, ty), self.kinds) {
                 if shared {
-                    self.fail(&cx, f"{name} is lent shared (&) and cannot be captured by a closure lent @, which lends what it captures @; lend the closure &, or pass it a place parameter".write(&cx, Buffer!::new()), pos);
+                    self.fail(&cx, Buffer!::new().writef_with(&cx, f"{name} is lent shared (&) and cannot be captured by a closure lent @, which lends what it captures @; lend the closure &, or pass it a place parameter"), pos);
                 }
-                self.fail(&cx, f"{name} is captured by a closure lent @, which lends it @; a place lent @ must be a `var`".write(&cx, Buffer!::new()), pos);
+                self.fail(&cx, Buffer!::new().writef_with(&cx, f"{name} is captured by a closure lent @, which lends it @; a place lent @ must be a `var`"), pos);
             },
             CopyTemporary(ty) => if !self.inf.copy(&cx).types.is_copy(@cx, zonk(@cx, ty), self.kinds) {
                 self.fails(&cx, "a temporary lent shared must be Copy; bind the value and lend the place", pos);
@@ -1757,7 +1789,7 @@ impl Body['k] {
                     if !s.given.contains(&cx, name) {
                         let have = match s.bundle.types.get(&cx, name) {
                             Some(t) => t,
-                            None => self.fail(&cx, f"..{s.spread} has no field {name}".write(&cx, Buffer!::new()), pos),
+                            None => self.fail(&cx, Buffer!::new().writef_with(&cx, f"..{s.spread} has no field {name}"), pos),
                         };
                         self.unify_at(@cx, have, s.fields.at(&cx, name), pos);
                     }
@@ -1780,7 +1812,7 @@ impl Body['k] {
                     _ => false,
                 };
                 if !integer {
-                    self.fail(&cx, f"{name} needs an integer".write(&cx, Buffer!::new()), pos);
+                    self.fail(&cx, Buffer!::new().writef_with(&cx, f"{name} needs an integer"), pos);
                 }
             },
             FloatOp(name, ty) => {
@@ -1789,7 +1821,7 @@ impl Body['k] {
                     _ => false,
                 };
                 if !float {
-                    self.fail(&cx, f"{name} needs a float".write(&cx, Buffer!::new()), pos);
+                    self.fail(&cx, Buffer!::new().writef_with(&cx, f"{name} needs a float"), pos);
                 }
             },
             Pack(p) => {
@@ -1929,7 +1961,7 @@ impl Body['k] {
         let unit = match prune(&cx, ty) {
             Named(name, _args) => match self.inf.copy(&cx).types.program.types.get(&cx, name) {
                 Some(decl) => if !self.inf.copy(&cx).types.is_exposed(@cx, decl, Option::Some.(self.home)) {
-                    self.fail(&cx, f"the shape of {name} is not exposed here".write(&cx, Buffer!::new()), pos);
+                    self.fail(&cx, Buffer!::new().writef_with(&cx, f"the shape of {name} is not exposed here"), pos);
                 },
                 None => (),
             },
@@ -1972,7 +2004,7 @@ impl Body['k] {
                     self.fails(&cx, POINTER_TO_SUM, pos);
                 }
                 let shown = self.shown(@cx, source);
-                self.fail(&cx, f"the shape of {shown} is not visible here: write `where Exposed[{shown}]`, or expose its declaration to this module".write(&cx, Buffer!::new()), pos);
+                self.fail(&cx, Buffer!::new().writef_with(&cx, f"the shape of {shown} is not visible here: write `where Exposed[{shown}]`, or expose its declaration to this module"), pos);
             }
             return;
         }
@@ -2125,7 +2157,7 @@ impl Body['k] {
                     f = f - 1usize;
                     let frame = self.frames.at(&cx, f);
                     if local.is_closure && frame.lent.is_empty() {
-                        self.fail(&cx, f"{name} is a closure lent to this function, and only a closure lent to a call can capture it".write(&cx, Buffer!::new()), pos);
+                        self.fail(&cx, Buffer!::new().writef_with(&cx, f"{name} is a closure lent to this function, and only a closure lent to a call can capture it"), pos);
                     }
                     if !frame.locals.any(&cx, |&cx, seen: (Str['k], Local['k], Pos)| seen.1.id == local.id) {
                         frame.locals.push(@cx, (name, local, pos));
@@ -2342,7 +2374,7 @@ impl Body['k] {
         while i < names.len(&cx) {
             let name = names.at(&cx, i);
             if name.is(&cx, "static") || opened_before.contains(&cx, name) || self.params.any(&cx, |&cx, p: Param['k]| is_brand(p.kind) && p.name.eq(&cx, name)) {
-                self.fail(&cx, f"{form} '{name} reuses a brand already in scope".write(&cx, Buffer!::new()), l.pos);
+                self.fail(&cx, Buffer!::new().writef_with(&cx, f"{form} '{name} reuses a brand already in scope"), l.pos);
             }
             i = i + 1usize;
         }
@@ -2549,7 +2581,7 @@ impl Body['k] {
             },
             UnsafeStore(s) => self.apply(@cx, ArenaVec::two(@cx, (s.pointer.copy(&cx), Pat::PtrT), (s.value.copy(&cx), Pat::T)), Pat::Unit, s.pos),
             Lit(l) => self.expr_lit(@cx, l),
-            FStr(f) => self.expr_fstring(@cx, f, C::named(self.library(@cx, "Buffer!"), ArenaVec::new(@cx)), C::unit(@cx)),
+            FStr(f) => self.fails(&cx, "an f-string is a closure lent to a call: pass it as an argument, out.writef(f\"...\")", f.pos),
             Path(p) => self.expr_path(@cx, p),
             Tuple(n) => {
                 let elems: ArenaVec[Type['k], 'k] = ArenaVec::new(@cx);
@@ -2748,12 +2780,19 @@ impl Body['k] {
 
     /// Each `{x}` of the f-string needs `Format[X, W, C]`, for `W` the `writer` it is written into and `C`
     /// the `context` lent to it (`()` but for `.write(&cx, out)`), but one of type `Str['static]`, which
-    /// is written as the text around it is, by `write_static`.
+    /// is written as the text around it is, by `write_static`. An `{f}` that names a closure lent to this
+    /// function is called instead, `f(&cx, w)`: it writes into the writer.
     fn expr_fstring(self, @cx: Domain!['k], f: S::FStr['k], writer: Type['k], context: Type['k]) -> Type['k] {
         var i = 0usize;
         while i < f.parts.len(&cx) {
             let unit = match f.parts.at(&cx, i) {
-                Expr(part) => {
+                Expr(part) => if self.names_lent_closure(@cx, part) {
+                    let mode = match part {
+                        Path(p) => self.fstring_call(@cx, p, writer, context),
+                        _ => self.fails(&cx, "internal error: an f-string's closure part is not a path", S::expr_pos(part)),
+                    };
+                    self.results(&cx).fstring_calls.insert(@cx, S::expr_id(part), mode);
+                } else {
                     let (lent, operand) = match part {
                         Unary(u) => if is_lend(&cx, u.op) {
                             if u.op.is(&cx, "&mut") {
@@ -2773,26 +2812,59 @@ impl Body['k] {
             };
             i = i + 1usize;
         }
-        C::named(self.library(@cx, "Buffer!"), ArenaVec::new(@cx))
+        writer
     }
 
-    // `f"...".write(&cx, out)`: the place `cx` is lent shared to each `{x}`'s `Format`, so each may read
-    // through it.
-    fn fstring_reading(self, @cx: Domain!['k], c: S::Call['k], f: S::FStr['k]) -> Type['k] {
-        let lent = c.args.at(&cx, 0usize);
-        let place = match lent {
-            Unary(u) => if u.op.is(&cx, "&") && self.is_place(&cx, u.operand.copy(&cx)) {
-                u.operand.copy(&cx)
+    // Whether the f-string part `part` is the name of a local that is a closure lent to this function.
+    fn names_lent_closure(self, @cx: Domain!['k], part: Expr['k]) -> bool {
+        match part {
+            Path(p) => if p.segments.len(&cx) == 1usize {
+                let name = p.segments.at(&cx, 0usize).name;
+                match self.scopes.copy(&cx).find_map(&cx, |&cx, level: Level['k]| level.names.get(&cx, name)) {
+                    Some(local) => local.is_closure,
+                    None => false,
+                }
             } else {
-                self.fails(&cx, "write lends its context shared first: .write(&cx, out)", S::expr_pos(lent))
+                false
             },
-            _ => self.fails(&cx, "write lends its context shared first: .write(&cx, out)", S::expr_pos(lent)),
+            _ => false,
+        }
+    }
+
+    // The `{f}` part of an f-string that names a closure lent to this function, called `f(&cx, w)`: it takes
+    // the context lent shared and the writer, and returns the writer. The mode `f` lends its environment in.
+    fn fstring_call(self, @cx: Domain!['k], p: S::Path['k], writer: Type['k], context: Type['k]) -> Str['k] {
+        let name = p.segments.at(&cx, 0usize).name;
+        let part = Expr::Path.(p);
+        let code = match C::lent_code(&cx, zonk(@cx, self.place_type(@cx, part, false, Str::from_static(&cx, "")))) {
+            Some(code) => if code.params.len(&cx) == 3usize && code.places.len(&cx) == 2usize && code.places.at(&cx, 1usize) == 1usize
+                    && code.shared.contains(&cx, 1usize) {
+                code
+            } else {
+                self.fail(&cx, Buffer!::new().writef_with(&cx, f"{{{name}}} in an f-string is called {name}(&cx, out): it takes the context lent & and the writer, and returns the writer"), p.pos)
+            },
+            None => self.fail(&cx, Buffer!::new().writef_with(&cx, f"{{{name}}} in an f-string is called {name}(&cx, out): it takes the context lent & and the writer, and returns the writer"), p.pos),
+        };
+        let mode = Str::from_static(&cx, if code.shared.contains(&cx, 0usize) { "&" } else { "&mut" });
+        let unit = self.place_type(@cx, part, false, mode);
+        self.unify_at(@cx, code.params.at(&cx, 1usize), context, p.pos);
+        self.unify_at(@cx, code.params.at(&cx, 2usize), writer, p.pos);
+        self.unify_at(@cx, code.ret.copy(&cx), writer, p.pos);
+        mode
+    }
+
+    // The body of the closure an f-string argument is, `f"...".write(&cx, out)` with the closure's
+    // parameters: the place `cx` is lent shared to each `{x}`'s `Format`, so each may read through it.
+    fn fstring_body(self, @cx: Domain!['k], c: S::Call['k], f: S::FStr['k]) -> Type['k] {
+        let place = match c.args.at(&cx, 0usize) {
+            Unary(u) => u.operand.copy(&cx),
+            _ => self.fails(&cx, "internal error: an f-string's body lends its context", c.pos),
         };
         let context = self.place_type(@cx, place, false, Str::from_static(&cx, "&"));
         let out = self.expr(@cx, c.args.at(&cx, 1usize));
         self.require(@cx, self.library(@cx, "Write"), ArenaVec::one(@cx, out), c.pos);
         let unit = self.record(@cx, f.id, f.pos, self.expr_fstring(@cx, f, out, context));
-        self.results(&cx).calls.insert(@cx, c.id, Callee::FStringWrite.(f, Option::Some.(place)));
+        self.results(&cx).calls.insert(@cx, c.id, Callee::FStringWrite.(f, place));
         out
     }
 
@@ -2851,7 +2923,8 @@ impl Body['k] {
         self.annotate_call(@cx, p.id, Callee::Fn.(FnCall.{ sig, sub, receiver: Option::None }));
         self.require_signature(@cx, sig, sub, p.pos);
         if C::takes_lent_closure(&cx, sig.ptypes, sig.places) {
-            self.fail(&cx, f"{last_name(&cx, p)} takes a lent closure, so it is called, not taken as a value".write(&cx, Buffer!::new()), p.pos);
+            let name = last_name(&cx, p);
+            self.fail(&cx, Buffer!::new().writef_with(&cx, f"{name} takes a lent closure, so it is called, not taken as a value"), p.pos);
         }
         C::fn_type(@cx, self.subst_all(@cx, sig.ptypes, sub), subst(@cx, sig.ret, sub, self.inf.copy(&cx).counter), sig.is_unsafe, sig.places, sig.shared)
     }
@@ -2961,7 +3034,7 @@ impl Body['k] {
                 None => false,
             };
             if !path.segments.at(&cx, i).args.is_empty(&cx) && !at_owner {
-                self.fail(&cx, f"type arguments belong on {declaration.name}, not a namespace or member".write(&cx, Buffer!::new()), path.pos);
+                self.fail(&cx, Buffer!::new().writef_with(&cx, f"type arguments belong on {declaration.name}, not a namespace or member"), path.pos);
             }
             i = i + 1usize;
         }
@@ -2976,7 +3049,7 @@ impl Body['k] {
                 _ => false,
             };
             if !same {
-                self.fail(&cx, f"type arguments belong on {declaration.name}, not a namespace".write(&cx, Buffer!::new()), path.pos);
+                self.fail(&cx, Buffer!::new().writef_with(&cx, f"type arguments belong on {declaration.name}, not a namespace"), path.pos);
             }
         }
         written
@@ -3045,7 +3118,7 @@ impl Body['k] {
         self.results(&cx).calls.insert(@cx, path.id, Callee::Variant.(name));
         let unit = match payload_args {
             None => if !C::same(&cx, payload, C::unit(@cx)) {
-                self.fail(&cx, f"variant {name} carries a payload".write(&cx, Buffer!::new()), path.pos);
+                self.fail(&cx, Buffer!::new().writef_with(&cx, f"variant {name} carries a payload"), path.pos);
             },
             Some(args) => if args.len(&cx) == 1usize {
                 let unit = self.check(@cx, args.at(&cx, 0usize), Option::Some.(payload));
@@ -3062,7 +3135,7 @@ impl Body['k] {
                             i = i + 1usize;
                         }
                     },
-                    None => self.fail(&cx, f"variant {name} takes one payload".write(&cx, Buffer!::new()), path.pos),
+                    None => self.fail(&cx, Buffer!::new().writef_with(&cx, f"variant {name} takes one payload"), path.pos),
                 }
             },
         };
@@ -3137,7 +3210,7 @@ impl Body['k] {
         while i < inits.len(&cx) {
             let f = inits.at(&cx, i);
             if !fields.contains(&cx, f.name) || given.contains(&cx, f.name) {
-                self.fail(&cx, f"field {f.name} is unknown or given twice".write(&cx, Buffer!::new()), pos);
+                self.fail(&cx, Buffer!::new().writef_with(&cx, f"field {f.name} is unknown or given twice"), pos);
             }
             given.insert(@cx, f.name);
             let unit = match f.value {
@@ -3493,12 +3566,12 @@ impl Body['k] {
             f = f + 1usize;
         }
         if !all_lent {
-            self.fail(&cx, f"{name} is captured, and a body cannot {verb} what it captures; {verb} it outside, lend the closure to the call, or give a closure a place parameter for it".write(&cx, Buffer!::new()), pos);
+            self.fail(&cx, Buffer!::new().writef_with(&cx, f"{name} is captured, and a body cannot {verb} what it captures; {verb} it outside, lend the closure to the call, or give a closure a place parameter for it"), pos);
         }
         if assign || lend.is(&cx, "&mut") {
             if !all_mut {
                 let what = if assign { "assign" } else { "lend @" };
-                self.fail(&cx, f"{name} is captured by a closure lent shared (&), which cannot {what} it; lend the closure @".write(&cx, Buffer!::new()), pos);
+                self.fail(&cx, Buffer!::new().writef_with(&cx, f"{name} is captured by a closure lent shared (&), which cannot {what} it; lend the closure @"), pos);
             }
             self.results(&cx).required_places.insert(@cx, local.id);
             f = local.depth + 1usize;
@@ -3523,7 +3596,7 @@ impl Body['k] {
                 k = k + 1usize;
             }
             if !known {
-                self.fail(&cx, f"pack brand {name} is not in scope".write(&cx, Buffer!::new()), p.pos);
+                self.fail(&cx, Buffer!::new().writef_with(&cx, f"pack brand {name} is not in scope"), p.pos);
             }
             i = i + 1usize;
         }
@@ -3555,7 +3628,7 @@ impl Body['k] {
         var i = 0usize;
         while i < p.labels.len(&cx) {
             // Binders no source spells: a brand of the payload, even one solved later, is never captured.
-            let binder = f"p{i}#".write(&cx, Buffer!::new()).save(@cx);
+            let binder = Buffer!::new().writef_with(&cx, f"p{i}#").save(@cx);
             binders.push(@cx, binder);
             sub.insert(@cx, p.labels.at(&cx, i), Type::Skolem.(binder));
             i = i + 1usize;
@@ -3593,7 +3666,7 @@ impl Body['k] {
         };
         if !written.is_empty() && (self.params.any(&cx, |&cx, p: Param['k]| p.name.eq(&cx, written))
             || self.open_binders.copy(&cx).any(&cx, |&cx, b: Str['k]| made_from(&cx, b).eq(&cx, written))) {
-            self.fail(&cx, f"foreach binder {written} shadows another type named {written}".write(&cx, Buffer!::new()), f.pos);
+            self.fail(&cx, Buffer!::new().writef_with(&cx, f"foreach binder {written} shadows another type named {written}"), f.pos);
         }
         let binder = Buffer!::new().write(&cx, written).put("#F").put(self.inf.copy(&cx).next_id(@cx)).save(@cx);
         self.foreaches.insert(@cx, binder, (f.name, f.pos));
@@ -3639,7 +3712,7 @@ impl Body['k] {
             _ => (),
         };
         let lend = spelled(&cx, u.op);
-        self.fail(&cx, f"{lend} lends a place only as a call argument `f({lend}x)` or a match scrutinee `match {lend}x`; a receiver is lent on the dot, `x.{lend}m()`".write(&cx, Buffer!::new()), u.pos)
+        self.fail(&cx, Buffer!::new().writef_with(&cx, f"{lend} lends a place only as a call argument `f({lend}x)` or a match scrutinee `match {lend}x`; a receiver is lent on the dot, `x.{lend}m()`"), u.pos)
     }
 
     // The type behind a pointer.
@@ -3680,12 +3753,12 @@ impl Body['k] {
         }
         let mode = spelled(&cx, u.op);
         if self.first_call(&cx, target, u.group).is_some() {
-            self.fail(&cx, f"a receiver is lent on the dot: `x.{mode}m()`, not `{mode}x.m()`".write(&cx, Buffer!::new()), u.pos);
+            self.fail(&cx, Buffer!::new().writef_with(&cx, f"a receiver is lent on the dot: `x.{mode}m()`, not `{mode}x.m()`"), u.pos);
         }
         if u.group.is_some() {
-            self.fail(&cx, f"{mode}(e) lends the whole of a group as a temporary: `{mode}(e)`, not `{mode}(e).m()`".write(&cx, Buffer!::new()), u.pos)
+            self.fail(&cx, Buffer!::new().writef_with(&cx, f"{mode}(e) lends the whole of a group as a temporary: `{mode}(e)`, not `{mode}(e).m()`"), u.pos)
         } else {
-            self.fail(&cx, f"{mode} lends a place, a raw pointer's target `{mode}*p`, or a temporary `&(e)`".write(&cx, Buffer!::new()), u.pos)
+            self.fail(&cx, Buffer!::new().writef_with(&cx, f"{mode} lends a place, a raw pointer's target `{mode}*p`, or a temporary `&(e)`"), u.pos)
         }
     }
 
@@ -3798,7 +3871,7 @@ impl Body['k] {
                         let lent = !lend.is_empty();
                         if (assign || lend.is(&cx, "&mut")) && !local.mutable && local.shared {
                             let done = if lent { "lent @" } else { "assigned" };
-                            self.fail(&cx, f"{name} is lent shared (&) and cannot be {done}; take it `@{name}` to change it".write(&cx, Buffer!::new()), p.pos);
+                            self.fail(&cx, Buffer!::new().writef_with(&cx, f"{name} is lent shared (&) and cannot be {done}; take it `@{name}` to change it"), p.pos);
                         }
                         if (assign || lend.is(&cx, "&mut")) && !local.mutable {
                             self.fail(&cx, Buffer!::new().write(&cx, name).put(if lent { " is not mutable; a place lent @ must be a `var`" } else { " is not mutable" }), p.pos);
@@ -3943,7 +4016,8 @@ impl Body['k] {
             _ => (),
         };
         if !lent_receiver.is_empty() {
-            self.fail(&cx, f"a lend on the dot is a method call's: `x.{spelled(&cx, lent_receiver)}method()`".write(&cx, Buffer!::new()), c.pos);
+            let lend = spelled(&cx, lent_receiver);
+            self.fail(&cx, Buffer!::new().writef_with(&cx, f"a lend on the dot is a method call's: `x.{lend}method()`"), c.pos);
         }
         let path = match callee {
             Path(p) => p,
@@ -4176,6 +4250,10 @@ impl Body['k] {
                     let (ty, lend) = operand;
                     let mode = lend_mode(&cx, k, places, shared);
                     if !mode.eq(&cx, lend) {
+                        let offset = got.len(&cx) - c.args.len(&cx);
+                        if k >= offset && is_lent_fstring(&cx, c.args.at(&cx, k - offset)) {
+                            self.fails(&cx, "an f-string is a closure lent to the call, and this parameter takes none: write it into a value, Buffer!::new().writef(f\"...\")", c.pos);
+                        }
                         self.fail(&cx, Buffer!::new().write(&cx, mode_mismatch(&cx, mode)), c.pos);
                     }
                     if !lend.is_empty() && C::lent_code(&cx, zonk(@cx, ty)).is_some() && C::lent_code(&cx, zonk(@cx, ptypes.at(&cx, k))).is_none() {
@@ -4292,7 +4370,7 @@ impl Body['k] {
             i = i + 1usize;
         }
         if found.len(&cx) != 1usize {
-            self.fail(&cx, f"{param}::{name} needs exactly one bound of {param} with that method".write(&cx, Buffer!::new()), c.pos);
+            self.fail(&cx, Buffer!::new().writef_with(&cx, f"{param}::{name} needs exactly one bound of {param} with that method"), c.pos);
         }
         let p = found.at(&cx, 0usize);
         self.trait_method(@cx, c, self.inf.copy(&cx).sigs.traits.at(&cx, p.trait_name), name, p.args.clone(@cx), self.operands(@cx, c.args), Option::None)
@@ -4314,7 +4392,7 @@ impl Body['k] {
         var i = 0usize;
         while i + 1usize < count {
             if !path.segments.at(&cx, i).args.is_empty(&cx) {
-                self.fail(&cx, f"type arguments belong on {name}, not a namespace".write(&cx, Buffer!::new()), c.pos);
+                self.fail(&cx, Buffer!::new().writef_with(&cx, f"type arguments belong on {name}, not a namespace"), c.pos);
             }
             i = i + 1usize;
         }
@@ -4408,20 +4486,10 @@ impl Body['k] {
         let receiver = callee.value.copy(&cx);
         let name = callee.name;
         let unit = match receiver {
-            FStr(f) => if name.is(&cx, "write") {
-                if c.args.len(&cx) == 2usize {
-                    return self.fstring_reading(@cx, c, f);
-                }
-                let writer = new_meta(@cx);
-                let unit = self.record(@cx, f.id, f.pos, self.expr_fstring(@cx, f, writer, C::unit(@cx)));
-                self.results(&cx).calls.insert(@cx, c.id, Callee::FStringWrite.(f, Option::None));
-                if c.args.len(&cx) != 1usize {
-                    self.fails(&cx, "write takes the writer, or a lent context and the writer", c.pos);
-                }
-                let out = self.expr(@cx, c.args.at(&cx, 0usize));
-                self.unify_at(@cx, writer, out, c.pos);
-                self.require(@cx, self.library(@cx, "Write"), ArenaVec::one(@cx, out), c.pos);
-                return out;
+            FStr(f) => if name.is(&cx, "write") && is_fstring_body(&cx, c) {
+                return self.fstring_body(@cx, c, f);
+            } else {
+                self.fails(&cx, "an f-string is written by its writer: out.writef(f\"...\"), or out.writef_with(&cx, f\"...\") with a context its parts read through", c.pos)
             },
             _ => (),
         };
@@ -4437,7 +4505,8 @@ impl Body['k] {
             _ => (),
         };
         if !lent_receiver.is_empty() && !self.is_place(&cx, receiver) {
-            self.fail(&cx, f"{spelled(&cx, lent_receiver)} lends a local or a field of one".write(&cx, Buffer!::new()), c.pos);
+            let lend = spelled(&cx, lent_receiver);
+            self.fail(&cx, Buffer!::new().writef_with(&cx, f"{lend} lends a local or a field of one"), c.pos);
         }
         let receiver_ty = if !lent_receiver.is_empty() { self.place_type(@cx, receiver, false, lent_receiver) } else { self.expr(@cx, receiver) };
         let actual = Receiver.{ value: receiver, lend: lent_receiver };
@@ -4489,7 +4558,10 @@ impl Body['k] {
     fn receiver_mode(self, @cx: Domain!['k], name: Str['k], places: ArenaVec[usize, 'k], shared: ArenaVec[usize, 'k], receiver: Receiver['k], pos: Pos) {
         let mode = lend_mode(&cx, 0usize, places, shared);
         if !mode.eq(&cx, receiver.lend) {
-            let by = if mode.is_empty() { Str::from_static(&cx, "by value") } else { f"by {spelled(&cx, mode)}".write(&cx, Buffer!::new()).save(@cx) };
+            let by = if mode.is_empty() { Str::from_static(&cx, "by value") } else {
+                let lend = spelled(&cx, mode);
+                Buffer!::new().writef_with(&cx, f"by {lend}").save(@cx)
+            };
             self.fail(&cx, Buffer!::new().write(&cx, name).put(" takes its receiver ").write(&cx, by), pos);
         }
     }

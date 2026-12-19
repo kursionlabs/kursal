@@ -69,6 +69,7 @@ use std::cmp::Order;
 use std::io::{Error!, ErrorKind, stderr};
 use std::time::{Duration, Instant, sleep};
 use std::parse::parse_all;
+use std::io::eprintf;
 
 // What the core and the back end are asked to do.
 exposed enum Goal {
@@ -181,7 +182,7 @@ fn front_end(@cx: Domain!['k], process_args: Args) -> Option[Handoff['k]] {
         a = a + 1usize;
     }
     if args.is_empty(&cx) {
-        f"Kursal compiler\n\nusage: {BUILD}\n       kursal COMMAND --help\n\nRun kursal --help for commands.\n".write(stderr()).dispose().ignore();
+        eprintf(f"Kursal compiler\n\nusage: {BUILD}\n       kursal COMMAND --help\n\nRun kursal --help for commands.\n");
         exit(2)
     }
     let command = args.at(&cx, 0usize);
@@ -219,7 +220,7 @@ fn front_end(@cx: Domain!['k], process_args: Args) -> Option[Handoff['k]] {
         } else {
             unknown_command(&cx, command)
         };
-        emit_buffer(f"usage: {synopsis}\n\n{details}");
+        emit_buffer(Buffer!::new().writef(f"usage: {synopsis}\n\n{details}"));
         return Option::None;
     }
     if command.is(&cx, "parse") {
@@ -236,7 +237,7 @@ fn front_end(@cx: Domain!['k], process_args: Args) -> Option[Handoff['k]] {
         while i < args.len(&cx) {
             let file = args.at(&cx, i);
             let source = read_file(@cx, file);
-            emit_buffer(f"== {file}\n".write(&cx, Buffer!::new()));
+            emit_buffer(Buffer!::new().writef_with(&cx, f"== {file}\n"));
             emit(&cx, syntax_dump::items(@cx, parse(@cx, source, file, ids)));
             i = i + 1usize;
         }
@@ -352,13 +353,13 @@ const READABLE: Str['static] = "kursal readable FILE";
 
 // Stops the compiler for a command line it cannot run, with status 2: `synopsis` is the command's.
 fn usage(synopsis: Str['static]) -> ! {
-    f"usage: {synopsis}\n".write(stderr()).dispose().ignore();
+    eprintf(f"usage: {synopsis}\n");
     exit(2)
 }
 
 forall 'k.
 fn unknown_command(&cx: Domain!['k], command: Str['k]) -> ! {
-    f"unknown command {command}\nRun kursal --help for commands.\n".write(&cx, stderr()).dispose().ignore();
+    stderr().writef_with(&cx, f"unknown command {command}\nRun kursal --help for commands.\n").dispose().ignore();
     exit(2)
 }
 
@@ -367,7 +368,7 @@ fn unknown_command(&cx: Domain!['k], command: Str['k]) -> ! {
 forall 'k.
 fn not_an_option(&cx: Domain!['k], arg: Str['k], synopsis: Str['static]) {
     if arg.len() > 1usize && arg.byte_or_zero(&cx, 0usize) == b'-' {
-        f"unknown option {arg}\nusage: {synopsis}\n".write(&cx, stderr()).dispose().ignore();
+        stderr().writef_with(&cx, f"unknown option {arg}\nusage: {synopsis}\n").dispose().ignore();
         exit(2);
     }
 }
@@ -386,7 +387,7 @@ forall 'k.
 fn read_file(@cx: Domain!['k], file: Str['k]) -> Str['k] {
     match read_to_arena(@cx, file) {
         Ok(s) => s,
-        Err(e) => fail(f"cannot read {file} (error {e.errno})".write(&cx, Buffer!::new())),
+        Err(e) => fail(Buffer!::new().writef_with(&cx, f"cannot read {file} (error {e.errno})")),
     }
 }
 
@@ -406,7 +407,7 @@ fn stage(times: bool, name: Str['static], started: Instant) -> Instant {
     let now = Instant::now();
     if times {
         let ms = now.since(started).as_millis();
-        f"{name}: {ms}ms\n".write(stderr()).dispose().ignore();
+        eprintf(f"{name}: {ms}ms\n");
         Instant::now()
     } else {
         now
@@ -458,11 +459,11 @@ fn build(@cx: Domain!['k], args: ArenaVec[Str['k], 'k]) -> Handoff['k] {
         None => usage(BUILD),
     };
     if emit_c_only && output.is_some() {
-        f"--emit-c and -o cannot be used together\nusage: {BUILD}\n".write(stderr()).dispose().ignore();
+        eprintf(f"--emit-c and -o cannot be used together\nusage: {BUILD}\n");
         exit(2);
     }
     if full_lto && emit_c_only {
-        f"--full-lto is how the C is linked; it cannot be used with --emit-c\nusage: {BUILD}\n".write(stderr()).dispose().ignore();
+        eprintf(f"--full-lto is how the C is linked; it cannot be used with --emit-c\nusage: {BUILD}\n");
         exit(2);
     }
     var started = Instant::now();
@@ -625,7 +626,7 @@ fn back_end(cx: Domain!['k], handoff: Handoff['k], typed: ArenaMap[FunKey['k], A
             var f = 0usize;
             while f < files.len(&cx) {
                 let (name, body) = files.at(&cx, f);
-                let path = f"{dir}/{name}".write(&cx, Buffer!::new()).save(@cx);
+                let path = Buffer!::new().writef_with(&cx, f"{dir}/{name}").save(@cx);
                 match write(&cx, path, Buffer!::new().write(&cx, body)) {
                     Ok(written) => (),
                     Err(e) => fail(Buffer!::new().put("cannot write ").write(&cx, path)),
@@ -766,7 +767,7 @@ fn c_command(&cx: Domain!['k], compiler: Str['k], lto: Option[Str['static]]) -> 
 // The C file `name` of the runtime in the standard library `lib`.
 forall 'k.
 fn runtime(@cx: Domain!['k], lib: Str['k], name: Str['static]) -> Str['k] {
-    f"{lib}/libc/{name}".write(&cx, Buffer!::new()).save(@cx)
+    Buffer!::new().writef_with(&cx, f"{lib}/libc/{name}").save(@cx)
 }
 
 // `command` linking into `out`, with the C runtime every hosted executable links (`lib/libc`'s C

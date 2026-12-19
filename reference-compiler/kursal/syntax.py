@@ -127,12 +127,20 @@ class Lit(Inferred):
     pos: Optional[Position] = None
 
 
+# The names of the parameters of the closure an f-string argument is: no source name, so no `{x}` part
+# can mean them.
+FSTRING_CONTEXT, FSTRING_WRITER = "cx$", "out$"
+
+
 @dataclass
 class FStr(Inferred):
     parts: tuple[str | Expr, ...]           # str or expression, in order
     pos: Optional[Position] = None
     # Inference -> lowering: the indexes of the `{x}` parts of type `Str['static]`, written as text is.
     static_parts: set[int] = field(default_factory=set, init=False, repr=False, compare=False)
+    # Inference -> lowering: the `{f}` parts that name a closure lent to the function, by index, and the
+    # mode `f` lends its environment in: each is called `f(&cx, w)`, with `w` the writer so far.
+    calls: dict[int, str] = field(default_factory=dict, init=False, repr=False, compare=False)
 
 
 @dataclass

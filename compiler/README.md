@@ -219,7 +219,7 @@ find them): `Buffer!::new().put("(").write(&cx, t).put(n)`. `put` prints a liter
 `bool` or another buffer, which it frees; `write` copies text, read under a context that may read
 its domain (`Read[Domain!['k] -> 'k]`), `write_array` a lent byte array, and `write_byte` one byte. Where the
 pieces read better as a sentence, an f-string writes them:
-`f"{line}:{col}: {message}".write(&cx, Buffer!::new())`. Text that must outlive the builder ends
+`Buffer!::new().writef_with(&cx, f"{line}:{col}: {message}")`. Text that must outlive the builder ends
 in the arena through `Buffer!::save`,
 `Buffer!::new().put("a").write(@cx, t).save(@cx)`, which copies the finished bytes into
 one block of exactly their length and frees the buffer; a builder that is dropped on a path is
@@ -1159,7 +1159,7 @@ These are the places where Kursal differs from what one might expect.
   must be a `var``), nor does a parameter taken by value or `&`, `self` included, nor the binder of a
   case of a match on a value or lent `&`: such a value is changed after `var x = x;` (`var self =
   self;`). Any binding may be lent `&` (`&x`, `match &x`, `{&x}` in an f-string, the context of
-  `f"...".write(&x, out)`). A `match &x` lends `x` shared while its arms run, as a function only reads
+  `out.writef_with(&x, f"...")`). A `match &x` lends `x` shared while its arms run, as a function only reads
   a place parameter lent `&`: an arm moves no linear value out of `x` or its payload, binders included,
   and neither assigns `x` nor lends it `@` (`'x' is lent shared (&) by the match at 4:5 and cannot
   be moved out of`); `match x` takes the value, and `match @x` changes it in place. Two `&` lends of one
@@ -1315,15 +1315,23 @@ These are the places where Kursal differs from what one might expect.
   Discharge or Split!`), so packages that each check never hold overlapping instances together, and
   no package adds an instance that makes another's resolution ambiguous. KURS names every argument
   at each use and compares full heads.
-- **F-strings.** `{x}` formats `x` by `Format::format`, which is lent the value; `{x}` of a Copy
-  value lends a copy, and a linear `x` is written `{&x}`, which lends its place (`{x} in an f-string drops a linear value; lend
-  it with {&x}`). An `x` of type `Str['static]` is written as the text around it is, by
-  `Write::write_static`, with no `Format` instance. `Format[T, W, C]` takes a context, lent shared:
-  `f"...".write(out)` writes into the writer `out` and hands it back, formatting under the context `()`,
-  and `f"...".write(&cx, out)` lends the place `cx` shared to each `{x}`'s `format`. So a `{text}` of a
-  domain reads through the domain's context: `f"{line}:{col}: {message}".write(&cx, Buffer!::new())`
-  with `message: Str['k]` and `cx: Domain!['k]`. A `{x}` may use `cx` too, since each `format` lends it
-  only for its own call.
+- **F-strings.** An f-string is a call argument, and the parser makes it the closure
+  `&|&cx, out| ...`, lent shared to the call, whose parameters have names no source can spell: it
+  writes each piece into the writer `out` and hands it back. A writer writes one,
+  `out.writef(f"{n} files\n")`, and a function takes one as `&msg: closure(&_: C, W) -> W` and calls it,
+  `msg(&cx, out)`; everything else follows the rules for lent closures below. An f-string anywhere else
+  is an error (`an f-string is a closure lent to a call: ...`); text kept for later is written into a
+  value, `Buffer!::new().writef(f"...")`. Its `{x}` parts are evaluated when it is called. `{x}` formats
+  `x` by `Format::format`, which is lent the value; `{x}` of a Copy value lends a copy, and a linear `x`
+  is written `{&x}`, which lends its place (`{x} in an f-string drops a linear value; lend it with
+  {&x}`). An `x` of type `Str['static]` is written as the text around it is, by `Write::write_static`,
+  with no `Format` instance. A `{msg}` part that names a closure lent to the function is called,
+  `msg(&cx, w)`, instead of formatted, so a message is passed on: `log(f"warning: {msg}")`.
+  `Format[T, W, C]` takes a context, lent shared: `out.writef(f"...")` formats under the context `()`,
+  and `out.writef_with(&cx, f"...")` lends the place `cx` shared to each `{x}`'s `format`. So a `{text}`
+  of a domain reads through the domain's context: `Buffer!::new().writef_with(&cx, f"{line}:{col}:
+  {message}")` with `message: Str['k]` and `cx: Domain!['k]`. A `{x}` does not lend `cx` itself, since
+  the call lends it already: a value read through it is bound before (`let name = last_name(&cx, p);`).
 - **Closures** `|x| x + 1u32` have types `closure(u32) -> u32` as parameters. A closure that
   captures is written where it is passed, as a call argument: it is never bound, stored or returned
   (`let f = |x| x + n;` is an error), while one that captures nothing is a value like any other. A

@@ -87,7 +87,7 @@ IO_PROGRAMS: dict[str, tuple[str, str, str]] = {
         let some = count(input.@read(@chunk, 3usize));
         let none = count(input.@read(@chunk, 0usize));
         let exact = count(input.@read_exact(@chunk, 5usize));
-        out = out.put(f" {some} {none} {exact} ").put(chunk).put(" ");
+        out = out.put(Buffer!::new().writef(f" {some} {none} {exact} ")).put(chunk).put(" ");
         shown(@out, input.@read_line());
         out = match input.read_to_end() {
             Result::Ok(text) => out.put(" (").put(text).put(") "),
@@ -106,7 +106,7 @@ IO_PROGRAMS: dict[str, tuple[str, str, str]] = {
         var left = done(last);
         let n = left.&len();
         left.dispose();
-        out = out.put(f" {end} {short} {n}");
+        out = out.put(Buffer!::new().writef(f" {end} {short} {n}"));
         let failed = match File!::open_read(&(), ".") {
             Result::Err(e) => { e.dispose(); 0i32 },
             Result::Ok(dir) => {
@@ -121,7 +121,7 @@ IO_PROGRAMS: dict[str, tuple[str, str, str]] = {
                 }
             },
         };
-        stdout().put(out.put(f" {failed}")).dispose().ignore();
+        stdout().put(out.put(Buffer!::new().writef(f" {failed}"))).dispose().ignore();
         0
     }''', "", "[first] 3 0 5 second\nt [hird line] (rest of it) [first] ahead second\nthird line\nrest of it end 0 0 0 kept 21"),
     "output over a file": ('''
@@ -154,14 +154,14 @@ IO_PROGRAMS: dict[str, tuple[str, str, str]] = {
     }
     fn main() -> i32 {
         let out = match File!::create(&(), "out.txt") { Result::Ok(f) => f.output(), Result::Err(e) => trap(), };
-        let written = errno(out.put("one ").write(&(), "two ").put(f"{3i32} ").put(large()).put(" end").dispose());
+        let written = errno(out.put("one ").write(&(), "two ").put(Buffer!::new().writef(f"{3i32} ")).put(large()).put(" end").dispose());
         let back = match read(&(), "out.txt") {
             Result::Ok(text) => text,
             Result::Err(e) => trap(),
         };
         let small = errno(full().put("full").dispose());
         let big = errno(full().put(large()).put("after").dispose());
-        stdout().put(back.put(f" {written} {small} {big}")).dispose().ignore();
+        stdout().put(back.put(Buffer!::new().writef(f" {written} {small} {big}"))).dispose().ignore();
         0
     }''', "", "one two 3 " + "x" * 8192 + " end 0 28 28"),
     "input over stdin": ('''
@@ -203,7 +203,7 @@ IO_PROGRAMS: dict[str, tuple[str, str, str]] = {
         var chunk = Buffer!::new();
         let some = count(input.@read(@chunk, 1usize));
         let exact = count(input.@read_exact(@chunk, 2usize));
-        out = out.put(f" {some} {exact} ").put(chunk);
+        out = out.put(Buffer!::new().writef(f" {some} {exact} ")).put(chunk);
         shown(@out, input.@read_line());
         out = out.put(" ahead ").put(done(input));
         var second = stdin();
@@ -425,7 +425,8 @@ class StdRuntimeTests(unittest.TestCase):
         # the constructors that fit build containers that work.
         def limit() -> None:
             resource.setrlimit(resource.RLIMIT_AS, (256 << 20, 256 << 20))
-        self.expect('''
+        self.expect('''use std::io::printf;
+
             use std::buffer::Buffer!;
             use std::fmt::Write;
             use std::collections::hashmap::{HashMap!, OwnedMap!};
@@ -478,7 +479,7 @@ class StdRuntimeTests(unittest.TestCase):
                     Result::Ok(m) => { var m = m; let old = m.@insert(&(), 1u32, 2u32); let n = m.@len(); m.dispose_with(forget); n },
                     Result::Err(e) => 0usize,
                 };
-                f"{big_buffer} {big_vec} {buffer} {vec} {map} {owned_vec} {owned_map}".write(stdout()).dispose().ignore();
+                printf(f"{big_buffer} {big_vec} {buffer} {vec} {map} {owned_vec} {owned_map}");
                 0
             }''', stdout="refused refused 3 1 1 2 1", preexec=limit)
 
@@ -1085,7 +1086,8 @@ use std::fmt::Write;
     def test_output_captures_both_streams_and_the_exit(self):
         # A child writing 1 MiB to each of its standard output and error, the second first, fills one pipe
         # while this process would wait on the other: both are read as they come.
-        self.expect('''
+        self.expect('''use std::io::printf;
+
             use std::buffer::Buffer!;
             use std::io::stdout;
             use std::option::Result;
@@ -1101,7 +1103,7 @@ use std::fmt::Write;
                         let success = exit.success();
                         from_out.dispose();
                         from_err.dispose();
-                        f"{code} {out} {err} {success}".write(stdout()).dispose().ignore();
+                        printf(f"{code} {out} {err} {success}");
                         0
                     },
                     Result::Err(e) => { e.dispose(); 1 },
@@ -1123,7 +1125,7 @@ use std::fmt::Write;
                         let { exit, stdout, stderr } = captured;
                         stdout.put("|").put(stderr)
                     },
-                    Result::Err(e) => { let errno = e.errno; e.dispose(); f"error {errno}" },
+                    Result::Err(e) => { let errno = e.errno; e.dispose(); Buffer!::new().writef(f"error {errno}") },
                 }
             }
             fn main() -> i32 {
@@ -1184,7 +1186,8 @@ use std::fmt::Write;
             }''', stdout="set|e,ONLY=1\n|,here|,from a file|,|,null,error 22,error 2,PIPED")
 
     def test_children_are_killed_and_signalled(self):
-        self.expect('''
+        self.expect('''use std::io::printf;
+
             use std::io::stdout;
             use std::option::Result;
             use std::process::{Command!, Exit, Polled!};
@@ -1214,7 +1217,7 @@ use std::fmt::Write;
                     },
                     Result::Err(e) => { e.dispose(); 0i32 },
                 };
-                f"{killed} {terminated}".write(stdout()).dispose().ignore();
+                printf(f"{killed} {terminated}");
                 0
             }''', stdout="109 115")
 
@@ -1344,7 +1347,8 @@ use std::fmt::Write;
         # A `Read` context may hold its token only while `read` runs, here keeping it in a mutex the
         # rest of the time. `view` reads, and runs its closure, inside `read`: the token is out of the
         # mutex then, so nobody can take it and free the bytes being read.
-        self.expect('''
+        self.expect('''use std::io::printf;
+
             use std::buffer::{Buffer!, OpenBuffer!};
             use std::cap::{Exclusive!, Read, Tag!, Witness!};
             use std::fmt::Write;
@@ -1403,14 +1407,15 @@ use std::fmt::Write;
                 let exists 'q, 'r. (n1, n2, sp) = owner.split();
                 let ctx = Ctx!.{ lock, node: n1 };
                 let (in_str, in_slice, after, n2) = probe(&ctx, s, slice, lock, n2);
-                f"{in_str} {in_slice} {after}".write(stdout()).dispose().ignore();
+                printf(f"{in_str} {in_slice} {after}");
                 exit(0i32)
             }''', stdout="true true false")
 
     def test_a_nul_in_an_environment_change_fails_the_spawn(self):
         # A NUL would end a name or value early and start a change of its own in the bytes `spawn`
         # hands the C runtime: `x`, NUL, `sB` would set B and swallow the `env_remove` after it.
-        self.expect('''
+        self.expect('''use std::io::printf;
+
             use std::io::stdout;
             use std::option::Result;
             use std::process::{Command!, Exit};
@@ -1427,7 +1432,7 @@ use std::fmt::Write;
                 let value = run(Command!::new(&(), "true").env(&(), "A", "x\\x00sB").env_remove(&(), "C"));
                 let removed = run(Command!::new(&(), "true").env_remove(&(), "C\\x00sB"));
                 let cleared = run(Command!::new(&(), "true").env(&(), "A\\x00", "x").env_clear().env(&(), "A", "x"));
-                f"{value} {removed} {cleared}".write(stdout()).dispose().ignore();
+                printf(f"{value} {removed} {cleared}");
                 0
             }''', stdout="-22 -22 0")
 
@@ -1446,7 +1451,8 @@ use std::fmt::Write;
         self.assertLess(result.returncode, 0)
 
     def test_errors_describe_themselves(self):
-        self.expect('''
+        self.expect('''use std::io::printf;
+
             use std::io::{Error!, ErrorKind, File!, stdout};
             use std::option::Result;
             fn kind_of(errno: i32) -> ErrorKind {
@@ -1467,7 +1473,7 @@ use std::fmt::Write;
                             && other(kind_of(9999i32));
                         var message = e.&message();
                         let n = message.&len();
-                        f"{&e}; {n} {kinds}".write(stdout()).dispose().ignore();
+                        printf(f"{&e}; {n} {kinds}");
                         message.dispose();
                         e.dispose();
                         0
@@ -1608,14 +1614,15 @@ use std::fmt::Write;
         # number (Linux's 1, FreeBSD's 4, macOS's 6) is written in Kursal: the time between two readings
         # around a sleep is the sleep's at least, and no more than the whole run's.
         started = time.monotonic_ns()
-        result = self.run_program('''
+        result = self.run_program('''use std::io::printf;
+
             use std::time::{Duration, Instant, sleep};
             use std::io::stdout;
             fn main() -> i32 {
                 let start = Instant::now();
                 sleep(Duration::from_millis(30u64));
                 let elapsed = Instant::now().since(start).as_nanos();
-                f"{elapsed}".write(stdout()).dispose().ignore();
+                printf(f"{elapsed}");
                 0
             }''')
         whole = time.monotonic_ns() - started
@@ -1655,7 +1662,8 @@ use std::fmt::Write;
         # `Input!::read_to_end` read them until they end. A regular file is read whole, a directory is
         # EISDIR.
         text = "line\n" * 20000
-        self.expect('''
+        self.expect('''use std::io::printf;
+
             use std::buffer::Buffer!;
             use std::fmt::Write;
             use std::fs::{read, write};
@@ -1676,7 +1684,7 @@ use std::fmt::Write;
                     Result::Ok(file) => length(file.input().read_to_end()),
                     Result::Err(e) => { let errno = e.errno; e.dispose(); 0i32 - errno },
                 };
-                f"{none} {directory} {regular} {piped}".write(stdout()).dispose().ignore();
+                printf(f"{none} {directory} {regular} {piped}");
                 if written { 0 } else { 1 }
             }''', stdout=f"0 -21 5 {len(text)}", stdin=text)
 
@@ -1855,7 +1863,7 @@ use std::fmt::Write;
             fn lines(open: u8, close: u8) {
                 var i = 0u32;
                 while i < 3000u32 {
-                    stdout().put(f"{open} {i}|{i} {close}\\n".write(Buffer!::new())).dispose().ignore();
+                    stdout().put(Buffer!::new().writef(f"{open} {i}|{i} {close}\\n")).dispose().ignore();
                     i = i + 1;
                 }
             }
@@ -1904,17 +1912,17 @@ use std::fmt::Write;
             forall W where Write[W].
             fn label(out: W, name: Str['static]) -> W {
                 let open = "<";
-                f"{open}{name}>".write(out)
+                out.writef(f"{open}{name}>")
             }
             forall T, W where Format[T, W, ()], Write[W], Copy[T].
             fn twice(out: W, x: T) -> W {
                 let sep: Str['static] = ", ";
-                f" {x}{sep}{x}".write(out)
+                out.writef(f" {x}{sep}{x}")
             }
             fn main() {
                 var lent = " lent";
                 let out = twice(label(Buffer!::new(), "tag"), 7u32);
-                stdout().put(f"{&lent}\n".write(out)).dispose().ignore();
+                stdout().put(out.writef(f"{&lent}\n")).dispose().ignore();
             }''', stdout="<tag> 7, 7 lent\n")
 
     def test_static_text_formats_under_unit(self):
@@ -1925,7 +1933,7 @@ use std::fmt::Write;
             use std::io::stdout;
             forall T, W where Format[T, W, ()], Write[W], Copy[T].
             fn show(out: W, x: T) -> W {
-                f"{x}".write(out)
+                out.writef(f"{x}")
             }
             fn main() {
                 stdout().put(show(Buffer!::new(), "text\\n")).dispose().ignore();
@@ -1943,14 +1951,14 @@ use std::fmt::Write;
             fn main() {
                 var exists 'b. (tag, bytes, open) = Buffer!::new().put(42u32).open();
                 let digits = bytes.as_str();
-                var text = f"[{digits}]".write(&tag, Buffer!::new());
+                var text = Buffer!::new().writef_with(&tag, f"[{digits}]");
                 open.discharge(tag).dispose();
                 var exists 'k. cx = Domain!::new(std::process::hash_seed());
                 var { tag: t, arena } = cx;
                 let zs = (arena.@alloc_slice(@t, 3usize, b'z')).as_str();
                 var cx = Domain!.{ tag: t, arena };
                 let planted = Str::from_static(&cx, "planted");
-                let line = f"{&text} {zs} {planted}\n".write(&cx, Buffer!::new());
+                let line = Buffer!::new().writef_with(&cx, f"{&text} {zs} {planted}\n");
                 text.dispose();
                 stdout().put(line).dispose().ignore();
                 cx.dispose();
@@ -2508,11 +2516,11 @@ use std::fmt::Write;
                 let (s, so) = a.overflowing_add(b);
                 let (d, dov) = a.overflowing_sub(b);
                 let (p, po) = a.overflowing_mul(b);
-                let cs = match a.checked_add(b) {{ Some(x) => f"{{x}}", None => f"-" }};
-                let cd = match a.checked_sub(b) {{ Some(x) => f"{{x}}", None => f"-" }};
-                let cp = match a.checked_mul(b) {{ Some(x) => f"{{x}}", None => f"-" }};
+                let cs = match a.checked_add(b) {{ Some(x) => Buffer!::new().writef(f"{{x}}"), None => Buffer!::new().put("-") }};
+                let cd = match a.checked_sub(b) {{ Some(x) => Buffer!::new().writef(f"{{x}}"), None => Buffer!::new().put("-") }};
+                let cp = match a.checked_mul(b) {{ Some(x) => Buffer!::new().writef(f"{{x}}"), None => Buffer!::new().put("-") }};
                 let (ss, sd, sp) = (a.saturating_add(b), a.saturating_sub(b), a.saturating_mul(b));
-                f"{{s}} {{so}} {{d}} {{dov}} {{p}} {{po}} {{&cs}} {{&cd}} {{&cp}} {{ss}} {{sd}} {{sp}}\\n".write(stdout()).dispose().ignore();
+                printf(f"{{s}} {{so}} {{d}} {{dov}} {{p}} {{po}} {{&cs}} {{&cd}} {{&cp}} {{ss}} {{sd}} {{sp}}\\n");
                 cs.dispose();
                 cd.dispose();
                 cp.dispose();
@@ -2520,7 +2528,7 @@ use std::fmt::Write;
             fn bits_{t}(a: {t}, n: u32) {{
                 let (o, l, z) = (a.count_ones(), a.leading_zeros(), a.trailing_zeros());
                 let (rl, rr) = (a.rotate_left(n), a.rotate_right(n));
-                f"{{o}} {{l}} {{z}} {{rl}} {{rr}}\\n".write(stdout()).dispose().ignore();
+                printf(f"{{o}} {{l}} {{z}} {{rl}} {{rr}}\\n");
             }}""")
             for a in values:
                 for b in values:
@@ -2541,7 +2549,7 @@ use std::fmt::Write;
                     lead = bits - u.bit_length()
                     trail = (u & -u).bit_length() - 1 if u else bits
                     lines.append(f"{bin(u).count('1')} {lead} {trail} {wrap(left, bits, signed)} {wrap(right, bits, signed)}")
-        source = "use std::fmt::Write;\nuse std::io::stdout;\n" + "\n".join(functions) + \
+        source = "use std::buffer::Buffer!;\nuse std::fmt::Write;\nuse std::io::printf;\n" + "\n".join(functions) + \
             "\nfn main() {\n" + "\n".join("    " + c for c in calls) + "\n}\n"
         result = self.run_program(source)
         self.assertEqual(result.returncode, 0, result.stderr[:500])
@@ -2630,6 +2638,7 @@ use std::fmt::{Format, Write};
 use std::io::stdout;
 use std::option::Result;
 use std::parse::{Parse, ParseError, ParseErrorKind, parse_all};
+use std::io::printf;
 fn kind(e: ParseError) -> Str['static] {
     match e.kind { End => "end", Unexpected => "unexpected", Overflow => "overflow" }
 }
@@ -2637,14 +2646,14 @@ forall T where Format[T, Output!, ()], Dispose[T -> ()].
 fn report(r: Result[T, ParseError], pos: usize) {
     match r {
         Ok(v) => { stdout().put("ok ").put(v).put(" ").put(pos).put("\\n").dispose().ignore(); },
-        Err(e) => { f"{kind(e)} {e.at} {pos}\\n".write(stdout()).dispose().ignore(); },
+        Err(e) => { printf(f"{kind(e)} {e.at} {pos}\\n"); },
     }
 }
 forall T where Format[T, Output!, ()], Dispose[T -> ()].
 fn whole(r: Result[T, ParseError]) {
     match r {
         Ok(v) => { stdout().put("ok ").put(v).put("\\n").dispose().ignore(); },
-        Err(e) => { f"{kind(e)} {e.at}\\n".write(stdout()).dispose().ignore(); },
+        Err(e) => { printf(f"{kind(e)} {e.at}\\n"); },
     }
 }
 fn main() {
@@ -2816,7 +2825,7 @@ fn main() {
                 }
                 var cx = it.finish();
                 let name = Str::from_static(&cx, "world");
-                let text = f"hello {name}".write(&cx, Buffer!::new());
+                let text = Buffer!::new().writef_with(&cx, f"hello {name}");
                 let exists 'b. (tag, bytes, open) = text.open();
                 var bit = bytes.iter(tag);
                 var count = 0usize;
@@ -2994,7 +3003,7 @@ fn main() {
         for length in range(len(text) + 1):
             data = text[:length].encode()
             cases.append((f'"{text[:length]}"', le(length, 8) + data + bytes(-length % 8)))
-        lines = "".join(f"                let h{i} = key_hash(&(), &({key}), seed);\n                out = f\"{{h{i}}}\\n\".write(out);\n"
+        lines = "".join(f"                let h{i} = key_hash(&(), &({key}), seed);\n                out = out.writef(f\"{{h{i}}}\\n\");\n"
                         for i, (key, _) in enumerate(cases))
         self.expect('''
             use std::hash::{Hash, Seed, key_hash};
@@ -3062,9 +3071,9 @@ fn main() {
                 let s1 = Seed::new(1u64, 2u64);
                 let s2 = Seed::new(18446744073709551615u64, 12345u64);
                 let s3 = std::process::hash_seed();
-                out = f"{most_in_one_bucket(s0)} {most_in_one_bucket(s1)} {most_in_one_bucket(s2)} {most_in_one_bucket(s3)}\\n".write(out);
+                out = out.writef(f"{most_in_one_bucket(s0)} {most_in_one_bucket(s1)} {most_in_one_bucket(s2)} {most_in_one_bucket(s3)}\\n");
                 let all_apart = if apart(s0) && apart(s1) && apart(s2) && apart(s3) { 1u32 } else { 0u32 };
-                out = f"{all_apart}\\n".write(out);
+                out = out.writef(f"{all_apart}\\n");
                 out.dispose()
             }''')
         self.assertEqual(result.returncode, 0, result.stderr[:500])
@@ -3086,7 +3095,7 @@ fn main() {
                 let first = key_hash(&(), &"a fixed string", hash_seed());
                 let second = key_hash(&(), &"a fixed string", hash_seed());
                 var out = stdout();
-                out = f"{first} {second}\\n".write(out);
+                out = out.writef(f"{first} {second}\\n");
                 out.dispose()
             }'''
         runs = []
@@ -3390,7 +3399,7 @@ fn main() {
                 var out = stdout();
                 var i = 0usize;
                 while i < 3usize {
-                    out = f"item {i}\\n".write(out);
+                    out = out.writef(f"item {i}\\n");
                     let x = v.@at(i);
                     i = i + 1usize;
                 }

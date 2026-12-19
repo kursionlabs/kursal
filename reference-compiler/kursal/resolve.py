@@ -760,7 +760,7 @@ class Resolver:
 
     def library(self, module: ModuleId, home: str, path: S.NamePath, std_path: S.NamePath) -> Target:
         """A library item the compiler itself refers to (Str for string
-        literals, Buffer and Format for f-strings, Ordering for atomics):
+        literals, Write and Format for f-strings, Ordering for atomics):
         through a direct dependency on its home library, else through std,
         else in the module's own package."""
         deps = self.packages[module.package].deps

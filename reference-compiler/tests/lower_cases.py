@@ -35,15 +35,15 @@ LOWER_ERRORS: tuple[tuple[str | dict[str, str], str], ...] = (
     ("exposed enum L { R, A, G }\nfn f(l: L) -> u32 { match l { R => 1u32, G => 2u32 } }\n",
      "2:21: a match must cover every enum variant; it misses A"),
     # `{x}` hands its value to `Format::format` and drops the copy it gets back.
-    ("use std::buffer::Buffer!;\nuse std::io::stdout;\nfn main() {\n"
-     "    let name = Buffer!::new();\n    f\"hi {name}\\n\".write(stdout()).dispose();\n}\n",
-     "5:11: {name} in an f-string drops a linear value; lend it with {&name}"),
-    ("use std::buffer::Buffer!;\nuse std::io::stdout;\nstruct P! { b: Buffer! }\nfn main() {\n"
-     "    let p = P!.{ b: Buffer!::new() };\n    f\"hi {p.b}\\n\".write(stdout()).dispose();\n}\n",
-     "6:11: {p.b} in an f-string drops a linear value; lend it with {&p.b}"),
-    ("use std::buffer::Buffer!;\nuse std::io::stdout;\nfn main() {\n"
-     "    f\"hi {Buffer!::new()}\\n\".write(stdout()).dispose();\n}\n",
-     "4:11: a value in an f-string is formatted and dropped, and this one is linear; bind it to a let and lend that"),
+    ("use std::buffer::Buffer!;\nuse std::fmt::Write;\nuse std::io::stdout;\nfn main() {\n"
+     "    let name = Buffer!::new();\n    stdout().writef(f\"hi {name}\\n\").dispose();\n}\n",
+     "6:27: {name} in an f-string drops a linear value; lend it with {&name}"),
+    ("use std::buffer::Buffer!;\nuse std::fmt::Write;\nuse std::io::stdout;\nstruct P! { b: Buffer! }\nfn main() {\n"
+     "    let p = P!.{ b: Buffer!::new() };\n    stdout().writef(f\"hi {p.b}\\n\").dispose();\n}\n",
+     "7:27: {p.b} in an f-string drops a linear value; lend it with {&p.b}"),
+    ("use std::buffer::Buffer!;\nuse std::fmt::Write;\nuse std::io::stdout;\nfn main() {\n"
+     "    stdout().writef(f\"hi {Buffer!::new()}\\n\").dispose();\n}\n",
+     "5:27: a value in an f-string is formatted and dropped, and this one is linear; bind it to a let and lend that"),
     # A place parameter lent shared is only read: nothing is moved out of it.
     ("exposed struct H! { n: u32 }\nexposed struct B! { h: H!, k: u32 }\n"
      "fn f(&b: B!) -> u32 { let { h, k } = b; let { n } = h; n + k }\n",
@@ -239,7 +239,7 @@ LOWER_ERRORS: tuple[tuple[str | dict[str, str], str], ...] = (
      "fn f(t: Token!) -> u32 { pair(t, { return 0u32; 2u32 }) }\n", "linear value 't' is not consumed before return"),
     ("use std::iter::{Iterate, range};\nfn f() -> u32 { var s = 0u32; for i in @range(0usize, 3usize) { s = s + 1u32; } s }\n",
      "iterator is not a place"),
-    ("use std::buffer::Buffer!;\nfn g() -> u32 { 1u32 }\nfn f() -> u32 { var b = f\"{&g()}\"; 0u32 }\n", "needs a local or a place"),
+    ("use std::buffer::Buffer!;\nuse std::fmt::Write;\nfn g() -> u32 { 1u32 }\nfn f() -> u32 { var b = Buffer!::new().writef(f\"{&g()}\"); 0u32 }\n", "needs a local or a place"),
     # place flow names a closure's body by the function it is in
     (TOKEN + "fn f() -> u32 {\n    let g = |x: u32| {\n        let t = Token!.{ n: x };\n        take(t) + take(t)\n    };\n    g(1u32)\n}\n",
      "6:24: p::f: value 't' has been moved or is only partially available"),

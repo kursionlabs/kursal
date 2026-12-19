@@ -34,12 +34,13 @@ use std::option::Option;
 use std::time::Instant;
 use std::parse::parse_all;
 use std::io::stderr;
+use std::io::eprintf;
 
 fn c_stage(times: bool, name: Str['static], started: Instant) -> Instant {
     let now = Instant::now();
     if times {
         let ms = now.since(started).as_millis();
-        f"{name}: {ms}ms\n".write(stderr()).dispose().ignore();
+        eprintf(f"{name}: {ms}ms\n");
         Instant::now()
     } else {
         now
@@ -200,9 +201,9 @@ fn c_prim(@cx: Domain!['k], name: Str['k]) -> Str['k] {
     } else if name.is(&cx, "isize") {
         Str::from_static(&cx, "intptr_t")
     } else if name.byte_or_zero(&cx, 0usize) == b'u' {
-        f"uint{name.skip(1usize)}_t".write(&cx, Buffer!::new()).save(@cx)
+        Buffer!::new().writef_with(&cx, f"uint{name.skip(1usize)}_t").save(@cx)
     } else {
-        f"int{name.skip(1usize)}_t".write(&cx, Buffer!::new()).save(@cx)
+        Buffer!::new().writef_with(&cx, f"int{name.skip(1usize)}_t").save(@cx)
     }
 }
 
@@ -685,7 +686,7 @@ fn allocate(@cx: Domain!['k], base: Str['k], pool: Pool['k]) -> Str['k] {
         var going = true;
         while going {
             index = index + 1usize;
-            name = f"{start}_{index}".write(&cx, Buffer!::new()).save(@cx);
+            name = Buffer!::new().writef_with(&cx, f"{start}_{index}").save(@cx);
             going = pool.taken.contains(&cx, name);
         }
         pool.last.insert(@cx, start, index);
@@ -851,7 +852,7 @@ fn items_of(@cx: Domain!['k], count: usize, elem: Type['k]) -> ArenaVec[(Str['k]
     let out: ArenaVec[(Str['k], Type['k]), 'k] = ArenaVec::new(@cx);
     var k = 0usize;
     while k < count {
-        out.push(@cx, (f"items[{k}]".write(&cx, Buffer!::new()).save(@cx), elem));
+        out.push(@cx, (Buffer!::new().writef_with(&cx, f"items[{k}]").save(@cx), elem));
         k = k + 1usize;
     }
     out
@@ -862,7 +863,7 @@ fn items_access(@cx: Domain!['k], count: usize) -> ArenaVec[Str['k], 'k] {
     let out: ArenaVec[Str['k], 'k] = ArenaVec::new(@cx);
     var k = 0usize;
     while k < count {
-        out.push(@cx, f"items[{k}]".write(&cx, Buffer!::new()).save(@cx));
+        out.push(@cx, Buffer!::new().writef_with(&cx, f"items[{k}]").save(@cx));
         k = k + 1usize;
     }
     out
@@ -1299,7 +1300,7 @@ impl Backend['k] {
         };
         let name = self.fresh_name(@cx, hint);
         self.names.insert(@cx, ty, name);
-        self.forward.push(@cx, f"typedef struct {name} {name};".write(&cx, Buffer!::new()).save(@cx));
+        self.forward.push(@cx, Buffer!::new().writef_with(&cx, f"typedef struct {name} {name};").save(@cx));
         self.pending.insert(@cx, ty, s);
     }
 
@@ -1443,7 +1444,7 @@ impl Backend['k] {
                 },
                 _ => {
                     let (member, t) = self.member_of(@cx, s, path.at(&cx, i));
-                    access = f"{access}.{member}".write(&cx, Buffer!::new()).save(@cx);
+                    access = Buffer!::new().writef_with(&cx, f"{access}.{member}").save(@cx);
                     payload = t;
                 },
             };
@@ -1489,9 +1490,9 @@ impl Backend['k] {
             Some(layout) => {
                 let (k, access) = layout;
                 if index == k {
-                    ArenaVec::one(@cx, f"{dst} = {value_text};".write(&cx, Buffer!::new()).save(@cx))
+                    ArenaVec::one(@cx, Buffer!::new().writef_with(&cx, f"{dst} = {value_text};").save(@cx))
                 } else {
-                    ArenaVec::one(@cx, f"{dst}{access} = 0;".write(&cx, Buffer!::new()).save(@cx))
+                    ArenaVec::one(@cx, Buffer!::new().writef_with(&cx, f"{dst}{access} = 0;").save(@cx))
                 }
             },
             None => {
@@ -1503,7 +1504,7 @@ impl Backend['k] {
                     },
                     None => (),
                 };
-                out.push(@cx, f"{dst}.tag = {index};".write(&cx, Buffer!::new()).save(@cx));
+                out.push(@cx, Buffer!::new().writef_with(&cx, f"{dst}.tag = {index};").save(@cx));
                 out
             },
         }
@@ -1993,9 +1994,9 @@ impl Backend['k] {
         }
         let call = Buffer!::new().write(&cx, symbol).put("(").write(&cx, args.join(@cx, ", ")).put(");").save(@cx);
         let body = if ret.is(&cx, "void") {
-            f" {{\n  {call}\n}}\n".write(&cx, Buffer!::new()).save(@cx)
+            Buffer!::new().writef_with(&cx, f" {{\n  {call}\n}}\n").save(@cx)
         } else {
-            f" {{\n  return {call}\n}}\n".write(&cx, Buffer!::new()).save(@cx)
+            Buffer!::new().writef_with(&cx, f" {{\n  return {call}\n}}\n").save(@cx)
         };
         let head = Buffer!::new().put(if noreturn { "_Noreturn " } else { "" }).write(&cx, self.linkage).write(&cx, ret).put(" ").write(&cx, thunk)
             .put("(").write(&cx, or_void(&cx, params.join(@cx, ", "))).put(")").save(@cx);
@@ -2036,7 +2037,7 @@ impl Backend['k] {
                 },
             };
             if !self.erased(@cx, t) {
-                parts.push(@cx, f".{member} = {source}".write(&cx, Buffer!::new()).save(@cx));
+                parts.push(@cx, Buffer!::new().writef_with(&cx, f".{member} = {source}").save(@cx));
             }
             k = k + 1usize;
         }
@@ -2179,7 +2180,7 @@ impl Backend['k] {
         let n = self.program.traits.at(&cx, trait_name).params.len(&cx);
         let (index, inst, sub) = match matching_instance(@cx, self.program, self.counter, self.types, ArenaMap::new(@cx), trait_name, tys.slice(@cx, 0usize, n)) {
             Some(found) => found,
-            None => fail_text(f"no instance of {trait_name} for these types".write(&cx, Buffer!::new())),
+            None => fail_text(Buffer!::new().writef_with(&cx, f"no instance of {trait_name} for these types")),
         };
         var i = 0usize;
         while i < inst.methods.len(&cx) {
@@ -2211,12 +2212,12 @@ impl Backend['k] {
         while e < all.len(&cx) {
             let ext = all.at(&cx, e);
             if !is_c_identifier(&cx, ext.name) || keywords.contains(&cx, ext.name) {
-                fail_at(f"backend: foreign symbol {ext.name} is not a C identifier".write(&cx, Buffer!::new()), ext.pos);
+                fail_at(Buffer!::new().writef_with(&cx, f"backend: foreign symbol {ext.name} is not a C identifier"), ext.pos);
             }
             if runtime.contains(&cx, ext.name) || ext.name.starts_with(&cx, Str::from_static(&cx, "__builtin_")) || ext.name.starts_with(&cx, Str::from_static(&cx, "__atomic_"))
                 || (ext.name.is(&cx, "main") || ext.name.is(&cx, REPORT_ERROR)) && entry.is_some()
                 || (ext.name.is(&cx, START) || ext.name.is(&cx, TRAP)) && entry.is_some() && hosted {
-                fail_at(f"backend: foreign symbol {ext.name} conflicts with the C runtime prelude or entry wrapper".write(&cx, Buffer!::new()), ext.pos);
+                fail_at(Buffer!::new().writef_with(&cx, f"backend: foreign symbol {ext.name} conflicts with the C runtime prelude or entry wrapper"), ext.pos);
             }
             let result = self.c(@cx, ext.ret);
             let noreturn = if is_never(ext.ret) { Str::from_static(&cx, "_Noreturn ") } else { Str::from_static(&cx, "") };
@@ -2239,7 +2240,7 @@ impl Backend['k] {
                     None => false,
                 };
                 if !ok {
-                    fail_text(f"backend: the entry {name} must be `fn()`, `fn() -> i32` or `fn() -> Result[(), std::io::Error!]`, each with or without a parameter `args: std::process::Args`, and safe, not generic and without premises".write(&cx, Buffer!::new()));
+                    fail_text(Buffer!::new().writef_with(&cx, f"backend: the entry {name} must be `fn()`, `fn() -> i32` or `fn() -> Result[(), std::io::Error!]`, each with or without a parameter `args: std::process::Args`, and safe, not generic and without premises"));
                 }
                 main = Option::Some.(self.request(@cx, FunKey::Function.(name), self.program.funs.at(&cx, name), ArenaMap::new(@cx)));
             },
@@ -2425,7 +2426,7 @@ impl Backend['k] {
             (Str::from_static(&cx, "int main(void)"), Buffer!::new().write(&cx, symbol).put("()").save(@cx))
         };
         let (declare, start) = if hosted {
-            (f"void {START}(void);\n_Noreturn void {EXIT}(int32_t);\n".write(&cx, Buffer!::new()).save(@cx),
+            (Buffer!::new().writef_with(&cx, f"void {START}(void);\n_Noreturn void {EXIT}(int32_t);\n").save(@cx),
                 Buffer!::new().put(START).put("(); ").save(@cx))
         } else {
             (Str::from_static(&cx, ""), Str::from_static(&cx, ""))
@@ -2440,8 +2441,8 @@ impl Backend['k] {
             None => fail_text(Buffer!::new().put("internal error: an entry whose result is no exit status")),
         };
         match kind {
-            Status => f"{declare}{head} {{ {start}{end}{cast}{call}{close} }}".write(&cx, Buffer!::new()).save(@cx),
-            Zero => f"{declare}{head} {{ {start}{call}; {end}0{close} }}".write(&cx, Buffer!::new()).save(@cx),
+            Status => Buffer!::new().writef_with(&cx, f"{declare}{head} {{ {start}{end}{cast}{call}{close} }}").save(@cx),
+            Zero => Buffer!::new().writef_with(&cx, f"{declare}{head} {{ {start}{call}; {end}0{close} }}").save(@cx),
             Report => {
                 let error = match self.shape(@cx, fun.ret) {
                     Enum(variants) => self.shape(@cx, variants.at(&cx, 1usize).ty),
@@ -2479,7 +2480,7 @@ impl Backend['k] {
     fn emit_data(self, @cx: Domain!['k], entry: (Str['k], Data['k])) -> (Str['k], Str['k]) {
         let (symbol, data) = entry;
         let ct = if self.erased(@cx, data.ty) { Str::from_static(&cx, "char") } else { self.c(@cx, data.ty) };
-        let declared = f"extern const {ct} {symbol};".write(&cx, Buffer!::new()).save(@cx);
+        let declared = Buffer!::new().writef_with(&cx, f"extern const {ct} {symbol};").save(@cx);
         let defined = Buffer!::new().write(&cx, self.linkage).put("const ").write(&cx, ct).put(" ").write(&cx, symbol);
         let defined = if self.erased(@cx, data.ty) { defined } else {
             defined.put(" = ").write(&cx, self.initializer(@cx, data.ty, data.init))
@@ -2539,9 +2540,9 @@ impl Backend['k] {
             return if name.is(&cx, "f32") { concat(@cx, digits, Str::from_static(&cx, "f")) } else { digits };
         }
         if signed_suffix(&cx, name).is_some() {
-            return if lit.is(&cx, "-9223372036854775808") { Str::from_static(&cx, "(-INT64_C(9223372036854775807) - 1)") } else { f"INT64_C({lit})".write(&cx, Buffer!::new()).save(@cx) };
+            return if lit.is(&cx, "-9223372036854775808") { Str::from_static(&cx, "(-INT64_C(9223372036854775807) - 1)") } else { Buffer!::new().writef_with(&cx, f"INT64_C({lit})").save(@cx) };
         }
-        f"UINT64_C({lit})".write(&cx, Buffer!::new()).save(@cx)
+        Buffer!::new().writef_with(&cx, f"UINT64_C({lit})").save(@cx)
     }
 
     // ----------------------------------------------------------------- functions --
@@ -2683,11 +2684,11 @@ impl Backend['k] {
                 let cname = self.cname(@cx, entry.label, binding.name);
                 var passed = cname;
                 if place {
-                    place_c.insert(@cx, binding.name, f"(*{cname})".write(&cx, Buffer!::new()).save(@cx));
+                    place_c.insert(@cx, binding.name, Buffer!::new().writef_with(&cx, f"(*{cname})").save(@cx));
                 } else if refs.at(&cx, p) && written.contains(&cx, binding.name) {
                     passed = allocate(@cx, Buffer!::new().write(&cx, cname).put("_ref").save(@cx), self.taken);
-                    decls.push(@cx, f"{ctype} {cname};".write(&cx, Buffer!::new()).save(@cx));
-                    prologue.push(@cx, f"{cname} = *{passed};".write(&cx, Buffer!::new()).save(@cx));
+                    decls.push(@cx, Buffer!::new().writef_with(&cx, f"{ctype} {cname};").save(@cx));
+                    prologue.push(@cx, Buffer!::new().writef_with(&cx, f"{cname} = *{passed};").save(@cx));
                 } else if refs.at(&cx, p) {
                     deref.insert(@cx, binding.name);
                 }
@@ -2724,7 +2725,7 @@ impl Backend['k] {
             match param_homes.key_at(&cx, h) {
                 Some(local) => {
                     let cname = self.cname(@cx, entry.label, param_homes.at(&cx, local));
-                    place_c.insert(@cx, local, f"(*{cname})".write(&cx, Buffer!::new()).save(@cx));
+                    place_c.insert(@cx, local, Buffer!::new().writef_with(&cx, f"(*{cname})").save(@cx));
                 },
                 None => (),
             };
@@ -2769,7 +2770,7 @@ impl Backend['k] {
                     let ctype = self.record_value_ctype(@cx, label, name, ty);
                     if !ctype.is(&cx, "void") {
                         let cname = self.cname(@cx, label, name);
-                        decls.push(@cx, f"{ctype} {cname};".write(&cx, Buffer!::new()).save(@cx));
+                        decls.push(@cx, Buffer!::new().writef_with(&cx, f"{ctype} {cname};").save(@cx));
                     }
                 } else {
                     // Validate generic value types even when their definitions are left out of C.
@@ -3326,7 +3327,7 @@ impl Backend['k] {
         var o = 0usize;
         while o < outs.len(&cx) {
             let (ctype, cname) = outs.at(&cx, o);
-            params.push(@cx, f"{ctype}* {cname}".write(&cx, Buffer!::new()).save(@cx));
+            params.push(@cx, Buffer!::new().writef_with(&cx, f"{ctype}* {cname}").save(@cx));
             o = o + 1usize;
         }
         Buffer!::new().put(if self.noinline.contains(&cx, symbol) { "KUR_NOINLINE " } else if definition && self.always_inline.contains(&cx, symbol) { "KUR_ALWAYS_INLINE " } else { "" }).put(if noreturn { "_Noreturn " } else { "" })
@@ -3551,7 +3552,7 @@ impl Backend['k] {
                         k = k - 1usize;
                         if names.at(&cx, k).eq(&cx, seg) {
                             let (m, t) = rows.at(&cx, k);
-                            expr = f"{expr}.{m}".write(&cx, Buffer!::new()).save(@cx);
+                            expr = Buffer!::new().writef_with(&cx, f"{expr}.{m}").save(@cx);
                             ty = t;
                             found = true;
                         }
@@ -3771,7 +3772,7 @@ impl Backend['k] {
                 Prim(n) => if n.is(&cx, "f32") { "f" } else { "" },
                 _ => "",
             };
-            line(@lines, f"{d} = __builtin_sqrt{suffix}({x});".write(&cx, Buffer!::new()));
+            line(@lines, Buffer!::new().writef_with(&cx, f"{d} = __builtin_sqrt{suffix}({x});"));
         } else if op.is(&cx, "pack") || op.is(&cx, "open") {
             line(@lines, Buffer!::new().write(&cx, d).put(" = ").write(&cx, self.value_name(@cx, a.at(&cx, 0usize))).put(";"));
         } else if op.is(&cx, "ptr_load") {
@@ -4022,7 +4023,7 @@ impl Backend['k] {
                 while k < members.len(&cx) {
                     let (m, t) = members.at(&cx, k);
                     if !self.erased(@cx, t) {
-                        parts.push(@cx, f".{m} = {value}.{m}".write(&cx, Buffer!::new()).save(@cx));
+                        parts.push(@cx, Buffer!::new().writef_with(&cx, f".{m} = {value}.{m}").save(@cx));
                     }
                     k = k + 1usize;
                 }
@@ -4061,7 +4062,7 @@ impl Backend['k] {
                 if r < rows.len(&cx) {
                     let (into, _rt) = rows.at(&cx, r);
                     if !self.erased(@cx, t) {
-                        parts.push(@cx, f".{into} = {value}.{m}".write(&cx, Buffer!::new()).save(@cx));
+                        parts.push(@cx, Buffer!::new().writef_with(&cx, f".{into} = {value}.{m}").save(@cx));
                     }
                 }
                 r = r + 1usize;
@@ -4117,7 +4118,7 @@ impl Backend['k] {
         };
         let wide = if C::is_pointer_sized(&cx, name) { "uintptr_t" } else { "uint64_t" };
         match signed_suffix(&cx, name) {
-            Some(suffix) => return f"kur_dec_i{suffix}(({wide})({expr}))".write(&cx, Buffer!::new()).save(@cx),
+            Some(suffix) => return Buffer!::new().writef_with(&cx, f"kur_dec_i{suffix}(({wide})({expr}))").save(@cx),
             None => (),
         };
         Buffer!::new().put("(").write(&cx, c_prim(@cx, name)).put(")((").put(wide).put(")(").write(&cx, expr).put("))").save(@cx)
@@ -4137,7 +4138,7 @@ impl Backend['k] {
         };
         let ct = c_prim(@cx, dn);
         if C::is_float(&cx, dn) {
-            return f"({ct}){expr}".write(&cx, Buffer!::new()).save(@cx);
+            return Buffer!::new().writef_with(&cx, f"({ct}){expr}").save(@cx);
         }
         let signed = signed_suffix(&cx, dn).is_some();
         let (low, high, limits) = if C::is_pointer_sized(&cx, dn) {
@@ -4183,7 +4184,7 @@ impl Backend['k] {
             // The other side is an integer: the checker casts a pointer to or from nothing else
             // (`pointer_cast_fits`), and a `NonNull` only to or from a pointer.
             let value = Buffer!::new().put("(uintptr_t)").write(&cx, expr).save(@cx);
-            let converted = if is_ptr(s) { self.convert(@cx, value, d) } else { f"({cd}){value}".write(&cx, Buffer!::new()).save(@cx) };
+            let converted = if is_ptr(s) { self.convert(@cx, value, d) } else { Buffer!::new().writef_with(&cx, f"({cd}){value}").save(@cx) };
             line(@lines, Buffer!::new().write(&cx, dst).put(" = ").write(&cx, converted).put(";"));
             return ();
         }
@@ -4217,15 +4218,15 @@ impl Backend['k] {
             _ => fail_text(Buffer!::new().put("internal error: a bit count of a value that is not an integer")),
         };
         let (bits, extended) = if C::is_pointer_sized(&cx, name) {
-            (Str::from_static(&cx, "KUR_PTR_BITS"), f"(uint64_t)(uintptr_t)({x})".write(&cx, Buffer!::new()).save(@cx))
+            (Str::from_static(&cx, "KUR_PTR_BITS"), Buffer!::new().writef_with(&cx, f"(uint64_t)(uintptr_t)({x})").save(@cx))
         } else {
             let width = C::integer_bits(&cx, name);
-            (Buffer!::new().put(width).save(@cx), f"(uint64_t)(uint{width}_t)({x})".write(&cx, Buffer!::new()).save(@cx))
+            (Buffer!::new().put(width).save(@cx), Buffer!::new().writef_with(&cx, f"(uint64_t)(uint{width}_t)({x})").save(@cx))
         };
         if op.is(&cx, "count_ones") {
-            line(@lines, f"{dst} = kur_count_ones({extended});".write(&cx, Buffer!::new()));
+            line(@lines, Buffer!::new().writef_with(&cx, f"{dst} = kur_count_ones({extended});"));
         } else {
-            line(@lines, f"{dst} = kur_{op}({extended}, {bits});".write(&cx, Buffer!::new()));
+            line(@lines, Buffer!::new().writef_with(&cx, f"{dst} = kur_{op}({extended}, {bits});"));
         }
     }
 
@@ -4257,17 +4258,17 @@ impl Backend['k] {
         let bits = if pointer_sized { Str::from_static(&cx, "KUR_PTR_BITS") } else { Buffer!::new().put(width).save(@cx) };
         let mask = if pointer_sized { Str::from_static(&cx, "(KUR_PTR_BITS - 1)") } else { Buffer!::new().put(width - 1u32).save(@cx) };
         let bits_of = if pointer_sized {
-            f"(uintptr_t)({x})".write(&cx, Buffer!::new()).save(@cx)
+            Buffer!::new().writef_with(&cx, f"(uintptr_t)({x})").save(@cx)
         } else if width < 64u32 || signed {
-            f"(uint64_t)(uint{width}_t)({x})".write(&cx, Buffer!::new()).save(@cx)
+            Buffer!::new().writef_with(&cx, f"(uint64_t)(uint{width}_t)({x})").save(@cx)
         } else {
-            f"(uint64_t)({x})".write(&cx, Buffer!::new()).save(@cx)
+            Buffer!::new().writef_with(&cx, f"(uint64_t)({x})").save(@cx)
         };
         if op.is(&cx, "div") || op.is(&cx, "mod") {
             line(@lines, Buffer!::new().put("if (").write(&cx, y).put(" == 0) KUR_TRAP();"));
             if signed {
                 let minus = if op.is(&cx, "div") {
-                    wrap(@cx, f"({wide})0 - ({wide})({x})".write(&cx, Buffer!::new()).save(@cx), suffix, ct)
+                    wrap(@cx, Buffer!::new().writef_with(&cx, f"({wide})0 - ({wide})({x})").save(@cx), suffix, ct)
                 } else {
                     Str::from_static(&cx, "0")
                 };
@@ -4280,14 +4281,14 @@ impl Backend['k] {
             return ();
         }
         if op.is(&cx, "shl") || op.is(&cx, "shr") {
-            let amount = f"(({wide})({y}) & {mask})".write(&cx, Buffer!::new()).save(@cx);
+            let amount = Buffer!::new().writef_with(&cx, f"(({wide})({y}) & {mask})").save(@cx);
             let shifted = if op.is(&cx, "shl") {
-                f"{bits_of} << {amount}".write(&cx, Buffer!::new()).save(@cx)
+                Buffer!::new().writef_with(&cx, f"{bits_of} << {amount}").save(@cx)
             } else if !signed {
-                f"{bits_of} >> {amount}".write(&cx, Buffer!::new()).save(@cx)
+                Buffer!::new().writef_with(&cx, f"{bits_of} >> {amount}").save(@cx)
             } else {
-                let fill = f"({x} < 0 && {amount} ? ({wide_max} << ({bits} - {amount})) : 0)".write(&cx, Buffer!::new()).save(@cx);
-                f"({bits_of} >> {amount}) | {fill}".write(&cx, Buffer!::new()).save(@cx)
+                let fill = Buffer!::new().writef_with(&cx, f"({x} < 0 && {amount} ? ({wide_max} << ({bits} - {amount})) : 0)").save(@cx);
+                Buffer!::new().writef_with(&cx, f"({bits_of} >> {amount}) | {fill}").save(@cx)
             };
             line(@lines, Buffer!::new().write(&cx, dst).put(" = ").write(&cx, wrap(@cx, shifted, suffix, ct)).put(";"));
             return ();
@@ -4516,7 +4517,7 @@ impl Backend['k] {
                     let added = self.at_out.copy(&cx).insert(@cx, (label, name, k));
                 } else if live {
                     let (member, _t) = members.at(&cx, k);
-                    pointers.push(@cx, f"&{dst}.{member}".write(&cx, Buffer!::new()).save(@cx));
+                    pointers.push(@cx, Buffer!::new().writef_with(&cx, f"&{dst}.{member}").save(@cx));
                 } else {
                     let temp = allocate(@cx, Buffer!::new().put("arg_").put(self.scratch.copy(&cx)).save(@cx), self.taken);
                     self.scratch.set(@cx, self.scratch.copy(&cx) + 1usize);
@@ -4574,7 +4575,7 @@ impl Backend['k] {
             let (k, path) = homed.at(&cx, h);
             if !outs.contains(&cx, k) {
                 let (member, _t) = self.members(@cx, self.shape(@cx, result)).at(&cx, k);
-                self.write_home(@cx, @lines, path, f"{dst}.{member}".write(&cx, Buffer!::new()).save(@cx), Str::from_static(&cx, ""));
+                self.write_home(@cx, @lines, path, Buffer!::new().writef_with(&cx, f"{dst}.{member}").save(@cx), Str::from_static(&cx, ""));
             }
             h = h + 1usize;
         }
@@ -4627,7 +4628,7 @@ impl Backend['k] {
                 _ => (false, false),
             };
             if !integer && (kind.starts_with(&cx, Str::from_static(&cx, "fetch_")) || !transfer) {
-                fail_at(f"backend atomic {kind} does not support this pointee type; fetch operations require integers, transfers require integers, bool or raw pointers".write(&cx, Buffer!::new()), instr.pos);
+                fail_at(Buffer!::new().writef_with(&cx, f"backend atomic {kind} does not support this pointee type; fetch operations require integers, transfers require integers, bool or raw pointers"), instr.pos);
             }
         }
         if kind.is(&cx, "fence") {
@@ -4737,7 +4738,7 @@ impl Backend['k] {
                             Buffer!::new().write(&cx, applied).put("; ").write(&cx, self.set_variant(@cx, dst, result_type, row.label, Option::None).join(@cx, " ")).save(@cx)
                         } else {
                             match self.niche_layout(@cx, result_type) {
-                                Some(_layout) => f"{dst} = {applied};".write(&cx, Buffer!::new()).save(@cx),
+                                Some(_layout) => Buffer!::new().writef_with(&cx, f"{dst} = {applied};").save(@cx),
                                 None => self.set_variant(@cx, dst, result_type, row.label, Option::Some.(applied)).join(@cx, " "),
                             }
                         };
@@ -4762,7 +4763,7 @@ impl Backend['k] {
                 let component = if mapped.is_some() { Buffer!::new().write(&cx, source).put(".e0").save(@cx) } else { source };
                 let (member, result) = out.at(&cx, 0usize);
                 let applied = walk.apply(@cx, rows.at(&cx, 0usize), component);
-                line(@lines, Buffer!::new().write(&cx, self.assign_result(@cx, f"{dst}.{member}".write(&cx, Buffer!::new()).save(@cx), result, applied)));
+                line(@lines, Buffer!::new().write(&cx, self.assign_result(@cx, Buffer!::new().writef_with(&cx, f"{dst}.{member}").save(@cx), result, applied)));
                 return ();
             },
         };
@@ -4786,7 +4787,7 @@ impl Backend['k] {
             };
             let (member, result) = out.at(&cx, k);
             let applied = walk.apply(@cx, row, component);
-            line(@lines, Buffer!::new().write(&cx, self.assign_result(@cx, f"{dst}.{member}".write(&cx, Buffer!::new()).save(@cx), result, applied)));
+            line(@lines, Buffer!::new().write(&cx, self.assign_result(@cx, Buffer!::new().writef_with(&cx, f"{dst}.{member}").save(@cx), result, applied)));
             k = k + 1usize;
         }
     }
@@ -4796,7 +4797,7 @@ impl Backend['k] {
         if self.erased(@cx, result) {
             Buffer!::new().write(&cx, call).put(";").save(@cx)
         } else {
-            f"{target} = {call};".write(&cx, Buffer!::new()).save(@cx)
+            Buffer!::new().writef_with(&cx, f"{target} = {call};").save(@cx)
         }
     }
 
@@ -4877,11 +4878,11 @@ impl Backend['k] {
                                 let (member, mt) = rows.at(&cx, k);
                                 match home_of(&cx, homed, k) {
                                     Some(path) => if !made {
-                                        homes.push(@cx, (path, f"{value}.{member}".write(&cx, Buffer!::new()).save(@cx)));
+                                        homes.push(@cx, (path, Buffer!::new().writef_with(&cx, f"{value}.{member}").save(@cx)));
                                     },
                                     None => if !self.erased(@cx, mt) {
                                         moves.push(@cx, Move.{ dst: Buffer!::new().write(&cx, self.cname(@cx, target.label, binding.name)).put(".").write(&cx, member).save(@cx),
-                                            ty: mt, place: false, value: f"{value}.{member}".write(&cx, Buffer!::new()).save(@cx), base });
+                                            ty: mt, place: false, value: Buffer!::new().writef_with(&cx, f"{value}.{member}").save(@cx), base });
                                     },
                                 };
                                 k = k + 1usize;
@@ -5156,8 +5157,8 @@ impl Backend['k] {
 forall 'k.
 fn wrap(@cx: Domain!['k], expr: Str['k], suffix: Option[Str['k]], ct: Str['k]) -> Str['k] {
     match suffix {
-        Some(s) => f"kur_dec_i{s}({expr})".write(&cx, Buffer!::new()).save(@cx),
-        None => f"({ct})({expr})".write(&cx, Buffer!::new()).save(@cx),
+        Some(s) => Buffer!::new().writef_with(&cx, f"kur_dec_i{s}({expr})").save(@cx),
+        None => Buffer!::new().writef_with(&cx, f"({ct})({expr})").save(@cx),
     }
 }
 
@@ -5265,15 +5266,15 @@ fn type_header(@cx: Domain!['k], program: Program['k], typed: ArenaMap[FunKey['k
     while c < consts.len(&cx) {
         let path = consts.at(&cx, c);
         if program.consts.get(&cx, path).is_none() {
-            fail_text(f"backend: no integer or bool constant {path} with a value for the type header".write(&cx, Buffer!::new()));
+            fail_text(Buffer!::new().writef_with(&cx, f"backend: no integer or bool constant {path} with a value for the type header"));
         }
         let name = last_segment(&cx, path);
         match defines.get(&cx, name) {
-            Some(other) => fail_text(f"backend: the constants {other} and {path} are both {name} in the type header".write(&cx, Buffer!::new())),
+            Some(other) => fail_text(Buffer!::new().writef_with(&cx, f"backend: the constants {other} and {path} are both {name} in the type header")),
             None => (),
         };
         if keywords.contains(&cx, name) {
-            fail_text(f"backend: the constant {path} is named {name}, a C keyword".write(&cx, Buffer!::new()));
+            fail_text(Buffer!::new().writef_with(&cx, f"backend: the constant {path} is named {name}, a C keyword"));
         }
         defines.insert(@cx, name, path);
         c = c + 1usize;
@@ -5293,13 +5294,13 @@ fn type_header(@cx: Domain!['k], program: Program['k], typed: ArenaMap[FunKey['k
         let name = names.at(&cx, i);
         let decl = match program.types.get(&cx, name) {
             Some(d) => d,
-            None => fail_text(f"backend: no type {name} for the type header".write(&cx, Buffer!::new())),
+            None => fail_text(Buffer!::new().writef_with(&cx, f"backend: no type {name} for the type header")),
         };
         if !decl.params.is_empty(&cx) {
-            fail_text(f"backend: {name} is generic; a type header holds only types that are not".write(&cx, Buffer!::new()));
+            fail_text(Buffer!::new().writef_with(&cx, f"backend: {name} is generic; a type header holds only types that are not"));
         }
         if decl.exposure.is_some() {
-            fail_text(f"backend: {name} does not expose its shape, so it cannot be in a type header".write(&cx, Buffer!::new()));
+            fail_text(Buffer!::new().writef_with(&cx, f"backend: {name} does not expose its shape, so it cannot be in a type header"));
         }
         let ty = Type::Named.(name, ArenaVec::new(@cx));
         let shaped = match backend.shape(@cx, ty) {
@@ -5310,7 +5311,7 @@ fn type_header(@cx: Domain!['k], program: Program['k], typed: ArenaMap[FunKey['k
             _ => false,
         };
         if !shaped || backend.types.zero_size(@cx, ty) {
-            fail_text(f"backend: {name} has no C struct of its own, so it cannot be in a type header".write(&cx, Buffer!::new()));
+            fail_text(Buffer!::new().writef_with(&cx, f"backend: {name} has no C struct of its own, so it cannot be in a type header"));
         }
         let unit = backend.c(@cx, ty);
         i = i + 1usize;

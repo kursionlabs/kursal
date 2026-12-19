@@ -2,8 +2,9 @@
 //!
 //! Process I/O over the POSIX `read`/`write`/`open`/`close`/`fstat` calls:
 //! printing text to standard output (`print`) and standard error
-//! (`eprint`), `print("done\n")`, and f-strings to either through
-//! `stdout`/`stderr`, `f"{n} files\n".write(stdout())`;
+//! (`eprint`), `print("done\n")`, and f-strings to either (`printf`,
+//! `eprintf`), `printf(f"{n} files\n")`, or through `stdout`/`stderr`,
+//! `f"{n} files\n".write(stdout())`;
 //! the owning descriptor type `File!`; `Output!`, the one buffered writer,
 //! of standard output, standard error or a file (`File!::output`);
 //! `Input!`, the one buffered reader, of standard input (`stdin`) or a file
@@ -209,15 +210,15 @@ unsafe fn write_all(fd: i32, ptr: *u8, len: usize) -> Result[(), Error!] {
     Result::Ok.(())
 }
 
-// `print` writes to standard output (descriptor 1), `eprint` to standard
-// error (descriptor 2): the process's own streams, which any of its code
-// may write. Each writes through an `Output!` of its own, finished before
-// it returns, so what it prints is written by the time it returns.
+// `print` and `printf` write to standard output (descriptor 1), `eprint`
+// and `eprintf` to standard error (descriptor 2): the process's own
+// streams, which any of its code may write. Each writes through an
+// `Output!` of its own, finished before it returns, so what it prints is
+// written by the time it returns.
 
 /// Prints `text` to standard output, and flushes it: `print("done\n")`.
-/// Allocates nothing. Formatted output is an f-string written to the
-/// stream: `f"{n} files\n".write(stdout()).dispose()`. Returns an I/O error
-/// on failure.
+/// Allocates nothing. Returns an I/O error on failure; `printf` prints an
+/// f-string and drops the error.
 fn print(text: Str['static]) -> Result[(), Error!] {
     stdout().write_static(text).dispose()
 }
@@ -225,6 +226,21 @@ fn print(text: Str['static]) -> Result[(), Error!] {
 /// Prints `text` to standard error, as `print` does to standard output.
 fn eprint(text: Str['static]) -> Result[(), Error!] {
     stderr().write_static(text).dispose()
+}
+
+/// Prints `msg`, an f-string, to standard output, and flushes it:
+/// `printf(f"{n} files\n")`. Allocates nothing. An I/O error is dropped, as
+/// C's `printf` leaves it unread: a program that must know writes the
+/// f-string to the stream, `f"...".write(stdout()).dispose()`, and reads
+/// the result.
+fn printf(&msg: closure(&_: (), Output!) -> Output!) {
+    msg(&(), stdout()).dispose().ignore();
+}
+
+/// Prints `msg`, an f-string, to standard error, as `printf` does to
+/// standard output.
+fn eprintf(&msg: closure(&_: (), Output!) -> Output!) {
+    msg(&(), stderr()).dispose().ignore();
 }
 
 // --------------------------------------------------------------- input --

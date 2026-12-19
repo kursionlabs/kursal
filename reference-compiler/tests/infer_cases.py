@@ -66,7 +66,7 @@ VISIBILITY_ERRORS = (
 )
 
 # What a case that writes an f-string through a domain's context imports: its first three lines.
-CONTEXT = "use std::arena::Domain!;\nuse std::buffer::Buffer!;\nuse std::str::Str;\n"
+CONTEXT = "use std::arena::Domain!;\nuse std::buffer::Buffer!;\nuse std::fmt::Write;\nuse std::str::Str;\n"
 
 INFERENCES = (
     # An output follows from an instance's premises (the liberal coverage condition).
@@ -89,16 +89,16 @@ INFERENCES = (
     "    let d = C.{ n: 2u32 }; let k = 3u32;\n"
     "    let m = match &e { E::A(n) => n, E::B => 0u32 };\n"
     "    peek(&c) + peek(&d) + twice(&k, &k) + twice(&c.n, &d.n) + d.&get() + m\n}\n",
-    # `f"...".write(&cx, out)` reads each `{text}` through the context lent from a `var`'s place.
-    CONTEXT + "forall 'k. fn f(@cx: Domain!['k], s: Str['k], n: u32) -> Buffer! { f\"{s}: {n}\".write(&cx, Buffer!::new()) }\n"
+    # `out.writef_with(&cx, f"...")` reads each `{text}` through the context lent from a `var`'s place.
+    CONTEXT + "forall 'k. fn f(@cx: Domain!['k], s: Str['k], n: u32) -> Buffer! { Buffer!::new().writef_with(&cx, f\"{s}: {n}\") }\n"
     "fn g() -> u32 { var exists 'k. cx = Domain!::new(std::process::hash_seed()); let s = Str::from_static(&cx, \"x\");\n"
-    "    let b = f\"{s}{s}\".write(&cx, f\"[{s}]\".write(&cx, Buffer!::new())); b.dispose(); cx.dispose(); 0u32 }\n"
-    "forall 'k. fn h(@p: (u32, Domain!['k]), n: u32, s: Str['k]) -> Buffer! { f\"{n} {s} {\"static\"}\".write(&p.1, Buffer!::new()) }\n",
+    "    let b = Buffer!::new().writef_with(&cx, f\"[{s}]\").writef_with(&cx, f\"{s}{s}\"); b.dispose(); cx.dispose(); 0u32 }\n"
+    "forall 'k. fn h(@p: (u32, Domain!['k]), n: u32, s: Str['k]) -> Buffer! { Buffer!::new().writef_with(&p.1, f\"{n} {s} {\"static\"}\") }\n",
     # A type alias stands for its body in a body's annotations, casts and type arguments too.
     "forall T. type Pair = (T, T);\nforall T. fn id(x: T) -> T { x }\n"
     "fn g(p: Pair[u32]) -> u64 { let q: Pair[u32] = p; let r = q.0 as u64; let n = core::mem::sizeof[Pair[u8]]();\n"
     "    let t = id[Pair[u8]]((1u8, 2u8)); let c = |x: Pair[u8]| -> Pair[u8] { x }; r + (n as u64) + (c(t).0 as u64) }\n",
-    'use std::iter::{Iterate, range};\nuse std::option::{Option, Result};\nuse std::atomic::Ordering;\nuse std::buffer::Buffer!;\nfn total(n: u32) -> u32 { var sum = 0u32; var it = range(0usize, 4usize); for i in @it { sum = sum + (i as u32); } sum }\nfn first(o: Option[u32]) -> Option[u32] { let v = o?; Option::Some.(v + 1) }\nfn both(r: Result[u32, bool]) -> Result[(u32, u32), bool] { let v = r?; Result::Ok.((v, v)) }\nfn text(n: u32) -> Buffer! { f"n = {n}" }\nfn written(n: u32) -> Buffer! { f"n = {n}".write(Buffer!::new()) }\nfn atomics(p: *u32) -> u32 { std::atomic::fence(Ordering::SeqCst); let old = unsafe p.fetch_add(1u32, Ordering::Relaxed); let (v, ok) = unsafe p.compare_exchange(old, 2u32, Ordering::SeqCst, Ordering::Relaxed); unsafe p.store(v); std::ptr::store_volatile(p, 3u32); std::ptr::load_volatile(p) }\nfn tag(o: Option[u32]) -> u32 { var x = o; let t = std::mem::enum_variant(@x); let (y, u) = std::mem::enum_variant(x); t + u }\nfn mint() -> exists \'r. std::cap::Brand[\'r] { let exists \'a. w = std::cap::fresh(); pack \'a. w }\nfn use_mint() -> u32 { let exists \'b. w = mint(); let s = std::cap::static_brand(); var q = pack \'b. w; 0u32 }\n',
+    'use std::iter::{Iterate, range};\nuse std::option::{Option, Result};\nuse std::atomic::Ordering;\nuse std::buffer::Buffer!;\nuse std::fmt::Write;\nfn total(n: u32) -> u32 { var sum = 0u32; var it = range(0usize, 4usize); for i in @it { sum = sum + (i as u32); } sum }\nfn first(o: Option[u32]) -> Option[u32] { let v = o?; Option::Some.(v + 1) }\nfn both(r: Result[u32, bool]) -> Result[(u32, u32), bool] { let v = r?; Result::Ok.((v, v)) }\nfn text(n: u32) -> Buffer! { Buffer!::new().writef(f"n = {n}") }\nfn written(n: u32) -> Buffer! { Buffer!::new().put("n = ").writef(f"{n}") }\nfn atomics(p: *u32) -> u32 { std::atomic::fence(Ordering::SeqCst); let old = unsafe p.fetch_add(1u32, Ordering::Relaxed); let (v, ok) = unsafe p.compare_exchange(old, 2u32, Ordering::SeqCst, Ordering::Relaxed); unsafe p.store(v); std::ptr::store_volatile(p, 3u32); std::ptr::load_volatile(p) }\nfn tag(o: Option[u32]) -> u32 { var x = o; let t = std::mem::enum_variant(@x); let (y, u) = std::mem::enum_variant(x); t + u }\nfn mint() -> exists \'r. std::cap::Brand[\'r] { let exists \'a. w = std::cap::fresh(); pack \'a. w }\nfn use_mint() -> u32 { let exists \'b. w = mint(); let s = std::cap::static_brand(); var q = pack \'b. w; 0u32 }\n',
     'fn apply(f: closure(u32) -> u32, x: u32) -> u32 { f(x) }\nexposed struct P { x: u32, y: u32, z: u8 }\nforall T. exposed struct Box { value: T }\nforall T. impl Box[T] { forall U. fn map(self, u: U) -> (T, U) { (self.value, u) } }\ntrait Size { fn size(x: Self) -> usize; }\ninstance Size[u32] { fn size(x: u32) -> usize { 4usize } }\nforall T where Size[T]. fn size_of(x: T) -> usize { T::size(x) }\nforall T. fn id(x: T) -> T { x }\nfn f(p: P, q: *u32) -> u32 {\n  const K: u32 = 3u32 * 2u32;\n  var { x, ..rest } = p; let r = P.{ x: x + K, ..rest };\n  let a: [u32; 4] = [x, ..]; let [a0, a1, a2, a3] = a;\n  let n = core::mem::sizeof[P]() + size_of(a0); let c = (n as u32) + (r.z as u32);\n  let slot = core::mem::alloca[u32](); unsafe *slot = c; let back = unsafe *slot;\n  let bias = 2u32; let h = id; let i = id[u32](apply(|y: u32| y + bias + back, 1u32));\n  let b = Box[u32]::map[bool](Box.{ value: i }, true);\n  let items = foreach item of (1u32, 2u32) { (item, bias) };\n  let m = match a0 { 0 => 1u32, 1..=3 => 2u32, _ => 3u32 };\n  var v = p; v.x = m; v.y = b.0; v.x + h(v.y)\n}\n',
     "forall T. exposed enum Opt { Some(T), None }\nfn f(n: u32) -> u32 { let o: Opt[u32] = Opt::None; var k = n; while k > 0u32 { k = k - 1u32; if k == 3u32 { return k; } } var q = Opt::Some.(k); let w = match @q { Opt::Some(v) => v, Opt::None => 0u32 }; let pk = pack 'static. q; w }\n",
     *VISIBILITY,
@@ -241,10 +241,18 @@ INFERENCES = (
     "forall U. fn leaf(x: (U, u8)) -> (U, u8) { need(x) }\n",
     # A literal is text, `Str['static]`; a byte slice is seen as text of its domain by `as_str`; a
     # `Str['static]` in an f-string is written as the literal text around it is.
-    "use std::buffer::Buffer!;\nuse std::slice::Slice;\nuse std::str::Str;\n"
+    "use std::buffer::Buffer!;\nuse std::fmt::Write;\nuse std::slice::Slice;\nuse std::str::Str;\n"
     "forall 'k. fn view(bytes: Slice[u8, 'k]) -> Str['k] { bytes.as_str() }\n"
     "fn literal() -> Str['static] { let s: Str['static] = \"lit\"; s }\n"
-    "fn hello(name: Str['static]) -> Buffer! { var lent = name; f\"hello, {name}{&lent}{\"!\"}\" }\n",
+    "fn hello(name: Str['static]) -> Buffer! { var lent = name; Buffer!::new().writef(f\"hello, {name}{&lent}{\"!\"}\") }\n",
+    # An f-string argument is a closure lent to the call, which writes it into the writer it chooses, under
+    # a context it lends; a `{msg}` part that names such a closure calls it, so a message is passed on.
+    CONTEXT + "fn tagged(&msg: closure(&_: (), Buffer!) -> Buffer!) -> Buffer! { msg(&(), Buffer!::new()) }\n"
+    "fn warned(&msg: closure(&_: (), Buffer!) -> Buffer!) -> Buffer! { tagged(f\"warning: {msg}\") }\n"
+    "fn f(n: u32) -> Buffer! { warned(f\"disk {n}% full\") }\n"
+    "forall 'k. fn read(&cx: Domain!['k], &msg: closure(&_: Domain!['k], Buffer!) -> Buffer!) -> Buffer! {\n"
+    "    Buffer!::new().writef_with(&cx, f\"<{msg}>\")\n}\n"
+    "forall 'k. fn g(&cx: Domain!['k], s: Str['k]) -> Buffer! { read(&cx, f\"{s}\") }\n",
     # A var binds what a let binds, and each name it binds is a var.
     "exposed struct C { n: u32 }\nimpl C { fn tick(@self) -> u32 { self.n } }\n"
     "fn f(p: (C, u32)) -> u32 { var (c, k) = p; k = c.@tick(); var [x, y] = [1u32, 2u32]; y = x; k + y }\n",
@@ -265,15 +273,23 @@ INFER_ERRORS = (
      "an @ parameter takes `@place`"),
     ("exposed enum E { A(u32), B }\nfn f(e: E) -> u32 { match &e { E::A(n) => { n = 2u32; n }, E::B => 0u32 } }\n",
      "n is not mutable"),
-    ("use std::buffer::Buffer!;\nfn f(x: u32) -> u32 { let b = f\"{@x}\"; b.dispose(); 0u32 }\n",
+    ("use std::buffer::Buffer!;\nuse std::fmt::Write;\nfn f(x: u32) -> u32 { let b = Buffer!::new().writef(f\"{@x}\"); b.dispose(); 0u32 }\n",
      "an f-string lends what it formats shared: {&x}"),
-    # `f"...".write(&cx, out)` lends its context shared, to each `{x}`'s `Format`.
+    # An f-string is lent to a call, as a closure, and a writer writes it; a part that names a lent closure is
+    # called `f(&cx, out)`.
+    ("fn f(n: u32) -> u32 { let b = f\"{n}\"; 0u32 }\n",
+     "1:31: an f-string is a closure lent to a call: pass it as an argument, out.writef(f\"...\")"),
+    ("use std::buffer::Buffer!;\nfn keep(b: Buffer!) -> Buffer! { b }\nfn f(n: u32) -> Buffer! { keep(f\"{n}\") }\n",
+     "3:27: an f-string is a closure lent to the call, and this parameter takes none: write it into a value, Buffer!::new().writef(f\"...\")"),
+    ("use std::buffer::Buffer!;\nuse std::fmt::Write;\nfn g(&m: closure(u32) -> u32) -> Buffer! { Buffer!::new().writef(f\"{m}\") }\n",
+     "{m} in an f-string is called m(&cx, out): it takes the context lent & and the writer, and returns the writer"),
     (CONTEXT + "forall 'k. fn f(@cx: Domain!['k], s: Str['k]) -> Buffer! {\n"
-     "    f\"{s}\".write(@cx, Buffer!::new())\n}\n",
-     "5:18: write lends its context shared first: .write(&cx, out)"),
+     "    f\"{s}\".write(&cx, Buffer!::new())\n}\n",
+     "an f-string is written by its writer: out.writef(f\"...\"), or out.writef_with(&cx, f\"...\") with a context its parts read through"),
+    # `out.writef_with(&cx, f"...")` lends its context shared, to each `{x}`'s `Format`.
     (CONTEXT + "forall 'k. fn f(@cx: Domain!['k], s: Str['k]) -> Buffer! {\n"
-     "    f\"{s}\".write(cx, Buffer!::new())\n}\n",
-     "5:18: write lends its context shared first: .write(&cx, out)"),
+     "    Buffer!::new().writef_with(@cx, f\"{s}\")\n}\n",
+     "an & parameter takes `&place`"),
     # A label's scrutinee whose type is not known yet is reported at the match; one whose type is solved is
     # named solved.
     ('forall T. fn g() -> T { g() }\nfn f() -> u32 {\n    match g() {\n        Some(x) => 0u32,\n        _ => 1u32,\n    }\n}\n',
@@ -339,12 +355,11 @@ INFER_ERRORS = (
     ('fn f() -> u32 { let b = core::cap::static_brand(1u32); 0u32 }\n', 'takes 0 value arguments'),
     ('fn f() -> u32 { let p = core::mem[u32]::alloca[u32](); 0u32 }\n', 'type arguments belong on alloca, not a namespace'),
     ('fn f() -> u32 { let p = core::mem::alloca(); 0u32 }\n', 'alloca takes 1 type argument'),
-    ('use std::buffer::Buffer!;\nfn f() -> u32 { let b = f"x".write(); 0u32 }\n', 'write takes the writer, or a lent context and the writer'),
-    ('use std::buffer::Buffer!;\nfn f(x: *u8) -> Buffer! { f"x = {x}" }\n', '2:34: no instance of Format[*u8, Buffer!, ()]'),
-    # Branded text is read through its domain's context; `.write(out)` lends `()`, which reads only 'static.
-    ("use std::buffer::Buffer!;\nuse std::str::Str;\nforall 'k. fn f(s: Str['k]) -> Buffer! { f\"{s}\".write(Buffer!::new()) }\n",
-     "3:45: brand mismatch: 'static and 'k"),
-    ('use std::buffer::Buffer!;\nforall T. fn f(x: T) -> Buffer! { f"{x}" }\n', 'no instance of Format[T, Buffer!, ()]'),
+    ('use std::buffer::Buffer!;\nuse std::fmt::Write;\nfn f(x: *u8) -> Buffer! { Buffer!::new().writef(f"x = {x}") }\n', 'no instance of Format[*u8, Buffer!, ()]'),
+    # Branded text is read through its domain's context; `.writef(f"...")` lends `()`, which reads only 'static.
+    ("use std::buffer::Buffer!;\nuse std::fmt::Write;\nuse std::str::Str;\nforall 'k. fn f(s: Str['k]) -> Buffer! { Buffer!::new().writef(f\"{s}\") }\n",
+     "brand mismatch: 'static and 'k"),
+    ('use std::buffer::Buffer!;\nuse std::fmt::Write;\nforall T. fn f(x: T) -> Buffer! { Buffer!::new().writef(f"{x}") }\n', 'no instance of Format[T, Buffer!, ()]'),
     # A literal is read-only text, not a byte slice: nothing writes through a `Str`, which hands out no `Ref`,
     # is no `Slice`, and is built only by its own module.
     ("use std::slice::Slice;\nfn f() -> Slice[u8, 'static] { \"x\" }\n", "2:30: type mismatch: Str['static] and Slice[u8, 'static]"),
