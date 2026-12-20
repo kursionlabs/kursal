@@ -1481,6 +1481,35 @@ use std::fmt::Write;
                 }
             }''', stdout="No such file or directory (error 2); 25 true")
 
+    def test_an_error_formats_without_allocating(self):
+        # Writing an error reads its description into the formatting frame: 1000 writes into a
+        # buffer that has room make no allocation.
+        self.expect('''
+            use std::fmt::Write;
+            use std::io::File!;
+            use std::option::Result;
+            use std::buffer::Buffer!;
+            extern "C" fn probe_allocations() -> u64;
+            fn main() -> i32 {
+                match File!::open_read(&(), "no-such-file") {
+                    Result::Ok(f) => { f.dispose().ignore(); 1 },
+                    Result::Err(e) => {
+                        var out = Buffer!::with_capacity(65536usize);
+                        let before = unsafe probe_allocations();
+                        var i = 0u32;
+                        while i < 1000u32 {
+                            out = out.writef(f"{&e}\\n");
+                            i = i + 1u32;
+                        }
+                        let made = unsafe probe_allocations() - before;
+                        let n = out.&len();
+                        out.dispose();
+                        e.dispose();
+                        if made != 0u64 { 2 } else if n != 36000usize { 3 } else { 0 }
+                    },
+                }
+            }''', counted=True)
+
     # ------------------------------------------------------------------ time --
 
     def test_sleep_waits_for_its_duration(self):
