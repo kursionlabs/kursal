@@ -24,6 +24,7 @@ use package::check::checker::{FunKey, matching_instance};
 use package::kurs::core::{Arm, Binding, Block, Data, Edge, Fun, ForeachType, Instr, Kind, Member, ModuleId, Param, Program, Terminator, Type, overlap, prefix, root_of, same};
 use package::kurs::core as C;
 use package::kurs::copies::propagate_copies;
+use package::kurs::inline::inline_calls;
 use package::backend::plan::{Adapter, Plan, is_member, is_place, is_pure, term_edges, term_reads, value_read};
 use package::backend::mangle::{Keys, decode_segment, encode, mangle, path_segments, signature_key, type_key, unbranded};
 use package::kurs::sexpr::Form;
@@ -2202,7 +2203,6 @@ impl Backend['k] {
 
     fn emit_program(self, @cx: Domain!['k], entry: Option[Str['k]], hosted: bool, times: bool, files: ArenaMap[ModuleId['k], Str['k], 'k]) -> CText!['k] {
         var started = Instant::now();
-        check_mono_termination(@cx, self.program, files);
         self.files.set(@cx, files);
         let keywords = c_keywords(@cx);
         let runtime = runtime_names(@cx);
@@ -5245,6 +5245,9 @@ impl Walk['k] {
 forall 'k.
 fn emit_c(@cx: Domain!['k], program: Program['k], typed: ArenaMap[FunKey['k], ArenaMap[(Str['k], Str['k]), Type['k], 'k], 'k], entry: Option[Str['k]], counter: Fresh['k], times: bool,
     split: bool, hosted: bool, files: ArenaMap[ModuleId['k], Str['k], 'k]) -> CText!['k] {
+    // Specialization terminates in the program as written, whose functions its errors name.
+    check_mono_termination(@cx, program, files);
+    let program = inline_calls(@cx, program, typed, counter);
     let program = propagate_copies(@cx, program);
     Backend::new(@cx, program, typed, counter, split).emit_program(@cx, entry, hosted, times, files)
 }

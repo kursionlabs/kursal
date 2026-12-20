@@ -83,7 +83,12 @@ or a function value, whose code is known gets a copy of the callee that knows it
 sees the calls of it as direct calls before ThinLTO decides what to import, and `core::mem::Ref::copy`'s
 reader, called by `Read::read`, is inlined wherever a value is copied out of a `Ref`. Copies pass the
 code on through copies, block parameters and loops, so a comparator handed down a recursive sort is
-known in every call. `--full-lto` links with Clang's full LTO (`-flto=full`), which optimizes the
+known in every call. Before any C is written, `kurs::inline` (`inline.py`) makes two kinds of call
+the callee's one block, in the caller's block, so no C compiler has to see across files for them: a
+call of a forwarder, whose body only passes its arguments on to one call, as `writef` does, and a call
+of a closure used once, in the function it is written in, such as the code of an f-string. The output
+is KURS the checker accepts again, and the backend's own checks run on the program as written.
+`--full-lto` links with Clang's full LTO (`-flto=full`), which optimizes the
 files as one, at several times the link time. GCC's is always full. With `--single-c`, or another C
 compiler, the C is one file, `a.out.c`, compiled whole: slower to build, a few percent faster to
 run. `--single-c --full-lto` compiles that file with Clang's full LTO (GCC's own LTO with GCC), so the
