@@ -7,8 +7,11 @@ otherwise sit apart from their caller, where no C compiler sees through them:
 - A forwarder: its body only passes its arguments on to one call and returns what it returns, as
   `writef` calls the f-string it is given with the context `()`. A forwarder is defined in one module
   and called from others, whose C files are not its own. Its body is instructions that only move
-  values (`copy`, `const`, `load` and `store` of a whole place, `construct` of `()`), then one `call`
-  or `trait_call`, whose result it returns.
+  values (`copy`, `load` and `store` of a whole place, `construct` of `()`), then one `call` or
+  `trait_call`, whose result it returns. A body that passes a constant on, as `peek_word(a)` calls
+  `peek_n(a, 8)`, is no forwarder: it is the callee specialized at that constant, whose C the C
+  compiler builds once, unrolling a loop on it, for every caller to share; spliced into each caller,
+  it would be built again in each.
 - A closure used once, in the function it is written in (lowering names it after that function,
   `f#closure3`): the code of an f-string, which the parser makes for the one call it is passed to, is
   the common one. It is called through the value a `fn` of it made in the same block. Inlining it
@@ -50,8 +53,8 @@ from typing import Iterator, Mapping, Optional
 from .core import BRAND, Fun, Instance, Instr, Param, Premise, Program, Ret, Tuple, Type, root_of
 from .types import free_brands, subst
 
-# The instructions a forwarder may make before its call: each only moves values.
-MOVES = frozenset(("copy", "const", "load", "store", "construct"))
+# The instructions a forwarder may make before its call: each only moves values, none makes a constant.
+MOVES = frozenset(("copy", "load", "store", "construct"))
 # The instructions an inlined body may not make.
 STAYS = frozenset(("alloca", "open", "fresh"))
 # How many times inlining runs over the program: a forwarder may forward to a forwarder.

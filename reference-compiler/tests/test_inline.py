@@ -28,11 +28,12 @@ class InlineTests(unittest.TestCase):
     # `fwd` forwards to `inner` through a local, called twice from a block that is not the entry.
     SOURCE = """
 (fun inner u32 (u32 u32) (entry ((%a u32) (%b u32)) (= %s (add %a %b)) (ret %s)))
-(fun fwd u32 (u32) (locals (&t u32))
-  (entry ((%a u32)) (= %u (store &t %a)) (= %x (load &t)) (= %one (const u32 1)) (= %r (call inner %x %one)) (ret %r)))
+(fun fwd u32 (u32 u32) (locals (&t u32))
+  (entry ((%a u32) (%b u32)) (= %u (store &t %a)) (= %x (load &t)) (= %r (call inner %x %b)) (ret %r)))
 (fun main i32 ()
   (entry () (= %n (const u32 4)) (jmp next %n))
-  (next ((%m u32)) (= %v (call fwd %m)) (= %w (call fwd %v)) (= %i (int_cast %w i32)) (ret %i)))"""
+  (next ((%m u32)) (= %k (const u32 1)) (= %v (call fwd %m %k)) (= %k2 (const u32 1)) (= %w (call fwd %v %k2))
+    (= %i (int_cast %w i32)) (ret %i)))"""
 
     def inlined(self, source: str) -> Program:
         program = parse_program(source)
@@ -47,10 +48,10 @@ class InlineTests(unittest.TestCase):
         # Each call of `fwd` is its block, its values and its local named by round and call; the value it
         # returned is the call's result.
         self.assertEqual(calls(main), ["inner", "inner"])
-        self.assertEqual([i.op for i in next_.instrs], ["store", "load", "const", "call"] * 2 + ["int_cast"])
-        self.assertEqual(next_.instrs[0].args, ("&t#i1_1", "%m"))
+        self.assertEqual([i.op for i in next_.instrs], ["const", "store", "load", "call"] * 2 + ["int_cast"])
+        self.assertEqual(next_.instrs[1].args, ("&t#i1_1", "%m"))
         self.assertEqual(next_.instrs[3].lhs, ("%v",))
-        self.assertEqual(next_.instrs[4].args, ("&t#i1_2", "%v"))
+        self.assertEqual(next_.instrs[5].args, ("&t#i1_2", "%v"))
         self.assertEqual([name for name, _ in main.locals], ["&t#i1_1", "&t#i1_2"])
         # A block other than the entry declares the new locals empty.
         self.assertEqual(next_.empty, ("&t#i1_1", "&t#i1_2"))
@@ -71,17 +72,21 @@ class InlineTests(unittest.TestCase):
   (unsafe (= %u (ptr_store %q %n))) (unsafe (= %v (ptr_load %p))) (ret %v)))
 (fun (inline never) kept u32 (u32) (entry ((%a u32)) (= %b (copy %a)) (= %s (add %b %a)) (ret %s)))
 (fun looping u32 (u32) (entry ((%a u32)) (jmp done %a)) (done ((%b u32)) (ret %b)))
+(fun peek u32 (u32 u32) (entry ((%a u32) (%n u32)) (= %m (copy %n)) (= %z (sub %n %m)) (= %r (add %a %z)) (ret %r)))
+(fun word u32 (u32) (entry ((%a u32)) (= %n (const u32 8)) (= %r (call peek %a %n)) (ret %r)))
 (fun pair (forall (T) () (tuple T T) (T T) (entry ((%a T) (%b T)) (= %p (construct (tuple T T) %a %b)) (ret %p))))
 (fun doubled (forall (T) () (tuple T T) (T T) (entry ((%a T) (%b T)) (= %p (construct (tuple T T) %a %b))
   (= (%c %d) (destruct %p (tuple T T))) (= %r (call (pair T) %c %d)) (ret %r))))
 (fun main i32 ()
-  (entry () (= %a (call on_stack)) (= %b (call kept %a)) (= %c (call looping %b)) (= %c2 (copy %c)) (= %p (call (doubled u32) %c %c2))
+  (entry () (= %a (call on_stack)) (= %b (call kept %a)) (= %l (call looping %b)) (= %c (call word %l)) (= %c2 (copy %c)) (= %p (call (doubled u32) %c %c2))
     (= (%x %y) (destruct %p (tuple u32 u32))) (= %i (int_cast %x i32)) (ret %i)))"""
         out = self.inlined(source)
         # An `alloca` stays in its function, `#[inline(never)]` is kept, a body of two blocks is no
-        # block, a forwarder forming a new type (`(tuple T T)`) stays, and so does a function used once
-        # that is no closure (`pair`, in `doubled`).
-        self.assertEqual(calls(out.funs["main"]), ["on_stack", "kept", "looping", "doubled"])
+        # block, a body passing a constant on (`word`, `peek` at 8) is its callee specialized there,
+        # shared by its callers, a forwarder forming a new type (`(tuple T T)`) stays, and so does a
+        # function used once that is no closure (`pair`, in `doubled`).
+        self.assertEqual(calls(out.funs["main"]), ["on_stack", "kept", "looping", "word", "doubled"])
+        self.assertEqual(calls(out.funs["word"]), ["peek"])
         self.assertEqual(calls(out.funs["doubled"]), ["pair"])
         self.assertEqual(run(c_of(source)), 2)
 
