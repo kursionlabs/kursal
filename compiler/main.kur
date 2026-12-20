@@ -50,7 +50,7 @@ use package::lower::lowering::{lower, lower_inferred};
 use package::syntax::parser::parse;
 use package::kurs::readable::emit_kurs;
 use package::kurs::transfer::{copy_option_text, copy_program, copy_texts};
-use package::resolve::resolver::{lib_dir, resolve};
+use package::resolve::resolver::{resolve, runtime_of};
 use package::doc::generator::generate;
 use package::resolve::dump as resolve_dump;
 use package::types::selftest::selftest_types;
@@ -97,6 +97,8 @@ exposed struct Handoff {
     header_consts: ArenaVec[Str['k], 'k],
     link_flags: ArenaVec[Str['k], 'k],
     c_sources: ArenaVec[Str['k], 'k],
+    // the C function of each hook of the build's runtime (`runtime_of`); none for one read as KURS
+    runtime: ArenaMap[Str['k], Str['k], 'k],
     // the file of each module of a program lowered from source; none for one read as KURS
     files: ArenaMap[ModuleId['k], Str['k], 'k],
     // `build --single-c`
@@ -116,8 +118,22 @@ fn carry(@from: Domain!['a], @to: Domain!['b], handoff: Handoff['a]) -> Handoff[
         type_header: copy_option_text(&from, @to, handoff.type_header), header_types: copy_texts(&from, @to, handoff.header_types),
         header_consts: copy_texts(&from, @to, handoff.header_consts),
         link_flags: copy_texts(&from, @to, handoff.link_flags), c_sources: copy_texts(&from, @to, handoff.c_sources),
-        files: copy_files(@from, @to, handoff.files), single_c: handoff.single_c,
+        runtime: copy_hooks(@from, @to, handoff.runtime), files: copy_files(@from, @to, handoff.files), single_c: handoff.single_c,
         full_lto: handoff.full_lto, times: handoff.times, started: handoff.started }
+}
+
+// `hooks` copied from the arena of `from` into that of `to`.
+forall 'a, 'b.
+fn copy_hooks(@from: Domain!['a], @to: Domain!['b], hooks: ArenaMap[Str['a], Str['a], 'a]) -> ArenaMap[Str['b], Str['b], 'b] {
+    let out: ArenaMap[Str['b], Str['b], 'b] = ArenaMap::new(@to);
+    let names = hooks.keys(@from);
+    var i = 0usize;
+    while i < names.len(&from) {
+        let hook = names.at(&from, i);
+        out.insert(@to, copy_str(hook, &from, @to), copy_str(hooks.at(&from, hook), &from, @to));
+        i = i + 1usize;
+    }
+    out
 }
 
 // `files` copied from the arena of `from` into that of `to`.
@@ -262,7 +278,7 @@ fn front_end(@cx: Domain!['k], process_args: Args) -> Option[Handoff['k]] {
     } else if command.is(&cx, "check") {
         Option::Some.(Handoff.{ goal: Goal::Check, program: parse_program(@cx, read_kurs(@cx, operand(&cx, args, CHECK))), counter: Fresh::new(@cx),
             entry: Option::None, output: Option::None, type_header: Option::None, header_types: ArenaVec::new(@cx), header_consts: ArenaVec::new(@cx), link_flags: ArenaVec::new(@cx),
-            c_sources: ArenaVec::new(@cx), files: ArenaMap::new(@cx), single_c: true, full_lto: false, times: false, started: Instant::now() })
+            c_sources: ArenaVec::new(@cx), runtime: ArenaMap::new(@cx), files: ArenaMap::new(@cx), single_c: true, full_lto: false, times: false, started: Instant::now() })
     } else if command.is(&cx, "c") {
         var file: Option[Str['k]] = Option::None;
         var entry: Option[Str['k]] = Option::None;
@@ -313,7 +329,7 @@ fn front_end(@cx: Domain!['k], process_args: Args) -> Option[Handoff['k]] {
             usage(C_FILE);
         }
         Option::Some.(Handoff.{ goal: Goal::C, program: parse_program(@cx, read_kurs(@cx, path)), counter: Fresh::new(@cx),
-            entry, output: Option::None, type_header, header_types, header_consts, link_flags: ArenaVec::new(@cx), c_sources: ArenaVec::new(@cx), files: ArenaMap::new(@cx), single_c: true,
+            entry, output: Option::None, type_header, header_types, header_consts, link_flags: ArenaVec::new(@cx), c_sources: ArenaVec::new(@cx), runtime: ArenaMap::new(@cx), files: ArenaMap::new(@cx), single_c: true,
             full_lto: false, times: false, started: Instant::now() })
     } else if command.is(&cx, "lower") {
         let counter = Fresh::new(@cx);
@@ -521,11 +537,11 @@ fn build(@cx: Domain!['k], args: ArenaVec[Str['k], 'k]) -> Handoff['k] {
         }
         p = p + 1usize;
     }
-    Handoff.{ goal: Goal::Build, program, counter, entry, output: destination, type_header: Option::None, header_types: ArenaVec::new(@cx), header_consts: ArenaVec::new(@cx), link_flags, c_sources, files, single_c: single_c || emit_c_only, full_lto, times, started }
+    Handoff.{ goal: Goal::Build, program, counter, entry, output: destination, type_header: Option::None, header_types: ArenaVec::new(@cx), header_consts: ArenaVec::new(@cx), link_flags, c_sources, runtime: runtime_of(@cx, r.packages), files, single_c: single_c || emit_c_only, full_lto, times, started }
 }
 
 // The back end, in the arena `cx`, which it destroys: the C of `handoff`'s program, printed or, for
-// `build` with OUTPUT, compiled into OUTPUT with the C runtime (`lib/libc`): written to
+// `build` with OUTPUT, compiled into OUTPUT with its packages' C sources and link flags: written to
 // OUTPUT.c and compiled whole for `--single-c` or a C compiler other than Clang and GCC, with
 // full link-time optimization for `--single-c --full-lto`, else written to OUTPUT.build as a file
 // per module, which are compiled in parallel and linked with link-time optimization, full for
@@ -546,13 +562,7 @@ fn back_end(cx: Domain!['k], handoff: Handoff['k], typed: ArenaMap[FunKey['k], A
     // with it only for `--single-c --full-lto`.
     let split = !handoff.single_c && lto.is_some();
     let whole_lto = if handoff.single_c && handoff.full_lto { lto } else { Option::None };
-    // `kursal build` links the C with the C runtime, whose start-up (`lib/libc/start.c`) its C `main`
-    // calls first.
-    let hosted = match handoff.goal {
-        Build => true,
-        _ => false,
-    };
-    let text = emit_c(@cx, handoff.program, typed, handoff.entry, handoff.counter, handoff.times, split, hosted, handoff.files);
+    let text = emit_c(@cx, handoff.program, typed, handoff.entry, handoff.counter, handoff.times, split, handoff.runtime, handoff.files);
     match handoff.type_header {
         Some(path) => {
             let header = type_header(@cx, handoff.program, typed, handoff.header_types, handoff.header_consts, handoff.counter).save(@cx);
@@ -586,7 +596,6 @@ fn back_end(cx: Domain!['k], handoff: Handoff['k], typed: ArenaMap[FunKey['k], A
             return 0;
         },
     };
-    let lib = lib_dir(@cx);
     // `$KURSAL_JOBS` C compilers at once, else one per processor
     let jobs = match variable(&cx, Str::from_static(&cx, "KURSAL_JOBS")) {
         Some(text) => {
@@ -606,7 +615,7 @@ fn back_end(cx: Domain!['k], handoff: Handoff['k], typed: ArenaMap[FunKey['k], A
                 Ok(written) => (),
                 Err(e) => fail(Buffer!::new().put("cannot write ").write(&cx, c_file)),
             };
-            (OwnedVec!::new[Command!](), linked(@cx, c_command(&cx, compiler, whole_lto).arg(&cx, c_file), handoff, lib, out))
+            (OwnedVec!::new[Command!](), linked(@cx, c_command(&cx, compiler, whole_lto).arg(&cx, c_file), handoff, out))
         },
         Split(files) => {
             let dir = Buffer!::new().write(&cx, out).put(".build").save(@cx);
@@ -651,7 +660,7 @@ fn back_end(cx: Domain!['k], handoff: Handoff['k], typed: ArenaMap[FunKey['k], A
                 link = link.arg(&cx, object);
                 c = c + 1usize;
             }
-            (compiles, linked(@cx, link, handoff, lib, out))
+            (compiles, linked(@cx, link, handoff, out))
         },
     };
     var cc = Buffer!::new().write(&cx, compiler);
@@ -764,20 +773,11 @@ fn c_command(&cx: Domain!['k], compiler: Str['k], lto: Option[Str['static]]) -> 
     }
 }
 
-// The C file `name` of the runtime in the standard library `lib`.
+// `command` linking into `out`, with the packages' C sources and link flags (the reference's
+// `kursal.cc.linked`), among them those of the C runtime, `lib/libc`'s.
 forall 'k.
-fn runtime(@cx: Domain!['k], lib: Str['k], name: Str['static]) -> Str['k] {
-    Buffer!::new().writef_with(&cx, f"{lib}/libc/{name}").save(@cx)
-}
-
-// `command` linking into `out`, with the C runtime every hosted executable links (`lib/libc`'s C
-// files, the reference's `kursal.cc.RUNTIME`), the packages' C sources and link flags, and threads.
-forall 'k.
-fn linked(@cx: Domain!['k], command: Command!, handoff: Handoff['k], lib: Str['k], out: Str['k]) -> Command! {
-    var command = command.arg(&cx, runtime(@cx, lib, "io.c")).arg(&cx, runtime(@cx, lib, "fs.c"))
-        .arg(&cx, runtime(@cx, lib, "env.c")).arg(&cx, runtime(@cx, lib, "process.c"))
-        .arg(&cx, runtime(@cx, lib, "start.c")).arg(&cx, runtime(@cx, lib, "time.c"))
-        .arg(&cx, runtime(@cx, lib, "thread.c")).arg(&cx, runtime(@cx, lib, "sync.c"));
+fn linked(@cx: Domain!['k], command: Command!, handoff: Handoff['k], out: Str['k]) -> Command! {
+    var command = command;
     var f = 0usize;
     while f < handoff.c_sources.len(&cx) {
         command = command.arg(&cx, handoff.c_sources.at(&cx, f));
@@ -788,7 +788,7 @@ fn linked(@cx: Domain!['k], command: Command!, handoff: Handoff['k], lib: Str['k
         command = command.arg(&cx, handoff.link_flags.at(&cx, f));
         f = f + 1usize;
     }
-    command.arg(&cx, Str::from_static(&cx, "-lpthread")).arg(&cx, Str::from_static(&cx, "-o")).arg(&cx, out)
+    command.arg(&cx, Str::from_static(&cx, "-o")).arg(&cx, out)
 }
 
 // Runs `commands`, at most `jobs` at once, from the last; once one fails, starts no more and waits

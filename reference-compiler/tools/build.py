@@ -17,12 +17,12 @@ from typing import Optional
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from kursal.cc import RUNTIME, c_compiler, cc_command  # noqa: E402
+from kursal.cc import c_compiler, cc_command, linked  # noqa: E402
 from kursal.cgen import emit_c  # noqa: E402
 from kursal.check import check_program  # noqa: E402
 from kursal.kurs import write_program  # noqa: E402
 from kursal.lower import lower  # noqa: E402
-from kursal.resolve import resolve  # noqa: E402
+from kursal.resolve import resolve, runtime_of  # noqa: E402
 from kursal.sexpr import KursError  # noqa: E402
 from kursal.sigs import signatures  # noqa: E402
 
@@ -49,16 +49,15 @@ def build(package: Path, output: Path, times: bool, kurs: Optional[Path] = None)
         stage("KURS")
     facts = check_program(program)
     stage("check")
-    c_text = emit_c(program, facts, sigs.name(entry), hosted=True, files=resolver.file)
+    c_text = emit_c(program, facts, sigs.name(entry), runtime_of(resolver.packages), files=resolver.file)
     stage("C")
     c_file = output.with_name(output.name + ".c")
     c_file.write_text(c_text)
     compiler = c_compiler()
     # The C compiler's own diagnostics go to stderr as it writes them; a failure is reported after them.
     try:
-        c_sources = [str(source) for dependency in resolver.packages for source in dependency.c_sources]
-        link_flags = [flag for dependency in resolver.packages for flag in dependency.link_flags]
-        built = subprocess.run(cc_command([str(c_file), *map(str, RUNTIME), *c_sources], str(output), *link_flags))
+        c_sources, link_flags = linked(resolver.packages)
+        built = subprocess.run(cc_command([str(c_file), *c_sources], str(output), *link_flags))
     except OSError as error:
         raise SystemExit(f"cannot run the C compiler {compiler} (error {error.errno})")
     stage("cc")

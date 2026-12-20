@@ -48,17 +48,6 @@ fn c_stage(times: bool, name: Str['static], started: Instant) -> Instant {
     }
 }
 
-// The C function, in `lib/libc/start.c`, that C's `main` calls to report the error an entry returns.
-const REPORT_ERROR: Str['static] = "kur_libc_process_report_error";
-// The C function, in `lib/libc/start.c`, that a hosted C `main` calls first: it opens /dev/null on each
-// standard descriptor the process started without, and ignores SIGPIPE.
-const START: Str['static] = "kur_libc_process_start";
-// How a hosted program ends: C's `exit`, run once however many threads end the process (`lib/libc/process.c`).
-const EXIT: Str['static] = "kur_libc_process_exit";
-// How a hosted program's `trap` stops it: standard output written, `trap in` and the function on stderr, then
-// the trap instruction (`lib/libc/process.c`). A freestanding one's is the trap instruction alone.
-const TRAP: Str['static] = "kur_libc_process_trap";
-
 // How C's `main` makes an entry's result its exit status (`Backend::entry_result`).
 enum EntryResult {
     Status,
@@ -66,14 +55,15 @@ enum EntryResult {
     Report,
 }
 
-fn prelude(hosted: bool) -> Buffer! {
+// The C prelude; with a runtime `trap`, a trap stops the program through it, which says where.
+forall 'k.
+fn prelude(&cx: Domain!['k], trap: Option[Str['k]]) -> Buffer! {
     let out = Buffer!::new()
         .put("#include <stddef.h>\n")
         .put("#include <stdint.h>\n");
-    let out = if hosted {
-        out.put("_Noreturn void ").put(TRAP).put("(const char *);\n#define KUR_TRAP() ").put(TRAP).put("(__func__)\n")
-    } else {
-        out.put("#define KUR_TRAP() __builtin_trap()\n")
+    let out = match trap {
+        Some(name) => out.put("_Noreturn void ").write(&cx, name).put("(const char *);\n#define KUR_TRAP() ").write(&cx, name).put("(__func__)\n"),
+        None => out.put("#define KUR_TRAP() __builtin_trap()\n"),
     };
     out
         .put("/* A call the C compiler must make a tail call, where it can be told to: Clang's `musttail`. */\n")
@@ -1055,8 +1045,6 @@ impl Backend['k] {
             r = r + 1usize;
         }
         taken.insert(@cx, Str::from_static(&cx, "main"));
-        taken.insert(@cx, Str::from_static(&cx, REPORT_ERROR));
-        taken.insert(@cx, Str::from_static(&cx, START));
         let externs = program.externs.values(@cx);
         var e = 0usize;
         while e < externs.len(&cx) {
@@ -1561,7 +1549,7 @@ impl Backend['k] {
 
     // How C's `main` makes an entry function's result `ty` its exit status, or none if it cannot:
     // `Status` returns it (`i32`), `Zero` returns 0 (`()`), and `Report` returns 0 for `Ok`, and 1 for
-    // `Err` once `REPORT_ERROR` has reported its errno on stderr. The last is
+    // `Err` once the runtime's `report_error` has reported its errno. The last is
     // `core::option::Result[(), std::io::Error!]`, by name: another type of the same shape holds no
     // errno. Its shape is an enum of `Ok` of `()` and `Err` of a struct of exactly one `i32`.
     fn entry_result(self, @cx: Domain!['k], ty: Type['k]) -> Option[EntryResult] {
@@ -2201,9 +2189,25 @@ impl Backend['k] {
 
     // ------------------------------------------------------------------- program --
 
-    fn emit_program(self, @cx: Domain!['k], entry: Option[Str['k]], hosted: bool, times: bool, files: ArenaMap[ModuleId['k], Str['k], 'k]) -> CText!['k] {
+    // The C of the program, with C's `main` calling `entry` if there is one, through the hooks of the
+    // build's runtime (`runtime`, `resolve.RUNTIME_HOOKS`); with none, `main` returns its status and a
+    // trap is the trap instruction alone (`cgen.py`'s `Backend.emit_program`).
+    fn emit_program(self, @cx: Domain!['k], entry: Option[Str['k]], runtime: ArenaMap[Str['k], Str['k], 'k], times: bool, files: ArenaMap[ModuleId['k], Str['k], 'k]) -> CText!['k] {
         var started = Instant::now();
         self.files.set(@cx, files);
+        let hooks: ArenaMap[Str['k], Str['k], 'k] = if entry.is_some() { runtime } else { ArenaMap::new(@cx) };
+        let hook_names = hooks.keys(@cx);
+        // the hooks' C functions but `exit`, which `main` declares as the runtime's C does
+        let reserved: ArenaSet[Str['k], 'k] = ArenaSet::new(@cx);
+        var h = 0usize;
+        while h < hook_names.len(&cx) {
+            let name = hooks.at(&cx, hook_names.at(&cx, h));
+            self.taken.taken.insert(@cx, name);
+            if !hook_names.at(&cx, h).is(&cx, "exit") {
+                reserved.insert(@cx, name);
+            }
+            h = h + 1usize;
+        }
         let keywords = c_keywords(@cx);
         let runtime = runtime_names(@cx);
         let externs: ArenaVec[Str['k], 'k] = ArenaVec::new(@cx);
@@ -2215,8 +2219,7 @@ impl Backend['k] {
                 fail_at(Buffer!::new().writef_with(&cx, f"backend: foreign symbol {ext.name} is not a C identifier"), ext.pos);
             }
             if runtime.contains(&cx, ext.name) || ext.name.starts_with(&cx, Str::from_static(&cx, "__builtin_")) || ext.name.starts_with(&cx, Str::from_static(&cx, "__atomic_"))
-                || (ext.name.is(&cx, "main") || ext.name.is(&cx, REPORT_ERROR)) && entry.is_some()
-                || (ext.name.is(&cx, START) || ext.name.is(&cx, TRAP)) && entry.is_some() && hosted {
+                || ext.name.is(&cx, "main") && entry.is_some() || reserved.contains(&cx, ext.name) {
                 fail_at(Buffer!::new().writef_with(&cx, f"backend: foreign symbol {ext.name} conflicts with the C runtime prelude or entry wrapper"), ext.pos);
             }
             let result = self.c(@cx, ext.ret);
@@ -2322,13 +2325,13 @@ impl Backend['k] {
                     Some(name) => name,
                     None => Str::from_static(&cx, ""),
                 });
-                Option::Some.(self.entry_wrapper(@cx, fun, symbol, hosted))
+                Option::Some.(self.entry_wrapper(@cx, fun, symbol, hooks))
             },
             None => Option::None,
         };
         // Types, externs and data, then every head, then every body: one file, or a split build's
         // header and the files that include it.
-        var c = text_lines(&cx, text_lines(&cx, text_lines(&cx, prelude(hosted && entry.is_some()).put("\n"), self.forward), self.defs), externs);
+        var c = text_lines(&cx, text_lines(&cx, text_lines(&cx, prelude(&cx, hooks.get(&cx, Str::from_static(&cx, "trap"))).put("\n"), self.forward), self.defs), externs);
         let result = if self.linkage.is_empty() {
             c = text_lines(&cx, c, declared);
             var p = 0usize;
@@ -2408,10 +2411,10 @@ impl Backend['k] {
     }
 
     // C's `main`: it calls the entry `fun`, whose C is `symbol`, with `Args` from `argv` and `argc` if
-    // `fun` takes them, and makes its result the exit status (`entry_result`). A `hosted` one, for an
-    // executable `kursal build` links with `lib/libc/start.c`, calls `START` first; any other (`kursal c`,
-    // whose C a freestanding target may enter from start-up code of its own) does not.
-    fn entry_wrapper(self, @cx: Domain!['k], fun: Fun['k], symbol: Str['k], hosted: bool) -> Str['k] {
+    // `fun` takes them, and makes its result the exit status (`entry_result`). It calls the runtime's
+    // `start` first, if it has one, and ends through its `exit` rather than by returning; without one, as
+    // for a freestanding target whose start-up code of its own enters `main`, it returns its status.
+    fn entry_wrapper(self, @cx: Domain!['k], fun: Fun['k], symbol: Str['k], hooks: ArenaMap[Str['k], Str['k], 'k]) -> Str['k] {
         let (head, call) = if !fun.ptypes.is_empty(&cx) {
             let args = fun.ptypes.at(&cx, 0usize);
             let fields = match self.shape(@cx, args) {
@@ -2425,17 +2428,20 @@ impl Backend['k] {
         } else {
             (Str::from_static(&cx, "int main(void)"), Buffer!::new().write(&cx, symbol).put("()").save(@cx))
         };
-        let (declare, start) = if hosted {
-            (Buffer!::new().writef_with(&cx, f"void {START}(void);\n_Noreturn void {EXIT}(int32_t);\n").save(@cx),
-                Buffer!::new().put(START).put("(); ").save(@cx))
-        } else {
-            (Str::from_static(&cx, ""), Str::from_static(&cx, ""))
+        let exit = hooks.get(&cx, Str::from_static(&cx, "exit"));
+        let (declare, start) = match hooks.get(&cx, Str::from_static(&cx, "start")) {
+            Some(name) => (Buffer!::new().writef_with(&cx, f"void {name}(void);\n").save(@cx), Buffer!::new().write(&cx, name).put("(); ").save(@cx)),
+            None => (Str::from_static(&cx, ""), Str::from_static(&cx, "")),
         };
-        // A hosted `main` ends through `EXIT` rather than by returning, so that it never runs C's `exit`
-        // beside a thread in `std::process::exit`.
-        let (end, close) = if hosted { (Buffer!::new().put(EXIT).put("(").save(@cx), Str::from_static(&cx, ");")) }
-            else { (Str::from_static(&cx, "return "), Str::from_static(&cx, ";")) };
-        let cast = if hosted { Str::from_static(&cx, "(int32_t)") } else { Str::from_static(&cx, "(int)") };
+        let declare = match exit {
+            Some(name) => Buffer!::new().writef_with(&cx, f"{declare}_Noreturn void {name}(int32_t);\n").save(@cx),
+            None => declare,
+        };
+        // libc's `exit` never runs C's `exit` beside a thread in `std::process::exit`, as returning would.
+        let (end, close, cast) = match exit {
+            Some(name) => (Buffer!::new().write(&cx, name).put("(").save(@cx), Str::from_static(&cx, ");"), Str::from_static(&cx, "(int32_t)")),
+            None => (Str::from_static(&cx, "return "), Str::from_static(&cx, ";"), Str::from_static(&cx, "(int)")),
+        };
         let kind = match self.entry_result(@cx, fun.ret) {
             Some(kind) => kind,
             None => fail_text(Buffer!::new().put("internal error: an entry whose result is no exit status")),
@@ -2453,11 +2459,15 @@ impl Backend['k] {
                     _ => fail_text(Buffer!::new().put("internal error: an entry error that is not a struct")),
                 };
                 let (member, _type) = self.member_of(@cx, error, label);
+                let report = match hooks.get(&cx, Str::from_static(&cx, "report_error")) {
+                    Some(name) => name,
+                    None => fail_text(Buffer!::new().writef_with(&cx, f"backend: the entry {fun.name} returns `Result[(), std::io::Error!]`, whose error a runtime reports (`report_error` in a package's `[package.runtime]`), and the build supplies none")),
+                };
                 let status = self.fresh_name(@cx, Str::from_static(&cx, "status"));
-                Buffer!::new().write(&cx, declare).put("void ").put(REPORT_ERROR).put("(int32_t);\n")
+                Buffer!::new().write(&cx, declare).put("void ").write(&cx, report).put("(int32_t);\n")
                     .write(&cx, head).put(" { ").write(&cx, start).write(&cx, self.c(@cx, fun.ret)).put(" ").write(&cx, status)
                     .put(" = ").write(&cx, call).put("; if (").write(&cx, self.tag(@cx, status, fun.ret))
-                    .put(" == 0) ").write(&cx, end).put("0").write(&cx, close).put(" ").put(REPORT_ERROR).put("(")
+                    .put(" == 0) ").write(&cx, end).put("0").write(&cx, close).put(" ").write(&cx, report).put("(")
                     .write(&cx, self.payload(@cx, status, fun.ret, Str::from_static(&cx, "Err"))).put(".").write(&cx, member)
                     .put("); ").write(&cx, end).put("1").write(&cx, close).put(" }").save(@cx)
             },
@@ -5244,12 +5254,12 @@ impl Walk['k] {
 
 forall 'k.
 fn emit_c(@cx: Domain!['k], program: Program['k], typed: ArenaMap[FunKey['k], ArenaMap[(Str['k], Str['k]), Type['k], 'k], 'k], entry: Option[Str['k]], counter: Fresh['k], times: bool,
-    split: bool, hosted: bool, files: ArenaMap[ModuleId['k], Str['k], 'k]) -> CText!['k] {
+    split: bool, runtime: ArenaMap[Str['k], Str['k], 'k], files: ArenaMap[ModuleId['k], Str['k], 'k]) -> CText!['k] {
     // Specialization terminates in the program as written, whose functions its errors name.
     check_mono_termination(@cx, program, files);
     let program = inline_calls(@cx, program, typed, counter);
     let program = propagate_copies(@cx, program);
-    Backend::new(@cx, program, typed, counter, split).emit_program(@cx, entry, hosted, times, files)
+    Backend::new(@cx, program, typed, counter, split).emit_program(@cx, entry, runtime, times, files)
 }
 
 // A C header of the definitions of the types `names`, and of the types their fields need, as `emit_c`

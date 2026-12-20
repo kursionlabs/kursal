@@ -28,7 +28,7 @@ from kursal.cgen import emit_c  # noqa: E402
 from kursal.check import check_program  # noqa: E402
 from kursal.kurs import parse_program, write_program  # noqa: E402
 from kursal.lower import lower  # noqa: E402
-from kursal.resolve import resolve  # noqa: E402
+from kursal.resolve import resolve, runtime_of  # noqa: E402
 from kursal.sexpr import KursError  # noqa: E402
 from kursal.sigs import signatures  # noqa: E402
 
@@ -52,7 +52,7 @@ def pipeline(package: Path) -> dict[str, Optional[str]]:
         result["stage"] = "check-kurs"
         check_program(parse_program(kurs))
         result["stage"] = "c"
-        result["c"] = emit_c(program, facts, result["entry"], hosted=True)
+        result["c"] = emit_c(program, facts, result["entry"], runtime_of(resolver.packages))
         result["stage"] = "ok"
     except KursError as error:
         result["error"] = str(error)

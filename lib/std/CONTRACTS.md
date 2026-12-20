@@ -344,8 +344,8 @@ none and calls `libc`'s:
   condition variable only while the word still holds `expected`.
 
 `start.c`'s `kur_libc_process_start` and `_report_error` are called by the
-C `main` the compiler writes, not declared in Kursal; they return normally
-or abort.
+C `main` the compiler writes, as `libc`'s manifest names them
+(`[package.runtime]`), not declared in Kursal; they return normally or abort.
 
 Other threads keep running while `exit` runs: a parked `Thread!`'s thread,
 or every thread when one calls `std::process::exit`. They touch only what
@@ -694,8 +694,8 @@ signature". It does not mean "verified correct".**
   standard output holds, if no other thread holds its lock, then
   `trap in` and the function's path on stderr, from a fixed buffer, then
   stops the process with the trap instruction. No Kursal code runs and
-  nothing allocates. `kursal c` output and freestanding programs trap with
-  the instruction alone.
+  nothing allocates. `kursal c` output and programs whose packages supply
+  no runtime trap with the instruction alone.
 - Running out of stack stops the process, on the main thread and on every
   thread `std::thread::spawn` starts: a deep recursion faults on its
   stack's guard page. The C is compiled with `-fstack-clash-protection`

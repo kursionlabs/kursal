@@ -53,7 +53,7 @@ from kursal.unify import Meta, match_head, prune, unify, zonk
 from kursal import infer as I
 from kursal import syntax as S
 from kursal.core import ModuleId
-from kursal.resolve import LIB, Decl, Resolver, resolve
+from kursal.resolve import LIB, Decl, Resolver, resolve, runtime_of
 from kursal.kurs import (_form, _write_ptypes, parse_program, write_atom, write_forall, write_program, write_type,
                          write_type_decl)
 from kursal.cgen import emit_c, type_header
@@ -602,7 +602,8 @@ def reference_build(path: Path) -> dict[str, Optional[str]]:
         entry_decl = resolver.packages[0].entry_decl
         try:
             c: Optional[str] = emit_c(program, check_program(program),
-                                      sigs.name(entry_decl) if entry_decl is not None else None, hosted=True)
+                                      sigs.name(entry_decl) if entry_decl is not None else None,
+                                      runtime_of(resolver.packages))
         except KursError:
             c = None
         return {"lower": text, "c": c}
@@ -642,7 +643,8 @@ def reference_entry(path: Path) -> str:
         resolver = resolve(path)
         sigs = signatures(resolver)
         program = lower(resolver, sigs)
-        return emit_c(program, check_program(program), sigs.name(resolver.packages[0].entry_decl), hosted=True)
+        return emit_c(program, check_program(program), sigs.name(resolver.packages[0].entry_decl),
+                      runtime_of(resolver.packages))
     except KursError as error:
         return f"error: {error}"
 
@@ -1095,6 +1097,11 @@ RESOLUTION_ERRORS: tuple[tuple[dict[str, str], str], ...] = (
     ({"p/kur.toml": '[package]\nname="p"\nversion="1"\n[extra]\n', "p/lib.kur": ""}, "p"),
     ({"p/kur.toml": '[package]\nname="p"\nversion="1"\n', "p/lib.kur": ""}, "p"),
     ({"p/kur.toml": '[package]\nname="p"\nsource_root="."\nlink_flags=["-lm", ""]\n', "p/lib.kur": ""}, "p"),
+    ({"p/kur.toml": '[package]\nname="p"\nsource_root="."\nruntime="libc"\n', "p/lib.kur": ""}, "p"),
+    ({"p/kur.toml": '[package]\nname="p"\nsource_root="."\n[package.runtime]\nbegin="f"\nend="g"\nstart="h"\n', "p/lib.kur": ""}, "p"),
+    ({"p/kur.toml": '[package]\nname="p"\nsource_root="."\n[package.runtime]\nstart=3\n', "p/lib.kur": ""}, "p"),
+    ({"p/kur.toml": '[package]\nname="p"\nsource_root="."\n[package.runtime]\ntrap="on trap"\n', "p/lib.kur": ""}, "p"),
+    ({"p/kur.toml": '[package]\nname="p"\nsource_root="."\n[package.runtime]\nstart="p_start"\n[dependencies.std]\n', "p/lib.kur": ""}, "p"),
     ({"p/kur.toml": 'dependencies=[]\n[package]\nname="p"\nsource_root="."\n', "p/lib.kur": ""}, "p"),
     ({"p/kur.toml": manifest("p") + '[dependencies.x]\npath=3\n', "p/lib.kur": ""}, "p"),
     ({"p/kur.toml": manifest("p") + '[dependencies]\nx="../x"\n', "p/lib.kur": ""}, "p"),

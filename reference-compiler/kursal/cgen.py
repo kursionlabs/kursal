@@ -102,17 +102,6 @@ C_KEYWORDS = set("auto break case char const continue default do double else enu
                  "inline int long register restrict return short signed sizeof static struct switch typedef "
                  "union unsigned void volatile while _Alignas _Alignof _Atomic _Bool _Complex _Generic "
                  "_Imaginary _Noreturn _Static_assert _Thread_local".split())
-# The C function, in `lib/libc/start.c`, that C's `main` calls to report the error an entry returns.
-REPORT_ERROR = "kur_libc_process_report_error"
-# The C function, in `lib/libc/start.c`, that a hosted C `main` calls first: it opens /dev/null on each
-# standard descriptor the process started without, and ignores SIGPIPE.
-START = "kur_libc_process_start"
-# How a hosted program ends: C's `exit`, run once however many threads end the process (`lib/libc/process.c`).
-EXIT = "kur_libc_process_exit"
-# How a hosted program's `trap` stops it: standard output written, `trap in` and the function on stderr, then
-# the trap instruction (`lib/libc/process.c`). A freestanding one's is the trap instruction alone.
-TRAP = "kur_libc_process_trap"
-HOSTED_TRAP = f"_Noreturn void {TRAP}(const char *);\n#define KUR_TRAP() {TRAP}(__func__)"
 RUNTIME_NAMES = {"KUR_TRAP", "KUR_MUSTTAIL", "KUR_NOINLINE", "KUR_ALWAYS_INLINE", "KUR_FIELD", "KUR_PTR_BITS", *(f"kur_dec_i{n}" for n in SIGNED.values()),
                  *(f"kur_{name}" for name in BIT_COUNTS),
                  "SIZE_MAX", "PTRDIFF_MIN", "PTRDIFF_MAX", "SIG_ATOMIC_MIN", "SIG_ATOMIC_MAX",
@@ -359,7 +348,7 @@ class Backend:
         self.datas: dict[str, tuple[str, Data]] = {}
         # One conservative pool for ordinary identifiers, including function
         # locals: later global declarations must not be shadowed by earlier locals.
-        self.taken = Names(C_KEYWORDS | RUNTIME_NAMES | {"main", REPORT_ERROR, START} | {e.name for e in program.externs.values()})
+        self.taken = Names(C_KEYWORDS | RUNTIME_NAMES | {"main"} | {e.name for e in program.externs.values()})
         self.component_names: dict[tuple[str, str], str] = {}
         self.component_taken = Names()
         # Where each specialization was first requested: the instruction's position and module, or none for
@@ -560,7 +549,7 @@ class Backend:
     def entry_result(self, ty: Type) -> Optional[str]:
         """How C's `main` makes an entry function's result `ty` its exit status, or None if it cannot:
         "status" returns it (`i32`), "zero" returns 0 (`()`), and "report" returns 0 for `Ok`, and 1 for
-        `Err` once `REPORT_ERROR` has reported its errno on stderr. The last is
+        `Err` once the runtime's `report_error` has reported its errno. The last is
         `core::option::Result[(), std::io::Error!]`, by name: another type of the same shape holds no
         errno. Its shape is an enum of `Ok` of `()` and `Err` of a struct of exactly one `i32`."""
         if equal(ty, Prim("i32")):
@@ -764,15 +753,22 @@ class Backend:
 
     # ------------------------------------------------------------ program --
 
-    def emit_program(self, entry: Optional[str] = None, hosted: bool = False,
+    def emit_program(self, entry: Optional[str] = None, runtime: Optional[dict[str, str]] = None,
                      files: Optional[Callable[[ModuleId], object]] = None) -> str:
+        """The C of the program, with C's `main` calling `entry` if one is given. `runtime` names the C
+        functions of the hooks the build's runtime supplies (`resolve.RUNTIME_HOOKS`): an executable's
+        `main` calls them, and its `trap` reports through `trap`. With none, as for a freestanding target,
+        `main` returns its status and a trap is the trap instruction alone."""
         self.files = files
+        hooks = dict(runtime or {}) if entry is not None else {}
+        self.taken.update(hooks.values())
         externs = []
         for ext in self.program.externs.values():
             if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", ext.name) or ext.name in C_KEYWORDS:
                 raise KursError(f"backend: foreign symbol {ext.name} is not a C identifier", ext.pos)
             if ext.name in RUNTIME_NAMES or ext.name.startswith(("__builtin_", "__atomic_")) or \
-                    ext.name in ("main", REPORT_ERROR) and entry is not None or ext.name in (START, TRAP) and entry is not None and hosted:
+                    ext.name == "main" and entry is not None or \
+                    ext.name in [name for hook, name in hooks.items() if hook != "exit"]:
                 raise KursError(f"backend: foreign symbol {ext.name} conflicts with the C runtime prelude or entry wrapper", ext.pos)
             ret = self.ctype(ext.ret)
             noreturn = "_Noreturn " if isinstance(ext.ret, Never) else ""
@@ -806,20 +802,23 @@ class Backend:
                 head = self.head(owner)
             protos.append(head + ";")
             bodies.append(head + body)
-        prelude = PRELUDE.replace("#define KUR_TRAP() __builtin_trap()", HOSTED_TRAP) if hosted and entry is not None else PRELUDE
+        prelude = PRELUDE
+        if "trap" in hooks:
+            # A trap stops the program through the runtime, which says where.
+            prelude = PRELUDE.replace("#define KUR_TRAP() __builtin_trap()",
+                                      f"_Noreturn void {hooks['trap']}(const char *);\n#define KUR_TRAP() {hooks['trap']}(__func__)")
         out = [prelude, *self.forward, *self.defs, *externs, *datas, *protos, *bodies]
         if entry is not None:
             assert main is not None
-            out.append(self.entry_wrapper(self.program.funs[entry], main, hosted))
+            out.append(self.entry_wrapper(self.program.funs[entry], main, hooks))
         return "\n".join(out) + "\n"
 
-    def entry_wrapper(self, fun: Fun, symbol: str, hosted: bool) -> str:
+    def entry_wrapper(self, fun: Fun, symbol: str, hooks: dict[str, str]) -> str:
         """C's `main`: it calls the entry `fun`, whose C is `symbol`, with `Args` from `argv` and `argc` if
-        `fun` takes them, and makes its result the exit status (`entry_result`). A `hosted` one, for an
-        executable `kursal build` links with `lib/libc/start.c`, calls `START` first and ends through `EXIT`
-        rather than by returning, so that it never runs C's `exit` beside a thread in `std::process::exit`;
-        any other (`kursal c`, whose C a freestanding target may enter from start-up code of its own)
-        returns its status."""
+        `fun` takes them, and makes its result the exit status (`entry_result`). It calls the runtime's
+        `start` first, if it has one, and ends through its `exit` rather than by returning (libc's never
+        runs C's `exit` beside a thread in `std::process::exit`); without one, as for a freestanding target
+        whose start-up code of its own enters `main`, it returns its status."""
         if fun.ptypes:
             shape = self.shape(fun.ptypes[0])
             assert isinstance(shape, Struct)
@@ -828,13 +827,17 @@ class Backend:
             call = f"{symbol}(({self.ctype(fun.ptypes[0])}){{ ({self.ctype(argv)})argv, ({self.ctype(count)})argc }})"
         else:
             head, call = "int main(void)", f"{symbol}()"
-        declare, start = (f"void {START}(void);\n_Noreturn void {EXIT}(int32_t);\n", f"{START}(); ") if hosted else ("", "")
+        declare, start = "", ""
+        if "start" in hooks:
+            declare, start = f"void {hooks['start']}(void);\n", f"{hooks['start']}(); "
+        if "exit" in hooks:
+            declare += f"_Noreturn void {hooks['exit']}(int32_t);\n"
 
         def end(status: str) -> str:
-            return f"{EXIT}({status});" if hosted else f"return {status};"
+            return f"{hooks['exit']}({status});" if "exit" in hooks else f"return {status};"
         kind = self.entry_result(fun.ret)
         if kind == "status":
-            return f"{declare}{head} {{ {start}{end(f'(int32_t){call}' if hosted else f'(int){call}')} }}"
+            return f"{declare}{head} {{ {start}{end(f'(int32_t){call}' if 'exit' in hooks else f'(int){call}')} }}"
         if kind == "zero":
             return f"{declare}{head} {{ {start}{call}; {end('0')} }}"
         result = self.shape(fun.ret)
@@ -842,10 +845,15 @@ class Backend:
         error = self.shape(result.variants[1][1])
         assert isinstance(error, Struct)
         member, _ = self.member_of(error, error.fields[0][0])
+        if "report_error" not in hooks:
+            raise KursError(f"backend: the entry {fun.name} returns `Result[(), std::io::Error!]`, whose error "
+                            "a runtime reports (`report_error` in a package's `[package.runtime]`), and the "
+                            "build supplies none")
+        report = hooks["report_error"]
         status = self.fresh_name("status")
-        return (f"{declare}void {REPORT_ERROR}(int32_t);\n{head} {{ {start}{self.ctype(fun.ret)} {status} = {call}; "
+        return (f"{declare}void {report}(int32_t);\n{head} {{ {start}{self.ctype(fun.ret)} {status} = {call}; "
                 f"if ({self.tag(status, fun.ret)} == 0) {end('0')} "
-                f"{REPORT_ERROR}({self.payload(status, fun.ret, 'Err')}.{member}); {end('1')} }}")
+                f"{report}({self.payload(status, fun.ret, 'Err')}.{member}); {end('1')} }}")
 
     # -------------------------------------------------------------- data --
 
@@ -2129,13 +2137,13 @@ def c_value(const: Const) -> str:
     return hex(value) if value >= 1 << 63 else str(value)
 
 
-def emit_c(program: Program, checker: Checker, entry: Optional[str] = None, hosted: bool = False,
+def emit_c(program: Program, checker: Checker, entry: Optional[str] = None, runtime: Optional[dict[str, str]] = None,
            files: Optional[Callable[[ModuleId], object]] = None) -> str:
-    """The C of `program`; with an `entry`, also C's `main`, which calls it (`Backend.entry_wrapper`),
-    `hosted` for an executable `kursal build` links with the standard library's C. `files` names the file
+    """The C of `program`; with an `entry`, also C's `main`, which calls it (`Backend.entry_wrapper`)
+    through the hooks of the build's `runtime` (`resolve.runtime_of`). `files` names the file
     of a module of a program lowered from source, for the errors of the specialization check."""
     # Specialization terminates in the program as written, whose functions its errors name.
     check_mono_termination(program, files)
     program, fun_types = inline_calls(program, checker.typed)
     program, fun_types = propagate_copies(program, fun_types)
-    return Backend(program, checker, fun_types).emit_program(entry, hosted, files)
+    return Backend(program, checker, fun_types).emit_program(entry, runtime, files)

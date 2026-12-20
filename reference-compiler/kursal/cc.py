@@ -7,21 +7,29 @@ function may declare with another type; `-fstack-clash-protection` touches every
 larger than one as it is reserved, so a deep stack stops at its guard page instead of stepping over
 it into other memory (another thread's stack). `compiler/main.kur` runs the same command.
 
-`RUNTIME` is the C runtime every hosted executable links, `lib/libc`'s C files, whose functions the
-`libc` package declares and the C `main` of `kursal build` calls; it needs the threads library."""
+The C runtime is a package's: `lib/libc` lists its C files and the threads library in its manifest
+(`c_sources`, `link_flags`), as any package does, and names the hooks C's `main` calls
+(`[package.runtime]`, `resolve.RUNTIME_HOOKS`). A build links what its packages list and nothing else."""
 
 import os
+from collections.abc import Iterable
 
-from .resolve import LIB
+from .resolve import Package
 
 FLAGS = ("-O3", "-w", "-fno-builtin", "-fno-math-errno", "-fstack-clash-protection")
-RUNTIME = tuple(LIB / "libc" / f"{name}.c" for name in ("io", "fs", "env", "process", "start", "time", "thread", "sync"))
 
 
 def c_compiler() -> str:
     return os.environ.get("KURSAL_CC") or "clang"
 
 
+def linked(packages: Iterable[Package]) -> tuple[list[str], list[str]]:
+    """The C sources and the link flags of `packages`, which an executable of theirs is built with."""
+    packages = list(packages)
+    return ([str(source) for package in packages for source in package.c_sources],
+            [flag for package in packages for flag in package.link_flags])
+
+
 def cc_command(sources: list[str], output: str, *extra: str) -> list[str]:
-    """Compile and link `sources` into `output`, with the threads library."""
-    return [c_compiler(), *FLAGS, *sources, *extra, "-lpthread", "-o", output]
+    """Compile and link `sources` into `output`, with the arguments `extra` after them."""
+    return [c_compiler(), *FLAGS, *sources, *extra, "-o", output]

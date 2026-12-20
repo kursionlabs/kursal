@@ -10,11 +10,11 @@ from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 from typing import Optional
 
-from kursal.cc import FLAGS, RUNTIME, c_compiler, cc_command
+from kursal.cc import FLAGS, c_compiler, cc_command, linked
 from kursal.cgen import emit_c
 from kursal.check import check_program
 from kursal.lower import lower
-from kursal.resolve import resolve
+from kursal.resolve import resolve, runtime_of
 from kursal.sexpr import KursError
 from kursal.sigs import signatures
 
@@ -293,7 +293,7 @@ def build(package: Path, out: Path) -> tuple[str, Optional[Path], str]:
         sigs = signatures(resolver)
         program = lower(resolver, sigs)
         entry = resolver.packages[0].entry_decl
-        c = emit_c(program, check_program(program), sigs.name(entry) if entry is not None else None, hosted=True)
+        c = emit_c(program, check_program(program), sigs.name(entry) if entry is not None else None, runtime_of(resolver.packages))
     except KursError as e:
         return package.name, None, f"{type(e).__name__}: {e}"
     c_file = out / f"{package.name}.c"
@@ -303,9 +303,8 @@ def build(package: Path, out: Path) -> tuple[str, Optional[Path], str]:
                             capture_output=True, text=True)
         return package.name, None, cc.stderr[:500] if cc.returncode else ""
     executable = out / package.name
-    link_flags = [flag for dependency in resolver.packages for flag in dependency.link_flags]
-    c_sources = [str(source) for dependency in resolver.packages for source in dependency.c_sources]
-    cc = subprocess.run(cc_command([str(c_file), *map(str, RUNTIME), *c_sources, *map(str, package.glob("*.c"))], str(executable), *link_flags),
+    c_sources, link_flags = linked(resolver.packages)
+    cc = subprocess.run(cc_command([str(c_file), *c_sources, *map(str, package.glob("*.c"))], str(executable), *link_flags),
                         capture_output=True, text=True)
     return package.name, executable, cc.stderr[:500] if cc.returncode else ""
 

@@ -119,7 +119,7 @@ builtin::NonNull;`, the `export` form of `use`), and every other package imports
 | | `unsafe alloca[T]()` | room for a `T` in the calling function's frame; `T` is `Sized` |
 | | `enum_variant(&place)`, `enum_variant(value)` | the index of an enum value's variant, beside the value when it is taken by value |
 | `core::atomic` | `unsafe fence(ordering)` | a memory fence |
-| `core::process` | `trap()` | stops the program at once (C's `__builtin_trap`; in a hosted executable, after writing standard output and `trap in` and the function on stderr); its type is `fn() -> !` |
+| `core::process` | `trap()` | stops the program at once (C's `__builtin_trap`; with libc's runtime, after writing standard output and `trap in` and the function on stderr); its type is `fn() -> !` |
 
 `sizeof` is a function of one type argument, like `alloca`, not syntax. The operations of a raw
 pointer (`p.load()`, `p.store(v)`, `p.offset(n)`, `p.atomic_load(o)`, `p.compare_exchange(...)`,
@@ -226,17 +226,20 @@ backend: the entry app::main must be `fn()`, `fn() -> i32` or `fn() -> Result[()
 
 The backend writes C's `main` for the entry: `main(int argc, char **argv)`,
 which fills `Args` from `argv` and `argc`, for one taking them, else
-`main(void)`. For an `Err` it calls `kur_libc_process_report_error` in
-`lib/libc/start.c`, which writes the errno with the C library's description of
-it (`strerror`), as `error: No such file or directory (error 2)`. The
+`main(void)`. It calls the hooks the build's runtime names, the
+`[package.runtime]` of the one package that has one (`resolve.runtime_of`):
+with `std`, `lib/libc`'s. For an `Err` it calls the runtime's `report_error`,
+libc's `kur_libc_process_report_error` in `start.c`, which writes the errno with
+the C library's description of it (`strerror`), as `error: No such file or
+directory (error 2)`; a build whose runtime names none rejects such an entry. The
 backend knows `Args` and the result by their shapes alone, so no name is
 special: `Args` is a struct of exactly a `*(*u8)` and a `usize`, and the
 result an enum of `Ok` of `()` and `Err` of a struct of exactly one `i32`.
 `Args` is restricted to `std::process`, so no safe code makes one otherwise,
 and its accessors may rely on what C's `main` received.
 
-The `main` of an executable `tools/build.py` (and `kursal build`) makes, which
-links `lib/libc/start.c`, first calls `kur_libc_process_start` there: it opens
+With libc's runtime, the `main` of an executable first calls its `start`,
+`kur_libc_process_start` in `start.c`: it opens
 `/dev/null` on each of the descriptors 0, 1 and 2 the process started
 without, so no file the program opens takes a standard stream's number, and
 ignores SIGPIPE, so a write to a closed pipe returns EPIPE to the program
