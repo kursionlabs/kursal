@@ -164,12 +164,19 @@ impl Error! {
 }
 
 /// An error formats as its description and its errno:
-/// `No such file or directory (error 2)`.
+/// `No such file or directory (error 2)`. Formatting allocates nothing: the
+/// description is read into this frame, not into a `message()` buffer.
 forall W, C where Write[W].
 instance Format[Error!, W, C] {
     fn format(&cx: C, &value: Error!, out: W) -> W {
         let errno = value.errno;
-        out.put(value.&message()).put(" (error ").put(errno).put(")")
+        let scratch = unsafe (unsafe alloca[[u8; 128]]() as *u8);
+        // The 128 bytes of `scratch` are this frame's: the call writes at most
+        // 128 bytes there and says how many, which the writer reads before it
+        // returns.
+        let n = unsafe kur_libc_error_message(errno, scratch, 128usize);
+        let out = unsafe Write[W]::write_raw(out, scratch, n);
+        out.put(" (error ").put(errno).put(")")
     }
 }
 
