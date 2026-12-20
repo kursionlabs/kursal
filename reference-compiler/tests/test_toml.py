@@ -14,11 +14,11 @@ from datetime import date, datetime, time
 from pathlib import Path
 from typing import Any, ClassVar, Optional, cast
 
-from kursal.cc import RUNTIME, cc_command
+from kursal.cc import cc_command, linked
 from kursal.cgen import emit_c
 from kursal.check import check_program
 from kursal.lower import lower
-from kursal.resolve import LIB, resolve
+from kursal.resolve import LIB, resolve, runtime_of
 from kursal.sigs import signatures
 
 MANIFEST = '[package]\nname="t"\nkind="executable"\nentry="package::main"\nsource_root="."\n'
@@ -303,9 +303,10 @@ class TomlTests(unittest.TestCase):
         sigs = signatures(resolver)
         program = lower(resolver, sigs)
         c_file = directory / "main.c"
-        c_file.write_text(emit_c(program, check_program(program), sigs.name(resolver.packages[0].entry_decl), hosted=True))
+        c_file.write_text(emit_c(program, check_program(program), sigs.name(resolver.packages[0].entry_decl), runtime_of(resolver.packages)))
         executable = directory / "decoder"
-        built = subprocess.run(cc_command([str(c_file), *map(str, RUNTIME)], str(executable)), capture_output=True, text=True)
+        c_sources, link_flags = linked(resolver.packages)
+        built = subprocess.run(cc_command([str(c_file), *c_sources], str(executable), *link_flags), capture_output=True, text=True)
         assert built.returncode == 0, built.stderr[:500]
         cls.decoder = executable
 

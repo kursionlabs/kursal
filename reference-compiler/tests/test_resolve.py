@@ -10,7 +10,7 @@ from multiprocessing import util
 from pathlib import Path
 
 from kursal.core import ModuleId
-from kursal.resolve import LIB as LIBRARIES, Decl, ResolveError, resolve
+from kursal.resolve import LIB as LIBRARIES, Decl, ResolveError, resolve, runtime_of
 
 # The directory of this process's trees, made on first use and removed when the process exits: a
 # multiprocessing finalizer runs at the exit of the main process and of a pool's worker alike (where
@@ -121,6 +121,14 @@ class GraphTests(unittest.TestCase):
             ('[package]\nname="p"\nsource_root="."\nlink_flags=["-l\\u0000x"]\n', f"manifest {flags}"),
             ('[package]\nname="p"\nsource_root="."\nc_sources="native.c"\n', "manifest c_sources must be an array"),
             ('[package]\nname="p"\nsource_root="."\nc_sources=[""]\n', "manifest c_sources must be an array"),
+            # A runtime names C functions for the hooks C's `main` calls, and nothing else.
+            ('[package]\nname="p"\nsource_root="."\nruntime="libc"\n', "package.runtime: expected a table"),
+            ('[package]\nname="p"\nsource_root="."\n[package.runtime]\nbegin="f"\nstart="g"\n', "unknown manifest key begin"),
+            ('[package]\nname="p"\nsource_root="."\n[package.runtime]\nstart=3\n', "manifest start must be a string"),
+            ('[package]\nname="p"\nsource_root="."\n[package.runtime]\ntrap="on trap"\n',
+             "manifest runtime trap must be a C identifier"),
+            ('[package]\nname="p"\nsource_root="."\n[package.runtime]\nexit="9exit"\n',
+             "manifest runtime exit must be a C identifier"),
         )
         for source, message in manifests:
             with self.subTest(source=source):
@@ -145,6 +153,18 @@ class GraphTests(unittest.TestCase):
                      "dep/lib.kur": "", "dep/native/bridge.c": ""})
         packages = resolve(root / "app").packages
         self.assertEqual(packages[1].c_sources, [(root / "dep/native/bridge.c").resolve()])
+
+    def test_one_package_of_a_build_supplies_its_runtime(self):
+        # The toolchain's `libc` supplies the runtime of a program on `std`; one on `core` alone has none;
+        # and a build whose packages supply two is rejected, whichever would be used.
+        root = tree({"app/kur.toml": '[package]\nname="app"\nsource_root="."\n[dependencies.std]\n', "app/lib.kur": "",
+                     "bare/kur.toml": '[package]\nname="bare"\nsource_root="."\n[dependencies.core]\n', "bare/lib.kur": ""})
+        self.assertEqual(runtime_of(resolve(root / "app").packages)["start"], "kur_libc_process_start")
+        self.assertEqual(runtime_of(resolve(root / "bare").packages), {})
+        root = tree({"app/kur.toml": '[package]\nname="app"\nsource_root="."\n[package.runtime]\nstart="app_start"\n'
+                                      '[dependencies.std]\n', "app/lib.kur": ""})
+        with self.assertRaisesRegex(ResolveError, r"^packages app and libc both supply a runtime \(\[package.runtime\]\)$"):
+            resolve(root / "app")
 
     def test_a_package_is_a_library_or_an_executable(self):
         for kind in ("executabl", "Library", ""):

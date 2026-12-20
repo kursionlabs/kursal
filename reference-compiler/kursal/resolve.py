@@ -17,6 +17,7 @@ Each resolved node gets a `ref` attribute:
 from __future__ import annotations
 
 import os
+import re
 import tomllib
 from collections.abc import Callable, Iterator, Sequence, Set
 from contextlib import contextmanager
@@ -92,6 +93,8 @@ class Package:
     manifest: Optional[Path] = None    # its kur.toml, or its one .kur file
     link_flags: list[str] = field(default_factory=list)  # C compiler arguments after the source files
     c_sources: list[Path] = field(default_factory=list)  # package-relative C sources linked into executables
+    # The C functions this package's `[package.runtime]` names, by hook (`RUNTIME_HOOKS`), if it has one.
+    runtime: Optional[dict[str, str]] = None
 
 
 @dataclass
@@ -145,6 +148,36 @@ def _string(table: dict[str, object], manifest: Path, key: str, default: Optiona
     if not isinstance(value, str):
         fail(f"{manifest}: manifest {key} must be a string")
     return value
+
+
+# The hooks a package's `[package.runtime]` may name, each a C function an executable's C `main` calls:
+# `start` first, `exit` with the exit status instead of returning it, `trap` with the function's name
+# when a check fails instead of the trap instruction alone, and `report_error` with the errno of the
+# `Err` an entry returns. The packages of a build decide its runtime, and at most one supplies it; a
+# hook no package names is left out.
+RUNTIME_HOOKS = ("start", "exit", "trap", "report_error")
+
+
+def _runtime(info: dict[str, object], manifest: Path) -> Optional[dict[str, str]]:
+    if "runtime" not in info:
+        return None
+    table = _table(info["runtime"], f"{manifest}: package.runtime")
+    unknown = sorted(set(table) - set(RUNTIME_HOOKS))
+    if unknown:
+        fail(f"{manifest}: unknown manifest key{'s' if len(unknown) > 1 else ''} {listed(unknown)}")
+    hooks = {hook: _string(table, manifest, hook) for hook in RUNTIME_HOOKS if hook in table}
+    for hook, name in hooks.items():
+        if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", name):
+            fail(f"{manifest}: manifest runtime {hook} must be a C identifier")
+    return hooks
+
+
+def runtime_of(packages: list[Package]) -> dict[str, str]:
+    """The hooks of the runtime the package that supplies one names, or none."""
+    supplied = [package for package in packages if package.runtime is not None]
+    if len(supplied) > 1:
+        fail(f"packages {supplied[0].name} and {supplied[1].name} both supply a runtime ([package.runtime])")
+    return dict(supplied[0].runtime or {}) if supplied else {}
 
 
 def _strings(table: dict[str, object], manifest: Path, key: str) -> list[str]:
@@ -250,7 +283,7 @@ def load(path: str | Path) -> list[Package]:
                      for alias, spec in _table(config.get("dependencies", {}), f"{manifest}: dependencies").items()}
             packages_table = _table(config.get("packages", {}), f"{manifest}: packages")
             unknown = (set(config) - {"package", "dependencies", "packages"}
-                       | set(info) - {"name", "kind", "source_root", "entry", "link_flags", "c_sources"}
+                       | set(info) - {"name", "kind", "source_root", "entry", "link_flags", "c_sources", "runtime"}
                        | set(packages_table) - {"roots"}
                        | {key for spec in specs.values() for key in spec if key != "path"})
             if unknown:
@@ -259,6 +292,7 @@ def load(path: str | Path) -> list[Package]:
             package.source_root = (root / _string(info, manifest, "source_root", "src")).resolve()
             package.link_flags = _strings(info, manifest, "link_flags")
             package.c_sources = [(root / source).resolve() for source in _strings(info, manifest, "c_sources")]
+            package.runtime = _runtime(info, manifest)
             kind = _string(info, manifest, "kind", "library")
             if kind not in ("library", "executable"):
                 fail(f"{manifest}: manifest kind must be \"library\" or \"executable\"")
@@ -306,6 +340,7 @@ def load(path: str | Path) -> list[Package]:
         library = (LIB / package.name).resolve()
         if _exists(library / "kur.toml") and package.root != library:
             fail(f"{package.manifest}: package {package.name} has the name of the toolchain's library in {library}")
+    runtime_of(packages)
     return packages
 
 

@@ -351,6 +351,10 @@ exposed struct Package {
     link_flags: ArenaVec[Str['k], 'k],
     // Absolute paths to C sources declared relative to this package.
     c_sources: ArenaVec[Str['k], 'k],
+    // Whether its manifest has a `[package.runtime]`, and the C function it names for each hook there
+    // (`RUNTIME_HOOKS`).
+    supplies_runtime: Ref[bool, 'k],
+    runtime: ArenaMap[Str['k], Str['k], 'k],
     // an executable's entry path
     entry: Ref[Option[ArenaVec[Str['k], 'k]], 'k],
     // module -> source path
@@ -715,7 +719,90 @@ fn load(@cx: Domain!['k], path: Str['k], ids: Ref[u32, 'k]) -> ArenaVec[Package[
         }
         p = p + 1usize;
     }
+    let _runtime = runtime_of(@cx, packages);
     packages
+}
+
+// The hooks a package's `[package.runtime]` may name, each a C function an executable's C `main`
+// calls (`resolve.RUNTIME_HOOKS`): `start` first, `exit` with the exit status instead of returning it,
+// `trap` with the function's name when a check fails, and `report_error` with the errno of the `Err`
+// an entry returns. At most one package of a build supplies a runtime.
+const RUNTIME_HOOKS: Str['static] = "start exit trap report_error";
+
+// Reads a `[package.runtime]` table of `manifest` into `hooks`.
+forall 'k.
+fn read_runtime(@cx: Domain!['k], t: ArenaMap[Str['k], TomlValue['k], 'k], manifest: Str['k], hooks: ArenaMap[Str['k], Str['k], 'k]) {
+    let keys = t.keys(@cx);
+    let unknown: ArenaVec[Str['k], 'k] = ArenaVec::new(@cx);
+    var i = 0usize;
+    while i < keys.len(&cx) {
+        if !among(@cx, keys.at(&cx, i), RUNTIME_HOOKS) {
+            unknown.push(@cx, keys.at(&cx, i));
+        }
+        i = i + 1usize;
+    }
+    if !unknown.is_empty(&cx) {
+        unknown.sort_by(@cx, &|&cx, a, b| a.cmp(&cx, b));
+        fail(Buffer!::new().write(&cx, manifest).put(if unknown.len(&cx) > 1usize { ": unknown manifest keys " } else { ": unknown manifest key " })
+            .write(&cx, listed(@cx, unknown)));
+    }
+    let names = ArenaVec::split(@cx, Str::from_static(&cx, RUNTIME_HOOKS), Str::from_static(&cx, " "));
+    i = 0usize;
+    while i < names.len(&cx) {
+        let hook = names.at(&cx, i);
+        if t.contains(&cx, hook) {
+            let name = match t.at(&cx, hook).as_string() {
+                Some(s) => s,
+                None => fail(Buffer!::new().writef_with(&cx, f"{manifest}: manifest {hook} must be a string")),
+            };
+            if !c_identifier(&cx, name) {
+                fail(Buffer!::new().writef_with(&cx, f"{manifest}: manifest runtime {hook} must be a C identifier"));
+            }
+            hooks.insert(@cx, hook, name);
+        }
+        i = i + 1usize;
+    }
+}
+
+// Whether `t` is a C identifier: a letter or `_`, then letters, digits and `_`.
+forall 'k.
+fn c_identifier(&cx: Domain!['k], t: Str['k]) -> bool {
+    if t.is_empty() {
+        return false;
+    }
+    var i = 0usize;
+    while i < t.len() {
+        let b = t.byte_or_zero(&cx, i);
+        let letter = b >= b'a' && b <= b'z' || b >= b'A' && b <= b'Z' || b == b'_';
+        if !letter && (i == 0usize || b < b'0' || b > b'9') {
+            return false;
+        }
+        i = i + 1usize;
+    }
+    true
+}
+
+// The hooks of the runtime the package that supplies one names, or none (`resolve.runtime_of`).
+forall 'k.
+fn runtime_of(@cx: Domain!['k], packages: ArenaVec[Package['k], 'k]) -> ArenaMap[Str['k], Str['k], 'k] {
+    var found: Option[usize] = Option::None;
+    var p = 0usize;
+    while p < packages.len(&cx) {
+        if packages.at(&cx, p).supplies_runtime.copy(&cx) {
+            match found {
+                Some(first) => fail(Buffer!::new().put("packages ").write(&cx, packages.at(&cx, first).name.copy(&cx)).put(" and ")
+                    .write(&cx, packages.at(&cx, p).name.copy(&cx)).put(" both supply a runtime ([package.runtime])")),
+                None => {
+                    found = Option::Some.(p);
+                },
+            };
+        }
+        p = p + 1usize;
+    }
+    match found {
+        Some(first) => packages.at(&cx, first).runtime,
+        None => ArenaMap::new(@cx),
+    }
 }
 
 // The text of the file at `path`, which must be UTF-8.
@@ -753,6 +840,8 @@ fn add(@cx: Domain!['k], packages: ArenaVec[Package['k], 'k], by_dir: ArenaMap[S
         deps: ArenaMap::new(@cx),
         link_flags: ArenaVec::new(@cx),
         c_sources: ArenaVec::new(@cx),
+        supplies_runtime: ref_in(@cx, false),
+        runtime: ArenaMap::new(@cx),
         entry: ref_in(@cx, entry),
         files: ArenaMap::new(@cx),
         entry_decl: ref_in(@cx, Option::None),
@@ -800,7 +889,7 @@ fn add(@cx: Domain!['k], packages: ArenaVec[Package['k], 'k], by_dir: ArenaMap[S
         i = 0usize;
         while i < info_keys.len(&cx) {
             let key = info_keys.at(&cx, i);
-            if !among(@cx, key, "name kind source_root entry link_flags c_sources") {
+            if !among(@cx, key, "name kind source_root entry link_flags c_sources runtime") {
                 unknown.insert(@cx, key);
             }
             i = i + 1usize;
@@ -845,6 +934,13 @@ fn add(@cx: Domain!['k], packages: ArenaVec[Package['k], 'k], by_dir: ArenaMap[S
             package.c_sources.push(@cx, resolved(@cx, join(@cx, root, sources.at(&cx, f))));
             f = f + 1usize;
         }
+        match info.get(&cx, Str::from_static(&cx, "runtime")) {
+            Some(value) => {
+                package.supplies_runtime.set(@cx, true);
+                read_runtime(@cx, table(&cx, value, in_manifest(@cx, manifest, Str::from_static(&cx, "package.runtime"))), manifest, package.runtime);
+            },
+            None => (),
+        };
         let kind = string(&cx, info, manifest, "kind", Option::Some.(Str::from_static(&cx, "library")));
         if !kind.is(&cx, "library") && !kind.is(&cx, "executable") {
             fail(Buffer!::new().write(&cx, manifest).put(": manifest kind must be \"library\" or \"executable\""));

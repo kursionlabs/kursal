@@ -864,15 +864,40 @@ class EntryTests(unittest.TestCase):
                (fun main i32 (std::process::Args)
                  (entry ((%a std::process::Args)) (= %r (const i32 0)) (ret %r)))"""))
 
-    def test_a_hosted_main_ends_through_the_exit_once_call(self):
-        # Returning from C's `main` would run `exit` beside a thread in `std::process::exit`; a hosted one
-        # ends through `kur_libc_process_exit`, which lets one `exit` run, and a freestanding one returns.
+    def test_a_main_with_a_runtime_ends_through_its_exit(self):
+        # Returning from C's `main` would run `exit` beside a thread in `std::process::exit`; with libc's
+        # runtime, `main` ends through `kur_libc_process_exit`, which lets one `exit` run, and without a
+        # runtime it returns.
         from kursal.cgen import emit_c
         program = parse_program("(fun main i32 () (entry () (= %r (const i32 3)) (ret %r)))")
-        hosted = emit_c(program, check_program(program), "main", hosted=True)
+        hosted = emit_c(program, check_program(program), "main", {"exit": "kur_libc_process_exit"})
         self.assertIn("kur_libc_process_exit((int32_t)", hosted)
         self.assertNotIn("return (int)", hosted)
         self.assertIn("return (int)", self.emit("(fun main i32 () (entry () (= %r (const i32 3)) (ret %r)))"))
+
+    def test_main_calls_the_hooks_its_runtime_names_and_no_others(self):
+        from kursal.cgen import emit_c
+        source = "(fun main i32 () (entry () (= %r (const i32 3)) (ret %r)))"
+        program = parse_program(source)
+        c = emit_c(program, check_program(program), "main", {"start": "go", "trap": "caught"})
+        self.assertIn("int main(void) { go(); return (int)", c)
+        self.assertIn("#define KUR_TRAP() caught(__func__)", c)
+        # Without a runtime, as for a freestanding target, a trap is the trap instruction alone.
+        self.assertIn("#define KUR_TRAP() __builtin_trap()", self.emit(source))
+        # A runtime's hook is no foreign symbol of the program's own.
+        program = parse_program('(extern fun go (tuple) ())\n' + source)
+        with self.assertRaisesRegex(KursError, "foreign symbol go conflicts"):
+            emit_c(program, check_program(program), "main", {"start": "go"})
+
+    def test_an_entry_returning_an_error_needs_a_runtime_that_reports_it(self):
+        from kursal.cgen import emit_c
+        program = parse_program("""
+(type std::io::Error! (struct (errno i32)))
+(type core::option::Result (forall (T E) () (enum (Ok T) (Err E))))
+(fun main (core::option::Result (tuple) std::io::Error!) ()
+  (entry () (= %u (construct (tuple))) (= %r (construct_variant (core::option::Result (tuple) std::io::Error!) Ok %u)) (ret %r)))""")
+        with self.assertRaisesRegex(KursError, "report_error"):
+            emit_c(program, check_program(program), "main", {"exit": "leave"})
 
     def test_other_entries_are_rejected(self):
         for source in (

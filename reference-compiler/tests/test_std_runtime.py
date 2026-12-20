@@ -12,11 +12,11 @@ import unittest
 from pathlib import Path
 from typing import IO, Callable, Optional
 
-from kursal.cc import FLAGS, RUNTIME, c_compiler, cc_command
+from kursal.cc import FLAGS, c_compiler, cc_command, linked
 from kursal.cgen import emit_c
 from kursal.check import check_program
 from kursal.lower import lower
-from kursal.resolve import LIB, resolve
+from kursal.resolve import LIB, resolve, runtime_of
 from kursal.sexpr import KursError
 from kursal.sigs import signatures
 
@@ -274,12 +274,14 @@ class StdRuntimeTests(unittest.TestCase):
             package(directory, source, deps)
             resolver, sigs, program = lowered(directory)
             c_file = directory / "main.c"
-            c_file.write_text(emit_c(program, check_program(program), sigs.name(resolver.packages[0].entry_decl), hosted=True))
+            c_file.write_text(emit_c(program, check_program(program), sigs.name(resolver.packages[0].entry_decl),
+                                     runtime_of(resolver.packages)))
             executable = directory / "main"
-            sources, link = [str(c_file), *map(str, RUNTIME)], ()
+            c_sources, flags = linked(resolver.packages)
+            sources, link = [str(c_file), *c_sources], tuple(flags)
             if counted:
                 (directory / "counters.c").write_text(COUNTERS)
-                sources, link = [*sources, str(directory / "counters.c")], COUNTED_LINK
+                sources, link = [*sources, str(directory / "counters.c")], (*link, *COUNTED_LINK)
             built = subprocess.run(cc_command(sources, str(executable), *link), capture_output=True, text=True)
             self.assertEqual(built.returncode, 0, built.stderr[:500])
             source_in: dict[str, object] = {"input": stdin} if stdin_fd is None else {"stdin": stdin_fd}

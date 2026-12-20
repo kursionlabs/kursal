@@ -37,16 +37,18 @@ descriptor by then, and a retry could close one another thread opened.
 Descriptors are opened close-on-exec, and a failure is an errno (negative
 where the result is otherwise a count or a descriptor).
 
-Package discovery neither compiles nor links C sources: the build does.
-`kursal build`, and the reference compiler's `tools/build.py` and tests,
-compile every program with all of `io.c`, `fs.c`, `env.c`, `process.c`,
-`start.c`, `time.c`, `thread.c` and `sync.c` and link it with `-lpthread`
-(`kursal.cc.RUNTIME`, `compiler/main.kur`'s `linked`), as in
-`cc generated.c lib/libc/*.c -lpthread -o tool`. glibc 2.34 and later fold
-the threads library into libc, so a link without `-lpthread` may happen to
-work there, but that is not portable. The C of `kursal c --entry` is for a
-target that brings its own start-up code and C library, or none, and needs
-none of these files unless the program calls into `libc`.
+The package's manifest lists these files as its `c_sources` and the threads
+library as its `link_flags` (`-lpthread`), so every executable whose packages
+include `libc` is compiled with all eight and linked with it, as in
+`cc generated.c lib/libc/*.c -lpthread -o tool`, and one whose packages do
+not (a program on `core` alone) with none. glibc 2.34 and later fold the
+threads library into libc, so a link without `-lpthread` may happen to work
+there, but that is not portable. Its `[package.runtime]` names the hooks the
+C `main` of an executable calls: `kur_libc_process_start` and
+`kur_libc_process_report_error` (`start.c`), and `kur_libc_process_exit` and
+`kur_libc_process_trap` (`process.c`). A package of a freestanding target
+may name its own instead; the C of `kursal c --entry`, read as KURS, has no
+packages and so calls none.
 
 ## Paths, names and strings
 

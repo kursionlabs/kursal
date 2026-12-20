@@ -146,15 +146,18 @@ def self_status_bug(status: Optional[int], err: str) -> Optional[str]:
 
 def compile_and_run(c_file: Path, work: Path, out: Outcome) -> None:
     """Compile the C at -O3 and at -O0 under sanitizers, run both, and compare their statuses."""
-    from kursal.cc import FLAGS, RUNTIME, c_compiler
+    from kursal.cc import FLAGS, c_compiler, linked
+    from kursal.resolve import LIB, load
     cc = c_compiler()
+    # The programs use `std`, whose C runtime is libc's.
+    runtime, flags = linked(load(LIB / "libc"))
     fast, checked = work / "fast", work / "checked"
-    status, _, err = run([cc, *FLAGS, str(c_file), *map(str, RUNTIME), "-lpthread", "-o", str(fast)], timeout=120)
+    status, _, err = run([cc, *FLAGS, str(c_file), *runtime, *flags, "-o", str(fast)], timeout=120)
     if status != 0:
         out.bug, out.detail = CC_FAILS, err[-3000:]
         return
     sanitize = ["-O0", "-g", "-w", "-fno-builtin", "-fno-math-errno", "-fsanitize=undefined,address", "-fno-sanitize-recover=all"]
-    status, _, err = run([cc, *sanitize, str(c_file), *map(str, RUNTIME), "-lpthread", "-o", str(checked)],
+    status, _, err = run([cc, *sanitize, str(c_file), *runtime, *flags, "-o", str(checked)],
                          timeout=120)
     if status != 0:
         out.bug, out.detail = CC_FAILS, "sanitized: " + err[-3000:]
