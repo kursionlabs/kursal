@@ -33,6 +33,7 @@ from .core import (ATOMIC_OPS, BIT_COUNTS, FLOAT_OPS, FLOATS, INTEGERS, POINTER_
                    Tuple, Unreachable, Type, Program, Fun, Const, Data, Instr, Edge, ModuleId, Terminator, overlap, root_of)
 from .check import Checker
 from .copies import propagate_copies
+from .inline import inline_calls
 from .sexpr import Form, KursError, List, Position, Str, located
 from .types import ForeachRow, Surface, Types, equal, map_children, mapped_component, mapped_operand, show, subst, walk
 from .termination import check_mono_termination, source_node
@@ -765,7 +766,6 @@ class Backend:
 
     def emit_program(self, entry: Optional[str] = None, hosted: bool = False,
                      files: Optional[Callable[[ModuleId], object]] = None) -> str:
-        check_mono_termination(self.program, files)
         self.files = files
         externs = []
         for ext in self.program.externs.values():
@@ -2134,5 +2134,8 @@ def emit_c(program: Program, checker: Checker, entry: Optional[str] = None, host
     """The C of `program`; with an `entry`, also C's `main`, which calls it (`Backend.entry_wrapper`),
     `hosted` for an executable `kursal build` links with the standard library's C. `files` names the file
     of a module of a program lowered from source, for the errors of the specialization check."""
-    program, fun_types = propagate_copies(program, checker.typed)
+    # Specialization terminates in the program as written, whose functions its errors name.
+    check_mono_termination(program, files)
+    program, fun_types = inline_calls(program, checker.typed)
+    program, fun_types = propagate_copies(program, fun_types)
     return Backend(program, checker, fun_types).emit_program(entry, hosted, files)

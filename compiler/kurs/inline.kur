@@ -1,0 +1,553 @@
+// Inlining: a KURS-to-KURS pass on a checked program, before copy propagation. It translates
+// `inline.py`, whose docstring states the rule.
+//
+// A call of a function of one block may become that block, in the caller's block where the call
+// stood. Two kinds of callee are inlined: a forwarder, whose body only passes its arguments on to one
+// call and returns what it returns (`writef`), and a closure used once, in the function it is written
+// in (`f#closure3`, the code of an f-string), called through the value a `fn` of it made in the same
+// block. The
+// body's values and locals take fresh names, by round and call (`%v4#i1_2`, `&self#7#i1_2`), except the value it returns,
+// which takes the call's result's name; place parameters become the paths the call lent, and type
+// parameters the call's type arguments. Every block of the caller but its entry declares the new
+// locals empty. The output is KURS the checker accepts again.
+
+use std::collections::arena_vec::ArenaVec;
+use std::collections::arena_map::{ArenaMap, ArenaSet};
+use std::str::Str;
+use std::arena::Domain!;
+use std::buffer::Buffer!;
+use std::fmt::Write;
+use std::option::Option;
+use package::check::checker::FunKey;
+use package::kurs::core::{Binding, Block, Fun, Inline, Instance, Instr, Kind, ModuleId, Param, Premise, Program, Terminator, Type, root_of};
+use package::types::ops::{Fresh, free_brands, subst};
+
+// How many times inlining runs over the program: a forwarder may forward to a forwarder.
+const ROUNDS: usize = 4usize;
+
+// Whether no premise is answered per module.
+forall 'k.
+fn module_free(&cx: Domain!['k], premises: ArenaVec[Premise['k], 'k]) -> bool {
+    var p = 0usize;
+    while p < premises.len(&cx) {
+        if premises.at(&cx, p).trait_name.is(&cx, "Exposed") {
+            return false;
+        }
+        p = p + 1usize;
+    }
+    true
+}
+
+// Whether an operand names a value, or a whole place: no field path, no raw target.
+forall 'k.
+fn whole(&cx: Domain!['k], arg: Str['k]) -> bool {
+    !arg.starts_with(&cx, Str::from_static(&cx, "&"))
+        || (arg.find(&cx, Str::from_static(&cx, "."), 0usize).is_none() && !arg.starts_with(&cx, Str::from_static(&cx, "&*")))
+}
+
+forall 'k.
+fn all_whole(&cx: Domain!['k], args: ArenaVec[Str['k], 'k], from: usize) -> bool {
+    var a = from;
+    while a < args.len(&cx) {
+        if !whole(&cx, args.at(&cx, a)) {
+            return false;
+        }
+        a = a + 1usize;
+    }
+    true
+}
+
+// Whether no operand is a raw target `&*%p`.
+forall 'k.
+fn all_raw_free(&cx: Domain!['k], args: ArenaVec[Str['k], 'k]) -> bool {
+    var a = 0usize;
+    while a < args.len(&cx) {
+        if args.at(&cx, a).starts_with(&cx, Str::from_static(&cx, "&*")) {
+            return false;
+        }
+        a = a + 1usize;
+    }
+    true
+}
+
+// The value `fun` returns, when it may be inlined at all: one block that returns a value its
+// instructions make, none of which stays in its function (`alloca`, `open`, `fresh`).
+forall 'k.
+fn one_block(&cx: Domain!['k], fun: Fun['k]) -> Option[Str['k]] {
+    let never = match fun.inline {
+        Never => true,
+        _ => false,
+    };
+    if fun.blocks.len(&cx) != 1usize || fun.is_unsafe || never {
+        return Option::None;
+    }
+    let block = fun.blocks.at(&cx, 0usize);
+    let result = match block.term {
+        Ret(value, _pos) => value,
+        _ => return Option::None,
+    };
+    var made = false;
+    var i = 0usize;
+    while i < block.instrs.len(&cx) {
+        let instr = block.instrs.at(&cx, i);
+        if instr.op.is(&cx, "alloca") || instr.op.is(&cx, "open") || instr.op.is(&cx, "fresh") || !instr.binders.is_empty(&cx) {
+            return Option::None;
+        }
+        var l = 0usize;
+        while l < instr.lhs.len(&cx) {
+            if instr.lhs.at(&cx, l).eq(&cx, result) {
+                made = true;
+            }
+            l = l + 1usize;
+        }
+        i = i + 1usize;
+    }
+    if made { Option::Some.(result) } else { Option::None }
+}
+
+// Whether `fun` is a forwarder (`inline.py`).
+forall 'k.
+fn forwarder(&cx: Domain!['k], fun: Fun['k], program: Program['k]) -> bool {
+    let result = match one_block(&cx, fun) {
+        Some(result) => result,
+        None => return false,
+    };
+    if !module_free(&cx, fun.premises) {
+        return false;
+    }
+    let block = fun.blocks.at(&cx, 0usize);
+    let n = block.instrs.len(&cx);
+    let call = block.instrs.at(&cx, n - 1usize);
+    let named = if call.op.is(&cx, "trait_call") {
+        2usize
+    } else if call.op.is(&cx, "call") {
+        1usize
+    } else {
+        return false;
+    };
+    if call.lhs.len(&cx) != 1usize || !call.lhs.at(&cx, 0usize).eq(&cx, result) {
+        return false;
+    }
+    if named == 1usize && !call.args.at(&cx, 0usize).starts_with(&cx, Str::from_static(&cx, "%")) {
+        match program.funs.get(&cx, call.args.at(&cx, 0usize)) {
+            Some(callee) => if !module_free(&cx, callee.premises) {
+                return false;
+            },
+            None => return false,
+        };
+    }
+    if !all_whole(&cx, call.args, named) {
+        return false;
+    }
+    var i = 0usize;
+    while i + 1usize < n {
+        let instr = block.instrs.at(&cx, i);
+        let moves = instr.op.is(&cx, "copy") || instr.op.is(&cx, "const") || instr.op.is(&cx, "load")
+            || instr.op.is(&cx, "store") || instr.op.is(&cx, "construct");
+        if !moves || instr.is_unsafe || !all_whole(&cx, instr.args, 0usize) {
+            return false;
+        }
+        if instr.op.is(&cx, "construct") {
+            // Only `()`: a forwarder forms no type its caller does not have (`inline.py`).
+            match instr.ty {
+                Some(ty) => match ty {
+                    Tuple(elems) => if !elems.is_empty(&cx) {
+                        return false;
+                    },
+                    _ => return false,
+                },
+                None => return false,
+            };
+        }
+        i = i + 1usize;
+    }
+    true
+}
+
+// Counts in `found` the instructions of `fun` that name each function: a `call` of it, or a `fn` of it.
+forall 'k.
+fn count_uses(@cx: Domain!['k], found: ArenaMap[Str['k], usize, 'k], fun: Fun['k]) {
+    var b = 0usize;
+    while b < fun.blocks.len(&cx) {
+        let block = fun.blocks.at(&cx, b);
+        var i = 0usize;
+        while i < block.instrs.len(&cx) {
+            let instr = block.instrs.at(&cx, i);
+            if (instr.op.is(&cx, "call") || instr.op.is(&cx, "fn"))
+                && !instr.args.at(&cx, 0usize).starts_with(&cx, Str::from_static(&cx, "%")) {
+                let name = instr.args.at(&cx, 0usize);
+                let unit = found.insert(@cx, name, found.get_or(&cx, name, 0usize) + 1usize);
+            }
+            i = i + 1usize;
+        }
+        b = b + 1usize;
+    }
+}
+
+// Whether `name` is a closure lowering made in the function `caller` (`caller#closure3`).
+forall 'k.
+fn closure_of(&cx: Domain!['k], name: Str['k], caller: Str['k]) -> bool {
+    name.len() > caller.len() && name.starts_with(&cx, caller)
+        && name.skip(caller.len()).starts_with(&cx, Str::from_static(&cx, "#closure"))
+}
+
+forall 'k.
+fn same_module(&cx: Domain!['k], a: Option[ModuleId['k]], b: Option[ModuleId['k]]) -> bool {
+    match a {
+        None => b.is_none(),
+        Some(x) => match b {
+            Some(y) => x.package == y.package && x.path.eq(&cx, y.path),
+            None => false,
+        },
+    }
+}
+
+// The operand `arg` of an inlined body, in the caller: its value or place renamed.
+forall 'k.
+fn operand(@cx: Domain!['k], values: ArenaMap[Str['k], Str['k], 'k], places: ArenaMap[Str['k], Str['k], 'k], arg: Str['k]) -> Str['k] {
+    if arg.starts_with(&cx, Str::from_static(&cx, "%")) {
+        return values.get_or(&cx, arg, arg);
+    }
+    if arg.starts_with(&cx, Str::from_static(&cx, "&")) {
+        let root = root_of(&cx, arg);
+        return match places.get(&cx, root) {
+            Some(to) => Buffer!::new().write(&cx, to).write(&cx, arg.skip(root.len())).save(@cx),
+            None => arg,
+        };
+    }
+    arg
+}
+
+forall 'k.
+fn suffixed(@cx: Domain!['k], name: Str['k], round: usize, count: usize) -> Str['k] {
+    Buffer!::new().write(&cx, name).put("#i").put(round).put("_").put(count).save(@cx)
+}
+
+forall 'k.
+fn brand_params(@cx: Domain!['k], into: ArenaSet[Str['k], 'k], params: ArenaVec[Param['k], 'k]) {
+    var p = 0usize;
+    while p < params.len(&cx) {
+        match params.at(&cx, p).kind {
+            Brand => {
+                let unit = into.insert(@cx, params.at(&cx, p).name);
+            },
+            _ => (),
+        };
+        p = p + 1usize;
+    }
+}
+
+// Whether each of `locals`, its type substituted by `sub`, mentions only brands of `generic`.
+forall 'k.
+fn locals_generic(@cx: Domain!['k], locals: ArenaVec[Binding['k], 'k], sub: ArenaMap[Str['k], Type['k], 'k],
+    generic: ArenaSet[Str['k], 'k], counter: Fresh['k]) -> bool {
+    var l = 0usize;
+    while l < locals.len(&cx) {
+        if !free_brands(@cx, subst(@cx, locals.at(&cx, l).ty, sub, counter)).is_subset(&cx, generic) {
+            return false;
+        }
+        l = l + 1usize;
+    }
+    true
+}
+
+forall 'k.
+struct Inliner {
+    program: Program['k],
+    typed: ArenaMap[FunKey['k], ArenaMap[(Str['k], Str['k]), Type['k], 'k], 'k],
+    forwarders: ArenaSet[Str['k], 'k],
+    // the functions used once that may be inlined, if they are closures of their caller
+    once: ArenaSet[Str['k], 'k],
+    counter: Fresh['k],
+    // which round of `inline_calls` this is: each round's names differ from an earlier round's
+    round: usize,
+}
+
+forall 'k.
+impl Inliner['k] {
+    // The function a call of `caller` inlines, and its type arguments; none for a call that stays.
+    // `made` gives the `fn` each value of the block was made by, through its copies.
+    fn callee(self, @cx: Domain!['k], caller: Fun['k], instr: Instr['k], made: ArenaMap[Str['k], Instr['k], 'k]) -> Option[(Fun['k], ArenaVec[Type['k], 'k])] {
+        if !instr.op.is(&cx, "call") || !all_raw_free(&cx, instr.args) {
+            return Option::None;
+        }
+        let target = instr.args.at(&cx, 0usize);
+        let by_value = target.starts_with(&cx, Str::from_static(&cx, "%"));
+        let (name, tys) = if by_value {
+            match made.get(&cx, target) {
+                Some(fn_instr) => (fn_instr.args.at(&cx, 0usize), fn_instr.tys),
+                None => return Option::None,
+            }
+        } else {
+            (target, instr.tys)
+        };
+        if name.eq(&cx, caller.name) {
+            return Option::None;
+        }
+        let fun = match self.program.funs.get(&cx, name) {
+            Some(fun) => fun,
+            None => return Option::None,
+        };
+        if !by_value && self.forwarders.contains(&cx, name) {
+            return Option::Some.((fun, tys));
+        }
+        if by_value && self.once.contains(&cx, name) && closure_of(&cx, name, caller.name) && same_module(&cx, fun.home, caller.home) {
+            return Option::Some.((fun, tys));
+        }
+        Option::None
+    }
+
+    // `caller` with each call it inlines replaced by the callee's body, recording the types of the new
+    // values under `key`; none when it inlines none.
+    fn fun(self, @cx: Domain!['k], caller: Fun['k], outer: ArenaVec[Param['k], 'k], key: FunKey['k]) -> Option[Fun['k]] {
+        let types = self.typed.get_or(&cx, key, ArenaMap::new(@cx));
+        // A local's type mentions only the function's own brands (`formation`).
+        let generic: ArenaSet[Str['k], 'k] = ArenaSet::new(@cx);
+        let unit = generic.insert(@cx, Str::from_static(&cx, "static"));
+        let unit = brand_params(@cx, generic, outer);
+        let unit = brand_params(@cx, generic, caller.params);
+        let locals: ArenaVec[Binding['k], 'k] = ArenaVec::new(@cx);
+        locals.append(@cx, caller.locals);
+        let added: ArenaVec[Str['k], 'k] = ArenaVec::new(@cx);
+        let blocks: ArenaVec[Block['k], 'k] = ArenaVec::new(@cx);
+        var count = 0usize;
+        var b = 0usize;
+        while b < caller.blocks.len(&cx) {
+            let block = caller.blocks.at(&cx, b);
+            let instrs: ArenaVec[Instr['k], 'k] = ArenaVec::new(@cx);
+            let made: ArenaMap[Str['k], Instr['k], 'k] = ArenaMap::new(@cx);
+            var i = 0usize;
+            while i < block.instrs.len(&cx) {
+                let instr = block.instrs.at(&cx, i);
+                i = i + 1usize;
+                if instr.op.is(&cx, "fn") {
+                    let unit = made.insert(@cx, instr.lhs.at(&cx, 0usize), instr);
+                } else if instr.op.is(&cx, "copy") {
+                    match made.get(&cx, instr.args.at(&cx, 0usize)) {
+                        Some(fn_instr) => {
+                            let unit = made.insert(@cx, instr.lhs.at(&cx, 0usize), fn_instr);
+                        },
+                        None => (),
+                    };
+                }
+                let (fun, tys) = match self.callee(@cx, caller, instr, made) {
+                    Some(found) => found,
+                    None => {
+                        instrs.push(@cx, instr);
+                        continue;
+                    },
+                };
+                let sub: ArenaMap[Str['k], Type['k], 'k] = ArenaMap::new(@cx);
+                var p = 0usize;
+                while p < fun.params.len(&cx) && p < tys.len(&cx) {
+                    let unit = sub.insert(@cx, fun.params.at(&cx, p).name, tys.at(&cx, p));
+                    p = p + 1usize;
+                }
+                if !locals_generic(@cx, fun.locals, sub, generic, self.counter) {
+                    instrs.push(@cx, instr);
+                    continue;
+                }
+                // The calls one function inlines share a count, which names their values and locals apart.
+                count = count + 1usize;
+                self.body(@cx, fun, instr, sub, count, block.label, types, instrs);
+                var l = 0usize;
+                while l < fun.locals.len(&cx) {
+                    let local = fun.locals.at(&cx, l);
+                    let name = suffixed(@cx, local.name, self.round, count);
+                    locals.push(@cx, Binding.{ name, ty: subst(@cx, local.ty, sub, self.counter) });
+                    added.push(@cx, name);
+                    l = l + 1usize;
+                }
+            }
+            let { instrs: _instrs, ..rest } = block;
+            blocks.push(@cx, Block.{ instrs, ..rest });
+            b = b + 1usize;
+        }
+        if count == 0usize {
+            return Option::None;
+        }
+        let unit = self.typed.insert(@cx, key, types);
+        let out: ArenaVec[Block['k], 'k] = ArenaVec::new(@cx);
+        out.push(@cx, blocks.at(&cx, 0usize));
+        var c = 1usize;
+        while c < blocks.len(&cx) {
+            let { empty, ..rest } = blocks.at(&cx, c);
+            let more: ArenaVec[Str['k], 'k] = ArenaVec::new(@cx);
+            more.append(@cx, empty);
+            more.append(@cx, added);
+            out.push(@cx, Block.{ empty: more, ..rest });
+            c = c + 1usize;
+        }
+        let { blocks: _blocks, locals: _locals, ..rest } = caller;
+        Option::Some.(Fun.{ blocks: out, locals, ..rest })
+    }
+
+    // Pushes onto `out` the instructions of `fun`'s block, made at `call` in the caller's block `label`;
+    // the types of the values they make go in `types`.
+    fn body(self, @cx: Domain!['k], fun: Fun['k], call: Instr['k], sub: ArenaMap[Str['k], Type['k], 'k], count: usize,
+        label: Str['k], types: ArenaMap[(Str['k], Str['k]), Type['k], 'k], out: ArenaVec[Instr['k], 'k]) {
+        let entry = fun.blocks.at(&cx, 0usize);
+        let values: ArenaMap[Str['k], Str['k], 'k] = ArenaMap::new(@cx);
+        let places: ArenaMap[Str['k], Str['k], 'k] = ArenaMap::new(@cx);
+        var l = 0usize;
+        while l < fun.locals.len(&cx) {
+            let name = fun.locals.at(&cx, l).name;
+            let unit = places.insert(@cx, name, suffixed(@cx, name, self.round, count));
+            l = l + 1usize;
+        }
+        var a = 0usize;
+        while a < entry.params.len(&cx) {
+            let name = entry.params.at(&cx, a).name;
+            let arg = call.args.at(&cx, a + 1usize);
+            if name.starts_with(&cx, Str::from_static(&cx, "&")) {
+                let unit = places.insert(@cx, name, arg);
+            } else {
+                let unit = values.insert(@cx, name, arg);
+            }
+            a = a + 1usize;
+        }
+        let result = match entry.term {
+            Ret(value, _pos) => value,
+            _ => Str::from_static(&cx, ""),
+        };
+        let key = FunKey::Function.(fun.name);
+        let fun_types = self.typed.get_or(&cx, key, ArenaMap::new(@cx));
+        var k = 0usize;
+        while k < entry.instrs.len(&cx) {
+            let instr = entry.instrs.at(&cx, k);
+            k = k + 1usize;
+            // The operands first: an instruction reads what was made before it.
+            let named = if instr.op.is(&cx, "trait_call") {
+                2usize
+            } else if (instr.op.is(&cx, "call") || instr.op.is(&cx, "fn"))
+                && !instr.args.at(&cx, 0usize).starts_with(&cx, Str::from_static(&cx, "%")) {
+                1usize
+            } else {
+                0usize
+            };
+            let args: ArenaVec[Str['k], 'k] = ArenaVec::new(@cx);
+            var g = 0usize;
+            while g < instr.args.len(&cx) {
+                let arg = instr.args.at(&cx, g);
+                args.push(@cx, if g < named { arg } else { operand(@cx, values, places, arg) });
+                g = g + 1usize;
+            }
+            let lhs: ArenaVec[Str['k], 'k] = ArenaVec::new(@cx);
+            var n = 0usize;
+            while n < instr.lhs.len(&cx) {
+                let name = instr.lhs.at(&cx, n);
+                n = n + 1usize;
+                let to = if name.eq(&cx, result) {
+                    call.lhs.at(&cx, 0usize)
+                } else {
+                    let to = suffixed(@cx, name, self.round, count);
+                    match fun_types.get(&cx, (entry.label, name)) {
+                        Some(ty) => {
+                            let unit = types.insert(@cx, (label, to), subst(@cx, ty, sub, self.counter));
+                        },
+                        None => (),
+                    };
+                    to
+                };
+                let unit = values.insert(@cx, name, to);
+                lhs.push(@cx, to);
+            }
+            let ty = match instr.ty {
+                Some(t) => Option::Some.(subst(@cx, t, sub, self.counter)),
+                None => Option::None,
+            };
+            let tys: ArenaVec[Type['k], 'k] = ArenaVec::new(@cx);
+            var t = 0usize;
+            while t < instr.tys.len(&cx) {
+                tys.push(@cx, subst(@cx, instr.tys.at(&cx, t), sub, self.counter));
+                t = t + 1usize;
+            }
+            let { lhs: _lhs, args: _args, ty: _ty, tys: _tys, ..rest } = instr;
+            out.push(@cx, Instr.{ lhs, args, ty, tys, ..rest });
+        }
+    }
+}
+
+// `program` with each call it inlines replaced by the callee's body. Each function keeps its name,
+// and each instance its place among its trait's; the types of the values the bodies bring are added to
+// `typed`, under the caller's `FunKey`.
+forall 'k.
+fn inline_calls(@cx: Domain!['k], program: Program['k], typed: ArenaMap[FunKey['k], ArenaMap[(Str['k], Str['k]), Type['k], 'k], 'k],
+    counter: Fresh['k]) -> Program['k] {
+    var program = program;
+    var round = 0usize;
+    while round < ROUNDS {
+        round = round + 1usize;
+        let uses: ArenaMap[Str['k], usize, 'k] = ArenaMap::new(@cx);
+        program.funs.each(@cx, |@cx, _name: Str['k], fun: Fun['k]| count_uses(@cx, uses, fun));
+        program.instances.each(@cx, |@cx, _trait_name: Str['k], found: ArenaVec[Instance['k], 'k]| {
+            var n = 0usize;
+            while n < found.len(&cx) {
+                let methods = found.at(&cx, n).methods;
+                var m = 0usize;
+                while m < methods.len(&cx) {
+                    count_uses(@cx, uses, methods.at(&cx, m));
+                    m = m + 1usize;
+                }
+                n = n + 1usize;
+            }
+        });
+        let forwarders: ArenaSet[Str['k], 'k] = ArenaSet::new(@cx);
+        let once: ArenaSet[Str['k], 'k] = ArenaSet::new(@cx);
+        program.funs.each(@cx, |@cx, name: Str['k], fun: Fun['k]| {
+            if forwarder(&cx, fun, program) {
+                let unit = forwarders.insert(@cx, name);
+            }
+            if uses.get_or(&cx, name, 0usize) == 1usize && one_block(&cx, fun).is_some() {
+                let unit = once.insert(@cx, name);
+            }
+        });
+        if forwarders.is_empty(&cx) && once.is_empty(&cx) {
+            return program;
+        }
+        let inliner = Inliner.{ program, typed, forwarders, once, counter, round };
+        // the functions, and the traits whose methods, changed
+        let changed: ArenaSet[Str['k], 'k] = ArenaSet::new(@cx);
+        let funs: ArenaMap[Str['k], Fun['k], 'k] = ArenaMap::new(@cx);
+        program.funs.each(@cx, |@cx, name: Str['k], fun: Fun['k]| {
+            let unit = funs.insert(@cx, name, match inliner.fun(@cx, fun, ArenaVec::new(@cx), FunKey::Function.(name)) {
+                Some(new) => {
+                    let unit = changed.insert(@cx, name);
+                    new
+                },
+                None => fun,
+            });
+        });
+        let instances: ArenaMap[Str['k], ArenaVec[Instance['k], 'k], 'k] = ArenaMap::new(@cx);
+        program.instances.each(@cx, |@cx, trait_name: Str['k], found: ArenaVec[Instance['k], 'k]| {
+            let out: ArenaVec[Instance['k], 'k] = ArenaVec::new(@cx);
+            var n = 0usize;
+            while n < found.len(&cx) {
+                let inst = found.at(&cx, n);
+                let methods: ArenaVec[Fun['k], 'k] = ArenaVec::new(@cx);
+                var m = 0usize;
+                while m < inst.methods.len(&cx) {
+                    let method = inst.methods.at(&cx, m);
+                    methods.push(@cx, match inliner.fun(@cx, method, inst.params, FunKey::Method.(trait_name, n, method.name)) {
+                        Some(new) => {
+                            let unit = changed.insert(@cx, trait_name);
+                            new
+                        },
+                        None => method,
+                    });
+                    m = m + 1usize;
+                }
+                let { methods: _methods, ..rest } = inst;
+                out.push(@cx, Instance.{ methods, ..rest });
+                n = n + 1usize;
+            }
+            let unit = instances.insert(@cx, trait_name, out);
+        });
+        let { funs: _funs, instances: _instances, ..rest } = program;
+        program = Program.{ funs, instances, ..rest };
+        if changed.is_empty(&cx) {
+            return program;
+        }
+    }
+    program
+}

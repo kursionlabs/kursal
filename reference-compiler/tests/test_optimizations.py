@@ -39,13 +39,13 @@ def run(c: str, compiler: list[str] | None = None) -> int:
 
 def head(c: str, name: str) -> str:
     """The parameters in the prototype of the function named `name`."""
-    found = re.search(rf"^static [^\n]*\d{re.escape(name)}17h[0-9a-f]+E\(([^\n]*)\);$", c, re.M)
+    found = re.search(rf"^(?:KUR_NOINLINE )?static [^\n]*\d{re.escape(name)}17h[0-9a-f]+E\(([^\n]*)\);$", c, re.M)
     assert found is not None, name
     return found.group(1)
 
 
 def body(c: str, name: str) -> str:
-    found = re.search(rf"^static [^\n]*\d{re.escape(name)}17h[0-9a-f]+E\([^\n]*\) {{\n(.*?)\n}}\n", c, re.M | re.S)
+    found = re.search(rf"^(?:KUR_NOINLINE )?static [^\n]*\d{re.escape(name)}17h[0-9a-f]+E\([^\n]*\) {{\n(.*?)\n}}\n", c, re.M | re.S)
     assert found is not None, name
     return found.group(1)
 
@@ -357,6 +357,7 @@ class SharingTests(unittest.TestCase):
 
 class ByPointerTests(unittest.TestCase):
     def test_aggregates_are_passed_by_pointer(self):
+        # `peek`, a forwarder, is kept a function (`inline never`) so that its own C can be read.
         c = c_of("""
 (type Big (struct (a u64) (b u64) (c u64) (d u64) (e u64)))
 (fun sum u64 (Big) (entry ((%p Big)) (= (%a %b %c %d %e) (destruct %p Big)) (= %x (add %a %b)) (= %y (add %c %d))
@@ -365,7 +366,7 @@ class ByPointerTests(unittest.TestCase):
   (jnz %done (fin %p) (more %p %n)))
   (fin ((%q Big)) (= %r (call sum %q)) (ret %r))
   (more ((%q Big) (%n u64)) (= %one (const u64 1)) (= %m (sub %n %one)) (= %r (call count %q %m)) (ret %r)))
-(fun peek u64 ((&mut Big)) (entry ((&b Big)) (= %v (load &b)) (= %r (call sum %v)) (ret %r)))
+(fun (inline never) peek u64 ((&mut Big)) (entry ((&b Big)) (= %v (load &b)) (= %r (call sum %v)) (ret %r)))
 (fun main i32 () (locals (&x Big))
   (entry () (= %one (const u64 1)) (= %two (const u64 2)) (= %three (const u64 3)) (= %four (const u64 4))
     (= %five (const u64 5)) (= %big (construct Big %one %two %three %four %five)) (= %b1 (copy %big)) (= %b2 (copy %big)) (= %b3 (copy %big))
@@ -485,7 +486,7 @@ class OutResultTests(unittest.TestCase):
 (fun make (tuple Big u64) (u64) (entry ((%n u64)) (= %one (const u64 1)) (= %n0 (copy %n)) (= %m (add %n0 %one))
   (= %n1 (copy %n)) (= %n2 (copy %n)) (= %n3 (copy %n)) (= %n4 (copy %n)) (= %big (construct Big %n1 %n2 %n3 %n4 %m))
   (= %r (construct (tuple Big u64) %big %n)) (ret %r)))
-(fun pass (tuple Big u64) (u64) (entry ((%n u64)) (= %r (call make %n)) (ret %r)))
+(fun (inline never) pass (tuple Big u64) (u64) (entry ((%n u64)) (= %r (call make %n)) (ret %r)))
 (fun twice u64 (u64) (entry ((%n u64)) (= %f (fn make)) (= %t (call %f %n)) (= (%b %k) (destruct %t (tuple Big u64)))
   (= %s (call sum %b)) (= %r (add %s %k)) (ret %r)))
 (fun main i32 () (locals (&x Big))
