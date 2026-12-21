@@ -19,7 +19,8 @@ The first release.
 - `unsafe` blocks and `extern` C functions, with a module's contract stated once for its safe
   callers.
 - Packages with a `kur.toml` manifest; dependencies by path, by name through `$KURSAL_PATH` and
-  package roots, and in cycles.
+  package roots, and in cycles. A package may supply the build's C runtime (`[package.runtime]`)
+  and its heap (`[package.heap]`), so a kernel or a freestanding program brings its own.
 - An entry is any function whose arguments and result have `core::process::FromArgs` and
   `ExitStatus` instances: `fn main()`, `fn main() -> i32`, `fn main() -> Result[(), Error!]`, ...
 

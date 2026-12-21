@@ -9,7 +9,7 @@ from kursal.lower import lower
 from kursal.resolve import LIB, resolve
 from kursal.sigs import SigError, signatures
 from tests import test_closure_boundary
-from tests.test_lower import compile_and_run, write
+from tests.test_lower import compile_and_run, heap_of, write
 
 
 def run_with_std(source: str) -> int | str:
@@ -23,7 +23,7 @@ def run_with_std(source: str) -> int | str:
         sigs = signatures(resolver)
         program = lower(resolver, sigs)
         c_file = directory / "main.c"
-        c_file.write_text(emit_c(program, check_program(program), program.entry))
+        c_file.write_text(emit_c(program, check_program(program), program.entry, heap_of(resolver.packages)))
         return compile_and_run(c_file, directory / "main")
 
 

@@ -129,6 +129,16 @@ class GraphTests(unittest.TestCase):
              "manifest runtime trap must be a C identifier"),
             ('[package]\nname="p"\nsource_root="."\n[package.runtime]\nexit="9exit"\n',
              "manifest runtime exit must be a C identifier"),
+            # A heap names a C function for each of its three roles, and nothing else.
+            ('[package]\nname="p"\nsource_root="."\nheap="libc"\n', "package.heap: expected a table"),
+            ('[package]\nname="p"\nsource_root="."\n[package.heap]\nallocate="a"\nreallocate="r"\nfree="f"\nsize="s"\n',
+             "unknown manifest key size"),
+            ('[package]\nname="p"\nsource_root="."\n[package.heap]\nallocate="a"\nfree="f"\n',
+             "manifest reallocate must be a string"),
+            ('[package]\nname="p"\nsource_root="."\n[package.heap]\nallocate="a"\nreallocate=3\nfree="f"\n',
+             "manifest reallocate must be a string"),
+            ('[package]\nname="p"\nsource_root="."\n[package.heap]\nallocate="my alloc"\nreallocate="r"\nfree="f"\n',
+             "manifest heap allocate must be a C identifier"),
         )
         for source, message in manifests:
             with self.subTest(source=source):
@@ -164,6 +174,24 @@ class GraphTests(unittest.TestCase):
         root = tree({"app/kur.toml": '[package]\nname="app"\nsource_root="."\n[package.runtime]\nstart="app_start"\n'
                                       '[dependencies.std]\n', "app/lib.kur": ""})
         with self.assertRaisesRegex(ResolveError, r"^packages app and libc both supply a runtime \(\[package.runtime\]\)$"):
+            resolve(root / "app")
+
+    def test_one_package_of_a_build_supplies_its_heap(self):
+        # The toolchain's `libc` supplies the heap of a program on `std`, C's own; one on `core` alone has
+        # none; and a build whose packages supply two is rejected, whichever would be used.
+        heap = '[package.heap]\nallocate="app_allocate"\nreallocate="app_reallocate"\nfree="app_free"\n'
+        root = tree({"app/kur.toml": '[package]\nname="app"\nsource_root="."\n[dependencies.std]\n', "app/lib.kur": "",
+                     "bare/kur.toml": '[package]\nname="bare"\nsource_root="."\n[dependencies.core]\n', "bare/lib.kur": "",
+                     "own/kur.toml": '[package]\nname="own"\nsource_root="."\n' + heap + '[dependencies.alloc]\n',
+                     "own/lib.kur": ""})
+        functions = runtime_of(resolve(root / "app").packages)
+        self.assertEqual((functions["allocate"], functions["reallocate"], functions["free"]), ("malloc", "realloc", "free"))
+        self.assertEqual(runtime_of(resolve(root / "bare").packages), {})
+        self.assertEqual(runtime_of(resolve(root / "own").packages),
+                         {"allocate": "app_allocate", "reallocate": "app_reallocate", "free": "app_free"})
+        root = tree({"app/kur.toml": '[package]\nname="app"\nsource_root="."\n' + heap + '[dependencies.std]\n',
+                     "app/lib.kur": ""})
+        with self.assertRaisesRegex(ResolveError, r"^packages app and libc both supply a heap \(\[package.heap\]\)$"):
             resolve(root / "app")
 
     def test_a_package_is_a_library_or_an_executable(self):

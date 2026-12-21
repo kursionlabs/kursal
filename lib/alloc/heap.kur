@@ -1,7 +1,14 @@
 //! Raw heap allocation and checked size arithmetic.
-// alloc::heap -- the one place `malloc`/`realloc`/`free` are declared. Every
+// alloc::heap -- the one place the heap's functions are declared. Every
 // other module that needs raw heap memory goes through
 // `HeapAllocator::alloc`/`grow`, and frees with `Dispose` of an `Uninit!`.
+//
+// The heap is the build's: the package whose manifest has a `[package.heap]`
+// names three C functions, called as C's `malloc`, `realloc` and `free` are,
+// and the C this module's calls become calls them (docs/packages.md). The
+// toolchain's `libc` names `malloc`, `realloc` and `free`, so a program on
+// `std` allocates with them; a freestanding program that allocates names its
+// own, and at most one package of a build supplies a heap.
 //
 // `Uninit!` is restricted: only this module can construct or destructure
 // one, so no other module can rebuild two owners from one extracted pointer.
@@ -21,14 +28,16 @@ use package as alloc;
 use core::option::Result;
 use core::ptr::{NonNull, is_null};
 
-/// C's `malloc`: a block of `size` bytes, or null. Used by `Storage`; not
+/// The heap's `allocate`, as C's `malloc`: a block of `size` bytes, never 0,
+/// aligned for any type, or null. Used by `Storage`; not meant for direct use.
+extern "C" fn kur_heap_allocate(size: usize) -> *u8;
+/// The heap's `reallocate`, as C's `realloc`: the block at `p` resized to
+/// `size` bytes, never 0, or null with `p` untouched. Used by `Storage`; not
 /// meant for direct use.
-extern "C" fn malloc(size: usize) -> *u8;
-/// C's `realloc`: the block at `p` resized to `size` bytes, or null with
-/// `p` untouched. Used by `Storage`; not meant for direct use.
-extern "C" fn realloc(p: *u8, size: usize) -> *u8;
-/// C's `free`. Used by `Uninit!`'s `Dispose` instance; not meant for direct use.
-extern "C" fn free(p: *u8);
+extern "C" fn kur_heap_reallocate(p: *u8, size: usize) -> *u8;
+/// The heap's `free`, as C's `free`. Used by `Uninit!`'s `Dispose` instance;
+/// not meant for direct use.
+extern "C" fn kur_heap_free(p: *u8);
 /// C's `abort`: stops the process at once. Allocation failure, and a size
 /// computation that overflows `usize`, are hard stops in the aborting API
 /// (`alloc`, `grow`, `checked_add`, `checked_mul`); the rest of the library
@@ -39,7 +48,7 @@ extern "C" fn abort() -> !;
 ///
 /// Checked by subtraction before adding: `usize::MAX - b` cannot wrap, so
 /// `a > usize::MAX - b` detects overflow before a wrapped (too small) size
-/// could reach `malloc`. `alloc::arena::has_room` uses the same idiom.
+/// could reach the heap. `alloc::arena::has_room` uses the same idiom.
 fn checked_add(a: usize, b: usize) -> usize {
     let room = usize::MAX - b;
     // The `: ()` annotation gives the `if` a concrete type for the diverging
@@ -93,7 +102,7 @@ struct HeapAllocator {}
 /// extent. Linear, and restricted to this module.
 ///
 /// `extent` is the size in bytes most recently REQUESTED for the block -- not
-/// what the allocator actually reserved (`malloc` may round up), and not an
+/// what the heap actually reserved (it may round up), and not an
 /// alignment. `alloc`/`try_alloc`/`grow`/`try_grow` record it truthfully;
 /// `adopt_raw` cannot and records `0usize` (see there).
 ///
@@ -110,7 +119,7 @@ struct Uninit! {
 instance Dispose[Uninit! -> ()] {
     fn dispose(u: Uninit!) -> () {
         let raw = u.into_raw();
-        unsafe free(raw)
+        unsafe kur_heap_free(raw)
     }
 }
 
@@ -148,12 +157,12 @@ impl Storage {
     /// A new uninitialized block of `size` bytes, or the allocation failure.
     ///
     /// The fallible `alloc`. Takes no alignment: the block is whatever
-    /// `malloc` returns. A block of no bytes (for an empty buffer) is one
-    /// byte to `malloc`, so it is never null, as
+    /// heap's `allocate` returns, aligned for any type. A block of no bytes
+    /// (for an empty buffer) is one byte to the heap, so it is never null, as
     /// `malloc(0)` may be: a block's address goes into a `Ref`, which is
     /// never null.
     fn try_alloc(size: usize) -> Result[Uninit!, AllocError] {
-        let raw = unsafe malloc(at_least_one(size));
+        let raw = unsafe kur_heap_allocate(at_least_one(size));
         if is_null(raw) {
             Result::Err.(AllocError::OutOfMemory)
         } else {
@@ -171,7 +180,7 @@ impl Storage {
     /// block for none (`realloc(p, 0)`).
     fn try_grow(u: Uninit!, new_size: usize) -> Result[Uninit!, (AllocError, Uninit!)] {
         let (raw, old_size) = u.into_parts();
-        let raw2 = unsafe realloc(raw, at_least_one(new_size));
+        let raw2 = unsafe kur_heap_reallocate(raw, at_least_one(new_size));
         if is_null(raw2) {
             // `new_unchecked`'s obligation: `raw` is `u`'s base, never null,
             // and `raw2` was just tested.
@@ -215,7 +224,7 @@ impl HeapAllocator {
     /// Turns an address back into an owner.
     ///
     /// Caller: `p` is the base address of a single live allocation
-    /// obtained from `malloc`/`realloc` (directly or through this module's
+    /// obtained from the heap (through this module's
     /// `alloc`/`grow`), for which no other `Uninit!` exists -- i.e. an address
     /// the caller itself obtained from `Uninit!::into_raw` (or carried along a
     /// single-owner path), never a copy, a sub-range, or an address from

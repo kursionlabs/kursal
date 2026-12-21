@@ -13,7 +13,7 @@ from kursal.check import check_program
 from kursal.cc import cc_command
 from kursal.cgen import emit_c
 from kursal.lower import lower
-from kursal.resolve import LIB, resolve
+from kursal.resolve import HEAP_FUNCTIONS, LIB, Package, resolve, runtime_of
 from kursal.sigs import signatures
 from kursal.sexpr import KursError
 
@@ -555,6 +555,12 @@ def write(directory, files, core=False):
         (directory / name).write_text(text)
 
 
+def heap_of(packages: list[Package]) -> dict[str, str]:
+    """The functions of the build's heap alone (C's own, for a program on `std`): `compile_and_run` links
+    the generated C with none of `libc`'s, so with no runtime hooks."""
+    return {role: name for role, name in runtime_of(packages).items() if role in HEAP_FUNCTIONS}
+
+
 def compile_and_run(c_file, out):
     built = subprocess.run(cc_command([str(c_file)], str(out)), capture_output=True, text=True)
     if built.returncode:
@@ -716,7 +722,7 @@ fn main() -> i32 {
             sigs = signatures(resolver)
             program = lower(resolver, sigs)
             c_file = directory / "main.c"
-            c_file.write_text(emit_c(program, check_program(program), program.entry))
+            c_file.write_text(emit_c(program, check_program(program), program.entry, heap_of(resolver.packages)))
             self.assertEqual(compile_and_run(c_file, directory / "main"), 0)
 
     @unittest.skipUnless((LIB / "std" / "kur.toml").exists(), "needs the standard library")

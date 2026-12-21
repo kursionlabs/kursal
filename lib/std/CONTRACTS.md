@@ -303,7 +303,10 @@ The library's own externs satisfy it. They are declared in `alloc` (the
 allocator's) and in `libc` (the C runtime's), each once; `std` declares
 none and calls `libc`'s:
 
-- `alloc::heap`: `malloc`, `realloc`, `free`, and `abort` (declared
+- `alloc::heap`: `kur_heap_allocate`, `kur_heap_reallocate` and
+  `kur_heap_free`, the build's heap (the three functions a package's
+  `[package.heap]` names, which must keep `malloc`'s, `realloc`'s and
+  `free`'s contracts; `libc` names those three), and `abort` (declared
   `-> !`, the permitted terminating case), which the rest of `alloc`
   imports from it (all below `libc`, so that a freestanding program needs
   only these);
@@ -423,7 +426,7 @@ double free.
 |---|---|
 | `alloc::collections::hashmap::rebuild` | `old` is the map's table of `old_cap` slots, released from its record, and `new_cap` a power of two with room for its entries and an empty slot left; every entry moves to the new table and `old` is freed, so every pointer into it dies |
 | `alloc::arena::free_chain_after_root_release` | `c` heads a chunk chain this arena built, **and** `Arena!::dispose` has already retired the root chunk's data buffer through `Allocation!::release`. Every header and every non-root data buffer is freed, so every arena pointer dies. Calling it without the prior `release` leaks the root buffer; calling it on a chain whose root was freed some other way double-frees it |
-| `alloc::heap::HeapAllocator::adopt_raw` | `p` is a live `malloc`/`realloc` result with no other owner; it becomes a linear, freeable `Uninit!`. Records extent 0, since the size did not travel with the address |
+| `alloc::heap::HeapAllocator::adopt_raw` | `p` is a live block of the heap's with no other owner; it becomes a linear, freeable `Uninit!`. Records extent 0, since the size did not travel with the address |
 | `alloc::heap::HeapAllocator::adopt_raw_sized` | `adopt_raw`'s obligation, **plus** `extent` is the size most recently requested for that block. With `adopt_raw`, the only way into an `Uninit!` from a bare pointer |
 | `std::thread::trampoline` | `raw` is the `SpawnPayload[Env, Ret]` box `std::thread::spawn` built for the same `Env` and `Ret`, owned by nothing else: it is read, freed, and its closure called once. Reached only through the pointer `spawn` hands `libc::thread::spawn` |
 | `libc::thread::spawn` | `entry(arg)` is a call whose obligations hold on the new thread (`entry` is typed `unsafe fn(*u8) -> *u8` for that reason; section 2.5); `arg`'s pointee stays valid while the new thread may use it, and accesses to it from the two threads are safe to interleave. On failure (the errno) no thread ran and `entry` was not called |
@@ -653,7 +656,7 @@ about a pointer in the signature:
 
 | Function | Caller must guarantee |
 |---|---|
-| `alloc::owned::Allocation!::adopt` | the block `u` owns holds an initialized `T`, aligned for `T`, in at least `sizeof[T]()` bytes: the `Ref` it returns reads and writes it as one, under the fresh `Exclusive!` beside it. A `malloc` result is aligned for every type, so in practice the obligation is the size and the contents. `adopt_value` is the checked form: it aborts on a block smaller than `sizeof[T]()` and writes the `T` itself. The library's own callers (`Vec!`, `HashMap!`, `Buffer!::open`, `Owned!::open`) state at each call why the block qualifies, or why a `Ref` over uninitialized slots never leaves the module and is never read as a `T` |
+| `alloc::owned::Allocation!::adopt` | the block `u` owns holds an initialized `T`, aligned for `T`, in at least `sizeof[T]()` bytes: the `Ref` it returns reads and writes it as one, under the fresh `Exclusive!` beside it. A heap block is aligned for every type, so in practice the obligation is the size and the contents. `adopt_value` is the checked form: it aborts on a block smaller than `sizeof[T]()` and writes the `T` itself. The library's own callers (`Vec!`, `HashMap!`, `Buffer!::open`, `Owned!::open`) state at each call why the block qualifies, or why a `Ref` over uninitialized slots never leaves the module and is never read as a `T` |
 | `alloc::owned::Allocation!::release_storage` | every `T` the block holds is accounted for: moved out, never written, or still tracked by the caller, which keeps the returned storage and its contents. The block is given up without reading it, so a linear `T` left in it unaccounted would be dropped. `release` is the safe form, for a `Copy` `T`; the library's one caller is `Vec!` (`push`/`pop` re-adopt the same storage at once and keep tracking the elements below `len`; `dispose_with` moves every element out first) |
 | `std::io::File!::adopt` | the descriptor is live and open, with no other owner |
 | `std::io::read_into`, `read_to_end_from` | `fd` is a descriptor the caller may read: stdin, or one a `File!` it holds owns. Reading advances the descriptor's offset, which is that owner's state. The one safe reader, `Input!`, reads standard input, which it holds, or the descriptor of the `File!` it owns (`File!::input`); `std::process` reads a child's pipe through the `File!` that owns its end, one read at a time, so that `poll` tells when the next can be made |
@@ -675,8 +678,8 @@ signature". It does not mean "verified correct".**
 
 **`abort` where a request is not representable.**
 
-- `alloc::heap::HeapAllocator::alloc`/`grow` abort when `malloc`/`realloc`
-  returns null, and so does everything built on them: the constructors
+- `alloc::heap::HeapAllocator::alloc`/`grow` abort when the heap's
+  `allocate`/`reallocate` returns null, and so does everything built on them: the constructors
   (`Buffer!::new`, `Vec!::new`, `HashMap!::new`, `Owned!::new`, the
   arenas, ...) and every operation that grows a container (`push`,
   `insert`, `Buffer!::reserve`, ...). These have no error channel: a
@@ -733,8 +736,8 @@ type's shape, or by a premise of its own. The size arithmetic is still
 defined at 0 for what asks for no bytes, as an empty buffer:
 
 - `alloc::heap::Storage::try_alloc`/`try_grow` (and so
-  `HeapAllocator::alloc`/`grow`) ask `malloc`/`realloc` for one byte where
-  the size is 0, so a block is never null and `realloc` never frees; the
+  `HeapAllocator::alloc`/`grow`) ask the heap for one byte where
+  the size is 0, so a block is never null and `reallocate` never frees; the
   `Uninit!` records the requested 0;
 - `checked_mul(n, 0usize)` is 0 without dividing by 0;
 - `alloc::arena`'s `bump_chunk` reserves no bytes for a 0-byte request and
@@ -812,7 +815,7 @@ Types whose hidden representation protects authority or bounds:
 
 | Type | Module | Invariant |
 |---|---|---|
-| `Uninit!` | `alloc::heap` | owns a `malloc` result; forging one is an arbitrary `free` |
+| `Uninit!` | `alloc::heap` | owns a heap block; forging one is an arbitrary `free` |
 | `Owned![T]` | `alloc::owned` | sole owner of one heap `T` |
 | `Allocation![T,'r]` | `alloc::owned` | the right to free one block |
 | `Link!['f,'r]` | `core::mem` | names both a split part's fresh brand and the parent brand it was split from, so a forged part cannot be merged into an unrelated parent |

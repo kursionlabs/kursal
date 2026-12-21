@@ -3337,7 +3337,54 @@ fn main() {
             self.assertEqual(built.returncode, 0, built.stderr[:500])
             symbols = subprocess.run(["nm", "-u", str(o_file)], capture_output=True, text=True, check=True).stdout.split()
         undefined = {name for name in symbols if name != "U"}
-        self.assertLessEqual(undefined, {"malloc", "realloc", "free", "abort", "memcpy", "memmove", "memset", "memcmp"})
+        self.assertLessEqual(undefined, {"kur_heap_allocate", "kur_heap_reallocate", "kur_heap_free", "abort", "memcpy",
+                                         "memmove", "memset", "memcmp"})
+
+    def test_a_program_allocates_from_the_heap_its_package_names(self):
+        """The package whose manifest has a `[package.heap]` names the C functions `alloc::heap` allocates,
+        resizes and frees with: a freestanding program, with no `libc`, grows a vector through a heap of its
+        own, which counts its blocks and calls, and frees it there."""
+        source = '''
+            use alloc::collections::vec::OwnedVec!;
+            extern "C" fn counted_blocks() -> u64;
+            extern "C" fn counted_calls() -> u64;
+            fn main() -> i32 {
+                var v: OwnedVec![u64] = OwnedVec!::new();
+                var i = 0u64;
+                while i < 100u64 {
+                    v.@push(i);
+                    i = i + 1u64;
+                }
+                let held = unsafe counted_blocks();
+                v.dispose();
+                if held == 1u64 && unsafe counted_blocks() == 0u64 && unsafe counted_calls() > 2u64 { 0 } else { 1 }
+            }'''
+        heap = """
+            #include <stdint.h>
+            #include <stdlib.h>
+            static uint64_t blocks, calls;
+            void *counted_allocate(size_t size) { blocks++; calls++; return malloc(size); }
+            void *counted_reallocate(void *block, size_t size) { calls++; return realloc(block, size); }
+            void counted_free(void *block) { blocks--; calls++; free(block); }
+            uint64_t counted_blocks(void) { return blocks; }
+            uint64_t counted_calls(void) { return calls; }
+        """
+        with tempfile.TemporaryDirectory(prefix="kursal-std-") as base:
+            directory = Path(base)
+            package(directory, source, ("core", "alloc"))
+            manifest = (directory / "kur.toml").read_text().replace(
+                MANIFEST, MANIFEST + 'c_sources=["heap.c"]\n[package.heap]\nallocate="counted_allocate"\n'
+                                     'reallocate="counted_reallocate"\nfree="counted_free"\n')
+            (directory / "kur.toml").write_text(manifest)
+            (directory / "heap.c").write_text(heap)
+            resolver, sigs, program = lowered(directory)
+            c_file, executable = directory / "main.c", directory / "main"
+            c_file.write_text(emit_c(program, check_program(program), program.entry, runtime_of(resolver.packages)))
+            c_sources, flags = linked(resolver.packages)
+            built = subprocess.run(cc_command([str(c_file), *c_sources], str(executable), *flags), capture_output=True, text=True)
+            self.assertEqual(built.returncode, 0, built.stderr[:500])
+            ran = subprocess.run([str(executable)], capture_output=True, text=True, timeout=60)
+        self.assertEqual(ran.returncode, 0, ran.stderr[:500])
 
     def test_c_strings_read_their_bytes_safely(self):
         self.expect('''
