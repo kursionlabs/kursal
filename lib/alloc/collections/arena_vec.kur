@@ -238,41 +238,56 @@ impl ArenaVec[T, 'k] {
         self.header.address()
     }
 
-    /// Element `i`, or `None` past the end. Read under `cx`, lent shared:
-    /// the header's read takes the witness the element's read relies on.
+    /// Element `i`, or `None` past the end. The header, the segment table
+    /// and the element are read under one witness: `cx` is known to hold
+    /// the capability only while `read` runs, and may give it up between
+    /// two reads, to code that truncates the vec or frees its arena.
     forall C where Read[C -> 'k].
     fn get(self, &cx: C, i: usize) -> Option[T] {
-        let h = self.header.copy(&cx);
-        if i < h.len {
-            Option::Some.(unsafe *(unsafe place[T](h, i)))
-        } else {
-            Option::None
-        }
+        let (hp, marker) = self.header.into_parts();
+        Read[C -> 'k]::read(&cx, |&w| -> Option[T] {
+            // `hp` is the header, arena memory of the domain `w` witnesses;
+            // below `len`, the element is initialized (see the header).
+            let h = unsafe *hp;
+            if i < h.len {
+                Option::Some.(unsafe *(unsafe place[T](h, i)))
+            } else {
+                Option::None
+            }
+        })
     }
 
     /// Element `i`, which must be there: past the end, the process stops
     /// (`core::process::trap`).
     forall C where Read[C -> 'k].
     fn at(self, &cx: C, i: usize) -> T {
-        let h = self.header.copy(&cx);
-        if i >= h.len {
-            trap();
-        }
-        unsafe *(unsafe place[T](h, i))
+        let (hp, marker) = self.header.into_parts();
+        // Under one witness, as in `get`.
+        Read[C -> 'k]::read(&cx, |&w| -> T {
+            let h = unsafe *hp;
+            if i >= h.len {
+                trap();
+            }
+            unsafe *(unsafe place[T](h, i))
+        })
     }
 
     /// Where element `i` lives, or `None` past the end. Elements never move,
     /// so the place is the element's for as long as the arena lives.
     forall C where Read[C -> 'k].
     fn get_ref(self, &cx: C, i: usize) -> Option[Ref[T, 'k]] {
-        let h = self.header.copy(&cx);
-        if i < h.len {
-            let (at, marker) = self.header.into_parts();
+        let (hp, marker) = self.header.into_parts();
+        // The header and the segment table are read under one witness, as
+        // in `get`; the `Ref` reads the element under a witness of its own.
+        let place = Read[C -> 'k]::read(&cx, |&w| -> Option[*T] {
+            let h = unsafe *hp;
+            if i < h.len { Option::Some.(unsafe place[T](h, i)) } else { Option::None }
+        });
+        match place {
             // In range of the vec's segments, which are memory of this
             // arena's domain, the one the header's own brand names.
-            Option::Some.(unsafe Ref::from_raw(unsafe place[T](h, i), marker))
-        } else {
-            Option::None
+            Some(at) => Option::Some.(unsafe Ref::from_raw(at, marker)),
+            None => Option::None,
         }
     }
 
