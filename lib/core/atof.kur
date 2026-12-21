@@ -1,6 +1,9 @@
 //! The float nearest a decimal.
 // core::atof -- reading a float from text, for `core::parse`'s `Parse[f64]`
-// and `Parse[f32]`: the inverse of `core::dtoa`.
+// and `Parse[f32]`: the inverse of `core::dtoa`. The grammar is `Parse`'s;
+// the conversion is not, so a parser of another grammar (JSON, TOML, a
+// locale's) finds the digits itself and gives their place to `nearest_f64`
+// or `nearest_f32`.
 //
 // The text is what `core::fmt` writes for a float: an optional `-`, decimal
 // digits, a point and digits after it, then `e`, an optional `-` and digits;
@@ -86,8 +89,9 @@ fn single() -> Binary {
 
 /// Where a decimal's digits are in a source: the value is the digits at
 /// `[int_start, int_end)` followed by those at `[frac_start, frac_end)`, as
-/// one integer, times 10^(`exponent` minus the fraction's length).
-struct Spelling {
+/// one integer, times 10^(`exponent` minus the fraction's length). Either
+/// range may be empty; a sign is the caller's.
+exposed struct Spelling {
     int_start: usize,
     int_end: usize,
     frac_start: usize,
@@ -214,6 +218,35 @@ fn parse_float(&cx: C, @src: S, &bin: Binary) -> Result[u64, ParseError] {
 /// The bits of `bin`'s positive infinity.
 fn infinity(&bin: Binary) -> u64 {
     bin.max_biased << ((bin.mantissa - 1u32) as u64)
+}
+
+/// The `f64` nearest the positive decimal `sp` spells in `src`, ties to
+/// even: an infinity past the largest, 0 below the smallest. None when a
+/// range is reversed or holds a byte that is not a decimal digit.
+forall S, C where Scan[S, C].
+fn nearest_f64(&cx: C, &src: S, sp: Spelling) -> Option[f64] {
+    if !spelled(&cx, &src, &sp) {
+        return Option::None;
+    }
+    Option::Some.(f64::from_bits(nearest(&cx, &src, &sp, &(double()))))
+}
+
+/// The `f32` nearest the positive decimal `sp` spells in `src`, rounded
+/// once, never through a double; as `nearest_f64` otherwise.
+forall S, C where Scan[S, C].
+fn nearest_f32(&cx: C, &src: S, sp: Spelling) -> Option[f32] {
+    if !spelled(&cx, &src, &sp) {
+        return Option::None;
+    }
+    Option::Some.(f32::from_bits(nearest(&cx, &src, &sp, &(single())) as u32))
+}
+
+/// Whether both ranges of `sp` are in order and hold decimal digits alone,
+/// as `nearest` needs.
+forall S, C where Scan[S, C].
+fn spelled(&cx: C, &src: S, &sp: Spelling) -> bool {
+    sp.int_start <= sp.int_end && sp.frac_start <= sp.frac_end
+        && digits_end(&cx, &src, sp.int_start) >= sp.int_end && digits_end(&cx, &src, sp.frac_start) >= sp.frac_end
 }
 
 /// Digit `i` of the decimal `sp` spells, from its first.

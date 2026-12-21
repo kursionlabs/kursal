@@ -1598,6 +1598,48 @@ use std::fmt::Write;
             }''', deps=("core",))
         self.assertEqual(result.returncode, 7, result.stderr)
 
+    def test_core_gives_float_digits_radix_writing_and_float_conversion(self):
+        # The mechanism under `Format` and `Parse` for numbers, for layouts and grammars of other code.
+        self.expect('''
+            use std::buffer::Buffer!;
+            use std::cursor::Cursor;
+            use std::dtoa::{Decimal, shortest_f32, shortest_f64};
+            use std::atof::{Spelling, nearest_f32, nearest_f64};
+            use std::fmt::{Write, write_u64_radix};
+            use std::io::stdout;
+            use std::option::Option;
+            fn digits(d: Option[Decimal]) -> (u64, u32, i32) {
+                match d {
+                    Some(decimal) => { let { digits, count, point } = decimal; (digits, count, point) },
+                    None => (0u64, 0u32, 0i32),
+                }
+            }
+            fn main() {
+                let out = Buffer!::new();
+                let out = write_u64_radix(out, 255u64, 16u32, false).put(" ");
+                let out = write_u64_radix(out, 255u64, 16u32, true).put(" ");
+                let out = write_u64_radix(out, 5u64, 2u32, false).put(" ");
+                let out = write_u64_radix(out, 0u64, 8u32, false).put(" ");
+                let out = write_u64_radix(out, 35u64, 36u32, false).put(" ");
+                let out = write_u64_radix(out, 18446744073709551615u64, 2u32, false).put("\\n");
+                let (a, b, c) = digits(shortest_f64(0.1));
+                let (d, e, f) = digits(shortest_f64(-1.5e300));
+                let (g, h, i) = digits(shortest_f32(0.1f32));
+                let none = shortest_f64(0.0).is_none() && shortest_f64(1.0 / 0.0).is_none() && shortest_f32(0.0f32).is_none();
+                let out = out.put(a).put(" ").put(b).put(" ").put(c).put(" ").put(d).put(" ").put(e).put(" ").put(f).put(" ")
+                    .put(g).put(" ").put(h).put(" ").put(i).put(" ").put(none).put("\\n");
+                // TOML-like `1_234.5e1`: the parser finds the digits, then converts them.
+                let src = Cursor::new("1234.5e1");
+                let x = nearest_f64(&(), &src, Spelling.{ int_start: 0usize, int_end: 4usize, frac_start: 5usize, frac_end: 6usize, exponent: 1i64 });
+                let y = nearest_f32(&(), &src, Spelling.{ int_start: 0usize, int_end: 0usize, frac_start: 5usize, frac_end: 6usize, exponent: -50i64 });
+                let big = nearest_f64(&(), &src, Spelling.{ int_start: 0usize, int_end: 4usize, frac_start: 0usize, frac_end: 0usize, exponent: 400i64 });
+                let bad = nearest_f64(&(), &src, Spelling.{ int_start: 0usize, int_end: 5usize, frac_start: 0usize, frac_end: 0usize, exponent: 0i64 }).is_none()
+                    && nearest_f64(&(), &src, Spelling.{ int_start: 3usize, int_end: 1usize, frac_start: 0usize, frac_end: 0usize, exponent: 0i64 }).is_none();
+                let zero = 0.0;
+                let out = out.put(x.unwrap_or(zero)).put(" ").put(y.unwrap_or(1.0f32)).put(" ").put(big.unwrap_or(zero)).put(" ").put(bad);
+                stdout().put(out.put("\\n")).dispose().ignore();
+            }''', stdout="ff FF 101 0 z " + "1" * 64 + "\n1 1 0 15 2 301 1 1 0 true\n12345 0 inf true\n")
+
     def test_options_results_orders_and_units_compare_and_hash(self):
         """`Eq` and `Hash` for every enum in core, each payload lent where it lies, so a linear one works;
         `Ord` for `Order` and `()`, and none for `Option` or `Result`."""
