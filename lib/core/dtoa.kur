@@ -1,5 +1,8 @@
 //! The shortest decimal that reads back as a given float.
-// core::dtoa -- a float's shortest round-trip digits, for `core::fmt`.
+// core::dtoa -- a float's shortest round-trip digits, for `core::fmt` and
+// for any other layout: `shortest_f64` and `shortest_f32` give a float's
+// digits and decimal point, and the layout (`1e21` or 22 digits, fixed or
+// exponent form) is the caller's.
 //
 // `shortest` finds, for a positive finite float v, the decimal with the
 // fewest significant digits that a correctly rounding reader of v's width
@@ -73,6 +76,39 @@ fn shortest(mantissa: u64, exponent: i32, lower_closer: bool) -> Decimal {
         Some(decimal) => decimal,
         None => shortest_exact(mantissa, exponent, lower_closer),
     }
+}
+
+/// The shortest decimal that reads back as `|x|` as an `f64`, and of those
+/// the nearest; none for 0, an infinity or NaN, which have no digits.
+fn shortest_f64(x: f64) -> Option[Decimal] {
+    let bits = x.to_bits();
+    let biased = (bits >> 52u64) & 2047u64;
+    let fraction = bits & 4503599627370495u64;
+    if biased == 2047u64 || biased == 0u64 && fraction == 0u64 {
+        return Option::None;
+    }
+    Option::Some.(if biased == 0u64 {
+        shortest(fraction, -1074i32, false)
+    } else {
+        // The implicit leading bit; the gap below is the smaller at the bottom of a binade.
+        shortest(fraction | 4503599627370496u64, (biased as i32) - 1075i32, fraction == 0u64 && biased > 1u64)
+    })
+}
+
+/// The shortest decimal that reads back as `|x|` as an `f32`, and of those
+/// the nearest; none for 0, an infinity or NaN.
+fn shortest_f32(x: f32) -> Option[Decimal] {
+    let bits = x.to_bits();
+    let biased = (bits >> 23u32) & 255u32;
+    let fraction = (bits & 8388607u32) as u64;
+    if biased == 255u32 || biased == 0u32 && fraction == 0u64 {
+        return Option::None;
+    }
+    Option::Some.(if biased == 0u32 {
+        shortest(fraction, -149i32, false)
+    } else {
+        shortest(fraction | 8388608u64, (biased as i32) - 150i32, fraction == 0u64 && biased > 1u32)
+    })
 }
 
 /// A 64-bit significand and a binary exponent: `f * 2^e`.

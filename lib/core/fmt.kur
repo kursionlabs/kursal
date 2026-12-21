@@ -56,12 +56,13 @@
 
 use package as core;
 
-use core::dtoa::{Decimal, shortest};
+use core::dtoa::{Decimal, shortest_f32, shortest_f64};
 use core::cap::Read;
 use core::dispose::Dispose;
 use core::array::Array!;
 use core::mem::alloca;
 use core::option::Option;
+use core::process::trap;
 use core::ptr::offset;
 use core::str::Str;
 
@@ -172,6 +173,34 @@ fn write_u64(out: W, n: u64) -> W {
     unsafe Write[W]::write_raw(out, unsafe offset(scratch, first), 20usize - first)
 }
 
+/// Writes the digits of `n` in base `radix`, most significant first, with
+/// no prefix: `255` in base 16 is `ff`, or `FF` when `upper`. A `radix`
+/// outside 2 to 36 stops the program. Like the decimal writers, it spells
+/// into this frame and makes one write.
+forall W where Write[W].
+fn write_u64_radix(out: W, n: u64, radix: u32, upper: bool) -> W {
+    if radix < 2u32 || radix > 36u32 {
+        trap();
+    }
+    let base = radix as u64;
+    let letters = if upper { b'A' } else { b'a' };
+    let scratch = unsafe (unsafe alloca[[u8; 64]]() as *u8);
+    // The 64 bytes of `scratch` are this frame's, as many as a `u64` has
+    // digits in base 2; a larger base needs fewer.
+    var at = 64usize;
+    var rest = n;
+    while true {
+        let d = (rest % base) as u8;
+        rest = rest / base;
+        at = at - 1usize;
+        unsafe *(unsafe offset(scratch, at)) = if d < 10u8 { b'0' + d } else { letters + (d - 10u8) };
+        if rest == 0u64 {
+            break;
+        }
+    }
+    unsafe Write[W]::write_raw(out, unsafe offset(scratch, at), 64usize - at)
+}
+
 /// Writes the decimal digits of `n`, after a `-` when it is negative.
 forall W where Write[W].
 fn write_i64(out: W, n: i64) -> W {
@@ -197,23 +226,12 @@ fn write_f64(out: W, x: f64) -> W {
     if x.is_nan() {
         return Write[W]::write_static(out, "NaN");
     }
-    let bits = x.to_bits();
     let negative = x.is_sign_negative();
-    let biased = (bits >> 52u64) & 2047u64;
-    let fraction = bits & 4503599627370495u64;
-    if biased == 2047u64 {
-        return Write[W]::write_static(out, if negative { "-inf" } else { "inf" });
+    match shortest_f64(x) {
+        Some(decimal) => write_decimal(out, decimal, negative),
+        // 0 or an infinity: NaN is handled above.
+        None => Write[W]::write_static(out, if x.is_infinite() { if negative { "-inf" } else { "inf" } } else if negative { "-0" } else { "0" }),
     }
-    if biased == 0u64 && fraction == 0u64 {
-        return Write[W]::write_static(out, if negative { "-0" } else { "0" });
-    }
-    let decimal = if biased == 0u64 {
-        shortest(fraction, -1074i32, false)
-    } else {
-        // The implicit leading bit; the gap below is the smaller at the bottom of a binade.
-        shortest(fraction | 4503599627370496u64, (biased as i32) - 1075i32, fraction == 0u64 && biased > 1u64)
-    };
-    write_decimal(out, decimal, negative)
 }
 
 /// Writes `x` as the shortest decimal that reads back as it as an `f32`,
@@ -223,22 +241,11 @@ fn write_f32(out: W, x: f32) -> W {
     if x.is_nan() {
         return Write[W]::write_static(out, "NaN");
     }
-    let bits = x.to_bits();
     let negative = x.is_sign_negative();
-    let biased = (bits >> 23u32) & 255u32;
-    let fraction = (bits & 8388607u32) as u64;
-    if biased == 255u32 {
-        return Write[W]::write_static(out, if negative { "-inf" } else { "inf" });
+    match shortest_f32(x) {
+        Some(decimal) => write_decimal(out, decimal, negative),
+        None => Write[W]::write_static(out, if x.is_infinite() { if negative { "-inf" } else { "inf" } } else if negative { "-0" } else { "0" }),
     }
-    if biased == 0u32 && fraction == 0u64 {
-        return Write[W]::write_static(out, if negative { "-0" } else { "0" });
-    }
-    let decimal = if biased == 0u32 {
-        shortest(fraction, -149i32, false)
-    } else {
-        shortest(fraction | 8388608u64, (biased as i32) - 150i32, fraction == 0u64 && biased > 1u32)
-    };
-    write_decimal(out, decimal, negative)
 }
 
 /// Copies `n` bytes from `src` to `dst[at..)`, and gives the index after
