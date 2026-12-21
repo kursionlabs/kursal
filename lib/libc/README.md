@@ -64,8 +64,11 @@ value) are copied into `Buffer!` storage and released through
 `kur_libc_error_message` writes the C library's description of an errno
 into a buffer through `strerror_r`, thread-safely (the GNU form under
 glibc, the POSIX one elsewhere), and `kur_libc_error_kind` sorts an errno
-into the kinds of `std::io::ErrorKind`, so that no host's errno numbers
-are written in Kursal code.
+into kinds, so that no host's errno numbers are written in Kursal code.
+The kinds are this package's: `io.c` numbers them with `KIND_` names that
+`libc::io` declares as constants, and `std::io::Error!::kind` reads them
+by those names into `std::io::ErrorKind`, whatever order its variants are
+in.
 
 `kur_libc_fs_size_hint` is what `Input!::read_to_end` sizes its buffer by,
 for a file: a regular file's size, 0 for a pipe, device or socket, which

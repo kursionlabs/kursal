@@ -25,36 +25,51 @@ uintptr_t kur_libc_error_message(int32_t code, uint8_t *out, uintptr_t cap) {
     return n;
 }
 
-/* The kind of errno `code`, numbered as `std::io::ErrorKind` orders its
- * variants from 1, so that no host's errno numbers are written in Kursal
- * code: 1 NotFound, 2 PermissionDenied, 3 AlreadyExists, 4 IsADirectory,
- * 5 NotADirectory, 6 DirectoryNotEmpty, 7 InvalidInput, 8 BrokenPipe,
- * 9 Interrupted, 10 WouldBlock, 11 TimedOut, 12 Busy, 13 StorageFull,
- * 14 OutOfMemory, 15 Unsupported; 0 for any other. */
+/* The kinds of errno, as `libc::io`'s `KIND_` constants number them; the
+ * two lists are this package's and change together. */
+#define KIND_OTHER 0
+#define KIND_NOT_FOUND 1
+#define KIND_PERMISSION_DENIED 2
+#define KIND_ALREADY_EXISTS 3
+#define KIND_IS_A_DIRECTORY 4
+#define KIND_NOT_A_DIRECTORY 5
+#define KIND_DIRECTORY_NOT_EMPTY 6
+#define KIND_INVALID_INPUT 7
+#define KIND_BROKEN_PIPE 8
+#define KIND_INTERRUPTED 9
+#define KIND_WOULD_BLOCK 10
+#define KIND_TIMED_OUT 11
+#define KIND_BUSY 12
+#define KIND_STORAGE_FULL 13
+#define KIND_OUT_OF_MEMORY 14
+#define KIND_UNSUPPORTED 15
+
+/* The kind of errno `code`, so that no host's errno numbers are written in
+ * Kursal code; KIND_OTHER for any other. */
 int32_t kur_libc_error_kind(int32_t code) {
     switch (code) {
-    case ENOENT: return 1;
-    case EACCES: case EPERM: return 2;
-    case EEXIST: return 3;
-    case EISDIR: return 4;
-    case ENOTDIR: return 5;
-    case ENOTEMPTY: return 6;
-    case EINVAL: return 7;
-    case EPIPE: return 8;
-    case EINTR: return 9;
-    case EAGAIN: return 10;
+    case ENOENT: return KIND_NOT_FOUND;
+    case EACCES: case EPERM: return KIND_PERMISSION_DENIED;
+    case EEXIST: return KIND_ALREADY_EXISTS;
+    case EISDIR: return KIND_IS_A_DIRECTORY;
+    case ENOTDIR: return KIND_NOT_A_DIRECTORY;
+    case ENOTEMPTY: return KIND_DIRECTORY_NOT_EMPTY;
+    case EINVAL: return KIND_INVALID_INPUT;
+    case EPIPE: return KIND_BROKEN_PIPE;
+    case EINTR: return KIND_INTERRUPTED;
+    case EAGAIN: return KIND_WOULD_BLOCK;
 #if EWOULDBLOCK != EAGAIN
-    case EWOULDBLOCK: return 10;
+    case EWOULDBLOCK: return KIND_WOULD_BLOCK;
 #endif
-    case ETIMEDOUT: return 11;
-    case EBUSY: return 12;
-    case ENOSPC: return 13;
-    case ENOMEM: return 14;
-    case ENOSYS: return 15;
+    case ETIMEDOUT: return KIND_TIMED_OUT;
+    case EBUSY: return KIND_BUSY;
+    case ENOSPC: return KIND_STORAGE_FULL;
+    case ENOMEM: return KIND_OUT_OF_MEMORY;
+    case ENOSYS: return KIND_UNSUPPORTED;
 #if ENOTSUP != ENOSYS
-    case ENOTSUP: return 15;
+    case ENOTSUP: return KIND_UNSUPPORTED;
 #endif
-    default: return 0;
+    default: return KIND_OTHER;
     }
 }
 

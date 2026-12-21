@@ -1640,6 +1640,28 @@ use std::fmt::Write;
                 stdout().put(out.put("\\n")).dispose().ignore();
             }''', stdout="ff FF 101 0 z " + "1" * 64 + "\n1 1 0 15 2 301 1 1 0 true\n12345 0 inf true\n")
 
+    def test_every_errno_kind_reads_as_its_kind(self):
+        # The kinds are libc's named numbers on both sides, so `ErrorKind`'s order is std's own.
+        import errno
+        kinds = (("NotFound", errno.ENOENT), ("PermissionDenied", errno.EACCES), ("PermissionDenied", errno.EPERM),
+                 ("AlreadyExists", errno.EEXIST), ("IsADirectory", errno.EISDIR), ("NotADirectory", errno.ENOTDIR),
+                 ("DirectoryNotEmpty", errno.ENOTEMPTY), ("InvalidInput", errno.EINVAL), ("BrokenPipe", errno.EPIPE),
+                 ("Interrupted", errno.EINTR), ("WouldBlock", errno.EAGAIN), ("TimedOut", errno.ETIMEDOUT),
+                 ("Busy", errno.EBUSY), ("StorageFull", errno.ENOSPC), ("OutOfMemory", errno.ENOMEM),
+                 ("Unsupported", errno.ENOSYS), ("Unsupported", errno.ENOTSUP), ("Other", errno.EIO), ("Other", 0))
+        checks = " && ".join(f"is_{k}(kind_of({n}i32))" for k, n in kinds)
+        matchers = "".join(f"fn is_{k}(k: ErrorKind) -> bool {{ match k {{ ErrorKind::{k} => true, _ => false }} }}\n"
+                           for k in sorted({k for k, _ in kinds}))
+        self.expect(matchers + '''
+            use std::io::{Error!, ErrorKind};
+            fn kind_of(errno: i32) -> ErrorKind {
+                let e = Error!.{ errno };
+                let kind = e.&kind();
+                e.dispose();
+                kind
+            }
+            fn main() -> i32 { if ''' + checks + ''' { 0 } else { 1 } }''')
+
     def test_options_results_orders_and_units_compare_and_hash(self):
         """`Eq` and `Hash` for every enum in core, each payload lent where it lies, so a linear one works;
         `Ord` for `Order` and `()`, and none for `Option` or `Result`."""
