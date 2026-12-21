@@ -1,9 +1,9 @@
 """Build an executable package with the reference compiler.
 
-    uv run python tools/build.py PACKAGE OUTPUT [--times] [--kurs PATH]
+    uv run python tools/build.py PACKAGE OUTPUT [--times] [--kurs PATH] [-O LEVEL]
 
 writes OUTPUT.c and compiles it, with the C runtime (`lib/libc`), into OUTPUT (by `kursal.cc`:
-`$KURSAL_CC`, else Clang, at -O3), reporting a C compiler that cannot run or fails; with --kurs, also
+`$KURSAL_CC`, else Clang, at -O3, or -O LEVEL), reporting a C compiler that cannot run or fails; with --kurs, also
 writes the lowered program, serialized as KURS, to PATH.
 """
 
@@ -27,7 +27,7 @@ from kursal.sexpr import KursError  # noqa: E402
 from kursal.sigs import signatures  # noqa: E402
 
 
-def build(package: Path, output: Path, times: bool, kurs: Optional[Path] = None) -> None:
+def build(package: Path, output: Path, times: bool, kurs: Optional[Path] = None, level: int = 3) -> None:
     started = time.monotonic()
 
     def stage(name: str) -> None:
@@ -57,7 +57,7 @@ def build(package: Path, output: Path, times: bool, kurs: Optional[Path] = None)
     # The C compiler's own diagnostics go to stderr as it writes them; a failure is reported after them.
     try:
         c_sources, link_flags = linked(resolver.packages)
-        built = subprocess.run(cc_command([str(c_file), *c_sources], str(output), *link_flags))
+        built = subprocess.run(cc_command([str(c_file), *c_sources], str(output), *link_flags, level=level))
     except OSError as error:
         raise SystemExit(f"cannot run the C compiler {compiler} (error {error.errno})")
     stage("cc")
@@ -73,12 +73,14 @@ def main() -> None:
     parser.add_argument("output", type=Path)
     parser.add_argument("--times", action="store_true", help="print the time each stage takes")
     parser.add_argument("--kurs", type=Path, metavar="PATH", help="also write the lowered program as KURS to PATH")
+    parser.add_argument("-O", type=int, choices=range(4), default=3, dest="level", metavar="LEVEL",
+                        help="the C compiler's optimization level, 0 to 3 (default 3)")
     args = parser.parse_args()
     failure: list[BaseException] = []
 
     def run() -> None:
         try:
-            build(args.package, args.output, args.times, args.kurs)
+            build(args.package, args.output, args.times, args.kurs, args.level)
         except KursError as error:
             failure.append(SystemExit(f"error: {error}"))
         except BaseException as error:  # noqa: BLE001 - re-raised on the main thread

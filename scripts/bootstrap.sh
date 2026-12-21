@@ -10,8 +10,11 @@
 # With --check, bin/kursal builds compiler/ once more into bin/stage2/kursal, and the C of stages 1
 # and 2 (their split C, in bin/kursal.build and bin/stage2/kursal.build) must be identical.
 #
-# Every stage compiles its C with $KURSAL_CC, else clang, at -O3 (reference-compiler/kursal/cc.py);
-# stages 1 and 2 split it into a file per module and link with link-time optimization.
+# Every stage compiles its C with $KURSAL_CC, else clang (reference-compiler/kursal/cc.py), at -O3
+# but stage 0, at -O1: stage 0 runs once, to build stage 1, which it does as fast at -O1, and its
+# one file of C compiles in about two thirds of the time (-O0 compiles fastest, but its stage 0
+# builds stage 1 five times slower). How stage 0 is optimized cannot change the C it writes, which
+# the fixpoint checks. Stages 1 and 2 split it into a file per module and link with link-time optimization.
 # Every run of a Kursal-built compiler is capped at 6 GB of address space and 10 minutes, where
 # the system can (not macOS's `ulimit -v`, nor its missing `timeout`).
 set -eu
@@ -45,7 +48,7 @@ if $keep_stage0 && [ -x "$bin/stage0/kursal" ]; then
     echo "stage 0: kept bin/stage0/kursal" >&2
 else
     echo "stage 0: the reference compiler builds compiler/" >&2
-    (cd "$root/reference-compiler" && uv run python tools/build.py "$root/compiler" "$bin/stage0/kursal" --times)
+    (cd "$root/reference-compiler" && uv run python tools/build.py "$root/compiler" "$bin/stage0/kursal" --times -O 1)
 fi
 
 echo "stage 1: bin/stage0/kursal builds compiler/" >&2
