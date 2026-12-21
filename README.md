@@ -167,7 +167,7 @@ See [`docs/README.md`](docs/README.md) for serving the generated site.
 `scripts/bootstrap.sh` has the reference compiler build `compiler/`, and the result build it again
 into `bin/kursal`; with `--check`, `bin/kursal` builds it a third time and must write the same C.
 Both compilers find the standard library in `$KURSAL_LIB`, else in `lib/`, and compile C with
-`$KURSAL_CC`, else `clang`, at `-O3`.
+`$KURSAL_CC`, else `clang`, at `-O3` (the bootstrap's stage 0 at `-O1`).
 See [`reference-compiler/README.md`](reference-compiler/README.md) to use and test the reference
 compiler, and [`compiler/README.md`](compiler/README.md) for the compiler and its C backend.
 
