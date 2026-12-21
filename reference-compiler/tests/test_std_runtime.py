@@ -615,7 +615,7 @@ class StdRuntimeTests(unittest.TestCase):
             use std::sync::{Held!, Mutex};
             use std::thread::spawn;
             forall 'm.
-            fn release(value: u32, held: Held!['m, u32]) {
+            fn release(value: u32, held: Held![u32, 'm]) {
                 match spawn(|| -> () { held.discharge(value + 1u32) }) {
                     Result::Err(failed) => trap(),
                     Result::Ok(t) => t.join(),
@@ -647,27 +647,27 @@ class StdRuntimeTests(unittest.TestCase):
         '''
         cases = (
             # every lock reaches a discharge
-            ("fn f(lock: Mutex['m, u32], owner: Exclusive!['m]) -> Exclusive!['m] { let (v, held) = lock.lock(&owner); owner }",
+            ("fn f(lock: Mutex[u32, 'm], owner: Exclusive!['m]) -> Exclusive!['m] { let (v, held) = lock.lock(&owner); owner }",
              "linear value 'held' is not consumed before return"),
             # the capability went back into the lock
-            ("fn f(lock: Mutex['m, Exclusive!['k]], &owner: Exclusive!['m], r: Ref[u32, 'k]) -> u32 "
+            ("fn f(lock: Mutex[Exclusive!['k], 'm], &owner: Exclusive!['m], r: Ref[u32, 'k]) -> u32 "
              "{ let (tag, held) = lock.lock(&owner); held.discharge(tag); r.copy(&tag) }",
              "'tag' has been moved"),
             # a node is still out, so the root is not there to end the lock with
-            ("fn f(lock: Mutex['m, u32], owner: Exclusive!['m], guarded: Guarded!['m, u32]) -> u32 { "
+            ("fn f(lock: Mutex[u32, 'm], owner: Exclusive!['m], guarded: Guarded![u32, 'm]) -> u32 { "
              "let exists 'a, 'b. (a, b, split) = owner.split(); let (v, held) = lock.lock(&a); guarded.dispose(owner, v, held) }",
              "'owner' has been moved"),
             # giving up the root strands no value: the `Guarded!` still owes it back, and only the root ends it
             ("fn f(t: Thread![()]) { let exists 'n. (lock, owner, guarded) = std::sync::mutex(t); let ended = Dispose::dispose(owner); }",
              "linear value 'guarded' is not consumed before return"),
             # nothing outside the library makes the record that ends a lock
-            ("fn f(lock: Mutex['m, u32]) -> Guarded!['m, u32] { Guarded!.{ lock } }",
+            ("fn f(lock: Mutex[u32, 'm]) -> Guarded![u32, 'm] { Guarded!.{ lock } }",
              "Guarded! is a type alias; it stands only where a type is written"),
             # the lock's own capability is no capability over the value's domain
             ("fn f(@node: Tag!['m, 'm], r: Ref[u32, 'k]) { r.set(@node, 1u32) }",
              "brand mismatch: 'm and 'k"),
             # nothing outside the library makes a proof of holding
-            ("fn f(lock: Mutex['m, u32]) -> Held!['m, u32] { Held!.{ lock } }",
+            ("fn f(lock: Mutex[u32, 'm]) -> Held![u32, 'm] { Held!.{ lock } }",
              "Held! is a type alias; it stands only where a type is written"),
         )
         for body, message in cases:
@@ -684,21 +684,21 @@ class StdRuntimeTests(unittest.TestCase):
             use std::sync::{Condvar, Guarded!, Mutex, Occupied!};
             use std::thread::{spawn, Thread!};
             forall 'm, 'c, 'p, 'q.
-            fn wait_for(flag: Mutex['m, bool], go: Condvar['m, 'c], lock: Tag!['m, 'p], node: Tag!['c, 'q]) -> (Tag!['m, 'p], Tag!['c, 'q]) {
+            fn wait_for(flag: Mutex[bool, 'm], go: Condvar['m, 'c], lock: Tag!['m, 'p], node: Tag!['c, 'q]) -> (Tag!['m, 'p], Tag!['c, 'q]) {
                 let (set, held) = flag.lock(&lock);
                 let (set, held) = go.wait_while(&lock, &node, set, held, &|&set| -> bool { !set });
                 held.discharge(set);
                 (lock, node)
             }
             forall 'm, 'c, 'p, 'q.
-            fn waiter(flag: Mutex['m, bool], go: Condvar['m, 'c], lock: Tag!['m, 'p], node: Tag!['c, 'q]) -> Thread![(Tag!['m, 'p], Tag!['c, 'q])] {
+            fn waiter(flag: Mutex[bool, 'm], go: Condvar['m, 'c], lock: Tag!['m, 'p], node: Tag!['c, 'q]) -> Thread![(Tag!['m, 'p], Tag!['c, 'q])] {
                 match spawn(|| -> (Tag!['m, 'p], Tag!['c, 'q]) { wait_for(flag, go, lock, node) }) {
                     Result::Err(failed) => trap(),
                     Result::Ok(t) => t,
                 }
             }
             forall 'm, 'c.
-            fn run(flag: Mutex['m, bool], lock_owner: Exclusive!['m], guarded: Guarded!['m, bool], go: Condvar['m, 'c], go_owner: Exclusive!['c], kept: Occupied!['c]) -> i32 {
+            fn run(flag: Mutex[bool, 'm], lock_owner: Exclusive!['m], guarded: Guarded![bool, 'm], go: Condvar['m, 'c], go_owner: Exclusive!['c], kept: Occupied!['c]) -> i32 {
                 let exists 'a, 'r. (la, lr, lj) = lock_owner.split();
                 let exists 'b, 'd. (lb, ld, lk) = lr.split();
                 let exists 'x, 's. (ca, cr, cj) = go_owner.split();
@@ -733,9 +733,9 @@ class StdRuntimeTests(unittest.TestCase):
              "go.notify_one(&a); kept.dispose(owner) }",
              "'owner' has been moved"),
             # a condition waits only with its own lock
-            ("fn f(go: Condvar['m, 'c], &lock: Exclusive!['n], &node: Exclusive!['c], held: Held!['n, u32]) "
-             "-> (u32, Held!['n, u32]) { go.wait(&lock, &node, 1u32, held) }",
-             r"brand mismatch: Held!\['n, u32, Parker\] and Held!\['m, u32, Parker\]"),
+            ("fn f(go: Condvar['m, 'c], &lock: Exclusive!['n], &node: Exclusive!['c], held: Held![u32, 'n]) "
+             "-> (u32, Held![u32, 'n]) { go.wait(&lock, &node, 1u32, held) }",
+             r"brand mismatch: Held!\[u32, Parker, 'n\] and Held!\[u32, Parker, 'm\]"),
             # the lock's token is no token of the condition
             ("fn f(go: Condvar['m, 'c], &lock: Exclusive!['m]) { go.notify_one(&lock) }",
              "brand mismatch: 'c and 'm|brand mismatch: 'm and 'c"),
@@ -1295,8 +1295,8 @@ use std::fmt::Write;
              "struct Leak! { m: Option[exists 'k. HashMap![u32, Leak!, std::hash::Seed, 'k]] }\n",
              "lib.kur:3:8: .*HashMap!\\[u32, Leak!, Seed, 'k\\] cannot be stored inside Leak!; break the cycle$"),
             ("use std::sync::Guarded!;\nuse std::option::Option;\n"
-             "struct Knot! { g: Option[exists 'm. Guarded!['m, Knot!]] }\n",
-             "lib.kur:3:8: .*Guarded!\\['m, Knot!, Parker, Uninit!\\] cannot be stored inside Knot!; break the cycle$"),
+             "struct Knot! { g: Option[exists 'm. Guarded![Knot!, 'm]] }\n",
+             "lib.kur:3:8: .*Guarded!\\[Knot!, Parker, Uninit!, 'm\\] cannot be stored inside Knot!; break the cycle$"),
             # A closure's environment is a component of its type.
             ("use std::owned::Allocation!;\nuse std::option::Option;\n"
              "struct C! { f: closure[Option[exists 'r. Allocation![C!, 'r]]]() -> () }\n",
@@ -1330,7 +1330,7 @@ use std::fmt::Write;
             forall T. struct Ph { n: u8 }
             struct L! { p: Ph[Option[exists 'r. Allocation![L!, 'r]]] }
             struct W! { a: Option[exists 'r. Allocation![Leak!, 'r]] }
-            struct Leak! { m: Option[exists 'm. Mutex['m, W!]] }
+            struct Leak! { m: Option[exists 'm. Mutex[W!, 'm]] }
             fn main() -> i32 { 0 }
         """)
 
@@ -1389,7 +1389,7 @@ use std::fmt::Write;
             use std::sync::Mutex;
 
             forall 'm, 'q, 'k.
-            struct Ctx! { lock: Mutex['m, Option[(Exclusive!['k], OpenBuffer!['k])]], node: Tag!['m, 'q] }
+            struct Ctx! { lock: Mutex[Option[(Exclusive!['k], OpenBuffer!['k])], 'm], node: Tag!['m, 'q] }
 
             // A context holding its token only while `read` runs: the rest of the time
             // the token is in the mutex, for anyone with a node of 'm to take.
@@ -1412,7 +1412,7 @@ use std::fmt::Write;
 
             // Whether the token is out of the mutex, so nobody else can take it.
             forall 'm, 'r, 'k.
-            fn held(lock: Mutex['m, Option[(Exclusive!['k], OpenBuffer!['k])]], n: Tag!['m, 'r]) -> (bool, Tag!['m, 'r]) {
+            fn held(lock: Mutex[Option[(Exclusive!['k], OpenBuffer!['k])], 'm], n: Tag!['m, 'r]) -> (bool, Tag!['m, 'r]) {
                 match lock.try_lock(&n) {
                     Some(pair) => { let (v, h) = pair; h.discharge(v); (false, n) },
                     None => (true, n),
@@ -1422,7 +1422,7 @@ use std::fmt::Write;
             // Whether the token is held while `view` runs `f`, for text and for a
             // slice, and after.
             forall 'm, 'q, 'r, 'k.
-            fn probe(&ctx: Ctx!['m, 'q, 'k], s: Str['k], slice: std::slice::Slice[u8, 'k], lock: Mutex['m, Option[(Exclusive!['k], OpenBuffer!['k])]], n: Tag!['m, 'r]) -> (bool, bool, bool, Tag!['m, 'r]) {
+            fn probe(&ctx: Ctx!['m, 'q, 'k], s: Str['k], slice: std::slice::Slice[u8, 'k], lock: Mutex[Option[(Exclusive!['k], OpenBuffer!['k])], 'm], n: Tag!['m, 'r]) -> (bool, bool, bool, Tag!['m, 'r]) {
                 let (in_str, n) = s.view(&ctx, |&a| held(lock, n));
                 let (in_slice, n) = slice.view(&ctx, |&a| held(lock, n));
                 let (after, n) = held(lock, n);
