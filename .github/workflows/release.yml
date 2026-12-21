@@ -1,0 +1,137 @@
+name: Release
+
+# A tag `vX.Y.Z` builds the compiler for Linux on x86_64 and aarch64, tests each tarball where nothing
+# else is installed, and makes a draft GitHub release of them, which a maintainer reviews and
+# publishes. Run by hand (workflow_dispatch), or by a pull request that changes this workflow or the
+# bootstrap, it builds and tests the tarballs and keeps them as the run's artifacts, releasing
+# nothing.
+
+on:
+  push:
+    tags: ["v*"]
+  pull_request:
+    paths:
+      - ".github/workflows/release.yml"
+      - "scripts/bootstrap.sh"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            runner: ubuntu-22.04
+          - arch: aarch64
+            runner: ubuntu-22.04-arm
+    # Ubuntu 22.04's glibc (2.35) is the oldest the compiler is built against, so it runs on the
+    # distributions released since; Clang comes from apt.llvm.org, at the README's tested version.
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 120
+    env:
+      LLVM: "23"
+      KURSAL_CC: clang-23
+    steps:
+      - name: Check out kursal
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # clang-23 compiles the generated C; llvm-23-linker-tools has the gold plugin the GNU linker
+      # needs for the split build's -flto=thin.
+      - name: Install Clang
+        run: |
+          curl -fsSL https://apt.llvm.org/llvm-snapshot.gpg.key | sudo gpg --dearmor -o /usr/share/keyrings/llvm.gpg
+          echo "deb [signed-by=/usr/share/keyrings/llvm.gpg] http://apt.llvm.org/jammy/ llvm-toolchain-jammy-$LLVM main" \
+            | sudo tee /etc/apt/sources.list.d/llvm.list
+          sudo apt-get update
+          sudo apt-get install -y "clang-$LLVM" "llvm-$LLVM-linker-tools"
+          echo "CLANG_VERSION=$("$KURSAL_CC" --version | head -n 1)" >> "$GITHUB_ENV"
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:
+          enable-cache: true
+          cache-dependency-glob: reference-compiler/uv.lock
+
+      # Stage 0, the reference compiler's build of compiler/, is most of the bootstrap. It is kept
+      # under a key of everything it is made from (the compiler's and library's sources, the
+      # reference compiler, its lock file, the C compiler and the machine), so a hit is the binary
+      # stage 0 would build; stages 1 and 2 and the fixpoint check run every time.
+      - name: Restore stage 0
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: bin/stage0
+          key: stage0-${{ matrix.arch }}-${{ runner.os }}-${{ hashFiles('compiler/**', 'lib/**', 'reference-compiler/kursal/**', 'reference-compiler/tools/build.py', 'reference-compiler/uv.lock', 'reference-compiler/pyproject.toml') }}-${{ env.CLANG_VERSION }}
+
+      - name: Bootstrap the compiler and check its fixpoint
+        run: scripts/bootstrap.sh --check --keep-stage0
+
+      # The tag names the version `kursal --version` prints: a release of v0.1.0 is of kursal 0.1.0.
+      - name: Check the version
+        run: |
+          version=$(bin/kursal --version | cut -d ' ' -f 2)
+          if [ "$GITHUB_REF_TYPE" = tag ] && [ "$GITHUB_REF_NAME" != "v$version" ]; then
+            echo "error: the tag $GITHUB_REF_NAME is not v$version, the version kursal prints" >&2
+            exit 1
+          fi
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+
+      # bin/kursal finds the library as lib/ beside its own directory, so the tarball needs no
+      # KURSAL_LIB.
+      - name: Package
+        run: |
+          name="kursal-$VERSION-${{ matrix.arch }}-linux"
+          mkdir -p "dist/$name/bin"
+          cp bin/kursal "dist/$name/bin/"
+          cp -R lib README.md LICENSE-APACHE LICENSE-MIT "dist/$name/"
+          tar -C dist -czf "dist/$name.tar.gz" "$name"
+          echo "TARBALL=dist/$name.tar.gz" >> "$GITHUB_ENV"
+
+      # The tarball alone, unpacked where there is no checkout and no KURSAL_LIB, builds and runs a
+      # program on std.
+      - name: Test the tarball
+        run: |
+          place=$(mktemp -d)
+          tar -C "$place" -xzf "$TARBALL"
+          cp -R examples/hello "$place/hello"
+          cd "$place"
+          env -u KURSAL_LIB ./kursal-*/bin/kursal build hello -o hello.out
+          test "$(./hello.out)" = "Hello, world!"
+
+      - name: Keep the tarball
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: kursal-${{ matrix.arch }}-linux
+          path: ${{ env.TARBALL }}
+          if-no-files-found: error
+
+  release:
+    if: github.ref_type == 'tag'
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - name: Collect the tarballs
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: dist
+          merge-multiple: true
+
+      # A draft: the maintainer reviews it and publishes it.
+      - name: Make a draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cd dist
+          sha256sum kursal-*.tar.gz > SHA256SUMS
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --draft \
+            --title "Kursal ${GITHUB_REF_NAME#v}" \
+            --notes "Kursal ${GITHUB_REF_NAME#v} for Linux on x86_64 and aarch64. Unpack a tarball and run bin/kursal; it needs Clang (or a C compiler named by \$KURSAL_CC) to compile the C it generates." \
+            kursal-*.tar.gz SHA256SUMS

@@ -2,6 +2,22 @@
 
 Kursal is a systems programming language that compiles to C.
 
+## Install a release
+
+A release has a tarball for Linux on x86_64 and on aarch64,
+`kursal-VERSION-ARCH-linux.tar.gz`, on the repository's Releases page, beside `SHA256SUMS`. Unpack
+it anywhere and run its `bin/kursal`, which finds the standard library in the `lib/` beside it:
+
+```sh
+tar -xzf kursal-0.1.0-x86_64-linux.tar.gz
+printf 'fn main() { std::io::print("Hello, world!\\n").ignore(); }\n' > hello.kur
+kursal-0.1.0-x86_64-linux/bin/kursal build hello.kur && ./a.out
+```
+
+It needs glibc 2.35 or later, and Clang (or the C compiler `$KURSAL_CC` names) with a linker that
+does link-time optimization, as below. A tag `vX.Y.Z` makes a draft release
+([`.github/workflows/release.yml`](.github/workflows/release.yml)), which a maintainer publishes.
+
 ## Quickstart
 
 You need:
