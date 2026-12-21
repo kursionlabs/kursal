@@ -48,13 +48,6 @@ fn c_stage(times: bool, name: Str['static], started: Instant) -> Instant {
     }
 }
 
-// How C's `main` makes an entry's result its exit status (`Backend::entry_result`).
-enum EntryResult {
-    Status,
-    Zero,
-    Report,
-}
-
 // The C prelude; with a runtime `trap`, a trap stops the program through it, which says where.
 forall 'k.
 fn prelude(&cx: Domain!['k], trap: Option[Str['k]]) -> Buffer! {
@@ -1533,55 +1526,6 @@ impl Backend['k] {
         }
     }
 
-    // Whether an entry function may take `ty`, which C's `main` fills from `argv` and `argc`: it is
-    // `std::process::Args`, by name, whose shape is a `*(*u8)` and a `usize`, in that order.
-    fn arguments_type(self, @cx: Domain!['k], ty: Type['k]) -> bool {
-        if !equal(@cx, ty, C::named(Str::from_static(&cx, "std::process::Args"), ArenaVec::new(@cx))) {
-            return false;
-        }
-        match self.shape(@cx, ty) {
-            Struct(fields) => fields.len(&cx) == 2usize
-                && equal(@cx, fields.at(&cx, 0usize).ty, C::ptr(@cx, C::ptr(@cx, C::prim(&cx, "u8"))))
-                && equal(@cx, fields.at(&cx, 1usize).ty, C::prim(&cx, "usize")),
-            _ => false,
-        }
-    }
-
-    // How C's `main` makes an entry function's result `ty` its exit status, or none if it cannot:
-    // `Status` returns it (`i32`), `Zero` returns 0 (`()`), and `Report` returns 0 for `Ok`, and 1 for
-    // `Err` once the runtime's `report_error` has reported its errno. The last is
-    // `core::option::Result[(), std::io::Error!]`, by name: another type of the same shape holds no
-    // errno. Its shape is an enum of `Ok` of `()` and `Err` of a struct of exactly one `i32`.
-    fn entry_result(self, @cx: Domain!['k], ty: Type['k]) -> Option[EntryResult] {
-        if equal(@cx, ty, C::prim(&cx, "i32")) {
-            return Option::Some.(EntryResult::Status);
-        }
-        if equal(@cx, ty, C::unit(@cx)) {
-            return Option::Some.(EntryResult::Zero);
-        }
-        let error = C::named(Str::from_static(&cx, "std::io::Error!"), ArenaVec::new(@cx));
-        let report = C::named(Str::from_static(&cx, "core::option::Result"), ArenaVec::two(@cx, C::unit(@cx), error));
-        if !equal(@cx, ty, report) {
-            return Option::None;
-        }
-        let variants = match self.shape(@cx, ty) {
-            Enum(variants) => variants,
-            _ => return Option::None,
-        };
-        if variants.len(&cx) != 2usize || !variants.at(&cx, 0usize).name.is(&cx, "Ok") || !variants.at(&cx, 1usize).name.is(&cx, "Err")
-            || !equal(@cx, variants.at(&cx, 0usize).ty, C::unit(@cx)) {
-            return Option::None;
-        }
-        match self.shape(@cx, variants.at(&cx, 1usize).ty) {
-            Struct(fields) => if fields.len(&cx) == 1usize && equal(@cx, fields.at(&cx, 0usize).ty, C::prim(&cx, "i32")) {
-                Option::Some.(EntryResult::Report)
-            } else {
-                Option::None
-            },
-            _ => Option::None,
-        }
-    }
-
     // `ty` has no C representation: it is zero-size (Never included).
     fn erased(self, @cx: Domain!['k], ty: Type['k]) -> bool {
         self.c(@cx, ty).is(&cx, "void")
@@ -2238,12 +2182,13 @@ impl Backend['k] {
             Some(name) => {
                 let ok = match self.program.funs.get(&cx, name) {
                     Some(fun) => fun.params.is_empty(&cx) && fun.premises.is_empty(&cx) && !fun.is_unsafe && fun.places(@cx).is_empty(&cx)
-                        && self.entry_result(@cx, fun.ret).is_some()
-                        && (fun.ptypes.is_empty(&cx) || fun.ptypes.len(&cx) == 1usize && self.arguments_type(@cx, fun.ptypes.at(&cx, 0usize))),
+                        && equal(@cx, fun.ret, C::prim(&cx, "i32"))
+                        && (fun.ptypes.is_empty(&cx) || fun.ptypes.len(&cx) == 2usize && equal(@cx, fun.ptypes.at(&cx, 0usize), C::prim(&cx, "usize"))
+                            && equal(@cx, fun.ptypes.at(&cx, 1usize), C::ptr(@cx, C::ptr(@cx, C::prim(&cx, "u8"))))),
                     None => false,
                 };
                 if !ok {
-                    fail_text(Buffer!::new().writef_with(&cx, f"backend: the entry {name} must be `fn()`, `fn() -> i32` or `fn() -> Result[(), std::io::Error!]`, each with or without a parameter `args: std::process::Args`, and safe, not generic and without premises"));
+                    fail_text(Buffer!::new().writef_with(&cx, f"backend: the entry {name} must be `fn() -> i32` or `fn(usize, *(*u8)) -> i32`, safe, not generic and without premises (a source entry is wrapped in one, `entry.entry_wrapper`)"));
                 }
                 main = Option::Some.(self.request(@cx, FunKey::Function.(name), self.program.funs.at(&cx, name), ArenaMap::new(@cx)));
             },
@@ -2410,67 +2355,26 @@ impl Backend['k] {
         result
     }
 
-    // C's `main`: it calls the entry `fun`, whose C is `symbol`, with `Args` from `argv` and `argc` if
-    // `fun` takes them, and makes its result the exit status (`entry_result`). It calls the runtime's
-    // `start` first, if it has one, and ends through its `exit` rather than by returning; without one, as
-    // for a freestanding target whose start-up code of its own enters `main`, it returns its status.
+    // C's `main`: it calls the entry `fun`, whose C is `symbol`, with `argc` and `argv` if it takes them,
+    // and makes its result the exit status. It calls the runtime's `start` first, if it has one, and ends
+    // through its `exit` rather than by returning; without one, as for a freestanding target whose
+    // start-up code of its own enters `main`, it returns its status.
     fn entry_wrapper(self, @cx: Domain!['k], fun: Fun['k], symbol: Str['k], hooks: ArenaMap[Str['k], Str['k], 'k]) -> Str['k] {
         let (head, call) = if !fun.ptypes.is_empty(&cx) {
-            let args = fun.ptypes.at(&cx, 0usize);
-            let fields = match self.shape(@cx, args) {
-                Struct(members) => members,
-                _ => fail_text(Buffer!::new().put("internal error: entry arguments that are not a struct")),
-            };
             (Str::from_static(&cx, "int main(int argc, char **argv)"),
-                Buffer!::new().write(&cx, symbol).put("((").write(&cx, self.c(@cx, args)).put("){ (")
-                    .write(&cx, self.c(@cx, fields.at(&cx, 0usize).ty)).put(")argv, (")
-                    .write(&cx, self.c(@cx, fields.at(&cx, 1usize).ty)).put(")argc })").save(@cx))
+                Buffer!::new().write(&cx, symbol).put("((").write(&cx, self.c(@cx, fun.ptypes.at(&cx, 0usize))).put(")argc, (")
+                    .write(&cx, self.c(@cx, fun.ptypes.at(&cx, 1usize))).put(")argv)").save(@cx))
         } else {
             (Str::from_static(&cx, "int main(void)"), Buffer!::new().write(&cx, symbol).put("()").save(@cx))
         };
-        let exit = hooks.get(&cx, Str::from_static(&cx, "exit"));
         let (declare, start) = match hooks.get(&cx, Str::from_static(&cx, "start")) {
             Some(name) => (Buffer!::new().writef_with(&cx, f"void {name}(void);\n").save(@cx), Buffer!::new().write(&cx, name).put("(); ").save(@cx)),
             None => (Str::from_static(&cx, ""), Str::from_static(&cx, "")),
         };
-        let declare = match exit {
-            Some(name) => Buffer!::new().writef_with(&cx, f"{declare}_Noreturn void {name}(int32_t);\n").save(@cx),
-            None => declare,
-        };
         // libc's `exit` never runs C's `exit` beside a thread in `std::process::exit`, as returning would.
-        let (end, close, cast) = match exit {
-            Some(name) => (Buffer!::new().write(&cx, name).put("(").save(@cx), Str::from_static(&cx, ");"), Str::from_static(&cx, "(int32_t)")),
-            None => (Str::from_static(&cx, "return "), Str::from_static(&cx, ";"), Str::from_static(&cx, "(int)")),
-        };
-        let kind = match self.entry_result(@cx, fun.ret) {
-            Some(kind) => kind,
-            None => fail_text(Buffer!::new().put("internal error: an entry whose result is no exit status")),
-        };
-        match kind {
-            Status => Buffer!::new().writef_with(&cx, f"{declare}{head} {{ {start}{end}{cast}{call}{close} }}").save(@cx),
-            Zero => Buffer!::new().writef_with(&cx, f"{declare}{head} {{ {start}{call}; {end}0{close} }}").save(@cx),
-            Report => {
-                let error = match self.shape(@cx, fun.ret) {
-                    Enum(variants) => self.shape(@cx, variants.at(&cx, 1usize).ty),
-                    _ => fail_text(Buffer!::new().put("internal error: an entry result that is not an enum")),
-                };
-                let label = match error {
-                    Struct(fields) => fields.at(&cx, 0usize).name,
-                    _ => fail_text(Buffer!::new().put("internal error: an entry error that is not a struct")),
-                };
-                let (member, _type) = self.member_of(@cx, error, label);
-                let report = match hooks.get(&cx, Str::from_static(&cx, "report_error")) {
-                    Some(name) => name,
-                    None => fail_text(Buffer!::new().writef_with(&cx, f"backend: the entry {fun.name} returns `Result[(), std::io::Error!]`, whose error a runtime reports (`report_error` in a package's `[package.runtime]`), and the build supplies none")),
-                };
-                let status = self.fresh_name(@cx, Str::from_static(&cx, "status"));
-                Buffer!::new().write(&cx, declare).put("void ").write(&cx, report).put("(int32_t);\n")
-                    .write(&cx, head).put(" { ").write(&cx, start).write(&cx, self.c(@cx, fun.ret)).put(" ").write(&cx, status)
-                    .put(" = ").write(&cx, call).put("; if (").write(&cx, self.tag(@cx, status, fun.ret))
-                    .put(" == 0) ").write(&cx, end).put("0").write(&cx, close).put(" ").write(&cx, report).put("(")
-                    .write(&cx, self.payload(@cx, status, fun.ret, Str::from_static(&cx, "Err"))).put(".").write(&cx, member)
-                    .put("); ").write(&cx, end).put("1").write(&cx, close).put(" }").save(@cx)
-            },
+        match hooks.get(&cx, Str::from_static(&cx, "exit")) {
+            Some(name) => Buffer!::new().writef_with(&cx, f"{declare}_Noreturn void {name}(int32_t);\n{head} {{ {start}{name}((int32_t){call}); }}").save(@cx),
+            None => Buffer!::new().writef_with(&cx, f"{declare}{head} {{ {start}return (int){call}; }}").save(@cx),
         }
     }
 

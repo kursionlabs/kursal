@@ -599,11 +599,8 @@ def reference_build(path: Path) -> dict[str, Optional[str]]:
             text = write_program(program)
         except KursError as error:
             return {"lower": f"error: {error}", "c": None}
-        entry_decl = resolver.packages[0].entry_decl
         try:
-            c: Optional[str] = emit_c(program, check_program(program),
-                                      sigs.name(entry_decl) if entry_decl is not None else None,
-                                      runtime_of(resolver.packages))
+            c: Optional[str] = emit_c(program, check_program(program), program.entry, runtime_of(resolver.packages))
         except KursError:
             c = None
         return {"lower": text, "c": c}
@@ -643,7 +640,7 @@ def reference_entry(path: Path) -> str:
         resolver = resolve(path)
         sigs = signatures(resolver)
         program = lower(resolver, sigs)
-        return emit_c(program, check_program(program), sigs.name(resolver.packages[0].entry_decl),
+        return emit_c(program, check_program(program), program.entry,
                       runtime_of(resolver.packages))
     except KursError as error:
         return f"error: {error}"
@@ -1613,11 +1610,11 @@ def serialized(package: Path) -> Optional[dict[str, Optional[str]]]:
     try:
         resolver = resolve(package)
         sigs = signatures(resolver)
-        text = write_program(lower(resolver, sigs))
+        lowered = lower(resolver, sigs)
+        text = write_program(lowered)
     except KursError:
         return None
-    entry_decl = resolver.packages[0].entry_decl
-    entry = sigs.name(entry_decl) if entry_decl is not None else None
+    entry = lowered.entry
 
     def c() -> str:
         program = parse_program(text)
@@ -2468,7 +2465,7 @@ fn main() -> i32 {
                 (root / "lib.kur").write_text(ENTRY_IMPORTS + source)
                 paths.append(root)
             expected = [in_deep_thread(lambda: reference_entry(path)) for path in paths]
-            self.assertEqual(sum(want.startswith("error:") for want in expected), len(ENTRIES) - 6)
+            self.assertEqual(sum(want.startswith("error:") for want in expected), len(ENTRIES) - 7)
             for path, want, got in zip(paths, expected, self.run_batches("build", paths)):
                 with self.subTest(source=(path / "lib.kur").read_text()):
                     self.assertEqual(got, want)

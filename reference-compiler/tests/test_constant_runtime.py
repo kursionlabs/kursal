@@ -23,7 +23,7 @@ def run_with_std(source: str) -> int | str:
         sigs = signatures(resolver)
         program = lower(resolver, sigs)
         c_file = directory / "main.c"
-        c_file.write_text(emit_c(program, check_program(program), sigs.name(resolver.packages[0].entry_decl)))
+        c_file.write_text(emit_c(program, check_program(program), program.entry))
         return compile_and_run(c_file, directory / "main")
 
 

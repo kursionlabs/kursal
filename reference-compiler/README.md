@@ -208,35 +208,38 @@ directory and compile those of every package with the generated C, then pass eve
 `link_flags`, in package traversal order, as arguments of their own; native dependencies such as
 libuv are needed only by the packages that declare them.
 
-An executable's entry is a safe, non-generic function without premises, of
-one of three shapes, each with or without a parameter `args: Args` of type
-`std::process::Args`:
+An executable's entry is a safe, non-generic function without premises,
+`fn main(args: A) -> R` or `fn main() -> R`. Lowering wraps it in a
+function of its own, `main#entry` (`entry.py`), which makes the `A` from
+C's `argc` and `argv` through `core::process::FromArgs`, calls the entry,
+and makes the `R` the exit status through `core::process::ExitStatus`: an
+`i32` is the status itself and `()` is 0, with no instance needed. The
+wrapper is ordinary KURS, checked with the rest of the program, and the
+compiler knows no library type by name; the instances decide what an entry
+may take and return. `std` and `core` give these:
 
 | Entry | Exit status |
 |---|---|
 | `fn main()` | 0 |
 | `fn main() -> i32` | the result |
-| `fn main() -> Result[(), std::io::Error!]` | 0 for `Ok`; for `Err`, 1, once `error: DESCRIPTION (error ERRNO)` is written to stderr |
+| `fn main() -> Result[T, E]` | what `T` or `E` exits as (`core`) |
+| `fn main() -> Result[(), std::io::Error!]` | 0 for `Ok`; for `Err`, 1, once `error: DESCRIPTION (error ERRNO)` is written to stderr (`std::io`) |
 
-Any other entry is an error:
+each with or without a parameter `args: std::process::Args`, which
+`std::process` makes from `argv` and `argc`. A package may give its own
+types instances too (`std::process` re-exports both traits). An entry of
+another shape, or whose types no instance can hold for, is an error:
 
 ```text
-backend: the entry app::main must be `fn()`, `fn() -> i32` or `fn() -> Result[(), std::io::Error!]`, each with or without a parameter `args: std::process::Args`, and safe, not generic and without premises
+the entry app::main must be safe, not generic and without premises, and take nothing or one argument by value
+the entry app::main returns u32, for which no instance of core::process::ExitStatus holds
 ```
 
-The backend writes C's `main` for the entry: `main(int argc, char **argv)`,
-which fills `Args` from `argv` and `argc`, for one taking them, else
-`main(void)`. It calls the hooks the build's runtime names, the
-`[package.runtime]` of the one package that has one (`resolve.runtime_of`):
-with `std`, `lib/libc`'s. For an `Err` it calls the runtime's `report_error`,
-libc's `kur_libc_process_report_error` in `start.c`, which writes the errno with
-the C library's description of it (`strerror`), as `error: No such file or
-directory (error 2)`; a build whose runtime names none rejects such an entry. The
-backend knows `Args` and the result by their shapes alone, so no name is
-special: `Args` is a struct of exactly a `*(*u8)` and a `usize`, and the
-result an enum of `Ok` of `()` and `Err` of a struct of exactly one `i32`.
-`Args` is restricted to `std::process`, so no safe code makes one otherwise,
-and its accessors may rely on what C's `main` received.
+The backend writes C's `main` for the wrapper, which is `fn() -> i32` or
+`fn(usize, *(*u8)) -> i32` and nothing else: `main(void)`, or
+`main(int argc, char **argv)`, which passes them on. It calls the hooks
+the build's runtime names, the `[package.runtime]` of the one package that
+has one (`resolve.runtime_of`): with `std`, `lib/libc`'s.
 
 With libc's runtime, the `main` of an executable first calls its `start`,
 `kur_libc_process_start` in `start.c`: it opens

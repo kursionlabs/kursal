@@ -849,8 +849,8 @@ class UnsafeOperationTests(unittest.TestCase):
 
 
 class EntryTests(unittest.TestCase):
-    """The hosted entry is a safe, non-generic `fn() -> i32`, or `fn(std::process::Args) -> i32`, by name, whose shape
-    is a struct of a `*(*u8)` and a `usize`, without premises."""
+    """The function C's `main` enters is a safe, non-generic `fn() -> i32` or `fn(usize, *(*u8)) -> i32`, without
+    premises: a source entry is wrapped in one (`entry.entry_wrapper`), so no library type is known here."""
 
     def emit(self, source):
         from kursal.cgen import emit_c
@@ -860,9 +860,7 @@ class EntryTests(unittest.TestCase):
     def test_the_two_entry_signatures(self):
         self.assertIn("int main(void)", self.emit("(fun main i32 () (entry () (= %r (const i32 0)) (ret %r)))"))
         self.assertIn("int main(int argc, char **argv)", self.emit(
-            """(type std::process::Args (struct (argv (ptr (ptr u8))) (count usize)))
-               (fun main i32 (std::process::Args)
-                 (entry ((%a std::process::Args)) (= %r (const i32 0)) (ret %r)))"""))
+            "(fun main i32 (usize (ptr (ptr u8))) (entry ((%c usize) (%v (ptr (ptr u8)))) (= %r (const i32 0)) (ret %r)))"))
 
     def test_a_main_with_a_runtime_ends_through_its_exit(self):
         # Returning from C's `main` would run `exit` beside a thread in `std::process::exit`; with libc's
@@ -889,16 +887,6 @@ class EntryTests(unittest.TestCase):
         with self.assertRaisesRegex(KursError, "foreign symbol go conflicts"):
             emit_c(program, check_program(program), "main", {"start": "go"})
 
-    def test_an_entry_returning_an_error_needs_a_runtime_that_reports_it(self):
-        from kursal.cgen import emit_c
-        program = parse_program("""
-(type std::io::Error! (struct (errno i32)))
-(type core::option::Result (forall (T E) () (enum (Ok T) (Err E))))
-(fun main (core::option::Result (tuple) std::io::Error!) ()
-  (entry () (= %u (construct (tuple))) (= %r (construct_variant (core::option::Result (tuple) std::io::Error!) Ok %u)) (ret %r)))""")
-        with self.assertRaisesRegex(KursError, "report_error"):
-            emit_c(program, check_program(program), "main", {"exit": "leave"})
-
     def test_other_entries_are_rejected(self):
         for source in (
             "(fun main u32 () (entry () (= %r (const u32 0)) (ret %r)))",
@@ -906,8 +894,9 @@ class EntryTests(unittest.TestCase):
             "(fun main (forall (T) () i32 () (entry () (= %r (const i32 0)) (ret %r))))",
             "(fun main i32 (i32) (entry ((%n i32)) (ret %n)))",
             "(fun main i32 (i32 (ptr (ptr u8))) (entry ((%n i32) (%v (ptr (ptr u8)))) (ret %n)))",
+            "(fun main i32 ((ptr (ptr u8)) usize) (entry ((%v (ptr (ptr u8))) (%n usize)) (= %r (const i32 0)) (ret %r)))",
             "(type A (struct (count usize) (argv (ptr (ptr u8))))) (fun main i32 (A) (entry ((%a A)) (= %r (const i32 0)) (ret %r)))",
-            # The shape of `std::process::Args` under another name.
+            # `std::process::Args`, which C's `main` never makes: the wrapper makes it.
             "(type Args (struct (argv (ptr (ptr u8))) (count usize))) (fun main i32 (Args) (entry ((%a Args)) (= %r (const i32 0)) (ret %r)))",
             "(trait P (T)) (instance P (u32)) (fun main (forall () ((P u32)) i32 () (entry () (= %r (const i32 0)) (ret %r))))",
         ):

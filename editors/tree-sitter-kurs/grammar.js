@@ -6,8 +6,8 @@
  */
 
 // A name: `main`, `counter::bump`, `#tmp0`, `counter#1`, `b10`, and a linear type's, which ends with `!`:
-// `std::buffer::Buffer!`, `std::buffer::Buffer!::new`.
-const NAME = /[A-Za-z_#][A-Za-z0-9_#]*!?(::[A-Za-z_#][A-Za-z0-9_#]*!?)*/;
+// `std::buffer::Buffer!`, `std::buffer::Buffer!::new`; and an f-string closure's, which may hold `$`: `&cx$`.
+const NAME = /[A-Za-z_#][A-Za-z0-9_#$]*!?(::[A-Za-z_#][A-Za-z0-9_#$]*!?)*/;
 
 module.exports = grammar({
   name: 'kurs',

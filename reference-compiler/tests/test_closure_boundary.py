@@ -25,7 +25,7 @@ class ClosureBoundaryTests(unittest.TestCase):
             sigs = signatures(resolver)
             program = lower(resolver, sigs)
             checker = check_program(program)
-            entry = sigs.name(resolver.packages[0].entry_decl)
+            entry = program.entry
             path = directory / "program.c"
             path.write_text(emit_c(program, checker, entry))
             self.assertEqual(compile_and_run(path, directory / "program"), expected)

@@ -293,11 +293,10 @@ take `self` by value and `@cx`: the copies share the same storage. Its construct
 The compiler calls the standard library for everything it asks of the operating system, and hands
 it paths as text in the arena, which it reads in place:
 
-- **Arguments.** `main` is `fn main(args: std::process::Args) -> i32`, one of the entry shapes the
-  backend accepts (`fn main()`, `fn main() -> i32` and `fn main() -> Result[(), std::io::Error!]`,
-  each with or without `args`); the C `main` the backend writes for it fills `Args` from `argv` and
-  `argc` and ends with the result as the exit status (see the reference compiler's README,
-  "Packages"). `front_end` views each argument as text of the arena (`Str::from_static`), copying nothing.
+- **Arguments.** `main` is `fn main(args: std::process::Args) -> i32`; the wrapper lowering gives
+  an entry (`lower/entry.kur`) makes `Args` from `argv` and `argc` through `std::process`'s
+  `FromArgs` instance and ends with the result as the exit status (see the reference compiler's
+  README, "Packages"). `front_end` views each argument as text of the arena (`Str::from_static`), copying nothing.
 - **Files.** `std::fs::read_to_arena` reads a source, a manifest or a KURS file into the arena;
   `std::fs::write` writes the C. `resolve::resolver` lists source directories with
   `std::fs::read_dir`, asks `std::fs::path_exists` for a `kur.toml`, and resolves paths as

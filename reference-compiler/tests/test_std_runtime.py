@@ -274,7 +274,7 @@ class StdRuntimeTests(unittest.TestCase):
             package(directory, source, deps)
             resolver, sigs, program = lowered(directory)
             c_file = directory / "main.c"
-            c_file.write_text(emit_c(program, check_program(program), sigs.name(resolver.packages[0].entry_decl),
+            c_file.write_text(emit_c(program, check_program(program), program.entry,
                                      runtime_of(resolver.packages)))
             executable = directory / "main"
             c_sources, flags = linked(resolver.packages)
@@ -979,25 +979,51 @@ use std::fmt::Write;
                 result = self.run_program(imports + source, args=args)
                 self.assertEqual((result.stdout, result.returncode, result.stderr), (stdout, status, stderr))
 
-    def test_an_entry_of_another_shape_is_rejected(self):
-        for source in ("fn main(argc: i32, argv: *(*u8)) -> i32 { 0 }\n", "fn main() -> u32 { 0 }\n",
-                       "use std::io::Error!;\nuse std::option::Result;\nfn main() -> Result[u32, Error!] { Result::Ok.(0) }\n",
-                       # The shape of `Result[(), std::io::Error!]` and of `Args` is not enough: their `Err`
-                       # would be printed as an errno, and a struct filled from `argv`.
-                       "use std::option::Result;\nexposed struct ParseError { line: i32 }\n"
-                       "fn main() -> Result[(), ParseError] { Result::Ok.(()) }\n",
-                       "use std::io::Error!;\nenum Outcome! { Ok(()), Err(Error!) }\nfn main() -> Outcome! { Outcome!::Ok.(()) }\n",
-                       "exposed struct Line { argv: *(*u8), count: usize }\nfn main(args: Line) -> i32 { 0 }\n"):
+    def test_an_entry_whose_types_have_no_instance_is_rejected(self):
+        # C's `main` makes an entry's argument through `FromArgs` and its result the exit status through
+        # `ExitStatus`; a type of the same shape as one with an instance is not enough.
+        uses = "use std::io::Error!;\nuse std::option::Result;\n"
+        no_instance = "for which no instance of core::process::"
+        for source, message in (
+            ("fn main(argc: i32, argv: *(*u8)) -> i32 { 0 }\n",
+             "the entry t::main must be safe, not generic and without premises, and take nothing or one argument by value"),
+            ("fn main() -> u32 { 0 }\n", f"the entry t::main returns u32, {no_instance}ExitStatus holds"),
+            (uses + "fn main() -> Result[u32, Error!] { Result::Ok.(0) }\n",
+             f"the entry t::main returns core::option::Result[u32, std::io::Error!], {no_instance}ExitStatus holds"),
+            (uses + "exposed struct ParseError { line: i32 }\nfn main() -> Result[(), ParseError] { Result::Ok.(()) }\n",
+             f"the entry t::main returns core::option::Result[unit, t::ParseError], {no_instance}ExitStatus holds"),
+            (uses + "enum Outcome! { Ok(()), Err(Error!) }\nfn main() -> Outcome! { Outcome!::Ok.(()) }\n",
+             f"the entry t::main returns t::Outcome!, {no_instance}ExitStatus holds"),
+            ("exposed struct Line { argv: *(*u8), count: usize }\nfn main(args: Line) -> i32 { 0 }\n",
+             f"the entry t::main takes t::Line, {no_instance}FromArgs holds"),
+        ):
             with self.subTest(source=source), tempfile.TemporaryDirectory(prefix="kursal-std-") as base:
                 directory = Path(base)
                 package(directory, source, ("std",))
-                resolver, sigs, program = lowered(directory)
                 with self.assertRaises(KursError) as raised:
-                    emit_c(program, check_program(program), sigs.name(resolver.packages[0].entry_decl))
-                self.assertEqual(str(raised.exception),
-                                 "backend: the entry t::main must be `fn()`, `fn() -> i32` or "
-                                 "`fn() -> Result[(), std::io::Error!]`, each with or without a parameter "
-                                 "`args: std::process::Args`, and safe, not generic and without premises")
+                    lowered(directory)
+                self.assertIn(message, str(raised.exception))
+
+    def test_a_package_gives_its_own_types_to_an_entry(self):
+        # Neither trait knows `std`: a package's instances make its own types an entry's argument and
+        # result, and `core`'s `Result` instance exits as what it holds does.
+        result = self.run_program('''
+            use std::process::{ExitStatus, FromArgs};
+            use std::option::Result;
+            exposed struct Count { n: usize }
+            instance FromArgs[Count] {
+                unsafe fn from_args(count: usize, values: *(*u8)) -> Count { Count.{ n: count } }
+            }
+            exposed struct Code { value: i32 }
+            instance ExitStatus[Code] {
+                fn exit_status(result: Code) -> i32 { result.value }
+            }
+            fn main(args: Count) -> Result[(), Code] {
+                if args.n == 1usize { Result::Ok.(()) } else { Result::Err.(Code.{ value: args.n as i32 + 40 }) }
+            }
+        ''', args=("x", "y"))
+        self.assertEqual((result.stdout, result.returncode, result.stderr), ("", 43, ""))
+        self.assertEqual(self.run_program("fn main() { }").returncode, 0)
 
     def test_run_reports_exit_signal_and_spawn_errors(self):
         self.expect('''
@@ -3167,7 +3193,7 @@ fn main() {
             package(directory, source, ("core", "alloc"))
             resolver, sigs, program = lowered(directory)
             c_file, o_file = directory / "main.c", directory / "main.o"
-            c_file.write_text(emit_c(program, check_program(program), sigs.name(resolver.packages[0].entry_decl)))
+            c_file.write_text(emit_c(program, check_program(program), program.entry))
             built = subprocess.run([c_compiler(), *FLAGS, "-c", str(c_file), "-o", str(o_file)], capture_output=True, text=True)
             self.assertEqual(built.returncode, 0, built.stderr[:500])
             symbols = subprocess.run(["nm", "-u", str(o_file)], capture_output=True, text=True, check=True).stdout.split()

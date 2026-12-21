@@ -587,7 +587,7 @@ fn main(args: Args) -> i32 {
             program = lower(resolver, sigs)
             checker = check_program(program)
             c_file = directory / "main.c"
-            c_file.write_text(emit_c(program, checker, sigs.name(resolver.packages[0].entry_decl)))
+            c_file.write_text(emit_c(program, checker, program.entry))
             self.assertEqual(compile_and_run(c_file, directory / "main"), 8)
             symbols = subprocess.run(["nm", str(directory / "main")], capture_output=True, text=True, check=True).stdout
             self.assertIn("4kept", symbols)
@@ -609,7 +609,7 @@ fn main() -> i32 { (folded(2u32) + folded(3u32) + kept(2u32)) as i32 }
             program = lower(resolver, sigs)
             checker = check_program(program)
             c_file = directory / "main.c"
-            c_file.write_text(emit_c(program, checker, sigs.name(resolver.packages[0].entry_decl)))
+            c_file.write_text(emit_c(program, checker, program.entry))
             out = directory / "main"
             built = subprocess.run(cc_command([str(c_file)], str(out), "-O0"), capture_output=True, text=True)
             self.assertEqual(built.returncode, 0, built.stderr[:300])
@@ -649,7 +649,7 @@ fn main() -> i32 {
             program = lower(resolver, sigs)
             checker = check_program(program)
             c_file = directory / "main.c"
-            c_file.write_text(emit_c(program, checker, sigs.name(resolver.packages[0].entry_decl)))
+            c_file.write_text(emit_c(program, checker, program.entry))
             self.assertEqual(compile_and_run(c_file, directory / "main"), 22)
 
     def test_copy_locals_use_ssa_across_joins_and_back_edges(self):
@@ -716,7 +716,7 @@ fn main() -> i32 {
             sigs = signatures(resolver)
             program = lower(resolver, sigs)
             c_file = directory / "main.c"
-            c_file.write_text(emit_c(program, check_program(program), sigs.name(resolver.packages[0].entry_decl)))
+            c_file.write_text(emit_c(program, check_program(program), program.entry))
             self.assertEqual(compile_and_run(c_file, directory / "main"), 0)
 
     @unittest.skipUnless((LIB / "std" / "kur.toml").exists(), "needs the standard library")
@@ -772,7 +772,7 @@ fn main() -> i32 {
             sigs = signatures(resolver)
             program = lower(resolver, sigs)
             c_file = directory / "main.c"
-            c_file.write_text(emit_c(program, check_program(program), sigs.name(resolver.packages[0].entry_decl)))
+            c_file.write_text(emit_c(program, check_program(program), program.entry))
             self.assertEqual(compile_and_run(c_file, directory / "main"), 121)
 
     def test_named_lending_function_values_preserve_pointer_calls(self):
@@ -796,7 +796,7 @@ fn main() -> i32 {
             program = lower(resolver, sigs)
             self.assertFalse(any("#adapter" in name for name in program.funs))
             c_file = directory / "main.c"
-            c_file.write_text(emit_c(program, check_program(program), sigs.name(resolver.packages[0].entry_decl)))
+            c_file.write_text(emit_c(program, check_program(program), program.entry))
             self.assertEqual(compile_and_run(c_file, directory / "main"), 10)
 
     def test_trait_implementation_preserves_place_parameters(self):
@@ -828,7 +828,7 @@ fn main() -> i32 {{ 0 }}
                     program = lower(resolver, sigs)
                     checker = check_program(program)
                     c_file = directory / "main.c"
-                    c_file.write_text(emit_c(program, checker, sigs.name(resolver.packages[0].entry_decl)))
+                    c_file.write_text(emit_c(program, checker, program.entry))
                     self.assertEqual(compile_and_run(c_file, directory / "main"), CHECKSUMS[name])
 
 

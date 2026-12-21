@@ -35,6 +35,7 @@ from .infer import (POINTER_OPS, BuiltinCall, Capture, ClosureCall, LentClosureC
 from .sexpr import Atom, KursError, List, Position, Str
 from .sigs import OPERATORS, ConstValue, InstanceSig, OpConst, Sig, Signatures
 from .resolve import Resolver, listed
+from .entry import entry_wrapper
 from .types import (apart, brand_name, checked_only, contains, equal, foreach_item, function_types, mapped_component, mapped_operand,
                     pointer_cast_fits, Surface, Types, free_brands, subst)
 
@@ -68,6 +69,8 @@ type BindingId = int | str       # source binder id, or a component of a ..rest 
 @dataclass
 class LoweredProgram(C.Program):
     errors: list[tuple[str, Exception]] = field(default_factory=list)
+    # The function C's `main` enters, for an executable: its entry's wrapper (`entry.entry_wrapper`).
+    entry: Optional[str] = None
 
 
 @dataclass
@@ -2370,4 +2373,14 @@ def lower(resolver: Resolver, sigs: Signatures, strict: bool = True) -> LoweredP
     Not strict, a function that cannot be lowered is left out and listed in the returned program's `.errors`."""
     lowering = Lowering(resolver, sigs)
     program = lowering.run(strict)
+    decl = resolver.packages[0].entry_decl if resolver.packages else None
+    if decl is not None:
+        # An entry not lowered as a function of its own (one taking lent closures) is the backend's to reject.
+        program.entry = sigs.name(decl)
+        if program.entry in program.funs:
+            assert decl.module is not None
+            with resolver.located(decl.module, decl.node.pos):
+                wrapper = entry_wrapper(program.funs[program.entry], program.instances)
+            program.funs[wrapper.name] = wrapper
+            program.entry = wrapper.name
     return program

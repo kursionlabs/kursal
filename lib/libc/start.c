@@ -63,16 +63,3 @@ uint64_t kur_libc_process_hash_seed(uint32_t word) {
     }
     return hash_seed[word & 1u];
 }
-
-/* Reports the `std::io::Error!` an executable's entry returned, its errno
- * `code`, on stderr: `error: ` and the C library's description of the
- * errno, then the errno itself, as `error: No such file or directory
- * (error 2)`. The C `main` the compiler writes for an entry returning
- * `Result[(), std::io::Error!]` calls it before exiting with status 1. */
-void kur_libc_process_report_error(int32_t code) {
-    /* `strerror` may share a buffer between threads, and other threads may
-     * still run here, so the description is read thread-safely. */
-    uint8_t text[256];
-    uintptr_t n = kur_libc_error_message(code, text, sizeof text);
-    fprintf(stderr, "error: %.*s (error %d)\n", (int)n, (const char *)text, (int)code);
-}

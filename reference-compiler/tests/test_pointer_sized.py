@@ -67,7 +67,7 @@ def build(source: str) -> tuple[object, str, str]:
         sigs = signatures(resolver)
         program = lower(resolver, sigs)
         checker = check_program(program)
-        c = emit_c(program, checker, sigs.name(resolver.packages[0].entry_decl))
+        c = emit_c(program, checker, program.entry)
         return sigs, emit_kurs(program), c
 
 

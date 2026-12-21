@@ -32,7 +32,7 @@ class TrapTests(unittest.TestCase):
         resolver = resolve(directory)
         sigs = signatures(resolver)
         program = lower(resolver, sigs)
-        return program, sigs.name(resolver.packages[0].entry_decl)
+        return program, program.entry
 
     def run_source(self, source: str) -> int | str:
         with tempfile.TemporaryDirectory(prefix="kursal-trap-") as base:

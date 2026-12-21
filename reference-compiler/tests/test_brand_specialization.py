@@ -47,7 +47,7 @@ class BrandSpecializationTests(unittest.TestCase):
             sigs = signatures(resolver)
             cls.program = lower(resolver, sigs)
             cls.backend = Backend(cls.program, check_program(cls.program))
-            cls.c = cls.backend.emit_program(sigs.name(resolver.packages[0].entry_decl))
+            cls.c = cls.backend.emit_program(cls.program.entry)
             c_file = directory / "main.c"
             c_file.write_text(cls.c)
             cls.status = compile_and_run(c_file, directory / "main")

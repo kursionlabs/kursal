@@ -303,7 +303,7 @@ class TomlTests(unittest.TestCase):
         sigs = signatures(resolver)
         program = lower(resolver, sigs)
         c_file = directory / "main.c"
-        c_file.write_text(emit_c(program, check_program(program), sigs.name(resolver.packages[0].entry_decl), runtime_of(resolver.packages)))
+        c_file.write_text(emit_c(program, check_program(program), program.entry, runtime_of(resolver.packages)))
         executable = directory / "decoder"
         c_sources, link_flags = linked(resolver.packages)
         built = subprocess.run(cc_command([str(c_file), *c_sources], str(executable), *link_flags), capture_output=True, text=True)
