@@ -178,17 +178,17 @@ instance Read[Tag!['k, 'p] -> 'k] {
 /// A context that lends the capability of domain `'k`: the `Exclusive!['k]`
 /// itself, or a value holding it, such as an arena with its capability
 /// (`alloc::arena::Domain!`) or a program's own context. Code that reads or
-/// writes the domain takes `@cx: C` with `where Mutate[C -> 'k, R]`, opens
+/// writes the domain takes `@cx: C` with `where Mutate[C -> R, 'k]`, opens
 /// it for the capability, and closes it again before it returns:
 ///
-///     let (tag, rest) = Mutate[C -> 'k, R]::open(cx);
+///     let (tag, rest) = Mutate[C -> R, 'k]::open(cx);
 ///     ... &tag ...
-///     cx = Mutate[C -> 'k, R]::close(tag, rest);
+///     cx = Mutate[C -> R, 'k]::close(tag, rest);
 ///
 /// `R` is what the context holds besides the capability, handed back whole.
 /// The capability is really taken out and put back, never assumed: an
 /// instance cannot make an `Exclusive!['k]` it does not hold.
-forall Self -> 'k, R.
+forall Self -> R, 'k.
 trait Mutate {
     /// The capability taken out of `cx`, and the rest of the context.
     fn open(cx: Self) -> (Exclusive!['k], R);
@@ -198,7 +198,7 @@ trait Mutate {
 
 /// An `Exclusive!` lends itself, with nothing else held.
 forall 'k.
-instance Mutate[Tag!['k, 'k] -> 'k, ()] {
+instance Mutate[Tag!['k, 'k] -> (), 'k] {
     fn open(cx: Exclusive!['k]) -> (Exclusive!['k], ()) {
         (cx, ())
     }
@@ -211,7 +211,7 @@ instance Mutate[Tag!['k, 'k] -> 'k, ()] {
 /// The cell a `Shared!` keeps in memory its maker provides: how many shares
 /// there are, the node they all read through, and the owner of the memory,
 /// handed back with the node.
-forall 'k, 'p, S.
+forall S, 'k, 'p.
 struct Counted! {
     count: usize,
     tag: Tag!['k, 'p],
@@ -234,9 +234,9 @@ struct Counted! {
 /// Each share is an obligation for the owner in the cell (`core::marker`):
 /// an `S` that held a share of its own cell would keep the count from ever
 /// reaching zero, so the ownership-cycle check rejects one.
-forall 'k, 'p, S.
+forall S, 'k, 'p.
 struct Shared! {
-    cell: *Counted!['k, 'p, S],
+    cell: *Counted![S, 'k, 'p],
     owes: Obligation[S],
 }
 
@@ -244,13 +244,13 @@ impl Shared! {
     /// The bytes a cell for owner type `S` takes.
     forall S.
     fn cell_size() -> usize {
-        core::mem::sizeof[Counted!['static, 'static, S]]()
+        core::mem::sizeof[Counted![S, 'static, 'static]]()
     }
 
     /// The alignment a cell for owner type `S` needs.
     forall S.
     fn cell_align() -> usize {
-        core::mem::alignof[Counted!['static, 'static, S]]()
+        core::mem::alignof[Counted![S, 'static, 'static]]()
     }
 
     /// `node`, shared, with its cell at `at`: the first of its shares.
@@ -261,17 +261,17 @@ impl Shared! {
     /// them so: it is what the last share hands back for the memory to be
     /// reused.
     forall 'k, 'p, S.
-    unsafe fn place(node: Tag!['k, 'p], at: *u8, owner: S) -> Shared!['k, 'p, S] {
-        let cell = unsafe (at as *Counted!['k, 'p, S]);
+    unsafe fn place(node: Tag!['k, 'p], at: *u8, owner: S) -> Shared![S, 'k, 'p] {
+        let cell = unsafe (at as *Counted![S, 'k, 'p]);
         unsafe *cell = Counted!.{ count: 1usize, tag: node, owner };
         Shared!.{ cell, owes: obligation() }
     }
 }
 
-forall 'k, 'p, S.
-impl Shared!['k, 'p, S] {
+forall S, 'k, 'p.
+impl Shared![S, 'k, 'p] {
     /// Another share of the same node.
-    fn share(&self) -> Shared!['k, 'p, S] {
+    fn share(&self) -> Shared![S, 'k, 'p] {
         let cell = self.cell;
         // A share is held, so the count is at least one and the cell lives;
         // the new share needs no ordering with anything the others did.
@@ -296,7 +296,7 @@ impl Shared!['k, 'p, S] {
 
     /// The node and the owner of the cell's memory, when this is the only
     /// share; else the share back.
-    fn try_unique(self) -> Result[(Tag!['k, 'p], S), Shared!['k, 'p, S]] {
+    fn try_unique(self) -> Result[(Tag!['k, 'p], S), Shared![S, 'k, 'p]] {
         let { cell, owes: _ } = self;
         let (old, swapped) = unsafe (unsafe (cell as *usize)).compare_exchange(1usize, 0usize, Ordering::Acquire, Ordering::Relaxed);
         if !swapped {
@@ -308,21 +308,21 @@ impl Shared!['k, 'p, S] {
 }
 
 /// A share reads the domain as its node does.
-forall 'k, 'p, S.
-instance Read[Shared!['k, 'p, S] -> 'k] {
+forall S, 'k, 'p.
+instance Read[Shared![S, 'k, 'p] -> 'k] {
     forall Ret.
-    fn read(&cx: Shared!['k, 'p, S], f: closure(&_: Witness!['k]) -> Ret) -> Ret {
+    fn read(&cx: Shared![S, 'k, 'p], f: closure(&_: Witness!['k]) -> Ret) -> Ret {
         let cell = cx.cell;
         // The share is lent for the call, so the cell and its node live.
-        Read[Counted!['k, 'p, S] -> 'k]::read(unsafe &*cell, f)
+        Read[Counted![S, 'k, 'p] -> 'k]::read(unsafe &*cell, f)
     }
 }
 
 /// The cell reads through its node.
-forall 'k, 'p, S.
-instance Read[Counted!['k, 'p, S] -> 'k] {
+forall S, 'k, 'p.
+instance Read[Counted![S, 'k, 'p] -> 'k] {
     forall Ret.
-    fn read(&cx: Counted!['k, 'p, S], f: closure(&_: Witness!['k]) -> Ret) -> Ret {
+    fn read(&cx: Counted![S, 'k, 'p], f: closure(&_: Witness!['k]) -> Ret) -> Ret {
         Read[Tag!['k, 'p] -> 'k]::read(&cx.tag, f)
     }
 }

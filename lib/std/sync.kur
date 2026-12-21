@@ -17,7 +17,7 @@
 //! as `std::thread` describes.
 //!
 //! The value is any type. One lock over a whole domain is
-//! `Mutex['m, Exclusive!['k]]`: the domain's `Ref`s and `Slice`s are `Copy`
+//! `Mutex[Exclusive!['k], 'm]`: the domain's `Ref`s and `Slice`s are `Copy`
 //! and go to every thread, and only the thread holding the lock has the
 //! capability to write through them.
 //!
@@ -37,29 +37,29 @@ use core::sync as lock;
 use libc::sync::Parker;
 
 /// A lock over a value of type `V`, in domain `'m`, on the heap. `Copy`:
-/// every operation takes a token of `'m` or a `Held!['m, V]`.
-forall 'm, V.
-type Mutex = lock::Mutex['m, V, Parker];
+/// every operation takes a token of `'m` or a `Held![V, 'm]`.
+forall V, 'm.
+type Mutex = lock::Mutex[V, Parker, 'm];
 
-/// The receipt of holding a `Mutex['m, V]`, owed its value: discharging it
+/// The receipt of holding a `Mutex[V, 'm]`, owed its value: discharging it
 /// with the value puts the value back and frees the lock.
-forall 'm, V.
-type Held! = lock::Held!['m, V, Parker];
+forall V, 'm.
+type Held! = lock::Held![V, Parker, 'm];
 
-/// The record that a `Mutex['m, V]` holds a value: only its `dispose`, with
+/// The record that a `Mutex[V, 'm]` holds a value: only its `dispose`, with
 /// the root of `'m` and the lock held, consumes it, and frees its memory.
-forall 'm, V.
-type Guarded! = lock::Guarded!['m, V, Parker, Uninit!];
+forall V, 'm.
+type Guarded! = lock::Guarded![V, Parker, Uninit!, 'm];
 
 /// A condition on the lock of domain `'m`, in its own domain `'c`. `Copy`:
 /// every operation takes a token of `'c`.
 forall 'm, 'c.
-type Condvar = lock::Condvar['m, 'c, Parker];
+type Condvar = lock::Condvar[Parker, 'm, 'c];
 
 /// The record that a condition of domain `'c` takes memory on the heap:
 /// only its `dispose`, with the root of `'c`, consumes it, and frees it.
 forall 'c.
-type Occupied! = lock::Occupied!['c, Uninit!];
+type Occupied! = lock::Occupied![Uninit!, 'c];
 
 /// A block on the heap of `size` bytes, aligned for any type, which only
 /// the returned owner reaches: what a lock or a condition asks for, at any
@@ -73,7 +73,7 @@ fn block(size: usize) -> (*u8, Uninit!) {
 /// fresh domain and the `Guarded!` that ends it. Traps when no lock can be
 /// made, as `HeapAllocator::alloc` does when it can allocate nothing.
 forall V.
-fn mutex(value: V) -> exists 'm. (Mutex['m, V], Exclusive!['m], Guarded!['m, V]) {
+fn mutex(value: V) -> exists 'm. (Mutex[V, 'm], Exclusive!['m], Guarded![V, 'm]) {
     let (at, owner) = block(lock::Mutex::cell_size[V]());
     // The block is the lock's alone while the `Guarded!` keeps its owner.
     unsafe lock::Mutex::place[V, Parker, Uninit!](value, at, owner)
@@ -82,7 +82,7 @@ fn mutex(value: V) -> exists 'm. (Mutex['m, V], Exclusive!['m], Guarded!['m, V])
 /// A condition on `lock`, on the heap, with the root capability of its
 /// fresh domain and the `Occupied!` that ends it. Traps when no condition can be made, as `mutex` does.
 forall 'm, V.
-fn condvar(on: Mutex['m, V]) -> exists 'c. (Condvar['m, 'c], Exclusive!['c], Occupied!['c]) {
+fn condvar(on: Mutex[V, 'm]) -> exists 'c. (Condvar['m, 'c], Exclusive!['c], Occupied!['c]) {
     let (at, owner) = block(lock::Condvar::cell_size());
     // The block is the condition's alone until it ends and hands back its owner.
     unsafe lock::Condvar::place(on, at, owner)
@@ -92,7 +92,7 @@ fn condvar(on: Mutex['m, V]) -> exists 'c. (Condvar['m, 'c], Exclusive!['c], Occ
 /// (`core::cap::Shared!`). The last share's `release` hands back the node and
 /// the cell's block, which `dispose` frees.
 forall 'k, 'p.
-fn shared(node: Tag!['k, 'p]) -> Shared!['k, 'p, Uninit!] {
+fn shared(node: Tag!['k, 'p]) -> Shared![Uninit!, 'k, 'p] {
     let block = HeapAllocator::alloc(Shared!::cell_size[Uninit!]());
     let (at, extent) = block.into_parts();
     // `alloc` gives memory aligned for any type, of the cell's size, that

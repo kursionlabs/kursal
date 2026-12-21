@@ -139,14 +139,14 @@ std's holders:
 | `HashMap![K,V,'k]` | `alloc::collections::hashmap` | `Obligation[(K, V)]`: its `Allocation!` is over the table, whose slots hold the keys and values, read through pointers |
 | `OwnedMap![K,V]` | `alloc::collections::hashmap` | `Ownership[(K, V)]`: holds the table, released with its root |
 | `Drain![K,V,'k]` | `alloc::collections::hashmap` | `Ownership[(K, V)]`: holds the map's `Allocation!` together with its root, `Exclusive!['k]`, so it is a fused owner, not an obligation |
-| `Guarded!['m, V, P, S]` | `core::sync` | `Obligation[V]`: the value in the lock, owed back; holds the owner `S` of the lock's memory |
+| `Guarded![V, P, S, 'm]` | `core::sync` | `Obligation[V]`: the value in the lock, owed back; holds the owner `S` of the lock's memory |
 | `Thread![Ret]` | `std::thread` | `Ownership[Ret]`: the result `join` hands back |
 
 The arena's types (`Arena!`, `ArenaVec`, `ArenaMap`, `List`) hold only
 `Copy` values, which owe nothing, and `Ref`, `Slice`, `Str`, `Mutex` and
-`Condvar` own nothing: a `Mutex['m, V, P]` is a `Copy` handle, and the
+`Condvar` own nothing: a `Mutex[V, P, 'm]` is a `Copy` handle, and the
 value in its cell is owed back by the one `Guarded!`, which also holds the
-owner of the lock's memory, as `Occupied!['c, S]` holds a condition's. `Buffer!` and `Uninit!`
+owner of the lock's memory, as `Occupied![S, 'c]` holds a condition's. `Buffer!` and `Uninit!`
 hold bytes; a linear value written into them by an `unsafe` store is
 outside the check (condition 4 above) unless a type that carries its marker
 wraps them, as `OwnedVec!` wraps its `Uninit!`.
@@ -662,7 +662,7 @@ about a pointer in the signature:
 | `core::park::RawLock::place`, `RawCond::place` | `at` is aligned memory of the word's size (`u32`, `CondWords`) that nothing but the handles made from it reads or writes while any is used. `core::sync::Mutex::place` and `Condvar::place` place them at the memory their own callers give, under the obligations below |
 | `core::park::RawLock::lock`, `try_lock` | the lock's word lives for the call. `core::sync::Mutex` calls them while a token of the lock's domain is shown, and its memory is handed back only for that domain's root |
 | `core::park::RawLock::unlock` | the word lives for the call, and the lock is held, by a taking no other unlock answers. Any thread may unlock it. `core::sync::Held!`'s `Discharge` instance and `Mutex::update` unlock it for the `Held!` they consume, which only a taking made |
-| `core::park::RawCond::wait` | the condition's words and `lock`'s live for the call; the caller holds `lock`, by a taking no other unlock answers; and every wait on the condition that overlaps this one is with the same lock. `core::sync::Condvar::wait` calls it for the `Held!['m, V]` it was given, whose lock's brand is the one the condition's type names, while a token of `'m` is shown and one of the condition's domain lent |
+| `core::park::RawCond::wait` | the condition's words and `lock`'s live for the call; the caller holds `lock`, by a taking no other unlock answers; and every wait on the condition that overlaps this one is with the same lock. `core::sync::Condvar::wait` calls it for the `Held![V, 'm]` it was given, whose lock's brand is the one the condition's type names, while a token of `'m` is shown and one of the condition's domain lent |
 | `core::park::RawCond::notify` | the condition's words live for the call. `core::sync::Condvar::notify_one` and `notify_all` call it while a token of the condition's domain is shown, and `Occupied!` hands its memory back only for that domain's root |
 | `core::cap::Shared!::place` | `at` is `cell_size[S]()` bytes aligned to `cell_align[S]()`, which nothing but the shares made from it reads or writes for as long as `owner` lives, and `owner` keeps them so: the last share hands it back for the memory to be reused. `std::sync::shared` places the cell in a heap block whose `Uninit!` is the owner |
 | `core::sync::Mutex::place` | `at` is `Mutex::cell_size[V]()` bytes aligned to `Mutex::cell_align[V]()`, which nothing but the lock reads or writes for as long as `owner` is kept: the `Guarded!` keeps it, and hands it back only once the lock has ended (`release`) or disposes of it (`dispose`). `std::sync::mutex` places the lock in a heap block whose `Uninit!` is the owner |
@@ -849,8 +849,8 @@ Types whose hidden representation protects authority or bounds:
 | `Thread!` | `libc::thread` | owns one `pthread_t` handle that `join` frees; forging one joins and frees an arbitrary pointer |
 | `Parker` | `libc::sync` | never made: the platform's `Park`, a type whose every operation is `unsafe` |
 | `RawLock`, `RawCond`, `CondWords` | `core::park` | handles to a lock's or condition's words in memory their maker provides; every operation on one is `unsafe`, so a forged one grants nothing safe |
-| `Mutex['m, V, P]`, `Held!['m, V, P]`, `Guarded!['m, V, P, S]`, `Cell[V]`, `Block[V]` | `core::sync` | a lock whose cell holds a `V` while no thread holds the lock, and whose domain `'m` is the lock's own: a token of `'m` shown proves the lock alive, a `Held!['m, V]` that the caller holds it, and the one `Guarded!['m, V]` that the value is still owed back. A forged `Held!` would release a lock another thread holds; a forged `Mutex` would name a lock and cell of another type; a forged `Guarded!` would hand back a lock's memory twice. All hold a brand, so no unsafe cast makes one (section 4) |
-| `Condvar['m, 'c, P]`, `Occupied!['c, S]` | `core::sync` | a condition on the lock of `'m`, alive while a token of its own domain `'c` is, and the one record that its memory is still in use: a forged `Condvar` would wait with another lock, which `RawCond::wait` forbids, or outlive its condition; a forged `Occupied!` would hand back its memory while threads still wait. Both hold brands, so no unsafe cast makes one (section 4) |
+| `Mutex[V, P, 'm]`, `Held![V, P, 'm]`, `Guarded![V, P, S, 'm]`, `Cell[V]`, `Block[V]` | `core::sync` | a lock whose cell holds a `V` while no thread holds the lock, and whose domain `'m` is the lock's own: a token of `'m` shown proves the lock alive, a `Held![V, 'm]` that the caller holds it, and the one `Guarded![V, 'm]` that the value is still owed back. A forged `Held!` would release a lock another thread holds; a forged `Mutex` would name a lock and cell of another type; a forged `Guarded!` would hand back a lock's memory twice. All hold a brand, so no unsafe cast makes one (section 4) |
+| `Condvar[P, 'm, 'c]`, `Occupied![S, 'c]` | `core::sync` | a condition on the lock of `'m`, alive while a token of its own domain `'c` is, and the one record that its memory is still in use: a forged `Condvar` would wait with another lock, which `RawCond::wait` forbids, or outlive its condition; a forged `Occupied!` would hand back its memory while threads still wait. Both hold brands, so no unsafe cast makes one (section 4) |
 | `Thread![Ret]`, `SpawnPayload`, `ResultBox` | `std::thread` | a spawned thread whose `join` reads back a `ResultBox[Ret]`; a forged one would read any thread's result as a `Ret`. The boxes never leave the module |
 | `Parser`, `FlagNode`, `KeyPath` | `toml::parser` | the parser's own state and its record of what a document has defined; nothing outside reads or makes them |
 

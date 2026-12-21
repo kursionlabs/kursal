@@ -34,3 +34,7 @@ containers with the fallible constructors, which return an `AllocError` instead:
 container made so still aborts if it later fails to grow.
 [`lib/std/CONTRACTS.md`](std/CONTRACTS.md) records the obligation of every function with a raw
 pointer in its signature, and why the rest are safe.
+
+A type or trait of the library takes its brands after its other parameters, keeping their own order:
+`Slice[T, 'k]`, `HashMap![K, V, B, 'k]`, `Mutex[V, P, 'm]`, `Condvar[P, 'm, 'c]`, and a trait's
+outputs alike, `Allocate[C -> R, 'k]`. A library's own types are better written the same way.
