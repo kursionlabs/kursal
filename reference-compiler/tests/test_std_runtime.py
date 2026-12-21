@@ -2,7 +2,9 @@
 checking its own results; and programs that misuse it, rejected."""
 
 import os
+import re
 import resource
+import shutil
 import signal
 import subprocess
 import sys
@@ -266,9 +268,9 @@ class StdRuntimeTests(unittest.TestCase):
     def run_program(self, source: str, deps: tuple[str, ...] = ("std",), stdin: str = "",
                     args: tuple[str, ...] = (), preexec: Optional[Callable[[], None]] = None,
                     stdout: Optional[IO[str]] = None, stdin_fd: Optional[int] = None, counted: bool = False,
-                    ) -> subprocess.CompletedProcess[str]:
-        """Builds `source` as a package with `deps` and runs it; the completed process. With `counted`, the
-        program is linked with COUNTERS."""
+                    runner: tuple[str, ...] = ()) -> subprocess.CompletedProcess[str]:
+        """Builds `source` as a package with `deps` and runs it, after the command `runner` if any; the
+        completed process. With `counted`, the program is linked with COUNTERS."""
         with tempfile.TemporaryDirectory(prefix="kursal-std-") as base:
             directory = Path(base)
             package(directory, source, deps)
@@ -285,7 +287,7 @@ class StdRuntimeTests(unittest.TestCase):
             built = subprocess.run(cc_command(sources, str(executable), *link), capture_output=True, text=True)
             self.assertEqual(built.returncode, 0, built.stderr[:500])
             source_in: dict[str, object] = {"input": stdin} if stdin_fd is None else {"stdin": stdin_fd}
-            return subprocess.run([str(executable), *args], **source_in,  # type: ignore[call-overload]
+            return subprocess.run([*runner, str(executable), *args], **source_in,  # type: ignore[call-overload]
                                   stdout=stdout if stdout is not None else subprocess.PIPE,
                                   stderr=subprocess.PIPE, text=True, timeout=60, cwd=directory, preexec_fn=preexec)
 
@@ -3225,7 +3227,7 @@ fn main() {
         for load in loads.split():
             self.assertLessEqual(int(load), 16, loads)
 
-    def test_a_hosted_program_draws_its_seed_at_start(self):
+    def test_a_hosted_program_draws_one_seed(self):
         """`std::process::hash_seed` is the same throughout a process, and another process draws another: a
         string hashed twice in one run hashes alike, and differently in the next run."""
         source = '''
@@ -3249,6 +3251,57 @@ fn main() {
             self.assertEqual(first, second)
             runs.append(first)
         self.assertNotEqual(runs[0], runs[1])
+
+    @unittest.skipUnless(shutil.which("strace"), "strace not installed")
+    def test_only_a_program_that_reads_the_seed_asks_for_entropy(self):
+        """The seed is drawn on its first read: a program that never hashes makes no blocking `getrandom`
+        call, and one that reads the seed twice makes one (`getentropy`'s, with no flags). The C library's
+        own start-up asks too, every program alike, but with `GRND_NONBLOCK`, which never waits."""
+        def getrandom_calls(source: str) -> int:
+            with tempfile.TemporaryDirectory(prefix="kursal-strace-") as base:
+                trace = Path(base) / "trace"
+                result = self.run_program(source, runner=("strace", "-f", "-qq", "-e", "trace=getrandom", "-o", str(trace)))
+                self.assertEqual(result.returncode, 0, result.stderr[:500])
+                return sum(re.search(r"getrandom\(.*, \d+, 0\) = ", line) is not None for line in trace.read_text().splitlines())
+        self.assertEqual(getrandom_calls('''
+            use std::io::print;
+            fn main() { print("no hashing\\n").ignore(); }'''), 0)
+        self.assertEqual(getrandom_calls('''
+            use std::hash::key_hash;
+            use std::process::hash_seed;
+            fn main() -> i32 {
+                let a = key_hash(&(), &1u64, hash_seed());
+                let b = key_hash(&(), &1u64, hash_seed());
+                if a == b { 0 } else { 1 }
+            }'''), 1)
+
+    def test_threads_reading_the_seed_first_see_one_seed(self):
+        """Threads that each read the seed first, at once, wait for one draw and see the same seed."""
+        self.expect('''
+            use std::hash::key_hash;
+            use std::process::hash_seed;
+            use std::thread::{Thread!, spawn};
+            use std::option::Result;
+            fn hashed() -> u64 { key_hash(&(), &"a fixed string", hash_seed()) }
+            fn started() -> Thread![u64] {
+                match spawn(|| -> u64 { hashed() }) {
+                    Result::Ok(t) => t,
+                    Result::Err(failed) => {
+                        let (f, error) = failed;
+                        error.dispose();
+                        std::process::exit(2)
+                    },
+                }
+            }
+            fn main() -> i32 {
+                let a = started();
+                let b = started();
+                let c = started();
+                let d = started();
+                let here = hashed();
+                let (x, y, z, w) = (a.join(), b.join(), c.join(), d.join());
+                if x == here && y == here && z == here && w == here { 0 } else { 1 }
+            }''')
 
     def test_a_freestanding_map_needs_no_new_c_symbol(self):
         """C made for a freestanding target (`kursal c --entry`, not hosted) of a program with a `HashMap!`

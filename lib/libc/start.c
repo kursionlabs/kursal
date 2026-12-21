@@ -1,8 +1,9 @@
 /* What the C `main` of an executable calls: start-up, which readies the
- * standard descriptors, SIGPIPE, SIGCHLD and the hash seed, and the report of an
- * error the entry returned; and the hash seed start-up drew. */
+ * standard descriptors, SIGPIPE and SIGCHLD; and the process's hash seed,
+ * drawn the first time it is read. */
 #include "common.h"
 #include <fcntl.h>
+#include <pthread.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -11,12 +12,11 @@
 #include <sys/random.h>
 #endif
 
-/* The process's hash seed, which `kur_libc_process_start` draws from the
- * operating system before any Kursal code runs and nothing changes after,
- * so threads read it without a lock. */
+/* The process's hash seed, drawn from the operating system the first time
+ * it is read (`hash_seed_once`) and never changed after. */
 static uint64_t hash_seed[2];
 
-static int hash_seed_drawn;
+static pthread_once_t hash_seed_once = PTHREAD_ONCE_INIT;
 
 /* Readies the process for an executable's Kursal code; the C `main` the
  * compiler writes for `kursal build` calls it before anything else. Each of
@@ -28,9 +28,7 @@ static int hash_seed_drawn;
  * return, instead of ending the process (`kur_libc_process_spawn` gives
  * children the default back). Standard output buffers in static storage, by
  * line on a terminal (`kur_libc_stream_start`); standard error stays
- * unbuffered. The hash seed's 16 bytes are drawn with
- * `getentropy`; the process aborts when the operating system has none to
- * give. */
+ * unbuffered. */
 void kur_libc_process_start(void) {
     for (int fd = 0; fd < 3; fd++) {
         if (fcntl(fd, F_GETFD) == -1 && errno == EBADF) {
@@ -48,18 +46,24 @@ void kur_libc_process_start(void) {
     child.sa_handler = SIG_DFL;
     sigemptyset(&child.sa_mask);
     if (sigaction(SIGCHLD, &child, NULL) != 0) abort();
-    if (getentropy(hash_seed, sizeof hash_seed) != 0) abort();
-    hash_seed_drawn = 1;
+}
+
+/* Draws the hash seed's 16 bytes with `getentropy`; the process aborts,
+ * saying why, when the operating system has none to give. */
+static void draw_hash_seed(void) {
+    if (getentropy(hash_seed, sizeof hash_seed) != 0) {
+        fputs("error: the operating system gave no entropy for the hash seed\n", stderr);
+        abort();
+    }
 }
 
 /* Word `word` (0 or 1) of the process's hash seed, `std::process::hash_seed`.
- * The process aborts, saying why, when `kur_libc_process_start` has not
- * drawn the seed: a program whose C `main` is not the one `kursal build`
- * writes calls it first. */
+ * The first read draws it, so a program that never hashes never asks the
+ * operating system for entropy, which may block early in boot or be denied
+ * by a sandbox. `pthread_once` draws it exactly once: a thread that reads it
+ * while another draws it waits for the seed, and every later read is a
+ * load. */
 uint64_t kur_libc_process_hash_seed(uint32_t word) {
-    if (!hash_seed_drawn) {
-        fputs("error: the hash seed is read before kur_libc_process_start drew it\n", stderr);
-        abort();
-    }
+    if (pthread_once(&hash_seed_once, draw_hash_seed) != 0) abort();
     return hash_seed[word & 1u];
 }

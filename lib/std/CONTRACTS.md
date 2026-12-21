@@ -330,8 +330,8 @@ none and calls `libc`'s:
   `kur_libc_process_exit` (declared `-> !`), C's `exit` behind an atomic
   flag that lets only the first call run it, a later one waiting for good
   (an executable's C `main` ends through it too, never by returning);
-  and `start.c`'s `_hash_seed`, which reads the seed start-up drew (and
-  aborts if it drew none);
+  and `start.c`'s `_hash_seed`, which reads the seed, drawing it once on
+  the first read (and aborts if the operating system has no entropy);
 - `libc::time` (`time.c`): `kur_libc_time_monotonic`, which reads the
   host's `CLOCK_MONOTONIC` (and aborts where it has none), and
   `kur_libc_time_sleep`, which sleeps on after a signal;

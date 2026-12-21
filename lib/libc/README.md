@@ -14,7 +14,7 @@ freestanding kernels.
 | `fs.c` | `libc::fs` | `std::fs`: what a path names, directories, removing, renaming, canonicalizing, and freeing the strings C hands back |
 | `env.c` | `libc::env` | `std::env`: a variable's value |
 | `process.c` | `libc::process` | `std::process`: starting, waiting for, signalling and reading other programs; counting processors; ending this process |
-| `start.c` | `libc::process` (the hash seed) | the C `main` of an executable: start-up |
+| `start.c` | `libc::process` (the hash seed) | the C `main` of an executable: start-up; the hash seed, drawn on first use |
 | `time.c` | `libc::time` | `std::time`: the monotonic clock and `sleep` |
 | `thread.c` | `libc::thread` | `std::thread`: start and join a thread |
 | `sync.c` | `libc::sync` | `std::sync`: waiting on a word, under `core::park`'s locks and conditions |
@@ -162,13 +162,17 @@ across `exec`. It also sets SIGCHLD to its default action, which reaps
 nothing: a parent that left it ignored (or set `SA_NOCLDWAIT`) would have
 the kernel reap this process's children by itself, and a `Child!`'s pid
 could name another process by the time it is waited for or signalled.
-It draws the process's hash seed, 16 bytes from `getentropy`, and aborts
-when the operating system has none to give; `kur_libc_process_hash_seed`
-reads it, a word at a time, for `std::process::hash_seed`, and aborts,
-saying why, when the seed was never drawn. Nothing changes the seed after
-start-up, so threads read it without a lock. A program whose C `main` is
-not the one `kursal build` writes (`kursal c --entry`, linked with the
-runtime) calls `kur_libc_process_start` before any Kursal code.
+A program whose C `main` is not the one `kursal build` writes (`kursal c
+--entry`, linked with the runtime) calls `kur_libc_process_start` before
+any Kursal code.
+
+`kur_libc_process_hash_seed` reads the process's hash seed, a word at a
+time, for `std::process::hash_seed`. The first read draws it, 16 bytes
+from `getentropy`, under `pthread_once`, so a program that never hashes
+never asks the operating system for entropy (which may block early in
+boot, or be denied by a sandbox), and threads reading it first at once
+see one seed; it aborts, saying why, when the operating system has none
+to give. Nothing changes the seed after it is drawn.
 
 ## `time.c`
 
