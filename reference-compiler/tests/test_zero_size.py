@@ -129,7 +129,7 @@ class ZeroSizeTests(unittest.TestCase):
                 let last = v.@pop();
                 v.dispose();
                 let (m, seven) = Owned!::new((Marker.{}, 7u32)).into_value();
-                var map = OwnedMap!::new[u32, ((), u8)](std::process::hash_seed());
+                var map = OwnedMap!::new[u32, ((), u8), std::hash::Seed](std::process::hash_seed());
                 let old = map.@insert(&(), 3u32, ((), 4u8));
                 let key = 3u32;
                 let present = map.@contains(&(), &key);

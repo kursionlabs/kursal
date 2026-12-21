@@ -567,7 +567,7 @@ safe call hand `at` to code nothing obliges; these traits would need sealing
 first.
 
 `HashMap!::get`/`insert`/`remove` are
-class C: they dispatch through the `Hash[K, C]`/`Eq[K, Q, C]` traits instead of raw
+class C: they dispatch through the `Hash[K, C, H]`/`Eq[K, Q, C]` traits instead of raw
 function pointers, and they hand back every key and value they do not keep,
 so a linear one is never lost.
 

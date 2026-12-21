@@ -37,6 +37,7 @@ use package::syntax::ast as S;
 use package::syntax::ast::{Expr, Pos, no_pos};
 use package::types::ops::{Fresh, Types, equal, free_names, subst, surface, with_names};
 use std::option::{Option, Result};
+use std::hash::Seed;
 
 // ------------------------------------------------------------ the library --
 
@@ -287,8 +288,8 @@ fn int_text(@cx: Domain!['k], value: u64, name: Str['k]) -> Str['k] {
 forall 'k.
 exposed struct Scope {
     // type parameter -> Copy or Any
-    kinds: ArenaMap[Str['k], Kind, 'k],
-    brands: ArenaSet[Str['k], 'k],
+    kinds: ArenaMap[Str['k], Kind, Seed, 'k],
+    brands: ArenaSet[Str['k], Seed, 'k],
     // hidden closure environments, when allowed
     implicit: Ref[Option[ArenaVec[Param['k], 'k]], 'k],
 }
@@ -466,31 +467,31 @@ exposed struct Signatures {
     r: Resolver['k],
     packages: ArenaVec[Package['k], 'k],
     // package id -> its name in core names
-    package_names: ArenaMap[usize, Str['k], 'k],
-    types: ArenaMap[Str['k], TypeDecl['k], 'k],
+    package_names: ArenaMap[usize, Str['k], Seed, 'k],
+    types: ArenaMap[Str['k], TypeDecl['k], Seed, 'k],
     // decl id -> its signature
-    sigs: ArenaMap[u32, Sig['k], 'k],
-    traits: ArenaMap[Str['k], C::Trait['k], 'k],
+    sigs: ArenaMap[u32, Sig['k], Seed, 'k],
+    traits: ArenaMap[Str['k], C::Trait['k], Seed, 'k],
     // (instance with Sig methods, its declaration, its module)
     instances: ArenaVec[(InstanceSig['k], S::InstanceDecl['k], ModuleId['k]), 'k],
     // decl id -> its value
-    consts: ArenaMap[u32, ConstValue['k], 'k],
+    consts: ArenaMap[u32, ConstValue['k], Seed, 'k],
     // the ids of the consts being folded
-    folding: ArenaSet[u32, 'k],
+    folding: ArenaSet[u32, Seed, 'k],
     implicit: Ref[u32, 'k],
     // Copy checks of type arguments in type declarations, made once every type is known: the type,
     // the kinds in scope, the declaration and where the argument is written.
-    copy_checks: ArenaVec[(Type['k], ArenaMap[Str['k], Kind, 'k], Decl['k], Pos), 'k],
+    copy_checks: ArenaVec[(Type['k], ArenaMap[Str['k], Kind, Seed, 'k], Decl['k], Pos), 'k],
     // The same for the formation of foreach types (`foreach_formation`).
-    foreach_checks: ArenaVec[(ForeachType['k], ArenaMap[Str['k], Kind, 'k], Decl['k], Pos), 'k],
+    foreach_checks: ArenaVec[(ForeachType['k], ArenaMap[Str['k], Kind, Seed, 'k], Decl['k], Pos), 'k],
     // decl id -> the type alias, in the order they were translated
-    aliases: ArenaMap[u32, AliasType['k], 'k],
+    aliases: ArenaMap[u32, AliasType['k], Seed, 'k],
     // decl id -> the named premise's parameters and the premises it stands for
-    expansions: ArenaMap[u32, PremiseExpansion['k], 'k],
+    expansions: ArenaMap[u32, PremiseExpansion['k], Seed, 'k],
     // trait's core name -> how many of its arguments come after `->`
-    outputs: ArenaMap[Str['k], usize, 'k],
+    outputs: ArenaMap[Str['k], usize, Seed, 'k],
     // decl id -> the parameters a named premise requires Copy of
-    copies: ArenaMap[u32, ArenaVec[Str['k], 'k], 'k],
+    copies: ArenaMap[u32, ArenaVec[Str['k], 'k], Seed, 'k],
     // the type declaration or alias being translated
     declaring: Ref[Option[Decl['k]], 'k],
     types_ready: Ref[bool, 'k],
@@ -502,7 +503,7 @@ impl Signatures['k] {
     fn new(@cx: Domain!['k], resolver: Resolver['k], counter: Fresh['k]) -> Signatures['k] {
         let packages = resolver.packages;
         // distinct (`resolve::resolver::load`)
-        let package_names: ArenaMap[usize, Str['k], 'k] = ArenaMap::new(@cx);
+        let package_names: ArenaMap[usize, Str['k], Seed, 'k] = ArenaMap::new(@cx);
         var p = 0usize;
         while p < packages.len(&cx) {
             let package = packages.at(&cx, p);
@@ -531,7 +532,7 @@ impl Signatures['k] {
             counter,
         };
         let order = s.aliases_in_order(@cx);
-        let failed: ArenaSet[u32, 'k] = ArenaSet::new(@cx);
+        let failed: ArenaSet[u32, Seed, 'k] = ArenaSet::new(@cx);
         var a = 0usize;
         while a < order.len(&cx) {
             let decl = order.at(&cx, a);
@@ -601,7 +602,7 @@ impl Signatures['k] {
             i = i + 1usize;
         }
         resolver.stop(@cx);
-        let places: ArenaMap[Str['k], (Str['k], Pos), 'k] = ArenaMap::new(@cx);
+        let places: ArenaMap[Str['k], (Str['k], Pos), Seed, 'k] = ArenaMap::new(@cx);
         i = 0usize;
         while i < scopes.len(&cx) {
             let decls = scopes.at(&cx, i).decls.values(@cx);
@@ -851,7 +852,7 @@ impl Signatures['k] {
         Result::Ok.((params, premises, inner))
     }
 
-    fn copy_names(self, @cx: Domain!['k], header: Option[S::Forall['k]]) -> Result[ArenaSet[Str['k], 'k], SigError['k]] {
+    fn copy_names(self, @cx: Domain!['k], header: Option[S::Forall['k]]) -> Result[ArenaSet[Str['k], Seed, 'k], SigError['k]] {
         let premises = match header {
             Some(f) => f.premises,
             None => ArenaVec::new(@cx),
@@ -861,8 +862,8 @@ impl Signatures['k] {
 
     // The type parameters that `premises` require Copy of: each written `Copy[T]`, and each argument
     // a named premise requires Copy of.
-    fn copied(self, @cx: Domain!['k], premises: ArenaVec[S::Premise['k], 'k]) -> Result[ArenaSet[Str['k], 'k], SigError['k]] {
-        let names: ArenaSet[Str['k], 'k] = ArenaSet::new(@cx);
+    fn copied(self, @cx: Domain!['k], premises: ArenaVec[S::Premise['k], 'k]) -> Result[ArenaSet[Str['k], Seed, 'k], SigError['k]] {
+        let names: ArenaSet[Str['k], Seed, 'k] = ArenaSet::new(@cx);
         var i = 0usize;
         while i < premises.len(&cx) {
             let written = premises.at(&cx, i);
@@ -1004,7 +1005,7 @@ impl Signatures['k] {
         }
         if decl.kind.is(&cx, "premise") {
             let declared = self.expansion(@cx, decl)?;
-            let sub: ArenaMap[Str['k], Type['k], 'k] = ArenaMap::new(@cx);
+            let sub: ArenaMap[Str['k], Type['k], Seed, 'k] = ArenaMap::new(@cx);
             var i = 0usize;
             while i < declared.params.len(&cx) {
                 sub.insert(@cx, declared.params.at(&cx, i).name, actual.at(&cx, i));
@@ -1059,7 +1060,7 @@ impl Signatures['k] {
         Result::Ok.(true)
     }
 
-    fn require_copy(self, @cx: Domain!['k], ty: Type['k], kinds: ArenaMap[Str['k], Kind, 'k], pos: Pos) -> Result[bool, SigError['k]] {
+    fn require_copy(self, @cx: Domain!['k], ty: Type['k], kinds: ArenaMap[Str['k], Kind, Seed, 'k], pos: Pos) -> Result[bool, SigError['k]] {
         if !self.types_ready.copy(&cx) {
             match self.declaring.copy(&cx) {
                 Some(d) => self.copy_checks.push(@cx, (ty, kinds.clone(@cx), d, pos)),
@@ -1075,7 +1076,7 @@ impl Signatures['k] {
     // formation requires: a `*F` pattern's source whose shape is decided is written with pointer
     // components, and the walk of `ty` asks for an explicit pointer where a type parameter decides it.
     // Inside a type declaration it waits until every type is known.
-    fn foreach_formation(self, @cx: Domain!['k], ty: ForeachType['k], kinds: ArenaMap[Str['k], Kind, 'k], pos: Pos) -> Result[bool, SigError['k]] {
+    fn foreach_formation(self, @cx: Domain!['k], ty: ForeachType['k], kinds: ArenaMap[Str['k], Kind, Seed, 'k], pos: Pos) -> Result[bool, SigError['k]] {
         if !self.types_ready.copy(&cx) {
             match self.declaring.copy(&cx) {
                 Some(d) => self.foreach_checks.push(@cx, (ty, kinds.clone(@cx), d, pos)),
@@ -1172,7 +1173,7 @@ impl Signatures['k] {
                         let unit = self.check_arguments(@cx, decl, args, scope, n.pos)?;
                         if decl.kind.is(&cx, "alias") {
                             let alias = self.alias(@cx, decl)?;
-                            let sub: ArenaMap[Str['k], Type['k], 'k] = ArenaMap::new(@cx);
+                            let sub: ArenaMap[Str['k], Type['k], Seed, 'k] = ArenaMap::new(@cx);
                             var i = 0usize;
                             while i < alias.params.len(&cx) {
                                 sub.insert(@cx, alias.params.at(&cx, i).name, args.at(&cx, i));
@@ -1278,7 +1279,7 @@ impl Signatures['k] {
     // directly or through others, is reported, and left out with every named premise that names it.
     fn premise_decls_in_order(self, @cx: Domain!['k]) -> ArenaVec[Decl['k], 'k] {
         let order: ArenaVec[Decl['k], 'k] = ArenaVec::new(@cx);
-        let done: ArenaMap[u32, bool, 'k] = ArenaMap::new(@cx);
+        let done: ArenaMap[u32, bool, Seed, 'k] = ArenaMap::new(@cx);
         let stack: ArenaVec[Decl['k], 'k] = ArenaVec::new(@cx);
         let scopes = self.r.scopes.values(@cx);
         var i = 0usize;
@@ -1298,7 +1299,7 @@ impl Signatures['k] {
 
     // Whether `decl` and every named premise it names expand, with no cycle; `stack` holds the
     // named premises whose visit is under way.
-    fn visit_premise_decl(self, @cx: Domain!['k], decl: Decl['k], order: ArenaVec[Decl['k], 'k], done: ArenaMap[u32, bool, 'k], stack: ArenaVec[Decl['k], 'k]) -> bool {
+    fn visit_premise_decl(self, @cx: Domain!['k], decl: Decl['k], order: ArenaVec[Decl['k], 'k], done: ArenaMap[u32, bool, Seed, 'k], stack: ArenaVec[Decl['k], 'k]) -> bool {
         match done.get(&cx, decl.id) {
             Some(fine) => return fine,
             None => (),
@@ -1377,13 +1378,13 @@ impl Signatures['k] {
         let translated = self.expand_premise_decl(@cx, node, copies);
         self.declaring.set(@cx, declaring);
         let (params, premises) = translated?;
-        let names: ArenaSet[Str['k], 'k] = ArenaSet::new(@cx);
+        let names: ArenaSet[Str['k], Seed, 'k] = ArenaSet::new(@cx);
         var i = 0usize;
         while i < params.len(&cx) {
             names.insert(@cx, params.at(&cx, i).name);
             i = i + 1usize;
         }
-        let used: ArenaSet[Str['k], 'k] = ArenaSet::new(@cx);
+        let used: ArenaSet[Str['k], Seed, 'k] = ArenaSet::new(@cx);
         used.insert_all(@cx, copies);
         i = 0usize;
         while i < premises.len(&cx) {
@@ -1406,7 +1407,7 @@ impl Signatures['k] {
         }
         // An output is determined when it is an output of a premise whose inputs are determined.
         let inputs = f.params.len(&cx);
-        let known: ArenaSet[Str['k], 'k] = ArenaSet::new(@cx);
+        let known: ArenaSet[Str['k], Seed, 'k] = ArenaSet::new(@cx);
         i = 0usize;
         while i < inputs {
             known.insert(@cx, params.at(&cx, i).name);
@@ -1479,7 +1480,7 @@ impl Signatures['k] {
     // directly or through others, is reported, and left out with every alias that names it.
     fn aliases_in_order(self, @cx: Domain!['k]) -> ArenaVec[Decl['k], 'k] {
         let order: ArenaVec[Decl['k], 'k] = ArenaVec::new(@cx);
-        let done: ArenaMap[u32, bool, 'k] = ArenaMap::new(@cx);
+        let done: ArenaMap[u32, bool, Seed, 'k] = ArenaMap::new(@cx);
         let stack: ArenaVec[Decl['k], 'k] = ArenaVec::new(@cx);
         let scopes = self.r.scopes.values(@cx);
         var i = 0usize;
@@ -1499,7 +1500,7 @@ impl Signatures['k] {
 
     // Whether `decl` and every alias it names stand for a type, with no cycle; `stack` holds the
     // aliases whose visit is under way.
-    fn visit_alias(self, @cx: Domain!['k], decl: Decl['k], order: ArenaVec[Decl['k], 'k], done: ArenaMap[u32, bool, 'k], stack: ArenaVec[Decl['k], 'k]) -> bool {
+    fn visit_alias(self, @cx: Domain!['k], decl: Decl['k], order: ArenaVec[Decl['k], 'k], done: ArenaMap[u32, bool, Seed, 'k], stack: ArenaVec[Decl['k], 'k]) -> bool {
         match done.get(&cx, decl.id) {
             Some(fine) => return fine,
             None => (),
@@ -1646,7 +1647,7 @@ impl Signatures['k] {
     // A type alias's name ends with `!` exactly when the type it stands for is linear whatever its
     // type arguments are.
     fn alias_linearity(self, @cx: Domain!['k], alias: AliasType['k], types: Types['k]) -> Result[bool, SigError['k]] {
-        let kinds: ArenaMap[Str['k], Kind, 'k] = ArenaMap::new(@cx);
+        let kinds: ArenaMap[Str['k], Kind, Seed, 'k] = ArenaMap::new(@cx);
         var i = 0usize;
         while i < alias.params.len(&cx) {
             let p = alias.params.at(&cx, i);
@@ -1725,7 +1726,7 @@ impl Signatures['k] {
     fn unmarked(self, @cx: Domain!['k], decl: Decl['k], types: Types['k]) -> Result[bool, SigError['k]] {
         let td = self.types.at(&cx, self.name(@cx, decl));
         let args: ArenaVec[Type['k], 'k] = ArenaVec::new(@cx);
-        let kinds: ArenaMap[Str['k], Kind, 'k] = ArenaMap::new(@cx);
+        let kinds: ArenaMap[Str['k], Kind, Seed, 'k] = ArenaMap::new(@cx);
         var generic = false;
         var i = 0usize;
         while i < td.params.len(&cx) {
@@ -2007,21 +2008,21 @@ impl Signatures['k] {
             Some(t) => t,
             None => fail(Buffer!::new().put("internal error: an instance of an unknown trait")),
         };
-        let head: ArenaMap[Str['k], Type['k], 'k] = ArenaMap::new(@cx);
+        let head: ArenaMap[Str['k], Type['k], Seed, 'k] = ArenaMap::new(@cx);
         var h = 0usize;
         while h < tr.params.len(&cx) && h < inst.head.len(&cx) {
             head.insert(@cx, tr.params.at(&cx, h), inst.head.at(&cx, h));
             h = h + 1usize;
         }
         let written = surface(@cx, ArenaVec::new(@cx), ArenaVec::one(@cx, inst.trait_name), ArenaMap::new(@cx)).name(&cx, inst.trait_name);
-        let declared: ArenaSet[Str['k], 'k] = ArenaSet::new(@cx);
+        let declared: ArenaSet[Str['k], Seed, 'k] = ArenaSet::new(@cx);
         var d = 0usize;
         while d < tr.methods.len(&cx) {
             declared.insert(@cx, tr.methods.at(&cx, d).name);
             d = d + 1usize;
         }
         // method name -> its index in the instance
-        let defined: ArenaMap[Str['k], usize, 'k] = ArenaMap::new(@cx);
+        let defined: ArenaMap[Str['k], usize, Seed, 'k] = ArenaMap::new(@cx);
         var i = 0usize;
         while i < item.methods.len(&cx) {
             let node = item.methods.at(&cx, i);

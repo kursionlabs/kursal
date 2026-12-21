@@ -12,6 +12,7 @@ use package::kurs::core::{Block, Edge, Fun, Instr, Terminator, Type, is_bit_coun
 use std::collections::hashmap::OwnedMap!;
 use std::collections::vec::OwnedVec!;
 use std::option::Option;
+use std::hash::Seed;
 
 // Instructions whose C writes only their results: left out when every result is dead.
 forall 'k.
@@ -70,7 +71,7 @@ fn is_place(&cx: Domain!['k], arg: Str['k]) -> bool {
 
 // Adds what `instr` reads to `used`.
 forall 'k.
-fn add_reads(@cx: Domain!['k], used: ArenaSet[Str['k], 'k], instr: Instr['k]) {
+fn add_reads(@cx: Domain!['k], used: ArenaSet[Str['k], Seed, 'k], instr: Instr['k]) {
     var i = 0usize;
     while i < instr.args.len(&cx) {
         match value_read(&cx, instr.args.at(&cx, i)) {
@@ -112,10 +113,10 @@ fn term_edges(@cx: Domain!['k], term: Terminator['k]) -> ArenaVec[(Edge['k], usi
 // argument that is no parameter is `unknown`, and `fixed` the parameters no edge passes a value to.
 forall 'k.
 fn brings_back(@cx: Domain!['k], head: usize, arg: usize, incoming: ArenaVec[(usize, usize), 'k], args: ArenaVec[usize, 'k],
-    fixed: ArenaSet[usize, 'k], unknown: usize) -> bool {
+    fixed: ArenaSet[usize, Seed, 'k], unknown: usize) -> bool {
     var todo = OwnedVec!::new[usize]();
     todo.@push(arg);
-    var seen = OwnedMap!::new[usize, bool](seed(@cx));
+    var seen = OwnedMap!::new[usize, bool, Seed](seed(@cx));
     var only = true;
     while true {
         let key = match todo.@pop() {
@@ -162,14 +163,14 @@ fn param_index(&cx: Domain!['k], block: Block['k], name: Str['k]) -> Option[usiz
 // the room they have.
 forall 'k.
 exposed struct Scratch {
-    alias: ArenaMap[Str['k], Str['k], 'k],
-    stored: ArenaMap[Str['k], Str['k], 'k],
-    held: ArenaMap[Str['k], Type['k], 'k],
-    candidates: ArenaMap[Str['k], (Str['k], usize, Option[usize]), 'k],
-    lent: ArenaMap[usize, ArenaVec[(Str['k], Str['k]), 'k], 'k],
-    last: ArenaMap[Str['k], usize, 'k],
-    reads: ArenaMap[Str['k], usize, 'k],
-    valid: ArenaSet[Str['k], 'k],
+    alias: ArenaMap[Str['k], Str['k], Seed, 'k],
+    stored: ArenaMap[Str['k], Str['k], Seed, 'k],
+    held: ArenaMap[Str['k], Type['k], Seed, 'k],
+    candidates: ArenaMap[Str['k], (Str['k], usize, Option[usize]), Seed, 'k],
+    lent: ArenaMap[usize, ArenaVec[(Str['k], Str['k]), 'k], Seed, 'k],
+    last: ArenaMap[Str['k], usize, Seed, 'k],
+    reads: ArenaMap[Str['k], usize, Seed, 'k],
+    valid: ArenaSet[Str['k], Seed, 'k],
 }
 
 enum LiveSource {
@@ -178,8 +179,8 @@ enum LiveSource {
 }
 
 forall 'k.
-fn live_sources(@cx: Domain!['k], block: Block['k]) -> ArenaMap[Str['k], LiveSource, 'k] {
-    let sources: ArenaMap[Str['k], LiveSource, 'k] = ArenaMap::new(@cx);
+fn live_sources(@cx: Domain!['k], block: Block['k]) -> ArenaMap[Str['k], LiveSource, Seed, 'k] {
+    let sources: ArenaMap[Str['k], LiveSource, Seed, 'k] = ArenaMap::new(@cx);
     var p = 0usize;
     while p < block.params.len(&cx) {
         sources.insert(@cx, block.params.at(&cx, p).name, LiveSource::ParameterAt.(p));
@@ -203,52 +204,52 @@ fn live_sources(@cx: Domain!['k], block: Block['k]) -> ArenaMap[Str['k], LiveSou
 forall 'k.
 exposed struct Plan {
     fun: Fun['k],
-    blocks: ArenaMap[Str['k], Block['k], 'k],
+    blocks: ArenaMap[Str['k], Block['k], Seed, 'k],
     // the local places a store and a load alone name
-    forwarded: ArenaSet[Str['k], 'k],
+    forwarded: ArenaSet[Str['k], Seed, 'k],
     // (block label, value) -> the value whose C variable a copy, or a load of a forwarded place, reads
-    copied: ArenaMap[(Str['k], Str['k]), Str['k], 'k],
+    copied: ArenaMap[(Str['k], Str['k]), Str['k], Seed, 'k],
     // (block label, index) of each `pack` and `open` of a value whose C type is its result's
-    renames: ArenaSet[(Str['k], usize), 'k],
+    renames: ArenaSet[(Str['k], usize), Seed, 'k],
     // a return join -> the position of the parameter it returns
-    return_index: ArenaMap[Str['k], usize, 'k],
+    return_index: ArenaMap[Str['k], usize, Seed, 'k],
     // the blocks the C has: every edge into a return join returns instead
     emitted: ArenaVec[Block['k], 'k],
     // (edge, implicit payload count) of each emitted block's outgoing edges
-    outgoing: ArenaMap[Str['k], ArenaVec[(Edge['k], usize), 'k], 'k],
+    outgoing: ArenaMap[Str['k], ArenaVec[(Edge['k], usize), 'k], Seed, 'k],
     // forwarding parameter -> original (block, parameter) whose C variable it reads
-    param_origins: ArenaMap[(Str['k], Str['k]), (Str['k], Str['k]), 'k],
+    param_origins: ArenaMap[(Str['k], Str['k]), (Str['k], Str['k]), Seed, 'k],
     // aliases and origins, whose shared variable is written only on entry to the origin's block
-    shared_params: ArenaSet[(Str['k], Str['k]), 'k],
+    shared_params: ArenaSet[(Str['k], Str['k]), Seed, 'k],
     // (block label, SSA name) of every value the C reads
-    live: ArenaSet[(Str['k], Str['k]), 'k],
+    live: ArenaSet[(Str['k], Str['k]), Seed, 'k],
     // Reused by `block_reads`: each result is consumed before the next block is visited.
-    read_scratch: ArenaSet[Str['k], 'k],
+    read_scratch: ArenaSet[Str['k], Seed, 'k],
     // the values that need a C variable
-    variables: ArenaSet[(Str['k], Str['k]), 'k],
+    variables: ArenaSet[(Str['k], Str['k]), Seed, 'k],
     // (block label, SSA name) -> the path the value is read from
-    resident: ArenaMap[(Str['k], Str['k]), Str['k], 'k],
+    resident: ArenaMap[(Str['k], Str['k]), Str['k], Seed, 'k],
     // (block label, index) of a lend adapter's call -> the paths it lends its callee, in the order
     // handed back
-    in_place: ArenaMap[(Str['k], usize), ArenaVec[Str['k], 'k], 'k],
+    in_place: ArenaMap[(Str['k], usize), ArenaVec[Str['k], 'k], Seed, 'k],
     // (block label, index) of each store that writes nothing, and of each construction its store
     // writes in place
-    unwritten: ArenaSet[(Str['k], usize), 'k],
-    fused: ArenaSet[(Str['k], usize), 'k],
+    unwritten: ArenaSet[(Str['k], usize), Seed, 'k],
+    fused: ArenaSet[(Str['k], usize), Seed, 'k],
     // (block label, value) -> (block label, parameter) whose C variable the value is assigned to
-    shared: ArenaMap[(Str['k], Str['k]), (Str['k], Str['k]), 'k],
+    shared: ArenaMap[(Str['k], Str['k]), (Str['k], Str['k]), Seed, 'k],
     // (block label, payload parameter) -> (block label, scrutinee, variant) whose payload the
     // parameter reads
-    arrived: ArenaMap[(Str['k], Str['k]), (Str['k], Str['k], Str['k]), 'k],
+    arrived: ArenaMap[(Str['k], Str['k]), (Str['k], Str['k], Str['k]), Seed, 'k],
     // every key of `resident`, `shared` and `arrived`: the values the C reads elsewhere than in a
     // variable of their own
-    moved: ArenaSet[(Str['k], Str['k]), 'k],
+    moved: ArenaSet[(Str['k], Str['k]), Seed, 'k],
     // (block label, parameter) -> each (component index, the place path the component is written to),
     // by index (`home_params`)
-    homed: ArenaMap[(Str['k], Str['k]), ArenaVec[(usize, Str['k]), 'k], 'k],
+    homed: ArenaMap[(Str['k], Str['k]), ArenaVec[(usize, Str['k]), 'k], Seed, 'k],
     // (block label, value) of each construction or call shared into a homed parameter: it writes the
     // homed components itself, and the edge does not
-    made_home: ArenaSet[(Str['k], Str['k]), 'k],
+    made_home: ArenaSet[(Str['k], Str['k]), Seed, 'k],
 }
 
 forall 'k.
@@ -257,10 +258,10 @@ impl Plan['k] {
     // labels of its components in a place path, and in `shapes` its type with brands erased;
     // `adapters`: the lend adapters the function calls; `renames`: the (block, index) of each `pack`
     // and `open` of a value whose C type is its result's.
-    fn new(@cx: Domain!['k], fun: Fun['k], components: ArenaMap[(Str['k], usize), ArenaVec[Str['k], 'k], 'k],
-        adapters: ArenaMap[Str['k], Adapter['k], 'k], shapes: ArenaMap[(Str['k], usize), Type['k], 'k],
-        renames: ArenaSet[(Str['k], usize), 'k]) -> Plan['k] {
-        let blocks: ArenaMap[Str['k], Block['k], 'k] = ArenaMap::new(@cx);
+    fn new(@cx: Domain!['k], fun: Fun['k], components: ArenaMap[(Str['k], usize), ArenaVec[Str['k], 'k], Seed, 'k],
+        adapters: ArenaMap[Str['k], Adapter['k], Seed, 'k], shapes: ArenaMap[(Str['k], usize), Type['k], Seed, 'k],
+        renames: ArenaSet[(Str['k], usize), Seed, 'k]) -> Plan['k] {
+        let blocks: ArenaMap[Str['k], Block['k], Seed, 'k] = ArenaMap::new(@cx);
         var b = 0usize;
         while b < fun.blocks.len(&cx) {
             let unit = blocks.insert(@cx, fun.blocks.at(&cx, b).label, fun.blocks.at(&cx, b));
@@ -318,7 +319,7 @@ impl Plan['k] {
     // The local places a store and a load alone name, the load later in the store's block.
     fn forwarded_places(self, @cx: Domain!['k]) {
         // place root -> each (block, instruction index, opcode or "" for a switch, path) naming it
-        let named: ArenaMap[Str['k], ArenaVec[(usize, usize, Str['k], Str['k]), 'k], 'k] = ArenaMap::new(@cx);
+        let named: ArenaMap[Str['k], ArenaVec[(usize, usize, Str['k], Str['k]), 'k], Seed, 'k] = ArenaMap::new(@cx);
         var b = 0usize;
         while b < self.fun.blocks.len(&cx) {
             let block = self.fun.blocks.at(&cx, b);
@@ -376,7 +377,7 @@ impl Plan['k] {
     // The value whose C variable each copy, and each load of a forwarded place, reads: its source's,
     // or the stored value's, followed through copies and forwarded loads.
     fn copy_sources(self, @cx: Domain!['k]) {
-        let stored: ArenaMap[Str['k], Str['k], 'k] = ArenaMap::new(@cx);
+        let stored: ArenaMap[Str['k], Str['k], Seed, 'k] = ArenaMap::new(@cx);
         var b = 0usize;
         while b < self.fun.blocks.len(&cx) {
             let block = self.fun.blocks.at(&cx, b);
@@ -410,8 +411,8 @@ impl Plan['k] {
 
     // ------------------------------------------------------------------ liveness --
 
-    fn liveness(self, @cx: Domain!['k], preds: ArenaMap[Str['k], ArenaVec[(Block['k], Edge['k], usize), 'k], 'k]) {
-        let scanned: ArenaSet[Str['k], 'k] = ArenaSet::new(@cx);
+    fn liveness(self, @cx: Domain!['k], preds: ArenaMap[Str['k], ArenaVec[(Block['k], Edge['k], usize), 'k], Seed, 'k]) {
+        let scanned: ArenaSet[Str['k], Seed, 'k] = ArenaSet::new(@cx);
         let pending: ArenaVec[(Str['k], Str['k]), 'k] = ArenaVec::new(@cx);
         var b = self.emitted.len(&cx);
         while b > 0usize {
@@ -451,7 +452,7 @@ impl Plan['k] {
             };
         }
         // Index definitions in blocks reached by a late read, once per block.
-        let sources: ArenaMap[Str['k], ArenaMap[Str['k], LiveSource, 'k], 'k] = ArenaMap::new(@cx);
+        let sources: ArenaMap[Str['k], ArenaMap[Str['k], LiveSource, Seed, 'k], Seed, 'k] = ArenaMap::new(@cx);
         var q = 0usize;
         while q < pending.len(&cx) {
             let (label, name) = pending.at(&cx, q);
@@ -500,7 +501,7 @@ impl Plan['k] {
     }
 
     // The names of `block` the C reads, given which parameters of other blocks are live.
-    fn block_reads(self, @cx: Domain!['k], block: Block['k]) -> ArenaSet[Str['k], 'k] {
+    fn block_reads(self, @cx: Domain!['k], block: Block['k]) -> ArenaSet[Str['k], Seed, 'k] {
         let used = self.read_scratch;
         used.clear(@cx);
         match block.term {
@@ -597,7 +598,7 @@ impl Plan['k] {
 
     // Values that move along one edge share the C variable they move into; `Plan.share` in plan.py
     // states the rules.
-    fn share(self, @cx: Domain!['k], preds: ArenaMap[Str['k], ArenaVec[(Block['k], Edge['k], usize), 'k], 'k]) {
+    fn share(self, @cx: Domain!['k], preds: ArenaMap[Str['k], ArenaVec[(Block['k], Edge['k], usize), 'k], Seed, 'k]) {
         var a = 0usize;
         while a < self.emitted.len(&cx) {
             self.arrive(@cx, self.emitted.at(&cx, a), preds);
@@ -623,7 +624,7 @@ impl Plan['k] {
     }
 
     // The payloads that arrive where the scrutinee of a switch ending `block` lies (`arrived`).
-    fn arrive(self, @cx: Domain!['k], block: Block['k], preds: ArenaMap[Str['k], ArenaVec[(Block['k], Edge['k], usize), 'k], 'k]) {
+    fn arrive(self, @cx: Domain!['k], block: Block['k], preds: ArenaMap[Str['k], ArenaVec[(Block['k], Edge['k], usize), 'k], Seed, 'k]) {
         let label = block.label;
         match block.term {
             Switch(scrutinee, _ty, arms, _pos) => {
@@ -660,8 +661,8 @@ impl Plan['k] {
         } else {
             Option::None
         };
-        let reads: ArenaMap[Str['k], usize, 'k] = ArenaMap::new(@cx);
-        let assigned: ArenaSet[Str['k], 'k] = ArenaSet::new(@cx);
+        let reads: ArenaMap[Str['k], usize, Seed, 'k] = ArenaMap::new(@cx);
+        let assigned: ArenaSet[Str['k], Seed, 'k] = ArenaSet::new(@cx);
         var i = 0usize;
         while i < block.instrs.len(&cx) {
             let instr = block.instrs.at(&cx, i);
@@ -728,9 +729,9 @@ impl Plan['k] {
 
     // ---------------------------------------------------------- homed parameters --
 
-    fn predecessors(self, @cx: Domain!['k]) -> ArenaMap[Str['k], ArenaVec[(Block['k], Edge['k], usize), 'k], 'k] {
+    fn predecessors(self, @cx: Domain!['k]) -> ArenaMap[Str['k], ArenaVec[(Block['k], Edge['k], usize), 'k], Seed, 'k] {
         // block label -> each (block, edge, skip) of an edge into it
-        let preds: ArenaMap[Str['k], ArenaVec[(Block['k], Edge['k], usize), 'k], 'k] = ArenaMap::new(@cx);
+        let preds: ArenaMap[Str['k], ArenaVec[(Block['k], Edge['k], usize), 'k], Seed, 'k] = ArenaMap::new(@cx);
         var b = 0usize;
         while b < self.emitted.len(&cx) {
             let block = self.emitted.at(&cx, b);
@@ -756,19 +757,19 @@ impl Plan['k] {
 
     // The original parameter of each block parameter that forwards one, in one pass over the blocks
     // in reverse postorder (`forwarded_params` in plan.py, which states the rule).
-    fn forwarded_params(self, @cx: Domain!['k], preds: ArenaMap[Str['k], ArenaVec[(Block['k], Edge['k], usize), 'k], 'k]) {
+    fn forwarded_params(self, @cx: Domain!['k], preds: ArenaMap[Str['k], ArenaVec[(Block['k], Edge['k], usize), 'k], Seed, 'k]) {
         if self.emitted.len(&cx) <= 1usize {
             return;
         }
         let order = self.reverse_postorder(@cx);
-        let rank: ArenaMap[Str['k], usize, 'k] = ArenaMap::new(@cx);
+        let rank: ArenaMap[Str['k], usize, Seed, 'k] = ArenaMap::new(@cx);
         var r = 0usize;
         while r < order.len(&cx) {
             rank.insert(@cx, self.emitted.at(&cx, order.at(&cx, r)).label, r);
             r = r + 1usize;
         }
         let keys: ArenaVec[(Str['k], Str['k]), 'k] = ArenaVec::new(@cx);
-        let indices: ArenaMap[(Str['k], Str['k]), usize, 'k] = ArenaMap::new(@cx);
+        let indices: ArenaMap[(Str['k], Str['k]), usize, Seed, 'k] = ArenaMap::new(@cx);
         var b = 0usize;
         while b < self.emitted.len(&cx) {
             let block = self.emitted.at(&cx, b);
@@ -795,8 +796,8 @@ impl Plan['k] {
         let incoming: ArenaVec[(usize, usize), 'k] = ArenaVec::new(@cx);
         let args: ArenaVec[usize, 'k] = ArenaVec::new(@cx);
         let backs: ArenaVec[bool, 'k] = ArenaVec::new(@cx);
-        let fixed: ArenaSet[usize, 'k] = ArenaSet::new(@cx);
-        let payloads: ArenaSet[usize, 'k] = ArenaSet::new(@cx);
+        let fixed: ArenaSet[usize, Seed, 'k] = ArenaSet::new(@cx);
+        let payloads: ArenaSet[usize, Seed, 'k] = ArenaSet::new(@cx);
         b = 0usize;
         while b < self.emitted.len(&cx) {
             let block = self.emitted.at(&cx, b);
@@ -892,7 +893,7 @@ impl Plan['k] {
     // The emitted blocks the entry reaches, as indices into `emitted`, in reverse postorder of a
     // depth-first walk that takes each block's edges in order.
     fn reverse_postorder(self, @cx: Domain!['k]) -> ArenaVec[usize, 'k] {
-        let position: ArenaMap[Str['k], usize, 'k] = ArenaMap::new(@cx);
+        let position: ArenaMap[Str['k], usize, Seed, 'k] = ArenaMap::new(@cx);
         var k = 0usize;
         while k < self.emitted.len(&cx) {
             position.insert(@cx, self.emitted.at(&cx, k).label, k);
@@ -902,7 +903,7 @@ impl Plan['k] {
         // The walk's path, each block on it with the edge it takes next, and the blocks it has seen.
         var path = OwnedVec!::new[(usize, usize)]();
         path.@push((0usize, 0usize));
-        var seen = OwnedMap!::new[usize, bool](seed(@cx));
+        var seen = OwnedMap!::new[usize, bool, Seed](seed(@cx));
         let fresh = seen.@insert(&cx, 0usize, true);
         while true {
             let (b, e) = match path.@pop() {
@@ -934,13 +935,13 @@ impl Plan['k] {
 
     // Components of a block parameter written where they end up (`homed`); `Plan.home_params` in
     // plan.py states the rules.
-    fn home_params(self, @cx: Domain!['k], preds: ArenaMap[Str['k], ArenaVec[(Block['k], Edge['k], usize), 'k], 'k],
-        components: ArenaMap[(Str['k], usize), ArenaVec[Str['k], 'k], 'k]) {
-        let alias: ArenaMap[Str['k], Str['k], 'k] = ArenaMap::new(@cx);
-        let stored: ArenaMap[Str['k], Str['k], 'k] = ArenaMap::new(@cx);
+    fn home_params(self, @cx: Domain!['k], preds: ArenaMap[Str['k], ArenaVec[(Block['k], Edge['k], usize), 'k], Seed, 'k],
+        components: ArenaMap[(Str['k], usize), ArenaVec[Str['k], 'k], Seed, 'k]) {
+        let alias: ArenaMap[Str['k], Str['k], Seed, 'k] = ArenaMap::new(@cx);
+        let stored: ArenaMap[Str['k], Str['k], Seed, 'k] = ArenaMap::new(@cx);
         // class -> (how many times the block reads it, where it reads it last: an instruction's index,
         // or the block's length for the terminator or an edge), but stores into forwarded places
-        let reads: ArenaMap[Str['k], (usize, usize), 'k] = ArenaMap::new(@cx);
+        let reads: ArenaMap[Str['k], (usize, usize), Seed, 'k] = ArenaMap::new(@cx);
         var t = 1usize;
         while t < self.emitted.len(&cx) {
             let target = self.emitted.at(&cx, t);
@@ -963,8 +964,8 @@ impl Plan['k] {
 
     // `home_params` in one block with edges into it.
     fn home_block(self, @cx: Domain!['k], target: Block['k], preds: ArenaVec[(Block['k], Edge['k], usize), 'k],
-        components: ArenaMap[(Str['k], usize), ArenaVec[Str['k], 'k], 'k], alias: ArenaMap[Str['k], Str['k], 'k],
-        stored: ArenaMap[Str['k], Str['k], 'k], reads: ArenaMap[Str['k], (usize, usize), 'k]) {
+        components: ArenaMap[(Str['k], usize), ArenaVec[Str['k], 'k], Seed, 'k], alias: ArenaMap[Str['k], Str['k], Seed, 'k],
+        stored: ArenaMap[Str['k], Str['k], Seed, 'k], reads: ArenaMap[Str['k], (usize, usize), Seed, 'k]) {
         let label = target.label;
         let instrs = target.instrs;
         let n = instrs.len(&cx);
@@ -1037,7 +1038,7 @@ impl Plan['k] {
     // `home_params` for parameter `pi` of `target`, which the destruct at `d` takes apart into
     // components labelled `parts`, after the components homed at `chosen`.
     fn home_param(self, @cx: Domain!['k], target: Block['k], preds: ArenaVec[(Block['k], Edge['k], usize), 'k], pi: usize, d: usize,
-        parts: ArenaVec[Str['k], 'k], alias: ArenaMap[Str['k], Str['k], 'k], reads: ArenaMap[Str['k], (usize, usize), 'k],
+        parts: ArenaVec[Str['k], 'k], alias: ArenaMap[Str['k], Str['k], Seed, 'k], reads: ArenaMap[Str['k], (usize, usize), Seed, 'k],
         chosen: ArenaVec[Str['k], 'k]) {
         let label = target.label;
         let instrs = target.instrs;
@@ -1101,7 +1102,7 @@ impl Plan['k] {
     // The store at `s` in `target`, the one read of the class `class` of a component the destruct at
     // `d` makes, stores it into a place path the block's header declares empty (or a path around
     // it), which nothing in the block names before the store.
-    fn homes_at(self, &cx: Domain!['k], target: Block['k], s: usize, d: usize, class: Str['k], alias: ArenaMap[Str['k], Str['k], 'k]) -> bool {
+    fn homes_at(self, &cx: Domain!['k], target: Block['k], s: usize, d: usize, class: Str['k], alias: ArenaMap[Str['k], Str['k], Seed, 'k]) -> bool {
         let store = target.instrs.at(&cx, s);
         let path = store.args.at(&cx, 0usize);
         if !find(&cx, alias, store.args.at(&cx, 1usize)).eq(&cx, class) || !is_place(&cx, path)
@@ -1293,8 +1294,8 @@ impl Plan['k] {
     // Which values of `block` are read where they lie, and what that saves; `Plan::residences` in
     // plan.py states the rules. A candidate is (path, the first index after the instruction that took
     // the class's first value out of the path, the adapter call it waits on).
-    fn residences(self, @cx: Domain!['k], block: Block['k], components: ArenaMap[(Str['k], usize), ArenaVec[Str['k], 'k], 'k],
-        adapters: ArenaMap[Str['k], Adapter['k], 'k], shapes: ArenaMap[(Str['k], usize), Type['k], 'k],
+    fn residences(self, @cx: Domain!['k], block: Block['k], components: ArenaMap[(Str['k], usize), ArenaVec[Str['k], 'k], Seed, 'k],
+        adapters: ArenaMap[Str['k], Adapter['k], Seed, 'k], shapes: ArenaMap[(Str['k], usize), Type['k], Seed, 'k],
         scratch: Scratch['k]) {
         let label = block.label;
         let instrs = block.instrs;
@@ -1610,7 +1611,7 @@ impl Plan['k] {
     // ------------------------------------------------------------------- returns --
 
     // The position of the parameter a return join returns.
-    fn returned(self, @cx: Domain!['k], label: Str['k], seen: ArenaSet[Str['k], 'k]) -> Option[usize] {
+    fn returned(self, @cx: Domain!['k], label: Str['k], seen: ArenaSet[Str['k], Seed, 'k]) -> Option[usize] {
         let block = self.blocks.at(&cx, label);
         if !block.instrs.is_empty(&cx) || !seen.insert(@cx, label) {
             return Option::None;
@@ -1673,7 +1674,7 @@ impl Plan['k] {
 }
 
 forall 'k.
-fn name_place(@cx: Domain!['k], named: ArenaMap[Str['k], ArenaVec[(usize, usize, Str['k], Str['k]), 'k], 'k], use_: (usize, usize, Str['k], Str['k])) {
+fn name_place(@cx: Domain!['k], named: ArenaMap[Str['k], ArenaVec[(usize, usize, Str['k], Str['k]), 'k], Seed, 'k], use_: (usize, usize, Str['k], Str['k])) {
     let (_b, _i, _op, path) = use_;
     let key = root_of(&cx, path);
     match named.get(&cx, key) {
@@ -1703,7 +1704,7 @@ fn term_reads(@cx: Domain!['k], term: Terminator['k]) -> ArenaVec[Str['k], 'k] {
 
 // The class of a value: the value it copies, opens, packs or forwards, followed to the first.
 forall 'k.
-fn find(&cx: Domain!['k], alias: ArenaMap[Str['k], Str['k], 'k], name: Str['k]) -> Str['k] {
+fn find(&cx: Domain!['k], alias: ArenaMap[Str['k], Str['k], Seed, 'k], name: Str['k]) -> Str['k] {
     var at = name;
     while true {
         at = match alias.get(&cx, at) {
@@ -1716,7 +1717,7 @@ fn find(&cx: Domain!['k], alias: ArenaMap[Str['k], Str['k], 'k], name: Str['k]) 
 
 // Counts a read of `name` at `at` (`home_params`).
 forall 'k.
-fn count_read(@cx: Domain!['k], reads: ArenaMap[Str['k], (usize, usize), 'k], name: Str['k], at: usize) {
+fn count_read(@cx: Domain!['k], reads: ArenaMap[Str['k], (usize, usize), Seed, 'k], name: Str['k], at: usize) {
     let (count, _last) = reads.get_or(&cx, name, (0usize, 0usize));
     reads.insert(@cx, name, (count + 1usize, at));
 }
@@ -1749,8 +1750,8 @@ fn is_member(&cx: Domain!['k], path: Str['k], parent: Str['k], part: Str['k]) ->
 // Nothing writes a path overlapping `path` from the instruction at `from` to the last read of the
 // class `c`, but what reads the class last, or to the instruction `until` (`Plan::residences`).
 forall 'k.
-fn kept(&cx: Domain!['k], instrs: ArenaVec[Instr['k], 'k], alias: ArenaMap[Str['k], Str['k], 'k], last: ArenaMap[Str['k], usize, 'k],
-    lent: ArenaMap[usize, ArenaVec[(Str['k], Str['k]), 'k], 'k], c: Str['k], path: Str['k], from: usize,
+fn kept(&cx: Domain!['k], instrs: ArenaVec[Instr['k], 'k], alias: ArenaMap[Str['k], Str['k], Seed, 'k], last: ArenaMap[Str['k], usize, Seed, 'k],
+    lent: ArenaMap[usize, ArenaVec[(Str['k], Str['k]), 'k], Seed, 'k], c: Str['k], path: Str['k], from: usize,
     until: Option[usize]) -> bool {
     let end = match until {
         Some(at) => at,
@@ -1801,8 +1802,8 @@ fn kept(&cx: Domain!['k], instrs: ArenaVec[Instr['k], 'k], alias: ArenaMap[Str['
 // The value the adapter call at `at` hands back `k`th is stored into the place `path` again before
 // any other instruction names a path overlapping it.
 forall 'k.
-fn stored_back(&cx: Domain!['k], label: Str['k], instrs: ArenaVec[Instr['k], 'k], alias: ArenaMap[Str['k], Str['k], 'k],
-    components: ArenaMap[(Str['k], usize), ArenaVec[Str['k], 'k], 'k], at: usize, k: usize, path: Str['k]) -> bool {
+fn stored_back(&cx: Domain!['k], label: Str['k], instrs: ArenaVec[Instr['k], 'k], alias: ArenaMap[Str['k], Str['k], Seed, 'k],
+    components: ArenaMap[(Str['k], usize), ArenaVec[Str['k], 'k], Seed, 'k], at: usize, k: usize, path: Str['k]) -> bool {
     let back = find(&cx, alias, instrs.at(&cx, at + 1usize).lhs.at(&cx, k));
     let n = instrs.len(&cx);
     var s = at + 2usize;

@@ -91,7 +91,7 @@ fn value(@cx: Domain!['k], out: Buffer!, v: TomlValue['k]) -> Buffer! {
 }
 
 forall 'k.
-fn table(@cx: Domain!['k], out: Buffer!, t: ArenaMap[Str['k], TomlValue['k], 'k]) -> Buffer! {
+fn table(@cx: Domain!['k], out: Buffer!, t: ArenaMap[Str['k], TomlValue['k], std::hash::Seed, 'k]) -> Buffer! {
     var o = out.put("{");
     var first = true;
     var i = 0usize;
@@ -330,7 +330,7 @@ use toml::parse;
 use toml::value::TomlValue;
 
 forall 'k.
-fn at(&cx: Domain!['k], table: ArenaMap[Str['k], TomlValue['k], 'k], key: Str['static]) -> Option[TomlValue['k]] {
+fn at(&cx: Domain!['k], table: ArenaMap[Str['k], TomlValue['k], Seed, 'k], key: Str['static]) -> Option[TomlValue['k]] {
     table.get(&cx, Str::from_static(&cx, key))
 }
 

@@ -22,7 +22,7 @@ use package as core;
 
 use core::cmp::{Eq, Ord, Order};
 use core::marker::{Ownership, ownership};
-use core::hash::{Hash, HashState};
+use core::hash::{Hash, Hasher};
 use core::option::{Option, Result};
 use core::ptr::offset;
 use core::process::trap;
@@ -201,16 +201,16 @@ instance Ord[Array![T], Array![T], C] {
 
 /// An array hashes its length, then its elements in order through one
 /// state.
-forall T, C where Hash[T, C], Sized[T].
-instance Hash[Array![T], C] {
-    fn hash(&cx: C, &value: Array![T], state: HashState) -> HashState {
+forall T, C, H where Hash[T, C, H], Sized[T], Hasher[H].
+instance Hash[Array![T], C, H] {
+    fn hash(&cx: C, &value: Array![T], state: H) -> H {
         let (p, n) = value.&raw_parts();
         var s = state.write_u64(n as u64);
         var i = 0usize;
         while i < n {
             // `i < n`, and the array is lent.
             let x = unsafe offset(p, i);
-            s = Hash[T, C]::hash(&cx, unsafe &*x, s);
+            s = Hash[T, C, H]::hash(&cx, unsafe &*x, s);
             i = i + 1usize;
         }
         s
@@ -276,7 +276,8 @@ impl Array![u8] {
     /// Writes the bytes into `state`, as `core::hash` encodes a byte string:
     /// the length, then the bytes eight to a word, little-endian, the last
     /// word padded with zeros.
-    fn hash_bytes(&self, state: HashState) -> HashState {
+    forall H where Hasher[H].
+    fn hash_bytes(&self, state: H) -> H {
         let n = self.len;
         var s = state.write_u64(n as u64);
         var i = 0usize;

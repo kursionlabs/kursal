@@ -22,12 +22,13 @@
 //     `drain` and `dispose` take it apart. A map whose keys own their
 //     bytes (`Buffer!`) is looked up by a view of them (a probe of
 //     another type), so no key is built to look one up.
-//   - Every map hashes its keys under a seed (`core::hash::Seed`): a
-//     `HashMap!` the one it is made with, an `ArenaMap` its arena's. A
-//     `HashMap!`'s `each` and `drain` visit the keys in an order
-//     the seed decides, which a hosted program's seed
-//     (`std::process::hash_seed`) changes from run to run; an `ArenaMap`
-//     keeps insertion order.
+//   - Every map hashes its keys with a builder (`core::hash::BuildHash`),
+//     its last type parameter: a `HashMap!` the one it is made with, an
+//     `ArenaMap` one it makes from its arena's seed. A `Seed` builds
+//     SipHash under it, the hash for keys from outside. A `HashMap!`'s
+//     `each` and `drain` visit the keys in an order the hash decides,
+//     which a hosted program's seed (`std::process::hash_seed`) changes
+//     from run to run; an `ArenaMap` keeps insertion order.
 //
 // The table is one block: a control byte for each of its `cap` slots, then
 // the slots, each a key and its value side by side, as a C struct of the
@@ -85,7 +86,7 @@ use core::mem::{Ref, alignof, sizeof};
 use core::ptr::offset;
 use alloc::owned::Allocation!;
 use core::cmp::Eq;
-use core::hash::{Hash, HashState, Seed};
+use core::hash::{HashesBy, key_hash};
 use core::iter::{Iterate, Pair, fold_by_next};
 use core::option::{Option, Result};
 use core::process::trap;
@@ -110,19 +111,20 @@ struct Table {
 }
 
 /// A hash map that owns its keys and values, under brand `'k`, hashing
-/// them under the seed it was made with (`core::hash`).
+/// them with the builder `B` it was made with (`core::hash::BuildHash`):
+/// a `Seed` for SipHash under it.
 ///
 /// `alloc` is the table's block, keys and values included, and `deleted`
 /// counts the slots whose entry was removed. The block's free takes its
 /// address from `alloc`, never from a `Ref`.
-forall K, V, 'k.
+forall K, V, B, 'k.
 struct HashMap! {
     alloc: Allocation![u8, 'k],
     table: Ref[u8, 'k],
     cap: usize,
     len: usize,
     deleted: usize,
-    seed: Seed,
+    builder: B,
     // `alloc` is the obligation for the table, which holds the keys and
     // values where the ownership-cycle check does not look
     // (`core::marker`): no `K` or `V` holds the map that holds it.
@@ -216,12 +218,6 @@ fn is_full(c: u8) -> bool {
     c >= 128u8
 }
 
-/// The hash of `k`, which is lent, under `seed`, read through `cx`.
-forall K, C where Hash[K, C].
-fn hash_key(&cx: C, seed: Seed, &k: K) -> u64 {
-    Hash[K, C]::hash(&cx, &k, HashState::new(seed)).finish()
-}
-
 /// Whether the stored key at `a` equals the probe `b`, both read where they
 /// are. Caller: `a` is a live key nothing else touches during the call.
 forall K, Q, C where Eq[K, Q, C], Sized[K].
@@ -298,8 +294,8 @@ unsafe fn fill(t: Table[K, V], i: usize, c: u8, key: K, val: V) {
 /// from its record, and `new_cap`, a power of two, has room for its entries
 /// with an empty slot left. Used by `HashMap!::insert`; not meant for
 /// direct use.
-forall K, V, C where Hash[K, C], Sized[K], Sized[V].
-unsafe fn rebuild(&cx: C, seed: Seed, old: Uninit!, old_cap: usize, new_cap: usize) -> Uninit! {
+forall K, V, C, H, B where HashesBy[K, C, B -> H], Sized[K], Sized[V], Copy[B].
+unsafe fn rebuild(&cx: C, builder: B, old: Uninit!, old_cap: usize, new_cap: usize) -> Uninit! {
     let (to_raw, to_extent) = alloc_table[K, V](new_cap).into_parts();
     let (from_raw, from_extent) = old.into_parts();
     let from = unsafe table[K, V](from_raw, old_cap);
@@ -311,7 +307,7 @@ unsafe fn rebuild(&cx: C, seed: Seed, old: Uninit!, old_cap: usize, new_cap: usi
             // The slot is full, so its key and value are live, and the old
             // table is not reached again once they move.
             let k = unsafe key_at(from, i);
-            let j = unsafe free_slot(to, hash_key[K, C](&cx, seed, unsafe &*k));
+            let j = unsafe free_slot(to, key_hash(&cx, unsafe &*k, &builder));
             unsafe fill(to, j, c, unsafe *k, unsafe *(unsafe value_at(from, i)));
         }
         i = i + 1usize;
@@ -322,35 +318,35 @@ unsafe fn rebuild(&cx: C, seed: Seed, old: Uninit!, old_cap: usize, new_cap: usi
     unsafe HeapAllocator::adopt_raw_sized(to_raw, to_extent)
 }
 
-forall K, V where Sized[K], Sized[V].
-impl HashMap![K, V] {
+forall K, V, B where Sized[K], Sized[V], Copy[B].
+impl HashMap![K, V, B] {
     /// An empty map with 8 slots, under a fresh brand, that hashes its keys
-    /// under `seed`, or the allocation failure. Growing it later
+    /// with `builder`, or the allocation failure. Growing it later
     /// (`insert`) aborts on failure.
-    fn try_new(seed: Seed) -> Result[exists '1. (Exclusive!['1], HashMap![K, V, '1]), AllocError] {
+    fn try_new(builder: B) -> Result[exists '1. (Exclusive!['1], HashMap![K, V, B, '1]), AllocError] {
         let cap = 8usize;
         match try_alloc_table[K, V](cap) {
             Err(e) => Result::Err.(e),
             Ok(u) => {
                 // `adopt`'s obligation: see "Adopting the block" in the header.
                 let exists 'open1. (a, tag, r) = unsafe Allocation!::adopt[u8](u);
-                Result::Ok.(pack 'open1. (tag, HashMap!.{ alloc: a, table: r, cap, len: 0usize, deleted: 0usize, seed, owes: obligation() }))
+                Result::Ok.(pack 'open1. (tag, HashMap!.{ alloc: a, table: r, cap, len: 0usize, deleted: 0usize, builder, owes: obligation() }))
             },
         }
     }
 
     /// An empty map with 8 slots, under a fresh brand, that hashes its keys
-    /// under `seed`: `try_new`, aborting on failure.
-    fn new(seed: Seed) -> exists '1. (Exclusive!['1], HashMap![K, V, '1]) {
-        match HashMap!::try_new[K, V](seed) {
+    /// with `builder`: `try_new`, aborting on failure.
+    fn new(builder: B) -> exists '1. (Exclusive!['1], HashMap![K, V, B, '1]) {
+        match HashMap!::try_new[K, V, B](builder) {
             Ok(map) => map,
             Err(e) => unsafe abort(),
         }
     }
 }
 
-forall K, V, 'k where Sized[K], Sized[V].
-impl HashMap![K, V, 'k] {
+forall K, V, B, 'k where Sized[K], Sized[V], Copy[B].
+impl HashMap![K, V, B, 'k] {
     /// How many entries the map holds. The count is the map's own field,
     /// not a read of its storage, so no capability is presented.
     fn len(&self) -> usize {
@@ -367,7 +363,7 @@ impl HashMap![K, V, 'k] {
     /// form for those that are. The free takes its address from `alloc`,
     /// recorded by `Allocation!::adopt`.
     fn dispose_with(self, tag: Exclusive!['k], f: fn(K, V) -> ()) -> () {
-        let { alloc: a, table: r, cap, len: n, deleted, seed, owes: _ } = self;
+        let { alloc: a, table: r, cap, len: n, deleted, builder, owes: _ } = self;
         let (base, m) = r.into_parts();
         let t = unsafe table[K, V](base, cap);
         var i = 0usize;
@@ -390,8 +386,8 @@ fn dispose_entry(key: K, value: V) -> () {
     value.dispose()
 }
 
-forall K, V, 'k where Dispose[K -> ()], Dispose[V -> ()], Sized[K], Sized[V].
-impl HashMap![K, V, 'k] {
+forall K, V, B, 'k where Dispose[K -> ()], Dispose[V -> ()], Sized[K], Sized[V], Copy[B].
+impl HashMap![K, V, B, 'k] {
     /// Consumes the map: disposes of every key and value, then frees the map.
     fn dispose(self, tag: Exclusive!['k]) -> () {
         self.dispose_with(tag, dispose_entry[K, V])
@@ -400,8 +396,8 @@ impl HashMap![K, V, 'k] {
     /// Removes and disposes of every entry, and keeps the table, so the map
     /// holds as many again without growing. The entries are gone, so the
     /// map comes back freshly branded, as from `remove`.
-    fn clear(self, tag: Exclusive!['k]) -> exists '2. (Exclusive!['2], HashMap![K, V, '2]) {
-        let { alloc: a, table: r, cap, len: n, deleted, seed, owes: _ } = self;
+    fn clear(self, tag: Exclusive!['k]) -> exists '2. (Exclusive!['2], HashMap![K, V, B, '2]) {
+        let { alloc: a, table: r, cap, len: n, deleted, builder, owes: _ } = self;
         let (base, m) = r.into_parts();
         let t = unsafe table[K, V](base, cap);
         var i = 0usize;
@@ -416,7 +412,7 @@ impl HashMap![K, V, 'k] {
         }
         // `adopt`'s obligation: see "Adopting the block" in the header.
         let exists 'open1. (a2, tag2, r2) = unsafe Allocation!::adopt[u8](a.release(tag));
-        pack 'open1. (tag2, HashMap!.{ alloc: a2, table: r2, cap, len: 0usize, deleted: 0usize, seed, owes: obligation() })
+        pack 'open1. (tag2, HashMap!.{ alloc: a2, table: r2, cap, len: 0usize, deleted: 0usize, builder, owes: obligation() })
     }
 }
 
@@ -435,10 +431,10 @@ impl HashMap![K, V, 'k] {
 // looks up is lent by place all the way down, so a lookup allocates
 // nothing.
 
-forall K, V, 'k where Sized[K], Sized[V].
-impl HashMap![K, V, 'k] {
+forall K, V, B, 'k where Sized[K], Sized[V], Copy[B].
+impl HashMap![K, V, B, 'k] {
     /// Whether the key `probe` stands for is in the map.
-    forall Q, C where Hash[Q, C], Eq[K, Q, C].
+    forall Q, C, H where HashesBy[Q, C, B -> H], Eq[K, Q, C].
     fn contains(@self, @tag: Exclusive!['k], &cx: C, &probe: Q) -> bool {
         (self.@get(@tag, &cx, &probe)).is_some()
     }
@@ -449,14 +445,14 @@ impl HashMap![K, V, 'k] {
     /// ran about a tenth faster with it inlined, with the same misses and
     /// fewer instructions.
     #[inline(always)]
-    forall Q, C where Hash[Q, C], Eq[K, Q, C].
+    forall Q, C, H where HashesBy[Q, C, B -> H], Eq[K, Q, C].
     fn get(@self, @tag: Exclusive!['k], &cx: C, &probe: Q) -> Option[Ref[V, 'k]] {
         // The map's `Copy` fields, read where they are: the map does not
         // change, so nothing is written back.
         let cap = self.cap;
         let (base, m) = self.table.into_parts();
         let t = unsafe table[K, V](base, cap);
-        let i = unsafe find[K, V, Q, C](&cx, t, hash_key[Q, C](&cx, self.seed, &probe), &probe);
+        let i = unsafe find[K, V, Q, C](&cx, t, key_hash(&cx, &probe, &self.builder), &probe);
         if i < cap {
             Option::Some.(unsafe Ref::from_raw(unsafe value_at(t, i), m))
         } else {
@@ -467,11 +463,11 @@ impl HashMap![K, V, 'k] {
     /// Stores `val` under `key`. When `key` was already present, the entry
     /// takes `key` and `val`, and the stored key and value come back. The
     /// table may be built again, so the map comes back freshly branded.
-    forall C where Hash[K, C], Eq[K, K, C].
-    fn insert(self, tag: Exclusive!['k], &cx: C, key: K, val: V) -> exists '2. (Exclusive!['2], HashMap![K, V, '2], Option[(K, V)]) {
-        let { alloc: a, table: r, cap, len: n, deleted, seed, owes: _ } = self;
+    forall C, H where HashesBy[K, C, B -> H], Eq[K, K, C].
+    fn insert(self, tag: Exclusive!['k], &cx: C, key: K, val: V) -> exists '2. (Exclusive!['2], HashMap![K, V, B, '2], Option[(K, V)]) {
+        let { alloc: a, table: r, cap, len: n, deleted, builder, owes: _ } = self;
         let (base, m) = r.into_parts();
-        let hash = hash_key[K, C](&cx, seed, &key);
+        let hash = key_hash(&cx, &key, &builder);
         let t = unsafe table[K, V](base, cap);
         let i = unsafe find[K, V, K, C](&cx, t, hash, &key);
         let (u, new_cap, new_len, new_deleted, found) = if i < cap {
@@ -490,7 +486,7 @@ impl HashMap![K, V, 'k] {
             let full = n + deleted >= most;
             let grown = if full && n >= most / 2usize { checked_mul(cap, 2usize) } else { cap };
             let (u, d) = if full {
-                (unsafe rebuild[K, V, C](&cx, seed, a.release(tag), cap, grown), 0usize)
+                (unsafe rebuild[K, V, C, H, B](&cx, builder, a.release(tag), cap, grown), 0usize)
             } else {
                 (a.release(tag), deleted)
             };
@@ -504,18 +500,18 @@ impl HashMap![K, V, 'k] {
         };
         // `adopt`'s obligation: see "Adopting the block" in the header.
         let exists 'open1. (a2, tag2, r2) = unsafe Allocation!::adopt[u8](u);
-        pack 'open1. (tag2, HashMap!.{ alloc: a2, table: r2, cap: new_cap, len: new_len, deleted: new_deleted, seed, owes: obligation() }, found)
+        pack 'open1. (tag2, HashMap!.{ alloc: a2, table: r2, cap: new_cap, len: new_len, deleted: new_deleted, builder, owes: obligation() }, found)
     }
 
     /// Removes the entry of the key `probe` stands for, handing back its
     /// stored key and value. The entry moves out, so the map comes back
     /// freshly branded and no `Ref` from `get` survives the call.
-    forall Q, C where Hash[Q, C], Eq[K, Q, C].
-    fn remove(self, tag: Exclusive!['k], &cx: C, &probe: Q) -> exists '2. (Exclusive!['2], HashMap![K, V, '2], Option[(K, V)]) {
-        let { alloc: a, table: r, cap, len: n, deleted, seed, owes: _ } = self;
+    forall Q, C, H where HashesBy[Q, C, B -> H], Eq[K, Q, C].
+    fn remove(self, tag: Exclusive!['k], &cx: C, &probe: Q) -> exists '2. (Exclusive!['2], HashMap![K, V, B, '2], Option[(K, V)]) {
+        let { alloc: a, table: r, cap, len: n, deleted, builder, owes: _ } = self;
         let (base, m) = r.into_parts();
         let t = unsafe table[K, V](base, cap);
-        let i = unsafe find[K, V, Q, C](&cx, t, hash_key[Q, C](&cx, seed, &probe), &probe);
+        let i = unsafe find[K, V, Q, C](&cx, t, key_hash(&cx, &probe, &builder), &probe);
         let (new_len, new_deleted, found) = if i < cap {
             // The slot is full; once its entry moves out, a probe goes on past
             // it unless its group has an empty slot, where every probe that
@@ -530,15 +526,15 @@ impl HashMap![K, V, 'k] {
         };
         // `adopt`'s obligation: see "Adopting the block" in the header.
         let exists 'open1. (a2, tag2, r2) = unsafe Allocation!::adopt[u8](a.release(tag));
-        pack 'open1. (tag2, HashMap!.{ alloc: a2, table: r2, cap, len: new_len, deleted: new_deleted, seed, owes: obligation() }, found)
+        pack 'open1. (tag2, HashMap!.{ alloc: a2, table: r2, cap, len: new_len, deleted: new_deleted, builder, owes: obligation() }, found)
     }
 }
 
 // ---------------------------------------------------------------------
 // Visiting: every entry, lent where it lives, the map kept.
 
-forall K, V, 'k where Sized[K], Sized[V].
-impl HashMap![K, V, 'k] {
+forall K, V, B, 'k where Sized[K], Sized[V], Copy[B].
+impl HashMap![K, V, B, 'k] {
     /// Calls `f` on each key and its value where they live, in no
     /// particular order: `f` gets both through `@`, and nothing is copied
     /// out or back. The map stays as it is, apart from what `f` does to the
@@ -600,12 +596,12 @@ instance Dispose[Drain![K, V, 'k] -> ()] {
     }
 }
 
-forall K, V, 'k where Sized[K], Sized[V].
-impl HashMap![K, V, 'k] {
+forall K, V, B, 'k where Sized[K], Sized[V], Copy[B].
+impl HashMap![K, V, B, 'k] {
     /// Every entry, as an iterator (`Iterate`) of owned `(key, value)` pairs, in no
     /// particular order. Its `dispose` frees what is left.
     fn drain(self, tag: Exclusive!['k]) -> Drain![K, V, 'k] {
-        let { alloc: a, table: r, cap, len: n, deleted, seed, owes: _ } = self;
+        let { alloc: a, table: r, cap, len: n, deleted, builder, owes: _ } = self;
         let (base, m) = r.into_parts();
         Drain!.{ alloc: a, tag, base, cap, next: 0usize, owns: ownership() }
     }
@@ -667,58 +663,58 @@ instance Iterate[Drain![K, V, 'k] -> Pair[K, V]] {
 /// It holds the table's block (`Uninit!`), not a `HashMap!`, and carries an
 /// `Ownership[(K, V)]` rather than the map's `Obligation[(K, V)]`
 /// (`core::marker`): it owns its entries, so a `V` may hold an
-/// `OwnedMap![K, V]`.
-forall K, V.
+/// `OwnedMap![K, V, B]`.
+forall K, V, B.
 struct OwnedMap! {
     block: Uninit!,
     cap: usize,
     len: usize,
     deleted: usize,
-    seed: Seed,
+    builder: B,
     owns: Ownership[(K, V)],
 }
 
 /// Frees the map, disposing of every key and value first.
-forall K, V where Dispose[K -> ()], Dispose[V -> ()], Sized[K], Sized[V].
-instance Dispose[OwnedMap![K, V] -> ()] {
-    fn dispose(m: OwnedMap![K, V]) -> () {
+forall K, V, B where Dispose[K -> ()], Dispose[V -> ()], Sized[K], Sized[V], Copy[B].
+instance Dispose[OwnedMap![K, V, B] -> ()] {
+    fn dispose(m: OwnedMap![K, V, B]) -> () {
         let exists 'm. (tag, map) = m.into_map();
         map.dispose(tag)
     }
 }
 
-forall K, V where Sized[K], Sized[V].
-impl OwnedMap![K, V] {
+forall K, V, B where Sized[K], Sized[V], Copy[B].
+impl OwnedMap![K, V, B] {
     /// Takes a branded map over: the root goes with it, so whoever holds the
     /// `OwnedMap!` holds everything that may end it.
-    fn from_map(m: exists 'm. (Exclusive!['m], HashMap![K, V, 'm])) -> OwnedMap![K, V] {
+    fn from_map(m: exists 'm. (Exclusive!['m], HashMap![K, V, B, 'm])) -> OwnedMap![K, V, B] {
         let exists 'm. (tag, map) = m;
-        let { alloc: a, table: r, cap, len: n, deleted, seed, owes: _ } = map;
+        let { alloc: a, table: r, cap, len: n, deleted, builder, owes: _ } = map;
         // The entries stay in the block, which the `OwnedMap!` keeps.
         let block = a.release(tag);
-        OwnedMap!.{ block, cap, len: n, deleted, seed, owns: ownership() }
+        OwnedMap!.{ block, cap, len: n, deleted, builder, owns: ownership() }
     }
 
     /// The map as a `HashMap!` under a fresh brand, with its root: for the
     /// branded API. `from_map` takes it back.
-    fn into_map(self) -> exists 'm. (Exclusive!['m], HashMap![K, V, 'm]) {
-        let { block, cap, len: n, deleted, seed, owns: _ } = self;
+    fn into_map(self) -> exists 'm. (Exclusive!['m], HashMap![K, V, B, 'm]) {
+        let { block, cap, len: n, deleted, builder, owns: _ } = self;
         // `adopt`'s obligation: the block is the table `from_map` released
         // (see "Adopting the block" in the header).
         let exists 'm. (a, tag, r) = unsafe Allocation!::adopt[u8](block);
-        pack 'm. (tag, HashMap!.{ alloc: a, table: r, cap, len: n, deleted, seed, owes: obligation() })
+        pack 'm. (tag, HashMap!.{ alloc: a, table: r, cap, len: n, deleted, builder, owes: obligation() })
     }
 
-    /// An empty map that hashes its keys under `seed`, aborting when
+    /// An empty map that hashes its keys with `builder`, aborting when
     /// allocation fails.
-    fn new(seed: Seed) -> OwnedMap![K, V] {
-        OwnedMap!::from_map(HashMap!::new[K, V](seed))
+    fn new(builder: B) -> OwnedMap![K, V, B] {
+        OwnedMap!::from_map(HashMap!::new[K, V, B](builder))
     }
 
-    /// An empty map that hashes its keys under `seed`, or the allocation
+    /// An empty map that hashes its keys with `builder`, or the allocation
     /// failure: `HashMap!::try_new`'s map, packaged.
-    fn try_new(seed: Seed) -> Result[OwnedMap![K, V], AllocError] {
-        match HashMap!::try_new[K, V](seed) {
+    fn try_new(builder: B) -> Result[OwnedMap![K, V, B], AllocError] {
+        match HashMap!::try_new[K, V, B](builder) {
             Ok(inner) => Result::Ok.(OwnedMap!::from_map(inner)),
             Err(e) => Result::Err.(e),
         }
@@ -760,8 +756,8 @@ impl OwnedMap![K, V] {
 
 }
 
-forall K, V where Dispose[K -> ()], Dispose[V -> ()], Sized[K], Sized[V].
-impl OwnedMap![K, V] {
+forall K, V, B where Dispose[K -> ()], Dispose[V -> ()], Sized[K], Sized[V], Copy[B].
+impl OwnedMap![K, V, B] {
     /// Removes and disposes of every entry, keeping the room the map has
     /// (`HashMap!::clear`).
     fn clear(@self) {
@@ -771,11 +767,11 @@ impl OwnedMap![K, V] {
     }
 }
 
-forall K, V where Sized[K], Sized[V].
-impl OwnedMap![K, V] {
+forall K, V, B where Sized[K], Sized[V], Copy[B].
+impl OwnedMap![K, V, B] {
     /// Stores `val` under `key`, handing back the key and value it
     /// replaces; keys are read through `cx`.
-    forall C where Hash[K, C], Eq[K, K, C].
+    forall C, H where HashesBy[K, C, B -> H], Eq[K, K, C].
     fn insert(@self, &cx: C, key: K, val: V) -> Option[(K, V)] {
         let exists 'm. (tag, map) = self.into_map();
         let exists '2. (tag, map, old) = map.insert(tag, &cx, key, val);
@@ -785,7 +781,7 @@ impl OwnedMap![K, V] {
 
     /// Removes the entry of the key `probe` stands for, handing back its
     /// stored key and value.
-    forall Q, C where Hash[Q, C], Eq[K, Q, C].
+    forall Q, C, H where HashesBy[Q, C, B -> H], Eq[K, Q, C].
     fn remove(@self, &cx: C, &probe: Q) -> Option[(K, V)] {
         let exists 'm. (tag, map) = self.into_map();
         let exists '2. (tag, map, old) = map.remove(tag, &cx, &probe);
@@ -794,7 +790,7 @@ impl OwnedMap![K, V] {
     }
 
     /// Whether the key `probe` stands for is in the map.
-    forall Q, C where Hash[Q, C], Eq[K, Q, C].
+    forall Q, C, H where HashesBy[Q, C, B -> H], Eq[K, Q, C].
     fn contains(@self, &cx: C, &probe: Q) -> bool {
         var exists 'm. (tag, map) = self.into_map();
         let found = map.@contains(@tag, &cx, &probe);
@@ -805,7 +801,7 @@ impl OwnedMap![K, V] {
     /// Calls `f` on the value of the key `probe` stands for, where it lives:
     /// `f` gets it through `@`, and nothing is copied out or back. When
     /// the key is absent `f` goes uncalled.
-    forall Q, C, Ret where Hash[Q, C], Eq[K, Q, C].
+    forall Q, C, Ret, H where HashesBy[Q, C, B -> H], Eq[K, Q, C].
     fn update(@self, &cx: C, &probe: Q, @f: closure(@_: V) -> Ret) -> Option[Ret] {
         var exists 'm. (tag, map) = self.into_map();
         let slot = map.@get(@tag, &cx, &probe);
@@ -822,11 +818,11 @@ impl OwnedMap![K, V] {
 
 }
 
-forall K, V where Copy[V], Sized[K], Sized[V].
-impl OwnedMap![K, V] {
+forall K, V, B where Copy[V], Sized[K], Sized[V], Copy[B].
+impl OwnedMap![K, V, B] {
     /// A copy of the value of the key `probe` stands for, or `None` when it
     /// is absent.
-    forall Q, C where Hash[Q, C], Eq[K, Q, C].
+    forall Q, C, H where HashesBy[Q, C, B -> H], Eq[K, Q, C].
     fn get(@self, &cx: C, &probe: Q) -> Option[V] {
         var exists 'm. (tag, map) = self.into_map();
         let slot = map.@get(@tag, &cx, &probe);
@@ -843,7 +839,7 @@ impl OwnedMap![K, V] {
 
     /// A copy of the value of a key that must be in the map; without it, the
     /// program stops (`core::process::trap`).
-    forall Q, C where Hash[Q, C], Eq[K, Q, C].
+    forall Q, C, H where HashesBy[Q, C, B -> H], Eq[K, Q, C].
     fn at(@self, &cx: C, &probe: Q) -> V {
         match self.@get(&cx, &probe) {
             Some(v) => v,

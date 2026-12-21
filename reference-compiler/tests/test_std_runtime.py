@@ -336,7 +336,7 @@ class StdRuntimeTests(unittest.TestCase):
                 dropped.@clear();
                 let emptied = dropped.@len() == 0usize;
                 dropped.dispose();
-                var nested = OwnedMap!::new[u32, OwnedVec![Buffer!]](std::process::hash_seed());
+                var nested = OwnedMap!::new[u32, OwnedVec![Buffer!], std::hash::Seed](std::process::hash_seed());
                 match nested.@insert(&(), 1u32, words) {
                     Option::Some(old) => { let (k, v) = old; v.dispose(); },
                     Option::None => (),
@@ -403,7 +403,7 @@ class StdRuntimeTests(unittest.TestCase):
                     && sizeof[Option[Owned![u8]]]() == sizeof[*u8]()
                     && sizeof[Option[Buffer!]]() == sizeof[Buffer!]()
                     && sizeof[Option[OwnedVec![u64]]]() == sizeof[OwnedVec![u64]]()
-                    && sizeof[Option[OwnedMap![u64, u64]]]() == sizeof[OwnedMap![u64, u64]]();
+                    && sizeof[Option[OwnedMap![u64, u64, std::hash::Seed]]]() == sizeof[OwnedMap![u64, u64, std::hash::Seed]]();
                 let total = sum(list);
                 if one_word && total == 5050u64 { 0 } else { 1 }
             }''')
@@ -465,7 +465,7 @@ class StdRuntimeTests(unittest.TestCase):
                     },
                     Result::Err(e) => 0usize,
                 };
-                let map = match HashMap!::try_new[u32, u32](std::process::hash_seed()) {
+                let map = match HashMap!::try_new[u32, u32, std::hash::Seed](std::process::hash_seed()) {
                     Result::Ok(package) => {
                         var exists 'm. (tag, m) = package;
                         var exists 'n. (tag, m, old) = m.insert(tag, &(), 1u32, 2u32);
@@ -479,7 +479,7 @@ class StdRuntimeTests(unittest.TestCase):
                     Result::Ok(v) => { var v = v; v.@push(3u32); v.@push(4u32); let n = v.@len(); v.dispose(); n },
                     Result::Err(e) => 0usize,
                 };
-                let owned_map = match OwnedMap!::try_new[u32, u32](std::process::hash_seed()) {
+                let owned_map = match OwnedMap!::try_new[u32, u32, std::hash::Seed](std::process::hash_seed()) {
                     Result::Ok(m) => { var m = m; let old = m.@insert(&(), 1u32, 2u32); let n = m.@len(); m.dispose_with(forget); n },
                     Result::Err(e) => 0usize,
                 };
@@ -496,13 +496,13 @@ class StdRuntimeTests(unittest.TestCase):
             fn drop_entry(key: u32, value: u32) {}
             fn main() -> i32 {
                 let (one, two) = (1u32, 2u32);
-                var exists 'm. (tag, map) = HashMap!::new[u32, u32](std::process::hash_seed());
+                var exists 'm. (tag, map) = HashMap!::new[u32, u32, std::hash::Seed](std::process::hash_seed());
                 var exists 'a. (tag, map, old) = map.insert(tag, &(), 1u32, 10u32);
                 var exists 'b. (tag, map, removed) = map.remove(tag, &(), &one);
                 let again = match map.@get(@tag, &(), &one) { Option::Some(r) => 1i32, Option::None => 0i32 };
                 let got = match removed { Option::Some(kv) => kv.1, Option::None => 0u32 };
                 map.dispose_with(tag, drop_entry);
-                var owned = OwnedMap!::new[u32, u32](std::process::hash_seed());
+                var owned = OwnedMap!::new[u32, u32, std::hash::Seed](std::process::hash_seed());
                 let none = owned.@insert(&(), 2u32, 20u32);
                 let twenty = match owned.@remove(&(), &two) { Option::Some(kv) => kv.1, Option::None => 0u32 };
                 let left = owned.@len();
@@ -1292,8 +1292,8 @@ use std::fmt::Write;
              "struct Leak! { v: Option[exists 'k. Vec![Leak!, 'k]] }\n",
              "lib.kur:3:8: .*Allocation!\\[Leak!, 'k\\] cannot be stored inside Leak!; break the cycle$"),
             ("use std::collections::hashmap::HashMap!;\nuse std::option::Option;\n"
-             "struct Leak! { m: Option[exists 'k. HashMap![u32, Leak!, 'k]] }\n",
-             "lib.kur:3:8: .*HashMap!\\[u32, Leak!, 'k\\] cannot be stored inside Leak!; break the cycle$"),
+             "struct Leak! { m: Option[exists 'k. HashMap![u32, Leak!, std::hash::Seed, 'k]] }\n",
+             "lib.kur:3:8: .*HashMap!\\[u32, Leak!, Seed, 'k\\] cannot be stored inside Leak!; break the cycle$"),
             ("use std::sync::Guarded!;\nuse std::option::Option;\n"
              "struct Knot! { g: Option[exists 'm. Guarded!['m, Knot!]] }\n",
              "lib.kur:3:8: .*Guarded!\\['m, Knot!, Parker, Uninit!\\] cannot be stored inside Knot!; break the cycle$"),
@@ -1342,7 +1342,7 @@ use std::fmt::Write;
             use std::owned::Owned!;
             use std::option::Option;
             struct Tree! { value: u32, kids: OwnedVec![Tree!] }
-            struct Dir! { size: u32, subdirs: OwnedMap![u32, Dir!] }
+            struct Dir! { size: u32, subdirs: OwnedMap![u32, Dir!, std::hash::Seed] }
             struct Node! { value: u32, next: Option[Owned![Node!]] }
             fn sum(t: Tree!) -> u32 {
                 let { value, kids } = t;
@@ -1673,7 +1673,7 @@ use std::fmt::Write;
             use std::fmt::Write;
             use std::hash::{Seed, key_hash};
             use std::option::{Option, Result};
-            fn h(o: Option[u32]) -> u64 { key_hash(&(), &o, Seed::new(1u64, 2u64)) }
+            fn h(o: Option[u32]) -> u64 { key_hash(&(), &o, &(Seed::new(1u64, 2u64))) }
             fn end(o: Option[Buffer!]) {
                 match o {
                     Some(b) => b.dispose(),
@@ -1694,7 +1694,7 @@ use std::fmt::Write;
                 let results = Eq[Result[u32, bool], Result[u32, bool], ()]::eq(&(), &ok, &ok)
                     && !Eq[Result[u32, bool], Result[u32, bool], ()]::eq(&(), &ok, &err)
                     && Eq[Result[u32, bool], Result[u32, bool], ()]::eq(&(), &err, &err)
-                    && key_hash(&(), &ok, Seed::new(1u64, 2u64)) != key_hash(&(), &err, Seed::new(1u64, 2u64));
+                    && key_hash(&(), &ok, &(Seed::new(1u64, 2u64))) != key_hash(&(), &err, &(Seed::new(1u64, 2u64)));
                 let less = Order::Less;
                 let orders = Ord[Order, Order, ()]::cmp(&(), &less, &(Order::Greater)).is_lt()
                     && Eq[Order, Order, ()]::eq(&(), &less, &(Order::Less))
@@ -1702,7 +1702,7 @@ use std::fmt::Write;
                 let a = Option::Some.(Buffer!::new().put("text"));
                 let b = Option::Some.(Buffer!::new().put("text"));
                 let linear = Eq[Option[Buffer!], Option[Buffer!], ()]::eq(&(), &a, &b)
-                    && key_hash(&(), &a, Seed::new(1u64, 2u64)) == key_hash(&(), &b, Seed::new(1u64, 2u64));
+                    && key_hash(&(), &a, &(Seed::new(1u64, 2u64))) == key_hash(&(), &b, &(Seed::new(1u64, 2u64)));
                 end(a);
                 end(b);
                 if options && results && orders && linear { 0 } else { 1 }
@@ -1746,8 +1746,8 @@ use std::fmt::Write;
                 let ok = Eq[Array![Buffer!], Array![Buffer!], ()]::eq(&(), &x, &y)
                     && !Eq[Array![Buffer!], Array![Buffer!], ()]::eq(&(), &x, &z)
                     && Ord[Array![Buffer!], Array![Buffer!], ()]::cmp(&(), &x, &z).is_lt()
-                    && key_hash(&(), &x, seed) == key_hash(&(), &y, seed)
-                    && key_hash(&(), &x, seed) != key_hash(&(), &z, seed);
+                    && key_hash(&(), &x, &seed) == key_hash(&(), &y, &seed)
+                    && key_hash(&(), &x, &seed) != key_hash(&(), &z, &seed);
                 ends(x);
                 ends(y);
                 ends(z);
@@ -2339,7 +2339,7 @@ use std::fmt::Write;
             }
             fn main() -> i32 {
                 var exists 'k. cx = Domain!::new(std::process::hash_seed());
-                let map: ArenaMap[u32, u32, 'k] = ArenaMap::new(@cx);
+                let map: ArenaMap[u32, u32, std::hash::Seed, 'k] = ArenaMap::new(@cx);
                 map.grow(@cx, 3usize);
                 map.insert(@cx, 1u32, 10u32);
                 map.grow(@cx, 0usize);
@@ -2372,7 +2372,7 @@ use std::fmt::Write;
             use std::collections::arena_map::ArenaMap;
             extern "C" fn probe_allocated() -> u64;
             forall 'k.
-            fn churn(@cx: Domain!['k], map: ArenaMap[u32, u32, 'k], from: u32, to: u32) {
+            fn churn(@cx: Domain!['k], map: ArenaMap[u32, u32, std::hash::Seed, 'k], from: u32, to: u32) {
                 var i = from;
                 while i < to {
                     map.insert(@cx, i % 8u32, i);
@@ -2383,7 +2383,7 @@ use std::fmt::Write;
             fn main() -> i32 {
                 var exists 'k. cx = Domain!::new(std::process::hash_seed());
                 var cx = cx;
-                let map: ArenaMap[u32, u32, 'k] = ArenaMap::new(@cx);
+                let map: ArenaMap[u32, u32, std::hash::Seed, 'k] = ArenaMap::new(@cx);
                 churn(@cx, map, 0u32, 1000u32);
                 let before = unsafe probe_allocated();
                 churn(@cx, map, 1000u32, 1001000u32);
@@ -2397,12 +2397,12 @@ use std::fmt::Write;
         self.expect('''
             use std::collections::hashmap::OwnedMap!;
             use std::cmp::Eq;
-            use std::hash::{Hash, HashState};
+            use std::hash::{Hash, Hasher};
             use std::option::Option;
             exposed struct Key { n: u32 }
-            forall C.
-            instance Hash[Key, C] {
-                fn hash(&cx: C, &key: Key, state: HashState) -> HashState { state }
+            forall C, H where Hasher[H].
+            instance Hash[Key, C, H] {
+                fn hash(&cx: C, &key: Key, state: H) -> H { state }
             }
             forall C.
             instance Eq[Key, Key, C] {
@@ -2413,7 +2413,7 @@ use std::fmt::Write;
                 match f { Option::Some(kv) => 1i32, Option::None => 0i32 }
             }
             fn main() -> i32 {
-                var map = OwnedMap!::new[Key, u32](std::process::hash_seed());
+                var map = OwnedMap!::new[Key, u32, std::hash::Seed](std::process::hash_seed());
                 var i = 0u32;
                 while i < 3000u32 {
                     let old = map.@insert(&(), Key.{ n: i }, i);
@@ -2891,7 +2891,7 @@ fn main() {
         self.expect('''
             use std::cmp::{Order, min, max};
             use std::cmp::Eq;
-            use std::hash::{Hash, HashState, Seed};
+            use std::hash::{Hash, Hasher, Seed, SipHash};
             use std::mem::{alignof, swap};
             use std::option::{Option, Result};
             use std::ptr::{null, is_null, offset};
@@ -2917,8 +2917,8 @@ fn main() {
                 let pointers = is_null(p) && !is_null(unsafe offset(p, 1usize));
                 let pair = (1u32, 2u64);
                 let twin = (1u32, 2u64);
-                let h1 = Hash[(u32, u64), ()]::hash(&(), &pair, HashState::new(Seed::new(3u64, 4u64)));
-                let h2 = Hash[(u32, u64), ()]::hash(&(), &twin, HashState::new(Seed::new(3u64, 4u64)));
+                let h1 = Hash[(u32, u64), (), SipHash]::hash(&(), &pair, SipHash::new(Seed::new(3u64, 4u64)));
+                let h2 = Hash[(u32, u64), (), SipHash]::hash(&(), &twin, SipHash::new(Seed::new(3u64, 4u64)));
                 let same = Eq[(u32, u64), (u32, u64), ()]::eq(&(), &pair, &twin);
                 let low = (1u32, 2u32, 3u32);
                 let high = (1u32, 2u32, 4u32);
@@ -3103,7 +3103,7 @@ fn main() {
             use std::arena::Domain!;
             use std::buffer::Buffer!;
             use std::fmt::Write;
-            use std::hash::{Hash, HashState, Seed, key_eq, key_hash};
+            use std::hash::{Hash, Hasher, Seed, SipHash, key_eq, key_hash};
             use std::cap::Exclusive!;
             use std::str::Str;
             fn main() -> i32 {
@@ -3115,9 +3115,9 @@ fn main() {
                 let planted = Str::from_static(&cx, literal);
                 let name = Str::from_static(&cx, "name");
                 let nam = Str::from_static(&cx, "nam");
-                let same = key_hash(&tag, &text, seed) == key_hash(&(), &literal, seed) && key_hash(&cx, &planted, seed) == key_hash(&(), &literal, seed)
+                let same = key_hash(&tag, &text, &seed) == key_hash(&(), &literal, &seed) && key_hash(&cx, &planted, &seed) == key_hash(&(), &literal, &seed)
                     && key_eq(&cx, &planted, &name) && !key_eq(&cx, &planted, &nam)
-                    && Hash[Str['b], Exclusive!['b]]::hash(&tag, &text, HashState::new(seed)).finish() == key_hash(&tag, &text, seed);
+                    && Hash[Str['b], Exclusive!['b], SipHash]::hash(&tag, &text, SipHash::new(seed)).finish() == key_hash(&tag, &text, &seed);
                 cx.dispose();
                 open.discharge(tag).dispose();
                 if same { 0 } else { 1 }
@@ -3148,7 +3148,7 @@ fn main() {
         for length in range(len(text) + 1):
             data = text[:length].encode()
             cases.append((f'"{text[:length]}"', le(length, 8) + data + bytes(-length % 8)))
-        lines = "".join(f"                let h{i} = key_hash(&(), &({key}), seed);\n                out = out.writef(f\"{{h{i}}}\\n\");\n"
+        lines = "".join(f"                let h{i} = key_hash(&(), &({key}), &seed);\n                out = out.writef(f\"{{h{i}}}\\n\");\n"
                         for i, (key, _) in enumerate(cases))
         self.expect('''
             use std::hash::{Hash, Seed, key_hash};
@@ -3191,7 +3191,7 @@ fn main() {
                     }
                     var exists 'k. (tag, bytes, open) = key.open();
                     let text = bytes.as_str();
-                    let bucket = (key_hash(&tag, &text, seed) % 4096u64) as usize;
+                    let bucket = (key_hash(&tag, &text, &seed) % 4096u64) as usize;
                     open.discharge(tag).dispose();
                     let before = counts.@at(bucket);
                     let n = before + 1u32;
@@ -3205,9 +3205,9 @@ fn main() {
                 most
             }
             fn apart(seed: Seed) -> bool {
-                let a = key_hash(&(), &"aBaBaB", seed);
-                let b = key_hash(&(), &"b!b!b!", seed);
-                let c = key_hash(&(), &"aBb!aB", seed);
+                let a = key_hash(&(), &"aBaBaB", &seed);
+                let b = key_hash(&(), &"b!b!b!", &seed);
+                let c = key_hash(&(), &"aBb!aB", &seed);
                 a != b && b != c && a != c
             }
             fn main() -> Result[(), Error!] {
@@ -3237,8 +3237,8 @@ fn main() {
             use std::fmt::Write;
             use std::option::Result;
             fn main() -> Result[(), Error!] {
-                let first = key_hash(&(), &"a fixed string", hash_seed());
-                let second = key_hash(&(), &"a fixed string", hash_seed());
+                let first = key_hash(&(), &"a fixed string", &(hash_seed()));
+                let second = key_hash(&(), &"a fixed string", &(hash_seed()));
                 var out = stdout();
                 out = out.writef(f"{first} {second}\\n");
                 out.dispose()
@@ -3270,8 +3270,8 @@ fn main() {
             use std::hash::key_hash;
             use std::process::hash_seed;
             fn main() -> i32 {
-                let a = key_hash(&(), &1u64, hash_seed());
-                let b = key_hash(&(), &1u64, hash_seed());
+                let a = key_hash(&(), &1u64, &(hash_seed()));
+                let b = key_hash(&(), &1u64, &(hash_seed()));
                 if a == b { 0 } else { 1 }
             }'''), 1)
 
@@ -3282,7 +3282,7 @@ fn main() {
             use std::process::hash_seed;
             use std::thread::{Thread!, spawn};
             use std::option::Result;
-            fn hashed() -> u64 { key_hash(&(), &"a fixed string", hash_seed()) }
+            fn hashed() -> u64 { key_hash(&(), &"a fixed string", &(hash_seed())) }
             fn started() -> Thread![u64] {
                 match spawn(|| -> u64 { hashed() }) {
                     Result::Ok(t) => t,
@@ -3315,13 +3315,13 @@ fn main() {
             use core::option::Option;
             fn main() -> i32 {
                 let seed = Seed::new(1u64, 2u64);
-                var m = OwnedMap!::new[u64, u64](seed);
+                var m = OwnedMap!::new[u64, u64, core::hash::Seed](seed);
                 let old = m.@insert(&(), 7u64, 8u64);
                 let k = 7u64;
                 let seven = m.@at(&(), &k);
                 m.dispose();
                 var exists 'k. cx = Domain!::new(seed);
-                let a: ArenaMap[u32, u32, 'k] = ArenaMap::new(@cx);
+                let a: ArenaMap[u32, u32, core::hash::Seed, 'k] = ArenaMap::new(@cx);
                 let none = a.insert(@cx, 1u32, 2u32);
                 let two = a.at(&cx, 1u32);
                 cx.dispose();
@@ -3616,14 +3616,14 @@ fn main() {
             use std::collections::hashmap::{HashMap!, OwnedMap!};
             use std::option::Option;
             // `HashMap::get`, through the map's parts.
-            fn find(@named: OwnedMap![u32, u32], &probe: u32) -> bool {
+            fn find(@named: OwnedMap![u32, u32, std::hash::Seed], &probe: u32) -> bool {
                 var exists 'm. (tag, map) = named.into_map();
                 let found = match map.@get(@tag, &(), &probe) { Option::Some(r) => r.copy(&tag) == 11u32, Option::None => false };
                 named = OwnedMap!::from_map(pack 'm. (tag, map));
                 found
             }
             fn main() -> i32 {
-                var m = OwnedMap!::new[u32, u32](std::process::hash_seed());
+                var m = OwnedMap!::new[u32, u32, std::hash::Seed](std::process::hash_seed());
                 let cx = ();
                 let one = 1u32;
                 let two = 2u32;
@@ -3641,6 +3641,52 @@ fn main() {
                 if replaced && looked && found && updated && removed && empty && cleared { 0 } else { 1 }
             }''')
 
+    def test_maps_hash_with_a_builder_of_the_programs_own(self):
+        # A hash of the program's own, FNV-1a without a key, for keys an attacker cannot choose: an
+        # `OwnedMap!` is made with its builder, and an `ArenaMap` makes its own from the arena's seed,
+        # which FNV ignores. The maps work as under SipHash, and the hash is the program's: the empty
+        # key's is FNV's offset basis.
+        self.expect('''
+            use std::arena::Domain!;
+            use std::collections::arena_map::ArenaMap;
+            use std::collections::hashmap::OwnedMap!;
+            use std::hash::{BuildHash, Hasher, Seed, key_hash};
+            use std::option::Option;
+            struct Fnv { h: u64 }
+            fn byte(h: u64, b: u64) -> u64 { (h ^ (b % 256u64)) * 0x0000_0100_0000_01b3u64 }
+            instance Hasher[Fnv] {
+                fn write_u64(state: Fnv, v: u64) -> Fnv {
+                    var h = state.h;
+                    var i = 0u64;
+                    while i < 8u64 { h = byte(h, v >> (i * 8u64)); i = i + 1u64; }
+                    Fnv.{ h }
+                }
+                fn write_u32(state: Fnv, v: u32) -> Fnv { state.write_u64(v as u64) }
+                fn write_u16(state: Fnv, v: u16) -> Fnv { state.write_u64(v as u64) }
+                fn write_u8(state: Fnv, v: u8) -> Fnv { Fnv.{ h: byte(state.h, v as u64) } }
+                fn finish(state: Fnv) -> u64 { state.h }
+            }
+            struct FnvHash {}
+            instance BuildHash[FnvHash -> Fnv] {
+                fn from_seed(seed: Seed) -> FnvHash { FnvHash.{} }
+                fn start(&builder: FnvHash) -> Fnv { Fnv.{ h: 0xcbf2_9ce4_8422_2325u64 } }
+            }
+            fn main() -> i32 {
+                var m = OwnedMap!::new[u32, u32, FnvHash](FnvHash.{});
+                var i = 0u32;
+                while i < 100u32 { let none = m.@insert(&(), i, i * 2u32); i = i + 1u32; }
+                let owned = m.@len() == 100usize && m.@at(&(), &(7u32)) == 14u32 && (m.@get(&(), &(100u32))).is_none();
+                m.dispose();
+                var exists 'k. cx = Domain!::new(std::process::hash_seed());
+                let a: ArenaMap[u64, u64, FnvHash, 'k] = ArenaMap::new(@cx);
+                var j = 0u64;
+                while j < 100u64 { let none = a.insert(@cx, j, j + 1u64); j = j + 1u64; }
+                let arena = a.len(&cx) == 100usize && a.at(&cx, 41u64) == 42u64;
+                cx.dispose();
+                let basis = key_hash(&(), &(), &(FnvHash.{})) == 0xcbf2_9ce4_8422_2325u64;
+                if owned && arena && basis { 0 } else { 1 }
+            }''')
+
     def test_owned_maps_are_visited_cleared_and_searched_by_a_probe(self):
         # Counting the words of a text in a map keyed by `Buffer!`: a word seen before is found through a
         # view of the text, with no key built for it; the map is visited in place, twice, and cleared,
@@ -3654,7 +3700,7 @@ fn main() {
             use std::cursor::Cursor;
             use std::option::Option;
             forall 'b.
-            fn count(@m: OwnedMap![Buffer!, u64], &tag: Exclusive!['b], word: Str['b]) {
+            fn count(@m: OwnedMap![Buffer!, u64, std::hash::Seed], &tag: Exclusive!['b], word: Str['b]) {
                 let bumped = m.@update(&tag, &word, @|@n| { n = n + 1u64; });
                 if bumped.is_none() {
                     match m.@insert(&tag, Buffer!::new().write(&tag, word), 1u64) {
@@ -3664,7 +3710,7 @@ fn main() {
                 }
             }
             fn main() -> i32 {
-                var m = OwnedMap!::new[Buffer!, u64](std::process::hash_seed());
+                var m = OwnedMap!::new[Buffer!, u64, std::hash::Seed](std::process::hash_seed());
                 var exists 'b. (tag, bytes, open) = Buffer!::new().put("to be or not to be again").open();
                 let text = bytes.as_str();
                 var tag = tag;
@@ -3710,7 +3756,7 @@ fn main() {
         self.expect('''
             use std::collections::hashmap::OwnedMap!;
             fn main() -> i32 {
-                var m = OwnedMap!::new[u32, u32](std::process::hash_seed());
+                var m = OwnedMap!::new[u32, u32, std::hash::Seed](std::process::hash_seed());
                 var i = 0u32;
                 while i < 100u32 {
                     let old = m.@insert(&(), i, i * 2u32);
@@ -3856,8 +3902,8 @@ fn main() {
                 ok
             }
             fn main() -> i32 {
-                var m = OwnedMap!::new[u64, u64](std::process::hash_seed());
-                var bufs = OwnedMap!::new[u64, Buffer!](std::process::hash_seed());
+                var m = OwnedMap!::new[u64, u64, std::hash::Seed](std::process::hash_seed());
+                var bufs = OwnedMap!::new[u64, Buffer!, std::hash::Seed](std::process::hash_seed());
                 // model[k] is 0 for an absent key, its value + 1 otherwise.
                 var model = OwnedVec!::new[u64]();
                 var i = 0usize;
@@ -3953,7 +3999,7 @@ fn main() {
             extern "C" fn probe_allocations() -> u64;
             fn main() -> i32 {
                 let before = unsafe probe_allocations();
-                var m = OwnedMap!::new[u64, u64](std::process::hash_seed());
+                var m = OwnedMap!::new[u64, u64, std::hash::Seed](std::process::hash_seed());
                 var i = 0u64;
                 while i < 100000u64 {
                     let old = m.@insert(&(), i * 11400714819323198485u64, i);
@@ -3972,14 +4018,14 @@ fn main() {
             use std::collections::hashmap::{HashMap!, OwnedMap!};
             use std::option::Option;
             extern "C" fn probe_allocations() -> u64;
-            fn find(@named: OwnedMap![u64, u64], &probe: u64) -> bool {
+            fn find(@named: OwnedMap![u64, u64, std::hash::Seed], &probe: u64) -> bool {
                 var exists 'm. (tag, map) = named.into_map();
                 let found = (map.@get(@tag, &(), &probe)).is_some();
                 named = OwnedMap!::from_map(pack 'm. (tag, map));
                 found
             }
             fn main() -> i32 {
-                var m = OwnedMap!::new[u64, u64](std::process::hash_seed());
+                var m = OwnedMap!::new[u64, u64, std::hash::Seed](std::process::hash_seed());
                 let cx = ();
                 let none = m.@insert(&(), 1u64, 10u64);
                 let before = unsafe probe_allocations();
@@ -4004,7 +4050,7 @@ fn main() {
             use std::collections::arena_map::{ArenaMap, ArenaSet};
             forall 'k.
             fn check(@cx: Domain!['k]) -> bool {
-                let m: ArenaMap[u32, u32, 'k] = ArenaMap::new(@cx);
+                let m: ArenaMap[u32, u32, std::hash::Seed, 'k] = ArenaMap::new(@cx);
                 let a = m.get_or_insert(@cx, 1u32, 10u32);
                 let b = m.get_or_insert(@cx, 1u32, 20u32);
                 var c = m.upsert(@cx, 1u32, 0u32, |@cx, v: u32| v + 5u32);
@@ -4013,8 +4059,8 @@ fn main() {
                 m.retain(@cx, |&c, k: u32, v: u32| k != 2u32);
                 let maps = a == 10u32 && b == 10u32 && c == 15u32 && d == 14u32 && !m.contains(&cx, 2u32)
                     && m.len(&cx) == 2usize && m.at(&cx, 3u32) == 30u32 && m.key_at(&cx, 0usize).unwrap_or(0u32) == 1u32;
-                let x: ArenaSet[u32, 'k] = ArenaSet::new(@cx);
-                let y: ArenaSet[u32, 'k] = ArenaSet::new(@cx);
+                let x: ArenaSet[u32, std::hash::Seed, 'k] = ArenaSet::new(@cx);
+                let y: ArenaSet[u32, std::hash::Seed, 'k] = ArenaSet::new(@cx);
                 x.insert_all(@cx, m.keys(@cx));
                 let more = x.insert(@cx, 2u32);
                 let also = y.insert(@cx, 2u32);
@@ -4037,11 +4083,11 @@ fn main() {
             use std::arena::Domain!;
             use std::collections::arena_map::ArenaSet;
             use std::cmp::Eq;
-            use std::hash::{Hash, HashState};
+            use std::hash::{Hash, Hasher};
             struct Key { value: u32 }
-            forall C.
-            instance Hash[Key, C] {
-                fn hash(&cx: C, &key: Key, state: HashState) -> HashState { state }
+            forall C, H where Hasher[H].
+            instance Hash[Key, C, H] {
+                fn hash(&cx: C, &key: Key, state: H) -> H { state }
             }
             forall C.
             instance Eq[Key, Key, C] {
@@ -4049,8 +4095,8 @@ fn main() {
             }
             forall 'k.
             fn check(@cx: Domain!['k]) -> bool {
-                let left: ArenaSet[Key, 'k] = ArenaSet::new(@cx);
-                let right: ArenaSet[Key, 'k] = ArenaSet::new(@cx);
+                let left: ArenaSet[Key, std::hash::Seed, 'k] = ArenaSet::new(@cx);
+                let right: ArenaSet[Key, std::hash::Seed, 'k] = ArenaSet::new(@cx);
                 let a = Key.{ value: 1u32 };
                 let b = Key.{ value: 2u32 };
                 let c = Key.{ value: 3u32 };
@@ -4081,7 +4127,7 @@ fn main() {
             use std::collections::arena_map::ArenaMap;
             forall 'k.
             fn check(@cx: Domain!['k]) {
-                let map: ArenaMap[u32, u32, 'k] = ArenaMap::new(@cx);
+                let map: ArenaMap[u32, u32, std::hash::Seed, 'k] = ArenaMap::new(@cx);
                 map.insert(@cx, 1u32, 10u32);
                 map.insert(@cx, 2u32, 20u32);
                 map.retain(@cx, |&c, k: u32, v: u32| {

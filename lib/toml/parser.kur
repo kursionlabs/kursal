@@ -40,6 +40,7 @@ use core::option::{Option, Result};
 use core::str::Str;
 use core::array::Array!;
 use core::utf8::{decode, encode};
+use core::hash::Seed;
 
 /// The flag of a key path that a header or a dotted key defined (see
 /// above). Used by the parser; not meant for direct use.
@@ -56,7 +57,7 @@ const MAX_DEPTH: usize = 128usize;
 forall 'k.
 struct FlagNode {
     bits: Ref[u32, 'k],
-    nested: ArenaMap[Str['k], FlagNode['k], 'k],
+    nested: ArenaMap[Str['k], FlagNode['k], Seed, 'k],
 }
 
 /// A key path: the first `count` parts of `key` after all of `header`, so
@@ -79,7 +80,7 @@ struct Parser {
     // the header of the current section; empty before the first
     header: Ref[ArenaVec[Str['k], 'k], 'k],
     empty: ArenaVec[Str['k], 'k],
-    root: ArenaMap[Str['k], TomlValue['k], 'k],
+    root: ArenaMap[Str['k], TomlValue['k], Seed, 'k],
     flags: FlagNode['k],
     // dotted keys' tables, explicit from the next header on
     pending: ArenaVec[KeyPath['k], 'k],
@@ -222,7 +223,7 @@ fn unset_all(@cx: C, root: FlagNode['k], path: KeyPath['k]) {
 /// (of tables) when `arrays`, its last element. `None` when a part is
 /// another value.
 forall 'k, C, R, R2 where Mutate[C -> 'k, R2], Allocate[C -> 'k, R], Read[C -> 'k].
-fn nest(@cx: C, table: ArenaMap[Str['k], TomlValue['k], 'k], path: KeyPath['k], arrays: bool) -> Option[ArenaMap[Str['k], TomlValue['k], 'k]] {
+fn nest(@cx: C, table: ArenaMap[Str['k], TomlValue['k], Seed, 'k], path: KeyPath['k], arrays: bool) -> Option[ArenaMap[Str['k], TomlValue['k], Seed, 'k]] {
     let n = path.len(&cx);
     var t = table;
     var i = 0usize;
@@ -231,7 +232,7 @@ fn nest(@cx: C, table: ArenaMap[Str['k], TomlValue['k], 'k], path: KeyPath['k], 
         var value = match t.get(&cx, part) {
             Some(v) => v,
             None => {
-                let made: ArenaMap[Str['k], TomlValue['k], 'k] = ArenaMap::new(@cx);
+                let made: ArenaMap[Str['k], TomlValue['k], Seed, 'k] = ArenaMap::new(@cx);
                 t.insert(@cx, part, TomlValue::Table.(made));
                 TomlValue::Table.(made)
             },
@@ -762,7 +763,7 @@ impl Parser['k] {
     /// The inline table whose `{` is at `pos`, at nesting `depth`.
     forall C, R, R2 where Mutate[C -> 'k, R2], Allocate[C -> 'k, R], Read[C -> 'k].
     fn inline_table(self, @cx: C, pos: usize, depth: usize) -> (usize, TomlValue['k]) {
-        let table: ArenaMap[Str['k], TomlValue['k], 'k] = ArenaMap::new(@cx);
+        let table: ArenaMap[Str['k], TomlValue['k], Seed, 'k] = ArenaMap::new(@cx);
         let flags = new_flags(@cx);
         var i = self.skip_space(&cx, pos + 1usize);
         if self.byte(&cx, i) == b'}' && i < self.len {
@@ -1144,7 +1145,7 @@ impl Parser['k] {
             },
         };
         let stem = key.at(&cx, n - 1usize);
-        let element: ArenaMap[Str['k], TomlValue['k], 'k] = ArenaMap::new(@cx);
+        let element: ArenaMap[Str['k], TomlValue['k], Seed, 'k] = ArenaMap::new(@cx);
         match parent.get(&cx, stem) {
             Some(existing) => match existing {
                 Array(items) => items.push(@cx, TomlValue::Table.(element)),
@@ -1242,13 +1243,13 @@ fn first_invalid(&bytes: Array![u8]) -> Option[usize] {
 /// error. Arrays and inline tables nested more than 128 deep are an error
 /// ("nesting too deep"), which TOML itself does not make one.
 forall 'k, C, R, R2 where Mutate[C -> 'k, R2], Allocate[C -> 'k, R], Read[C -> 'k].
-fn parse(@cx: C, src: Str['k]) -> Result[ArenaMap[Str['k], TomlValue['k], 'k], TomlError] {
+fn parse(@cx: C, src: Str['k]) -> Result[ArenaMap[Str['k], TomlValue['k], Seed, 'k], TomlError] {
     match invalid_utf8(&cx, src) {
         Some(at) => return Result::Err.(TomlError.{ offset: at, message: "invalid UTF-8" }),
         None => (),
     }
     let empty: ArenaVec[Str['k], 'k] = ArenaVec::new(@cx);
-    let root: ArenaMap[Str['k], TomlValue['k], 'k] = ArenaMap::new(@cx);
+    let root: ArenaMap[Str['k], TomlValue['k], Seed, 'k] = ArenaMap::new(@cx);
     let p = Parser.{
         src,
         len: src.len(),

@@ -42,6 +42,7 @@ use package::types::unify::{ground, instantiate, match_ground_head, prune, unify
 use std::collections::hashmap::OwnedMap!;
 use std::collections::vec::OwnedVec!;
 use std::option::{Option, Result};
+use std::hash::Seed;
 
 // ------------------------------------------------------- what gets recorded --
 
@@ -56,7 +57,7 @@ exposed struct Receiver {
 forall 'k.
 exposed struct FnCall {
     sig: Sig['k],
-    sub: ArenaMap[Str['k], Type['k], 'k],
+    sub: ArenaMap[Str['k], Type['k], Seed, 'k],
     receiver: Option[Receiver['k]],
 }
 
@@ -164,44 +165,44 @@ exposed struct Results {
     // the binding a local path uses, or a let, const, for, foreach item or pattern binds
     binders: NodeTable[u32, 'k],
     // roots used by a lend or a projection
-    required_places: ArenaSet[u32, 'k],
+    required_places: ArenaSet[u32, Seed, 'k],
     // constant paths and local consts
-    folded: ArenaMap[u32, ConstValue['k], 'k],
+    folded: ArenaMap[u32, ConstValue['k], Seed, 'k],
     // paths and calls
-    calls: ArenaMap[u32, Callee['k], 'k],
+    calls: ArenaMap[u32, Callee['k], Seed, 'k],
     // struct literals: shorthand fields' binding ids, and the spread's
-    field_ids: ArenaMap[u32, ArenaMap[Str['k], u32, 'k], 'k],
-    spread_ids: ArenaMap[u32, u32, 'k],
+    field_ids: ArenaMap[u32, ArenaMap[Str['k], u32, Seed, 'k], Seed, 'k],
+    spread_ids: ArenaMap[u32, u32, Seed, 'k],
     // variant cases: payload binding ids, none for each `_`
-    case_binders: ArenaMap[u32, ArenaVec[Option[u32], 'k], 'k],
+    case_binders: ArenaMap[u32, ArenaVec[Option[u32], 'k], Seed, 'k],
     // variant cases: the variant, written bare or as a path
-    case_labels: ArenaMap[u32, Str['k], 'k],
+    case_labels: ArenaMap[u32, Str['k], Seed, 'k],
     // matches: whether the scrutinee lends a place
-    lent: ArenaMap[u32, bool, 'k],
+    lent: ArenaMap[u32, bool, Seed, 'k],
     // functions and closures
-    param_ids: ArenaMap[u32, ArenaVec[u32, 'k], 'k],
+    param_ids: ArenaMap[u32, ArenaVec[u32, 'k], Seed, 'k],
     // closures and foreach bodies
-    captures: ArenaMap[u32, ArenaVec[Capture['k], 'k], 'k],
+    captures: ArenaMap[u32, ArenaVec[Capture['k], 'k], Seed, 'k],
     // closures lent to the call they are an argument of: the captures their bodies assign or lend `@`
-    changed: ArenaMap[u32, ArenaSet[u32, 'k], 'k],
+    changed: ArenaMap[u32, ArenaSet[u32, Seed, 'k], Seed, 'k],
     // packs
-    witnesses: ArenaMap[u32, ArenaVec[Type['k], 'k], 'k],
+    witnesses: ArenaMap[u32, ArenaVec[Type['k], 'k], Seed, 'k],
     // `?`: option or result
-    try_kinds: ArenaMap[u32, Str['k], 'k],
+    try_kinds: ArenaMap[u32, Str['k], Seed, 'k],
     // `let exists`: the opened brands' labels
-    opened: ArenaMap[u32, ArenaVec[Str['k], 'k], 'k],
+    opened: ArenaMap[u32, ArenaVec[Str['k], 'k], Seed, 'k],
     // for loops: the `next` result type, and the Iterate call
-    options: ArenaMap[u32, Type['k], 'k],
-    next_calls: ArenaMap[u32, TraitCall['k], 'k],
+    options: ArenaMap[u32, Type['k], Seed, 'k],
+    next_calls: ArenaMap[u32, TraitCall['k], Seed, 'k],
     // struct patterns with `..rest`
-    rest_ids: ArenaMap[u32, u32, 'k],
+    rest_ids: ArenaMap[u32, u32, Seed, 'k],
     // f-strings: the `{x}` parts of type `Str['static]`, written as text is
-    static_parts: ArenaSet[u32, 'k],
+    static_parts: ArenaSet[u32, Seed, 'k],
     // f-strings: the `{f}` parts that name a closure lent to the function, called `f(&cx, w)`, and the
     // mode `f` lends its environment in
-    fstring_calls: ArenaMap[u32, Str['k], 'k],
+    fstring_calls: ArenaMap[u32, Str['k], Seed, 'k],
     // `&(e)` arguments that lend a temporary holding `e`'s value
-    temporaries: ArenaSet[u32, 'k],
+    temporaries: ArenaSet[u32, Seed, 'k],
 }
 
 forall 'k.
@@ -221,7 +222,7 @@ fn new_results(@cx: Domain!['k], count: usize) -> Results['k] {
 // The fields a `..rest` pattern left over: known once the type matched against is.
 forall 'k.
 exposed struct Bundle {
-    types: ArenaMap[Str['k], Type['k], 'k],
+    types: ArenaMap[Str['k], Type['k], Seed, 'k],
     filled: Ref[bool, 'k],
 }
 
@@ -244,9 +245,9 @@ exposed struct Local {
 // A lexical scope: the names bound in it, and the brands a `let exists` opened in it.
 forall 'k.
 exposed struct Level {
-    names: ArenaMap[Str['k], Local['k], 'k],
+    names: ArenaMap[Str['k], Local['k], Seed, 'k],
     // source spelling -> unique witness
-    brands: ArenaMap[Str['k], Str['k], 'k],
+    brands: ArenaMap[Str['k], Str['k], Seed, 'k],
 }
 
 forall 'k.
@@ -262,10 +263,10 @@ exposed struct Frame {
     // "&" or "&mut": a closure lent to a call, whose captures are places of its environment
     lent: Str['k],
     // the captures its body assigns or lends `@`
-    changed: ArenaSet[u32, 'k],
+    changed: ArenaSet[u32, Seed, 'k],
     // per capture, the field paths its body uses it at, as `Capture::path` spells them: empty for the
     // binding itself
-    paths: ArenaMap[u32, ArenaSet[Str['k], 'k], 'k],
+    paths: ArenaMap[u32, ArenaSet[Str['k], Seed, 'k], Seed, 'k],
 }
 
 forall 'k.
@@ -288,7 +289,7 @@ fn lent_frame(@cx: Domain!['k], lent: Str['k]) -> Frame['k] {
 // not under another, fewest steps first and then in order; the binding itself, the empty path, when the
 // body uses it whole.
 forall 'k.
-fn covering(@cx: Domain!['k], paths: ArenaSet[Str['k], 'k]) -> ArenaVec[Str['k], 'k] {
+fn covering(@cx: Domain!['k], paths: ArenaSet[Str['k], Seed, 'k]) -> ArenaVec[Str['k], 'k] {
     let all = paths.keys(@cx);
     if all.is_empty(&cx) || paths.contains(&cx, Str::empty(&cx)) {
         return ArenaVec::one(@cx, Str::empty(&cx));
@@ -352,15 +353,15 @@ exposed struct Elements {
 forall 'k.
 exposed struct Fields {
     ty: Type['k],
-    metas: ArenaMap[Str['k], Type['k], 'k],
+    metas: ArenaMap[Str['k], Type['k], Seed, 'k],
     bundle: Bundle['k],
 }
 
 forall 'k.
 exposed struct Spread {
     spread: Str['k],
-    fields: ArenaMap[Str['k], Type['k], 'k],
-    given: ArenaSet[Str['k], 'k],
+    fields: ArenaMap[Str['k], Type['k], Seed, 'k],
+    given: ArenaSet[Str['k], Seed, 'k],
     bundle: Bundle['k],
 }
 
@@ -743,21 +744,21 @@ exposed struct Infer {
     r: Resolver['k],
     sigs: Signatures['k],
     types: Types['k],
-    decl_of: ArenaMap[Str['k], Decl['k], 'k],
+    decl_of: ArenaMap[Str['k], Decl['k], Seed, 'k],
     // trait -> its number of input parameters
-    inputs: ArenaMap[Str['k], usize, 'k],
+    inputs: ArenaMap[Str['k], usize, Seed, 'k],
     // method name -> traits of one input that declare it, with their source declarations
-    trait_methods: ArenaMap[Str['k], ArenaVec[(C::Trait['k], Decl['k]), 'k], 'k],
-    instances: ArenaMap[Str['k], ArenaVec[InstanceSig['k], 'k], 'k],
+    trait_methods: ArenaMap[Str['k], ArenaVec[(C::Trait['k], Decl['k]), 'k], Seed, 'k],
+    instances: ArenaMap[Str['k], ArenaVec[InstanceSig['k], 'k], Seed, 'k],
     // module -> the ids of the traits visible in it
-    visible: ArenaMap[ModuleId['k], ArenaSet[u32, 'k], 'k],
+    visible: ArenaMap[ModuleId['k], ArenaSet[u32, Seed, 'k], Seed, 'k],
     // source binding identities, and the numbers of generated names
     ids: Ref[u32, 'k],
     counter: Fresh['k],
     out: Results['k],
     // inference-only: calls whose receiver `&` or `@` lends, and in which mode
     // an opened brand's label -> where its `let exists` is
-    origins: ArenaMap[Str['k], Pos, 'k],
+    origins: ArenaMap[Str['k], Pos, Seed, 'k],
 }
 
 forall 'k.
@@ -1044,7 +1045,7 @@ impl Infer['k] {
                                 Tuple(elems) => elems,
                                 _ => ArenaVec::new(@cx),
                             };
-                            let kinds: ArenaMap[Str['k], Kind, 'k] = ArenaMap::new(@cx);
+                            let kinds: ArenaMap[Str['k], Kind, Seed, 'k] = ArenaMap::new(@cx);
                             var p = 0usize;
                             while p < td.params.len(&cx) {
                                 kinds.insert(@cx, td.params.at(&cx, p).name, td.params.at(&cx, p).kind);
@@ -1094,7 +1095,7 @@ impl Infer['k] {
 
     // Each declaration `ty` names has its premises hold at its arguments. A type under a binder is left
     // to the KURS checker.
-    fn check_formation(self, @cx: Domain!['k], ty: Type['k], pos: Pos, kinds: ArenaMap[Str['k], Kind, 'k], assumptions: ArenaVec[Premise['k], 'k], home: ModuleId['k], bound: ArenaSet[Str['k], 'k]) {
+    fn check_formation(self, @cx: Domain!['k], ty: Type['k], pos: Pos, kinds: ArenaMap[Str['k], Kind, Seed, 'k], assumptions: ArenaVec[Premise['k], 'k], home: ModuleId['k], bound: ArenaSet[Str['k], Seed, 'k]) {
         match ty {
             Exists(binders, body) => {
                 let inner = bound.clone(@cx);
@@ -1115,7 +1116,7 @@ impl Infer['k] {
             },
             Named(name, args) => match self.types.program.types.get(&cx, name) {
                 Some(decl) => if !decl.premises.is_empty(&cx) && ground(&cx, ty) && !overlap(@cx, free_names(@cx, ty), bound) {
-                    let sub: ArenaMap[Str['k], Type['k], 'k] = ArenaMap::new(@cx);
+                    let sub: ArenaMap[Str['k], Type['k], Seed, 'k] = ArenaMap::new(@cx);
                     var p = 0usize;
                     while p < decl.params.len(&cx) && p < args.len(&cx) {
                         sub.insert(@cx, decl.params.at(&cx, p).name, args.at(&cx, p));
@@ -1152,7 +1153,7 @@ impl Infer['k] {
 
     // Whether the premise `trait_name[args]`, its arguments known, holds: by an assumption, or by the
     // instance whose head matches, its own premises holding.
-    fn holds(self, @cx: Domain!['k], trait_name: Str['k], args: ArenaVec[Type['k], 'k], kinds: ArenaMap[Str['k], Kind, 'k], assumptions: ArenaVec[Premise['k], 'k], home: ModuleId['k]) -> bool {
+    fn holds(self, @cx: Domain!['k], trait_name: Str['k], args: ArenaVec[Type['k], 'k], kinds: ArenaMap[Str['k], Kind, Seed, 'k], assumptions: ArenaVec[Premise['k], 'k], home: ModuleId['k]) -> bool {
         if trait_name.is(&cx, "Exposed") {
             return self.types.exposure_available(@cx, args.at(&cx, 0usize), Option::Some.(home), kinds, assumptions);
         }
@@ -1229,7 +1230,7 @@ impl Infer['k] {
     }
 
     fn function(self, @cx: Domain!['k], inf: Ref[Infer['k], 'k], sig: Sig['k], node: S::Fn['k], home: ModuleId['k], inst: Option[InstanceSig['k]]) {
-        let kinds: ArenaMap[Str['k], Kind, 'k] = ArenaMap::new(@cx);
+        let kinds: ArenaMap[Str['k], Kind, Seed, 'k] = ArenaMap::new(@cx);
         var i = 0usize;
         while i < sig.params.len(&cx) {
             kinds.insert(@cx, sig.params.at(&cx, i).name, sig.params.at(&cx, i).kind);
@@ -1285,7 +1286,7 @@ impl Infer['k] {
     // The traits a name in `home`'s scope resolves to: declared, imported by name or glob, or
     // re-exported. A glob's names are those its source module declares, imports or exports, and every
     // trait's own name.
-    fn visible_traits(self, @cx: Domain!['k], home: ModuleId['k]) -> ArenaSet[u32, 'k] {
+    fn visible_traits(self, @cx: Domain!['k], home: ModuleId['k]) -> ArenaSet[u32, Seed, 'k] {
         let unit = match self.visible.get(&cx, home) {
             Some(found) => return found,
             None => (),
@@ -1319,8 +1320,8 @@ impl Infer['k] {
             };
             i = i + 1usize;
         }
-        let found: ArenaSet[u32, 'k] = ArenaSet::new(@cx);
-        let tried: ArenaSet[Str['k], 'k] = ArenaSet::new(@cx);
+        let found: ArenaSet[u32, Seed, 'k] = ArenaSet::new(@cx);
+        let tried: ArenaSet[Str['k], Seed, 'k] = ArenaSet::new(@cx);
         i = 0usize;
         while i < names.len(&cx) {
             let name = names.at(&cx, i);
@@ -1347,7 +1348,7 @@ impl Infer['k] {
     // `package` is `target` or depends on it, directly or through other packages.
     fn depends_on(self, @cx: Domain!['k], package: usize, target: usize) -> bool {
         // The walk's worklist and the packages it has seen are its own, freed when it ends.
-        var seen = OwnedMap!::new[usize, bool](seed(@cx));
+        var seen = OwnedMap!::new[usize, bool, Seed](seed(@cx));
         var pending = OwnedVec!::new[usize]();
         pending.@push(package);
         var found = false;
@@ -1384,7 +1385,7 @@ impl Infer['k] {
     // A blanket impl's method is found from a package that is the impl's or depends on it, directly
     // or through other packages, when every trait bounding the impl's type parameter is visible there
     // (and it has one).
-    fn blanket_visible(self, @cx: Domain!['k], method: Decl['k], home: ModuleId['k], visible: ArenaSet[u32, 'k]) -> bool {
+    fn blanket_visible(self, @cx: Domain!['k], method: Decl['k], home: ModuleId['k], visible: ArenaSet[u32, Seed, 'k]) -> bool {
         let bounds = self.blanket_bounds(@cx, method, home);
         var i = 0usize;
         while i < bounds.len(&cx) {
@@ -1462,7 +1463,7 @@ forall 'k.
 struct Annotation {
     ty: Type['k],
     node: Option[u32],
-    scope: Option[ArenaSet[Str['k], 'k]],
+    scope: Option[ArenaSet[Str['k], Seed, 'k]],
     pos: Pos,
 }
 
@@ -1473,7 +1474,7 @@ exposed struct Body {
     inf: Ref[Infer['k], 'k],
     home: ModuleId['k],
     params: ArenaVec[Param['k], 'k],
-    kinds: ArenaMap[Str['k], Kind, 'k],
+    kinds: ArenaMap[Str['k], Kind, Seed, 'k],
     assumptions: ArenaVec[Premise['k], 'k],
     waiting: ArenaVec[Waiter['k], 'k],
     defaults: ArenaVec[PackWait['k], 'k],
@@ -1482,7 +1483,7 @@ exposed struct Body {
     loops_to_finish: ArenaVec[u32, 'k],
     literals: ArenaVec[Meta['k], 'k],
     // the binder of each `foreach`, with its item's name and where it is
-    foreaches: ArenaMap[Str['k], (Str['k], Pos), 'k],
+    foreaches: ArenaMap[Str['k], (Str['k], Pos), Seed, 'k],
     // the binders whose `foreach` bodies are open
     open_binders: Ref[List[Str['k], 'k], 'k],
     // each local's type, with the binders open where it was bound
@@ -1491,7 +1492,7 @@ exposed struct Body {
     capture_checks: ArenaVec[(Str['k], Type['k], Pos), 'k],
     // each instantiation of a generic declaration: its parameters, their metavariables, the name it
     // is used by, and where
-    instantiations: ArenaVec[(ArenaVec[Param['k], 'k], ArenaMap[Str['k], Type['k], 'k], Str['k], Pos), 'k],
+    instantiations: ArenaVec[(ArenaVec[Param['k], 'k], ArenaMap[Str['k], Type['k], Seed, 'k], Str['k], Pos), 'k],
     // each type no source writes that the body must determine: the type, what it is, and where
     unwritten: ArenaVec[(Type['k], Str['k], Pos), 'k],
     solving: Ref[bool, 'k],
@@ -1502,11 +1503,11 @@ exposed struct Body {
     scopes: Ref[List[Level['k], 'k], 'k],
     frames: ArenaVec[Frame['k], 'k],
     // the brands a type recorded here may mention, until a scope opens or closes some
-    allowed: Ref[Option[ArenaSet[Str['k], 'k]], 'k],
+    allowed: Ref[Option[ArenaSet[Str['k], Seed, 'k]], 'k],
     // the field path `projection` is typing, from a local, for a lent closure's captures (`lookup`)
     chain: Ref[Option[Str['k]], 'k],
     // closures written as call arguments: a closure that captures is written nowhere else
-    arguments: ArenaSet[u32, 'k],
+    arguments: ArenaSet[u32, Seed, 'k],
     // each type the body or signature writes or infers, whose declarations' premises must hold, and where
     formation: ArenaVec[(Type['k], Pos), 'k],
 }
@@ -1646,7 +1647,7 @@ impl Body['k] {
         }
     }
 
-    fn check_brands(self, @cx: Domain!['k], ty: Type['k], allowed: ArenaSet[Str['k], 'k], pos: Pos) {
+    fn check_brands(self, @cx: Domain!['k], ty: Type['k], allowed: ArenaSet[Str['k], Seed, 'k], pos: Pos) {
         let unit = match ty {
             Prim(_name) => return,
             Never => return,
@@ -1833,7 +1834,7 @@ impl Body['k] {
                 if binders.len(&cx) != p.labels.len(&cx) {
                     self.fails(&cx, "pack does not match the type it is used at", pos);
                 }
-                let sub: ArenaMap[Str['k], Type['k], 'k] = ArenaMap::new(@cx);
+                let sub: ArenaMap[Str['k], Type['k], Seed, 'k] = ArenaMap::new(@cx);
                 var i = 0usize;
                 while i < binders.len(&cx) {
                     sub.insert(@cx, binders.at(&cx, i), Type::Skolem.(p.labels.at(&cx, i)));
@@ -1864,7 +1865,7 @@ impl Body['k] {
 
     // A fresh metavariable for each of `params`, the parameters of `owner` used at `pos`; each must be
     // solved by the end of the body.
-    fn instantiate_at(self, @cx: Domain!['k], params: ArenaVec[Param['k], 'k], owner: Str['k], pos: Pos) -> ArenaMap[Str['k], Type['k], 'k] {
+    fn instantiate_at(self, @cx: Domain!['k], params: ArenaVec[Param['k], 'k], owner: Str['k], pos: Pos) -> ArenaMap[Str['k], Type['k], Seed, 'k] {
         let sub = instantiate(@cx, params);
         self.instantiations.push(@cx, (params, sub, owner, pos));
         sub
@@ -1973,7 +1974,7 @@ impl Body['k] {
         self.wait(@cx, Ready::Ground.(ArenaVec::one(@cx, ty), 1usize), Action::Copy.(ty), pos);
     }
 
-    fn require_parameter_kinds(self, @cx: Domain!['k], params: ArenaVec[Param['k], 'k], sub: ArenaMap[Str['k], Type['k], 'k], pos: Pos) {
+    fn require_parameter_kinds(self, @cx: Domain!['k], params: ArenaVec[Param['k], 'k], sub: ArenaMap[Str['k], Type['k], Seed, 'k], pos: Pos) {
         var i = 0usize;
         while i < params.len(&cx) {
             let p = params.at(&cx, i);
@@ -2051,7 +2052,7 @@ impl Body['k] {
             }
             i = i + 1usize;
         }
-        let found: ArenaVec[(InstanceSig['k], ArenaMap[Str['k], Type['k], 'k]), 'k] = ArenaVec::new(@cx);
+        let found: ArenaVec[(InstanceSig['k], ArenaMap[Str['k], Type['k], Seed, 'k]), 'k] = ArenaVec::new(@cx);
         let candidates = self.inf.copy(&cx).instances.get_or(&cx, trait_name, ArenaVec::new(@cx));
         i = 0usize;
         while i < candidates.len(&cx) {
@@ -2091,7 +2092,7 @@ impl Body['k] {
         }
     }
 
-    fn copy_ok(self, @cx: Domain!['k], inst: InstanceSig['k], sub: ArenaMap[Str['k], Type['k], 'k]) -> bool {
+    fn copy_ok(self, @cx: Domain!['k], inst: InstanceSig['k], sub: ArenaMap[Str['k], Type['k], Seed, 'k]) -> bool {
         var i = 0usize;
         while i < inst.params.len(&cx) {
             let p = inst.params.at(&cx, i);
@@ -2108,7 +2109,7 @@ impl Body['k] {
         true
     }
 
-    fn subst_all(self, @cx: Domain!['k], ts: ArenaVec[Type['k], 'k], sub: ArenaMap[Str['k], Type['k], 'k]) -> ArenaVec[Type['k], 'k] {
+    fn subst_all(self, @cx: Domain!['k], ts: ArenaVec[Type['k], 'k], sub: ArenaMap[Str['k], Type['k], Seed, 'k]) -> ArenaVec[Type['k], 'k] {
         let out: ArenaVec[Type['k], 'k] = ArenaVec::new(@cx);
         var i = 0usize;
         while i < ts.len(&cx) {
@@ -2125,7 +2126,7 @@ impl Body['k] {
         ty
     }
 
-    fn annotate(self, @cx: Domain!['k], id: u32, ty: Type['k], scope: Option[ArenaSet[Str['k], 'k]], pos: Pos) {
+    fn annotate(self, @cx: Domain!['k], id: u32, ty: Type['k], scope: Option[ArenaSet[Str['k], Seed, 'k]], pos: Pos) {
         self.results(&cx).types.insert(@cx, id, ty);
         self.annotations.push(@cx, Annotation.{ ty, node: Option::Some.(id), scope, pos });
     }
@@ -2200,8 +2201,8 @@ impl Body['k] {
         self.scopes.copy(&cx).reverse(@cx, List::empty())
     }
 
-    fn brand_sub(self, @cx: Domain!['k]) -> ArenaMap[Str['k], Type['k], 'k] {
-        let out: ArenaMap[Str['k], Type['k], 'k] = ArenaMap::new(@cx);
+    fn brand_sub(self, @cx: Domain!['k]) -> ArenaMap[Str['k], Type['k], Seed, 'k] {
+        let out: ArenaMap[Str['k], Type['k], Seed, 'k] = ArenaMap::new(@cx);
         self.outward(@cx).each(@cx, |@cx, level: Level['k]| level.brands.each(@cx, |@cx, spelling: Str['k], witness: Str['k]| {
             out.insert(@cx, spelling, Type::Skolem.(witness));
         }));
@@ -2230,12 +2231,12 @@ impl Body['k] {
     }
 
     // A snapshot for checking after solving: an outer metavariable may acquire a local brand later.
-    fn allowed_brands(self, @cx: Domain!['k]) -> ArenaSet[Str['k], 'k] {
+    fn allowed_brands(self, @cx: Domain!['k]) -> ArenaSet[Str['k], Seed, 'k] {
         let unit = match self.allowed.copy(&cx) {
             Some(allowed) => return allowed,
             None => (),
         };
-        let allowed: ArenaSet[Str['k], 'k] = ArenaSet::new(@cx);
+        let allowed: ArenaSet[Str['k], Seed, 'k] = ArenaSet::new(@cx);
         var i = 0usize;
         while i < self.params.len(&cx) {
             if is_brand(self.params.at(&cx, i).kind) {
@@ -2271,7 +2272,7 @@ impl Body['k] {
             i = i + 1usize;
         }
         // a foreach binder as written names the binder of its own `foreach`
-        let sub: ArenaMap[Str['k], Type['k], 'k] = ArenaMap::new(@cx);
+        let sub: ArenaMap[Str['k], Type['k], Seed, 'k] = ArenaMap::new(@cx);
         self.open_binders.copy(&cx).each(@cx, |@cx, b: Str['k]| {
             if !made_from(&cx, b).is_empty() {
                 sub.insert(@cx, made_from(&cx, b), C::named(b, ArenaVec::new(@cx)));
@@ -2358,7 +2359,7 @@ impl Body['k] {
             None => self.fail(&cx, Buffer!::new().put(form).put(" opens ").put(counted(l.brands.len(&cx), "brand")).put(" of ").write(&cx, self.shown(@cx, zonk(@cx, package))), l.pos),
         };
         let names: ArenaVec[Str['k], 'k] = ArenaVec::new(@cx);
-        let distinct: ArenaSet[Str['k], 'k] = ArenaSet::new(@cx);
+        let distinct: ArenaSet[Str['k], Seed, 'k] = ArenaSet::new(@cx);
         var i = 0usize;
         while i < l.brands.len(&cx) {
             let name = l.brands.at(&cx, i).skip(1usize);
@@ -2380,7 +2381,7 @@ impl Body['k] {
         }
         let labels: ArenaVec[Str['k], 'k] = ArenaVec::new(@cx);
         let level = self.level(&cx);
-        let sub: ArenaMap[Str['k], Type['k], 'k] = ArenaMap::new(@cx);
+        let sub: ArenaMap[Str['k], Type['k], Seed, 'k] = ArenaMap::new(@cx);
         i = 0usize;
         while i < names.len(&cx) {
             let label = Buffer!::new().write(&cx, names.at(&cx, i)).put("#open").put(self.inf.copy(&cx).next_id(@cx)).save(@cx);
@@ -2413,7 +2414,7 @@ impl Body['k] {
             Array(n) => self.elements_pattern(@cx, true, n.value, ty, pos, mutable),
             Struct(ps) => {
                 // the names are bound now, their types related when known
-                let metas: ArenaMap[Str['k], Type['k], 'k] = ArenaMap::new(@cx);
+                let metas: ArenaMap[Str['k], Type['k], Seed, 'k] = ArenaMap::new(@cx);
                 var i = 0usize;
                 while i < ps.fields.len(&cx) {
                     metas.insert(@cx, ps.fields.at(&cx, i).name, new_meta(@cx));
@@ -2495,7 +2496,7 @@ impl Body['k] {
             Struct(fields) => fields,
             _ => self.fail(&cx, Buffer!::new().put("a struct pattern needs a struct, not ").write(&cx, self.shown(@cx, zonk(@cx, f.ty))), pos),
         };
-        let by_name: ArenaMap[Str['k], Type['k], 'k] = ArenaMap::new(@cx);
+        let by_name: ArenaMap[Str['k], Type['k], Seed, 'k] = ArenaMap::new(@cx);
         var i = 0usize;
         while i < fields.len(&cx) {
             by_name.insert(@cx, fields.at(&cx, i).name, fields.at(&cx, i).ty);
@@ -2931,7 +2932,7 @@ impl Body['k] {
 
     // Type arguments written on a callee path: on its last segment, the function's own; on the type
     // segment of `Type[A]::f`, its impl's.
-    fn explicit_args(self, @cx: Domain!['k], path: S::Path['k], sig: Sig['k], sub: ArenaMap[Str['k], Type['k], 'k]) {
+    fn explicit_args(self, @cx: Domain!['k], path: S::Path['k], sig: Sig['k], sub: ArenaMap[Str['k], Type['k], Seed, 'k]) {
         let segments = path.segments;
         let count = segments.len(&cx);
         let impl_block = match sig.decl {
@@ -3057,7 +3058,7 @@ impl Body['k] {
 
     // The type a struct, tuple or enum is built at: its parameters instantiated, and any written ones
     // applied.
-    fn construct(self, @cx: Domain!['k], pos: Pos, decl: Decl['k], written: ArenaVec[S::Type['k], 'k]) -> (TypeDecl['k], ArenaMap[Str['k], Type['k], 'k], Type['k]) {
+    fn construct(self, @cx: Domain!['k], pos: Pos, decl: Decl['k], written: ArenaVec[S::Type['k], 'k]) -> (TypeDecl['k], ArenaMap[Str['k], Type['k], Seed, 'k], Type['k]) {
         let td = self.inf.copy(&cx).sigs.types.at(&cx, self.inf.copy(&cx).sigs.name(@cx, decl));
         self.require_visible_shape(@cx, C::named(td.name, ArenaVec::new(@cx)), pos);
         if written.len(&cx) > td.params.len(&cx) {
@@ -3097,7 +3098,7 @@ impl Body['k] {
         self.fail(&cx, Buffer!::new().write(&cx, self.shown(@cx, zonk(@cx, ty))).put(" has no variant ").write(&cx, name), at)
     }
 
-    fn payload_of(self, @cx: Domain!['k], td: TypeDecl['k], name: Str['k], sub: ArenaMap[Str['k], Type['k], 'k]) -> Type['k] {
+    fn payload_of(self, @cx: Domain!['k], td: TypeDecl['k], name: Str['k], sub: ArenaMap[Str['k], Type['k], Seed, 'k]) -> Type['k] {
         let variants = match td.body {
             Enum(variants) => variants,
             _ => self.fails(&cx, "internal error: a variant of a type that is not an enum", no_pos()),
@@ -3174,7 +3175,7 @@ impl Body['k] {
             Struct(members) => members,
             _ => self.fails(&cx, "internal error: a struct literal of something other than a struct", s.pos),
         };
-        let fields: ArenaMap[Str['k], Type['k], 'k] = ArenaMap::new(@cx);
+        let fields: ArenaMap[Str['k], Type['k], Seed, 'k] = ArenaMap::new(@cx);
         var i = 0usize;
         while i < members.len(&cx) {
             fields.insert(@cx, members.at(&cx, i).name, subst(@cx, members.at(&cx, i).ty, sub, self.inf.copy(&cx).counter));
@@ -3202,9 +3203,9 @@ impl Body['k] {
 
     // Checks each field a literal gives against `fields`, the types its struct shape asks for, and
     // records the locals its shorthand fields name; the names given.
-    fn given_fields(self, @cx: Domain!['k], id: u32, inits: ArenaVec[S::FieldInit['k], 'k], fields: ArenaMap[Str['k], Type['k], 'k], pos: Pos) -> ArenaSet[Str['k], 'k] {
-        let given: ArenaSet[Str['k], 'k] = ArenaSet::new(@cx);
-        let field_ids: ArenaMap[Str['k], u32, 'k] = ArenaMap::new(@cx);
+    fn given_fields(self, @cx: Domain!['k], id: u32, inits: ArenaVec[S::FieldInit['k], 'k], fields: ArenaMap[Str['k], Type['k], Seed, 'k], pos: Pos) -> ArenaSet[Str['k], Seed, 'k] {
+        let given: ArenaSet[Str['k], Seed, 'k] = ArenaSet::new(@cx);
+        let field_ids: ArenaMap[Str['k], u32, Seed, 'k] = ArenaMap::new(@cx);
         self.results(&cx).field_ids.insert(@cx, id, field_ids);
         var i = 0usize;
         while i < inits.len(&cx) {
@@ -3232,7 +3233,7 @@ impl Body['k] {
     }
 
     // Fails unless a literal with no `..rest` gave every one of `fields`.
-    fn no_missing_fields(self, @cx: Domain!['k], given: ArenaSet[Str['k], 'k], fields: ArenaMap[Str['k], Type['k], 'k], pos: Pos) {
+    fn no_missing_fields(self, @cx: Domain!['k], given: ArenaSet[Str['k], Seed, 'k], fields: ArenaMap[Str['k], Type['k], Seed, 'k], pos: Pos) {
         if given.len(&cx) != fields.len(&cx) {
             let missing: ArenaVec[Str['k], 'k] = ArenaVec::new(@cx);
             let names = fields.keys(@cx);
@@ -3283,7 +3284,7 @@ impl Body['k] {
                     Struct(members) => members,
                     _ => self.fail(&cx, Buffer!::new().write(&cx, self.shown(@cx, ty)).put(" is not struct-shaped; build it with `.( .. )`"), f.pos),
                 };
-                let fields: ArenaMap[Str['k], Type['k], 'k] = ArenaMap::new(@cx);
+                let fields: ArenaMap[Str['k], Type['k], Seed, 'k] = ArenaMap::new(@cx);
                 var i = 0usize;
                 while i < members.len(&cx) {
                     fields.insert(@cx, members.at(&cx, i).name, members.at(&cx, i).ty);
@@ -3624,7 +3625,7 @@ impl Body['k] {
     // Otherwise a pack's type is the payload's, with the brands abstracted.
     fn pack_default(self, @cx: Domain!['k], p: PackWait['k]) {
         let binders: ArenaVec[Str['k], 'k] = ArenaVec::new(@cx);
-        let sub: ArenaMap[Str['k], Type['k], 'k] = ArenaMap::new(@cx);
+        let sub: ArenaMap[Str['k], Type['k], Seed, 'k] = ArenaMap::new(@cx);
         var i = 0usize;
         while i < p.labels.len(&cx) {
             // Binders no source spells: a brand of the payload, even one solved later, is never captured.
@@ -3820,7 +3821,7 @@ impl Body['k] {
     }
 
     fn variant_type(self, @cx: Domain!['k], td: TypeDecl['k], args: ArenaVec[Type['k], 'k], name: Str['k]) -> Type['k] {
-        let sub: ArenaMap[Str['k], Type['k], 'k] = ArenaMap::new(@cx);
+        let sub: ArenaMap[Str['k], Type['k], Seed, 'k] = ArenaMap::new(@cx);
         var i = 0usize;
         while i < td.params.len(&cx) && i < args.len(&cx) {
             sub.insert(@cx, td.params.at(&cx, i).name, args.at(&cx, i));
@@ -4267,7 +4268,7 @@ impl Body['k] {
         }
     }
 
-    fn require_signature(self, @cx: Domain!['k], sig: Sig['k], sub: ArenaMap[Str['k], Type['k], 'k], pos: Pos) {
+    fn require_signature(self, @cx: Domain!['k], sig: Sig['k], sub: ArenaMap[Str['k], Type['k], Seed, 'k], pos: Pos) {
         self.require_parameter_kinds(@cx, sig.params, sub, pos);
         var i = 0usize;
         while i < sig.premises.len(&cx) {
@@ -4320,7 +4321,7 @@ impl Body['k] {
     fn trait_method(self, @cx: Domain!['k], c: S::Call['k], tr: C::Trait['k], method: Str['k], targs: ArenaVec[Type['k], 'k], got: ArenaVec[Option[(Type['k], Str['k])], 'k],
                     receiver: Option[Receiver['k]]) -> Type['k] {
         let m = self.method_of(&cx, tr, method);
-        let sub: ArenaMap[Str['k], Type['k], 'k] = ArenaMap::new(@cx);
+        let sub: ArenaMap[Str['k], Type['k], Seed, 'k] = ArenaMap::new(@cx);
         var i = 0usize;
         while i < tr.params.len(&cx) && i < targs.len(&cx) {
             sub.insert(@cx, tr.params.at(&cx, i), targs.at(&cx, i));
@@ -4675,7 +4676,7 @@ impl Body['k] {
     // that has it.
     fn import_hint(self, @cx: Domain!['k], name: Str['k]) -> Str['k] {
         let visible = self.inf.copy(&cx).visible_traits(@cx, self.home);
-        let hidden: ArenaSet[Str['k], 'k] = ArenaSet::new(@cx);
+        let hidden: ArenaSet[Str['k], Seed, 'k] = ArenaSet::new(@cx);
         match self.inf.copy(&cx).trait_methods.get(&cx, name) {
             Some(traits) => traits.each(@cx, |@cx, entry| {
                 let (_trait, decl) = entry;
@@ -4768,7 +4769,7 @@ fn zonk_all(@cx: Domain!['k], ts: ArenaVec[Type['k], 'k]) {
 }
 
 forall 'k.
-fn zonk_map(@cx: Domain!['k], sub: ArenaMap[Str['k], Type['k], 'k]) {
+fn zonk_map(@cx: Domain!['k], sub: ArenaMap[Str['k], Type['k], Seed, 'k]) {
     let names = sub.keys(@cx);
     var i = 0usize;
     while i < names.len(&cx) {
