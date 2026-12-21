@@ -1,9 +1,11 @@
 #!/bin/sh
 # Bootstrap the self-hosted compiler into bin/.
 #
-#   scripts/bootstrap.sh [--check]
+#   scripts/bootstrap.sh [--check] [--keep-stage0]
 #
-# Stage 0: the reference compiler builds compiler/ into bin/stage0/kursal.
+# Stage 0: the reference compiler builds compiler/ into bin/stage0/kursal; with --keep-stage0, a
+# bin/stage0/kursal already there is used instead, as a cache does that keys it by every input of
+# stage 0 (.github/workflows/release.yml).
 # Stage 1: that compiler builds compiler/ again into bin/kursal.
 # With --check, bin/kursal builds compiler/ once more into bin/stage2/kursal, and the C of stages 1
 # and 2 (their split C, in bin/kursal.build and bin/stage2/kursal.build) must be identical.
@@ -17,11 +19,14 @@ set -eu
 root=$(cd "$(dirname "$0")/.." && pwd)
 bin="$root/bin"
 check=false
-case "${1-}" in
-    "") ;;
-    --check) check=true ;;
-    *) echo "usage: scripts/bootstrap.sh [--check]" >&2; exit 2 ;;
-esac
+keep_stage0=false
+for arg in "$@"; do
+    case "$arg" in
+        --check) check=true ;;
+        --keep-stage0) keep_stage0=true ;;
+        *) echo "usage: scripts/bootstrap.sh [--check] [--keep-stage0]" >&2; exit 2 ;;
+    esac
+done
 
 export KURSAL_LIB="$root/lib"
 
@@ -36,8 +41,12 @@ kursal() {
 
 mkdir -p "$bin/stage0"
 
-echo "stage 0: the reference compiler builds compiler/" >&2
-(cd "$root/reference-compiler" && uv run python tools/build.py "$root/compiler" "$bin/stage0/kursal" --times)
+if $keep_stage0 && [ -x "$bin/stage0/kursal" ]; then
+    echo "stage 0: kept bin/stage0/kursal" >&2
+else
+    echo "stage 0: the reference compiler builds compiler/" >&2
+    (cd "$root/reference-compiler" && uv run python tools/build.py "$root/compiler" "$bin/stage0/kursal" --times)
+fi
 
 echo "stage 1: bin/stage0/kursal builds compiler/" >&2
 kursal "$bin/stage0/kursal" build "$root/compiler" -o "$bin/kursal" --times
