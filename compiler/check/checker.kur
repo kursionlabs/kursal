@@ -28,7 +28,7 @@ use package::types::termination::check_instance_termination;
 use package::types::ops::{Fresh, Types, children, equal, has_equal, fits, foreach_item, free_brands, fresh, kurs_error, mapped_component, mapped_operand, subst};
 use package::types::unify::{ground, match_ground_head};
 use std::cmp::Eq;
-use std::hash::{Hash, HashState};
+use std::hash::{Hash, Hasher, Seed};
 use std::option::{Option, Result};
 
 // The operands of each instruction whose operands are a fixed number of names, which the reader
@@ -323,8 +323,8 @@ fn member(&cx: Domain!['k], members: ArenaVec[Member['k], 'k], name: Str['k]) ->
 }
 
 forall 'k.
-fn texts_set(@cx: Domain!['k], names: ArenaVec[Str['k], 'k]) -> ArenaSet[Str['k], 'k] {
-    let out: ArenaSet[Str['k], 'k] = ArenaSet::new(@cx);
+fn texts_set(@cx: Domain!['k], names: ArenaVec[Str['k], 'k]) -> ArenaSet[Str['k], Seed, 'k] {
+    let out: ArenaSet[Str['k], Seed, 'k] = ArenaSet::new(@cx);
     var i = 0usize;
     while i < names.len(&cx) {
         out.insert(@cx, names.at(&cx, i));
@@ -335,11 +335,11 @@ fn texts_set(@cx: Domain!['k], names: ArenaVec[Str['k], 'k]) -> ArenaSet[Str['k]
 
 // Compare opened paths after substituting the edge's brand arguments.
 forall 'k.
-fn opened_match(@cx: Domain!['k], actual: ArenaMap[Str['k], ArenaVec[Str['k], 'k], 'k], expected: ArenaVec[Opened['k], 'k], sub: ArenaMap[Str['k], Type['k], 'k]) -> bool {
+fn opened_match(@cx: Domain!['k], actual: ArenaMap[Str['k], ArenaVec[Str['k], 'k], Seed, 'k], expected: ArenaVec[Opened['k], 'k], sub: ArenaMap[Str['k], Type['k], Seed, 'k]) -> bool {
     if expected.is_empty(&cx) {
         return actual.is_empty(&cx);
     }
-    let wanted: ArenaMap[Str['k], ArenaVec[Str['k], 'k], 'k] = ArenaMap::new(@cx);
+    let wanted: ArenaMap[Str['k], ArenaVec[Str['k], 'k], Seed, 'k] = ArenaMap::new(@cx);
     expected.each(@cx, |@cx, view: Opened['k]| {
         let labels = view.brands.map(@cx, |@cx, brand: Str['k]| match sub.get(&cx, brand) {
             Some(t) => match t {
@@ -367,9 +367,9 @@ exposed enum FunKey {
     Method(Str['k], usize, Str['k]),
 }
 
-forall 'k.
-instance Hash[FunKey['k], Domain!['k]] {
-    fn hash(&cx: Domain!['k], &key: FunKey['k], state: HashState) -> HashState {
+forall 'k, H where Hasher[H].
+instance Hash[FunKey['k], Domain!['k], H] {
+    fn hash(&cx: Domain!['k], &key: FunKey['k], state: H) -> H {
         match key {
             Function(name) => name.hash(&cx, state.write_u64(1u64)),
             Method(trait_name, index, name) => name.hash(&cx, trait_name.hash(&cx, state.write_u64(2u64)).write_u64(index as u64)),
@@ -401,14 +401,14 @@ instance Eq[FunKey['k], FunKey['k], Domain!['k]] {
 // P = (Z, K, O): empty paths, known variants, opened views.
 forall 'k.
 exposed struct Places {
-    empty: ArenaSet[Str['k], 'k],
-    known: ArenaMap[Str['k], Str['k], 'k],
-    opened: ArenaMap[Str['k], ArenaVec[Str['k], 'k], 'k],
+    empty: ArenaSet[Str['k], Seed, 'k],
+    known: ArenaMap[Str['k], Str['k], Seed, 'k],
+    opened: ArenaMap[Str['k], ArenaVec[Str['k], 'k], Seed, 'k],
 }
 
 forall 'k.
 impl Places['k] {
-    fn new(empty: ArenaSet[Str['k], 'k], known: ArenaMap[Str['k], Str['k], 'k], opened: ArenaMap[Str['k], ArenaVec[Str['k], 'k], 'k]) -> Places['k] {
+    fn new(empty: ArenaSet[Str['k], Seed, 'k], known: ArenaMap[Str['k], Str['k], Seed, 'k], opened: ArenaMap[Str['k], ArenaVec[Str['k], 'k], Seed, 'k]) -> Places['k] {
         Places.{ empty, known, opened }
     }
 
@@ -463,7 +463,7 @@ impl Places['k] {
 
     // Empties each of `roots`, none of which has a view opened at or below it, and forgets what is
     // known below them: `empty` and `forget` for each, in one pass over the state.
-    fn forget_roots(self, @cx: Domain!['k], roots: ArenaSet[Str['k], 'k]) {
+    fn forget_roots(self, @cx: Domain!['k], roots: ArenaSet[Str['k], Seed, 'k]) {
         var i = 0usize;
         while i < self.empty.positions(&cx) {
             match self.empty.key_at(&cx, i) {
@@ -495,9 +495,9 @@ impl Places['k] {
     }
 
     // Retain views only when all their opened ancestors are retained too.
-    fn keep_opened(self, @cx: Domain!['k], wanted: ArenaMap[Str['k], ArenaVec[Str['k], 'k], 'k]) {
+    fn keep_opened(self, @cx: Domain!['k], wanted: ArenaMap[Str['k], ArenaVec[Str['k], 'k], Seed, 'k]) {
         let current = self.opened.keys(@cx);
-        let kept: ArenaMap[Str['k], ArenaVec[Str['k], 'k], 'k] = ArenaMap::new(@cx);
+        let kept: ArenaMap[Str['k], ArenaVec[Str['k], 'k], Seed, 'k] = ArenaMap::new(@cx);
         let paths = wanted.keys(@cx);
         var i = 0usize;
         while i < paths.len(&cx) {
@@ -560,12 +560,12 @@ impl SsaValue['k] {
 forall 'k.
 exposed struct BrandedLocal {
     name: Str['k],
-    brands: ArenaSet[Str['k], 'k],
+    brands: ArenaSet[Str['k], Seed, 'k],
 }
 
 forall 'k.
 exposed struct EmptyContract {
-    paths: ArenaSet[Str['k], 'k],
+    paths: ArenaSet[Str['k], Seed, 'k],
     // Every path has a state-independent stored type and a known Copy result with views closed.
     resolved: bool,
 }
@@ -577,10 +577,10 @@ exposed struct PathFacts {
     roots: usize,
     kinds: usize,
     // path -> its stored type, and whether that is Copy once asked, for a path no state decides
-    stored: ArenaMap[Str['k], (Type['k], Option[bool]), 'k],
+    stored: ArenaMap[Str['k], (Type['k], Option[bool]), Seed, 'k],
     // block label -> the paths it declares empty; `entails` marks an entry resolved once every
     // path in it is
-    empty_sets: ArenaMap[Str['k], EmptyContract['k], 'k],
+    empty_sets: ArenaMap[Str['k], EmptyContract['k], Seed, 'k],
 }
 
 forall 'k.
@@ -629,36 +629,36 @@ exposed struct Checker {
     formation: Formation[Checker['k], 'k],
     types: Types['k],
     // function -> (block label, SSA name) -> type, for the backend
-    typed: ArenaMap[FunKey['k], ArenaMap[(Str['k], Str['k]), Type['k], 'k], 'k],
+    typed: ArenaMap[FunKey['k], ArenaMap[(Str['k], Str['k]), Type['k], Seed, 'k], Seed, 'k],
     home: Ref[Option[ModuleId['k]], 'k],
-    kinds: Ref[ArenaMap[Str['k], Kind, 'k], 'k],
+    kinds: Ref[ArenaMap[Str['k], Kind, Seed, 'k], 'k],
     // whether each type asked about is Copy, under the kinds map (by its identity) it was asked under
-    copies: Ref[(usize, ArenaMap[Type['k], bool, 'k]), 'k],
+    copies: Ref[(usize, ArenaMap[Type['k], bool, Seed, 'k]), 'k],
     // Parameter kinds together with the brands in scope at the current instruction.
-    scope: Ref[ArenaMap[Str['k], Kind, 'k], 'k],
+    scope: Ref[ArenaMap[Str['k], Kind, Seed, 'k], 'k],
     premises: Ref[ArenaVec[Premise['k], 'k], 'k],
     // what is being checked, for messages
     location: Ref[Str['k], 'k],
     current: Ref[Option[Fun['k]], 'k],
     params: Ref[ArenaVec[Param['k], 'k], 'k],
-    blocks: Ref[ArenaMap[Str['k], Block['k], 'k], 'k],
-    record: Ref[ArenaMap[(Str['k], Str['k]), Type['k], 'k], 'k],
-    roots: Ref[ArenaMap[Str['k], Type['k], 'k], 'k],
+    blocks: Ref[ArenaMap[Str['k], Block['k], Seed, 'k], 'k],
+    record: Ref[ArenaMap[(Str['k], Str['k]), Type['k], Seed, 'k], 'k],
+    roots: Ref[ArenaMap[Str['k], Type['k], Seed, 'k], 'k],
     // the roots of the place parameters lent shared (read only)
-    shared_roots: ArenaSet[Str['k], 'k],
+    shared_roots: ArenaSet[Str['k], Seed, 'k],
     // `branded_locals` of the function being checked, once asked
-    edge_roots: Ref[Option[(ArenaVec[BrandedLocal['k], 'k], ArenaSet[Str['k], 'k])], 'k],
+    edge_roots: Ref[Option[(ArenaVec[BrandedLocal['k], 'k], ArenaSet[Str['k], Seed, 'k])], 'k],
     // what is known of paths under the current roots and kinds
     facts: Ref[PathFacts['k], 'k],
     // Shared read-only by every block that declares no empty paths.
-    no_empty_paths: ArenaSet[Str['k], 'k],
+    no_empty_paths: ArenaSet[Str['k], Seed, 'k],
     // Reusable storage for nonempty contracts in first-request order within each function.
-    set_pool: ArenaVec[ArenaSet[Str['k], 'k], 'k],
+    set_pool: ArenaVec[ArenaSet[Str['k], Seed, 'k], 'k],
     // Working state, refilled for each block.
     working: Places['k],
     label: Ref[Str['k], 'k],
     // A block's SSA names index its values in binding order.
-    value_ids: ArenaMap[Str['k], usize, 'k],
+    value_ids: ArenaMap[Str['k], usize, Seed, 'k],
     values: ArenaVec[SsaValue['k], 'k],
     places: Ref[Places['k], 'k],
     instr: Ref[Option[Instr['k]], 'k],
@@ -666,13 +666,13 @@ exposed struct Checker {
 
 forall 'k.
 instance Discharge[Checker['k], 'k] {
-    fn discharge_premise(discharger: Checker['k], @cx: Domain!['k], required: Premise['k], env: ArenaMap[Str['k], Kind, 'k], premises: ArenaVec[Premise['k], 'k], home: Option[ModuleId['k]]) -> bool {
+    fn discharge_premise(discharger: Checker['k], @cx: Domain!['k], required: Premise['k], env: ArenaMap[Str['k], Kind, Seed, 'k], premises: ArenaVec[Premise['k], 'k], home: Option[ModuleId['k]]) -> bool {
         discharger.formation_holds(@cx, required, env, premises, home)
     }
 }
 
 forall 'k.
-fn with_brands(@cx: Domain!['k], kinds: ArenaMap[Str['k], Kind, 'k], brands: ArenaVec[Str['k], 'k]) -> ArenaMap[Str['k], Kind, 'k] {
+fn with_brands(@cx: Domain!['k], kinds: ArenaMap[Str['k], Kind, Seed, 'k], brands: ArenaVec[Str['k], 'k]) -> ArenaMap[Str['k], Kind, Seed, 'k] {
     if brands.is_empty(&cx) {
         return kinds;
     }
@@ -686,8 +686,8 @@ fn with_brands(@cx: Domain!['k], kinds: ArenaMap[Str['k], Kind, 'k], brands: Are
 }
 
 forall 'k.
-fn brand_params(@cx: Domain!['k], params: ArenaVec[Param['k], 'k]) -> ArenaSet[Str['k], 'k] {
-    let out: ArenaSet[Str['k], 'k] = ArenaSet::new(@cx);
+fn brand_params(@cx: Domain!['k], params: ArenaVec[Param['k], 'k]) -> ArenaSet[Str['k], Seed, 'k] {
+    let out: ArenaSet[Str['k], Seed, 'k] = ArenaSet::new(@cx);
     var i = 0usize;
     while i < params.len(&cx) {
         if C::same_kind(params.at(&cx, i).kind, Kind::Brand) {
@@ -699,7 +699,7 @@ fn brand_params(@cx: Domain!['k], params: ArenaVec[Param['k], 'k]) -> ArenaSet[S
 }
 
 forall 'k.
-fn subst_all(@cx: Domain!['k], types: ArenaVec[Type['k], 'k], sub: ArenaMap[Str['k], Type['k], 'k], counter: Fresh['k]) -> ArenaVec[Type['k], 'k] {
+fn subst_all(@cx: Domain!['k], types: ArenaVec[Type['k], 'k], sub: ArenaMap[Str['k], Type['k], Seed, 'k], counter: Fresh['k]) -> ArenaVec[Type['k], 'k] {
     let out: ArenaVec[Type['k], 'k] = ArenaVec::new(@cx);
     var i = 0usize;
     while i < types.len(&cx) {
@@ -766,7 +766,7 @@ impl Checker['k] {
         checker
     }
 
-    fn formation_holds(self, @cx: Domain!['k], required: Premise['k], kinds: ArenaMap[Str['k], Kind, 'k], premises: ArenaVec[Premise['k], 'k], home: Option[ModuleId['k]]) -> bool {
+    fn formation_holds(self, @cx: Domain!['k], required: Premise['k], kinds: ArenaMap[Str['k], Kind, Seed, 'k], premises: ArenaVec[Premise['k], 'k], home: Option[ModuleId['k]]) -> bool {
         let saved_kinds = self.kinds.copy(&cx);
         let saved_premises = self.premises.copy(&cx);
         let saved_home = self.home.copy(&cx);
@@ -794,9 +794,9 @@ impl Checker['k] {
         }
     }
 
-    fn enter_function_scope(self, @cx: Domain!['k], params: ArenaVec[Param['k], 'k]) -> ArenaMap[Str['k], Kind, 'k] {
+    fn enter_function_scope(self, @cx: Domain!['k], params: ArenaVec[Param['k], 'k]) -> ArenaMap[Str['k], Kind, Seed, 'k] {
         self.params.set(@cx, params);
-        let kinds: ArenaMap[Str['k], Kind, 'k] = ArenaMap::new(@cx);
+        let kinds: ArenaMap[Str['k], Kind, Seed, 'k] = ArenaMap::new(@cx);
         var i = 0usize;
         while i < params.len(&cx) {
             let p = params.at(&cx, i);
@@ -832,7 +832,7 @@ impl Checker['k] {
             if sealed(&cx, tr.name) {
                 self.fail(&cx, "trait_name_is_reserved");
             }
-            let names: ArenaSet[Str['k], 'k] = ArenaSet::new(@cx);
+            let names: ArenaSet[Str['k], Seed, 'k] = ArenaSet::new(@cx);
             var m = 0usize;
             while m < tr.methods.len(&cx) {
                 names.insert(@cx, tr.methods.at(&cx, m).name);
@@ -908,13 +908,13 @@ impl Checker['k] {
         if tr.params.len(&cx) != inst.head.len(&cx) {
             self.fail(&cx, "instance_unknown_trait_wrong");
         }
-        let head: ArenaMap[Str['k], Type['k], 'k] = ArenaMap::new(@cx);
+        let head: ArenaMap[Str['k], Type['k], Seed, 'k] = ArenaMap::new(@cx);
         var h = 0usize;
         while h < tr.params.len(&cx) {
             head.insert(@cx, tr.params.at(&cx, h), inst.head.at(&cx, h));
             h = h + 1usize;
         }
-        let by_name: ArenaMap[Str['k], Fun['k], 'k] = ArenaMap::new(@cx);
+        let by_name: ArenaMap[Str['k], Fun['k], Seed, 'k] = ArenaMap::new(@cx);
         var i = 0usize;
         while i < inst.methods.len(&cx) {
             by_name.insert(@cx, inst.methods.at(&cx, i).name, inst.methods.at(&cx, i));
@@ -923,7 +923,7 @@ impl Checker['k] {
         if by_name.len(&cx) != inst.methods.len(&cx) {
             self.fail(&cx, "duplicate_instance_method");
         }
-        let declared: ArenaSet[Str['k], 'k] = ArenaSet::new(@cx);
+        let declared: ArenaSet[Str['k], Seed, 'k] = ArenaSet::new(@cx);
         var s = 0usize;
         while s < tr.methods.len(&cx) {
             declared.insert(@cx, tr.methods.at(&cx, s).name);
@@ -1020,7 +1020,7 @@ impl Checker['k] {
             Some(m) => m,
             None => nowhere(@cx),
         }));
-        let blocks: ArenaMap[Str['k], Block['k], 'k] = ArenaMap::new(@cx);
+        let blocks: ArenaMap[Str['k], Block['k], Seed, 'k] = ArenaMap::new(@cx);
         var b = 0usize;
         while b < fun.blocks.len(&cx) {
             blocks.insert(@cx, fun.blocks.at(&cx, b).label, fun.blocks.at(&cx, b));
@@ -1030,7 +1030,7 @@ impl Checker['k] {
         let record = match self.typed.get(&cx, key) {
             Some(r) => r,
             None => {
-                let r: ArenaMap[(Str['k], Str['k]), Type['k], 'k] = ArenaMap::new(@cx);
+                let r: ArenaMap[(Str['k], Str['k]), Type['k], Seed, 'k] = ArenaMap::new(@cx);
                 self.typed.insert(@cx, key, r);
                 r
             },
@@ -1043,7 +1043,7 @@ impl Checker['k] {
         if entry.params.len(&cx) != fun.ptypes.len(&cx) || !entry.brands.is_empty(&cx) {
             self.fail(&cx, "entry_parameters_disagree_signature");
         }
-        let roots: ArenaMap[Str['k], Type['k], 'k] = ArenaMap::new(@cx);
+        let roots: ArenaMap[Str['k], Type['k], Seed, 'k] = ArenaMap::new(@cx);
         var l = 0usize;
         while l < fun.locals.len(&cx) {
             roots.insert(@cx, fun.locals.at(&cx, l).name, fun.locals.at(&cx, l).ty);
@@ -1080,7 +1080,7 @@ impl Checker['k] {
         }
     }
 
-    fn check_block(self, @cx: Domain!['k], block: Block['k], is_entry: bool, function_scope: ArenaMap[Str['k], Kind, 'k]) {
+    fn check_block(self, @cx: Domain!['k], block: Block['k], is_entry: bool, function_scope: ArenaMap[Str['k], Kind, Seed, 'k]) {
         let fun = self.fun(&cx);
         self.formation.pos.set(@cx, block.pos);
         self.location.set(@cx, Buffer!::new().writef_with(&cx, f"{fun.name}/{block.label}").save(@cx));
@@ -1175,7 +1175,7 @@ impl Checker['k] {
             i = i + 1usize;
         }
         let block_brands = texts_set(@cx, block.brands);
-        let claimed: ArenaSet[Str['k], 'k] = ArenaSet::new(@cx);
+        let claimed: ArenaSet[Str['k], Seed, 'k] = ArenaSet::new(@cx);
         var s = 0usize;
         while s < sorted.len(&cx) {
             let path = sorted.at(&cx, s).path;
@@ -1254,7 +1254,7 @@ impl Checker['k] {
                 let set = match self.set_pool.get(&cx, n) {
                     Some(pooled) => pooled,
                     None => {
-                        let made: ArenaSet[Str['k], 'k] = ArenaSet::new(@cx);
+                        let made: ArenaSet[Str['k], Seed, 'k] = ArenaSet::new(@cx);
                         self.set_pool.push(@cx, made);
                         made
                     },
@@ -1275,7 +1275,7 @@ impl Checker['k] {
         let cache = if asked == identity {
             known
         } else {
-            let fresh: ArenaMap[Type['k], bool, 'k] = ArenaMap::new(@cx);
+            let fresh: ArenaMap[Type['k], bool, Seed, 'k] = ArenaMap::new(@cx);
             self.copies.set(@cx, (identity, fresh));
             fresh
         };
@@ -1448,7 +1448,7 @@ impl Checker['k] {
         };
         match ty {
             Exists(binders, body) => {
-                let sub: ArenaMap[Str['k], Type['k], 'k] = ArenaMap::new(@cx);
+                let sub: ArenaMap[Str['k], Type['k], Seed, 'k] = ArenaMap::new(@cx);
                 var i = 0usize;
                 while i < binders.len(&cx) && i < brands.len(&cx) {
                     sub.insert(@cx, binders.at(&cx, i), Type::Skolem.(brands.at(&cx, i)));
@@ -1728,11 +1728,11 @@ impl Checker['k] {
 
     // Select the unique coherent head, with its index among the trait's instances; this does not
     // authorize its use.
-    fn matching_instance(self, @cx: Domain!['k], trait_name: Str['k], args: ArenaVec[Type['k], 'k]) -> Option[(usize, Instance['k], ArenaMap[Str['k], Type['k], 'k])] {
+    fn matching_instance(self, @cx: Domain!['k], trait_name: Str['k], args: ArenaVec[Type['k], 'k]) -> Option[(usize, Instance['k], ArenaMap[Str['k], Type['k], Seed, 'k])] {
         matching_instance(@cx, self.program, self.counter, self.types, self.kinds.copy(&cx), trait_name, args)
     }
 
-    fn find_instance(self, @cx: Domain!['k], trait_name: Str['k], args: ArenaVec[Type['k], 'k]) -> Option[(usize, Instance['k], ArenaMap[Str['k], Type['k], 'k])] {
+    fn find_instance(self, @cx: Domain!['k], trait_name: Str['k], args: ArenaVec[Type['k], 'k]) -> Option[(usize, Instance['k], ArenaMap[Str['k], Type['k], Seed, 'k])] {
         let found = self.matching_instance(@cx, trait_name, args);
         let (_index, inst, sub) = match found {
             Some(f) => f,
@@ -1768,11 +1768,11 @@ impl Checker['k] {
 
     // -------------------------------------------------------------- signatures --
 
-    fn instantiate(self, @cx: Domain!['k], params: ArenaVec[Param['k], 'k], premises: ArenaVec[Premise['k], 'k], tys: ArenaVec[Type['k], 'k]) -> ArenaMap[Str['k], Type['k], 'k] {
+    fn instantiate(self, @cx: Domain!['k], params: ArenaVec[Param['k], 'k], premises: ArenaVec[Premise['k], 'k], tys: ArenaVec[Type['k], 'k]) -> ArenaMap[Str['k], Type['k], Seed, 'k] {
         if tys.len(&cx) != params.len(&cx) {
             self.fail(&cx, "takes_type_arguments_got");
         }
-        let sub: ArenaMap[Str['k], Type['k], 'k] = ArenaMap::new(@cx);
+        let sub: ArenaMap[Str['k], Type['k], Seed, 'k] = ArenaMap::new(@cx);
         var i = 0usize;
         while i < params.len(&cx) {
             let p = params.at(&cx, i);
@@ -2468,7 +2468,7 @@ impl Checker['k] {
             };
             i = i + 1usize;
         }
-        let sub: ArenaMap[Str['k], Type['k], 'k] = ArenaMap::new(@cx);
+        let sub: ArenaMap[Str['k], Type['k], Seed, 'k] = ArenaMap::new(@cx);
         var j = 0usize;
         while j < binders.len(&cx) {
             sub.insert(@cx, binders.at(&cx, j), instr.tys.at(&cx, j));
@@ -2540,7 +2540,7 @@ impl Checker['k] {
                 if binders.len(&cx) != instr.binders.len(&cx) {
                     self.fail(&cx, "open_binders");
                 }
-                let sub: ArenaMap[Str['k], Type['k], 'k] = ArenaMap::new(@cx);
+                let sub: ArenaMap[Str['k], Type['k], Seed, 'k] = ArenaMap::new(@cx);
                 var j = 0usize;
                 while j < binders.len(&cx) {
                     sub.insert(@cx, binders.at(&cx, j), Type::Skolem.(instr.binders.at(&cx, j)));
@@ -2719,7 +2719,7 @@ impl Checker['k] {
         let rigid = C::named(name, ArenaVec::new(@cx));
         let kinds = saved_kinds.clone(@cx);
         kinds.insert(@cx, name, Kind::Any);
-        let sub: ArenaMap[Str['k], Type['k], 'k] = ArenaMap::new(@cx);
+        let sub: ArenaMap[Str['k], Type['k], Seed, 'k] = ArenaMap::new(@cx);
         sub.insert(@cx, mapper.params.at(&cx, 0usize).name, rigid);
         var j = 1usize;
         while j < mapper.params.len(&cx) {
@@ -2740,7 +2740,7 @@ impl Checker['k] {
         let unit = self.instantiate(@cx, mapper.params, mapper.premises, chosen);
         self.scope.set(@cx, saved_scope);
         self.kinds.set(@cx, saved_kinds);
-        let binding: ArenaMap[Str['k], Type['k], 'k] = ArenaMap::new(@cx);
+        let binding: ArenaMap[Str['k], Type['k], Seed, 'k] = ArenaMap::new(@cx);
         binding.insert(@cx, f.binder, rigid);
         let item = match mapped {
             None => subst(@cx, foreach_item(@cx, f), binding, self.counter),
@@ -2847,7 +2847,7 @@ impl Checker['k] {
         if edge.tys.len(&cx) != target.brands.len(&cx) {
             self.fail(&cx, "takes_brand_arguments");
         }
-        let sub: ArenaMap[Str['k], Type['k], 'k] = ArenaMap::new(@cx);
+        let sub: ArenaMap[Str['k], Type['k], Seed, 'k] = ArenaMap::new(@cx);
         var i = 0usize;
         while i < target.brands.len(&cx) {
             let t = edge.tys.at(&cx, i);
@@ -2901,7 +2901,7 @@ impl Checker['k] {
     }
 
     // In declaration order, the locals with brands beyond the function's own, and its own brands.
-    fn branded_locals(self, @cx: Domain!['k]) -> (ArenaVec[BrandedLocal['k], 'k], ArenaSet[Str['k], 'k]) {
+    fn branded_locals(self, @cx: Domain!['k]) -> (ArenaVec[BrandedLocal['k], 'k], ArenaSet[Str['k], Seed, 'k]) {
         match self.edge_roots.copy(&cx) {
             Some(known) => return known,
             None => (),
@@ -2923,7 +2923,7 @@ impl Checker['k] {
         (locals, global)
     }
 
-    fn entails(self, @cx: Domain!['k], places: Places['k], target: Block['k], sub: ArenaMap[Str['k], Type['k], 'k], contract: EmptyContract['k]) {
+    fn entails(self, @cx: Domain!['k], places: Places['k], target: Block['k], sub: ArenaMap[Str['k], Type['k], Seed, 'k], contract: EmptyContract['k]) {
         let saved = self.places.copy(&cx);
         self.places.set(@cx, places);
         if !opened_match(@cx, places.opened, target.opened, sub) {
@@ -2978,7 +2978,7 @@ impl Checker['k] {
         if empty.len(&cx) < 2usize {
             return;
         }
-        let groups: ArenaMap[Str['k], ArenaVec[Str['k], 'k], 'k] = ArenaMap::new(@cx);
+        let groups: ArenaMap[Str['k], ArenaVec[Str['k], 'k], Seed, 'k] = ArenaMap::new(@cx);
         empty.each(@cx, |@cx, path: Str['k]| {
             if !places.covered(&cx, path) {
                 let root = root_of(&cx, path);
@@ -3016,8 +3016,8 @@ impl Checker['k] {
             _ => (),
         };
         let variants = self.types.variants(@cx, ty, self.home.copy(&cx));
-        let names: ArenaSet[Str['k], 'k] = ArenaSet::new(@cx);
-        let arm_names: ArenaSet[Str['k], 'k] = ArenaSet::new(@cx);
+        let names: ArenaSet[Str['k], Seed, 'k] = ArenaSet::new(@cx);
+        let arm_names: ArenaSet[Str['k], Seed, 'k] = ArenaSet::new(@cx);
         var v = 0usize;
         while v < variants.len(&cx) {
             names.insert(@cx, variants.at(&cx, v).name);
@@ -3054,7 +3054,7 @@ impl Checker['k] {
 // A brand kept across an edge whose target's brands are bound by `sub`: one of `global`, or a
 // target brand the edge passes itself.
 forall 'k.
-fn kept_brand(&cx: Domain!['k], global: ArenaSet[Str['k], 'k], sub: ArenaMap[Str['k], Type['k], 'k], b: Str['k]) -> bool {
+fn kept_brand(&cx: Domain!['k], global: ArenaSet[Str['k], Seed, 'k], sub: ArenaMap[Str['k], Type['k], Seed, 'k], b: Str['k]) -> bool {
     if global.contains(&cx, b) {
         return true;
     }
@@ -3123,7 +3123,7 @@ fn check_program(@cx: Domain!['k], program: Program['k], counter: Fresh['k], ori
 // parameters.
 // Whether each Copy-kinded parameter is Copy under `sub`. A loop, not `all`: `is_copy` caches.
 forall 'k.
-fn copy_params_hold(@cx: Domain!['k], types: Types['k], params: ArenaVec[Param['k], 'k], sub: ArenaMap[Str['k], Type['k], 'k], kinds: ArenaMap[Str['k], Kind, 'k]) -> bool {
+fn copy_params_hold(@cx: Domain!['k], types: Types['k], params: ArenaVec[Param['k], 'k], sub: ArenaMap[Str['k], Type['k], Seed, 'k], kinds: ArenaMap[Str['k], Kind, Seed, 'k]) -> bool {
     var i = 0usize;
     while i < params.len(&cx) {
         let p = params.at(&cx, i);
@@ -3136,8 +3136,8 @@ fn copy_params_hold(@cx: Domain!['k], types: Types['k], params: ArenaVec[Param['
 }
 
 forall 'k.
-fn matching_instance(@cx: Domain!['k], program: Program['k], counter: Fresh['k], types: Types['k], kinds: ArenaMap[Str['k], Kind, 'k],
-    trait_name: Str['k], args: ArenaVec[Type['k], 'k]) -> Option[(usize, Instance['k], ArenaMap[Str['k], Type['k], 'k])] {
+fn matching_instance(@cx: Domain!['k], program: Program['k], counter: Fresh['k], types: Types['k], kinds: ArenaMap[Str['k], Kind, Seed, 'k],
+    trait_name: Str['k], args: ArenaVec[Type['k], 'k]) -> Option[(usize, Instance['k], ArenaMap[Str['k], Type['k], Seed, 'k])] {
     let insts = match program.instances.get(&cx, trait_name) {
         Some(insts) => insts,
         None => {

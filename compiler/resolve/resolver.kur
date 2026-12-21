@@ -16,7 +16,7 @@
 //                                  what `builtin::name` names in package core (`Brand`, `fresh`, ...)
 
 use package::support::base::fail;
-use std::hash::key_eq;
+use std::hash::{Seed, key_eq};
 use std::collections::arena_vec::ArenaVec;
 use std::collections::arena_map::{ArenaMap, ArenaSet};
 use std::mem::Ref;
@@ -31,7 +31,7 @@ use package::syntax::ast::{Expr, Pattern, Pos, Statement, Type, no_pos};
 use std::env::variable;
 use std::fs::{canonicalize, path_exists, read_dir, read_to_arena};
 use std::cmp::{Eq, Order};
-use std::hash::{Hash, HashState};
+use std::hash::{Hash, Hasher};
 use std::option::{Option, Result};
 use std::utf8::validate;
 use toml::parser::parse as parse_toml;
@@ -264,9 +264,9 @@ exposed struct Decl {
     impl_block: Option[S::Impl['k]],
 }
 
-forall 'k.
-instance Hash[Decl['k], Domain!['k]] {
-    fn hash(&cx: Domain!['k], &key: Decl['k], state: HashState) -> HashState {
+forall 'k, H where Hasher[H].
+instance Hash[Decl['k], Domain!['k], H] {
+    fn hash(&cx: Domain!['k], &key: Decl['k], state: H) -> H {
         state.write_u64(key.id as u64)
     }
 }
@@ -346,7 +346,7 @@ exposed struct Package {
     root: Str['k],
     source_root: Ref[Str['k], 'k],
     // alias -> package id
-    deps: ArenaMap[Str['k], usize, 'k],
+    deps: ArenaMap[Str['k], usize, Seed, 'k],
     // C compiler arguments, after source files; a build uses these from every package.
     link_flags: ArenaVec[Str['k], 'k],
     // Absolute paths to C sources declared relative to this package.
@@ -354,11 +354,11 @@ exposed struct Package {
     // Whether its manifest has a `[package.runtime]`, and the C function it names for each hook there
     // (`RUNTIME_HOOKS`).
     supplies_runtime: Ref[bool, 'k],
-    runtime: ArenaMap[Str['k], Str['k], 'k],
+    runtime: ArenaMap[Str['k], Str['k], Seed, 'k],
     // an executable's entry path
     entry: Ref[Option[ArenaVec[Str['k], 'k]], 'k],
     // module -> source path
-    files: ArenaMap[ModuleId['k], Str['k], 'k],
+    files: ArenaMap[ModuleId['k], Str['k], Seed, 'k],
     entry_decl: Ref[Option[Decl['k]], 'k],
     // its kur.toml, or its one .kur file
     manifest: Str['k],
@@ -368,15 +368,15 @@ exposed struct Package {
 forall 'k.
 exposed struct Scope {
     home: ModuleId['k],
-    decls: ArenaMap[Str['k], Decl['k], 'k],
+    decls: ArenaMap[Str['k], Decl['k], Seed, 'k],
     // alias -> path
-    imports: ArenaMap[Str['k], ArenaVec[Str['k], 'k], 'k],
+    imports: ArenaMap[Str['k], ArenaVec[Str['k], 'k], Seed, 'k],
     // alias -> where its `use` names it
-    import_pos: ArenaMap[Str['k], Pos, 'k],
+    import_pos: ArenaMap[Str['k], Pos, Seed, 'k],
     globs: ArenaVec[ArenaVec[Str['k], 'k], 'k],
     // where each glob's `use` starts
     glob_pos: ArenaVec[Pos, 'k],
-    exports: ArenaSet[Str['k], 'k],
+    exports: ArenaSet[Str['k], Seed, 'k],
     items: ArenaVec[S::Item['k], 'k],
 }
 
@@ -444,9 +444,9 @@ exposed enum Owner {
     Blanket,
 }
 
-forall 'k.
-instance Hash[Owner['k], Domain!['k]] {
-    fn hash(&cx: Domain!['k], &key: Owner['k], state: HashState) -> HashState {
+forall 'k, H where Hasher[H].
+instance Hash[Owner['k], Domain!['k], H] {
+    fn hash(&cx: Domain!['k], &key: Owner['k], state: H) -> H {
         match key {
             Decl(d) => state.write_u64(1u64).write_u64(d.id as u64),
             Prim(name) => name.hash(&cx, state.write_u64(2u64)),
@@ -631,9 +631,9 @@ forall 'k.
 fn load(@cx: Domain!['k], path: Str['k], ids: Ref[u32, 'k]) -> ArenaVec[Package['k], 'k] {
     let path = resolved(@cx, path);
     let packages: ArenaVec[Package['k], 'k] = ArenaVec::new(@cx);
-    let by_dir: ArenaMap[Str['k], usize, 'k] = ArenaMap::new(@cx);
+    let by_dir: ArenaMap[Str['k], usize, Seed, 'k] = ArenaMap::new(@cx);
     // a package found by name, and the name it was found by
-    let by_name: ArenaMap[usize, Str['k], 'k] = ArenaMap::new(@cx);
+    let by_name: ArenaMap[usize, Str['k], Seed, 'k] = ArenaMap::new(@cx);
     let is_file = suffix(&cx, path).is(&cx, ".kur");
     let root_manifest = if is_file {
         Option::None
@@ -658,7 +658,7 @@ fn load(@cx: Domain!['k], path: Str['k], ids: Ref[u32, 'k]) -> ArenaVec[Package[
             };
             i = i + 1usize;
         }
-        let std: ArenaMap[Str['k], Str['k], 'k] = ArenaMap::new(@cx);
+        let std: ArenaMap[Str['k], Str['k], Seed, 'k] = ArenaMap::new(@cx);
         let lib = lib_dir(@cx);
         if exists_or_fail(&cx, join(@cx, join(@cx, lib, Str::from_static(&cx, "std")), Str::from_static(&cx, "kur.toml"))) {
             std.insert(@cx, Str::from_static(&cx, "std"), find_package(@cx, Str::from_static(&cx, "std"), path, env, listed_roots));
@@ -701,7 +701,7 @@ fn load(@cx: Domain!['k], path: Str['k], ids: Ref[u32, 'k]) -> ArenaVec[Package[
     }
     // A package is known by its name: in every qualified name, and `core` by its privileges. So no
     // two packages share one, and a toolchain library's name is that library's alone.
-    let named: ArenaMap[Str['k], usize, 'k] = ArenaMap::new(@cx);
+    let named: ArenaMap[Str['k], usize, Seed, 'k] = ArenaMap::new(@cx);
     let lib = lib_dir(@cx);
     p = 0usize;
     while p < packages.len(&cx) {
@@ -731,7 +731,7 @@ const RUNTIME_HOOKS: Str['static] = "start exit trap";
 
 // Reads a `[package.runtime]` table of `manifest` into `hooks`.
 forall 'k.
-fn read_runtime(@cx: Domain!['k], t: ArenaMap[Str['k], TomlValue['k], 'k], manifest: Str['k], hooks: ArenaMap[Str['k], Str['k], 'k]) {
+fn read_runtime(@cx: Domain!['k], t: ArenaMap[Str['k], TomlValue['k], Seed, 'k], manifest: Str['k], hooks: ArenaMap[Str['k], Str['k], Seed, 'k]) {
     let keys = t.keys(@cx);
     let unknown: ArenaVec[Str['k], 'k] = ArenaVec::new(@cx);
     var i = 0usize;
@@ -784,7 +784,7 @@ fn c_identifier(&cx: Domain!['k], t: Str['k]) -> bool {
 
 // The hooks of the runtime the package that supplies one names, or none (`resolve.runtime_of`).
 forall 'k.
-fn runtime_of(@cx: Domain!['k], packages: ArenaVec[Package['k], 'k]) -> ArenaMap[Str['k], Str['k], 'k] {
+fn runtime_of(@cx: Domain!['k], packages: ArenaVec[Package['k], 'k]) -> ArenaMap[Str['k], Str['k], Seed, 'k] {
     var found: Option[usize] = Option::None;
     var p = 0usize;
     while p < packages.len(&cx) {
@@ -821,9 +821,9 @@ fn read_source(@cx: Domain!['k], path: Str['k]) -> Str['k] {
 // The package of `manifest` (a kur.toml, or a single .kur file), added with its dependencies
 // unless its directory's manifest was added already.
 forall 'k.
-fn add(@cx: Domain!['k], packages: ArenaVec[Package['k], 'k], by_dir: ArenaMap[Str['k], usize, 'k], by_name: ArenaMap[usize, Str['k], 'k],
+fn add(@cx: Domain!['k], packages: ArenaVec[Package['k], 'k], by_dir: ArenaMap[Str['k], usize, Seed, 'k], by_name: ArenaMap[usize, Str['k], Seed, 'k],
        env: ArenaVec[Str['k], 'k], listed_roots: ArenaVec[Str['k], 'k], manifest: Str['k], name: Option[Str['k]], source_root: Option[Str['k]],
-       deps: Option[ArenaMap[Str['k], Str['k], 'k]], entry: Option[ArenaVec[Str['k], 'k]]) -> usize {
+       deps: Option[ArenaMap[Str['k], Str['k], Seed, 'k]], entry: Option[ArenaVec[Str['k], 'k]]) -> usize {
     let root = parent(&cx, manifest);
     let is_toml = suffix(&cx, manifest).is(&cx, ".toml");
     if is_toml {
@@ -848,12 +848,12 @@ fn add(@cx: Domain!['k], packages: ArenaVec[Package['k], 'k], by_dir: ArenaMap[S
         manifest,
     };
     packages.push(@cx, package);
-    var deps: ArenaMap[Str['k], Str['k], 'k] = match deps {
+    var deps: ArenaMap[Str['k], Str['k], Seed, 'k] = match deps {
         Some(d) => d,
         None => ArenaMap::new(@cx),
     };
     // the dependencies found by name: all of a single file's, and a manifest's without a path
-    let named_deps: ArenaSet[Str['k], 'k] = ArenaSet::new(@cx);
+    let named_deps: ArenaSet[Str['k], Seed, 'k] = ArenaSet::new(@cx);
     if !is_toml {
         let given = deps.keys(@cx);
         var g = 0usize;
@@ -869,13 +869,13 @@ fn add(@cx: Domain!['k], packages: ArenaVec[Package['k], 'k], by_dir: ArenaMap[S
         let deps_table = table(&cx, config.get_or(&cx, Str::from_static(&cx, "dependencies"), TomlValue::Table.(ArenaMap::new(@cx))), in_manifest(@cx, manifest, Str::from_static(&cx, "dependencies")));
         let packages_table = table(&cx, config.get_or(&cx, Str::from_static(&cx, "packages"), TomlValue::Table.(ArenaMap::new(@cx))), in_manifest(@cx, manifest, Str::from_static(&cx, "packages")));
         let aliases = deps_table.keys(@cx);
-        let specs: ArenaVec[ArenaMap[Str['k], TomlValue['k], 'k], 'k] = ArenaVec::new(@cx);
+        let specs: ArenaVec[ArenaMap[Str['k], TomlValue['k], Seed, 'k], 'k] = ArenaVec::new(@cx);
         var k = 0usize;
         while k < aliases.len(&cx) {
             specs.push(@cx, table(&cx, deps_table.at(&cx, aliases.at(&cx, k)), in_manifest(@cx, manifest, aliases.at(&cx, k))));
             k = k + 1usize;
         }
-        let unknown: ArenaSet[Str['k], 'k] = ArenaSet::new(@cx);
+        let unknown: ArenaSet[Str['k], Seed, 'k] = ArenaSet::new(@cx);
         let config_keys = config.keys(@cx);
         var i = 0usize;
         while i < config_keys.len(&cx) {
@@ -992,7 +992,7 @@ fn add(@cx: Domain!['k], packages: ArenaVec[Package['k], 'k], by_dir: ArenaMap[S
 // The table of the manifest at `path`, read by the standard library's `toml`. A manifest that is not
 // TOML is an error on the line where reading it stopped.
 forall 'k.
-fn manifest_table(@cx: Domain!['k], path: Str['k]) -> ArenaMap[Str['k], TomlValue['k], 'k] {
+fn manifest_table(@cx: Domain!['k], path: Str['k]) -> ArenaMap[Str['k], TomlValue['k], Seed, 'k] {
     let source = read_source(@cx, path);
     match parse_toml(@cx, source) {
         Ok(t) => t,
@@ -1004,7 +1004,7 @@ fn manifest_table(@cx: Domain!['k], path: Str['k]) -> ArenaMap[Str['k], TomlValu
 }
 
 forall 'k.
-fn table(&cx: Domain!['k], value: TomlValue['k], at_pos: Str['k]) -> ArenaMap[Str['k], TomlValue['k], 'k] {
+fn table(&cx: Domain!['k], value: TomlValue['k], at_pos: Str['k]) -> ArenaMap[Str['k], TomlValue['k], Seed, 'k] {
     match value.as_table() {
         Some(t) => t,
         None => fail(Buffer!::new().write(&cx, at_pos).put(": expected a table")),
@@ -1019,7 +1019,7 @@ fn in_manifest(@cx: Domain!['k], manifest: Str['k], at_pos: Str['k]) -> Str['k] 
 
 // The string `t`, a table of `manifest`, holds at `key`, else `default`.
 forall 'k.
-fn string(&cx: Domain!['k], t: ArenaMap[Str['k], TomlValue['k], 'k], manifest: Str['k], key: Str['static], default: Option[Str['k]]) -> Str['k] {
+fn string(&cx: Domain!['k], t: ArenaMap[Str['k], TomlValue['k], Seed, 'k], manifest: Str['k], key: Str['static], default: Option[Str['k]]) -> Str['k] {
     let value = match t.get(&cx, Str::from_static(&cx, key)) {
         Some(v) => v.as_string(),
         None => default,
@@ -1032,7 +1032,7 @@ fn string(&cx: Domain!['k], t: ArenaMap[Str['k], TomlValue['k], 'k], manifest: S
 
 // An optional array of command arguments or source paths in a manifest.
 forall 'k.
-fn strings(@cx: Domain!['k], t: ArenaMap[Str['k], TomlValue['k], 'k], manifest: Str['k], key: Str['static]) -> ArenaVec[Str['k], 'k] {
+fn strings(@cx: Domain!['k], t: ArenaMap[Str['k], TomlValue['k], Seed, 'k], manifest: Str['k], key: Str['static]) -> ArenaVec[Str['k], 'k] {
     let values = match t.get(&cx, Str::from_static(&cx, key)) {
         Some(value) => match value.as_array() {
             Some(items) => items,
@@ -1068,8 +1068,8 @@ fn exists_or_fail(&cx: Domain!['k], path: Str['k]) -> bool {
 
 // Each .kur file under the source root, by the module its path assigns.
 forall 'k.
-fn discover(@cx: Domain!['k], package: Package['k]) -> ArenaMap[ModuleId['k], Str['k], 'k] {
-    let files: ArenaMap[ModuleId['k], Str['k], 'k] = ArenaMap::new(@cx);
+fn discover(@cx: Domain!['k], package: Package['k]) -> ArenaMap[ModuleId['k], Str['k], Seed, 'k] {
+    let files: ArenaMap[ModuleId['k], Str['k], Seed, 'k] = ArenaMap::new(@cx);
     walk(@cx, package, package.source_root.copy(&cx), ArenaVec::new(@cx), files);
     files
 }
@@ -1077,7 +1077,7 @@ fn discover(@cx: Domain!['k], package: Package['k]) -> ArenaMap[ModuleId['k], St
 // The files of directory `here`, at `rel` under the source root, then its subdirectories in order;
 // a subdirectory with its own kur.toml is another package.
 forall 'k.
-fn walk(@cx: Domain!['k], package: Package['k], here: Str['k], rel: ArenaVec[Str['k], 'k], files: ArenaMap[ModuleId['k], Str['k], 'k]) {
+fn walk(@cx: Domain!['k], package: Package['k], here: Str['k], rel: ArenaVec[Str['k], 'k], files: ArenaMap[ModuleId['k], Str['k], Seed, 'k]) {
     let dirs: ArenaVec[Str['k], 'k] = ArenaVec::new(@cx);
     let names: ArenaVec[Str['k], 'k] = ArenaVec::new(@cx);
     match read_dir(&cx, here) {
@@ -1202,19 +1202,19 @@ fn problem(message: Str['k]) -> Result[Target['k], Problem['k]] {
 forall 'k.
 exposed struct Resolver {
     packages: ArenaVec[Package['k], 'k],
-    scopes: ArenaMap[ModuleId['k], Scope['k], 'k],
-    children: ArenaMap[ModuleId['k], ArenaMap[Str['k], ModuleId['k], 'k], 'k],
+    scopes: ArenaMap[ModuleId['k], Scope['k], Seed, 'k],
+    children: ArenaMap[ModuleId['k], ArenaMap[Str['k], ModuleId['k], Seed, 'k], Seed, 'k],
     instances: ArenaVec[(ModuleId['k], S::InstanceDecl['k]), 'k],
     // (owner, member) -> declarations
-    attached: ArenaMap[(Owner['k], Str['k]), ArenaVec[Decl['k], 'k], 'k],
-    cache: ArenaMap[(Str['k], ModuleId['k], ArenaVec[Str['k], 'k]), Target['k], 'k],
-    active: ArenaSet[(Str['k], ModuleId['k], ArenaVec[Str['k], 'k]), 'k],
+    attached: ArenaMap[(Owner['k], Str['k]), ArenaVec[Decl['k], 'k], Seed, 'k],
+    cache: ArenaMap[(Str['k], ModuleId['k], ArenaVec[Str['k], 'k]), Target['k], Seed, 'k],
+    active: ArenaSet[(Str['k], ModuleId['k], ArenaVec[Str['k], 'k]), Seed, 'k],
     // the glob imports being resolved, by module and path
-    expanding: ArenaSet[(ModuleId['k], ArenaVec[Str['k], 'k]), 'k],
+    expanding: ArenaSet[(ModuleId['k], ArenaVec[Str['k], 'k]), Seed, 'k],
     // the names being looked up through a module's glob imports
-    searching: ArenaSet[(ModuleId['k], Str['k]), 'k],
+    searching: ArenaSet[(ModuleId['k], Str['k]), Seed, 'k],
     // node id -> what it names
-    refs: ArenaMap[u32, NameRef['k], 'k],
+    refs: ArenaMap[u32, NameRef['k], Seed, 'k],
     // The files and positions errors are reported in, innermost last.
     locations: ArenaVec[Location['k], 'k],
     decl_ids: Ref[u32, 'k],
@@ -1222,9 +1222,9 @@ exposed struct Resolver {
     node_ids: Ref[u32, 'k],
     // the errors reported so far, and their texts
     errors: ArenaVec[Reported['k], 'k],
-    reported: ArenaSet[Str['k], 'k],
+    reported: ArenaSet[Str['k], Seed, 'k],
     // module -> its place among the modules
-    order: ArenaMap[ModuleId['k], usize, 'k],
+    order: ArenaMap[ModuleId['k], usize, Seed, 'k],
 }
 
 forall 'k.
@@ -1281,11 +1281,11 @@ impl Resolver['k] {
     }
 
     // `children.setdefault(module, {})`.
-    fn children_of(self, @cx: Domain!['k], home: ModuleId['k]) -> ArenaMap[Str['k], ModuleId['k], 'k] {
+    fn children_of(self, @cx: Domain!['k], home: ModuleId['k]) -> ArenaMap[Str['k], ModuleId['k], Seed, 'k] {
         match self.children.get(&cx, home) {
             Some(c) => c,
             None => {
-                let c: ArenaMap[Str['k], ModuleId['k], 'k] = ArenaMap::new(@cx);
+                let c: ArenaMap[Str['k], ModuleId['k], Seed, 'k] = ArenaMap::new(@cx);
                 self.children.insert(@cx, home, c);
                 c
             },
@@ -1474,7 +1474,7 @@ impl Resolver['k] {
     // the way refers to itself, which is reported where it is declared, or when it stands for no such
     // type, which is reported at `pos`.
     fn aliased(self, @cx: Domain!['k], alias: Decl['k], pos: Pos) -> Option[Owner['k]] {
-        let seen: ArenaSet[u32, 'k] = ArenaSet::new(@cx);
+        let seen: ArenaSet[u32, Seed, 'k] = ArenaSet::new(@cx);
         var found = Target::Decl.(alias);
         var going = true;
         while going {

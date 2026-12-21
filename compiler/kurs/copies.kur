@@ -16,6 +16,7 @@ use std::buffer::Buffer!;
 use std::fmt::Write;
 use package::kurs::core::{Arm, Block, Edge, Fun, Instance, Instr, Program, Terminator};
 use std::option::Option;
+use std::hash::Seed;
 
 // The value an operand reads: `%x`, or the pointer of a raw target `&*%x`; none for a place.
 forall 'k.
@@ -30,12 +31,12 @@ fn value_read(&cx: Domain!['k], arg: Str['k]) -> Option[Str['k]] {
 }
 
 forall 'k.
-fn count(@cx: Domain!['k], found: ArenaMap[Str['k], usize, 'k], value: Str['k]) {
+fn count(@cx: Domain!['k], found: ArenaMap[Str['k], usize, Seed, 'k], value: Str['k]) {
     let unit = found.insert(@cx, value, found.get_or(&cx, value, 0usize) + 1usize);
 }
 
 forall 'k.
-fn count_edge(@cx: Domain!['k], found: ArenaMap[Str['k], usize, 'k], edge: Edge['k]) {
+fn count_edge(@cx: Domain!['k], found: ArenaMap[Str['k], usize, Seed, 'k], edge: Edge['k]) {
     var a = 0usize;
     while a < edge.args.len(&cx) {
         count(@cx, found, edge.args.at(&cx, a));
@@ -45,8 +46,8 @@ fn count_edge(@cx: Domain!['k], found: ArenaMap[Str['k], usize, 'k], edge: Edge[
 
 // How many times `block` reads each value: as an operand, in its terminator, or on an edge.
 forall 'k.
-fn reads(@cx: Domain!['k], block: Block['k]) -> ArenaMap[Str['k], usize, 'k] {
-    let found: ArenaMap[Str['k], usize, 'k] = ArenaMap::new(@cx);
+fn reads(@cx: Domain!['k], block: Block['k]) -> ArenaMap[Str['k], usize, Seed, 'k] {
+    let found: ArenaMap[Str['k], usize, Seed, 'k] = ArenaMap::new(@cx);
     var i = 0usize;
     while i < block.instrs.len(&cx) {
         let instr = block.instrs.at(&cx, i);
@@ -85,7 +86,7 @@ fn reads(@cx: Domain!['k], block: Block['k]) -> ArenaMap[Str['k], usize, 'k] {
 
 // The name an operand reads under after the renames in `to`.
 forall 'k.
-fn renamed(@cx: Domain!['k], to: ArenaMap[Str['k], Str['k], 'k], arg: Str['k]) -> Str['k] {
+fn renamed(@cx: Domain!['k], to: ArenaMap[Str['k], Str['k], Seed, 'k], arg: Str['k]) -> Str['k] {
     if arg.starts_with(&cx, Str::from_static(&cx, "%")) {
         to.get_or(&cx, arg, arg)
     } else if arg.starts_with(&cx, Str::from_static(&cx, "&*")) {
@@ -99,7 +100,7 @@ fn renamed(@cx: Domain!['k], to: ArenaMap[Str['k], Str['k], 'k], arg: Str['k]) -
 }
 
 forall 'k.
-fn renamed_all(@cx: Domain!['k], to: ArenaMap[Str['k], Str['k], 'k], args: ArenaVec[Str['k], 'k]) -> ArenaVec[Str['k], 'k] {
+fn renamed_all(@cx: Domain!['k], to: ArenaMap[Str['k], Str['k], Seed, 'k], args: ArenaVec[Str['k], 'k]) -> ArenaVec[Str['k], 'k] {
     let out: ArenaVec[Str['k], 'k] = ArenaVec::new(@cx);
     var a = 0usize;
     while a < args.len(&cx) {
@@ -110,14 +111,14 @@ fn renamed_all(@cx: Domain!['k], to: ArenaMap[Str['k], Str['k], 'k], args: Arena
 }
 
 forall 'k.
-fn renamed_edge(@cx: Domain!['k], to: ArenaMap[Str['k], Str['k], 'k], edge: Edge['k]) -> Edge['k] {
+fn renamed_edge(@cx: Domain!['k], to: ArenaMap[Str['k], Str['k], Seed, 'k], edge: Edge['k]) -> Edge['k] {
     let { args, ..rest } = edge;
     Edge.{ args: renamed_all(@cx, to, args), ..rest }
 }
 
 // Whether `instr` is a copy only it reads the source of, by the reads `counts` found.
 forall 'k.
-fn renames(&cx: Domain!['k], counts: ArenaMap[Str['k], usize, 'k], instr: Instr['k]) -> bool {
+fn renames(&cx: Domain!['k], counts: ArenaMap[Str['k], usize, Seed, 'k], instr: Instr['k]) -> bool {
     instr.op.is(&cx, "copy") && instr.args.at(&cx, 0usize).starts_with(&cx, Str::from_static(&cx, "%"))
         && counts.get_or(&cx, instr.args.at(&cx, 0usize), 0usize) == 1usize
 }
@@ -126,7 +127,7 @@ fn renames(&cx: Domain!['k], counts: ArenaMap[Str['k], usize, 'k], instr: Instr[
 forall 'k.
 fn propagate_block(@cx: Domain!['k], block: Block['k]) -> Option[Block['k]] {
     let counts = reads(@cx, block);
-    let to: ArenaMap[Str['k], Str['k], 'k] = ArenaMap::new(@cx);
+    let to: ArenaMap[Str['k], Str['k], Seed, 'k] = ArenaMap::new(@cx);
     var i = 0usize;
     while i < block.instrs.len(&cx) {
         let instr = block.instrs.at(&cx, i);
@@ -199,11 +200,11 @@ fn propagate_fun(@cx: Domain!['k], fun: Fun['k]) -> Fun['k] {
 // values' types.
 forall 'k.
 fn propagate_copies(@cx: Domain!['k], program: Program['k]) -> Program['k] {
-    let funs: ArenaMap[Str['k], Fun['k], 'k] = ArenaMap::new(@cx);
+    let funs: ArenaMap[Str['k], Fun['k], Seed, 'k] = ArenaMap::new(@cx);
     program.funs.each(@cx, |@cx, name: Str['k], fun: Fun['k]| {
         let unit = funs.insert(@cx, name, propagate_fun(@cx, fun));
     });
-    let instances: ArenaMap[Str['k], ArenaVec[Instance['k], 'k], 'k] = ArenaMap::new(@cx);
+    let instances: ArenaMap[Str['k], ArenaVec[Instance['k], 'k], Seed, 'k] = ArenaMap::new(@cx);
     program.instances.each(@cx, |@cx, trait_name: Str['k], found: ArenaVec[Instance['k], 'k]| {
         let out: ArenaVec[Instance['k], 'k] = ArenaVec::new(@cx);
         var n = 0usize;

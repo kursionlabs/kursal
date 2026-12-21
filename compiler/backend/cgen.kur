@@ -36,6 +36,7 @@ use std::time::Instant;
 use std::parse::parse_all;
 use std::io::stderr;
 use std::io::eprintf;
+use std::hash::Seed;
 
 fn c_stage(times: bool, name: Str['static], started: Instant) -> Instant {
     let now = Instant::now();
@@ -255,7 +256,7 @@ fn is_c_op(&cx: Domain!['k], op: Str['k]) -> bool {
 }
 
 forall 'k.
-fn add_words(@cx: Domain!['k], set: ArenaSet[Str['k], 'k], words: Str['static]) {
+fn add_words(@cx: Domain!['k], set: ArenaSet[Str['k], Seed, 'k], words: Str['static]) {
     let all = ArenaVec::split(@cx, Str::from_static(&cx, words), Str::from_static(&cx, " "));
     var i = 0usize;
     while i < all.len(&cx) {
@@ -265,8 +266,8 @@ fn add_words(@cx: Domain!['k], set: ArenaSet[Str['k], 'k], words: Str['static]) 
 }
 
 forall 'k.
-fn c_keywords(@cx: Domain!['k]) -> ArenaSet[Str['k], 'k] {
-    let out: ArenaSet[Str['k], 'k] = ArenaSet::new(@cx);
+fn c_keywords(@cx: Domain!['k]) -> ArenaSet[Str['k], Seed, 'k] {
+    let out: ArenaSet[Str['k], Seed, 'k] = ArenaSet::new(@cx);
     add_words(@cx, out, "auto break case char const continue default do double else enum extern float for goto if");
     add_words(@cx, out, "inline int long register restrict return short signed sizeof static struct switch typedef");
     add_words(@cx, out, "union unsigned void volatile while _Alignas _Alignof _Atomic _Bool _Complex _Generic");
@@ -275,8 +276,8 @@ fn c_keywords(@cx: Domain!['k]) -> ArenaSet[Str['k], 'k] {
 }
 
 forall 'k.
-fn runtime_names(@cx: Domain!['k]) -> ArenaSet[Str['k], 'k] {
-    let out: ArenaSet[Str['k], 'k] = ArenaSet::new(@cx);
+fn runtime_names(@cx: Domain!['k]) -> ArenaSet[Str['k], Seed, 'k] {
+    let out: ArenaSet[Str['k], Seed, 'k] = ArenaSet::new(@cx);
     add_words(@cx, out, "KUR_TRAP KUR_MUSTTAIL KUR_NOINLINE KUR_ALWAYS_INLINE KUR_FIELD KUR_PTR_BITS kur_dec_i8 kur_dec_i16 kur_dec_i32 kur_dec_i64 kur_dec_isize kur_count_ones kur_leading_zeros kur_trailing_zeros");
     add_words(@cx, out, "SIZE_MAX PTRDIFF_MIN PTRDIFF_MAX SIG_ATOMIC_MIN SIG_ATOMIC_MAX WCHAR_MIN WCHAR_MAX WINT_MIN WINT_MAX");
     add_words(@cx, out, "__ATOMIC_RELAXED __ATOMIC_ACQUIRE __ATOMIC_RELEASE __ATOMIC_ACQ_REL __ATOMIC_SEQ_CST");
@@ -322,13 +323,13 @@ fn is_word_byte(b: u8) -> bool {
 // released, so every lower number is still taken, and the search resumes after it.
 forall 'k.
 exposed struct Pool {
-    taken: ArenaSet[Str['k], 'k],
-    last: ArenaMap[Str['k], usize, 'k],
+    taken: ArenaSet[Str['k], Seed, 'k],
+    last: ArenaMap[Str['k], usize, Seed, 'k],
 }
 
 forall 'k.
 impl Pool['k] {
-    fn new(@cx: Domain!['k], taken: ArenaSet[Str['k], 'k]) -> Pool['k] {
+    fn new(@cx: Domain!['k], taken: ArenaSet[Str['k], Seed, 'k]) -> Pool['k] {
         Pool.{ taken, last: ArenaMap::new(@cx) }
     }
 }
@@ -339,10 +340,10 @@ impl Pool['k] {
 // closure made with one, the code taken out of one, and a block parameter every edge to the block
 // passes the same known code, to a fixed point.
 forall 'k.
-fn known_codes(@cx: Domain!['k], fun: Fun['k]) -> ArenaMap[Str['k], (Instr['k], bool), 'k] {
-    let known: ArenaMap[Str['k], (Instr['k], bool), 'k] = ArenaMap::new(@cx);
+fn known_codes(@cx: Domain!['k], fun: Fun['k]) -> ArenaMap[Str['k], (Instr['k], bool), Seed, 'k] {
+    let known: ArenaMap[Str['k], (Instr['k], bool), Seed, 'k] = ArenaMap::new(@cx);
     // each block parameter's incoming arguments, by its block's label
-    let incoming: ArenaMap[Str['k], ArenaVec[ArenaVec[Str['k], 'k], 'k], 'k] = ArenaMap::new(@cx);
+    let incoming: ArenaMap[Str['k], ArenaVec[ArenaVec[Str['k], 'k], 'k], Seed, 'k] = ArenaMap::new(@cx);
     var b = 0usize;
     while b < fun.blocks.len(&cx) {
         let block = fun.blocks.at(&cx, b);
@@ -392,8 +393,8 @@ fn known_codes(@cx: Domain!['k], fun: Fun['k]) -> ArenaMap[Str['k], (Instr['k], 
     }
     // Optimistically, as constant propagation does: a name in `tracked` is unknown yet until it gets a
     // state, `Some` code or `None` once it is shown to hold no one code; any other name holds none.
-    let tracked: ArenaSet[Str['k], 'k] = ArenaSet::new(@cx);
-    let state: ArenaMap[Str['k], Option[(Instr['k], bool)], 'k] = ArenaMap::new(@cx);
+    let tracked: ArenaSet[Str['k], Seed, 'k] = ArenaSet::new(@cx);
+    let state: ArenaMap[Str['k], Option[(Instr['k], bool)], Seed, 'k] = ArenaMap::new(@cx);
     var t = 0usize;
     while t < fun.blocks.len(&cx) {
         let block = fun.blocks.at(&cx, t);
@@ -524,7 +525,7 @@ fn known_codes(@cx: Domain!['k], fun: Fun['k]) -> ArenaMap[Str['k], (Instr['k], 
 // The state of `name` in `known_codes`: `None` while a tracked name is unknown yet, else `Some` of
 // its code or of `None`.
 forall 'k.
-fn code_state(&cx: Domain!['k], tracked: ArenaSet[Str['k], 'k], state: ArenaMap[Str['k], Option[(Instr['k], bool)], 'k], name: Str['k]) -> Option[Option[(Instr['k], bool)]] {
+fn code_state(&cx: Domain!['k], tracked: ArenaSet[Str['k], Seed, 'k], state: ArenaMap[Str['k], Option[(Instr['k], bool)], Seed, 'k], name: Str['k]) -> Option[Option[(Instr['k], bool)]] {
     match state.get(&cx, name) {
         Some(found) => Option::Some.(found),
         None => if tracked.contains(&cx, name) { Option::None } else { Option::Some.(Option::None) },
@@ -557,7 +558,7 @@ fn meet(&cx: Domain!['k], a: Option[Option[(Instr['k], bool)]], b: Option[Option
 
 // Lowers `name`'s state to `to`, never back up: whether it changed.
 forall 'k.
-fn settle(@cx: Domain!['k], state: ArenaMap[Str['k], Option[(Instr['k], bool)], 'k], name: Str['k], to: Option[Option[(Instr['k], bool)]]) -> bool {
+fn settle(@cx: Domain!['k], state: ArenaMap[Str['k], Option[(Instr['k], bool)], Seed, 'k], name: Str['k], to: Option[Option[(Instr['k], bool)]]) -> bool {
     let to = match to {
         Some(found) => found,
         None => return false,
@@ -899,34 +900,34 @@ forall 'k.
 exposed struct Backend {
     program: Program['k],
     // function -> (block label, SSA name) -> type, as the checker recorded them
-    recorded: ArenaMap[FunKey['k], ArenaMap[(Str['k], Str['k]), Type['k], 'k], 'k],
+    recorded: ArenaMap[FunKey['k], ArenaMap[(Str['k], Str['k]), Type['k], Seed, 'k], Seed, 'k],
     counter: Fresh['k],
     types: Types['k],
     // representation key -> C type name
-    names: ArenaMap[Type['k], Str['k], 'k],
+    names: ArenaMap[Type['k], Str['k], Seed, 'k],
     // an enum in the niche layout -> its payload's representation key
-    represented: ArenaMap[Type['k], Type['k], 'k],
+    represented: ArenaMap[Type['k], Type['k], Seed, 'k],
     // a type as written -> its C type, once `ctype` has named and defined it
-    ctypes: ArenaMap[Type['k], Str['k], 'k],
+    ctypes: ArenaMap[Type['k], Str['k], Seed, 'k],
     // a name -> `readable` of it
-    readables: ArenaMap[Str['k], Str['k], 'k],
+    readables: ArenaMap[Str['k], Str['k], Seed, 'k],
     // named but not yet defined aggregates
-    pending: ArenaMap[Type['k], Type['k], 'k],
+    pending: ArenaMap[Type['k], Type['k], Seed, 'k],
     forward: ArenaVec[Str['k], 'k],
     defs: ArenaVec[Str['k], 'k],
     // (function, `alpha_hashes` of the arguments) -> the unbranded type arguments of each of its
     // specializations whose arguments hash so, and its C symbol
-    symbols: ArenaMap[(FunKey['k], u64), ArenaVec[(ArenaVec[Type['k], 'k], Str['k]), 'k], 'k],
+    symbols: ArenaMap[(FunKey['k], u64), ArenaVec[(ArenaVec[Type['k], 'k], Str['k]), 'k], Seed, 'k],
     // the same, by structure: an earlier request with these very arguments
-    symbol_index: ArenaMap[(FunKey['k], ArenaVec[Type['k], 'k]), Str['k], 'k],
+    symbol_index: ArenaMap[(FunKey['k], ArenaVec[Type['k], 'k]), Str['k], Seed, 'k],
     // (a specialization's symbol, the closure codes it is called with) -> the copy of it that
     // knows those codes (`specialize`)
-    special: ArenaMap[(Str['k], Str['k]), Str['k], 'k],
+    special: ArenaMap[(Str['k], Str['k]), Str['k], Seed, 'k],
     // the part of a specialization's C identity that depends only on its function definition
-    signature_keys: ArenaMap[FunKey['k], Str['k], 'k],
+    signature_keys: ArenaMap[FunKey['k], Str['k], Seed, 'k],
     // Whether a resolved type is passed indirectly in C, shared across function specializations.
-    by_pointer_cache: ArenaMap[Type['k], bool, 'k],
-    queue: ArenaVec[(FunKey['k], Fun['k], ArenaMap[Str['k], Type['k], 'k], Str['k]), 'k],
+    by_pointer_cache: ArenaMap[Type['k], bool, Seed, 'k],
+    queue: ArenaVec[(FunKey['k], Fun['k], ArenaMap[Str['k], Type['k], Seed, 'k], Str['k]), 'k],
     // Each function in order: its symbol, when its head waits for its body (`looping`), else its head;
     // its body; and the file of a split build it goes to (`module_file`), empty for a thunk.
     emitted: ArenaVec[(Option[Str['k]], Str['k], Str['k], Str['k]), 'k],
@@ -935,83 +936,83 @@ exposed struct Backend {
     linkage: Str['k],
     // symbol -> its C result, whether it never returns, and its parameters; a parameter of a zero-size
     // type has the C type `void` and no name, and is not written
-    heads: ArenaMap[Str['k], (Str['k], bool, ArenaVec[CParam['k], 'k]), 'k],
+    heads: ArenaMap[Str['k], (Str['k], bool, ArenaVec[CParam['k], 'k]), Seed, 'k],
     // functions whose tail call to themselves moves a place parameter
-    looping: ArenaSet[Str['k], 'k],
+    looping: ArenaSet[Str['k], Seed, 'k],
     // the symbols of `#[inline(never)]` and of `#[inline(always)]` functions
-    noinline: ArenaSet[Str['k], 'k],
-    always_inline: ArenaSet[Str['k], 'k],
-    datas: ArenaMap[Str['k], (Str['k], Data['k]), 'k],
+    noinline: ArenaSet[Str['k], Seed, 'k],
+    always_inline: ArenaSet[Str['k], Seed, 'k],
+    datas: ArenaMap[Str['k], (Str['k], Data['k]), Seed, 'k],
     // One conservative pool for ordinary identifiers, including function locals: later global
     // declarations must not be shadowed by earlier locals.
     taken: Pool['k],
-    component_names: ArenaMap[(Str['k], Str['k]), Str['k], 'k],
+    component_names: ArenaMap[(Str['k], Str['k]), Str['k], Seed, 'k],
     component_taken: Pool['k],
-    instance_params: ArenaMap[FunKey['k], ArenaVec[Param['k], 'k], 'k],
-    function_ids: ArenaMap[FunKey['k], (ArenaVec[Str['k], 'k], Str['k]), 'k],
+    instance_params: ArenaMap[FunKey['k], ArenaVec[Param['k], 'k], Seed, 'k],
+    function_ids: ArenaMap[FunKey['k], (ArenaVec[Str['k], 'k], Str['k]), Seed, 'k],
     // what keying the specializations' type arguments remembers
     keys: Keys['k],
     // Where each specialization was first requested: the instruction's position and module, or none for
     // one the backend starts from; and the instruction being written (`instr`). An error found only at
     // a specialization's type arguments is reported at the call that chose them.
-    requested_at: ArenaMap[Str['k], (Pos, Option[ModuleId['k]]), 'k],
+    requested_at: ArenaMap[Str['k], (Pos, Option[ModuleId['k]]), Seed, 'k],
     at: Ref[(Pos, Option[ModuleId['k]]), 'k],
     // each module's file, for a program lowered from source
-    files: Ref[ArenaMap[ModuleId['k], Str['k], 'k], 'k],
+    files: Ref[ArenaMap[ModuleId['k], Str['k], Seed, 'k], 'k],
     // the function being emitted
     fun: Ref[Option[Fun['k]], 'k],
-    sub: Ref[ArenaMap[Str['k], Type['k], 'k], 'k],
+    sub: Ref[ArenaMap[Str['k], Type['k], Seed, 'k], 'k],
     // types under `sub`, when substituting renamed no binder
-    substituted: Ref[ArenaMap[Type['k], Type['k], 'k], 'k],
-    locals: Ref[ArenaMap[(Str['k], Str['k]), Str['k], 'k], 'k],
+    substituted: Ref[ArenaMap[Type['k], Type['k], Seed, 'k], 'k],
+    locals: Ref[ArenaMap[(Str['k], Str['k]), Str['k], Seed, 'k], 'k],
 
     symbol: Ref[Str['k], 'k],
     plan: Ref[Option[Plan['k]], 'k],
     // the entry block's parameter names
     params: Ref[ArenaVec[Str['k], 'k], 'k],
     // (block label, SSA name) -> the C variable a copy or a forwarded load reads
-    aliases: Ref[ArenaMap[(Str['k], Str['k]), Str['k], 'k], 'k],
+    aliases: Ref[ArenaMap[(Str['k], Str['k]), Str['k], Seed, 'k], 'k],
     // a forwarded place -> the C variable of the value stored there
-    forwards: Ref[ArenaMap[Str['k], Str['k], 'k], 'k],
+    forwards: Ref[ArenaMap[Str['k], Str['k], Seed, 'k], 'k],
     scratch: Ref[usize, 'k],
-    labels: Ref[ArenaMap[Str['k], Str['k], 'k], 'k],
+    labels: Ref[ArenaMap[Str['k], Str['k], Seed, 'k], 'k],
     // the declarations of the scratch locals of edges
     temps: Ref[ArenaVec[Str['k], 'k], 'k],
-    place_c: Ref[ArenaMap[Str['k], Str['k], 'k], 'k],
-    roots: Ref[ArenaMap[Str['k], Type['k], 'k], 'k],
-    typed: Ref[ArenaMap[(Str['k], Str['k]), Type['k], 'k], 'k],
+    place_c: Ref[ArenaMap[Str['k], Str['k], Seed, 'k], 'k],
+    roots: Ref[ArenaMap[Str['k], Type['k], Seed, 'k], 'k],
+    typed: Ref[ArenaMap[(Str['k], Str['k]), Type['k], Seed, 'k], 'k],
     // (block label, SSA name) -> whether the value's type is zero-size, as `value_erased_in` finds it
-    erasure: Ref[ArenaMap[(Str['k], Str['k]), bool, 'k], 'k],
-    blocks: Ref[ArenaMap[Str['k], Block['k], 'k], 'k],
+    erasure: Ref[ArenaMap[(Str['k], Str['k]), bool, Seed, 'k], 'k],
+    blocks: Ref[ArenaMap[Str['k], Block['k], Seed, 'k], 'k],
     // the current function's values whose code is known (`known_codes`)
-    codes: Ref[ArenaMap[Str['k], (Instr['k], bool), 'k], 'k],
+    codes: Ref[ArenaMap[Str['k], (Instr['k], bool), Seed, 'k], 'k],
     label: Ref[Str['k], 'k],
     // the index of the instruction being written in its block
     index: Ref[usize, 'k],
     // what `adapter` found of each function it was asked of
-    adapters: ArenaMap[Str['k], Option[(Adapter['k], Fun['k])], 'k],
+    adapters: ArenaMap[Str['k], Option[(Adapter['k], Fun['k])], Seed, 'k],
     // symbol -> for each of its parameters, whether it takes an aggregate by pointer (`request`)
-    by_ref: ArenaMap[Str['k], ArenaVec[bool, 'k], 'k],
+    by_ref: ArenaMap[Str['k], ArenaVec[bool, 'k], Seed, 'k],
     // symbol of a function whose address is taken -> its by-value entry (`thunk`)
-    thunks: ArenaMap[Str['k], Str['k], 'k],
+    thunks: ArenaMap[Str['k], Str['k], Seed, 'k],
     // the parameters of the function being written read through their pointer
-    deref: Ref[ArenaSet[Str['k], 'k], 'k],
+    deref: Ref[ArenaSet[Str['k], Seed, 'k], 'k],
     // the local places of the function being written read through a parameter's pointer -> the
     // parameter (`read_through`)
-    param_homes: Ref[ArenaMap[Str['k], Str['k], 'k], 'k],
+    param_homes: Ref[ArenaMap[Str['k], Str['k], Seed, 'k], 'k],
     // symbol -> the elements of its tuple result it writes through out pointers (`request`)
-    outs: ArenaMap[Str['k], ArenaVec[usize, 'k], 'k],
+    outs: ArenaMap[Str['k], ArenaVec[usize, 'k], Seed, 'k],
     // symbol -> the C type and name of each out pointer's pointee, in element order
-    out_params: ArenaMap[Str['k], ArenaVec[(Str['k], Str['k]), 'k], 'k],
+    out_params: ArenaMap[Str['k], ArenaVec[(Str['k], Str['k]), 'k], Seed, 'k],
     // symbol with out pointers -> its whole result type
-    results: ArenaMap[Str['k], Type['k], 'k],
+    results: ArenaMap[Str['k], Type['k], Seed, 'k],
     // symbol -> its result type
-    returns: ArenaMap[Str['k], Type['k], 'k],
+    returns: ArenaMap[Str['k], Type['k], Seed, 'k],
     // symbol -> whether the function has a loop (`has_loop`)
-    loops: ArenaMap[Str['k], bool, 'k],
+    loops: ArenaMap[Str['k], bool, Seed, 'k],
     // (block label, value, element) of each element of a returned value already in its out pointer's
     // pointee
-    at_out: Ref[ArenaSet[(Str['k], Str['k], usize), 'k], 'k],
+    at_out: Ref[ArenaSet[(Str['k], Str['k], usize), Seed, 'k], 'k],
     // the call being written is the one whose result its block returns (`emit_call`)
     returning: Ref[bool, 'k],
     // the place paths the call being written passes as out pointers (`by_address`)
@@ -1028,7 +1029,7 @@ fn fail_text(message: Buffer!) -> ! {
 
 forall 'k.
 impl Backend['k] {
-    fn new(@cx: Domain!['k], program: Program['k], typed: ArenaMap[FunKey['k], ArenaMap[(Str['k], Str['k]), Type['k], 'k], 'k], counter: Fresh['k], split: bool) -> Backend['k] {
+    fn new(@cx: Domain!['k], program: Program['k], typed: ArenaMap[FunKey['k], ArenaMap[(Str['k], Str['k]), Type['k], Seed, 'k], Seed, 'k], counter: Fresh['k], split: bool) -> Backend['k] {
         let keys = Keys::new(@cx);
         let taken = c_keywords(@cx);
         let runtime = runtime_names(@cx).keys(@cx);
@@ -1044,7 +1045,7 @@ impl Backend['k] {
             taken.insert(@cx, externs.at(&cx, e).name);
             e = e + 1usize;
         }
-        let function_ids: ArenaMap[FunKey['k], (ArenaVec[Str['k], 'k], Str['k]), 'k] = ArenaMap::new(@cx);
+        let function_ids: ArenaMap[FunKey['k], (ArenaVec[Str['k], 'k], Str['k]), Seed, 'k] = ArenaMap::new(@cx);
         let funs = program.funs.values(@cx);
         var f = 0usize;
         while f < funs.len(&cx) {
@@ -1052,7 +1053,7 @@ impl Backend['k] {
             function_ids.insert(@cx, FunKey::Function.(name), (path_segments(@cx, name), encode(@cx, ArenaVec::two(@cx, Str::from_static(&cx, "function"), name))));
             f = f + 1usize;
         }
-        let instance_params: ArenaMap[FunKey['k], ArenaVec[Param['k], 'k], 'k] = ArenaMap::new(@cx);
+        let instance_params: ArenaMap[FunKey['k], ArenaVec[Param['k], 'k], Seed, 'k] = ArenaMap::new(@cx);
         let groups = program.instances.keys(@cx);
         var g = 0usize;
         while g < groups.len(&cx) {
@@ -1545,7 +1546,7 @@ impl Backend['k] {
 
     // ------------------------------------------------------------ specialization --
 
-    fn request(self, @cx: Domain!['k], key: FunKey['k], fun: Fun['k], sub: ArenaMap[Str['k], Type['k], 'k]) -> Str['k] {
+    fn request(self, @cx: Domain!['k], key: FunKey['k], fun: Fun['k], sub: ArenaMap[Str['k], Type['k], Seed, 'k]) -> Str['k] {
         let params = self.instance_params.get_or(&cx, key, fun.params);
         var agree = sub.len(&cx) == params.len(&cx);
         var p = 0usize;
@@ -1775,7 +1776,7 @@ impl Backend['k] {
     // entry makes those parameters again from the known function, so the C compiler sees each call
     // of them as a direct call before it decides what to import across files (ThinLTO imports
     // what a function calls, not what it is handed).
-    fn specialize(self, @cx: Domain!['k], key: FunKey['k], fun: Fun['k], sub: ArenaMap[Str['k], Type['k], 'k], symbol: Str['k], args: ArenaVec[Str['k], 'k]) -> Str['k] {
+    fn specialize(self, @cx: Domain!['k], key: FunKey['k], fun: Fun['k], sub: ArenaMap[Str['k], Type['k], Seed, 'k], symbol: Str['k], args: ArenaVec[Str['k], 'k]) -> Str['k] {
         let entry = fun.blocks.at(&cx, 0usize);
         let adapter = match key {
             Function(name) => self.adapter(@cx, name).is_some(),
@@ -1884,7 +1885,7 @@ impl Backend['k] {
             return name;
         }
         let fun = self.program.funs.at(&cx, name);
-        let sub: ArenaMap[Str['k], Type['k], 'k] = ArenaMap::new(@cx);
+        let sub: ArenaMap[Str['k], Type['k], Seed, 'k] = ArenaMap::new(@cx);
         var k = 0usize;
         while k < fun.params.len(&cx) && k < instr.tys.len(&cx) {
             sub.insert(@cx, fun.params.at(&cx, k).name, self.substitute_type(@cx, instr.tys.at(&cx, k)));
@@ -1989,13 +1990,13 @@ impl Backend['k] {
     // The local places read through the pointer of a value parameter, each with the parameter
     // (`read_through` in cgen.py): a local whose one store is of a parameter taken by pointer and read
     // through it, in the entry block, and which nothing but loads and switches names otherwise.
-    fn read_through(self, @cx: Domain!['k], fun: Fun['k]) -> ArenaMap[Str['k], Str['k], 'k] {
+    fn read_through(self, @cx: Domain!['k], fun: Fun['k]) -> ArenaMap[Str['k], Str['k], Seed, 'k] {
         let plan = self.the_plan(&cx);
         let deref = self.deref.copy(&cx);
         let entry = fun.blocks.at(&cx, 0usize);
         // local -> (block, value) of each whole store into it
-        let stores: ArenaMap[Str['k], ArenaVec[(Str['k], Str['k]), 'k], 'k] = ArenaMap::new(@cx);
-        let named: ArenaSet[Str['k], 'k] = ArenaSet::new(@cx);
+        let stores: ArenaMap[Str['k], ArenaVec[(Str['k], Str['k]), 'k], Seed, 'k] = ArenaMap::new(@cx);
+        let named: ArenaSet[Str['k], Seed, 'k] = ArenaSet::new(@cx);
         var b = 0usize;
         while b < fun.blocks.len(&cx) {
             let block = fun.blocks.at(&cx, b);
@@ -2022,7 +2023,7 @@ impl Backend['k] {
             }
             b = b + 1usize;
         }
-        let out: ArenaMap[Str['k], Str['k], 'k] = ArenaMap::new(@cx);
+        let out: ArenaMap[Str['k], Str['k], Seed, 'k] = ArenaMap::new(@cx);
         var l = 0usize;
         while l < fun.locals.len(&cx) {
             let binding = fun.locals.at(&cx, l);
@@ -2056,9 +2057,9 @@ impl Backend['k] {
     }
 
     // The value parameters the function being written assigns (`written_params` in cgen.py).
-    fn written_params(self, @cx: Domain!['k], fun: Fun['k]) -> ArenaSet[Str['k], 'k] {
+    fn written_params(self, @cx: Domain!['k], fun: Fun['k]) -> ArenaSet[Str['k], Seed, 'k] {
         let plan = self.the_plan(&cx);
-        let out: ArenaSet[Str['k], 'k] = ArenaSet::new(@cx);
+        let out: ArenaSet[Str['k], Seed, 'k] = ArenaSet::new(@cx);
         var b = 0usize;
         while b < plan.emitted.len(&cx) {
             let block = plan.emitted.at(&cx, b);
@@ -2106,7 +2107,7 @@ impl Backend['k] {
         out
     }
 
-    fn resolve_trait(self, @cx: Domain!['k], trait_name: Str['k], method: Str['k], tys: ArenaVec[Type['k], 'k]) -> (FunKey['k], Fun['k], ArenaMap[Str['k], Type['k], 'k]) {
+    fn resolve_trait(self, @cx: Domain!['k], trait_name: Str['k], method: Str['k], tys: ArenaVec[Type['k], 'k]) -> (FunKey['k], Fun['k], ArenaMap[Str['k], Type['k], Seed, 'k]) {
         // Checking already discharged authority at the use site. Specialization selects its
         // coherent head; the callee's module need not own that shape.
         // The trait's arguments pick the instance; the method's own parameters take the types after them.
@@ -2136,13 +2137,13 @@ impl Backend['k] {
     // The C of the program, with C's `main` calling `entry` if there is one, through the hooks of the
     // build's runtime (`runtime`, `resolve.RUNTIME_HOOKS`); with none, `main` returns its status and a
     // trap is the trap instruction alone (`cgen.py`'s `Backend.emit_program`).
-    fn emit_program(self, @cx: Domain!['k], entry: Option[Str['k]], runtime: ArenaMap[Str['k], Str['k], 'k], times: bool, files: ArenaMap[ModuleId['k], Str['k], 'k]) -> CText!['k] {
+    fn emit_program(self, @cx: Domain!['k], entry: Option[Str['k]], runtime: ArenaMap[Str['k], Str['k], Seed, 'k], times: bool, files: ArenaMap[ModuleId['k], Str['k], Seed, 'k]) -> CText!['k] {
         var started = Instant::now();
         self.files.set(@cx, files);
-        let hooks: ArenaMap[Str['k], Str['k], 'k] = if entry.is_some() { runtime } else { ArenaMap::new(@cx) };
+        let hooks: ArenaMap[Str['k], Str['k], Seed, 'k] = if entry.is_some() { runtime } else { ArenaMap::new(@cx) };
         let hook_names = hooks.keys(@cx);
         // the hooks' C functions but `exit`, which `main` declares as the runtime's C does
-        let reserved: ArenaSet[Str['k], 'k] = ArenaSet::new(@cx);
+        let reserved: ArenaSet[Str['k], Seed, 'k] = ArenaSet::new(@cx);
         var h = 0usize;
         while h < hook_names.len(&cx) {
             let name = hooks.at(&cx, hook_names.at(&cx, h));
@@ -2289,7 +2290,7 @@ impl Backend['k] {
             files.push(@cx, (Str::from_static(&cx, "kursal-data.c"), text_lines(&cx, included(), datas).save(@cx)));
             // the file of each group of functions, in the order their first function comes
             let order: ArenaVec[Str['k], 'k] = ArenaVec::new(@cx);
-            let groups: ArenaMap[Str['k], ArenaVec[usize, 'k], 'k] = ArenaMap::new(@cx);
+            let groups: ArenaMap[Str['k], ArenaVec[usize, 'k], Seed, 'k] = ArenaMap::new(@cx);
             var b = 0usize;
             while b < self.emitted.len(&cx) {
                 let (_symbol, _fixed, _body, file) = self.emitted.at(&cx, b);
@@ -2359,7 +2360,7 @@ impl Backend['k] {
     // and makes its result the exit status. It calls the runtime's `start` first, if it has one, and ends
     // through its `exit` rather than by returning; without one, as for a freestanding target whose
     // start-up code of its own enters `main`, it returns its status.
-    fn entry_wrapper(self, @cx: Domain!['k], fun: Fun['k], symbol: Str['k], hooks: ArenaMap[Str['k], Str['k], 'k]) -> Str['k] {
+    fn entry_wrapper(self, @cx: Domain!['k], fun: Fun['k], symbol: Str['k], hooks: ArenaMap[Str['k], Str['k], Seed, 'k]) -> Str['k] {
         let (head, call) = if !fun.ptypes.is_empty(&cx) {
             (Str::from_static(&cx, "int main(int argc, char **argv)"),
                 Buffer!::new().write(&cx, symbol).put("((").write(&cx, self.c(@cx, fun.ptypes.at(&cx, 0usize))).put(")argc, (")
@@ -2461,7 +2462,7 @@ impl Backend['k] {
 
     // ----------------------------------------------------------------- functions --
 
-    fn emit_function(self, @cx: Domain!['k], key: FunKey['k], fun: Fun['k], sub: ArenaMap[Str['k], Type['k], 'k], symbol: Str['k]) {
+    fn emit_function(self, @cx: Domain!['k], key: FunKey['k], fun: Fun['k], sub: ArenaMap[Str['k], Type['k], Seed, 'k], symbol: Str['k]) {
         self.fun.set(@cx, Option::Some.(fun));
         self.sub.set(@cx, sub);
         self.symbol.set(@cx, symbol);
@@ -2473,9 +2474,9 @@ impl Backend['k] {
         };
         self.substituted.copy(&cx).clear(@cx);
         self.erasure.copy(&cx).clear(@cx);
-        let components: ArenaMap[(Str['k], usize), ArenaVec[Str['k], 'k], 'k] = ArenaMap::new(@cx);
-        let shapes: ArenaMap[(Str['k], usize), Type['k], 'k] = ArenaMap::new(@cx);
-        let adapters: ArenaMap[Str['k], Adapter['k], 'k] = ArenaMap::new(@cx);
+        let components: ArenaMap[(Str['k], usize), ArenaVec[Str['k], 'k], Seed, 'k] = ArenaMap::new(@cx);
+        let shapes: ArenaMap[(Str['k], usize), Type['k], Seed, 'k] = ArenaMap::new(@cx);
+        let adapters: ArenaMap[Str['k], Adapter['k], Seed, 'k] = ArenaMap::new(@cx);
         var cb = 0usize;
         while cb < fun.blocks.len(&cx) {
             let block = fun.blocks.at(&cx, cb);
@@ -2506,7 +2507,7 @@ impl Backend['k] {
         }
         let typed = self.recorded.at(&cx, key);
         // A `pack` or `open` of a value whose C type is its result's reads the value's C variable.
-        let renames: ArenaSet[(Str['k], usize), 'k] = ArenaSet::new(@cx);
+        let renames: ArenaSet[(Str['k], usize), Seed, 'k] = ArenaSet::new(@cx);
         var rb = 0usize;
         while rb < fun.blocks.len(&cx) {
             let block = fun.blocks.at(&cx, rb);
@@ -2527,7 +2528,7 @@ impl Backend['k] {
         }
         var plan = Plan::new(@cx, fun, components, adapters, shapes, renames);
         self.plan.set(@cx, Option::Some.(plan));
-        let first_roots: ArenaMap[Str['k], Type['k], 'k] = ArenaMap::new(@cx);
+        let first_roots: ArenaMap[Str['k], Type['k], Seed, 'k] = ArenaMap::new(@cx);
         var fr = 0usize;
         while fr < fun.blocks.at(&cx, 0usize).params.len(&cx) {
             let binding = fun.blocks.at(&cx, 0usize).params.at(&cx, fr);
@@ -2582,7 +2583,7 @@ impl Backend['k] {
         // The parameters taken by pointer: read through it, or copied into the parameter's variable
         // where the function writes that (a call of itself in tail position, or a lend in place).
         let written = self.written_params(@cx, fun);
-        let deref: ArenaSet[Str['k], 'k] = ArenaSet::new(@cx);
+        let deref: ArenaSet[Str['k], Seed, 'k] = ArenaSet::new(@cx);
         self.deref.set(@cx, deref);
         let prologue: ArenaVec[Str['k], 'k] = ArenaVec::new(@cx);
         let refs = self.by_ref.at(&cx, symbol);
@@ -2658,7 +2659,7 @@ impl Backend['k] {
         }
         // Homing may add or change locals. Otherwise the map built for `homes` is still current.
         if has_homes {
-            let roots: ArenaMap[Str['k], Type['k], 'k] = ArenaMap::new(@cx);
+            let roots: ArenaMap[Str['k], Type['k], Seed, 'k] = ArenaMap::new(@cx);
             var r = 0usize;
             while r < entry.params.len(&cx) {
                 let binding = entry.params.at(&cx, r);
@@ -2756,22 +2757,22 @@ impl Backend['k] {
 
     // The local places that share the storage of a place path; `Plan.homes` in plan.py states the
     // rules. `Plan` decides the rest on the function with their paths rewritten (`homed`).
-    fn homes(self, @cx: Domain!['k], key: FunKey['k], fun: Fun['k], typed: ArenaMap[(Str['k], Str['k]), Type['k], 'k], plan: Plan['k]) -> ArenaMap[Str['k], Str['k], 'k] {
-        let kinds: ArenaMap[Str['k], Kind, 'k] = ArenaMap::new(@cx);
+    fn homes(self, @cx: Domain!['k], key: FunKey['k], fun: Fun['k], typed: ArenaMap[(Str['k], Str['k]), Type['k], Seed, 'k], plan: Plan['k]) -> ArenaMap[Str['k], Str['k], Seed, 'k] {
+        let kinds: ArenaMap[Str['k], Kind, Seed, 'k] = ArenaMap::new(@cx);
         let quantified = self.instance_params.get_or(&cx, key, fun.params);
         var q = 0usize;
         while q < quantified.len(&cx) {
             kinds.insert(@cx, quantified.at(&cx, q).name, quantified.at(&cx, q).kind);
             q = q + 1usize;
         }
-        let local_names: ArenaSet[Str['k], 'k] = ArenaSet::new(@cx);
+        let local_names: ArenaSet[Str['k], Seed, 'k] = ArenaSet::new(@cx);
         var n = 0usize;
         while n < fun.locals.len(&cx) {
             local_names.insert(@cx, fun.locals.at(&cx, n).name);
             n = n + 1usize;
         }
         // local -> the one path every whole store into it stores a value lying at, or none
-        let seen: ArenaMap[Str['k], Option[Str['k]], 'k] = ArenaMap::new(@cx);
+        let seen: ArenaMap[Str['k], Option[Str['k]], Seed, 'k] = ArenaMap::new(@cx);
         var b = 0usize;
         while b < fun.blocks.len(&cx) {
             let block = fun.blocks.at(&cx, b);
@@ -2806,7 +2807,7 @@ impl Backend['k] {
             }
             b = b + 1usize;
         }
-        let first: ArenaMap[Str['k], Str['k], 'k] = ArenaMap::new(@cx);
+        let first: ArenaMap[Str['k], Str['k], Seed, 'k] = ArenaMap::new(@cx);
         var s = 0usize;
         while s < seen.positions(&cx) {
             match seen.key_at(&cx, s) {
@@ -2821,7 +2822,7 @@ impl Backend['k] {
             };
             s = s + 1usize;
         }
-        let found: ArenaMap[Str['k], Str['k], 'k] = ArenaMap::new(@cx);
+        let found: ArenaMap[Str['k], Str['k], Seed, 'k] = ArenaMap::new(@cx);
         var f = 0usize;
         while f < first.positions(&cx) {
             match first.key_at(&cx, f) {
@@ -2861,7 +2862,7 @@ impl Backend['k] {
         while k < fun.blocks.len(&cx) {
             let block = fun.blocks.at(&cx, k);
             let count = block.instrs.len(&cx);
-            let reads: ArenaMap[Str['k], ArenaVec[usize, 'k], 'k] = ArenaMap::new(@cx);
+            let reads: ArenaMap[Str['k], ArenaVec[usize, 'k], Seed, 'k] = ArenaMap::new(@cx);
             var i = 0usize;
             while i < count {
                 let args = block.instrs.at(&cx, i).args;
@@ -2956,14 +2957,14 @@ impl Backend['k] {
             };
             k = k + 1usize;
         }
-        let out: ArenaMap[Str['k], Str['k], 'k] = ArenaMap::new(@cx);
+        let out: ArenaMap[Str['k], Str['k], Seed, 'k] = ArenaMap::new(@cx);
         if found.is_empty(&cx) {
             return out;
         }
         // local -> each block naming a path under it -> the index of the last instruction that does, the
         // block's length when its terminator does; and block -> the blocks with an edge to it
-        let last: ArenaMap[Str['k], ArenaMap[Str['k], usize, 'k], 'k] = ArenaMap::new(@cx);
-        let preds: ArenaMap[Str['k], ArenaVec[Str['k], 'k], 'k] = ArenaMap::new(@cx);
+        let last: ArenaMap[Str['k], ArenaMap[Str['k], usize, Seed, 'k], Seed, 'k] = ArenaMap::new(@cx);
+        let preds: ArenaMap[Str['k], ArenaVec[Str['k], 'k], Seed, 'k] = ArenaMap::new(@cx);
         var u = 0usize;
         while u < fun.blocks.len(&cx) {
             let block = fun.blocks.at(&cx, u);
@@ -3008,7 +3009,7 @@ impl Backend['k] {
                         None => ArenaMap::new(@cx),
                     };
                     // The blocks from whose successors a block naming a path under `local` is reachable.
-                    let later: ArenaSet[Str['k], 'k] = ArenaSet::new(@cx);
+                    let later: ArenaSet[Str['k], Seed, 'k] = ArenaSet::new(@cx);
                     let todo: ArenaVec[Str['k], 'k] = ArenaVec::new(@cx);
                     var nb = 0usize;
                     while nb < named.positions(&cx) {
@@ -3036,7 +3037,7 @@ impl Backend['k] {
                     while w < fun.blocks.len(&cx) {
                         let block = fun.blocks.at(&cx, w);
                         // Every local place is empty where the function starts.
-                        let empty: ArenaSet[Str['k], 'k] = ArenaSet::new(@cx);
+                        let empty: ArenaSet[Str['k], Seed, 'k] = ArenaSet::new(@cx);
                         var z = 0usize;
                         while z < block.empty.len(&cx) {
                             empty.insert(@cx, block.empty.at(&cx, z));
@@ -3885,7 +3886,7 @@ impl Backend['k] {
         }
         let plan = self.the_plan(&cx);
         let order = plan.reverse_postorder(@cx);
-        let rank: ArenaMap[Str['k], usize, 'k] = ArenaMap::new(@cx);
+        let rank: ArenaMap[Str['k], usize, Seed, 'k] = ArenaMap::new(@cx);
         var i = 0usize;
         while i < order.len(&cx) {
             rank.insert(@cx, plan.emitted.at(&cx, order.at(&cx, i)).label, i);
@@ -4223,7 +4224,7 @@ impl Backend['k] {
             self.emit_call(@cx, @lines, instr, callee, self.program.externs.at(&cx, callee).ret, ArenaMap::new(@cx), instr.args.skip(@cx, 1usize), ArenaVec::new(@cx), ArenaVec::new(@cx));
         } else {
             let fun = self.program.funs.at(&cx, callee);
-            let sub: ArenaMap[Str['k], Type['k], 'k] = ArenaMap::new(@cx);
+            let sub: ArenaMap[Str['k], Type['k], Seed, 'k] = ArenaMap::new(@cx);
             var i = 0usize;
             while i < fun.params.len(&cx) && i < instr.tys.len(&cx) {
                 sub.insert(@cx, fun.params.at(&cx, i).name, self.substitute_type(@cx, instr.tys.at(&cx, i)));
@@ -4259,7 +4260,7 @@ impl Backend['k] {
         };
         let block = fun.blocks.at(&cx, 0usize);
         let inner = block.instrs.at(&cx, fun.locals.len(&cx));
-        let actual: ArenaMap[Str['k], Str['k], 'k] = ArenaMap::new(@cx);
+        let actual: ArenaMap[Str['k], Str['k], Seed, 'k] = ArenaMap::new(@cx);
         var p = 0usize;
         while p < block.params.len(&cx) && p + 1usize < instr.args.len(&cx) {
             actual.insert(@cx, block.params.at(&cx, p).name, instr.args.at(&cx, p + 1usize));
@@ -4272,7 +4273,7 @@ impl Backend['k] {
             actual.insert(@cx, fun.locals.at(&cx, s).name, lent);
             s = s + 1usize;
         }
-        let sub: ArenaMap[Str['k], Type['k], 'k] = ArenaMap::new(@cx);
+        let sub: ArenaMap[Str['k], Type['k], Seed, 'k] = ArenaMap::new(@cx);
         var t = 0usize;
         while t < fun.params.len(&cx) && t < instr.tys.len(&cx) {
             sub.insert(@cx, fun.params.at(&cx, t).name, instr.tys.at(&cx, t));
@@ -4395,7 +4396,7 @@ impl Backend['k] {
         Buffer!::new().put("&").write(&cx, copy).save(@cx)
     }
 
-    fn emit_call(self, @cx: Domain!['k], @lines: Buffer!, instr: Instr['k], callee: Str['k], ret: Type['k], sub: ArenaMap[Str['k], Type['k], 'k], args: ArenaVec[Str['k], 'k],
+    fn emit_call(self, @cx: Domain!['k], @lines: Buffer!, instr: Instr['k], callee: Str['k], ret: Type['k], sub: ArenaMap[Str['k], Type['k], Seed, 'k], args: ArenaVec[Str['k], 'k],
         refs: ArenaVec[bool, 'k], outs: ArenaVec[usize, 'k]) {
         let name = instr.lhs.at(&cx, 0usize);
         let label = self.label.copy(&cx);
@@ -4971,7 +4972,7 @@ impl Backend['k] {
                 return false;
             }
             let fun = self.program.funs.at(&cx, name);
-            let sub: ArenaMap[Str['k], Type['k], 'k] = ArenaMap::new(@cx);
+            let sub: ArenaMap[Str['k], Type['k], Seed, 'k] = ArenaMap::new(@cx);
             var i = 0usize;
             while i < fun.params.len(&cx) && i < call.tys.len(&cx) {
                 sub.insert(@cx, fun.params.at(&cx, i).name, self.substitute_type(@cx, call.tys.at(&cx, i)));
@@ -5118,7 +5119,7 @@ impl Walk['k] {
             Some(o) => mapped_component(@cx, o, bound, self.backend.counter),
             None => row.item,
         };
-        let sub: ArenaMap[Str['k], Type['k], 'k] = ArenaMap::new(@cx);
+        let sub: ArenaMap[Str['k], Type['k], Seed, 'k] = ArenaMap::new(@cx);
         sub.insert(@cx, self.mapper.params.at(&cx, 0usize).name, bound);
         var j = 1usize;
         while j < self.mapper.params.len(&cx) && j - 1usize < self.own.len(&cx) {
@@ -5157,8 +5158,8 @@ impl Walk['k] {
 }
 
 forall 'k.
-fn emit_c(@cx: Domain!['k], program: Program['k], typed: ArenaMap[FunKey['k], ArenaMap[(Str['k], Str['k]), Type['k], 'k], 'k], entry: Option[Str['k]], counter: Fresh['k], times: bool,
-    split: bool, runtime: ArenaMap[Str['k], Str['k], 'k], files: ArenaMap[ModuleId['k], Str['k], 'k]) -> CText!['k] {
+fn emit_c(@cx: Domain!['k], program: Program['k], typed: ArenaMap[FunKey['k], ArenaMap[(Str['k], Str['k]), Type['k], Seed, 'k], Seed, 'k], entry: Option[Str['k]], counter: Fresh['k], times: bool,
+    split: bool, runtime: ArenaMap[Str['k], Str['k], Seed, 'k], files: ArenaMap[ModuleId['k], Str['k], Seed, 'k]) -> CText!['k] {
     // Specialization terminates in the program as written, whose functions its errors name.
     check_mono_termination(@cx, program, files);
     let program = inline_calls(@cx, program, typed, counter);
@@ -5174,10 +5175,10 @@ fn emit_c(@cx: Domain!['k], program: Program['k], typed: ArenaMap[FunKey['k], Ar
 // include the header too. The header is made by a backend of its own, so its C names depend on those
 // types alone and on nothing else in the program.
 forall 'k.
-fn type_header(@cx: Domain!['k], program: Program['k], typed: ArenaMap[FunKey['k], ArenaMap[(Str['k], Str['k]), Type['k], 'k], 'k], names: ArenaVec[Str['k], 'k],
+fn type_header(@cx: Domain!['k], program: Program['k], typed: ArenaMap[FunKey['k], ArenaMap[(Str['k], Str['k]), Type['k], Seed, 'k], Seed, 'k], names: ArenaVec[Str['k], 'k],
     consts: ArenaVec[Str['k], 'k], counter: Fresh['k]) -> Buffer! {
     // each `#define`'s name -> the constant's path
-    let defines: ArenaMap[Str['k], Str['k], 'k] = ArenaMap::new(@cx);
+    let defines: ArenaMap[Str['k], Str['k], Seed, 'k] = ArenaMap::new(@cx);
     let keywords = c_keywords(@cx);
     var c = 0usize;
     while c < consts.len(&cx) {
@@ -5307,7 +5308,7 @@ fn home_of(&cx: Domain!['k], away: ArenaVec[(usize, Str['k]), 'k], k: usize) -> 
 
 // Records that instruction `at` (or the terminator, at the block's length) reads `name`.
 forall 'k.
-fn read_at(@cx: Domain!['k], reads: ArenaMap[Str['k], ArenaVec[usize, 'k], 'k], name: Str['k], at: usize) {
+fn read_at(@cx: Domain!['k], reads: ArenaMap[Str['k], ArenaVec[usize, 'k], Seed, 'k], name: Str['k], at: usize) {
     match reads.get(&cx, name) {
         Some(found) => found.push(@cx, at),
         None => {
@@ -5319,7 +5320,7 @@ fn read_at(@cx: Domain!['k], reads: ArenaMap[Str['k], ArenaVec[usize, 'k], 'k], 
 }
 
 forall 'k.
-fn reads_once(&cx: Domain!['k], reads: ArenaMap[Str['k], ArenaVec[usize, 'k], 'k], name: Str['k]) -> bool {
+fn reads_once(&cx: Domain!['k], reads: ArenaMap[Str['k], ArenaVec[usize, 'k], Seed, 'k], name: Str['k]) -> bool {
     match reads.get(&cx, name) {
         Some(found) => found.len(&cx) == 1usize,
         None => false,
@@ -5329,14 +5330,14 @@ fn reads_once(&cx: Domain!['k], reads: ArenaMap[Str['k], ArenaVec[usize, 'k], 'k
 // Notes in `last` (`homes`) that `arg`, at `index` of the block `label`, names a path under its local
 // when it is a place.
 forall 'k.
-fn named_at(@cx: Domain!['k], last: ArenaMap[Str['k], ArenaMap[Str['k], usize, 'k], 'k], arg: Str['k], label: Str['k], index: usize) {
+fn named_at(@cx: Domain!['k], last: ArenaMap[Str['k], ArenaMap[Str['k], usize, Seed, 'k], Seed, 'k], arg: Str['k], label: Str['k], index: usize) {
     if is_place(&cx, arg) {
         match last.get(&cx, root_of(&cx, arg)) {
             Some(blocks) => {
                 blocks.insert(@cx, label, index);
             },
             None => {
-                let blocks: ArenaMap[Str['k], usize, 'k] = ArenaMap::new(@cx);
+                let blocks: ArenaMap[Str['k], usize, Seed, 'k] = ArenaMap::new(@cx);
                 blocks.insert(@cx, label, index);
                 last.insert(@cx, root_of(&cx, arg), blocks);
             },
@@ -5346,8 +5347,8 @@ fn named_at(@cx: Domain!['k], last: ArenaMap[Str['k], ArenaMap[Str['k], usize, '
 
 // `local` is empty or named no more from instruction `at` of `block` on, or `path` is empty.
 forall 'k.
-fn apart(&cx: Domain!['k], empty: ArenaSet[Str['k], 'k], local: Str['k], path: Str['k], block: Block['k], at: usize,
-    named: ArenaMap[Str['k], usize, 'k], later: ArenaSet[Str['k], 'k]) -> bool {
+fn apart(&cx: Domain!['k], empty: ArenaSet[Str['k], Seed, 'k], local: Str['k], path: Str['k], block: Block['k], at: usize,
+    named: ArenaMap[Str['k], usize, Seed, 'k], later: ArenaSet[Str['k], Seed, 'k]) -> bool {
     var m = 0usize;
     while m < empty.positions(&cx) {
         match empty.key_at(&cx, m) {
@@ -5367,7 +5368,7 @@ fn apart(&cx: Domain!['k], empty: ArenaSet[Str['k], 'k], local: Str['k], path: S
 
 // A path, rewritten under the path its local place shares (`homes`).
 forall 'k.
-fn rehome(@cx: Domain!['k], homes: ArenaMap[Str['k], Str['k], 'k], arg: Str['k]) -> Str['k] {
+fn rehome(@cx: Domain!['k], homes: ArenaMap[Str['k], Str['k], Seed, 'k], arg: Str['k]) -> Str['k] {
     if !is_place(&cx, arg) {
         return arg;
     }
@@ -5380,7 +5381,7 @@ fn rehome(@cx: Domain!['k], homes: ArenaMap[Str['k], Str['k], 'k], arg: Str['k])
 
 // `fun` with each path under a local place of `homes` rewritten under the path it shares.
 forall 'k.
-fn homed(@cx: Domain!['k], fun: Fun['k], homes: ArenaMap[Str['k], Str['k], 'k]) -> Fun['k] {
+fn homed(@cx: Domain!['k], fun: Fun['k], homes: ArenaMap[Str['k], Str['k], Seed, 'k]) -> Fun['k] {
     let blocks: ArenaVec[Block['k], 'k] = ArenaVec::new(@cx);
     var b = 0usize;
     while b < fun.blocks.len(&cx) {

@@ -11,7 +11,7 @@ use std::str::Str;
 use std::arena::{Domain!, ref_in};
 use package::kurs::sexpr::Form;
 use std::cmp::Eq;
-use std::hash::{Hash, HashState};
+use std::hash::{Hash, Hasher, Seed};
 use package::syntax::ast::Pos;
 use std::option::Option;
 
@@ -440,8 +440,8 @@ fn same(&cx: Domain!['k], a: Type['k], b: Type['k]) -> bool {
 // paths: deeper levels are left to equality, which compares shared parts by address.
 const HASH_DEPTH: u32 = 4u32;
 
-forall 'k.
-fn hash_types(&cx: Domain!['k], state: HashState, ts: ArenaVec[Type['k], 'k], depth: u32) -> HashState {
+forall 'k, H where Hasher[H].
+fn hash_types(&cx: Domain!['k], state: H, ts: ArenaVec[Type['k], 'k], depth: u32) -> H {
     var state = state.write_u64(ts.len(&cx) as u64);
     var i = 0usize;
     while i < ts.len(&cx) {
@@ -451,8 +451,8 @@ fn hash_types(&cx: Domain!['k], state: HashState, ts: ArenaVec[Type['k], 'k], de
     state
 }
 
-forall 'k.
-fn hash_members(&cx: Domain!['k], state: HashState, ms: ArenaVec[Member['k], 'k], depth: u32) -> HashState {
+forall 'k, H where Hasher[H].
+fn hash_members(&cx: Domain!['k], state: H, ms: ArenaVec[Member['k], 'k], depth: u32) -> H {
     var state = state.write_u64(ms.len(&cx) as u64);
     var i = 0usize;
     while i < ms.len(&cx) {
@@ -462,14 +462,14 @@ fn hash_members(&cx: Domain!['k], state: HashState, ms: ArenaVec[Member['k], 'k]
     state
 }
 
-forall 'k.
-fn hash(&cx: Domain!['k], t: Type['k], state: HashState) -> HashState {
+forall 'k, H where Hasher[H].
+fn hash(&cx: Domain!['k], t: Type['k], state: H) -> H {
     hash_at(&cx, t, state, HASH_DEPTH)
 }
 
 // `t`'s hash to `depth` more levels: below them, only that a part is there.
-forall 'k.
-fn hash_at(&cx: Domain!['k], t: Type['k], state: HashState, depth: u32) -> HashState {
+forall 'k, H where Hasher[H].
+fn hash_at(&cx: Domain!['k], t: Type['k], state: H, depth: u32) -> H {
     if depth == 0u32 {
         return state.write_u64(0u64);
     }
@@ -485,7 +485,7 @@ fn hash_at(&cx: Domain!['k], t: Type['k], state: HashState, depth: u32) -> HashS
         Ptr(x) => hash_at(&cx, x.copy(&cx), state.write_u64(8u64), d),
         Skolem(x) => x.hash(&cx, state.write_u64(9u64)),
         Brand(x) => hash_at(&cx, x.copy(&cx), state.write_u64(10u64), d),
-        Exists(xs, x) => hash_at(&cx, x.copy(&cx), Hash[ArenaVec[Str['k], 'k], Domain!['k]]::hash(&cx, &xs, state.write_u64(11u64)), d),
+        Exists(xs, x) => hash_at(&cx, x.copy(&cx), Hash[ArenaVec[Str['k], 'k], Domain!['k], H]::hash(&cx, &xs, state.write_u64(11u64)), d),
         Foreach(x) => hash_at(&cx, x.body.copy(&cx), hash_at(&cx, x.source.copy(&cx), x.binder.hash(&cx, state.write_u64(12u64)), d), d),
         Fn(x) => hash_at(&cx, x.ret.copy(&cx), hash_types(&cx, state.write_u64(13u64), x.params, d), d),
         Meta(x) => state.write_u64(15u64).write_u64(x.id() as u64),
@@ -495,9 +495,9 @@ fn hash_at(&cx: Domain!['k], t: Type['k], state: HashState, depth: u32) -> HashS
     }
 }
 
-forall 'k.
-instance Hash[Type['k], Domain!['k]] {
-    fn hash(&cx: Domain!['k], &key: Type['k], state: HashState) -> HashState {
+forall 'k, H where Hasher[H].
+instance Hash[Type['k], Domain!['k], H] {
+    fn hash(&cx: Domain!['k], &key: Type['k], state: H) -> H {
         hash(&cx, key, state)
     }
 }
@@ -510,9 +510,9 @@ instance Eq[Type['k], Type['k], Domain!['k]] {
     }
 }
 
-forall 'k.
-instance Hash[Param['k], Domain!['k]] {
-    fn hash(&cx: Domain!['k], &key: Param['k], state: HashState) -> HashState {
+forall 'k, H where Hasher[H].
+instance Hash[Param['k], Domain!['k], H] {
+    fn hash(&cx: Domain!['k], &key: Param['k], state: H) -> H {
         key.name.hash(&cx, state).write_u64(kind_index(key.kind) as u64)
     }
 }
@@ -525,9 +525,9 @@ instance Eq[Param['k], Param['k], Domain!['k]] {
     }
 }
 
-forall 'k.
-instance Hash[Premise['k], Domain!['k]] {
-    fn hash(&cx: Domain!['k], &key: Premise['k], state: HashState) -> HashState {
+forall 'k, H where Hasher[H].
+instance Hash[Premise['k], Domain!['k], H] {
+    fn hash(&cx: Domain!['k], &key: Premise['k], state: H) -> H {
         hash_types(&cx, key.trait_name.hash(&cx, state), key.args, HASH_DEPTH)
     }
 }
@@ -566,10 +566,10 @@ impl ModuleId['k] {
     }
 }
 
-forall 'k.
-instance Hash[ModuleId['k], Domain!['k]] {
-    fn hash(&cx: Domain!['k], &key: ModuleId['k], state: HashState) -> HashState {
-        Hash[ArenaVec[Str['k], 'k], Domain!['k]]::hash(&cx, &key.path, state.write_u64(key.package as u64))
+forall 'k, H where Hasher[H].
+instance Hash[ModuleId['k], Domain!['k], H] {
+    fn hash(&cx: Domain!['k], &key: ModuleId['k], state: H) -> H {
+        Hash[ArenaVec[Str['k], 'k], Domain!['k], H]::hash(&cx, &key.path, state.write_u64(key.package as u64))
     }
 }
 
@@ -646,7 +646,7 @@ fn root_of(&cx: Domain!['k], path: Str['k]) -> Str['k] {
 // Some path of `paths` is a proper ancestor of `path`, answered by looking up each of its ancestors
 // rather than by scanning the set.
 forall 'k.
-fn strict_ancestor_in(&cx: Domain!['k], paths: ArenaSet[Str['k], 'k], path: Str['k]) -> bool {
+fn strict_ancestor_in(&cx: Domain!['k], paths: ArenaSet[Str['k], Seed, 'k], path: Str['k]) -> bool {
     if paths.is_empty(&cx) {
         return false;
     }
@@ -665,7 +665,7 @@ fn strict_ancestor_in(&cx: Domain!['k], paths: ArenaSet[Str['k], 'k], path: Str[
 
 // Some path of `paths` is `path` or an ancestor of it: `paths.any(|z| prefix(z, path))`.
 forall 'k.
-fn ancestor_in(&cx: Domain!['k], paths: ArenaSet[Str['k], 'k], path: Str['k]) -> bool {
+fn ancestor_in(&cx: Domain!['k], paths: ArenaSet[Str['k], Seed, 'k], path: Str['k]) -> bool {
     paths.contains(&cx, path) || strict_ancestor_in(&cx, paths, path)
 }
 
@@ -861,7 +861,7 @@ fn param_type(@cx: Domain!['k], p: Param['k]) -> Type['k] {
 /// each of the trait method's parameters as the one in the same position. False, adding nothing, when
 /// the two differ in number or kind.
 forall 'k.
-fn rename_method_params(@cx: Domain!['k], method: Method['k], own: ArenaVec[Param['k], 'k], sub: ArenaMap[Str['k], Type['k], 'k]) -> bool {
+fn rename_method_params(@cx: Domain!['k], method: Method['k], own: ArenaVec[Param['k], 'k], sub: ArenaMap[Str['k], Type['k], Seed, 'k]) -> bool {
     if own.len(&cx) != method.params.len(&cx) {
         return false;
     }
@@ -926,14 +926,14 @@ exposed struct ConstDecl {
 
 forall 'k.
 exposed struct Program {
-    types: ArenaMap[Str['k], TypeDecl['k], 'k],
-    funs: ArenaMap[Str['k], Fun['k], 'k],
-    externs: ArenaMap[Str['k], Extern['k], 'k],
-    datas: ArenaMap[Str['k], Data['k], 'k],
-    consts: ArenaMap[Str['k], ConstDecl['k], 'k],
-    traits: ArenaMap[Str['k], Trait['k], 'k],
+    types: ArenaMap[Str['k], TypeDecl['k], Seed, 'k],
+    funs: ArenaMap[Str['k], Fun['k], Seed, 'k],
+    externs: ArenaMap[Str['k], Extern['k], Seed, 'k],
+    datas: ArenaMap[Str['k], Data['k], Seed, 'k],
+    consts: ArenaMap[Str['k], ConstDecl['k], Seed, 'k],
+    traits: ArenaMap[Str['k], Trait['k], Seed, 'k],
     // trait -> its instances
-    instances: ArenaMap[Str['k], ArenaVec[Instance['k], 'k], 'k],
+    instances: ArenaMap[Str['k], ArenaVec[Instance['k], 'k], Seed, 'k],
 }
 
 forall 'k.

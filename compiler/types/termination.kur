@@ -28,13 +28,14 @@ use package::types::unify::{instantiate, metas, prune, unify, zonk};
 use std::collections::hashmap::OwnedMap!;
 use std::collections::vec::OwnedVec!;
 use std::option::Option;
+use std::hash::Seed;
 
 // Tarjan's algorithm: mutually reachable nodes receive the same ID. A node is a key: (function,)
 // or (trait, method). The walk's numbering, stack and active set are its own, freed when it ends;
 // only the components are kept.
 forall 'k.
-fn components(@cx: Domain!['k], graph: ArenaMap[ArenaVec[Str['k], 'k], ArenaSet[ArenaVec[Str['k], 'k], 'k], 'k]) -> ArenaMap[ArenaVec[Str['k], 'k], usize, 'k] {
-    let result: ArenaMap[ArenaVec[Str['k], 'k], usize, 'k] = ArenaMap::new(@cx);
+fn components(@cx: Domain!['k], graph: ArenaMap[ArenaVec[Str['k], 'k], ArenaSet[ArenaVec[Str['k], 'k], Seed, 'k], Seed, 'k]) -> ArenaMap[ArenaVec[Str['k], 'k], usize, Seed, 'k] {
+    let result: ArenaMap[ArenaVec[Str['k], 'k], usize, Seed, 'k] = ArenaMap::new(@cx);
     var walk = Tarjan!.{ indices: OwnedMap!::new(seed(@cx)), low: OwnedMap!::new(seed(@cx)), stack: OwnedVec!::new(), active: OwnedMap!::new(seed(@cx)) };
     var i = 0usize;
     while i < graph.positions(&cx) {
@@ -56,16 +57,16 @@ fn components(@cx: Domain!['k], graph: ArenaMap[ArenaVec[Str['k], 'k], ArenaSet[
 
 forall 'k.
 exposed struct Tarjan! {
-    indices: OwnedMap![ArenaVec[Str['k], 'k], usize],
-    low: OwnedMap![ArenaVec[Str['k], 'k], usize],
+    indices: OwnedMap![ArenaVec[Str['k], 'k], usize, Seed],
+    low: OwnedMap![ArenaVec[Str['k], 'k], usize, Seed],
     stack: OwnedVec![ArenaVec[Str['k], 'k]],
-    active: OwnedMap![ArenaVec[Str['k], 'k], bool],
+    active: OwnedMap![ArenaVec[Str['k], 'k], bool, Seed],
 }
 
 
 // The number `numbers` gives `node`, which it must have.
 forall 'k.
-fn number(&cx: Domain!['k], @numbers: OwnedMap![ArenaVec[Str['k], 'k], usize], node: ArenaVec[Str['k], 'k]) -> usize {
+fn number(&cx: Domain!['k], @numbers: OwnedMap![ArenaVec[Str['k], 'k], usize, Seed], node: ArenaVec[Str['k], 'k]) -> usize {
     match numbers.@get(&cx, &node) {
         Some(n) => n,
         None => fail(Buffer!::new().put("internal error: a node the walk has not numbered")),
@@ -81,7 +82,7 @@ impl Tarjan!['k] {
         }
     }
 
-    fn visit(@self, @cx: Domain!['k], graph: ArenaMap[ArenaVec[Str['k], 'k], ArenaSet[ArenaVec[Str['k], 'k], 'k], 'k], result: ArenaMap[ArenaVec[Str['k], 'k], usize, 'k], node: ArenaVec[Str['k], 'k]) {
+    fn visit(@self, @cx: Domain!['k], graph: ArenaMap[ArenaVec[Str['k], 'k], ArenaSet[ArenaVec[Str['k], 'k], Seed, 'k], Seed, 'k], result: ArenaMap[ArenaVec[Str['k], 'k], usize, Seed, 'k], node: ArenaVec[Str['k], 'k]) {
         let index = self.indices.@len();
         let fresh = self.indices.@insert(&cx, node, index);
         let first = self.low.@insert(&cx, node, index);
@@ -190,7 +191,7 @@ fn unchanged_bindings(@cx: Domain!['k], inst: Instance['k], tys: ArenaVec[Type['
 }
 
 forall 'k.
-fn add_node(@cx: Domain!['k], graph: ArenaMap[ArenaVec[Str['k], 'k], ArenaSet[ArenaVec[Str['k], 'k], 'k], 'k], node: ArenaVec[Str['k], 'k]) {
+fn add_node(@cx: Domain!['k], graph: ArenaMap[ArenaVec[Str['k], 'k], ArenaSet[ArenaVec[Str['k], 'k], Seed, 'k], Seed, 'k], node: ArenaVec[Str['k], 'k]) {
     if !graph.contains(&cx, node) {
         graph.insert(@cx, node, ArenaSet::new(@cx));
     }
@@ -205,7 +206,7 @@ fn add_node(@cx: Domain!['k], graph: ArenaMap[ArenaVec[Str['k], 'k], ArenaSet[Ar
 // (`types::ops::Surface`).
 forall 'k.
 fn check_instance_termination(@cx: Domain!['k], headers: ArenaVec[(Premise['k], ArenaVec[Premise['k], 'k], Pos), 'k], files: ArenaVec[Str['k], 'k], in_surface: bool) {
-    let graph: ArenaMap[ArenaVec[Str['k], 'k], ArenaSet[ArenaVec[Str['k], 'k], 'k], 'k] = ArenaMap::new(@cx);
+    let graph: ArenaMap[ArenaVec[Str['k], 'k], ArenaSet[ArenaVec[Str['k], 'k], Seed, 'k], Seed, 'k] = ArenaMap::new(@cx);
     var i = 0usize;
     while i < headers.len(&cx) {
         let (head, premises, _pos) = headers.at(&cx, i);
@@ -250,7 +251,7 @@ exposed struct Site {
     caller: ArenaVec[Str['k], 'k],
     callee: ArenaVec[Str['k], 'k],
     params: ArenaVec[Param['k], 'k],
-    scope: ArenaSet[Str['k], 'k],
+    scope: ArenaSet[Str['k], Seed, 'k],
     instr: Instr['k],
     selected: Option[Instance['k]],
     home: Option[ModuleId['k]],
@@ -269,7 +270,7 @@ exposed struct Site {
 // source, and is empty for one read as KURS: an error names the file of the body that requests the
 // specialization.
 forall 'k.
-fn check_mono_termination(@cx: Domain!['k], program: Program['k], files: ArenaMap[ModuleId['k], Str['k], 'k]) {
+fn check_mono_termination(@cx: Domain!['k], program: Program['k], files: ArenaMap[ModuleId['k], Str['k], Seed, 'k]) {
     let counter = Fresh::new(@cx);
     let keys: ArenaVec[ArenaVec[Str['k], 'k], 'k] = ArenaVec::new(@cx);
     let bodies: ArenaVec[Fun['k], 'k] = ArenaVec::new(@cx);
@@ -309,13 +310,13 @@ fn check_mono_termination(@cx: Domain!['k], program: Program['k], files: ArenaMa
         }
         g = g + 1usize;
     }
-    let graph: ArenaMap[ArenaVec[Str['k], 'k], ArenaSet[ArenaVec[Str['k], 'k], 'k], 'k] = ArenaMap::new(@cx);
+    let graph: ArenaMap[ArenaVec[Str['k], 'k], ArenaSet[ArenaVec[Str['k], 'k], Seed, 'k], Seed, 'k] = ArenaMap::new(@cx);
     var b = 0usize;
     while b < keys.len(&cx) {
         graph.insert(@cx, keys.at(&cx, b), ArenaSet::new(@cx));
         b = b + 1usize;
     }
-    let closed: ArenaSet[ArenaVec[Str['k], 'k], 'k] = ArenaSet::new(@cx);
+    let closed: ArenaSet[ArenaVec[Str['k], 'k], Seed, 'k] = ArenaSet::new(@cx);
     b = 0usize;
     while b < keys.len(&cx) {
         let params = scopes.at(&cx, b);
@@ -336,7 +337,7 @@ fn check_mono_termination(@cx: Domain!['k], program: Program['k], files: ArenaMa
         let key = keys.at(&cx, c);
         let fun = bodies.at(&cx, c);
         // Brands have no type constructors and cannot grow.
-        let scope: ArenaSet[Str['k], 'k] = ArenaSet::new(@cx);
+        let scope: ArenaSet[Str['k], Seed, 'k] = ArenaSet::new(@cx);
         let params = scopes.at(&cx, c);
         var p = 0usize;
         while p < params.len(&cx) {
@@ -444,7 +445,7 @@ fn source_function(&cx: Domain!['k], name: Str['k]) -> Str['k] {
 }
 
 forall 'k.
-fn check_site(@cx: Domain!['k], program: Program['k], files: ArenaMap[ModuleId['k], Str['k], 'k], site: Site['k], counter: Fresh['k]) {
+fn check_site(@cx: Domain!['k], program: Program['k], files: ArenaMap[ModuleId['k], Str['k], Seed, 'k], site: Site['k], counter: Fresh['k]) {
     let instr = site.instr;
     let file = match site.home {
         Some(home) => files.get_or(&cx, home, Str::from_static(&cx, "")),

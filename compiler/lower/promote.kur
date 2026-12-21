@@ -22,6 +22,7 @@ use package::resolve::resolver::Resolver;
 use package::syntax::ast::Pos;
 use package::types::ops::{Fresh, Types, free_brands, subst};
 use std::option::Option;
+use std::hash::Seed;
 
 // The promotion of one function's branded roots.
 forall 'k.
@@ -32,24 +33,24 @@ exposed struct Promotion {
     counter: Fresh['k],
     params: ArenaVec[Param['k], 'k],
     premises: ArenaVec[Premise['k], 'k],
-    value_types: ArenaMap[Str['k], Type['k], 'k],
-    roots: ArenaMap[Str['k], Type['k], 'k],
-    kinds: ArenaMap[Str['k], Kind, 'k],
+    value_types: ArenaMap[Str['k], Type['k], Seed, 'k],
+    roots: ArenaMap[Str['k], Type['k], Seed, 'k],
+    kinds: ArenaMap[Str['k], Kind, Seed, 'k],
     // SSA names in use
-    taken: ArenaSet[Str['k], 'k],
+    taken: ArenaSet[Str['k], Seed, 'k],
     serial: Ref[u64, 'k],
     helpers: ArenaVec[Fun['k], 'k],
     // an exposed product path -> its components' paths and types
-    shapes: ArenaMap[Str['k], ArenaVec[Binding['k], 'k], 'k],
-    path_types: ArenaMap[Str['k], Type['k], 'k],
+    shapes: ArenaMap[Str['k], ArenaVec[Binding['k], 'k], Seed, 'k],
+    path_types: ArenaMap[Str['k], Type['k], Seed, 'k],
     // enum paths among the contents, whose variants' payloads are exposed
-    sums: ArenaSet[Str['k], 'k],
+    sums: ArenaSet[Str['k], Seed, 'k],
     // block -> enum path known to hold a variant -> the variant
-    refined: ArenaMap[Str['k], ArenaMap[Str['k], Str['k], 'k], 'k],
+    refined: ArenaMap[Str['k], ArenaMap[Str['k], Str['k], Seed, 'k], Seed, 'k],
     // an arm's block -> (enum path switched on, its variant)
-    arms: ArenaMap[Str['k], (Str['k], Str['k]), 'k],
+    arms: ArenaMap[Str['k], (Str['k], Str['k]), Seed, 'k],
     // an arm's block -> (payload path, the parameter holding it)
-    payloads: ArenaMap[Str['k], (Str['k], Str['k]), 'k],
+    payloads: ArenaMap[Str['k], (Str['k], Str['k]), Seed, 'k],
 }
 
 // One block being rewritten: the SSA value holding each leaf path, the loads replaced by those
@@ -57,9 +58,9 @@ exposed struct Promotion {
 // whose payload stands for them.
 forall 'k.
 exposed struct Rewrite {
-    contents: ArenaMap[Str['k], Str['k], 'k],
-    known: ArenaMap[Str['k], Str['k], 'k],
-    aliases: ArenaMap[Str['k], Str['k], 'k],
+    contents: ArenaMap[Str['k], Str['k], Seed, 'k],
+    known: ArenaMap[Str['k], Str['k], Seed, 'k],
+    aliases: ArenaMap[Str['k], Str['k], Seed, 'k],
     instructions: ArenaVec[Instr['k], 'k],
     brands: ArenaVec[Str['k], 'k],
 }
@@ -228,7 +229,7 @@ impl Promotion['k] {
     // Checks every use of a branded root before anything changes; opened roots need their own
     // representation.
     fn validate(self, @cx: Domain!['k]) {
-        let entries: ArenaMap[Str['k], usize, 'k] = ArenaMap::new(@cx);
+        let entries: ArenaMap[Str['k], usize, Seed, 'k] = ArenaMap::new(@cx);
         var c = 0usize;
         while c < self.fun.blocks.len(&cx) {
             match self.fun.blocks.at(&cx, c).term {
@@ -475,7 +476,7 @@ impl Promotion['k] {
             }
             (names, target.ptypes)
         };
-        let sub: ArenaMap[Str['k], Type['k], 'k] = ArenaMap::new(@cx);
+        let sub: ArenaMap[Str['k], Type['k], Seed, 'k] = ArenaMap::new(@cx);
         var k = 0usize;
         while k < names.len(&cx) && k < ins.tys.len(&cx) {
             sub.insert(@cx, names.at(&cx, k), ins.tys.at(&cx, k));
@@ -655,7 +656,7 @@ impl Promotion['k] {
         }
     }
 
-    fn edge(self, @cx: Domain!['k], w: Rewrite['k], incoming: ArenaMap[Str['k], ArenaMap[Str['k], Str['k], 'k], 'k], e: Edge['k]) {
+    fn edge(self, @cx: Domain!['k], w: Rewrite['k], incoming: ArenaMap[Str['k], ArenaMap[Str['k], Str['k], Seed, 'k], Seed, 'k], e: Edge['k]) {
         let needed = incoming.at(&cx, e.target);
         var m = 0usize;
         while m < needed.positions(&cx) {
@@ -681,7 +682,7 @@ impl Promotion['k] {
         }
     }
 
-    fn rewrite(self, @cx: Domain!['k], b: usize, incoming: ArenaMap[Str['k], ArenaMap[Str['k], Str['k], 'k], 'k]) {
+    fn rewrite(self, @cx: Domain!['k], b: usize, incoming: ArenaMap[Str['k], ArenaMap[Str['k], Str['k], Seed, 'k], Seed, 'k]) {
         let block = self.fun.blocks.at(&cx, b);
         let w = Rewrite.{ contents: incoming.at(&cx, block.label).clone(@cx), known: self.refined.at(&cx, block.label).clone(@cx), aliases: ArenaMap::new(@cx),
             instructions: ArenaVec::new(@cx), brands: block.brands.clone(@cx) };
@@ -786,10 +787,10 @@ impl Promotion['k] {
 // instance's first) to SSA values, in place, and returns the lending helpers this needs.
 // `value_types` holds the types of `fun`'s SSA values.
 forall 'k.
-fn promote_locals(@cx: Domain!['k], fun: Fun['k], types: Types['k], params: ArenaVec[Param['k], 'k], premises: ArenaVec[Premise['k], 'k], value_types: ArenaMap[Str['k], Type['k], 'k],
+fn promote_locals(@cx: Domain!['k], fun: Fun['k], types: Types['k], params: ArenaVec[Param['k], 'k], premises: ArenaVec[Premise['k], 'k], value_types: ArenaMap[Str['k], Type['k], Seed, 'k],
                   r: Resolver['k], counter: Fresh['k]) -> ArenaVec[Fun['k], 'k] {
-    let allowed: ArenaSet[Str['k], 'k] = ArenaSet::new(@cx);
-    let kinds: ArenaMap[Str['k], Kind, 'k] = ArenaMap::new(@cx);
+    let allowed: ArenaSet[Str['k], Seed, 'k] = ArenaSet::new(@cx);
+    let kinds: ArenaMap[Str['k], Kind, Seed, 'k] = ArenaMap::new(@cx);
     var i = 0usize;
     while i < params.len(&cx) {
         if C::same_kind(params.at(&cx, i).kind, Kind::Brand) {
@@ -798,7 +799,7 @@ fn promote_locals(@cx: Domain!['k], fun: Fun['k], types: Types['k], params: Aren
         kinds.insert(@cx, params.at(&cx, i).name, params.at(&cx, i).kind);
         i = i + 1usize;
     }
-    let roots: ArenaMap[Str['k], Type['k], 'k] = ArenaMap::new(@cx);
+    let roots: ArenaMap[Str['k], Type['k], Seed, 'k] = ArenaMap::new(@cx);
     i = 0usize;
     while i < fun.locals.len(&cx) {
         let brands = free_brands(@cx, fun.locals.at(&cx, i).ty).keys(@cx);
@@ -816,7 +817,7 @@ fn promote_locals(@cx: Domain!['k], fun: Fun['k], types: Types['k], params: Aren
     if roots.is_empty(&cx) {
         return ArenaVec::new(@cx);
     }
-    let taken: ArenaSet[Str['k], 'k] = ArenaSet::new(@cx);
+    let taken: ArenaSet[Str['k], Seed, 'k] = ArenaSet::new(@cx);
     i = 0usize;
     while i < fun.blocks.len(&cx) {
         let block = fun.blocks.at(&cx, i);
@@ -842,7 +843,7 @@ fn promote_locals(@cx: Domain!['k], fun: Fun['k], types: Types['k], params: Aren
         refined: ArenaMap::new(@cx), arms: ArenaMap::new(@cx), payloads: ArenaMap::new(@cx) };
     p.validate(@cx);
     // the leaf paths: those not decomposed further
-    let leaves: ArenaMap[Str['k], Type['k], 'k] = ArenaMap::new(@cx);
+    let leaves: ArenaMap[Str['k], Type['k], Seed, 'k] = ArenaMap::new(@cx);
     let paths = p.path_types.keys(@cx);
     i = 0usize;
     while i < paths.len(&cx) {
@@ -852,7 +853,7 @@ fn promote_locals(@cx: Domain!['k], fun: Fun['k], types: Types['k], params: Aren
         i = i + 1usize;
     }
     // the SSA parameter that brings each leaf's contents into each block
-    let incoming: ArenaMap[Str['k], ArenaMap[Str['k], Str['k], 'k], 'k] = ArenaMap::new(@cx);
+    let incoming: ArenaMap[Str['k], ArenaMap[Str['k], Str['k], Seed, 'k], Seed, 'k] = ArenaMap::new(@cx);
     i = 0usize;
     while i < fun.blocks.len(&cx) {
         let block = fun.blocks.at(&cx, i);
@@ -872,9 +873,9 @@ fn promote_locals(@cx: Domain!['k], fun: Fun['k], types: Types['k], params: Aren
             r = r + 1usize;
         }
         let leaf_paths = held.keys(@cx);
-        let contents: ArenaMap[Str['k], Str['k], 'k] = ArenaMap::new(@cx);
+        let contents: ArenaMap[Str['k], Str['k], Seed, 'k] = ArenaMap::new(@cx);
         if i > 0usize {
-            let empty: ArenaSet[Str['k], 'k] = ArenaSet::new(@cx);
+            let empty: ArenaSet[Str['k], Seed, 'k] = ArenaSet::new(@cx);
             empty.insert_all(@cx, block.empty);
             var k = 0usize;
             while k < leaf_paths.len(&cx) {

@@ -34,6 +34,7 @@ use package::support::base::fail;
 use std::collections::hashmap::OwnedMap!;
 use std::collections::vec::OwnedVec!;
 use std::option::{Option, Result};
+use std::hash::Seed;
 
 // A place's root and its fields, from the first `.`, without the `&` a local's name starts with.
 forall 'k.
@@ -166,11 +167,11 @@ forall 'k.
 exposed struct Plan {
     fun: Fun['k],
     // block label -> its index
-    index: ArenaMap[Str['k], usize, 'k],
+    index: ArenaMap[Str['k], usize, Seed, 'k],
     // the brands every block may mention
-    global: ArenaSet[Str['k], 'k],
+    global: ArenaSet[Str['k], Seed, 'k],
     // each local's free brands, and whether it is Copy once that is asked
-    local_brands: ArenaVec[ArenaSet[Str['k], 'k], 'k],
+    local_brands: ArenaVec[ArenaSet[Str['k], Seed, 'k], 'k],
     local_copy: ArenaVec[Option[bool], 'k],
     // the locals whose types mention brands other than `global`
     branded: ArenaVec[usize, 'k],
@@ -252,7 +253,7 @@ fn texts_equal(&cx: Domain!['k], a: ArenaVec[Str['k], 'k], b: ArenaVec[Str['k], 
 
 // Removes from `empty` every path at or below `path`.
 forall 'k.
-fn clear_below(@cx: Domain!['k], empty: ArenaSet[Str['k], 'k], path: Str['k]) {
+fn clear_below(@cx: Domain!['k], empty: ArenaSet[Str['k], Seed, 'k], path: Str['k]) {
     var i = 0usize;
     while i < empty.positions(&cx) {
         match empty.key_at(&cx, i) {
@@ -268,7 +269,7 @@ fn clear_below(@cx: Domain!['k], empty: ArenaSet[Str['k], 'k], path: Str['k]) {
 // Keeps only the outermost paths of `empty`. Removing a path that has an ancestor leaves the
 // outermost ancestor, so the paths left over answer the same.
 forall 'k.
-fn outermost(@cx: Domain!['k], empty: ArenaSet[Str['k], 'k]) {
+fn outermost(@cx: Domain!['k], empty: ArenaSet[Str['k], Seed, 'k]) {
     var i = 0usize;
     while i < empty.positions(&cx) {
         match empty.key_at(&cx, i) {
@@ -283,7 +284,7 @@ fn outermost(@cx: Domain!['k], empty: ArenaSet[Str['k], 'k]) {
 
 // `empty` holds only outermost paths.
 forall 'k.
-fn is_outermost(&cx: Domain!['k], empty: ArenaSet[Str['k], 'k]) -> bool {
+fn is_outermost(&cx: Domain!['k], empty: ArenaSet[Str['k], Seed, 'k]) -> bool {
     var i = 0usize;
     while i < empty.positions(&cx) {
         match empty.key_at(&cx, i) {
@@ -307,7 +308,7 @@ fn reverse_postorder(@cx: Domain!['k], plan: Plan['k]) -> ArenaVec[usize, 'k] {
     // its own, freed when it ends.
     var path = OwnedVec!::new[(usize, usize)]();
     path.@push((0usize, 0usize));
-    var seen = OwnedMap!::new[usize, bool](seed(@cx));
+    var seen = OwnedMap!::new[usize, bool, Seed](seed(@cx));
     let fresh = seen.@insert(&cx, 0usize, true);
     while true {
         let (b, e) = match path.@pop() {
@@ -337,7 +338,7 @@ fn reverse_postorder(@cx: Domain!['k], plan: Plan['k]) -> ArenaVec[usize, 'k] {
 
 forall 'k.
 fn locals_empty(@cx: Domain!['k], fun: Fun['k]) -> Places['k] {
-    let empty: ArenaSet[Str['k], 'k] = ArenaSet::new(@cx);
+    let empty: ArenaSet[Str['k], Seed, 'k] = ArenaSet::new(@cx);
     var i = 0usize;
     while i < fun.locals.len(&cx) {
         empty.insert(@cx, fun.locals.at(&cx, i).name);
@@ -399,7 +400,7 @@ impl PlaceFlow['k] {
 
     // Plans the contracts of `fun`'s blocks, an instance method's with the instance's parameters
     // `outer`, then reports its ownership errors.
-    fn plan(self, @cx: Domain!['k], fun: Fun['k], outer: ArenaVec[Param['k], 'k], sites: ArenaMap[Str['k], Str['k], 'k]) {
+    fn plan(self, @cx: Domain!['k], fun: Fun['k], outer: ArenaVec[Param['k], 'k], sites: ArenaMap[Str['k], Str['k], Seed, 'k]) {
         let c = self.checker;
         let params = outer.clone(@cx);
         params.append(@cx, fun.params);
@@ -407,7 +408,7 @@ impl PlaceFlow['k] {
         c.enter_function_scope(@cx, params);
         c.location.set(@cx, fun.name);
         c.home.set(@cx, fun.home);
-        let roots: ArenaMap[Str['k], Type['k], 'k] = ArenaMap::new(@cx);
+        let roots: ArenaMap[Str['k], Type['k], Seed, 'k] = ArenaMap::new(@cx);
         var i = 0usize;
         while i < fun.locals.len(&cx) {
             roots.insert(@cx, fun.locals.at(&cx, i).name, fun.locals.at(&cx, i).ty);
@@ -433,7 +434,7 @@ impl PlaceFlow['k] {
         if roots.is_empty(&cx) {
             return;
         }
-        let index: ArenaMap[Str['k], usize, 'k] = ArenaMap::new(@cx);
+        let index: ArenaMap[Str['k], usize, Seed, 'k] = ArenaMap::new(@cx);
         let effects: ArenaVec[Option[ArenaVec[PlaceEffect['k], 'k]], 'k] = ArenaVec::new(@cx);
         i = 0usize;
         while i < fun.blocks.len(&cx) {
@@ -442,7 +443,7 @@ impl PlaceFlow['k] {
             effects.push(@cx, place_effects(@cx, block.instrs));
             i = i + 1usize;
         }
-        let global: ArenaSet[Str['k], 'k] = ArenaSet::new(@cx);
+        let global: ArenaSet[Str['k], Seed, 'k] = ArenaSet::new(@cx);
         i = 0usize;
         while i < params.len(&cx) {
             if C::same_kind(params.at(&cx, i).kind, Kind::Brand) {
@@ -451,7 +452,7 @@ impl PlaceFlow['k] {
             i = i + 1usize;
         }
         global.insert(@cx, Str::from_static(&cx, "static"));
-        let local_brands: ArenaVec[ArenaSet[Str['k], 'k], 'k] = ArenaVec::new(@cx);
+        let local_brands: ArenaVec[ArenaSet[Str['k], Seed, 'k], 'k] = ArenaVec::new(@cx);
         let local_copy: ArenaVec[Option[bool], 'k] = ArenaVec::new(@cx);
         let branded: ArenaVec[usize, 'k] = ArenaVec::new(@cx);
         i = 0usize;
@@ -557,7 +558,7 @@ impl PlaceFlow['k] {
             };
             k = k + 1usize;
         }
-        let known: ArenaMap[Str['k], Str['k], 'k] = ArenaMap::new(@cx);
+        let known: ArenaMap[Str['k], Str['k], Seed, 'k] = ArenaMap::new(@cx);
         k = 0usize;
         while k < state.known.positions(&cx) {
             match state.known.key_at(&cx, k) {
@@ -572,7 +573,7 @@ impl PlaceFlow['k] {
             k = k + 1usize;
         }
         let merged = Places::new(empty, known, state.opened.clone(@cx));
-        let agreed: ArenaMap[Str['k], ArenaVec[Str['k], 'k], 'k] = ArenaMap::new(@cx);
+        let agreed: ArenaMap[Str['k], ArenaVec[Str['k], 'k], Seed, 'k] = ArenaMap::new(@cx);
         k = 0usize;
         while k < state.opened.positions(&cx) {
             match state.opened.key_at(&cx, k) {
@@ -616,7 +617,7 @@ impl PlaceFlow['k] {
         let target = fun.blocks.at(&cx, t);
         // Existing edge entailment permits forgetting Copy contents. A dead local brand need not
         // survive in an unreadable slot.
-        let forgotten: ArenaSet[Str['k], 'k] = ArenaSet::new(@cx);
+        let forgotten: ArenaSet[Str['k], Seed, 'k] = ArenaSet::new(@cx);
         if !plan.branded.is_empty(&cx) {
             let kept = plan.global.clone(@cx);
             var k = 0usize;
@@ -673,7 +674,7 @@ impl PlaceFlow['k] {
     // Renames `out`'s views into the brands of the block an edge enters, and keeps those whose
     // brands are in scope there.
     fn rename_views(self, @cx: Domain!['k], out: Places['k], target: Block['k], edge: Edge['k]) {
-        let rename: ArenaMap[Str['k], Str['k], 'k] = ArenaMap::new(@cx);
+        let rename: ArenaMap[Str['k], Str['k], Seed, 'k] = ArenaMap::new(@cx);
         let available = self.global_brands(@cx);
         var k = 0usize;
         while k < target.brands.len(&cx) {
@@ -687,7 +688,7 @@ impl PlaceFlow['k] {
             }
             k = k + 1usize;
         }
-        let opened: ArenaMap[Str['k], ArenaVec[Str['k], 'k], 'k] = ArenaMap::new(@cx);
+        let opened: ArenaMap[Str['k], ArenaVec[Str['k], 'k], Seed, 'k] = ArenaMap::new(@cx);
         k = 0usize;
         while k < out.opened.positions(&cx) {
             match out.opened.key_at(&cx, k) {
@@ -714,8 +715,8 @@ impl PlaceFlow['k] {
     }
 
     // The brand parameters of the function being planned, and `static`.
-    fn global_brands(self, @cx: Domain!['k]) -> ArenaSet[Str['k], 'k] {
-        let out: ArenaSet[Str['k], 'k] = ArenaSet::new(@cx);
+    fn global_brands(self, @cx: Domain!['k]) -> ArenaSet[Str['k], Seed, 'k] {
+        let out: ArenaSet[Str['k], Seed, 'k] = ArenaSet::new(@cx);
         let params = self.checker.params.copy(&cx);
         var i = 0usize;
         while i < params.len(&cx) {
@@ -768,7 +769,7 @@ impl PlaceFlow['k] {
     // the errors that follow from it (a linear value reaching a return, among them): it consumed a
     // linear value the head holds, assigned an enum whose variant the head knows, or closed a view
     // the head has open.
-    fn diagnose_back_edges(self, @cx: Domain!['k], plan: Plan['k], sites: ArenaMap[Str['k], Str['k], 'k]) {
+    fn diagnose_back_edges(self, @cx: Domain!['k], plan: Plan['k], sites: ArenaMap[Str['k], Str['k], Seed, 'k]) {
         let c = self.checker;
         let fun = plan.fun;
         var i = 0usize;
@@ -820,7 +821,7 @@ impl PlaceFlow['k] {
                 }
                 k = k + 1usize;
             }
-            let head_empty: ArenaSet[Str['k], 'k] = ArenaSet::new(@cx);
+            let head_empty: ArenaSet[Str['k], Seed, 'k] = ArenaSet::new(@cx);
             k = 0usize;
             while k < head.empty.len(&cx) {
                 head_empty.insert(@cx, head.empty.at(&cx, k));
@@ -849,11 +850,11 @@ impl PlaceFlow['k] {
 
     // Replays the finalized headers for source diagnostics, without checking SSA. This reuses the
     // checker's path and state helpers, but none of its instruction, edge or function validators.
-    fn diagnose_places(self, @cx: Domain!['k], plan: Plan['k], sites: ArenaMap[Str['k], Str['k], 'k]) {
+    fn diagnose_places(self, @cx: Domain!['k], plan: Plan['k], sites: ArenaMap[Str['k], Str['k], Seed, 'k]) {
         let c = self.checker;
         let fun = plan.fun;
         let flow = self;
-        let parameters: ArenaSet[Str['k], 'k] = ArenaSet::new(@cx);
+        let parameters: ArenaSet[Str['k], Seed, 'k] = ArenaSet::new(@cx);
         let entry = fun.blocks.at(&cx, 0usize);
         var i = 0usize;
         while i < entry.params.len(&cx) {

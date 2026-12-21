@@ -71,6 +71,7 @@ use std::io::{Error!, ErrorKind, stderr};
 use std::time::{Duration, Instant, sleep};
 use std::parse::parse_all;
 use std::io::eprintf;
+use std::hash::Seed;
 
 // What the core and the back end are asked to do.
 exposed enum Goal {
@@ -99,9 +100,9 @@ exposed struct Handoff {
     link_flags: ArenaVec[Str['k], 'k],
     c_sources: ArenaVec[Str['k], 'k],
     // the C function of each hook of the build's runtime (`runtime_of`); none for one read as KURS
-    runtime: ArenaMap[Str['k], Str['k], 'k],
+    runtime: ArenaMap[Str['k], Str['k], Seed, 'k],
     // the file of each module of a program lowered from source; none for one read as KURS
-    files: ArenaMap[ModuleId['k], Str['k], 'k],
+    files: ArenaMap[ModuleId['k], Str['k], Seed, 'k],
     // `build --single-c`
     single_c: bool,
     // `build --full-lto`
@@ -125,8 +126,8 @@ fn carry(@from: Domain!['a], @to: Domain!['b], handoff: Handoff['a]) -> Handoff[
 
 // `hooks` copied from the arena of `from` into that of `to`.
 forall 'a, 'b.
-fn copy_hooks(@from: Domain!['a], @to: Domain!['b], hooks: ArenaMap[Str['a], Str['a], 'a]) -> ArenaMap[Str['b], Str['b], 'b] {
-    let out: ArenaMap[Str['b], Str['b], 'b] = ArenaMap::new(@to);
+fn copy_hooks(@from: Domain!['a], @to: Domain!['b], hooks: ArenaMap[Str['a], Str['a], Seed, 'a]) -> ArenaMap[Str['b], Str['b], Seed, 'b] {
+    let out: ArenaMap[Str['b], Str['b], Seed, 'b] = ArenaMap::new(@to);
     let names = hooks.keys(@from);
     var i = 0usize;
     while i < names.len(&from) {
@@ -139,8 +140,8 @@ fn copy_hooks(@from: Domain!['a], @to: Domain!['b], hooks: ArenaMap[Str['a], Str
 
 // `files` copied from the arena of `from` into that of `to`.
 forall 'a, 'b.
-fn copy_files(@from: Domain!['a], @to: Domain!['b], files: ArenaMap[ModuleId['a], Str['a], 'a]) -> ArenaMap[ModuleId['b], Str['b], 'b] {
-    let out: ArenaMap[ModuleId['b], Str['b], 'b] = ArenaMap::new(@to);
+fn copy_files(@from: Domain!['a], @to: Domain!['b], files: ArenaMap[ModuleId['a], Str['a], Seed, 'a]) -> ArenaMap[ModuleId['b], Str['b], Seed, 'b] {
+    let out: ArenaMap[ModuleId['b], Str['b], Seed, 'b] = ArenaMap::new(@to);
     let homes = files.keys(@from);
     var i = 0usize;
     while i < homes.len(&from) {
@@ -524,7 +525,7 @@ fn build(@cx: Domain!['k], args: ArenaVec[Str['k], 'k]) -> Handoff['k] {
         p = p + 1usize;
     }
     // Every module's file, for the errors of the back end's specialization check.
-    let files: ArenaMap[ModuleId['k], Str['k], 'k] = ArenaMap::new(@cx);
+    let files: ArenaMap[ModuleId['k], Str['k], Seed, 'k] = ArenaMap::new(@cx);
     p = 0usize;
     while p < r.packages.len(&cx) {
         let modules = r.packages.at(&cx, p).files;
@@ -547,7 +548,7 @@ fn build(@cx: Domain!['k], args: ArenaVec[Str['k], 'k]) -> Handoff['k] {
 // `--full-lto`. The command's exit status: 1 when the C compiler cannot be started, exits
 // with another status than 0 or is killed, which is reported on stderr.
 forall 'k.
-fn back_end(cx: Domain!['k], handoff: Handoff['k], typed: ArenaMap[FunKey['k], ArenaMap[(Str['k], Str['k]), Type['k], 'k], 'k], started: Instant) -> i32 {
+fn back_end(cx: Domain!['k], handoff: Handoff['k], typed: ArenaMap[FunKey['k], ArenaMap[(Str['k], Str['k]), Type['k], Seed, 'k], Seed, 'k], started: Instant) -> i32 {
     var cx = cx;
     var started = started;
     // The C compiler of the reference's `kursal.cc`: `$KURSAL_CC`, else Clang, at -O3.
@@ -690,7 +691,7 @@ fn back_end(cx: Domain!['k], handoff: Handoff['k], typed: ArenaMap[FunKey['k], A
 // write again, so the directory holds this build's files only.
 forall 'k.
 fn forget_stale(@cx: Domain!['k], dir: Str['k], files: ArenaVec[(Str['k], Str['k]), 'k]) {
-    let kept: ArenaSet[Str['k], 'k] = ArenaSet::new(@cx);
+    let kept: ArenaSet[Str['k], Seed, 'k] = ArenaSet::new(@cx);
     var f = 0usize;
     while f < files.len(&cx) {
         let (name, _text) = files.at(&cx, f);

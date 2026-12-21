@@ -21,6 +21,7 @@ use std::option::Option;
 use package::check::checker::FunKey;
 use package::kurs::core::{Binding, Block, Fun, Inline, Instance, Instr, Kind, ModuleId, Param, Premise, Program, Terminator, Type, root_of};
 use package::types::ops::{Fresh, free_brands, subst};
+use std::hash::Seed;
 
 // How many times inlining runs over the program: a forwarder may forward to a forwarder.
 const ROUNDS: usize = 4usize;
@@ -167,7 +168,7 @@ fn forwarder(&cx: Domain!['k], fun: Fun['k], program: Program['k]) -> bool {
 
 // Counts in `found` the instructions of `fun` that name each function: a `call` of it, or a `fn` of it.
 forall 'k.
-fn count_uses(@cx: Domain!['k], found: ArenaMap[Str['k], usize, 'k], fun: Fun['k]) {
+fn count_uses(@cx: Domain!['k], found: ArenaMap[Str['k], usize, Seed, 'k], fun: Fun['k]) {
     var b = 0usize;
     while b < fun.blocks.len(&cx) {
         let block = fun.blocks.at(&cx, b);
@@ -205,7 +206,7 @@ fn same_module(&cx: Domain!['k], a: Option[ModuleId['k]], b: Option[ModuleId['k]
 
 // The operand `arg` of an inlined body, in the caller: its value or place renamed.
 forall 'k.
-fn operand(@cx: Domain!['k], values: ArenaMap[Str['k], Str['k], 'k], places: ArenaMap[Str['k], Str['k], 'k], arg: Str['k]) -> Str['k] {
+fn operand(@cx: Domain!['k], values: ArenaMap[Str['k], Str['k], Seed, 'k], places: ArenaMap[Str['k], Str['k], Seed, 'k], arg: Str['k]) -> Str['k] {
     if arg.starts_with(&cx, Str::from_static(&cx, "%")) {
         return values.get_or(&cx, arg, arg);
     }
@@ -225,7 +226,7 @@ fn suffixed(@cx: Domain!['k], name: Str['k], round: usize, count: usize) -> Str[
 }
 
 forall 'k.
-fn brand_params(@cx: Domain!['k], into: ArenaSet[Str['k], 'k], params: ArenaVec[Param['k], 'k]) {
+fn brand_params(@cx: Domain!['k], into: ArenaSet[Str['k], Seed, 'k], params: ArenaVec[Param['k], 'k]) {
     var p = 0usize;
     while p < params.len(&cx) {
         match params.at(&cx, p).kind {
@@ -240,8 +241,8 @@ fn brand_params(@cx: Domain!['k], into: ArenaSet[Str['k], 'k], params: ArenaVec[
 
 // Whether each of `locals`, its type substituted by `sub`, mentions only brands of `generic`.
 forall 'k.
-fn locals_generic(@cx: Domain!['k], locals: ArenaVec[Binding['k], 'k], sub: ArenaMap[Str['k], Type['k], 'k],
-    generic: ArenaSet[Str['k], 'k], counter: Fresh['k]) -> bool {
+fn locals_generic(@cx: Domain!['k], locals: ArenaVec[Binding['k], 'k], sub: ArenaMap[Str['k], Type['k], Seed, 'k],
+    generic: ArenaSet[Str['k], Seed, 'k], counter: Fresh['k]) -> bool {
     var l = 0usize;
     while l < locals.len(&cx) {
         if !free_brands(@cx, subst(@cx, locals.at(&cx, l).ty, sub, counter)).is_subset(&cx, generic) {
@@ -255,10 +256,10 @@ fn locals_generic(@cx: Domain!['k], locals: ArenaVec[Binding['k], 'k], sub: Aren
 forall 'k.
 struct Inliner {
     program: Program['k],
-    typed: ArenaMap[FunKey['k], ArenaMap[(Str['k], Str['k]), Type['k], 'k], 'k],
-    forwarders: ArenaSet[Str['k], 'k],
+    typed: ArenaMap[FunKey['k], ArenaMap[(Str['k], Str['k]), Type['k], Seed, 'k], Seed, 'k],
+    forwarders: ArenaSet[Str['k], Seed, 'k],
     // the functions used once that may be inlined, if they are closures of their caller
-    once: ArenaSet[Str['k], 'k],
+    once: ArenaSet[Str['k], Seed, 'k],
     counter: Fresh['k],
     // which round of `inline_calls` this is: each round's names differ from an earlier round's
     round: usize,
@@ -268,7 +269,7 @@ forall 'k.
 impl Inliner['k] {
     // The function a call of `caller` inlines, and its type arguments; none for a call that stays.
     // `made` gives the `fn` each value of the block was made by, through its copies.
-    fn callee(self, @cx: Domain!['k], caller: Fun['k], instr: Instr['k], made: ArenaMap[Str['k], Instr['k], 'k]) -> Option[(Fun['k], ArenaVec[Type['k], 'k])] {
+    fn callee(self, @cx: Domain!['k], caller: Fun['k], instr: Instr['k], made: ArenaMap[Str['k], Instr['k], Seed, 'k]) -> Option[(Fun['k], ArenaVec[Type['k], 'k])] {
         if !instr.op.is(&cx, "call") || !all_raw_free(&cx, instr.args) {
             return Option::None;
         }
@@ -303,7 +304,7 @@ impl Inliner['k] {
     fn fun(self, @cx: Domain!['k], caller: Fun['k], outer: ArenaVec[Param['k], 'k], key: FunKey['k]) -> Option[Fun['k]] {
         let types = self.typed.get_or(&cx, key, ArenaMap::new(@cx));
         // A local's type mentions only the function's own brands (`formation`).
-        let generic: ArenaSet[Str['k], 'k] = ArenaSet::new(@cx);
+        let generic: ArenaSet[Str['k], Seed, 'k] = ArenaSet::new(@cx);
         let unit = generic.insert(@cx, Str::from_static(&cx, "static"));
         let unit = brand_params(@cx, generic, outer);
         let unit = brand_params(@cx, generic, caller.params);
@@ -316,7 +317,7 @@ impl Inliner['k] {
         while b < caller.blocks.len(&cx) {
             let block = caller.blocks.at(&cx, b);
             let instrs: ArenaVec[Instr['k], 'k] = ArenaVec::new(@cx);
-            let made: ArenaMap[Str['k], Instr['k], 'k] = ArenaMap::new(@cx);
+            let made: ArenaMap[Str['k], Instr['k], Seed, 'k] = ArenaMap::new(@cx);
             var i = 0usize;
             while i < block.instrs.len(&cx) {
                 let instr = block.instrs.at(&cx, i);
@@ -338,7 +339,7 @@ impl Inliner['k] {
                         continue;
                     },
                 };
-                let sub: ArenaMap[Str['k], Type['k], 'k] = ArenaMap::new(@cx);
+                let sub: ArenaMap[Str['k], Type['k], Seed, 'k] = ArenaMap::new(@cx);
                 var p = 0usize;
                 while p < fun.params.len(&cx) && p < tys.len(&cx) {
                     let unit = sub.insert(@cx, fun.params.at(&cx, p).name, tys.at(&cx, p));
@@ -385,11 +386,11 @@ impl Inliner['k] {
 
     // Pushes onto `out` the instructions of `fun`'s block, made at `call` in the caller's block `label`;
     // the types of the values they make go in `types`.
-    fn body(self, @cx: Domain!['k], fun: Fun['k], call: Instr['k], sub: ArenaMap[Str['k], Type['k], 'k], count: usize,
-        label: Str['k], types: ArenaMap[(Str['k], Str['k]), Type['k], 'k], out: ArenaVec[Instr['k], 'k]) {
+    fn body(self, @cx: Domain!['k], fun: Fun['k], call: Instr['k], sub: ArenaMap[Str['k], Type['k], Seed, 'k], count: usize,
+        label: Str['k], types: ArenaMap[(Str['k], Str['k]), Type['k], Seed, 'k], out: ArenaVec[Instr['k], 'k]) {
         let entry = fun.blocks.at(&cx, 0usize);
-        let values: ArenaMap[Str['k], Str['k], 'k] = ArenaMap::new(@cx);
-        let places: ArenaMap[Str['k], Str['k], 'k] = ArenaMap::new(@cx);
+        let values: ArenaMap[Str['k], Str['k], Seed, 'k] = ArenaMap::new(@cx);
+        let places: ArenaMap[Str['k], Str['k], Seed, 'k] = ArenaMap::new(@cx);
         var l = 0usize;
         while l < fun.locals.len(&cx) {
             let name = fun.locals.at(&cx, l).name;
@@ -473,13 +474,13 @@ impl Inliner['k] {
 // and each instance its place among its trait's; the types of the values the bodies bring are added to
 // `typed`, under the caller's `FunKey`.
 forall 'k.
-fn inline_calls(@cx: Domain!['k], program: Program['k], typed: ArenaMap[FunKey['k], ArenaMap[(Str['k], Str['k]), Type['k], 'k], 'k],
+fn inline_calls(@cx: Domain!['k], program: Program['k], typed: ArenaMap[FunKey['k], ArenaMap[(Str['k], Str['k]), Type['k], Seed, 'k], Seed, 'k],
     counter: Fresh['k]) -> Program['k] {
     var program = program;
     var round = 0usize;
     while round < ROUNDS {
         round = round + 1usize;
-        let uses: ArenaMap[Str['k], usize, 'k] = ArenaMap::new(@cx);
+        let uses: ArenaMap[Str['k], usize, Seed, 'k] = ArenaMap::new(@cx);
         program.funs.each(@cx, |@cx, _name: Str['k], fun: Fun['k]| count_uses(@cx, uses, fun));
         program.instances.each(@cx, |@cx, _trait_name: Str['k], found: ArenaVec[Instance['k], 'k]| {
             var n = 0usize;
@@ -493,8 +494,8 @@ fn inline_calls(@cx: Domain!['k], program: Program['k], typed: ArenaMap[FunKey['
                 n = n + 1usize;
             }
         });
-        let forwarders: ArenaSet[Str['k], 'k] = ArenaSet::new(@cx);
-        let once: ArenaSet[Str['k], 'k] = ArenaSet::new(@cx);
+        let forwarders: ArenaSet[Str['k], Seed, 'k] = ArenaSet::new(@cx);
+        let once: ArenaSet[Str['k], Seed, 'k] = ArenaSet::new(@cx);
         program.funs.each(@cx, |@cx, name: Str['k], fun: Fun['k]| {
             if forwarder(&cx, fun, program) {
                 let unit = forwarders.insert(@cx, name);
@@ -508,8 +509,8 @@ fn inline_calls(@cx: Domain!['k], program: Program['k], typed: ArenaMap[FunKey['
         }
         let inliner = Inliner.{ program, typed, forwarders, once, counter, round };
         // the functions, and the traits whose methods, changed
-        let changed: ArenaSet[Str['k], 'k] = ArenaSet::new(@cx);
-        let funs: ArenaMap[Str['k], Fun['k], 'k] = ArenaMap::new(@cx);
+        let changed: ArenaSet[Str['k], Seed, 'k] = ArenaSet::new(@cx);
+        let funs: ArenaMap[Str['k], Fun['k], Seed, 'k] = ArenaMap::new(@cx);
         program.funs.each(@cx, |@cx, name: Str['k], fun: Fun['k]| {
             let unit = funs.insert(@cx, name, match inliner.fun(@cx, fun, ArenaVec::new(@cx), FunKey::Function.(name)) {
                 Some(new) => {
@@ -519,7 +520,7 @@ fn inline_calls(@cx: Domain!['k], program: Program['k], typed: ArenaMap[FunKey['
                 None => fun,
             });
         });
-        let instances: ArenaMap[Str['k], ArenaVec[Instance['k], 'k], 'k] = ArenaMap::new(@cx);
+        let instances: ArenaMap[Str['k], ArenaVec[Instance['k], 'k], Seed, 'k] = ArenaMap::new(@cx);
         program.instances.each(@cx, |@cx, trait_name: Str['k], found: ArenaVec[Instance['k], 'k]| {
             let out: ArenaVec[Instance['k], 'k] = ArenaVec::new(@cx);
             var n = 0usize;

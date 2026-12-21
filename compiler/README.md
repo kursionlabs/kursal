@@ -267,9 +267,10 @@ in a map (`Backend::ctype`, `Types::unfold`, the layout walk's finished keys). I
 loop, read a map's or set's keys in place with `positions` and `key_at`, or `each` and `any`,
 rather than copying them with `keys`, and compare text without splitting it.
 
-Map keys are hashed and compared through the standard library's `Hash[K, C]` and `Eq[K, K, C]`, which
-read the key through a context lent shared: `Hash[K, Domain!['k]]::hash(&cx, &key, state)`, or
-`std::hash::key_hash(&cx, &key, seed)` and `key_eq(&cx, &a, &b)`. The standard library has the instances for the
+Map keys are hashed and compared through the standard library's `Hash[K, C, H]` and `Eq[K, K, C]`,
+which read the key through a context lent shared: `Hash[K, Domain!['k], H]::hash(&cx, &key, state)`
+for any running hash `H`, or `std::hash::key_hash(&cx, &key, &seed)` and `key_eq(&cx, &a, &b)`. The
+compiler's maps hash with SipHash, their builder the arena's `Seed` (`ArenaMap[K, V, Seed, 'k]`). The standard library has the instances for the
 integers, `bool`, tuples (under any context), text and `ArenaVec`s of keys, and `kurs::core` adds `Type`, `Param`,
 `Premise` and `ModuleId`. `kurs::core::same` is structural type equality (Python's `==` on frozen
 dataclasses), `kurs::core::hash` its hash.
