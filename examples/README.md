@@ -13,8 +13,8 @@ and runs them.
 
 ## Building and running one
 
-From the repository root, build the compiler once (it needs `uv` and `clang`; see the root
-[`README.md`](../README.md)), then build a program with it and run it:
+From the repository root, build the compiler once (it needs `uv` and `clang`; see
+[`docs/building.md`](../docs/building.md)), then build a program with it and run it:
 
 ```sh
 scripts/bootstrap.sh
