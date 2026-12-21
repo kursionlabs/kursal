@@ -685,13 +685,15 @@ signature". It does not mean "verified correct".**
   `insert`, `Buffer!::reserve`, ...). These have no error channel: a
   `Result` from every growing operation would cascade into every caller.
   Recovery is offered where a program can plan for it, when a container is
-  made: `Storage::try_alloc`/`try_grow`, `Owned!::try_new`,
-  `Buffer!::try_with_capacity`, `Vec!::try_new`, `OwnedVec!::try_new`,
-  `HashMap!::try_new` and `OwnedMap!::try_new` return the `AllocError`
-  instead (`try_grow` and `Owned!::try_new` with what they were given,
-  unconsumed). A container they make still aborts if it later fails to
-  grow. Each aborting constructor is its `try_` form, aborting on the
-  error.
+  made and before it grows: `Storage::try_alloc`/`try_grow`,
+  `Owned!::try_new`, `Buffer!::try_with_capacity`, the `try_new` and
+  `try_with_capacity` of `Vec!`, `OwnedVec!`, `HashMap!` and `OwnedMap!`,
+  and their `try_reserve` (and `Buffer!`'s) return the `AllocError`
+  instead (`try_grow`, `Owned!::try_new` and `try_reserve` with what they
+  were given, as it was). A size that does not fit in a `usize` is the
+  same error there. Room a `try_reserve` gave is used without allocating;
+  a container still aborts if it later fails to grow past it. Each
+  aborting form is its `try_` form, aborting on the error.
 - A trap (`core::process::trap`, a failed bounds or division check, an
   `unreachable` reached) in an executable `kursal build` makes writes what
   standard output holds, if no other thread holds its lock, then

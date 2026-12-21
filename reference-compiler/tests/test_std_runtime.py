@@ -487,6 +487,115 @@ class StdRuntimeTests(unittest.TestCase):
                 0
             }''', stdout="refused refused 3 1 1 2 1", preexec=limit)
 
+    def test_reserved_room_is_used_without_allocating(self):
+        # After `reserve` or `try_reserve` for n more, n pushes, inserts or bytes make no allocation, whatever
+        # the container held; a map full of removed entries is built again with room. `with_capacity` alike.
+        self.expect('''
+            use std::buffer::Buffer!;
+            use std::collections::hashmap::{HashMap!, OwnedMap!};
+            use std::collections::vec::{OwnedVec!, Vec!};
+            use std::fmt::Write;
+            use std::hash::Seed;
+            extern "C" fn probe_allocations() -> u64;
+            fn main() -> i32 {
+                var v = OwnedVec!::with_capacity[u64](3usize);
+                v.@push(1u64);
+                let reserved = v.@try_reserve(1000usize);
+                let before = unsafe probe_allocations();
+                var i = 0u64;
+                while i < 1000u64 { v.@push(i); i = i + 1u64; }
+                let vec_made = unsafe probe_allocations() - before;
+                v.dispose();
+
+                let exists 'k. (tag, w) = Vec!::new[u32]();
+                let reserved_branded = w.reserve(tag, 64usize);
+                var w = OwnedVec!::from_vec(reserved_branded);
+                let before = unsafe probe_allocations();
+                var j = 0u32;
+                while j < 64u32 { w.@push(j); j = j + 1u32; }
+                let branded_made = unsafe probe_allocations() - before;
+                w.dispose();
+
+                var m = OwnedMap!::with_capacity[u64, u64, Seed](Seed::new(1u64, 2u64), 500usize);
+                let before = unsafe probe_allocations();
+                var k = 0u64;
+                while k < 500u64 { let old = m.@insert(&(), k, k); k = k + 1u64; }
+                let map_made = unsafe probe_allocations() - before;
+                // Removed entries keep their slots until the table is built again.
+                k = 0u64;
+                while k < 500u64 { let gone = m.@remove(&(), &k); k = k + 1u64; }
+                m.@reserve(&(), 1000usize);
+                let before = unsafe probe_allocations();
+                k = 0u64;
+                while k < 1000u64 { let old = m.@insert(&(), k + 7u64, k); k = k + 1u64; }
+                let rebuilt_made = unsafe probe_allocations() - before;
+                m.dispose();
+
+                let exists 'h. (tag, h) = HashMap!::new[u32, u32, Seed](Seed::new(3u64, 4u64));
+                let exists 'g. (tag, h, done) = h.try_reserve(tag, &(), 100usize);
+                var h = OwnedMap!::from_map(pack 'g. (tag, h));
+                let before = unsafe probe_allocations();
+                var n = 0u32;
+                while n < 100u32 { let old = h.@insert(&(), n, n); n = n + 1u32; }
+                let branded_map_made = unsafe probe_allocations() - before;
+                h.dispose();
+
+                let (b, buffer_reserved) = Buffer!::new().try_reserve(4096usize);
+                let before = unsafe probe_allocations();
+                var b = b;
+                var c = 0u32;
+                while c < 1024u32 { b = b.put("abcd"); c = c + 1u32; }
+                let buffer_made = unsafe probe_allocations() - before;
+                b.dispose();
+
+                let made = vec_made + branded_made + map_made + rebuilt_made + branded_map_made + buffer_made;
+                if reserved.is_err() || done.is_err() || buffer_reserved.is_err() { 1 } else if made != 0u64 { 2 } else { 0 }
+            }''', counted=True)
+
+    def test_a_refused_reservation_leaves_the_container_as_it_was(self):
+        # A reservation whose size does not fit in a usize, or that the heap refuses under a 256 MiB limit,
+        # comes back as an AllocError, and the container keeps its contents and goes on working.
+        def limit() -> None:
+            resource.setrlimit(resource.RLIMIT_AS, (256 << 20, 256 << 20))
+        self.expect('''
+            use std::buffer::Buffer!;
+            use std::collections::hashmap::OwnedMap!;
+            use std::collections::vec::{OwnedVec!, Vec!};
+            use std::fmt::Write;
+            use std::hash::Seed;
+            use std::io::printf;
+            fn main() -> i32 {
+                let most = 18446744073709551615usize;
+                var v = OwnedVec!::new[u64]();
+                v.@push(5u64);
+                let overflow = v.@try_reserve(most).is_err();
+                let refused = v.@try_reserve(1usize << 30usize).is_err();
+                v.@push(6u64);
+                let vec_len = v.@len();
+                v.dispose();
+
+                var exists 'k. (tag, w) = Vec!::new[u8]();
+                var exists 'r. (tag, w, result) = w.try_reserve(tag, most);
+                var exists 'p. (tag, w) = w.push(tag, 1u8);
+                let branded_ok = result.is_err() && w.&len() == 1usize;
+                w.dispose(tag);
+
+                var m = OwnedMap!::new[u64, u64, Seed](Seed::new(1u64, 2u64));
+                let old = m.@insert(&(), 1u64, 10u64);
+                let map_overflow = m.@try_reserve(&(), most).is_err();
+                let map_refused = m.@try_reserve(&(), 1usize << 28usize).is_err();
+                let one = 1u64;
+                let kept = m.@remove(&(), &one).is_some();
+                m.dispose();
+
+                let (b, too_big) = Buffer!::new().put("xy").try_reserve(most);
+                let (b, refused_bytes) = b.try_reserve(1usize << 30usize);
+                let n = b.&len();
+                b.dispose();
+                printf(f"{overflow} {refused} {vec_len} {branded_ok} {map_overflow} {map_refused} {kept} {too_big.is_err()} {refused_bytes.is_err()} {n}");
+                0
+            }''', stdout="true true 2 true true true true true true 2", preexec=limit)
+
     # -------------------------------------------------------- alloc::hashmap --
 
     def test_remove_rebrands_and_removes(self):

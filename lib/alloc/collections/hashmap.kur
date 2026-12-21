@@ -131,9 +131,10 @@ struct HashMap! {
     owes: Obligation[(K, V)],
 }
 
-/// `n` rounded up to a multiple of `a`, a power of two.
-fn align_up(n: usize, a: usize) -> usize {
-    checked_add(n, a - 1usize) / a * a
+/// `n` rounded up to a multiple of `a`, a power of two, or `None` when that
+/// does not fit in a `usize`.
+fn align_up(n: usize, a: usize) -> Option[usize] {
+    Option::Some.(n.checked_add(a - 1usize)? / a * a)
 }
 
 /// How a table of `cap` slots lays out its block: the byte offset of the
@@ -148,10 +149,33 @@ fn layout(cap: usize) -> (usize, usize, usize, usize) {
     let ka = alignof[K]();
     let va = alignof[V]();
     let align = if ka < va { va } else { ka };
-    let value = align_up(sizeof[K](), va);
-    let stride = align_up(checked_add(value, sizeof[V]()), align);
-    let first = align_up(cap, align);
+    let value = checked_add(sizeof[K](), va - 1usize) / va * va;
+    let stride = checked_add(checked_add(value, sizeof[V]()), align - 1usize) / align * align;
+    let first = checked_add(cap, align - 1usize) / align * align;
     (first, stride, value, checked_add(first, checked_mul(cap, stride)))
+}
+
+/// `layout`, or `None` when a size does not fit in a `usize`.
+forall K, V where Sized[K], Sized[V].
+fn try_layout(cap: usize) -> Option[(usize, usize, usize, usize)] {
+    let ka = alignof[K]();
+    let va = alignof[V]();
+    let align = if ka < va { va } else { ka };
+    let value = align_up(sizeof[K](), va)?;
+    let stride = align_up(value.checked_add(sizeof[V]())?, align)?;
+    let first = align_up(cap, align)?;
+    Option::Some.((first, stride, value, first.checked_add(cap.checked_mul(stride)?)?))
+}
+
+/// The slots of a table with room for `entries` before it grows: the
+/// smallest power of two, at least 8, of which seven eighths hold them, or
+/// `None` when there is no such `usize`.
+fn slots_for(entries: usize) -> Option[usize] {
+    var cap = 8usize;
+    while entries > cap - cap / 8usize {
+        cap = cap.checked_mul(2usize)?;
+    }
+    Option::Some.(cap)
 }
 
 /// The slots of the table of `cap` slots at `base`. Caller: `base` is a
@@ -179,7 +203,12 @@ unsafe fn value_at(t: Table[K, V], i: usize) -> *V {
 /// failure. `cap` is a power of two, at least 8.
 forall K, V where Sized[K], Sized[V].
 fn try_alloc_table(cap: usize) -> Result[Uninit!, AllocError] {
-    let (first, stride, value, size) = layout[K, V](cap);
+    // `try_layout` refuses a table whose size does not fit; the rest is
+    // `layout`'s.
+    let size = match try_layout[K, V](cap) {
+        Some(sizes) => sizes.3,
+        None => return Result::Err.(AllocError::OutOfMemory),
+    };
     match Storage::try_alloc(size) {
         Err(e) => Result::Err.(e),
         Ok(u) => {
@@ -296,7 +325,15 @@ unsafe fn fill(t: Table[K, V], i: usize, c: u8, key: K, val: V) {
 /// direct use.
 forall K, V, C, H, B where HashesBy[K, C, B -> H], Sized[K], Sized[V], Copy[B].
 unsafe fn rebuild(&cx: C, builder: B, old: Uninit!, old_cap: usize, new_cap: usize) -> Uninit! {
-    let (to_raw, to_extent) = alloc_table[K, V](new_cap).into_parts();
+    unsafe rebuild_into[K, V, C, H, B](&cx, builder, old, old_cap, alloc_table[K, V](new_cap), new_cap)
+}
+
+/// `rebuild`, into `fresh`, a table of `new_cap` empty slots
+/// (`try_alloc_table`'s): for a caller that allocates it fallibly first.
+/// Caller: as for `rebuild`.
+forall K, V, C, H, B where HashesBy[K, C, B -> H], Sized[K], Sized[V], Copy[B].
+unsafe fn rebuild_into(&cx: C, builder: B, old: Uninit!, old_cap: usize, fresh: Uninit!, new_cap: usize) -> Uninit! {
+    let (to_raw, to_extent) = fresh.into_parts();
     let (from_raw, from_extent) = old.into_parts();
     let from = unsafe table[K, V](from_raw, old_cap);
     let to = unsafe table[K, V](to_raw, new_cap);
@@ -320,9 +357,38 @@ unsafe fn rebuild(&cx: C, builder: B, old: Uninit!, old_cap: usize, new_cap: usi
 
 forall K, V, B where Sized[K], Sized[V], Copy[B].
 impl HashMap![K, V, B] {
+    /// An empty map with room for at least `entries` before it grows (and 8
+    /// slots at least), under a fresh brand, that hashes its keys with
+    /// `builder`, or the allocation failure, as when the table's size does
+    /// not fit in a `usize`. Growing it later (`insert`) aborts on failure;
+    /// `try_reserve` grows it fallibly.
+    fn try_with_capacity(builder: B, entries: usize) -> Result[exists '1. (Exclusive!['1], HashMap![K, V, B, '1]), AllocError] {
+        let cap = match slots_for(entries) {
+            Some(cap) => cap,
+            None => return Result::Err.(AllocError::OutOfMemory),
+        };
+        match try_alloc_table[K, V](cap) {
+            Err(e) => Result::Err.(e),
+            Ok(u) => {
+                // `adopt`'s obligation: see "Adopting the block" in the header.
+                let exists 'open1. (a, tag, r) = unsafe Allocation!::adopt[u8](u);
+                Result::Ok.(pack 'open1. (tag, HashMap!.{ alloc: a, table: r, cap, len: 0usize, deleted: 0usize, builder, owes: obligation() }))
+            },
+        }
+    }
+
+    /// An empty map with room for at least `entries`, under a fresh brand,
+    /// that hashes its keys with `builder`: `try_with_capacity`, aborting on
+    /// failure.
+    fn with_capacity(builder: B, entries: usize) -> exists '1. (Exclusive!['1], HashMap![K, V, B, '1]) {
+        match HashMap!::try_with_capacity[K, V, B](builder, entries) {
+            Ok(map) => map,
+            Err(e) => unsafe abort(),
+        }
+    }
+
     /// An empty map with 8 slots, under a fresh brand, that hashes its keys
-    /// with `builder`, or the allocation failure. Growing it later
-    /// (`insert`) aborts on failure.
+    /// with `builder`, or the allocation failure.
     fn try_new(builder: B) -> Result[exists '1. (Exclusive!['1], HashMap![K, V, B, '1]), AllocError] {
         let cap = 8usize;
         match try_alloc_table[K, V](cap) {
@@ -501,6 +567,57 @@ impl HashMap![K, V, B, 'k] {
         // `adopt`'s obligation: see "Adopting the block" in the header.
         let exists 'open1. (a2, tag2, r2) = unsafe Allocation!::adopt[u8](u);
         pack 'open1. (tag2, HashMap!.{ alloc: a2, table: r2, cap: new_cap, len: new_len, deleted: new_deleted, builder, owes: obligation() }, found)
+    }
+
+    /// Room for at least `extra` more entries, so that many inserts of new
+    /// keys follow without allocating, or the allocation failure with the
+    /// map as it was, as when the size does not fit in a `usize`. A table
+    /// too full for them is built again, with room for them and its removed
+    /// entries' slots freed; keys are hashed again through `cx`. Rebrands
+    /// like `insert`, built again or not.
+    forall C, H where HashesBy[K, C, B -> H].
+    fn try_reserve(self, tag: Exclusive!['k], &cx: C, extra: usize) -> exists '2. (Exclusive!['2], HashMap![K, V, B, '2], Result[(), AllocError]) {
+        let { alloc: a, table: _, cap, len: n, deleted, builder, owes: _ } = self;
+        // The table has room when inserting the last of the `extra` entries
+        // finds fewer than seven eighths of its slots used, removed entries'
+        // included; otherwise it is built again with room for them, which
+        // frees the removed entries' slots.
+        let (fits, wanted) = match n.checked_add(extra) {
+            Some(needed) => match needed.checked_add(deleted) {
+                Some(used) => if used <= cap - cap / 8usize { (true, Option::Some.(cap)) } else { (false, slots_for(needed)) },
+                None => (false, slots_for(needed)),
+            },
+            None => (false, Option::None),
+        };
+        let (u, new_cap, new_deleted, result) = match wanted {
+            Some(want) => if fits {
+                (a.release(tag), cap, deleted, Result::Ok.(()))
+            } else {
+                let slots = if want > cap { want } else { cap };
+                match try_alloc_table[K, V](slots) {
+                    // `rebuild_into`'s obligation: the map's block, released,
+                    // and a table with room for every entry and more.
+                    Ok(fresh) => (unsafe rebuild_into[K, V, C, H, B](&cx, builder, a.release(tag), cap, fresh, slots), slots, 0usize, Result::Ok.(())),
+                    Err(e) => (a.release(tag), cap, deleted, Result::Err.(e)),
+                }
+            },
+            None => (a.release(tag), cap, deleted, Result::Err.(AllocError::OutOfMemory)),
+        };
+        // `adopt`'s obligation: see "Adopting the block" in the header.
+        let exists 'open1. (a2, tag2, r2) = unsafe Allocation!::adopt[u8](u);
+        pack 'open1. (tag2, HashMap!.{ alloc: a2, table: r2, cap: new_cap, len: n, deleted: new_deleted, builder, owes: obligation() }, result)
+    }
+
+    /// Room for at least `extra` more entries: `try_reserve`, aborting on
+    /// failure. Rebrands like `insert`.
+    forall C, H where HashesBy[K, C, B -> H].
+    fn reserve(self, tag: Exclusive!['k], &cx: C, extra: usize) -> exists '2. (Exclusive!['2], HashMap![K, V, B, '2]) {
+        let exists '2. (tag, map, result) = self.try_reserve(tag, &cx, extra);
+        let reserved: () = match result {
+            Ok(done) => done,
+            Err(e) => unsafe abort(),
+        };
+        pack '2. (tag, map)
     }
 
     /// Removes the entry of the key `probe` stands for, handing back its
@@ -720,6 +837,21 @@ impl OwnedMap![K, V, B] {
         }
     }
 
+    /// An empty map with room for at least `entries`, that hashes its keys
+    /// with `builder`, aborting when allocation fails.
+    fn with_capacity(builder: B, entries: usize) -> OwnedMap![K, V, B] {
+        OwnedMap!::from_map(HashMap!::with_capacity[K, V, B](builder, entries))
+    }
+
+    /// An empty map with room for at least `entries`, that hashes its keys
+    /// with `builder`, or the allocation failure.
+    fn try_with_capacity(builder: B, entries: usize) -> Result[OwnedMap![K, V, B], AllocError] {
+        match HashMap!::try_with_capacity[K, V, B](builder, entries) {
+            Ok(inner) => Result::Ok.(OwnedMap!::from_map(inner)),
+            Err(e) => Result::Err.(e),
+        }
+    }
+
     /// How many entries the map holds.
     fn len(@self) -> usize {
         var exists 'm. (tag, map) = self.into_map();
@@ -777,6 +909,26 @@ impl OwnedMap![K, V, B] {
         let exists '2. (tag, map, old) = map.insert(tag, &cx, key, val);
         self = OwnedMap!::from_map(pack '2. (tag, map));
         old
+    }
+
+    /// Room for at least `extra` more entries, so that many inserts of new
+    /// keys follow without allocating, or the allocation failure with the
+    /// map as it was (`HashMap!::try_reserve`); keys are read through `cx`.
+    forall C, H where HashesBy[K, C, B -> H].
+    fn try_reserve(@self, &cx: C, extra: usize) -> Result[(), AllocError] {
+        let exists 'm. (tag, map) = self.into_map();
+        let exists '2. (tag, map, result) = map.try_reserve(tag, &cx, extra);
+        self = OwnedMap!::from_map(pack '2. (tag, map));
+        result
+    }
+
+    /// Room for at least `extra` more entries, aborting when allocation
+    /// fails; keys are read through `cx`.
+    forall C, H where HashesBy[K, C, B -> H].
+    fn reserve(@self, &cx: C, extra: usize) {
+        let exists 'm. (tag, map) = self.into_map();
+        let exists '2. (tag, map) = map.reserve(tag, &cx, extra);
+        self = OwnedMap!::from_map(pack '2. (tag, map));
     }
 
     /// Removes the entry of the key `probe` stands for, handing back its

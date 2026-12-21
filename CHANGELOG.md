@@ -40,7 +40,8 @@ The first release.
   (`core::cap::Shared!`), atomics, parking and locks, a frame allocator, formatting, number parsing
   and printing (shortest round-trip floats), SipHash, sorting and `Duration`.
 - `alloc`: `Buffer!`, `Vec!`, `HashMap!`, owned boxes and their fused containers (`OwnedVec!`,
-  `OwnedMap!`), arenas; fallible constructors for programs that must survive running out of memory.
+  `OwnedMap!`), arenas; fallible constructors and `try_reserve` for programs that must survive
+  running out of memory.
 - `std`: files, standard streams with buffered output that never allocates, the environment,
   processes, OS threads, mutexes and condition variables, and time.
 - `libc`: the C runtime; `toml`: a TOML reader.

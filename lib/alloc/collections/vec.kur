@@ -81,11 +81,40 @@ struct Vec! {
 
 forall T where Sized[T].
 impl Vec![T] {
-    /// An empty vec with capacity 4, under
-    /// a fresh brand, or the allocation failure. `Allocation!::adopt` mints
-    /// and seals the brand, records the block's base and extent, and gives
-    /// the `Exclusive!` this signature promises with the `Ref` the vec keeps.
-    /// Growing it later aborts as `push` does.
+    /// An empty vec with room for at least `cap` elements (and at least 4)
+    /// before it grows, under a fresh brand, or the allocation failure, as
+    /// when `cap` elements do not fit in a `usize` of bytes.
+    /// `Allocation!::adopt` mints and seals the brand, records the block's
+    /// base and extent, and gives the `Exclusive!` this signature promises
+    /// with the `Ref` the vec keeps. Growing it later aborts as `push` does;
+    /// `try_reserve` grows it fallibly.
+    fn try_with_capacity(cap: usize) -> Result[exists '1. (Exclusive!['1], Vec![T, '1]), AllocError] {
+        let slots = if cap > 4usize { cap } else { 4usize };
+        let bytes = match slots.checked_mul(sizeof[T]()) {
+            Some(b) => b,
+            None => return Result::Err.(AllocError::OutOfMemory),
+        };
+        match Storage::try_alloc(bytes) {
+            Err(e) => Result::Err.(e),
+            Ok(u) => {
+                // `adopt`'s obligation: see "Adopting the block" in the header.
+                let exists 'open1. (a, tag, r) = unsafe Allocation!::adopt[T](u);
+                Result::Ok.(pack 'open1. (tag, Vec!.{ alloc: a, buf: r, len: 0usize, cap: slots }))
+            },
+        }
+    }
+
+    /// An empty vec with room for at least `cap` elements, under a fresh
+    /// brand: `try_with_capacity`, aborting on failure.
+    fn with_capacity(cap: usize) -> exists '1. (Exclusive!['1], Vec![T, '1]) {
+        match Vec!::try_with_capacity[T](cap) {
+            Ok(v) => v,
+            Err(e) => unsafe abort(),
+        }
+    }
+
+    /// An empty vec with capacity 4, under a fresh brand, or the allocation
+    /// failure.
     fn try_new() -> Result[exists '1. (Exclusive!['1], Vec![T, '1]), AllocError] {
         let initial_cap = 4usize;
         let bytes = checked_mul(initial_cap, sizeof[T]());
@@ -110,8 +139,9 @@ impl Vec![T] {
 
 forall T, 'k where Sized[T].
 impl Vec![T, 'k] {
-    /// Appends `val`, doubling the capacity when the vec is full. The only
-    /// operation here where the storage can move. Always
+    /// Appends `val`, doubling the capacity when the vec is full. With
+    /// `reserve` and `try_reserve`, the only operations here where the
+    /// storage can move. Always
     /// returns under a fresh brand, invalidating every descriptor of the old
     /// domain by type equality, growth or no growth.
     ///
@@ -153,10 +183,69 @@ impl Vec![T, 'k] {
         pack 'open1. (tag, Vec!.{ alloc: a2, buf: r2, len: n2, cap: new_cap })
     }
 
+    /// Room for at least `extra` more elements, so that many pushes and
+    /// inserts follow without allocating, or the allocation failure with the
+    /// vec as it was, as when the size does not fit in a `usize`. Grows to
+    /// twice the capacity, or to what is needed when that is more. Rebrands
+    /// like `push`, grown or not.
+    fn try_reserve(self, tag: Exclusive!['k], extra: usize) -> exists '2. (Exclusive!['2], Vec![T, '2], Result[(), AllocError]) {
+        let { alloc: a, buf: _, len: n, cap: c } = self;
+        // `release_storage`'s obligation: see "Releasing the block" in the
+        // header.
+        let u = unsafe a.release_storage(tag);
+        let wanted = match n.checked_add(extra) {
+            Some(needed) => if needed <= c {
+                Option::Some.(c)
+            } else {
+                match c.checked_mul(2usize) {
+                    Some(doubled) => Option::Some.(if doubled > needed { doubled } else { needed }),
+                    None => Option::Some.(needed),
+                }
+            },
+            None => Option::None,
+        };
+        let (u, new_cap, result) = match wanted {
+            Some(new_cap) => if new_cap == c {
+                (u, c, Result::Ok.(()))
+            } else {
+                match new_cap.checked_mul(sizeof[T]()) {
+                    Some(bytes) => match Storage::try_grow(u, bytes) {
+                        Ok(grown) => (grown, new_cap, Result::Ok.(())),
+                        Err(pair) => {
+                            let (e, same) = pair;
+                            (same, c, Result::Err.(e))
+                        },
+                    },
+                    None => (u, c, Result::Err.(AllocError::OutOfMemory)),
+                }
+            },
+            None => (u, c, Result::Err.(AllocError::OutOfMemory)),
+        };
+        // `adopt`'s obligation: see "Adopting the block" in the header.
+        let exists 'open1. (a2, tag, r2) = unsafe Allocation!::adopt[T](u);
+        pack 'open1. (tag, Vec!.{ alloc: a2, buf: r2, len: n, cap: new_cap }, result)
+    }
+
+    /// Room for at least `extra` more elements: `try_reserve`, aborting on
+    /// failure. Rebrands like `push`.
+    fn reserve(self, tag: Exclusive!['k], extra: usize) -> exists '2. (Exclusive!['2], Vec![T, '2]) {
+        let exists '2. (tag, v, result) = self.try_reserve(tag, extra);
+        let reserved: () = match result {
+            Ok(done) => done,
+            Err(e) => unsafe abort(),
+        };
+        pack '2. (tag, v)
+    }
+
     /// How many elements the vec holds. The length is the vec's own field,
     /// not a read of its storage, so no capability is presented.
     fn len(&self) -> usize {
         self.len
+    }
+
+    /// How many elements the vec has room for before it grows.
+    fn capacity(&self) -> usize {
+        self.cap
     }
 
     /// Whether the vec holds no elements.
@@ -486,6 +575,21 @@ impl OwnedVec![T] {
         OwnedVec!::from_vec(Vec!::new[T]())
     }
 
+    /// An empty vector with room for at least `cap` elements, aborting when
+    /// allocation fails.
+    fn with_capacity(cap: usize) -> OwnedVec![T] {
+        OwnedVec!::from_vec(Vec!::with_capacity[T](cap))
+    }
+
+    /// An empty vector with room for at least `cap` elements, or the
+    /// allocation failure.
+    fn try_with_capacity(cap: usize) -> Result[OwnedVec![T], AllocError] {
+        match Vec!::try_with_capacity[T](cap) {
+            Ok(inner) => Result::Ok.(OwnedVec!::from_vec(inner)),
+            Err(e) => Result::Err.(e),
+        }
+    }
+
     /// An empty vector, or the allocation failure: `Vec!::try_new`'s vec,
     /// packaged.
     fn try_new() -> Result[OwnedVec![T], AllocError] {
@@ -506,6 +610,29 @@ impl OwnedVec![T] {
     /// Whether the vector holds no elements.
     fn is_empty(@self) -> bool {
         self.@len() == 0usize
+    }
+
+    /// How many elements the vector has room for before it grows.
+    fn capacity(@self) -> usize {
+        self.cap
+    }
+
+    /// Room for at least `extra` more elements, so that many pushes and
+    /// inserts follow without allocating, or the allocation failure with the
+    /// vector as it was (`Vec!::try_reserve`).
+    fn try_reserve(@self, extra: usize) -> Result[(), AllocError] {
+        let exists 'k. (tag, v) = self.into_vec();
+        let exists '2. (tag, v, result) = v.try_reserve(tag, extra);
+        self = OwnedVec!::from_vec(pack '2. (tag, v));
+        result
+    }
+
+    /// Room for at least `extra` more elements, aborting when allocation
+    /// fails.
+    fn reserve(@self, extra: usize) {
+        let exists 'k. (tag, v) = self.into_vec();
+        let exists '2. (tag, v) = v.reserve(tag, extra);
+        self = OwnedVec!::from_vec(pack '2. (tag, v));
     }
 
     /// Adds `val` at the end.

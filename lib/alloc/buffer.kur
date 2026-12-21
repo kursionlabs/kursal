@@ -145,24 +145,51 @@ impl Buffer! {
     }
 
     /// Grows (doubling) until at least `extra` more bytes fit; a no-op
-    /// otherwise. Aborts if the size overflows `usize`. Room reserved this
+    /// otherwise: `try_reserve`, aborting on failure. Room reserved this
     /// way is what `tail_ptr` hands out, for a caller that writes into it
     /// directly (a system call filling the buffer in place) and `commit`s.
     fn reserve(self, extra: usize) -> Buffer! {
+        // The room is usually there: only growing goes through
+        // `try_reserve`, so a write's inlined check stays small.
+        if self.&remaining_capacity() >= extra {
+            return self;
+        }
+        let (b, result) = self.try_reserve(extra);
+        let reserved: () = match result {
+            Ok(done) => done,
+            Err(e) => unsafe abort(),
+        };
+        b
+    }
+
+    /// Room for at least `extra` more bytes, so that much is written without
+    /// allocating, or the allocation failure with the buffer as it was, as
+    /// when the size does not fit in a `usize`. The buffer comes back either
+    /// way.
+    fn try_reserve(self, extra: usize) -> (Buffer!, Result[(), AllocError]) {
         let { ptr: p, len: n, cap: c } = self;
-        let needed = checked_add(n, extra);
-        let has_room = needed <= c;
-        if has_room {
-            Buffer!.{ ptr: p, len: n, cap: c }
-        } else {
-            // Double, but never to less than `needed` or 16 bytes, so a
-            // buffer of capacity 0 grows too.
-            let doubled = checked_mul(c, 2usize);
-            let at_least = if needed > 16usize { needed } else { 16usize };
-            let new_cap = if doubled > at_least { doubled } else { at_least };
-            let u2 = HeapAllocator::grow(unsafe HeapAllocator::adopt_raw(p.as_ptr()), new_cap);
-            let newp = unsafe NonNull::new_unchecked(u2.into_raw());
-            Buffer!.{ ptr: newp, len: n, cap: new_cap }
+        let needed = match n.checked_add(extra) {
+            Some(needed) => needed,
+            None => return (Buffer!.{ ptr: p, len: n, cap: c }, Result::Err.(AllocError::OutOfMemory)),
+        };
+        if needed <= c {
+            return (Buffer!.{ ptr: p, len: n, cap: c }, Result::Ok.(()));
+        }
+        // Double, but never to less than `needed` or 16 bytes, so a buffer
+        // of capacity 0 grows too.
+        let at_least = if needed > 16usize { needed } else { 16usize };
+        let new_cap = match c.checked_mul(2usize) {
+            Some(doubled) => if doubled > at_least { doubled } else { at_least },
+            None => at_least,
+        };
+        // `adopt_raw`'s obligation: `p` is this buffer's block, which no
+        // other owner holds.
+        match Storage::try_grow(unsafe HeapAllocator::adopt_raw(p.as_ptr()), new_cap) {
+            Ok(u2) => (Buffer!.{ ptr: unsafe NonNull::new_unchecked(u2.into_raw()), len: n, cap: new_cap }, Result::Ok.(())),
+            Err(pair) => {
+                let (e, same) = pair;
+                (Buffer!.{ ptr: unsafe NonNull::new_unchecked(same.into_raw()), len: n, cap: c }, Result::Err.(e))
+            },
         }
     }
 
@@ -190,6 +217,11 @@ impl Buffer! {
     /// Number of initialized bytes, read through a shared lend: `b.&len()`.
     fn len(&self) -> usize {
         self.len
+    }
+
+    /// How many bytes fit before the next grow, those written included.
+    fn capacity(&self) -> usize {
+        self.cap
     }
 
     /// How many more bytes fit before the next grow: `cap - len`.
