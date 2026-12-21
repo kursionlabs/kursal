@@ -361,11 +361,13 @@ fn main() -> i32 {
         with tempfile.TemporaryDirectory(prefix="kursal-toml-") as base:
             directory = Path(base)
             deps = "".join(f'[dependencies.{d}]\npath="{LIB / d}"\n' for d in ("core", "alloc", "toml"))
-            (directory / "kur.toml").write_text(MANIFEST + deps)
+            # Without `libc`, the program names its heap: C's own, which the C compiler links anyway.
+            heap = '[package.heap]\nallocate="malloc"\nreallocate="realloc"\nfree="free"\n'
+            (directory / "kur.toml").write_text(MANIFEST + heap + deps)
             (directory / "lib.kur").write_text(source)
             resolver = resolve(directory)
             self.assertEqual([p.name for p in resolver.packages if p.name in ("std", "libc")], [])
-            self.assertEqual(runtime_of(resolver.packages), {})
+            self.assertEqual(runtime_of(resolver.packages), {"allocate": "malloc", "reallocate": "realloc", "free": "free"})
             sigs = signatures(resolver)
             program = lower(resolver, sigs)
             c_file = directory / "main.c"

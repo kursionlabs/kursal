@@ -102,6 +102,8 @@ C_KEYWORDS = set("auto break case char const continue default do double else enu
                  "inline int long register restrict return short signed sizeof static struct switch typedef "
                  "union unsigned void volatile while _Alignas _Alignof _Atomic _Bool _Complex _Generic "
                  "_Imaginary _Noreturn _Static_assert _Thread_local".split())
+# The roles of a heap's functions (`resolve.HEAP_FUNCTIONS`), in the order their names are defined.
+HEAP_FUNCTIONS = ("allocate", "reallocate", "free")
 RUNTIME_NAMES = {"KUR_TRAP", "KUR_MUSTTAIL", "KUR_NOINLINE", "KUR_ALWAYS_INLINE", "KUR_FIELD", "KUR_PTR_BITS", *(f"kur_dec_i{n}" for n in SIGNED.values()),
                  *(f"kur_{name}" for name in BIT_COUNTS),
                  "SIZE_MAX", "PTRDIFF_MIN", "PTRDIFF_MAX", "SIG_ATOMIC_MIN", "SIG_ATOMIC_MAX",
@@ -725,6 +727,8 @@ class Backend:
         self.files = files
         hooks = dict(runtime or {}) if entry is not None else {}
         self.taken.update(hooks.values())
+        # A heap's functions may be declared as externs too: `alloc::heap` calls them through its own names.
+        heap = {role: hooks.pop(role) for role in HEAP_FUNCTIONS if role in hooks}
         externs = []
         for ext in self.program.externs.values():
             if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", ext.name) or ext.name in C_KEYWORDS:
@@ -771,6 +775,9 @@ class Backend:
             # A trap stops the program through the runtime, which says where.
             prelude = PRELUDE.replace("#define KUR_TRAP() __builtin_trap()",
                                       f"_Noreturn void {hooks['trap']}(const char *);\n#define KUR_TRAP() {hooks['trap']}(__func__)")
+        # `alloc::heap` allocates through `kur_heap_allocate`, `kur_heap_reallocate` and `kur_heap_free`:
+        # the functions of the build's heap, under those names.
+        prelude += "".join(f"#define kur_heap_{role} {name}\n" for role, name in heap.items())
         out = [prelude, *self.forward, *self.defs, *externs, *datas, *protos, *bodies]
         if entry is not None:
             assert main is not None

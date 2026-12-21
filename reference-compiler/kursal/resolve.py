@@ -95,6 +95,8 @@ class Package:
     c_sources: list[Path] = field(default_factory=list)  # package-relative C sources linked into executables
     # The C functions this package's `[package.runtime]` names, by hook (`RUNTIME_HOOKS`), if it has one.
     runtime: Optional[dict[str, str]] = None
+    # The C functions this package's `[package.heap]` names, by role (`HEAP_FUNCTIONS`), if it has one.
+    heap: Optional[dict[str, str]] = None
 
 
 @dataclass
@@ -171,12 +173,39 @@ def _runtime(info: dict[str, object], manifest: Path) -> Optional[dict[str, str]
     return hooks
 
 
+# The functions a package's `[package.heap]` names, all three, each a C function `alloc::heap` calls
+# as C's `malloc`, `realloc` and `free` are called: `allocate` with a size, never 0, for a block aligned
+# for any type, or null; `reallocate` with such a block and a new size, never 0, for the block moved
+# or not, or null with the block left as it was; `free` with such a block. The packages of a build
+# decide its heap, and at most one supplies it.
+HEAP_FUNCTIONS = ("allocate", "reallocate", "free")
+
+
+def _heap(info: dict[str, object], manifest: Path) -> Optional[dict[str, str]]:
+    if "heap" not in info:
+        return None
+    table = _table(info["heap"], f"{manifest}: package.heap")
+    unknown = sorted(set(table) - set(HEAP_FUNCTIONS))
+    if unknown:
+        fail(f"{manifest}: unknown manifest key{'s' if len(unknown) > 1 else ''} {listed(unknown)}")
+    functions = {role: _string(table, manifest, role) for role in HEAP_FUNCTIONS}
+    for role, name in functions.items():
+        if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", name):
+            fail(f"{manifest}: manifest heap {role} must be a C identifier")
+    return functions
+
+
 def runtime_of(packages: list[Package]) -> dict[str, str]:
-    """The hooks of the runtime the package that supplies one names, or none."""
+    """The hooks of the runtime the package that supplies one names, and the functions of the heap the
+    package that supplies one names (`HEAP_FUNCTIONS`), by hook or role; none for either that no package
+    supplies."""
     supplied = [package for package in packages if package.runtime is not None]
     if len(supplied) > 1:
         fail(f"packages {supplied[0].name} and {supplied[1].name} both supply a runtime ([package.runtime])")
-    return dict(supplied[0].runtime or {}) if supplied else {}
+    heaps = [package for package in packages if package.heap is not None]
+    if len(heaps) > 1:
+        fail(f"packages {heaps[0].name} and {heaps[1].name} both supply a heap ([package.heap])")
+    return {**(supplied[0].runtime or {} if supplied else {}), **(heaps[0].heap or {} if heaps else {})}
 
 
 def _strings(table: dict[str, object], manifest: Path, key: str) -> list[str]:
@@ -282,7 +311,7 @@ def load(path: str | Path) -> list[Package]:
                      for alias, spec in _table(config.get("dependencies", {}), f"{manifest}: dependencies").items()}
             packages_table = _table(config.get("packages", {}), f"{manifest}: packages")
             unknown = (set(config) - {"package", "dependencies", "packages"}
-                       | set(info) - {"name", "kind", "source_root", "entry", "link_flags", "c_sources", "runtime"}
+                       | set(info) - {"name", "kind", "source_root", "entry", "link_flags", "c_sources", "runtime", "heap"}
                        | set(packages_table) - {"roots"}
                        | {key for spec in specs.values() for key in spec if key != "path"})
             if unknown:
@@ -292,6 +321,7 @@ def load(path: str | Path) -> list[Package]:
             package.link_flags = _strings(info, manifest, "link_flags")
             package.c_sources = [(root / source).resolve() for source in _strings(info, manifest, "c_sources")]
             package.runtime = _runtime(info, manifest)
+            package.heap = _heap(info, manifest)
             kind = _string(info, manifest, "kind", "library")
             if kind not in ("library", "executable"):
                 fail(f"{manifest}: manifest kind must be \"library\" or \"executable\"")

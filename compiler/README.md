@@ -98,6 +98,10 @@ constant once its function was inlined and an outer loop unrolled is then unroll
 passes each package's `[package] link_flags = ["-luv"]` entries as C compiler arguments
 after the generated C and helper sources; flags declared by dependencies are included.
 `[package] c_sources = ["native/uv.c"]` adds package-relative C sources to the same build.
+`[package.runtime]` names the C functions an executable's `main` calls, and `[package.heap]` the
+three `alloc` allocates, resizes and frees with: the C defines `kur_heap_allocate`,
+`kur_heap_reallocate` and `kur_heap_free`, which `alloc::heap` calls, as those functions'
+names ([`docs/packages.md`](../docs/packages.md)). At most one package of a build supplies each.
 The compiler prints a source line and caret below a located error; `KURSAL_DIAGNOSTICS=short`
 retains the one-line form used by the reference comparison tests. `--help`, command `--help`,
 and `--version` are available without building a package.

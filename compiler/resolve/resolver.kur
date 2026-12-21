@@ -355,6 +355,10 @@ exposed struct Package {
     // (`RUNTIME_HOOKS`).
     supplies_runtime: Ref[bool, 'k],
     runtime: ArenaMap[Str['k], Str['k], Seed, 'k],
+    // Whether its manifest has a `[package.heap]`, and the C function it names for each role there
+    // (`HEAP_FUNCTIONS`).
+    supplies_heap: Ref[bool, 'k],
+    heap: ArenaMap[Str['k], Str['k], Seed, 'k],
     // an executable's entry path
     entry: Ref[Option[ArenaVec[Str['k], 'k]], 'k],
     // module -> source path
@@ -764,6 +768,47 @@ fn read_runtime(@cx: Domain!['k], t: ArenaMap[Str['k], TomlValue['k], Seed, 'k],
     }
 }
 
+// The functions a package's `[package.heap]` names, all three, each a C function `alloc::heap` calls
+// as C's `malloc`, `realloc` and `free` are called (`resolve.HEAP_FUNCTIONS`). At most one package of a
+// build supplies a heap.
+const HEAP_FUNCTIONS: Str['static] = "allocate reallocate free";
+
+// Reads a `[package.heap]` table of `manifest` into `functions`.
+forall 'k.
+fn read_heap(@cx: Domain!['k], t: ArenaMap[Str['k], TomlValue['k], Seed, 'k], manifest: Str['k], functions: ArenaMap[Str['k], Str['k], Seed, 'k]) {
+    let keys = t.keys(@cx);
+    let unknown: ArenaVec[Str['k], 'k] = ArenaVec::new(@cx);
+    var i = 0usize;
+    while i < keys.len(&cx) {
+        if !among(@cx, keys.at(&cx, i), HEAP_FUNCTIONS) {
+            unknown.push(@cx, keys.at(&cx, i));
+        }
+        i = i + 1usize;
+    }
+    if !unknown.is_empty(&cx) {
+        unknown.sort_by(@cx, &|&cx, a, b| a.cmp(&cx, b));
+        fail(Buffer!::new().write(&cx, manifest).put(if unknown.len(&cx) > 1usize { ": unknown manifest keys " } else { ": unknown manifest key " })
+            .write(&cx, listed(@cx, unknown)));
+    }
+    let names = ArenaVec::split(@cx, Str::from_static(&cx, HEAP_FUNCTIONS), Str::from_static(&cx, " "));
+    i = 0usize;
+    while i < names.len(&cx) {
+        let role = names.at(&cx, i);
+        let name = match t.get(&cx, role) {
+            Some(value) => match value.as_string() {
+                Some(s) => s,
+                None => fail(Buffer!::new().writef_with(&cx, f"{manifest}: manifest {role} must be a string")),
+            },
+            None => fail(Buffer!::new().writef_with(&cx, f"{manifest}: manifest {role} must be a string")),
+        };
+        if !c_identifier(&cx, name) {
+            fail(Buffer!::new().writef_with(&cx, f"{manifest}: manifest heap {role} must be a C identifier"));
+        }
+        functions.insert(@cx, role, name);
+        i = i + 1usize;
+    }
+}
+
 // Whether `t` is a C identifier: a letter or `_`, then letters, digits and `_`.
 forall 'k.
 fn c_identifier(&cx: Domain!['k], t: Str['k]) -> bool {
@@ -782,10 +827,13 @@ fn c_identifier(&cx: Domain!['k], t: Str['k]) -> bool {
     true
 }
 
-// The hooks of the runtime the package that supplies one names, or none (`resolve.runtime_of`).
+// The hooks of the runtime the package that supplies one names, and the functions of the heap the
+// package that supplies one names (`HEAP_FUNCTIONS`), by hook or role; none for either that no package
+// supplies (`resolve.runtime_of`).
 forall 'k.
 fn runtime_of(@cx: Domain!['k], packages: ArenaVec[Package['k], 'k]) -> ArenaMap[Str['k], Str['k], Seed, 'k] {
     var found: Option[usize] = Option::None;
+    var heap: Option[usize] = Option::None;
     var p = 0usize;
     while p < packages.len(&cx) {
         if packages.at(&cx, p).supplies_runtime.copy(&cx) {
@@ -797,11 +845,37 @@ fn runtime_of(@cx: Domain!['k], packages: ArenaVec[Package['k], 'k]) -> ArenaMap
                 },
             };
         }
+        if packages.at(&cx, p).supplies_heap.copy(&cx) {
+            match heap {
+                Some(first) => fail(Buffer!::new().put("packages ").write(&cx, packages.at(&cx, first).name.copy(&cx)).put(" and ")
+                    .write(&cx, packages.at(&cx, p).name.copy(&cx)).put(" both supply a heap ([package.heap])")),
+                None => {
+                    heap = Option::Some.(p);
+                },
+            };
+        }
         p = p + 1usize;
     }
+    let out: ArenaMap[Str['k], Str['k], Seed, 'k] = ArenaMap::new(@cx);
     match found {
-        Some(first) => packages.at(&cx, first).runtime,
-        None => ArenaMap::new(@cx),
+        Some(first) => copy_into(@cx, packages.at(&cx, first).runtime, out),
+        None => (),
+    };
+    match heap {
+        Some(first) => copy_into(@cx, packages.at(&cx, first).heap, out),
+        None => (),
+    };
+    out
+}
+
+// Inserts every entry of `from` into `to`.
+forall 'k.
+fn copy_into(@cx: Domain!['k], from: ArenaMap[Str['k], Str['k], Seed, 'k], to: ArenaMap[Str['k], Str['k], Seed, 'k]) {
+    let keys = from.keys(@cx);
+    var i = 0usize;
+    while i < keys.len(&cx) {
+        let _old = to.insert(@cx, keys.at(&cx, i), from.at(&cx, keys.at(&cx, i)));
+        i = i + 1usize;
     }
 }
 
@@ -842,6 +916,8 @@ fn add(@cx: Domain!['k], packages: ArenaVec[Package['k], 'k], by_dir: ArenaMap[S
         c_sources: ArenaVec::new(@cx),
         supplies_runtime: ref_in(@cx, false),
         runtime: ArenaMap::new(@cx),
+        supplies_heap: ref_in(@cx, false),
+        heap: ArenaMap::new(@cx),
         entry: ref_in(@cx, entry),
         files: ArenaMap::new(@cx),
         entry_decl: ref_in(@cx, Option::None),
@@ -889,7 +965,7 @@ fn add(@cx: Domain!['k], packages: ArenaVec[Package['k], 'k], by_dir: ArenaMap[S
         i = 0usize;
         while i < info_keys.len(&cx) {
             let key = info_keys.at(&cx, i);
-            if !among(@cx, key, "name kind source_root entry link_flags c_sources runtime") {
+            if !among(@cx, key, "name kind source_root entry link_flags c_sources runtime heap") {
                 unknown.insert(@cx, key);
             }
             i = i + 1usize;
@@ -938,6 +1014,13 @@ fn add(@cx: Domain!['k], packages: ArenaVec[Package['k], 'k], by_dir: ArenaMap[S
             Some(value) => {
                 package.supplies_runtime.set(@cx, true);
                 read_runtime(@cx, table(&cx, value, in_manifest(@cx, manifest, Str::from_static(&cx, "package.runtime"))), manifest, package.runtime);
+            },
+            None => (),
+        };
+        match info.get(&cx, Str::from_static(&cx, "heap")) {
+            Some(value) => {
+                package.supplies_heap.set(@cx, true);
+                read_heap(@cx, table(&cx, value, in_manifest(@cx, manifest, Str::from_static(&cx, "package.heap"))), manifest, package.heap);
             },
             None => (),
         };

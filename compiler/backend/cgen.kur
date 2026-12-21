@@ -95,6 +95,15 @@ fn prelude(&cx: Domain!['k], trap: Option[Str['k]]) -> Buffer! {
         .put("static inline uint32_t kur_trailing_zeros(uint64_t b, uint32_t w) { return b ? (uint32_t)__builtin_ctzll(b) : w; }\n")
 }
 
+// The roles of a heap's functions (`resolve.HEAP_FUNCTIONS`), in the order their names are defined.
+const HEAP_FUNCTIONS: Str['static] = "allocate reallocate free";
+
+// Whether `name` is the role of a heap's function.
+forall 'k.
+fn is_heap_role(&cx: Domain!['k], name: Str['k]) -> bool {
+    name.is(&cx, "allocate") || name.is(&cx, "reallocate") || name.is(&cx, "free")
+}
+
 // The header every file of a split build includes: the program's types, externs, data declarations
 // and function heads.
 const HEADER: Str['static] = "kursal-decls.h";
@@ -2142,15 +2151,30 @@ impl Backend['k] {
         self.files.set(@cx, files);
         let hooks: ArenaMap[Str['k], Str['k], Seed, 'k] = if entry.is_some() { runtime } else { ArenaMap::new(@cx) };
         let hook_names = hooks.keys(@cx);
-        // the hooks' C functions but `exit`, which `main` declares as the runtime's C does
+        // the hooks' C functions but `exit`, which `main` declares as the runtime's C does, and the
+        // heap's, which may be declared as externs too: `alloc::heap` calls them through its own names
         let reserved: ArenaSet[Str['k], Seed, 'k] = ArenaSet::new(@cx);
         var h = 0usize;
         while h < hook_names.len(&cx) {
             let name = hooks.at(&cx, hook_names.at(&cx, h));
             self.taken.taken.insert(@cx, name);
-            if !hook_names.at(&cx, h).is(&cx, "exit") {
+            if !hook_names.at(&cx, h).is(&cx, "exit") && !is_heap_role(&cx, hook_names.at(&cx, h)) {
                 reserved.insert(@cx, name);
             }
+            h = h + 1usize;
+        }
+        // `alloc::heap` allocates through `kur_heap_allocate`, `kur_heap_reallocate` and
+        // `kur_heap_free`: the functions of the build's heap, under those names.
+        let heap_roles = ArenaVec::split(@cx, Str::from_static(&cx, HEAP_FUNCTIONS), Str::from_static(&cx, " "));
+        var heap = Buffer!::new();
+        h = 0usize;
+        while h < heap_roles.len(&cx) {
+            match hooks.get(&cx, heap_roles.at(&cx, h)) {
+                Some(name) => {
+                    heap = heap.put("#define kur_heap_").write(&cx, heap_roles.at(&cx, h)).put(" ").write(&cx, name).put("\n");
+                },
+                None => (),
+            };
             h = h + 1usize;
         }
         let keywords = c_keywords(@cx);
@@ -2277,7 +2301,7 @@ impl Backend['k] {
         };
         // Types, externs and data, then every head, then every body: one file, or a split build's
         // header and the files that include it.
-        var c = text_lines(&cx, text_lines(&cx, text_lines(&cx, prelude(&cx, hooks.get(&cx, Str::from_static(&cx, "trap"))).put("\n"), self.forward), self.defs), externs);
+        var c = text_lines(&cx, text_lines(&cx, text_lines(&cx, prelude(&cx, hooks.get(&cx, Str::from_static(&cx, "trap"))).put(heap).put("\n"), self.forward), self.defs), externs);
         let result = if self.linkage.is_empty() {
             c = text_lines(&cx, c, declared);
             var p = 0usize;
