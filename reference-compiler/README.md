@@ -202,7 +202,7 @@ What to look for in each output:
 
 ## Packages
 
-A package is a directory with a `kur.toml`; the root [`README.md`](../README.md), "Packages", lists
+A package is a directory with a `kur.toml`; [`docs/packages.md`](../docs/packages.md) lists
 the manifest's keys. Both build commands resolve each of a package's `c_sources` against its
 directory and compile those of every package with the generated C, then pass every package's
 `link_flags`, in package traversal order, as arguments of their own; native dependencies such as
