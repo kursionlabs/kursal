@@ -54,7 +54,6 @@ _Noreturn void kur_libc_process_exit(int32_t status);
 /* start.c */
 void kur_libc_process_start(void);
 uint64_t kur_libc_process_hash_seed(uint32_t word);
-void kur_libc_process_report_error(int32_t code);
 
 /* time.c */
 uint64_t kur_libc_time_monotonic(void);

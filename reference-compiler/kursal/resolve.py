@@ -151,11 +151,10 @@ def _string(table: dict[str, object], manifest: Path, key: str, default: Optiona
 
 
 # The hooks a package's `[package.runtime]` may name, each a C function an executable's C `main` calls:
-# `start` first, `exit` with the exit status instead of returning it, `trap` with the function's name
-# when a check fails instead of the trap instruction alone, and `report_error` with the errno of the
-# `Err` an entry returns. The packages of a build decide its runtime, and at most one supplies it; a
-# hook no package names is left out.
-RUNTIME_HOOKS = ("start", "exit", "trap", "report_error")
+# `start` first, `exit` with the exit status instead of returning it, and `trap` with the function's
+# name when a check fails instead of the trap instruction alone. The packages of a build decide its
+# runtime, and at most one supplies it; a hook no package names is left out.
+RUNTIME_HOOKS = ("start", "exit", "trap")
 
 
 def _runtime(info: dict[str, object], manifest: Path) -> Optional[dict[str, str]]:

@@ -141,7 +141,7 @@ fn main() {
             with self.assertRaisesRegex(KursError, rf"^{path}:11:9: recursive specialization "
                                                    r"Dispose::dispose at Wrap!\[T\] -> Dispose::dispose at Wrap!\[T\]: "
                                                    r"Wrap!\[Wrap!\[T\]\] must be"):
-                emit_c(program, checker, sigs.name(entry), runtime_of(resolver.packages), files=resolver.file)
+                emit_c(program, checker, program.entry, runtime_of(resolver.packages), files=resolver.file)
 
     def lower_source(self, source: str) -> None:
         """Lower, check and emit `source`, so that monomorphization's termination check runs too."""
@@ -154,7 +154,7 @@ fn main() {
             checker = check_program(program)
             entry = resolver.packages[0].entry_decl
             assert entry is not None
-            emit_c(program, checker, sigs.name(entry), runtime_of(resolver.packages), files=resolver.file)
+            emit_c(program, checker, program.entry, runtime_of(resolver.packages), files=resolver.file)
 
     def test_a_lent_closure_that_lends_more_places_at_each_level_is_rejected(self):
         # Each level would be a specialization that lends one more place than the last.

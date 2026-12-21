@@ -343,9 +343,9 @@ none and calls `libc`'s:
   word hashes to only for its own length, `_wait` sleeping on the bucket's
   condition variable only while the word still holds `expected`.
 
-`start.c`'s `kur_libc_process_start` and `_report_error` are called by the
-C `main` the compiler writes, as `libc`'s manifest names them
-(`[package.runtime]`), not declared in Kursal; they return normally or abort.
+`start.c`'s `kur_libc_process_start` is called by the
+C `main` the compiler writes, as `libc`'s manifest names it
+(`[package.runtime]`), not declared in Kursal; it returns normally or aborts.
 
 Other threads keep running while `exit` runs: a parked `Thread!`'s thread,
 or every thread when one calls `std::process::exit`. They touch only what
@@ -841,7 +841,7 @@ Types whose hidden representation protects authority or bounds:
 | `AlignProbe[T]` | `core::mem` | never built; `alignof` takes only its size |
 | `Witness!['k]` | `core::cap` | exposed to `core` alone (`exposed(package)`): evidence that a token of `'k` is lent (or, for `'static`, that `()` is), for the length of one call. It never exists as a value outside `core`: the two `Read` instances that make one (`Read[Tag!]`, `Read[()]`) build it, lend it shared to the closure their caller passed, and take it apart before they return, so other code meets it only as that closure's `&w`, a lend it cannot keep. Every other `Read` instance passes its closure on to one of them, lending a token it holds, and may hold that token only while it does: one keeping its token in a `std::sync::Mutex` takes it out for the call and puts it back. So the witness, not a lent context, is what shows a domain is readable: code reads the domain inside the closure, never after `read` returns. `core` modules read a domain's brand out of it (`Str::from_raw_parts`, `Str::from_static`). The two making instances are the whole obligation: a `core` function that returned a `Witness!`, stored one or took one by value would let it outlive its lend |
 | `File!`, `Output!`, `Input!`, `Sink!`, `Source!` | `std::io` | `File!` owns one open descriptor; forging one closes an arbitrary descriptor. `descriptor` hands out its number, which no safe function takes. `Output!` writes to standard output or error, which it does not own, or to the `File!` it owns (`File!::output`); a forged one could point at any descriptor. `Input!` reads standard input, through the C library's `stdin`, or the `File!` it owns (`File!::input`); a forged one could point at any descriptor. Each names its stream or file through a private enum (`Sink!`, `Source!`), which no code outside builds. No `File!` owns a standard stream's number: the C `main` of an executable (`kursal build`) opens `/dev/null` on each of descriptors 0, 1 and 2 the process started without, before the program runs |
-| `Args` | `std::process` | `argv` and `argc` as C's `main` received them: made only by the C `main` the compiler writes for an entry function taking one (its `argv` has `count` readable entries, each a NUL-terminated string live for the rest of the process) |
+| `Args` | `std::process` | `argv` and `argc` as C's `main` received them: made only by its `FromArgs` instance, which the wrapper the compiler writes for an entry function taking one calls with them (its `argv` has `count` readable entries, each a NUL-terminated string live for the rest of the process) |
 | `Command!` | `std::process` | a command line of `count` NUL-terminated arguments, which `process.c` splits into the table `posix_spawnp` reads, and `env_ops` environment changes in the form `process.c` parses; a forged one would hand `process.c` a mismatched count. Its streams are `Stdio!` values, whose `File` is a `File!` the command closes after `spawn` |
 | `Child!` | `std::process` | a child this process started and has not waited for, so its process id names it and no other: `wait`, `kill` and `signal` reach it. That needs SIGCHLD at its default action, which start-up sets (`kur_libc_process_start`), since a parent may have left it ignored and the kernel would then reap children by itself. A forged one would `waitpid` or signal an arbitrary process, and reap a child another component owns. Its pipe ends are `File!`s |
 | `Instant` | `std::time` | a monotonic clock reading; nothing outside makes one |

@@ -1,0 +1,185 @@
+// The function C's `main` enters: an executable's entry, `fn main(args: A) -> R` or `fn main() -> R`,
+// wrapped in one whose signature the back end writes C's `main` for, `fn() -> i32` or
+// `fn(usize, *(*u8)) -> i32`. It translates `entry.py`, whose docstring states the rule: the wrapper
+// makes the `A` through `core::process::FromArgs`, calls the entry, and makes the `R` the exit status
+// through `core::process::ExitStatus`; an `i32` is the status itself and `()` is 0. It is ordinary
+// KURS, checked with the program; an entry whose types no instance's head matches, its premises' heads
+// as well, is rejected here, by the entry's name.
+use std::collections::arena_vec::ArenaVec;
+use std::str::Str;
+use std::arena::{Domain!, ref_in};
+use std::buffer::Buffer!;
+use std::fmt::Write;
+use std::option::Option;
+use std::collections::arena_map::ArenaMap;
+use package::kurs::core::{Block, Binding, Fun, Inline, Instance, Instr, Program, Terminator, Type};
+use package::kurs::core as C;
+use package::kurs::readable::type_text;
+use package::resolve::resolver::Resolver;
+use package::sigs::signatures::Signatures;
+use package::types::ops::{Fresh, equal, subst};
+use package::types::unify::{ground, match_head};
+
+// The suffix of the wrapper's name: `app::main#entry`.
+const SUFFIX: Str['static] = "#entry";
+const FROM_ARGS: Str['static] = "core::process::FromArgs";
+const EXIT_STATUS: Str['static] = "core::process::ExitStatus";
+
+// Stops, at the entry `fun`, unless some instance of `trait_name` may hold for `ty`, which it `verb`.
+forall 'k.
+fn require(@cx: Domain!['k], r: Resolver['k], program: Program['k], fun: Fun['k], trait_name: Str['static], ty: Type['k], verb: Str['static], counter: Fresh['k]) {
+    if matchable(@cx, program.instances, Str::from_static(&cx, trait_name), ArenaVec::one(@cx, ty), 0usize, counter) {
+        return;
+    }
+    match fun.home {
+        Some(home) => r.locate(@cx, home, fun.pos),
+        None => (),
+    };
+    let shown = type_text(@cx, ty, 0usize);
+    r.fail(&cx, Buffer!::new().writef_with(&cx, f"the entry {fun.name} {verb} {shown}, for which no instance of {trait_name} holds"), fun.pos);
+}
+
+// An instruction of the wrapper, at the entry's position.
+forall 'k.
+fn instr(@cx: Domain!['k], lhs: Str['static], op: Str['static], args: ArenaVec[Str['k], 'k], ty: Option[Type['k]], tys: ArenaVec[Type['k], 'k],
+    lit: Option[Str['k]], is_unsafe: bool, fun: Fun['k]) -> Instr['k] {
+    Instr.{ lhs: ArenaVec::one(@cx, Str::from_static(&cx, lhs)), op: Str::from_static(&cx, op), args, ty, tys, lit, is_unsafe,
+        binders: ArenaVec::new(@cx), pos: fun.pos }
+}
+
+// Whether some instance of `trait_name` may hold for `args`: its head matches them, and so, in turn, do
+// those of its premises' (`entry.matchable`). False only when none can.
+forall 'k.
+fn matchable(@cx: Domain!['k], instances: ArenaMap[Str['k], ArenaVec[Instance['k], 'k], 'k], trait_name: Str['k], args: ArenaVec[Type['k], 'k],
+    depth: usize, counter: Fresh['k]) -> bool {
+    if depth > 32usize || !args.all(&cx, |&cx, t: Type['k]| ground(&cx, t)) {
+        return true;
+    }
+    let candidates = match instances.get(&cx, trait_name) {
+        Some(found) => found,
+        None => return false,
+    };
+    var i = 0usize;
+    while i < candidates.len(&cx) {
+        let inst = candidates.at(&cx, i);
+        i = i + 1usize;
+        let holds = match match_head(@cx, inst.params, inst.head, args, false, counter) {
+            Some(sub) => premises_matchable(@cx, instances, inst, sub, depth, counter),
+            None => false,
+        };
+        if holds {
+            return true;
+        }
+    }
+    false
+}
+
+// Whether `matchable` holds for each premise of `inst`, its head matched by `sub`.
+forall 'k.
+fn premises_matchable(@cx: Domain!['k], instances: ArenaMap[Str['k], ArenaVec[Instance['k], 'k], 'k], inst: Instance['k],
+    sub: ArenaMap[Str['k], Type['k], 'k], depth: usize, counter: Fresh['k]) -> bool {
+    var p = 0usize;
+    while p < inst.premises.len(&cx) {
+        let required = inst.premises.at(&cx, p);
+        let substituted: ArenaVec[Type['k], 'k] = ArenaVec::new(@cx);
+        var a = 0usize;
+        while a < required.args.len(&cx) {
+            substituted.push(@cx, subst(@cx, required.args.at(&cx, a), sub, counter));
+            a = a + 1usize;
+        }
+        if !matchable(@cx, instances, required.trait_name, substituted, depth + 1usize, counter) {
+            return false;
+        }
+        p = p + 1usize;
+    }
+    true
+}
+
+// The function C's `main` enters for the program of `r` (`LoweredProgram.entry`): its entry's wrapper,
+// or the entry itself where it was not lowered as a function of its own (one taking lent closures),
+// for the back end to reject; none for a library.
+forall 'k.
+fn entry_of(@cx: Domain!['k], r: Resolver['k], sigs: Signatures['k], program: Program['k]) -> Option[Str['k]] {
+    match r.packages.at(&cx, 0usize).entry_decl.copy(&cx) {
+        Some(decl) => {
+            let name = sigs.name(@cx, decl);
+            let wrapper = Buffer!::new().write(&cx, name).put(SUFFIX).save(@cx);
+            Option::Some.(if program.funs.contains(&cx, wrapper) { wrapper } else { name })
+        },
+        None => Option::None,
+    }
+}
+
+// Adds to `program` the function C's `main` enters for the entry of `r`, if it has one lowered as a
+// function of its own.
+forall 'k.
+fn wrap_entry(@cx: Domain!['k], r: Resolver['k], sigs: Signatures['k], program: Program['k], counter: Fresh['k]) {
+    let unit = match r.packages.at(&cx, 0usize).entry_decl.copy(&cx) {
+        Some(decl) => {
+            let name = sigs.name(@cx, decl);
+            if program.funs.contains(&cx, name) {
+                add_entry(@cx, r, program, name, counter);
+            }
+        },
+        None => (),
+    };
+}
+
+// Adds to `program` the function C's `main` enters for its entry `name`.
+forall 'k.
+fn add_entry(@cx: Domain!['k], r: Resolver['k], program: Program['k], name: Str['k], counter: Fresh['k]) {
+    let fun = program.funs.at(&cx, name);
+    if !fun.params.is_empty(&cx) || !fun.premises.is_empty(&cx) || fun.is_unsafe || !fun.places(@cx).is_empty(&cx) || fun.ptypes.len(&cx) > 1usize {
+        match fun.home {
+            Some(home) => r.locate(@cx, home, fun.pos),
+            None => (),
+        };
+        r.fail(&cx, Buffer!::new().writef_with(&cx, f"the entry {name} must be safe, not generic and without premises, and take nothing or one argument by value"), fun.pos);
+    }
+    if !fun.ptypes.is_empty(&cx) {
+        require(@cx, r, program, fun, FROM_ARGS, fun.ptypes.at(&cx, 0usize), "takes", counter);
+    }
+    if !equal(@cx, fun.ret, C::prim(&cx, "i32")) && !equal(@cx, fun.ret, C::unit(@cx)) {
+        require(@cx, r, program, fun, EXIT_STATUS, fun.ret, "returns", counter);
+    }
+    let i32 = C::prim(&cx, "i32");
+    let params: ArenaVec[Binding['k], 'k] = ArenaVec::new(@cx);
+    let instrs: ArenaVec[Instr['k], 'k] = ArenaVec::new(@cx);
+    let call_args = ArenaVec::one(@cx, name);
+    if !fun.ptypes.is_empty(&cx) {
+        params.push(@cx, Binding.{ name: Str::from_static(&cx, "%count"), ty: C::prim(&cx, "usize") });
+        params.push(@cx, Binding.{ name: Str::from_static(&cx, "%values"), ty: Type::Ptr.(ref_in(@cx, Type::Ptr.(ref_in(@cx, C::prim(&cx, "u8"))))) });
+        let args = ArenaVec::new(@cx);
+        args.push(@cx, Str::from_static(&cx, FROM_ARGS));
+        args.push(@cx, Str::from_static(&cx, "from_args"));
+        args.push(@cx, Str::from_static(&cx, "%count"));
+        args.push(@cx, Str::from_static(&cx, "%values"));
+        instrs.push(@cx, instr(@cx, "%args", "trait_call", args, Option::None, ArenaVec::one(@cx, fun.ptypes.at(&cx, 0usize)), Option::None, true, fun));
+        call_args.push(@cx, Str::from_static(&cx, "%args"));
+    }
+    instrs.push(@cx, instr(@cx, "%result", "call", call_args, Option::None, ArenaVec::new(@cx), Option::None, false, fun));
+    var status = Str::from_static(&cx, "%status");
+    if equal(@cx, fun.ret, i32) {
+        status = Str::from_static(&cx, "%result");
+    } else if equal(@cx, fun.ret, C::unit(@cx)) {
+        instrs.push(@cx, instr(@cx, "%status", "const", ArenaVec::new(@cx), Option::Some.(i32), ArenaVec::new(@cx), Option::Some.(Str::from_static(&cx, "0")), false, fun));
+    } else {
+        let args = ArenaVec::new(@cx);
+        args.push(@cx, Str::from_static(&cx, EXIT_STATUS));
+        args.push(@cx, Str::from_static(&cx, "exit_status"));
+        args.push(@cx, Str::from_static(&cx, "%result"));
+        instrs.push(@cx, instr(@cx, "%status", "trait_call", args, Option::None, ArenaVec::one(@cx, fun.ret), Option::None, false, fun));
+    }
+    let ptypes: ArenaVec[Type['k], 'k] = ArenaVec::new(@cx);
+    var p = 0usize;
+    while p < params.len(&cx) {
+        ptypes.push(@cx, params.at(&cx, p).ty);
+        p = p + 1usize;
+    }
+    let block = Block.{ label: Str::from_static(&cx, "entry"), params, instrs, term: Terminator::Ret.(status, fun.pos), brands: ArenaVec::new(@cx),
+        empty: ArenaVec::new(@cx), known: ArenaVec::new(@cx), opened: ArenaVec::new(@cx), pos: fun.pos };
+    let wrapper = Buffer!::new().write(&cx, name).put(SUFFIX).save(@cx);
+    program.funs.insert(@cx, wrapper, Fun.{ name: wrapper, params: ArenaVec::new(@cx), premises: ArenaVec::new(@cx), ret: i32, ptypes,
+        blocks: ArenaVec::one(@cx, block), locals: ArenaVec::new(@cx), is_unsafe: false, home: fun.home, pos: fun.pos,
+        shared: ArenaVec::new(@cx), inline: Inline::Free });
+}

@@ -46,7 +46,7 @@ def pipeline(package: Path) -> dict[str, Optional[str]]:
         kurs = write_program(program)
         result["kurs"] = kurs
         entry_decl = resolver.packages[0].entry_decl
-        result["entry"] = sigs.name(entry_decl) if entry_decl is not None else None
+        result["entry"] = program.entry
         result["stage"] = "check"
         facts = check_program(program)
         result["stage"] = "check-kurs"

@@ -113,13 +113,6 @@ for _stem in ("8", "16", "32", "64", "_LEAST8", "_LEAST16", "_LEAST32", "_LEAST6
         RUNTIME_NAMES.update(f"{_unsigned}INT{_stem}_{suffix}" for suffix in ("MIN", "MAX", "C", "WIDTH"))
 
 
-# The types an entry function's signature may name, by their names in KURS: its parameter (C's
-# `argv` and `argc`) and the result whose `Err` C's `main` reports as an errno.
-ARGS = "std::process::Args"
-RESULT = "core::option::Result"
-IO_ERROR = "std::io::Error!"
-
-
 class Names(set[str]):
     """C identifiers in use, with the last suffix `allocate` gave each base: a name is never released, so
     every earlier one is still taken and the next search starts there."""
@@ -537,36 +530,6 @@ class Backend:
             return [f"{path}.{part} = {value}.{part};" for part in parts]
         return [f"{path} = {value};"]
 
-    def arguments_type(self, ty: Type) -> bool:
-        """Whether an entry function may take `ty`, which C's `main` fills from `argv` and `argc`: it is
-        `std::process::Args`, by name, whose shape is a `*(*u8)` and a `usize`, in that order."""
-        if ty != Named(ARGS):
-            return False
-        shape = self.shape(ty)
-        return isinstance(shape, Struct) and len(shape.fields) == 2 and \
-            equal(shape.fields[0][1], Ptr(Ptr(Prim("u8")))) and equal(shape.fields[1][1], Prim("usize"))
-
-    def entry_result(self, ty: Type) -> Optional[str]:
-        """How C's `main` makes an entry function's result `ty` its exit status, or None if it cannot:
-        "status" returns it (`i32`), "zero" returns 0 (`()`), and "report" returns 0 for `Ok`, and 1 for
-        `Err` once the runtime's `report_error` has reported its errno. The last is
-        `core::option::Result[(), std::io::Error!]`, by name: another type of the same shape holds no
-        errno. Its shape is an enum of `Ok` of `()` and `Err` of a struct of exactly one `i32`."""
-        if equal(ty, Prim("i32")):
-            return "status"
-        if equal(ty, UNIT):
-            return "zero"
-        if ty != Named(RESULT, (UNIT, Named(IO_ERROR))):
-            return None
-        shape = self.shape(ty)
-        if not isinstance(shape, Enum) or [name for name, _ in shape.variants] != ["Ok", "Err"]:
-            return None
-        error = self.shape(shape.variants[1][1])
-        if equal(shape.variants[0][1], UNIT) and isinstance(error, Struct) and len(error.fields) == 1 and \
-                equal(error.fields[0][1], Prim("i32")):
-            return "report"
-        return None
-
     def erased(self, ty: Type) -> bool:
         """`ty` has no C representation: it is zero-size (Never included)."""
         return self.ctype(ty) == "void"
@@ -777,11 +740,12 @@ class Backend:
         main: Optional[str] = None
         if entry is not None:
             fun = self.program.funs.get(entry)
-            if fun is None or fun.params or fun.premises or fun.unsafe or fun.places or self.entry_result(fun.ret) is None or \
-                    not (fun.ptypes == () or len(fun.ptypes) == 1 and self.arguments_type(fun.ptypes[0])):
-                raise KursError(f"backend: the entry {entry} must be `fn()`, `fn() -> i32` or "
-                                "`fn() -> Result[(), std::io::Error!]`, each with or without a parameter "
-                                "`args: std::process::Args`, and safe, not generic and without premises")
+            if fun is None or fun.params or fun.premises or fun.unsafe or fun.places or not equal(fun.ret, Prim("i32")) or \
+                    not (fun.ptypes == () or len(fun.ptypes) == 2 and equal(fun.ptypes[0], Prim("usize"))
+                         and equal(fun.ptypes[1], Ptr(Ptr(Prim("u8"))))):
+                raise KursError(f"backend: the entry {entry} must be `fn() -> i32` or `fn(usize, *(*u8)) -> i32`, "
+                                "safe, not generic and without premises (a source entry is wrapped in one, "
+                                "`entry.entry_wrapper`)")
             main = self.request(fun, {})
         else:
             # The roots are the functions with nothing left to choose or discharge. One with premises gets code
@@ -814,17 +778,14 @@ class Backend:
         return "\n".join(out) + "\n"
 
     def entry_wrapper(self, fun: Fun, symbol: str, hooks: dict[str, str]) -> str:
-        """C's `main`: it calls the entry `fun`, whose C is `symbol`, with `Args` from `argv` and `argc` if
-        `fun` takes them, and makes its result the exit status (`entry_result`). It calls the runtime's
-        `start` first, if it has one, and ends through its `exit` rather than by returning (libc's never
-        runs C's `exit` beside a thread in `std::process::exit`); without one, as for a freestanding target
-        whose start-up code of its own enters `main`, it returns its status."""
+        """C's `main`: it calls the entry `fun`, whose C is `symbol`, with `argc` and `argv` if it takes them,
+        and makes its result the exit status. It calls the runtime's `start` first, if it has one, and ends
+        through its `exit` rather than by returning (libc's never runs C's `exit` beside a thread in
+        `std::process::exit`); without one, as for a freestanding target whose start-up code of its own
+        enters `main`, it returns its status."""
         if fun.ptypes:
-            shape = self.shape(fun.ptypes[0])
-            assert isinstance(shape, Struct)
-            (_, argv), (_, count) = shape.fields
             head = "int main(int argc, char **argv)"
-            call = f"{symbol}(({self.ctype(fun.ptypes[0])}){{ ({self.ctype(argv)})argv, ({self.ctype(count)})argc }})"
+            call = f"{symbol}(({self.ctype(fun.ptypes[0])})argc, ({self.ctype(fun.ptypes[1])})argv)"
         else:
             head, call = "int main(void)", f"{symbol}()"
         declare, start = "", ""
@@ -832,28 +793,8 @@ class Backend:
             declare, start = f"void {hooks['start']}(void);\n", f"{hooks['start']}(); "
         if "exit" in hooks:
             declare += f"_Noreturn void {hooks['exit']}(int32_t);\n"
-
-        def end(status: str) -> str:
-            return f"{hooks['exit']}({status});" if "exit" in hooks else f"return {status};"
-        kind = self.entry_result(fun.ret)
-        if kind == "status":
-            return f"{declare}{head} {{ {start}{end(f'(int32_t){call}' if 'exit' in hooks else f'(int){call}')} }}"
-        if kind == "zero":
-            return f"{declare}{head} {{ {start}{call}; {end('0')} }}"
-        result = self.shape(fun.ret)
-        assert isinstance(result, Enum)
-        error = self.shape(result.variants[1][1])
-        assert isinstance(error, Struct)
-        member, _ = self.member_of(error, error.fields[0][0])
-        if "report_error" not in hooks:
-            raise KursError(f"backend: the entry {fun.name} returns `Result[(), std::io::Error!]`, whose error "
-                            "a runtime reports (`report_error` in a package's `[package.runtime]`), and the "
-                            "build supplies none")
-        report = hooks["report_error"]
-        status = self.fresh_name("status")
-        return (f"{declare}void {report}(int32_t);\n{head} {{ {start}{self.ctype(fun.ret)} {status} = {call}; "
-                f"if ({self.tag(status, fun.ret)} == 0) {end('0')} "
-                f"{report}({self.payload(status, fun.ret, 'Err')}.{member}); {end('1')} }}")
+            return f"{declare}{head} {{ {start}{hooks['exit']}((int32_t){call}); }}"
+        return f"{declare}{head} {{ {start}return (int){call}; }}"
 
     # -------------------------------------------------------------- data --
 

@@ -14,7 +14,7 @@ freestanding kernels.
 | `fs.c` | `libc::fs` | `std::fs`: what a path names, directories, removing, renaming, canonicalizing, and freeing the strings C hands back |
 | `env.c` | `libc::env` | `std::env`: a variable's value |
 | `process.c` | `libc::process` | `std::process`: starting, waiting for, signalling and reading other programs; counting processors; ending this process |
-| `start.c` | `libc::process` (the hash seed) | the C `main` of an executable: start-up and the report of an entry's error |
+| `start.c` | `libc::process` (the hash seed) | the C `main` of an executable: start-up |
 | `time.c` | `libc::time` | `std::time`: the monotonic clock and `sleep` |
 | `thread.c` | `libc::thread` | `std::thread`: start and join a thread |
 | `sync.c` | `libc::sync` | `std::sync`: waiting on a word, under `core::park`'s locks and conditions |
@@ -44,9 +44,8 @@ include `libc` is compiled with all eight and linked with it, as in
 not (a program on `core` alone) with none. glibc 2.34 and later fold the
 threads library into libc, so a link without `-lpthread` may happen to work
 there, but that is not portable. Its `[package.runtime]` names the hooks the
-C `main` of an executable calls: `kur_libc_process_start` and
-`kur_libc_process_report_error` (`start.c`), and `kur_libc_process_exit` and
-`kur_libc_process_trap` (`process.c`). A package of a freestanding target
+C `main` of an executable calls: `kur_libc_process_start` (`start.c`), and
+`kur_libc_process_exit` and `kur_libc_process_trap` (`process.c`). A package of a freestanding target
 may name its own instead; the C of `kursal c --entry`, read as KURS, has no
 packages and so calls none.
 
@@ -167,11 +166,6 @@ saying why, when the seed was never drawn. Nothing changes the seed after
 start-up, so threads read it without a lock. A program whose C `main` is
 not the one `kursal build` writes (`kursal c --entry`, linked with the
 runtime) calls `kur_libc_process_start` before any Kursal code.
-
-`kur_libc_process_report_error` is called by no Kursal code either: the C
-`main` the compiler writes for an entry returning `Result[(), std::io::Error!]`
-calls it with an `Err`'s errno, and it writes `error: DESCRIPTION (error
-ERRNO)` to stderr, the description `strerror`'s.
 
 ## `time.c`
 

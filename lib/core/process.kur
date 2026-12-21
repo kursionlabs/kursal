@@ -9,3 +9,54 @@
 // position; core's aborting accessors (`Option::unwrap`, `Slice::at`, ...)
 // use it when asked for what is not there.
 export builtin::trap;
+
+use package::option::Result;
+
+// An executable's entry, `fn main(args: A) -> R` or `fn main() -> R`, is
+// entered through these two traits: the compiler writes a function that
+// makes the `A` from what C's `main` received and turns the `R` into the
+// exit status. Neither type is known to the compiler by name: `std` gives
+// `Args` and `std::io::Error!` their instances, and any package may give its
+// own types theirs. An `i32` is the status itself and `()` is 0, with no
+// instance needed.
+
+/// A type an executable's entry may take: made from the arguments C's `main`
+/// received.
+forall A.
+trait FromArgs {
+    /// Caller: `values` has `count` entries, each a live NUL-terminated
+    /// string for the rest of the process, as C's `argv` and `argc`.
+    unsafe fn from_args(count: usize, values: *(*u8)) -> A;
+}
+
+/// A type an executable's entry may return: the exit status it means.
+forall R.
+trait ExitStatus {
+    fn exit_status(result: R) -> i32;
+}
+
+/// An `i32` is the exit status.
+instance ExitStatus[i32] {
+    fn exit_status(result: i32) -> i32 {
+        result
+    }
+}
+
+/// `()` is success, 0.
+instance ExitStatus[()] {
+    fn exit_status(result: ()) -> i32 {
+        0
+    }
+}
+
+/// A `Result` exits as what it holds does: `Ok(())` with 0, and an `Err` as
+/// its error says (`std::io::Error!` writes itself on stderr and is 1).
+forall T, E where ExitStatus[T], ExitStatus[E].
+instance ExitStatus[Result[T, E]] {
+    fn exit_status(result: Result[T, E]) -> i32 {
+        match result {
+            Result::Ok(value) => ExitStatus[T]::exit_status(value),
+            Result::Err(error) => ExitStatus[E]::exit_status(error),
+        }
+    }
+}
