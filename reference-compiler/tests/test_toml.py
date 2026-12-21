@@ -318,6 +318,65 @@ class TomlTests(unittest.TestCase):
         assert self.decoder is not None
         return subprocess.run([str(self.decoder)], input=document.encode(), capture_output=True, timeout=60)
 
+    def test_a_package_without_std_parses_toml(self):
+        # `toml` needs only `core` and `alloc`: a package on those alone, with no runtime, parses a document.
+        source = """
+use alloc::arena::Domain!;
+use alloc::collections::arena_map::ArenaMap;
+use core::hash::Seed;
+use core::option::{Option, Result};
+use core::str::Str;
+use toml::parse;
+use toml::value::TomlValue;
+
+forall 'k.
+fn at(&cx: Domain!['k], table: ArenaMap[Str['k], TomlValue['k], 'k], key: Str['static]) -> Option[TomlValue['k]] {
+    table.get(&cx, Str::from_static(&cx, key))
+}
+
+fn main() -> i32 {
+    var exists 'k. cx = Domain!::new(Seed::new(1u64, 2u64));
+    var cx = cx;
+    let src = Str::from_static(&cx, "[a]\\nb = 41\\n");
+    let status = match parse(@cx, src) {
+        Result::Ok(root) => match at(&cx, root, "a") {
+            Some(a) => match a {
+                TomlValue::Table(table) => match at(&cx, table, "b") {
+                    Some(b) => match b {
+                        TomlValue::Integer(n) => n as i32 + 1,
+                        _ => 2,
+                    },
+                    None => 3,
+                },
+                _ => 4,
+            },
+            None => 5,
+        },
+        Result::Err(_e) => 6,
+    };
+    cx.dispose();
+    status
+}
+"""
+        with tempfile.TemporaryDirectory(prefix="kursal-toml-") as base:
+            directory = Path(base)
+            deps = "".join(f'[dependencies.{d}]\npath="{LIB / d}"\n' for d in ("core", "alloc", "toml"))
+            (directory / "kur.toml").write_text(MANIFEST + deps)
+            (directory / "lib.kur").write_text(source)
+            resolver = resolve(directory)
+            self.assertEqual([p.name for p in resolver.packages if p.name in ("std", "libc")], [])
+            self.assertEqual(runtime_of(resolver.packages), {})
+            sigs = signatures(resolver)
+            program = lower(resolver, sigs)
+            c_file = directory / "main.c"
+            c_file.write_text(emit_c(program, check_program(program), program.entry, runtime_of(resolver.packages)))
+            executable = directory / "main"
+            c_sources, link_flags = linked(resolver.packages)
+            built = subprocess.run(cc_command([str(c_file), *c_sources], str(executable), *link_flags),
+                                   capture_output=True, text=True)
+            self.assertEqual(built.returncode, 0, built.stderr[:500])
+            self.assertEqual(subprocess.run([str(executable)], timeout=60).returncode, 42)
+
     def test_valid_documents_read_as_tomllib_reads_them(self):
         for document in VALID:
             with self.subTest(document=document):
