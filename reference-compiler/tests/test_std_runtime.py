@@ -1550,6 +1550,59 @@ use std::fmt::Write;
                 exit(0i32)
             }''', stdout="true true false")
 
+    def test_arena_vec_reads_its_element_while_the_context_holds_its_token(self):
+        # A `Read` context may give up its token as soon as `read` returns. This one keeps it in a mutex
+        # and, the moment each `read` ends, adds 100 to element 0 through a `Ref` to it, as whoever took the
+        # token next could.
+        # `get` and `at` read the header and the element inside one `read`, so each sees the element as
+        # it was before its own read ended: 5, then 105.
+        self.expect('''use std::io::printf;
+
+            use std::arena::Domain!;
+            use std::cap::{Exclusive!, Read, Tag!, Witness!};
+            use std::collections::arena_vec::ArenaVec;
+            use std::mem::Ref;
+            use std::option::Option;
+            use std::process::{exit, trap};
+            use std::sync::Mutex;
+
+            forall 'm, 'q, 'k.
+            struct Ctx! { lock: Mutex[Option[Exclusive!['k]], 'm], node: Tag!['m, 'q], slot: Ref[u32, 'k] }
+
+            forall 'm, 'q, 'k.
+            instance Read[Ctx!['m, 'q, 'k] -> 'k] {
+                forall Ret.
+                fn read(&cx: Ctx!['m, 'q, 'k], f: closure(&_: Witness!['k]) -> Ret) -> Ret {
+                    let (v, held) = cx.lock.lock(&cx.node);
+                    match v {
+                        Some(tag) => {
+                            var tag = tag;
+                            let out = Read[Exclusive!['k] -> 'k]::read(&tag, f);
+                            // The read is over: whoever holds the token may write.
+                            let now = cx.slot.replace(@tag, 0u32);
+                            let zero = cx.slot.replace(@tag, now + 100u32);
+                            held.discharge(Option::Some.(tag));
+                            out
+                        },
+                        None => trap(),
+                    }
+                }
+            }
+
+            fn main() -> i32 {
+                var exists 'k. d = Domain!::new(std::process::hash_seed());
+                let vec: ArenaVec[u32, 'k] = ArenaVec::one(@d, 5u32);
+                let slot = match vec.get_ref(&d, 0usize) { Option::Some(r) => r, Option::None => trap() };
+                let { tag, arena } = d;
+                let exists 'm. (lock, owner, guarded) = std::sync::mutex(Option::Some.(tag));
+                let exists 'q, 'r. (n1, n2, sp) = owner.split();
+                let ctx = Ctx!.{ lock, node: n1, slot };
+                let got = match vec.get(&ctx, 0usize) { Option::Some(x) => x, Option::None => 0u32 };
+                let then = vec.at(&ctx, 0usize);
+                printf(f"{got} {then}");
+                exit(0i32)
+            }''', stdout="5 105")
+
     def test_a_nul_in_an_environment_change_fails_the_spawn(self):
         # A NUL would end a name or value early and start a change of its own in the bytes `spawn`
         # hands the C runtime: `x`, NUL, `sB` would set B and swallow the `env_remove` after it.
