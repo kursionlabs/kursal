@@ -152,7 +152,12 @@ def cached(stem: str, key: str, make: Callable[[], list]) -> list:
 def self_built_compiler(kc1: Path) -> Path:
     """kc2, the compiler kc1 builds from compiler/, kept in .build/ beside kc1; its C, split, is in kc2.build."""
     kc2 = kc1.with_name(kc1.name.replace("kursal-", "kursal-self-"))
-    if not kc2.exists():
+    if kc2.exists():
+        return kc2
+    with open(CACHE / "kursal-self.lock", "w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        if kc2.exists():
+            return kc2
         started = time.monotonic()
         result = run_kursal(kc1, "build", str(COMPILER), "-o", str(kc2), "--times")
         if result.returncode != 0:
@@ -162,7 +167,8 @@ def self_built_compiler(kc1: Path) -> Path:
 
 
 def build_compiler() -> Path:
-    """The compiler binary, rebuilt when its sources or the library's change."""
+    """The compiler binary, rebuilt when its sources or the library's change. Test processes running at
+    once build it once: the first takes kursal.lock while it builds, and the others wait for it."""
     sources = sorted([*COMPILER.rglob("*.kur"), *COMPILER.rglob("*.toml"), *(ROOT / "lib").rglob("*.kur"),
                       *(ROOT / "reference-compiler/kursal").glob("*.py")])
     digest = hashlib.sha256()
@@ -170,17 +176,27 @@ def build_compiler() -> Path:
         digest.update(str(path.relative_to(ROOT)).encode())
         digest.update(path.read_bytes())
     binary = CACHE / f"kursal-{digest.hexdigest()[:16]}"
-    if not binary.exists():
-        CACHE.mkdir(exist_ok=True)
+    if binary.exists():
+        return binary
+    CACHE.mkdir(exist_ok=True)
+    with open(CACHE / "kursal.lock", "w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        if binary.exists():
+            return binary
         for old in CACHE.glob("kursal-*"):
+            if old.suffix == ".lock":
+                continue
             if old.is_dir():
                 shutil.rmtree(old)
             else:
                 old.unlink()
-        built = subprocess.run([sys.executable, str(ROOT / "reference-compiler/tools/build.py"), str(COMPILER), str(binary)],
+        # Built under another name and renamed, so no process sees a binary half written.
+        partial = binary.with_name(binary.name + ".partial")
+        built = subprocess.run([sys.executable, str(ROOT / "reference-compiler/tools/build.py"), str(COMPILER), str(partial)],
                                capture_output=True, text=True)
         if built.returncode != 0:
             raise RuntimeError(built.stdout + built.stderr)
+        partial.replace(binary)
     return binary
 
 
@@ -1643,13 +1659,28 @@ UNRECORDED = ("test_compiler", "test_examples", "test_library", "test_kurs", "te
               "test_place_translation")
 
 
-def recorded(module_name: str) -> tuple[list[str], list[tuple[dict[str, str], str]]]:
-    """What a test module's tests check and lower, from one run of them with `parse_program`,
+def test_ids(module_name: str) -> list[str]:
+    """The name of each test of a test module, in the order a run of the module takes them."""
+    ids: list[str] = []
+
+    def walk(suite: unittest.TestSuite | unittest.TestCase) -> None:
+        if isinstance(suite, unittest.TestSuite):
+            for test in suite:
+                walk(test)
+        else:
+            ids.append(suite.id())
+    walk(unittest.TestLoader().loadTestsFromName(module_name))
+    return ids
+
+
+def recorded(test_name: str) -> tuple[list[str], list[tuple[dict[str, str], str]]]:
+    """What a test of a module checks and lowers, from one run of it with `parse_program`,
     `check_program` and `lower` watched: the core programs it checks, as KURS (a program checked as it was
     read is its own text, so positions stay as the test wrote them; any other is written out), and the
     packages it lowers outside the repository, each as the files of the directory holding the packages
     lowered, by relative path, and the path lowered."""
     sys.setrecursionlimit(20000)
+    module_name = ".".join(test_name.split(".")[:2])
     module = importlib.import_module(module_name)
     texts: dict[int, str] = {}
     programs: list[str] = []
@@ -1695,10 +1726,15 @@ def recorded(module_name: str) -> tuple[list[str], list[tuple[dict[str, str], st
     for m in patched:
         m.lower = watched
     try:
-        unittest.TestLoader().loadTestsFromModule(module).run(unittest.TestResult())
+        unittest.TestLoader().loadTestsFromName(test_name).run(unittest.TestResult())
     finally:
         for m in patched:
             m.lower = real_lower
+        # A worker records many tests of one module in turn: each watches the module's own functions.
+        if real_parse is not None:
+            module.parse_program = real_parse
+        if real_check is not None:
+            module.check_program = real_check
     return programs, packages
 
 
@@ -1706,13 +1742,15 @@ RECORDED_SOURCES = [*TESTS.glob("*.py"), *(ROOT / "reference-compiler/kursal").g
 
 
 def recordings() -> list:
-    """`recorded` for every test module but the `UNRECORDED`, computed once per change to the sources: the
+    """`recorded` for every test of the test modules but the `UNRECORDED`, computed once per change to the sources: the
     distinct core programs, then every package lowered."""
     modules = sorted(path.stem for path in TESTS.glob("test_*.py") if path.stem not in UNRECORDED)
 
     def make() -> list:
-        with ProcessPoolExecutor(max_workers=min(8, os.cpu_count() or 1)) as pool:
-            found = list(pool.map(recorded, [f"tests.{module}" for module in modules]))
+        # A test at a time rather than a module, so that no long module holds up the rest.
+        tests = [name for module in modules for name in test_ids(f"tests.{module}")]
+        with ProcessPoolExecutor(max_workers=os.cpu_count() or 1) as pool:
+            found = list(pool.map(recorded, tests, chunksize=4))
         return [list(dict.fromkeys(text for programs, _ in found for text in programs)),
                 [package for _, packages in found for package in packages]]
 
