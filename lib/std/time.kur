@@ -1,109 +1,21 @@
 //! Time: `Instant`, a reading of a monotonic clock; `Duration`, a span of
-//! time; and `sleep`. `Duration`'s arithmetic, and an `Instant` moved by
-//! one, saturate: at the largest `Duration` or `Instant` going up, at zero
-//! going down. Both compare with `Ord`, so a deadline is an `Instant`:
-//! `Instant::now() >= start.add(timeout)`, or `start.elapsed() >= timeout`.
+//! time (`core::time`'s); and `sleep`. `Duration`'s arithmetic, and an
+//! `Instant` moved by one, saturate: at the largest `Duration` or `Instant`
+//! going up, at zero going down. Both compare with `Ord`, so a deadline is
+//! an `Instant`: `!Ord[Instant, Instant, ()]::cmp(&(), &now, &deadline).is_lt()`,
+//! or `start.elapsed().as_nanos() >= timeout.as_nanos()`.
 use package as std;
+
+// `core`'s, which needs no clock.
+export core::time::Duration;
 
 use core::cmp::{Eq, Ord, Order};
 use libc::time::{kur_libc_time_monotonic, kur_libc_time_sleep};
 
-/// A span of time, in nanoseconds: up to some 584 years.
-exposed struct Duration {
-    nanoseconds: u64,
-}
-
-impl Duration {
-    /// A duration of `nanoseconds` nanoseconds.
-    fn from_nanos(nanoseconds: u64) -> Duration {
-        Duration.{ nanoseconds }
-    }
-
-    /// A duration of `milliseconds` milliseconds.
-    fn from_millis(milliseconds: u64) -> Duration {
-        Duration.{ nanoseconds: saturating_mul(milliseconds, 1000000u64) }
-    }
-
-    /// A duration of `seconds` seconds.
-    fn from_secs(seconds: u64) -> Duration {
-        Duration.{ nanoseconds: saturating_mul(seconds, 1000000000u64) }
-    }
-
-    /// The whole nanoseconds.
-    fn as_nanos(self) -> u64 {
-        self.nanoseconds
-    }
-
-    /// The whole milliseconds.
-    fn as_millis(self) -> u64 {
-        self.nanoseconds / 1000000u64
-    }
-
-    /// The whole seconds.
-    fn as_secs(self) -> u64 {
-        self.nanoseconds / 1000000000u64
-    }
-
-    /// Whether the duration is no time at all.
-    fn is_zero(self) -> bool {
-        self.nanoseconds == 0u64
-    }
-
-    /// The two durations together.
-    fn add(self, other: Duration) -> Duration {
-        Duration.{ nanoseconds: saturating_add(self.nanoseconds, other.nanoseconds) }
-    }
-
-    /// What is left of this duration after `other`; zero if `other` is
-    /// longer.
-    fn sub(self, other: Duration) -> Duration {
-        Duration.{ nanoseconds: saturating_sub(self.nanoseconds, other.nanoseconds) }
-    }
-
-    /// The duration `times` times over.
-    fn mul(self, times: u64) -> Duration {
-        Duration.{ nanoseconds: saturating_mul(self.nanoseconds, times) }
-    }
-}
-
-/// `a + b`, or the largest `u64` when the sum is past it. Used by
-/// `Duration` and `Instant`; not meant for direct use.
-fn saturating_add(a: u64, b: u64) -> u64 {
-    if a > 18446744073709551615u64 - b { 18446744073709551615u64 } else { a + b }
-}
-
-/// `a - b`, or 0 when `b` is larger. Used by `Duration` and `Instant`; not
-/// meant for direct use.
-fn saturating_sub(a: u64, b: u64) -> u64 {
-    if b > a { 0u64 } else { a - b }
-}
-
-/// `a * b`, or the largest `u64` when the product is past it. Used by
-/// `Duration`; not meant for direct use.
-fn saturating_mul(a: u64, b: u64) -> u64 {
-    if a != 0u64 && b > 18446744073709551615u64 / a { 18446744073709551615u64 } else { a * b }
-}
-
-/// Durations are equal when they are as long.
-forall C.
-instance Eq[Duration, Duration, C] {
-    fn eq(&cx: C, &a: Duration, &b: Duration) -> bool {
-        a.nanoseconds == b.nanoseconds
-    }
-}
-
-/// The shorter duration orders first.
-forall C.
-instance Ord[Duration, Duration, C] {
-    fn cmp(&cx: C, &a: Duration, &b: Duration) -> Order {
-        Ord[u64, u64, C]::cmp(&cx, &a.nanoseconds, &b.nanoseconds)
-    }
-}
-
 /// Suspends the calling thread for at least `duration`, sleeping on for what
 /// is left when a signal interrupts it.
 fn sleep(duration: Duration) {
-    unsafe kur_libc_time_sleep(duration.nanoseconds);
+    unsafe kur_libc_time_sleep(duration.as_nanos());
 }
 
 /// A reading of `CLOCK_MONOTONIC`: it never goes back, and its start is
@@ -121,7 +33,7 @@ impl Instant {
 
     /// The time from `earlier` to this reading; zero if `earlier` is later.
     fn since(self, earlier: Instant) -> Duration {
-        Duration.{ nanoseconds: saturating_sub(self.nanoseconds, earlier.nanoseconds) }
+        Duration::from_nanos(self.nanoseconds.saturating_sub(earlier.nanoseconds))
     }
 
     /// The time from this reading to now: `Instant::now().since(self)`.
@@ -131,7 +43,7 @@ impl Instant {
 
     /// The reading `duration` after this one.
     fn add(self, duration: Duration) -> Instant {
-        Instant.{ nanoseconds: saturating_add(self.nanoseconds, duration.nanoseconds) }
+        Instant.{ nanoseconds: self.nanoseconds.saturating_add(duration.as_nanos()) }
     }
 }
 

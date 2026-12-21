@@ -1576,6 +1576,28 @@ use std::fmt::Write;
                 if sums && compared && instants { 0 } else { 1 }
             }''')
 
+    def test_a_package_on_core_alone_has_durations_and_sorting(self):
+        # `Duration` needs no clock and the block sorts no allocator: both are `core`'s, with no runtime.
+        result = self.run_program('''
+            use core::cmp::Ord;
+            use core::sort::{sort_stable_at, sort_unstable_at};
+            use core::time::Duration;
+            fn main() -> i32 {
+                let block = unsafe core::mem::alloca[(u32, u32, u32, u32)]();
+                let scratch = unsafe core::mem::alloca[(u32, u32, u32, u32)]();
+                unsafe *block = (4u32, 1u32, 3u32, 2u32);
+                unsafe sort_unstable_at(unsafe (block as *u32), 4usize, &|&a: u32, &b: u32| Ord[u32, u32, ()]::cmp(&(), &a, &b));
+                let (a, b, c, d) = unsafe *block;
+                unsafe *block = (1u32, 4u32, 2u32, 3u32);
+                unsafe sort_stable_at(&(), unsafe (block as *u32), unsafe (scratch as *u32), 4usize,
+                    &|&cx: (), x: u32, y: u32| Ord[u32, u32, ()]::cmp(&cx, &y, &x));
+                let (e, f, g, h) = unsafe *block;
+                let span = Duration::from_secs(1u64).add(Duration::from_millis(500u64)).mul(2u64);
+                if a == 1u32 && b == 2u32 && c == 3u32 && d == 4u32 && e == 4u32 && f == 3u32 && g == 2u32 && h == 1u32
+                    && span.as_millis() == 3000u64 { 7 } else { 1 }
+            }''', deps=("core",))
+        self.assertEqual(result.returncode, 7, result.stderr)
+
     def test_options_results_orders_and_units_compare_and_hash(self):
         """`Eq` and `Hash` for every enum in core, each payload lent where it lies, so a linear one works;
         `Ord` for `Order` and `()`, and none for `Option` or `Result`."""
