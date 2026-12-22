@@ -90,6 +90,31 @@ class InlineTests(unittest.TestCase):
         self.assertEqual(calls(out.funs["doubled"]), ["pair"])
         self.assertEqual(run(c_of(source)), 2)
 
+    def test_the_pointer_of_a_raw_target_is_renamed_with_the_body(self):
+        # `run` forwards to the closure, whose body is then `main`'s own: its `%a` is the pointer `main`
+        # passes, to 7, not `main`'s `%a`, to 4.
+        c = c_of("""
+(fun get i32 ((& i32)) (entry ((&v i32)) (= %r (load &v)) (ret %r)))
+(fun main#closure0 i32 ((ptr i32)) (entry ((%a (ptr i32))) (unsafe (= %r (call get &*%a))) (ret %r)))
+(fun run i32 ((ptr i32) (fn ((ptr i32)) i32)) (entry ((%e (ptr i32)) (%c (fn ((ptr i32)) i32))) (= %r (call %c %e)) (ret %r)))
+(fun main i32 ()
+  (entry () (unsafe (= %a (alloca i32))) (= %four (const i32 4)) (unsafe (= %s (ptr_store %a %four)))
+    (unsafe (= %p (alloca i32))) (= %q (copy %p)) (= %seven (const i32 7)) (unsafe (= %t (ptr_store %q %seven)))
+    (= %f (fn main#closure0)) (= %r (call run %p %f)) (ret %r)))""")
+        self.assertEqual(run(c), 7)
+
+    def test_an_inlined_body_takes_no_name_its_caller_binds(self):
+        # `main` already binds the name the first inlined body's `%x` would take, `%x#i1_1`: the body's
+        # names take the next count, and `main` adds its own 100 to 5 + 1.
+        source = """
+(fun (inline never) inner u32 (u32) (entry ((%a u32)) (= %one (const u32 1)) (= %s (add %a %one)) (ret %s)))
+(fun fwd u32 (u32) (entry ((%a u32)) (= %x (copy %a)) (= %r (call inner %x)) (ret %r)))
+(fun main i32 ()
+  (entry () (= %m (const u32 5)) (= %x#i1_1 (const u32 100)) (= %v (call fwd %m)) (= %w (add %v %x#i1_1))
+    (= %i (int_cast %w i32)) (ret %i)))"""
+        self.assertEqual(calls(self.inlined(source).funs["main"]), ["inner"])
+        self.assertEqual(run(c_of(source)), 106)
+
     def test_lowered_programs_are_checked_again(self):
         for name in ("format_strings", "iter_custom", "blockalloc", "lisp"):
             with self.subTest(example=name):

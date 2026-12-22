@@ -5,7 +5,8 @@ the self-hosted compiler in [`compiler/`](../compiler/) must agree with: source 
 resolved, typed, lowered to KURS (the core language), checked, and translated to C. The translation
 leaves out what the C would not use, reads values where they lie instead of copying them, passes
 large aggregates by pointer, and turns calls in tail position into jumps (`plan.py`, `cgen.py`;
-[`compiler/README.md`](../compiler/README.md), "The C backend"); there are no passes over KURS.
+[`compiler/README.md`](../compiler/README.md), "The C backend"). Before the C, two passes over KURS
+inline forwarders and closures used once (`inline.py`) and propagate copies (`copies.py`).
 
 It needs only Python 3.12+. [uv](https://docs.astral.sh/uv/) manages the
 development tools (`pyproject.toml`, `uv.lock`); mypy checks `kursal/`.
@@ -20,6 +21,7 @@ development tools (`pyproject.toml`, `uv.lock`); mypy checks `kursal/`.
 | Inference | `infer.py`, `unify.py`, `types.py` | the type of every expression; call targets; closure captures |
 | Lowering | `lower.py`, `placeflow.py`, `promote.py` | a KURS program (`core.py`), with `&` places and block contracts |
 | Checking | `check.py` | acceptance by the core rules |
+| KURS passes | `inline.py`, `copies.py` | the checked program with calls inlined and copies propagated |
 | C | `plan.py`, `cgen.py`, `mangle.py` | one C translation unit |
 
 `kurs.py` reads and writes serialized KURS (S-expressions, `sexpr.py`), and `readable.py`
