@@ -689,10 +689,12 @@ class Plan:
 
         def read_beside(i: int, x: str, q: str) -> bool:
             """Another argument of the call at `i` than the one value of `x` it lends reads what the lend
-            writes: `x` again (`adapt(p, p)`, where the lent copy of `p` and the other are one class), or a
-            value lying at a path overlapping `q`. The call reads it during the lend."""
+            writes: `x` again (`adapt(p, p)`, where the lent copy of `p` and the other are one class), a
+            value lying at a path overlapping `q`, or one `q` goes into (`adapt(w.part, w)`, where `w` is a
+            value that lies at no place). The call reads it during the lend."""
             values = [find(arg) for arg in instrs[i].args[1:] if arg.startswith("%")]
-            return values.count(x) > 1 or any(r != x and r in valid and overlap(candidates[r][0], q) for r in values)
+            return values.count(x) > 1 or any(r != x and (overlap(r, q) or r in valid and overlap(candidates[r][0], q))
+                                              for r in values)
 
         for i in sorted(lent):
             paths = [q for _, q in lent[i]]
