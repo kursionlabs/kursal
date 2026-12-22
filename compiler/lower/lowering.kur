@@ -1385,23 +1385,24 @@ impl FnLower['k] {
         name
     }
 
-    // The function's `#[inline(...)]`; a lifted one has none.
+    // The function's `#[inline(...)]`, also when it is specialized for the closures it is lent; a
+    // lifted one has none.
     fn inline(self, &cx: Domain!['k]) -> Inline {
-        match self.mode.copy(&cx) {
-            Plain(f) => {
-                var i = 0usize;
-                var found = Inline::Free;
-                while i < f.attributes.len(&cx) {
-                    let a = f.attributes.at(&cx, i);
-                    if a.name.is(&cx, "inline") && a.args.len(&cx) == 1usize {
-                        found = if a.args.at(&cx, 0usize).is(&cx, "never") { Inline::Never } else { Inline::Always };
-                    }
-                    i = i + 1usize;
-                }
-                found
-            },
-            _ => Inline::Free,
+        let f = match self.mode.copy(&cx) {
+            Plain(f) => f,
+            Special(f, _sig, _key) => f,
+            _ => return Inline::Free,
+        };
+        var i = 0usize;
+        var found = Inline::Free;
+        while i < f.attributes.len(&cx) {
+            let a = f.attributes.at(&cx, i);
+            if a.name.is(&cx, "inline") && a.args.len(&cx) == 1usize {
+                found = if a.args.at(&cx, 0usize).is(&cx, "never") { Inline::Never } else { Inline::Always };
+            }
+            i = i + 1usize;
         }
+        found
     }
 
     fn lifted(self, &cx: Domain!['k]) -> bool {
@@ -2343,8 +2344,9 @@ impl FnLower['k] {
             if j < lent.len(&cx) && lent.at(&cx, j) == k {
                 let (ns, nm) = key.at(&cx, j);
                 let (_params, env_ty, s_tys, m_tys, code_ty) = special_parts(@cx, ty, j, ns, nm);
-                let env = Buffer!::new().put("%a_e_").write(&cx, name).save(@cx);
-                let code = Buffer!::new().put("%a_c_").write(&cx, name).save(@cx);
+                // `#` is in no name a program writes, so no parameter's `%a_NAME` is either.
+                let env = Buffer!::new().put("%a_").write(&cx, name).put("#env").save(@cx);
+                let code = Buffer!::new().put("%a_").write(&cx, name).put("#code").save(@cx);
                 let block = self.current(&cx);
                 block.params.push(@cx, C::Binding.{ name: env, ty: env_ty });
                 let l_prefix = Buffer!::new().put("&").write(&cx, name).put("#l").save(@cx);
