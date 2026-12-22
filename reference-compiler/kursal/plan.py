@@ -686,6 +686,14 @@ class Plan:
             return False
 
         valid = {c for c, (path, origin, _) in candidates.items() if kept(c, path, origin)}
+
+        def read_beside(i: int, x: str, q: str) -> bool:
+            """Another argument of the call at `i` than the one value of `x` it lends reads what the lend
+            writes: `x` again (`adapt(p, p)`, where the lent copy of `p` and the other are one class), or a
+            value lying at a path overlapping `q`. The call reads it during the lend."""
+            values = [find(arg) for arg in instrs[i].args[1:] if arg.startswith("%")]
+            return values.count(x) > 1 or any(r != x and r in valid and overlap(candidates[r][0], q) for r in values)
+
         for i in sorted(lent):
             paths = [q for _, q in lent[i]]
             others = [arg for arg in instrs[i].args[1:] if is_place(arg)]
@@ -693,6 +701,7 @@ class Plan:
                    (candidates[x][2] == -1 or (label, candidates[x][2]) in self.in_place) and
                    ((label, root_of(q)) not in self.shared_params and last.get(root_of(q), -1) <= i
                     if q.startswith("%") else stored_back(i, k, q))
+                   and not read_beside(i, x, q)
                    for k, (x, q) in enumerate(lent[i])) and \
                     not any(overlap(p, q) for k, p in enumerate(paths) for q in paths[k + 1:]) and \
                     not any(overlap(p, q) for p in paths for q in others):

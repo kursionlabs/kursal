@@ -2420,6 +2420,60 @@ fn main() -> i32 {
             for app in ("ours", "reference"):
                 self.assertEqual(subprocess.run([str(root / app)], timeout=60).returncode, 21, app)
 
+    def test_a_value_lent_in_place_is_read_by_no_other_argument(self):
+        """A lend in place lends a value where it lies, which the call it is lent to must read no more: here
+        it reads it again as its other argument, a copy of the one lent, so the write through the lend is
+        not that copy's. Each compiler builds each, the reference at -O0, where its C did as it says; the
+        first two lend a copy of `p` through an adapter of the program's own shape, the last through one
+        lowering makes for a copy holding a brand."""
+        programs = (
+            "fn go(x: P, y: P) -> (P, i32) { adapt(x, y) }\nfn main() -> i32 { let (_s, r) = go(mk(), mk()); "
+            "let p = mk(); let (_t, q) = go(p, p); r * 0i32 + q }",
+            "fn main() -> i32 { let p = mk(); let (_s, r) = adapt(p, p); r }",
+        )
+        shared = """
+struct P { a: i32, b: i32, c: i32, d: i32, e: i32 }
+fn mk() -> P { P.{ a: 7i32, b: 1i32, c: 2i32, d: 3i32, e: 4i32 } }
+fn touch(@p: P, y: P) -> i32 {
+    p.a = 99i32;
+    y.a
+}
+fn adapt(x: P, y: P) -> (P, i32) {
+    var s = x;
+    let r = touch(@s, y);
+    (s, r)
+}
+"""
+        branded = """
+use std::cap::{Brand, fresh};
+forall 'k.
+struct P { a: i32, b: i32, c: i32, d: i32, e: i32, m: Brand['k] }
+forall 'k.
+fn touch(@p: P['k], y: P['k]) -> i32 {
+    p.a = 99i32;
+    y.a
+}
+fn main() -> i32 {
+    let exists 'k. k: Brand['k] = fresh();
+    let p = P.{ a: 7i32, b: 1i32, c: 2i32, d: 3i32, e: 4i32, m: k };
+    var x = p;
+    touch(@x, p)
+}
+"""
+        for source in (*(shared + program for program in programs), branded):
+            with self.subTest(source=source[-60:]), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                (root / "kur.toml").write_text(manifest("app", entry="main") + f'[dependencies.std]\npath="{LIB / "std"}"\n')
+                (root / "lib.kur").write_text(source)
+                built = self.run_compiler("build", str(root), "-o", str(root / "ours"))
+                self.assertEqual(built.returncode, 0, built.stderr)
+                reference = subprocess.run([sys.executable, str(ROOT / "reference-compiler/tools/build.py"), "-O", "0",
+                                            str(root), str(root / "reference")],
+                                           capture_output=True, text=True, timeout=TIME_LIMIT, env=dict(os.environ, KURSAL_LIB=str(LIB)))
+                self.assertEqual(reference.returncode, 0, reference.stderr)
+                for app in ("ours", "reference"):
+                    self.assertEqual(subprocess.run([str(root / app)], timeout=60).returncode, 7, app)
+
     def test_negated_and_f32_literals_as_each_compiler_builds_them(self):
         """An integer's -0 is 0, a float's -0 keeps its sign, and an f32 literal just under the midpoint
         past the largest f32 is that f32: 0 + 1 + 2 + 0."""
