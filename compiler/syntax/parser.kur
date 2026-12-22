@@ -49,13 +49,32 @@ exposed struct Lexer {
     last: Ref[(usize, usize, u32), 'k],
 }
 
-// A byte that can start a name: a letter, `_`, or any byte of a non-ASCII character.
+// A byte that can start a name: an ASCII letter or `_`. Source is ASCII outside strings and comments.
 fn is_name_start(b: u8) -> bool {
-    (b >= b'a' && b <= b'z') || (b >= b'A' && b <= b'Z') || b == b'_' || b >= 128u8
+    (b >= b'a' && b <= b'z') || (b >= b'A' && b <= b'Z') || b == b'_'
 }
 
 fn is_name_byte(b: u8) -> bool {
     is_name_start(b) || is_digit(b)
+}
+
+// `point` as Unicode writes it: `U+` and at least four uppercase hex digits.
+forall 'k.
+fn code_point_name(&cx: Domain!['k], out: Buffer!, point: u32) -> Buffer! {
+    let digits = Str::from_static(&cx, "0123456789ABCDEF");
+    var shift = 20u32;
+    while shift > 12u32 && (point >> shift) == 0u32 {
+        shift = shift - 4u32;
+    }
+    var out = out.put("U+");
+    while true {
+        out = out.write_byte(digits.byte_or_zero(&cx, ((point >> shift) & 15u32) as usize));
+        if shift == 0u32 {
+            break;
+        }
+        shift = shift - 4u32;
+    }
+    out
 }
 
 // `word` is one of `keywords`, compared in place.
@@ -137,7 +156,26 @@ impl Lexer['k] {
 
     fn fail_at(self, @cx: Domain!['k], offset: usize) -> ! {
         let (line, col) = self.loc(@cx, offset);
+        let b = self.byte(&cx, offset);
+        if b >= 128u8 {
+            let point = self.code_point(&cx, offset);
+            let named = code_point_name(&cx, Buffer!::new().writef_with(&cx, f"{self.file}:{line}:{col}: "), point);
+            fail(named.put(" is not ASCII, which source is outside strings and comments"))
+        }
         fail(Buffer!::new().writef_with(&cx, f"{self.file}:{line}:{col}: syntax error"))
+    }
+
+    // The code point of the UTF-8 character at `offset`, by its lead byte.
+    fn code_point(self, &cx: Domain!['k], offset: usize) -> u32 {
+        let lead = self.byte(&cx, offset) as u32;
+        let (count, bits) = if lead >= 240u32 { (3usize, lead & 7u32) } else if lead >= 224u32 { (2usize, lead & 15u32) } else if lead >= 192u32 { (1usize, lead & 31u32) } else { (0usize, lead) };
+        var point = bits;
+        var k = 1usize;
+        while k <= count {
+            point = (point << 6u32) | ((self.byte(&cx, offset + k) as u32) & 63u32);
+            k = k + 1usize;
+        }
+        point
     }
 
     fn run(self, @cx: Domain!['k]) -> ArenaVec[Tok['k], 'k] {

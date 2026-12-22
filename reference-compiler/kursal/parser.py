@@ -27,7 +27,7 @@ KEYWORDS = frozenset(
     "closure exists foreach of in for while break continue if else match let var mut return pack true false self _".split())
 
 SCAN = re.compile(r"""
-  (?P<ws>\s+|//[^\n]*|/\*(?:.|\n)*?\*/)
+  (?P<ws>[ \t\n\v\f\r]+|//[^\n]*|/\*(?:.|\n)*?\*/)
  |(?P<FSTRING_START>f")
  |(?P<BYTE>b'(?:\\x[0-9a-fA-F]{2}|\\.|[^'\\])')
  |(?P<STRING>"(?:\\.|[^"\\])*")
@@ -36,7 +36,7 @@ SCAN = re.compile(r"""
            |[0-9][0-9_]*(?:f32|f64))
  |(?P<INT>(?:0x[0-9a-fA-F_]+|0o[0-7_]+|0b[01_]+|[0-9][0-9_]*)(?:i8|i16|i32|i64|isize|u8|u16|u32|u64|usize)?)
  |(?P<TUPLE_INDEX>\.[0-9]+)
- |(?P<NAME>[^\W\d]\w*(?:!(?!=))?)
+ |(?P<NAME>[A-Za-z_][A-Za-z0-9_]*(?:!(?!=))?)
  |(?P<OP>\#\[|\.\.=|\.\{|\.\(|\.\.|::|->|=>|==|!=|<=|>=|<<|>>|\|\||&&|[-+*/%&|^!<>=.,;:()\[\]{}?@])
 """, re.VERBOSE)
 
@@ -90,6 +90,10 @@ class Lexer:
 
     def fail(self, offset: int) -> Never:
         line, col = self.loc(offset)
+        if offset < len(self.text) and not self.text[offset].isascii():
+            # Source is ASCII outside strings and comments: names, and the whitespace between tokens.
+            raise KursError(f"{self.filename}:{line}:{col}: U+{ord(self.text[offset]):04X} is not ASCII, which source "
+                            f"is outside strings and comments")
         raise KursError(f"{self.filename}:{line}:{col}: syntax error")
 
     def expression(self, out: list[Tok], nested: bool) -> Optional[tuple[int, int]]:

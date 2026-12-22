@@ -554,6 +554,16 @@ class ExpressionShapeTests(unittest.TestCase):
             with self.subTest(src=src), self.assertRaisesRegex(KursError, message):
                 S.parse(f"fn f() -> u32 {{ let s = {src}; 0u32 }}")
 
+    def test_source_is_ascii_outside_strings_and_comments(self):
+        for src, message in (("let price\u00a0= 7i32;", "1:26: U\\+00A0 is not ASCII"),
+                             ("let caf\u00e9 = 3i32;", "1:24: U\\+00E9 is not ASCII"),
+                             ("let x = \U0001f600;", "1:25: U\\+1F600 is not ASCII"),
+                             ('let s = "\u00e9"; /* \u2003 */\u2003', "1:37: U\\+2003 is not ASCII")):
+            with self.subTest(src=src), self.assertRaisesRegex(KursError, message + ", which source is outside strings "
+                                                                          "and comments$"):
+                S.parse(f"fn f() -> u32 {{ {src} 0u32 }}")
+        S.parse('// h\u00e9\nfn f() -> u32 { let s = "\u00e9"; /* \u2003 */ 0u32 }')
+
     def test_nesting_is_limited(self):
         sys.setrecursionlimit(20000)
         S.parse("fn f() -> i32 { " + "(" * 125 + "0i32" + ")" * 125 + " }")
