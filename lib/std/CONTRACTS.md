@@ -306,7 +306,9 @@ none and calls `libc`'s:
 - `alloc::heap`: `kur_heap_allocate`, `kur_heap_reallocate` and
   `kur_heap_free`, the build's heap (the three functions a package's
   `[package.heap]` names, which must keep `malloc`'s, `realloc`'s and
-  `free`'s contracts; `libc` names those three), and `abort` (declared
+  `free`'s contracts, thread safety included: any thread may allocate or
+  free, and free a block another thread allocated; `libc` names those
+  three), and `abort` (declared
   `-> !`, the permitted terminating case), which the rest of `alloc`
   imports from it (all below `libc`, so that a freestanding program needs
   only these);
@@ -438,7 +440,7 @@ double free.
 |---|---|
 | `alloc::atomic::LoadOrder::load`, `StoreOrder::store`, `SwapOrder::swap`, `FetchOrder::fetch_add`, `fetch_sub`, `fetch_and`, `fetch_or`, `fetch_xor`, `ExchangeOrder::compare_exchange` (and every instance) | `p` points to a live, aligned `T` that every thread reaches only through atomic accesses, as an `AtomicRef`'s `at` is (section 4.1); each reads it, and all but `load` write it, atomically at the ordering its instance names. Section 2.5 says why only `alloc`'s instances receive an `at` |
 | `alloc::collections::hashmap::fill` | `t` is a live table of the map, which nothing else touches during the call, and slot `i` is at most its mask and not full; the table owns the entry from then on |
-| `core::fmt::spell_u64`, `copy_bytes`, `fill_bytes` | the bytes they write are writable: `spell_u64`'s `base[end-20..end)`, the others' `dst[at..at+n)`; `copy_bytes`'s `src[0..n)` is readable. The integer and float writers call them only on scratch in their own frame (`alloca`), sized for the most a number spells |
+| `core::fmt::spell_u64`, `copy_bytes`, `fill_bytes` | the bytes they write are writable: `spell_u64`'s `base[end-k..end)` for the `k` digits of `n`, the others' `dst[at..at+n)`; `copy_bytes`'s `src[0..n)` is readable. The integer and float writers call them only on scratch in their own frame (`alloca`), sized for the most a number spells: for a float, a `core::dtoa::Decimal`, which only `core::dtoa` makes (`exposed(package)`), so its digits and point are in the ranges `write_decimal` sizes for |
 | `alloc::arena::bump_chunk` | `cur` is the arena's live current chunk, and the alignment is a nonzero power of two; the reserved bytes and the returned chunk belong to that arena. The padding aligns the address itself, not the offset into the chunk |
 | `alloc::arena::Arena!::reserve_aligned` | The alignment is a nonzero power of two. The returned bytes belong to this arena, must be initialized before reading or sharing them as a typed reference, and must not outlive the arena |
 | `alloc::collections::arena_vec::add_segment` | The header is the vec's current one (its segment table is written in place, so the returned header replaces it and an older copy is never used again) and belongs to the supplied arena. Its initial capacity, element size and alignment match the vec, and the alignment is a nonzero power of two. The new segment is uninitialized until its elements are written |
@@ -828,7 +830,7 @@ Types whose hidden representation protects authority or bounds:
 | `Split!['r,'p,'a,'b]` | `core::cap` | the only route from two specific child nodes back to their parent, the root included |
 | `Slice[T,'k]` | `core::slice` | pairs a pointer with an independent `len`; a forged `len` reads and writes past the allocation through the bounds-checked accessors |
 | `Read[() -> 'static]` | `core::str` | `()` as the read capability for `'static` text; harmless to duplicate, since it grants no write, join or deallocation |
-| `Str['k]` | `core::str` | text: bytes in domain `'k`, readable in safe code only through a context that may read the domain (`Read`: any `Tag!` of the domain, a context lending one), or as an `Array![u8]` it lends shared (`view`), and never written through: it hands out no `Ref`, so a literal's read-only bytes may stand in any domain; built only by `from_static`, `Slice::as_str` or the unsafe constructors |
+| `Str['k]` | `core::str` | text: bytes in domain `'k`, readable in safe code only through a context that may read the domain (`Read`: any `Tag!` of the domain, a context lending one), or as an `Array![u8]` it lends shared (`view`), and never written through: it hands out no `Ref`, so a literal's read-only bytes may stand in any domain; built only by `from_static`, `empty`, `Slice::as_str`, the unsafe constructors, or as a part of another `Str` (`sub`, `take`, `skip`, `slice`, the `trim_*` methods), which stays inside the bytes that `Str` describes |
 | `CStr` | `core::cstr` | a live NUL-terminated string, built only by unsafe adoption or `Args::get`; so `len` and `bytes`, which read it as a `'static` view, are safe |
 | `Array![T]` | `core::array` | storage with exactly `len` initialized elements |
 | `Vec![T,'k]` | `alloc::collections::vec` | a pointer with a `len`/`cap` the module maintains; a forged one is indexed and freed through |

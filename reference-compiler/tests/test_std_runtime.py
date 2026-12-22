@@ -1774,7 +1774,7 @@ use std::fmt::Write;
             use std::option::Option;
             fn digits(d: Option[Decimal]) -> (u64, u32, i32) {
                 match d {
-                    Some(decimal) => { let { digits, count, point } = decimal; (digits, count, point) },
+                    Some(decimal) => (decimal.digits(), decimal.count(), decimal.point()),
                     None => (0u64, 0u32, 0i32),
                 }
             }
@@ -2861,6 +2861,26 @@ use std::fmt::Write;
         result = self.run_program(source)
         self.assertEqual(result.returncode, 0, result.stderr[:500])
         self.assertEqual(result.stdout.splitlines(), lines)
+
+    def test_a_decimal_is_made_only_by_dtoa(self):
+        # `write_decimal` spells a `Decimal` into scratch of fixed size, sized for the digits and point
+        # `dtoa` makes. Outside `core`, a `Decimal` is read through its accessors and cannot be built.
+        self.reject('''
+            use std::buffer::Buffer!;
+            use std::dtoa::Decimal;
+            use core::fmt::write_decimal;
+            fn main() -> i32 {
+                let d = Decimal.{ digits: 7u64, count: 4000u32, point: 4000i32 };
+                let b = write_decimal(Buffer!::new(), d, false);
+                b.dispose();
+                0
+            }''', "the shape of core::dtoa::Decimal is not exposed here", deps=("std", "core"))
+        self.expect('''
+            use std::dtoa::shortest_f64;
+            fn main() -> i32 {
+                let d = shortest_f64(0.125f64).unwrap();
+                if d.digits() == 125u64 && d.count() == 3u32 && d.point() == 0i32 { 0 } else { 1 }
+            }''')
 
     # ------------------------------------------------------------ core::parse --
 
