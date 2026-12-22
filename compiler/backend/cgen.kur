@@ -5290,6 +5290,10 @@ fn type_header(@cx: Domain!['k], program: Program['k], typed: ArenaMap[FunKey['k
             fail_text(Buffer!::new().writef_with(&cx, f"backend: no integer or bool constant {path} with a value for the type header"));
         }
         let name = last_segment(&cx, path);
+        // KURS takes a constant's path as it is written, so its last name may be no identifier of C's.
+        if !c_identifier(&cx, name) {
+            fail_text(Buffer!::new().writef_with(&cx, f"backend: the constant {path} is named {name}, which is no C identifier"));
+        }
         match defines.get(&cx, name) {
             Some(other) => fail_text(Buffer!::new().writef_with(&cx, f"backend: the constants {other} and {path} are both {name} in the type header")),
             None => (),
@@ -5397,6 +5401,22 @@ fn header_words(@cx: Domain!['k], lines: ArenaVec[Str['k], 'k], used: ArenaSet[S
 
 fn word_byte(b: u8) -> bool {
     b >= b'a' && b <= b'z' || b >= b'A' && b <= b'Z' || b >= b'0' && b <= b'9' || b == b'_'
+}
+
+// Whether `name` is an identifier of C's: letters, digits and `_`, beginning with no digit.
+forall 'k.
+fn c_identifier(&cx: Domain!['k], name: Str['k]) -> bool {
+    if name.is_empty() || name.at(&cx, 0usize) >= b'0' && name.at(&cx, 0usize) <= b'9' {
+        return false;
+    }
+    var i = 0usize;
+    while i < name.len() {
+        if !word_byte(name.at(&cx, i)) {
+            return false;
+        }
+        i = i + 1usize;
+    }
+    true
 }
 
 // Why a `#define` of `name` in a type header would change another of its names, whose definitions

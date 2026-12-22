@@ -2213,6 +2213,32 @@ class CompilerTests(unittest.TestCase):
                     self.assertEqual((package / source).read_text(), "int helper(void) { return 1; }\n", command)
                     self.assertFalse((package / "app").exists(), command)
 
+    def test_no_other_output_is_written_over_an_input(self):
+        # A type header or C (`kursal c`, `python -m kursal`) over the KURS read, and the KURS of a
+        # reference build (`--kurs`) over a module: each stops before writing, and the input stays.
+        env = dict(os.environ, KURSAL_LIB=str(LIB))
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            kurs = root / "p.kurs"
+            kurs.write_text(TYPE_HEADER_SOURCE)
+            message = "cannot write {} over {}, the KURS this command reads\n"
+            for command, written in (
+                    ([str(self.binary), "c", "p.kurs", "--type-header", "./p.kurs", "--header-const", "a::ON"], "./p.kurs"),
+                    ([sys.executable, "-m", "kursal", "p.kurs", "--emit-c", "--type-header", "./p.kurs", "--header-const", "a::ON"], "./p.kurs"),
+                    ([sys.executable, "-m", "kursal", "p.kurs", "--emit-c", "-o", "p.kurs"], "p.kurs")):
+                with self.subTest(command=command):
+                    result = subprocess.run(command, cwd=directory, capture_output=True, text=True, timeout=TIME_LIMIT,
+                                            preexec_fn=limit_memory, env=dict(env, PYTHONPATH=str(ROOT / "reference-compiler")))
+                    self.assertEqual((result.returncode, result.stderr), (1, message.format(written, "p.kurs")))
+                    self.assertEqual(kurs.read_text(), TYPE_HEADER_SOURCE)
+            (root / "lib.kur").write_text("fn main() -> i32 { 0 }\n")
+            (root / "kur.toml").write_text('[package]\nname = "app"\nsource_root = "."\nkind = "executable"\nentry = "main"\n[dependencies.std]\n')
+            result = subprocess.run([sys.executable, str(ROOT / "reference-compiler/tools/build.py"), ".", "app", "--kurs", "lib.kur"],
+                                    cwd=directory, capture_output=True, text=True, timeout=TIME_LIMIT, preexec_fn=limit_memory, env=env)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn(f"building app would write over {root.resolve() / 'lib.kur'}, an input of package app", result.stderr)
+            self.assertEqual((root / "lib.kur").read_text(), "fn main() -> i32 { 0 }\n")
+
     def test_a_directory_reached_through_a_link_holds_no_modules(self):
         # `extra/loop` links to `extra`: both compilers find `extra::x` once, as `os.walk` does, and do not
         # follow the link round to `extra::loop::x`, `extra::loop::loop::x`, ...
@@ -3392,6 +3418,7 @@ fn noted() -> u32 {
             *(((name,), ()) for name in ("Nope", "Box", "Hidden", "Within", "Empty", "Maybe")),
             ((), ("a::GONE",)), ((), ("a::trap::RUN_SYSCALL", "b::RUN_SYSCALL")), ((), ("a::int",)),
             *((("Registers",), (path,)) for path, _ in TYPE_HEADER_CLASHES), (("Pair",), ("a::f_base",)),
+            ((), ("a::123",)), ((), ("a::bad-name",)),
             # The last header is the one the command below leaves as it is.
             (("Registers", "Mode"), ()), ((), TYPE_HEADER_CONSTS), (("Pair", "Registers"), TYPE_HEADER_CONSTS))
         with tempfile.TemporaryDirectory() as directory:
