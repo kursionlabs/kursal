@@ -264,6 +264,12 @@ def lowered(directory: Path):
     return resolver, sigs, program
 
 
+def final(premises: str) -> str:
+    """`Final[T]`, with an instance of `ExitStatus` under `premises` that exits 7."""
+    return ("use std::process::ExitStatus;\nforall T. exposed struct Final { value: T }\n"
+            f"forall T where {premises}.\ninstance ExitStatus[Final[T]] {{\n    fn exit_status(result: Final[T]) -> i32 {{ 7i32 }}\n}}\n")
+
+
 class StdRuntimeTests(unittest.TestCase):
     def run_program(self, source: str, deps: tuple[str, ...] = ("std",), stdin: str = "",
                     args: tuple[str, ...] = (), preexec: Optional[Callable[[], None]] = None,
@@ -1164,6 +1170,13 @@ use std::fmt::Write;
                 result = self.run_program(imports + source, args=args)
                 self.assertEqual((result.stdout, result.returncode, result.stderr), (stdout, status, stderr))
 
+    def test_an_entry_s_instance_may_need_built_in_traits(self):
+        # The entry check decides a premise of a built-in trait as the checker does, by the type's shape.
+        for premises, ty, value in (("Copy[T], Sized[T]", "i32", "1i32"), ("Copy[T], Exposed[T]", "u32", "1u32"),
+                                    ("Copy[T], AtomicInteger[T]", "u64", "1u64"), ("Copy[T], Atomic[T]", "bool", "true")):
+            with self.subTest(premises=premises):
+                self.expect(final(premises) + f"fn main() -> Final[{ty}] {{ Final.{{ value: {value} }} }}\n", status=7)
+
     def test_an_entry_whose_types_have_no_instance_is_rejected(self):
         # C's `main` makes an entry's argument through `FromArgs` and its result the exit status through
         # `ExitStatus`; a type of the same shape as one with an instance is not enough.
@@ -1181,6 +1194,14 @@ use std::fmt::Write;
              f"the entry t::main returns t::Outcome!, {no_instance}ExitStatus holds"),
             ("exposed struct Line { argv: *(*u8), count: usize }\nfn main(args: Line) -> i32 { 0 }\n",
              f"the entry t::main takes t::Line, {no_instance}FromArgs holds"),
+            # Premises of built-in traits that do not hold: `Buffer!` is not Copy, `bool` is no integer
+            # and `()` has no size.
+            (final("Copy[T]") + "use std::buffer::Buffer!;\nfn main() -> Final[Buffer!] { Final.{ value: Buffer!::new() } }\n",
+             f"the entry t::main returns t::Final[alloc::buffer::Buffer!], {no_instance}ExitStatus holds"),
+            (final("Copy[T], AtomicInteger[T]") + "fn main() -> Final[bool] { Final.{ value: true } }\n",
+             f"the entry t::main returns t::Final[bool], {no_instance}ExitStatus holds"),
+            (final("Copy[T], Sized[T]") + "fn main() -> Final[()] { Final.{ value: () } }\n",
+             f"the entry t::main returns t::Final[unit], {no_instance}ExitStatus holds"),
         ):
             with self.subTest(source=source), tempfile.TemporaryDirectory(prefix="kursal-std-") as base:
                 directory = Path(base)

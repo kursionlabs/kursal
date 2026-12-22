@@ -2381,7 +2381,7 @@ def lower(resolver: Resolver, sigs: Signatures, strict: bool = True) -> LoweredP
         if program.entry in program.funs:
             assert decl.module is not None
             with resolver.located(decl.module, decl.node.pos):
-                wrapper = entry_wrapper(program.funs[program.entry], program.instances)
+                wrapper = entry_wrapper(program.funs[program.entry], lowering.types, program.instances)
             program.funs[wrapper.name] = wrapper
             program.entry = wrapper.name
     return program
