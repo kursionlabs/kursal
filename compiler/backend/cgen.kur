@@ -347,7 +347,8 @@ impl Pool['k] {
 // The values of `fun` whose code is known, each with the `fn` instruction that made it and whether
 // it is a closure (`{env, code}`) rather than a function value: a function value, a copy of one, a
 // closure made with one, the code taken out of one, and a block parameter every edge to the block
-// passes the same known code, to a fixed point.
+// passes the same known code, to a fixed point. The checker scopes a name to its block, and the
+// states here are by name, so a name bound in two blocks, which may hold two values, holds none.
 forall 'k.
 fn known_codes(@cx: Domain!['k], fun: Fun['k]) -> ArenaMap[Str['k], (Instr['k], bool), Seed, 'k] {
     let known: ArenaMap[Str['k], (Instr['k], bool), Seed, 'k] = ArenaMap::new(@cx);
@@ -404,6 +405,32 @@ fn known_codes(@cx: Domain!['k], fun: Fun['k]) -> ArenaMap[Str['k], (Instr['k], 
     // state, `Some` code or `None` once it is shown to hold no one code; any other name holds none.
     let tracked: ArenaSet[Str['k], Seed, 'k] = ArenaSet::new(@cx);
     let state: ArenaMap[Str['k], Option[(Instr['k], bool)], Seed, 'k] = ArenaMap::new(@cx);
+    // A name bound twice starts as holding no code, which `settle` never changes.
+    let bound: ArenaSet[Str['k], Seed, 'k] = ArenaSet::new(@cx);
+    var u = 0usize;
+    while u < fun.blocks.len(&cx) {
+        let block = fun.blocks.at(&cx, u);
+        var p = 0usize;
+        while p < block.params.len(&cx) {
+            if !bound.insert(@cx, block.params.at(&cx, p).name) {
+                let unknown = state.insert(@cx, block.params.at(&cx, p).name, Option::None);
+            }
+            p = p + 1usize;
+        }
+        var i = 0usize;
+        while i < block.instrs.len(&cx) {
+            let lhs = block.instrs.at(&cx, i).lhs;
+            var l = 0usize;
+            while l < lhs.len(&cx) {
+                if !bound.insert(@cx, lhs.at(&cx, l)) {
+                    let unknown = state.insert(@cx, lhs.at(&cx, l), Option::None);
+                }
+                l = l + 1usize;
+            }
+            i = i + 1usize;
+        }
+        u = u + 1usize;
+    }
     var t = 0usize;
     while t < fun.blocks.len(&cx) {
         let block = fun.blocks.at(&cx, t);

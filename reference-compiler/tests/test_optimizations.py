@@ -767,6 +767,21 @@ class QualifierTests(unittest.TestCase):
         self.assertEqual(run(c), 2)
 
 
+    def test_a_name_bound_in_two_blocks_has_no_known_code(self):
+        # The checker scopes a name to its block, so `%f` is `one` in the entry and what `mk` returns, `two`,
+        # in `next`. The analysis follows values by name across the function, so a name bound twice holds
+        # no known code there, and the second call calls the code `%f` holds: 1 * 10 + 2.
+        c = c_of("""
+(fun one u32 () (entry () (= %r (const u32 1)) (ret %r)))
+(fun two u32 () (entry () (= %r (const u32 2)) (ret %r)))
+(fun mk (fn () u32) () (entry () (= %f (fn two)) (ret %f)))
+(fun callit u32 ((fn () u32)) (entry ((%f (fn () u32))) (= %r (call %f)) (= %k (const u32 0)) (= %s (add %r %k)) (ret %s)))
+(fun main i32 ()
+  (entry () (= %f (fn one)) (= %a (call callit %f)) (jmp next %a))
+  (next ((%a u32)) (= %f (call mk)) (= %b (call callit %f)) (= %ten (const u32 10)) (= %m (mul %a %ten))
+    (= %s (add %m %b)) (= %i (int_cast %s i32)) (ret %i)))""")
+        self.assertEqual(run(c), 12)
+
     def test_a_call_passing_known_code_calls_a_copy_that_knows_it(self):
         # `twice` is handed a closure whose code is `add`, and `many` hands it on around a loop: each
         # gets a copy (`_known`) whose entry makes the closure again from `add`, so the C compiler

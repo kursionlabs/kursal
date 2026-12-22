@@ -206,7 +206,8 @@ def known_codes(fun: Fun) -> dict[str, tuple[Instr, bool]]:
     closure made with one, the code taken out of one, and a block parameter every edge to the block
     passes the same known code. Optimistically, as constant propagation does: a tracked name is unknown
     yet until it gets a state, its code or `None` once it is shown to hold no one code; any other name
-    holds none."""
+    holds none. The checker scopes a name to its block, and the states here are by name, so a name
+    bound in two blocks, which may hold two values, starts at `None`."""
     incoming: dict[str, list[list[str]]] = {}
     for block in fun.blocks:
         term = block.term
@@ -232,6 +233,12 @@ def known_codes(fun: Fun) -> dict[str, tuple[Instr, bool]]:
                 tracked.add(instr.lhs[1])
     UNKNOWN = "unknown"
     state: dict[str, Optional[tuple[Instr, bool]]] = {}
+    bound: set[str] = set()
+    for block in fun.blocks:
+        for name in [name for name, _ in block.params] + [name for instr in block.instrs for name in instr.lhs]:
+            if name in bound:
+                state[name] = None
+            bound.add(name)
 
     def code_state(name: str) -> object:
         if name in state:
