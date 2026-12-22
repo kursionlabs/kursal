@@ -158,7 +158,9 @@ class LayoutTests(unittest.TestCase):
         # enums, would be a pointer to itself; a type parameter beside the pointer may be zero-size.
         for source in ("(type Link (enum (End (tuple)) (Next (non_null Link))))",
                        "(type A (enum (End (tuple)) (Next (non_null B)))) (type B (enum (Next (non_null A)) (End (tuple))))",
-                       "(type W (forall (T) () (enum (E T) (N (non_null (W T))))))"):
+                       "(type W (forall (T) () (enum (E T) (N (non_null (W T))))))",
+                       # A package is its body, a brand of its own beside it.
+                       "(type L (forall ($r) () (enum (End (brand $r)) (Next (exists ($k) (non_null (L $k)))))))"):
             with self.subTest(source=source):
                 self.rejects(source, "an enum in the niche layout is its NonNull payload, so this one is a pointer to "
                                      "itself; hold the pointer in a struct$")
