@@ -162,9 +162,10 @@ fn summary_of(@cx: Domain!['k], g: Gen['k], home: ModuleId['k], pos: S::Pos) -> 
     summary(@cx, prose(@cx, src, declaration_line(&cx, src, pos.line)))
 }
 
-// Where the declaration at `pos` starts on its line: just after the declaration before it there, if
-// any, so that each of several on one line has its own signature, else at the line's start, so that a
-// `forall` clause or an attribute written before it stays.
+// Where the declaration at `pos` starts on its line: just after the declaration before it there, or
+// the `{` of the block it is in, if any, so that each of several on one line has its own signature
+// (`impl Point { fn x(self) -> i32 { ... } }`), else at the line's start, so that a `forall` clause or an
+// attribute written before it stays.
 forall 'k.
 fn declaration_start(&cx: Domain!['k], src: Source['k], pos: S::Pos) -> usize {
     let text = src.text;
@@ -177,7 +178,7 @@ fn declaration_start(&cx: Domain!['k], src: Source['k], pos: S::Pos) -> usize {
             depth = depth + 1usize;
         } else if (byte == b'[' || byte == b'(') && depth > 0usize {
             depth = depth - 1usize;
-        } else if depth == 0usize && (byte == b'}' || byte == b';') {
+        } else if depth == 0usize && (byte == b'}' || byte == b';' || byte == b'{') {
             return at;
         }
         at = at - 1usize;
@@ -185,9 +186,41 @@ fn declaration_start(&cx: Domain!['k], src: Source['k], pos: S::Pos) -> usize {
     first
 }
 
+// Where the comment, string or byte literal at `at` ends, or `at` itself where none starts: what is in
+// one is no bracket of the declaration around it.
+forall 'k.
+fn skipped(&cx: Domain!['k], text: Str['k], at: usize) -> usize {
+    let byte = text.byte_or_zero(&cx, at);
+    let next = text.byte_or_zero(&cx, at + 1usize);
+    if byte == b'"' {
+        return quoted_end(&cx, text, at + 1usize, b'"');
+    }
+    // A byte literal's `b` starts a token; one ending a name is none.
+    let before = if at == 0usize { b' ' } else { text.byte_or_zero(&cx, at - 1usize) };
+    let in_name = (before >= b'a' && before <= b'z') || (before >= b'A' && before <= b'Z') || (before >= b'0' && before <= b'9') || before == b'_';
+    if byte == b'b' && next == b'\'' && !in_name {
+        return quoted_end(&cx, text, at + 2usize, b'\'');
+    }
+    var end = at;
+    if byte == b'/' && next == b'/' {
+        end = at + 2usize;
+        while end < text.len() && text.byte_or_zero(&cx, end) != b'\n' {
+            end = end + 1usize;
+        }
+    } else if byte == b'/' && next == b'*' {
+        end = at + 2usize;
+        while end < text.len() && !(text.byte_or_zero(&cx, end) == b'*' && text.byte_or_zero(&cx, end + 1usize) == b'/') {
+            end = end + 1usize;
+        }
+        end = if end < text.len() { end + 2usize } else { end };
+    }
+    end
+}
+
 // The declaration at `pos` as its source spells it, from the `forall` line of a premise above it or
 // from its own start, stopping before a function body, with the types and traits of `found` linked.
-// A `;` or `{` within brackets, parentheses or a string literal (`[u32; 3]`) does not end it.
+// A `;` or `{` within brackets, parentheses, a comment or a string literal (`[u32; 3]`) does not end
+// it, and a brace in a comment or literal is none of an aggregate's.
 // Aggregate definitions are kept whole only when their representation is exposed. Lines after the
 // first lose the first line's indentation.
 forall 'k.
@@ -206,10 +239,9 @@ fn signature(@cx: Domain!['k], g: Gen['k], view: usize, page: Str['k], src: Sour
     var nested = 0usize;
     while at < text.len() {
         let byte = text.byte_or_zero(&cx, at);
-        if byte == b'"' {
-            at = quoted_end(&cx, text, at + 1usize, b'"');
-        } else if byte == b'\'' && at > start && text.byte_or_zero(&cx, at - 1usize) == b'b' {
-            at = quoted_end(&cx, text, at + 1usize, b'\'');
+        let past = skipped(&cx, text, at);
+        if past > at {
+            at = past;
         } else if byte == b'[' || byte == b'(' {
             nested = nested + 1usize;
             at = at + 1usize;
@@ -226,10 +258,15 @@ fn signature(@cx: Domain!['k], g: Gen['k], view: usize, page: Str['k], src: Sour
                 var depth = 1usize;
                 at = at + 1usize;
                 while at < text.len() && depth > 0usize {
-                    let next = text.byte_or_zero(&cx, at);
-                    if next == b'{' { depth = depth + 1usize; }
-                    if next == b'}' { depth = depth - 1usize; }
-                    at = at + 1usize;
+                    let past = skipped(&cx, text, at);
+                    if past > at {
+                        at = past;
+                    } else {
+                        let next = text.byte_or_zero(&cx, at);
+                        if next == b'{' { depth = depth + 1usize; }
+                        if next == b'}' { depth = depth - 1usize; }
+                        at = at + 1usize;
+                    }
                 }
                 end = at;
             } else {
