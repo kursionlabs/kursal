@@ -683,7 +683,10 @@ a zero-size type and one whose payload has a niche (a `NonNull` offers one inval
 dataless variant; a source that offered more would admit as many). Its C type is the payload's C
 type: `Option[NonNull[T]]`, `Option[Ref[T, 'k]]`, a `List` link and a user's own enum of that shape
 are one pointer (or the payload's struct), and `sizeof` is the payload's. The dataless variant is the
-null at the niche. In C:
+null at the niche. So such an enum is no aggregate boundary for C type aliases (`layout`): one whose
+`NonNull` points back to it, through any number of such enums, would be a pointer to itself, and is
+rejected (`enum Link { End, Next(NonNull[Link]) }`; a struct between is a boundary). A type parameter
+beside the pointer is taken to be zero-size there, as it may be. In C:
 
 - `construct_variant` of the payload variant assigns the payload; of the other, assigns `0` to the
   niche's member path (`dst.f_ptr = 0;`) and writes nothing else;

@@ -20,7 +20,7 @@ use package::kurs::core::{ForeachType, Kind, Member, Program, Type};
 use package::kurs::core as C;
 use package::syntax::ast::{Pos, no_pos};
 use package::types::termination::components;
-use package::types::ops::{Fresh, Row, Rows, children, equal, free_brands, free_names, is_ptr, kurs_error, kurs_error_in, member_types, overlap, subst, surface, with_names, wrap};
+use package::types::ops::{Fresh, Types, Row, Rows, children, equal, free_brands, free_names, is_ptr, kurs_error, kurs_error_in, member_types, overlap, subst, surface, with_names, wrap};
 use std::option::{Option, Result};
 use std::hash::Seed;
 
@@ -59,6 +59,10 @@ exposed struct Expansion {
     // reachable from one of them reaches it again, so walking it again would find nothing.
     walked: ArenaSet[Type['k], Seed, 'k],
     aliased: ArenaSet[Type['k], Seed, 'k],
+    // Which types are zero-size, for `niche_payload`, and how many enums in the niche layout the alias
+    // walk is in.
+    types: Types['k],
+    niches: Ref[usize, 'k],
 }
 
 forall 'k.
@@ -336,7 +340,13 @@ impl Expansion['k] {
                 Some(found) => {
                     let current = self.key(@cx, ty);
                     if any_equal(@cx, current, active) {
-                        let reason = if aliases { Str::from_static(&cx, "recursive alias needs an aggregate boundary") } else { Str::from_static(&cx, "infinite by-value layout") };
+                        let reason = if !aliases {
+                            Str::from_static(&cx, "infinite by-value layout")
+                        } else if self.niches.copy(&cx) == 0usize {
+                            Str::from_static(&cx, "recursive alias needs an aggregate boundary")
+                        } else {
+                            Str::from_static(&cx, "an enum in the niche layout is its NonNull payload, so this one is a pointer to itself; hold the pointer in a struct")
+                        };
                         return Result::Err.(Buffer!::new().writef_with(&cx, f"type {name}: {reason}").save(@cx));
                     }
                     let done = if aliases { self.aliased } else { self.walked };
@@ -402,10 +412,62 @@ impl Expansion['k] {
             Fn(_f) => if !aliases { Result::Ok.(()) } else { self.walk_children(@cx, owner, ty, active, bound, aliases) },
             Tuple(_e) => if aliases { Result::Ok.(()) } else { self.walk_children(@cx, owner, ty, active, bound, aliases) },
             Struct(_f) => if aliases { Result::Ok.(()) } else { self.walk_children(@cx, owner, ty, active, bound, aliases) },
-            Enum(_v) => if aliases { Result::Ok.(()) } else { self.walk_children(@cx, owner, ty, active, bound, aliases) },
+            Enum(variants) => if aliases {
+                // An enum in the niche layout is its payload in C, no boundary: `enum Link { End,
+                // Next(NonNull[Link]) }` would be a pointer to itself.
+                match self.niche_payload(@cx, variants, bound) {
+                    Some(payload) => {
+                        self.niches.set(@cx, self.niches.copy(&cx) + 1usize);
+                        let walked = self.walk(@cx, owner, payload, active, bound, aliases);
+                        self.niches.set(@cx, self.niches.copy(&cx) - 1usize);
+                        walked
+                    },
+                    None => Result::Ok.(()),
+                }
+            } else {
+                self.walk_children(@cx, owner, ty, active, bound, aliases)
+            },
             Array(_e, _length) => if aliases { Result::Ok.(()) } else { self.walk_children(@cx, owner, ty, active, bound, aliases) },
             _ => self.walk_children(@cx, owner, ty, active, bound, aliases),
         }
+    }
+
+    // The payload an enum may be represented as, its C type that payload's (`Types.niche_variant`), when
+    // that payload is a `NonNull`: two variants, one a `NonNull` once names unfold, the other zero-size,
+    // or a type parameter's, which may be. A payload whose niche is in a struct, tuple or array is that
+    // aggregate, a boundary like the enum's own.
+    fn niche_payload(self, @cx: Domain!['k], variants: ArenaVec[Member['k], 'k], bound: ArenaSet[Str['k], Seed, 'k]) -> Option[Type['k]] {
+        if variants.len(&cx) != 2usize {
+            return Option::None;
+        }
+        var k = 0usize;
+        while k < 2usize {
+            let payload = variants.at(&cx, k).ty;
+            var shape = payload;
+            var unfolding = true;
+            while unfolding {
+                unfolding = false;
+                match shape {
+                    Named(name, args) => match self.unfold(@cx, name, args, bound) {
+                        Some(found) => {
+                            shape = found;
+                            unfolding = true;
+                        },
+                        None => (),
+                    },
+                    _ => (),
+                }
+            }
+            let pointer = match shape {
+                NonNull(_i) => true,
+                _ => false,
+            };
+            if pointer && self.types.zero_size_at(@cx, variants.at(&cx, 1usize - k).ty, true) {
+                return Option::Some.(payload);
+            }
+            k = k + 1usize;
+        }
+        Option::None
     }
 
     fn walk_children(self, @cx: Domain!['k], owner: Str['k], ty: Type['k], active: ArenaVec[Type['k], 'k], bound: ArenaSet[Str['k], Seed, 'k], aliases: bool) -> Result[(), Str['k]] {
@@ -458,7 +520,8 @@ impl Expansion['k] {
 // anything.
 forall 'k.
 fn check_written_type(@cx: Domain!['k], program: Program['k], counter: Fresh['k], ty: Type['k], bound: ArenaSet[Str['k], Seed, 'k]) -> Result[(), Str['k]] {
-    let state = Expansion.{ program, counter, graph: ArenaMap::new(@cx), sites: ArenaVec::new(@cx), places: ArenaMap::new(@cx), walked: ArenaSet::new(@cx), aliased: ArenaSet::new(@cx) };
+    let state = Expansion.{ program, counter, graph: ArenaMap::new(@cx), sites: ArenaVec::new(@cx), places: ArenaMap::new(@cx), walked: ArenaSet::new(@cx), aliased: ArenaSet::new(@cx),
+                            types: Types::new(@cx, program, counter), niches: ref_in(@cx, 0usize) };
     state.walk(@cx, Str::from_static(&cx, ""), ty, ArenaVec::new(@cx), bound, false)
 }
 
@@ -472,7 +535,8 @@ fn check_type_expansion(@cx: Domain!['k], program: Program['k], counter: Fresh['
         graph.insert(@cx, ArenaVec::one(@cx, names.at(&cx, n)), ArenaSet::new(@cx));
         n = n + 1usize;
     }
-    let state = Expansion.{ program, counter, graph, sites: ArenaVec::new(@cx), places, walked: ArenaSet::new(@cx), aliased: ArenaSet::new(@cx) };
+    let state = Expansion.{ program, counter, graph, sites: ArenaVec::new(@cx), places, walked: ArenaSet::new(@cx), aliased: ArenaSet::new(@cx),
+                            types: Types::new(@cx, program, counter), niches: ref_in(@cx, 0usize) };
     let decls = program.types.values(@cx);
     var d = 0usize;
     while d < decls.len(&cx) {
@@ -509,6 +573,9 @@ fn check_type_expansion(@cx: Domain!['k], program: Program['k], counter: Fresh['
         }
         s = s + 1usize;
     }
+    // Every declaration is walked, one whose body is a foreach or holds one like any other: by value
+    // first, every one, as the alias walk asks which types are zero-size, which a finite layout answers.
+    let roots: ArenaVec[(ArenaSet[Str['k], Seed, 'k], Type['k]), 'k] = ArenaVec::new(@cx);
     var r = 0usize;
     while r < decls.len(&cx) {
         let decl = decls.at(&cx, r);
@@ -522,12 +589,19 @@ fn check_type_expansion(@cx: Domain!['k], program: Program['k], counter: Fresh['
             p = p + 1usize;
         }
         let root = state.key(@cx, C::named(decl.name, root_args));
-        // Every declaration is walked, one whose body is a foreach or holds one like any other.
-        let walked = match state.walk(@cx, decl.name, decl.body, ArenaVec::one(@cx, root), bound, false) {
-            Ok(_u) => match state.walk(@cx, decl.name, decl.body, ArenaVec::one(@cx, root), bound, true) {
-                Ok(_v) => state.represent(@cx, decl.name, decl.body, ArenaVec::new(@cx), bound),
-                Err(message) => Result::Err.(message),
-            },
+        match state.walk(@cx, decl.name, decl.body, ArenaVec::one(@cx, root), bound, false) {
+            Ok(_u) => (),
+            Err(message) => state.fail(&cx, decl.name, Buffer!::new().write(&cx, message)),
+        }
+        roots.push(@cx, (bound, root));
+        r = r + 1usize;
+    }
+    r = 0usize;
+    while r < decls.len(&cx) {
+        let decl = decls.at(&cx, r);
+        let (bound, root) = roots.at(&cx, r);
+        let walked = match state.walk(@cx, decl.name, decl.body, ArenaVec::one(@cx, root), bound, true) {
+            Ok(_v) => state.represent(@cx, decl.name, decl.body, ArenaVec::new(@cx), bound),
             Err(message) => Result::Err.(message),
         };
         match walked {

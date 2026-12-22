@@ -153,6 +153,20 @@ class LayoutTests(unittest.TestCase):
             with self.subTest(body=body):
                 self.rejects(f"(type A {body})", "infinite by-value layout|aggregate boundary")
 
+    def test_an_enum_in_the_niche_layout_is_no_boundary(self):
+        # Its C type is its NonNull payload's, so one that points to itself, through any number of such
+        # enums, would be a pointer to itself; a type parameter beside the pointer may be zero-size.
+        for source in ("(type Link (enum (End (tuple)) (Next (non_null Link))))",
+                       "(type A (enum (End (tuple)) (Next (non_null B)))) (type B (enum (Next (non_null A)) (End (tuple))))",
+                       "(type W (forall (T) () (enum (E T) (N (non_null (W T))))))"):
+            with self.subTest(source=source):
+                self.rejects(source, "an enum in the niche layout is its NonNull payload, so this one is a pointer to "
+                                     "itself; hold the pointer in a struct$")
+        # A struct between is a boundary, and so is a tagged enum: one whose other variant has bytes.
+        self.compiles("(type Link (enum (End (tuple)) (Next (non_null Node)))) (type Node (struct (next Link)))",
+                      C.Named("Link"))
+        self.compiles("(type T (enum (X u32) (Y (non_null T))))", C.Named("T"))
+
     def test_function_alias_can_recur_through_a_named_aggregate(self):
         self.compiles("(type Callback (fn (unsafe) () Node)) (type Node (struct (run Callback)))",
                       C.Named("Callback"))
