@@ -907,6 +907,18 @@ forall T where Copy[T]. fn keep(t: T) -> T { t }
 /// A point.
 exposed struct Point { x: i32 }
 impl Point { fn value(self) -> i32 { self.x } fn other(self) -> i32 { self.x } }
+impl Point { forall T where Copy[T]. fn wrap(self, t: T) -> T { t } }
+
+/// The first constant.
+fn first() -> u32 { 0u32 } forall T where Copy[T]. fn hold(t: T) -> T { t }
+
+/// Returns t.
+forall T where Copy[T].
+fn same(t: T) -> T { t } fn after() -> i32 { 5i32 }
+
+/// Named v.
+forall V where Copy[V]. // any value
+fn get(v: V) -> V { v }
 
 /// A row.
 exposed struct Row {
@@ -3582,7 +3594,9 @@ fn noted() -> u32 {
         name: two private types of one name exported as two have a page each, with its own text, and
         two functions of one name each an anchor; rows, sidebar, links and search index use the names.
         A signature runs past a `;` within brackets or a bracket in a comment, and each of two declarations
-        on one line has its own, a `forall` before one on its line kept, the first in a block too."""
+        on one line has its own, a `forall` before one on its line kept, the first in a block too. One
+        after another on its line has neither the documentation nor a `forall` line above it, which are
+        the first's, and a comment after a `forall` line keeps it."""
         with tempfile.TemporaryDirectory() as directory:
             base, src = Path(directory), Path(directory) / "site"
             write_files(base, DOC_RENAMED)
@@ -3619,6 +3633,14 @@ fn noted() -> u32 {
         self.assertEqual(signature_after(root, "fn.single"), "fn single(\n    // input (\n    n: i32\n) -> i32 { ... }")
         self.assertEqual(signature_after(point, "method.value"), "fn value(self) -> i32 { ... }")
         self.assertEqual(signature_after(point, "method.other"), "fn other(self) -> i32 { ... }")
+        self.assertEqual(signature_after(point, "method.wrap"), "forall T where Copy[T]. fn wrap(self, t: T) -> T { ... }")
+        self.assertEqual(signature_after(root, "fn.hold"), "forall T where Copy[T]. fn hold(t: T) -> T { ... }")
+        self.assertEqual(signature_after(root, "fn.same"), "forall T where Copy[T].\nfn same(t: T) -> T { ... }")
+        self.assertEqual(signature_after(root, "fn.after"), "fn after() -> i32 { ... }")
+        self.assertEqual(signature_after(root, "fn.get"), "forall V where Copy[V]. // any value\nfn get(v: V) -> V { ... }")
+        summaries = {r["p"]: r["s"] for r in index}
+        self.assertEqual([summaries[f"pair::{name}"] for name in ("first", "hold", "same", "after", "get")],
+                         ["The first constant.", "", "Returns t.", "", "Named v."])
         self.assertEqual(first_signature(row_page),
                          "exposed struct Row {\n    // The delimiter is '}'.\n    data: i32,\n}")
         records = {(r["p"], r["k"]): (r["n"], r["u"], r["s"]) for r in index}
