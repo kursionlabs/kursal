@@ -1198,18 +1198,22 @@ class Backend:
 
     def value_base(self, name: str) -> str:
         """The C variable an assignment from `name` reads: for a value lying in a place under a place
-        parameter, the parameter's pointer, which a self tail call may assign."""
+        parameter, the parameter's pointer, which a self tail call may assign. A value that lies in
+        another, copies one or arrived from a scrutinee reads what that one reads, as `Plan.variable`
+        follows them."""
         key = (self.label, name)
         if key in self.plan.resident:
             path = self.plan.resident[key]
             if path.startswith("%"):
                 key = (self.label, root_of(path))
-                # A value lying in another, which may itself lie in a place or have arrived from a
-                # scrutinee: the variable that one is read from.
-                if key in self.plan.resident or key in self.plan.arrived:
+                # A value lying in another, which may itself lie in a place, copy one or have arrived
+                # from a scrutinee: the variable that one is read from.
+                if key in self.plan.resident or key in self.plan.copied or key in self.plan.arrived:
                     return self.value_base(key[1])
                 return self.cname(*self.plan.param_origins.get(key, key))
             return self.cname(self.fun.blocks[0].label, root_of(path)) if root_of(path) in self.params else self.place_c[root_of(path)]
+        if key in self.plan.copied:
+            return self.value_base(self.plan.copied[key])
         if key in self.plan.arrived:
             block, scrutinee, _ = self.plan.arrived[key]
             here, self.label = self.label, block
