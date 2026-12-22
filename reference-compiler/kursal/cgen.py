@@ -1204,6 +1204,10 @@ class Backend:
             path = self.plan.resident[key]
             if path.startswith("%"):
                 key = (self.label, root_of(path))
+                # A value lying in another, which may itself lie in a place or have arrived from a
+                # scrutinee: the variable that one is read from.
+                if key in self.plan.resident or key in self.plan.arrived:
+                    return self.value_base(key[1])
                 return self.cname(*self.plan.param_origins.get(key, key))
             return self.cname(self.fun.blocks[0].label, root_of(path)) if root_of(path) in self.params else self.place_c[root_of(path)]
         if key in self.plan.arrived:

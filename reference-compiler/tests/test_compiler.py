@@ -2259,6 +2259,53 @@ class CompilerTests(unittest.TestCase):
                     self.assertTrue(runs, kurs[-2000:])
                     self.assertTrue(all(f"(inline {attribute})" in line for line in runs), runs)
 
+    def test_a_tail_call_reads_a_payload_before_it_writes_the_enum(self):
+        """A call of itself assigns its parameters at once: a payload of the enum it is passed is read
+        before the enum is written, as each compiler builds it."""
+        programs = {
+            # The new `z` is the old `e`'s first field: 7, not 9.
+            "a field of the payload": ("""
+enum E { A((i32, i32)), B(i32) }
+fn go(e: E, z: i32) -> i32 {
+    match e {
+        A(p) => {
+            let (x, y) = p;
+            go(E::B.(9i32), x)
+        },
+        B(x) => z,
+    }
+}
+fn main() -> i32 { go(E::A.((7i32, 3i32)), 2i32) }
+""", 7),
+            # The payload's tuple holds a tuple: its field lies two values down from the enum. 7.
+            "a field of a field of the payload": ("""
+enum E { A(((i32, i32), i32)), B(i32) }
+fn go(e: E, z: i32) -> i32 {
+    match e {
+        A(p) => {
+            let ((x, y), w) = p;
+            go(E::B.(9i32), y)
+        },
+        B(x) => z,
+    }
+}
+fn main() -> i32 { go(E::A.(((1i32, 7i32), 3i32)), 2i32) }
+""", 7),
+        }
+        for name, (source, status) in programs.items():
+            with self.subTest(program=name), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                (root / "kur.toml").write_text(manifest("app", entry="main") + f'[dependencies.std]\npath="{LIB / "std"}"\n')
+                (root / "lib.kur").write_text(source)
+                built = self.run_compiler("build", str(root), "-o", str(root / "ours"))
+                self.assertEqual(built.returncode, 0, built.stderr)
+                reference = subprocess.run([sys.executable, str(ROOT / "reference-compiler/tools/build.py"), str(root),
+                                            str(root / "reference")],
+                                           capture_output=True, text=True, timeout=TIME_LIMIT, env=dict(os.environ, KURSAL_LIB=str(LIB)))
+                self.assertEqual(reference.returncode, 0, reference.stderr)
+                for app in ("ours", "reference"):
+                    self.assertEqual(subprocess.run([str(root / app)], timeout=60).returncode, status, app)
+
     def test_public_cli(self):
         for args, text in [(("--help",), "Commands:"), (("build", "--help"), "--emit-c"),
                            (("--version",), "kursal 0.1.0")]:
