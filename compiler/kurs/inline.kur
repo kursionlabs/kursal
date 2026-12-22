@@ -6,10 +6,11 @@
 // call and returns what it returns (`writef`), and a closure used once, in the function it is written
 // in (`f#closure3`, the code of an f-string), called through the value a `fn` of it made in the same
 // block. The
-// body's values and locals take fresh names, by round and call (`%v4#i1_2`, `&self#7#i1_2`), except the value it returns,
+// body's values and locals take fresh names, by round and call (`%v4#i1_2`, `&self#7#i1_2`), passing
+// over a call whose names the caller already binds, except the value it returns,
 // which takes the call's result's name; place parameters become the paths the call lent, and type
 // parameters the call's type arguments. Every block of the caller but its entry declares the new
-// locals empty. The output is KURS the checker accepts again.
+// locals empty. The output is KURS the checker accepts again (the tests check it; a build does not).
 
 use std::collections::arena_vec::ArenaVec;
 use std::collections::arena_map::{ArenaMap, ArenaSet};
@@ -210,6 +211,12 @@ fn operand(@cx: Domain!['k], values: ArenaMap[Str['k], Str['k], Seed, 'k], place
     if arg.starts_with(&cx, Str::from_static(&cx, "%")) {
         return values.get_or(&cx, arg, arg);
     }
+    if arg.starts_with(&cx, Str::from_static(&cx, "&*")) {
+        // The target of a pointer: the pointer is a value of the body's.
+        let root = root_of(&cx, arg);
+        let pointer = root.skip(2usize);
+        return Buffer!::new().put("&*").write(&cx, values.get_or(&cx, pointer, pointer)).write(&cx, arg.skip(root.len())).save(@cx);
+    }
     if arg.starts_with(&cx, Str::from_static(&cx, "&")) {
         let root = root_of(&cx, arg);
         return match places.get(&cx, root) {
@@ -218,6 +225,33 @@ fn operand(@cx: Domain!['k], values: ArenaMap[Str['k], Str['k], Seed, 'k], place
         };
     }
     arg
+}
+
+// The names `fun` binds: its locals, its blocks' parameters and what its instructions make.
+forall 'k.
+fn bound_names(@cx: Domain!['k], fun: Fun['k]) -> ArenaVec[Str['k], 'k] {
+    let names: ArenaVec[Str['k], 'k] = ArenaVec::new(@cx);
+    var l = 0usize;
+    while l < fun.locals.len(&cx) {
+        names.push(@cx, fun.locals.at(&cx, l).name);
+        l = l + 1usize;
+    }
+    var b = 0usize;
+    while b < fun.blocks.len(&cx) {
+        let block = fun.blocks.at(&cx, b);
+        var p = 0usize;
+        while p < block.params.len(&cx) {
+            names.push(@cx, block.params.at(&cx, p).name);
+            p = p + 1usize;
+        }
+        var i = 0usize;
+        while i < block.instrs.len(&cx) {
+            names.append(@cx, block.instrs.at(&cx, i).lhs);
+            i = i + 1usize;
+        }
+        b = b + 1usize;
+    }
+    names
 }
 
 forall 'k.
@@ -299,6 +333,18 @@ impl Inliner['k] {
         Option::None
     }
 
+    // Whether a name of `names`, suffixed for `count` in this round, is one of `taken`.
+    fn clashes(self, @cx: Domain!['k], names: ArenaVec[Str['k], 'k], taken: ArenaSet[Str['k], Seed, 'k], count: usize) -> bool {
+        var n = 0usize;
+        while n < names.len(&cx) {
+            if taken.contains(&cx, suffixed(@cx, names.at(&cx, n), self.round, count)) {
+                return true;
+            }
+            n = n + 1usize;
+        }
+        false
+    }
+
     // `caller` with each call it inlines replaced by the callee's body, recording the types of the new
     // values under `key`; none when it inlines none.
     fn fun(self, @cx: Domain!['k], caller: Fun['k], outer: ArenaVec[Param['k], 'k], key: FunKey['k]) -> Option[Fun['k]] {
@@ -313,6 +359,14 @@ impl Inliner['k] {
         let added: ArenaVec[Str['k], 'k] = ArenaVec::new(@cx);
         let blocks: ArenaVec[Block['k], 'k] = ArenaVec::new(@cx);
         var count = 0usize;
+        // The names the caller binds: an inlined body's names are none of them.
+        let taken: ArenaSet[Str['k], Seed, 'k] = ArenaSet::new(@cx);
+        let caller_names = bound_names(@cx, caller);
+        var t = 0usize;
+        while t < caller_names.len(&cx) {
+            let unit = taken.insert(@cx, caller_names.at(&cx, t));
+            t = t + 1usize;
+        }
         var b = 0usize;
         while b < caller.blocks.len(&cx) {
             let block = caller.blocks.at(&cx, b);
@@ -349,8 +403,18 @@ impl Inliner['k] {
                     instrs.push(@cx, instr);
                     continue;
                 }
-                // The calls one function inlines share a count, which names their values and locals apart.
+                // The calls one function inlines share a count, which names their values and locals apart;
+                // a count whose names the caller already binds is passed over.
+                let made_names = bound_names(@cx, fun);
                 count = count + 1usize;
+                while self.clashes(@cx, made_names, taken, count) {
+                    count = count + 1usize;
+                }
+                var m = 0usize;
+                while m < made_names.len(&cx) {
+                    let unit = taken.insert(@cx, suffixed(@cx, made_names.at(&cx, m), self.round, count));
+                    m = m + 1usize;
+                }
                 self.body(@cx, fun, instr, sub, count, block.label, types, instrs);
                 var l = 0usize;
                 while l < fun.locals.len(&cx) {

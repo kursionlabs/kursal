@@ -19,13 +19,14 @@ otherwise sit apart from their caller, where no C compiler sees through them:
   that function's.
 
 The body's values and locals take fresh names in the caller, by round and call (`%v4#i1_2`,
-`&self#7#i1_2`), except the value
-it returns, which takes the call's result's name; its place parameters become the paths the call lent,
+`&self#7#i1_2`), passing over a call whose names the caller already binds, except the value
+it returns, which takes the call's result's name, and a pointer's target (`&*%p`) follows its pointer's
+new name; its place parameters become the paths the call lent,
 and its type parameters the call's type arguments (or the `fn`'s). Every block of the caller but its
 entry declares the new locals empty: the callee's `ret` left them holding nothing linear, and a local
 holding nothing linear may be declared empty.
 
-The output is KURS the checker accepts again, as the tests check, and the backend's own checks find
+The output is KURS the checker accepts again (the tests check it; a build does not), and the backend's own checks find
 what they found before. Each instruction keeps its meaning in the caller:
 
 - The call discharged the callee's premises where it stood, which are the premises its instructions
@@ -71,6 +72,12 @@ def module_free(premises: tuple[Premise, ...]) -> bool:
 def whole(arg: str) -> bool:
     """Whether an operand names a value, or a whole place: no field path, no raw target."""
     return not arg.startswith("&") or ("." not in arg and not arg.startswith("&*"))
+
+
+def bound_names(fun: Fun) -> list[str]:
+    """The names `fun` binds: its locals, its blocks' parameters and what its instructions make."""
+    return [name for name, _ in fun.locals] + [name for b in fun.blocks for name in
+                                                [p for p, _ in b.params] + [n for i in b.instrs for n in i.lhs]]
 
 
 def one_block(fun: Fun) -> bool:
@@ -166,6 +173,8 @@ class Inliner:
         added: list[str] = []
         blocks = []
         count = 0
+        # The names the caller binds: an inlined body's names are none of them.
+        taken = set(bound_names(caller))
         for block in caller.blocks:
             instrs: list[Instr] = []
             made: dict[str, Instr] = {}
@@ -183,9 +192,15 @@ class Inliner:
                 if not all(free_brands(subst(ty, sub)) <= generic for _, ty in fun.locals):
                     instrs.append(instr)
                     continue
+                # The calls one function inlines share a count, which names their values and locals apart;
+                # each round's names differ from an earlier round's, whose bodies this one may inline into.
+                # A count whose names the caller already binds is passed over.
+                made_names = bound_names(fun)
                 count += 1
-                # Each round's names differ from an earlier round's, whose bodies this one may inline into.
+                while any(f"{name}#i{self.round}_{count}" in taken for name in made_names):
+                    count += 1
                 suffix = f"#i{self.round}_{count}"
+                taken.update(name + suffix for name in made_names)
                 instrs.extend(self.body(fun, instr, sub, suffix, block.label, types))
                 for name, ty in fun.locals:
                     locals_.append((name + suffix, subst(ty, sub)))
@@ -213,6 +228,10 @@ class Inliner:
         def operand(arg: str) -> str:
             if arg.startswith("%"):
                 return values[arg]
+            if arg.startswith("&*"):
+                # The target of a pointer: the pointer is a value of the body's.
+                root = root_of(arg)
+                return "&*" + values[root[2:]] + arg[len(root):]
             if arg.startswith("&"):
                 root = root_of(arg)
                 return places[root] + arg[len(root):]
