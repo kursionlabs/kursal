@@ -2424,15 +2424,21 @@ fn main() -> i32 {
         """A lend in place lends a value where it lies, which the call it is lent to must read no more: here
         it reads it again as its other argument, a copy of the one lent, so the write through the lend is
         not that copy's. Each compiler builds each, the reference at -O0, where its C did as it says; the
-        first two lend a copy of `p` through an adapter of the program's own shape, the last through one
-        lowering makes for a copy holding a brand."""
+        first four lend a copy of `p`, or a value rebuilt from its fields, through an adapter of the program's
+        own shape, the last through one lowering makes for a copy holding a brand."""
         programs = (
             "fn go(x: P, y: P) -> (P, i32) { adapt(x, y) }\nfn main() -> i32 { let (_s, r) = go(mk(), mk()); "
             "let p = mk(); let (_t, q) = go(p, p); r * 0i32 + q }",
             "fn main() -> i32 { let p = mk(); let (_s, r) = adapt(p, p); r }",
+            # A value rebuilt from another's fields lies where that one lies, which is found after the lend
+            # in place is decided: either may be lent, the other read beside it.
+            "fn main() -> i32 { let w = mk(); let { a, b, c, d, e } = w; let copy = P.{ a: a, b: b, c: c, d: d, e: e }; "
+            "let (_u, r) = adapt(w, copy); r }",
+            "fn main() -> i32 { let w = mk(); let { a, b, c, d, e } = w; let copy = P.{ a: a, b: b, c: c, d: d, e: e }; "
+            "let (_u, r) = adapt(copy, w); r }",
         )
         shared = """
-struct P { a: i32, b: i32, c: i32, d: i32, e: i32 }
+exposed struct P { a: i32, b: i32, c: i32, d: i32, e: i32 }
 fn mk() -> P { P.{ a: 7i32, b: 1i32, c: 2i32, d: 3i32, e: 4i32 } }
 fn touch(@p: P, y: P) -> i32 {
     p.a = 99i32;
