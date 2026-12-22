@@ -36,7 +36,7 @@ use std::time::Instant;
 use std::parse::parse_all;
 use std::io::stderr;
 use std::io::eprintf;
-use std::hash::Seed;
+use std::hash::{Hasher, Seed, SipHash};
 
 fn c_stage(times: bool, name: Str['static], started: Instant) -> Instant {
     let now = Instant::now();
@@ -123,11 +123,17 @@ exposed enum CText! {
     Split(ArenaVec[(Str['k], Str['k]), 'k]),
 }
 
+// The longest name `module_file` gives, leaving room for a piece's `.N` and the `.c` or `.o` within
+// the 255 bytes most file systems take for one.
+const MODULE_FILE_LIMIT: usize = 200usize;
+
 // The file of a split build a function goes to, without its `.c`: its module, the leading segments
 // of its qualified name without the function's own, at most three, joined by `.`
 // (`kursal::infer::inference::Infer::unify` goes to `kursal.infer.inference`). A segment that is
 // not a plain name ends the module before it; a linear type's `!` is left out. Such names never
-// hold a `-`, which the header and the files the backend adds have.
+// hold a `-`, which the header and the files the backend adds have. One longer than
+// `MODULE_FILE_LIMIT` is cut, and a `-` and the hash of the whole follow, which keep it apart from
+// another cut alike.
 forall 'k.
 fn module_file(@cx: Domain!['k], name: Str['k]) -> Str['k] {
     let separator = Str::from_static(&cx, "::");
@@ -167,7 +173,19 @@ fn module_file(@cx: Domain!['k], name: Str['k]) -> Str['k] {
         out.dispose();
         return Str::from_static(&cx, "kursal-root");
     }
-    out.save(@cx)
+    let whole = out.save(@cx);
+    if whole.len() <= MODULE_FILE_LIMIT {
+        return whole;
+    }
+    let digest = whole.hash(&cx, SipHash::new(Seed::new(0u64, 0u64))).finish();
+    var short = Buffer!::new().write(&cx, whole.take(MODULE_FILE_LIMIT - 17usize)).put("-");
+    var shift = 64u64;
+    while shift > 0u64 {
+        shift = shift - 4u64;
+        let d = ((digest >> shift) & 15u64) as u8;
+        short = short.write_byte(if d < 10u8 { b'0' + d } else { b'a' + d - 10u8 });
+    }
+    short.save(@cx)
 }
 
 // Each of `items`, followed by a newline.
