@@ -1512,6 +1512,11 @@ SYNTAX_ERRORS = (
     "fn f() { let b = b'\\x'; }",
     "fn f() { let b = b'\u00e9'; }",
     "extern \"\\xC3\" fn g();",
+    # Source is ASCII outside strings and comments: no other space parts tokens, and no other letter is in a name.
+    "fn f() -> i32 {\n    let price = 3i32;\n    let price\u00a0= 7i32;\n    price\n}",
+    "fn f() -> i32 { let caf\u00e9 = 3i32; caf\u00e9 }",
+    "fn f() -> i32 { \U0001f600 }",
+    "// h\u00e9\nfn f() -> i32 { let s = \"\u00e9\"; /* \u2003 */ 0i32\u2003}",
     # Nesting is limited; a chain of binary operators is not nesting.
     "fn f() -> i32 { " + "-" * 129 + "1i32 }",
     "fn f(p: " + "*" * 129 + "u8) {}",
