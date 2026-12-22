@@ -532,6 +532,12 @@ class ExpressionShapeTests(unittest.TestCase):
             with self.subTest(src=src), self.assertRaisesRegex(KursError, "integer literal out of range"):
                 S.parse(src) if src.startswith("fn") else expr(src)
 
+    def test_an_integer_literal_has_a_digit_after_its_radix(self):
+        self.assertEqual(expr("0x_1_i32").value, 1)
+        for src in ("0x_i32", "0b_", "0o__u8"):
+            with self.subTest(src=src), self.assertRaisesRegex(KursError, "integer literal has no digits"):
+                expr(src)
+
     def test_escapes(self):
         self.assertEqual(expr('"\\x41\\x7f\\0"').value, "A\x7f\0")
         self.assertEqual(expr("b'\\xff'").value, 255)

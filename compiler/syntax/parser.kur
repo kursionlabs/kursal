@@ -2038,7 +2038,10 @@ impl Parser['k] {
         let id = self.id(@cx);
         if k.is(&cx, "INT") {
             let (digits, suffix) = split_int_suffix(@cx, word);
-            let (value, ok) = int_value(@cx, digits);
+            let (value, ok, any) = int_value(@cx, digits);
+            if !any {
+                fail(Buffer!::new().writef_with(&cx, f"{self.file}:{tok.line}:{tok.col}: integer literal has no digits"));
+            }
             if !ok {
                 fail(Buffer!::new().writef_with(&cx, f"{self.file}:{tok.line}:{tok.col}: integer literal out of range"));
             }
@@ -2171,9 +2174,10 @@ fn without_underscores(@cx: Domain!['k], word: Str['k]) -> Str['k] {
     out.save(@cx)
 }
 
-// The value of decimal, `0x`, `0o` or `0b` digits; false when it does not fit in 64 bits.
+// The value of decimal, `0x`, `0o` or `0b` digits; whether it fits in 64 bits; and whether there is a
+// digit at all, after a radix and underscores.
 forall 'k.
-fn int_value(@cx: Domain!['k], word: Str['k]) -> (u64, bool) {
+fn int_value(@cx: Domain!['k], word: Str['k]) -> (u64, bool, bool) {
     let digits = without_underscores(@cx, word);
     let base = if digits.starts_with(&cx, Str::from_static(&cx, "0x")) { 16u64 } else if digits.starts_with(&cx, Str::from_static(&cx, "0o")) { 8u64 } else if digits.starts_with(&cx, Str::from_static(&cx, "0b")) { 2u64 } else { 10u64 };
     let body = if base == 10u64 { digits } else { digits.skip(2usize) };
@@ -2190,6 +2194,6 @@ fn int_value(@cx: Domain!['k], word: Str['k]) -> (u64, bool) {
         }
         i = i + 1usize;
     }
-    (value, ok)
+    (value, ok, body.len() > 0usize)
 }
 

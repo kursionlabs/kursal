@@ -1181,7 +1181,10 @@ class Parser:
             digits, suffix = S.split_suffix(text, S.INT_SUFFIXES)
             digits = digits.replace("_", "")
             base = {"0x": 16, "0o": 8, "0b": 2}.get(digits[:2], 10)
-            value = int(digits[2:] if base != 10 else digits, base)
+            body = digits[2:] if base != 10 else digits
+            if not body:   # a radix and underscores alone: `0x_`
+                raise KursError(f"{self.filename}:{tok.line}:{tok.col}: integer literal has no digits")
+            value = int(body, base)
             if value >= 1 << 64:   # no integer type holds it; its magnitude must fit 64 bits
                 raise KursError(f"{self.filename}:{tok.line}:{tok.col}: integer literal out of range")
             return S.Lit("int", value, suffix, p)

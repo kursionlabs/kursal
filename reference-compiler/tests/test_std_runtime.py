@@ -2981,6 +2981,28 @@ use std::fmt::Write;
                 run(&|x| x + 2i32, 5i32, 1i32)
             }''', status=8)
 
+    def test_an_exponent_past_every_float_gives_an_infinity_or_0(self):
+        # The digits' places move an exponent at the end of `i64` past it: the value is still past every
+        # float, an infinity above and 0 below, not the other way round.
+        self.expect('''
+            use std::cursor::Cursor;
+            use std::atof::{Spelling, nearest_f32, nearest_f64};
+            use std::io::printf;
+            fn at(int_end: usize, frac_start: usize, frac_end: usize, exponent: i64) -> Spelling {
+                Spelling.{ int_start: 0usize, int_end, frac_start, frac_end, exponent }
+            }
+            fn main() {
+                let src = Cursor::new("1 01");
+                // 1e(i64::MAX), 0.01e(i64::MAX), 1e(i64::MIN), 0.01e(i64::MIN)
+                let a = nearest_f64(&(), &src, at(1usize, 0usize, 0usize, i64::MAX)).unwrap();
+                let b = nearest_f64(&(), &src, at(0usize, 2usize, 4usize, i64::MAX)).unwrap();
+                let c = nearest_f64(&(), &src, at(1usize, 0usize, 0usize, i64::MIN)).unwrap();
+                let d = nearest_f64(&(), &src, at(0usize, 2usize, 4usize, i64::MIN)).unwrap();
+                let e = nearest_f32(&(), &src, at(1usize, 0usize, 0usize, i64::MAX)).unwrap();
+                let f = nearest_f32(&(), &src, at(0usize, 2usize, 4usize, i64::MIN)).unwrap();
+                printf(f"{a} {b} {c} {d} {e} {f}\\n");
+            }''', stdout="inf inf 0 0 inf 0\n")
+
     def test_a_decimal_is_made_only_by_dtoa(self):
         # `write_decimal` spells a `Decimal` into scratch of fixed size, sized for the digits and point
         # `dtoa` makes. Outside `core`, a `Decimal` is read through its accessors and cannot be built.
