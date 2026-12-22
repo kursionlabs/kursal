@@ -11,8 +11,8 @@
 // the instances whose head mentions it or, for a trait, every instance of it. Each source file
 // has a page (`/src/std/io.kur.html`), and `/search-index.json` lists every item for the search
 // box. `text::encode` spells names in file names and anchors.
-use package::doc::model::{Gen, Inst, Loc, Member, Mention, Source, build, decl_url, impl_owner, is_adopted, item_loc, item_of, item_url, line_start, line_text, links, loc_of, mention_fn, mentions, module_title, module_url, page_kind, source};
-use package::doc::text::{encode, highlight, html, inline, json, lines, lit, plain, relative, summary, toml};
+use package::doc::model::{Gen, Inst, Loc, Member, Mention, Source, build, decl_name, decl_url, impl_owner, is_adopted, item_loc, item_of, item_url, line_start, line_text, links, loc_of, offset, mention_fn, mentions, module_title, module_url, page_kind, source};
+use package::doc::text::{encode, highlight, html, inline, json, lines, lit, plain, quoted_end, relative, summary, toml};
 use package::resolve::resolver::{ModuleId, NameRef, Resolver, Target, is_prim};
 use package::syntax::ast as S;
 use std::arena::Domain!;
@@ -162,23 +162,63 @@ fn summary_of(@cx: Domain!['k], g: Gen['k], home: ModuleId['k], pos: S::Pos) -> 
     summary(@cx, prose(@cx, src, declaration_line(&cx, src, pos.line)))
 }
 
-// A declaration as its source spells it from `line`, stopping before a function body, with the types
-// and traits of `found` linked. Aggregate definitions are kept whole only when their representation
-// is exposed. Lines after the first lose the first line's indentation.
+// Where the declaration at `pos` starts on its line: just after the declaration before it there, if
+// any, so that each of several on one line has its own signature, else at the line's start, so that a
+// `forall` clause or an attribute written before it stays.
 forall 'k.
-fn signature(@cx: Domain!['k], g: Gen['k], view: usize, page: Str['k], src: Source['k], line: u32, aggregate: bool, is_exposed: bool, found: ArenaVec[Mention['k], 'k]) -> Buffer! {
+fn declaration_start(&cx: Domain!['k], src: Source['k], pos: S::Pos) -> usize {
     let text = src.text;
-    let first = line_start(&cx, src, line);
-    var start = first;
-    while start < text.len() && (text.byte_or_zero(&cx, start) == b' ' || text.byte_or_zero(&cx, start) == b'\t') {
-        start = start + 1usize;
+    let first = line_start(&cx, src, pos.line);
+    var at = offset(&cx, src, pos);
+    var depth = 0usize;
+    while at > first {
+        let byte = text.byte_or_zero(&cx, at - 1usize);
+        if byte == b']' || byte == b')' {
+            depth = depth + 1usize;
+        } else if (byte == b'[' || byte == b'(') && depth > 0usize {
+            depth = depth - 1usize;
+        } else if depth == 0usize && (byte == b'}' || byte == b';') {
+            return at;
+        }
+        at = at - 1usize;
     }
+    first
+}
+
+// The declaration at `pos` as its source spells it, from the `forall` line of a premise above it or
+// from its own start, stopping before a function body, with the types and traits of `found` linked.
+// A `;` or `{` within brackets, parentheses or a string literal (`[u32; 3]`) does not end it.
+// Aggregate definitions are kept whole only when their representation is exposed. Lines after the
+// first lose the first line's indentation.
+forall 'k.
+fn signature(@cx: Domain!['k], g: Gen['k], view: usize, page: Str['k], src: Source['k], pos: S::Pos, aggregate: bool, is_exposed: bool, found: ArenaVec[Mention['k], 'k]) -> Buffer! {
+    let text = src.text;
+    let line = declaration_line(&cx, src, pos.line);
+    let first = line_start(&cx, src, line);
+    var indent = first;
+    while indent < text.len() && (text.byte_or_zero(&cx, indent) == b' ' || text.byte_or_zero(&cx, indent) == b'\t') {
+        indent = indent + 1usize;
+    }
+    let start = if line == pos.line && declaration_start(&cx, src, pos) > first { offset(&cx, src, pos) } else { indent };
     var at = start;
     var end = text.len();
     var tail = false;
+    var nested = 0usize;
     while at < text.len() {
         let byte = text.byte_or_zero(&cx, at);
-        if byte == b';' {
+        if byte == b'"' {
+            at = quoted_end(&cx, text, at + 1usize, b'"');
+        } else if byte == b'\'' && at > start && text.byte_or_zero(&cx, at - 1usize) == b'b' {
+            at = quoted_end(&cx, text, at + 1usize, b'\'');
+        } else if byte == b'[' || byte == b'(' {
+            nested = nested + 1usize;
+            at = at + 1usize;
+        } else if (byte == b']' || byte == b')') && nested > 0usize {
+            nested = nested - 1usize;
+            at = at + 1usize;
+        } else if nested > 0usize {
+            at = at + 1usize;
+        } else if byte == b';' {
             end = at + 1usize;
             break;
         } else if byte == b'{' {
@@ -201,7 +241,7 @@ fn signature(@cx: Domain!['k], g: Gen['k], view: usize, page: Str['k], src: Sour
             at = at + 1usize;
         }
     }
-    var body = highlight(@cx, text.slice(start, end), start, links(@cx, g, view, page, src, found, start, end), start - first);
+    var body = highlight(@cx, text.slice(start, end), start, links(@cx, g, view, page, src, found, start, end), indent - first);
     if tail { body = body.put(" ... }"); }
     Buffer!::new().put("<pre class=\"sig\"><code class=\"language-kursal\">").put(lines(&cx, body.save(@cx), 0u32)).put("</code></pre>\n")
 }
@@ -348,7 +388,7 @@ fn entry(@cx: Domain!['k], g: Gen['k], out: Buffer!, view: usize, page: Str['k],
         .write(&cx, kind).put("\"><code>").write(&cx, kind).put("</code> <a class=\"item-name\" href=\"#").write(&cx, anchor).put("\">");
     out = html(&cx, out, name).put("</a>");
     out = source_link(@cx, g, out, page, home, first).put("</h3>\n");
-    out = out.put(signature(@cx, g, view, page, src, first, aggregate, is_exposed, found));
+    out = out.put(signature(@cx, g, view, page, src, pos, aggregate, is_exposed, found));
     if !note.is_empty() { out = out.put("<p class=\"item-note\">").write(&cx, note).put("</p>\n"); }
     let doc = prose(@cx, src, first);
     if !doc.is_empty() { out = out.put("\n").write(&cx, doc).put("\n"); }
@@ -361,6 +401,22 @@ fn member_anchor(@cx: Domain!['k], member: S::Member['k]) -> Str['k] {
     match member {
         Fn(f) => encode(&cx, Buffer!::new().put("method."), f.name).save(@cx),
         Const(c) => encode(&cx, Buffer!::new().put("const."), c.name).save(@cx),
+    }
+}
+
+// The name an item is declared with; empty for one without a name.
+forall 'k.
+fn item_name(&cx: Domain!['k], it: S::Item['k]) -> Str['k] {
+    match it {
+        Struct(d) => d.name,
+        Enum(d) => d.name,
+        Tuple(d) => d.name,
+        Alias(d) => d.name,
+        Trait(d) => d.name,
+        NamedPremise(d) => d.name,
+        Fn(f) => f.name,
+        Const(c) => c.name,
+        _ => lit(&cx, ""),
     }
 }
 
@@ -580,11 +636,11 @@ fn re_export_note(@cx: Domain!['k], g: Gen['k], out: Buffer!, l: Loc['k], page: 
     out.put(".</p>\n")
 }
 
-// The page, under location `l`, of a type or trait declared in module `home` (the module of `l`, or
-// a module without a page that `l` exports it from), or of a primitive or builtin type the impls of
-// `l`'s module give methods to (`it` none, `home` the module).
+// The page, under location `l`, of a type or trait declared in module `home` as `declared` (the module
+// of `l`, or a module without a page that `l` exports it from as `name`), or of a primitive or builtin
+// type the impls of `l`'s module give methods to (`it` none, `home` the module).
 forall 'k.
-fn item_page(@cx: Domain!['k], g: Gen['k], site: Str['k], l: Loc['k], sorted: ArenaVec[Loc['k], 'k], siblings: Str['k], kind: Str['k], name: Str['k], home: ModuleId['k], it: Option[S::Item['k]]) {
+fn item_page(@cx: Domain!['k], g: Gen['k], site: Str['k], l: Loc['k], sorted: ArenaVec[Loc['k], 'k], siblings: Str['k], kind: Str['k], name: Str['k], declared: Str['k], home: ModuleId['k], it: Option[S::Item['k]]) {
     let view = l.package;
     let url = item_url(@cx, l, kind, name);
     let src = source(@cx, g, home);
@@ -593,7 +649,7 @@ fn item_page(@cx: Domain!['k], g: Gen['k], site: Str['k], l: Loc['k], sorted: Ar
     var head = toml(&cx, head.put("permalink = "), url).put("\n");
     var navs = Buffer!::new();
     var body = Buffer!::new();
-    let decl = match g.r.scopes.at(&cx, home).decls.get(&cx, name) {
+    let decl = match g.r.scopes.at(&cx, home).decls.get(&cx, declared) {
         Some(d) => if it.is_some() { Option::Some.(d) } else { Option::None },
         None => Option::None,
     };
@@ -617,14 +673,18 @@ fn item_page(@cx: Domain!['k], g: Gen['k], site: Str['k], l: Loc['k], sorted: Ar
                 }),
                 None => (Option::None, module_title(@cx, g.r, home.package, home.path)),
             };
-            body = re_export_note(@cx, g, body, l, url, canonical, Buffer!::new().write(&cx, title).put("::").write(&cx, name).save(@cx));
+            let shown = match decl {
+                Some(d) => decl_name(&cx, g, home.package, d),
+                None => name,
+            };
+            body = re_export_note(@cx, g, body, l, url, canonical, Buffer!::new().write(&cx, title).put("::").write(&cx, shown).save(@cx));
             let (aggregate, is_exposed) = match item {
                 Struct(d) => (true, d.exposure.is_some()),
                 Enum(d) => (true, d.exposure.is_some()),
                 Trait(_) => (true, true),
                 _ => (false, false),
             };
-            body = body.put(signature(@cx, g, view, url, src, first, aggregate, is_exposed, mentions(@cx, g, item)));
+            body = body.put(signature(@cx, g, view, url, src, pos, aggregate, is_exposed, mentions(@cx, g, item)));
             let doc = prose(@cx, src, first);
             if !doc.is_empty() { body = body.put("\n").write(&cx, doc).put("\n"); }
         },
@@ -728,11 +788,13 @@ fn module_page(@cx: Domain!['k], g: Gen['k], site: Str['k], l: Loc['k], sorted: 
     // modules and re-exports
     var modules = Buffer!::new();
     var reexports = Buffer!::new();
-    // the module's items, then those it exports from modules without a page, each with its module
-    let shown: ArenaVec[(S::Item['k], ModuleId['k]), 'k] = ArenaVec::new(@cx);
+    // the module's items, then those it exports from modules without a page, each with its module and
+    // the name it is documented under: its own, or the one it is exported as
+    let shown: ArenaVec[(S::Item['k], ModuleId['k], Str['k]), 'k] = ArenaVec::new(@cx);
     var si = 0usize;
     while si < scope.items.len(&cx) {
-        shown.push(@cx, (scope.items.at(&cx, si), home));
+        let it = scope.items.at(&cx, si);
+        shown.push(@cx, (it, home, item_name(&cx, it)));
         si = si + 1usize;
     }
     let exports = scope.exports.keys(@cx);
@@ -751,7 +813,7 @@ fn module_page(@cx: Domain!['k], g: Gen['k], site: Str['k], l: Loc['k], sorted: 
                 },
                 Decl(d) => if is_adopted(&cx, g, d) {
                     match item_of(d.node) {
-                        Some(item) => shown.push(@cx, (item, d.home)),
+                        Some(item) => shown.push(@cx, (item, d.home, name)),
                         None => (),
                     }
                 } else {
@@ -793,10 +855,10 @@ fn module_page(@cx: Domain!['k], g: Gen['k], site: Str['k], l: Loc['k], sorted: 
     var blanket = Buffer!::new();
     var siblings = Buffer!::new();
     let section_name = Buffer!::new().put("In ").write(&cx, l.title).save(@cx);
-    let pages: ArenaVec[(Str['k], Str['k], ModuleId['k], Option[S::Item['k]]), 'k] = ArenaVec::new(@cx);
+    let pages: ArenaVec[(Str['k], Str['k], Str['k], ModuleId['k], Option[S::Item['k]]), 'k] = ArenaVec::new(@cx);
     var j = 0usize;
     while j < shown.len(&cx) {
-        let (it, ih) = shown.at(&cx, j);
+        let (it, ih, name) = shown.at(&cx, j);
         let named = match it {
             Struct(d) => Option::Some.((lit(&cx, "struct"), d.name, d.pos)),
             Enum(d) => Option::Some.((lit(&cx, "enum"), d.name, d.pos)),
@@ -808,7 +870,7 @@ fn module_page(@cx: Domain!['k], g: Gen['k], site: Str['k], l: Loc['k], sorted: 
         };
         match named {
             Some(found) => {
-                let (kind, name, pos) = found;
+                let (kind, declared, pos) = found;
                 let url = item_url(@cx, l, kind, name);
                 let line = summary_of(@cx, g, ih, pos);
                 if kind.is(&cx, "trait") || kind.is(&cx, "premise") {
@@ -819,24 +881,24 @@ fn module_page(@cx: Domain!['k], g: Gen['k], site: Str['k], l: Loc['k], sorted: 
                     nav_types = nav(&cx, nav_types, lit(&cx, "Types"), name, url, kind);
                 }
                 siblings = nav(&cx, siblings, section_name, name, url, kind);
-                pages.push(@cx, (kind, name, ih, Option::Some.(it)));
+                pages.push(@cx, (kind, name, declared, ih, Option::Some.(it)));
             },
             None => (),
         }
         match it {
             Fn(f) => {
-                let anchor = encode(&cx, Buffer!::new().put("fn."), f.name).save(@cx);
+                let anchor = encode(&cx, Buffer!::new().put("fn."), name).save(@cx);
                 let target = Buffer!::new().put("#").write(&cx, anchor).save(@cx);
-                fns = row(&cx, fns, target, lit(&cx, "fn"), f.name, summary_of(@cx, g, ih, f.pos));
-                nav_fns = nav(&cx, nav_fns, lit(&cx, "Functions"), f.name, target, lit(&cx, "fn"));
-                fn_entries = entry(@cx, g, fn_entries, view, page, ih, anchor, lit(&cx, "fn"), f.name, f.pos, mentions(@cx, g, it), false, false, lit(&cx, ""));
+                fns = row(&cx, fns, target, lit(&cx, "fn"), name, summary_of(@cx, g, ih, f.pos));
+                nav_fns = nav(&cx, nav_fns, lit(&cx, "Functions"), name, target, lit(&cx, "fn"));
+                fn_entries = entry(@cx, g, fn_entries, view, page, ih, anchor, lit(&cx, "fn"), name, f.pos, mentions(@cx, g, it), false, false, lit(&cx, ""));
             },
             Const(c) => {
-                let anchor = encode(&cx, Buffer!::new().put("const."), c.name).save(@cx);
+                let anchor = encode(&cx, Buffer!::new().put("const."), name).save(@cx);
                 let target = Buffer!::new().put("#").write(&cx, anchor).save(@cx);
-                consts = row(&cx, consts, target, lit(&cx, "const"), c.name, summary_of(@cx, g, ih, c.pos));
-                nav_consts = nav(&cx, nav_consts, lit(&cx, "Constants"), c.name, target, lit(&cx, "const"));
-                const_entries = entry(@cx, g, const_entries, view, page, ih, anchor, lit(&cx, "const"), c.name, c.pos, mentions(@cx, g, it), false, false, lit(&cx, ""));
+                consts = row(&cx, consts, target, lit(&cx, "const"), name, summary_of(@cx, g, ih, c.pos));
+                nav_consts = nav(&cx, nav_consts, lit(&cx, "Constants"), name, target, lit(&cx, "const"));
+                const_entries = entry(@cx, g, const_entries, view, page, ih, anchor, lit(&cx, "const"), name, c.pos, mentions(@cx, g, it), false, false, lit(&cx, ""));
             },
             Impl(block) => match impl_owner(@cx, g.r, block) {
                 Some(owner) => match owner {
@@ -844,7 +906,7 @@ fn module_page(@cx: Domain!['k], g: Gen['k], site: Str['k], l: Loc['k], sorted: 
                         var m = 0usize;
                         while m < block.items.len(&cx) {
                             let member = block.items.at(&cx, m);
-                            let name = Buffer!::new().writef_with(&cx, f"{d.name}::{member_name(member)}").save(@cx);
+                            let name = Buffer!::new().write(&cx, decl_name(&cx, g, view, d)).put("::").write(&cx, member_name(member)).save(@cx);
                             let line = summary_of(@cx, g, home, member_pos(member));
                             impls = match decl_url(@cx, g, view, d) {
                                 Some(u) => {
@@ -887,7 +949,7 @@ fn module_page(@cx: Domain!['k], g: Gen['k], site: Str['k], l: Loc['k], sorted: 
         types = row(&cx, types, relative(@cx, page, url), kind, name, line);
         nav_types = nav(&cx, nav_types, lit(&cx, "Types"), name, url, kind);
         siblings = nav(&cx, siblings, section_name, name, url, kind);
-        pages.push(@cx, (kind, name, home, Option::None));
+        pages.push(@cx, (kind, name, name, home, Option::None));
         p = p + 1usize;
     }
     let own = g.instances.filter(@cx, |&cx, i| { let h = home; key_eq(&cx, &i.home, &h) });
@@ -916,8 +978,8 @@ fn module_page(@cx: Domain!['k], g: Gen['k], site: Str['k], l: Loc['k], sorted: 
     let around = siblings.save(@cx);
     var k = 0usize;
     while k < pages.len(&cx) {
-        let (kind, name, ih, it) = pages.at(&cx, k);
-        item_page(@cx, g, site, l, sorted, around, kind, name, ih, it);
+        let (kind, name, declared, ih, it) = pages.at(&cx, k);
+        item_page(@cx, g, site, l, sorted, around, kind, name, declared, ih, it);
         k = k + 1usize;
     }
 }
@@ -977,12 +1039,12 @@ fn search_index(@cx: Domain!['k], g: Gen['k]) -> Buffer! {
         while j < scope.items.len(&cx) {
             let it = scope.items.at(&cx, j);
             match it {
-                Struct(d) => { out = search_type(@cx, g, out, l, home, lit(&cx, "struct"), d.name, d.pos, Option::None); },
-                Enum(d) => { out = search_type(@cx, g, out, l, home, lit(&cx, "enum"), d.name, d.pos, Option::None); },
-                Tuple(d) => { out = search_type(@cx, g, out, l, home, lit(&cx, "tuple"), d.name, d.pos, Option::None); },
-                Alias(d) => { out = search_type(@cx, g, out, l, home, lit(&cx, "type"), d.name, d.pos, Option::None); },
-                Trait(d) => { out = search_type(@cx, g, out, l, home, lit(&cx, "trait"), d.name, d.pos, Option::Some.(d)); },
-                NamedPremise(d) => { out = search_type(@cx, g, out, l, home, lit(&cx, "premise"), d.name, d.pos, Option::None); },
+                Struct(d) => { out = search_type(@cx, g, out, l, home, lit(&cx, "struct"), d.name, d.name, d.pos, Option::None); },
+                Enum(d) => { out = search_type(@cx, g, out, l, home, lit(&cx, "enum"), d.name, d.name, d.pos, Option::None); },
+                Tuple(d) => { out = search_type(@cx, g, out, l, home, lit(&cx, "tuple"), d.name, d.name, d.pos, Option::None); },
+                Alias(d) => { out = search_type(@cx, g, out, l, home, lit(&cx, "type"), d.name, d.name, d.pos, Option::None); },
+                Trait(d) => { out = search_type(@cx, g, out, l, home, lit(&cx, "trait"), d.name, d.name, d.pos, Option::Some.(d)); },
+                NamedPremise(d) => { out = search_type(@cx, g, out, l, home, lit(&cx, "premise"), d.name, d.name, d.pos, Option::None); },
                 Fn(f) => {
                     out = search_entry(@cx, out, false, f.name, lit(&cx, "fn"), joined(@cx, l.title, f.name),
                         encode(&cx, Buffer!::new().write(&cx, l.url).put("#fn."), f.name).save(@cx), summary_of(@cx, g, home, f.pos));
@@ -1042,22 +1104,23 @@ fn search_index(@cx: Domain!['k], g: Gen['k]) -> Buffer! {
     var a = 0usize;
     while a < g.adopted.len(&cx) {
         let d = g.adopted.at(&cx, a).decl;
+        let name = decl_name(&cx, g, 0usize, d);
         match item_loc(&cx, g, 0usize, d) {
             Some(l) => match item_of(d.node) {
                 Some(it) => match it {
-                    Struct(x) => { out = search_type(@cx, g, out, l, d.home, lit(&cx, "struct"), x.name, x.pos, Option::None); },
-                    Enum(x) => { out = search_type(@cx, g, out, l, d.home, lit(&cx, "enum"), x.name, x.pos, Option::None); },
-                    Tuple(x) => { out = search_type(@cx, g, out, l, d.home, lit(&cx, "tuple"), x.name, x.pos, Option::None); },
-                    Alias(x) => { out = search_type(@cx, g, out, l, d.home, lit(&cx, "type"), x.name, x.pos, Option::None); },
-                    Trait(x) => { out = search_type(@cx, g, out, l, d.home, lit(&cx, "trait"), x.name, x.pos, Option::Some.(x)); },
-                    NamedPremise(x) => { out = search_type(@cx, g, out, l, d.home, lit(&cx, "premise"), x.name, x.pos, Option::None); },
+                    Struct(x) => { out = search_type(@cx, g, out, l, d.home, lit(&cx, "struct"), name, x.name, x.pos, Option::None); },
+                    Enum(x) => { out = search_type(@cx, g, out, l, d.home, lit(&cx, "enum"), name, x.name, x.pos, Option::None); },
+                    Tuple(x) => { out = search_type(@cx, g, out, l, d.home, lit(&cx, "tuple"), name, x.name, x.pos, Option::None); },
+                    Alias(x) => { out = search_type(@cx, g, out, l, d.home, lit(&cx, "type"), name, x.name, x.pos, Option::None); },
+                    Trait(x) => { out = search_type(@cx, g, out, l, d.home, lit(&cx, "trait"), name, x.name, x.pos, Option::Some.(x)); },
+                    NamedPremise(x) => { out = search_type(@cx, g, out, l, d.home, lit(&cx, "premise"), name, x.name, x.pos, Option::None); },
                     Fn(f) => {
-                        out = search_entry(@cx, out, false, f.name, lit(&cx, "fn"), joined(@cx, l.title, f.name),
-                            encode(&cx, Buffer!::new().write(&cx, l.url).put("#fn."), f.name).save(@cx), summary_of(@cx, g, d.home, f.pos));
+                        out = search_entry(@cx, out, false, name, lit(&cx, "fn"), joined(@cx, l.title, name),
+                            encode(&cx, Buffer!::new().write(&cx, l.url).put("#fn."), name).save(@cx), summary_of(@cx, g, d.home, f.pos));
                     },
                     Const(c) => {
-                        out = search_entry(@cx, out, false, c.name, lit(&cx, "const"), joined(@cx, l.title, c.name),
-                            encode(&cx, Buffer!::new().write(&cx, l.url).put("#const."), c.name).save(@cx), summary_of(@cx, g, d.home, c.pos));
+                        out = search_entry(@cx, out, false, name, lit(&cx, "const"), joined(@cx, l.title, name),
+                            encode(&cx, Buffer!::new().write(&cx, l.url).put("#const."), name).save(@cx), summary_of(@cx, g, d.home, c.pos));
                     },
                     _ => (),
                 },
@@ -1096,13 +1159,13 @@ fn search_index(@cx: Domain!['k], g: Gen['k]) -> Buffer! {
     out.put("\n]\n")
 }
 
-// A type or trait in the search index, with its methods.
+// A type or trait declared in `home` as `declared`, in the search index as `name`, with its methods.
 forall 'k.
-fn search_type(@cx: Domain!['k], g: Gen['k], out: Buffer!, l: Loc['k], home: ModuleId['k], kind: Str['k], name: Str['k], pos: S::Pos, trait_decl: Option[S::TraitDecl['k]]) -> Buffer! {
+fn search_type(@cx: Domain!['k], g: Gen['k], out: Buffer!, l: Loc['k], home: ModuleId['k], kind: Str['k], name: Str['k], declared: Str['k], pos: S::Pos, trait_decl: Option[S::TraitDecl['k]]) -> Buffer! {
     let url = item_url(@cx, l, kind, name);
     let full = joined(@cx, l.title, name);
     var out = search_entry(@cx, out, false, name, kind, full, url, summary_of(@cx, g, home, pos));
-    match g.r.scopes.at(&cx, home).decls.get(&cx, name) {
+    match g.r.scopes.at(&cx, home).decls.get(&cx, declared) {
         Some(d) => match g.methods.get(&cx, d.id) {
             Some(members) => {
                 var m = 0usize;

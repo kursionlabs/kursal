@@ -883,6 +883,31 @@ const LIMIT: u32 = 3u32;
 }
 
 
+# Two private items of one name in each of two modules, exported under other names, and signatures a
+# `;` inside brackets or a declaration before them on the line once cut short.
+DOC_RENAMED = {
+    "pair/kur.toml": manifest("pair"),
+    "pair/lib.kur": """\
+//! Pairs.
+export left::{Item as Left, make as make_left};
+export right::{Item as Right, make as make_right};
+
+/// Three of them.
+fn three() -> [u32; 3] {
+    [1u32, 2u32, 3u32]
+}
+
+/// Takes a left item.
+fn take(item: Left, counts: [u32; 2]) -> u32 { 0u32 }
+
+/// Two on a line.
+fn one() -> u32 { 1u32 } fn two() -> u32 { 2u32 }
+forall T where Copy[T]. fn keep(t: T) -> T { t }
+""",
+    "pair/left.kur": "/// The left item.\nexposed struct Item {\n    x: u32,\n}\n\n/// Makes a left item.\nfn make() -> Item {\n    Item.{ x: 1u32 }\n}\n",
+    "pair/right.kur": "/// The right item.\nexposed struct Item {\n    y: u64,\n}\n\n/// Makes a right item.\nfn make() -> Item {\n    Item.{ y: 2u64 }\n}\n",
+}
+
 # Declarations added before the others of DOC_PACKAGES' `gadget`, to `shapes.kur` and to `measures.kur`.
 EARLY_SHAPES = "/// Early.\nexposed struct Early {\n    n: u32,\n}\n\n/// Early too.\nfn early() -> u32 {\n    1u32\n}\n\n"
 EARLY_MEASURES = ("impl Circle {\n    fn zero() -> Circle {\n        Circle.{ radius: 0u32 }\n    }\n}\n\n"
@@ -3417,6 +3442,56 @@ fn noted() -> u32 {
             with self.subTest(path=path):
                 self.assertEqual(records.get((path, kind)), (name, url, line))
         self.assertFalse(any("inner" in p or p == "holder::tools::LIMIT" for p, _ in records))
+
+    def test_doc_items_exported_under_other_names(self):
+        """An item exported from a module without a page under another name is documented under that
+        name: two private types of one name exported as two have a page each, with its own text, and
+        two functions of one name each an anchor; rows, sidebar, links and search index use the names.
+        A signature runs past a `;` within brackets, and each of two declarations on one line has its
+        own, a `forall` before one on its line kept."""
+        with tempfile.TemporaryDirectory() as directory:
+            base, src = Path(directory), Path(directory) / "site"
+            write_files(base, DOC_RENAMED)
+            result = self.run_compiler("doc", str(base / "pair"), "-o", str(src))
+            self.assertEqual((result.returncode, result.stdout, result.stderr), (0, "", ""))
+            self.assertEqual(markdown_link_errors(src), [])
+            self.assertEqual(sorted(p.name for p in (src / "pair").iterdir()), ["index.md", "struct.Left.md", "struct.Right.md"])
+            front, _, _ = (src / "pair/index.md").read_text().partition("+++\n<div")
+            root = page_body(src / "pair/index.md")
+            left, right = page_body(src / "pair/struct.Left.md"), page_body(src / "pair/struct.Right.md")
+            index = json.loads((src / "search-index.json").read_text())
+        rows = re.findall(r'<tr><td><a class="item-link kind-(\w+)" href="([^"]+)"><code>([^<]+)</code></a></td><td>([^<]*)</td></tr>', root)
+        for row in (("struct", "struct.Left.html", "Left", "The left item."), ("struct", "struct.Right.html", "Right", "The right item."),
+                    ("fn", "#fn.make_left", "make_left", "Makes a left item."), ("fn", "#fn.make_right", "make_right", "Makes a right item.")):
+            self.assertIn(row, rows)
+        self.assertFalse(any(name in ("Item", "make") for _, _, name, _ in rows))
+        for name, section, url in (("Left", "Types", "/pair/struct.Left.html"), ("Right", "Types", "/pair/struct.Right.html"),
+                                   ("make_left", "Functions", "#fn.make_left"), ("make_right", "Functions", "#fn.make_right")):
+            self.assertIn(f'section = "{section}"\nname = "{name}"\nurl = "{url}"', front)
+        self.assertIn('<span class="item-name">Left</span>', left)
+        self.assertIn("\nThe left item.\n", left)
+        self.assertNotIn("The right item.", left)
+        self.assertIn("\nThe right item.\n", right)
+        self.assertNotIn("The left item.", right)
+        self.assertEqual(signature_after(root, "fn.make_left"), "fn make() -> Item { ... }")
+        self.assertIn("\nMakes a left item.\n", root[root.index('id="fn.make_left"'):root.index('id="fn.make_right"')])
+        self.assertIn('<a class="sig-link sig-struct" href="struct.Left.html">Left</a>', root)
+        self.assertEqual(signature_after(root, "fn.three"), "fn three() -> [u32; 3] { ... }")
+        self.assertEqual(signature_after(root, "fn.take"), "fn take(item: Left, counts: [u32; 2]) -> u32 { ... }")
+        self.assertEqual(signature_after(root, "fn.one"), "fn one() -> u32 { ... }")
+        self.assertEqual(signature_after(root, "fn.two"), "fn two() -> u32 { ... }")
+        self.assertEqual(signature_after(root, "fn.keep"), "forall T where Copy[T]. fn keep(t: T) -> T { ... }")
+        records = {(r["p"], r["k"]): (r["n"], r["u"], r["s"]) for r in index}
+        self.assertEqual(len(records), len(index))
+        for path, kind, name, url, line in (
+            ("pair::Left", "struct", "Left", "/pair/struct.Left.html", "The left item."),
+            ("pair::Right", "struct", "Right", "/pair/struct.Right.html", "The right item."),
+            ("pair::make_left", "fn", "make_left", "/pair/#fn.make_left", "Makes a left item."),
+            ("pair::make_right", "fn", "make_right", "/pair/#fn.make_right", "Makes a right item."),
+        ):
+            with self.subTest(path=path):
+                self.assertEqual(records.get((path, kind)), (name, url, line))
+        self.assertFalse(any(p in ("pair::Item", "pair::make") for p, _ in records))
 
     def test_doc_refuses_two_packages_with_one_name(self):
         """Pages go by package name, so `kursal doc` refuses two packages of the same name, which the
