@@ -3431,7 +3431,8 @@ impl Backend['k] {
     }
 
     // The C variable an assignment from `name` reads: for a value lying in a place under a place
-    // parameter, the parameter's pointer, which a self tail call may assign.
+    // parameter, the parameter's pointer, which a self tail call may assign. A value that lies in
+    // another, copies one or arrived from a scrutinee reads what that one reads (`Backend.value_base`).
     fn value_base(self, @cx: Domain!['k], name: Str['k]) -> Str['k] {
         let plan = self.the_plan(&cx);
         let label = self.label.copy(&cx);
@@ -3439,9 +3440,9 @@ impl Backend['k] {
             Some(path) => {
                 let r = root_of(&cx, path);
                 if path.starts_with(&cx, Str::from_static(&cx, "%")) {
-                    // A value lying in another, which may itself lie in a place or have arrived from a
-                    // scrutinee: the variable that one is read from.
-                    if plan.resident.contains(&cx, (label, r)) || plan.arrived.contains(&cx, (label, r)) {
+                    // A value lying in another, which may itself lie in a place, copy one or have arrived
+                    // from a scrutinee: the variable that one is read from.
+                    if plan.resident.contains(&cx, (label, r)) || plan.copied.contains(&cx, (label, r)) || plan.arrived.contains(&cx, (label, r)) {
                         return self.value_base(@cx, r);
                     }
                     let (block, param) = plan.param_origins.get_or(&cx, (label, r), (label, r));
@@ -3452,16 +3453,19 @@ impl Backend['k] {
                     self.place_c.copy(&cx).at(&cx, r)
                 }
             },
-            None => match plan.arrived.get(&cx, (label, name)) {
-                Some(found) => {
-                    let (block, scrutinee, _variant) = found;
-                    let here = self.label.copy(&cx);
-                    self.label.set(@cx, block);
-                    let base = self.value_base(@cx, scrutinee);
-                    self.label.set(@cx, here);
-                    base
+            None => match plan.copied.get(&cx, (label, name)) {
+                Some(source) => self.value_base(@cx, source),
+                None => match plan.arrived.get(&cx, (label, name)) {
+                    Some(found) => {
+                        let (block, scrutinee, _variant) = found;
+                        let here = self.label.copy(&cx);
+                        self.label.set(@cx, block);
+                        let base = self.value_base(@cx, scrutinee);
+                        self.label.set(@cx, here);
+                        base
+                    },
+                    None => self.value_name(@cx, name),
                 },
-                None => self.value_name(@cx, name),
             },
         }
     }
