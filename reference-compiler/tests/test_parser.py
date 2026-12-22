@@ -564,6 +564,15 @@ class ExpressionShapeTests(unittest.TestCase):
                 S.parse(f"fn f() -> u32 {{ {src} 0u32 }}")
         S.parse('// h\u00e9\nfn f() -> u32 { let s = "\u00e9"; /* \u2003 */ 0u32 }')
 
+    def test_leading_zeros_however_many_are_no_digits(self):
+        # More zeros than Python converts to an integer at once: the value is the digits after them.
+        zeros = "0" * 4300
+        self.assertEqual(expr(f"{zeros}5i32").value, 5)
+        self.assertEqual(expr(f"0x{zeros}ff").value, 255)
+        self.assertEqual(expr(f"t.{zeros}1").index, 1)
+        with self.assertRaisesRegex(KursError, "integer literal out of range"):
+            expr(f"{zeros}1{'0' * 20}u64")
+
     def test_nesting_is_limited(self):
         sys.setrecursionlimit(20000)
         S.parse("fn f() -> i32 { " + "(" * 125 + "0i32" + ")" * 125 + " }")
