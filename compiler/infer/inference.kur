@@ -30,6 +30,7 @@ use std::arena::{Domain!, ref_in, seed};
 use std::buffer::Buffer!;
 use std::fmt::Write;
 use package::types::coherence::{check_coherence, check_coverage};
+use package::types::literals::valid_literal;
 use package::kurs::core::{ForeachType, Kind, Member, Meta, MetaKind, ModuleId, Param, Premise, Program, Type, TypeDecl};
 use package::kurs::core as C;
 use package::resolve::resolver::{Decl, NameRef, Named, Owner, Resolver, Target, listed};
@@ -3391,10 +3392,33 @@ impl Body['k] {
         }
     }
 
+    // A suffix types an endpoint of a value case as it types the literal in an expression: `999u8` is a
+    // u8, and does not fit it.
+    fn suffixed(self, @cx: Domain!['k], end: Option[S::Lit['k]], ty: Type['k], pos: Pos) {
+        let l = match end {
+            Some(l) => l,
+            None => return,
+        };
+        let suffix = match l.suffix {
+            Some(suffix) => suffix,
+            None => return,
+        };
+        let at = if l.pos.line != 0u32 { l.pos } else { pos };
+        if C::is_integer(&cx, suffix) {
+            let text = if l.negative && l.int != 0u64 { Buffer!::new().put("-").put(l.int).save(@cx) } else { Buffer!::new().put(l.int).save(@cx) };
+            if !valid_literal(&cx, Type::Prim.(suffix), text) {
+                self.fail(&cx, Buffer!::new().writef_with(&cx, f"literal {text} does not fit {suffix}"), at);
+            }
+        }
+        self.unify_at(@cx, Type::Prim.(suffix), ty, at);
+    }
+
     fn case(self, @cx: Domain!['k], c: S::Case['k], ty: Type['k], lent: bool, alone: bool, pos: Pos, exclusive: bool) {
         let unit = match c.kind {
             Wild => return,
             Value => {
+                self.suffixed(@cx, c.low, ty, pos);
+                self.suffixed(@cx, c.high, ty, pos);
                 self.later(@cx, ty, Action::Integer.(ty), pos);
                 return;
             },

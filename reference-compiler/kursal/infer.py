@@ -29,6 +29,7 @@ from functools import partial
 from itertools import count
 from . import core as C
 from . import syntax as S
+from .literals import valid_literal
 from .resolve import Decl, ResolveError, Resolver, listed
 from .sigs import InstanceSig, Scope, Sig, Signatures
 from .sexpr import KursError, Position, counted
@@ -1328,6 +1329,15 @@ class Infer:
         if case.kind == "wild":
             return
         if case.kind == "value":
+            # A suffix types an endpoint as it types the literal in an expression: `999u8` is a u8, and
+            # does not fit it.
+            for end in (case.low, case.high):
+                if end is not None and end.suffix:
+                    at = end.pos or case.pos or pos
+                    if end.suffix in INTS and not valid_literal(C.Prim(end.suffix), str(end.value)):
+                        fail(f"literal {end.value} does not fit {end.suffix}", at)
+                    self.unify(C.Prim(end.suffix), ty, at)
+
             def integer() -> None:
                 s = self.shape(ty, pos)
                 if not (isinstance(s, C.Prim) and s.name in INTS):
