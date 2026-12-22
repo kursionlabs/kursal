@@ -2063,7 +2063,8 @@ def type_header(program: Program, checker: Checker, names: Sequence[str], consts
     exposed, not generic and has a C struct of its own; each constant is an integer or a bool whose value
     is known before the target (`Program.consts`). The definitions of types are for C alone, so assembly can
     include the header too. The header is made by a backend of its own, so its C names depend on those
-    types alone and on nothing else in the program."""
+    types alone and on nothing else in the program. A constant's name is no other name the header defines
+    or includes (`header_clash`): a `#define` of it would change that name, for C or for assembly alone."""
     defines: dict[str, str] = {}
     for path in consts:
         const = program.consts.get(path)
@@ -2075,7 +2076,6 @@ def type_header(program: Program, checker: Checker, names: Sequence[str], consts
         if name in C_KEYWORDS:
             raise KursError(f"backend: the constant {path} is named {name}, a C keyword")
         defines[name] = path
-    lines = [f"#define {name} {c_value(program.consts[path])}" for name, path in defines.items()]
     backend = Backend(program, checker)
     for name in names:
         decl = program.types.get(name)
@@ -2094,8 +2094,40 @@ def type_header(program: Program, checker: Checker, names: Sequence[str], consts
         backend.ctype(ty)
     while backend.pending:
         backend.define(next(iter(backend.pending)))
-    return "\n".join(["#ifndef KURSAL_TYPES_H", "#define KURSAL_TYPES_H", *lines, "#ifndef __ASSEMBLER__",
-                      "#include <stddef.h>", "#include <stdint.h>", *backend.forward, *backend.defs, "#endif", "#endif"]) + "\n"
+    body = [*backend.forward, *backend.defs]
+    used = {m.group(0) for line in body for m in re.finditer(r"[A-Za-z0-9_]+", line) if not m.group(0)[0].isdigit()}
+    for name, path in defines.items():
+        clash = header_clash(name, used)
+        if clash is not None:
+            raise KursError(f"backend: the constant {path} is named {name}, {clash}")
+    lines = [f"#define {name} {c_value(program.consts[path])}" for name, path in defines.items()]
+    return "\n".join([f"#ifndef {HEADER_GUARD}", f"#define {HEADER_GUARD}", *lines, "#ifndef __ASSEMBLER__",
+                      "#include <stddef.h>", "#include <stdint.h>", *body, "#endif", "#endif"]) + "\n"
+
+
+HEADER_GUARD = "KURSAL_TYPES_H"
+# What <stddef.h> declares, and what <stdint.h> does beyond the names its pattern covers (`header_clash`),
+# with C23's and Annex K's.
+STDDEF_NAMES = {"NULL", "offsetof", "unreachable", "size_t", "ptrdiff_t", "wchar_t", "max_align_t", "nullptr_t", "rsize_t"}
+STDINT_NAMES = {f"{limit}_{end}" for limit in ("PTRDIFF", "SIG_ATOMIC", "WCHAR", "WINT") for end in ("MIN", "MAX", "WIDTH")} | \
+    {"SIZE_MAX", "SIZE_WIDTH", "RSIZE_MAX"}
+
+
+def header_clash(name: str, used: set[str]) -> Optional[str]:
+    """Why a `#define` of `name` in a type header would change another of its names, whose definitions use
+    the identifiers `used`; `None` when it would not. C reserves each name that begins with `_`, and
+    <stdint.h> each macro that begins with `INT` or `UINT` and ends with `_MAX`, `_MIN`, `_WIDTH` or `_C`,
+    and each type that begins with `int` or `uint` and ends with `_t` (the standard's future library directions)."""
+    if name.startswith("_"):
+        return "which C reserves for its implementation"
+    if name in STDDEF_NAMES:
+        return "which <stddef.h> declares"
+    if name in STDINT_NAMES or name.startswith(("INT", "UINT")) and name.endswith(("_MAX", "_MIN", "_WIDTH", "_C")) or \
+            name.startswith(("int", "uint")) and name.endswith("_t"):
+        return "which <stdint.h> declares"
+    if name == HEADER_GUARD or name in used:
+        return "which the type header's definitions use"
+    return None
 
 
 def c_value(const: Const) -> str:

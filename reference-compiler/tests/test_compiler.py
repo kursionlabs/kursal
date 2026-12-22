@@ -66,7 +66,7 @@ from tests.infer_cases import INFER_ERRORS, INFERENCES
 from tests.lower_cases import LOWER_ERRORS
 from tests.test_kurs import CANONICAL, VARIANTS, packages
 from tests.test_std_runtime import IO_PROGRAMS
-from tests.test_type_header import CONSTS as TYPE_HEADER_CONSTS, SOURCE as TYPE_HEADER_SOURCE
+from tests.test_type_header import CLASHES as TYPE_HEADER_CLASHES, CONSTS as TYPE_HEADER_CONSTS, SOURCE as TYPE_HEADER_SOURCE
 
 ROOT = Path(__file__).resolve().parents[2]
 COMPILER = ROOT / "compiler"
@@ -3351,6 +3351,8 @@ fn noted() -> u32 {
         cases: tuple[tuple[tuple[str, ...], tuple[str, ...]], ...] = (
             *(((name,), ()) for name in ("Nope", "Box", "Hidden", "Within", "Empty", "Maybe")),
             ((), ("a::GONE",)), ((), ("a::trap::RUN_SYSCALL", "b::RUN_SYSCALL")), ((), ("a::int",)),
+            *((("Registers",), (path,)) for path, _ in TYPE_HEADER_CLASHES), (("Pair",), ("a::f_base",)),
+            # The last header is the one the command below leaves as it is.
             (("Registers", "Mode"), ()), ((), TYPE_HEADER_CONSTS), (("Pair", "Registers"), TYPE_HEADER_CONSTS))
         with tempfile.TemporaryDirectory() as directory:
             kurs, header = Path(directory) / "p.kurs", Path(directory) / "types.h"
