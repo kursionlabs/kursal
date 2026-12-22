@@ -3,7 +3,7 @@
 Each release of Kursal, and what it brings. Before 1.0, any release may break programs written for
 the one before; an entry says how.
 
-## 0.1.0 (unreleased)
+## 0.1.0 (2026-12-22)
 
 The first release.
 
