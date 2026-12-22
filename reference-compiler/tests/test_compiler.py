@@ -1472,6 +1472,10 @@ UNRESOLVED = {"private_import.kur", "unused_unknown_import.kur", "glob_of_unknow
               "premise_as_namespace.kur", "premise_impl.kur", "premise_instance.kur"}
 
 SYNTAX_ERRORS = (
+    # A radix needs a digit after it: underscores alone are not one.
+    "fn f() -> i32 { 0x_i32 }",
+    "fn f() -> i32 { 0b_i32 }",
+    "fn f() -> u8 { 0o__ }",
     # `break` and `continue` are keywords, and one at the end of a block ends with `;`, as `return` does.
     "fn f() { let break = 1u32; }",
     "fn f() { while true { break } }",

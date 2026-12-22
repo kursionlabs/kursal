@@ -275,16 +275,26 @@ fn nearest(&cx: C, &src: S, &sp: Spelling, &bin: Binary) -> u64 {
         last = last - 1usize;
     }
     // The value is D * 10^e, D the `count` digits from `first` to `last`,
-    // and 10^(magnitude - 1) <= it < 10^magnitude.
+    // and 10^(magnitude - 1) <= it < 10^magnitude: magnitude is the
+    // exponent and `shift`, what the digits' places add, which is between
+    // minus and plus the digits' number. An exponent so far out that the
+    // sum is past an `i64` is past every float's range too.
     let count = last - first + 1usize;
-    let e = sp.exponent - (frac_len as i64) + ((total - 1usize - last) as i64);
-    let magnitude = (count as i64) + e;
+    let shift = ((count + (total - 1usize - last)) as i64) - (frac_len as i64);
+    if sp.exponent > 0i64 && shift > 0i64 && sp.exponent > i64::MAX - shift {
+        return infinity(&bin);
+    }
+    if sp.exponent < 0i64 && shift < 0i64 && sp.exponent < i64::MIN - shift {
+        return 0u64;
+    }
+    let magnitude = sp.exponent + shift;
     if magnitude > bin.max_decimal {
         return infinity(&bin);
     }
     if magnitude <= bin.min_decimal {
         return 0u64;
     }
+    let e = magnitude - (count as i64);
     if count <= 19usize {
         var d = 0u64;
         var i = 0usize;
