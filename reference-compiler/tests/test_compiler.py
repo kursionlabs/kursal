@@ -2443,8 +2443,9 @@ fn main() -> i32 {
         not that copy's. Each compiler builds each, the reference at -O0, where its C did as it says; the
         first four lend a copy of `p`, or a value rebuilt from its fields, through an adapter of the program's
         own shape, the next through one lowering makes for a copy holding a brand. In the rest, the call
-        the adapter makes in place of its own reads a field of its parameter as the caller passes it (not
-        a place of the caller's of the parameter's name), or never returns."""
+        the adapter makes in place of its own reads a field of the struct a field is lent from, a field of
+        its parameter as the caller passes it (not a place of the caller's of the parameter's name), or
+        never returns."""
         programs = (
             "fn go(x: P, y: P) -> (P, i32) { adapt(x, y) }\nfn main() -> i32 { let (_s, r) = go(mk(), mk()); "
             "let p = mk(); let (_t, q) = go(p, p); r * 0i32 + q }",
@@ -2485,6 +2486,25 @@ fn main() -> i32 {
     touch(@x, p)
 }
 """
+        field = """
+struct Big { a: i32, b: i32, c: i32, d: i32, e: i32 }
+struct Wrap { part: Big, end: i32 }
+fn read(@dst: Big, old: Wrap) -> i32 {
+    dst.a = 99i32;
+    old.part.a
+}
+fn adapt(w: Big, old: Wrap) -> (Big, i32) {
+    var slot = w;
+    let r = read(@slot, old);
+    (slot, r)
+}
+fn main() -> i32 {
+    let w = Wrap.{ part: Big.{ a: 7i32, b: 2i32, c: 3i32, d: 4i32, e: 5i32 }, end: 6i32 };
+    let { part, end } = w;
+    let (_u, r) = adapt(part, w);
+    r
+}
+"""
         through = """
 struct Wrap { part: i32, end: i32 }
 #[inline(never)]
@@ -2519,7 +2539,7 @@ fn adapt(n: i32) -> ! {
 }
 fn main() -> i32 { adapt(7i32) }
 """
-        for source in (*(shared + program for program in programs), branded, through, stops):
+        for source in (*(shared + program for program in programs), branded, field, through, stops):
             with self.subTest(source=source[-60:]), tempfile.TemporaryDirectory() as directory:
                 root = Path(directory)
                 (root / "kur.toml").write_text(manifest("app", entry="main") + f'[dependencies.std]\npath="{LIB / "std"}"\n')
