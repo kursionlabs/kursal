@@ -39,15 +39,16 @@ class Walk:
 
     def niche_payload(self, ty: C.Enum, bound: Set[str]) -> Optional[C.Type]:
         """The payload an enum may be represented as, its C type that payload's (`Types.niche_variant`), when
-        that payload is a `NonNull`: two variants, one a `NonNull` once names unfold, the other zero-size, or
-        a type parameter's, which may be. A payload whose niche is in a struct, tuple or array is that
-        aggregate, a boundary like the enum's own."""
+        that payload is a `NonNull`: two variants, one a `NonNull` once names unfold and packages open (an
+        `exists` is its body, as `Types.niche` reads it), the other zero-size, or a type parameter's, which
+        may be. A payload whose niche is in a struct, tuple or array is that aggregate, a boundary like the
+        enum's own."""
         if len(ty.variants) != 2:
             return None
         for k, (_, payload) in enumerate(ty.variants):
             shape = payload
-            while isinstance(shape, C.Named):
-                found = self.unfold(shape, bound)
+            while isinstance(shape, (C.Named, C.Exists)):
+                found = shape.body if isinstance(shape, C.Exists) else self.unfold(shape, bound)
                 if found is None:
                     break
                 shape = found

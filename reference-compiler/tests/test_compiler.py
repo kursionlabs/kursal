@@ -2661,6 +2661,7 @@ fn main() -> i32 {
                 "links.kurs": "(type A (enum (End (tuple)) (Next (non_null B))))\n"
                               "(type B (enum (Next (non_null A)) (End (tuple))))",
                 "generic_link.kurs": "(type W (forall (T) () (enum (E T) (N (non_null (W T))))))",
+                "packed_link.kurs": "(type L (forall ($r) () (enum (End (brand $r)) (Next (exists ($k) (non_null (L $k)))))))",
             }
             for name, text in short.items():
                 (base / name).write_text(text)
