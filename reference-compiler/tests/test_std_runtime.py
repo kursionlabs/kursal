@@ -3003,6 +3003,17 @@ use std::fmt::Write;
                 printf(f"{a} {b} {c} {d} {e} {f}\\n");
             }''', stdout="inf inf 0 0 inf 0\n")
 
+    def test_a_negated_literal_is_its_value(self):
+        # An integer's -0 is 0; a float's -0 keeps its sign; an f32 literal just under the midpoint past
+        # the largest f32 is that f32, rounded once. 0 + 1 + 2 + 0.
+        self.expect('''
+            fn main() -> i32 {
+                let z = -0.0f64;
+                let negative = (1.0f64 / z) < 0.0f64;
+                let x = 3.4028235677973366163e38f32;
+                (-0i32) + (if negative { 1i32 } else { 0i32 }) + (if x == f32::MAX { 2i32 } else { 0i32 }) + ((-0i64) as i32)
+            }''', status=3)
+
     def test_a_decimal_is_made_only_by_dtoa(self):
         # `write_decimal` spells a `Decimal` into scratch of fixed size, sized for the digits and point
         # `dtoa` makes. Outside `core`, a `Decimal` is read through its accessors and cannot be built.

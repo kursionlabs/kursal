@@ -1231,6 +1231,9 @@ class FnLower[N: S.Fn | S.Closure | S.Foreach]:
             return None if p is None else self.emit("ptr_load", self.substitute_type(expr.ty), (p,), node=expr)
         ty = self.substitute_type(expr.ty)
         if op == "-" and isinstance(expr.operand, S.Lit) and expr.operand.kind in ("int", "float"):
+            # An integer's -0 is 0, which is how a literal spells it; a float's keeps its sign.
+            if expr.operand.kind == "int" and expr.operand.value == 0:
+                return self.emit("const", ty, ty=ty, lit="0")
             return self.emit("const", ty, ty=ty, lit="-" + str(expr.operand.value))
         v = self.expr(expr.operand)
         if v is None:

@@ -94,11 +94,35 @@ fn bounds(&cx: Domain!['k], name: Str['k]) -> (Str['static], Str['static]) {
     }
 }
 
-// The double nearest the float literal `t`, which `float_syntax` accepts: spelled as `Format` writes
-// floats, with no `+`, a 0 before a bare point, no point without digits after it and `e` for `E`, and
-// read by `Parse`.
+// The double nearest the float literal `t`, which `float_syntax` accepts, read by `Parse`.
 forall 'k.
 fn float_value(&cx: Domain!['k], t: Str['k]) -> f64 {
+    var exists 'b. (tag, bytes, open) = float_spelling(&cx, t).open();
+    let parsed: Result[f64, ParseError] = parse_all(&tag, bytes.as_str());
+    open.discharge(tag).dispose();
+    match parsed {
+        Ok(v) => v,
+        Err(_e) => fail(Buffer!::new().put("internal error: a float literal Parse does not read")),
+    }
+}
+
+// The `f32` nearest the float literal `t`, rounded once, never through a double, as `Parse[f32]`
+// reads it.
+forall 'k.
+fn float32_value(&cx: Domain!['k], t: Str['k]) -> f32 {
+    var exists 'b. (tag, bytes, open) = float_spelling(&cx, t).open();
+    let parsed: Result[f32, ParseError] = parse_all(&tag, bytes.as_str());
+    open.discharge(tag).dispose();
+    match parsed {
+        Ok(v) => v,
+        Err(_e) => fail(Buffer!::new().put("internal error: a float literal Parse does not read")),
+    }
+}
+
+// The float literal `t`, which `float_syntax` accepts, spelled as `Format` writes floats, for `Parse`:
+// with no `+`, a 0 before a bare point, no point without digits after it and `e` for `E`.
+forall 'k.
+fn float_spelling(&cx: Domain!['k], t: Str['k]) -> Buffer! {
     var text = Buffer!::new();
     var i = 0usize;
     while i < t.len() {
@@ -117,13 +141,7 @@ fn float_value(&cx: Domain!['k], t: Str['k]) -> f64 {
         }
         i = i + 1usize;
     }
-    var exists 'b. (tag, bytes, open) = text.open();
-    let parsed: Result[f64, ParseError] = parse_all(&tag, bytes.as_str());
-    open.discharge(tag).dispose();
-    match parsed {
-        Ok(v) => v,
-        Err(_e) => fail(Buffer!::new().put("internal error: a float literal Parse does not read")),
-    }
+    text
 }
 
 forall 'k.
@@ -144,9 +162,9 @@ fn valid_literal(&cx: Domain!['k], ty: Type['k], t: Str['k]) -> bool {
             return false;
         }
         if name.is(&cx, "f32") {
-            // Python packs the double into four bytes, failing when it rounds past the largest
-            // f32; the conversion here rounds the same way, to an infinity.
-            return (value.to_f32().to_bits() & 2139095040u32) != 2139095040u32;
+            // Rounded straight to f32: through a double, a decimal just under the midpoint between
+            // the largest f32 and the next would round to it, then to an infinity.
+            return (float32_value(&cx, t).to_bits() & 2139095040u32) != 2139095040u32;
         }
         return true;
     }
