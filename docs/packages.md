@@ -1,7 +1,8 @@
 # Packages
 
 A package is a directory with a manifest, `kur.toml`, and its sources: every `.kur` file under the
-source root is a module, named by its path (`a/lib.kur` and `a.kur` are both module `a`), and
+source root, but in a directory reached through a symbolic link, is a module, named by its path
+(`a/lib.kur` and `a.kur` are both module `a`), and
 `lib.kur` at the root is the package's root module. A single `.kur` file also builds on its own, as
 a package that depends on the standard library `std`.
 
@@ -58,6 +59,17 @@ keeps its own namespace: it sees another's items only through that package's exp
 the other keeps private stays private. Rules that cross packages apply as they do within one: two
 structs that hold each other by value are an infinite layout, and constants that refer to each other
 are rejected.
+
+A manifest is trusted as `unsafe` code is. `[package.runtime]` and `[package.heap]` name C functions,
+which the generated C calls with the hooks' and the heap's signatures whatever the functions are, and
+`link_flags` and `c_sources` go to the C compiler of every executable that depends on the package,
+after the flags the compiler itself passes, so they can override them (`-fstack-clash-protection`
+among them, which [`lib/std/CONTRACTS.md`](../lib/std/CONTRACTS.md) relies on). The checker sees
+none of it: a dependency's manifest is code of the build, to be reviewed as its `unsafe` blocks are.
+
+A build of `OUTPUT` writes `OUTPUT`, `OUTPUT.c` or what is under `OUTPUT.build`, and stops before it
+writes anything if one of those is a module's file, a manifest or a C source of the build. In
+`OUTPUT.build` it removes only files an earlier build listed there (`kursal-files`) as its own.
 
 A manifest is checked when it is read, before its sources or its dependencies are. Any other key
 in the manifest, in `[package]` or in a dependency's table is an error (`.../kur.toml: unknown

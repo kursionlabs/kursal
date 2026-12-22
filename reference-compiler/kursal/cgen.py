@@ -733,6 +733,11 @@ class Backend:
         `main` returns its status and a trap is the trap instruction alone."""
         self.files = files
         hooks = dict(runtime or {}) if entry is not None else {}
+        # A manifest names each as a C identifier (`resolve._runtime`, `resolve._heap`); a keyword would
+        # make the C mean something else (`free = "sizeof"`).
+        for role, name in hooks.items():
+            if name in C_KEYWORDS:
+                raise KursError(f"backend: the runtime's {role} is {name}, a C keyword")
         self.taken.update(hooks.values())
         # A heap's functions may be declared as externs too: `alloc::heap` calls them through its own names.
         heap = {role: hooks.pop(role) for role in HEAP_FUNCTIONS if role in hooks}

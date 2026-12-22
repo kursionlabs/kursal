@@ -2178,6 +2178,18 @@ impl Backend['k] {
         self.files.set(@cx, files);
         let hooks: ArenaMap[Str['k], Str['k], Seed, 'k] = if entry.is_some() { runtime } else { ArenaMap::new(@cx) };
         let hook_names = hooks.keys(@cx);
+        // A manifest names each as a C identifier; a keyword would make the C mean something else
+        // (`free = "sizeof"`).
+        let keywords = c_keywords(@cx);
+        var k = 0usize;
+        while k < hook_names.len(&cx) {
+            let role = hook_names.at(&cx, k);
+            let name = hooks.at(&cx, role);
+            if keywords.contains(&cx, name) {
+                fail_text(Buffer!::new().writef_with(&cx, f"backend: the runtime's {role} is {name}, a C keyword"));
+            }
+            k = k + 1usize;
+        }
         // the hooks' C functions but `exit`, which `main` declares as the runtime's C does, and the
         // heap's, which may be declared as externs too: `alloc::heap` calls them through its own names
         let reserved: ArenaSet[Str['k], Seed, 'k] = ArenaSet::new(@cx);
@@ -2204,7 +2216,6 @@ impl Backend['k] {
             };
             h = h + 1usize;
         }
-        let keywords = c_keywords(@cx);
         let runtime = runtime_names(@cx);
         let externs: ArenaVec[Str['k], 'k] = ArenaVec::new(@cx);
         let all = self.program.externs.values(@cx);

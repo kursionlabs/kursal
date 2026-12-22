@@ -2,7 +2,7 @@
 
     uv run python tools/build.py PACKAGE OUTPUT [--times] [--kurs PATH] [-O LEVEL]
 
-writes OUTPUT.c and compiles it, with the C runtime (`lib/libc`), into OUTPUT (by `kursal.cc`:
+writes OUTPUT.c and compiles it (stopping first if OUTPUT or OUTPUT.c is one of the packages' inputs), with the C runtime (`lib/libc`), into OUTPUT (by `kursal.cc`:
 `$KURSAL_CC`, else Clang, at -O3, or -O LEVEL), reporting a C compiler that cannot run or fails; with --kurs, also
 writes the lowered program, serialized as KURS, to PATH.
 """
@@ -13,7 +13,7 @@ import sys
 import threading
 import time
 from pathlib import Path
-from typing import Optional
+from typing import Iterable, Optional
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
@@ -22,9 +22,23 @@ from kursal.cgen import emit_c  # noqa: E402
 from kursal.check import check_program  # noqa: E402
 from kursal.kurs import write_program  # noqa: E402
 from kursal.lower import lower  # noqa: E402
-from kursal.resolve import resolve, runtime_of  # noqa: E402
+from kursal.resolve import Package, resolve, runtime_of  # noqa: E402
 from kursal.sexpr import KursError  # noqa: E402
 from kursal.sigs import signatures  # noqa: E402
+
+
+def guard_outputs(output: Path, packages: Iterable[Package]) -> None:
+    """Stops a build of `output` that would write over one of its inputs (a module's file, a manifest or a
+    C source): what a build of `output` writes is `output`, `output.c` and what is under `output.build`,
+    each compared as the system resolves it, through symbolic links."""
+    written = {output.resolve(), output.with_name(output.name + ".c").resolve()}
+    build_dir = output.with_name(output.name + ".build").resolve()
+    for package in packages:
+        manifest = [] if package.manifest is None else [package.manifest]
+        for path in [*package.files.values(), *manifest, *package.c_sources]:
+            real = path.resolve()
+            if real in written or real.is_relative_to(build_dir):
+                raise SystemExit(f"error: building {output} would write over {path}, an input of package {package.name}")
 
 
 def build(package: Path, output: Path, times: bool, kurs: Optional[Path] = None, level: int = 3) -> None:
@@ -37,6 +51,7 @@ def build(package: Path, output: Path, times: bool, kurs: Optional[Path] = None,
         started = time.monotonic()
 
     resolver = resolve(package)
+    guard_outputs(output, resolver.packages)
     sigs = signatures(resolver)
     stage("signatures")
     program = lower(resolver, sigs)
