@@ -2328,6 +2328,31 @@ fn main() -> i32 { go(E::A.(7i32), 1i32, 2i32) }
                 for app in ("ours", "reference"):
                     self.assertEqual(subprocess.run([str(root / app)], timeout=60).returncode, status, app)
 
+    def test_two_copies_of_a_function_that_know_closures_of_other_types(self):
+        """`keep` is called with a closure of `i32` and one of `i64`: each copy that knows its closure's
+        code has its own types for the names it makes, as each compiler builds it. 7 + 14."""
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "kur.toml").write_text(manifest("app", entry="main") + f'[dependencies.std]\npath="{LIB / "std"}"\n')
+            (root / "lib.kur").write_text("""
+forall T.
+fn keep(x: T) -> T { x }
+fn main() -> i32 {
+    let a = 4i32;
+    let f = keep(|x: i32| x + a);
+    let b = 10i64;
+    let g = keep(|x: i64| x + b);
+    f(3i32) + (g(4i64) as i32)
+}
+""")
+            built = self.run_compiler("build", str(root), "-o", str(root / "ours"))
+            self.assertEqual(built.returncode, 0, built.stderr)
+            reference = subprocess.run([sys.executable, str(ROOT / "reference-compiler/tools/build.py"), str(root), str(root / "reference")],
+                                       capture_output=True, text=True, timeout=TIME_LIMIT, env=dict(os.environ, KURSAL_LIB=str(LIB)))
+            self.assertEqual(reference.returncode, 0, reference.stderr)
+            for app in ("ours", "reference"):
+                self.assertEqual(subprocess.run([str(root / app)], timeout=60).returncode, 21, app)
+
     def test_public_cli(self):
         for args, text in [(("--help",), "Commands:"), (("build", "--help"), "--emit-c"),
                            (("--version",), "kursal 0.1.0")]:
