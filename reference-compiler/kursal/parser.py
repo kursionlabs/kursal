@@ -41,6 +41,13 @@ SCAN = re.compile(r"""
 """, re.VERBOSE)
 
 
+def digits_value(digits: str, base: int) -> int:
+    """The value of `digits` in `base`, or 2^64 for any past 64 bits. Past 64 significant digits no base's value
+    fits, and Python converts only so many digits at once; leading zeros, however many, are none of them."""
+    significant = digits.lstrip("0")
+    return int(significant or "0", base) if len(significant) <= 64 else 1 << 64
+
+
 def lent_fstring(arg: S.Expr) -> S.Expr:
     """An f-string argument is a closure lent shared to the call, `&|&cx, out| f"...".write(&cx, out)`: it
     writes into the writer it is given, its `{x}` parts read through the context it is lent."""
@@ -1088,7 +1095,7 @@ class Parser:
                 self.next()
                 e, after_index = S.Try(e, start), False
             elif k == "TUPLE_INDEX" and not after_index:      # `p.0.1` is written `(p.0).1`
-                index = int(self.t[self.i].text[1:])
+                index = digits_value(self.t[self.i].text[1:], 10)
                 if index >= 1 << LITERAL_BITS["usize"]:  # past `usize::MAX`, which literals take as 64-bit
                     self.fail()
                 self.next()
@@ -1188,8 +1195,7 @@ class Parser:
             body = digits[2:] if base != 10 else digits
             if not body:   # a radix and underscores alone: `0x_`
                 raise KursError(f"{self.filename}:{tok.line}:{tok.col}: integer literal has no digits")
-            # Past 64 digits no base's value fits 64 bits, and Python reads only so many at once.
-            value = int(body, base) if len(body.lstrip("0")) <= 64 else 1 << 64
+            value = digits_value(body, base)
             if value >= 1 << 64:   # no integer type holds it; its magnitude must fit 64 bits
                 raise KursError(f"{self.filename}:{tok.line}:{tok.col}: integer literal out of range")
             return S.Lit("int", value, suffix, p)
