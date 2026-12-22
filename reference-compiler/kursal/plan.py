@@ -724,6 +724,12 @@ class Plan:
             if first not in candidates or not candidates[first][0].endswith("." + parts[0]):
                 continue
             whole = candidates[first][0][:-len(parts[0]) - 1]
+            # Lends in place were decided reading each argument where it lay then: one that takes this
+            # construction would read it beside the value it was rebuilt from, or lend it where that lies.
+            made = find(instr.lhs[0])
+            if any((label, j) in self.in_place and any(find(arg) == made for arg in instrs[j].args[1:])
+                   for j in range(i + 1, n)):
+                continue
             if held.get(whole) == shapes[label, i] and \
                     all(lies(find(arg), f"{whole}.{part}", i) for arg, part in zip(instr.args, parts)):
                 candidates[instr.lhs[0]] = (whole, i, -1)
