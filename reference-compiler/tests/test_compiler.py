@@ -903,6 +903,23 @@ fn take(item: Left, counts: [u32; 2]) -> u32 { 0u32 }
 /// Two on a line.
 fn one() -> u32 { 1u32 } fn two() -> u32 { 2u32 }
 forall T where Copy[T]. fn keep(t: T) -> T { t }
+
+/// A point.
+exposed struct Point { x: i32 }
+impl Point { fn value(self) -> i32 { self.x } fn other(self) -> i32 { self.x } }
+
+/// A row.
+exposed struct Row {
+    // The delimiter is '}'.
+    data: i32,
+}
+
+/// One.
+fn single(
+    // input (
+    n: i32
+) -> i32 { n }
+fn extra() -> i32 { 8i32 }
 """,
     "pair/left.kur": "/// The left item.\nexposed struct Item {\n    x: u32,\n}\n\n/// Makes a left item.\nfn make() -> Item {\n    Item.{ x: 1u32 }\n}\n",
     "pair/right.kur": "/// The right item.\nexposed struct Item {\n    y: u64,\n}\n\n/// Makes a right item.\nfn make() -> Item {\n    Item.{ y: 2u64 }\n}\n",
@@ -3508,18 +3525,19 @@ fn noted() -> u32 {
         """An item exported from a module without a page under another name is documented under that
         name: two private types of one name exported as two have a page each, with its own text, and
         two functions of one name each an anchor; rows, sidebar, links and search index use the names.
-        A signature runs past a `;` within brackets, and each of two declarations on one line has its
-        own, a `forall` before one on its line kept."""
+        A signature runs past a `;` within brackets or a bracket in a comment, and each of two declarations
+        on one line has its own, a `forall` before one on its line kept, the first in a block too."""
         with tempfile.TemporaryDirectory() as directory:
             base, src = Path(directory), Path(directory) / "site"
             write_files(base, DOC_RENAMED)
             result = self.run_compiler("doc", str(base / "pair"), "-o", str(src))
             self.assertEqual((result.returncode, result.stdout, result.stderr), (0, "", ""))
             self.assertEqual(markdown_link_errors(src), [])
-            self.assertEqual(sorted(p.name for p in (src / "pair").iterdir()), ["index.md", "struct.Left.md", "struct.Right.md"])
+            self.assertEqual(sorted(p.name for p in (src / "pair").iterdir()), ["index.md", "struct.Left.md", "struct.Point.md", "struct.Right.md", "struct.Row.md"])
             front, _, _ = (src / "pair/index.md").read_text().partition("+++\n<div")
             root = page_body(src / "pair/index.md")
             left, right = page_body(src / "pair/struct.Left.md"), page_body(src / "pair/struct.Right.md")
+            point, row_page = page_body(src / "pair/struct.Point.md"), page_body(src / "pair/struct.Row.md")
             index = json.loads((src / "search-index.json").read_text())
         rows = re.findall(r'<tr><td><a class="item-link kind-(\w+)" href="([^"]+)"><code>([^<]+)</code></a></td><td>([^<]*)</td></tr>', root)
         for row in (("struct", "struct.Left.html", "Left", "The left item."), ("struct", "struct.Right.html", "Right", "The right item."),
@@ -3542,6 +3560,11 @@ fn noted() -> u32 {
         self.assertEqual(signature_after(root, "fn.one"), "fn one() -> u32 { ... }")
         self.assertEqual(signature_after(root, "fn.two"), "fn two() -> u32 { ... }")
         self.assertEqual(signature_after(root, "fn.keep"), "forall T where Copy[T]. fn keep(t: T) -> T { ... }")
+        self.assertEqual(signature_after(root, "fn.single"), "fn single(\n    // input (\n    n: i32\n) -> i32 { ... }")
+        self.assertEqual(signature_after(point, "method.value"), "fn value(self) -> i32 { ... }")
+        self.assertEqual(signature_after(point, "method.other"), "fn other(self) -> i32 { ... }")
+        self.assertEqual(first_signature(row_page),
+                         "exposed struct Row {\n    // The delimiter is '}'.\n    data: i32,\n}")
         records = {(r["p"], r["k"]): (r["n"], r["u"], r["s"]) for r in index}
         self.assertEqual(len(records), len(index))
         for path, kind, name, url, line in (
