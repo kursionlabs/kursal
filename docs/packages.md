@@ -70,6 +70,8 @@ none of it: a dependency's manifest is code of the build, to be reviewed as its 
 A build of `OUTPUT` writes `OUTPUT`, `OUTPUT.c` or what is under `OUTPUT.build`, and stops before it
 writes anything if one of those is a module's file, a manifest or a C source of the build. In
 `OUTPUT.build` it removes only files an earlier build listed there (`kursal-files`) as its own.
+`kursal c FILE --type-header HEADER` likewise stops if `HEADER` is `FILE`, as the system resolves
+them.
 
 A manifest is checked when it is read, before its sources or its dependencies are. Any other key
 in the manifest, in `[package]` or in a dependency's table is an error (`.../kur.toml: unknown

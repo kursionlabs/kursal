@@ -11,6 +11,7 @@ misused command line has status 2.
 from collections.abc import Sequence
 import argparse
 import sys
+from pathlib import Path
 from typing import Optional
 
 from .cgen import emit_c, type_header
@@ -46,6 +47,10 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     args = parser.parse_args(argv, namespace=Arguments())
     if (args.type_header is None) != (args.header_type is None and args.header_const is None):
         parser.error("--type-header goes with --header-type or --header-const")
+    # Nothing is written over the file read, compared as the system resolves them.
+    for written in (args.type_header, args.o):
+        if written is not None and Path(written).resolve() == Path(args.file).resolve():
+            return failure(f"cannot write {written} over {args.file}, the KURS this command reads")
     try:
         with open(args.file, "rb") as f:
             data = f.read()

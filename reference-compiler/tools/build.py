@@ -27,11 +27,11 @@ from kursal.sexpr import KursError  # noqa: E402
 from kursal.sigs import signatures  # noqa: E402
 
 
-def guard_outputs(output: Path, packages: Iterable[Package]) -> None:
+def guard_outputs(output: Path, packages: Iterable[Package], also: Iterable[Path] = ()) -> None:
     """Stops a build of `output` that would write over one of its inputs (a module's file, a manifest or a
-    C source): what a build of `output` writes is `output`, `output.c` and what is under `output.build`,
-    each compared as the system resolves it, through symbolic links."""
-    written = {output.resolve(), output.with_name(output.name + ".c").resolve()}
+    C source): what a build of `output` writes is `output`, `output.c`, what is under `output.build` and
+    each of `also` (`--kurs`), each compared as the system resolves it, through symbolic links."""
+    written = {output.resolve(), output.with_name(output.name + ".c").resolve(), *(path.resolve() for path in also)}
     build_dir = output.with_name(output.name + ".build").resolve()
     for package in packages:
         manifest = [] if package.manifest is None else [package.manifest]
@@ -51,7 +51,7 @@ def build(package: Path, output: Path, times: bool, kurs: Optional[Path] = None,
         started = time.monotonic()
 
     resolver = resolve(package)
-    guard_outputs(output, resolver.packages)
+    guard_outputs(output, resolver.packages, [] if kurs is None else [kurs])
     sigs = signatures(resolver)
     stage("signatures")
     program = lower(resolver, sigs)

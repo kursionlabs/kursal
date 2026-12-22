@@ -2076,6 +2076,9 @@ def type_header(program: Program, checker: Checker, names: Sequence[str], consts
         if const is None:
             raise KursError(f"backend: no integer or bool constant {path} with a value for the type header")
         name = path.rsplit("::", 1)[-1]
+        # KURS takes a constant's path as it is written, so its last name may be no identifier of C's.
+        if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", name) is None:
+            raise KursError(f"backend: the constant {path} is named {name}, which is no C identifier")
         if name in defines:
             raise KursError(f"backend: the constants {defines[name]} and {path} are both {name} in the type header")
         if name in C_KEYWORDS:

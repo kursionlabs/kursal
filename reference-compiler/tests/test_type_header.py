@@ -46,6 +46,8 @@ SOURCE = """
 (const a::KURSAL_TYPES_H u8 1)
 (const a::f_base u8 1)
 (const a::K_Segment u8 1)
+(const a::123 u8 1)
+(const a::bad-name u8 1)
 """
 
 # Constants whose names a `#define` would take from what the header includes or defines, with why
@@ -148,6 +150,11 @@ class TypeHeaderTests(unittest.TestCase):
             with self.subTest(path=path), self.assertRaises(KursError) as raised:
                 type_header(program, checker, ["Registers"], [path])
             self.assertEqual(str(raised.exception), f"backend: the constant {path} is named {name}, {why}")
+        # KURS takes a path as it is written; a `#define` takes a C identifier.
+        for path, name in (("a::123", "123"), ("a::bad-name", "bad-name")):
+            with self.subTest(path=path), self.assertRaises(KursError) as raised:
+                type_header(program, checker, [], [path])
+            self.assertEqual(str(raised.exception), f"backend: the constant {path} is named {name}, which is no C identifier")
         # Without `Registers`, nothing in the header is named `f_base`.
         self.assertIn("#define f_base 1\n", type_header(program, checker, ["Pair"], ["a::f_base"]))
 
