@@ -2571,6 +2571,11 @@ fn main() -> i32 {
                 "fresh.kurs": "(fun f u32 () (entry () (= %n (const u32 0)) (= %b (fresh %n)) (ret %n)))",
                 # A line break inside a string starts a new line for the positions after it.
                 "string.kurs": '(data d (array u8 3) ("a\nb"))\n)',
+                # An enum in the niche layout is its NonNull payload in C: one that points to itself has no C type.
+                "link.kurs": "(type Link (enum (End (tuple)) (Next (non_null Link))))",
+                "links.kurs": "(type A (enum (End (tuple)) (Next (non_null B))))\n"
+                              "(type B (enum (Next (non_null A)) (End (tuple))))",
+                "generic_link.kurs": "(type W (forall (T) () (enum (E T) (N (non_null (W T))))))",
             }
             for name, text in short.items():
                 (base / name).write_text(text)

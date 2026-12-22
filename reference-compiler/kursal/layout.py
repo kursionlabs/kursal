@@ -17,7 +17,7 @@ from typing import NoReturn, Optional
 from . import core as C
 from .sexpr import KursError, Position, located
 from .termination import Key, components
-from .types import Surface, children, equal, free_brands, free_names, subst
+from .types import Surface, Types, children, equal, free_brands, free_names, subst
 
 type Rows = tuple[Optional[C.Type], list[tuple[str, C.Type]]]
 
@@ -34,6 +34,26 @@ class Walk:
     def __init__(self, program: C.Program, fail: Callable[[Optional[str], str], NoReturn]) -> None:
         self.program = program
         self.fail = fail
+        self.types = Types(program)
+        self.niches = 0  # how many enums in the niche layout the alias walk is in
+
+    def niche_payload(self, ty: C.Enum, bound: Set[str]) -> Optional[C.Type]:
+        """The payload an enum may be represented as, its C type that payload's (`Types.niche_variant`), when
+        that payload is a `NonNull`: two variants, one a `NonNull` once names unfold, the other zero-size, or
+        a type parameter's, which may be. A payload whose niche is in a struct, tuple or array is that
+        aggregate, a boundary like the enum's own."""
+        if len(ty.variants) != 2:
+            return None
+        for k, (_, payload) in enumerate(ty.variants):
+            shape = payload
+            while isinstance(shape, C.Named):
+                found = self.unfold(shape, bound)
+                if found is None:
+                    break
+                shape = found
+            if isinstance(shape, C.NonNull) and self.types.zero_size(ty.variants[1 - k][1], True):
+                return payload
+        return None
 
     def unfold(self, ty: C.Named, bound: Set[str]) -> Optional[C.Type]:
         if ty.name in bound or ty.name not in self.program.types:
@@ -132,7 +152,9 @@ class Walk:
             if found is not None:
                 current = self.key(ty)
                 if any(equal(current, prior) for prior in active):
-                    reason = "recursive alias needs an aggregate boundary" if aliases else "infinite by-value layout"
+                    reason = ("recursive alias needs an aggregate boundary" if not self.niches else
+                              "an enum in the niche layout is its NonNull payload, so this one is a pointer to itself; "
+                              "hold the pointer in a struct") if aliases else "infinite by-value layout"
                     self.fail(owner, f"type {ty.name}: {reason}")
                 self.walk(owner, found, (*active, current), bound, aliases)
         elif isinstance(ty, C.Foreach):
@@ -166,6 +188,14 @@ class Walk:
             return
         elif isinstance(ty, (C.Ptr, C.NonNull, C.Fn)) and not aliases:
             return
+        elif isinstance(ty, C.Enum) and aliases:
+            # An enum in the niche layout is its payload in C, no boundary: `enum Link { End, Next(NonNull[Link]) }`
+            # would be a pointer to itself.
+            payload = self.niche_payload(ty, bound)
+            if payload is not None:
+                self.niches += 1
+                self.walk(owner, payload, active, bound, aliases)
+                self.niches -= 1
         elif isinstance(ty, (C.Tuple, C.Struct, C.Enum, C.Array)) and aliases:
             return
         else:
@@ -241,13 +271,17 @@ def check_type_expansion(program: C.Program, places: Optional[Mapping[str, tuple
                             "arguments must be unchanged parameters or independent of them; "
                             "foreach components of parameter-dependent sources may grow")
 
-    # Every declaration is walked, one whose body is a foreach or holds one like any other.
+    # Every declaration is walked, one whose body is a foreach or holds one like any other: by value first,
+    # every one, as the alias walk asks which types are zero-size, which a finite layout answers.
     walker = Walk(program, fail)
+    roots = []
     for decl in program.types.values():
         bound = {p.name for p in decl.params}
         root = walker.key(C.Named(decl.name, tuple(C.Skolem(p.name) if p.kind == C.BRAND else C.Named(p.name)
                                                    for p in decl.params)))
         walker.walk(decl.name, decl.body, (root,), bound, False)
+        roots.append((decl, bound, root))
+    for decl, bound, root in roots:
         walker.walk(decl.name, decl.body, (root,), bound, True)
         walker.represent(decl.name, decl.body, (), bound)
     check_cycles(program, fail)
