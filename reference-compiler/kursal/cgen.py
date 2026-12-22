@@ -115,6 +115,18 @@ for _stem in ("8", "16", "32", "64", "_LEAST8", "_LEAST16", "_LEAST32", "_LEAST6
         RUNTIME_NAMES.update(f"{_unsigned}INT{_stem}_{suffix}" for suffix in ("MIN", "MAX", "C", "WIDTH"))
 
 
+def in_caller(arg: str, actual: Mapping[str, str]) -> str:
+    """An argument of an adapter's inner call as its caller spells it: a parameter or local place the
+    adapter names (`actual`) replaced, at the root of a path into it (`&src.part`) or under a raw
+    target (`&*%p`) too, so that no name of the caller's own is read in its place."""
+    if arg in actual:
+        return actual[arg]
+    if arg.startswith("&*"):
+        return "&*" + actual[arg[2:]] if arg[2:] in actual else arg
+    root = root_of(arg)
+    return actual[root] + arg[len(root):] if arg.startswith("&") and root in actual else arg
+
+
 class Names(set[str]):
     """C identifiers in use, with the last suffix `allocate` gave each base: a name is never released, so
     every earlier one is still taken and the next search starts there."""
@@ -1615,10 +1627,9 @@ class Backend:
         actual = {name: arg for (name, _), arg in zip(block.params, instr.args[1:])}
         actual.update((slot, path if path.startswith("&") else "&" + path) for (slot, _), path in zip(fun.locals, paths))
         sub = {p.name: t for p, t in zip(fun.params, instr.tys)}
-        after = self.blocks[self.label].instrs[self.index + 1]
-        call = Instr((after.lhs[-1],) if adapter.returns else instr.lhs, inner.op,
-                     tuple(actual.get(arg, arg) for arg in inner.args), tys=tuple(subst(t, sub) for t in inner.tys),
-                     unsafe=inner.unsafe, pos=inner.pos)
+        lhs = (self.blocks[self.label].instrs[self.index + 1].lhs[-1],) if adapter.returns else instr.lhs
+        call = Instr(lhs, inner.op, tuple(in_caller(arg, actual) for arg in inner.args),
+                     tys=tuple(subst(t, sub) for t in inner.tys), unsafe=inner.unsafe, pos=inner.pos)
         if call.op == "call":
             self.call(call)
         else:
