@@ -83,14 +83,16 @@ fn file_in(@cx: Domain!['k], root: Str['k], relative: Str['k]) -> Str['k] {
 
 // ------------------------------------------------------------- source text --
 
-// The line a declaration starts on: the `forall` line of a premise above it, which may run over
-// several lines (`forall C, S` then `where ...` lines, the last ending with `.`), else its own.
+// The line the declaration at `pos` starts on: the `forall` line of a premise above it, which may run
+// over several lines (`forall C, S` then `where ...` lines, the last ending with `.`, a comment after
+// it aside), else its own. One after another on its line starts on it: a premise above is the first's.
 forall 'k.
-fn declaration_line(&cx: Domain!['k], src: Source['k], line: u32) -> u32 {
-    if line <= 1u32 || !line_text(&cx, src, line - 1u32).ends_with(&cx, lit(&cx, ".")) { return line; }
+fn declaration_line(&cx: Domain!['k], src: Source['k], pos: S::Pos) -> u32 {
+    let line = pos.line;
+    if line <= 1u32 || shares_line(&cx, src, pos) || !code_text(&cx, src, line - 1u32).ends_with(&cx, lit(&cx, ".")) { return line; }
     var at = line - 1u32;
     while at >= 1u32 {
-        let text = line_text(&cx, src, at);
+        let text = code_text(&cx, src, at);
         if text.starts_with(&cx, lit(&cx, "forall ")) { return at; }
         if text.is_empty() || text.starts_with(&cx, lit(&cx, "//")) || text.ends_with(&cx, lit(&cx, "}"))
             || text.ends_with(&cx, lit(&cx, ";")) || text.ends_with(&cx, lit(&cx, "{")) {
@@ -99,6 +101,34 @@ fn declaration_line(&cx: Domain!['k], src: Source['k], line: u32) -> u32 {
         at = at - 1u32;
     }
     line
+}
+
+// The text of `line` before a comment that ends it, trimmed.
+forall 'k.
+fn code_text(&cx: Domain!['k], src: Source['k], line: u32) -> Str['k] {
+    let text = src.text;
+    let start = line_start(&cx, src, line);
+    let end = line_start(&cx, src, line + 1u32);
+    var at = start;
+    while at < end && !(text.byte_or_zero(&cx, at) == b'/' && text.byte_or_zero(&cx, at + 1usize) == b'/') {
+        let past = skipped(&cx, text, at);
+        at = if past > at { past } else { at + 1usize };
+    }
+    text.slice(start, if at < end { at } else { end }).trim(&cx)
+}
+
+// The declaration at `pos` follows another on its line (`fn a() {} fn b() {}`), or the `{` of a block
+// there: what is written above the line is the first's.
+forall 'k.
+fn shares_line(&cx: Domain!['k], src: Source['k], pos: S::Pos) -> bool {
+    declaration_start(&cx, src, pos) > line_start(&cx, src, pos.line)
+}
+
+// The documentation of the declaration at `pos`: the `///` lines above the line it starts on, none for
+// one that shares its line with another before it.
+forall 'k.
+fn doc_of(@cx: Domain!['k], src: Source['k], pos: S::Pos) -> Str['k] {
+    if shares_line(&cx, src, pos) { lit(&cx, "") } else { prose(@cx, src, declaration_line(&cx, src, pos)) }
 }
 
 // The `//!` lines a file starts with: its module's overview.
@@ -159,7 +189,7 @@ fn prose(@cx: Domain!['k], src: Source['k], line: u32) -> Str['k] {
 forall 'k.
 fn summary_of(@cx: Domain!['k], g: Gen['k], home: ModuleId['k], pos: S::Pos) -> Str['k] {
     let src = source(@cx, g, home);
-    summary(@cx, prose(@cx, src, declaration_line(&cx, src, pos.line)))
+    summary(@cx, doc_of(@cx, src, pos))
 }
 
 // Where the declaration at `pos` starts on its line: just after the declaration before it there, or
@@ -226,13 +256,17 @@ fn skipped(&cx: Domain!['k], text: Str['k], at: usize) -> usize {
 forall 'k.
 fn signature(@cx: Domain!['k], g: Gen['k], view: usize, page: Str['k], src: Source['k], pos: S::Pos, aggregate: bool, is_exposed: bool, found: ArenaVec[Mention['k], 'k]) -> Buffer! {
     let text = src.text;
-    let line = declaration_line(&cx, src, pos.line);
+    let line = declaration_line(&cx, src, pos);
     let first = line_start(&cx, src, line);
     var indent = first;
     while indent < text.len() && (text.byte_or_zero(&cx, indent) == b' ' || text.byte_or_zero(&cx, indent) == b'\t') {
         indent = indent + 1usize;
     }
-    let start = if line == pos.line && declaration_start(&cx, src, pos) > first { offset(&cx, src, pos) } else { indent };
+    // One after another on its line starts after it, with a premise of its own written there.
+    var start = if shares_line(&cx, src, pos) { declaration_start(&cx, src, pos) } else { indent };
+    while start < offset(&cx, src, pos) && (text.byte_or_zero(&cx, start) == b' ' || text.byte_or_zero(&cx, start) == b'\t') {
+        start = start + 1usize;
+    }
     var at = start;
     var end = text.len();
     var tail = false;
@@ -420,14 +454,14 @@ forall 'k.
 fn entry(@cx: Domain!['k], g: Gen['k], out: Buffer!, view: usize, page: Str['k], home: ModuleId['k], anchor: Str['k], kind: Str['k], name: Str['k],
     pos: S::Pos, found: ArenaVec[Mention['k], 'k], aggregate: bool, is_exposed: bool, note: Str['k]) -> Buffer! {
     let src = source(@cx, g, home);
-    let first = declaration_line(&cx, src, pos.line);
+    let first = declaration_line(&cx, src, pos);
     var out = out.put("<section class=\"item-entry\" id=\"").write(&cx, anchor).put("\">\n<h3 class=\"item-heading doc-kind-")
         .write(&cx, kind).put("\"><code>").write(&cx, kind).put("</code> <a class=\"item-name\" href=\"#").write(&cx, anchor).put("\">");
     out = html(&cx, out, name).put("</a>");
     out = source_link(@cx, g, out, page, home, first).put("</h3>\n");
     out = out.put(signature(@cx, g, view, page, src, pos, aggregate, is_exposed, found));
     if !note.is_empty() { out = out.put("<p class=\"item-note\">").write(&cx, note).put("</p>\n"); }
-    let doc = prose(@cx, src, first);
+    let doc = doc_of(@cx, src, pos);
     if !doc.is_empty() { out = out.put("\n").write(&cx, doc).put("\n"); }
     out.put("</section>\n\n")
 }
@@ -701,7 +735,7 @@ fn item_page(@cx: Domain!['k], g: Gen['k], site: Str['k], l: Loc['k], sorted: Ar
                 NamedPremise(d) => d.pos,
                 _ => S::Pos.{ line: 1u32, col: 1u32 },
             };
-            let first = declaration_line(&cx, src, pos.line);
+            let first = declaration_line(&cx, src, pos);
             body = heading(@cx, g, body, l, url, kind, kind_label(&cx, kind), Option::Some.(name), source_url(@cx, g, home, first));
             let (canonical, title) = match decl {
                 Some(d) => (decl_url(@cx, g, home.package, d), match item_loc(&cx, g, home.package, d) {
@@ -722,7 +756,7 @@ fn item_page(@cx: Domain!['k], g: Gen['k], site: Str['k], l: Loc['k], sorted: Ar
                 _ => (false, false),
             };
             body = body.put(signature(@cx, g, view, url, src, pos, aggregate, is_exposed, mentions(@cx, g, item)));
-            let doc = prose(@cx, src, first);
+            let doc = doc_of(@cx, src, pos);
             if !doc.is_empty() { body = body.put("\n").write(&cx, doc).put("\n"); }
         },
         None => {
@@ -958,7 +992,7 @@ fn module_page(@cx: Domain!['k], g: Gen['k], site: Str['k], l: Loc['k], sorted: 
                     },
                     Param(_) => {
                         let impl_src = source(@cx, g, home);
-                        let note = html(&cx, Buffer!::new().put("In <code>"), line_text(&cx, impl_src, declaration_line(&cx, impl_src, block.pos.line))).put("</code>").save(@cx);
+                        let note = html(&cx, Buffer!::new().put("In <code>"), line_text(&cx, impl_src, declaration_line(&cx, impl_src, block.pos))).put("</code>").save(@cx);
                         var m = 0usize;
                         while m < block.items.len(&cx) {
                             let member = Member.{ home, member: block.items.at(&cx, m) };
