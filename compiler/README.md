@@ -140,9 +140,9 @@ branded `'k`:
   copied into the arena, or of text the compiler built.
 - A sequence is a `std::collections::arena_vec::ArenaVec[T, 'k]`: a header in the arena naming
   segments of elements that double in size, so elements never move and growing copies nothing.
-- A map is a `std::collections::arena_map::ArenaMap[K, V, 'k]`, in insertion order like Python's
+- A map is a `std::collections::arena_map::ArenaMap[K, V, B, 'k]` (`B` the hash builder, `Seed`), in insertion order like Python's
   `dict`: its entries in one `ArenaVec`, its hash slots in an arena slice made at the first key; a
-  set is an `ArenaSet[K, 'k]` on top of one.
+  set is an `ArenaSet[K, B, 'k]` on top of one.
 - One mutable value, and a recursive field, is a `std::mem::Ref[T, 'k]` (`std::arena::ref_in(@cx, value)`).
 - The scopes of inference, opened and closed as a body is walked, are a persistent
   `std::collections::list::List` of levels, innermost first.
@@ -250,12 +250,12 @@ write fails.
 | `str` | `Str['k]` (a byte view; `Str::from_static(&cx, "literal")`, `t.is(&cx, "literal")`, `t.eq(&cx, u)`, `t.cmp(&cx, u)`, `t.len()`, `slice`, `skip`, `find`, `split`, `starts_with`, `byte_or_zero`) |
 | building a `str` | `Buffer!::new().put("a").write(@cx, t).put(n).save(@cx)`; in a loop, `var out = Buffer!::new();` and `out = out.put(", ");` |
 | `list`, `tuple` of values | `ArenaVec[T, 'k]` (`push`, `at`, `get` → `Option`, `set`, `len`, `pop` → `Option`, `clone`, `slice`, `skip`, `append`, `insert`, `remove`, `sort_by`, `contains`, `each`, `any`, `fold`, ...; each takes `@cx`) |
-| `dict` | `ArenaMap[K, V, 'k]` (insertion-ordered like `dict`: `insert`, `get` → `Option`, `at`, `get_or`, `contains`, `remove`, `keys`, `values`, `each`, `any`) |
-| `set` | `ArenaSet[K, 'k]` (insertion-ordered: `insert`, `contains`, `remove`, `keys`, `each`, `any`, `all`) |
+| `dict` | `ArenaMap[K, V, Seed, 'k]` (insertion-ordered like `dict`: `insert`, `get` → `Option`, `at`, `get_or`, `contains`, `remove`, `keys`, `values`, `each`, `any`) |
+| `set` | `ArenaSet[K, Seed, 'k]` (insertion-ordered: `insert`, `contains`, `remove`, `keys`, `each`, `any`, `all`) |
 | scopes pushed and popped by a walk | `List[T, 'k]` in a `Ref` (`cons`, `tail`, `first`, `find_map`, `reverse`, `each`) |
-| a worklist or visited set local to a walk | `OwnedVec![T]` (`push`, `pop` → `Option`, `get`, `len`, `dispose`), `OwnedMap![K, V]` (`insert(&cx, ..)`, `get(&cx, ..)`, `dispose`) |
+| a worklist or visited set local to a walk | `OwnedVec![T]` (`push`, `pop` → `Option`, `get`, `len`, `dispose`), `OwnedMap![K, V, Seed]` (`insert(&cx, ..)`, `get(&cx, ..)`, `dispose`) |
 | a mutable attribute | a field holding a `Ref[T, 'k]` (`copy`, `set`), an `ArenaVec` or an `ArenaMap` |
-| a dataclass | an `exposed struct` branded `'k`; `Hash[X['k], Domain!['k]]` and `Eq[X['k], X['k], Domain!['k]]` instances if it is a map key |
+| a dataclass | an `exposed struct` branded `'k`; `Hash[X['k], Domain!['k], H]` (under `forall 'k, H where Hasher[H].`) and `Eq[X['k], X['k], Domain!['k]]` instances if it is a map key |
 | a union of classes | an `exposed enum` whose variants carry structs |
 | `raise KursError(message, pos)` | `fail(@cx, message)` with the same text; see below |
 | `Optional[T]` | `Option[T]` |
@@ -312,7 +312,8 @@ it paths as text in the arena, which it reads in place:
   `ArenaMap` of `TomlValue`s. Its reading and its errors are `tomllib`'s, so a manifest that is not
   TOML fails on the line the reference names, `FILE:LINE: invalid manifest`; the resolver then
   checks the tables and strings it reads with the reference's messages.
-- **The environment.** `std::env::variable` reads `KURSAL_LIB` and `KURSAL_CC`.
+- **The environment.** `std::env::variable` reads `KURSAL_LIB`, `KURSAL_PATH`, `KURSAL_CC`,
+  `KURSAL_JOBS` and `KURSAL_DIAGNOSTICS`.
 - **Running `cc`.** `back_end` builds a `std::process::Command!`, which copies each argument out
   of the arena, destroys the arena, and runs it (`posix_spawnp`); `Exit::Code.(0)` is success.
 

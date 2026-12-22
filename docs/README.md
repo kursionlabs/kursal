@@ -126,14 +126,14 @@ would share /arch/`. Document such packages in separate runs.
 |---|---|
 | `#fn.print`, `#const.MAX` | a module page |
 | `#method.read_line`, `#const.MAX` | a type, trait or primitive page; a module page's blanket methods |
-| `#instance.Ord-5bu8-2cu8-5d` | module, type and trait pages |
+| `#instance.Ord-5bu8-2cu8-2cC-5d` | module, type and trait pages |
 | `#L12` | a source page |
 
 Names are spelled for URLs and anchors as follows: ASCII letters, digits and
 `_` are kept, a linear type's `!` becomes `~`, `::` becomes `.`, and every
 other byte becomes `-` and its two lowercase hex digits. So `File!` is
-`File~`, and the instance `Ord[u8, u8]`, its head written without spaces, is
-`instance.Ord-5bu8-2cu8-5d`. Every character of the result is unreserved in a
+`File~`, and the instance `Ord[u8, u8, C]`, its head written without spaces, is
+`instance.Ord-5bu8-2cu8-2cC-5d`. Every character of the result is unreserved in a
 URL, so links need no percent-encoding, and no two names share a spelling. In
 the rare case that two instances shown on one page are written alike (the same
 head naming different types in different modules), each anchor also gets

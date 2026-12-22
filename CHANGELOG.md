@@ -23,6 +23,11 @@ The first release.
   and its heap (`[package.heap]`), so a kernel or a freestanding program brings its own.
 - An entry is any function whose arguments and result have `core::process::FromArgs` and
   `ExitStatus` instances: `fn main()`, `fn main() -> i32`, `fn main() -> Result[(), Error!]`, ...
+- Source is ASCII outside string literals and comments.
+- A suffixed integer literal has its suffix's type wherever it is written: `999u8` does not fit
+  `u8`, in a match pattern as in an expression, and a pattern's suffix is the scrutinee's type.
+- An enum in the niche layout whose payload would be a pointer to itself is rejected; hold the
+  pointer in a struct.
 
 **Compiler**
 
@@ -33,12 +38,15 @@ The first release.
   f-strings' closures).
 - C output a file per module, linked with ThinLTO; `--single-c --full-lto` for the optimized build.
 - `kursal doc`, which generates an API reference site.
+- A build never writes over its own inputs, and removes only files an earlier build wrote.
+  Manifests are trusted: building a package runs the C compiler on the sources it names.
 
 **Library**
 
 - `core`: options and results, iteration, slices, text and UTF-8, capabilities and shared reads
   (`core::cap::Shared!`), atomics, parking and locks, a frame allocator, formatting, number parsing
-  and printing (shortest round-trip floats), SipHash, sorting and `Duration`.
+  and printing (shortest round-trip floats), hashing through a hasher a map is built with
+  (`Hasher`, `BuildHash`; SipHash by default), sorting and `Duration`.
 - `alloc`: `Buffer!`, `Vec!`, `HashMap!`, owned boxes and their fused containers (`OwnedVec!`,
   `OwnedMap!`), arenas; fallible constructors and `try_reserve` for programs that must survive
   running out of memory.
