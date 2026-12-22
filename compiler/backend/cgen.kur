@@ -927,6 +927,9 @@ exposed struct Backend {
     program: Program['k],
     // function -> (block label, SSA name) -> type, as the checker recorded them
     recorded: ArenaMap[FunKey['k], ArenaMap[(Str['k], Str['k]), Type['k], Seed, 'k], Seed, 'k],
+    // a copy that knows a code (`specialize`) -> its function's types and those of the names it makes,
+    // its own: two copies of one function make the same names at other types
+    special_typed: ArenaMap[Str['k], ArenaMap[(Str['k], Str['k]), Type['k], Seed, 'k], Seed, 'k],
     counter: Fresh['k],
     types: Types['k],
     // representation key -> C type name
@@ -1123,6 +1126,7 @@ impl Backend['k] {
         Backend.{
             program,
             recorded: typed,
+            special_typed: ArenaMap::new(@cx),
             counter,
             types: Types::new(@cx, program, counter),
             names: ArenaMap::new(@cx),
@@ -1844,7 +1848,9 @@ impl Backend['k] {
         };
         let special = allocate(@cx, Buffer!::new().write(&cx, symbol).put("_known").save(@cx), self.taken);
         self.special.insert(@cx, (symbol, identity), special);
-        let typed = self.recorded.at(&cx, key);
+        // The copy's own types: another copy of `fun` makes the same names at other types.
+        let typed = self.recorded.at(&cx, key).clone(@cx);
+        self.special_typed.insert(@cx, special, typed);
         let params: ArenaVec[Binding['k], 'k] = ArenaVec::new(@cx);
         let made: ArenaVec[Instr['k], 'k] = ArenaVec::new(@cx);
         var p = 0usize;
@@ -2590,7 +2596,10 @@ impl Backend['k] {
             }
             cb = cb + 1usize;
         }
-        let typed = self.recorded.at(&cx, key);
+        let typed = match self.special_typed.get(&cx, symbol) {
+            Some(own) => own,
+            None => self.recorded.at(&cx, key),
+        };
         // A `pack` or `open` of a value whose C type is its result's reads the value's C variable.
         let renames: ArenaSet[(Str['k], usize), Seed, 'k] = ArenaSet::new(@cx);
         var rb = 0usize;

@@ -666,7 +666,8 @@ class Backend:
         if key in self.special:
             return self.special[key]
         special = self.special[key] = allocate(f"{symbol}_known", self.taken)
-        typed = self.fun_types[id(fun)]
+        # The copy's own types: another copy of `fun` makes the same names at other types.
+        typed = dict(self.fun_types[id(fun)])
         params = list(entry.params)
         made: list[Instr] = []
         # The names the copy makes are none the function binds: `NAME#in`, `#fn`, `#env` and `#old`, with a
