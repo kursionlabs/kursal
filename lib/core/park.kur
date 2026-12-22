@@ -30,7 +30,11 @@ trait Park {
     /// again. Caller: `word` is a live `u32`, aligned, that every thread
     /// changes atomically, for as long as the call runs.
     unsafe fn wait(word: *u32, expected: u32);
-    /// Wakes up to `count` threads asleep on `word`. Caller: as for `wait`.
+    /// Wakes up to `count` threads asleep on `word`. `word` is an address
+    /// only, and need not be live: a lock's release wakes after it frees
+    /// the word, when another thread may have taken the lock and ended its
+    /// memory. So `wake` must not read or write through `word`; it may
+    /// compare or hash the address, as a futex or a table of sleepers does.
     unsafe fn wake(word: *u32, count: u32);
 }
 
@@ -77,8 +81,10 @@ impl RawLock {
     }
 
     /// Frees the lock, and wakes one thread if any may be asleep for it.
-    /// Caller: the word lives for the call, and the lock is held, by a
-    /// taking no other unlock answers.
+    /// Caller: the word lives until it is freed, and the lock is held, by
+    /// a taking no other unlock answers. The wake after the release reads
+    /// nothing through the word (`Park::wake`), so the lock's memory may
+    /// end as soon as another thread takes it.
     forall P where Park[P].
     unsafe fn unlock(self) {
         let word = self.word;
@@ -88,18 +94,18 @@ impl RawLock {
     }
 }
 
-/// A condition threads wait on under a `RawLock`. It counts its waiters and
-/// the signals sent them that none has taken yet, in one word (waiters in
-/// the low half, signals in the high), and its waiters sleep on a second,
-/// the epoch, which every notify that sends a signal advances. A waiter
-/// reads the epoch and counts itself while it still holds the lock, then
-/// frees the lock and sleeps only while the epoch is unchanged: a notify
-/// that follows a change made under the lock finds the waiter counted, so
-/// it signals and advances the epoch, and the waiter is either asleep for
-/// the wake or does not sleep. Once woken, a waiter takes a signal if there
-/// is one and sleeps again if not. A notify signals only waiters that have
-/// none, so one with nobody waiting, or every waiter already signalled,
-/// wakes nobody. Wrapping the epoch all the way round while a waiter is
+/// A condition threads wait on under a `RawLock`. Its waiters sleep on a
+/// word, the epoch, which every notify advances, and a second word counts
+/// them, so that a notify with nobody waiting makes no wake. A waiter reads
+/// the epoch and counts itself while it still holds the lock, then frees
+/// the lock and sleeps only while the epoch is unchanged: a notify that
+/// follows a change made under the lock finds the waiter counted, so it
+/// advances the epoch and wakes, and the waiter is either asleep for the
+/// wake or does not sleep. A woken waiter returns, as does one that wakes
+/// for no reason: callers check their condition again. Nothing is handed
+/// to a particular waiter, so a waiter that came after a notify cannot take
+/// it from one that was asleep for it: it reads the advanced epoch and
+/// sleeps on that. Wrapping the epoch all the way round while a waiter is
 /// between reading it and sleeping would lose that waiter's wake, which
 /// takes 2^32 notifies in that gap.
 exposed struct RawCond {
@@ -107,18 +113,10 @@ exposed struct RawCond {
     epoch: *u32,
 }
 
-/// The memory a `RawCond` takes: the counts, then the epoch.
+/// The memory a `RawCond` takes: the count of waiters, then the epoch.
 exposed struct CondWords {
     counts: u64,
     epoch: u32,
-}
-
-fn waiters(counts: u64) -> u64 {
-    counts & 4294967295u64
-}
-
-fn signals(counts: u64) -> u64 {
-    counts >> 32u64
 }
 
 impl RawCond {
@@ -134,52 +132,38 @@ impl RawCond {
     }
 
     /// Frees `lock` and sleeps on the condition, losing no notify between
-    /// the two; once signalled, takes `lock` again. Caller: the condition's
-    /// words and the lock's live for the call; the caller holds `lock`, by a
-    /// taking no other unlock answers; and every wait on the condition that
-    /// overlaps this one is with the same lock.
+    /// the two; once woken, or for no reason, takes `lock` again. Caller:
+    /// the condition's words and the lock's live for the call; the caller
+    /// holds `lock`, by a taking no other unlock answers; and every wait on
+    /// the condition that overlaps this one is with the same lock.
     forall P where Park[P].
     unsafe fn wait(self, lock: RawLock) {
         let { counts: counts_at, epoch: epoch_at } = self;
-        // Acquire: read before the count below.
-        var epoch = unsafe epoch_at.atomic_load(Ordering::Acquire);
+        // Both under the lock: a notify that follows a change made under it
+        // sees this waiter counted and advances the epoch read here.
+        let epoch = unsafe epoch_at.atomic_load(Ordering::Relaxed);
         let counted = unsafe counts_at.fetch_add(1u64, Ordering::Relaxed);
         unsafe RawLock::unlock[P](lock);
-        while true {
-            unsafe Park[P]::wait(epoch_at, epoch);
-            epoch = unsafe epoch_at.atomic_load(Ordering::Acquire);
-            var counts = unsafe counts_at.atomic_load(Ordering::Relaxed);
-            while signals(counts) > 0u64 {
-                let (seen, took) = unsafe counts_at.compare_exchange(counts, counts - 1u64 - (1u64 << 32u64), Ordering::Acquire, Ordering::Relaxed);
-                if took {
-                    unsafe RawLock::lock[P](lock);
-                    return;
-                }
-                counts = seen;
-            }
-        }
+        unsafe Park[P]::wait(epoch_at, epoch);
+        let uncounted = unsafe counts_at.fetch_sub(1u64, Ordering::Relaxed);
+        unsafe RawLock::lock[P](lock);
     }
 
-    /// Signals one waiter that has no signal yet, or every one (`all`), and
-    /// wakes as many. Takes no lock, and wakes nobody when every waiter, if
-    /// any, already has a signal. Caller: the condition's words live for
-    /// the call.
+    /// Wakes one waiter (or every one, `all`) that is asleep when the wake
+    /// runs, and makes any waiter not yet asleep return instead of
+    /// sleeping. Takes no lock, and makes no wake when nobody waits.
+    /// Caller: the condition's words live for the call.
     forall P where Park[P].
     unsafe fn notify(self, all: bool) {
         let { counts: counts_at, epoch: epoch_at } = self;
-        var counts = unsafe counts_at.atomic_load(Ordering::Relaxed);
-        while waiters(counts) > signals(counts) {
-            let unsignalled = waiters(counts) - signals(counts);
-            let sent = if all { unsignalled } else { 1u64 };
-            let (seen, took) = unsafe counts_at.compare_exchange(counts, counts + (sent << 32u64), Ordering::Release, Ordering::Relaxed);
-            if took {
-                // Release: after the signals it announces.
-                let old = unsafe epoch_at.fetch_add(1u32, Ordering::Release);
-                let woken = if sent > 4294967295u64 { 4294967295u32 } else { sent as u32 };
-                unsafe Park[P]::wake(epoch_at, woken);
-                return;
-            }
-            counts = seen;
+        // Acquire: after whatever a waiter did under the lock before it
+        // counted itself, which the notifier saw by taking the lock.
+        if unsafe counts_at.atomic_load(Ordering::Acquire) == 0u64 {
+            return;
         }
+        // Release: the epoch advances after what the notifier changed.
+        let old = unsafe epoch_at.fetch_add(1u32, Ordering::Release);
+        let woken = if all { 4294967295u32 } else { 1u32 };
+        unsafe Park[P]::wake(epoch_at, woken);
     }
 }

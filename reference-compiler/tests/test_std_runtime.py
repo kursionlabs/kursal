@@ -696,6 +696,80 @@ class StdRuntimeTests(unittest.TestCase):
 
     # ------------------------------------------------------------------ sync --
 
+    def test_a_notify_reaches_a_waiter_asleep_for_it(self):
+        # W1 waits for A and is the only waiter when A is set and `notify_one` sent; W2 then waits for B.
+        # The parker returns late or for no reason, as `Park` allows: W1 sleeps 2 s on the first epoch,
+        # W2 wakes every 10 ms. A notify is handed to nobody in particular, so W2 cannot take W1's: W1
+        # gets through and exits 0 before the main thread, at 4 s, would exit 99.
+        self.expect('''
+            use std::cap::{Exclusive!, Tag!};
+            use std::heap::{HeapAllocator, Uninit!};
+            use std::option::Result;
+            use std::process::{trap, exit};
+            use std::thread::{spawn, Thread!};
+            use std::time::{sleep, Duration};
+            use core::park::Park;
+            use core::sync::{Mutex, Condvar, Held!};
+
+            struct SlowPark {}
+
+            instance Park[SlowPark] {
+                // Returns at once if the word differs; else sleeps a while and returns
+                // (late or spuriously, both allowed). A sleeper on epoch 0 is slow to be
+                // scheduled; one on a later epoch wakes spuriously every 10ms.
+                unsafe fn wait(word: *u32, expected: u32) {
+                    if unsafe word.atomic_load(std::atomic::Ordering::Relaxed) != expected { return; }
+                    if expected == 0u32 { sleep(Duration::from_millis(2000u64)) } else { sleep(Duration::from_millis(10u64)) }
+                }
+                unsafe fn wake(word: *u32, count: u32) { }
+            }
+
+            forall 'm, 'c, 'p, 'q.
+            fn body(flags: Mutex[u32, SlowPark, 'm], cv: Condvar[SlowPark, 'm, 'c], lk: Tag!['m, 'p], nd: Tag!['c, 'q], bit: u32) {
+                let (v, held) = flags.lock(&lk);
+                let (v, held) = cv.wait_while(&lk, &nd, v, held, &|&v| -> bool { v & bit == 0u32 });
+                held.discharge(v | 4u32);
+                exit(if bit == 1u32 { 0i32 } else { 3i32 })
+            }
+
+            // flags: 1 = A set, 2 = B set, 4 = the A-waiter got through
+            forall 'm, 'c, 'p, 'q.
+            fn waiter(flags: Mutex[u32, SlowPark, 'm], cv: Condvar[SlowPark, 'm, 'c], lk: Tag!['m, 'p], nd: Tag!['c, 'q], bit: u32) -> Thread![()] {
+                match spawn(|| -> () { body(flags, cv, lk, nd, bit) }) {
+                    Result::Err(f) => trap(),
+                    Result::Ok(t) => t,
+                }
+            }
+
+            forall 'm, 'c.
+            fn run(flags: Mutex[u32, SlowPark, 'm], lroot: Exclusive!['m], cv: Condvar[SlowPark, 'm, 'c], croot: Exclusive!['c], g: core::sync::Guarded![u32, SlowPark, Uninit!, 'm], o: core::sync::Occupied![Uninit!, 'c]) -> i32 {
+                let exists 'a, 'r. (la, lr, lj) = lroot.split();
+                let exists 'b, 'd. (lb, ld, lk) = lr.split();
+                let exists 'x, 's. (ca, cr, cj) = croot.split();
+                let exists 'y, 'z. (cb, cd, ck) = cr.split();
+                let w1 = waiter(flags, cv, la, ca, 1u32);      // waits for A
+                sleep(Duration::from_millis(100u64));
+                let (v, held) = flags.lock(&ld);
+                held.discharge(v | 1u32);                      // A holds
+                cv.notify_one(&cd);                            // W1 is the only waiter
+                let w2 = waiter(flags, cv, lb, cb, 2u32);      // arrives after the notify, waits for B
+                sleep(Duration::from_millis(4000u64));
+                let (v, held) = flags.lock(&ld);
+                held.discharge(v);
+                // W1 would have exited the process with 0 by now
+                exit(if v & 4u32 == 0u32 { 99i32 } else { 5i32 })
+            }
+
+            fn main() -> i32 {
+                let (at, e1) = HeapAllocator::alloc(Mutex::cell_size[u32]()).into_parts();
+                let owner = unsafe HeapAllocator::adopt_raw_sized(at, e1);
+                let exists 'm. (flags, lroot, guarded) = unsafe Mutex::place[u32, SlowPark, Uninit!](0u32, at, owner);
+                let (cat, e2) = HeapAllocator::alloc(Condvar::cell_size()).into_parts();
+                let cowner = unsafe HeapAllocator::adopt_raw_sized(cat, e2);
+                let exists 'c. (cv, croot, occ) = unsafe Condvar::place(flags, cat, cowner);
+                run(flags, lroot, cv, croot, guarded, occ)
+            }''', deps=("std", "core"))
+
     def test_a_lock_hands_its_value_to_one_holder_at_a_time(self):
         # While the value is out, `try_lock` finds the lock held; `update` takes it around one call; a
         # value of no size is held as any other.
