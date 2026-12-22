@@ -4,7 +4,7 @@
 // makes the `A` through `core::process::FromArgs`, calls the entry, and makes the `R` the exit status
 // through `core::process::ExitStatus`; an `i32` is the status itself and `()` is 0. It is ordinary
 // KURS, checked with the program; an entry whose types no instance's head matches, its premises' heads
-// as well, is rejected here, by the entry's name.
+// as well and its premises of built-in traits holding, is rejected here, by the entry's name.
 use std::collections::arena_vec::ArenaVec;
 use std::str::Str;
 use std::arena::{Domain!, ref_in};
@@ -12,12 +12,14 @@ use std::buffer::Buffer!;
 use std::fmt::Write;
 use std::option::Option;
 use std::collections::arena_map::ArenaMap;
-use package::kurs::core::{Block, Binding, Fun, Inline, Instance, Instr, Program, Terminator, Type};
+use package::kurs::core::{Block, Binding, Fun, Inline, Instance, Instr, ModuleId, Program, Terminator, Type};
 use package::kurs::core as C;
 use package::kurs::readable::type_text;
 use package::resolve::resolver::Resolver;
 use package::sigs::signatures::Signatures;
-use package::types::ops::{Fresh, equal, subst};
+use package::types::ops::{Fresh, Types, equal, subst};
+use package::check::checker::sealed;
+use package::infer::inference::is_copy_kind;
 use package::types::unify::{ground, match_head};
 use std::hash::Seed;
 
@@ -28,8 +30,8 @@ const EXIT_STATUS: Str['static] = "core::process::ExitStatus";
 
 // Stops, at the entry `fun`, unless some instance of `trait_name` may hold for `ty`, which it `verb`.
 forall 'k.
-fn require(@cx: Domain!['k], r: Resolver['k], program: Program['k], fun: Fun['k], trait_name: Str['static], ty: Type['k], verb: Str['static], counter: Fresh['k]) {
-    if matchable(@cx, program.instances, Str::from_static(&cx, trait_name), ArenaVec::one(@cx, ty), 0usize, counter) {
+fn require(@cx: Domain!['k], r: Resolver['k], program: Program['k], types: Types['k], fun: Fun['k], trait_name: Str['static], ty: Type['k], verb: Str['static], counter: Fresh['k]) {
+    if matchable(@cx, types, fun.home, program.instances, Str::from_static(&cx, trait_name), ArenaVec::one(@cx, ty), 0usize, counter) {
         return;
     }
     match fun.home {
@@ -49,12 +51,17 @@ fn instr(@cx: Domain!['k], lhs: Str['static], op: Str['static], args: ArenaVec[S
 }
 
 // Whether some instance of `trait_name` may hold for `args`: its head matches them, and so, in turn, do
-// those of its premises' (`entry.matchable`). False only when none can.
+// those of its premises' (`entry.matchable`). False only when none can. A built-in trait has no
+// instances: it holds by the shape of its argument, as the checker decides it, from the entry's module
+// `home`.
 forall 'k.
-fn matchable(@cx: Domain!['k], instances: ArenaMap[Str['k], ArenaVec[Instance['k], 'k], Seed, 'k], trait_name: Str['k], args: ArenaVec[Type['k], 'k],
-    depth: usize, counter: Fresh['k]) -> bool {
+fn matchable(@cx: Domain!['k], types: Types['k], home: Option[ModuleId['k]], instances: ArenaMap[Str['k], ArenaVec[Instance['k], 'k], Seed, 'k],
+    trait_name: Str['k], args: ArenaVec[Type['k], 'k], depth: usize, counter: Fresh['k]) -> bool {
     if depth > 32usize || !args.all(&cx, |&cx, t: Type['k]| ground(&cx, t)) {
         return true;
+    }
+    if sealed(&cx, trait_name) {
+        return built_in_holds(@cx, types, home, trait_name, args.at(&cx, 0usize));
     }
     let candidates = match instances.get(&cx, trait_name) {
         Some(found) => found,
@@ -65,7 +72,7 @@ fn matchable(@cx: Domain!['k], instances: ArenaMap[Str['k], ArenaVec[Instance['k
         let inst = candidates.at(&cx, i);
         i = i + 1usize;
         let holds = match match_head(@cx, inst.params, inst.head, args, false, counter) {
-            Some(sub) => premises_matchable(@cx, instances, inst, sub, depth, counter),
+            Some(sub) => copy_kinds_hold(@cx, types, inst, sub) && premises_matchable(@cx, types, home, instances, inst, sub, depth, counter),
             None => false,
         };
         if holds {
@@ -75,10 +82,45 @@ fn matchable(@cx: Domain!['k], instances: ArenaMap[Str['k], ArenaVec[Instance['k
     false
 }
 
+// Whether the built-in trait `trait_name` holds for the type `ty`, which names no parameter
+// (`entry.built_in_holds`).
+forall 'k.
+fn built_in_holds(@cx: Domain!['k], types: Types['k], home: Option[ModuleId['k]], trait_name: Str['k], ty: Type['k]) -> bool {
+    if trait_name.is(&cx, "Copy") {
+        types.is_copy(@cx, ty, ArenaMap::new(@cx))
+    } else if trait_name.is(&cx, "Sized") {
+        types.sized_available(@cx, ty, ArenaVec::new(@cx))
+    } else if trait_name.is(&cx, "Exposed") {
+        types.exposure_available(@cx, ty, home, ArenaMap::new(@cx), ArenaVec::new(@cx))
+    } else {
+        types.atomic_available(@cx, trait_name, ty, ArenaVec::new(@cx))
+    }
+}
+
+// Whether each parameter of `inst` that is Copy, a `Copy` premise being its kind, is matched by `sub`
+// to a Copy type, as `Inference::copy_ok` reads it.
+forall 'k.
+fn copy_kinds_hold(@cx: Domain!['k], types: Types['k], inst: Instance['k], sub: ArenaMap[Str['k], Type['k], Seed, 'k]) -> bool {
+    var i = 0usize;
+    while i < inst.params.len(&cx) {
+        let p = inst.params.at(&cx, i);
+        i = i + 1usize;
+        if is_copy_kind(p.kind) {
+            match sub.get(&cx, p.name) {
+                Some(t) => if !types.is_copy(@cx, t, ArenaMap::new(@cx)) {
+                    return false;
+                },
+                None => (),
+            };
+        }
+    }
+    true
+}
+
 // Whether `matchable` holds for each premise of `inst`, its head matched by `sub`.
 forall 'k.
-fn premises_matchable(@cx: Domain!['k], instances: ArenaMap[Str['k], ArenaVec[Instance['k], 'k], Seed, 'k], inst: Instance['k],
-    sub: ArenaMap[Str['k], Type['k], Seed, 'k], depth: usize, counter: Fresh['k]) -> bool {
+fn premises_matchable(@cx: Domain!['k], types: Types['k], home: Option[ModuleId['k]], instances: ArenaMap[Str['k], ArenaVec[Instance['k], 'k], Seed, 'k],
+    inst: Instance['k], sub: ArenaMap[Str['k], Type['k], Seed, 'k], depth: usize, counter: Fresh['k]) -> bool {
     var p = 0usize;
     while p < inst.premises.len(&cx) {
         let required = inst.premises.at(&cx, p);
@@ -88,7 +130,7 @@ fn premises_matchable(@cx: Domain!['k], instances: ArenaMap[Str['k], ArenaVec[In
             substituted.push(@cx, subst(@cx, required.args.at(&cx, a), sub, counter));
             a = a + 1usize;
         }
-        if !matchable(@cx, instances, required.trait_name, substituted, depth + 1usize, counter) {
+        if !matchable(@cx, types, home, instances, required.trait_name, substituted, depth + 1usize, counter) {
             return false;
         }
         p = p + 1usize;
@@ -137,11 +179,12 @@ fn add_entry(@cx: Domain!['k], r: Resolver['k], program: Program['k], name: Str[
         };
         r.fail(&cx, Buffer!::new().writef_with(&cx, f"the entry {name} must be safe, not generic and without premises, and take nothing or one argument by value"), fun.pos);
     }
+    let types = Types::new(@cx, program, counter);
     if !fun.ptypes.is_empty(&cx) {
-        require(@cx, r, program, fun, FROM_ARGS, fun.ptypes.at(&cx, 0usize), "takes", counter);
+        require(@cx, r, program, types, fun, FROM_ARGS, fun.ptypes.at(&cx, 0usize), "takes", counter);
     }
     if !equal(@cx, fun.ret, C::prim(&cx, "i32")) && !equal(@cx, fun.ret, C::unit(@cx)) {
-        require(@cx, r, program, fun, EXIT_STATUS, fun.ret, "returns", counter);
+        require(@cx, r, program, types, fun, EXIT_STATUS, fun.ret, "returns", counter);
     }
     let i32 = C::prim(&cx, "i32");
     let params: ArenaVec[Binding['k], 'k] = ArenaVec::new(@cx);

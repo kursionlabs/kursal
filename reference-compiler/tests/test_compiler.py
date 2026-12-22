@@ -625,7 +625,12 @@ def reference_build(path: Path) -> dict[str, Optional[str]]:
 
 ENTRY_IMPORTS = "use std::io::{Error!, print};\nuse std::option::{Option, Result};\nuse std::process::Args;\n"
 
-# An executable's entry functions: the six shapes it may have, then others it may not.
+# An instance of `ExitStatus` whose premises are of built-in traits, for `ENTRIES`.
+FINAL = ("use std::process::ExitStatus;\nforall T. exposed struct Final { value: T }\n"
+         "forall T where Copy[T], Sized[T]. instance ExitStatus[Final[T]] { fn exit_status(result: Final[T]) -> i32 { 7i32 } }\n")
+
+# An executable's entry functions: the six shapes it may have, one returning a type of its own whose
+# instance needs built-in traits, then others it may not.
 ENTRIES = (
     "fn main() { print(\"hello\").ignore(); }\n",
     "fn main(args: Args) { print(\"hello\").ignore(); }\n",
@@ -633,6 +638,8 @@ ENTRIES = (
     "fn main(args: Args) -> i32 { args.len() as i32 }\n",
     "fn main() -> Result[(), Error!] { print(\"hello\") }\n",
     "fn main(args: Args) -> Result[(), Error!] { Result::Err.(Error!.{ errno: args.len() as i32 }) }\n",
+    FINAL + "fn main() -> Final[i32] { Final.{ value: 1i32 } }\n",
+    FINAL + "fn main() -> Final[()] { Final.{ value: () } }\n",
     "fn main() -> i64 { 0 }\n",
     "fn main() -> u8 { 0 }\n",
     "fn main() -> bool { true }\n",
@@ -2639,7 +2646,7 @@ fn main() -> i32 {
                 (root / "lib.kur").write_text(ENTRY_IMPORTS + source)
                 paths.append(root)
             expected = [in_deep_thread(lambda: reference_entry(path)) for path in paths]
-            self.assertEqual(sum(want.startswith("error:") for want in expected), len(ENTRIES) - 7)
+            self.assertEqual(sum(want.startswith("error:") for want in expected), len(ENTRIES) - 8)
             for path, want, got in zip(paths, expected, self.run_batches("build", paths)):
                 with self.subTest(source=(path / "lib.kur").read_text()):
                     self.assertEqual(got, want)
