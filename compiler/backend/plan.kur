@@ -1478,6 +1478,26 @@ impl Plan['k] {
                             ok = !(is_place(&cx, args.at(&cx, o)) && overlap(&cx, q, args.at(&cx, o)));
                             o = o + 1usize;
                         }
+                        // No other argument than the one value of `x` the call lends reads what the
+                        // lend writes: `x` again (`adapt(p, p)`, where the lent copy of `p` and the
+                        // other are one class), or a value lying at a path overlapping `q`. The call
+                        // reads it during the lend.
+                        var copies = 0usize;
+                        o = 1usize;
+                        while ok && o < args.len(&cx) {
+                            let arg = args.at(&cx, o);
+                            if arg.starts_with(&cx, Str::from_static(&cx, "%")) {
+                                let r = find(&cx, alias, arg);
+                                if r.eq(&cx, x) {
+                                    copies = copies + 1usize;
+                                } else if valid.contains(&cx, r) {
+                                    let (lies, _from, _waits) = candidates.at(&cx, r);
+                                    ok = !overlap(&cx, q, lies);
+                                }
+                            }
+                            o = o + 1usize;
+                        }
+                        ok = ok && copies <= 1usize;
                         k = k + 1usize;
                     }
                     if ok {
