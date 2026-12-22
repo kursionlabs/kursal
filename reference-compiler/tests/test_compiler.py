@@ -2283,6 +2283,35 @@ class CompilerTests(unittest.TestCase):
                     self.assertEqual((package / source).read_text(), "int helper(void) { return 1; }\n", command)
                     self.assertFalse((package / "app").exists(), command)
 
+    def test_a_named_package_has_the_layout_of_one_written_in_place(self):
+        """An enum whose payload names a package with a niche (`Packed`, an `exists` of a tuple holding a
+        `NonNull`) is in the niche layout as with the package written in place: each compiler makes C of
+        it, which reads the niche through the package's tuple, and the program exits 7."""
+        source = """(type Packed (exists ($k) (tuple (non_null u8) (brand $k))))
+(type Choice (enum (Empty (tuple)) (Some Packed)))
+(fun main i32 ()
+  (entry ()
+    (= %u (construct (tuple)))
+    (= %v (construct_variant Choice Empty %u))
+    (switch %v Choice (Empty yes) (Some no)))
+  (yes ((%y (tuple))) (= %a (const i32 7)) (ret %a))
+  (no ((%n Packed)) (= %b (const i32 2)) (ret %b)))
+"""
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "packed.kurs").write_text(source)
+            for name, command in (("ours", [str(self.binary), "c", "packed.kurs", "--entry", "main"]),
+                                  ("reference", [sys.executable, "-m", "kursal", "packed.kurs", "--emit-c", "--entry", "main"])):
+                with self.subTest(compiler=name):
+                    made = subprocess.run(command, cwd=directory, capture_output=True, text=True, timeout=TIME_LIMIT,
+                                          preexec_fn=limit_memory, env=dict(os.environ, PYTHONPATH=str(ROOT / "reference-compiler")))
+                    self.assertEqual(made.returncode, 0, made.stderr)
+                    (root / f"{name}.c").write_text(made.stdout)
+                    built = subprocess.run(["cc", "-w", f"{name}.c", "-o", name], cwd=directory, capture_output=True, text=True,
+                                           timeout=TIME_LIMIT)
+                    self.assertEqual(built.returncode, 0, built.stderr)
+                    self.assertEqual(subprocess.run([str(root / name)], timeout=60).returncode, 7)
+
     def test_no_other_output_is_written_over_an_input(self):
         # A type header or C (`kursal c`, `python -m kursal`) over the KURS read, and the KURS of a
         # reference build (`--kurs`) over a module: each stops before writing, and the input stays.
