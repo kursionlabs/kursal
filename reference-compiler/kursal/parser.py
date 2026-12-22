@@ -1184,7 +1184,8 @@ class Parser:
             body = digits[2:] if base != 10 else digits
             if not body:   # a radix and underscores alone: `0x_`
                 raise KursError(f"{self.filename}:{tok.line}:{tok.col}: integer literal has no digits")
-            value = int(body, base)
+            # Past 64 digits no base's value fits 64 bits, and Python reads only so many at once.
+            value = int(body, base) if len(body.lstrip("0")) <= 64 else 1 << 64
             if value >= 1 << 64:   # no integer type holds it; its magnitude must fit 64 bits
                 raise KursError(f"{self.filename}:{tok.line}:{tok.col}: integer literal out of range")
             return S.Lit("int", value, suffix, p)

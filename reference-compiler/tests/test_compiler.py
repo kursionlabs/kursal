@@ -1472,6 +1472,8 @@ UNRESOLVED = {"private_import.kur", "unused_unknown_import.kur", "glob_of_unknow
               "premise_as_namespace.kur", "premise_impl.kur", "premise_instance.kur"}
 
 SYNTAX_ERRORS = (
+    # More digits than Python converts to an integer at once: out of range, as any past 64 bits.
+    "fn f() -> u64 { " + "1" * 4400 + " }",
     # A radix needs a digit after it: underscores alone are not one.
     "fn f() -> i32 { 0x_i32 }",
     "fn f() -> i32 { 0b_i32 }",
@@ -1893,6 +1895,10 @@ TYPE_CASES = (
     '(literal f32 "3.4028235677973366163e38")',
     '(literal f32 "340282356779733661637539395458142568447")',
     '(literal f32 "340282356779733661637539395458142568448")',
+    # 2^64 times 10^100: digits whose integer wraps to 0 are significant all the same.
+    '(literal f32 "18446744073709551616e100")',
+    # More digits than Python converts to an integer at once: 1 and a little.
+    '(literal f32 "1.' + "0" * 4300 + '1")',
     '(literal f32 "1e39")',
     '(literal f64 "1e39")',
     '(literal f64 "1.7976931348623157e308")',
