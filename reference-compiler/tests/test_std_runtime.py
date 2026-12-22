@@ -3003,6 +3003,43 @@ use std::fmt::Write;
                 printf(f"{a} {b} {c} {d} {e} {f}\\n");
             }''', stdout="inf inf 0 0 inf 0\n")
 
+    def test_digits_whose_integer_wraps_to_0_are_significant(self):
+        # 18446744073709551616 is 2^64: the integer of its digits wraps to 0, and they are still 20
+        # significant ones, so they are converted exactly, not as 0.
+        self.expect('''
+            use std::parse::{ParseError, parse_all};
+            use std::option::Result;
+            use std::io::printf;
+            fn show(r: Result[f64, ParseError]) {
+                match r {
+                    Ok(v) => printf(f"{v} "),
+                    Err(_e) => printf(f"error "),
+                };
+            }
+            fn main() {
+                show(parse_all(&(), "18446744073709551616"));
+                show(parse_all(&(), "1.8446744073709551616"));
+                show(parse_all(&(), "18446744073709551616e400"));
+            }''', stdout="18446744073709552000 1.8446744073709551 inf ")
+
+    def test_an_unsigned_number_is_at_most_its_limit_whatever_the_limit(self):
+        # A digit past the limit is an overflow, and the cursor stays: 9 is read again under a limit it fits.
+        self.expect('''
+            use std::cursor::Cursor;
+            use std::parse::parse_unsigned;
+            use std::option::Result;
+            fn main() -> i32 {
+                var cur = Cursor::new("9");
+                let first = match parse_unsigned(&(), @cur, 5u64) {
+                    Ok(_v) => 100i32,
+                    Err(_e) => 0i32,
+                };
+                match parse_unsigned(&(), @cur, 10u64) {
+                    Ok(v) => first + v as i32,
+                    Err(_e) => 50i32,
+                }
+            }''', status=9)
+
     def test_a_negated_literal_is_its_value(self):
         # An integer's -0 is 0; a float's -0 keeps its sign; an f32 literal just under the midpoint past
         # the largest f32 is that f32, rounded once. 0 + 1 + 2 + 0.
