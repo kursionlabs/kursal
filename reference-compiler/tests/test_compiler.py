@@ -3442,6 +3442,37 @@ fn noted() -> u32 {
                     self.assertEqual((result.returncode, result.stderr), (0, ""))
                     self.assertEqual(subprocess.run([str(base / "three")], timeout=TIME_LIMIT).returncode, 3)
 
+    def test_a_manifest_names_its_entry_and_dependencies_exactly(self):
+        """Only a leading `package::` of an entry is the package itself, and each name a dependency is found by
+        is checked, though another name found the same package first."""
+        with tempfile.TemporaryDirectory() as directory:
+            base = Path(directory)
+            for name, text in (("p/kur.toml", '[package]\nname="p"\nsource_root="."\nkind="executable"\n'
+                                              'entry="package::server::package::main"\n'),
+                               ("p/lib.kur", ""), ("p/server.kur", "fn main() -> i32 { 7i32 }\n"),
+                               ("p/server/package.kur", "fn main() -> i32 { 19i32 }\n"),
+                               ("right/kur.toml", '[package]\nname="right"\nsource_root="."\n'), ("right/lib.kur", ""),
+                               ("app/lib.kur", "fn main() -> i32 { 0i32 }\n")):
+                (base / name).parent.mkdir(parents=True, exist_ok=True)
+                (base / name).write_text(text)
+            (base / "wrong").symlink_to(base / "right")
+            env = dict(os.environ, KURSAL_LIB=str(LIB), KURSAL_PATH="", KURSAL_JOBS="2")
+            result = subprocess.run([str(self.binary), "build", str(base / "p"), "-o", str(base / "server")],
+                                    capture_output=True, text=True, timeout=TIME_LIMIT, preexec_fn=limit_memory, env=env)
+            self.assertEqual((result.returncode, result.stderr), (0, ""))
+            self.assertEqual(subprocess.run([str(base / "server")], timeout=TIME_LIMIT).returncode, 19)
+            for order in (("wrong", "right"), ("right", "wrong")):
+                with self.subTest(order=order):
+                    (base / "app/kur.toml").write_text('[package]\nname="app"\nsource_root="."\nkind="executable"\n'
+                                                       'entry="main"\n[packages]\nroots = [".."]\n'
+                                                       + "".join(f"[dependencies.{d}]\n" for d in order))
+                    result = subprocess.run([str(self.binary), "build", str(base / "app"), "-o", str(base / "app.out")],
+                                            capture_output=True, text=True, timeout=TIME_LIMIT, preexec_fn=limit_memory,
+                                            env=env)
+                    self.assertEqual((result.returncode, result.stdout), (1, ""))
+                    self.assertEqual(result.stderr, f"{(base / 'right/kur.toml').resolve()}: package right was found as "
+                                                    f"wrong; name its directory right, or give its path\n")
+
     def test_type_header_matches_reference(self):
         """`kursal c --type-header` writes the reference's header (`cgen.type_header`), or stops with its error,
         and leaves a header that would not change as it was."""

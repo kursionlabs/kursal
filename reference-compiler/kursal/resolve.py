@@ -294,7 +294,7 @@ def load(path: str | Path) -> list[Package]:
     by_dir: dict[Path, int] = {}
     root_manifest = None if path.suffix == ".kur" else path if path.suffix == ".toml" else path / "kur.toml"
     roots = package_roots(root_manifest)
-    by_name: dict[int, str] = {}                 # a package found by name, and the name it was found by
+    by_name: list[tuple[int, str]] = []          # each package found by name, with each name it was found by
 
     def add(manifest: Path, name: Optional[str] = None, source_root: Optional[Path] = None,
             deps: Optional[dict[str, Path]] = None, entry: Optional[S.NamePath] = None) -> int:
@@ -326,7 +326,10 @@ def load(path: str | Path) -> list[Package]:
             if kind not in ("library", "executable"):
                 fail(f"{manifest}: manifest kind must be \"library\" or \"executable\"")
             if kind == "executable":
-                package.entry = tuple(p for p in _string(info, manifest, "entry").split("::") if p != "package")
+                # `package::` before the path, as code may write it, is the package itself; a module named
+                # `package` further on is a module.
+                written = _string(info, manifest, "entry").split("::")
+                package.entry = tuple(written[1:] if written[0] == "package" else written)
             elif "entry" in info:
                 fail(f"{manifest}: manifest entry is only for kind \"executable\"")
             _strings(packages_table, manifest, "roots")
@@ -339,7 +342,7 @@ def load(path: str | Path) -> list[Package]:
             manifest_path = target if target.suffix == ".toml" else target / "kur.toml"
             package.deps[alias] = add(manifest_path)
             if alias in named_deps:
-                by_name[package.deps[alias]] = alias
+                by_name.append((package.deps[alias], alias))
         return package.id
 
     if path.suffix == ".kur":
@@ -357,7 +360,7 @@ def load(path: str | Path) -> list[Package]:
                 fail(f"package {package.name} has no lib.kur in {package.source_root}")
     # A package is known by its name: in every qualified name, and `core` by its privileges. So no two
     # packages share one, and a toolchain library's name is that library's alone.
-    for id, name in by_name.items():
+    for id, name in by_name:
         if packages[id].name != name:
             fail(f"{packages[id].manifest}: package {packages[id].name} was found as {name}; name its directory "
                  f"{packages[id].name}, or give its path")
