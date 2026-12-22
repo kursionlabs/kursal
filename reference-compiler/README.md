@@ -272,7 +272,11 @@ array, is named from its kind (`K_core_option_Option`, `K_array`), numbered when
 
 The header also carries constants: each `--header-const CONST` (`--header-const arch::trap::RUN_SYSCALL`)
 is a `#define` by the last segment of its path, `#define RUN_SYSCALL 1`, and two chosen constants
-with one last name, or one named as a C keyword, are an error. A constant there is an integer or a
+with one last name, or one named as a C keyword, are an error. So is one whose `#define` would change
+another name of the header, for C or for assembly alone: a name C reserves (one that begins with `_`),
+one `<stddef.h>` or `<stdint.h>` declares or may (`NULL`, `SIZE_MAX`, a macro that begins with `INT`
+or `UINT` and ends with `_MAX`, `_MIN`, `_WIDTH` or `_C`, a type `int…_t` or `uint…_t`), or a name
+the header's definitions use, its guard `KURSAL_TYPES_H` among them. A constant there is an integer or a
 `bool` whose value is known before the target: lowering records each such `const` in KURS, as
 `(const (in MODULE) PATH TYPE LITERAL)`, which code does not use, since it uses the value. A constant
 of `usize` or `isize` computed with arithmetic is not one, since the C compiler folds that at the

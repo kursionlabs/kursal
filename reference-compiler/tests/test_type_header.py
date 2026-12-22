@@ -38,7 +38,23 @@ SOURCE = """
 (const a::OFF bool false)
 (const a::P::N u8 7)
 (const a::int u8 3)
+(const a::UINT32_MAX u32 7)
+(const a::uint8_t u8 1)
+(const a::SIZE_MAX u8 1)
+(const a::NULL u8 0)
+(const a::_Hidden u8 1)
+(const a::KURSAL_TYPES_H u8 1)
+(const a::f_base u8 1)
+(const a::K_Segment u8 1)
 """
+
+# Constants whose names a `#define` would take from what the header includes or defines, with why
+# (`cgen.header_clash`); `Registers` is in the header, so `Segment`'s field and type are.
+CLASHES = (("a::UINT32_MAX", "which <stdint.h> declares"), ("a::uint8_t", "which <stdint.h> declares"),
+           ("a::SIZE_MAX", "which <stdint.h> declares"), ("a::NULL", "which <stddef.h> declares"),
+           ("a::_Hidden", "which C reserves for its implementation"),
+           ("a::KURSAL_TYPES_H", "which the type header's definitions use"),
+           ("a::f_base", "which the type header's definitions use"), ("a::K_Segment", "which the type header's definitions use"))
 
 HEADER = """#ifndef KURSAL_TYPES_H
 #define KURSAL_TYPES_H
@@ -122,6 +138,18 @@ class TypeHeaderTests(unittest.TestCase):
             with self.subTest(consts=consts), self.assertRaises(KursError) as raised:
                 type_header(program, checker, [], consts)
             self.assertEqual(str(raised.exception), message)
+
+    def test_a_constant_takes_no_name_the_header_includes_or_defines(self):
+        # `UINT32_MAX` would be 7 to assembly and 4294967295 to C, whose <stdint.h> defines it again.
+        program = parse_program(SOURCE)
+        checker = check_program(program)
+        for path, why in CLASHES:
+            name = path.rsplit("::", 1)[1]
+            with self.subTest(path=path), self.assertRaises(KursError) as raised:
+                type_header(program, checker, ["Registers"], [path])
+            self.assertEqual(str(raised.exception), f"backend: the constant {path} is named {name}, {why}")
+        # Without `Registers`, nothing in the header is named `f_base`.
+        self.assertIn("#define f_base 1\n", type_header(program, checker, ["Pair"], ["a::f_base"]))
 
     def test_kurs_carries_the_constants_with_a_known_value(self):
         """Lowering records each integer or bool constant whose value it knows, by its path; KURS reads and

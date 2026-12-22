@@ -5287,15 +5287,6 @@ fn type_header(@cx: Domain!['k], program: Program['k], typed: ArenaMap[FunKey['k
         defines.insert(@cx, name, path);
         c = c + 1usize;
     }
-    var start = Buffer!::new().put("#ifndef KURSAL_TYPES_H\n#define KURSAL_TYPES_H\n");
-    let named = defines.keys(@cx);
-    c = 0usize;
-    while c < named.len(&cx) {
-        let name = named.at(&cx, c);
-        let value = c_value(@cx, program.consts.at(&cx, defines.at(&cx, name)));
-        start = start.put("#define ").write(&cx, name).put(" ").write(&cx, value).put("\n");
-        c = c + 1usize;
-    }
     let backend = Backend::new(@cx, program, typed, counter, false);
     var i = 0usize;
     while i < names.len(&cx) {
@@ -5334,8 +5325,119 @@ fn type_header(@cx: Domain!['k], program: Program['k], typed: ArenaMap[FunKey['k
             },
         };
     }
+    // A constant's name is no other name the header defines or includes (`cgen.header_clash`).
+    let used: ArenaSet[Str['k], Seed, 'k] = ArenaSet::new(@cx);
+    header_words(@cx, backend.forward, used);
+    header_words(@cx, backend.defs, used);
+    let named = defines.keys(@cx);
+    c = 0usize;
+    while c < named.len(&cx) {
+        let name = named.at(&cx, c);
+        match header_clash(&cx, name, used) {
+            Some(clash) => {
+                let path = defines.at(&cx, name);
+                fail_text(Buffer!::new().writef_with(&cx, f"backend: the constant {path} is named {name}, {clash}"));
+            },
+            None => (),
+        };
+        c = c + 1usize;
+    }
+    var start = Buffer!::new().put("#ifndef ").put(HEADER_GUARD).put("\n#define ").put(HEADER_GUARD).put("\n");
+    c = 0usize;
+    while c < named.len(&cx) {
+        let name = named.at(&cx, c);
+        let value = c_value(@cx, program.consts.at(&cx, defines.at(&cx, name)));
+        start = start.put("#define ").write(&cx, name).put(" ").write(&cx, value).put("\n");
+        c = c + 1usize;
+    }
     let start = start.put("#ifndef __ASSEMBLER__\n#include <stddef.h>\n#include <stdint.h>\n");
     text_lines(&cx, text_lines(&cx, start, backend.forward), backend.defs).put("#endif\n#endif\n")
+}
+
+const HEADER_GUARD: Str['static] = "KURSAL_TYPES_H";
+
+// Adds to `used` each identifier of `lines`: a run of letters, digits and `_` that begins with no digit.
+forall 'k.
+fn header_words(@cx: Domain!['k], lines: ArenaVec[Str['k], 'k], used: ArenaSet[Str['k], Seed, 'k]) {
+    var l = 0usize;
+    while l < lines.len(&cx) {
+        let line = lines.at(&cx, l);
+        var i = 0usize;
+        while i < line.len() {
+            var j = i;
+            while j < line.len() && word_byte(line.at(&cx, j)) {
+                j = j + 1usize;
+            }
+            if j == i {
+                i = i + 1usize;
+            } else {
+                let first = line.at(&cx, i);
+                if first < b'0' || first > b'9' {
+                    used.insert(@cx, line.slice(i, j));
+                }
+                i = j;
+            }
+        }
+        l = l + 1usize;
+    }
+}
+
+fn word_byte(b: u8) -> bool {
+    b >= b'a' && b <= b'z' || b >= b'A' && b <= b'Z' || b >= b'0' && b <= b'9' || b == b'_'
+}
+
+// Why a `#define` of `name` in a type header would change another of its names, whose definitions
+// use the identifiers `used`; none when it would not (`cgen.header_clash`). C reserves each name that
+// begins with `_`, and <stdint.h> each macro that begins with `INT` or `UINT` and ends with `_MAX`,
+// `_MIN`, `_WIDTH` or `_C`, and each type that begins with `int` or `uint` and ends with `_t` (the
+// standard's future library directions).
+forall 'k.
+fn header_clash(&cx: Domain!['k], name: Str['k], used: ArenaSet[Str['k], Seed, 'k]) -> Option[Str['static]] {
+    if begins(&cx, name, "_") {
+        return Option::Some.("which C reserves for its implementation");
+    }
+    if one_of(&cx, name, "NULL offsetof unreachable size_t ptrdiff_t wchar_t max_align_t nullptr_t rsize_t") {
+        return Option::Some.("which <stddef.h> declares");
+    }
+    let limit = one_of(&cx, name, "PTRDIFF_MIN PTRDIFF_MAX PTRDIFF_WIDTH SIG_ATOMIC_MIN SIG_ATOMIC_MAX SIG_ATOMIC_WIDTH WCHAR_MIN WCHAR_MAX WCHAR_WIDTH WINT_MIN WINT_MAX WINT_WIDTH SIZE_MAX SIZE_WIDTH RSIZE_MAX");
+    let macro_name = (begins(&cx, name, "INT") || begins(&cx, name, "UINT"))
+        && (finishes(&cx, name, "_MAX") || finishes(&cx, name, "_MIN") || finishes(&cx, name, "_WIDTH") || finishes(&cx, name, "_C"));
+    let type_name = (begins(&cx, name, "int") || begins(&cx, name, "uint")) && finishes(&cx, name, "_t");
+    if limit || macro_name || type_name {
+        return Option::Some.("which <stdint.h> declares");
+    }
+    if name.is(&cx, HEADER_GUARD) || used.contains(&cx, name) {
+        return Option::Some.("which the type header's definitions use");
+    }
+    Option::None
+}
+
+forall 'k.
+fn begins(&cx: Domain!['k], name: Str['k], prefix: Str['static]) -> bool {
+    name.starts_with(&cx, Str::from_static(&cx, prefix))
+}
+
+forall 'k.
+fn finishes(&cx: Domain!['k], name: Str['k], suffix: Str['static]) -> bool {
+    name.ends_with(&cx, Str::from_static(&cx, suffix))
+}
+
+// Whether `name` is one of the space-separated `words`.
+forall 'k.
+fn one_of(&cx: Domain!['k], name: Str['k], words: Str['static]) -> bool {
+    let all = Str::from_static(&cx, words);
+    var start = 0usize;
+    while start < all.len() {
+        let end = match all.find(&cx, Str::from_static(&cx, " "), start) {
+            Some(at) => at,
+            None => all.len(),
+        };
+        if name.eq(&cx, all.slice(start, end)) {
+            return true;
+        }
+        start = end + 1usize;
+    }
+    false
 }
 
 // What follows the last `::` of `path`, or all of it.
