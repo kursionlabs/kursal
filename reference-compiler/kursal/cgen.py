@@ -481,7 +481,12 @@ class Backend:
         return self.keys[ty]
 
     def shape(self, ty: Type) -> Type:
-        return self.types.shape(self.erase(ty))
+        """The shape of `ty`'s representation: a package a name unfolds to opened, as `erase` opens one
+        written in place (`type Packed = exists 'k. (NonNull[u8], Brand['k])`)."""
+        found = self.types.shape(self.erase(ty))
+        while isinstance(found, Exists):
+            found = self.types.shape(self.erase(found.body))
+        return found
 
     def element(self, ty: Type, k: int) -> Type:
         """Element `k` of a tuple type."""
