@@ -2949,6 +2949,17 @@ use std::fmt::Write;
                 f(3i32)
             }''', status=7)
 
+    def test_a_lent_closure_s_parameters_share_no_name_with_another_parameter(self):
+        # `f`'s environment and code are parameters of `run`'s specialization; `c_f` and `e_f` are its own.
+        self.expect('''
+            fn run(&f: closure(i32) -> i32, c_f: i32, e_f: i32) -> i32 {
+                f(c_f) + e_f
+            }
+
+            fn main() -> i32 {
+                run(&|x| x + 2i32, 5i32, 1i32)
+            }''', status=8)
+
     def test_a_decimal_is_made_only_by_dtoa(self):
         # `write_decimal` spells a `Decimal` into scratch of fixed size, sized for the digits and point
         # `dtoa` makes. Outside `core`, a `Decimal` is read through its accessors and cannot be built.

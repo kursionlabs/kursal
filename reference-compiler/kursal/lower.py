@@ -2308,7 +2308,8 @@ class SpecialLower(FnLower[S.Fn]):
         for k, (name, ty, bid) in enumerate(zip(sig.pnames, sig.ptypes, self.node.param_ids)):
             if k in self.expansion:
                 env_ty, s_tys, m_tys, code_ty = self.expansion[k]
-                env, code = f"%a_e_{name}", f"%a_c_{name}"
+                # `#` is in no name a program writes, so no parameter's `%a_NAME` is either.
+                env, code = f"%a_{name}#env", f"%a_{name}#code"
                 s = [(f"&{name}#l{i}", st) for i, st in enumerate(s_tys)]
                 m = [(f"&{name}#m{i}", mt) for i, mt in enumerate(m_tys)]
                 self.current.params.extend(((env, env_ty), *s, *m, (code, code_ty)))

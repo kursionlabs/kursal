@@ -2238,6 +2238,27 @@ class CompilerTests(unittest.TestCase):
             with self.assertRaisesRegex(KursError, message):
                 emit_c(program, check_program(program), program.entry, runtime_of(resolver.packages))
 
+    def test_a_function_lent_a_closure_keeps_its_inline_attribute(self):
+        # `run` is lowered specialized for the closure it is lent (`run#s0m0`); both compilers keep its
+        # attribute there, as `(inline ...)` in the KURS they lower it to.
+        for attribute in ("never", "always"):
+            with self.subTest(attribute=attribute), tempfile.TemporaryDirectory() as directory:
+                package = Path(directory)
+                (package / "kur.toml").write_text('[package]\nname = "app"\nsource_root = "."\nkind = "executable"\n'
+                                                  'entry = "main"\n[dependencies.std]\n')
+                (package / "lib.kur").write_text(f"#[inline({attribute})]\nfn run(&f: closure() -> i32) -> i32 {{ f() }}\n"
+                                                 "fn main() -> i32 { run(&|| 7i32) }\n")
+                result = subprocess.run([str(self.binary), "lower", "."], cwd=directory, capture_output=True,
+                                        text=True, timeout=TIME_LIMIT, preexec_fn=limit_memory,
+                                        env=dict(os.environ, KURSAL_LIB=str(LIB)))
+                self.assertEqual(result.returncode, 0, result.stderr)
+                resolver = resolve(package)
+                reference = write_program(lower(resolver, signatures(resolver)))
+                for kurs in (result.stdout, reference):
+                    runs = [line for line in kurs.splitlines() if "app::run#s0m0 " in line and line.lstrip().startswith("(fun")]
+                    self.assertTrue(runs, kurs[-2000:])
+                    self.assertTrue(all(f"(inline {attribute})" in line for line in runs), runs)
+
     def test_public_cli(self):
         for args, text in [(("--help",), "Commands:"), (("build", "--help"), "--emit-c"),
                            (("--version",), "kursal 0.1.0")]:
