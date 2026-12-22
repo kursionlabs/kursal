@@ -1888,6 +1888,11 @@ TYPE_CASES = (
     '(literal f32 "3.4028235e38")',
     '(literal f32 "3.40282356e38")',
     '(literal f32 "3.4028236e38")',
+    # Just under the midpoint past the largest f32: through a double it would round to the midpoint, then
+    # to an infinity; at the midpoint, a tie, it does round to one.
+    '(literal f32 "3.4028235677973366163e38")',
+    '(literal f32 "340282356779733661637539395458142568447")',
+    '(literal f32 "340282356779733661637539395458142568448")',
     '(literal f32 "1e39")',
     '(literal f64 "1e39")',
     '(literal f64 "1.7976931348623157e308")',
@@ -2378,6 +2383,28 @@ fn main() -> i32 {
             self.assertEqual(reference.returncode, 0, reference.stderr)
             for app in ("ours", "reference"):
                 self.assertEqual(subprocess.run([str(root / app)], timeout=60).returncode, 21, app)
+
+    def test_negated_and_f32_literals_as_each_compiler_builds_them(self):
+        """An integer's -0 is 0, a float's -0 keeps its sign, and an f32 literal just under the midpoint
+        past the largest f32 is that f32: 0 + 1 + 2 + 0."""
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "kur.toml").write_text(manifest("app", entry="main") + f'[dependencies.std]\npath="{LIB / "std"}"\n')
+            (root / "lib.kur").write_text("""
+fn main() -> i32 {
+    let z = -0.0f64;
+    let negative = (1.0f64 / z) < 0.0f64;
+    let x = 3.4028235677973366163e38f32;
+    (-0i32) + (if negative { 1i32 } else { 0i32 }) + (if x == f32::MAX { 2i32 } else { 0i32 }) + ((-0i64) as i32)
+}
+""")
+            built = self.run_compiler("build", str(root), "-o", str(root / "ours"))
+            self.assertEqual(built.returncode, 0, built.stderr)
+            reference = subprocess.run([sys.executable, str(ROOT / "reference-compiler/tools/build.py"), str(root), str(root / "reference")],
+                                       capture_output=True, text=True, timeout=TIME_LIMIT, env=dict(os.environ, KURSAL_LIB=str(LIB)))
+            self.assertEqual(reference.returncode, 0, reference.stderr)
+            for app in ("ours", "reference"):
+                self.assertEqual(subprocess.run([str(root / app)], timeout=60).returncode, 3, app)
 
     def test_public_cli(self):
         for args, text in [(("--help",), "Commands:"), (("build", "--help"), "--emit-c"),
