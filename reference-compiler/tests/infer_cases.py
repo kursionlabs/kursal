@@ -69,6 +69,7 @@ VISIBILITY_ERRORS = (
 CONTEXT = "use std::arena::Domain!;\nuse std::buffer::Buffer!;\nuse std::fmt::Write;\nuse std::str::Str;\n"
 
 INFERENCES = (
+    'fn f(x: i8) -> u32 { match x { -128i8..=-1i8 => 0u32, 0i8 => 1u32, _ => 2u32 } }\n',
     # An output follows from an instance's premises (the liberal coverage condition).
     "forall T -> O. trait Conv { fn conv(x: T) -> O; }\nforall T, O where Conv[T -> O]. instance Conv[(T,) -> O] { fn conv(x: (T,)) -> O { let (y,) = x; Conv[T -> O]::conv(y) } }\n"
     "instance Conv[u32 -> u8] { fn conv(x: u32) -> u8 { 8u8 } }\nfn f() -> u8 { Conv[(u32,) -> _]::conv((1u32,)) }\n",
@@ -309,6 +310,11 @@ INFER_ERRORS = (
     ('exposed struct P { x: u32, y: u32 }\nexposed struct Q { x: u32, z: u32 }\nfn f(p: P) -> Q { var { x, ..rest } = p; Q.{ x, ..rest } }\n', 'has no field z'),
     ('use std::iter::range;\nfn f() -> u32 { for i in range(0u32, 3u32) { } 0u32 }\n', 'a for loop lends its iterator'),
     ('fn f(b: bool) -> u32 { match b { 1 => 0u32, _ => 1u32 } }\n', 'value patterns need an integer'),
+    # A suffix types a pattern's literal as an expression's: it is of the scrutinee's type, and fits it.
+    ('fn f(x: i32) -> u32 { match x { 9u8 => 0u32, _ => 1u32 } }\n', 'type mismatch: u8 and i32'),
+    ('fn f(x: i32) -> u32 { match x { 999u8 => 0u32, _ => 1u32 } }\n', 'literal 999 does not fit u8'),
+    ('fn f(x: u8) -> u32 { match x { 1u8..=999u8 => 0u32, _ => 1u32 } }\n', 'literal 999 does not fit u8'),
+    ('fn f(x: u8) -> u32 { match x { -1u8 => 0u32, _ => 1u32 } }\n', 'literal -1 does not fit u8'),
     ('exposed enum E { A(u32), B(u32) }\nfn f(e: E) -> u32 { match e { E::A(x) | E::B(x) => x } }\n', 'a grouped arm binds no payload'),
     ('exposed enum E { A(u32), B }\nfn f(e: E) -> u32 { match e { E::A(x, y) => x, _ => 0u32 } }\n', 'does not carry 2 values'),
     ("fn f() -> u32 { var x: u32 = pack 'static. 1u32; x }\n", 'pack does not match'),
