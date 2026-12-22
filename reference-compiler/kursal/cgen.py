@@ -33,7 +33,7 @@ from .core import (ATOMIC_OPS, BIT_COUNTS, FLOAT_OPS, FLOATS, INTEGERS, POINTER_
                    Tuple, Unreachable, Type, Program, Fun, Const, Data, Instr, Edge, ModuleId, Terminator, overlap, root_of)
 from .check import Checker
 from .copies import propagate_copies
-from .inline import inline_calls
+from .inline import bound_names, inline_calls
 from .sexpr import Form, KursError, List, Position, Str, located
 from .types import ForeachRow, Surface, Types, equal, map_children, mapped_component, mapped_operand, show, subst, walk
 from .termination import check_mono_termination, source_node
@@ -653,6 +653,11 @@ class Backend:
             found = self.known_code(arg)
             if found is not None:
                 code, wrapped = found
+                # A closure is taken apart by its members, read from the parameter's type as this call
+                # instantiates it (a generic `T` is the closure's type here); one whose members are not
+                # known is passed as it is.
+                if wrapped and closure_members(subst(entry.params[i][1], sub)) is None:
+                    continue
                 identity.append((i, wrapped, self.function_address(code)))
                 known.append((i, code, wrapped))
         if not known:
@@ -664,19 +669,25 @@ class Backend:
         typed = self.fun_types[id(fun)]
         params = list(entry.params)
         made: list[Instr] = []
+        # The names the copy makes are none the function binds: `NAME#in`, `#fn`, `#env` and `#old`, with a
+        # count after them when one of those is taken.
+        taken = set(bound_names(fun))
         for at, code, wrapped in known:
             name, ty = entry.params[at]
-            incoming, function = f"{name}#in", f"{name}#fn"
+            count = 0
+            while any(f"{name}#{part}{count or ''}" in taken for part in ("in", "fn", "env", "old")):
+                count += 1
+            incoming, function, env, old = (f"{name}#{part}{count or ''}" for part in ("in", "fn", "env", "old"))
+            taken.update((incoming, function, env, old))
             params[at] = (incoming, ty)
             typed[entry.label, incoming] = ty
-            members = closure_members(ty)
+            members = closure_members(ty) or closure_members(subst(ty, sub))
             code_ty = members[1] if members is not None else ty
             typed[entry.label, function] = code_ty
             made.append(replace(code, lhs=(function,), binders=()))
             if wrapped:
-                env, old = f"{name}#env", f"{name}#old"
-                if members is not None:
-                    typed[entry.label, env] = members[0]
+                assert members is not None
+                typed[entry.label, env] = members[0]
                 typed[entry.label, old] = code_ty
                 made.append(Instr((env, old), "destruct", (incoming,), ty, pos=code.pos))
                 made.append(Instr((name,), "construct", (env, function), ty, pos=code.pos))

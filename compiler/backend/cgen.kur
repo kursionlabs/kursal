@@ -24,7 +24,7 @@ use package::check::checker::{FunKey, matching_instance};
 use package::kurs::core::{Arm, Binding, Block, Data, Edge, Fun, ForeachType, Instr, Kind, Member, ModuleId, Param, Program, Terminator, Type, overlap, prefix, root_of, same};
 use package::kurs::core as C;
 use package::kurs::copies::propagate_copies;
-use package::kurs::inline::inline_calls;
+use package::kurs::inline::{bound_names, inline_calls};
 use package::backend::plan::{Adapter, Plan, is_member, is_place, is_pure, term_edges, term_reads, value_read};
 use package::backend::mangle::{Keys, decode_segment, encode, mangle, path_segments, signature_key, type_key, unbranded};
 use package::kurs::sexpr::Form;
@@ -676,26 +676,16 @@ fn is_closure_type(&cx: Domain!['k], ty: Option[Type['k]]) -> bool {
     }
 }
 
+// `NAME#PART`, then `count` when it is not 0: a name a specialization's copy makes (`Backend::specialize`).
 forall 'k.
-fn closure_code_type(&cx: Domain!['k], ty: Type['k]) -> Option[Type['k]] {
-    match closure_members(&cx, ty) {
-        Some(found) => {
-            let (env, code) = found;
-            Option::Some.(code)
-        },
-        None => Option::None,
-    }
+fn made_name(@cx: Domain!['k], name: Str['k], part: Str['static], count: usize) -> Str['k] {
+    let text = Buffer!::new().write(&cx, name).put("#").put(part);
+    if count == 0usize { text.save(@cx) } else { text.put(count).save(@cx) }
 }
 
 forall 'k.
-fn closure_env_type(&cx: Domain!['k], ty: Type['k]) -> Option[Type['k]] {
-    match closure_members(&cx, ty) {
-        Some(found) => {
-            let (env, code) = found;
-            Option::Some.(env)
-        },
-        None => Option::None,
-    }
+fn made_name_taken(@cx: Domain!['k], taken: ArenaSet[Str['k], Seed, 'k], name: Str['k], part: Str['static], count: usize) -> bool {
+    taken.contains(&cx, made_name(@cx, name, part, count))
 }
 
 forall 'k.
@@ -1828,6 +1818,13 @@ impl Backend['k] {
             match self.known_code(@cx, args.at(&cx, i)) {
                 Some(found) => {
                     let (code, wrapped) = found;
+                    // A closure is taken apart by its members, read from the parameter's type as this
+                    // call instantiates it (a generic `T` is the closure's type here); one whose members
+                    // are not known is passed as it is.
+                    if wrapped && closure_members(&cx, subst(@cx, entry.params.at(&cx, i).ty, sub, self.counter)).is_none() {
+                        i = i + 1usize;
+                        continue;
+                    }
                     let address = self.function_address(@cx, code);
                     identity = identity.put(i).put(if wrapped { "c" } else { "f" }).write(&cx, address).put(";");
                     known.push(@cx, (i, code, wrapped));
@@ -1855,28 +1852,54 @@ impl Backend['k] {
             params.push(@cx, entry.params.at(&cx, p));
             p = p + 1usize;
         }
+        // The names the copy makes are none the function binds: `NAME#in`, `#fn`, `#env` and `#old`, with
+        // a count after them when one of those is taken.
+        let taken: ArenaSet[Str['k], Seed, 'k] = ArenaSet::new(@cx);
+        let bound = bound_names(@cx, fun);
+        var t = 0usize;
+        while t < bound.len(&cx) {
+            let unit = taken.insert(@cx, bound.at(&cx, t));
+            t = t + 1usize;
+        }
         var k = 0usize;
         while k < known.len(&cx) {
             let (at, code, wrapped) = known.at(&cx, k);
             let param = entry.params.at(&cx, at);
             let name = param.name;
-            let incoming = Buffer!::new().write(&cx, name).put("#in").save(@cx);
-            let function = Buffer!::new().write(&cx, name).put("#fn").save(@cx);
+            var count = 0usize;
+            while made_name_taken(@cx, taken, name, "in", count) || made_name_taken(@cx, taken, name, "fn", count)
+                || made_name_taken(@cx, taken, name, "env", count) || made_name_taken(@cx, taken, name, "old", count) {
+                count = count + 1usize;
+            }
+            let incoming = made_name(@cx, name, "in", count);
+            let function = made_name(@cx, name, "fn", count);
+            let unit = taken.insert(@cx, incoming);
+            let unit = taken.insert(@cx, function);
+            let unit = taken.insert(@cx, made_name(@cx, name, "env", count));
+            let unit = taken.insert(@cx, made_name(@cx, name, "old", count));
             params.set(@cx, at, Binding.{ name: incoming, ty: param.ty });
             let added = typed.insert(@cx, (entry.label, incoming), param.ty);
-            let code_ty = match closure_code_type(&cx, param.ty) {
-                Some(ty) => ty,
+            let members = match closure_members(&cx, param.ty) {
+                Some(found) => Option::Some.(found),
+                None => closure_members(&cx, subst(@cx, param.ty, sub, self.counter)),
+            };
+            let code_ty = match members {
+                Some(found) => {
+                    let (_env, code_ty) = found;
+                    code_ty
+                },
                 None => param.ty,
             };
             let added = typed.insert(@cx, (entry.label, function), code_ty);
             made.push(@cx, Instr.{ lhs: ArenaVec::one(@cx, function), op: code.op, args: code.args, ty: code.ty, tys: code.tys, lit: code.lit,
                 is_unsafe: code.is_unsafe, binders: ArenaVec::new(@cx), pos: code.pos });
             if wrapped {
-                let env = Buffer!::new().write(&cx, name).put("#env").save(@cx);
-                let old = Buffer!::new().write(&cx, name).put("#old").save(@cx);
-                match closure_env_type(&cx, param.ty) {
-                    Some(ty) => {
-                        let added = typed.insert(@cx, (entry.label, env), ty);
+                let env = made_name(@cx, name, "env", count);
+                let old = made_name(@cx, name, "old", count);
+                match members {
+                    Some(found) => {
+                        let (env_ty, _code) = found;
+                        let added = typed.insert(@cx, (entry.label, env), env_ty);
                     },
                     None => (),
                 };

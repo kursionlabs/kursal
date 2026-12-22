@@ -782,6 +782,20 @@ class QualifierTests(unittest.TestCase):
     (= %s (add %m %b)) (= %i (int_cast %s i32)) (ret %i)))""")
         self.assertEqual(run(c), 12)
 
+    def test_a_copy_that_knows_a_code_takes_no_name_its_function_binds(self):
+        # `callit` is handed `two`'s code as `%f`, and binds `%f#fn` itself, the name its copy that knows
+        # `%f`'s code would give that code: the copy names it apart, and `%f#fn` stays `thirty`: 2 + 30.
+        c = c_of("""
+(fun two u32 () (entry () (= %r (const u32 2)) (ret %r)))
+(fun thirty u32 () (entry () (= %r (const u32 30)) (ret %r)))
+(fun (inline never) callit u32 ((fn () u32) (fn () u32)) (entry ((%f (fn () u32)) (%f#fn (fn () u32))) (= %r (call %f)) (= %t (call %f#fn)) (= %s (add %r %t)) (ret %s)))
+(fun (inline never) opaque (fn () u32) () (entry () (= %g (fn thirty)) (ret %g)))
+(fun main i32 ()
+  (entry () (= %f (fn two)) (= %g (call opaque)) (= %a (call callit %f %g))
+    (= %i (int_cast %a i32)) (ret %i)))""")
+        self.assertIn("_known", c)
+        self.assertEqual(run(c), 32)
+
     def test_a_call_passing_known_code_calls_a_copy_that_knows_it(self):
         # `twice` is handed a closure whose code is `add`, and `many` hands it on around a loop: each
         # gets a copy (`_known`) whose entry makes the closure again from `add`, so the C compiler
