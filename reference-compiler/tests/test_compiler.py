@@ -2283,6 +2283,32 @@ class CompilerTests(unittest.TestCase):
                     self.assertEqual((package / source).read_text(), "int helper(void) { return 1; }\n", command)
                     self.assertFalse((package / "app").exists(), command)
 
+    def test_a_split_build_names_no_file_past_a_file_systems_limit(self):
+        """Each module of a split build has a C file named for it, and one whose name runs past what a file
+        system takes (255 bytes) is cut and named apart by a hash: two modules alike past the cut each
+        have a file of their own, at most 255 bytes, and the program runs."""
+        a, b = "a" * 127, "b" * 120
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory) / "demo"
+            files = {
+                "kur.toml": '[package]\nname="demo"\nkind="executable"\nentry="main"\nsource_root="."\n',
+                "lib.kur": f"use package::{a}::{b}x::first;\nuse package::{a}::{b}y::second;\n"
+                           "fn main() -> i32 { first() + second() }\n",
+                f"{a}/lib.kur": f"export package::{a}::{b}x;\nexport package::{a}::{b}y;\n",
+                f"{a}/{b}x.kur": "#[inline(never)]\nfn first() -> i32 { 3i32 }\n",
+                f"{a}/{b}y.kur": "#[inline(never)]\nfn second() -> i32 { 4i32 }\n",
+            }
+            write_files(root, files)
+            result = subprocess.run([str(self.binary), "build", str(root), "-o", "app"], cwd=directory, capture_output=True,
+                                    text=True, timeout=TIME_LIMIT, preexec_fn=limit_memory, env=dict(os.environ, KURSAL_LIB=str(LIB)))
+            self.assertEqual(result.returncode, 0, result.stderr)
+            names = [p.name for p in (Path(directory) / "app.build").iterdir()]
+            self.assertLessEqual(max(len(name.encode()) for name in names), 255)
+            cut = sorted(name for name in names if name.startswith("demo." + a) and name.endswith(".c"))
+            self.assertEqual(len(cut), 2, names)
+            self.assertTrue(all(re.fullmatch(r"demo\.a+\.b+-[0-9a-f]{16}\.c", name) for name in cut), cut)
+            self.assertEqual(subprocess.run([str(Path(directory) / "app")], timeout=60).returncode, 7)
+
     def test_a_named_package_has_the_layout_of_one_written_in_place(self):
         """An enum whose payload names a package with a niche (`Packed`, an `exists` of a tuple holding a
         `NonNull`) is in the niche layout as with the package written in place: each compiler makes C of
