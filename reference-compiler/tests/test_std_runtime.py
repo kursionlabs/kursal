@@ -2949,6 +2949,22 @@ use std::fmt::Write;
                 b.dispose();
                 0
             }''', "the shape of core::dtoa::Decimal is not exposed here", deps=("std", "core"))
+        # `dtoa`'s own functions take any numbers, so `write_decimal` checks the `Decimal` it is given:
+        # 4000 digits, or digits that are not `count` of them, stop the program before any is written.
+        for digits, count in (("7u64", "4000u32"), ("123456789u64", "1u32")):
+            with self.subTest(digits=digits, count=count):
+                result = self.run_program(f'''
+                    use std::buffer::Buffer!;
+                    use std::dtoa::round_weed;
+                    use core::fmt::write_decimal;
+                    fn main() -> i32 {{
+                        let d = round_weed({digits}, {count}, 1u64, 100u64, 2u64, 1u64, 1u64, 0i32).unwrap();
+                        let b = write_decimal(Buffer!::new(), d, false);
+                        b.dispose();
+                        0
+                    }}''', deps=("std", "core"))
+                self.assertLess(result.returncode, 0)
+                self.assertEqual(result.stderr, "trap in core::fmt::write_decimal\n")
         self.expect('''
             use std::dtoa::shortest_f64;
             fn main() -> i32 {

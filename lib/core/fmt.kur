@@ -276,13 +276,24 @@ unsafe fn fill_bytes(dst: *u8, at: usize, byte: u8, n: usize) -> usize {
 /// when `negative`: an integer of at most 21 digits in full, a number from
 /// 10^-6 on positionally, anything else as `d.ddde±x`. It is spelled into
 /// scratch in this frame, at most 26 bytes (a sign, then `0.`, five zeros
-/// and 17 digits), and written at once.
+/// and 17 digits), and written at once. A `decimal` whose `digits` do not
+/// have exactly `count` digits, 1 to 17, or whose `point` is outside -323
+/// to 309, stops the program.
 forall W where Write[W].
 fn write_decimal(out: W, decimal: Decimal, negative: bool) -> W {
-    // Only `core::dtoa` makes a `Decimal` (`exposed(package)`): `digits`
-    // has `count` digits, 1 to 17, and `point` is from -323 to 309, which
-    // the scratch below is sized for.
     let { digits, count, point } = decimal;
+    // Only `core::dtoa` makes a `Decimal` (`exposed(package)`), but its
+    // functions take any numbers: the ranges the scratch below is sized for
+    // are checked here, where it is written.
+    var spelled = 0u32;
+    var rest = digits;
+    while rest != 0u64 {
+        rest = rest / 10u64;
+        spelled = spelled + 1u32;
+    }
+    if count == 0u32 || spelled != count || count > 17u32 || point < -323i32 || point > 309i32 {
+        trap();
+    }
     let n = count as i32;
     let c = count as usize;
     let d = unsafe (unsafe alloca[[u8; 20]]() as *u8);

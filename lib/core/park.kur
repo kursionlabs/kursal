@@ -156,12 +156,13 @@ impl RawCond {
     forall P where Park[P].
     unsafe fn notify(self, all: bool) {
         let { counts: counts_at, epoch: epoch_at } = self;
-        // Acquire: after whatever a waiter did under the lock before it
-        // counted itself, which the notifier saw by taking the lock.
+        // The lock orders this, not these orderings: a notifier that took
+        // the lock after a waiter freed it reads that waiter's count, or a
+        // later one, and advances the epoch past the one the waiter read;
+        // a woken waiter sees the notifier's change by taking the lock again.
         if unsafe counts_at.atomic_load(Ordering::Acquire) == 0u64 {
             return;
         }
-        // Release: the epoch advances after what the notifier changed.
         let old = unsafe epoch_at.fetch_add(1u32, Ordering::Release);
         let woken = if all { 4294967295u32 } else { 1u32 };
         unsafe Park[P]::wake(epoch_at, woken);
