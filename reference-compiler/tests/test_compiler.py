@@ -2442,7 +2442,9 @@ fn main() -> i32 {
         it reads it again as its other argument, a copy of the one lent, so the write through the lend is
         not that copy's. Each compiler builds each, the reference at -O0, where its C did as it says; the
         first four lend a copy of `p`, or a value rebuilt from its fields, through an adapter of the program's
-        own shape, the last through one lowering makes for a copy holding a brand."""
+        own shape, the next through one lowering makes for a copy holding a brand. In the rest, the call
+        the adapter makes in place of its own reads a field of its parameter as the caller passes it (not
+        a place of the caller's of the parameter's name), or never returns."""
         programs = (
             "fn go(x: P, y: P) -> (P, i32) { adapt(x, y) }\nfn main() -> i32 { let (_s, r) = go(mk(), mk()); "
             "let p = mk(); let (_t, q) = go(p, p); r * 0i32 + q }",
@@ -2483,7 +2485,41 @@ fn main() -> i32 {
     touch(@x, p)
 }
 """
-        for source in (*(shared + program for program in programs), branded):
+        through = """
+struct Wrap { part: i32, end: i32 }
+#[inline(never)]
+fn read(@dst: i32, &old: i32) -> i32 {
+    dst = 99i32;
+    old
+}
+fn adapt(w: i32, &src: Wrap) -> (i32, i32) {
+    var slot = w;
+    let r = read(@slot, &src.part);
+    (slot, r)
+}
+#[inline(never)]
+fn caller(&src: Wrap, &real: Wrap) -> i32 {
+    let (_u, r) = adapt(3i32, &real);
+    r
+}
+fn main() -> i32 {
+    let a = Wrap.{ part: 42i32, end: 3i32 };
+    let b = Wrap.{ part: 7i32, end: 6i32 };
+    let (_v, q) = adapt(3i32, &b);
+    caller(&a, &b) * q / 7i32
+}
+"""
+        stops = """
+use std::process::exit;
+#[inline(never)]
+fn finish(@code: i32) -> ! { exit(code) }
+fn adapt(n: i32) -> ! {
+    var slot = n;
+    finish(@slot)
+}
+fn main() -> i32 { adapt(7i32) }
+"""
+        for source in (*(shared + program for program in programs), branded, through, stops):
             with self.subTest(source=source[-60:]), tempfile.TemporaryDirectory() as directory:
                 root = Path(directory)
                 (root / "kur.toml").write_text(manifest("app", entry="main") + f'[dependencies.std]\npath="{LIB / "std"}"\n')

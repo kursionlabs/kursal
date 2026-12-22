@@ -4385,7 +4385,7 @@ impl Backend['k] {
         let args: ArenaVec[Str['k], 'k] = ArenaVec::new(@cx);
         var g = 0usize;
         while g < inner.args.len(&cx) {
-            args.push(@cx, actual.get_or(&cx, inner.args.at(&cx, g), inner.args.at(&cx, g)));
+            args.push(@cx, in_caller(@cx, inner.args.at(&cx, g), actual));
             g = g + 1usize;
         }
         let tys: ArenaVec[Type['k], 'k] = ArenaVec::new(@cx);
@@ -5643,4 +5643,29 @@ fn homed(@cx: Domain!['k], fun: Fun['k], homes: ArenaMap[Str['k], Str['k], Seed,
     }
     let { blocks: _blocks, locals: _locals, ..rest } = fun;
     Fun.{ blocks, locals, ..rest }
+}
+
+// An argument of an adapter's inner call as its caller spells it: a parameter or local place the adapter
+// names (`actual`) replaced, at the root of a path into it (`&src.part`) or under a raw target (`&*%p`)
+// too, so that no name of the caller's own is read in its place.
+forall 'k.
+fn in_caller(@cx: Domain!['k], arg: Str['k], actual: ArenaMap[Str['k], Str['k], Seed, 'k]) -> Str['k] {
+    match actual.get(&cx, arg) {
+        Some(found) => { return found; },
+        None => {},
+    }
+    if arg.starts_with(&cx, Str::from_static(&cx, "&*")) {
+        return match actual.get(&cx, arg.slice(2usize, arg.len())) {
+            Some(found) => Buffer!::new().put("&*").write(&cx, found).save(@cx),
+            None => arg,
+        };
+    }
+    if !arg.starts_with(&cx, Str::from_static(&cx, "&")) {
+        return arg;
+    }
+    let root = root_of(&cx, arg);
+    match actual.get(&cx, root) {
+        Some(found) => Buffer!::new().write(&cx, found).write(&cx, arg.slice(root.len(), arg.len())).save(@cx),
+        None => arg,
+    }
 }
