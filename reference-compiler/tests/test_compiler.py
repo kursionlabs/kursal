@@ -53,7 +53,7 @@ from kursal.unify import Meta, match_head, prune, unify, zonk
 from kursal import infer as I
 from kursal import syntax as S
 from kursal.core import ModuleId
-from kursal.resolve import LIB, Decl, Resolver, resolve, runtime_of
+from kursal.resolve import LIB, Decl, Resolver, discover, resolve, runtime_of
 from kursal.kurs import (_form, _write_ptypes, parse_program, write_atom, write_forall, write_program, write_type,
                          write_type_decl)
 from kursal.cgen import emit_c, type_header
@@ -2179,6 +2179,65 @@ class CompilerTests(unittest.TestCase):
     def run_compiler(self, *args: str) -> subprocess.CompletedProcess[str]:
         return run_kursal(self.binary, *args)
 
+    def test_a_build_writes_over_none_of_its_inputs(self):
+        # A package's C source where the build would write its C (`app.c`, for `-o app`) or under its
+        # build directory (`app.build/`): both compilers stop before writing anything, and the source stays.
+        env = dict(os.environ, KURSAL_LIB=str(LIB))
+        for source in ("app.c", "app.build/helper.c"):
+            with self.subTest(source=source), tempfile.TemporaryDirectory() as directory:
+                package = Path(directory)
+                (package / "lib.kur").write_text("fn main() -> i32 { 0 }\n")
+                (package / "kur.toml").write_text('[package]\nname = "app"\nsource_root = "."\nkind = "executable"\nentry = "main"\n'
+                                                  f'c_sources = ["{source}"]\n[dependencies.std]\n')
+                (package / source).parent.mkdir(exist_ok=True)
+                (package / source).write_text("int helper(void) { return 1; }\n")
+                message = f"building app would write over {package.resolve() / source}, an input of package app"
+                for command in ([str(self.binary), "build", ".", "-o", "app"],
+                                [str(self.binary), "build", ".", "-o", "app", "--single-c"],
+                                [sys.executable, str(ROOT / "reference-compiler/tools/build.py"), ".", "app"]):
+                    result = subprocess.run(command, cwd=directory, capture_output=True, text=True, timeout=TIME_LIMIT,
+                                            preexec_fn=limit_memory, env=env)
+                    self.assertNotEqual(result.returncode, 0, command)
+                    self.assertIn(message, result.stderr, command)
+                    self.assertEqual((package / source).read_text(), "int helper(void) { return 1; }\n", command)
+                    self.assertFalse((package / "app").exists(), command)
+
+    def test_a_directory_reached_through_a_link_holds_no_modules(self):
+        # `extra/loop` links to `extra`: both compilers find `extra::x` once, as `os.walk` does, and do not
+        # follow the link round to `extra::loop::x`, `extra::loop::loop::x`, ...
+        with tempfile.TemporaryDirectory() as directory:
+            package = Path(directory)
+            (package / "kur.toml").write_text('[package]\nname = "app"\nsource_root = "."\nkind = "executable"\nentry = "main"\n[dependencies.std]\n')
+            (package / "lib.kur").write_text("fn main() -> i32 { 0 }\n")
+            (package / "extra").mkdir()
+            (package / "extra/x.kur").write_text("fn x() -> i32 { 1 }\n")
+            (package / "extra/loop").symlink_to(".")
+            result = subprocess.run([str(self.binary), "resolve", "."], cwd=directory, capture_output=True, text=True,
+                                    timeout=TIME_LIMIT, preexec_fn=limit_memory, env=dict(os.environ, KURSAL_LIB=str(LIB)))
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn("extra::x", result.stdout)
+            self.assertNotIn("extra::loop", result.stdout)
+            self.assertEqual(sorted("::".join(m.path) for m in discover(resolve(package).packages[0])), ["", "extra::x"])
+
+    def test_a_heap_function_is_no_c_keyword(self):
+        # `free = "sizeof"` is a C identifier, but `kur_heap_free(p)` would become `sizeof(p)`: both
+        # compilers stop at it.
+        with tempfile.TemporaryDirectory() as directory:
+            package = Path(directory)
+            (package / "kur.toml").write_text('[package]\nname = "app"\nsource_root = "."\nkind = "executable"\nentry = "main"\n'
+                                              '[package.heap]\nallocate = "malloc"\nreallocate = "realloc"\nfree = "sizeof"\n'
+                                              '[dependencies.core]\n[dependencies.alloc]\n')
+            (package / "lib.kur").write_text("use alloc::buffer::Buffer!;\nfn main() -> i32 { Buffer!::new().dispose(); 0 }\n")
+            message = "backend: the runtime's free is sizeof, a C keyword"
+            result = subprocess.run([str(self.binary), "build", ".", "--emit-c"], cwd=directory, capture_output=True, text=True,
+                                    timeout=TIME_LIMIT, preexec_fn=limit_memory, env=dict(os.environ, KURSAL_LIB=str(LIB)))
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn(message, result.stderr)
+            resolver = resolve(package)
+            program = lower(resolver, signatures(resolver))
+            with self.assertRaisesRegex(KursError, message):
+                emit_c(program, check_program(program), program.entry, runtime_of(resolver.packages))
+
     def test_public_cli(self):
         for args, text in [(("--help",), "Commands:"), (("build", "--help"), "--emit-c"),
                            (("--version",), "kursal 0.1.0")]:
@@ -2189,9 +2248,11 @@ class CompilerTests(unittest.TestCase):
                 self.assertEqual(result.stderr, "")
 
         with tempfile.TemporaryDirectory() as directory:
-            # a file an earlier build left, which this one does not write
+            # a file an earlier build wrote and listed, which this one does not write, and one no build wrote
             (Path(directory) / "a.out.build").mkdir()
             (Path(directory) / "a.out.build/stale.c").write_text("")
+            (Path(directory) / "a.out.build/kursal-files").write_text("stale.c\n")
+            (Path(directory) / "a.out.build/mine.c").write_text("")
             result = subprocess.run([str(self.binary), "build", str(ROOT / "examples/hello")], cwd=directory,
                                     capture_output=True, text=True, timeout=TIME_LIMIT,
                                     preexec_fn=limit_memory, env=dict(os.environ, KURSAL_LIB=str(LIB)))
@@ -2201,6 +2262,8 @@ class CompilerTests(unittest.TestCase):
             self.assertTrue((Path(directory) / "a.out.build/kursal-decls.h").is_file())
             self.assertFalse((Path(directory) / "a.out.c").exists())
             self.assertFalse((Path(directory) / "a.out.build/stale.c").exists())
+            self.assertTrue((Path(directory) / "a.out.build/mine.c").exists())
+            self.assertIn("kursal-decls.h\n", (Path(directory) / "a.out.build/kursal-files").read_text())
             running = subprocess.run([str(Path(directory) / "a.out")], capture_output=True, text=True)
             self.assertEqual((running.returncode, running.stdout), (0, "Hello, world!\n"))
 

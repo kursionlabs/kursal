@@ -51,14 +51,14 @@ use package::lower::lowering::{lower, lower_inferred};
 use package::syntax::parser::parse;
 use package::kurs::readable::emit_kurs;
 use package::kurs::transfer::{copy_option_text, copy_program, copy_texts};
-use package::resolve::resolver::{resolve, runtime_of};
+use package::resolve::resolver::{Package, base_name, join, parent, resolve, runtime_of};
 use package::doc::generator::generate;
 use package::resolve::dump as resolve_dump;
 use package::types::selftest::selftest_types;
 use package::sigs::dump as sigs_dump;
 use package::sigs::signatures::signatures;
 use std::env::variable;
-use std::fs::{mkdir, read_dir, read_to_arena, remove, write};
+use std::fs::{canonicalize, mkdir, read_to_arena, remove, write};
 use package::types::ops::{Fresh, carry_fresh};
 use std::buffer::Buffer!;
 use std::fmt::Write;
@@ -537,6 +537,10 @@ fn build(@cx: Domain!['k], args: ArenaVec[Str['k], 'k]) -> Handoff['k] {
         }
         p = p + 1usize;
     }
+    match destination {
+        Some(out) => guard_outputs(@cx, out, r.packages),
+        None => (),
+    };
     Handoff.{ goal: Goal::Build, program, counter, entry, output: destination, type_header: Option::None, header_types: ArenaVec::new(@cx), header_consts: ArenaVec::new(@cx), link_flags, c_sources, runtime: runtime_of(@cx, r.packages), files, single_c: single_c || emit_c_only, full_lto, times, started }
 }
 
@@ -687,52 +691,92 @@ fn back_end(cx: Domain!['k], handoff: Handoff['k], typed: ArenaMap[FunKey['k], A
     }
 }
 
-// Removes from `dir` the C, header and object files of an earlier build that `files` does not
-// write again, so the directory holds this build's files only.
+// Stops a build of `out` that would write over one of its inputs (a module's file, a manifest or a C
+// source), as `guard_outputs` in the reference's `tools/build.py`: what a build of `out` writes is `out`,
+// `out.c` and what is under `out.build`, each compared as the system resolves it, through symbolic links.
+forall 'k.
+fn guard_outputs(@cx: Domain!['k], out: Str['k], packages: ArenaVec[Package['k], 'k]) {
+    let program = resolved(@cx, out);
+    let c_file = resolved(@cx, Buffer!::new().write(&cx, out).put(".c").save(@cx));
+    let build_dir = Buffer!::new().write(&cx, resolved(@cx, Buffer!::new().write(&cx, out).put(".build").save(@cx))).put("/").save(@cx);
+    var p = 0usize;
+    while p < packages.len(&cx) {
+        let package = packages.at(&cx, p);
+        let inputs: ArenaVec[Str['k], 'k] = package.files.values(@cx);
+        inputs.push(@cx, package.manifest);
+        inputs.append(@cx, package.c_sources);
+        var i = 0usize;
+        while i < inputs.len(&cx) {
+            let path = inputs.at(&cx, i);
+            let real = resolved(@cx, path);
+            if real.eq(&cx, program) || real.eq(&cx, c_file) || real.starts_with(&cx, build_dir) {
+                let name = package.name.copy(&cx);
+                fail(Buffer!::new().writef_with(&cx, f"building {out} would write over {path}, an input of package {name}"));
+            }
+            i = i + 1usize;
+        }
+        p = p + 1usize;
+    }
+}
+
+// `path` as the system resolves it (`Path.resolve`): absolute and through symbolic links when it
+// exists, else its parent's so, joined to its last component.
+forall 'k.
+fn resolved(@cx: Domain!['k], path: Str['k]) -> Str['k] {
+    match canonicalize(&cx, path) {
+        Ok(real) => return real.save(@cx),
+        Err(e) => e.dispose(),
+    };
+    match canonicalize(&cx, parent(&cx, path)) {
+        Ok(real) => join(@cx, real.save(@cx), base_name(&cx, path)),
+        Err(e) => {
+            e.dispose();
+            path
+        },
+    }
+}
+
+// Removes from `dir` the files an earlier build wrote there, as its list `kursal-files` names them, that
+// `files` does not write again, and lists this build's: the C and header files of `files` and the
+// object files compiled from its C files. Nothing else in `dir` is touched, so a file the build did
+// not write stays, whatever its name.
 forall 'k.
 fn forget_stale(@cx: Domain!['k], dir: Str['k], files: ArenaVec[(Str['k], Str['k]), 'k]) {
     let kept: ArenaSet[Str['k], Seed, 'k] = ArenaSet::new(@cx);
+    var listing = Buffer!::new();
     var f = 0usize;
     while f < files.len(&cx) {
         let (name, _text) = files.at(&cx, f);
         kept.insert(@cx, name);
+        listing = listing.write(&cx, name).put("\n");
         if name.ends_with(&cx, Str::from_static(&cx, ".c")) {
-            kept.insert(@cx, Buffer!::new().write(&cx, name.take(name.len() - 2usize)).put(".o").save(@cx));
+            let object = Buffer!::new().write(&cx, name.take(name.len() - 2usize)).put(".o").save(@cx);
+            kept.insert(@cx, object);
+            listing = listing.write(&cx, object).put("\n");
         }
         f = f + 1usize;
     }
-    let stale: ArenaVec[Str['k], 'k] = ArenaVec::new(@cx);
-    match read_dir(&cx, dir) {
-        Ok(directory) => {
-            var directory = directory;
-            while true {
-                let entry = match directory.@next() {
-                    Ok(next) => match next {
-                        Some(entry) => entry,
-                        None => break,
-                    },
-                    Err(e) => {
-                        e.dispose();
-                        break;
-                    },
+    let list = Buffer!::new().write(&cx, dir).put("/kursal-files").save(@cx);
+    match read_to_arena(@cx, list) {
+        Ok(earlier) => {
+            var rest = earlier;
+            while !rest.is_empty() {
+                let (name, after) = match rest.find_byte(&cx, b'\n', 0usize) {
+                    Some(at) => (rest.take(at), rest.skip(at + 1usize)),
+                    None => (rest, rest.skip(rest.len())),
                 };
-                let { name, is_directory } = entry;
-                let name = name.save(@cx);
-                let generated = name.ends_with(&cx, Str::from_static(&cx, ".c")) || name.ends_with(&cx, Str::from_static(&cx, ".h"))
-                    || name.ends_with(&cx, Str::from_static(&cx, ".o"));
-                if !is_directory && generated && !kept.contains(&cx, name) {
-                    stale.push(@cx, name);
+                rest = after;
+                if !name.is_empty() && !kept.contains(&cx, name) && name.find_byte(&cx, b'/', 0usize).is_none() {
+                    remove(&cx, Buffer!::new().write(&cx, dir).put("/").write(&cx, name).save(@cx)).ignore();
                 }
             }
-            directory.dispose().ignore();
         },
         Err(e) => e.dispose(),
     };
-    var s = 0usize;
-    while s < stale.len(&cx) {
-        remove(&cx, Buffer!::new().write(&cx, dir).put("/").write(&cx, stale.at(&cx, s)).save(@cx)).ignore();
-        s = s + 1usize;
-    }
+    match write(&cx, list, listing) {
+        Ok(written) => (),
+        Err(e) => fail(Buffer!::new().put("cannot write ").write(&cx, list)),
+    };
 }
 
 // The link-time optimization flag of the C compiler `compiler`, by its name: for Clang, ThinLTO, or

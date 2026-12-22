@@ -298,7 +298,11 @@ free, unlock or restore.
 **This is a stated rule, not a checked one.** Nothing in the compiler can
 detect a violation, and an `unsafe` marker at the call site discharges the
 call's pointer obligations, not this one. The obligation is on the foreign
-code and can only be met by whoever chooses what to declare `extern "C"`.
+code and can only be met by whoever chooses what to declare `extern "C"`,
+or what a manifest names: `[package.heap]` and `[package.runtime]` choose
+C functions that the generated C calls, and `link_flags` and `c_sources`
+reach the C compiler, so every manifest of a build is trusted as `unsafe`
+code is (`docs/packages.md`).
 The library's own externs satisfy it. They are declared in `alloc` (the
 allocator's) and in `libc` (the C runtime's), each once; `std` declares
 none and calls `libc`'s:
@@ -708,7 +712,9 @@ signature". It does not mean "verified correct".**
   stack's guard page. The C is compiled with `-fstack-clash-protection`
   (compiler/README.md, "The C compiler"), so a frame larger than a page
   touches each page as it is reserved and cannot step over the guard page
-  into other memory. A C compiler without it breaks this.
+  into other memory. A C compiler without it breaks this, as does a
+  package's `link_flags` that turns it off (`-fno-stack-clash-protection`):
+  those flags follow the compiler's own.
 - Growth sizing goes through `alloc::heap::checked_add`/`checked_mul`, which
   abort instead of wrapping. Both guard before computing: the addition
   checks `a > usize::MAX - b`, never a post-hoc test on a wrapped value.

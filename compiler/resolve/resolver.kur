@@ -1213,11 +1213,33 @@ fn walk(@cx: Domain!['k], package: Package['k], here: Str['k], rel: ArenaVec[Str
         }
         i = i + 1usize;
     }
+    // A symbolic link to a directory is not walked into, as `os.walk` does not: its real path is
+    // not the one `here` gives it.
+    let real_here = match canonicalize(&cx, here) {
+        Ok(real) => Option::Some.(real.save(@cx)),
+        Err(e) => {
+            e.dispose();
+            Option::None
+        },
+    };
     i = 0usize;
     while i < dirs.len(&cx) {
-        let sub = rel.clone(@cx);
-        sub.push(@cx, dirs.at(&cx, i));
-        walk(@cx, package, join(@cx, here, dirs.at(&cx, i)), sub, files);
+        let dir = join(@cx, here, dirs.at(&cx, i));
+        let linked = match real_here {
+            Some(real) => match canonicalize(&cx, dir) {
+                Ok(real_dir) => !real_dir.save(@cx).eq(&cx, join(@cx, real, dirs.at(&cx, i))),
+                Err(e) => {
+                    e.dispose();
+                    false
+                },
+            },
+            None => false,
+        };
+        if !linked {
+            let sub = rel.clone(@cx);
+            sub.push(@cx, dirs.at(&cx, i));
+            walk(@cx, package, dir, sub, files);
+        }
         i = i + 1usize;
     }
 }
