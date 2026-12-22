@@ -636,8 +636,8 @@ fn load(@cx: Domain!['k], path: Str['k], ids: Ref[u32, 'k]) -> ArenaVec[Package[
     let path = resolved(@cx, path);
     let packages: ArenaVec[Package['k], 'k] = ArenaVec::new(@cx);
     let by_dir: ArenaMap[Str['k], usize, Seed, 'k] = ArenaMap::new(@cx);
-    // a package found by name, and the name it was found by
-    let by_name: ArenaMap[usize, Str['k], Seed, 'k] = ArenaMap::new(@cx);
+    // each package found by name, with each name it was found by
+    let by_name: ArenaVec[(usize, Str['k]), 'k] = ArenaVec::new(@cx);
     let is_file = suffix(&cx, path).is(&cx, ".kur");
     let root_manifest = if is_file {
         Option::None
@@ -691,11 +691,10 @@ fn load(@cx: Domain!['k], path: Str['k], ids: Ref[u32, 'k]) -> ArenaVec[Package[
         }
         p = p + 1usize;
     }
-    let found_ids = by_name.keys(@cx);
     var f = 0usize;
-    while f < found_ids.len(&cx) {
-        let package = packages.at(&cx, found_ids.at(&cx, f));
-        let alias = by_name.at(&cx, found_ids.at(&cx, f));
+    while f < by_name.len(&cx) {
+        let (id, alias) = by_name.at(&cx, f);
+        let package = packages.at(&cx, id);
         let name = package.name.copy(&cx);
         if !name.eq(&cx, alias) {
             fail(Buffer!::new().write(&cx, package.manifest).put(": package ").write(&cx, name).put(" was found as ").write(&cx, alias)
@@ -895,7 +894,7 @@ fn read_source(@cx: Domain!['k], path: Str['k]) -> Str['k] {
 // The package of `manifest` (a kur.toml, or a single .kur file), added with its dependencies
 // unless its directory's manifest was added already.
 forall 'k.
-fn add(@cx: Domain!['k], packages: ArenaVec[Package['k], 'k], by_dir: ArenaMap[Str['k], usize, Seed, 'k], by_name: ArenaMap[usize, Str['k], Seed, 'k],
+fn add(@cx: Domain!['k], packages: ArenaVec[Package['k], 'k], by_dir: ArenaMap[Str['k], usize, Seed, 'k], by_name: ArenaVec[(usize, Str['k]), 'k],
        env: ArenaVec[Str['k], 'k], listed_roots: ArenaVec[Str['k], 'k], manifest: Str['k], name: Option[Str['k]], source_root: Option[Str['k]],
        deps: Option[ArenaMap[Str['k], Str['k], Seed, 'k]], entry: Option[ArenaVec[Str['k], 'k]]) -> usize {
     let root = parent(&cx, manifest);
@@ -1031,11 +1030,11 @@ fn add(@cx: Domain!['k], packages: ArenaVec[Package['k], 'k], by_dir: ArenaMap[S
         if kind.is(&cx, "executable") {
             let parts = ArenaVec::split(@cx, string(&cx, info, manifest, "entry", Option::None), Str::from_static(&cx, "::"));
             let path: ArenaVec[Str['k], 'k] = ArenaVec::new(@cx);
-            var k = 0usize;
+            // `package::` before the path, as code may write it, is the package itself; a module named
+            // `package` further on is a module.
+            var k = if parts.at(&cx, 0usize).is(&cx, "package") { 1usize } else { 0usize };
             while k < parts.len(&cx) {
-                if !parts.at(&cx, k).is(&cx, "package") {
-                    path.push(@cx, parts.at(&cx, k));
-                }
+                path.push(@cx, parts.at(&cx, k));
                 k = k + 1usize;
             }
             package.entry.set(@cx, Option::Some.(path));
@@ -1065,7 +1064,7 @@ fn add(@cx: Domain!['k], packages: ArenaVec[Package['k], 'k], by_dir: ArenaMap[S
         let id = add(@cx, packages, by_dir, by_name, env, listed_roots, manifest_path, Option::None, Option::None, Option::None, Option::None);
         package.deps.insert(@cx, aliases.at(&cx, k), id);
         if named_deps.contains(&cx, aliases.at(&cx, k)) {
-            by_name.insert(@cx, id, aliases.at(&cx, k));
+            by_name.push(@cx, (id, aliases.at(&cx, k)));
         }
         k = k + 1usize;
     }

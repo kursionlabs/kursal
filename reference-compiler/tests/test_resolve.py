@@ -265,6 +265,19 @@ class GraphTests(unittest.TestCase):
                 with self.assertRaisesRegex(ResolveError, "^" + re.escape(message.replace(str(root), str(case))) + "$"):
                     resolve(case / "app")
 
+    def test_each_name_a_package_is_found_by_is_its_name(self):
+        # Two names that find one directory, through a link: the wrong one is reported whichever comes first.
+        for order in (("wrong", "right"), ("right", "wrong")):
+            with self.subTest(order=order), mock.patch.dict(os.environ, {"KURSAL_PATH": ""}):
+                root = tree({"app/kur.toml": f'[package]\nname="app"\nsource_root="."\n[packages]\nroots = [".."]\n'
+                                             + "".join(f"[dependencies.{d}]\n" for d in order), "app/lib.kur": "",
+                             "right/kur.toml": '[package]\nname="right"\nsource_root="."\n', "right/lib.kur": ""})
+                (root / "wrong").symlink_to(root / "right")
+                with self.assertRaisesRegex(ResolveError, "^" + re.escape(
+                        f"{(root / 'right/kur.toml').resolve()}: package right was found as wrong; name its directory "
+                        f"right, or give its path") + "$"):
+                    resolve(root / "app")
+
     def test_a_single_file_resolves_through_any_spelling_of_the_library(self):
         # A single file's `std` is known by its resolved directory, as a manifest's dependencies are, so
         # a library path through `..` or a link is still the toolchain's.
@@ -289,6 +302,14 @@ class GraphTests(unittest.TestCase):
         root = tree({"p/kur.toml": manifest("p", entry="package::run::main"), "p/lib.kur": "",
                      "p/run.kur": "fn main() -> i32 { 0i32 }\n"})
         self.assertEqual(resolve(root / "p").packages[0].entry_decl.name, "main")
+
+    def test_an_entry_in_a_module_named_package(self):
+        # Only a leading `package::` is the package itself: `server::package::main` is in server/package.kur.
+        root = tree({"p/kur.toml": manifest("p", entry="package::server::package::main"), "p/lib.kur": "",
+                     "p/server.kur": "fn main() -> i32 { 7i32 }\n",
+                     "p/server/package.kur": "fn main() -> i32 { 19i32 }\n"})
+        entry = resolve(root / "p").packages[0].entry_decl
+        self.assertEqual((entry.module.path, entry.name), (("server", "package"), "main"))
 
 
 class NameTests(unittest.TestCase):
