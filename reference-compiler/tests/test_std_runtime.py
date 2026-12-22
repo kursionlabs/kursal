@@ -2936,6 +2936,19 @@ use std::fmt::Write;
         self.assertEqual(result.returncode, 0, result.stderr[:500])
         self.assertEqual(result.stdout.splitlines(), lines)
 
+    def test_a_closure_passed_through_a_generic_function_is_called_by_its_code(self):
+        # `keep` takes the closure as a `T`: the copy of the closure's caller that knows its code reads
+        # the closure's members from the type `T` stands for. 3 + 4.
+        self.expect('''
+            forall T.
+            fn keep(x: T) -> T { x }
+
+            fn main() -> i32 {
+                let a = 4i32;
+                let f = keep(|x: i32| x + a);
+                f(3i32)
+            }''', status=7)
+
     def test_a_decimal_is_made_only_by_dtoa(self):
         # `write_decimal` spells a `Decimal` into scratch of fixed size, sized for the digits and point
         # `dtoa` makes. Outside `core`, a `Decimal` is read through its accessors and cannot be built.
