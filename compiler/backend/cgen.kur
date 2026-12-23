@@ -3662,6 +3662,9 @@ impl Backend['k] {
             .write(&cx, name).put(" this call requests"), file, pos)
     }
 
+    // Writes the C of an instruction: nothing where the plan realizes it otherwise (a dead pure result, a
+    // lend in place, a fused or resident value, a copy, a forwarded load), else its operation's rule in
+    // `emit`.
     fn instr(self, @cx: Domain!['k], @lines: Buffer!, instr: Instr['k]) {
         let home = match self.fun.copy(&cx) {
             Some(fun) => fun.home,
@@ -3723,144 +3726,274 @@ impl Backend['k] {
             let unit = self.aliases.copy(&cx).insert(@cx, (label, instr.lhs.at(&cx, 0usize)), self.forwards.copy(&cx).at(&cx, a.at(&cx, 0usize)));
             return;
         }
-        if op.is(&cx, "call") {
-            self.call(@cx, @lines, instr);
-            return;
+        match C::op_of(&cx, op) {
+            Some(rule) => self.emit(@cx, @lines, rule, instr),
+            None => self.no_recipe(&cx, instr),
         }
-        if op.is(&cx, "trait_call") {
-            self.trait_call(@cx, @lines, instr);
-            return;
+    }
+
+    // The C of each operation, for an instruction `instr` leaves to it.
+    fn emit(self, @cx: Domain!['k], @lines: Buffer!, op: C::Op, instr: Instr['k]) {
+        match op {
+            Const => self.emit_const(@cx, @lines, instr),
+            Construct => self.emit_construct(@cx, @lines, instr),
+            ConstructVariant => self.emit_construct_variant(@cx, @lines, instr),
+            VariantTag => self.emit_variant_tag(@cx, @lines, instr),
+            ToPtr => self.emit_unchanged(@cx, @lines, instr),
+            IntCast => self.emit_int_cast(@cx, @lines, instr),
+            FloatCast => self.emit_float_cast(@cx, @lines, instr),
+            Cast => self.emit_cast(@cx, @lines, instr),
+            Call => self.call(@cx, @lines, instr),
+            TraitCall => self.trait_call(@cx, @lines, instr),
+            Fn => self.emit_fn(@cx, @lines, instr),
+            Alloca => self.emit_alloca(@cx, @lines, instr),
+            Sizeof => self.emit_sizeof(@cx, @lines, instr),
+            Data => self.emit_data_address(@cx, @lines, instr),
+            Trap => self.emit_trap(@lines),
+            Float => self.emit_sqrt(@cx, @lines, instr),
+            Pack => self.emit_unchanged(@cx, @lines, instr),
+            Open => self.emit_unchanged(@cx, @lines, instr),
+            PtrLoad => self.emit_ptr_load(@cx, @lines, instr),
+            PtrLoadVolatile => self.emit_ptr_load_volatile(@cx, @lines, instr),
+            PtrOffset => self.emit_ptr_offset(@cx, @lines, instr),
+            PtrStore => self.emit_ptr_store(@cx, @lines, instr),
+            PtrStoreVolatile => self.emit_ptr_store(@cx, @lines, instr),
+            Load => self.emit_load(@cx, @lines, instr),
+            Store => self.emit_store(@cx, @lines, instr),
+            Foreach => self.emit_foreach(@cx, @lines, instr),
+            Arith => self.emit_primitive(@cx, @lines, instr),
+            Order => self.emit_primitive(@cx, @lines, instr),
+            Equality => self.emit_primitive(@cx, @lines, instr),
+            Bits => self.emit_primitive(@cx, @lines, instr),
+            BitCount => self.emit_bit_count(@cx, @lines, instr),
+            Atomic => self.emit_atomic(@cx, @lines, instr),
+            // The plan realizes these otherwise, or their results take no bytes.
+            Copy => self.no_recipe(&cx, instr),
+            Destruct => self.no_recipe(&cx, instr),
+            StaticBrand => self.no_recipe(&cx, instr),
+            Obligation => self.no_recipe(&cx, instr),
+            Ownership => self.no_recipe(&cx, instr),
+            Fresh => self.no_recipe(&cx, instr),
         }
-        // Store emission never uses its result, so it needs no C destination lookup.
-        let dst = if !op.is(&cx, "store") && instr.lhs.len(&cx) == 1usize && !self.value_erased(@cx, instr.lhs.at(&cx, 0usize)) {
+    }
+
+    fn no_recipe(self, &cx: Domain!['k], instr: Instr['k]) -> ! {
+        fail_text(Buffer!::new().put("no C recipe for ").write(&cx, instr.op))
+    }
+
+    // The C variable the instruction's one result is assigned to; `None` where the C holds no result:
+    // for several results, or one of a zero-size type.
+    fn destination(self, @cx: Domain!['k], instr: Instr['k]) -> Option[Str['k]] {
+        if instr.lhs.len(&cx) == 1usize && !self.value_erased(@cx, instr.lhs.at(&cx, 0usize)) {
             Option::Some.(self.value_name(@cx, instr.lhs.at(&cx, 0usize)))
         } else {
             Option::None
-        };
-        // `None` where an instruction without one result would name it, as the f-strings print it.
-        let d = match dst {
+        }
+    }
+
+    // The destination as the C names it, `None` where there is none, as the f-strings print it.
+    fn destination_text(self, @cx: Domain!['k], instr: Instr['k]) -> Str['k] {
+        match self.destination(@cx, instr) {
             Some(t) => t,
             None => Str::from_static(&cx, "None"),
+        }
+    }
+
+    fn emit_const(self, @cx: Domain!['k], @lines: Buffer!, instr: Instr['k]) {
+        let d = self.destination_text(@cx, instr);
+        let lit = match instr.lit {
+            Some(l) => l,
+            None => Str::from_static(&cx, ""),
         };
-        if op.is(&cx, "const") {
-            let lit = match instr.lit {
-                Some(l) => l,
-                None => Str::from_static(&cx, ""),
-            };
-            line(@lines, Buffer!::new().write(&cx, d).put(" = ").write(&cx, self.literal(@cx, self.type_operand_raw(&cx, instr), lit)).put(";"));
-        } else if op.is(&cx, "store") && plan.forwarded.contains(&cx, a.at(&cx, 0usize)) {
+        line(@lines, Buffer!::new().write(&cx, d).put(" = ").write(&cx, self.literal(@cx, self.type_operand_raw(&cx, instr), lit)).put(";"));
+    }
+
+    fn emit_construct(self, @cx: Domain!['k], @lines: Buffer!, instr: Instr['k]) {
+        let d = self.destination_text(@cx, instr);
+        let ty = self.type_operand(@cx, instr);
+        let away = self.away(@cx, instr.lhs.at(&cx, 0usize));
+        self.construct(@cx, @lines, d, ty, instr.args, away);
+    }
+
+    fn emit_construct_variant(self, @cx: Domain!['k], @lines: Buffer!, instr: Instr['k]) {
+        let d = self.destination_text(@cx, instr);
+        let lit = match instr.lit {
+            Some(l) => l,
+            None => Str::from_static(&cx, ""),
+        };
+        let ty = self.type_operand(@cx, instr);
+        let variants = self.types.variants(@cx, erase(@cx, ty, self.types), Option::None);
+        let payload = last_member(&cx, variants, lit);
+        let value = if self.erased(@cx, payload) { Option::None } else { Option::Some.(self.value_name(@cx, instr.args.at(&cx, 0usize))) };
+        let statements = self.set_variant(@cx, d, ty, lit, value);
+        var s = 0usize;
+        while s < statements.len(&cx) {
+            line(@lines, Buffer!::new().write(&cx, statements.at(&cx, s)));
+            s = s + 1usize;
+        }
+    }
+
+    fn emit_variant_tag(self, @cx: Domain!['k], @lines: Buffer!, instr: Instr['k]) {
+        let d = self.destination_text(@cx, instr);
+        let a = instr.args;
+        let source = if a.at(&cx, 0usize).starts_with(&cx, Str::from_static(&cx, "&")) {
+            let (expr, _ty) = self.place(@cx, a.at(&cx, 0usize));
+            expr
+        } else {
+            self.value_name(@cx, a.at(&cx, 0usize))
+        };
+        line(@lines, Buffer!::new().write(&cx, d).put(" = ").write(&cx, self.tag(@cx, source, self.type_operand(@cx, instr))).put(";"));
+    }
+
+    // `to_ptr`, `pack` and `open`: the operand's C value as it is.
+    fn emit_unchanged(self, @cx: Domain!['k], @lines: Buffer!, instr: Instr['k]) {
+        let d = self.destination_text(@cx, instr);
+        line(@lines, Buffer!::new().write(&cx, d).put(" = ").write(&cx, self.value_name(@cx, instr.args.at(&cx, 0usize))).put(";"));
+    }
+
+    fn emit_int_cast(self, @cx: Domain!['k], @lines: Buffer!, instr: Instr['k]) {
+        let d = self.destination_text(@cx, instr);
+        let value = self.value_name(@cx, instr.args.at(&cx, 0usize));
+        line(@lines, Buffer!::new().write(&cx, d).put(" = ").write(&cx, self.convert(@cx, value, self.type_operand(@cx, instr))).put(";"));
+    }
+
+    fn emit_float_cast(self, @cx: Domain!['k], @lines: Buffer!, instr: Instr['k]) {
+        let d = self.destination_text(@cx, instr);
+        let a = instr.args;
+        let value = self.value_name(@cx, a.at(&cx, 0usize));
+        let converted = self.float_convert(@cx, value, self.type_of(@cx, a.at(&cx, 0usize)), self.type_operand(@cx, instr));
+        line(@lines, Buffer!::new().write(&cx, d).put(" = ").write(&cx, converted).put(";"));
+    }
+
+    fn emit_cast(self, @cx: Domain!['k], @lines: Buffer!, instr: Instr['k]) {
+        let d = self.destination_text(@cx, instr);
+        let a = instr.args;
+        let value = self.value_name(@cx, a.at(&cx, 0usize));
+        let src = self.type_of(@cx, a.at(&cx, 0usize));
+        self.cast(@cx, @lines, d, value, src, self.type_operand(@cx, instr));
+    }
+
+    fn emit_primitive(self, @cx: Domain!['k], @lines: Buffer!, instr: Instr['k]) {
+        let d = self.destination_text(@cx, instr);
+        self.primitive(@cx, @lines, d, instr.op, instr.args);
+    }
+
+    fn emit_fn(self, @cx: Domain!['k], @lines: Buffer!, instr: Instr['k]) {
+        let d = self.destination_text(@cx, instr);
+        line(@lines, Buffer!::new().write(&cx, d).put(" = ").write(&cx, self.function_address(@cx, instr)).put(";"));
+    }
+
+    fn emit_alloca(self, @cx: Domain!['k], @lines: Buffer!, instr: Instr['k]) {
+        let d = self.destination_text(@cx, instr);
+        let ct = self.c(@cx, self.type_operand(@cx, instr));
+        line(@lines, Buffer!::new().write(&cx, d).put(" = (").write(&cx, ct).put("*)__builtin_alloca(sizeof(").write(&cx, ct).put("));"));
+    }
+
+    fn emit_sizeof(self, @cx: Domain!['k], @lines: Buffer!, instr: Instr['k]) {
+        let d = self.destination_text(@cx, instr);
+        let ct = self.c(@cx, self.type_operand(@cx, instr));
+        if ct.is(&cx, "void") {
+            line(@lines, Buffer!::new().write(&cx, d).put(" = UINT64_C(0);"));
+        } else {
+            line(@lines, Buffer!::new().write(&cx, d).put(" = (uintptr_t)sizeof(").write(&cx, ct).put(");"));
+        }
+    }
+
+    fn emit_data_address(self, @cx: Domain!['k], @lines: Buffer!, instr: Instr['k]) {
+        // The program's pointer is not `const`: no write reaches the static image (CONTRACTS.md).
+        let d = self.destination_text(@cx, instr);
+        let a = instr.args;
+        let ct = self.c(@cx, self.program.datas.at(&cx, a.at(&cx, 0usize)).ty);
+        line(@lines, Buffer!::new().write(&cx, d).put(" = (").write(&cx, ct).put("*)&").write(&cx, self.data_symbol(@cx, a.at(&cx, 0usize))).put(";"));
+    }
+
+    fn emit_trap(self, @lines: Buffer!) {
+        line(@lines, Buffer!::new().put("KUR_TRAP();"));
+    }
+
+    fn emit_bit_count(self, @cx: Domain!['k], @lines: Buffer!, instr: Instr['k]) {
+        let d = self.destination_text(@cx, instr);
+        self.bit_count(@cx, @lines, d, instr.op, instr.args.at(&cx, 0usize));
+    }
+
+    fn emit_sqrt(self, @cx: Domain!['k], @lines: Buffer!, instr: Instr['k]) {
+        // The C compiler's own square root, one instruction where the target has one: the C runs with
+        // -fno-math-errno, so nothing calls libm to set errno for a negative operand.
+        let d = self.destination_text(@cx, instr);
+        let a = instr.args;
+        let x = self.value_name(@cx, a.at(&cx, 0usize));
+        let suffix = match self.shape(@cx, self.type_of(@cx, a.at(&cx, 0usize))) {
+            Prim(n) => if n.is(&cx, "f32") { "f" } else { "" },
+            _ => "",
+        };
+        line(@lines, Buffer!::new().writef_with(&cx, f"{d} = __builtin_sqrt{suffix}({x});"));
+    }
+
+    fn emit_ptr_load(self, @cx: Domain!['k], @lines: Buffer!, instr: Instr['k]) {
+        let d = self.destination_text(@cx, instr);
+        line(@lines, Buffer!::new().write(&cx, d).put(" = *").write(&cx, self.value_name(@cx, instr.args.at(&cx, 0usize))).put(";"));
+    }
+
+    fn emit_ptr_load_volatile(self, @cx: Domain!['k], @lines: Buffer!, instr: Instr['k]) {
+        let d = self.destination_text(@cx, instr);
+        let a = instr.args;
+        let ct = self.c(@cx, self.pointee(&cx, self.type_of(@cx, a.at(&cx, 0usize))));
+        line(@lines, Buffer!::new().write(&cx, d).put(" = *(").write(&cx, ct).put(" volatile*)").write(&cx, self.value_name(@cx, a.at(&cx, 0usize))).put(";"));
+    }
+
+    fn emit_ptr_offset(self, @cx: Domain!['k], @lines: Buffer!, instr: Instr['k]) {
+        // Pointer arithmetic, not arithmetic on the address as an integer, which the C compiler cannot
+        // follow (no vectorizing): `count` elements of the pointee past the base. A zero-size pointee
+        // is `void`, and stays where it is.
+        let d = self.destination_text(@cx, instr);
+        let a = instr.args;
+        let ct = self.c(@cx, self.pointee(&cx, self.type_of(@cx, a.at(&cx, 0usize))));
+        let base = self.value_name(@cx, a.at(&cx, 0usize));
+        if ct.is(&cx, "void") {
+            line(@lines, Buffer!::new().write(&cx, d).put(" = ").write(&cx, base).put(";"));
+        } else {
+            line(@lines, Buffer!::new().write(&cx, d).put(" = ").write(&cx, base).put(" + ").write(&cx, self.value_name(@cx, a.at(&cx, 1usize))).put(";"));
+        }
+    }
+
+    // `ptr_store` and `ptr_store_volatile`.
+    fn emit_ptr_store(self, @cx: Domain!['k], @lines: Buffer!, instr: Instr['k]) {
+        let a = instr.args;
+        let inner = self.pointee(&cx, self.type_of(@cx, a.at(&cx, 0usize)));
+        let qual = if instr.op.ends_with(&cx, Str::from_static(&cx, "volatile")) { Buffer!::new().put("(").write(&cx, self.c(@cx, inner)).put(" volatile*)").save(@cx) } else { Str::from_static(&cx, "") };
+        let target = self.value_name(@cx, a.at(&cx, 0usize));
+        line(@lines, Buffer!::new().put("*").write(&cx, qual).write(&cx, target).put(" = ").write(&cx, self.value_name(@cx, a.at(&cx, 1usize))).put(";"));
+    }
+
+    fn emit_atomic(self, @cx: Domain!['k], @lines: Buffer!, instr: Instr['k]) {
+        let dst = self.destination(@cx, instr);
+        self.atomic(@cx, @lines, instr, dst);
+    }
+
+    fn emit_load(self, @cx: Domain!['k], @lines: Buffer!, instr: Instr['k]) {
+        let d = self.destination_text(@cx, instr);
+        let (expr, _ty) = self.place(@cx, instr.args.at(&cx, 0usize));
+        line(@lines, Buffer!::new().write(&cx, d).put(" = ").write(&cx, expr).put(";"));
+    }
+
+    // A store to a forwarded place is no C: the loads after it read the stored value.
+    fn emit_store(self, @cx: Domain!['k], @lines: Buffer!, instr: Instr['k]) {
+        let a = instr.args;
+        if self.the_plan(&cx).forwarded.contains(&cx, a.at(&cx, 0usize)) {
             if !self.value_erased(@cx, a.at(&cx, 1usize)) {
                 let unit = self.forwards.copy(&cx).insert(@cx, a.at(&cx, 0usize), self.value_name(@cx, a.at(&cx, 1usize)));
             }
-        } else if op.is(&cx, "construct") {
-            let ty = self.type_operand(@cx, instr);
-            let away = self.away(@cx, instr.lhs.at(&cx, 0usize));
-            self.construct(@cx, @lines, d, ty, a, away);
-        } else if op.is(&cx, "construct_variant") {
-            let lit = match instr.lit {
-                Some(l) => l,
-                None => Str::from_static(&cx, ""),
-            };
-            let ty = self.type_operand(@cx, instr);
-            let variants = self.types.variants(@cx, erase(@cx, ty, self.types), Option::None);
-            let payload = last_member(&cx, variants, lit);
-            let value = if self.erased(@cx, payload) { Option::None } else { Option::Some.(self.value_name(@cx, a.at(&cx, 0usize))) };
-            let statements = self.set_variant(@cx, d, ty, lit, value);
-            var s = 0usize;
-            while s < statements.len(&cx) {
-                line(@lines, Buffer!::new().write(&cx, statements.at(&cx, s)));
-                s = s + 1usize;
-            }
-        } else if op.is(&cx, "variant_tag") {
-            let source = if a.at(&cx, 0usize).starts_with(&cx, Str::from_static(&cx, "&")) {
-                let (expr, _ty) = self.place(@cx, a.at(&cx, 0usize));
-                expr
-            } else {
-                self.value_name(@cx, a.at(&cx, 0usize))
-            };
-            line(@lines, Buffer!::new().write(&cx, d).put(" = ").write(&cx, self.tag(@cx, source, self.type_operand(@cx, instr))).put(";"));
-        } else if op.is(&cx, "to_ptr") {
-            line(@lines, Buffer!::new().write(&cx, d).put(" = ").write(&cx, self.value_name(@cx, a.at(&cx, 0usize))).put(";"));
-        } else if op.is(&cx, "int_cast") {
-            let value = self.value_name(@cx, a.at(&cx, 0usize));
-            line(@lines, Buffer!::new().write(&cx, d).put(" = ").write(&cx, self.convert(@cx, value, self.type_operand(@cx, instr))).put(";"));
-        } else if op.is(&cx, "float_cast") {
-            let value = self.value_name(@cx, a.at(&cx, 0usize));
-            let converted = self.float_convert(@cx, value, self.type_of(@cx, a.at(&cx, 0usize)), self.type_operand(@cx, instr));
-            line(@lines, Buffer!::new().write(&cx, d).put(" = ").write(&cx, converted).put(";"));
-        } else if op.is(&cx, "cast") {
-            let value = self.value_name(@cx, a.at(&cx, 0usize));
-            let src = self.type_of(@cx, a.at(&cx, 0usize));
-            self.cast(@cx, @lines, d, value, src, self.type_operand(@cx, instr));
-        } else if is_c_op(&cx, op) || op.is(&cx, "shl") || op.is(&cx, "shr") {
-            self.primitive(@cx, @lines, d, op, a);
-        } else if op.is(&cx, "fn") {
-            line(@lines, Buffer!::new().write(&cx, d).put(" = ").write(&cx, self.function_address(@cx, instr)).put(";"));
-        } else if op.is(&cx, "alloca") {
-            let ct = self.c(@cx, self.type_operand(@cx, instr));
-            line(@lines, Buffer!::new().write(&cx, d).put(" = (").write(&cx, ct).put("*)__builtin_alloca(sizeof(").write(&cx, ct).put("));"));
-        } else if op.is(&cx, "sizeof") {
-            let ct = self.c(@cx, self.type_operand(@cx, instr));
-            if ct.is(&cx, "void") {
-                line(@lines, Buffer!::new().write(&cx, d).put(" = UINT64_C(0);"));
-            } else {
-                line(@lines, Buffer!::new().write(&cx, d).put(" = (uintptr_t)sizeof(").write(&cx, ct).put(");"));
-            }
-        } else if op.is(&cx, "data") {
-            // The program's pointer is not `const`: no write reaches the static image (CONTRACTS.md).
-            let ct = self.c(@cx, self.program.datas.at(&cx, a.at(&cx, 0usize)).ty);
-            line(@lines, Buffer!::new().write(&cx, d).put(" = (").write(&cx, ct).put("*)&").write(&cx, self.data_symbol(@cx, a.at(&cx, 0usize))).put(";"));
-        } else if op.is(&cx, "trap") {
-            line(@lines, Buffer!::new().put("KUR_TRAP();"));
-        } else if C::is_bit_count(&cx, op) {
-            self.bit_count(@cx, @lines, d, op, a.at(&cx, 0usize));
-        } else if op.is(&cx, "sqrt") {
-            // The C compiler's own square root, one instruction where the target has one: the C runs
-            // with -fno-math-errno, so nothing calls libm to set errno for a negative operand.
-            let x = self.value_name(@cx, a.at(&cx, 0usize));
-            let suffix = match self.shape(@cx, self.type_of(@cx, a.at(&cx, 0usize))) {
-                Prim(n) => if n.is(&cx, "f32") { "f" } else { "" },
-                _ => "",
-            };
-            line(@lines, Buffer!::new().writef_with(&cx, f"{d} = __builtin_sqrt{suffix}({x});"));
-        } else if op.is(&cx, "pack") || op.is(&cx, "open") {
-            line(@lines, Buffer!::new().write(&cx, d).put(" = ").write(&cx, self.value_name(@cx, a.at(&cx, 0usize))).put(";"));
-        } else if op.is(&cx, "ptr_load") {
-            line(@lines, Buffer!::new().write(&cx, d).put(" = *").write(&cx, self.value_name(@cx, a.at(&cx, 0usize))).put(";"));
-        } else if op.is(&cx, "ptr_load_volatile") {
-            let ct = self.c(@cx, self.pointee(&cx, self.type_of(@cx, a.at(&cx, 0usize))));
-            line(@lines, Buffer!::new().write(&cx, d).put(" = *(").write(&cx, ct).put(" volatile*)").write(&cx, self.value_name(@cx, a.at(&cx, 0usize))).put(";"));
-        } else if op.is(&cx, "ptr_offset") {
-            // Pointer arithmetic, not arithmetic on the address as an integer, which the C compiler
-            // cannot follow (no vectorizing): `count` elements of the pointee past the base. A
-            // zero-size pointee is `void`, and stays where it is.
-            let ct = self.c(@cx, self.pointee(&cx, self.type_of(@cx, a.at(&cx, 0usize))));
-            let base = self.value_name(@cx, a.at(&cx, 0usize));
-            if ct.is(&cx, "void") {
-                line(@lines, Buffer!::new().write(&cx, d).put(" = ").write(&cx, base).put(";"));
-            } else {
-                line(@lines, Buffer!::new().write(&cx, d).put(" = ").write(&cx, base).put(" + ").write(&cx, self.value_name(@cx, a.at(&cx, 1usize))).put(";"));
-            }
-        } else if op.is(&cx, "ptr_store") || op.is(&cx, "ptr_store_volatile") {
-            let inner = self.pointee(&cx, self.type_of(@cx, a.at(&cx, 0usize)));
-            let qual = if op.ends_with(&cx, Str::from_static(&cx, "volatile")) { Buffer!::new().put("(").write(&cx, self.c(@cx, inner)).put(" volatile*)").save(@cx) } else { Str::from_static(&cx, "") };
-            let target = self.value_name(@cx, a.at(&cx, 0usize));
-            line(@lines, Buffer!::new().put("*").write(&cx, qual).write(&cx, target).put(" = ").write(&cx, self.value_name(@cx, a.at(&cx, 1usize))).put(";"));
-        } else if C::atomic_kind(&cx, op).is_some() {
-            self.atomic(@cx, @lines, instr, dst);
-        } else if op.is(&cx, "load") {
-            let (expr, _ty) = self.place(@cx, a.at(&cx, 0usize));
-            line(@lines, Buffer!::new().write(&cx, d).put(" = ").write(&cx, expr).put(";"));
-        } else if op.is(&cx, "store") {
-            let (expr, ty) = self.place(@cx, a.at(&cx, 0usize));
-            if !self.erased(@cx, ty) {
-                self.store(@cx, @lines, expr, ty, a.at(&cx, 1usize));
-            }
-        } else if op.is(&cx, "foreach") {
-            self.foreach_instr(@cx, @lines, instr, d);
-        } else {
-            fail_text(Buffer!::new().put("no C recipe for ").write(&cx, op));
+            return;
         }
+        let (expr, ty) = self.place(@cx, a.at(&cx, 0usize));
+        if !self.erased(@cx, ty) {
+            self.store(@cx, @lines, expr, ty, a.at(&cx, 1usize));
+        }
+    }
+
+    fn emit_foreach(self, @cx: Domain!['k], @lines: Buffer!, instr: Instr['k]) {
+        let d = self.destination_text(@cx, instr);
+        self.foreach_instr(@cx, @lines, instr, d);
     }
 
     fn pointee(self, &cx: Domain!['k], pointer: Type['k]) -> Type['k] {
