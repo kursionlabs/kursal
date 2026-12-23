@@ -281,36 +281,44 @@ def walk(ty: Type) -> Iterator[Type]:
 
 def equal(a: Type, b: Type, env: Optional[AlphaEnv] = None) -> bool:
     """Nominal/structural equality modulo renaming of bound names."""
-    env = env or ({}, {})
+    return equal_noting(a, b, env or ({}, {}), None)
+
+
+def equal_noting(a: Type, b: Type, env: AlphaEnv, found: Optional[list[str]]) -> bool:
+    """`equal`; with `found`, two brands that differ are noted in it, in the order met, rather than
+    unequal (`brand_differences`)."""
     left, right = env
     if type(a) is not type(b):
         return False
     match a, b:
         case Skolem(label=x), Skolem(label=y):
-            return left.get(x, x) == right.get(y, y)
+            if left.get(x, x) == right.get(y, y):
+                return True
+            if found is None:
+                return False
+            found.extend(label for label in (x, y) if label not in found)
+            return True
         case Named(name=x, args=()), Named(name=y, args=()) if x in left or y in right:
             return left.get(x, x) == right.get(y, y)
         case Named(name=x, args=xs), Named(name=y, args=ys):
-            return x == y and len(xs) == len(ys) and all(equal(p, q, env) for p, q in zip(xs, ys))
+            return x == y and len(xs) == len(ys) and all(equal_noting(p, q, env, found) for p, q in zip(xs, ys))
         case Exists(binders=xs, body=p), Exists(binders=ys, body=q):
-            return len(xs) == len(ys) and equal(p, q, _bind(env, xs, ys))
+            return len(xs) == len(ys) and equal_noting(p, q, _bind(env, xs, ys), found)
         case Foreach(), Foreach():
-            return (a.indirect == b.indirect and equal(a.source, b.source, env)
-                    and equal(a.body, b.body, _bind(env, (a.binder,), (b.binder,))))
+            return (a.indirect == b.indirect and equal_noting(a.source, b.source, env, found)
+                    and equal_noting(a.body, b.body, _bind(env, (a.binder,), (b.binder,)), found))
         case Fn(), Fn():
             if a.unsafe != b.unsafe or a.places != b.places or a.shared != b.shared or len(a.params) != len(b.params):
                 return False
-            return equal(a.ret, b.ret, env) and all(equal(x, y, env) for x, y in zip(a.params, b.params))
-        case Struct(fields=fa), Struct(fields=fb):
-            return len(fa) == len(fb) and all(n == m and equal(x, y, env) for (n, x), (m, y) in zip(fa, fb))
-        case Enum(variants=fa), Enum(variants=fb):
-            return len(fa) == len(fb) and all(n == m and equal(x, y, env) for (n, x), (m, y) in zip(fa, fb))
+            return all(equal_noting(x, y, env, found) for x, y in zip(a.params, b.params)) and equal_noting(a.ret, b.ret, env, found)
+        case (Struct(fields=fa), Struct(fields=fb)) | (Enum(variants=fa), Enum(variants=fb)):
+            return len(fa) == len(fb) and all(n == m and equal_noting(x, y, env, found) for (n, x), (m, y) in zip(fa, fb))
         case Array(), Array():
-            return a.length == b.length and equal(a.elem, b.elem, env)
+            return a.length == b.length and equal_noting(a.elem, b.elem, env, found)
         case Tuple(elems=xs), Tuple(elems=ys):
-            return len(xs) == len(ys) and all(equal(x, y, env) for x, y in zip(xs, ys))
+            return len(xs) == len(ys) and all(equal_noting(x, y, env, found) for x, y in zip(xs, ys))
         case (Ptr() | NonNull() | Brand() | Obligation() | Ownership()), _:
-            return equal(children(a)[0], children(b)[0], env)
+            return equal_noting(children(a)[0], children(b)[0], env, found)
     return a == b
 
 
@@ -1046,41 +1054,4 @@ def brand_differences(a: Type, b: Type) -> Optional[list[str]]:
     """When `a` and `b` differ only in brands, as `equal` compares them: the brand labels where they differ,
     in the order met, each pair's left one first. None when they differ in more than brands."""
     found: list[str] = []
-
-    def same_all(xs: Iterable[Type], ys: Iterable[Type], env: AlphaEnv) -> bool:
-        return all(same(x, y, env) for x, y in zip(xs, ys))
-
-    def same(x: Type, y: Type, env: AlphaEnv) -> bool:
-        left, right = env
-        if type(x) is not type(y):
-            return False
-        match x, y:
-            case Skolem(label=p), Skolem(label=q):
-                if left.get(p, p) != right.get(q, q):
-                    found.extend(label for label in (p, q) if label not in found)
-                return True
-            case Named(name=p, args=()), Named(name=q, args=()) if p in left or q in right:
-                return left.get(p, p) == right.get(q, q)
-            case Named(name=p, args=xs), Named(name=q, args=ys):
-                return p == q and len(xs) == len(ys) and same_all(xs, ys, env)
-            case Exists(binders=xs, body=p), Exists(binders=ys, body=q):
-                return len(xs) == len(ys) and same(p, q, _bind(env, xs, ys))
-            case Foreach(), Foreach():
-                return (x.indirect == y.indirect and same(x.source, y.source, env)
-                        and same(x.body, y.body, _bind(env, (x.binder,), (y.binder,))))
-            case Fn(), Fn():
-                if x.unsafe != y.unsafe or x.places != y.places or x.shared != y.shared or len(x.params) != len(y.params):
-                    return False
-                return same_all(x.params, y.params, env) and same(x.ret, y.ret, env)
-            case (Struct(fields=fx), Struct(fields=fy)) | (Enum(variants=fx), Enum(variants=fy)):
-                return (len(fx) == len(fy) and all(n == m for (n, _), (m, _) in zip(fx, fy))
-                        and same_all((t for _, t in fx), (t for _, t in fy), env))
-            case Array(), Array():
-                return x.length == y.length and same(x.elem, y.elem, env)
-            case Tuple(elems=xs), Tuple(elems=ys):
-                return len(xs) == len(ys) and same_all(xs, ys, env)
-            case (Ptr() | NonNull() | Brand() | Obligation() | Ownership()), _:
-                return same(children(x)[0], children(y)[0], env)
-        return x == y
-
-    return found if same(a, b, ({}, {})) else None
+    return found if equal_noting(a, b, ({}, {}), found) else None
