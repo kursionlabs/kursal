@@ -357,10 +357,7 @@ class Parser:
     def item_body(self) -> S.Item:
         k, start = self.k, self.pos()
         if k == "use" or k == "export":
-            self.next()
-            tree = self.use_tree()
-            self.expect(";")
-            return S.Use(tree, k == "export", start)
+            return self.use_decl(start)
         if k == "module":
             self.error(self.t[self.i], "`module` is a reserved keyword")
         if k in ("exposed", "struct", "tuple", "enum", "type"):
@@ -381,18 +378,7 @@ class Parser:
         if k == "impl":
             return self.impl()
         if k == "trait":
-            self.next()
-            name = self.name()
-            self.expect("{")
-            methods = []
-            while self.k != "}":
-                attributes = self.attributes()
-                forall = self.forall() if self.k == "forall" else None
-                method = self.trait_method()
-                method.forall = forall
-                methods.append(self.attach(attributes, method))
-            self.next()
-            return S.TraitDecl(name, tuple(methods), None, start)
+            return self.trait_decl(start)
         if k == "const":
             return self.const_decl()
         self.fail()
@@ -424,6 +410,29 @@ class Parser:
         while self.eat("::"):
             names.append(self.segment())
         return tuple(names)
+
+    def use_decl(self, start: Position) -> S.Item:
+        """`use tree;`, or `export tree;`, which also makes the names the module's."""
+        export = self.k == "export"
+        self.next()
+        tree = self.use_tree()
+        self.expect(";")
+        return S.Use(tree, export, start)
+
+    def trait_decl(self, start: Position) -> S.Item:
+        """`trait Name { methods }`: each method with its attributes and quantifier."""
+        self.next()
+        name = self.name()
+        self.expect("{")
+        methods = []
+        while self.k != "}":
+            attributes = self.attributes()
+            forall = self.forall() if self.k == "forall" else None
+            method = self.trait_method()
+            method.forall = forall
+            methods.append(self.attach(attributes, method))
+        self.next()
+        return S.TraitDecl(name, tuple(methods), None, start)
 
     def aggregate(self) -> S.Struct | S.TupleDecl | S.EnumDecl | S.TypeAlias:
         start, exposed = self.pos(), None
@@ -631,55 +640,79 @@ class Parser:
             self.next()
             return S.TNever()
         if k == "(":
-            self.next()
-            if self.eat(")"):
-                return S.TTuple(())
-            first = self.type()
-            if self.eat(")"):
-                return first
-            self.expect(",")
-            return S.TTuple((first, *self.list_until(")", self.type)))
+            return self.tuple_type()
         if k == "[":
-            self.next()
-            elem = self.type()
-            self.expect(";")
-            length = self.expr()
-            self.expect("]")
-            return S.TArray(elem, length)
+            return self.array_type()
         if k == "unsafe" or k == "fn":
-            unsafe = bool(self.eat("unsafe"))
-            self.expect("fn")
-            self.expect("(")
-            params = self.fn_params()
-            self.expect("->")
-            return S.TFn(tuple(params), self.type(), unsafe)
+            return self.fn_type()
         if k == "closure":
-            self.next()
-            env = None
-            if self.eat("["):
-                env = self.type()
-                self.expect("]")
-            elif not parameter:
-                self.fail()
-            return self.closure_rest(env)
+            return self.closure_type(parameter)
         if k == "exists":
-            self.next()
-            brands, positions = self.positioned_brands()
-            exists = S.TExists(brands, self.type())
-            exists.brand_pos = positions
-            return exists
+            return self.exists_type()
         if k == "foreach":
-            start = self.pos()
-            self.next()
-            indirect = bool(self.eat("*"))
-            binder = self.name()
-            self.expect("of")
-            source = self.type()
-            self.expect("=>")
-            foreach = S.TForeach(binder, indirect, source, self.type())
-            foreach.pos = start
-            return foreach
+            return self.foreach_type()
         self.fail()
+
+    def tuple_type(self) -> S.Type:
+        """`()`, `(T)` (which is `T`), or `(T, U, ...)`."""
+        self.next()
+        if self.eat(")"):
+            return S.TTuple(())
+        first = self.type()
+        if self.eat(")"):
+            return first
+        self.expect(",")
+        return S.TTuple((first, *self.list_until(")", self.type)))
+
+    def array_type(self) -> S.Type:
+        """`[T; n]`."""
+        self.next()
+        elem = self.type()
+        self.expect(";")
+        length = self.expr()
+        self.expect("]")
+        return S.TArray(elem, length)
+
+    def fn_type(self) -> S.Type:
+        """`fn(params) -> R`, or `unsafe fn(params) -> R`."""
+        unsafe = bool(self.eat("unsafe"))
+        self.expect("fn")
+        self.expect("(")
+        params = self.fn_params()
+        self.expect("->")
+        return S.TFn(tuple(params), self.type(), unsafe)
+
+    def closure_type(self, parameter: bool) -> S.Type:
+        """`closure[E](params) -> R`; a parameter's may leave out its environment `[E]`."""
+        self.next()
+        env = None
+        if self.eat("["):
+            env = self.type()
+            self.expect("]")
+        elif not parameter:
+            self.fail()
+        return self.closure_rest(env)
+
+    def exists_type(self) -> S.Type:
+        """`exists 'a, 'b. T`."""
+        self.next()
+        brands, positions = self.positioned_brands()
+        exists = S.TExists(brands, self.type())
+        exists.brand_pos = positions
+        return exists
+
+    def foreach_type(self) -> S.Type:
+        """`foreach x of S => T`, or `foreach *x of S => T`."""
+        start = self.pos()
+        self.next()
+        indirect = bool(self.eat("*"))
+        binder = self.name()
+        self.expect("of")
+        source = self.type()
+        self.expect("=>")
+        foreach = S.TForeach(binder, indirect, source, self.type())
+        foreach.pos = start
+        return foreach
 
     def closure_rest(self, env: Optional[S.Type]) -> S.TClosure:
         self.expect("(")
@@ -763,34 +796,50 @@ class Parser:
     def statement(self) -> S.Statement | S.Expr:
         """A statement; or, when the block ends right after it, a bare expression (its tail)."""
         k, start = self.k, self.pos()
-        e: S.Expr
         if k in ("let", "var"):
             return self.let_stmt()
         if k == "const":
             return self.const_decl()
         if k in BLOCK_LIKE:
-            e = self.block_like()
-            if not self.eat(";") and self.k == "}" and not isinstance(e, (S.While, S.For)):
-                return e
-            return S.ExprStmt(e, start)
+            return self.block_statement(start)
         if k == "unsafe":
-            self.next()
-            star = self.pos()
-            if self.eat("*"):
-                target = self.unary()
-                if self.eat("="):                             # a store: `unsafe *p = v;`
-                    value = self.expr()
-                    self.expect(";")
-                    return S.ExprStmt(S.Unary("unsafe", S.UnsafeStore(target, value, start), start), start)
-                operand: S.Expr = S.Unary("*", target, star)
-            else:
-                operand = self.unary()
-            e = self.oexpr(S.Unary("unsafe", operand, start))
+            return self.unsafe_statement(start)
+        return self.expr_statement(start)
+
+    def block_statement(self, start: Position) -> S.Statement | S.Expr:
+        """A block-like expression, which needs no `;`; the tail when the block ends after it, unless it
+        is a loop."""
+        e = self.block_like()
+        if not self.eat(";") and self.k == "}" and not isinstance(e, (S.While, S.For)):
+            return e
+        return S.ExprStmt(e, start)
+
+    def unsafe_statement(self, start: Position) -> S.Statement | S.Expr:
+        """A store through a raw pointer, `unsafe *p = v;`, or a statement of an `unsafe` expression."""
+        self.next()
+        star = self.pos()
+        if self.eat("*"):
+            target = self.unary()
+            if self.eat("="):
+                value = self.expr()
+                self.expect(";")
+                return S.ExprStmt(S.Unary("unsafe", S.UnsafeStore(target, value, start), start), start)
+            operand: S.Expr = S.Unary("*", target, star)
         else:
-            first = self.t[self.i]
-            e = self.expr()
-            if self.k == "=" and isinstance(e, S.Unary) and e.op == "*":
-                self.error(first, "a store through a raw pointer is written `unsafe *p = v;`")
+            operand = self.unary()
+        return self.statement_end(self.oexpr(S.Unary("unsafe", operand, start)), start)
+
+    def expr_statement(self, start: Position) -> S.Statement | S.Expr:
+        """A statement of an expression."""
+        first = self.t[self.i]
+        e = self.expr()
+        if self.k == "=" and isinstance(e, S.Unary) and e.op == "*":
+            self.error(first, "a store through a raw pointer is written `unsafe *p = v;`")
+        return self.statement_end(e, start)
+
+    def statement_end(self, e: S.Expr, start: Position) -> S.Statement | S.Expr:
+        """What follows a statement's expression: an assignment to it, a `;`, or the block's end, when it
+        is the block's tail."""
         if self.eat("="):
             if not assignable(e):
                 self.fail()
@@ -838,27 +887,39 @@ class Parser:
             self.next()
             return S.PWild()
         if k == "(":
-            self.next()
-            if self.eat(")"):
-                return S.PTuple(())
-            first = self.pattern()
-            self.expect(",")
-            return S.PTuple((first, *self.list_until(")", self.pattern)))
+            return self.tuple_pattern()
         if k == "[":
-            self.next()
-            first = self.pattern()
-            elems = [first]
-            while self.eat(","):
-                if self.k == "]":
-                    break
-                elems.append(self.pattern())
-            self.expect("]")
-            return S.PArray(tuple(elems))
+            return self.array_pattern()
         if k == "{":
-            self.next()
-            fields, rest = self.braced(self.field_pat)
-            return S.PStruct(tuple(fields), rest)
+            return self.struct_pattern()
         self.fail()
+
+    def tuple_pattern(self) -> S.Pattern:
+        """`()`, or `(p, q, ...)`: one element needs its `,`."""
+        self.next()
+        if self.eat(")"):
+            return S.PTuple(())
+        first = self.pattern()
+        self.expect(",")
+        return S.PTuple((first, *self.list_until(")", self.pattern)))
+
+    def array_pattern(self) -> S.Pattern:
+        """`[p, q, ...]`."""
+        self.next()
+        first = self.pattern()
+        elems = [first]
+        while self.eat(","):
+            if self.k == "]":
+                break
+            elems.append(self.pattern())
+        self.expect("]")
+        return S.PArray(tuple(elems))
+
+    def struct_pattern(self) -> S.Pattern:
+        """`{ field: p, ... }`, and `..` for the rest."""
+        self.next()
+        fields, rest = self.braced(self.field_pat)
+        return S.PStruct(tuple(fields), rest)
 
     def field_pat(self) -> tuple[str, S.Pattern]:
         name = self.name()
@@ -1109,40 +1170,56 @@ class Parser:
         if k in ("INT", "FLOAT", "BYTE", "STRING", "true", "false"):
             return self.literal()
         if k == "FSTRING_START":
-            self.next()
-            parts: list[str | S.Expr] = [self.fstring_text()]
-            while self.eat("FSTRING_OPEN"):
-                parts.append(self.expr())
-                self.expect("FSTRING_CLOSE")
-                parts.append(self.fstring_text())
-            self.expect("FSTRING_END")
-            return S.FStr(tuple(parts), start)
+            return self.fstring_literal(start)
         if k == "(":
-            self.next()
-            if self.k == "foreach":
-                return self.foreach_literal(start)
-            if self.eat(")"):
-                return S.Tuple((), start)
-            first = self.expr()
-            if self.eat(")"):
-                return first
-            self.expect(",")
-            return S.Tuple((first, *self.list_until(")", self.expr)), start)
+            return self.paren_expr(start)
         if k == "[":
-            self.next()
-            elems, fill = [], False
-            if self.k != "]":
+            return self.array_literal(start)
+        return self.path_expr(start)
+
+    def fstring_literal(self, start: Position) -> S.Expr:
+        """`f"text {expr} text"`: its texts and the expressions between them."""
+        self.next()
+        parts: list[str | S.Expr] = [self.fstring_text()]
+        while self.eat("FSTRING_OPEN"):
+            parts.append(self.expr())
+            self.expect("FSTRING_CLOSE")
+            parts.append(self.fstring_text())
+        self.expect("FSTRING_END")
+        return S.FStr(tuple(parts), start)
+
+    def paren_expr(self, start: Position) -> S.Expr:
+        """`()`, `(e)` (which is `e`), `(e, f, ...)`, or a foreach literal `(foreach ...)`."""
+        self.next()
+        if self.k == "foreach":
+            return self.foreach_literal(start)
+        if self.eat(")"):
+            return S.Tuple((), start)
+        first = self.expr()
+        if self.eat(")"):
+            return first
+        self.expect(",")
+        return S.Tuple((first, *self.list_until(")", self.expr)), start)
+
+    def array_literal(self, start: Position) -> S.Expr:
+        """`[a, b, ...]`, or `[a, b, ..]`, whose last element fills the rest."""
+        self.next()
+        elems, fill = [], False
+        if self.k != "]":
+            elems.append(self.expr())
+            while self.eat(","):
+                if self.k == "]":
+                    break
+                if self.eat(".."):
+                    fill = True
+                    self.eat(",")
+                    break
                 elems.append(self.expr())
-                while self.eat(","):
-                    if self.k == "]":
-                        break
-                    if self.eat(".."):
-                        fill = True
-                        self.eat(",")
-                        break
-                    elems.append(self.expr())
-            self.expect("]")
-            return S.Array(tuple(elems), fill, start)
+        self.expect("]")
+        return S.Array(tuple(elems), fill, start)
+
+    def path_expr(self, start: Position) -> S.Expr:
+        """A path; or a struct literal `P.{ fields }`, or a construction `P.(args)`, of the path."""
         path = self.expr_path()
         if self.eat(".{"):
             fields, spread = self.braced(self.field_init)
