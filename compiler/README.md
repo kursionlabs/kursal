@@ -1095,7 +1095,14 @@ These are the places where Kursal differs from what one might expect.
   `unsafe (unsafe malloc(n) as *T)` is two operations. A safe function may contain unsafe operations,
   and an `unsafe fn`'s body is no unsafe context: each unsafe operation in it is marked too, and
   `unsafe fn` says only that its callers take on an obligation. A store through a raw pointer is the
-  statement `unsafe *p = v;`.
+  statement `unsafe *p = v;`. An `unsafe trait` is one whose instances unsafe code relies on: an instance
+  of it is written `unsafe instance`, which takes on the obligations its methods state (`Instance:`,
+  `lib/std/CONTRACTS.md`, section 3.3), as calling an `unsafe fn` takes on the function's. An instance of
+  an unsafe trait written without it, and an `unsafe instance` of a safe trait, are errors (`trait Park
+  is unsafe: its instance is written unsafe instance, ...`, `trait Dispose is safe: ...`). Naming the
+  trait in a premise and calling its methods is safe, and an unsafe instance's body is no unsafe context,
+  as an `unsafe fn`'s is not. KURS keeps the marker, `(trait (unsafe) K ...)` and
+  `(instance (unsafe) K ...)`, and its checker requires it again (`instance_unsafe_as_its_trait`).
   `as` between two number types is a conversion by value and needs no `unsafe` (see "Number
   conversions"); a float's bits are `x.to_bits()` and `f64::from_bits(b)`. An unsafe cast neither
   makes nor takes apart a value that holds a package, a brand witness, a function value, a

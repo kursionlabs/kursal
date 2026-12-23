@@ -579,6 +579,7 @@ class TraitDecl(Declaration):
     methods: tuple[Fn, ...]
     forall: Optional[Forall] = None
     pos: Optional[Position] = None
+    unsafe: bool = False             # an `unsafe trait`: its instances take on its obligations
 
 
 @dataclass
@@ -587,6 +588,7 @@ class InstanceDecl(Declaration):
     methods: tuple[Fn, ...]
     forall: Optional[Forall] = None
     pos: Optional[Position] = None
+    unsafe: bool = False             # an `unsafe instance`, of an unsafe trait
 
 
 # The parser's categories are explicit unions, with no generic tagged nodes.

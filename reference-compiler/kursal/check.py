@@ -164,6 +164,9 @@ class Checker:
             self.fail("trait_name_is_reserved")
         if trait is None or len(trait.params) != len(inst.head):
             self.fail("instance_unknown_trait_wrong")
+        # An instance of an unsafe trait takes on its obligations, and says so; no other instance does.
+        if trait.unsafe != inst.unsafe:
+            self.fail("instance_unsafe_as_its_trait")
         head = dict(zip(trait.params, inst.head))
         by_name = {m.name: m for m in inst.methods}
         if len(by_name) != len(inst.methods):

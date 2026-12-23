@@ -667,7 +667,7 @@ about a pointer in the signature:
 | `std::io::File!::adopt` | the descriptor is live and open, with no other owner |
 | `std::io::read_into`, `read_to_end_from` | `fd` is a descriptor the caller may read: stdin, or one a `File!` it holds owns. Reading advances the descriptor's offset, which is that owner's state. The one safe reader, `Input!`, reads standard input, which it holds, or the descriptor of the `File!` it owns (`File!::input`); `std::process` reads a child's pipe through the `File!` that owns its end, one read at a time, so that `poll` tells when the next can be made |
 | `std::process::pipe_end` | `fd` is -1 or a descriptor nothing else owns, which the `File!` made of it closes: the parent's end of a pipe `kur_libc_process_spawn` made for the child |
-| `core::park::Park::wait`, `wake` | for `wait`, `word` is a live, aligned `u32` that every thread changes atomically, for as long as the call runs. For `wake`, `word` is an address only, which need not be live: `RawLock::unlock` wakes after it frees the word, when another thread may have taken the lock and ended its memory. An instance's `wake` reads and writes nothing through `word`; it may compare or hash the address, as a futex or a table of sleepers does (`libc`'s does both). `RawLock` and `RawCond` call them only on their own words, under their own obligations below. A park is a type with no values: its operations are the type's |
+| `core::park::Park::wait`, `wake` | for `wait`, `word` is a live, aligned `u32` that every thread changes atomically, for as long as the call runs. For `wake`, `word` is an address only, which need not be live: `RawLock::unlock` wakes after it frees the word, when another thread may have taken the lock and ended its memory, which `Park`'s instances allow for (section 3.3). `RawLock` and `RawCond` call them only on their own words, under their own obligations below. A park is a type with no values: its operations are the type's |
 | `core::park::RawLock::place`, `RawCond::place` | `at` is aligned memory of the word's size (`u32`, `CondWords`) that nothing but the handles made from it reads or writes while any is used. `core::sync::Mutex::place` and `Condvar::place` place them at the memory their own callers give, under the obligations below |
 | `core::park::RawLock::lock`, `try_lock` | the lock's word lives for the call. `core::sync::Mutex` calls them while a token of the lock's domain is shown, and its memory is handed back only for that domain's root |
 | `core::park::RawLock::unlock` | the word lives until the release frees it (the wake after reads nothing through it), and the lock is held, by a taking no other unlock answers. Any thread may unlock it. `core::sync::Held!`'s `Discharge` instance and `Mutex::update` unlock it for the `Held!` they consume, which only a taking made |
@@ -796,6 +796,22 @@ runs, so it breaks no invariant and is safe to call.
   `Buffer!::new_zeroed`, which makes the claim true and carries no
   obligation.
 
+### 3.3 Instance obligations
+
+Unsafe code relies on what a trait's instances do only when the trait is
+an `unsafe trait`. Under a safe trait it stays sound whatever an instance
+does, as sorting under a comparison that is no order loses no element and
+reads nothing out of bounds (`core::sort`, section 2.2). An instance of an unsafe
+trait is written `unsafe instance`, and the compiler rejects one written
+without it, and an `unsafe instance` of a safe trait. Writing one takes
+on the trait's obligations, as calling an `unsafe fn` takes on the
+function's. The marker is kept in KURS, where the checker requires it
+again.
+
+| Trait | Instance must guarantee |
+|---|---|
+| `core::park::Park` | `wake` reads and writes nothing through `word`, which may no longer be live when it is called; it may compare or hash the address, as a futex or a table of sleepers does (`libc::sync::Parker`'s does both). `wait` may return early or for no reason, which its callers allow for, so it owes nothing more |
+
 ## 4. Type transparency
 
 A bare `struct`/`enum` declaration is restricted: only the declaring module
@@ -917,3 +933,7 @@ what lets section 2.0's rulings exist without weakening the class.
 An `unsafe fn`'s doc comment states its obligation in a sentence that
 begins `Caller:`, the one wording the library uses, so a search for
 `Caller:` finds every obligation.
+
+Declaring an `unsafe trait` means adding it to section 3.3, and its
+methods' doc comments state what an instance owes in a sentence that
+begins `Instance:`, so a search for `Instance:` finds those.

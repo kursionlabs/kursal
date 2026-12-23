@@ -250,6 +250,9 @@ REJECTED = {
     "private_import.kur": "unknown or private member File! of fs",
     "push_after_finish.kur": "15:5: .*value 'builder' has been moved and cannot be lent$",
     "ref_after_remove.kur": "17:20: brand mismatch: 'b and 'a; 'b was opened at 15:5, 'a at 13:5$",
+    "safe_instance_of_unsafe_trait.kur": "13:1: trait Sealed is unsafe: its instance is written `unsafe instance`, which "
+                                          "takes on the trait's obligations$",
+    "unsafe_instance_of_safe_trait.kur": "10:1: trait Dispose is safe: its instance is written `instance`, with no `unsafe`$",
     "release_linear.kur": "14:22: type argument must satisfy Copy$",
     "reopened_brand.kur": "15:5: let exists 'a reuses a brand already in scope$",
     "safe_adopt.kur": "calling an unsafe function needs unsafe",

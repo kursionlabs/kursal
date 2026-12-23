@@ -344,7 +344,7 @@ def parse_program(text: str) -> Program:
                 trait_methods.append(Method(str(m[0]), ret, ptypes, m_unsafe, places, shared, own))
             params, _ = parse_forall(rest[1], List())
             program.traits[str(rest[0])] = Trait(str(rest[0]), tuple(p.name for p in params),
-                                                tuple(trait_methods), module, tuple(p.kind for p in params))
+                                                tuple(trait_methods), module, tuple(p.kind for p in params), unsafe)
         elif head == "instance":
             head_form, params, premises = rest[1], (), ()
             if _is(head_form, "forall"):
@@ -354,10 +354,10 @@ def parse_program(text: str) -> Program:
             for m in map(_list, rest[2:]):
                 m_rest, _, m_unsafe, _ = _clause(m)
                 m_rest, m_inline = _inline(m_rest)
-                methods.append(parse_fun(m_rest[1:], str(m_rest[0]), module, unsafe or m_unsafe, m.pos, m_inline))
+                methods.append(parse_fun(m_rest[1:], str(m_rest[0]), module, m_unsafe, m.pos, m_inline))
             program.instances.setdefault(str(rest[0]), []).append(Instance(
                 str(rest[0]), params, premises, tuple(parse_type(t) for t in _list(head_form)),
-                tuple(methods), module, form.pos))
+                tuple(methods), module, form.pos, unsafe))
         elif head == "data":
             program.datas[str(rest[0])] = Data(str(rest[0]), parse_type(rest[1]), rest[2], module)
         elif head == "const":
@@ -592,7 +592,7 @@ def _in(module: Optional[ModuleId], policy: Optional[str] = None) -> list[str]:
 
 
 def _fun_clause(module: Optional[ModuleId], unsafe: bool) -> list[str]:
-    """A function's `(unsafe)` or `(in MODULE unsafe?)` clause."""
+    """A function's, trait's or instance's `(unsafe)` or `(in MODULE unsafe?)` clause."""
     if module is None:
         return ["(unsafe)"] if unsafe else []
     return _in(module, "unsafe" if unsafe else None)
@@ -629,7 +629,7 @@ def write_trait(trait: Trait) -> list[str]:
     if COPY in kinds:
         _cannot(f"the Copy parameter of trait {trait.name}")
     params = [write_atom("$" + name if kind == BRAND else name) for name, kind in zip(trait.params, kinds)]
-    lines = ["(" + " ".join(["trait", *_in(trait.module), write_atom(trait.name), _form(params)])]
+    lines = ["(" + " ".join(["trait", *_fun_clause(trait.module, trait.unsafe), write_atom(trait.name), _form(params)])]
     for method in trait.methods:
         own = ["(" + write_forall(method.params, ()) + ")"] if method.params else []
         lines.append("  " + _form([*(["(unsafe)"] if method.unsafe else []), write_atom(method.name),
@@ -643,7 +643,8 @@ def write_instance(instance: Instance) -> list[str]:
     head = _form([write_type(t) for t in instance.head])
     if instance.params or instance.premises:
         head = "(" + write_forall(instance.params, instance.premises) + " " + head + ")"
-    lines = ["(" + " ".join(["instance", *_in(instance.module), write_atom(instance.trait), head])]
+    lines = ["(" + " ".join(["instance", *_fun_clause(instance.module, instance.unsafe), write_atom(instance.trait),
+                             head])]
     for method in instance.methods:
         if method.module != instance.module:
             _cannot(f"the method {method.name} of an instance of {instance.trait} from another module")

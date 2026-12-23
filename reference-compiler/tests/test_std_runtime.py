@@ -719,7 +719,7 @@ class StdRuntimeTests(unittest.TestCase):
 
             struct SlowPark {}
 
-            instance Park[SlowPark] {
+            unsafe instance Park[SlowPark] {
                 // Returns at once if the word differs; else sleeps a while and returns
                 // (late or spuriously, both allowed). A sleeper on epoch 0 is slow to be
                 // scheduled; one on a later epoch wakes spuriously every 10ms.

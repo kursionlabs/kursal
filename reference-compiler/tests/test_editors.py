@@ -20,6 +20,7 @@ KUR = ROOT / "editors/tree-sitter-kur"
 KURS = ROOT / "editors/tree-sitter-kurs"
 
 ACCEPTED = (
+    "forall Self. unsafe trait K { fn k(); }\nunsafe instance K[u32] { fn k() {} }",
     "fn f() { while c { if d { break; } continue; } for x in @it { match x { A => break, B => continue, } } }",
     "fn f() { let p = (foreach F of (u32, u8) => F).(1u32, 2u8); let q = (foreach *F of *P => *F).{ a: x, b }; }",
     "use package::{mem::{Region as R, raw::*}, raw}; export raw;",
@@ -83,7 +84,7 @@ REJECTED = (
     "fn f() -> u32 { match x { _ => 1u32, A => 2u32 } }",
     "fn f() -> u32 { Foo !::new() }",
     "fn f!() {}",
-    "unsafe instance Send[Cell[u32]] { }",
+    "unsafe impl Cell[u32] { }",
     "module a::b;",
     "forall Self. trait Show { fn show(self: Self) -> u32 { 1u32 } }",
     "fn f() -> u32;",

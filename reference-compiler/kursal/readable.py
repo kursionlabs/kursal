@@ -243,7 +243,7 @@ def emit_kurs(program: C.Program) -> str:
         params = tuple(C.Param(name, kind) for name, kind in zip(trait.params, kinds))
         names = ", ".join(brand(param.name) if param.kind == C.BRAND else param.name for param in params)
         bounds = [f"Copy[{param.name}]" for param in params if param.kind == C.COPY]
-        header = f"trait {trait.name}[{names}]" + (" where " + ", ".join(bounds) if bounds else "")
+        header = ("unsafe " if trait.unsafe else "") + f"trait {trait.name}[{names}]" + (" where " + ", ".join(bounds) if bounds else "")
         lines = [*metadata(trait.module), header + " {"]
         for method in trait.methods:
             modes = ", ".join(lend_mode(index, method.places, method.shared) + type_text(ty, 1)
@@ -259,7 +259,7 @@ def emit_kurs(program: C.Program) -> str:
             quant = quantifier(instance.params, instance.premises)
             if quant:
                 lines.append(quant.rstrip())
-            lines.append("instance " + instance.trait + arguments(instance.head) + " {")
+            lines.append(("unsafe " if instance.unsafe else "") + "instance " + instance.trait + arguments(instance.head) + " {")
             for implementation in instance.methods:
                 lines.extend(function_lines(implementation, 1))
             sections.append("\n".join([*lines, "}"]))

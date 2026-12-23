@@ -364,8 +364,10 @@ class Parser:
             return self.aggregate()
         if k == "unsafe":
             self.next()
+            if self.k == "trait":
+                return self.trait_decl(start, unsafe=True)
             if self.k == "instance":
-                self.error(self.t[self.i], "`unsafe` marks a function, not an instance")
+                return self.instance(start, unsafe=True)
             return self.fn_decl(start, unsafe=True)
         if k == "instance":
             return self.instance(start)
@@ -419,8 +421,9 @@ class Parser:
         self.expect(";")
         return S.Use(tree, export, start)
 
-    def trait_decl(self, start: Position) -> S.Item:
-        """`trait Name { methods }`: each method with its attributes and quantifier."""
+    def trait_decl(self, start: Position, unsafe: bool = False) -> S.Item:
+        """`trait Name { methods }`: each method with its attributes and quantifier; `start` and `unsafe`
+        are given when the caller read an `unsafe`."""
         self.next()
         name = self.name()
         self.expect("{")
@@ -432,7 +435,7 @@ class Parser:
             method.forall = forall
             methods.append(self.attach(attributes, method))
         self.next()
-        return S.TraitDecl(name, tuple(methods), None, start)
+        return S.TraitDecl(name, tuple(methods), None, start, unsafe)
 
     def aggregate(self) -> S.Struct | S.TupleDecl | S.EnumDecl | S.TypeAlias:
         start, exposed = self.pos(), None
@@ -606,7 +609,8 @@ class Parser:
         self.next()
         return S.Impl(ty, tuple(decls), None, start)
 
-    def instance(self, start: Position) -> S.InstanceDecl:
+    def instance(self, start: Position, unsafe: bool = False) -> S.InstanceDecl:
+        """`instance Trait[args] { methods }`; `unsafe` is given when the caller read an `unsafe`."""
         self.expect("instance")
         ty = self.type()
         self.expect("{")
@@ -618,7 +622,7 @@ class Parser:
             method.forall = forall
             methods.append(self.attach(attributes, method))
         self.next()
-        return S.InstanceDecl(ty, tuple(methods), None, start)
+        return S.InstanceDecl(ty, tuple(methods), None, start, unsafe)
 
     # ---- types
     def type(self, parameter: bool = False) -> S.Type:

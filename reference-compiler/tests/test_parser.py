@@ -242,8 +242,11 @@ class UnsafeItemTests(unittest.TestCase):
     def test_unsafe_functions(self):
         f, g, j = S.parse("unsafe fn f() {} fn g() {} instance T[u8] {}")
         self.assertEqual((type(f), f.unsafe, type(g), g.unsafe, type(j)), (S.Fn, True, S.Fn, False, S.InstanceDecl))
-        with self.assertRaisesRegex(KursError, "1:8: `unsafe` marks a function, not an instance$"):
-            S.parse("unsafe instance T[u32] {}")
+        t, i, u = S.parse("unsafe trait T { fn f(); } unsafe instance T[u32] { fn f() {} } trait U {}")
+        self.assertEqual((type(t), t.unsafe, type(i), i.unsafe, type(u), u.unsafe),
+                         (S.TraitDecl, True, S.InstanceDecl, True, S.TraitDecl, False))
+        self.assertEqual((t.pos, i.pos), ((1, 1), (1, 28)))
+        rejected(self, "unsafe impl S {}")
         rejected(self, "unsafe struct S { x: u32 }")
         rejected(self, "unsafe;")
 

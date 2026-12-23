@@ -390,7 +390,8 @@ class Lowering:
                     fun.params = sig.params[len(inst.params):]
                     fun.premises = sig.premises[len(inst.premises):]
                     methods.append(fun)
-            lowered = C.Instance(inst.trait, inst.params, inst.premises, inst.head, tuple(methods), inst.module, inst.pos)
+            lowered = C.Instance(inst.trait, inst.params, inst.premises, inst.head, tuple(methods), inst.module, inst.pos,
+                                 inst.unsafe)
             self.program.instances.setdefault(inst.trait, []).append(lowered)
             lowered_instances.append((lowered, inst, item, module))
         return lowered_instances

@@ -141,6 +141,7 @@ class InstanceSig:
     methods: tuple[Sig, ...]
     module: C.ModuleId
     pos: Optional[Position] = None
+    unsafe: bool = False
 
 
 type IntConst = tuple[Literal["int"], int, C.Prim]
@@ -824,7 +825,7 @@ class Signatures:
             sig = self.signature(m, outer_scope=scope, name=m.name)
             methods.append(C.Method(m.name, sig.ret, sig.ptypes, sig.unsafe, sig.places, sig.shared, sig.params))
         return C.Trait(self.name(decl), tuple(p.name for p in params), tuple(methods), decl.module,
-                       tuple(p.kind for p in params))
+                       tuple(p.kind for p in params), node.unsafe)
 
     def instance(self, item: S.InstanceDecl, module: C.ModuleId) -> tuple[InstanceSig, S.InstanceDecl, C.ModuleId]:
         params, premises, scope = self.forall(item.forall, Scope())
@@ -841,7 +842,7 @@ class Signatures:
         for m in methods:
             m.module = module
         inst = InstanceSig(self.name(trait), params, premises, arguments,
-                          methods, module, item.pos)
+                          methods, module, item.pos, item.unsafe)
         return inst, item, module
 
     @staticmethod
@@ -861,11 +862,16 @@ class Signatures:
     def conforms(self, inst: InstanceSig, item: S.InstanceDecl) -> None:
         """An instance defines its trait's methods, once each, each with the trait's signature at the
         instance's arguments: parameter types, which parameters are places, result, and no `unsafe` the
-        trait's method lacks."""
+        trait's method lacks. An instance of an unsafe trait is an `unsafe instance`, and only one is."""
         trait = self.traits[inst.trait]
         head: dict[str, C.Type] = dict(zip(trait.params, inst.head))
         declared = {m.name for m in trait.methods}
         written = Surface((), {}, (inst.trait,)).name(inst.trait)
+        if trait.unsafe and not inst.unsafe:
+            fail(f"trait {written} is unsafe: its instance is written `unsafe instance`, which takes on the "
+                 "trait's obligations", item.pos)
+        if inst.unsafe and not trait.unsafe:
+            fail(f"trait {written} is safe: its instance is written `instance`, with no `unsafe`", item.pos)
         defined: dict[str, tuple[Sig, S.Fn]] = {}
         for sig, node in zip(inst.methods, item.methods):
             if node.name in defined:
