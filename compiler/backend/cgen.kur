@@ -940,6 +940,54 @@ fn pointer_to(place: bool, shared: bool) -> Str['static] {
     }
 }
 
+// The state of the function being written (`Backend::emit_function`): what it is, at which type
+// arguments, and what its C so far names and holds. The rest of `Backend` is the program's.
+forall 'k.
+exposed struct FnContext {
+    fun: Ref[Option[Fun['k]], 'k],
+    sub: Ref[ArenaMap[Str['k], Type['k], Seed, 'k], 'k],
+    // each type at `sub` (`substitute_type`), when substituting renamed no binder
+    substituted: Ref[ArenaMap[Type['k], Type['k], Seed, 'k], 'k],
+    // (block label, SSA name) -> the C variable of the value
+    locals: Ref[ArenaMap[(Str['k], Str['k]), Str['k], Seed, 'k], 'k],
+    symbol: Ref[Str['k], 'k],
+    plan: Ref[Option[Plan['k]], 'k],
+    // the entry block's parameter names
+    params: Ref[ArenaVec[Str['k], 'k], 'k],
+    // (block label, SSA name) -> the C variable a copy or a forwarded load reads
+    aliases: Ref[ArenaMap[(Str['k], Str['k]), Str['k], Seed, 'k], 'k],
+    // a forwarded place -> the C variable of the value stored there
+    forwards: Ref[ArenaMap[Str['k], Str['k], Seed, 'k], 'k],
+    scratch: Ref[usize, 'k],
+    labels: Ref[ArenaMap[Str['k], Str['k], Seed, 'k], 'k],
+    // the declarations of the scratch locals of edges
+    temps: Ref[ArenaVec[Str['k], 'k], 'k],
+    // the C expression of each place: a local, a parameter's pointee, or a parameter a local is read
+    // through
+    place_c: Ref[ArenaMap[Str['k], Str['k], Seed, 'k], 'k],
+    // each place's type at `sub`
+    roots: Ref[ArenaMap[Str['k], Type['k], Seed, 'k], 'k],
+    typed: Ref[ArenaMap[(Str['k], Str['k]), Type['k], Seed, 'k], 'k],
+    // (block label, SSA name) -> whether the value's type is zero-size, as `value_erased_in` finds it
+    erasure: Ref[ArenaMap[(Str['k], Str['k]), bool, Seed, 'k], 'k],
+    blocks: Ref[ArenaMap[Str['k], Block['k], Seed, 'k], 'k],
+    // the values whose code is known (`known_codes`)
+    codes: Ref[ArenaMap[Str['k], (Instr['k], bool), Seed, 'k], 'k],
+    // the block and the index of the instruction being written
+    label: Ref[Str['k], 'k],
+    index: Ref[usize, 'k],
+    // the parameters read through their pointer
+    deref: Ref[ArenaSet[Str['k], Seed, 'k], 'k],
+    // the local places read through a parameter's pointer -> the parameter (`read_through`)
+    param_homes: Ref[ArenaMap[Str['k], Str['k], Seed, 'k], 'k],
+    // (block, value, element) of each element of a returned value already in its out pointer's pointee
+    at_out: Ref[ArenaSet[(Str['k], Str['k], usize), Seed, 'k], 'k],
+    // the call being written is the one whose result its block returns (`emit_call`)
+    returning: Ref[bool, 'k],
+    // the place paths the call being written passes as out pointers (`by_address`)
+    out_paths: Ref[ArenaVec[Str['k], 'k], 'k],
+}
+
 forall 'k.
 exposed struct Backend {
     program: Program['k],
@@ -1006,47 +1054,12 @@ exposed struct Backend {
     at: Ref[(Pos, Option[ModuleId['k]]), 'k],
     // each module's file, for a program lowered from source
     files: Ref[ArenaMap[ModuleId['k], Str['k], Seed, 'k], 'k],
-    // the function being emitted
-    fun: Ref[Option[Fun['k]], 'k],
-    sub: Ref[ArenaMap[Str['k], Type['k], Seed, 'k], 'k],
-    // types under `sub`, when substituting renamed no binder
-    substituted: Ref[ArenaMap[Type['k], Type['k], Seed, 'k], 'k],
-    locals: Ref[ArenaMap[(Str['k], Str['k]), Str['k], Seed, 'k], 'k],
-
-    symbol: Ref[Str['k], 'k],
-    plan: Ref[Option[Plan['k]], 'k],
-    // the entry block's parameter names
-    params: Ref[ArenaVec[Str['k], 'k], 'k],
-    // (block label, SSA name) -> the C variable a copy or a forwarded load reads
-    aliases: Ref[ArenaMap[(Str['k], Str['k]), Str['k], Seed, 'k], 'k],
-    // a forwarded place -> the C variable of the value stored there
-    forwards: Ref[ArenaMap[Str['k], Str['k], Seed, 'k], 'k],
-    scratch: Ref[usize, 'k],
-    labels: Ref[ArenaMap[Str['k], Str['k], Seed, 'k], 'k],
-    // the declarations of the scratch locals of edges
-    temps: Ref[ArenaVec[Str['k], 'k], 'k],
-    place_c: Ref[ArenaMap[Str['k], Str['k], Seed, 'k], 'k],
-    roots: Ref[ArenaMap[Str['k], Type['k], Seed, 'k], 'k],
-    typed: Ref[ArenaMap[(Str['k], Str['k]), Type['k], Seed, 'k], 'k],
-    // (block label, SSA name) -> whether the value's type is zero-size, as `value_erased_in` finds it
-    erasure: Ref[ArenaMap[(Str['k], Str['k]), bool, Seed, 'k], 'k],
-    blocks: Ref[ArenaMap[Str['k], Block['k], Seed, 'k], 'k],
-    // the current function's values whose code is known (`known_codes`)
-    codes: Ref[ArenaMap[Str['k], (Instr['k], bool), Seed, 'k], 'k],
-    label: Ref[Str['k], 'k],
-    // the index of the instruction being written in its block
-    index: Ref[usize, 'k],
     // what `adapter` found of each function it was asked of
     adapters: ArenaMap[Str['k], Option[(Adapter['k], Fun['k])], Seed, 'k],
     // symbol -> for each of its parameters, whether it takes an aggregate by pointer (`request`)
     by_ref: ArenaMap[Str['k], ArenaVec[bool, 'k], Seed, 'k],
     // symbol of a function whose address is taken -> its by-value entry (`thunk`)
     thunks: ArenaMap[Str['k], Str['k], Seed, 'k],
-    // the parameters of the function being written read through their pointer
-    deref: Ref[ArenaSet[Str['k], Seed, 'k], 'k],
-    // the local places of the function being written read through a parameter's pointer -> the
-    // parameter (`read_through`)
-    param_homes: Ref[ArenaMap[Str['k], Str['k], Seed, 'k], 'k],
     // symbol -> the elements of its tuple result it writes through out pointers (`request`)
     outs: ArenaMap[Str['k], ArenaVec[usize, 'k], Seed, 'k],
     // symbol -> the C type and name of each out pointer's pointee, in element order
@@ -1057,13 +1070,8 @@ exposed struct Backend {
     returns: ArenaMap[Str['k], Type['k], Seed, 'k],
     // symbol -> whether the function has a loop (`has_loop`)
     loops: ArenaMap[Str['k], bool, Seed, 'k],
-    // (block label, value, element) of each element of a returned value already in its out pointer's
-    // pointee
-    at_out: Ref[ArenaSet[(Str['k], Str['k], usize), Seed, 'k], 'k],
-    // the call being written is the one whose result its block returns (`emit_call`)
-    returning: Ref[bool, 'k],
-    // the place paths the call being written passes as out pointers (`by_address`)
-    out_paths: Ref[ArenaVec[Str['k], 'k], 'k],
+    // the function being written (`emit_function`)
+    f: FnContext['k],
 }
 
 fn fail_at(message: Buffer!, pos: Pos) -> ! {
@@ -1176,40 +1184,42 @@ impl Backend['k] {
             requested_at: ArenaMap::new(@cx),
             at: ref_in(@cx, (no_pos(), Option::None)),
             files: ref_in(@cx, ArenaMap::new(@cx)),
-            fun: ref_in(@cx, Option::None),
-            sub: ref_in(@cx, ArenaMap::new(@cx)),
-            substituted: ref_in(@cx, ArenaMap::new(@cx)),
-            locals: ref_in(@cx, ArenaMap::new(@cx)),
 
-            symbol: ref_in(@cx, Str::from_static(&cx, "")),
-            plan: ref_in(@cx, Option::None),
-            params: ref_in(@cx, ArenaVec::new(@cx)),
-            aliases: ref_in(@cx, ArenaMap::new(@cx)),
-            forwards: ref_in(@cx, ArenaMap::new(@cx)),
-            scratch: ref_in(@cx, 0usize),
-            labels: ref_in(@cx, ArenaMap::new(@cx)),
-            temps: ref_in(@cx, ArenaVec::new(@cx)),
-            place_c: ref_in(@cx, ArenaMap::new(@cx)),
-            roots: ref_in(@cx, ArenaMap::new(@cx)),
-            typed: ref_in(@cx, ArenaMap::new(@cx)),
-            erasure: ref_in(@cx, ArenaMap::new(@cx)),
-            blocks: ref_in(@cx, ArenaMap::new(@cx)),
-            codes: ref_in(@cx, ArenaMap::new(@cx)),
-            label: ref_in(@cx, Str::from_static(&cx, "")),
-            index: ref_in(@cx, 0usize),
             adapters: ArenaMap::new(@cx),
             by_ref: ArenaMap::new(@cx),
             thunks: ArenaMap::new(@cx),
-            deref: ref_in(@cx, ArenaSet::new(@cx)),
-            param_homes: ref_in(@cx, ArenaMap::new(@cx)),
             outs: ArenaMap::new(@cx),
             out_params: ArenaMap::new(@cx),
             results: ArenaMap::new(@cx),
             returns: ArenaMap::new(@cx),
             loops: ArenaMap::new(@cx),
-            at_out: ref_in(@cx, ArenaSet::new(@cx)),
-            returning: ref_in(@cx, false),
-            out_paths: ref_in(@cx, ArenaVec::new(@cx)),
+            f: FnContext.{
+                fun: ref_in(@cx, Option::None),
+                sub: ref_in(@cx, ArenaMap::new(@cx)),
+                substituted: ref_in(@cx, ArenaMap::new(@cx)),
+                locals: ref_in(@cx, ArenaMap::new(@cx)),
+                symbol: ref_in(@cx, Str::from_static(&cx, "")),
+                plan: ref_in(@cx, Option::None),
+                params: ref_in(@cx, ArenaVec::new(@cx)),
+                aliases: ref_in(@cx, ArenaMap::new(@cx)),
+                forwards: ref_in(@cx, ArenaMap::new(@cx)),
+                scratch: ref_in(@cx, 0usize),
+                labels: ref_in(@cx, ArenaMap::new(@cx)),
+                temps: ref_in(@cx, ArenaVec::new(@cx)),
+                place_c: ref_in(@cx, ArenaMap::new(@cx)),
+                roots: ref_in(@cx, ArenaMap::new(@cx)),
+                typed: ref_in(@cx, ArenaMap::new(@cx)),
+                erasure: ref_in(@cx, ArenaMap::new(@cx)),
+                blocks: ref_in(@cx, ArenaMap::new(@cx)),
+                codes: ref_in(@cx, ArenaMap::new(@cx)),
+                label: ref_in(@cx, Str::from_static(&cx, "")),
+                index: ref_in(@cx, 0usize),
+                deref: ref_in(@cx, ArenaSet::new(@cx)),
+                param_homes: ref_in(@cx, ArenaMap::new(@cx)),
+                at_out: ref_in(@cx, ArenaSet::new(@cx)),
+                returning: ref_in(@cx, false),
+                out_paths: ref_in(@cx, ArenaVec::new(@cx)),
+            },
         }
     }
 
@@ -1817,7 +1827,7 @@ impl Backend['k] {
     // The code a value of the current function is known to hold (`known_codes`): the `fn`
     // instruction, its type arguments substituted, and whether the value is a closure.
     fn known_code(self, @cx: Domain!['k], arg: Str['k]) -> Option[(Instr['k], bool)] {
-        let (code, wrapped) = match self.codes.copy(&cx).get(&cx, arg) {
+        let (code, wrapped) = match self.f.codes.copy(&cx).get(&cx, arg) {
             Some(found) => found,
             None => return Option::None,
         };
@@ -2089,7 +2099,7 @@ impl Backend['k] {
     // through it, in the entry block, and which nothing but loads and switches names otherwise.
     fn read_through(self, @cx: Domain!['k], fun: Fun['k]) -> ArenaMap[Str['k], Str['k], Seed, 'k] {
         let plan = self.the_plan(&cx);
-        let deref = self.deref.copy(&cx);
+        let deref = self.f.deref.copy(&cx);
         let entry = fun.blocks.at(&cx, 0usize);
         // local -> (block, value) of each whole store into it
         let stores: ArenaMap[Str['k], ArenaVec[(Str['k], Str['k]), 'k], Seed, 'k] = ArenaMap::new(@cx);
@@ -2586,17 +2596,17 @@ impl Backend['k] {
     // ----------------------------------------------------------------- functions --
 
     fn emit_function(self, @cx: Domain!['k], key: FunKey['k], fun: Fun['k], sub: ArenaMap[Str['k], Type['k], Seed, 'k], symbol: Str['k]) {
-        self.fun.set(@cx, Option::Some.(fun));
-        self.sub.set(@cx, sub);
-        self.symbol.set(@cx, symbol);
+        self.f.fun.set(@cx, Option::Some.(fun));
+        self.f.sub.set(@cx, sub);
+        self.f.symbol.set(@cx, symbol);
         self.at.set(@cx, (no_pos(), Option::None));
         let marked = match fun.inline {
             Free => false,
             Never => self.noinline.insert(@cx, symbol),
             Always => self.always_inline.insert(@cx, symbol),
         };
-        self.substituted.copy(&cx).clear(@cx);
-        self.erasure.copy(&cx).clear(@cx);
+        self.f.substituted.copy(&cx).clear(@cx);
+        self.f.erasure.copy(&cx).clear(@cx);
         let components: ArenaMap[(Str['k], usize), ArenaVec[Str['k], 'k], Seed, 'k] = ArenaMap::new(@cx);
         let shapes: ArenaMap[(Str['k], usize), Type['k], Seed, 'k] = ArenaMap::new(@cx);
         let adapters: ArenaMap[Str['k], Adapter['k], Seed, 'k] = ArenaMap::new(@cx);
@@ -2653,7 +2663,7 @@ impl Backend['k] {
             rb = rb + 1usize;
         }
         var plan = Plan::new(@cx, fun, components, adapters, shapes, renames);
-        self.plan.set(@cx, Option::Some.(plan));
+        self.f.plan.set(@cx, Option::Some.(plan));
         let first_roots: ArenaMap[Str['k], Type['k], Seed, 'k] = ArenaMap::new(@cx);
         var fr = 0usize;
         while fr < fun.blocks.at(&cx, 0usize).params.len(&cx) {
@@ -2668,23 +2678,23 @@ impl Backend['k] {
             first_roots.insert(@cx, fun.locals.at(&cx, fl).name, self.substitute_type(@cx, fun.locals.at(&cx, fl).ty));
             fl = fl + 1usize;
         }
-        self.roots.set(@cx, first_roots);
+        self.f.roots.set(@cx, first_roots);
         let homes = self.homes(@cx, key, fun, typed, plan);
         let has_homes = !homes.is_empty(&cx);
         let fun = if has_homes { homed(@cx, fun, homes) } else { fun };
         if has_homes {
-            self.fun.set(@cx, Option::Some.(fun));
+            self.f.fun.set(@cx, Option::Some.(fun));
             plan = Plan::new(@cx, fun, components, adapters, shapes, renames);
-            self.plan.set(@cx, Option::Some.(plan));
+            self.f.plan.set(@cx, Option::Some.(plan));
         }
         let codes = known_codes(@cx, fun);
-        self.codes.set(@cx, codes);
-        self.locals.copy(&cx).clear(@cx);
-        self.aliases.copy(&cx).clear(@cx);
-        self.forwards.copy(&cx).clear(@cx);
-        self.scratch.set(@cx, 0usize);
+        self.f.codes.set(@cx, codes);
+        self.f.locals.copy(&cx).clear(@cx);
+        self.f.aliases.copy(&cx).clear(@cx);
+        self.f.forwards.copy(&cx).clear(@cx);
+        self.f.scratch.set(@cx, 0usize);
         let label_taken = Pool::new(@cx, ArenaSet::new(@cx));
-        let labels = self.labels.copy(&cx);
+        let labels = self.f.labels.copy(&cx);
         labels.clear(@cx);
         var b = 0usize;
         while b < fun.blocks.len(&cx) {
@@ -2693,24 +2703,24 @@ impl Backend['k] {
             b = b + 1usize;
         }
         let decls: ArenaVec[Str['k], 'k] = ArenaVec::new(@cx);
-        let temps = self.temps.copy(&cx);
+        let temps = self.f.temps.copy(&cx);
         temps.clear(@cx);
         let entry = fun.blocks.at(&cx, 0usize);
-        let params = self.params.copy(&cx);
+        let params = self.f.params.copy(&cx);
         params.clear(@cx);
         var n = 0usize;
         while n < entry.params.len(&cx) {
             params.push(@cx, entry.params.at(&cx, n).name);
             n = n + 1usize;
         }
-        let place_c = self.place_c.copy(&cx);
+        let place_c = self.f.place_c.copy(&cx);
         place_c.clear(@cx);
         let cparams: ArenaVec[CParam['k], 'k] = ArenaVec::new(@cx);
         // The parameters taken by pointer: read through it, or copied into the parameter's variable
         // where the function writes that (a call of itself in tail position, or a lend in place).
         let written = self.written_params(@cx, fun);
         let deref: ArenaSet[Str['k], Seed, 'k] = ArenaSet::new(@cx);
-        self.deref.set(@cx, deref);
+        self.f.deref.set(@cx, deref);
         let prologue: ArenaVec[Str['k], 'k] = ArenaVec::new(@cx);
         let refs = self.by_ref.at(&cx, symbol);
         var p = 0usize;
@@ -2758,9 +2768,9 @@ impl Backend['k] {
             self.results.insert(@cx, symbol, ret_type);
             let unit = self.heads.insert(@cx, symbol, (self.c(@cx, self.reduced(@cx, ret_type, outs)), false, cparams));
         }
-        self.at_out.set(@cx, ArenaSet::new(@cx));
+        self.f.at_out.set(@cx, ArenaSet::new(@cx));
         let param_homes = self.read_through(@cx, fun);
-        self.param_homes.set(@cx, param_homes);
+        self.f.param_homes.set(@cx, param_homes);
         var h = 0usize;
         while h < param_homes.positions(&cx) {
             match param_homes.key_at(&cx, h) {
@@ -2799,9 +2809,9 @@ impl Backend['k] {
                 roots.insert(@cx, fun.locals.at(&cx, o).name, self.substitute_type(@cx, fun.locals.at(&cx, o).ty));
                 o = o + 1usize;
             }
-            self.roots.set(@cx, roots);
+            self.f.roots.set(@cx, roots);
         }
-        self.typed.set(@cx, typed);
+        self.f.typed.set(@cx, typed);
         let specialized = !sub.is_empty(&cx);
         typed.each(@cx, |@cx, key: (Str['k], Str['k]), ty: Type['k]| {
             let needed = plan.variables.contains(&cx, key);
@@ -2819,7 +2829,7 @@ impl Backend['k] {
                 }
             }
         });
-        let aliases = self.aliases.copy(&cx);
+        let aliases = self.f.aliases.copy(&cx);
         var f = 0usize;
         while f < plan.param_origins.positions(&cx) {
             match plan.param_origins.key_at(&cx, f) {
@@ -2837,9 +2847,9 @@ impl Backend['k] {
             };
             f = f + 1usize;
         }
-        self.blocks.set(@cx, plan.blocks);
-        self.returning.set(@cx, false);
-        self.out_paths.set(@cx, ArenaVec::new(@cx));
+        self.f.blocks.set(@cx, plan.blocks);
+        self.f.returning.set(@cx, false);
+        self.f.out_paths.set(@cx, ArenaVec::new(@cx));
         // The lines of the body, after the declarations that emitting them may add to.
         var lines = Buffer!::new();
         var pr = 0usize;
@@ -2850,22 +2860,22 @@ impl Backend['k] {
         var e = 0usize;
         while e < plan.emitted.len(&cx) {
             let block = plan.emitted.at(&cx, e);
-            self.label.set(@cx, block.label);
+            self.f.label.set(@cx, block.label);
             line(@lines, Buffer!::new().write(&cx, labels.at(&cx, block.label)).put(": ;"));
             let tail = plan.tail_call(&cx, block);
             let count = if tail { block.instrs.len(&cx) - 1usize } else { block.instrs.len(&cx) };
             var i = 0usize;
             while i < count {
-                self.index.set(@cx, i);
+                self.f.index.set(@cx, i);
                 self.instr(@cx, @lines, block.instrs.at(&cx, i));
                 i = i + 1usize;
             }
-            self.index.set(@cx, count);
+            self.f.index.set(@cx, count);
             if !tail || !self.tail_call(@cx, @lines, block.instrs.at(&cx, count)) {
                 if tail {
-                    self.returning.set(@cx, true);
+                    self.f.returning.set(@cx, true);
                     self.instr(@cx, @lines, block.instrs.at(&cx, count));
-                    self.returning.set(@cx, false);
+                    self.f.returning.set(@cx, false);
                 }
                 self.term(@cx, @lines, block.term);
             }
@@ -2965,7 +2975,7 @@ impl Backend['k] {
                         };
                         o = o + 1usize;
                     }
-                    let root_type = self.roots.copy(&cx).at(&cx, local);
+                    let root_type = self.f.roots.copy(&cx).at(&cx, local);
                     fits = fits && !self.erased(@cx, root_type);
                     if fits {
                         let (_expr, there) = self.place(@cx, path);
@@ -3377,18 +3387,18 @@ impl Backend['k] {
     }
 
     fn the_plan(self, &cx: Domain!['k]) -> Plan['k] {
-        match self.plan.copy(&cx) {
+        match self.f.plan.copy(&cx) {
             Some(plan) => plan,
             None => fail_text(Buffer!::new().put("internal error: no function is being emitted")),
         }
     }
 
     fn substitute_type(self, @cx: Domain!['k], ty: Type['k]) -> Type['k] {
-        let sub = self.sub.copy(&cx);
+        let sub = self.f.sub.copy(&cx);
         if sub.is_empty(&cx) {
             return ty;
         }
-        let done = self.substituted.copy(&cx);
+        let done = self.f.substituted.copy(&cx);
         match done.get(&cx, ty) {
             Some(known) => return known,
             None => (),
@@ -3414,7 +3424,7 @@ impl Backend['k] {
 
     fn cname(self, @cx: Domain!['k], label: Str['k], name: Str['k]) -> Str['k] {
         let key = (label, name);
-        let locals = self.locals.copy(&cx);
+        let locals = self.f.locals.copy(&cx);
         match locals.get(&cx, key) {
             Some(known) => known,
             None => {
@@ -3429,14 +3439,14 @@ impl Backend['k] {
     // lies in (`Plan`).
     fn value_name(self, @cx: Domain!['k], name: Str['k]) -> Str['k] {
         let plan = self.the_plan(&cx);
-        let key = (self.label.copy(&cx), name);
-        if !plan.resident.contains(&cx, key) && self.deref.copy(&cx).contains(&cx, name) && self.label.copy(&cx).eq(&cx, self.fun_entry_label(&cx)) {
-            return Buffer!::new().put("(*").write(&cx, self.cname(@cx, self.label.copy(&cx), name)).put(")").save(@cx);
+        let key = (self.f.label.copy(&cx), name);
+        if !plan.resident.contains(&cx, key) && self.f.deref.copy(&cx).contains(&cx, name) && self.f.label.copy(&cx).eq(&cx, self.fun_entry_label(&cx)) {
+            return Buffer!::new().put("(*").write(&cx, self.cname(@cx, self.f.label.copy(&cx), name)).put(")").save(@cx);
         }
         if !plan.moved.contains(&cx, key) {
-            return match self.aliases.copy(&cx).get(&cx, key) {
+            return match self.f.aliases.copy(&cx).get(&cx, key) {
                 Some(alias) => alias,
-                None => self.cname(@cx, self.label.copy(&cx), name),
+                None => self.cname(@cx, self.f.label.copy(&cx), name),
             };
         }
         match plan.resident.get(&cx, key) {
@@ -3456,18 +3466,18 @@ impl Backend['k] {
         match plan.arrived.get(&cx, key) {
             Some(found) => {
                 let (block, scrutinee, variant) = found;
-                let here = self.label.copy(&cx);
-                self.label.set(@cx, block);
+                let here = self.f.label.copy(&cx);
+                self.f.label.set(@cx, block);
                 let source = self.value_name(@cx, scrutinee);
                 let ty = self.type_of(@cx, scrutinee);
-                self.label.set(@cx, here);
+                self.f.label.set(@cx, here);
                 return self.payload(@cx, source, ty, variant);
             },
             None => (),
         };
-        match self.aliases.copy(&cx).get(&cx, (self.label.copy(&cx), name)) {
+        match self.f.aliases.copy(&cx).get(&cx, (self.f.label.copy(&cx), name)) {
             Some(alias) => alias,
-            None => self.cname(@cx, self.label.copy(&cx), name),
+            None => self.cname(@cx, self.f.label.copy(&cx), name),
         }
     }
 
@@ -3476,7 +3486,7 @@ impl Backend['k] {
     // another, copies one or arrived from a scrutinee reads what that one reads (`Backend.value_base`).
     fn value_base(self, @cx: Domain!['k], name: Str['k]) -> Str['k] {
         let plan = self.the_plan(&cx);
-        let label = self.label.copy(&cx);
+        let label = self.f.label.copy(&cx);
         match plan.resident.get(&cx, (label, name)) {
             Some(path) => {
                 let r = root_of(&cx, path);
@@ -3491,7 +3501,7 @@ impl Backend['k] {
                 } else if self.param_index(&cx, r).is_some() {
                     self.cname(@cx, self.fun_entry_label(&cx), r)
                 } else {
-                    self.place_c.copy(&cx).at(&cx, r)
+                    self.f.place_c.copy(&cx).at(&cx, r)
                 }
             },
             None => match plan.copied.get(&cx, (label, name)) {
@@ -3499,10 +3509,10 @@ impl Backend['k] {
                 None => match plan.arrived.get(&cx, (label, name)) {
                     Some(found) => {
                         let (block, scrutinee, _variant) = found;
-                        let here = self.label.copy(&cx);
-                        self.label.set(@cx, block);
+                        let here = self.f.label.copy(&cx);
+                        self.f.label.set(@cx, block);
                         let base = self.value_base(@cx, scrutinee);
-                        self.label.set(@cx, here);
+                        self.f.label.set(@cx, here);
                         base
                     },
                     None => self.value_name(@cx, name),
@@ -3512,28 +3522,28 @@ impl Backend['k] {
     }
 
     fn fun_entry_label(self, &cx: Domain!['k]) -> Str['k] {
-        match self.fun.copy(&cx) {
+        match self.f.fun.copy(&cx) {
             Some(fun) => fun.blocks.at(&cx, 0usize).label,
             None => fail_text(Buffer!::new().put("internal error: no function is being emitted")),
         }
     }
 
     fn is_live(self, &cx: Domain!['k], name: Str['k]) -> bool {
-        self.the_plan(&cx).is_live(&cx, self.label.copy(&cx), name)
+        self.the_plan(&cx).is_live(&cx, self.f.label.copy(&cx), name)
     }
 
     // Whether the value `name` of the current block has a zero-size type: `erased(type_of(name))`.
     fn value_erased(self, @cx: Domain!['k], name: Str['k]) -> bool {
-        self.value_erased_in(@cx, self.label.copy(&cx), name)
+        self.value_erased_in(@cx, self.f.label.copy(&cx), name)
     }
 
     // Whether the value `name` of block `label` has a zero-size type, kept for the function being
     // emitted once finding it drew no fresh name.
     fn value_erased_in(self, @cx: Domain!['k], label: Str['k], name: Str['k]) -> bool {
-        let known = self.erasure.copy(&cx);
+        let known = self.f.erasure.copy(&cx);
         match known.get(&cx, (label, name)) {
             Some(answer) => answer,
-            None => self.record_value_ctype(@cx, label, name, self.typed.copy(&cx).at(&cx, (label, name))).is(&cx, "void"),
+            None => self.record_value_ctype(@cx, label, name, self.f.typed.copy(&cx).at(&cx, (label, name))).is(&cx, "void"),
         }
     }
 
@@ -3542,13 +3552,13 @@ impl Backend['k] {
         let before = self.counter.next.copy(&cx);
         let ctype = self.c(@cx, self.substitute_type(@cx, ty));
         if self.counter.next.copy(&cx) == before {
-            self.erasure.copy(&cx).insert(@cx, (label, name), ctype.is(&cx, "void"));
+            self.f.erasure.copy(&cx).insert(@cx, (label, name), ctype.is(&cx, "void"));
         }
         ctype
     }
 
     fn type_of(self, @cx: Domain!['k], name: Str['k]) -> Type['k] {
-        self.substitute_type(@cx, self.typed.copy(&cx).at(&cx, (self.label.copy(&cx), name)))
+        self.substitute_type(@cx, self.f.typed.copy(&cx).at(&cx, (self.f.label.copy(&cx), name)))
     }
 
 
@@ -3561,8 +3571,8 @@ impl Backend['k] {
         let first = parts.at(&cx, 0usize);
         let in_value = first.starts_with(&cx, Str::from_static(&cx, "%")) || first.starts_with(&cx, Str::from_static(&cx, "&%"));
         let value = if first.starts_with(&cx, Str::from_static(&cx, "&")) { first.skip(1usize) } else { first };
-        var expr = if in_value { self.value_name(@cx, value) } else { self.place_c.copy(&cx).get_or(&cx, first, Str::from_static(&cx, "")) };
-        var ty = if in_value { self.type_of(@cx, value) } else { self.roots.copy(&cx).at(&cx, first) };
+        var expr = if in_value { self.value_name(@cx, value) } else { self.f.place_c.copy(&cx).get_or(&cx, first, Str::from_static(&cx, "")) };
+        var ty = if in_value { self.type_of(@cx, value) } else { self.f.roots.copy(&cx).at(&cx, first) };
         var i = 1usize;
         while i < parts.len(&cx) {
             let seg = parts.at(&cx, i);
@@ -3642,7 +3652,7 @@ impl Backend['k] {
     // `part`, a type of the specialization being written, has no size below 2^64: reported at the call
     // that requested the specialization, as source writes the type, for a program lowered from source.
     fn too_large(self, @cx: Domain!['k], part: Type['k]) -> ! {
-        let owner = match self.fun.copy(&cx) {
+        let owner = match self.f.fun.copy(&cx) {
             Some(fun) => fun.name,
             None => Str::from_static(&cx, ""),
         };
@@ -3651,7 +3661,7 @@ impl Backend['k] {
             fail_text(Buffer!::new().put("backend: ").write(&cx, show(@cx, part))
                 .put(" is too large: its size is not below 2^64 bytes, in a specialization of ").write(&cx, owner));
         }
-        let (pos, home) = self.requested_at.get_or(&cx, self.symbol.copy(&cx), (no_pos(), Option::None));
+        let (pos, home) = self.requested_at.get_or(&cx, self.f.symbol.copy(&cx), (no_pos(), Option::None));
         let file = match home {
             Some(m) => files.get_or(&cx, m, Str::from_static(&cx, "")),
             None => Str::from_static(&cx, ""),
@@ -3666,7 +3676,7 @@ impl Backend['k] {
     // lend in place, a fused or resident value, a copy, a forwarded load), else its operation's rule in
     // `emit`.
     fn instr(self, @cx: Domain!['k], @lines: Buffer!, instr: Instr['k]) {
-        let home = match self.fun.copy(&cx) {
+        let home = match self.f.fun.copy(&cx) {
             Some(fun) => fun.home,
             None => Option::None,
         };
@@ -3688,8 +3698,8 @@ impl Backend['k] {
             }
         }
         let plan = self.the_plan(&cx);
-        let label = self.label.copy(&cx);
-        let index = self.index.copy(&cx);
+        let label = self.f.label.copy(&cx);
+        let index = self.f.index.copy(&cx);
         let after_lend = index > 0usize && plan.in_place.contains(&cx, (label, index - 1usize));
         match plan.in_place.get(&cx, (label, index)) {
             Some(paths) => {
@@ -3711,19 +3721,19 @@ impl Backend['k] {
             return;
         }
         if plan.unwritten.contains(&cx, (label, index))
-            || op.is(&cx, "store") && self.param_homes.copy(&cx).contains(&cx, a.at(&cx, 0usize)) {
+            || op.is(&cx, "store") && self.f.param_homes.copy(&cx).contains(&cx, a.at(&cx, 0usize)) {
             return;
         }
         if op.is(&cx, "store") && index > 0usize && plan.fused.contains(&cx, (label, index - 1usize)) {
-            self.store_in_place(@cx, @lines, a.at(&cx, 0usize), self.blocks.copy(&cx).at(&cx, label).instrs.at(&cx, index - 1usize));
+            self.store_in_place(@cx, @lines, a.at(&cx, 0usize), self.f.blocks.copy(&cx).at(&cx, label).instrs.at(&cx, index - 1usize));
             return;
         }
         if plan.is_copy(&cx, label, index, instr) {
-            let unit = self.aliases.copy(&cx).insert(@cx, (label, instr.lhs.at(&cx, 0usize)), self.value_name(@cx, a.at(&cx, 0usize)));
+            let unit = self.f.aliases.copy(&cx).insert(@cx, (label, instr.lhs.at(&cx, 0usize)), self.value_name(@cx, a.at(&cx, 0usize)));
             return;
         }
         if op.is(&cx, "load") && plan.forwarded.contains(&cx, a.at(&cx, 0usize)) {
-            let unit = self.aliases.copy(&cx).insert(@cx, (label, instr.lhs.at(&cx, 0usize)), self.forwards.copy(&cx).at(&cx, a.at(&cx, 0usize)));
+            let unit = self.f.aliases.copy(&cx).insert(@cx, (label, instr.lhs.at(&cx, 0usize)), self.f.forwards.copy(&cx).at(&cx, a.at(&cx, 0usize)));
             return;
         }
         match C::op_of(&cx, op) {
@@ -3981,7 +3991,7 @@ impl Backend['k] {
         let a = instr.args;
         if self.the_plan(&cx).forwarded.contains(&cx, a.at(&cx, 0usize)) {
             if !self.value_erased(@cx, a.at(&cx, 1usize)) {
-                let unit = self.forwards.copy(&cx).insert(@cx, a.at(&cx, 0usize), self.value_name(@cx, a.at(&cx, 1usize)));
+                let unit = self.f.forwards.copy(&cx).insert(@cx, a.at(&cx, 0usize), self.value_name(@cx, a.at(&cx, 1usize)));
             }
             return;
         }
@@ -4058,13 +4068,13 @@ impl Backend['k] {
     // value is returned and read nothing else, those elements to `*out` (then marked as there).
     fn away(self, @cx: Domain!['k], name: Str['k]) -> ArenaVec[(usize, Str['k]), 'k] {
         let plan = self.the_plan(&cx);
-        let label = self.label.copy(&cx);
+        let label = self.f.label.copy(&cx);
         let key = (label, name);
         if plan.made_home.contains(&cx, key) {
             return plan.homed.at(&cx, plan.shared.at(&cx, key));
         }
         let away: ArenaVec[(usize, Str['k]), 'k] = ArenaVec::new(@cx);
-        let symbol = self.symbol.copy(&cx);
+        let symbol = self.f.symbol.copy(&cx);
         let outs = self.out_pointers(@cx, symbol);
         if outs.is_empty(&cx) || !self.returned_alone(@cx, name) {
             return away;
@@ -4072,7 +4082,7 @@ impl Backend['k] {
         let ks = self.outs.at(&cx, symbol);
         var k = 0usize;
         while k < ks.len(&cx) {
-            let added = self.at_out.copy(&cx).insert(@cx, (label, name, ks.at(&cx, k)));
+            let added = self.f.at_out.copy(&cx).insert(@cx, (label, name, ks.at(&cx, k)));
             k = k + 1usize;
         }
         var o = 0usize;
@@ -4088,7 +4098,7 @@ impl Backend['k] {
     // the block reads it nowhere else.
     fn returned_alone(self, @cx: Domain!['k], name: Str['k]) -> bool {
         let plan = self.the_plan(&cx);
-        let block = self.blocks.copy(&cx).at(&cx, self.label.copy(&cx));
+        let block = self.f.blocks.copy(&cx).at(&cx, self.f.label.copy(&cx));
         let returned = match block.term {
             Ret(value, _pos) => value,
             Jmp(edge, _pos) => match plan.return_index.get(&cx, edge.target) {
@@ -4147,7 +4157,7 @@ impl Backend['k] {
     // returned.
     // Whether the current function has a loop: an edge to a block no later in reverse postorder.
     fn has_loop(self, @cx: Domain!['k]) -> bool {
-        let symbol = self.symbol.copy(&cx);
+        let symbol = self.f.symbol.copy(&cx);
         match self.loops.get(&cx, symbol) {
             Some(known) => return known,
             None => (),
@@ -4183,7 +4193,7 @@ impl Backend['k] {
     }
 
     fn give_back(self, @cx: Domain!['k], @lines: Buffer!, name: Str['k], value: Str['k], indent: Str['k]) {
-        let symbol = self.symbol.copy(&cx);
+        let symbol = self.f.symbol.copy(&cx);
         let outs = self.out_pointers(@cx, symbol);
         if outs.is_empty(&cx) {
             // A struct or tuple variable a function with a loop returns is returned a member at a
@@ -4219,12 +4229,12 @@ impl Backend['k] {
         let ks = self.outs.at(&cx, symbol);
         let whole = self.results.at(&cx, symbol);
         let members = self.members(@cx, self.shape(@cx, whole));
-        let label = self.label.copy(&cx);
+        let label = self.f.label.copy(&cx);
         var o = 0usize;
         while o < ks.len(&cx) && o < outs.len(&cx) {
             let k = ks.at(&cx, o);
             let (_ctype, cname) = outs.at(&cx, o);
-            if !self.at_out.copy(&cx).contains(&cx, (label, name, k)) {
+            if !self.f.at_out.copy(&cx).contains(&cx, (label, name, k)) {
                 let (member, _t) = members.at(&cx, k);
                 line(@lines, Buffer!::new().write(&cx, indent).put("*").write(&cx, cname).put(" = ").write(&cx, value).put(".").write(&cx, member).put(";"));
             }
@@ -4278,7 +4288,7 @@ impl Backend['k] {
         while i < instr.lhs.len(&cx) && i < access.len(&cx) {
             let lhs = instr.lhs.at(&cx, i);
             let (member, t) = access.at(&cx, i);
-            if self.is_live(&cx, lhs) && !self.value_erased(@cx, lhs) && !self.the_plan(&cx).resident.contains(&cx, (self.label.copy(&cx), lhs)) {
+            if self.is_live(&cx, lhs) && !self.value_erased(@cx, lhs) && !self.the_plan(&cx).resident.contains(&cx, (self.f.label.copy(&cx), lhs)) {
                 let name = self.value_name(@cx, lhs);
                 // A pointer to a zero-size component is the pointer to the whole: they may share an address.
                 if pointer && self.erased(@cx, t) {
@@ -4560,7 +4570,7 @@ impl Backend['k] {
             y = y + 1usize;
         }
         let lhs = if adapter.returns {
-            let after = self.blocks.copy(&cx).at(&cx, self.label.copy(&cx)).instrs.at(&cx, self.index.copy(&cx) + 1usize).lhs;
+            let after = self.f.blocks.copy(&cx).at(&cx, self.f.label.copy(&cx)).instrs.at(&cx, self.f.index.copy(&cx) + 1usize).lhs;
             let only: ArenaVec[Str['k], 'k] = ArenaVec::new(@cx);
             only.push(@cx, after.at(&cx, after.len(&cx) - 1usize));
             only
@@ -4582,7 +4592,7 @@ impl Backend['k] {
         var k = 0usize;
         while k < instr.lhs.len(&cx) && k < paths.len(&cx) {
             let name = instr.lhs.at(&cx, k);
-            if self.is_live(&cx, name) && !self.value_erased(@cx, name) && !plan.resident.contains(&cx, (self.label.copy(&cx), name)) {
+            if self.is_live(&cx, name) && !self.value_erased(@cx, name) && !plan.resident.contains(&cx, (self.f.label.copy(&cx), name)) {
                 let (expr, _ty) = self.place(@cx, paths.at(&cx, k));
                 line(@lines, Buffer!::new().write(&cx, self.value_name(@cx, name)).put(" = ").write(&cx, expr).put(";"));
             }
@@ -4601,7 +4611,7 @@ impl Backend['k] {
         };
         let rows = self.members(@cx, self.shape(@cx, ty));
         let plan = self.the_plan(&cx);
-        let label = self.label.copy(&cx);
+        let label = self.f.label.copy(&cx);
         var k = 0usize;
         while k < rows.len(&cx) && k < construct.args.len(&cx) && k < labels.len(&cx) {
             let (member, t) = rows.at(&cx, k);
@@ -4639,7 +4649,7 @@ impl Backend['k] {
     // cgen.py).
     fn by_address(self, @cx: Domain!['k], @lines: Buffer!, arg: Str['k], args: ArenaVec[Str['k], 'k]) -> Str['k] {
         let expr = self.value_name(@cx, arg);
-        let path = self.the_plan(&cx).resident.get_or(&cx, (self.label.copy(&cx), arg), Str::from_static(&cx, ""));
+        let path = self.the_plan(&cx).resident.get_or(&cx, (self.f.label.copy(&cx), arg), Str::from_static(&cx, ""));
         var unsafe_spot = false;
         if path.starts_with(&cx, Str::from_static(&cx, "&")) {
             var g = 0usize;
@@ -4647,7 +4657,7 @@ impl Backend['k] {
                 unsafe_spot = is_place(&cx, args.at(&cx, g)) && overlap(&cx, args.at(&cx, g), path);
                 g = g + 1usize;
             }
-            let out_paths = self.out_paths.copy(&cx);
+            let out_paths = self.f.out_paths.copy(&cx);
             var q = 0usize;
             while !unsafe_spot && q < out_paths.len(&cx) {
                 unsafe_spot = overlap(&cx, out_paths.at(&cx, q), path);
@@ -4657,9 +4667,9 @@ impl Backend['k] {
         if !unsafe_spot {
             return Buffer!::new().put("&").write(&cx, expr).save(@cx);
         }
-        let copy = allocate(@cx, Buffer!::new().put("arg_").put(self.scratch.copy(&cx)).save(@cx), self.taken);
-        self.scratch.set(@cx, self.scratch.copy(&cx) + 1usize);
-        self.temps.copy(&cx).push(@cx, Buffer!::new().write(&cx, self.c(@cx, self.type_of(@cx, arg))).put(" ").write(&cx, copy).put(";").save(@cx));
+        let copy = allocate(@cx, Buffer!::new().put("arg_").put(self.f.scratch.copy(&cx)).save(@cx), self.taken);
+        self.f.scratch.set(@cx, self.f.scratch.copy(&cx) + 1usize);
+        self.f.temps.copy(&cx).push(@cx, Buffer!::new().write(&cx, self.c(@cx, self.type_of(@cx, arg))).put(" ").write(&cx, copy).put(";").save(@cx));
         line(@lines, Buffer!::new().write(&cx, copy).put(" = ").write(&cx, expr).put(";"));
         Buffer!::new().put("&").write(&cx, copy).save(@cx)
     }
@@ -4667,14 +4677,14 @@ impl Backend['k] {
     fn emit_call(self, @cx: Domain!['k], @lines: Buffer!, instr: Instr['k], callee: Str['k], ret: Type['k], sub: ArenaMap[Str['k], Type['k], Seed, 'k], args: ArenaVec[Str['k], 'k],
         refs: ArenaVec[bool, 'k], outs: ArenaVec[usize, 'k]) {
         let name = instr.lhs.at(&cx, 0usize);
-        let label = self.label.copy(&cx);
+        let label = self.f.label.copy(&cx);
         let result = subst(@cx, ret, sub, self.counter);
         let live = !self.erased(@cx, result) && self.is_live(&cx, name);
         let dst = if live { self.value_name(@cx, name) } else { Str::from_static(&cx, "") };
         let homed = if live && self.the_plan(&cx).made_home.contains(&cx, (label, name)) { self.away(@cx, name) } else { ArenaVec::new(@cx) };
         let members = if outs.is_empty(&cx) { ArenaVec::new(@cx) } else { self.members(@cx, self.shape(@cx, result)) };
-        let current = self.symbol.copy(&cx);
-        let own_ks = if self.returning.copy(&cx) { self.outs.at(&cx, current) } else { ArenaVec::new(@cx) };
+        let current = self.f.symbol.copy(&cx);
+        let own_ks = if self.f.returning.copy(&cx) { self.outs.at(&cx, current) } else { ArenaVec::new(@cx) };
         let own = self.out_pointers(@cx, current);
         let pointers: ArenaVec[Str['k], 'k] = ArenaVec::new(@cx);
         let out_paths: ArenaVec[Str['k], 'k] = ArenaVec::new(@cx);
@@ -4697,22 +4707,22 @@ impl Backend['k] {
                         None => fail_text(Buffer!::new().put("internal error: no out pointer")),
                     };
                     pointers.push(@cx, cname);
-                    let added = self.at_out.copy(&cx).insert(@cx, (label, name, k));
+                    let added = self.f.at_out.copy(&cx).insert(@cx, (label, name, k));
                 } else if live {
                     let (member, _t) = members.at(&cx, k);
                     pointers.push(@cx, Buffer!::new().writef_with(&cx, f"&{dst}.{member}").save(@cx));
                 } else {
-                    let temp = allocate(@cx, Buffer!::new().put("arg_").put(self.scratch.copy(&cx)).save(@cx), self.taken);
-                    self.scratch.set(@cx, self.scratch.copy(&cx) + 1usize);
-                    self.temps.copy(&cx).push(@cx, Buffer!::new().write(&cx, self.c(@cx, self.element(@cx, result, k))).put(" ").write(&cx, temp).put(";").save(@cx));
+                    let temp = allocate(@cx, Buffer!::new().put("arg_").put(self.f.scratch.copy(&cx)).save(@cx), self.taken);
+                    self.f.scratch.set(@cx, self.f.scratch.copy(&cx) + 1usize);
+                    self.f.temps.copy(&cx).push(@cx, Buffer!::new().write(&cx, self.c(@cx, self.element(@cx, result, k))).put(" ").write(&cx, temp).put(";").save(@cx));
                     pointers.push(@cx, Buffer!::new().put("&").write(&cx, temp).save(@cx));
                 },
             };
             o = o + 1usize;
         }
-        self.out_paths.set(@cx, out_paths);
+        self.f.out_paths.set(@cx, out_paths);
         let operands = self.operands(@cx, @lines, args, refs);
-        self.out_paths.set(@cx, ArenaVec::new(@cx));
+        self.f.out_paths.set(@cx, ArenaVec::new(@cx));
         let passed: ArenaVec[Str['k], 'k] = ArenaVec::new(@cx);
         if !operands.is_empty() {
             passed.push(@cx, operands);
@@ -4728,9 +4738,9 @@ impl Backend['k] {
             if !live || self.erased(@cx, reduced) {
                 line(@lines, Buffer!::new().write(&cx, call).put(";"));
             } else {
-                let temp = allocate(@cx, Buffer!::new().put("ret_").put(self.scratch.copy(&cx)).save(@cx), self.taken);
-                self.scratch.set(@cx, self.scratch.copy(&cx) + 1usize);
-                self.temps.copy(&cx).push(@cx, Buffer!::new().write(&cx, self.c(@cx, reduced)).put(" ").write(&cx, temp).put(";").save(@cx));
+                let temp = allocate(@cx, Buffer!::new().put("ret_").put(self.f.scratch.copy(&cx)).save(@cx), self.taken);
+                self.f.scratch.set(@cx, self.f.scratch.copy(&cx) + 1usize);
+                self.f.temps.copy(&cx).push(@cx, Buffer!::new().write(&cx, self.c(@cx, reduced)).put(" ").write(&cx, temp).put(";").save(@cx));
                 line(@lines, Buffer!::new().write(&cx, temp).put(" = ").write(&cx, call).put(";"));
                 let rows = self.members(@cx, self.shape(@cx, reduced));
                 var r = 0usize;
@@ -5004,7 +5014,7 @@ impl Backend['k] {
             },
             Switch(scrutinee, ty, arms, _pos) => self.switch(@cx, @lines, scrutinee, ty, arms),
             Unreachable(_pos) => {
-                let instrs = self.blocks.copy(&cx).at(&cx, self.label.copy(&cx)).instrs;
+                let instrs = self.f.blocks.copy(&cx).at(&cx, self.f.label.copy(&cx)).instrs;
                 // A `trap` has written its own.
                 if instrs.is_empty(&cx) || !instrs.at(&cx, instrs.len(&cx) - 1usize).op.is(&cx, "trap") {
                     line(@lines, Buffer!::new().put("KUR_TRAP();"));
@@ -5025,7 +5035,7 @@ impl Backend['k] {
     // Assigns parameters with storage, or returns the value passed to a return join.
     fn edge(self, @cx: Domain!['k], @lines: Buffer!, edge: Edge['k], payload: Option[Str['k]], source: Str['k], indent: Str['k]) {
         let plan = self.the_plan(&cx);
-        let target = self.blocks.copy(&cx).at(&cx, edge.target);
+        let target = self.f.blocks.copy(&cx).at(&cx, edge.target);
         let skip = if payload.is_some() { 1usize } else { 0usize };
         match plan.return_index.get(&cx, target.label) {
             Some(index) => {
@@ -5042,7 +5052,7 @@ impl Backend['k] {
         let moves: ArenaVec[Move['k], 'k] = ArenaVec::new(@cx);
         // (place path, value) of each homed component the edge writes, after every other assignment
         let homes: ArenaVec[(Str['k], Str['k]), 'k] = ArenaVec::new(@cx);
-        let label = self.label.copy(&cx);
+        let label = self.f.label.copy(&cx);
         var p = 0usize;
         while p < target.params.len(&cx) {
             let binding = target.params.at(&cx, p);
@@ -5086,7 +5096,7 @@ impl Backend['k] {
             self.write_home(@cx, @lines, path, value, indent);
             h = h + 1usize;
         }
-        line(@lines, Buffer!::new().write(&cx, indent).put("goto ").write(&cx, self.labels.copy(&cx).at(&cx, target.label)).put(";"));
+        line(@lines, Buffer!::new().write(&cx, indent).put("goto ").write(&cx, self.f.labels.copy(&cx).at(&cx, target.label)).put(";"));
     }
 
     // Assigns each move at once: one after another when no assignment overwrites what a later one
@@ -5117,9 +5127,9 @@ impl Backend['k] {
             var i = 0usize;
             while i < moves.len(&cx) {
                 let move = moves.at(&cx, i);
-                let temp = allocate(@cx, Buffer!::new().put("edge_").put(self.scratch.copy(&cx)).save(@cx), self.taken);
-                self.scratch.set(@cx, self.scratch.copy(&cx) + 1usize);
-                self.temps.copy(&cx).push(@cx, Buffer!::new().write(&cx, self.c(@cx, self.substitute_type(@cx, move.ty))).put(if move.place { "*" } else { "" })
+                let temp = allocate(@cx, Buffer!::new().put("edge_").put(self.f.scratch.copy(&cx)).save(@cx), self.taken);
+                self.f.scratch.set(@cx, self.f.scratch.copy(&cx) + 1usize);
+                self.f.temps.copy(&cx).push(@cx, Buffer!::new().write(&cx, self.c(@cx, self.substitute_type(@cx, move.ty))).put(if move.place { "*" } else { "" })
                     .put(" ").write(&cx, temp).put(";").save(@cx));
                 line(@lines, Buffer!::new().write(&cx, indent).write(&cx, temp).put(" = ").write(&cx, move.value).put(";"));
                 temps.push(@cx, temp);
@@ -5208,8 +5218,8 @@ impl Backend['k] {
     // Whether the C variable `source` is one of the entry block's parameters.
     fn names_param(self, &cx: Domain!['k], source: Str['k]) -> bool {
         let entry = self.fun_entry_label(&cx);
-        let locals = self.locals.copy(&cx);
-        let params = self.params.copy(&cx);
+        let locals = self.f.locals.copy(&cx);
+        let params = self.f.params.copy(&cx);
         var p = 0usize;
         while p < params.len(&cx) {
             match locals.get(&cx, (entry, params.at(&cx, p))) {
@@ -5227,7 +5237,7 @@ impl Backend['k] {
 
     // The position of `name` among the entry block's parameters.
     fn param_index(self, &cx: Domain!['k], name: Str['k]) -> Option[usize] {
-        self.params.copy(&cx).index_of(&cx, name)
+        self.f.params.copy(&cx).index_of(&cx, name)
     }
 
     // A call whose result its block returns (`Plan::tail_call`), as a jump when the C allows one: see
@@ -5267,7 +5277,7 @@ impl Backend['k] {
             g = g + 1usize;
         }
         let symbol = self.request(@cx, key, fun, sub);
-        let current = self.symbol.copy(&cx);
+        let current = self.f.symbol.copy(&cx);
         if symbol.eq(&cx, current) {
             let plan = self.the_plan(&cx);
             let entry = fun.blocks.at(&cx, 0usize);
@@ -5289,7 +5299,7 @@ impl Backend['k] {
                 p = p + 1usize;
             }
             self.assign(@cx, @lines, moves, Str::from_static(&cx, ""));
-            line(@lines, Buffer!::new().put("goto ").write(&cx, self.labels.copy(&cx).at(&cx, entry.label)).put(";"));
+            line(@lines, Buffer!::new().put("goto ").write(&cx, self.f.labels.copy(&cx).at(&cx, entry.label)).put(";"));
             return true;
         }
         let (ret, _noreturn, all_params) = self.heads.at(&cx, current);
