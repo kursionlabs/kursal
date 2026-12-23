@@ -272,6 +272,122 @@ fn sign_bit() -> u64 {
     9223372036854775808u64
 }
 
+// A builtin type and its arguments: one brand for `Brand`, one type for the others but `Never`,
+// which takes none. Any other builtin is no type (`not_a_type`).
+forall 'k.
+fn builtin_type(@cx: Domain!['k], name: Str['k], args: ArenaVec[Type['k], 'k], pos: Pos, not_a_type: Str['k]) -> Result[Type['k], SigError['k]] {
+    if name.is(&cx, "Brand") {
+        if args.len(&cx) != 1usize || !is_skolem(args.at(&cx, 0usize)) {
+            return sig_error(Str::from_static(&cx, "Brand requires exactly one brand argument"), pos);
+        }
+        return Result::Ok.(Type::Brand.(ref_in(@cx, args.at(&cx, 0usize))));
+    }
+    if name.is(&cx, "Never") {
+        if !args.is_empty(&cx) {
+            return sig_error(Str::from_static(&cx, "Never takes no type arguments"), pos);
+        }
+        return Result::Ok.(Type::Never);
+    }
+    if !name.is(&cx, "NonNull") && !name.is(&cx, "Obligation") && !name.is(&cx, "Ownership") {
+        return sig_error(not_a_type, pos);
+    }
+    if args.len(&cx) != 1usize || is_skolem(args.at(&cx, 0usize)) {
+        return sig_error(Buffer!::new().writef_with(&cx, f"{name} requires exactly one type argument").save(@cx), pos);
+    }
+    let arg = args.at(&cx, 0usize);
+    Result::Ok.(if name.is(&cx, "NonNull") {
+        C::non_null(@cx, arg)
+    } else if name.is(&cx, "Obligation") {
+        Type::Obligation.(ref_in(@cx, arg))
+    } else {
+        Type::Ownership.(ref_in(@cx, arg))
+    })
+}
+
+// `==` and `!=` on booleans.
+forall 'k.
+fn fold_boolean_equality(@cx: Domain!['k], expr: S::Binop['k], a: ConstValue['k], b: ConstValue['k]) -> Result[ConstValue['k], SigError['k]] {
+    let op = expr.op;
+    if !is_boolean(&cx, b) {
+        return sig_error(Str::from_static(&cx, "constant comparison operands must have the same type"), expr.pos);
+    }
+    let unit = match a {
+        Bool(x) => match b {
+            Bool(y) => return Result::Ok.(ConstValue::Bool.((x == y) == op.is(&cx, "=="))),
+            _ => (),
+        },
+        _ => (),
+    };
+    Result::Ok.(op_value(&cx, binop_name(&cx, op), ArenaVec::two(@cx, a, b), C::bool_type(&cx)))
+}
+
+// `x op y` for a comparison of two integers of a type, signed or not.
+forall 'k.
+fn compare_integers(&cx: Domain!['k], op: Str['k], x: u64, y: u64, signed: bool) -> bool {
+    // Both values are sign-extended in a signed type: flipping the sign bit orders them as unsigned
+    // numbers.
+    let flip = if signed { sign_bit() } else { 0u64 };
+    let p = x ^ flip;
+    let q = y ^ flip;
+    if op.is(&cx, "==") {
+        p == q
+    } else if op.is(&cx, "!=") {
+        p != q
+    } else if op.is(&cx, "<") {
+        p < q
+    } else if op.is(&cx, "<=") {
+        p <= q
+    } else if op.is(&cx, ">") {
+        p > q
+    } else {
+        p >= q
+    }
+}
+
+// `x op y` in the integer type `name`, before wrapping to it: division rounds toward zero, and a shift
+// is by `y` modulo the width.
+forall 'k.
+fn integer_arith(&cx: Domain!['k], op: Str['k], x: u64, y: u64, name: Str['k]) -> u64 {
+    let signed = is_signed(&cx, name);
+    let bits = C::integer_bits(&cx, name) as u64;
+    if op.is(&cx, "/") || op.is(&cx, "%") {
+        // The quotient rounds toward zero, from the magnitudes; the most negative i64's magnitude,
+        // 2^63, fits in a u64.
+        let x_negative = signed && x >= sign_bit();
+        let y_negative = signed && y >= sign_bit();
+        let x_magnitude = if x_negative { 0u64 - x } else { x };
+        let y_magnitude = if y_negative { 0u64 - y } else { y };
+        let magnitude = x_magnitude / y_magnitude;
+        let q = if x_negative == y_negative { magnitude } else { 0u64 - magnitude };
+        if op.is(&cx, "/") { q } else { x - q * y }
+    } else if op.is(&cx, "<<") || op.is(&cx, ">>") {
+        // `y % bits` of the whole value: the width is a power of two.
+        let shift = y & (bits - 1u64);
+        if op.is(&cx, "<<") {
+            x << shift
+        } else if signed && x >= sign_bit() {
+            // An arithmetic shift of a negative value.
+            (((x ^ all_bits()) >> shift) ^ all_bits())
+        } else {
+            x >> shift
+        }
+    } else if op.is(&cx, "+") {
+        x + y
+    } else if op.is(&cx, "-") {
+        x - y
+    } else if op.is(&cx, "*") {
+        x * y
+    } else if op.is(&cx, "&") {
+        x & y
+    } else if op.is(&cx, "|") {
+        x | y
+    } else if op.is(&cx, "^") {
+        x ^ y
+    } else {
+        fail(Buffer!::new().put("internal error: no constant operator ").write(&cx, op))
+    }
+}
+
 // An integer constant's value as Python writes it.
 forall 'k.
 fn int_text(@cx: Domain!['k], value: u64, name: Str['k]) -> Str['k] {
@@ -531,12 +647,26 @@ impl Signatures['k] {
             types_ready: ref_in(@cx, false),
             counter,
         };
-        let order = s.aliases_in_order(@cx);
+        // The passes, in order; each stops at its errors.
+        s.declare_aliases(@cx);
+        s.declare_premises(@cx);
+        s.declare_types(@cx);
+        s.check_deferred(@cx);
+        s.check_linearity_marks(@cx);
+        s.declare_items(@cx);
+        s.check_conformance(@cx);
+        s
+    }
+
+    // Each type alias, after the aliases it names; one that names a failed alias fails too, unreported.
+    fn declare_aliases(self, @cx: Domain!['k]) {
+        let resolver = self.r;
+        let order = self.aliases_in_order(@cx);
         let failed: ArenaSet[u32, Seed, 'k] = ArenaSet::new(@cx);
         var a = 0usize;
         while a < order.len(&cx) {
             let decl = order.at(&cx, a);
-            let named = s.aliases_named(@cx, alias_node(&cx, decl).body);
+            let named = self.aliases_named(@cx, alias_node(&cx, decl).body);
             var blocked = false;
             var n = 0usize;
             while n < named.len(&cx) {
@@ -547,7 +677,7 @@ impl Signatures['k] {
                 failed.insert(@cx, decl.id);
             } else {
                 resolver.locate(@cx, decl.home, named_pos(decl.node));
-                let unit = match s.reported(@cx, s.alias(@cx, decl)) {
+                let unit = match self.reported(@cx, self.alias(@cx, decl)) {
                     Some(_t) => (),
                     None => { failed.insert(@cx, decl.id); },
                 };
@@ -556,12 +686,17 @@ impl Signatures['k] {
             a = a + 1usize;
         }
         resolver.stop(@cx);
-        let premise_order = s.premise_decls_in_order(@cx);
-        failed.clear(@cx);
-        a = 0usize;
+    }
+
+    // Each named premise, after the named premises it names, as `declare_aliases`.
+    fn declare_premises(self, @cx: Domain!['k]) {
+        let resolver = self.r;
+        let premise_order = self.premise_decls_in_order(@cx);
+        let failed: ArenaSet[u32, Seed, 'k] = ArenaSet::new(@cx);
+        var a = 0usize;
         while a < premise_order.len(&cx) {
             let decl = premise_order.at(&cx, a);
-            let named = s.premise_decls_named(@cx, premise_node(&cx, decl));
+            let named = self.premise_decls_named(@cx, premise_node(&cx, decl));
             var blocked = false;
             var n = 0usize;
             while n < named.len(&cx) {
@@ -572,7 +707,7 @@ impl Signatures['k] {
                 failed.insert(@cx, decl.id);
             } else {
                 resolver.locate(@cx, decl.home, named_pos(decl.node));
-                let unit = match s.reported(@cx, s.expansion(@cx, decl)) {
+                let unit = match self.reported(@cx, self.expansion(@cx, decl)) {
                     Some(_b) => (),
                     None => { failed.insert(@cx, decl.id); },
                 };
@@ -581,6 +716,11 @@ impl Signatures['k] {
             a = a + 1usize;
         }
         resolver.stop(@cx);
+    }
+
+    // Each struct, enum and tuple type, then the check that no type expands into itself without end.
+    fn declare_types(self, @cx: Domain!['k]) {
+        let resolver = self.r;
         let scopes = resolver.scopes.values(@cx);
         var i = 0usize;
         while i < scopes.len(&cx) {
@@ -590,9 +730,9 @@ impl Signatures['k] {
                 let decl = decls.at(&cx, k);
                 if decl.kind.is(&cx, "struct") || decl.kind.is(&cx, "enum") || decl.kind.is(&cx, "tuple") {
                     resolver.locate(@cx, decl.home, named_pos(decl.node));
-                    s.declaring.set(@cx, Option::Some.(decl));
-                    let unit = match s.reported(@cx, s.type_decl(@cx, decl)) {
-                        Some(type_decl) => { s.types.insert(@cx, s.name(@cx, decl), type_decl); },
+                    self.declaring.set(@cx, Option::Some.(decl));
+                    let unit = match self.reported(@cx, self.type_decl(@cx, decl)) {
+                        Some(type_decl) => { self.types.insert(@cx, self.name(@cx, decl), type_decl); },
                         None => (),
                     };
                     resolver.unlocate(@cx);
@@ -610,35 +750,46 @@ impl Signatures['k] {
             while k < decls.len(&cx) {
                 let decl = decls.at(&cx, k);
                 if decl.kind.is(&cx, "struct") || decl.kind.is(&cx, "enum") || decl.kind.is(&cx, "tuple") {
-                    places.insert(@cx, s.name(@cx, decl), (resolver.file(&cx, decl.home), name_pos(decl.node)));
+                    places.insert(@cx, self.name(@cx, decl), (resolver.file(&cx, decl.home), name_pos(decl.node)));
                 }
                 k = k + 1usize;
             }
             i = i + 1usize;
         }
-        check_type_expansion(@cx, s.program(@cx), counter, places);
-        s.types_ready.set(@cx, true);
-        i = 0usize;
-        while i < s.copy_checks.len(&cx) {
-            let (ty, kinds, declaring, pos) = s.copy_checks.at(&cx, i);
+        check_type_expansion(@cx, self.program(@cx), self.counter, places);
+    }
+
+    // Every type is known now (`types_ready`): the checks of type arguments that waited for them.
+    fn check_deferred(self, @cx: Domain!['k]) {
+        let resolver = self.r;
+        self.types_ready.set(@cx, true);
+        var i = 0usize;
+        while i < self.copy_checks.len(&cx) {
+            let (ty, kinds, declaring, pos) = self.copy_checks.at(&cx, i);
             resolver.locate(@cx, declaring.home, named_pos(declaring.node));
-            let unit = s.reported(@cx, s.require_copy(@cx, ty, kinds, pos));
+            let unit = self.reported(@cx, self.require_copy(@cx, ty, kinds, pos));
             resolver.unlocate(@cx);
             i = i + 1usize;
         }
         i = 0usize;
-        while i < s.foreach_checks.len(&cx) {
-            let (formed, kinds, declaring, pos) = s.foreach_checks.at(&cx, i);
+        while i < self.foreach_checks.len(&cx) {
+            let (formed, kinds, declaring, pos) = self.foreach_checks.at(&cx, i);
             resolver.locate(@cx, declaring.home, named_pos(declaring.node));
-            let unit = s.reported(@cx, s.foreach_formation(@cx, formed, kinds, pos));
+            let unit = self.reported(@cx, self.foreach_formation(@cx, formed, kinds, pos));
             resolver.unlocate(@cx);
             i = i + 1usize;
         }
         resolver.stop(@cx);
-        s.copy_checks.clear(@cx);
-        s.foreach_checks.clear(@cx);
-        let types = Types::new(@cx, s.program(@cx), counter);
-        i = 0usize;
+        self.copy_checks.clear(@cx);
+        self.foreach_checks.clear(@cx);
+    }
+
+    // A type that holds a linear part is marked `!`, and so is an alias for one.
+    fn check_linearity_marks(self, @cx: Domain!['k]) {
+        let resolver = self.r;
+        let scopes = resolver.scopes.values(@cx);
+        let types = Types::new(@cx, self.program(@cx), self.counter);
+        var i = 0usize;
         while i < scopes.len(&cx) {
             let decls = scopes.at(&cx, i).decls.values(@cx);
             var k = 0usize;
@@ -646,24 +797,30 @@ impl Signatures['k] {
                 let decl = decls.at(&cx, k);
                 if (decl.kind.is(&cx, "struct") || decl.kind.is(&cx, "enum") || decl.kind.is(&cx, "tuple")) && !decl.name.ends_with(&cx, Str::from_static(&cx, "!")) {
                     resolver.locate(@cx, decl.home, named_pos(decl.node));
-                    let unit = s.reported(@cx, s.unmarked(@cx, decl, types));
+                    let unit = self.reported(@cx, self.unmarked(@cx, decl, types));
                     resolver.unlocate(@cx);
                 }
                 k = k + 1usize;
             }
             i = i + 1usize;
         }
-        let translated = s.aliases.values(@cx);
-        a = 0usize;
+        let translated = self.aliases.values(@cx);
+        var a = 0usize;
         while a < translated.len(&cx) {
             let alias = translated.at(&cx, a);
             resolver.locate(@cx, alias.decl.home, named_pos(alias.decl.node));
-            let unit = s.reported(@cx, s.alias_linearity(@cx, alias, types));
+            let unit = self.reported(@cx, self.alias_linearity(@cx, alias, types));
             resolver.unlocate(@cx);
             a = a + 1usize;
         }
         resolver.stop(@cx);
-        i = 0usize;
+    }
+
+    // Each trait, function, method, extern, constant and instance, scope by scope.
+    fn declare_items(self, @cx: Domain!['k]) {
+        let resolver = self.r;
+        let scopes = resolver.scopes.values(@cx);
+        var i = 0usize;
         while i < scopes.len(&cx) {
             let scope = scopes.at(&cx, i);
             let decls = scope.decls.values(@cx);
@@ -672,17 +829,17 @@ impl Signatures['k] {
                 let decl = decls.at(&cx, k);
                 resolver.locate(@cx, decl.home, named_pos(decl.node));
                 if decl.kind.is(&cx, "trait") {
-                    let unit = match s.reported(@cx, s.trait_decl(@cx, decl)) {
-                        Some(t) => { s.traits.insert(@cx, s.name(@cx, decl), t); },
+                    let unit = match self.reported(@cx, self.trait_decl(@cx, decl)) {
+                        Some(t) => { self.traits.insert(@cx, self.name(@cx, decl), t); },
                         None => (),
                     };
                 } else if decl.kind.is(&cx, "fn") || decl.kind.is(&cx, "method") || decl.kind.is(&cx, "extern") {
-                    let unit = match s.reported(@cx, s.decl_signature(@cx, decl)) {
-                        Some(sig) => { s.sigs.insert(@cx, decl.id, sig); },
+                    let unit = match self.reported(@cx, self.decl_signature(@cx, decl)) {
+                        Some(sig) => { self.sigs.insert(@cx, decl.id, sig); },
                         None => (),
                     };
                 } else if decl.kind.is(&cx, "const") {
-                    let unit = s.reported(@cx, s.const_decl(@cx, decl));
+                    let unit = self.reported(@cx, self.const_decl(@cx, decl));
                 }
                 resolver.unlocate(@cx);
                 k = k + 1usize;
@@ -692,8 +849,8 @@ impl Signatures['k] {
                 let unit = match scope.items.at(&cx, n) {
                     Instance(item) => {
                         resolver.locate(@cx, scope.home, item.pos);
-                        let unit = match s.reported(@cx, s.instance_decl(@cx, item, scope.home)) {
-                            Some(inst) => { s.instances.push(@cx, inst); },
+                        let unit = match self.reported(@cx, self.instance_decl(@cx, item, scope.home)) {
+                            Some(inst) => { self.instances.push(@cx, inst); },
                             None => (),
                         };
                         resolver.unlocate(@cx);
@@ -705,16 +862,20 @@ impl Signatures['k] {
             i = i + 1usize;
         }
         resolver.stop(@cx);
-        i = 0usize;
-        while i < s.instances.len(&cx) {
-            let (inst, item, home) = s.instances.at(&cx, i);
+    }
+
+    // Each instance conforms to its trait.
+    fn check_conformance(self, @cx: Domain!['k]) {
+        let resolver = self.r;
+        var i = 0usize;
+        while i < self.instances.len(&cx) {
+            let (inst, item, home) = self.instances.at(&cx, i);
             resolver.locate(@cx, home, item.pos);
-            let unit = s.reported(@cx, s.conforms(@cx, inst, item));
+            let unit = self.reported(@cx, self.conforms(@cx, inst, item));
             resolver.unlocate(@cx);
             i = i + 1usize;
         }
         resolver.stop(@cx);
-        s
     }
 
     // The type declarations so far, as a program.
@@ -1118,74 +1279,7 @@ impl Signatures['k] {
 
     fn ty(self, @cx: Domain!['k], type_expr: S::Type['k], scope: Scope['k]) -> Result[Type['k], SigError['k]] {
         match type_expr {
-            Name(n) => {
-                let args = self.type_list(@cx, n.args, scope)?;
-                let not_a_type = Buffer!::new().put("not a type name: ").write(&cx, n.path.join(@cx, "::")).save(@cx);
-                let r = match self.r.refs.get(&cx, n.id) {
-                    Some(r) => r,
-                    None => return sig_error(not_a_type, n.pos),
-                };
-                match r {
-                    Param(name) => if !args.is_empty(&cx) {
-                        sig_error(Buffer!::new().writef_with(&cx, f"type parameter {name} takes no type arguments").save(@cx), n.pos)
-                    } else {
-                        Result::Ok.(C::named(name, ArenaVec::new(@cx)))
-                    },
-                    Prim(name) => if !args.is_empty(&cx) {
-                        sig_error(Buffer!::new().writef_with(&cx, f"primitive {name} takes no type arguments").save(@cx), n.pos)
-                    } else {
-                        Result::Ok.(Type::Prim.(name))
-                    },
-                    Builtin(name) => if name.is(&cx, "Brand") {
-                        if args.len(&cx) != 1usize || !is_skolem(args.at(&cx, 0usize)) {
-                            sig_error(Str::from_static(&cx, "Brand requires exactly one brand argument"), n.pos)
-                        } else {
-                            Result::Ok.(Type::Brand.(ref_in(@cx, args.at(&cx, 0usize))))
-                        }
-                    } else if name.is(&cx, "NonNull") {
-                        if args.len(&cx) != 1usize || is_skolem(args.at(&cx, 0usize)) {
-                            sig_error(Str::from_static(&cx, "NonNull requires exactly one type argument"), n.pos)
-                        } else {
-                            Result::Ok.(C::non_null(@cx, args.at(&cx, 0usize)))
-                        }
-                    } else if name.is(&cx, "Obligation") {
-                        if args.len(&cx) != 1usize || is_skolem(args.at(&cx, 0usize)) {
-                            sig_error(Str::from_static(&cx, "Obligation requires exactly one type argument"), n.pos)
-                        } else {
-                            Result::Ok.(Type::Obligation.(ref_in(@cx, args.at(&cx, 0usize))))
-                        }
-                    } else if name.is(&cx, "Ownership") {
-                        if args.len(&cx) != 1usize || is_skolem(args.at(&cx, 0usize)) {
-                            sig_error(Str::from_static(&cx, "Ownership requires exactly one type argument"), n.pos)
-                        } else {
-                            Result::Ok.(Type::Ownership.(ref_in(@cx, args.at(&cx, 0usize))))
-                        }
-                    } else if name.is(&cx, "Never") {
-                        if !args.is_empty(&cx) {
-                            sig_error(Str::from_static(&cx, "Never takes no type arguments"), n.pos)
-                        } else {
-                            Result::Ok.(Type::Never)
-                        }
-                    } else {
-                        sig_error(not_a_type, n.pos)
-                    },
-                    Decl(decl) => {
-                        let unit = self.check_arguments(@cx, decl, args, scope, n.pos)?;
-                        if decl.kind.is(&cx, "alias") {
-                            let alias = self.alias(@cx, decl)?;
-                            let sub: ArenaMap[Str['k], Type['k], Seed, 'k] = ArenaMap::new(@cx);
-                            var i = 0usize;
-                            while i < alias.params.len(&cx) {
-                                sub.insert(@cx, alias.params.at(&cx, i).name, args.at(&cx, i));
-                                i = i + 1usize;
-                            }
-                            return Result::Ok.(subst(@cx, alias.body, sub, self.counter));
-                        }
-                        Result::Ok.(C::named(self.name(@cx, decl), args))
-                    },
-                    _ => sig_error(not_a_type, n.pos),
-                }
-            },
+            Name(n) => self.type_name(@cx, n, scope),
             Brand(quoted) => {
                 let label = quoted.skip(1usize);
                 if !scope.brands.contains(&cx, label) && !label.is(&cx, "static") {
@@ -1206,54 +1300,102 @@ impl Signatures['k] {
                 let ret = self.ty(@cx, f.ret.copy(&cx), scope)?;
                 Result::Ok.(C::fn_type(@cx, params, ret, f.is_unsafe, places_of(@cx, f.params, 0usize), shared_of(@cx, f.params, 0usize)))
             },
-            Closure(c) => {
-                let environment = match c.env {
-                    Some(env) => self.ty(@cx, env.copy(&cx), scope)?,
-                    None => match scope.implicit.copy(&cx) {
-                        Some(implicit) => {
-                            self.implicit.set(@cx, self.implicit.copy(&cx) + 1u32);
-                            let name = Buffer!::new().put("Env#").put(self.implicit.copy(&cx)).save(@cx);
-                            implicit.push(@cx, Param.{ name, kind: Kind::Any });
-                            C::named(name, ArenaVec::new(@cx))
-                        },
-                        None => return sig_error_static(&cx, "a closure type needs [Env] outside a parameter list"),
-                    },
-                };
-                let params = ArenaVec::one(@cx, environment);
-                params.append(@cx, self.slot_types(@cx, c.params, scope)?);
-                let ret = self.ty(@cx, c.ret.copy(&cx), scope)?;
-                let code = C::fn_type(@cx, params, ret, false, places_of(@cx, c.params, 1usize), shared_of(@cx, c.params, 1usize));
-                Result::Ok.(Type::Struct.(ArenaVec::two(@cx, Member.{ name: Str::from_static(&cx, "env"), ty: environment }, Member.{ name: Str::from_static(&cx, "code"), ty: code })))
-            },
-            Exists(brands, at, body) => {
-                let labels: ArenaVec[Str['k], 'k] = ArenaVec::new(@cx);
-                let binders: ArenaVec[Param['k], 'k] = ArenaVec::new(@cx);
-                var i = 0usize;
-                while i < brands.len(&cx) {
-                    let label = brands.at(&cx, i).skip(1usize);
-                    if labels.contains(&cx, label) {
-                        return sig_error(Str::from_static(&cx, "an exists type repeats a binder"), at.at(&cx, i));
-                    }
-                    if scope.brands.contains(&cx, label) || label.is(&cx, "static") {
-                        return sig_error(Buffer!::new().writef_with(&cx, f"exists binder '{label} shadows a brand in scope").save(@cx), at.at(&cx, i));
-                    }
-                    labels.push(@cx, label);
-                    binders.push(@cx, Param.{ name: label, kind: Kind::Brand });
-                    i = i + 1usize;
-                }
-                let inner = self.ty(@cx, body.copy(&cx), scope.extend(@cx, binders))?;
-                Result::Ok.(Type::Exists.(labels, ref_in(@cx, inner)))
-            },
-            Foreach(f) => {
-                let source = self.ty(@cx, f.source.copy(&cx), scope)?;
-                let bound = ArenaVec::one(@cx, Param.{ name: f.binder, kind: Kind::Any });
-                let body = self.ty(@cx, f.body.copy(&cx), scope.extend(@cx, bound))?;
-                let formed = ForeachType.{ binder: f.binder, indirect: f.indirect, source: ref_in(@cx, source), body: ref_in(@cx, body) };
-                let unit = self.foreach_formation(@cx, formed, scope.kinds, f.pos)?;
-                Result::Ok.(Type::Foreach.(formed))
-            },
+            Closure(c) => self.type_closure(@cx, c, scope),
+            Exists(brands, at, body) => self.type_exists(@cx, brands, at, body, scope),
+            Foreach(f) => self.type_foreach(@cx, f, scope),
             Ignored(at) => sig_error(Str::from_static(&cx, "_ stands for a type argument only in an expression, where inference fills it in"), at),
         }
+    }
+
+    // A named type, by what its name refers to; an alias stands for its body.
+    fn type_name(self, @cx: Domain!['k], n: S::TName['k], scope: Scope['k]) -> Result[Type['k], SigError['k]] {
+        let args = self.type_list(@cx, n.args, scope)?;
+        let not_a_type = Buffer!::new().put("not a type name: ").write(&cx, n.path.join(@cx, "::")).save(@cx);
+        let r = match self.r.refs.get(&cx, n.id) {
+            Some(r) => r,
+            None => return sig_error(not_a_type, n.pos),
+        };
+        match r {
+            Param(name) => if !args.is_empty(&cx) {
+                sig_error(Buffer!::new().writef_with(&cx, f"type parameter {name} takes no type arguments").save(@cx), n.pos)
+            } else {
+                Result::Ok.(C::named(name, ArenaVec::new(@cx)))
+            },
+            Prim(name) => if !args.is_empty(&cx) {
+                sig_error(Buffer!::new().writef_with(&cx, f"primitive {name} takes no type arguments").save(@cx), n.pos)
+            } else {
+                Result::Ok.(Type::Prim.(name))
+            },
+            Builtin(name) => builtin_type(@cx, name, args, n.pos, not_a_type),
+            Decl(decl) => {
+                let unit = self.check_arguments(@cx, decl, args, scope, n.pos)?;
+                if decl.kind.is(&cx, "alias") {
+                    let alias = self.alias(@cx, decl)?;
+                    let sub: ArenaMap[Str['k], Type['k], Seed, 'k] = ArenaMap::new(@cx);
+                    var i = 0usize;
+                    while i < alias.params.len(&cx) {
+                        sub.insert(@cx, alias.params.at(&cx, i).name, args.at(&cx, i));
+                        i = i + 1usize;
+                    }
+                    return Result::Ok.(subst(@cx, alias.body, sub, self.counter));
+                }
+                Result::Ok.(C::named(self.name(@cx, decl), args))
+            },
+            _ => sig_error(not_a_type, n.pos),
+        }
+    }
+
+    // A closure: its environment and its code, which takes the environment first. In a parameter
+    // list, an environment not written is a hidden type parameter.
+    fn type_closure(self, @cx: Domain!['k], c: S::TClosure['k], scope: Scope['k]) -> Result[Type['k], SigError['k]] {
+        let environment = match c.env {
+            Some(env) => self.ty(@cx, env.copy(&cx), scope)?,
+            None => match scope.implicit.copy(&cx) {
+                Some(implicit) => {
+                    self.implicit.set(@cx, self.implicit.copy(&cx) + 1u32);
+                    let name = Buffer!::new().put("Env#").put(self.implicit.copy(&cx)).save(@cx);
+                    implicit.push(@cx, Param.{ name, kind: Kind::Any });
+                    C::named(name, ArenaVec::new(@cx))
+                },
+                None => return sig_error_static(&cx, "a closure type needs [Env] outside a parameter list"),
+            },
+        };
+        let params = ArenaVec::one(@cx, environment);
+        params.append(@cx, self.slot_types(@cx, c.params, scope)?);
+        let ret = self.ty(@cx, c.ret.copy(&cx), scope)?;
+        let code = C::fn_type(@cx, params, ret, false, places_of(@cx, c.params, 1usize), shared_of(@cx, c.params, 1usize));
+        Result::Ok.(Type::Struct.(ArenaVec::two(@cx, Member.{ name: Str::from_static(&cx, "env"), ty: environment }, Member.{ name: Str::from_static(&cx, "code"), ty: code })))
+    }
+
+    // An existential type, whose binders are new brands, distinct and shadowing none in scope.
+    fn type_exists(self, @cx: Domain!['k], brands: ArenaVec[Str['k], 'k], at: ArenaVec[Pos, 'k], body: Ref[S::Type['k], 'k], scope: Scope['k]) -> Result[Type['k], SigError['k]] {
+        let labels: ArenaVec[Str['k], 'k] = ArenaVec::new(@cx);
+        let binders: ArenaVec[Param['k], 'k] = ArenaVec::new(@cx);
+        var i = 0usize;
+        while i < brands.len(&cx) {
+            let label = brands.at(&cx, i).skip(1usize);
+            if labels.contains(&cx, label) {
+                return sig_error(Str::from_static(&cx, "an exists type repeats a binder"), at.at(&cx, i));
+            }
+            if scope.brands.contains(&cx, label) || label.is(&cx, "static") {
+                return sig_error(Buffer!::new().writef_with(&cx, f"exists binder '{label} shadows a brand in scope").save(@cx), at.at(&cx, i));
+            }
+            labels.push(@cx, label);
+            binders.push(@cx, Param.{ name: label, kind: Kind::Brand });
+            i = i + 1usize;
+        }
+        let inner = self.ty(@cx, body.copy(&cx), scope.extend(@cx, binders))?;
+        Result::Ok.(Type::Exists.(labels, ref_in(@cx, inner)))
+    }
+
+    // A foreach type, whose body sees its binder; it must form (`foreach_formation`).
+    fn type_foreach(self, @cx: Domain!['k], f: S::TForeach['k], scope: Scope['k]) -> Result[Type['k], SigError['k]] {
+        let source = self.ty(@cx, f.source.copy(&cx), scope)?;
+        let bound = ArenaVec::one(@cx, Param.{ name: f.binder, kind: Kind::Any });
+        let body = self.ty(@cx, f.body.copy(&cx), scope.extend(@cx, bound))?;
+        let formed = ForeachType.{ binder: f.binder, indirect: f.indirect, source: ref_in(@cx, source), body: ref_in(@cx, body) };
+        let unit = self.foreach_formation(@cx, formed, scope.kinds, f.pos)?;
+        Result::Ok.(Type::Foreach.(formed))
     }
 
     // An array length is folded as a usize, but a literal with another integer suffix keeps its
@@ -2278,54 +2420,13 @@ impl Signatures['k] {
     fn binop(self, @cx: Domain!['k], expr: S::Binop['k], want: Option[Type['k]], home: Option[ModuleId['k]], evaluate: bool) -> Result[ConstValue['k], SigError['k]] {
         let op = expr.op;
         if op.is(&cx, "&&") || op.is(&cx, "||") {
-            let a = self.fold(@cx, expr.left.copy(&cx), Option::Some.(C::bool_type(&cx)), home, evaluate)?;
-            if !is_boolean(&cx, a) {
-                return sig_error(Str::from_static(&cx, "logical constant operands must be booleans"), expr.pos);
-            }
-            // An operand the C compiler folds may be either value: the other is needed.
-            let needed = match a {
-                Bool(x) => x == op.is(&cx, "&&"),
-                _ => true,
-            };
-            let b = self.fold(@cx, expr.right.copy(&cx), Option::Some.(C::bool_type(&cx)), home, evaluate && needed)?;
-            if !is_boolean(&cx, b) {
-                return sig_error(Str::from_static(&cx, "logical constant operands must be booleans"), expr.pos);
-            }
-            if is_op(a) {
-                return Result::Ok.(op_value(&cx, if op.is(&cx, "&&") { "and" } else { "or" }, ArenaVec::two(@cx, a, b), C::bool_type(&cx)));
-            }
-            return Result::Ok.(if needed { b } else { a });
+            return self.fold_logical(@cx, expr, home, evaluate);
         }
         let comparison = is_comparison(&cx, op);
         let hint = if comparison { Option::None } else { want };
-        // The left operand first, giving the right its type; if that fails, the other way round.
-        let first = match self.fold(@cx, expr.left.copy(&cx), hint, home, evaluate) {
-            Ok(a) => match self.fold(@cx, expr.right.copy(&cx), const_type(&cx, a), home, evaluate) {
-                Ok(b) => Option::Some.((a, b)),
-                Err(_e) => Option::None,
-            },
-            Err(_e) => Option::None,
-        };
-        let (a, b) = match first {
-            Some(pair) => pair,
-            None => {
-                let b = self.fold(@cx, expr.right.copy(&cx), hint, home, evaluate)?;
-                let a = self.fold(@cx, expr.left.copy(&cx), const_type(&cx, b), home, evaluate)?;
-                (a, b)
-            },
-        };
+        let (a, b) = self.fold_operands(@cx, expr, hint, home, evaluate)?;
         if is_boolean(&cx, a) && (op.is(&cx, "==") || op.is(&cx, "!=")) {
-            if !is_boolean(&cx, b) {
-                return sig_error(Str::from_static(&cx, "constant comparison operands must have the same type"), expr.pos);
-            }
-            let unit = match a {
-                Bool(x) => match b {
-                    Bool(y) => return Result::Ok.(ConstValue::Bool.((x == y) == op.is(&cx, "=="))),
-                    _ => (),
-                },
-                _ => (),
-            };
-            return Result::Ok.(op_value(&cx, binop_name(&cx, op), ArenaVec::two(@cx, a, b), C::bool_type(&cx)));
+            return fold_boolean_equality(@cx, expr, a, b);
         }
         match floating_of(&cx, a) {
             Some(number) => {
@@ -2341,6 +2442,56 @@ impl Signatures['k] {
             },
             None => (),
         }
+        self.fold_integer(@cx, expr, a, b, comparison, evaluate)
+    }
+
+    // `&&` and `||`, which evaluate their right operand only where it decides the value.
+    fn fold_logical(self, @cx: Domain!['k], expr: S::Binop['k], home: Option[ModuleId['k]], evaluate: bool) -> Result[ConstValue['k], SigError['k]] {
+        let op = expr.op;
+        let a = self.fold(@cx, expr.left.copy(&cx), Option::Some.(C::bool_type(&cx)), home, evaluate)?;
+        if !is_boolean(&cx, a) {
+            return sig_error(Str::from_static(&cx, "logical constant operands must be booleans"), expr.pos);
+        }
+        // An operand the C compiler folds may be either value: the other is needed.
+        let needed = match a {
+            Bool(x) => x == op.is(&cx, "&&"),
+            _ => true,
+        };
+        let b = self.fold(@cx, expr.right.copy(&cx), Option::Some.(C::bool_type(&cx)), home, evaluate && needed)?;
+        if !is_boolean(&cx, b) {
+            return sig_error(Str::from_static(&cx, "logical constant operands must be booleans"), expr.pos);
+        }
+        if is_op(a) {
+            return Result::Ok.(op_value(&cx, if op.is(&cx, "&&") { "and" } else { "or" }, ArenaVec::two(@cx, a, b), C::bool_type(&cx)));
+        }
+        Result::Ok.(if needed { b } else { a })
+    }
+
+    // The left operand first, giving the right its type; if that fails, the other way round.
+    fn fold_operands(self, @cx: Domain!['k], expr: S::Binop['k], hint: Option[Type['k]], home: Option[ModuleId['k]], evaluate: bool)
+        -> Result[(ConstValue['k], ConstValue['k]), SigError['k]] {
+        let first = match self.fold(@cx, expr.left.copy(&cx), hint, home, evaluate) {
+            Ok(a) => match self.fold(@cx, expr.right.copy(&cx), const_type(&cx, a), home, evaluate) {
+                Ok(b) => Option::Some.((a, b)),
+                Err(_e) => Option::None,
+            },
+            Err(_e) => Option::None,
+        };
+        match first {
+            Some(pair) => Result::Ok.(pair),
+            None => {
+                let b = self.fold(@cx, expr.right.copy(&cx), hint, home, evaluate)?;
+                let a = self.fold(@cx, expr.left.copy(&cx), const_type(&cx, b), home, evaluate)?;
+                Result::Ok.((a, b))
+            },
+        }
+    }
+
+    // An operation on two integers of one type: its value, wrapped to the type, where both are known
+    // and the type's width is; else the operation, for the C compiler to fold.
+    fn fold_integer(self, @cx: Domain!['k], expr: S::Binop['k], a: ConstValue['k], b: ConstValue['k], comparison: bool, evaluate: bool)
+        -> Result[ConstValue['k], SigError['k]] {
+        let op = expr.op;
         let name = match integer_of(&cx, a) {
             Some(name) => name,
             None => return sig_error(Str::from_static(&cx, "constant operands must be integers of one type"), expr.pos),
@@ -2376,66 +2527,10 @@ impl Signatures['k] {
         if !evaluate {
             return Result::Ok.(if comparison { ConstValue::Bool.(false) } else { wrapped(&cx, 0u64, name) });
         }
-        let signed = is_signed(&cx, name);
         if comparison {
-            // Both values are sign-extended in a signed type: flipping the sign bit orders them as
-            // unsigned numbers.
-            let flip = if signed { sign_bit() } else { 0u64 };
-            let p = x ^ flip;
-            let q = y ^ flip;
-            let result = if op.is(&cx, "==") {
-                p == q
-            } else if op.is(&cx, "!=") {
-                p != q
-            } else if op.is(&cx, "<") {
-                p < q
-            } else if op.is(&cx, "<=") {
-                p <= q
-            } else if op.is(&cx, ">") {
-                p > q
-            } else {
-                p >= q
-            };
-            return Result::Ok.(ConstValue::Bool.(result));
+            return Result::Ok.(ConstValue::Bool.(compare_integers(&cx, op, x, y, is_signed(&cx, name))));
         }
-        let bits = C::integer_bits(&cx, name) as u64;
-        let value = if op.is(&cx, "/") || op.is(&cx, "%") {
-            // The quotient rounds toward zero, from the magnitudes; the most negative i64's
-            // magnitude, 2^63, fits in a u64.
-            let x_negative = signed && x >= sign_bit();
-            let y_negative = signed && y >= sign_bit();
-            let x_magnitude = if x_negative { 0u64 - x } else { x };
-            let y_magnitude = if y_negative { 0u64 - y } else { y };
-            let magnitude = x_magnitude / y_magnitude;
-            let q = if x_negative == y_negative { magnitude } else { 0u64 - magnitude };
-            if op.is(&cx, "/") { q } else { x - q * y }
-        } else if op.is(&cx, "<<") || op.is(&cx, ">>") {
-            // `y % bits` of the whole value: the width is a power of two.
-            let shift = y & (bits - 1u64);
-            if op.is(&cx, "<<") {
-                x << shift
-            } else if signed && x >= sign_bit() {
-                // An arithmetic shift of a negative value.
-                (((x ^ all_bits()) >> shift) ^ all_bits())
-            } else {
-                x >> shift
-            }
-        } else if op.is(&cx, "+") {
-            x + y
-        } else if op.is(&cx, "-") {
-            x - y
-        } else if op.is(&cx, "*") {
-            x * y
-        } else if op.is(&cx, "&") {
-            x & y
-        } else if op.is(&cx, "|") {
-            x | y
-        } else if op.is(&cx, "^") {
-            x ^ y
-        } else {
-            fail(Buffer!::new().put("internal error: no constant operator ").write(&cx, op))
-        };
-        Result::Ok.(wrapped(&cx, value, name))
+        Result::Ok.(wrapped(&cx, integer_arith(&cx, op, x, y, name), name))
     }
 
     // A literal's value in the integer type `name`; it must fit (a negated one may reach the
