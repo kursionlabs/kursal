@@ -739,9 +739,21 @@ impl Lowering['k] {
         self.r.fail(&cx, Buffer!::new().writef_with(&cx, f"extern {name}{message}"), pos)
     }
 
+    // Lowers the program, pass by pass.
     fn run(self, @cx: Domain!['k]) -> Program['k] {
         let lowering = ref_in(@cx, self);
-        let program = self.program;
+        self.collect_lent_takers(@cx);
+        self.seed_specializations(@cx);
+        self.lower_functions(@cx, lowering);
+        let lowered_methods = self.lower_instances(@cx, lowering);
+        self.drain_specializations(@cx, lowering, lowered_methods);
+        let program = self.specialize_trait_signatures(@cx);
+        self.known_consts(@cx, program);
+        self.plan_functions(@cx, program)
+    }
+
+    // The functions with a body that take lent closures, which are lowered only as specializations.
+    fn collect_lent_takers(self, @cx: Domain!['k]) {
         let sigs = self.sigs.sigs.values(@cx);
         var i = 0usize;
         while i < sigs.len(&cx) {
@@ -757,11 +769,14 @@ impl Lowering['k] {
             };
             i = i + 1usize;
         }
-        // Each body that takes lent closures is lowered, so checked, whoever calls it: at least as closures
-        // that lend no places, which checks it as any other key would, since it sees their places only as
-        // type parameters.
+    }
+
+    // Each body that takes lent closures is lowered, so checked, whoever calls it: at least as closures
+    // that lend no places, which checks it as any other key would, since it sees their places only as
+    // type parameters. So is each trait method that takes them.
+    fn seed_specializations(self, @cx: Domain!['k]) {
         let takers = self.lent_takers.values(@cx);
-        i = 0usize;
+        var i = 0usize;
         while i < takers.len(&cx) {
             let (sig, _node, _home) = takers.at(&cx, i);
             let key = zero_key(@cx, lent_params(@cx, sig).len(&cx));
@@ -792,7 +807,13 @@ impl Lowering['k] {
             }
             i = i + 1usize;
         }
-        i = 0usize;
+    }
+
+    // The externs, and each function with a body that takes no lent closure.
+    fn lower_functions(self, @cx: Domain!['k], lowering: Ref[Lowering['k], 'k]) {
+        let program = self.program;
+        let sigs = self.sigs.sigs.values(@cx);
+        var i = 0usize;
         while i < sigs.len(&cx) {
             let sig = sigs.at(&cx, i);
             match sig.decl {
@@ -815,9 +836,14 @@ impl Lowering['k] {
             };
             i = i + 1usize;
         }
-        // Each instance's methods, in `self.sigs.instances`' order, for the trait methods' specializations.
+    }
+
+    // Each instance, with its methods that take no lent closure. The methods of each, in
+    // `self.sigs.instances`' order, for the trait methods' specializations.
+    fn lower_instances(self, @cx: Domain!['k], lowering: Ref[Lowering['k], 'k]) -> ArenaVec[ArenaVec[Fun['k], 'k], 'k] {
+        let program = self.program;
         let lowered_methods: ArenaVec[ArenaVec[Fun['k], 'k], 'k] = ArenaVec::new(@cx);
-        i = 0usize;
+        var i = 0usize;
         while i < self.sigs.instances.len(&cx) {
             let (inst, item, home) = self.sigs.instances.at(&cx, i);
             let methods: ArenaVec[Fun['k], 'k] = ArenaVec::new(@cx);
@@ -827,7 +853,7 @@ impl Lowering['k] {
                 let sig = inst.methods.at(&cx, k);
                 let node = item.methods.at(&cx, k);
                 if !lent_params(@cx, sig).is_empty(&cx) {
-                    // lowered only as specializations, below
+                    // lowered only as specializations, in `drain_specializations`
                     k = k + 1usize;
                     continue;
                 }
@@ -846,93 +872,79 @@ impl Lowering['k] {
             };
             i = i + 1usize;
         }
-        // The specializations of functions and trait methods that take lent closures, each lowered once
-        // something asks for it; a trait method's, for every instance of its trait.
+        lowered_methods
+    }
+
+    // The specializations of functions and trait methods that take lent closures, each lowered once
+    // something asks for it; a trait method's, for every instance of its trait.
+    fn drain_specializations(self, @cx: Domain!['k], lowering: Ref[Lowering['k], 'k], lowered_methods: ArenaVec[ArenaVec[Fun['k], 'k], 'k]) {
         while !self.pending_specials.is_empty(&cx) || !self.pending_methods.is_empty(&cx) {
             match self.pending_methods.pop(@cx) {
                 Some(pending) => {
-                    let (trait_name, method, key, chain) = pending;
-                    let name = special_name(@cx, method, key);
-                    let qualified = Buffer!::new().write(&cx, trait_name).put("::").write(&cx, method).save(@cx);
-                    var n = 0usize;
-                    while n < self.sigs.instances.len(&cx) {
-                        let (inst, item, home) = self.sigs.instances.at(&cx, n);
-                        if inst.trait_name.eq(&cx, trait_name) {
-                            var k = 0usize;
-                            while k < inst.methods.len(&cx) && k < item.methods.len(&cx) {
-                                let node = item.methods.at(&cx, k);
-                                if node.name.eq(&cx, method) {
-                                    let sig = inst.methods.at(&cx, k);
-                                    self.r.locate(@cx, home, node.pos);
-                                    let inner = FnLower::new(@cx, lowering, special_sig(@cx, sig, key, name), Mode::Special.(node, sig, key), name, node.pos);
-                                    inner.chain.append(@cx, chain);
-                                    inner.chain.push(@cx, (qualified, key_total(&cx, key)));
-                                    let fun = inner.run(@cx);
-                                    self.r.unlocate(@cx);
-                                    let { params, premises: _q, ..rest } = fun;
-                                    lowered_methods.at(&cx, n).push(@cx, Fun.{ params: params.skip(@cx, inst.params.len(&cx)),
-                                        premises: sig.premises.skip(@cx, inst.premises.len(&cx)), ..rest });
-                                }
-                                k = k + 1usize;
-                            }
-                        }
-                        n = n + 1usize;
-                    }
+                    self.specialize_pending_method(@cx, lowering, lowered_methods, pending);
                     continue;
                 },
                 None => (),
             };
             match self.pending_specials.pop(@cx) {
-                Some(pending) => {
-                    let (name, sig, key, chain) = pending;
-                    let (_taken, node, home) = self.lent_takers.at(&cx, sig.name);
-                    self.r.locate(@cx, home, node.pos);
-                    let inner = FnLower::new(@cx, lowering, special_sig(@cx, sig, key, name), Mode::Special.(node, sig, key), name, node.pos);
-                    inner.chain.append(@cx, chain);
-                    inner.chain.push(@cx, (sig.name, key_total(&cx, key)));
-                    let fun = inner.run(@cx);
-                    self.r.unlocate(@cx);
-                    program.funs.insert(@cx, name, fun);
-                },
+                Some(pending) => self.specialize_pending_function(@cx, lowering, pending),
                 None => (),
             };
         }
-        // Each constant whose value is known before the target, though code uses only its value.
-        let scopes = self.r.scopes.values(@cx);
-        i = 0usize;
-        while i < scopes.len(&cx) {
-            let decls = scopes.at(&cx, i).decls.values(@cx);
-            var k = 0usize;
-            while k < decls.len(&cx) {
-                let decl = decls.at(&cx, k);
-                let known = if decl.kind.is(&cx, "const") { self.sigs.consts.get(&cx, decl.id) } else { Option::None };
-                let found = match known {
-                    Some(value) => match value {
-                        Int(v, ty) => match ty {
-                            Prim(name) => Option::Some.((ty, int_text(@cx, v, name))),
-                            _ => Option::None,
-                        },
-                        Bool(b) => Option::Some.((C::bool_type(&cx), Str::from_static(&cx, if b { "true" } else { "false" }))),
-                        _ => Option::None,
-                    },
-                    None => Option::None,
-                };
-                match found {
-                    Some(pair) => {
-                        let (ty, lit) = pair;
-                        let name = self.sigs.name(@cx, decl);
-                        program.consts.insert(@cx, name, C::ConstDecl.{ name, ty, lit, home: Option::Some.(decl.home) });
-                    },
-                    None => (),
-                };
-                k = k + 1usize;
+    }
+
+    // A trait method's specialization, in each instance of its trait.
+    fn specialize_pending_method(self, @cx: Domain!['k], lowering: Ref[Lowering['k], 'k], lowered_methods: ArenaVec[ArenaVec[Fun['k], 'k], 'k],
+                                 pending: (Str['k], Str['k], ArenaVec[(usize, usize), 'k], ArenaVec[(Str['k], usize), 'k])) {
+        let (trait_name, method, key, chain) = pending;
+        let name = special_name(@cx, method, key);
+        let qualified = Buffer!::new().write(&cx, trait_name).put("::").write(&cx, method).save(@cx);
+        var n = 0usize;
+        while n < self.sigs.instances.len(&cx) {
+            let (inst, item, home) = self.sigs.instances.at(&cx, n);
+            if inst.trait_name.eq(&cx, trait_name) {
+                var k = 0usize;
+                while k < inst.methods.len(&cx) && k < item.methods.len(&cx) {
+                    let node = item.methods.at(&cx, k);
+                    if node.name.eq(&cx, method) {
+                        let sig = inst.methods.at(&cx, k);
+                        self.r.locate(@cx, home, node.pos);
+                        let inner = FnLower::new(@cx, lowering, special_sig(@cx, sig, key, name), Mode::Special.(node, sig, key), name, node.pos);
+                        inner.chain.append(@cx, chain);
+                        inner.chain.push(@cx, (qualified, key_total(&cx, key)));
+                        let fun = inner.run(@cx);
+                        self.r.unlocate(@cx);
+                        let { params, premises: _q, ..rest } = fun;
+                        lowered_methods.at(&cx, n).push(@cx, Fun.{ params: params.skip(@cx, inst.params.len(&cx)),
+                            premises: sig.premises.skip(@cx, inst.premises.len(&cx)), ..rest });
+                    }
+                    k = k + 1usize;
+                }
             }
-            i = i + 1usize;
+            n = n + 1usize;
         }
-        // A trait's methods that take lent closures are its specializations.
+    }
+
+    // A function's specialization.
+    fn specialize_pending_function(self, @cx: Domain!['k], lowering: Ref[Lowering['k], 'k],
+                                   pending: (Str['k], Sig['k], ArenaVec[(usize, usize), 'k], ArenaVec[(Str['k], usize), 'k])) {
+        let (name, sig, key, chain) = pending;
+        let (_taken, node, home) = self.lent_takers.at(&cx, sig.name);
+        self.r.locate(@cx, home, node.pos);
+        let inner = FnLower::new(@cx, lowering, special_sig(@cx, sig, key, name), Mode::Special.(node, sig, key), name, node.pos);
+        inner.chain.append(@cx, chain);
+        inner.chain.push(@cx, (sig.name, key_total(&cx, key)));
+        let fun = inner.run(@cx);
+        self.r.unlocate(@cx);
+        self.program.funs.insert(@cx, name, fun);
+    }
+
+    // A trait's methods that take lent closures are its specializations: the program, with its traits'
+    // methods so.
+    fn specialize_trait_signatures(self, @cx: Domain!['k]) -> Program['k] {
         let traits: ArenaMap[Str['k], C::Trait['k], Seed, 'k] = ArenaMap::new(@cx);
         let declared = self.sigs.traits.values(@cx);
-        i = 0usize;
+        var i = 0usize;
         while i < declared.len(&cx) {
             let tr = declared.at(&cx, i);
             let kept: ArenaVec[C::Method['k], 'k] = ArenaVec::new(@cx);
@@ -963,13 +975,52 @@ impl Lowering['k] {
             traits.insert(@cx, name, C::Trait.{ name, params, methods: kept, home, param_kinds });
             i = i + 1usize;
         }
-        let { traits: _t, ..parts } = program;
-        let program = Program.{ traits, ..parts };
+        let { traits: _t, ..parts } = self.program;
+        Program.{ traits, ..parts }
+    }
+
+    // Each constant whose value is known before the target, though code uses only its value.
+    fn known_consts(self, @cx: Domain!['k], program: Program['k]) {
+        let scopes = self.r.scopes.values(@cx);
+        var i = 0usize;
+        while i < scopes.len(&cx) {
+            let decls = scopes.at(&cx, i).decls.values(@cx);
+            var k = 0usize;
+            while k < decls.len(&cx) {
+                let decl = decls.at(&cx, k);
+                let known = if decl.kind.is(&cx, "const") { self.sigs.consts.get(&cx, decl.id) } else { Option::None };
+                let found = match known {
+                    Some(value) => match value {
+                        Int(v, ty) => match ty {
+                            Prim(name) => Option::Some.((ty, int_text(@cx, v, name))),
+                            _ => Option::None,
+                        },
+                        Bool(b) => Option::Some.((C::bool_type(&cx), Str::from_static(&cx, if b { "true" } else { "false" }))),
+                        _ => Option::None,
+                    },
+                    None => Option::None,
+                };
+                match found {
+                    Some(pair) => {
+                        let (ty, lit) = pair;
+                        let name = self.sigs.name(@cx, decl);
+                        program.consts.insert(@cx, name, C::ConstDecl.{ name, ty, lit, home: Option::Some.(decl.home) });
+                    },
+                    None => (),
+                };
+                k = k + 1usize;
+            }
+            i = i + 1usize;
+        }
+    }
+
+    // Plans each function's place contracts (`plan`), then each instance method's.
+    fn plan_functions(self, @cx: Domain!['k], program: Program['k]) -> Program['k] {
         let flow = PlaceFlow::new(@cx, program, self.r, self.counter);
         // functions' formation errors are located in their files
         flow.checker.formation.reporter.set(@cx, Option::Some.(self.r));
         let funs = program.funs.values(@cx);
-        i = 0usize;
+        var i = 0usize;
         while i < funs.len(&cx) {
             let fun = self.plan(@cx, flow, funs.at(&cx, i), ArenaVec::new(@cx), ArenaVec::new(@cx));
             program.funs.insert(@cx, fun.name, fun);

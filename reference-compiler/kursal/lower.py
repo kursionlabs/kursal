@@ -323,24 +323,43 @@ class Lowering:
         return self.sigs.sigs[self.sigs.library(module, key)]
 
     def run(self, strict: bool = True) -> LoweredProgram:
+        """Lowers the program, pass by pass. Without `strict`, a function that fails to lower or to plan is
+        recorded in `program.errors` and left out."""
         inference = Infer(self.r, self.sigs)
         inference.run()
         self.required_places = inference.required_places
-        program = self.program
+        self.collect_lent_takers()
+        self.seed_specializations()
+        self.lower_functions(strict)
+        lowered_instances = self.lower_instances(strict)
+        self.drain_specializations(lowered_instances, strict)
+        self.specialize_trait_signatures()
+        self.known_consts()
+        self.plan_functions(strict)
+        return self.program
+
+    def collect_lent_takers(self) -> None:
+        """The functions with a body that take lent closures, which are lowered only as specializations."""
         for decl, sig in self.sigs.sigs.items():
             if isinstance(decl.node, S.Fn) and decl.node.body is not None and lent_params(sig):
                 assert decl.module is not None
                 self.lent_takers[sig.name] = (sig, decl.node, decl.module)
                 self.special_envs[sig.name] = special_envs(sig)
-        # Each body that takes lent closures is lowered, so checked, whoever calls it: at least as closures
-        # that lend no places, which checks it as any other key would, since it sees their places only as
-        # type parameters.
+
+    def seed_specializations(self) -> None:
+        """Each body that takes lent closures is lowered, so checked, whoever calls it: at least as closures
+        that lend no places, which checks it as any other key would, since it sees their places only as
+        type parameters. So is each trait method that takes them."""
         for taker, _, _ in list(self.lent_takers.values()):
             self.specialize(taker, tuple((0, 0) for _ in lent_params(taker)), (), None)
         for owner, declared in self.sigs.traits.items():
             for m in declared.methods:
                 if lent_params(m):
                     self.specialize_method(owner, m, tuple((0, 0) for _ in lent_params(m)), (), None)
+
+    def lower_functions(self, strict: bool) -> None:
+        """The externs, and each function with a body that takes no lent closure."""
+        program = self.program
         for decl, sig in self.sigs.sigs.items():
             if isinstance(decl.node, S.Extern):
                 with self.r.located(decl.module, decl.node.pos):
@@ -354,12 +373,16 @@ class Lowering:
                     fun = self.attempt(strict, sig.name, partial(self.function, sig, node, sig.name))
                 if fun is not None:
                     program.funs[sig.name] = fun
+
+    def lower_instances(self, strict: bool) -> list[tuple[C.Instance, InstanceSig, S.InstanceDecl, C.ModuleId]]:
+        """Each instance, with its methods that take no lent closure; each with what its trait methods'
+        specializations need."""
         lowered_instances: list[tuple[C.Instance, InstanceSig, S.InstanceDecl, C.ModuleId]] = []
         for inst, item, module in self.sigs.instances:
             methods = []
             for sig, node in zip(inst.methods, item.methods):
                 if lent_params(sig):
-                    continue  # lowered only as specializations, below
+                    continue  # lowered only as specializations, in `drain_specializations`
                 with self.r.located(module, node.pos):
                     fun = self.attempt(strict, f"{inst.trait}::{node.name}",
                                        partial(self.function, sig, node, node.name))
@@ -368,33 +391,51 @@ class Lowering:
                     fun.premises = sig.premises[len(inst.premises):]
                     methods.append(fun)
             lowered = C.Instance(inst.trait, inst.params, inst.premises, inst.head, tuple(methods), inst.module, inst.pos)
-            program.instances.setdefault(inst.trait, []).append(lowered)
+            self.program.instances.setdefault(inst.trait, []).append(lowered)
             lowered_instances.append((lowered, inst, item, module))
+        return lowered_instances
+
+    def drain_specializations(self, lowered_instances: list[tuple[C.Instance, InstanceSig, S.InstanceDecl, C.ModuleId]],
+                              strict: bool) -> None:
+        """The specializations of functions and trait methods that take lent closures, each lowered once
+        something asks for it; a trait method's, for every instance of its trait."""
         while self.pending_specials or self.pending_methods:
             if self.pending_methods:
-                owner, m_name, key, chain = self.pending_methods.pop()
-                name = self.method_specials[owner, m_name, key]
-                for lowered, inst, item, module in lowered_instances:
-                    if inst.trait != owner:
-                        continue
-                    sig, node = next((s, n) for s, n in zip(inst.methods, item.methods) if n.name == m_name)
-                    with self.r.located(module, node.pos):
-                        special = self.attempt(strict, f"{owner}::{name}", partial(
-                            lambda s, n, nm, k, c, cn: SpecialLower(self, s, n, nm, k, c, cn).run(),
-                            sig, node, name, key, chain, f"{owner}::{m_name}"))
-                    if special is not None:
-                        special.params = special.params[len(inst.params):]
-                        special.premises = sig.premises[len(inst.premises):]
-                        lowered.methods = (*lowered.methods, special)
+                self.specialize_pending_method(lowered_instances, self.pending_methods.pop(), strict)
                 continue
-            name, sig, key, chain = self.pending_specials.pop()
-            _, node, module = self.lent_takers[sig.name]
+            self.specialize_pending_function(self.pending_specials.pop(), strict)
+
+    def specialize_pending_method(self, lowered_instances: list[tuple[C.Instance, InstanceSig, S.InstanceDecl, C.ModuleId]],
+                                  pending: tuple[str, str, Key, Chain], strict: bool) -> None:
+        """A trait method's specialization, in each instance of its trait."""
+        owner, m_name, key, chain = pending
+        name = self.method_specials[owner, m_name, key]
+        for lowered, inst, item, module in lowered_instances:
+            if inst.trait != owner:
+                continue
+            sig, node = next((s, n) for s, n in zip(inst.methods, item.methods) if n.name == m_name)
             with self.r.located(module, node.pos):
-                fun = self.attempt(strict, name, partial(lambda s, n, nm, k, c: SpecialLower(self, s, n, nm, k, c).run(),
-                                                        sig, node, name, key, chain))
-            if fun is not None:
-                program.funs[name] = fun
-        # A trait's methods that take lent closures are its specializations.
+                special = self.attempt(strict, f"{owner}::{name}", partial(
+                    lambda s, n, nm, k, c, cn: SpecialLower(self, s, n, nm, k, c, cn).run(),
+                    sig, node, name, key, chain, f"{owner}::{m_name}"))
+            if special is not None:
+                special.params = special.params[len(inst.params):]
+                special.premises = sig.premises[len(inst.premises):]
+                lowered.methods = (*lowered.methods, special)
+
+    def specialize_pending_function(self, pending: tuple[str, Sig, Key, Chain], strict: bool) -> None:
+        """A function's specialization."""
+        name, sig, key, chain = pending
+        _, node, module = self.lent_takers[sig.name]
+        with self.r.located(module, node.pos):
+            fun = self.attempt(strict, name, partial(lambda s, n, nm, k, c: SpecialLower(self, s, n, nm, k, c).run(),
+                                                    sig, node, name, key, chain))
+        if fun is not None:
+            self.program.funs[name] = fun
+
+    def specialize_trait_signatures(self) -> None:
+        """A trait's methods that take lent closures are its specializations."""
+        program = self.program
         for t_name, declared in list(program.traits.items()):
             if not any(lent_params(m) for m in declared.methods):
                 continue
@@ -406,7 +447,9 @@ class Lowering:
                 spec = special_signature(m, [f"p{k}" for k in range(len(m.ptypes))], key)
                 kept.append(C.Method(name, m.ret, spec.ptypes, m.unsafe, spec.places, spec.shared, spec.params))
             program.traits[t_name] = replace(declared, methods=tuple(kept))
-        # Each constant whose value is known before the target, though code uses only its value.
+
+    def known_consts(self) -> None:
+        """Each constant whose value is known before the target, though code uses only its value."""
         for scope in self.r.scopes.values():
             for decl in scope.decls.values():
                 value = self.sigs.consts.get(decl) if decl.kind == "const" else None
@@ -414,42 +457,47 @@ class Lowering:
                     kind, v, ty = value
                     assert isinstance(ty, C.Prim)
                     name = self.sigs.name(decl)
-                    program.consts[name] = C.Const(name, ty, ("true" if v else "false") if kind == "bool" else str(v), decl.module)
+                    self.program.consts[name] = C.Const(name, ty, ("true" if v else "false") if kind == "bool" else str(v), decl.module)
+
+    def plan_functions(self, strict: bool) -> None:
+        """Plans each function's place contracts (`plan`), then each instance method's."""
+        program = self.program
         try:
             flow = PlaceFlow(program)
         except KursError as error:
             fail(error.message, error.pos)
-
-        def plan(fun: C.Fun, instance: Optional[C.Instance] = None) -> None:
-            try:
-                flow.plan(fun, instance, diagnose=True, sites=self.sites.pop(id(fun), {}))
-                try:
-                    helpers = promote_locals(fun, self.types, (instance.params if instance else ()) + fun.params,
-                                             (instance.premises if instance else ()) + fun.premises,
-                                             self.value_types.pop(id(fun), {}))
-                    for helper in helpers:
-                        program.funs[helper.name] = helper
-                        set_apart(helper, ())
-                        flow.formation.function(helper)
-                    set_apart(fun, instance.params if instance else ())
-                    flow.formation.function(fun, instance.params if instance else (),
-                                            instance.premises if instance else ())
-                except KursError as error:
-                    fail(error.message, error.pos)
-            except (OwnershipError, LowerError) as error:
-                if strict:
-                    raise
-                program.errors.append((fun.name, error))
-
         for fun in list(program.funs.values()):
             with self.located(fun):
-                plan(fun)
+                self.plan(flow, fun, None, strict)
         for insts in program.instances.values():
             for lowered in insts:
                 for method in lowered.methods:
                     with self.located(method):
-                        plan(method, lowered)
-        return program
+                        self.plan(flow, method, lowered, strict)
+
+    def plan(self, flow: PlaceFlow, fun: C.Fun, instance: Optional[C.Instance], strict: bool) -> None:
+        """Plans `fun`'s place contracts, promotes its branded roots and sets its package binders apart. An
+        instance method's outer parameters and premises are its `instance`'s."""
+        program = self.program
+        try:
+            flow.plan(fun, instance, diagnose=True, sites=self.sites.pop(id(fun), {}))
+            try:
+                helpers = promote_locals(fun, self.types, (instance.params if instance else ()) + fun.params,
+                                         (instance.premises if instance else ()) + fun.premises,
+                                         self.value_types.pop(id(fun), {}))
+                for helper in helpers:
+                    program.funs[helper.name] = helper
+                    set_apart(helper, ())
+                    flow.formation.function(helper)
+                set_apart(fun, instance.params if instance else ())
+                flow.formation.function(fun, instance.params if instance else (),
+                                        instance.premises if instance else ())
+            except KursError as error:
+                fail(error.message, error.pos)
+        except (OwnershipError, LowerError) as error:
+            if strict:
+                raise
+            program.errors.append((fun.name, error))
 
     def foreign_signature(self, node: S.Extern, sig: Sig) -> None:
         """The core's rules for an extern's signature (`Checker.foreign_signature`), at the source: it takes no
