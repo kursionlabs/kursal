@@ -25,7 +25,7 @@ use std::fmt::Write;
 use package::check::checker::{checked_only, contains, function_types, is_never, pointer_cast_fits};
 use package::kurs::core::{Block, Data, Edge, Extern, FnType, Fun, Inline, Instance, Instr, Kind, ModuleId, Param, Program, Terminator, Type, overlap};
 use package::kurs::core as C;
-use package::infer::inference::{Callee, Capture, Results, infer, pointer_params};
+use package::infer::inference::{Callee, Capture, Receiver, Results, infer, pointer_params};
 use package::types::literals::valid_literal;
 use package::lower::placeflow::{PlaceFlow, lends, place_name};
 use package::lower::entry::wrap_entry;
@@ -3321,37 +3321,71 @@ impl FnLower['k] {
             Some(call) => call,
             None => self.fails(&cx, "internal error: an unresolved call", c.pos),
         };
+        match call {
+            Variant(name) => self.variant(@cx, name, self.type_of(&cx, c.id), Option::Some.(c.args)),
+            Tuple => self.call_tuple(@cx, c),
+            TypedBuiltin(name, target) => {
+                let rty = self.substitute_type(@cx, self.type_of(&cx, c.id));
+                Option::Some.(self.emit(@cx, Op::named(@cx, name, rty, ArenaVec::new(@cx)).typed(self.substitute_type(@cx, target)).from_node(c.id, c.pos)))
+            },
+            Builtin(name) => self.builtin(@cx, c, name),
+            Pointer(name, recv) => self.pointer_method(@cx, c, name, recv),
+            FStringWrite(f, place) => self.call_fstring(@cx, c, f, place),
+            _ => self.call_function(@cx, c, call),
+        }
+    }
+
+    // A tuple struct's constructor, `S.(a, b)`.
+    fn call_tuple(self, @cx: Domain!['k], c: S::Call['k]) -> Option[Str['k]] {
+        let vals = self.operands(@cx, FnLower::exprs(@cx, c.args), Option::None);
+        let ty = self.substitute_type(@cx, self.type_of(&cx, c.id));
+        match vals {
+            Some(v) => Option::Some.(self.emit(@cx, Op::new(@cx, "construct", ty, v).typed(ty))),
+            None => Option::None,
+        }
+    }
+
+    // `out.writef(f"...")`: the f-string's pieces written to `out`, in its context.
+    fn call_fstring(self, @cx: Domain!['k], c: S::Call['k], f: S::FStr['k], place: Expr['k]) -> Option[Str['k]] {
+        let out = match self.expr(@cx, c.args.at(&cx, 1usize)) {
+            Some(out) => out,
+            None => return Option::None,
+        };
+        let path = match self.place_path(@cx, place) {
+            Some(p) => p,
+            None => self.fails(&cx, "internal error: an f-string's body lends its context", c.pos),
+        };
+        let cty = self.substitute_type(@cx, self.type_of(&cx, expr_id(place)));
+        self.fstring(@cx, f, out, path, cty)
+    }
+
+    // A call of a function, a trait method or a function value: its operands, then its callee, then
+    // the call. The steps keep this order, which names the values they make.
+    fn call_function(self, @cx: Domain!['k], c: S::Call['k], call: Callee['k]) -> Option[Str['k]] {
+        let (items, lent_code, called) = self.call_items(@cx, c, call);
+        let operands = match self.operands(@cx, items, Option::Some.(c)) {
+            Some(o) => o,
+            None => return Option::None,
+        };
+        self.lent_once(@cx, called, operands, c.pos);
+        let callee_value = self.callee_value(@cx, call, operands, lent_code);
+        let rty = self.substitute_type(@cx, self.type_of(&cx, c.id));
+        let (target, targs, requires_unsafe) = self.call_target(@cx, call, callee_value);
+        if requires_unsafe && !self.authorized(&cx, c.id) {
+            self.fails(&cx, "calling an unsafe function needs unsafe", c.pos);
+        }
+        self.emit_call(@cx, c, call, operands, rty, target, targs)
+    }
+
+    // What a call passes, in order: a function value's callee, a lent closure's parts, the receiver,
+    // the arguments; with the lent closure's code, read just before the call, and the closures it
+    // lends.
+    fn call_items(self, @cx: Domain!['k], c: S::Call['k], call: Callee['k])
+        -> (ArenaVec[Item['k], 'k], Option[LentCode['k]], ArenaVec[(u32, Str['k]), 'k]) {
         let items: ArenaVec[Item['k], 'k] = ArenaVec::new(@cx);
         var lent_code: Option[LentCode['k]] = Option::None;
         var called: ArenaVec[(u32, Str['k]), 'k] = ArenaVec::new(@cx);
         let receiver = match call {
-            Variant(name) => return self.variant(@cx, name, self.type_of(&cx, c.id), Option::Some.(c.args)),
-            Tuple => {
-                let vals = self.operands(@cx, FnLower::exprs(@cx, c.args), Option::None);
-                let ty = self.substitute_type(@cx, self.type_of(&cx, c.id));
-                return match vals {
-                    Some(v) => Option::Some.(self.emit(@cx, Op::new(@cx, "construct", ty, v).typed(ty))),
-                    None => Option::None,
-                };
-            },
-            TypedBuiltin(name, target) => {
-                let rty = self.substitute_type(@cx, self.type_of(&cx, c.id));
-                return Option::Some.(self.emit(@cx, Op::named(@cx, name, rty, ArenaVec::new(@cx)).typed(self.substitute_type(@cx, target)).from_node(c.id, c.pos)));
-            },
-            Builtin(name) => return self.builtin(@cx, c, name),
-            Pointer(name, recv) => return self.pointer_method(@cx, c, name, recv),
-            FStringWrite(f, place) => {
-                let out = match self.expr(@cx, c.args.at(&cx, 1usize)) {
-                    Some(out) => out,
-                    None => return Option::None,
-                };
-                let path = match self.place_path(@cx, place) {
-                    Some(p) => p,
-                    None => self.fails(&cx, "internal error: an f-string's body lends its context", c.pos),
-                };
-                let cty = self.substitute_type(@cx, self.type_of(&cx, expr_id(place)));
-                return self.fstring(@cx, f, out, path, cty);
-            },
             Value => {
                 items.push(@cx, Item::Expr.(c.callee.copy(&cx)));
                 Option::None
@@ -3361,58 +3395,69 @@ impl FnLower['k] {
                 Option::None
             },
             LentClosure(_mode) => {
-                // The call passes the closure's Copy captures and lends its places; its code is read just
-                // before the call.
-                let (binding, slots) = match self.lent_binding(&cx, c.callee.copy(&cx)) {
-                    Some(found) => found,
-                    None => self.fails(&cx, "a lent closure is called where it lies", c.pos),
-                };
-                let parts = self.lent_of(@cx, binding.name, slots);
-                var i = 0usize;
-                while i < parts.mutable.len(&cx) {
-                    self.unshared(@cx, parts.mutable.at(&cx, i).name, "lent @", c.pos);
-                    i = i + 1usize;
-                }
-                items.push(@cx, Item::Path.(parts.env));
-                i = 0usize;
-                while i < parts.shared.len(&cx) {
-                    items.push(@cx, Item::Path.(parts.shared.at(&cx, i).name));
-                    i = i + 1usize;
-                }
-                i = 0usize;
-                while i < parts.mutable.len(&cx) {
-                    items.push(@cx, Item::Path.(parts.mutable.at(&cx, i).name));
-                    i = i + 1usize;
-                }
-                lent_code = Option::Some.(parts.code);
-                called = parts.closures;
+                let (code, closures) = self.lent_closure_items(@cx, c, items);
+                lent_code = Option::Some.(code);
+                called = closures;
                 Option::None
             },
             Fn(f) => f.receiver,
             Trait(t) => t.receiver,
+            _ => Option::None,
         };
         match receiver {
-            Some(r) => if !r.lend.is_empty() {
-                match self.place_path(@cx, r.value) {
-                    Some(path) => {
-                        if r.lend.is(&cx, "&mut") {
-                            self.unshared(@cx, path, "lent @", c.pos);
-                        }
-                        items.push(@cx, Item::Path.(path));
-                    },
-                    None => self.fails(&cx, "a lent receiver is not a place", c.pos),
-                };
-            } else {
-                items.push(@cx, Item::Expr.(r.value));
-            },
+            Some(r) => items.push(@cx, self.receiver_item(@cx, c, r)),
             None => (),
         };
         items.append(@cx, FnLower::exprs(@cx, c.args));
-        let operands = match self.operands(@cx, items, Option::Some.(c)) {
-            Some(o) => o,
-            None => return Option::None,
+        (items, lent_code, called)
+    }
+
+    // The call passes the closure's Copy captures and lends its places; its code is read just before
+    // the call.
+    fn lent_closure_items(self, @cx: Domain!['k], c: S::Call['k], items: ArenaVec[Item['k], 'k]) -> (LentCode['k], ArenaVec[(u32, Str['k]), 'k]) {
+        let (binding, slots) = match self.lent_binding(&cx, c.callee.copy(&cx)) {
+            Some(found) => found,
+            None => self.fails(&cx, "a lent closure is called where it lies", c.pos),
         };
-        self.lent_once(@cx, called, operands, c.pos);
+        let parts = self.lent_of(@cx, binding.name, slots);
+        var i = 0usize;
+        while i < parts.mutable.len(&cx) {
+            self.unshared(@cx, parts.mutable.at(&cx, i).name, "lent @", c.pos);
+            i = i + 1usize;
+        }
+        items.push(@cx, Item::Path.(parts.env));
+        i = 0usize;
+        while i < parts.shared.len(&cx) {
+            items.push(@cx, Item::Path.(parts.shared.at(&cx, i).name));
+            i = i + 1usize;
+        }
+        i = 0usize;
+        while i < parts.mutable.len(&cx) {
+            items.push(@cx, Item::Path.(parts.mutable.at(&cx, i).name));
+            i = i + 1usize;
+        }
+        (parts.code, parts.closures)
+    }
+
+    // A receiver: the place it lends, or its value.
+    fn receiver_item(self, @cx: Domain!['k], c: S::Call['k], r: Receiver['k]) -> Item['k] {
+        if r.lend.is_empty() {
+            return Item::Expr.(r.value);
+        }
+        let path = match self.place_path(@cx, r.value) {
+            Some(path) => path,
+            None => self.fails(&cx, "a lent receiver is not a place", c.pos),
+        };
+        if r.lend.is(&cx, "&mut") {
+            self.unshared(@cx, path, "lent @", c.pos);
+        }
+        Item::Path.(path)
+    }
+
+    // The function value called, if the callee is one (else empty): the first operand, or a lent
+    // closure's code. A closure is {env, code}: the code takes the environment first, which goes
+    // before the operands.
+    fn callee_value(self, @cx: Domain!['k], call: Callee['k], operands: ArenaVec[Str['k], 'k], lent_code: Option[LentCode['k]]) -> Str['k] {
         let by_value = match call {
             Value => true,
             Closure => true,
@@ -3428,15 +3473,18 @@ impl FnLower['k] {
         };
         match call {
             Closure => {
-                // a closure is {env, code}: the code takes the environment first
                 let parts = self.destruct(@cx, callee_value, self.vty.at(&cx, callee_value));
                 callee_value = parts.at(&cx, 1usize).name;
                 operands.insert(@cx, 0usize, parts.at(&cx, 0usize).name);
             },
             _ => (),
         };
-        let rty = self.substitute_type(@cx, self.type_of(&cx, c.id));
-        let (target, targs, requires_unsafe) = match call {
+        callee_value
+    }
+
+    // What the call instruction names, its type arguments, and whether the callee is unsafe.
+    fn call_target(self, @cx: Domain!['k], call: Callee['k], callee_value: Str['k]) -> (ArenaVec[Str['k], 'k], ArenaVec[Type['k], 'k], bool) {
+        match call {
             Trait(t) => {
                 var needs = false;
                 let methods = self.lowering.copy(&cx).sigs.traits.at(&cx, t.trait_name).methods;
@@ -3453,10 +3501,13 @@ impl FnLower['k] {
             },
             Fn(f) => (ArenaVec::one(@cx, f.call_name()), f.targs(@cx), f.sig.is_unsafe),
             _ => (ArenaVec::one(@cx, callee_value), ArenaVec::new(@cx), self.fn_unsafe(&cx, callee_value)),
-        };
-        if requires_unsafe && !self.authorized(&cx, c.id) {
-            self.fails(&cx, "calling an unsafe function needs unsafe", c.pos);
         }
+    }
+
+    // The call instruction, with each lent closure expanded to its parts (`expand_lent`), and a call
+    // to a specialization where that names one. A call that never returns ends its block.
+    fn emit_call(self, @cx: Domain!['k], c: S::Call['k], call: Callee['k], operands: ArenaVec[Str['k], 'k], rty: Type['k],
+                 target: ArenaVec[Str['k], 'k], targs: ArenaVec[Type['k], 'k]) -> Option[Str['k]] {
         // A raw lend's explicit authorization discharges the core call instruction, but must not
         // authorize an independently unsafe callee in the surface.
         var raw_lend = false;

@@ -30,7 +30,7 @@ from .placeflow import OwnershipError, PlaceFlow, place_name
 from .promote import promote_locals
 from .literals import valid_literal
 from .core import overlap
-from .infer import (POINTER_OPS, BuiltinCall, Capture, ClosureCall, LentClosureCall, FnCall, FStringWrite, Infer, PointerCall, TypedBuiltinCall,
+from .infer import (POINTER_OPS, BuiltinCall, Capture, ClosureCall, LentClosureCall, FnCall, FStringWrite, Infer, PointerCall, Receiver, TypedBuiltinCall,
                     TraitCall, TupleCall, ValueCall, VariantCall)
 from .sexpr import Atom, KursError, List, Position, Str
 from .sigs import OPERATORS, ConstValue, InstanceSig, OpConst, Sig, Signatures
@@ -1435,9 +1435,7 @@ class FnLower[N: S.Fn | S.Closure | S.Foreach]:
             case VariantCall():
                 return self.variant(call.variant, expr.ty, expr.args)
             case TupleCall():
-                vals = self.operands(list(expr.args))
-                ty = self.substitute_type(expr.ty)
-                return None if vals is None else self.emit("construct", ty, vals, ty=ty)
+                return self.call_tuple(expr)
             case TypedBuiltinCall():
                 return self.emit(call.name, self.substitute_type(expr.ty), ty=self.substitute_type(call.target), node=expr)
             case BuiltinCall():
@@ -1445,70 +1443,108 @@ class FnLower[N: S.Fn | S.Closure | S.Foreach]:
             case PointerCall():
                 return self.pointer_method(expr, call)
             case FStringWrite():
-                out = self.expr(expr.args[1])
-                if out is None:
-                    return None
-                context = self.place_path(call.context)
-                assert context is not None
-                return self.fstring(call.string, out, context, self.substitute_type(call.context.ty))
-        items: list[S.Expr | str] = [expr.callee] if isinstance(call, (ValueCall, ClosureCall)) else []
-        lent_code: Optional[Callable[[], str]] = None
-        called: dict[str, str] = {}
-        if isinstance(call, LentClosureCall):
-            # The call passes the closure's Copy captures and lends its places; its code is read just before
-            # the call.
-            binding = self.lent_binding(expr.callee)
-            if binding is None:
-                fail("a lent closure is called where it lies", expr.pos)
-            parts = self.lent_of(binding)
-            for lent_path, _ in parts.mutable:
-                self.unshared(lent_path, "lent @", expr.pos)
-            lent_code = parts.code
-            called = parts.closures
-            items.extend((parts.env, *(p for p, _ in parts.shared), *(p for p, _ in parts.mutable)))
-        if isinstance(call, (FnCall, TraitCall)) and call.receiver is not None:
-            receiver = call.receiver
-            if receiver.lend:
-                path = self.place_path(receiver.value)
-                if path is None:
-                    fail("a lent receiver is not a place", expr.pos)
-                if receiver.lend == "&mut":
-                    self.unshared(path, "lent @", expr.pos)
-                items.append(path)
-            else:
-                items.append(receiver.value)
-        items.extend(expr.args)
+                return self.call_fstring(expr, call)
+        return self.call_function(expr, call)
+
+    def call_tuple(self, expr: S.Call) -> Optional[str]:
+        """A tuple struct's constructor, `S.(a, b)`."""
+        vals = self.operands(list(expr.args))
+        ty = self.substitute_type(expr.ty)
+        return None if vals is None else self.emit("construct", ty, vals, ty=ty)
+
+    def call_fstring(self, expr: S.Call, call: FStringWrite) -> Optional[str]:
+        """`out.writef(f"...")`: the f-string's pieces written to `out`, in its context."""
+        out = self.expr(expr.args[1])
+        if out is None:
+            return None
+        context = self.place_path(call.context)
+        assert context is not None
+        return self.fstring(call.string, out, context, self.substitute_type(call.context.ty))
+
+    def call_function(self, expr: S.Call, call: FnCall | TraitCall | ValueCall | ClosureCall | LentClosureCall) -> Optional[str]:
+        """A call of a function, a trait method or a function value: its operands, then its callee, then the
+        call. The steps keep this order, which names the values they make."""
+        items, lent_code, called = self.call_items(expr, call)
         operands = self.operands(items, lambda arg: self.operand(arg, expr))
         if operands is None:
             return None
         self.lent_once(called, operands, expr.pos)
+        callee_value = self.callee_value(call, operands, lent_code)
+        rty = self.substitute_type(expr.ty)
+        target, targs, requires_unsafe = self.call_target(call, callee_value)
+        if requires_unsafe and not self.authorized(expr):
+            fail("calling an unsafe function needs unsafe", expr.pos)
+        return self.emit_call(expr, call, operands, rty, target, targs)
+
+    def call_items(self, expr: S.Call, call: FnCall | TraitCall | ValueCall | ClosureCall | LentClosureCall
+                   ) -> tuple[list[S.Expr | str], Optional[Callable[[], str]], dict[str, str]]:
+        """What a call passes, in order: a function value's callee, a lent closure's parts, the receiver,
+        the arguments; with the lent closure's code, read just before the call, and the closures it lends."""
+        items: list[S.Expr | str] = [expr.callee] if isinstance(call, (ValueCall, ClosureCall)) else []
+        lent_code: Optional[Callable[[], str]] = None
+        called: dict[str, str] = {}
+        if isinstance(call, LentClosureCall):
+            lent_code, called = self.lent_closure_items(expr, items)
+        if isinstance(call, (FnCall, TraitCall)) and call.receiver is not None:
+            items.append(self.receiver_item(expr, call.receiver))
+        items.extend(expr.args)
+        return items, lent_code, called
+
+    def lent_closure_items(self, expr: S.Call, items: list[S.Expr | str]) -> tuple[Callable[[], str], dict[str, str]]:
+        """The call passes the closure's Copy captures and lends its places; its code is read just before
+        the call."""
+        binding = self.lent_binding(expr.callee)
+        if binding is None:
+            fail("a lent closure is called where it lies", expr.pos)
+        parts = self.lent_of(binding)
+        for lent_path, _ in parts.mutable:
+            self.unshared(lent_path, "lent @", expr.pos)
+        items.extend((parts.env, *(p for p, _ in parts.shared), *(p for p, _ in parts.mutable)))
+        return parts.code, parts.closures
+
+    def receiver_item(self, expr: S.Call, receiver: Receiver) -> S.Expr | str:
+        """A receiver: the place it lends, or its value."""
+        if not receiver.lend:
+            return receiver.value
+        path = self.place_path(receiver.value)
+        if path is None:
+            fail("a lent receiver is not a place", expr.pos)
+        if receiver.lend == "&mut":
+            self.unshared(path, "lent @", expr.pos)
+        return path
+
+    def callee_value(self, call: FnCall | TraitCall | ValueCall | ClosureCall | LentClosureCall, operands: list[str],
+                     lent_code: Optional[Callable[[], str]]) -> Optional[str]:
+        """The function value called, if the callee is one: the first operand, or a lent closure's code. A
+        closure is {env, code}: the code takes the environment first, which goes before the operands."""
         callee_value = operands.pop(0) if isinstance(call, (ValueCall, ClosureCall)) else None
         if lent_code is not None:
             callee_value = lent_code()
-        if isinstance(call, ClosureCall):  # a closure is {env, code}: the code takes the environment first
+        if isinstance(call, ClosureCall):
             assert callee_value is not None
             (env, _), (callee_value, _) = self.destruct(callee_value, self.vty[callee_value])
             operands.insert(0, env)
-        rty = self.substitute_type(expr.ty)
-        target: tuple[str, ...]
+        return callee_value
+
+    def call_target(self, call: FnCall | TraitCall | ValueCall | ClosureCall | LentClosureCall,
+                    callee_value: Optional[str]) -> tuple[tuple[str, ...], tuple[C.Type, ...], bool]:
+        """What the call instruction names, its type arguments, and whether the callee is unsafe."""
         match call:
             case TraitCall():
-                target = (call.trait, call.method)
-                targs = call.targs
-                requires_unsafe = next(m.unsafe for m in self.lowering.sigs.traits[call.trait].methods if m.name == call.method)
+                unsafe = next(m.unsafe for m in self.lowering.sigs.traits[call.trait].methods if m.name == call.method)
+                return (call.trait, call.method), call.targs, unsafe
             case FnCall():
-                target = (call.name,)
-                targs = call.targs
-                requires_unsafe = call.sig.unsafe
+                return (call.name,), call.targs, call.sig.unsafe
             case ValueCall() | ClosureCall() | LentClosureCall():
                 assert callee_value is not None
-                target = (callee_value,)
-                targs = ()
                 signature = self.vty[callee_value]
                 assert isinstance(signature, C.Fn)
-                requires_unsafe = signature.unsafe
-        if requires_unsafe and not self.authorized(expr):
-            fail("calling an unsafe function needs unsafe", expr.pos)
+                return (callee_value,), (), signature.unsafe
+
+    def emit_call(self, expr: S.Call, call: FnCall | TraitCall | ValueCall | ClosureCall | LentClosureCall,
+                  operands: list[str], rty: C.Type, target: tuple[str, ...], targs: tuple[C.Type, ...]) -> Optional[str]:
+        """The call instruction, with each lent closure expanded to its parts (`expand_lent`), and a call to a
+        specialization where that names one. A call that never returns ends its block."""
         # A raw lend's explicit authorization discharges the core call instruction,
         # but must not authorize an independently unsafe callee in the surface.
         raw_lend = any(o.startswith("&*") for o in operands)
