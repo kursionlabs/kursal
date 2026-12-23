@@ -1285,6 +1285,9 @@ class Backend:
     # -------------------------------------------------------- instructions --
 
     def instr(self, instr: Instr) -> None:
+        """Writes the C of an instruction: nothing where the plan realizes it otherwise (a dead pure
+        result, a lend in place, a fused or resident value, a copy, a forwarded load), else its
+        operation's rule in `EMITTERS`."""
         self.at = (instr.pos, self.fun.module)
         op, a = instr.op, instr.args
         # A pure instruction is written when the C reads one of its results: one that is live and not of a
@@ -1314,94 +1317,138 @@ class Backend:
         if op == "load" and a[0] in plan.forwarded:
             self.aliases[self.label, instr.lhs[0]] = self.forwards[a[0]]
             return
-        if op == "call":
-            self.call(instr)
-            return
-        if op == "trait_call":
-            self.trait_call(instr)
-            return
-        dst = self.value_name(instr.lhs[0]) if op != "store" and len(instr.lhs) == 1 and \
-            not self.erased(self.type_of(instr.lhs[0])) else None
-        if op == "const":
-            assert isinstance(instr.ty, Prim) and instr.lit is not None
-            self.line(f"{dst} = {self.literal(instr.ty, instr.lit)};")
-        elif op == "store" and a[0] in self.plan.forwarded:
+        emit = EMITTERS.get(op)
+        if emit is None:
+            raise KursError(f"no C recipe for {op}")
+        emit(self, instr)
+
+    # The C of each operation (`EMITTERS`), for an instruction `instr` leaves to it.
+
+    def destination(self, instr: Instr) -> Optional[str]:
+        """The C variable the instruction's one result is assigned to; None where the C holds no result:
+        for several results, or one of a zero-size type."""
+        if len(instr.lhs) == 1 and not self.erased(self.type_of(instr.lhs[0])):
+            return self.value_name(instr.lhs[0])
+        return None
+
+    def emit_const(self, instr: Instr) -> None:
+        assert isinstance(instr.ty, Prim) and instr.lit is not None
+        self.line(f"{self.destination(instr)} = {self.literal(instr.ty, instr.lit)};")
+
+    def emit_construct(self, instr: Instr) -> None:
+        dst = self.destination(instr)
+        assert dst is not None
+        self.construct(dst, self.type_operand(instr), instr.args, self.away(instr.lhs[0]))
+
+    def emit_construct_variant(self, instr: Instr) -> None:
+        dst = self.destination(instr)
+        assert instr.lit is not None and dst is not None
+        ty = self.type_operand(instr)
+        payload = dict(self.types.variants(self.erase(ty)))[instr.lit]
+        value = None if self.erased(payload) else self.value_name(instr.args[0])
+        for statement in self.set_variant(dst, ty, instr.lit, value):
+            self.line(statement)
+
+    def emit_variant_tag(self, instr: Instr) -> None:
+        dst, a = self.destination(instr), instr.args
+        source = self.place(a[0])[0] if a[0].startswith("&") else self.value_name(a[0])
+        self.line(f"{dst} = {self.tag(source, self.type_operand(instr))};")
+
+    def emit_unchanged(self, instr: Instr) -> None:
+        """`to_ptr`, `pack` and `open`: the operand's C value as it is."""
+        dst = self.destination(instr)
+        self.line(f"{dst} = {self.value_name(instr.args[0])};")
+
+    def emit_int_cast(self, instr: Instr) -> None:
+        dst = self.destination(instr)
+        self.line(f"{dst} = {self.convert(self.value_name(instr.args[0]), self.type_operand(instr))};")
+
+    def emit_float_cast(self, instr: Instr) -> None:
+        dst, a = self.destination(instr), instr.args
+        self.line(f"{dst} = {self.float_convert(self.value_name(a[0]), self.type_of(a[0]), self.type_operand(instr))};")
+
+    def emit_cast(self, instr: Instr) -> None:
+        dst, a = self.destination(instr), instr.args
+        assert dst is not None
+        self.cast(dst, self.value_name(a[0]), self.type_of(a[0]), self.type_operand(instr))
+
+    def emit_primitive(self, instr: Instr) -> None:
+        dst = self.destination(instr)
+        assert dst is not None
+        self.primitive(dst, instr.op, instr.args)
+
+    def emit_fn(self, instr: Instr) -> None:
+        self.line(f"{self.destination(instr)} = {self.function_address(instr)};")
+
+    def emit_alloca(self, instr: Instr) -> None:
+        dst, ct = self.destination(instr), self.ctype(self.type_operand(instr))
+        self.line(f"{dst} = ({ct}*)__builtin_alloca(sizeof({ct}));")
+
+    def emit_sizeof(self, instr: Instr) -> None:
+        dst, ct = self.destination(instr), self.ctype(self.type_operand(instr))
+        self.line(f"{dst} = UINT64_C(0);" if ct == "void" else f"{dst} = (uintptr_t)sizeof({ct});")
+
+    def emit_data_address(self, instr: Instr) -> None:
+        # The program's pointer is not `const`: no write reaches the static image (CONTRACTS.md).
+        dst, a = self.destination(instr), instr.args
+        self.line(f"{dst} = ({self.ctype(self.program.datas[a[0]].ty)}*)&{self.data_symbol(a[0])};")
+
+    def emit_trap(self, instr: Instr) -> None:
+        self.line("KUR_TRAP();")
+
+    def emit_bit_count(self, instr: Instr) -> None:
+        dst = self.destination(instr)
+        assert dst is not None
+        self.bit_count(dst, instr.op, instr.args[0])
+
+    def emit_sqrt(self, instr: Instr) -> None:
+        # The C compiler's own square root, one instruction where the target has one: the C runs with
+        # -fno-math-errno, so nothing calls libm to set errno for a negative operand.
+        dst, a = self.destination(instr), instr.args
+        suffix = "f" if self.shape(self.type_of(a[0])) == Prim("f32") else ""
+        self.line(f"{dst} = __builtin_sqrt{suffix}({self.value_name(a[0])});")
+
+    def emit_ptr_load(self, instr: Instr) -> None:
+        self.line(f"{self.destination(instr)} = *{self.value_name(instr.args[0])};")
+
+    def emit_ptr_load_volatile(self, instr: Instr) -> None:
+        dst, a = self.destination(instr), instr.args
+        self.line(f"{dst} = *({self.ctype(self.pointee(a[0]))} volatile*){self.value_name(a[0])};")
+
+    def emit_ptr_offset(self, instr: Instr) -> None:
+        # Pointer arithmetic, not arithmetic on the address as an integer, which the C compiler cannot
+        # follow (no vectorizing): `count` elements of the pointee past the base. A zero-size pointee is
+        # `void`, and stays where it is.
+        dst, a = self.destination(instr), instr.args
+        base = self.value_name(a[0])
+        self.line(f"{dst} = {base};" if self.ctype(self.pointee(a[0])) == "void"
+                  else f"{dst} = {base} + {self.value_name(a[1])};")
+
+    def emit_ptr_store(self, instr: Instr) -> None:
+        """`ptr_store` and `ptr_store_volatile`."""
+        a = instr.args
+        qual = f"({self.ctype(self.pointee(a[0]))} volatile*)" if instr.op.endswith("volatile") else ""
+        self.line(f"*{qual}{self.value_name(a[0])} = {self.value_name(a[1])};")
+
+    def emit_atomic(self, instr: Instr) -> None:
+        self.atomic(instr, self.destination(instr))
+
+    def emit_load(self, instr: Instr) -> None:
+        self.line(f"{self.destination(instr)} = {self.place(instr.args[0])[0]};")
+
+    def emit_store(self, instr: Instr) -> None:
+        """A store to a forwarded place is no C: the loads after it read the stored value."""
+        a = instr.args
+        if a[0] in self.plan.forwarded:
             if not self.erased(self.type_of(a[1])):
                 self.forwards[a[0]] = self.value_name(a[1])
-        elif op == "construct":
-            assert dst is not None
-            self.construct(dst, self.type_operand(instr), a, self.away(instr.lhs[0]))
-        elif op == "construct_variant":
-            assert instr.lit is not None and dst is not None
-            ty = self.type_operand(instr)
-            payload = dict(self.types.variants(self.erase(ty)))[instr.lit]
-            value = None if self.erased(payload) else self.value_name(a[0])
-            for statement in self.set_variant(dst, ty, instr.lit, value):
-                self.line(statement)
-        elif op == "variant_tag":
-            source = self.place(a[0])[0] if a[0].startswith("&") else self.value_name(a[0])
-            self.line(f"{dst} = {self.tag(source, self.type_operand(instr))};")
-        elif op == "to_ptr":
-            self.line(f"{dst} = {self.value_name(a[0])};")
-        elif op == "int_cast":
-            self.line(f"{dst} = {self.convert(self.value_name(a[0]), self.type_operand(instr))};")
-        elif op == "float_cast":
-            self.line(f"{dst} = {self.float_convert(self.value_name(a[0]), self.type_of(a[0]), self.type_operand(instr))};")
-        elif op == "cast":
-            assert dst is not None
-            self.cast(dst, self.value_name(a[0]), self.type_of(a[0]), self.type_operand(instr))
-        elif op in C_OPS or op in ("shl", "shr"):
-            assert dst is not None
-            self.primitive(dst, op, a)
-        elif op == "fn":
-            self.line(f"{dst} = {self.function_address(instr)};")
-        elif op == "alloca":
-            ct = self.ctype(self.type_operand(instr))
-            self.line(f"{dst} = ({ct}*)__builtin_alloca(sizeof({ct}));")
-        elif op == "sizeof":
-            ct = self.ctype(self.type_operand(instr))
-            self.line(f"{dst} = UINT64_C(0);" if ct == "void" else f"{dst} = (uintptr_t)sizeof({ct});")
-        elif op == "data":
-            # The program's pointer is not `const`: no write reaches the static image (CONTRACTS.md).
-            self.line(f"{dst} = ({self.ctype(self.program.datas[a[0]].ty)}*)&{self.data_symbol(a[0])};")
-        elif op == "trap":
-            self.line("KUR_TRAP();")
-        elif op in BIT_COUNTS:
-            assert dst is not None
-            self.bit_count(dst, op, a[0])
-        elif op == "sqrt":
-            # The C compiler's own square root, one instruction where the target has one: the C runs
-            # with -fno-math-errno, so nothing calls libm to set errno for a negative operand.
-            suffix = "f" if self.shape(self.type_of(a[0])) == Prim("f32") else ""
-            self.line(f"{dst} = __builtin_sqrt{suffix}({self.value_name(a[0])});")
-        elif op in ("pack", "open"):
-            self.line(f"{dst} = {self.value_name(a[0])};")
-        elif op == "ptr_load":
-            self.line(f"{dst} = *{self.value_name(a[0])};")
-        elif op == "ptr_load_volatile":
-            self.line(f"{dst} = *({self.ctype(self.pointee(a[0]))} volatile*){self.value_name(a[0])};")
-        elif op == "ptr_offset":
-            # Pointer arithmetic, not arithmetic on the address as an integer, which the C compiler cannot
-            # follow (no vectorizing): `count` elements of the pointee past the base. A zero-size pointee is
-            # `void`, and stays where it is.
-            base = self.value_name(a[0])
-            self.line(f"{dst} = {base};" if self.ctype(self.pointee(a[0])) == "void"
-                      else f"{dst} = {base} + {self.value_name(a[1])};")
-        elif op in ("ptr_store", "ptr_store_volatile"):
-            qual = f"({self.ctype(self.pointee(a[0]))} volatile*)" if op.endswith("volatile") else ""
-            self.line(f"*{qual}{self.value_name(a[0])} = {self.value_name(a[1])};")
-        elif op in ATOMIC_OPS:
-            self.atomic(instr, dst)
-        elif op == "load":
-            self.line(f"{dst} = {self.place(a[0])[0]};")
-        elif op == "store":
-            path, ty = self.place(a[0])
-            if not self.erased(ty):
-                self.store(path, ty, a[1])
-        elif op == "foreach":
-            self.foreach(instr, dst)
-        else:
-            raise KursError(f"no C recipe for {op}")
+            return
+        path, ty = self.place(a[0])
+        if not self.erased(ty):
+            self.store(path, ty, a[1])
+
+    def emit_foreach(self, instr: Instr) -> None:
+        self.foreach(instr, self.destination(instr))
 
     def pointee(self, pointer: str) -> Type:
         """The type the pointer value `pointer` points at."""
@@ -2075,6 +2122,40 @@ class Backend:
             return False
         self.line(f"KUR_MUSTTAIL return {symbol}({self.operands(args)});")
         return True
+
+
+# The C of each operation an instruction may need written (`Backend.instr`).
+EMITTERS: dict[str, Callable[[Backend, Instr], None]] = {
+    "const": Backend.emit_const,
+    "construct": Backend.emit_construct,
+    "construct_variant": Backend.emit_construct_variant,
+    "variant_tag": Backend.emit_variant_tag,
+    "to_ptr": Backend.emit_unchanged,
+    "int_cast": Backend.emit_int_cast,
+    "float_cast": Backend.emit_float_cast,
+    "cast": Backend.emit_cast,
+    "call": Backend.call,
+    "trait_call": Backend.trait_call,
+    "fn": Backend.emit_fn,
+    "alloca": Backend.emit_alloca,
+    "sizeof": Backend.emit_sizeof,
+    "data": Backend.emit_data_address,
+    "trap": Backend.emit_trap,
+    "sqrt": Backend.emit_sqrt,
+    "pack": Backend.emit_unchanged,
+    "open": Backend.emit_unchanged,
+    "ptr_load": Backend.emit_ptr_load,
+    "ptr_load_volatile": Backend.emit_ptr_load_volatile,
+    "ptr_offset": Backend.emit_ptr_offset,
+    "ptr_store": Backend.emit_ptr_store,
+    "ptr_store_volatile": Backend.emit_ptr_store,
+    "load": Backend.emit_load,
+    "store": Backend.emit_store,
+    "foreach": Backend.emit_foreach,
+    **{name: Backend.emit_primitive for name in (*C_OPS, "shl", "shr")},
+    **{name: Backend.emit_bit_count for name in BIT_COUNTS},
+    **{name: Backend.emit_atomic for name in ATOMIC_OPS},
+}
 
 
 def type_header(program: Program, checker: Checker, names: Sequence[str], consts: Sequence[str] = ()) -> str:

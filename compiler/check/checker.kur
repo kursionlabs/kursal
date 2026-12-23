@@ -1904,74 +1904,9 @@ impl Checker['k] {
             },
             None => (),
         };
-        let outs: ArenaVec[Type['k], 'k] = if op.is(&cx, "const") {
-            ArenaVec::one(@cx, self.op_const(&cx, instr))
-        } else if op.is(&cx, "copy") {
-            ArenaVec::one(@cx, self.op_copy(@cx, instr))
-        } else if op.is(&cx, "construct") {
-            ArenaVec::one(@cx, self.op_construct(@cx, instr))
-        } else if op.is(&cx, "destruct") {
-            self.op_destruct(@cx, instr)
-        } else if op.is(&cx, "construct_variant") {
-            ArenaVec::one(@cx, self.op_construct_variant(@cx, instr))
-        } else if op.is(&cx, "variant_tag") {
-            ArenaVec::one(@cx, self.op_variant_tag(@cx, instr))
-        } else if op.is(&cx, "int_cast") {
-            ArenaVec::one(@cx, self.op_int_cast(@cx, instr))
-        } else if op.is(&cx, "float_cast") {
-            ArenaVec::one(@cx, self.op_float_cast(@cx, instr))
-        } else if op.is(&cx, "to_ptr") {
-            ArenaVec::one(@cx, self.op_to_ptr(@cx, instr))
-        } else if op.is(&cx, "cast") {
-            ArenaVec::one(@cx, self.op_cast(@cx, instr))
-        } else if op.is(&cx, "call") {
-            ArenaVec::one(@cx, self.op_call(@cx, instr))
-        } else if op.is(&cx, "trait_call") {
-            ArenaVec::one(@cx, self.op_trait_call(@cx, instr))
-        } else if op.is(&cx, "fn") {
-            ArenaVec::one(@cx, self.op_fn(@cx, instr))
-        } else if op.is(&cx, "alloca") {
-            ArenaVec::one(@cx, self.op_alloca(@cx, instr))
-        } else if op.is(&cx, "sizeof") {
-            ArenaVec::one(@cx, self.op_sizeof(@cx, instr))
-        } else if op.is(&cx, "obligation") {
-            ArenaVec::one(@cx, Type::Obligation.(ref_in(@cx, self.type_operand(&cx, instr))))
-        } else if op.is(&cx, "ownership") {
-            ArenaVec::one(@cx, Type::Ownership.(ref_in(@cx, self.type_operand(&cx, instr))))
-        } else if op.is(&cx, "data") {
-            ArenaVec::one(@cx, self.op_data(@cx, instr))
-        } else if op.is(&cx, "static_brand") {
-            ArenaVec::one(@cx, self.op_static_brand(@cx, instr))
-        } else if op.is(&cx, "fresh") {
-            ArenaVec::one(@cx, self.op_fresh(@cx, instr))
-        } else if op.is(&cx, "trap") {
-            ArenaVec::one(@cx, Type::Never)
-        } else if C::is_float_op(&cx, op) {
-            ArenaVec::one(@cx, self.op_float(@cx, instr))
-        } else if C::is_bit_count(&cx, op) {
-            ArenaVec::one(@cx, self.op_bit_count(@cx, instr))
-        } else if op.is(&cx, "pack") {
-            ArenaVec::one(@cx, self.op_pack(@cx, instr))
-        } else if op.is(&cx, "open") {
-            ArenaVec::one(@cx, self.op_open(@cx, instr))
-        } else if op.is(&cx, "ptr_load") || op.is(&cx, "ptr_load_volatile") {
-            ArenaVec::one(@cx, self.op_ptr_load(@cx, instr))
-        } else if op.is(&cx, "ptr_store") || op.is(&cx, "ptr_store_volatile") {
-            ArenaVec::one(@cx, self.op_ptr_store(@cx, instr))
-        } else if op.is(&cx, "ptr_offset") {
-            ArenaVec::one(@cx, self.op_ptr_offset(@cx, instr))
-        } else if op.is(&cx, "load") {
-            ArenaVec::one(@cx, self.op_load(@cx, instr))
-        } else if op.is(&cx, "store") {
-            ArenaVec::one(@cx, self.op_store(@cx, instr))
-        } else if op.is(&cx, "foreach") {
-            ArenaVec::one(@cx, self.op_foreach(@cx, instr))
-        } else if is_arith(&cx, op) || is_order(&cx, op) || is_equality(&cx, op) || is_bits(&cx, op) {
-            ArenaVec::one(@cx, self.primitive(@cx, instr))
-        } else if C::atomic_kind(&cx, op).is_some() {
-            ArenaVec::one(@cx, self.atomic(@cx, instr))
-        } else {
-            self.fail(&cx, "unknown_instruction")
+        let outs = match C::op_of(&cx, op) {
+            Some(rule) => self.typing(@cx, rule, instr),
+            None => self.fail(&cx, "unknown_instruction"),
         };
         if outs.len(&cx) != instr.lhs.len(&cx) {
             self.fail(&cx, "produces_results_named");
@@ -1981,6 +1916,60 @@ impl Checker['k] {
             self.bind(@cx, instr.lhs.at(&cx, i), outs.at(&cx, i));
             i = i + 1usize;
         }
+    }
+
+    // The types of the results `instr` produces, by the typing rule of its operation.
+    fn typing(self, @cx: Domain!['k], op: C::Op, instr: Instr['k]) -> ArenaVec[Type['k], 'k] {
+        match op {
+            Const => ArenaVec::one(@cx, self.op_const(&cx, instr)),
+            Copy => ArenaVec::one(@cx, self.op_copy(@cx, instr)),
+            Construct => ArenaVec::one(@cx, self.op_construct(@cx, instr)),
+            Destruct => self.op_destruct(@cx, instr),
+            ConstructVariant => ArenaVec::one(@cx, self.op_construct_variant(@cx, instr)),
+            VariantTag => ArenaVec::one(@cx, self.op_variant_tag(@cx, instr)),
+            IntCast => ArenaVec::one(@cx, self.op_int_cast(@cx, instr)),
+            FloatCast => ArenaVec::one(@cx, self.op_float_cast(@cx, instr)),
+            ToPtr => ArenaVec::one(@cx, self.op_to_ptr(@cx, instr)),
+            Cast => ArenaVec::one(@cx, self.op_cast(@cx, instr)),
+            Call => ArenaVec::one(@cx, self.op_call(@cx, instr)),
+            TraitCall => ArenaVec::one(@cx, self.op_trait_call(@cx, instr)),
+            Fn => ArenaVec::one(@cx, self.op_fn(@cx, instr)),
+            Alloca => ArenaVec::one(@cx, self.op_alloca(@cx, instr)),
+            Sizeof => ArenaVec::one(@cx, self.op_sizeof(@cx, instr)),
+            Data => ArenaVec::one(@cx, self.op_data(@cx, instr)),
+            StaticBrand => ArenaVec::one(@cx, self.op_static_brand(@cx, instr)),
+            Obligation => ArenaVec::one(@cx, self.op_obligation(@cx, instr)),
+            Ownership => ArenaVec::one(@cx, self.op_ownership(@cx, instr)),
+            Fresh => ArenaVec::one(@cx, self.op_fresh(@cx, instr)),
+            Trap => ArenaVec::one(@cx, Type::Never),
+            BitCount => ArenaVec::one(@cx, self.op_bit_count(@cx, instr)),
+            Float => ArenaVec::one(@cx, self.op_float(@cx, instr)),
+            Pack => ArenaVec::one(@cx, self.op_pack(@cx, instr)),
+            Open => ArenaVec::one(@cx, self.op_open(@cx, instr)),
+            PtrLoad => ArenaVec::one(@cx, self.op_ptr_load(@cx, instr)),
+            PtrLoadVolatile => ArenaVec::one(@cx, self.op_ptr_load(@cx, instr)),
+            PtrStore => ArenaVec::one(@cx, self.op_ptr_store(@cx, instr)),
+            PtrStoreVolatile => ArenaVec::one(@cx, self.op_ptr_store(@cx, instr)),
+            PtrOffset => ArenaVec::one(@cx, self.op_ptr_offset(@cx, instr)),
+            Load => ArenaVec::one(@cx, self.op_load(@cx, instr)),
+            Store => ArenaVec::one(@cx, self.op_store(@cx, instr)),
+            Foreach => ArenaVec::one(@cx, self.op_foreach(@cx, instr)),
+            Arith => ArenaVec::one(@cx, self.primitive(@cx, instr)),
+            Order => ArenaVec::one(@cx, self.primitive(@cx, instr)),
+            Equality => ArenaVec::one(@cx, self.primitive(@cx, instr)),
+            Bits => ArenaVec::one(@cx, self.primitive(@cx, instr)),
+            Atomic => ArenaVec::one(@cx, self.atomic(@cx, instr)),
+        }
+    }
+
+    // `obligation T`: the value of `Obligation[T]`, which has no bytes and grants nothing.
+    fn op_obligation(self, @cx: Domain!['k], instr: Instr['k]) -> Type['k] {
+        Type::Obligation.(ref_in(@cx, self.type_operand(&cx, instr)))
+    }
+
+    // `ownership T`: the value of `Ownership[T]`, which has no bytes and grants nothing.
+    fn op_ownership(self, @cx: Domain!['k], instr: Instr['k]) -> Type['k] {
+        Type::Ownership.(ref_in(@cx, self.type_operand(&cx, instr)))
     }
 
     fn type_operand(self, &cx: Domain!['k], instr: Instr['k]) -> Type['k] {

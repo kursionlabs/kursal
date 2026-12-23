@@ -596,15 +596,10 @@ class Checker:
         count = OPERAND_COUNTS.get(op)
         if count is not None and len(instr.args) != count:
             self.fail(("takes_no_operands", "takes_one_operand", "takes_two_operands")[count])
-        result = OPERATIONS.get(op)
-        if result is not None:
-            out = result(self, instr)
-        elif op in ARITH | ORDER | EQUALITY | BITS:
-            out = self.primitive(instr)
-        elif op in ATOMIC_OPS:
-            out = self.atomic(instr)
-        else:
+        rule = OPERATIONS.get(op)
+        if rule is None:
             self.fail("unknown_instruction")
+        out = rule(self, instr)
         outs = out if isinstance(out, list) else [out]
         if len(outs) != len(instr.lhs):
             self.fail("produces_results_named")
@@ -1197,6 +1192,8 @@ class Checker:
                 payload = variants[arm.variant]
             self.edge(arm.edge, set(used), places, payload)
 
+
+# The typing rule of each operation, which gives the types of the results an instruction produces.
 OPERATIONS: dict[str, Callable[[Checker, Instr], Type | list[Type]]] = {
     "const": Checker.op_const,
     "copy": Checker.op_copy,
@@ -1231,6 +1228,8 @@ OPERATIONS: dict[str, Callable[[Checker, Instr], Type | list[Type]]] = {
     "load": Checker.op_load,
     "store": Checker.op_store,
     "foreach": Checker.op_foreach,
+    **{name: Checker.primitive for name in sorted(ARITH | ORDER | EQUALITY | BITS)},
+    **{name: Checker.atomic for name in ATOMIC_OPS},
 }
 
 # The operands of each instruction whose operands are a fixed number of names, which the reader leaves
