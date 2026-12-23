@@ -24,13 +24,13 @@ the backend makes calls in tail position jumps (`tail_call`), and qualifies plac
 from __future__ import annotations
 
 from collections.abc import Callable, Iterable, Mapping, Sequence
-from dataclasses import replace
+from dataclasses import dataclass, field, replace
 import re
 from typing import NoReturn, Optional
 
 from .core import (ATOMIC_OPS, BIT_COUNTS, FLOAT_OPS, FLOATS, INTEGERS, POINTER_SIZED, UNIT, WIDTHS, Array, Brand, Obligation, Ownership, Enum, Exists, Fn,
                    Foreach, Jmp, Jnz, Named, Never, NonNull, Param, Prim, Ptr, Ret, Skolem, Struct, Switch,
-                   Tuple, Unreachable, Type, Program, Fun, Const, Data, Instr, Edge, ModuleId, Terminator, overlap, root_of)
+                   Tuple, Unreachable, Type, Program, Fun, Block, Const, Data, Instr, Edge, ModuleId, Terminator, overlap, root_of)
 from .check import Checker
 from .copies import propagate_copies
 from .inline import bound_names, inline_calls
@@ -316,6 +316,53 @@ def known_codes(fun: Fun) -> dict[str, tuple[Instr, bool]]:
     return {name: code for name, code in state.items() if code is not None}
 
 
+
+@dataclass
+class FnContext:
+    """The state of the function being written (`Backend.emit_function`): what it is, at which type
+    arguments, and what its C so far names and holds. The rest of `Backend` is the program's."""
+    fun: Fun
+    sub: Mapping[str, Type]
+    symbol: str
+    # each type at `sub` (`substitute_type`)
+    substituted: dict[Type, Type] = field(init=False)
+    plan: Plan = field(init=False)
+    # the values whose code is known (`known_codes`)
+    codes: dict[str, tuple[Instr, bool]] = field(init=False)
+    # the C expression of each place: a local, a parameter's pointee, or a parameter a local is read through
+    place_c: dict[str, str] = field(init=False)
+    # each place's type at `sub`
+    roots: dict[str, Type] = field(init=False)
+    # (block label, SSA name) -> the C variable of the value
+    locals: dict[tuple[str, str], str] = field(init=False)
+    # (block label, SSA name) -> the C variable a copy or a forwarded load reads
+    aliases: dict[tuple[str, str], str] = field(init=False)
+    # a forwarded place -> the C variable of the value stored there
+    forwards: dict[str, str] = field(init=False)
+    lines: list[str] = field(init=False)
+    scratch: int = field(init=False)
+    labels: dict[str, str] = field(init=False)
+    # the declarations of the scratch locals of edges
+    temps: list[str] = field(init=False)
+    # the entry block's parameter names
+    params: list[str] = field(init=False)
+    # the parameters read through their pointer
+    deref: set[str] = field(init=False)
+    ret_type: Type = field(init=False)
+    # (block, value, element) of each element of a returned value already in its out pointer's pointee
+    at_out: set[tuple[str, str, int]] = field(init=False)
+    # the local places read through a parameter's pointer -> the parameter (`read_through`)
+    param_homes: dict[str, str] = field(init=False)
+    typed: dict[tuple[str, str], Type] = field(init=False)
+    blocks: dict[str, Block] = field(init=False)
+    # the call being written is the one whose result its block returns (`emit_call`)
+    returning: bool = field(init=False)
+    # the place paths the call being written passes as out pointers (`by_address`)
+    out_paths: list[str] = field(init=False)
+    # the block and the index of the instruction being written
+    label: str = field(init=False)
+    index: int = field(init=False)
+
 class Backend:
     def __init__(self, program: Program, checker: Checker,
                  fun_types: Optional[dict[int, dict[tuple[str, str], Type]]] = None) -> None:
@@ -338,8 +385,6 @@ class Backend:
         # those codes (`specialize`), and each copy, kept so that its id stays its own
         self.special: dict[tuple[str, tuple[tuple[int, bool, str], ...]], str] = {}
         self.copies: list[Fun] = []
-        # the current function's values whose code is known (`known_codes`)
-        self.codes: dict[str, tuple[Instr, bool]] = {}
         # Each function in order: its symbol, when its head waits for its body (`looping`), else its head;
         # its body.
         self.emitted: list[tuple[Optional[str], str, str]] = []
@@ -647,7 +692,7 @@ class Backend:
     def known_code(self, arg: str) -> Optional[tuple[Instr, bool]]:
         """The code a value of the current function is known to hold (`known_codes`): the `fn`
         instruction, its type arguments substituted, and whether the value is a closure."""
-        found = self.codes.get(arg)
+        found = self.f.codes.get(arg)
         if found is None:
             return None
         code, wrapped = found
@@ -888,9 +933,9 @@ class Backend:
     # ---------------------------------------------------------- functions --
 
     def emit_function(self, fun: Fun, sub: Mapping[str, Type], symbol: str) -> None:
-        self.fun, self.sub, self.symbol = fun, sub, symbol
+        self.f = FnContext(fun, sub, symbol)
         self.at = (None, None)
-        self.substituted: dict[Type, Type] = {}   # each type at `sub` (`substitute_type`)
+        self.f.substituted = {}   # each type at `sub` (`substitute_type`)
         if fun.inline is not None:
             self.inline[symbol] = fun.inline
         components: dict[tuple[str, int], tuple[str, ...]] = {}
@@ -914,37 +959,37 @@ class Backend:
                             if instr.op in ("pack", "open") and instr.args[0].startswith("%") and
                             self.erase(self.substitute_type(typed[block.label, instr.args[0]])) ==
                             self.erase(self.substitute_type(typed[block.label, instr.lhs[0]])))
-        self.plan = Plan(fun, components, adapters, shapes, renames)
+        self.f.plan = Plan(fun, components, adapters, shapes, renames)
         substitute_type = self.substitute_type
-        self.place_c: dict[str, str] = {}
-        self.roots = {**{n: substitute_type(t) for n, t in fun.blocks[0].params if n.startswith("&")},
+        self.f.place_c = {}
+        self.f.roots = {**{n: substitute_type(t) for n, t in fun.blocks[0].params if n.startswith("&")},
                       **{n: substitute_type(t) for n, t in fun.locals}}
         kinds = {p.name: p.kind for p in self.instance_params.get(id(fun), fun.params)}
-        homes = self.plan.homes(components, typed, lambda t: self.types.is_copy(t, kinds),
-                                lambda local, path: not self.erased(self.roots[local]) and
-                                self.erase(self.roots[local]) == self.erase(self.place(path)[1]))
+        homes = self.f.plan.homes(components, typed, lambda t: self.types.is_copy(t, kinds),
+                                lambda local, path: not self.erased(self.f.roots[local]) and
+                                self.erase(self.f.roots[local]) == self.erase(self.place(path)[1]))
         if homes:
             fun = homed(fun, homes)
-            self.fun = fun
-            self.plan = Plan(fun, components, adapters, shapes, renames)
-        self.codes = known_codes(fun)
-        self.locals: dict[tuple[str, str], str] = {}
-        self.aliases: dict[tuple[str, str], str] = {}
-        self.forwards: dict[str, str] = {}
-        self.lines: list[str] = []
-        self.scratch = 0
+            self.f.fun = fun
+            self.f.plan = Plan(fun, components, adapters, shapes, renames)
+        self.f.codes = known_codes(fun)
+        self.f.locals = {}
+        self.f.aliases = {}
+        self.f.forwards = {}
+        self.f.lines = []
+        self.f.scratch = 0
         label_taken = Names()
-        self.labels = {b.label: allocate(f"L_{readable(b.label)}", label_taken) for b in fun.blocks}
+        self.f.labels = {b.label: allocate(f"L_{readable(b.label)}", label_taken) for b in fun.blocks}
         decls: list[str] = []
-        self.temps: list[str] = []
+        self.f.temps = []
         entry = fun.blocks[0]
-        self.params = [name for name, _ in entry.params]
-        self.place_c = {}
+        self.f.params = [name for name, _ in entry.params]
+        self.f.place_c = {}
         cparams = []
         # The parameters taken by pointer: read through it, or copied into the parameter's variable
         # where the function writes that (a call of itself in tail position, or a lend in place).
         written = self.written_params(fun)
-        self.deref: set[str] = set()
+        self.f.deref = set()
         prologue: list[str] = []
         for k, (name, ty) in enumerate(entry.params):
             ctype = self.ctype(substitute_type(ty))
@@ -954,17 +999,17 @@ class Backend:
                 continue
             cname = self.cname(entry.label, name)
             if name.startswith("&"):
-                self.place_c[name] = f"(*{cname})"
+                self.f.place_c[name] = f"(*{cname})"
             elif self.by_ref[symbol][k] and name in written:
                 pointer = allocate(f"{cname}_ref", self.taken)
                 decls.append(f"{ctype} {cname};")
                 prologue.append(f"{cname} = *{pointer};")
                 cname = pointer
             elif self.by_ref[symbol][k]:
-                self.deref.add(name)
+                self.f.deref.add(name)
             cparams.append((ctype, cname, mode))
         ret_type = substitute_type(fun.ret)
-        self.ret_type = ret_type
+        self.f.ret_type = ret_type
         outs = self.outs[symbol]
         if outs:
             result = self.shape(ret_type)
@@ -975,25 +1020,25 @@ class Backend:
         else:
             self.heads[symbol] = (self.ctype(ret_type), isinstance(ret_type, Never), cparams)
         # (block, value, element) of each element of a returned value already in its out pointer's pointee
-        self.at_out: set[tuple[str, str, int]] = set()
-        self.param_homes = self.read_through(fun)
-        for local, param in self.param_homes.items():
-            self.place_c[local] = f"(*{self.cname(entry.label, param)})"
+        self.f.at_out = set()
+        self.f.param_homes = self.read_through(fun)
+        for local, param in self.f.param_homes.items():
+            self.f.place_c[local] = f"(*{self.cname(entry.label, param)})"
         for name, ty in fun.locals:
-            if name in self.plan.forwarded or name in self.param_homes or self.erased(substitute_type(ty)):
+            if name in self.f.plan.forwarded or name in self.f.param_homes or self.erased(substitute_type(ty)):
                 continue
             cname = allocate("p_" + readable(name), self.taken)
-            self.place_c[name] = cname
+            self.f.place_c[name] = cname
             decls.append(f"{self.ctype(substitute_type(ty))} {cname};")
-        self.roots = {**{n: substitute_type(t) for n, t in entry.params if n.startswith("&")},
+        self.f.roots = {**{n: substitute_type(t) for n, t in entry.params if n.startswith("&")},
                       **{n: substitute_type(t) for n, t in fun.locals}}
-        self.typed = typed
+        self.f.typed = typed
         for key, ty in typed.items():
-            needed = key in self.plan.variables
+            needed = key in self.f.plan.variables
             if not needed and not sub:
                 continue
             label, name = key
-            if label == entry.label and name in self.params:
+            if label == entry.label and name in self.f.params:
                 continue
             # Validate generic value types even when their definitions are left out of C.
             ty = substitute_type(ty)
@@ -1001,28 +1046,28 @@ class Backend:
                 ctype = self.ctype(ty)
                 if ctype != "void":
                     decls.append(f"{ctype} {self.cname(label, name)};")
-        for key, (label, name) in self.plan.param_origins.items():
+        for key, (label, name) in self.f.plan.param_origins.items():
             var = self.cname(label, name)
-            self.aliases[key] = f"(*{var})" if label == entry.label and name in self.deref else var
-        self.blocks = self.plan.blocks
-        self.returning = False
-        self.out_paths: list[str] = []
-        self.lines.extend(prologue)
-        for block in self.plan.emitted:
-            self.label = block.label
-            self.line(f"{self.labels[block.label]}: ;")
-            call = self.plan.tail_call(block)
-            for self.index, instr in enumerate(block.instrs):
+            self.f.aliases[key] = f"(*{var})" if label == entry.label and name in self.f.deref else var
+        self.f.blocks = self.f.plan.blocks
+        self.f.returning = False
+        self.f.out_paths = []
+        self.f.lines.extend(prologue)
+        for block in self.f.plan.emitted:
+            self.f.label = block.label
+            self.line(f"{self.f.labels[block.label]}: ;")
+            call = self.f.plan.tail_call(block)
+            for self.f.index, instr in enumerate(block.instrs):
                 if instr is not call:
                     self.instr(instr)
             if call is None or not self.tail_call(call):
                 if call is not None:
-                    self.returning = True
+                    self.f.returning = True
                     self.instr(call)
-                    self.returning = False
+                    self.f.returning = False
                 self.term(block.term)
-        self.emitted.append((symbol, "", " {\n" + "".join(f"  {d}\n" for d in decls + self.temps) +
-                             "".join(f"  {line}\n" for line in self.lines) + "}\n"))
+        self.emitted.append((symbol, "", " {\n" + "".join(f"  {d}\n" for d in decls + self.f.temps) +
+                             "".join(f"  {line}\n" for line in self.f.lines) + "}\n"))
 
     def labels_of(self, ty: Type) -> Optional[tuple[str, ...]]:
         """The labels of a struct's or tuple's components in a place path; none for other types."""
@@ -1089,11 +1134,11 @@ class Backend:
         params = dict(fun.blocks[0].params)
         for local, ty in fun.locals:
             found = stores.get(local, [])
-            if len(found) != 1 or local in named or local in self.plan.forwarded:
+            if len(found) != 1 or local in named or local in self.f.plan.forwarded:
                 continue
             label, _, value = found[0]
-            if label != entry or value not in self.deref or (label, value) in self.plan.resident or \
-                    (label, value) in self.plan.shared or \
+            if label != entry or value not in self.f.deref or (label, value) in self.f.plan.resident or \
+                    (label, value) in self.f.plan.shared or \
                     self.ctype(self.substitute_type(ty)) != self.ctype(self.substitute_type(params[value])):
                 continue
             out[local] = value
@@ -1104,7 +1149,7 @@ class Backend:
         in tail position (the call assigns the parameters and runs the entry block again), and those
         whose variable holds a path a lend in place lends: the value lent may lie there itself, or be a
         payload read where its scrutinee lies (`Plan.variable`), in any block."""
-        plan = self.plan
+        plan = self.f.plan
         entry = fun.blocks[0].label
         for block in plan.emitted:
             call = plan.tail_call(block)
@@ -1165,13 +1210,13 @@ class Backend:
     def substitute_type(self, ty: Type) -> Type:
         """`ty` at the specialization's type arguments. A type that mentions a parameter is checked again
         here, at each instantiation, for a size below 2^64, as formation checks a closed one."""
-        if ty not in self.substituted:
-            self.substituted[ty] = self.instantiate(ty)
-        return self.substituted[ty]
+        if ty not in self.f.substituted:
+            self.f.substituted[ty] = self.instantiate(ty)
+        return self.f.substituted[ty]
 
     def instantiate(self, ty: Type) -> Type:
-        out = subst(ty, self.sub)
-        if self.sub and out not in self.sized:
+        out = subst(ty, self.f.sub)
+        if self.f.sub and out not in self.sized:
             self.sized.add(out)
             for part in walk(out):
                 if self.types.closed(part) and self.types.layout(part) is None:
@@ -1181,73 +1226,73 @@ class Backend:
     def too_large(self, part: Type) -> NoReturn:
         """`part`, a type of the specialization being written, has no size below 2^64: reported at the call
         that requested the specialization, as source writes the type, for a program lowered from source."""
-        pos, module = self.requested_at.get(self.symbol, (None, None))
+        pos, module = self.requested_at.get(self.f.symbol, (None, None))
         if self.files is None:
             raise KursError(f"backend: {show(part)} is too large: its size is not below 2^64 bytes, "
-                            f"in a specialization of {self.fun.name}")
+                            f"in a specialization of {self.f.fun.name}")
         error = KursError(f"{Surface((part,), {}).show(part)} is too large: its size is not below 2^64 bytes, in the "
-                          f"specialization of {source_node(self.program, (self.fun.name,))} this call requests", pos)
+                          f"specialization of {source_node(self.program, (self.f.fun.name,))} this call requests", pos)
         raise located(error, self.files(module), None) if module is not None and pos is not None else error
 
     def cname(self, label: str, name: str) -> str:
         key = (label, name)
-        if key not in self.locals:
+        if key not in self.f.locals:
             base = f"{readable(label)}_{readable(name)}"
-            self.locals[key] = allocate(base, self.taken)
-        return self.locals[key]
+            self.f.locals[key] = allocate(base, self.taken)
+        return self.f.locals[key]
 
     def value_name(self, name: str) -> str:
         """The C variable holding a value of the current block: its own, the one it reads, or the place it
         lies in (`Plan`)."""
-        key = (self.label, name)
-        if key in self.plan.resident:
-            return self.place(self.plan.resident[key])[0]
-        if self.label == self.fun.blocks[0].label and name in self.deref:
-            return f"(*{self.cname(self.label, name)})"
-        if key in self.plan.shared:
-            return self.cname(*self.plan.shared[key])
-        if key in self.plan.arrived:
-            block, scrutinee, variant = self.plan.arrived[key]
-            here, self.label = self.label, block
+        key = (self.f.label, name)
+        if key in self.f.plan.resident:
+            return self.place(self.f.plan.resident[key])[0]
+        if self.f.label == self.f.fun.blocks[0].label and name in self.f.deref:
+            return f"(*{self.cname(self.f.label, name)})"
+        if key in self.f.plan.shared:
+            return self.cname(*self.f.plan.shared[key])
+        if key in self.f.plan.arrived:
+            block, scrutinee, variant = self.f.plan.arrived[key]
+            here, self.f.label = self.f.label, block
             source, ty = self.value_name(scrutinee), self.type_of(scrutinee)
-            self.label = here
+            self.f.label = here
             return self.payload(source, ty, variant)
-        return self.aliases[key] if key in self.aliases else self.cname(self.label, name)
+        return self.f.aliases[key] if key in self.f.aliases else self.cname(self.f.label, name)
 
     def value_base(self, name: str) -> str:
         """The C variable an assignment from `name` reads: for a value lying in a place under a place
         parameter, the parameter's pointer, which a self tail call may assign. A value that lies in
         another, copies one or arrived from a scrutinee reads what that one reads, as `Plan.variable`
         follows them."""
-        key = (self.label, name)
-        if key in self.plan.resident:
-            path = self.plan.resident[key]
+        key = (self.f.label, name)
+        if key in self.f.plan.resident:
+            path = self.f.plan.resident[key]
             if path.startswith("%"):
-                key = (self.label, root_of(path))
+                key = (self.f.label, root_of(path))
                 # A value lying in another, which may itself lie in a place, copy one or have arrived
                 # from a scrutinee: the variable that one is read from.
-                if key in self.plan.resident or key in self.plan.copied or key in self.plan.arrived:
+                if key in self.f.plan.resident or key in self.f.plan.copied or key in self.f.plan.arrived:
                     return self.value_base(key[1])
-                return self.cname(*self.plan.param_origins.get(key, key))
-            return self.cname(self.fun.blocks[0].label, root_of(path)) if root_of(path) in self.params else self.place_c[root_of(path)]
-        if key in self.plan.copied:
-            return self.value_base(self.plan.copied[key])
-        if key in self.plan.arrived:
-            block, scrutinee, _ = self.plan.arrived[key]
-            here, self.label = self.label, block
+                return self.cname(*self.f.plan.param_origins.get(key, key))
+            return self.cname(self.f.fun.blocks[0].label, root_of(path)) if root_of(path) in self.f.params else self.f.place_c[root_of(path)]
+        if key in self.f.plan.copied:
+            return self.value_base(self.f.plan.copied[key])
+        if key in self.f.plan.arrived:
+            block, scrutinee, _ = self.f.plan.arrived[key]
+            here, self.f.label = self.f.label, block
             base = self.value_base(scrutinee)
-            self.label = here
+            self.f.label = here
             return base
         return self.value_name(name)
 
     def is_live(self, name: str) -> bool:
-        return self.plan.is_live(self.label, name)
+        return self.f.plan.is_live(self.f.label, name)
 
     def type_of(self, name: str) -> Type:
-        return self.substitute_type(self.typed[self.label, name])
+        return self.substitute_type(self.f.typed[self.f.label, name])
 
     def line(self, text: str) -> None:
-        self.lines.append(text)
+        self.f.lines.append(text)
 
     # -------------------------------------------------------------- places --
 
@@ -1259,7 +1304,7 @@ class Backend:
             value = parts[0].lstrip("&")
             expr, ty = self.value_name(value), self.type_of(value)
         else:
-            expr, ty = self.place_c.get(parts[0], ""), self.roots[parts[0]]
+            expr, ty = self.f.place_c.get(parts[0], ""), self.f.roots[parts[0]]
         for seg in parts[1:]:
             ty = self.view(ty)
             s = self.shape(ty)
@@ -1288,34 +1333,34 @@ class Backend:
         """Writes the C of an instruction: nothing where the plan realizes it otherwise (a dead pure
         result, a lend in place, a fused or resident value, a copy, a forwarded load), else its
         operation's rule in `EMITTERS`."""
-        self.at = (instr.pos, self.fun.module)
+        self.at = (instr.pos, self.f.fun.module)
         op, a = instr.op, instr.args
         # A pure instruction is written when the C reads one of its results: one that is live and not of a
         # zero-size type (so never `static_brand`, `fresh`, nor `pack` and `open` of a place).
         if op in PURE and not any(self.is_live(name) and not self.erased(self.type_of(name)) for name in instr.lhs):
             return
-        here, plan = (self.label, self.index), self.plan
+        here, plan = (self.f.label, self.f.index), self.f.plan
         if here in plan.in_place:
             self.lend_in_place(instr, plan.in_place[here])
             return
-        if here in plan.fused or op in ("load", "open", "pack", "construct") and (self.label, instr.lhs[0]) in plan.resident:
+        if here in plan.fused or op in ("load", "open", "pack", "construct") and (self.f.label, instr.lhs[0]) in plan.resident:
             return
         if op == "destruct":
-            if (self.label, self.index - 1) in plan.in_place:
-                self.handed_back(instr, plan.in_place[self.label, self.index - 1])
+            if (self.f.label, self.f.index - 1) in plan.in_place:
+                self.handed_back(instr, plan.in_place[self.f.label, self.f.index - 1])
             else:
                 self.destruct(instr)
             return
-        if here in plan.unwritten or op == "store" and a[0] in self.param_homes:
+        if here in plan.unwritten or op == "store" and a[0] in self.f.param_homes:
             return
-        if op == "store" and (self.label, self.index - 1) in plan.fused:
-            self.store_in_place(a[0], self.blocks[self.label].instrs[self.index - 1])
+        if op == "store" and (self.f.label, self.f.index - 1) in plan.fused:
+            self.store_in_place(a[0], self.f.blocks[self.f.label].instrs[self.f.index - 1])
             return
-        if plan.is_copy(self.label, self.index, instr):
-            self.aliases[self.label, instr.lhs[0]] = self.value_name(a[0])
+        if plan.is_copy(self.f.label, self.f.index, instr):
+            self.f.aliases[self.f.label, instr.lhs[0]] = self.value_name(a[0])
             return
         if op == "load" and a[0] in plan.forwarded:
-            self.aliases[self.label, instr.lhs[0]] = self.forwards[a[0]]
+            self.f.aliases[self.f.label, instr.lhs[0]] = self.f.forwards[a[0]]
             return
         emit = EMITTERS.get(op)
         if emit is None:
@@ -1439,9 +1484,9 @@ class Backend:
     def emit_store(self, instr: Instr) -> None:
         """A store to a forwarded place is no C: the loads after it read the stored value."""
         a = instr.args
-        if a[0] in self.plan.forwarded:
+        if a[0] in self.f.plan.forwarded:
             if not self.erased(self.type_of(a[1])):
-                self.forwards[a[0]] = self.value_name(a[1])
+                self.f.forwards[a[0]] = self.value_name(a[1])
             return
         path, ty = self.place(a[0])
         if not self.erased(ty):
@@ -1483,25 +1528,25 @@ class Backend:
         variable: the homed ones of a value shared into a homed parameter (`Plan.home_params`) to their
         place paths; when the function writes elements of its result through out pointers, and the value
         is returned and read nothing else, those elements to `*out` (then marked as there)."""
-        key = (self.label, name)
-        if key in self.plan.made_home:
-            return dict(self.plan.homed[self.plan.shared[key]])
-        outs = self.out_params.get(self.symbol)
+        key = (self.f.label, name)
+        if key in self.f.plan.made_home:
+            return dict(self.f.plan.homed[self.f.plan.shared[key]])
+        outs = self.out_params.get(self.f.symbol)
         if not outs or not self.returned_alone(name):
             return {}
-        for k in self.outs[self.symbol]:
-            self.at_out.add((self.label, name, k))
-        return {k: f"*{cname}" for k, (_, cname) in zip(self.outs[self.symbol], outs)}
+        for k in self.outs[self.f.symbol]:
+            self.f.at_out.add((self.f.label, name, k))
+        return {k: f"*{cname}" for k, (_, cname) in zip(self.outs[self.f.symbol], outs)}
 
     def returned_alone(self, name: str) -> bool:
         """The value `name` of the current block is what it returns, directly or through return joins, and
         the block reads it nowhere else."""
-        block = self.blocks[self.label]
+        block = self.f.blocks[self.f.label]
         term = block.term
         if isinstance(term, Ret):
             returned = term.value
-        elif isinstance(term, Jmp) and term.edge.target in self.plan.return_index:
-            returned = term.edge.args[self.plan.return_index[term.edge.target]]
+        elif isinstance(term, Jmp) and term.edge.target in self.f.plan.return_index:
+            returned = term.edge.args[self.f.plan.return_index[term.edge.target]]
         else:
             return False
         reads = [n for instr in block.instrs for n in instr_reads(instr)] + term_reads(term) + \
@@ -1523,7 +1568,7 @@ class Backend:
         else:
             access = self.members(s)
         for name, (member, t) in zip(instr.lhs, access):
-            if not self.is_live(name) or self.erased(self.type_of(name)) or (self.label, name) in self.plan.resident:
+            if not self.is_live(name) or self.erased(self.type_of(name)) or (self.f.label, name) in self.f.plan.resident:
                 continue
             # A pointer to a zero-size component is the pointer to the whole: they may share an address.
             if pointer:
@@ -1679,7 +1724,7 @@ class Backend:
         actual = {name: arg for (name, _), arg in zip(block.params, instr.args[1:])}
         actual.update((slot, path if path.startswith("&") else "&" + path) for (slot, _), path in zip(fun.locals, paths))
         sub = {p.name: t for p, t in zip(fun.params, instr.tys)}
-        lhs = (self.blocks[self.label].instrs[self.index + 1].lhs[-1],) if adapter.returns else instr.lhs
+        lhs = (self.f.blocks[self.f.label].instrs[self.f.index + 1].lhs[-1],) if adapter.returns else instr.lhs
         call = Instr(lhs, inner.op, tuple(in_caller(arg, actual) for arg in inner.args),
                      tys=tuple(subst(t, sub) for t in inner.tys), unsafe=inner.unsafe, pos=inner.pos)
         if call.op == "call":
@@ -1691,7 +1736,7 @@ class Backend:
         """The destruct after a lend in place: the call assigned the result, and each value handed back
         lies in its place, or is copied out of it when it cannot be read there."""
         for name, path in zip(instr.lhs, paths):
-            if self.is_live(name) and not self.erased(self.type_of(name)) and (self.label, name) not in self.plan.resident:
+            if self.is_live(name) and not self.erased(self.type_of(name)) and (self.f.label, name) not in self.f.plan.resident:
                 self.line(f"{self.value_name(name)} = {self.place(path)[0]};")
 
     def store_in_place(self, target: str, construct: Instr) -> None:
@@ -1702,7 +1747,7 @@ class Backend:
         labels = self.labels_of(ty)
         assert labels is not None
         for (member, t), arg, part in zip(self.members(self.shape(ty)), construct.args, labels):
-            if self.erased(t) or self.plan.resident.get((self.label, arg)) == f"{target}.{part}":
+            if self.erased(t) or self.f.plan.resident.get((self.f.label, arg)) == f"{target}.{part}":
                 continue
             self.line(f"{dst}.{member} = {self.value_name(arg)};")
 
@@ -1718,12 +1763,12 @@ class Backend:
         its own function alone, which is suspended; a local place, and memory under a place parameter, by
         its function or a lend of it, so not one the same call lends."""
         expr = self.value_name(arg)
-        path = self.plan.resident.get((self.label, arg), "")
+        path = self.f.plan.resident.get((self.f.label, arg), "")
         if path.startswith("&") and (any(a.startswith("&") and not a.startswith("&*") and overlap(a, path) for a in args) or
-                                     any(overlap(q, path) for q in self.out_paths)):
-            copy = allocate(f"arg_{self.scratch}", self.taken)
-            self.scratch += 1
-            self.temps.append(f"{self.ctype(self.type_of(arg))} {copy};")
+                                     any(overlap(q, path) for q in self.f.out_paths)):
+            copy = allocate(f"arg_{self.f.scratch}", self.taken)
+            self.f.scratch += 1
+            self.f.temps.append(f"{self.ctype(self.type_of(arg))} {copy};")
             self.line(f"{copy} = {expr};")
             return f"&{copy}"
         return f"&{expr}"
@@ -1739,26 +1784,26 @@ class Backend:
         result = subst(ret, sub)
         live = not self.erased(result) and self.is_live(name)
         dst = self.value_name(name) if live else ""
-        homed = self.away(name) if live and (self.label, name) in self.plan.made_home else {}
+        homed = self.away(name) if live and (self.f.label, name) in self.f.plan.made_home else {}
         members = self.members(self.shape(result)) if outs else []
         pointers = []
-        own = dict(zip(self.outs[self.symbol], self.out_params.get(self.symbol, ()))) if self.returning else {}
+        own = dict(zip(self.outs[self.f.symbol], self.out_params.get(self.f.symbol, ()))) if self.f.returning else {}
         for k in outs:
             if k in homed:
                 pointers.append(f"&{self.place(homed[k])[0]}")
             elif k in own and own[k][0] == self.ctype(self.element(result, k)):
                 pointers.append(own[k][1])
-                self.at_out.add((self.label, name, k))
+                self.f.at_out.add((self.f.label, name, k))
             elif live:
                 pointers.append(f"&{dst}.{members[k][0]}")
             else:
-                temp = allocate(f"arg_{self.scratch}", self.taken)
-                self.scratch += 1
-                self.temps.append(f"{self.ctype(self.element(result, k))} {temp};")
+                temp = allocate(f"arg_{self.f.scratch}", self.taken)
+                self.f.scratch += 1
+                self.f.temps.append(f"{self.ctype(self.element(result, k))} {temp};")
                 pointers.append(f"&{temp}")
-        self.out_paths = [homed[k] for k in outs if k in homed]
+        self.f.out_paths = [homed[k] for k in outs if k in homed]
         operands = self.operands(args, refs)
-        self.out_paths = []
+        self.f.out_paths = []
         call = f"{callee}({', '.join(x for x in [operands, *pointers] if x)})"
         if outs:
             reduced = self.reduced(result, outs)
@@ -1766,9 +1811,9 @@ class Backend:
             if not live or self.erased(reduced):
                 self.line(f"{call};")
             else:
-                temp = allocate(f"ret_{self.scratch}", self.taken)
-                self.scratch += 1
-                self.temps.append(f"{self.ctype(reduced)} {temp};")
+                temp = allocate(f"ret_{self.f.scratch}", self.taken)
+                self.f.scratch += 1
+                self.f.temps.append(f"{self.ctype(reduced)} {temp};")
                 self.line(f"{temp} = {call};")
                 for (r, _), (m, t) in zip(self.members(self.shape(reduced)), rest):
                     if not self.erased(t):
@@ -1898,8 +1943,8 @@ class Backend:
         (`Buffer!::write_byte`). Taken apart, its members stay in registers."""
         source = self.value_name(value)
         shape = self.shape(self.substitute_type(ty))
-        entry = self.fun.blocks[0].label
-        params = {self.locals[entry, p] for p in self.params if (entry, p) in self.locals}
+        entry = self.f.fun.blocks[0].label
+        params = {self.f.locals[entry, p] for p in self.f.params if (entry, p) in self.f.locals}
         if source in params and isinstance(shape, (Struct, Tuple)):
             for member, t in self.members(shape):
                 if not self.erased(t):
@@ -1927,7 +1972,7 @@ class Backend:
             case Switch():
                 self.switch(term)
             case Unreachable():
-                instrs = self.blocks[self.label].instrs
+                instrs = self.f.blocks[self.f.label].instrs
                 if not instrs or instrs[-1].op != "trap":  # a `trap` has written its own
                     self.line("KUR_TRAP();")
 
@@ -1942,10 +1987,10 @@ class Backend:
         reads its origin's (`source` is the C variable `payload` reads); a jump to a return join returns
         the value it passes there. A value of a zero-size type is `""`:
         nothing is assigned or returned."""
-        target = self.blocks[edge.target]
+        target = self.f.blocks[edge.target]
         skip = int(payload is not None)
-        if target.label in self.plan.return_index:
-            index = self.plan.return_index[target.label]
+        if target.label in self.f.plan.return_index:
+            index = self.f.plan.return_index[target.label]
             name, value = self.edge_value(edge, index, payload, skip)
             if value:
                 self.give_back(name, value, indent)
@@ -1954,13 +1999,13 @@ class Backend:
             return
         moves, homes = [], []
         for index, (n, t) in enumerate(target.params):
-            if (target.label, n) not in self.plan.variables:
+            if (target.label, n) not in self.f.plan.variables:
                 continue
             name, value = self.edge_value(edge, index, payload, skip)
             if not value:
                 continue
             base = source if name is None else self.value_base(name)
-            homed = self.plan.homed.get((target.label, n), {})
+            homed = self.f.plan.homed.get((target.label, n), {})
             if not homed:
                 moves.append((self.cname(target.label, n), t, False, value, base))
                 continue
@@ -1969,13 +2014,13 @@ class Backend:
             for k, (member, mt) in enumerate(self.members(self.shape(self.substitute_type(t)))):
                 if k not in homed and not self.erased(mt):
                     moves.append((f"{self.cname(target.label, n)}.{member}", mt, False, f"{value}.{member}", base))
-                elif k in homed and (self.label, name) not in self.plan.made_home:
+                elif k in homed and (self.f.label, name) not in self.f.plan.made_home:
                     homes.append((homed[k], f"{value}.{member}"))
         if moves:
             self.assign(moves, indent)
         for path, value in homes:
             self.write_home(path, value, indent)
-        self.line(f"{indent}goto {self.labels[target.label]};")
+        self.line(f"{indent}goto {self.f.labels[target.label]};")
 
     def write_home(self, path: str, value: str, indent: str) -> None:
         """Writes `value` at the place path `path` where a homed component ends up, unless it lies there."""
@@ -1985,17 +2030,17 @@ class Backend:
 
     def has_loop(self) -> bool:
         """Whether the current function has a loop: an edge to a block no later in reverse postorder."""
-        if self.symbol not in self.loops:
-            order = self.plan.reverse_postorder()
+        if self.f.symbol not in self.loops:
+            order = self.f.plan.reverse_postorder()
             rank = {block.label: i for i, block in enumerate(order)}
-            self.loops[self.symbol] = any(edge.target in rank and rank[edge.target] <= rank[label]
-                                          for label in rank for edge, _ in self.plan.outgoing[label])
-        return self.loops[self.symbol]
+            self.loops[self.f.symbol] = any(edge.target in rank and rank[edge.target] <= rank[label]
+                                          for label in rank for edge, _ in self.f.plan.outgoing[label])
+        return self.loops[self.f.symbol]
 
     def give_back(self, name: Optional[str], value: str, indent: str) -> None:
         """Returns the value `value` (of the SSA value `name`, if known): each element written through an
         out pointer is assigned to its pointee, unless it is there already, and the rest returned."""
-        outs = self.out_params.get(self.symbol)
+        outs = self.out_params.get(self.f.symbol)
         if not outs:
             # A struct or tuple variable a function with a loop returns is returned a member at a time.
             # Returned whole, clang makes the variable the caller's result slot, and each turn of the
@@ -2003,19 +2048,19 @@ class Backend:
             # change the slot (`Buffer!::write_byte`). Copied out, it stays in registers until the
             # return. Without a loop that fold saves a copy, and a member-wise return there makes
             # callers that copy the result whole load it straight after the narrower stores.
-            shape = self.shape(self.ret_type)
+            shape = self.shape(self.f.ret_type)
             if isinstance(shape, (Struct, Tuple)) and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", value) and self.has_loop():
                 parts = [f".{m} = {value}.{m}" for m, t in self.members(shape) if not self.erased(t)]
-                self.line(f"{indent}return ({self.ctype(self.ret_type)}){{ {', '.join(parts)} }};")
+                self.line(f"{indent}return ({self.ctype(self.f.ret_type)}){{ {', '.join(parts)} }};")
                 return
             self.line(f"{indent}return {value};")
             return
-        ks = self.outs[self.symbol]
-        members = self.members(self.shape(self.ret_type))
+        ks = self.outs[self.f.symbol]
+        members = self.members(self.shape(self.f.ret_type))
         for k, (_, cname) in zip(ks, outs):
-            if (self.label, name, k) not in self.at_out:
+            if (self.f.label, name, k) not in self.f.at_out:
                 self.line(f"{indent}*{cname} = {value}.{members[k][0]};")
-        reduced = self.reduced(self.ret_type, ks)
+        reduced = self.reduced(self.f.ret_type, ks)
         if self.erased(reduced):
             self.line(f"{indent}return;")
             return
@@ -2030,9 +2075,9 @@ class Backend:
         if any(root_of(moves[k][0]) == later[4] for k in range(len(moves)) for later in moves[k + 1:]):
             temps: list[str] = []
             for _, t, place, value, _ in moves:
-                temp = allocate(f"edge_{self.scratch}", self.taken)
-                self.scratch += 1
-                self.temps.append(f"{self.ctype(self.substitute_type(t))}{'*' if place else ''} {temp};")
+                temp = allocate(f"edge_{self.f.scratch}", self.taken)
+                self.f.scratch += 1
+                self.f.temps.append(f"{self.ctype(self.substitute_type(t))}{'*' if place else ''} {temp};")
                 self.line(f"{indent}{temp} = {value};")
                 temps.append(temp)
             for move, temp in zip(moves, temps):
@@ -2091,25 +2136,25 @@ class Backend:
         else:
             fun, sub = self.resolve_trait(a[0], a[1], tuple(self.substitute_type(t) for t in call.tys))
             args = a[2:]
-        if any(arg.startswith("&") and not arg.startswith("&*") and root_of(arg) not in self.params for arg in args):
+        if any(arg.startswith("&") and not arg.startswith("&*") and root_of(arg) not in self.f.params for arg in args):
             return False
         symbol = self.request(fun, sub)
-        if symbol == self.symbol:
-            entry = self.fun.blocks[0]
+        if symbol == self.f.symbol:
+            entry = self.f.fun.blocks[0]
             moves = []
-            for (name, ty), arg, (ctype, _, _) in zip(entry.params, args, self.heads[self.symbol][2]):
+            for (name, ty), arg, (ctype, _, _) in zip(entry.params, args, self.heads[self.f.symbol][2]):
                 if ctype == "void":
                     continue
                 if name.startswith("&") and arg != name:
-                    self.looping.add(self.symbol)
+                    self.looping.add(self.f.symbol)
                     base = self.value_name(arg[2:]) if arg.startswith("&*") else self.cname(entry.label, root_of(arg))
                     moves.append((self.cname(entry.label, name), ty, True, self.operand(arg), base))
-                elif not name.startswith("&") and self.plan.is_live(entry.label, name):
+                elif not name.startswith("&") and self.f.plan.is_live(entry.label, name):
                     moves.append((self.cname(entry.label, name), ty, False, self.value_name(arg), self.value_base(arg)))
             self.assign(moves, "")
-            self.line(f"goto {self.labels[entry.label]};")
+            self.line(f"goto {self.f.labels[entry.label]};")
             return True
-        ret, _, params = self.heads[self.symbol]
+        ret, _, params = self.heads[self.f.symbol]
         callee_ret = subst(fun.ret, sub)
         callee_ptypes = [(self.ctype(subst(t, sub)), lend_mode(k, fun.places, fun.shared))
                          for k, t in enumerate(fun.ptypes)]
@@ -2117,7 +2162,7 @@ class Backend:
         scalar = set(C_PRIMS.values())
         same = (not isinstance(callee_ret, Never) and self.ctype(callee_ret) == ret and
                 callee_params == [ctype + pointer_to(place) for ctype, _, place in params if ctype != "void"])
-        if not same or self.plan.has_alloca or \
+        if not same or self.f.plan.has_alloca or \
                 not all(t in scalar or t.endswith("*") for t in [ret, *callee_params]):
             return False
         self.line(f"KUR_MUSTTAIL return {symbol}({self.operands(args)});")
