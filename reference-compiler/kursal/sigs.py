@@ -197,6 +197,22 @@ class Signatures:
         self.queries = Types(C.Program(types=self.types))
         # Each type alias's parameters and the core type it stands for, put in its place wherever it is written.
         self.aliases: dict[Decl, tuple[tuple[C.Param, ...], C.Type]] = {}
+        # Each named premise's parameters and the premises it stands for, put in its place wherever it is
+        # written as a premise; and how many arguments each trait takes after `->`.
+        self.expansions: dict[Decl, PremiseExpansion] = {}
+        self.outputs: dict[str, int] = {}
+        self.copies: dict[Decl, tuple[str, ...]] = {}
+        # The passes, in order; each stops at its errors.
+        self.declare_aliases()
+        self.declare_premises()
+        self.declare_types()
+        self.check_deferred()
+        self.check_linearity_marks()
+        self.declare_items()
+        self.check_conformance()
+
+    def declare_aliases(self) -> None:
+        """Each type alias, after the aliases it names; one that names a failed alias fails too, unreported."""
         failed: set[Decl] = set()
         for decl in self.aliases_in_order():
             node = decl.node
@@ -208,13 +224,11 @@ class Signatures:
                 failed.add(decl)
                 self.alias(decl)
                 failed.discard(decl)
-        resolver.stop(SigError)
-        # Each named premise's parameters and the premises it stands for, put in its place wherever it is
-        # written as a premise; and how many arguments each trait takes after `->`.
-        self.expansions: dict[Decl, PremiseExpansion] = {}
-        self.outputs: dict[str, int] = {}
-        self.copies: dict[Decl, tuple[str, ...]] = {}
-        failed.clear()
+        self.r.stop(SigError)
+
+    def declare_premises(self) -> None:
+        """Each named premise, after the named premises it names, as `declare_aliases`."""
+        failed: set[Decl] = set()
         for decl in self.premise_decls_in_order():
             node = decl.node
             assert isinstance(node, S.PremiseDecl)
@@ -225,7 +239,11 @@ class Signatures:
                 failed.add(decl)
                 self.expansion(decl)
                 failed.discard(decl)
-        resolver.stop(SigError)
+        self.r.stop(SigError)
+
+    def declare_types(self) -> None:
+        """Each struct, enum and tuple type, then the check that no type expands into itself without end."""
+        resolver = self.r
         for scope in resolver.scopes.values():
             for decl in scope.decls.values():
                 if decl.kind in ("struct", "enum", "tuple"):
@@ -237,6 +255,9 @@ class Signatures:
                              {self.name(decl): (str(resolver.file(decl.module)), name_pos(decl))
                               for scope in resolver.scopes.values() for decl in scope.decls.values()
                               if decl.kind in ("struct", "enum", "tuple")})
+
+    def check_deferred(self) -> None:
+        """Every type is known now (`types_ready`): the checks of type arguments that waited for them."""
         self.types_ready = True
         for ty, kinds, declaring, pos in self.copy_checks:
             with self.reporting(declaring.module, declaring.node.pos):
@@ -244,10 +265,13 @@ class Signatures:
         for formed, kinds, declaring, pos in self.foreach_checks:
             with self.reporting(declaring.module, declaring.node.pos):
                 self.foreach_formation(formed, kinds, pos)
-        resolver.stop(SigError)
+        self.r.stop(SigError)
         self.copy_checks.clear()
         self.foreach_checks.clear()
-        for scope in resolver.scopes.values():
+
+    def check_linearity_marks(self) -> None:
+        """A type that holds a linear part is marked `!`, and so is an alias for one."""
+        for scope in self.r.scopes.values():
             for decl in scope.decls.values():
                 if decl.kind in ("struct", "enum", "tuple") and not decl.name.endswith("!"):
                     with self.reporting(decl.module, decl.node.pos):
@@ -255,8 +279,11 @@ class Signatures:
         for decl in self.aliases:
             with self.reporting(decl.module, decl.node.pos):
                 self.alias_linearity(decl, self.queries)
-        resolver.stop(SigError)
-        for scope in resolver.scopes.values():
+        self.r.stop(SigError)
+
+    def declare_items(self) -> None:
+        """Each trait, function, method, extern, constant and instance, scope by scope."""
+        for scope in self.r.scopes.values():
             for decl in scope.decls.values():
                 with self.reporting(decl.module, decl.node.pos):
                     if decl.kind == "trait":
@@ -269,11 +296,14 @@ class Signatures:
                 if isinstance(item, S.InstanceDecl):
                     with self.reporting(scope.module, item.pos):
                         self.instances.append(self.instance(item, scope.module))
-        resolver.stop(SigError)
+        self.r.stop(SigError)
+
+    def check_conformance(self) -> None:
+        """Each instance conforms to its trait."""
         for inst, item, module in self.instances:
             with self.reporting(module, item.pos):
                 self.conforms(inst, item)
-        resolver.stop(SigError)
+        self.r.stop(SigError)
 
     @contextmanager
     def reporting(self, module: C.ModuleId, pos: Optional[Position]) -> Iterator[None]:
@@ -406,92 +436,86 @@ class Signatures:
     # ---- types
     def type(self, type_expr: S.Type, scope: Scope) -> C.Type:
         match type_expr:
-            case S.TName(args=targs, pos=pos):
-                args = tuple(self.type(a, scope) for a in targs)
-                match type_expr.ref:
-                    case ("param", name):
-                        if args:
-                            fail(f"type parameter {name} takes no type arguments", pos)
-                        return C.Named(name)
-                    case ("prim", name):
-                        if args:
-                            fail(f"primitive {name} takes no type arguments", pos)
-                        return C.Prim(name)
-                    case ("builtin", "Brand"):
-                        if len(args) != 1 or not isinstance(args[0], C.Skolem):
-                            fail("Brand requires exactly one brand argument", pos)
-                        return C.Brand(args[0])
-                    case ("builtin", "Obligation"):
-                        if len(args) != 1 or isinstance(args[0], C.Skolem):
-                            fail("Obligation requires exactly one type argument", pos)
-                        return C.Obligation(args[0])
-                    case ("builtin", "Ownership"):
-                        if len(args) != 1 or isinstance(args[0], C.Skolem):
-                            fail("Ownership requires exactly one type argument", pos)
-                        return C.Ownership(args[0])
-                    case ("builtin", "NonNull"):
-                        if len(args) != 1 or isinstance(args[0], C.Skolem):
-                            fail("NonNull requires exactly one type argument", pos)
-                        return C.NonNull(args[0])
-                    case ("builtin", "Never"):
-                        if args:
-                            fail("Never takes no type arguments", pos)
-                        return C.Never()
-                    case ("decl", decl) if decl.kind == "alias":
-                        self.check_arguments(decl, args, scope, pos)
-                        params, body = self.alias(decl)
-                        return subst(body, {p.name: a for p, a in zip(params, args)})
-                    case ("decl", decl):
-                        self.check_arguments(decl, args, scope, pos)
-                        return C.Named(self.name(decl), args)
-                    case _:
-                        fail(f"not a type name: {'::'.join(type_expr.path)}", pos)
+            case S.TName(): return self.type_name(type_expr, scope)
             case S.TBrand(label=label):
                 label = label[1:]
                 if label not in scope.brands and label != "static":
                     fail(f"brand '{label} is not in scope")
                 return C.Skolem(label)
-            case S.TPtr(inner=inner):
-                return C.Ptr(self.type(inner, scope))
-            case S.TNever():
-                return C.Never()
-            case S.TTuple(elems=elems):
-                return C.Tuple(tuple(self.type(e, scope) for e in elems))
-            case S.TArray(elem=elem, length=length):
-                return C.Array(self.type(elem, scope), self.array_length(length))
+            case S.TPtr(inner=inner): return C.Ptr(self.type(inner, scope))
+            case S.TNever(): return C.Never()
+            case S.TTuple(elems=elems): return C.Tuple(tuple(self.type(e, scope) for e in elems))
+            case S.TArray(elem=elem, length=length): return C.Array(self.type(elem, scope), self.array_length(length))
             case S.TFn(params=params, ret=ret, unsafe=unsafe):
                 return C.Fn(tuple(self.type(p, scope) for _, p in params), self.type(ret, scope),
                             unsafe=unsafe, places=frozenset(i for i, (lend, _) in enumerate(params) if lend),
                             shared=frozenset(i for i, (lend, _) in enumerate(params) if lend == "&"))
-            case S.TClosure(env=env, params=params, ret=ret):
-                if env is not None:
-                    environment = self.type(env, scope)
-                elif scope.implicit is not None:
-                    self.implicit += 1
-                    name = f"Env#{self.implicit}"
-                    scope.implicit.append(C.Param(name, C.ANY))
-                    environment = C.Named(name)
-                else:
-                    fail("a closure type needs [Env] outside a parameter list")
-                code = C.Fn((environment, *(self.type(p, scope) for _, p in params)), self.type(ret, scope),
-                            places=frozenset(i + 1 for i, (lend, _) in enumerate(params) if lend),
-                            shared=frozenset(i + 1 for i, (lend, _) in enumerate(params) if lend == "&"))
-                return C.Struct((("env", environment), ("code", code)))
-            case S.TExists(brands=brands, body=body):
-                labels = tuple(b[1:] for b in brands)
-                for i, label in enumerate(labels):
-                    if label in labels[:i]:
-                        fail("an exists type repeats a binder", type_expr.brand_pos[i])
-                    if label in scope.brands or label == "static":
-                        fail(f"exists binder '{label} shadows a brand in scope", type_expr.brand_pos[i])
-                return C.Exists(labels, self.type(body, scope.extend(C.Param(b, C.BRAND) for b in labels)))
-            case S.TForeach(binder=binder, indirect=indirect, source=source, body=body, pos=pos):
-                formed = C.Foreach(binder, indirect, self.type(source, scope),
-                                   self.type(body, scope.extend((C.Param(binder, C.ANY),))))
-                self.foreach_formation(formed, scope.kinds, pos)
-                return formed
+            case S.TClosure(): return self.type_closure(type_expr, scope)
+            case S.TExists(): return self.type_exists(type_expr, scope)
+            case S.TForeach(): return self.type_foreach(type_expr, scope)
         assert isinstance(type_expr, S.TIgnored)
         fail("_ stands for a type argument only in an expression, where inference fills it in", type_expr.pos)
+
+    def type_name(self, type_expr: S.TName, scope: Scope) -> C.Type:
+        """A named type, by what its name refers to; an alias stands for its body."""
+        pos = type_expr.pos
+        args = tuple(self.type(a, scope) for a in type_expr.args)
+        match type_expr.ref:
+            case ("param", name):
+                if args:
+                    fail(f"type parameter {name} takes no type arguments", pos)
+                return C.Named(name)
+            case ("prim", name):
+                if args:
+                    fail(f"primitive {name} takes no type arguments", pos)
+                return C.Prim(name)
+            case ("builtin", name) if name in BUILTIN_TYPE_FORMS:
+                return builtin_type(name, args, pos)
+            case ("decl", decl) if decl.kind == "alias":
+                self.check_arguments(decl, args, scope, pos)
+                params, body = self.alias(decl)
+                return subst(body, {p.name: a for p, a in zip(params, args)})
+            case ("decl", decl):
+                self.check_arguments(decl, args, scope, pos)
+                return C.Named(self.name(decl), args)
+            case _:
+                fail(f"not a type name: {'::'.join(type_expr.path)}", pos)
+
+    def type_closure(self, type_expr: S.TClosure, scope: Scope) -> C.Type:
+        """A closure: its environment and its code, which takes the environment first. In a parameter list,
+        an environment not written is a hidden type parameter."""
+        env, params, ret = type_expr.env, type_expr.params, type_expr.ret
+        if env is not None:
+            environment = self.type(env, scope)
+        elif scope.implicit is not None:
+            self.implicit += 1
+            name = f"Env#{self.implicit}"
+            scope.implicit.append(C.Param(name, C.ANY))
+            environment = C.Named(name)
+        else:
+            fail("a closure type needs [Env] outside a parameter list")
+        code = C.Fn((environment, *(self.type(p, scope) for _, p in params)), self.type(ret, scope),
+                    places=frozenset(i + 1 for i, (lend, _) in enumerate(params) if lend),
+                    shared=frozenset(i + 1 for i, (lend, _) in enumerate(params) if lend == "&"))
+        return C.Struct((("env", environment), ("code", code)))
+
+    def type_exists(self, type_expr: S.TExists, scope: Scope) -> C.Type:
+        """An existential type, whose binders are new brands, distinct and shadowing none in scope."""
+        labels = tuple(b[1:] for b in type_expr.brands)
+        for i, label in enumerate(labels):
+            if label in labels[:i]:
+                fail("an exists type repeats a binder", type_expr.brand_pos[i])
+            if label in scope.brands or label == "static":
+                fail(f"exists binder '{label} shadows a brand in scope", type_expr.brand_pos[i])
+        return C.Exists(labels, self.type(type_expr.body, scope.extend(C.Param(b, C.BRAND) for b in labels)))
+
+    def type_foreach(self, type_expr: S.TForeach, scope: Scope) -> C.Type:
+        """A foreach type, whose body sees its binder; it must form (`foreach_formation`)."""
+        binder = type_expr.binder
+        formed = C.Foreach(binder, type_expr.indirect, self.type(type_expr.source, scope),
+                           self.type(type_expr.body, scope.extend((C.Param(binder, C.ANY),))))
+        self.foreach_formation(formed, scope.kinds, type_expr.pos)
+        return formed
 
     def foreach_formation(self, ty: C.Foreach, kinds: dict[str, C.Kind], pos: Optional[Position]) -> None:
         """The foreach type `ty`, written at `pos`, has an expansion at every instantiation, as type
@@ -989,35 +1013,45 @@ class Signatures:
 
     def binop(self, expr: S.Binop, want: Optional[C.Type], module: Optional[C.ModuleId], *, evaluate: bool = True) -> ConstValue:
         if expr.op in ("&&", "||"):
-            a = self.fold(expr.left, C.BOOL, module, evaluate=evaluate)
-            if not boolean(a):
-                fail("logical constant operands must be booleans", expr.pos)
-            # An operand the C compiler folds may be either value: the other is needed.
-            needed = a[0] == "op" or a[1] == (expr.op == "&&")
-            b = self.fold(expr.right, C.BOOL, module, evaluate=evaluate and needed)
-            if not boolean(b):
-                fail("logical constant operands must be booleans", expr.pos)
-            if a[0] == "op":
-                return ("op", ("and" if expr.op == "&&" else "or", (a, b)), C.BOOL)
-            return b if needed else a
+            return self.fold_logical(expr, module, evaluate)
         comparison = expr.op in ("==", "!=", "<", "<=", ">", ">=")
-        hint = None if comparison else want
+        a, b = self.fold_operands(expr, None if comparison else want, module, evaluate)
+        if boolean(a) and expr.op in ("==", "!="):
+            return fold_boolean_equality(expr, a, b)
+        number = floating(a)
+        if number is not None and floating(b) == number and (comparison or expr.op in ("+", "-", "*", "/")):
+            # The C compiler folds arithmetic on floats.
+            return ("op", (OPERATORS[expr.op], (a, b)), C.BOOL if comparison else number)
+        return self.fold_integer(expr, a, b, comparison, evaluate)
+
+    def fold_logical(self, expr: S.Binop, module: Optional[C.ModuleId], evaluate: bool) -> ConstValue:
+        """`&&` and `||`, which evaluate their right operand only where it decides the value."""
+        a = self.fold(expr.left, C.BOOL, module, evaluate=evaluate)
+        if not boolean(a):
+            fail("logical constant operands must be booleans", expr.pos)
+        # An operand the C compiler folds may be either value: the other is needed.
+        needed = a[0] == "op" or a[1] == (expr.op == "&&")
+        b = self.fold(expr.right, C.BOOL, module, evaluate=evaluate and needed)
+        if not boolean(b):
+            fail("logical constant operands must be booleans", expr.pos)
+        if a[0] == "op":
+            return ("op", ("and" if expr.op == "&&" else "or", (a, b)), C.BOOL)
+        return b if needed else a
+
+    def fold_operands(self, expr: S.Binop, hint: Optional[C.Type], module: Optional[C.ModuleId],
+                      evaluate: bool) -> tuple[ConstValue, ConstValue]:
+        """The left operand first, giving the right its type; if that fails, the other way round."""
         try:
             a = self.fold(expr.left, hint, module, evaluate=evaluate)
             b = self.fold(expr.right, a[2], module, evaluate=evaluate)
         except SigError:
             b = self.fold(expr.right, hint, module, evaluate=evaluate)
             a = self.fold(expr.left, b[2], module, evaluate=evaluate)
-        if boolean(a) and expr.op in ("==", "!="):
-            if not boolean(b):
-                fail("constant comparison operands must have the same type", expr.pos)
-            if a[0] == "op" or b[0] == "op":
-                return ("op", (OPERATORS[expr.op], (a, b)), C.BOOL)
-            return ("bool", (a[1] == b[1]) == (expr.op == "=="), C.BOOL)
-        number = floating(a)
-        if number is not None and floating(b) == number and (comparison or expr.op in ("+", "-", "*", "/")):
-            # The C compiler folds arithmetic on floats.
-            return ("op", (OPERATORS[expr.op], (a, b)), C.BOOL if comparison else number)
+        return a, b
+
+    def fold_integer(self, expr: S.Binop, a: ConstValue, b: ConstValue, comparison: bool, evaluate: bool) -> ConstValue:
+        """An operation on two integers of one type: its value, wrapped to the type, where both are known
+        and the type's width is; else the operation, for the C compiler to fold."""
         ty = integer(a)
         if ty is None or integer(b) != ty:
             fail("constant operands must be integers of one type", expr.pos)
@@ -1030,18 +1064,8 @@ class Signatures:
         if not evaluate:
             return ("bool", False, C.BOOL) if comparison else self.wrapped(0, ty)
         if comparison:
-            return ("bool", {"==": x == y, "!=": x != y, "<": x < y, "<=": x <= y, ">": x > y, ">=": x >= y}[expr.op],
-                    C.BOOL)
-        bits = C.WIDTHS[ty.name]
-        if expr.op in ("/", "%"):
-            q = abs(x) // abs(y) * (1 if (x < 0) == (y < 0) else -1)
-            value = q if expr.op == "/" else x - q * y
-        elif expr.op in ("<<", ">>"):
-            shift = y % bits
-            value = x << shift if expr.op == "<<" else x >> shift
-        else:
-            value = {"+": x + y, "-": x - y, "*": x * y, "&": x & y, "|": x | y, "^": x ^ y}[expr.op]
-        return self.wrapped(value, ty)
+            return ("bool", compare_integers(expr.op, x, y), C.BOOL)
+        return self.wrapped(integer_arith(expr.op, x, y, C.WIDTHS[ty.name]), ty)
 
     def literal(self, value: int, ty: C.Prim, pos: Optional[Position]) -> IntConst:
         """A literal's value, which must fit `ty` (a negated one may reach MIN)."""
@@ -1073,6 +1097,51 @@ def integer(value: ConstValue) -> Optional[C.Prim]:
     """The type of an integer constant, or None for any other constant."""
     ty = value[2]
     return ty if value[0] in ("int", "op") and isinstance(ty, C.Prim) and ty.name in C.INTEGERS else None
+
+
+# The builtin types written with arguments (`builtin_type`).
+BUILTIN_TYPE_FORMS = ("Brand", "Obligation", "Ownership", "NonNull", "Never")
+
+
+def builtin_type(name: str, args: tuple[C.Type, ...], pos: Optional[Position]) -> C.Type:
+    """A builtin type and its arguments: one brand for `Brand`, one type for the others but `Never`, which
+    takes none."""
+    if name == "Brand":
+        if len(args) != 1 or not isinstance(args[0], C.Skolem):
+            fail("Brand requires exactly one brand argument", pos)
+        return C.Brand(args[0])
+    if name == "Never":
+        if args:
+            fail("Never takes no type arguments", pos)
+        return C.Never()
+    if len(args) != 1 or isinstance(args[0], C.Skolem):
+        fail(f"{name} requires exactly one type argument", pos)
+    return {"Obligation": C.Obligation, "Ownership": C.Ownership, "NonNull": C.NonNull}[name](args[0])
+
+
+def fold_boolean_equality(expr: S.Binop, a: ConstValue, b: ConstValue) -> ConstValue:
+    """`==` and `!=` on booleans."""
+    if not boolean(b):
+        fail("constant comparison operands must have the same type", expr.pos)
+    if a[0] == "op" or b[0] == "op":
+        return ("op", (OPERATORS[expr.op], (a, b)), C.BOOL)
+    return ("bool", (a[1] == b[1]) == (expr.op == "=="), C.BOOL)
+
+
+def compare_integers(op: str, x: int, y: int) -> bool:
+    return {"==": x == y, "!=": x != y, "<": x < y, "<=": x <= y, ">": x > y, ">=": x >= y}[op]
+
+
+def integer_arith(op: str, x: int, y: int, bits: int) -> int:
+    """`x op y`, before wrapping to a `bits`-wide type: division rounds toward zero, and a shift is by `y`
+    modulo the width."""
+    if op in ("/", "%"):
+        q = abs(x) // abs(y) * (1 if (x < 0) == (y < 0) else -1)
+        return q if op == "/" else x - q * y
+    if op in ("<<", ">>"):
+        shift = y % bits
+        return x << shift if op == "<<" else x >> shift
+    return {"+": x + y, "-": x - y, "*": x * y, "&": x & y, "|": x | y, "^": x ^ y}[op]
 
 
 def signatures(resolver: Resolver) -> Signatures:
