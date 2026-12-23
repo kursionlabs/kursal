@@ -21,7 +21,7 @@
 use std::collections::arena_vec::ArenaVec;
 use std::collections::arena_map::{ArenaMap, ArenaSet};
 use std::str::Str;
-use std::arena::{Domain!, seed};
+use std::arena::Domain!;
 use std::buffer::Buffer!;
 use std::fmt::Write;
 use package::check::checker::{Checker, Places};
@@ -31,8 +31,6 @@ use package::resolve::resolver::Resolver;
 use package::syntax::ast::Pos;
 use package::types::ops::{Fresh, free_brands};
 use package::support::base::fail;
-use std::collections::hashmap::OwnedMap!;
-use std::collections::vec::OwnedVec!;
 use std::option::{Option, Result};
 use std::hash::Seed;
 
@@ -298,42 +296,22 @@ fn is_outermost(&cx: Domain!['k], empty: ArenaSet[Str['k], Seed, 'k]) -> bool {
     true
 }
 
-// The blocks the entry of `plan`'s function reaches, by index, in reverse postorder of a
-// depth-first walk that takes each block's edges in order.
+// The blocks the entry of `plan`'s function reaches, by index, in reverse postorder
+// (`core::reverse_postorder`) of its edges.
 forall 'k.
 fn reverse_postorder(@cx: Domain!['k], plan: Plan['k]) -> ArenaVec[usize, 'k] {
     let fun = plan.fun;
-    let post: ArenaVec[usize, 'k] = ArenaVec::new(@cx);
-    // The walk's path, each block on it with the edge it takes next, and the blocks it has seen:
-    // its own, freed when it ends.
-    var path = OwnedVec!::new[(usize, usize)]();
-    path.@push((0usize, 0usize));
-    var seen = OwnedMap!::new[usize, bool, Seed](seed(@cx));
-    let fresh = seen.@insert(&cx, 0usize, true);
-    while true {
-        let (b, e) = match path.@pop() {
-            Some(top) => top,
-            None => break,
-        };
+    C::reverse_postorder(@cx, |@cx, b: usize| {
         let block = fun.blocks.at(&cx, b);
-        if e >= edge_count(&cx, block) {
-            post.push(@cx, b);
-            continue;
+        let targets: ArenaVec[usize, 'k] = ArenaVec::new(@cx);
+        var e = 0usize;
+        while e < edge_count(&cx, block) {
+            let (edge, _known) = edge_at(&cx, block, e);
+            targets.push(@cx, plan.index.at(&cx, edge.target));
+            e = e + 1usize;
         }
-        path.@push((b, e + 1usize));
-        let (edge, _known) = edge_at(&cx, block, e);
-        let t = plan.index.at(&cx, edge.target);
-        match seen.@insert(&cx, t, true) {
-            None => {
-                path.@push((t, 0usize));
-            },
-            Some(old) => (),
-        };
-    }
-    path.dispose();
-    seen.dispose();
-    post.reverse(@cx);
-    post
+        targets
+    })
 }
 
 forall 'k.

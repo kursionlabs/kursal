@@ -46,7 +46,7 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from typing import Optional
 
-from .core import BIT_COUNTS, FLOAT_OPS, Block, Edge, Fun, Instr, Jmp, Jnz, Never, Ret, Switch, Terminator, Type, overlap, prefix, root_of
+from .core import BIT_COUNTS, FLOAT_OPS, Block, Edge, Fun, Instr, Jmp, Jnz, Never, Ret, Switch, Terminator, Type, overlap, prefix, reverse_postorder, root_of
 
 # Instructions whose C writes only their results: left out when every result is dead.
 PURE = frozenset({"const", "copy", "construct", "construct_variant", "destruct", "variant_tag", "load",
@@ -277,24 +277,11 @@ class Plan:
         return True
 
     def reverse_postorder(self) -> list[Block]:
-        """The emitted blocks the entry reaches, in reverse postorder of a depth-first walk that takes each
-        block's edges in order."""
+        """The emitted blocks the entry reaches, in reverse postorder (`core.reverse_postorder`) of the
+        edges between them."""
         blocks = {block.label: block for block in self.emitted}
-        entry = self.emitted[0]
-        post: list[Block] = []
-        seen = {entry.label}
-        stack = [(entry, iter(self.outgoing[entry.label]))]
-        while stack:
-            block, edges = stack[-1]
-            for edge, _ in edges:
-                if edge.target in blocks and edge.target not in seen:
-                    seen.add(edge.target)
-                    stack.append((blocks[edge.target], iter(self.outgoing[edge.target])))
-                    break
-            else:
-                stack.pop()
-                post.append(block)
-        return post[::-1]
+        return reverse_postorder(self.emitted[0], lambda block: [blocks[edge.target] for edge, _ in self.outgoing[block.label]
+                                                                 if edge.target in blocks])
 
     # --------------------------------------------------------------- liveness --
 

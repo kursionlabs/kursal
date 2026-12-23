@@ -7,7 +7,7 @@ Types are frozen and compared structurally; language-level equality
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from collections.abc import Callable, Sequence, Set
+from collections.abc import Callable, Iterable, Sequence, Set
 from typing import Literal, Optional
 from .sexpr import Form, Position
 
@@ -459,3 +459,22 @@ class Program:
     consts: dict[str, Const] = field(default_factory=dict)
     traits: dict[str, Trait] = field(default_factory=dict)
     instances: dict[str, list[Instance]] = field(default_factory=dict)  # trait -> [Instance]
+
+
+def reverse_postorder(entry: Block, successors: Callable[[Block], Iterable[Block]]) -> list[Block]:
+    """The blocks `entry` reaches, in reverse postorder of a depth-first walk that takes each block's
+    successors in order."""
+    post: list[Block] = []
+    seen = {entry.label}
+    stack = [(entry, iter(successors(entry)))]
+    while stack:
+        block, targets = stack[-1]
+        for target in targets:
+            if target.label not in seen:
+                seen.add(target.label)
+                stack.append((target, iter(successors(target))))
+                break
+        else:
+            stack.pop()
+            post.append(block)
+    return post[::-1]

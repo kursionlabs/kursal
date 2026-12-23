@@ -89,7 +89,7 @@ class PlaceFlow(Checker):
         # In reverse postorder every block but the entry comes after one of its predecessors, and
         # after all of them but those that close a loop through it: by the time a block runs, every
         # forward edge into it has brought its state.
-        order = self.reverse_postorder(fun, blocks)
+        order = C.reverse_postorder(fun.blocks[0], lambda block: [blocks[edge.target] for edge, _ in PlaceFlow.edges(block)])
         rank = {block.label: i for i, block in enumerate(order)}
         header[entry.label] = Places(empty={n for n, _ in fun.locals})
         back_edges: list[tuple[str, str, Optional[tuple[str, str]]]] = []
@@ -133,26 +133,6 @@ class PlaceFlow(Checker):
                         self.origins.setdefault(instr.args[0], instr.pos)
             self.diagnose_back_edges(fun, back_edges, sites)
             self.diagnose_places(fun, set(header), sites)
-
-    @staticmethod
-    def reverse_postorder(fun: C.Fun, blocks: dict[str, C.Block]) -> list[C.Block]:
-        """The blocks the entry reaches, in reverse postorder of a depth-first walk that takes each block's
-        edges in order."""
-        post: list[C.Block] = []
-        seen = {fun.blocks[0].label}
-        stack = [(fun.blocks[0], iter(PlaceFlow.edges(fun.blocks[0])))]
-        while stack:
-            block, edges = stack[-1]
-            for edge, _known in edges:
-                if edge.target not in seen:
-                    seen.add(edge.target)
-                    target = blocks[edge.target]
-                    stack.append((target, iter(PlaceFlow.edges(target))))
-                    break
-            else:
-                stack.pop()
-                post.append(block)
-        return post[::-1]
 
     def arrive(self, header: dict[str, Places], block: C.Block, incoming: Places) -> None:
         """Merges `incoming` into `block`'s header."""
