@@ -2597,180 +2597,17 @@ impl Names['k] {
         match e {
             Path(p) => self.path(@cx, p, types, values),
             Block(b) => self.block(@cx, b, types, values),
-            StructLit(s) => {
-                let names = s.path.names(@cx);
-                match self.decl(@cx, names, "struct", s.pos) {
-                    Some(d) => self.set(@cx, s.path.id, NameRef::Decl.(d)),
-                    None => (),
-                }
-                self.segment_args(@cx, s.path, types);
-                var i = 0usize;
-                while i < s.fields.len(&cx) {
-                    let unit = match s.fields.at(&cx, i).value {
-                        Some(v) => self.expr(@cx, v, types, values),
-                        None => (),
-                    };
-                    i = i + 1usize;
-                }
-                i = 0usize;
-                while i < s.fields.len(&cx) {
-                    let f = s.fields.at(&cx, i);
-                    if f.value.is_none() && !values.contains(&cx, f.name) {
-                        self.r.report(@cx, Buffer!::new().put("unknown local ").write(&cx, f.name), s.pos);
-                    }
-                    i = i + 1usize;
-                }
-            },
-            ForeachLit(f) => {
-                self.ty(@cx, f.ty, types, false);
-                let unit = match f.fields {
-                    Some(fields) => {
-                        var i = 0usize;
-                        while i < fields.len(&cx) {
-                            let unit = match fields.at(&cx, i).value {
-                                Some(v) => self.expr(@cx, v, types, values),
-                                None => (),
-                            };
-                            i = i + 1usize;
-                        }
-                        i = 0usize;
-                        while i < fields.len(&cx) {
-                            let g = fields.at(&cx, i);
-                            if g.value.is_none() && !values.contains(&cx, g.name) {
-                                self.r.report(@cx, Buffer!::new().put("unknown local ").write(&cx, g.name), f.pos);
-                            }
-                            i = i + 1usize;
-                        }
-                    },
-                    None => (),
-                };
-                let unit = match f.elems {
-                    Some(es) => {
-                        var i = 0usize;
-                        while i < es.len(&cx) {
-                            self.expr(@cx, es.at(&cx, i), types, values);
-                            i = i + 1usize;
-                        }
-                    },
-                    None => (),
-                };
-            },
-            Match(m) => {
-                self.expr(@cx, m.scrutinee.copy(&cx), types, values);
-                var i = 0usize;
-                while i < m.arms.len(&cx) {
-                    let arm = m.arms.at(&cx, i);
-                    let bound: ArenaVec[Str['k], 'k] = ArenaVec::new(@cx);
-                    var k = 0usize;
-                    while k < arm.cases.len(&cx) {
-                        let case = arm.cases.at(&cx, k);
-                        let unit = match case.kind {
-                            Variant => {
-                                let path = match case.path {
-                                    Some(p) => p,
-                                    None => self.r.fail(&cx, Buffer!::new().put("internal error: a variant case without a path"), no_pos()),
-                                };
-                                // A bare label names a variant of the scrutinee's sum, which inference knows.
-                                if path.segments.len(&cx) == 1usize {
-                                    if !path.segments.at(&cx, 0usize).args.is_empty(&cx) {
-                                        self.r.report(@cx, Buffer!::new().put("a variant label takes no type arguments"), path.pos);
-                                    }
-                                } else {
-                                    self.variant(@cx, path);
-                                }
-                                self.segment_args(@cx, path, types);
-                                let unit = match case.binders {
-                                    Some(bs) => {
-                                        var b = 0usize;
-                                        while b < bs.len(&cx) {
-                                            if !bs.at(&cx, b).is(&cx, "_") && !bs.at(&cx, b).is_empty() {
-                                                bound.push(@cx, bs.at(&cx, b));
-                                            }
-                                            b = b + 1usize;
-                                        }
-                                    },
-                                    None => (),
-                                };
-                            },
-                            _ => (),
-                        };
-                        k = k + 1usize;
-                    }
-                    self.expr(@cx, arm.body, types, with(@cx, values, bound));
-                    i = i + 1usize;
-                }
-            },
-            Closure(c) => {
-                let names: ArenaVec[Str['k], 'k] = ArenaVec::new(@cx);
-                var i = 0usize;
-                while i < c.params.len(&cx) {
-                    let p = c.params.at(&cx, i);
-                    let unit = match p.ty {
-                        Some(t) => self.ty(@cx, t, types, false),
-                        None => (),
-                    };
-                    names.push(@cx, p.name);
-                    i = i + 1usize;
-                }
-                let unit = match c.ret {
-                    Some(t) => self.ty(@cx, t, types, false),
-                    None => (),
-                };
-                self.expr(@cx, c.body.copy(&cx), types, with(@cx, values, names));
-            },
-            Foreach(f) => {
-                self.expr(@cx, f.source.copy(&cx), types, values);
-                let inner = match f.binder {
-                    Some(b) => with_one(@cx, types, b),
-                    None => types,
-                };
-                self.block(@cx, f.body, inner, with_one(@cx, values, f.name));
-            },
-            Cast(c) => {
-                self.expr(@cx, c.value.copy(&cx), types, values);
-                self.ty(@cx, c.ty, types, false);
-            },
-            While(w) => {
-                self.expr(@cx, w.cond.copy(&cx), types, values);
-                self.block(@cx, w.body, types, values);
-            },
-            For(f) => {
-                self.expr(@cx, f.iterator.copy(&cx), types, values);
-                self.block(@cx, f.body, types, with_one(@cx, values, f.name));
-            },
-            Call(c) => {
-                let callee = c.callee.copy(&cx);
-                self.expr(@cx, callee, types, values);
-                var i = 0usize;
-                while i < c.args.len(&cx) {
-                    self.expr(@cx, c.args.at(&cx, i), types, values);
-                    i = i + 1usize;
-                }
-                match callee {
-                    Path(p) => self.construction(@cx, p, c.construct),
-                    _ => (),
-                }
-            },
+            StructLit(s) => self.expr_struct_lit(@cx, s, types, values),
+            ForeachLit(f) => self.expr_foreach_lit(@cx, f, types, values),
+            Match(m) => self.expr_match(@cx, m, types, values),
+            Closure(c) => self.expr_closure(@cx, c, types, values),
+            Foreach(f) => self.expr_foreach(@cx, f, types, values),
+            Cast(c) => self.expr_cast(@cx, c, types, values),
+            While(w) => self.expr_while(@cx, w, types, values),
+            For(f) => self.expr_for(@cx, f, types, values),
+            Call(c) => self.expr_call(@cx, c, types, values),
             Lit(l) => (),
-            Binop(b) => {
-                // A chain `a + b - c ...` nests to the left; a loop walks its links rather than recursion.
-                let rights: ArenaVec[Expr['k], 'k] = ArenaVec::one(@cx, b.right.copy(&cx));
-                var left = b.left.copy(&cx);
-                while true {
-                    let l = match left {
-                        Binop(l) => l,
-                        _ => break,
-                    };
-                    rights.push(@cx, l.right.copy(&cx));
-                    left = l.left.copy(&cx);
-                }
-                self.expr(@cx, left, types, values);
-                var i = rights.len(&cx);
-                while i > 0usize {
-                    i = i - 1usize;
-                    self.expr(@cx, rights.at(&cx, i), types, values);
-                }
-            },
+            Binop(b) => self.expr_binop(@cx, b, types, values),
             _ => {
                 let parts = children(@cx, e);
                 var i = 0usize;
@@ -2779,6 +2616,186 @@ impl Names['k] {
                     i = i + 1usize;
                 }
             },
+        }
+    }
+
+    // The fields of a literal: each value written, then each shorthand field (`S.{ x }`), which names
+    // a local.
+    fn field_values(self, @cx: Domain!['k], fields: ArenaVec[S::FieldInit['k], 'k], pos: Pos, types: ArenaVec[Str['k], 'k], values: ArenaVec[Str['k], 'k]) {
+        var i = 0usize;
+        while i < fields.len(&cx) {
+            let unit = match fields.at(&cx, i).value {
+                Some(v) => self.expr(@cx, v, types, values),
+                None => (),
+            };
+            i = i + 1usize;
+        }
+        i = 0usize;
+        while i < fields.len(&cx) {
+            let f = fields.at(&cx, i);
+            if f.value.is_none() && !values.contains(&cx, f.name) {
+                self.r.report(@cx, Buffer!::new().put("unknown local ").write(&cx, f.name), pos);
+            }
+            i = i + 1usize;
+        }
+    }
+
+    fn expr_struct_lit(self, @cx: Domain!['k], s: S::StructLit['k], types: ArenaVec[Str['k], 'k], values: ArenaVec[Str['k], 'k]) {
+        let names = s.path.names(@cx);
+        match self.decl(@cx, names, "struct", s.pos) {
+            Some(d) => self.set(@cx, s.path.id, NameRef::Decl.(d)),
+            None => (),
+        }
+        self.segment_args(@cx, s.path, types);
+        self.field_values(@cx, s.fields, s.pos, types, values);
+    }
+
+    fn expr_foreach_lit(self, @cx: Domain!['k], f: S::ForeachLit['k], types: ArenaVec[Str['k], 'k], values: ArenaVec[Str['k], 'k]) {
+        self.ty(@cx, f.ty, types, false);
+        let unit = match f.fields {
+            Some(fields) => self.field_values(@cx, fields, f.pos, types, values),
+            None => (),
+        };
+        let unit = match f.elems {
+            Some(es) => {
+                var i = 0usize;
+                while i < es.len(&cx) {
+                    self.expr(@cx, es.at(&cx, i), types, values);
+                    i = i + 1usize;
+                }
+            },
+            None => (),
+        };
+    }
+
+    // Each arm's body sees the binders of its cases.
+    fn expr_match(self, @cx: Domain!['k], m: S::Match['k], types: ArenaVec[Str['k], 'k], values: ArenaVec[Str['k], 'k]) {
+        self.expr(@cx, m.scrutinee.copy(&cx), types, values);
+        var i = 0usize;
+        while i < m.arms.len(&cx) {
+            let arm = m.arms.at(&cx, i);
+            let bound: ArenaVec[Str['k], 'k] = ArenaVec::new(@cx);
+            var k = 0usize;
+            while k < arm.cases.len(&cx) {
+                self.case_binders(@cx, arm.cases.at(&cx, k), types, bound);
+                k = k + 1usize;
+            }
+            self.expr(@cx, arm.body, types, with(@cx, values, bound));
+            i = i + 1usize;
+        }
+    }
+
+    // Adds to `bound` the locals a match case binds: a variant case's binders, but `_`.
+    fn case_binders(self, @cx: Domain!['k], case: S::Case['k], types: ArenaVec[Str['k], 'k], bound: ArenaVec[Str['k], 'k]) {
+        match case.kind {
+            Variant => (),
+            _ => return,
+        }
+        let path = match case.path {
+            Some(p) => p,
+            None => self.r.fail(&cx, Buffer!::new().put("internal error: a variant case without a path"), no_pos()),
+        };
+        // A bare label names a variant of the scrutinee's sum, which inference knows.
+        if path.segments.len(&cx) == 1usize {
+            if !path.segments.at(&cx, 0usize).args.is_empty(&cx) {
+                self.r.report(@cx, Buffer!::new().put("a variant label takes no type arguments"), path.pos);
+            }
+        } else {
+            self.variant(@cx, path);
+        }
+        self.segment_args(@cx, path, types);
+        let unit = match case.binders {
+            Some(bs) => {
+                var b = 0usize;
+                while b < bs.len(&cx) {
+                    if !bs.at(&cx, b).is(&cx, "_") && !bs.at(&cx, b).is_empty() {
+                        bound.push(@cx, bs.at(&cx, b));
+                    }
+                    b = b + 1usize;
+                }
+            },
+            None => (),
+        };
+    }
+
+    // The body sees the parameters.
+    fn expr_closure(self, @cx: Domain!['k], c: S::Closure['k], types: ArenaVec[Str['k], 'k], values: ArenaVec[Str['k], 'k]) {
+        let names: ArenaVec[Str['k], 'k] = ArenaVec::new(@cx);
+        var i = 0usize;
+        while i < c.params.len(&cx) {
+            let p = c.params.at(&cx, i);
+            let unit = match p.ty {
+                Some(t) => self.ty(@cx, t, types, false),
+                None => (),
+            };
+            names.push(@cx, p.name);
+            i = i + 1usize;
+        }
+        let unit = match c.ret {
+            Some(t) => self.ty(@cx, t, types, false),
+            None => (),
+        };
+        self.expr(@cx, c.body.copy(&cx), types, with(@cx, values, names));
+    }
+
+    // The body sees the item, and the binder naming its type.
+    fn expr_foreach(self, @cx: Domain!['k], f: S::Foreach['k], types: ArenaVec[Str['k], 'k], values: ArenaVec[Str['k], 'k]) {
+        self.expr(@cx, f.source.copy(&cx), types, values);
+        let inner = match f.binder {
+            Some(b) => with_one(@cx, types, b),
+            None => types,
+        };
+        self.block(@cx, f.body, inner, with_one(@cx, values, f.name));
+    }
+
+    fn expr_cast(self, @cx: Domain!['k], c: S::Cast['k], types: ArenaVec[Str['k], 'k], values: ArenaVec[Str['k], 'k]) {
+        self.expr(@cx, c.value.copy(&cx), types, values);
+        self.ty(@cx, c.ty, types, false);
+    }
+
+    fn expr_while(self, @cx: Domain!['k], w: S::While['k], types: ArenaVec[Str['k], 'k], values: ArenaVec[Str['k], 'k]) {
+        self.expr(@cx, w.cond.copy(&cx), types, values);
+        self.block(@cx, w.body, types, values);
+    }
+
+    // The body sees the item.
+    fn expr_for(self, @cx: Domain!['k], f: S::For['k], types: ArenaVec[Str['k], 'k], values: ArenaVec[Str['k], 'k]) {
+        self.expr(@cx, f.iterator.copy(&cx), types, values);
+        self.block(@cx, f.body, types, with_one(@cx, values, f.name));
+    }
+
+    // A callee that is a path may construct a struct or variant (`S.(...)`), which it must name.
+    fn expr_call(self, @cx: Domain!['k], c: S::Call['k], types: ArenaVec[Str['k], 'k], values: ArenaVec[Str['k], 'k]) {
+        let callee = c.callee.copy(&cx);
+        self.expr(@cx, callee, types, values);
+        var i = 0usize;
+        while i < c.args.len(&cx) {
+            self.expr(@cx, c.args.at(&cx, i), types, values);
+            i = i + 1usize;
+        }
+        match callee {
+            Path(p) => self.construction(@cx, p, c.construct),
+            _ => (),
+        }
+    }
+
+    fn expr_binop(self, @cx: Domain!['k], b: S::Binop['k], types: ArenaVec[Str['k], 'k], values: ArenaVec[Str['k], 'k]) {
+        // A chain `a + b - c ...` nests to the left; a loop walks its links rather than recursion.
+        let rights: ArenaVec[Expr['k], 'k] = ArenaVec::one(@cx, b.right.copy(&cx));
+        var left = b.left.copy(&cx);
+        while true {
+            let l = match left {
+                Binop(l) => l,
+                _ => break,
+            };
+            rights.push(@cx, l.right.copy(&cx));
+            left = l.left.copy(&cx);
+        }
+        self.expr(@cx, left, types, values);
+        var i = rights.len(&cx);
+        while i > 0usize {
+            i = i - 1usize;
+            self.expr(@cx, rights.at(&cx, i), types, values);
         }
     }
 
