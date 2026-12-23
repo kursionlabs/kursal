@@ -804,8 +804,26 @@ class Backend:
         """The C of the program, with C's `main` calling `entry` if one is given. `runtime` names the C
         functions of the hooks the build's runtime supplies (`resolve.RUNTIME_HOOKS`): an executable's
         `main` calls them, and its `trap` reports through `trap`. With none, as for a freestanding target,
-        `main` returns its status and a trap is the trap instruction alone."""
+        `main` returns its status and a trap is the trap instruction alone. The steps keep this order,
+        which names the C types and symbols they make."""
         self.files = files
+        hooks, heap = self.runtime_hooks(entry, runtime)
+        externs = self.declare_externs(entry, hooks)
+        main = self.request_roots(entry)
+        self.emit_queued()
+        self.emit_thunks()
+        datas = self.emit_datas()
+        self.define_pending()
+        protos, bodies = self.function_texts()
+        out = [self.program_prelude(hooks, heap), *self.forward, *self.defs, *externs, *datas, *protos, *bodies]
+        if entry is not None:
+            assert main is not None
+            out.append(self.entry_wrapper(self.program.funs[entry], main, hooks))
+        return "\n".join(out) + "\n"
+
+    def runtime_hooks(self, entry: Optional[str], runtime: Optional[dict[str, str]]) -> tuple[dict[str, str], dict[str, str]]:
+        """The runtime's hooks an executable calls, and apart from them the heap's functions, which may be
+        declared as externs too: `alloc::heap` calls them through its own names."""
         hooks = dict(runtime or {}) if entry is not None else {}
         # A manifest names each as a C identifier (`resolve._runtime`, `resolve._heap`); a keyword would
         # make the C mean something else (`free = "sizeof"`).
@@ -813,8 +831,12 @@ class Backend:
             if name in C_KEYWORDS:
                 raise KursError(f"backend: the runtime's {role} is {name}, a C keyword")
         self.taken.update(hooks.values())
-        # A heap's functions may be declared as externs too: `alloc::heap` calls them through its own names.
         heap = {role: hooks.pop(role) for role in HEAP_FUNCTIONS if role in hooks}
+        return hooks, heap
+
+    def declare_externs(self, entry: Optional[str], hooks: dict[str, str]) -> list[str]:
+        """The C declaration of each foreign function, whose name must be a C identifier the prelude, the
+        entry wrapper and the runtime's hooks leave free."""
         externs = []
         for ext in self.program.externs.values():
             if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", ext.name) or ext.name in C_KEYWORDS:
@@ -827,7 +849,12 @@ class Backend:
             noreturn = "_Noreturn " if isinstance(ext.ret, Never) else ""
             params = ", ".join(self.ctype(p) for p in ext.ptypes) or "void"
             externs.append(f"{noreturn}{ret} {ext.name}({params});")
-        main: Optional[str] = None
+        return externs
+
+    def request_roots(self, entry: Optional[str]) -> Optional[str]:
+        """The functions the program starts from: the entry, whose symbol C's `main` calls, or without one
+        the functions with nothing left to choose or discharge. One with premises gets code only when a
+        checked call, which discharged them, requests it."""
         if entry is not None:
             fun = self.program.funs.get(entry)
             if fun is None or fun.params or fun.premises or fun.unsafe or fun.places or not equal(fun.ret, Prim("i32")) or \
@@ -836,26 +863,45 @@ class Backend:
                 raise KursError(f"backend: the entry {entry} must be `fn() -> i32` or `fn(usize, *(*u8)) -> i32`, "
                                 "safe, not generic and without premises (a source entry is wrapped in one, "
                                 "`entry.entry_wrapper`)")
-            main = self.request(fun, {})
-        else:
-            # The roots are the functions with nothing left to choose or discharge. One with premises gets code
-            # only when a checked call, which discharged them, requests it.
-            for fun in self.program.funs.values():
-                if not fun.params and not fun.premises:
-                    self.request(fun, {})
+            return self.request(fun, {})
+        for fun in self.program.funs.values():
+            if not fun.params and not fun.premises:
+                self.request(fun, {})
+        return None
+
+    def emit_queued(self) -> None:
+        """Each function requested, in the order requested; writing one may request more."""
         while self.queue:
             self.emit_function(*self.queue.pop(0))
+
+    def emit_thunks(self) -> None:
+        """The by-value entry of each function whose address is taken (`thunk`)."""
         for symbol, thunk in self.thunks.items():
             self.emitted.append((None, *self.thunk(symbol, thunk)))
-        datas = [self.emit_data(d) for d in self.datas.values()]
+
+    def emit_datas(self) -> list[str]:
+        """The C object of each data the functions read."""
+        return [self.emit_data(d) for d in self.datas.values()]
+
+    def define_pending(self) -> None:
+        """Each aggregate named but not yet defined; defining one may name more."""
         while self.pending:
             self.define(next(iter(self.pending)))
+
+    def function_texts(self) -> tuple[list[str], list[str]]:
+        """Each function's prototype and its definition, in the order written; a head that waits for its
+        body (`looping`) is read now."""
         protos, bodies = [], []
         for owner, head, body in self.emitted:
             if owner is not None:
                 head = self.head(owner)
             protos.append(head + ";")
             bodies.append(head + body)
+        return protos, bodies
+
+    def program_prelude(self, hooks: dict[str, str], heap: dict[str, str]) -> str:
+        """The C prelude, its trap reporting through the runtime's `trap` hook if there is one, and the
+        names `alloc::heap` allocates through."""
         prelude = PRELUDE
         if "trap" in hooks:
             # A trap stops the program through the runtime, which says where.
@@ -863,12 +909,7 @@ class Backend:
                                       f"_Noreturn void {hooks['trap']}(const char *);\n#define KUR_TRAP() {hooks['trap']}(__func__)")
         # `alloc::heap` allocates through `kur_heap_allocate`, `kur_heap_reallocate` and `kur_heap_free`:
         # the functions of the build's heap, under those names.
-        prelude += "".join(f"#define kur_heap_{role} {name}\n" for role, name in heap.items())
-        out = [prelude, *self.forward, *self.defs, *externs, *datas, *protos, *bodies]
-        if entry is not None:
-            assert main is not None
-            out.append(self.entry_wrapper(self.program.funs[entry], main, hooks))
-        return "\n".join(out) + "\n"
+        return prelude + "".join(f"#define kur_heap_{role} {name}\n" for role, name in heap.items())
 
     def entry_wrapper(self, fun: Fun, symbol: str, hooks: dict[str, str]) -> str:
         """C's `main`: it calls the entry `fun`, whose C is `symbol`, with `argc` and `argv` if it takes them,
@@ -933,11 +974,34 @@ class Backend:
     # ---------------------------------------------------------- functions --
 
     def emit_function(self, fun: Fun, sub: Mapping[str, Type], symbol: str) -> None:
+        """A function's C, at the type arguments `sub`, as `symbol`: its plan, its head, its declarations,
+        then its blocks. The steps keep this order, which names the C variables they make."""
+        self.begin_function(fun, sub, symbol)
+        typed = self.fun_types[id(fun)]
+        fun = self.plan_function(fun, typed)
+        self.start_body(fun)
+        decls: list[str] = []
+        cparams, prologue = self.declare_params(fun, symbol, decls)
+        self.declare_head(fun, symbol, cparams)
+        self.declare_places(fun, decls)
+        self.declare_values(fun, sub, typed, decls)
+        self.emit_blocks(prologue)
+        self.emitted.append((symbol, "", " {\n" + "".join(f"  {d}\n" for d in decls + self.f.temps) +
+                             "".join(f"  {line}\n" for line in self.f.lines) + "}\n"))
+
+    def begin_function(self, fun: Fun, sub: Mapping[str, Type], symbol: str) -> None:
+        """A new record for the function (`FnContext`), and its inlining mark."""
         self.f = FnContext(fun, sub, symbol)
         self.at = (None, None)
-        self.f.substituted = {}   # each type at `sub` (`substitute_type`)
+        self.f.substituted = {}
         if fun.inline is not None:
             self.inline[symbol] = fun.inline
+
+    def plan_parts(self, fun: Fun, typed: dict[tuple[str, str], Type]) -> tuple[
+            dict[tuple[str, int], tuple[str, ...]], dict[str, Adapter], dict[tuple[str, int], Type], frozenset[tuple[str, int]]]:
+        """What the plan is made from: the component labels and erased shapes of each `construct` and
+        `destruct` of a struct or tuple, the adapter of each function called through one, and the
+        `pack`s and `open`s that read their value's C variable, whose C type is their result's."""
         components: dict[tuple[str, int], tuple[str, ...]] = {}
         shapes: dict[tuple[str, int], Type] = {}
         adapters: dict[str, Adapter] = {}
@@ -953,25 +1017,34 @@ class Backend:
                     adapter = self.adapter(instr.args[0])
                     if adapter is not None:
                         adapters[instr.args[0]] = adapter[0]
-        typed = self.fun_types[id(fun)]
-        # A `pack` or `open` of a value whose C type is its result's reads the value's C variable.
         renames = frozenset((block.label, i) for block in fun.blocks for i, instr in enumerate(block.instrs)
                             if instr.op in ("pack", "open") and instr.args[0].startswith("%") and
                             self.erase(self.substitute_type(typed[block.label, instr.args[0]])) ==
                             self.erase(self.substitute_type(typed[block.label, instr.lhs[0]])))
+        return components, adapters, shapes, renames
+
+    def plan_function(self, fun: Fun, typed: dict[tuple[str, str], Type]) -> Fun:
+        """The function's plan (`Plan`); where local places share a place path's storage (`homes`), the
+        function with their paths rewritten, and its plan."""
+        components, adapters, shapes, renames = self.plan_parts(fun, typed)
         self.f.plan = Plan(fun, components, adapters, shapes, renames)
         substitute_type = self.substitute_type
         self.f.place_c = {}
         self.f.roots = {**{n: substitute_type(t) for n, t in fun.blocks[0].params if n.startswith("&")},
-                      **{n: substitute_type(t) for n, t in fun.locals}}
+                        **{n: substitute_type(t) for n, t in fun.locals}}
         kinds = {p.name: p.kind for p in self.instance_params.get(id(fun), fun.params)}
         homes = self.f.plan.homes(components, typed, lambda t: self.types.is_copy(t, kinds),
-                                lambda local, path: not self.erased(self.f.roots[local]) and
-                                self.erase(self.f.roots[local]) == self.erase(self.place(path)[1]))
+                                  lambda local, path: not self.erased(self.f.roots[local]) and
+                                  self.erase(self.f.roots[local]) == self.erase(self.place(path)[1]))
         if homes:
             fun = homed(fun, homes)
             self.f.fun = fun
             self.f.plan = Plan(fun, components, adapters, shapes, renames)
+        return fun
+
+    def start_body(self, fun: Fun) -> None:
+        """The body's state before its first line: the codes its values are known to hold, no variables
+        yet, and a label for each block."""
         self.f.codes = known_codes(fun)
         self.f.locals = {}
         self.f.aliases = {}
@@ -980,19 +1053,21 @@ class Backend:
         self.f.scratch = 0
         label_taken = Names()
         self.f.labels = {b.label: allocate(f"L_{readable(b.label)}", label_taken) for b in fun.blocks}
-        decls: list[str] = []
         self.f.temps = []
-        entry = fun.blocks[0]
-        self.f.params = [name for name, _ in entry.params]
+        self.f.params = [name for name, _ in fun.blocks[0].params]
         self.f.place_c = {}
+
+    def declare_params(self, fun: Fun, symbol: str, decls: list[str]) -> tuple[list[tuple[str, str, str]], list[str]]:
+        """The C parameters, and the prologue that copies some of them. The parameters taken by pointer
+        are read through it, or copied into the parameter's variable where the function writes that (a
+        call of itself in tail position, or a lend in place)."""
+        entry = fun.blocks[0]
         cparams = []
-        # The parameters taken by pointer: read through it, or copied into the parameter's variable
-        # where the function writes that (a call of itself in tail position, or a lend in place).
         written = self.written_params(fun)
         self.f.deref = set()
         prologue: list[str] = []
         for k, (name, ty) in enumerate(entry.params):
-            ctype = self.ctype(substitute_type(ty))
+            ctype = self.ctype(self.substitute_type(ty))
             mode = lend_mode(k, fun.places, fun.shared)
             if ctype == "void":
                 cparams.append((ctype, "", mode))
@@ -1008,7 +1083,12 @@ class Backend:
             elif self.by_ref[symbol][k]:
                 self.f.deref.add(name)
             cparams.append((ctype, cname, mode))
-        ret_type = substitute_type(fun.ret)
+        return cparams, prologue
+
+    def declare_head(self, fun: Fun, symbol: str, cparams: list[tuple[str, str, str]]) -> None:
+        """The function's head: its C result, or the out pointers that its tuple result's elements are
+        written through and the rest of the result, and its parameters."""
+        ret_type = self.substitute_type(fun.ret)
         self.f.ret_type = ret_type
         outs = self.outs[symbol]
         if outs:
@@ -1019,7 +1099,12 @@ class Backend:
             self.heads[symbol] = (self.ctype(self.reduced(ret_type, outs)), False, cparams)
         else:
             self.heads[symbol] = (self.ctype(ret_type), isinstance(ret_type, Never), cparams)
-        # (block, value, element) of each element of a returned value already in its out pointer's pointee
+
+    def declare_places(self, fun: Fun, decls: list[str]) -> None:
+        """The C of each local place: a parameter's pointee it is read through (`read_through`), or a
+        variable of its own, unless it is forwarded or of a zero-size type."""
+        substitute_type = self.substitute_type
+        entry = fun.blocks[0]
         self.f.at_out = set()
         self.f.param_homes = self.read_through(fun)
         for local, param in self.f.param_homes.items():
@@ -1031,7 +1116,12 @@ class Backend:
             self.f.place_c[name] = cname
             decls.append(f"{self.ctype(substitute_type(ty))} {cname};")
         self.f.roots = {**{n: substitute_type(t) for n, t in entry.params if n.startswith("&")},
-                      **{n: substitute_type(t) for n, t in fun.locals}}
+                        **{n: substitute_type(t) for n, t in fun.locals}}
+
+    def declare_values(self, fun: Fun, sub: Mapping[str, Type], typed: dict[tuple[str, str], Type], decls: list[str]) -> None:
+        """A C variable for each value the plan keeps in one, and what each value read from a parameter
+        reads (`param_origins`)."""
+        entry = fun.blocks[0]
         self.f.typed = typed
         for key, ty in typed.items():
             needed = key in self.f.plan.variables
@@ -1041,7 +1131,7 @@ class Backend:
             if label == entry.label and name in self.f.params:
                 continue
             # Validate generic value types even when their definitions are left out of C.
-            ty = substitute_type(ty)
+            ty = self.substitute_type(ty)
             if needed:
                 ctype = self.ctype(ty)
                 if ctype != "void":
@@ -1049,6 +1139,10 @@ class Backend:
         for key, (label, name) in self.f.plan.param_origins.items():
             var = self.cname(label, name)
             self.f.aliases[key] = f"(*{var})" if label == entry.label and name in self.f.deref else var
+
+    def emit_blocks(self, prologue: list[str]) -> None:
+        """The prologue, then each block the plan emits, in its order: its label, its instructions, and its
+        terminator, or the tail call that ends it."""
         self.f.blocks = self.f.plan.blocks
         self.f.returning = False
         self.f.out_paths = []
@@ -1066,8 +1160,6 @@ class Backend:
                     self.instr(call)
                     self.f.returning = False
                 self.term(block.term)
-        self.emitted.append((symbol, "", " {\n" + "".join(f"  {d}\n" for d in decls + self.f.temps) +
-                             "".join(f"  {line}\n" for line in self.f.lines) + "}\n"))
 
     def labels_of(self, ty: Type) -> Optional[tuple[str, ...]]:
         """The labels of a struct's or tuple's components in a place path; none for other types."""

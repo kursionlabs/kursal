@@ -2243,10 +2243,51 @@ impl Backend['k] {
 
     // The C of the program, with C's `main` calling `entry` if there is one, through the hooks of the
     // build's runtime (`runtime`, `resolve.RUNTIME_HOOKS`); with none, `main` returns its status and a
-    // trap is the trap instruction alone (`cgen.py`'s `Backend.emit_program`).
+    // trap is the trap instruction alone (`cgen.py`'s `Backend.emit_program`). It is one file, or a
+    // split build's header and files. The steps keep this order, which names the C types and symbols
+    // they make.
     fn emit_program(self, @cx: Domain!['k], entry: Option[Str['k]], runtime: ArenaMap[Str['k], Str['k], Seed, 'k], times: bool, files: ArenaMap[ModuleId['k], Str['k], Seed, 'k]) -> CText!['k] {
         var started = Instant::now();
         self.files.set(@cx, files);
+        let (hooks, reserved, heap) = self.runtime_hooks(@cx, entry, runtime);
+        let externs = self.declare_externs(@cx, entry, reserved);
+        let main = self.request_roots(@cx, entry);
+        started = c_stage(times, "C setup", started);
+        self.emit_queued(@cx);
+        started = c_stage(times, "C functions", started);
+        self.emit_thunks(@cx);
+        let (declared, datas) = self.emit_datas(@cx);
+        self.define_pending(@cx);
+        started = c_stage(times, "C definitions", started);
+        let (heads, declarations) = self.function_heads(@cx);
+        let wrapper = match main {
+            Some(symbol) => {
+                let fun = self.program.funs.at(&cx, match entry {
+                    Some(name) => name,
+                    None => Str::from_static(&cx, ""),
+                });
+                Option::Some.(self.entry_wrapper(@cx, fun, symbol, hooks))
+            },
+            None => Option::None,
+        };
+        // Types, externs and data, then every head, then every body: one file, or a split build's
+        // header and the files that include it.
+        let c = text_lines(&cx, text_lines(&cx, text_lines(&cx, prelude(&cx, hooks.get(&cx, Str::from_static(&cx, "trap"))).write(&cx, heap).put("\n"), self.forward), self.defs), externs);
+        let result = if self.linkage.is_empty() {
+            self.assemble_split(@cx, c, declared, datas, heads, declarations, wrapper)
+        } else {
+            self.assemble_one(@cx, c, datas, heads, wrapper)
+        };
+        let finished = c_stage(times, "C assembly", started);
+        result
+    }
+
+    // The runtime's hooks an executable calls; the names of those an extern may not take, all but
+    // `exit`, which `main` declares as the runtime's C does, and the heap's, which may be declared as
+    // externs too: `alloc::heap` calls them through its own names; and the lines that name the heap's
+    // functions for it.
+    fn runtime_hooks(self, @cx: Domain!['k], entry: Option[Str['k]], runtime: ArenaMap[Str['k], Str['k], Seed, 'k])
+        -> (ArenaMap[Str['k], Str['k], Seed, 'k], ArenaSet[Str['k], Seed, 'k], Str['k]) {
         let hooks: ArenaMap[Str['k], Str['k], Seed, 'k] = if entry.is_some() { runtime } else { ArenaMap::new(@cx) };
         let hook_names = hooks.keys(@cx);
         // A manifest names each as a C identifier; a keyword would make the C mean something else
@@ -2261,8 +2302,6 @@ impl Backend['k] {
             }
             k = k + 1usize;
         }
-        // the hooks' C functions but `exit`, which `main` declares as the runtime's C does, and the
-        // heap's, which may be declared as externs too: `alloc::heap` calls them through its own names
         let reserved: ArenaSet[Str['k], Seed, 'k] = ArenaSet::new(@cx);
         var h = 0usize;
         while h < hook_names.len(&cx) {
@@ -2287,6 +2326,13 @@ impl Backend['k] {
             };
             h = h + 1usize;
         }
+        (hooks, reserved, heap.save(@cx))
+    }
+
+    // The C declaration of each foreign function, whose name must be a C identifier the prelude, the
+    // entry wrapper and the runtime's hooks leave free.
+    fn declare_externs(self, @cx: Domain!['k], entry: Option[Str['k]], reserved: ArenaSet[Str['k], Seed, 'k]) -> ArenaVec[Str['k], 'k] {
+        let keywords = c_keywords(@cx);
         let runtime = runtime_names(@cx);
         let externs: ArenaVec[Str['k], 'k] = ArenaVec::new(@cx);
         let all = self.program.externs.values(@cx);
@@ -2311,7 +2357,13 @@ impl Backend['k] {
             externs.push(@cx, Buffer!::new().write(&cx, noreturn).write(&cx, result).put(" ").write(&cx, ext.name).put("(").write(&cx, or_void(&cx, params.join(@cx, ", "))).put(");").save(@cx));
             e = e + 1usize;
         }
-        var main: Option[Str['k]] = Option::None;
+        externs
+    }
+
+    // The functions the program starts from: the entry, whose symbol C's `main` calls, or without one
+    // the functions with nothing left to choose or discharge. One with premises gets code only when a
+    // checked call, which discharged them, requests it.
+    fn request_roots(self, @cx: Domain!['k], entry: Option[Str['k]]) -> Option[Str['k]] {
         match entry {
             Some(name) => {
                 let ok = match self.program.funs.get(&cx, name) {
@@ -2324,11 +2376,9 @@ impl Backend['k] {
                 if !ok {
                     fail_text(Buffer!::new().writef_with(&cx, f"backend: the entry {name} must be `fn() -> i32` or `fn(usize, *(*u8)) -> i32`, safe, not generic and without premises (a source entry is wrapped in one, `entry.entry_wrapper`)"));
                 }
-                main = Option::Some.(self.request(@cx, FunKey::Function.(name), self.program.funs.at(&cx, name), ArenaMap::new(@cx)));
+                Option::Some.(self.request(@cx, FunKey::Function.(name), self.program.funs.at(&cx, name), ArenaMap::new(@cx)))
             },
             None => {
-                // The roots are the functions with nothing left to choose or discharge. One with
-                // premises gets code only when a checked call, which discharged them, requests it.
                 let funs = self.program.funs.values(@cx);
                 var f = 0usize;
                 while f < funs.len(&cx) {
@@ -2338,16 +2388,23 @@ impl Backend['k] {
                     }
                     f = f + 1usize;
                 }
+                Option::None
             },
-        };
-        started = c_stage(times, "C setup", started);
+        }
+    }
+
+    // Each function requested, in the order requested; writing one may request more.
+    fn emit_queued(self, @cx: Domain!['k]) {
         var next = 0usize;
         while next < self.queue.len(&cx) {
             let (key, fun, sub, symbol) = self.queue.at(&cx, next);
             next = next + 1usize;
             self.emit_function(@cx, key, fun, sub, symbol);
         }
-        started = c_stage(times, "C functions", started);
+    }
+
+    // The by-value entry of each function whose address is taken (`thunk`).
+    fn emit_thunks(self, @cx: Domain!['k]) {
         var t = 0usize;
         while t < self.thunks.positions(&cx) {
             match self.thunks.key_at(&cx, t) {
@@ -2359,6 +2416,10 @@ impl Backend['k] {
             };
             t = t + 1usize;
         }
+    }
+
+    // The declaration and the definition of the C object of each data the functions read.
+    fn emit_datas(self, @cx: Domain!['k]) -> (ArenaVec[Str['k], 'k], ArenaVec[Str['k], 'k]) {
         let declared: ArenaVec[Str['k], 'k] = ArenaVec::new(@cx);
         let datas: ArenaVec[Str['k], 'k] = ArenaVec::new(@cx);
         let entries = self.datas.values(@cx);
@@ -2369,7 +2430,12 @@ impl Backend['k] {
             datas.push(@cx, definition);
             d = d + 1usize;
         }
-        // The first pending type each time: positions before `first` hold only defined ones.
+        (declared, datas)
+    }
+
+    // Each aggregate named but not yet defined; defining one may name more. The first pending type
+    // each time: positions before `first` hold only defined ones.
+    fn define_pending(self, @cx: Domain!['k]) {
         var first = 0usize;
         while first < self.pending.positions(&cx) {
             match self.pending.key_at(&cx, first) {
@@ -2379,11 +2445,14 @@ impl Backend['k] {
                 },
             };
         }
-        started = c_stage(times, "C definitions", started);
+    }
+
+    // Each function's head, in the order written, and its declaration in a split build's header; a
+    // head that waits for its body (`looping`) is read now. The header declares each function without
+    // `inline`: C99 gives a function every declaration of which in a file is `inline` no external
+    // definition there, and the files that call it would find none (`#[inline(always)]`).
+    fn function_heads(self, @cx: Domain!['k]) -> (ArenaVec[Str['k], 'k], ArenaVec[Str['k], 'k]) {
         let heads: ArenaVec[Str['k], 'k] = ArenaVec::new(@cx);
-        // A split build's header declares each function without `inline`: C99 gives a function every
-        // declaration of which in a file is `inline` no external definition there, and the files that
-        // call it would find none (`#[inline(always)]`).
         let declarations: ArenaVec[Str['k], 'k] = ArenaVec::new(@cx);
         var h = 0usize;
         while h < self.emitted.len(&cx) {
@@ -2398,95 +2467,88 @@ impl Backend['k] {
             });
             h = h + 1usize;
         }
-        let wrapper = match main {
-            Some(symbol) => {
-                let fun = self.program.funs.at(&cx, match entry {
-                    Some(name) => name,
-                    None => Str::from_static(&cx, ""),
-                });
-                Option::Some.(self.entry_wrapper(@cx, fun, symbol, hooks))
-            },
-            None => Option::None,
-        };
-        // Types, externs and data, then every head, then every body: one file, or a split build's
-        // header and the files that include it.
-        var c = text_lines(&cx, text_lines(&cx, text_lines(&cx, prelude(&cx, hooks.get(&cx, Str::from_static(&cx, "trap"))).put(heap).put("\n"), self.forward), self.defs), externs);
-        let result = if self.linkage.is_empty() {
-            c = text_lines(&cx, c, declared);
-            var p = 0usize;
-            while p < declarations.len(&cx) {
-                c = c.write(&cx, declarations.at(&cx, p)).put(";\n");
-                p = p + 1usize;
-            }
-            let files: ArenaVec[(Str['k], Str['k]), 'k] = ArenaVec::new(@cx);
-            files.push(@cx, (Str::from_static(&cx, HEADER), Buffer!::new().put("#pragma once\n").put(c).save(@cx)));
-            files.push(@cx, (Str::from_static(&cx, "kursal-data.c"), text_lines(&cx, included(), datas).save(@cx)));
-            // the file of each group of functions, in the order their first function comes
-            let order: ArenaVec[Str['k], 'k] = ArenaVec::new(@cx);
-            let groups: ArenaMap[Str['k], ArenaVec[usize, 'k], Seed, 'k] = ArenaMap::new(@cx);
-            var b = 0usize;
-            while b < self.emitted.len(&cx) {
-                let (_symbol, _fixed, _body, file) = self.emitted.at(&cx, b);
-                let name = if file.is_empty() { Str::from_static(&cx, "kursal-thunks") } else { file };
-                match groups.get(&cx, name) {
-                    Some(members) => members.push(@cx, b),
-                    None => {
-                        order.push(@cx, name);
-                        groups.insert(@cx, name, ArenaVec::one(@cx, b));
-                    },
-                };
-                b = b + 1usize;
-            }
-            // A group's functions in files of about `PIECE` bytes each, the first named for the
-            // group, the next for it and `.2`, `.3`...: the largest file bounds a parallel build.
-            var g = 0usize;
-            while g < order.len(&cx) {
-                let name = order.at(&cx, g);
-                let members = groups.at(&cx, name);
-                var text = included();
-                var piece = 1usize;
-                var m = 0usize;
-                while m < members.len(&cx) {
-                    let at = members.at(&cx, m);
-                    let (_symbol, _fixed, body, _file) = self.emitted.at(&cx, at);
-                    text = text.write(&cx, heads.at(&cx, at)).write(&cx, body).put("\n");
-                    m = m + 1usize;
-                    if text.&len() >= PIECE || m == members.len(&cx) {
-                        let file = Buffer!::new().write(&cx, name);
-                        let file = if piece > 1usize { file.put(".").put(piece) } else { file };
-                        files.push(@cx, (file.put(".c").save(@cx), text.save(@cx)));
-                        text = included();
-                        piece = piece + 1usize;
-                    }
-                }
-                text.dispose();
-                g = g + 1usize;
-            }
-            match wrapper {
-                Some(text) => files.push(@cx, (Str::from_static(&cx, "kursal-main.c"), included().write(&cx, text).put("\n").save(@cx))),
-                None => (),
+        (heads, declarations)
+    }
+
+    // A split build: the header (types, externs, data and function declarations), the data's file,
+    // each group's functions in files, and C's `main` in a file of its own.
+    fn assemble_split(self, @cx: Domain!['k], c: Buffer!, declared: ArenaVec[Str['k], 'k], datas: ArenaVec[Str['k], 'k], heads: ArenaVec[Str['k], 'k],
+                      declarations: ArenaVec[Str['k], 'k], wrapper: Option[Str['k]]) -> CText!['k] {
+        var c = text_lines(&cx, c, declared);
+        var p = 0usize;
+        while p < declarations.len(&cx) {
+            c = c.write(&cx, declarations.at(&cx, p)).put(";\n");
+            p = p + 1usize;
+        }
+        let files: ArenaVec[(Str['k], Str['k]), 'k] = ArenaVec::new(@cx);
+        files.push(@cx, (Str::from_static(&cx, HEADER), Buffer!::new().put("#pragma once\n").put(c).save(@cx)));
+        files.push(@cx, (Str::from_static(&cx, "kursal-data.c"), text_lines(&cx, included(), datas).save(@cx)));
+        // the file of each group of functions, in the order their first function comes
+        let order: ArenaVec[Str['k], 'k] = ArenaVec::new(@cx);
+        let groups: ArenaMap[Str['k], ArenaVec[usize, 'k], Seed, 'k] = ArenaMap::new(@cx);
+        var b = 0usize;
+        while b < self.emitted.len(&cx) {
+            let (_symbol, _fixed, _body, file) = self.emitted.at(&cx, b);
+            let name = if file.is_empty() { Str::from_static(&cx, "kursal-thunks") } else { file };
+            match groups.get(&cx, name) {
+                Some(members) => members.push(@cx, b),
+                None => {
+                    order.push(@cx, name);
+                    groups.insert(@cx, name, ArenaVec::one(@cx, b));
+                },
             };
-            CText!::Split.(files)
-        } else {
-            c = text_lines(&cx, c, datas);
-            var p = 0usize;
-            while p < heads.len(&cx) {
-                c = c.write(&cx, heads.at(&cx, p)).put(";\n");
-                p = p + 1usize;
+            b = b + 1usize;
+        }
+        // A group's functions in files of about `PIECE` bytes each, the first named for the
+        // group, the next for it and `.2`, `.3`...: the largest file bounds a parallel build.
+        var g = 0usize;
+        while g < order.len(&cx) {
+            let name = order.at(&cx, g);
+            let members = groups.at(&cx, name);
+            var text = included();
+            var piece = 1usize;
+            var m = 0usize;
+            while m < members.len(&cx) {
+                let at = members.at(&cx, m);
+                let (_symbol, _fixed, body, _file) = self.emitted.at(&cx, at);
+                text = text.write(&cx, heads.at(&cx, at)).write(&cx, body).put("\n");
+                m = m + 1usize;
+                if text.&len() >= PIECE || m == members.len(&cx) {
+                    let file = Buffer!::new().write(&cx, name);
+                    let file = if piece > 1usize { file.put(".").put(piece) } else { file };
+                    files.push(@cx, (file.put(".c").save(@cx), text.save(@cx)));
+                    text = included();
+                    piece = piece + 1usize;
+                }
             }
-            var b = 0usize;
-            while b < self.emitted.len(&cx) {
-                let (_symbol, _fixed, body, _file) = self.emitted.at(&cx, b);
-                c = c.write(&cx, heads.at(&cx, b)).write(&cx, body).put("\n");
-                b = b + 1usize;
-            }
-            CText!::One.(match wrapper {
-                Some(text) => c.write(&cx, text).put("\n"),
-                None => c,
-            })
+            text.dispose();
+            g = g + 1usize;
+        }
+        match wrapper {
+            Some(text) => files.push(@cx, (Str::from_static(&cx, "kursal-main.c"), included().write(&cx, text).put("\n").save(@cx))),
+            None => (),
         };
-        let finished = c_stage(times, "C assembly", started);
-        result
+        CText!::Split.(files)
+    }
+
+    // One file: types, externs and data, then every head, then every body, then C's `main`.
+    fn assemble_one(self, @cx: Domain!['k], c: Buffer!, datas: ArenaVec[Str['k], 'k], heads: ArenaVec[Str['k], 'k], wrapper: Option[Str['k]]) -> CText!['k] {
+        var c = text_lines(&cx, c, datas);
+        var p = 0usize;
+        while p < heads.len(&cx) {
+            c = c.write(&cx, heads.at(&cx, p)).put(";\n");
+            p = p + 1usize;
+        }
+        var b = 0usize;
+        while b < self.emitted.len(&cx) {
+            let (_symbol, _fixed, body, _file) = self.emitted.at(&cx, b);
+            c = c.write(&cx, heads.at(&cx, b)).write(&cx, body).put("\n");
+            b = b + 1usize;
+        }
+        CText!::One.(match wrapper {
+            Some(text) => c.write(&cx, text).put("\n"),
+            None => c,
+        })
     }
 
     // C's `main`: it calls the entry `fun`, whose C is `symbol`, with `argc` and `argv` if it takes them,
@@ -2595,7 +2657,34 @@ impl Backend['k] {
 
     // ----------------------------------------------------------------- functions --
 
+    // A function's C, at the type arguments `sub`, as `symbol`: its plan, its head, its declarations,
+    // then its blocks. The steps keep this order, which names the C variables they make.
     fn emit_function(self, @cx: Domain!['k], key: FunKey['k], fun: Fun['k], sub: ArenaMap[Str['k], Type['k], Seed, 'k], symbol: Str['k]) {
+        self.begin_function(@cx, fun, sub, symbol);
+        let typed = match self.special_typed.get(&cx, symbol) {
+            Some(own) => own,
+            None => self.recorded.at(&cx, key),
+        };
+        let (fun, plan, has_homes) = self.plan_function(@cx, key, fun, typed);
+        self.start_body(@cx, fun);
+        let decls: ArenaVec[Str['k], 'k] = ArenaVec::new(@cx);
+        let (cparams, prologue) = self.declare_params(@cx, fun, symbol, decls);
+        self.declare_head(@cx, fun, symbol, cparams);
+        self.declare_places(@cx, fun, plan, has_homes, decls);
+        self.declare_values(@cx, fun, sub, typed, plan, decls);
+        let lines = self.emit_blocks(@cx, plan, prologue);
+        decls.append(@cx, self.f.temps.copy(&cx));
+        var body = Buffer!::new().put(" {\n");
+        var d = 0usize;
+        while d < decls.len(&cx) {
+            body = body.put("  ").write(&cx, decls.at(&cx, d)).put("\n");
+            d = d + 1usize;
+        }
+        self.emitted.push(@cx, (Option::Some.(symbol), Str::from_static(&cx, ""), body.put(lines).put("}\n").save(@cx), module_file(@cx, fun.name)));
+    }
+
+    // The function's state (`FnContext`) set for it, and its inlining mark.
+    fn begin_function(self, @cx: Domain!['k], fun: Fun['k], sub: ArenaMap[Str['k], Type['k], Seed, 'k], symbol: Str['k]) {
         self.f.fun.set(@cx, Option::Some.(fun));
         self.f.sub.set(@cx, sub);
         self.f.symbol.set(@cx, symbol);
@@ -2607,6 +2696,13 @@ impl Backend['k] {
         };
         self.f.substituted.copy(&cx).clear(@cx);
         self.f.erasure.copy(&cx).clear(@cx);
+    }
+
+    // What the plan is made from: the component labels and erased shapes of each `construct` and
+    // `destruct` of a struct or tuple, the adapter of each function called through one, and the
+    // `pack`s and `open`s that read their value's C variable, whose C type is their result's.
+    fn plan_parts(self, @cx: Domain!['k], fun: Fun['k], typed: ArenaMap[(Str['k], Str['k]), Type['k], Seed, 'k])
+        -> (ArenaMap[(Str['k], usize), ArenaVec[Str['k], 'k], Seed, 'k], ArenaMap[Str['k], Adapter['k], Seed, 'k], ArenaMap[(Str['k], usize), Type['k], Seed, 'k], ArenaSet[(Str['k], usize), Seed, 'k]) {
         let components: ArenaMap[(Str['k], usize), ArenaVec[Str['k], 'k], Seed, 'k] = ArenaMap::new(@cx);
         let shapes: ArenaMap[(Str['k], usize), Type['k], Seed, 'k] = ArenaMap::new(@cx);
         let adapters: ArenaMap[Str['k], Adapter['k], Seed, 'k] = ArenaMap::new(@cx);
@@ -2638,11 +2734,6 @@ impl Backend['k] {
             }
             cb = cb + 1usize;
         }
-        let typed = match self.special_typed.get(&cx, symbol) {
-            Some(own) => own,
-            None => self.recorded.at(&cx, key),
-        };
-        // A `pack` or `open` of a value whose C type is its result's reads the value's C variable.
         let renames: ArenaSet[(Str['k], usize), Seed, 'k] = ArenaSet::new(@cx);
         var rb = 0usize;
         while rb < fun.blocks.len(&cx) {
@@ -2662,6 +2753,13 @@ impl Backend['k] {
             }
             rb = rb + 1usize;
         }
+        (components, adapters, shapes, renames)
+    }
+
+    // The function's plan (`Plan`); where local places share a place path's storage (`homes`), the
+    // function with their paths rewritten, and its plan; and whether it has such places.
+    fn plan_function(self, @cx: Domain!['k], key: FunKey['k], fun: Fun['k], typed: ArenaMap[(Str['k], Str['k]), Type['k], Seed, 'k]) -> (Fun['k], Plan['k], bool) {
+        let (components, adapters, shapes, renames) = self.plan_parts(@cx, fun, typed);
         var plan = Plan::new(@cx, fun, components, adapters, shapes, renames);
         self.f.plan.set(@cx, Option::Some.(plan));
         let first_roots: ArenaMap[Str['k], Type['k], Seed, 'k] = ArenaMap::new(@cx);
@@ -2687,6 +2785,12 @@ impl Backend['k] {
             plan = Plan::new(@cx, fun, components, adapters, shapes, renames);
             self.f.plan.set(@cx, Option::Some.(plan));
         }
+        (fun, plan, has_homes)
+    }
+
+    // The body's state before its first line: the codes its values are known to hold, no variables
+    // yet, and a label for each block.
+    fn start_body(self, @cx: Domain!['k], fun: Fun['k]) {
         let codes = known_codes(@cx, fun);
         self.f.codes.set(@cx, codes);
         self.f.locals.copy(&cx).clear(@cx);
@@ -2702,9 +2806,7 @@ impl Backend['k] {
             labels.insert(@cx, label, allocate(@cx, Buffer!::new().put("L_").write(&cx, self.readable(@cx, label)).save(@cx), label_taken));
             b = b + 1usize;
         }
-        let decls: ArenaVec[Str['k], 'k] = ArenaVec::new(@cx);
-        let temps = self.f.temps.copy(&cx);
-        temps.clear(@cx);
+        self.f.temps.copy(&cx).clear(@cx);
         let entry = fun.blocks.at(&cx, 0usize);
         let params = self.f.params.copy(&cx);
         params.clear(@cx);
@@ -2713,11 +2815,16 @@ impl Backend['k] {
             params.push(@cx, entry.params.at(&cx, n).name);
             n = n + 1usize;
         }
+        self.f.place_c.copy(&cx).clear(@cx);
+    }
+
+    // The C parameters, and the prologue that copies some of them. The parameters taken by pointer
+    // are read through it, or copied into the parameter's variable where the function writes that (a
+    // call of itself in tail position, or a lend in place).
+    fn declare_params(self, @cx: Domain!['k], fun: Fun['k], symbol: Str['k], decls: ArenaVec[Str['k], 'k]) -> (ArenaVec[CParam['k], 'k], ArenaVec[Str['k], 'k]) {
+        let entry = fun.blocks.at(&cx, 0usize);
         let place_c = self.f.place_c.copy(&cx);
-        place_c.clear(@cx);
         let cparams: ArenaVec[CParam['k], 'k] = ArenaVec::new(@cx);
-        // The parameters taken by pointer: read through it, or copied into the parameter's variable
-        // where the function writes that (a call of itself in tail position, or a lend in place).
         let written = self.written_params(@cx, fun);
         let deref: ArenaSet[Str['k], Seed, 'k] = ArenaSet::new(@cx);
         self.f.deref.set(@cx, deref);
@@ -2747,6 +2854,12 @@ impl Backend['k] {
             }
             p = p + 1usize;
         }
+        (cparams, prologue)
+    }
+
+    // The function's head: its C result, or the out pointers that its tuple result's elements are
+    // written through and the rest of the result, and its parameters.
+    fn declare_head(self, @cx: Domain!['k], fun: Fun['k], symbol: Str['k], cparams: ArenaVec[CParam['k], 'k]) {
         let ret_type = self.substitute_type(@cx, fun.ret);
         self.returns.insert(@cx, symbol, ret_type);
         let outs = self.outs.at(&cx, symbol);
@@ -2768,6 +2881,13 @@ impl Backend['k] {
             self.results.insert(@cx, symbol, ret_type);
             let unit = self.heads.insert(@cx, symbol, (self.c(@cx, self.reduced(@cx, ret_type, outs)), false, cparams));
         }
+    }
+
+    // The C of each local place: a parameter's pointee it is read through (`read_through`), or a
+    // variable of its own, unless it is forwarded or of a zero-size type.
+    fn declare_places(self, @cx: Domain!['k], fun: Fun['k], plan: Plan['k], has_homes: bool, decls: ArenaVec[Str['k], 'k]) {
+        let entry = fun.blocks.at(&cx, 0usize);
+        let place_c = self.f.place_c.copy(&cx);
         self.f.at_out.set(@cx, ArenaSet::new(@cx));
         let param_homes = self.read_through(@cx, fun);
         self.f.param_homes.set(@cx, param_homes);
@@ -2811,6 +2931,15 @@ impl Backend['k] {
             }
             self.f.roots.set(@cx, roots);
         }
+    }
+
+    // A C variable for each value the plan keeps in one, and what each value read from a parameter
+    // reads (`param_origins`).
+    fn declare_values(self, @cx: Domain!['k], fun: Fun['k], sub: ArenaMap[Str['k], Type['k], Seed, 'k], typed: ArenaMap[(Str['k], Str['k]), Type['k], Seed, 'k],
+                      plan: Plan['k], decls: ArenaVec[Str['k], 'k]) {
+        let entry = fun.blocks.at(&cx, 0usize);
+        let params = self.f.params.copy(&cx);
+        let deref = self.f.deref.copy(&cx);
         self.f.typed.set(@cx, typed);
         let specialized = !sub.is_empty(&cx);
         typed.each(@cx, |@cx, key: (Str['k], Str['k]), ty: Type['k]| {
@@ -2847,10 +2976,16 @@ impl Backend['k] {
             };
             f = f + 1usize;
         }
+    }
+
+    // The lines of the body: the prologue, then each block the plan emits, in its order: its label,
+    // its instructions, and its terminator, or the tail call that ends it. They come after the
+    // declarations, which emitting them may add to.
+    fn emit_blocks(self, @cx: Domain!['k], plan: Plan['k], prologue: ArenaVec[Str['k], 'k]) -> Buffer! {
         self.f.blocks.set(@cx, plan.blocks);
         self.f.returning.set(@cx, false);
         self.f.out_paths.set(@cx, ArenaVec::new(@cx));
-        // The lines of the body, after the declarations that emitting them may add to.
+        let labels = self.f.labels.copy(&cx);
         var lines = Buffer!::new();
         var pr = 0usize;
         while pr < prologue.len(&cx) {
@@ -2881,14 +3016,7 @@ impl Backend['k] {
             }
             e = e + 1usize;
         }
-        decls.append(@cx, temps);
-        var body = Buffer!::new().put(" {\n");
-        var d = 0usize;
-        while d < decls.len(&cx) {
-            body = body.put("  ").write(&cx, decls.at(&cx, d)).put("\n");
-            d = d + 1usize;
-        }
-        self.emitted.push(@cx, (Option::Some.(symbol), Str::from_static(&cx, ""), body.put(lines).put("}\n").save(@cx), module_file(@cx, fun.name)));
+        lines
     }
 
     // The local places that share the storage of a place path; `Plan.homes` in plan.py states the
