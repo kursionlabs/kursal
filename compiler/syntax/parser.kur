@@ -848,13 +848,16 @@ impl Parser['k] {
         }
         if k.is(&cx, "unsafe") {
             let unit = self.next(@cx);
+            if self.at(&cx, "trait") {
+                return self.trait_decl(@cx, start, quantifier, true);
+            }
             if self.at(&cx, "instance") {
-                self.error(&cx, self.tok(&cx), Buffer!::new().put("`unsafe` marks a function, not an instance"));
+                return S::Item::Instance.(self.instance_decl(@cx, start, quantifier, true));
             }
             return S::Item::Fn.(self.fn_rest(@cx, start, true, quantifier));
         }
         if k.is(&cx, "instance") {
-            return S::Item::Instance.(self.instance_decl(@cx, start, quantifier));
+            return S::Item::Instance.(self.instance_decl(@cx, start, quantifier, false));
         }
         if k.is(&cx, "premise") {
             return S::Item::NamedPremise.(self.premise_decl(@cx, start, quantifier));
@@ -869,7 +872,7 @@ impl Parser['k] {
             return S::Item::Impl.(self.impl_block(@cx, quantifier));
         }
         if k.is(&cx, "trait") {
-            return self.trait_decl(@cx, start, quantifier);
+            return self.trait_decl(@cx, start, quantifier, false);
         }
         if k.is(&cx, "const") {
             return S::Item::Const.(self.const_decl(@cx));
@@ -930,8 +933,9 @@ impl Parser['k] {
         S::Item::Use.(S::UseItem.{ tree, is_export, pos: start })
     }
 
-    // `trait Name { methods }`: each method with its attributes and quantifier.
-    fn trait_decl(self, @cx: Domain!['k], start: Pos, quantifier: Option[S::Forall['k]]) -> S::Item['k] {
+    // `trait Name { methods }`: each method with its attributes and quantifier; `is_unsafe` when the
+    // caller read an `unsafe`.
+    fn trait_decl(self, @cx: Domain!['k], start: Pos, quantifier: Option[S::Forall['k]], is_unsafe: bool) -> S::Item['k] {
         let unit = self.next(@cx);
         let name = self.name(@cx);
         let unit = self.expect(@cx, "{");
@@ -943,7 +947,7 @@ impl Parser['k] {
             methods.push(@cx, self.with_attributes(@cx, attributes, method));
         }
         let unit = self.next(@cx);
-        S::Item::Trait.(S::TraitDecl.{ id: self.id(@cx), name, methods, quantifier, pos: start })
+        S::Item::Trait.(S::TraitDecl.{ id: self.id(@cx), name, methods, quantifier, pos: start, is_unsafe })
     }
 
     fn aggregate(self, @cx: Domain!['k], quantifier: Option[S::Forall['k]]) -> S::Item['k] {
@@ -1174,7 +1178,8 @@ impl Parser['k] {
         S::Impl.{ id: self.id(@cx), ty, items, quantifier, pos: start }
     }
 
-    fn instance_decl(self, @cx: Domain!['k], start: Pos, quantifier: Option[S::Forall['k]]) -> S::InstanceDecl['k] {
+    // `instance Trait[args] { methods }`; `is_unsafe` when the caller read an `unsafe`.
+    fn instance_decl(self, @cx: Domain!['k], start: Pos, quantifier: Option[S::Forall['k]], is_unsafe: bool) -> S::InstanceDecl['k] {
         let unit = self.expect(@cx, "instance");
         let ty = self.ty(@cx);
         let unit = self.expect(@cx, "{");
@@ -1186,7 +1191,7 @@ impl Parser['k] {
             methods.push(@cx, self.with_attributes(@cx, attributes, method));
         }
         let unit = self.next(@cx);
-        S::InstanceDecl.{ id: self.id(@cx), ty, methods, quantifier, pos: start }
+        S::InstanceDecl.{ id: self.id(@cx), ty, methods, quantifier, pos: start, is_unsafe }
     }
 
     // ---- types

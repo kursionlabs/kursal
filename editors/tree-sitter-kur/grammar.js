@@ -269,6 +269,7 @@ module.exports = grammar({
 
     trait_declaration: $ => seq(
       optional($.forall_clause),
+      optional('unsafe'),
       'trait',
       field('name', $.identifier),
       '{',
@@ -278,6 +279,7 @@ module.exports = grammar({
 
     instance_declaration: $ => seq(
       optional($.forall_clause),
+      optional('unsafe'),
       'instance',
       field('trait', $._type),
       '{',

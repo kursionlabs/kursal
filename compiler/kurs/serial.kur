@@ -792,7 +792,7 @@ fn parse_program(@cx: Domain!['k], source: Str['k]) -> Program['k] {
                 i = i + 1usize;
             }
             let name = str_of(@cx, rest.at(&cx, 0usize));
-            program.traits.insert(@cx, name, Trait.{ name, params: names, methods, home, param_kinds: kinds });
+            program.traits.insert(@cx, name, Trait.{ name, params: names, methods, home, param_kinds: kinds, is_unsafe: clause.is_unsafe });
         } else if is_word(&cx, head, "instance") {
             var head_form = rest.at(&cx, 1usize);
             var params: ArenaVec[Param['k], 'k] = ArenaVec::new(@cx);
@@ -810,12 +810,13 @@ fn parse_program(@cx: Domain!['k], source: Str['k]) -> Program['k] {
                 let m_clause = parse_clause(@cx, m);
                 let (m_rest, m_inline) = inline_clause(@cx, m_clause.rest);
                 let m_name = str_of(@cx, m_rest.at(&cx, 0usize));
-                methods.push(@cx, parse_fun(@cx, m_rest.rest(@cx, 1usize), m_name, home, clause.is_unsafe || m_clause.is_unsafe, m.pos,
+                methods.push(@cx, parse_fun(@cx, m_rest.rest(@cx, 1usize), m_name, home, m_clause.is_unsafe, m.pos,
                     m_inline));
                 i = i + 1usize;
             }
             let trait_name = str_of(@cx, rest.at(&cx, 0usize));
-            let decl = Instance.{ trait_name, params, premises, head: parse_types(@cx, list_of(&cx, head_form).items), methods, home, pos: form.pos };
+            let decl = Instance.{ trait_name, params, premises, head: parse_types(@cx, list_of(&cx, head_form).items), methods, home, pos: form.pos,
+                is_unsafe: clause.is_unsafe };
             match program.instances.get(&cx, trait_name) {
                 Some(list) => list.push(@cx, decl),
                 None => { program.instances.insert(@cx, trait_name, ArenaVec::one(@cx, decl)); },
@@ -1302,7 +1303,7 @@ fn in_clause(@cx: Domain!['k], home: Option[ModuleId['k]], policy: Option[Str['k
     }
 }
 
-// A function's `(unsafe)` or `(in MODULE unsafe?)` clause.
+// A function's, trait's or instance's `(unsafe)` or `(in MODULE unsafe?)` clause.
 forall 'k.
 fn fun_clause(@cx: Domain!['k], home: Option[ModuleId['k]], is_unsafe: bool) -> ArenaVec[Str['k], 'k] {
     match home {
@@ -1388,7 +1389,7 @@ fn write_trait(@cx: Domain!['k], tr: Trait['k]) -> ArenaVec[Str['k], 'k] {
         i = i + 1usize;
     }
     let first = ArenaVec::one(@cx, Str::from_static(&cx, "trait"));
-    first.append(@cx, in_clause(@cx, tr.home, Option::None));
+    first.append(@cx, fun_clause(@cx, tr.home, tr.is_unsafe));
     first.push(@cx, write_atom(@cx, tr.name));
     first.push(@cx, form_text(@cx, params));
     let lines = ArenaVec::one(@cx, concat(@cx, Str::from_static(&cx, "("), first.join(@cx, " ")));
@@ -1420,7 +1421,7 @@ fn write_instance(@cx: Domain!['k], inst: Instance['k]) -> ArenaVec[Str['k], 'k]
         head = Buffer!::new().put("(").write(&cx, write_forall(@cx, inst.params, inst.premises)).put(" ").write(&cx, head).put(")").save(@cx);
     }
     let first = ArenaVec::one(@cx, Str::from_static(&cx, "instance"));
-    first.append(@cx, in_clause(@cx, inst.home, Option::None));
+    first.append(@cx, fun_clause(@cx, inst.home, inst.is_unsafe));
     first.push(@cx, write_atom(@cx, inst.trait_name));
     first.push(@cx, head);
     let lines = ArenaVec::one(@cx, concat(@cx, Str::from_static(&cx, "("), first.join(@cx, " ")));

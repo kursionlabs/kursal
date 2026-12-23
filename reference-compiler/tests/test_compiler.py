@@ -371,7 +371,7 @@ def signatures_dump(sigs: Signatures) -> str:
     out = [f"type {write_type_decl(decl)}" for decl in sigs.types.values()]
     for trait in sigs.traits.values():
         params, kinds = _form([write_atom(p) for p in trait.params]), _form(list(trait.param_kinds))
-        out.append(f"trait {write_atom(trait.name)} {params} {kinds}")
+        out.append(f"{'unsafe ' if trait.unsafe else ''}trait {write_atom(trait.name)} {params} {kinds}")
         out.append(f"  module {'_' if trait.module is None else module_text(trait.module)}")
         out.extend(f"  method {write_atom(m.name)} {'unsafe ' if m.unsafe else ''}{_write_ptypes(m.ptypes, m.places, m.shared)} "
                    f"{write_type(m.ret)} ({write_forall(m.params, ())})" for m in trait.methods)
@@ -379,7 +379,7 @@ def signatures_dump(sigs: Signatures) -> str:
         sig_lines(sig, "", out)
     for inst, _, module in sigs.instances:
         pos = f"{inst.pos[0]}:{inst.pos[1]}" if inst.pos else "_"
-        out.append(f"instance {write_atom(inst.trait)} {module_text(module)} {pos}")
+        out.append(f"{'unsafe ' if inst.unsafe else ''}instance {write_atom(inst.trait)} {module_text(module)} {pos}")
         out.append(f"  {write_forall(inst.params, inst.premises)} {_form([write_type(t) for t in inst.head])}")
         for method in inst.methods:
             sig_lines(method, "  ", out)
@@ -1321,6 +1321,11 @@ RESOLVED: tuple[tuple[dict[str, str], str], ...] = (
 # Packages of one module, without dependencies, for signatures: sources the reference accepts, and
 # sources it rejects at the signature stage.
 SIGNATURES = (
+    # An unsafe trait, used as a premise and called through safely, with a generic unsafe instance.
+    "forall Self. unsafe trait K { fn k(&self: Self) -> u32; }\nstruct F {}\nforall T. struct W { t: T }\n"
+    "unsafe instance K[F] { fn k(&self: F) -> u32 { 1u32 } }\n"
+    "forall T where K[T]. unsafe instance K[W[T]] { fn k(&self: W[T]) -> u32 { K[T]::k(&self.t) } }\n"
+    "forall T where K[T]. fn twice(&t: T) -> u32 { K[T]::k(&t) + K[T]::k(&t) }\n",
     "trait Show { fn show(x: Self, f: closure(u32) -> u32) -> u32; }\n",
     "trait Lend { forall Ret. fn lend(&x: Self, f: closure(&_: u32) -> Ret) -> Ret; }\n"
     "instance Lend[u32] { forall R. fn lend(&x: u32, f: closure(&_: u32) -> R) -> R { f(&x) } }\n",
@@ -1387,6 +1392,10 @@ SIGNATURES = (
 )
 
 SIGNATURE_ERRORS = (
+    # An instance of an unsafe trait is an `unsafe instance`, taking on the trait's obligations, and an
+    # instance of a safe trait is not.
+    "forall Self. unsafe trait K { fn k(); }\nstruct F {}\ninstance K[F] { fn k() {} }\n",
+    "forall Self. trait K { fn k(); }\nstruct F {}\nunsafe instance K[F] { fn k() {} }\n",
     # A trait's method gives its receiver a type; without one, an instance of the trait is not checked.
     "forall Self. trait Saved { fn registers(&self) -> u32; }\nstruct F { r: u32 }\n"
     "instance Saved[F] { fn registers(&self: F) -> u32 { self.r } }\n",

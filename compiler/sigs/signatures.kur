@@ -134,6 +134,7 @@ exposed struct InstanceSig {
     methods: ArenaVec[Sig['k], 'k],
     home: ModuleId['k],
     pos: Pos,
+    is_unsafe: bool,
 }
 
 // A folded constant. An integer is its value in its type's width, in 64 bits, sign-extended for a
@@ -2109,7 +2110,8 @@ impl Signatures['k] {
             kinds.push(@cx, params.at(&cx, i).kind);
             i = i + 1usize;
         }
-        Result::Ok.(C::Trait.{ name: self.name(@cx, decl), params: names, methods, home: Option::Some.(decl.home), param_kinds: kinds })
+        Result::Ok.(C::Trait.{ name: self.name(@cx, decl), params: names, methods, home: Option::Some.(decl.home), param_kinds: kinds,
+            is_unsafe: node.is_unsafe })
     }
 
     fn instance_decl(self, @cx: Domain!['k], item: S::InstanceDecl['k], home: ModuleId['k])
@@ -2138,7 +2140,8 @@ impl Signatures['k] {
                                ptypes: sig.ptypes, places: sig.places, ret: sig.ret, is_unsafe: sig.is_unsafe, home: Option::Some.(home), shared: sig.shared });
             i = i + 1usize;
         }
-        let inst = InstanceSig.{ trait_name: self.name(@cx, trait_decl), params, premises, head: arguments, methods, home, pos: item.pos };
+        let inst = InstanceSig.{ trait_name: self.name(@cx, trait_decl), params, premises, head: arguments, methods, home, pos: item.pos,
+            is_unsafe: item.is_unsafe };
         Result::Ok.((inst, item, home))
     }
 
@@ -2157,6 +2160,13 @@ impl Signatures['k] {
             h = h + 1usize;
         }
         let written = surface(@cx, ArenaVec::new(@cx), ArenaVec::one(@cx, inst.trait_name), ArenaMap::new(@cx)).name(&cx, inst.trait_name);
+        // An instance of an unsafe trait is an `unsafe instance`, and only one is.
+        if tr.is_unsafe && !inst.is_unsafe {
+            return sig_error(Buffer!::new().writef_with(&cx, f"trait {written} is unsafe: its instance is written `unsafe instance`, which takes on the trait's obligations").save(@cx), item.pos);
+        }
+        if inst.is_unsafe && !tr.is_unsafe {
+            return sig_error(Buffer!::new().writef_with(&cx, f"trait {written} is safe: its instance is written `instance`, with no `unsafe`").save(@cx), item.pos);
+        }
         let declared: ArenaSet[Str['k], Seed, 'k] = ArenaSet::new(@cx);
         var d = 0usize;
         while d < tr.methods.len(&cx) {

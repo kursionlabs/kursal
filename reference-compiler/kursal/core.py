@@ -418,6 +418,7 @@ class Trait:
     methods: tuple[Method, ...]
     module: Optional[ModuleId] = None
     param_kinds: tuple[Kind, ...] = ()  # omitted kinds are Any, as in plain KURS headers
+    unsafe: bool = False             # its instances take on its obligations, and are unsafe themselves
 
 
 @dataclass
@@ -429,6 +430,7 @@ class Instance:
     methods: tuple[Fun, ...]         # Funs with bare method names
     module: Optional[ModuleId] = None
     pos: Optional[Position] = None
+    unsafe: bool = False             # an instance of an unsafe trait, as it must be
 
 
 @dataclass

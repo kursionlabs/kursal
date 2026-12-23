@@ -9,7 +9,7 @@ import unittest
 from pathlib import Path
 
 from kursal.check import check_program
-from kursal.kurs import parse_program
+from kursal.kurs import parse_program, write_program
 from kursal.sexpr import KursError
 
 
@@ -89,6 +89,13 @@ REJECTED = {
         (trait K (T) (keep u32 ((&mut T))))
         (instance K (u32) (method keep u32 (u32) (entry ((%x u32)) (ret %x))))"""),
     "duplicate_trait_method": ("duplicate_trait_method", "(trait K (T) (keep T (T)) (keep T (T)))"),
+    # An instance of an unsafe trait is unsafe itself, as it takes on the trait's obligations; no other is.
+    "unsafe_trait_safe_instance": ("instance_unsafe_as_its_trait", """
+        (trait (unsafe) K (T) (keep T (T)))
+        (instance K (u32) (method keep u32 (u32) (entry ((%x u32)) (ret %x))))"""),
+    "safe_trait_unsafe_instance": ("instance_unsafe_as_its_trait", """
+        (trait K (T) (keep T (T)))
+        (instance (unsafe) K (u32) (method keep u32 (u32) (entry ((%x u32)) (ret %x))))"""),
     "instance_method_lacks_own_parameter": ("instance_method_has_own_quantifier", """
         (trait K (T) (pick R (T R) (forall (R) ())))
         (instance K (u32) (method pick u32 (u32 u32) (entry ((%x u32) (%r u32)) (ret %r))))"""),
@@ -618,6 +625,9 @@ class CoreSoundnessTests(unittest.TestCase):
 
     def test_the_sound_forms_are_accepted(self):
         for source in (
+            # An unsafe trait and its unsafe instance, which the written KURS keeps unsafe.
+            """(trait (unsafe) K (T) (keep T (T)))
+               (instance (unsafe) K (u32) (method keep u32 (u32) (entry ((%x u32)) (ret %x))))""",
             # The bit counts of any integer are `u32`s.
             """(fun f u32 (u8 isize) (entry ((%x u8) (%y isize))
                  (= %z (copy %x)) (= %a (count_ones %x)) (= %b (leading_zeros %y)) (= %c (trailing_zeros %z))
@@ -794,6 +804,16 @@ class CoreSoundnessTests(unittest.TestCase):
         ):
             with self.subTest(source=source.split("\n")[0]):
                 check_program(parse_program(source))
+
+    def test_written_kurs_keeps_a_trait_and_its_instance_unsafe(self):
+        program = parse_program("""(trait (unsafe) K (T) (keep T (T)))
+            (instance (unsafe) K (u32) (method keep u32 (u32) (entry ((%x u32)) (ret %x))))
+            (trait L (T) (keep T (T)))""")
+        again = parse_program(write_program(program))
+        self.assertEqual((again.traits["K"].unsafe, again.instances["K"][0].unsafe, again.traits["L"].unsafe),
+                         (True, True, False))
+        self.assertEqual(again.instances["K"][0].methods[0].unsafe, False)
+        check_program(again)
 
 
 # One instruction of each unsafe operation, in a safe function with `%p: (ptr u32)` and `%x, %y: u32`.
