@@ -838,10 +838,7 @@ impl Parser['k] {
         let k = self.k(&cx);
         let start = self.pos(&cx);
         if k.is(&cx, "use") || k.is(&cx, "export") {
-            let unit = self.next(@cx);
-            let tree = self.use_tree(@cx);
-            let unit = self.expect(@cx, ";");
-            return S::Item::Use.(S::UseItem.{ tree, is_export: k.is(&cx, "export"), pos: start });
+            return self.use_decl(@cx, start);
         }
         if k.is(&cx, "module") {
             self.error(&cx, self.tok(&cx), Buffer!::new().put("`module` is a reserved keyword"));
@@ -872,18 +869,7 @@ impl Parser['k] {
             return S::Item::Impl.(self.impl_block(@cx, quantifier));
         }
         if k.is(&cx, "trait") {
-            let unit = self.next(@cx);
-            let name = self.name(@cx);
-            let unit = self.expect(@cx, "{");
-            let methods: ArenaVec[S::Fn['k], 'k] = ArenaVec::new(@cx);
-            while !self.at(&cx, "}") {
-                let attributes = self.attributes(@cx);
-                let method_forall = if self.at(&cx, "forall") { Option::Some.(self.forall_clause(@cx)) } else { Option::None };
-                let method = self.trait_method(@cx, method_forall);
-                methods.push(@cx, self.with_attributes(@cx, attributes, method));
-            }
-            let unit = self.next(@cx);
-            return S::Item::Trait.(S::TraitDecl.{ id: self.id(@cx), name, methods, quantifier, pos: start });
+            return self.trait_decl(@cx, start, quantifier);
         }
         if k.is(&cx, "const") {
             return S::Item::Const.(self.const_decl(@cx));
@@ -933,6 +919,31 @@ impl Parser['k] {
             names.push(@cx, self.segment(@cx));
         }
         names
+    }
+
+    // `use tree;`, or `export tree;`, which also makes the names the module's.
+    fn use_decl(self, @cx: Domain!['k], start: Pos) -> S::Item['k] {
+        let is_export = self.at(&cx, "export");
+        let unit = self.next(@cx);
+        let tree = self.use_tree(@cx);
+        let unit = self.expect(@cx, ";");
+        S::Item::Use.(S::UseItem.{ tree, is_export, pos: start })
+    }
+
+    // `trait Name { methods }`: each method with its attributes and quantifier.
+    fn trait_decl(self, @cx: Domain!['k], start: Pos, quantifier: Option[S::Forall['k]]) -> S::Item['k] {
+        let unit = self.next(@cx);
+        let name = self.name(@cx);
+        let unit = self.expect(@cx, "{");
+        let methods: ArenaVec[S::Fn['k], 'k] = ArenaVec::new(@cx);
+        while !self.at(&cx, "}") {
+            let attributes = self.attributes(@cx);
+            let method_forall = if self.at(&cx, "forall") { Option::Some.(self.forall_clause(@cx)) } else { Option::None };
+            let method = self.trait_method(@cx, method_forall);
+            methods.push(@cx, self.with_attributes(@cx, attributes, method));
+        }
+        let unit = self.next(@cx);
+        S::Item::Trait.(S::TraitDecl.{ id: self.id(@cx), name, methods, quantifier, pos: start })
     }
 
     fn aggregate(self, @cx: Domain!['k], quantifier: Option[S::Forall['k]]) -> S::Item['k] {
@@ -1209,65 +1220,95 @@ impl Parser['k] {
             return Type::Never;
         }
         if k.is(&cx, "(") {
-            let unit = self.next(@cx);
-            if self.eat(@cx, ")") {
-                return Type::Tuple.(ArenaVec::new(@cx));
-            }
-            let first = self.ty(@cx);
-            if self.eat(@cx, ")") {
-                return first;
-            }
-            let unit = self.expect(@cx, ",");
-            let elems = self.types_until_close(@cx);
-            elems.insert(@cx, 0usize, first);
-            return Type::Tuple.(elems);
+            return self.tuple_type(@cx);
         }
         if k.is(&cx, "[") {
-            let unit = self.next(@cx);
-            let elem = self.ty(@cx);
-            let unit = self.expect(@cx, ";");
-            let length = self.expr(@cx);
-            let unit = self.expect(@cx, "]");
-            return Type::Array.(ref_in(@cx, elem), ref_in(@cx, length));
+            return self.array_type(@cx);
         }
         if k.is(&cx, "unsafe") || k.is(&cx, "fn") {
-            let is_unsafe = self.eat(@cx, "unsafe");
-            let unit = self.expect(@cx, "fn");
-            let unit = self.expect(@cx, "(");
-            let params = self.fn_params(@cx);
-            let unit = self.expect(@cx, "->");
-            return Type::Fn.(S::TFn.{ params, ret: ref_in(@cx, self.ty(@cx)), is_unsafe });
+            return self.fn_type(@cx);
         }
         if k.is(&cx, "closure") {
-            let unit = self.next(@cx);
-            var env = Option::None;
-            if self.eat(@cx, "[") {
-                env = Option::Some.(ref_in(@cx, self.ty(@cx)));
-                let unit = self.expect(@cx, "]");
-            } else if !parameter {
-                self.fail(&cx);
-            }
-            let unit = self.expect(@cx, "(");
-            let params = self.fn_params(@cx);
-            let unit = self.expect(@cx, "->");
-            return Type::Closure.(S::TClosure.{ env, params, ret: ref_in(@cx, self.ty(@cx)) });
+            return self.closure_type(@cx, parameter);
         }
         if k.is(&cx, "exists") {
-            let unit = self.next(@cx);
-            let (brands, positions) = self.positioned_brands(@cx);
-            return Type::Exists.(brands, positions, ref_in(@cx, self.ty(@cx)));
+            return self.exists_type(@cx);
         }
         if k.is(&cx, "foreach") {
-            let start = self.pos(&cx);
-            let unit = self.next(@cx);
-            let indirect = self.eat(@cx, "*");
-            let binder = self.name(@cx);
-            let unit = self.expect(@cx, "of");
-            let source = self.ty(@cx);
-            let unit = self.expect(@cx, "=>");
-            return Type::Foreach.(S::TForeach.{ binder, indirect, source: ref_in(@cx, source), body: ref_in(@cx, self.ty(@cx)), pos: start });
+            return self.foreach_type(@cx);
         }
         self.fail(&cx)
+    }
+
+    // `()`, `(T)` (which is `T`), or `(T, U, ...)`.
+    fn tuple_type(self, @cx: Domain!['k]) -> Type['k] {
+        let unit = self.next(@cx);
+        if self.eat(@cx, ")") {
+            return Type::Tuple.(ArenaVec::new(@cx));
+        }
+        let first = self.ty(@cx);
+        if self.eat(@cx, ")") {
+            return first;
+        }
+        let unit = self.expect(@cx, ",");
+        let elems = self.types_until_close(@cx);
+        elems.insert(@cx, 0usize, first);
+        Type::Tuple.(elems)
+    }
+
+    // `[T; n]`.
+    fn array_type(self, @cx: Domain!['k]) -> Type['k] {
+        let unit = self.next(@cx);
+        let elem = self.ty(@cx);
+        let unit = self.expect(@cx, ";");
+        let length = self.expr(@cx);
+        let unit = self.expect(@cx, "]");
+        Type::Array.(ref_in(@cx, elem), ref_in(@cx, length))
+    }
+
+    // `fn(params) -> R`, or `unsafe fn(params) -> R`.
+    fn fn_type(self, @cx: Domain!['k]) -> Type['k] {
+        let is_unsafe = self.eat(@cx, "unsafe");
+        let unit = self.expect(@cx, "fn");
+        let unit = self.expect(@cx, "(");
+        let params = self.fn_params(@cx);
+        let unit = self.expect(@cx, "->");
+        Type::Fn.(S::TFn.{ params, ret: ref_in(@cx, self.ty(@cx)), is_unsafe })
+    }
+
+    // `closure[E](params) -> R`; a parameter's may leave out its environment `[E]`.
+    fn closure_type(self, @cx: Domain!['k], parameter: bool) -> Type['k] {
+        let unit = self.next(@cx);
+        var env = Option::None;
+        if self.eat(@cx, "[") {
+            env = Option::Some.(ref_in(@cx, self.ty(@cx)));
+            let unit = self.expect(@cx, "]");
+        } else if !parameter {
+            self.fail(&cx);
+        }
+        let unit = self.expect(@cx, "(");
+        let params = self.fn_params(@cx);
+        let unit = self.expect(@cx, "->");
+        Type::Closure.(S::TClosure.{ env, params, ret: ref_in(@cx, self.ty(@cx)) })
+    }
+
+    // `exists 'a, 'b. T`.
+    fn exists_type(self, @cx: Domain!['k]) -> Type['k] {
+        let unit = self.next(@cx);
+        let (brands, positions) = self.positioned_brands(@cx);
+        Type::Exists.(brands, positions, ref_in(@cx, self.ty(@cx)))
+    }
+
+    // `foreach x of S => T`, or `foreach *x of S => T`.
+    fn foreach_type(self, @cx: Domain!['k]) -> Type['k] {
+        let start = self.pos(&cx);
+        let unit = self.next(@cx);
+        let indirect = self.eat(@cx, "*");
+        let binder = self.name(@cx);
+        let unit = self.expect(@cx, "of");
+        let source = self.ty(@cx);
+        let unit = self.expect(@cx, "=>");
+        Type::Foreach.(S::TForeach.{ binder, indirect, source: ref_in(@cx, source), body: ref_in(@cx, self.ty(@cx)), pos: start })
     }
 
     // The slots of a `fn(...)` or `closure(...)` type, after its `(`; the `)` is consumed.
@@ -1377,48 +1418,68 @@ impl Parser['k] {
             return Parsed::Stmt.(Statement::Const.(self.const_decl(@cx)));
         }
         if is_block_like(&cx, k) {
-            let e = self.block_like(@cx);
-            let looping = match e {
-                While(w) => true,
-                For(f) => true,
-                _ => false,
-            };
-            if !self.eat(@cx, ";") && self.at(&cx, "}") && !looping {
-                return Parsed::Tail.(e);
-            }
-            return Parsed::Stmt.(self.expr_stmt(@cx, e, start));
+            return self.block_statement(@cx, start);
         }
-        let e = if k.is(&cx, "unsafe") {
-            let unit = self.next(@cx);
-            let star = self.pos(&cx);
-            if self.eat(@cx, "*") {
-                let target = self.unary(@cx);
-                if self.eat(@cx, "=") {
-                    // a store: `unsafe *p = v;`
-                    let value = self.expr(@cx);
-                    let unit = self.expect(@cx, ";");
-                    let store = Expr::UnsafeStore.(S::UnsafeStore.{ id: self.id(@cx), pointer: ref_in(@cx, target), value: ref_in(@cx, value), pos: start });
-                    let marked = Expr::Unary.(S::Unary.{ id: self.id(@cx), op: Str::from_static(&cx, "unsafe"), operand: ref_in(@cx, store), group: Option::None, pos: start });
-                    return Parsed::Stmt.(self.expr_stmt(@cx, marked, start));
-                }
-                let deref = Expr::Unary.(S::Unary.{ id: self.id(@cx), op: Str::from_static(&cx, "*"), operand: ref_in(@cx, target), group: Option::None, pos: star });
-                self.oexpr_from(@cx, Expr::Unary.(S::Unary.{ id: self.id(@cx), op: Str::from_static(&cx, "unsafe"), operand: ref_in(@cx, deref), group: Option::None, pos: start }))
-            } else {
-                let operand = self.unary(@cx);
-                self.oexpr_from(@cx, Expr::Unary.(S::Unary.{ id: self.id(@cx), op: Str::from_static(&cx, "unsafe"), operand: ref_in(@cx, operand), group: Option::None, pos: start }))
-            }
-        } else {
-            let first = self.tok(&cx);
-            let e = self.expr(@cx);
-            let deref = match e {
-                Unary(u) => u.op.is(&cx, "*"),
-                _ => false,
-            };
-            if deref && self.at(&cx, "=") {
-                self.error(&cx, first, Buffer!::new().put("a store through a raw pointer is written `unsafe *p = v;`"));
-            }
-            e
+        if k.is(&cx, "unsafe") {
+            return self.unsafe_statement(@cx, start);
+        }
+        self.expr_statement(@cx, start)
+    }
+
+    // A block-like expression, which needs no `;`; the tail when the block ends after it, unless it
+    // is a loop.
+    fn block_statement(self, @cx: Domain!['k], start: Pos) -> Parsed['k] {
+        let e = self.block_like(@cx);
+        let looping = match e {
+            While(w) => true,
+            For(f) => true,
+            _ => false,
         };
+        if !self.eat(@cx, ";") && self.at(&cx, "}") && !looping {
+            return Parsed::Tail.(e);
+        }
+        Parsed::Stmt.(self.expr_stmt(@cx, e, start))
+    }
+
+    // A store through a raw pointer, `unsafe *p = v;`, or a statement of an `unsafe` expression.
+    fn unsafe_statement(self, @cx: Domain!['k], start: Pos) -> Parsed['k] {
+        let unit = self.next(@cx);
+        let star = self.pos(&cx);
+        let e = if self.eat(@cx, "*") {
+            let target = self.unary(@cx);
+            if self.eat(@cx, "=") {
+                let value = self.expr(@cx);
+                let unit = self.expect(@cx, ";");
+                let store = Expr::UnsafeStore.(S::UnsafeStore.{ id: self.id(@cx), pointer: ref_in(@cx, target), value: ref_in(@cx, value), pos: start });
+                let marked = Expr::Unary.(S::Unary.{ id: self.id(@cx), op: Str::from_static(&cx, "unsafe"), operand: ref_in(@cx, store), group: Option::None, pos: start });
+                return Parsed::Stmt.(self.expr_stmt(@cx, marked, start));
+            }
+            let deref = Expr::Unary.(S::Unary.{ id: self.id(@cx), op: Str::from_static(&cx, "*"), operand: ref_in(@cx, target), group: Option::None, pos: star });
+            self.oexpr_from(@cx, Expr::Unary.(S::Unary.{ id: self.id(@cx), op: Str::from_static(&cx, "unsafe"), operand: ref_in(@cx, deref), group: Option::None, pos: start }))
+        } else {
+            let operand = self.unary(@cx);
+            self.oexpr_from(@cx, Expr::Unary.(S::Unary.{ id: self.id(@cx), op: Str::from_static(&cx, "unsafe"), operand: ref_in(@cx, operand), group: Option::None, pos: start }))
+        };
+        self.statement_end(@cx, e, start)
+    }
+
+    // A statement of an expression.
+    fn expr_statement(self, @cx: Domain!['k], start: Pos) -> Parsed['k] {
+        let first = self.tok(&cx);
+        let e = self.expr(@cx);
+        let deref = match e {
+            Unary(u) => u.op.is(&cx, "*"),
+            _ => false,
+        };
+        if deref && self.at(&cx, "=") {
+            self.error(&cx, first, Buffer!::new().put("a store through a raw pointer is written `unsafe *p = v;`"));
+        }
+        self.statement_end(@cx, e, start)
+    }
+
+    // What follows a statement's expression: an assignment to it, a `;`, or the block's end, when it
+    // is the block's tail.
+    fn statement_end(self, @cx: Domain!['k], e: Expr['k], start: Pos) -> Parsed['k] {
         if self.eat(@cx, "=") {
             if !assignable(&cx, e) {
                 self.fail(&cx);
@@ -1488,57 +1549,72 @@ impl Parser['k] {
             return S::Pattern::Wild.(self.id(@cx));
         }
         if k.is(&cx, "(") {
-            let unit = self.next(@cx);
-            let elems: ArenaVec[S::Pattern['k], 'k] = ArenaVec::new(@cx);
-            if self.eat(@cx, ")") {
-                return S::Pattern::Tuple.(S::Node.{ id: self.id(@cx), value: elems, pos: start });
-            }
-            elems.push(@cx, self.pattern(@cx));
-            let unit = self.expect(@cx, ",");
-            var going = true;
-            while going && !self.at(&cx, ")") {
-                elems.push(@cx, self.pattern(@cx));
-                going = self.eat(@cx, ",");
-            }
-            let unit = self.expect(@cx, ")");
-            return S::Pattern::Tuple.(S::Node.{ id: self.id(@cx), value: elems, pos: start });
+            return self.tuple_pattern(@cx, start);
         }
         if k.is(&cx, "[") {
-            let unit = self.next(@cx);
-            let elems: ArenaVec[S::Pattern['k], 'k] = ArenaVec::one(@cx, self.pattern(@cx));
-            while self.eat(@cx, ",") {
-                if self.at(&cx, "]") {
-                    break;
-                }
-                elems.push(@cx, self.pattern(@cx));
-            }
-            let unit = self.expect(@cx, "]");
-            return S::Pattern::Array.(S::Node.{ id: self.id(@cx), value: elems, pos: start });
+            return self.array_pattern(@cx, start);
         }
         if k.is(&cx, "{") {
-            let unit = self.next(@cx);
-            let fields: ArenaVec[S::FieldPattern['k], 'k] = ArenaVec::new(@cx);
-            var rest = Option::None;
-            if self.at(&cx, "..") {
-                rest = Option::Some.(self.spread(@cx));
-            } else if !self.at(&cx, "}") {
-                fields.push(@cx, self.field_pattern(@cx));
-                while self.eat(@cx, ",") {
-                    if self.at(&cx, "}") {
-                        break;
-                    } else if self.at(&cx, "..") {
-                        rest = Option::Some.(self.spread(@cx));
-                        let unit = self.eat(@cx, ",");
-                        break;
-                    } else {
-                        fields.push(@cx, self.field_pattern(@cx));
-                    }
-                }
-            }
-            let unit = self.expect(@cx, "}");
-            return S::Pattern::Struct.(S::PStruct.{ id: self.id(@cx), fields, rest });
+            return self.struct_pattern(@cx);
         }
         self.fail(&cx)
+    }
+
+    // `()`, or `(p, q, ...)`: one element needs its `,`.
+    fn tuple_pattern(self, @cx: Domain!['k], start: Pos) -> S::Pattern['k] {
+        let unit = self.next(@cx);
+        let elems: ArenaVec[S::Pattern['k], 'k] = ArenaVec::new(@cx);
+        if self.eat(@cx, ")") {
+            return S::Pattern::Tuple.(S::Node.{ id: self.id(@cx), value: elems, pos: start });
+        }
+        elems.push(@cx, self.pattern(@cx));
+        let unit = self.expect(@cx, ",");
+        var going = true;
+        while going && !self.at(&cx, ")") {
+            elems.push(@cx, self.pattern(@cx));
+            going = self.eat(@cx, ",");
+        }
+        let unit = self.expect(@cx, ")");
+        S::Pattern::Tuple.(S::Node.{ id: self.id(@cx), value: elems, pos: start })
+    }
+
+    // `[p, q, ...]`.
+    fn array_pattern(self, @cx: Domain!['k], start: Pos) -> S::Pattern['k] {
+        let unit = self.next(@cx);
+        let elems: ArenaVec[S::Pattern['k], 'k] = ArenaVec::one(@cx, self.pattern(@cx));
+        while self.eat(@cx, ",") {
+            if self.at(&cx, "]") {
+                break;
+            }
+            elems.push(@cx, self.pattern(@cx));
+        }
+        let unit = self.expect(@cx, "]");
+        S::Pattern::Array.(S::Node.{ id: self.id(@cx), value: elems, pos: start })
+    }
+
+    // `{ field: p, ... }`, and `..` for the rest.
+    fn struct_pattern(self, @cx: Domain!['k]) -> S::Pattern['k] {
+        let unit = self.next(@cx);
+        let fields: ArenaVec[S::FieldPattern['k], 'k] = ArenaVec::new(@cx);
+        var rest = Option::None;
+        if self.at(&cx, "..") {
+            rest = Option::Some.(self.spread(@cx));
+        } else if !self.at(&cx, "}") {
+            fields.push(@cx, self.field_pattern(@cx));
+            while self.eat(@cx, ",") {
+                if self.at(&cx, "}") {
+                    break;
+                } else if self.at(&cx, "..") {
+                    rest = Option::Some.(self.spread(@cx));
+                    let unit = self.eat(@cx, ",");
+                    break;
+                } else {
+                    fields.push(@cx, self.field_pattern(@cx));
+                }
+            }
+        }
+        let unit = self.expect(@cx, "}");
+        S::Pattern::Struct.(S::PStruct.{ id: self.id(@cx), fields, rest })
     }
 
     fn field_pattern(self, @cx: Domain!['k]) -> S::FieldPattern['k] {
@@ -1934,54 +2010,74 @@ impl Parser['k] {
             return Expr::Lit.(self.literal(@cx));
         }
         if k.is(&cx, "FSTRING_START") {
-            let unit = self.next(@cx);
-            let parts: ArenaVec[S::Piece['k], 'k] = ArenaVec::one(@cx, S::Piece::Text.(self.fstring_text(@cx)));
-            while self.eat(@cx, "FSTRING_OPEN") {
-                parts.push(@cx, S::Piece::Expr.(self.expr(@cx)));
-                let unit = self.expect(@cx, "FSTRING_CLOSE");
-                parts.push(@cx, S::Piece::Text.(self.fstring_text(@cx)));
-            }
-            let unit = self.expect(@cx, "FSTRING_END");
-            return Expr::FStr.(S::FStr.{ id: self.id(@cx), parts, pos: start });
+            return self.fstring_literal(@cx, start);
         }
         if k.is(&cx, "(") {
-            let unit = self.next(@cx);
-            if self.at(&cx, "foreach") {
-                return self.foreach_literal(@cx, start);
-            }
-            if self.eat(@cx, ")") {
-                return Expr::Tuple.(S::Node.{ id: self.id(@cx), value: ArenaVec::new(@cx), pos: start });
-            }
-            let first = self.expr(@cx);
-            if self.eat(@cx, ")") {
-                return first;
-            }
-            let unit = self.expect(@cx, ",");
-            let elems = self.exprs_until(@cx, ")");
-            elems.insert(@cx, 0usize, first);
-            return Expr::Tuple.(S::Node.{ id: self.id(@cx), value: elems, pos: start });
+            return self.paren_expr(@cx, start);
         }
         if k.is(&cx, "[") {
-            let unit = self.next(@cx);
-            let elems: ArenaVec[Expr['k], 'k] = ArenaVec::new(@cx);
-            var fill = false;
-            if !self.at(&cx, "]") {
-                elems.push(@cx, self.expr(@cx));
-                while self.eat(@cx, ",") {
-                    if self.at(&cx, "]") {
-                        break;
-                    } else if self.eat(@cx, "..") {
-                        fill = true;
-                        let unit = self.eat(@cx, ",");
-                        break;
-                    } else {
-                        elems.push(@cx, self.expr(@cx));
-                    }
+            return self.array_literal(@cx, start);
+        }
+        self.path_expr(@cx, start)
+    }
+
+    // `f"text {expr} text"`: its texts and the expressions between them.
+    fn fstring_literal(self, @cx: Domain!['k], start: Pos) -> Expr['k] {
+        let unit = self.next(@cx);
+        let parts: ArenaVec[S::Piece['k], 'k] = ArenaVec::one(@cx, S::Piece::Text.(self.fstring_text(@cx)));
+        while self.eat(@cx, "FSTRING_OPEN") {
+            parts.push(@cx, S::Piece::Expr.(self.expr(@cx)));
+            let unit = self.expect(@cx, "FSTRING_CLOSE");
+            parts.push(@cx, S::Piece::Text.(self.fstring_text(@cx)));
+        }
+        let unit = self.expect(@cx, "FSTRING_END");
+        Expr::FStr.(S::FStr.{ id: self.id(@cx), parts, pos: start })
+    }
+
+    // `()`, `(e)` (which is `e`), `(e, f, ...)`, or a foreach literal `(foreach ...)`.
+    fn paren_expr(self, @cx: Domain!['k], start: Pos) -> Expr['k] {
+        let unit = self.next(@cx);
+        if self.at(&cx, "foreach") {
+            return self.foreach_literal(@cx, start);
+        }
+        if self.eat(@cx, ")") {
+            return Expr::Tuple.(S::Node.{ id: self.id(@cx), value: ArenaVec::new(@cx), pos: start });
+        }
+        let first = self.expr(@cx);
+        if self.eat(@cx, ")") {
+            return first;
+        }
+        let unit = self.expect(@cx, ",");
+        let elems = self.exprs_until(@cx, ")");
+        elems.insert(@cx, 0usize, first);
+        Expr::Tuple.(S::Node.{ id: self.id(@cx), value: elems, pos: start })
+    }
+
+    // `[a, b, ...]`, or `[a, b, ..]`, whose last element fills the rest.
+    fn array_literal(self, @cx: Domain!['k], start: Pos) -> Expr['k] {
+        let unit = self.next(@cx);
+        let elems: ArenaVec[Expr['k], 'k] = ArenaVec::new(@cx);
+        var fill = false;
+        if !self.at(&cx, "]") {
+            elems.push(@cx, self.expr(@cx));
+            while self.eat(@cx, ",") {
+                if self.at(&cx, "]") {
+                    break;
+                } else if self.eat(@cx, "..") {
+                    fill = true;
+                    let unit = self.eat(@cx, ",");
+                    break;
+                } else {
+                    elems.push(@cx, self.expr(@cx));
                 }
             }
-            let unit = self.expect(@cx, "]");
-            return Expr::Array.(S::ArrayLit.{ id: self.id(@cx), elems, fill, pos: start });
         }
+        let unit = self.expect(@cx, "]");
+        Expr::Array.(S::ArrayLit.{ id: self.id(@cx), elems, fill, pos: start })
+    }
+
+    // A path; or a struct literal `P.{ fields }`, or a construction `P.(args)`, of the path.
+    fn path_expr(self, @cx: Domain!['k], start: Pos) -> Expr['k] {
         let path = self.expr_path(@cx);
         if self.eat(@cx, ".{") {
             let fields: ArenaVec[S::FieldInit['k], 'k] = ArenaVec::new(@cx);
