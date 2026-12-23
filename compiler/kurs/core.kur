@@ -8,12 +8,14 @@ use std::collections::arena_vec::ArenaVec;
 use std::collections::arena_map::{ArenaMap, ArenaSet};
 use std::mem::Ref;
 use std::str::Str;
-use std::arena::{Domain!, ref_in};
+use std::arena::{Domain!, ref_in, seed};
 use package::kurs::sexpr::Form;
 use std::cmp::Eq;
 use std::hash::{Hash, Hasher, Seed};
 use package::syntax::ast::Pos;
 use std::option::Option;
+use std::collections::hashmap::OwnedMap!;
+use std::collections::vec::OwnedVec!;
 
 // How the C compiler may inline a function: as it chooses, never (`#[inline(never)]`), or wherever it
 // is called (`#[inline(always)]`).
@@ -1071,4 +1073,39 @@ impl Program['k] {
         Program.{ types: ArenaMap::new(@cx), funs: ArenaMap::new(@cx), externs: ArenaMap::new(@cx), datas: ArenaMap::new(@cx), consts: ArenaMap::new(@cx), traits: ArenaMap::new(@cx),
             instances: ArenaMap::new(@cx) }
     }
+}
+
+// The blocks block 0 reaches, by index, in reverse postorder of a depth-first walk that takes each
+// block's successors in order.
+forall Env, 'k where Copy[Env].
+fn reverse_postorder(@cx: Domain!['k], successors: closure[Env](@_: Domain!['k], usize) -> ArenaVec[usize, 'k]) -> ArenaVec[usize, 'k] {
+    let post: ArenaVec[usize, 'k] = ArenaVec::new(@cx);
+    // The walk's path, each block on it with its successors and the one it takes next, and the
+    // blocks it has seen: its own, freed when it ends.
+    var path = OwnedVec!::new[(usize, ArenaVec[usize, 'k], usize)]();
+    path.@push((0usize, successors(@cx, 0usize), 0usize));
+    var seen = OwnedMap!::new[usize, bool, Seed](seed(@cx));
+    let fresh = seen.@insert(&cx, 0usize, true);
+    while true {
+        let (b, targets, e) = match path.@pop() {
+            Some(top) => top,
+            None => break,
+        };
+        if e >= targets.len(&cx) {
+            post.push(@cx, b);
+            continue;
+        }
+        path.@push((b, targets, e + 1usize));
+        let t = targets.at(&cx, e);
+        match seen.@insert(&cx, t, true) {
+            None => {
+                path.@push((t, successors(@cx, t), 0usize));
+            },
+            Some(old) => (),
+        };
+    }
+    path.dispose();
+    seen.dispose();
+    post.reverse(@cx);
+    post
 }
