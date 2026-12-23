@@ -424,13 +424,30 @@ class Infer:
         """Finish pending inference, report unresolved requirements, and normalize annotations for lowering."""
         self.solve()
         self.run_defaults()
+        self.report_waiting()
+        self.report_undetermined_literals()
+        zonked = self.check_brand_scopes()
+        self.check_foreach_scopes()
+        self.report_unwritten()
+        self.report_uninferred_arguments()
+        self.check_formations()
+        self.check_foreach_captures()
+        self.zonk_recorded(zonked)
+
+    def report_waiting(self) -> None:
+        """A requirement still waiting has a type nothing determined."""
         if self.waiting:
             _, _, pos = self.waiting[0]
             fail("a type here is not known yet; annotate it", pos)
+
+    def report_undetermined_literals(self) -> None:
         for m in self.literals:
             if isinstance(prune(m), Meta):
                 fail(f"{'a float' if m.kind == 'float' else 'an integer'} literal's type is not determined; write a suffix", m.pos)
-        # Many expressions share one type: each is zonked, and its brands found, once.
+
+    def check_brand_scopes(self) -> dict[int, C.Type]:
+        """No brand escapes the scope that binds it. Many expressions share one type: each is zonked, and its
+        brands found, once; the zonked types, by identity, are returned for `zonk_recorded`."""
         zonked: dict[int, C.Type] = {}
         brands: dict[int, set[str]] = {}
         for ty, _, _ in self.brand_checks:
@@ -441,27 +458,43 @@ class Infer:
             escaped = brands[id(ty)] - allowed
             if escaped:
                 fail(f"brand {self.shown(C.Skolem(min(escaped)))} escapes its lexical scope", pos)
+        return zonked
+
+    def check_foreach_scopes(self) -> None:
+        """No foreach item's type escapes the body that binds it."""
         for ty, open_binders in self.binder_checks:
             escaped = {b for b in free_names(zonk(ty)) if b in self.foreaches and b not in open_binders}
             if escaped:
                 item, pos = self.foreaches[min(escaped)]
                 fail(f"the type of foreach item {item} escapes its lexical scope", pos)
+
+    def report_unwritten(self) -> None:
         for ty, what, pos in self.unwritten:
             if not ground(ty):
                 fail(f"cannot infer the {what}", pos)
+
+    def report_uninferred_arguments(self) -> None:
         for params, sub, owner, pos in self.instantiations:
             for p in params:
                 if not ground(sub[p.name]):
                     argument = brand_name(p.name) if p.kind == C.BRAND else Surface((), {}).name(p.name)
                     fail(f"cannot infer the type argument {argument} of {owner}", pos)
+
+    def check_formations(self) -> None:
         checked: set[int] = set()
         for ty, pos in self.formation_checks:
             if id(ty) not in checked:
                 checked.add(id(ty))
                 self.check_formation(zonk(ty), pos)
+
+    def check_foreach_captures(self) -> None:
+        """A foreach body runs once for each component, so what it captures is Copy."""
         for name, ty, pos in self.capture_checks:
             if not self.types.is_copy(zonk(ty), self.kinds):
                 fail(f"{name} is captured by a foreach body, which runs once for each component: a capture must be Copy", pos)
+
+    def zonk_recorded(self, zonked: dict[int, C.Type]) -> None:
+        """The types lowering reads, with every metavariable solved."""
         for e in self.recorded:
             e.ty = zonked[id(e.ty)] if id(e.ty) in zonked else zonk(e.ty)
             if isinstance(e, S.For):
@@ -876,36 +909,13 @@ class Infer:
 
     def infer_expr(self, expr: S.Expr) -> C.Type:
         match expr:
-            case S.While():
-                cond = self.expr(expr.cond)
-                self.loops[-1] += 1       # the body's, not the condition's: a `break` there leaves this loop
-                ty = self.apply(((expr.cond, "bool"), (expr.body, "()")), "()", expr.pos, first=cond)
-                self.loops[-1] -= 1
-                return ty
-            case S.Break() | S.Continue():
-                if not self.loops[-1]:
-                    word = "break" if isinstance(expr, S.Break) else "continue"
-                    fail(f"a `{word}` is outside the body of any loop of its function", expr.pos)
-                return C.Never()
-            case S.If(other=None):
-                self.apply(((expr.cond, "bool"),), "()", expr.pos)
-                then = self.expr(expr.then)
-                if not isinstance(prune(then), C.Never) and not unify(then, C.UNIT):
-                    fail(f"an `if` without `else` has type (), but its block has type {self.shown(zonk(then))}", expr.pos)
-                self.solve()
-                return C.UNIT
-            case S.If(other=other):
-                assert other is not None
-                return self.apply(((expr.cond, "bool"), (expr.then, "t"), (other, "t")), "t", expr.pos)
-            case S.Binop():
-                return self.expr_binop(expr)
-            case S.Unary(op=op) if op in {"unsafe", "-", "!", "*"}:
-                result = self.apply(((expr.operand, "*t" if op == "*" else "t"),), "t", expr.pos)
-                if op in {"-", "!"}:
-                    self.require_primitive(op, expr.operand.ty, expr.pos, unary=True)
-                return result
-            case S.UnsafeStore():
-                return self.apply(((expr.pointer, "*t"), (expr.value, "t")), "()", expr.pos)
+            case S.While(): return self.expr_while(expr)
+            case S.Break(): return self.leave_or_repeat("break", expr.pos)
+            case S.Continue(): return self.leave_or_repeat("continue", expr.pos)
+            case S.If(): return self.expr_if(expr)
+            case S.Binop(): return self.expr_binop(expr)
+            case S.Unary(op=op) if op in {"unsafe", "-", "!", "*"}: return self.expr_prefix(expr)
+            case S.UnsafeStore(): return self.expr_unsafe_store(expr)
             case S.Lit(): return self.expr_lit(expr)
             case S.FStr(): fail("an f-string is a closure lent to a call: pass it as an argument, out.writef(f\"...\")", expr.pos)
             case S.Path(): return self.expr_path(expr)
@@ -927,6 +937,41 @@ class Infer:
             case S.Try(): return self.expr_try(expr)
             case S.Call(): return self.expr_call(expr)
         assert_never(expr)
+
+    def expr_while(self, expr: S.While) -> C.Type:
+        cond = self.expr(expr.cond)
+        self.loops[-1] += 1       # the body's, not the condition's: a `break` there leaves this loop
+        ty = self.apply(((expr.cond, "bool"), (expr.body, "()")), "()", expr.pos, first=cond)
+        self.loops[-1] -= 1
+        return ty
+
+    def leave_or_repeat(self, word: str, pos: Optional[Position]) -> C.Type:
+        """`break` or `continue`, which only a loop's body holds."""
+        if not self.loops[-1]:
+            fail(f"a `{word}` is outside the body of any loop of its function", pos)
+        return C.Never()
+
+    def expr_if(self, expr: S.If) -> C.Type:
+        """Without `else`, the block is of type ()."""
+        if expr.other is not None:
+            return self.apply(((expr.cond, "bool"), (expr.then, "t"), (expr.other, "t")), "t", expr.pos)
+        self.apply(((expr.cond, "bool"),), "()", expr.pos)
+        then = self.expr(expr.then)
+        if not isinstance(prune(then), C.Never) and not unify(then, C.UNIT):
+            fail(f"an `if` without `else` has type (), but its block has type {self.shown(zonk(then))}", expr.pos)
+        self.solve()
+        return C.UNIT
+
+    def expr_prefix(self, expr: S.Unary) -> C.Type:
+        """`unsafe e`, `-e`, `!e` and `*p`; the lends are `expr_unary`'s."""
+        op = expr.op
+        result = self.apply(((expr.operand, "*t" if op == "*" else "t"),), "t", expr.pos)
+        if op in {"-", "!"}:
+            self.require_primitive(op, expr.operand.ty, expr.pos, unary=True)
+        return result
+
+    def expr_unsafe_store(self, expr: S.UnsafeStore) -> C.Type:
+        return self.apply(((expr.pointer, "*t"), (expr.value, "t")), "()", expr.pos)
 
     def require_primitive(self, op: str, operand: C.Type, pos: Optional[Position], *, unary: bool = False) -> None:
         """Primitive applicability waits for inference, without unfolding nominal types."""

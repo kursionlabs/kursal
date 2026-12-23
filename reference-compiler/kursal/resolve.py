@@ -1069,93 +1069,118 @@ class Names:
     # ---- expressions
     def expr(self, expr: S.Expr, types: Set[str], values: Set[str]) -> None:
         """Resolve `expr`; returns nothing. `values` are the locals in scope."""
-        def walk(node: S.Expr) -> None:
-            self.expr(node, types, values)
         match expr:
-            case S.Path():
-                self.path(expr, types, values)
-            case S.Block():
-                self.block(expr, types, values)
-            case S.StructLit(path=path, fields=fields, pos=pos):
-                with self.reporting():
-                    path.ref = self.decl(path.names, "struct", pos)
-                self.segment_args(path, types)
-                for _, v in fields:
-                    if v is not None:
-                        walk(v)
-                for name, v in fields:
-                    if v is None and name not in values:
-                        with self.reporting():
-                            fail(f"unknown local {name}", pos)
-            case S.ForeachLit(type=ty, fields=fields, elems=elems, pos=pos):
-                self.type(ty, types)
-                for _, v in fields or ():
-                    if v is not None:
-                        walk(v)
-                for name, v in fields or ():
-                    if v is None and name not in values:
-                        with self.reporting():
-                            fail(f"unknown local {name}", pos)
-                for e in elems or ():
-                    walk(e)
-            case S.Match(scrutinee=scrutinee, arms=arms):
-                walk(scrutinee)
-                for arm in arms:
-                    bound = set()
-                    for case in arm.cases:
-                        if case.kind == "variant":
-                            assert case.path is not None
-                            # A bare label names a variant of the scrutinee's sum, which inference knows.
-                            if len(case.path.segments) == 1:
-                                if case.path.segments[0][1]:
-                                    fail("a variant label takes no type arguments", case.path.pos)
-                            else:
-                                with self.reporting():
-                                    self.variant(case.path)
-                            self.segment_args(case.path, types)
-                            bound |= {b for b in case.binders or () if b != "_"}
-                    self.expr(arm.body, types, values | bound)
-            case S.Closure(params=params, ret=ret, body=body):
-                for _, _, t in params:
-                    if t is not None:
-                        self.type(t, types)
-                if ret is not None:
-                    self.type(ret, types)
-                self.expr(body, types, values | {name for _, name, _ in params})
-            case S.Foreach(source=source, binder=binder, body=body, name=name):
-                walk(source)
-                self.expr(body, types | ({binder} if binder else set()), values | {name})
-            case S.Cast(value=value, type=ty):
-                walk(value)
-                self.type(ty, types)
-            case S.While(cond=cond, body=body):
-                walk(cond)
-                walk(body)
-            case S.For(iterator=iterator, body=body, name=name):
-                walk(iterator)
-                self.expr(body, types, values | {name})
-            case S.Call(callee=callee, args=args, construct=construct):
-                walk(callee)
-                for arg in args:
-                    walk(arg)
-                if isinstance(callee, S.Path):
-                    with self.reporting():
-                        self.construction(callee, construct)
-            case S.Lit():
-                pass
-            case S.Binop():
-                # A chain `a + b - c ...` nests to the left; a loop walks its links rather than recursion.
-                rights = []
-                left: S.Expr = expr
-                while isinstance(left, S.Binop):
-                    rights.append(left.right)
-                    left = left.left
-                walk(left)
-                for right in reversed(rights):
-                    walk(right)
+            case S.Path(): self.path(expr, types, values)
+            case S.Block(): self.block(expr, types, values)
+            case S.StructLit(): self.expr_struct_lit(expr, types, values)
+            case S.ForeachLit(): self.expr_foreach_lit(expr, types, values)
+            case S.Match(): self.expr_match(expr, types, values)
+            case S.Closure(): self.expr_closure(expr, types, values)
+            case S.Foreach(): self.expr_foreach(expr, types, values)
+            case S.Cast(): self.expr_cast(expr, types, values)
+            case S.While(): self.expr_while(expr, types, values)
+            case S.For(): self.expr_for(expr, types, values)
+            case S.Call(): self.expr_call(expr, types, values)
+            case S.Lit(): pass
+            case S.Binop(): self.expr_binop(expr, types, values)
             case _:
                 for child in children(expr):
-                    walk(child)
+                    self.expr(child, types, values)
+
+    def field_values(self, fields: Sequence[tuple[str, Optional[S.Expr]]], pos: Optional[Position], types: Set[str],
+                     values: Set[str]) -> None:
+        """The fields of a literal: each value written, then each shorthand field (`S.{ x }`), which names a
+        local."""
+        for _, v in fields:
+            if v is not None:
+                self.expr(v, types, values)
+        for name, v in fields:
+            if v is None and name not in values:
+                with self.reporting():
+                    fail(f"unknown local {name}", pos)
+
+    def expr_struct_lit(self, expr: S.StructLit, types: Set[str], values: Set[str]) -> None:
+        with self.reporting():
+            expr.path.ref = self.decl(expr.path.names, "struct", expr.pos)
+        self.segment_args(expr.path, types)
+        self.field_values(expr.fields, expr.pos, types, values)
+
+    def expr_foreach_lit(self, expr: S.ForeachLit, types: Set[str], values: Set[str]) -> None:
+        self.type(expr.type, types)
+        self.field_values(expr.fields or (), expr.pos, types, values)
+        for e in expr.elems or ():
+            self.expr(e, types, values)
+
+    def expr_match(self, expr: S.Match, types: Set[str], values: Set[str]) -> None:
+        """Each arm's body sees the binders of its cases."""
+        self.expr(expr.scrutinee, types, values)
+        for arm in expr.arms:
+            bound: set[str] = set()
+            for case in arm.cases:
+                bound |= self.case_binders(case, types)
+            self.expr(arm.body, types, values | bound)
+
+    def case_binders(self, case: S.Case, types: Set[str]) -> set[str]:
+        """The locals a match case binds: a variant case's binders, but `_`."""
+        if case.kind != "variant":
+            return set()
+        assert case.path is not None
+        # A bare label names a variant of the scrutinee's sum, which inference knows.
+        if len(case.path.segments) == 1:
+            if case.path.segments[0][1]:
+                fail("a variant label takes no type arguments", case.path.pos)
+        else:
+            with self.reporting():
+                self.variant(case.path)
+        self.segment_args(case.path, types)
+        return {b for b in case.binders or () if b != "_"}
+
+    def expr_closure(self, expr: S.Closure, types: Set[str], values: Set[str]) -> None:
+        """The body sees the parameters."""
+        for _, _, t in expr.params:
+            if t is not None:
+                self.type(t, types)
+        if expr.ret is not None:
+            self.type(expr.ret, types)
+        self.expr(expr.body, types, values | {name for _, name, _ in expr.params})
+
+    def expr_foreach(self, expr: S.Foreach, types: Set[str], values: Set[str]) -> None:
+        """The body sees the item, and the binder naming its type."""
+        self.expr(expr.source, types, values)
+        self.expr(expr.body, types | ({expr.binder} if expr.binder else set()), values | {expr.name})
+
+    def expr_cast(self, expr: S.Cast, types: Set[str], values: Set[str]) -> None:
+        self.expr(expr.value, types, values)
+        self.type(expr.type, types)
+
+    def expr_while(self, expr: S.While, types: Set[str], values: Set[str]) -> None:
+        self.expr(expr.cond, types, values)
+        self.expr(expr.body, types, values)
+
+    def expr_for(self, expr: S.For, types: Set[str], values: Set[str]) -> None:
+        """The body sees the item."""
+        self.expr(expr.iterator, types, values)
+        self.expr(expr.body, types, values | {expr.name})
+
+    def expr_call(self, expr: S.Call, types: Set[str], values: Set[str]) -> None:
+        """A callee that is a path may construct a struct or variant (`S.(...)`), which it must name."""
+        self.expr(expr.callee, types, values)
+        for arg in expr.args:
+            self.expr(arg, types, values)
+        if isinstance(expr.callee, S.Path):
+            with self.reporting():
+                self.construction(expr.callee, expr.construct)
+
+    def expr_binop(self, expr: S.Binop, types: Set[str], values: Set[str]) -> None:
+        # A chain `a + b - c ...` nests to the left; a loop walks its links rather than recursion.
+        rights = []
+        left: S.Expr = expr
+        while isinstance(left, S.Binop):
+            rights.append(left.right)
+            left = left.left
+        self.expr(left, types, values)
+        for right in reversed(rights):
+            self.expr(right, types, values)
 
     def block(self, block: S.Block, types: Set[str], values: Set[str]) -> None:
         for s in block.stmts:
