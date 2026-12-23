@@ -840,35 +840,54 @@ fn has_equal(@cx: Domain!['k], xs: ArenaVec[Type['k], 'k], ty: Type['k]) -> bool
 }
 
 forall 'k.
-fn equal_all(@cx: Domain!['k], xs: ArenaVec[Type['k], 'k], ys: ArenaVec[Type['k], 'k], env: Alpha['k]) -> bool {
-    var ok = xs.len(&cx) == ys.len(&cx);
-    var i = 0usize;
-    while ok && i < xs.len(&cx) {
-        ok = equal_in(@cx, xs.at(&cx, i), ys.at(&cx, i), env);
-        i = i + 1usize;
-    }
-    ok
-}
-
-forall 'k.
-fn equal_members(@cx: Domain!['k], xs: ArenaVec[Member['k], 'k], ys: ArenaVec[Member['k], 'k], env: Alpha['k]) -> bool {
-    var ok = xs.len(&cx) == ys.len(&cx);
-    var i = 0usize;
-    while ok && i < xs.len(&cx) {
-        ok = xs.at(&cx, i).name.eq(&cx, ys.at(&cx, i).name) && equal_in(@cx, xs.at(&cx, i).ty, ys.at(&cx, i).ty, env);
-        i = i + 1usize;
-    }
-    ok
-}
-
-forall 'k.
 fn equal_in(@cx: Domain!['k], a: Type['k], b: Type['k], env: Alpha['k]) -> bool {
+    equal_noting(@cx, a, b, env, Option::None)
+}
+
+forall 'k.
+fn equal_all(@cx: Domain!['k], xs: ArenaVec[Type['k], 'k], ys: ArenaVec[Type['k], 'k], env: Alpha['k], found: Option[ArenaVec[Str['k], 'k]]) -> bool {
+    var ok = xs.len(&cx) == ys.len(&cx);
+    var i = 0usize;
+    while ok && i < xs.len(&cx) {
+        ok = equal_noting(@cx, xs.at(&cx, i), ys.at(&cx, i), env, found);
+        i = i + 1usize;
+    }
+    ok
+}
+
+forall 'k.
+fn equal_members(@cx: Domain!['k], xs: ArenaVec[Member['k], 'k], ys: ArenaVec[Member['k], 'k], env: Alpha['k], found: Option[ArenaVec[Str['k], 'k]]) -> bool {
+    var ok = xs.len(&cx) == ys.len(&cx);
+    var i = 0usize;
+    while ok && i < xs.len(&cx) {
+        ok = xs.at(&cx, i).name.eq(&cx, ys.at(&cx, i).name) && equal_noting(@cx, xs.at(&cx, i).ty, ys.at(&cx, i).ty, env, found);
+        i = i + 1usize;
+    }
+    ok
+}
+
+// `equal_in`; with `found`, two brands that differ are noted in it, in the order met, rather than
+// unequal (`brand_differences`).
+forall 'k.
+fn equal_noting(@cx: Domain!['k], a: Type['k], b: Type['k], env: Alpha['k], found: Option[ArenaVec[Str['k], 'k]]) -> bool {
     if type_tag(a) != type_tag(b) {
         return false;
     }
     match a {
         Skolem(x) => match b {
-            Skolem(y) => same_name(&cx, env, x, y),
+            Skolem(y) => {
+                if same_name(&cx, env, x, y) {
+                    return true;
+                }
+                match found {
+                    Some(noted) => {
+                        note_brand(@cx, noted, x);
+                        note_brand(@cx, noted, y);
+                        true
+                    },
+                    None => false,
+                }
+            },
             _ => false,
         },
         Named(x, xs) => match b {
@@ -876,18 +895,18 @@ fn equal_in(@cx: Domain!['k], a: Type['k], b: Type['k], env: Alpha['k]) -> bool 
                 if xs.is_empty(&cx) && ys.is_empty(&cx) && binds(&cx, env, x, y) {
                     same_name(&cx, env, x, y)
                 } else {
-                    x.eq(&cx, y) && equal_all(@cx, xs, ys, env)
+                    x.eq(&cx, y) && equal_all(@cx, xs, ys, env, found)
                 }
             },
             _ => false,
         },
         Exists(xs, p) => match b {
-            Exists(ys, q) => xs.len(&cx) == ys.len(&cx) && equal_in(@cx, p.copy(&cx), q.copy(&cx), bind(@cx, env, xs, ys)),
+            Exists(ys, q) => xs.len(&cx) == ys.len(&cx) && equal_noting(@cx, p.copy(&cx), q.copy(&cx), bind(@cx, env, xs, ys), found),
             _ => false,
         },
         Foreach(x) => match b {
-            Foreach(y) => x.indirect == y.indirect && equal_in(@cx, x.source.copy(&cx), y.source.copy(&cx), env)
-                && equal_in(@cx, x.body.copy(&cx), y.body.copy(&cx), bind(@cx, env, ArenaVec::one(@cx, x.binder), ArenaVec::one(@cx, y.binder))),
+            Foreach(y) => x.indirect == y.indirect && equal_noting(@cx, x.source.copy(&cx), y.source.copy(&cx), env, found)
+                && equal_noting(@cx, x.body.copy(&cx), y.body.copy(&cx), bind(@cx, env, ArenaVec::one(@cx, x.binder), ArenaVec::one(@cx, y.binder)), found),
             _ => false,
         },
         Fn(x) => match b {
@@ -895,44 +914,44 @@ fn equal_in(@cx: Domain!['k], a: Type['k], b: Type['k], env: Alpha['k]) -> bool 
                 if x.is_unsafe != y.is_unsafe || !x.places.eq(&cx, y.places) || !x.shared.eq(&cx, y.shared) || x.params.len(&cx) != y.params.len(&cx) {
                     return false;
                 }
-                equal_in(@cx, x.ret.copy(&cx), y.ret.copy(&cx), env) && equal_all(@cx, x.params, y.params, env)
+                equal_all(@cx, x.params, y.params, env, found) && equal_noting(@cx, x.ret.copy(&cx), y.ret.copy(&cx), env, found)
             },
             _ => false,
         },
         Struct(xs) => match b {
-            Struct(ys) => equal_members(@cx, xs, ys, env),
+            Struct(ys) => equal_members(@cx, xs, ys, env, found),
             _ => false,
         },
         Enum(xs) => match b {
-            Enum(ys) => equal_members(@cx, xs, ys, env),
+            Enum(ys) => equal_members(@cx, xs, ys, env, found),
             _ => false,
         },
         Array(x, n) => match b {
-            Array(y, m) => n == m && equal_in(@cx, x.copy(&cx), y.copy(&cx), env),
+            Array(y, m) => n == m && equal_noting(@cx, x.copy(&cx), y.copy(&cx), env, found),
             _ => false,
         },
         Tuple(xs) => match b {
-            Tuple(ys) => equal_all(@cx, xs, ys, env),
+            Tuple(ys) => equal_all(@cx, xs, ys, env, found),
             _ => false,
         },
         Ptr(x) => match b {
-            Ptr(y) => equal_in(@cx, x.copy(&cx), y.copy(&cx), env),
+            Ptr(y) => equal_noting(@cx, x.copy(&cx), y.copy(&cx), env, found),
             _ => false,
         },
         NonNull(x) => match b {
-            NonNull(y) => equal_in(@cx, x.copy(&cx), y.copy(&cx), env),
+            NonNull(y) => equal_noting(@cx, x.copy(&cx), y.copy(&cx), env, found),
             _ => false,
         },
         Obligation(x) => match b {
-            Obligation(y) => equal_in(@cx, x.copy(&cx), y.copy(&cx), env),
+            Obligation(y) => equal_noting(@cx, x.copy(&cx), y.copy(&cx), env, found),
             _ => false,
         },
         Ownership(x) => match b {
-            Ownership(y) => equal_in(@cx, x.copy(&cx), y.copy(&cx), env),
+            Ownership(y) => equal_noting(@cx, x.copy(&cx), y.copy(&cx), env, found),
             _ => false,
         },
         Brand(x) => match b {
-            Brand(y) => equal_in(@cx, x.copy(&cx), y.copy(&cx), env),
+            Brand(y) => equal_noting(@cx, x.copy(&cx), y.copy(&cx), env, found),
             _ => false,
         },
         _ => C::same(&cx, a, b),
@@ -2463,7 +2482,7 @@ fn render(@cx: Domain!['k], ty: Type['k]) -> Str['k] {
 forall 'k.
 fn brand_differences(@cx: Domain!['k], a: Type['k], b: Type['k]) -> Option[ArenaVec[Str['k], 'k]] {
     let found: ArenaVec[Str['k], 'k] = ArenaVec::new(@cx);
-    if differ_in(@cx, a, b, alpha(), found) { Option::Some.(found) } else { Option::None }
+    if equal_noting(@cx, a, b, alpha(), Option::Some.(found)) { Option::Some.(found) } else { Option::None }
 }
 
 forall 'k.
@@ -2473,109 +2492,3 @@ fn note_brand(@cx: Domain!['k], found: ArenaVec[Str['k], 'k], label: Str['k]) {
     }
 }
 
-forall 'k.
-fn differ_all(@cx: Domain!['k], xs: ArenaVec[Type['k], 'k], ys: ArenaVec[Type['k], 'k], env: Alpha['k], found: ArenaVec[Str['k], 'k]) -> bool {
-    var ok = xs.len(&cx) == ys.len(&cx);
-    var i = 0usize;
-    while ok && i < xs.len(&cx) {
-        ok = differ_in(@cx, xs.at(&cx, i), ys.at(&cx, i), env, found);
-        i = i + 1usize;
-    }
-    ok
-}
-
-forall 'k.
-fn differ_members(@cx: Domain!['k], xs: ArenaVec[Member['k], 'k], ys: ArenaVec[Member['k], 'k], env: Alpha['k], found: ArenaVec[Str['k], 'k]) -> bool {
-    var ok = xs.len(&cx) == ys.len(&cx);
-    var i = 0usize;
-    while ok && i < xs.len(&cx) {
-        ok = xs.at(&cx, i).name.eq(&cx, ys.at(&cx, i).name);
-        i = i + 1usize;
-    }
-    ok && differ_all(@cx, member_types(@cx, xs), member_types(@cx, ys), env, found)
-}
-
-// `equal_in`, except that two brands that differ are noted in `found` rather than unequal.
-forall 'k.
-fn differ_in(@cx: Domain!['k], a: Type['k], b: Type['k], env: Alpha['k], found: ArenaVec[Str['k], 'k]) -> bool {
-    if type_tag(a) != type_tag(b) {
-        return false;
-    }
-    match a {
-        Skolem(x) => match b {
-            Skolem(y) => {
-                if !same_name(&cx, env, x, y) {
-                    note_brand(@cx, found, x);
-                    note_brand(@cx, found, y);
-                }
-                true
-            },
-            _ => false,
-        },
-        Named(x, xs) => match b {
-            Named(y, ys) => {
-                if xs.is_empty(&cx) && ys.is_empty(&cx) && binds(&cx, env, x, y) {
-                    same_name(&cx, env, x, y)
-                } else {
-                    x.eq(&cx, y) && differ_all(@cx, xs, ys, env, found)
-                }
-            },
-            _ => false,
-        },
-        Exists(xs, p) => match b {
-            Exists(ys, q) => xs.len(&cx) == ys.len(&cx) && differ_in(@cx, p.copy(&cx), q.copy(&cx), bind(@cx, env, xs, ys), found),
-            _ => false,
-        },
-        Foreach(x) => match b {
-            Foreach(y) => x.indirect == y.indirect && differ_in(@cx, x.source.copy(&cx), y.source.copy(&cx), env, found)
-                && differ_in(@cx, x.body.copy(&cx), y.body.copy(&cx), bind(@cx, env, ArenaVec::one(@cx, x.binder), ArenaVec::one(@cx, y.binder)), found),
-            _ => false,
-        },
-        Fn(x) => match b {
-            Fn(y) => {
-                if x.is_unsafe != y.is_unsafe || !x.places.eq(&cx, y.places) || !x.shared.eq(&cx, y.shared) || x.params.len(&cx) != y.params.len(&cx) {
-                    return false;
-                }
-                differ_all(@cx, x.params, y.params, env, found) && differ_in(@cx, x.ret.copy(&cx), y.ret.copy(&cx), env, found)
-            },
-            _ => false,
-        },
-        Struct(xs) => match b {
-            Struct(ys) => differ_members(@cx, xs, ys, env, found),
-            _ => false,
-        },
-        Enum(xs) => match b {
-            Enum(ys) => differ_members(@cx, xs, ys, env, found),
-            _ => false,
-        },
-        Array(x, n) => match b {
-            Array(y, m) => n == m && differ_in(@cx, x.copy(&cx), y.copy(&cx), env, found),
-            _ => false,
-        },
-        Tuple(xs) => match b {
-            Tuple(ys) => differ_all(@cx, xs, ys, env, found),
-            _ => false,
-        },
-        Ptr(x) => match b {
-            Ptr(y) => differ_in(@cx, x.copy(&cx), y.copy(&cx), env, found),
-            _ => false,
-        },
-        NonNull(x) => match b {
-            NonNull(y) => differ_in(@cx, x.copy(&cx), y.copy(&cx), env, found),
-            _ => false,
-        },
-        Obligation(x) => match b {
-            Obligation(y) => differ_in(@cx, x.copy(&cx), y.copy(&cx), env, found),
-            _ => false,
-        },
-        Ownership(x) => match b {
-            Ownership(y) => differ_in(@cx, x.copy(&cx), y.copy(&cx), env, found),
-            _ => false,
-        },
-        Brand(x) => match b {
-            Brand(y) => differ_in(@cx, x.copy(&cx), y.copy(&cx), env, found),
-            _ => false,
-        },
-        _ => C::same(&cx, a, b),
-    }
-}
