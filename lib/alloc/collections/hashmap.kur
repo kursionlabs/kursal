@@ -1,7 +1,10 @@
 //! Owning hash maps and sets, open-addressed.
-// An open-addressed hash table with linear probing. Like
-// `alloc::collections::vec`, it owns its storage through an `Allocation!`
-// and hands out `Exclusive!`/`Ref` access, with no witness type of its own.
+// An open-addressed hash table with linear probing. `HashMapIn![K, V, B,
+// 'a]` owns a block of the memory source `'a` (`alloc::heap::MemorySource`)
+// holding its table, and the entries in it; `HashMap![K, V]` is the heap's,
+// hashing with SipHash under a `Seed`. Every operation works on the table
+// directly, as `alloc::collections::vec`'s do on a vector's block: the map
+// is one value, with no brand of its own.
 //
 // `get`, `insert` and `remove` hash and compare keys through their
 // `Hash`/`Eq` instances, read through a context lent shared, and are safe.
@@ -23,8 +26,9 @@
 //     bytes (`Buffer!`) is looked up by a view of them (a probe of
 //     another type), so no key is built to look one up.
 //   - Every map hashes its keys with a builder (`core::hash::BuildHash`),
-//     its last type parameter: a `HashMap!` the one it is made with, an
-//     `ArenaMap` one it makes from its arena's seed. A `Seed` builds
+//     its last type parameter: a `HashMapIn!` the one it is made with (a
+//     `HashMap!` a `Seed`), an `ArenaMap` one it makes from its arena's
+//     seed. A `Seed` builds
 //     SipHash under it, the hash for keys from outside. A `HashMap!`'s
 //     `each` and `drain` visit the keys in an order the hash decides,
 //     which a hosted program's seed (`std::process::hash_seed`) changes
@@ -55,38 +59,34 @@
 // and moved only with its entry. `K` and `V` are `Sized`, as a raw read or
 // write is never at a zero-size type.
 //
-// Adopting the block. `Allocation!::adopt` asks for an initialized `T`; the
-// block is adopted as `u8`s, and its first byte is a control byte, written
-// when the table is made. The region never leaves this module
-// and is never read as a `u8` through the `Ref`: it is taken apart into the
-// base address (`into_parts`), and slots are read only where their control
-// byte says they are full. Releasing it (`release`, for the `Copy` `u8`)
-// reads nothing; the entries in it stay tracked by the control bytes.
+// Binding. A caller that wants references to values binds the map
+// (`bind`): a fresh brand, its root, a `Copy` view (`MapView`) that finds a
+// value's `Ref` under the brand, and a receipt (`BoundMap!`) that holds the
+// map until the root comes back (`Discharge`). The map cannot change while
+// it is bound, since the receipt exposes nothing of it, so the table and
+// every `Ref` into it stay valid for as long as the root lives. The view
+// reads the stored keys to find a slot, so each lookup is lent a token of
+// the brand (`Tag!`: the root or any node split from it), the capability
+// itself, held for the call, and builds the `Ref` while it is lent: once
+// the root is back, no view reads the table again, which an insert may have
+// built again elsewhere.
 //
-// Brand policy: `insert`, `remove` and `clear` always return a fresh
-// `Exclusive!['2]`, minted by `Allocation!::adopt` and sealed by the
-// operation's `exists '2.` return, whether or not an entry was added,
-// replaced or freed. `len` and `is_empty` read the map's own count and
-// present no capability; the lookups present the caller's `Exclusive!['k]`
-// and hand it back. `insert` may build the table again, moving every entry,
-// and `remove` moves an entry out, so a `Ref[V,'k]` taken before either
-// cannot be used after it. `drain` and `dispose` consume the capability
-// with the map.
+// `HashMapIn!`, `Table`, `MapView` and `BoundMap!` are not `exposed`: a
+// foreign module cannot build or destructure them, so no forged map pairs a
+// block with a `cap` or counts it does not have.
 
 use package as alloc;
 
 use alloc::collections::group::{load, lowest_byte, matching, not_full, rest};
 
-use alloc::heap::Uninit!;
-use alloc::heap::{AllocError, HeapAllocator, Storage, abort};
+use alloc::heap::{AllocError, AllocateIn, HeapAllocator, Release, UninitIn!, abort, try_alloc_in};
 use alloc::heap::{checked_add, checked_mul};
-use core::cap::Exclusive!;
+use core::cap::{Brand, Exclusive!, Tag!};
 use core::marker::{Obligation, Ownership, obligation, ownership};
-use core::mem::{Ref, alignof, sizeof};
+use core::mem::{Ref, alignof, lend, sizeof};
 use core::ptr::offset;
-use alloc::owned::Allocation!;
 use core::cmp::Eq;
-use core::hash::{HashesBy, key_hash};
+use core::hash::{HashesBy, Seed, key_hash};
 use core::iter::{Iterate, Pair, fold_by_next};
 use core::option::{Option, Result};
 use core::process::trap;
@@ -95,10 +95,9 @@ use core::process::trap;
 /// the slots, the bytes from one slot to the next and from a slot's key to
 /// its value, and the mask that wraps a slot index (`cap - 1`).
 ///
-/// It stores only pointers, so it is Copy whatever `K` and `V` are. Neither
-/// `Table` nor `HashMap!` is `exposed`, so other modules cannot build or
-/// destructure them: a forged one with a mismatched `cap` or `mask` would
-/// index past the block.
+/// It stores only pointers, so it is Copy whatever `K` and `V` are. It is
+/// not `exposed`: a forged one with a mismatched `cap` or `mask` would index
+/// past the block.
 forall K, V.
 struct Table {
     ctrl: *u8,
@@ -110,26 +109,25 @@ struct Table {
     types: *(K, V),
 }
 
-/// A hash map that owns its keys and values, under brand `'k`, hashing
-/// them with the builder `B` it was made with (`core::hash::BuildHash`):
-/// a `Seed` for SipHash under it.
-///
-/// `alloc` is the table's block, keys and values included, and `deleted`
-/// counts the slots whose entry was removed. The block's free takes its
-/// address from `alloc`, never from a `Ref`.
-forall K, V, B, 'k.
-struct HashMap! {
-    alloc: Allocation![u8, 'k],
-    table: Ref[u8, 'k],
+/// A hash map in one block of the source `'a`, owning its keys and values,
+/// hashing them with the builder `B` it was made with
+/// (`core::hash::BuildHash`). `deleted` counts the slots whose entry was
+/// removed. It carries an `Ownership[(K, V)]` (`core::marker`): a value may
+/// hold a map of its own type, as a tree's node holds its children.
+forall K, V, B, 'a.
+struct HashMapIn! {
+    block: UninitIn!['a],
     cap: usize,
     len: usize,
     deleted: usize,
     builder: B,
-    // `alloc` is the obligation for the table, which holds the keys and
-    // values where the ownership-cycle check does not look
-    // (`core::marker`): no `K` or `V` holds the map that holds it.
-    owes: Obligation[(K, V)],
+    owns: Ownership[(K, V)],
 }
+
+/// A map on the heap, hashing with SipHash under a `Seed`.
+forall K, V.
+type HashMap! = HashMapIn![K, V, Seed, 'static];
+
 
 /// `n` rounded up to a multiple of `a`, a power of two, or `None` when that
 /// does not fit in a `usize`.
@@ -199,20 +197,21 @@ unsafe fn value_at(t: Table[K, V], i: usize) -> *V {
     unsafe (unsafe offset(t.slots, i * t.stride + t.value) as *V)
 }
 
-/// A block for a table of `cap` slots, every slot empty, or the allocation
-/// failure. `cap` is a power of two, at least 8.
-forall K, V where Sized[K], Sized[V].
-fn try_alloc_table(cap: usize) -> Result[Uninit!, AllocError] {
+
+/// A block of `source` for a table of `cap` slots, every slot empty, or the
+/// allocation failure. `cap` is a power of two, at least 8.
+forall K, V, A, S, 'a where Sized[K], Sized[V], AllocateIn[A -> S, 'a].
+fn try_alloc_table(&source: A, cap: usize) -> Result[UninitIn!['a], AllocError] {
     // `try_layout` refuses a table whose size does not fit; the rest is
     // `layout`'s.
     let size = match try_layout[K, V](cap) {
         Some(sizes) => sizes.3,
         None => return Result::Err.(AllocError::OutOfMemory),
     };
-    match Storage::try_alloc(size) {
+    match try_alloc_in(&source, size) {
         Err(e) => Result::Err.(e),
-        Ok(u) => {
-            let (raw, extent) = u.into_parts();
+        Ok(block) => {
+            let raw = unsafe block.&as_ptr();
             // The block has `size` bytes, the first `cap` of them its
             // control bytes.
             var i = 0usize;
@@ -220,21 +219,20 @@ fn try_alloc_table(cap: usize) -> Result[Uninit!, AllocError] {
                 unsafe *(unsafe offset(raw, i)) = 0u8;
                 i = i + 1usize;
             }
-            // `adopt_raw_sized`'s obligation: `raw` and `extent` are what
-            // `u` held, a live block nothing else owns.
-            Result::Ok.(unsafe HeapAllocator::adopt_raw_sized(raw, extent))
+            Result::Ok.(block)
         },
     }
 }
 
 /// `try_alloc_table`, aborting on failure.
-forall K, V where Sized[K], Sized[V].
-fn alloc_table(cap: usize) -> Uninit! {
-    match try_alloc_table[K, V](cap) {
-        Ok(u) => u,
+forall K, V, A, S, 'a where Sized[K], Sized[V], AllocateIn[A -> S, 'a].
+fn alloc_table(&source: A, cap: usize) -> UninitIn!['a] {
+    match try_alloc_table[K, V, A, S, 'a](&source, cap) {
+        Ok(block) => block,
         Err(e) => unsafe abort(),
     }
 }
+
 
 /// The control byte of a full slot whose key hashes to `hash`: the hash's
 /// top seven bits, with the high bit set.
@@ -248,7 +246,10 @@ fn is_full(c: u8) -> bool {
 }
 
 /// Whether the stored key at `a` equals the probe `b`, both read where they
-/// are. Caller: `a` is a live key nothing else touches during the call.
+/// are. Caller: `a` is a live key that nothing writes during the call.
+/// Other reads of it may overlap the call: a bound map is read through
+/// every token split from its root (`MapView`), and an `Eq` instance may
+/// look up the same table from inside a comparison, through its context.
 forall K, Q, C where Eq[K, Q, C], Sized[K].
 unsafe fn key_matches(&cx: C, a: *K, &b: Q) -> bool {
     Eq[K, Q, C]::eq(&cx, unsafe &*a, &b)
@@ -270,8 +271,10 @@ unsafe fn group_at(t: Table[K, V], start: usize) -> u64 {
 
 /// The slot of the key equal to `probe`, whose hash is `hash`, or
 /// `t.mask + 1` (the table's `cap`) when there is none. Caller: `t` is a
-/// live table of the map, which nothing else touches during the call, with
-/// an empty slot.
+/// live table of the map with an empty slot, which nothing writes during
+/// the call. A lookup only reads the control bytes and keys, so lookups of
+/// one table may overlap, as for `key_matches`; every write (`insert_in`,
+/// `remove`, a rebuild) has the map to itself.
 forall K, V, Q, C where Eq[K, Q, C], Sized[K], Sized[V].
 unsafe fn find(&cx: C, t: Table[K, V], hash: u64, &probe: Q) -> usize {
     let tag = tag_of(hash);
@@ -318,25 +321,17 @@ unsafe fn fill(t: Table[K, V], i: usize, c: u8, key: K, val: V) {
     unsafe *(unsafe value_at(t, i)) = val;
 }
 
-/// A table of `new_cap` slots with every entry of the `old_cap` in `old`
-/// moved into it; frees `old`. Caller: `old` is the map's block, released
-/// from its record, and `new_cap`, a power of two, has room for its entries
-/// with an empty slot left. Used by `HashMap!::insert`; not meant for
-/// direct use.
-forall K, V, C, H, B where HashesBy[K, C, B -> H], Sized[K], Sized[V], Copy[B].
-unsafe fn rebuild(&cx: C, builder: B, old: Uninit!, old_cap: usize, new_cap: usize) -> Uninit! {
-    unsafe rebuild_into[K, V, C, H, B](&cx, builder, old, old_cap, alloc_table[K, V](new_cap), new_cap)
-}
 
-/// `rebuild`, into `fresh`, a table of `new_cap` empty slots
-/// (`try_alloc_table`'s): for a caller that allocates it fallibly first.
-/// Caller: as for `rebuild`.
-forall K, V, C, H, B where HashesBy[K, C, B -> H], Sized[K], Sized[V], Copy[B].
-unsafe fn rebuild_into(&cx: C, builder: B, old: Uninit!, old_cap: usize, fresh: Uninit!, new_cap: usize) -> Uninit! {
-    let (to_raw, to_extent) = fresh.into_parts();
-    let (from_raw, from_extent) = old.into_parts();
-    let from = unsafe table[K, V](from_raw, old_cap);
-    let to = unsafe table[K, V](to_raw, new_cap);
+/// Every entry of the `old_cap` slots in `old` moved into `fresh`, a table of
+/// `new_cap` empty slots (`try_alloc_table`'s), which comes back first, and
+/// `old` with no entry left, to give back to its source. Caller: `old` is
+/// the map's table, taken from it, and `new_cap`, a power of two, has room
+/// for its entries with an empty slot left. Used by the map's growth; not
+/// meant for direct use.
+forall K, V, C, H, B, 'a where HashesBy[K, C, B -> H], Sized[K], Sized[V], Copy[B].
+unsafe fn rebuild_into(&cx: C, builder: B, old: UninitIn!['a], old_cap: usize, fresh: UninitIn!['a], new_cap: usize) -> (UninitIn!['a], UninitIn!['a]) {
+    let from = unsafe table[K, V](unsafe old.&as_ptr(), old_cap);
+    let to = unsafe table[K, V](unsafe fresh.&as_ptr(), new_cap);
     var i = 0usize;
     while i < old_cap {
         let c = unsafe *(unsafe offset(from.ctrl, i));
@@ -349,139 +344,69 @@ unsafe fn rebuild_into(&cx: C, builder: B, old: Uninit!, old_cap: usize, fresh: 
         }
         i = i + 1usize;
     }
-    // `adopt_raw_sized`'s obligation: both blocks are what their `Uninit!`
-    // held; the old one holds no entry now, and is freed unread.
-    Dispose::dispose(unsafe HeapAllocator::adopt_raw_sized(from_raw, from_extent));
-    unsafe HeapAllocator::adopt_raw_sized(to_raw, to_extent)
+    (fresh, old)
 }
 
-impl HashMap! {
-    /// An empty map with room for at least `entries` before it grows (and 8
-    /// slots at least), under a fresh brand, that hashes its keys with
-    /// `builder`, or the allocation failure, as when the table's size does
-    /// not fit in a `usize`. Growing it later (`insert`) aborts on failure;
-    /// `try_reserve` grows it fallibly.
-    forall K, V, B where Sized[K], Sized[V], Copy[B].
-    fn try_with_capacity(builder: B, entries: usize) -> Result[exists '1. (Exclusive!['1], HashMap![K, V, B, '1]), AllocError] {
+/// `rebuild_into` a table of `new_cap` slots from `source`, aborting when it
+/// cannot be had, and `old`, emptied, given back to `source`. Caller: as for
+/// `rebuild_into`, with `old` a block of `source`'s.
+forall K, V, A, S, C, H, B, 'a where AllocateIn[A -> S, 'a], Release[A -> 'a], HashesBy[K, C, B -> H], Sized[K], Sized[V], Copy[B].
+unsafe fn rebuild(&source: A, &cx: C, builder: B, old: UninitIn!['a], old_cap: usize, new_cap: usize) -> UninitIn!['a] {
+    let fresh = alloc_table[K, V, A, S, 'a](&source, new_cap);
+    let (grown, emptied) = unsafe rebuild_into[K, V, C, H, B, 'a](&cx, builder, old, old_cap, fresh, new_cap);
+    Release[A -> 'a]::release(&source, emptied);
+    grown
+}
+
+forall K, V, B, 'a where Sized[K], Sized[V], Copy[B].
+impl HashMapIn![K, V, B, 'a] {
+    /// An empty map of `source`'s with room for at least `entries` before it
+    /// grows (and 8 slots at least), that hashes its keys with `builder`, or
+    /// the allocation failure, as when the table's size does not fit in a
+    /// `usize`. Growing it later (`insert_in`) aborts on failure;
+    /// `try_reserve_in` grows it fallibly.
+    forall A, S where AllocateIn[A -> S, 'a].
+    fn try_with_capacity_in(&source: A, builder: B, entries: usize) -> Result[HashMapIn![K, V, B, 'a], AllocError] {
         let cap = match slots_for(entries) {
             Some(cap) => cap,
             None => return Result::Err.(AllocError::OutOfMemory),
         };
-        match try_alloc_table[K, V](cap) {
+        match try_alloc_table[K, V, A, S, 'a](&source, cap) {
+            Ok(block) => Result::Ok.(HashMapIn!.{ block, cap, len: 0usize, deleted: 0usize, builder, owns: ownership() }),
             Err(e) => Result::Err.(e),
-            Ok(u) => {
-                // `adopt`'s obligation: see "Adopting the block" in the header.
-                let exists 'open1. (a, tag, r) = unsafe Allocation!::adopt[u8](u);
-                Result::Ok.(pack 'open1. (tag, HashMap!.{ alloc: a, table: r, cap, len: 0usize, deleted: 0usize, builder, owes: obligation() }))
-            },
         }
     }
 
-    /// An empty map with room for at least `entries`, under a fresh brand,
-    /// that hashes its keys with `builder`: `try_with_capacity`, aborting on
-    /// failure.
-    forall K, V, B where Sized[K], Sized[V], Copy[B].
-    fn with_capacity(builder: B, entries: usize) -> exists '1. (Exclusive!['1], HashMap![K, V, B, '1]) {
-        match HashMap!::try_with_capacity[K, V, B](builder, entries) {
+    /// `try_with_capacity_in`, aborting on failure.
+    forall A, S where AllocateIn[A -> S, 'a].
+    fn with_capacity_in(&source: A, builder: B, entries: usize) -> HashMapIn![K, V, B, 'a] {
+        match HashMapIn![K, V, B, 'a]::try_with_capacity_in(&source, builder, entries) {
             Ok(map) => map,
             Err(e) => unsafe abort(),
         }
     }
 
-    /// An empty map with 8 slots, under a fresh brand, that hashes its keys
-    /// with `builder`, or the allocation failure.
-    forall K, V, B where Sized[K], Sized[V], Copy[B].
-    fn try_new(builder: B) -> Result[exists '1. (Exclusive!['1], HashMap![K, V, B, '1]), AllocError] {
-        let cap = 8usize;
-        match try_alloc_table[K, V](cap) {
-            Err(e) => Result::Err.(e),
-            Ok(u) => {
-                // `adopt`'s obligation: see "Adopting the block" in the header.
-                let exists 'open1. (a, tag, r) = unsafe Allocation!::adopt[u8](u);
-                Result::Ok.(pack 'open1. (tag, HashMap!.{ alloc: a, table: r, cap, len: 0usize, deleted: 0usize, builder, owes: obligation() }))
-            },
-        }
+    /// An empty map of `source`'s with 8 slots, that hashes its keys with
+    /// `builder`, aborting on failure.
+    forall A, S where AllocateIn[A -> S, 'a].
+    fn new_in(&source: A, builder: B) -> HashMapIn![K, V, B, 'a] {
+        HashMapIn![K, V, B, 'a]::with_capacity_in(&source, builder, 0usize)
     }
 
-    /// An empty map with 8 slots, under a fresh brand, that hashes its keys
-    /// with `builder`: `try_new`, aborting on failure.
-    forall K, V, B where Sized[K], Sized[V], Copy[B].
-    fn new(builder: B) -> exists '1. (Exclusive!['1], HashMap![K, V, B, '1]) {
-        match HashMap!::try_new[K, V, B](builder) {
-            Ok(map) => map,
-            Err(e) => unsafe abort(),
-        }
+    /// The table, as pointers into the block. Caller: uses them only while
+    /// the map holds the block and its table is not built again.
+    unsafe fn slots(&self) -> Table[K, V] {
+        unsafe table[K, V](unsafe self.block.&as_ptr(), self.cap)
     }
-}
 
-forall K, V, B, 'k where Sized[K], Sized[V], Copy[B].
-impl HashMap![K, V, B, 'k] {
-    /// How many entries the map holds. The count is the map's own field,
-    /// not a read of its storage, so no capability is presented.
+    /// How many entries the map holds.
     fn len(&self) -> usize {
         self.len
     }
 
     /// Whether the map holds no entries.
     fn is_empty(&self) -> bool {
-        self.&len() == 0usize
-    }
-
-    /// Consumes the map: hands every key and value to `f`, then frees the
-    /// table. For entries that have no `Dispose` to `()`; `dispose` is the
-    /// form for those that are. The free takes its address from `alloc`,
-    /// recorded by `Allocation!::adopt`.
-    fn dispose_with(self, tag: Exclusive!['k], f: fn(K, V) -> ()) -> () {
-        let { alloc: a, table: r, cap, len: n, deleted, builder, owes: _ } = self;
-        let (base, m) = r.into_parts();
-        let t = unsafe table[K, V](base, cap);
-        var i = 0usize;
-        while i < cap {
-            // A full slot's entry is live, and moves out once.
-            if is_full(unsafe *(unsafe offset(t.ctrl, i))) {
-                f(unsafe *(unsafe key_at(t, i)), unsafe *(unsafe value_at(t, i)));
-            }
-            i = i + 1usize;
-        }
-        a.release(tag).dispose()
-    }
-}
-
-/// Disposes of one entry: the function `dispose` and `clear` hand
-/// `dispose_with`.
-forall K, V where Dispose[K -> ()], Dispose[V -> ()].
-fn dispose_entry(key: K, value: V) -> () {
-    key.dispose();
-    value.dispose()
-}
-
-forall K, V, B, 'k where Dispose[K -> ()], Dispose[V -> ()], Sized[K], Sized[V], Copy[B].
-impl HashMap![K, V, B, 'k] {
-    /// Consumes the map: disposes of every key and value, then frees the map.
-    fn dispose(self, tag: Exclusive!['k]) -> () {
-        self.dispose_with(tag, dispose_entry[K, V])
-    }
-
-    /// Removes and disposes of every entry, and keeps the table, so the map
-    /// holds as many again without growing. The entries are gone, so the
-    /// map comes back freshly branded, as from `remove`.
-    fn clear(self, tag: Exclusive!['k]) -> exists '2. (Exclusive!['2], HashMap![K, V, B, '2]) {
-        let { alloc: a, table: r, cap, len: n, deleted, builder, owes: _ } = self;
-        let (base, m) = r.into_parts();
-        let t = unsafe table[K, V](base, cap);
-        var i = 0usize;
-        while i < cap {
-            let c = unsafe offset(t.ctrl, i);
-            // As in `dispose_with`; the slot is then empty.
-            if is_full(unsafe *c) {
-                dispose_entry[K, V](unsafe *(unsafe key_at(t, i)), unsafe *(unsafe value_at(t, i)));
-            }
-            unsafe *c = 0u8;
-            i = i + 1usize;
-        }
-        // `adopt`'s obligation: see "Adopting the block" in the header.
-        let exists 'open1. (a2, tag2, r2) = unsafe Allocation!::adopt[u8](a.release(tag));
-        pack 'open1. (tag2, HashMap!.{ alloc: a2, table: r2, cap, len: 0usize, deleted: 0usize, builder, owes: obligation() })
+        self.len == 0usize
     }
 }
 
@@ -498,48 +423,52 @@ impl HashMap![K, V, B, 'k] {
 // the one it stands for (`Eq[K, Q, C]`): the key type itself, or a view of
 // an owned key, so that no key is built to look one up. A key the map only
 // looks up is lent by place all the way down, so a lookup allocates
-// nothing.
+// nothing. An operation that may build the table again takes the source
+// beside it (`source`, then `cx`), to take the new table from and give the
+// old one back to.
 
-forall K, V, B, 'k where Sized[K], Sized[V], Copy[B].
-impl HashMap![K, V, B, 'k] {
-    /// Whether the key `probe` stands for is in the map.
+forall K, V, B, 'a where Sized[K], Sized[V], Copy[B].
+impl HashMapIn![K, V, B, 'a] {
+    /// The slot of the key `probe` stands for, or the table's `cap` when it
+    /// is absent.
     forall Q, C, H where HashesBy[Q, C, B -> H], Eq[K, Q, C].
-    fn contains(@self, @tag: Exclusive!['k], &cx: C, &probe: Q) -> bool {
-        (self.@get(@tag, &cx, &probe)).is_some()
+    fn slot_of(&self, &cx: C, &probe: Q) -> usize {
+        // The map is lent shared, so its table stays as it is.
+        unsafe find[K, V, Q, C](&cx, unsafe self.&slots(), key_hash(&cx, &probe, &self.builder), &probe)
     }
 
-    /// The value stored under the key `probe` stands for, if any. Inlined
-    /// wherever it is called, as `ArenaMap`'s `find` is: a loop of lookups in
-    /// a table larger than the caches, where each mostly waits on a miss,
-    /// ran about a tenth faster with it inlined, with the same misses and
-    /// fewer instructions.
-    #[inline(always)]
+    /// Whether the key `probe` stands for is in the map.
     forall Q, C, H where HashesBy[Q, C, B -> H], Eq[K, Q, C].
-    fn get(@self, @tag: Exclusive!['k], &cx: C, &probe: Q) -> Option[Ref[V, 'k]] {
-        // The map's `Copy` fields, read where they are: the map does not
-        // change, so nothing is written back.
-        let cap = self.cap;
-        let (base, m) = self.table.into_parts();
-        let t = unsafe table[K, V](base, cap);
-        let i = unsafe find[K, V, Q, C](&cx, t, key_hash(&cx, &probe, &self.builder), &probe);
-        if i < cap {
-            Option::Some.(unsafe Ref::from_raw(unsafe value_at(t, i), m))
+    fn contains(&self, &cx: C, &probe: Q) -> bool {
+        let i = self.&slot_of(&cx, &probe);
+        i < self.cap
+    }
+
+    /// Calls `f` on the value of the key `probe` stands for, where it lives:
+    /// `f` gets it through `@`, and nothing is copied out or back. When
+    /// the key is absent `f` goes uncalled.
+    forall Q, C, Ret, H where HashesBy[Q, C, B -> H], Eq[K, Q, C].
+    fn update(@self, &cx: C, &probe: Q, @f: closure(@_: V) -> Ret) -> Option[Ret] {
+        let i = self.&slot_of(&cx, &probe);
+        if i < self.cap {
+            // The slot is full, and nothing else reaches its value while the
+            // map is lent to this call.
+            Option::Some.(unsafe lend(unsafe value_at(unsafe self.&slots(), i), @f))
         } else {
             Option::None
         }
     }
 
-    /// Stores `val` under `key`. When `key` was already present, the entry
-    /// takes `key` and `val`, and the stored key and value come back. The
-    /// table may be built again, so the map comes back freshly branded.
-    forall C, H where HashesBy[K, C, B -> H], Eq[K, K, C].
-    fn insert(self, tag: Exclusive!['k], &cx: C, key: K, val: V) -> exists '2. (Exclusive!['2], HashMap![K, V, B, '2], Option[(K, V)]) {
-        let { alloc: a, table: r, cap, len: n, deleted, builder, owes: _ } = self;
-        let (base, m) = r.into_parts();
-        let hash = key_hash(&cx, &key, &builder);
-        let t = unsafe table[K, V](base, cap);
+    /// Stores `val` under `key`, building the table again through `source`
+    /// when it is too full. When `key` was already present, the entry takes
+    /// `key` and `val`, and the stored key and value come back.
+    forall A, S, C, H where AllocateIn[A -> S, 'a], Release[A -> 'a], HashesBy[K, C, B -> H], Eq[K, K, C].
+    fn insert_in(@self, &source: A, &cx: C, key: K, val: V) -> Option[(K, V)] {
+        let hash = key_hash(&cx, &key, &self.builder);
+        let cap = self.cap;
+        let t = unsafe self.&slots();
         let i = unsafe find[K, V, K, C](&cx, t, hash, &key);
-        let (u, new_cap, new_len, new_deleted, found) = if i < cap {
+        if i < cap {
             // The slot is full: its entry comes back, and the new one takes
             // its place.
             let kp = unsafe key_at(t, i);
@@ -548,39 +477,39 @@ impl HashMap![K, V, B, 'k] {
             let old = unsafe *vp;
             unsafe *kp = key;
             unsafe *vp = val;
-            (a.release(tag), cap, n, deleted, Option::Some.((stored, old)))
+            return Option::Some.((stored, old));
+        }
+        let { block, cap: _, len: n, deleted, builder, owns } = self;
+        // Seven eighths of `cap`, with no product to wrap.
+        let most = cap - cap / 8usize;
+        let full = n + deleted >= most;
+        let grown = if full && n >= most / 2usize { checked_mul(cap, 2usize) } else { cap };
+        let (block, d) = if full {
+            // `rebuild`'s obligation: the map's own table, and `grown` a
+            // power of two with room for one entry more than it holds.
+            (unsafe rebuild[K, V, A, S, C, H, B, 'a](&source, &cx, builder, block, cap, grown), 0usize)
         } else {
-            // Seven eighths of `cap`, with no product to wrap.
-            let most = cap - cap / 8usize;
-            let full = n + deleted >= most;
-            let grown = if full && n >= most / 2usize { checked_mul(cap, 2usize) } else { cap };
-            let (u, d) = if full {
-                (unsafe rebuild[K, V, C, H, B](&cx, builder, a.release(tag), cap, grown), 0usize)
-            } else {
-                (a.release(tag), deleted)
-            };
-            let (raw, extent) = u.into_parts();
-            let t2 = unsafe table[K, V](raw, grown);
-            let j = unsafe free_slot(t2, hash);
-            let d2 = if unsafe *(unsafe offset(t2.ctrl, j)) == 1u8 { d - 1usize } else { d };
-            unsafe fill(t2, j, tag_of(hash), key, val);
-            // `adopt_raw_sized`'s obligation: what `u` held.
-            (unsafe HeapAllocator::adopt_raw_sized(raw, extent), grown, n + 1usize, d2, Option::None)
+            (block, deleted)
         };
-        // `adopt`'s obligation: see "Adopting the block" in the header.
-        let exists 'open1. (a2, tag2, r2) = unsafe Allocation!::adopt[u8](u);
-        pack 'open1. (tag2, HashMap!.{ alloc: a2, table: r2, cap: new_cap, len: new_len, deleted: new_deleted, builder, owes: obligation() }, found)
+        let t2 = unsafe table[K, V](unsafe block.&as_ptr(), grown);
+        let j = unsafe free_slot(t2, hash);
+        let d2 = if unsafe *(unsafe offset(t2.ctrl, j)) == 1u8 { d - 1usize } else { d };
+        unsafe fill(t2, j, tag_of(hash), key, val);
+        self = HashMapIn!.{ block, cap: grown, len: n + 1usize, deleted: d2, builder, owns };
+        Option::None
     }
 
     /// Room for at least `extra` more entries, so that many inserts of new
     /// keys follow without allocating, or the allocation failure with the
     /// map as it was, as when the size does not fit in a `usize`. A table
-    /// too full for them is built again, with room for them and its removed
-    /// entries' slots freed; keys are hashed again through `cx`. Rebrands
-    /// like `insert`, built again or not.
-    forall C, H where HashesBy[K, C, B -> H].
-    fn try_reserve(self, tag: Exclusive!['k], &cx: C, extra: usize) -> exists '2. (Exclusive!['2], HashMap![K, V, B, '2], Result[(), AllocError]) {
-        let { alloc: a, table: _, cap, len: n, deleted, builder, owes: _ } = self;
+    /// too full for them is built again through `source`, with room for
+    /// them and its removed entries' slots freed; keys are hashed again
+    /// through `cx`.
+    forall A, S, C, H where AllocateIn[A -> S, 'a], Release[A -> 'a], HashesBy[K, C, B -> H].
+    fn try_reserve_in(@self, &source: A, &cx: C, extra: usize) -> Result[(), AllocError] {
+        let cap = self.cap;
+        let n = self.len;
+        let deleted = self.deleted;
         // The table has room when inserting the last of the `extra` entries
         // finds fewer than seven eighths of its slots used, removed entries'
         // included; otherwise it is built again with room for them, which
@@ -592,79 +521,66 @@ impl HashMap![K, V, B, 'k] {
             },
             None => (false, Option::None),
         };
-        let (u, new_cap, new_deleted, result) = match wanted {
-            Some(want) => if fits {
-                (a.release(tag), cap, deleted, Result::Ok.(()))
-            } else {
-                let slots = if want > cap { want } else { cap };
-                match try_alloc_table[K, V](slots) {
-                    // `rebuild_into`'s obligation: the map's block, released,
-                    // and a table with room for every entry and more.
-                    Ok(fresh) => (unsafe rebuild_into[K, V, C, H, B](&cx, builder, a.release(tag), cap, fresh, slots), slots, 0usize, Result::Ok.(())),
-                    Err(e) => (a.release(tag), cap, deleted, Result::Err.(e)),
-                }
-            },
-            None => (a.release(tag), cap, deleted, Result::Err.(AllocError::OutOfMemory)),
+        let want = match wanted {
+            Some(want) => want,
+            None => return Result::Err.(AllocError::OutOfMemory),
         };
-        // `adopt`'s obligation: see "Adopting the block" in the header.
-        let exists 'open1. (a2, tag2, r2) = unsafe Allocation!::adopt[u8](u);
-        pack 'open1. (tag2, HashMap!.{ alloc: a2, table: r2, cap: new_cap, len: n, deleted: new_deleted, builder, owes: obligation() }, result)
+        if fits {
+            return Result::Ok.(());
+        }
+        let slots = if want > cap { want } else { cap };
+        let fresh = match try_alloc_table[K, V, A, S, 'a](&source, slots) {
+            Ok(fresh) => fresh,
+            Err(e) => return Result::Err.(e),
+        };
+        let { block, cap: _, len: _, deleted: _, builder, owns } = self;
+        // `rebuild_into`'s obligation: the map's own table, and a table with
+        // room for every entry and more.
+        let (grown, emptied) = unsafe rebuild_into[K, V, C, H, B, 'a](&cx, builder, block, cap, fresh, slots);
+        Release[A -> 'a]::release(&source, emptied);
+        self = HashMapIn!.{ block: grown, cap: slots, len: n, deleted: 0usize, builder, owns };
+        Result::Ok.(())
     }
 
-    /// Room for at least `extra` more entries: `try_reserve`, aborting on
-    /// failure. Rebrands like `insert`.
-    forall C, H where HashesBy[K, C, B -> H].
-    fn reserve(self, tag: Exclusive!['k], &cx: C, extra: usize) -> exists '2. (Exclusive!['2], HashMap![K, V, B, '2]) {
-        let exists '2. (tag, map, result) = self.try_reserve(tag, &cx, extra);
-        let reserved: () = match result {
+    /// Room for at least `extra` more entries: `try_reserve_in`, aborting on
+    /// failure.
+    forall A, S, C, H where AllocateIn[A -> S, 'a], Release[A -> 'a], HashesBy[K, C, B -> H].
+    fn reserve_in(@self, &source: A, &cx: C, extra: usize) {
+        let reserved: () = match self.@try_reserve_in(&source, &cx, extra) {
             Ok(done) => done,
             Err(e) => unsafe abort(),
         };
-        pack '2. (tag, map)
     }
 
     /// Removes the entry of the key `probe` stands for, handing back its
-    /// stored key and value. The entry moves out, so the map comes back
-    /// freshly branded and no `Ref` from `get` survives the call.
+    /// stored key and value. Never allocates.
     forall Q, C, H where HashesBy[Q, C, B -> H], Eq[K, Q, C].
-    fn remove(self, tag: Exclusive!['k], &cx: C, &probe: Q) -> exists '2. (Exclusive!['2], HashMap![K, V, B, '2], Option[(K, V)]) {
-        let { alloc: a, table: r, cap, len: n, deleted, builder, owes: _ } = self;
-        let (base, m) = r.into_parts();
-        let t = unsafe table[K, V](base, cap);
-        let i = unsafe find[K, V, Q, C](&cx, t, key_hash(&cx, &probe, &builder), &probe);
-        let (new_len, new_deleted, found) = if i < cap {
-            // The slot is full; once its entry moves out, a probe goes on past
-            // it unless its group has an empty slot, where every probe that
-            // reaches the group stops.
-            let k = unsafe *(unsafe key_at(t, i));
-            let v = unsafe *(unsafe value_at(t, i));
-            let ends = matching(unsafe group_at(t, i & (t.mask ^ 7usize)), 0u8) != 0u64;
-            unsafe *(unsafe offset(t.ctrl, i)) = if ends { 0u8 } else { 1u8 };
-            (n - 1usize, deleted + (if ends { 0usize } else { 1usize }), Option::Some.((k, v)))
-        } else {
-            (n, deleted, Option::None)
-        };
-        // `adopt`'s obligation: see "Adopting the block" in the header.
-        let exists 'open1. (a2, tag2, r2) = unsafe Allocation!::adopt[u8](a.release(tag));
-        pack 'open1. (tag2, HashMap!.{ alloc: a2, table: r2, cap, len: new_len, deleted: new_deleted, builder, owes: obligation() }, found)
+    fn remove(@self, &cx: C, &probe: Q) -> Option[(K, V)] {
+        let i = self.&slot_of(&cx, &probe);
+        if i >= self.cap {
+            return Option::None;
+        }
+        let t = unsafe self.&slots();
+        // The slot is full; once its entry moves out, a probe goes on past
+        // it unless its group has an empty slot, where every probe that
+        // reaches the group stops.
+        let k = unsafe *(unsafe key_at(t, i));
+        let v = unsafe *(unsafe value_at(t, i));
+        let ends = matching(unsafe group_at(t, i & (t.mask ^ 7usize)), 0u8) != 0u64;
+        unsafe *(unsafe offset(t.ctrl, i)) = if ends { 0u8 } else { 1u8 };
+        let { block, cap, len: n, deleted, builder, owns } = self;
+        self = HashMapIn!.{ block, cap, len: n - 1usize, deleted: deleted + (if ends { 0usize } else { 1usize }), builder, owns };
+        Option::Some.((k, v))
     }
-}
 
-// ---------------------------------------------------------------------
-// Visiting: every entry, lent where it lives, the map kept.
-
-forall K, V, B, 'k where Sized[K], Sized[V], Copy[B].
-impl HashMap![K, V, B, 'k] {
     /// Calls `f` on each key and its value where they live, in no
     /// particular order: `f` gets both through `@`, and nothing is copied
     /// out or back. The map stays as it is, apart from what `f` does to the
     /// values. A key `f` changes stays in the slot of its old hash, so a
     /// lookup may then miss it; nothing worse comes of it.
-    fn each(@self, @tag: Exclusive!['k], @f: closure(@_: K, @_: V) -> ()) {
-        // As in `get`: nothing is written back.
+    fn each(@self, @f: closure(@_: K, @_: V) -> ()) {
         let cap = self.cap;
-        let (base, m) = self.table.into_parts();
-        let t = unsafe table[K, V](base, cap);
+        let t = unsafe self.&slots();
         var i = 0usize;
         while i < cap {
             // A full slot's key and value, which only the map reaches, and
@@ -676,66 +592,275 @@ impl HashMap![K, V, B, 'k] {
         }
     }
 
+    /// Ends the map, handing each key and value to `f` first, in no
+    /// particular order, with `source` lent beside them, and returns the
+    /// table to `source`. Entries that are themselves containers of the
+    /// source end there.
+    forall A where Release[A -> 'a].
+    fn dispose_with_in(self, &source: A, &f: closure(&_: A, K, V) -> ()) -> () {
+        self.drain().dispose_with_in(&source, &f)
+    }
+
+    /// Every entry, as an iterator (`Iterate`) of owned `(key, value)`
+    /// pairs, in no particular order. The drain holds the table: ending it
+    /// (`DrainIn!::dispose_with_in` or `dispose_in`, or `dispose_with` or
+    /// `dispose` for the heap's) ends what is left and gives the table back.
+    fn drain(self) -> DrainIn![K, V, 'a] {
+        let base = unsafe self.block.&as_ptr();
+        let { block, cap, len: _, deleted: _, builder: _, owns: _ } = self;
+        DrainIn!.{ block, base, cap, next: 0usize, owns: ownership() }
+    }
+
+    /// A view of the map under a fresh brand, with the brand's root and the
+    /// receipt that holds the map until the root comes back (`Discharge`).
+    /// The map does not change while it is bound, so a `Ref` the view finds
+    /// reads and writes its value in place.
+    fn bind(self) -> exists 'k. (Exclusive!['k], MapView[K, V, B, 'k], BoundMap![K, V, B, 'a, 'k]) {
+        let t = unsafe self.&slots();
+        let exists 'k. (marker, tag) = Tag!::fresh();
+        let view = MapView.{ table: t, len: self.len, builder: self.builder, marker };
+        pack 'k. (tag, view, BoundMap!.{ map: self, owes: obligation(), marker })
+    }
+}
+
+/// Disposes of one entry: what `dispose` and `clear` do with each.
+forall K, V where Dispose[K -> ()], Dispose[V -> ()].
+fn dispose_entry(key: K, value: V) -> () {
+    key.dispose();
+    value.dispose()
+}
+
+forall K, V, B, 'a where Dispose[K -> ()], Dispose[V -> ()], Sized[K], Sized[V], Copy[B].
+impl HashMapIn![K, V, B, 'a] {
+    /// Ends the map, disposing of every key and value, and returns the table
+    /// to `source`.
+    forall A where Release[A -> 'a].
+    fn dispose_in(self, &source: A) -> () {
+        self.dispose_with_in(&source, &|&from: A, key: K, value: V| dispose_entry[K, V](key, value))
+    }
+
+    /// Removes and disposes of every entry, and keeps the table, so the map
+    /// holds as many again without growing.
+    fn clear(@self) {
+        let cap = self.cap;
+        let t = unsafe self.&slots();
+        var i = 0usize;
+        while i < cap {
+            let c = unsafe offset(t.ctrl, i);
+            // A full slot's entry is live, and moves out once; the slot is
+            // then empty.
+            if is_full(unsafe *c) {
+                dispose_entry[K, V](unsafe *(unsafe key_at(t, i)), unsafe *(unsafe value_at(t, i)));
+            }
+            unsafe *c = 0u8;
+            i = i + 1usize;
+        }
+        let { block, cap: _, len: _, deleted: _, builder, owns } = self;
+        self = HashMapIn!.{ block, cap, len: 0usize, deleted: 0usize, builder, owns };
+    }
+}
+
+forall K, V, B, 'a where Copy[V], Sized[K], Sized[V], Copy[B].
+impl HashMapIn![K, V, B, 'a] {
+    /// A copy of the value of the key `probe` stands for, or `None` when it
+    /// is absent. Inlined wherever it is called, as `ArenaMap`'s `find` is:
+    /// a loop of lookups in a table larger than the caches, where each mostly
+    /// waits on a miss, ran about a tenth faster with it inlined, with the
+    /// same misses and fewer instructions.
+    #[inline(always)]
+    forall Q, C, H where HashesBy[Q, C, B -> H], Eq[K, Q, C].
+    fn get(&self, &cx: C, &probe: Q) -> Option[V] {
+        let i = self.&slot_of(&cx, &probe);
+        if i < self.cap {
+            // The slot is full, and `V` is `Copy`.
+            Option::Some.(unsafe *(unsafe value_at(unsafe self.&slots(), i)))
+        } else {
+            Option::None
+        }
+    }
+
+    /// A copy of the value of a key that must be in the map; without it, the
+    /// program stops (`core::process::trap`).
+    forall Q, C, H where HashesBy[Q, C, B -> H], Eq[K, Q, C].
+    fn at(&self, &cx: C, &probe: Q) -> V {
+        match self.&get(&cx, &probe) {
+            Some(v) => v,
+            None => trap(),
+        }
+    }
+}
+
+// The heap's maps: made and grown without a source, and freed by `dispose`.
+// Each is the source form above, at the heap; any builder may be used.
+forall K, V, B where Sized[K], Sized[V], Copy[B].
+impl HashMapIn![K, V, B, 'static] {
+    /// An empty map with 8 slots, that hashes its keys with `builder`,
+    /// aborting when allocation fails.
+    fn new(builder: B) -> HashMapIn![K, V, B, 'static] {
+        HashMapIn![K, V, B, 'static]::new_in(&(HeapAllocator.{}), builder)
+    }
+
+    /// An empty map with 8 slots, that hashes its keys with `builder`, or the
+    /// allocation failure.
+    fn try_new(builder: B) -> Result[HashMapIn![K, V, B, 'static], AllocError] {
+        HashMapIn![K, V, B, 'static]::try_with_capacity_in(&(HeapAllocator.{}), builder, 0usize)
+    }
+
+    /// An empty map with room for at least `entries`, that hashes its keys
+    /// with `builder`, aborting when allocation fails.
+    fn with_capacity(builder: B, entries: usize) -> HashMapIn![K, V, B, 'static] {
+        HashMapIn![K, V, B, 'static]::with_capacity_in(&(HeapAllocator.{}), builder, entries)
+    }
+
+    /// An empty map with room for at least `entries`, that hashes its keys
+    /// with `builder`, or the allocation failure.
+    fn try_with_capacity(builder: B, entries: usize) -> Result[HashMapIn![K, V, B, 'static], AllocError] {
+        HashMapIn![K, V, B, 'static]::try_with_capacity_in(&(HeapAllocator.{}), builder, entries)
+    }
+
+    /// Stores `val` under `key`, handing back the key and value it
+    /// replaces; keys are read through `cx` (`insert_in`, at the heap).
+    forall C, H where HashesBy[K, C, B -> H], Eq[K, K, C].
+    fn insert(@self, &cx: C, key: K, val: V) -> Option[(K, V)] {
+        self.@insert_in(&(HeapAllocator.{}), &cx, key, val)
+    }
+
+    /// Room for at least `extra` more entries, or the allocation failure
+    /// with the map as it was (`try_reserve_in`, at the heap).
+    forall C, H where HashesBy[K, C, B -> H].
+    fn try_reserve(@self, &cx: C, extra: usize) -> Result[(), AllocError] {
+        self.@try_reserve_in(&(HeapAllocator.{}), &cx, extra)
+    }
+
+    /// Room for at least `extra` more entries, aborting when allocation
+    /// fails.
+    forall C, H where HashesBy[K, C, B -> H].
+    fn reserve(@self, &cx: C, extra: usize) {
+        self.@reserve_in(&(HeapAllocator.{}), &cx, extra)
+    }
+
+    /// Frees the map, handing each entry to `f` first: for entries that have
+    /// no `Dispose` to `()` (`dispose_with_in`, at the heap).
+    fn dispose_with(self, f: fn(K, V) -> ()) -> () {
+        self.dispose_with_in(&(HeapAllocator.{}), &|&heap: HeapAllocator, key: K, value: V| f(key, value))
+    }
+}
+
+/// Frees a heap map, disposing of every key and value first.
+forall K, V, B where Dispose[K -> ()], Dispose[V -> ()], Sized[K], Sized[V], Copy[B].
+instance Dispose[HashMapIn![K, V, B, 'static] -> ()] {
+    fn dispose(m: HashMapIn![K, V, B, 'static]) -> () {
+        m.dispose_in(&(HeapAllocator.{}))
+    }
+}
+
+// ---------------------------------------------------------------------
+// Binding: a view that finds values' `Ref`s, the map held meanwhile.
+
+/// A bound map's table, as a `Copy` view under the binding's brand `'k`.
+/// Only `bind` makes one, so its table is the bound map's, which does not
+/// change while a capability of `'k` lives. A lookup reads the stored keys,
+/// so it is lent a token of the brand.
+forall K, V, B, 'k.
+struct MapView {
+    table: Table[K, V],
+    len: usize,
+    builder: B,
+    marker: Brand['k],
+}
+
+forall K, V, B, 'k where Sized[K], Sized[V], Copy[B].
+impl MapView[K, V, B, 'k] {
+    /// How many entries the bound map holds.
+    fn len(self) -> usize {
+        self.len
+    }
+
+    /// Whether the bound map holds no entries.
+    fn is_empty(self) -> bool {
+        self.len == 0usize
+    }
+
+    /// A `Ref` of the binding's brand to the value of the key `probe` stands
+    /// for, or `None` when it is absent; keys are read through `cx`. `tag`,
+    /// a token of `'k` (the root or a node split from it), is lent for the
+    /// call, so the binding stands and the table the view names is the
+    /// map's. A context that holds its token only for a while lends it here
+    /// while it does.
+    forall Q, C, H, 'p where HashesBy[Q, C, B -> H], Eq[K, Q, C].
+    fn get_ref(self, &tag: Tag!['k, 'p], &cx: C, &probe: Q) -> Option[Ref[V, 'k]] {
+        let t = self.table;
+        // A token of `'k` is lent for this call, so the map is still bound
+        // and its table is the one the view was made from, and stays so
+        // while the keys are read and the `Ref` built.
+        let i = unsafe find[K, V, Q, C](&cx, t, key_hash(&cx, &probe, &self.builder), &probe);
+        if i <= t.mask {
+            // A full slot's value, which stays where it is while the brand
+            // lives, reached under it.
+            Option::Some.(unsafe Ref::from_raw(unsafe value_at(t, i), self.marker))
+        } else {
+            Option::None
+        }
+    }
+
+    /// Whether the key `probe` stands for is in the bound map, with a token
+    /// of `'k` lent, as for `get_ref`.
+    forall Q, C, H, 'p where HashesBy[Q, C, B -> H], Eq[K, Q, C].
+    fn contains(self, &tag: Tag!['k, 'p], &cx: C, &probe: Q) -> bool {
+        self.get_ref(&tag, &cx, &probe).is_some()
+    }
+}
+
+/// A bound map: the map, held until the root of its binding's brand comes
+/// back. Restricted: only `bind` makes one. It owes the entries
+/// (`Obligation[(K, V)]`) besides owning them, so it cannot be stored
+/// inside one of them.
+forall K, V, B, 'a, 'k.
+struct BoundMap! {
+    map: HashMapIn![K, V, B, 'a],
+    owes: Obligation[(K, V)],
+    marker: Brand['k],
+}
+
+/// Gives the map back for the root of its binding: every capability of the
+/// brand has come back with it, so no view or `Ref` of it is used again.
+forall K, V, B, 'a, 'k.
+instance Discharge[BoundMap![K, V, B, 'a, 'k] -> Exclusive!['k], HashMapIn![K, V, B, 'a]] {
+    fn discharge(receipt: BoundMap![K, V, B, 'a, 'k], tag: Exclusive!['k]) -> HashMapIn![K, V, B, 'a] {
+        let { map, owes: _, marker: _ } = receipt;
+        let ended = Dispose::dispose(tag);
+        map
+    }
 }
 
 // ---------------------------------------------------------------------
 // Draining: the map's entries, moved out one at a time.
 
-/// The map being taken apart: its table, and the slot to look at next.
-/// Holds the map's capability, so nothing else can touch the entries
-/// meanwhile.
-forall K, V, 'k.
-struct Drain! {
-    alloc: Allocation![u8, 'k],
-    tag: Exclusive!['k],
+/// The map being taken apart: its table, the table's address, and the slot
+/// to look at next. Slots from `next` on are as the map left them.
+forall K, V, 'a.
+struct DrainIn! {
+    block: UninitIn!['a],
     base: *u8,
     cap: usize,
     next: usize,
-    // the map's root travels with its allocation: the drain owns the
-    // entries left (`core::marker`)
+    // the entries left in the table (`core::marker`)
     owns: Ownership[(K, V)],
 }
 
-/// Ends the drain: disposes of every entry not yet taken, and frees the
-/// table.
-forall K, V, 'k where Dispose[K -> ()], Dispose[V -> ()], Sized[K], Sized[V].
-instance Dispose[Drain![K, V, 'k] -> ()] {
-    fn dispose(d: Drain![K, V, 'k]) -> () {
-        let { alloc, tag, base, cap, next, owns: _ } = d;
-        let t = unsafe table[K, V](base, cap);
-        var i = next;
-        while i < cap {
-            // Slots from `next` on are as the map left them: a full one's
-            // entry is live.
-            if is_full(unsafe *(unsafe offset(t.ctrl, i))) {
-                dispose_entry[K, V](unsafe *(unsafe key_at(t, i)), unsafe *(unsafe value_at(t, i)));
-            }
-            i = i + 1usize;
-        }
-        alloc.release(tag).dispose()
-    }
-}
+/// A drain of a heap map.
+forall K, V.
+type Drain! = DrainIn![K, V, 'static];
 
-forall K, V, B, 'k where Sized[K], Sized[V], Copy[B].
-impl HashMap![K, V, B, 'k] {
-    /// Every entry, as an iterator (`Iterate`) of owned `(key, value)` pairs, in no
-    /// particular order. Its `dispose` frees what is left.
-    fn drain(self, tag: Exclusive!['k]) -> Drain![K, V, 'k] {
-        let { alloc: a, table: r, cap, len: n, deleted, builder, owes: _ } = self;
-        let (base, m) = r.into_parts();
-        Drain!.{ alloc: a, tag, base, cap, next: 0usize, owns: ownership() }
-    }
-}
-
-forall K, V, 'k where Sized[K], Sized[V].
-impl Drain![K, V, 'k] {
-    /// The next entry, moved out of the map.
+forall K, V, 'a where Sized[K], Sized[V].
+impl DrainIn![K, V, 'a] {
+    /// The next entry, moved out of the table.
     fn take(@self) -> Option[(K, V)] {
-        let { alloc, tag, base, cap, next, owns: _ } = self;
-        // The drain holds the map's capability, so the table is still the
-        // map's own, and slots from `next` on are as the map left them.
-        let t = unsafe table[K, V](base, cap);
-        var i = next;
+        let cap = self.cap;
+        // The drain holds the table, and slots from `next` on are as the
+        // map left them.
+        let t = unsafe table[K, V](self.base, cap);
+        var i = self.next;
         while i < cap && !is_full(unsafe *(unsafe offset(t.ctrl, i))) {
             i = i + 1usize;
         }
@@ -744,20 +869,69 @@ impl Drain![K, V, 'k] {
         } else {
             Option::None
         };
-        let after = if i < cap { i + 1usize } else { cap };
-        self = Drain!.{ alloc, tag, base, cap, next: after, owns: ownership() };
+        let { block, base, cap: _, next: _, owns } = self;
+        self = DrainIn!.{ block, base, cap, next: if i < cap { i + 1usize } else { cap }, owns };
         taken
+    }
+
+    /// Ends the drain, handing each entry not yet taken to `f`, in no
+    /// particular order, with `source` lent beside it, and gives the table
+    /// back to `source`. Entries that are themselves containers of the
+    /// source end there. Every way to end a map or its drain comes here.
+    forall A where Release[A -> 'a].
+    fn dispose_with_in(self, &source: A, &f: closure(&_: A, K, V) -> ()) -> () {
+        let cap = self.cap;
+        let t = unsafe table[K, V](self.base, cap);
+        var i = self.next;
+        while i < cap {
+            // Slots from `next` on are as the map left them: a full one's
+            // entry is live, and moves out once.
+            if is_full(unsafe *(unsafe offset(t.ctrl, i))) {
+                f(&source, unsafe *(unsafe key_at(t, i)), unsafe *(unsafe value_at(t, i)));
+            }
+            i = i + 1usize;
+        }
+        let { block, base: _, cap: _, next: _, owns: _ } = self;
+        Release[A -> 'a]::release(&source, block)
+    }
+}
+
+forall K, V where Sized[K], Sized[V].
+impl DrainIn![K, V, 'static] {
+    /// Ends a heap map's drain, handing each entry not yet taken to `f`:
+    /// for entries that have no `Dispose` to `()` (`dispose_with_in`, at the
+    /// heap).
+    fn dispose_with(self, f: fn(K, V) -> ()) -> () {
+        self.dispose_with_in(&(HeapAllocator.{}), &|&heap: HeapAllocator, key: K, value: V| f(key, value))
+    }
+}
+
+forall K, V, 'a where Dispose[K -> ()], Dispose[V -> ()], Sized[K], Sized[V].
+impl DrainIn![K, V, 'a] {
+    /// Ends the drain: disposes of every entry not yet taken, and gives the
+    /// table back to `source`.
+    forall A where Release[A -> 'a].
+    fn dispose_in(self, &source: A) -> () {
+        self.dispose_with_in(&source, &|&from: A, key: K, value: V| dispose_entry[K, V](key, value))
+    }
+}
+
+/// Ends a heap map's drain: disposes of every entry not yet taken, and
+/// frees the table.
+forall K, V where Dispose[K -> ()], Dispose[V -> ()], Sized[K], Sized[V].
+instance Dispose[DrainIn![K, V, 'static] -> ()] {
+    fn dispose(d: DrainIn![K, V, 'static]) -> () {
+        d.dispose_in(&(HeapAllocator.{}))
     }
 }
 
 // As an iterator (`Iterate`), each entry is a `Pair { a: key, b: value }`, the item
 // type `core::iter::zip` uses.
 /// The drained entries, each moved out as `Pair { a: key, b: value }`.
-forall K, V, 'k where Sized[K], Sized[V].
-instance Iterate[Drain![K, V, 'k] -> Pair[K, V]] {
-    fn next(@it: Drain![K, V, 'k]) -> Option[Pair[K, V]] {
-        let taken = it.@take();
-        match taken {
+forall K, V, 'a where Sized[K], Sized[V].
+instance Iterate[DrainIn![K, V, 'a] -> Pair[K, V]] {
+    fn next(@it: DrainIn![K, V, 'a]) -> Option[Pair[K, V]] {
+        match it.@take() {
             Some(entry) => {
                 let (k, v) = entry;
                 Option::Some.(Pair.{ a: k, b: v })
@@ -768,237 +942,7 @@ instance Iterate[Drain![K, V, 'k] -> Pair[K, V]] {
 
     /// By `next`, entry by entry.
     forall Acc, Env where Copy[Env].
-    fn fold(it: Drain![K, V, 'k], acc: Acc, f: closure[Env](Acc, Pair[K, V]) -> Acc) -> (Drain![K, V, 'k], Acc) {
+    fn fold(it: DrainIn![K, V, 'a], acc: Acc, f: closure[Env](Acc, Pair[K, V]) -> Acc) -> (DrainIn![K, V, 'a], Acc) {
         fold_by_next(it, acc, f)
-    }
-}
-
-// ------------------------------------------------------------ OwnedMap! --
-/// A hash map that owns its storage outright, for one kept across calls,
-/// in a loop variable or in another value without naming a brand. Each
-/// method adopts the table as a `HashMap!` under a fresh brand, calls the
-/// `HashMap!` method and releases the table again. `into_map` gives the
-/// branded `HashMap!` for its own API, and `from_map` takes it back.
-///
-/// It holds the table's block (`Uninit!`), not a `HashMap!`, and carries an
-/// `Ownership[(K, V)]` rather than the map's `Obligation[(K, V)]`
-/// (`core::marker`): it owns its entries, so a `V` may hold an
-/// `OwnedMap![K, V, B]`.
-forall K, V, B.
-struct OwnedMap! {
-    block: Uninit!,
-    cap: usize,
-    len: usize,
-    deleted: usize,
-    builder: B,
-    owns: Ownership[(K, V)],
-}
-
-/// Frees the map, disposing of every key and value first.
-forall K, V, B where Dispose[K -> ()], Dispose[V -> ()], Sized[K], Sized[V], Copy[B].
-instance Dispose[OwnedMap![K, V, B] -> ()] {
-    fn dispose(m: OwnedMap![K, V, B]) -> () {
-        let exists 'm. (tag, map) = m.into_map();
-        map.dispose(tag)
-    }
-}
-
-forall K, V, B where Sized[K], Sized[V], Copy[B].
-impl OwnedMap![K, V, B] {
-    /// Takes a branded map over: the root goes with it, so whoever holds the
-    /// `OwnedMap!` holds everything that may end it.
-    fn from_map(m: exists 'm. (Exclusive!['m], HashMap![K, V, B, 'm])) -> OwnedMap![K, V, B] {
-        let exists 'm. (tag, map) = m;
-        let { alloc: a, table: r, cap, len: n, deleted, builder, owes: _ } = map;
-        // The entries stay in the block, which the `OwnedMap!` keeps.
-        let block = a.release(tag);
-        OwnedMap!.{ block, cap, len: n, deleted, builder, owns: ownership() }
-    }
-
-    /// The map as a `HashMap!` under a fresh brand, with its root: for the
-    /// branded API. `from_map` takes it back.
-    fn into_map(self) -> exists 'm. (Exclusive!['m], HashMap![K, V, B, 'm]) {
-        let { block, cap, len: n, deleted, builder, owns: _ } = self;
-        // `adopt`'s obligation: the block is the table `from_map` released
-        // (see "Adopting the block" in the header).
-        let exists 'm. (a, tag, r) = unsafe Allocation!::adopt[u8](block);
-        pack 'm. (tag, HashMap!.{ alloc: a, table: r, cap, len: n, deleted, builder, owes: obligation() })
-    }
-
-    /// An empty map that hashes its keys with `builder`, aborting when
-    /// allocation fails.
-    fn new(builder: B) -> OwnedMap![K, V, B] {
-        OwnedMap!::from_map(HashMap!::new[K, V, B](builder))
-    }
-
-    /// An empty map that hashes its keys with `builder`, or the allocation
-    /// failure: `HashMap!::try_new`'s map, packaged.
-    fn try_new(builder: B) -> Result[OwnedMap![K, V, B], AllocError] {
-        match HashMap!::try_new[K, V, B](builder) {
-            Ok(inner) => Result::Ok.(OwnedMap!::from_map(inner)),
-            Err(e) => Result::Err.(e),
-        }
-    }
-
-    /// An empty map with room for at least `entries`, that hashes its keys
-    /// with `builder`, aborting when allocation fails.
-    fn with_capacity(builder: B, entries: usize) -> OwnedMap![K, V, B] {
-        OwnedMap!::from_map(HashMap!::with_capacity[K, V, B](builder, entries))
-    }
-
-    /// An empty map with room for at least `entries`, that hashes its keys
-    /// with `builder`, or the allocation failure.
-    fn try_with_capacity(builder: B, entries: usize) -> Result[OwnedMap![K, V, B], AllocError] {
-        match HashMap!::try_with_capacity[K, V, B](builder, entries) {
-            Ok(inner) => Result::Ok.(OwnedMap!::from_map(inner)),
-            Err(e) => Result::Err.(e),
-        }
-    }
-
-    /// How many entries the map holds.
-    fn len(@self) -> usize {
-        var exists 'm. (tag, map) = self.into_map();
-        let n = map.&len();
-        self = OwnedMap!::from_map(pack 'm. (tag, map));
-        n
-    }
-
-    /// Whether the map holds no entries.
-    fn is_empty(@self) -> bool {
-        self.@len() == 0usize
-    }
-
-    /// Every entry, moved out, in no particular order (see `HashMap!::drain`).
-    fn drain(self) -> exists 'm. Drain![K, V, 'm] {
-        let exists 'm. (tag, map) = self.into_map();
-        pack 'm. map.drain(tag)
-    }
-
-    /// Frees the map, handing each entry to `f` first: for entries that have
-    /// no `Dispose` to `()` (`HashMap!::dispose_with`).
-    fn dispose_with(self, f: fn(K, V) -> ()) -> () {
-        let exists 'm. (tag, map) = self.into_map();
-        map.dispose_with(tag, f)
-    }
-
-    /// Calls `f` on each key and its value where they live, in no
-    /// particular order, keeping the map (`HashMap!::each`).
-    fn each(@self, @f: closure(@_: K, @_: V) -> ()) {
-        var exists 'm. (tag, map) = self.into_map();
-        map.@each(@tag, @f);
-        self = OwnedMap!::from_map(pack 'm. (tag, map));
-    }
-
-}
-
-forall K, V, B where Dispose[K -> ()], Dispose[V -> ()], Sized[K], Sized[V], Copy[B].
-impl OwnedMap![K, V, B] {
-    /// Removes and disposes of every entry, keeping the room the map has
-    /// (`HashMap!::clear`).
-    fn clear(@self) {
-        let exists 'm. (tag, map) = self.into_map();
-        let exists '2. (tag, map) = map.clear(tag);
-        self = OwnedMap!::from_map(pack '2. (tag, map));
-    }
-}
-
-forall K, V, B where Sized[K], Sized[V], Copy[B].
-impl OwnedMap![K, V, B] {
-    /// Stores `val` under `key`, handing back the key and value it
-    /// replaces; keys are read through `cx`.
-    forall C, H where HashesBy[K, C, B -> H], Eq[K, K, C].
-    fn insert(@self, &cx: C, key: K, val: V) -> Option[(K, V)] {
-        let exists 'm. (tag, map) = self.into_map();
-        let exists '2. (tag, map, old) = map.insert(tag, &cx, key, val);
-        self = OwnedMap!::from_map(pack '2. (tag, map));
-        old
-    }
-
-    /// Room for at least `extra` more entries, so that many inserts of new
-    /// keys follow without allocating, or the allocation failure with the
-    /// map as it was (`HashMap!::try_reserve`); keys are read through `cx`.
-    forall C, H where HashesBy[K, C, B -> H].
-    fn try_reserve(@self, &cx: C, extra: usize) -> Result[(), AllocError] {
-        let exists 'm. (tag, map) = self.into_map();
-        let exists '2. (tag, map, result) = map.try_reserve(tag, &cx, extra);
-        self = OwnedMap!::from_map(pack '2. (tag, map));
-        result
-    }
-
-    /// Room for at least `extra` more entries, aborting when allocation
-    /// fails; keys are read through `cx`.
-    forall C, H where HashesBy[K, C, B -> H].
-    fn reserve(@self, &cx: C, extra: usize) {
-        let exists 'm. (tag, map) = self.into_map();
-        let exists '2. (tag, map) = map.reserve(tag, &cx, extra);
-        self = OwnedMap!::from_map(pack '2. (tag, map));
-    }
-
-    /// Removes the entry of the key `probe` stands for, handing back its
-    /// stored key and value.
-    forall Q, C, H where HashesBy[Q, C, B -> H], Eq[K, Q, C].
-    fn remove(@self, &cx: C, &probe: Q) -> Option[(K, V)] {
-        let exists 'm. (tag, map) = self.into_map();
-        let exists '2. (tag, map, old) = map.remove(tag, &cx, &probe);
-        self = OwnedMap!::from_map(pack '2. (tag, map));
-        old
-    }
-
-    /// Whether the key `probe` stands for is in the map.
-    forall Q, C, H where HashesBy[Q, C, B -> H], Eq[K, Q, C].
-    fn contains(@self, &cx: C, &probe: Q) -> bool {
-        var exists 'm. (tag, map) = self.into_map();
-        let found = map.@contains(@tag, &cx, &probe);
-        self = OwnedMap!::from_map(pack 'm. (tag, map));
-        found
-    }
-
-    /// Calls `f` on the value of the key `probe` stands for, where it lives:
-    /// `f` gets it through `@`, and nothing is copied out or back. When
-    /// the key is absent `f` goes uncalled.
-    forall Q, C, Ret, H where HashesBy[Q, C, B -> H], Eq[K, Q, C].
-    fn update(@self, &cx: C, &probe: Q, @f: closure(@_: V) -> Ret) -> Option[Ret] {
-        var exists 'm. (tag, map) = self.into_map();
-        let slot = map.@get(@tag, &cx, &probe);
-        let (tag, result) = match slot {
-            Some(r) => {
-                let ret = r.update(@tag, @f);
-                (tag, Option::Some.(ret))
-            },
-            None => (tag, Option::None),
-        };
-        self = OwnedMap!::from_map(pack 'm. (tag, map));
-        result
-    }
-
-}
-
-forall K, V, B where Copy[V], Sized[K], Sized[V], Copy[B].
-impl OwnedMap![K, V, B] {
-    /// A copy of the value of the key `probe` stands for, or `None` when it
-    /// is absent.
-    forall Q, C, H where HashesBy[Q, C, B -> H], Eq[K, Q, C].
-    fn get(@self, &cx: C, &probe: Q) -> Option[V] {
-        var exists 'm. (tag, map) = self.into_map();
-        let slot = map.@get(@tag, &cx, &probe);
-        let (tag, value) = match slot {
-            Some(r) => {
-                let value = r.copy(&tag);
-                (tag, Option::Some.(value))
-            },
-            None => (tag, Option::None),
-        };
-        self = OwnedMap!::from_map(pack 'm. (tag, map));
-        value
-    }
-
-    /// A copy of the value of a key that must be in the map; without it, the
-    /// program stops (`core::process::trap`).
-    forall Q, C, H where HashesBy[Q, C, B -> H], Eq[K, Q, C].
-    fn at(@self, &cx: C, &probe: Q) -> V {
-        match self.@get(&cx, &probe) {
-            Some(v) => v,
-            None => trap(),
-        }
     }
 }

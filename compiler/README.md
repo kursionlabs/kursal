@@ -187,14 +187,14 @@ types, so the groups share the same generated code for modules such as `support`
 ### Scratch state
 
 What a walk needs only while it runs, and that never escapes into its result, lives in the
-standard library's linear collections, `Vec!` and `OwnedMap!`, on the heap, and is freed when
+standard library's linear collections, `Vec!` and `HashMap!`, on the heap, and is freed when
 the walk ends: the depth-first path and visited set that order place flow's walk
 (`lower::placeflow::reverse_postorder`), the numbering, stack and active set
 of Tarjan's algorithm (`types::termination::components`), the open lists of the KURS reader
 (`kurs::sexpr::read`), the variables seen while collecting inference variables (`types::unify`),
 the variants a match has covered (`FnLower::match_coverage`), and the walk of package dependencies
 (`Infer::depends_on`). A scratch map hashes and compares its keys through `&cx` (`insert(&cx, k, v)`,
-`get(&cx, &k)`, `remove(&cx, &k)`), which reads keys that point into the arena, and under the arena's seed (`OwnedMap!::new(seed(@cx))`,
+`get(&cx, &k)`, `remove(&cx, &k)`), which reads keys that point into the arena, and under the arena's seed (`HashMap!::new(seed(@cx))`,
 `std::arena::seed`). State that lives in a struct of handles shared with
 the rest of a phase stays in the arena, and so does everything that ends up in a result.
 
@@ -203,10 +203,10 @@ the rest of a phase stays in the arena, and so does everything that ends up in a
 `main` makes each arena with the process's hash seed, `std::process::hash_seed()`, which start-up
 draws from the operating system, so every map's hash differs from one run to the next (see
 `std::hash`). The compiler's output does not depend on it: an `ArenaMap` or `ArenaSet` lists its
-keys in insertion order whatever their hashes, the scratch `OwnedMap!`s are only looked up and
+keys in insertion order whatever their hashes, the scratch `HashMap!`s are only looked up and
 freed, never listed, and nothing else reads a hash but a map. `scripts/bootstrap.sh --check`, whose
 two builds of the compiler draw two seeds and must make the same C, and the comparisons with the
-reference compiler check this. A map listed in hash order (`OwnedMap!::each` or `drain`) would make
+reference compiler check this. A map listed in hash order (`HashMap!::each` or `drain`) would make
 the output change from run to run; sort what such a map lists, or keep the map in the arena.
 
 Arena state that a walk refills again and again is kept and refilled in place rather than made
@@ -253,7 +253,7 @@ write fails.
 | `dict` | `ArenaMap[K, V, Seed, 'k]` (insertion-ordered like `dict`: `insert`, `get` → `Option`, `at`, `get_or`, `contains`, `remove`, `keys`, `values`, `each`, `any`) |
 | `set` | `ArenaSet[K, Seed, 'k]` (insertion-ordered: `insert`, `contains`, `remove`, `keys`, `each`, `any`, `all`) |
 | scopes pushed and popped by a walk | `List[T, 'k]` in a `Ref` (`cons`, `tail`, `first`, `find_map`, `reverse`, `each`) |
-| a worklist or visited set local to a walk | `Vec![T]` (`push`, `pop` → `Option`, `get`, `len`, `dispose`), `OwnedMap![K, V, Seed]` (`insert(&cx, ..)`, `get(&cx, ..)`, `dispose`) |
+| a worklist or visited set local to a walk | `Vec![T]` (`push`, `pop` → `Option`, `get`, `len`, `dispose`), `HashMap![K, V]` (`insert(&cx, ..)`, `get(&cx, ..)`, `dispose`) |
 | a mutable attribute | a field holding a `Ref[T, 'k]` (`copy`, `set`), an `ArenaVec` or an `ArenaMap` |
 | a dataclass | an `exposed struct` branded `'k`; `Hash[X['k], Domain!['k], H]` (under `forall 'k, H where Hasher[H].`) and `Eq[X['k], X['k], Domain!['k]]` instances if it is a map key |
 | a union of classes | an `exposed enum` whose variants carry structs |
@@ -1219,7 +1219,7 @@ These are the places where Kursal differs from what one might expect.
   (or `n.as_ptr()`) is safe, and `==` compares two. Its niche makes `Option[NonNull[T]]` and
   `Option[Ref[T, 'k]]` one word (see "Enum layout").
 - **Zero-size types** (`()`, empty structs, brands, capabilities) take no bytes (`sizeof` is 0, see
-  "Zero-size types are erased"); a `Ref`, vec or map of one stores nothing, so `OwnedMap![K, ()]` is
+  "Zero-size types are erased"); a `Ref`, vec or map of one stores nothing, so `HashMap![K, ()]` is
   a set.
 - **Types are finite** (`check_type_expansion`, `types::layout`, run before anything else asks a
   question of a declared type). A type that holds itself by value is rejected (`type T: infinite

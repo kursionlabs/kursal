@@ -94,7 +94,7 @@ and report through their exit status, 0 when every check holds.
 | `field_threads`, with `bad/discharge_foreign_part.kur` | a value split into one capability per field, each field written by its own thread, and the parts built back at their `foreach` type to discharge the receipt |
 | `dlist` | a doubly linked list in one capability domain |
 | `arena_text` | text and tables in one arena, through a context of the program's own that lends the arena and its capability (`Mutate`, `Place`, `Read`): `ArenaVec` and its combinators, text search and comparison, keys compared through `Eq` under the context, text built in a `Buffer!` (with decimal numbers) and saved into the arena, text copied to another arena |
-| `memory_pool` | a bounded pool as a second memory source beside the heap, under its own brand: buffers and vectors made, grown and released through it (`MemorySource`, `Allocate`, `Release`), a vector of its buffers ended through it, a vector filling its room after the pool stops, its permit retired by `stop`, and the source ended once every block is back |
+| `memory_pool` | a bounded pool as a second memory source beside the heap, under its own brand: buffers, vectors and maps made, grown and released through it, maps keyed by its buffers found by text and drained back to it (`MemorySource`, `Allocate`, `Release`), a vector of its buffers ended through it, a vector filling its room after the pool stops, its permit retired by `stop`, and the source ended once every block is back |
 | `arena_tables` | an `ArenaMap` and an `ArenaSet` in insertion order, with removal and growth, and scopes as a persistent `List`, in one `Domain!` |
 | `election_tally` | a vote tally on `std::collections::hashmap` |
 | `convert_trait`, `format_trait`, `traits` | traits, including multi-parameter traits and the one behind `{expr}` interpolation |
@@ -169,6 +169,9 @@ Ordinary errors:
 | `read_slice_after_discharge.kur` | a bound vector's slice read after the vector went back, under a later binding's root |
 | `stable_sort_without_scratch.kur` | a vector of another memory source sorted stably with the heap's scratch room, unnamed |
 | `bound_vector_in_its_element.kur` | a bound vector stored inside one of its own elements |
+| `grow_map_through_another_source.kur` | a map of one memory source grown through the heap |
+| `look_up_bound_map_after_discharge.kur` | a bound map's view looked up with a later binding's root, after the map went back and grew |
+| `bound_map_in_its_value.kur` | a bound map stored inside one of its own values |
 | `impl_through_alias_elsewhere.kur` | an `impl` through a type alias adds methods to `Slice` outside its package |
 | `premise_unused_parameter.kur` | a named premise's premises leave out one of its parameters |
 | `premise_undetermined_output.kur` | no premise of a named premise determines one of its outputs from its inputs |
@@ -195,7 +198,7 @@ Ownership, brands and authority:
 | `shadowing_exists_binder.kur` | an `exists` type's binder is spelled as a brand in scope |
 | `push_after_finish.kur` | a list builder is used after `finish` consumed it and handed the persistent list out |
 | `release_linear.kur` | `Allocation!::release`, which gives up the value in the block, is used at a linear type |
-| `ref_after_remove.kur` | a `Ref` into a map is used after `remove` gave the map a new brand |
+| `ref_after_remove.kur` | a `Ref` from a bound map's view is read after the map went back and changed, under a later binding's root |
 | `write_through_literal.kur` | a literal's bytes are reached for writing, and text, a `Str`, hands out no `Ref` or other way to write |
 | `implicit_package_open.kur`, `implicit_package_open_plain_let.kur`, `implicit_package_open_assignment.kur` | an existential package is used without `let exists` opening it |
 | `close_by_number.kur`, `write_by_number.kur`, `safe_adopt.kur` | an `unsafe fn` is called without `unsafe` |

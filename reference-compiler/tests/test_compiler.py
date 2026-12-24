@@ -3007,16 +3007,16 @@ fn main() -> i32 {
         element type, which `Sized` rejects: `kursal build` writes the reference's C, or its error."""
         sources = (
             "fn main() -> i32 { var v = Vec![((), u8)]::new(); v.@push(((), 1u8)); v.dispose(); 0 }\n",
-            "fn main() -> i32 { var m = OwnedMap![u32, ((), u8), std::hash::Seed]::new(std::process::hash_seed()); let old = m.@insert(&(), 1u32, ((), 2u8)); m.dispose(); 0 }\n",
+            "fn main() -> i32 { var m = HashMap![u32, ((), u8)]::new(std::process::hash_seed()); let old = m.@insert(&(), 1u32, ((), 2u8)); m.dispose(); 0 }\n",
             "fn main() -> i32 { let o = Owned!::new(((), 3u8)); o.into_value(); 0 }\n",
             "forall T where Sized[T]. fn boxed(x: T) -> T { Owned!::new(x).into_value() }\nfn main() -> i32 { boxed(((), 4u8)); 0 }\n",
         )
         rejected = (
             "fn main() -> i32 { var v = Vec![()]::new(); v.@push(()); v.dispose(); 0 }\n",
-            "fn main() -> i32 { var m = OwnedMap![u32, (), std::hash::Seed]::new(std::process::hash_seed()); let old = m.@insert(&(), 1u32, ()); m.dispose(); 0 }\n",
+            "fn main() -> i32 { var m = HashMap![u32, ()]::new(std::process::hash_seed()); let old = m.@insert(&(), 1u32, ()); m.dispose(); 0 }\n",
             "forall T. fn boxed(x: T) -> T { Owned!::new(x).into_value() }\nfn main() -> i32 { boxed(()); 0 }\n",
         )
-        imports = "use std::owned::Owned!;\nuse std::collections::{hashmap::OwnedMap!, vec::Vec!};\n"
+        imports = "use std::owned::Owned!;\nuse std::collections::{hashmap::HashMap!, vec::Vec!};\n"
         with tempfile.TemporaryDirectory() as directory:
             paths = []
             for index, source in enumerate((*sources, *rejected)):

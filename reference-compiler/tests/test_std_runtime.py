@@ -322,7 +322,7 @@ class StdRuntimeTests(unittest.TestCase):
         self.expect('''
             use std::buffer::Buffer!;
             use std::collections::vec::Vec!;
-            use std::collections::hashmap::OwnedMap!;
+            use std::collections::hashmap::HashMap!;
             use std::fmt::Write;
             use std::option::Option;
             forall T where Dispose[T -> ()].
@@ -342,12 +342,12 @@ class StdRuntimeTests(unittest.TestCase):
                 dropped.@clear();
                 let emptied = dropped.&len() == 0usize;
                 dropped.dispose();
-                var nested = OwnedMap![u32, Vec![Buffer!], std::hash::Seed]::new(std::process::hash_seed());
+                var nested = HashMap![u32, Vec![Buffer!]]::new(std::process::hash_seed());
                 match nested.@insert(&(), 1u32, words) {
                     Option::Some(old) => { let (k, v) = old; v.dispose(); },
                     Option::None => (),
                 }
-                let n = nested.@len();
+                let n = nested.&len();
                 end(nested);
                 if n == 1usize && emptied { 0 } else { 1 }
             }''')
@@ -378,12 +378,12 @@ class StdRuntimeTests(unittest.TestCase):
         self.assertLess(result.returncode, 0)
 
     def test_an_optional_owner_needs_no_tag(self):
-        # `Owned!`, `Buffer!` and the block `Vec!` and `OwnedMap!` keep hold a `NonNull`, so an
+        # `Owned!`, `Buffer!` and the block `Vec!` and `HashMap!` keep hold a `NonNull`, so an
         # `Option` of one has the niche layout: the owner alone, `None` a null base. A list through
         # `Owned!`: built, walked and freed, `None` telling its end.
         self.expect('''
             use std::buffer::Buffer!;
-            use std::collections::hashmap::OwnedMap!;
+            use std::collections::hashmap::HashMap!;
             use std::collections::vec::Vec!;
             use std::mem::sizeof;
             use std::option::Option;
@@ -409,7 +409,7 @@ class StdRuntimeTests(unittest.TestCase):
                     && sizeof[Option[Owned![u8]]]() == sizeof[*u8]()
                     && sizeof[Option[Buffer!]]() == sizeof[Buffer!]()
                     && sizeof[Option[Vec![u64]]]() == sizeof[Vec![u64]]()
-                    && sizeof[Option[OwnedMap![u64, u64, std::hash::Seed]]]() == sizeof[OwnedMap![u64, u64, std::hash::Seed]]();
+                    && sizeof[Option[HashMap![u64, u64]]]() == sizeof[HashMap![u64, u64]]();
                 let total = sum(list);
                 if one_word && total == 5050u64 { 0 } else { 1 }
             }''')
@@ -446,7 +446,7 @@ class StdRuntimeTests(unittest.TestCase):
 
             use std::buffer::Buffer!;
             use std::fmt::Write;
-            use std::collections::hashmap::{HashMap!, OwnedMap!};
+            use std::collections::hashmap::{HashMap!, HashMapIn!};
             use std::collections::vec::Vec!;
             use std::io::stdout;
             use std::option::Result;
@@ -477,12 +477,12 @@ class StdRuntimeTests(unittest.TestCase):
                     },
                     Result::Err(e) => 0usize,
                 };
-                let map = match HashMap!::try_new[u32, u32, std::hash::Seed](std::process::hash_seed()) {
-                    Result::Ok(package) => {
-                        var exists 'm. (tag, m) = package;
-                        var exists 'n. (tag, m, old) = m.insert(tag, &(), 1u32, 2u32);
+                let map = match HashMapIn![u32, u32, std::hash::Seed, 'static]::try_new(std::process::hash_seed()) {
+                    Result::Ok(m) => {
+                        var m = m;
+                        let old = m.@insert(&(), 1u32, 2u32);
                         let n = m.&len();
-                        m.dispose(tag);
+                        m.dispose();
                         n
                     },
                     Result::Err(e) => 0usize,
@@ -491,8 +491,8 @@ class StdRuntimeTests(unittest.TestCase):
                     Result::Ok(v) => { var v = v; v.@push(3u32); v.@push(4u32); let n = v.&len(); v.dispose(); n },
                     Result::Err(e) => 0usize,
                 };
-                let owned_map = match OwnedMap![u32, u32, std::hash::Seed]::try_new(std::process::hash_seed()) {
-                    Result::Ok(m) => { var m = m; let old = m.@insert(&(), 1u32, 2u32); let n = m.@len(); m.dispose_with(forget); n },
+                let owned_map = match HashMap![u32, u32]::try_new(std::process::hash_seed()) {
+                    Result::Ok(m) => { var m = m; let old = m.@insert(&(), 1u32, 2u32); let n = m.&len(); m.dispose_with(forget); n },
                     Result::Err(e) => 0usize,
                 };
                 printf(f"{big_buffer} {big_vec} {buffer} {vec} {map} {owned_vec} {owned_map}");
@@ -504,7 +504,7 @@ class StdRuntimeTests(unittest.TestCase):
         # the container held; a map full of removed entries is built again with room. `with_capacity` alike.
         self.expect('''
             use std::buffer::Buffer!;
-            use std::collections::hashmap::{HashMap!, OwnedMap!};
+            use std::collections::hashmap::HashMap!;
             use std::collections::vec::Vec!;
             use std::fmt::Write;
             use std::hash::Seed;
@@ -527,7 +527,7 @@ class StdRuntimeTests(unittest.TestCase):
                 let reserved_made = unsafe probe_allocations() - before;
                 w.dispose();
 
-                var m = OwnedMap![u64, u64, Seed]::with_capacity(Seed::new(1u64, 2u64), 500usize);
+                var m = HashMap![u64, u64]::with_capacity(Seed::new(1u64, 2u64), 500usize);
                 let before = unsafe probe_allocations();
                 var k = 0u64;
                 while k < 500u64 { let old = m.@insert(&(), k, k); k = k + 1u64; }
@@ -542,9 +542,8 @@ class StdRuntimeTests(unittest.TestCase):
                 let rebuilt_made = unsafe probe_allocations() - before;
                 m.dispose();
 
-                let exists 'h. (tag, h) = HashMap!::new[u32, u32, Seed](Seed::new(3u64, 4u64));
-                let exists 'g. (tag, h, done) = h.try_reserve(tag, &(), 100usize);
-                var h = OwnedMap!::from_map(pack 'g. (tag, h));
+                var h = HashMap![u32, u32]::new(Seed::new(3u64, 4u64));
+                let done = h.@try_reserve(&(), 100usize);
                 let before = unsafe probe_allocations();
                 var n = 0u32;
                 while n < 100u32 { let old = h.@insert(&(), n, n); n = n + 1u32; }
@@ -570,7 +569,7 @@ class StdRuntimeTests(unittest.TestCase):
             resource.setrlimit(resource.RLIMIT_AS, (256 << 20, 256 << 20))
         self.expect('''
             use std::buffer::Buffer!;
-            use std::collections::hashmap::OwnedMap!;
+            use std::collections::hashmap::HashMap!;
             use std::collections::vec::Vec!;
             use std::fmt::Write;
             use std::hash::Seed;
@@ -586,7 +585,7 @@ class StdRuntimeTests(unittest.TestCase):
                 v.dispose();
 
 
-                var m = OwnedMap![u64, u64, Seed]::new(Seed::new(1u64, 2u64));
+                var m = HashMap![u64, u64]::new(Seed::new(1u64, 2u64));
                 let old = m.@insert(&(), 1u64, 10u64);
                 let map_overflow = m.@try_reserve(&(), most).is_err();
                 let map_refused = m.@try_reserve(&(), 1usize << 28usize).is_err();
@@ -604,23 +603,23 @@ class StdRuntimeTests(unittest.TestCase):
 
     # -------------------------------------------------------- alloc::hashmap --
 
-    def test_remove_rebrands_and_removes(self):
+    def test_remove_removes(self):
         self.expect('''
-            use std::collections::hashmap::{HashMap!, OwnedMap!};
+            use std::collections::hashmap::HashMap!;
             use std::option::Option;
             fn drop_entry(key: u32, value: u32) {}
             fn main() -> i32 {
                 let (one, two) = (1u32, 2u32);
-                var exists 'm. (tag, map) = HashMap!::new[u32, u32, std::hash::Seed](std::process::hash_seed());
-                var exists 'a. (tag, map, old) = map.insert(tag, &(), 1u32, 10u32);
-                var exists 'b. (tag, map, removed) = map.remove(tag, &(), &one);
-                let again = match map.@get(@tag, &(), &one) { Option::Some(r) => 1i32, Option::None => 0i32 };
+                var map = HashMap![u32, u32]::new(std::process::hash_seed());
+                let old = map.@insert(&(), 1u32, 10u32);
+                let removed = map.@remove(&(), &one);
+                let again = match map.&get(&(), &one) { Option::Some(r) => 1i32, Option::None => 0i32 };
                 let got = match removed { Option::Some(kv) => kv.1, Option::None => 0u32 };
-                map.dispose_with(tag, drop_entry);
-                var owned = OwnedMap![u32, u32, std::hash::Seed]::new(std::process::hash_seed());
+                map.dispose_with(drop_entry);
+                var owned = HashMap![u32, u32]::new(std::process::hash_seed());
                 let none = owned.@insert(&(), 2u32, 20u32);
                 let twenty = match owned.@remove(&(), &two) { Option::Some(kv) => kv.1, Option::None => 0u32 };
-                let left = owned.@len();
+                let left = owned.&len();
                 owned.dispose_with(drop_entry);
                 if again == 0i32 && got == 10u32 && twenty == 20u32 && left == 0usize { 0 } else { 1 }
             }''')
@@ -1495,9 +1494,9 @@ use std::fmt::Write;
             ("use std::collections::vec::BoundVec!;\nuse std::option::Option;\n"
              "struct Leak! { v: Option[exists 'k. BoundVec![Leak!, 'static, 'k]] }\n",
              "lib.kur:3:8: .*BoundVec!\\[Leak!, 'static, 'k\\] cannot be stored inside Leak!; break the cycle$"),
-            ("use std::collections::hashmap::HashMap!;\nuse std::option::Option;\n"
-             "struct Leak! { m: Option[exists 'k. HashMap![u32, Leak!, std::hash::Seed, 'k]] }\n",
-             "lib.kur:3:8: .*HashMap!\\[u32, Leak!, Seed, 'k\\] cannot be stored inside Leak!; break the cycle$"),
+            ("use std::collections::hashmap::BoundMap!;\nuse std::option::Option;\n"
+             "struct Leak! { m: Option[exists 'k. BoundMap![u32, Leak!, std::hash::Seed, 'static, 'k]] }\n",
+             "lib.kur:3:8: .*BoundMap!\\[u32, Leak!, Seed, 'static, 'k\\] cannot be stored inside Leak!; break the cycle$"),
             ("use std::sync::Guarded!;\nuse std::option::Option;\n"
              "struct Knot! { g: Option[exists 'm. Guarded![Knot!, 'm]] }\n",
              "lib.kur:3:8: .*Guarded!\\[Knot!, Parker, UninitIn!\\['static\\], 'm\\] cannot be stored inside Knot!; break the cycle$"),
@@ -1542,11 +1541,11 @@ use std::fmt::Write;
         # A tree: each node owns its children, and nothing it holds is owed for it.
         self.expect("""
             use std::collections::vec::Vec!;
-            use std::collections::hashmap::OwnedMap!;
+            use std::collections::hashmap::HashMap!;
             use std::owned::Owned!;
             use std::option::Option;
             struct Tree! { value: u32, kids: Vec![Tree!] }
-            struct Dir! { size: u32, subdirs: OwnedMap![u32, Dir!, std::hash::Seed] }
+            struct Dir! { size: u32, subdirs: HashMap![u32, Dir!] }
             struct Node! { value: u32, next: Option[Owned![Node!]] }
             fn sum(t: Tree!) -> u32 {
                 let { value, kids } = t;
@@ -2652,7 +2651,7 @@ use std::fmt::Write;
 
     def test_hash_chains_of_colliding_keys(self):
         self.expect('''
-            use std::collections::hashmap::OwnedMap!;
+            use std::collections::hashmap::HashMap!;
             use std::cmp::Eq;
             use std::hash::{Hash, Hasher};
             use std::option::Option;
@@ -2670,7 +2669,7 @@ use std::fmt::Write;
                 match f { Option::Some(kv) => 1i32, Option::None => 0i32 }
             }
             fn main() -> i32 {
-                var map = OwnedMap![Key, u32, std::hash::Seed]::new(std::process::hash_seed());
+                var map = HashMap![Key, u32]::new(std::process::hash_seed());
                 var i = 0u32;
                 while i < 3000u32 {
                     let old = map.@insert(&(), Key.{ n: i }, i);
@@ -2686,9 +2685,9 @@ use std::fmt::Write;
                 let last = map.@remove(&(), &k2);
                 let again = map.@remove(&(), &k1);
                 let removed = one(first) + one(middle) + one(last) + one(again);
-                let kept = (map.@get(&(), &k3)).unwrap_or(0u32) == 7u32 && map.@at(&(), &k3) == 7u32;
-                let present = map.@contains(&(), &k3) && !map.@contains(&(), &k1);
-                let n = map.@len();
+                let kept = (map.&get(&(), &k3)).unwrap_or(0u32) == 7u32 && map.&at(&(), &k3) == 7u32;
+                let present = map.&contains(&(), &k3) && !map.&contains(&(), &k1);
+                let n = map.&len();
                 map.dispose_with(drop_entry);
                 if replaced && removed == 3i32 && kept && present && n == 2997usize { 0 } else { 1 }
             }''')
@@ -3697,15 +3696,15 @@ fn main() {
         source = '''
             use alloc::arena::Domain!;
             use alloc::collections::arena_map::ArenaMap;
-            use alloc::collections::hashmap::OwnedMap!;
+            use alloc::collections::hashmap::HashMap!;
             use core::hash::Seed;
             use core::option::Option;
             fn main() -> i32 {
                 let seed = Seed::new(1u64, 2u64);
-                var m = OwnedMap![u64, u64, core::hash::Seed]::new(seed);
+                var m = HashMap![u64, u64]::new(seed);
                 let old = m.@insert(&(), 7u64, 8u64);
                 let k = 7u64;
-                let seven = m.@at(&(), &k);
+                let seven = m.&at(&(), &k);
                 m.dispose();
                 var exists 'k. cx = Domain!::new(seed);
                 let a: ArenaMap[u32, u32, core::hash::Seed, 'k] = ArenaMap::new(@cx);
@@ -4047,43 +4046,44 @@ fn main() {
 
     def test_owned_maps_look_up_by_place(self):
         self.expect('''
-            use std::collections::hashmap::{HashMap!, OwnedMap!};
+            use std::collections::hashmap::HashMap!;
+            use std::dispose::Discharge;
             use std::option::Option;
-            // `HashMap::get`, through the map's parts.
-            fn find(@named: OwnedMap![u32, u32, std::hash::Seed], &probe: u32) -> bool {
-                var exists 'm. (tag, map) = named.into_map();
-                let found = match map.@get(@tag, &(), &probe) { Option::Some(r) => r.copy(&tag) == 11u32, Option::None => false };
-                named = OwnedMap!::from_map(pack 'm. (tag, map));
+            // A `Ref` to the value, through the bound map's view.
+            fn find(@named: HashMap![u32, u32], &probe: u32) -> bool {
+                let exists 'k. (tag, view, bound) = named.bind();
+                let found = match view.get_ref(&tag, &(), &probe) { Option::Some(r) => r.copy(&tag) == 11u32, Option::None => false };
+                named = bound.discharge(tag);
                 found
             }
             fn main() -> i32 {
-                var m = OwnedMap![u32, u32, std::hash::Seed]::new(std::process::hash_seed());
+                var m = HashMap![u32, u32]::new(std::process::hash_seed());
                 let cx = ();
                 let one = 1u32;
                 let two = 2u32;
                 let none = m.@insert(&(), 1u32, 10u32);
                 let replaced = match m.@insert(&(), 1u32, 11u32) { Option::Some(kv) => kv.1 == 10u32, Option::None => false };
-                let looked = m.@contains(&(), &one) && !m.@contains(&(), &two) && m.@at(&(), &one) == 11u32 && (m.@get(&(), &two)).is_none();
+                let looked = m.&contains(&(), &one) && !m.&contains(&(), &two) && m.&at(&(), &one) == 11u32 && (m.&get(&(), &two)).is_none();
                 let found = find(@m, &one) && !find(@m, &two);
-                let updated = (m.@update(&(), &one, @|@v| { let old = v; v = v + 1u32; old })).unwrap_or(0u32) == 11u32 && m.@at(&(), &one) == 12u32;
+                let updated = (m.@update(&(), &one, @|@v| { let old = v; v = v + 1u32; old })).unwrap_or(0u32) == 11u32 && m.&at(&(), &one) == 12u32;
                 let removed = match m.@remove(&(), &one) { Option::Some(kv) => kv.1 == 12u32, Option::None => false };
-                let empty = m.@is_empty();
+                let empty = m.&is_empty();
                 let none2 = m.@insert(&(), 3u32, 30u32);
                 m.@clear();
-                let cleared = m.@is_empty() && m.@len() == 0usize;
+                let cleared = m.&is_empty() && m.&len() == 0usize;
                 m.dispose();
                 if replaced && looked && found && updated && removed && empty && cleared { 0 } else { 1 }
             }''')
 
     def test_maps_hash_with_a_builder_of_the_programs_own(self):
         # A hash of the program's own, FNV-1a without a key, for keys an attacker cannot choose: an
-        # `OwnedMap!` is made with its builder, and an `ArenaMap` makes its own from the arena's seed,
+        # `HashMapIn!` is made with its builder, and an `ArenaMap` makes its own from the arena's seed,
         # which FNV ignores. The maps work as under SipHash, and the hash is the program's: the empty
         # key's is FNV's offset basis.
         self.expect('''
             use std::arena::Domain!;
             use std::collections::arena_map::ArenaMap;
-            use std::collections::hashmap::OwnedMap!;
+            use std::collections::hashmap::HashMapIn!;
             use std::hash::{BuildHash, Hasher, Seed, key_hash};
             use std::option::Option;
             struct Fnv { h: u64 }
@@ -4106,10 +4106,10 @@ fn main() {
                 fn start(&builder: FnvHash) -> Fnv { Fnv.{ h: 0xcbf2_9ce4_8422_2325u64 } }
             }
             fn main() -> i32 {
-                var m = OwnedMap![u32, u32, FnvHash]::new(FnvHash.{});
+                var m = HashMapIn![u32, u32, FnvHash, 'static]::new(FnvHash.{});
                 var i = 0u32;
                 while i < 100u32 { let none = m.@insert(&(), i, i * 2u32); i = i + 1u32; }
-                let owned = m.@len() == 100usize && m.@at(&(), &(7u32)) == 14u32 && (m.@get(&(), &(100u32))).is_none();
+                let owned = m.&len() == 100usize && m.&at(&(), &(7u32)) == 14u32 && (m.&get(&(), &(100u32))).is_none();
                 m.dispose();
                 var exists 'k. cx = Domain!::new(std::process::hash_seed());
                 let a: ArenaMap[u64, u64, FnvHash, 'k] = ArenaMap::new(@cx);
@@ -4126,7 +4126,7 @@ fn main() {
         # view of the text, with no key built for it; the map is visited in place, twice, and cleared,
         # keeping its room.
         self.expect('''
-            use std::collections::hashmap::OwnedMap!;
+            use std::collections::hashmap::HashMap!;
             use std::buffer::Buffer!;
             use std::fmt::Write;
             use std::cap::Exclusive!;
@@ -4134,7 +4134,7 @@ fn main() {
             use std::cursor::Cursor;
             use std::option::Option;
             forall 'b.
-            fn count(@m: OwnedMap![Buffer!, u64, std::hash::Seed], &tag: Exclusive!['b], word: Str['b]) {
+            fn count(@m: HashMap![Buffer!, u64], &tag: Exclusive!['b], word: Str['b]) {
                 let bumped = m.@update(&tag, &word, @|@n| { n = n + 1u64; });
                 if bumped.is_none() {
                     match m.@insert(&tag, Buffer!::new().write(&tag, word), 1u64) {
@@ -4144,7 +4144,7 @@ fn main() {
                 }
             }
             fn main() -> i32 {
-                var m = OwnedMap![Buffer!, u64, std::hash::Seed]::new(std::process::hash_seed());
+                var m = HashMap![Buffer!, u64]::new(std::process::hash_seed());
                 var exists 'b. (tag, bytes, open) = Buffer!::new().put("to be or not to be again").open();
                 let text = bytes.as_str();
                 var tag = tag;
@@ -4158,7 +4158,7 @@ fn main() {
                     words = words + 1usize;
                 }
                 let probe = text.take(2usize);
-                let to = (m.@get(&tag, &probe)).unwrap_or(0u64);
+                let to = (m.&get(&tag, &probe)).unwrap_or(0u64);
                 let doubled = (m.@update(&tag, &probe, @|@n| { let old = n; n = n * 2u64; old })).unwrap_or(0u64);
                 var total = (0u64, 0usize);
                 m.@each(@|@word, @n| {
@@ -4172,11 +4172,11 @@ fn main() {
                         shown = shown.put(word.&clone()).put("=").put(n);
                     }
                 });
-                let before = m.@len();
+                let before = m.&len();
                 m.@clear();
-                let cleared = m.@is_empty() && (m.@get(&tag, &probe)).is_none();
+                let cleared = m.&is_empty() && (m.&get(&tag, &probe)).is_none();
                 count(@m, &tag, text.skip(19usize));
-                let after = m.@len();
+                let after = m.&len();
                 open.discharge(tag).dispose();
                 m.dispose();
                 let (sum, letters) = total;
@@ -4188,19 +4188,19 @@ fn main() {
 
     def test_maps_of_copy_entries_clear_in_place(self):
         self.expect('''
-            use std::collections::hashmap::OwnedMap!;
+            use std::collections::hashmap::HashMap!;
             fn main() -> i32 {
-                var m = OwnedMap![u32, u32, std::hash::Seed]::new(std::process::hash_seed());
+                var m = HashMap![u32, u32]::new(std::process::hash_seed());
                 var i = 0u32;
                 while i < 100u32 {
                     let old = m.@insert(&(), i, i * 2u32);
                     i = i + 1u32;
                 }
                 m.@clear();
-                let empty = m.@is_empty();
+                let empty = m.&is_empty();
                 let again = m.@insert(&(), 7u32, 1u32);
                 let seven = 7u32;
-                let found = m.@at(&(), &seven) == 1u32 && m.@len() == 1usize;
+                let found = m.&at(&(), &seven) == 1u32 && m.&len() == 1usize;
                 m.dispose();
                 if empty && found { 0 } else { 1 }
             }''')
@@ -4312,7 +4312,7 @@ fn main() {
         # Then a visit, a partial drain disposed of with entries left, `clear`, and the map used again.
         self.expect('''
             use std::buffer::Buffer!;
-            use std::collections::hashmap::OwnedMap!;
+            use std::collections::hashmap::HashMap!;
             use std::collections::vec::Vec!;
             use std::fmt::Write;
             use std::option::Option;
@@ -4337,8 +4337,8 @@ fn main() {
                 ok
             }
             fn main() -> i32 {
-                var m = OwnedMap![u64, u64, std::hash::Seed]::new(std::process::hash_seed());
-                var bufs = OwnedMap![u64, Buffer!, std::hash::Seed]::new(std::process::hash_seed());
+                var m = HashMap![u64, u64]::new(std::process::hash_seed());
+                var bufs = HashMap![u64, Buffer!]::new(std::process::hash_seed());
                 // model[k] is 0 for an absent key, its value + 1 otherwise.
                 var model = Vec![u64]::new();
                 var i = 0usize;
@@ -4380,8 +4380,8 @@ fn main() {
                         }
                         model.@set(idx, 0u64);
                     } else if op < 7u64 {
-                        let got = match m.@get(&(), &key) { Option::Some(x) => x + 1u64, Option::None => 0u64 };
-                        if got != want || bufs.@contains(&(), &key) != (want != 0u64) { bad = bad + 1u32; }
+                        let got = match m.&get(&(), &key) { Option::Some(x) => x + 1u64, Option::None => 0u64 };
+                        if got != want || bufs.&contains(&(), &key) != (want != 0u64) { bad = bad + 1u32; }
                     } else {
                         let r = m.@update(&(), &key, @|@x: u64| -> u64 { x = x + 1u64; x });
                         match r {
@@ -4407,9 +4407,9 @@ fn main() {
                 }
                 var sum = 0u64;
                 m.@each(@|@k: u64, @v: u64| { sum = sum + v; });
-                let lengths_ok = m.@len() == live && bufs.@len() == live;
+                let lengths_ok = m.&len() == live && bufs.&len() == live;
                 // Take a few entries out, then end the drain with the rest still in it.
-                var exists 'd. drain = bufs.drain();
+                var drain = bufs.drain();
                 var taken = 0u32;
                 while taken < 5u32 {
                     match drain.@take() { Option::Some(e) => { let (k, b) = e; b.dispose(); }, Option::None => () }
@@ -4418,49 +4418,73 @@ fn main() {
                 drain.dispose();
                 m.@clear();
                 let one = 1u64 * 11400714819323198485u64;
-                let cleared = m.@is_empty() && !m.@contains(&(), &one);
+                let cleared = m.&is_empty() && !m.&contains(&(), &one);
                 let again = m.@insert(&(), one, 5u64);
-                let reused = m.@get(&(), &one);
+                let reused = m.&get(&(), &one);
                 let reused_ok = match reused { Option::Some(x) => x == 5u64, Option::None => false };
                 m.dispose();
                 model.dispose();
                 if bad != 0u32 { 1 } else if sum != expected { 2 } else if !lengths_ok { 3 } else if !cleared || !reused_ok { 4 } else { 0 }
             }''')
 
+    def test_a_bound_map_is_looked_up_with_any_token_of_its_brand(self):
+        # A bound map's view reads the table with a token of the binding's brand lent, the root or a
+        # node split from it, and the `Ref` it finds reads the value in place under either.
+        self.expect('''
+            use std::collections::hashmap::HashMap!;
+            use std::dispose::Discharge;
+            use std::option::Option;
+            fn main() -> i32 {
+                var m = HashMap![u32, u32]::new(std::process::hash_seed());
+                var i = 0u32;
+                while i < 20u32 { let old = m.@insert(&(), i, i * 3u32); i = i + 1u32; }
+                let exists 'k. (root, view, bound) = m.bind();
+                let (five, nine, absent) = (5u32, 9u32, 40u32);
+                let by_root = match view.get_ref(&root, &(), &five) { Option::Some(r) => r.copy(&root), Option::None => 0u32 };
+                let exists 'a, 'b. (left, right, split) = root.split();
+                let by_node = match view.get_ref(&left, &(), &nine) { Option::Some(r) => r.copy(&right), Option::None => 0u32 };
+                let missing = view.contains(&right, &(), &absent);
+                let root = split.discharge((left, right));
+                var m = bound.discharge(root);
+                m.dispose();
+                if by_root == 15u32 && by_node == 27u32 && !missing { 0 } else { 1 }
+            }''')
+
     def test_map_entries_allocate_nothing_of_their_own(self):
         # The entries live in the table: 100000 inserts make only the tables they grow through.
         self.expect('''
-            use std::collections::hashmap::OwnedMap!;
+            use std::collections::hashmap::HashMap!;
             extern "C" fn probe_allocations() -> u64;
             fn main() -> i32 {
                 let before = unsafe probe_allocations();
-                var m = OwnedMap![u64, u64, std::hash::Seed]::new(std::process::hash_seed());
+                var m = HashMap![u64, u64]::new(std::process::hash_seed());
                 var i = 0u64;
                 while i < 100000u64 {
                     let old = m.@insert(&(), i * 11400714819323198485u64, i);
                     i = i + 1u64;
                 }
                 let made = unsafe probe_allocations() - before;
-                let n = m.@len();
+                let n = m.&len();
                 m.dispose();
                 if n != 100000usize { 1 } else if made > 20u64 { 2 } else { 0 }
             }''', counted=True)
 
     def test_map_lookups_allocate_nothing(self):
         # A key that is only looked up is lent, not copied into a block of its own: 10000 lookups through
-        # each of `get`, `contains`, `HashMap!::get` and a `remove` of a missing key make no allocation.
+        # each of `get`, `contains`, `MapView::get_ref` and a `remove` of a missing key make no allocation.
         self.expect('''
-            use std::collections::hashmap::{HashMap!, OwnedMap!};
+            use std::collections::hashmap::HashMap!;
+            use std::dispose::Discharge;
             use std::option::Option;
             extern "C" fn probe_allocations() -> u64;
-            fn find(@named: OwnedMap![u64, u64, std::hash::Seed], &probe: u64) -> bool {
-                var exists 'm. (tag, map) = named.into_map();
-                let found = (map.@get(@tag, &(), &probe)).is_some();
-                named = OwnedMap!::from_map(pack 'm. (tag, map));
+            fn find(@named: HashMap![u64, u64], &probe: u64) -> bool {
+                let exists 'k. (tag, view, bound) = named.bind();
+                let found = (view.get_ref(&tag, &(), &probe)).is_some();
+                named = bound.discharge(tag);
                 found
             }
             fn main() -> i32 {
-                var m = OwnedMap![u64, u64, std::hash::Seed]::new(std::process::hash_seed());
+                var m = HashMap![u64, u64]::new(std::process::hash_seed());
                 let cx = ();
                 let none = m.@insert(&(), 1u64, 10u64);
                 let before = unsafe probe_allocations();
@@ -4468,8 +4492,8 @@ fn main() {
                 var i = 0u64;
                 while i < 10000u64 {
                     let key = i % 2u64;
-                    match m.@get(&(), &key) { Option::Some(v) => { hits = hits + v; }, Option::None => () }
-                    if m.@contains(&(), &key) && find(@m, &key) { hits = hits + 1u64; }
+                    match m.&get(&(), &key) { Option::Some(v) => { hits = hits + v; }, Option::None => () }
+                    if m.&contains(&(), &key) && find(@m, &key) { hits = hits + 1u64; }
                     let missing = 2u64;
                     let gone = m.@remove(&(), &missing);
                     i = i + 1u64;

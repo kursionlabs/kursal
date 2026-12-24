@@ -114,7 +114,7 @@ class ZeroSizeTests(unittest.TestCase):
         self.expect('''
             use std::arena::{Domain!, ref_in};
             use std::collections::arena_vec::ArenaVec;
-            use std::collections::hashmap::OwnedMap!;
+            use std::collections::hashmap::HashMap!;
             use std::collections::vec::Vec!;
             use std::mem::Ref;
             use std::owned::Owned!;
@@ -129,10 +129,10 @@ class ZeroSizeTests(unittest.TestCase):
                 let last = v.@pop();
                 v.dispose();
                 let (m, seven) = Owned!::new((Marker.{}, 7u32)).into_value();
-                var map = OwnedMap![u32, ((), u8), std::hash::Seed]::new(std::process::hash_seed());
+                var map = HashMap![u32, ((), u8)]::new(std::process::hash_seed());
                 let old = map.@insert(&(), 3u32, ((), 4u8));
                 let key = 3u32;
-                let present = map.@contains(&(), &key);
+                let present = map.&contains(&(), &key);
                 map.dispose();
                 var exists 'a. cx = Domain!::new(std::process::hash_seed());
                 let r = ref_in(@cx, ((), 9u32));

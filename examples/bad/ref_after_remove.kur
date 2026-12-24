@@ -1,22 +1,26 @@
-// Rejected: `HashMap!::remove` frees the entry it removes, so it hands the
-// map back under a fresh brand. A `Ref` that `get` returned before the
-// removal names the old brand, and the only capability left is the new
-// one, so reading through the stale `Ref` is a brand mismatch, 'b against
-// 'a, rather than a read of freed memory.
+// Rejected: a `Ref` that a bound map's view finds is read under the
+// binding's root, which goes back with the map. Once the map changes
+// (`remove` frees the entry), a later binding has a root of another brand,
+// so reading through the stale `Ref` is a brand mismatch, 'b against 'a,
+// rather than a read of freed memory.
 
 use std::collections::hashmap::HashMap!;
-use std::hash::Seed;
+use std::dispose::Discharge;
+use std::option::Option;
 
 fn stale_read() -> u32 {
-    let exists 'm. (tag, map) = HashMap!::new[u32, u32, Seed](std::process::hash_seed());
+    var map = HashMap![u32, u32]::new(std::process::hash_seed());
     let key = 1u32;
-    var exists 'a. (tag, map, old) = map.insert(tag, &(), 1u32, 10u32);
-    let found = map.@get(@tag, &(), &key);
-    var exists 'b. (tag, map, removed) = map.remove(tag, &(), &key);
+    let old = map.@insert(&(), 1u32, 10u32);
+    let exists 'a. (first, view, bound) = map.bind();
+    let found = view.get_ref(&first, &(), &key);
+    var map = bound.discharge(first);
+    let removed = map.@remove(&(), &key);
+    let exists 'b. (later, view, bound) = map.bind();
     let value = match found {
-        Some(r) => r.copy(&tag),
-        None => 0u32,
+        Option::Some(r) => r.copy(&later),
+        Option::None => 0u32,
     };
-    map.dispose(tag);
+    bound.discharge(later).dispose();
     value
 }
