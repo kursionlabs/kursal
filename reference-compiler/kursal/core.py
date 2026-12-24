@@ -114,7 +114,7 @@ class Brand(Type):
 
 @dataclass(frozen=True)
 class Ownership(Type):
-    """`ownership T`: no bytes and Copy; marks a value that owns a `T` held elsewhere (`Owned!`'s heap
+    """`ownership T`: no bytes and Copy; marks a value that owns a `T` held elsewhere (`Box!`'s heap
     block). The ownership-cycle check (`layout.check_cycles`) follows it to the `T`."""
     inner: Type
 

@@ -117,7 +117,7 @@ class ZeroSizeTests(unittest.TestCase):
             use std::collections::hashmap::HashMap!;
             use std::collections::vec::Vec!;
             use std::mem::Ref;
-            use std::owned::Owned!;
+            use std::owned::Box!;
             exposed struct Marker {}
             fn main() -> i32 {
                 var v = Vec![(Marker, u32)]::new();
@@ -128,7 +128,7 @@ class ZeroSizeTests(unittest.TestCase):
                 }
                 let last = v.@pop();
                 v.dispose();
-                let (m, seven) = Owned!::new((Marker.{}, 7u32)).into_value();
+                let (m, seven) = Box!::new((Marker.{}, 7u32)).into_value();
                 var map = HashMap![u32, ((), u8)]::new(std::process::hash_seed());
                 let old = map.@insert(&(), 3u32, ((), 4u8));
                 let key = 3u32;

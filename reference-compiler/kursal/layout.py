@@ -291,11 +291,11 @@ def check_type_expansion(program: C.Program, places: Optional[Mapping[str, tuple
 def check_cycles(program: C.Program, fail: Callable[[Optional[str], str], NoReturn]) -> None:
     """No type holds, by value or through what it owns, an obligation for itself. An obligation for a value
     held elsewhere carries an `Obligation[T]` (`Allocation![T, 'k]`, which frees a `T`'s block); an owner
-    of one carries an `Ownership[T]` (`Owned![T]`). The walk follows what a value owns: its components, the
+    of one carries an `Ownership[T]` (`Box![T]`). The walk follows what a value owns: its components, the
     bodies of packages, and the `T` of either marker, not a pointer's target. A type `D` that reaches `D`
     again through at least one `Obligation` could be stored inside what it is the obligation for, and be
     ended by nothing (`lib/std/CONTRACTS.md`, section 0.4); one that reaches it through `Ownership` alone
-    is a tree, a list's `Owned![Node!]` in a `Node!`."""
+    is a tree, a list's `Box![Node!]` in a `Node!`."""
     for decl in program.types.values():
         bound = {p.name for p in decl.params}
         seen: set[tuple[C.Type, bool]] = set()
