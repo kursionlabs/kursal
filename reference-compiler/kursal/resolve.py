@@ -825,6 +825,25 @@ class Resolver:
             fail(f"{'unknown' if not own else 'ambiguous'} associated name {owner.name}::{name}")
         return own[0]
 
+    def alias_method(self, alias: Decl, name: str, pos: Optional[Position]) -> Decl:
+        """`Alias::name` in an expression: the method `name` of the struct, enum or tuple declaration the type
+        alias `alias` stands for, through any aliases on the way. Nothing else is named through an alias."""
+        try:
+            owner = self.aliased(alias)
+        except ResolveError:
+            owner = None
+        if not isinstance(owner, Decl):
+            fail(f"type alias {alias.name} stands for no struct, enum or tuple declaration, so it names no method", pos)
+        if isinstance(owner.node, S.EnumDecl) and name in (v for v, _ in owner.node.variants):
+            fail(f"{alias.name}::{name} is a variant; a type alias names only its type's methods", pos)
+        found = self.attached.get((owner, name), [])
+        own = [d for d in found if d.module == owner.module] or found
+        if len(own) != 1:
+            fail(f"{'unknown' if not own else 'ambiguous'} associated name {alias.name}::{name}", pos)
+        if own[0].kind != "method":
+            fail(f"{alias.name}::{name} is a {own[0].kind}; a type alias names only its type's methods", pos)
+        return own[0]
+
     def library(self, module: ModuleId, home: str, path: S.NamePath, std_path: S.NamePath) -> Target:
         """A library item the compiler itself refers to (Str for string
         literals, Write and Format for f-strings, Ordering for atomics):
@@ -1226,6 +1245,11 @@ class Names:
             expr.ref = ("assoc", names[0], names[1])  # a member of a type parameter, found by inference
         else:
             with self.reporting():
+                qualifier = self.alias_qualifier(names)
+                if qualifier is not None:
+                    expr.qualifier = qualifier
+                    expr.ref = ("decl", self.r.alias_method(qualifier, names[-1], expr.pos))
+                    return
                 target = self.r.lookup(self.module, names, expr.pos)
                 if isinstance(target, ModuleId):
                     fail(f"{'::'.join(names)} is a module, not a value", expr.pos)
@@ -1234,6 +1258,16 @@ class Names:
                 if isinstance(target, Decl) and target.kind == "premise":
                     fail(premise_misplaced(target), expr.pos)
                 expr.ref = target if isinstance(target, tuple) else ("decl", target)
+
+    def alias_qualifier(self, names: S.NamePath) -> Optional[Decl]:
+        """The type alias that qualifies the last name of an expression path, `Count::make`, if one does."""
+        if len(names) < 2:
+            return None
+        try:
+            owner = self.r.lookup(self.module, names[:-1])
+        except ResolveError:
+            return None
+        return owner if isinstance(owner, Decl) and owner.kind == "alias" else None
 
     def construction(self, callee: S.Path, construct: bool) -> None:
         """`Name.(args)` constructs a tuple or a variant, which a call `Name(args)` never does."""

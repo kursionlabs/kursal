@@ -152,6 +152,9 @@ class Path(ResolvedName, Inferred):
     folded: Optional[ConstValue] = field(default=None, init=False, repr=False, compare=False)
     # Inference -> lowering: function value or variant constructor (including direct variant calls).
     call: Optional[FnCall | VariantCall] = field(default=None, init=False, repr=False, compare=False)
+    # Resolution -> inference: the type alias a method is named through (`Count::make`), whose body the
+    # method's impl target must agree with.
+    qualifier: Optional[Decl] = field(default=None, init=False, repr=False, compare=False)
 
     @property
     def names(self) -> NamePath:

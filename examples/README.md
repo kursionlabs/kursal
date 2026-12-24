@@ -156,7 +156,8 @@ Ordinary errors:
 | `type_alias_arity.kur` | a type alias is given more arguments than it takes |
 | `type_alias_premises.kur` | a type alias's `forall` states a premise, which nothing would check |
 | `exposed_type_alias.kur` | a type alias is `exposed`, and it has no representation of its own |
-| `type_alias_as_namespace.kur` | a type alias names a member, where only the type it stands for does |
+| `type_alias_as_namespace.kur` | a type alias names a variant, where it names only its type's methods |
+| `unsafe_method_through_alias.kur` | an unsafe method named through a type alias, called without `unsafe` |
 | `impl_through_alias_elsewhere.kur` | an `impl` through a type alias adds methods to `Slice` outside its package |
 | `premise_unused_parameter.kur` | a named premise's premises leave out one of its parameters |
 | `premise_undetermined_output.kur` | no premise of a named premise determines one of its outputs from its inputs |

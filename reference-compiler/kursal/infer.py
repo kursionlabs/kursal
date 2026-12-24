@@ -1169,7 +1169,10 @@ class Infer:
             for p, a in zip(mine, own):
                 if not isinstance(a, S.TIgnored) and a != S.TBrand("'_") and p.name in sub:
                     self.unify(sub[p.name], self.type(a), path.pos)
-        if len(segments) >= 2 and segments[-2][1] and decl is not None and decl.kind == "method":
+        if path.qualifier is not None:
+            assert decl is not None and decl.kind == "method" and decl.impl is not None
+            self.through_alias(path, path.qualifier, decl, sub)
+        elif len(segments) >= 2 and segments[-2][1] and decl is not None and decl.kind == "method":
             assert decl.impl is not None
             target = self.sigs.type(decl.impl.type, self.sigs.forall(decl.impl.forall, Scope())[2])
             if not isinstance(target, C.Named):
@@ -1181,6 +1184,28 @@ class Infer:
                 fail(f"the impl type qualifier takes {counted(len(target.args), 'type argument')}", path.pos)
             written = C.Named(target.name, tuple(self.type(a) for a in segments[-2][1]))
             self.unify(subst(target, sub), written, path.pos)
+
+    def through_alias(self, path: S.Path, alias: Decl, decl: Decl, sub: dict[str, C.Type]) -> None:
+        """A method named through the type alias `alias`, `Twins[u8]::make` or `Twins::make`: the alias's body,
+        at the arguments written on it or at fresh ones, is the method's impl target."""
+        assert decl.impl is not None
+        params, body = self.sigs.alias(alias)
+        written = path.segments[-2][1]
+        if written and len(written) != len(params):
+            fail(f"{alias.name} takes {counted(len(params), 'type argument')}, got {len(written)}", path.pos)
+        args = self.instantiate(params, alias.name, path.pos)
+        for p, a in zip(params, written):
+            if not isinstance(a, S.TIgnored) and a != S.TBrand("'_"):
+                self.unify(args[p.name], self.type(a), path.pos)
+        head = decl.impl.type
+        owner = self.r.lookup(decl.module, head.path) if isinstance(head, S.TName) and not head.args else None
+        if isinstance(owner, Decl) and owner.kind in ("struct", "enum", "tuple") \
+                and self.sigs.types[self.sigs.name(owner)].params:
+            assert isinstance(head, S.TName)
+            fail(f"{decl.name} is declared in an impl of the bare name {head.path[-1]}, which gives its type no "
+                 f"arguments, so type alias {alias.name} cannot name it", path.pos)
+        target = self.sigs.type(head, self.sigs.forall(decl.impl.forall, Scope())[2])
+        self.unify(subst(target, sub), subst(body, args), path.pos)
 
     def path_arguments(self, path: S.Path, declaration: Decl, *, member: bool = False) -> tuple[S.Type, ...]:
         """Arguments belong on the declaration name, before a variant/method if present."""

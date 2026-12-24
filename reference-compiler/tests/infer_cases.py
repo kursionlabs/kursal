@@ -259,6 +259,22 @@ INFERENCES = (
     "fn f(p: (C, u32)) -> u32 { var (c, k) = p; k = c.@tick(); var [x, y] = [1u32, 2u32]; y = x; k + y }\n",
     # A closure lent to a call: what it captures is lent with it; the callee calls it any number of times.
     'exposed struct Tok! { n: u32 }\nfn each(n: u32, @f: closure(u32) -> ()) { var i = 0u32; while i < n { f(i); i = i + 1u32; } }\nfn look(&f: closure(u32) -> u32) -> u32 { f(1u32) + f(2u32) }\nfn forward(n: u32, @f: closure(u32) -> ()) { each(n, @f); }\nfn wrap(@t: Tok!) { each(2u32, @|i| { t.n = t.n + i; }); }\nfn peek(&t: Tok!) -> u32 { look(&|i| t.n * i) }\nfn f() -> u32 { var s = 0u32; let k = 3u32; var t = Tok!.{ n: 1u32 };\n  forward(3u32, @|i| { s = s + i * k; each(1u32, @|j| { t.n = t.n + j; }); });\n  wrap(@t); let p = peek(&t); let { n } = t; s + n + p }\n',
+    # A method named through a type alias: the alias's body, at its arguments or at fresh ones, is the impl
+    # target, so `Count::make` makes a `Wrap[u32]` with no annotation, and each use infers on its own.
+    ("forall T. struct Wrap { value: T }\nforall T. impl Wrap[T] {\n    fn make(value: T) -> Wrap[T] { Wrap.{ value } }\n    fn get(self) -> T { self.value }\n    unsafe fn raw(value: T) -> Wrap[T] { Wrap.{ value } }\n    forall U. fn pair(self, u: U) -> (U, T) { (u, self.value) }\n}\nimpl Wrap { forall T. fn bare(value: T) -> Wrap[T] { Wrap.{ value } } }\ntype Count = Wrap[u32];\nforall X. type Twins = Wrap[(X, X)];\n"
+     "fn f() -> u32 {\n    let a = Count::make(3u32);\n    let g: fn(u32) -> Count = Count::make;\n"
+     "    let (x, y) = Twins::make((1u8, 2u8)).get();\n    let (p, q) = Twins[bool]::make((true, false)).get();\n"
+     "    let (s, v) = Count::pair[u8](g(4u32), 5u8);\n    let w = unsafe Count::raw(6u32);\n    let z = Twins[_]::make((7u8, 8u8));\n"
+     "    a.get() + v + w.get() + (s as u32) + (x as u32) + (y as u32)\n}\n"),
+    # Through chained, swapped and imported aliases, and a module path to one.
+    ("forall A, B, C. struct Tri { a: A, b: B, c: C }\n"
+     "forall A, B, C. impl Tri[A, B, C] { fn make(a: A, b: B, c: C) -> Tri[A, B, C] { Tri.{ a, b, c } } }\n"
+     "forall X, Y. type Swapped = Tri[Y, X, u8];\nforall P. type Inner = Swapped[P, u16];\nuse package::Inner as Renamed;\n"
+     "fn f() -> Tri[u16, u32, u8] { let t = package::Inner::make(1u16, 2u64, 3u8); Renamed[u32]::make(1u16, 2u32, 3u8) }\n"),
+    # An alias that fixes a brand passes it to the method's impl.
+    ("use std::slice::Slice;\nforall 'k. type Bytes = Slice[u8, 'k];\ntype StaticBytes = Slice[u8, 'static];\n"
+     "fn f(p: *u8) -> StaticBytes {\n    let b = unsafe Bytes::from_raw_parts(p, 0usize, std::cap::static_brand());\n"
+     "    unsafe StaticBytes::from_raw_parts(p, 0usize, std::cap::static_brand())\n}\n"),
     # Safe atomics, and atomics on a type parameter under its premise.
     'use std::arena::Domain!;\nuse std::atomic::{AtomicRef, RELAXED, RELEASE, ACQUIRE};\nuse std::hash::Seed;\nforall T where AtomicInteger[T].\nunsafe fn bump(p: *T, by: T) -> T { unsafe p.fetch_add(by, std::atomic::Ordering::Relaxed) }\nfn main() -> i32 { var exists \'k. cx = Domain!::new(Seed::new(1u64, 2u64)); let n = AtomicRef::new(@cx, 5u32); n.store(&cx, 7u32, RELEASE); let (seen, ok) = n.compare_exchange(&cx, 7u32, 9u32, ACQUIRE, RELAXED); let v = n.fetch_add(&cx, 1u32, RELAXED); Dispose::dispose(cx); v as i32 }\n',
 )
@@ -361,6 +377,18 @@ INFER_ERRORS = (
     ('fn f() -> u32 { let b = core::cap::static_brand(1u32); 0u32 }\n', 'takes 0 value arguments'),
     ('fn f() -> u32 { let p = core::mem[u32]::alloca[u32](); 0u32 }\n', 'type arguments belong on alloca, not a namespace'),
     ('fn f() -> u32 { let p = core::mem::alloca(); 0u32 }\n', 'alloca takes 1 type argument'),
+    # Through a type alias, the alias's arguments are fixed: they agree with the call's, and the alias takes
+    # its own number of them; a method of an impl of the bare name has no target for the alias to fix.
+    ("forall T. struct Wrap { value: T }\nforall T. impl Wrap[T] {\n    fn make(value: T) -> Wrap[T] { Wrap.{ value } }\n    fn get(self) -> T { self.value }\n    unsafe fn raw(value: T) -> Wrap[T] { Wrap.{ value } }\n    forall U. fn pair(self, u: U) -> (U, T) { (u, self.value) }\n}\nimpl Wrap { forall T. fn bare(value: T) -> Wrap[T] { Wrap.{ value } } }\ntype Count = Wrap[u32];\nforall X. type Twins = Wrap[(X, X)];\nfn f() -> u32 { let a = Count::make(true); 0u32 }\n", "type mismatch: bool and u32"),
+    ("forall T. struct Wrap { value: T }\nforall T. impl Wrap[T] {\n    fn make(value: T) -> Wrap[T] { Wrap.{ value } }\n    fn get(self) -> T { self.value }\n    unsafe fn raw(value: T) -> Wrap[T] { Wrap.{ value } }\n    forall U. fn pair(self, u: U) -> (U, T) { (u, self.value) }\n}\nimpl Wrap { forall T. fn bare(value: T) -> Wrap[T] { Wrap.{ value } } }\ntype Count = Wrap[u32];\nforall X. type Twins = Wrap[(X, X)];\nfn f() -> u32 { let a = Twins::make((1u8, true)); 0u32 }\n", "type mismatch: (u8, bool) and (u8, u8)"),
+    ("forall T. struct Wrap { value: T }\nforall T. impl Wrap[T] {\n    fn make(value: T) -> Wrap[T] { Wrap.{ value } }\n    fn get(self) -> T { self.value }\n    unsafe fn raw(value: T) -> Wrap[T] { Wrap.{ value } }\n    forall U. fn pair(self, u: U) -> (U, T) { (u, self.value) }\n}\nimpl Wrap { forall T. fn bare(value: T) -> Wrap[T] { Wrap.{ value } } }\ntype Count = Wrap[u32];\nforall X. type Twins = Wrap[(X, X)];\nfn f() -> u32 { let a = Count[u32]::make(1u32); 0u32 }\n", "Count takes 0 type arguments, got 1"),
+    ("forall T. struct Wrap { value: T }\nforall T. impl Wrap[T] {\n    fn make(value: T) -> Wrap[T] { Wrap.{ value } }\n    fn get(self) -> T { self.value }\n    unsafe fn raw(value: T) -> Wrap[T] { Wrap.{ value } }\n    forall U. fn pair(self, u: U) -> (U, T) { (u, self.value) }\n}\nimpl Wrap { forall T. fn bare(value: T) -> Wrap[T] { Wrap.{ value } } }\ntype Count = Wrap[u32];\nforall X. type Twins = Wrap[(X, X)];\nfn f() -> u32 { let a = Twins[u8, u8]::make((1u8, 2u8)); 0u32 }\n", "Twins takes 1 type argument, got 2"),
+    ("forall T. struct Wrap { value: T }\nforall T. impl Wrap[T] {\n    fn make(value: T) -> Wrap[T] { Wrap.{ value } }\n    fn get(self) -> T { self.value }\n    unsafe fn raw(value: T) -> Wrap[T] { Wrap.{ value } }\n    forall U. fn pair(self, u: U) -> (U, T) { (u, self.value) }\n}\nimpl Wrap { forall T. fn bare(value: T) -> Wrap[T] { Wrap.{ value } } }\ntype Count = Wrap[u32];\nforall X. type Twins = Wrap[(X, X)];\nfn f() -> u32 { let a = Count::bare(1u32); 0u32 }\n",
+     "Wrap::bare is declared in an impl of the bare name Wrap, which gives its type no arguments, so type alias Count cannot name it"),
+    ("forall T. struct Wrap { value: T }\nforall T. impl Wrap[T] {\n    fn make(value: T) -> Wrap[T] { Wrap.{ value } }\n    fn get(self) -> T { self.value }\n    unsafe fn raw(value: T) -> Wrap[T] { Wrap.{ value } }\n    forall U. fn pair(self, u: U) -> (U, T) { (u, self.value) }\n}\nimpl Wrap { forall T. fn bare(value: T) -> Wrap[T] { Wrap.{ value } } }\ntype Count = Wrap[u32];\nforall X. type Twins = Wrap[(X, X)];\nfn f() -> u32 { let a = Twins::make; 0u32 }\n", "cannot infer the type argument T of make"),
+    ("use std::slice::Slice;\ntype StaticBytes = Slice[u8, 'static];\n"
+     "fn f(p: *u8) -> u32 { let exists 'f. b = std::cap::fresh(); let s = unsafe StaticBytes::from_raw_parts(p, 0usize, b); 0u32 }\n",
+     "brand mismatch: Brand['f] and Brand['static]"),
     # A method's path carries its own type arguments only; its impl's go on the type, `Box[i32]::get`.
     ('forall T. exposed struct Box { value: T }\nforall T. impl Box[T] { fn get(self: Box[T]) -> T { self.value } }\n'
      'fn f() -> i32 { let g = Box::get[i32]; g(Box.{ value: 7i32 }) }\n', 'get takes 0 type arguments'),

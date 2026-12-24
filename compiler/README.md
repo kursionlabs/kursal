@@ -1021,11 +1021,22 @@ These are the places where Kursal differs from what one might expect.
   B`); and its name ends with `!` exactly when the type it stands for is linear whatever its
   arguments are (`type alias L stands for a linear type; name it L!`, `type alias M! stands for a
   type that is not linear; name it M`). It has no representation of its own, so it is never
-  `exposed` (`a type alias is never exposed: it has no representation of its own`), and it names a
-  type only: not a value, a constructor or the namespace of members (`Bytes is a type alias; it
-  stands only where a type is written`). An `impl` or `instance` written through an alias means the
-  head it stands for, so `impl Bytes['k]` gives methods to `Slice`, and must be in `Slice`'s package.
-  An alias is imported, exported and kept private like any item.
+  `exposed` (`a type alias is never exposed: it has no representation of its own`). It names a
+  type, and is no value, constructor, variant, constant or import path (`Bytes is a type alias; it
+  stands only where a type is written`); the one member an expression names through it is a method
+  of the struct, enum or tuple it stands for, through any aliases on the way: `Count::make(3u32)`,
+  `Twins[u8]::make(p)`, `unsafe Bytes::from_raw_parts(p, n, b)`, or a function value. The method
+  is the type's own, and the alias's body, at the arguments written on the alias or at fresh ones
+  when none are, is its impl's target, so what the alias fixes holds (`Count::make(true)` is `type
+  mismatch: bool and u32`), the alias takes its own number of arguments (`Count takes 0 type
+  arguments, got 1`), and the method's own go on the method, as always. Anything else is rejected
+  (`Maybe::None is a variant; a type alias names only its type's methods`, `type alias Num stands for
+  no struct, enum or tuple declaration, so it names no method`), and so is a method of an impl of the
+  bare name of a generic type, whose target the alias cannot fix (`Wrap::bare is declared in an impl
+  of the bare name Wrap, which gives its type no arguments, so type alias Count cannot name it`). An
+  `impl` or `instance` written through an alias means the head it stands for, so `impl Bytes['k]`
+  gives methods to `Slice`, and must be in `Slice`'s package. An alias is imported, exported and kept
+  private like any item.
 - **Named premises.** `forall R -> T. premise Timed = Clock[R -> T], Measure[T];` names a list of
   premises, and `where Timed[R -> T]` stands for them wherever a trait premise is written (a
   function, a struct, an impl or its method, an instance). Signatures put its premises in its place,

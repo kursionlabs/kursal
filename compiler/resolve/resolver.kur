@@ -1319,6 +1319,8 @@ exposed struct Resolver {
     searching: ArenaSet[(ModuleId['k], Str['k]), Seed, 'k],
     // node id -> what it names
     refs: ArenaMap[u32, NameRef['k], Seed, 'k],
+    // a method path's node id -> the type alias it is named through (`Count::make`)
+    qualifiers: ArenaMap[u32, Decl['k], Seed, 'k],
     // The files and positions errors are reported in, innermost last.
     locations: ArenaVec[Location['k], 'k],
     decl_ids: Ref[u32, 'k],
@@ -1345,6 +1347,7 @@ impl Resolver['k] {
             expanding: ArenaSet::new(@cx),
             searching: ArenaSet::new(@cx),
             refs: ArenaMap::new(@cx),
+            qualifiers: ArenaMap::new(@cx),
             locations: ArenaVec::new(@cx),
             decl_ids: ref_in(@cx, 0u32),
             node_ids: ids,
@@ -2125,6 +2128,92 @@ impl Resolver['k] {
         Result::Ok.(Target::Decl.(own.at(&cx, 0usize)))
     }
 
+    // `Alias::name` in an expression: the method `name` of the struct, enum or tuple declaration the
+    // type alias `alias` stands for, through any aliases on the way; or nothing, which is reported.
+    // Nothing else is named through an alias.
+    fn alias_method(self, @cx: Domain!['k], alias: Decl['k], name: Str['k], pos: Pos) -> Option[Decl['k]] {
+        let seen: ArenaSet[u32, Seed, 'k] = ArenaSet::new(@cx);
+        var found = Target::Decl.(alias);
+        var owner: Option[Decl['k]] = Option::None;
+        var going = true;
+        while going {
+            going = false;
+            let unit = match found {
+                Decl(d) => match d.node {
+                    Alias(a) => if !seen.contains(&cx, d.id) {
+                        seen.insert(@cx, d.id);
+                        let params = match a.quantifier {
+                            Some(f) => f.params,
+                            None => ArenaVec::new(@cx),
+                        };
+                        let unit = match a.body {
+                            Name(n) => {
+                                let first = n.path.at(&cx, 0usize);
+                                let bare = n.path.len(&cx) == 1usize && (params.contains(&cx, first) || is_prim(@cx, first));
+                                if !bare {
+                                    let unit = match self.lookup(@cx, d.home, n.path, no_pos()) {
+                                        Ok(t) => {
+                                            found = t;
+                                            going = true;
+                                        },
+                                        Err(_e) => (),
+                                    };
+                                }
+                            },
+                            _ => (),
+                        };
+                    },
+                    _ => if d.kind.is(&cx, "struct") || d.kind.is(&cx, "enum") || d.kind.is(&cx, "tuple") {
+                        owner = Option::Some.(d);
+                    },
+                },
+                _ => (),
+            };
+        }
+        let owner = match owner {
+            Some(d) => d,
+            None => {
+                self.report(@cx, Buffer!::new().writef_with(&cx, f"type alias {alias.name} stands for no struct, enum or tuple declaration, so it names no method"), pos);
+                return Option::None;
+            },
+        };
+        let unit = match owner.node {
+            Enum(e) => {
+                var i = 0usize;
+                while i < e.variants.len(&cx) {
+                    if e.variants.at(&cx, i).name.eq(&cx, name) {
+                        self.report(@cx, Buffer!::new().writef_with(&cx, f"{alias.name}::{name} is a variant; a type alias names only its type's methods"), pos);
+                        return Option::None;
+                    }
+                    i = i + 1usize;
+                }
+            },
+            _ => (),
+        };
+        let found = self.attached.get_or(&cx, (Owner::Decl.(owner), name), ArenaVec::new(@cx));
+        var own: ArenaVec[Decl['k], 'k] = ArenaVec::new(@cx);
+        var i = 0usize;
+        while i < found.len(&cx) {
+            if key_eq(&cx, &(found.at(&cx, i).home), &owner.home) {
+                own.push(@cx, found.at(&cx, i));
+            }
+            i = i + 1usize;
+        }
+        if own.is_empty(&cx) {
+            own = found;
+        }
+        if own.len(&cx) != 1usize {
+            self.report(@cx, Buffer!::new().put(if own.is_empty(&cx) { "unknown" } else { "ambiguous" }).put(" associated name ").write(&cx, alias.name).put("::").write(&cx, name), pos);
+            return Option::None;
+        }
+        let method = own.at(&cx, 0usize);
+        if !method.kind.is(&cx, "method") {
+            self.report(@cx, Buffer!::new().writef_with(&cx, f"{alias.name}::{name} is a {method.kind}; a type alias names only its type's methods"), pos);
+            return Option::None;
+        }
+        Option::Some.(method)
+    }
+
     // A library item the compiler itself refers to (Str for string literals, Buffer and Format
     // for f-strings, Ordering for atomics): through a direct dependency on its home library, else
     // through std, else in the module's own package.
@@ -2839,6 +2928,20 @@ impl Names['k] {
         }
     }
 
+    // The type alias that qualifies the last name of an expression path, `Count::make`, if one does.
+    fn alias_qualifier(self, @cx: Domain!['k], names: ArenaVec[Str['k], 'k]) -> Option[Decl['k]] {
+        if names.len(&cx) < 2usize {
+            return Option::None;
+        }
+        match self.r.lookup(@cx, self.home.copy(&cx), names.slice(@cx, 0usize, names.len(&cx) - 1usize), no_pos()) {
+            Ok(t) => match t {
+                Decl(d) => if d.kind.is(&cx, "alias") { Option::Some.(d) } else { Option::None },
+                _ => Option::None,
+            },
+            Err(_e) => Option::None,
+        }
+    }
+
     fn segment_args(self, @cx: Domain!['k], p: S::Path['k], types: ArenaVec[Str['k], 'k]) {
         var i = 0usize;
         while i < p.segments.len(&cx) {
@@ -2863,6 +2966,13 @@ impl Names['k] {
         } else if names.len(&cx) == 2usize && types.contains(&cx, first) {
             // a member of a type parameter, found by inference
             self.set(@cx, p.id, NameRef::Assoc.(first, names.at(&cx, 1usize)));
+        } else if self.alias_qualifier(@cx, names).is_some() {
+            let alias = self.alias_qualifier(@cx, names).unwrap();
+            self.r.qualifiers.insert(@cx, p.id, alias);
+            let unit = match self.r.alias_method(@cx, alias, names.at(&cx, names.len(&cx) - 1usize), p.pos) {
+                Some(d) => self.set(@cx, p.id, NameRef::Decl.(d)),
+                None => (),
+            };
         } else {
             match self.seek(@cx, names, p.pos) {
                 Some(target) => match target {
