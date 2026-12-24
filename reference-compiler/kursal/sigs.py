@@ -774,8 +774,8 @@ class Signatures:
             assert decl.impl is not None
             impl_params, impl_premises, scope = self.forall(decl.impl.forall, scope)
             outer, outer_premises = outer + impl_params, outer_premises + impl_premises
-            # A head with type arguments is a type, every parameter given (`Vec![T, 'k]`); a bare one, `Vec!`,
-            # only names the type whose namespace the methods join.
+            # A head with type arguments is a type, every parameter given (`Allocation![T, 'r]`); a bare one,
+            # `Allocation!`, only names the type whose namespace the methods join.
             if isinstance(decl.impl.type, S.TName) and decl.impl.type.args:
                 self.type(decl.impl.type, scope)
         params, premises, scope = self.forall(node.forall, scope)

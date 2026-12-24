@@ -291,7 +291,7 @@ static int hex_digit(char c) {
  * compiler mangled, `_ZN4kurs`, then each segment by its length with every
  * byte outside `[0-9A-Za-z]` as `_` and two hex digits, then `h` and the
  * hash, `E`, is written with `::` between its segments and its bytes
- * restored, as `alloc::collections::vec::OwnedVec!::at`; any other name as
+ * restored, as `alloc::collections::vec::VecIn!::at`; any other name as
  * it is. */
 static void put_function(char *line, uintptr_t cap, uintptr_t *at, const char *symbol) {
     uintptr_t length = strlen(symbol);

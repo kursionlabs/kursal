@@ -187,7 +187,7 @@ types, so the groups share the same generated code for modules such as `support`
 ### Scratch state
 
 What a walk needs only while it runs, and that never escapes into its result, lives in the
-standard library's linear collections, `OwnedVec!` and `OwnedMap!`, on the heap, and is freed when
+standard library's linear collections, `Vec!` and `OwnedMap!`, on the heap, and is freed when
 the walk ends: the depth-first path and visited set that order place flow's walk
 (`lower::placeflow::reverse_postorder`), the numbering, stack and active set
 of Tarjan's algorithm (`types::termination::components`), the open lists of the KURS reader
@@ -253,7 +253,7 @@ write fails.
 | `dict` | `ArenaMap[K, V, Seed, 'k]` (insertion-ordered like `dict`: `insert`, `get` → `Option`, `at`, `get_or`, `contains`, `remove`, `keys`, `values`, `each`, `any`) |
 | `set` | `ArenaSet[K, Seed, 'k]` (insertion-ordered: `insert`, `contains`, `remove`, `keys`, `each`, `any`, `all`) |
 | scopes pushed and popped by a walk | `List[T, 'k]` in a `Ref` (`cons`, `tail`, `first`, `find_map`, `reverse`, `each`) |
-| a worklist or visited set local to a walk | `OwnedVec![T]` (`push`, `pop` → `Option`, `get`, `len`, `dispose`), `OwnedMap![K, V, Seed]` (`insert(&cx, ..)`, `get(&cx, ..)`, `dispose`) |
+| a worklist or visited set local to a walk | `Vec![T]` (`push`, `pop` → `Option`, `get`, `len`, `dispose`), `OwnedMap![K, V, Seed]` (`insert(&cx, ..)`, `get(&cx, ..)`, `dispose`) |
 | a mutable attribute | a field holding a `Ref[T, 'k]` (`copy`, `set`), an `ArenaVec` or an `ArenaMap` |
 | a dataclass | an `exposed struct` branded `'k`; `Hash[X['k], Domain!['k], H]` (under `forall 'k, H where Hasher[H].`) and `Eq[X['k], X['k], Domain!['k]]` instances if it is a map key |
 | a union of classes | an `exposed enum` whose variants carry structs |
@@ -647,7 +647,7 @@ the parameters are, so a generic function's `unsafe *p` at `T` needs `where Size
 Nothing is checked again at an instantiation: a caller discharges `Sized` where it calls, so no
 specialization reads, writes or reserves a zero-size type, and the backend writes every load, store
 and `alloca` it meets. The containers and allocation functions take `Sized` of their elements
-(`lib/std/CONTRACTS.md`, "Zero sizes"): `OwnedVec![()]`, `Owned!::new(())` and a map to `()` are not
+(`lib/std/CONTRACTS.md`, "Zero sizes"): `Vec![()]`, `Owned!::new(())` and a map to `()` are not
 formed. Two more operations reject a zero-size type (`zero_size_type_has_no_memory_form`), as the
 front end does first, at the source (`a zero-size type has no memory form`): an unsafe cast from or
 to one, which reinterprets a representation it does not have; and an extern parameter of one, which
@@ -1157,10 +1157,10 @@ These are the places where Kursal differs from what one might expect.
   holds is never released. A value can be parked only in a block that is itself never freed, and an
   obligation (an `Allocation!`, the duty to free a block) is ended only with what it is owed for, so
   parking needs a cycle of types through an obligation: an `Allocation!` in its own block, a
-  `Guarded!` in its own lock's cell, a `Vec!` among its own elements. The ownership-cycle check
-  rejects each such type (see "No obligation is stored inside what it is owed for" below). So in a
-  program that ends normally, every block has ended, and every linear value it held has been
-  consumed; one that parks a value never returns from the frame that held it last, as with `trap`,
+  `Guarded!` in its own lock's cell, a bound vector (`BoundVec!`) among its own elements. The
+  ownership-cycle check rejects each such type (see "No obligation is stored inside what it is owed
+  for" below). So in a program that ends normally, every block has ended, and every linear value it
+  held has been consumed; one that parks a value never returns from the frame that held it last, as with `trap`,
   `exit` and a loop that never ends. This is a claim about how a program that ends normally ends,
   not that it ends. It holds per thread, and on the five conditions `lib/std/CONTRACTS.md` lists in
   section 0.4.
@@ -1338,10 +1338,11 @@ These are the places where Kursal differs from what one might expect.
   impl, `forall M where Tr[M]. impl M`, is no inherent impl: its methods are found through its
   bounding traits, as every writer's `put` and `write` are found where `Write` is imported.
 - **An impl's head is its type or its bare name.** With type arguments, the head is a type, every
-  parameter given (`impl Vec![T, 'k]`; `impl Vec![T]` is `Vec! takes 2 type arguments, got 1`); bare,
-  `impl Vec!`, it only names the type whose namespace its methods join, and they bring their own
-  parameters (`forall T. fn new() -> exists 'k. ...`). A method's path carries the method's own type
-  arguments only, and its impl's go on the type: `Box[i32]::get`, `Vec!::new[u8]`, never
+  parameter given (`impl Allocation![T, 'r]`; `impl Allocation![T]` is `Allocation! takes 2 type
+  arguments, got 1`); bare, `impl Allocation!`, it only names the type whose namespace its methods
+  join, and they bring their own parameters (`forall T. unsafe fn adopt(...) -> exists 'r. ...`). A
+  method's path carries the method's own type arguments only, and its impl's go on the type:
+  `Box[i32]::get`, `Allocation!::adopt[u8]`, never
   `Box::get[i32]` (`get takes 0 type arguments`).
 - **Instances.** A trait's inputs choose its instance, and its outputs (`forall T -> O.`) follow from
   them, so two instances overlap when their inputs do, whatever their outputs (`overlapping

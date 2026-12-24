@@ -1,6 +1,7 @@
 // A second memory source beside the heap: a bounded pool, carved out of one
-// heap block, under a brand of its own. Buffers made in the pool carry the
-// pool's brand, so they grow and are released through the pool only.
+// heap block, under a brand of its own. Buffers and vectors made in the pool
+// carry the pool's brand, so they grow and are released through the pool
+// only.
 //
 // The pool is two values. `Pool!` both allocates and takes blocks back
 // (`Allocate` lends its source with its permit, `Release` takes blocks
@@ -12,12 +13,18 @@
 // The pool bumps and never reuses a block: release only counts it back.
 // Growing a block takes a new one and copies.
 //
-// The program fills two pool buffers and a heap one, stops the pool, and
-// returns the blocks one at a time: the source stays busy until the last
-// is back. Its exit status is the bytes written plus a hundred times the
-// blocks out when the pool stopped.
+// The program fills two pool buffers, a pool vector of numbers, a pool
+// vector of pool buffers and a heap buffer, reads the numbers through a
+// binding, sorts a heap vector with scratch room from the pool, and stops
+// the pool. The numbers still take what fits in their room, which needs no
+// allocation. Then it returns the blocks one at a time, the buffers in the
+// vector through it: the source stays busy until the last is back. Its exit status is the bytes written, plus the sum of the
+// numbers, plus how many fit after the stop, plus twenty times the blocks
+// out when the pool stopped.
 
 use std::buffer::{Buffer!, BufferIn!};
+use std::collections::vec::{Vec!, VecIn!};
+use std::dispose::Discharge;
 use std::cap::{Brand, fresh};
 use std::fmt::Write;
 use std::heap::{AllocError, Allocate, HeapAllocator, MemorySource, Permit!, Release, Uninit!, UninitIn!, abort};
@@ -194,10 +201,54 @@ fn main() -> i32 {
     let small = BufferIn!::with_capacity_in(&pool, 4usize).write_static_in(&pool, "pool!");
     let heap = Buffer!::new().put("heap");
     let written = greeting.&len() + small.&len() + heap.&len();
+    // Room for four, so the fifth and sixth pushes grow it through the pool.
+    var numbers = VecIn![usize, 'p]::with_capacity_in(&pool, 4usize);
+    var n = 1usize;
+    while n <= 6usize {
+        numbers.@push_in(&pool, n);
+        n = n + 1usize;
+    }
+    let exists 'k. (tag, view, bound) = numbers.bind();
+    var sum = 0usize;
+    var i = 0usize;
+    while i < view.len() {
+        sum = sum + view.at(&tag, i);
+        i = i + 1usize;
+    }
+    var numbers = bound.discharge(tag);
+    // A vector of the pool's buffers, each released through the pool.
+    var words = VecIn![BufferIn!['p], 'p]::with_capacity_in(&pool, 2usize);
+    words.@push_in(&pool, BufferIn!::new_in(&pool).write_static_in(&pool, "ab"));
+    words.@push_in(&pool, BufferIn!::new_in(&pool).write_static_in(&pool, "cd"));
+    // A heap vector sorted stably with scratch room from the pool, which
+    // takes the room back before the sort returns.
+    var unsorted = Vec![usize]::new();
+    unsorted.@push(3usize);
+    unsorted.@push(1usize);
+    unsorted.@push(2usize);
+    unsorted.@sort_in(&pool);
+    let ordered = unsorted.&at(0usize) == 1usize && unsorted.&at(2usize) == 3usize;
+    unsorted.dispose();
+    if !ordered {
+        unsafe abort();
+    }
     let source = pool.stop();
     let out_at_stop = source.&live();
+    // Grown to eight, the numbers take two more without the pool; the third
+    // comes back.
+    var fitted = 0usize;
+    var more = 7usize;
+    while more <= 9usize {
+        match numbers.@push_within_capacity(more) {
+            Ok(done) => { fitted = fitted + 1usize; },
+            Err(back) => (),
+        }
+        more = more + 1usize;
+    }
     let freed = Dispose::dispose(heap);
     let first = greeting.dispose_in(&source);
+    let second = numbers.dispose_in(&source);
+    let third = words.dispose_with_in(&source, &|&cx: PoolSource!['p], word: BufferIn!['p]| word.dispose_in(&cx));
     // `small` is still out, so the source stays.
     let source = match source.try_end() {
         Ok(ended) => unsafe abort(),
@@ -208,5 +259,5 @@ fn main() -> i32 {
         Ok(done) => done,
         Err(busy) => unsafe abort(),
     };
-    (written + out_at_stop * 100usize) as i32
+    (written + sum + fitted + out_at_stop * 20usize) as i32
 }

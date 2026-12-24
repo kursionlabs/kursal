@@ -1,201 +1,129 @@
 //! Growable owning sequences of values.
-// A growable array. `Vec!` owns its heap block through one record,
+// A growable array. `VecIn![T, 'a]` owns a block of the memory source `'a`
+// (`alloc::heap::MemorySource`) and the elements in its first `len` slots;
+// `Vec![T]` is the heap's. Every structural operation works on the block
+// directly: the vector is one value, kept in a variable, a field or another
+// vector, with no brand of its own.
 //
-//   alloc: Allocation![T,'k]   the right to free the block: base address
-//                              and extent, recorded by `Allocation!::adopt`
-//                              from the allocator, never from a caller,
+// Binding. A caller that wants references into the elements binds the
+// vector (`bind`): a fresh brand, its root, a `Slice` over exactly the
+// initialized elements, and a receipt (`BoundVec!`) that holds the vector
+// until the root comes back (`Discharge`). The vector cannot move, grow or
+// be freed while it is bound, since the receipt exposes nothing of it, so
+// the slice stays valid for as long as the root lives; once the root is
+// back no capability of the brand is left to read through the slice.
 //
-// and the caller holds the domain's `Exclusive!['k]`.
+// The block. It holds `cap` slots of `T`, `cap` at least 4 and only
+// doubling, so its extent is `cap * sizeof[T]()` bytes, aligned for any
+// type as every source's blocks are. `T` is `Sized`: a raw read or write is
+// never at a zero-size type. Only the first `len` slots are initialized;
+// every read is below `len`, and every write either fills slot `len` (then
+// counted) or replaces a slot below it.
 //
-// Every operation that may change the storage runs the same cycle:
-// `alloc.release_storage(tag)` to retire the domain into raw `Uninit!`
-// storage, an optional `HeapAllocator::grow`, then `Allocation!::adopt` to
-// re-enter under a fresh brand. `push` and `pop` therefore
-// always return a new brand, invalidating every outstanding `Ref` or
-// `Slice` into the vec whether or not the storage moved: the policy is
-// "mutation invalidates", not "the address moved".
-//
-// The address `dispose` frees comes from `alloc`, never from a `Ref`, so
-// no pointer this module frees is one a caller chose.
-//
-// Adopting the block. `Allocation!::adopt` asks for an initialized `T` in
-// at least `sizeof[T]()` bytes, because its region lets safe code read and
-// write the block as a `T`. The block holds `cap` slots, and `cap` starts
-// at 4 and only doubles, so the size holds. `T` is `Sized`: a raw read or
-// write is never at a zero-size type.
-// Only the first `len` slots are initialized, and an empty vec has none. That is sound here because the
-// region never leaves this module and is never read as a `T`: the `Ref`
-// `adopt` gives is taken apart into the base address wherever it is used
-// (`into_parts`), elements are read
-// only below `len`, and the region is resumed only to be released.
-//
-// Releasing the block. `Allocation!::release_storage` asks that every `T`
-// in the block be accounted for, because it gives the block up without
-// reading it. `push`, `pop` and `try_reserve` (which `reserve` calls)
-// release only to adopt the same storage again (grown or not) at once: the
-// elements below `len` stay in it, and the function goes on to track them
-// (`pop` moves the last one out of the adopted block). `dispose_with`, which `dispose` calls, moves every
-// element out and disposes of it before it releases. `OwnedVec!::from_vec`
-// releases to keep the block, with its `len` and `cap`, and `into_vec`
-// adopts it again over the same elements.
-//
-// `Vec!` is not `exposed`: a foreign module cannot build or destructure
-// it. A forged `Vec!` could pair an arbitrary `buf` with an arbitrary
-// `len` or `cap`, which the element operations index through; it could
-// not supply an `Allocation!`, whose only producers are `Allocation!::adopt`
-// and `adopt_value`.
+// `VecIn!` is not `exposed`: a foreign module cannot build or destructure
+// it, so no forged vector pairs a block with a `len` or `cap` it does not
+// have, and only this module takes its block apart.
 
 use package as alloc;
 
-use alloc::heap::Uninit!;
-use alloc::heap::{AllocError, HeapAllocator, Storage, abort};
-use alloc::heap::checked_add;
+use alloc::heap::{AllocError, AllocateIn, HeapAllocator, Release, UninitIn!, abort, alloc_in, try_alloc_in, try_grow_in};
 use alloc::heap::checked_mul;
-use core::cap::Exclusive!;
-use core::marker::{Ownership, ownership};
-use core::mem::{Ref, sizeof};
+use core::cap::{Brand, Exclusive!, Tag!};
+use core::marker::{Obligation, Ownership, obligation, ownership};
+use core::mem::{lend, sizeof};
 use core::ptr::offset;
 use core::option::{Option, Result};
-use alloc::owned::Allocation!;
 use core::slice::Slice;
 use core::cmp::{Eq, Ord, Order};
 use core::iter::Iterate;
 use core::process::trap;
 use core::sort::{sort_stable_at, sort_unstable_at};
 
-/// A growable array that owns its heap block, under brand `'k`.
-///
-/// `alloc` is a restricted record held as a field: only
-/// `Allocation!::adopt` produces an `Allocation!`, so a `Vec!` holding one
-/// holds a genuine one. Since
-/// `Vec!` is not `exposed`, no foreign module can write the literal and
-/// pair an honest `Ref` with a stale record.
-forall T, 'k.
-struct Vec! {
-    alloc: Allocation![T, 'k],
-    buf: Ref[T, 'k],
+/// A growable array of `T` in one block of the source `'a`, owning its
+/// elements. It carries an `Ownership[T]` (`core::marker`): a `T` may hold
+/// a vector of `T`s, as a tree's node holds its children.
+forall T, 'a.
+struct VecIn! {
+    block: UninitIn!['a],
     len: usize,
     cap: usize,
+    owns: Ownership[T],
 }
 
+/// A vector on the heap.
+forall T.
+type Vec! = VecIn![T, 'static];
 
-impl Vec! {
-    /// An empty vec with room for at least `cap` elements (and at least 4)
-    /// before it grows, under a fresh brand, or the allocation failure, as
-    /// when `cap` elements do not fit in a `usize` of bytes.
-    /// `Allocation!::adopt` mints and seals the brand, records the block's
-    /// base and extent, and gives the `Exclusive!` this signature promises
-    /// with the `Ref` the vec keeps. Growing it later aborts as `push` does;
-    /// `try_reserve` grows it fallibly.
-    forall T where Sized[T].
-    fn try_with_capacity(cap: usize) -> Result[exists '1. (Exclusive!['1], Vec![T, '1]), AllocError] {
-        let slots = if cap > 4usize { cap } else { 4usize };
+/// The number of slots to make room for: `cap`, and at least 4.
+fn slots_for(cap: usize) -> usize {
+    if cap > 4usize { cap } else { 4usize }
+}
+
+forall T, 'a where Sized[T].
+impl VecIn![T, 'a] {
+    /// An empty vector of `cx`'s source with room for at least `cap`
+    /// elements (and at least 4), or the allocation failure, as when `cap`
+    /// elements do not fit in a `usize` of bytes.
+    forall C, S where AllocateIn[C -> S, 'a].
+    fn try_with_capacity_in(&cx: C, cap: usize) -> Result[VecIn![T, 'a], AllocError] {
+        let slots = slots_for(cap);
         let bytes = match slots.checked_mul(sizeof[T]()) {
             Some(b) => b,
             None => return Result::Err.(AllocError::OutOfMemory),
         };
-        match Storage::try_alloc(bytes) {
+        match try_alloc_in(&cx, bytes) {
+            Ok(block) => Result::Ok.(VecIn!.{ block, len: 0usize, cap: slots, owns: ownership() }),
             Err(e) => Result::Err.(e),
-            Ok(u) => {
-                // `adopt`'s obligation: see "Adopting the block" in the header.
-                let exists 'open1. (a, tag, r) = unsafe Allocation!::adopt[T](u);
-                Result::Ok.(pack 'open1. (tag, Vec!.{ alloc: a, buf: r, len: 0usize, cap: slots }))
-            },
         }
     }
 
-    /// An empty vec with room for at least `cap` elements, under a fresh
-    /// brand: `try_with_capacity`, aborting on failure.
-    forall T where Sized[T].
-    fn with_capacity(cap: usize) -> exists '1. (Exclusive!['1], Vec![T, '1]) {
-        match Vec!::try_with_capacity[T](cap) {
+    /// `try_with_capacity_in`, aborting when allocation fails.
+    forall C, S where AllocateIn[C -> S, 'a].
+    fn with_capacity_in(&cx: C, cap: usize) -> VecIn![T, 'a] {
+        match VecIn![T, 'a]::try_with_capacity_in(&cx, cap) {
             Ok(v) => v,
             Err(e) => unsafe abort(),
         }
     }
 
-    /// An empty vec with capacity 4, under a fresh brand, or the allocation
-    /// failure.
-    forall T where Sized[T].
-    fn try_new() -> Result[exists '1. (Exclusive!['1], Vec![T, '1]), AllocError] {
-        let initial_cap = 4usize;
-        let bytes = checked_mul(initial_cap, sizeof[T]());
-        match Storage::try_alloc(bytes) {
-            Err(e) => Result::Err.(e),
-            Ok(u) => {
-                // `adopt`'s obligation: see "Adopting the block" in the header.
-                let exists 'open1. (a, tag, r) = unsafe Allocation!::adopt[T](u);
-                Result::Ok.(pack 'open1. (tag, Vec!.{ alloc: a, buf: r, len: 0usize, cap: initial_cap }))
-            },
-        }
+    /// An empty vector of `cx`'s source, aborting when allocation fails.
+    forall C, S where AllocateIn[C -> S, 'a].
+    fn new_in(&cx: C) -> VecIn![T, 'a] {
+        VecIn![T, 'a]::with_capacity_in(&cx, 0usize)
     }
 
-    /// An empty vec under a fresh brand: `try_new`, aborting on failure.
-    forall T where Sized[T].
-    fn new() -> exists '1. (Exclusive!['1], Vec![T, '1]) {
-        match Vec!::try_new[T]() {
-            Ok(v) => v,
-            Err(e) => unsafe abort(),
-        }
-    }
-}
-
-forall T, 'k where Sized[T].
-impl Vec![T, 'k] {
-    /// Appends `val`, doubling the capacity when the vec is full. With
-    /// `reserve` and `try_reserve`, the only operations here where the
-    /// storage can move. Always
-    /// returns under a fresh brand, invalidating every descriptor of the old
-    /// domain by type equality, growth or no growth.
-    ///
-    /// The cycle, in the order the lines below run it:
-    ///
-    ///   alloc.release_storage(tag)
-    ///                         consumes the caller's `Exclusive!['k]`, the
-    ///                         domain's root, of which there is one, so no
-    ///                         other access capability of 'k is outstanding,
-    ///                         and retires the domain into a raw `Uninit!`
-    ///                         carrying the extent `adopt` recorded, so `grow`
-    ///                         resizes a block whose size is the allocator's
-    ///                         own number, never one re-derived here.
-    ///   HeapAllocator::grow   only when full; otherwise the same `Uninit!`
-    ///                         passes straight through.
-    ///   Allocation::adopt     re-enters under a fresh brand, sealed by
-    ///                         this function's `exists '2.`.
-    ///
-    /// On the non-growing path `release_storage` and `adopt` are `Uninit!`
-    /// bookkeeping, with no allocation or free between them.
-    fn push(self, tag: Exclusive!['k], val: T) -> exists '2. (Exclusive!['2], Vec![T, '2]) {
-        let { alloc: a, buf: r, len: n, cap: c } = self;
-        // `release_storage`'s obligation: see "Releasing the block" in the
-        // header.
-        let u = unsafe a.release_storage(tag);
-        let new_cap = if n < c { c } else { checked_mul(c, 2usize) };
-        let u = if n < c {
-            u
-        } else {
-            let new_bytes = checked_mul(new_cap, sizeof[T]());
-            HeapAllocator::grow(u, new_bytes)
-        };
-        // `adopt`'s obligation: see "Adopting the block" in the header.
-        let exists 'open1. (a2, tag, r2) = unsafe Allocation!::adopt[T](u);
-        let (p, m) = r2.into_parts();
-        let target = unsafe offset(p, n);
-        unsafe *target = val;
-        let n2 = n + 1usize;
-        pack 'open1. (tag, Vec!.{ alloc: a2, buf: r2, len: n2, cap: new_cap })
+    /// The address of the first slot. Caller: uses it only while the block
+    /// lives and the vector is not grown, for at most `cap` slots, of which
+    /// only the first `len` are initialized.
+    unsafe fn slots(&self) -> *T {
+        let raw = unsafe self.block.&as_ptr();
+        unsafe (raw as *T)
     }
 
-    /// Room for at least `extra` more elements, so that many pushes and
-    /// inserts follow without allocating, or the allocation failure with the
-    /// vec as it was, as when the size does not fit in a `usize`. Grows to
-    /// twice the capacity, or to what is needed when that is more. Rebrands
-    /// like `push`, grown or not.
-    fn try_reserve(self, tag: Exclusive!['k], extra: usize) -> exists '2. (Exclusive!['2], Vec![T, '2], Result[(), AllocError]) {
-        let { alloc: a, buf: _, len: n, cap: c } = self;
-        // `release_storage`'s obligation: see "Releasing the block" in the
-        // header.
-        let u = unsafe a.release_storage(tag);
+    /// How many elements the vector holds.
+    fn len(&self) -> usize {
+        self.len
+    }
+
+    /// Whether the vector holds no elements.
+    fn is_empty(&self) -> bool {
+        self.len == 0usize
+    }
+
+    /// How many elements the vector has room for before it grows.
+    fn capacity(&self) -> usize {
+        self.cap
+    }
+
+    /// Room for at least `extra` more elements, grown through `cx`'s
+    /// source, so that many pushes and inserts follow without allocating, or
+    /// the allocation failure with the vector as it was, as when the size
+    /// does not fit in a `usize`. Grows to twice the capacity, or to what is
+    /// needed when that is more. The source's `try_grow` keeps the elements
+    /// and hands the block back when it fails.
+    forall C, S where AllocateIn[C -> S, 'a].
+    fn try_reserve_in(@self, &cx: C, extra: usize) -> Result[(), AllocError] {
+        let { block, len: n, cap: c, owns } = self;
         let wanted = match n.checked_add(extra) {
             Some(needed) => if needed <= c {
                 Option::Some.(c)
@@ -207,144 +135,123 @@ impl Vec![T, 'k] {
             },
             None => Option::None,
         };
-        let (u, new_cap, result) = match wanted {
+        let (block, new_cap, result) = match wanted {
             Some(new_cap) => if new_cap == c {
-                (u, c, Result::Ok.(()))
+                (block, c, Result::Ok.(()))
             } else {
                 match new_cap.checked_mul(sizeof[T]()) {
-                    Some(bytes) => match Storage::try_grow(u, bytes) {
+                    Some(bytes) => match try_grow_in(&cx, block, bytes) {
                         Ok(grown) => (grown, new_cap, Result::Ok.(())),
                         Err(pair) => {
                             let (e, same) = pair;
                             (same, c, Result::Err.(e))
                         },
                     },
-                    None => (u, c, Result::Err.(AllocError::OutOfMemory)),
+                    None => (block, c, Result::Err.(AllocError::OutOfMemory)),
                 }
             },
-            None => (u, c, Result::Err.(AllocError::OutOfMemory)),
+            None => (block, c, Result::Err.(AllocError::OutOfMemory)),
         };
-        // `adopt`'s obligation: see "Adopting the block" in the header.
-        let exists 'open1. (a2, tag, r2) = unsafe Allocation!::adopt[T](u);
-        pack 'open1. (tag, Vec!.{ alloc: a2, buf: r2, len: n, cap: new_cap }, result)
+        self = VecIn!.{ block, len: n, cap: new_cap, owns };
+        result
     }
 
-    /// Room for at least `extra` more elements: `try_reserve`, aborting on
-    /// failure. Rebrands like `push`.
-    fn reserve(self, tag: Exclusive!['k], extra: usize) -> exists '2. (Exclusive!['2], Vec![T, '2]) {
-        let exists '2. (tag, v, result) = self.try_reserve(tag, extra);
-        let reserved: () = match result {
+    /// `try_reserve_in`, aborting when allocation fails.
+    forall C, S where AllocateIn[C -> S, 'a].
+    fn reserve_in(@self, &cx: C, extra: usize) {
+        let reserved: () = match self.@try_reserve_in(&cx, extra) {
             Ok(done) => done,
             Err(e) => unsafe abort(),
         };
-        pack '2. (tag, v)
     }
 
-    /// How many elements the vec holds. The length is the vec's own field,
-    /// not a read of its storage, so no capability is presented.
-    fn len(&self) -> usize {
-        self.len
-    }
-
-    /// How many elements the vec has room for before it grows.
-    fn capacity(&self) -> usize {
-        self.cap
-    }
-
-    /// Whether the vec holds no elements.
-    fn is_empty(&self) -> bool {
-        self.&len() == 0usize
-    }
-
-    /// A `Ref` to element `i`, or `None` when `i >= len`. Checked against
-    /// `len`, not `cap`: the slots between them are allocated but
-    /// uninitialized, and a `Ref` into one would let `Ref::copy` read an
-    /// uninitialized `T`.
-    fn get_ref(@self, @tag: Exclusive!['k], i: usize) -> Option[Ref[T, 'k]] {
-        let { alloc: a, buf: r, len: n, cap: c } = self;
-        let (p, m) = r.into_parts();
-        let out: Option[Ref[T, 'k]] = if i < n {
-            // In bounds of this vec's initialized elements, which live
-            // under `m`.
-            Option::Some.(unsafe Ref::from_raw(unsafe offset(p, i), m))
-        } else {
-            Option::None
+    /// Twice the room, grown through `cx`'s source, aborting when allocation
+    /// fails or the size does not fit in a `usize`: `push_in`'s growth, kept
+    /// apart from `try_reserve_in`'s so a push carries no `Result` of its own.
+    forall C, S where AllocateIn[C -> S, 'a].
+    fn double_in(@self, &cx: C) {
+        let { block, len: n, cap: c, owns } = self;
+        let new_cap = checked_mul(c, 2usize);
+        let block = match try_grow_in(&cx, block, checked_mul(new_cap, sizeof[T]())) {
+            Ok(grown) => grown,
+            Err(failed) => unsafe abort(),
         };
-        self = Vec!.{ alloc: a, buf: r, len: n, cap: c };
-        out
+        self = VecIn!.{ block, len: n, cap: new_cap, owns };
     }
 
-    /// A checked view of every element, sharing the vec's live brand. `tag`
-    /// is presented, never consumed: it proves the caller holds the current
-    /// brand. A later `push`/`pop` returns a different brand, so the checker
-    /// rejects any use of this `Slice`, or a `Ref` from it, against the vec's
-    /// later state.
-    fn as_slice(@self, @tag: Exclusive!['k]) -> Slice[T, 'k] {
-        let { alloc: a, buf: r, len: n, cap: c } = self;
-        let (p, m) = r.into_parts();
-        // `unsafe`: `n` is this vec's maintained length invariant, not a
-        // caller-supplied value, which is exactly the obligation
-        // `Slice::from_raw_parts` asks for.
-        let view = unsafe Slice::from_raw_parts(p, n, m);
-        self = Vec!.{ alloc: a, buf: r, len: n, cap: c };
-        view
+    /// Adds `val` at the end, doubling the capacity through `cx`'s source
+    /// when the vector is full.
+    forall C, S where AllocateIn[C -> S, 'a].
+    fn push_in(@self, &cx: C, val: T) {
+        if self.len == self.cap {
+            self.@double_in(&cx);
+        }
+        let n = self.len;
+        // Slot `n` is below `cap`: the vector was grown when it was full.
+        let p = unsafe self.&slots();
+        unsafe *(unsafe offset(p, n)) = val;
+        let { block, len: _, cap: c, owns } = self;
+        self = VecIn!.{ block, len: n + 1usize, cap: c, owns };
     }
 
-    /// Removes and returns the last element, or `None` if the vec is empty.
-    /// Rebrands like `push`, but never resizes the allocation.
-    fn pop(self, tag: Exclusive!['k]) -> exists '2. (Exclusive!['2], Vec![T, '2], Option[T]) {
-        let { alloc: a, buf: r, len: n, cap: c } = self;
-        // `release_storage`'s obligation: see "Releasing the block" in the
-        // header.
-        let u = unsafe a.release_storage(tag);
-        // `adopt`'s obligation: see "Adopting the block" in the header.
-        let exists 'open1. (a2, tag, r2) = unsafe Allocation!::adopt[T](u);
-        let (p, m) = r2.into_parts();
-        let zero = 0usize;
-        let is_empty = n == zero;
-        let result: (usize, Option[T]) = if is_empty {
-            (n, Option::None)
-        } else {
-            let one = 1usize;
-            let n2 = n - one;
-            let ep = unsafe offset(p, n2);
-            let v = unsafe *ep;
-            (n2, Option::Some.(v))
-        };
-        let (new_len, popped) = result;
-        pack 'open1. (tag, Vec!.{ alloc: a2, buf: r2, len: new_len, cap: c }, popped)
+    /// Adds `val` at the end when there is room for it, with no context and
+    /// no allocation, or hands it back when the vector is full: a vector
+    /// whose source makes no more blocks still fills the room it has.
+    fn push_within_capacity(@self, val: T) -> Result[(), T] {
+        let n = self.len;
+        if n == self.cap {
+            return Result::Err.(val);
+        }
+        // Slot `n` is below `cap`.
+        let p = unsafe self.&slots();
+        unsafe *(unsafe offset(p, n)) = val;
+        let { block, len: _, cap: c, owns } = self;
+        self = VecIn!.{ block, len: n + 1usize, cap: c, owns };
+        Result::Ok.(())
     }
 
     /// Puts `val` at index `i`, moving the elements from `i` on one place
-    /// up: `push` when `i` is the length. Stops the program
-    /// (`core::process::trap`) when `i` is past the length. Rebrands as
-    /// `push` does.
-    fn insert(self, tag: Exclusive!['k], i: usize, val: T) -> exists '2. (Exclusive!['2], Vec![T, '2]) {
-        var vec = self;
-        if i > vec.&len() {
+    /// up: `push_in` when `i` is the length. Stops the program
+    /// (`core::process::trap`) when `i` is past the length.
+    forall C, S where AllocateIn[C -> S, 'a].
+    fn insert_in(@self, &cx: C, i: usize, val: T) {
+        if i > self.len {
             trap();
         }
-        let exists '2. (tag, v) = vec.push(tag, val);
-        let { alloc: a, buf: r, len: n, cap: c } = v;
-        let (p, m) = r.into_parts();
+        self.@push_in(&cx, val);
+        let n = self.len;
+        let p = unsafe self.&slots();
         // Indices below `n` are this vector's initialized elements.
         var j = n - 1usize;
         while j > i {
             unsafe swap_at[T](p, j - 1usize, j);
             j = j - 1usize;
         }
-        pack '2. (tag, Vec!.{ alloc: a, buf: r, len: n, cap: c })
+    }
+
+    /// Removes the last element and hands it back, or `None` when there is
+    /// none.
+    fn pop(@self) -> Option[T] {
+        let n = self.len;
+        if n == 0usize {
+            return Option::None;
+        }
+        let p = unsafe self.&slots();
+        // Slot `n - 1` is initialized; it is moved out and no longer counted.
+        let v = unsafe *(unsafe offset(p, n - 1usize));
+        let { block, len: _, cap: c, owns } = self;
+        self = VecIn!.{ block, len: n - 1usize, cap: c, owns };
+        Option::Some.(v)
     }
 
     /// Takes the element at index `i` out, moving the ones after it one
-    /// place down, or `None` when `i` is out of range. Rebrands as `pop`
-    /// does.
-    fn remove(self, tag: Exclusive!['k], i: usize) -> exists '2. (Exclusive!['2], Vec![T, '2], Option[T]) {
-        let { alloc: a, buf: r, len: n, cap: c } = self;
+    /// place down, or `None` when `i` is out of range.
+    fn remove(@self, i: usize) -> Option[T] {
+        let n = self.len;
         if i >= n {
-            return pack 'k. (tag, Vec!.{ alloc: a, buf: r, len: n, cap: c }, Option::None);
+            return Option::None;
         }
-        let (p, m) = r.into_parts();
+        let p = unsafe self.&slots();
         // `i < n`, so `j + 1` cannot wrap, and every index the loop touches
         // is below `n`, among this vector's initialized elements.
         var j = i;
@@ -352,60 +259,174 @@ impl Vec![T, 'k] {
             unsafe swap_at[T](p, j, j + 1usize);
             j = j + 1usize;
         }
-        Vec!.{ alloc: a, buf: r, len: n, cap: c }.pop(tag)
+        self.@pop()
     }
 
     /// Exchanges the elements at `i` and `j`; stops the program
     /// (`core::process::trap`) when either is out of range. Moves only, so
-    /// any `T`, and no rebranding: a `Ref` to an index names what is there
-    /// now.
-    fn swap(@self, @tag: Exclusive!['k], i: usize, j: usize) {
-        let { alloc: a, buf: r, len: n, cap: c } = self;
-        let (p, m) = r.into_parts();
+    /// any `T`.
+    fn swap(@self, i: usize, j: usize) {
+        let n = self.len;
         if i >= n || j >= n {
             trap();
         }
-        // Both indices are below `n`, inside this vector's elements.
-        unsafe swap_at[T](p, i, j);
-        self = Vec!.{ alloc: a, buf: r, len: n, cap: c };
+        if i == j {
+            return;
+        }
+        // Both indices are below `n`, inside this vector's elements, and
+        // distinct.
+        unsafe swap_at[T](unsafe self.&slots(), i, j);
     }
 
     /// Reverses the order of the elements, by moves, as `swap` does.
-    fn reverse(@self, @tag: Exclusive!['k]) {
-        let { alloc: a, buf: r, len: n, cap: c } = self;
-        let (p, m) = r.into_parts();
+    fn reverse(@self) {
+        let p = unsafe self.&slots();
         var i = 0usize;
-        var j = n;
-        // `i < j - 1` keeps both indices below `n`, inside the elements.
+        var j = self.len;
+        // `i < j - 1` keeps both indices below `len`, inside the elements.
         while i + 1usize < j {
             j = j - 1usize;
             unsafe swap_at[T](p, i, j);
             i = i + 1usize;
         }
-        self = Vec!.{ alloc: a, buf: r, len: n, cap: c };
     }
 
+    /// Calls `f` on element `i` where it lives: `f` gets it through `@`,
+    /// and nothing is copied out or back. `None` when `i` is out of range, in
+    /// which case `f` goes uncalled.
+    forall Ret.
+    fn update(@self, i: usize, @f: closure(@_: T) -> Ret) -> Option[Ret] {
+        if i >= self.len {
+            return Option::None;
+        }
+        // Element `i` is initialized, and nothing else reaches it while the
+        // vector is lent to this call.
+        let at = unsafe offset(unsafe self.&slots(), i);
+        Option::Some.(unsafe lend(at, @f))
+    }
 
-    /// Consumes the vec: hands every element to `f`, then frees the buffer.
-    /// For elements that have no `Dispose` to `()`; `dispose` is the form
-    /// for those that are. `f` is a plain function pointer, not a capturing
-    /// closure: it is called an unbounded number of times, and only a
-    /// captureless `fn` is provably Copy generically. The address freed
-    /// comes from `alloc`, recorded by `Allocation!::adopt`, not from `buf`.
-    fn dispose_with(self, tag: Exclusive!['k], f: fn(T) -> ()) -> () {
-        let { alloc: a, buf: r, len: n, cap: c } = self;
-        let (p, m) = r.into_parts();
+    /// Sorts the elements so `cmp` never says a later one orders before an
+    /// earlier one. Not stable; any `T`.
+    fn sort_unstable_by(@self, &cmp: closure(&_: T, &_: T) -> Order) {
+        let n = self.len;
+        // The `n` elements this vector owns, lent to this call alone.
+        unsafe sort_unstable_at(unsafe self.&slots(), n, &cmp);
+    }
+
+    /// Ends the vector, handing each element to `f` first, in order, with
+    /// `cx` lent beside it, and returns the block to its source through
+    /// `cx`. An element that is itself a container of a source ends there:
+    /// a pool's vector of pool buffers ends with
+    /// `v.dispose_with_in(&pool, &|&cx, b| b.dispose_in(&cx))`.
+    forall C where Release[C -> 'a].
+    fn dispose_with_in(self, &cx: C, &f: closure(&_: C, T) -> ()) -> () {
+        let n = self.len;
+        let p = unsafe self.&slots();
         var i = 0usize;
         while i < n {
-            let ep = unsafe offset(p, i);
-            let v = unsafe *ep;
-            f(v);
+            // Each initialized element is moved out once.
+            f(&cx, unsafe *(unsafe offset(p, i)));
             i = i + 1usize;
         }
-        // `release_storage`'s obligation: every element was moved out to `f`
-        // above.
-        let u = unsafe a.release_storage(tag);
-        u.dispose()
+        let { block, len: _, cap: _, owns: _ } = self;
+        Release[C -> 'a]::release(&cx, block)
+    }
+
+    /// The elements as a slice under a fresh brand, with the brand's root and
+    /// the receipt that holds the vector until the root comes back
+    /// (`Discharge`). The vector does not move or change while it is bound,
+    /// so the slice reads and writes its elements in place; each call makes a
+    /// new brand, even when the storage never moved.
+    fn bind(self) -> exists 'k. (Exclusive!['k], Slice[T, 'k], BoundVec![T, 'a, 'k]) {
+        let n = self.len;
+        let p = unsafe self.&slots();
+        let exists 'k. (marker, tag) = Tag!::fresh();
+        // `from_raw_parts`'s obligation: `p[0..n)` are the vector's
+        // initialized elements, which stay where they are while the receipt
+        // holds the vector, and are reached only under `'k` until the root,
+        // the receipt's price, comes back. `p` is a block's base, never null.
+        let view = unsafe Slice::from_raw_parts(p, n, marker);
+        pack 'k. (tag, view, BoundVec!.{ vec: self, owes: obligation(), marker })
+    }
+}
+
+/// A bound vector: the vector, held until the root of the brand its slice
+/// was made under comes back. Restricted: only `bind` makes one, so the brand
+/// is the one the slice reads under, and nothing reaches the vector until it
+/// is discharged. It owes the elements (`Obligation[T]`) besides owning
+/// them, so it cannot be stored inside one of them.
+forall T, 'a, 'k.
+struct BoundVec! {
+    vec: VecIn![T, 'a],
+    owes: Obligation[T],
+    marker: Brand['k],
+}
+
+/// Gives the vector back for the root of its binding: every capability of
+/// the brand has come back with it, so nothing reads through the slice
+/// again.
+forall T, 'a, 'k.
+instance Discharge[BoundVec![T, 'a, 'k] -> Exclusive!['k], VecIn![T, 'a]] {
+    fn discharge(receipt: BoundVec![T, 'a, 'k], tag: Exclusive!['k]) -> VecIn![T, 'a] {
+        let { vec, owes: _, marker: _ } = receipt;
+        let ended = Dispose::dispose(tag);
+        vec
+    }
+}
+
+// The heap's vectors: made and grown without a context, and freed by
+// `dispose`. Each is the source form above, at the heap.
+forall T where Sized[T].
+impl VecIn![T, 'static] {
+    /// An empty vector, aborting when allocation fails.
+    fn new() -> Vec![T] {
+        VecIn![T, 'static]::new_in(&(HeapAllocator.{}))
+    }
+
+    /// An empty vector with room for at least `cap` elements, aborting when
+    /// allocation fails.
+    fn with_capacity(cap: usize) -> Vec![T] {
+        VecIn![T, 'static]::with_capacity_in(&(HeapAllocator.{}), cap)
+    }
+
+    /// An empty vector with room for at least `cap` elements, or the
+    /// allocation failure.
+    fn try_with_capacity(cap: usize) -> Result[Vec![T], AllocError] {
+        VecIn![T, 'static]::try_with_capacity_in(&(HeapAllocator.{}), cap)
+    }
+
+    /// An empty vector, or the allocation failure.
+    fn try_new() -> Result[Vec![T], AllocError] {
+        VecIn![T, 'static]::try_with_capacity_in(&(HeapAllocator.{}), 0usize)
+    }
+
+    /// Room for at least `extra` more elements, or the allocation failure
+    /// with the vector as it was (`try_reserve_in`).
+    fn try_reserve(@self, extra: usize) -> Result[(), AllocError] {
+        self.@try_reserve_in(&(HeapAllocator.{}), extra)
+    }
+
+    /// Room for at least `extra` more elements, aborting when allocation
+    /// fails.
+    fn reserve(@self, extra: usize) {
+        self.@reserve_in(&(HeapAllocator.{}), extra)
+    }
+
+    /// Adds `val` at the end.
+    fn push(@self, val: T) {
+        self.@push_in(&(HeapAllocator.{}), val)
+    }
+
+    /// Puts `val` at index `i`, moving the elements from `i` on one place
+    /// up; stops the program when `i` is past the length (`insert_in`).
+    fn insert(@self, i: usize, val: T) {
+        self.@insert_in(&(HeapAllocator.{}), i, val)
+    }
+
+    /// Frees the vector, handing each element to `f` first: for elements
+    /// that have no `Dispose` to `()` (`dispose_with_in`, at the heap).
+    fn dispose_with(self, f: fn(T) -> ()) -> () {
+        self.dispose_with_in(&(HeapAllocator.{}), &|&heap: HeapAllocator, value: T| f(value))
     }
 }
 
@@ -415,391 +436,27 @@ fn dispose_element(value: T) -> () {
     value.dispose()
 }
 
-forall T, 'k where Dispose[T -> ()], Sized[T].
-impl Vec![T, 'k] {
-    /// Consumes the vec: disposes of every element, then frees the buffer.
-    fn dispose(self, tag: Exclusive!['k]) -> () {
-        self.dispose_with(tag, dispose_element[T])
-    }
-}
-
-// ---------------------------------------------------------------------
-// Sorting, by `core::sort`. `sort_by` and `sort` are stable:
-// runs of 16 sorted by insertion, then merged bottom-up through a scratch
-// block (O(n log n) comparisons, O(n) extra space), for `Copy` elements, as
-// `ArenaVec::sort_by`. `sort_unstable_by` and `sort_unstable` are a
-// pattern-defeating quicksort in place, with a heapsort past 2 log2(n)
-// levels: O(n log n) comparisons and only moves, so linear elements sort as
-// well as `Copy` ones, but equal elements may change order.
-
-/// Exchanges the elements at `i` and `j` of the block at `p`, by moves.
-/// Caller: both indices are below the number of initialized elements at
-/// `p`, which nothing else touches during the call. Used by the `Vec!`
-/// operations that move elements; not meant for direct use.
-forall T where Sized[T].
-unsafe fn swap_at(p: *T, i: usize, j: usize) -> () {
-    let a = unsafe *(unsafe offset(p, i));
-    let b = unsafe *(unsafe offset(p, j));
-    unsafe *(unsafe offset(p, i)) = b;
-    unsafe *(unsafe offset(p, j)) = a;
-    ()
-}
-
-forall T, 'k where Sized[T].
-impl Vec![T, 'k] {
-    /// Sorts the elements so `cmp` never says a later one orders before an
-    /// earlier one. Not stable; any `T`.
-    fn sort_unstable_by(@self, @tag: Exclusive!['k], &cmp: closure(&_: T, &_: T) -> Order) {
-        let { alloc: a, buf: r, len: n, cap: c } = self;
-        let (p, m) = r.into_parts();
-        // The `n` elements this vector owns, which `tag` keeps from anyone else.
-        unsafe sort_unstable_at(p, n, &cmp);
-        self = Vec!.{ alloc: a, buf: r, len: n, cap: c };
-    }
-}
-
-forall T, 'k where Ord[T, T, ()], Sized[T].
-impl Vec![T, 'k] {
-    /// Sorts the elements in ascending `Ord` order, one that needs no context
-    /// (`()`; `sort_by` lends one). Not stable; any `T`.
-    fn sort_unstable(@self, @tag: Exclusive!['k]) {
-        self.@sort_unstable_by(@tag, &|&a: T, &b: T| Ord[T, T, ()]::cmp(&(), &a, &b))
-    }
-}
-
-forall T, 'k where Copy[T], Sized[T].
-impl Vec![T, 'k] {
-    /// Sorts, stably, by `cmp`, which is lent the context `cx` for each
-    /// comparison, so the order may read a domain the elements point into.
-    /// Under a `cmp` that is not an order (a float comparison meeting NaN),
-    /// the elements come out in an unspecified order, each still once.
-    forall C.
-    fn sort_by(@self, @tag: Exclusive!['k], &cx: C, &cmp: closure(&_: C, T, T) -> Order) {
-        let { alloc: a, buf: r, len: n, cap: c } = self;
-        let (p, m) = r.into_parts();
-        let size = sizeof[T]();
-        if n < 2usize {
-            self = Vec!.{ alloc: a, buf: r, len: n, cap: c };
-            return;
-        }
-        let (raw, extent) = HeapAllocator::alloc(checked_mul(n, size)).into_parts();
-        let scratch = unsafe (raw as *T);
-        // This vector's `n` elements, and a fresh block with room for `n`.
-        unsafe sort_stable_at(&cx, p, scratch, n, &cmp);
-        let u = Dispose::dispose(unsafe HeapAllocator::adopt_raw_sized(raw, extent));
-        self = Vec!.{ alloc: a, buf: r, len: n, cap: c };
-    }
-}
-
-forall T, 'k where Copy[T], Ord[T, T, ()], Sized[T].
-impl Vec![T, 'k] {
-    /// Sorts the elements in ascending `Ord` order, one that needs no context
-    /// (`()`; `sort_by` lends one), stably.
-    fn sort(@self, @tag: Exclusive!['k]) {
-        self.@sort_by(@tag, &(), &|&none, a: T, b: T| Ord[T, T, ()]::cmp(&none, &a, &b))
-    }
-}
-
-forall T, 'k where Copy[T], Sized[T].
-impl Vec![T, 'k] {
-    /// A copy of element `i`, or `None` when it is out of range.
-    fn get(@self, @tag: Exclusive!['k], i: usize) -> Option[T] {
-        match self.@get_ref(@tag, i) {
-            Some(r) => Option::Some.(r.copy(&tag)),
-            None => Option::None,
-        }
-    }
-
-    /// A copy of element `i`; stops the program (`core::process::trap`)
-    /// when it is out of range. `get` is the form for an index that may miss.
-    fn at(@self, @tag: Exclusive!['k], i: usize) -> T {
-        match self.@get(@tag, i) {
-            Some(v) => v,
-            None => trap(),
-        }
-    }
-}
-
-// ------------------------------------------------------------ OwnedVec! --
-/// A vector that owns its storage outright, for one kept across calls, in a
-/// loop variable or in another value without naming a brand. Each method
-/// adopts the block as a `Vec!` under a fresh brand, calls the `Vec!` method
-/// and releases the block again, so a growing vector needs no
-/// `let exists`/`pack` at the call site. `into_vec` gives the branded `Vec!`
-/// for its own API, such as `get_ref` or `as_slice`, and `from_vec` takes it
-/// back.
-///
-/// It holds the block (`Uninit!`), not a `Vec!`, and carries an
-/// `Ownership[T]` rather than the `Allocation!`'s `Obligation[T]`
-/// (`core::marker`): it owns its elements, so a `T` may hold an
-/// `OwnedVec![T]`, as a tree's node holds its children.
-forall T.
-struct OwnedVec! {
-    block: Uninit!,
-    len: usize,
-    cap: usize,
-    owns: Ownership[T],
-}
-
+/// Frees a heap vector, disposing of each element first.
 forall T where Dispose[T -> ()], Sized[T].
-instance Dispose[OwnedVec![T] -> ()] {
-    fn dispose(v: OwnedVec![T]) -> () {
-        let exists 'k. (tag, inner) = v.into_vec();
-        inner.dispose(tag)
+instance Dispose[VecIn![T, 'static] -> ()] {
+    fn dispose(v: VecIn![T, 'static]) -> () {
+        v.dispose_with(dispose_element[T])
     }
 }
 
-forall T where Sized[T].
-impl OwnedVec![T] {
-    /// Takes a branded vector over: the root goes with it, so whoever holds
-    /// the `OwnedVec!` holds everything that may end it.
-    fn from_vec(v: exists 'k. (Exclusive!['k], Vec![T, 'k])) -> OwnedVec![T] {
-        let exists 'k. (tag, v) = v;
-        let { alloc: a, buf: r, len: n, cap: c } = v;
-        // `release_storage`'s obligation: see "Releasing the block" in the
-        // header; the `OwnedVec!` keeps the block and `len`.
-        let block = unsafe a.release_storage(tag);
-        OwnedVec!.{ block, len: n, cap: c, owns: ownership() }
+forall T, 'a where Dispose[T -> ()], Sized[T].
+impl VecIn![T, 'a] {
+    /// Ends the vector, disposing of each element, and returns the block to
+    /// its source through `cx`.
+    forall C where Release[C -> 'a].
+    fn dispose_in(self, &cx: C) -> () {
+        self.dispose_with_in(&cx, &|&source: C, value: T| value.dispose())
     }
 
-    /// The vector as a `Vec!` under a fresh brand, with its root: for the
-    /// branded API. `from_vec` takes it back.
-    fn into_vec(self) -> exists 'k. (Exclusive!['k], Vec![T, 'k]) {
-        let { block, len: n, cap: c, owns: _ } = self;
-        // `adopt`'s obligation: see "Adopting the block" in the header; the
-        // block is the one `from_vec` released, with `cap` slots and the
-        // first `len` initialized.
-        let exists 'k. (a, tag, r) = unsafe Allocation!::adopt[T](block);
-        pack 'k. (tag, Vec!.{ alloc: a, buf: r, len: n, cap: c })
-    }
-
-    /// An empty vector, aborting when allocation fails.
-    fn new() -> OwnedVec![T] {
-        OwnedVec!::from_vec(Vec!::new[T]())
-    }
-
-    /// An empty vector with room for at least `cap` elements, aborting when
-    /// allocation fails.
-    fn with_capacity(cap: usize) -> OwnedVec![T] {
-        OwnedVec!::from_vec(Vec!::with_capacity[T](cap))
-    }
-
-    /// An empty vector with room for at least `cap` elements, or the
-    /// allocation failure.
-    fn try_with_capacity(cap: usize) -> Result[OwnedVec![T], AllocError] {
-        match Vec!::try_with_capacity[T](cap) {
-            Ok(inner) => Result::Ok.(OwnedVec!::from_vec(inner)),
-            Err(e) => Result::Err.(e),
-        }
-    }
-
-    /// An empty vector, or the allocation failure: `Vec!::try_new`'s vec,
-    /// packaged.
-    fn try_new() -> Result[OwnedVec![T], AllocError] {
-        match Vec!::try_new[T]() {
-            Ok(inner) => Result::Ok.(OwnedVec!::from_vec(inner)),
-            Err(e) => Result::Err.(e),
-        }
-    }
-
-    /// How many elements the vector holds.
-    fn len(@self) -> usize {
-        var exists 'k. (tag, v) = self.into_vec();
-        let n = v.&len();
-        self = OwnedVec!::from_vec(pack 'k. (tag, v));
-        n
-    }
-
-    /// Whether the vector holds no elements.
-    fn is_empty(@self) -> bool {
-        self.@len() == 0usize
-    }
-
-    /// How many elements the vector has room for before it grows.
-    fn capacity(@self) -> usize {
-        self.cap
-    }
-
-    /// Room for at least `extra` more elements, so that many pushes and
-    /// inserts follow without allocating, or the allocation failure with the
-    /// vector as it was (`Vec!::try_reserve`).
-    fn try_reserve(@self, extra: usize) -> Result[(), AllocError] {
-        let exists 'k. (tag, v) = self.into_vec();
-        let exists '2. (tag, v, result) = v.try_reserve(tag, extra);
-        self = OwnedVec!::from_vec(pack '2. (tag, v));
-        result
-    }
-
-    /// Room for at least `extra` more elements, aborting when allocation
-    /// fails.
-    fn reserve(@self, extra: usize) {
-        let exists 'k. (tag, v) = self.into_vec();
-        let exists '2. (tag, v) = v.reserve(tag, extra);
-        self = OwnedVec!::from_vec(pack '2. (tag, v));
-    }
-
-    /// Adds `val` at the end.
-    fn push(@self, val: T) {
-        let exists 'k. (tag, v) = self.into_vec();
-        let exists '2. (tag, v) = v.push(tag, val);
-        self = OwnedVec!::from_vec(pack '2. (tag, v));
-    }
-
-    /// Removes the last element and hands it back, or `None` when there is
-    /// none.
-    fn pop(@self) -> Option[T] {
-        let exists 'k. (tag, v) = self.into_vec();
-        let exists '2. (tag, v, popped) = v.pop(tag);
-        self = OwnedVec!::from_vec(pack '2. (tag, v));
-        popped
-    }
-
-    /// Puts `val` at index `i`, moving the elements from `i` on one place
-    /// up; stops the program when `i` is past the length
-    /// (`Vec!::insert`).
-    fn insert(@self, i: usize, val: T) {
-        let exists 'k. (tag, v) = self.into_vec();
-        let exists '2. (tag, v) = v.insert(tag, i, val);
-        self = OwnedVec!::from_vec(pack '2. (tag, v));
-    }
-
-    /// Takes the element at index `i` out, moving the ones after it one
-    /// place down, or `None` when `i` is out of range (`Vec!::remove`).
-    fn remove(@self, i: usize) -> Option[T] {
-        let exists 'k. (tag, v) = self.into_vec();
-        let exists '2. (tag, v, removed) = v.remove(tag, i);
-        self = OwnedVec!::from_vec(pack '2. (tag, v));
-        removed
-    }
-
-    /// Exchanges the elements at `i` and `j`; stops the program when either
-    /// is out of range (`Vec!::swap`).
-    fn swap(@self, i: usize, j: usize) {
-        var exists 'k. (tag, v) = self.into_vec();
-        v.@swap(@tag, i, j);
-        self = OwnedVec!::from_vec(pack 'k. (tag, v));
-    }
-
-    /// Reverses the order of the elements (`Vec!::reverse`).
-    fn reverse(@self) {
-        var exists 'k. (tag, v) = self.into_vec();
-        v.@reverse(@tag);
-        self = OwnedVec!::from_vec(pack 'k. (tag, v));
-    }
-
-    /// Calls `f` on element `i` where it lives: `f` gets it through `@`,
-    /// and nothing is copied out or back. `None` when `i` is out of range, in
-    /// which case `f` goes uncalled.
-    forall Ret.
-    fn update(@self, i: usize, @f: closure(@_: T) -> Ret) -> Option[Ret] {
-        var exists 'k. (tag, v) = self.into_vec();
-        let slot = v.@get_ref(@tag, i);
-        let (tag, result) = match slot {
-            Some(r) => {
-                let ret = r.update(@tag, @f);
-                (tag, Option::Some.(ret))
-            },
-            None => (tag, Option::None),
-        };
-        self = OwnedVec!::from_vec(pack 'k. (tag, v));
-        result
-    }
-
-    /// Sorts the elements so `cmp` never says a later one orders before an
-    /// earlier one. Not stable; any `T`.
-    fn sort_unstable_by(@self, &cmp: closure(&_: T, &_: T) -> Order) {
-        var exists 'k. (tag, v) = self.into_vec();
-        v.@sort_unstable_by(@tag, &cmp);
-        self = OwnedVec!::from_vec(pack 'k. (tag, v));
-    }
-
-    /// Frees the vector, handing each element to `f` first: for elements
-    /// that have no `Dispose` to `()` (`Vec!::dispose_with`).
-    fn dispose_with(self, f: fn(T) -> ()) -> () {
-        let exists 'k. (tag, v) = self.into_vec();
-        v.dispose_with(tag, f)
-    }
-}
-
-forall T where Ord[T, T, ()], Sized[T].
-impl OwnedVec![T] {
-    /// Sorts the elements in ascending `Ord` order. Not stable; any `T`.
-    fn sort_unstable(@self) {
-        var exists 'k. (tag, v) = self.into_vec();
-        v.@sort_unstable(@tag);
-        self = OwnedVec!::from_vec(pack 'k. (tag, v));
-    }
-}
-
-forall T where Copy[T], Ord[T, T, ()], Sized[T].
-impl OwnedVec![T] {
-    /// Sorts the elements in ascending `Ord` order, stably.
-    fn sort(@self) {
-        var exists 'k. (tag, v) = self.into_vec();
-        v.@sort(@tag);
-        self = OwnedVec!::from_vec(pack 'k. (tag, v));
-    }
-}
-
-forall T where Copy[T], Sized[T].
-impl OwnedVec![T] {
-    /// A copy of element `i`, or `None` when it is out of range.
-    fn get(@self, i: usize) -> Option[T] {
-        var exists 'k. (tag, v) = self.into_vec();
-        let slot = v.@get_ref(@tag, i);
-        let (tag, value) = match slot {
-            Some(r) => {
-                let value = r.copy(&tag);
-                (tag, Option::Some.(value))
-            },
-            None => (tag, Option::None),
-        };
-        self = OwnedVec!::from_vec(pack 'k. (tag, v));
-        value
-    }
-
-    /// A copy of element `i`; stops the program (`core::process::trap`)
-    /// when it is out of range. `get` is the form for an index that may miss.
-    fn at(@self, i: usize) -> T {
-        match self.@get(i) {
-            Some(v) => v,
-            None => trap(),
-        }
-    }
-
-    /// A copy of the first element, or `None` when there is none.
-    fn first(@self) -> Option[T] {
-        self.@get(0usize)
-    }
-
-    /// A copy of the last element, or `None` when there is none.
-    fn last(@self) -> Option[T] {
-        let n = self.@len();
-        if n == 0usize { Option::None } else { self.@get(n - 1usize) }
-    }
-
-    /// Puts `value` at `i`, dropping the element there; stops the program
-    /// when `i` is out of range.
-    fn set(@self, i: usize, value: T) {
-        var exists 'k. (tag, v) = self.into_vec();
-        let slot = v.@get_ref(@tag, i);
-        let tag = match slot {
-            Some(r) => {
-                r.set(@tag, value);
-                tag
-            },
-            None => trap(),
-        };
-        self = OwnedVec!::from_vec(pack 'k. (tag, v));
-    }
-}
-
-forall T where Dispose[T -> ()], Sized[T].
-impl OwnedVec![T] {
     /// Keeps the first `len` elements, disposing of the rest; nothing
     /// changes when there are no more than `len`.
     fn truncate(@self, len: usize) {
-        while self.@len() > len {
+        while self.len > len {
             let unit = match self.@pop() {
                 Some(v) => v.dispose(),
                 None => (),
@@ -813,15 +470,108 @@ impl OwnedVec![T] {
     }
 }
 
-forall T where Copy[T], Sized[T].
-impl OwnedVec![T] {
+// ---------------------------------------------------------------------
+// Sorting, by `core::sort`. `sort_by_in` and `sort_in` (and the heap's
+// `sort_by` and `sort`) are stable, for `Copy` elements: a quicksort over
+// stable partitions through a scratch block with room for every element
+// (O(n) extra space), falling back to a merge sort past 2 log2(n) levels, as
+// `ArenaVec::sort_by`. `sort_unstable_by` and `sort_unstable` are a
+// pattern-defeating quicksort in place, with a heapsort past 2 log2(n)
+// levels: O(n log n) comparisons and only moves, so linear elements sort as
+// well as `Copy` ones, but equal elements may change order.
+
+/// Exchanges the elements at `i` and `j` of the block at `p`, by moves.
+/// Caller: the indices are distinct and below the number of initialized
+/// elements at `p`, which nothing else touches during the call. Used by the vector
+/// operations that move elements; not meant for direct use.
+forall T where Sized[T].
+unsafe fn swap_at(p: *T, i: usize, j: usize) -> () {
+    let a = unsafe *(unsafe offset(p, i));
+    let b = unsafe *(unsafe offset(p, j));
+    unsafe *(unsafe offset(p, i)) = b;
+    unsafe *(unsafe offset(p, j)) = a;
+    ()
+}
+
+forall T, 'a where Ord[T, T, ()], Sized[T].
+impl VecIn![T, 'a] {
+    /// Sorts the elements in ascending `Ord` order, one that needs no context
+    /// (`()`; `sort_unstable_by` takes a comparison). Not stable; any `T`.
+    fn sort_unstable(@self) {
+        self.@sort_unstable_by(&|&a: T, &b: T| Ord[T, T, ()]::cmp(&(), &a, &b))
+    }
+}
+
+forall T, 'a where Copy[T], Sized[T].
+impl VecIn![T, 'a] {
+    /// Sorts, stably, by `cmp`, which is lent the context `cx` for each
+    /// comparison, so the order may read a domain the elements point into.
+    /// Under a `cmp` that is not an order (a float comparison meeting NaN),
+    /// the elements come out in an unspecified order, each still once. The
+    /// scratch block, room for every element, comes from `scratch`'s source,
+    /// which need not be the vector's, and goes back to it before the call
+    /// returns; allocation failure aborts.
+    forall A, S, C, 'b where AllocateIn[A -> S, 'b], Release[A -> 'b].
+    fn sort_by_in(@self, &scratch: A, &cx: C, &cmp: closure(&_: C, T, T) -> Order) {
+        let n = self.len;
+        if n < 2usize {
+            return;
+        }
+        let block = alloc_in(&scratch, checked_mul(n, sizeof[T]()));
+        let room = unsafe (unsafe block.&as_ptr() as *T);
+        // This vector's `n` elements, and a fresh block with room for `n`,
+        // which lives until it is released below.
+        unsafe sort_stable_at(&cx, unsafe self.&slots(), room, n, &cmp);
+        Release[A -> 'b]::release(&scratch, block)
+    }
+
+    /// A copy of element `i`, or `None` when it is out of range.
+    fn get(&self, i: usize) -> Option[T] {
+        if i < self.len {
+            // Element `i` is initialized, and `T` is `Copy`.
+            Option::Some.(unsafe *(unsafe offset(unsafe self.&slots(), i)))
+        } else {
+            Option::None
+        }
+    }
+
+    /// A copy of element `i`; stops the program (`core::process::trap`)
+    /// when it is out of range. `get` is the form for an index that may miss.
+    fn at(&self, i: usize) -> T {
+        match self.&get(i) {
+            Some(v) => v,
+            None => trap(),
+        }
+    }
+
+    /// A copy of the first element, or `None` when there is none.
+    fn first(&self) -> Option[T] {
+        self.&get(0usize)
+    }
+
+    /// A copy of the last element, or `None` when there is none.
+    fn last(&self) -> Option[T] {
+        let n = self.len;
+        if n == 0usize { Option::None } else { self.&get(n - 1usize) }
+    }
+
+    /// Puts `value` at `i`, over the element there; stops the program when
+    /// `i` is out of range.
+    fn set(@self, i: usize, value: T) {
+        if i >= self.len {
+            trap();
+        }
+        // Element `i` is initialized, and a `Copy` one is written over.
+        unsafe *(unsafe offset(unsafe self.&slots(), i)) = value;
+    }
+
     /// Whether some element equals `value` (`Eq`), read through `cx`.
     forall C where Eq[T, T, C].
-    fn contains(@self, &cx: C, value: T) -> bool {
+    fn contains(&self, &cx: C, value: T) -> bool {
         var i = 0usize;
         var found = false;
-        while !found && i < self.@len() {
-            let x = self.@at(i);
+        while !found && i < self.len {
+            let x = self.&at(i);
             found = Eq[T, T, C]::eq(&cx, &x, &value);
             i = i + 1usize;
         }
@@ -829,101 +579,62 @@ impl OwnedVec![T] {
     }
 }
 
+forall T, 'a where Copy[T], Ord[T, T, ()], Sized[T].
+impl VecIn![T, 'a] {
+    /// Sorts the elements in ascending `Ord` order, one that needs no context
+    /// (`()`; `sort_by_in` lends one), stably, with scratch room from
+    /// `scratch`'s source.
+    forall A, S, 'b where AllocateIn[A -> S, 'b], Release[A -> 'b].
+    fn sort_in(@self, &scratch: A) {
+        self.@sort_by_in(&scratch, &(), &|&none, a: T, b: T| Ord[T, T, ()]::cmp(&none, &a, &b))
+    }
+}
+
+// The heap's vectors sort stably with scratch room from the heap.
 forall T where Copy[T], Sized[T].
-impl OwnedVec![T] {
+impl VecIn![T, 'static] {
     /// Sorts, stably, by `cmp`, which is lent the context `cx` for each
-    /// comparison (`Vec!::sort_by`).
+    /// comparison (`sort_by_in`, with the heap's scratch room).
     forall C.
     fn sort_by(@self, &cx: C, &cmp: closure(&_: C, T, T) -> Order) {
-        var exists 'k. (tag, v) = self.into_vec();
-        v.@sort_by(@tag, &cx, &cmp);
-        self = OwnedVec!::from_vec(pack 'k. (tag, v));
+        self.@sort_by_in(&(HeapAllocator.{}), &cx, &cmp)
+    }
+}
+
+forall T where Copy[T], Ord[T, T, ()], Sized[T].
+impl VecIn![T, 'static] {
+    /// Sorts the elements in ascending `Ord` order, stably (`sort_in`, with
+    /// the heap's scratch room).
+    fn sort(@self) {
+        self.@sort_in(&(HeapAllocator.{}))
     }
 }
 
 // ------------------------------------------------------------ iteration --
-/// A vector's elements in order, read under its capability, which the
-/// iterator holds with the vector while it runs; `finish` hands both back.
-forall T, 'k.
-exposed struct VecIter! {
-    vec: Vec![T, 'k],
-    tag: Exclusive!['k],
+/// A vector's elements in order; `finish` hands the vector back.
+forall T, 'a.
+exposed struct VecIterIn! {
+    vec: VecIn![T, 'a],
     index: usize,
 }
 
-forall T, 'k where Copy[T], Sized[T].
-impl Vec![T, 'k] {
-    /// An iterator over the elements, holding the vec and its capability
-    /// until `VecIter!::finish` hands them back.
-    fn iter(self, tag: Exclusive!['k]) -> VecIter![T, 'k] {
-        VecIter!.{ vec: self, tag, index: 0usize }
-    }
-}
-
-forall T, 'k where Copy[T], Sized[T].
-impl VecIter![T, 'k] {
-    /// Ends the iteration, handing back the capability and the vec.
-    fn finish(self) -> (Exclusive!['k], Vec![T, 'k]) {
-        let { vec, tag, index: _index } = self;
-        (tag, vec)
-    }
-}
-
-/// The vec's elements in order, copied out under its capability.
-forall T, 'k where Copy[T], Sized[T].
-instance Iterate[VecIter![T, 'k] -> T] {
-    fn next(@it: VecIter![T, 'k]) -> Option[T] {
-        // Decided on the index alone, so that a caller's match on the
-        // result folds into this branch once inlined: a loop over the
-        // iterator is then a counted loop.
-        var { vec, tag, index } = it;
-        if index < vec.&len() {
-            let item = vec.@at(@tag, index);
-            it = VecIter!.{ vec, tag, index: index + 1usize };
-            Option::Some.(item)
-        } else {
-            it = VecIter!.{ vec, tag, index };
-            Option::None
-        }
-    }
-
-    /// The elements left, in one loop over their indices.
-    forall Acc, Env where Copy[Env].
-    fn fold(it: VecIter![T, 'k], acc: Acc, f: closure[Env](Acc, T) -> Acc) -> (VecIter![T, 'k], Acc) {
-        let { vec, tag, index } = it;
-        var vec = vec;
-        var tag = tag;
-        let n = vec.&len();
-        var i = index;
-        var acc = acc;
-        while i < n {
-            acc = f(acc, vec.@at(@tag, i));
-            i = i + 1usize;
-        }
-        (VecIter!.{ vec, tag, index: i }, acc)
-    }
-}
-
-/// An `OwnedVec!`'s elements in order; `finish` hands the vector back.
+/// An iterator over a heap vector.
 forall T.
-exposed struct OwnedVecIter! {
-    vec: OwnedVec![T],
-    index: usize,
-}
+type VecIter! = VecIterIn![T, 'static];
 
-forall T where Copy[T], Sized[T].
-impl OwnedVec![T] {
+forall T, 'a where Copy[T], Sized[T].
+impl VecIn![T, 'a] {
     /// An iterator over the elements, holding the vector until
-    /// `OwnedVecIter!::finish` hands it back.
-    fn iter(self) -> OwnedVecIter![T] {
-        OwnedVecIter!.{ vec: self, index: 0usize }
+    /// `VecIterIn!::finish` hands it back.
+    fn iter(self) -> VecIterIn![T, 'a] {
+        VecIterIn!.{ vec: self, index: 0usize }
     }
 }
 
-forall T where Copy[T], Sized[T].
-impl OwnedVecIter![T] {
+forall T, 'a where Copy[T], Sized[T].
+impl VecIterIn![T, 'a] {
     /// Ends the iteration, handing back the vector.
-    fn finish(self) -> OwnedVec![T] {
+    fn finish(self) -> VecIn![T, 'a] {
         let { vec, index: _index } = self;
         vec
     }
@@ -931,51 +642,52 @@ impl OwnedVecIter![T] {
 
 /// Ends the iteration and frees the vector.
 forall T where Copy[T], Sized[T].
-instance Dispose[OwnedVecIter![T] -> ()] {
-    fn dispose(it: OwnedVecIter![T]) -> () {
+instance Dispose[VecIterIn![T, 'static] -> ()] {
+    fn dispose(it: VecIterIn![T, 'static]) -> () {
         it.finish().dispose()
     }
 }
 
 /// The vector's elements in order, copied out.
-forall T where Copy[T], Sized[T].
-instance Iterate[OwnedVecIter![T] -> T] {
-    fn next(@it: OwnedVecIter![T]) -> Option[T] {
-        // As `VecIter!`'s: decided on the index alone.
+forall T, 'a where Copy[T], Sized[T].
+instance Iterate[VecIterIn![T, 'a] -> T] {
+    fn next(@it: VecIterIn![T, 'a]) -> Option[T] {
+        // Decided on the index alone, so that a caller's match on the
+        // result folds into this branch once inlined: a loop over the
+        // iterator is then a counted loop.
         var { vec, index } = it;
-        if index < vec.@len() {
-            let item = vec.@at(index);
-            it = OwnedVecIter!.{ vec, index: index + 1usize };
+        if index < vec.&len() {
+            let item = vec.&at(index);
+            it = VecIterIn!.{ vec, index: index + 1usize };
             Option::Some.(item)
         } else {
-            it = OwnedVecIter!.{ vec, index };
+            it = VecIterIn!.{ vec, index };
             Option::None
         }
     }
 
     /// The elements left, in one loop over their indices.
     forall Acc, Env where Copy[Env].
-    fn fold(it: OwnedVecIter![T], acc: Acc, f: closure[Env](Acc, T) -> Acc) -> (OwnedVecIter![T], Acc) {
+    fn fold(it: VecIterIn![T, 'a], acc: Acc, f: closure[Env](Acc, T) -> Acc) -> (VecIterIn![T, 'a], Acc) {
         let { vec, index } = it;
-        var vec = vec;
-        let n = vec.@len();
+        let n = vec.&len();
         var i = index;
         var acc = acc;
         while i < n {
-            acc = f(acc, vec.@at(i));
+            acc = f(acc, vec.&at(i));
             i = i + 1usize;
         }
-        (OwnedVecIter!.{ vec, index: i }, acc)
+        (VecIterIn!.{ vec, index: i }, acc)
     }
 }
 
 // Every iterator's remaining items, in order, in a new vector.
 forall I, T where Iterate[I -> T], Sized[T].
 impl I {
-    /// The iterator's remaining items, in order, in a new vector.
-    fn collect_vec(self) -> (I, OwnedVec![T]) {
+    /// The iterator's remaining items, in order, in a new heap vector.
+    fn collect_vec(self) -> (I, Vec![T]) {
         var it = self;
-        var out = OwnedVec![T]::new();
+        var out = Vec![T]::new();
         for x in @it {
             out.@push(x);
         }

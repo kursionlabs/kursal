@@ -321,7 +321,7 @@ class StdRuntimeTests(unittest.TestCase):
         # the elements they drop.
         self.expect('''
             use std::buffer::Buffer!;
-            use std::collections::vec::OwnedVec!;
+            use std::collections::vec::Vec!;
             use std::collections::hashmap::OwnedMap!;
             use std::fmt::Write;
             use std::option::Option;
@@ -332,17 +332,17 @@ class StdRuntimeTests(unittest.TestCase):
             fn main() -> i32 {
                 end(7u32);
                 end(Buffer!::new().put("one"));
-                var words = OwnedVec![Buffer!]::new();
+                var words = Vec![Buffer!]::new();
                 words.@push(Buffer!::new().put("two"));
                 words.@push(Buffer!::new().put("three"));
                 words.@push(Buffer!::new().put("four"));
                 words.@truncate(2usize);
-                var dropped = OwnedVec![Buffer!]::new();
+                var dropped = Vec![Buffer!]::new();
                 dropped.@push(Buffer!::new().put("five"));
                 dropped.@clear();
-                let emptied = dropped.@len() == 0usize;
+                let emptied = dropped.&len() == 0usize;
                 dropped.dispose();
-                var nested = OwnedMap![u32, OwnedVec![Buffer!], std::hash::Seed]::new(std::process::hash_seed());
+                var nested = OwnedMap![u32, Vec![Buffer!], std::hash::Seed]::new(std::process::hash_seed());
                 match nested.@insert(&(), 1u32, words) {
                     Option::Some(old) => { let (k, v) = old; v.dispose(); },
                     Option::None => (),
@@ -378,13 +378,13 @@ class StdRuntimeTests(unittest.TestCase):
         self.assertLess(result.returncode, 0)
 
     def test_an_optional_owner_needs_no_tag(self):
-        # `Owned!`, `Buffer!` and the block `OwnedVec!` and `OwnedMap!` keep hold a `NonNull`, so an
+        # `Owned!`, `Buffer!` and the block `Vec!` and `OwnedMap!` keep hold a `NonNull`, so an
         # `Option` of one has the niche layout: the owner alone, `None` a null base. A list through
         # `Owned!`: built, walked and freed, `None` telling its end.
         self.expect('''
             use std::buffer::Buffer!;
             use std::collections::hashmap::OwnedMap!;
-            use std::collections::vec::OwnedVec!;
+            use std::collections::vec::Vec!;
             use std::mem::sizeof;
             use std::option::Option;
             use std::owned::Owned!;
@@ -408,7 +408,7 @@ class StdRuntimeTests(unittest.TestCase):
                 let one_word = sizeof[Option[Owned![Cell!]]]() == sizeof[*u8]()
                     && sizeof[Option[Owned![u8]]]() == sizeof[*u8]()
                     && sizeof[Option[Buffer!]]() == sizeof[Buffer!]()
-                    && sizeof[Option[OwnedVec![u64]]]() == sizeof[OwnedVec![u64]]()
+                    && sizeof[Option[Vec![u64]]]() == sizeof[Vec![u64]]()
                     && sizeof[Option[OwnedMap![u64, u64, std::hash::Seed]]]() == sizeof[OwnedMap![u64, u64, std::hash::Seed]]();
                 let total = sum(list);
                 if one_word && total == 5050u64 { 0 } else { 1 }
@@ -423,11 +423,18 @@ class StdRuntimeTests(unittest.TestCase):
                 var exists 'a. (record, tag, r) = Owned!::new(7u32).open();
                 let seven = r.replace(@tag, 8u32);
                 let eight = record.discharge(tag).into_value();
-                var exists 'v. (tag, v) = Vec!::new[u8]();
-                let n = v.&len();
+                var v = Vec![u8]::new();
                 let empty = v.&is_empty();
-                v.dispose(tag);
-                if seven == 7u32 && eight == 8u32 && n == 0usize && empty { 0 } else { 1 }
+                v.@push(3u8);
+                v.@push(4u8);
+                // Bound, the vector's elements are read and written in place through the slice.
+                var exists 'v. (tag, view, bound) = v.bind();
+                view.set(@tag, 0usize, 5u8);
+                let read = view.len() == 2usize && view.at(&tag, 0usize) == 5u8 && view.at(&tag, 1usize) == 4u8;
+                var v = bound.discharge(tag);
+                let kept = v.&at(0usize) == 5u8 && v.&len() == 2usize;
+                v.dispose();
+                if seven == 7u32 && eight == 8u32 && empty && read && kept { 0 } else { 1 }
             }''')
 
     def test_fallible_constructors_report_exhaustion(self):
@@ -440,7 +447,7 @@ class StdRuntimeTests(unittest.TestCase):
             use std::buffer::Buffer!;
             use std::fmt::Write;
             use std::collections::hashmap::{HashMap!, OwnedMap!};
-            use std::collections::vec::{OwnedVec!, Vec!};
+            use std::collections::vec::Vec!;
             use std::io::stdout;
             use std::option::Result;
             fn forget(k: u32, v: u32) -> () { () }
@@ -449,10 +456,9 @@ class StdRuntimeTests(unittest.TestCase):
                     Result::Ok(b) => { b.dispose(); "built" },
                     Result::Err(e) => "refused",
                 };
-                let big_vec = match Vec!::try_new[[u64; 16777216]]() {
-                    Result::Ok(package) => {
-                        var exists 'v. (tag, v) = package;
-                        v.dispose(tag);
+                let big_vec = match Vec![[u64; 16777216]]::try_with_capacity(4usize) {
+                    Result::Ok(v) => {
+                        v.dispose();
                         "built"
                     },
                     Result::Err(e) => "refused",
@@ -461,12 +467,12 @@ class StdRuntimeTests(unittest.TestCase):
                     Result::Ok(b) => { var b = b.put("abc"); let n = b.&len(); b.dispose(); n },
                     Result::Err(e) => 0usize,
                 };
-                let vec = match Vec!::try_new[u64]() {
-                    Result::Ok(package) => {
-                        var exists 'v. (tag, v) = package;
-                        var exists 'w. (tag, v) = v.push(tag, 7u64);
+                let vec = match Vec![u64]::try_new() {
+                    Result::Ok(v) => {
+                        var v = v;
+                        v.@push(7u64);
                         let n = v.&len();
-                        v.dispose(tag);
+                        v.dispose();
                         n
                     },
                     Result::Err(e) => 0usize,
@@ -481,8 +487,8 @@ class StdRuntimeTests(unittest.TestCase):
                     },
                     Result::Err(e) => 0usize,
                 };
-                let owned_vec = match OwnedVec![u32]::try_new() {
-                    Result::Ok(v) => { var v = v; v.@push(3u32); v.@push(4u32); let n = v.@len(); v.dispose(); n },
+                let owned_vec = match Vec![u32]::try_new() {
+                    Result::Ok(v) => { var v = v; v.@push(3u32); v.@push(4u32); let n = v.&len(); v.dispose(); n },
                     Result::Err(e) => 0usize,
                 };
                 let owned_map = match OwnedMap![u32, u32, std::hash::Seed]::try_new(std::process::hash_seed()) {
@@ -499,12 +505,12 @@ class StdRuntimeTests(unittest.TestCase):
         self.expect('''
             use std::buffer::Buffer!;
             use std::collections::hashmap::{HashMap!, OwnedMap!};
-            use std::collections::vec::{OwnedVec!, Vec!};
+            use std::collections::vec::Vec!;
             use std::fmt::Write;
             use std::hash::Seed;
             extern "C" fn probe_allocations() -> u64;
             fn main() -> i32 {
-                var v = OwnedVec![u64]::with_capacity(3usize);
+                var v = Vec![u64]::with_capacity(3usize);
                 v.@push(1u64);
                 let reserved = v.@try_reserve(1000usize);
                 let before = unsafe probe_allocations();
@@ -513,13 +519,12 @@ class StdRuntimeTests(unittest.TestCase):
                 let vec_made = unsafe probe_allocations() - before;
                 v.dispose();
 
-                let exists 'k. (tag, w) = Vec!::new[u32]();
-                let reserved_branded = w.reserve(tag, 64usize);
-                var w = OwnedVec!::from_vec(reserved_branded);
+                var w = Vec![u32]::new();
+                w.@reserve(64usize);
                 let before = unsafe probe_allocations();
                 var j = 0u32;
                 while j < 64u32 { w.@push(j); j = j + 1u32; }
-                let branded_made = unsafe probe_allocations() - before;
+                let reserved_made = unsafe probe_allocations() - before;
                 w.dispose();
 
                 var m = OwnedMap![u64, u64, Seed]::with_capacity(Seed::new(1u64, 2u64), 500usize);
@@ -554,7 +559,7 @@ class StdRuntimeTests(unittest.TestCase):
                 let buffer_made = unsafe probe_allocations() - before;
                 b.dispose();
 
-                let made = vec_made + branded_made + map_made + rebuilt_made + branded_map_made + buffer_made;
+                let made = vec_made + reserved_made + map_made + rebuilt_made + branded_map_made + buffer_made;
                 if reserved.is_err() || done.is_err() || buffer_reserved.is_err() { 1 } else if made != 0u64 { 2 } else { 0 }
             }''', counted=True)
 
@@ -566,25 +571,20 @@ class StdRuntimeTests(unittest.TestCase):
         self.expect('''
             use std::buffer::Buffer!;
             use std::collections::hashmap::OwnedMap!;
-            use std::collections::vec::{OwnedVec!, Vec!};
+            use std::collections::vec::Vec!;
             use std::fmt::Write;
             use std::hash::Seed;
             use std::io::printf;
             fn main() -> i32 {
                 let most = 18446744073709551615usize;
-                var v = OwnedVec![u64]::new();
+                var v = Vec![u64]::new();
                 v.@push(5u64);
                 let overflow = v.@try_reserve(most).is_err();
                 let refused = v.@try_reserve(1usize << 30usize).is_err();
                 v.@push(6u64);
-                let vec_len = v.@len();
+                let vec_len = v.&len();
                 v.dispose();
 
-                var exists 'k. (tag, w) = Vec!::new[u8]();
-                var exists 'r. (tag, w, result) = w.try_reserve(tag, most);
-                var exists 'p. (tag, w) = w.push(tag, 1u8);
-                let branded_ok = result.is_err() && w.&len() == 1usize;
-                w.dispose(tag);
 
                 var m = OwnedMap![u64, u64, Seed]::new(Seed::new(1u64, 2u64));
                 let old = m.@insert(&(), 1u64, 10u64);
@@ -598,9 +598,9 @@ class StdRuntimeTests(unittest.TestCase):
                 let (b, refused_bytes) = b.try_reserve(1usize << 30usize);
                 let n = b.&len();
                 b.dispose();
-                printf(f"{overflow} {refused} {vec_len} {branded_ok} {map_overflow} {map_refused} {kept} {too_big.is_err()} {refused_bytes.is_err()} {n}");
+                printf(f"{overflow} {refused} {vec_len} {map_overflow} {map_refused} {kept} {too_big.is_err()} {refused_bytes.is_err()} {n}");
                 0
-            }''', stdout="true true 2 true true true true true true 2", preexec=limit)
+            }''', stdout="true true 2 true true true true true 2", preexec=limit)
 
     # -------------------------------------------------------- alloc::hashmap --
 
@@ -1492,9 +1492,9 @@ use std::fmt::Write;
              "struct W! { a: Option[exists 'r. Allocation![Leak!, 'r]] }\n"
              "struct Leak! { w: Option[Owned![W!]] }\n",
              "lib.kur:3:8: .*Allocation!\\[Leak!, 'r\\] cannot be stored inside W!; break the cycle$"),
-            ("use std::collections::vec::Vec!;\nuse std::option::Option;\n"
-             "struct Leak! { v: Option[exists 'k. Vec![Leak!, 'k]] }\n",
-             "lib.kur:3:8: .*Allocation!\\[Leak!, 'k\\] cannot be stored inside Leak!; break the cycle$"),
+            ("use std::collections::vec::BoundVec!;\nuse std::option::Option;\n"
+             "struct Leak! { v: Option[exists 'k. BoundVec![Leak!, 'static, 'k]] }\n",
+             "lib.kur:3:8: .*BoundVec!\\[Leak!, 'static, 'k\\] cannot be stored inside Leak!; break the cycle$"),
             ("use std::collections::hashmap::HashMap!;\nuse std::option::Option;\n"
              "struct Leak! { m: Option[exists 'k. HashMap![u32, Leak!, std::hash::Seed, 'k]] }\n",
              "lib.kur:3:8: .*HashMap!\\[u32, Leak!, Seed, 'k\\] cannot be stored inside Leak!; break the cycle$"),
@@ -1515,9 +1515,9 @@ use std::fmt::Write;
              "struct D! { s: Spread![(u32, exists 'r. Allocation![D!, 'r])] }\n",
              "lib.kur:4:8: .*Allocation!\\[D!, 'r\\] cannot be stored inside D!; break the cycle$"),
             # A fused owner's elements may not owe the type that holds it.
-            ("use std::collections::vec::OwnedVec!;\nuse std::owned::Allocation!;\nuse std::option::Option;\n"
+            ("use std::collections::vec::Vec!;\nuse std::owned::Allocation!;\nuse std::option::Option;\n"
              "struct U! { a: Option[exists 'r. Allocation![T!, 'r]] }\n"
-             "struct T! { v: OwnedVec![U!] }\n",
+             "struct T! { v: Vec![U!] }\n",
              "lib.kur:4:8: .*Allocation!\\[T!, 'r\\] cannot be stored inside U!; break the cycle$"),
         ):
             with self.subTest(source=source):
@@ -1541,18 +1541,18 @@ use std::fmt::Write;
     def test_an_owner_may_hold_its_own_type(self):
         # A tree: each node owns its children, and nothing it holds is owed for it.
         self.expect("""
-            use std::collections::vec::OwnedVec!;
+            use std::collections::vec::Vec!;
             use std::collections::hashmap::OwnedMap!;
             use std::owned::Owned!;
             use std::option::Option;
-            struct Tree! { value: u32, kids: OwnedVec![Tree!] }
+            struct Tree! { value: u32, kids: Vec![Tree!] }
             struct Dir! { size: u32, subdirs: OwnedMap![u32, Dir!, std::hash::Seed] }
             struct Node! { value: u32, next: Option[Owned![Node!]] }
             fn sum(t: Tree!) -> u32 {
                 let { value, kids } = t;
                 var kids = kids;
                 var total = value;
-                while kids.@len() > 0usize {
+                while kids.&len() > 0usize {
                     match kids.@pop() { Option::Some(k) => { total = total + sum(k); }, Option::None => () }
                 }
                 kids.dispose_with(drop_tree);
@@ -1564,11 +1564,11 @@ use std::fmt::Write;
                 match next { Option::Some(b) => 1u32 + length(b.into_value()), Option::None => 1u32 }
             }
             fn main() -> i32 {
-                let leaf = Tree!.{ value: 4u32, kids: OwnedVec!::new() };
-                var grand = OwnedVec![Tree!]::new();
+                let leaf = Tree!.{ value: 4u32, kids: Vec!::new() };
+                var grand = Vec![Tree!]::new();
                 grand.@push(leaf);
-                var kids = OwnedVec![Tree!]::new();
-                kids.@push(Tree!.{ value: 2u32, kids: OwnedVec!::new() });
+                var kids = Vec![Tree!]::new();
+                kids.@push(Tree!.{ value: 2u32, kids: Vec!::new() });
                 kids.@push(Tree!.{ value: 3u32, kids: grand });
                 let total = sum(Tree!.{ value: 1u32, kids });
                 let tail = Node!.{ value: 2u32, next: Option::None };
@@ -2742,14 +2742,14 @@ use std::fmt::Write;
         # Each iterator's own `fold` against `fold_by_next` over a copy, both after one item taken by
         # `next`: the same items in the same order (an order-sensitive digest), and both run out after.
         self.expect('''
-            use std::collections::vec::{OwnedVec!, OwnedVecIter!};
+            use std::collections::vec::{Vec!, VecIter!};
             use std::iter::{Iterate, fold_by_next, range};
             use std::option::Option;
             fn mix(acc: u64, x: u64) -> u64 {
                 acc * 31u64 + x + 1u64
             }
-            fn numbers(n: u64) -> OwnedVec![u64] {
-                var v = OwnedVec![u64]::new();
+            fn numbers(n: u64) -> Vec![u64] {
+                var v = Vec![u64]::new();
                 var i = 0u64;
                 while i < n {
                     v.@push((i * 2654435761u64) % 1000u64);
@@ -3555,13 +3555,13 @@ fn main() {
         result = self.run_program('''
             use std::buffer::Buffer!;
             use std::hash::{Hash, Seed, key_hash};
-            use std::collections::vec::OwnedVec!;
+            use std::collections::vec::Vec!;
 
             use std::io::{Error!, stdout};
             use std::fmt::Write;
             use std::option::Result;
             fn most_in_one_bucket(seed: Seed) -> u32 {
-                var counts = OwnedVec![u32]::new();
+                var counts = Vec![u32]::new();
                 var b = 0usize;
                 while b < 4096usize {
                     counts.@push(0u32);
@@ -3580,7 +3580,7 @@ fn main() {
                     let text = bytes.as_str();
                     let bucket = (key_hash(&tag, &text, &seed) % 4096u64) as usize;
                     open.discharge(tag).dispose();
-                    let before = counts.@at(bucket);
+                    let before = counts.&at(bucket);
                     let n = before + 1u32;
                     counts.@set(bucket, n);
                     if n > most {
@@ -3732,11 +3732,11 @@ fn main() {
         resizes and frees with: a freestanding program, with no `libc`, grows a vector through a heap of its
         own, which counts its blocks and calls, and frees it there."""
         source = '''
-            use alloc::collections::vec::OwnedVec!;
+            use alloc::collections::vec::Vec!;
             extern "C" fn counted_blocks() -> u64;
             extern "C" fn counted_calls() -> u64;
             fn main() -> i32 {
-                var v: OwnedVec![u64] = OwnedVec!::new();
+                var v: Vec![u64] = Vec!::new();
                 var i = 0u64;
                 while i < 100u64 {
                     v.@push(i);
@@ -3788,13 +3788,13 @@ fn main() {
 
     def test_vectors_sort_stably_and_edit_in_place(self):
         self.expect('''
-            use std::collections::vec::OwnedVec!;
+            use std::collections::vec::Vec!;
             use std::cmp::Order;
             fn by_first(a: (u32, u32), b: (u32, u32)) -> Order {
                 if a.0 < b.0 { Order::Less } else if a.0 > b.0 { Order::Greater } else { Order::Equal }
             }
             fn main() -> i32 {
-                var v = OwnedVec![(u32, u32)]::new();
+                var v = Vec![(u32, u32)]::new();
                 var i = 0u32;
                 while i < 40u32 {
                     v.@push((i % 3u32, i));
@@ -3804,29 +3804,29 @@ fn main() {
                 var stable = true;
                 var j = 1usize;
                 while j < 40usize {
-                    let a = v.@at(j - 1usize);
-                    let b = v.@at(j);
+                    let a = v.&at(j - 1usize);
+                    let b = v.&at(j);
                     stable = stable && (a.0 < b.0 || (a.0 == b.0 && a.1 < b.1));
                     j = j + 1usize;
                 }
                 v.@set(0usize, (9u32, 9u32));
-                let set = v.@at(0usize).0 == 9u32 && v.@last().unwrap_or((0u32, 0u32)).1 == 38u32;
+                let set = v.&at(0usize).0 == 9u32 && v.&last().unwrap_or((0u32, 0u32)).1 == 38u32;
                 v.@truncate(2usize);
-                let truncated = v.@len() == 2usize && !v.@is_empty();
+                let truncated = v.&len() == 2usize && !v.&is_empty();
                 v.@clear();
-                let cleared = v.@is_empty();
+                let cleared = v.&is_empty();
                 v.dispose();
-                var w = OwnedVec![u32]::new();
+                var w = Vec![u32]::new();
                 w.@push(5u32);
                 w.@push(1u32);
                 w.@push(4u32);
                 w.@sort();
-                var u = OwnedVec![u32]::new();
+                var u = Vec![u32]::new();
                 u.@push(5u32);
                 u.@push(1u32);
                 u.@push(4u32);
                 u.@sort_unstable();
-                let sorted = w.@at(0usize) == 1u32 && w.@at(2usize) == 5u32 && u.@at(1usize) == 4u32;
+                let sorted = w.&at(0usize) == 1u32 && w.&at(2usize) == 5u32 && u.&at(1usize) == 4u32;
                 w.dispose();
                 u.dispose();
                 if stable && set && truncated && cleared && sorted { 0 } else { 1 }
@@ -3839,7 +3839,7 @@ fn main() {
         # moves alone: disposing of each buffer once afterwards frees each block once.
         self.expect('''
             use std::buffer::Buffer!;
-            use std::collections::vec::OwnedVec!;
+            use std::collections::vec::Vec!;
             use std::cmp::Order;
             use std::fmt::Write;
             fn next(s: u64) -> u64 {
@@ -3857,9 +3857,9 @@ fn main() {
             }
             fn check(n: u64, k: u32, seed: u64) -> bool {
                 var s = seed;
-                var stable = OwnedVec![u64]::new();
-                var unstable = OwnedVec![u64]::new();
-                var pairs = OwnedVec![(u64, u64)]::new();
+                var stable = Vec![u64]::new();
+                var unstable = Vec![u64]::new();
+                var pairs = Vec![(u64, u64)]::new();
                 var sum = 0u64;
                 var xor = 0u64;
                 var i = 0u64;
@@ -3880,13 +3880,13 @@ fn main() {
                 var sums = (0u64, 0u64, 0u64, 0u64);
                 var j = 0usize;
                 while j < (n as usize) {
-                    let a = stable.@at(j);
-                    let b = unstable.@at(j);
+                    let a = stable.&at(j);
+                    let b = unstable.&at(j);
                     sums = (sums.0 + a, sums.1 ^ a, sums.2 + b, sums.3 ^ b);
                     if j > 0usize {
-                        let p = pairs.@at(j - 1usize);
-                        let q = pairs.@at(j);
-                        ok = ok && stable.@at(j - 1usize) <= a && unstable.@at(j - 1usize) <= b
+                        let p = pairs.&at(j - 1usize);
+                        let q = pairs.&at(j);
+                        ok = ok && stable.&at(j - 1usize) <= a && unstable.&at(j - 1usize) <= b
                             && (p.0 < q.0 || (p.0 == q.0 && p.1 < q.1));
                     }
                     j = j + 1usize;
@@ -3912,7 +3912,7 @@ fn main() {
                     }
                     k = k + 1u32;
                 }
-                var buffers = OwnedVec![Buffer!]::new();
+                var buffers = Vec![Buffer!]::new();
                 var i = 0usize;
                 while i < 300usize {
                     var b = Buffer!::new();
@@ -3945,7 +3945,7 @@ fn main() {
         # answers contradict each other: the usual partial comparator on floats holding NaN, or one
         # that answers at random, must still give back each element once, in some order.
         self.expect('''
-            use std::collections::vec::OwnedVec!;
+            use std::collections::vec::Vec!;
             use std::cmp::Order;
             fn next(s: u64) -> u64 {
                 var x = s ^ (s << 13u64);
@@ -3957,8 +3957,8 @@ fn main() {
                 var seed = 88172645463325252u64;
                 var n = 2usize;
                 while n < 120usize {
-                    var floats = OwnedVec![f64]::new();
-                    var ints = OwnedVec![u64]::new();
+                    var floats = Vec![f64]::new();
+                    var ints = Vec![u64]::new();
                     var sum = 0u64;
                     var xor = 0u64;
                     var total = 0u64;
@@ -3988,9 +3988,9 @@ fn main() {
                     var int_sum = 0u64;
                     var j = 0usize;
                     while j < n {
-                        let f = floats.@at(j);
+                        let f = floats.&at(j);
                         if f.is_nan() { float_nans = float_nans + 1usize; } else { float_sum = float_sum + (f as u64); }
-                        let k = ints.@at(j);
+                        let k = ints.&at(j);
                         int_xor = int_xor ^ k;
                         int_sum = int_sum + k;
                         j = j + 1usize;
@@ -4005,11 +4005,11 @@ fn main() {
 
     def test_vector_at_stops_on_a_miss(self):
         result = self.run_program('''
-            use std::collections::vec::OwnedVec!;
+            use std::collections::vec::Vec!;
             fn main() -> i32 {
-                var v = OwnedVec![u32]::new();
+                var v = Vec![u32]::new();
                 v.@push(1u32);
-                let x = v.@at(1usize);
+                let x = v.&at(1usize);
                 v.dispose();
                 0
             }''')
@@ -4021,16 +4021,16 @@ fn main() {
         result = self.run_program('''
             use std::io::stdout;
             use std::fmt::Write;
-            use std::collections::vec::OwnedVec!;
+            use std::collections::vec::Vec!;
             fn divide(a: u32, b: u32) -> u32 { a / b }
             fn main() -> i32 {
-                var v = OwnedVec![u32]::new();
+                var v = Vec![u32]::new();
                 v.@push(1u32);
                 var out = stdout();
                 var i = 0usize;
                 while i < 3usize {
                     out = out.writef(f"item {i}\\n");
-                    let x = v.@at(i);
+                    let x = v.&at(i);
                     i = i + 1usize;
                 }
                 v.dispose();
@@ -4038,7 +4038,7 @@ fn main() {
                 divide(1u32, 0u32) as i32
             }''')
         self.assertLess(result.returncode, 0)
-        self.assertEqual((result.stdout, result.stderr), ("item 0\nitem 1\n", "trap in alloc::collections::vec::OwnedVec!::at\n"))
+        self.assertEqual((result.stdout, result.stderr), ("item 0\nitem 1\n", "trap in alloc::collections::vec::VecIn!::at\n"))
         result = self.run_program('''
             fn divide(a: u32, b: u32) -> u32 { a / b }
             fn main() -> i32 { divide(1u32, 0u32) as i32 }''')
@@ -4208,14 +4208,14 @@ fn main() {
     def test_vectors_insert_remove_swap_and_reverse(self):
         # Linear elements move: `insert` and `remove` shift the rest, `swap` and `reverse` exchange them.
         self.expect('''
-            use std::collections::vec::{OwnedVec!, Vec!};
+            use std::collections::vec::Vec!;
             use std::buffer::Buffer!;
             use std::fmt::Write;
             use std::option::Option;
             fn label(n: u64) -> Buffer! { Buffer!::new().put(n) }
             fn drop(b: Buffer!) { b.dispose(); }
             fn main() -> i32 {
-                var v = OwnedVec![Buffer!]::new();
+                var v = Vec![Buffer!]::new();
                 v.@insert(0usize, label(1u64));
                 v.@insert(1usize, label(3u64));
                 v.@insert(1usize, label(2u64));
@@ -4231,23 +4231,24 @@ fn main() {
                     Option::None => true,
                 };
                 var shown = Buffer!::new();
-                while !v.@is_empty() {
+                while !v.&is_empty() {
                     match v.@pop() {
                         Option::Some(b) => { shown = shown.put(b); },
                         Option::None => (),
                     }
                 }
                 v.dispose_with(drop);
-                var n = OwnedVec![u32]::new();
+                var n = Vec![u32]::new();
                 n.@push(5u32);
                 n.@push(6u32);
                 n.@push(7u32);
-                let copies = (n.@first()).unwrap_or(0u32) == 5u32 && n.@contains(&(), 6u32) && !n.@contains(&(), 8u32);
+                let copies = (n.&first()).unwrap_or(0u32) == 5u32 && n.&contains(&(), 6u32) && !n.&contains(&(), 8u32);
                 n.dispose();
-                var exists 'k. (tag, raw) = Vec!::new[u32]();
-                var exists 'k2. (tag, raw) = raw.push(tag, 4u32);
-                let branded = (raw.@get(@tag, 0usize)).unwrap_or(0u32) == 4u32 && raw.@at(@tag, 0usize) == 4u32 && (raw.@get(@tag, 1usize)).is_none();
-                raw.dispose(tag);
+                var raw = Vec![u32]::new();
+                raw.@push(4u32);
+                let exists 'k. (tag, view, bound) = raw.bind();
+                let branded = (view.get(&tag, 0usize)).unwrap_or(0u32) == 4u32 && view.at(&tag, 0usize) == 4u32 && (view.get(&tag, 1usize)).is_none();
+                bound.discharge(tag).dispose();
                 var exists 'b. (btag, bytes, open) = shown.open();
                 let order = bytes.as_str().is(&btag, "310");
                 open.discharge(btag).dispose();
@@ -4256,9 +4257,9 @@ fn main() {
 
     def test_vector_insert_past_the_end_stops(self):
         result = self.run_program('''
-            use std::collections::vec::OwnedVec!;
+            use std::collections::vec::Vec!;
             fn main() -> i32 {
-                var v = OwnedVec![u32]::new();
+                var v = Vec![u32]::new();
                 v.@insert(1usize, 5u32);
                 v.dispose();
                 0
@@ -4267,16 +4268,16 @@ fn main() {
 
     def test_vector_remove_out_of_range_moves_nothing(self):
         # An index past the end, `usize::MAX` included (whose `+ 1` wraps to 0), finds nothing and
-        # leaves every element where it was, on `OwnedVec!` and on `Vec!`.
+        # leaves every element where it was, on a vector of linear elements and on one of copies.
         self.expect('''
-            use std::collections::vec::{OwnedVec!, Vec!};
+            use std::collections::vec::Vec!;
             use std::buffer::Buffer!;
             use std::fmt::Write;
             use std::option::Option;
             fn label(n: u64) -> Buffer! { Buffer!::new().put(n) }
             fn drop(b: Buffer!) { b.dispose(); }
             fn main() -> i32 {
-                var v = OwnedVec![Buffer!]::new();
+                var v = Vec![Buffer!]::new();
                 v.@push(label(1u64));
                 v.@push(label(2u64));
                 v.@push(label(3u64));
@@ -4284,19 +4285,19 @@ fn main() {
                 match v.@remove(usize::MAX) { Option::Some(b) => { b.dispose(); missed = false; }, Option::None => (), }
                 match v.@remove(3usize) { Option::Some(b) => { b.dispose(); missed = false; }, Option::None => (), }
                 var shown = Buffer!::new();
-                while !v.@is_empty() {
+                while !v.&is_empty() {
                     match v.@pop() {
                         Option::Some(b) => { shown = shown.put(b); },
                         Option::None => (),
                     }
                 }
                 v.dispose_with(drop);
-                let exists 'k. (tag, raw) = Vec!::new[u64]();
-                let exists 'k2. (tag, raw) = raw.push(tag, 7u64);
-                let exists 'k3. (tag, raw, none) = raw.remove(tag, usize::MAX);
-                var exists 'k4. (tag, raw, none2) = raw.remove(tag, 1usize);
-                let kept = raw.&len() == 1usize && (raw.@get(@tag, 0usize)).unwrap_or(0u64) == 7u64;
-                raw.dispose(tag);
+                var raw = Vec![u64]::new();
+                raw.@push(7u64);
+                let none = raw.@remove(usize::MAX);
+                let none2 = raw.@remove(1usize);
+                let kept = raw.&len() == 1usize && (raw.&get(0usize)).unwrap_or(0u64) == 7u64;
+                raw.dispose();
                 var exists 'b. (btag, bytes, open) = shown.open();
                 let order = bytes.as_str().is(&btag, "321");
                 open.discharge(btag).dispose();
@@ -4312,7 +4313,7 @@ fn main() {
         self.expect('''
             use std::buffer::Buffer!;
             use std::collections::hashmap::OwnedMap!;
-            use std::collections::vec::OwnedVec!;
+            use std::collections::vec::Vec!;
             use std::fmt::Write;
             use std::option::Option;
             fn next(s: u64) -> u64 {
@@ -4339,7 +4340,7 @@ fn main() {
                 var m = OwnedMap![u64, u64, std::hash::Seed]::new(std::process::hash_seed());
                 var bufs = OwnedMap![u64, Buffer!, std::hash::Seed]::new(std::process::hash_seed());
                 // model[k] is 0 for an absent key, its value + 1 otherwise.
-                var model = OwnedVec![u64]::new();
+                var model = Vec![u64]::new();
                 var i = 0usize;
                 while i < 512usize {
                     model.@push(0u64);
@@ -4355,7 +4356,7 @@ fn main() {
                     let range = if step < 4000u32 { 64u64 } else { 512u64 };
                     let idx = ((s >> 8u64) % range) as usize;
                     let key = (idx as u64) * 11400714819323198485u64;
-                    let want = model.@at(idx);
+                    let want = model.&at(idx);
                     let op = s % 8u64;
                     let v = s >> 20u64;
                     if op < 3u64 {
@@ -4400,7 +4401,7 @@ fn main() {
                 var expected = 0u64;
                 var j = 0usize;
                 while j < 512usize {
-                    let w = model.@at(j);
+                    let w = model.&at(j);
                     if w != 0u64 { expected = expected + (w - 1u64); }
                     j = j + 1usize;
                 }
