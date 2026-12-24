@@ -32,7 +32,7 @@
 use package as core;
 
 use core::cmp::Order;
-use core::ptr::offset;
+use core::ptr::{move_bytes, offset};
 
 // ------------------------------------------------------------ unstable --
 
@@ -47,10 +47,14 @@ unsafe fn before_at(a: *T, b: *T, &cmp: closure(&_: T, &_: T) -> Order) -> bool 
     }
 }
 
-/// Exchanges the elements at `a` and `b`, by moves. Caller: both point at
+/// Exchanges the elements at `a` and `b`, by moves; the same address leaves
+/// its element where it is, never read out twice. Caller: both point at
 /// initialized elements that nothing else touches during the call.
 forall T where Sized[T].
 unsafe fn swap_ptr(a: *T, b: *T) {
+    if a == b {
+        return;
+    }
     let x = unsafe *a;
     let y = unsafe *b;
     unsafe *a = y;
@@ -315,7 +319,9 @@ unsafe fn partition(p: *T, n: usize, not_greater: bool, &cmp: closure(&_: T, &_:
         let x = unsafe offset(base, right);
         let left = unsafe goes_left(x, p, not_greater, &cmp);
         let at_lt = unsafe offset(base, lt);
-        unsafe *(unsafe offset(base, gap)) = unsafe *at_lt;
+        // While every element so far has gone left, `lt` is the gap, whose
+        // element has moved out: moved as bytes, it stays where it is.
+        unsafe move_bytes(at_lt, unsafe offset(base, gap));
         unsafe *at_lt = unsafe *x;
         gap = right;
         lt = lt + (if left { 1usize } else { 0usize });
@@ -333,7 +339,7 @@ unsafe fn partition(p: *T, n: usize, not_greater: bool, &cmp: closure(&_: T, &_:
         }
     };
     let at_lt = unsafe offset(base, lt);
-    unsafe *(unsafe offset(base, gap)) = unsafe *at_lt;
+    unsafe move_bytes(at_lt, unsafe offset(base, gap));
     unsafe *at_lt = held;
     lt + (if held_left { 1usize } else { 0usize })
 }

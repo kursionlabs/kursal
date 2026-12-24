@@ -1,6 +1,6 @@
 //! Raw pointer operations.
-// Raw pointer helpers (`null`, `is_null`, `offset`), pointers that are
-// never null, and volatile access through raw pointers.
+// Raw pointer helpers (`null`, `is_null`, `offset`, `move_bytes`), pointers
+// that are never null, and volatile access through raw pointers.
 
 use package as core;
 
@@ -71,4 +71,26 @@ fn is_null(p: *T) -> bool {
 forall T.
 unsafe fn offset(base: *T, count: usize) -> *T {
     unsafe base.offset(count)
+}
+
+/// Moves the `T` at `src` to `dst` byte by byte, without reading it as a
+/// `T`, for code whose source may be its destination: a typed read there
+/// would read a vacant slot's old value out again. Caller, in one of two
+/// cases, with nothing else touching either slot during the call:
+///
+/// - `src` is `dst`: a slot of room for a `T`, initialized or vacant. It is
+///   left as it was, initialized or vacant.
+/// - `src` is not `dst`: `src` holds an initialized `T`, `dst` is vacant
+///   room for one, and the two do not overlap. Afterwards `dst` holds the
+///   `T` and `src` is vacant, as after `unsafe *dst = unsafe *src`.
+forall T where Sized[T].
+unsafe fn move_bytes(src: *T, dst: *T) {
+    let from = unsafe (src as *u8);
+    let to = unsafe (dst as *u8);
+    let n = sizeof[T]();
+    var i = 0usize;
+    while i < n {
+        unsafe *(unsafe offset(to, i)) = unsafe *(unsafe offset(from, i));
+        i = i + 1usize;
+    }
 }
