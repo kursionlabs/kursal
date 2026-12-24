@@ -131,7 +131,7 @@ std's holders:
 
 | Type | Module | Marker |
 |---|---|---|
-| `Owned![T]` | `alloc::owned` | `Ownership[T]`: the heap `T` |
+| `Box![T]` | `alloc::owned` | `Ownership[T]`: the heap `T` |
 | `Allocation![T,'r]` | `alloc::owned` | `Obligation[T]`: the block to free |
 | `Array![T]` | `core::array` | `Ownership[T]`: the initialized elements |
 | `VecIn![T,'a]` | `alloc::collections::vec` | `Ownership[T]`: the initialized elements of its block, so a `T` may hold one |
@@ -151,14 +151,14 @@ hold bytes; a linear value written into them by an `unsafe` store is
 outside the check (condition 4 above) unless a type that carries its marker
 wraps them, as `VecIn!` wraps its block.
 
-A **fused owner** (`Owned!`, `Array!`, `VecIn!`, `HashMapIn!`, `DrainIn!`,
+A **fused owner** (`Box!`, `Array!`, `VecIn!`, `HashMapIn!`, `DrainIn!`,
 `Thread!`) carries `Ownership` where the parts it holds would carry
 `Obligation`, and so may sit inside what it owns (a tree). That is sound
 only while none of its operations gives out write access to its storage
 together with the owner itself by value: each takes `@self`, lending
 the storage only for the call, or consumes `self` and gives back parts that
 carry their `Obligation` again (`VecIn!::bind`'s `BoundVec!`,
-`Owned!::open`'s `Allocation!`). A function taking `self` and lending
+`Box!::bind`'s `Allocation!`). A function taking `self` and lending
 `@T` of its storage at once would let the owner be written into its own
 storage. Every value of a type that carries a marker is ended only by an
 operation that accounts for what it owns or owes: none has a safe `Dispose`
@@ -534,7 +534,7 @@ a checked type; their obligation is the same kind of thing.
 | `alloc::collections::arena_vec::element_address`, `place` | The initial capacity and width (or the type `T`) match the vec that owns the header. The index is below its capacity. Only indices below its length are guaranteed initialized |
 | `alloc::collections::hashmap::table`, `key_at`, `value_at` | `base` is a block of the size `layout` gives for `cap` and `i` at most `cap - 1`; the pointers are used only while the block is live, and a key or value is read only in a slot whose control byte says it is full |
 | `core::mem::make_split_part` | `field` is not null and addresses aligned, initialized storage of `Field` that stays live, and is reached only through the returned capability, until that capability's root and every token split from it are consumed: the returned `Exclusive!` and `Ref` are fresh authority over it, tied to no `Allocation!`, so nothing in the types keeps the storage alive. `Ref::split` meets it by holding the parent's `Exclusive!` inside the `FieldSplit!` until every part is back. It returns only the part's fresh brand, never a `Link!`; `Link!` is restricted to `core::mem` and built only by `Ref::split`, so a part over unrelated storage cannot be merged into a parent |
-| `core::mem::lend` | `p` points at a live `T` that nothing else reads or writes while `f` runs. `Ref::update` discharges it with the brand's `Exclusive!`; `Owned!::update` with the `Owned!` it holds |
+| `core::mem::lend` | `p` points at a live `T` that nothing else reads or writes while `f` runs. `Ref::update` discharges it with the brand's `Exclusive!`; `Box!::update` with the `Box!` it holds |
 | `core::array::Array!::from_parts` | `base` addresses `len` initialized `T`s that nothing else reads or writes while the array exists; or, for a shared view (`Str::view`, `Slice::view`, `Buffer!::view`), nothing writes them while it exists and it is only lent shared, then ended with `into_parts`; every later access is checked against `len` |
 | `alloc::collections::vec::VecIn!::slots` | the address is used only while the block lives and the vector is neither grown nor freed, for at most `cap` slots, reading only the first `len` |
 | `alloc::collections::hashmap::HashMapIn!::slots` | the table's pointers are used only while the map holds its block and its table is not built again (`insert_in`, `try_reserve_in`) |
@@ -659,7 +659,7 @@ and traits, and the capability operations that consume or present
 authority rather than manufacturing it (`Tag!::split`, discharging a `Split!`,
 `Ref::copy`/`update`, `Allocation!::adopt_value` and discharging one,
 `Allocation!::release` (for a `Copy` `T` only: it gives up the `T` in the
-block), `Ref::split`, discharging a `FieldSplit!`, `Owned!::new`/`update`).
+block), `Ref::split`, discharging a `FieldSplit!`, `Box!::new`/`update`).
 
 `core::frame::FrameAllocator::with` is class C too, though it builds a
 `Ref` into its own stack frame (`alloca`, `Ref::from_raw`), which goes when
@@ -674,7 +674,7 @@ about a pointer in the signature:
 
 | Function | Caller must guarantee |
 |---|---|
-| `alloc::owned::Allocation!::adopt` | the block `u` owns holds an initialized `T`, aligned for `T`, in at least `sizeof[T]()` bytes: the `Ref` it returns reads and writes it as one, under the fresh `Exclusive!` beside it. A heap block is aligned for every type, so in practice the obligation is the size and the contents. `adopt_value` is the checked form: it aborts on a block smaller than `sizeof[T]()` and writes the `T` itself. The library's own callers (`HashMap!`, `Buffer!::open`, `Owned!::open`) state at each call why the block qualifies, or why a `Ref` over uninitialized slots never leaves the module and is never read as a `T` |
+| `alloc::owned::Allocation!::adopt` | the block `u` owns holds an initialized `T`, aligned for `T`, in at least `sizeof[T]()` bytes: the `Ref` it returns reads and writes it as one, under the fresh `Exclusive!` beside it. A heap block is aligned for every type, so in practice the obligation is the size and the contents. `adopt_value` is the checked form: it aborts on a block smaller than `sizeof[T]()` and writes the `T` itself. The library's own callers (`HashMap!`, `Buffer!::open`, `Box!::bind`) state at each call why the block qualifies, or why a `Ref` over uninitialized slots never leaves the module and is never read as a `T` |
 | `alloc::owned::Allocation!::release_storage` | every `T` the block holds is accounted for: moved out, never written, or still tracked by the caller, which keeps the returned storage and its contents. The block is given up without reading it, so a linear `T` left in it unaccounted would be dropped. `release` is the safe form, for a `Copy` `T`, and the library's one caller |
 | `std::io::File!::adopt` | the descriptor is live and open, with no other owner |
 | `std::io::read_into`, `read_to_end_from` | `fd` is a descriptor the caller may read: stdin, or one a `File!` it holds owns. Reading advances the descriptor's offset, which is that owner's state. The one safe reader, `Input!`, reads standard input, which it holds, or the descriptor of the `File!` it owns (`File!::input`); `std::process` reads a child's pipe through the `File!` that owns its end, one read at a time, so that `poll` tells when the next can be made |
@@ -698,16 +698,16 @@ signature". It does not mean "verified correct".**
 
 - `alloc::heap::HeapAllocator::alloc`/`grow` abort when the heap's
   `allocate`/`reallocate` returns null, and so does everything built on them: the constructors
-  (`Buffer!::new`, `Vec!::new`, `HashMap!::new`, `Owned!::new`, the
+  (`Buffer!::new`, `Vec!::new`, `HashMap!::new`, `Box!::new`, the
   arenas, ...) and every operation that grows a container (`push`,
   `insert`, `Buffer!::reserve`, ...). These have no error channel: a
   `Result` from every growing operation would cascade into every caller.
   Recovery is offered where a program can plan for it, when a container is
   made and before it grows: `Storage::try_alloc`/`try_grow`,
-  `Owned!::try_new`, `Buffer!::try_with_capacity`, the `try_new` and
+  `Box!::try_new`, `Buffer!::try_with_capacity`, the `try_new` and
   `try_with_capacity` of `Vec!` and `HashMap!` (and the `_in` forms of `VecIn!` and `HashMapIn!`),
   and their `try_reserve` (and `Buffer!`'s) return the `AllocError`
-  instead (`try_grow`, `Owned!::try_new` and `try_reserve` with what they
+  instead (`try_grow`, `Box!::try_new` and `try_reserve` with what they
   were given, as it was). A size that does not fit in a `usize` is the
   same error there. Room a `try_reserve` gave is used without allocating;
   a container still aborts if it later fails to grow past it. Each
@@ -745,13 +745,13 @@ a lend of a raw pointer's target of one (`f(unsafe @*p)`), is rejected, `Copy` o
 as are an unsafe cast from or to one and an extern parameter of one. So
 every function that reads or writes an element through a pointer takes
 `Sized` of it, `Sized[T]` for a type parameter (`where Sized[T]`): the
-containers and allocation functions, `Owned!`, `VecIn!`,
+containers and allocation functions, `Box!`, `VecIn!`,
 `HashMapIn!` (`Sized[K]` and `Sized[V]`), `Arena!::alloc`
 and `alloc_slice`, `ref_in`, `ArenaVec`, `ArenaMap` and `ArenaSet`, and
 the raw accessors in `core` (`Ref::update`, `replace`,
 `copy` and `set`, `Array!::replace`, `set` and `get`,
 `raw_get` and `lend`). An element
-type holds bytes: `Vec![()]`, `Owned![()]` and a map to `()` as a set
+type holds bytes: `Vec![()]`, `Box![()]` and a map to `()` as a set
 are not formed, while a value with zero-size parts beside bytes, as
 `(Marker, u32)`, is. A caller discharges `Sized` where it calls: by the
 type's shape, or by a premise of its own. The size arithmetic is still
@@ -857,7 +857,7 @@ Types whose hidden representation protects authority or bounds:
 | `UninitIn!['a]`, `Uninit!` | `alloc::heap` | owns a block of the source `'a` (`Uninit!` the heap's, `'static`); forging one is an arbitrary `free`, or an arbitrary release into a source |
 | `Permit!['a]` | `alloc::heap` | the authority to get blocks from the source `'a`, issued by that source alone (`issue`, section 1); forging one lets any code allocate from a source, after it has stopped or ended |
 | `HeapSource` | `alloc::heap` | the heap as a source, lent only by `HeapAllocator`'s `Allocate` instance, with a permit for the call |
-| `Owned![T]` | `alloc::owned` | sole owner of one heap `T` |
+| `Box![T]` | `alloc::owned` | sole owner of one heap `T` |
 | `Allocation![T,'r]` | `alloc::owned` | the right to free one block |
 | `Link!['f,'r]` | `core::mem` | names both a split part's fresh brand and the parent brand it was split from, so a forged part cannot be merged into an unrelated parent |
 | `FieldSplit![T,'r]` | `core::mem` | `Ref::split`'s receipt; holds the parent's `Exclusive!` while the parts are out, and hands it back only for every part, each as its own root |

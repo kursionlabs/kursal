@@ -378,18 +378,18 @@ class StdRuntimeTests(unittest.TestCase):
         self.assertLess(result.returncode, 0)
 
     def test_an_optional_owner_needs_no_tag(self):
-        # `Owned!`, `Buffer!` and the block `Vec!` and `HashMap!` keep hold a `NonNull`, so an
+        # `Box!`, `Buffer!` and the block `Vec!` and `HashMap!` keep hold a `NonNull`, so an
         # `Option` of one has the niche layout: the owner alone, `None` a null base. A list through
-        # `Owned!`: built, walked and freed, `None` telling its end.
+        # `Box!`: built, walked and freed, `None` telling its end.
         self.expect('''
             use std::buffer::Buffer!;
             use std::collections::hashmap::HashMap!;
             use std::collections::vec::Vec!;
             use std::mem::sizeof;
             use std::option::Option;
-            use std::owned::Owned!;
-            struct Cell! { value: u64, next: Option[Owned![Cell!]] }
-            fn sum(list: Option[Owned![Cell!]]) -> u64 {
+            use std::owned::Box!;
+            struct Cell! { value: u64, next: Option[Box![Cell!]] }
+            fn sum(list: Option[Box![Cell!]]) -> u64 {
                 match list {
                     None => 0u64,
                     Some(b) => {
@@ -399,14 +399,14 @@ class StdRuntimeTests(unittest.TestCase):
                 }
             }
             fn main() -> i32 {
-                var list: Option[Owned![Cell!]] = Option::None;
+                var list: Option[Box![Cell!]] = Option::None;
                 var i = 1u64;
                 while i <= 100u64 {
-                    list = Option::Some.(Owned!::new(Cell!.{ value: i, next: list }));
+                    list = Option::Some.(Box!::new(Cell!.{ value: i, next: list }));
                     i = i + 1u64;
                 }
-                let one_word = sizeof[Option[Owned![Cell!]]]() == sizeof[*u8]()
-                    && sizeof[Option[Owned![u8]]]() == sizeof[*u8]()
+                let one_word = sizeof[Option[Box![Cell!]]]() == sizeof[*u8]()
+                    && sizeof[Option[Box![u8]]]() == sizeof[*u8]()
                     && sizeof[Option[Buffer!]]() == sizeof[Buffer!]()
                     && sizeof[Option[Vec![u64]]]() == sizeof[Vec![u64]]()
                     && sizeof[Option[HashMap![u64, u64]]]() == sizeof[HashMap![u64, u64]]();
@@ -416,11 +416,11 @@ class StdRuntimeTests(unittest.TestCase):
 
     def test_owned_and_vec_round_trips(self):
         self.expect('''
-            use std::owned::Owned!;
+            use std::owned::Box!;
             use std::collections::vec::Vec!;
             use std::buffer::Buffer!;
             fn main() -> i32 {
-                var exists 'a. (record, tag, r) = Owned!::new(7u32).open();
+                var exists 'a. (tag, r, record) = Box!::new(7u32).bind();
                 let seven = r.replace(@tag, 8u32);
                 let eight = record.discharge(tag).into_value();
                 var v = Vec![u8]::new();
@@ -1487,9 +1487,9 @@ use std::fmt::Write;
             ("use std::owned::Allocation!;\nuse std::option::Option;\n"
              "struct Leak! { a: Option[exists 'r. Allocation![Leak!, 'r]] }\n",
              "lib.kur:3:8: .*Allocation!\\[Leak!, 'r\\] cannot be stored inside Leak!; break the cycle$"),
-            ("use std::owned::{Allocation!, Owned!};\nuse std::option::Option;\n"
+            ("use std::owned::{Allocation!, Box!};\nuse std::option::Option;\n"
              "struct W! { a: Option[exists 'r. Allocation![Leak!, 'r]] }\n"
-             "struct Leak! { w: Option[Owned![W!]] }\n",
+             "struct Leak! { w: Option[Box![W!]] }\n",
              "lib.kur:3:8: .*Allocation!\\[Leak!, 'r\\] cannot be stored inside W!; break the cycle$"),
             ("use std::collections::vec::BoundVec!;\nuse std::option::Option;\n"
              "struct Leak! { v: Option[exists 'k. BoundVec![Leak!, 'static, 'k]] }\n",
@@ -1526,10 +1526,10 @@ use std::fmt::Write;
         # A pointer back to the holder, an obligation for another type, a parameter that holds nothing, and a
         # mutex handle, whose value is owed by its `Guarded!`, not by the handle.
         self.expect("""
-            use std::owned::{Allocation!, Owned!};
+            use std::owned::{Allocation!, Box!};
             use std::sync::Mutex;
             use std::option::Option;
-            struct Node! { back: *Node!, debt: Option[exists 'r. Allocation![u32, 'r]], next: Option[Owned![Node!]] }
+            struct Node! { back: *Node!, debt: Option[exists 'r. Allocation![u32, 'r]], next: Option[Box![Node!]] }
             forall T. struct Ph { n: u8 }
             struct L! { p: Ph[Option[exists 'r. Allocation![L!, 'r]]] }
             struct W! { a: Option[exists 'r. Allocation![Leak!, 'r]] }
@@ -1542,11 +1542,11 @@ use std::fmt::Write;
         self.expect("""
             use std::collections::vec::Vec!;
             use std::collections::hashmap::HashMap!;
-            use std::owned::Owned!;
+            use std::owned::Box!;
             use std::option::Option;
             struct Tree! { value: u32, kids: Vec![Tree!] }
             struct Dir! { size: u32, subdirs: HashMap![u32, Dir!] }
-            struct Node! { value: u32, next: Option[Owned![Node!]] }
+            struct Node! { value: u32, next: Option[Box![Node!]] }
             fn sum(t: Tree!) -> u32 {
                 let { value, kids } = t;
                 var kids = kids;
@@ -1571,7 +1571,7 @@ use std::fmt::Write;
                 kids.@push(Tree!.{ value: 3u32, kids: grand });
                 let total = sum(Tree!.{ value: 1u32, kids });
                 let tail = Node!.{ value: 2u32, next: Option::None };
-                let list = Node!.{ value: 1u32, next: Option::Some.(Owned!::new(tail)) };
+                let list = Node!.{ value: 1u32, next: Option::Some.(Box!::new(tail)) };
                 (total + length(list)) as i32
             }
         """, status=12)
@@ -3421,14 +3421,14 @@ fn main() {
 
     def test_split_and_merge_round_trip(self):
         self.expect('''
-            use std::owned::Owned!;
+            use std::owned::Box!;
             fn main() -> i32 {
-                let exists 'r. (alloc, tag, whole) = Owned!::new((10u32, 20u32)).open();
+                let exists 'r. (tag, whole, alloc) = Box!::new((10u32, 20u32)).bind();
                 let (fields, parts) = whole.split(tag);
                 var tag = fields.discharge(parts);
                 let pair = whole.replace(@tag, (1u32, 2u32));
                 let back = alloc.discharge(tag).into_value();
-                let fallible = match Owned!::try_new(5u32) {
+                let fallible = match Box!::try_new(5u32) {
                     std::option::Result::Ok(owned) => owned.into_value(),
                     std::option::Result::Err(failed) => 0u32,
                 };

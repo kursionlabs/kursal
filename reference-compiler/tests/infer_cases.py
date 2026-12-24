@@ -649,7 +649,7 @@ INFER_ERRORS = (
     ("forall T where Sized[T]. fn need(x: T) -> T { x }\nfn bad(x: ((), [(); 2])) -> ((), [(); 2]) { need(x) }\n",
      "Sized requires an exact premise"),
     # A zero-size value has no heap block, so no region to split.
-    ("use std::owned::Owned!;\nfn main() -> i32 {\n    let exists 'r. (alloc, region) = Owned!::new(((), ())).open();\n"
+    ("use std::owned::Box!;\nfn main() -> i32 {\n    let exists 'r. (tag, region, alloc) = Box!::new(((), ())).bind();\n"
      "    let (fields, parts) = region.split();\n    0i32\n}\n", "Sized requires an exact premise"),
     # Only a `var` is lent `@` or assigned, and a closure holds a copy of what it captures.
     ("exposed struct C { n: u32 }\nimpl C { fn tick(@self) -> u32 { self.n } }\n"

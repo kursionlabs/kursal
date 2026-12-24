@@ -647,7 +647,7 @@ the parameters are, so a generic function's `unsafe *p` at `T` needs `where Size
 Nothing is checked again at an instantiation: a caller discharges `Sized` where it calls, so no
 specialization reads, writes or reserves a zero-size type, and the backend writes every load, store
 and `alloca` it meets. The containers and allocation functions take `Sized` of their elements
-(`lib/std/CONTRACTS.md`, "Zero sizes"): `Vec![()]`, `Owned!::new(())` and a map to `()` are not
+(`lib/std/CONTRACTS.md`, "Zero sizes"): `Vec![()]`, `Box!::new(())` and a map to `()` are not
 formed. Two more operations reject a zero-size type (`zero_size_type_has_no_memory_form`), as the
 front end does first, at the source (`a zero-size type has no memory form`): an unsafe cast from or
 to one, which reinterprets a representation it does not have; and an extern parameter of one, which
@@ -1246,13 +1246,13 @@ These are the places where Kursal differs from what one might expect.
   backend's check of each specialization's types is the one check made at an instantiation.
 - **No obligation is stored inside what it is owed for** (`check_cycles`, `types::layout`, run with
   `check_type_expansion`). Two zero-size, `Copy` builtin markers, re-exported as `core::marker`,
-  say what a type holds behind a pointer: `Ownership[T]` (it owns a `T` held elsewhere: `Owned!`,
+  say what a type holds behind a pointer: `Ownership[T]` (it owns a `T` held elsewhere: `Box!`,
   `Array!`, `Thread!`) and `Obligation[T]` (it is an obligation for a `T` held elsewhere:
   `Allocation!`, `Guarded!`), made by `ownership()` and `obligation()`. A declaration that reaches
   itself through at least one `Obligation` is rejected: `Allocation![Leak!, 'r] cannot be stored
   inside Leak!; break the cycle`. The walk follows components, the bodies of packages and either
   marker's `T`, never a pointer's target, so a library type that owns or owes a value behind a
-  pointer must carry the marker. A cycle through `Ownership` alone is a tree (an `Owned![Node!]` in
+  pointer must carry the marker. A cycle through `Ownership` alone is a tree (a `Box![Node!]` in
   a `Node!` is a list) and is accepted. Layout, `Copy` and `foreach` treat both markers as leaves.
   Which std types carry which marker is listed in `lib/std/CONTRACTS.md`, section 0.5.
 - **A `foreach` type stands in every type position**: a field or element, a tuple's or an enum's

@@ -5,18 +5,18 @@
 //
 // THIS MODULE ALLOCATES NOTHING. It is the allocator-free half of the
 // vocabulary: `Ref`, and the field split (`Ref::split`) with its receipts.
-// The records that own heap storage -- `Owned!` and `Allocation!`, with
-// `Owned!::new`/`into_value`, `Allocation!::adopt`, `adopt_value`,
+// The records that own heap storage -- `Box!` and `Allocation!`, with
+// `Box!::new`/`into_value`, `Allocation!::adopt`, `adopt_value`,
 // `release` and their `Discharge` instance -- live in `alloc::owned`, the allocator layer,
 // which mints a domain per block with `core::cap::Tag!::fresh`, builds its
-// `Ref` with `unsafe Ref::from_raw`, and reaches an `Owned!`'s value in
+// `Ref` with `unsafe Ref::from_raw`, and reaches a `Box!`'s value in
 // place with `lend`. The rest of this header describes the whole
 // vocabulary across both modules.
 //
 // ---------------------------------------------------------------------
 // THE VOCABULARY
 //
-//   Owned![T]            (`alloc::owned`) sole ownership of one
+//   Box![T]            (`alloc::owned`) sole ownership of one
 //                        heap-allocated `T`.
 //                        Carries no brand, because nothing else can
 //                        name this storage: there is nothing to
@@ -44,14 +44,14 @@
 // ---------------------------------------------------------------------
 // THE LIFECYCLE, AND WHY DISCHARGING TAKES THE ROOT BY VALUE
 //
-//     Owned::new(v)            -> Owned![T]
-//     owned.open()             -> (Allocation![T,'1], Exclusive!['1], Ref[T,'1])
+//     Box!::new(v)             -> Box![T]
+//     boxed.bind()             -> (Exclusive!['1], Ref[T,'1], Allocation![T,'1])
 //     r.replace(@tag, v2)  -> T        -- read and write under the root
 //     tag.split()              -> (Tag!['1,'a], Tag!['1,'b], Split!['1,'1,'a,'b])
 //     split.discharge((a, b))  -> Exclusive!['1]
-//     alloc.discharge(tag)     -> Owned![T]
-//     owned.into_value()       -> T        -- frees the storage
-//     owned.dispose()          -> ()       -- frees it and disposes of the T
+//     alloc.discharge(tag)     -> Box![T]
+//     boxed.into_value()       -> T        -- frees the storage
+//     boxed.dispose()          -> ()       -- frees it and disposes of the T
 //
 // and, for raw storage that is not a single `T` value at all (what
 // vectors and arenas want), the same records minted directly from a
@@ -118,10 +118,10 @@
 // than a property of the value. An `Allocation!` carries the base and the
 // extent the allocator itself reported.
 //
-// `Owned!::into_value` and disposing of the `Uninit!` (that
+// `Box!::into_value` and disposing of the `Uninit!` (that
 // `Allocation!::release` returns) are the terminal operations for storage;
 // disposing of an `Exclusive!` ends a capability without touching storage.
-// Every other method converts one linear resource into another (`Owned!`
+// Every other method converts one linear resource into another (`Box!`
 // <-> `Allocation!`+`Exclusive!`, `Uninit!` <-> `Allocation!`+`Exclusive!`,
 // a `Tag!` <-> two `Tag!`s + a `Split!`, an `Exclusive!` <-> a `FieldSplit!` +
 // one part per field) and makes none disappear. Without terminal
@@ -150,14 +150,14 @@ use core::ptr::NonNull;
 export builtin::{sizeof, alloca, enum_variant};
 
 // No owner or capability type is declared here: the capabilities are
-// `core::cap`'s, and `Owned!` and `Allocation!` are `alloc::owned`'s, each
+// `core::cap`'s, and `Box!` and `Allocation!` are `alloc::owned`'s, each
 // restricted in its own module.
 
 /// A description of the place of a `T` in domain `'k`, read or written by
 /// presenting that domain's capability.
 ///
 /// `Ref` only ever stores a pointer, never `T` inline, so it is Copy
-/// whatever `T` is: both `Ref[u32, 'k]` and `Ref[Owned!, 'k]` are Copy.
+/// whatever `T` is: both `Ref[u32, 'k]` and `Ref[Box!, 'k]` are Copy.
 ///
 /// `Ref` is restricted because pairing an arbitrary pointer with an
 /// arbitrary brand is itself authority once one capability covers a whole

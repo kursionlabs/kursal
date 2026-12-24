@@ -159,7 +159,7 @@ LOWER_ERRORS: tuple[tuple[str | dict[str, str], str], ...] = (
     ("forall 'k.\nexposed struct W { b: core::cap::Brand['k], u: () }\n"
      "forall T where Copy[T], Sized[T].\nfn get(p: *T) -> T { unsafe *p }\n"
      "fn f(p: *W['static]) -> W['static] { get(p) }\n", "Sized requires an exact premise"),
-    ("use std::owned::Owned!;\nfn main() -> i32 { let o = Owned!::new(()); 0 }\n", "Sized requires an exact premise"),
+    ("use std::owned::Box!;\nfn main() -> i32 { let o = Box!::new(()); 0 }\n", "Sized requires an exact premise"),
     ("forall T.\nfn take(@x: T) -> u32 { 0u32 }\nforall T.\nfn f(p: *T) -> u32 { take(unsafe @*p) }\n",
      "a raw read, write or alloca at T needs Sized[T]"),
     ("fn take(@x: ()) -> u32 { 0u32 }\nfn f(p: *()) -> u32 { take(unsafe @*p) }\n",
