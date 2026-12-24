@@ -66,6 +66,33 @@ class InlineTests(unittest.TestCase):
         self.assertEqual([i.op for i in main.blocks[0].instrs], ["const", "fn", "copy", "copy", "add", "const", "add", "int_cast"])
         self.assertEqual(main.blocks[0].instrs[6].lhs, ("%r",))
 
+    def test_a_forwarder_passing_a_unit_struct_is_inlined(self):
+        # `push` passes the heap, a unit struct, to `push_in`, as a heap form passes it to its source form:
+        # like `()` it carries no data and every module builds it, so `push` is a forwarder. A struct
+        # with a field is a value passed on, an abstract unit struct is built only in its module, and a
+        # unit struct with a premise (`Exposed Hidden`) may be built only where that premise is
+        # answered, so forwarders building those stay calls.
+        source = """
+(type Heap (struct))
+(type Pool (struct (n u32)))
+(type (in (module 0 a) abstract) Hidden (struct))
+(type (in (module 0 a) abstract) Inner (struct (x u32)))
+(type (in (module 0 a)) Token (forall () ((Exposed Inner)) (struct)))
+(fun push_in u32 (Heap u32) (entry ((%h Heap) (%a u32)) (ret %a)))
+(fun push u32 (u32) (entry ((%a u32)) (= %h (construct Heap)) (= %r (call push_in %h %a)) (ret %r)))
+(fun fill u32 (Pool u32) (entry ((%p Pool) (%a u32)) (ret %a)))
+(fun filled u32 (u32) (entry ((%a u32)) (= %b (copy %a)) (= %p (construct Pool %b)) (= %r (call fill %p %a)) (ret %r)))
+(fun (in (module 0 a)) keep u32 (Hidden u32) (entry ((%h Hidden) (%a u32)) (ret %a)))
+(fun (in (module 0 a)) kept u32 (u32) (entry ((%a u32)) (= %h (construct Hidden)) (= %r (call keep %h %a)) (ret %r)))
+(fun (in (module 0 a)) spend u32 (Token u32) (entry ((%t Token) (%a u32)) (ret %a)))
+(fun (in (module 0 a)) minted u32 (u32) (entry ((%a u32)) (= %t (construct Token)) (= %r (call spend %t %a)) (ret %r)))
+(fun main i32 ()
+  (entry () (= %n (const u32 3)) (= %v (call push %n)) (= %w (call filled %v)) (= %x (call kept %w)) (= %y (call minted %x))
+    (= %i (int_cast %y i32)) (ret %i)))"""
+        out = self.inlined(source)
+        self.assertEqual(calls(out.funs["main"]), ["push_in", "filled", "kept", "minted"])
+        self.assertEqual(run(c_of(source)), 3)
+
     def test_what_stays_a_call(self):
         source = """
 (fun on_stack u32 () (entry () (unsafe (= %p (alloca u32))) (= %q (copy %p)) (= %n (const u32 1))

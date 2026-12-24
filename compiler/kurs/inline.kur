@@ -3,7 +3,8 @@
 //
 // A call of a function of one block may become that block, in the caller's block where the call
 // stood. Two kinds of callee are inlined: a forwarder, whose body only passes its arguments on to one
-// call and returns what it returns (`writef`), and a closure used once, in the function it is written
+// call and returns what it returns (`writef`; a heap form passing the heap, a unit struct, to its
+// source form), and a closure used once, in the function it is written
 // in (`f#closure3`, the code of an f-string), called through the value a `fn` of it made in the same
 // block. The
 // body's values and locals take fresh names, by round and call (`%v4#i1_2`, `&self#7#i1_2`), passing
@@ -151,13 +152,16 @@ fn forwarder(&cx: Domain!['k], fun: Fun['k], program: Program['k]) -> bool {
             return false;
         }
         if instr.op.is(&cx, "construct") {
-            // Only `()`: a forwarder forms no type its caller does not have (`inline.py`).
+            // Only `()` or a unit struct: a forwarder forms no type its caller does not have
+            // (`inline.py`).
             match instr.ty {
                 Some(ty) => match ty {
                     Tuple(elems) => if !elems.is_empty(&cx) {
                         return false;
                     },
-                    _ => return false,
+                    _ => if !unit_struct(&cx, instr, program) {
+                        return false;
+                    },
                 },
                 None => return false,
             };
@@ -165,6 +169,36 @@ fn forwarder(&cx: Domain!['k], fun: Fun['k], program: Program['k]) -> bool {
         i = i + 1usize;
     }
     true
+}
+
+// Whether `instr` constructs a unit struct: no fields, no type parameters, no premises, transparent, not linear,
+// so any module builds the same value with no type it lacks (`inline.py`).
+forall 'k.
+fn unit_struct(&cx: Domain!['k], instr: Instr['k], program: Program['k]) -> bool {
+    if !instr.args.is_empty(&cx) {
+        return false;
+    }
+    let name = match instr.ty {
+        Some(ty) => match ty {
+            Named(name, args) => if args.is_empty(&cx) {
+                name
+            } else {
+                return false;
+            },
+            _ => return false,
+        },
+        None => return false,
+    };
+    let decl = match program.types.get(&cx, name) {
+        Some(decl) => decl,
+        None => return false,
+    };
+    let fieldless = match decl.body {
+        Struct(fields) => fields.is_empty(&cx),
+        _ => false,
+    };
+    fieldless && decl.params.is_empty(&cx) && decl.premises.is_empty(&cx) && decl.exposure.is_none()
+        && !decl.linear(&cx)
 }
 
 // Counts in `found` the instructions of `fun` that name each function: a `call` of it, or a `fn` of it.
