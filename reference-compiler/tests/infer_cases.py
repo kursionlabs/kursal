@@ -144,7 +144,7 @@ INFERENCES = (
     'fn main() -> i32 {\n            let bias = 2u32;\n            let mapped = foreach item of (3u32, 4u32) { (item, bias) };\n            let (a, b) = mapped;\n            let (x, y) = a;\n            let (z, w) = b;\n            (x + y + z + w) as i32\n        }',
     'fn main() -> i32 {\n            let mapped = foreach item of (3u32, 4u32) { (item, 1u32) };\n            let (a, b) = mapped;\n            let (x, y) = a;\n            let (z, w) = b;\n            (x + y + z + w) as i32\n        }',
     "forall 'a. exposed struct Tagged { witness: core::cap::Brand['a], value: i32 }\n            forall 'a. impl Tagged['a] { fn get(self: Tagged['a]) -> i32 { self.value } }\n            fn main() -> i32 {\n                let exists 'a. witness = core::cap::fresh();\n                let f = Tagged['a]::get;\n                f(Tagged.{ witness, value: 7i32 })\n            }",
-    'forall T. fn id(x: T) -> T { x }\n    forall T. exposed struct Box { value: T }\n    forall T. impl Box[T] { fn get(self: Box[T]) -> T { self.value } }\nfn main() -> i32 { let f = Box::get[i32]; f(Box.{ value: 7i32 }) }',
+    'forall T. fn id(x: T) -> T { x }\n    forall T. exposed struct Box { value: T }\n    forall T. impl Box[T] { fn get(self: Box[T]) -> T { self.value } }\nfn main() -> i32 { let f = Box[i32]::get; f(Box.{ value: 7i32 }) }',
     'forall T. fn id(x: T) -> T { x }\n    forall T. exposed struct Box { value: T }\n    forall T. impl Box[T] { fn get(self: Box[T]) -> T { self.value } }\nuse package::id as identity;\n            fn main() -> i32 {\n                let f = package::id[i32];\n                identity[i32](f(7i32))\n            }',
     'forall T. fn bad(x: T, y: T, flag: bool) -> T { if flag { x } else { y } } fn main() -> i32 { 7i32 }',
     'forall T. fn bad(x: T, y: T) -> T { var value = x; value = y; value } fn main() -> i32 { 7i32 }',
@@ -361,6 +361,11 @@ INFER_ERRORS = (
     ('fn f() -> u32 { let b = core::cap::static_brand(1u32); 0u32 }\n', 'takes 0 value arguments'),
     ('fn f() -> u32 { let p = core::mem[u32]::alloca[u32](); 0u32 }\n', 'type arguments belong on alloca, not a namespace'),
     ('fn f() -> u32 { let p = core::mem::alloca(); 0u32 }\n', 'alloca takes 1 type argument'),
+    # A method's path carries its own type arguments only; its impl's go on the type, `Box[i32]::get`.
+    ('forall T. exposed struct Box { value: T }\nforall T. impl Box[T] { fn get(self: Box[T]) -> T { self.value } }\n'
+     'fn f() -> i32 { let g = Box::get[i32]; g(Box.{ value: 7i32 }) }\n', 'get takes 0 type arguments'),
+    ('forall T. exposed struct Box { value: T }\nforall T. impl Box[T] { forall U. fn put(self: Box[T], u: U) -> U { u } }\n'
+     'fn f() -> u8 { Box[i32]::put[i32, u8](Box.{ value: 1i32 }, 2u8) }\n', 'put takes 1 type argument'),
     ('use std::buffer::Buffer!;\nuse std::fmt::Write;\nfn f(x: *u8) -> Buffer! { Buffer!::new().writef(f"x = {x}") }\n', 'no instance of Format[*u8, Buffer!, ()]'),
     # Branded text is read through its domain's context; `.writef(f"...")` lends `()`, which reads only 'static.
     ("use std::buffer::Buffer!;\nuse std::fmt::Write;\nuse std::str::Str;\nforall 'k. fn f(s: Str['k]) -> Buffer! { Buffer!::new().writef(f\"{s}\") }\n",

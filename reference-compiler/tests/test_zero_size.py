@@ -120,7 +120,7 @@ class ZeroSizeTests(unittest.TestCase):
             use std::owned::Owned!;
             exposed struct Marker {}
             fn main() -> i32 {
-                var v = OwnedVec!::new[(Marker, u32)]();
+                var v = OwnedVec![(Marker, u32)]::new();
                 var i = 0u32;
                 while i < 100 {
                     v.@push((Marker.{}, i));
@@ -129,7 +129,7 @@ class ZeroSizeTests(unittest.TestCase):
                 let last = v.@pop();
                 v.dispose();
                 let (m, seven) = Owned!::new((Marker.{}, 7u32)).into_value();
-                var map = OwnedMap!::new[u32, ((), u8), std::hash::Seed](std::process::hash_seed());
+                var map = OwnedMap![u32, ((), u8), std::hash::Seed]::new(std::process::hash_seed());
                 let old = map.@insert(&(), 3u32, ((), 4u8));
                 let key = 3u32;
                 let present = map.@contains(&(), &key);

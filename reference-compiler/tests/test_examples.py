@@ -260,6 +260,8 @@ REJECTED = {
     "try_on_own_enum.kur": "15:13: \\? needs the operand and the function result to be the same Option or Result of core::option$",
     "too_large_type.kur": "is too large: its size is not below 2\\^64 bytes in type too_large_type::Huge$",
     "premise_arity.kur": "17:16: Timed takes 2 type arguments, got 1$",
+    "partial_impl_head.kur": "13:6: Pair takes 2 type arguments, got 1$",
+    "method_segment_impl_args.kur": "17:13: get takes 0 type arguments$",
     "premise_arrow.kur": "18:19: premise Timed takes 1 argument after ->, got 0$",
     "trait_arrow.kur": "10:19: trait Clock takes 1 argument after ->, got 0$",
     "premise_as_namespace.kur": "21:5: Timed is a premise; it stands only where a premise is written$",

@@ -1349,8 +1349,8 @@ impl Infer['k] {
     // `package` is `target` or depends on it, directly or through other packages.
     fn depends_on(self, @cx: Domain!['k], package: usize, target: usize) -> bool {
         // The walk's worklist and the packages it has seen are its own, freed when it ends.
-        var seen = OwnedMap!::new[usize, bool, Seed](seed(@cx));
-        var pending = OwnedVec!::new[usize]();
+        var seen = OwnedMap![usize, bool, Seed]::new(seed(@cx));
+        var pending = OwnedVec![usize]::new();
         pending.@push(package);
         var found = false;
         while true {
@@ -3012,7 +3012,7 @@ impl Body['k] {
         C::fn_type(@cx, self.subst_all(@cx, sig.ptypes, sub), subst(@cx, sig.ret, sub, self.inf.copy(&cx).counter), sig.is_unsafe, sig.places, sig.shared)
     }
 
-    // Type arguments written on a callee path: on its last segment, the function's own; on the type
+    // Type arguments written on a callee path: on its last segment, the function's own and no others; on the type
     // segment of `Type[A]::f`, its impl's.
     fn explicit_args(self, @cx: Domain!['k], path: S::Path['k], sig: Sig['k], sub: ArenaMap[Str['k], Type['k], Seed, 'k]) {
         let segments = path.segments;
@@ -3045,18 +3045,12 @@ impl Body['k] {
                 }
                 i = i + 1usize;
             }
+            // The function's own parameters only: an impl's are written on its type, `Type[A]::f`.
             let split = if impl_params < explicit.len(&cx) { impl_params } else { explicit.len(&cx) };
-            let mine = explicit.skip(@cx, split);
-            let outer = explicit.slice(@cx, 0usize, split);
-            let params = if mine.len(&cx) == own.len(&cx) {
-                mine
-            } else if outer.len(&cx) + mine.len(&cx) == own.len(&cx) {
-                explicit
-            } else if outer.len(&cx) == own.len(&cx) {
-                outer
-            } else {
-                self.fail(&cx, Buffer!::new().write(&cx, segments.at(&cx, count - 1usize).name).put(" takes ").put(counted(mine.len(&cx), "type argument")), path.pos)
-            };
+            let params = explicit.skip(@cx, split);
+            if params.len(&cx) != own.len(&cx) {
+                self.fail(&cx, Buffer!::new().write(&cx, segments.at(&cx, count - 1usize).name).put(" takes ").put(counted(params.len(&cx), "type argument")), path.pos);
+            }
             i = 0usize;
             while i < params.len(&cx) {
                 let a = own.at(&cx, i);
