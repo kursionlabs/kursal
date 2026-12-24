@@ -19,7 +19,7 @@
 // `unsafe fn`, with their preconditions stated on them below.
 //
 // `Storage::try_alloc`/`try_grow` are the fallible primitives;
-// `HeapAllocator::alloc`/`grow` are aborting conveniences built on them.
+// `HeapAllocator::alloc`/`grow` are trapping conveniences built on them.
 // The package header (`alloc`'s lib.kur) states the policy for the
 // library as a whole.
 
@@ -28,6 +28,7 @@ use package as alloc;
 use core::option::Result;
 use core::ptr::{NonNull, is_null};
 use core::cap::{Brand, static_brand};
+use core::process::trap;
 
 /// The heap's `allocate`, as C's `malloc`: a block of `size` bytes, never 0,
 /// aligned for any type, or null. Used by `Storage`; not meant for direct use.
@@ -39,13 +40,8 @@ extern "C" fn kur_heap_reallocate(p: *u8, size: usize) -> *u8;
 /// The heap's `free`, as C's `free`. Used by `Uninit!`'s `Dispose` instance;
 /// not meant for direct use.
 extern "C" fn kur_heap_free(p: *u8);
-/// C's `abort`: stops the process at once. Allocation failure, and a size
-/// computation that overflows `usize`, are hard stops in the aborting API
-/// (`alloc`, `grow`, `checked_add`, `checked_mul`); the rest of the library
-/// imports `abort` from here.
-extern "C" fn abort() -> !;
 
-/// `a + b`, or `abort` if the sum is not representable.
+/// `a + b`, or a trap if the sum is not representable.
 ///
 /// Checked by subtraction before adding: `usize::MAX - b` cannot wrap, so
 /// `a > usize::MAX - b` detects overflow before a wrapped (too small) size
@@ -53,12 +49,12 @@ extern "C" fn abort() -> !;
 fn checked_add(a: usize, b: usize) -> usize {
     let room = usize::MAX - b;
     // The `: ()` annotation gives the `if` a concrete type for the diverging
-    // `abort()` arm.
-    let g: () = if a > room { unsafe abort() } else { () };
+    // `trap()` arm.
+    let g: () = if a > room { trap() } else { () };
     a + b
 }
 
-/// `a * b`, or `abort` if the product is not representable.
+/// `a * b`, or a trap if the product is not representable.
 ///
 /// Guarded by division against `usize::MAX`, for the same reason: testing
 /// `a * b / b != a` would inspect an already-wrapped value. `b == 0usize` is
@@ -72,7 +68,7 @@ fn checked_mul(a: usize, b: usize) -> usize {
         usize::MAX / b
     };
     // See `checked_add` for the `: ()` annotation.
-    let g: () = if a > limit { unsafe abort() } else { () };
+    let g: () = if a > limit { trap() } else { () };
     a * b
 }
 
@@ -83,7 +79,7 @@ fn at_least_one(size: usize) -> usize {
 }
 
 /// Allocation failure, as a value. `Storage::try_alloc`/`try_grow` are the
-/// only producers. Not linear: an error code is `Copy` data, and the aborting
+/// only producers. Not linear: an error code is `Copy` data, and the trapping
 /// wrappers below drop it.
 exposed enum AllocError {
     OutOfMemory,
@@ -201,30 +197,30 @@ impl Storage {
 }
 
 impl HeapAllocator {
-    /// A new uninitialized block of `size` bytes, aborting when the allocation
+    /// A new uninitialized block of `size` bytes, trapping when the allocation
     /// fails.
     ///
-    /// `Storage::try_alloc`, aborting on failure. Most allocations in the
+    /// `Storage::try_alloc`, trapping on failure. Most allocations in the
     /// library (arena chunks, hash entries, `Box!::new`, ...) use this
     /// form, so they need no error channel.
     ///
     fn alloc(size: usize) -> Uninit! {
         match Storage::try_alloc(size) {
             Ok(u) => u,
-            Err(e) => unsafe abort(),
+            Err(e) => trap(),
         }
     }
 
-    /// `u`'s block resized to `new_size` bytes, aborting when that fails.
+    /// `u`'s block resized to `new_size` bytes, trapping when that fails.
     ///
-    /// `Storage::try_grow`, aborting on failure. The `Err` arm needs no
+    /// `Storage::try_grow`, trapping on failure. The `Err` arm needs no
     /// invented value: `try_grow` hands the caller's block back.
     fn grow(u: Uninit!, new_size: usize) -> Uninit! {
         match Storage::try_grow(u, new_size) {
             Ok(u2) => u2,
             Err(pair) => {
                 let (e, u2) = pair;
-                let g = unsafe abort();
+                let g = trap();
                 u2
             },
         }
@@ -439,11 +435,11 @@ fn try_grow_in(&cx: C, block: UninitIn!['a], size: usize) -> Result[UninitIn!['a
     Allocate[C -> S, 'a]::allocate(&cx, |&source, &permit| MemorySource[S -> 'a]::try_grow(&source, &permit, block, size))
 }
 
-/// A new block of `size` bytes from `cx`'s source, aborting when that fails.
+/// A new block of `size` bytes from `cx`'s source, trapping when that fails.
 forall C, S, 'a where AllocateIn[C -> S, 'a].
 fn alloc_in(&cx: C, size: usize) -> UninitIn!['a] {
     match try_alloc_in(&cx, size) {
         Ok(u) => u,
-        Err(e) => unsafe abort(),
+        Err(e) => trap(),
     }
 }

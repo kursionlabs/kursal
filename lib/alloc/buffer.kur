@@ -15,7 +15,7 @@
 use package as alloc;
 
 use alloc::heap::Uninit!;
-use alloc::heap::{AllocError, AllocateIn, HeapAllocator, Release, UninitIn!, abort, try_alloc_in, try_grow_in};
+use alloc::heap::{AllocError, AllocateIn, HeapAllocator, Release, UninitIn!, try_alloc_in, try_grow_in};
 use alloc::heap::checked_add;
 use alloc::heap::checked_mul;
 use core::cap::{Brand, Exclusive!, Tag!};
@@ -29,6 +29,7 @@ use core::hash::{Hash, Hasher};
 use core::option::Result;
 use core::iter::Iterate;
 use core::fmt::Write;
+use core::process::trap;
 
 /// Growable byte buffer with an explicit owner and initialized length.
 ///
@@ -74,8 +75,8 @@ struct BoundBuffer! {
     marker: Brand['k],
 }
 
-// `with_capacity` aborts when its allocation fails, and `commit` when asked
-// for a `len` past `cap`, matching `alloc::heap`'s aborting API: a
+// `with_capacity` traps when its allocation fails, and `commit` when asked
+// for a `len` past `cap`, matching `alloc::heap`'s trapping API: a
 // `Buffer!`-returning method has no error channel, so an unsatisfiable
 // request is a hard stop.
 
@@ -92,20 +93,20 @@ impl BufferIn!['static] {
     }
 
     /// A new, empty buffer with room for `cap` bytes before the first grow,
-    /// or the allocation failure. Growing it later aborts as `reserve` does.
+    /// or the allocation failure. Growing it later traps as `reserve` does.
     fn try_with_capacity(cap: usize) -> Result[Buffer!, AllocError] {
         BufferIn!['static]::try_with_capacity_in(&(HeapAllocator.{}), cap)
     }
 
-    /// A new, empty buffer with room for `cap` bytes, aborting when the
+    /// A new, empty buffer with room for `cap` bytes, trapping when the
     /// allocation fails.
     ///
-    /// `try_with_capacity`, aborting on failure. `new` is this with a starting
+    /// `try_with_capacity`, trapping on failure. `new` is this with a starting
     /// capacity of 64.
     fn with_capacity(cap: usize) -> Buffer! {
         match Buffer!::try_with_capacity(cap) {
             Ok(b) => b,
-            Err(e) => unsafe abort(),
+            Err(e) => trap(),
         }
     }
 
@@ -135,7 +136,7 @@ impl BufferIn!['static] {
     }
 
     /// Grows (doubling) until at least `extra` more bytes fit; a no-op
-    /// otherwise: `try_reserve`, aborting on failure. Room reserved this
+    /// otherwise: `try_reserve`, trapping on failure. Room reserved this
     /// way is what `tail_ptr` hands out, for a caller that writes into it
     /// directly (a system call filling the buffer in place) and `commit`s.
     fn reserve(self, extra: usize) -> Buffer! {
@@ -147,7 +148,7 @@ impl BufferIn!['static] {
         let (b, result) = self.try_reserve(extra);
         let reserved: () = match result {
             Ok(done) => done,
-            Err(e) => unsafe abort(),
+            Err(e) => trap(),
         };
         b
     }
@@ -232,7 +233,7 @@ impl BufferIn!['a] {
     /// `reserve`/`tail_ptr`.
     ///
     /// Capacity is checked: if the new length would exceed `cap`, this
-    /// aborts. Without the check, `bind` would hand out a `Slice` longer than
+    /// traps. Without the check, `bind` would hand out a `Slice` longer than
     /// the block, and `Slice::get_ref`'s bounds check (against the slice's
     /// length) would admit out-of-bounds indices.
     ///
@@ -246,7 +247,7 @@ impl BufferIn!['a] {
         let { block, len: len_ } = self;
         let new_len = checked_add(len_, n);
         let past_cap = new_len > block.&extent();
-        let g: () = if past_cap { unsafe abort() } else { () };
+        let g: () = if past_cap { trap() } else { () };
         BufferIn!.{ block, len: new_len }
     }
 
@@ -292,12 +293,12 @@ impl BufferIn!['a] {
         }
     }
 
-    /// `try_with_capacity_in`, aborting when the allocation fails.
+    /// `try_with_capacity_in`, trapping when the allocation fails.
     forall C, S where AllocateIn[C -> S, 'a].
     fn with_capacity_in(&cx: C, cap: usize) -> BufferIn!['a] {
         match BufferIn!['a]::try_with_capacity_in(&cx, cap) {
             Ok(b) => b,
-            Err(e) => unsafe abort(),
+            Err(e) => trap(),
         }
     }
 
@@ -339,7 +340,7 @@ impl BufferIn!['a] {
         }
     }
 
-    /// `try_reserve_in`, aborting when growing fails.
+    /// `try_reserve_in`, trapping when growing fails.
     forall C, S where AllocateIn[C -> S, 'a].
     fn reserve_in(self, &cx: C, extra: usize) -> BufferIn!['a] {
         if self.&remaining_capacity() >= extra {
@@ -348,7 +349,7 @@ impl BufferIn!['a] {
         let (b, result) = self.try_reserve_in(&cx, extra);
         let reserved: () = match result {
             Ok(done) => done,
-            Err(e) => unsafe abort(),
+            Err(e) => trap(),
         };
         b
     }
@@ -378,7 +379,7 @@ impl BufferIn!['a] {
 
 /// A buffer as a writer: every write appends, growing first if needed.
 ///
-/// Infallible: `Buffer!` aborts on out-of-memory.
+/// Infallible: `Buffer!` traps on out-of-memory.
 instance Write[Buffer!] {
     fn write_byte(self: Buffer!, byte: u8) -> Buffer! {
         let { block, len: n } = self.reserve(1usize);

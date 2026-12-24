@@ -319,10 +319,9 @@ none and calls `libc`'s:
   `[package.heap]` names, which must keep `malloc`'s, `realloc`'s and
   `free`'s contracts, thread safety included: any thread may allocate or
   free, and free a block another thread allocated; `libc` names those
-  three), and `abort` (declared
-  `-> !`, the permitted terminating case), which the rest of `alloc`
-  imports from it (all below `libc`, so that a freestanding program needs
-  only these);
+  three; all below `libc`, so that a freestanding program needs only
+  these). Running out of memory traps (`core::process::trap`) and so goes
+  through the runtime's `trap` hook, not a C function of `alloc`'s own;
 - `libc::io` (`io.c`): `kur_libc_fs_read`, `_write`, `_open_read`,
   `_create`, `_close`, `_regular_size` and `_size_hint`, which retry a call
   a signal interrupts (but `close`) and report a failure as an errno
@@ -381,8 +380,8 @@ a result that holds,
 anywhere in its value (named types' fields included, not behind a pointer),
 what only checked code makes: a package, a brand witness, a safe function
 value, a transform, or `Never` (`extern_result_cannot_produce`; a result of
-`!` itself declares a function that does not return, as `abort` and
-`kur_libc_process_exit` are declared). It also rejects one that holds an enum or a `NonNull`
+`!` itself declares a function that does not return, as
+`kur_libc_process_exit` is declared). It also rejects one that holds an enum or a `NonNull`
 (`extern_result_layout_chosen`): their layout is the compiler's choice, which
 C cannot know, and a `NonNull` from C may be null. A zero-size result must be
 `Copy` (`extern_zero_size_linear_result`): C returns no bytes for it, so a
@@ -459,8 +458,8 @@ double free.
 | `alloc::arena::new_chunk` | `next` is the arena's live current chunk, never the terminator: its capacity is read; the returned header is owned by the chain |
 | `alloc::arena::new_header` | `next` is the arena's live current chunk or the terminator, and `data` is a live buffer of at least `cap` bytes. With a chunk for `next`, the returned header takes `data` over, and passing a `data` still owned elsewhere makes two owners of one block. With the terminator, the header is the root's, whose buffer the arena's `Allocation!` keeps (`Arena!::new`) and `free_chain_after_root_release` never frees |
 | `alloc::arena::copy_bytes` | `dest[0..count)` is writable, `src[0..count)` readable, and the two ranges do not overlap |
-| `alloc::buffer::Buffer!::commit` | every byte being published (`p[len..len+n)`) has been written since the last reserve/grow. Publishing past `cap` aborts |
-| `alloc::buffer::Buffer!::from_initialized_allocation` | the consumed `Uninit!` records its capacity and the first `len` bytes are initialized. A `len` past the recorded capacity aborts |
+| `alloc::buffer::Buffer!::commit` | every byte being published (`p[len..len+n)`) has been written since the last reserve/grow. Publishing past `cap` traps |
+| `alloc::buffer::Buffer!::from_initialized_allocation` | the consumed `Uninit!` records its capacity and the first `len` bytes are initialized. A `len` past the recorded capacity traps |
 | `core::sort::sort_unstable_at`, `quicksort`, `heapsort`, `small_sort_unstable`, `insertion_sort_unstable`, `sort9`, `sort13`, `swap_if_less`, `sift_down`, `partition`, `choose_pivot`, `median3`, `median3_rec`, `before_at`, `goes_left`, `swap_ptr` | `p` (and `a`, `b`, `x`, `pivot`) address initialized elements that nothing else touches during the call: `n` of them from `p` (at least 1 for `partition`, 8 for `choose_pivot`, 9 for `sort9`, 13 for `sort13`, `end` for `sift_down`), every index below that (`median3`'s and `median3_rec`'s runs, `swap_if_less`'s two distinct indices; `insertion_sort_unstable`'s `from` at least 1), and `quicksort`'s `floor`, when `bounded`, one more that orders before none of them. The elements are only moved and lent to `cmp`, so linear ones end each exactly once: `swap_ptr` leaves an element alone when its two addresses are one, and `partition` moves its gap's moved-out slot with `move_bytes`, never as a `T`; `VecIn!::sort_unstable_by` runs them on the vector's own elements |
 | `core::sort::sort_stable_at`, `quicksort_stable`, `partition_stable`, `choose_pivot_value`, `median3_stable`, `median3_rec_stable`, `small_sort_stable`, `sort4_stable`, `insert_stable`, `merge_sort`, `merge_pair`, `merge_halves`, `merge_forward`, `insertion_sort_stable`, `copy_range` | `p` (and `src`, `a`) address `n` initialized `Copy` elements and `scratch` (and `dst`, `b`) room for `n`, the two blocks do not overlap, and nothing else touches them during the call; the index arguments (`lo`, `mid`, `hi`, `from`, `to`, `a`, `b`, `c`, `i`) name elements inside both blocks, `merge_halves`'s, `merge_pair`'s and `merge_forward`'s `hi - lo` is at least 2 with `mid` its middle, `sort4_stable` has four elements, `insert_stable` room for one past `i`, and `choose_pivot_value` at least 8. However `cmp` answers, the merges and partitions read and write only inside those ranges, and each element is written once (a merge whose two ends disagree is made again from the front alone), so an order that is not one gives the elements in an unspecified order, never a lost or repeated one or a stray access. `VecIn!::sort_by_in`, on a scratch block of the source it is given, and `ArenaVec::sort_by` run them on a fresh scratch block |
 
@@ -675,7 +674,7 @@ about a pointer in the signature:
 
 | Function | Caller must guarantee |
 |---|---|
-| `alloc::owned::Allocation!::adopt` | the block `u` owns holds an initialized `T`, aligned for `T`, in at least `sizeof[T]()` bytes: the `Ref` it returns reads and writes it as one, under the fresh `Exclusive!` beside it. A heap block is aligned for every type, so in practice the obligation is the size and the contents. `adopt_value` is the checked form: it aborts on a block smaller than `sizeof[T]()` and writes the `T` itself. Its one caller in the library, `adopt_value`, writes the `T` into a block it has checked is large enough before adopting it; the containers bind without it (`BoxIn!`, `VecIn!`, `HashMapIn!` and `BufferIn!` mint their brand with `Tag!::fresh` and keep themselves in their receipts) |
+| `alloc::owned::Allocation!::adopt` | the block `u` owns holds an initialized `T`, aligned for `T`, in at least `sizeof[T]()` bytes: the `Ref` it returns reads and writes it as one, under the fresh `Exclusive!` beside it. A heap block is aligned for every type, so in practice the obligation is the size and the contents. `adopt_value` is the checked form: it traps on a block smaller than `sizeof[T]()` and writes the `T` itself. Its one caller in the library, `adopt_value`, writes the `T` into a block it has checked is large enough before adopting it; the containers bind without it (`BoxIn!`, `VecIn!`, `HashMapIn!` and `BufferIn!` mint their brand with `Tag!::fresh` and keep themselves in their receipts) |
 | `alloc::owned::Allocation!::release_storage` | every `T` the block holds is accounted for: moved out, never written, or still tracked by the caller, which keeps the returned storage and its contents. The block is given up without reading it, so a linear `T` left in it unaccounted would be dropped. `release` is the safe form, for a `Copy` `T`, and the library's one caller |
 | `std::io::File!::adopt` | the descriptor is live and open, with no other owner |
 | `std::io::read_into`, `read_to_end_from` | `fd` is a descriptor the caller may read: stdin, or one a `File!` it holds owns. Reading advances the descriptor's offset, which is that owner's state. The one safe reader, `Input!`, reads standard input, which it holds, or the descriptor of the `File!` it owns (`File!::input`); `std::process` reads a child's pipe through the `File!` that owns its end, one read at a time, so that `poll` tells when the next can be made |
@@ -695,9 +694,9 @@ signature". It does not mean "verified correct".**
 
 ### 3.1 Allocation failure, growth arithmetic, bounds
 
-**`abort` where a request is not representable.**
+**A trap where a request is not representable.**
 
-- `alloc::heap::HeapAllocator::alloc`/`grow` abort when the heap's
+- `alloc::heap::HeapAllocator::alloc`/`grow` trap (`core::process::trap`) when the heap's
   `allocate`/`reallocate` returns null, and so does everything built on them: the constructors
   (`Buffer!::new`, `Vec!::new`, `HashMap!::new`, `Box!::new`, the
   arenas, ...) and every operation that grows a container (`push`,
@@ -711,10 +710,10 @@ signature". It does not mean "verified correct".**
   instead (`try_grow`, `Box!::try_new` and `try_reserve` with what they
   were given, as it was). A size that does not fit in a `usize` is the
   same error there. Room a `try_reserve` gave is used without allocating;
-  a container still aborts if it later fails to grow past it. Each
-  aborting form is its `try_` form, aborting on the error.
-- A trap (`core::process::trap`, a failed bounds or division check, an
-  `unreachable` reached) in an executable `kursal build` makes writes what
+  a container still traps if it later fails to grow past it. Each
+  trapping form is its `try_` form, trapping on the error.
+- A trap (`core::process::trap`, running out of memory, a failed bounds or
+  division check, an `unreachable` reached) in an executable `kursal build` makes writes what
   standard output holds, if no other thread holds its lock, then
   `trap in` and the function's path on stderr, from a fixed buffer, then
   stops the process with the trap instruction. No Kursal code runs and
@@ -729,12 +728,12 @@ signature". It does not mean "verified correct".**
   package's `link_flags` that turns it off (`-fno-stack-clash-protection`):
   those flags follow the compiler's own.
 - Growth sizing goes through `alloc::heap::checked_add`/`checked_mul`, which
-  abort instead of wrapping. Both guard before computing: the addition
+  trap instead of wrapping. Both guard before computing: the addition
   checks `a > usize::MAX - b`, never a post-hoc test on a wrapped value.
   `usize` is pointer-sized, and `usize::MAX` (`!0usize`) is folded by the C
   compiler at the target's width, so the guards hold on 32-bit and 64-bit
   targets alike.
-- `alloc::buffer::Buffer!::commit` aborts when the new length would pass
+- `alloc::buffer::Buffer!::commit` traps when the new length would pass
   the capacity. Without the check, `bind` would hand out a `Slice` longer
   than the allocation, and the slice's own bounds check would admit
   out-of-bounds indices.
