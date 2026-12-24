@@ -1,0 +1,53 @@
+// Rejected: a buffer goes back only to its own source, so a buffer of the
+// source 'q cannot be released into the heap:
+// "brand mismatch: 'static and 'q".
+
+use std::buffer::BufferIn!;
+use std::cap::{Brand, fresh};
+use std::heap::{AllocError, Allocate, HeapAllocator, MemorySource, Permit!, UninitIn!, abort, try_alloc_in};
+use std::option::Result;
+
+/// A source of its own brand that never has room, and lends itself.
+forall 'q.
+struct Full {
+    marker: Brand['q],
+}
+
+forall 'q.
+unsafe instance MemorySource[Full['q] -> 'q] {
+    fn try_alloc(&source: Full['q], &permit: Permit!['q], size: usize) -> Result[UninitIn!['q], AllocError] {
+        Result::Err.(AllocError::OutOfMemory)
+    }
+
+    fn try_grow(&source: Full['q], &permit: Permit!['q], block: UninitIn!['q], size: usize) -> Result[UninitIn!['q], (AllocError, UninitIn!['q])] {
+        Result::Err.((AllocError::OutOfMemory, block))
+    }
+
+    fn release(&source: Full['q], block: UninitIn!['q]) -> () {
+        let parts = unsafe block.into_parts_unchecked();
+        ()
+    }
+}
+
+forall 'q.
+instance Allocate[Full['q] -> Full['q], 'q] {
+    forall R.
+    fn allocate(&cx: Full['q], f: closure(&_: Full['q], &_: Permit!['q]) -> R) -> R {
+        let permit = unsafe Permit!::issue(cx.marker);
+        let out = f(&cx, &permit);
+        let retired = permit.retire();
+        out
+    }
+}
+
+fn main() -> i32 {
+    let heap = HeapAllocator.{};
+    let exists 'q. marker: Brand['q] = fresh();
+    let full = Full.{ marker };
+    let b = match BufferIn!::try_with_capacity_in(&full, 8usize) {
+        Ok(b) => b,
+        Err(e) => unsafe abort(),
+    };
+    let done = b.dispose_in(&heap);
+    0
+}

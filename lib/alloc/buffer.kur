@@ -15,7 +15,7 @@
 use package as alloc;
 
 use alloc::heap::Uninit!;
-use alloc::heap::{AllocError, HeapAllocator, Storage, abort};
+use alloc::heap::{AllocError, AllocateIn, HeapAllocator, Release, UninitIn!, abort, try_alloc_in, try_grow_in};
 use alloc::heap::checked_add;
 use alloc::heap::checked_mul;
 use core::cap::{Brand, Exclusive!};
@@ -39,32 +39,41 @@ use core::fmt::Write;
 /// of it -- an arbitrary `free` with no `unsafe`. Adopting storage requires
 /// an owned `Uninit!` and an explicit claim about which bytes are initialized.
 ///
-/// The base is a `NonNull`, an `Uninit!`'s, so an `Option[Buffer!]` needs no
-/// tag.
-struct Buffer! {
-    ptr: NonNull[u8],
+/// The buffer keeps its block, whose extent is its capacity, and the
+/// length of the initialized prefix. The block's base is a `NonNull`, so an
+/// `Option[Buffer!]` needs no tag.
+///
+/// `'a` is the source of its block (`alloc::heap::MemorySource`): it grows
+/// and is released only through a context of that source. `Buffer!` is the
+/// heap's, which frees itself.
+forall 'a.
+struct BufferIn! {
+    block: UninitIn!['a],
     len: usize,
-    cap: usize,
 }
+
+/// A buffer on the heap.
+type Buffer! = BufferIn!['static];
 
 /// Frees the buffer. Every `Buffer!` must reach this, or be handed on,
 /// before its function returns.
 instance Dispose[Buffer! -> ()] {
     fn dispose(b: Buffer!) -> () {
-        let { ptr: p, len: n, cap: c } = b;
-        Dispose::dispose(unsafe HeapAllocator::adopt_raw(p.as_ptr()))
+        let { block, len: n } = b;
+        Dispose::dispose(block)
     }
 }
 
-/// The way back from `Buffer!::open` to a growable `Buffer!`. Carries `cap`
-/// as well as `len`, so a restored buffer keeps growing as before.
+/// The way back from `Buffer!::open` to a growable `Buffer!`. Carries `len`;
+/// the block, at its extent, is in the allocation record, so a restored
+/// buffer keeps growing as before.
 ///
 /// Restricted: discharging turns one of these plus a matching `Exclusive!['k]`
 /// into an owning `Buffer!`, so forging one would yield a freeable buffer
 /// over an arbitrary pointer.
 ///
-/// The address and the brand travel inside `store: Allocation![u8,'k]`,
-/// the record `Allocation!::adopt` mints over the buffer's storage: the right
+/// The address, extent and brand travel inside `store: Allocation![u8,'k]`,
+/// the record `Allocation!::adopt` mints over the buffer's block: the right
 /// to retire the block, and the only thing that remembers its base.
 /// Restricted, linear and unprojectable, so it cannot be offset. Retiring it
 /// (`Allocation!::release`) takes back the `Exclusive!['k]` that `open`
@@ -76,7 +85,6 @@ forall 'k.
 struct OpenBuffer! {
     store: Allocation![u8, 'k],
     len: usize,
-    cap: usize,
 }
 
 // `with_capacity` aborts when its allocation fails, and `commit` when asked
@@ -84,7 +92,7 @@ struct OpenBuffer! {
 // `Buffer!`-returning method has no error channel, so an unsatisfiable
 // request is a hard stop.
 
-impl Buffer! {
+impl BufferIn!['static] {
     /// Takes ownership of an allocation whose first `len` bytes are initialized.
     /// The allocation's recorded extent becomes the buffer's capacity.
     /// Aborts if `len` exceeds that extent.
@@ -92,20 +100,14 @@ impl Buffer! {
     /// Caller: `storage` records the allocation's capacity, and its prefix of
     /// `len` bytes has already been written.
     unsafe fn from_initialized_allocation(storage: Uninit!, len: usize) -> Buffer! {
-        let (ptr, cap) = storage.into_parts();
-        // `new_unchecked`'s obligation, here and wherever a `Buffer!` is
-        // built: its base is an `Uninit!`'s, never null.
-        let buffer = Buffer!.{ ptr: unsafe NonNull::new_unchecked(ptr), len: 0usize, cap };
+        let buffer = BufferIn!.{ block: storage, len: 0usize };
         unsafe buffer.commit(len)
     }
 
     /// A new, empty buffer with room for `cap` bytes before the first grow,
     /// or the allocation failure. Growing it later aborts as `reserve` does.
     fn try_with_capacity(cap: usize) -> Result[Buffer!, AllocError] {
-        match Storage::try_alloc(cap) {
-            Ok(u) => Result::Ok.(Buffer!.{ ptr: unsafe NonNull::new_unchecked(u.into_raw()), len: 0usize, cap }),
-            Err(e) => Result::Err.(e),
-        }
+        BufferIn!['static]::try_with_capacity_in(&(HeapAllocator.{}), cap)
     }
 
     /// A new, empty buffer with room for `cap` bytes, aborting when the
@@ -134,14 +136,15 @@ impl Buffer! {
     /// uninitialized byte is ever inside `len`.
     fn new_zeroed(n: usize) -> Buffer! {
         let b = Buffer!::with_capacity(n);
-        let { ptr: p, len: len_, cap: c } = b;
+        let { block, len: len_ } = b;
+        let p = unsafe block.&as_ptr();
         var i = 0usize;
         while i < n {
-            let d = unsafe offset(p.as_ptr(), i);
+            let d = unsafe offset(p, i);
             unsafe *d = 0u8;
             i = i + 1usize;
         }
-        Buffer!.{ ptr: p, len: n, cap: c }
+        BufferIn!.{ block, len: n }
     }
 
     /// Grows (doubling) until at least `extra` more bytes fit; a no-op
@@ -167,44 +170,28 @@ impl Buffer! {
     /// when the size does not fit in a `usize`. The buffer comes back either
     /// way.
     fn try_reserve(self, extra: usize) -> (Buffer!, Result[(), AllocError]) {
-        let { ptr: p, len: n, cap: c } = self;
-        let needed = match n.checked_add(extra) {
-            Some(needed) => needed,
-            None => return (Buffer!.{ ptr: p, len: n, cap: c }, Result::Err.(AllocError::OutOfMemory)),
-        };
-        if needed <= c {
-            return (Buffer!.{ ptr: p, len: n, cap: c }, Result::Ok.(()));
-        }
-        // Double, but never to less than `needed` or 16 bytes, so a buffer
-        // of capacity 0 grows too.
-        let at_least = if needed > 16usize { needed } else { 16usize };
-        let new_cap = match c.checked_mul(2usize) {
-            Some(doubled) => if doubled > at_least { doubled } else { at_least },
-            None => at_least,
-        };
-        // `adopt_raw`'s obligation: `p` is this buffer's block, which no
-        // other owner holds.
-        match Storage::try_grow(unsafe HeapAllocator::adopt_raw(p.as_ptr()), new_cap) {
-            Ok(u2) => (Buffer!.{ ptr: unsafe NonNull::new_unchecked(u2.into_raw()), len: n, cap: new_cap }, Result::Ok.(())),
-            Err(pair) => {
-                let (e, same) = pair;
-                (Buffer!.{ ptr: unsafe NonNull::new_unchecked(same.into_raw()), len: n, cap: c }, Result::Err.(e))
-            },
-        }
+        self.try_reserve_in(&(HeapAllocator.{}), extra)
     }
 
+}
+
+forall 'a.
+impl BufferIn!['a] {
     /// The first `len` bytes, or all of them when there are fewer; the
     /// room stays for what is written next.
-    fn truncate(self, len: usize) -> Buffer! {
-        let { ptr: p, len: n, cap: c } = self;
-        Buffer!.{ ptr: p, len: if len < n { len } else { n }, cap: c }
+    fn truncate(self, len: usize) -> BufferIn!['a] {
+        let { block, len: n } = self;
+        BufferIn!.{ block, len: if len < n { len } else { n } }
     }
 
     /// No bytes, with the room kept.
-    fn clear(self) -> Buffer! {
+    fn clear(self) -> BufferIn!['a] {
         self.truncate(0usize)
     }
 
+}
+
+impl BufferIn!['static] {
     /// A new buffer holding the same bytes; `self` comes back unchanged.
     fn clone(&self) -> Buffer! {
         let p = unsafe self.&as_ptr();
@@ -214,6 +201,10 @@ impl Buffer! {
         unsafe Write[Buffer!]::write_raw(Buffer!::with_capacity(n), p, n)
     }
 
+}
+
+forall 'a.
+impl BufferIn!['a] {
     /// Number of initialized bytes, read through a shared lend: `b.&len()`.
     fn len(&self) -> usize {
         self.len
@@ -221,19 +212,19 @@ impl Buffer! {
 
     /// How many bytes fit before the next grow, those written included.
     fn capacity(&self) -> usize {
-        self.cap
+        self.block.&extent()
     }
 
     /// How many more bytes fit before the next grow: `cap - len`.
     fn remaining_capacity(&self) -> usize {
-        self.cap - self.len
+        self.block.&extent() - self.len
     }
 
     /// Address of the first byte, valid until the next grow. Caller: uses it
     /// only for the buffer's first `len` bytes, and not after the next grow
     /// or `dispose`.
     unsafe fn as_ptr(&self) -> *u8 {
-        self.ptr as *u8
+        unsafe self.block.&as_ptr()
     }
 
     /// Address of the first unused byte, writable for `remaining_capacity()`
@@ -244,10 +235,10 @@ impl Buffer! {
     /// through it, which `reserve(n)` makes at least `n`, and stops using the
     /// pointer at the next grow or `dispose`.
     unsafe fn tail_ptr(@self) -> *u8 {
-        let { ptr: p, len: n, cap: c } = self;
-        let addr = unsafe offset(p.as_ptr(), n);
-        self = Buffer!.{ ptr: p, len: n, cap: c };
-        addr
+        let n = self.len;
+        // The block's own address, valid for its whole extent: `as_ptr`
+        // promises only the written prefix.
+        unsafe offset(unsafe self.block.&as_ptr(), n)
     }
 
     /// Advances `len` by `n` without writing anything. Pairs with
@@ -264,14 +255,17 @@ impl Buffer! {
     ///
     /// A caller that only wants a fixed-size, fully addressable buffer should
     /// use `Buffer!::new_zeroed`, which carries no obligation.
-    unsafe fn commit(self, n: usize) -> Buffer! {
-        let { ptr: p, len: len_, cap: c } = self;
+    unsafe fn commit(self, n: usize) -> BufferIn!['a] {
+        let { block, len: len_ } = self;
         let new_len = checked_add(len_, n);
-        let past_cap = new_len > c;
+        let past_cap = new_len > block.&extent();
         let g: () = if past_cap { unsafe abort() } else { () };
-        Buffer!.{ ptr: p, len: new_len, cap: c }
+        BufferIn!.{ block, len: new_len }
     }
 
+}
+
+impl BufferIn!['static] {
     /// A branded view of the buffer's bytes, with its capability and the
     /// record that restores the buffer.
     ///
@@ -285,25 +279,123 @@ impl Buffer! {
     /// unprojectable `Allocation![u8,'1]`, which discharging needs, and hands
     /// out the `Exclusive!`/`Ref` access pair.
     ///
-    /// Uses `adopt_raw`, not `adopt_raw_sized(p, c)`: the allocation record
-    /// holds extent `0usize` ("not recorded") and `OpenBuffer!` carries
-    /// `cap` itself. Nothing reads the
-    /// record's extent: discharging discards it via `into_raw`.
+    /// The buffer's block goes to the allocation record as it is, extent
+    /// and all, and discharging takes it back from there.
     fn open(self) -> exists '1. (Exclusive!['1], Slice[u8, '1], OpenBuffer!['1]) {
-        let { ptr: p, len: n, cap: c } = self;
+        let { block, len: n } = self;
         // `adopt`'s obligation, at `u8`: the block is a heap block of at
         // least one byte (`alloc` asks for one where 0 were requested). Its
         // bytes past `len` may be uninitialized, but the region never leaves
         // this module and is never read: `adopt`'s `Ref` is taken apart into
         // the base address at once, the `Slice` reads only the first `len`
         // bytes, and discharging resumes the region only to release it.
-        let exists 'open1. (a, tag, r) = unsafe Allocation!::adopt[u8](unsafe HeapAllocator::adopt_raw(p.as_ptr()));
+        let exists 'open1. (a, tag, r) = unsafe Allocation!::adopt[u8](block);
         let (p2, m) = r.into_parts();
         // `Slice::from_raw_parts`: `n` is this buffer's maintained length
         // invariant (the initialized prefix), not a caller-supplied value.
         let slice = unsafe Slice::from_raw_parts(p2, n, m);
-        let open = OpenBuffer!.{ store: a, len: n, cap: c };
+        let open = OpenBuffer!.{ store: a, len: n };
         pack 'open1. (tag, slice, open)
+    }
+}
+
+// A buffer of any source: made, grown and released through a context of
+// its source (`Allocate`, `Release`). The heap's own forms above need no
+// context.
+
+forall 'a.
+impl BufferIn!['a] {
+    /// A new, empty buffer of `cx`'s source with room for `cap` bytes, or
+    /// the allocation failure.
+    forall C, S where AllocateIn[C -> S, 'a].
+    fn try_with_capacity_in(&cx: C, cap: usize) -> Result[BufferIn!['a], AllocError] {
+        match try_alloc_in(&cx, cap) {
+            Ok(block) => Result::Ok.(BufferIn!.{ block, len: 0usize }),
+            Err(e) => Result::Err.(e),
+        }
+    }
+
+    /// `try_with_capacity_in`, aborting when the allocation fails.
+    forall C, S where AllocateIn[C -> S, 'a].
+    fn with_capacity_in(&cx: C, cap: usize) -> BufferIn!['a] {
+        match BufferIn!['a]::try_with_capacity_in(&cx, cap) {
+            Ok(b) => b,
+            Err(e) => unsafe abort(),
+        }
+    }
+
+    /// A new, empty buffer of `cx`'s source with room for 64 bytes.
+    forall C, S where AllocateIn[C -> S, 'a].
+    fn new_in(&cx: C) -> BufferIn!['a] {
+        BufferIn!['a]::with_capacity_in(&cx, 64usize)
+    }
+
+    /// Room for at least `extra` more bytes, so that much is written without
+    /// allocating, or the allocation failure with the buffer as it was, as
+    /// when the size does not fit in a `usize`. Grows through `cx`'s source,
+    /// whose `try_grow` keeps the bytes written and hands the block back on
+    /// failure; the buffer comes back either way.
+    forall C, S where AllocateIn[C -> S, 'a].
+    fn try_reserve_in(self, &cx: C, extra: usize) -> (BufferIn!['a], Result[(), AllocError]) {
+        let { block, len: n } = self;
+        let c = block.&extent();
+        let needed = match n.checked_add(extra) {
+            Some(needed) => needed,
+            None => return (BufferIn!.{ block, len: n }, Result::Err.(AllocError::OutOfMemory)),
+        };
+        if needed <= c {
+            return (BufferIn!.{ block, len: n }, Result::Ok.(()));
+        }
+        // Double, but never to less than `needed` or 16 bytes, so a buffer
+        // of capacity 0 grows too.
+        let at_least = if needed > 16usize { needed } else { 16usize };
+        let new_cap = match c.checked_mul(2usize) {
+            Some(doubled) => if doubled > at_least { doubled } else { at_least },
+            None => at_least,
+        };
+        match try_grow_in(&cx, block, new_cap) {
+            Ok(grown) => (BufferIn!.{ block: grown, len: n }, Result::Ok.(())),
+            Err(pair) => {
+                let (e, same) = pair;
+                (BufferIn!.{ block: same, len: n }, Result::Err.(e))
+            },
+        }
+    }
+
+    /// `try_reserve_in`, aborting when growing fails.
+    forall C, S where AllocateIn[C -> S, 'a].
+    fn reserve_in(self, &cx: C, extra: usize) -> BufferIn!['a] {
+        if self.&remaining_capacity() >= extra {
+            return self;
+        }
+        let (b, result) = self.try_reserve_in(&cx, extra);
+        let reserved: () = match result {
+            Ok(done) => done,
+            Err(e) => unsafe abort(),
+        };
+        b
+    }
+
+    /// Appends `bytes`, growing through `cx`'s source first if needed.
+    forall C, S where AllocateIn[C -> S, 'a].
+    fn write_static_in(self, &cx: C, bytes: Str['static]) -> BufferIn!['a] {
+        let (src, len) = bytes.into_parts();
+        let { block, len: n } = self.reserve_in(&cx, len);
+        let p = unsafe block.&as_ptr();
+        var i = 0usize;
+        while i < len {
+            let v = unsafe *(unsafe offset(src, i));
+            unsafe *(unsafe offset(p, n + i)) = v;
+            i = i + 1usize;
+        }
+        BufferIn!.{ block, len: checked_add(n, len) }
+    }
+
+    /// Ends the buffer, returning its block to its source through `cx`.
+    forall C where Release[C -> 'a].
+    fn dispose_in(self, &cx: C) -> () {
+        let { block, len: n } = self;
+        Release[C -> 'a]::release(&cx, block)
     }
 }
 
@@ -312,10 +404,10 @@ impl Buffer! {
 /// Infallible: `Buffer!` aborts on out-of-memory.
 instance Write[Buffer!] {
     fn write_byte(self: Buffer!, byte: u8) -> Buffer! {
-        let { ptr: p, len: n, cap: c } = self.reserve(1usize);
-        let dest = unsafe offset(p.as_ptr(), n);
+        let { block, len: n } = self.reserve(1usize);
+        let dest = unsafe offset(unsafe block.&as_ptr(), n);
         unsafe *dest = byte;
-        Buffer!.{ ptr: p, len: checked_add(n, 1usize), cap: c }
+        BufferIn!.{ block, len: checked_add(n, 1usize) }
     }
 
     /// Copies the bytes in one step: `'static` text is permanent and
@@ -330,14 +422,15 @@ instance Write[Buffer!] {
     /// whole call; and it is not inside this buffer's own storage, which the
     /// grow may free.
     unsafe fn write_raw(self: Buffer!, ptr: *u8, len: usize) -> Buffer! {
-        let { ptr: p, len: n, cap: c } = self.reserve(len);
+        let { block, len: n } = self.reserve(len);
+        let p = unsafe block.&as_ptr();
         var i = 0usize;
         while i < len {
             let v = unsafe *(unsafe offset(ptr, i));
-            unsafe *(unsafe offset(p.as_ptr(), n + i)) = v;
+            unsafe *(unsafe offset(p, n + i)) = v;
             i = i + 1usize;
         }
-        Buffer!.{ ptr: p, len: checked_add(n, len), cap: c }
+        BufferIn!.{ block, len: checked_add(n, len) }
     }
 }
 
@@ -358,10 +451,8 @@ instance Write[Buffer!] {
 forall 'k.
 instance Discharge[OpenBuffer!['k] -> Exclusive!['k], Buffer!] {
     fn discharge(receipt: OpenBuffer!['k], tag: Exclusive!['k]) -> Buffer! {
-        let { store: a, len: n, cap: c } = receipt;
-        let uninit = a.release(tag);
-        let raw = uninit.into_raw();
-        Buffer!.{ ptr: unsafe NonNull::new_unchecked(raw), len: n, cap: c }
+        let { store, len } = receipt;
+        BufferIn!.{ block: store.release(tag), len }
     }
 }
 
@@ -372,13 +463,15 @@ instance Discharge[OpenBuffer!['k] -> Exclusive!['k], Buffer!] {
 /// The first `n` bytes of `b` as an array, a shared view
 /// (`Array!::from_parts`). Caller: `n <= b.len`; lends the array only
 /// shared, and ends it (`into_parts`) while `b` is still lent to it.
-unsafe fn head(&b: Buffer!, n: usize) -> Array![u8] {
+forall 'a.
+unsafe fn head(&b: BufferIn!['a], n: usize) -> Array![u8] {
     // `b.ptr[0..b.len)` is initialized, and stays so while `b` is lent: the
     // buffer is not written through a shared lend.
-    unsafe Array!::from_parts(b.ptr as *u8, n)
+    unsafe Array!::from_parts(unsafe b.&as_ptr(), n)
 }
 
-impl Buffer! {
+forall 'a.
+impl BufferIn!['a] {
     /// Calls `f` with the bytes, lent shared as an array: reading a buffer
     /// needs no capability (`b.view(|&a| ...)`). The array cannot outlive the
     /// call.

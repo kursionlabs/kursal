@@ -27,6 +27,7 @@ use package as alloc;
 
 use core::option::Result;
 use core::ptr::{NonNull, is_null};
+use core::cap::{Brand, static_brand};
 
 /// The heap's `allocate`, as C's `malloc`: a block of `size` bytes, never 0,
 /// aligned for any type, or null. Used by `Storage`; not meant for direct use.
@@ -96,7 +97,7 @@ struct Storage {}
 
 /// Static allocator methods backed by the host heap. This policy value
 /// owns no storage; returned `Uninit!` values hold allocation ownership.
-struct HeapAllocator {}
+exposed struct HeapAllocator {}
 
 /// Sole ownership of one uninitialized heap block: its base address and its
 /// extent. Linear, and restricted to this module.
@@ -110,20 +111,28 @@ struct HeapAllocator {}
 /// what it gets; `adopt_raw` takes the base of a live block), so it is a
 /// `NonNull` and an `Uninit!` has its niche (`core::ptr`): `Option[Uninit!]`,
 /// and a collection that keeps its block in one, needs no tag.
-struct Uninit! {
+///
+/// `'a` is the block's source (`MemorySource`): a block goes back only to a
+/// source of its own brand. The heap is the source `'static`, and `Uninit!`
+/// names its blocks, the only ones that free themselves (`Dispose`).
+forall 'a.
+struct UninitIn! {
     ptr: NonNull[u8],
     extent: usize,
 }
 
+/// A block of the heap, the source that never ends.
+type Uninit! = UninitIn!['static];
+
 /// Frees the block the owner holds.
-instance Dispose[Uninit! -> ()] {
-    fn dispose(u: Uninit!) -> () {
+instance Dispose[UninitIn!['static] -> ()] {
+    fn dispose(u: UninitIn!['static]) -> () {
         let raw = u.into_raw();
         unsafe kur_heap_free(raw)
     }
 }
 
-impl Uninit! {
+impl UninitIn!['static] {
     /// Consumes the owner and hands back its address. Safe: the caller cannot
     /// turn the address back into an `Uninit!` except through `adopt_raw`,
     /// which is `unsafe fn` and carries the real obligation.
@@ -167,7 +176,7 @@ impl Storage {
             Result::Err.(AllocError::OutOfMemory)
         } else {
             // `new_unchecked`'s obligation: `raw` was just tested.
-            Result::Ok.(Uninit!.{ ptr: unsafe NonNull::new_unchecked(raw), extent: size })
+            Result::Ok.(UninitIn!.{ ptr: unsafe NonNull::new_unchecked(raw), extent: size })
         }
     }
 
@@ -184,9 +193,9 @@ impl Storage {
         if is_null(raw2) {
             // `new_unchecked`'s obligation: `raw` is `u`'s base, never null,
             // and `raw2` was just tested.
-            Result::Err.((AllocError::OutOfMemory, Uninit!.{ ptr: unsafe NonNull::new_unchecked(raw), extent: old_size }))
+            Result::Err.((AllocError::OutOfMemory, UninitIn!.{ ptr: unsafe NonNull::new_unchecked(raw), extent: old_size }))
         } else {
-            Result::Ok.(Uninit!.{ ptr: unsafe NonNull::new_unchecked(raw2), extent: new_size })
+            Result::Ok.(UninitIn!.{ ptr: unsafe NonNull::new_unchecked(raw2), extent: new_size })
         }
     }
 }
@@ -235,7 +244,7 @@ impl HeapAllocator {
     /// still knows the size should use `adopt_raw_sized`.
     unsafe fn adopt_raw(p: *u8) -> Uninit! {
         // `new_unchecked`'s obligation: the base of a live block is not null.
-        Uninit!.{ ptr: unsafe NonNull::new_unchecked(p), extent: 0usize }
+        UninitIn!.{ ptr: unsafe NonNull::new_unchecked(p), extent: 0usize }
     }
 
     /// `adopt_raw`, for a caller that still knows the block's size, so the
@@ -245,6 +254,186 @@ impl HeapAllocator {
     /// requested for that block.
     unsafe fn adopt_raw_sized(p: *u8, extent: usize) -> Uninit! {
         // `new_unchecked`'s obligation: as in `adopt_raw`.
-        Uninit!.{ ptr: unsafe NonNull::new_unchecked(p), extent: extent }
+        UninitIn!.{ ptr: unsafe NonNull::new_unchecked(p), extent: extent }
+    }
+}
+
+// ------------------------------------------------------ memory sources --
+//
+// A memory source hands out blocks of its own brand and takes them back
+// (`MemorySource`). Contexts offer what a source does through two safe
+// traits: `Allocate` lends the source with its `Permit!`, and whoever is
+// lent them calls the source itself (`AllocateIn`); `Release` takes blocks
+// back, which needs no permit. A container records the brand of its
+// blocks, so it grows and releases through a context of that brand only.
+
+/// The authority to get new blocks from the source `'a`. Linear and
+/// restricted: only the source of `'a` issues it (`issue`), and lending it
+/// shared lets a call allocate without giving the callee a permit to keep.
+forall 'a.
+struct Permit! {
+    marker: Brand['a],
+}
+
+forall 'a.
+impl Permit!['a] {
+    /// The permit of the source `'a`. Caller: the caller is the source of
+    /// `'a`, which implements `MemorySource` for it, and issues no permit it
+    /// does not account for.
+    unsafe fn issue(marker: Brand['a]) -> Permit!['a] {
+        Permit!.{ marker }
+    }
+
+    /// Ends the permit: no more blocks come from `'a` through it.
+    fn retire(self) -> () {
+        let { marker } = self;
+        ()
+    }
+}
+
+forall 'a.
+impl UninitIn!['a] {
+    /// The block's extent: the size it was handed out with.
+    fn extent(&self) -> usize {
+        self.extent
+    }
+
+    /// The block's base address. Caller: uses it only while the block lives,
+    /// and for at most `extent` bytes.
+    unsafe fn as_ptr(&self) -> *u8 {
+        self.ptr as *u8
+    }
+
+    /// An owner for a block of the source `'a`, the brand the result is used
+    /// at. Caller: the source of `'a` handed out the block at `ptr`, of
+    /// `extent` bytes (now, or before its owner was given up with
+    /// `into_parts_unchecked`), and no other owner of it exists.
+    unsafe fn adopt(ptr: *u8, extent: usize) -> UninitIn!['a] {
+        UninitIn!.{ ptr: unsafe NonNull::new_unchecked(ptr), extent }
+    }
+
+    /// Consumes the owner and hands back its address and extent, setting
+    /// aside the obligation to return the block. Caller: the block goes back
+    /// to its source (the source itself, in `release` or `try_grow`) or gets
+    /// an owner again through `adopt`; it is not lost.
+    unsafe fn into_parts_unchecked(self) -> (*u8, usize) {
+        let { ptr: p, extent: n } = self;
+        (p.as_ptr(), n)
+    }
+}
+
+/// A source of memory blocks, of the one brand `'a` its type determines.
+/// An unsafe trait: containers rely on a source keeping its blocks apart,
+/// so an instance is an `unsafe instance` and takes on what its methods
+/// state for it (`Instance:`). A brand names memory that one bookkeeping
+/// owns: every source of a brand takes every other's blocks, to grow and to
+/// release, and two sources that share a type but not their memory have
+/// different brands. `'static` is the build's heap, whose blocks free
+/// themselves (`lib/std/CONTRACTS.md`, section 3.3).
+forall Self -> 'a.
+unsafe trait MemorySource {
+    /// A new block of at least `size` bytes, or the failure. Instance: the
+    /// block is unused, apart from every other live block of `'a`, aligned
+    /// for any type, and stays at its address until it is released or
+    /// grown.
+    fn try_alloc(&source: Self, &permit: Permit!['a], size: usize) -> Result[UninitIn!['a], AllocError];
+
+    /// `block` resized to at least `size` bytes, holding the bytes `block`
+    /// held (as many as both sizes cover), or the failure with `block`
+    /// itself. Instance: as for `try_alloc`, and the error arm's block is
+    /// `block`, unchanged; a source may decline every grow.
+    fn try_grow(&source: Self, &permit: Permit!['a], block: UninitIn!['a], size: usize) -> Result[UninitIn!['a], (AllocError, UninitIn!['a])];
+
+    /// Takes `block` back. Instance: takes any live block of `'a`, from any
+    /// source of `'a`.
+    fn release(&source: Self, block: UninitIn!['a]) -> ();
+}
+
+/// A context that lends a source of `'a` with its permit, for the length of
+/// a call. Safe: an instance lends only a source and a permit it holds, and
+/// whoever is lent them calls the source itself, so what a container relies
+/// on is the source's own (`MemorySource`'s obligations). `S` is the
+/// source's type, determined by the context.
+forall Self -> S, 'a.
+trait Allocate {
+    /// Calls `f` with the source and its permit, lent shared.
+    forall R.
+    fn allocate(&cx: Self, f: closure(&_: S, &_: Permit!['a]) -> R) -> R;
+}
+
+/// That `C` lends a source `S` of `'a`, and `S` is one: what a container
+/// that grows through `C` needs.
+forall C -> S, 'a.
+premise AllocateIn = Allocate[C -> S, 'a], MemorySource[S -> 'a];
+
+/// A context that takes blocks of `'a` back. Separate from `Allocate`: a
+/// source that has stopped allocating still takes its blocks back.
+forall Self -> 'a.
+trait Release {
+    /// Returns `block` to its source.
+    fn release(&cx: Self, block: UninitIn!['a]) -> ();
+}
+
+/// The heap as a source: a zero-size handle, which `HeapAllocator` lends.
+/// Restricted, so only this module lends it.
+struct HeapSource {}
+
+/// The heap's blocks are `malloc`'s: apart, aligned for any type, and moved
+/// only by a grow; release frees.
+unsafe instance MemorySource[HeapSource -> 'static] {
+    fn try_alloc(&source: HeapSource, &permit: Permit!['static], size: usize) -> Result[UninitIn!['static], AllocError] {
+        Storage::try_alloc(size)
+    }
+
+    fn try_grow(&source: HeapSource, &permit: Permit!['static], block: UninitIn!['static], size: usize) -> Result[UninitIn!['static], (AllocError, UninitIn!['static])] {
+        Storage::try_grow(block, size)
+    }
+
+    fn release(&source: HeapSource, block: UninitIn!['static]) -> () {
+        Dispose::dispose(block)
+    }
+}
+
+/// The heap allocates in any context that names it: the permit is issued
+/// for the call and retired after it.
+instance Allocate[HeapAllocator -> HeapSource, 'static] {
+    forall R.
+    fn allocate(&cx: HeapAllocator, f: closure(&_: HeapSource, &_: Permit!['static]) -> R) -> R {
+        let source = HeapSource.{};
+        // `issue`'s obligation: this module is the heap, the source of
+        // `'static`, which never ends and owes nothing for a permit.
+        let permit = unsafe Permit!::issue(unsafe static_brand());
+        let out = f(&source, &permit);
+        let retired = permit.retire();
+        out
+    }
+}
+
+/// Heap blocks free themselves; releasing one disposes of it.
+instance Release[HeapAllocator -> 'static] {
+    fn release(&cx: HeapAllocator, block: UninitIn!['static]) -> () {
+        Dispose::dispose(block)
+    }
+}
+
+/// A new block of at least `size` bytes from `cx`'s source, or the failure.
+forall C, S, 'a where AllocateIn[C -> S, 'a].
+fn try_alloc_in(&cx: C, size: usize) -> Result[UninitIn!['a], AllocError] {
+    Allocate[C -> S, 'a]::allocate(&cx, |&source, &permit| MemorySource[S -> 'a]::try_alloc(&source, &permit, size))
+}
+
+/// `block` grown to at least `size` bytes through `cx`'s source, or the
+/// failure with `block` itself.
+forall C, S, 'a where AllocateIn[C -> S, 'a].
+fn try_grow_in(&cx: C, block: UninitIn!['a], size: usize) -> Result[UninitIn!['a], (AllocError, UninitIn!['a])] {
+    Allocate[C -> S, 'a]::allocate(&cx, |&source, &permit| MemorySource[S -> 'a]::try_grow(&source, &permit, block, size))
+}
+
+/// A new block of `size` bytes from `cx`'s source, aborting when that fails.
+forall C, S, 'a where AllocateIn[C -> S, 'a].
+fn alloc_in(&cx: C, size: usize) -> UninitIn!['a] {
+    match try_alloc_in(&cx, size) {
+        Ok(u) => u,
+        Err(e) => unsafe abort(),
     }
 }
