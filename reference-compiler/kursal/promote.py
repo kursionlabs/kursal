@@ -20,7 +20,8 @@ from .types import Types, free_brands, subst
 
 def promote_locals(fun: C.Fun, types: Types, params: Sequence[C.Param],
                    premises: tuple[C.Premise, ...], value_types: dict[str, C.Type]) -> list[C.Fun]:
-    allowed = {p.name for p in params if p.kind == C.BRAND}
+    # `'static` is every function's, as the checker keeps it (`check.full_local_block_brand`).
+    allowed = {p.name for p in params if p.kind == C.BRAND} | {"static"}
     roots = {n: t for n, t in fun.locals if not free_brands(t) <= allowed}
     if not roots:
         return []
