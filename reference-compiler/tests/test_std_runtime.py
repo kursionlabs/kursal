@@ -332,17 +332,17 @@ class StdRuntimeTests(unittest.TestCase):
             fn main() -> i32 {
                 end(7u32);
                 end(Buffer!::new().put("one"));
-                var words = OwnedVec!::new[Buffer!]();
+                var words = OwnedVec![Buffer!]::new();
                 words.@push(Buffer!::new().put("two"));
                 words.@push(Buffer!::new().put("three"));
                 words.@push(Buffer!::new().put("four"));
                 words.@truncate(2usize);
-                var dropped = OwnedVec!::new[Buffer!]();
+                var dropped = OwnedVec![Buffer!]::new();
                 dropped.@push(Buffer!::new().put("five"));
                 dropped.@clear();
                 let emptied = dropped.@len() == 0usize;
                 dropped.dispose();
-                var nested = OwnedMap!::new[u32, OwnedVec![Buffer!], std::hash::Seed](std::process::hash_seed());
+                var nested = OwnedMap![u32, OwnedVec![Buffer!], std::hash::Seed]::new(std::process::hash_seed());
                 match nested.@insert(&(), 1u32, words) {
                     Option::Some(old) => { let (k, v) = old; v.dispose(); },
                     Option::None => (),
@@ -481,11 +481,11 @@ class StdRuntimeTests(unittest.TestCase):
                     },
                     Result::Err(e) => 0usize,
                 };
-                let owned_vec = match OwnedVec!::try_new[u32]() {
+                let owned_vec = match OwnedVec![u32]::try_new() {
                     Result::Ok(v) => { var v = v; v.@push(3u32); v.@push(4u32); let n = v.@len(); v.dispose(); n },
                     Result::Err(e) => 0usize,
                 };
-                let owned_map = match OwnedMap!::try_new[u32, u32, std::hash::Seed](std::process::hash_seed()) {
+                let owned_map = match OwnedMap![u32, u32, std::hash::Seed]::try_new(std::process::hash_seed()) {
                     Result::Ok(m) => { var m = m; let old = m.@insert(&(), 1u32, 2u32); let n = m.@len(); m.dispose_with(forget); n },
                     Result::Err(e) => 0usize,
                 };
@@ -504,7 +504,7 @@ class StdRuntimeTests(unittest.TestCase):
             use std::hash::Seed;
             extern "C" fn probe_allocations() -> u64;
             fn main() -> i32 {
-                var v = OwnedVec!::with_capacity[u64](3usize);
+                var v = OwnedVec![u64]::with_capacity(3usize);
                 v.@push(1u64);
                 let reserved = v.@try_reserve(1000usize);
                 let before = unsafe probe_allocations();
@@ -522,7 +522,7 @@ class StdRuntimeTests(unittest.TestCase):
                 let branded_made = unsafe probe_allocations() - before;
                 w.dispose();
 
-                var m = OwnedMap!::with_capacity[u64, u64, Seed](Seed::new(1u64, 2u64), 500usize);
+                var m = OwnedMap![u64, u64, Seed]::with_capacity(Seed::new(1u64, 2u64), 500usize);
                 let before = unsafe probe_allocations();
                 var k = 0u64;
                 while k < 500u64 { let old = m.@insert(&(), k, k); k = k + 1u64; }
@@ -572,7 +572,7 @@ class StdRuntimeTests(unittest.TestCase):
             use std::io::printf;
             fn main() -> i32 {
                 let most = 18446744073709551615usize;
-                var v = OwnedVec!::new[u64]();
+                var v = OwnedVec![u64]::new();
                 v.@push(5u64);
                 let overflow = v.@try_reserve(most).is_err();
                 let refused = v.@try_reserve(1usize << 30usize).is_err();
@@ -586,7 +586,7 @@ class StdRuntimeTests(unittest.TestCase):
                 let branded_ok = result.is_err() && w.&len() == 1usize;
                 w.dispose(tag);
 
-                var m = OwnedMap!::new[u64, u64, Seed](Seed::new(1u64, 2u64));
+                var m = OwnedMap![u64, u64, Seed]::new(Seed::new(1u64, 2u64));
                 let old = m.@insert(&(), 1u64, 10u64);
                 let map_overflow = m.@try_reserve(&(), most).is_err();
                 let map_refused = m.@try_reserve(&(), 1usize << 28usize).is_err();
@@ -617,7 +617,7 @@ class StdRuntimeTests(unittest.TestCase):
                 let again = match map.@get(@tag, &(), &one) { Option::Some(r) => 1i32, Option::None => 0i32 };
                 let got = match removed { Option::Some(kv) => kv.1, Option::None => 0u32 };
                 map.dispose_with(tag, drop_entry);
-                var owned = OwnedMap!::new[u32, u32, std::hash::Seed](std::process::hash_seed());
+                var owned = OwnedMap![u32, u32, std::hash::Seed]::new(std::process::hash_seed());
                 let none = owned.@insert(&(), 2u32, 20u32);
                 let twenty = match owned.@remove(&(), &two) { Option::Some(kv) => kv.1, Option::None => 0u32 };
                 let left = owned.@len();
@@ -1565,9 +1565,9 @@ use std::fmt::Write;
             }
             fn main() -> i32 {
                 let leaf = Tree!.{ value: 4u32, kids: OwnedVec!::new() };
-                var grand = OwnedVec!::new[Tree!]();
+                var grand = OwnedVec![Tree!]::new();
                 grand.@push(leaf);
-                var kids = OwnedVec!::new[Tree!]();
+                var kids = OwnedVec![Tree!]::new();
                 kids.@push(Tree!.{ value: 2u32, kids: OwnedVec!::new() });
                 kids.@push(Tree!.{ value: 3u32, kids: grand });
                 let total = sum(Tree!.{ value: 1u32, kids });
@@ -2670,7 +2670,7 @@ use std::fmt::Write;
                 match f { Option::Some(kv) => 1i32, Option::None => 0i32 }
             }
             fn main() -> i32 {
-                var map = OwnedMap!::new[Key, u32, std::hash::Seed](std::process::hash_seed());
+                var map = OwnedMap![Key, u32, std::hash::Seed]::new(std::process::hash_seed());
                 var i = 0u32;
                 while i < 3000u32 {
                     let old = map.@insert(&(), Key.{ n: i }, i);
@@ -2749,7 +2749,7 @@ use std::fmt::Write;
                 acc * 31u64 + x + 1u64
             }
             fn numbers(n: u64) -> OwnedVec![u64] {
-                var v = OwnedVec!::new[u64]();
+                var v = OwnedVec![u64]::new();
                 var i = 0u64;
                 while i < n {
                     v.@push((i * 2654435761u64) % 1000u64);
@@ -3561,7 +3561,7 @@ fn main() {
             use std::fmt::Write;
             use std::option::Result;
             fn most_in_one_bucket(seed: Seed) -> u32 {
-                var counts = OwnedVec!::new[u32]();
+                var counts = OwnedVec![u32]::new();
                 var b = 0usize;
                 while b < 4096usize {
                     counts.@push(0u32);
@@ -3702,7 +3702,7 @@ fn main() {
             use core::option::Option;
             fn main() -> i32 {
                 let seed = Seed::new(1u64, 2u64);
-                var m = OwnedMap!::new[u64, u64, core::hash::Seed](seed);
+                var m = OwnedMap![u64, u64, core::hash::Seed]::new(seed);
                 let old = m.@insert(&(), 7u64, 8u64);
                 let k = 7u64;
                 let seven = m.@at(&(), &k);
@@ -3794,7 +3794,7 @@ fn main() {
                 if a.0 < b.0 { Order::Less } else if a.0 > b.0 { Order::Greater } else { Order::Equal }
             }
             fn main() -> i32 {
-                var v = OwnedVec!::new[(u32, u32)]();
+                var v = OwnedVec![(u32, u32)]::new();
                 var i = 0u32;
                 while i < 40u32 {
                     v.@push((i % 3u32, i));
@@ -3816,12 +3816,12 @@ fn main() {
                 v.@clear();
                 let cleared = v.@is_empty();
                 v.dispose();
-                var w = OwnedVec!::new[u32]();
+                var w = OwnedVec![u32]::new();
                 w.@push(5u32);
                 w.@push(1u32);
                 w.@push(4u32);
                 w.@sort();
-                var u = OwnedVec!::new[u32]();
+                var u = OwnedVec![u32]::new();
                 u.@push(5u32);
                 u.@push(1u32);
                 u.@push(4u32);
@@ -3857,9 +3857,9 @@ fn main() {
             }
             fn check(n: u64, k: u32, seed: u64) -> bool {
                 var s = seed;
-                var stable = OwnedVec!::new[u64]();
-                var unstable = OwnedVec!::new[u64]();
-                var pairs = OwnedVec!::new[(u64, u64)]();
+                var stable = OwnedVec![u64]::new();
+                var unstable = OwnedVec![u64]::new();
+                var pairs = OwnedVec![(u64, u64)]::new();
                 var sum = 0u64;
                 var xor = 0u64;
                 var i = 0u64;
@@ -3912,7 +3912,7 @@ fn main() {
                     }
                     k = k + 1u32;
                 }
-                var buffers = OwnedVec!::new[Buffer!]();
+                var buffers = OwnedVec![Buffer!]::new();
                 var i = 0usize;
                 while i < 300usize {
                     var b = Buffer!::new();
@@ -3957,8 +3957,8 @@ fn main() {
                 var seed = 88172645463325252u64;
                 var n = 2usize;
                 while n < 120usize {
-                    var floats = OwnedVec!::new[f64]();
-                    var ints = OwnedVec!::new[u64]();
+                    var floats = OwnedVec![f64]::new();
+                    var ints = OwnedVec![u64]::new();
                     var sum = 0u64;
                     var xor = 0u64;
                     var total = 0u64;
@@ -4007,7 +4007,7 @@ fn main() {
         result = self.run_program('''
             use std::collections::vec::OwnedVec!;
             fn main() -> i32 {
-                var v = OwnedVec!::new[u32]();
+                var v = OwnedVec![u32]::new();
                 v.@push(1u32);
                 let x = v.@at(1usize);
                 v.dispose();
@@ -4024,7 +4024,7 @@ fn main() {
             use std::collections::vec::OwnedVec!;
             fn divide(a: u32, b: u32) -> u32 { a / b }
             fn main() -> i32 {
-                var v = OwnedVec!::new[u32]();
+                var v = OwnedVec![u32]::new();
                 v.@push(1u32);
                 var out = stdout();
                 var i = 0usize;
@@ -4057,7 +4057,7 @@ fn main() {
                 found
             }
             fn main() -> i32 {
-                var m = OwnedMap!::new[u32, u32, std::hash::Seed](std::process::hash_seed());
+                var m = OwnedMap![u32, u32, std::hash::Seed]::new(std::process::hash_seed());
                 let cx = ();
                 let one = 1u32;
                 let two = 2u32;
@@ -4106,7 +4106,7 @@ fn main() {
                 fn start(&builder: FnvHash) -> Fnv { Fnv.{ h: 0xcbf2_9ce4_8422_2325u64 } }
             }
             fn main() -> i32 {
-                var m = OwnedMap!::new[u32, u32, FnvHash](FnvHash.{});
+                var m = OwnedMap![u32, u32, FnvHash]::new(FnvHash.{});
                 var i = 0u32;
                 while i < 100u32 { let none = m.@insert(&(), i, i * 2u32); i = i + 1u32; }
                 let owned = m.@len() == 100usize && m.@at(&(), &(7u32)) == 14u32 && (m.@get(&(), &(100u32))).is_none();
@@ -4144,7 +4144,7 @@ fn main() {
                 }
             }
             fn main() -> i32 {
-                var m = OwnedMap!::new[Buffer!, u64, std::hash::Seed](std::process::hash_seed());
+                var m = OwnedMap![Buffer!, u64, std::hash::Seed]::new(std::process::hash_seed());
                 var exists 'b. (tag, bytes, open) = Buffer!::new().put("to be or not to be again").open();
                 let text = bytes.as_str();
                 var tag = tag;
@@ -4190,7 +4190,7 @@ fn main() {
         self.expect('''
             use std::collections::hashmap::OwnedMap!;
             fn main() -> i32 {
-                var m = OwnedMap!::new[u32, u32, std::hash::Seed](std::process::hash_seed());
+                var m = OwnedMap![u32, u32, std::hash::Seed]::new(std::process::hash_seed());
                 var i = 0u32;
                 while i < 100u32 {
                     let old = m.@insert(&(), i, i * 2u32);
@@ -4215,7 +4215,7 @@ fn main() {
             fn label(n: u64) -> Buffer! { Buffer!::new().put(n) }
             fn drop(b: Buffer!) { b.dispose(); }
             fn main() -> i32 {
-                var v = OwnedVec!::new[Buffer!]();
+                var v = OwnedVec![Buffer!]::new();
                 v.@insert(0usize, label(1u64));
                 v.@insert(1usize, label(3u64));
                 v.@insert(1usize, label(2u64));
@@ -4238,7 +4238,7 @@ fn main() {
                     }
                 }
                 v.dispose_with(drop);
-                var n = OwnedVec!::new[u32]();
+                var n = OwnedVec![u32]::new();
                 n.@push(5u32);
                 n.@push(6u32);
                 n.@push(7u32);
@@ -4258,7 +4258,7 @@ fn main() {
         result = self.run_program('''
             use std::collections::vec::OwnedVec!;
             fn main() -> i32 {
-                var v = OwnedVec!::new[u32]();
+                var v = OwnedVec![u32]::new();
                 v.@insert(1usize, 5u32);
                 v.dispose();
                 0
@@ -4276,7 +4276,7 @@ fn main() {
             fn label(n: u64) -> Buffer! { Buffer!::new().put(n) }
             fn drop(b: Buffer!) { b.dispose(); }
             fn main() -> i32 {
-                var v = OwnedVec!::new[Buffer!]();
+                var v = OwnedVec![Buffer!]::new();
                 v.@push(label(1u64));
                 v.@push(label(2u64));
                 v.@push(label(3u64));
@@ -4336,10 +4336,10 @@ fn main() {
                 ok
             }
             fn main() -> i32 {
-                var m = OwnedMap!::new[u64, u64, std::hash::Seed](std::process::hash_seed());
-                var bufs = OwnedMap!::new[u64, Buffer!, std::hash::Seed](std::process::hash_seed());
+                var m = OwnedMap![u64, u64, std::hash::Seed]::new(std::process::hash_seed());
+                var bufs = OwnedMap![u64, Buffer!, std::hash::Seed]::new(std::process::hash_seed());
                 // model[k] is 0 for an absent key, its value + 1 otherwise.
-                var model = OwnedVec!::new[u64]();
+                var model = OwnedVec![u64]::new();
                 var i = 0usize;
                 while i < 512usize {
                     model.@push(0u64);
@@ -4433,7 +4433,7 @@ fn main() {
             extern "C" fn probe_allocations() -> u64;
             fn main() -> i32 {
                 let before = unsafe probe_allocations();
-                var m = OwnedMap!::new[u64, u64, std::hash::Seed](std::process::hash_seed());
+                var m = OwnedMap![u64, u64, std::hash::Seed]::new(std::process::hash_seed());
                 var i = 0u64;
                 while i < 100000u64 {
                     let old = m.@insert(&(), i * 11400714819323198485u64, i);
@@ -4459,7 +4459,7 @@ fn main() {
                 found
             }
             fn main() -> i32 {
-                var m = OwnedMap!::new[u64, u64, std::hash::Seed](std::process::hash_seed());
+                var m = OwnedMap![u64, u64, std::hash::Seed]::new(std::process::hash_seed());
                 let cx = ();
                 let none = m.@insert(&(), 1u64, 10u64);
                 let before = unsafe probe_allocations();

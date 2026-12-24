@@ -118,14 +118,14 @@ struct Wrap! { items: OwnedVec![T] }
 forall T where Dispose[T -> ()], Sized[T].
 instance Dispose[Wrap![T] -> ()] {
     fn dispose(w: Wrap![T]) -> () {
-        let deeper = Wrap!.{ items: OwnedVec!::new[Wrap![T]]() };
+        let deeper = Wrap!.{ items: OwnedVec![Wrap![T]]::new() };
         deeper.dispose();
         w.items.dispose()
     }
 }
 
 fn main() {
-    let w = Wrap!.{ items: OwnedVec!::new[u32]() };
+    let w = Wrap!.{ items: OwnedVec![u32]::new() };
     w.dispose();
 }
 """

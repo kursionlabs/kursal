@@ -1151,8 +1151,8 @@ class Infer:
         return C.Fn(tuple(subst(t, sub) for t in sig.ptypes), subst(sig.ret, sub), sig.unsafe, sig.places, sig.shared)
 
     def explicit_args(self, path: S.Path, sig: Sig, sub: dict[str, C.Type]) -> None:
-        """Type arguments written on a callee path: on its last segment, the function's own; on the type
-        segment of `Type[A]::f`, its impl's."""
+        """Type arguments written on a callee path: on its last segment, the function's own and no others;
+        on the type segment of `Type[A]::f`, its impl's."""
         segments, decl = path.segments, sig.decl
         own = segments[-1][1]
         for index, (_, args) in enumerate(segments[:-1]):
@@ -1162,11 +1162,11 @@ class Infer:
             if decl is not None and decl.kind == "method" and decl.impl is not None and decl.impl.forall else 0
         if own:
             explicit = [p for p in sig.params if not p.name.startswith("Env#")]
-            mine, impl = explicit[impl_params:], explicit[:impl_params]
-            params = next((ps for ps in (mine, impl + mine, impl) if len(ps) == len(own)), None)
-            if params is None:
+            # The function's own parameters only: an impl's are written on its type, `Type[A]::f`.
+            mine = explicit[impl_params:]
+            if len(mine) != len(own):
                 fail(f"{segments[-1][0]} takes {counted(len(mine), 'type argument')}", path.pos)
-            for p, a in zip(params, own):
+            for p, a in zip(mine, own):
                 if not isinstance(a, S.TIgnored) and a != S.TBrand("'_") and p.name in sub:
                     self.unify(sub[p.name], self.type(a), path.pos)
         if len(segments) >= 2 and segments[-2][1] and decl is not None and decl.kind == "method":

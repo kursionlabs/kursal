@@ -1326,6 +1326,12 @@ These are the places where Kursal differs from what one might expect.
   with the type's own. Another package writes a function, or a trait and its instance. A blanket
   impl, `forall M where Tr[M]. impl M`, is no inherent impl: its methods are found through its
   bounding traits, as every writer's `put` and `write` are found where `Write` is imported.
+- **An impl's head is its type or its bare name.** With type arguments, the head is a type, every
+  parameter given (`impl Vec![T, 'k]`; `impl Vec![T]` is `Vec! takes 2 type arguments, got 1`); bare,
+  `impl Vec!`, it only names the type whose namespace its methods join, and they bring their own
+  parameters (`forall T. fn new() -> exists 'k. ...`). A method's path carries the method's own type
+  arguments only, and its impl's go on the type: `Box[i32]::get`, `Vec!::new[u8]`, never
+  `Box::get[i32]` (`get takes 0 type arguments`).
 - **Instances.** A trait's inputs choose its instance, and its outputs (`forall T -> O.`) follow from
   them, so two instances overlap when their inputs do, whatever their outputs (`overlapping
   instances of Conv: (u32, u64) and (u32, u8)`), and each parameter an output names is in an input or

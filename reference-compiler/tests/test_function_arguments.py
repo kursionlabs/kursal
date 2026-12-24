@@ -46,7 +46,7 @@ class FunctionArgumentTests(unittest.TestCase):
             }''', 7)
 
     def test_impl_qualifiers_and_method_values(self):
-        for path in ('Box[i32]::get', 'Box::get[i32]', 'package::Box[i32]::get'):
+        for path in ('Box[i32]::get', 'package::Box[i32]::get'):
             with self.subTest(path=path):
                 self.run_source(DECLS + 'fn main() -> i32 { let f = ' + path + '; f(Box.{ value: 7i32 }) }', 7)
 
