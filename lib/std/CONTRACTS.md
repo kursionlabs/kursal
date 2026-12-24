@@ -131,7 +131,8 @@ std's holders:
 
 | Type | Module | Marker |
 |---|---|---|
-| `Box![T]` | `alloc::owned` | `Ownership[T]`: the heap `T` |
+| `BoxIn![T,'a]` | `alloc::owned` | `Ownership[T]`: the `T` in its block, so a `T` may hold one |
+| `BoundBox![T,'a,'k]` | `alloc::owned` | `Obligation[T]`: the box, owed back with the root of the brand its value is bound under |
 | `Allocation![T,'r]` | `alloc::owned` | `Obligation[T]`: the block to free |
 | `Array![T]` | `core::array` | `Ownership[T]`: the initialized elements |
 | `VecIn![T,'a]` | `alloc::collections::vec` | `Ownership[T]`: the initialized elements of its block, so a `T` may hold one |
@@ -151,14 +152,14 @@ hold bytes; a linear value written into them by an `unsafe` store is
 outside the check (condition 4 above) unless a type that carries its marker
 wraps them, as `VecIn!` wraps its block.
 
-A **fused owner** (`Box!`, `Array!`, `VecIn!`, `HashMapIn!`, `DrainIn!`,
+A **fused owner** (`BoxIn!`, `Array!`, `VecIn!`, `HashMapIn!`, `DrainIn!`,
 `Thread!`) carries `Ownership` where the parts it holds would carry
 `Obligation`, and so may sit inside what it owns (a tree). That is sound
 only while none of its operations gives out write access to its storage
 together with the owner itself by value: each takes `@self`, lending
 the storage only for the call, or consumes `self` and gives back parts that
 carry their `Obligation` again (`VecIn!::bind`'s `BoundVec!`,
-`Box!::bind`'s `Allocation!`). A function taking `self` and lending
+`BoxIn!::bind`'s `BoundBox!`). A function taking `self` and lending
 `@T` of its storage at once would let the owner be written into its own
 storage. Every value of a type that carries a marker is ended only by an
 operation that accounts for what it owns or owes: none has a safe `Dispose`
@@ -176,8 +177,8 @@ capability for that brand would therefore make the authority copyable too.
 memory source from the source's brand (below). The only ways to obtain an
 `Exclusive!['k]` are to be handed one or to mint a fresh brand nobody else
 has. Every minting entry point (`core::cap::Tag!::fresh`,
-`alloc::owned::Allocation!::adopt` and `adopt_value`, `VecIn!::bind`, `HashMapIn!::bind`,
-`Arena!::new`, `Buffer!::open`, ...) mints its brand internally and returns
+`alloc::owned::Allocation!::adopt` and `adopt_value`, `BoxIn!::bind`, `VecIn!::bind`, `HashMapIn!::bind`,
+`Arena!::new`, `Buffer!::bind`, ...) mints its brand internally and returns
 it **sealed** in an `exists`, so the brand is fresh per call and no caller
 can name it in advance. Opening the package (`let exists 'k. ...`) names
 it with a brand that is not already in scope, so the fresh brand never
@@ -439,7 +440,7 @@ double free.
 | `alloc::collections::hashmap::rebuild`, `rebuild_into` | `old` is the map's table of `old_cap` slots, taken from it, and `new_cap` a power of two with room for its entries and an empty slot left (for `rebuild_into`, `fresh` a table of `new_cap` empty slots); every entry moves to the new table, and `old` comes back empty to its source (`rebuild` gives it back), so every pointer into it dies |
 | `alloc::arena::free_chain_after_root_release` | `c` heads a chunk chain this arena built, **and** `Arena!::dispose` has already retired the root chunk's data buffer through `Allocation!::release`. Every header and every non-root data buffer is freed, so every arena pointer dies. Calling it without the prior `release` leaks the root buffer; calling it on a chain whose root was freed some other way double-frees it |
 | `alloc::heap::HeapAllocator::adopt_raw` | `p` is a live block of the heap's with no other owner; it becomes a linear, freeable `Uninit!`. Records extent 0, since the size did not travel with the address |
-| `alloc::heap::HeapAllocator::adopt_raw_sized` | `adopt_raw`'s obligation, **plus** `extent` is the size most recently requested for that block. With `adopt_raw` and `UninitIn!::adopt`, the only ways into an `Uninit!` from a bare pointer |
+| `alloc::heap::HeapAllocator::adopt_raw_sized` | `adopt_raw`'s obligation, **plus** `extent` is at most the size most recently requested for that block: a smaller one gives up the bytes past it, which nothing then reads or writes as part of the block, and a heap free takes no size. With `adopt_raw` and `UninitIn!::adopt`, the only ways into an `Uninit!` from a bare pointer |
 | `alloc::heap::UninitIn!::adopt` | the source of the brand the result is used at handed out the block at `ptr`, of `extent` bytes (now, or before its owner was given up with `into_parts_unchecked`), and no other owner of it exists. The brand is the result's type, so the obligation includes naming the right source: an owner at another brand would be grown or released through a source that never handed the block out |
 | `std::thread::trampoline` | `raw` is the `SpawnPayload[Env, Ret]` box `std::thread::spawn` built for the same `Env` and `Ret`, owned by nothing else: it is read, freed, and its closure called once. Reached only through the pointer `spawn` hands `libc::thread::spawn` |
 | `libc::thread::spawn` | `entry(arg)` is a call whose obligations hold on the new thread (`entry` is typed `unsafe fn(*u8) -> *u8` for that reason; section 2.5); `arg`'s pointee stays valid while the new thread may use it, and accesses to it from the two threads are safe to interleave. On failure (the errno) no thread ran and `entry` was not called |
@@ -525,7 +526,7 @@ a checked type; their obligation is the same kind of thing.
 | `alloc::buffer::BufferIn!::as_ptr` | the pointer is used only for the buffer's first `len` bytes, the initialized ones, and is invalidated by any later growth of the same buffer (which may reallocate) and by `dispose` or `dispose_in` |
 | `alloc::buffer::BufferIn!::tail_ptr` | the caller writes at most `remaining_capacity()` bytes (`cap - len` at the time of the call) through it, which `reserve(n)` makes at least `n`; the bytes are uninitialized until written and committed, and the pointer is invalidated by any later growth of the buffer and by `dispose` or `dispose_in`. It is the block's own address (`UninitIn!::as_ptr`), valid for the whole extent, not `as_ptr`'s |
 | `alloc::heap::UninitIn!::as_ptr` | the pointer is used only while the block lives, for at most its `extent` bytes, which may be uninitialized; growing or releasing the block ends it |
-| `alloc::heap::UninitIn!::into_parts_unchecked` | the block is not lost: it goes back to its source (the source itself takes blocks apart this way in `release` and `try_grow`), or gets an owner again through `adopt` at the same brand and extent. Unlike `into_raw`, open to every source, so a source that counts its blocks keeps its count |
+| `alloc::heap::UninitIn!::into_parts_unchecked` | the block is not lost: it goes back to its source (the source itself takes blocks apart this way in `release` and `try_grow`), or gets an owner again through `adopt` at the same brand and extent (a box holds the base meanwhile and adopts it back with `sizeof[T]()`, the size it asked its source for). Unlike `into_raw`, open to every source, so a source that counts its blocks keeps its count |
 | `alloc::arena::Arena!::alloc_bytes` | the returned run is reserved but **uninitialized** and unaligned; it must not outlive the arena |
 | `core::array::Array!::into_parts_unchecked` | every element left in the storage is accounted for (moved out through the pointer, or still tracked elsewhere), since a linear one would otherwise be dropped unseen; `into_parts` is the safe form, for a `Copy` `T` |
 | `core::mem::alloca` | the returned `*T` is used only until the calling function returns, when its storage is freed; and a linear value written there is moved out (or otherwise accounted for) before then. The checker tracks values and places, not raw storage: a linear `T` left in an `alloca` slot at return is dropped unseen |
@@ -534,7 +535,7 @@ a checked type; their obligation is the same kind of thing.
 | `alloc::collections::arena_vec::element_address`, `place` | The initial capacity and width (or the type `T`) match the vec that owns the header. The index is below its capacity. Only indices below its length are guaranteed initialized |
 | `alloc::collections::hashmap::table`, `key_at`, `value_at` | `base` is a block of the size `layout` gives for `cap` and `i` at most `cap - 1`; the pointers are used only while the block is live, and a key or value is read only in a slot whose control byte says it is full |
 | `core::mem::make_split_part` | `field` is not null and addresses aligned, initialized storage of `Field` that stays live, and is reached only through the returned capability, until that capability's root and every token split from it are consumed: the returned `Exclusive!` and `Ref` are fresh authority over it, tied to no `Allocation!`, so nothing in the types keeps the storage alive. `Ref::split` meets it by holding the parent's `Exclusive!` inside the `FieldSplit!` until every part is back. It returns only the part's fresh brand, never a `Link!`; `Link!` is restricted to `core::mem` and built only by `Ref::split`, so a part over unrelated storage cannot be merged into a parent |
-| `core::mem::lend` | `p` points at a live `T` that nothing else reads or writes while `f` runs. `Ref::update` discharges it with the brand's `Exclusive!`; `Box!::update` with the `Box!` it holds |
+| `core::mem::lend` | `p` points at a live `T` that nothing else reads or writes while `f` runs. `Ref::update` discharges it with the brand's `Exclusive!`; `BoxIn!::update` with the box it holds |
 | `core::array::Array!::from_parts` | `base` addresses `len` initialized `T`s that nothing else reads or writes while the array exists; or, for a shared view (`Str::view`, `Slice::view`, `Buffer!::view`), nothing writes them while it exists and it is only lent shared, then ended with `into_parts`; every later access is checked against `len` |
 | `alloc::collections::vec::VecIn!::slots` | the address is used only while the block lives and the vector is neither grown nor freed, for at most `cap` slots, reading only the first `len` |
 | `alloc::collections::hashmap::HashMapIn!::slots` | the table's pointers are used only while the map holds its block and its table is not built again (`insert_in`, `try_reserve_in`) |
@@ -674,7 +675,7 @@ about a pointer in the signature:
 
 | Function | Caller must guarantee |
 |---|---|
-| `alloc::owned::Allocation!::adopt` | the block `u` owns holds an initialized `T`, aligned for `T`, in at least `sizeof[T]()` bytes: the `Ref` it returns reads and writes it as one, under the fresh `Exclusive!` beside it. A heap block is aligned for every type, so in practice the obligation is the size and the contents. `adopt_value` is the checked form: it aborts on a block smaller than `sizeof[T]()` and writes the `T` itself. The library's own callers (`HashMap!`, `Buffer!::open`, `Box!::bind`) state at each call why the block qualifies, or why a `Ref` over uninitialized slots never leaves the module and is never read as a `T` |
+| `alloc::owned::Allocation!::adopt` | the block `u` owns holds an initialized `T`, aligned for `T`, in at least `sizeof[T]()` bytes: the `Ref` it returns reads and writes it as one, under the fresh `Exclusive!` beside it. A heap block is aligned for every type, so in practice the obligation is the size and the contents. `adopt_value` is the checked form: it aborts on a block smaller than `sizeof[T]()` and writes the `T` itself. The library's own callers (`HashMap!`, `Buffer!::bind`, `Box!::bind`) state at each call why the block qualifies, or why a `Ref` over uninitialized slots never leaves the module and is never read as a `T` |
 | `alloc::owned::Allocation!::release_storage` | every `T` the block holds is accounted for: moved out, never written, or still tracked by the caller, which keeps the returned storage and its contents. The block is given up without reading it, so a linear `T` left in it unaccounted would be dropped. `release` is the safe form, for a `Copy` `T`, and the library's one caller |
 | `std::io::File!::adopt` | the descriptor is live and open, with no other owner |
 | `std::io::read_into`, `read_to_end_from` | `fd` is a descriptor the caller may read: stdin, or one a `File!` it holds owns. Reading advances the descriptor's offset, which is that owner's state. The one safe reader, `Input!`, reads standard input, which it holds, or the descriptor of the `File!` it owns (`File!::input`); `std::process` reads a child's pipe through the `File!` that owns its end, one read at a time, so that `poll` tells when the next can be made |
@@ -734,7 +735,7 @@ signature". It does not mean "verified correct".**
   compiler at the target's width, so the guards hold on 32-bit and 64-bit
   targets alike.
 - `alloc::buffer::Buffer!::commit` aborts when the new length would pass
-  the capacity. Without the check, `open` would hand out a `Slice` longer
+  the capacity. Without the check, `bind` would hand out a `Slice` longer
   than the allocation, and the slice's own bounds check would admit
   out-of-bounds indices.
 
@@ -857,7 +858,8 @@ Types whose hidden representation protects authority or bounds:
 | `UninitIn!['a]`, `Uninit!` | `alloc::heap` | owns a block of the source `'a` (`Uninit!` the heap's, `'static`); forging one is an arbitrary `free`, or an arbitrary release into a source |
 | `Permit!['a]` | `alloc::heap` | the authority to get blocks from the source `'a`, issued by that source alone (`issue`, section 1); forging one lets any code allocate from a source, after it has stopped or ended |
 | `HeapSource` | `alloc::heap` | the heap as a source, lent only by `HeapAllocator`'s `Allocate` instance, with a permit for the call |
-| `Box![T]` | `alloc::owned` | sole owner of one heap `T` |
+| `BoxIn![T,'a]` | `alloc::owned` | sole owner of one `T` in a block of its source, of `sizeof[T]()` bytes, given back to that source; a forged one reads, writes and frees arbitrary memory |
+| `BoundBox![T,'a,'k]` | `alloc::owned` | the box whose value `bind` lent under `'k`; a forged one would give a box back while a `Ref` of `'k` still reads its value |
 | `Allocation![T,'r]` | `alloc::owned` | the right to free one block |
 | `Link!['f,'r]` | `core::mem` | names both a split part's fresh brand and the parent brand it was split from, so a forged part cannot be merged into an unrelated parent |
 | `FieldSplit![T,'r]` | `core::mem` | `Ref::split`'s receipt; holds the parent's `Exclusive!` while the parts are out, and hands it back only for every part, each as its own root |
@@ -879,7 +881,7 @@ Types whose hidden representation protects authority or bounds:
 | `ArenaMap[K,V,'k]`, `ArenaSet[K,'k]`, `MapState`, `Entry` | `alloc::collections::arena_map` | slots that index live entries; a forged map probes out of range, which `trap` stops |
 | `List[T,'k]`, `Cons[T,'k]`, `ListBuilder![T,'k]` | `alloc::collections::list` | a list is persistent: no code outside the module reaches a cell's `Ref`, so none can rewrite a cell a list holds (and make it cyclic). `ListBuilder!` writes only the cells of the list it is building, and is linear so that `finish` leaves no copy to link more cells onto the list it hands out |
 | `Arena!['k]`, `Chunk` | `alloc::arena` | one long-lived brand tied to a chunk chain this module built. It holds only `Copy` values (`alloc`, `alloc_slice`, `ref_in` and `List::cons` require `Copy`), so freeing its chunks unread loses nothing linear |
-| `BufferIn!['a]`, `Buffer!`, `OpenBuffer!['k]` | `alloc::buffer` | `BufferIn!['a]` owns a block of the source `'a`, its first `len` bytes written; `Buffer!`'s, the heap's, `dispose` frees with no capability, and any other is released through its source (`dispose_in`). `OpenBuffer!` plus the matching `Exclusive!` yields the owning `Buffer!` back |
+| `BufferIn!['a]`, `Buffer!`, `BoundBuffer!['k]` | `alloc::buffer` | `BufferIn!['a]` owns a block of the source `'a`, its first `len` bytes written; `Buffer!`'s, the heap's, `dispose` frees with no capability, and any other is released through its source (`dispose_in`). `BoundBuffer!` plus the matching `Exclusive!` yields the owning `Buffer!` back |
 | `FixedWriter!` | `alloc::fmt` | a buffer that never grows past `cap`; its contents are always a prefix of what was written |
 | `HeapAllocator`, `Storage` | `alloc::heap` | zero-field receivers for the allocator's static methods; they own no memory |
 | `AlignProbe[T]` | `core::mem` | never built; `alignof` takes only its size |

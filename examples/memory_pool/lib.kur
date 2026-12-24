@@ -15,8 +15,8 @@
 //
 // The program fills two pool buffers, a pool vector of numbers, a pool
 // vector of pool buffers, a pool map of squares and a heap buffer, reads
-// the numbers through a binding, looks up and drains maps keyed by pool
-// buffers, sorts a heap vector with scratch room from the pool, and stops
+// the numbers through a binding, binds a pool box, looks up and drains maps
+// keyed by pool buffers, sorts a heap vector with scratch room from the pool, and stops
 // the pool. The numbers still take what fits in their
 // room, and the map is still read, which needs no allocation. Then it
 // returns the blocks one at a time, the buffers in the vector through it:
@@ -27,6 +27,7 @@
 
 use std::buffer::{Buffer!, BufferIn!};
 use std::collections::hashmap::HashMapIn!;
+use std::owned::BoxIn!;
 use std::collections::vec::{Vec!, VecIn!};
 use std::dispose::Discharge;
 use std::cap::{Brand, fresh};
@@ -252,6 +253,12 @@ fn main() -> i32 {
     // entries still in it, the other after taking every one; either way
     // every buffer and the table go back to the pool.
     let out_before = pool.source.&live();
+    // A box in the pool, bound to read its value in place, then given back.
+    let boxed = BoxIn![u64, 'p]::new_in(&pool, 40u64);
+    let exists 'b. (box_tag, box_ref, box_bound) = boxed.bind();
+    let forty = box_ref.copy(&box_tag);
+    let boxed = box_bound.discharge(box_tag);
+    let unboxed = boxed.into_value_in(&pool);
     var names = HashMapIn![BufferIn!['p], BufferIn!['p], Seed, 'p]::new_in(&pool, Seed::new(5u64, 6u64));
     let first_old = names.@insert_in(&pool, &(), BufferIn!::new_in(&pool).write_static_in(&pool, "a"), BufferIn!::new_in(&pool).write_static_in(&pool, "x"));
     let second_old = names.@insert_in(&pool, &(), BufferIn!::new_in(&pool).write_static_in(&pool, "b"), BufferIn!::new_in(&pool).write_static_in(&pool, "y"));
@@ -297,7 +304,7 @@ fn main() -> i32 {
         key.dispose_in(&cx);
         value.dispose_in(&cx);
     });
-    if !found || taken != 1usize || pool.source.&live() != out_before {
+    if !found || taken != 1usize || forty != 40u64 || unboxed != 40u64 || pool.source.&live() != out_before {
         unsafe abort();
     }
     // A heap vector sorted stably with scratch room from the pool, which

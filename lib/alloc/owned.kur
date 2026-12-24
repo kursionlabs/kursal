@@ -1,8 +1,13 @@
-//! Heap ownership and the records used to open and close a block's domain.
-// `alloc::owned` -- the records that own heap storage: `Box![T]`
-// (one heap-allocated `T`) and `Allocation![T,'r]` (the right to free a
-// block). The allocator-free half of the vocabulary -- `Ref` and the field
-// split -- is `core::mem`, whose header describes both.
+//! Boxes, and the records used to bind and release a block's domain.
+// `alloc::owned` -- `BoxIn![T, 'a]` (one `T` in a block of the memory
+// source `'a`; `Box![T]` is the heap's), its binding receipt `BoundBox!`,
+// and `Allocation![T,'r]` (the right to free a raw heap block). The
+// allocator-free half of the vocabulary -- `Ref` and the field split -- is
+// `core::mem`, whose header describes both.
+//
+// A box binds as a vector or a map does: `bind` gives a fresh root, a `Ref`
+// to the value and a `BoundBox!` receipt, which holds the box and owes it
+// back until `Discharge` takes the root.
 //
 // `Allocation!::adopt` (unsafe) and `adopt_value` (checked) are the only
 // producers of an `Allocation!`, and they read the base and extent off the
@@ -14,23 +19,24 @@
 
 use package as alloc;
 
-use alloc::heap::{Uninit!, HeapAllocator, AllocError, Storage, abort};
+use alloc::heap::{AllocError, AllocateIn, HeapAllocator, Release, Uninit!, UninitIn!, abort, alloc_in, try_alloc_in};
 use core::option::Result;
 use core::cap::{Brand, Exclusive!, Tag!};
 use core::marker::{Obligation, Ownership, obligation, ownership};
 use core::mem::{Ref, lend, sizeof};
 use core::ptr::NonNull;
 
-/// Sole ownership of one heap-allocated `T`. Restricted, like everything in
-/// `core::mem`: only this module may construct or destructure these records.
+/// Sole ownership of one `T` in a block of the memory source `'a`.
+/// Restricted, like everything in `core::mem`: only this module may
+/// construct or destructure these records.
 ///
-/// Carries no brand: a `Box!` is unshared, so there is nothing for a brand
-/// to witness. One appears when `bind` splits it and goes away when its
-/// `Allocation!` is discharged. Carries no extent: the block's size is `sizeof[T]()`, which
-/// `new`/`try_new` allocate and `bind` recomputes, so the
-/// `Box!` -> `bind` -> `discharge` -> `Box!` round trip is lossless without
-/// storing it. See `Allocation!`'s `Discharge` instance for the one narrowing
-/// direction.
+/// Carries no brand of its own: a box is unshared, so there is nothing for a
+/// brand to witness. One appears when `bind` lends its value and goes away
+/// when its `BoundBox!` is discharged. Carries no extent: the block's size
+/// is `sizeof[T]()`, which `new_in` allocates and every release restates, so
+/// a box gives its source back exactly the block it took. A heap box made
+/// from a larger block (`Allocation!`'s `Discharge` instance) is the one
+/// narrowing, which the heap allows.
 ///
 /// It owns the `T` in its block, and carries an `Ownership[T]` for the
 /// ownership-cycle check (`core::marker`): a `Box![Node!]` in a `Node!` is
@@ -38,10 +44,25 @@ use core::ptr::NonNull;
 ///
 /// The block's base is a `NonNull`, so a `Box!` has its niche
 /// (`core::ptr`): `Option[Box![T]]` is one pointer, `None` a null one.
-forall T.
-struct Box! {
+forall T, 'a.
+struct BoxIn! {
     ptr: NonNull[T],
     owns: Ownership[T],
+}
+
+/// A box on the heap.
+forall T.
+type Box! = BoxIn![T, 'static];
+
+/// A bound box: the box, held until the root of its binding's brand comes
+/// back. Restricted: only `bind` makes one. It owes the value
+/// (`Obligation[T]`) besides owning it, so it cannot be stored inside the
+/// `T`.
+forall T, 'a, 'k.
+struct BoundBox! {
+    boxed: BoxIn![T, 'a],
+    owes: Obligation[T],
+    marker: Brand['k],
 }
 
 /// The right to free one heap block, under brand `'r`.
@@ -65,7 +86,7 @@ struct Box! {
 /// It is an obligation for the `T` in the block, and carries an
 /// `Obligation[T]` (`core::marker`): no `T` may hold one, by value or
 /// through what it owns. Stored in its own block, it could be ended by
-/// nothing. Recursive data goes through `Box!`, which owns its block.
+/// nothing. Recursive data goes through a box, which owns its block.
 ///
 /// The base is a `NonNull`, as `Box!`'s is: a record that holds one has
 /// its niche.
@@ -77,40 +98,45 @@ struct Allocation! {
     owes: Obligation[T],
 }
 
-forall T where Sized[T].
-impl Box![T] {
-    /// Moves `value` into a new heap block. Aborts if allocation fails.
+forall T, 'a where Sized[T].
+impl BoxIn![T, 'a] {
+    /// Moves `value` into a new block of `source`'s. Aborts if allocation
+    /// fails.
     ///
-    /// Not built on `try_new`: after `abort()` in a derived version, the
-    /// `Err` arm would still have to produce a `Box![T]` while holding
-    /// `try_new`'s returned `T`, which it can neither store (there is no
-    /// allocation) nor drop (`T` may be linear). `HeapAllocator::grow` can be
-    /// layered because its error arm hands back an `Uninit!`, the very thing
-    /// it returns. So `new` calls `HeapAllocator::alloc` directly.
-    fn new(value: T) -> Box![T] {
-        let u = HeapAllocator::alloc(sizeof[T]());
-        let raw = u.into_raw();
+    /// Not built on `try_new_in`: after `abort()` in a derived version, the
+    /// `Err` arm would still have to produce a box while holding the `T`
+    /// `try_new_in` hands back, which it can neither store (there is no
+    /// block) nor drop (`T` may be linear). So `new_in` takes its block from
+    /// the aborting `alloc_in` directly.
+    forall C, S where AllocateIn[C -> S, 'a].
+    fn new_in(&source: C, value: T) -> BoxIn![T, 'a] {
+        let block = alloc_in(&source, sizeof[T]());
+        // `into_parts_unchecked`'s obligation: the block stays out of its
+        // source, owned by the box from here on, and goes back with the
+        // same base and size (`into_value_in`).
+        let (raw, n) = unsafe block.into_parts_unchecked();
         let p = unsafe (raw as *T);
         unsafe *p = value;
-        // `new_unchecked`'s obligation: `alloc` aborts rather than return
-        // null, so `p` is the base of a block.
-        Box!.{ ptr: unsafe NonNull::new_unchecked(p), owns: ownership() }
+        // `new_unchecked`'s obligation: a block's base is never null.
+        BoxIn!.{ ptr: unsafe NonNull::new_unchecked(p), owns: ownership() }
     }
 
-    /// Moves `value` into a new heap block, or hands it back with the
-    /// allocation failure.
+    /// Moves `value` into a new block of `source`'s, or hands it back with
+    /// the allocation failure.
     ///
     /// The fallible constructor. The error arm hands `value` back unmoved, so
     /// a linear `T` survives an allocation failure and the caller must decide
     /// what happens to it.
-    fn try_new(value: T) -> Result[Box![T], (AllocError, T)] {
-        match Storage::try_alloc(sizeof[T]()) {
-            Ok(u) => {
-                let raw = u.into_raw();
+    forall C, S where AllocateIn[C -> S, 'a].
+    fn try_new_in(&source: C, value: T) -> Result[BoxIn![T, 'a], (AllocError, T)] {
+        match try_alloc_in(&source, sizeof[T]()) {
+            Ok(block) => {
+                // `into_parts_unchecked`'s obligation: as in `new_in`.
+                let (raw, n) = unsafe block.into_parts_unchecked();
                 let p = unsafe (raw as *T);
                 unsafe *p = value;
-                // `new_unchecked`'s obligation: a block `try_alloc` gave.
-                Result::Ok.(Box!.{ ptr: unsafe NonNull::new_unchecked(p), owns: ownership() })
+                // `new_unchecked`'s obligation: a block's base is never null.
+                Result::Ok.(BoxIn!.{ ptr: unsafe NonNull::new_unchecked(p), owns: ownership() })
             } Err(e) => Result::Err.((e, value)),
         }
     }
@@ -122,51 +148,88 @@ impl Box![T] {
     fn update(@self, @f: closure(@_: T) -> Ret) -> Ret {
         let { ptr: p, owns: _ } = self;
         let ret = unsafe lend(p.as_ptr(), @f);
-        self = Box!.{ ptr: p, owns: ownership() };
+        self = BoxIn!.{ ptr: p, owns: ownership() };
         ret
     }
 
-    /// Frees the allocation and returns the contained `T`. Freeing the
-    /// storage does not consume what is in it: a linear `T` (a nested
-    /// `Box!`, say) must go back to the caller rather than be dropped.
-    /// To end the `T` as well, dispose of the `Box!` instead.
-    fn into_value(self) -> T {
+    /// Gives the block back to `source` and returns the contained `T`.
+    /// Freeing the storage does not consume what is in it: a linear `T` (a
+    /// nested box, say) must go back to the caller rather than be dropped.
+    /// To end the `T` as well, dispose of the box instead (`dispose_in`).
+    forall A where Release[A -> 'a].
+    fn into_value_in(self, &source: A) -> T {
         let { ptr: p, owns: _ } = self;
         let p = p.as_ptr();
         let v = unsafe *p;
-        let raw = unsafe (p as *u8);
-        let u = Dispose::dispose(unsafe HeapAllocator::adopt_raw(raw));
+        // `adopt`'s obligation: the box's block, of `sizeof[T]()` bytes,
+        // taken from this source and owned by nothing else now.
+        let block = unsafe UninitIn!::adopt(unsafe (p as *u8), sizeof[T]());
+        Release[A -> 'a]::release(&source, block);
         v
     }
 
-    /// Binds the box to a fresh domain: the right to access (`Exclusive!`,
-    /// the root), a `Ref` to the value, and the right to free
-    /// (`Allocation!`), the receipt that owes the box back. The same shape as
-    /// a vector's or a map's `bind`: root, view, receipt. Discharging the
-    /// `Allocation!` is the exact inverse and the only way back to a
-    /// `Box![T]`.
-    ///
-    /// Goes through `Allocation!::adopt` so there is one place an allocation
-    /// record is created. `adopt_raw_sized`'s precondition holds: `p` is the
-    /// base of a single live block allocated by `new`/`try_new`; `self` was
-    /// consumed above, so no other owner exists; and `sizeof[T]()` is exactly
-    /// the size they requested.
-    fn bind(self) -> exists '1. (Exclusive!['1], Ref[T, '1], Allocation![T, '1]) {
-        let { ptr: p, owns: _ } = self;
-        let raw = unsafe (p.as_ptr() as *u8);
-        let u = unsafe HeapAllocator::adopt_raw_sized(raw, sizeof[T]());
-        // `adopt`'s obligation: a `Box![T]` holds an initialized `T` at the
-        // base of a heap block of `sizeof[T]()` bytes.
-        let exists '1. (record, tag, value) = unsafe Allocation!::adopt[T](u);
-        pack '1. (tag, value, record)
+    /// A `Ref` to the value under a fresh brand, with the brand's root and
+    /// the receipt that holds the box until the root comes back
+    /// (`Discharge`): root, view, receipt, as a vector's or a map's `bind`.
+    fn bind(self) -> exists 'k. (Exclusive!['k], Ref[T, 'k], BoundBox![T, 'a, 'k]) {
+        let p = self.ptr.as_ptr();
+        let exists 'k. (marker, tag) = Tag!::fresh();
+        // `from_raw`'s obligation: the brand is fresh, so no other `Ref` of
+        // it exists; `p` is the box's initialized `T`, which the receipt
+        // holds and nothing else reaches until the root comes back.
+        let value = unsafe Ref::from_raw(p, marker);
+        pack 'k. (tag, value, BoundBox!.{ boxed: self, owes: obligation(), marker })
     }
 }
 
-/// Frees the allocation, then disposes of the `T` that was in it.
+forall T, 'a where Dispose[T -> ()], Sized[T].
+impl BoxIn![T, 'a] {
+    /// Gives the block back to `source`, then disposes of the `T` that was
+    /// in it.
+    forall A where Release[A -> 'a].
+    fn dispose_in(self, &source: A) -> () {
+        self.into_value_in(&source).dispose()
+    }
+}
+
+/// Gives the box back for the root of its binding: every capability of the
+/// brand has come back with it, so no `Ref` of it is used again.
+forall T, 'a, 'k.
+instance Discharge[BoundBox![T, 'a, 'k] -> Exclusive!['k], BoxIn![T, 'a]] {
+    fn discharge(receipt: BoundBox![T, 'a, 'k], tag: Exclusive!['k]) -> BoxIn![T, 'a] {
+        let { boxed, owes: _, marker: _ } = receipt;
+        let ended = Dispose::dispose(tag);
+        boxed
+    }
+}
+
+// The heap's boxes: made and freed without a source.
+forall T where Sized[T].
+impl BoxIn![T, 'static] {
+    /// Moves `value` into a new heap block. Aborts if allocation fails
+    /// (`new_in`, at the heap).
+    fn new(value: T) -> Box![T] {
+        Box![T]::new_in(&(HeapAllocator.{}), value)
+    }
+
+    /// Moves `value` into a new heap block, or hands it back with the
+    /// allocation failure (`try_new_in`, at the heap).
+    fn try_new(value: T) -> Result[Box![T], (AllocError, T)] {
+        Box![T]::try_new_in(&(HeapAllocator.{}), value)
+    }
+
+    /// Frees the block and returns the contained `T` (`into_value_in`, at
+    /// the heap).
+    fn into_value(self) -> T {
+        self.into_value_in(&(HeapAllocator.{}))
+    }
+}
+
+/// Frees a heap box, then disposes of the `T` that was in it.
 forall T where Dispose[T -> ()], Sized[T].
-instance Dispose[Box![T] -> ()] {
-    fn dispose(o: Box![T]) -> () {
-        o.into_value().dispose()
+instance Dispose[BoxIn![T, 'static] -> ()] {
+    fn dispose(o: BoxIn![T, 'static]) -> () {
+        o.dispose_in(&(HeapAllocator.{}))
     }
 }
 
@@ -257,27 +320,26 @@ impl Allocation![T, 'r] {
 
 }
 
-/// `Box!::bind`'s exact inverse: retires the brand and hands back sole
-/// ownership of the block as a `Box![T]`.
+/// Retires the brand and hands back sole ownership of the block as a heap
+/// box, which then owns the `T` in it.
 ///
 /// Demands the domain's root, `Exclusive!['r]`, by value, as
 /// `release_storage` does: presenting it proves every access capability
 /// of this brand has come back, and no `Ref` of 'r is usable after
 /// the discharge consumed it.
 ///
-/// Drops the receipt's extent, since `Box![T]` records its size in its type.
-/// For a record from `Box!::bind` that is exact. For one from `adopt` or
-/// `adopt_value` over a larger block, discharging narrows the claim to
-/// `sizeof[T]()`. That cannot break a free (`free` takes no size, and
-/// `Box!`'s only terminal path is `into_value` -> `adopt_raw` ->
-/// `free`), and the block holds the initialized `T` that `adopt`'s
-/// obligation, or `adopt_value`'s write, put there.
+/// Drops the receipt's extent, since a box records its size in its type:
+/// over a block larger than `sizeof[T]()` (from `adopt` or `adopt_value`),
+/// the box claims only its first `sizeof[T]()` bytes, which the heap allows
+/// (`HeapAllocator::adopt_raw_sized`: an extent at most the size requested),
+/// and the block holds the initialized `T` that `adopt`'s obligation, or
+/// `adopt_value`'s write, put there.
 forall T, 'r.
 instance Discharge[Allocation![T, 'r] -> Exclusive!['r], Box![T]] {
     fn discharge(receipt: Allocation![T, 'r], cap: Exclusive!['r]) -> Box![T] {
         let { ptr: p, extent: n, marker: m, owes: _ } = receipt;
         let retired = cap.dispose();
-        Box!.{ ptr: p, owns: ownership() }
+        BoxIn!.{ ptr: p, owns: ownership() }
     }
 }
 

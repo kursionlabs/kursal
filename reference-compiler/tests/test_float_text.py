@@ -108,7 +108,7 @@ use std::parse::{ParseError, parse_all};
 
 // TEXT read back as an `f64`: 0 when it gives `bits` again (some NaN for a NaN), else 1.
 fn misread(text: Buffer!, bits: u64) -> u32 {
-    var exists 'b. (tag, bytes, open) = text.open();
+    var exists 'b. (tag, bytes, open) = text.bind();
     let parsed: Result[f64, ParseError] = parse_all(&tag, bytes.as_str());
     open.discharge(tag).dispose();
     let same = match parsed {
@@ -120,7 +120,7 @@ fn misread(text: Buffer!, bits: u64) -> u32 {
 
 // TEXT read back as an `f32`, as `misread`.
 fn misread_single(text: Buffer!, bits: u32) -> u32 {
-    var exists 'b. (tag, bytes, open) = text.open();
+    var exists 'b. (tag, bytes, open) = text.bind();
     let parsed: Result[f32, ParseError] = parse_all(&tag, bytes.as_str());
     open.discharge(tag).dispose();
     let same = match parsed {
@@ -141,7 +141,7 @@ fn single(out: Buffer!, bits: u32) -> (Buffer!, u32) {
 }
 
 fn parsed(text: Buffer!) -> f64 {
-    var exists 'b. (tag, bytes, open) = text.open();
+    var exists 'b. (tag, bytes, open) = text.bind();
     let x: Result[f64, ParseError] = parse_all(&tag, bytes.as_str());
     open.discharge(tag).dispose();
     match x {
@@ -250,7 +250,7 @@ fn bits(&cx: C, line: Str['k]) -> u64 {
 
 fn main() -> i32 {
     let input = match stdin().read_to_end() { Result::Ok(t) => t, Result::Err(_e) => trap() };
-    var exists 'b. (tag, bytes, open) = input.open();
+    var exists 'b. (tag, bytes, open) = input.bind();
     var lines = Cursor::new(bytes.as_str());
     var out = Buffer!::new();
     var reading = true;
