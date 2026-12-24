@@ -339,18 +339,18 @@ impl Arena!['k] {
 // ------------------------------------------------------------- contexts --
 /// A context that lends an arena with its capability. It is what code that
 /// allocates in domain `'k` takes, as `@cx: C` with
-/// `where Allocate[C -> R, 'k]`, the way code that only reads or writes it
+/// `where Place[C -> R, 'k]`, the way code that only reads or writes it
 /// takes `core::cap::Mutate`. `Domain!['k]` is the plain pair; a program may
 /// keep both in a context of its own and lend them through these instances.
 ///
-///     let (tag, arena, rest) = Allocate[C -> R, 'k]::open(cx);
+///     let (tag, arena, rest) = Place[C -> R, 'k]::open(cx);
 ///     let r = &arena.alloc(&tag, value);
-///     cx = Allocate[C -> R, 'k]::close(tag, arena, rest);
+///     cx = Place[C -> R, 'k]::close(tag, arena, rest);
 ///
 /// `Arena!::alloc`, `alloc_slice` and `alloc_bytes` are the primitives the
 /// context forms below call once a context is open.
 forall Self -> R, 'k.
-trait Allocate {
+trait Place {
     /// Takes the capability, the arena and the rest of the context out of `cx`.
     fn open(cx: Self) -> (Exclusive!['k], Arena!['k], R);
     /// Puts the capability, the arena and the rest back together as the context.
@@ -359,16 +359,16 @@ trait Allocate {
 
 /// The seed the arena a context lends hashes its maps' keys under
 /// (`Arena!::seed`).
-forall C, R, 'k where Allocate[C -> R, 'k].
+forall C, R, 'k where Place[C -> R, 'k].
 fn seed(@cx: C) -> Seed {
-    var (tag, arena, rest) = Allocate[C -> R, 'k]::open(cx);
+    var (tag, arena, rest) = Place[C -> R, 'k]::open(cx);
     let s = arena.&seed();
-    cx = Allocate[C -> R, 'k]::close(tag, arena, rest);
+    cx = Place[C -> R, 'k]::close(tag, arena, rest);
     s
 }
 
 /// An arena with the one capability for its domain: the context for code
-/// that reads, writes and allocates there (`Mutate`, `Allocate`), and reads
+/// that reads, writes and allocates there (`Mutate`, `Place`), and reads
 /// text of it (`Read`).
 forall 'k.
 exposed struct Domain! {
@@ -410,7 +410,7 @@ instance Mutate[Domain!['k] -> Arena!['k], 'k] {
 
 /// A domain lends its arena with its capability.
 forall 'k.
-instance Allocate[Domain!['k] -> (), 'k] {
+instance Place[Domain!['k] -> (), 'k] {
     fn open(cx: Domain!['k]) -> (Exclusive!['k], Arena!['k], ()) {
         let { tag, arena } = cx;
         (tag, arena, ())
@@ -432,11 +432,11 @@ instance Read[Domain!['k] -> 'k] {
 
 /// `value`, put in the context's arena. `T` is `Copy`, as for
 /// `Arena!::alloc`.
-forall T, C, R, 'k where Copy[T], Allocate[C -> R, 'k], Sized[T].
+forall T, C, R, 'k where Copy[T], Place[C -> R, 'k], Sized[T].
 fn ref_in(@cx: C, value: T) -> Ref[T, 'k] {
-    var (tag, arena, rest) = Allocate[C -> R, 'k]::open(cx);
+    var (tag, arena, rest) = Place[C -> R, 'k]::open(cx);
     let r = arena.@alloc(@tag, value);
-    cx = Allocate[C -> R, 'k]::close(tag, arena, rest);
+    cx = Place[C -> R, 'k]::close(tag, arena, rest);
     r
 }
 
@@ -444,9 +444,9 @@ impl Buffer! {
     /// The buffer's bytes copied into the context's arena in one block of
     /// exactly their length, as text that lives as long as the arena; the
     /// buffer is freed. `Buffer!::new().put("x").put(n).save(@cx)`.
-    forall C, R, 'k where Allocate[C -> R, 'k].
+    forall C, R, 'k where Place[C -> R, 'k].
     fn save(self, @cx: C) -> Str['k] {
-        var (tag, arena, rest) = Allocate[C -> R, 'k]::open(cx);
+        var (tag, arena, rest) = Place[C -> R, 'k]::open(cx);
         var buffer = self;
         let p = unsafe buffer.&as_ptr();
         let n = buffer.&len();
@@ -454,7 +454,7 @@ impl Buffer! {
         let u = unsafe copy_bytes(dest, p, n);
         let u2 = buffer.dispose();
         let saved = unsafe Str::from_raw_parts_branded(dest, n, arena.marker);
-        cx = Allocate[C -> R, 'k]::close(tag, arena, rest);
+        cx = Place[C -> R, 'k]::close(tag, arena, rest);
         saved
     }
 }
@@ -462,35 +462,35 @@ impl Buffer! {
 /// The bytes of `text`, read through `from`, lent shared, copied into the
 /// arena `to` lends: how text moves from one arena to another, so that the
 /// first can be destroyed while the copy lives on.
-forall C, D, Q, 'j, 'k where Read[C -> 'j], Allocate[D -> Q, 'k].
+forall C, D, Q, 'j, 'k where Read[C -> 'j], Place[D -> Q, 'k].
 fn copy_str(text: Str['j], &from: C, @to: D) -> Str['k] {
-    var (tag, arena, rest) = Allocate[D -> Q, 'k]::open(to);
+    var (tag, arena, rest) = Place[D -> Q, 'k]::open(to);
     let (p, n) = text.into_parts();
     let dest = unsafe arena.@alloc_bytes(n);
     // Read inside the witness's closure: a context need lend the capability
     // only while `read` runs (`Read`).
     let u = Read[C -> 'j]::read(&from, |&w| unsafe copy_bytes(dest, p, n));
     let copied = unsafe Str::from_raw_parts_branded(dest, n, arena.marker);
-    to = Allocate[D -> Q, 'k]::close(tag, arena, rest);
+    to = Place[D -> Q, 'k]::close(tag, arena, rest);
     copied
 }
 
 /// The bytes of `first` then `second`, in one new block of the arena.
-forall C, R, 'j where Allocate[C -> R, 'j].
+forall C, R, 'j where Place[C -> R, 'j].
 fn concat(@cx: C, first: Str['j], second: Str['j]) -> Str['j] {
-    let (tag, arena, rest) = Allocate[C -> R, 'j]::open(cx);
+    let (tag, arena, rest) = Place[C -> R, 'j]::open(cx);
     var d = Domain!.{ tag, arena };
     let joined = Buffer!::new().write(&d, first).write(&d, second).save(@d);
     let { tag, arena } = d;
-    cx = Allocate[C -> R, 'j]::close(tag, arena, rest);
+    cx = Place[C -> R, 'j]::close(tag, arena, rest);
     joined
 }
 
 /// Text followed by the unsigned decimal digits of `n`, written directly
 /// into the arena.
-forall C, R, 'k where Allocate[C -> R, 'k].
+forall C, R, 'k where Place[C -> R, 'k].
 fn append_decimal(@cx: C, prefix: Str['k], n: u64) -> Str['k] {
-    var (tag, arena, rest) = Allocate[C -> R, 'k]::open(cx);
+    var (tag, arena, rest) = Place[C -> R, 'k]::open(cx);
     let (src, start) = prefix.into_parts();
     var digits = 1usize;
     var remaining = n;
@@ -511,7 +511,7 @@ fn append_decimal(@cx: C, prefix: Str['k], n: u64) -> Str['k] {
         remaining = remaining / 10u64;
     }
     let text = unsafe Str::from_raw_parts_branded(dest, len, arena.marker);
-    cx = Allocate[C -> R, 'k]::close(tag, arena, rest);
+    cx = Place[C -> R, 'k]::close(tag, arena, rest);
     text
 }
 

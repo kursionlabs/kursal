@@ -132,7 +132,7 @@ exposed struct Domain! {
 ```
 
 It lends both to the standard library: every arena structure takes the context by place, `@cx`,
-bounded by `core::cap::Mutate` where it reads or writes the domain and by `alloc::arena::Allocate`
+bounded by `core::cap::Mutate` where it reads or writes the domain and by `alloc::arena::Place`
 where it allocates there, so `@cx` is all a call needs. Every value of the storage is a `Copy` view
 branded `'k`:
 

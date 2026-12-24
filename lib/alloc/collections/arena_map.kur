@@ -11,7 +11,7 @@
 // Keys are hashed and compared through `core::hash::Hash[K, C, H]` and
 // `Eq[K, K, C]`, under the same context `C` that lends the domain's
 // capability (`Read`) and,
-// to insert, the arena (`Allocate`): a key that points into the domain
+// to insert, the arena (`Place`): a key that points into the domain
 // (text, a vec, a program's own tree) is read under that context.
 // A map hashes with its builder `B` (`core::hash::BuildHash`), which it
 // makes from the arena's seed (`Arena!::seed`) when it is made: SipHash
@@ -38,7 +38,7 @@
 
 use package as alloc;
 
-use alloc::arena::{Allocate, Domain!, ref_in, seed};
+use alloc::arena::{Place, Domain!, ref_in, seed};
 use alloc::collections::arena_vec::ArenaVec;
 use alloc::collections::group::{load, lowest_byte, matching, not_full, rest};
 use alloc::heap::{checked_add, checked_mul};
@@ -174,7 +174,7 @@ fn set_slot(@cx: C, slots: Slots['k], i: usize, hash: u32, value: usize) {
 forall K, V, B, 'k where Copy[K], Copy[V], Sized[K], Sized[V], Copy[B].
 impl ArenaMap[K, V, B, 'k] {
     /// An empty map in the context's arena.
-    forall C, R, H where Allocate[C -> R, 'k], BuildHash[B -> H].
+    forall C, R, H where Place[C -> R, 'k], BuildHash[B -> H].
     fn new(@cx: C) -> ArenaMap[K, V, B, 'k] {
         let builder = BuildHash[B -> H]::from_seed(seed(@cx));
         let state = MapState.{ slots: Option::None, entries: ArenaVec::new(@cx), count: 0usize, builder };
@@ -256,7 +256,7 @@ impl ArenaMap[K, V, B, 'k] {
     }
 
     /// The live keys, in insertion order, in a new vec.
-    forall C, R, Q where Mutate[C -> R, 'k], Allocate[C -> Q, 'k], Read[C -> 'k].
+    forall C, R, Q where Mutate[C -> R, 'k], Place[C -> Q, 'k], Read[C -> 'k].
     fn keys(self, @cx: C) -> ArenaVec[K, 'k] {
         let entries = self.state.copy(&cx).entries;
         let out: ArenaVec[K, 'k] = ArenaVec::new(@cx);
@@ -272,7 +272,7 @@ impl ArenaMap[K, V, B, 'k] {
     }
 
     /// The values, in their keys' insertion order, in a new vec.
-    forall C, R, Q where Mutate[C -> R, 'k], Allocate[C -> Q, 'k], Read[C -> 'k].
+    forall C, R, Q where Mutate[C -> R, 'k], Place[C -> Q, 'k], Read[C -> 'k].
     fn values(self, @cx: C) -> ArenaVec[V, 'k] {
         let entries = self.state.copy(&cx).entries;
         let out: ArenaVec[V, 'k] = ArenaVec::new(@cx);
@@ -407,7 +407,7 @@ impl ArenaMap[K, V, B, 'k] {
     /// `alloc::collections::hashmap` replaces one, and keeps its place in
     /// the order; a new key goes at the end, and so does a removed one
     /// coming back.
-    forall C, R, Q, H where Mutate[C -> R, 'k], Allocate[C -> Q, 'k], HashesBy[K, C, B -> H], Eq[K, K, C], Read[C -> 'k].
+    forall C, R, Q, H where Mutate[C -> R, 'k], Place[C -> Q, 'k], HashesBy[K, C, B -> H], Eq[K, K, C], Read[C -> 'k].
     fn insert(self, @cx: C, key: K, value: V) -> Option[V] {
         let h = self.state.copy(&cx);
         let slots = match h.slots {
@@ -438,7 +438,7 @@ impl ArenaMap[K, V, B, 'k] {
 
     /// The value of `key`; when it is not in the map, `default` is inserted
     /// under it first.
-    forall C, R, Q, H where Mutate[C -> R, 'k], Allocate[C -> Q, 'k], HashesBy[K, C, B -> H], Eq[K, K, C], Read[C -> 'k].
+    forall C, R, Q, H where Mutate[C -> R, 'k], Place[C -> Q, 'k], HashesBy[K, C, B -> H], Eq[K, K, C], Read[C -> 'k].
     fn get_or_insert(self, @cx: C, key: K, default: V) -> V {
         match self.get(&cx, key) {
             Some(v) => v,
@@ -452,7 +452,7 @@ impl ArenaMap[K, V, B, 'k] {
     /// Maps `key` to `f` of its value, or of `default` when it is not in the
     /// map, and returns the new value. `f` is lent the context, as the
     /// combinators are. (`update`, elsewhere, lends a value in place.)
-    forall Env, C, R, Q, H where Mutate[C -> R, 'k], Allocate[C -> Q, 'k], HashesBy[K, C, B -> H], Eq[K, K, C], Copy[Env], Read[C -> 'k].
+    forall Env, C, R, Q, H where Mutate[C -> R, 'k], Place[C -> Q, 'k], HashesBy[K, C, B -> H], Eq[K, K, C], Copy[Env], Read[C -> 'k].
     fn upsert(self, @cx: C, key: K, default: V, f: closure[Env](@_: C, V) -> V) -> V {
         let value = f(@cx, self.get_or(&cx, key, default));
         let old = self.insert(@cx, key, value);
@@ -482,7 +482,7 @@ impl ArenaMap[K, V, B, 'k] {
     /// new ones otherwise. When more entries are dead than
     /// live, the dead ones are dropped first, the live ones keeping their
     /// order; positions (`key_at`) then count the live entries only.
-    forall C, R, Q where Mutate[C -> R, 'k], Allocate[C -> Q, 'k], Read[C -> 'k].
+    forall C, R, Q where Mutate[C -> R, 'k], Place[C -> Q, 'k], Read[C -> 'k].
     fn grow(self, @cx: C, slot_count: usize) {
         let h = self.state.copy(&cx);
         let total = h.entries.len(&cx);
@@ -550,7 +550,7 @@ impl ArenaMap[K, V, B, 'k] {
     }
 
     /// The same live entries, in the same order, in a map of their own.
-    forall C, R, Q where Mutate[C -> R, 'k], Allocate[C -> Q, 'k], Read[C -> 'k].
+    forall C, R, Q where Mutate[C -> R, 'k], Place[C -> Q, 'k], Read[C -> 'k].
     fn clone(self, @cx: C) -> ArenaMap[K, V, B, 'k] {
         let h = self.state.copy(&cx);
         let entries: ArenaVec[Entry[K, V], 'k] = ArenaVec::new(@cx);
@@ -602,7 +602,7 @@ impl ArenaMap[K, V, B, 'k] {
     /// are cleared and kept while they are enough. A map loaded again and
     /// again (a scratch state) takes new room only to hold more keys than
     /// it has held before.
-    forall C, R, Q where Mutate[C -> R, 'k], Allocate[C -> Q, 'k], Read[C -> 'k].
+    forall C, R, Q where Mutate[C -> R, 'k], Place[C -> Q, 'k], Read[C -> 'k].
     fn assign(self, @cx: C, other: ArenaMap[K, V, B, 'k]) {
         if self.address() == other.address() {
             return;
@@ -662,12 +662,12 @@ fn place(@cx: C, slots: Slots['k], hash: u32, entry: usize) {
 
 /// `count` empty slots, a power of two of them and at least 8, in the
 /// arena.
-forall C, R, 'k where Allocate[C -> R, 'k].
+forall C, R, 'k where Place[C -> R, 'k].
 fn slice_of_zeros(@cx: C, count: usize) -> Slots['k] {
-    var (tag, arena, rest) = Allocate[C -> R, 'k]::open(cx);
+    var (tag, arena, rest) = Place[C -> R, 'k]::open(cx);
     let ctrl = arena.@alloc_slice(@tag, count, 0u8);
     let index = arena.@alloc_slice(@tag, count, 0usize);
-    cx = Allocate[C -> R, 'k]::close(tag, arena, rest);
+    cx = Place[C -> R, 'k]::close(tag, arena, rest);
     Slots.{ ctrl, index }
 }
 
@@ -680,7 +680,7 @@ struct ArenaSet {
 forall K, B, 'k where Copy[K], Sized[K], Copy[B].
 impl ArenaSet[K, B, 'k] {
     /// An empty set in the context's arena.
-    forall C, R, H where Allocate[C -> R, 'k], BuildHash[B -> H].
+    forall C, R, H where Place[C -> R, 'k], BuildHash[B -> H].
     fn new(@cx: C) -> ArenaSet[K, B, 'k] {
         ArenaSet.{ map: ArenaMap::new(@cx) }
     }
@@ -717,7 +717,7 @@ impl ArenaSet[K, B, 'k] {
     }
 
     /// The keys, in insertion order, in a new vec.
-    forall C, R, Q where Mutate[C -> R, 'k], Allocate[C -> Q, 'k], Read[C -> 'k].
+    forall C, R, Q where Mutate[C -> R, 'k], Place[C -> Q, 'k], Read[C -> 'k].
     fn keys(self, @cx: C) -> ArenaVec[K, 'k] {
         self.map.keys(@cx)
     }
@@ -775,13 +775,13 @@ impl ArenaSet[K, B, 'k] {
     }
 
     /// Adds `key`; whether it was not there before.
-    forall C, R, Q, H where Mutate[C -> R, 'k], Allocate[C -> Q, 'k], HashesBy[K, C, B -> H], Eq[K, K, C], Read[C -> 'k].
+    forall C, R, Q, H where Mutate[C -> R, 'k], Place[C -> Q, 'k], HashesBy[K, C, B -> H], Eq[K, K, C], Read[C -> 'k].
     fn insert(self, @cx: C, key: K) -> bool {
         self.map.insert(@cx, key, true).is_none()
     }
 
     /// Adds each of `keys`, in order.
-    forall C, R, Q, H where Mutate[C -> R, 'k], Allocate[C -> Q, 'k], HashesBy[K, C, B -> H], Eq[K, K, C], Read[C -> 'k].
+    forall C, R, Q, H where Mutate[C -> R, 'k], Place[C -> Q, 'k], HashesBy[K, C, B -> H], Eq[K, K, C], Read[C -> 'k].
     fn insert_all(self, @cx: C, keys: ArenaVec[K, 'k]) {
         var i = 0usize;
         while i < keys.len(&cx) {
@@ -791,7 +791,7 @@ impl ArenaSet[K, B, 'k] {
     }
 
     /// The keys of `self`, then those of `other` it lacks, in a new set.
-    forall C, R, Q, H where Mutate[C -> R, 'k], Allocate[C -> Q, 'k], HashesBy[K, C, B -> H], Eq[K, K, C], Read[C -> 'k].
+    forall C, R, Q, H where Mutate[C -> R, 'k], Place[C -> Q, 'k], HashesBy[K, C, B -> H], Eq[K, K, C], Read[C -> 'k].
     fn union(self, @cx: C, other: ArenaSet[K, B, 'k]) -> ArenaSet[K, B, 'k] {
         let out = self.clone(@cx);
         out.insert_all(@cx, other.keys(@cx));
@@ -800,7 +800,7 @@ impl ArenaSet[K, B, 'k] {
 
     /// The keys of `self` that `other` holds too, in `self`'s order, in a
     /// new set.
-    forall C, R, Q, H where Mutate[C -> R, 'k], Allocate[C -> Q, 'k], HashesBy[K, C, B -> H], Eq[K, K, C], Read[C -> 'k].
+    forall C, R, Q, H where Mutate[C -> R, 'k], Place[C -> Q, 'k], HashesBy[K, C, B -> H], Eq[K, K, C], Read[C -> 'k].
     fn intersection(self, @cx: C, other: ArenaSet[K, B, 'k]) -> ArenaSet[K, B, 'k] {
         let out = self.clone(@cx);
         out.retain(@cx, |&c, k| other.contains(&c, k));
@@ -809,7 +809,7 @@ impl ArenaSet[K, B, 'k] {
 
     /// The keys of `self` that `other` lacks, in `self`'s order, in a new
     /// set.
-    forall C, R, Q, H where Mutate[C -> R, 'k], Allocate[C -> Q, 'k], HashesBy[K, C, B -> H], Eq[K, K, C], Read[C -> 'k].
+    forall C, R, Q, H where Mutate[C -> R, 'k], Place[C -> Q, 'k], HashesBy[K, C, B -> H], Eq[K, K, C], Read[C -> 'k].
     fn difference(self, @cx: C, other: ArenaSet[K, B, 'k]) -> ArenaSet[K, B, 'k] {
         let out = self.clone(@cx);
         out.retain(@cx, |&c, k| !other.contains(&c, k));
@@ -829,7 +829,7 @@ impl ArenaSet[K, B, 'k] {
     }
 
     /// The same keys, in the same order, in a set of their own.
-    forall C, R, Q, H where Mutate[C -> R, 'k], Allocate[C -> Q, 'k], HashesBy[K, C, B -> H], Eq[K, K, C], Read[C -> 'k].
+    forall C, R, Q, H where Mutate[C -> R, 'k], Place[C -> Q, 'k], HashesBy[K, C, B -> H], Eq[K, K, C], Read[C -> 'k].
     fn clone(self, @cx: C) -> ArenaSet[K, B, 'k] {
         ArenaSet.{ map: self.map.clone(@cx) }
     }
@@ -842,7 +842,7 @@ impl ArenaSet[K, B, 'k] {
 
     /// Makes the set hold `other`'s keys, in their order, in the room it
     /// already has (`ArenaMap::assign`).
-    forall C, R, Q where Mutate[C -> R, 'k], Allocate[C -> Q, 'k], Read[C -> 'k].
+    forall C, R, Q where Mutate[C -> R, 'k], Place[C -> Q, 'k], Read[C -> 'k].
     fn assign(self, @cx: C, other: ArenaSet[K, B, 'k]) {
         self.map.assign(@cx, other.map);
     }
