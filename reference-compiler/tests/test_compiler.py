@@ -1251,9 +1251,14 @@ RESOLUTION_ERRORS: tuple[tuple[dict[str, str], str], ...] = (
     (app("use lib::shapes::{Point as Q!, make as Copy};\nfn f(q: Q!) -> u32 { 0u32 }\n"), "app"),
     # A type alias stands only where a type is written, and an impl through one is an impl of the type
     # it stands for, in that type's package.
-    (app("type P = lib::shapes::Point;\nfn f() -> u32 { P::get(lib::shapes::make(1u32)) }\n"
+    (app("type P = lib::shapes::Point;\n"
          "fn g() -> P { P.{ x: 1u32 } }\nfn h(p: P) -> u32 { match lib::shapes::Shape::Empty { P::Dot(d) => 0u32, _ => 1u32 } }\n"
          "forall T where P[T]. fn k(x: T) {}\n"), "app"),
+    # Through a type alias, an expression names only a method of the struct, enum or tuple it stands for.
+    (app("type S = lib::shapes::Shape;\nfn f() -> u32 { let e = S::Empty; 0u32 }\n"), "app"),
+    (app("type N = u32;\nforall T. type Same = T;\nfn f() -> u32 { N::max() + Same[lib::shapes::Point]::get(lib::shapes::make(1u32)) }\n"), "app"),
+    (app("type P = lib::shapes::Point;\nfn f() -> u32 { P::nope(lib::shapes::make(1u32)) }\n"), "app"),
+    (app("type P = lib::shapes::Point;\nuse package::P::get;\n"), "app"),
     (app("type P = lib::shapes::Point;\nimpl P { fn z(self) -> u32 { 0u32 } }\n"
          "forall T. type Same = T;\nforall T. impl Same[T] { fn w(self) -> u32 { 0u32 } }\n"
          "type Two = (u32, u32);\nimpl Two { fn v(self) -> u32 { 0u32 } }\n"), "app"),
@@ -1276,6 +1281,8 @@ RESOLUTION_ERRORS: tuple[tuple[dict[str, str], str], ...] = (
 
 # Packages that resolution accepts, spelled in other ways than the repository's.
 RESOLVED: tuple[tuple[dict[str, str], str], ...] = (
+    # a method named through a type alias, imported or written with its module's path
+    (app("type P = lib::shapes::Point;\nfn f() -> u32 { P::get(lib::shapes::make(1u32)) + package::P::get(lib::shapes::make(2u32)) }\n"), "app"),
     # dependencies found by name, through a root the root manifest lists, and `core` from the toolchain
     ({**ROOTS, "app/kur.toml": by_name("app", ("util", "core"), ("../vendor",)),
       "app/lib.kur": "fn f() -> u32 { util::u() }\n"}, "app"),

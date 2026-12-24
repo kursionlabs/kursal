@@ -3065,7 +3065,13 @@ impl Body['k] {
                 i = i + 1usize;
             }
         }
-        if count >= 2usize && !segments.at(&cx, count - 2usize).args.is_empty(&cx) {
+        let qualifier = self.inf.copy(&cx).r.qualifiers.get(&cx, path.id);
+        if qualifier.is_some() {
+            let unit = match sig.decl {
+                Some(d) => self.through_alias(@cx, path, qualifier.unwrap(), d, sub),
+                None => (),
+            };
+        } else if count >= 2usize && !segments.at(&cx, count - 2usize).args.is_empty(&cx) {
             let unit = match impl_block {
                 Some(b) => {
                     let (_params, _premises, scope) = self.inf.copy(&cx).sigs.got(&cx, self.inf.copy(&cx).sigs.quantifier(@cx, b.quantifier, new_scope(@cx)));
@@ -3097,6 +3103,54 @@ impl Body['k] {
                 None => (),
             };
         }
+    }
+
+    // A method named through the type alias `alias`, `Twins[u8]::make` or `Twins::make`: the alias's
+    // body, at the arguments written on it or at fresh ones, is the method's impl target.
+    fn through_alias(self, @cx: Domain!['k], path: S::Path['k], alias: Decl['k], decl: Decl['k], sub: ArenaMap[Str['k], Type['k], Seed, 'k]) {
+        let b = match decl.impl_block {
+            Some(b) => b,
+            None => return,
+        };
+        let aliased = self.inf.copy(&cx).sigs.got(&cx, self.inf.copy(&cx).sigs.alias(@cx, alias));
+        let params = aliased.params;
+        let written = path.segments.at(&cx, path.segments.len(&cx) - 2usize).args;
+        if !written.is_empty(&cx) && written.len(&cx) != params.len(&cx) {
+            self.fail(&cx, Buffer!::new().write(&cx, alias.name).put(" takes ").put(counted(params.len(&cx), "type argument")).put(", got ").put(written.len(&cx)), path.pos);
+        }
+        let args = self.instantiate_at(@cx, params, alias.name, path.pos);
+        var i = 0usize;
+        while i < written.len(&cx) {
+            let a = written.at(&cx, i);
+            let skipped = match a {
+                Ignored(_at) => true,
+                Brand(n) => n.is(&cx, "'_"),
+                _ => false,
+            };
+            if !skipped {
+                self.unify_at(@cx, args.at(&cx, params.at(&cx, i).name), self.core_type(@cx, a), path.pos);
+            }
+            i = i + 1usize;
+        }
+        let unit = match b.ty {
+            Name(head) => if head.args.is_empty(&cx) {
+                let unit = match self.inf.copy(&cx).r.need(@cx, decl.home, head.path, path.pos) {
+                    Decl(owner) => if owner.kind.is(&cx, "struct") || owner.kind.is(&cx, "enum") || owner.kind.is(&cx, "tuple") {
+                        let sigs = self.inf.copy(&cx).sigs;
+                        if !sigs.types.at(&cx, sigs.name(@cx, owner)).params.is_empty(&cx) {
+                            let bare = head.path.at(&cx, head.path.len(&cx) - 1usize);
+                            self.fail(&cx, Buffer!::new().writef_with(&cx, f"{decl.name} is declared in an impl of the bare name {bare}, which gives its type no arguments, so type alias {alias.name} cannot name it"), path.pos);
+                        }
+                    },
+                    _ => (),
+                };
+            },
+            _ => (),
+        };
+        let (_params, _premises, scope) = self.inf.copy(&cx).sigs.got(&cx, self.inf.copy(&cx).sigs.quantifier(@cx, b.quantifier, new_scope(@cx)));
+        let target = self.inf.copy(&cx).sigs.got(&cx, self.inf.copy(&cx).sigs.ty(@cx, b.ty, scope));
+        let counter = self.inf.copy(&cx).counter;
+        self.unify_at(@cx, subst(@cx, target, sub, counter), subst(@cx, aliased.body, args, counter), path.pos);
     }
 
     // Arguments belong on the declaration name, before a variant or method if present.
