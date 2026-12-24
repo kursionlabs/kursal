@@ -7,8 +7,11 @@ otherwise sit apart from their caller, where no C compiler sees through them:
 - A forwarder: its body only passes its arguments on to one call and returns what it returns, as
   `writef` calls the f-string it is given with the context `()`. A forwarder is defined in one module
   and called from others, whose C files are not its own. Its body is instructions that only move
-  values (`copy`, `load` and `store` of a whole place, `construct` of `()`), then one `call` or
-  `trait_call`, whose result it returns. A body that passes a constant on, as `peek_word(a)` calls
+  values (`copy`, `load` and `store` of a whole place, `construct` of `()` or of a unit struct), then
+  one `call` or `trait_call`, whose result it returns. A unit struct is a struct with no fields, no
+  type parameters and no premises whose shape is exposed everywhere, as `HeapAllocator.{}`, which a heap form
+  passes to its source form (`push` calls `push_in` with the heap): like `()`, it carries no data,
+  so there is nothing for a specialization to fold, and every module may build it. A body that passes a constant on, as `peek_word(a)` calls
   `peek_n(a, 8)`, is no forwarder: it is the callee specialized at that constant, whose C the C
   compiler builds once, unrolling a loop on it, for every caller to share; spliced into each caller,
   it would be built again in each.
@@ -51,7 +54,7 @@ from collections import Counter
 from dataclasses import replace
 from typing import Iterator, Mapping, Optional
 
-from .core import BRAND, Fun, Instance, Instr, Param, Premise, Program, Ret, Tuple, Type, root_of
+from .core import BRAND, Fun, Instance, Instr, Named, Param, Premise, Program, Ret, Struct, Tuple, Type, root_of
 from .types import free_brands, subst
 
 # The instructions a forwarder may make before its call: each only moves values, none makes a constant.
@@ -110,9 +113,21 @@ def forwarder(fun: Fun, program: Program) -> bool:
     for instr in moves:
         if instr.op not in MOVES or instr.unsafe or not all(whole(a) for a in instr.args):
             return False
-        if instr.op == "construct" and instr.ty != Tuple(()):
+        if instr.op == "construct" and instr.ty != Tuple(()) and not unit_struct(instr, program):
             return False
     return True
+
+
+def unit_struct(instr: Instr, program: Program) -> bool:
+    """Whether `instr` constructs a unit struct (module docstring): no fields, no type parameters, no
+    premises (one may be answered per module, as `Exposed`), transparent, not linear, so any module
+    builds the same value with no type it lacks."""
+    ty = instr.ty
+    if instr.args or not isinstance(ty, Named) or ty.args:
+        return False
+    decl = program.types.get(ty.name)
+    return (decl is not None and not decl.params and not decl.premises and decl.exposure is None and not decl.linear
+            and isinstance(decl.body, Struct) and not decl.body.fields)
 
 
 def all_funs(program: Program) -> Iterator[Fun]:
