@@ -80,7 +80,7 @@ block to block, on finitely many blocks, comes back around: a cycle. Its
 types close the same way, and every such cycle passes through an
 obligation, since no fused owner lets itself be written into its own
 storage (section 0.5). An `Allocation!` in its own block, a
-`core::sync::Guarded!` in its own lock's cell, a `Vec!` among its own
+`core::sync::Guarded!` in its own lock's cell, a `BoundVec!` among its own
 elements, or the same through other types (`Leak!`'s block owning a `W!`
 block that holds the obligation for `Leak!`'s): the ownership-cycle check
 rejects each as a type (section 0.5).
@@ -134,8 +134,8 @@ std's holders:
 | `Owned![T]` | `alloc::owned` | `Ownership[T]`: the heap `T` |
 | `Allocation![T,'r]` | `alloc::owned` | `Obligation[T]`: the block to free |
 | `Array![T]` | `core::array` | `Ownership[T]`: the initialized elements |
-| `Vec![T,'k]` | `alloc::collections::vec` | its `Allocation![T,'k]` |
-| `OwnedVec![T]` | `alloc::collections::vec` | `Ownership[T]`: holds the block and its root's place, not a `Vec!`, so a `T` may hold one |
+| `VecIn![T,'a]` | `alloc::collections::vec` | `Ownership[T]`: the initialized elements of its block, so a `T` may hold one |
+| `BoundVec![T,'a,'k]` | `alloc::collections::vec` | `Obligation[T]`: the vector, owed back with the root of the brand its elements are bound under |
 | `HashMap![K,V,'k]` | `alloc::collections::hashmap` | `Obligation[(K, V)]`: its `Allocation!` is over the table, whose slots hold the keys and values, read through pointers |
 | `OwnedMap![K,V]` | `alloc::collections::hashmap` | `Ownership[(K, V)]`: holds the table, released with its root |
 | `Drain![K,V,'k]` | `alloc::collections::hashmap` | `Ownership[(K, V)]`: holds the map's `Allocation!` together with its root, `Exclusive!['k]`, so it is a fused owner, not an obligation |
@@ -149,20 +149,20 @@ value in its cell is owed back by the one `Guarded!`, which also holds the
 owner of the lock's memory, as `Occupied![S, 'c]` holds a condition's. `Buffer!` and `Uninit!`
 hold bytes; a linear value written into them by an `unsafe` store is
 outside the check (condition 4 above) unless a type that carries its marker
-wraps them, as `OwnedVec!` wraps its `Uninit!`.
+wraps them, as `VecIn!` wraps its block.
 
-A **fused owner** (`Owned!`, `Array!`, `OwnedVec!`, `OwnedMap!`, `Drain!`,
+A **fused owner** (`Owned!`, `Array!`, `VecIn!`, `OwnedMap!`, `Drain!`,
 `Thread!`) carries `Ownership` where the parts it holds would carry
 `Obligation`, and so may sit inside what it owns (a tree). That is sound
 only while none of its operations gives out write access to its storage
 together with the owner itself by value: each takes `@self`, lending
 the storage only for the call, or consumes `self` and gives back parts that
-carry their `Obligation` again (`OwnedVec!::into_vec`'s `Vec!`,
+carry their `Obligation` again (`VecIn!::bind`'s `BoundVec!`,
 `Owned!::open`'s `Allocation!`). A function taking `self` and lending
 `@T` of its storage at once would let the owner be written into its own
 storage. Every value of a type that carries a marker is ended only by an
 operation that accounts for what it owns or owes: none has a safe `Dispose`
-or forget that drops it unread (the `Dispose` of `OwnedVec!`, `OwnedMap!`
+or forget that drops it unread (the `Dispose` of `Vec!`, `OwnedMap!`
 and `Drain!` disposes of every element first).
 
 ## 1. Class A: brand-to-authority constructors
@@ -176,7 +176,7 @@ capability for that brand would therefore make the authority copyable too.
 memory source from the source's brand (below). The only ways to obtain an
 `Exclusive!['k]` are to be handed one or to mint a fresh brand nobody else
 has. Every minting entry point (`core::cap::Tag!::fresh`,
-`alloc::owned::Allocation!::adopt` and `adopt_value`, `Vec!::new`, `HashMap!::new`,
+`alloc::owned::Allocation!::adopt` and `adopt_value`, `VecIn!::bind`, `HashMap!::new`,
 `Arena!::new`, `Buffer!::open`, ...) mints its brand internally and returns
 it **sealed** in an `exists`, so the brand is fresh per call and no caller
 can name it in advance. Opening the package (`let exists 'k. ...`) names
@@ -460,8 +460,8 @@ double free.
 | `alloc::arena::copy_bytes` | `dest[0..count)` is writable, `src[0..count)` readable, and the two ranges do not overlap |
 | `alloc::buffer::Buffer!::commit` | every byte being published (`p[len..len+n)`) has been written since the last reserve/grow. Publishing past `cap` aborts |
 | `alloc::buffer::Buffer!::from_initialized_allocation` | the consumed `Uninit!` records its capacity and the first `len` bytes are initialized. A `len` past the recorded capacity aborts |
-| `core::sort::sort_unstable_at`, `quicksort`, `heapsort`, `small_sort_unstable`, `insertion_sort_unstable`, `sort9`, `sort13`, `swap_if_less`, `sift_down`, `partition`, `choose_pivot`, `median3`, `median3_rec`, `before_at`, `goes_left`, `swap_ptr` | `p` (and `a`, `b`, `x`, `pivot`) address initialized elements that nothing else touches during the call: `n` of them from `p` (at least 1 for `partition`, 8 for `choose_pivot`, 9 for `sort9`, 13 for `sort13`, `end` for `sift_down`), every index below that (`median3`'s and `median3_rec`'s runs, `swap_if_less`'s two distinct indices; `insertion_sort_unstable`'s `from` at least 1), and `quicksort`'s `floor`, when `bounded`, one more that orders before none of them. The elements are only moved and lent to `cmp`, so linear ones end each exactly once; `Vec!::sort_unstable_by` runs them on the vector's own elements |
-| `core::sort::sort_stable_at`, `quicksort_stable`, `partition_stable`, `choose_pivot_value`, `median3_stable`, `median3_rec_stable`, `small_sort_stable`, `sort4_stable`, `insert_stable`, `merge_sort`, `merge_pair`, `merge_halves`, `merge_forward`, `insertion_sort_stable`, `copy_range` | `p` (and `src`, `a`) address `n` initialized `Copy` elements and `scratch` (and `dst`, `b`) room for `n`, the two blocks do not overlap, and nothing else touches them during the call; the index arguments (`lo`, `mid`, `hi`, `from`, `to`, `a`, `b`, `c`, `i`) name elements inside both blocks, `merge_halves`'s, `merge_pair`'s and `merge_forward`'s `hi - lo` is at least 2 with `mid` its middle, `sort4_stable` has four elements, `insert_stable` room for one past `i`, and `choose_pivot_value` at least 8. However `cmp` answers, the merges and partitions read and write only inside those ranges, and each element is written once (a merge whose two ends disagree is made again from the front alone), so an order that is not one gives the elements in an unspecified order, never a lost or repeated one or a stray access. `Vec!::sort_by` and `ArenaVec::sort_by` run them on a fresh scratch block |
+| `core::sort::sort_unstable_at`, `quicksort`, `heapsort`, `small_sort_unstable`, `insertion_sort_unstable`, `sort9`, `sort13`, `swap_if_less`, `sift_down`, `partition`, `choose_pivot`, `median3`, `median3_rec`, `before_at`, `goes_left`, `swap_ptr` | `p` (and `a`, `b`, `x`, `pivot`) address initialized elements that nothing else touches during the call: `n` of them from `p` (at least 1 for `partition`, 8 for `choose_pivot`, 9 for `sort9`, 13 for `sort13`, `end` for `sift_down`), every index below that (`median3`'s and `median3_rec`'s runs, `swap_if_less`'s two distinct indices; `insertion_sort_unstable`'s `from` at least 1), and `quicksort`'s `floor`, when `bounded`, one more that orders before none of them. The elements are only moved and lent to `cmp`, so linear ones end each exactly once; `VecIn!::sort_unstable_by` runs them on the vector's own elements |
+| `core::sort::sort_stable_at`, `quicksort_stable`, `partition_stable`, `choose_pivot_value`, `median3_stable`, `median3_rec_stable`, `small_sort_stable`, `sort4_stable`, `insert_stable`, `merge_sort`, `merge_pair`, `merge_halves`, `merge_forward`, `insertion_sort_stable`, `copy_range` | `p` (and `src`, `a`) address `n` initialized `Copy` elements and `scratch` (and `dst`, `b`) room for `n`, the two blocks do not overlap, and nothing else touches them during the call; the index arguments (`lo`, `mid`, `hi`, `from`, `to`, `a`, `b`, `c`, `i`) name elements inside both blocks, `merge_halves`'s, `merge_pair`'s and `merge_forward`'s `hi - lo` is at least 2 with `mid` its middle, `sort4_stable` has four elements, `insert_stable` room for one past `i`, and `choose_pivot_value` at least 8. However `cmp` answers, the merges and partitions read and write only inside those ranges, and each element is written once (a merge whose two ends disagree is made again from the front alone), so an order that is not one gives the elements in an unspecified order, never a lost or repeated one or a stray access. `VecIn!::sort_by_in`, on a scratch block of the source it is given, and `ArenaVec::sort_by` run them on a fresh scratch block |
 
 Every write through a raw pointer also has this obligation: it never addresses the static
 image, the bytes of a string constant (a `Str['static]` the compiler made). The C
@@ -535,7 +535,8 @@ a checked type; their obligation is the same kind of thing.
 | `core::mem::make_split_part` | `field` is not null and addresses aligned, initialized storage of `Field` that stays live, and is reached only through the returned capability, until that capability's root and every token split from it are consumed: the returned `Exclusive!` and `Ref` are fresh authority over it, tied to no `Allocation!`, so nothing in the types keeps the storage alive. `Ref::split` meets it by holding the parent's `Exclusive!` inside the `FieldSplit!` until every part is back. It returns only the part's fresh brand, never a `Link!`; `Link!` is restricted to `core::mem` and built only by `Ref::split`, so a part over unrelated storage cannot be merged into a parent |
 | `core::mem::lend` | `p` points at a live `T` that nothing else reads or writes while `f` runs. `Ref::update` discharges it with the brand's `Exclusive!`; `Owned!::update` with the `Owned!` it holds |
 | `core::array::Array!::from_parts` | `base` addresses `len` initialized `T`s that nothing else reads or writes while the array exists; or, for a shared view (`Str::view`, `Slice::view`, `Buffer!::view`), nothing writes them while it exists and it is only lent shared, then ended with `into_parts`; every later access is checked against `len` |
-| `alloc::collections::vec::swap_at` | `p` addresses the vector's own initialized elements, which nothing else touches during the call, and `i` and `j` are below its length; they may be equal |
+| `alloc::collections::vec::VecIn!::slots` | the address is used only while the block lives and the vector is neither grown nor freed, for at most `cap` slots, reading only the first `len` |
+| `alloc::collections::vec::swap_at` | `p` addresses the vector's own initialized elements, which nothing else touches during the call, and `i` and `j` are distinct and below its length: equal ones would read one linear element out twice |
 | `core::ptr::NonNull::new_unchecked` | `p` is not null: it is `unsafe (p as NonNull[T])`, after which the C compiler is told so. A null one is undefined behavior; at best it reads as the dataless variant of any enum in the niche layout that holds it (`Option[NonNull[T]]`, `Option[Ref[T,'k]]`, a `List` link; section 2.6) |
 
 ### 2.5 Hands a raw pointer to caller-supplied code
@@ -671,8 +672,8 @@ about a pointer in the signature:
 
 | Function | Caller must guarantee |
 |---|---|
-| `alloc::owned::Allocation!::adopt` | the block `u` owns holds an initialized `T`, aligned for `T`, in at least `sizeof[T]()` bytes: the `Ref` it returns reads and writes it as one, under the fresh `Exclusive!` beside it. A heap block is aligned for every type, so in practice the obligation is the size and the contents. `adopt_value` is the checked form: it aborts on a block smaller than `sizeof[T]()` and writes the `T` itself. The library's own callers (`Vec!`, `HashMap!`, `Buffer!::open`, `Owned!::open`) state at each call why the block qualifies, or why a `Ref` over uninitialized slots never leaves the module and is never read as a `T` |
-| `alloc::owned::Allocation!::release_storage` | every `T` the block holds is accounted for: moved out, never written, or still tracked by the caller, which keeps the returned storage and its contents. The block is given up without reading it, so a linear `T` left in it unaccounted would be dropped. `release` is the safe form, for a `Copy` `T`; the library's one caller is `Vec!` (`push`/`pop` re-adopt the same storage at once and keep tracking the elements below `len`; `dispose_with` moves every element out first) |
+| `alloc::owned::Allocation!::adopt` | the block `u` owns holds an initialized `T`, aligned for `T`, in at least `sizeof[T]()` bytes: the `Ref` it returns reads and writes it as one, under the fresh `Exclusive!` beside it. A heap block is aligned for every type, so in practice the obligation is the size and the contents. `adopt_value` is the checked form: it aborts on a block smaller than `sizeof[T]()` and writes the `T` itself. The library's own callers (`HashMap!`, `Buffer!::open`, `Owned!::open`) state at each call why the block qualifies, or why a `Ref` over uninitialized slots never leaves the module and is never read as a `T` |
+| `alloc::owned::Allocation!::release_storage` | every `T` the block holds is accounted for: moved out, never written, or still tracked by the caller, which keeps the returned storage and its contents. The block is given up without reading it, so a linear `T` left in it unaccounted would be dropped. `release` is the safe form, for a `Copy` `T`, and the library's one caller |
 | `std::io::File!::adopt` | the descriptor is live and open, with no other owner |
 | `std::io::read_into`, `read_to_end_from` | `fd` is a descriptor the caller may read: stdin, or one a `File!` it holds owns. Reading advances the descriptor's offset, which is that owner's state. The one safe reader, `Input!`, reads standard input, which it holds, or the descriptor of the `File!` it owns (`File!::input`); `std::process` reads a child's pipe through the `File!` that owns its end, one read at a time, so that `poll` tells when the next can be made |
 | `std::process::pipe_end` | `fd` is -1 or a descriptor nothing else owns, which the `File!` made of it closes: the parent's end of a pipe `kur_libc_process_spawn` made for the child |
@@ -702,7 +703,7 @@ signature". It does not mean "verified correct".**
   Recovery is offered where a program can plan for it, when a container is
   made and before it grows: `Storage::try_alloc`/`try_grow`,
   `Owned!::try_new`, `Buffer!::try_with_capacity`, the `try_new` and
-  `try_with_capacity` of `Vec!`, `OwnedVec!`, `HashMap!` and `OwnedMap!`,
+  `try_with_capacity` of `Vec!` (and `VecIn!`'s `_in` forms), `HashMap!` and `OwnedMap!`,
   and their `try_reserve` (and `Buffer!`'s) return the `AllocError`
   instead (`try_grow`, `Owned!::try_new` and `try_reserve` with what they
   were given, as it was). A size that does not fit in a `usize` is the
@@ -742,13 +743,13 @@ a lend of a raw pointer's target of one (`f(unsafe @*p)`), is rejected, `Copy` o
 as are an unsafe cast from or to one and an extern parameter of one. So
 every function that reads or writes an element through a pointer takes
 `Sized` of it, `Sized[T]` for a type parameter (`where Sized[T]`): the
-containers and allocation functions, `Owned!`, `Vec!`, `OwnedVec!`,
+containers and allocation functions, `Owned!`, `VecIn!`,
 `HashMap!` and `OwnedMap!` (`Sized[K]` and `Sized[V]`), `Arena!::alloc`
 and `alloc_slice`, `ref_in`, `ArenaVec`, `ArenaMap` and `ArenaSet`, and
 the raw accessors in `core` (`Ref::update`, `replace`,
 `copy` and `set`, `Array!::replace`, `set` and `get`,
 `raw_get` and `lend`). An element
-type holds bytes: `OwnedVec![()]`, `Owned![()]` and a map to `()` as a set
+type holds bytes: `Vec![()]`, `Owned![()]` and a map to `()` as a set
 are not formed, while a value with zero-size parts beside bytes, as
 `(Marker, u32)`, is. A caller discharges `Sized` where it calls: by the
 type's shape, or by a premise of its own. The size arithmetic is still
@@ -777,15 +778,15 @@ is an ordinary, recoverable condition:
 - `core::slice::Slice::sub` returns `Option[Slice[T,'k]]`, checked by
   subtraction (`start > len`, then `count > len - start`) so a `count` near
   `usize::MAX` cannot wrap into range;
-- `alloc::collections::vec::Vec!::get_ref` returns `Option[Ref[T,'k]]`,
-  checked against `len`, **not** `cap`: the slots in between are
-  uninitialized;
+- `alloc::collections::vec::VecIn!::get` returns `Option[T]` and
+  `VecIn!::bind`'s slice covers the first `len` slots, checked against
+  `len`, **not** `cap`: the slots in between are uninitialized;
 - `core::array::Array![u8]::byte_or_zero` and `core::str::Str::byte_or_zero` return `0u8` out of range, matching
   `core::raw::raw_byte_at`.
 
 **`trap` where a miss is a bug.** The accessors whose result has no room
 for "none" (`Option::unwrap`, `Result::unwrap`, `Slice::at`, `Str::at`,
-`Array!::at`, `ArenaVec::at`, `ArenaMap::at`, `OwnedVec!::at`,
+`Array!::at`, `ArenaVec::at`, `ArenaMap::at`, `Vec!::at`,
 `OwnedMap!::at`) stop the program with the builtin `core::process::trap`.
 Each has a `get` beside it that returns an `Option`.
 It needs no operating system, so `core` can offer them; nothing after it
@@ -867,8 +868,8 @@ Types whose hidden representation protects authority or bounds:
 | `Str['k]` | `core::str` | text: bytes in domain `'k`, readable in safe code only through a context that may read the domain (`Read`: any `Tag!` of the domain, a context lending one), or as an `Array![u8]` it lends shared (`view`), and never written through: it hands out no `Ref`, so a literal's read-only bytes may stand in any domain; built only by `from_static`, `empty`, `Slice::as_str`, the unsafe constructors, or as a part of another `Str` (`sub`, `take`, `skip`, `slice`, the `trim_*` methods), which stays inside the bytes that `Str` describes |
 | `CStr` | `core::cstr` | a live NUL-terminated string, built only by unsafe adoption or `Args::get`; so `len` and `bytes`, which read it as a `'static` view, are safe |
 | `Array![T]` | `core::array` | storage with exactly `len` initialized elements |
-| `Vec![T,'k]` | `alloc::collections::vec` | a pointer with a `len`/`cap` the module maintains; a forged one is indexed and freed through |
-| `OwnedVec![T]` | `alloc::collections::vec` | a `Vec!`'s block, `len` and `cap`, released with its root (`from_vec`) and adopted again under a fresh brand (`into_vec`); a forged one is indexed and freed through |
+| `VecIn![T,'a]` | `alloc::collections::vec` | a block with a `len`/`cap` the module maintains; a forged one is indexed and freed through |
+| `BoundVec![T,'a,'k]` | `alloc::collections::vec` | the vector whose elements `bind` lent under `'k`; a forged one would give a vector back while a slice of `'k` still reads its block |
 | `HashMap![K,V,'k]`, `Table[K,V]` | `alloc::collections::hashmap` | `table` matches `cap`, and its control bytes say which slots hold entries; a forged one indexes past the block or reads slots never written |
 | `OwnedMap![K,V]` | `alloc::collections::hashmap` | a `HashMap!`'s table and counts, released with its root (`from_map`) and adopted again (`into_map`); a forged one reads and frees arbitrary memory |
 | `Drain!` | `alloc::collections::hashmap` | a map being taken apart; holds the map's capability so nothing else touches the entries meanwhile |
@@ -912,9 +913,9 @@ that restricting a type costs nothing: it only sees the code it is run on.
   disposing of one, or taking it apart, gives back nothing but the number.
 - **Values that hold only what their builder already had:**
   the iterators `core::slice::SliceIter!`,
-  `alloc::collections::list::ListIter!`, `alloc::collections::vec::VecIter!`
-  and `OwnedVecIter!` (a view or collection with the capability that reads
-  it),
+  `alloc::collections::list::ListIter!` and
+  `alloc::collections::vec::VecIterIn!` (a view with the capability that
+  reads it, or a collection),
   `std::process::Captured!` (an `Exit` and two `Buffer!`s), `core::cursor::Cursor` (a
   `Slice` and a position; every read is checked whatever the position),
   `std::fs::DirEntry!` (an owned name and a

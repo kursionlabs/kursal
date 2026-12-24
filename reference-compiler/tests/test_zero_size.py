@@ -115,12 +115,12 @@ class ZeroSizeTests(unittest.TestCase):
             use std::arena::{Domain!, ref_in};
             use std::collections::arena_vec::ArenaVec;
             use std::collections::hashmap::OwnedMap!;
-            use std::collections::vec::OwnedVec!;
+            use std::collections::vec::Vec!;
             use std::mem::Ref;
             use std::owned::Owned!;
             exposed struct Marker {}
             fn main() -> i32 {
-                var v = OwnedVec![(Marker, u32)]::new();
+                var v = Vec![(Marker, u32)]::new();
                 var i = 0u32;
                 while i < 100 {
                     v.@push((Marker.{}, i));

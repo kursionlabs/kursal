@@ -109,23 +109,23 @@ class TerminationTests(unittest.TestCase):
     def test_a_rejected_source_program_names_its_file(self):
         # The check runs on the lowered program, where an instruction knows its line alone: the error names
         # the file of the body that requests the specialization.
-        source = """use std::collections::vec::OwnedVec!;
+        source = """use std::collections::vec::Vec!;
 use std::dispose::Dispose;
 
 forall T.
-struct Wrap! { items: OwnedVec![T] }
+struct Wrap! { items: Vec![T] }
 
 forall T where Dispose[T -> ()], Sized[T].
 instance Dispose[Wrap![T] -> ()] {
     fn dispose(w: Wrap![T]) -> () {
-        let deeper = Wrap!.{ items: OwnedVec![Wrap![T]]::new() };
+        let deeper = Wrap!.{ items: Vec![Wrap![T]]::new() };
         deeper.dispose();
         w.items.dispose()
     }
 }
 
 fn main() {
-    let w = Wrap!.{ items: OwnedVec![u32]::new() };
+    let w = Wrap!.{ items: Vec![u32]::new() };
     w.dispose();
 }
 """
