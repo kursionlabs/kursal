@@ -18,10 +18,8 @@ use alloc::heap::Uninit!;
 use alloc::heap::{AllocError, AllocateIn, HeapAllocator, Release, UninitIn!, abort, try_alloc_in, try_grow_in};
 use alloc::heap::checked_add;
 use alloc::heap::checked_mul;
-use core::cap::{Brand, Exclusive!};
-use core::mem::Ref;
+use core::cap::{Brand, Exclusive!, Tag!};
 use core::ptr::{NonNull, offset};
-use alloc::owned::Allocation!;
 use core::slice::Slice;
 use core::str::Str;
 use core::array::Array!;
@@ -64,27 +62,16 @@ instance Dispose[Buffer! -> ()] {
     }
 }
 
-/// The way back from `Buffer!::bind` to a growable `Buffer!`. Carries `len`;
-/// the block, at its extent, is in the allocation record, so a restored
-/// buffer keeps growing as before.
-///
-/// Restricted: discharging turns one of these plus a matching `Exclusive!['k]`
-/// into an owning `Buffer!`, so forging one would yield a freeable buffer
-/// over an arbitrary pointer.
-///
-/// The address, extent and brand travel inside `store: Allocation![u8,'k]`,
-/// the record `Allocation!::adopt` mints over the buffer's block: the right
-/// to retire the block, and the only thing that remembers its base.
-/// Restricted, linear and unprojectable, so it cannot be offset. Retiring it
-/// (`Allocation!::release`) takes back the `Exclusive!['k]` that `bind`
-/// handed out.
-///
-/// No separate `Brand['k]` field: everything discharging builds is brandless,
-/// so the brand is never needed as a value.
-forall 'k.
+/// A bound buffer: the buffer, held until the root of its binding's brand
+/// comes back, as a bound vector holds its vector. Restricted: only `bind`
+/// makes one, and discharging gives the buffer back as it was, block,
+/// extent and length, so it keeps growing through its source as before.
+/// A forged one would give a buffer back while a slice of `'k` still reads
+/// and writes its bytes.
+forall 'a, 'k.
 struct BoundBuffer! {
-    store: Allocation![u8, 'k],
-    len: usize,
+    buffer: BufferIn!['a],
+    marker: Brand['k],
 }
 
 // `with_capacity` aborts when its allocation fails, and `commit` when asked
@@ -265,37 +252,27 @@ impl BufferIn!['a] {
 
 }
 
-impl BufferIn!['static] {
+forall 'a.
+impl BufferIn!['a] {
     /// A branded view of the buffer's bytes, with its capability and the
-    /// record that restores the buffer.
+    /// receipt that holds the buffer until the root comes back: root, view,
+    /// receipt, as a vector's `bind`.
     ///
-    /// Mints a fresh brand over this buffer's storage and returns a
-    /// `Slice[u8,'1]` to read and write through, plus `BoundBuffer!`, the
-    /// only way back to a growable `Buffer!`. The address the way back uses
-    /// is captured here from `self`, never from the `Slice` (which
-    /// `Slice::sub` can offset).
-    ///
-    /// `Allocation!::adopt` keeps the base in a linear, restricted,
-    /// unprojectable `Allocation![u8,'1]`, which discharging needs, and hands
-    /// out the `Exclusive!`/`Ref` access pair.
-    ///
-    /// The buffer's block goes to the allocation record as it is, extent
-    /// and all, and discharging takes it back from there.
-    fn bind(self) -> exists '1. (Exclusive!['1], Slice[u8, '1], BoundBuffer!['1]) {
-        let { block, len: n } = self;
-        // `adopt`'s obligation, at `u8`: the block is a heap block of at
-        // least one byte (`alloc` asks for one where 0 were requested). Its
-        // bytes past `len` may be uninitialized, but the region never leaves
-        // this module and is never read: `adopt`'s `Ref` is taken apart into
-        // the base address at once, the `Slice` reads only the first `len`
-        // bytes, and discharging resumes the region only to release it.
-        let exists 'open1. (a, tag, r) = unsafe Allocation!::adopt[u8](block);
-        let (p2, m) = r.into_parts();
-        // `Slice::from_raw_parts`: `n` is this buffer's maintained length
-        // invariant (the initialized prefix), not a caller-supplied value.
-        let slice = unsafe Slice::from_raw_parts(p2, n, m);
-        let bound = BoundBuffer!.{ store: a, len: n };
-        pack 'open1. (tag, slice, bound)
+    /// Mints a fresh brand and returns a `Slice[u8,'k]` over the buffer's
+    /// first `len` bytes, the initialized ones, to read and write through;
+    /// the room past them is not in the view. The receipt keeps the buffer
+    /// itself, so the way back never reads an address from the `Slice`
+    /// (which `Slice::sub` can offset).
+    fn bind(self) -> exists 'k. (Exclusive!['k], Slice[u8, 'k], BoundBuffer!['a, 'k]) {
+        let p = unsafe self.&as_ptr();
+        let n = self.len;
+        let exists 'k. (marker, tag) = Tag!::fresh();
+        // `from_raw_parts`'s obligation: the first `n` bytes of the block
+        // are initialized (`len` is the buffer's maintained prefix), and the
+        // receipt holds the buffer, so nothing else reaches them until every
+        // capability of the fresh brand has come back.
+        let slice = unsafe Slice::from_raw_parts(p, n, marker);
+        pack 'k. (tag, slice, BoundBuffer!.{ buffer: self, marker })
     }
 }
 
@@ -434,25 +411,16 @@ instance Write[Buffer!] {
     }
 }
 
-/// Rebuilds the growable `Buffer!` from this record and the capability
-/// `bind` handed out.
-///
-/// The only way back to a growable `Buffer!`. Sound however the `Slice`
-/// from the same `bind` was sub-sliced or used, since the address rebuilt
-/// here never came from it.
-///
-/// `release` demands the domain's root, the `Exclusive!['k]` `bind`
-/// handed out, by value -- proof that every access capability of this
-/// brand has come back -- and returns the `Uninit!` whose base
-/// `Allocation!::adopt` recorded. No `Ref` is constructed, and no address
-/// is read out of a field this module wrote. `'k` is sealed fresh per
-/// `bind`, and `BoundBuffer!` is restricted and linear, so the only
-/// `Exclusive!['k]` that exists for this brand is the one passed here.
-forall 'k.
-instance Discharge[BoundBuffer!['k] -> Exclusive!['k], Buffer!] {
-    fn discharge(receipt: BoundBuffer!['k], tag: Exclusive!['k]) -> Buffer! {
-        let { store, len } = receipt;
-        BufferIn!.{ block: store.release(tag), len }
+/// Gives the buffer back for the root of its binding: every capability of
+/// the brand has come back with it, so no slice of it is used again. Sound
+/// however the `Slice` from the same `bind` was sub-sliced or used, since
+/// the buffer comes back from the receipt, never from the slice.
+forall 'a, 'k.
+instance Discharge[BoundBuffer!['a, 'k] -> Exclusive!['k], BufferIn!['a]] {
+    fn discharge(receipt: BoundBuffer!['a, 'k], tag: Exclusive!['k]) -> BufferIn!['a] {
+        let { buffer, marker: _ } = receipt;
+        let ended = Dispose::dispose(tag);
+        buffer
     }
 }
 

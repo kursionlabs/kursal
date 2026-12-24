@@ -1595,7 +1595,7 @@ use std::fmt::Write;
             use std::sync::Mutex;
 
             forall 'm, 'q, 'k.
-            struct Ctx! { lock: Mutex[Option[(Exclusive!['k], BoundBuffer!['k])], 'm], node: Tag!['m, 'q] }
+            struct Ctx! { lock: Mutex[Option[(Exclusive!['k], BoundBuffer!['static, 'k])], 'm], node: Tag!['m, 'q] }
 
             // A context holding its token only while `read` runs: the rest of the time
             // the token is in the mutex, for anyone with a node of 'm to take.
@@ -1618,7 +1618,7 @@ use std::fmt::Write;
 
             // Whether the token is out of the mutex, so nobody else can take it.
             forall 'm, 'r, 'k.
-            fn held(lock: Mutex[Option[(Exclusive!['k], BoundBuffer!['k])], 'm], n: Tag!['m, 'r]) -> (bool, Tag!['m, 'r]) {
+            fn held(lock: Mutex[Option[(Exclusive!['k], BoundBuffer!['static, 'k])], 'm], n: Tag!['m, 'r]) -> (bool, Tag!['m, 'r]) {
                 match lock.try_lock(&n) {
                     Some(pair) => { let (v, h) = pair; h.discharge(v); (false, n) },
                     None => (true, n),
@@ -1628,7 +1628,7 @@ use std::fmt::Write;
             // Whether the token is held while `view` runs `f`, for text and for a
             // slice, and after.
             forall 'm, 'q, 'r, 'k.
-            fn probe(&ctx: Ctx!['m, 'q, 'k], s: Str['k], slice: std::slice::Slice[u8, 'k], lock: Mutex[Option[(Exclusive!['k], BoundBuffer!['k])], 'm], n: Tag!['m, 'r]) -> (bool, bool, bool, Tag!['m, 'r]) {
+            fn probe(&ctx: Ctx!['m, 'q, 'k], s: Str['k], slice: std::slice::Slice[u8, 'k], lock: Mutex[Option[(Exclusive!['k], BoundBuffer!['static, 'k])], 'm], n: Tag!['m, 'r]) -> (bool, bool, bool, Tag!['m, 'r]) {
                 let (in_str, n) = s.view(&ctx, |&a| held(lock, n));
                 let (in_slice, n) = slice.view(&ctx, |&a| held(lock, n));
                 let (after, n) = held(lock, n);
