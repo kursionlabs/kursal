@@ -18,7 +18,7 @@
 //
 // Elements are `Copy` and are read and written whole. Every access
 // presents the domain's `Exclusive!['k]`, lent by a context (`Mutate`);
-// growing also needs the arena itself (`Allocate`), which alone may put new
+// growing also needs the arena itself (`Place`), which alone may put new
 // blocks in its domain. Two accessors read an element: `get` (`None` past
 // the end) and `at` (the element must be there; past the end the process
 // stops), and `set`/`replace`/`insert`/`remove` take an index that must be
@@ -33,7 +33,7 @@
 
 use package as alloc;
 
-use alloc::arena::{Allocate, Arena!, Domain!, padding_for};
+use alloc::arena::{Place, Arena!, Domain!, padding_for};
 use alloc::buffer::Buffer!;
 use core::fmt::Write;
 use alloc::heap::{HeapAllocator, checked_add, checked_mul};
@@ -157,34 +157,34 @@ unsafe fn add_segment(@tag: Exclusive!['k], @arena: Arena!['k], h: Header, first
 
 // Every method takes the context by place, `@cx`: one that lends the
 // domain's capability (`Mutate`) to read and write, one that lends the arena
-// too (`Allocate`) to grow.
+// too (`Place`) to grow.
 forall T, 'k where Copy[T], Sized[T].
 impl ArenaVec[T, 'k] {
     /// An empty vec. It takes no room for elements until its first one.
-    forall C, R where Allocate[C -> R, 'k].
+    forall C, R where Place[C -> R, 'k].
     fn new(@cx: C) -> ArenaVec[T, 'k] {
-        var (tag, arena, rest) = Allocate[C -> R, 'k]::open(cx);
+        var (tag, arena, rest) = Place[C -> R, 'k]::open(cx);
         let header = arena.@alloc(@tag, Header.{ len: 0usize, segments: 0usize, first: null[u8](), table: null[*u8]() });
-        cx = Allocate[C -> R, 'k]::close(tag, arena, rest);
+        cx = Place[C -> R, 'k]::close(tag, arena, rest);
         ArenaVec.{ header }
     }
 
     /// A vec holding `value`.
-    forall C, R where Allocate[C -> R, 'k].
+    forall C, R where Place[C -> R, 'k].
     fn one(@cx: C, value: T) -> ArenaVec[T, 'k] {
         ArenaVec::short(@cx, value, Option::None)
     }
 
     /// A vec holding `a` then `b`.
-    forall C, R where Allocate[C -> R, 'k].
+    forall C, R where Place[C -> R, 'k].
     fn two(@cx: C, a: T, b: T) -> ArenaVec[T, 'k] {
         ArenaVec::short(@cx, a, Option::Some.(b))
     }
 
     // Initialize the occupied prefix of segment zero before publishing the handle.
-    forall C, R where Allocate[C -> R, 'k].
+    forall C, R where Place[C -> R, 'k].
     fn short(@cx: C, a: T, b: Option[T]) -> ArenaVec[T, 'k] {
-        var (tag, arena, rest) = Allocate[C -> R, 'k]::open(cx);
+        var (tag, arena, rest) = Place[C -> R, 'k]::open(cx);
         // Keep the header and first segment in a single reservation. Offset the segment
         // to its alignment and align the entire block for both types.
         let element_align = alignof[T]();
@@ -208,12 +208,12 @@ impl ArenaVec[T, 'k] {
         let header_ptr = unsafe (block as *Header);
         unsafe *header_ptr = state;
         let header = unsafe Ref::from_raw(header_ptr, arena.&marker());
-        cx = Allocate[C -> R, 'k]::close(tag, arena, rest);
+        cx = Place[C -> R, 'k]::close(tag, arena, rest);
         ArenaVec.{ header }
     }
 
     /// `count` copies of `fill`.
-    forall C, R where Allocate[C -> R, 'k].
+    forall C, R where Place[C -> R, 'k].
     fn filled(@cx: C, count: usize, fill: T) -> ArenaVec[T, 'k] {
         let v: ArenaVec[T, 'k] = ArenaVec::new(@cx);
         v.resize(@cx, count, fill);
@@ -331,9 +331,9 @@ impl ArenaVec[T, 'k] {
     }
 
     /// Adds `value` at the end, adding a segment first when the vec is full.
-    forall C, R where Allocate[C -> R, 'k].
+    forall C, R where Place[C -> R, 'k].
     fn push(self, @cx: C, value: T) {
-        var (tag, arena, rest) = Allocate[C -> R, 'k]::open(cx);
+        var (tag, arena, rest) = Place[C -> R, 'k]::open(cx);
         let h = self.header.copy(&tag);
         let first = first_capacity[T]();
         let h = if h.len < capacity(h, first) { h } else {
@@ -341,7 +341,7 @@ impl ArenaVec[T, 'k] {
         };
         unsafe *(unsafe place[T](h, h.len)) = value;
         self.header.set(@tag, Header.{ len: h.len + 1usize, segments: h.segments, first: h.first, table: h.table });
-        cx = Allocate[C -> R, 'k]::close(tag, arena, rest);
+        cx = Place[C -> R, 'k]::close(tag, arena, rest);
     }
 
     /// Removes and hands back the last element, or `None` when empty.
@@ -379,9 +379,9 @@ impl ArenaVec[T, 'k] {
 
     /// Grows to `len` elements, the new ones set to `fill`, or keeps the
     /// first `len`.
-    forall C, R where Allocate[C -> R, 'k].
+    forall C, R where Place[C -> R, 'k].
     fn resize(self, @cx: C, len: usize, fill: T) {
-        var (tag, arena, rest) = Allocate[C -> R, 'k]::open(cx);
+        var (tag, arena, rest) = Place[C -> R, 'k]::open(cx);
         var h = self.header.copy(&tag);
         let first = first_capacity[T]();
         while capacity(h, first) < len {
@@ -393,13 +393,13 @@ impl ArenaVec[T, 'k] {
             i = i + 1usize;
         }
         self.header.set(@tag, Header.{ len, segments: h.segments, first: h.first, table: h.table });
-        cx = Allocate[C -> R, 'k]::close(tag, arena, rest);
+        cx = Place[C -> R, 'k]::close(tag, arena, rest);
     }
 
     /// Pushes every element of `other`, in order. `other` may be `self`.
-    forall C, R where Allocate[C -> R, 'k].
+    forall C, R where Place[C -> R, 'k].
     fn append(self, @cx: C, other: ArenaVec[T, 'k]) {
-        let (tag, arena, rest) = Allocate[C -> R, 'k]::open(cx);
+        let (tag, arena, rest) = Place[C -> R, 'k]::open(cx);
         var d = Domain!.{ tag, arena };
         let n = other.len(&d);
         var i = 0usize;
@@ -408,11 +408,11 @@ impl ArenaVec[T, 'k] {
             i = i + 1usize;
         }
         let { tag, arena } = d;
-        cx = Allocate[C -> R, 'k]::close(tag, arena, rest);
+        cx = Place[C -> R, 'k]::close(tag, arena, rest);
     }
 
     /// A new vec holding the same elements.
-    forall C, R where Allocate[C -> R, 'k].
+    forall C, R where Place[C -> R, 'k].
     fn clone(self, @cx: C) -> ArenaVec[T, 'k] {
         let copy: ArenaVec[T, 'k] = ArenaVec::new(@cx);
         copy.append(@cx, self);
@@ -421,7 +421,7 @@ impl ArenaVec[T, 'k] {
 
     /// The elements of `self`, then those of `other`, in a new vec; `append`
     /// adds them to `self` instead.
-    forall C, R where Allocate[C -> R, 'k].
+    forall C, R where Place[C -> R, 'k].
     fn concat(self, @cx: C, other: ArenaVec[T, 'k]) -> ArenaVec[T, 'k] {
         let out = self.clone(@cx);
         out.append(@cx, other);
@@ -429,9 +429,9 @@ impl ArenaVec[T, 'k] {
     }
 
     /// Elements `start` to `end`, each clamped to the vec, as a new vec.
-    forall C, R where Allocate[C -> R, 'k].
+    forall C, R where Place[C -> R, 'k].
     fn slice(self, @cx: C, start: usize, end: usize) -> ArenaVec[T, 'k] {
-        let (tag, arena, rest) = Allocate[C -> R, 'k]::open(cx);
+        let (tag, arena, rest) = Place[C -> R, 'k]::open(cx);
         var d = Domain!.{ tag, arena };
         let out: ArenaVec[T, 'k] = ArenaVec::new(@d);
         let n = self.len(&d);
@@ -441,26 +441,26 @@ impl ArenaVec[T, 'k] {
             i = i + 1usize;
         }
         let { tag, arena } = d;
-        cx = Allocate[C -> R, 'k]::close(tag, arena, rest);
+        cx = Place[C -> R, 'k]::close(tag, arena, rest);
         out
     }
 
     /// The elements from `start` on, as a new vec.
-    forall C, R where Allocate[C -> R, 'k].
+    forall C, R where Place[C -> R, 'k].
     fn skip(self, @cx: C, start: usize) -> ArenaVec[T, 'k] {
-        let (tag, arena, rest) = Allocate[C -> R, 'k]::open(cx);
+        let (tag, arena, rest) = Place[C -> R, 'k]::open(cx);
         var d = Domain!.{ tag, arena };
         let out = self.slice(@d, start, self.len(&d));
         let { tag, arena } = d;
-        cx = Allocate[C -> R, 'k]::close(tag, arena, rest);
+        cx = Place[C -> R, 'k]::close(tag, arena, rest);
         out
     }
 
     /// Puts `value` at `i`, at most the length, moving the elements from
     /// there on one place up.
-    forall C, R where Allocate[C -> R, 'k].
+    forall C, R where Place[C -> R, 'k].
     fn insert(self, @cx: C, i: usize, value: T) {
-        let (tag, arena, rest) = Allocate[C -> R, 'k]::open(cx);
+        let (tag, arena, rest) = Place[C -> R, 'k]::open(cx);
         var d = Domain!.{ tag, arena };
         if i > self.len(&d) {
             trap();
@@ -473,7 +473,7 @@ impl ArenaVec[T, 'k] {
         }
         self.set(@d, i, value);
         let { tag, arena } = d;
-        cx = Allocate[C -> R, 'k]::close(tag, arena, rest);
+        cx = Place[C -> R, 'k]::close(tag, arena, rest);
     }
 
     /// Takes out the element at `i`, which must be there, moving the ones
@@ -652,7 +652,7 @@ impl ArenaVec[T, 'k] {
     }
 
     /// Each element through `f`, in a new vec.
-    forall U, Env, C, R, Q where Allocate[C -> R, 'k], Mutate[C -> Q, 'k], Copy[U], Copy[Env], Sized[U], Read[C -> 'k].
+    forall U, Env, C, R, Q where Place[C -> R, 'k], Mutate[C -> Q, 'k], Copy[U], Copy[Env], Sized[U], Read[C -> 'k].
     fn map(self, @cx: C, f: closure[Env](@_: C, T) -> U) -> ArenaVec[U, 'k] {
         let out: ArenaVec[U, 'k] = ArenaVec::new(@cx);
         var i = 0usize;
@@ -665,7 +665,7 @@ impl ArenaVec[T, 'k] {
     }
 
     /// The elements `f` holds for, in a new vec.
-    forall Env, C, R, Q where Allocate[C -> R, 'k], Mutate[C -> Q, 'k], Copy[Env], Read[C -> 'k].
+    forall Env, C, R, Q where Place[C -> R, 'k], Mutate[C -> Q, 'k], Copy[Env], Read[C -> 'k].
     fn filter(self, @cx: C, f: closure[Env](&_: C, T) -> bool) -> ArenaVec[T, 'k] {
         let out: ArenaVec[T, 'k] = ArenaVec::new(@cx);
         var i = 0usize;
@@ -754,13 +754,13 @@ impl ArenaVec[u8, 'k] {
     /// view this vec's own bytes (`to_str`), even ones past its length after a
     /// `truncate`, which the push then overwrites: each byte is read before
     /// it is overwritten, as `memmove` does.
-    forall C, R where Allocate[C -> R, 'k].
+    forall C, R where Place[C -> R, 'k].
     fn push_str(self, @cx: C, bytes: Str['k]) {
         let n = bytes.len();
         if n == 0usize {
             return;
         }
-        var (tag, arena, rest) = Allocate[C -> R, 'k]::open(cx);
+        var (tag, arena, rest) = Place[C -> R, 'k]::open(cx);
         var h = self.header.copy(&tag);
         let first = first_capacity[u8]();
         let end = checked_add(h.len, n);
@@ -789,26 +789,26 @@ impl ArenaVec[u8, 'k] {
             }
         }
         self.header.set(@tag, Header.{ len: end, segments: h.segments, first: h.first, table: h.table });
-        cx = Allocate[C -> R, 'k]::close(tag, arena, rest);
+        cx = Place[C -> R, 'k]::close(tag, arena, rest);
     }
 
     /// Pushes the bytes of a literal.
-    forall C, R where Allocate[C -> R, 'k].
+    forall C, R where Place[C -> R, 'k].
     fn push_static(self, @cx: C, bytes: Str['static]) {
-        let (tag, arena, rest) = Allocate[C -> R, 'k]::open(cx);
+        let (tag, arena, rest) = Place[C -> R, 'k]::open(cx);
         var d = Domain!.{ tag, arena };
         self.push_str(@d, Str::from_static(&d, bytes));
         let { tag, arena } = d;
-        cx = Allocate[C -> R, 'k]::close(tag, arena, rest);
+        cx = Place[C -> R, 'k]::close(tag, arena, rest);
     }
 
     /// The bytes the vec holds now, as text: a view of them while they
     /// fit the first segment, else a copy in one block of the arena. Later
     /// pushes do not lengthen it; a `set`, or a push after a `truncate`,
     /// rewrites the bytes of a view.
-    forall C, R where Allocate[C -> R, 'k].
+    forall C, R where Place[C -> R, 'k].
     fn to_str(self, @cx: C) -> Str['k] {
-        var (tag, arena, rest) = Allocate[C -> R, 'k]::open(cx);
+        var (tag, arena, rest) = Place[C -> R, 'k]::open(cx);
         let h = self.header.copy(&tag);
         let s = if h.len == 0usize {
             Str::empty(&tag)
@@ -826,7 +826,7 @@ impl ArenaVec[u8, 'k] {
             }
             block.as_str()
         };
-        cx = Allocate[C -> R, 'k]::close(tag, arena, rest);
+        cx = Place[C -> R, 'k]::close(tag, arena, rest);
         s
     }
 }
@@ -836,9 +836,9 @@ impl ArenaVec[Str['k], 'k] {
     /// The pieces of `text` between occurrences of `separator`, in order:
     /// one more than there are occurrences, empty ones included. An empty
     /// separator occurs nowhere: the one piece is the whole text.
-    forall C, R where Allocate[C -> R, 'k].
+    forall C, R where Place[C -> R, 'k].
     fn split(@cx: C, text: Str['k], separator: Str['k]) -> ArenaVec[Str['k], 'k] {
-        let (tag, arena, rest) = Allocate[C -> R, 'k]::open(cx);
+        let (tag, arena, rest) = Place[C -> R, 'k]::open(cx);
         var d = Domain!.{ tag, arena };
         let pieces: ArenaVec[Str['k], 'k] = ArenaVec::new(@d);
         var start = 0usize;
@@ -860,15 +860,15 @@ impl ArenaVec[Str['k], 'k] {
             }
         }
         let { tag, arena } = d;
-        cx = Allocate[C -> R, 'k]::close(tag, arena, rest);
+        cx = Place[C -> R, 'k]::close(tag, arena, rest);
         pieces
     }
 
     /// The pieces' bytes with `separator` between each two, as one new text:
     /// `split`'s inverse.
-    forall C, R where Allocate[C -> R, 'k].
+    forall C, R where Place[C -> R, 'k].
     fn join(self, @cx: C, separator: Str['static]) -> Str['k] {
-        let (tag, arena, rest) = Allocate[C -> R, 'k]::open(cx);
+        let (tag, arena, rest) = Place[C -> R, 'k]::open(cx);
         var d = Domain!.{ tag, arena };
         var out = Buffer!::new();
         var i = 0usize;
@@ -881,7 +881,7 @@ impl ArenaVec[Str['k], 'k] {
         }
         let joined = out.save(@d);
         let { tag, arena } = d;
-        cx = Allocate[C -> R, 'k]::close(tag, arena, rest);
+        cx = Place[C -> R, 'k]::close(tag, arena, rest);
         joined
     }
 }

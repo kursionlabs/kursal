@@ -37,4 +37,4 @@ pointer in its signature, and why the rest are safe.
 
 A type, trait or function of the library takes its brands after its other parameters, keeping their own order:
 `Slice[T, 'k]`, `HashMap![K, V, B, 'k]`, `Mutex[V, P, 'm]`, `Condvar[P, 'm, 'c]`, and a trait's
-outputs alike, `Allocate[C -> R, 'k]`. A library's own types are better written the same way.
+outputs alike, `Place[C -> R, 'k]`. A library's own types are better written the same way.
