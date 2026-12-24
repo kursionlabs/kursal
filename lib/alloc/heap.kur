@@ -308,9 +308,13 @@ impl UninitIn!['a] {
     }
 
     /// An owner for a block of the source `'a`, the brand the result is used
-    /// at. Caller: the source of `'a` handed out the block at `ptr`, of
-    /// `extent` bytes (now, or before its owner was given up with
-    /// `into_parts_unchecked`), and no other owner of it exists.
+    /// at. Caller: the source of `'a` handed out the block at `ptr`, with
+    /// the extent `extent` (now, or before its owner was given up with
+    /// `into_parts_unchecked`), and no other owner of it exists. For a heap
+    /// block (`'static`) the extent may be smaller, as for
+    /// `HeapAllocator::adopt_raw_sized`: a heap box made from a larger block
+    /// gives back only its `T`'s bytes, and a heap free takes no size. Every
+    /// other source gets back the extent it handed out.
     unsafe fn adopt(ptr: *u8, extent: usize) -> UninitIn!['a] {
         UninitIn!.{ ptr: unsafe NonNull::new_unchecked(ptr), extent }
     }
@@ -335,16 +339,19 @@ impl UninitIn!['a] {
 /// themselves (`lib/std/CONTRACTS.md`, section 3.3).
 forall Self -> 'a.
 unsafe trait MemorySource {
-    /// A new block of at least `size` bytes, or the failure. Instance: the
-    /// block is unused, apart from every other live block of `'a`, aligned
-    /// for any type, and stays at its address until it is released or
-    /// grown.
+    /// A new block of `size` bytes, or the failure. Instance: the block's
+    /// extent is exactly `size`, the size asked for, whatever room the
+    /// source keeps behind it (rounding is the source's own, so whoever
+    /// gives the block back can restate its size); it is unused, apart from
+    /// every other live block of `'a`, aligned for any type, and stays at
+    /// its address until it is released or grown.
     fn try_alloc(&source: Self, &permit: Permit!['a], size: usize) -> Result[UninitIn!['a], AllocError];
 
-    /// `block` resized to at least `size` bytes, holding the bytes `block`
-    /// held (as many as both sizes cover), or the failure with `block`
-    /// itself. Instance: as for `try_alloc`, and the error arm's block is
-    /// `block`, unchanged; a source may decline every grow.
+    /// `block` resized to `size` bytes, holding the bytes `block` held (as
+    /// many as both sizes cover), or the failure with `block` itself.
+    /// Instance: as for `try_alloc`, the new block's extent exactly `size`,
+    /// and the error arm's block is `block`, unchanged; a source may decline
+    /// every grow.
     fn try_grow(&source: Self, &permit: Permit!['a], block: UninitIn!['a], size: usize) -> Result[UninitIn!['a], (AllocError, UninitIn!['a])];
 
     /// Takes `block` back. Instance: takes any live block of `'a`, from any
@@ -419,13 +426,13 @@ instance Release[HeapAllocator -> 'static] {
     }
 }
 
-/// A new block of at least `size` bytes from `cx`'s source, or the failure.
+/// A new block of `size` bytes (its extent exactly `size`) from `cx`'s source, or the failure.
 forall C, S, 'a where AllocateIn[C -> S, 'a].
 fn try_alloc_in(&cx: C, size: usize) -> Result[UninitIn!['a], AllocError] {
     Allocate[C -> S, 'a]::allocate(&cx, |&source, &permit| MemorySource[S -> 'a]::try_alloc(&source, &permit, size))
 }
 
-/// `block` grown to at least `size` bytes through `cx`'s source, or the
+/// `block` grown to `size` bytes (its extent exactly `size`) through `cx`'s source, or the
 /// failure with `block` itself.
 forall C, S, 'a where AllocateIn[C -> S, 'a].
 fn try_grow_in(&cx: C, block: UninitIn!['a], size: usize) -> Result[UninitIn!['a], (AllocError, UninitIn!['a])] {

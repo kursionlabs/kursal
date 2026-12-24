@@ -15,7 +15,7 @@
 //
 // The program fills two pool buffers, a pool vector of numbers, a pool
 // vector of pool buffers, a pool map of squares and a heap buffer, reads
-// the numbers through a binding, binds a pool box, looks up and drains maps
+// the numbers through a binding, binds a pool box and a pool buffer, looks up and drains maps
 // keyed by pool buffers, sorts a heap vector with scratch room from the pool, and stops
 // the pool. The numbers still take what fits in their
 // room, and the map is still read, which needs no allocation. Then it
@@ -259,6 +259,16 @@ fn main() -> i32 {
     let forty = box_ref.copy(&box_tag);
     let boxed = box_bound.discharge(box_tag);
     let unboxed = boxed.into_value_in(&pool);
+    // A pool buffer bound, its first byte written through the slice, then
+    // given back full: its room is four bytes, so the next write grows it
+    // through the pool.
+    let word = BufferIn!::with_capacity_in(&pool, 4usize).write_static_in(&pool, "pool");
+    var exists 'w. (word_tag, word_bytes, word_bound) = word.bind();
+    word_bytes.set(@word_tag, 0usize, 80u8);
+    let first_byte = word_bytes.at(&word_tag, 0usize);
+    let word = word_bound.discharge(word_tag).write_static_in(&pool, "!");
+    let word_len = word.&len();
+    word.dispose_in(&pool);
     var names = HashMapIn![BufferIn!['p], BufferIn!['p], Seed, 'p]::new_in(&pool, Seed::new(5u64, 6u64));
     let first_old = names.@insert_in(&pool, &(), BufferIn!::new_in(&pool).write_static_in(&pool, "a"), BufferIn!::new_in(&pool).write_static_in(&pool, "x"));
     let second_old = names.@insert_in(&pool, &(), BufferIn!::new_in(&pool).write_static_in(&pool, "b"), BufferIn!::new_in(&pool).write_static_in(&pool, "y"));
@@ -304,7 +314,7 @@ fn main() -> i32 {
         key.dispose_in(&cx);
         value.dispose_in(&cx);
     });
-    if !found || taken != 1usize || forty != 40u64 || unboxed != 40u64 || pool.source.&live() != out_before {
+    if !found || taken != 1usize || forty != 40u64 || unboxed != 40u64 || first_byte != 80u8 || word_len != 5usize || pool.source.&live() != out_before {
         unsafe abort();
     }
     // A heap vector sorted stably with scratch room from the pool, which
