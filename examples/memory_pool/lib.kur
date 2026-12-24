@@ -14,19 +14,24 @@
 // Growing a block takes a new one and copies.
 //
 // The program fills two pool buffers, a pool vector of numbers, a pool
-// vector of pool buffers and a heap buffer, reads the numbers through a
-// binding, sorts a heap vector with scratch room from the pool, and stops
-// the pool. The numbers still take what fits in their room, which needs no
-// allocation. Then it returns the blocks one at a time, the buffers in the
-// vector through it: the source stays busy until the last is back. Its exit status is the bytes written, plus the sum of the
-// numbers, plus how many fit after the stop, plus twenty times the blocks
+// vector of pool buffers, a pool map of squares and a heap buffer, reads
+// the numbers through a binding, looks up and drains maps keyed by pool
+// buffers, sorts a heap vector with scratch room from the pool, and stops
+// the pool. The numbers still take what fits in their
+// room, and the map is still read, which needs no allocation. Then it
+// returns the blocks one at a time, the buffers in the vector through it:
+// the source stays busy until the last is back. Its exit status is the
+// bytes written, plus the sum of the numbers, plus how many fit after the
+// stop, plus the square the map holds for 3, plus twenty times the blocks
 // out when the pool stopped.
 
 use std::buffer::{Buffer!, BufferIn!};
+use std::collections::hashmap::HashMapIn!;
 use std::collections::vec::{Vec!, VecIn!};
 use std::dispose::Discharge;
 use std::cap::{Brand, fresh};
 use std::fmt::Write;
+use std::hash::Seed;
 use std::heap::{AllocError, Allocate, HeapAllocator, MemorySource, Permit!, Release, Uninit!, UninitIn!, abort};
 use std::mem::sizeof;
 use std::option::{Option, Result};
@@ -194,8 +199,21 @@ instance Release[PoolSource!['p] -> 'p] {
     }
 }
 
+/// Ends the entry an insert replaced, if any, through the pool.
+forall 'p.
+fn end_replaced(&pool: Pool!['p], replaced: Option[(BufferIn!['p], BufferIn!['p])]) {
+    match replaced {
+        Option::Some(entry) => {
+            let (key, value) = entry;
+            key.dispose_in(&pool);
+            value.dispose_in(&pool);
+        },
+        Option::None => (),
+    }
+}
+
 fn main() -> i32 {
-    let exists 'p. pool = Pool!::new(1024usize);
+    let exists 'p. pool = Pool!::new(4096usize);
     let greeting = BufferIn!::new_in(&pool).write_static_in(&pool, "hello, ");
     // Four bytes of room, so writing grows the block through the pool.
     let small = BufferIn!::with_capacity_in(&pool, 4usize).write_static_in(&pool, "pool!");
@@ -220,6 +238,68 @@ fn main() -> i32 {
     var words = VecIn![BufferIn!['p], 'p]::with_capacity_in(&pool, 2usize);
     words.@push_in(&pool, BufferIn!::new_in(&pool).write_static_in(&pool, "ab"));
     words.@push_in(&pool, BufferIn!::new_in(&pool).write_static_in(&pool, "cd"));
+    // A map whose table the pool holds: ten entries outgrow its first eight
+    // slots, so it is built again through the pool, which takes the first
+    // table back.
+    var squares = HashMapIn![u32, u32, Seed, 'p]::new_in(&pool, Seed::new(1u64, 2u64));
+    var k = 1u32;
+    while k <= 10u32 {
+        let replaced = squares.@insert_in(&pool, &(), k, k * k);
+        k = k + 1u32;
+    }
+    // Maps of the pool's buffers, keyed by them: found by text and by a heap
+    // buffer of the same bytes, then drained. One drain is ended with
+    // entries still in it, the other after taking every one; either way
+    // every buffer and the table go back to the pool.
+    let out_before = pool.source.&live();
+    var names = HashMapIn![BufferIn!['p], BufferIn!['p], Seed, 'p]::new_in(&pool, Seed::new(5u64, 6u64));
+    let first_old = names.@insert_in(&pool, &(), BufferIn!::new_in(&pool).write_static_in(&pool, "a"), BufferIn!::new_in(&pool).write_static_in(&pool, "x"));
+    let second_old = names.@insert_in(&pool, &(), BufferIn!::new_in(&pool).write_static_in(&pool, "b"), BufferIn!::new_in(&pool).write_static_in(&pool, "y"));
+    let third_old = names.@insert_in(&pool, &(), BufferIn!::new_in(&pool).write_static_in(&pool, "c"), BufferIn!::new_in(&pool).write_static_in(&pool, "z"));
+    end_replaced(&pool, first_old);
+    end_replaced(&pool, second_old);
+    end_replaced(&pool, third_old);
+    let by_text = "b";
+    let by_heap = Buffer!::new().put("c");
+    let found = names.&contains(&(), &by_text) && names.&contains(&(), &by_heap) && names.&len() == 3usize;
+    by_heap.dispose();
+    var partial = names.drain();
+    match partial.@take() {
+        Option::Some(entry) => {
+            let (key, value) = entry;
+            key.dispose_in(&pool);
+            value.dispose_in(&pool);
+        },
+        Option::None => unsafe abort(),
+    }
+    partial.dispose_with_in(&pool, &|&cx: Pool!['p], key: BufferIn!['p], value: BufferIn!['p]| {
+        key.dispose_in(&cx);
+        value.dispose_in(&cx);
+    });
+    var single = HashMapIn![BufferIn!['p], BufferIn!['p], Seed, 'p]::new_in(&pool, Seed::new(7u64, 8u64));
+    let only_old = single.@insert_in(&pool, &(), BufferIn!::new_in(&pool).write_static_in(&pool, "k"), BufferIn!::new_in(&pool).write_static_in(&pool, "v"));
+    end_replaced(&pool, only_old);
+    var whole = single.drain();
+    var taken = 0usize;
+    var more_left = true;
+    while more_left {
+        match whole.@take() {
+            Option::Some(entry) => {
+                let (key, value) = entry;
+                key.dispose_in(&pool);
+                value.dispose_in(&pool);
+                taken = taken + 1usize;
+            },
+            Option::None => { more_left = false; },
+        }
+    }
+    whole.dispose_with_in(&pool, &|&cx: Pool!['p], key: BufferIn!['p], value: BufferIn!['p]| {
+        key.dispose_in(&cx);
+        value.dispose_in(&cx);
+    });
+    if !found || taken != 1usize || pool.source.&live() != out_before {
+        unsafe abort();
+    }
     // A heap vector sorted stably with scratch room from the pool, which
     // takes the room back before the sort returns.
     var unsorted = Vec![usize]::new();
@@ -245,9 +325,12 @@ fn main() -> i32 {
         }
         more = more + 1usize;
     }
+    let three = 3u32;
+    let square = squares.&at(&(), &three) as usize;
     let freed = Dispose::dispose(heap);
     let first = greeting.dispose_in(&source);
     let second = numbers.dispose_in(&source);
+    let fourth = squares.dispose_in(&source);
     let third = words.dispose_with_in(&source, &|&cx: PoolSource!['p], word: BufferIn!['p]| word.dispose_in(&cx));
     // `small` is still out, so the source stays.
     let source = match source.try_end() {
@@ -259,5 +342,5 @@ fn main() -> i32 {
         Ok(done) => done,
         Err(busy) => unsafe abort(),
     };
-    (written + sum + fitted + out_at_stop * 20usize) as i32
+    (written + sum + fitted + square + out_at_stop * 20usize) as i32
 }

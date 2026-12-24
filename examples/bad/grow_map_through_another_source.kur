@@ -1,0 +1,54 @@
+// Rejected: a map builds its table again only through a context of its own
+// source, so a map of the source 'q cannot grow through the heap:
+// "brand mismatch: 'static and 'q".
+
+use std::collections::hashmap::HashMapIn!;
+use std::hash::Seed;
+use std::cap::{Brand, fresh};
+use std::heap::{AllocError, Allocate, HeapAllocator, MemorySource, Permit!, UninitIn!, abort};
+use std::option::Result;
+
+/// A source of its own brand that never has room, and lends itself.
+forall 'q.
+struct Full {
+    marker: Brand['q],
+}
+
+forall 'q.
+unsafe instance MemorySource[Full['q] -> 'q] {
+    fn try_alloc(&source: Full['q], &permit: Permit!['q], size: usize) -> Result[UninitIn!['q], AllocError] {
+        Result::Err.(AllocError::OutOfMemory)
+    }
+
+    fn try_grow(&source: Full['q], &permit: Permit!['q], block: UninitIn!['q], size: usize) -> Result[UninitIn!['q], (AllocError, UninitIn!['q])] {
+        Result::Err.((AllocError::OutOfMemory, block))
+    }
+
+    fn release(&source: Full['q], block: UninitIn!['q]) -> () {
+        let parts = unsafe block.into_parts_unchecked();
+        ()
+    }
+}
+
+forall 'q.
+instance Allocate[Full['q] -> Full['q], 'q] {
+    forall R.
+    fn allocate(&cx: Full['q], f: closure(&_: Full['q], &_: Permit!['q]) -> R) -> R {
+        let permit = unsafe Permit!::issue(cx.marker);
+        let out = f(&cx, &permit);
+        let retired = permit.retire();
+        out
+    }
+}
+
+fn main() -> i32 {
+    let heap = HeapAllocator.{};
+    let exists 'q. marker: Brand['q] = fresh();
+    let full = Full.{ marker };
+    var m = match HashMapIn![u32, u32, Seed, 'q]::try_with_capacity_in(&full, Seed::new(1u64, 2u64), 4usize) {
+        Ok(m) => m,
+        Err(e) => unsafe abort(),
+    };
+    let old = m.@insert_in(&heap, &(), 1u32, 2u32);
+    0
+}

@@ -149,7 +149,7 @@ RUNS: dict[str, tuple[tuple, ...]] = {
     ),
     # Programs whose result is their exit status, or that print without input.
     "arena_text": (((), "", "the 2\ncat 1\nand 1\nhat 1\n", 3),),
-    "memory_pool": (((), "", "", 159),),
+    "memory_pool": (((), "", "", 188),),
     "arena_tables": (((), "", "to 2\nbe 2\nor 1\nnot 1\nbe 2\nor 1\nnot 1\nto 7\n", 0),),
     "at_sugar": (((), "", "", 0),),
     "box_store_liveness": (((), "", "", 2),),
@@ -250,7 +250,7 @@ REJECTED = {
     "overlapping_instances.kur": "overlapping instances of Describe: \\(u32\\) and \\(T\\)",
     "private_import.kur": "unknown or private member File! of fs",
     "push_after_finish.kur": "15:5: .*value 'builder' has been moved and cannot be lent$",
-    "ref_after_remove.kur": "17:20: brand mismatch: 'b and 'a; 'b was opened at 15:5, 'a at 13:5$",
+    "ref_after_remove.kur": "21:28: brand mismatch: 'b and 'a; 'b was opened at 19:5, 'a at 15:5$",
     "safe_instance_of_unsafe_trait.kur": "13:1: trait Sealed is unsafe: its instance is written `unsafe instance`, which "
                                           "takes on the trait's obligations$",
     "unsafe_instance_of_safe_trait.kur": "10:1: trait Dispose is safe: its instance is written `instance`, with no `unsafe`$",
@@ -286,6 +286,9 @@ REJECTED = {
     "read_slice_after_discharge.kur": "16:17: brand mismatch: 'b and 'a; 'b was opened at 15:5, 'a at 12:5$",
     "stable_sort_without_scratch.kur": "51:5: brand mismatch: VecIn!\\[u32, 'static\\] and VecIn!\\[u32, 'q\\]; 'q was opened at 45:5$",
     "bound_vector_in_its_element.kur": "8:8: BoundVec!\\[Node!, 'static, 'k\\] cannot be stored inside Node!; break the cycle$",
+    "grow_map_through_another_source.kur": "52:15: brand mismatch: 'static and 'q; 'q was opened at 46:5$",
+    "look_up_bound_map_after_discharge.kur": "18:17: type mismatch: Tag!\\['b, 'b\\] and Tag!\\['a, _\\]$",
+    "bound_map_in_its_value.kur": "9:8: BoundMap!\\[u32, Node!, Seed, 'static, 'k\\] cannot be stored inside Node!; break the cycle$",
     "type_alias_cycle.kur": "7:1: type alias List refers to itself through Next$",
     "type_alias_linear_unmarked.kur": "10:6: type alias Handles stands for a linear type; name it Handles!$",
     "type_alias_marked_not_linear.kur": "7:6: type alias Count! stands for a type that is not linear; name it Count$",
