@@ -4017,6 +4017,24 @@ fn main() {
             }''')
         self.assertLess(result.returncode, 0)
 
+    def test_running_out_of_memory_traps_and_says_where(self):
+        # A request the heap cannot meet traps like a failed check: what standard output holds is
+        # written, then the function that asked, before the trap instruction stops the process.
+        result = self.run_program('''
+            use std::io::stdout;
+            use std::fmt::Write;
+            use std::collections::vec::Vec!;
+            fn main() -> i32 {
+                var out = stdout();
+                out = out.writef(f"before\\n");
+                let v = Vec![u8]::with_capacity(!0usize);
+                v.dispose();
+                out.dispose().ignore();
+                0
+            }''')
+        self.assertLess(result.returncode, 0)
+        self.assertEqual((result.stdout, result.stderr), ("before\n", "trap in alloc::collections::vec::VecIn!::with_capacity_in\n"))
+
     def test_a_trap_writes_standard_output_and_says_where(self):
         # Into a pipe, standard output waits in its buffer: a trap writes it out, as an exit does, then
         # names the function it is in, by its Kursal path, before the trap instruction stops the process.

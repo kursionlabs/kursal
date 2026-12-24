@@ -19,12 +19,13 @@
 
 use package as alloc;
 
-use alloc::heap::{AllocError, AllocateIn, HeapAllocator, Release, Uninit!, UninitIn!, abort, alloc_in, try_alloc_in};
+use alloc::heap::{AllocError, AllocateIn, HeapAllocator, Release, Uninit!, UninitIn!, alloc_in, try_alloc_in};
 use core::option::Result;
 use core::cap::{Brand, Exclusive!, Tag!};
 use core::marker::{Obligation, Ownership, obligation, ownership};
 use core::mem::{Ref, lend, sizeof};
 use core::ptr::NonNull;
+use core::process::trap;
 
 /// Sole ownership of one `T` in a block of the memory source `'a`.
 /// Restricted, like everything in `core::mem`: only this module may
@@ -103,11 +104,11 @@ impl BoxIn![T, 'a] {
     /// Moves `value` into a new block of `source`'s. Aborts if allocation
     /// fails.
     ///
-    /// Not built on `try_new_in`: after `abort()` in a derived version, the
+    /// Not built on `try_new_in`: after `trap()` in a derived version, the
     /// `Err` arm would still have to produce a box while holding the `T`
     /// `try_new_in` hands back, which it can neither store (there is no
     /// block) nor drop (`T` may be linear). So `new_in` takes its block from
-    /// the aborting `alloc_in` directly.
+    /// the trapping `alloc_in` directly.
     forall C, S where AllocateIn[C -> S, 'a].
     fn new_in(&source: C, value: T) -> BoxIn![T, 'a] {
         let block = alloc_in(&source, sizeof[T]());
@@ -266,15 +267,15 @@ impl Allocation! {
     /// Writes `v` into the block `u` owns and returns an allocation record
     /// together with the new domain's `Exclusive!` and a `Ref` to it.
     ///
-    /// `adopt`, made safe: aborts unless `u`'s recorded extent is at least
+    /// `adopt`, made safe: traps unless `u`'s recorded extent is at least
     /// `sizeof[T]()` bytes, then writes `v` at the block's base, so the
     /// `Ref` describes an initialized `T`. An `Uninit!` from `adopt_raw`
-    /// records extent 0 and so aborts here for any `T` with bytes.
+    /// records extent 0 and so traps here for any `T` with bytes.
     forall T where Sized[T].
     fn adopt_value(u: Uninit!, v: T) -> exists '1. (Allocation![T, '1], Exclusive!['1], Ref[T, '1]) {
         let (raw, n) = u.into_parts();
         if n < sizeof[T]() {
-            unsafe abort();
+            trap();
         }
         let p = unsafe (raw as *T);
         unsafe *p = v;

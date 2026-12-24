@@ -26,7 +26,7 @@
 
 use package as alloc;
 
-use alloc::heap::{AllocError, AllocateIn, HeapAllocator, Release, UninitIn!, abort, alloc_in, try_alloc_in, try_grow_in};
+use alloc::heap::{AllocError, AllocateIn, HeapAllocator, Release, UninitIn!, alloc_in, try_alloc_in, try_grow_in};
 use alloc::heap::checked_mul;
 use core::cap::{Brand, Exclusive!, Tag!};
 use core::marker::{Obligation, Ownership, obligation, ownership};
@@ -77,16 +77,16 @@ impl VecIn![T, 'a] {
         }
     }
 
-    /// `try_with_capacity_in`, aborting when allocation fails.
+    /// `try_with_capacity_in`, trapping when allocation fails.
     forall C, S where AllocateIn[C -> S, 'a].
     fn with_capacity_in(&cx: C, cap: usize) -> VecIn![T, 'a] {
         match VecIn![T, 'a]::try_with_capacity_in(&cx, cap) {
             Ok(v) => v,
-            Err(e) => unsafe abort(),
+            Err(e) => trap(),
         }
     }
 
-    /// An empty vector of `cx`'s source, aborting when allocation fails.
+    /// An empty vector of `cx`'s source, trapping when allocation fails.
     forall C, S where AllocateIn[C -> S, 'a].
     fn new_in(&cx: C) -> VecIn![T, 'a] {
         VecIn![T, 'a]::with_capacity_in(&cx, 0usize)
@@ -156,16 +156,16 @@ impl VecIn![T, 'a] {
         result
     }
 
-    /// `try_reserve_in`, aborting when allocation fails.
+    /// `try_reserve_in`, trapping when allocation fails.
     forall C, S where AllocateIn[C -> S, 'a].
     fn reserve_in(@self, &cx: C, extra: usize) {
         let reserved: () = match self.@try_reserve_in(&cx, extra) {
             Ok(done) => done,
-            Err(e) => unsafe abort(),
+            Err(e) => trap(),
         };
     }
 
-    /// Twice the room, grown through `cx`'s source, aborting when allocation
+    /// Twice the room, grown through `cx`'s source, trapping when allocation
     /// fails or the size does not fit in a `usize`: `push_in`'s growth, kept
     /// apart from `try_reserve_in`'s so a push carries no `Result` of its own.
     forall C, S where AllocateIn[C -> S, 'a].
@@ -174,7 +174,7 @@ impl VecIn![T, 'a] {
         let new_cap = checked_mul(c, 2usize);
         let block = match try_grow_in(&cx, block, checked_mul(new_cap, sizeof[T]())) {
             Ok(grown) => grown,
-            Err(failed) => unsafe abort(),
+            Err(failed) => trap(),
         };
         self = VecIn!.{ block, len: n, cap: new_cap, owns };
     }
@@ -378,12 +378,12 @@ instance Discharge[BoundVec![T, 'a, 'k] -> Exclusive!['k], VecIn![T, 'a]] {
 // `dispose`. Each is the source form above, at the heap.
 forall T where Sized[T].
 impl VecIn![T, 'static] {
-    /// An empty vector, aborting when allocation fails.
+    /// An empty vector, trapping when allocation fails.
     fn new() -> Vec![T] {
         VecIn![T, 'static]::new_in(&(HeapAllocator.{}))
     }
 
-    /// An empty vector with room for at least `cap` elements, aborting when
+    /// An empty vector with room for at least `cap` elements, trapping when
     /// allocation fails.
     fn with_capacity(cap: usize) -> Vec![T] {
         VecIn![T, 'static]::with_capacity_in(&(HeapAllocator.{}), cap)
@@ -406,7 +406,7 @@ impl VecIn![T, 'static] {
         self.@try_reserve_in(&(HeapAllocator.{}), extra)
     }
 
-    /// Room for at least `extra` more elements, aborting when allocation
+    /// Room for at least `extra` more elements, trapping when allocation
     /// fails.
     fn reserve(@self, extra: usize) {
         self.@reserve_in(&(HeapAllocator.{}), extra)
@@ -510,7 +510,7 @@ impl VecIn![T, 'a] {
     /// the elements come out in an unspecified order, each still once. The
     /// scratch block, room for every element, comes from `scratch`'s source,
     /// which need not be the vector's, and goes back to it before the call
-    /// returns; allocation failure aborts.
+    /// returns; allocation failure traps.
     forall A, S, C, 'b where AllocateIn[A -> S, 'b], Release[A -> 'b].
     fn sort_by_in(@self, &scratch: A, &cx: C, &cmp: closure(&_: C, T, T) -> Order) {
         let n = self.len;
