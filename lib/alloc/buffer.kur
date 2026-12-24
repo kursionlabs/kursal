@@ -5,7 +5,7 @@
 //
 // It serves two roles: a growable accumulator (`new`, its `Write`
 // instance, `reserve`/`tail_ptr`/`commit`, `as_ptr`, `len`) and, through
-// `open` and `OpenBuffer!`, a checked, branded view of its bytes that can
+// `bind` and `BoundBuffer!`, a checked, branded view of its bytes that can
 // be turned back into a growable buffer.
 //
 // It is written through `core::fmt::Write` and the methods every writer
@@ -64,7 +64,7 @@ instance Dispose[Buffer! -> ()] {
     }
 }
 
-/// The way back from `Buffer!::open` to a growable `Buffer!`. Carries `len`;
+/// The way back from `Buffer!::bind` to a growable `Buffer!`. Carries `len`;
 /// the block, at its extent, is in the allocation record, so a restored
 /// buffer keeps growing as before.
 ///
@@ -76,13 +76,13 @@ instance Dispose[Buffer! -> ()] {
 /// the record `Allocation!::adopt` mints over the buffer's block: the right
 /// to retire the block, and the only thing that remembers its base.
 /// Restricted, linear and unprojectable, so it cannot be offset. Retiring it
-/// (`Allocation!::release`) takes back the `Exclusive!['k]` that `open`
+/// (`Allocation!::release`) takes back the `Exclusive!['k]` that `bind`
 /// handed out.
 ///
 /// No separate `Brand['k]` field: everything discharging builds is brandless,
 /// so the brand is never needed as a value.
 forall 'k.
-struct OpenBuffer! {
+struct BoundBuffer! {
     store: Allocation![u8, 'k],
     len: usize,
 }
@@ -131,7 +131,7 @@ impl BufferIn!['static] {
     /// initialized, so it is safe and carries no obligation.
     ///
     /// For a caller that wants a fixed-size buffer whose every index is
-    /// addressable after `open` (so `get_ref` admits it), and then writes
+    /// addressable after `bind` (so `get_ref` admits it), and then writes
     /// through the brand. Zeroing costs one pass over `n` bytes and means no
     /// uninitialized byte is ever inside `len`.
     fn new_zeroed(n: usize) -> Buffer! {
@@ -245,7 +245,7 @@ impl BufferIn!['a] {
     /// `reserve`/`tail_ptr`.
     ///
     /// Capacity is checked: if the new length would exceed `cap`, this
-    /// aborts. Without the check, `open` would hand out a `Slice` longer than
+    /// aborts. Without the check, `bind` would hand out a `Slice` longer than
     /// the block, and `Slice::get_ref`'s bounds check (against the slice's
     /// length) would admit out-of-bounds indices.
     ///
@@ -270,7 +270,7 @@ impl BufferIn!['static] {
     /// record that restores the buffer.
     ///
     /// Mints a fresh brand over this buffer's storage and returns a
-    /// `Slice[u8,'1]` to read and write through, plus `OpenBuffer!`, the
+    /// `Slice[u8,'1]` to read and write through, plus `BoundBuffer!`, the
     /// only way back to a growable `Buffer!`. The address the way back uses
     /// is captured here from `self`, never from the `Slice` (which
     /// `Slice::sub` can offset).
@@ -281,7 +281,7 @@ impl BufferIn!['static] {
     ///
     /// The buffer's block goes to the allocation record as it is, extent
     /// and all, and discharging takes it back from there.
-    fn open(self) -> exists '1. (Exclusive!['1], Slice[u8, '1], OpenBuffer!['1]) {
+    fn bind(self) -> exists '1. (Exclusive!['1], Slice[u8, '1], BoundBuffer!['1]) {
         let { block, len: n } = self;
         // `adopt`'s obligation, at `u8`: the block is a heap block of at
         // least one byte (`alloc` asks for one where 0 were requested). Its
@@ -294,8 +294,8 @@ impl BufferIn!['static] {
         // `Slice::from_raw_parts`: `n` is this buffer's maintained length
         // invariant (the initialized prefix), not a caller-supplied value.
         let slice = unsafe Slice::from_raw_parts(p2, n, m);
-        let open = OpenBuffer!.{ store: a, len: n };
-        pack 'open1. (tag, slice, open)
+        let bound = BoundBuffer!.{ store: a, len: n };
+        pack 'open1. (tag, slice, bound)
     }
 }
 
@@ -435,22 +435,22 @@ instance Write[Buffer!] {
 }
 
 /// Rebuilds the growable `Buffer!` from this record and the capability
-/// `open` handed out.
+/// `bind` handed out.
 ///
 /// The only way back to a growable `Buffer!`. Sound however the `Slice`
-/// from the same `open` was sub-sliced or used, since the address rebuilt
+/// from the same `bind` was sub-sliced or used, since the address rebuilt
 /// here never came from it.
 ///
-/// `release` demands the domain's root, the `Exclusive!['k]` `open`
+/// `release` demands the domain's root, the `Exclusive!['k]` `bind`
 /// handed out, by value -- proof that every access capability of this
 /// brand has come back -- and returns the `Uninit!` whose base
 /// `Allocation!::adopt` recorded. No `Ref` is constructed, and no address
 /// is read out of a field this module wrote. `'k` is sealed fresh per
-/// `open`, and `OpenBuffer!` is restricted and linear, so the only
+/// `bind`, and `BoundBuffer!` is restricted and linear, so the only
 /// `Exclusive!['k]` that exists for this brand is the one passed here.
 forall 'k.
-instance Discharge[OpenBuffer!['k] -> Exclusive!['k], Buffer!] {
-    fn discharge(receipt: OpenBuffer!['k], tag: Exclusive!['k]) -> Buffer! {
+instance Discharge[BoundBuffer!['k] -> Exclusive!['k], Buffer!] {
+    fn discharge(receipt: BoundBuffer!['k], tag: Exclusive!['k]) -> Buffer! {
         let { store, len } = receipt;
         BufferIn!.{ block: store.release(tag), len }
     }

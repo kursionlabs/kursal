@@ -254,7 +254,7 @@ REJECTED = {
     "safe_instance_of_unsafe_trait.kur": "13:1: trait Sealed is unsafe: its instance is written `unsafe instance`, which "
                                           "takes on the trait's obligations$",
     "unsafe_instance_of_safe_trait.kur": "10:1: trait Dispose is safe: its instance is written `instance`, with no `unsafe`$",
-    "release_linear.kur": "14:22: type argument must satisfy Copy$",
+    "release_linear.kur": "15:22: type argument must satisfy Copy$",
     "reopened_brand.kur": "15:5: let exists 'a reuses a brand already in scope$",
     "safe_adopt.kur": "calling an unsafe function needs unsafe",
     "shadowing_exists_binder.kur": "9:44: exists binder 'k shadows a brand in scope$",

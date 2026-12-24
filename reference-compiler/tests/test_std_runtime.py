@@ -1494,6 +1494,9 @@ use std::fmt::Write;
             ("use std::collections::vec::BoundVec!;\nuse std::option::Option;\n"
              "struct Leak! { v: Option[exists 'k. BoundVec![Leak!, 'static, 'k]] }\n",
              "lib.kur:3:8: .*BoundVec!\\[Leak!, 'static, 'k\\] cannot be stored inside Leak!; break the cycle$"),
+            ("use std::owned::BoundBox!;\nuse std::option::Option;\n"
+             "struct Leak! { b: Option[exists 'k. BoundBox![Leak!, 'static, 'k]] }\n",
+             "lib.kur:3:8: .*BoundBox!\\[Leak!, 'static, 'k\\] cannot be stored inside Leak!; break the cycle$"),
             ("use std::collections::hashmap::BoundMap!;\nuse std::option::Option;\n"
              "struct Leak! { m: Option[exists 'k. BoundMap![u32, Leak!, std::hash::Seed, 'static, 'k]] }\n",
              "lib.kur:3:8: .*BoundMap!\\[u32, Leak!, Seed, 'static, 'k\\] cannot be stored inside Leak!; break the cycle$"),
@@ -1582,7 +1585,7 @@ use std::fmt::Write;
         # mutex then, so nobody can take it and free the bytes being read.
         self.expect('''use std::io::printf;
 
-            use std::buffer::{Buffer!, OpenBuffer!};
+            use std::buffer::{Buffer!, BoundBuffer!};
             use std::cap::{Exclusive!, Read, Tag!, Witness!};
             use std::fmt::Write;
             use std::io::stdout;
@@ -1592,7 +1595,7 @@ use std::fmt::Write;
             use std::sync::Mutex;
 
             forall 'm, 'q, 'k.
-            struct Ctx! { lock: Mutex[Option[(Exclusive!['k], OpenBuffer!['k])], 'm], node: Tag!['m, 'q] }
+            struct Ctx! { lock: Mutex[Option[(Exclusive!['k], BoundBuffer!['k])], 'm], node: Tag!['m, 'q] }
 
             // A context holding its token only while `read` runs: the rest of the time
             // the token is in the mutex, for anyone with a node of 'm to take.
@@ -1615,7 +1618,7 @@ use std::fmt::Write;
 
             // Whether the token is out of the mutex, so nobody else can take it.
             forall 'm, 'r, 'k.
-            fn held(lock: Mutex[Option[(Exclusive!['k], OpenBuffer!['k])], 'm], n: Tag!['m, 'r]) -> (bool, Tag!['m, 'r]) {
+            fn held(lock: Mutex[Option[(Exclusive!['k], BoundBuffer!['k])], 'm], n: Tag!['m, 'r]) -> (bool, Tag!['m, 'r]) {
                 match lock.try_lock(&n) {
                     Some(pair) => { let (v, h) = pair; h.discharge(v); (false, n) },
                     None => (true, n),
@@ -1625,7 +1628,7 @@ use std::fmt::Write;
             // Whether the token is held while `view` runs `f`, for text and for a
             // slice, and after.
             forall 'm, 'q, 'r, 'k.
-            fn probe(&ctx: Ctx!['m, 'q, 'k], s: Str['k], slice: std::slice::Slice[u8, 'k], lock: Mutex[Option[(Exclusive!['k], OpenBuffer!['k])], 'm], n: Tag!['m, 'r]) -> (bool, bool, bool, Tag!['m, 'r]) {
+            fn probe(&ctx: Ctx!['m, 'q, 'k], s: Str['k], slice: std::slice::Slice[u8, 'k], lock: Mutex[Option[(Exclusive!['k], BoundBuffer!['k])], 'm], n: Tag!['m, 'r]) -> (bool, bool, bool, Tag!['m, 'r]) {
                 let (in_str, n) = s.view(&ctx, |&a| held(lock, n));
                 let (in_slice, n) = slice.view(&ctx, |&a| held(lock, n));
                 let (after, n) = held(lock, n);
@@ -1634,7 +1637,7 @@ use std::fmt::Write;
 
             fn main() -> i32 {
                 let b = Buffer!::new().put("text");
-                let exists 'k. (tag, slice, ob) = b.open();
+                let exists 'k. (tag, slice, ob) = b.bind();
                 let s = slice.as_str();
                 let exists 'm. (lock, owner, guarded) = std::sync::mutex(Option::Some.((tag, ob)));
                 let exists 'q, 'r. (n1, n2, sp) = owner.split();
@@ -2350,7 +2353,7 @@ use std::fmt::Write;
             use std::io::stdout;
             use std::str::Str;
             fn main() {
-                var exists 'b. (tag, bytes, open) = Buffer!::new().put(42u32).open();
+                var exists 'b. (tag, bytes, open) = Buffer!::new().put(42u32).bind();
                 let digits = bytes.as_str();
                 var text = Buffer!::new().writef_with(&tag, f"[{digits}]");
                 open.discharge(tag).dispose();
@@ -2729,7 +2732,7 @@ use std::fmt::Write;
                     b = b.write_byte(b'a');
                     j = j + 1usize;
                 }
-                var exists 't. (tag, bytes, open) = b.open();
+                var exists 't. (tag, bytes, open) = b.bind();
                 var cur = Cursor::new(bytes.as_str());
                 let run = cur.@take_while(&tag, is_a);
                 let beyond = cur.peek_at(&tag, 18446744073709551615usize);
@@ -3106,7 +3109,7 @@ use std::fmt::Write;
         for t, (bits, signed) in [*types.items(), ("bool", (1, False))]:
             functions.append(f"""
             fn round_{t}(v: {t}) -> u32 {{
-                var exists 'b. (tag, bytes, open) = Buffer!::new().put(v).open();
+                var exists 'b. (tag, bytes, open) = Buffer!::new().put(v).bind();
                 let back: Result[{t}, ParseError] = parse_all(&tag, bytes.as_str());
                 let same = match back {{ Ok(w) => w == v, Err(_e) => false }};
                 open.discharge(tag).dispose();
@@ -3203,7 +3206,7 @@ fn main() {
             let a = Option::Some.(3u32).unwrap();
             let r: Result[u32, u32] = Result::Ok.(4u32);
             let b = r.unwrap();
-            var exists 'b. (tag, bytes, open) = Buffer!::new().put("pq").open();
+            var exists 'b. (tag, bytes, open) = Buffer!::new().put("pq").bind();
             let c = bytes.at(&tag, 0usize);
             let (p, n, m) = bytes.into_parts();
             let text = unsafe Str::from_raw_parts(&tag, p, n);
@@ -3312,8 +3315,8 @@ fn main() {
                 let tuples = same && !diff && h1.finish() == h2.finish();
                 let good = Buffer!::new().write_byte(104u8).write_byte(195u8).write_byte(169u8);
                 let bad = Buffer!::new().write_byte(237u8).write_byte(160u8).write_byte(128u8);
-                var exists 'g. (gt, gs, gr) = good.open();
-                var exists 'b. (bt, bs, br) = bad.open();
+                var exists 'g. (gt, gs, gr) = good.bind();
+                var exists 'b. (bt, bs, br) = bad.bind();
                 var text = encode(encode(encode(Buffer!::new(), 233u32), 128512u32), 55296u32);
                 let n = text.&len();
                 text.dispose();
@@ -3357,7 +3360,7 @@ fn main() {
                 var cx = it.finish();
                 let name = Str::from_static(&cx, "world");
                 let text = Buffer!::new().writef_with(&cx, f"hello {name}");
-                let exists 'b. (tag, bytes, open) = text.open();
+                let exists 'b. (tag, bytes, open) = text.bind();
                 var bit = bytes.iter(tag);
                 var count = 0usize;
                 for b in @bit {
@@ -3389,7 +3392,7 @@ fn main() {
             use std::cmp::Ord;
             use std::fmt::Write;
             fn main() -> i32 {
-                var exists 't. (tag, bytes, open) = Buffer!::new().put("abc").open();
+                var exists 't. (tag, bytes, open) = Buffer!::new().put("abc").bind();
                 bytes.set(@tag, 1usize, b'x');
                 var it = bytes.iter(tag);
                 var sum = 0u32;
@@ -3443,7 +3446,7 @@ fn main() {
             use std::fmt::Write;
             use std::str::Str;
             fn main() -> i32 {
-                var exists 'b. (tag, bytes, open) = Buffer!::new().put("  key=value \\n").open();
+                var exists 'b. (tag, bytes, open) = Buffer!::new().put("  key=value \\n").bind();
                 var exists 'l, 'r. (left, right, split) = tag.split();
                 let second = match bytes.get_ref(2usize) {
                     std::option::Option::Some(at) => at.copy(&left),
@@ -3473,7 +3476,7 @@ fn main() {
             use std::buffer::Buffer!;
             use std::fmt::Write;
             fn main() -> i32 {
-                let exists 'b. (tag, bytes, open) = Buffer!::new().put("ab").open();
+                let exists 'b. (tag, bytes, open) = Buffer!::new().put("ab").bind();
                 var exists 'l, 'r. (left, right, split) = tag.split();
                 match bytes.get_ref(0usize) {
                     std::option::Option::Some(at) => at.set(@left, b'#'),
@@ -3493,7 +3496,7 @@ fn main() {
             use std::cap::Exclusive!;
             use std::str::Str;
             fn main() -> i32 {
-                var exists 'b. (tag, bytes, open) = Buffer!::new().put("name").open();
+                var exists 'b. (tag, bytes, open) = Buffer!::new().put("name").bind();
                 let text = bytes.as_str();
                 let literal: Str['static] = "name";
                 let seed = std::process::hash_seed();
@@ -3575,7 +3578,7 @@ fn main() {
                         key = if (i >> bit) % 2usize == 0usize { key.put("aB") } else { key.put("b!") };
                         bit = bit + 1usize;
                     }
-                    var exists 'k. (tag, bytes, open) = key.open();
+                    var exists 'k. (tag, bytes, open) = key.bind();
                     let text = bytes.as_str();
                     let bucket = (key_hash(&tag, &text, &seed) % 4096u64) as usize;
                     open.discharge(tag).dispose();
@@ -4145,7 +4148,7 @@ fn main() {
             }
             fn main() -> i32 {
                 var m = HashMap![Buffer!, u64]::new(std::process::hash_seed());
-                var exists 'b. (tag, bytes, open) = Buffer!::new().put("to be or not to be again").open();
+                var exists 'b. (tag, bytes, open) = Buffer!::new().put("to be or not to be again").bind();
                 let text = bytes.as_str();
                 var tag = tag;
                 var cur = Cursor::new(text);
@@ -4180,7 +4183,7 @@ fn main() {
                 open.discharge(tag).dispose();
                 m.dispose();
                 let (sum, letters) = total;
-                var exists 's. (stag, sbytes, sopen) = shown.open();
+                var exists 's. (stag, sbytes, sopen) = shown.bind();
                 let one = sbytes.as_str().is(&stag, "to=104");
                 sopen.discharge(stag).dispose();
                 if to == 2u64 && doubled == 2u64 && sum == 8u64 && letters == 9usize && one && before == 4usize && cleared && after == 1usize { 0 } else { 1 }
@@ -4249,7 +4252,7 @@ fn main() {
                 let exists 'k. (tag, view, bound) = raw.bind();
                 let branded = (view.get(&tag, 0usize)).unwrap_or(0u32) == 4u32 && view.at(&tag, 0usize) == 4u32 && (view.get(&tag, 1usize)).is_none();
                 bound.discharge(tag).dispose();
-                var exists 'b. (btag, bytes, open) = shown.open();
+                var exists 'b. (btag, bytes, open) = shown.bind();
                 let order = bytes.as_str().is(&btag, "310");
                 open.discharge(btag).dispose();
                 if taken == 1usize && missed && order && copies && branded { 0 } else { 1 }
@@ -4298,7 +4301,7 @@ fn main() {
                 let none2 = raw.@remove(1usize);
                 let kept = raw.&len() == 1usize && (raw.&get(0usize)).unwrap_or(0u64) == 7u64;
                 raw.dispose();
-                var exists 'b. (btag, bytes, open) = shown.open();
+                var exists 'b. (btag, bytes, open) = shown.bind();
                 let order = bytes.as_str().is(&btag, "321");
                 open.discharge(btag).dispose();
                 if missed && none.is_none() && none2.is_none() && kept && order { 0 } else { 1 }

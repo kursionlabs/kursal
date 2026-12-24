@@ -633,7 +633,7 @@ class StatementShapeTests(unittest.TestCase):
         self.assertEqual(m.arms[3].cases[0].kind, "wild")
 
     def test_patterns(self):
-        b = body("let exists 'k. (tag, s): (T, U) = buf.open(); let { a, b: (c, _), ..rest } = t; let [x, y] = arr; 0")
+        b = body("let exists 'k. (tag, s): (T, U) = buf.bind(); let { a, b: (c, _), ..rest } = t; let [x, y] = arr; 0")
         exists = b.stmts[0]
         self.assertEqual(exists.brands, ("'k",))
         self.assertIsInstance(exists.pattern, S.PTuple)
@@ -643,7 +643,7 @@ class StatementShapeTests(unittest.TestCase):
         self.assertIsInstance(b.stmts[2].pattern, S.PArray)
 
     def test_a_var_binds_what_a_let_binds(self):
-        b = body("var exists 'k. (tag, s) = buf.open(); var { a, ..rest } = t; var [x, y] = arr; var n: u32 = 0; "
+        b = body("var exists 'k. (tag, s) = buf.bind(); var { a, ..rest } = t; var [x, y] = arr; var n: u32 = 0; "
                  "let m = 1; 0")
         self.assertEqual([s.mutable for s in b.stmts], [True, True, True, True, False])
         self.assertEqual(b.stmts[0].brands, ("'k",))
