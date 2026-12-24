@@ -394,11 +394,11 @@ INFER_ERRORS = (
      'fn f() -> i32 { let g = Box::get[i32]; g(Box.{ value: 7i32 }) }\n', 'get takes 0 type arguments'),
     ('forall T. exposed struct Box { value: T }\nforall T. impl Box[T] { forall U. fn put(self: Box[T], u: U) -> U { u } }\n'
      'fn f() -> u8 { Box[i32]::put[i32, u8](Box.{ value: 1i32 }, 2u8) }\n', 'put takes 1 type argument'),
-    ('use std::buffer::Buffer!;\nuse std::fmt::Write;\nfn f(x: *u8) -> Buffer! { Buffer!::new().writef(f"x = {x}") }\n', 'no instance of Format[*u8, Buffer!, ()]'),
+    ('use std::buffer::Buffer!;\nuse std::fmt::Write;\nfn f(x: *u8) -> Buffer! { Buffer!::new().writef(f"x = {x}") }\n', "no instance of Format[*u8, BufferIn!['static], ()]"),
     # Branded text is read through its domain's context; `.writef(f"...")` lends `()`, which reads only 'static.
     ("use std::buffer::Buffer!;\nuse std::fmt::Write;\nuse std::str::Str;\nforall 'k. fn f(s: Str['k]) -> Buffer! { Buffer!::new().writef(f\"{s}\") }\n",
      "brand mismatch: 'static and 'k"),
-    ('use std::buffer::Buffer!;\nuse std::fmt::Write;\nforall T. fn f(x: T) -> Buffer! { Buffer!::new().writef(f"{x}") }\n', 'no instance of Format[T, Buffer!, ()]'),
+    ('use std::buffer::Buffer!;\nuse std::fmt::Write;\nforall T. fn f(x: T) -> Buffer! { Buffer!::new().writef(f"{x}") }\n', "no instance of Format[T, BufferIn!['static], ()]"),
     # A literal is read-only text, not a byte slice: nothing writes through a `Str`, which hands out no `Ref`,
     # is no `Slice`, and is built only by its own module.
     ("use std::slice::Slice;\nfn f() -> Slice[u8, 'static] { \"x\" }\n", "2:30: type mismatch: Str['static] and Slice[u8, 'static]"),

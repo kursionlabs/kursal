@@ -1197,7 +1197,7 @@ use std::fmt::Write;
             # Premises of built-in traits that do not hold: `Buffer!` is not Copy, `bool` is no integer
             # and `()` has no size.
             (final("Copy[T]") + "use std::buffer::Buffer!;\nfn main() -> Final[Buffer!] { Final.{ value: Buffer!::new() } }\n",
-             f"the entry t::main returns t::Final[alloc::buffer::Buffer!], {no_instance}ExitStatus holds"),
+             f"the entry t::main returns t::Final[alloc::buffer::BufferIn!['static]], {no_instance}ExitStatus holds"),
             (final("Copy[T], AtomicInteger[T]") + "fn main() -> Final[bool] { Final.{ value: true } }\n",
              f"the entry t::main returns t::Final[bool], {no_instance}ExitStatus holds"),
             (final("Copy[T], Sized[T]") + "fn main() -> Final[()] { Final.{ value: () } }\n",
@@ -1500,7 +1500,7 @@ use std::fmt::Write;
              "lib.kur:3:8: .*HashMap!\\[u32, Leak!, Seed, 'k\\] cannot be stored inside Leak!; break the cycle$"),
             ("use std::sync::Guarded!;\nuse std::option::Option;\n"
              "struct Knot! { g: Option[exists 'm. Guarded![Knot!, 'm]] }\n",
-             "lib.kur:3:8: .*Guarded!\\[Knot!, Parker, Uninit!, 'm\\] cannot be stored inside Knot!; break the cycle$"),
+             "lib.kur:3:8: .*Guarded!\\[Knot!, Parker, UninitIn!\\['static\\], 'm\\] cannot be stored inside Knot!; break the cycle$"),
             # A closure's environment is a component of its type.
             ("use std::owned::Allocation!;\nuse std::option::Option;\n"
              "struct C! { f: closure[Option[exists 'r. Allocation![C!, 'r]]]() -> () }\n",

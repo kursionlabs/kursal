@@ -1,0 +1,212 @@
+// A second memory source beside the heap: a bounded pool, carved out of one
+// heap block, under a brand of its own. Buffers made in the pool carry the
+// pool's brand, so they grow and are released through the pool only.
+//
+// The pool is two values. `Pool!` both allocates and takes blocks back
+// (`Allocate` lends its source with its permit, `Release` takes blocks
+// back); `stop` retires its permit and leaves the
+// `PoolSource!`, which still takes blocks back (`Release`) but makes no
+// more. The source ends (`try_end`) once every block is back, and hands
+// itself back while any is out.
+//
+// The pool bumps and never reuses a block: release only counts it back.
+// Growing a block takes a new one and copies.
+//
+// The program fills two pool buffers and a heap one, stops the pool, and
+// returns the blocks one at a time: the source stays busy until the last
+// is back. Its exit status is the bytes written plus a hundred times the
+// blocks out when the pool stopped.
+
+use std::buffer::{Buffer!, BufferIn!};
+use std::cap::{Brand, fresh};
+use std::fmt::Write;
+use std::heap::{AllocError, Allocate, HeapAllocator, MemorySource, Permit!, Release, Uninit!, UninitIn!, abort};
+use std::mem::sizeof;
+use std::option::{Option, Result};
+use std::ptr::offset;
+
+/// How much of the pool is handed out, and how many blocks are out.
+struct Counts {
+    used: usize,
+    live: usize,
+}
+
+/// What the pool hands blocks out of and counts them back into: its heap
+/// block, and its counts, in a heap block of their own so that a shared
+/// lend of the source can update them.
+forall 'p.
+struct PoolSource! {
+    backing: Uninit!,
+    counts_block: Uninit!,
+    base: *u8,
+    counts: *Counts,
+    cap: usize,
+    marker: Brand['p],
+}
+
+/// A pool that still allocates: its source and its only permit.
+forall 'p.
+struct Pool! {
+    source: PoolSource!['p],
+    permit: Permit!['p],
+}
+
+/// `n` rounded up to a multiple of 16, at least 16, so that every block is
+/// aligned for any type, as the heap's are; none when that does not fit in a
+/// `usize`. Arithmetic on sizes wraps, so a source checks it before it
+/// compares the result with its room.
+fn round16(n: usize) -> Option[usize] {
+    if n == 0usize {
+        return Option::Some.(16usize);
+    }
+    match n.checked_add(15usize) {
+        Some(up) => Option::Some.(up / 16usize * 16usize),
+        None => Option::None,
+    }
+}
+
+impl Pool! {
+    /// A pool of `cap` bytes under a fresh brand.
+    fn new(cap: usize) -> exists 'p. Pool!['p] {
+        let exists 'p. marker: Brand['p] = fresh();
+        let backing = HeapAllocator::alloc(cap);
+        let counts_block = HeapAllocator::alloc(sizeof[Counts]());
+        let base = unsafe backing.&as_ptr();
+        let counts_raw = unsafe counts_block.&as_ptr();
+        let counts = unsafe (counts_raw as *Counts);
+        unsafe *counts = Counts.{ used: 0usize, live: 0usize };
+        let source = PoolSource!.{ backing, counts_block, base, counts, cap, marker };
+        // `issue`'s obligation: this is the source of `'p`, and the permit
+        // is its only one.
+        pack 'p. Pool!.{ source, permit: unsafe Permit!::issue(marker) }
+    }
+}
+
+forall 'p.
+impl Pool!['p] {
+    /// Stops allocating: the permit is retired, and the source still takes
+    /// blocks back.
+    fn stop(self) -> PoolSource!['p] {
+        let { source, permit } = self;
+        let retired = permit.retire();
+        source
+    }
+}
+
+forall 'p.
+impl PoolSource!['p] {
+    /// How many blocks are out.
+    fn live(&self) -> usize {
+        let { used, live } = unsafe *self.counts;
+        live
+    }
+
+    /// Ends the source once every block is back, or hands it back.
+    fn try_end(self) -> Result[(), PoolSource!['p]] {
+        if self.&live() != 0usize {
+            return Result::Err.(self);
+        }
+        let { backing, counts_block, base, counts, cap, marker } = self;
+        let freed = Dispose::dispose(backing);
+        Result::Ok.(Dispose::dispose(counts_block))
+    }
+}
+
+/// Blocks are pieces of the pool's heap block, apart and aligned, which stay
+/// where they are until the pool ends; release takes any block of `'p` back.
+forall 'p.
+unsafe instance MemorySource[PoolSource!['p] -> 'p] {
+    fn try_alloc(&source: PoolSource!['p], &permit: Permit!['p], size: usize) -> Result[UninitIn!['p], AllocError] {
+        let counts = source.counts;
+        let { used, live } = unsafe *counts;
+        let need = match round16(size) {
+            Some(need) => need,
+            None => return Result::Err.(AllocError::OutOfMemory),
+        };
+        // `used <= cap` always holds, so the room cannot wrap.
+        if need > source.cap - used {
+            return Result::Err.(AllocError::OutOfMemory);
+        }
+        unsafe *counts = Counts.{ used: used + need, live: live + 1usize };
+        // `adopt`'s obligation: these `size` bytes were just handed out, and
+        // no other block covers them.
+        Result::Ok.(unsafe UninitIn!::adopt(unsafe offset(source.base, used), size))
+    }
+
+    fn try_grow(&source: PoolSource!['p], &permit: Permit!['p], block: UninitIn!['p], size: usize) -> Result[UninitIn!['p], (AllocError, UninitIn!['p])] {
+        match MemorySource[PoolSource!['p] -> 'p]::try_alloc(&source, &permit, size) {
+            Ok(grown) => {
+                let from = unsafe block.&as_ptr();
+                let to = unsafe grown.&as_ptr();
+                let old = block.&extent();
+                let n = if old < size { old } else { size };
+                var i = 0usize;
+                while i < n {
+                    unsafe *(unsafe offset(to, i)) = unsafe *(unsafe offset(from, i));
+                    i = i + 1usize;
+                }
+                let back = MemorySource[PoolSource!['p] -> 'p]::release(&source, block);
+                Result::Ok.(grown)
+            },
+            Err(e) => Result::Err.((e, block)),
+        }
+    }
+
+    fn release(&source: PoolSource!['p], block: UninitIn!['p]) -> () {
+        // `into_parts_unchecked`'s obligation: the block is back at its source.
+        let (p, n) = unsafe block.into_parts_unchecked();
+        let counts = source.counts;
+        let { used, live } = unsafe *counts;
+        unsafe *counts = Counts.{ used, live: live - 1usize };
+        ()
+    }
+}
+
+/// A running pool lends its source with its permit.
+forall 'p.
+instance Allocate[Pool!['p] -> PoolSource!['p], 'p] {
+    forall R.
+    fn allocate(&cx: Pool!['p], f: closure(&_: PoolSource!['p], &_: Permit!['p]) -> R) -> R {
+        f(&cx.source, &cx.permit)
+    }
+}
+
+/// A running pool takes blocks back.
+forall 'p.
+instance Release[Pool!['p] -> 'p] {
+    fn release(&cx: Pool!['p], block: UninitIn!['p]) -> () {
+        MemorySource[PoolSource!['p] -> 'p]::release(&cx.source, block)
+    }
+}
+
+/// A stopped pool still takes blocks back.
+forall 'p.
+instance Release[PoolSource!['p] -> 'p] {
+    fn release(&cx: PoolSource!['p], block: UninitIn!['p]) -> () {
+        MemorySource[PoolSource!['p] -> 'p]::release(&cx, block)
+    }
+}
+
+fn main() -> i32 {
+    let exists 'p. pool = Pool!::new(1024usize);
+    let greeting = BufferIn!::new_in(&pool).write_static_in(&pool, "hello, ");
+    // Four bytes of room, so writing grows the block through the pool.
+    let small = BufferIn!::with_capacity_in(&pool, 4usize).write_static_in(&pool, "pool!");
+    let heap = Buffer!::new().put("heap");
+    let written = greeting.&len() + small.&len() + heap.&len();
+    let source = pool.stop();
+    let out_at_stop = source.&live();
+    let freed = Dispose::dispose(heap);
+    let first = greeting.dispose_in(&source);
+    // `small` is still out, so the source stays.
+    let source = match source.try_end() {
+        Ok(ended) => unsafe abort(),
+        Err(busy) => busy,
+    };
+    let last = small.dispose_in(&source);
+    let ended = match source.try_end() {
+        Ok(done) => done,
+        Err(busy) => unsafe abort(),
+    };
+    (written + out_at_stop * 100usize) as i32
+}

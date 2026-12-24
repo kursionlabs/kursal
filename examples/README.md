@@ -94,6 +94,7 @@ and report through their exit status, 0 when every check holds.
 | `field_threads`, with `bad/discharge_foreign_part.kur` | a value split into one capability per field, each field written by its own thread, and the parts built back at their `foreach` type to discharge the receipt |
 | `dlist` | a doubly linked list in one capability domain |
 | `arena_text` | text and tables in one arena, through a context of the program's own that lends the arena and its capability (`Mutate`, `Place`, `Read`): `ArenaVec` and its combinators, text search and comparison, keys compared through `Eq` under the context, text built in a `Buffer!` (with decimal numbers) and saved into the arena, text copied to another arena |
+| `memory_pool` | a bounded pool as a second memory source beside the heap, under its own brand: buffers made, grown and released through it (`MemorySource`, `Allocate`, `Release`), its permit retired by `stop`, and the source ended once every block is back |
 | `arena_tables` | an `ArenaMap` and an `ArenaSet` in insertion order, with removal and growth, and scopes as a persistent `List`, in one `Domain!` |
 | `election_tally` | a vote tally on `std::collections::hashmap` |
 | `convert_trait`, `format_trait`, `traits` | traits, including multi-parameter traits and the one behind `{expr}` interpolation |
@@ -158,6 +159,12 @@ Ordinary errors:
 | `exposed_type_alias.kur` | a type alias is `exposed`, and it has no representation of its own |
 | `type_alias_as_namespace.kur` | a type alias names a variant, where it names only its type's methods |
 | `unsafe_method_through_alias.kur` | an unsafe method named through a type alias, called without `unsafe` |
+| `grow_through_another_source.kur` | a buffer of one memory source grown through the heap |
+| `release_into_another_source.kur` | a buffer of one memory source released into the heap |
+| `dispose_sourced_buffer.kur` | a buffer of a memory source other than the heap disposed of as a heap buffer is |
+| `raw_parts_of_sourced_block.kur` | a block of a memory source other than the heap given up for its address |
+| `allocate_through_released_source.kur` | a buffer made through a context that only takes blocks back |
+| `forged_permit.kur` | a context that would lend a memory source with a permit of its own making |
 | `impl_through_alias_elsewhere.kur` | an `impl` through a type alias adds methods to `Slice` outside its package |
 | `premise_unused_parameter.kur` | a named premise's premises leave out one of its parameters |
 | `premise_undetermined_output.kur` | no premise of a named premise determines one of its outputs from its inputs |
