@@ -118,6 +118,14 @@ CASES = {
     "local_block_brand_emptied": (False, 'local types may mention only', """(fun g u32 () (locals (&q (brand $a)))
   (entry () (jmp loop))
   (loop () (empty &q) (= %f (fresh)) (= %b (open %f ($a))) (= %u (store &q %b)) (= %c (load &q)) (jmp loop)))"""),
+    # Formation checks each local whole before the next: the first local's unknown type, not the
+    # second's brand.
+    "local_formed_in_order": (False, 'unknown type Missing', """(fun f u32 () (locals (&first Missing) (&second (brand $k)))
+  (entry () (= %r (const u32 0)) (ret %r)))"""),
+    # A block checks the paths it names; an edge that already leaves one empty does not.
+    "empty_path_checked_by_its_block": (False, 'f/out: names_component', """(fun f u32 () (locals (&s u32))
+  (entry () (jmp out))
+  (out () (empty &s) (empty &s.x) (= %r (const u32 0)) (ret %r)))"""),
     # Shared lends: read only in the callee, any binding at the caller, overlapping only at Copy types.
     "shared_reads_copy_field": (True, None, """(fun f u32 ((& Box!)) (entry ((&b Box!)) (= %n (load &b.n)) (ret %n)))"""),
     "shared_moves_out": (False, 'shared_place_moved', """(fun f u32 ((& Box!)) (entry ((&b Box!))
