@@ -557,13 +557,6 @@ impl SsaValue['k] {
     }
 }
 
-forall 'k.
-exposed struct EmptyContract {
-    paths: ArenaSet[Str['k], Seed, 'k],
-    // Every path has a state-independent stored type and a known Copy result with views closed.
-    resolved: bool,
-}
-
 // What the checker knows of the paths of the function it checks or plans, under its roots and
 // kinds maps, by their identities: made again when either changes.
 forall 'k.
@@ -572,17 +565,15 @@ exposed struct PathFacts {
     kinds: usize,
     // path -> its stored type, and whether that is Copy once asked, for a path no state decides
     stored: ArenaMap[Str['k], (Type['k], Option[bool]), Seed, 'k],
-    // block label -> the paths it declares empty; `entails` marks an entry resolved once every
-    // path in it is
-    empty_sets: ArenaMap[Str['k], EmptyContract['k], Seed, 'k],
+    // block label -> the paths it declares empty
+    empty_sets: ArenaMap[Str['k], ArenaSet[Str['k], Seed, 'k], Seed, 'k],
 }
 
 forall 'k.
 exposed(package) impl PathFacts['k] {
     // A stored path with a known Copy result needs no type lookup or fresh names while views
     // are closed. The edge may discard a Copy value or a slot already empty on arrival.
-    // When the incoming and required empty sets agree, every required path is empty.
-    fn proves_discardable(self, &cx: Domain!['k], places: Places['k], path: Str['k], same_empty: bool) -> bool {
+    fn proves_discardable(self, &cx: Domain!['k], places: Places['k], path: Str['k]) -> bool {
         if !places.opened.is_empty(&cx) {
             return false;
         }
@@ -591,7 +582,7 @@ exposed(package) impl PathFacts['k] {
             None => return false,
         };
         match copy {
-            Some(b) => b || same_empty || places.empty.contains(&cx, path),
+            Some(b) => b || places.empty.contains(&cx, path),
             None => false,
         }
     }
@@ -1128,7 +1119,7 @@ exposed(package) impl Checker['k] {
                 state.known.insert(@cx, block.known.at(&cx, k).path, block.known.at(&cx, k).variant);
                 k = k + 1usize;
             }
-            state.empty.assign(@cx, self.empty_contract(@cx, block).paths);
+            state.empty.assign(@cx, self.empty_contract(@cx, block));
             state.opened.clear(@cx);
             self.places.set(@cx, state);
             self.enter_opened_views(@cx, block);
@@ -1241,13 +1232,13 @@ exposed(package) impl Checker['k] {
 
     // The empty paths `block` declares, made once per function; a block that declares none shares
     // one empty set.
-    fn empty_contract(self, @cx: Domain!['k], block: Block['k]) -> EmptyContract['k] {
+    fn empty_contract(self, @cx: Domain!['k], block: Block['k]) -> ArenaSet[Str['k], Seed, 'k] {
         if block.empty.is_empty(&cx) {
-            return EmptyContract.{ paths: self.no_empty_paths, resolved: true };
+            return self.no_empty_paths;
         }
         let cache = self.path_facts(@cx).empty_sets;
         match cache.get(&cx, block.label) {
-            Some(contract) => contract,
+            Some(paths) => paths,
             None => {
                 let n = cache.len(&cx);
                 let set = match self.set_pool.get(&cx, n) {
@@ -1260,9 +1251,8 @@ exposed(package) impl Checker['k] {
                 };
                 set.clear(@cx);
                 set.insert_all(@cx, block.empty);
-                let contract = EmptyContract.{ paths: set, resolved: false };
-                cache.insert(@cx, block.label, contract);
-                contract
+                cache.insert(@cx, block.label, set);
+                set
             },
         }
     }
@@ -2891,45 +2881,36 @@ exposed(package) impl Checker['k] {
             k = k + 1usize;
         }
         self.accounted(@cx, successor);
-        let contract = self.empty_contract(@cx, target);
-        self.entails(@cx, places, target, sub, contract);
+        let target_empty = self.empty_contract(@cx, target);
+        self.entails(@cx, places, target, sub, target_empty);
     }
 
-    fn entails(self, @cx: Domain!['k], places: Places['k], target: Block['k], sub: ArenaMap[Str['k], Type['k], Seed, 'k], contract: EmptyContract['k]) {
+    fn entails(self, @cx: Domain!['k], places: Places['k], target: Block['k], sub: ArenaMap[Str['k], Type['k], Seed, 'k], target_empty: ArenaSet[Str['k], Seed, 'k]) {
         let saved = self.places.copy(&cx);
         self.places.set(@cx, places);
         if !opened_match(@cx, places.opened, target.opened, sub) {
             self.fail(&cx, "opened_view_contract");
         }
-        let target_empty = contract.paths;
         // Most often the edge leaves empty exactly what the target assumes: then each path covers
-        // itself, and no path is newly empty.
+        // itself, and no path is newly empty or has anything to discard.
         let exact = places.empty.len(&cx) == target_empty.len(&cx) && places.empty.is_subset(&cx, target_empty);
         if !exact {
             if places.empty.any(&cx, |&cx, z: Str['k]| !ancestor_in(&cx, target_empty, z)) {
                 self.fail(&cx, "empty_assumes_full");
             }
             self.check_newly_empty(@cx, places, target.empty);
-        }
-        let same_closed = exact && places.opened.is_empty(&cx);
-        if !(same_closed && contract.resolved) {
             let facts = self.path_facts(@cx);
-            var resolved = same_closed;
             var e = 0usize;
             while e < target.empty.len(&cx) {
                 let path = target.empty.at(&cx, e);
                 // A path the edge already leaves empty holds nothing to discard; the block itself
                 // checks the paths it names.
-                if !places.covered(&cx, path) && !facts.proves_discardable(&cx, places, path, exact) {
-                    resolved = false;
+                if !places.covered(&cx, path) && !facts.proves_discardable(&cx, places, path) {
                     if !self.got(&cx, self.storage_discardable(@cx, path)) {
                         self.fail(&cx, "holds_linear_contents_assumes");
                     }
                 }
                 e = e + 1usize;
-            }
-            if resolved {
-                facts.empty_sets.insert(@cx, target.label, EmptyContract.{ paths: target_empty, resolved: true });
             }
         }
         var k = 0usize;
