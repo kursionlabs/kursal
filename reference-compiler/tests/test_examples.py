@@ -209,6 +209,8 @@ REJECTED = {
     "constructor_call.kur": "8:5: `Option::Some` is a constructor; write `Option::Some\\.\\(\\.\\.\\.\\)`$",
     "double_use_handle.kur": "value 'h' has been moved",
     "empty_array.kur": "7:17: an array has at least one element$",
+    "existential_premise_in_field.kur": "unsatisfied nominal premise existential_premise_in_field::P for existential_premise_in_field::T in type existential_premise_in_field::Bad$",
+    "existential_premise_in_function.kur": "9:1: type formation: unsatisfied nominal premise existential_premise_in_function::P for existential_premise_in_function::T$",
     "exposed_type_alias.kur": "6:1: a type alias is never exposed: it has no representation of its own$",
     "extern_abi.kur": '7:8: the only extern ABI is "C"$',
     "impl_through_alias_elsewhere.kur": "14:6: an inherent impl of Slice belongs in the package that declares it$",
@@ -371,6 +373,15 @@ class ExampleTests(unittest.TestCase):
             with self.subTest(example=f.name), self.assertRaisesRegex(KursError, REJECTED[f.name]):
                 resolver = resolve(f)
                 check_program(lower(resolver, signatures(resolver)))
+
+    def test_lowering_forms_types_under_binders(self):
+        """Lowering itself rejects a named type whose premises fail under an existential, in a signature and
+        in a declaration's field: it completes the formation inference leaves under binders, and checking
+        takes lowered functions as formed."""
+        for name in ("existential_premise_in_function.kur", "existential_premise_in_field.kur"):
+            with self.subTest(example=name), self.assertRaisesRegex(KursError, REJECTED[name]):
+                resolver = resolve(EXAMPLES / "bad" / name)
+                lower(resolver, signatures(resolver))
 
 
 class WalkthroughTests(unittest.TestCase):
