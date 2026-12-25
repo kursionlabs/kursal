@@ -181,37 +181,6 @@ exposed impl ArenaVec[T, 'k] {
         ArenaVec::short(@cx, a, Option::Some.(b))
     }
 
-    // Initialize the occupied prefix of segment zero before publishing the handle.
-    forall C, R where Place[C -> R, 'k].
-    fn short(@cx: C, a: T, b: Option[T]) -> ArenaVec[T, 'k] {
-        var (tag, arena, rest) = Place[C -> R, 'k]::open(cx);
-        // Keep the header and first segment in a single reservation. Offset the segment
-        // to its alignment and align the entire block for both types.
-        let element_align = alignof[T]();
-        let header_align = alignof[Header]();
-        let header_size = sizeof[Header]();
-        let start = checked_add(header_size, padding_for(header_size, element_align));
-        let bytes = checked_mul(first_capacity[T](), sizeof[T]());
-        let alignment = if header_align > element_align { header_align } else { element_align };
-        let block = unsafe arena.@reserve_aligned(checked_add(start, bytes), alignment);
-        let first = unsafe offset(block, start);
-        let elements = unsafe (first as *T);
-        unsafe *elements = a;
-        let len = match b {
-            Some(value) => {
-                unsafe *(unsafe offset(elements, 1usize)) = value;
-                2usize
-            },
-            None => 1usize,
-        };
-        let state = Header.{ len, segments: 1usize, first, table: null[*u8]() };
-        let header_ptr = unsafe (block as *Header);
-        unsafe *header_ptr = state;
-        let header = unsafe Ref::from_raw(header_ptr, arena.&marker());
-        cx = Place[C -> R, 'k]::close(tag, arena, rest);
-        ArenaVec.{ header }
-    }
-
     /// `count` copies of `fill`.
     forall C, R where Place[C -> R, 'k].
     fn filled(@cx: C, count: usize, fill: T) -> ArenaVec[T, 'k] {
@@ -539,31 +508,6 @@ exposed impl ArenaVec[T, 'k] {
         let u = Dispose::dispose(unsafe HeapAllocator::adopt_raw_sized(raw, extent));
     }
 
-    /// Sorts in place by `cmp`, stably, by insertion: `sort_by`'s way for a
-    /// short vec.
-    forall C, R where Mutate[C -> R, 'k], Read[C -> 'k].
-    fn insertion_sort(self, @cx: C, &cmp: closure(&_: C, T, T) -> Order) {
-        var i = 1usize;
-        while i < self.len(&cx) {
-            let value = self.at(&cx, i);
-            var j = i;
-            var moving = true;
-            while moving && j > 0usize {
-                let before = self.at(&cx, j - 1usize);
-                moving = match cmp(&cx, value, before) {
-                    Less => true,
-                    _ => false,
-                };
-                if moving {
-                    self.set(@cx, j, before);
-                    j = j - 1usize;
-                }
-            }
-            self.set(@cx, j, value);
-            i = i + 1usize;
-        }
-    }
-
     // ------------------------------------------------------ combinators --
     // The computation goes to the vec: each lends its closure the context,
     // so the closure reads other data of the domain and captures only
@@ -677,6 +621,65 @@ exposed impl ArenaVec[T, 'k] {
             i = i + 1usize;
         }
         out
+    }
+}
+
+forall T, 'k where Copy[T], Sized[T].
+impl ArenaVec[T, 'k] {
+    // Initialize the occupied prefix of segment zero before publishing the handle.
+    forall C, R where Place[C -> R, 'k].
+    fn short(@cx: C, a: T, b: Option[T]) -> ArenaVec[T, 'k] {
+        var (tag, arena, rest) = Place[C -> R, 'k]::open(cx);
+        // Keep the header and first segment in a single reservation. Offset the segment
+        // to its alignment and align the entire block for both types.
+        let element_align = alignof[T]();
+        let header_align = alignof[Header]();
+        let header_size = sizeof[Header]();
+        let start = checked_add(header_size, padding_for(header_size, element_align));
+        let bytes = checked_mul(first_capacity[T](), sizeof[T]());
+        let alignment = if header_align > element_align { header_align } else { element_align };
+        let block = unsafe arena.@reserve_aligned(checked_add(start, bytes), alignment);
+        let first = unsafe offset(block, start);
+        let elements = unsafe (first as *T);
+        unsafe *elements = a;
+        let len = match b {
+            Some(value) => {
+                unsafe *(unsafe offset(elements, 1usize)) = value;
+                2usize
+            },
+            None => 1usize,
+        };
+        let state = Header.{ len, segments: 1usize, first, table: null[*u8]() };
+        let header_ptr = unsafe (block as *Header);
+        unsafe *header_ptr = state;
+        let header = unsafe Ref::from_raw(header_ptr, arena.&marker());
+        cx = Place[C -> R, 'k]::close(tag, arena, rest);
+        ArenaVec.{ header }
+    }
+
+    /// Sorts in place by `cmp`, stably, by insertion: `sort_by`'s way for a
+    /// short vec.
+    forall C, R where Mutate[C -> R, 'k], Read[C -> 'k].
+    fn insertion_sort(self, @cx: C, &cmp: closure(&_: C, T, T) -> Order) {
+        var i = 1usize;
+        while i < self.len(&cx) {
+            let value = self.at(&cx, i);
+            var j = i;
+            var moving = true;
+            while moving && j > 0usize {
+                let before = self.at(&cx, j - 1usize);
+                moving = match cmp(&cx, value, before) {
+                    Less => true,
+                    _ => false,
+                };
+                if moving {
+                    self.set(@cx, j, before);
+                    j = j - 1usize;
+                }
+            }
+            self.set(@cx, j, value);
+            i = i + 1usize;
+        }
     }
 }
 

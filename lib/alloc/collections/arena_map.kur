@@ -297,75 +297,6 @@ exposed impl ArenaMap[K, V, B, 'k] {
 
 forall K, V, B, 'k where Copy[K], Copy[V], Sized[K], Sized[V], Copy[B].
 exposed impl ArenaMap[K, V, B, 'k] {
-    /// The slot holding `key`, whose hash bits are `hash`, or the empty slot
-    /// where it would go, and what that slot holds: an entry's position plus
-    /// one, or zero. It takes the two arrays of the map's `Slots` apart,
-    /// since a C compiler passes a struct of four words in memory, where
-    /// the call is not inlined.
-    forall C, H where HashesBy[K, C, B -> H], Eq[K, K, C], Read[C -> 'k].
-    fn slot(self, &cx: C, ctrl: Slice[u8, 'k], index: Slice[usize, 'k], entries: ArenaVec[Entry[K, V], 'k], key: K, hash: u32) -> (usize, usize) {
-        let mask = index.len() - 1usize;
-        let tag = tag_of(hash);
-        var start = (hash as usize) & (mask ^ 7usize);
-        while true {
-            let g = group(&cx, ctrl, start);
-            var candidates = matching(g, tag);
-            while candidates != 0u64 {
-                let i = start + lowest_byte(candidates);
-                let entry = slot_at(&cx, index, i);
-                let e = entries.at(&cx, entry - 1usize);
-                if e.hash == hash && Eq[K, K, C]::eq(&cx, &e.key, &key) {
-                    return (i, entry);
-                }
-                candidates = rest(candidates);
-            }
-            let empty = not_full(g);
-            if empty != 0u64 {
-                return (start + lowest_byte(empty), 0usize);
-            }
-            start = (start + 8usize) & mask;
-        }
-        trap()
-    }
-
-    /// The position of a live key, and its entry. Inlined wherever it is
-    /// called: out of line, its result, an option of a position and an
-    /// entry, goes back through memory, and the caller waits on reading it.
-    #[inline(always)]
-    forall C, H where HashesBy[K, C, B -> H], Eq[K, K, C], Read[C -> 'k].
-    fn find(self, &cx: C, key: K) -> Option[(usize, Entry[K, V])] {
-        let h = self.state.copy(&cx);
-        let slots = match h.slots {
-            Some(s) => s,
-            None => return Option::None,
-        };
-        let hash = entry_hash(&cx, &key, h.builder);
-        let ctrl = slots.ctrl;
-        let index = slots.index;
-        let mask = index.len() - 1usize;
-        let tag = tag_of(hash);
-        var start = (hash as usize) & (mask ^ 7usize);
-        // As `slot` probes, keeping the entry it compared, which an entry
-        // read again by its position would locate in the arena vec again.
-        while true {
-            let g = group(&cx, ctrl, start);
-            var candidates = matching(g, tag);
-            while candidates != 0u64 {
-                let entry = slot_at(&cx, index, start + lowest_byte(candidates));
-                let e = h.entries.at(&cx, entry - 1usize);
-                if e.hash == hash && Eq[K, K, C]::eq(&cx, &e.key, &key) {
-                    return if e.live { Option::Some.((entry - 1usize, e)) } else { Option::None };
-                }
-                candidates = rest(candidates);
-            }
-            if not_full(g) != 0u64 {
-                return Option::None;
-            }
-            start = (start + 8usize) & mask;
-        }
-        trap()
-    }
-
     /// The position of a live key.
     forall C, H where HashesBy[K, C, B -> H], Eq[K, K, C], Read[C -> 'k].
     fn index(self, &cx: C, key: K) -> Option[usize] {
@@ -438,7 +369,7 @@ exposed impl ArenaMap[K, V, B, 'k] {
         h.entries.push(@cx, Entry.{ key, value, live: true, hash });
         self.state.set(@cx, MapState.{ slots: Option::Some.(slots), entries: h.entries, count: h.count + 1usize, builder: h.builder });
         if h.entries.len(&cx) * 2usize > slots.len() {
-            self.grow(@cx, 0usize);
+            self.grow(@cx);
         }
         Option::None
     }
@@ -478,64 +409,6 @@ exposed impl ArenaMap[K, V, B, 'k] {
                 Option::Some.(e.value)
             },
             None => Option::None,
-        }
-    }
-
-    /// Makes the slots again, at least `slot_count` of them, every live key
-    /// placed again by its hash bits. Their number is a power of two, at
-    /// least 8 and more than twice the entries, whatever `slot_count` asks
-    /// for, so the next insertion has room; the slots the map has are
-    /// emptied and used again when there are that many, and the arena gives
-    /// new ones otherwise. When more entries are dead than
-    /// live, the dead ones are dropped first, the live ones keeping their
-    /// order; positions (`key_at`) then count the live entries only.
-    forall C, R, Q where Mutate[C -> R, 'k], Place[C -> Q, 'k], Read[C -> 'k].
-    fn grow(self, @cx: C, slot_count: usize) {
-        let h = self.state.copy(&cx);
-        let total = h.entries.len(&cx);
-        if total - h.count > h.count {
-            var kept = 0usize;
-            var k = 0usize;
-            while k < total {
-                let e = h.entries.at(&cx, k);
-                if e.live {
-                    h.entries.set(@cx, kept, e);
-                    kept = kept + 1usize;
-                }
-                k = k + 1usize;
-            }
-            h.entries.truncate(@cx, kept);
-        }
-        let entries = h.entries.len(&cx);
-        let wanted = if slot_count > checked_add(checked_mul(entries, 2usize), 2usize) {
-            slot_count
-        } else {
-            checked_add(checked_mul(entries, 2usize), 2usize)
-        };
-        var count = 8usize;
-        while count < wanted {
-            count = checked_mul(count, 2usize);
-        }
-        // The slots the map has are emptied and kept when they are enough,
-        // as after dropping dead entries; the arena gives new ones only for
-        // more keys than the map has held.
-        let slots = match h.slots {
-            Some(s) => if s.len() >= count {
-                zero_slots(@cx, s);
-                s
-            } else {
-                slice_of_zeros(@cx, count)
-            },
-            None => slice_of_zeros(@cx, count),
-        };
-        self.state.set(@cx, MapState.{ slots: Option::Some.(slots), entries: h.entries, count: h.count, builder: h.builder });
-        var k = 0usize;
-        while k < entries {
-            let e = h.entries.at(&cx, k);
-            if e.live {
-                place(@cx, slots, e.hash, k + 1usize);
-            }
-            k = k + 1usize;
         }
     }
 
@@ -579,6 +452,131 @@ exposed impl ArenaMap[K, V, B, 'k] {
             i = i + 1usize;
         }
         ArenaMap.{ state: ref_in(@cx, MapState.{ slots: Option::Some.(slots), entries, count: h.count, builder: h.builder }) }
+    }
+}
+
+forall K, V, B, 'k where Copy[K], Copy[V], Sized[K], Sized[V], Copy[B].
+impl ArenaMap[K, V, B, 'k] {
+    /// The slot holding `key`, whose hash bits are `hash`, or the empty slot
+    /// where it would go, and what that slot holds: an entry's position plus
+    /// one, or zero. It takes the two arrays of the map's `Slots` apart,
+    /// since a C compiler passes a struct of four words in memory, where
+    /// the call is not inlined.
+    forall C, H where HashesBy[K, C, B -> H], Eq[K, K, C], Read[C -> 'k].
+    fn slot(self, &cx: C, ctrl: Slice[u8, 'k], index: Slice[usize, 'k], entries: ArenaVec[Entry[K, V], 'k], key: K, hash: u32) -> (usize, usize) {
+        let mask = index.len() - 1usize;
+        let tag = tag_of(hash);
+        var start = (hash as usize) & (mask ^ 7usize);
+        while true {
+            let g = group(&cx, ctrl, start);
+            var candidates = matching(g, tag);
+            while candidates != 0u64 {
+                let i = start + lowest_byte(candidates);
+                let entry = slot_at(&cx, index, i);
+                let e = entries.at(&cx, entry - 1usize);
+                if e.hash == hash && Eq[K, K, C]::eq(&cx, &e.key, &key) {
+                    return (i, entry);
+                }
+                candidates = rest(candidates);
+            }
+            let empty = not_full(g);
+            if empty != 0u64 {
+                return (start + lowest_byte(empty), 0usize);
+            }
+            start = (start + 8usize) & mask;
+        }
+        trap()
+    }
+
+    /// The position of a live key, and its entry. Inlined wherever it is
+    /// called: out of line, its result, an option of a position and an
+    /// entry, goes back through memory, and the caller waits on reading it.
+    #[inline(always)]
+    forall C, H where HashesBy[K, C, B -> H], Eq[K, K, C], Read[C -> 'k].
+    fn find(self, &cx: C, key: K) -> Option[(usize, Entry[K, V])] {
+        let h = self.state.copy(&cx);
+        let slots = match h.slots {
+            Some(s) => s,
+            None => return Option::None,
+        };
+        let hash = entry_hash(&cx, &key, h.builder);
+        let ctrl = slots.ctrl;
+        let index = slots.index;
+        let mask = index.len() - 1usize;
+        let tag = tag_of(hash);
+        var start = (hash as usize) & (mask ^ 7usize);
+        // As `slot` probes, keeping the entry it compared, which an entry
+        // read again by its position would locate in the arena vec again.
+        while true {
+            let g = group(&cx, ctrl, start);
+            var candidates = matching(g, tag);
+            while candidates != 0u64 {
+                let entry = slot_at(&cx, index, start + lowest_byte(candidates));
+                let e = h.entries.at(&cx, entry - 1usize);
+                if e.hash == hash && Eq[K, K, C]::eq(&cx, &e.key, &key) {
+                    return if e.live { Option::Some.((entry - 1usize, e)) } else { Option::None };
+                }
+                candidates = rest(candidates);
+            }
+            if not_full(g) != 0u64 {
+                return Option::None;
+            }
+            start = (start + 8usize) & mask;
+        }
+        trap()
+    }
+
+    /// Makes the slots again, every live key placed again by its hash bits.
+    /// Their number is a power of two, at least 8 and more than twice the
+    /// entries, so the next insertion has room; the slots the map has are
+    /// emptied and used again when there are that many, and the arena gives
+    /// new ones otherwise. When more entries are dead than
+    /// live, the dead ones are dropped first, the live ones keeping their
+    /// order; positions (`key_at`) then count the live entries only.
+    forall C, R, Q where Mutate[C -> R, 'k], Place[C -> Q, 'k], Read[C -> 'k].
+    fn grow(self, @cx: C) {
+        let h = self.state.copy(&cx);
+        let total = h.entries.len(&cx);
+        if total - h.count > h.count {
+            var kept = 0usize;
+            var k = 0usize;
+            while k < total {
+                let e = h.entries.at(&cx, k);
+                if e.live {
+                    h.entries.set(@cx, kept, e);
+                    kept = kept + 1usize;
+                }
+                k = k + 1usize;
+            }
+            h.entries.truncate(@cx, kept);
+        }
+        let entries = h.entries.len(&cx);
+        let wanted = checked_add(checked_mul(entries, 2usize), 2usize);
+        var count = 8usize;
+        while count < wanted {
+            count = checked_mul(count, 2usize);
+        }
+        // The slots the map has are emptied and kept when they are enough,
+        // as after dropping dead entries; the arena gives new ones only for
+        // more keys than the map has held.
+        let slots = match h.slots {
+            Some(s) => if s.len() >= count {
+                zero_slots(@cx, s);
+                s
+            } else {
+                slice_of_zeros(@cx, count)
+            },
+            None => slice_of_zeros(@cx, count),
+        };
+        self.state.set(@cx, MapState.{ slots: Option::Some.(slots), entries: h.entries, count: h.count, builder: h.builder });
+        var k = 0usize;
+        while k < entries {
+            let e = h.entries.at(&cx, k);
+            if e.live {
+                place(@cx, slots, e.hash, k + 1usize);
+            }
+            k = k + 1usize;
+        }
     }
 }
 
