@@ -452,7 +452,8 @@ class Lowering:
     def plan_functions(self) -> None:
         """Plans each function's place contracts (`plan`), then each instance method's. The checker's
         formation, under its premise discharge, forms the declarations first and then each function as
-        planned: lowering completes type formation, which inference leaves under binders to it."""
+        planned: lowering completes type formation, which inference leaves under binders to it. Every
+        type declaration is the signatures', whose expansion they checked."""
         program = self.program
         try:
             formation = Checker(program).formation

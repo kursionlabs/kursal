@@ -43,7 +43,8 @@ def join(parts: Sequence[str]) -> str:
 
 class Checker(PlaceRules):
     def __init__(self, program: Program) -> None:
-        check_type_expansion(program)
+        """Forms `program`'s declarations, and checks its instances cohere and terminate, given that no
+        type of it expands into itself without end (`check_type_expansion`)."""
         self.formation = Formation(program)
         self.formation.declared_shapes()
         check_coherence((Premise(inst.trait, inst.head), inst.params, inst.pos)
@@ -1131,6 +1132,7 @@ OPERAND_COUNTS = {
 
 
 def check_program(program: Program) -> Checker:
+    check_type_expansion(program)
     checker = Checker(program)
     checker.check()
     return checker
