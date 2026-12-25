@@ -284,11 +284,14 @@ def covering(paths: set[tuple[str, ...]]) -> list[tuple[str, ...]]:
 # -------------------------------------------------------------- inference --
 
 class Infer:
+    """What inference knows of the whole program: its declarations and instances, the traits visible in
+    each module, and what it finds for lowering. Each declaration is checked under its `Premises`, and each
+    function body is inferred by its own `FnInfer`."""
+
     def __init__(self, resolver: Resolver, sigs: Signatures) -> None:
         self.r, self.sigs = resolver, sigs
         self.types = sigs.queries
         self.decl_of: dict[str, Decl] = {}
-        self.chain: Optional[tuple[str, ...]] = None   # the field path `projection` is typing, from a local
         for scope in resolver.scopes.values():
             for decl in scope.decls.values():
                 if decl.kind in ("struct", "enum", "tuple", "trait"):
@@ -336,28 +339,6 @@ class Infer:
                     heights[package.id], changed = height, True
         return heights
 
-    def declarations(self) -> None:
-        """Each struct's, tuple's and enum's parts are formed under its own premises."""
-        for name, decl in self.decl_of.items():
-            node = decl.node
-            if not isinstance(node, (S.Struct, S.TupleDecl, S.EnumDecl)):
-                continue
-            td = self.types.program.types[name]
-            self.module, self.kinds, self.assumptions = decl.module, {p.name: p.kind for p in td.params}, list(td.premises)
-            parts: list[tuple[Sequence[S.Type], C.Type]]
-            match node, td.body:
-                case S.Struct(fields=fields), C.Struct(fields=body):
-                    parts = [((t,), ty) for (_, t), (_, ty) in zip(fields, body)]
-                case S.TupleDecl(elems=elems), C.Tuple(elems=body):
-                    parts = [((t,), ty) for t, ty in zip(elems, body)]
-                case S.EnumDecl(variants=variants), C.Enum(variants=body):
-                    parts = [(written, ty) for (_, written), (_, ty) in zip(variants, body)]
-                case _:
-                    parts = []
-            with self.r.located(decl.module, node.pos):
-                for written, ty in parts:
-                    self.check_formation(ty, written_pos(written[0]) if written else node.pos)
-
     def home(self, inst: InstanceSig, module: C.ModuleId) -> None:
         """An instance is declared in the package of its trait or of the type its first argument names, so
         that no two packages that each check can hold instances that overlap."""
@@ -374,21 +355,152 @@ class Infer:
         owner = surface.name(first.name) if isinstance(first, C.Named) else "its first argument's type"
         fail(f"an instance of {trait_name} belongs in the package that declares {trait_name} or {owner}", inst.pos)
 
+    def declarations(self) -> None:
+        """Each struct's, tuple's and enum's parts are formed under its own premises."""
+        for name, decl in self.decl_of.items():
+            node = decl.node
+            if not isinstance(node, (S.Struct, S.TupleDecl, S.EnumDecl)):
+                continue
+            td = self.types.program.types[name]
+            premises = Premises(self, decl.module, {p.name: p.kind for p in td.params}, list(td.premises))
+            parts: list[tuple[Sequence[S.Type], C.Type]]
+            match node, td.body:
+                case S.Struct(fields=fields), C.Struct(fields=body):
+                    parts = [((t,), ty) for (_, t), (_, ty) in zip(fields, body)]
+                case S.TupleDecl(elems=elems), C.Tuple(elems=body):
+                    parts = [((t,), ty) for t, ty in zip(elems, body)]
+                case S.EnumDecl(variants=variants), C.Enum(variants=body):
+                    parts = [(written, ty) for (_, written), (_, ty) in zip(variants, body)]
+                case _:
+                    parts = []
+            with self.r.located(decl.module, node.pos):
+                for written, ty in parts:
+                    premises.check_formation(ty, written_pos(written[0]) if written else node.pos)
+
+    def visible_traits(self, module: C.ModuleId) -> set[Decl]:
+        """The traits a name in `module`'s scope resolves to: declared, imported by name or glob, or
+        re-exported. A glob's names are those its source module declares, imports or exports, and
+        every trait's own name."""
+        if module in self.visible:
+            return self.visible[module]
+        scope = self.r.scopes[module]
+        names = [*scope.decls, *scope.imports, *(d.name for d in self.decl_of.values() if d.kind == "trait")]
+        for path in scope.globs:
+            try:
+                source = self.r.lookup(module, path)
+            except ResolveError:
+                continue
+            if isinstance(source, C.ModuleId) and source in self.r.scopes:
+                other = self.r.scopes[source]
+                names += [*other.decls, *other.imports, *other.exports]
+        found: set[Decl] = set()
+        for name in dict.fromkeys(names, True):
+            try:
+                target = self.r.lookup(module, (name,))
+            except ResolveError:
+                continue
+            if isinstance(target, Decl) and target.kind == "trait":
+                found.add(target)
+        self.visible[module] = found
+        return found
+
     def run(self) -> None:
         self.declarations()
         for decl, sig in self.sigs.sigs.items():
             if isinstance(decl.node, S.Fn) and decl.node.body is not None:
                 with self.r.located(decl.module, decl.node.pos):
-                    self.function(sig, decl.node, decl.module)
+                    FnInfer(self, sig, decl.node, decl.module).run()
         for inst, item, module in self.sigs.instances:
             for sig, node in zip(inst.methods, item.methods):
                 with self.r.located(module, node.pos):
-                    self.function(sig, node, module, instance=inst)
+                    FnInfer(self, sig, node, module, inst).run()
 
-    def function(self, sig: Sig, node: S.Fn, module: C.ModuleId, instance: Optional[InstanceSig] = None) -> None:
+    def shown(self, ty: C.Type) -> str:
+        """`ty` as a message writes it."""
+        return Surface((ty,), self.origins).show(ty)
+
+    def spelled(self, trait: str, args: Sequence[C.Type]) -> str:
+        """The premise `trait[args]` as a message writes it, its outputs after `->`."""
+        written = [zonk(a) for a in args]
+        surface = Surface(written, self.origins, (trait,))
+        n = self.inputs.get(trait, len(written))
+        inputs, outputs = ", ".join(map(surface.show, written[:n])), ", ".join(map(surface.show, written[n:]))
+        return f"{surface.name(trait)}[{inputs}{' -> ' + outputs if outputs else ''}]"
+
+
+class Premises:
+    """What follows from the premises a declaration or a function is checked under: its module, the kinds of
+    its parameters, and its assumptions. Whether a type is well formed (`check_formation`) and whether a
+    premise holds of known types (`holds`) are asked here; inference's requirements, which may wait for a
+    type, are `FnInfer`'s."""
+
+    def __init__(self, infer: Infer, module: C.ModuleId, kinds: dict[str, C.Kind], assumptions: list[C.Premise]) -> None:
+        self.infer, self.module, self.kinds, self.assumptions = infer, module, kinds, assumptions
+        self.types, self.candidates = infer.types, infer.candidates
+
+    def check_formation(self, ty: C.Type, pos: Optional[Position], bound: frozenset[str] = frozenset()) -> None:
+        """Each declaration `ty` names has its premises hold at its arguments. A type under a binder is left
+        to the KURS checker."""
+        match ty:
+            case C.Exists(binders=binders, body=body):
+                self.check_formation(body, pos, bound | set(binders))
+                return
+            case C.Foreach(binder=binder, source=source, body=body):
+                self.check_formation(source, pos, bound)
+                self.check_formation(body, pos, bound | {binder})
+                return
+            case C.Named(name=name, args=args) if name in self.types.program.types:
+                decl = self.types.program.types[name]
+                if decl.premises and ground(ty) and not free_names(ty) & bound:
+                    sub = dict(zip((p.name for p in decl.params), args))
+                    for premise in decl.premises:
+                        required = tuple(subst(a, sub) for a in premise.args)
+                        if not self.holds(premise.trait, required):
+                            fail(f"{self.infer.shown(ty)} needs {self.infer.spelled(premise.trait, required)}", pos)
+        for child in type_children(ty):
+            self.check_formation(child, pos, bound)
+
+    def holds(self, trait: str, args: Sequence[C.Type]) -> bool:
+        """Whether the premise `trait[args]`, its arguments known, holds: by an assumption, or by the instance
+        whose head matches, its own premises holding."""
+        if trait == "Exposed":
+            return self.types.exposure_available(args[0], self.module, self.kinds, self.assumptions)
+        if trait == "Sized":
+            return self.types.sized_available(args[0], self.assumptions)
+        if trait in ("Atomic", "AtomicInteger"):
+            return self.types.atomic_available(trait, args[0], self.assumptions)
+        if any(p.trait == trait and len(p.args) == len(args) and all(equal(zonk(a), b) for a, b in zip(p.args, args))
+               for p in self.assumptions):
+            return True
+        for inst in self.candidates(trait, list(args[:self.infer.inputs.get(trait, len(args))])):
+            sub = match_head(inst.params, inst.head, args)
+            if sub is not None and self.copy_ok(inst, sub):
+                if any(p.name not in sub for p in inst.params):
+                    return True     # a parameter only its premises determine: left to the KURS checker
+                return all(self.holds(p.trait, [subst(a, sub) for a in p.args]) for p in inst.premises)
+        return False
+
+    def copy_ok(self, inst: InstanceSig, sub: Mapping[str, C.Type]) -> bool:
+        return all(p.name not in sub or self.types.is_copy(sub[p.name], self.kinds)
+                   for p in inst.params if p.kind == C.COPY)
+
+
+class FnInfer:
+    """The inference of one function body: its scopes and locals, the requirements waiting on its inference
+    variables and the checks deferred to its end (`finish`). Each body has its own, so nothing carries from
+    one function to the next."""
+
+    def __init__(self, infer: Infer, sig: Sig, node: S.Fn, module: C.ModuleId,
+                 instance: Optional[InstanceSig] = None) -> None:
+        self.infer, self.node = infer, node
+        self.r, self.sigs, self.types, self.candidates = infer.r, infer.sigs, infer.types, infer.candidates
         self.module, self.sig = module, sig
-        self.kinds = {p.name: p.kind for p in sig.params}
+        # Shared with `premises`: a foreach body's binder is added to the kinds while it is open.
+        self.kinds: dict[str, C.Kind] = {p.name: p.kind for p in sig.params}
         self.assumptions = list(sig.premises) + ([C.Premise(instance.trait, instance.head)] if instance else [])
+        self.premises = Premises(infer, module, self.kinds, self.assumptions)
+        # the field path `projection` is typing, from a local
+        self.chain: Optional[tuple[str, ...]] = None
         self.waiting: list[tuple[Callable[[], bool], Callable[[], None], Optional[Position]]] = []
         self.defaults: list[tuple[C.Type, Callable[[], None]]] = []
         self.recorded: list[S.Expr | S.Pattern | S.Case] = []
@@ -413,19 +525,22 @@ class Infer:
         # Each type no source writes that the body must determine: the type, what it is, and where.
         self.unwritten: list[tuple[C.Type, str, Optional[Position]]] = []
         self.solving = False
-        # the local whose place `f"...".write(&cx, out)` lends while its `{x}` are inferred
+        # The return types of the function and of the closures around the current expression, innermost last:
+        # what `return` and `?` return from.
         self.returns = [sig.ret]
         # The loops around the current expression, in the function, closure or foreach body it is in.
         self.loops = [0]
         level, node.param_ids = Level(), []
         self.scopes, self.frames = [level], [Frame()]
-        self.chain = None
         for k, (name, ty) in enumerate(zip(sig.pnames, sig.ptypes)):
             level.names[name] = Local(ty, mutable=k in sig.places and k not in sig.shared, shared=k in sig.shared,
                                       closure=k in sig.places and C.lent_code(ty) is not None)
             node.param_ids.append(level.names[name].id)
-        assert node.body is not None
-        self.check(node.body, sig.ret)
+
+    def run(self) -> None:
+        """Infers the body, then finishes: pending inference, reports and the annotations lowering reads."""
+        assert self.node.body is not None
+        self.check(self.node.body, self.sig.ret)
         self.finish()
 
     def finish(self) -> None:
@@ -465,7 +580,7 @@ class Infer:
         for ty, allowed, pos in self.brand_checks:
             escaped = brands[id(ty)] - allowed
             if escaped:
-                fail(f"brand {self.shown(C.Skolem(min(escaped)))} escapes its lexical scope", pos)
+                fail(f"brand {self.infer.shown(C.Skolem(min(escaped)))} escapes its lexical scope", pos)
         return zonked
 
     def check_foreach_scopes(self) -> None:
@@ -493,7 +608,7 @@ class Infer:
         for ty, pos in self.formation_checks:
             if id(ty) not in checked:
                 checked.add(id(ty))
-                self.check_formation(zonk(ty), pos)
+                self.premises.check_formation(zonk(ty), pos)
 
     def check_foreach_captures(self) -> None:
         """A foreach body runs once for each component, so what it captures is Copy."""
@@ -567,19 +682,15 @@ class Infer:
         """Why `a` and `b` failed to unify. Unification is symmetric and its callers pass the two sides in
         no fixed order, so the message names neither as the expected one. Types that differ only in brands
         are a brand mismatch, which says where a `let exists` opened each brand that differs."""
-        surface = Surface((a, b), self.origins)
+        surface = Surface((a, b), self.infer.origins)
         both = f"{surface.show(a)} and {surface.show(b)}"
         brands = brand_differences(a, b)
         if not brands:
             return f"type mismatch: {both}"
-        opened = [label for label in brands if label in self.origins and label not in surface.qualified]
+        opened = [label for label in brands if label in self.infer.origins and label not in surface.qualified]
         where = ", ".join(f"{surface.brand(label)}{' was opened' if k == 0 else ''} at "
-                          f"{self.origins[label][0]}:{self.origins[label][1]}" for k, label in enumerate(opened))
+                          f"{self.infer.origins[label][0]}:{self.infer.origins[label][1]}" for k, label in enumerate(opened))
         return f"brand mismatch: {both}" + (f"; {where}" if where else "")
-
-    def shown(self, ty: C.Type) -> str:
-        """`ty` as a message writes it."""
-        return Surface((ty,), self.origins).show(ty)
 
     def coerce(self, actual: C.Type, expected: Optional[C.Type], pos: Optional[Position]) -> None:
         if expected is not None and not isinstance(prune(actual), C.Never):
@@ -628,7 +739,7 @@ class Infer:
 
     def require(self, trait: str, args: Sequence[C.Type], pos: Optional[Position]) -> None:
         """Discharge a premise once its input arguments are known."""
-        n = self.inputs.get(trait, len(args))
+        n = self.infer.inputs.get(trait, len(args))
         self.wait(lambda: all(ground(a) for a in args[:n]), lambda: self.discharge(trait, args, n, pos), pos)
 
     def discharge(self, trait: str, args: Sequence[C.Type], input_count: int, pos: Optional[Position]) -> None:
@@ -641,7 +752,7 @@ class Infer:
                     fail(FOREACH_OF_FOREACH, pos)
                 if self.types.points_to_sum(source, self.kinds):
                     fail(POINTER_TO_SUM, pos)
-                shown = self.shown(source)
+                shown = self.infer.shown(source)
                 fail(f"the shape of {shown} is not visible here: write `where Exposed[{shown}]`, "
                      "or expose its declaration to this module", pos)
             return
@@ -652,7 +763,7 @@ class Infer:
             return
         if trait in ("Atomic", "AtomicInteger"):
             if not self.types.atomic_available(trait, zonk(args[0]), self.assumptions):
-                shown = self.shown(zonk(args[0]))
+                shown = self.infer.shown(zonk(args[0]))
                 fail(f"no instance of {trait}[{shown}]: " + ("an integer" if trait == "AtomicInteger" else
                      "an integer, bool or raw pointer") + " is needed", pos)
             return
@@ -665,10 +776,10 @@ class Infer:
         found: list[tuple[InstanceSig, dict[str, C.Type]]] = []
         for inst in self.candidates(trait, inputs):
             sub = match_head(inst.params, inst.head[:input_count], inputs)
-            if sub is not None and self.copy_ok(inst, sub):
+            if sub is not None and self.premises.copy_ok(inst, sub):
                 found.append((inst, sub))
         if len(found) != 1:
-            fail(f"{'no instance' if not found else 'several instances'} of {self.spelled(trait, args)}", pos)
+            fail(f"{'no instance' if not found else 'several instances'} of {self.infer.spelled(trait, args)}", pos)
         inst, sub = found[0]
         for param in inst.params:
             sub.setdefault(param.name, Meta("brand" if param.kind == C.BRAND else "type"))
@@ -677,66 +788,12 @@ class Infer:
         for premise in inst.premises:
             self.require(premise.trait, [subst(a, sub) for a in premise.args], pos)
 
-    def spelled(self, trait: str, args: Sequence[C.Type]) -> str:
-        """The premise `trait[args]` as a message writes it, its outputs after `->`."""
-        written = [zonk(a) for a in args]
-        surface = Surface(written, self.origins, (trait,))
-        n = self.inputs.get(trait, len(written))
-        inputs, outputs = ", ".join(map(surface.show, written[:n])), ", ".join(map(surface.show, written[n:]))
-        return f"{surface.name(trait)}[{inputs}{' -> ' + outputs if outputs else ''}]"
-
-    def check_formation(self, ty: C.Type, pos: Optional[Position], bound: frozenset[str] = frozenset()) -> None:
-        """Each declaration `ty` names has its premises hold at its arguments. A type under a binder is left
-        to the KURS checker."""
-        match ty:
-            case C.Exists(binders=binders, body=body):
-                self.check_formation(body, pos, bound | set(binders))
-                return
-            case C.Foreach(binder=binder, source=source, body=body):
-                self.check_formation(source, pos, bound)
-                self.check_formation(body, pos, bound | {binder})
-                return
-            case C.Named(name=name, args=args) if name in self.types.program.types:
-                decl = self.types.program.types[name]
-                if decl.premises and ground(ty) and not free_names(ty) & bound:
-                    sub = dict(zip((p.name for p in decl.params), args))
-                    for premise in decl.premises:
-                        required = tuple(subst(a, sub) for a in premise.args)
-                        if not self.holds(premise.trait, required):
-                            fail(f"{self.shown(ty)} needs {self.spelled(premise.trait, required)}", pos)
-        for child in type_children(ty):
-            self.check_formation(child, pos, bound)
-
-    def holds(self, trait: str, args: Sequence[C.Type]) -> bool:
-        """Whether the premise `trait[args]`, its arguments known, holds: by an assumption, or by the instance
-        whose head matches, its own premises holding."""
-        if trait == "Exposed":
-            return self.types.exposure_available(args[0], self.module, self.kinds, self.assumptions)
-        if trait == "Sized":
-            return self.types.sized_available(args[0], self.assumptions)
-        if trait in ("Atomic", "AtomicInteger"):
-            return self.types.atomic_available(trait, args[0], self.assumptions)
-        if any(p.trait == trait and len(p.args) == len(args) and all(equal(zonk(a), b) for a, b in zip(p.args, args))
-               for p in self.assumptions):
-            return True
-        for inst in self.candidates(trait, list(args[:self.inputs.get(trait, len(args))])):
-            sub = match_head(inst.params, inst.head, args)
-            if sub is not None and self.copy_ok(inst, sub):
-                if any(p.name not in sub for p in inst.params):
-                    return True     # a parameter only its premises determine: left to the KURS checker
-                return all(self.holds(p.trait, [subst(a, sub) for a in p.args]) for p in inst.premises)
-        return False
-
     def instantiate(self, params: Sequence[C.Param], owner: str, pos: Optional[Position]) -> dict[str, C.Type]:
         """A fresh metavariable for each of `params`, the parameters of `owner` used at `pos`; each must be
         solved by the end of the body."""
         sub = instantiate(params)
         self.instantiations.append((tuple(params), sub, owner, pos))
         return sub
-
-    def copy_ok(self, inst: InstanceSig, sub: Mapping[str, C.Type]) -> bool:
-        return all(p.name not in sub or self.types.is_copy(sub[p.name], self.kinds)
-                   for p in inst.params if p.kind == C.COPY)
 
     # ---- scopes
     def record(self, expr: S.Expr, ty: C.Type) -> C.Type:
@@ -839,12 +896,11 @@ class Infer:
                 assert_never(stmt)
         return False
 
-
     def let_exists(self, stmt: S.Let) -> bool:
         package = self.shape(self.expr(stmt.value), stmt.pos)
         form = "var exists" if stmt.mutable else "let exists"
         if not isinstance(package, C.Exists) or len(package.binders) != len(stmt.brands):
-            fail(f"{form} opens {counted(len(stmt.brands), 'brand')} of {self.shown(zonk(package))}", stmt.pos)
+            fail(f"{form} opens {counted(len(stmt.brands), 'brand')} of {self.infer.shown(zonk(package))}", stmt.pos)
         names = tuple(b[1:] for b in stmt.brands)
         if len(set(names)) != len(names):
             fail("an existential opening repeats a brand name", stmt.pos)
@@ -854,7 +910,7 @@ class Infer:
                 fail(f"{form} '{name} reuses a brand already in scope", stmt.pos)
         labels = stmt.opened_brands = tuple(f"{name}#open{next(_ids)}" for name in names)
         if stmt.pos is not None:
-            self.origins.update((label, stmt.pos) for label in labels)
+            self.infer.origins.update((label, stmt.pos) for label in labels)
         self.scopes[-1].brands.update(zip(names, labels))
         payload = subst(package.body, {b: C.Skolem(l) for b, l in zip(package.binders, labels)})
         if stmt.type is not None:
@@ -879,7 +935,7 @@ class Infer:
                         case S.PArray(), C.Array(elem=elem, length=length) if length == len(elems):
                             actual = (elem,) * length
                         case _:
-                            fail(f"pattern does not match {self.shown(zonk(ty))}", pos)
+                            fail(f"pattern does not match {self.infer.shown(zonk(ty))}", pos)
                     for t, a in zip(types, actual):
                         self.unify(t, a, pos)
                 self.later(ty, known, pos)
@@ -892,7 +948,7 @@ class Infer:
                     self.require_visible_shape(ty, pos)
                     s = self.shape(ty, pos)
                     if not isinstance(s, C.Struct):
-                        fail(f"a struct pattern needs a struct, not {self.shown(zonk(ty))}", pos)
+                        fail(f"a struct pattern needs a struct, not {self.infer.shown(zonk(ty))}", pos)
                     fields = dict(s.fields)
                     for name, t in field_types.items():
                         if name not in fields:
@@ -966,7 +1022,7 @@ class Infer:
         self.apply(((expr.cond, "bool"),), "()", expr.pos)
         then = self.expr(expr.then)
         if not isinstance(prune(then), C.Never) and not unify(then, C.UNIT):
-            fail(f"an `if` without `else` has type (), but its block has type {self.shown(zonk(then))}", expr.pos)
+            fail(f"an `if` without `else` has type (), but its block has type {self.infer.shown(zonk(then))}", expr.pos)
         self.solve()
         return C.UNIT
 
@@ -999,7 +1055,7 @@ class Infer:
             else:
                 valid = numeric
             if not valid:
-                fail(f"operator {op} is not defined for {self.shown(ty)}", pos)
+                fail(f"operator {op} is not defined for {self.infer.shown(ty)}", pos)
 
         self.later(operand, known, pos)
 
@@ -1283,20 +1339,20 @@ class Infer:
         if not isinstance(ty, C.Foreach):
             fail("a parenthesised type before `.{` or `.(` is a `foreach` type", expr.pos)
         if not self.types.rows_fixed(ty.source, ty.indirect, self.kinds):
-            fail(f"the components of {self.shown(ty)} are not known here: a type parameter decides its "
+            fail(f"the components of {self.infer.shown(ty)} are not known here: a type parameter decides its "
                  "source's shape", expr.pos)
         shape = self.types.shape(ty)
         if expr.elems is not None:
             if not isinstance(shape, C.Tuple):
-                fail(f"{self.shown(ty)} is not tuple-shaped; build it with `.{{ .. }}`", expr.pos)
+                fail(f"{self.infer.shown(ty)} is not tuple-shaped; build it with `.{{ .. }}`", expr.pos)
             if len(shape.elems) != len(expr.elems):
-                fail(f"{self.shown(ty)} has {len(shape.elems)} components, given {len(expr.elems)}", expr.pos)
+                fail(f"{self.infer.shown(ty)} has {len(shape.elems)} components, given {len(expr.elems)}", expr.pos)
             for x, want in zip(expr.elems, shape.elems):
                 self.check(x, want)
             return ty
         assert expr.fields is not None
         if not isinstance(shape, C.Struct):
-            fail(f"{self.shown(ty)} is not struct-shaped; build it with `.( .. )`", expr.pos)
+            fail(f"{self.infer.shown(ty)} is not struct-shaped; build it with `.( .. )`", expr.pos)
         fields = dict(shape.fields)
         given: set[str] = set()
         expr.field_ids = {}
@@ -1429,7 +1485,7 @@ class Infer:
             shape = self.shape(ty, pos)
             variants = dict(shape.variants) if isinstance(shape, C.Enum) else {}
             if name not in variants:
-                fail(f"{self.shown(zonk(ty))} has no variant {name}", case.pos or pos)
+                fail(f"{self.infer.shown(zonk(ty))} has no variant {name}", case.pos or pos)
             payload = variants[name]
         else:
             assert ref[0] == "variant"
@@ -1682,7 +1738,7 @@ class Infer:
                     self.captured_place(name, local, "assign" if assign else "lend", lend, expr.pos)
                 expr.binder = local.id
                 if lend or projected:
-                    self.required_places.add(local.id)
+                    self.infer.required_places.add(local.id)
                 return self.record(expr, local.type)
             case S.Field() | S.Index():
                 return self.projection(expr, assign, lend)
@@ -1718,7 +1774,7 @@ class Infer:
             elif isinstance(expr, S.Index) and isinstance(s, C.Tuple) and expr.index < len(s.elems):
                 self.unify(result, s.elems[expr.index], expr.pos)
             else:
-                fail(f"{self.shown(zonk(owner))} has no component {expr.name if isinstance(expr, S.Field) else expr.index}", expr.pos)
+                fail(f"{self.infer.shown(zonk(owner))} has no component {expr.name if isinstance(expr, S.Field) else expr.index}", expr.pos)
         self.later(owner, component, expr.pos)
         return self.record(expr, result)
 
@@ -1735,7 +1791,7 @@ class Infer:
                 what = "assign" if verb == "assign" else "lend @"
                 fail(f"{name} is captured by a closure lent shared (&), which cannot {what} it; lend the closure "
                      "@", pos)
-            self.required_places.add(local.id)
+            self.infer.required_places.add(local.id)
             for f in frames:
                 f.changed.add(local.id)
 
@@ -1818,7 +1874,7 @@ class Infer:
                 expr.call = ValueCall()
                 ptypes, places, shared, ret = list(s.params), set(s.places), set(s.shared), s.ret
             else:
-                fail(f"{self.shown(zonk(callee))} is not callable", expr.pos)
+                fail(f"{self.infer.shown(zonk(callee))} is not callable", expr.pos)
             self.bind_operands(expr, got, ptypes, places, shared)
             self.unify(result, ret, expr.pos)
         self.later(callee, known, expr.pos)
@@ -2061,7 +2117,7 @@ class Infer:
             return ("pointer",)
         owner: Optional[Decl | str] = None
         if isinstance(t, C.Named):
-            owner = self.decl_of.get(t.name)
+            owner = self.infer.decl_of.get(t.name)
         elif isinstance(t, C.Prim):
             owner = t.name
         elif isinstance(t, C.NonNull):
@@ -2080,18 +2136,18 @@ class Infer:
         elif bounds:
             candidates = [("trait", self.sigs.traits[p.trait], list(p.args)) for p in bounds]
         else:
-            visible = self.visible_traits(self.module)
+            visible = self.infer.visible_traits(self.module)
             candidates = [("trait", tr, [t] + [Meta("brand" if kind == C.BRAND else "type") for kind in tr.param_kinds[1:]]) for n, tr in self.sigs.traits.items()
-                          if self.inputs.get(n) == 1 and self.decl_of[n] in visible and any(m.name == name for m in tr.methods)]
+                          if self.infer.inputs.get(n) == 1 and self.infer.decl_of[n] in visible and any(m.name == name for m in tr.methods)]
             blanket = [d for d in self.r.attached.get((None, name), []) if d.kind == "method" and self.blanket_visible(d, visible)]
             hidden.extend(d for d in blanket if not self.r.exposed_to(d, self.module))
             candidates.extend(("method", self.sigs.sigs[d]) for d in blanket if d not in hidden)
         if len(candidates) > 1:
-            fail(f"{self.shown(zonk(t))} has several methods named {name}", pos)
+            fail(f"{self.infer.shown(zonk(t))} has several methods named {name}", pos)
         if not candidates:
             for d in hidden:
                 self.r.require_exposed(d, self.module, pos)
-            fail(f"{self.shown(zonk(t))} has no method {name}{self.import_hint(name)}", pos)
+            fail(f"{self.infer.shown(zonk(t))} has no method {name}{self.import_hint(name)}", pos)
         return candidates[0]
 
     def is_type_param(self, t: C.Type) -> bool:
@@ -2102,9 +2158,9 @@ class Infer:
         """For a method no visible trait provides: the traits not visible in the calling module that
         would provide it, to import: a trait of one input with the method, or a trait bounding a
         blanket impl that has it and that the module may name."""
-        visible = self.visible_traits(self.module)
-        hidden = {self.decl_of[n].name for n, tr in self.sigs.traits.items()
-                  if self.inputs.get(n) == 1 and self.decl_of[n] not in visible and any(m.name == name for m in tr.methods)}
+        visible = self.infer.visible_traits(self.module)
+        hidden = {self.infer.decl_of[n].name for n, tr in self.sigs.traits.items()
+                  if self.infer.inputs.get(n) == 1 and self.infer.decl_of[n] not in visible and any(m.name == name for m in tr.methods)}
         for d in self.r.attached.get((None, name), []):
             if d.kind == "method" and self.r.exposed_to(d, self.module):
                 hidden.update(b.name for b in self.blanket_bounds(d) if b not in visible)
@@ -2114,33 +2170,6 @@ class Infer:
         if len(names) == 1:
             return f"; the trait {names[0]} provides it, import it"
         return f"; the traits {listed(names)} provide it, import one"
-
-    def visible_traits(self, module: C.ModuleId) -> set[Decl]:
-        """The traits a name in `module`'s scope resolves to: declared, imported by name or glob, or
-        re-exported. A glob's names are those its source module declares, imports or exports, and
-        every trait's own name."""
-        if module in self.visible:
-            return self.visible[module]
-        scope = self.r.scopes[module]
-        names = [*scope.decls, *scope.imports, *(d.name for d in self.decl_of.values() if d.kind == "trait")]
-        for path in scope.globs:
-            try:
-                source = self.r.lookup(module, path)
-            except ResolveError:
-                continue
-            if isinstance(source, C.ModuleId) and source in self.r.scopes:
-                other = self.r.scopes[source]
-                names += [*other.decls, *other.imports, *other.exports]
-        found: set[Decl] = set()
-        for name in dict.fromkeys(names, True):
-            try:
-                target = self.r.lookup(module, (name,))
-            except ResolveError:
-                continue
-            if isinstance(target, Decl) and target.kind == "trait":
-                found.add(target)
-        self.visible[module] = found
-        return found
 
     def blanket_visible(self, method: Decl, visible: set[Decl]) -> bool:
         """A blanket impl's method is found from a package that is the impl's or depends on it, directly

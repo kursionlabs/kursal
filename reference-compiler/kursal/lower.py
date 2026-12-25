@@ -7,7 +7,7 @@ projected products and generating generic value adapters for lending. Only
 function-generic brands may remain in core local declarations.
 
 Lowering.run first infers every function body in the resolved, signature-built
-graph. FnLower consumes those annotated bodies after Infer.finish: local uses
+graph. FnLower consumes those annotated bodies after FnInfer.finish: local uses
 and binders have matching IDs, calls have targets, and closures have captures.
 Core types and call substitutions have their solved metavariables replaced.
 Annotations conditional on syntax (such as a struct spread ID) are read only
