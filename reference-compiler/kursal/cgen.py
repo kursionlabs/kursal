@@ -37,7 +37,7 @@ from .inline import bound_names, inline_calls
 from .sexpr import Form, KursError, List, Position, Str, located
 from .types import ForeachRow, Surface, Types, equal, map_children, mapped_component, mapped_operand, show, subst, walk
 from .termination import check_mono_termination, source_node
-from .mangle import encode, mangle, path_segments, signature_key, type_key, unbranded
+from .mangle import argument_key, encode, mangle, path_segments, signature_key, type_key
 from .plan import PURE, Adapter, Plan, instr_reads, is_place, term_edges, term_reads
 
 PRELUDE = """#include <stddef.h>
@@ -625,7 +625,7 @@ class Backend:
         # request's. Otherwise logical alpha-equivalence, not representation equality: capture-avoiding
         # substitution may freshen bound names on recursive requests, and `type_key` names bound names
         # by their binders.
-        keys = tuple(type_key(unbranded(sub[p.name])) for p in params)
+        keys = tuple(argument_key(sub[p.name]) for p in params)
         made = self.symbols.setdefault(id(fun), {})
         if keys in made:
             return made[keys]

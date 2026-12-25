@@ -26,7 +26,7 @@ from typing import Literal, Never, cast, Optional
 from pathlib import Path
 from . import syntax as S
 from .sexpr import KursError, Position, located
-from .core import BIT_COUNTS, FLOAT_OPS, ModuleId
+from .core import BIT_COUNTS, FLOAT_OPS, ModuleId, new_compilation
 
 PRIMS = {"i8", "i16", "i32", "i64", "isize", "u8", "u16", "u32", "u64", "usize", "f32", "f64", "bool"}
 # Always in scope, like the primitives: the type `Never` and the traits.
@@ -1375,7 +1375,8 @@ def children(expr: S.Expr) -> Sequence[S.Expr]:
 
 
 def resolve(path: str | Path) -> Resolver:
-    """The resolved package graph rooted at `path`."""
+    """The resolved package graph rooted at `path`, which starts a compilation (`core.new_compilation`)."""
+    new_compilation()
     resolver = Resolver(load(path))
     for package in resolver.packages:
         if package.entry:

@@ -61,7 +61,7 @@ COMPARE = {"==", "!=", "<", "<=", ">", ">="}
 type Operand = tuple[C.Type, str]  # (operand_ty, lend: "" for a value, "&" or "&mut" for a place)
 type MethodLookup = tuple[Literal["pointer"]] | tuple[Literal["method"], Sig] | tuple[Literal["trait"], C.Trait, list[C.Type]]
 
-CONSTANTS: dict[str, C.Type] = {"bool": C.BOOL, "()": C.UNIT, "!": C.Never()}
+CONSTANTS: dict[str, C.Type] = {"bool": C.BOOL, "()": C.UNIT, "!": C.permanent(C.Never())}
 
 
 class InferError(KursError):
@@ -74,7 +74,15 @@ def fail(message: str, pos: Optional[Position] = None) -> Never:
 
 # ------------------------------------------------------------------ types --
 
-_ids = count()  # source binding identities
+_ids = count()  # source binding identities, numbered from 0 in each compilation
+
+
+def _number_bindings_again() -> None:
+    global _ids
+    _ids = count()
+
+
+C.on_new_compilation(_number_bindings_again)
 
 
 def lend_mode(k: int, places: Set[int], shared: Set[int]) -> str:
