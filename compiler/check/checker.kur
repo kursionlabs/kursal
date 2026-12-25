@@ -558,12 +558,6 @@ impl SsaValue['k] {
 }
 
 forall 'k.
-exposed struct BrandedLocal {
-    name: Str['k],
-    brands: ArenaSet[Str['k], Seed, 'k],
-}
-
-forall 'k.
 exposed struct EmptyContract {
     paths: ArenaSet[Str['k], Seed, 'k],
     // Every path has a state-independent stored type and a known Copy result with views closed.
@@ -646,8 +640,6 @@ exposed struct Checker {
     roots: Ref[ArenaMap[Str['k], Type['k], Seed, 'k], 'k],
     // the roots of the place parameters lent shared (read only)
     shared_roots: ArenaSet[Str['k], Seed, 'k],
-    // `branded_locals` of the function being checked, once asked
-    edge_roots: Ref[Option[(ArenaVec[BrandedLocal['k], 'k], ArenaSet[Str['k], Seed, 'k])], 'k],
     // what is known of paths under the current roots and kinds
     facts: Ref[PathFacts['k], 'k],
     // Shared read-only by every block that declares no empty paths.
@@ -750,7 +742,6 @@ exposed(package) impl Checker['k] {
             record: ref_in(@cx, ArenaMap::new(@cx)),
             roots: ref_in(@cx, ArenaMap::new(@cx)),
             shared_roots: ArenaSet::new(@cx),
-            edge_roots: ref_in(@cx, Option::None),
             facts: ref_in(@cx, PathFacts.{ roots: 0usize, kinds: 0usize, stored: ArenaMap::new(@cx), empty_sets: ArenaMap::new(@cx) }),
             no_empty_paths: ArenaSet::new(@cx), set_pool: ArenaVec::new(@cx),
             working: Places::new(ArenaSet::new(@cx), ArenaMap::new(@cx), ArenaMap::new(@cx)),
@@ -1013,7 +1004,12 @@ exposed(package) impl Checker['k] {
     fn check_fun(self, @cx: Domain!['k], fun: Fun['k], outer_params: ArenaVec[Param['k], 'k], outer_premises: ArenaVec[Premise['k], 'k], key: FunKey['k], origin: FunctionOrigin) {
         match origin {
             Parsed => self.formation.function(@cx, fun, outer_params, outer_premises),
-            Lowered => self.formation.enter_function(@cx, fun, outer_premises),
+            Lowered => {
+                // Lowering formed the function before its KURS passes; their output keeps its locals'
+                // brands the function's own, which every edge keeps.
+                self.formation.enter_function(@cx, fun, outer_premises);
+                self.formation.local_brands(@cx, fun, outer_params.concat(@cx, fun.params));
+            },
         };
         self.current.set(@cx, Option::Some.(fun));
         self.location.set(@cx, fun.name);
@@ -1054,7 +1050,6 @@ exposed(package) impl Checker['k] {
             l = l + 1usize;
         }
         self.roots.set(@cx, roots);
-        self.edge_roots.set(@cx, Option::None);
         if roots.len(&cx) != fun.locals.len(&cx) {
             self.fail(&cx, "duplicate_place_root");
         }
@@ -2898,43 +2893,6 @@ exposed(package) impl Checker['k] {
         self.accounted(@cx, successor);
         let contract = self.empty_contract(@cx, target);
         self.entails(@cx, places, target, sub, contract);
-        // The brands kept across the edge: the function's own, `static`, and the target's brands
-        // the edge passes themselves. Only a local whose brands are not all the function's own can
-        // name one that is not kept.
-        let (local_roots, global) = self.branded_locals(@cx);
-        var r = 0usize;
-        while r < local_roots.len(&cx) {
-            let local = local_roots.at(&cx, r);
-            if !ancestor_in(&cx, contract.paths, local.name) {
-                if !local.brands.all(&cx, |&cx, b: Str['k]| kept_brand(&cx, global, sub, b)) {
-                    self.fail(&cx, "full_local_block_brand");
-                }
-            }
-            r = r + 1usize;
-        }
-    }
-
-    // In declaration order, the locals with brands beyond the function's own, and its own brands.
-    fn branded_locals(self, @cx: Domain!['k]) -> (ArenaVec[BrandedLocal['k], 'k], ArenaSet[Str['k], Seed, 'k]) {
-        match self.edge_roots.copy(&cx) {
-            Some(known) => return known,
-            None => (),
-        };
-        let global = brand_params(@cx, self.params.copy(&cx));
-        global.insert(@cx, static_brand(&cx));
-        let bindings = self.fun(&cx).locals;
-        let locals: ArenaVec[BrandedLocal['k], 'k] = ArenaVec::new(@cx);
-        var r = 0usize;
-        while r < bindings.len(&cx) {
-            let binding = bindings.at(&cx, r);
-            let brands = free_brands(@cx, binding.ty);
-            if !brands.is_subset(&cx, global) {
-                locals.push(@cx, BrandedLocal.{ name: binding.name, brands });
-            }
-            r = r + 1usize;
-        }
-        self.edge_roots.set(@cx, Option::Some.((locals, global)));
-        (locals, global)
     }
 
     fn entails(self, @cx: Domain!['k], places: Places['k], target: Block['k], sub: ArenaMap[Str['k], Type['k], Seed, 'k], contract: EmptyContract['k]) {
@@ -3062,22 +3020,6 @@ exposed(package) impl Checker['k] {
             self.edge(@cx, arm.edge, i + 1usize, places, payload);
             i = i + 1usize;
         }
-    }
-}
-
-// A brand kept across an edge whose target's brands are bound by `sub`: one of `global`, or a
-// target brand the edge passes itself.
-forall 'k.
-fn kept_brand(&cx: Domain!['k], global: ArenaSet[Str['k], Seed, 'k], sub: ArenaMap[Str['k], Type['k], Seed, 'k], b: Str['k]) -> bool {
-    if global.contains(&cx, b) {
-        return true;
-    }
-    match sub.get(&cx, b) {
-        Some(t) => match t {
-            Skolem(label) => label.eq(&cx, b),
-            _ => false,
-        },
-        None => false,
     }
 }
 

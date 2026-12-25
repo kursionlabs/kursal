@@ -557,6 +557,32 @@ exposed(package) impl Formation[D, 'k] {
         self.premises.set(@cx, premises.concat(@cx, fun.premises));
     }
 
+    // A local's type mentions only the function's brand parameters (`params`, an instance's
+    // first) and `'static`, which is in scope everywhere: every edge keeps those brands.
+    fn local_brands(self, @cx: Domain!['k], fun: Fun['k], params: ArenaVec[Param['k], 'k]) {
+        let generic_brands: ArenaSet[Str['k], Seed, 'k] = ArenaSet::new(@cx);
+        generic_brands.insert(@cx, Str::from_static(&cx, "static"));
+        var g = 0usize;
+        while g < params.len(&cx) {
+            if is_brand(params.at(&cx, g).kind) {
+                generic_brands.insert(@cx, params.at(&cx, g).name);
+            }
+            g = g + 1usize;
+        }
+        var l = 0usize;
+        while l < fun.locals.len(&cx) {
+            let brands = free_brands(@cx, fun.locals.at(&cx, l).ty).keys(@cx);
+            var b = 0usize;
+            while b < brands.len(&cx) {
+                if !generic_brands.contains(&cx, brands.at(&cx, b)) {
+                    self.fail_static(&cx, "local types may mention only function-generic free brands and 'static");
+                }
+                b = b + 1usize;
+            }
+            l = l + 1usize;
+        }
+    }
+
     fn function(self, @cx: Domain!['k], fun: Fun['k], outer: ArenaVec[Param['k], 'k], premises: ArenaVec[Premise['k], 'k]) {
         self.enter_function(@cx, fun, premises);
         let all_premises = self.premises.copy(&cx);
@@ -576,27 +602,10 @@ exposed(package) impl Formation[D, 'k] {
         self.fits(@cx, fun.ret, Kind::Any, env);
         self.written(@cx, fun.ptypes, env);
         self.written_type(@cx, fun.ret, env);
-        // `'static` is in scope everywhere, so a local may mention it as it may a generic brand.
-        let generic_brands: ArenaSet[Str['k], Seed, 'k] = ArenaSet::new(@cx);
-        generic_brands.insert(@cx, Str::from_static(&cx, "static"));
-        var g = 0usize;
-        while g < params.len(&cx) {
-            if is_brand(params.at(&cx, g).kind) {
-                generic_brands.insert(@cx, params.at(&cx, g).name);
-            }
-            g = g + 1usize;
-        }
+        self.local_brands(@cx, fun, params);
         var l = 0usize;
         while l < fun.locals.len(&cx) {
             let t = fun.locals.at(&cx, l).ty;
-            let brands = free_brands(@cx, t).keys(@cx);
-            var b = 0usize;
-            while b < brands.len(&cx) {
-                if !generic_brands.contains(&cx, brands.at(&cx, b)) {
-                    self.fail_static(&cx, "local types may mention only function-generic free brands and 'static");
-                }
-                b = b + 1usize;
-            }
             self.fits(@cx, t, Kind::Any, env);
             self.written_type(@cx, t, env);
             l = l + 1usize;

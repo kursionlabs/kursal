@@ -1143,13 +1143,8 @@ class Checker:
                 self.fail("argument_expected")
         self.accounted(self.used)
         self.used = saved
+        # A local's brands are the function's own or `'static` (formation), which every edge keeps.
         self.entails(places, target, sub)
-        kept = {p.name for p in self.params if p.kind == BRAND} | {STATIC} | {
-            b for b, t in sub.items() if t.label == b}
-        empty = set(target.empty)
-        for root, ty in self.roots.items():
-            if root not in self.param_roots and not ancestor_in(empty, root) and not free_brands(ty) <= kept:
-                self.fail("full_local_block_brand")
 
     def entails(self, places: Places, target: Block, sub: Mapping[str, Skolem]) -> None:
         saved, self.places = self.places, places
@@ -1163,13 +1158,16 @@ class Checker:
                 if not ancestor_in(empty, z):
                     self.fail("empty_assumes_full")
             fresh = [q for q in target.empty if not places.covered(q)]
-            # Each root once, in the order the block names it, so that the first error is the same in every run.
-            for root in {segments(q)[0]: None for q in fresh}:
-                own = [q for q in fresh if segments(q)[0] == root]
+            # Grouped by root, each in the order the block names it, so that the first error is the same in every run.
+            by_root: dict[str, list[str]] = {}
+            for q in fresh:
+                by_root.setdefault(segments(q)[0], []).append(q)
+            for own in by_root.values():
                 # One newly empty path per root, or leaves of one full product tree.
                 if len(own) > 1 and not (self.product_branches(own) and places.full(self.common_parent(own))):
                     self.fail("edge_empties_one_path_or_product_leaves")
-            for q in target.empty:
+            # A path the edge already leaves empty holds nothing to discard (`no_linear`).
+            for q in fresh:
                 if not self.no_linear(q, self.storage_type(q)):
                     self.fail("holds_linear_contents_assumes")
             for path, variant in target.known:
