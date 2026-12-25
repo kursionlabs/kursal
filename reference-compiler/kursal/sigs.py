@@ -14,7 +14,7 @@ wherever the constant is used.
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Iterator, Sequence
+from collections.abc import Callable, Iterable, Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from typing import Literal, Never, Optional
@@ -213,32 +213,56 @@ class Signatures:
         self.check_conformance()
 
     def declare_aliases(self) -> None:
-        """Each type alias, after the aliases it names; one that names a failed alias fails too, unreported."""
-        failed: set[Decl] = set()
-        for decl in self.aliases_in_order():
-            node = decl.node
-            assert isinstance(node, S.TypeAlias)
-            if any(named in failed for named in aliases_named(node.body)):
-                failed.add(decl)
-                continue
-            with self.reporting(decl.module, node.pos):
-                failed.add(decl)
-                self.alias(decl)
-                failed.discard(decl)
-        self.r.stop(SigError)
+        """Each type alias, after the aliases it names."""
+        def named(decl: Decl) -> Iterable[Decl]:
+            assert isinstance(decl.node, S.TypeAlias)
+            return aliases_named(decl.node.body)
+        self.declare_in_order("alias", "type alias", named, self.alias)
 
     def declare_premises(self) -> None:
-        """Each named premise, after the named premises it names, as `declare_aliases`."""
+        """Each named premise, after the named premises it names."""
+        def named(decl: Decl) -> Iterable[Decl]:
+            assert isinstance(decl.node, S.PremiseDecl)
+            return premise_decls_named(decl.node)
+        self.declare_in_order("premise", "premise", named, self.expansion)
+
+    def declare_in_order(self, kind: str, noun: str, named: Callable[[Decl], Iterable[Decl]],
+                         elaborate: Callable[[Decl], object]) -> None:
+        """Elaborates each declaration of `kind`, after the ones of its kind it `named`. One that refers to
+        itself, directly or through others, is reported, and left out with every one that names it; one
+        that names a declaration that failed to elaborate fails too, unreported."""
+        order: list[Decl] = []
+        done: dict[Decl, bool] = {}
+        stack: list[Decl] = []
+
+        def visit(decl: Decl) -> bool:
+            if decl in done:
+                return done[decl]
+            if decl in stack:
+                chain = stack[stack.index(decl) + 1:]
+                through = f" through {', '.join(d.name for d in chain)}" if chain else ""
+                self.r.report(SigError(f"{noun} {decl.name} refers to itself{through}", decl.node.pos), decl.module)
+                return False
+            stack.append(decl)
+            fine = all([visit(d) for d in named(decl)])
+            stack.pop()
+            done[decl] = fine
+            if fine:
+                order.append(decl)
+            return fine
+
+        for scope in self.r.scopes.values():
+            for decl in scope.decls.values():
+                if decl.kind == kind:
+                    visit(decl)
         failed: set[Decl] = set()
-        for decl in self.premise_decls_in_order():
-            node = decl.node
-            assert isinstance(node, S.PremiseDecl)
-            if any(named in failed for named in premise_decls_named(node)):
+        for decl in order:
+            if any(d in failed for d in named(decl)):
                 failed.add(decl)
                 continue
-            with self.reporting(decl.module, node.pos):
+            with self.reporting(decl.module, decl.node.pos):
                 failed.add(decl)
-                self.expansion(decl)
+                elaborate(decl)
                 failed.discard(decl)
         self.r.stop(SigError)
 
@@ -549,37 +573,6 @@ class Signatures:
         return value[1]
 
     # ---- type aliases
-    def aliases_in_order(self) -> list[Decl]:
-        """Every type alias, each after the aliases its body names. An alias that refers to itself, directly
-        or through others, is reported, and left out with every alias that names it."""
-        order: list[Decl] = []
-        done: dict[Decl, bool] = {}
-        stack: list[Decl] = []
-
-        def visit(decl: Decl) -> bool:
-            if decl in done:
-                return done[decl]
-            node = decl.node
-            assert isinstance(node, S.TypeAlias)
-            if decl in stack:
-                chain = stack[stack.index(decl) + 1:]
-                through = f" through {', '.join(d.name for d in chain)}" if chain else ""
-                self.r.report(SigError(f"type alias {decl.name} refers to itself{through}", node.pos), decl.module)
-                return False
-            stack.append(decl)
-            fine = all([visit(named) for named in aliases_named(node.body)])
-            stack.pop()
-            done[decl] = fine
-            if fine:
-                order.append(decl)
-            return fine
-
-        for scope in self.r.scopes.values():
-            for decl in scope.decls.values():
-                if decl.kind == "alias":
-                    visit(decl)
-        return order
-
     def alias(self, decl: Decl) -> tuple[tuple[C.Param, ...], C.Type]:
         """The parameters of the type alias `decl` and the core type it stands for. Its forall lists only
         parameters, and its body uses each of them."""
@@ -619,38 +612,6 @@ class Signatures:
                  node.name_pos)
 
     # ---- named premises
-    def premise_decls_in_order(self) -> list[Decl]:
-        """Every named premise, each after the named premises it names. One that refers to itself, directly
-        or through others, is reported, and left out with every named premise that names it."""
-        order: list[Decl] = []
-        done: dict[Decl, bool] = {}
-        stack: list[Decl] = []
-
-        def visit(decl: Decl) -> bool:
-            if decl in done:
-                return done[decl]
-            node = decl.node
-            assert isinstance(node, S.PremiseDecl)
-            if decl in stack:
-                chain = stack[stack.index(decl) + 1:]
-                through = f" through {', '.join(d.name for d in chain)}" if chain else ""
-                self.r.report(SigError(f"premise {decl.name} refers to itself{through}", node.pos),
-                              decl.module)
-                return False
-            stack.append(decl)
-            fine = all([visit(named) for named in premise_decls_named(node)])
-            stack.pop()
-            done[decl] = fine
-            if fine:
-                order.append(decl)
-            return fine
-
-        for scope in self.r.scopes.values():
-            for decl in scope.decls.values():
-                if decl.kind == "premise":
-                    visit(decl)
-        return order
-
     def expansion(self, decl: Decl) -> PremiseExpansion:
         """The parameters of the named premise `decl` and the premises it stands for. Its forall lists
         only parameters, its premises use each parameter, and they determine its outputs from its inputs.
