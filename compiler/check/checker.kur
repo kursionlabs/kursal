@@ -1002,18 +1002,18 @@ exposed(package) impl Checker['k] {
     // ---------------------------------------------------------------- function --
 
     fn check_fun(self, @cx: Domain!['k], fun: Fun['k], outer_params: ArenaVec[Param['k], 'k], outer_premises: ArenaVec[Premise['k], 'k], key: FunKey['k], origin: FunctionOrigin) {
+        let params = outer_params.concat(@cx, fun.params);
         match origin {
             Parsed => self.formation.function(@cx, fun, outer_params, outer_premises),
             Lowered => {
                 // Lowering formed the function before its KURS passes; their output keeps its locals'
                 // brands the function's own, which every edge keeps.
                 self.formation.enter_function(@cx, fun, outer_premises);
-                self.formation.local_brands(@cx, fun, outer_params.concat(@cx, fun.params));
+                self.formation.lowered_locals(@cx, fun, params);
             },
         };
         self.current.set(@cx, Option::Some.(fun));
         self.location.set(@cx, fun.name);
-        let params = outer_params.concat(@cx, fun.params);
         let function_scope = self.enter_function_scope(@cx, params);
         self.premises.set(@cx, self.formation.premises.copy(&cx));
         self.home.set(@cx, Option::Some.(match fun.home {
@@ -2918,7 +2918,9 @@ exposed(package) impl Checker['k] {
             var e = 0usize;
             while e < target.empty.len(&cx) {
                 let path = target.empty.at(&cx, e);
-                if !facts.proves_discardable(&cx, places, path, exact) {
+                // A path the edge already leaves empty holds nothing to discard; the block itself
+                // checks the paths it names.
+                if !places.covered(&cx, path) && !facts.proves_discardable(&cx, places, path, exact) {
                     resolved = false;
                     if !self.got(&cx, self.storage_discardable(@cx, path)) {
                         self.fail(&cx, "holds_linear_contents_assumes");
