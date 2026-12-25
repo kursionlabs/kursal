@@ -98,7 +98,8 @@ fn main() -> i32 {
         self.run_source('fn main() -> i32 { 7u32; (1u32, 2u32); 3i32 }', 3)
 
     def test_duplicate_place_roots_are_core_errors(self):
-        from kursal.check import CheckError, check_program
+        from kursal.check import check_program
+        from kursal.places import CheckError
         from kursal.kurs import parse_program
         for signature, locals_, params in (
             ('()', '(locals (&x u32) (&x u32))', '()'),

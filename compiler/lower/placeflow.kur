@@ -1,11 +1,13 @@
 // Infer block place contracts after surface expressions have been lowered.
 //
 // This pass follows the finished control-flow graph. It is separate from the syntax-directed
-// translation rules in `lower` and reuses the core checker's path typing and place-state helpers to
-// compute candidate block contracts. Planning assumes the graph structure supplied by lowering; it
-// does not validate instructions or prove the contracts. A subsequent replay of the finalized
-// headers reports named-place ownership errors. This does not check SSA accounting or all contract
-// obligations: the lowered program must still pass `check_program` before C is made from it.
+// translation rules in `lower` and reads places by the rules the core checker reads them by
+// (`check::places::PlaceRules`) to compute candidate block contracts. It checks no declaration:
+// lowering forms declarations and functions through its own checker. Planning assumes the graph
+// structure supplied by lowering; it does not validate instructions or prove the contracts. A
+// subsequent replay of the finalized headers reports named-place ownership errors. This does not
+// check SSA accounting or all contract obligations: the lowered program must still pass
+// `check_program` before C is made from it.
 //
 // Each block's declared place state (`empty`, `known`, `opened`) comes from one pass over the blocks
 // in reverse postorder, tracking the place effects of instructions. A block's state is the merge of
@@ -21,15 +23,16 @@
 use std::collections::arena_vec::ArenaVec;
 use std::collections::arena_map::{ArenaMap, ArenaSet};
 use std::str::Str;
-use std::arena::Domain!;
+use std::arena::{Domain!, ref_in};
+use std::mem::Ref;
 use std::buffer::Buffer!;
 use std::fmt::Write;
-use package::check::checker::{Checker, Places};
+use package::check::places::{PlaceRules, Places};
 use package::kurs::core::{Block, Edge, Fun, Kind, Known, Opened, Param, Program, Terminator, Type, ancestor_in, overlap, prefix, root_of, strict_ancestor_in};
 use package::kurs::core as C;
 use package::resolve::resolver::Resolver;
-use package::syntax::ast::Pos;
-use package::types::ops::{Fresh, free_brands};
+use package::syntax::ast::{Pos, no_pos};
+use package::types::ops::{Fresh, Types, free_brands, kurs_error};
 use package::support::base::fail;
 use std::option::{Option, Result};
 use std::hash::Seed;
@@ -186,7 +189,14 @@ exposed struct Plan {
 
 forall 'k.
 exposed struct PlaceFlow {
-    checker: Checker['k],
+    program: Program['k],
+    // the place state of the function being planned, and how places are read
+    rules: PlaceRules['k],
+    current: Ref[Option[Fun['k]], 'k],
+    // the function's parameters, an instance method's after its instance's
+    params: Ref[ArenaVec[Param['k], 'k], 'k],
+    // the roots of the place parameters lent shared (read only)
+    shared_roots: ArenaSet[Str['k], Seed, 'k],
     r: Resolver['k],
     // The state a block is simulated in, loaded from the state it starts in, and the state of an
     // edge that knows a switched place's variant: scratch, reused for every block and function.
@@ -365,29 +375,41 @@ fn adds_nothing(&cx: Domain!['k], state: Places['k], incoming: Places['k]) -> bo
 forall 'k.
 exposed(package) impl PlaceFlow['k] {
     fn new(@cx: Domain!['k], program: Program['k], r: Resolver['k], counter: Fresh['k]) -> PlaceFlow['k] {
-        PlaceFlow.{ checker: Checker::new(@cx, program, counter), r, working: no_places(@cx), arm: no_places(@cx) }
+        PlaceFlow.{
+            program, rules: PlaceRules::new(@cx, Types::new(@cx, program, counter), counter), current: ref_in(@cx, Option::None),
+            params: ref_in(@cx, ArenaVec::new(@cx)), shared_roots: ArenaSet::new(@cx), r, working: no_places(@cx), arm: no_places(@cx),
+        }
     }
 
     fn places(self, &cx: Domain!['k]) -> Places['k] {
-        self.checker.places.copy(&cx)
+        self.rules.places.copy(&cx)
     }
 
     fn fun(self, &cx: Domain!['k]) -> Fun['k] {
-        self.checker.fun(&cx)
+        match self.current.copy(&cx) {
+            Some(fun) => fun,
+            None => kurs_error(Buffer!::new().put("internal error: no function is being planned"), no_pos()),
+        }
     }
 
     // Plans the contracts of `fun`'s blocks, an instance method's with the instance's parameters
     // `outer`, then reports its ownership errors.
     fn plan(self, @cx: Domain!['k], fun: Fun['k], outer: ArenaVec[Param['k], 'k], sites: ArenaMap[Str['k], Str['k], Seed, 'k]) {
-        let c = self.checker;
+        let c = self.rules;
         let params = outer.clone(@cx);
         params.append(@cx, fun.params);
-        c.current.set(@cx, Option::Some.(fun));
-        c.enter_function_scope(@cx, params);
-        c.location.set(@cx, fun.name);
+        self.current.set(@cx, Option::Some.(fun));
+        self.params.set(@cx, params);
+        let kinds: ArenaMap[Str['k], Kind, Seed, 'k] = ArenaMap::new(@cx);
+        var i = 0usize;
+        while i < params.len(&cx) {
+            kinds.insert(@cx, params.at(&cx, i).name, params.at(&cx, i).kind);
+            i = i + 1usize;
+        }
+        c.kinds.set(@cx, kinds);
         c.home.set(@cx, fun.home);
         let roots: ArenaMap[Str['k], Type['k], Seed, 'k] = ArenaMap::new(@cx);
-        var i = 0usize;
+        i = 0usize;
         while i < fun.locals.len(&cx) {
             roots.insert(@cx, fun.locals.at(&cx, i).name, fun.locals.at(&cx, i).ty);
             i = i + 1usize;
@@ -401,10 +423,10 @@ exposed(package) impl PlaceFlow['k] {
             i = i + 1usize;
         }
         c.roots.set(@cx, roots);
-        c.shared_roots.clear(@cx);
+        self.shared_roots.clear(@cx);
         i = 0usize;
         while i < fun.shared.len(&cx) {
-            c.shared_roots.insert(@cx, entry.params.at(&cx, fun.shared.at(&cx, i)).name);
+            self.shared_roots.insert(@cx, entry.params.at(&cx, fun.shared.at(&cx, i)).name);
             i = i + 1usize;
         }
         // Lowering roots every named place in a local or a lent parameter. With neither,
@@ -695,7 +717,7 @@ exposed(package) impl PlaceFlow['k] {
     // The brand parameters of the function being planned, and `static`.
     fn global_brands(self, @cx: Domain!['k]) -> ArenaSet[Str['k], Seed, 'k] {
         let out: ArenaSet[Str['k], Seed, 'k] = ArenaSet::new(@cx);
-        let params = self.checker.params.copy(&cx);
+        let params = self.params.copy(&cx);
         var i = 0usize;
         while i < params.len(&cx) {
             if C::same_kind(params.at(&cx, i).kind, Kind::Brand) {
@@ -711,7 +733,7 @@ exposed(package) impl PlaceFlow['k] {
         match plan.local_copy.at(&cx, l) {
             Some(b) => b,
             None => {
-                let b = self.checker.copy_type(@cx, plan.fun.locals.at(&cx, l).ty);
+                let b = self.rules.copy_type(@cx, plan.fun.locals.at(&cx, l).ty);
                 plan.local_copy.set(@cx, l, Option::Some.(b));
                 b
             },
@@ -748,7 +770,7 @@ exposed(package) impl PlaceFlow['k] {
     // linear value the head holds, assigned an enum whose variant the head knows, or closed a view
     // the head has open.
     fn diagnose_back_edges(self, @cx: Domain!['k], plan: Plan['k], sites: ArenaMap[Str['k], Str['k], Seed, 'k]) {
-        let c = self.checker;
+        let c = self.rules;
         let fun = plan.fun;
         var i = 0usize;
         while i < plan.back_edges.len(&cx) {
@@ -826,10 +848,10 @@ exposed(package) impl PlaceFlow['k] {
         }
     }
 
-    // Replays the finalized headers for source diagnostics, without checking SSA. This reuses the
-    // checker's path and state helpers, but none of its instruction, edge or function validators.
+    // Replays the finalized headers for source diagnostics, without checking SSA, by the place rules
+    // alone: none of the checker's instruction, edge or function validators.
     fn diagnose_places(self, @cx: Domain!['k], plan: Plan['k], sites: ArenaMap[Str['k], Str['k], Seed, 'k]) {
-        let c = self.checker;
+        let c = self.rules;
         let fun = plan.fun;
         let flow = self;
         let parameters: ArenaSet[Str['k], Seed, 'k] = ArenaSet::new(@cx);
@@ -930,7 +952,7 @@ exposed(package) impl PlaceFlow['k] {
             outermost(@cx, merged.empty);
             return;
         }
-        let c = self.checker;
+        let c = self.rules;
         let lost: ArenaVec[Str['k], 'k] = ArenaVec::new(@cx);
         let states = ArenaVec::two(@cx, left, right);
         var s = 0usize;
@@ -1012,7 +1034,7 @@ exposed(package) impl PlaceFlow['k] {
         if path.find_byte(&cx, b'.', 0usize).is_none() {
             return;
         }
-        match self.checker.place_storage(@cx, path) {
+        match self.rules.place_storage(@cx, path) {
             Err(message) => if Str::from_static(&cx, message).is(&cx, "known") {
                 self.ownership_error(@cx, path, "'", Str::from_static(&cx, "' is used after its enum was assigned; match it again"), pos);
             },
@@ -1057,7 +1079,7 @@ exposed(package) impl PlaceFlow['k] {
     // other (`Checker::lend`). None for a call of a function value, whose lends core checking checks.
     fn shared_reads(self, @cx: Domain!['k], instr: C::Instr['k]) -> ArenaVec[Str['k], 'k] {
         let out: ArenaVec[Str['k], 'k] = ArenaVec::new(@cx);
-        let program = self.checker.program;
+        let program = self.program;
         let trait_call = instr.op.is(&cx, "trait_call");
         let fixed = if trait_call { 2usize } else { 1usize };
         let callee = instr.args.at(&cx, 0usize);
@@ -1090,8 +1112,8 @@ exposed(package) impl PlaceFlow['k] {
         while k < instr.args.len(&cx) {
             let arg = instr.args.at(&cx, k);
             if shared.contains(&cx, k - fixed) && lends(&cx, arg) {
-                match self.checker.place_type(@cx, arg) {
-                    Ok(t) => if self.checker.copy_type(@cx, t) {
+                match self.rules.place_type(@cx, arg) {
+                    Ok(t) => if self.rules.copy_type(@cx, t) {
                         out.push(@cx, arg);
                     },
                     Err(_message) => return ArenaVec::new(@cx),
@@ -1124,7 +1146,7 @@ exposed(package) impl PlaceFlow['k] {
     // each edge to satisfy its target's contract. Whether the state may have changed: a key added
     // or removed, or a view opened.
     fn simulate(self, @cx: Domain!['k], block: Block['k], effects: ArenaVec[PlaceEffect['k], 'k], diagnose: bool) -> bool {
-        let c = self.checker;
+        let c = self.rules;
         let before = extent(&cx, c.places.copy(&cx));
         var opened = false;
         var i = 0usize;
@@ -1143,7 +1165,7 @@ exposed(package) impl PlaceFlow['k] {
                     }
                     match c.place_type(@cx, first) {
                         Ok(t) => if !c.copy_type(@cx, t) {
-                            if diagnose && c.shared_roots.contains(&cx, root_of(&cx, first)) {
+                            if diagnose && self.shared_roots.contains(&cx, root_of(&cx, first)) {
                                 self.ownership_error(@cx, first, "'", Str::from_static(&cx, "' is lent shared (&) and cannot be moved out of"), instr.pos);
                             }
                             places.empty.insert(@cx, first);

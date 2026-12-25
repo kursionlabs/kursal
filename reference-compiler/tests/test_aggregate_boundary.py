@@ -1,7 +1,9 @@
 """Aggregate/data counts and representations agree across the core and C."""
 import unittest
 
-from kursal.check import CheckError, check_program
+from kursal.check import check_program
+
+from kursal.places import CheckError
 from kursal.kurs import parse_program
 from tests import test_c_names
 

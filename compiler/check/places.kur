@@ -1,0 +1,491 @@
+// How a function's places are read: the type stored at a path, the type it is read at through the views
+// open above it, whether a type is Copy, and whether a path holds nothing linear. The planner
+// (`PlaceFlow`) proposes each block's place contract and the checker verifies it; both interpret places
+// by these rules.
+
+use std::parse::parse_all;
+use std::collections::arena_vec::ArenaVec;
+use std::collections::arena_map::{ArenaMap, ArenaSet};
+use std::mem::Ref;
+use std::str::Str;
+use std::arena::{Domain!, ref_in};
+use std::buffer::Buffer!;
+use std::fmt::Write;
+use package::kurs::core::{Kind, Member, ModuleId, Type};
+use package::kurs::core::{ancestor_in, prefix, root_of, segment_end};
+use package::types::ops::{Fresh, Types, kurs_error, subst};
+use package::syntax::ast::no_pos;
+use std::hash::Seed;
+use std::option::{Option, Result};
+
+// Resolve a bounded decimal tuple component without parsing huge atoms.
+forall 'k.
+fn canonical_tuple_index(@cx: Domain!['k], segment: Str['k], arity: usize) -> Option[usize] {
+    if arity == 0usize || segment.is_empty() || segment.len() > 1usize && segment.byte_or_zero(&cx, 0usize) == b'0' {
+        return Option::None;
+    }
+    var i = 0usize;
+    while i < segment.len() {
+        let b = segment.byte_or_zero(&cx, i);
+        if b < b'0' || b > b'9' {
+            return Option::None;
+        }
+        i = i + 1usize;
+    }
+    let largest = Buffer!::new().put(arity - 1usize).save(@cx);
+    if segment.len() > largest.len() || segment.len() == largest.len() && segment.cmp(&cx, largest).is_gt() {
+        return Option::None;
+    }
+    parse_all(&cx, segment).ok()
+}
+
+// The type of the last member named `name`, as `dict(members).get(name)` finds it.
+forall 'k.
+fn member(&cx: Domain!['k], members: ArenaVec[Member['k], 'k], name: Str['k]) -> Option[Type['k]] {
+    var found = Option::None;
+    var i = 0usize;
+    while i < members.len(&cx) {
+        if members.at(&cx, i).name.eq(&cx, name) {
+            found = Option::Some.(members.at(&cx, i).ty);
+        }
+        i = i + 1usize;
+    }
+    found
+}
+
+// P = (Z, K, O): empty paths, known variants, opened views.
+forall 'k.
+exposed struct Places {
+    empty: ArenaSet[Str['k], Seed, 'k],
+    known: ArenaMap[Str['k], Str['k], Seed, 'k],
+    opened: ArenaMap[Str['k], ArenaVec[Str['k], 'k], Seed, 'k],
+}
+
+forall 'k.
+exposed(package) impl Places['k] {
+    fn new(empty: ArenaSet[Str['k], Seed, 'k], known: ArenaMap[Str['k], Str['k], Seed, 'k], opened: ArenaMap[Str['k], ArenaVec[Str['k], 'k], Seed, 'k]) -> Places['k] {
+        Places.{ empty, known, opened }
+    }
+
+    fn copy(self, @cx: Domain!['k]) -> Places['k] {
+        Places.{ empty: self.empty.clone(@cx), known: self.known.clone(@cx), opened: self.opened.clone(@cx) }
+    }
+
+    // Makes this state hold what `from` holds, in the room it already has: a scratch state loaded
+    // again and again takes new room only to hold more than it has held before.
+    fn load(self, @cx: Domain!['k], from: Places['k]) {
+        self.empty.assign(@cx, from.empty);
+        self.known.assign(@cx, from.known);
+        self.opened.assign(@cx, from.opened);
+    }
+
+    // Some empty path is `path` or an ancestor of it.
+    fn covered(self, &cx: Domain!['k], path: Str['k]) -> bool {
+        ancestor_in(&cx, self.empty, path)
+    }
+
+    // No empty path is `path`, an ancestor or a descendant of it.
+    fn full(self, &cx: Domain!['k], path: Str['k]) -> bool {
+        !self.covered(&cx, path) && !self.empty.any(&cx, |&cx, z: Str['k]| prefix(&cx, path, z))
+    }
+
+    fn forget(self, @cx: Domain!['k], path: Str['k], keep_own_view: bool) {
+        var i = 0usize;
+        while i < self.known.positions(&cx) {
+            match self.known.key_at(&cx, i) {
+                Some(q) => {
+                    if prefix(&cx, path, q) {
+                        self.known.remove(@cx, q);
+                    }
+                },
+                None => (),
+            };
+            i = i + 1usize;
+        }
+        var j = 0usize;
+        while j < self.opened.positions(&cx) {
+            match self.opened.key_at(&cx, j) {
+                Some(q) => {
+                    if prefix(&cx, path, q) && !(keep_own_view && q.eq(&cx, path)) {
+                        self.opened.remove(@cx, q);
+                    }
+                },
+                None => (),
+            };
+            j = j + 1usize;
+        }
+    }
+
+    // Empties each of `roots`, none of which has a view opened at or below it, and forgets what is
+    // known below them: `empty` and `forget` for each, in one pass over the state.
+    fn forget_roots(self, @cx: Domain!['k], roots: ArenaSet[Str['k], Seed, 'k]) {
+        var i = 0usize;
+        while i < self.empty.positions(&cx) {
+            match self.empty.key_at(&cx, i) {
+                Some(p) => if roots.contains(&cx, root_of(&cx, p)) {
+                    self.empty.remove(@cx, p);
+                },
+                None => (),
+            };
+            i = i + 1usize;
+        }
+        i = 0usize;
+        while i < roots.positions(&cx) {
+            match roots.key_at(&cx, i) {
+                Some(root) => { self.empty.insert(@cx, root); },
+                None => (),
+            };
+            i = i + 1usize;
+        }
+        i = 0usize;
+        while i < self.known.positions(&cx) {
+            match self.known.key_at(&cx, i) {
+                Some(q) => if roots.contains(&cx, root_of(&cx, q)) {
+                    self.known.remove(@cx, q);
+                },
+                None => (),
+            };
+            i = i + 1usize;
+        }
+    }
+
+    // Retain views only when all their opened ancestors are retained too.
+    fn keep_opened(self, @cx: Domain!['k], wanted: ArenaMap[Str['k], ArenaVec[Str['k], 'k], Seed, 'k]) {
+        let current = self.opened.keys(@cx);
+        let kept: ArenaMap[Str['k], ArenaVec[Str['k], 'k], Seed, 'k] = ArenaMap::new(@cx);
+        let paths = wanted.keys(@cx);
+        var i = 0usize;
+        while i < paths.len(&cx) {
+            let p = paths.at(&cx, i);
+            var all = true;
+            var j = 0usize;
+            while all && j < current.len(&cx) {
+                let q = current.at(&cx, j);
+                if !q.eq(&cx, p) && prefix(&cx, q, p) {
+                    all = wanted.contains(&cx, q);
+                }
+                j = j + 1usize;
+            }
+            if all {
+                kept.insert(@cx, p, wanted.at(&cx, p));
+            }
+            i = i + 1usize;
+        }
+        let old = self.opened.keys(@cx);
+        var k = 0usize;
+        while k < old.len(&cx) {
+            self.opened.remove(@cx, old.at(&cx, k));
+            k = k + 1usize;
+        }
+        let new = kept.keys(@cx);
+        var n = 0usize;
+        while n < new.len(&cx) {
+            self.opened.insert(@cx, new.at(&cx, n), kept.at(&cx, new.at(&cx, n)));
+            n = n + 1usize;
+        }
+    }
+}
+
+// What `storage_fact` found of a path: its stored type, whether that is Copy when it is known, and
+// whether the path is kept in `PathFacts.stored`.
+forall 'k.
+exposed struct Stored {
+    ty: Type['k],
+    copy: Option[bool],
+    kept: bool,
+}
+
+// What the checker knows of the paths of the function it checks or plans, under its roots and
+// kinds maps, by their identities: made again when either changes.
+forall 'k.
+exposed struct PathFacts {
+    roots: usize,
+    kinds: usize,
+    // path -> its stored type, and whether that is Copy once asked, for a path no state decides
+    stored: ArenaMap[Str['k], (Type['k], Option[bool]), Seed, 'k],
+    // block label -> the paths it declares empty
+    empty_sets: ArenaMap[Str['k], ArenaSet[Str['k], Seed, 'k], Seed, 'k],
+}
+
+forall 'k.
+exposed(package) impl PathFacts['k] {
+    // A stored path with a known Copy result needs no type lookup or fresh names while views
+    // are closed. The edge may discard a Copy value or a slot already empty on arrival.
+    fn proves_discardable(self, &cx: Domain!['k], places: Places['k], path: Str['k]) -> bool {
+        if !places.opened.is_empty(&cx) {
+            return false;
+        }
+        let (_ty, copy) = match self.stored.get(&cx, path) {
+            Some(fact) => fact,
+            None => return false,
+        };
+        match copy {
+            Some(b) => b || places.empty.contains(&cx, path),
+            None => false,
+        }
+    }
+}
+
+// The place state of the function being planned or checked, and the rules for reading it: its roots'
+// types, what is empty, known and opened (`places`), its parameters' kinds and its module.
+forall 'k.
+exposed struct PlaceRules {
+    types: Types['k],
+    counter: Fresh['k],
+    home: Ref[Option[ModuleId['k]], 'k],
+    kinds: Ref[ArenaMap[Str['k], Kind, Seed, 'k], 'k],
+    // whether each type asked about is Copy, under the kinds map (by its identity) it was asked under
+    copies: Ref[(usize, ArenaMap[Type['k], bool, Seed, 'k]), 'k],
+    roots: Ref[ArenaMap[Str['k], Type['k], Seed, 'k], 'k],
+    // what is known of paths under the current roots and kinds
+    facts: Ref[PathFacts['k], 'k],
+    places: Ref[Places['k], 'k],
+}
+
+forall 'k.
+exposed(package) impl PlaceRules['k] {
+    fn new(@cx: Domain!['k], types: Types['k], counter: Fresh['k]) -> PlaceRules['k] {
+        PlaceRules.{
+            types,
+            counter,
+            home: ref_in(@cx, Option::None),
+            kinds: ref_in(@cx, ArenaMap::new(@cx)),
+            copies: ref_in(@cx, (0usize, ArenaMap::new(@cx))),
+            roots: ref_in(@cx, ArenaMap::new(@cx)),
+            facts: ref_in(@cx, PathFacts.{ roots: 0usize, kinds: 0usize, stored: ArenaMap::new(@cx), empty_sets: ArenaMap::new(@cx) }),
+            places: ref_in(@cx, Places::new(ArenaSet::new(@cx), ArenaMap::new(@cx), ArenaMap::new(@cx))),
+        }
+    }
+
+    fn copy_type(self, @cx: Domain!['k], ty: Type['k]) -> bool {
+        let kinds = self.kinds.copy(&cx);
+        let identity = kinds.address();
+        let (asked, known) = self.copies.copy(&cx);
+        let cache = if asked == identity {
+            known
+        } else {
+            let fresh: ArenaMap[Type['k], bool, Seed, 'k] = ArenaMap::new(@cx);
+            self.copies.set(@cx, (identity, fresh));
+            fresh
+        };
+        match cache.get(&cx, ty) {
+            Some(answer) => answer,
+            None => {
+                let answer = self.types.is_copy(@cx, ty, kinds);
+                cache.insert(@cx, ty, answer);
+                answer
+            },
+        }
+    }
+
+    // The place queries return the checker's failure rather than stop, for place flow, which leaves
+    // a malformed path to the checker.
+    fn place_type(self, @cx: Domain!['k], path: Str['k]) -> Result[Type['k], Str['static]] {
+        let stored = self.place_storage(@cx, path)?;
+        self.place_view(@cx, path, stored)
+    }
+
+    // The path facts of the current roots and kinds, cleared when either map changes.
+    fn path_facts(self, @cx: Domain!['k]) -> PathFacts['k] {
+        let roots = self.roots.copy(&cx).address();
+        let kinds = self.kinds.copy(&cx).address();
+        let facts = self.facts.copy(&cx);
+        if facts.roots == roots && facts.kinds == kinds {
+            return facts;
+        }
+        facts.stored.clear(@cx);
+        facts.empty_sets.clear(@cx);
+        let fresh = PathFacts.{ roots, kinds, stored: facts.stored, empty_sets: facts.empty_sets };
+        self.facts.set(@cx, fresh);
+        fresh
+    }
+
+    // The final slot's stored type, applying views only to its ancestors.
+    fn place_storage(self, @cx: Domain!['k], path: Str['k]) -> Result[Type['k], Str['static]] {
+        let found = self.storage_fact(@cx, path)?;
+        Result::Ok.(found.ty)
+    }
+
+    // `place_storage`, with what is known of the type. A path that no place state decides (no view
+    // is open, and no enum is on the way) is kept in `stored` once finding it drew no fresh name,
+    // and answered from there while no view is open.
+    fn storage_fact(self, @cx: Domain!['k], path: Str['k]) -> Result[Stored['k], Str['static]] {
+        let stateless = self.places.copy(&cx).opened.is_empty(&cx);
+        let stored = self.path_facts(@cx).stored;
+        if stateless {
+            match stored.get(&cx, path) {
+                Some(fact) => {
+                    let (ty, copy) = fact;
+                    return Result::Ok.(Stored.{ ty: ty, copy, kept: true });
+                },
+                None => (),
+            };
+        }
+        let before = self.counter.next.copy(&cx);
+        let (ty, decided) = self.find_storage(@cx, path)?;
+        let kept = stateless && !decided && self.counter.next.copy(&cx) == before;
+        if kept {
+            stored.insert(@cx, path, (ty, Option::None));
+        }
+        Result::Ok.(Stored.{ ty: ty, copy: Option::None, kept })
+    }
+
+    // Whether the stored type `found` of `path` is Copy, kept with it where it is kept.
+    fn storage_copy(self, @cx: Domain!['k], path: Str['k], found: Stored['k]) -> bool {
+        match found.copy {
+            Some(answer) => answer,
+            None => {
+                let answer = self.copy_type(@cx, found.ty);
+                if found.kept {
+                    self.path_facts(@cx).stored.insert(@cx, path, (found.ty, Option::Some.(answer)));
+                }
+                answer
+            },
+        }
+    }
+
+    // `discardable(path, place_storage(path))`, stopping at the first failure of either.
+    fn storage_discardable(self, @cx: Domain!['k], path: Str['k]) -> Result[bool, Str['static]] {
+        let found = self.storage_fact(@cx, path)?;
+        let copy = self.storage_copy(@cx, path, found);
+        self.discardable_with(@cx, path, found.ty, copy)
+    }
+
+    // The stored type of `path`, and whether the place state decided it: a known variant chose an
+    // enum's component on the way.
+    fn find_storage(self, @cx: Domain!['k], path: Str['k]) -> Result[(Type['k], bool), Str['static]] {
+        // The segments are read in place: `sofar` is the path up to the current one.
+        var end = segment_end(&cx, path, 0usize);
+        let roots = self.roots.copy(&cx);
+        var ty = match roots.get(&cx, path.slice(0usize, end)) {
+            Some(t) => t,
+            None => return Result::Err.("place_function"),
+        };
+        var decided = false;
+        while end < path.len() {
+            let sofar = path.slice(0usize, end);
+            let next = segment_end(&cx, path, end + 1usize);
+            let seg = path.slice(end + 1usize, next);
+            ty = self.place_view(@cx, sofar, ty)?;
+            let component = match self.types.shape(@cx, ty, self.home.copy(&cx)) {
+                Enum(variants) => {
+                    decided = true;
+                    let known = match self.places.copy(&cx).known.get(&cx, sofar) {
+                        Some(v) => v.eq(&cx, seg),
+                        None => false,
+                    };
+                    if !known {
+                        return Result::Err.("known");
+                    }
+                    member(&cx, variants, seg)
+                },
+                Tuple(elems) => match canonical_tuple_index(@cx, seg, elems.len(&cx)) {
+                    Some(index) => Option::Some.(elems.at(&cx, index)),
+                    None => Option::None,
+                },
+                Struct(fields) => member(&cx, fields, seg),
+                _ => Option::None,
+            };
+            ty = match component {
+                Some(t) => t,
+                None => return Result::Err.("names_component"),
+            };
+            end = next;
+        }
+        Result::Ok.((ty, decided))
+    }
+
+    fn place_view(self, @cx: Domain!['k], path: Str['k], ty: Type['k]) -> Result[Type['k], Str['static]] {
+        let brands = match self.places.copy(&cx).opened.get(&cx, path) {
+            Some(b) => b,
+            None => return Result::Ok.(ty),
+        };
+        match ty {
+            Exists(binders, body) => {
+                let sub: ArenaMap[Str['k], Type['k], Seed, 'k] = ArenaMap::new(@cx);
+                var i = 0usize;
+                while i < binders.len(&cx) && i < brands.len(&cx) {
+                    sub.insert(@cx, binders.at(&cx, i), Type::Skolem.(brands.at(&cx, i)));
+                    i = i + 1usize;
+                }
+                Result::Ok.(subst(@cx, body.copy(&cx), sub, self.counter))
+            },
+            _ => Result::Err.("opened_view_requires_existential"),
+        }
+    }
+
+    fn discardable(self, @cx: Domain!['k], path: Str['k], ty: Type['k]) -> Result[bool, Str['static]] {
+        self.discardable_with(@cx, path, ty, self.copy_type(@cx, ty))
+    }
+
+    // `discardable`, given whether `ty` is Copy.
+    fn discardable_with(self, @cx: Domain!['k], path: Str['k], ty: Type['k], copy: bool) -> Result[bool, Str['static]] {
+        let places = self.places.copy(&cx);
+        if copy || places.covered(&cx, path) {
+            return Result::Ok.(true);
+        }
+        if places.opened.contains(&cx, path) {
+            let viewed = self.place_view(@cx, path, ty)?;
+            return self.discardable_parts(@cx, path, viewed);
+        }
+        self.linear_parts_discardable(@cx, path, ty)
+    }
+
+    fn discardable_parts(self, @cx: Domain!['k], path: Str['k], ty: Type['k]) -> Result[bool, Str['static]] {
+        if self.copy_type(@cx, ty) {
+            return Result::Ok.(true);
+        }
+        self.linear_parts_discardable(@cx, path, ty)
+    }
+
+    // `discardable_parts` of a type that is not Copy.
+    fn linear_parts_discardable(self, @cx: Domain!['k], path: Str['k], ty: Type['k]) -> Result[bool, Str['static]] {
+        let places = self.places.copy(&cx);
+        let decomposed = places.empty.any(&cx, |&cx, z: Str['k]| prefix(&cx, path, z) && !z.eq(&cx, path));
+        let known = places.known.get(&cx, path);
+        if !decomposed && known.is_none() {
+            // A full non-Copy value cannot be discarded, irrespective of shape.
+            // In particular, abstract parameters have no nominal body to unfold.
+            return Result::Ok.(false);
+        }
+        let rows: ArenaVec[Member['k], 'k] = match self.types.shape(@cx, ty, self.home.copy(&cx)) {
+            Enum(variants) => match known {
+                Some(variant) => {
+                    let payload = match member(&cx, variants, variant) {
+                        Some(t) => t,
+                        None => kurs_error(Buffer!::new().put("internal error: a known variant is not a variant"), no_pos()),
+                    };
+                    return self.discardable(@cx, Buffer!::new().writef_with(&cx, f"{path}.{variant}").save(@cx), payload);
+                },
+                None => return Result::Ok.(false),
+            },
+            Struct(fields) => {
+                if !decomposed {
+                    return Result::Ok.(false);
+                }
+                fields
+            },
+            Tuple(elems) => {
+                if !decomposed {
+                    return Result::Ok.(false);
+                }
+                let out: ArenaVec[Member['k], 'k] = ArenaVec::new(@cx);
+                var k = 0usize;
+                while k < elems.len(&cx) {
+                    out.push(@cx, Member.{ name: Buffer!::new().put(k).save(@cx), ty: elems.at(&cx, k) });
+                    k = k + 1usize;
+                }
+                out
+            },
+            _ => return Result::Ok.(false),
+        };
+        var r = 0usize;
+        while r < rows.len(&cx) {
+            if !self.discardable(@cx, Buffer!::new().write(&cx, path).put(".").write(&cx, rows.at(&cx, r).name).save(@cx), rows.at(&cx, r).ty)? {
+                return Result::Ok.(false);
+            }
+            r = r + 1usize;
+        }
+        Result::Ok.(true)
+    }
+}

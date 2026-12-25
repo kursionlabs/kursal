@@ -64,7 +64,8 @@ class MatchLoweringTests(unittest.TestCase):
             }''', 10)
 
     def test_core_rejects_a_repeated_variant_arm(self):
-        from kursal.check import CheckError, check_program
+        from kursal.check import check_program
+        from kursal.places import CheckError
         from kursal.kurs import parse_program
         with self.assertRaisesRegex(CheckError, 'switch_arm_per_variant'):
             check_program(parse_program('''
@@ -89,7 +90,8 @@ class MatchLoweringTests(unittest.TestCase):
             ''', 10)
 
     def test_core_switches_only_on_enums(self):
-        from kursal.check import CheckError, check_program
+        from kursal.check import check_program
+        from kursal.places import CheckError
         from kursal.kurs import parse_program
         for ty, arms in (('bool', '(true done)'), ('u8', ''), ('u8', '(0 done)')):
             with self.subTest(ty=ty), self.assertRaises(CheckError):
