@@ -1777,7 +1777,8 @@ def recorded(test_name: str) -> tuple[list[str], list[tuple[dict[str, str], str]
     sys.setrecursionlimit(20000)
     module_name = ".".join(test_name.split(".")[:2])
     module = importlib.import_module(module_name)
-    texts: dict[int, str] = {}
+    # Each program read: its text, and the program written out as read, or None if it cannot be.
+    texts: dict[int, tuple[str, Optional[str]]] = {}
     programs: list[str] = []
     packages: list[tuple[dict[str, str], str]] = []
     real_parse, real_check = module.__dict__.get("parse_program"), module.__dict__.get("check_program")
@@ -1785,15 +1786,18 @@ def recorded(test_name: str) -> tuple[list[str], list[tuple[dict[str, str], str]
 
     def parse(text, *args, **kwargs):
         program = real_parse(text, *args, **kwargs)
-        texts[id(program)] = text
+        try:
+            texts[id(program)] = (text, write_program(program))
+        except Exception:  # noqa: BLE001 - a program the writer cannot write is not recorded
+            texts[id(program)] = (text, None)
         return program
 
     def check(program, *args, **kwargs):
         try:
+            # Compared with the program as read, not read again: reading starts another compilation.
             written = write_program(program)
-            original = texts.get(id(program))
-            programs.append(original if original is not None and write_program(parse_program(original)) == written
-                            else written)
+            original, as_read = texts.get(id(program), (None, None))
+            programs.append(original if original is not None and as_read == written else written)
         except Exception:  # noqa: BLE001 - a program the writer cannot write is not recorded
             pass
         return real_check(program, *args, **kwargs)

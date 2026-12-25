@@ -10,7 +10,7 @@ from collections.abc import Callable, Iterable
 from . import core as C
 from .sexpr import KursError, Position
 from .layout import check_written_type
-from .types import Kinds, Types, children, equal, free_brands, free_names, show, strict_subterm, subst, walk
+from .types import Kinds, Types, children, equal, free_brands, free_names, has_exists, show, strict_subterm, subst, walk
 
 
 def nominal_descent(args: tuple[C.Type, ...], previous: tuple[C.Type, ...]) -> bool:
@@ -199,6 +199,8 @@ class Formation:
         `env` holds, nor one an enclosing package binds. A type the checker derives, as by unfolding a
         declaration, was checked where it is written."""
         for ty in types:
+            if not has_exists(ty):
+                continue
             match ty:
                 case C.Exists(binders=binders, body=body):
                     if any(env.get(b) == C.BRAND for b in binders):
