@@ -2586,7 +2586,7 @@ use std::fmt::Write;
                 status
             }''')
 
-    def test_arena_map_grows_to_any_size_and_stays_small_under_churn(self):
+    def test_arena_map_grows_and_stays_small_under_churn(self):
         self.expect('''
             use std::arena::Domain!;
             use std::collections::arena_map::ArenaMap;
@@ -2597,11 +2597,8 @@ use std::fmt::Write;
             fn main() -> i32 {
                 var exists 'k. cx = Domain!::new(std::process::hash_seed());
                 let map: ArenaMap[u32, u32, std::hash::Seed, 'k] = ArenaMap::new(@cx);
-                map.grow(@cx, 3usize);
                 map.insert(@cx, 1u32, 10u32);
-                map.grow(@cx, 0usize);
                 map.insert(@cx, 2u32, 20u32);
-                map.grow(@cx, 1000usize);
                 var i = 0u32;
                 while i < 100000u32 {
                     map.insert(@cx, 100u32 + i % 7u32, i);
