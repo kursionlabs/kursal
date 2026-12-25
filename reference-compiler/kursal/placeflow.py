@@ -1,8 +1,10 @@
 """Infer block place contracts after surface expressions have been lowered.
 
 This pass follows the finished control-flow graph. It is separate from the
-syntax-directed translation rules in lower.py and reuses the core checker's
-path typing and place-state helpers to compute candidate block contracts.
+syntax-directed translation rules in lower.py and reads places by the rules the
+core checker reads them by (`places.PlaceRules`) to compute candidate block
+contracts. It checks no declaration: lowering forms declarations and functions
+through its own checker.
 Planning assumes the graph structure supplied by lowering; it does not validate
 instructions or prove the contracts. With diagnose=True, a subsequent replay of
 finalized headers reports named-place ownership errors. This does not check SSA
@@ -15,9 +17,9 @@ from types import MappingProxyType
 from typing import Never, Optional
 
 from . import core as C
-from .check import Checker, CheckError, Places
+from .places import CheckError, PlaceRules, Places
 from .core import ancestor_in, overlap, prefix, root_of, strict_ancestor_in
-from .types import free_brands
+from .types import Types, free_brands
 from .sexpr import KursError, Position
 
 
@@ -46,7 +48,7 @@ def function_name(name: str) -> str:
     return name.split("#", 1)[0]
 
 
-class PlaceFlow(Checker):
+class PlaceFlow(PlaceRules):
     """Computes each block's declared place state (`empty`, `known`, `opened`) in one pass over the
     blocks in reverse postorder, tracking the place effects of instructions. A block's state is the
     merge of what its forward edges bring: it assumes empty whatever any of them leaves empty, and
@@ -57,6 +59,10 @@ class PlaceFlow(Checker):
     A loop's head is entered first by its forward edges, and its state is what they bring: a back
     edge does not change it, but must bring that state again, which the core checks and `diagnose`
     reports."""
+
+    def __init__(self, program: C.Program) -> None:
+        super().__init__(Types(program))
+        self.program = program
 
     def plan(self, fun: C.Fun, instance: Optional[C.Instance] = None, *, diagnose: bool = False,
              sites: Mapping[str, str] = MappingProxyType({})) -> None:

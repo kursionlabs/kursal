@@ -1,7 +1,9 @@
 """Surface and core literals use strict ranges without losing signed minima."""
 import unittest
 
-from kursal.check import CheckError, check_program
+from kursal.check import check_program
+
+from kursal.places import CheckError
 from kursal.infer import InferError
 from kursal.lower import LowerError
 from kursal.sexpr import KursError

@@ -22,7 +22,8 @@ use std::str::Str;
 use std::arena::{Domain!, append_decimal, ref_in};
 use std::buffer::Buffer!;
 use std::fmt::Write;
-use package::check::checker::{checked_only, contains, function_types, is_never, pointer_cast_fits};
+use package::check::checker::{Checker, checked_only, contains, function_types, is_never, pointer_cast_fits};
+use package::types::formation::Formation;
 use package::kurs::core::{Block, Data, Edge, Exposure, Extern, FnType, Fun, Inline, Instance, Instr, Kind, ModuleId, Param, Program, Terminator, Type, overlap};
 use package::kurs::core as C;
 use package::infer::inference::{Callee, Capture, Receiver, Results, infer, pointer_params};
@@ -1014,15 +1015,18 @@ impl Lowering['k] {
         }
     }
 
-    // Plans each function's place contracts (`plan`), then each instance method's.
+    // Plans each function's place contracts (`plan`), then each instance method's. The checker's
+    // formation, under its premise discharge, forms the declarations first and then each function as
+    // planned: lowering completes type formation, which inference leaves under binders to it.
     fn plan_functions(self, @cx: Domain!['k], program: Program['k]) -> Program['k] {
-        let flow = PlaceFlow::new(@cx, program, self.r, self.counter);
+        let formation = Checker::new(@cx, program, self.counter).formation;
         // functions' formation errors are located in their files
-        flow.checker.formation.reporter.set(@cx, Option::Some.(self.r));
+        formation.reporter.set(@cx, Option::Some.(self.r));
+        let flow = PlaceFlow::new(@cx, program, self.r, self.counter);
         let funs = program.funs.values(@cx);
         var i = 0usize;
         while i < funs.len(&cx) {
-            let fun = self.plan(@cx, flow, funs.at(&cx, i), ArenaVec::new(@cx), ArenaVec::new(@cx));
+            let fun = self.plan(@cx, flow, formation, funs.at(&cx, i), ArenaVec::new(@cx), ArenaVec::new(@cx));
             program.funs.insert(@cx, fun.name, fun);
             i = i + 1usize;
         }
@@ -1035,7 +1039,7 @@ impl Lowering['k] {
                 let inst = insts.at(&cx, k);
                 var m = 0usize;
                 while m < inst.methods.len(&cx) {
-                    inst.methods.set(@cx, m, self.plan(@cx, flow, inst.methods.at(&cx, m), inst.params, inst.premises));
+                    inst.methods.set(@cx, m, self.plan(@cx, flow, formation, inst.methods.at(&cx, m), inst.params, inst.premises));
                     m = m + 1usize;
                 }
                 k = k + 1usize;
@@ -1045,10 +1049,10 @@ impl Lowering['k] {
         program
     }
 
-    // Plans `fun`'s place contracts, promotes its branded roots and sets its package binders apart:
-    // the function that results. An instance method's `outer` parameters and premises are its
-    // instance's.
-    fn plan(self, @cx: Domain!['k], flow: PlaceFlow['k], fun: Fun['k], outer: ArenaVec[Param['k], 'k], outer_premises: ArenaVec[C::Premise['k], 'k]) -> Fun['k] {
+    // Plans `fun`'s place contracts, promotes its branded roots, sets its package binders apart and
+    // forms it: the function that results. An instance method's `outer` parameters and premises are
+    // its instance's.
+    fn plan(self, @cx: Domain!['k], flow: PlaceFlow['k], formation: Formation[Checker['k], 'k], fun: Fun['k], outer: ArenaVec[Param['k], 'k], outer_premises: ArenaVec[C::Premise['k], 'k]) -> Fun['k] {
         let located = match fun.home {
             Some(home) => {
                 self.r.locate(@cx, home, fun.pos);
@@ -1070,11 +1074,11 @@ impl Lowering['k] {
         while i < helpers.len(&cx) {
             let helper = set_apart(@cx, helpers.at(&cx, i), ArenaVec::new(@cx), self.counter);
             self.program.funs.insert(@cx, helper.name, helper);
-            flow.checker.formation.function(@cx, helper, ArenaVec::new(@cx), ArenaVec::new(@cx));
+            formation.function(@cx, helper, ArenaVec::new(@cx), ArenaVec::new(@cx));
             i = i + 1usize;
         }
         let fun = set_apart(@cx, fun, outer, self.counter);
-        flow.checker.formation.function(@cx, fun, outer, outer_premises);
+        formation.function(@cx, fun, outer, outer_premises);
         if located {
             self.r.unlocate(@cx);
         }

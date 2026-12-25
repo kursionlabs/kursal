@@ -2,7 +2,8 @@
 import unittest
 
 from kursal import core as C
-from kursal.check import CheckError, check_program
+from kursal.check import check_program
+from kursal.places import CheckError
 from kursal.placeflow import OwnershipError
 from tests import test_closure_boundary
 

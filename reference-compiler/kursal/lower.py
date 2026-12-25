@@ -26,6 +26,8 @@ from functools import partial
 from itertools import count
 from . import core as C
 from . import syntax as S
+from .check import Checker
+from .formation import Formation
 from .placeflow import PlaceFlow, place_name
 from .promote import promote_locals
 from .literals import valid_literal
@@ -448,24 +450,27 @@ class Lowering:
                     self.program.consts[name] = C.Const(name, ty, ("true" if v else "false") if kind == "bool" else str(v), decl.module)
 
     def plan_functions(self) -> None:
-        """Plans each function's place contracts (`plan`), then each instance method's."""
+        """Plans each function's place contracts (`plan`), then each instance method's. The checker's
+        formation, under its premise discharge, forms the declarations first and then each function as
+        planned: lowering completes type formation, which inference leaves under binders to it."""
         program = self.program
         try:
-            flow = PlaceFlow(program)
+            formation = Checker(program).formation
         except KursError as error:
             fail(error.message, error.pos)
+        flow = PlaceFlow(program)
         for fun in list(program.funs.values()):
             with self.located(fun):
-                self.plan(flow, fun, None)
+                self.plan(flow, formation, fun, None)
         for insts in program.instances.values():
             for lowered in insts:
                 for method in lowered.methods:
                     with self.located(method):
-                        self.plan(flow, method, lowered)
+                        self.plan(flow, formation, method, lowered)
 
-    def plan(self, flow: PlaceFlow, fun: C.Fun, instance: Optional[C.Instance]) -> None:
-        """Plans `fun`'s place contracts, promotes its branded roots and sets its package binders apart. An
-        instance method's outer parameters and premises are its `instance`'s."""
+    def plan(self, flow: PlaceFlow, formation: Formation, fun: C.Fun, instance: Optional[C.Instance]) -> None:
+        """Plans `fun`'s place contracts, promotes its branded roots, sets its package binders apart and
+        forms it. An instance method's outer parameters and premises are its `instance`'s."""
         program = self.program
         flow.plan(fun, instance, diagnose=True, sites=self.sites.pop(id(fun), {}))
         try:
@@ -475,10 +480,10 @@ class Lowering:
             for helper in helpers:
                 program.funs[helper.name] = helper
                 set_apart(helper, ())
-                flow.formation.function(helper)
+                formation.function(helper)
             set_apart(fun, instance.params if instance else ())
-            flow.formation.function(fun, instance.params if instance else (),
-                                    instance.premises if instance else ())
+            formation.function(fun, instance.params if instance else (),
+                               instance.premises if instance else ())
         except KursError as error:
             fail(error.message, error.pos)
 
