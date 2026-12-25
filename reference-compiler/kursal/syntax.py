@@ -34,7 +34,7 @@ class ResolvedName:
 
 @dataclass
 class Inferred:
-    """Inference -> lowering: the node's core type, normalized by Infer.finish.
+    """Inference -> lowering: the node's core type, normalized by FnInfer.finish.
 
     Filled on expressions and patterns visited by inference, and on variant
     cases (their payload type). It is absent on wildcard and value cases.
@@ -350,7 +350,7 @@ class Call(Inferred):
     args: tuple[Expr, ...]
     construct: bool = False          # written `Name.(args)`: a tuple's or a variant's construction
     pos: Optional[Position] = None
-    # Inference -> lowering: resolved call target; filled before Infer.finish succeeds.
+    # Inference -> lowering: resolved call target; filled before FnInfer.finish succeeds.
     call: Optional[Callee] = field(default=None, init=False, repr=False, compare=False)
     # Parsed: `x.&m()` or `x.@m()` marks the call lending its receiver, in that mode ("&" or "&mut").
     lend_marked: str = field(default="", init=False, repr=False, compare=False)

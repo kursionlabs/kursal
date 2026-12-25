@@ -31,7 +31,7 @@ sys.path.insert(0, str(ROOT / "reference-compiler"))
 
 from kursal import syntax as S  # noqa: E402
 from kursal.core import ModuleId  # noqa: E402
-from kursal.infer import Infer  # noqa: E402
+from kursal.infer import FnInfer, Infer  # noqa: E402
 from kursal.lower import lower  # noqa: E402
 from kursal.resolve import Decl, Resolver, resolve  # noqa: E402
 from kursal.sigs import signatures  # noqa: E402
@@ -65,7 +65,7 @@ def record(packages: list[str]) -> tuple[dict[Block, set[Module]], dict[Block, M
     # visible traits resolves.
     suspended = False
     lookup, resolve_path, exposed_member = Resolver.lookup, Resolver.resolve_path, Resolver.exposed_member
-    find_method, visible_traits = Infer.find_method, Infer.visible_traits
+    find_method, visible_traits = FnInfer.find_method, Infer.visible_traits
 
     def resolving(self: Resolver, module: ModuleId, path: tuple[str, ...], *rest: object, **named: object) -> object:
         found = resolve_path(self, module, path, *rest, **named)  # type: ignore[arg-type]
@@ -82,7 +82,7 @@ def record(packages: list[str]) -> tuple[dict[Block, set[Module]], dict[Block, M
         use(self, chosen, module)
         return chosen
 
-    def finding(self: Infer, *args: object) -> object:
+    def finding(self: FnInfer, *args: object) -> object:
         lookup = find_method(self, *args)  # type: ignore[arg-type]
         if lookup[0] == "method":
             use(self.r, lookup[1].decl, self.module)
@@ -98,7 +98,7 @@ def record(packages: list[str]) -> tuple[dict[Block, set[Module]], dict[Block, M
 
     Resolver.exposed_to = lambda self, decl, module: True  # type: ignore[method-assign]
     Resolver.lookup, Resolver.resolve_path, Resolver.exposed_member = looking, resolving, choosing  # type: ignore[method-assign,assignment]
-    Infer.find_method, Infer.visible_traits = finding, scanning  # type: ignore[method-assign,assignment]
+    FnInfer.find_method, Infer.visible_traits = finding, scanning  # type: ignore[method-assign,assignment]
     for package in packages:
         print(f"building {package}", file=sys.stderr)
         try:
