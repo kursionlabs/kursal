@@ -1337,6 +1337,23 @@ These are the places where Kursal differs from what one might expect.
   with the type's own. Another package writes a function, or a trait and its instance. A blanket
   impl, `forall M where Tr[M]. impl M`, is no inherent impl: its methods are found through its
   bounding traits, as every writer's `put` and `write` are found where `Write` is imported.
+- **An impl block is exposed as a type is.** A bare `impl T { ... }` gives methods and constants
+  that only its own module names, not even the modules inside it; `exposed(scope) impl T` gives
+  them to `scope` and the modules inside it, a module that encloses the block's (`an exposure scope
+  is an enclosing module of the impl`); `exposed impl T` gives them to every module of every
+  package. The block's module decides, not its type's, and a blanket impl's methods follow its block
+  too. Every way of naming a member is checked where it is written, the type's own or an alias's
+  path, a method value and a call with a dot: `Point::own is exposed only to lib::shapes`, `Point::near
+  is exposed only within lib::shapes`. A dot call passes over a method its module may not name, so
+  a trait method of the same name is found as if the hidden one were not there, and adding a private
+  helper breaks no caller; the hidden one is reported only when nothing else is found. A path names
+  its member, which is reported when hidden. An instance has no exposure, since its
+  methods are its trait's (`an instance is not exposed; its methods are the trait's`). KURS keeps a
+  method's exposure in its function's clause, `(fun (in MODULE abstract) ...)` or `(fun (in MODULE
+  (exposed SCOPE)) ...)`, before `unsafe` when it is one, and checks each `call` and `fn` of a
+  function against it in the module of the function it stands in (`function_not_exposed`), so a pass
+  that moved a call where its callee is not exposed would be caught; inlining leaves a forwarder a
+  call when what it calls is not exposed where it would land.
 - **An impl's head is its type or its bare name.** With type arguments, the head is a type, every
   parameter given (`impl Allocation![T, 'r]`; `impl Allocation![T]` is `Allocation! takes 2 type
   arguments, got 1`); bare, `impl Allocation!`, it only names the type whose namespace its methods

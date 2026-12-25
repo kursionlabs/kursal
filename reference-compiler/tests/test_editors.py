@@ -25,6 +25,7 @@ ACCEPTED = (
     "fn f() { let p = (foreach F of (u32, u8) => F).(1u32, 2u8); let q = (foreach *F of *P => *F).{ a: x, b }; }",
     "use package::{mem::{Region as R, raw::*}, raw}; export raw;",
     "forall T. exposed(package::mem) struct Node! { value: T }",
+    "forall T. exposed(package::mem) impl Node![T] {} exposed impl P { fn g(self) {} } impl Q { const N: u32 = 1u32; }",
     "exposed enum Choice { Some(u32), None } forall T. tuple Pair(T, T,);",
     'extern "C" fn abort() -> !; const LIMIT: u32 = 9u32;',
     "forall Self -> Item. trait Iterate { fn next(@self: Self) -> Option[Item]; }",
@@ -60,7 +61,7 @@ ACCEPTED = (
 
 # Forms of the surface syntax that Kursal does not have: a struct literal without `.`, a place written on
 # a parameter's type, an unnamed place slot, a `forall` ended by `=>`, a function type that quantifies, a
-# `!` apart from its name, a `!` on a name that is not a type's, an unsafe instance, a declaration
+# `!` apart from its name, a `!` on a name that is not a type's, an unsafe impl, an exposed instance, a declaration
 # that begins with the reserved word `module`, a trait method with a body, a function without one, a
 # `forall` before a `use`, a `const`, a trait's method or an instance's, a `self` parameter after the
 # first, a closure type with no environment outside a parameter, a `return` as a block's tail, a type
@@ -85,6 +86,8 @@ REJECTED = (
     "fn f() -> u32 { Foo !::new() }",
     "fn f!() {}",
     "unsafe impl Cell[u32] { }",
+    "exposed instance Show[u32] { }",
+    "exposed(package) unsafe instance K[u32] { }",
     "module a::b;",
     "forall Self. trait Show { fn show(self: Self) -> u32 { 1u32 } }",
     "fn f() -> u32;",

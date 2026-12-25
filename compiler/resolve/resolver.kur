@@ -24,7 +24,7 @@ use std::str::Str;
 use std::arena::{Domain!, concat, ref_in};
 use std::buffer::Buffer!;
 use std::fmt::Write;
-use package::kurs::core::ModuleId;
+use package::kurs::core::{Exposure, ExposureMode, ModuleId};
 use package::syntax::parser::parse;
 use package::syntax::ast as S;
 use package::syntax::ast::{Expr, Pattern, Pos, Statement, Type, no_pos};
@@ -262,6 +262,9 @@ exposed struct Decl {
     node: Named['k],
     // a method's or associated const's impl
     impl_block: Option[S::Impl['k]],
+    // A method's or associated const's exposure, its impl's: Owner and its module for a bare impl,
+    // Within and the scope for `exposed(scope)`, none for `exposed` and for every other declaration.
+    exposure: Option[Exposure['k]],
 }
 
 forall 'k, H where Hasher[H].
@@ -1334,7 +1337,7 @@ exposed struct Resolver {
 }
 
 forall 'k.
-impl Resolver['k] {
+exposed(package) impl Resolver['k] {
     fn new(@cx: Domain!['k], packages: ArenaVec[Package['k], 'k], ids: Ref[u32, 'k]) -> Resolver['k] {
         let r = Resolver.{
             packages,
@@ -1402,7 +1405,7 @@ impl Resolver['k] {
     fn new_decl(self, @cx: Domain!['k], kind: Str['static], home: ModuleId['k], name: Str['k], node: Named['k], impl_block: Option[S::Impl['k]]) -> Decl['k] {
         let id = self.decl_ids.copy(&cx);
         self.decl_ids.set(@cx, id + 1u32);
-        Decl.{ id, kind: Str::from_static(&cx, kind), home, name, node, impl_block }
+        Decl.{ id, kind: Str::from_static(&cx, kind), home, name, node, impl_block, exposure: Option::None }
     }
 
     fn collect(self, @cx: Domain!['k], home: ModuleId['k], items: ArenaVec[S::Item['k], 'k]) {
@@ -1555,12 +1558,21 @@ impl Resolver['k] {
             _ => (),
         };
         self.impl_home(@cx, scope.home, owner, target);
+        let exposure = match self.impl_exposure(@cx, scope.home, item) {
+            Ok(e) => e,
+            Err(e) => {
+                self.report(@cx, Buffer!::new().write(&cx, e.message), if e.pos.line == 0u32 { item.pos } else { e.pos });
+                return;
+            },
+        };
         var k = 0usize;
         while k < item.items.len(&cx) {
-            let decl = match item.items.at(&cx, k) {
+            let made = match item.items.at(&cx, k) {
                 Fn(f) => self.new_decl(@cx, "method", scope.home, Buffer!::new().writef_with(&cx, f"{spelled}::{f.name}").save(@cx), Named::Fn.(f), Option::Some.(item)),
                 Const(c) => self.new_decl(@cx, "const", scope.home, Buffer!::new().writef_with(&cx, f"{spelled}::{c.name}").save(@cx), Named::Const.(c), Option::Some.(item)),
             };
+            let { exposure: _none, ..rest } = made;
+            let decl = Decl.{ exposure, ..rest };
             let member = match item.items.at(&cx, k) {
                 Fn(f) => f.name,
                 Const(c) => c.name,
@@ -1573,6 +1585,79 @@ impl Resolver['k] {
                 }
             }
             k = k + 1usize;
+        }
+    }
+
+    // Where the members of `item`, declared in `home`, may be named: its module alone when it is bare,
+    // `scope` and the modules in it for `exposed(scope)`, anywhere (none) for `exposed`. The scope
+    // encloses the impl's module, as a type's does.
+    fn impl_exposure(self, @cx: Domain!['k], home: ModuleId['k], item: S::Impl['k]) -> Result[Option[Exposure['k]], Problem['k]] {
+        let written = match item.exposure {
+            Some(e) => e,
+            None => return Result::Ok.(Option::Some.(Exposure.{ mode: ExposureMode::Owner, home })),
+        };
+        let path = match written.scope {
+            Some(p) => p,
+            None => return Result::Ok.(Option::None),
+        };
+        let target = match self.lookup(@cx, home, path, no_pos()) {
+            Ok(t) => t,
+            Err(e) => return Result::Err.(e),
+        };
+        match target {
+            Module(m) => if home.within(@cx, m) {
+                return Result::Ok.(Option::Some.(Exposure.{ mode: ExposureMode::Within, home: m }));
+            },
+            _ => (),
+        };
+        Result::Err.(Problem.{ message: Str::from_static(&cx, "an exposure scope is an enclosing module of the impl"), pos: no_pos(), ambiguous: false })
+    }
+
+    // A module's path from its package's name: `alloc::collections::vec`.
+    fn module_text(self, @cx: Domain!['k], m: ModuleId['k]) -> Str['k] {
+        var out = Buffer!::new().write(&cx, self.packages.at(&cx, m.package).name.copy(&cx));
+        var i = 0usize;
+        while i < m.path.len(&cx) {
+            out = out.put("::").write(&cx, m.path.at(&cx, i));
+            i = i + 1usize;
+        }
+        out.save(@cx)
+    }
+
+    // Whether the method or associated const `decl` may be named in `home` (`impl_exposure`).
+    fn exposed_to(self, @cx: Domain!['k], decl: Decl['k], home: ModuleId['k]) -> bool {
+        match decl.exposure {
+            Some(e) => match e.mode {
+                Owner => key_eq(&cx, &home, &e.home),
+                Within => home.within(@cx, e.home),
+            },
+            None => true,
+        }
+    }
+
+    // Whether `t` is a member that may not be named in `home`.
+    fn hidden_from(self, @cx: Domain!['k], t: Target['k], home: ModuleId['k]) -> bool {
+        match t {
+            Decl(d) => !self.exposed_to(@cx, d, home),
+            _ => false,
+        }
+    }
+
+    // The method or associated const `decl`, unless it may not be named in `home`.
+    fn require_exposed(self, @cx: Domain!['k], decl: Decl['k], home: ModuleId['k]) -> Result[Target['k], Problem['k]] {
+        if self.exposed_to(@cx, decl, home) {
+            return Result::Ok.(Target::Decl.(decl));
+        }
+        match decl.exposure {
+            Some(e) => {
+                let scope = self.module_text(@cx, e.home);
+                let word = match e.mode {
+                    Owner => "to",
+                    Within => "within",
+                };
+                problem(Buffer!::new().writef_with(&cx, f"{decl.name} is exposed only {word} {scope}").save(@cx))
+            },
+            None => Result::Ok.(Target::Decl.(decl)),
         }
     }
 
@@ -1864,9 +1949,9 @@ impl Resolver['k] {
         var k = 0usize;
         while k < rest.len(&cx) {
             target = match target {
-                Decl(d) => return self.associated(@cx, d, rest.skip(@cx, k).join(@cx, "::")),
+                Decl(d) => return self.associated(@cx, d, rest.skip(@cx, k).join(@cx, "::"), home),
                 Builtin(name) => if is_owned_builtin(&cx, name) {
-                    return self.attached_to(@cx, name, rest.skip(@cx, k).join(@cx, "::"));
+                    return self.attached_to(@cx, name, rest.skip(@cx, k).join(@cx, "::"), home);
                 } else {
                     return problem(Buffer!::new().write(&cx, path.slice(@cx, 0usize, k + 1usize).join(@cx, "::")).put(" is not a module").save(@cx));
                 },
@@ -1878,7 +1963,11 @@ impl Resolver['k] {
             };
             k = k + 1usize;
         }
-        Result::Ok.(target)
+        match target {
+            // a member imported or exported under a name of its own is named here all the same
+            Decl(d) => self.require_exposed(@cx, d, home),
+            _ => Result::Ok.(target),
+        }
     }
 
     // For a first name that names nothing in `home`, `out` followed by what its other spelling names
@@ -1939,12 +2028,51 @@ impl Resolver['k] {
     }
 
     // `Owner::name` of a primitive or builtin type: a method or const an impl of it declares.
-    fn attached_to(self, @cx: Domain!['k], owner: Str['k], name: Str['k]) -> Result[Target['k], Problem['k]] {
+    // `Owner::name` of a primitive or builtin type, named in `home`: a method or const an impl of it
+    // declares (`exposed_member`).
+    fn attached_to(self, @cx: Domain!['k], owner: Str['k], name: Str['k], home: ModuleId['k]) -> Result[Target['k], Problem['k]] {
         let found = self.attached.get_or(&cx, (Owner::Prim.(owner), name), ArenaVec::new(@cx));
         if found.is_empty(&cx) {
             return problem(Buffer!::new().writef_with(&cx, f"unknown {owner}::{name}").save(@cx));
         }
-        Result::Ok.(Target::Decl.(found.at(&cx, 0usize)))
+        self.exposed_member(@cx, found, home, Buffer!::new().writef_with(&cx, f"{owner}::{name}").save(@cx), Option::None)
+    }
+
+    // The one member of `found`, all named `shown`, that `home` may name: those it may not are no
+    // candidates, as for a dot call, and are reported only when every one is hidden. Of several, one in
+    // `owner_home`, the type's own, is preferred.
+    fn exposed_member(self, @cx: Domain!['k], found: ArenaVec[Decl['k], 'k], home: ModuleId['k], shown: Str['k], owner_home: Option[ModuleId['k]]) -> Result[Target['k], Problem['k]] {
+        let visible: ArenaVec[Decl['k], 'k] = ArenaVec::new(@cx);
+        var i = 0usize;
+        while i < found.len(&cx) {
+            if self.exposed_to(@cx, found.at(&cx, i), home) {
+                visible.push(@cx, found.at(&cx, i));
+            }
+            i = i + 1usize;
+        }
+        if !found.is_empty(&cx) && visible.is_empty(&cx) {
+            return self.require_exposed(@cx, found.at(&cx, 0usize), home);
+        }
+        var own: ArenaVec[Decl['k], 'k] = ArenaVec::new(@cx);
+        let unit = match owner_home {
+            Some(oh) => {
+                var j = 0usize;
+                while j < visible.len(&cx) {
+                    if key_eq(&cx, &(visible.at(&cx, j).home), &oh) {
+                        own.push(@cx, visible.at(&cx, j));
+                    }
+                    j = j + 1usize;
+                }
+            },
+            None => (),
+        };
+        if own.is_empty(&cx) {
+            own = visible;
+        }
+        if own.len(&cx) != 1usize {
+            return problem(Buffer!::new().put(if own.is_empty(&cx) { "unknown" } else { "ambiguous" }).put(" associated name ").write(&cx, shown).save(@cx));
+        }
+        Result::Ok.(Target::Decl.(own.at(&cx, 0usize)))
     }
 
     fn root_member(self, @cx: Domain!['k], home: ModuleId['k], name: Str['k]) -> Option[Target['k]] {
@@ -2000,7 +2128,8 @@ impl Resolver['k] {
                 };
                 let unit = match source {
                     Module(m) => match self.member(@cx, home, m, name, false) {
-                        Ok(t) => {
+                        // a member the module may not name is no candidate, as in a lookup by path
+                        Ok(t) => if self.hidden_from(@cx, t, home) { () } else {
                             let at = starts.at(&cx, i);
                             let unit = match brought {
                                 None => {
@@ -2086,7 +2215,7 @@ impl Resolver['k] {
     }
 
     // `Owner::name`: an enum variant, or a method or const attached to `Owner`.
-    fn associated(self, @cx: Domain!['k], owner: Decl['k], name: Str['k]) -> Result[Target['k], Problem['k]] {
+    fn associated(self, @cx: Domain!['k], owner: Decl['k], name: Str['k], home: ModuleId['k]) -> Result[Target['k], Problem['k]] {
         let unit = match owner.node {
             Alias(_a) => return problem(alias_names_a_type(@cx, owner)),
             NamedPremise(_b) => return problem(premise_misplaced(@cx, owner)),
@@ -2111,27 +2240,13 @@ impl Resolver['k] {
             _ => (),
         };
         let found = self.attached.get_or(&cx, (Owner::Decl.(owner), name), ArenaVec::new(@cx));
-        var own: ArenaVec[Decl['k], 'k] = ArenaVec::new(@cx);
-        var i = 0usize;
-        while i < found.len(&cx) {
-            if key_eq(&cx, &(found.at(&cx, i).home), &owner.home) {
-                own.push(@cx, found.at(&cx, i));
-            }
-            i = i + 1usize;
-        }
-        if own.is_empty(&cx) {
-            own = found;
-        }
-        if own.len(&cx) != 1usize {
-            return problem(Buffer!::new().put(if own.is_empty(&cx) { "unknown" } else { "ambiguous" }).put(" associated name ").write(&cx, owner.name).put("::").write(&cx, name).save(@cx));
-        }
-        Result::Ok.(Target::Decl.(own.at(&cx, 0usize)))
+        self.exposed_member(@cx, found, home, Buffer!::new().writef_with(&cx, f"{owner.name}::{name}").save(@cx), Option::Some.(owner.home))
     }
 
     // `Alias::name` in an expression: the method `name` of the struct, enum or tuple declaration the
     // type alias `alias` stands for, through any aliases on the way; or nothing, which is reported.
     // Nothing else is named through an alias.
-    fn alias_method(self, @cx: Domain!['k], alias: Decl['k], name: Str['k], pos: Pos) -> Option[Decl['k]] {
+    fn alias_method(self, @cx: Domain!['k], alias: Decl['k], name: Str['k], home: ModuleId['k], pos: Pos) -> Option[Decl['k]] {
         let seen: ArenaSet[u32, Seed, 'k] = ArenaSet::new(@cx);
         var found = Target::Decl.(alias);
         var owner: Option[Decl['k]] = Option::None;
@@ -2191,22 +2306,16 @@ impl Resolver['k] {
             _ => (),
         };
         let found = self.attached.get_or(&cx, (Owner::Decl.(owner), name), ArenaVec::new(@cx));
-        var own: ArenaVec[Decl['k], 'k] = ArenaVec::new(@cx);
-        var i = 0usize;
-        while i < found.len(&cx) {
-            if key_eq(&cx, &(found.at(&cx, i).home), &owner.home) {
-                own.push(@cx, found.at(&cx, i));
-            }
-            i = i + 1usize;
-        }
-        if own.is_empty(&cx) {
-            own = found;
-        }
-        if own.len(&cx) != 1usize {
-            self.report(@cx, Buffer!::new().put(if own.is_empty(&cx) { "unknown" } else { "ambiguous" }).put(" associated name ").write(&cx, alias.name).put("::").write(&cx, name), pos);
-            return Option::None;
-        }
-        let method = own.at(&cx, 0usize);
+        let method = match self.exposed_member(@cx, found, home, Buffer!::new().writef_with(&cx, f"{alias.name}::{name}").save(@cx), Option::Some.(owner.home)) {
+            Ok(t) => match t {
+                Decl(d) => d,
+                _ => return Option::None,
+            },
+            Err(e) => {
+                self.report(@cx, Buffer!::new().write(&cx, e.message), pos);
+                return Option::None;
+            },
+        };
         if !method.kind.is(&cx, "method") {
             self.report(@cx, Buffer!::new().writef_with(&cx, f"{alias.name}::{name} is a {method.kind}; a type alias names only its type's methods"), pos);
             return Option::None;
@@ -2957,11 +3066,12 @@ impl Names['k] {
         if names.len(&cx) == 1usize && values.contains(&cx, first) {
             self.set(@cx, p.id, NameRef::Local.(first));
         } else if names.len(&cx) == 2usize && is_prim(@cx, first) {
-            let found = self.r.attached.get_or(&cx, (Owner::Prim.(first), names.at(&cx, 1usize)), ArenaVec::new(@cx));
-            if found.is_empty(&cx) {
-                self.r.report(@cx, Buffer!::new().put("unknown ").write(&cx, first).put("::").write(&cx, names.at(&cx, 1usize)), p.pos);
-            } else {
-                self.set(@cx, p.id, NameRef::Decl.(found.at(&cx, 0usize)));
+            match self.r.attached_to(@cx, first, names.at(&cx, 1usize), self.home.copy(&cx)) {
+                Ok(t) => match t {
+                    Decl(d) => self.set(@cx, p.id, NameRef::Decl.(d)),
+                    _ => (),
+                },
+                Err(e) => self.r.report(@cx, Buffer!::new().write(&cx, e.message), p.pos),
             }
         } else if names.len(&cx) == 2usize && types.contains(&cx, first) {
             // a member of a type parameter, found by inference
@@ -2969,7 +3079,7 @@ impl Names['k] {
         } else if self.alias_qualifier(@cx, names).is_some() {
             let alias = self.alias_qualifier(@cx, names).unwrap();
             self.r.qualifiers.insert(@cx, p.id, alias);
-            let unit = match self.r.alias_method(@cx, alias, names.at(&cx, names.len(&cx) - 1usize), p.pos) {
+            let unit = match self.r.alias_method(@cx, alias, names.at(&cx, names.len(&cx) - 1usize), self.home.copy(&cx), p.pos) {
                 Some(d) => self.set(@cx, p.id, NameRef::Decl.(d)),
                 None => (),
             };

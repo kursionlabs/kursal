@@ -437,7 +437,7 @@ class Parser:
         self.next()
         return S.TraitDecl(name, tuple(methods), None, start, unsafe)
 
-    def aggregate(self) -> S.Struct | S.TupleDecl | S.EnumDecl | S.TypeAlias:
+    def aggregate(self) -> S.Struct | S.TupleDecl | S.EnumDecl | S.TypeAlias | S.Impl:
         start, exposed = self.pos(), None
         if self.eat("exposed"):
             scope = None
@@ -448,6 +448,12 @@ class Parser:
         kind = self.k
         if kind == "type":
             return self.type_alias(start, exposed)
+        if kind == "impl":
+            impl = self.impl()
+            impl.pos, impl.exposed = start, exposed
+            return impl
+        if kind == "instance" or kind == "unsafe" and self.t[self.i + 1].kind == "instance":
+            self.error(self.t[self.i], "an instance is not exposed; its methods are the trait's")
         if kind not in ("struct", "tuple", "enum"):
             self.fail()
         self.next()

@@ -286,7 +286,8 @@ def _int(form: Form) -> int:
 def _clause(
     form: List
 ) -> tuple[list[Form], Optional[ModuleId], bool, Optional[Exposure]]:
-    """The optional `(unsafe)` or `(in OWNER POLICY?)` clause after a declaration head.
+    """The optional `(unsafe)` or `(in OWNER POLICY? unsafe?)` clause after a declaration head: POLICY
+    is `abstract` or `(exposed SCOPE)`, a type's or a method's exposure.
 
     Returns (rest, module, unsafe, exposure)."""
     rest, clause = form[1:], form[1] if len(form) > 1 else None
@@ -294,10 +295,18 @@ def _clause(
         return rest[1:], None, True, None
     if not _is(clause, "in"):
         return rest, None, False, None
-    module, policy = _module(clause[1]), clause[2] if len(clause) > 2 else None
+    module, words = _module(clause[1]), list(clause[2:])
+    unsafe = bool(words) and words[-1] == "unsafe"
+    if unsafe:
+        words.pop()
+    if len(words) > 1:
+        _fail("an (in ...) clause is (in MODULE POLICY? unsafe?)", form)
+    policy = words[0] if words else None
+    if policy is not None and policy != "abstract" and not _is(policy, "exposed"):
+        _fail("a policy is abstract or (exposed SCOPE)", form)
     exposure: Optional[Exposure] = (("owner", module) if policy == "abstract" else
                 ("within", _module(policy[1])) if _is(policy, "exposed") else None)
-    return rest[1:], module, policy == "unsafe", exposure
+    return rest[1:], module, unsafe, exposure
 
 
 def parse_program(text: str) -> Program:
@@ -320,7 +329,8 @@ def parse_program(text: str) -> Program:
                                            module, exposure)
         elif head == "fun":
             rest, inline = _inline(rest)
-            program.funs[str(rest[0])] = parse_fun(rest[1:], str(rest[0]), module, unsafe, form.pos, inline)
+            program.funs[str(rest[0])] = replace(parse_fun(rest[1:], str(rest[0]), module, unsafe, form.pos, inline),
+                                                 exposure=exposure)
         elif head == "extern":
             if len(form) != 5 or form[1] != "fun":
                 _fail("an extern is (extern fun NAME RET (PTYPE*))", form)
@@ -591,11 +601,23 @@ def _in(module: Optional[ModuleId], policy: Optional[str] = None) -> list[str]:
     return [_form(["in", write_module(module), *([policy] if policy else [])])]
 
 
-def _fun_clause(module: Optional[ModuleId], unsafe: bool) -> list[str]:
-    """A function's, trait's or instance's `(unsafe)` or `(in MODULE unsafe?)` clause."""
+def _fun_clause(module: Optional[ModuleId], unsafe: bool, exposure: Optional[Exposure] = None) -> list[str]:
+    """A function's, trait's or instance's `(unsafe)` or `(in MODULE POLICY? unsafe?)` clause; a
+    method's exposure is its POLICY, as a type's is."""
     if module is None:
+        if exposure is not None:
+            _cannot("an exposure without a module")
         return ["(unsafe)"] if unsafe else []
-    return _in(module, "unsafe" if unsafe else None)
+    words = [*([_policy(module, exposure)] if exposure is not None else []), *(["unsafe"] if unsafe else [])]
+    return [_form(["in", write_module(module), *words])]
+
+
+def _policy(module: ModuleId, exposure: Exposure) -> str:
+    """`abstract` for an exposure to its own module alone, else `(exposed SCOPE)`."""
+    mode, scope = exposure
+    if mode == "owner" and scope != module:
+        _cannot("an exposure to another module than its own")
+    return "abstract" if mode == "owner" else _form(["exposed", write_module(scope)])
 
 
 def write_type_decl(decl: TypeDecl) -> str:
@@ -657,7 +679,7 @@ def write_program(program: Program) -> str:
     """The program as KURS text that `parse_program` reads back into the same program."""
     lines = [write_type_decl(decl) for decl in program.types.values()]
     for fun in program.funs.values():
-        lines += write_fun(fun, ["fun", *_fun_clause(fun.module, fun.unsafe)])
+        lines += write_fun(fun, ["fun", *_fun_clause(fun.module, fun.unsafe, fun.exposure)])
     lines += [write_extern(extern) for extern in program.externs.values()]
     lines += [write_data(data) for data in program.datas.values()]
     lines += [write_const(const) for const in program.consts.values()]

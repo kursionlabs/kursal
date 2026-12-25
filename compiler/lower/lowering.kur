@@ -23,14 +23,14 @@ use std::arena::{Domain!, append_decimal, ref_in};
 use std::buffer::Buffer!;
 use std::fmt::Write;
 use package::check::checker::{checked_only, contains, function_types, is_never, pointer_cast_fits};
-use package::kurs::core::{Block, Data, Edge, Extern, FnType, Fun, Inline, Instance, Instr, Kind, ModuleId, Param, Program, Terminator, Type, overlap};
+use package::kurs::core::{Block, Data, Edge, Exposure, Extern, FnType, Fun, Inline, Instance, Instr, Kind, ModuleId, Param, Program, Terminator, Type, overlap};
 use package::kurs::core as C;
 use package::infer::inference::{Callee, Capture, Receiver, Results, infer, pointer_params};
 use package::types::literals::valid_literal;
 use package::lower::placeflow::{PlaceFlow, lends, place_name};
 use package::lower::entry::wrap_entry;
 use package::lower::promote::promote_locals;
-use package::resolve::resolver::{NameRef, Named, Resolver, listed};
+use package::resolve::resolver::{Decl, NameRef, Named, Resolver, listed};
 use package::kurs::sexpr::{Form, FormKind};
 use package::sigs::signatures::{ConstValue, Sig, Signatures, binop_name, const_type, int_text};
 use package::syntax::ast as S;
@@ -2658,7 +2658,7 @@ impl FnLower['k] {
         }
         let fun = Fun.{ name: self.name, params: sig.params, premises: sig.premises, ret: sig.ret, ptypes: sig.ptypes, blocks,
             locals: self.locals, is_unsafe: sig.is_unsafe, home: Option::Some.(self.home), pos: self.node_pos, shared: sig.shared,
-            inline: self.inline(&cx) };
+            inline: self.inline(&cx), exposure: sig_exposure(sig.decl) };
         let brands: ArenaSet[Str['k], Seed, 'k] = ArenaSet::new(@cx);
         i = 0usize;
         while i < sig.params.len(&cx) {
@@ -5132,6 +5132,16 @@ fn has_member(&cx: Domain!['k], members: ArenaVec[C::Member['k], 'k], name: Str[
 forall 'k.
 fn lower(@cx: Domain!['k], r: Resolver['k], sigs: Signatures['k], counter: Fresh['k]) -> Program['k] {
     lower_inferred(@cx, r, sigs, infer(@cx, r, sigs, counter).out, counter)
+}
+
+// A function's exposure: a method's, its specializations' too, which keep its Decl; a closure's Sig has
+// none.
+forall 'k.
+fn sig_exposure(decl: Option[Decl['k]]) -> Option[Exposure['k]] {
+    match decl {
+        Some(d) => d.exposure,
+        None => Option::None,
+    }
 }
 
 // Lower bodies whose types have already been inferred. Kept separate so `build --times` can

@@ -552,8 +552,19 @@ class Checker:
         fun = self.program.funs.get(callee)
         if fun is None:
             self.fail("unknown_function")
+        self.exposed_here(fun)
         sub = self.instantiate(fun.params, fun.premises, tys)
         return [subst(t, sub) for t in fun.ptypes], subst(fun.ret, sub), fun.unsafe, fun.places, fun.shared
+
+    def exposed_here(self, fun: Fun) -> None:
+        """A method is called or named only where its impl is exposed: its own module for `abstract`, the
+        modules inside SCOPE for `(exposed SCOPE)`."""
+        if fun.exposure is None:
+            return
+        mode, scope = fun.exposure
+        here = self.module
+        if here is None or (here != scope if mode == "owner" else not here.within(scope)):
+            self.fail("function_not_exposed")
 
     def arguments(self, ptypes: Sequence[Type], args: tuple[str, ...], places: frozenset[int],
                   shared: frozenset[int]) -> list[tuple[str, bool]]:
@@ -799,6 +810,7 @@ class Checker:
         fun = self.program.funs.get(name)
         if fun is None:
             self.fail("unknown_function")
+        self.exposed_here(fun)
         sub = self.instantiate(fun.params, fun.premises, instr.tys)
         return subst(Fn(fun.ptypes, fun.ret, fun.unsafe, fun.places, fun.shared), sub)
 

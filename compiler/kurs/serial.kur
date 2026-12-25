@@ -671,7 +671,7 @@ fn parse_fun(@cx: Domain!['k], forms: Form['k], name: Str['k], home: Option[Modu
         blocks.push(@cx, parse_block(@cx, body.at(&cx, i)));
         i = i + 1usize;
     }
-    let fun = Fun.{ name, params, premises, ret, ptypes: p.types, blocks, locals, is_unsafe, home, pos, shared: p.shared, inline };
+    let fun = Fun.{ name, params, premises, ret, ptypes: p.types, blocks, locals, is_unsafe, home, pos, shared: p.shared, inline, exposure: Option::None };
     if !fun.places(@cx).eq(&cx, p.places) {
         fail_on("a place parameter is written (& T) or (&mut T) in the signature and named &x in the entry block", forms.at(&cx, 1usize));
     }
@@ -684,7 +684,8 @@ fn parse_module(@cx: Domain!['k], form: Form['k]) -> ModuleId['k] {
     ModuleId.{ package: int_of(@cx, atom_of(&cx, form.at(&cx, 1usize))), path: strs(@cx, form.items.skip(@cx, 2usize)) }
 }
 
-// A declaration's optional `(unsafe)` or `(in OWNER POLICY?)` clause, after its head.
+// A declaration's optional `(unsafe)` or `(in OWNER POLICY? unsafe?)` clause, after its head: POLICY is
+// `abstract` or `(exposed SCOPE)`, a type's or a method's exposure.
 forall 'k.
 exposed struct Clause {
     rest: Form['k],
@@ -705,16 +706,24 @@ fn parse_clause(@cx: Domain!['k], form: Form['k]) -> Clause['k] {
     }
     let clause = form.at(&cx, 1usize);
     let home = parse_module(@cx, clause.at(&cx, 1usize));
-    var is_unsafe = false;
+    var words = clause.len(&cx) - 2usize;
+    let is_unsafe = words > 0usize && is_word(&cx, clause.at(&cx, clause.len(&cx) - 1usize), "unsafe");
+    if is_unsafe {
+        words = words - 1usize;
+    }
+    if words > 1usize {
+        fail_on("an (in ...) clause is (in MODULE POLICY? unsafe?)", form);
+    }
     var exposure = Option::None;
-    if clause.len(&cx) > 2usize {
+    if words == 1usize {
         let policy = clause.at(&cx, 2usize);
         if is_word(&cx, policy, "abstract") {
             exposure = Option::Some.(Exposure.{ mode: ExposureMode::Owner, home });
         } else if is_form(&cx, policy, "exposed") {
             exposure = Option::Some.(Exposure.{ mode: ExposureMode::Within, home: parse_module(@cx, policy.at(&cx, 1usize)) });
+        } else {
+            fail_on("a policy is abstract or (exposed SCOPE)", form);
         }
-        is_unsafe = is_word(&cx, policy, "unsafe");
     }
     Clause.{ rest: rest.rest(@cx, 1usize), home: Option::Some.(home), is_unsafe, exposure }
 }
@@ -747,7 +756,8 @@ fn parse_program(@cx: Domain!['k], source: Str['k]) -> Program['k] {
         } else if is_word(&cx, head, "fun") {
             let (rest, inline) = inline_clause(@cx, rest);
             let name = str_of(@cx, rest.at(&cx, 0usize));
-            program.funs.insert(@cx, name, parse_fun(@cx, rest.rest(@cx, 1usize), name, home, clause.is_unsafe, form.pos, inline));
+            let { exposure: _none, ..fun } = parse_fun(@cx, rest.rest(@cx, 1usize), name, home, clause.is_unsafe, form.pos, inline);
+            program.funs.insert(@cx, name, Fun.{ exposure: clause.exposure, ..fun });
         } else if is_word(&cx, head, "extern") {
             if form.len(&cx) != 5usize || !is_word(&cx, form.at(&cx, 1usize), "fun") {
                 fail_on("an extern is (extern fun NAME RET (PTYPE*))", form);
@@ -1303,13 +1313,42 @@ fn in_clause(@cx: Domain!['k], home: Option[ModuleId['k]], policy: Option[Str['k
     }
 }
 
-// A function's, trait's or instance's `(unsafe)` or `(in MODULE unsafe?)` clause.
+// A function's, trait's or instance's `(unsafe)` or `(in MODULE POLICY? unsafe?)` clause; a method's
+// exposure is its POLICY, as a type's is.
 forall 'k.
-fn fun_clause(@cx: Domain!['k], home: Option[ModuleId['k]], is_unsafe: bool) -> ArenaVec[Str['k], 'k] {
+fn fun_clause(@cx: Domain!['k], home: Option[ModuleId['k]], is_unsafe: bool, exposure: Option[Exposure['k]]) -> ArenaVec[Str['k], 'k] {
     match home {
-        None => if is_unsafe { ArenaVec::one(@cx, Str::from_static(&cx, "(unsafe)")) } else { ArenaVec::new(@cx) },
-        Some(m) => in_clause(@cx, home, if is_unsafe { Option::Some.(Str::from_static(&cx, "unsafe")) } else { Option::None }),
+        None => {
+            if exposure.is_some() {
+                cannot(&cx, Str::from_static(&cx, "an exposure without a module"));
+            }
+            if is_unsafe { ArenaVec::one(@cx, Str::from_static(&cx, "(unsafe)")) } else { ArenaVec::new(@cx) }
+        },
+        Some(m) => {
+            let parts = ArenaVec::two(@cx, Str::from_static(&cx, "in"), write_module(@cx, m));
+            let unit = match exposure {
+                Some(e) => parts.push(@cx, write_policy(@cx, m, e)),
+                None => (),
+            };
+            if is_unsafe {
+                parts.push(@cx, Str::from_static(&cx, "unsafe"));
+            }
+            ArenaVec::one(@cx, form_text(@cx, parts))
+        },
     }
+}
+
+// `abstract` for an exposure to its own module alone, else `(exposed SCOPE)`.
+forall 'k.
+fn write_policy(@cx: Domain!['k], home: ModuleId['k], exposure: Exposure['k]) -> Str['k] {
+    let owner = match exposure.mode {
+        Owner => true,
+        Within => false,
+    };
+    if owner && !same_module(&cx, Option::Some.(exposure.home), Option::Some.(home)) {
+        cannot(&cx, Str::from_static(&cx, "an exposure to another module than its own"));
+    }
+    if owner { Str::from_static(&cx, "abstract") } else { headed(@cx, "exposed", ArenaVec::one(@cx, write_module(@cx, exposure.home))) }
 }
 
 forall 'k.
@@ -1389,7 +1428,7 @@ fn write_trait(@cx: Domain!['k], tr: Trait['k]) -> ArenaVec[Str['k], 'k] {
         i = i + 1usize;
     }
     let first = ArenaVec::one(@cx, Str::from_static(&cx, "trait"));
-    first.append(@cx, fun_clause(@cx, tr.home, tr.is_unsafe));
+    first.append(@cx, fun_clause(@cx, tr.home, tr.is_unsafe, Option::None));
     first.push(@cx, write_atom(@cx, tr.name));
     first.push(@cx, form_text(@cx, params));
     let lines = ArenaVec::one(@cx, concat(@cx, Str::from_static(&cx, "("), first.join(@cx, " ")));
@@ -1421,7 +1460,7 @@ fn write_instance(@cx: Domain!['k], inst: Instance['k]) -> ArenaVec[Str['k], 'k]
         head = Buffer!::new().put("(").write(&cx, write_forall(@cx, inst.params, inst.premises)).put(" ").write(&cx, head).put(")").save(@cx);
     }
     let first = ArenaVec::one(@cx, Str::from_static(&cx, "instance"));
-    first.append(@cx, fun_clause(@cx, inst.home, inst.is_unsafe));
+    first.append(@cx, fun_clause(@cx, inst.home, inst.is_unsafe, Option::None));
     first.push(@cx, write_atom(@cx, inst.trait_name));
     first.push(@cx, head);
     let lines = ArenaVec::one(@cx, concat(@cx, Str::from_static(&cx, "("), first.join(@cx, " ")));
@@ -1457,7 +1496,7 @@ fn write_program(@cx: Domain!['k], program: Program['k]) -> Str['k] {
     while i < funs.len(&cx) {
         let fun = funs.at(&cx, i);
         let head = ArenaVec::one(@cx, Str::from_static(&cx, "fun"));
-        head.append(@cx, fun_clause(@cx, fun.home, fun.is_unsafe));
+        head.append(@cx, fun_clause(@cx, fun.home, fun.is_unsafe, fun.exposure));
         lines.append(@cx, write_fun(@cx, fun, head, Str::from_static(&cx, "")));
         i = i + 1usize;
     }

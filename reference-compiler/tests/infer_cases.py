@@ -18,7 +18,7 @@ SHOW = "trait Show { fn show(x: Self) -> u32; }\ninstance Show[u32] { fn show(x:
 OTHER = "trait Other { fn show(x: Self) -> u32; }\ninstance Other[u32] { fn show(x: u32) -> u32 { 0u32 } }\n"
 BRAND_VALUE = "forall 'b, T. fn g(w: core::cap::Brand['b], t: T) -> T { t }\n"
 NEXT = ("trait Next { fn step(x: Self) -> u32; }\ninstance Next[u32] { fn step(x: u32) -> u32 { x } }\n"
-        "forall I where Next[I]. impl I { fn twice(self) -> u32 { 0u32 } }\n")
+        "forall I where Next[I]. exposed impl I { fn twice(self) -> u32 { 0u32 } }\n")
 
 
 def methods(source: str, **modules: str) -> dict[str, str]:
@@ -39,7 +39,7 @@ UNSEEN_IMPL = {"a/kur.toml": manifest("a", ("b", "c")), "a/lib.kur": "",
                "b/lib.kur": "trait Next { fn step(x: Self) -> u32; }\nexport Next;\n"
                             "instance Next[u32] { fn step(x: u32) -> u32 { x } }\nfn f(x: u32) -> u32 { x.twice() }\n",
                "c/kur.toml": manifest("c", ("b",)),
-               "c/lib.kur": "use b::Next;\nforall I where Next[I]. impl I { fn twice(self) -> u32 { 0u32 } }\n"}
+               "c/lib.kur": "use b::Next;\nforall I where Next[I]. exposed impl I { fn twice(self) -> u32 { 0u32 } }\n"}
 
 
 # Method lookup sees the traits, and blanket impls, visible in the calling module.
@@ -673,7 +673,7 @@ INFER_ERRORS = (
     ({"a/kur.toml": manifest("a"), "a/lib.kur": "use package::shapes::Square;\nuse package::shapes;\nfn f(s: Square) -> u32 { s.area() }\n",
       "a/shapes.kur": "exposed struct Square { side: u32 }\ntrait Sided { fn side(self: Self) -> u32; }\n"
                       "instance Sided[Square] { fn side(self: Square) -> u32 { self.side } }\n"
-                      "forall S where Sided[S].\nimpl S { fn area(self) -> u32 { let n = Sided[S]::side(self); n * n } }\n"},
+                      "forall S where Sided[S].\nexposed impl S { fn area(self) -> u32 { let n = Sided[S]::side(self); n * n } }\n"},
      "3:26: Square has no method area; the trait Sided provides it, import it"),
     # A closure that captures is passed where it is written; a closure lent & only reads what it captures, and
     # one lent &mut lends a linear capture &mut.

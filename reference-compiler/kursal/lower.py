@@ -1080,7 +1080,9 @@ class FnLower[N: S.Fn | S.Closure | S.Foreach]:
         inline = next((a.args[0] for a in self.node.attributes if a.name == "inline"), None) \
             if isinstance(self.node, S.Fn) else None
         fun = C.Fun(self.name, sig.params, sig.premises, sig.ret, sig.ptypes, tuple(blocks), tuple(self.locals),
-                    sig.unsafe, self.module, self.node.pos, sig.shared, inline)
+                    sig.unsafe, self.module, self.node.pos, sig.shared, inline,
+                    # a method's, its specializations' too, which keep its Decl; a closure's Sig has none
+                    sig.decl.exposure if sig.decl is not None else None)
         brands = {p.name for p in sig.params if p.kind == C.BRAND}
         if any(not free_brands(t) <= brands for _, t in self.locals):
             self.lowering.value_types[id(fun)] = dict(self.vty)

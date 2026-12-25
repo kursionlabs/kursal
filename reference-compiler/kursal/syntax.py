@@ -574,6 +574,7 @@ class Impl(Declaration):
     items: tuple[Fn | Const, ...]
     forall: Optional[Forall] = None
     pos: Optional[Position] = None
+    exposed: Optional[Visibility] = None  # None: its methods and consts are its module's own
 
 
 @dataclass

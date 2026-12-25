@@ -179,7 +179,7 @@ instance Next[Wrap[T] -> I] {
 SHOW = "trait Show { fn show(x: Self) -> u32; }\ninstance Show[u32] { fn show(x: u32) -> u32 { x } }\n"
 OTHER = "trait Other { fn show(x: Self) -> u32; }\ninstance Other[u32] { fn show(x: u32) -> u32 { 0u32 } }\n"
 NEXT = ("trait Next { fn step(x: Self) -> u32; }\ninstance Next[u32] { fn step(x: u32) -> u32 { x } }\n"
-        "forall I where Next[I]. impl I { fn twice(self) -> u32 { 0u32 } }\n")
+        "forall I where Next[I]. exposed impl I { fn twice(self) -> u32 { 0u32 } }\n")
 
 
 def run_modules(source, **modules):
@@ -239,7 +239,7 @@ class MethodVisibilityTests(unittest.TestCase):
                                   "instance Next[u32] { fn step(x: u32) -> u32 { x } }\n"
                                   "fn f(x: u32) -> u32 { x.twice() }\n",
                      "c/kur.toml": manifest("c", ("b",)),
-                     "c/lib.kur": "use b::Next;\nforall I where Next[I]. impl I { fn twice(self) -> u32 { 0u32 } }\n"})
+                     "c/lib.kur": "use b::Next;\nforall I where Next[I]. exposed impl I { fn twice(self) -> u32 { 0u32 } }\n"})
         resolver = resolve(root / "a")
         with self.assertRaisesRegex(InferError, "u32 has no method twice"):
             infer(resolver, signatures(resolver))

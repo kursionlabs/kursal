@@ -45,7 +45,7 @@ LIB = {
     "lib/kur.toml": manifest("lib"),
     "lib/lib.kur": "use package::shapes;\nexport shapes;\n",
     "lib/shapes.kur": "exposed struct Point { x: u32 }\nfn make(a: u32) -> Point { Point.{ x: a } }\n"
-                      "enum Shape { Dot(Point), Empty }\nimpl Point { fn get(self) -> u32 { 0 } }\n",
+                      "enum Shape { Dot(Point), Empty }\nexposed impl Point { fn get(self) -> u32 { 0 } }\n",
     "lib/hidden.kur": "fn secret() -> u32 { 0 }\n",
 }
 
@@ -356,7 +356,7 @@ class NameTests(unittest.TestCase):
             resolve(app("fn f() -> u32 { nothing() }\n"))
 
     def test_a_linear_type_is_named_with_its_bang(self):
-        lin = {"app/a.kur": "exposed struct L! { x: u32 }\nenum E! { A, B }\nimpl L! { fn new() -> L! { L!.{ x: 0 } } }\n"}
+        lin = {"app/a.kur": "exposed struct L! { x: u32 }\nenum E! { A, B }\nexposed impl L! { fn new() -> L! { L!.{ x: 0 } } }\n"}
         r = resolve(app("use package::a::{L!, E! as F!};\nfn f(l: L!) -> L! { let { x } = l; L!::new() }\n"
                         "fn g(e: F!) -> u32 { match e { F!::A => 0, F!::B => 1 } }\n", lin))
         self.assertEqual(r.scopes[ModuleId(0, ("a",))].decls["L!"].name, "L!")

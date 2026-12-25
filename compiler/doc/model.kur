@@ -165,7 +165,8 @@ fn adopt(@cx: Domain!['k], g: Gen['k]) {
                     let name = exports.at(&cx, e);
                     match g.r.lookup(@cx, actual, ArenaVec::one(@cx, name), S::Pos.{ line: 0u32, col: 0u32 }) {
                         Ok(found) => match found {
-                            Decl(d) => if documented(&cx, d) && !g.by_actual.contains(&cx, d.home) {
+                            // a member of an impl not exposed to every package is not adopted (`generator`)
+                            Decl(d) => if documented(&cx, d) && d.exposure.is_none() && !g.by_actual.contains(&cx, d.home) {
                                 match g.adopted_by_id.get(&cx, d.id) {
                                     Some(at) => {
                                         let adopted = g.adopted.at(&cx, at);
@@ -277,9 +278,15 @@ fn named(&cx: Domain!['k], r: Resolver['k], id: u32) -> Option[NameRef['k]] {
     r.refs.get(&cx, id)
 }
 
-// What an impl gives methods: the name reference of its target.
+// What an impl gives methods: the name reference of its target. None for a block not exposed to every
+// package (a bare one, or `exposed(scope)`), whose members are no part of the public API the pages show.
 forall 'k.
 fn impl_owner(@cx: Domain!['k], r: Resolver['k], block: S::Impl['k]) -> Option[NameRef['k]] {
+    let public = match block.exposure {
+        Some(v) => v.scope.is_none(),
+        None => false,
+    };
+    if !public { return Option::None; }
     let t = match block.ty {
         Name(t) => t,
         _ => return Option::None,

@@ -46,6 +46,8 @@ what they found before. Each instruction keeps its meaning in the caller:
   mentions only its function's own brands. A body that opens a package or makes a fresh brand (`open`,
   `fresh`) is left alone.
 - An `alloca` is left in its own function: in a caller's loop it would grow the stack each time round.
+- A forwarder whose call names a method not exposed to the caller's module stays a call: the KURS
+  checker checks a call against the callee's exposure in the module it stands in.
 - An `unsafe fn` and an `#[inline(never)]` one are left alone."""
 
 from __future__ import annotations
@@ -54,7 +56,7 @@ from collections import Counter
 from dataclasses import replace
 from typing import Iterator, Mapping, Optional
 
-from .core import BRAND, Fun, Instance, Instr, Named, Param, Premise, Program, Ret, Struct, Tuple, Type, root_of
+from .core import BRAND, Fun, Instance, Instr, ModuleId, Named, Param, Premise, Program, Ret, Struct, Tuple, Type, root_of
 from .types import free_brands, subst
 
 # The instructions a forwarder may make before its call: each only moves values, none makes a constant.
@@ -130,6 +132,17 @@ def unit_struct(instr: Instr, program: Program) -> bool:
             and isinstance(decl.body, Struct) and not decl.body.fields)
 
 
+def exposed_to(fun: Fun, module: Optional[ModuleId]) -> bool:
+    """Whether `fun` may be called from `module`: anywhere when it has no exposure, else from its own
+    module (`owner`) or from inside its scope (`within`)."""
+    if fun.exposure is None:
+        return True
+    mode, scope = fun.exposure
+    if module is None:
+        return False
+    return module == scope if mode == "owner" else module.within(scope)
+
+
 def all_funs(program: Program) -> Iterator[Fun]:
     yield from program.funs.values()
     for insts in program.instances.values():
@@ -173,12 +186,21 @@ class Inliner:
         fun = self.program.funs.get(name)
         if fun is None or name == caller.name:
             return None
-        if name in self.forwarders and not target.startswith("%"):
+        if name in self.forwarders and not target.startswith("%") and self.passes_on_exposed(fun, caller):
             return fun, tys
         if target.startswith("%") and name in self.once and name.startswith(caller.name + "#closure") \
                 and fun.module == caller.module:
             return fun, tys
         return None
+
+    def passes_on_exposed(self, forwarder: Fun, caller: Fun) -> bool:
+        """Whether the function `forwarder` calls is exposed to `caller`'s module, as its call would be
+        there once inlined (module docstring)."""
+        call = forwarder.blocks[0].instrs[-1]
+        if call.op != "call" or call.args[0].startswith("%"):
+            return True
+        target = self.program.funs.get(call.args[0])
+        return target is None or exposed_to(target, caller.module)
 
     def fun(self, caller: Fun, outer: tuple[Param, ...] = ()) -> tuple[Fun, dict[tuple[str, str], Type]]:
         types = dict(self.typed[id(caller)])
