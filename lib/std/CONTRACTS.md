@@ -852,6 +852,13 @@ the type's invariant has undefined behavior.
 
 Types whose hidden representation protects authority or bounds:
 
+A restricted type's guard is its constructors' and methods' exposure as well
+as its fields': a method of a bare `impl` block is named only in that block's
+module, and of an `exposed(scope) impl` only inside `scope`, so a helper that
+assumes an invariant the type's own module upholds (a length already checked,
+a block not yet freed) is one no other module can call. The library's public
+API is in `exposed impl` blocks; the bare blocks left are such helpers.
+
 | Type | Module | Invariant |
 |---|---|---|
 | `UninitIn!['a]`, `Uninit!` | `alloc::heap` | owns a block of the source `'a` (`Uninit!` the heap's, `'static`); forging one is an arbitrary `free`, or an arbitrary release into a source |

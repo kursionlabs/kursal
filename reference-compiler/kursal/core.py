@@ -383,6 +383,9 @@ class Fun:
     pos: Optional[Position] = None
     shared: frozenset[int] = frozenset()  # the place parameters lent shared (read only); the rest are exclusive
     inline: Optional[str] = None  # `#[inline(never)]` or `#[inline(always)]`: "never" or "always"
+    # Where a method may be called or named (`fn`) from: ("owner", its module), ("within", scope), or
+    # anywhere (None), as its impl is exposed; every other function is called from anywhere.
+    exposure: Optional[Exposure] = None
 
     @property
     def places(self) -> frozenset[int]:

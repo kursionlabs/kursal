@@ -739,7 +739,7 @@ exposed struct Point {
     y: u32,
 }
 
-impl Point {
+exposed impl Point {
     /// The point at the origin.
     fn origin() -> Point {
         Point.{ x: 0u32, y: 0u32 }
@@ -813,7 +813,7 @@ trait Area {
 //! How big shapes are.
 use package::shapes::{Area, Circle, Side};
 
-impl Circle {
+exposed impl Circle {
     /// A circle of radius one.
     fn unit() -> Circle {
         Circle.{ radius: 1u32 }
@@ -862,7 +862,7 @@ exposed struct Thing {
     n: u32,
 }
 
-impl Thing {
+exposed impl Thing {
     /// The thing's number.
     fn number(self: Thing) -> u32 {
         self.n
@@ -906,8 +906,8 @@ forall T where Copy[T]. fn keep(t: T) -> T { t }
 
 /// A point.
 exposed struct Point { x: i32 }
-impl Point { fn value(self) -> i32 { self.x } fn other(self) -> i32 { self.x } }
-impl Point { forall T where Copy[T]. fn wrap(self, t: T) -> T { t } }
+exposed impl Point { fn value(self) -> i32 { self.x } fn other(self) -> i32 { self.x } }
+exposed impl Point { forall T where Copy[T]. fn wrap(self, t: T) -> T { t } }
 
 /// The first constant.
 fn first() -> u32 { 0u32 } forall T where Copy[T]. fn hold(t: T) -> T { t }
@@ -939,7 +939,7 @@ fn extra() -> i32 { 8i32 }
 
 # Declarations added before the others of DOC_PACKAGES' `gadget`, to `shapes.kur` and to `measures.kur`.
 EARLY_SHAPES = "/// Early.\nexposed struct Early {\n    n: u32,\n}\n\n/// Early too.\nfn early() -> u32 {\n    1u32\n}\n\n"
-EARLY_MEASURES = ("impl Circle {\n    fn zero() -> Circle {\n        Circle.{ radius: 0u32 }\n    }\n}\n\n"
+EARLY_MEASURES = ("exposed impl Circle {\n    fn zero() -> Circle {\n        Circle.{ radius: 0u32 }\n    }\n}\n\n"
                   "instance Area[Early] {\n    fn area(self: Early) -> u32 {\n        self.n\n    }\n}\n\n")
 
 
@@ -1090,7 +1090,7 @@ SHAPES = {
     "lib/kur.toml": manifest("lib"),
     "lib/lib.kur": "use package::shapes;\nexport shapes;\n",
     "lib/shapes.kur": "exposed struct Point { x: u32 }\nfn make(a: u32) -> Point { Point.{ x: a } }\n"
-                      "enum Shape { Dot(Point), Empty }\nimpl Point { fn get(self) -> u32 { 0u32 } }\n"
+                      "enum Shape { Dot(Point), Empty }\nexposed impl Point { fn get(self) -> u32 { 0u32 } }\n"
                       "trait Show { fn show(x: u32) -> u32; }\n",
     "lib/hidden.kur": "fn secret() -> u32 { 0u32 }\n",
     "app/kur.toml": manifest("app", ("lib",)),
@@ -3385,6 +3385,29 @@ fn observe(p: exists 'q. (Brand['q], Brand['a])) {
         for hidden in ("implementation note", "fn abs", "extern"):
             self.assertFalse(any(hidden in page for page in pages), hidden)
 
+    def test_doc_leaves_out_members_of_impls_not_exposed_everywhere(self):
+        """The pages show an impl block's members only when it is `exposed`: a bare block's and an
+        `exposed(scope)` block's are no part of the public API, on the type's page or in the search."""
+        hidden = ("impl Point {\n    /// Kept to the module.\n    fn secret(self) -> u32 {\n        self.x\n    }\n"
+                  "    const HIDDEN: u32 = 1u32;\n}\n\n"
+                  "exposed(package) impl Point {\n    /// Kept to the package.\n    fn inside(self) -> u32 {\n"
+                  "        self.y\n    }\n}\n\nexport Point::HIDDEN as RENAMED;\n\n")
+        with tempfile.TemporaryDirectory() as directory:
+            package, src = Path(directory) / "gizmo", Path(directory) / "site"
+            package.mkdir()
+            (package / "kur.toml").write_text(manifest("gizmo"))
+            (package / "lib.kur").write_text(DOC_PACKAGE.replace("/// Things with a size.", hidden + "/// Things with a size.", 1))
+            result = self.run_compiler("doc", str(package), "-o", str(src))
+            self.assertEqual((result.returncode, result.stdout, result.stderr), (0, "", ""))
+            point = page_body(src / "gizmo/struct.Point.md")
+            search = (src / "search-index.json").read_text()
+            index = page_body(src / "gizmo/index.md")
+        self.assertIn("sum", point)
+        for name in ("secret", "HIDDEN", "inside", "Kept to the", "RENAMED"):
+            self.assertNotIn(name, point, name)
+            self.assertNotIn(name, search, name)
+            self.assertNotIn(name, index, name)
+
     def test_doc_above_attributes(self):
         """A declaration's `///` lines may stand above its attributes, which neither its documentation nor
         its signature shows; a plain comment between them still ends the documentation."""
@@ -3500,7 +3523,7 @@ fn noted() -> u32 {
                     shapes, measures = base / "gadget/shapes.kur", base / "gadget/measures.kur"
                     shapes.write_text(shapes.read_text().replace("/// A circle.", EARLY_SHAPES + "/// A circle.", 1))
                     measures.write_text(measures.read_text().replace("{Area, Circle, Side}", "{Area, Circle, Early, Side}")
-                                        .replace("impl Circle {", EARLY_MEASURES + "impl Circle {", 1))
+                                        .replace("exposed impl Circle {", EARLY_MEASURES + "exposed impl Circle {", 1))
                 src = base / run
                 result = self.run_compiler("doc", str(base / "gadget"), "-o", str(src))
                 self.assertEqual((result.returncode, result.stderr), (0, ""))

@@ -63,7 +63,7 @@ exposed struct FnCall {
 }
 
 forall 'k.
-impl FnCall['k] {
+exposed(package) impl FnCall['k] {
     // The called symbol: an extern's own name, else the signature's.
     fn call_name(self) -> Str['k] {
         match self.sig.decl {
@@ -134,7 +134,7 @@ exposed struct NodeTable {
 }
 
 forall T, 'k where Copy[T], Sized[T].
-impl NodeTable[T, 'k] {
+exposed(package) impl NodeTable[T, 'k] {
     fn new(@cx: Domain!['k], count: usize) -> NodeTable[T, 'k] {
         var { tag, arena, seed } = cx;
         let entries = arena.@alloc_slice(@tag, count, Option::None);
@@ -1517,6 +1517,14 @@ forall 'k.
 impl Body['k] {
     fn fail(self, &cx: Domain!['k], message: Buffer!, pos: Pos) -> ! {
         self.inf.copy(&cx).r.fail(&cx, message, pos)
+    }
+
+    // Stops at `pos` unless the method `decl` may be named here (`Resolver::require_exposed`).
+    fn require_exposed(self, @cx: Domain!['k], decl: Decl['k], pos: Pos) {
+        match self.inf.copy(&cx).r.require_exposed(@cx, decl, self.home) {
+            Ok(_t) => (),
+            Err(e) => self.fail(&cx, Buffer!::new().write(&cx, e.message), pos),
+        }
     }
 
     fn fails(self, &cx: Domain!['k], message: Str['static], pos: Pos) -> ! {
@@ -4759,13 +4767,21 @@ impl Body['k] {
             _ => Option::None,
         };
         let candidates: ArenaVec[Lookup['k], 'k] = ArenaVec::new(@cx);
+        // A method the calling module may not name is no candidate (`Resolver::exposed_to`); it is
+        // reported only when nothing else is found.
+        let hidden: ArenaVec[Decl['k], 'k] = ArenaVec::new(@cx);
         let unit = match owner {
             Some(o) => {
                 let own = self.inf.copy(&cx).r.attached.get_or(&cx, (o, name), ArenaVec::new(@cx));
                 var i = 0usize;
                 while i < own.len(&cx) {
-                    if own.at(&cx, i).kind.is(&cx, "method") {
-                        candidates.push(@cx, Lookup::Method.(self.inf.copy(&cx).sigs.sigs.at(&cx, own.at(&cx, i).id)));
+                    let d = own.at(&cx, i);
+                    if d.kind.is(&cx, "method") {
+                        if self.inf.copy(&cx).r.exposed_to(@cx, d, self.home) {
+                            candidates.push(@cx, Lookup::Method.(self.inf.copy(&cx).sigs.sigs.at(&cx, d.id)));
+                        } else {
+                            hidden.push(@cx, d);
+                        }
                     }
                     i = i + 1usize;
                 }
@@ -4810,7 +4826,11 @@ impl Body['k] {
             while i < blanket.len(&cx) {
                 let d = blanket.at(&cx, i);
                 if d.kind.is(&cx, "method") && self.inf.copy(&cx).blanket_visible(@cx, d, self.home, visible) {
-                    candidates.push(@cx, Lookup::Method.(self.inf.copy(&cx).sigs.sigs.at(&cx, d.id)));
+                    if self.inf.copy(&cx).r.exposed_to(@cx, d, self.home) {
+                        candidates.push(@cx, Lookup::Method.(self.inf.copy(&cx).sigs.sigs.at(&cx, d.id)));
+                    } else {
+                        hidden.push(@cx, d);
+                    }
                 }
                 i = i + 1usize;
             }
@@ -4819,6 +4839,11 @@ impl Body['k] {
             self.fail(&cx, Buffer!::new().write(&cx, self.shown(@cx, t)).put(" has several methods named ").write(&cx, name), pos);
         }
         if candidates.is_empty(&cx) {
+            var h = 0usize;
+            while h < hidden.len(&cx) {
+                self.require_exposed(@cx, hidden.at(&cx, h), pos);
+                h = h + 1usize;
+            }
             self.fail(&cx, Buffer!::new().write(&cx, self.shown(@cx, t)).put(" has no method ").write(&cx, name).write(&cx, self.import_hint(@cx, name)), pos);
         }
         candidates.at(&cx, 0usize)
@@ -4826,7 +4851,7 @@ impl Body['k] {
 
     // For a method no visible trait provides: the traits not visible in the calling module that would
     // provide it, to import: a trait of one input with the method, or a trait bounding a blanket impl
-    // that has it.
+    // that has it and that the module may name.
     fn import_hint(self, @cx: Domain!['k], name: Str['k]) -> Str['k] {
         let visible = self.inf.copy(&cx).visible_traits(@cx, self.home);
         let hidden: ArenaSet[Str['k], Seed, 'k] = ArenaSet::new(@cx);
@@ -4843,7 +4868,7 @@ impl Body['k] {
         var i = 0usize;
         while i < blanket.len(&cx) {
             let d = blanket.at(&cx, i);
-            if d.kind.is(&cx, "method") {
+            if d.kind.is(&cx, "method") && self.inf.copy(&cx).r.exposed_to(@cx, d, self.home) {
                 let bounds = self.inf.copy(&cx).blanket_bounds(@cx, d, self.home);
                 var k = 0usize;
                 while k < bounds.len(&cx) {

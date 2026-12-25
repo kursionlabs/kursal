@@ -75,6 +75,9 @@ class Decl:
     name: str              # a method's name is `Target::method`
     node: NamedItem
     impl: Optional[S.Impl] = None    # a method's or associated const's Impl
+    # A method's or associated const's exposure, its impl's: ("owner", its module) for a bare impl,
+    # ("within", scope) for `exposed(scope)`, None for `exposed` and for every other declaration.
+    exposure: Optional[tuple[Literal["owner", "within"], ModuleId]] = None
 
     def __repr__(self) -> str:
         return f"Decl({self.kind} {self.module.package}:{'::'.join(self.module.path)}::{self.name})"
@@ -511,12 +514,48 @@ class Resolver:
                         continue
                     label = owner if isinstance(owner, str) else owner.name
             self.impl_home(scope.module, owner, target)
+            try:
+                exposure = self.impl_exposure(scope.module, item)
+            except ResolveError as error:
+                self.report(error, scope.module, item.pos)
+                continue
             for member in item.items:
                 kind = "method" if isinstance(member, S.Fn) else "const"
-                decl = Decl(kind, scope.module, f"{label}::{member.name}", member, item)
+                decl = Decl(kind, scope.module, f"{label}::{member.name}", member, item, exposure)
                 with self.reporting(scope.module, member.pos):
                     self.declare(scope, decl)
                     self.attached.setdefault((owner, member.name), []).append(decl)
+
+    def impl_exposure(self, module: ModuleId, impl: S.Impl) -> Optional[tuple[Literal["owner", "within"], ModuleId]]:
+        """Where the members of `impl`, declared in `module`, may be named: its module alone when it is
+        bare, `scope` and the modules in it for `exposed(scope)`, anywhere (None) for `exposed`. The
+        scope encloses the impl's module, as a type's does."""
+        if impl.exposed is None:
+            return ("owner", module)
+        if impl.exposed.scope is None:
+            return None
+        target = self.lookup(module, impl.exposed.scope)
+        if not isinstance(target, ModuleId) or not module.within(target):
+            fail("an exposure scope is an enclosing module of the impl")
+        return ("within", target)
+
+    def module_text(self, module: ModuleId) -> str:
+        """A module's path from its package's name: `alloc::collections::vec`."""
+        return "::".join((self.packages[module.package].name, *module.path))
+
+    def exposed_to(self, decl: Decl, module: ModuleId) -> bool:
+        """Whether the method or associated const `decl` may be named in `module` (`impl_exposure`)."""
+        if decl.exposure is None:
+            return True
+        mode, scope = decl.exposure
+        return module == scope if mode == "owner" else module.within(scope)
+
+    def require_exposed(self, decl: Decl, module: ModuleId, pos: Optional[Position] = None) -> None:
+        """Fails unless the method or associated const `decl` may be named in `module`."""
+        if self.exposed_to(decl, module) or decl.exposure is None:
+            return
+        mode, scope = decl.exposure
+        fail(f"{decl.name} is exposed only {'to' if mode == 'owner' else 'within'} {self.module_text(scope)}", pos)
 
     def aliased(self, alias: Decl) -> Optional[Decl | str]:
         """What an impl written through the type alias `alias` gives methods: the type declaration, or the
@@ -669,12 +708,15 @@ class Resolver:
                 fail(f"unknown name {'::'.join(path)}{self.unknown_hint(module, first, importing) if hint else ''}")
         for k, name in enumerate(rest):
             if isinstance(target, Decl):
-                return self.associated(target, "::".join(rest[k:]))
+                return self.associated(target, "::".join(rest[k:]), module)
             if isinstance(target, tuple) and target[0] == "builtin" and target[1] in OWNED_BUILTINS:
-                return self.attached_to(target[1], "::".join(rest[k:]))
+                return self.attached_to(target[1], "::".join(rest[k:]), module)
             if not isinstance(target, ModuleId):
                 fail(f"{'::'.join(path[:k + 1])} is not a module")
             target = self.member(module, target, name)
+        if isinstance(target, Decl):
+            # a member imported or exported under a name of its own is named here all the same
+            self.require_exposed(target, module)
         return target
 
     def everywhere(self, module: ModuleId, name: str) -> Optional[Target]:
@@ -698,12 +740,26 @@ class Resolver:
         if self.packages[module.package].name != CORE:
             fail("only package core names builtins; import them from core")
 
-    def attached_to(self, owner: str, name: str) -> Decl:
-        """`Owner::name` of a primitive or builtin type: a method or const an impl of it declares."""
-        found = self.attached.get((owner, name))
+    def attached_to(self, owner: str, name: str, module: ModuleId, pos: Optional[Position] = None) -> Decl:
+        """`Owner::name` of a primitive or builtin type, named in `module`: a method or const an impl of it
+        declares (`exposed_member`)."""
+        found = self.attached.get((owner, name), [])
         if not found:
-            fail(f"unknown {owner}::{name}")
-        return found[0]
+            fail(f"unknown {owner}::{name}", pos)
+        return self.exposed_member(found, module, f"{owner}::{name}", pos)
+
+    def exposed_member(self, found: list[Decl], module: ModuleId, shown: str, pos: Optional[Position] = None,
+                       owner_module: Optional[ModuleId] = None) -> Decl:
+        """The one member of `found`, all named `shown`, that `module` may name: those it may not are no
+        candidates, as for a dot call, and are reported only when every one is hidden. Of several, one
+        in `owner_module`, the type's own, is preferred."""
+        visible = [d for d in found if self.exposed_to(d, module)]
+        if found and not visible:
+            self.require_exposed(found[0], module, pos)
+        own = [d for d in visible if d.module == owner_module] or visible
+        if len(own) != 1:
+            fail(f"{'unknown' if not own else 'ambiguous'} associated name {shown}", pos)
+        return own[0]
 
     def root_member(self, module: ModuleId, name: str) -> Optional[Decl | ModuleId]:
         package = self.packages[module.package]
@@ -748,6 +804,8 @@ class Resolver:
                 raise
             except ResolveError:
                 continue
+            if isinstance(target, Decl) and not self.exposed_to(target, module):
+                continue  # a member the module may not name is no candidate, as in a lookup by path
             if found is None:
                 found = (target, at)
             elif found[0] != target:
@@ -809,8 +867,8 @@ class Resolver:
         line, col = self.scopes[module].import_pos[alias]
         return f", imported as {path[-1]} at {self.file(module)}:{line}:{col}"
 
-    def associated(self, owner: Decl, name: str) -> Decl | S.VariantRef | S.TraitMethodRef:
-        """`Owner::name`: an enum variant, or a method or const attached to `Owner`."""
+    def associated(self, owner: Decl, name: str, module: ModuleId) -> Decl | S.VariantRef | S.TraitMethodRef:
+        """`Owner::name` named in `module`: an enum variant, or a method or const attached to `Owner`."""
         if owner.kind == "alias":
             fail(alias_names_a_type(owner))
         if owner.kind == "premise":
@@ -819,13 +877,10 @@ class Resolver:
             return ("variant", owner, name)
         if isinstance(owner.node, S.TraitDecl) and name in (m.name for m in owner.node.methods):
             return ("trait_method", owner, name)
-        found = self.attached.get((owner, name), [])
-        own = [d for d in found if d.module == owner.module] or found
-        if len(own) != 1:
-            fail(f"{'unknown' if not own else 'ambiguous'} associated name {owner.name}::{name}")
-        return own[0]
+        return self.exposed_member(self.attached.get((owner, name), []), module, f"{owner.name}::{name}",
+                                   owner_module=owner.module)
 
-    def alias_method(self, alias: Decl, name: str, pos: Optional[Position]) -> Decl:
+    def alias_method(self, alias: Decl, name: str, module: ModuleId, pos: Optional[Position]) -> Decl:
         """`Alias::name` in an expression: the method `name` of the struct, enum or tuple declaration the type
         alias `alias` stands for, through any aliases on the way. Nothing else is named through an alias."""
         try:
@@ -836,13 +891,11 @@ class Resolver:
             fail(f"type alias {alias.name} stands for no struct, enum or tuple declaration, so it names no method", pos)
         if isinstance(owner.node, S.EnumDecl) and name in (v for v, _ in owner.node.variants):
             fail(f"{alias.name}::{name} is a variant; a type alias names only its type's methods", pos)
-        found = self.attached.get((owner, name), [])
-        own = [d for d in found if d.module == owner.module] or found
-        if len(own) != 1:
-            fail(f"{'unknown' if not own else 'ambiguous'} associated name {alias.name}::{name}", pos)
-        if own[0].kind != "method":
-            fail(f"{alias.name}::{name} is a {own[0].kind}; a type alias names only its type's methods", pos)
-        return own[0]
+        member = self.exposed_member(self.attached.get((owner, name), []), module, f"{alias.name}::{name}", pos,
+                                     owner.module)
+        if member.kind != "method":
+            fail(f"{alias.name}::{name} is a {member.kind}; a type alias names only its type's methods", pos)
+        return member
 
     def library(self, module: ModuleId, home: str, path: S.NamePath, std_path: S.NamePath) -> Target:
         """A library item the compiler itself refers to (Str for string
@@ -1236,11 +1289,8 @@ class Names:
         if len(names) == 1 and names[0] in values:
             expr.ref = ("local", names[0])
         elif len(names) == 2 and names[0] in PRIMS:
-            found = self.r.attached.get((names[0], names[1]))
             with self.reporting():
-                if not found:
-                    fail(f"unknown {names[0]}::{names[1]}", expr.pos)
-                expr.ref = ("decl", found[0])
+                expr.ref = ("decl", self.r.attached_to(names[0], names[1], self.module, expr.pos))
         elif len(names) == 2 and names[0] in types:
             expr.ref = ("assoc", names[0], names[1])  # a member of a type parameter, found by inference
         else:
@@ -1248,7 +1298,8 @@ class Names:
                 qualifier = self.alias_qualifier(names)
                 if qualifier is not None:
                     expr.qualifier = qualifier
-                    expr.ref = ("decl", self.r.alias_method(qualifier, names[-1], expr.pos))
+                    method = self.r.alias_method(qualifier, names[-1], self.module, expr.pos)
+                    expr.ref = ("decl", method)
                     return
                 target = self.r.lookup(self.module, names, expr.pos)
                 if isinstance(target, ModuleId):

@@ -2058,7 +2058,12 @@ class Infer:
             owner = t.name
         elif isinstance(t, C.NonNull):
             owner = "NonNull"
+        # A method the calling module may not name is no candidate (`Resolver.exposed_to`); it is reported
+        # only when nothing else is found.
+        hidden: list[Decl] = []
         own = [d for d in self.r.attached.get((owner, name), []) if d.kind == "method"] if owner else []
+        hidden.extend(d for d in own if not self.r.exposed_to(d, self.module))
+        own = [d for d in own if d not in hidden]
         candidates: list[MethodLookup]
         bounds = [p for p in self.assumptions if p.trait in self.sigs.traits and p.args and equal(p.args[0], t)
                   and any(m.name == name for m in self.sigs.traits[p.trait].methods)] if self.is_type_param(t) else []
@@ -2070,11 +2075,14 @@ class Infer:
             visible = self.visible_traits(self.module)
             candidates = [("trait", tr, [t] + [Meta("brand" if kind == C.BRAND else "type") for kind in tr.param_kinds[1:]]) for n, tr in self.sigs.traits.items()
                           if self.inputs.get(n) == 1 and self.decl_of[n] in visible and any(m.name == name for m in tr.methods)]
-            candidates.extend(("method", self.sigs.sigs[d]) for d in self.r.attached.get((None, name), [])
-                              if d.kind == "method" and self.blanket_visible(d, visible))
+            blanket = [d for d in self.r.attached.get((None, name), []) if d.kind == "method" and self.blanket_visible(d, visible)]
+            hidden.extend(d for d in blanket if not self.r.exposed_to(d, self.module))
+            candidates.extend(("method", self.sigs.sigs[d]) for d in blanket if d not in hidden)
         if len(candidates) > 1:
             fail(f"{self.shown(zonk(t))} has several methods named {name}", pos)
         if not candidates:
+            for d in hidden:
+                self.r.require_exposed(d, self.module, pos)
             fail(f"{self.shown(zonk(t))} has no method {name}{self.import_hint(name)}", pos)
         return candidates[0]
 
@@ -2085,12 +2093,12 @@ class Infer:
     def import_hint(self, name: str) -> str:
         """For a method no visible trait provides: the traits not visible in the calling module that
         would provide it, to import: a trait of one input with the method, or a trait bounding a
-        blanket impl that has it."""
+        blanket impl that has it and that the module may name."""
         visible = self.visible_traits(self.module)
         hidden = {self.decl_of[n].name for n, tr in self.sigs.traits.items()
                   if self.inputs.get(n) == 1 and self.decl_of[n] not in visible and any(m.name == name for m in tr.methods)}
         for d in self.r.attached.get((None, name), []):
-            if d.kind == "method":
+            if d.kind == "method" and self.r.exposed_to(d, self.module):
                 hidden.update(b.name for b in self.blanket_bounds(d) if b not in visible)
         names = sorted(hidden)
         if not names:

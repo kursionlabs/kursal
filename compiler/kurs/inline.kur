@@ -239,6 +239,23 @@ fn same_module(&cx: Domain!['k], a: Option[ModuleId['k]], b: Option[ModuleId['k]
     }
 }
 
+// Whether `fun` may be called from `home`: anywhere when it has no exposure, else from its own module
+// (Owner) or from inside its scope (Within).
+forall 'k.
+fn exposed_to(@cx: Domain!['k], fun: Fun['k], home: Option[ModuleId['k]]) -> bool {
+    let exposure = match fun.exposure {
+        Some(e) => e,
+        None => return true,
+    };
+    match home {
+        Some(m) => match exposure.mode {
+            Owner => same_module(&cx, Option::Some.(m), Option::Some.(exposure.home)),
+            Within => m.within(@cx, exposure.home),
+        },
+        None => false,
+    }
+}
+
 // The operand `arg` of an inlined body, in the caller: its value or place renamed.
 forall 'k.
 fn operand(@cx: Domain!['k], values: ArenaMap[Str['k], Str['k], Seed, 'k], places: ArenaMap[Str['k], Str['k], Seed, 'k], arg: Str['k]) -> Str['k] {
@@ -358,13 +375,27 @@ impl Inliner['k] {
             Some(fun) => fun,
             None => return Option::None,
         };
-        if !by_value && self.forwarders.contains(&cx, name) {
+        if !by_value && self.forwarders.contains(&cx, name) && self.passes_on_exposed(@cx, fun, caller) {
             return Option::Some.((fun, tys));
         }
         if by_value && self.once.contains(&cx, name) && closure_of(&cx, name, caller.name) && same_module(&cx, fun.home, caller.home) {
             return Option::Some.((fun, tys));
         }
         Option::None
+    }
+
+    // Whether the function `forwarder` calls is exposed to `caller`'s module, as its call would be there
+    // once inlined (`inline.py`).
+    fn passes_on_exposed(self, @cx: Domain!['k], forwarder: Fun['k], caller: Fun['k]) -> bool {
+        let instrs = forwarder.blocks.at(&cx, 0usize).instrs;
+        let call = instrs.at(&cx, instrs.len(&cx) - 1usize);
+        if !call.op.is(&cx, "call") || call.args.at(&cx, 0usize).starts_with(&cx, Str::from_static(&cx, "%")) {
+            return true;
+        }
+        match self.program.funs.get(&cx, call.args.at(&cx, 0usize)) {
+            Some(target) => exposed_to(@cx, target, caller.home),
+            None => true,
+        }
     }
 
     // Whether a name of `names`, suffixed for `count` in this round, is one of `taken`.

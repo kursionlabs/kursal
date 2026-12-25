@@ -260,6 +260,7 @@ module.exports = grammar({
 
     impl_block: $ => seq(
       optional($.forall_clause),
+      optional($.exposure),
       'impl',
       field('target', $._type),
       '{',
