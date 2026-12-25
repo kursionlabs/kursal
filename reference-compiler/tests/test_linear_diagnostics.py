@@ -94,7 +94,7 @@ class LinearDiagnosticTests(unittest.TestCase):
                 ((f(Token!.{ n: 7u32 }, true) + f(Token!.{ n: 9u32 }, false)) as i32)
             }''', 17)
 
-    def test_survey_records_ownership_error(self):
+    def test_lowering_raises_ownership_error(self):
         import tempfile
         from pathlib import Path
         from kursal.lower import lower
@@ -105,6 +105,5 @@ class LinearDiagnosticTests(unittest.TestCase):
             root = Path(directory)
             write(root, {'lib.kur': PREFIX + 'fn main() -> i32 { let t = Token!.{ n: 7u32 }; 0i32 }'})
             resolver = resolve(root)
-            program = lower(resolver, signatures(resolver), strict=False)
-            self.assertEqual(len(program.errors), 1)
-            self.assertIsInstance(program.errors[0][1], OwnershipError)
+            with self.assertRaises(OwnershipError):
+                lower(resolver, signatures(resolver))
