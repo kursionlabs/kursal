@@ -34,7 +34,42 @@ COPY: Kind = "copy"
 ANY: Kind = "any"
 
 
+# One compilation is active per process at a time. The interned values (`Interned`) and the caches
+# built on them (`compilation_cache`) belong to it: starting a compilation (`new_compilation`, at
+# `resolve.resolve` and `kurs.parse_program`) drops the last one's, keeping only the module constants
+# (`permanent`). A value from an earlier compilation stays correct, compared by its parts, but is no
+# longer the one interned value, so it costs what an unshared tree costs to compare or walk: values
+# of two compilations are not meant to meet. Compilations run concurrently, or with their phases
+# interleaved, are not supported.
 _MADE: dict[object, object] = {}
+_PERMANENT: dict[object, object] = {}
+_RESETS: list[Callable[[], None]] = []
+
+
+def on_new_compilation(reset: Callable[[], None]) -> None:
+    """Calls `reset` whenever a compilation starts: for module state that belongs to one compilation."""
+    _RESETS.append(reset)
+
+
+def compilation_cache[K, V](cache: dict[K, V]) -> dict[K, V]:
+    """`cache`, emptied when a compilation starts: a cache keyed by interned values."""
+    on_new_compilation(cache.clear)
+    return cache
+
+
+def permanent[V](value: V) -> V:
+    """`value`, a module constant, interned in every compilation. Its parts are made permanent first."""
+    _PERMANENT[value] = value
+    return value
+
+
+def new_compilation() -> None:
+    """Starts a compilation: the last one's interned values, caches and other state go (`on_new_compilation`),
+    the module constants stay."""
+    _MADE.clear()
+    _MADE.update(_PERMANENT)
+    for reset in _RESETS:
+        reset()
 
 
 class Interned(type):
@@ -196,10 +231,10 @@ for _cls in (Prim, Never, Named, Struct, Enum, Tuple, Array, Ptr, NonNull, Skole
     _remember_hash(_cls)
 
 
-UNIT = Tuple(())
-BOOL = Prim("bool")
-U32 = Prim("u32")
-USIZE = Prim("usize")
+UNIT = permanent(Tuple(()))
+BOOL = permanent(Prim("bool"))
+U32 = permanent(Prim("u32"))
+USIZE = permanent(Prim("usize"))
 
 
 @dataclass(frozen=True)

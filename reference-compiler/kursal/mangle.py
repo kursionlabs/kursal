@@ -22,8 +22,8 @@ def encode(parts: tuple[str, ...]) -> str:
     return "".join(f"{len(part)}:{part}" for part in parts)
 
 
-BRAND = C.Skolem("_")
-_UNBRANDED: dict[C.Type, C.Type] = {}
+BRAND = C.permanent(C.Skolem("_"))
+_UNBRANDED: dict[C.Type, C.Type] = C.compilation_cache({})
 
 
 def unbranded(ty: C.Type) -> C.Type:
@@ -77,8 +77,8 @@ def _parts(ty: C.Type, scope: tuple[str, ...], key: Callable[[C.Type, tuple[str,
 
 # Each part of a type in a scope, numbered by what its key says: parts with the same number have the
 # same key. A part's number is found from its children's, so each part is numbered once.
-_NUMBERS: dict[tuple[C.Type, tuple[str, ...]], str] = {}
-_NUMBERED: dict[tuple[str, ...], str] = {}
+_NUMBERS: dict[tuple[C.Type, tuple[str, ...]], str] = C.compilation_cache({})
+_NUMBERED: dict[tuple[str, ...], str] = C.compilation_cache({})
 
 
 def _number(ty: C.Type, scope: tuple[str, ...]) -> str:
@@ -107,6 +107,18 @@ def type_key(ty: C.Type, scope: tuple[str, ...] = ()) -> str:
             written[number] = len(written)
         return encode(parts)
     return key(ty, scope)
+
+
+_ARGUMENT_KEYS: dict[C.Type, str] = C.compilation_cache({})
+
+
+def argument_key(ty: C.Type) -> str:
+    """The whole key of a specialization's type argument `ty`, its brands unwritten (`unbranded`): an
+    argument's key is found once, though a specialization is requested at each call."""
+    found = _ARGUMENT_KEYS.get(ty)
+    if found is None:
+        found = _ARGUMENT_KEYS[ty] = type_key(unbranded(ty))
+    return found
 
 
 def signature_key(params: Sequence[C.Param], ty: C.Fn) -> str:

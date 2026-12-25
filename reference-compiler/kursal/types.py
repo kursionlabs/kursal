@@ -8,7 +8,7 @@ from itertools import count
 from typing import Optional
 
 from .core import (BOOL, COPY, INTEGERS, WIDTHS, Array, Brand, Enum, Obligation, Ownership, Exists, Fn, Foreach, Named, Never, NonNull, Prim,
-                   Ptr, Kind, ModuleId, Premise, Program, Skolem, Struct, Tuple, Type, TypeDecl)
+                   Ptr, Kind, ModuleId, Premise, Program, Skolem, Struct, Tuple, Type, TypeDecl, compilation_cache)
 from .sexpr import KursError, Position, counted
 
 type Substitution = Mapping[str, Type]
@@ -115,11 +115,24 @@ def subst(ty: Type, sub: Substitution) -> Type:
     return map_children(ty, lambda child: subst(child, sub))
 
 
+_EXISTS: dict[Type, bool] = compilation_cache({})
+
+
+def has_exists(ty: Type) -> bool:
+    """Whether `ty` has a package binder in it, as written: a named type's declaration is not unfolded."""
+    found = _EXISTS.get(ty)
+    if found is None:
+        found = _EXISTS[ty] = isinstance(ty, Exists) or any(has_exists(c) for c in children(ty))
+    return found
+
+
 def apart(ty: Type, scope: Set[str]) -> Type:
     """`ty` with each package binder that would shadow a brand of `scope` or of an enclosing package,
     which a written type's binder may not, renamed `b#n`, a spelling no written brand has: a type the
     compiler writes may come from a declaration whose binders are spelled as a brand where it is
     written."""
+    if not has_exists(ty):
+        return ty
     match ty:
         case Exists(binders=binders, body=body):
             taken = set(scope) | set(binders)
@@ -169,8 +182,8 @@ def _rebind(
 
 
 # The free names and the brand labels of each type, found once per part (`free_names`, `free_brands`).
-_FREE: dict[tuple[Type, frozenset[str]], frozenset[str]] = {}
-_SKOLEMS: dict[Type, frozenset[str]] = {}
+_FREE: dict[tuple[Type, frozenset[str]], frozenset[str]] = compilation_cache({})
+_SKOLEMS: dict[Type, frozenset[str]] = compilation_cache({})
 
 
 def free_names(ty: Type, bound: Set[str] = frozenset()) -> set[str]:
@@ -281,6 +294,8 @@ def walk(ty: Type) -> Iterator[Type]:
 
 def equal(a: Type, b: Type, env: Optional[AlphaEnv] = None) -> bool:
     """Nominal/structural equality modulo renaming of bound names."""
+    if env is None and a is b:
+        return True
     return equal_noting(a, b, env or ({}, {}), None)
 
 

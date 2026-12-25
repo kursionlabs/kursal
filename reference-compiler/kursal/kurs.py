@@ -13,7 +13,7 @@ from .core import (ANY, ATOMIC_OPS, BRAND, COPY, LITERAL_BITS, PRIMS, Array, Arm
                    Edge, Enum, Exists, Exposure, Extern, Fn, Foreach, Fun, Instance,
                    Instr, Jmp, Jnz, Method, ModuleId, Named, Never, Param, Premise,
                    NonNull, Prim, Program, Ptr, Ret, Skolem, Struct, Switch, Trait, Tuple,
-                   Type, TypeDecl, Terminator, Unreachable)
+                   Type, TypeDecl, Terminator, Unreachable, new_compilation)
 
 
 # ------------------------------------------------------------------ parsing --
@@ -310,6 +310,8 @@ def _clause(
 
 
 def parse_program(text: str) -> Program:
+    """The program serialized as `text`, which starts a compilation (`core.new_compilation`)."""
+    new_compilation()
     program = Program()
     params: tuple[Param, ...]
     premises: tuple[Premise, ...]

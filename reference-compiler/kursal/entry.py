@@ -13,7 +13,7 @@ rejected here, by the entry's name, and any other failure is the checker's, as f
 from typing import Mapping, Optional, Sequence
 
 from .check import SEALED
-from .core import COPY, Block, Fun, Instance, Instr, ModuleId, Prim, Ptr, Ret, Type, UNIT, USIZE
+from .core import COPY, Block, Fun, Instance, Instr, ModuleId, Prim, Ptr, Ret, Type, UNIT, USIZE, permanent
 from .readable import type_text
 from .sexpr import KursError
 from .types import Types, subst
@@ -23,8 +23,8 @@ from .unify import ground, match_head
 SUFFIX = "#entry"
 FROM_ARGS = "core::process::FromArgs"
 EXIT_STATUS = "core::process::ExitStatus"
-I32 = Prim("i32")
-ARGV = Ptr(Ptr(Prim("u8")))
+I32 = permanent(Prim("i32"))
+ARGV = permanent(Ptr(permanent(Ptr(permanent(Prim("u8"))))))
 
 
 def matchable(types: Types, home: Optional[ModuleId], instances: Mapping[str, Sequence[Instance]], trait: str,
