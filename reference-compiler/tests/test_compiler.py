@@ -1306,7 +1306,7 @@ RESOLVED: tuple[tuple[dict[str, str], str], ...] = (
     (app("use package::a::{L!, E! as F!};\nfn f(l: L!) -> L! { let { x } = l; L!::make(x) }\n"
          "fn g(e: F!) -> u32 { match e { F!::A => 0u32, F!::B(l) => l.get() } }\n",
          {"app/a.kur": "exposed struct L! { x: u32 }\nenum E! { A, B(L!) }\n"
-                       "impl L! { fn make(x: u32) -> L! { L!.{ x } } fn get(self) -> u32 { self.x } }\n"}), "app"),
+                       "exposed(package) impl L! { fn make(x: u32) -> L! { L!.{ x } } fn get(self) -> u32 { self.x } }\n"}), "app"),
     # A type alias is imported, exported and renamed like any item; an impl through one gives methods to
     # the type it stands for.
     (app("use package::a::{Pair, Spot as Place, Held!};\nexport Pair;\n"
@@ -1610,9 +1610,11 @@ SYNTAX_ERRORS = (
     "struct S { f: forall 'a. u32 }",
     # A `return` at the end of a block ends with `;`.
     "fn f() -> u32 { return 1u32 }",
-    # `module` is reserved, and `unsafe` marks only a function.
+    # `module` is reserved, `unsafe` marks no impl, and an instance takes no exposure.
     "module x;",
-    "unsafe instance Send[u32] {}",
+    "unsafe impl Cell[u32] {}",
+    "exposed instance Send[u32] {}",
+    "exposed(package) unsafe instance Send[u32] {}",
     # A trait method is a signature, every other function has a body, and `forall` comes before a
     # declaration that takes parameters.
     "forall T. trait Tr { fn m(x: T) -> u32 { 1u32 } }",
@@ -3568,7 +3570,7 @@ fn noted() -> u32 {
         self.assertEqual(found["std::cmp::Ord"], "/std/cmp/trait.Ord.html")
         self.assertEqual(found["std::io::print"], "/std/io/#fn.print")
         self.assertEqual(found["std::io::Input!::read_line"], "/std/io/struct.Input~.html#method.read_line")
-        self.assertEqual(found["std::collections::vec::Vec!"], "/std/collections/vec/struct.Vec~.html")
+        self.assertEqual(found["std::collections::vec::Vec!"], "/std/collections/vec/type.Vec~.html")
         self.assertNotIn("core::cmp::Ord", found)
 
     def test_doc_site_builds_with_krayon(self):
