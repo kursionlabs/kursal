@@ -904,9 +904,10 @@ that restricting a type costs nothing: it only sees the code it is run on.
 
 ### 4.2 Deliberately exposed
 
-- **`alloc::arena::Domain!`.** An arena with its capability, and nothing
-  else: building one needs both, and taking one apart gives back only what
-  went in.
+- **`alloc::arena::Domain!` and `alloc::arena::Opened!`.** An arena with
+  its capability, and for `Domain!` the seed its maps hash under (any
+  `Seed` is a valid one): building one needs the arena and the capability,
+  and taking one apart gives back only what went in.
 - **`core::frame::FrameAllocator`.** No fields: a receiver for `with`,
   which takes the domain's root from its caller rather than make one.
 - **`std::io::Error!`.** An errno value, the one error type of `std::io`,

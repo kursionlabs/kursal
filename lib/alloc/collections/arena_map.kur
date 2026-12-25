@@ -13,10 +13,12 @@
 // capability (`Read`) and,
 // to insert, the arena (`Place`): a key that points into the domain
 // (text, a vec, a program's own tree) is read under that context.
-// A map hashes with its builder `B` (`core::hash::BuildHash`), which it
-// makes from the arena's seed (`Arena!::seed`) when it is made: SipHash
-// under the seed itself for `B = Seed`. So every map of one builder type in
-// an arena hashes alike. The hash decides only where keys sit in the slots:
+// A map hashes with its builder `B` (`core::hash::BuildHash`): `new` makes
+// it from the seed of the context it is made under (`core::hash::SeedHash`,
+// as `Domain!` keeps one), SipHash under the seed itself for `B = Seed`, and
+// `with_builder` takes it as given. A map keeps its entries' hashes under
+// its own builder only, and hashes a key again to probe another map with
+// it. The hash decides only where keys sit in the slots:
 // what the map lists, and in what order, is the same under any.
 //
 // The entries are kept in insertion order in one `ArenaVec`, and the hash
@@ -38,14 +40,14 @@
 
 use package as alloc;
 
-use alloc::arena::{Place, Domain!, ref_in, seed};
+use alloc::arena::{Place, ref_in};
 use alloc::collections::arena_vec::ArenaVec;
 use alloc::collections::group::{load, lowest_byte, matching, not_full, rest};
 use alloc::heap::{checked_add, checked_mul};
 use core::process::trap;
 use core::cap::{Mutate, Read};
 use core::cmp::Eq;
-use core::hash::{BuildHash, HashesBy, key_hash};
+use core::hash::{BuildHash, HashesBy, SeedHash, key_hash};
 use core::mem::Ref;
 use core::option::Option;
 use core::ptr::offset;
@@ -68,9 +70,7 @@ struct MapState {
     // Every key inserted, in insertion order; a removed one stays, dead.
     entries: ArenaVec[Entry[K, V], 'k],
     count: usize,
-    // The builder, made from the arena's seed (`Arena!::seed`), as every
-    // map of the arena with this `B` makes it, so an entry's `hash` holds
-    // in any of them (`assign`).
+    // The builder every entry's `hash` was made under.
     builder: B,
 }
 
@@ -173,10 +173,17 @@ fn set_slot(@cx: C, slots: Slots['k], i: usize, hash: u32, value: usize) {
 
 forall K, V, B, 'k where Copy[K], Copy[V], Sized[K], Sized[V], Copy[B].
 impl ArenaMap[K, V, B, 'k] {
-    /// An empty map in the context's arena.
-    forall C, R, H where Place[C -> R, 'k], BuildHash[B -> H].
+    /// An empty map in the context's arena, hashing under a builder made
+    /// from the context's seed.
+    forall C, R, H where Place[C -> R, 'k], SeedHash[C], BuildHash[B -> H].
     fn new(@cx: C) -> ArenaMap[K, V, B, 'k] {
-        let builder = BuildHash[B -> H]::from_seed(seed(@cx));
+        let builder = BuildHash[B -> H]::from_seed(SeedHash[C]::seed(&cx));
+        ArenaMap::with_builder(@cx, builder)
+    }
+
+    /// An empty map in the context's arena, hashing under `builder`.
+    forall C, R where Place[C -> R, 'k].
+    fn with_builder(@cx: C, builder: B) -> ArenaMap[K, V, B, 'k] {
         let state = MapState.{ slots: Option::None, entries: ArenaVec::new(@cx), count: 0usize, builder };
         ArenaMap.{ state: ref_in(@cx, state) }
     }
@@ -597,7 +604,8 @@ impl ArenaMap[K, V, B, 'k] {
         self.state.set(@cx, MapState.{ slots, entries: h.entries, count: 0usize, builder: h.builder });
     }
 
-    /// Makes the map hold `other`'s live entries, in their order, in the
+    /// Makes the map hold `other`'s live entries, in their order, and hash
+    /// under `other`'s builder, which their hashes were made under, in the
     /// room it already has: its entries are refilled in place, and its slots
     /// are cleared and kept while they are enough. A map loaded again and
     /// again (a scratch state) takes new room only to hold more keys than
@@ -609,10 +617,13 @@ impl ArenaMap[K, V, B, 'k] {
         }
         self.clear(@cx);
         let from = other.state.copy(&cx);
+        let h = self.state.copy(&cx);
         if from.count == 0usize {
+            // Nothing to copy, but the builder still becomes `other`'s; the
+            // cleared room stays for later keys.
+            self.state.set(@cx, MapState.{ slots: h.slots, entries: h.entries, count: 0usize, builder: from.builder });
             return;
         }
-        let h = self.state.copy(&cx);
         var slot_count = 8usize;
         while from.count * 2usize > slot_count {
             slot_count = slot_count * 2usize;
@@ -630,7 +641,7 @@ impl ArenaMap[K, V, B, 'k] {
             }
             i = i + 1usize;
         }
-        self.state.set(@cx, MapState.{ slots: Option::Some.(slots), entries: h.entries, count: from.count, builder: h.builder });
+        self.state.set(@cx, MapState.{ slots: Option::Some.(slots), entries: h.entries, count: from.count, builder: from.builder });
     }
 }
 
@@ -679,10 +690,17 @@ struct ArenaSet {
 
 forall K, B, 'k where Copy[K], Sized[K], Copy[B].
 impl ArenaSet[K, B, 'k] {
-    /// An empty set in the context's arena.
-    forall C, R, H where Place[C -> R, 'k], BuildHash[B -> H].
+    /// An empty set in the context's arena, hashing under a builder made
+    /// from the context's seed.
+    forall C, R, H where Place[C -> R, 'k], SeedHash[C], BuildHash[B -> H].
     fn new(@cx: C) -> ArenaSet[K, B, 'k] {
         ArenaSet.{ map: ArenaMap::new(@cx) }
+    }
+
+    /// An empty set in the context's arena, hashing under `builder`.
+    forall C, R where Place[C -> R, 'k].
+    fn with_builder(@cx: C, builder: B) -> ArenaSet[K, B, 'k] {
+        ArenaSet.{ map: ArenaMap::with_builder(@cx, builder) }
     }
 
     /// How many keys are in the set.
@@ -746,9 +764,8 @@ impl ArenaSet[K, B, 'k] {
         self.map.contains(&cx, key)
     }
 
-    /// Whether all of this set's keys belong to `other`. Both sets make
-    /// their builder from the arena's seed, so a live entry can probe the
-    /// other set with its stored hash.
+    /// Whether all of this set's keys belong to `other`. Each live key is
+    /// hashed again under `other`'s builder to probe it.
     forall C, H where HashesBy[K, C, B -> H], Eq[K, K, C], Read[C -> 'k].
     fn is_subset(self, &cx: C, other: ArenaSet[K, B, 'k]) -> bool {
         let from = self.map.state.copy(&cx);
@@ -764,7 +781,8 @@ impl ArenaSet[K, B, 'k] {
         while i < from.entries.len(&cx) {
             let e = from.entries.at(&cx, i);
             if e.live {
-                let (_slot, entry) = other.map.slot(&cx, slots.ctrl, slots.index, to.entries, e.key, e.hash);
+                let hash = entry_hash(&cx, &e.key, to.builder);
+                let (_slot, entry) = other.map.slot(&cx, slots.ctrl, slots.index, to.entries, e.key, hash);
                 if entry == 0usize || !to.entries.at(&cx, entry - 1usize).live {
                     return false;
                 }

@@ -2700,9 +2700,8 @@ fn main() -> i32 {
         with tempfile.TemporaryDirectory() as directory:
             reader = Path(directory) / "reader.kur"
             reader.write_text("""use std::arena::Arena!;
-use std::process::hash_seed;
 fn main() -> i32 {
-    let exists 'k. (tag, arena) = Arena!::new(hash_seed());
+    let exists 'k. (tag, arena) = Arena!::new();
     var tag = tag;
     var arena = arena;
     let r = arena.@alloc(@tag, 41u64);
