@@ -96,7 +96,7 @@ class Checker:
     def __init__(self, program: Program) -> None:
         check_type_expansion(program)
         self.formation = Formation(program)
-        self.formation.declarations()
+        self.formation.declared_shapes()
         check_coherence((Premise(inst.trait, inst.head), inst.params, inst.pos)
                         for instances in program.instances.values() for inst in instances)
         check_instance_termination((Premise(inst.trait, inst.head), inst.premises, None)
@@ -109,8 +109,7 @@ class Checker:
         self.kinds: dict[str, Kind] = {}
         self.brands: set[str] = {STATIC}
         self.premises: tuple[Premise, ...] = ()
-        self.formation.discharge = self.formation_holds
-        self.formation.declarations()
+        self.formation.declared_premises(self.formation_holds)
 
     def formation_holds(self, premise: Premise, kinds: Kinds, premises: tuple[Premise, ...],
                         module: Optional[ModuleId]) -> bool:

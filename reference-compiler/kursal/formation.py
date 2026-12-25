@@ -302,7 +302,19 @@ class Formation:
             whatever = " whatever its type arguments" if any(p.kind != C.BRAND for p in decl.params) else ""
             self.fail(f"type {decl.name} holds a linear type{whatever}; declare it {decl.name}!")
 
-    def declarations(self) -> None:
+    def declared_shapes(self) -> None:
+        """Every declaration is formed: kinds, arities, existential binders and sizes, with no premise of a
+        named type discharged yet. Coherence and instance termination rely on these shapes, and they are
+        what make discharging a premise (`declared_premises`) terminate."""
+        self.walk_declarations()
+
+    def declared_premises(self, discharge: Callable[[C.Premise, Kinds, tuple[C.Premise, ...], Optional[C.ModuleId]], bool]) -> None:
+        """Every declaration is formed again, each named type's premises discharged by `discharge`: run
+        once coherence and instance termination hold. `discharge` stays for the functions formed after."""
+        self.discharge = discharge
+        self.walk_declarations()
+
+    def walk_declarations(self) -> None:
         env: dict[str, C.Kind] = {"static": C.BRAND}
         # A size unfolds other declarations, so the closed parts of each are sized once all are formed.
         self.sizes = False

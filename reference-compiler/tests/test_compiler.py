@@ -2237,7 +2237,7 @@ def type_case(case: str) -> str:
         check_type_expansion(_program(form[1:]))
         return "ok"
     if op == "formation":
-        Formation(_program(form[1:])).declarations()
+        Formation(_program(form[1:])).declared_shapes()
         return "ok"
     if op == "kind":
         return Formation(_program(form[1])).kind(parse_type(form[3]), _kinds(form[2]))
