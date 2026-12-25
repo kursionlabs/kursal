@@ -941,7 +941,7 @@ class StdRuntimeTests(unittest.TestCase):
         self.expect('''
             use std::arena::Arena!;
             fn main() -> i32 {
-                var exists 'k. (tag, arena) = Arena!::new(std::process::hash_seed());
+                var exists 'k. (tag, arena) = Arena!::new();
                 var bad = 0i32;
                 var i = 0usize;
                 while i < 5000usize {
@@ -1690,7 +1690,7 @@ use std::fmt::Write;
                 var exists 'k. d = Domain!::new(std::process::hash_seed());
                 let vec: ArenaVec[u32, 'k] = ArenaVec::one(@d, 5u32);
                 let slot = match vec.get_ref(&d, 0usize) { Option::Some(r) => r, Option::None => trap() };
-                let { tag, arena } = d;
+                let { tag, arena, seed } = d;
                 let exists 'm. (lock, owner, guarded) = std::sync::mutex(Option::Some.(tag));
                 let exists 'q, 'r. (n1, n2, sp) = owner.split();
                 let ctx = Ctx!.{ lock, node: n1, slot };
@@ -2358,9 +2358,7 @@ use std::fmt::Write;
                 var text = Buffer!::new().writef_with(&tag, f"[{digits}]");
                 open.discharge(tag).dispose();
                 var exists 'k. cx = Domain!::new(std::process::hash_seed());
-                var { tag: t, arena } = cx;
-                let zs = (arena.@alloc_slice(@t, 3usize, b'z')).as_str();
-                var cx = Domain!.{ tag: t, arena };
+                let zs = (cx.arena.@alloc_slice(@cx.tag, 3usize, b'z')).as_str();
                 let planted = Str::from_static(&cx, "planted");
                 let line = Buffer!::new().writef_with(&cx, f"{&text} {zs} {planted}\n");
                 text.dispose();
@@ -3722,11 +3720,15 @@ fn main() {
             resolver, sigs, program = lowered(directory)
             c_file, o_file = directory / "main.c", directory / "main.o"
             c_file.write_text(emit_c(program, check_program(program), program.entry))
-            built = subprocess.run([c_compiler(), *FLAGS, "-c", str(c_file), "-o", str(o_file)], capture_output=True, text=True)
+            # Without the C compiler's own stack protector, which a distribution may turn on by default
+            # and which a freestanding program supplies or turns off: what is left is what the program's
+            # own C calls.
+            built = subprocess.run([c_compiler(), *FLAGS, "-fno-stack-protector", "-c", str(c_file), "-o", str(o_file)],
+                                   capture_output=True, text=True)
             self.assertEqual(built.returncode, 0, built.stderr[:500])
             symbols = subprocess.run(["nm", "-u", str(o_file)], capture_output=True, text=True, check=True).stdout.split()
         undefined = {name for name in symbols if name != "U"}
-        self.assertLessEqual(undefined, {"kur_heap_allocate", "kur_heap_reallocate", "kur_heap_free", "abort", "memcpy",
+        self.assertLessEqual(undefined, {"kur_heap_allocate", "kur_heap_reallocate", "kur_heap_free", "memcpy",
                                          "memmove", "memset", "memcmp"})
 
     def test_a_program_allocates_from_the_heap_its_package_names(self):
@@ -4591,6 +4593,88 @@ fn main() {
                 let distinct = !left.is_subset(&cx, right) && !right.is_subset(&cx, left);
                 left.remove(@cx, a);
                 empty && equal && distinct && left.is_subset(&cx, right) && !right.is_subset(&cx, left)
+            }
+            fn main() -> i32 {
+                var exists 'k. cx = Domain!::new(std::process::hash_seed());
+                let ok = check(@cx);
+                cx.dispose();
+                if ok { 0 } else { 1 }
+            }''')
+
+    def test_arena_maps_of_different_builders_in_one_domain(self):
+        # A set made with a builder of its own and one made from the domain's seed hash a key
+        # differently: `is_subset` hashes each key again for the other set, and `assign` takes the other
+        # map's builder with its entries, so lookups after it find every key.
+        self.expect('''
+            use std::arena::Domain!;
+            use std::collections::arena_map::{ArenaMap, ArenaSet};
+            use std::hash::Seed;
+            forall 'k.
+            fn check(@cx: Domain!['k]) -> bool {
+                let left: ArenaSet[u32, Seed, 'k] = ArenaSet::new(@cx);
+                let right: ArenaSet[u32, Seed, 'k] = ArenaSet::with_builder(@cx, Seed::new(1u64, 2u64));
+                var i = 0u32;
+                while i < 100u32 {
+                    left.insert(@cx, i);
+                    right.insert(@cx, 99u32 - i);
+                    i = i + 1u32;
+                }
+                let equal = left.is_subset(&cx, right) && right.is_subset(&cx, left);
+                right.insert(@cx, 100u32);
+                let wider = left.is_subset(&cx, right) && !right.is_subset(&cx, left);
+                let scratch: ArenaMap[u32, u32, Seed, 'k] = ArenaMap::new(@cx);
+                let given: ArenaMap[u32, u32, Seed, 'k] = ArenaMap::with_builder(@cx, Seed::new(3u64, 4u64));
+                var j = 0u32;
+                while j < 100u32 {
+                    given.insert(@cx, j, j * 2u32);
+                    j = j + 1u32;
+                }
+                scratch.assign(@cx, given);
+                var found = true;
+                j = 0u32;
+                while j < 100u32 {
+                    found = found && scratch.get_or(&cx, j, 0u32) == j * 2u32;
+                    j = j + 1u32;
+                }
+                scratch.insert(@cx, 200u32, 1u32);
+                equal && wider && found && scratch.len(&cx) == 101usize && scratch.contains(&cx, 200u32)
+            }
+            fn main() -> i32 {
+                var exists 'k. cx = Domain!::new(std::process::hash_seed());
+                let ok = check(@cx);
+                cx.dispose();
+                if ok { 0 } else { 1 }
+            }''')
+
+    def test_assigning_an_empty_arena_map_takes_its_builder(self):
+        # `Picky` builds a hasher only when it allows one: a map that takes an empty map's allowing
+        # builder by `assign` hashes the keys inserted later under it, and does not trap. The set's
+        # `assign` goes through the map's.
+        self.expect('''
+            use std::arena::Domain!;
+            use std::collections::arena_map::{ArenaMap, ArenaSet};
+            use std::hash::{BuildHash, Seed, SipHash};
+            use std::process::trap;
+            struct Picky { allowed: bool }
+            instance BuildHash[Picky -> SipHash] {
+                fn from_seed(seed: Seed) -> Picky { Picky.{ allowed: true } }
+                fn start(&builder: Picky) -> SipHash {
+                    if !builder.allowed {
+                        trap();
+                    }
+                    SipHash::new(Seed::new(1u64, 2u64))
+                }
+            }
+            forall 'k.
+            fn check(@cx: Domain!['k]) -> bool {
+                let refusing: ArenaMap[u32, u32, Picky, 'k] = ArenaMap::with_builder(@cx, Picky.{ allowed: false });
+                let allowing: ArenaMap[u32, u32, Picky, 'k] = ArenaMap::with_builder(@cx, Picky.{ allowed: true });
+                refusing.assign(@cx, allowing);
+                refusing.insert(@cx, 1u32, 10u32);
+                let set: ArenaSet[u32, Picky, 'k] = ArenaSet::with_builder(@cx, Picky.{ allowed: false });
+                set.assign(@cx, ArenaSet::with_builder(@cx, Picky.{ allowed: true }));
+                set.insert(@cx, 2u32);
+                refusing.get_or(&cx, 1u32, 0u32) == 10u32 && set.contains(&cx, 2u32)
             }
             fn main() -> i32 {
                 var exists 'k. cx = Domain!::new(std::process::hash_seed());

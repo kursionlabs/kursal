@@ -194,13 +194,13 @@ of Tarjan's algorithm (`types::termination::components`), the open lists of the 
 (`kurs::sexpr::read`), the variables seen while collecting inference variables (`types::unify`),
 the variants a match has covered (`FnLower::match_coverage`), and the walk of package dependencies
 (`Infer::depends_on`). A scratch map hashes and compares its keys through `&cx` (`insert(&cx, k, v)`,
-`get(&cx, &k)`, `remove(&cx, &k)`), which reads keys that point into the arena, and under the arena's seed (`HashMap!::new(seed(@cx))`,
-`std::arena::seed`). State that lives in a struct of handles shared with
+`get(&cx, &k)`, `remove(&cx, &k)`), which reads keys that point into the arena, and under the domain's seed (`HashMap!::new(cx.&seed())`,
+`std::hash::SeedHash`). State that lives in a struct of handles shared with
 the rest of a phase stays in the arena, and so does everything that ends up in a result.
 
 ### The hash seed
 
-`main` makes each arena with the process's hash seed, `std::process::hash_seed()`, which start-up
+`main` makes each domain with the process's hash seed, `std::process::hash_seed()`, which start-up
 draws from the operating system, so every map's hash differs from one run to the next (see
 `std::hash`). The compiler's output does not depend on it: an `ArenaMap` or `ArenaSet` lists its
 keys in insertion order whatever their hashes, the scratch `HashMap!`s are only looked up and
@@ -286,7 +286,7 @@ probe compares keys only where the bits agree, and growing or cloning a map hash
 even when their lengths and suffixes agree. When two types share a vec of types or members, or a
 `Ref`, `same` skips that part. Copies of a type commonly share these parts. Where a backend query is asked per
 value, it is kept by the value's (block label, name) (`Backend::value_erased_in`), which hashes two
-short names instead of a type. `types::ops::alpha_hashes` is a hash, under the arena's seed, that
+short names instead of a type. `types::ops::alpha_hashes` is a hash, under the domain's seed, that
 alpha-equivalent types share; `Backend::request` compares a specialization's arguments only with earlier ones whose hash
 is the same.
 
@@ -1170,7 +1170,7 @@ These are the places where Kursal differs from what one might expect.
   mode at the call is the parameter's: `&` for an `&` parameter, `@` for an `@` one. Fields of a lent struct can be lent in one call
   (`cx.arena.@alloc(@cx.tag, value)`), and a call may lend `cx` again in its arguments
   (`f(@cx, g(@cx, x))`). A function may move a place parameter out if it puts a value back before it
-  returns: `let { tag, arena } = cx; ...; cx = Domain!.{ tag, arena };`. A
+  returns: `let { tag, arena, seed } = cx; ...; cx = Domain!.{ tag, arena, seed };`. A
   `match`, `&&` or `if` may lend it in every branch.
 - **What `&` lends.** `&` and `@` bind tighter than a method call and lend a place path: `&x`, `&x.f`,
   `&(p.0).1`, a parenthesized place being still a place, or a raw pointer's target, `unsafe &*p`. A
@@ -1202,7 +1202,7 @@ These are the places where Kursal differs from what one might expect.
   name, a `var` included (`a is captured, and a body cannot lend what it captures; ...`); it takes a
   place parameter instead, or the closure is lent to the call (below). `var` binds what `let` binds, and every name it binds may change: `var (tag, arena) =
   ...;`, `var { x, ..rest } = p;`, `var [a, b] = xs;`, `var exists 'k. (tag, arena) =
-  Arena!::new(seed);`. `mut` is reserved, and the old `let mut` is an error that names `var`.
+  Arena!::new();`. `mut` is reserved, and the old `let mut` is an error that names `var`.
 - **Brands.** `forall 'k.` binds a brand like a type parameter, and a type that holds branded storage
   takes it as its last argument (`ArenaVec[Str['k], 'k]`). A brand is minted by a constructor that
   returns `exists 'k. ...` and is opened by `let exists 'k. ...`, or `var exists 'k. cx = Domain!::new(hash_seed());` to lend what it binds. An opening's

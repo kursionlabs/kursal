@@ -43,7 +43,7 @@ use core::str::Str;
 use core::ptr::offset;
 use core::slice::Slice;
 use core::option::Option;
-use core::hash::Seed;
+use core::hash::{Seed, SeedHash};
 use alloc::heap::{checked_add, checked_mul};
 
 /// One chunk of an arena: its data block, how many of its bytes are in
@@ -63,14 +63,13 @@ struct Chunk {
 /// `Arena!::new` allocates, over which `'k` was minted (see the module comment
 /// for why only the root). `current` is the head of the chunk chain, and
 /// `marker` is the same brand as a value, which `alloc` needs to brand the
-/// pointers it computes. `seed` is what the arena's maps hash their keys
-/// under (`ArenaMap`, `core::hash`).
+/// pointers it computes. It keeps no hash seed: the maps made in it take
+/// theirs from the context they are made under (`core::hash::SeedHash`).
 forall 'k.
 struct Arena! {
     root: Allocation![u8, 'k],
     current: *Chunk,
     marker: Brand['k],
-    seed: Seed,
 }
 
 /// The padding that brings the address `at` up to the next multiple of
@@ -202,8 +201,8 @@ unsafe fn free_chain_after_root_release(c: *Chunk) -> () {
 
 impl Arena! {
     /// A new arena with one 4 KiB chunk, under a fresh brand, with its
-    /// capability; the maps made in it hash their keys under `seed`.
-    fn new(seed: Seed) -> exists '1. (Exclusive!['1], Arena!['1]) {
+    /// capability.
+    fn new() -> exists '1. (Exclusive!['1], Arena!['1]) {
         let z = 0usize;
         let nullchunk = unsafe (z as *Chunk);
         let cap = 4096usize;
@@ -216,7 +215,7 @@ impl Arena! {
         // computes itself.
         let (d, am) = base_ref.into_parts();
         let c = unsafe new_header(d, cap, nullchunk);
-        pack 'open1. (tag, Arena!.{ root: a, current: c, marker: am, seed })
+        pack 'open1. (tag, Arena!.{ root: a, current: c, marker: am })
     }
 }
 
@@ -229,19 +228,14 @@ impl Arena!['k] {
         self.marker
     }
 
-    /// The seed the arena's maps hash their keys under.
-    fn seed(&self) -> Seed {
-        self.seed
-    }
-
     /// Reserves uninitialized storage in this arena. `alignment` must be a
     /// nonzero power of two. Initialize the storage before reading it or
     /// sharing it as a typed reference under the arena's brand, and use it
     /// no longer than the arena lives.
     unsafe fn reserve_aligned(@self, bytes: usize, alignment: usize) -> *u8 {
-        let { root, current, marker, seed } = self;
+        let { root, current, marker } = self;
         let (next, base) = unsafe bump_chunk(current, bytes, alignment);
-        self = Arena!.{ root, current: next, marker, seed };
+        self = Arena!.{ root, current: next, marker };
         base
     }
 
@@ -255,7 +249,7 @@ impl Arena!['k] {
     /// so a linear value stored here would never reach its consumer.
     forall T where Copy[T], Sized[T].
     fn alloc(@self, @tag: Exclusive!['k], val: T) -> Ref[T, 'k] {
-        let { root: a, current: cur, marker: m, seed } = self;
+        let { root: a, current: cur, marker: m } = self;
         let (cur2, target) = unsafe bump_chunk(cur, sizeof[T](), alignof[T]());
         let target_t = unsafe (target as *T);
         unsafe *target_t = val;
@@ -267,7 +261,7 @@ impl Arena!['k] {
         // whether or not growth happened, and this signature needs no
         // `exists` (a vector's `push` may relocate its one block, so its
         // elements are read only under `bind`'s fresh brand).
-        self = Arena!.{ root: a, current: cur2, marker: m, seed };
+        self = Arena!.{ root: a, current: cur2, marker: m };
         r
     }
 
@@ -280,7 +274,7 @@ impl Arena!['k] {
     /// `Copy` because `fill` is written `count` times.
     forall T where Copy[T], Sized[T].
     fn alloc_slice(@self, @tag: Exclusive!['k], count: usize, fill: T) -> Slice[T, 'k] {
-        let { root: a, current: cur, marker: m, seed } = self;
+        let { root: a, current: cur, marker: m } = self;
         let (cur2, target) = unsafe bump_chunk(cur, checked_mul(count, sizeof[T]()), alignof[T]());
         let base = unsafe (target as *T);
         var i = 0usize;
@@ -288,7 +282,7 @@ impl Arena!['k] {
             unsafe *(unsafe offset(base, i)) = fill;
             i = i + 1usize;
         }
-        self = Arena!.{ root: a, current: cur2, marker: m, seed };
+        self = Arena!.{ root: a, current: cur2, marker: m };
         // `count` values were just carved out of this arena's own chunk and
         // initialized; the arena's chunks are the domain `m` names.
         unsafe Slice::from_raw_parts(base, count, m)
@@ -304,7 +298,7 @@ impl Arena!['k] {
     /// disposing of it frees it. No `Ref` is constructed on the path. The remaining headers
     /// and non-root buffers are freed by `free_chain_after_root_release`.
     fn dispose(self, tag: Exclusive!['k]) -> () {
-        let { root: a, current: cur, marker: m, seed } = self;
+        let { root: a, current: cur, marker: m } = self;
         let u = a.release(tag);
         let u2 = Dispose::dispose(u);
         unsafe free_chain_after_root_release(cur)
@@ -320,7 +314,7 @@ impl Arena!['k] {
     /// Caller: writes the `n` bytes before reading any of them, and uses the
     /// pointer only while the arena lives.
     unsafe fn alloc_bytes(@self, n: usize) -> *u8 {
-        let { root: a, current: cur, marker: m, seed } = self;
+        let { root: a, current: cur, marker: m } = self;
         let { data: d, used: u, cap: c, next: nx } = unsafe *cur;
         let fits = has_room(u, c, 0usize, n);
         let cur2 = if fits {
@@ -332,7 +326,7 @@ impl Arena!['k] {
         let target = unsafe offset(d2, u2);
         let u3 = u2 + n;
         unsafe *cur2 = Chunk.{ data: d2, used: u3, cap: c2, next: n2 };
-        self = Arena!.{ root: a, current: cur2, marker: m, seed };
+        self = Arena!.{ root: a, current: cur2, marker: m };
         target
     }
 }
@@ -358,30 +352,22 @@ trait Place {
     fn close(tag: Exclusive!['k], arena: Arena!['k], rest: R) -> Self;
 }
 
-/// The seed the arena a context lends hashes its maps' keys under
-/// (`Arena!::seed`).
-forall C, R, 'k where Place[C -> R, 'k].
-fn seed(@cx: C) -> Seed {
-    var (tag, arena, rest) = Place[C -> R, 'k]::open(cx);
-    let s = arena.&seed();
-    cx = Place[C -> R, 'k]::close(tag, arena, rest);
-    s
-}
-
-/// An arena with the one capability for its domain: the context for code
-/// that reads, writes and allocates there (`Mutate`, `Place`), and reads
-/// text of it (`Read`).
+/// An arena with the one capability for its domain, and the seed the maps
+/// made in it hash their keys under: the context for code that reads, writes
+/// and allocates there (`Mutate`, `Place`), reads text of it (`Read`), and
+/// makes maps there (`core::hash::SeedHash`).
 forall 'k.
 exposed struct Domain! {
     tag: Exclusive!['k],
     arena: Arena!['k],
+    seed: Seed,
 }
 
 /// Frees everything in the arena; nothing of its domain can be read after.
 forall 'k.
 instance Dispose[Domain!['k] -> ()] {
     fn dispose(domain: Domain!['k]) -> () {
-        let { tag, arena } = domain;
+        let { tag, arena, seed } = domain;
         arena.dispose(tag);
     }
 }
@@ -390,35 +376,35 @@ impl Domain! {
     /// A fresh, empty arena under a brand of its own, whose maps hash their
     /// keys under `seed`.
     fn new(seed: Seed) -> exists 'k. Domain!['k] {
-        let exists 'k. (tag, arena) = Arena!::new(seed);
-        pack 'k. Domain!.{ tag, arena }
+        let exists 'k. (tag, arena) = Arena!::new();
+        pack 'k. Domain!.{ tag, arena, seed }
     }
 }
 
-
-/// A domain lends its capability, with its arena as the rest.
+/// A domain lends its capability, with its arena and seed as the rest.
 forall 'k.
-instance Mutate[Domain!['k] -> Arena!['k], 'k] {
-    fn open(cx: Domain!['k]) -> (Exclusive!['k], Arena!['k]) {
-        let { tag, arena } = cx;
-        (tag, arena)
+instance Mutate[Domain!['k] -> (Arena!['k], Seed), 'k] {
+    fn open(cx: Domain!['k]) -> (Exclusive!['k], (Arena!['k], Seed)) {
+        let { tag, arena, seed } = cx;
+        (tag, (arena, seed))
     }
 
-    fn close(tag: Exclusive!['k], rest: Arena!['k]) -> Domain!['k] {
-        Domain!.{ tag, arena: rest }
+    fn close(tag: Exclusive!['k], rest: (Arena!['k], Seed)) -> Domain!['k] {
+        let (arena, seed) = rest;
+        Domain!.{ tag, arena, seed }
     }
 }
 
-/// A domain lends its arena with its capability.
+/// A domain lends its arena with its capability, with its seed as the rest.
 forall 'k.
-instance Place[Domain!['k] -> (), 'k] {
-    fn open(cx: Domain!['k]) -> (Exclusive!['k], Arena!['k], ()) {
-        let { tag, arena } = cx;
-        (tag, arena, ())
+instance Place[Domain!['k] -> Seed, 'k] {
+    fn open(cx: Domain!['k]) -> (Exclusive!['k], Arena!['k], Seed) {
+        let { tag, arena, seed } = cx;
+        (tag, arena, seed)
     }
 
-    fn close(tag: Exclusive!['k], arena: Arena!['k], rest: ()) -> Domain!['k] {
-        Domain!.{ tag, arena }
+    fn close(tag: Exclusive!['k], arena: Arena!['k], rest: Seed) -> Domain!['k] {
+        Domain!.{ tag, arena, seed: rest }
     }
 }
 
@@ -427,6 +413,59 @@ forall 'k.
 instance Read[Domain!['k] -> 'k] {
     forall Ret.
     fn read(&cx: Domain!['k], f: closure(&_: Witness!['k]) -> Ret) -> Ret {
+        Read[Exclusive!['k] -> 'k]::read(&cx.tag, f)
+    }
+}
+
+/// A domain seeds the hashing of the maps made in it.
+forall 'k.
+instance SeedHash[Domain!['k]] {
+    fn seed(&cx: Domain!['k]) -> Seed {
+        cx.seed
+    }
+}
+
+/// An arena with the one capability for its domain and nothing else: what a
+/// function given a context only as `Place` makes of the pair it opens, to
+/// lend it on to code that also reads (`Read`) or writes (`Mutate`) there,
+/// and takes apart again to close the context. It seeds no maps.
+forall 'k.
+exposed struct Opened! {
+    tag: Exclusive!['k],
+    arena: Arena!['k],
+}
+
+/// The pair lends its capability, with its arena as the rest.
+forall 'k.
+instance Mutate[Opened!['k] -> Arena!['k], 'k] {
+    fn open(cx: Opened!['k]) -> (Exclusive!['k], Arena!['k]) {
+        let { tag, arena } = cx;
+        (tag, arena)
+    }
+
+    fn close(tag: Exclusive!['k], rest: Arena!['k]) -> Opened!['k] {
+        Opened!.{ tag, arena: rest }
+    }
+}
+
+/// The pair lends its arena with its capability.
+forall 'k.
+instance Place[Opened!['k] -> (), 'k] {
+    fn open(cx: Opened!['k]) -> (Exclusive!['k], Arena!['k], ()) {
+        let { tag, arena } = cx;
+        (tag, arena, ())
+    }
+
+    fn close(tag: Exclusive!['k], arena: Arena!['k], rest: ()) -> Opened!['k] {
+        Opened!.{ tag, arena }
+    }
+}
+
+/// The pair permits reading its domain: it lends its capability.
+forall 'k.
+instance Read[Opened!['k] -> 'k] {
+    forall Ret.
+    fn read(&cx: Opened!['k], f: closure(&_: Witness!['k]) -> Ret) -> Ret {
         Read[Exclusive!['k] -> 'k]::read(&cx.tag, f)
     }
 }
@@ -480,7 +519,7 @@ fn copy_str(text: Str['j], &from: C, @to: D) -> Str['k] {
 forall C, R, 'j where Place[C -> R, 'j].
 fn concat(@cx: C, first: Str['j], second: Str['j]) -> Str['j] {
     let (tag, arena, rest) = Place[C -> R, 'j]::open(cx);
-    var d = Domain!.{ tag, arena };
+    var d = Opened!.{ tag, arena };
     let joined = Buffer!::new().write(&d, first).write(&d, second).save(@d);
     let { tag, arena } = d;
     cx = Place[C -> R, 'j]::close(tag, arena, rest);
