@@ -10,8 +10,10 @@ use std::collections::arena_map::{ArenaMap, ArenaSet};
 use std::mem::Ref;
 use std::str::Str;
 use std::arena::{Domain!, ref_in};
+use std::buffer::Buffer!;
 use package::kurs::sexpr::Form;
-use std::cmp::Eq;
+use std::cmp::{Eq, Order};
+use std::fmt::{Format, Write};
 use std::hash::{Hash, Hasher, Seed, SeedHash};
 use package::syntax::ast::Pos;
 use std::option::Option;
@@ -264,9 +266,102 @@ fn op_of(&cx: Domain!['k], op: Str['k]) -> Option[Op] {
     }
 }
 
+// ------------------------------------------------------------------ names --
+
+// A name: the one text the compilation's tables (`Tables`) keep for it. Every name is made there, so
+// two names are equal exactly when they are the same text, and a name hashes as its text's address.
+// Its shape is hidden: read it with `text`, and make one with `Tables::intern`.
+forall 'k.
+struct Name {
+    text: Str['k],
+}
+
+forall 'k.
+exposed(package) impl Name['k] {
+    // The name as written.
+    fn text(self) -> Str['k] {
+        self.text
+    }
+
+    // The name's identity: its text's address.
+    fn address(self) -> usize {
+        self.text.address()
+    }
+
+    // Whether `other` is the same name: the same text.
+    fn eq(self, &cx: Domain!['k], other: Name['k]) -> bool {
+        self.text.address() == other.text.address()
+    }
+
+    // Whether the name is written `text`.
+    fn is(self, &cx: Domain!['k], text: Str['static]) -> bool {
+        self.text.eq(&cx, Str::from_static(&cx, text))
+    }
+
+    // The name's hash: its text's address.
+    forall H where Hasher[H].
+    fn hash(self, &cx: Domain!['k], state: H) -> H {
+        state.write_u64(self.text.address() as u64)
+    }
+
+    // How the name orders against `other`: by their texts, not the order they were made in.
+    fn cmp(self, &cx: Domain!['k], other: Name['k]) -> Order {
+        self.text.cmp(&cx, other.text)
+    }
+}
+
+forall 'k, H where Hasher[H].
+instance Hash[Name['k], Domain!['k], H] {
+    fn hash(&cx: Domain!['k], &key: Name['k], state: H) -> H {
+        key.hash(&cx, state)
+    }
+}
+
+// A name formats as its text.
+forall W, 'k where Write[W].
+instance Format[Name['k], W, Domain!['k]] {
+    fn format(&cx: Domain!['k], &value: Name['k], out: W) -> W {
+        out.write(&cx, value.text)
+    }
+}
+
+forall 'k.
+instance Eq[Name['k], Name['k], Domain!['k]] {
+    fn eq(&cx: Domain!['k], &a: Name['k], &b: Name['k]) -> bool {
+        a.eq(&cx, b)
+    }
+}
+
+// The texts of `names`, in order.
+forall 'k.
+fn texts(@cx: Domain!['k], names: ArenaVec[Name['k], 'k]) -> ArenaVec[Str['k], 'k] {
+    let out: ArenaVec[Str['k], 'k] = ArenaVec::new(@cx);
+    var i = 0usize;
+    while i < names.len(&cx) {
+        out.push(@cx, names.at(&cx, i).text);
+        i = i + 1usize;
+    }
+    out
+}
+
+// The texts of `names` with `separator` between them.
+forall 'k.
+fn joined(@cx: Domain!['k], names: ArenaVec[Name['k], 'k], separator: Str['static]) -> Str['k] {
+    var out = Buffer!::new();
+    var i = 0usize;
+    while i < names.len(&cx) {
+        if i > 0usize {
+            out = out.put(separator);
+        }
+        out = out.write(&cx, names.at(&cx, i).text);
+        i = i + 1usize;
+    }
+    out.save(@cx)
+}
+
 // ------------------------------------------------------------------ types --
 
-// A type: a handle to its node in the compilation's type table (`TypeTable`). The table makes one node
+// A type: a handle to its node in the compilation's tables (`Tables`). The table makes one node
 // for each distinct type and every type is made there, so two types are equal exactly when they are
 // the same node, and a type hashes as its node's address. Its shape is hidden: take one apart with
 // `kind`, and make one with the table.
@@ -462,9 +557,9 @@ instance Eq[Seq[T, 'k], Seq[T, 'k], Domain!['k]] {
 // bounded by its own size.
 forall 'k.
 exposed enum TypeKind {
-    Prim(Str['k]),
+    Prim(Name['k]),
     Never,
-    Named(Str['k], Seq[Type['k], 'k]),
+    Named(Name['k], Seq[Type['k], 'k]),
     Struct(Seq[Member['k], 'k]),
     // variants in tag order
     Enum(Seq[Member['k], 'k]),
@@ -482,12 +577,12 @@ exposed enum TypeKind {
     // block). The ownership-cycle check follows it to the `T`.
     Ownership(Type['k]),
     // A brand variable or identity; of kind Brand, never a value type.
-    Skolem(Str['k]),
+    Skolem(Name['k]),
     // `brand $k`, the Copy witness type of brand `$k`: a Skolem in checked IR; inference may
     // use a brand metavariable.
     Brand(Type['k]),
     // brand labels, and the body they scope over
-    Exists(Seq[Str['k], 'k], Type['k]),
+    Exists(Seq[Name['k], 'k], Type['k]),
     Foreach(ForeachType['k]),
     Fn(FnType['k]),
     // An inference variable, by its identity: its solution may change, and a type holding it is the
@@ -498,7 +593,7 @@ exposed enum TypeKind {
 // A field of a struct or a variant of an enum.
 forall 'k.
 exposed struct Member {
-    name: Str['k],
+    name: Name['k],
     ty: Type['k],
 }
 
@@ -519,7 +614,7 @@ instance Eq[Member['k], Member['k], Domain!['k]] {
 
 forall 'k.
 exposed struct ForeachType {
-    binder: Str['k],
+    binder: Name['k],
     // the `(ptr F)` pattern
     indirect: bool,
     source: Type['k],
@@ -642,19 +737,21 @@ instance Eq[TypeKind['k], TypeKind['k], Domain!['k]] {
     }
 }
 
-// The types of one compilation, one node for each distinct type. Only `new_compilation` makes a table,
-// so the types of one domain are all made by the same one, and two equal types are the same node.
+// What a compilation makes all its types and names with: one node for each distinct type and one text
+// for each distinct name. Only `new_compilation` makes the tables, with the domain they live in, so
+// the types and names of one domain are all made by the same tables, two equal types are the same
+// node and two equal names the same text, and tables from two compilations carry different brands.
 forall 'k.
-struct TypeTable {
+struct Tables {
     nodes: ArenaMap[TypeKind['k], Type['k], Unkeyed, 'k],
+    names: ArenaMap[Str['k], Name['k], Unkeyed, 'k],
 }
 
 forall 'k.
-impl TypeTable['k] {
-    fn new(@cx: Domain!['k]) -> TypeTable['k] {
-        TypeTable.{ nodes: ArenaMap::new(@cx) }
+impl Tables['k] {
+    fn new(@cx: Domain!['k]) -> Tables['k] {
+        Tables.{ nodes: ArenaMap::new(@cx), names: ArenaMap::new(@cx) }
     }
-
 }
 
 // `kind` with each of its sequences copied into a vec of its own.
@@ -677,7 +774,7 @@ fn own(@cx: Domain!['k], seq: Seq[T, 'k]) -> Seq[T, 'k] {
 }
 
 forall 'k.
-exposed(package) impl TypeTable['k] {
+exposed(package) impl Tables['k] {
     // The type `kind` is. A type already made is found without allocating; a new one gets sequences
     // of its own, as `kind`'s may view vecs their maker still changes.
     fn make(self, @cx: Domain!['k], kind: TypeKind['k]) -> Type['k] {
@@ -692,13 +789,45 @@ exposed(package) impl TypeTable['k] {
         }
     }
 
-    fn prim(self, @cx: Domain!['k], name: Str['k]) -> Type['k] {
+    // The name written `text`. A name already made is found without allocating.
+    fn intern(self, @cx: Domain!['k], text: Str['k]) -> Name['k] {
+        match self.names.get(&cx, text) {
+            Some(found) => found,
+            None => {
+                let made = Name.{ text };
+                self.names.insert(@cx, text, made);
+                made
+            },
+        }
+    }
+
+    // The name written `text`, if one was made.
+    fn find(self, &cx: Domain!['k], text: Str['k]) -> Option[Name['k]] {
+        self.names.get(&cx, text)
+    }
+
+    // The name written `text`, to look up with: the one made already, or else one equal to no name
+    // made so far. A path's root is always one made already, as something binds it.
+    fn known(self, &cx: Domain!['k], text: Str['k]) -> Name['k] {
+        match self.names.get(&cx, text) {
+            Some(found) => found,
+            None => Name.{ text },
+        }
+    }
+
+    // The name written `text`, as source writes it.
+    fn name(self, @cx: Domain!['k], text: Str['static]) -> Name['k] {
+        self.intern(@cx, Str::from_static(&cx, text))
+    }
+
+    fn prim(self, @cx: Domain!['k], name: Name['k]) -> Type['k] {
         self.make(@cx, TypeKind::Prim.(name))
     }
 
     // The primitive type `name`, as source writes it.
     fn primitive(self, @cx: Domain!['k], name: Str['static]) -> Type['k] {
-        self.make(@cx, TypeKind::Prim.(Str::from_static(&cx, name)))
+        let prim = self.name(@cx, name);
+        self.make(@cx, TypeKind::Prim.(prim))
     }
 
     fn bool_type(self, @cx: Domain!['k]) -> Type['k] {
@@ -717,7 +846,7 @@ exposed(package) impl TypeTable['k] {
         self.make(@cx, TypeKind::Never)
     }
 
-    fn named(self, @cx: Domain!['k], name: Str['k], args: ArenaVec[Type['k], 'k]) -> Type['k] {
+    fn named(self, @cx: Domain!['k], name: Name['k], args: ArenaVec[Type['k], 'k]) -> Type['k] {
         self.make(@cx, TypeKind::Named.(name, Seq::view(args)))
     }
 
@@ -757,7 +886,7 @@ exposed(package) impl TypeTable['k] {
         self.make(@cx, TypeKind::Ownership.(inner))
     }
 
-    fn skolem(self, @cx: Domain!['k], name: Str['k]) -> Type['k] {
+    fn skolem(self, @cx: Domain!['k], name: Name['k]) -> Type['k] {
         self.make(@cx, TypeKind::Skolem.(name))
     }
 
@@ -765,12 +894,12 @@ exposed(package) impl TypeTable['k] {
         self.make(@cx, TypeKind::Brand.(inner))
     }
 
-    fn existential(self, @cx: Domain!['k], binders: ArenaVec[Str['k], 'k], body: Type['k]) -> Type['k] {
+    fn existential(self, @cx: Domain!['k], binders: ArenaVec[Name['k], 'k], body: Type['k]) -> Type['k] {
         self.make(@cx, TypeKind::Exists.(Seq::view(binders), body))
     }
 
     // The foreach type binding `binder` in `body`, over `source`.
-    fn foreach_type(self, @cx: Domain!['k], binder: Str['k], indirect: bool, source: Type['k], body: Type['k]) -> Type['k] {
+    fn foreach_type(self, @cx: Domain!['k], binder: Name['k], indirect: bool, source: Type['k], body: Type['k]) -> Type['k] {
         self.make(@cx, TypeKind::Foreach.(ForeachType.{ binder, indirect, source, body }))
     }
 
@@ -793,24 +922,10 @@ exposed(package) impl TypeTable['k] {
     }
 }
 
-// What a compilation makes all its types and names with. Only `new_compilation` makes one, with the
-// domain its tables live in, so tables from two compilations carry different brands and never mix.
-forall 'k.
-struct Tables {
-    types: TypeTable['k],
-}
-
-forall 'k.
-exposed(package) impl Tables['k] {
-    fn types(self) -> TypeTable['k] {
-        self.types
-    }
-}
-
 // A new compilation: its domain and the tables of its types and names.
 fn new_compilation(seed: Seed) -> exists 'k. (Domain!['k], Tables['k]) {
     var exists 'c. cx = Domain!::new(seed);
-    let tables = Tables.{ types: TypeTable::new(@cx) };
+    let tables = Tables::new(@cx);
     pack 'c. (cx, tables)
 }
 
@@ -874,13 +989,13 @@ exposed(package) impl Meta['k] {
 
 forall 'k.
 exposed struct Param {
-    name: Str['k],
+    name: Name['k],
     kind: Kind,
 }
 
 forall 'k.
 exposed struct Premise {
-    trait_name: Str['k],
+    trait_name: Name['k],
     args: ArenaVec[Type['k], 'k],
 }
 
@@ -971,7 +1086,7 @@ exposed struct Exposure {
 forall 'k.
 exposed struct TypeDecl {
     // a linear type's name ends with `!`
-    name: Str['k],
+    name: Name['k],
     params: ArenaVec[Param['k], 'k],
     premises: ArenaVec[Premise['k], 'k],
     body: Type['k],
@@ -983,7 +1098,7 @@ exposed struct TypeDecl {
 forall 'k.
 exposed(package) impl TypeDecl['k] {
     fn linear(self, &cx: Domain!['k]) -> bool {
-        self.name.ends_with(&cx, Str::from_static(&cx, "!"))
+        self.name.text().ends_with(&cx, Str::from_static(&cx, "!"))
     }
 }
 
@@ -1046,7 +1161,7 @@ fn ancestor_in(&cx: Domain!['k], paths: ArenaSet[Str['k], Unkeyed, 'k], path: St
 // The closure type `{env, code}` `ty` with its code taking the environment as a place lent in `mode`:
 // the type of a closure parameter lent `&` or `@`, and of a closure literal lent to a call.
 forall 'k.
-fn lent_closure(@cx: Domain!['k], table: TypeTable['k], ty: Type['k], shared: bool) -> Type['k] {
+fn lent_closure(@cx: Domain!['k], table: Tables['k], ty: Type['k], shared: bool) -> Type['k] {
     let fields = match ty.kind(&cx) {
         Struct(fields) => fields,
         _ => return ty,
@@ -1093,9 +1208,9 @@ fn takes_lent_closure(&cx: Domain!['k], ptypes: ArenaVec[Type['k], 'k], places: 
 
 forall 'k.
 exposed struct Instr {
-    lhs: ArenaVec[Str['k], 'k],
+    lhs: ArenaVec[Name['k], 'k],
     op: Str['k],
-    args: ArenaVec[Str['k], 'k],
+    args: ArenaVec[Name['k], 'k],
     // the type operand
     ty: Option[Type['k]],
     // type arguments
@@ -1104,63 +1219,63 @@ exposed struct Instr {
     // the instruction's discharge marker
     is_unsafe: bool,
     // `open`'s brand binders
-    binders: ArenaVec[Str['k], 'k],
+    binders: ArenaVec[Name['k], 'k],
     pos: Pos,
 }
 
 forall 'k.
 exposed struct Edge {
-    target: Str['k],
-    args: ArenaVec[Str['k], 'k],
+    target: Name['k],
+    args: ArenaVec[Name['k], 'k],
     tys: ArenaVec[Type['k], 'k],
 }
 
 forall 'k.
 exposed struct Arm {
-    variant: Str['k],
+    variant: Name['k],
     edge: Edge['k],
 }
 
 forall 'k.
 exposed enum Terminator {
-    Ret(Str['k], Pos),
+    Ret(Name['k], Pos),
     Jmp(Edge['k], Pos),
     // condition, then, other
-    Jnz(Str['k], Edge['k], Edge['k], Pos),
+    Jnz(Name['k], Edge['k], Edge['k], Pos),
     // scrutinee, its enum type, one arm per variant
-    Switch(Str['k], Type['k], ArenaVec[Arm['k], 'k], Pos),
+    Switch(Name['k], Type['k], ArenaVec[Arm['k], 'k], Pos),
     Unreachable(Pos),
 }
 
 forall 'k.
 exposed struct Binding {
-    name: Str['k],
+    name: Name['k],
     ty: Type['k],
 }
 
 // A known variant of a place: `known @path = Variant`.
 forall 'k.
 exposed struct Known {
-    path: Str['k],
-    variant: Str['k],
+    path: Name['k],
+    variant: Name['k],
 }
 
 // An opened package place and the brands of its view.
 forall 'k.
 exposed struct Opened {
-    path: Str['k],
-    brands: ArenaVec[Str['k], 'k],
+    path: Name['k],
+    brands: ArenaVec[Name['k], 'k],
 }
 
 forall 'k.
 exposed struct Block {
-    label: Str['k],
+    label: Name['k],
     params: ArenaVec[Binding['k], 'k],
     instrs: ArenaVec[Instr['k], 'k],
     term: Terminator['k],
-    brands: ArenaVec[Str['k], 'k],
+    brands: ArenaVec[Name['k], 'k],
     // place paths declared empty
-    empty: ArenaVec[Str['k], 'k],
+    empty: ArenaVec[Name['k], 'k],
     known: ArenaVec[Known['k], 'k],
     opened: ArenaVec[Opened['k], 'k],
     pos: Pos,
@@ -1168,7 +1283,7 @@ exposed struct Block {
 
 forall 'k.
 exposed struct Fun {
-    name: Str['k],
+    name: Name['k],
     // quantified parameters
     params: ArenaVec[Param['k], 'k],
     premises: ArenaVec[Premise['k], 'k],
@@ -1198,7 +1313,7 @@ exposed(package) impl Fun['k] {
         let params = self.blocks.at(&cx, 0usize).params;
         var i = 0usize;
         while i < params.len(&cx) {
-            if params.at(&cx, i).name.byte_or_zero(&cx, 0usize) == b'&' {
+            if params.at(&cx, i).name.text().byte_or_zero(&cx, 0usize) == b'&' {
                 out.push(@cx, i);
             }
             i = i + 1usize;
@@ -1209,7 +1324,7 @@ exposed(package) impl Fun['k] {
 
 forall 'k.
 exposed struct Extern {
-    name: Str['k],
+    name: Name['k],
     ret: Type['k],
     ptypes: ArenaVec[Type['k], 'k],
     pos: Pos,
@@ -1217,7 +1332,7 @@ exposed struct Extern {
 
 forall 'k.
 exposed struct Method {
-    name: Str['k],
+    name: Name['k],
     ret: Type['k],
     ptypes: ArenaVec[Type['k], 'k],
     is_unsafe: bool,
@@ -1232,7 +1347,7 @@ exposed struct Method {
 /// each of the trait method's parameters as the one in the same position. False, adding nothing, when
 /// the two differ in number or kind.
 forall 'k.
-fn rename_method_params(@cx: Domain!['k], table: TypeTable['k], method: Method['k], own: ArenaVec[Param['k], 'k], sub: ArenaMap[Str['k], Type['k], Unkeyed, 'k]) -> bool {
+fn rename_method_params(@cx: Domain!['k], table: Tables['k], method: Method['k], own: ArenaVec[Param['k], 'k], sub: ArenaMap[Name['k], Type['k], Unkeyed, 'k]) -> bool {
     if own.len(&cx) != method.params.len(&cx) {
         return false;
     }
@@ -1253,8 +1368,8 @@ fn rename_method_params(@cx: Domain!['k], table: TypeTable['k], method: Method['
 
 forall 'k.
 exposed struct Trait {
-    name: Str['k],
-    params: ArenaVec[Str['k], 'k],
+    name: Name['k],
+    params: ArenaVec[Name['k], 'k],
     methods: ArenaVec[Method['k], 'k],
     home: Option[ModuleId['k]],
     // omitted kinds are Any, as in plain KURS headers
@@ -1265,7 +1380,7 @@ exposed struct Trait {
 
 forall 'k.
 exposed struct Instance {
-    trait_name: Str['k],
+    trait_name: Name['k],
     params: ArenaVec[Param['k], 'k],
     premises: ArenaVec[Premise['k], 'k],
     // one type per trait parameter
@@ -1280,7 +1395,7 @@ exposed struct Instance {
 
 forall 'k.
 exposed struct Data {
-    name: Str['k],
+    name: Name['k],
     ty: Type['k],
     // the raw form
     init: Form['k],
@@ -1292,7 +1407,7 @@ exposed struct Data {
 // program needs the value, as a type header (`backend::cgen::type_header`).
 forall 'k.
 exposed struct ConstDecl {
-    name: Str['k],
+    name: Name['k],
     // a primitive type
     ty: Type['k],
     lit: Str['k],
@@ -1301,14 +1416,14 @@ exposed struct ConstDecl {
 
 forall 'k.
 exposed struct Program {
-    types: ArenaMap[Str['k], TypeDecl['k], Unkeyed, 'k],
-    funs: ArenaMap[Str['k], Fun['k], Unkeyed, 'k],
-    externs: ArenaMap[Str['k], Extern['k], Unkeyed, 'k],
-    datas: ArenaMap[Str['k], Data['k], Unkeyed, 'k],
-    consts: ArenaMap[Str['k], ConstDecl['k], Unkeyed, 'k],
-    traits: ArenaMap[Str['k], Trait['k], Unkeyed, 'k],
+    types: ArenaMap[Name['k], TypeDecl['k], Unkeyed, 'k],
+    funs: ArenaMap[Name['k], Fun['k], Unkeyed, 'k],
+    externs: ArenaMap[Name['k], Extern['k], Unkeyed, 'k],
+    datas: ArenaMap[Name['k], Data['k], Unkeyed, 'k],
+    consts: ArenaMap[Name['k], ConstDecl['k], Unkeyed, 'k],
+    traits: ArenaMap[Name['k], Trait['k], Unkeyed, 'k],
     // trait -> its instances
-    instances: ArenaMap[Str['k], ArenaVec[Instance['k], 'k], Unkeyed, 'k],
+    instances: ArenaMap[Name['k], ArenaVec[Instance['k], 'k], Unkeyed, 'k],
 }
 
 forall 'k.

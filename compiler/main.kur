@@ -45,13 +45,13 @@ use package::check::checker::{FunKey, FunctionOrigin, check_program};
 use package::syntax::dump as syntax_dump;
 use package::infer::inference::infer;
 use package::infer::dump as infer_dump;
-use package::kurs::core::{ModuleId, Program, Type, TypeTable, new_compilation};
+use package::kurs::core::{ModuleId, Name, Program, Tables, Type, new_compilation};
 use package::kurs::serial::{parse_program, write_program};
 use package::lower::entry::entry_of;
 use package::lower::lowering::{lower, lower_inferred};
 use package::syntax::parser::parse;
 use package::kurs::readable::emit_kurs;
-use package::kurs::transfer::{copy_option_text, copy_program, copy_texts, type_copy};
+use package::kurs::transfer::{copy_name, copy_option_text, copy_program, copy_texts, type_copy};
 use package::resolve::resolver::{Package, base_name, join, parent, resolve, runtime_of};
 use package::doc::generator::generate;
 use package::resolve::dump as resolve_dump;
@@ -90,7 +90,7 @@ exposed struct Handoff {
     program: Program['k],
     counter: Fresh['k],
     // the function C's `main` enters through
-    entry: Option[Str['k]],
+    entry: Option[Name['k]],
     // `build`'s OUTPUT
     output: Option[Str['k]],
     // `c --type-header HEADER`, each `--header-type TYPE` and each `--header-const CONST`
@@ -114,9 +114,14 @@ exposed struct Handoff {
 
 // `handoff` copied from the arena of `from` into that of `to`, its types into `table`.
 forall 'a, 'b.
-fn carry(@from: Domain!['a], @to: Domain!['b], table: TypeTable['b], handoff: Handoff['a]) -> Handoff['b] {
-    Handoff.{ goal: handoff.goal, program: copy_program(@from, @to, type_copy(@to, table), handoff.program), counter: carry_fresh(&from, @to, handoff.counter),
-        entry: copy_option_text(&from, @to, handoff.entry), output: copy_option_text(&from, @to, handoff.output),
+fn carry(@from: Domain!['a], @to: Domain!['b], table: Tables['b], handoff: Handoff['a]) -> Handoff['b] {
+    let copies = type_copy(@to, table);
+    let entry = match handoff.entry {
+        Some(name) => Option::Some.(copy_name(&from, @to, copies, name)),
+        None => Option::None,
+    };
+    Handoff.{ goal: handoff.goal, program: copy_program(@from, @to, copies, handoff.program), counter: carry_fresh(&from, @to, handoff.counter),
+        entry, output: copy_option_text(&from, @to, handoff.output),
         type_header: copy_option_text(&from, @to, handoff.type_header), header_types: copy_texts(&from, @to, handoff.header_types),
         header_consts: copy_texts(&from, @to, handoff.header_consts),
         link_flags: copy_texts(&from, @to, handoff.link_flags), c_sources: copy_texts(&from, @to, handoff.c_sources),
@@ -156,7 +161,7 @@ fn copy_files(@from: Domain!['a], @to: Domain!['b], files: ArenaMap[ModuleId['a]
 fn main(args: Args) -> i32 {
     let exists 'f. (front_domain, front_tables) = new_compilation(hash_seed());
     var front = front_domain;
-    let handoff = match front_end(@front, front_tables.types(), args) {
+    let handoff = match front_end(@front, front_tables, args) {
         Some(h) => h,
         None => {
             front.dispose();
@@ -165,7 +170,7 @@ fn main(args: Args) -> i32 {
     };
     let exists 'c. (core_domain, core_tables) = new_compilation(hash_seed());
     var core = core_domain;
-    let table = core_tables.types();
+    let table = core_tables;
     let times = handoff.times;
     var started = handoff.started;
     let checked = carry(@front, @core, table, handoff);
@@ -191,7 +196,7 @@ fn main(args: Args) -> i32 {
 // The front end of every command, in the arena of `cx`: a command that only the front end does is
 // done, and gives nothing; `check`, `c` and `build` give what the core needs.
 forall 'k.
-fn front_end(@cx: Domain!['k], table: TypeTable['k], process_args: Args) -> Option[Handoff['k]] {
+fn front_end(@cx: Domain!['k], table: Tables['k], process_args: Args) -> Option[Handoff['k]] {
     // The arguments after the program's own name, viewed where C's `main` received them.
     let args: ArenaVec[Str['k], 'k] = ArenaVec::new(@cx);
     var a = 1usize;
@@ -286,7 +291,7 @@ fn front_end(@cx: Domain!['k], table: TypeTable['k], process_args: Args) -> Opti
             c_sources: ArenaVec::new(@cx), runtime: ArenaMap::new(@cx), files: ArenaMap::new(@cx), single_c: true, full_lto: false, times: false, started: Instant::now() })
     } else if command.is(&cx, "c") {
         var file: Option[Str['k]] = Option::None;
-        var entry: Option[Str['k]] = Option::None;
+        var entry: Option[Name['k]] = Option::None;
         var type_header: Option[Str['k]] = Option::None;
         let header_types: ArenaVec[Str['k], 'k] = ArenaVec::new(@cx);
         let header_consts: ArenaVec[Str['k], 'k] = ArenaVec::new(@cx);
@@ -297,7 +302,7 @@ fn front_end(@cx: Domain!['k], table: TypeTable['k], process_args: Args) -> Opti
                 if i + 1usize == args.len(&cx) || entry.is_some() {
                     usage(C_FILE);
                 }
-                entry = Option::Some.(args.at(&cx, i + 1usize));
+                entry = Option::Some.(table.intern(@cx, args.at(&cx, i + 1usize)));
                 i = i + 2usize;
             } else if arg.is(&cx, "--type-header") {
                 if i + 1usize == args.len(&cx) || type_header.is_some() {
@@ -445,7 +450,7 @@ fn stage(times: bool, name: Str['static], started: Instant) -> Instant {
 // The front end of `kursal build PATH [-o OUTPUT] [--emit-c] [--single-c] [--full-lto] [--times]`: the package resolved, its
 // signatures built, and its bodies inferred and lowered.
 forall 'k.
-fn build(@cx: Domain!['k], table: TypeTable['k], args: ArenaVec[Str['k], 'k]) -> Handoff['k] {
+fn build(@cx: Domain!['k], table: Tables['k], args: ArenaVec[Str['k], 'k]) -> Handoff['k] {
     var path: Option[Str['k]] = Option::None;
     var output: Option[Str['k]] = Option::None;
     var times = false;
@@ -505,7 +510,7 @@ fn build(@cx: Domain!['k], table: TypeTable['k], args: ArenaVec[Str['k], 'k]) ->
     let program = lower_inferred(@cx, table, r, sigs, inferred.out, counter);
     started = stage(times, "lower", started);
     // C's `main` enters the entry through its wrapper (`entry.py`).
-    let entry = entry_of(@cx, r, sigs, program);
+    let entry = entry_of(@cx, table, r, sigs, program);
     if !emit_c_only && entry.is_none() {
         fail(Buffer!::new().put("this package has no executable entry; use --emit-c to print its C"));
     }
@@ -562,7 +567,7 @@ fn build(@cx: Domain!['k], table: TypeTable['k], args: ArenaVec[Str['k], 'k]) ->
 // `--full-lto`. The command's exit status: 1 when the C compiler cannot be started, exits
 // with another status than 0 or is killed, which is reported on stderr.
 forall 'k.
-fn back_end(cx: Domain!['k], table: TypeTable['k], handoff: Handoff['k], typed: ArenaMap[FunKey['k], ArenaMap[(Str['k], Str['k]), Type['k], Unkeyed, 'k], Unkeyed, 'k], started: Instant) -> i32 {
+fn back_end(cx: Domain!['k], table: Tables['k], handoff: Handoff['k], typed: ArenaMap[FunKey['k], ArenaMap[(Name['k], Name['k]), Type['k], Unkeyed, 'k], Unkeyed, 'k], started: Instant) -> i32 {
     var cx = cx;
     var started = started;
     // The C compiler of the reference's `kursal.cc`: `$KURSAL_CC`, else Clang, at -O3.

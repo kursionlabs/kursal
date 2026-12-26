@@ -15,7 +15,7 @@ use std::str::Str;
 use std::arena::{Domain!, ref_in};
 use std::buffer::Buffer!;
 use std::fmt::Write;
-use package::kurs::core::{Seq, ancestor_in, overlap, root_of};
+use package::kurs::core::{Name, Seq, Tables, ancestor_in, overlap, root_of};
 use package::lower::placeflow::{lends, place_name};
 use package::kurs::core::{Binding, Block, Edge, Fun, Inline, Instr, Kind, Param, Premise, Terminator, Type};
 use package::kurs::core as C;
@@ -33,24 +33,24 @@ exposed struct Promotion {
     counter: Fresh['k],
     params: ArenaVec[Param['k], 'k],
     premises: ArenaVec[Premise['k], 'k],
-    value_types: ArenaMap[Str['k], Type['k], Unkeyed, 'k],
-    roots: ArenaMap[Str['k], Type['k], Unkeyed, 'k],
-    kinds: ArenaMap[Str['k], Kind, Unkeyed, 'k],
+    value_types: ArenaMap[Name['k], Type['k], Unkeyed, 'k],
+    roots: ArenaMap[Name['k], Type['k], Unkeyed, 'k],
+    kinds: ArenaMap[Name['k], Kind, Unkeyed, 'k],
     // SSA names in use
-    taken: ArenaSet[Str['k], Unkeyed, 'k],
+    taken: ArenaSet[Name['k], Unkeyed, 'k],
     serial: Ref[u64, 'k],
     helpers: ArenaVec[Fun['k], 'k],
     // an exposed product path -> its components' paths and types
-    shapes: ArenaMap[Str['k], ArenaVec[Binding['k], 'k], Unkeyed, 'k],
-    path_types: ArenaMap[Str['k], Type['k], Unkeyed, 'k],
+    shapes: ArenaMap[Name['k], ArenaVec[Binding['k], 'k], Unkeyed, 'k],
+    path_types: ArenaMap[Name['k], Type['k], Unkeyed, 'k],
     // enum paths among the contents, whose variants' payloads are exposed
-    sums: ArenaSet[Str['k], Unkeyed, 'k],
+    sums: ArenaSet[Name['k], Unkeyed, 'k],
     // block -> enum path known to hold a variant -> the variant
-    refined: ArenaMap[Str['k], ArenaMap[Str['k], Str['k], Unkeyed, 'k], Unkeyed, 'k],
+    refined: ArenaMap[Name['k], ArenaMap[Name['k], Name['k], Unkeyed, 'k], Unkeyed, 'k],
     // an arm's block -> (enum path switched on, its variant)
-    arms: ArenaMap[Str['k], (Str['k], Str['k]), Unkeyed, 'k],
+    arms: ArenaMap[Name['k], (Name['k], Name['k]), Unkeyed, 'k],
     // an arm's block -> (payload path, the parameter holding it)
-    payloads: ArenaMap[Str['k], (Str['k], Str['k]), Unkeyed, 'k],
+    payloads: ArenaMap[Name['k], (Name['k], Name['k]), Unkeyed, 'k],
 }
 
 // One block being rewritten: the SSA value holding each leaf path, the loads replaced by those
@@ -58,52 +58,53 @@ exposed struct Promotion {
 // whose payload stands for them.
 forall 'k.
 exposed struct Rewrite {
-    contents: ArenaMap[Str['k], Str['k], Unkeyed, 'k],
-    known: ArenaMap[Str['k], Str['k], Unkeyed, 'k],
-    aliases: ArenaMap[Str['k], Str['k], Unkeyed, 'k],
+    contents: ArenaMap[Name['k], Name['k], Unkeyed, 'k],
+    known: ArenaMap[Name['k], Name['k], Unkeyed, 'k],
+    aliases: ArenaMap[Name['k], Name['k], Unkeyed, 'k],
     instructions: ArenaVec[Instr['k], 'k],
-    brands: ArenaVec[Str['k], 'k],
+    brands: ArenaVec[Name['k], 'k],
 }
 
 forall 'k.
-fn instr(@cx: Domain!['k], lhs: ArenaVec[Str['k], 'k], op: Str['static], args: ArenaVec[Str['k], 'k], ty: Option[Type['k]], pos: Pos) -> Instr['k] {
+fn instr(@cx: Domain!['k], lhs: ArenaVec[Name['k], 'k], op: Str['static], args: ArenaVec[Name['k], 'k], ty: Option[Type['k]], pos: Pos) -> Instr['k] {
     Instr.{ lhs, op: Str::from_static(&cx, op), args, ty, tys: ArenaVec::new(@cx), lit: Option::None, is_unsafe: false, binders: ArenaVec::new(@cx), pos }
 }
 
 forall 'k.
-fn last_segment(&cx: Domain!['k], path: Str['k]) -> Str['k] {
-    match path.rfind_byte(&cx, b'.') {
-        Some(at) => path.skip(at + 1usize),
+fn last_segment(@cx: Domain!['k], table: Tables['k], path: Name['k]) -> Name['k] {
+    match path.text().rfind_byte(&cx, b'.') {
+        Some(at) => table.intern(@cx, path.text().skip(at + 1usize)),
         None => path,
     }
 }
 
 forall 'k.
-fn child_of(@cx: Domain!['k], path: Str['k], label: Str['k]) -> Str['k] {
-    Buffer!::new().writef_with(&cx, f"{path}.{label}").save(@cx)
+fn child_of(@cx: Domain!['k], table: Tables['k], path: Name['k], label: Name['k]) -> Name['k] {
+    table.intern(@cx, Buffer!::new().writef_with(&cx, f"{path}.{label}").save(@cx))
 }
 
 // Whether `path` lies under `parent`: `parent` and a `.` begin it.
 forall 'k.
-fn under(&cx: Domain!['k], path: Str['k], parent: Str['k]) -> bool {
+fn under(&cx: Domain!['k], path: Name['k], parent: Name['k]) -> bool {
+    let (path, parent) = (path.text(), parent.text());
     path.len() > parent.len() && path.starts_with(&cx, parent) && path.byte_or_zero(&cx, parent.len()) == b'.'
 }
 
 forall 'k.
-fn parent_of(&cx: Domain!['k], path: Str['k]) -> Str['k] {
-    match path.rfind_byte(&cx, b'.') {
-        Some(at) => path.slice(0usize, at),
+fn parent_of(@cx: Domain!['k], table: Tables['k], path: Name['k]) -> Name['k] {
+    match path.text().rfind_byte(&cx, b'.') {
+        Some(at) => table.intern(@cx, path.text().slice(0usize, at)),
         None => path,
     }
 }
 
 forall 'k.
 impl Promotion['k] {
-    fn fresh(self, @cx: Domain!['k]) -> Str['k] {
-        var name = Str::from_static(&cx, "");
+    fn fresh(self, @cx: Domain!['k]) -> Name['k] {
+        var name = self.types.table.name(@cx, "");
         var going = true;
         while going {
-            name = Buffer!::new().put("%#contents").put(self.serial.copy(&cx)).save(@cx);
+            name = self.types.table.intern(@cx, Buffer!::new().put("%#contents").put(self.serial.copy(&cx)).save(@cx));
             self.serial.set(@cx, self.serial.copy(&cx) + 1u64);
             going = self.taken.contains(&cx, name);
         }
@@ -111,27 +112,27 @@ impl Promotion['k] {
         name
     }
 
-    fn restricted(self, &cx: Domain!['k], path: Str['k]) -> bool {
-        self.roots.contains(&cx, root_of(&cx, path))
+    fn restricted(self, &cx: Domain!['k], path: Name['k]) -> bool {
+        self.roots.contains(&cx, self.types.table.known(&cx, root_of(&cx, path.text())))
     }
 
-    fn unsupported(self, @cx: Domain!['k], path: Str['k]) -> ! {
-        self.r.fail(&cx, Buffer!::new().put("frontend limitation: locally branded value '").write(&cx, place_name(@cx, path))
+    fn unsupported(self, @cx: Domain!['k], path: Name['k]) -> ! {
+        self.r.fail(&cx, Buffer!::new().put("frontend limitation: locally branded value '").write(&cx, place_name(@cx, path.text()))
             .put("' requires structural SSA lowering; pass it by value to a generic function"), self.fun.pos)
     }
 
-    fn expose(self, @cx: Domain!['k], path: Str['k]) {
+    fn expose(self, @cx: Domain!['k], path: Name['k]) {
         if self.path_types.contains(&cx, path) {
             return;
         }
-        let parent = parent_of(&cx, path);
+        let parent = parent_of(@cx, self.types.table, path);
         self.expose(@cx, parent);
         if !self.shapes.contains(&cx, parent) {
             let fields: ArenaVec[Binding['k], 'k] = ArenaVec::new(@cx);
             let shape = self.types.shape(@cx, self.path_types.at(&cx, parent), self.fun.home);
             match shape.kind(&cx) {
                 Enum(variants) => {
-                    let label = last_segment(&cx, path);
+                    let label = last_segment(@cx, self.types.table, path);
                     var k = 0usize;
                     while k < variants.len(&cx) {
                         if variants.at(&cx, k).name.eq(&cx, label) {
@@ -151,7 +152,7 @@ impl Promotion['k] {
                 Tuple(elems) => {
                     var k = 0usize;
                     while k < elems.len(&cx) {
-                        fields.push(@cx, Binding.{ name: Buffer!::new().put(k).save(@cx), ty: elems.at(&cx, k) });
+                        fields.push(@cx, Binding.{ name: self.types.table.intern(@cx, Buffer!::new().put(k).save(@cx)), ty: elems.at(&cx, k) });
                         k = k + 1usize;
                     }
                 },
@@ -167,7 +168,7 @@ impl Promotion['k] {
             let children: ArenaVec[Binding['k], 'k] = ArenaVec::new(@cx);
             var k = 0usize;
             while k < fields.len(&cx) {
-                let child = Buffer!::new().write(&cx, parent).put(".").write(&cx, fields.at(&cx, k).name).save(@cx);
+                let child = self.types.table.intern(@cx, Buffer!::new().write(&cx, parent.text()).put(".").write(&cx, fields.at(&cx, k).name.text()).save(@cx));
                 children.push(@cx, Binding.{ name: child, ty: fields.at(&cx, k).ty });
                 self.path_types.insert(@cx, child, fields.at(&cx, k).ty);
                 k = k + 1usize;
@@ -179,7 +180,7 @@ impl Promotion['k] {
         }
     }
 
-    fn is_sum(self, @cx: Domain!['k], path: Str['k]) -> bool {
+    fn is_sum(self, @cx: Domain!['k], path: Name['k]) -> bool {
         match self.types.shape(@cx, self.path_types.at(&cx, path), self.fun.home).kind(&cx) {
             Enum(_variants) => true,
             _ => false,
@@ -188,7 +189,7 @@ impl Promotion['k] {
 
     // A path the validation names in a block header: exposed, and recorded as refined when the header
     // knows its variant.
-    fn header_path(self, @cx: Domain!['k], block: Block['k], path: Str['k]) {
+    fn header_path(self, @cx: Domain!['k], block: Block['k], path: Name['k]) {
         if !self.restricted(&cx, path) {
             return;
         }
@@ -220,7 +221,7 @@ impl Promotion['k] {
                     self.unsupported(@cx, path);
                 }
                 refined.insert(@cx, path, variant);
-                self.expose(@cx, child_of(@cx, path, variant));
+                self.expose(@cx, child_of(@cx, self.types.table, path, variant));
             }
             k = k + 1usize;
         }
@@ -229,7 +230,7 @@ impl Promotion['k] {
     // Checks every use of a branded root before anything changes; opened roots need their own
     // representation.
     fn validate(self, @cx: Domain!['k]) {
-        let entries: ArenaMap[Str['k], usize, Unkeyed, 'k] = ArenaMap::new(@cx);
+        let entries: ArenaMap[Name['k], usize, Unkeyed, 'k] = ArenaMap::new(@cx);
         var c = 0usize;
         while c < self.fun.blocks.len(&cx) {
             match self.fun.blocks.at(&cx, c).term {
@@ -310,7 +311,7 @@ impl Promotion['k] {
         }
     }
 
-    fn under_sum(self, &cx: Domain!['k], path: Str['k]) -> bool {
+    fn under_sum(self, &cx: Domain!['k], path: Name['k]) -> bool {
         var k = 0usize;
         while k < self.sums.positions(&cx) {
             match self.sums.key_at(&cx, k) {
@@ -325,24 +326,24 @@ impl Promotion['k] {
     }
 
     // Puts `path` among the contents whole, building it from its parts or its variant's payload.
-    fn materialize(self, @cx: Domain!['k], w: Rewrite['k], path: Str['k]) {
+    fn materialize(self, @cx: Domain!['k], w: Rewrite['k], path: Name['k]) {
         if !w.contents.contains(&cx, path) {
             let made = self.extract(@cx, w, path, false);
             w.contents.insert(@cx, path, made);
         }
     }
 
-    fn read(self, @cx: Domain!['k], w: Rewrite['k], path: Str['k]) -> Str['k] {
+    fn read(self, @cx: Domain!['k], w: Rewrite['k], path: Name['k]) -> Name['k] {
         match w.contents.get(&cx, path) {
             Some(v) => v,
-            None => self.r.fail(&cx, Buffer!::new().put("locally branded value '").write(&cx, place_name(@cx, path)).put("' is unavailable"), self.fun.pos),
+            None => self.r.fail(&cx, Buffer!::new().put("locally branded value '").write(&cx, place_name(@cx, path.text())).put("' is unavailable"), self.fun.pos),
         }
     }
 
-    fn install(self, @cx: Domain!['k], w: Rewrite['k], path: Str['k], operand: Str['k]) {
+    fn install(self, @cx: Domain!['k], w: Rewrite['k], path: Name['k], operand: Name['k]) {
         match self.shapes.get(&cx, path) {
             Some(children) => {
-                let names: ArenaVec[Str['k], 'k] = ArenaVec::new(@cx);
+                let names: ArenaVec[Name['k], 'k] = ArenaVec::new(@cx);
                 var k = 0usize;
                 while k < children.len(&cx) {
                     names.push(@cx, self.fresh(@cx));
@@ -359,10 +360,10 @@ impl Promotion['k] {
         }
     }
 
-    fn extract(self, @cx: Domain!['k], w: Rewrite['k], path: Str['k], copy: bool) -> Str['k] {
+    fn extract(self, @cx: Domain!['k], w: Rewrite['k], path: Name['k], copy: bool) -> Name['k] {
         match self.shapes.get(&cx, path) {
             Some(children) => {
-                let names: ArenaVec[Str['k], 'k] = ArenaVec::new(@cx);
+                let names: ArenaVec[Name['k], 'k] = ArenaVec::new(@cx);
                 var k = 0usize;
                 while k < children.len(&cx) {
                     names.push(@cx, self.extract(@cx, w, children.at(&cx, k).name, copy));
@@ -375,11 +376,11 @@ impl Promotion['k] {
             None => {
                 if !w.contents.contains(&cx, path) && w.known.contains(&cx, path) {
                     let variant = w.known.at(&cx, path);
-                    let inner = self.extract(@cx, w, child_of(@cx, path, variant), copy);
+                    let inner = self.extract(@cx, w, child_of(@cx, self.types.table, path, variant), copy);
                     let name = self.fresh(@cx);
                     w.instructions.push(@cx, Instr.{ lhs: ArenaVec::one(@cx, name), op: Str::from_static(&cx, "construct_variant"),
                         args: ArenaVec::one(@cx, inner), ty: Option::Some.(self.path_types.at(&cx, path)), tys: ArenaVec::new(@cx),
-                        lit: Option::Some.(variant), is_unsafe: false, binders: ArenaVec::new(@cx), pos: self.fun.pos });
+                        lit: Option::Some.(variant.text()), is_unsafe: false, binders: ArenaVec::new(@cx), pos: self.fun.pos });
                     if !copy {
                         w.known.remove(@cx, path);
                     }
@@ -397,10 +398,10 @@ impl Promotion['k] {
         }
     }
 
-    fn value(self, @cx: Domain!['k], w: Rewrite['k], name: Str['k]) -> Str['k] {
-        if name.starts_with(&cx, Str::from_static(&cx, "&*")) {
-            let inner = name.skip(2usize);
-            return Buffer!::new().put("&*").write(&cx, w.aliases.get_or(&cx, inner, inner)).save(@cx);
+    fn value(self, @cx: Domain!['k], w: Rewrite['k], name: Name['k]) -> Name['k] {
+        if name.text().starts_with(&cx, Str::from_static(&cx, "&*")) {
+            let inner = self.types.table.known(&cx, name.text().skip(2usize));
+            return self.types.table.intern(@cx, Buffer!::new().put("&*").write(&cx, w.aliases.get_or(&cx, inner, inner).text()).save(@cx));
         }
         w.aliases.get_or(&cx, name, name)
     }
@@ -468,7 +469,7 @@ impl Promotion['k] {
                 None => (),
             };
             let target = program.funs.at(&cx, callee);
-            let names: ArenaVec[Str['k], 'k] = ArenaVec::new(@cx);
+            let names: ArenaVec[Name['k], 'k] = ArenaVec::new(@cx);
             var k = 0usize;
             while k < target.params.len(&cx) {
                 names.push(@cx, target.params.at(&cx, k).name);
@@ -476,7 +477,7 @@ impl Promotion['k] {
             }
             (names, target.ptypes)
         };
-        let sub: ArenaMap[Str['k], Type['k], Unkeyed, 'k] = ArenaMap::new(@cx);
+        let sub: ArenaMap[Name['k], Type['k], Unkeyed, 'k] = ArenaMap::new(@cx);
         var k = 0usize;
         while k < names.len(&cx) && k < ins.tys.len(&cx) {
             sub.insert(@cx, names.at(&cx, k), ins.tys.at(&cx, k));
@@ -497,7 +498,7 @@ impl Promotion['k] {
         let offset = if ins.op.is(&cx, "trait_call") { 2usize } else { 1usize };
         let operands = ins.args.skip(@cx, offset);
         let borrowed: ArenaVec[usize, 'k] = ArenaVec::new(@cx);
-        let paths: ArenaVec[(usize, Str['k]), 'k] = ArenaVec::new(@cx);
+        let paths: ArenaVec[(usize, Name['k]), 'k] = ArenaVec::new(@cx);
         var k = 0usize;
         while k < operands.len(&cx) {
             let p = operands.at(&cx, k);
@@ -509,7 +510,7 @@ impl Promotion['k] {
             }
             k = k + 1usize;
         }
-        let indirect = ins.op.is(&cx, "call") && ins.args.at(&cx, 0usize).starts_with(&cx, Str::from_static(&cx, "%"));
+        let indirect = ins.op.is(&cx, "call") && ins.args.at(&cx, 0usize).text().starts_with(&cx, Str::from_static(&cx, "%"));
         let shared = self.callee_shared(@cx, ins, indirect);
         k = 0usize;
         while k < paths.len(&cx) {
@@ -517,7 +518,7 @@ impl Promotion['k] {
             var j = k + 1usize;
             while j < paths.len(&cx) {
                 let (b, q) = paths.at(&cx, j);
-                if overlap(&cx, p, q) && !(shared.contains(&cx, a) && shared.contains(&cx, b)) {
+                if overlap(&cx, p.text(), q.text()) && !(shared.contains(&cx, a) && shared.contains(&cx, b)) {
                     self.r.fail(&cx, Buffer!::new().put("lent places overlap"), ins.pos);
                 }
                 j = j + 1usize;
@@ -532,15 +533,15 @@ impl Promotion['k] {
             generic.push(@cx, Param.{ name: w.brands.at(&cx, k), kind: Kind::Brand });
             k = k + 1usize;
         }
-        var name = Buffer!::new().write(&cx, self.fun.name).put("#lend").write(&cx, self.fresh(@cx).skip(1usize)).save(@cx);
+        var name = self.types.table.intern(@cx, Buffer!::new().write(&cx, self.fun.name.text()).put("#lend").write(&cx, self.fresh(@cx).text().skip(1usize)).save(@cx));
         while self.types.program.funs.contains(&cx, name) {
-            name = Buffer!::new().write(&cx, name).put("_").save(@cx);
+            name = self.types.table.intern(@cx, Buffer!::new().write(&cx, name.text()).put("_").save(@cx));
         }
-        let argument_names: ArenaVec[Str['k], 'k] = ArenaVec::new(@cx);
+        let argument_names: ArenaVec[Name['k], 'k] = ArenaVec::new(@cx);
         k = 0usize;
         while k < operands.len(&cx) {
             let p = operands.at(&cx, k);
-            argument_names.push(@cx, Buffer!::new().put(if p.starts_with(&cx, Str::from_static(&cx, "&")) && !self.restricted(&cx, p) { "&a" } else { "%a" }).put(k).save(@cx));
+            argument_names.push(@cx, self.types.table.intern(@cx, Buffer!::new().put(if p.text().starts_with(&cx, Str::from_static(&cx, "&")) && !self.restricted(&cx, p) { "&a" } else { "%a" }).put(k).save(@cx)));
             k = k + 1usize;
         }
         let bindings: ArenaVec[Binding['k], 'k] = ArenaVec::new(@cx);
@@ -549,7 +550,7 @@ impl Promotion['k] {
             bindings.push(@cx, Binding.{ name: argument_names.at(&cx, k), ty: ptypes.at(&cx, k) });
             k = k + 1usize;
         }
-        let actuals: ArenaVec[Str['k], 'k] = ArenaVec::new(@cx);
+        let actuals: ArenaVec[Name['k], 'k] = ArenaVec::new(@cx);
         k = 0usize;
         while k < operands.len(&cx) {
             let p = operands.at(&cx, k);
@@ -558,9 +559,9 @@ impl Promotion['k] {
         }
         var head = ins.args.slice(@cx, 0usize, offset);
         if indirect {
-            bindings.insert(@cx, 0usize, Binding.{ name: Str::from_static(&cx, "%callee"), ty: self.value_types.at(&cx, ins.args.at(&cx, 0usize)) });
+            bindings.insert(@cx, 0usize, Binding.{ name: self.types.table.name(@cx, "%callee"), ty: self.value_types.at(&cx, ins.args.at(&cx, 0usize)) });
             actuals.insert(@cx, 0usize, ins.args.at(&cx, 0usize));
-            head = ArenaVec::one(@cx, Str::from_static(&cx, "%callee"));
+            head = ArenaVec::one(@cx, self.types.table.name(@cx, "%callee"));
         }
         let locals: ArenaVec[Binding['k], 'k] = ArenaVec::new(@cx);
         let body: ArenaVec[Instr['k], 'k] = ArenaVec::new(@cx);
@@ -568,15 +569,15 @@ impl Promotion['k] {
         k = 0usize;
         while k < borrowed.len(&cx) {
             let b = borrowed.at(&cx, k);
-            let slot = Buffer!::new().put("&slot").put(b).save(@cx);
+            let slot = self.types.table.intern(@cx, Buffer!::new().put("&slot").put(b).save(@cx));
             locals.push(@cx, Binding.{ name: slot, ty: ptypes.at(&cx, b) });
-            body.push(@cx, instr(@cx, ArenaVec::one(@cx, Buffer!::new().put("%unit").put(b).save(@cx)), "store", ArenaVec::two(@cx, slot, argument_names.at(&cx, b)), Option::None, ins.pos));
+            body.push(@cx, instr(@cx, ArenaVec::one(@cx, self.types.table.intern(@cx, Buffer!::new().put("%unit").put(b).save(@cx))), "store", ArenaVec::two(@cx, slot, argument_names.at(&cx, b)), Option::None, ins.pos));
             forwarded.set(@cx, b, slot);
             k = k + 1usize;
         }
         let call_args = head.clone(@cx);
         call_args.append(@cx, forwarded);
-        body.push(@cx, Instr.{ lhs: ArenaVec::one(@cx, Str::from_static(&cx, "%result")), op: ins.op, args: call_args, ty: Option::None, tys: ins.tys,
+        body.push(@cx, Instr.{ lhs: ArenaVec::one(@cx, self.types.table.name(@cx, "%result")), op: ins.op, args: call_args, ty: Option::None, tys: ins.tys,
             lit: Option::None, is_unsafe: ins.is_unsafe, binders: ArenaVec::new(@cx), pos: ins.pos });
         let never = match result.kind(&cx) {
             Never => true,
@@ -585,22 +586,22 @@ impl Promotion['k] {
         let (ret, term) = if never {
             (result, Terminator::Unreachable.(ins.pos))
         } else {
-            let restored: ArenaVec[Str['k], 'k] = ArenaVec::new(@cx);
+            let restored: ArenaVec[Name['k], 'k] = ArenaVec::new(@cx);
             let elems: ArenaVec[Type['k], 'k] = ArenaVec::new(@cx);
             k = 0usize;
             while k < borrowed.len(&cx) {
                 let b = borrowed.at(&cx, k);
-                let n = Buffer!::new().put("%restored").put(b).save(@cx);
+                let n = self.types.table.intern(@cx, Buffer!::new().put("%restored").put(b).save(@cx));
                 restored.push(@cx, n);
                 elems.push(@cx, ptypes.at(&cx, b));
-                body.push(@cx, instr(@cx, ArenaVec::one(@cx, n), "load", ArenaVec::one(@cx, Buffer!::new().put("&slot").put(b).save(@cx)), Option::None, ins.pos));
+                body.push(@cx, instr(@cx, ArenaVec::one(@cx, n), "load", ArenaVec::one(@cx, self.types.table.intern(@cx, Buffer!::new().put("&slot").put(b).save(@cx))), Option::None, ins.pos));
                 k = k + 1usize;
             }
             elems.push(@cx, result);
             let ret = self.types.table.tuple_of(@cx, elems);
-            restored.push(@cx, Str::from_static(&cx, "%result"));
-            body.push(@cx, instr(@cx, ArenaVec::one(@cx, Str::from_static(&cx, "%out")), "construct", restored, Option::Some.(ret), ins.pos));
-            (ret, Terminator::Ret.(Str::from_static(&cx, "%out"), ins.pos))
+            restored.push(@cx, self.types.table.name(@cx, "%result"));
+            body.push(@cx, instr(@cx, ArenaVec::one(@cx, self.types.table.name(@cx, "%out")), "construct", restored, Option::Some.(ret), ins.pos));
+            (ret, Terminator::Ret.(self.types.table.name(@cx, "%out"), ins.pos))
         };
         let ptys: ArenaVec[Type['k], 'k] = ArenaVec::new(@cx);
         k = 0usize;
@@ -613,13 +614,13 @@ impl Promotion['k] {
         k = 0usize;
         while k < shared.len(&cx) {
             let at = shared.at(&cx, k);
-            if at < argument_names.len(&cx) && argument_names.at(&cx, at).starts_with(&cx, Str::from_static(&cx, "&")) {
+            if at < argument_names.len(&cx) && argument_names.at(&cx, at).text().starts_with(&cx, Str::from_static(&cx, "&")) {
                 let shift = if indirect { 1usize } else { 0usize };
                 lent_shared.push(@cx, at + shift);
             }
             k = k + 1usize;
         }
-        let entry = Block.{ label: Str::from_static(&cx, "entry"), params: bindings, instrs: body, term, brands: ArenaVec::new(@cx), empty: ArenaVec::new(@cx),
+        let entry = Block.{ label: self.types.table.name(@cx, "entry"), params: bindings, instrs: body, term, brands: ArenaVec::new(@cx), empty: ArenaVec::new(@cx),
             known: ArenaVec::new(@cx), opened: ArenaVec::new(@cx), pos: Pos.{ line: 0u32, col: 0u32 } };
         self.helpers.push(@cx, Fun.{ name, params: generic, premises: self.premises, ret, ptypes: ptys, blocks: ArenaVec::one(@cx, entry), locals,
             is_unsafe: ins.is_unsafe, home: self.fun.home, pos: ins.pos, shared: lent_shared, inline: Inline::Free, exposure: Option::None });
@@ -640,7 +641,7 @@ impl Promotion['k] {
         let output = self.fresh(@cx);
         w.instructions.push(@cx, Instr.{ lhs: ArenaVec::one(@cx, output), op: Str::from_static(&cx, "call"), args: call_args, ty: Option::None, tys, lit: Option::None,
             is_unsafe: ins.is_unsafe, binders: ArenaVec::new(@cx), pos: ins.pos });
-        let replacements: ArenaVec[Str['k], 'k] = ArenaVec::new(@cx);
+        let replacements: ArenaVec[Name['k], 'k] = ArenaVec::new(@cx);
         k = 0usize;
         while k < borrowed.len(&cx) {
             replacements.push(@cx, self.fresh(@cx));
@@ -656,7 +657,7 @@ impl Promotion['k] {
         }
     }
 
-    fn edge(self, @cx: Domain!['k], w: Rewrite['k], incoming: ArenaMap[Str['k], ArenaMap[Str['k], Str['k], Unkeyed, 'k], Unkeyed, 'k], e: Edge['k]) {
+    fn edge(self, @cx: Domain!['k], w: Rewrite['k], incoming: ArenaMap[Name['k], ArenaMap[Name['k], Name['k], Unkeyed, 'k], Unkeyed, 'k], e: Edge['k]) {
         let needed = incoming.at(&cx, e.target);
         var m = 0usize;
         while m < needed.positions(&cx) {
@@ -682,7 +683,7 @@ impl Promotion['k] {
         }
     }
 
-    fn rewrite(self, @cx: Domain!['k], b: usize, incoming: ArenaMap[Str['k], ArenaMap[Str['k], Str['k], Unkeyed, 'k], Unkeyed, 'k]) {
+    fn rewrite(self, @cx: Domain!['k], b: usize, incoming: ArenaMap[Name['k], ArenaMap[Name['k], Name['k], Unkeyed, 'k], Unkeyed, 'k]) {
         let block = self.fun.blocks.at(&cx, b);
         let w = Rewrite.{ contents: incoming.at(&cx, block.label).clone(@cx), known: self.refined.at(&cx, block.label).clone(@cx), aliases: ArenaMap::new(@cx),
             instructions: ArenaVec::new(@cx), brands: block.brands.clone(@cx) };
@@ -704,7 +705,7 @@ impl Promotion['k] {
             if ins.op.is(&cx, "open") {
                 w.brands.append(@cx, ins.binders);
             }
-            let first = if ins.args.is_empty(&cx) { Str::from_static(&cx, "") } else { ins.args.at(&cx, 0usize) };
+            let first = if ins.args.is_empty(&cx) { self.types.table.name(@cx, "") } else { ins.args.at(&cx, 0usize) };
             if ins.op.is(&cx, "store") && self.restricted(&cx, first) {
                 w.known.remove(@cx, first);
                 self.install(@cx, w, first, ins.args.at(&cx, 1usize));
@@ -751,7 +752,7 @@ impl Promotion['k] {
         };
         block.instrs.clear(@cx);
         block.instrs.append(@cx, w.instructions);
-        let empty: ArenaVec[Str['k], 'k] = ArenaVec::new(@cx);
+        let empty: ArenaVec[Name['k], 'k] = ArenaVec::new(@cx);
         i = 0usize;
         while i < block.empty.len(&cx) {
             if !self.restricted(&cx, block.empty.at(&cx, i)) {
@@ -771,7 +772,7 @@ impl Promotion['k] {
         self.fun.blocks.set(@cx, b, Block.{ term, empty, known, ..rest });
     }
 
-    fn any_restricted(self, &cx: Domain!['k], args: ArenaVec[Str['k], 'k]) -> bool {
+    fn any_restricted(self, &cx: Domain!['k], args: ArenaVec[Name['k], 'k]) -> bool {
         var k = 0usize;
         while k < args.len(&cx) {
             if self.restricted(&cx, args.at(&cx, k)) {
@@ -787,12 +788,12 @@ impl Promotion['k] {
 // instance's first) to SSA values, in place, and returns the lending helpers this needs.
 // `value_types` holds the types of `fun`'s SSA values.
 forall 'k.
-fn promote_locals(@cx: Domain!['k], fun: Fun['k], types: Types['k], params: ArenaVec[Param['k], 'k], premises: ArenaVec[Premise['k], 'k], value_types: ArenaMap[Str['k], Type['k], Unkeyed, 'k],
+fn promote_locals(@cx: Domain!['k], fun: Fun['k], types: Types['k], params: ArenaVec[Param['k], 'k], premises: ArenaVec[Premise['k], 'k], value_types: ArenaMap[Name['k], Type['k], Unkeyed, 'k],
                   r: Resolver['k], counter: Fresh['k]) -> ArenaVec[Fun['k], 'k] {
-    let allowed: ArenaSet[Str['k], Unkeyed, 'k] = ArenaSet::new(@cx);
+    let allowed: ArenaSet[Name['k], Unkeyed, 'k] = ArenaSet::new(@cx);
     // `'static` is every function's: formation lets a local's type mention it (`Formation::generic_brands`).
-    allowed.insert(@cx, Str::from_static(&cx, "static"));
-    let kinds: ArenaMap[Str['k], Kind, Unkeyed, 'k] = ArenaMap::new(@cx);
+    allowed.insert(@cx, types.table.name(@cx, "static"));
+    let kinds: ArenaMap[Name['k], Kind, Unkeyed, 'k] = ArenaMap::new(@cx);
     var i = 0usize;
     while i < params.len(&cx) {
         if C::same_kind(params.at(&cx, i).kind, Kind::Brand) {
@@ -801,7 +802,7 @@ fn promote_locals(@cx: Domain!['k], fun: Fun['k], types: Types['k], params: Aren
         kinds.insert(@cx, params.at(&cx, i).name, params.at(&cx, i).kind);
         i = i + 1usize;
     }
-    let roots: ArenaMap[Str['k], Type['k], Unkeyed, 'k] = ArenaMap::new(@cx);
+    let roots: ArenaMap[Name['k], Type['k], Unkeyed, 'k] = ArenaMap::new(@cx);
     i = 0usize;
     while i < fun.locals.len(&cx) {
         let brands = free_brands(@cx, fun.locals.at(&cx, i).ty).keys(@cx);
@@ -819,7 +820,7 @@ fn promote_locals(@cx: Domain!['k], fun: Fun['k], types: Types['k], params: Aren
     if roots.is_empty(&cx) {
         return ArenaVec::new(@cx);
     }
-    let taken: ArenaSet[Str['k], Unkeyed, 'k] = ArenaSet::new(@cx);
+    let taken: ArenaSet[Name['k], Unkeyed, 'k] = ArenaSet::new(@cx);
     i = 0usize;
     while i < fun.blocks.len(&cx) {
         let block = fun.blocks.at(&cx, i);
@@ -845,7 +846,7 @@ fn promote_locals(@cx: Domain!['k], fun: Fun['k], types: Types['k], params: Aren
         refined: ArenaMap::new(@cx), arms: ArenaMap::new(@cx), payloads: ArenaMap::new(@cx) };
     p.validate(@cx);
     // the leaf paths: those not decomposed further
-    let leaves: ArenaMap[Str['k], Type['k], Unkeyed, 'k] = ArenaMap::new(@cx);
+    let leaves: ArenaMap[Name['k], Type['k], Unkeyed, 'k] = ArenaMap::new(@cx);
     let paths = p.path_types.keys(@cx);
     i = 0usize;
     while i < paths.len(&cx) {
@@ -855,7 +856,7 @@ fn promote_locals(@cx: Domain!['k], fun: Fun['k], types: Types['k], params: Aren
         i = i + 1usize;
     }
     // the SSA parameter that brings each leaf's contents into each block
-    let incoming: ArenaMap[Str['k], ArenaMap[Str['k], Str['k], Unkeyed, 'k], Unkeyed, 'k] = ArenaMap::new(@cx);
+    let incoming: ArenaMap[Name['k], ArenaMap[Name['k], Name['k], Unkeyed, 'k], Unkeyed, 'k] = ArenaMap::new(@cx);
     i = 0usize;
     while i < fun.blocks.len(&cx) {
         let block = fun.blocks.at(&cx, i);
@@ -867,7 +868,7 @@ fn promote_locals(@cx: Domain!['k], fun: Fun['k], types: Types['k], params: Aren
             match refined.key_at(&cx, r) {
                 Some(q) => if held.contains(&cx, q) {
                     held.remove(@cx, q);
-                    let payload = child_of(@cx, q, refined.at(&cx, q));
+                    let payload = child_of(@cx, types.table, q, refined.at(&cx, q));
                     held.insert(@cx, payload, p.path_types.at(&cx, payload));
                 },
                 None => (),
@@ -875,14 +876,14 @@ fn promote_locals(@cx: Domain!['k], fun: Fun['k], types: Types['k], params: Aren
             r = r + 1usize;
         }
         let leaf_paths = held.keys(@cx);
-        let contents: ArenaMap[Str['k], Str['k], Unkeyed, 'k] = ArenaMap::new(@cx);
+        let contents: ArenaMap[Name['k], Name['k], Unkeyed, 'k] = ArenaMap::new(@cx);
         if i > 0usize {
             let empty: ArenaSet[Str['k], Unkeyed, 'k] = ArenaSet::new(@cx);
-            empty.insert_all(@cx, block.empty);
+            block.empty.each(@cx, |@cx, path: Name['k]| { empty.insert(@cx, path.text()); });
             var k = 0usize;
             while k < leaf_paths.len(&cx) {
                 let leaf = leaf_paths.at(&cx, k);
-                if !ancestor_in(&cx, empty, leaf) {
+                if !ancestor_in(&cx, empty, leaf.text()) {
                     let v = p.fresh(@cx);
                     contents.insert(@cx, leaf, v);
                 }
@@ -899,7 +900,7 @@ fn promote_locals(@cx: Domain!['k], fun: Fun['k], types: Types['k], params: Aren
                 if !knows {
                     p.unsupported(@cx, q);
                 }
-                let payload = child_of(@cx, q, variant);
+                let payload = child_of(@cx, types.table, q, variant);
                 let name = match contents.remove(@cx, payload) {
                     Some(v) => v,
                     None => p.fresh(@cx),

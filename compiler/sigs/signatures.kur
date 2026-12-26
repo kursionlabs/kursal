@@ -29,7 +29,7 @@ use std::str::Str;
 use std::arena::{Domain!, concat, ref_in};
 use std::buffer::Buffer!;
 use std::fmt::Write;
-use package::kurs::core::{Exposure, ExposureMode, ForeachType, Kind, Member, ModuleId, Param, Premise, Program, Seq, Type, TypeDecl, TypeKind, TypeTable};
+use package::kurs::core::{Exposure, ExposureMode, ForeachType, Kind, Member, ModuleId, Name, Param, Premise, Program, Seq, Tables, Type, TypeDecl, TypeKind};
 use package::kurs::core as C;
 use package::types::layout::{check_type_expansion, check_written_type};
 use package::types::literals::valid_literal;
@@ -106,7 +106,7 @@ fn sig_error_static(&cx: Domain!['k], message: Str['static]) -> Result[T, SigErr
 forall 'k.
 exposed struct Sig {
     // its core name
-    name: Str['k],
+    name: Name['k],
     // the Decl, or none for an instance or trait method
     decl: Option[Decl['k]],
     // forall Params, implicit closure environments included
@@ -127,7 +127,7 @@ exposed struct Sig {
 // An instance header before its method bodies have been lowered to core functions.
 forall 'k.
 exposed struct InstanceSig {
-    trait_name: Str['k],
+    trait_name: Name['k],
     params: ArenaVec[Param['k], 'k],
     premises: ArenaVec[Premise['k], 'k],
     head: ArenaVec[Type['k], 'k],
@@ -157,7 +157,7 @@ exposed enum ConstValue {
 
 // `value[2]`: the constant's type.
 forall 'k.
-fn const_type(@cx: Domain!['k], table: TypeTable['k], value: ConstValue['k]) -> Option[Type['k]] {
+fn const_type(@cx: Domain!['k], table: Tables['k], value: ConstValue['k]) -> Option[Type['k]] {
     match value {
         Int(_v, ty) => Option::Some.(ty),
         Bool(_b) => Option::Some.(table.bool_type(@cx)),
@@ -196,7 +196,7 @@ fn is_op(value: ConstValue['k]) -> bool {
 
 // Whether `value` is a `bool` constant.
 forall 'k.
-fn is_boolean(@cx: Domain!['k], table: TypeTable['k], value: ConstValue['k]) -> bool {
+fn is_boolean(@cx: Domain!['k], table: Tables['k], value: ConstValue['k]) -> bool {
     match value {
         Bool(_b) => true,
         Op(_o, _a, ty) => ty.eq(&cx, table.bool_type(@cx)),
@@ -223,7 +223,7 @@ fn floating_of(&cx: Domain!['k], value: ConstValue['k]) -> Option[Str['k]] {
         _ => return Option::None,
     };
     match ty.kind(&cx) {
-        Prim(name) => if C::is_float(&cx, name) { Option::Some.(name) } else { Option::None },
+        Prim(name) => if C::is_float(&cx, name.text()) { Option::Some.(name.text()) } else { Option::None },
         _ => Option::None,
     }
 }
@@ -233,7 +233,7 @@ forall 'k.
 fn integer_type(&cx: Domain!['k], ty: Option[Type['k]]) -> Option[Str['k]] {
     match ty {
         Some(t) => match t.kind(&cx) {
-            Prim(name) => if C::is_integer(&cx, name) { Option::Some.(name) } else { Option::None },
+            Prim(name) => if C::is_integer(&cx, name.text()) { Option::Some.(name.text()) } else { Option::None },
             _ => Option::None,
         },
         None => Option::None,
@@ -244,7 +244,7 @@ forall 'k.
 fn is_float_type(&cx: Domain!['k], ty: Option[Type['k]]) -> bool {
     match ty {
         Some(t) => match t.kind(&cx) {
-            Prim(name) => C::is_float(&cx, name),
+            Prim(name) => C::is_float(&cx, name.text()),
             _ => false,
         },
         None => false,
@@ -260,7 +260,7 @@ fn is_signed(&cx: Domain!['k], name: Str['k]) -> bool {
 forall 'k.
 fn is_negative(&cx: Domain!['k], value: u64, ty: Type['k]) -> bool {
     match ty.kind(&cx) {
-        Prim(name) => is_signed(&cx, name) && value >= 9223372036854775808u64,
+        Prim(name) => is_signed(&cx, name.text()) && value >= 9223372036854775808u64,
         _ => false,
     }
 }
@@ -276,7 +276,7 @@ fn sign_bit() -> u64 {
 // A builtin type and its arguments: one brand for `Brand`, one type for the others but `Never`,
 // which takes none. Any other builtin is no type (`not_a_type`).
 forall 'k.
-fn builtin_type(@cx: Domain!['k], table: TypeTable['k], name: Str['k], args: ArenaVec[Type['k], 'k], pos: Pos, not_a_type: Str['k]) -> Result[Type['k], SigError['k]] {
+fn builtin_type(@cx: Domain!['k], table: Tables['k], name: Str['k], args: ArenaVec[Type['k], 'k], pos: Pos, not_a_type: Str['k]) -> Result[Type['k], SigError['k]] {
     if name.is(&cx, "Brand") {
         if args.len(&cx) != 1usize || !is_skolem(&cx, args.at(&cx, 0usize)) {
             return sig_error(Str::from_static(&cx, "Brand requires exactly one brand argument"), pos);
@@ -307,7 +307,7 @@ fn builtin_type(@cx: Domain!['k], table: TypeTable['k], name: Str['k], args: Are
 
 // `==` and `!=` on booleans.
 forall 'k.
-fn fold_boolean_equality(@cx: Domain!['k], table: TypeTable['k], expr: S::Binop['k], a: ConstValue['k], b: ConstValue['k]) -> Result[ConstValue['k], SigError['k]] {
+fn fold_boolean_equality(@cx: Domain!['k], table: Tables['k], expr: S::Binop['k], a: ConstValue['k], b: ConstValue['k]) -> Result[ConstValue['k], SigError['k]] {
     let op = expr.op;
     if !is_boolean(@cx, table, b) {
         return sig_error(Str::from_static(&cx, "constant comparison operands must have the same type"), expr.pos);
@@ -405,7 +405,7 @@ fn int_text(@cx: Domain!['k], value: u64, name: Str['k]) -> Str['k] {
 forall 'k.
 exposed struct Scope {
     // type parameter -> Copy or Any
-    kinds: ArenaMap[Str['k], Kind, Unkeyed, 'k],
+    kinds: ArenaMap[Name['k], Kind, Unkeyed, 'k],
     brands: ArenaSet[Str['k], Unkeyed, 'k],
     // hidden closure environments, when allowed
     implicit: Ref[Option[ArenaVec[Param['k], 'k]], 'k],
@@ -424,7 +424,7 @@ impl Scope['k] {
         while i < params.len(&cx) {
             let p = params.at(&cx, i);
             let unit = match p.kind {
-                Brand => { out.brands.insert(@cx, p.name); },
+                Brand => { out.brands.insert(@cx, p.name.text()); },
                 _ => { out.kinds.insert(@cx, p.name, p.kind); },
             };
             i = i + 1usize;
@@ -502,8 +502,8 @@ fn premise_node(&cx: Domain!['k], decl: Decl['k]) -> S::PremiseDecl['k] {
 forall 'k.
 fn spelled(@cx: Domain!['k], p: Param['k]) -> Str['k] {
     match p.kind {
-        Brand => Buffer!::new().put("'").write(&cx, p.name).save(@cx),
-        _ => p.name,
+        Brand => Buffer!::new().put("'").write(&cx, p.name.text()).save(@cx),
+        _ => p.name.text(),
     }
 }
 
@@ -537,7 +537,7 @@ fn own_forall(@cx: Domain!['k], m: S::Fn['k], outer: ArenaVec[Param['k], 'k]) ->
         let name = if p.byte_or_zero(&cx, 0usize) == b'\'' { p.skip(1usize) } else { p };
         var o = 0usize;
         while o < outer.len(&cx) {
-            if outer.at(&cx, o).name.eq(&cx, name) {
+            if outer.at(&cx, o).name.text().eq(&cx, name) {
                 return sig_error(Buffer!::new().writef_with(&cx, f"method {m.name}'s parameter {p} is already a parameter of its trait or instance").save(@cx), m.pos);
             }
             o = o + 1usize;
@@ -585,10 +585,10 @@ exposed struct Signatures {
     packages: ArenaVec[Package['k], 'k],
     // package id -> its name in core names
     package_names: ArenaMap[usize, Str['k], Unkeyed, 'k],
-    types: ArenaMap[Str['k], TypeDecl['k], Unkeyed, 'k],
+    types: ArenaMap[Name['k], TypeDecl['k], Unkeyed, 'k],
     // decl id -> its signature
     sigs: ArenaMap[u32, Sig['k], Unkeyed, 'k],
-    traits: ArenaMap[Str['k], C::Trait['k], Unkeyed, 'k],
+    traits: ArenaMap[Name['k], C::Trait['k], Unkeyed, 'k],
     // (instance with Sig methods, its declaration, its module)
     instances: ArenaVec[(InstanceSig['k], S::InstanceDecl['k], ModuleId['k]), 'k],
     // decl id -> its value
@@ -598,27 +598,27 @@ exposed struct Signatures {
     implicit: Ref[u32, 'k],
     // Copy checks of type arguments in type declarations, made once every type is known: the type,
     // the kinds in scope, the declaration and where the argument is written.
-    copy_checks: ArenaVec[(Type['k], ArenaMap[Str['k], Kind, Unkeyed, 'k], Decl['k], Pos), 'k],
+    copy_checks: ArenaVec[(Type['k], ArenaMap[Name['k], Kind, Unkeyed, 'k], Decl['k], Pos), 'k],
     // The same for the formation of foreach types (`foreach_formation`).
-    foreach_checks: ArenaVec[(ForeachType['k], ArenaMap[Str['k], Kind, Unkeyed, 'k], Decl['k], Pos), 'k],
+    foreach_checks: ArenaVec[(ForeachType['k], ArenaMap[Name['k], Kind, Unkeyed, 'k], Decl['k], Pos), 'k],
     // decl id -> the type alias, in the order they were translated
     aliases: ArenaMap[u32, AliasType['k], Unkeyed, 'k],
     // decl id -> the named premise's parameters and the premises it stands for
     expansions: ArenaMap[u32, PremiseExpansion['k], Unkeyed, 'k],
     // trait's core name -> how many of its arguments come after `->`
-    outputs: ArenaMap[Str['k], usize, Unkeyed, 'k],
+    outputs: ArenaMap[Name['k], usize, Unkeyed, 'k],
     // decl id -> the parameters a named premise requires Copy of
-    copies: ArenaMap[u32, ArenaVec[Str['k], 'k], Unkeyed, 'k],
+    copies: ArenaMap[u32, ArenaVec[Name['k], 'k], Unkeyed, 'k],
     // the type declaration or alias being translated
     declaring: Ref[Option[Decl['k]], 'k],
     types_ready: Ref[bool, 'k],
     counter: Fresh['k],
-    table: TypeTable['k],
+    table: Tables['k],
 }
 
 forall 'k.
 exposed(package) impl Signatures['k] {
-    fn new(@cx: Domain!['k], table: TypeTable['k], resolver: Resolver['k], counter: Fresh['k]) -> Signatures['k] {
+    fn new(@cx: Domain!['k], table: Tables['k], resolver: Resolver['k], counter: Fresh['k]) -> Signatures['k] {
         let packages = resolver.packages;
         // distinct (`resolve::resolver::load`)
         let package_names: ArenaMap[usize, Str['k], Unkeyed, 'k] = ArenaMap::new(@cx);
@@ -753,7 +753,7 @@ exposed(package) impl Signatures['k] {
             while k < decls.len(&cx) {
                 let decl = decls.at(&cx, k);
                 if decl.kind.is(&cx, "struct") || decl.kind.is(&cx, "enum") || decl.kind.is(&cx, "tuple") {
-                    places.insert(@cx, self.name(@cx, decl), (resolver.file(&cx, decl.home), name_pos(decl.node)));
+                    places.insert(@cx, self.name(@cx, decl).text(), (resolver.file(&cx, decl.home), name_pos(decl.node)));
                 }
                 k = k + 1usize;
             }
@@ -947,7 +947,7 @@ exposed(package) impl Signatures['k] {
         Result::Ok.(ConstValue::Unit.(ty))
     }
 
-    fn name(self, @cx: Domain!['k], decl: Decl['k]) -> Str['k] {
+    fn name(self, @cx: Domain!['k], decl: Decl['k]) -> Name['k] {
         let parts = ArenaVec::one(@cx, self.package_names.at(&cx, decl.home.package));
         parts.append(@cx, decl.home.path);
         parts.push(@cx, decl.name);
@@ -960,7 +960,7 @@ exposed(package) impl Signatures['k] {
             out = out.write(&cx, parts.at(&cx, i));
             i = i + 1usize;
         }
-        out.save(@cx)
+        self.table.intern(@cx, out.save(@cx))
     }
 
     // Resolve a compiler-known library item in the requesting module's package.
@@ -987,9 +987,9 @@ exposed(package) impl Signatures['k] {
         while i < names.len(&cx) {
             let p = names.at(&cx, i);
             params.push(@cx, if p.starts_with(&cx, Str::from_static(&cx, "'")) {
-                Param.{ name: p.skip(1usize), kind: Kind::Brand }
+                Param.{ name: self.table.intern(@cx, p.skip(1usize)), kind: Kind::Brand }
             } else {
-                Param.{ name: p, kind: if copy.contains(&cx, p) { Kind::Copy } else { Kind::Any } }
+                Param.{ name: self.table.intern(@cx, p), kind: if copy.contains(&cx, p) { Kind::Copy } else { Kind::Any } }
             });
             i = i + 1usize;
         }
@@ -997,9 +997,9 @@ exposed(package) impl Signatures['k] {
         let copied = copy.keys(@cx);
         i = 0usize;
         while i < copied.len(&cx) {
-            let name = copied.at(&cx, i);
+            let name = self.table.intern(@cx, copied.at(&cx, i));
             if !inner.kinds.contains(&cx, name) {
-                return sig_error(Buffer!::new().put("Copy requires an in-scope type parameter, not ").write(&cx, name).save(@cx), no_pos());
+                return sig_error(Buffer!::new().put("Copy requires an in-scope type parameter, not ").write(&cx, name.text()).save(@cx), no_pos());
             }
             inner.kinds.insert(@cx, name, Kind::Copy);
             i = i + 1usize;
@@ -1075,7 +1075,7 @@ exposed(package) impl Signatures['k] {
                             while c < required.len(&cx) {
                                 let name = required.at(&cx, c);
                                 var at = 0usize;
-                                while !params.at(&cx, at).eq(&cx, name) {
+                                while !params.at(&cx, at).eq(&cx, name.text()) {
                                     at = at + 1usize;
                                 }
                                 let param = match written.args.args.at(&cx, at) {
@@ -1110,7 +1110,7 @@ exposed(package) impl Signatures['k] {
 
     // The parameters of the named premise `decl` that it requires Copy of, directly or through the
     // named premises it uses, in the order its forall lists them.
-    fn premise_copies(self, @cx: Domain!['k], decl: Decl['k]) -> Result[ArenaVec[Str['k], 'k], SigError['k]] {
+    fn premise_copies(self, @cx: Domain!['k], decl: Decl['k]) -> Result[ArenaVec[Name['k], 'k], SigError['k]] {
         match self.copies.get(&cx, decl.id) {
             Some(c) => return Result::Ok.(c),
             None => (),
@@ -1121,11 +1121,11 @@ exposed(package) impl Signatures['k] {
             Some(f) => all_params(@cx, f),
             None => ArenaVec::new(@cx),
         };
-        let out: ArenaVec[Str['k], 'k] = ArenaVec::new(@cx);
+        let out: ArenaVec[Name['k], 'k] = ArenaVec::new(@cx);
         var i = 0usize;
         while i < params.len(&cx) {
             if names.contains(&cx, params.at(&cx, i)) {
-                out.push(@cx, params.at(&cx, i));
+                out.push(@cx, self.table.intern(@cx, params.at(&cx, i)));
             }
             i = i + 1usize;
         }
@@ -1152,7 +1152,7 @@ exposed(package) impl Signatures['k] {
         };
         let actual = self.type_list(@cx, args.args, scope)?;
         match builtin {
-            Some(name) => { return Result::Ok.(ArenaVec::one(@cx, Premise.{ trait_name: name, args: actual })); },
+            Some(name) => { return Result::Ok.(ArenaVec::one(@cx, Premise.{ trait_name: self.table.intern(@cx, name), args: actual })); },
             None => (),
         };
         let decl = match r {
@@ -1169,7 +1169,7 @@ exposed(package) impl Signatures['k] {
         }
         if decl.kind.is(&cx, "premise") {
             let declared = self.expansion(@cx, decl)?;
-            let sub: ArenaMap[Str['k], Type['k], Unkeyed, 'k] = ArenaMap::new(@cx);
+            let sub: ArenaMap[Name['k], Type['k], Unkeyed, 'k] = ArenaMap::new(@cx);
             var i = 0usize;
             while i < declared.params.len(&cx) {
                 sub.insert(@cx, declared.params.at(&cx, i).name, actual.at(&cx, i));
@@ -1224,7 +1224,7 @@ exposed(package) impl Signatures['k] {
         Result::Ok.(true)
     }
 
-    fn require_copy(self, @cx: Domain!['k], ty: Type['k], kinds: ArenaMap[Str['k], Kind, Unkeyed, 'k], pos: Pos) -> Result[bool, SigError['k]] {
+    fn require_copy(self, @cx: Domain!['k], ty: Type['k], kinds: ArenaMap[Name['k], Kind, Unkeyed, 'k], pos: Pos) -> Result[bool, SigError['k]] {
         if !self.types_ready.copy(&cx) {
             match self.declaring.copy(&cx) {
                 Some(d) => self.copy_checks.push(@cx, (ty, kinds.clone(@cx), d, pos)),
@@ -1240,7 +1240,7 @@ exposed(package) impl Signatures['k] {
     // formation requires: a `*F` pattern's source whose shape is decided is written with pointer
     // components, and the walk of `ty` asks for an explicit pointer where a type parameter decides it.
     // Inside a type declaration it waits until every type is known.
-    fn foreach_formation(self, @cx: Domain!['k], ty: ForeachType['k], kinds: ArenaMap[Str['k], Kind, Unkeyed, 'k], pos: Pos) -> Result[bool, SigError['k]] {
+    fn foreach_formation(self, @cx: Domain!['k], ty: ForeachType['k], kinds: ArenaMap[Name['k], Kind, Unkeyed, 'k], pos: Pos) -> Result[bool, SigError['k]] {
         if !self.types_ready.copy(&cx) {
             match self.declaring.copy(&cx) {
                 Some(d) => self.foreach_checks.push(@cx, (ty, kinds.clone(@cx), d, pos)),
@@ -1288,7 +1288,7 @@ exposed(package) impl Signatures['k] {
                 if !scope.brands.contains(&cx, label) && !label.is(&cx, "static") {
                     return sig_error(Buffer!::new().writef_with(&cx, f"brand '{label} is not in scope").save(@cx), no_pos());
                 }
-                Result::Ok.(self.table.skolem(@cx, label))
+                Result::Ok.(self.table.skolem(@cx, self.table.intern(@cx, label)))
             },
             Ptr(inner) => Result::Ok.(self.table.ptr(@cx, self.ty(@cx, inner.copy(&cx), scope)?)),
             Never => Result::Ok.(self.table.never(@cx)),
@@ -1322,19 +1322,19 @@ exposed(package) impl Signatures['k] {
             Param(name) => if !args.is_empty(&cx) {
                 sig_error(Buffer!::new().writef_with(&cx, f"type parameter {name} takes no type arguments").save(@cx), n.pos)
             } else {
-                Result::Ok.(self.table.named(@cx, name, ArenaVec::new(@cx)))
+                Result::Ok.(self.table.named(@cx, self.table.intern(@cx, name), ArenaVec::new(@cx)))
             },
             Prim(name) => if !args.is_empty(&cx) {
                 sig_error(Buffer!::new().writef_with(&cx, f"primitive {name} takes no type arguments").save(@cx), n.pos)
             } else {
-                Result::Ok.(self.table.prim(@cx, name))
+                Result::Ok.(self.table.prim(@cx, self.table.intern(@cx, name)))
             },
             Builtin(name) => builtin_type(@cx, self.table, name, args, n.pos, not_a_type),
             Decl(decl) => {
                 let unit = self.check_arguments(@cx, decl, args, scope, n.pos)?;
                 if decl.kind.is(&cx, "alias") {
                     let alias = self.alias(@cx, decl)?;
-                    let sub: ArenaMap[Str['k], Type['k], Unkeyed, 'k] = ArenaMap::new(@cx);
+                    let sub: ArenaMap[Name['k], Type['k], Unkeyed, 'k] = ArenaMap::new(@cx);
                     var i = 0usize;
                     while i < alias.params.len(&cx) {
                         sub.insert(@cx, alias.params.at(&cx, i).name, args.at(&cx, i));
@@ -1356,7 +1356,7 @@ exposed(package) impl Signatures['k] {
             None => match scope.implicit.copy(&cx) {
                 Some(implicit) => {
                     self.implicit.set(@cx, self.implicit.copy(&cx) + 1u32);
-                    let name = Buffer!::new().put("Env#").put(self.implicit.copy(&cx)).save(@cx);
+                    let name = self.table.intern(@cx, Buffer!::new().put("Env#").put(self.implicit.copy(&cx)).save(@cx));
                     implicit.push(@cx, Param.{ name, kind: Kind::Any });
                     self.table.named(@cx, name, ArenaVec::new(@cx))
                 },
@@ -1367,24 +1367,25 @@ exposed(package) impl Signatures['k] {
         params.append(@cx, self.slot_types(@cx, c.params, scope)?);
         let ret = self.ty(@cx, c.ret.copy(&cx), scope)?;
         let code = self.table.function(@cx, params, ret, false, places_of(@cx, c.params, 1usize), shared_of(@cx, c.params, 1usize));
-        Result::Ok.(self.table.structure(@cx, ArenaVec::two(@cx, Member.{ name: Str::from_static(&cx, "env"), ty: environment }, Member.{ name: Str::from_static(&cx, "code"), ty: code })))
+        Result::Ok.(self.table.structure(@cx, ArenaVec::two(@cx, Member.{ name: self.table.name(@cx, "env"), ty: environment }, Member.{ name: self.table.name(@cx, "code"), ty: code })))
     }
 
     // An existential type, whose binders are new brands, distinct and shadowing none in scope.
     fn type_exists(self, @cx: Domain!['k], brands: ArenaVec[Str['k], 'k], at: ArenaVec[Pos, 'k], body: Ref[S::Type['k], 'k], scope: Scope['k]) -> Result[Type['k], SigError['k]] {
-        let labels: ArenaVec[Str['k], 'k] = ArenaVec::new(@cx);
+        let labels: ArenaVec[Name['k], 'k] = ArenaVec::new(@cx);
         let binders: ArenaVec[Param['k], 'k] = ArenaVec::new(@cx);
         var i = 0usize;
         while i < brands.len(&cx) {
             let label = brands.at(&cx, i).skip(1usize);
-            if labels.contains(&cx, label) {
+            let name = self.table.intern(@cx, label);
+            if labels.contains(&cx, name) {
                 return sig_error(Str::from_static(&cx, "an exists type repeats a binder"), at.at(&cx, i));
             }
             if scope.brands.contains(&cx, label) || label.is(&cx, "static") {
                 return sig_error(Buffer!::new().writef_with(&cx, f"exists binder '{label} shadows a brand in scope").save(@cx), at.at(&cx, i));
             }
-            labels.push(@cx, label);
-            binders.push(@cx, Param.{ name: label, kind: Kind::Brand });
+            labels.push(@cx, name);
+            binders.push(@cx, Param.{ name, kind: Kind::Brand });
             i = i + 1usize;
         }
         let inner = self.ty(@cx, body.copy(&cx), scope.extend(@cx, binders))?;
@@ -1394,9 +1395,10 @@ exposed(package) impl Signatures['k] {
     // A foreach type, whose body sees its binder; it must form (`foreach_formation`).
     fn type_foreach(self, @cx: Domain!['k], f: S::TForeach['k], scope: Scope['k]) -> Result[Type['k], SigError['k]] {
         let source = self.ty(@cx, f.source.copy(&cx), scope)?;
-        let bound = ArenaVec::one(@cx, Param.{ name: f.binder, kind: Kind::Any });
+        let binder = self.table.intern(@cx, f.binder);
+        let bound = ArenaVec::one(@cx, Param.{ name: binder, kind: Kind::Any });
         let body = self.ty(@cx, f.body.copy(&cx), scope.extend(@cx, bound))?;
-        let formed = ForeachType.{ binder: f.binder, indirect: f.indirect, source: source, body: body };
+        let formed = ForeachType.{ binder, indirect: f.indirect, source: source, body: body };
         let unit = self.foreach_formation(@cx, formed, scope.kinds, f.pos)?;
         Result::Ok.(self.table.make(@cx, TypeKind::Foreach.(formed)))
     }
@@ -1523,13 +1525,13 @@ exposed(package) impl Signatures['k] {
         let translated = self.expand_premise_decl(@cx, node, copies);
         self.declaring.set(@cx, declaring);
         let (params, premises) = translated?;
-        let names: ArenaSet[Str['k], Unkeyed, 'k] = ArenaSet::new(@cx);
+        let names: ArenaSet[Name['k], Unkeyed, 'k] = ArenaSet::new(@cx);
         var i = 0usize;
         while i < params.len(&cx) {
             names.insert(@cx, params.at(&cx, i).name);
             i = i + 1usize;
         }
-        let used: ArenaSet[Str['k], Unkeyed, 'k] = ArenaSet::new(@cx);
+        let used: ArenaSet[Name['k], Unkeyed, 'k] = ArenaSet::new(@cx);
         used.insert_all(@cx, copies);
         i = 0usize;
         while i < premises.len(&cx) {
@@ -1552,7 +1554,7 @@ exposed(package) impl Signatures['k] {
         }
         // An output is determined when it is an output of a premise whose inputs are determined.
         let inputs = f.params.len(&cx);
-        let known: ArenaSet[Str['k], Unkeyed, 'k] = ArenaSet::new(@cx);
+        let known: ArenaSet[Name['k], Unkeyed, 'k] = ArenaSet::new(@cx);
         i = 0usize;
         while i < inputs {
             known.insert(@cx, params.at(&cx, i).name);
@@ -1601,7 +1603,7 @@ exposed(package) impl Signatures['k] {
         Result::Ok.(declared)
     }
 
-    fn expand_premise_decl(self, @cx: Domain!['k], node: S::PremiseDecl['k], copies: ArenaVec[Str['k], 'k]) -> Result[(ArenaVec[Param['k], 'k], ArenaVec[Premise['k], 'k]), SigError['k]] {
+    fn expand_premise_decl(self, @cx: Domain!['k], node: S::PremiseDecl['k], copies: ArenaVec[Name['k], 'k]) -> Result[(ArenaVec[Param['k], 'k], ArenaVec[Premise['k], 'k]), SigError['k]] {
         let (params, _premises, scope) = self.quantifier(@cx, node.quantifier, new_scope(@cx))?;
         var i = 0usize;
         while i < copies.len(&cx) {
@@ -1772,8 +1774,8 @@ exposed(package) impl Signatures['k] {
             let p = params.at(&cx, i);
             if !used.contains(&cx, p.name) {
                 let spelled = match p.kind {
-                    Brand => Buffer!::new().put("'").write(&cx, p.name).save(@cx),
-                    _ => p.name,
+                    Brand => Buffer!::new().put("'").write(&cx, p.name.text()).save(@cx),
+                    _ => p.name.text(),
                 };
                 return sig_error(Buffer!::new().writef_with(&cx, f"type alias {decl.name} does not use its parameter {spelled}").save(@cx), node.pos);
             }
@@ -1792,7 +1794,7 @@ exposed(package) impl Signatures['k] {
     // A type alias's name ends with `!` exactly when the type it stands for is linear whatever its
     // type arguments are.
     fn alias_linearity(self, @cx: Domain!['k], alias: AliasType['k], types: Types['k]) -> Result[bool, SigError['k]] {
-        let kinds: ArenaMap[Str['k], Kind, Unkeyed, 'k] = ArenaMap::new(@cx);
+        let kinds: ArenaMap[Name['k], Kind, Unkeyed, 'k] = ArenaMap::new(@cx);
         var i = 0usize;
         while i < alias.params.len(&cx) {
             let p = alias.params.at(&cx, i);
@@ -1822,7 +1824,7 @@ exposed(package) impl Signatures['k] {
         while p < premises.len(&cx) {
             let name = premises.at(&cx, p).trait_name;
             if name.is(&cx, "Sized") || name.is(&cx, "Atomic") || name.is(&cx, "AtomicInteger") {
-                return sig_error(Buffer!::new().write(&cx, name).put(" is a premise of functions and instances, not of a type declaration").save(@cx), named_pos(decl.node));
+                return sig_error(Buffer!::new().write(&cx, name.text()).put(" is a premise of functions and instances, not of a type declaration").save(@cx), named_pos(decl.node));
             }
             p = p + 1usize;
         }
@@ -1832,7 +1834,7 @@ exposed(package) impl Signatures['k] {
                 var i = 0usize;
                 while i < node.fields.len(&cx) {
                     let field = node.fields.at(&cx, i);
-                    fields.push(@cx, Member.{ name: field.name, ty: self.ty(@cx, field.ty, scope)? });
+                    fields.push(@cx, Member.{ name: self.table.intern(@cx, field.name), ty: self.ty(@cx, field.ty, scope)? });
                     i = i + 1usize;
                 }
                 (self.table.structure(@cx, fields), node.exposure)
@@ -1846,7 +1848,7 @@ exposed(package) impl Signatures['k] {
                 var i = 0usize;
                 while i < node.variants.len(&cx) {
                     let variant = node.variants.at(&cx, i);
-                    variants.push(@cx, Member.{ name: variant.name, ty: self.payload(@cx, variant.payload, scope)? });
+                    variants.push(@cx, Member.{ name: self.table.intern(@cx, variant.name), ty: self.payload(@cx, variant.payload, scope)? });
                     i = i + 1usize;
                 }
                 (self.table.enumeration(@cx, variants), node.exposure)
@@ -1871,7 +1873,7 @@ exposed(package) impl Signatures['k] {
     fn unmarked(self, @cx: Domain!['k], decl: Decl['k], types: Types['k]) -> Result[bool, SigError['k]] {
         let td = self.types.at(&cx, self.name(@cx, decl));
         let args: ArenaVec[Type['k], 'k] = ArenaVec::new(@cx);
-        let kinds: ArenaMap[Str['k], Kind, Unkeyed, 'k] = ArenaMap::new(@cx);
+        let kinds: ArenaMap[Name['k], Kind, Unkeyed, 'k] = ArenaMap::new(@cx);
         var generic = false;
         var i = 0usize;
         while i < td.params.len(&cx) {
@@ -1898,7 +1900,7 @@ exposed(package) impl Signatures['k] {
         i = 0usize;
         while i < members.len(&cx) && part.is_empty() {
             if !types.is_copy(@cx, members.at(&cx, i).ty, kinds) {
-                part = Buffer!::new().put(label).write(&cx, members.at(&cx, i).name).save(@cx);
+                part = Buffer!::new().put(label).write(&cx, members.at(&cx, i).name.text()).save(@cx);
             }
             i = i + 1usize;
         }
@@ -1958,7 +1960,7 @@ exposed(package) impl Signatures['k] {
     }
 
     fn signature(self, @cx: Domain!['k], decl: Option[Decl['k]], node: Header['k], outer: ArenaVec[Param['k], 'k], outer_premises: ArenaVec[Premise['k], 'k],
-                 outer_scope: Option[Scope['k]], name: Option[Str['k]]) -> Result[Sig['k], SigError['k]] {
+                 outer_scope: Option[Scope['k]], name: Option[Name['k]]) -> Result[Sig['k], SigError['k]] {
         var scope = match outer_scope {
             Some(s) => s,
             None => new_scope(@cx),
@@ -1999,7 +2001,7 @@ exposed(package) impl Signatures['k] {
                 Any => true,
                 _ => false,
             };
-            adjusted.push(@cx, if copied.contains(&cx, p.name) && any { Param.{ name: p.name, kind: Kind::Copy } } else { p });
+            adjusted.push(@cx, if copied.contains(&cx, p.name.text()) && any { Param.{ name: p.name, kind: Kind::Copy } } else { p });
             i = i + 1usize;
         }
         let outer = adjusted;
@@ -2087,7 +2089,7 @@ exposed(package) impl Signatures['k] {
         if !premises.is_empty(&cx) {
             return sig_error(Str::from_static(&cx, "trait declarations cannot have their own trait premises"), node.pos);
         }
-        let self_param = Param.{ name: Str::from_static(&cx, "Self"), kind: Kind::Any };
+        let self_param = Param.{ name: self.table.name(@cx, "Self"), kind: Kind::Any };
         let (params, scope) = if node.quantifier.is_none() {
             (ArenaVec::one(@cx, self_param), declared_scope.extend(@cx, ArenaVec::one(@cx, self_param)))
         } else {
@@ -2097,20 +2099,21 @@ exposed(package) impl Signatures['k] {
         var i = 0usize;
         while i < node.methods.len(&cx) {
             let m = node.methods.at(&cx, i);
+            let method_name = self.table.intern(@cx, m.name);
             var d = 0usize;
             while d < methods.len(&cx) {
-                if methods.at(&cx, d).name.eq(&cx, m.name) {
+                if methods.at(&cx, d).name.eq(&cx, method_name) {
                     return sig_error(Buffer!::new().writef_with(&cx, f"method {m.name} is declared twice").save(@cx), m.pos);
                 }
                 d = d + 1usize;
             }
             let own = own_forall(@cx, m, params)?;
-            let sig = self.signature(@cx, Option::None, fn_header(m), ArenaVec::new(@cx), ArenaVec::new(@cx), Option::Some.(scope), Option::Some.(m.name))?;
-            methods.push(@cx, C::Method.{ name: m.name, ret: sig.ret, ptypes: sig.ptypes, is_unsafe: sig.is_unsafe, places: sig.places, shared: sig.shared,
+            let sig = self.signature(@cx, Option::None, fn_header(m), ArenaVec::new(@cx), ArenaVec::new(@cx), Option::Some.(scope), Option::Some.(method_name))?;
+            methods.push(@cx, C::Method.{ name: method_name, ret: sig.ret, ptypes: sig.ptypes, is_unsafe: sig.is_unsafe, places: sig.places, shared: sig.shared,
                 params: sig.params });
             i = i + 1usize;
         }
-        let names: ArenaVec[Str['k], 'k] = ArenaVec::new(@cx);
+        let names: ArenaVec[Name['k], 'k] = ArenaVec::new(@cx);
         let kinds: ArenaVec[Kind, 'k] = ArenaVec::new(@cx);
         i = 0usize;
         while i < params.len(&cx) {
@@ -2143,7 +2146,7 @@ exposed(package) impl Signatures['k] {
         while i < item.methods.len(&cx) {
             let m = item.methods.at(&cx, i);
             let own = own_forall(@cx, m, params)?;
-            let sig = self.signature(@cx, Option::None, fn_header(m), params, premises, Option::Some.(scope), Option::Some.(m.name))?;
+            let sig = self.signature(@cx, Option::None, fn_header(m), params, premises, Option::Some.(scope), Option::Some.(self.table.intern(@cx, m.name)))?;
             methods.push(@cx, Sig.{ name: sig.name, decl: sig.decl, params: sig.params, premises: sig.premises, pnames: sig.pnames,
                                ptypes: sig.ptypes, places: sig.places, ret: sig.ret, is_unsafe: sig.is_unsafe, home: Option::Some.(home), shared: sig.shared });
             i = i + 1usize;
@@ -2161,13 +2164,13 @@ exposed(package) impl Signatures['k] {
             Some(t) => t,
             None => fail(Buffer!::new().put("internal error: an instance of an unknown trait")),
         };
-        let head: ArenaMap[Str['k], Type['k], Unkeyed, 'k] = ArenaMap::new(@cx);
+        let head: ArenaMap[Name['k], Type['k], Unkeyed, 'k] = ArenaMap::new(@cx);
         var h = 0usize;
         while h < tr.params.len(&cx) && h < inst.head.len(&cx) {
             head.insert(@cx, tr.params.at(&cx, h), inst.head.at(&cx, h));
             h = h + 1usize;
         }
-        let written = surface(@cx, ArenaVec::new(@cx), ArenaVec::one(@cx, inst.trait_name), ArenaMap::new(@cx)).name(&cx, inst.trait_name);
+        let written = surface(@cx, ArenaVec::new(@cx), ArenaVec::one(@cx, inst.trait_name), ArenaMap::new(@cx)).name(&cx, inst.trait_name.text());
         // An instance of an unsafe trait is an `unsafe instance`, and only one is.
         if tr.is_unsafe && !inst.is_unsafe {
             return sig_error(Buffer!::new().writef_with(&cx, f"trait {written} is unsafe: its instance is written `unsafe instance`, which takes on the trait's obligations").save(@cx), item.pos);
@@ -2178,7 +2181,7 @@ exposed(package) impl Signatures['k] {
         let declared: ArenaSet[Str['k], Unkeyed, 'k] = ArenaSet::new(@cx);
         var d = 0usize;
         while d < tr.methods.len(&cx) {
-            declared.insert(@cx, tr.methods.at(&cx, d).name);
+            declared.insert(@cx, tr.methods.at(&cx, d).name.text());
             d = d + 1usize;
         }
         // method name -> its index in the instance
@@ -2198,9 +2201,9 @@ exposed(package) impl Signatures['k] {
         var m = 0usize;
         while m < tr.methods.len(&cx) {
             let method = tr.methods.at(&cx, m);
-            let at = match defined.get(&cx, method.name) {
+            let at = match defined.get(&cx, method.name.text()) {
                 Some(k) => k,
-                None => return sig_error(Buffer!::new().put("the instance lacks trait method ").write(&cx, method.name).save(@cx), no_pos()),
+                None => return sig_error(Buffer!::new().put("the instance lacks trait method ").write(&cx, method.name.text()).save(@cx), no_pos()),
             };
             let sig = inst.methods.at(&cx, at);
             let node = item.methods.at(&cx, at);
@@ -2270,7 +2273,7 @@ exposed(package) impl Signatures['k] {
 
     // `Str['static]`, the type of a string literal.
     fn string_type(self, @cx: Domain!['k], home: ModuleId['k]) -> Type['k] {
-        self.table.named(@cx, self.name(@cx, self.library(@cx, home, Str::from_static(&cx, "Str"))), ArenaVec::one(@cx, self.table.skolem(@cx, Str::from_static(&cx, "static"))))
+        self.table.named(@cx, self.name(@cx, self.library(@cx, home, Str::from_static(&cx, "Str"))), ArenaVec::one(@cx, self.table.skolem(@cx, self.table.name(@cx, "static"))))
     }
 
     // Type a constant expression and, when `evaluate`, its value.
@@ -2284,7 +2287,7 @@ exposed(package) impl Signatures['k] {
             Lit(lit) => match lit.kind {
                 Int => {
                     let ty = match lit.suffix {
-                        Some(suffix) => Option::Some.(self.table.prim(@cx, suffix)),
+                        Some(suffix) => Option::Some.(self.table.prim(@cx, self.table.intern(@cx, suffix))),
                         None => want,
                     };
                     match integer_type(&cx, ty) {
@@ -2295,7 +2298,7 @@ exposed(package) impl Signatures['k] {
                 Bool => Result::Ok.(ConstValue::Bool.(lit.int != 0u64)),
                 Float => {
                     let ty = match lit.suffix {
-                        Some(suffix) => Option::Some.(self.table.prim(@cx, suffix)),
+                        Some(suffix) => Option::Some.(self.table.prim(@cx, self.table.intern(@cx, suffix))),
                         None => want,
                     };
                     if !is_float_type(&cx, ty) {
@@ -2308,7 +2311,7 @@ exposed(package) impl Signatures['k] {
                     if !valid_literal(&cx, prim, lit.text) {
                         let name = match prim.kind(&cx) {
                             Prim(n) => n,
-                            _ => Str::from_static(&cx, ""),
+                            _ => self.table.name(@cx, ""),
                         };
                         return sig_error(Buffer!::new().writef_with(&cx, f"literal {lit.text} does not fit {name}").save(@cx), lit.pos);
                     }
@@ -2363,18 +2366,18 @@ exposed(package) impl Signatures['k] {
                     },
                 };
                 let target = match to.kind(&cx) {
-                    Prim(name) => if C::is_integer(&cx, name) || C::is_float(&cx, name) {
+                    Prim(name) => if C::is_integer(&cx, name.text()) || C::is_float(&cx, name.text()) {
                         name
                     } else {
                         return sig_error(Str::from_static(&cx, "a constant cast converts between number types"), c.pos);
                     },
                     _ => return sig_error(Str::from_static(&cx, "a constant cast converts between number types"), c.pos),
                 };
-                if C::is_float(&cx, source) || C::is_float(&cx, target) {
+                if C::is_float(&cx, source) || C::is_float(&cx, target.text()) {
                     return Result::Ok.(op_value(&cx, "float_cast", ArenaVec::one(@cx, v), to));
                 }
                 let unit = match v {
-                    Int(value, _ty) => if !C::is_pointer_sized(&cx, source) && !C::is_pointer_sized(&cx, target) {
+                    Int(value, _ty) => if !C::is_pointer_sized(&cx, source) && !C::is_pointer_sized(&cx, target.text()) {
                         return Result::Ok.(wrapped(@cx, self.table, value, target));
                     },
                     _ => (),
@@ -2393,7 +2396,7 @@ exposed(package) impl Signatures['k] {
                 Lit(literal) => match literal.kind {
                     Int => {
                         let ty = match literal.suffix {
-                            Some(suffix) => Option::Some.(self.table.prim(@cx, suffix)),
+                            Some(suffix) => Option::Some.(self.table.prim(@cx, self.table.intern(@cx, suffix))),
                             None => want,
                         };
                         return match integer_type(&cx, ty) {
@@ -2428,11 +2431,11 @@ exposed(package) impl Signatures['k] {
         };
         let unit = match v {
             Int(value, _ty) => if !C::is_pointer_sized(&cx, name) {
-                return Result::Ok.(wrapped(@cx, self.table, if expr.op.is(&cx, "-") { 0u64 - value } else { value ^ all_bits() }, name));
+                return Result::Ok.(wrapped(@cx, self.table, if expr.op.is(&cx, "-") { 0u64 - value } else { value ^ all_bits() }, self.table.intern(@cx, name)));
             },
             _ => (),
         };
-        Result::Ok.(op_value(&cx, if expr.op.is(&cx, "-") { "neg" } else { "not" }, ArenaVec::one(@cx, v), self.table.prim(@cx, name)))
+        Result::Ok.(op_value(&cx, if expr.op.is(&cx, "-") { "neg" } else { "not" }, ArenaVec::one(@cx, v), self.table.prim(@cx, self.table.intern(@cx, name))))
     }
 
     fn binop(self, @cx: Domain!['k], expr: S::Binop['k], want: Option[Type['k]], home: Option[ModuleId['k]], evaluate: bool) -> Result[ConstValue['k], SigError['k]] {
@@ -2454,7 +2457,7 @@ exposed(package) impl Signatures['k] {
                 };
                 if same && (comparison || op.is(&cx, "+") || op.is(&cx, "-") || op.is(&cx, "*") || op.is(&cx, "/")) {
                     // The C compiler folds arithmetic on floats.
-                    let ty = if comparison { self.table.bool_type(@cx) } else { self.table.prim(@cx, number) };
+                    let ty = if comparison { self.table.bool_type(@cx) } else { self.table.prim(@cx, self.table.intern(@cx, number)) };
                     return Result::Ok.(op_value(&cx, binop_name(&cx, op), ArenaVec::two(@cx, a, b), ty));
                 }
             },
@@ -2514,9 +2517,9 @@ exposed(package) impl Signatures['k] {
             Some(name) => name,
             None => return sig_error(Str::from_static(&cx, "constant operands must be integers of one type"), expr.pos),
         };
-        let ty = self.table.prim(@cx, name);
+        let ty = self.table.prim(@cx, self.table.intern(@cx, name));
         let same = match integer_of(&cx, b) {
-            Some(other) => ty.eq(&cx, self.table.prim(@cx, other)),
+            Some(other) => ty.eq(&cx, self.table.prim(@cx, self.table.intern(@cx, other))),
             None => false,
         };
         if !same {
@@ -2543,12 +2546,12 @@ exposed(package) impl Signatures['k] {
             None => return Result::Ok.(op_value(&cx, binop_name(&cx, op), ArenaVec::two(@cx, a, b), if comparison { self.table.bool_type(@cx) } else { ty })),
         };
         if !evaluate {
-            return Result::Ok.(if comparison { ConstValue::Bool.(false) } else { wrapped(@cx, self.table, 0u64, name) });
+            return Result::Ok.(if comparison { ConstValue::Bool.(false) } else { wrapped(@cx, self.table, 0u64, self.table.intern(@cx, name)) });
         }
         if comparison {
             return Result::Ok.(ConstValue::Bool.(compare_integers(&cx, op, x, y, is_signed(&cx, name))));
         }
-        Result::Ok.(wrapped(@cx, self.table, integer_arith(&cx, op, x, y, name), name))
+        Result::Ok.(wrapped(@cx, self.table, integer_arith(&cx, op, x, y, name), self.table.intern(@cx, name)))
     }
 
     // A literal's value in the integer type `name`; it must fit (a negated one may reach the
@@ -2559,23 +2562,23 @@ exposed(package) impl Signatures['k] {
         } else {
             Buffer!::new().put(magnitude).save(@cx)
         };
-        if !valid_literal(&cx, self.table.prim(@cx, name), spelled) {
+        if !valid_literal(&cx, self.table.prim(@cx, self.table.intern(@cx, name)), spelled) {
             return sig_error(Buffer!::new().writef_with(&cx, f"{spelled} does not fit {name}").save(@cx), pos);
         }
         // A literal fits its type: negated, its 64 bits are already sign-extended.
-        Result::Ok.(ConstValue::Int.(if negative { 0u64 - magnitude } else { magnitude }, self.table.prim(@cx, name)))
+        Result::Ok.(ConstValue::Int.(if negative { 0u64 - magnitude } else { magnitude }, self.table.prim(@cx, self.table.intern(@cx, name))))
     }
 }
 
 // `value` in the width of the fixed-width integer type `name`, sign-extended when it is signed.
 forall 'k.
-fn wrapped(@cx: Domain!['k], table: TypeTable['k], value: u64, name: Str['k]) -> ConstValue['k] {
-    let bits = C::integer_bits(&cx, name) as u64;
+fn wrapped(@cx: Domain!['k], table: Tables['k], value: u64, name: Name['k]) -> ConstValue['k] {
+    let bits = C::integer_bits(&cx, name.text()) as u64;
     var v = value;
     if bits < 64u64 {
         let mask = (1u64 << bits) - 1u64;
         v = v & mask;
-        if is_signed(&cx, name) && v >= 1u64 << (bits - 1u64) {
+        if is_signed(&cx, name.text()) && v >= 1u64 << (bits - 1u64) {
             v = v | (mask ^ all_bits());
         }
     }
@@ -2611,6 +2614,6 @@ fn shared_of(@cx: Domain!['k], slots: ArenaVec[S::Slot['k], 'k], first: usize) -
 }
 
 forall 'k.
-fn signatures(@cx: Domain!['k], table: TypeTable['k], resolver: Resolver['k], counter: Fresh['k]) -> Signatures['k] {
+fn signatures(@cx: Domain!['k], table: Tables['k], resolver: Resolver['k], counter: Fresh['k]) -> Signatures['k] {
     Signatures::new(@cx, table, resolver, counter)
 }

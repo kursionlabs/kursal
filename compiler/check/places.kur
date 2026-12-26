@@ -12,7 +12,7 @@ use std::str::Str;
 use std::arena::{Domain!, ref_in};
 use std::buffer::Buffer!;
 use std::fmt::Write;
-use package::kurs::core::{Kind, Member, ModuleId, Seq, Type};
+use package::kurs::core::{Kind, Member, ModuleId, Name, Seq, Type};
 use package::kurs::core::{ancestor_in, prefix, root_of, segment_end};
 use package::types::ops::{Fresh, Types, kurs_error, subst};
 use package::syntax::ast::no_pos;
@@ -45,7 +45,7 @@ fn member(&cx: Domain!['k], members: Seq[Member['k], 'k], name: Str['k]) -> Opti
     var found = Option::None;
     var i = 0usize;
     while i < members.len(&cx) {
-        if members.at(&cx, i).name.eq(&cx, name) {
+        if members.at(&cx, i).name.text().eq(&cx, name) {
             found = Option::Some.(members.at(&cx, i).ty);
         }
         i = i + 1usize;
@@ -58,12 +58,12 @@ forall 'k.
 exposed struct Places {
     empty: ArenaSet[Str['k], Unkeyed, 'k],
     known: ArenaMap[Str['k], Str['k], Unkeyed, 'k],
-    opened: ArenaMap[Str['k], ArenaVec[Str['k], 'k], Unkeyed, 'k],
+    opened: ArenaMap[Str['k], ArenaVec[Name['k], 'k], Unkeyed, 'k],
 }
 
 forall 'k.
 exposed(package) impl Places['k] {
-    fn new(empty: ArenaSet[Str['k], Unkeyed, 'k], known: ArenaMap[Str['k], Str['k], Unkeyed, 'k], opened: ArenaMap[Str['k], ArenaVec[Str['k], 'k], Unkeyed, 'k]) -> Places['k] {
+    fn new(empty: ArenaSet[Str['k], Unkeyed, 'k], known: ArenaMap[Str['k], Str['k], Unkeyed, 'k], opened: ArenaMap[Str['k], ArenaVec[Name['k], 'k], Unkeyed, 'k]) -> Places['k] {
         Places.{ empty, known, opened }
     }
 
@@ -150,9 +150,9 @@ exposed(package) impl Places['k] {
     }
 
     // Retain views only when all their opened ancestors are retained too.
-    fn keep_opened(self, @cx: Domain!['k], wanted: ArenaMap[Str['k], ArenaVec[Str['k], 'k], Unkeyed, 'k]) {
+    fn keep_opened(self, @cx: Domain!['k], wanted: ArenaMap[Str['k], ArenaVec[Name['k], 'k], Unkeyed, 'k]) {
         let current = self.opened.keys(@cx);
-        let kept: ArenaMap[Str['k], ArenaVec[Str['k], 'k], Unkeyed, 'k] = ArenaMap::new(@cx);
+        let kept: ArenaMap[Str['k], ArenaVec[Name['k], 'k], Unkeyed, 'k] = ArenaMap::new(@cx);
         let paths = wanted.keys(@cx);
         var i = 0usize;
         while i < paths.len(&cx) {
@@ -204,7 +204,7 @@ exposed struct PathFacts {
     // path -> its stored type, and whether that is Copy once asked, for a path no state decides
     stored: ArenaMap[Str['k], (Type['k], Option[bool]), Unkeyed, 'k],
     // block label -> the paths it declares empty
-    empty_sets: ArenaMap[Str['k], ArenaSet[Str['k], Unkeyed, 'k], Unkeyed, 'k],
+    empty_sets: ArenaMap[Name['k], ArenaSet[Str['k], Unkeyed, 'k], Unkeyed, 'k],
 }
 
 forall 'k.
@@ -233,10 +233,10 @@ exposed struct PlaceRules {
     types: Types['k],
     counter: Fresh['k],
     home: Ref[Option[ModuleId['k]], 'k],
-    kinds: Ref[ArenaMap[Str['k], Kind, Unkeyed, 'k], 'k],
+    kinds: Ref[ArenaMap[Name['k], Kind, Unkeyed, 'k], 'k],
     // whether each type asked about is Copy, under the kinds map (by its identity) it was asked under
     copies: Ref[(usize, ArenaMap[Type['k], bool, Unkeyed, 'k]), 'k],
-    roots: Ref[ArenaMap[Str['k], Type['k], Unkeyed, 'k], 'k],
+    roots: Ref[ArenaMap[Name['k], Type['k], Unkeyed, 'k], 'k],
     // what is known of paths under the current roots and kinds
     facts: Ref[PathFacts['k], 'k],
     places: Ref[Places['k], 'k],
@@ -357,7 +357,7 @@ exposed(package) impl PlaceRules['k] {
         // The segments are read in place: `sofar` is the path up to the current one.
         var end = segment_end(&cx, path, 0usize);
         let roots = self.roots.copy(&cx);
-        var ty = match roots.get(&cx, path.slice(0usize, end)) {
+        var ty = match roots.get(&cx, self.types.table.known(&cx, path.slice(0usize, end))) {
             Some(t) => t,
             None => return Result::Err.("place_function"),
         };
@@ -402,7 +402,7 @@ exposed(package) impl PlaceRules['k] {
         };
         match ty.kind(&cx) {
             Exists(binders, body) => {
-                let sub: ArenaMap[Str['k], Type['k], Unkeyed, 'k] = ArenaMap::new(@cx);
+                let sub: ArenaMap[Name['k], Type['k], Unkeyed, 'k] = ArenaMap::new(@cx);
                 var i = 0usize;
                 while i < binders.len(&cx) && i < brands.len(&cx) {
                     sub.insert(@cx, binders.at(&cx, i), self.types.table.skolem(@cx, brands.at(&cx, i)));
@@ -472,7 +472,7 @@ exposed(package) impl PlaceRules['k] {
                 let out: ArenaVec[Member['k], 'k] = ArenaVec::new(@cx);
                 var k = 0usize;
                 while k < elems.len(&cx) {
-                    out.push(@cx, Member.{ name: Buffer!::new().put(k).save(@cx), ty: elems.at(&cx, k) });
+                    out.push(@cx, Member.{ name: self.types.table.intern(@cx, Buffer!::new().put(k).save(@cx)), ty: elems.at(&cx, k) });
                     k = k + 1usize;
                 }
                 Seq::view(out)
@@ -481,7 +481,7 @@ exposed(package) impl PlaceRules['k] {
         };
         var r = 0usize;
         while r < rows.len(&cx) {
-            if !self.discardable(@cx, Buffer!::new().write(&cx, path).put(".").write(&cx, rows.at(&cx, r).name).save(@cx), rows.at(&cx, r).ty)? {
+            if !self.discardable(@cx, Buffer!::new().write(&cx, path).put(".").write(&cx, rows.at(&cx, r).name.text()).save(@cx), rows.at(&cx, r).ty)? {
                 return Result::Ok.(false);
             }
             r = r + 1usize;

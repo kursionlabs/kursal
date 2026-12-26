@@ -25,7 +25,7 @@ use std::buffer::Buffer!;
 use std::fmt::Write;
 use package::check::checker::{Checker, checked_only, contains, function_types, is_never, pointer_cast_fits};
 use package::types::formation::Formation;
-use package::kurs::core::{Block, Data, Edge, Exposure, Extern, FnType, Fun, Inline, Instance, Instr, Kind, ModuleId, Param, Program, Seq, Terminator, Type, TypeKind, TypeTable, overlap};
+use package::kurs::core::{Block, Data, Edge, Exposure, Extern, FnType, Fun, Inline, Instance, Instr, Kind, ModuleId, Name, Param, Program, Seq, Tables, Terminator, Type, TypeKind, overlap};
 use package::kurs::core as C;
 use package::infer::inference::{Callee, Capture, Receiver, Results, infer, pointer_params};
 use package::types::literals::valid_literal;
@@ -104,7 +104,7 @@ fn ordering_name(&cx: Domain!['k], variant: Str['k]) -> Option[Str['static]] {
 }
 
 forall 'k.
-fn is_unit(@cx: Domain!['k], table: TypeTable['k], t: Type['k]) -> bool {
+fn is_unit(@cx: Domain!['k], table: Tables['k], t: Type['k]) -> bool {
     t.eq(&cx, table.unit(@cx))
 }
 
@@ -147,7 +147,7 @@ fn int_spelled(@cx: Domain!['k], a: Int) -> Str['k] {
 // What a match arm covers: enum variant names, or integer ranges; nothing for the wildcard.
 forall 'k.
 exposed enum CoverItem {
-    Variant(Str['k]),
+    Variant(Name['k]),
     Range(Int, Int),
 }
 
@@ -158,8 +158,8 @@ forall 'k.
 exposed struct Binding {
     name: Str['k],
     ty: Type['k],
-    path: Option[Str['k]],
-    fields: Option[ArenaMap[Str['k], (Str['k], Type['k]), Unkeyed, 'k]],
+    path: Option[Name['k]],
+    fields: Option[ArenaMap[Name['k], (Name['k], Type['k]), Unkeyed, 'k]],
     slot: Option[u32],
 }
 
@@ -168,7 +168,7 @@ exposed struct Binding {
 // captures is a value in an SSA slot.
 forall 'k.
 exposed enum LentCode {
-    Lifted(Str['k], ArenaVec[Type['k], 'k], Type['k]),
+    Lifted(Name['k], ArenaVec[Type['k], 'k], Type['k]),
     Slot(Str['k], Type['k], u32),
 }
 
@@ -189,7 +189,7 @@ exposed struct LentSlots {
 // shared, then `@`; and its code, read just before the call.
 forall 'k.
 exposed struct LentParts {
-    env: Str['k],
+    env: Name['k],
     env_ty: Type['k],
     shared: ArenaVec[C::Binding['k], 'k],
     mutable: ArenaVec[C::Binding['k], 'k],
@@ -222,8 +222,8 @@ exposed struct LentLayout {
 
 // The place `root`, then the field path `rest` under it (steps joined by `.`; empty for `root` itself).
 forall 'k.
-fn joined(@cx: Domain!['k], root: Str['k], rest: Str['k]) -> Str['k] {
-    if rest.is_empty() { root } else { Buffer!::new().write(&cx, root).put(".").write(&cx, rest).save(@cx) }
+fn joined(@cx: Domain!['k], table: Tables['k], root: Name['k], rest: Str['k]) -> Name['k] {
+    if rest.is_empty() { root } else { table.intern(@cx, Buffer!::new().write(&cx, root.text()).put(".").write(&cx, rest).save(@cx)) }
 }
 
 // The number the decimal digits `text` spell: a tuple field's step in a field path.
@@ -303,8 +303,8 @@ fn lent_params(@cx: Domain!['k], sig: Sig['k]) -> ArenaVec[usize, 'k] {
 // The implicit environment parameters of `sig`'s lent closure parameters, which its specializations
 // replace.
 forall 'k.
-fn special_envs(@cx: Domain!['k], sig: Sig['k]) -> ArenaSet[Str['k], Unkeyed, 'k] {
-    let envs: ArenaSet[Str['k], Unkeyed, 'k] = ArenaSet::new(@cx);
+fn special_envs(@cx: Domain!['k], sig: Sig['k]) -> ArenaSet[Name['k], Unkeyed, 'k] {
+    let envs: ArenaSet[Name['k], Unkeyed, 'k] = ArenaSet::new(@cx);
     let lent = lent_params(@cx, sig);
     var i = 0usize;
     while i < lent.len(&cx) {
@@ -358,11 +358,11 @@ fn numbered(@cx: Domain!['k], prefix: Str['k], n: usize, suffix: Str['static]) -
 // shared and `nm` `@`: the type parameters it brings, its Copy captures' type, the places' types and
 // its code's type.
 forall 'k.
-fn special_parts(@cx: Domain!['k], table: TypeTable['k], ty: Type['k], j: usize, ns: usize, nm: usize)
+fn special_parts(@cx: Domain!['k], table: Tables['k], ty: Type['k], j: usize, ns: usize, nm: usize)
         -> (ArenaVec[Param['k], 'k], Type['k], ArenaVec[Type['k], 'k], ArenaVec[Type['k], 'k], FnType['k]) {
     let params: ArenaVec[Param['k], 'k] = ArenaVec::new(@cx);
     let captured = append_decimal(@cx, Str::from_static(&cx, "Captured#"), j as u64);
-    params.push(@cx, Param.{ name: captured, kind: Kind::Copy });
+    params.push(@cx, Param.{ name: table.intern(@cx, captured), kind: Kind::Copy });
     let lent = numbered(@cx, Str::from_static(&cx, "Lent#"), j, "_");
     let lent_mut = numbered(@cx, Str::from_static(&cx, "LentMut#"), j, "_");
     let s_tys: ArenaVec[Type['k], 'k] = ArenaVec::new(@cx);
@@ -370,32 +370,32 @@ fn special_parts(@cx: Domain!['k], table: TypeTable['k], ty: Type['k], j: usize,
     var i = 0usize;
     while i < ns {
         let name = append_decimal(@cx, lent, i as u64);
-        params.push(@cx, Param.{ name, kind: Kind::Any });
-        s_tys.push(@cx, table.named(@cx, name, ArenaVec::new(@cx)));
+        params.push(@cx, Param.{ name: table.intern(@cx, name), kind: Kind::Any });
+        s_tys.push(@cx, table.named(@cx, table.intern(@cx, name), ArenaVec::new(@cx)));
         i = i + 1usize;
     }
     i = 0usize;
     while i < nm {
         let name = append_decimal(@cx, lent_mut, i as u64);
-        params.push(@cx, Param.{ name, kind: Kind::Any });
-        m_tys.push(@cx, table.named(@cx, name, ArenaVec::new(@cx)));
+        params.push(@cx, Param.{ name: table.intern(@cx, name), kind: Kind::Any });
+        m_tys.push(@cx, table.named(@cx, table.intern(@cx, name), ArenaVec::new(@cx)));
         i = i + 1usize;
     }
     let code = match C::lent_code(&cx, ty) {
         Some(f) => f,
         None => FnType.{ params: Seq::view(ArenaVec::new(@cx)), ret: table.unit(@cx), is_unsafe: false, places: Seq::view(ArenaVec::new(@cx)), shared: Seq::view(ArenaVec::new(@cx)) },
     };
-    let env_ty = table.named(@cx, captured, ArenaVec::new(@cx));
+    let env_ty = table.named(@cx, table.intern(@cx, captured), ArenaVec::new(@cx));
     let code_ty = lent_code_type(@cx, code, env_ty, s_tys, m_tys);
     (params, env_ty, s_tys, m_tys, code_ty)
 }
 
 // The method `name` of the trait `tr`.
 forall 'k.
-fn trait_method(&cx: Domain!['k], tr: C::Trait['k], name: Str['k]) -> Option[C::Method['k]] {
+fn trait_method(&cx: Domain!['k], tr: C::Trait['k], name: Name['k]) -> Option[C::Method['k]] {
     var i = 0usize;
     while i < tr.methods.len(&cx) {
-        if tr.methods.at(&cx, i).name.eq(&cx, name) {
+        if tr.methods.at(&cx, i).name.text().eq(&cx, name.text()) {
             return Option::Some.(tr.methods.at(&cx, i));
         }
         i = i + 1usize;
@@ -430,8 +430,8 @@ fn zero_key(@cx: Domain!['k], n: usize) -> ArenaVec[(usize, usize), 'k] {
 
 // The name of `name`'s specialization to `key`: `each#s0m1`.
 forall 'k.
-fn special_name(@cx: Domain!['k], name: Str['k], key: ArenaVec[(usize, usize), 'k]) -> Str['k] {
-    var out = Buffer!::new().write(&cx, name).put("#").save(@cx);
+fn special_name(@cx: Domain!['k], table: Tables['k], name: Name['k], key: ArenaVec[(usize, usize), 'k]) -> Name['k] {
+    var out = Buffer!::new().write(&cx, name.text()).put("#").save(@cx);
     var i = 0usize;
     while i < key.len(&cx) {
         let (s, m) = key.at(&cx, i);
@@ -439,7 +439,7 @@ fn special_name(@cx: Domain!['k], name: Str['k], key: ArenaVec[(usize, usize), '
         out = append_decimal(@cx, out, m as u64);
         i = i + 1usize;
     }
-    out
+    table.intern(@cx, out)
 }
 
 // The signature of the specialization `name` of the function `sig` to lent closures that lend `key`'s
@@ -447,7 +447,7 @@ fn special_name(@cx: Domain!['k], name: Str['k], key: ArenaVec[(usize, usize), '
 // value of a type parameter of its own, then one place parameter per place it lends, each of a type
 // parameter of its own, then its code.
 forall 'k.
-fn special_sig(@cx: Domain!['k], table: TypeTable['k], sig: Sig['k], key: ArenaVec[(usize, usize), 'k], name: Str['k]) -> Sig['k] {
+fn special_sig(@cx: Domain!['k], table: Tables['k], sig: Sig['k], key: ArenaVec[(usize, usize), 'k], name: Name['k]) -> Sig['k] {
     let lent = lent_params(@cx, sig);
     let envs = special_envs(@cx, sig);
     let params: ArenaVec[Param['k], 'k] = ArenaVec::new(@cx);
@@ -513,21 +513,21 @@ fn special_sig(@cx: Domain!['k], table: TypeTable['k], sig: Sig['k], key: ArenaV
 forall 'k.
 exposed struct BlockB {
     index: usize,
-    label: Str['k],
+    label: Name['k],
     params: ArenaVec[C::Binding['k], 'k],
     instrs: ArenaVec[Instr['k], 'k],
     term: Ref[Option[Terminator['k]], 'k],
-    brands: ArenaVec[Str['k], 'k],
+    brands: ArenaVec[Name['k], 'k],
 }
 
 forall 'k.
 exposed struct OperandValue {
     index: usize,
-    value: Str['k],
+    value: Name['k],
     ty: Type['k],
     pos: Pos,
     raw: Str['k],
-    place: Ref[Option[Str['k]], 'k],
+    place: Ref[Option[Name['k]], 'k],
     // the local it was read from, which names it in a message (`place_name`)
     hint: Str['k],
 }
@@ -542,34 +542,34 @@ exposed struct Lowering {
     types: Types['k],
     counter: Fresh['k],
     // string bytes -> the data holding them
-    datas: ArenaMap[Str['k], Str['k], Unkeyed, 'k],
+    datas: ArenaMap[Str['k], Name['k], Unkeyed, 'k],
     closures: Ref[u64, 'k],
     // a function with branded locals (by `fun_key`) -> the types of its SSA values, for promotion
-    value_types: ArenaMap[usize, ArenaMap[Str['k], Type['k], Unkeyed, 'k], Unkeyed, 'k],
+    value_types: ArenaMap[usize, ArenaMap[Name['k], Type['k], Unkeyed, 'k], Unkeyed, 'k],
     // a function (by `fun_key`) -> where its paths meet in the source (`FnLower::sites`)
     sites: ArenaMap[usize, ArenaMap[Str['k], Str['k], Unkeyed, 'k], Unkeyed, 'k],
     // functions that take lent closures, lowered only as specializations: name -> its signature, node and
     // module
-    lent_takers: ArenaMap[Str['k], (Sig['k], S::Fn['k], ModuleId['k]), Unkeyed, 'k],
+    lent_takers: ArenaMap[Name['k], (Sig['k], S::Fn['k], ModuleId['k]), Unkeyed, 'k],
     // each specialization asked for, by name
-    specials: ArenaSet[Str['k], Unkeyed, 'k],
+    specials: ArenaSet[Name['k], Unkeyed, 'k],
     // the specializations still to lower: each one's name, the function's signature, its key, and the
     // chain of specializations that asked for it, each with how many places it lends
-    pending_specials: ArenaVec[(Str['k], Sig['k], ArenaVec[(usize, usize), 'k], ArenaVec[(Str['k], usize), 'k]), 'k],
+    pending_specials: ArenaVec[(Name['k], Sig['k], ArenaVec[(usize, usize), 'k], ArenaVec[(Str['k], usize), 'k]), 'k],
     // trait methods' specializations, each lowered for every instance of the trait: each one asked for, as
     // `trait::name`; each one's trait, method, key and name; and those still to lower, each with the chain
     // that asked for it
     method_specials: ArenaSet[Str['k], Unkeyed, 'k],
-    method_keys: ArenaVec[(Str['k], Str['k], ArenaVec[(usize, usize), 'k], Str['k]), 'k],
-    pending_methods: ArenaVec[(Str['k], Str['k], ArenaVec[(usize, usize), 'k], ArenaVec[(Str['k], usize), 'k]), 'k],
+    method_keys: ArenaVec[(Name['k], Name['k], ArenaVec[(usize, usize), 'k], Name['k]), 'k],
+    pending_methods: ArenaVec[(Name['k], Name['k], ArenaVec[(usize, usize), 'k], ArenaVec[(Str['k], usize), 'k]), 'k],
 }
 
 // `fun` with each package binder of a type it writes that would shadow a brand of `fun` renamed
 // (`apart`).
 forall 'k.
-fn set_apart(@cx: Domain!['k], table: TypeTable['k], fun: Fun['k], outer: ArenaVec[Param['k], 'k], counter: Fresh['k]) -> Fun['k] {
-    let scope: ArenaSet[Str['k], Unkeyed, 'k] = ArenaSet::new(@cx);
-    scope.insert(@cx, Str::from_static(&cx, "static"));
+fn set_apart(@cx: Domain!['k], table: Tables['k], fun: Fun['k], outer: ArenaVec[Param['k], 'k], counter: Fresh['k]) -> Fun['k] {
+    let scope: ArenaSet[Name['k], Unkeyed, 'k] = ArenaSet::new(@cx);
+    scope.insert(@cx, table.name(@cx, "static"));
     let params = outer.concat(@cx, fun.params);
     var i = 0usize;
     while i < params.len(&cx) {
@@ -647,7 +647,7 @@ fn fun_key(fun: Fun['k]) -> usize {
 
 forall 'k.
 impl Lowering['k] {
-    fn library_name(self, @cx: Domain!['k], name: Str['static], home: ModuleId['k]) -> Str['k] {
+    fn library_name(self, @cx: Domain!['k], name: Str['static], home: ModuleId['k]) -> Name['k] {
         self.sigs.name(@cx, self.sigs.library(@cx, home, Str::from_static(&cx, name)))
     }
 
@@ -782,7 +782,7 @@ impl Lowering['k] {
         while i < takers.len(&cx) {
             let (sig, _node, _home) = takers.at(&cx, i);
             let key = zero_key(@cx, lent_params(@cx, sig).len(&cx));
-            let name = special_name(@cx, sig.name, key);
+            let name = special_name(@cx, self.types.table, sig.name, key);
             if self.specials.insert(@cx, name) {
                 self.pending_specials.push(@cx, (name, sig, key, ArenaVec::new(@cx)));
             }
@@ -798,8 +798,8 @@ impl Lowering['k] {
                 let n = lent_params(@cx, method_sig(@cx, m)).len(&cx);
                 if n > 0usize {
                     let key = zero_key(@cx, n);
-                    let name = special_name(@cx, m.name, key);
-                    let entry = Buffer!::new().write(&cx, tr.name).put("::").write(&cx, name).save(@cx);
+                    let name = special_name(@cx, self.types.table, m.name, key);
+                    let entry = Buffer!::new().write(&cx, tr.name.text()).put("::").write(&cx, name.text()).save(@cx);
                     if self.method_specials.insert(@cx, entry) {
                         self.method_keys.push(@cx, (tr.name, m.name, key, name));
                         self.pending_methods.push(@cx, (tr.name, m.name, key, ArenaVec::new(@cx)));
@@ -824,7 +824,7 @@ impl Lowering['k] {
                         self.r.locate(@cx, decl.home, x.pos);
                         self.foreign_signature(@cx, x, sig);
                         self.r.unlocate(@cx);
-                        program.externs.insert(@cx, x.name, Extern.{ name: x.name, ret: sig.ret, ptypes: sig.ptypes, pos: no_pos() });
+                        let name = self.types.table.intern(@cx, x.name); program.externs.insert(@cx, name, Extern.{ name, ret: sig.ret, ptypes: sig.ptypes, pos: no_pos() });
                     },
                     Fn(node) => if node.body.is_some() && !self.lent_takers.contains(&cx, sig.name) {
                         self.r.locate(@cx, decl.home, node.pos);
@@ -860,7 +860,7 @@ impl Lowering['k] {
                     continue;
                 }
                 self.r.locate(@cx, home, node.pos);
-                let fun = FnLower::new(@cx, lowering, sig, Mode::Plain.(node), node.name, node.pos).run(@cx);
+                let fun = FnLower::new(@cx, lowering, sig, Mode::Plain.(node), self.types.table.intern(@cx, node.name), node.pos).run(@cx);
                 self.r.unlocate(@cx);
                 let { params: _p, premises: _q, ..rest } = fun;
                 methods.push(@cx, Fun.{ params: sig.params.skip(@cx, inst.params.len(&cx)), premises: sig.premises.skip(@cx, inst.premises.len(&cx)), ..rest });
@@ -897,10 +897,10 @@ impl Lowering['k] {
 
     // A trait method's specialization, in each instance of its trait.
     fn specialize_pending_method(self, @cx: Domain!['k], lowering: Ref[Lowering['k], 'k], lowered_methods: ArenaVec[ArenaVec[Fun['k], 'k], 'k],
-                                 pending: (Str['k], Str['k], ArenaVec[(usize, usize), 'k], ArenaVec[(Str['k], usize), 'k])) {
+                                 pending: (Name['k], Name['k], ArenaVec[(usize, usize), 'k], ArenaVec[(Str['k], usize), 'k])) {
         let (trait_name, method, key, chain) = pending;
-        let name = special_name(@cx, method, key);
-        let qualified = Buffer!::new().write(&cx, trait_name).put("::").write(&cx, method).save(@cx);
+        let name = special_name(@cx, self.types.table, method, key);
+        let qualified = Buffer!::new().write(&cx, trait_name.text()).put("::").write(&cx, method.text()).save(@cx);
         var n = 0usize;
         while n < self.sigs.instances.len(&cx) {
             let (inst, item, home) = self.sigs.instances.at(&cx, n);
@@ -908,7 +908,7 @@ impl Lowering['k] {
                 var k = 0usize;
                 while k < inst.methods.len(&cx) && k < item.methods.len(&cx) {
                     let node = item.methods.at(&cx, k);
-                    if node.name.eq(&cx, method) {
+                    if node.name.eq(&cx, method.text()) {
                         let sig = inst.methods.at(&cx, k);
                         self.r.locate(@cx, home, node.pos);
                         let inner = FnLower::new(@cx, lowering, special_sig(@cx, self.types.table, sig, key, name), Mode::Special.(node, sig, key), name, node.pos);
@@ -929,13 +929,13 @@ impl Lowering['k] {
 
     // A function's specialization.
     fn specialize_pending_function(self, @cx: Domain!['k], lowering: Ref[Lowering['k], 'k],
-                                   pending: (Str['k], Sig['k], ArenaVec[(usize, usize), 'k], ArenaVec[(Str['k], usize), 'k])) {
+                                   pending: (Name['k], Sig['k], ArenaVec[(usize, usize), 'k], ArenaVec[(Str['k], usize), 'k])) {
         let (name, sig, key, chain) = pending;
         let (_taken, node, home) = self.lent_takers.at(&cx, sig.name);
         self.r.locate(@cx, home, node.pos);
         let inner = FnLower::new(@cx, lowering, special_sig(@cx, self.types.table, sig, key, name), Mode::Special.(node, sig, key), name, node.pos);
         inner.chain.append(@cx, chain);
-        inner.chain.push(@cx, (sig.name, key_total(&cx, key)));
+        inner.chain.push(@cx, (sig.name.text(), key_total(&cx, key)));
         let fun = inner.run(@cx);
         self.r.unlocate(@cx);
         self.program.funs.insert(@cx, name, fun);
@@ -944,7 +944,7 @@ impl Lowering['k] {
     // A trait's methods that take lent closures are its specializations: the program, with its traits'
     // methods so.
     fn specialize_trait_signatures(self, @cx: Domain!['k]) -> Program['k] {
-        let traits: ArenaMap[Str['k], C::Trait['k], Unkeyed, 'k] = ArenaMap::new(@cx);
+        let traits: ArenaMap[Name['k], C::Trait['k], Unkeyed, 'k] = ArenaMap::new(@cx);
         let declared = self.sigs.traits.values(@cx);
         var i = 0usize;
         while i < declared.len(&cx) {
@@ -994,7 +994,7 @@ impl Lowering['k] {
                 let found = match known {
                     Some(value) => match value {
                         Int(v, ty) => match ty.kind(&cx) {
-                            Prim(name) => Option::Some.((ty, int_text(@cx, v, name))),
+                            Prim(name) => Option::Some.((ty, int_text(@cx, v, name.text()))),
                             _ => Option::None,
                         },
                         Bool(b) => Option::Some.((self.types.table.bool_type(@cx), Str::from_static(&cx, if b { "true" } else { "false" }))),
@@ -1089,12 +1089,12 @@ impl Lowering['k] {
 
     // A static byte array holding `bytes` and a zero byte after them, so that it has an element even
     // for the empty string: its name and the length of `bytes`.
-    fn data(self, @cx: Domain!['k], bytes: Str['k]) -> (Str['k], usize) {
+    fn data(self, @cx: Domain!['k], bytes: Str['k]) -> (Name['k], usize) {
         match self.datas.get(&cx, bytes) {
             Some(label) => return (label, bytes.len()),
             None => (),
         };
-        let label = Buffer!::new().put("string#").put(self.datas.len(&cx)).save(@cx);
+        let label = self.types.table.intern(@cx, Buffer!::new().put("string#").put(self.datas.len(&cx)).save(@cx));
         let item = Form.{ kind: FormKind::Str, text: bytes, items: ArenaVec::new(@cx), pos: no_pos() };
         let zero = Form.{ kind: FormKind::Atom, text: Str::from_static(&cx, "0"), items: ArenaVec::new(@cx), pos: no_pos() };
         let init = Form.{ kind: FormKind::List, text: Str::from_static(&cx, ""), items: ArenaVec::two(@cx, item, zero), pos: no_pos() };
@@ -1124,7 +1124,7 @@ forall 'k.
 exposed enum Item {
     Expr(Expr['k]),
     Bind(Binding['k]),
-    Path(Str['k]),
+    Path(Name['k]),
 }
 
 // What one arm of a branch evaluates.
@@ -1137,7 +1137,7 @@ exposed enum ArmBody {
     Folded(ConstValue['k]),
     // a match arm, its block, the place a lent match switches on, and where the match is when it lends
     // that place shared (`match &`)
-    Case(S::Arm['k], BlockB['k], Option[Str['k]], Option[Str['k]]),
+    Case(S::Arm['k], BlockB['k], Option[Name['k]], Option[Str['k]]),
 }
 
 // An instruction to emit: its operation, result type and arguments; the node it comes from, whose
@@ -1146,24 +1146,24 @@ forall 'k.
 exposed struct Op {
     name: Str['k],
     rty: Type['k],
-    args: ArenaVec[Str['k], 'k],
+    args: ArenaVec[Name['k], 'k],
     node: Option[(u32, Pos)],
     discharged: bool,
     ty: Option[Type['k]],
     tys: ArenaVec[Type['k], 'k],
     lit: Option[Str['k]],
-    binders: ArenaVec[Str['k], 'k],
+    binders: ArenaVec[Name['k], 'k],
     pos: Pos,
 }
 
 forall 'k.
 impl Op['k] {
-    fn new(@cx: Domain!['k], name: Str['static], rty: Type['k], args: ArenaVec[Str['k], 'k]) -> Op['k] {
+    fn new(@cx: Domain!['k], name: Str['static], rty: Type['k], args: ArenaVec[Name['k], 'k]) -> Op['k] {
         Op.{ name: Str::from_static(&cx, name), rty, args, node: Option::None, discharged: false, ty: Option::None, tys: ArenaVec::new(@cx),
             lit: Option::None, binders: ArenaVec::new(@cx), pos: no_pos() }
     }
 
-    fn named(@cx: Domain!['k], name: Str['k], rty: Type['k], args: ArenaVec[Str['k], 'k]) -> Op['k] {
+    fn named(@cx: Domain!['k], name: Str['k], rty: Type['k], args: ArenaVec[Name['k], 'k]) -> Op['k] {
         let { name: _n, ..rest } = Op::new(@cx, "", rty, args);
         Op.{ name, ..rest }
     }
@@ -1198,7 +1198,7 @@ impl Op['k] {
         Op.{ discharged: yes, ..rest }
     }
 
-    fn opening(self, binders: ArenaVec[Str['k], 'k]) -> Op['k] {
+    fn opening(self, binders: ArenaVec[Name['k], 'k]) -> Op['k] {
         let { binders: _b, ..rest } = self;
         Op.{ binders, ..rest }
     }
@@ -1214,7 +1214,7 @@ impl Op['k] {
 forall 'k.
 exposed struct ValueTypes {
     numbered: ArenaVec[Option[C::Binding['k]], 'k],
-    named: ArenaMap[Str['k], Type['k], Unkeyed, 'k],
+    named: ArenaMap[Name['k], Type['k], Unkeyed, 'k],
 }
 
 forall 'k.
@@ -1223,7 +1223,7 @@ impl ValueTypes['k] {
         ValueTypes.{ numbered: ArenaVec::new(@cx), named: ArenaMap::new(@cx) }
     }
 
-    fn record(self, @cx: Domain!['k], index: usize, name: Str['k], ty: Type['k]) {
+    fn record(self, @cx: Domain!['k], index: usize, name: Name['k], ty: Type['k]) {
         // Block labels and brand names draw from the same counter, leaving gaps.
         let value = Option::Some.(C::Binding.{ name, ty });
         let len = self.numbered.len(&cx);
@@ -1244,7 +1244,7 @@ impl ValueTypes['k] {
         };
     }
 
-    fn get(self, &cx: Domain!['k], name: Str['k]) -> Option[Type['k]] {
+    fn get(self, &cx: Domain!['k], name: Name['k]) -> Option[Type['k]] {
         let numbered = match value_number(&cx, name) {
             Some(index) => self.numbered.get(&cx, index).unwrap_or(Option::None),
             None => Option::None,
@@ -1259,12 +1259,12 @@ impl ValueTypes['k] {
         }
     }
 
-    fn at(self, &cx: Domain!['k], name: Str['k]) -> Type['k] {
+    fn at(self, &cx: Domain!['k], name: Name['k]) -> Type['k] {
         self.get(&cx, name).unwrap()
     }
 
     // Promotion can add values of its own. Only functions with branded locals need this map.
-    fn for_promotion(self, @cx: Domain!['k]) -> ArenaMap[Str['k], Type['k], Unkeyed, 'k] {
+    fn for_promotion(self, @cx: Domain!['k]) -> ArenaMap[Name['k], Type['k], Unkeyed, 'k] {
         let out = self.named.clone(@cx);
         var i = 0usize;
         while i < self.numbered.len(&cx) {
@@ -1281,21 +1281,21 @@ impl ValueTypes['k] {
 // Read the suffix of an SSA operand. Compare the full name at the slot, since a named
 // parameter may also end in digits.
 forall 'k.
-fn value_number(&cx: Domain!['k], name: Str['k]) -> Option[usize] {
-    if name.len() < 3usize || name.at(&cx, 0usize) != b'%' {
+fn value_number(&cx: Domain!['k], name: Name['k]) -> Option[usize] {
+    if name.text().len() < 3usize || name.text().at(&cx, 0usize) != b'%' {
         return Option::None;
     }
     var i = 2usize;
-    var digit = name.at(&cx, i);
+    var digit = name.text().at(&cx, i);
     // Generated names have a letter prefix. Named source parameters begin with `%a_`.
     while digit < b'0' || digit > b'9' {
-        if digit < b'a' || digit > b'z' || i + 1usize == name.len() {
+        if digit < b'a' || digit > b'z' || i + 1usize == name.text().len() {
             return Option::None;
         }
         i = i + 1usize;
-        digit = name.at(&cx, i);
+        digit = name.text().at(&cx, i);
     }
-    parse_all(&cx, name.skip(i)).ok()
+    parse_all(&cx, name.text().skip(i)).ok()
 }
 
 // Translates one function, appending instructions to the current block. `cur` is none before the
@@ -1307,11 +1307,11 @@ exposed struct FnLower {
     // Shared package state and the fixed inputs to this function's lowering.
     lowering: Ref[Lowering['k], 'k],
     sig: Ref[Sig['k], 'k],
-    name: Str['k],
+    name: Name['k],
     home: ModuleId['k],
     node_pos: Pos,
     mode: Ref[Mode['k], 'k],
-    kinds: ArenaMap[Str['k], Kind, Unkeyed, 'k],
+    kinds: ArenaMap[Name['k], Kind, Unkeyed, 'k],
     // whether each type asked about is Copy
     copies: ArenaMap[Type['k], bool, Unkeyed, 'k],
     blocks: ArenaVec[BlockB['k], 'k],
@@ -1322,18 +1322,18 @@ exposed struct FnLower {
     // spells it, with the binding that stands for what is at it. The body names the binding only through
     // those paths.
     parts: ArenaMap[u32, ArenaVec[(Str['k], Binding['k]), 'k], Unkeyed, 'k],
-    definitions: ArenaMap[(usize, u32), Str['k], Unkeyed, 'k],
-    inputs: ArenaMap[(usize, u32), Str['k], Unkeyed, 'k],
+    definitions: ArenaMap[(usize, u32), Name['k], Unkeyed, 'k],
+    inputs: ArenaMap[(usize, u32), Name['k], Unkeyed, 'k],
     pending_inputs: ArenaVec[(usize, u32, C::Binding['k]), 'k],
     locals: ArenaVec[C::Binding['k], 'k],
-    open_brands: Ref[ArenaVec[Str['k], 'k], 'k],
-    brand_map: Ref[ArenaMap[Str['k], Type['k], Unkeyed, 'k], 'k],
+    open_brands: Ref[ArenaVec[Name['k], 'k], 'k],
+    brand_map: Ref[ArenaMap[Name['k], Type['k], Unkeyed, 'k], 'k],
     // Brand parameters that stand for brands opened in a block of the source function: the code of a
     // lent closure takes the brands open where it is lent (`lent_brands`), and a closure or foreach
     // body lifted inside it has them too, which it may not mention, as a closure or foreach body made
     // directly in that block may not (`excluded_brands`, `check_closed`).
-    lent_brands: ArenaSet[Str['k], Unkeyed, 'k],
-    excluded_brands: ArenaSet[Str['k], Unkeyed, 'k],
+    lent_brands: ArenaSet[Name['k], Unkeyed, 'k],
+    excluded_brands: ArenaSet[Name['k], Unkeyed, 'k],
     unsafe_nodes: ArenaSet[u32, Unkeyed, 'k],
     lend_frames: ArenaVec[ArenaVec[Str['k], 'k], 'k],
     // the places a `match &` lends shared while its arms run, each with where that match is
@@ -1347,7 +1347,7 @@ exposed struct FnLower {
     // the loops being lowered, innermost last
     loops: ArenaVec[Loop['k], 'k],
     // each lent closure argument, by the marker standing for it until its call is emitted: its parts
-    lent_args: ArenaMap[Str['k], LentParts['k], Unkeyed, 'k],
+    lent_args: ArenaMap[Name['k], LentParts['k], Unkeyed, 'k],
     // the lent closures bound, by binding id: where their parts are
     lent_slots: ArenaMap[u32, LentSlots['k], Unkeyed, 'k],
     // the specializations whose lowering asked for this one's, each with how many places it lends
@@ -1361,7 +1361,7 @@ forall 'k.
 exposed struct Loop {
     head: BlockB['k],
     exit: Ref[Option[BlockB['k]], 'k],
-    brands: ArenaVec[Str['k], 'k],
+    brands: ArenaVec[Name['k], 'k],
     // the loop, for place-flow messages
     place: Str['k],
 }
@@ -1369,12 +1369,12 @@ exposed struct Loop {
 forall 'k.
 impl FnLower['k] {
     // The compilation's types.
-    fn table(self, &cx: Domain!['k]) -> TypeTable['k] {
+    fn table(self, &cx: Domain!['k]) -> Tables['k] {
         self.lowering.copy(&cx).types.table
     }
 
-    fn new(@cx: Domain!['k], lowering: Ref[Lowering['k], 'k], sig: Sig['k], mode: Mode['k], name: Str['k], node_pos: Pos) -> FnLower['k] {
-        let kinds: ArenaMap[Str['k], Kind, Unkeyed, 'k] = ArenaMap::new(@cx);
+    fn new(@cx: Domain!['k], lowering: Ref[Lowering['k], 'k], sig: Sig['k], mode: Mode['k], name: Name['k], node_pos: Pos) -> FnLower['k] {
+        let kinds: ArenaMap[Name['k], Kind, Unkeyed, 'k] = ArenaMap::new(@cx);
         var i = 0usize;
         while i < sig.params.len(&cx) {
             kinds.insert(@cx, sig.params.at(&cx, i).name, sig.params.at(&cx, i).kind);
@@ -1436,13 +1436,15 @@ impl FnLower['k] {
         n
     }
 
-    fn fresh(self, @cx: Domain!['k], prefix: Str['static]) -> Str['k] {
-        append_decimal(@cx, Str::from_static(&cx, prefix), self.next_name(@cx))
+    fn fresh(self, @cx: Domain!['k], prefix: Str['static]) -> Name['k] {
+        let text = append_decimal(@cx, Str::from_static(&cx, prefix), self.next_name(@cx));
+        self.table(&cx).intern(@cx, text)
     }
 
-    fn fresh_value(self, @cx: Domain!['k], prefix: Str['static], ty: Type['k]) -> Str['k] {
+    fn fresh_value(self, @cx: Domain!['k], prefix: Str['static], ty: Type['k]) -> Name['k] {
         let n = self.next_name(@cx);
-        let name = append_decimal(@cx, Str::from_static(&cx, prefix), n);
+        let text = append_decimal(@cx, Str::from_static(&cx, prefix), n);
+        let name = self.table(&cx).intern(@cx, text);
         self.vty.record(@cx, n as usize, name, ty);
         name
     }
@@ -1510,7 +1512,7 @@ impl FnLower['k] {
         self.unsafe_nodes.contains(&cx, id)
     }
 
-    fn emit(self, @cx: Domain!['k], o: Op['k]) -> Str['k] {
+    fn emit(self, @cx: Domain!['k], o: Op['k]) -> Name['k] {
         let pos = if o.pos.line != 0u32 {
             o.pos
         } else {
@@ -1552,7 +1554,7 @@ impl FnLower['k] {
                 var k = 0usize;
                 while k < o.args.len(&cx) {
                     if lends(&cx, o.args.at(&cx, k)) {
-                        frame.push(@cx, o.args.at(&cx, k));
+                        frame.push(@cx, o.args.at(&cx, k).text());
                     }
                     k = k + 1usize;
                 }
@@ -1668,10 +1670,10 @@ impl FnLower['k] {
     fn atomic_operation(self, @cx: Domain!['k], kind: Str['k], inner: Type['k], pos: Pos) {
         let types = self.lowering.copy(&cx).types;
         let premises = self.sig.copy(&cx).premises;
-        if kind.starts_with(&cx, Str::from_static(&cx, "fetch_")) && !types.atomic_available(@cx, Str::from_static(&cx, "AtomicInteger"), inner, premises) {
+        if kind.starts_with(&cx, Str::from_static(&cx, "fetch_")) && !types.atomic_available(@cx, self.table(&cx).name(@cx, "AtomicInteger"), inner, premises) {
             self.fail(&cx, Buffer!::new().writef_with(&cx, f"atomic {kind} works on a pointer to an integer, or to a T with AtomicInteger[T]"), pos);
         }
-        if !types.atomic_available(@cx, Str::from_static(&cx, "Atomic"), inner, premises) {
+        if !types.atomic_available(@cx, self.table(&cx).name(@cx, "Atomic"), inner, premises) {
             self.fail(&cx, Buffer!::new().writef_with(&cx, f"atomic {kind} works on a pointer to an integer, a bool or a pointer, or to a T with Atomic[T]"), pos);
         }
     }
@@ -1690,17 +1692,17 @@ impl FnLower['k] {
         }
     }
 
-    fn unit(self, @cx: Domain!['k]) -> Str['k] {
+    fn unit(self, @cx: Domain!['k]) -> Name['k] {
         self.emit(@cx, Op::new(@cx, "construct", self.table(&cx).unit(@cx), ArenaVec::new(@cx)).typed(self.table(&cx).unit(@cx)))
     }
 
-    fn constant(self, @cx: Domain!['k], ty: Type['k], lit: Str['k]) -> Str['k] {
+    fn constant(self, @cx: Domain!['k], ty: Type['k], lit: Str['k]) -> Name['k] {
         self.emit(@cx, Op::new(@cx, "const", ty, ArenaVec::new(@cx)).typed(ty).literal(lit))
     }
 
-    fn destruct(self, @cx: Domain!['k], value: Str['k], ty: Type['k]) -> ArenaVec[C::Binding['k], 'k] {
+    fn destruct(self, @cx: Domain!['k], value: Name['k], ty: Type['k]) -> ArenaVec[C::Binding['k], 'k] {
         let comps = self.lowering.copy(&cx).types.fields(@cx, ty, Option::None);
-        let names: ArenaVec[Str['k], 'k] = ArenaVec::new(@cx);
+        let names: ArenaVec[Name['k], 'k] = ArenaVec::new(@cx);
         let out: ArenaVec[C::Binding['k], 'k] = ArenaVec::new(@cx);
         var i = 0usize;
         while i < comps.len(&cx) {
@@ -1710,7 +1712,7 @@ impl FnLower['k] {
             out.push(@cx, C::Binding.{ name, ty });
             i = i + 1usize;
         }
-        if value.starts_with(&cx, Str::from_static(&cx, "&")) && !self.copy(@cx, ty) {
+        if value.text().starts_with(&cx, Str::from_static(&cx, "&")) && !self.copy(@cx, ty) {
             self.unshared(@cx, value, "moved out of", self.at.copy(&cx));
         }
         self.current(&cx).instrs.push(@cx, Instr.{ lhs: names, op: Str::from_static(&cx, "destruct"), args: ArenaVec::one(@cx, value), ty: Option::Some.(ty), tys: ArenaVec::new(@cx),
@@ -1718,7 +1720,7 @@ impl FnLower['k] {
         out
     }
 
-    fn block_named(self, @cx: Domain!['k], label: Str['k], params: ArenaVec[C::Binding['k], 'k]) -> BlockB['k] {
+    fn block_named(self, @cx: Domain!['k], label: Name['k], params: ArenaVec[C::Binding['k], 'k]) -> BlockB['k] {
         let block = BlockB.{ index: self.blocks.len(&cx), label, params, instrs: ArenaVec::new(@cx), term: ref_in(@cx, Option::None), brands: self.open_brands.copy(&cx).clone(@cx) };
         self.blocks.push(@cx, block);
         block
@@ -1753,7 +1755,7 @@ impl FnLower['k] {
         self.cur.set(@cx, Option::None);
     }
 
-    fn edge(self, @cx: Domain!['k], block: BlockB['k], extra: ArenaVec[Str['k], 'k]) -> Edge['k] {
+    fn edge(self, @cx: Domain!['k], block: BlockB['k], extra: ArenaVec[Name['k], 'k]) -> Edge['k] {
         let tys: ArenaVec[Type['k], 'k] = ArenaVec::new(@cx);
         var i = 0usize;
         while i < block.brands.len(&cx) {
@@ -1763,11 +1765,11 @@ impl FnLower['k] {
         Edge.{ target: block.label, args: extra, tys }
     }
 
-    fn jump(self, @cx: Domain!['k], block: BlockB['k], extra: ArenaVec[Str['k], 'k]) {
+    fn jump(self, @cx: Domain!['k], block: BlockB['k], extra: ArenaVec[Name['k], 'k]) {
         self.terminate(@cx, Terminator::Jmp.(self.edge(@cx, block, extra), self.at.copy(&cx)));
     }
 
-    fn ssa_input(self, @cx: Domain!['k], block: usize, slot: u32, ty: Type['k]) -> Str['k] {
+    fn ssa_input(self, @cx: Domain!['k], block: usize, slot: u32, ty: Type['k]) -> Name['k] {
         let key = (block, slot);
         match self.inputs.get(&cx, key) {
             Some(name) => name,
@@ -1780,7 +1782,7 @@ impl FnLower['k] {
         }
     }
 
-    fn record_predecessor(self, @cx: Domain!['k], incoming: ArenaMap[Str['k], ArenaVec[(usize, Edge['k]), 'k], Unkeyed, 'k], block: usize, edge: Edge['k]) {
+    fn record_predecessor(self, @cx: Domain!['k], incoming: ArenaMap[Name['k], ArenaVec[(usize, Edge['k]), 'k], Unkeyed, 'k], block: usize, edge: Edge['k]) {
         let predecessors = match incoming.get(&cx, edge.target) {
             Some(found) => found,
             None => {
@@ -1797,7 +1799,7 @@ impl FnLower['k] {
         if self.pending_inputs.is_empty(&cx) {
             return;
         }
-        let incoming: ArenaMap[Str['k], ArenaVec[(usize, Edge['k]), 'k], Unkeyed, 'k] = ArenaMap::new(@cx);
+        let incoming: ArenaMap[Name['k], ArenaVec[(usize, Edge['k]), 'k], Unkeyed, 'k] = ArenaMap::new(@cx);
         var b = 0usize;
         while b < self.blocks.len(&cx) {
             let block = self.blocks.at(&cx, b);
@@ -1858,9 +1860,9 @@ impl FnLower['k] {
     }
 
     // A new local holding an expression's value; `hint`, a local it was read from, names it in a message.
-    fn temporary(self, @cx: Domain!['k], ty: Type['k], hint: Str['k]) -> Str['k] {
+    fn temporary(self, @cx: Domain!['k], ty: Type['k], hint: Str['k]) -> Name['k] {
         let prefix = Buffer!::new().put("&").write(&cx, hint).put("#tmp").save(@cx);
-        let root = append_decimal(@cx, prefix, self.locals.len(&cx) as u64);
+        let root = self.table(&cx).intern(@cx, append_decimal(@cx, prefix, self.locals.len(&cx) as u64));
         self.locals.push(@cx, C::Binding.{ name: root, ty: ty });
         root
     }
@@ -1871,7 +1873,7 @@ impl FnLower['k] {
         self.emit(@cx, Op::new(@cx, "store", self.table(&cx).unit(@cx), ArenaVec::two(@cx, root, operand.value)).located(operand.pos));
     }
 
-    fn value(self, @cx: Domain!['k], item: Item['k]) -> Option[Str['k]] {
+    fn value(self, @cx: Domain!['k], item: Item['k]) -> Option[Name['k]] {
         match item {
             Bind(b) => Option::Some.(self.read(@cx, b)),
             Path(t) => Option::Some.(t),
@@ -1884,7 +1886,7 @@ impl FnLower['k] {
     // waits in a place, as does a raw pointer lent as a target. A plain read of a place that the
     // same group lends is rejected, whatever its type: the program states the order with a binding
     // before the expression.
-    fn operands(self, @cx: Domain!['k], items: ArenaVec[Item['k], 'k], call: Option[S::Call['k]]) -> Option[ArenaVec[Str['k], 'k]] {
+    fn operands(self, @cx: Domain!['k], items: ArenaVec[Item['k], 'k], call: Option[S::Call['k]]) -> Option[ArenaVec[Name['k], 'k]] {
         let group = self.operand_group(@cx, items);
         self.operand_values(@cx, items, group, call, Option::None)
     }
@@ -1924,8 +1926,8 @@ impl FnLower['k] {
             };
             match path {
                 Some(p) => match reads {
-                    Some(found) => found.push(@cx, (p, Option::None)),
-                    None => { reads = Option::Some.(ArenaVec::one(@cx, (p, Option::None))); },
+                    Some(found) => found.push(@cx, (p.text(), Option::None)),
+                    None => { reads = Option::Some.(ArenaVec::one(@cx, (p.text(), Option::None))); },
                 },
                 None => (),
             };
@@ -1979,14 +1981,14 @@ impl FnLower['k] {
                 // lent to the call, as a place
                 continue;
             }
-            out.push(@cx, (path, Option::Some.(spelled(@cx, capture, false))));
+            out.push(@cx, (path.text(), Option::Some.(spelled(@cx, capture, false))));
         }
         out
     }
 
     // Evaluate the group left to right. `first`, if supplied, is its previously evaluated operand.
-    fn operand_values(self, @cx: Domain!['k], items: ArenaVec[Item['k], 'k], group: Option[(ArenaVec[(Str['k], Option[Str['k]]), 'k], ArenaVec[Str['k], 'k])], call: Option[S::Call['k]], first: Option[Str['k]]) -> Option[ArenaVec[Str['k], 'k]] {
-        let values: ArenaVec[Str['k], 'k] = ArenaVec::new(@cx);
+    fn operand_values(self, @cx: Domain!['k], items: ArenaVec[Item['k], 'k], group: Option[(ArenaVec[(Str['k], Option[Str['k]]), 'k], ArenaVec[Str['k], 'k])], call: Option[S::Call['k]], first: Option[Name['k]]) -> Option[ArenaVec[Name['k], 'k]] {
+        let values: ArenaVec[Name['k], 'k] = ArenaVec::new(@cx);
         let pending = self.pending_operands.len(&cx);
         var i = 0usize;
         while i < items.len(&cx) {
@@ -2010,10 +2012,12 @@ impl FnLower['k] {
                 },
             };
             values.push(@cx, v);
-            let raw = v.starts_with(&cx, Str::from_static(&cx, "&*"));
-            let name = if raw { v.skip(2usize) } else { v };
+            let text = v.text();
+            let raw = text.starts_with(&cx, Str::from_static(&cx, "&*"));
+            let name = if raw { text.skip(2usize) } else { text };
             if !name.starts_with(&cx, Str::from_static(&cx, "&")) && i + 1usize < items.len(&cx) {
-                let ty = self.vty.at(&cx, name);
+                let value = if raw { self.table(&cx).known(&cx, name) } else { v };
+                let ty = self.vty.at(&cx, value);
                 let origin = match item {
                     Expr(e) => expr_pos(e),
                     _ => self.at.copy(&cx),
@@ -2026,7 +2030,7 @@ impl FnLower['k] {
                     Bind(b) => b.name,
                     Path(_p) => Str::from_static(&cx, ""),
                 };
-                let operand = OperandValue.{ index: i, value: name, ty, pos: origin,
+                let operand = OperandValue.{ index: i, value, ty, pos: origin,
                     raw: Str::from_static(&cx, if raw { "&*" } else { "" }), place: ref_in(@cx, Option::None), hint };
                 if raw || !(scalar_type(&cx, ty) || self.copy(@cx, ty)) {
                     self.spill_operand(@cx, operand);
@@ -2041,7 +2045,7 @@ impl FnLower['k] {
             match operand.place.copy(&cx) {
                 Some(root) => {
                     let value = self.emit(@cx, Op::new(@cx, "load", operand.ty, ArenaVec::one(@cx, root)));
-                    values.set(@cx, operand.index, Buffer!::new().write(&cx, operand.raw).write(&cx, value).save(@cx));
+                    values.set(@cx, operand.index, if operand.raw.is_empty() { value } else { self.table(&cx).intern(@cx, Buffer!::new().write(&cx, operand.raw).write(&cx, value.text()).save(@cx)) });
                 },
                 None => (),
             };
@@ -2054,7 +2058,7 @@ impl FnLower['k] {
                 i = 0usize;
                 while i < values.len(&cx) {
                     if lends(&cx, values.at(&cx, i)) && !self.lent_args.contains(&cx, values.at(&cx, i)) {
-                        lent.push(@cx, values.at(&cx, i));
+                        lent.push(@cx, values.at(&cx, i).text());
                     }
                     i = i + 1usize;
                 }
@@ -2064,12 +2068,12 @@ impl FnLower['k] {
                         Some(arg) => {
                             var n = 0usize;
                             while n < arg.shared.len(&cx) {
-                                lent.push(@cx, arg.shared.at(&cx, n).name);
+                                lent.push(@cx, arg.shared.at(&cx, n).name.text());
                                 n = n + 1usize;
                             }
                             n = 0usize;
                             while n < arg.mutable.len(&cx) {
-                                lent.push(@cx, arg.mutable.at(&cx, n).name);
+                                lent.push(@cx, arg.mutable.at(&cx, n).name.text());
                                 n = n + 1usize;
                             }
                         },
@@ -2109,7 +2113,7 @@ impl FnLower['k] {
         out
     }
 
-    fn run_arm(self, @cx: Domain!['k], body: ArmBody['k]) -> Option[Str['k]] {
+    fn run_arm(self, @cx: Domain!['k], body: ArmBody['k]) -> Option[Name['k]] {
         match body {
             Value(e) => self.expr(@cx, e),
             Unit => Option::Some.(self.unit(@cx)),
@@ -2132,7 +2136,7 @@ impl FnLower['k] {
                 // The arms of a `match &` only read the place it lends (`unshared`).
                 let shared = match place {
                     Some(p) => match shared_at {
-                        Some(at) => { self.shared_matches.push(@cx, (p, at)); true },
+                        Some(at) => { self.shared_matches.push(@cx, (p.text(), at)); true },
                         None => false,
                     },
                     None => false,
@@ -2151,11 +2155,11 @@ impl FnLower['k] {
     // `line:col` of the current position.
     // `path` is not moved out of, assigned or lent `@` while a `match &` lends an overlapping place
     // shared: its arms only read the scrutinee, as a function only reads a place parameter lent `&`.
-    fn unshared(self, @cx: Domain!['k], path: Str['k], what: Str['static], pos: Pos) {
+    fn unshared(self, @cx: Domain!['k], path: Name['k], what: Str['static], pos: Pos) {
         var i = 0usize;
         while i < self.shared_matches.len(&cx) {
             let (lent, at) = self.shared_matches.at(&cx, i);
-            if overlap(&cx, path, lent) {
+            if overlap(&cx, path.text(), lent) {
                 let name = place_name(@cx, lent);
                 self.fail(&cx, Buffer!::new().writef_with(&cx, f"'{name}' is lent shared (&) by the match at {at} and cannot be {what}"), pos);
             }
@@ -2172,17 +2176,17 @@ impl FnLower['k] {
     // bring live that the loop started without, or bring consumed that it started with.
     fn loop_sites(self, @cx: Domain!['k], head: BlockB['k]) {
         let at = self.here(@cx);
-        self.sites.insert(@cx, head.label, Buffer!::new().writef_with(&cx, f"when the loop at {at} repeats, but not where it starts").save(@cx));
-        let key = Buffer!::new().write(&cx, head.label).put(" loop").save(@cx);
+        self.sites.insert(@cx, head.label.text(), Buffer!::new().writef_with(&cx, f"when the loop at {at} repeats, but not where it starts").save(@cx));
+        let key = Buffer!::new().write(&cx, head.label.text()).put(" loop").save(@cx);
         self.sites.insert(@cx, key, Buffer!::new().writef_with(&cx, f"the loop at {at}").save(@cx));
     }
 
     // Runs each arm in its block; the arms that finish meet in a join block taking their results, the
     // end of the `what` at the current position.
-    fn arms(self, @cx: Domain!['k], blocks: ArenaVec[BlockB['k], 'k], bodies: ArenaVec[ArmBody['k], 'k], ty: Type['k], what: Str['static]) -> Option[Str['k]] {
+    fn arms(self, @cx: Domain!['k], blocks: ArenaVec[BlockB['k], 'k], bodies: ArenaVec[ArmBody['k], 'k], ty: Type['k], what: Str['static]) -> Option[Name['k]] {
         let outer = self.open_brands.copy(&cx).clone(@cx);
         let mapping = self.brand_map.copy(&cx).clone(@cx);
-        let ends: ArenaVec[(BlockB['k], Str['k]), 'k] = ArenaVec::new(@cx);
+        let ends: ArenaVec[(BlockB['k], Name['k]), 'k] = ArenaVec::new(@cx);
         var i = 0usize;
         while i < blocks.len(&cx) {
             self.start(@cx, blocks.at(&cx, i));
@@ -2204,7 +2208,7 @@ impl FnLower['k] {
         }
         let r = self.fresh(@cx, "%r");
         let join = self.new_block(@cx, ArenaVec::one(@cx, C::Binding.{ name: r, ty: self.substitute_type(@cx, ty) }), "join");
-        self.sites.insert(@cx, join.label, Buffer!::new().put("on some paths to the end of the `").put(what).put("` at ").write(&cx, self.here(@cx)).save(@cx));
+        self.sites.insert(@cx, join.label.text(), Buffer!::new().put("on some paths to the end of the `").put(what).put("` at ").write(&cx, self.here(@cx)).save(@cx));
         i = 0usize;
         while i < ends.len(&cx) {
             let (block, result) = ends.at(&cx, i);
@@ -2217,12 +2221,12 @@ impl FnLower['k] {
     }
 
     // The brands open and their renaming, to restore when a lexical scope ends.
-    fn save_scope(self, @cx: Domain!['k]) -> (ArenaVec[Str['k], 'k], ArenaMap[Str['k], Type['k], Unkeyed, 'k]) {
+    fn save_scope(self, @cx: Domain!['k]) -> (ArenaVec[Name['k], 'k], ArenaMap[Name['k], Type['k], Unkeyed, 'k]) {
         (self.open_brands.copy(&cx).clone(@cx), self.brand_map.copy(&cx).clone(@cx))
     }
 
     // The brands a scope opened go out of scope with it.
-    fn restore_scope(self, @cx: Domain!['k], saved: (ArenaVec[Str['k], 'k], ArenaMap[Str['k], Type['k], Unkeyed, 'k])) {
+    fn restore_scope(self, @cx: Domain!['k], saved: (ArenaVec[Name['k], 'k], ArenaMap[Name['k], Type['k], Unkeyed, 'k])) {
         let (brands, mapping) = saved;
         self.brand_map.set(@cx, mapping);
         if self.live(&cx) {
@@ -2232,24 +2236,24 @@ impl FnLower['k] {
 
     // ---- bindings
     // Keep a Copy local in SSA when no use needs its address.
-    fn declare(self, @cx: Domain!['k], bid: u32, name: Str['k], ty: Type['k], value: Str['k]) {
+    fn declare(self, @cx: Domain!['k], bid: u32, name: Str['k], ty: Type['k], value: Name['k]) {
         let ty = self.substitute_type(@cx, ty);
         if !self.results(&cx).required_places.contains(&cx, bid) && self.open_brands.copy(&cx).is_empty(&cx) && self.copy(@cx, ty) {
             self.bindings.insert(@cx, bid, Binding.{ name, ty, path: Option::None, fields: Option::None, slot: Option::Some.(bid) });
             self.definitions.insert(@cx, (self.current(&cx).index, bid), value);
         } else {
-            let root = Buffer!::new().put("&").write(&cx, name).put("#").put(bid).save(@cx);
+            let root = self.table(&cx).intern(@cx, Buffer!::new().put("&").write(&cx, name).put("#").put(bid).save(@cx));
             self.bindings.insert(@cx, bid, Binding.{ name, ty, path: Option::Some.(root), fields: Option::None, slot: Option::None });
             self.declare_place(@cx, root, ty, value);
         }
     }
 
-    fn declare_place(self, @cx: Domain!['k], root: Str['k], ty: Type['k], value: Str['k]) {
+    fn declare_place(self, @cx: Domain!['k], root: Name['k], ty: Type['k], value: Name['k]) {
         self.locals.push(@cx, C::Binding.{ name: root, ty: ty });
         let unit = self.emit(@cx, Op::new(@cx, "store", self.table(&cx).unit(@cx), ArenaVec::two(@cx, root, value)));
     }
 
-    fn read(self, @cx: Domain!['k], binding: Binding['k]) -> Str['k] {
+    fn read(self, @cx: Domain!['k], binding: Binding['k]) -> Name['k] {
         match binding.slot {
             Some(slot) => {
                 let block = self.current(&cx).index;
@@ -2272,7 +2276,7 @@ impl FnLower['k] {
     }
 
     // The place path `e` names, or none if it is not rooted at a place.
-    fn place_path(self, @cx: Domain!['k], e: Expr['k]) -> Option[Str['k]] {
+    fn place_path(self, @cx: Domain!['k], e: Expr['k]) -> Option[Name['k]] {
         let steps: ArenaVec[Str['k], 'k] = ArenaVec::new(@cx);
         var base = e;
         while true {
@@ -2303,7 +2307,7 @@ impl FnLower['k] {
         }
         let (binding, rest) = self.part(@cx, bid, path.save(@cx));
         match binding.path {
-            Some(root) => Option::Some.(joined(@cx, root, rest)),
+            Some(root) => Option::Some.(joined(@cx, self.table(&cx), root, rest)),
             None => Option::None,
         }
     }
@@ -2332,7 +2336,7 @@ impl FnLower['k] {
 
     // What a lent closure's capture is where it is made: the binding, the place at its path, and the type
     // there.
-    fn captured_at(self, @cx: Domain!['k], capture: Capture['k]) -> (Binding['k], Option[Str['k]], Type['k]) {
+    fn captured_at(self, @cx: Domain!['k], capture: Capture['k]) -> (Binding['k], Option[Name['k]], Type['k]) {
         let (binding, rest) = self.part(@cx, capture.binder, capture.path);
         var ty = binding.ty;
         var start = 0usize;
@@ -2343,7 +2347,7 @@ impl FnLower['k] {
             };
             let step = rest.slice(start, end);
             ty = match self.lowering.copy(&cx).types.shape(@cx, ty, Option::None).kind(&cx) {
-                Struct(fields) => match fields.find(&cx, |&cx, m: C::Member['k]| m.name.eq(&cx, step)) {
+                Struct(fields) => match fields.find(&cx, |&cx, m: C::Member['k]| m.name.text().eq(&cx, step)) {
                     Some(m) => m.ty,
                     None => self.fails(&cx, "internal error: a capture at no such field", self.at.copy(&cx)),
                 },
@@ -2353,7 +2357,7 @@ impl FnLower['k] {
             start = end + 1usize;
         }
         let place = match binding.path {
-            Some(root) => Option::Some.(joined(@cx, root, rest)),
+            Some(root) => Option::Some.(joined(@cx, self.table(&cx), root, rest)),
             None => Option::None,
         };
         (binding, place, ty)
@@ -2362,13 +2366,13 @@ impl FnLower['k] {
     // ---- the function
     fn start_entry(self, @cx: Domain!['k], params: ArenaVec[C::Binding['k], 'k]) {
         self.n.set(@cx, self.n.copy(&cx) + 1u64);
-        self.start(@cx, self.block_named(@cx, Str::from_static(&cx, "entry"), params));
+        self.start(@cx, self.block_named(@cx, self.table(&cx).name(@cx, "entry"), params));
     }
 
     // Lent parameters are roots already; value parameters bind like locals. An offset skips
     // raw parameters such as a closure environment. Explicit sources keep the SSA names generated
     // functions use.
-    fn parameters(self, @cx: Domain!['k], ids: ArenaVec[u32, 'k], offset: usize, sources: ArenaVec[Str['k], 'k]) {
+    fn parameters(self, @cx: Domain!['k], ids: ArenaVec[u32, 'k], offset: usize, sources: ArenaVec[Name['k], 'k]) {
         let sig = self.sig.copy(&cx);
         var k = offset;
         while k < sig.pnames.len(&cx) && k < sig.ptypes.len(&cx) && k - offset < ids.len(&cx) {
@@ -2379,7 +2383,7 @@ impl FnLower['k] {
             let source = if !sources.is_empty(&cx) {
                 sources.at(&cx, k - offset)
             } else {
-                Buffer!::new().put(if place { "&" } else { "%a_" }).write(&cx, name).save(@cx)
+                self.table(&cx).intern(@cx, Buffer!::new().put(if place { "&" } else { "%a_" }).write(&cx, name).save(@cx))
             };
             self.current(&cx).params.push(@cx, C::Binding.{ name: source, ty: ty });
             if place {
@@ -2407,8 +2411,8 @@ impl FnLower['k] {
                 let (ns, nm) = key.at(&cx, j);
                 let (_params, env_ty, s_tys, m_tys, code_ty) = special_parts(@cx, self.table(&cx), ty, j, ns, nm);
                 // `#` is in no name a program writes, so no parameter's `%a_NAME` is either.
-                let env = Buffer!::new().put("%a_").write(&cx, name).put("#env").save(@cx);
-                let code = Buffer!::new().put("%a_").write(&cx, name).put("#code").save(@cx);
+                let env = self.table(&cx).intern(@cx, Buffer!::new().put("%a_").write(&cx, name).put("#env").save(@cx));
+                let code = self.table(&cx).intern(@cx, Buffer!::new().put("%a_").write(&cx, name).put("#code").save(@cx));
                 let block = self.current(&cx);
                 block.params.push(@cx, C::Binding.{ name: env, ty: env_ty });
                 let l_prefix = Buffer!::new().put("&").write(&cx, name).put("#l").save(@cx);
@@ -2416,13 +2420,13 @@ impl FnLower['k] {
                 let shared: ArenaVec[C::Binding['k], 'k] = ArenaVec::new(@cx);
                 var i = 0usize;
                 while i < s_tys.len(&cx) {
-                    shared.push(@cx, C::Binding.{ name: append_decimal(@cx, l_prefix, i as u64), ty: s_tys.at(&cx, i) });
+                    shared.push(@cx, C::Binding.{ name: self.table(&cx).intern(@cx, append_decimal(@cx, l_prefix, i as u64)), ty: s_tys.at(&cx, i) });
                     i = i + 1usize;
                 }
                 let mutable: ArenaVec[C::Binding['k], 'k] = ArenaVec::new(@cx);
                 i = 0usize;
                 while i < m_tys.len(&cx) {
-                    mutable.push(@cx, C::Binding.{ name: append_decimal(@cx, m_prefix, i as u64), ty: m_tys.at(&cx, i) });
+                    mutable.push(@cx, C::Binding.{ name: self.table(&cx).intern(@cx, append_decimal(@cx, m_prefix, i as u64)), ty: m_tys.at(&cx, i) });
                     i = i + 1usize;
                 }
                 block.params.append(@cx, shared);
@@ -2435,7 +2439,7 @@ impl FnLower['k] {
                 k = k + 1usize;
                 continue;
             }
-            let source = Buffer!::new().put(if place { "&" } else { "%a_" }).write(&cx, name).save(@cx);
+            let source = self.table(&cx).intern(@cx, Buffer!::new().put(if place { "&" } else { "%a_" }).write(&cx, name).save(@cx));
             self.current(&cx).params.push(@cx, C::Binding.{ name: source, ty: ty });
             if place {
                 self.bindings.insert(@cx, bid, Binding.{ name, ty: ty, path: Option::Some.(source), fields: Option::None, slot: Option::None });
@@ -2450,7 +2454,7 @@ impl FnLower['k] {
     // Binds `bid` as a lent closure whose Copy captures are the value `env`, whose places are `shared`
     // and `mutable` and whose code is the value `code`.
     fn bind_lent(self, @cx: Domain!['k], bid: u32, name: Str['k], env: C::Binding['k], shared: ArenaVec[C::Binding['k], 'k],
-                 mutable: ArenaVec[C::Binding['k], 'k], code: Str['k], code_ty: FnType['k]) {
+                 mutable: ArenaVec[C::Binding['k], 'k], code: Name['k], code_ty: FnType['k]) {
         let block = self.current(&cx).index;
         self.definitions.insert(@cx, (block, env_slot(bid)), env.name);
         self.definitions.insert(@cx, (block, code_slot(bid)), code);
@@ -2478,11 +2482,11 @@ impl FnLower['k] {
             },
             LentClosure(e, layout) => {
                 // The code takes the Copy captures, one value, then each place the closure lends.
-                let params = ArenaVec::one(@cx, C::Binding.{ name: Str::from_static(&cx, "%env"), ty: layout.env_ty });
+                let params = ArenaVec::one(@cx, C::Binding.{ name: self.table(&cx).name(@cx, "%env"), ty: layout.env_ty });
                 let captures = self.results(&cx).captures.get_or(&cx, e.id, ArenaVec::new(@cx));
                 // Each place is named for the capture it is, so that a message names it so (`place_name`).
-                let s_names: ArenaVec[Str['k], 'k] = ArenaVec::new(@cx);
-                let m_names: ArenaVec[Str['k], 'k] = ArenaVec::new(@cx);
+                let s_names: ArenaVec[Name['k], 'k] = ArenaVec::new(@cx);
+                let m_names: ArenaVec[Name['k], 'k] = ArenaVec::new(@cx);
                 var i = 0usize;
                 while i < captures.len(&cx) && i < layout.kinds.len(&cx) {
                     let cname = spelled(@cx, captures.at(&cx, i), true);
@@ -2491,12 +2495,12 @@ impl FnLower['k] {
                     let m_prefix = Buffer!::new().put("&").write(&cx, cname).put("#m").save(@cx);
                     var n = 0usize;
                     while n < ns {
-                        s_names.push(@cx, append_decimal(@cx, s_prefix, s_names.len(&cx) as u64));
+                        s_names.push(@cx, self.table(&cx).intern(@cx, append_decimal(@cx, s_prefix, s_names.len(&cx) as u64)));
                         n = n + 1usize;
                     }
                     n = 0usize;
                     while n < nm {
-                        m_names.push(@cx, append_decimal(@cx, m_prefix, m_names.len(&cx) as u64));
+                        m_names.push(@cx, self.table(&cx).intern(@cx, append_decimal(@cx, m_prefix, m_names.len(&cx) as u64)));
                         n = n + 1usize;
                     }
                     i = i + 1usize;
@@ -2519,7 +2523,7 @@ impl FnLower['k] {
                     Tuple(elems) => if elems.is_empty(&cx) {
                         ArenaVec::new(@cx)
                     } else {
-                        self.destruct(@cx, Str::from_static(&cx, "%env"), layout.env_ty)
+                        self.destruct(@cx, self.table(&cx).name(@cx, "%env"), layout.env_ty)
                     },
                     _ => self.fails(&cx, "internal error: a closure's environment is not a tuple", e.pos),
                 };
@@ -2542,7 +2546,7 @@ impl FnLower['k] {
                                 Option::None
                             } else {
                                 let local = spelled(@cx, capture, true);
-                                let root = Buffer!::new().put("&").write(&cx, local).put("#").put(capture.binder).put("p").put(i).save(@cx);
+                                let root = self.table(&cx).intern(@cx, Buffer!::new().put("&").write(&cx, local).put("#").put(capture.binder).put("p").put(i).save(@cx));
                                 self.declare_place(@cx, root, part.ty, part.name);
                                 Option::Some.(Binding.{ name: local, ty: part.ty, path: Option::Some.(root), fields: Option::None, slot: Option::None })
                             }
@@ -2604,10 +2608,10 @@ impl FnLower['k] {
                 self.finish_body(@cx, e.body.copy(&cx))
             },
             Closure(e, env_ty) => {
-                self.start_entry(@cx, ArenaVec::one(@cx, C::Binding.{ name: Str::from_static(&cx, "%env"), ty: env_ty }));
+                self.start_entry(@cx, ArenaVec::one(@cx, C::Binding.{ name: self.table(&cx).name(@cx, "%env"), ty: env_ty }));
                 self.parameters(@cx, self.results(&cx).param_ids.get_or(&cx, e.id, ArenaVec::new(@cx)), 1usize, ArenaVec::new(@cx));
                 let captures = self.results(&cx).captures.get_or(&cx, e.id, ArenaVec::new(@cx));
-                let parts = self.destruct(@cx, Str::from_static(&cx, "%env"), env_ty);
+                let parts = self.destruct(@cx, self.table(&cx).name(@cx, "%env"), env_ty);
                 var i = 0usize;
                 while i < captures.len(&cx) && i < parts.len(&cx) {
                     let capture = captures.at(&cx, i);
@@ -2620,11 +2624,11 @@ impl FnLower['k] {
                 self.start_entry(@cx, ArenaVec::new(@cx));
                 let captures = self.results(&cx).captures.get_or(&cx, e.id, ArenaVec::new(@cx));
                 let ids = ArenaVec::one(@cx, self.results(&cx).binders.at(&cx, e.id));
-                let sources = ArenaVec::one(@cx, Str::from_static(&cx, "%item"));
+                let sources = ArenaVec::one(@cx, self.table(&cx).name(@cx, "%item"));
                 var i = 0usize;
                 while i < captures.len(&cx) {
                     ids.push(@cx, captures.at(&cx, i).binder);
-                    sources.push(@cx, Buffer!::new().put("%a_").write(&cx, captures.at(&cx, i).name).save(@cx));
+                    sources.push(@cx, self.table(&cx).intern(@cx, Buffer!::new().put("%a_").write(&cx, captures.at(&cx, i).name).save(@cx)));
                     i = i + 1usize;
                 }
                 self.parameters(@cx, ids, 0usize, sources);
@@ -2670,7 +2674,7 @@ impl FnLower['k] {
         let fun = Fun.{ name: self.name, params: sig.params, premises: sig.premises, ret: sig.ret, ptypes: sig.ptypes, blocks,
             locals: self.locals, is_unsafe: sig.is_unsafe, home: Option::Some.(self.home), pos: self.node_pos, shared: sig.shared,
             inline: self.inline(&cx), exposure: sig_exposure(sig.decl) };
-        let brands: ArenaSet[Str['k], Unkeyed, 'k] = ArenaSet::new(@cx);
+        let brands: ArenaSet[Name['k], Unkeyed, 'k] = ArenaSet::new(@cx);
         i = 0usize;
         while i < sig.params.len(&cx) {
             if C::same_kind(sig.params.at(&cx, i).kind, Kind::Brand) {
@@ -2710,12 +2714,12 @@ impl FnLower['k] {
     }
 
     // A lifted type may mention function parameters and brands opened inside that body.
-    fn check_closed(self, @cx: Domain!['k], ty: Type['k], local_brands: ArenaVec[Str['k], 'k]) {
+    fn check_closed(self, @cx: Domain!['k], ty: Type['k], local_brands: ArenaVec[Name['k], 'k]) {
         if !mentions_brand(&cx, ty) {
             return;
         }
         let brands = free_brands(@cx, ty).keys(@cx);
-        var least: Option[Str['k]] = Option::None;
+        var least: Option[Name['k]] = Option::None;
         var i = 0usize;
         while i < brands.len(&cx) {
             let b = brands.at(&cx, i);
@@ -2733,14 +2737,14 @@ impl FnLower['k] {
             i = i + 1usize;
         }
         match least {
-            Some(b) => self.fail(&cx, Buffer!::new().put("a closure or foreach body cannot mention the block-local brand ").write(&cx, brand_name(@cx, b)), self.at.copy(&cx)),
+            Some(b) => self.fail(&cx, Buffer!::new().put("a closure or foreach body cannot mention the block-local brand ").write(&cx, brand_name(@cx, b.text())), self.at.copy(&cx)),
             None => (),
         };
     }
 
     // ---- expressions
     // The expression's value in the current block, or none if control cannot continue.
-    fn expr(self, @cx: Domain!['k], e: Expr['k]) -> Option[Str['k]] {
+    fn expr(self, @cx: Domain!['k], e: Expr['k]) -> Option[Name['k]] {
         if !self.live(&cx) {
             return Option::None;
         }
@@ -2751,7 +2755,7 @@ impl FnLower['k] {
         v
     }
 
-    fn lower_expr(self, @cx: Domain!['k], e: Expr['k]) -> Option[Str['k]] {
+    fn lower_expr(self, @cx: Domain!['k], e: Expr['k]) -> Option[Name['k]] {
         match e {
             Lit(l) => Option::Some.(self.expr_lit(@cx, l)),
             FStr(f) => self.fails(&cx, "internal error: inference rejects an f-string that is not written or lent", f.pos),
@@ -2785,7 +2789,7 @@ impl FnLower['k] {
         }
     }
 
-    fn expr_lit(self, @cx: Domain!['k], l: S::Lit['k]) -> Str['k] {
+    fn expr_lit(self, @cx: Domain!['k], l: S::Lit['k]) -> Name['k] {
         let ty = self.substitute_type(@cx, self.type_of(&cx, l.id));
         match l.kind {
             Str => self.string(@cx, l.text),
@@ -2796,10 +2800,10 @@ impl FnLower['k] {
     }
 
     // A string literal: a `Str['static]` over static bytes.
-    fn string(self, @cx: Domain!['k], bytes: Str['k]) -> Str['k] {
+    fn string(self, @cx: Domain!['k], bytes: Str['k]) -> Name['k] {
         let (data, n) = self.lowering.copy(&cx).data(@cx, bytes);
         let u8_type = self.table(&cx).primitive(@cx, "u8");
-        let fixed = self.table(&cx).skolem(@cx, Str::from_static(&cx, "static"));
+        let fixed = self.table(&cx).skolem(@cx, self.table(&cx).name(@cx, "static"));
         let d = self.emit(@cx, Op::new(@cx, "data", self.table(&cx).ptr(@cx, self.table(&cx).array(@cx, u8_type, n as u64 + 1u64)), ArenaVec::one(@cx, data)));
         let p = self.emit(@cx, Op::new(@cx, "cast", self.table(&cx).ptr(@cx, u8_type), ArenaVec::one(@cx, d)).typed(self.table(&cx).ptr(@cx, u8_type)).discharge(true));
         let brand = self.emit(@cx, Op::new(@cx, "static_brand", self.table(&cx).brand(@cx, fixed), ArenaVec::new(@cx)).discharge(true));
@@ -2813,7 +2817,7 @@ impl FnLower['k] {
         self.emit(@cx, Op::new(@cx, "call", str_ty, args).with_tys(ArenaVec::one(@cx, fixed)).discharge(true))
     }
 
-    fn expr_tuple(self, @cx: Domain!['k], id: u32, elems: ArenaVec[Expr['k], 'k]) -> Option[Str['k]] {
+    fn expr_tuple(self, @cx: Domain!['k], id: u32, elems: ArenaVec[Expr['k], 'k]) -> Option[Name['k]] {
         let vals = match self.operands(@cx, FnLower::exprs(@cx, elems), Option::None) {
             Some(v) => v,
             None => return Option::None,
@@ -2822,7 +2826,7 @@ impl FnLower['k] {
         Option::Some.(self.emit(@cx, Op::new(@cx, "construct", ty, vals).typed(ty)))
     }
 
-    fn expr_block(self, @cx: Domain!['k], b: S::Block['k]) -> Option[Str['k]] {
+    fn expr_block(self, @cx: Domain!['k], b: S::Block['k]) -> Option[Name['k]] {
         let saved = self.save_scope(@cx);
         var i = 0usize;
         while self.live(&cx) && i < b.stmts.len(&cx) {
@@ -2841,7 +2845,7 @@ impl FnLower['k] {
         v
     }
 
-    fn expr_path(self, @cx: Domain!['k], p: S::Path['k]) -> Option[Str['k]] {
+    fn expr_path(self, @cx: Domain!['k], p: S::Path['k]) -> Option[Name['k]] {
         if self.local_ref(&cx, p) {
             return Option::Some.(self.read(@cx, self.local(&cx, p.id)));
         }
@@ -2853,7 +2857,7 @@ impl FnLower['k] {
             Some(call) => match call {
                 Fn(f) => {
                     let ty = self.substitute_type(@cx, self.type_of(&cx, p.id));
-                    return Option::Some.(self.emit(@cx, Op::new(@cx, "fn", ty, ArenaVec::one(@cx, f.call_name())).with_tys(self.substitute_all(@cx, f.targs(@cx)))));
+                    return Option::Some.(self.emit(@cx, Op::new(@cx, "fn", ty, ArenaVec::one(@cx, f.call_name(@cx, self.table(&cx)))).with_tys(self.substitute_all(@cx, f.targs(@cx)))));
                 },
                 Variant(name) => return self.variant(@cx, name, self.type_of(&cx, p.id), Option::None),
                 _ => (),
@@ -2873,11 +2877,11 @@ impl FnLower['k] {
         self.fail(&cx, message, p.pos)
     }
 
-    fn constant_value(self, @cx: Domain!['k], value: ConstValue['k]) -> Str['k] {
+    fn constant_value(self, @cx: Domain!['k], value: ConstValue['k]) -> Name['k] {
         match value {
             Str(t, _ty) => self.string(@cx, t),
             Int(v, ty) => match ty.kind(&cx) {
-                Prim(name) => self.constant(@cx, ty, int_text(@cx, v, name)),
+                Prim(name) => self.constant(@cx, ty, int_text(@cx, v, name.text())),
                 _ => self.constant(@cx, ty, Buffer!::new().put(v).save(@cx)),
             },
             Bool(b) => self.constant(@cx, self.table(&cx).bool_type(@cx), Str::from_static(&cx, if b { "true" } else { "false" })),
@@ -2888,7 +2892,7 @@ impl FnLower['k] {
     }
 
     // A constant operation the C compiler folds, as the instructions that compute it.
-    fn operation(self, @cx: Domain!['k], name: Str['k], operands: ArenaVec[ConstValue['k], 'k], ty: Type['k]) -> Str['k] {
+    fn operation(self, @cx: Domain!['k], name: Str['k], operands: ArenaVec[ConstValue['k], 'k], ty: Type['k]) -> Name['k] {
         if name.is(&cx, "and") || name.is(&cx, "or") {
             let c = self.constant_value(@cx, operands.at(&cx, 0usize));
             let right = ArmBody::Folded.(operands.at(&cx, 1usize));
@@ -2902,7 +2906,7 @@ impl FnLower['k] {
                 None => self.fails(&cx, "internal error: a constant operation without a value", no_pos()),
             };
         }
-        let args: ArenaVec[Str['k], 'k] = ArenaVec::new(@cx);
+        let args: ArenaVec[Name['k], 'k] = ArenaVec::new(@cx);
         var i = 0usize;
         while i < operands.len(&cx) {
             args.push(@cx, self.constant_value(@cx, operands.at(&cx, i)));
@@ -2919,7 +2923,7 @@ impl FnLower['k] {
         }
     }
 
-    fn expr_binop(self, @cx: Domain!['k], b: S::Binop['k]) -> Option[Str['k]] {
+    fn expr_binop(self, @cx: Domain!['k], b: S::Binop['k]) -> Option[Name['k]] {
         // A chain `a + b - c ...` or `a && b || c ...` nests to the left, and is lowered by a loop over
         // its links rather than by recursion.
         let short = is_short_circuit(&cx, b.op);
@@ -2997,12 +3001,12 @@ impl FnLower['k] {
         value
     }
 
-    fn emit_binop(self, @cx: Domain!['k], b: S::Binop['k], args: ArenaVec[Str['k], 'k]) -> Str['k] {
+    fn emit_binop(self, @cx: Domain!['k], b: S::Binop['k], args: ArenaVec[Name['k], 'k]) -> Name['k] {
         self.emit(@cx, Op::new(@cx, binop_name(&cx, b.op), self.substitute_type(@cx, self.type_of(&cx, b.id)), args))
     }
 
     // `&&` or `||` once its left operand is `c`.
-    fn short_circuit(self, @cx: Domain!['k], b: S::Binop['k], c: Str['k]) -> Option[Str['k]] {
+    fn short_circuit(self, @cx: Domain!['k], b: S::Binop['k], c: Name['k]) -> Option[Name['k]] {
         let right = ArmBody::Value.(b.right.copy(&cx));
         if b.op.is(&cx, "&&") {
             return self.branch(@cx, c, right, ArmBody::Constant.(Str::from_static(&cx, "false")), self.table(&cx).bool_type(@cx), "&&");
@@ -3010,7 +3014,7 @@ impl FnLower['k] {
         self.branch(@cx, c, ArmBody::Constant.(Str::from_static(&cx, "true")), right, self.table(&cx).bool_type(@cx), "||")
     }
 
-    fn expr_unary(self, @cx: Domain!['k], u: S::Unary['k]) -> Option[Str['k]] {
+    fn expr_unary(self, @cx: Domain!['k], u: S::Unary['k]) -> Option[Name['k]] {
         let op = u.op;
         if op.is(&cx, "unsafe") {
             var node = u.operand.copy(&cx);
@@ -3057,15 +3061,15 @@ impl FnLower['k] {
         Option::Some.(if op.is(&cx, "-") { self.negate(@cx, v, ty, u.pos) } else { self.complement(@cx, v, ty, u.pos) })
     }
 
-    fn unary_prim(self, @cx: Domain!['k], ty: Type['k], pos: Pos) -> Str['k] {
+    fn unary_prim(self, @cx: Domain!['k], ty: Type['k], pos: Pos) -> Name['k] {
         match self.lowering.copy(&cx).types.shape(@cx, ty, Option::None).kind(&cx) {
             Prim(name) => name,
             _ => self.fails(&cx, "internal error: a unary operator on a non-primitive", pos),
         }
     }
 
-    fn negate(self, @cx: Domain!['k], v: Str['k], ty: Type['k], pos: Pos) -> Str['k] {
-        if C::is_float(&cx, self.unary_prim(@cx, ty, pos)) {
+    fn negate(self, @cx: Domain!['k], v: Name['k], ty: Type['k], pos: Pos) -> Name['k] {
+        if C::is_float(&cx, self.unary_prim(@cx, ty, pos).text()) {
             let minus = self.constant(@cx, ty, Str::from_static(&cx, "-1.0"));
             return self.emit(@cx, Op::new(@cx, "mul", ty, ArenaVec::two(@cx, v, minus)));
         }
@@ -3074,16 +3078,16 @@ impl FnLower['k] {
     }
 
     // `!v`: a bool's negation, or an integer's bits flipped.
-    fn complement(self, @cx: Domain!['k], v: Str['k], ty: Type['k], pos: Pos) -> Str['k] {
+    fn complement(self, @cx: Domain!['k], v: Name['k], ty: Type['k], pos: Pos) -> Name['k] {
         let prim = self.unary_prim(@cx, ty, pos);
         if prim.is(&cx, "bool") {
             let f = self.constant(@cx, ty, Str::from_static(&cx, "false"));
             return self.emit(@cx, Op::new(@cx, "eq", ty, ArenaVec::two(@cx, v, f)));
         }
-        let bits = C::integer_bits(&cx, prim);
-        let mask = if prim.starts_with(&cx, Str::from_static(&cx, "i")) {
+        let bits = C::integer_bits(&cx, prim.text());
+        let mask = if prim.text().starts_with(&cx, Str::from_static(&cx, "i")) {
             self.constant(@cx, ty, Str::from_static(&cx, "-1"))
-        } else if C::is_pointer_sized(&cx, prim) {
+        } else if C::is_pointer_sized(&cx, prim.text()) {
             // All ones at the target's width, `0 - 1`, which the C compiler folds.
             let zero = self.constant(@cx, ty, Str::from_static(&cx, "0"));
             let one = self.constant(@cx, ty, Str::from_static(&cx, "1"));
@@ -3096,7 +3100,7 @@ impl FnLower['k] {
         self.emit(@cx, Op::new(@cx, "bit_xor", ty, ArenaVec::two(@cx, v, mask)))
     }
 
-    fn expr_cast(self, @cx: Domain!['k], c: S::Cast['k]) -> Option[Str['k]] {
+    fn expr_cast(self, @cx: Domain!['k], c: S::Cast['k]) -> Option[Name['k]] {
         let v = match self.expr(@cx, c.value.copy(&cx)) {
             Some(v) => v,
             None => return Option::None,
@@ -3106,9 +3110,9 @@ impl FnLower['k] {
         // A number to a number is a conversion by value, which needs no `unsafe`.
         let conversion = match src.kind(&cx) {
             Prim(a) => match dst.kind(&cx) {
-                Prim(b) => if C::is_integer(&cx, a) && C::is_integer(&cx, b) {
+                Prim(b) => if C::is_integer(&cx, a.text()) && C::is_integer(&cx, b.text()) {
                     Option::Some.("int_cast")
-                } else if (C::is_integer(&cx, a) || C::is_float(&cx, a)) && (C::is_integer(&cx, b) || C::is_float(&cx, b)) {
+                } else if (C::is_integer(&cx, a.text()) || C::is_float(&cx, a.text())) && (C::is_integer(&cx, b.text()) || C::is_float(&cx, b.text())) {
                     Option::Some.("float_cast")
                 } else {
                     Option::None
@@ -3150,7 +3154,7 @@ impl FnLower['k] {
         Option::Some.(self.emit(@cx, Op::new(@cx, "cast", dst, ArenaVec::one(@cx, v)).typed(dst).from_node(c.id, c.pos)))
     }
 
-    fn expr_field(self, @cx: Domain!['k], e: Expr['k], id: u32) -> Option[Str['k]] {
+    fn expr_field(self, @cx: Domain!['k], e: Expr['k], id: u32) -> Option[Name['k]] {
         match self.place_path(@cx, e) {
             Some(path) => Option::Some.(self.emit(@cx, Op::new(@cx, "load", self.substitute_type(@cx, self.type_of(&cx, id)), ArenaVec::one(@cx, path)))),
             None => self.project(@cx, e),
@@ -3158,7 +3162,7 @@ impl FnLower['k] {
     }
 
     // Reads a field of a value that is not a place: takes the value apart, once per step.
-    fn project(self, @cx: Domain!['k], e: Expr['k]) -> Option[Str['k]] {
+    fn project(self, @cx: Domain!['k], e: Expr['k]) -> Option[Name['k]] {
         let steps: ArenaVec[(Option[Str['k]], usize), 'k] = ArenaVec::new(@cx);
         var base = e;
         while true {
@@ -3206,7 +3210,7 @@ impl FnLower['k] {
             Struct(fields) => {
                 var i = 0usize;
                 while i < fields.len(&cx) {
-                    if fields.at(&cx, i).name.eq(&cx, field) {
+                    if fields.at(&cx, i).name.text().eq(&cx, field) {
                         return i;
                     }
                     i = i + 1usize;
@@ -3218,12 +3222,12 @@ impl FnLower['k] {
     }
 
     // ---- constructors
-    fn expr_struct_lit(self, @cx: Domain!['k], s: S::StructLit['k]) -> Option[Str['k]] {
+    fn expr_struct_lit(self, @cx: Domain!['k], s: S::StructLit['k]) -> Option[Name['k]] {
         self.struct_construct(@cx, s.id, s.fields, s.spread, s.pos)
     }
 
     // `construct` at the `foreach` type, whose shape orders the components.
-    fn expr_foreach_lit(self, @cx: Domain!['k], f: S::ForeachLit['k]) -> Option[Str['k]] {
+    fn expr_foreach_lit(self, @cx: Domain!['k], f: S::ForeachLit['k]) -> Option[Name['k]] {
         match f.elems {
             Some(es) => self.expr_tuple(@cx, f.id, es),
             None => match f.fields {
@@ -3235,18 +3239,18 @@ impl FnLower['k] {
 
     // `construct` at the struct-shaped type of node `id`, from the fields given and, with `spread`, the
     // rest of a `..rest` bundle.
-    fn struct_construct(self, @cx: Domain!['k], id: u32, inits: ArenaVec[S::FieldInit['k], 'k], spread: Option[Str['k]], pos: S::Pos) -> Option[Str['k]] {
+    fn struct_construct(self, @cx: Domain!['k], id: u32, inits: ArenaVec[S::FieldInit['k], 'k], spread: Option[Str['k]], pos: S::Pos) -> Option[Name['k]] {
         let ty = self.substitute_type(@cx, self.type_of(&cx, id));
         let shape = match self.lowering.copy(&cx).types.shape(@cx, ty, Option::None).kind(&cx) {
             Struct(fields) => fields,
             _ => self.fails(&cx, "internal error: a struct literal of a non-struct", pos),
         };
-        let names: ArenaVec[Str['k], 'k] = ArenaVec::new(@cx);
+        let names: ArenaVec[Name['k], 'k] = ArenaVec::new(@cx);
         let items: ArenaVec[Item['k], 'k] = ArenaVec::new(@cx);
         var i = 0usize;
         while i < inits.len(&cx) {
             let f = inits.at(&cx, i);
-            names.push(@cx, f.name);
+            names.push(@cx, self.table(&cx).intern(@cx, f.name));
             items.push(@cx, match f.value {
                 Some(v) => Item::Expr.(v),
                 None => Item::Bind.(self.bindings.at(&cx, self.results(&cx).field_ids.at(&cx, id).at(&cx, f.name))),
@@ -3265,7 +3269,7 @@ impl FnLower['k] {
                 if !names.contains(&cx, name) {
                     names.push(@cx, name);
                     let (root, ty) = fields.at(&cx, name);
-                    items.push(@cx, Item::Bind.(Binding.{ name, ty, path: Option::Some.(root), fields: Option::None, slot: Option::None }));
+                    items.push(@cx, Item::Bind.(Binding.{ name: name.text(), ty, path: Option::Some.(root), fields: Option::None, slot: Option::None }));
                 }
                 i = i + 1usize;
             }
@@ -3274,13 +3278,13 @@ impl FnLower['k] {
             Some(r) => r,
             None => return Option::None,
         };
-        let values: ArenaMap[Str['k], Str['k], Unkeyed, 'k] = ArenaMap::new(@cx);
+        let values: ArenaMap[Name['k], Name['k], Unkeyed, 'k] = ArenaMap::new(@cx);
         i = 0usize;
         while i < names.len(&cx) {
             values.insert(@cx, names.at(&cx, i), results.at(&cx, i));
             i = i + 1usize;
         }
-        let ordered: ArenaVec[Str['k], 'k] = ArenaVec::new(@cx);
+        let ordered: ArenaVec[Name['k], 'k] = ArenaVec::new(@cx);
         i = 0usize;
         while i < shape.len(&cx) {
             ordered.push(@cx, values.at(&cx, shape.at(&cx, i).name));
@@ -3289,7 +3293,7 @@ impl FnLower['k] {
         Option::Some.(self.emit(@cx, Op::new(@cx, "construct", ty, ordered).typed(ty)))
     }
 
-    fn variant(self, @cx: Domain!['k], name: Str['k], ty: Type['k], args: Option[ArenaVec[Expr['k], 'k]]) -> Option[Str['k]] {
+    fn variant(self, @cx: Domain!['k], name: Str['k], ty: Type['k], args: Option[ArenaVec[Expr['k], 'k]]) -> Option[Name['k]] {
         let enum_ty = self.substitute_type(@cx, ty);
         let variants = match self.lowering.copy(&cx).types.shape(@cx, enum_ty, Option::None).kind(&cx) {
             Enum(vs) => vs,
@@ -3298,7 +3302,7 @@ impl FnLower['k] {
         var payload_ty = self.table(&cx).unit(@cx);
         var i = 0usize;
         while i < variants.len(&cx) {
-            if variants.at(&cx, i).name.eq(&cx, name) {
+            if variants.at(&cx, i).name.text().eq(&cx, name) {
                 payload_ty = variants.at(&cx, i).ty;
             }
             i = i + 1usize;
@@ -3327,7 +3331,7 @@ impl FnLower['k] {
     }
 
     // ---- calls
-    fn expr_call(self, @cx: Domain!['k], c: S::Call['k]) -> Option[Str['k]] {
+    fn expr_call(self, @cx: Domain!['k], c: S::Call['k]) -> Option[Name['k]] {
         let call = match self.results(&cx).calls.get(&cx, c.id) {
             Some(call) => call,
             None => self.fails(&cx, "internal error: an unresolved call", c.pos),
@@ -3347,7 +3351,7 @@ impl FnLower['k] {
     }
 
     // A tuple struct's constructor, `S.(a, b)`.
-    fn call_tuple(self, @cx: Domain!['k], c: S::Call['k]) -> Option[Str['k]] {
+    fn call_tuple(self, @cx: Domain!['k], c: S::Call['k]) -> Option[Name['k]] {
         let vals = self.operands(@cx, FnLower::exprs(@cx, c.args), Option::None);
         let ty = self.substitute_type(@cx, self.type_of(&cx, c.id));
         match vals {
@@ -3357,7 +3361,7 @@ impl FnLower['k] {
     }
 
     // `out.writef(f"...")`: the f-string's pieces written to `out`, in its context.
-    fn call_fstring(self, @cx: Domain!['k], c: S::Call['k], f: S::FStr['k], place: Expr['k]) -> Option[Str['k]] {
+    fn call_fstring(self, @cx: Domain!['k], c: S::Call['k], f: S::FStr['k], place: Expr['k]) -> Option[Name['k]] {
         let out = match self.expr(@cx, c.args.at(&cx, 1usize)) {
             Some(out) => out,
             None => return Option::None,
@@ -3372,7 +3376,7 @@ impl FnLower['k] {
 
     // A call of a function, a trait method or a function value: its operands, then its callee, then
     // the call. The steps keep this order, which names the values they make.
-    fn call_function(self, @cx: Domain!['k], c: S::Call['k], call: Callee['k]) -> Option[Str['k]] {
+    fn call_function(self, @cx: Domain!['k], c: S::Call['k], call: Callee['k]) -> Option[Name['k]] {
         let (items, lent_code, called) = self.call_items(@cx, c, call);
         let operands = match self.operands(@cx, items, Option::Some.(c)) {
             Some(o) => o,
@@ -3468,13 +3472,13 @@ impl FnLower['k] {
     // The function value called, if the callee is one (else empty): the first operand, or a lent
     // closure's code. A closure is {env, code}: the code takes the environment first, which goes
     // before the operands.
-    fn callee_value(self, @cx: Domain!['k], call: Callee['k], operands: ArenaVec[Str['k], 'k], lent_code: Option[LentCode['k]]) -> Str['k] {
+    fn callee_value(self, @cx: Domain!['k], call: Callee['k], operands: ArenaVec[Name['k], 'k], lent_code: Option[LentCode['k]]) -> Name['k] {
         let by_value = match call {
             Value => true,
             Closure => true,
             _ => false,
         };
-        var callee_value = Str::from_static(&cx, "");
+        var callee_value = self.table(&cx).name(@cx, "");
         if by_value {
             callee_value = operands.remove(@cx, 0usize);
         }
@@ -3494,7 +3498,7 @@ impl FnLower['k] {
     }
 
     // What the call instruction names, its type arguments, and whether the callee is unsafe.
-    fn call_target(self, @cx: Domain!['k], call: Callee['k], callee_value: Str['k]) -> (ArenaVec[Str['k], 'k], ArenaVec[Type['k], 'k], bool) {
+    fn call_target(self, @cx: Domain!['k], call: Callee['k], callee_value: Name['k]) -> (ArenaVec[Name['k], 'k], ArenaVec[Type['k], 'k], bool) {
         match call {
             Trait(t) => {
                 var needs = false;
@@ -3510,21 +3514,21 @@ impl FnLower['k] {
                 }
                 (ArenaVec::two(@cx, t.trait_name, t.method), t.targs, needs)
             },
-            Fn(f) => (ArenaVec::one(@cx, f.call_name()), f.targs(@cx), f.sig.is_unsafe),
+            Fn(f) => (ArenaVec::one(@cx, f.call_name(@cx, self.table(&cx))), f.targs(@cx), f.sig.is_unsafe),
             _ => (ArenaVec::one(@cx, callee_value), ArenaVec::new(@cx), self.fn_unsafe(&cx, callee_value)),
         }
     }
 
     // The call instruction, with each lent closure expanded to its parts (`expand_lent`), and a call
     // to a specialization where that names one. A call that never returns ends its block.
-    fn emit_call(self, @cx: Domain!['k], c: S::Call['k], call: Callee['k], operands: ArenaVec[Str['k], 'k], rty: Type['k],
-                 target: ArenaVec[Str['k], 'k], targs: ArenaVec[Type['k], 'k]) -> Option[Str['k]] {
+    fn emit_call(self, @cx: Domain!['k], c: S::Call['k], call: Callee['k], operands: ArenaVec[Name['k], 'k], rty: Type['k],
+                 target: ArenaVec[Name['k], 'k], targs: ArenaVec[Type['k], 'k]) -> Option[Name['k]] {
         // A raw lend's explicit authorization discharges the core call instruction, but must not
         // authorize an independently unsafe callee in the surface.
         var raw_lend = false;
         var i = 0usize;
         while i < operands.len(&cx) {
-            raw_lend = raw_lend || operands.at(&cx, i).starts_with(&cx, Str::from_static(&cx, "&*"));
+            raw_lend = raw_lend || operands.at(&cx, i).text().starts_with(&cx, Str::from_static(&cx, "&*"));
             i = i + 1usize;
         }
         let (special, special_targs, expanded) = self.expand_lent(@cx, call, operands, c.pos);
@@ -3559,7 +3563,7 @@ impl FnLower['k] {
     // only reads goes into its Copy captures, a value; any other capture is a place it lends in `mode`;
     // and a lent closure captured brings its own parts. The argument stands for the parts until the call
     // is emitted (`expand_lent`).
-    fn lent_closure(self, @cx: Domain!['k], c: S::Closure['k], mode: Str['k]) -> Str['k] {
+    fn lent_closure(self, @cx: Domain!['k], c: S::Closure['k], mode: Str['k]) -> Name['k] {
         let ty = self.substitute_type(@cx, self.type_of(&cx, c.id));
         // A lent closure lives only for its call, so it may mention the brands open here; its code takes
         // them as brand parameters.
@@ -3626,7 +3630,7 @@ impl FnLower['k] {
             }
         }
         let elems: ArenaVec[Type['k], 'k] = ArenaVec::new(@cx);
-        let names: ArenaVec[Str['k], 'k] = ArenaVec::new(@cx);
+        let names: ArenaVec[Name['k], 'k] = ArenaVec::new(@cx);
         i = 0usize;
         while i < values.len(&cx) {
             elems.push(@cx, values.at(&cx, i).ty);
@@ -3647,7 +3651,7 @@ impl FnLower['k] {
             b = b + 1usize;
         }
         let lifted = LentCode::Lifted.(name, tys, self.table(&cx).make(@cx, TypeKind::Fn.(code_ty)));
-        let marker = append_decimal(@cx, Str::from_static(&cx, "&@lent"), self.lent_args.len(&cx) as u64);
+        let marker = self.table(&cx).intern(@cx, append_decimal(@cx, Str::from_static(&cx, "&@lent"), self.lent_args.len(&cx) as u64));
         self.lent_args.insert(@cx, marker, LentParts.{ env, env_ty, shared, mutable, code: lifted, code_ty, closures });
         marker
     }
@@ -3678,7 +3682,7 @@ impl FnLower['k] {
     // A lent closure is lent to a call once: called, lent on or captured by a closure lent to it. Lent
     // twice, whatever its places overlap with depends on how many it has, which its callers decide, so it
     // is rejected for any.
-    fn lent_once(self, @cx: Domain!['k], called: ArenaVec[(u32, Str['k]), 'k], operands: ArenaVec[Str['k], 'k], pos: Pos) {
+    fn lent_once(self, @cx: Domain!['k], called: ArenaVec[(u32, Str['k]), 'k], operands: ArenaVec[Name['k], 'k], pos: Pos) {
         let seen: ArenaSet[u32, Unkeyed, 'k] = ArenaSet::new(@cx);
         var i = 0usize;
         while i < called.len(&cx) {
@@ -3706,7 +3710,7 @@ impl FnLower['k] {
     }
 
     // A lent closure argument's code, read just before its call.
-    fn lent_code_value(self, @cx: Domain!['k], code: LentCode['k]) -> Str['k] {
+    fn lent_code_value(self, @cx: Domain!['k], code: LentCode['k]) -> Name['k] {
         match code {
             Lifted(name, tys, ty) => self.emit(@cx, Op::new(@cx, "fn", ty, ArenaVec::one(@cx, name)).with_tys(tys)),
             Slot(name, ty, slot) => self.read(@cx, Binding.{ name, ty, path: Option::None, fields: Option::None, slot: Option::Some.(slot) }),
@@ -3716,8 +3720,8 @@ impl FnLower['k] {
     // A call's operands with each lent closure's marker replaced by its parts; for a call of a function or
     // a trait method that takes lent closures, the specialization it calls (`specialize`,
     // `specialize_method`) and its type arguments.
-    fn expand_lent(self, @cx: Domain!['k], call: Callee['k], operands: ArenaVec[Str['k], 'k], pos: Pos)
-            -> (Option[Str['k]], ArenaVec[Type['k], 'k], ArenaVec[Str['k], 'k]) {
+    fn expand_lent(self, @cx: Domain!['k], call: Callee['k], operands: ArenaVec[Name['k], 'k], pos: Pos)
+            -> (Option[Name['k]], ArenaVec[Type['k], 'k], ArenaVec[Name['k], 'k]) {
         var any = false;
         var i = 0usize;
         while i < operands.len(&cx) {
@@ -3739,7 +3743,7 @@ impl FnLower['k] {
         if lent_params(@cx, taker).is_empty(&cx) {
             self.fails(&cx, "internal error: a lent closure passed to a callee that takes none", pos);
         }
-        let args: ArenaVec[Str['k], 'k] = ArenaVec::new(@cx);
+        let args: ArenaVec[Name['k], 'k] = ArenaVec::new(@cx);
         let lents: ArenaVec[LentParts['k], 'k] = ArenaVec::new(@cx);
         i = 0usize;
         while i < operands.len(&cx) {
@@ -3814,13 +3818,13 @@ impl FnLower['k] {
     // and `@`, one pair per lent closure parameter. A specialization asked for while lowering one of
     // the same function that lends fewer places could lead to ever more, and is rejected, as a
     // specialization that grows is in a recursive component (`check_mono_termination`).
-    fn specialize(self, @cx: Domain!['k], sig: Sig['k], key: ArenaVec[(usize, usize), 'k], pos: Pos) -> Str['k] {
+    fn specialize(self, @cx: Domain!['k], sig: Sig['k], key: ArenaVec[(usize, usize), 'k], pos: Pos) -> Name['k] {
         let lowering = self.lowering.copy(&cx);
         if !lowering.lent_takers.contains(&cx, sig.name) {
-            self.fail(&cx, Buffer!::new().put("internal error: ").write(&cx, sig.name).put(" takes no lent closure"), pos);
+            self.fail(&cx, Buffer!::new().put("internal error: ").write(&cx, sig.name.text()).put(" takes no lent closure"), pos);
         }
-        self.bounded(&cx, sig.name, key, pos);
-        let name = special_name(@cx, sig.name, key);
+        self.bounded(&cx, sig.name.text(), key, pos);
+        let name = special_name(@cx, self.table(&cx), sig.name, key);
         if lowering.specials.insert(@cx, name) {
             lowering.pending_specials.push(@cx, (name, sig, key, self.chain.clone(@cx)));
         }
@@ -3845,12 +3849,12 @@ impl FnLower['k] {
     // places. The key comes from the call, never from the instance, so each instance of the trait gets the
     // specialization; a recursive call through any of them that lends more places is rejected as for a
     // function (`specialize`).
-    fn specialize_method(self, @cx: Domain!['k], trait_name: Str['k], method: Str['k], key: ArenaVec[(usize, usize), 'k], pos: Pos) -> Str['k] {
+    fn specialize_method(self, @cx: Domain!['k], trait_name: Name['k], method: Name['k], key: ArenaVec[(usize, usize), 'k], pos: Pos) -> Name['k] {
         let lowering = self.lowering.copy(&cx);
-        let qualified = Buffer!::new().write(&cx, trait_name).put("::").write(&cx, method).save(@cx);
+        let qualified = Buffer!::new().write(&cx, trait_name.text()).put("::").write(&cx, method.text()).save(@cx);
         self.bounded(&cx, qualified, key, pos);
-        let name = special_name(@cx, method, key);
-        let entry = Buffer!::new().write(&cx, trait_name).put("::").write(&cx, name).save(@cx);
+        let name = special_name(@cx, self.table(&cx), method, key);
+        let entry = Buffer!::new().write(&cx, trait_name.text()).put("::").write(&cx, name.text()).save(@cx);
         if lowering.method_specials.insert(@cx, entry) {
             lowering.method_keys.push(@cx, (trait_name, method, key, name));
             lowering.pending_methods.push(@cx, (trait_name, method, key, self.chain.clone(@cx)));
@@ -3858,7 +3862,7 @@ impl FnLower['k] {
         name
     }
 
-    fn fn_unsafe(self, &cx: Domain!['k], callee: Str['k]) -> bool {
+    fn fn_unsafe(self, &cx: Domain!['k], callee: Name['k]) -> bool {
         match self.vty.at(&cx, callee).kind(&cx) {
             Fn(f) => f.is_unsafe,
             _ => self.fails(&cx, "internal error: a called value is not a function", self.at.copy(&cx)),
@@ -3866,7 +3870,7 @@ impl FnLower['k] {
     }
 
     // A call argument: a value, a lent place's path, or a raw pointer's target.
-    fn operand(self, @cx: Domain!['k], item: Item['k], c: S::Call['k]) -> Option[Str['k]] {
+    fn operand(self, @cx: Domain!['k], item: Item['k], c: S::Call['k]) -> Option[Name['k]] {
         let arg = match item {
             Expr(e) => e,
             _ => return self.value(@cx, item),
@@ -3887,7 +3891,7 @@ impl FnLower['k] {
                                     n = n + 1usize;
                                 }
                             }
-                            let marker = append_decimal(@cx, Str::from_static(&cx, "&@lent"), self.lent_args.len(&cx) as u64);
+                            let marker = self.table(&cx).intern(@cx, append_decimal(@cx, Str::from_static(&cx, "&@lent"), self.lent_args.len(&cx) as u64));
                             self.lent_args.insert(@cx, marker, parts);
                             return Option::Some.(marker);
                         },
@@ -3947,7 +3951,7 @@ impl FnLower['k] {
                                     },
                                     None => (),
                                 };
-                                Option::Some.(Buffer!::new().put("&*").write(&cx, p).save(@cx))
+                                Option::Some.(self.table(&cx).intern(@cx, Buffer!::new().put("&*").write(&cx, p.text()).save(@cx)))
                             },
                             None => Option::None,
                         };
@@ -3970,7 +3974,7 @@ impl FnLower['k] {
         self.expr(@cx, arg)
     }
 
-    fn builtin(self, @cx: Domain!['k], c: S::Call['k], name: Str['k]) -> Option[Str['k]] {
+    fn builtin(self, @cx: Domain!['k], c: S::Call['k], name: Str['k]) -> Option[Name['k]] {
         let rty = self.substitute_type(@cx, self.type_of(&cx, c.id));
         if name.is(&cx, "fresh") {
             return Option::Some.(self.emit(@cx, Op::new(@cx, "fresh", rty, ArenaVec::new(@cx))));
@@ -4047,7 +4051,7 @@ impl FnLower['k] {
         self.fails(&cx, "a memory ordering is written as an Ordering variant", expr_pos(e))
     }
 
-    fn pointer_method(self, @cx: Domain!['k], c: S::Call['k], name: Str['k], receiver: Expr['k]) -> Option[Str['k]] {
+    fn pointer_method(self, @cx: Domain!['k], c: S::Call['k], name: Str['k], receiver: Expr['k]) -> Option[Name['k]] {
         let params = pointer_params(&cx, name);
         let items = ArenaVec::one(@cx, Item::Expr.(receiver));
         let order_args: ArenaVec[Expr['k], 'k] = ArenaVec::new(@cx);
@@ -4111,14 +4115,14 @@ impl FnLower['k] {
     }
 
     // ---- control flow
-    fn branch(self, @cx: Domain!['k], cond: Str['k], then: ArmBody['k], other: ArmBody['k], ty: Type['k], what: Str['static]) -> Option[Str['k]] {
+    fn branch(self, @cx: Domain!['k], cond: Name['k], then: ArmBody['k], other: ArmBody['k], ty: Type['k], what: Str['static]) -> Option[Name['k]] {
         let a = self.new_block(@cx, ArenaVec::new(@cx), "b");
         let b = self.new_block(@cx, ArenaVec::new(@cx), "b");
         self.terminate(@cx, Terminator::Jnz.(cond, self.edge(@cx, a, ArenaVec::new(@cx)), self.edge(@cx, b, ArenaVec::new(@cx)), self.at.copy(&cx)));
         self.arms(@cx, ArenaVec::two(@cx, a, b), ArenaVec::two(@cx, then, other), ty, what)
     }
 
-    fn expr_if(self, @cx: Domain!['k], x: S::If['k]) -> Option[Str['k]] {
+    fn expr_if(self, @cx: Domain!['k], x: S::If['k]) -> Option[Name['k]] {
         let c = match self.expr(@cx, x.cond.copy(&cx)) {
             Some(c) => c,
             None => return Option::None,
@@ -4130,7 +4134,7 @@ impl FnLower['k] {
         self.branch(@cx, c, ArmBody::Value.(Expr::Block.(x.then)), other, self.type_of(&cx, x.id), "if")
     }
 
-    fn expr_return(self, @cx: Domain!['k], value: Option[Ref[Expr['k], 'k]]) -> Option[Str['k]] {
+    fn expr_return(self, @cx: Domain!['k], value: Option[Ref[Expr['k], 'k]]) -> Option[Name['k]] {
         let v = match value {
             Some(e) => self.expr(@cx, e.copy(&cx)),
             None => Option::Some.(self.unit(@cx)),
@@ -4145,7 +4149,7 @@ impl FnLower['k] {
     }
 
     // Jumps to the innermost loop's exit, where the paths out of the loop meet.
-    fn expr_break(self, @cx: Domain!['k]) -> Option[Str['k]] {
+    fn expr_break(self, @cx: Domain!['k]) -> Option[Name['k]] {
         let lp = self.loops.at(&cx, self.loops.len(&cx) - 1usize);
         let exit = match lp.exit.copy(&cx) {
             Some(b) => b,
@@ -4158,7 +4162,7 @@ impl FnLower['k] {
                 b
             },
         };
-        self.sites.insert(@cx, exit.label, Buffer!::new().writef_with(&cx, f"on some paths out of {lp.place}").save(@cx));
+        self.sites.insert(@cx, exit.label.text(), Buffer!::new().writef_with(&cx, f"on some paths out of {lp.place}").save(@cx));
         if self.live(&cx) {
             self.jump(@cx, exit, ArenaVec::new(@cx));
         }
@@ -4166,7 +4170,7 @@ impl FnLower['k] {
     }
 
     // Jumps to the innermost loop's head, as the end of its body does.
-    fn expr_continue(self, @cx: Domain!['k]) -> Option[Str['k]] {
+    fn expr_continue(self, @cx: Domain!['k]) -> Option[Name['k]] {
         if self.live(&cx) {
             self.jump(@cx, self.loops.at(&cx, self.loops.len(&cx) - 1usize).head, ArenaVec::new(@cx));
         }
@@ -4181,7 +4185,7 @@ impl FnLower['k] {
         lp
     }
 
-    fn expr_while(self, @cx: Domain!['k], w: S::While['k]) -> Option[Str['k]] {
+    fn expr_while(self, @cx: Domain!['k], w: S::While['k]) -> Option[Name['k]] {
         let head = self.new_block(@cx, ArenaVec::new(@cx), "while");
         self.loop_sites(@cx, head);
         self.jump(@cx, head, ArenaVec::new(@cx));
@@ -4204,7 +4208,7 @@ impl FnLower['k] {
         Option::Some.(self.unit(@cx))
     }
 
-    fn expr_for(self, @cx: Domain!['k], f: S::For['k]) -> Option[Str['k]] {
+    fn expr_for(self, @cx: Domain!['k], f: S::For['k]) -> Option[Name['k]] {
         let (path, exclusive) = match f.iterator.copy(&cx) {
             Unary(u) => (self.place_path(@cx, u.operand.copy(&cx)), u.op.is(&cx, "&mut")),
             _ => (Option::None, false),
@@ -4232,7 +4236,7 @@ impl FnLower['k] {
         let some = self.new_block(@cx, ArenaVec::one(@cx, C::Binding.{ name: item_name, ty: item_ty }), "some");
         let unit_name = self.fresh(@cx, "%unit");
         let none = self.new_block(@cx, ArenaVec::one(@cx, C::Binding.{ name: unit_name, ty: self.table(&cx).unit(@cx) }), "none");
-        let arms = ArenaVec::two(@cx, C::Arm.{ variant: Str::from_static(&cx, "Some"), edge: self.edge(@cx, some, ArenaVec::new(@cx)) }, C::Arm.{ variant: Str::from_static(&cx, "None"), edge: self.edge(@cx, none, ArenaVec::new(@cx)) });
+        let arms = ArenaVec::two(@cx, C::Arm.{ variant: self.table(&cx).name(@cx, "Some"), edge: self.edge(@cx, some, ArenaVec::new(@cx)) }, C::Arm.{ variant: self.table(&cx).name(@cx, "None"), edge: self.edge(@cx, none, ArenaVec::new(@cx)) });
         self.terminate(@cx, Terminator::Switch.(step, option, arms, self.at.copy(&cx)));
         self.start(@cx, some);
         let saved = self.save_scope(@cx);
@@ -4263,7 +4267,7 @@ impl FnLower['k] {
 
     // One core arm per variant. A value arm covering several variants, or none by name, gets one
     // block per variant that takes the payload and jumps on; the coverage check discarded it.
-    fn enum_switch(self, @cx: Domain!['k], s: Str['k], ty: Type['k], variants: Seq[C::Member['k], 'k], covers: ArenaVec[ArenaVec[CoverItem['k], 'k], 'k], blocks: ArenaVec[BlockB['k], 'k], place: bool) {
+    fn enum_switch(self, @cx: Domain!['k], s: Name['k], ty: Type['k], variants: Seq[C::Member['k], 'k], covers: ArenaVec[ArenaVec[CoverItem['k], 'k], 'k], blocks: ArenaVec[BlockB['k], 'k], place: bool) {
         let arms: ArenaVec[C::Arm['k], 'k] = ArenaVec::new(@cx);
         let hops: ArenaVec[(BlockB['k], BlockB['k]), 'k] = ArenaVec::new(@cx);
         var i = 0usize;
@@ -4298,7 +4302,7 @@ impl FnLower['k] {
         }
     }
 
-    fn compare(self, @cx: Domain!['k], s: Str['k], ty: Type['k], op: Str['static], bound: Int) -> Str['k] {
+    fn compare(self, @cx: Domain!['k], s: Name['k], ty: Type['k], op: Str['static], bound: Int) -> Name['k] {
         let value = self.emit(@cx, Op::new(@cx, "load", ty, ArenaVec::one(@cx, s)));
         let limit = self.constant(@cx, ty, int_spelled(@cx, bound));
         self.emit(@cx, Op::new(@cx, op, self.table(&cx).bool_type(@cx), ArenaVec::two(@cx, value, limit)))
@@ -4307,9 +4311,9 @@ impl FnLower['k] {
     // An integer match as comparisons in arm order: each range is tested, and a miss goes on to the
     // next test; the wildcard arm takes what is left. The tests run in several blocks, so a
     // scrutinee value is kept in a temporary place and loaded by each.
-    fn integer_tests(self, @cx: Domain!['k], scrutinee: Str['k], ty: Type['k], covers: ArenaVec[ArenaVec[CoverItem['k], 'k], 'k], blocks: ArenaVec[BlockB['k], 'k]) {
+    fn integer_tests(self, @cx: Domain!['k], scrutinee: Name['k], ty: Type['k], covers: ArenaVec[ArenaVec[CoverItem['k], 'k], 'k], blocks: ArenaVec[BlockB['k], 'k]) {
         var s = scrutinee;
-        if !s.starts_with(&cx, Str::from_static(&cx, "&")) {
+        if !s.text().starts_with(&cx, Str::from_static(&cx, "&")) {
             let root = self.temporary(@cx, ty, Str::from_static(&cx, ""));
             let unit = self.emit(@cx, Op::new(@cx, "store", self.table(&cx).unit(@cx), ArenaVec::two(@cx, root, s)));
             s = root;
@@ -4351,7 +4355,7 @@ impl FnLower['k] {
     // wildcard resolved: an integer arm's ranges, or an enum arm's variants.
     fn match_coverage(self, @cx: Domain!['k], m: S::Match['k], lent: bool, shape: Type['k], covers: ArenaVec[ArenaVec[CoverItem['k], 'k], 'k]) -> ArenaVec[ArenaVec[CoverItem['k], 'k], 'k] {
         let integer = match shape.kind(&cx) {
-            Prim(name) => if C::is_integer(&cx, name) { Option::Some.(name) } else { Option::None },
+            Prim(name) => if C::is_integer(&cx, name.text()) { Option::Some.(name) } else { Option::None },
             _ => Option::None,
         };
         match integer {
@@ -4359,8 +4363,8 @@ impl FnLower['k] {
                 if covers.is_empty(&cx) || !covers.at(&cx, covers.len(&cx) - 1usize).is_empty(&cx) {
                     self.fails(&cx, "an integer match must end with a wildcard", m.pos);
                 }
-                let bits = C::literal_bits(&cx, name);
-                let signed = name.starts_with(&cx, Str::from_static(&cx, "i"));
+                let bits = C::literal_bits(&cx, name.text());
+                let signed = name.text().starts_with(&cx, Str::from_static(&cx, "i"));
                 let top = if bits == 64u32 { 18446744073709551615u64 } else { (1u64 << (bits as u64)) - 1u64 };
                 let half = 1u64 << ((bits - 1u32) as u64);
                 let low = if signed { Int.{ negative: true, magnitude: half } } else { Int.{ negative: false, magnitude: 0u64 } };
@@ -4402,7 +4406,7 @@ impl FnLower['k] {
             _ => self.fails(&cx, "a match requires an integer or enum scrutinee", m.pos),
         };
         // The variants covered so far, freed once every arm is read.
-        var seen = HashMap![Str['k], bool]::new(cx.&seed());
+        var seen = HashMap![Name['k], bool]::new(cx.&seed());
         let resolved: ArenaVec[ArenaVec[CoverItem['k], 'k], 'k] = ArenaVec::new(@cx);
         var k = 0usize;
         while k < covers.len(&cx) {
@@ -4410,7 +4414,7 @@ impl FnLower['k] {
             if cover.is_empty(&cx) && k + 1usize != covers.len(&cx) {
                 self.fails(&cx, "a match wildcard must come last", m.pos);
             }
-            let names: ArenaVec[Str['k], 'k] = ArenaVec::new(@cx);
+            let names: ArenaVec[Name['k], 'k] = ArenaVec::new(@cx);
             var j = 0usize;
             while j < cover.len(&cx) {
                 match cover.at(&cx, j) {
@@ -4465,7 +4469,7 @@ impl FnLower['k] {
             let name = variants.at(&cx, v).name;
             let covered = seen.&contains(&cx, &name);
             if !covered {
-                missing.push(@cx, name);
+                missing.push(@cx, name.text());
             }
             v = v + 1usize;
         }
@@ -4476,7 +4480,7 @@ impl FnLower['k] {
         resolved
     }
 
-    fn expr_match(self, @cx: Domain!['k], m: S::Match['k]) -> Option[Str['k]] {
+    fn expr_match(self, @cx: Domain!['k], m: S::Match['k]) -> Option[Name['k]] {
         let lent = self.results(&cx).lent.get_or(&cx, m.id, false);
         let scrutinee = if lent {
             match m.scrutinee.copy(&cx) {
@@ -4540,7 +4544,7 @@ impl FnLower['k] {
             while k < arm.cases.len(&cx) {
                 let case = arm.cases.at(&cx, k);
                 match case.kind {
-                    Variant => cover.push(@cx, CoverItem::Variant.(self.case_variant(&cx, case))),
+                    Variant => cover.push(@cx, CoverItem::Variant.(self.table(&cx).intern(@cx, self.case_variant(&cx, case)))),
                     Value => match case.low {
                         Some(low) => match case.high {
                             Some(high) => cover.push(@cx, CoverItem::Range.(int_of(low), int_of(high))),
@@ -4577,7 +4581,7 @@ impl FnLower['k] {
     }
 
     // Binds the whole payload or its components, by value or by place alias.
-    fn bind_payload(self, @cx: Domain!['k], case: S::Case['k], payload: Str['k], lent: bool) {
+    fn bind_payload(self, @cx: Domain!['k], case: S::Case['k], payload: Name['k], lent: bool) {
         let ty = self.substitute_type(@cx, self.type_of(&cx, case.id));
         let binders = match case.binders {
             Some(b) => b,
@@ -4586,15 +4590,15 @@ impl FnLower['k] {
         let ids = self.results(&cx).case_binders.get_or(&cx, case.id, ArenaVec::new(@cx));
         let whole = binders.len(&cx) == 1usize;
         let types = if whole { ArenaVec::one(@cx, ty) } else { self.lowering.copy(&cx).types.fields(@cx, ty, Option::None) };
-        let sources: ArenaVec[Str['k], 'k] = ArenaVec::new(@cx);
+        let sources: ArenaVec[Name['k], 'k] = ArenaVec::new(@cx);
         if lent {
-            let path = Buffer!::new().write(&cx, payload).put(".").write(&cx, self.case_variant(&cx, case)).save(@cx);
+            let path = self.table(&cx).intern(@cx, Buffer!::new().write(&cx, payload.text()).put(".").write(&cx, self.case_variant(&cx, case)).save(@cx));
             if whole {
                 sources.push(@cx, path);
             } else {
                 var k = 0usize;
                 while k < types.len(&cx) {
-                    sources.push(@cx, Buffer!::new().writef_with(&cx, f"{path}.{k}").save(@cx));
+                    sources.push(@cx, self.table(&cx).intern(@cx, Buffer!::new().writef_with(&cx, f"{path}.{k}").save(@cx)));
                     k = k + 1usize;
                 }
             }
@@ -4625,7 +4629,7 @@ impl FnLower['k] {
         }
     }
 
-    fn expr_try(self, @cx: Domain!['k], id: u32, value: Expr['k]) -> Option[Str['k]] {
+    fn expr_try(self, @cx: Domain!['k], id: u32, value: Expr['k]) -> Option[Name['k]] {
         let v = match self.expr(@cx, value) {
             Some(v) => v,
             None => return Option::None,
@@ -4639,10 +4643,10 @@ impl FnLower['k] {
             _ => self.fails(&cx, "internal error: `?` on a non-enum", self.at.copy(&cx)),
         };
         let ok_name = self.fresh(@cx, "%ok");
-        let ok_block = self.new_block(@cx, ArenaVec::one(@cx, C::Binding.{ name: ok_name, ty: member_type(@cx, self.table(&cx), variants, ok) }), "b");
+        let ok_block = self.new_block(@cx, ArenaVec::one(@cx, C::Binding.{ name: ok_name, ty: member_type(@cx, self.table(&cx), variants, self.table(&cx).intern(@cx, ok)) }), "b");
         let err_name = self.fresh(@cx, "%err");
-        let err_block = self.new_block(@cx, ArenaVec::one(@cx, C::Binding.{ name: err_name, ty: member_type(@cx, self.table(&cx), variants, err) }), "b");
-        let arms = ArenaVec::two(@cx, C::Arm.{ variant: ok, edge: self.edge(@cx, ok_block, ArenaVec::new(@cx)) }, C::Arm.{ variant: err, edge: self.edge(@cx, err_block, ArenaVec::new(@cx)) });
+        let err_block = self.new_block(@cx, ArenaVec::one(@cx, C::Binding.{ name: err_name, ty: member_type(@cx, self.table(&cx), variants, self.table(&cx).intern(@cx, err)) }), "b");
+        let arms = ArenaVec::two(@cx, C::Arm.{ variant: self.table(&cx).intern(@cx, ok), edge: self.edge(@cx, ok_block, ArenaVec::new(@cx)) }, C::Arm.{ variant: self.table(&cx).intern(@cx, err), edge: self.edge(@cx, err_block, ArenaVec::new(@cx)) });
         self.terminate(@cx, Terminator::Switch.(v, enum_ty, arms, self.at.copy(&cx)));
         self.start(@cx, err_block);
         let ret = self.substitute_type(@cx, self.sig.copy(&cx).ret);
@@ -4663,13 +4667,13 @@ impl FnLower['k] {
         items
     }
 
-    fn next_lifted(self, @cx: Domain!['k], kind: Str['static]) -> Str['k] {
+    fn next_lifted(self, @cx: Domain!['k], kind: Str['static]) -> Name['k] {
         let n = self.lowering.copy(&cx).closures.copy(&cx);
         self.lowering.copy(&cx).closures.set(@cx, n + 1u64);
-        Buffer!::new().writef_with(&cx, f"{self.name}#{kind}{n}").save(@cx)
+        self.table(&cx).intern(@cx, Buffer!::new().writef_with(&cx, f"{self.name}#{kind}{n}").save(@cx))
     }
 
-    fn expr_closure(self, @cx: Domain!['k], c: S::Closure['k]) -> Option[Str['k]] {
+    fn expr_closure(self, @cx: Domain!['k], c: S::Closure['k]) -> Option[Name['k]] {
         let ty = self.substitute_type(@cx, self.type_of(&cx, c.id));
         self.check_closed(@cx, ty, ArenaVec::new(@cx));
         let (env_ty, code_ty) = match ty.kind(&cx) {
@@ -4688,7 +4692,7 @@ impl FnLower['k] {
     }
 
     // The closure `c`, of type `ty`, lowered to a function of its own: its name.
-    fn closure_lifted(self, @cx: Domain!['k], c: S::Closure['k], ty: Type['k]) -> Str['k] {
+    fn closure_lifted(self, @cx: Domain!['k], c: S::Closure['k], ty: Type['k]) -> Name['k] {
         let (env_ty, code_ty) = match ty.kind(&cx) {
             Struct(fields) => (fields.at(&cx, 0usize).ty, fields.at(&cx, 1usize).ty),
             _ => self.fails(&cx, "internal error: a closure type is not a struct", c.pos),
@@ -4720,7 +4724,7 @@ impl FnLower['k] {
 
     // The lent closure `c`, which takes its captures as `layout` says, lowered to a function of its own:
     // its name.
-    fn lent_closure_lifted(self, @cx: Domain!['k], c: S::Closure['k], layout: LentLayout['k]) -> Str['k] {
+    fn lent_closure_lifted(self, @cx: Domain!['k], c: S::Closure['k], layout: LentLayout['k]) -> Name['k] {
         let name = self.next_lifted(@cx, "closure");
         let pnames = ArenaVec::one(@cx, Str::from_static(&cx, "env"));
         var i = 0usize;
@@ -4755,7 +4759,7 @@ impl FnLower['k] {
 
     // Lowers a closure or foreach body to a function of its own.
     // `brands` maps the source brands it may name to the brands it takes (`brand_map`).
-    fn lift(self, @cx: Domain!['k], sig: Sig['k], mode: Mode['k], brands: ArenaMap[Str['k], Type['k], Unkeyed, 'k], pos: Pos) {
+    fn lift(self, @cx: Domain!['k], sig: Sig['k], mode: Mode['k], brands: ArenaMap[Name['k], Type['k], Unkeyed, 'k], pos: Pos) {
         let lent = match mode {
             LentClosure(_c, _layout) => true,
             _ => false,
@@ -4776,7 +4780,7 @@ impl FnLower['k] {
         self.lowering.copy(&cx).program.funs.insert(@cx, sig.name, fun);
     }
 
-    fn expr_foreach(self, @cx: Domain!['k], f: S::Foreach['k]) -> Option[Str['k]] {
+    fn expr_foreach(self, @cx: Domain!['k], f: S::Foreach['k]) -> Option[Name['k]] {
         let ty = self.substitute_type(@cx, self.type_of(&cx, f.id));
         self.check_closed(@cx, ty, ArenaVec::new(@cx));
         let captures = self.results(&cx).captures.get_or(&cx, f.id, ArenaVec::new(@cx));
@@ -4819,7 +4823,7 @@ impl FnLower['k] {
     // Writes each piece into the writer: text, and `{x}` of type `Str['static]`, through
     // `Write::write_static`, any other `{x}` through `Format::format`, which is lent the place
     // `context`, of type `cty`, and the value: `{&x}`'s place, or a temporary holding a Copy value.
-    fn fstring(self, @cx: Domain!['k], f: S::FStr['k], start: Str['k], context: Str['k], cty: Type['k]) -> Option[Str['k]] {
+    fn fstring(self, @cx: Domain!['k], f: S::FStr['k], start: Name['k], context: Name['k], cty: Type['k]) -> Option[Name['k]] {
         var writer = start;
         let wty = self.vty.at(&cx, writer);
         let writer_trait = self.lowering.copy(&cx).library_name(@cx, "Write", self.home);
@@ -4829,7 +4833,7 @@ impl FnLower['k] {
             match f.parts.at(&cx, i) {
                 Text(t) => if !t.is_empty() {
                     let s = self.string(@cx, t);
-                    let args = ArenaVec::two(@cx, writer_trait, Str::from_static(&cx, "write_static"));
+                    let args = ArenaVec::two(@cx, writer_trait, self.table(&cx).name(@cx, "write_static"));
                     args.push(@cx, writer);
                     args.push(@cx, s);
                     writer = self.emit(@cx, Op::new(@cx, "trait_call", wty, args).with_tys(ArenaVec::one(@cx, wty)));
@@ -4872,7 +4876,7 @@ impl FnLower['k] {
                             None => self.fails(&cx, "{&x} in an f-string needs a local or a place", expr_pos(part)),
                         };
                         let vty = self.substitute_type(@cx, self.type_of(&cx, expr_id(operand)));
-                        let args = ArenaVec::two(@cx, format, Str::from_static(&cx, "format"));
+                        let args = ArenaVec::two(@cx, format, self.table(&cx).name(@cx, "format"));
                         args.push(@cx, context);
                         args.push(@cx, path);
                         args.push(@cx, writer);
@@ -4887,7 +4891,7 @@ impl FnLower['k] {
                         writer = values.at(&cx, 0usize);
                         let v = values.at(&cx, 1usize);
                         if self.results(&cx).static_parts.contains(&cx, expr_id(part)) {
-                            let args = ArenaVec::two(@cx, writer_trait, Str::from_static(&cx, "write_static"));
+                            let args = ArenaVec::two(@cx, writer_trait, self.table(&cx).name(@cx, "write_static"));
                             args.push(@cx, writer);
                             args.push(@cx, v);
                             writer = self.emit(@cx, Op::new(@cx, "trait_call", wty, args).with_tys(ArenaVec::one(@cx, wty)));
@@ -4901,7 +4905,7 @@ impl FnLower['k] {
                             }
                             let held = self.temporary(@cx, vty, Str::from_static(&cx, ""));
                             let unit = self.emit(@cx, Op::new(@cx, "store", self.table(&cx).unit(@cx), ArenaVec::two(@cx, held, v)));
-                            let args = ArenaVec::two(@cx, format, Str::from_static(&cx, "format"));
+                            let args = ArenaVec::two(@cx, format, self.table(&cx).name(@cx, "format"));
                             args.push(@cx, context);
                             args.push(@cx, held);
                             args.push(@cx, writer);
@@ -4918,7 +4922,7 @@ impl FnLower['k] {
     }
 
     // ---- brands
-    fn expr_pack(self, @cx: Domain!['k], p: S::Pack['k]) -> Option[Str['k]] {
+    fn expr_pack(self, @cx: Domain!['k], p: S::Pack['k]) -> Option[Name['k]] {
         let v = match self.expr(@cx, p.value.copy(&cx)) {
             Some(v) => v,
             None => return Option::None,
@@ -4970,13 +4974,13 @@ impl FnLower['k] {
                 _ => self.fails(&cx, "internal error: opening a non-package", l.pos),
             };
             let opened = self.results(&cx).opened.get_or(&cx, l.id, ArenaVec::new(@cx));
-            let actual: ArenaVec[Str['k], 'k] = ArenaVec::new(@cx);
+            let actual: ArenaVec[Name['k], 'k] = ArenaVec::new(@cx);
             var i = 0usize;
             while i < opened.len(&cx) {
-                actual.push(@cx, Buffer!::new().write(&cx, opened.at(&cx, i)).put("#").write(&cx, self.fresh(@cx, "")).save(@cx));
+                actual.push(@cx, self.table(&cx).intern(@cx, Buffer!::new().write(&cx, opened.at(&cx, i).text()).put("#").write(&cx, self.fresh(@cx, "").text()).save(@cx)));
                 i = i + 1usize;
             }
-            let sub: ArenaMap[Str['k], Type['k], Unkeyed, 'k] = ArenaMap::new(@cx);
+            let sub: ArenaMap[Name['k], Type['k], Unkeyed, 'k] = ArenaMap::new(@cx);
             i = 0usize;
             while i < binders.len(&cx) && i < actual.len(&cx) {
                 sub.insert(@cx, binders.at(&cx, i), self.table(&cx).skolem(@cx, actual.at(&cx, i)));
@@ -4994,7 +4998,7 @@ impl FnLower['k] {
         self.pattern(@cx, l.pattern, v);
     }
 
-    fn pattern(self, @cx: Domain!['k], p: Pattern['k], value: Str['k]) {
+    fn pattern(self, @cx: Domain!['k], p: Pattern['k], value: Name['k]) {
         match p {
             Bind(n) => self.declare(@cx, self.results(&cx).binders.at(&cx, n.id), n.value, self.type_of(&cx, n.id), value),
             Wild(_id) => self.discard_pattern(@cx, self.vty.at(&cx, value)),
@@ -5007,13 +5011,13 @@ impl FnLower['k] {
                     Struct(fields) => fields,
                     _ => self.fails(&cx, "internal error: a struct pattern on a non-struct", self.at.copy(&cx)),
                 };
-                let named: ArenaMap[Str['k], Pattern['k], Unkeyed, 'k] = ArenaMap::new(@cx);
+                let named: ArenaMap[Name['k], Pattern['k], Unkeyed, 'k] = ArenaMap::new(@cx);
                 var i = 0usize;
                 while i < ps.fields.len(&cx) {
-                    named.insert(@cx, ps.fields.at(&cx, i).name, ps.fields.at(&cx, i).pattern);
+                    named.insert(@cx, self.table(&cx).intern(@cx, ps.fields.at(&cx, i).name), ps.fields.at(&cx, i).pattern);
                     i = i + 1usize;
                 }
-                let rest: ArenaMap[Str['k], (Str['k], Type['k]), Unkeyed, 'k] = ArenaMap::new(@cx);
+                let rest: ArenaMap[Name['k], (Name['k], Type['k]), Unkeyed, 'k] = ArenaMap::new(@cx);
                 let rest_id = self.results(&cx).rest_ids.get(&cx, ps.id);
                 i = 0usize;
                 while i < fields.len(&cx) && i < comps.len(&cx) {
@@ -5027,7 +5031,7 @@ impl FnLower['k] {
                                     Some(id) => id,
                                     None => self.fails(&cx, "internal error: a rest pattern without an id", self.at.copy(&cx)),
                                 };
-                                let root = Buffer!::new().put("&").write(&cx, name).put("#").put(bid).put("_").write(&cx, name).save(@cx);
+                                let root = self.table(&cx).intern(@cx, Buffer!::new().put("&").write(&cx, name.text()).put("#").put(bid).put("_").write(&cx, name.text()).save(@cx));
                                 let ty = self.substitute_type(@cx, c.ty);
                                 rest.insert(@cx, name, (root, ty));
                                 self.declare_place(@cx, root, ty, c.name);
@@ -5048,7 +5052,7 @@ impl FnLower['k] {
         }
     }
 
-    fn elements(self, @cx: Domain!['k], elems: ArenaVec[Pattern['k], 'k], value: Str['k]) {
+    fn elements(self, @cx: Domain!['k], elems: ArenaVec[Pattern['k], 'k], value: Name['k]) {
         let parts = self.destruct(@cx, value, self.vty.at(&cx, value));
         var i = 0usize;
         while i < elems.len(&cx) && i < parts.len(&cx) {
@@ -5115,10 +5119,10 @@ fn link_items(@cx: Domain!['k], b: S::Binop['k]) -> ArenaVec[Item['k], 'k] {
 }
 
 forall 'k.
-fn member_type(@cx: Domain!['k], table: TypeTable['k], members: Seq[C::Member['k], 'k], name: Str['k]) -> Type['k] {
+fn member_type(@cx: Domain!['k], table: Tables['k], members: Seq[C::Member['k], 'k], name: Name['k]) -> Type['k] {
     var i = 0usize;
     while i < members.len(&cx) {
-        if members.at(&cx, i).name.eq(&cx, name) {
+        if members.at(&cx, i).name.text().eq(&cx, name.text()) {
             return members.at(&cx, i).ty;
         }
         i = i + 1usize;
@@ -5127,10 +5131,10 @@ fn member_type(@cx: Domain!['k], table: TypeTable['k], members: Seq[C::Member['k
 }
 
 forall 'k.
-fn has_member(&cx: Domain!['k], members: Seq[C::Member['k], 'k], name: Str['k]) -> bool {
+fn has_member(&cx: Domain!['k], members: Seq[C::Member['k], 'k], name: Name['k]) -> bool {
     var i = 0usize;
     while i < members.len(&cx) {
-        if members.at(&cx, i).name.eq(&cx, name) {
+        if members.at(&cx, i).name.text().eq(&cx, name.text()) {
             return true;
         }
         i = i + 1usize;
@@ -5141,7 +5145,7 @@ fn has_member(&cx: Domain!['k], members: Seq[C::Member['k], 'k], name: Str['k]) 
 // The core program for a resolved, signature-built package graph: every body inferred, lowered,
 // its place contracts planned and its branded roots promoted.
 forall 'k.
-fn lower(@cx: Domain!['k], table: TypeTable['k], r: Resolver['k], sigs: Signatures['k], counter: Fresh['k]) -> Program['k] {
+fn lower(@cx: Domain!['k], table: Tables['k], r: Resolver['k], sigs: Signatures['k], counter: Fresh['k]) -> Program['k] {
     lower_inferred(@cx, table, r, sigs, infer(@cx, table, r, sigs, counter).out, counter)
 }
 
@@ -5158,7 +5162,7 @@ fn sig_exposure(decl: Option[Decl['k]]) -> Option[Exposure['k]] {
 // Lower bodies whose types have already been inferred. Kept separate so `build --times` can
 // measure inference and lowering independently without doing either work twice.
 forall 'k.
-fn lower_inferred(@cx: Domain!['k], table: TypeTable['k], r: Resolver['k], sigs: Signatures['k], results: Results['k], counter: Fresh['k]) -> Program['k] {
+fn lower_inferred(@cx: Domain!['k], table: Tables['k], r: Resolver['k], sigs: Signatures['k], results: Results['k], counter: Fresh['k]) -> Program['k] {
     let program = Program.{ types: sigs.types, funs: ArenaMap::new(@cx), externs: ArenaMap::new(@cx), datas: ArenaMap::new(@cx), consts: ArenaMap::new(@cx), traits: sigs.traits, instances: ArenaMap::new(@cx) };
     let lowering = Lowering.{ r, sigs, results, program, types: Types::new(@cx, table, program, counter), counter, datas: ArenaMap::new(@cx),
         closures: ref_in(@cx, 0u64), value_types: ArenaMap::new(@cx), sites: ArenaMap::new(@cx),
@@ -5215,7 +5219,7 @@ fn spelled(@cx: Domain!['k], capture: Capture['k], local: bool) -> Str['k] {
 
 // Puts each of `names` in `set`.
 forall 'k.
-fn add_all(@cx: Domain!['k], set: ArenaSet[Str['k], Unkeyed, 'k], names: ArenaVec[Str['k], 'k]) {
+fn add_all(@cx: Domain!['k], set: ArenaSet[Name['k], Unkeyed, 'k], names: ArenaVec[Name['k], 'k]) {
     var i = 0usize;
     while i < names.len(&cx) {
         let unit = set.insert(@cx, names.at(&cx, i));

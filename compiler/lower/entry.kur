@@ -13,7 +13,7 @@ use std::buffer::Buffer!;
 use std::fmt::Write;
 use std::option::Option;
 use std::collections::arena_map::ArenaMap;
-use package::kurs::core::{Binding, Block, Fun, Inline, Instance, Instr, ModuleId, Program, Terminator, Type, TypeTable};
+use package::kurs::core::{Binding, Block, Fun, Inline, Instance, Instr, ModuleId, Name, Program, Tables, Terminator, Type};
 use package::kurs::core as C;
 use package::kurs::readable::type_text;
 use package::resolve::resolver::Resolver;
@@ -31,7 +31,7 @@ const EXIT_STATUS: Str['static] = "core::process::ExitStatus";
 // Stops, at the entry `fun`, unless some instance of `trait_name` may hold for `ty`, which it `verb`.
 forall 'k.
 fn require(@cx: Domain!['k], r: Resolver['k], program: Program['k], types: Types['k], fun: Fun['k], trait_name: Str['static], ty: Type['k], verb: Str['static], counter: Fresh['k]) {
-    if matchable(@cx, types, fun.home, program.instances, Str::from_static(&cx, trait_name), ArenaVec::one(@cx, ty), 0usize, counter) {
+    if matchable(@cx, types, fun.home, program.instances, types.table.name(@cx, trait_name), ArenaVec::one(@cx, ty), 0usize, counter) {
         return;
     }
     match fun.home {
@@ -44,9 +44,9 @@ fn require(@cx: Domain!['k], r: Resolver['k], program: Program['k], types: Types
 
 // An instruction of the wrapper, at the entry's position.
 forall 'k.
-fn instr(@cx: Domain!['k], lhs: Str['static], op: Str['static], args: ArenaVec[Str['k], 'k], ty: Option[Type['k]], tys: ArenaVec[Type['k], 'k],
+fn instr(@cx: Domain!['k], table: Tables['k], lhs: Str['static], op: Str['static], args: ArenaVec[Name['k], 'k], ty: Option[Type['k]], tys: ArenaVec[Type['k], 'k],
     lit: Option[Str['k]], is_unsafe: bool, fun: Fun['k]) -> Instr['k] {
-    Instr.{ lhs: ArenaVec::one(@cx, Str::from_static(&cx, lhs)), op: Str::from_static(&cx, op), args, ty, tys, lit, is_unsafe,
+    Instr.{ lhs: ArenaVec::one(@cx, table.name(@cx, lhs)), op: Str::from_static(&cx, op), args, ty, tys, lit, is_unsafe,
         binders: ArenaVec::new(@cx), pos: fun.pos }
 }
 
@@ -55,8 +55,8 @@ fn instr(@cx: Domain!['k], lhs: Str['static], op: Str['static], args: ArenaVec[S
 // instances: it holds by the shape of its argument, as the checker decides it, from the entry's module
 // `home`.
 forall 'k.
-fn matchable(@cx: Domain!['k], types: Types['k], home: Option[ModuleId['k]], instances: ArenaMap[Str['k], ArenaVec[Instance['k], 'k], Unkeyed, 'k],
-    trait_name: Str['k], args: ArenaVec[Type['k], 'k], depth: usize, counter: Fresh['k]) -> bool {
+fn matchable(@cx: Domain!['k], types: Types['k], home: Option[ModuleId['k]], instances: ArenaMap[Name['k], ArenaVec[Instance['k], 'k], Unkeyed, 'k],
+    trait_name: Name['k], args: ArenaVec[Type['k], 'k], depth: usize, counter: Fresh['k]) -> bool {
     if depth > 32usize || !args.all(&cx, |&cx, t: Type['k]| ground(&cx, t)) {
         return true;
     }
@@ -85,7 +85,7 @@ fn matchable(@cx: Domain!['k], types: Types['k], home: Option[ModuleId['k]], ins
 // Whether the built-in trait `trait_name` holds for the type `ty`, which names no parameter
 // (`entry.built_in_holds`).
 forall 'k.
-fn built_in_holds(@cx: Domain!['k], types: Types['k], home: Option[ModuleId['k]], trait_name: Str['k], ty: Type['k]) -> bool {
+fn built_in_holds(@cx: Domain!['k], types: Types['k], home: Option[ModuleId['k]], trait_name: Name['k], ty: Type['k]) -> bool {
     if trait_name.is(&cx, "Copy") {
         types.is_copy(@cx, ty, ArenaMap::new(@cx))
     } else if trait_name.is(&cx, "Sized") {
@@ -100,7 +100,7 @@ fn built_in_holds(@cx: Domain!['k], types: Types['k], home: Option[ModuleId['k]]
 // Whether each parameter of `inst` that is Copy, a `Copy` premise being its kind, is matched by `sub`
 // to a Copy type, as `Inference::copy_ok` reads it.
 forall 'k.
-fn copy_kinds_hold(@cx: Domain!['k], types: Types['k], inst: Instance['k], sub: ArenaMap[Str['k], Type['k], Unkeyed, 'k]) -> bool {
+fn copy_kinds_hold(@cx: Domain!['k], types: Types['k], inst: Instance['k], sub: ArenaMap[Name['k], Type['k], Unkeyed, 'k]) -> bool {
     var i = 0usize;
     while i < inst.params.len(&cx) {
         let p = inst.params.at(&cx, i);
@@ -119,8 +119,8 @@ fn copy_kinds_hold(@cx: Domain!['k], types: Types['k], inst: Instance['k], sub: 
 
 // Whether `matchable` holds for each premise of `inst`, its head matched by `sub`.
 forall 'k.
-fn premises_matchable(@cx: Domain!['k], types: Types['k], home: Option[ModuleId['k]], instances: ArenaMap[Str['k], ArenaVec[Instance['k], 'k], Unkeyed, 'k],
-    inst: Instance['k], sub: ArenaMap[Str['k], Type['k], Unkeyed, 'k], depth: usize, counter: Fresh['k]) -> bool {
+fn premises_matchable(@cx: Domain!['k], types: Types['k], home: Option[ModuleId['k]], instances: ArenaMap[Name['k], ArenaVec[Instance['k], 'k], Unkeyed, 'k],
+    inst: Instance['k], sub: ArenaMap[Name['k], Type['k], Unkeyed, 'k], depth: usize, counter: Fresh['k]) -> bool {
     var p = 0usize;
     while p < inst.premises.len(&cx) {
         let required = inst.premises.at(&cx, p);
@@ -142,11 +142,11 @@ fn premises_matchable(@cx: Domain!['k], types: Types['k], home: Option[ModuleId[
 // or the entry itself where it was not lowered as a function of its own (one taking lent closures),
 // for the back end to reject; none for a library.
 forall 'k.
-fn entry_of(@cx: Domain!['k], r: Resolver['k], sigs: Signatures['k], program: Program['k]) -> Option[Str['k]] {
+fn entry_of(@cx: Domain!['k], table: Tables['k], r: Resolver['k], sigs: Signatures['k], program: Program['k]) -> Option[Name['k]] {
     match r.packages.at(&cx, 0usize).entry_decl.copy(&cx) {
         Some(decl) => {
             let name = sigs.name(@cx, decl);
-            let wrapper = Buffer!::new().write(&cx, name).put(SUFFIX).save(@cx);
+            let wrapper = table.intern(@cx, Buffer!::new().write(&cx, name.text()).put(SUFFIX).save(@cx));
             Option::Some.(if program.funs.contains(&cx, wrapper) { wrapper } else { name })
         },
         None => Option::None,
@@ -156,7 +156,7 @@ fn entry_of(@cx: Domain!['k], r: Resolver['k], sigs: Signatures['k], program: Pr
 // Adds to `program` the function C's `main` enters for the entry of `r`, if it has one lowered as a
 // function of its own.
 forall 'k.
-fn wrap_entry(@cx: Domain!['k], table: TypeTable['k], r: Resolver['k], sigs: Signatures['k], program: Program['k], counter: Fresh['k]) {
+fn wrap_entry(@cx: Domain!['k], table: Tables['k], r: Resolver['k], sigs: Signatures['k], program: Program['k], counter: Fresh['k]) {
     let unit = match r.packages.at(&cx, 0usize).entry_decl.copy(&cx) {
         Some(decl) => {
             let name = sigs.name(@cx, decl);
@@ -170,7 +170,7 @@ fn wrap_entry(@cx: Domain!['k], table: TypeTable['k], r: Resolver['k], sigs: Sig
 
 // Adds to `program` the function C's `main` enters for its entry `name`.
 forall 'k.
-fn add_entry(@cx: Domain!['k], table: TypeTable['k], r: Resolver['k], program: Program['k], name: Str['k], counter: Fresh['k]) {
+fn add_entry(@cx: Domain!['k], table: Tables['k], r: Resolver['k], program: Program['k], name: Name['k], counter: Fresh['k]) {
     let fun = program.funs.at(&cx, name);
     if !fun.params.is_empty(&cx) || !fun.premises.is_empty(&cx) || fun.is_unsafe || !fun.places(@cx).is_empty(&cx) || fun.ptypes.len(&cx) > 1usize {
         match fun.home {
@@ -191,28 +191,28 @@ fn add_entry(@cx: Domain!['k], table: TypeTable['k], r: Resolver['k], program: P
     let instrs: ArenaVec[Instr['k], 'k] = ArenaVec::new(@cx);
     let call_args = ArenaVec::one(@cx, name);
     if !fun.ptypes.is_empty(&cx) {
-        params.push(@cx, Binding.{ name: Str::from_static(&cx, "%count"), ty: table.primitive(@cx, "usize") });
-        params.push(@cx, Binding.{ name: Str::from_static(&cx, "%values"), ty: table.ptr(@cx, table.ptr(@cx, table.primitive(@cx, "u8"))) });
+        params.push(@cx, Binding.{ name: table.name(@cx, "%count"), ty: table.primitive(@cx, "usize") });
+        params.push(@cx, Binding.{ name: table.name(@cx, "%values"), ty: table.ptr(@cx, table.ptr(@cx, table.primitive(@cx, "u8"))) });
         let args = ArenaVec::new(@cx);
-        args.push(@cx, Str::from_static(&cx, FROM_ARGS));
-        args.push(@cx, Str::from_static(&cx, "from_args"));
-        args.push(@cx, Str::from_static(&cx, "%count"));
-        args.push(@cx, Str::from_static(&cx, "%values"));
-        instrs.push(@cx, instr(@cx, "%args", "trait_call", args, Option::None, ArenaVec::one(@cx, fun.ptypes.at(&cx, 0usize)), Option::None, true, fun));
-        call_args.push(@cx, Str::from_static(&cx, "%args"));
+        args.push(@cx, table.name(@cx, FROM_ARGS));
+        args.push(@cx, table.name(@cx, "from_args"));
+        args.push(@cx, table.name(@cx, "%count"));
+        args.push(@cx, table.name(@cx, "%values"));
+        instrs.push(@cx, instr(@cx, table, "%args", "trait_call", args, Option::None, ArenaVec::one(@cx, fun.ptypes.at(&cx, 0usize)), Option::None, true, fun));
+        call_args.push(@cx, table.name(@cx, "%args"));
     }
-    instrs.push(@cx, instr(@cx, "%result", "call", call_args, Option::None, ArenaVec::new(@cx), Option::None, false, fun));
-    var status = Str::from_static(&cx, "%status");
+    instrs.push(@cx, instr(@cx, table, "%result", "call", call_args, Option::None, ArenaVec::new(@cx), Option::None, false, fun));
+    var status = table.name(@cx, "%status");
     if equal(@cx, fun.ret, i32) {
-        status = Str::from_static(&cx, "%result");
+        status = table.name(@cx, "%result");
     } else if equal(@cx, fun.ret, table.unit(@cx)) {
-        instrs.push(@cx, instr(@cx, "%status", "const", ArenaVec::new(@cx), Option::Some.(i32), ArenaVec::new(@cx), Option::Some.(Str::from_static(&cx, "0")), false, fun));
+        instrs.push(@cx, instr(@cx, table, "%status", "const", ArenaVec::new(@cx), Option::Some.(i32), ArenaVec::new(@cx), Option::Some.(Str::from_static(&cx, "0")), false, fun));
     } else {
         let args = ArenaVec::new(@cx);
-        args.push(@cx, Str::from_static(&cx, EXIT_STATUS));
-        args.push(@cx, Str::from_static(&cx, "exit_status"));
-        args.push(@cx, Str::from_static(&cx, "%result"));
-        instrs.push(@cx, instr(@cx, "%status", "trait_call", args, Option::None, ArenaVec::one(@cx, fun.ret), Option::None, false, fun));
+        args.push(@cx, table.name(@cx, EXIT_STATUS));
+        args.push(@cx, table.name(@cx, "exit_status"));
+        args.push(@cx, table.name(@cx, "%result"));
+        instrs.push(@cx, instr(@cx, table, "%status", "trait_call", args, Option::None, ArenaVec::one(@cx, fun.ret), Option::None, false, fun));
     }
     let ptypes: ArenaVec[Type['k], 'k] = ArenaVec::new(@cx);
     var p = 0usize;
@@ -220,9 +220,9 @@ fn add_entry(@cx: Domain!['k], table: TypeTable['k], r: Resolver['k], program: P
         ptypes.push(@cx, params.at(&cx, p).ty);
         p = p + 1usize;
     }
-    let block = Block.{ label: Str::from_static(&cx, "entry"), params, instrs, term: Terminator::Ret.(status, fun.pos), brands: ArenaVec::new(@cx),
+    let block = Block.{ label: table.name(@cx, "entry"), params, instrs, term: Terminator::Ret.(status, fun.pos), brands: ArenaVec::new(@cx),
         empty: ArenaVec::new(@cx), known: ArenaVec::new(@cx), opened: ArenaVec::new(@cx), pos: fun.pos };
-    let wrapper = Buffer!::new().write(&cx, name).put(SUFFIX).save(@cx);
+    let wrapper = table.intern(@cx, Buffer!::new().write(&cx, name.text()).put(SUFFIX).save(@cx));
     program.funs.insert(@cx, wrapper, Fun.{ name: wrapper, params: ArenaVec::new(@cx), premises: ArenaVec::new(@cx), ret: i32, ptypes,
         blocks: ArenaVec::one(@cx, block), locals: ArenaVec::new(@cx), is_unsafe: false, home: fun.home, pos: fun.pos,
         shared: ArenaVec::new(@cx), inline: Inline::Free, exposure: Option::None });

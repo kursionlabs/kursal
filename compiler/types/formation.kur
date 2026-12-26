@@ -11,7 +11,7 @@ use std::str::Str;
 use std::arena::{Domain!, ref_in};
 use std::buffer::Buffer!;
 use std::fmt::Write;
-use package::kurs::core::{Block, Edge, Fun, Kind, ModuleId, Param, Premise, Program, Seq, Terminator, Trait, Type, TypeDecl, TypeTable};
+use package::kurs::core::{Block, Edge, Fun, Kind, ModuleId, Name, Param, Premise, Program, Seq, Tables, Terminator, Trait, Type, TypeDecl};
 use package::kurs::core as C;
 use package::resolve::resolver::Resolver;
 use package::syntax::ast::{Pos, no_pos};
@@ -39,7 +39,7 @@ fn nominal_descent(@cx: Domain!['k], args: ArenaVec[Type['k], 'k], previous: Are
 
 // A reference to one brand, respecting nested brand binders.
 forall 'k.
-fn brand_occurs(&cx: Domain!['k], ty: Type['k], label: Str['k]) -> bool {
+fn brand_occurs(&cx: Domain!['k], ty: Type['k], label: Name['k]) -> bool {
     let unit = match ty.kind(&cx) {
         Skolem(found) => {
             return found.eq(&cx, label);
@@ -69,7 +69,7 @@ fn has_layout_binder(&cx: Domain!['k], ty: Type['k]) -> bool {
 // assumptions and module of the declaration being formed. The assertion checker provides one.
 forall D, 'k.
 trait Discharge {
-    fn discharge_premise(discharger: D, @cx: Domain!['k], required: Premise['k], env: ArenaMap[Str['k], Kind, Unkeyed, 'k], premises: ArenaVec[Premise['k], 'k], home: Option[ModuleId['k]]) -> bool;
+    fn discharge_premise(discharger: D, @cx: Domain!['k], required: Premise['k], env: ArenaMap[Name['k], Kind, Unkeyed, 'k], premises: ArenaVec[Premise['k], 'k], home: Option[ModuleId['k]]) -> bool;
 }
 
 // A formation that discharges nothing: its `discharge` stays none.
@@ -79,7 +79,7 @@ exposed struct NoDischarge {
 
 forall 'k.
 instance Discharge[NoDischarge, 'k] {
-    fn discharge_premise(discharger: NoDischarge, @cx: Domain!['k], required: Premise['k], env: ArenaMap[Str['k], Kind, Unkeyed, 'k], premises: ArenaVec[Premise['k], 'k], home: Option[ModuleId['k]]) -> bool {
+    fn discharge_premise(discharger: NoDischarge, @cx: Domain!['k], required: Premise['k], env: ArenaMap[Name['k], Kind, Unkeyed, 'k], premises: ArenaVec[Premise['k], 'k], home: Option[ModuleId['k]]) -> bool {
         false
     }
 }
@@ -89,7 +89,7 @@ exposed struct Formation {
     program: Program['k],
     types: Types['k],
     // The declaration and a whole-word size bound valid at every instantiation, when known.
-    nominals: ArenaMap[Str['k], (TypeDecl['k], Option[u64]), Unkeyed, 'k],
+    nominals: ArenaMap[Name['k], (TypeDecl['k], Option[u64]), Unkeyed, 'k],
     pos: Ref[Pos, 'k],
     discharge: Ref[Option[D], 'k],
     premises: Ref[ArenaVec[Premise['k], 'k], 'k],
@@ -97,18 +97,18 @@ exposed struct Formation {
     // nominal types whose premises are being formed, with their arguments and the number of binders
     // `opened` held when each began: a binder opened since is a different variable from any name its
     // arguments mention, however it is spelled
-    active: ArenaVec[(Str['k], ArenaVec[Type['k], 'k], usize), 'k],
-    opened: ArenaVec[Str['k], 'k],
+    active: ArenaVec[(Name['k], ArenaVec[Type['k], 'k], usize), 'k],
+    opened: ArenaVec[Name['k], 'k],
     // the resolver that locates errors, when a declaration's file is known
     reporter: Ref[Option[Resolver['k]], 'k],
     // the type declaration being formed: it has no position of its own, so its name says where
-    declaration: Ref[Option[Str['k]], 'k],
+    declaration: Ref[Option[Name['k]], 'k],
     // off while the declarations are being formed (`declarations`)
     sizes: Ref[bool, 'k],
 }
 
 forall 'k.
-fn with_kind(@cx: Domain!['k], env: ArenaMap[Str['k], Kind, Unkeyed, 'k], name: Str['k], kind: Kind) -> ArenaMap[Str['k], Kind, Unkeyed, 'k] {
+fn with_kind(@cx: Domain!['k], env: ArenaMap[Name['k], Kind, Unkeyed, 'k], name: Name['k], kind: Kind) -> ArenaMap[Name['k], Kind, Unkeyed, 'k] {
     let out = env.clone(@cx);
     out.insert(@cx, name, kind);
     out
@@ -131,7 +131,7 @@ fn premise_args(@cx: Domain!['k], premises: ArenaVec[Premise['k], 'k]) -> ArenaV
 }
 
 forall 'k.
-fn params_of(@cx: Domain!['k], names: Seq[Str['k], 'k], kind: Kind) -> ArenaVec[Param['k], 'k] {
+fn params_of(@cx: Domain!['k], names: Seq[Name['k], 'k], kind: Kind) -> ArenaVec[Param['k], 'k] {
     let out: ArenaVec[Param['k], 'k] = ArenaVec::new(@cx);
     var i = 0usize;
     while i < names.len(&cx) {
@@ -144,7 +144,7 @@ fn params_of(@cx: Domain!['k], names: Seq[Str['k], 'k], kind: Kind) -> ArenaVec[
 
 forall D, 'k where Copy[D], Discharge[D, 'k].
 exposed(package) impl Formation[D, 'k] {
-    fn new(@cx: Domain!['k], table: TypeTable['k], program: Program['k], counter: Fresh['k]) -> Formation[D, 'k] {
+    fn new(@cx: Domain!['k], table: Tables['k], program: Program['k], counter: Fresh['k]) -> Formation[D, 'k] {
         Formation.{
             program,
             types: Types::new(@cx, table, program, counter),
@@ -176,8 +176,8 @@ exposed(package) impl Formation[D, 'k] {
         self.fail(&cx, Buffer!::new().put(message))
     }
 
-    fn extend(self, @cx: Domain!['k], env: ArenaMap[Str['k], Kind, Unkeyed, 'k], params: ArenaVec[Param['k], 'k]) -> ArenaMap[Str['k], Kind, Unkeyed, 'k] {
-        let names: ArenaSet[Str['k], Unkeyed, 'k] = ArenaSet::new(@cx);
+    fn extend(self, @cx: Domain!['k], env: ArenaMap[Name['k], Kind, Unkeyed, 'k], params: ArenaVec[Param['k], 'k]) -> ArenaMap[Name['k], Kind, Unkeyed, 'k] {
+        let names: ArenaSet[Name['k], Unkeyed, 'k] = ArenaSet::new(@cx);
         var i = 0usize;
         while i < params.len(&cx) {
             names.insert(@cx, params.at(&cx, i).name);
@@ -186,7 +186,7 @@ exposed(package) impl Formation[D, 'k] {
         if names.len(&cx) != params.len(&cx) {
             self.fail_static(&cx, "duplicate parameter");
         }
-        if names.contains(&cx, Str::from_static(&cx, "static")) {
+        if names.contains(&cx, self.types.table.name(@cx, "static")) {
             self.fail_static(&cx, "static is not a parameter name");
         }
         // A parameter is a variable everywhere, but a name a declaration also has would read as that
@@ -195,7 +195,7 @@ exposed(package) impl Formation[D, 'k] {
         while d < params.len(&cx) {
             let name = params.at(&cx, d).name;
             if self.program.types.contains(&cx, name) {
-                self.fail(&cx, Buffer!::new().write(&cx, name).put(" is a declared type, not a parameter name"));
+                self.fail(&cx, Buffer!::new().write(&cx, name.text()).put(" is a declared type, not a parameter name"));
             }
             d = d + 1usize;
         }
@@ -209,7 +209,7 @@ exposed(package) impl Formation[D, 'k] {
         out
     }
 
-    fn fits(self, @cx: Domain!['k], ty: Type['k], want: Kind, env: ArenaMap[Str['k], Kind, Unkeyed, 'k]) {
+    fn fits(self, @cx: Domain!['k], ty: Type['k], want: Kind, env: ArenaMap[Name['k], Kind, Unkeyed, 'k]) {
         let got = self.kind(@cx, ty, env);
         if is_brand(got) != is_brand(want) {
             self.fail(&cx, Buffer!::new().put("expected ").write(&cx, kind_name(&cx, want)).put(" argument"));
@@ -219,7 +219,7 @@ exposed(package) impl Formation[D, 'k] {
         }
     }
 
-    fn arguments(self, @cx: Domain!['k], params: ArenaVec[Param['k], 'k], args: ArenaVec[Type['k], 'k], env: ArenaMap[Str['k], Kind, Unkeyed, 'k]) {
+    fn arguments(self, @cx: Domain!['k], params: ArenaVec[Param['k], 'k], args: ArenaVec[Type['k], 'k], env: ArenaMap[Name['k], Kind, Unkeyed, 'k]) {
         if params.len(&cx) != args.len(&cx) {
             self.fail_static(&cx, "wrong number of type arguments");
         }
@@ -232,13 +232,13 @@ exposed(package) impl Formation[D, 'k] {
         }
     }
 
-    fn check_premise(self, @cx: Domain!['k], required: Premise['k], env: ArenaMap[Str['k], Kind, Unkeyed, 'k]) {
+    fn check_premise(self, @cx: Domain!['k], required: Premise['k], env: ArenaMap[Name['k], Kind, Unkeyed, 'k]) {
         let params = if required.trait_name.is(&cx, "Exposed") || required.trait_name.is(&cx, "Sized") || required.trait_name.is(&cx, "Atomic") || required.trait_name.is(&cx, "AtomicInteger") {
-            ArenaVec::one(@cx, Param.{ name: Str::from_static(&cx, "T"), kind: Kind::Any })
+            ArenaVec::one(@cx, Param.{ name: self.types.table.name(@cx, "T"), kind: Kind::Any })
         } else {
             match self.program.traits.get(&cx, required.trait_name) {
                 Some(t) => self.trait_params(@cx, t),
-                None => self.fail(&cx, Buffer!::new().put("unknown trait ").write(&cx, required.trait_name)),
+                None => self.fail(&cx, Buffer!::new().put("unknown trait ").write(&cx, required.trait_name.text())),
             }
         };
         self.arguments(@cx, params, required.args, env);
@@ -269,7 +269,7 @@ exposed(package) impl Formation[D, 'k] {
     }
 
     // Validate structure and distinguish brands from values; fits refines Copy.
-    fn kind(self, @cx: Domain!['k], ty: Type['k], env: ArenaMap[Str['k], Kind, Unkeyed, 'k]) -> Kind {
+    fn kind(self, @cx: Domain!['k], ty: Type['k], env: ArenaMap[Name['k], Kind, Unkeyed, 'k]) -> Kind {
         match ty.kind(&cx) {
             Skolem(label) => {
                 let in_scope = match env.get(&cx, label) {
@@ -354,8 +354,8 @@ exposed(package) impl Formation[D, 'k] {
                 return Kind::Any;
             },
             Prim(name) => {
-                if !C::is_prim(&cx, name) {
-                    self.fail(&cx, Buffer!::new().put("unknown primitive ").write(&cx, name));
+                if !C::is_prim(&cx, name.text()) {
+                    self.fail(&cx, Buffer!::new().put("unknown primitive ").write(&cx, name.text()));
                 }
                 return Kind::Any;
             },
@@ -408,8 +408,8 @@ exposed(package) impl Formation[D, 'k] {
         }
     }
 
-    fn components(self, @cx: Domain!['k], ty: Type['k], members: Seq[C::Member['k], 'k], env: ArenaMap[Str['k], Kind, Unkeyed, 'k]) {
-        let names: ArenaSet[Str['k], Unkeyed, 'k] = ArenaSet::new(@cx);
+    fn components(self, @cx: Domain!['k], ty: Type['k], members: Seq[C::Member['k], 'k], env: ArenaMap[Name['k], Kind, Unkeyed, 'k]) {
+        let names: ArenaSet[Name['k], Unkeyed, 'k] = ArenaSet::new(@cx);
         var i = 0usize;
         while i < members.len(&cx) {
             names.insert(@cx, members.at(&cx, i).name);
@@ -422,7 +422,7 @@ exposed(package) impl Formation[D, 'k] {
     }
 
     // Each child of `ty` fits as a value type.
-    fn children_fit(self, @cx: Domain!['k], ty: Type['k], env: ArenaMap[Str['k], Kind, Unkeyed, 'k]) {
+    fn children_fit(self, @cx: Domain!['k], ty: Type['k], env: ArenaMap[Name['k], Kind, Unkeyed, 'k]) {
         let parts = children(@cx, ty);
         var i = 0usize;
         while i < parts.len(&cx) {
@@ -432,11 +432,11 @@ exposed(package) impl Formation[D, 'k] {
     }
 
     // Check the arguments and premises. Return whether the declaration already proves the size fits.
-    fn named(self, @cx: Domain!['k], name: Str['k], args: ArenaVec[Type['k], 'k], env: ArenaMap[Str['k], Kind, Unkeyed, 'k]) -> bool {
+    fn named(self, @cx: Domain!['k], name: Name['k], args: ArenaVec[Type['k], 'k], env: ArenaMap[Name['k], Kind, Unkeyed, 'k]) -> bool {
         let unit = match env.get(&cx, name) {
             Some(k) => {
                 if !args.is_empty(&cx) || is_brand(k) {
-                    self.fail(&cx, Buffer!::new().put("invalid type parameter ").write(&cx, name));
+                    self.fail(&cx, Buffer!::new().put("invalid type parameter ").write(&cx, name.text()));
                 }
                 return false;
             },
@@ -446,7 +446,7 @@ exposed(package) impl Formation[D, 'k] {
             Some(info) => info,
             None => match self.program.types.get(&cx, name) {
                 Some(d) => (d, Option::None),
-                None => self.fail(&cx, Buffer!::new().put("unknown type ").write(&cx, name)),
+                None => self.fail(&cx, Buffer!::new().put("unknown type ").write(&cx, name.text())),
             },
         };
         self.arguments(@cx, decl.params, args, env);
@@ -466,7 +466,7 @@ exposed(package) impl Formation[D, 'k] {
             i = i + 1usize;
         }
         self.active.push(@cx, (name, args, self.opened.len(&cx)));
-        let sub: ArenaMap[Str['k], Type['k], Unkeyed, 'k] = ArenaMap::new(@cx);
+        let sub: ArenaMap[Name['k], Type['k], Unkeyed, 'k] = ArenaMap::new(@cx);
         var j = 0usize;
         while j < decl.params.len(&cx) && j < args.len(&cx) {
             sub.insert(@cx, decl.params.at(&cx, j).name, args.at(&cx, j));
@@ -512,7 +512,7 @@ exposed(package) impl Formation[D, 'k] {
     // A package type binds no brand in scope where it is written, which `env`
     // holds, nor one an enclosing package binds. A type the checker derives, as by unfolding a
     // declaration, was checked where it is written.
-    fn written(self, @cx: Domain!['k], types: Seq[Type['k], 'k], env: ArenaMap[Str['k], Kind, Unkeyed, 'k]) {
+    fn written(self, @cx: Domain!['k], types: Seq[Type['k], 'k], env: ArenaMap[Name['k], Kind, Unkeyed, 'k]) {
         var i = 0usize;
         while i < types.len(&cx) {
             self.written_type(@cx, types.at(&cx, i), env);
@@ -520,7 +520,7 @@ exposed(package) impl Formation[D, 'k] {
         }
     }
 
-    fn written_type(self, @cx: Domain!['k], ty: Type['k], env: ArenaMap[Str['k], Kind, Unkeyed, 'k]) {
+    fn written_type(self, @cx: Domain!['k], ty: Type['k], env: ArenaMap[Name['k], Kind, Unkeyed, 'k]) {
         match ty.kind(&cx) {
             Exists(binders, body) => {
                 var b = 0usize;
@@ -559,9 +559,9 @@ exposed(package) impl Formation[D, 'k] {
 
     // The brands a local's type may mention: the function's brand parameters (`params`, an
     // instance's first) and `'static`, which is in scope everywhere. Every edge keeps them.
-    fn generic_brands(self, @cx: Domain!['k], params: ArenaVec[Param['k], 'k]) -> ArenaSet[Str['k], Unkeyed, 'k] {
-        let generic: ArenaSet[Str['k], Unkeyed, 'k] = ArenaSet::new(@cx);
-        generic.insert(@cx, Str::from_static(&cx, "static"));
+    fn generic_brands(self, @cx: Domain!['k], params: ArenaVec[Param['k], 'k]) -> ArenaSet[Name['k], Unkeyed, 'k] {
+        let generic: ArenaSet[Name['k], Unkeyed, 'k] = ArenaSet::new(@cx);
+        generic.insert(@cx, self.types.table.name(@cx, "static"));
         var g = 0usize;
         while g < params.len(&cx) {
             if is_brand(params.at(&cx, g).kind) {
@@ -573,7 +573,7 @@ exposed(package) impl Formation[D, 'k] {
     }
 
     // A local's type `t` mentions only the brands of `generic` (`generic_brands`).
-    fn local_brands(self, @cx: Domain!['k], t: Type['k], generic: ArenaSet[Str['k], Unkeyed, 'k]) {
+    fn local_brands(self, @cx: Domain!['k], t: Type['k], generic: ArenaSet[Name['k], Unkeyed, 'k]) {
         let brands = free_brands(@cx, t).keys(@cx);
         var b = 0usize;
         while b < brands.len(&cx) {
@@ -599,7 +599,7 @@ exposed(package) impl Formation[D, 'k] {
         self.enter_function(@cx, fun, premises);
         let all_premises = self.premises.copy(&cx);
         let params = outer.concat(@cx, fun.params);
-        let env = self.extend(@cx, with_kind(@cx, ArenaMap::new(@cx), Str::from_static(&cx, "static"), Kind::Brand), params);
+        let env = self.extend(@cx, with_kind(@cx, ArenaMap::new(@cx), self.types.table.name(@cx, "static"), Kind::Brand), params);
         var i = 0usize;
         while i < all_premises.len(&cx) {
             self.check_premise(@cx, all_premises.at(&cx, i), env);
@@ -630,7 +630,7 @@ exposed(package) impl Formation[D, 'k] {
         }
     }
 
-    fn block(self, @cx: Domain!['k], block: Block['k], env: ArenaMap[Str['k], Kind, Unkeyed, 'k]) {
+    fn block(self, @cx: Domain!['k], block: Block['k], env: ArenaMap[Name['k], Kind, Unkeyed, 'k]) {
         self.pos.set(@cx, block.pos);
         var i = 0usize;
         while i < block.brands.len(&cx) {
@@ -681,7 +681,7 @@ exposed(package) impl Formation[D, 'k] {
             let callee = if call { self.program.funs.get(&cx, instr.args.at(&cx, 0usize)) } else { Option::None };
             if callee.is_some() {
                 self.arguments(@cx, callee.unwrap().params, instr.tys, scope);
-            } else if call && (self.program.externs.contains(&cx, instr.args.at(&cx, 0usize)) || instr.args.at(&cx, 0usize).starts_with(&cx, Str::from_static(&cx, "%"))) {
+            } else if call && (self.program.externs.contains(&cx, instr.args.at(&cx, 0usize)) || instr.args.at(&cx, 0usize).text().starts_with(&cx, Str::from_static(&cx, "%"))) {
                 self.arguments(@cx, ArenaVec::new(@cx), instr.tys, scope);
             } else if instr.op.is(&cx, "foreach") && self.program.funs.contains(&cx, instr.args.at(&cx, 1usize)) {
                 let count = match instr.ty {
@@ -757,7 +757,7 @@ exposed(package) impl Formation[D, 'k] {
         };
     }
 
-    fn edge_brands(self, @cx: Domain!['k], edge: Edge['k], scope: ArenaMap[Str['k], Kind, Unkeyed, 'k]) {
+    fn edge_brands(self, @cx: Domain!['k], edge: Edge['k], scope: ArenaMap[Name['k], Kind, Unkeyed, 'k]) {
         var i = 0usize;
         while i < edge.tys.len(&cx) {
             self.fits(@cx, edge.tys.at(&cx, i), Kind::Brand, scope);
@@ -772,7 +772,7 @@ exposed(package) impl Formation[D, 'k] {
             return;
         }
         let args: ArenaVec[Type['k], 'k] = ArenaVec::new(@cx);
-        let kinds: ArenaMap[Str['k], Kind, Unkeyed, 'k] = ArenaMap::new(@cx);
+        let kinds: ArenaMap[Name['k], Kind, Unkeyed, 'k] = ArenaMap::new(@cx);
         var generic = false;
         var i = 0usize;
         while i < decl.params.len(&cx) {
@@ -787,8 +787,8 @@ exposed(package) impl Formation[D, 'k] {
             i = i + 1usize;
         }
         if !self.types.is_copy(@cx, self.types.table.named(@cx, decl.name, args), kinds) {
-            self.fail(&cx, Buffer!::new().put("type ").write(&cx, decl.name).put(" holds a linear type")
-                .put(if generic { " whatever its type arguments" } else { "" }).put("; declare it ").write(&cx, decl.name).put("!"));
+            self.fail(&cx, Buffer!::new().put("type ").write(&cx, decl.name.text()).put(" holds a linear type")
+                .put(if generic { " whatever its type arguments" } else { "" }).put("; declare it ").write(&cx, decl.name.text()).put("!"));
         }
     }
 
@@ -863,7 +863,7 @@ exposed(package) impl Formation[D, 'k] {
     }
 
     fn walk_declarations(self, @cx: Domain!['k]) {
-        let env = with_kind(@cx, ArenaMap::new(@cx), Str::from_static(&cx, "static"), Kind::Brand);
+        let env = with_kind(@cx, ArenaMap::new(@cx), self.types.table.name(@cx, "static"), Kind::Brand);
         let decls = self.program.types.values(@cx);
         // A size unfolds other declarations, so the closed parts of each are sized once all are formed.
         self.sizes.set(@cx, false);
@@ -878,7 +878,7 @@ exposed(package) impl Formation[D, 'k] {
             while p < decl.premises.len(&cx) {
                 let name = decl.premises.at(&cx, p).trait_name;
                 if name.is(&cx, "Sized") || name.is(&cx, "Atomic") || name.is(&cx, "AtomicInteger") {
-                    self.fail(&cx, Buffer!::new().write(&cx, name).put(" is not a premise of a type declaration"));
+                    self.fail(&cx, Buffer!::new().write(&cx, name.text()).put(" is not a premise of a type declaration"));
                 }
                 self.check_premise(@cx, decl.premises.at(&cx, p), scope);
                 p = p + 1usize;
