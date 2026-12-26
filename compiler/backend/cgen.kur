@@ -23,7 +23,7 @@ use std::arena::{Domain!, concat, ref_in};
 use std::buffer::Buffer!;
 use std::fmt::Write;
 use package::check::checker::{FunKey, matching_instance};
-use package::kurs::core::{Arm, Binding, Block, Data, Edge, FnType, ForeachType, Fun, Instr, Kind, Member, ModuleId, Name, Param, Program, Seq, Tables, Terminator, Type, TypeKind, overlap, prefix, root_of};
+use package::kurs::core::{ArithOp, Arm, Binding, BitCountOp, BitsOp, Block, Data, Edge, EqualityOp, FnType, ForeachType, Fun, Instr, Kind, Member, ModuleId, Name, Op, OrderOp, Param, Program, Seq, Tables, Terminator, Type, TypeKind, overlap, prefix, root_of};
 use package::kurs::core as C;
 use package::kurs::copies::propagate_copies;
 use package::kurs::inline::{bound_names, inline_calls};
@@ -247,42 +247,48 @@ fn c_order(@cx: Domain!['k], order: Str['k]) -> Str['k] {
 }
 
 forall 'k.
-fn c_op(&cx: Domain!['k], op: Str['k]) -> Str['k] {
-    if op.is(&cx, "add") {
-        Str::from_static(&cx, "+")
-    } else if op.is(&cx, "sub") {
-        Str::from_static(&cx, "-")
-    } else if op.is(&cx, "mul") {
-        Str::from_static(&cx, "*")
-    } else if op.is(&cx, "div") {
-        Str::from_static(&cx, "/")
-    } else if op.is(&cx, "mod") {
-        Str::from_static(&cx, "%")
-    } else if op.is(&cx, "bit_and") {
-        Str::from_static(&cx, "&")
-    } else if op.is(&cx, "bit_or") {
-        Str::from_static(&cx, "|")
-    } else if op.is(&cx, "bit_xor") {
-        Str::from_static(&cx, "^")
-    } else if op.is(&cx, "eq") {
-        Str::from_static(&cx, "==")
-    } else if op.is(&cx, "ne") {
-        Str::from_static(&cx, "!=")
-    } else if op.is(&cx, "lt") {
-        Str::from_static(&cx, "<")
-    } else if op.is(&cx, "le") {
-        Str::from_static(&cx, "<=")
-    } else if op.is(&cx, "gt") {
-        Str::from_static(&cx, ">")
-    } else {
-        Str::from_static(&cx, ">=")
-    }
+fn c_op(&cx: Domain!['k], op: Op['k]) -> Str['k] {
+    Str::from_static(&cx, match op {
+        Arith(a) => match a {
+            Add => "+",
+            Sub => "-",
+            Mul => "*",
+            Div => "/",
+            Mod => "%",
+        },
+        Bits(b) => match b {
+            BitAnd => "&",
+            BitOr => "|",
+            BitXor => "^",
+            _ => ">=",
+        },
+        Equality(e) => match e {
+            Eq => "==",
+            Ne => "!=",
+        },
+        Order(o) => match o {
+            Lt => "<",
+            Le => "<=",
+            Gt => ">",
+            Ge => ">=",
+        },
+        _ => ">=",
+    })
 }
 
 forall 'k.
-fn is_c_op(&cx: Domain!['k], op: Str['k]) -> bool {
-    op.is(&cx, "add") || op.is(&cx, "sub") || op.is(&cx, "mul") || op.is(&cx, "div") || op.is(&cx, "mod") || op.is(&cx, "bit_and") || op.is(&cx, "bit_or")
-        || op.is(&cx, "bit_xor") || op.is(&cx, "eq") || op.is(&cx, "ne") || op.is(&cx, "lt") || op.is(&cx, "le") || op.is(&cx, "gt") || op.is(&cx, "ge")
+fn is_c_op(&cx: Domain!['k], op: Op['k]) -> bool {
+    match op {
+        Arith(_a) => true,
+        Bits(b) => match b {
+            Shl => false,
+            Shr => false,
+            _ => true,
+        },
+        Equality(_e) => true,
+        Order(_o) => true,
+        _ => false,
+    }
 }
 
 forall 'k.
@@ -431,10 +437,10 @@ fn known_codes(@cx: Domain!['k], numbered: Numbered['k]) -> ArenaMap[Name['k], (
         while i < block.instrs.len(&cx) {
             let instr = block.instrs.at(&cx, i);
             let id = numbered.instr(&cx, b, i);
-            if instr.op.is(&cx, "fn") || instr.op.is(&cx, "copy") && instr.lhs.len(&cx) == 1usize
-                || instr.op.is(&cx, "construct") && is_closure_type(&cx, instr.ty) {
+            if instr.op.is(Op::Fn) || instr.op.is(Op::Copy) && instr.lhs.len(&cx) == 1usize
+                || instr.op.is(Op::Construct) && is_closure_type(&cx, instr.ty) {
                 tracked.set(@cx, numbered.result(&cx, id, 0usize), true);
-            } else if instr.op.is(&cx, "destruct") && instr.lhs.len(&cx) == 2usize && is_closure_type(&cx, instr.ty) {
+            } else if instr.op.is(Op::Destruct) && instr.lhs.len(&cx) == 2usize && is_closure_type(&cx, instr.ty) {
                 tracked.set(@cx, numbered.result(&cx, id, 1usize), true);
             }
             i = i + 1usize;
@@ -476,17 +482,17 @@ fn known_codes(@cx: Domain!['k], numbered: Numbered['k]) -> ArenaMap[Name['k], (
             while i < block.instrs.len(&cx) {
                 let instr = block.instrs.at(&cx, i);
                 let id = numbered.instr(&cx, c, i);
-                if instr.op.is(&cx, "fn") {
+                if instr.op.is(Op::Fn) {
                     let made: Option[Option[(Instr['k], bool)]] = Option::Some.(Option::Some.((instr, false)));
                     if settle(@cx, state, numbered.result(&cx, id, 0usize), made) {
                         changed = true;
                     }
-                } else if instr.op.is(&cx, "copy") && instr.lhs.len(&cx) == 1usize {
+                } else if instr.op.is(Op::Copy) && instr.lhs.len(&cx) == 1usize {
                     let from = numbered.plain(&cx, id, 0usize, instr.args.at(&cx, 0usize));
                     if settle(@cx, state, numbered.result(&cx, id, 0usize), code_state(&cx, tracked, state, from)) {
                         changed = true;
                     }
-                } else if instr.op.is(&cx, "construct") && is_closure_type(&cx, instr.ty) {
+                } else if instr.op.is(Op::Construct) && is_closure_type(&cx, instr.ty) {
                     let made = if instr.args.len(&cx) != 2usize {
                         Option::Some.(Option::None)
                     } else {
@@ -506,7 +512,7 @@ fn known_codes(@cx: Domain!['k], numbered: Numbered['k]) -> ArenaMap[Name['k], (
                     if settle(@cx, state, numbered.result(&cx, id, 0usize), made) {
                         changed = true;
                     }
-                } else if instr.op.is(&cx, "destruct") && instr.lhs.len(&cx) == 2usize && is_closure_type(&cx, instr.ty) {
+                } else if instr.op.is(Op::Destruct) && instr.lhs.len(&cx) == 2usize && is_closure_type(&cx, instr.ty) {
                     let made = match code_state(&cx, tracked, state, numbered.plain(&cx, id, 0usize, instr.args.at(&cx, 0usize))) {
                         Some(found) => {
                             match found {
@@ -1924,12 +1930,12 @@ impl Backend['k] {
                     None => (),
                 };
                 let added = typed.insert(@cx, (entry.label, old), code_ty);
-                made.push(@cx, Instr.{ lhs: ArenaVec::two(@cx, env, old), op: Str::from_static(&cx, "destruct"), args: ArenaVec::one(@cx, incoming),
+                made.push(@cx, Instr.{ lhs: ArenaVec::two(@cx, env, old), op: Op::Destruct, args: ArenaVec::one(@cx, incoming),
                     ty: Option::Some.(param.ty), tys: ArenaVec::new(@cx), lit: Option::None, is_unsafe: false, binders: ArenaVec::new(@cx), pos: code.pos });
-                made.push(@cx, Instr.{ lhs: ArenaVec::one(@cx, name), op: Str::from_static(&cx, "construct"), args: ArenaVec::two(@cx, env, function),
+                made.push(@cx, Instr.{ lhs: ArenaVec::one(@cx, name), op: Op::Construct, args: ArenaVec::two(@cx, env, function),
                     ty: Option::Some.(param.ty), tys: ArenaVec::new(@cx), lit: Option::None, is_unsafe: false, binders: ArenaVec::new(@cx), pos: code.pos });
             } else {
-                made.push(@cx, Instr.{ lhs: ArenaVec::one(@cx, name), op: Str::from_static(&cx, "copy"), args: ArenaVec::one(@cx, function),
+                made.push(@cx, Instr.{ lhs: ArenaVec::one(@cx, name), op: Op::Copy, args: ArenaVec::one(@cx, function),
                     ty: Option::None, tys: ArenaVec::new(@cx), lit: Option::None, is_unsafe: false, binders: ArenaVec::new(@cx), pos: code.pos });
             }
             k = k + 1usize;
@@ -2087,12 +2093,12 @@ impl Backend['k] {
                     let arg = instr.args.at(&cx, k);
                     if arg.text().starts_with(&cx, Str::from_static(&cx, "&")) && !arg.text().starts_with(&cx, Str::from_static(&cx, "&*")) {
                         let local = self.types.table.intern(@cx, root_of(&cx, arg.text()));
-                        if instr.op.is(&cx, "store") && k == 0usize && arg.eq(&cx, local) {
+                        if instr.op.is(Op::Store) && k == 0usize && arg.eq(&cx, local) {
                             if !stores.contains(&cx, local) {
                                 let unit = stores.insert(@cx, local, ArenaVec::new(@cx));
                             }
                             stores.at(&cx, local).push(@cx, (block.label, instr.args.at(&cx, 1usize)));
-                        } else if !instr.op.is(&cx, "load") {
+                        } else if !instr.op.is(Op::Load) {
                             let added = named.insert(@cx, local);
                         }
                     }
@@ -2144,7 +2150,7 @@ impl Backend['k] {
             let block = plan.emitted.at(&cx, b);
             if plan.tail_call(&cx, block) {
                 let call = block.instrs.at(&cx, block.instrs.len(&cx) - 1usize);
-                if call.op.is(&cx, "trait_call") || call.args.at(&cx, 0usize).eq(&cx, fun.name) {
+                if call.op.is(Op::TraitCall) || call.args.at(&cx, 0usize).eq(&cx, fun.name) {
                     let params = fun.blocks.at(&cx, 0usize).params;
                     var p = 0usize;
                     while p < params.len(&cx) {
@@ -2679,7 +2685,7 @@ impl Backend['k] {
             var ci = 0usize;
             while ci < block.instrs.len(&cx) {
                 let instr = block.instrs.at(&cx, ci);
-                if instr.op.is(&cx, "destruct") || instr.op.is(&cx, "construct") {
+                if instr.op.is(Op::Destruct) || instr.op.is(Op::Construct) {
                     let ty = self.type_operand(@cx, instr);
                     match self.labels_of(@cx, ty) {
                         Some(labels) => {
@@ -2688,7 +2694,7 @@ impl Backend['k] {
                         },
                         None => (),
                     };
-                } else if instr.op.is(&cx, "call") && self.program.funs.contains(&cx, instr.args.at(&cx, 0usize)) {
+                } else if instr.op.is(Op::Call) && self.program.funs.contains(&cx, instr.args.at(&cx, 0usize)) {
                     match self.adapter(@cx, instr.args.at(&cx, 0usize).text()) {
                         Some(found) => {
                             let (adapter, _fun) = found;
@@ -2708,7 +2714,7 @@ impl Backend['k] {
             var ri = 0usize;
             while ri < block.instrs.len(&cx) {
                 let instr = block.instrs.at(&cx, ri);
-                if (instr.op.is(&cx, "pack") || instr.op.is(&cx, "open"))
+                if (instr.op.is(Op::Pack) || instr.op.is(Op::Open))
                     && instr.args.at(&cx, 0usize).text().starts_with(&cx, Str::from_static(&cx, "%")) {
                     let source = self.substitute_type(@cx, typed.at(&cx, (block.label, instr.args.at(&cx, 0usize))));
                     let result = self.substitute_type(@cx, typed.at(&cx, (block.label, instr.lhs.at(&cx, 0usize))));
@@ -3061,7 +3067,7 @@ impl Backend['k] {
         while i < k {
             let store = instrs.at(&cx, i);
             let slot = fun.locals.at(&cx, i).name;
-            if !store.op.is(&cx, "store") || !store.args.at(&cx, 0usize).eq(&cx, slot)
+            if !store.op.is(Op::Store) || !store.args.at(&cx, 0usize).eq(&cx, slot)
                 || !store.args.at(&cx, 1usize).text().starts_with(&cx, Str::from_static(&cx, "%")) {
                 return Option::None;
             }
@@ -3071,7 +3077,7 @@ impl Backend['k] {
             };
             i = i + 1usize;
         }
-        if !(call.op.is(&cx, "call") || call.op.is(&cx, "trait_call")) || call.lhs.len(&cx) != 1usize {
+        if !(call.op.is(Op::Call) || call.op.is(Op::TraitCall)) || call.lhs.len(&cx) != 1usize {
             return Option::None;
         }
         var l = 0usize;
@@ -3097,14 +3103,14 @@ impl Backend['k] {
             },
             Ret(value, _pos) => if rest == k + 1usize {
                 let made = instrs.at(&cx, k + 1usize + k);
-                if !made.op.is(&cx, "construct") || made.args.len(&cx) != k + 1usize || !made.args.at(&cx, k).eq(&cx, call.lhs.at(&cx, 0usize))
+                if !made.op.is(Op::Construct) || made.args.len(&cx) != k + 1usize || !made.args.at(&cx, k).eq(&cx, call.lhs.at(&cx, 0usize))
                     || !value.eq(&cx, made.lhs.at(&cx, 0usize)) {
                     return Option::None;
                 }
                 var r = 0usize;
                 while r < k {
                     let load = instrs.at(&cx, k + 1usize + r);
-                    if !load.op.is(&cx, "load") || load.args.len(&cx) != 1usize || !load.args.at(&cx, 0usize).eq(&cx, fun.locals.at(&cx, r).name)
+                    if !load.op.is(Op::Load) || load.args.len(&cx) != 1usize || !load.args.at(&cx, 0usize).eq(&cx, fun.locals.at(&cx, r).name)
                         || !made.args.at(&cx, r).eq(&cx, load.lhs.at(&cx, 0usize)) {
                         return Option::None;
                     }
@@ -3479,10 +3485,10 @@ impl Backend['k] {
             None => (),
         };
         if plan.is_fused(&cx, label, index)
-            || (op.is(&cx, "load") || op.is(&cx, "open") || op.is(&cx, "pack") || op.is(&cx, "construct")) && plan.resident_of(&cx, label, instr.lhs.at(&cx, 0usize)).is_some() {
+            || (op.is(Op::Load) || op.is(Op::Open) || op.is(Op::Pack) || op.is(Op::Construct)) && plan.resident_of(&cx, label, instr.lhs.at(&cx, 0usize)).is_some() {
             return;
         }
-        if op.is(&cx, "destruct") {
+        if op.is(Op::Destruct) {
             if after_lend {
                 match plan.in_place_at(&cx, label, index - 1usize) {
                     Some(paths) => self.handed_back(@cx, @lines, instr, paths),
@@ -3494,10 +3500,10 @@ impl Backend['k] {
             return;
         }
         if plan.is_unwritten(&cx, label, index)
-            || op.is(&cx, "store") && self.f.param_homes.copy(&cx).contains(&cx, a.at(&cx, 0usize)) {
+            || op.is(Op::Store) && self.f.param_homes.copy(&cx).contains(&cx, a.at(&cx, 0usize)) {
             return;
         }
-        if op.is(&cx, "store") && index > 0usize && plan.is_fused(&cx, label, index - 1usize) {
+        if op.is(Op::Store) && index > 0usize && plan.is_fused(&cx, label, index - 1usize) {
             self.store_in_place(@cx, @lines, a.at(&cx, 0usize), self.f.blocks.copy(&cx).at(&cx, label).instrs.at(&cx, index - 1usize));
             return;
         }
@@ -3506,18 +3512,15 @@ impl Backend['k] {
             self.f.aliases.copy(&cx).set(@cx, plan.value_of(&cx, label, instr.lhs.at(&cx, 0usize)), Option::Some.(alias));
             return;
         }
-        if op.is(&cx, "load") && plan.forwarded.contains(&cx, a.at(&cx, 0usize)) {
+        if op.is(Op::Load) && plan.forwarded.contains(&cx, a.at(&cx, 0usize)) {
             self.f.aliases.copy(&cx).set(@cx, plan.value_of(&cx, label, instr.lhs.at(&cx, 0usize)), Option::Some.(self.f.forwards.copy(&cx).at(&cx, a.at(&cx, 0usize))));
             return;
         }
-        match C::op_of(&cx, op) {
-            Some(rule) => self.emit(@cx, @lines, rule, instr),
-            None => self.no_recipe(&cx, instr),
-        }
+        self.emit(@cx, @lines, op, instr);
     }
 
     // The C of each operation, for an instruction `instr` leaves to it.
-    fn emit(self, @cx: Domain!['k], @lines: Buffer!, op: C::Op, instr: Instr['k]) {
+    fn emit(self, @cx: Domain!['k], @lines: Buffer!, op: Op['k], instr: Instr['k]) {
         match op {
             Const => self.emit_const(@cx, @lines, instr),
             Construct => self.emit_construct(@cx, @lines, instr),
@@ -3534,7 +3537,7 @@ impl Backend['k] {
             Sizeof => self.emit_sizeof(@cx, @lines, instr),
             Data => self.emit_data_address(@cx, @lines, instr),
             Trap => self.emit_trap(@lines),
-            Float => self.emit_sqrt(@cx, @lines, instr),
+            Float(_x) => self.emit_sqrt(@cx, @lines, instr),
             Pack => self.emit_unchanged(@cx, @lines, instr),
             Open => self.emit_unchanged(@cx, @lines, instr),
             PtrLoad => self.emit_ptr_load(@cx, @lines, instr),
@@ -3545,12 +3548,12 @@ impl Backend['k] {
             Load => self.emit_load(@cx, @lines, instr),
             Store => self.emit_store(@cx, @lines, instr),
             Foreach => self.emit_foreach(@cx, @lines, instr),
-            Arith => self.emit_primitive(@cx, @lines, instr),
-            Order => self.emit_primitive(@cx, @lines, instr),
-            Equality => self.emit_primitive(@cx, @lines, instr),
-            Bits => self.emit_primitive(@cx, @lines, instr),
-            BitCount => self.emit_bit_count(@cx, @lines, instr),
-            Atomic => self.emit_atomic(@cx, @lines, instr),
+            Arith(_x) => self.emit_primitive(@cx, @lines, instr),
+            Order(_x) => self.emit_primitive(@cx, @lines, instr),
+            Equality(_x) => self.emit_primitive(@cx, @lines, instr),
+            Bits(_x) => self.emit_primitive(@cx, @lines, instr),
+            BitCount(_x) => self.emit_bit_count(@cx, @lines, instr),
+            Atomic(_x) => self.emit_atomic(@cx, @lines, instr),
             // The plan realizes these otherwise, or their results take no bytes.
             Copy => self.no_recipe(&cx, instr),
             Destruct => self.no_recipe(&cx, instr),
@@ -3558,11 +3561,12 @@ impl Backend['k] {
             Obligation => self.no_recipe(&cx, instr),
             Ownership => self.no_recipe(&cx, instr),
             Fresh => self.no_recipe(&cx, instr),
+            Unknown(_name) => self.no_recipe(&cx, instr),
         }
     }
 
     fn no_recipe(self, &cx: Domain!['k], instr: Instr['k]) -> ! {
-        fail_text(Buffer!::new().put("no C recipe for ").write(&cx, instr.op))
+        fail_text(Buffer!::new().put("no C recipe for ").write(&cx, instr.op.text(&cx)))
     }
 
     // The C variable the instruction's one result is assigned to; `None` where the C holds no result:
@@ -3744,7 +3748,7 @@ impl Backend['k] {
     fn emit_ptr_store(self, @cx: Domain!['k], @lines: Buffer!, instr: Instr['k]) {
         let a = instr.args;
         let inner = self.pointee(&cx, self.type_of(@cx, a.at(&cx, 0usize)));
-        let qual = if instr.op.ends_with(&cx, Str::from_static(&cx, "volatile")) { Buffer!::new().put("(").write(&cx, self.c(@cx, inner)).put(" volatile*)").save(@cx) } else { Str::from_static(&cx, "") };
+        let qual = if instr.op.is(Op::PtrLoadVolatile) || instr.op.is(Op::PtrStoreVolatile) { Buffer!::new().put("(").write(&cx, self.c(@cx, inner)).put(" volatile*)").save(@cx) } else { Str::from_static(&cx, "") };
         let target = self.value_name(@cx, a.at(&cx, 0usize));
         line(@lines, Buffer!::new().put("*").write(&cx, qual).write(&cx, target).put(" = ").write(&cx, self.value_name(@cx, a.at(&cx, 1usize))).put(";"));
     }
@@ -4185,7 +4189,7 @@ impl Backend['k] {
         line(@lines, Buffer!::new().put("__builtin_memcpy(&").write(&cx, dst).put(", &").write(&cx, expr).put(", sizeof(").write(&cx, dst).put("));"));
     }
 
-    fn bit_count(self, @cx: Domain!['k], @lines: Buffer!, dst: Str['k], op: Str['k], arg: Name['k]) {
+    fn bit_count(self, @cx: Domain!['k], @lines: Buffer!, dst: Str['k], op: Op['k], arg: Name['k]) {
         let x = self.value_name(@cx, arg);
         let name = match self.shape(@cx, self.type_of(@cx, arg)).kind(&cx) {
             Prim(n) => n,
@@ -4197,14 +4201,14 @@ impl Backend['k] {
             let width = C::integer_bits(&cx, name.text());
             (Buffer!::new().put(width).save(@cx), Buffer!::new().writef_with(&cx, f"(uint64_t)(uint{width}_t)({x})").save(@cx))
         };
-        if op.is(&cx, "count_ones") {
+        if op.is(Op::BitCount.(BitCountOp::CountOnes)) {
             line(@lines, Buffer!::new().writef_with(&cx, f"{dst} = kur_count_ones({extended});"));
         } else {
             line(@lines, Buffer!::new().writef_with(&cx, f"{dst} = kur_{op}({extended}, {bits});"));
         }
     }
 
-    fn primitive(self, @cx: Domain!['k], @lines: Buffer!, dst: Str['k], op: Str['k], args: ArenaVec[Name['k], 'k]) {
+    fn primitive(self, @cx: Domain!['k], @lines: Buffer!, dst: Str['k], op: Op['k], args: ArenaVec[Name['k], 'k]) {
         let x = self.value_name(@cx, args.at(&cx, 0usize));
         let y = self.value_name(@cx, args.at(&cx, 1usize));
         let t = self.shape(@cx, self.type_of(@cx, args.at(&cx, 0usize)));
@@ -4216,7 +4220,7 @@ impl Backend['k] {
             Prim(n) => n,
             _ => fail_text(Buffer!::new().put("internal error: a primitive operation on a value that is not primitive")),
         };
-        if !C::is_integer(&cx, name.text()) || op.is(&cx, "eq") || op.is(&cx, "ne") || op.is(&cx, "lt") || op.is(&cx, "le") || op.is(&cx, "gt") || op.is(&cx, "ge") {
+        if !C::is_integer(&cx, name.text()) || op.is(Op::Equality.(EqualityOp::Eq)) || op.is(Op::Equality.(EqualityOp::Ne)) || op.is(Op::Order.(OrderOp::Lt)) || op.is(Op::Order.(OrderOp::Le)) || op.is(Op::Order.(OrderOp::Gt)) || op.is(Op::Order.(OrderOp::Ge)) {
             line(@lines, Buffer!::new().write(&cx, dst).put(" = (").write(&cx, x).put(" ").write(&cx, c_op(&cx, op)).put(" ").write(&cx, y).put(");"));
             return ();
         }
@@ -4238,10 +4242,10 @@ impl Backend['k] {
         } else {
             Buffer!::new().writef_with(&cx, f"(uint64_t)({x})").save(@cx)
         };
-        if op.is(&cx, "div") || op.is(&cx, "mod") {
+        if op.is(Op::Arith.(ArithOp::Div)) || op.is(Op::Arith.(ArithOp::Mod)) {
             line(@lines, Buffer!::new().put("if (").write(&cx, y).put(" == 0) KUR_TRAP();"));
             if signed {
-                let minus = if op.is(&cx, "div") {
+                let minus = if op.is(Op::Arith.(ArithOp::Div)) {
                     wrap(@cx, Buffer!::new().writef_with(&cx, f"({wide})0 - ({wide})({x})").save(@cx), suffix, ct)
                 } else {
                     Str::from_static(&cx, "0")
@@ -4254,9 +4258,9 @@ impl Backend['k] {
             }
             return ();
         }
-        if op.is(&cx, "shl") || op.is(&cx, "shr") {
+        if op.is(Op::Bits.(BitsOp::Shl)) || op.is(Op::Bits.(BitsOp::Shr)) {
             let amount = Buffer!::new().writef_with(&cx, f"(({wide})({y}) & {mask})").save(@cx);
-            let shifted = if op.is(&cx, "shl") {
+            let shifted = if op.is(Op::Bits.(BitsOp::Shl)) {
                 Buffer!::new().writef_with(&cx, f"{bits_of} << {amount}").save(@cx)
             } else if !signed {
                 Buffer!::new().writef_with(&cx, f"{bits_of} >> {amount}").save(@cx)
@@ -4360,7 +4364,7 @@ impl Backend['k] {
             instr.lhs
         };
         let call = Instr.{ lhs, op: inner.op, args, ty: Option::None, tys, lit: Option::None, is_unsafe: inner.is_unsafe, binders: ArenaVec::new(@cx), pos: inner.pos };
-        if call.op.is(&cx, "call") {
+        if call.op.is(Op::Call) {
             self.call(@cx, @lines, call);
         } else {
             self.trait_call(@cx, @lines, call);
@@ -4588,9 +4592,9 @@ impl Backend['k] {
             Some(t) => t,
             None => Str::from_static(&cx, "None"),
         };
-        let kind = match C::atomic_kind(&cx, instr.op) {
-            Some(k) => k,
-            None => fail_text(Buffer!::new().put("internal error: not an atomic operation")),
+        let kind = match instr.op {
+            Atomic(a) => a.kind(&cx),
+            _ => fail_text(Buffer!::new().put("internal error: not an atomic operation")),
         };
         let args: ArenaVec[Str['k], 'k] = ArenaVec::new(@cx);
         var i = 0usize;
@@ -4801,7 +4805,7 @@ impl Backend['k] {
             Unreachable(_pos) => {
                 let instrs = self.f.blocks.copy(&cx).at(&cx, self.f.label.copy(&cx)).instrs;
                 // A `trap` has written its own.
-                if instrs.is_empty(&cx) || !instrs.at(&cx, instrs.len(&cx) - 1usize).op.is(&cx, "trap") {
+                if instrs.is_empty(&cx) || !instrs.at(&cx, instrs.len(&cx) - 1usize).op.is(Op::Trap) {
                     line(@lines, Buffer!::new().put("KUR_TRAP();"));
                 }
             },
@@ -5028,7 +5032,7 @@ impl Backend['k] {
     // `tail_call` in cgen.py. Returns whether it wrote the call; otherwise the block is written as usual.
     fn tail_call(self, @cx: Domain!['k], @lines: Buffer!, call: Instr['k]) -> bool {
         let a = call.args;
-        let (key, fun, sub, args) = if call.op.is(&cx, "call") {
+        let (key, fun, sub, args) = if call.op.is(Op::Call) {
             let name = a.at(&cx, 0usize);
             if name.text().starts_with(&cx, Str::from_static(&cx, "%")) || self.program.externs.contains(&cx, name) {
                 return false;

@@ -9,7 +9,7 @@ from kursal.sexpr import KursError
 
 
 def operation(op, params, result, args, *, ty=None, order=None):
-    instr = C.Instr(("%out",), op, args, ty=ty, lit=order, unsafe=True)
+    instr = C.Instr(("%out",), C.op_of(op), args, ty=ty, lit=order, unsafe=True)
     fun = C.Fun("probe", (), (), result, tuple(t for _, t in params),
                 (C.Block("entry", params, (instr,), C.Ret("%out")),))
     return C.Program(funs={"probe": fun})

@@ -7,7 +7,7 @@ from pathlib import Path
 
 from kursal.check import check_program
 from kursal.copies import propagate_copies, propagate_fun
-from kursal.core import Program, Ret
+from kursal.core import Op, Program, Ret
 from kursal.kurs import parse_program
 from kursal.lower import lower
 from kursal.resolve import resolve
@@ -19,7 +19,7 @@ EXAMPLES = Path(__file__).resolve().parents[2] / "examples"
 
 def ops(program: Program) -> Counter[str]:
     funs = [*program.funs.values(), *(m for insts in program.instances.values() for i in insts for m in i.methods)]
-    return Counter(instr.op for f in funs for block in f.blocks for instr in block.instrs)
+    return Counter(instr.op.text for f in funs for block in f.blocks for instr in block.instrs)
 
 
 class PropagationTests(unittest.TestCase):
@@ -37,12 +37,12 @@ class PropagationTests(unittest.TestCase):
         entry, next_, done = main.blocks
         # `%a` and `%b` rename `%one` and go, a chain collapsing to its first source; `%two` is read
         # twice, so its copies stay.
-        self.assertEqual([i.op for i in entry.instrs], ["const", "const", "copy", "copy", "call"])
+        self.assertEqual([i.op.text for i in entry.instrs], ["const", "const", "copy", "copy", "call"])
         self.assertEqual(entry.instrs[-1].args, ("add3", "%one", "%c", "%d"))
         # The source takes the copy's reads on an edge and in a `ret` too.
         self.assertEqual(next_.instrs, ())
         self.assertEqual(next_.term.edge.args, ("%n",))  # type: ignore[union-attr]
-        self.assertEqual([i.op for i in done.instrs], ["int_cast"])
+        self.assertEqual([i.op.text for i in done.instrs], ["int_cast"])
         self.assertEqual(done.term, Ret("%i", done.term.pos))  # type: ignore[union-attr]
 
     def test_a_raw_target_reads_the_source(self):
@@ -51,14 +51,14 @@ class PropagationTests(unittest.TestCase):
   (unsafe (= %u (store &*%q %n))) (unsafe (= %v (load &*%p))) (= %i (int_cast %v i32)) (ret %i)))""")
         main = propagate_fun(program.funs["main"])
         # `%p` is read by its copy and by a raw target: both read it, so the copy stays.
-        self.assertIn("copy", [i.op for i in main.blocks[0].instrs])
+        self.assertIn("copy", [i.op.text for i in main.blocks[0].instrs])
         program = parse_program("""
 (fun main i32 () (entry () (= %n (const u32 7)) (unsafe (= %p (alloca u32))) (= %q (copy %p))
   (unsafe (= %u (store &*%q %n))) (unsafe (= %v (load &*%q))) (= %i (int_cast %v i32)) (ret %i)))""")
         main = propagate_fun(program.funs["main"])
         # Here only the copy reads `%p`, and each raw target of `%q` becomes one of `%p`.
-        self.assertNotIn("copy", [i.op for i in main.blocks[0].instrs])
-        self.assertEqual([i.args[0] for i in main.blocks[0].instrs if i.op in ("store", "load")], ["&*%p", "&*%p"])
+        self.assertNotIn("copy", [i.op.text for i in main.blocks[0].instrs])
+        self.assertEqual([i.args[0] for i in main.blocks[0].instrs if i.op in (Op.STORE, Op.LOAD)], ["&*%p", "&*%p"])
 
     def test_the_output_is_checked_again_and_runs_the_same(self):
         program = parse_program(self.SOURCE)

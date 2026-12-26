@@ -7,6 +7,7 @@ Types are frozen and compared structurally; language-level equality
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+import enum
 from collections.abc import Callable, Iterable, Sequence, Set
 from typing import Literal, Optional
 from .sexpr import Form, Position
@@ -266,14 +267,157 @@ class TypeDecl:
         return self.name.endswith("!")
 
 
-# The atomic operations, each by its kind: one per atomic method of `*T` (`ptr_atomic_` and the kind,
-# whatever the method's own name), and the fence, which takes no pointer. Each carries its ordering.
-ATOMIC_OPS = {"ptr_atomic_" + kind: kind for kind in ("load", "store", "swap", "compare_exchange", "fetch_add",
-                                                       "fetch_sub", "fetch_and", "fetch_or", "fetch_xor")}
-ATOMIC_OPS["fence"] = "fence"
+# The operation an instruction performs. The checker's typing rule (`check_instr`) and the C it is
+# written as each dispatch on it; a family shares a typing rule and names its member. An operation
+# KURS does not know stays an `UnknownOp`, so a program that names one still reads and prints, and
+# the checker rejects it. Each one's `text` is how KURS writes it.
+class Op(enum.Enum):
+    CONST = "const"
+    COPY = "copy"
+    CONSTRUCT = "construct"
+    DESTRUCT = "destruct"
+    CONSTRUCT_VARIANT = "construct_variant"
+    VARIANT_TAG = "variant_tag"
+    INT_CAST = "int_cast"
+    FLOAT_CAST = "float_cast"
+    TO_PTR = "to_ptr"
+    CAST = "cast"
+    CALL = "call"
+    TRAIT_CALL = "trait_call"
+    FN = "fn"
+    ALLOCA = "alloca"
+    SIZEOF = "sizeof"
+    DATA = "data"
+    STATIC_BRAND = "static_brand"
+    OBLIGATION = "obligation"
+    OWNERSHIP = "ownership"
+    FRESH = "fresh"
+    TRAP = "trap"
+    PACK = "pack"
+    OPEN = "open"
+    PTR_LOAD = "ptr_load"
+    PTR_LOAD_VOLATILE = "ptr_load_volatile"
+    PTR_STORE = "ptr_store"
+    PTR_STORE_VOLATILE = "ptr_store_volatile"
+    PTR_OFFSET = "ptr_offset"
+    LOAD = "load"
+    STORE = "store"
+    FOREACH = "foreach"
+
+    @property
+    def text(self) -> str:
+        return self.value
+
+
+class ArithOp(enum.Enum):
+    """The arithmetic."""
+    ADD = "add"
+    SUB = "sub"
+    MUL = "mul"
+    DIV = "div"
+    MOD = "mod"
+
+    @property
+    def text(self) -> str:
+        return self.value
+
+
+class OrderOp(enum.Enum):
+    """The orderings."""
+    LT = "lt"
+    LE = "le"
+    GT = "gt"
+    GE = "ge"
+
+    @property
+    def text(self) -> str:
+        return self.value
+
+
+class EqualityOp(enum.Enum):
+    """The equalities."""
+    EQ = "eq"
+    NE = "ne"
+
+    @property
+    def text(self) -> str:
+        return self.value
+
+
+class BitsOp(enum.Enum):
+    """The bit operations."""
+    BIT_AND = "bit_and"
+    BIT_OR = "bit_or"
+    BIT_XOR = "bit_xor"
+    SHL = "shl"
+    SHR = "shr"
+
+    @property
+    def text(self) -> str:
+        return self.value
+
+
+class BitCountOp(enum.Enum):
+    """The bit counts of an integer, each a `u32`."""
+    COUNT_ONES = "count_ones"
+    LEADING_ZEROS = "leading_zeros"
+    TRAILING_ZEROS = "trailing_zeros"
+
+    @property
+    def text(self) -> str:
+        return self.value
+
+
+class FloatOp(enum.Enum):
+    """The float builtins."""
+    SQRT = "sqrt"
+
+    @property
+    def text(self) -> str:
+        return self.value
+
+
+class AtomicOp(enum.Enum):
+    """The atomics: one per atomic method of `*T`, written `ptr_atomic_` and the kind, and the fence."""
+    LOAD = "ptr_atomic_load"
+    STORE = "ptr_atomic_store"
+    SWAP = "ptr_atomic_swap"
+    COMPARE_EXCHANGE = "ptr_atomic_compare_exchange"
+    FETCH_ADD = "ptr_atomic_fetch_add"
+    FETCH_SUB = "ptr_atomic_fetch_sub"
+    FETCH_AND = "ptr_atomic_fetch_and"
+    FETCH_OR = "ptr_atomic_fetch_or"
+    FETCH_XOR = "ptr_atomic_fetch_xor"
+    FENCE = "fence"
+
+    @property
+    def text(self) -> str:
+        return self.value
+
+    @property
+    def kind(self) -> str:
+        """The atomic's kind as its ordering rules and messages name it: `load` for `ptr_atomic_load`."""
+        return self.value.removeprefix("ptr_atomic_")
+
+
+@dataclass(frozen=True)
+class UnknownOp:
+    text: str
+
+
+Operation = Op | ArithOp | OrderOp | EqualityOp | BitsOp | BitCountOp | FloatOp | AtomicOp | UnknownOp
+KNOWN_OPS: dict[str, Operation] = {m.text: m for family in (Op, ArithOp, OrderOp, EqualityOp, BitsOp, BitCountOp, FloatOp, AtomicOp)
+                                   for m in family}
+
+
+def op_of(text: str) -> Operation:
+    """The operation written `text`."""
+    return KNOWN_OPS.get(text) or UnknownOp(text)
+
+
 # The operations that need an unsafe context: the instruction's `(unsafe ...)` marker, or an unsafe function.
-UNSAFE_OPS = frozenset({"cast", "alloca", "static_brand", "ptr_load", "ptr_store", "ptr_load_volatile",
-                        "ptr_store_volatile", "ptr_offset", *ATOMIC_OPS})
+UNSAFE_OPS: frozenset[Operation] = frozenset({Op.CAST, Op.ALLOCA, Op.STATIC_BRAND, Op.PTR_LOAD, Op.PTR_STORE, Op.PTR_LOAD_VOLATILE,
+                                              Op.PTR_STORE_VOLATILE, Op.PTR_OFFSET}) | frozenset(AtomicOp)
 
 
 # Place paths: a root and its fields, `.`-separated (`&b.h.n`).
@@ -332,7 +476,7 @@ def lent_code(ty: Type) -> Optional[Fn]:
 @dataclass
 class Instr:
     lhs: tuple[str, ...]
-    op: str
+    op: Operation
     args: tuple[str, ...] = ()
     ty: Optional[Type] = None        # the type operand
     tys: tuple[Type, ...] = ()        # type arguments

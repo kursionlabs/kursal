@@ -15,7 +15,7 @@ from __future__ import annotations
 from collections import Counter
 from dataclasses import replace
 
-from .core import Block, Edge, Fun, Instance, Jmp, Jnz, Program, Ret, Switch, Terminator, Type
+from .core import Op, Block, Edge, Fun, Instance, Jmp, Jnz, Program, Ret, Switch, Terminator, Type
 
 
 def value_read(arg: str) -> str | None:
@@ -57,7 +57,7 @@ def propagate_block(block: Block) -> Block:
     counts = reads(block)
     to: dict[str, str] = {}
     for instr in block.instrs:
-        if instr.op == "copy" and instr.args[0].startswith("%") and counts[instr.args[0]] == 1:
+        if instr.op is Op.COPY and instr.args[0].startswith("%") and counts[instr.args[0]] == 1:
             to[instr.lhs[0]] = to.get(instr.args[0], instr.args[0])
     if not to:
         return block
@@ -83,7 +83,7 @@ def propagate_block(block: Block) -> Block:
         term = replace(term, scrutinee=name(term.scrutinee),
                        arms=tuple(replace(arm, edge=edge(arm.edge)) for arm in term.arms))
     instrs = tuple(replace(i, args=tuple(map(name, i.args))) for i in block.instrs
-                   if not (i.op == "copy" and i.lhs[0] in to))
+                   if not (i.op is Op.COPY and i.lhs[0] in to))
     return replace(block, instrs=instrs, term=term)
 
 

@@ -15,7 +15,7 @@ use std::str::Str;
 use std::arena::{Domain!, ref_in};
 use std::buffer::Buffer!;
 use std::fmt::Write;
-use package::kurs::core::{Name, Seq, Tables, ancestor_in, overlap, root_of};
+use package::kurs::core::{Name, Op, Seq, Tables, ancestor_in, overlap, root_of};
 use package::lower::placeflow::{lends, place_name};
 use package::kurs::core::{Binding, Block, Edge, Fun, Inline, Instr, Kind, Param, Premise, Terminator, Type};
 use package::kurs::core as C;
@@ -66,8 +66,8 @@ exposed struct Rewrite {
 }
 
 forall 'k.
-fn instr(@cx: Domain!['k], lhs: ArenaVec[Name['k], 'k], op: Str['static], args: ArenaVec[Name['k], 'k], ty: Option[Type['k]], pos: Pos) -> Instr['k] {
-    Instr.{ lhs, op: Str::from_static(&cx, op), args, ty, tys: ArenaVec::new(@cx), lit: Option::None, is_unsafe: false, binders: ArenaVec::new(@cx), pos }
+fn instr(@cx: Domain!['k], lhs: ArenaVec[Name['k], 'k], op: Op['k], args: ArenaVec[Name['k], 'k], ty: Option[Type['k]], pos: Pos) -> Instr['k] {
+    Instr.{ lhs, op, args, ty, tys: ArenaVec::new(@cx), lit: Option::None, is_unsafe: false, binders: ArenaVec::new(@cx), pos }
 }
 
 forall 'k.
@@ -279,8 +279,8 @@ impl Promotion['k] {
                 while k < ins.args.len(&cx) {
                     let arg = ins.args.at(&cx, k);
                     if self.restricted(&cx, arg) {
-                        let path_operand = k == 0usize && (ins.op.is(&cx, "load") || ins.op.is(&cx, "store") || ins.op.is(&cx, "destruct"));
-                        if !(path_operand || ins.op.is(&cx, "call") || ins.op.is(&cx, "trait_call")) {
+                        let path_operand = k == 0usize && (ins.op.is(Op::Load) || ins.op.is(Op::Store) || ins.op.is(Op::Destruct));
+                        if !(path_operand || ins.op.is(Op::Call) || ins.op.is(Op::TraitCall)) {
                             self.unsupported(@cx, arg);
                         }
                         self.expose(@cx, arg);
@@ -349,7 +349,7 @@ impl Promotion['k] {
                     names.push(@cx, self.fresh(@cx));
                     k = k + 1usize;
                 }
-                w.instructions.push(@cx, instr(@cx, names, "destruct", ArenaVec::one(@cx, operand), Option::Some.(self.path_types.at(&cx, path)), self.fun.pos));
+                w.instructions.push(@cx, instr(@cx, names, Op::Destruct, ArenaVec::one(@cx, operand), Option::Some.(self.path_types.at(&cx, path)), self.fun.pos));
                 k = 0usize;
                 while k < children.len(&cx) {
                     self.install(@cx, w, children.at(&cx, k).name, names.at(&cx, k));
@@ -370,7 +370,7 @@ impl Promotion['k] {
                     k = k + 1usize;
                 }
                 let name = self.fresh(@cx);
-                w.instructions.push(@cx, instr(@cx, ArenaVec::one(@cx, name), "construct", names, Option::Some.(self.path_types.at(&cx, path)), self.fun.pos));
+                w.instructions.push(@cx, instr(@cx, ArenaVec::one(@cx, name), Op::Construct, names, Option::Some.(self.path_types.at(&cx, path)), self.fun.pos));
                 name
             },
             None => {
@@ -378,7 +378,7 @@ impl Promotion['k] {
                     let variant = w.known.at(&cx, path);
                     let inner = self.extract(@cx, w, child_of(@cx, self.types.table, path, variant), copy);
                     let name = self.fresh(@cx);
-                    w.instructions.push(@cx, Instr.{ lhs: ArenaVec::one(@cx, name), op: Str::from_static(&cx, "construct_variant"),
+                    w.instructions.push(@cx, Instr.{ lhs: ArenaVec::one(@cx, name), op: Op::ConstructVariant,
                         args: ArenaVec::one(@cx, inner), ty: Option::Some.(self.path_types.at(&cx, path)), tys: ArenaVec::new(@cx),
                         lit: Option::Some.(variant.text()), is_unsafe: false, binders: ArenaVec::new(@cx), pos: self.fun.pos });
                     if !copy {
@@ -389,7 +389,7 @@ impl Promotion['k] {
                 let name = self.read(@cx, w, path);
                 if copy {
                     let copied = self.fresh(@cx);
-                    w.instructions.push(@cx, instr(@cx, ArenaVec::one(@cx, copied), "copy", ArenaVec::one(@cx, name), Option::None, self.fun.pos));
+                    w.instructions.push(@cx, instr(@cx, ArenaVec::one(@cx, copied), Op::Copy, ArenaVec::one(@cx, name), Option::None, self.fun.pos));
                     return copied;
                 }
                 w.contents.remove(@cx, path);
@@ -410,7 +410,7 @@ impl Promotion['k] {
     fn callee_shared(self, @cx: Domain!['k], ins: Instr['k], indirect: bool) -> ArenaVec[usize, 'k] {
         let program = self.types.program;
         let callee = ins.args.at(&cx, 0usize);
-        if ins.op.is(&cx, "trait_call") {
+        if ins.op.is(Op::TraitCall) {
             let t = program.traits.at(&cx, callee);
             var m = 0usize;
             while m < t.methods.len(&cx) {
@@ -436,7 +436,7 @@ impl Promotion['k] {
     fn param_types(self, @cx: Domain!['k], ins: Instr['k], indirect: bool) -> ArenaVec[Type['k], 'k] {
         let program = self.types.program;
         let callee = ins.args.at(&cx, 0usize);
-        let (names, types) = if ins.op.is(&cx, "trait_call") {
+        let (names, types) = if ins.op.is(Op::TraitCall) {
             let t = program.traits.at(&cx, callee);
             var found: Option[C::Method['k]] = Option::None;
             var m = 0usize;
@@ -495,7 +495,7 @@ impl Promotion['k] {
     // A call lending a branded place: a generic helper takes the place's contents by value, lends
     // them to the callee from its own slot, and hands them back with the result.
     fn adapt_call(self, @cx: Domain!['k], w: Rewrite['k], ins: Instr['k]) {
-        let offset = if ins.op.is(&cx, "trait_call") { 2usize } else { 1usize };
+        let offset = if ins.op.is(Op::TraitCall) { 2usize } else { 1usize };
         let operands = ins.args.skip(@cx, offset);
         let borrowed: ArenaVec[usize, 'k] = ArenaVec::new(@cx);
         let paths: ArenaVec[(usize, Name['k]), 'k] = ArenaVec::new(@cx);
@@ -510,7 +510,7 @@ impl Promotion['k] {
             }
             k = k + 1usize;
         }
-        let indirect = ins.op.is(&cx, "call") && ins.args.at(&cx, 0usize).text().starts_with(&cx, Str::from_static(&cx, "%"));
+        let indirect = ins.op.is(Op::Call) && ins.args.at(&cx, 0usize).text().starts_with(&cx, Str::from_static(&cx, "%"));
         let shared = self.callee_shared(@cx, ins, indirect);
         k = 0usize;
         while k < paths.len(&cx) {
@@ -571,7 +571,7 @@ impl Promotion['k] {
             let b = borrowed.at(&cx, k);
             let slot = self.types.table.intern(@cx, Buffer!::new().put("&slot").put(b).save(@cx));
             locals.push(@cx, Binding.{ name: slot, ty: ptypes.at(&cx, b) });
-            body.push(@cx, instr(@cx, ArenaVec::one(@cx, self.types.table.intern(@cx, Buffer!::new().put("%unit").put(b).save(@cx))), "store", ArenaVec::two(@cx, slot, argument_names.at(&cx, b)), Option::None, ins.pos));
+            body.push(@cx, instr(@cx, ArenaVec::one(@cx, self.types.table.intern(@cx, Buffer!::new().put("%unit").put(b).save(@cx))), Op::Store, ArenaVec::two(@cx, slot, argument_names.at(&cx, b)), Option::None, ins.pos));
             forwarded.set(@cx, b, slot);
             k = k + 1usize;
         }
@@ -594,13 +594,13 @@ impl Promotion['k] {
                 let n = self.types.table.intern(@cx, Buffer!::new().put("%restored").put(b).save(@cx));
                 restored.push(@cx, n);
                 elems.push(@cx, ptypes.at(&cx, b));
-                body.push(@cx, instr(@cx, ArenaVec::one(@cx, n), "load", ArenaVec::one(@cx, self.types.table.intern(@cx, Buffer!::new().put("&slot").put(b).save(@cx))), Option::None, ins.pos));
+                body.push(@cx, instr(@cx, ArenaVec::one(@cx, n), Op::Load, ArenaVec::one(@cx, self.types.table.intern(@cx, Buffer!::new().put("&slot").put(b).save(@cx))), Option::None, ins.pos));
                 k = k + 1usize;
             }
             elems.push(@cx, result);
             let ret = self.types.table.tuple_of(@cx, elems);
             restored.push(@cx, self.types.table.name(@cx, "%result"));
-            body.push(@cx, instr(@cx, ArenaVec::one(@cx, self.types.table.name(@cx, "%out")), "construct", restored, Option::Some.(ret), ins.pos));
+            body.push(@cx, instr(@cx, ArenaVec::one(@cx, self.types.table.name(@cx, "%out")), Op::Construct, restored, Option::Some.(ret), ins.pos));
             (ret, Terminator::Ret.(self.types.table.name(@cx, "%out"), ins.pos))
         };
         let ptys: ArenaVec[Type['k], 'k] = ArenaVec::new(@cx);
@@ -634,12 +634,12 @@ impl Promotion['k] {
         let call_args = ArenaVec::one(@cx, name);
         call_args.append(@cx, actuals);
         if never {
-            w.instructions.push(@cx, Instr.{ lhs: ins.lhs, op: Str::from_static(&cx, "call"), args: call_args, ty: Option::None, tys, lit: Option::None,
+            w.instructions.push(@cx, Instr.{ lhs: ins.lhs, op: Op::Call, args: call_args, ty: Option::None, tys, lit: Option::None,
                 is_unsafe: ins.is_unsafe, binders: ArenaVec::new(@cx), pos: ins.pos });
             return;
         }
         let output = self.fresh(@cx);
-        w.instructions.push(@cx, Instr.{ lhs: ArenaVec::one(@cx, output), op: Str::from_static(&cx, "call"), args: call_args, ty: Option::None, tys, lit: Option::None,
+        w.instructions.push(@cx, Instr.{ lhs: ArenaVec::one(@cx, output), op: Op::Call, args: call_args, ty: Option::None, tys, lit: Option::None,
             is_unsafe: ins.is_unsafe, binders: ArenaVec::new(@cx), pos: ins.pos });
         let replacements: ArenaVec[Name['k], 'k] = ArenaVec::new(@cx);
         k = 0usize;
@@ -649,7 +649,7 @@ impl Promotion['k] {
         }
         let lhs = replacements.clone(@cx);
         lhs.append(@cx, ins.lhs);
-        w.instructions.push(@cx, instr(@cx, lhs, "destruct", ArenaVec::one(@cx, output), Option::Some.(ret), ins.pos));
+        w.instructions.push(@cx, instr(@cx, lhs, Op::Destruct, ArenaVec::one(@cx, output), Option::Some.(ret), ins.pos));
         k = 0usize;
         while k < borrowed.len(&cx) {
             self.install(@cx, w, operands.at(&cx, borrowed.at(&cx, k)), replacements.at(&cx, k));
@@ -702,24 +702,24 @@ impl Promotion['k] {
                 ins.args.set(@cx, k, self.value(@cx, w, ins.args.at(&cx, k)));
                 k = k + 1usize;
             }
-            if ins.op.is(&cx, "open") {
+            if ins.op.is(Op::Open) {
                 w.brands.append(@cx, ins.binders);
             }
             let first = if ins.args.is_empty(&cx) { self.types.table.name(@cx, "") } else { ins.args.at(&cx, 0usize) };
-            if ins.op.is(&cx, "store") && self.restricted(&cx, first) {
+            if ins.op.is(Op::Store) && self.restricted(&cx, first) {
                 w.known.remove(@cx, first);
                 self.install(@cx, w, first, ins.args.at(&cx, 1usize));
-                w.instructions.push(@cx, instr(@cx, ins.lhs, "construct", ArenaVec::new(@cx), Option::Some.(self.types.table.unit(@cx)), ins.pos));
-            } else if (ins.op.is(&cx, "load") || ins.op.is(&cx, "destruct")) && self.restricted(&cx, first) {
+                w.instructions.push(@cx, instr(@cx, ins.lhs, Op::Construct, ArenaVec::new(@cx), Option::Some.(self.types.table.unit(@cx)), ins.pos));
+            } else if (ins.op.is(Op::Load) || ins.op.is(Op::Destruct)) && self.restricted(&cx, first) {
                 let operand = self.extract(@cx, w, first, self.types.is_copy(@cx, self.path_types.at(&cx, first), self.kinds));
-                if ins.op.is(&cx, "destruct") {
+                if ins.op.is(Op::Destruct) {
                     let { args: _old, ..rest } = ins;
                     w.instructions.push(@cx, Instr.{ args: ArenaVec::one(@cx, operand), ..rest });
                 } else {
                     w.aliases.insert(@cx, ins.lhs.at(&cx, 0usize), operand);
                     self.value_types.insert(@cx, operand, self.path_types.at(&cx, first));
                 }
-            } else if (ins.op.is(&cx, "call") || ins.op.is(&cx, "trait_call")) && self.any_restricted(&cx, ins.args) {
+            } else if (ins.op.is(Op::Call) || ins.op.is(Op::TraitCall)) && self.any_restricted(&cx, ins.args) {
                 self.adapt_call(@cx, w, ins);
             } else {
                 w.instructions.push(@cx, ins);

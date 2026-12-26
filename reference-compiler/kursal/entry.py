@@ -13,7 +13,7 @@ rejected here, by the entry's name, and any other failure is the checker's, as f
 from typing import Mapping, Optional, Sequence
 
 from .check import SEALED
-from .core import COPY, Block, Fun, Instance, Instr, ModuleId, Prim, Ptr, Ret, Type, UNIT, USIZE, permanent
+from .core import Op, COPY, Block, Fun, Instance, Instr, ModuleId, Prim, Ptr, Ret, Type, UNIT, USIZE, permanent
 from .readable import type_text
 from .sexpr import KursError
 from .types import Types, subst
@@ -75,17 +75,17 @@ def entry_wrapper(fun: Fun, types: Types, instances: Mapping[str, Sequence[Insta
     args: tuple[str, ...] = ()
     if fun.ptypes:
         params = (("%count", USIZE), ("%values", ARGV))
-        instrs.append(Instr(("%args",), "trait_call", (FROM_ARGS, "from_args", "%count", "%values"),
+        instrs.append(Instr(("%args",), Op.TRAIT_CALL, (FROM_ARGS, "from_args", "%count", "%values"),
                             tys=(fun.ptypes[0],), unsafe=True, pos=fun.pos))
         args = ("%args",)
-    instrs.append(Instr(("%result",), "call", (fun.name, *args), pos=fun.pos))
+    instrs.append(Instr(("%result",), Op.CALL, (fun.name, *args), pos=fun.pos))
     status = "%status"
     if fun.ret == I32:
         status = "%result"
     elif fun.ret == UNIT:
-        instrs.append(Instr(("%status",), "const", ty=I32, lit="0", pos=fun.pos))
+        instrs.append(Instr(("%status",), Op.CONST, ty=I32, lit="0", pos=fun.pos))
     else:
-        instrs.append(Instr(("%status",), "trait_call", (EXIT_STATUS, "exit_status", "%result"),
+        instrs.append(Instr(("%status",), Op.TRAIT_CALL, (EXIT_STATUS, "exit_status", "%result"),
                             tys=(fun.ret,), pos=fun.pos))
     block = Block("entry", params, tuple(instrs), Ret(status, fun.pos), pos=fun.pos)
     return Fun(fun.name + SUFFIX, (), (), I32, tuple(t for _, t in params), (block,), module=fun.module, pos=fun.pos)

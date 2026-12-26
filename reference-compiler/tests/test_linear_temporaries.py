@@ -1,6 +1,7 @@
 """Discarded results, projected temporaries, and ownership source locations."""
 import unittest
 
+from kursal.core import Op
 from kursal.lower import LowerError
 from kursal.placeflow import OwnershipError
 from tests import test_closure_boundary
@@ -119,7 +120,7 @@ fn main() -> i32 {
     0i32
 }''', 0)
         calls = [i for f in program.funs.values() for b in f.blocks for i in b.instrs
-                 if i.op == 'call' and i.args[0] == 't::take']
+                 if i.op is Op.CALL and i.args[0] == 't::take']
         self.assertEqual(len(calls), 1)
         self.assertEqual(calls[0].pos, (5, 5))
 

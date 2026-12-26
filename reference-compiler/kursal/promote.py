@@ -100,8 +100,8 @@ def promote_locals(fun: C.Fun, types: Types, params: Sequence[C.Param],
         for instr in block.instrs:
             for k, arg in enumerate(instr.args):
                 if restricted(arg):
-                    if not (k == 0 and instr.op in {'load', 'store', 'destruct'}
-                            or instr.op in {'call', 'trait_call'}):
+                    if not (k == 0 and instr.op in (C.Op.LOAD, C.Op.STORE, C.Op.DESTRUCT)
+                            or instr.op in (C.Op.CALL, C.Op.TRAIT_CALL)):
                         unsupported(arg)
                     expose(arg)
         if isinstance(block.term, C.Switch) and restricted(block.term.scrutinee):
@@ -166,7 +166,7 @@ def promote_locals(fun: C.Fun, types: Types, params: Sequence[C.Param],
             if path in shapes:
                 children = shapes[path]
                 names = tuple(fresh() for _ in children)
-                instructions.append(C.Instr(names, 'destruct', (operand,), ty=path_types[path], pos=fun.pos))
+                instructions.append(C.Instr(names, C.Op.DESTRUCT, (operand,), ty=path_types[path], pos=fun.pos))
                 for (child, _), name in zip(children, names):
                     install(child, name)
             else:
@@ -176,12 +176,12 @@ def promote_locals(fun: C.Fun, types: Types, params: Sequence[C.Param],
             if path in shapes:
                 names = tuple(extract(child, copy) for child, _ in shapes[path])
                 name = fresh()
-                instructions.append(C.Instr((name,), 'construct', names, ty=path_types[path], pos=fun.pos))
+                instructions.append(C.Instr((name,), C.Op.CONSTRUCT, names, ty=path_types[path], pos=fun.pos))
                 return name
             if path not in contents and path in known:
                 inner = extract(path + '.' + known[path], copy)
                 name = fresh()
-                instructions.append(C.Instr((name,), 'construct_variant', (inner,), ty=path_types[path],
+                instructions.append(C.Instr((name,), C.Op.CONSTRUCT_VARIANT, (inner,), ty=path_types[path],
                                             lit=known[path], pos=fun.pos))
                 if not copy:
                     del known[path]
@@ -189,18 +189,18 @@ def promote_locals(fun: C.Fun, types: Types, params: Sequence[C.Param],
             name = read(path)
             if copy:
                 copied = fresh()
-                instructions.append(C.Instr((copied,), 'copy', (name,), pos=fun.pos))
+                instructions.append(C.Instr((copied,), C.Op.COPY, (name,), pos=fun.pos))
                 return copied
             del contents[path]
             return name
 
         def adapt_call(instr: C.Instr) -> None:
-            offset = 2 if instr.op == 'trait_call' else 1
+            offset = 2 if instr.op is C.Op.TRAIT_CALL else 1
             operands = instr.args[offset:]
             borrowed = [(k, p) for k, p in enumerate(operands) if restricted(p)]
-            indirect = instr.op == 'call' and instr.args[0].startswith('%')
+            indirect = instr.op is C.Op.CALL and instr.args[0].startswith('%')
             shared: frozenset[int] = frozenset()
-            if instr.op == 'trait_call':
+            if instr.op is C.Op.TRAIT_CALL:
                 trait = types.program.traits[instr.args[0]]
                 method = next(m for m in trait.methods if m.name == instr.args[1])
                 sub = dict(zip((*trait.params, *(p.name for p in method.params)), instr.tys))
@@ -237,7 +237,7 @@ def promote_locals(fun: C.Fun, types: Types, params: Sequence[C.Param],
                 actuals.insert(0, instr.args[0])
                 head = ('%callee',)
             locals_ = tuple((f'&slot{k}', ptypes[k]) for k, _ in borrowed)
-            body = [C.Instr((f'%unit{k}',), 'store', (f'&slot{k}', argument_names[k]), pos=instr.pos)
+            body = [C.Instr((f'%unit{k}',), C.Op.STORE, (f'&slot{k}', argument_names[k]), pos=instr.pos)
                     for k, _ in borrowed]
             forwarded = list(argument_names)
             for k, _ in borrowed:
@@ -250,10 +250,10 @@ def promote_locals(fun: C.Fun, types: Types, params: Sequence[C.Param],
                 term: C.Terminator = C.Unreachable(instr.pos)
             else:
                 restored = tuple(f'%restored{k}' for k, _ in borrowed)
-                body.extend(C.Instr((n,), 'load', (f'&slot{k}',), pos=instr.pos)
+                body.extend(C.Instr((n,), C.Op.LOAD, (f'&slot{k}',), pos=instr.pos)
                             for n, (k, _) in zip(restored, borrowed))
                 ret = C.Tuple(tuple(ptypes[k] for k, _ in borrowed) + (result,))
-                body.append(C.Instr(('%out',), 'construct', (*restored, '%result'), ty=ret, pos=instr.pos))
+                body.append(C.Instr(('%out',), C.Op.CONSTRUCT, (*restored, '%result'), ty=ret, pos=instr.pos))
                 term = C.Ret('%out', instr.pos)
             # The helper lends each place on in the mode the callee takes it, so it takes it in that mode too.
             lent_shared = frozenset(k + (1 if indirect else 0) for k in shared
@@ -264,14 +264,14 @@ def promote_locals(fun: C.Fun, types: Types, params: Sequence[C.Param],
             helpers.append(helper)
             tys = tuple(C.Skolem(p.name) if p.kind == C.BRAND else C.Named(p.name) for p in generic)
             if isinstance(result, C.Never):
-                instructions.append(C.Instr(instr.lhs, 'call', (name, *actuals), tys=tys,
+                instructions.append(C.Instr(instr.lhs, C.Op.CALL, (name, *actuals), tys=tys,
                                             unsafe=instr.unsafe, pos=instr.pos))
             else:
                 output = fresh()
-                instructions.append(C.Instr((output,), 'call', (name, *actuals), tys=tys,
+                instructions.append(C.Instr((output,), C.Op.CALL, (name, *actuals), tys=tys,
                                             unsafe=instr.unsafe, pos=instr.pos))
                 replacements = tuple(fresh() for _ in borrowed)
-                instructions.append(C.Instr((*replacements, *instr.lhs), 'destruct', (output,), ty=ret, pos=instr.pos))
+                instructions.append(C.Instr((*replacements, *instr.lhs), C.Op.DESTRUCT, (output,), ty=ret, pos=instr.pos))
                 for (_, path), replacement in zip(borrowed, replacements):
                     install(path, replacement)
 
@@ -279,23 +279,23 @@ def promote_locals(fun: C.Fun, types: Types, params: Sequence[C.Param],
             install(*payloads[block.label])
         for instr in block.instrs:
             instr.args = tuple(value(a) for a in instr.args)
-            if instr.op == 'open':
+            if instr.op is C.Op.OPEN:
                 brands.extend(instr.binders)
-            if instr.op == 'store' and restricted(instr.args[0]):
+            if instr.op is C.Op.STORE and restricted(instr.args[0]):
                 path, operand = instr.args
                 known.pop(path, None)
                 install(path, operand)
-                instructions.append(C.Instr(instr.lhs, 'construct', ty=C.UNIT, pos=instr.pos))
-            elif instr.op in {'load', 'destruct'} and restricted(instr.args[0]):
+                instructions.append(C.Instr(instr.lhs, C.Op.CONSTRUCT, ty=C.UNIT, pos=instr.pos))
+            elif instr.op in (C.Op.LOAD, C.Op.DESTRUCT) and restricted(instr.args[0]):
                 path = instr.args[0]
                 operand = extract(path, types.is_copy(path_types[path], kinds))
-                if instr.op == 'destruct':
+                if instr.op is C.Op.DESTRUCT:
                     instr.args = (operand,)
                     instructions.append(instr)
                 else:
                     aliases[instr.lhs[0]] = operand
                     value_types[operand] = path_types[path]
-            elif instr.op in {'call', 'trait_call'} and any(restricted(a) for a in instr.args):
+            elif instr.op in (C.Op.CALL, C.Op.TRAIT_CALL) and any(restricted(a) for a in instr.args):
                 adapt_call(instr)
             else:
                 instructions.append(instr)

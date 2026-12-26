@@ -251,17 +251,17 @@ class Formation:
                 if i.ty is not None:
                     self.fits(i.ty, C.ANY, scope)
                     self.written((i.ty,), scope)
-                if i.op in {"call", "fn"} and i.args[0] in self.program.funs:
+                if i.op in (C.Op.CALL, C.Op.FN) and i.args[0] in self.program.funs:
                     self.arguments(self.program.funs[i.args[0]].params, i.tys, scope)
-                elif i.op in {"call", "fn"} and (i.args[0] in self.program.externs or i.args[0].startswith("%")):
+                elif i.op in (C.Op.CALL, C.Op.FN) and (i.args[0] in self.program.externs or i.args[0].startswith("%")):
                     self.arguments((), i.tys, scope)
-                elif i.op == "foreach" and i.args[1] in self.program.funs:
+                elif i.op is C.Op.FOREACH and i.args[1] in self.program.funs:
                     count = 1 if isinstance(i.ty, C.Foreach) else 0
                     mapper = self.program.funs[i.args[1]]
                     if any(p.kind == C.BRAND for p in mapper.params[:count]):
                         self.fail("the foreach binder requires a value parameter")
                     self.arguments(mapper.params[count:], i.tys, scope)
-                elif i.op == "trait_call":
+                elif i.op is C.Op.TRAIT_CALL:
                     # The trait's arguments, then the method's own.
                     trait = self.program.traits.get(i.args[0])
                     n = len(trait.params) if trait is not None else len(i.tys)
@@ -274,7 +274,7 @@ class Formation:
                     for t in i.tys:
                         self.kind(t, scope)
                 self.written(i.tys, scope)
-                if i.op == "open":
+                if i.op is C.Op.OPEN:
                     scope = self.extend(scope, tuple(C.Param(b, C.BRAND) for b in i.binders))
             self.pos = block.term.pos
             match block.term:

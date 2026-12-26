@@ -100,40 +100,40 @@ def instruction_text(instr: C.Instr, depth: int, omit_unit: bool = False) -> str
     literal = instr.lit if instr.lit is not None else ""
     lhs = instr.lhs[0] if len(instr.lhs) == 1 else "(" + ", ".join(instr.lhs) + ")"
     prefix = "unsafe " if instr.unsafe else ""
-    if op == "open":
+    if op is C.Op.OPEN:
         binding = "" if omit_unit and args[0].startswith("&") else lhs + " = "
         return prefix + "exists " + ", ".join(map(brand, instr.binders)) + ". " + binding + "open " + args[0] + ";"
-    if op == "pack":
+    if op is C.Op.PACK:
         rhs = "pack " + ", ".join(type_text(witness) for witness in instr.tys) + ". " + args[0] + " as " + ty
-    elif op in ("call", "fn"):
-        rhs = op + " " + args[0] + arguments(instr.tys, depth)
-        if op == "call":
+    elif op in (C.Op.CALL, C.Op.FN):
+        rhs = op.text + " " + args[0] + arguments(instr.tys, depth)
+        if op is C.Op.CALL:
             rhs += "(" + ", ".join(args[1:]) + ")"
-    elif op == "trait_call":
+    elif op is C.Op.TRAIT_CALL:
         rhs = args[0] + arguments(instr.tys, depth) + "::" + args[1] + "(" + ", ".join(args[2:]) + ")"
         rhs = "trait_call " + rhs
-    elif op == "foreach":
+    elif op is C.Op.FOREACH:
         assert isinstance(instr.ty, C.Foreach)
         pattern = ("*" if instr.ty.indirect else "") + instr.ty.binder
         rhs = f"foreach {pattern} of {args[0]} : {type_text(instr.ty.source, depth)} => {type_text(instr.ty.body, depth)}"
         rhs += " using " + args[1] + arguments(instr.tys, depth) + "(" + ", ".join(args[2:]) + ")"
     else:
         operands = list(args)
-        if op == "const":
+        if op is C.Op.CONST:
             operands = [ty, literal]
-        elif op in ("construct", "destruct", "variant_tag"):
+        elif op in (C.Op.CONSTRUCT, C.Op.DESTRUCT, C.Op.VARIANT_TAG):
             operands = [ty, *args]
-        elif op == "construct_variant":
+        elif op is C.Op.CONSTRUCT_VARIANT:
             operands = [ty, literal, *args]
-        elif op in ("int_cast", "float_cast", "cast", "to_ptr"):
+        elif op in (C.Op.INT_CAST, C.Op.FLOAT_CAST, C.Op.CAST, C.Op.TO_PTR):
             operands = [*args, ty]
-        elif op in ("alloca", "sizeof", "obligation", "ownership"):
+        elif op in (C.Op.ALLOCA, C.Op.SIZEOF, C.Op.OBLIGATION, C.Op.OWNERSHIP):
             operands = [ty]
         elif instr.lit is not None:
             operands = [literal, *args]
         elif instr.ty is not None or instr.tys or instr.binders:
             raise ValueError(f"unsupported readable instruction metadata: {instr!r}")
-        rhs = op + (" " + ", ".join(operands) if operands else "")
+        rhs = op.text + (" " + ", ".join(operands) if operands else "")
     return prefix + lhs + " = " + rhs + ";"
 
 

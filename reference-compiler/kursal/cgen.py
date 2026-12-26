@@ -28,7 +28,7 @@ from dataclasses import dataclass, field, replace
 import re
 from typing import NoReturn, Optional
 
-from .core import (ATOMIC_OPS, BIT_COUNTS, FLOAT_OPS, FLOATS, INTEGERS, POINTER_SIZED, UNIT, WIDTHS, Array, Brand, Obligation, Ownership, Enum, Exists, Fn,
+from .core import (ArithOp, BitCountOp, BitsOp, EqualityOp, FloatOp, Op, Operation, OrderOp, AtomicOp, BIT_COUNTS, FLOAT_OPS, FLOATS, INTEGERS, POINTER_SIZED, UNIT, WIDTHS, Array, Brand, Obligation, Ownership, Enum, Exists, Fn,
                    Foreach, Jmp, Jnz, Named, Never, NonNull, Param, Prim, Ptr, Ret, Skolem, Struct, Switch,
                    Tuple, Unreachable, Type, Program, Fun, Block, Const, Data, Instr, Edge, ModuleId, Terminator, overlap, root_of)
 from .check import Checker
@@ -94,8 +94,10 @@ def pointer_to(mode: str) -> str:
     return " const*" if mode == "&" else "*" if mode else ""
 
 
-C_OPS = {"add": "+", "sub": "-", "mul": "*", "div": "/", "mod": "%", "bit_and": "&", "bit_or": "|",
-         "bit_xor": "^", "eq": "==", "ne": "!=", "lt": "<", "le": "<=", "gt": ">", "ge": ">="}
+C_OPS: dict[Operation, str] = {
+    ArithOp.ADD: "+", ArithOp.SUB: "-", ArithOp.MUL: "*", ArithOp.DIV: "/", ArithOp.MOD: "%", BitsOp.BIT_AND: "&",
+    BitsOp.BIT_OR: "|", BitsOp.BIT_XOR: "^", EqualityOp.EQ: "==", EqualityOp.NE: "!=", OrderOp.LT: "<", OrderOp.LE: "<=",
+    OrderOp.GT: ">", OrderOp.GE: ">="}
 
 
 C_KEYWORDS = set("auto break case char const continue default do double else enum extern float for goto if "
@@ -238,10 +240,10 @@ def known_codes(fun: Fun) -> dict[str, tuple[Instr, bool]]:
         if b > 0:
             tracked.update(name for name, _ in block.params)
         for instr in block.instrs:
-            if instr.op == "fn" or instr.op == "copy" and len(instr.lhs) == 1 or \
-                    instr.op == "construct" and closure_members(instr.ty) is not None:
+            if instr.op is Op.FN or instr.op is Op.COPY and len(instr.lhs) == 1 or \
+                    instr.op is Op.CONSTRUCT and closure_members(instr.ty) is not None:
                 tracked.add(instr.lhs[0])
-            elif instr.op == "destruct" and len(instr.lhs) == 2 and closure_members(instr.ty) is not None:
+            elif instr.op is Op.DESTRUCT and len(instr.lhs) == 2 and closure_members(instr.ty) is not None:
                 tracked.add(instr.lhs[1])
     UNKNOWN = "unknown"
     state: dict[str, Optional[tuple[Instr, bool]]] = {}
@@ -299,16 +301,16 @@ def known_codes(fun: Fun) -> dict[str, tuple[Instr, bool]]:
                 changed |= settle(name, met)
         for block in fun.blocks:
             for instr in block.instrs:
-                if instr.op == "fn":
+                if instr.op is Op.FN:
                     changed |= settle(instr.lhs[0], (instr, False))
-                elif instr.op == "copy" and len(instr.lhs) == 1:
+                elif instr.op is Op.COPY and len(instr.lhs) == 1:
                     changed |= settle(instr.lhs[0], code_state(instr.args[0]))
-                elif instr.op == "construct" and closure_members(instr.ty) is not None:
+                elif instr.op is Op.CONSTRUCT and closure_members(instr.ty) is not None:
                     found = code_state(instr.args[1]) if len(instr.args) == 2 else None
                     if isinstance(found, tuple):
                         found = None if found[1] else (found[0], True)
                     changed |= settle(instr.lhs[0], found)
-                elif instr.op == "destruct" and len(instr.lhs) == 2 and closure_members(instr.ty) is not None:
+                elif instr.op is Op.DESTRUCT and len(instr.lhs) == 2 and closure_members(instr.ty) is not None:
                     found = code_state(instr.args[0])
                     if isinstance(found, tuple):
                         found = (found[0], False) if found[1] else None
@@ -752,10 +754,10 @@ class Backend:
                 assert members is not None
                 typed[entry.label, env] = members[0]
                 typed[entry.label, old] = code_ty
-                made.append(Instr((env, old), "destruct", (incoming,), ty, pos=code.pos))
-                made.append(Instr((name,), "construct", (env, function), ty, pos=code.pos))
+                made.append(Instr((env, old), Op.DESTRUCT, (incoming,), ty, pos=code.pos))
+                made.append(Instr((name,), Op.CONSTRUCT, (env, function), ty, pos=code.pos))
             else:
-                made.append(Instr((name,), "copy", (function,), pos=code.pos))
+                made.append(Instr((name,), Op.COPY, (function,), pos=code.pos))
         copy = replace(fun, blocks=(replace(entry, params=tuple(params), instrs=(*made, *entry.instrs)), *fun.blocks[1:]))
         self.copies.append(copy)
         self.fun_types[id(copy)] = typed
@@ -1007,18 +1009,18 @@ class Backend:
         adapters: dict[str, Adapter] = {}
         for block in fun.blocks:
             for i, instr in enumerate(block.instrs):
-                if instr.op in ("destruct", "construct"):
+                if instr.op in (Op.DESTRUCT, Op.CONSTRUCT):
                     ty = self.type_operand(instr)
                     labels = self.labels_of(ty)
                     if labels is not None:
                         components[block.label, i] = labels
                         shapes[block.label, i] = self.erase(ty)
-                elif instr.op == "call" and instr.args[0] in self.program.funs:
+                elif instr.op is Op.CALL and instr.args[0] in self.program.funs:
                     adapter = self.adapter(instr.args[0])
                     if adapter is not None:
                         adapters[instr.args[0]] = adapter[0]
         renames = frozenset((block.label, i) for block in fun.blocks for i, instr in enumerate(block.instrs)
-                            if instr.op in ("pack", "open") and instr.args[0].startswith("%") and
+                            if instr.op in (Op.PACK, Op.OPEN) and instr.args[0].startswith("%") and
                             self.erase(self.substitute_type(typed[block.label, instr.args[0]])) ==
                             self.erase(self.substitute_type(typed[block.label, instr.lhs[0]])))
         return components, adapters, shapes, renames
@@ -1187,8 +1189,8 @@ class Backend:
             slots = [n for n, _ in fun.locals]
             stores = instrs[:k]
             call = instrs[k]
-            if not all(s.op == "store" and s.args[0] == slot and s.args[1] in names and s.args[1].startswith("%")
-                       for s, slot in zip(stores, slots)) or call.op not in ("call", "trait_call") or len(call.lhs) != 1:
+            if not all(s.op is Op.STORE and s.args[0] == slot and s.args[1] in names and s.args[1].startswith("%")
+                       for s, slot in zip(stores, slots)) or call.op not in (Op.CALL, Op.TRAIT_CALL) or len(call.lhs) != 1:
                 return None
             if not all(sum(arg == slot for arg in call.args) == 1 for slot in slots):
                 return None
@@ -1197,8 +1199,8 @@ class Backend:
             if isinstance(term, Unreachable) and not rest:
                 self.adapters[name] = (Adapter(borrowed, False), fun)
             elif isinstance(term, Ret) and len(rest) == k + 1 and \
-                    all(r.op == "load" and r.args == (slot,) for r, slot in zip(rest, slots)) and \
-                    rest[k].op == "construct" and rest[k].args == (*(r.lhs[0] for r in rest[:k]), call.lhs[0]) and \
+                    all(r.op is Op.LOAD and r.args == (slot,) for r, slot in zip(rest, slots)) and \
+                    rest[k].op is Op.CONSTRUCT and rest[k].args == (*(r.lhs[0] for r in rest[:k]), call.lhs[0]) and \
                     term.value == rest[k].lhs[0]:
                 self.adapters[name] = (Adapter(borrowed, True), fun)
         return self.adapters[name]
@@ -1218,9 +1220,9 @@ class Backend:
                     if not is_place(arg):
                         continue
                     local = root_of(arg)
-                    if instr.op == "store" and k == 0 and arg == local:
+                    if instr.op is Op.STORE and k == 0 and arg == local:
                         stores.setdefault(local, []).append((block.label, i, instr.args[1]))
-                    elif instr.op != "load":
+                    elif instr.op is not Op.LOAD:
                         named.add(local)
         out: dict[str, str] = {}
         params = dict(fun.blocks[0].params)
@@ -1245,7 +1247,7 @@ class Backend:
         entry = fun.blocks[0].label
         for block in plan.emitted:
             call = plan.tail_call(block)
-            if call is not None and (call.op == "trait_call" or call.args[0] == fun.name):
+            if call is not None and (call.op is Op.TRAIT_CALL or call.args[0] == fun.name):
                 return {name for name, _ in fun.blocks[0].params}
         homes = {plan.variable(label, root_of(path)) for (label, _), paths in plan.in_place.items() for path in paths
                  if path.startswith("%")}
@@ -1435,28 +1437,28 @@ class Backend:
         if here in plan.in_place:
             self.lend_in_place(instr, plan.in_place[here])
             return
-        if here in plan.fused or op in ("load", "open", "pack", "construct") and (self.f.label, instr.lhs[0]) in plan.resident:
+        if here in plan.fused or op in (Op.LOAD, Op.OPEN, Op.PACK, Op.CONSTRUCT) and (self.f.label, instr.lhs[0]) in plan.resident:
             return
-        if op == "destruct":
+        if op is Op.DESTRUCT:
             if (self.f.label, self.f.index - 1) in plan.in_place:
                 self.handed_back(instr, plan.in_place[self.f.label, self.f.index - 1])
             else:
                 self.destruct(instr)
             return
-        if here in plan.unwritten or op == "store" and a[0] in self.f.param_homes:
+        if here in plan.unwritten or op is Op.STORE and a[0] in self.f.param_homes:
             return
-        if op == "store" and (self.f.label, self.f.index - 1) in plan.fused:
+        if op is Op.STORE and (self.f.label, self.f.index - 1) in plan.fused:
             self.store_in_place(a[0], self.f.blocks[self.f.label].instrs[self.f.index - 1])
             return
         if plan.is_copy(self.f.label, self.f.index, instr):
             self.f.aliases[self.f.label, instr.lhs[0]] = self.value_name(a[0])
             return
-        if op == "load" and a[0] in plan.forwarded:
+        if op is Op.LOAD and a[0] in plan.forwarded:
             self.f.aliases[self.f.label, instr.lhs[0]] = self.f.forwards[a[0]]
             return
         emit = EMITTERS.get(op)
         if emit is None:
-            raise KursError(f"no C recipe for {op}")
+            raise KursError(f"no C recipe for {op.text}")
         emit(self, instr)
 
     # The C of each operation (`EMITTERS`), for an instruction `instr` leaves to it.
@@ -1564,7 +1566,7 @@ class Backend:
     def emit_ptr_store(self, instr: Instr) -> None:
         """`ptr_store` and `ptr_store_volatile`."""
         a = instr.args
-        qual = f"({self.ctype(self.pointee(a[0]))} volatile*)" if instr.op.endswith("volatile") else ""
+        qual = f"({self.ctype(self.pointee(a[0]))} volatile*)" if instr.op in (Op.PTR_LOAD_VOLATILE, Op.PTR_STORE_VOLATILE) else ""
         self.line(f"*{qual}{self.value_name(a[0])} = {self.value_name(a[1])};")
 
     def emit_atomic(self, instr: Instr) -> None:
@@ -1727,7 +1729,7 @@ class Backend:
         self.line(f'_Static_assert(sizeof({dst}) == sizeof({expr}), "KURS cast requires equal representation sizes");')
         self.line(f"__builtin_memcpy(&{dst}, &{expr}, sizeof({dst}));")
 
-    def bit_count(self, dst: str, op: str, arg: str) -> None:
+    def bit_count(self, dst: str, op: Operation, arg: str) -> None:
         t = self.shape(self.type_of(arg))
         assert isinstance(t, Prim)
         x = self.value_name(arg)
@@ -1735,9 +1737,9 @@ class Backend:
             bits, extended = "KUR_PTR_BITS", f"(uint64_t)(uintptr_t)({x})"
         else:
             bits, extended = str(WIDTHS[t.name]), f"(uint64_t)(uint{WIDTHS[t.name]}_t)({x})"
-        self.line(f"{dst} = kur_count_ones({extended});" if op == "count_ones" else f"{dst} = kur_{op}({extended}, {bits});")
+        self.line(f"{dst} = kur_count_ones({extended});" if op is BitCountOp.COUNT_ONES else f"{dst} = kur_{op.text}({extended}, {bits});")
 
-    def primitive(self, dst: str, op: str, args: tuple[str, ...]) -> None:
+    def primitive(self, dst: str, op: Operation, args: tuple[str, ...]) -> None:
         x, y = (self.value_name(a) for a in args)
         t = self.shape(self.type_of(args[0]))
         if isinstance(t, (Ptr, NonNull)):
@@ -1745,7 +1747,7 @@ class Backend:
             return
         assert isinstance(t, Prim)
         name = t.name
-        if name not in INTEGERS or op in ("eq", "ne", "lt", "le", "gt", "ge"):
+        if name not in INTEGERS or op in (EqualityOp.EQ, EqualityOp.NE, OrderOp.LT, OrderOp.LE, OrderOp.GT, OrderOp.GE):
             self.line(f"{dst} = ({x} {C_OPS[op]} {y});")
             return
         ct = C_PRIMS[name]
@@ -1761,17 +1763,17 @@ class Backend:
             bits_of = f"(uint64_t)(uint{width}_t)({x})" if width < 64 or signed else f"(uint64_t)({x})"
         def wrap(expr: str) -> str:
             return f"kur_dec_i{SIGNED[name]}({expr})" if signed else f"({ct})({expr})"
-        if op in ("div", "mod"):
+        if op in (ArithOp.DIV, ArithOp.MOD):
             self.line(f"if ({y} == 0) KUR_TRAP();")
             if signed:
-                minus = wrap(f"({wide})0 - ({wide})({x})") if op == "div" else "0"
+                minus = wrap(f"({wide})0 - ({wide})({x})") if op is ArithOp.DIV else "0"
                 self.line(f"{dst} = ({y} == -1) ? {minus} : ({ct})({x} {C_OPS[op]} {y});")
             else:
                 self.line(f"{dst} = ({ct})(({wide}){x} {C_OPS[op]} ({wide}){y});")
             return
-        if op in ("shl", "shr"):
+        if op in (BitsOp.SHL, BitsOp.SHR):
             amount = f"(({wide})({y}) & {mask})"
-            if op == "shl":
+            if op is BitsOp.SHL:
                 self.line(f"{dst} = {wrap(f'{bits_of} << {amount}')};")
             elif not signed:
                 self.line(f"{dst} = {wrap(f'{bits_of} >> {amount}')};")
@@ -1819,7 +1821,7 @@ class Backend:
         lhs = (self.f.blocks[self.f.label].instrs[self.f.index + 1].lhs[-1],) if adapter.returns else instr.lhs
         call = Instr(lhs, inner.op, tuple(in_caller(arg, actual) for arg in inner.args),
                      tys=tuple(subst(t, sub) for t in inner.tys), unsafe=inner.unsafe, pos=inner.pos)
-        if call.op == "call":
+        if call.op is Op.CALL:
             self.call(call)
         else:
             self.trait_call(call)
@@ -1921,7 +1923,8 @@ class Backend:
 
     def atomic(self, instr: Instr, dst: Optional[str]) -> None:
         assert instr.lit is not None
-        kind, args = ATOMIC_OPS[instr.op], [self.value_name(a) for a in instr.args]
+        assert isinstance(instr.op, AtomicOp)
+        kind, args = instr.op.kind, [self.value_name(a) for a in instr.args]
         if kind != "fence":
             pointer = self.type_of(instr.args[0])
             assert isinstance(pointer, Ptr)
@@ -2065,7 +2068,7 @@ class Backend:
                 self.switch(term)
             case Unreachable():
                 instrs = self.f.blocks[self.f.label].instrs
-                if not instrs or instrs[-1].op != "trap":  # a `trap` has written its own
+                if not instrs or instrs[-1].op is not Op.TRAP:  # a `trap` has written its own
                     self.line("KUR_TRAP();")
 
     def edge_value(self, edge: Edge, index: int, payload: Optional[str], skip: int) -> tuple[Optional[str], str]:
@@ -2219,7 +2222,7 @@ class Backend:
 
         Returns whether it wrote the call; otherwise the block is written as usual."""
         a = call.args
-        if call.op == "call":
+        if call.op is Op.CALL:
             if a[0].startswith("%") or a[0] in self.program.externs:
                 return False
             fun = self.program.funs[a[0]]
@@ -2262,36 +2265,36 @@ class Backend:
 
 
 # The C of each operation an instruction may need written (`Backend.instr`).
-EMITTERS: dict[str, Callable[[Backend, Instr], None]] = {
-    "const": Backend.emit_const,
-    "construct": Backend.emit_construct,
-    "construct_variant": Backend.emit_construct_variant,
-    "variant_tag": Backend.emit_variant_tag,
-    "to_ptr": Backend.emit_unchanged,
-    "int_cast": Backend.emit_int_cast,
-    "float_cast": Backend.emit_float_cast,
-    "cast": Backend.emit_cast,
-    "call": Backend.call,
-    "trait_call": Backend.trait_call,
-    "fn": Backend.emit_fn,
-    "alloca": Backend.emit_alloca,
-    "sizeof": Backend.emit_sizeof,
-    "data": Backend.emit_data_address,
-    "trap": Backend.emit_trap,
-    "sqrt": Backend.emit_sqrt,
-    "pack": Backend.emit_unchanged,
-    "open": Backend.emit_unchanged,
-    "ptr_load": Backend.emit_ptr_load,
-    "ptr_load_volatile": Backend.emit_ptr_load_volatile,
-    "ptr_offset": Backend.emit_ptr_offset,
-    "ptr_store": Backend.emit_ptr_store,
-    "ptr_store_volatile": Backend.emit_ptr_store,
-    "load": Backend.emit_load,
-    "store": Backend.emit_store,
-    "foreach": Backend.emit_foreach,
-    **{name: Backend.emit_primitive for name in (*C_OPS, "shl", "shr")},
-    **{name: Backend.emit_bit_count for name in BIT_COUNTS},
-    **{name: Backend.emit_atomic for name in ATOMIC_OPS},
+EMITTERS: dict[Operation, Callable[[Backend, Instr], None]] = {
+    Op.CONST: Backend.emit_const,
+    Op.CONSTRUCT: Backend.emit_construct,
+    Op.CONSTRUCT_VARIANT: Backend.emit_construct_variant,
+    Op.VARIANT_TAG: Backend.emit_variant_tag,
+    Op.TO_PTR: Backend.emit_unchanged,
+    Op.INT_CAST: Backend.emit_int_cast,
+    Op.FLOAT_CAST: Backend.emit_float_cast,
+    Op.CAST: Backend.emit_cast,
+    Op.CALL: Backend.call,
+    Op.TRAIT_CALL: Backend.trait_call,
+    Op.FN: Backend.emit_fn,
+    Op.ALLOCA: Backend.emit_alloca,
+    Op.SIZEOF: Backend.emit_sizeof,
+    Op.DATA: Backend.emit_data_address,
+    Op.TRAP: Backend.emit_trap,
+    FloatOp.SQRT: Backend.emit_sqrt,
+    Op.PACK: Backend.emit_unchanged,
+    Op.OPEN: Backend.emit_unchanged,
+    Op.PTR_LOAD: Backend.emit_ptr_load,
+    Op.PTR_LOAD_VOLATILE: Backend.emit_ptr_load_volatile,
+    Op.PTR_OFFSET: Backend.emit_ptr_offset,
+    Op.PTR_STORE: Backend.emit_ptr_store,
+    Op.PTR_STORE_VOLATILE: Backend.emit_ptr_store,
+    Op.LOAD: Backend.emit_load,
+    Op.STORE: Backend.emit_store,
+    Op.FOREACH: Backend.emit_foreach,
+    **{op: Backend.emit_primitive for op in (*C_OPS, BitsOp.SHL, BitsOp.SHR)},
+    **{op: Backend.emit_bit_count for op in BitCountOp},
+    **{op: Backend.emit_atomic for op in AtomicOp},
 }
 
 

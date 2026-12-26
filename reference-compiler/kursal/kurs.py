@@ -9,7 +9,7 @@ from collections.abc import Sequence
 from dataclasses import replace
 from typing import NoReturn, TypeGuard, Optional
 from .sexpr import Atom, Form, KursError, List, Position, Str, read
-from .core import (ANY, ATOMIC_OPS, BRAND, COPY, LITERAL_BITS, PRIMS, Array, Arm, Block, Brand, Obligation, Ownership, Const, Data,
+from .core import (Op, AtomicOp, op_of, ANY, BRAND, COPY, LITERAL_BITS, PRIMS, Array, Arm, Block, Brand, Obligation, Ownership, Const, Data,
                    Edge, Enum, Exists, Exposure, Extern, Fn, Foreach, Fun, Instance,
                    Instr, Jmp, Jnz, Method, ModuleId, Named, Never, Param, Premise,
                    NonNull, Prim, Program, Ptr, Ret, Skolem, Struct, Switch, Trait, Tuple,
@@ -166,35 +166,35 @@ def parse_instr(form: Form) -> Instr:
         _fail("an instruction is (= lhs (op arg*))", form)
     lhs_form, operation = form[1], _list(form[2])
     lhs = tuple(map(str, lhs_form)) if isinstance(lhs_form, List) else (str(lhs_form),)
-    op, rest, pos = str(operation[0]), operation[1:], form.pos
-    if op == "const":
+    op, rest, pos = op_of(str(operation[0])), operation[1:], form.pos
+    if op is Op.CONST:
         return Instr(lhs, op, pos=pos, ty=parse_type(rest[0]), lit=str(rest[1]))
-    if op in ("construct",):
+    if op in (Op.CONSTRUCT,):
         return Instr(lhs, op, pos=pos, ty=parse_type(rest[0]), args=tuple(map(str, rest[1:])))
-    if op in ("destruct", "variant_tag", "cast", "int_cast", "float_cast", "to_ptr"):
+    if op in (Op.DESTRUCT, Op.VARIANT_TAG, Op.CAST, Op.INT_CAST, Op.FLOAT_CAST, Op.TO_PTR):
         return Instr(lhs, op, pos=pos, args=(str(rest[0]),), ty=parse_type(rest[1]))
-    if op == "construct_variant":
+    if op is Op.CONSTRUCT_VARIANT:
         return Instr(lhs, op, pos=pos, ty=parse_type(rest[0]), lit=str(rest[1]), args=(str(rest[2]),))
-    if op in ("alloca", "sizeof", "obligation", "ownership"):
+    if op in (Op.ALLOCA, Op.SIZEOF, Op.OBLIGATION, Op.OWNERSHIP):
         return Instr(lhs, op, pos=pos, ty=parse_type(rest[0]))
-    if op == "pack":
+    if op is Op.PACK:
         witnesses = rest[1] if isinstance(rest[1], List) else [rest[1]]
         return Instr(lhs, op, pos=pos, ty=parse_type(rest[0]), tys=tuple(parse_type(w) for w in witnesses), args=(str(rest[2]),))
-    if op == "open":
+    if op is Op.OPEN:
         return Instr(lhs, op, pos=pos, args=(str(rest[0]),), binders=tuple(_brand(b) for b in _list(rest[1])))
-    if op == "fn":
+    if op is Op.FN:
         callee, tys = _applied(rest[0])
         return Instr(lhs, op, pos=pos, args=(callee, *map(str, rest[1:])), tys=tys)
-    if op == "call":
+    if op is Op.CALL:
         callee, tys = _applied(rest[0])
         return Instr(lhs, op, pos=pos, args=(callee, *map(str, rest[1:])), tys=tys)
-    if op == "foreach":
+    if op is Op.FOREACH:
         mapper, tys = _applied(rest[2])
         return Instr(lhs, op, pos=pos, ty=parse_type(rest[0]), args=(str(rest[1]), mapper, *map(str, rest[3:])), tys=tys)
-    if op == "trait_call":
+    if op is Op.TRAIT_CALL:
         return Instr(lhs, op, pos=pos, args=(str(rest[0]), str(rest[1]), *map(str, rest[3:])),
                      tys=tuple(parse_type(t) for t in _list(rest[2])))
-    if op in ATOMIC_OPS:
+    if isinstance(op, AtomicOp):
         return Instr(lhs, op, pos=pos, lit=str(rest[0]), args=tuple(map(str, rest[1:])))
     return Instr(lhs, op, pos=pos, args=tuple(map(str, rest)))
 
@@ -516,43 +516,43 @@ def write_term(term: Terminator) -> str:
 
 def _type_operand(instr: Instr) -> str:
     if instr.ty is None:
-        _cannot(f"{instr.op} without a type operand")
+        _cannot(f"{instr.op.text} without a type operand")
     return write_type(instr.ty)
 
 
 def _literal(instr: Instr) -> str:
     if instr.lit is None:
-        _cannot(f"{instr.op} without a literal")
+        _cannot(f"{instr.op.text} without a literal")
     return write_atom(instr.lit)
 
 
 def write_instr(instr: Instr) -> str:
     op, args = instr.op, [write_atom(a) for a in instr.args]
     operation: list[str]
-    if op == "const":
-        operation = [op, _type_operand(instr), _literal(instr)]
-    elif op == "construct":
-        operation = [op, _type_operand(instr), *args]
-    elif op in ("destruct", "variant_tag", "cast", "int_cast", "float_cast", "to_ptr"):
-        operation = [op, args[0], _type_operand(instr)]
-    elif op == "construct_variant":
-        operation = [op, _type_operand(instr), _literal(instr), args[0]]
-    elif op in ("alloca", "sizeof", "obligation", "ownership"):
-        operation = [op, _type_operand(instr)]
-    elif op == "pack":
-        operation = [op, _type_operand(instr), _form([write_type(t) for t in instr.tys]), args[0]]
-    elif op == "open":
-        operation = [op, args[0], _brands(instr.binders)]
-    elif op in ("call", "fn"):
-        operation = [op, _applied_text(instr.args[0], instr.tys), *args[1:]]
-    elif op == "foreach":
-        operation = [op, _type_operand(instr), args[0], _applied_text(instr.args[1], instr.tys), *args[2:]]
-    elif op == "trait_call":
-        operation = [op, args[0], args[1], _form([write_type(t) for t in instr.tys]), *args[2:]]
-    elif op in ATOMIC_OPS:
-        operation = [op, _literal(instr), *args]
+    if op is Op.CONST:
+        operation = [op.text, _type_operand(instr), _literal(instr)]
+    elif op is Op.CONSTRUCT:
+        operation = [op.text, _type_operand(instr), *args]
+    elif op in (Op.DESTRUCT, Op.VARIANT_TAG, Op.CAST, Op.INT_CAST, Op.FLOAT_CAST, Op.TO_PTR):
+        operation = [op.text, args[0], _type_operand(instr)]
+    elif op is Op.CONSTRUCT_VARIANT:
+        operation = [op.text, _type_operand(instr), _literal(instr), args[0]]
+    elif op in (Op.ALLOCA, Op.SIZEOF, Op.OBLIGATION, Op.OWNERSHIP):
+        operation = [op.text, _type_operand(instr)]
+    elif op is Op.PACK:
+        operation = [op.text, _type_operand(instr), _form([write_type(t) for t in instr.tys]), args[0]]
+    elif op is Op.OPEN:
+        operation = [op.text, args[0], _brands(instr.binders)]
+    elif op in (Op.CALL, Op.FN):
+        operation = [op.text, _applied_text(instr.args[0], instr.tys), *args[1:]]
+    elif op is Op.FOREACH:
+        operation = [op.text, _type_operand(instr), args[0], _applied_text(instr.args[1], instr.tys), *args[2:]]
+    elif op is Op.TRAIT_CALL:
+        operation = [op.text, args[0], args[1], _form([write_type(t) for t in instr.tys]), *args[2:]]
+    elif isinstance(op, AtomicOp):
+        operation = [op.text, _literal(instr), *args]
     else:
-        operation = [op, *args]
+        operation = [op.text, *args]
     lhs = write_atom(instr.lhs[0]) if len(instr.lhs) == 1 else _form([write_atom(n) for n in instr.lhs])
     text = _form(["=", lhs, _form(operation)])
     return _form(["unsafe", text]) if instr.unsafe else text

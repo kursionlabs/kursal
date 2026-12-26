@@ -47,8 +47,8 @@ class GenericOwnershipTests(unittest.TestCase):
         ty = C.Named('T')
         fun = C.Fun('bad', (C.Param('T'),), (), C.UNIT, (ty,),
                     (C.Block('entry', (('%x', ty),), (
-                        C.Instr(('%stored',), 'store', ('&x', '%x')),
-                        C.Instr(('%unit',), 'construct', (), ty=C.UNIT),
+                        C.Instr(('%stored',), C.Op.STORE, ('&x', '%x')),
+                        C.Instr(('%unit',), C.Op.CONSTRUCT, (), ty=C.UNIT),
                     ), C.Ret('%unit')),), locals=(('&x', ty),))
         with self.assertRaises(CheckError):
             check_program(C.Program(funs={'bad': fun}))

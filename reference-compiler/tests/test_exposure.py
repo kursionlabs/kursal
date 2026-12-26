@@ -35,7 +35,7 @@ def traversal(source, module, params=(), premises=()):
     mapped = C.Foreach("F", False, source, F)
     return C.Fun("walk", params, premises, mapped, (source,),
                  (C.Block("entry", (("%x", source),),
-                          (C.Instr(("%out",), "foreach", ("%x", "identity"), ty=mapped),),
+                          (C.Instr(("%out",), C.Op.FOREACH, ("%x", "identity"), ty=mapped),),
                           C.Ret("%out")),), module=module)
 
 
@@ -103,7 +103,7 @@ class ExposureTests(unittest.TestCase):
                                                 (T,), (impl,), CLIENT)]
         caller = C.Fun("caller", (), (), SECRET, (SECRET,),
                        (C.Block("entry", (("%x", SECRET),),
-                                (C.Instr(("%out",), "trait_call", ("Pass", "pass", "%x"), tys=(SECRET,)),),
+                                (C.Instr(("%out",), C.Op.TRAIT_CALL, ("Pass", "pass", "%x"), tys=(SECRET,)),),
                                 C.Ret("%out")),), module=CLIENT)
         program.funs["caller"] = caller
         with self.assertRaisesRegex(KursError, "evidence"):

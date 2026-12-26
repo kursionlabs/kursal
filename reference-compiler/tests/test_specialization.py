@@ -11,7 +11,7 @@ from kursal.sexpr import KursError
 
 def constant(name, value):
     return C.Fun(name, (), (), C.U32, (),
-                 (C.Block("entry", (), (C.Instr(("%n",), "const", ty=C.U32, lit=str(value)),),
+                 (C.Block("entry", (), (C.Instr(("%n",), C.Op.CONST, ty=C.U32, lit=str(value)),),
                           C.Ret("%n")),))
 
 
@@ -22,12 +22,12 @@ def pick_program():
     t = C.Named("T")
     choose = C.Fun("choose", (C.Param("T"),), (C.Premise("Pick", (t,)),), C.U32, (),
                    (C.Block("entry", (),
-                            (C.Instr(("%n",), "trait_call", ("Pick", "code"), tys=(t,)),), C.Ret("%n")),))
+                            (C.Instr(("%n",), C.Op.TRAIT_CALL, ("Pick", "code"), tys=(t,)),), C.Ret("%n")),))
     main = C.Fun("main", (), (), C.U32, (),
                  (C.Block("entry", (),
-                          (C.Instr(("%a",), "call", ("choose",), tys=(C.Brand(C.Skolem("static")),)),
-                           C.Instr(("%b",), "call", ("choose",), tys=(C.UNIT,)),
-                           C.Instr(("%n",), "sub", ("%a", "%b"))), C.Ret("%n")),))
+                          (C.Instr(("%a",), C.Op.CALL, ("choose",), tys=(C.Brand(C.Skolem("static")),)),
+                           C.Instr(("%b",), C.Op.CALL, ("choose",), tys=(C.UNIT,)),
+                           C.Instr(("%n",), C.ArithOp.SUB, ("%a", "%b"))), C.Ret("%n")),))
     return C.Program(funs={"choose": choose, "main": main}, traits={"Pick": trait}, instances={"Pick": instances})
 
 
@@ -73,12 +73,12 @@ class SpecializationTests(unittest.TestCase):
                        (C.Block("entry", (("%x", f),), (), C.Ret("%x")),))
         walk = C.Fun("walk", (C.Param("S"),), (C.Premise("Exposed", (s,)),), mapped, (s,),
                      (C.Block("entry", (("%x", s),),
-                              (C.Instr(("%y",), "foreach", ("%x", "mapper"), ty=mapped, tys=(s,)),),
+                              (C.Instr(("%y",), C.Op.FOREACH, ("%x", "mapper"), ty=mapped, tys=(s,)),),
                               C.Ret("%y")),))
         source = C.Foreach("G", False, C.U32, C.Named("G"))
         caller = C.Fun("caller", (), (), source, (source,),
                        (C.Block("entry", (("%x", source),),
-                                (C.Instr(("%y",), "call", ("walk", "%x"), tys=(source,)),),
+                                (C.Instr(("%y",), C.Op.CALL, ("walk", "%x"), tys=(source,)),),
                                 C.Ret("%x")),))
         program = C.Program(funs={"mapper": mapper, "walk": walk, "caller": caller})
         with self.assertRaisesRegex(KursError, "caller/entry: unsatisfied_premise"):
@@ -92,13 +92,13 @@ class FunctionAddressTests(unittest.TestCase):
         a = C.Brand(C.Skolem("a"))
         chosen = C.Fun("chosen", (C.Param("a", C.BRAND),), (C.Premise("Pick", (a,)),), C.U32, (),
                        (C.Block("entry", (),
-                                (C.Instr(("%n",), "trait_call", ("Pick", "code"), tys=(a,)),), C.Ret("%n")),))
+                                (C.Instr(("%n",), C.Op.TRAIT_CALL, ("Pick", "code"), tys=(a,)),), C.Ret("%n")),))
         program.instances["Pick"] = [C.Instance("Pick", (C.Param("b", C.BRAND),), (),
                                                   (C.Brand(C.Skolem("b")),), (constant("code", 1),))]
         main = C.Fun("main", (), (), C.U32, (),
                      (C.Block("entry", (),
-                              (C.Instr(("%f",), "fn", ("chosen",), tys=(C.Skolem("static"),)),
-                               C.Instr(("%n",), "call", ("%f",), tys=())), C.Ret("%n")),))
+                              (C.Instr(("%f",), C.Op.FN, ("chosen",), tys=(C.Skolem("static"),)),
+                               C.Instr(("%n",), C.Op.CALL, ("%f",), tys=())), C.Ret("%n")),))
         program.funs = {"chosen": chosen, "main": main}
         return program
 
@@ -121,8 +121,8 @@ class FunctionAddressTests(unittest.TestCase):
         # A unit result is `void` in C, for Kursal and foreign functions alike: no adapter.
         main = C.Fun("main", (), (), C.UNIT, (),
                      (C.Block("entry", (),
-                              (C.Instr(("%f",), "fn", ("foreign",)),
-                               C.Instr(("%u",), "call", ("%f",), unsafe=True)), C.Ret("%u")),))
+                              (C.Instr(("%f",), C.Op.FN, ("foreign",)),
+                               C.Instr(("%u",), C.Op.CALL, ("%f",), unsafe=True)), C.Ret("%u")),))
         program = C.Program(funs={"main": main}, externs={"foreign": C.Extern("foreign", C.UNIT, ())})
         output = Backend(program, check_program(program)).emit_program()
         self.assertIn("void foreign(void);", output)

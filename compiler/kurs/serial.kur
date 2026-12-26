@@ -10,7 +10,7 @@ use std::arena::{Domain!, concat, ref_in};
 use std::buffer::Buffer!;
 use std::fmt::Write;
 use package::kurs::core as C;
-use package::kurs::core::{Arm, Binding, Block, ConstDecl, Data, Edge, Exposure, ExposureMode, Extern, ForeachType, Fun, Inline, Instance, Instr, Kind, Known, Member, Method, ModuleId, Name, Opened, Param, Premise, Program, Seq, Tables, Terminator, Trait, Type, TypeDecl};
+use package::kurs::core::{Arm, Binding, Block, ConstDecl, Data, Edge, Exposure, ExposureMode, Extern, ForeachType, Fun, Inline, Instance, Instr, Kind, Known, Member, Method, ModuleId, Name, Op, Opened, Param, Premise, Program, Seq, Tables, Terminator, Trait, Type, TypeDecl};
 use package::kurs::sexpr::{Form, FormKind, located, read};
 use package::syntax::ast::Pos;
 use std::option::Option;
@@ -492,7 +492,7 @@ fn parse_applied(@cx: Domain!['k], table: Tables['k], form: Form['k]) -> Applied
 }
 
 forall 'k.
-fn make_instr(@cx: Domain!['k], lhs: ArenaVec[Name['k], 'k], op: Str['k], pos: Pos, args: ArenaVec[Name['k], 'k], ty: Option[Type['k]], tys: ArenaVec[Type['k], 'k], lit: Option[Str['k]]) -> Instr['k] {
+fn make_instr(@cx: Domain!['k], lhs: ArenaVec[Name['k], 'k], op: Op['k], pos: Pos, args: ArenaVec[Name['k], 'k], ty: Option[Type['k]], tys: ArenaVec[Type['k], 'k], lit: Option[Str['k]]) -> Instr['k] {
     Instr.{ lhs, op, args, ty, tys, lit, is_unsafe: false, binders: ArenaVec::new(@cx), pos }
 }
 
@@ -515,61 +515,61 @@ fn parse_instr(@cx: Domain!['k], table: Tables['k], form: Form['k]) -> Instr['k]
     let lhs_form = form.at(&cx, 1usize);
     let operation = list_of(&cx, form.at(&cx, 2usize));
     let lhs = if lhs_form.is_list() { names(@cx, table, lhs_form.items) } else { ArenaVec::one(@cx, table.intern(@cx, str_of(@cx, lhs_form))) };
-    let op = str_of(@cx, operation.at(&cx, 0usize));
+    let op = C::op_of(@cx, table, str_of(@cx, operation.at(&cx, 0usize)));
     let rest = operation.rest(@cx, 1usize);
     let pos = form.pos;
     let none: ArenaVec[Type['k], 'k] = ArenaVec::new(@cx);
-    if op.is(&cx, "const") {
+    if op.is(Op::Const) {
         let ty = parse_type(@cx, table, rest.at(&cx, 0usize));
         return make_instr(@cx, lhs, op, pos, ArenaVec::new(@cx), Option::Some.(ty), none, Option::Some.(str_of(@cx, rest.at(&cx, 1usize))));
     }
-    if op.is(&cx, "construct") {
+    if op.is(Op::Construct) {
         let ty = parse_type(@cx, table, rest.at(&cx, 0usize));
         return make_instr(@cx, lhs, op, pos, names(@cx, table, rest.items.skip(@cx, 1usize)), Option::Some.(ty), none, Option::None);
     }
-    if op.is(&cx, "destruct") || op.is(&cx, "variant_tag") || op.is(&cx, "cast") || op.is(&cx, "int_cast")
-        || op.is(&cx, "float_cast") || op.is(&cx, "to_ptr") {
+    if op.is(Op::Destruct) || op.is(Op::VariantTag) || op.is(Op::Cast) || op.is(Op::IntCast)
+        || op.is(Op::FloatCast) || op.is(Op::ToPtr) {
         let args = ArenaVec::one(@cx, name_of(@cx, table, rest.at(&cx, 0usize)));
         return make_instr(@cx, lhs, op, pos, args, Option::Some.(parse_type(@cx, table, rest.at(&cx, 1usize))), none, Option::None);
     }
-    if op.is(&cx, "construct_variant") {
+    if op.is(Op::ConstructVariant) {
         let ty = parse_type(@cx, table, rest.at(&cx, 0usize));
         let lit = str_of(@cx, rest.at(&cx, 1usize));
         return make_instr(@cx, lhs, op, pos, ArenaVec::one(@cx, name_of(@cx, table, rest.at(&cx, 2usize))), Option::Some.(ty), none, Option::Some.(lit));
     }
-    if op.is(&cx, "alloca") || op.is(&cx, "sizeof") || op.is(&cx, "obligation") || op.is(&cx, "ownership") {
+    if op.is(Op::Alloca) || op.is(Op::Sizeof) || op.is(Op::Obligation) || op.is(Op::Ownership) {
         return make_instr(@cx, lhs, op, pos, ArenaVec::new(@cx), Option::Some.(parse_type(@cx, table, rest.at(&cx, 0usize))), none, Option::None);
     }
-    if op.is(&cx, "pack") {
+    if op.is(Op::Pack) {
         let witnesses = if rest.at(&cx, 1usize).is_list() { rest.at(&cx, 1usize).items } else { ArenaVec::one(@cx, rest.at(&cx, 1usize)) };
         let ty = parse_type(@cx, table, rest.at(&cx, 0usize));
         let tys = parse_types(@cx, table, witnesses);
         return make_instr(@cx, lhs, op, pos, ArenaVec::one(@cx, name_of(@cx, table, rest.at(&cx, 2usize))), Option::Some.(ty), tys, Option::None);
     }
-    if op.is(&cx, "open") {
+    if op.is(Op::Open) {
         let args = ArenaVec::one(@cx, name_of(@cx, table, rest.at(&cx, 0usize)));
         let binders = brands_of(@cx, table, list_of(&cx, rest.at(&cx, 1usize)));
         return Instr.{ lhs, op, args, ty: Option::None, tys: none, lit: Option::None, is_unsafe: false, binders, pos };
     }
-    if op.is(&cx, "call") || op.is(&cx, "fn") {
+    if op.is(Op::Call) || op.is(Op::Fn) {
         let callee = parse_applied(@cx, table, rest.at(&cx, 0usize));
         let args = ArenaVec::one(@cx, callee.name);
         args.append(@cx, names(@cx, table, rest.items.skip(@cx, 1usize)));
         return make_instr(@cx, lhs, op, pos, args, Option::None, callee.tys, Option::None);
     }
-    if op.is(&cx, "foreach") {
+    if op.is(Op::Foreach) {
         let mapper = parse_applied(@cx, table, rest.at(&cx, 2usize));
         let ty = parse_type(@cx, table, rest.at(&cx, 0usize));
         let args = ArenaVec::two(@cx, name_of(@cx, table, rest.at(&cx, 1usize)), mapper.name);
         args.append(@cx, names(@cx, table, rest.items.skip(@cx, 3usize)));
         return make_instr(@cx, lhs, op, pos, args, Option::Some.(ty), mapper.tys, Option::None);
     }
-    if op.is(&cx, "trait_call") {
+    if op.is(Op::TraitCall) {
         let args = ArenaVec::two(@cx, name_of(@cx, table, rest.at(&cx, 0usize)), name_of(@cx, table, rest.at(&cx, 1usize)));
         args.append(@cx, names(@cx, table, rest.items.skip(@cx, 3usize)));
         return make_instr(@cx, lhs, op, pos, args, Option::None, parse_types(@cx, table, list_of(&cx, rest.at(&cx, 2usize)).items), Option::None);
     }
-    if C::atomic_kind(&cx, op).is_some() {
+    if op.is_atomic() {
         let lit = str_of(@cx, rest.at(&cx, 0usize));
         return make_instr(@cx, lhs, op, pos, names(@cx, table, rest.items.skip(@cx, 1usize)), Option::None, none, Option::Some.(lit));
     }
@@ -1165,7 +1165,7 @@ forall 'k.
 fn type_operand(@cx: Domain!['k], instr: Instr['k]) -> Str['k] {
     match instr.ty {
         Some(t) => write_type(@cx, t),
-        None => cannot(&cx, concat(@cx, instr.op, Str::from_static(&cx, " without a type operand"))),
+        None => cannot(&cx, concat(@cx, instr.op.text(&cx), Str::from_static(&cx, " without a type operand"))),
     }
 }
 
@@ -1173,7 +1173,7 @@ forall 'k.
 fn literal(@cx: Domain!['k], instr: Instr['k]) -> Str['k] {
     match instr.lit {
         Some(l) => write_atom(@cx, l),
-        None => cannot(&cx, concat(@cx, instr.op, Str::from_static(&cx, " without a literal"))),
+        None => cannot(&cx, concat(@cx, instr.op.text(&cx), Str::from_static(&cx, " without a literal"))),
     }
 }
 
@@ -1181,44 +1181,44 @@ forall 'k.
 fn write_instr(@cx: Domain!['k], instr: Instr['k]) -> Str['k] {
     let op = instr.op;
     let args = atoms(@cx, instr.args);
-    let operation = ArenaVec::one(@cx, op);
-    if op.is(&cx, "const") {
+    let operation = ArenaVec::one(@cx, op.text(&cx));
+    if op.is(Op::Const) {
         operation.push(@cx, type_operand(@cx, instr));
         operation.push(@cx, literal(@cx, instr));
-    } else if op.is(&cx, "construct") {
+    } else if op.is(Op::Construct) {
         operation.push(@cx, type_operand(@cx, instr));
         operation.append(@cx, args);
-    } else if op.is(&cx, "destruct") || op.is(&cx, "variant_tag") || op.is(&cx, "cast") || op.is(&cx, "int_cast")
-        || op.is(&cx, "float_cast") || op.is(&cx, "to_ptr") {
+    } else if op.is(Op::Destruct) || op.is(Op::VariantTag) || op.is(Op::Cast) || op.is(Op::IntCast)
+        || op.is(Op::FloatCast) || op.is(Op::ToPtr) {
         operation.push(@cx, args.at(&cx, 0usize));
         operation.push(@cx, type_operand(@cx, instr));
-    } else if op.is(&cx, "construct_variant") {
+    } else if op.is(Op::ConstructVariant) {
         operation.push(@cx, type_operand(@cx, instr));
         operation.push(@cx, literal(@cx, instr));
         operation.push(@cx, args.at(&cx, 0usize));
-    } else if op.is(&cx, "alloca") || op.is(&cx, "sizeof") || op.is(&cx, "obligation") || op.is(&cx, "ownership") {
+    } else if op.is(Op::Alloca) || op.is(Op::Sizeof) || op.is(Op::Obligation) || op.is(Op::Ownership) {
         operation.push(@cx, type_operand(@cx, instr));
-    } else if op.is(&cx, "pack") {
+    } else if op.is(Op::Pack) {
         operation.push(@cx, type_operand(@cx, instr));
         operation.push(@cx, form_text(@cx, write_types(@cx, Seq::view(instr.tys))));
         operation.push(@cx, args.at(&cx, 0usize));
-    } else if op.is(&cx, "open") {
+    } else if op.is(Op::Open) {
         operation.push(@cx, args.at(&cx, 0usize));
         operation.push(@cx, brands_text(@cx, Seq::view(instr.binders)));
-    } else if op.is(&cx, "call") || op.is(&cx, "fn") {
+    } else if op.is(Op::Call) || op.is(Op::Fn) {
         operation.push(@cx, applied_text(@cx, instr.args.at(&cx, 0usize).text(), instr.tys));
         operation.append(@cx, args.skip(@cx, 1usize));
-    } else if op.is(&cx, "foreach") {
+    } else if op.is(Op::Foreach) {
         operation.push(@cx, type_operand(@cx, instr));
         operation.push(@cx, args.at(&cx, 0usize));
         operation.push(@cx, applied_text(@cx, instr.args.at(&cx, 1usize).text(), instr.tys));
         operation.append(@cx, args.skip(@cx, 2usize));
-    } else if op.is(&cx, "trait_call") {
+    } else if op.is(Op::TraitCall) {
         operation.push(@cx, args.at(&cx, 0usize));
         operation.push(@cx, args.at(&cx, 1usize));
         operation.push(@cx, form_text(@cx, write_types(@cx, Seq::view(instr.tys))));
         operation.append(@cx, args.skip(@cx, 2usize));
-    } else if C::atomic_kind(&cx, op).is_some() {
+    } else if op.is_atomic() {
         operation.push(@cx, literal(@cx, instr));
         operation.append(@cx, args);
     } else {
