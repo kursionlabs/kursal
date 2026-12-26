@@ -1,8 +1,9 @@
 // Type operations shared by the checker and the backend: substitution, equality, multiplicity,
 // exposure and logical shape.
 
+use package::support::hash::Unkeyed;
 use package::support::base::{counted, fail};
-use std::hash::{Hasher, Seed, SeedHash, SipHash, key_eq};
+use std::hash::{Hasher, SeedHash, SipHash, key_eq};
 use std::cmp::Order;
 use std::collections::arena_vec::ArenaVec;
 use std::collections::list::List;
@@ -155,7 +156,7 @@ fn fresh(@cx: Domain!['k], label: Str['k], counter: Fresh['k]) -> Str['k] {
 // ------------------------------------------------------------- name sets --
 
 forall 'k.
-fn with_names(@cx: Domain!['k], bound: ArenaSet[Str['k], Seed, 'k], names: ArenaVec[Str['k], 'k]) -> ArenaSet[Str['k], Seed, 'k] {
+fn with_names(@cx: Domain!['k], bound: ArenaSet[Str['k], Unkeyed, 'k], names: ArenaVec[Str['k], 'k]) -> ArenaSet[Str['k], Unkeyed, 'k] {
     let out = bound.clone(@cx);
     var i = 0usize;
     while i < names.len(&cx) {
@@ -167,7 +168,7 @@ fn with_names(@cx: Domain!['k], bound: ArenaSet[Str['k], Seed, 'k], names: Arena
 
 // The two sets share a name.
 forall 'k.
-fn overlap(@cx: Domain!['k], a: ArenaSet[Str['k], Seed, 'k], b: ArenaSet[Str['k], Seed, 'k]) -> bool {
+fn overlap(@cx: Domain!['k], a: ArenaSet[Str['k], Unkeyed, 'k], b: ArenaSet[Str['k], Unkeyed, 'k]) -> bool {
     let items = a.keys(@cx);
     var found = false;
     var i = 0usize;
@@ -309,7 +310,7 @@ fn map_children(@cx: Domain!['k], ty: Type['k], transform: closure[Env](@_: Doma
 // `sub` maps type-variable names (written `Named(name)`) and brand labels (written
 // `Skolem(label)`) to types; a brand maps to a `Skolem`.
 forall 'k.
-fn subst(@cx: Domain!['k], ty: Type['k], sub: ArenaMap[Str['k], Type['k], Seed, 'k], counter: Fresh['k]) -> Type['k] {
+fn subst(@cx: Domain!['k], ty: Type['k], sub: ArenaMap[Str['k], Type['k], Unkeyed, 'k], counter: Fresh['k]) -> Type['k] {
     if sub.is_empty(&cx) {
         return ty;
     }
@@ -341,7 +342,7 @@ fn subst(@cx: Domain!['k], ty: Type['k], sub: ArenaMap[Str['k], Type['k], Seed, 
 // compiler writes may come from a declaration whose binders are spelled as a brand where it is
 // written.
 forall 'k.
-fn apart(@cx: Domain!['k], ty: Type['k], scope: ArenaSet[Str['k], Seed, 'k], counter: Fresh['k]) -> Type['k] {
+fn apart(@cx: Domain!['k], ty: Type['k], scope: ArenaSet[Str['k], Unkeyed, 'k], counter: Fresh['k]) -> Type['k] {
     if contains_exists(&cx, ty) {
         rename_existentials(@cx, ty, scope, counter)
     } else {
@@ -358,12 +359,12 @@ fn contains_exists(&cx: Domain!['k], ty: Type['k]) -> bool {
 }
 
 forall 'k.
-fn rename_existentials(@cx: Domain!['k], ty: Type['k], scope: ArenaSet[Str['k], Seed, 'k], counter: Fresh['k]) -> Type['k] {
+fn rename_existentials(@cx: Domain!['k], ty: Type['k], scope: ArenaSet[Str['k], Unkeyed, 'k], counter: Fresh['k]) -> Type['k] {
     match ty {
         Exists(binders, body) => {
             let taken = with_names(@cx, scope, binders);
             let spelled: ArenaVec[Str['k], 'k] = ArenaVec::new(@cx);
-            let renamed: ArenaMap[Str['k], Type['k], Seed, 'k] = ArenaMap::new(@cx);
+            let renamed: ArenaMap[Str['k], Type['k], Unkeyed, 'k] = ArenaMap::new(@cx);
             var i = 0usize;
             while i < binders.len(&cx) {
                 let b = binders.at(&cx, i);
@@ -411,15 +412,15 @@ fn mapped_operand(operand: Type['k]) -> Option[ForeachType['k]] {
 // The type of a mapped operand's component whose row binds the binder to `binding`.
 forall 'k.
 fn mapped_component(@cx: Domain!['k], operand: ForeachType['k], binding: Type['k], counter: Fresh['k]) -> Type['k] {
-    let sub: ArenaMap[Str['k], Type['k], Seed, 'k] = ArenaMap::new(@cx);
+    let sub: ArenaMap[Str['k], Type['k], Unkeyed, 'k] = ArenaMap::new(@cx);
     sub.insert(@cx, operand.binder, binding);
     subst(@cx, operand.body.copy(&cx), sub, counter)
 }
 
 // Drop `binders` from `sub`, renaming any a replacement would capture.
 forall 'k.
-fn rebind(@cx: Domain!['k], binders: ArenaVec[Str['k], 'k], sub: ArenaMap[Str['k], Type['k], Seed, 'k], brand: bool, counter: Fresh['k]) -> (ArenaVec[Str['k], 'k], ArenaMap[Str['k], Type['k], Seed, 'k]) {
-    let inner: ArenaMap[Str['k], Type['k], Seed, 'k] = ArenaMap::new(@cx);
+fn rebind(@cx: Domain!['k], binders: ArenaVec[Str['k], 'k], sub: ArenaMap[Str['k], Type['k], Unkeyed, 'k], brand: bool, counter: Fresh['k]) -> (ArenaVec[Str['k], 'k], ArenaMap[Str['k], Type['k], Unkeyed, 'k]) {
+    let inner: ArenaMap[Str['k], Type['k], Unkeyed, 'k] = ArenaMap::new(@cx);
     let keys = sub.keys(@cx);
     var i = 0usize;
     while i < keys.len(&cx) {
@@ -428,7 +429,7 @@ fn rebind(@cx: Domain!['k], binders: ArenaVec[Str['k], 'k], sub: ArenaMap[Str['k
         }
         i = i + 1usize;
     }
-    let captured: ArenaSet[Str['k], Seed, 'k] = ArenaSet::new(@cx);
+    let captured: ArenaSet[Str['k], Unkeyed, 'k] = ArenaSet::new(@cx);
     let values = inner.values(@cx);
     var j = 0usize;
     while j < values.len(&cx) {
@@ -454,8 +455,8 @@ fn rebind(@cx: Domain!['k], binders: ArenaVec[Str['k], 'k], sub: ArenaMap[Str['k
 // Free type-variable names and brand labels of `ty` (over-approximating nominal names as
 // variables, which only makes renaming more eager).
 forall 'k.
-fn free_names(@cx: Domain!['k], ty: Type['k]) -> ArenaSet[Str['k], Seed, 'k] {
-    let out: ArenaSet[Str['k], Seed, 'k] = ArenaSet::new(@cx);
+fn free_names(@cx: Domain!['k], ty: Type['k]) -> ArenaSet[Str['k], Unkeyed, 'k] {
+    let out: ArenaSet[Str['k], Unkeyed, 'k] = ArenaSet::new(@cx);
     free_names_in(@cx, ty, ArenaSet::new(@cx), Option::None, out);
     out
 }
@@ -463,7 +464,7 @@ fn free_names(@cx: Domain!['k], ty: Type['k]) -> ArenaSet[Str['k], Seed, 'k] {
 // Adds the names free in `ty` under `bound` to `out`, in the order they first occur; with `only`,
 // just the ones in it.
 forall 'k.
-fn free_names_in(@cx: Domain!['k], ty: Type['k], bound: ArenaSet[Str['k], Seed, 'k], only: Option[ArenaSet[Str['k], Seed, 'k]], out: ArenaSet[Str['k], Seed, 'k]) {
+fn free_names_in(@cx: Domain!['k], ty: Type['k], bound: ArenaSet[Str['k], Unkeyed, 'k], only: Option[ArenaSet[Str['k], Unkeyed, 'k]], out: ArenaSet[Str['k], Unkeyed, 'k]) {
     match ty {
         Named(name, args) => {
             if args.is_empty(&cx) && !bound.contains(&cx, name) {
@@ -499,7 +500,7 @@ fn free_names_in(@cx: Domain!['k], ty: Type['k], bound: ArenaSet[Str['k], Seed, 
 }
 
 forall 'k.
-fn add_name(@cx: Domain!['k], name: Str['k], only: Option[ArenaSet[Str['k], Seed, 'k]], out: ArenaSet[Str['k], Seed, 'k]) {
+fn add_name(@cx: Domain!['k], name: Str['k], only: Option[ArenaSet[Str['k], Unkeyed, 'k]], out: ArenaSet[Str['k], Unkeyed, 'k]) {
     let wanted = match only {
         Some(names) => names.contains(&cx, name),
         None => true,
@@ -510,7 +511,7 @@ fn add_name(@cx: Domain!['k], name: Str['k], only: Option[ArenaSet[Str['k], Seed
 }
 
 forall 'k.
-fn free_names_all(@cx: Domain!['k], types: ArenaVec[Type['k], 'k], bound: ArenaSet[Str['k], Seed, 'k], only: Option[ArenaSet[Str['k], Seed, 'k]], out: ArenaSet[Str['k], Seed, 'k]) {
+fn free_names_all(@cx: Domain!['k], types: ArenaVec[Type['k], 'k], bound: ArenaSet[Str['k], Unkeyed, 'k], only: Option[ArenaSet[Str['k], Unkeyed, 'k]], out: ArenaSet[Str['k], Unkeyed, 'k]) {
     var i = 0usize;
     while i < types.len(&cx) {
         free_names_in(@cx, types.at(&cx, i), bound, only, out);
@@ -519,7 +520,7 @@ fn free_names_all(@cx: Domain!['k], types: ArenaVec[Type['k], 'k], bound: ArenaS
 }
 
 forall 'k.
-fn free_names_members(@cx: Domain!['k], members: ArenaVec[Member['k], 'k], bound: ArenaSet[Str['k], Seed, 'k], only: Option[ArenaSet[Str['k], Seed, 'k]], out: ArenaSet[Str['k], Seed, 'k]) {
+fn free_names_members(@cx: Domain!['k], members: ArenaVec[Member['k], 'k], bound: ArenaSet[Str['k], Unkeyed, 'k], only: Option[ArenaSet[Str['k], Unkeyed, 'k]], out: ArenaSet[Str['k], Unkeyed, 'k]) {
     var i = 0usize;
     while i < members.len(&cx) {
         free_names_in(@cx, members.at(&cx, i).ty, bound, only, out);
@@ -558,12 +559,12 @@ fn mentions_brand(&cx: Domain!['k], ty: Type['k]) -> bool {
 }
 
 forall 'k.
-fn free_brands(@cx: Domain!['k], ty: Type['k]) -> ArenaSet[Str['k], Seed, 'k] {
-    let out: ArenaSet[Str['k], Seed, 'k] = ArenaSet::new(@cx);
+fn free_brands(@cx: Domain!['k], ty: Type['k]) -> ArenaSet[Str['k], Unkeyed, 'k] {
+    let out: ArenaSet[Str['k], Unkeyed, 'k] = ArenaSet::new(@cx);
     if !mentions_brand(&cx, ty) {
         return out;
     }
-    let found: ArenaSet[Str['k], Seed, 'k] = ArenaSet::new(@cx);
+    let found: ArenaSet[Str['k], Unkeyed, 'k] = ArenaSet::new(@cx);
     skolems(@cx, ty, found);
     free_names_in(@cx, ty, ArenaSet::new(@cx), Option::Some.(found), out);
     out
@@ -571,7 +572,7 @@ fn free_brands(@cx: Domain!['k], ty: Type['k]) -> ArenaSet[Str['k], Seed, 'k] {
 
 // Adds every brand label in `part`, free or bound, to `found`.
 forall 'k.
-fn skolems(@cx: Domain!['k], part: Type['k], found: ArenaSet[Str['k], Seed, 'k]) {
+fn skolems(@cx: Domain!['k], part: Type['k], found: ArenaSet[Str['k], Unkeyed, 'k]) {
     match part {
         Skolem(label) => { found.insert(@cx, label); },
         Named(_name, args) => skolems_all(@cx, args, found),
@@ -598,7 +599,7 @@ fn skolems(@cx: Domain!['k], part: Type['k], found: ArenaSet[Str['k], Seed, 'k])
 }
 
 forall 'k.
-fn skolems_all(@cx: Domain!['k], types: ArenaVec[Type['k], 'k], found: ArenaSet[Str['k], Seed, 'k]) {
+fn skolems_all(@cx: Domain!['k], types: ArenaVec[Type['k], 'k], found: ArenaSet[Str['k], Unkeyed, 'k]) {
     var i = 0usize;
     while i < types.len(&cx) {
         skolems(@cx, types.at(&cx, i), found);
@@ -607,7 +608,7 @@ fn skolems_all(@cx: Domain!['k], types: ArenaVec[Type['k], 'k], found: ArenaSet[
 }
 
 forall 'k.
-fn skolems_members(@cx: Domain!['k], members: ArenaVec[Member['k], 'k], found: ArenaSet[Str['k], Seed, 'k]) {
+fn skolems_members(@cx: Domain!['k], members: ArenaVec[Member['k], 'k], found: ArenaSet[Str['k], Unkeyed, 'k]) {
     var i = 0usize;
     while i < members.len(&cx) {
         skolems(@cx, members.at(&cx, i).ty, found);
@@ -674,8 +675,8 @@ fn member_types(@cx: Domain!['k], members: ArenaVec[Member['k], 'k]) -> ArenaVec
 
 // Names extractable from the input prefix without crossing a binder.
 forall 'k.
-fn extractable_inputs(@cx: Domain!['k], head: ArenaVec[Type['k], 'k], count: usize) -> ArenaSet[Str['k], Seed, 'k] {
-    let names: ArenaSet[Str['k], Seed, 'k] = ArenaSet::new(@cx);
+fn extractable_inputs(@cx: Domain!['k], head: ArenaVec[Type['k], 'k], count: usize) -> ArenaSet[Str['k], Unkeyed, 'k] {
+    let names: ArenaSet[Str['k], Unkeyed, 'k] = ArenaSet::new(@cx);
     var i = 0usize;
     while i < count {
         extractable_in(@cx, head.at(&cx, i), names);
@@ -686,14 +687,14 @@ fn extractable_inputs(@cx: Domain!['k], head: ArenaVec[Type['k], 'k], count: usi
 
 // Free names reachable by matching without crossing a type binder.
 forall 'k.
-fn extractable_names(@cx: Domain!['k], ty: Type['k]) -> ArenaSet[Str['k], Seed, 'k] {
-    let out: ArenaSet[Str['k], Seed, 'k] = ArenaSet::new(@cx);
+fn extractable_names(@cx: Domain!['k], ty: Type['k]) -> ArenaSet[Str['k], Unkeyed, 'k] {
+    let out: ArenaSet[Str['k], Unkeyed, 'k] = ArenaSet::new(@cx);
     extractable_in(@cx, ty, out);
     out
 }
 
 forall 'k.
-fn extractable_in(@cx: Domain!['k], ty: Type['k], out: ArenaSet[Str['k], Seed, 'k]) {
+fn extractable_in(@cx: Domain!['k], ty: Type['k], out: ArenaSet[Str['k], Unkeyed, 'k]) {
     match ty {
         Exists(_binders, _body) => (),
         Foreach(f) => extractable_in(@cx, f.source.copy(&cx), out),
@@ -733,13 +734,13 @@ fn extractable_in(@cx: Domain!['k], ty: Type['k], out: ArenaSet[Str['k], Seed, '
 // more paths through it than parts.
 forall 'k.
 fn walk(@cx: Domain!['k], ty: Type['k]) -> ArenaVec[Type['k], 'k] {
-    let seen: ArenaSet[Type['k], Seed, 'k] = ArenaSet::new(@cx);
+    let seen: ArenaSet[Type['k], Unkeyed, 'k] = ArenaSet::new(@cx);
     walk_into(@cx, ty, seen);
     seen.keys(@cx)
 }
 
 forall 'k.
-fn walk_into(@cx: Domain!['k], ty: Type['k], seen: ArenaSet[Type['k], Seed, 'k]) {
+fn walk_into(@cx: Domain!['k], ty: Type['k], seen: ArenaSet[Type['k], Unkeyed, 'k]) {
     if !seen.insert(@cx, ty) {
         return;
     }
@@ -763,8 +764,8 @@ exposed struct Alpha {
 
 forall 'k.
 exposed struct Scopes {
-    left: ArenaMap[Str['k], u64, Seed, 'k],
-    right: ArenaMap[Str['k], u64, Seed, 'k],
+    left: ArenaMap[Str['k], u64, Unkeyed, 'k],
+    right: ArenaMap[Str['k], u64, Unkeyed, 'k],
     marks: Ref[u64, 'k],
 }
 
@@ -1062,23 +1063,23 @@ forall 'k.
 exposed struct Types {
     program: Program['k],
     // (type, its parameters' kinds sorted by name) -> whether it is Copy
-    copy_cache: ArenaMap[(Type['k], ArenaVec[(Str['k], u32), 'k]), bool, Seed, 'k],
+    copy_cache: ArenaMap[(Type['k], ArenaVec[(Str['k], u32), 'k]), bool, Unkeyed, 'k],
     // a nominal type -> its unfolding, when making it renamed no binder
-    unfolded: ArenaMap[Type['k], Type['k], Seed, 'k],
+    unfolded: ArenaMap[Type['k], Type['k], Unkeyed, 'k],
     // the foreach types whose Copy query is active
     expanding: ArenaVec[Type['k], 'k],
     // a closed type -> its size and alignment, none at 2^64 bytes or more
-    layouts: ArenaMap[Type['k], Option[(u64, u64)], Seed, 'k],
+    layouts: ArenaMap[Type['k], Option[(u64, u64)], Unkeyed, 'k],
     // each type's representation key (`backend::cgen::erase`)
-    erased: ArenaMap[Type['k], Type['k], Seed, 'k],
+    erased: ArenaMap[Type['k], Type['k], Unkeyed, 'k],
     // (type, whether parameters may be zero-size) -> whether it is zero-size (`zero_size_at`)
-    zero_sizes: ArenaMap[(Type['k], bool), bool, Seed, 'k],
+    zero_sizes: ArenaMap[(Type['k], bool), bool, Unkeyed, 'k],
     // a type -> whether it has a name no declaration or binder in it gives (`has_open_name`)
-    open: ArenaMap[Type['k], bool, Seed, 'k],
+    open: ArenaMap[Type['k], bool, Unkeyed, 'k],
     // each type whose parts are shared, as one value (`canon`)
-    interned: ArenaMap[Type['k], Type['k], Seed, 'k],
+    interned: ArenaMap[Type['k], Type['k], Unkeyed, 'k],
     // the shared value of each type value made, by its constructor and where its parts are (`canon`)
-    canonical: ArenaMap[(u32, usize, usize), Type['k], Seed, 'k],
+    canonical: ArenaMap[(u32, usize, usize), Type['k], Unkeyed, 'k],
     counter: Fresh['k],
 }
 
@@ -1275,13 +1276,13 @@ exposed(package) impl Types['k] {
         }
         // A free name can have the same spelling as a skolem anywhere in the type. Collect
         // those labels once, only when they could change the answer (as in free_brands).
-        let labels: ArenaSet[Str['k], Seed, 'k] = ArenaSet::new(@cx);
+        let labels: ArenaSet[Str['k], Unkeyed, 'k] = ArenaSet::new(@cx);
         skolems(@cx, ty, labels);
         !self.has_open_name(@cx, ty, List::empty(), Option::Some.(labels))
     }
 
     // Whether some of `tys` has an open name. A loop, not `any`: `has_open_name` conses binders.
-    fn any_open_name(self, @cx: Domain!['k], tys: ArenaVec[Type['k], 'k], bound: List[Str['k], 'k], brands: Option[ArenaSet[Str['k], Seed, 'k]]) -> bool {
+    fn any_open_name(self, @cx: Domain!['k], tys: ArenaVec[Type['k], 'k], bound: List[Str['k], 'k], brands: Option[ArenaSet[Str['k], Unkeyed, 'k]]) -> bool {
         var i = 0usize;
         while i < tys.len(&cx) {
             if self.has_open_name(@cx, tys.at(&cx, i), bound, brands) {
@@ -1292,7 +1293,7 @@ exposed(package) impl Types['k] {
         false
     }
 
-    fn has_open_name(self, @cx: Domain!['k], ty: Type['k], bound: List[Str['k], 'k], brands: Option[ArenaSet[Str['k], Seed, 'k]]) -> bool {
+    fn has_open_name(self, @cx: Domain!['k], ty: Type['k], bound: List[Str['k], 'k], brands: Option[ArenaSet[Str['k], Unkeyed, 'k]]) -> bool {
         // Outside every binder and without labels, a part's answer is its own, and asked once.
         let plain = bound.is_empty() && brands.is_none();
         if plain {
@@ -1308,7 +1309,7 @@ exposed(package) impl Types['k] {
         found
     }
 
-    fn has_open_name_part(self, @cx: Domain!['k], ty: Type['k], bound: List[Str['k], 'k], brands: Option[ArenaSet[Str['k], Seed, 'k]]) -> bool {
+    fn has_open_name_part(self, @cx: Domain!['k], ty: Type['k], bound: List[Str['k], 'k], brands: Option[ArenaSet[Str['k], Unkeyed, 'k]]) -> bool {
         match ty {
             Named(name, args) => {
                 if args.is_empty(&cx) {
@@ -1581,7 +1582,7 @@ exposed(package) impl Types['k] {
             Some(body) => return body,
             None => (),
         }
-        let sub: ArenaMap[Str['k], Type['k], Seed, 'k] = ArenaMap::new(@cx);
+        let sub: ArenaMap[Str['k], Type['k], Unkeyed, 'k] = ArenaMap::new(@cx);
         var i = 0usize;
         while i < decl.params.len(&cx) {
             sub.insert(@cx, decl.params.at(&cx, i).name, args.at(&cx, i));
@@ -1615,7 +1616,7 @@ exposed(package) impl Types['k] {
     // Authority is not recursive field exposure. A derived foreach source cannot borrow an
     // assumption about its underlying source; it needs its own exact assumption or a concretely
     // visible shape.
-    fn exposure_available(self, @cx: Domain!['k], source: Type['k], home: Option[ModuleId['k]], kinds: ArenaMap[Str['k], Kind, Seed, 'k], premises: ArenaVec[Premise['k], 'k]) -> bool {
+    fn exposure_available(self, @cx: Domain!['k], source: Type['k], home: Option[ModuleId['k]], kinds: ArenaMap[Str['k], Kind, Unkeyed, 'k], premises: ArenaVec[Premise['k], 'k]) -> bool {
         var i = 0usize;
         while i < premises.len(&cx) {
             let p = premises.at(&cx, i);
@@ -1665,7 +1666,7 @@ exposed(package) impl Types['k] {
         }
     }
 
-    fn concrete_exposure(self, @cx: Domain!['k], source: Type['k], home: Option[ModuleId['k]], kinds: ArenaMap[Str['k], Kind, Seed, 'k]) -> bool {
+    fn concrete_exposure(self, @cx: Domain!['k], source: Type['k], home: Option[ModuleId['k]], kinds: ArenaMap[Str['k], Kind, Unkeyed, 'k]) -> bool {
         match self.visible_shape(@cx, source, home, kinds) {
             None => false,
             Some(shape) => match shape {
@@ -1690,7 +1691,7 @@ exposed(package) impl Types['k] {
     // A foreach source that is a pointer to a sum, named types unfolded whether exposed or not: no
     // traversal has one (`POINTER_TO_SUM`). A parameter decides nothing here; an instantiation at a
     // sum is not `Exposed`.
-    fn points_to_sum(self, @cx: Domain!['k], source: Type['k], kinds: ArenaMap[Str['k], Kind, Seed, 'k]) -> bool {
+    fn points_to_sum(self, @cx: Domain!['k], source: Type['k], kinds: ArenaMap[Str['k], Kind, Unkeyed, 'k]) -> bool {
         match self.fixed_shape(@cx, source, kinds) {
             Some(shape) => match shape {
                 Ptr(inner) => match self.fixed_shape(@cx, inner.copy(&cx), kinds) {
@@ -1708,7 +1709,7 @@ exposed(package) impl Types['k] {
 
     // Reveal only the outer shape, without treating abstract types as leaves. A foreach type has
     // none: no traversal has one as its source (`FOREACH_OF_FOREACH`).
-    fn visible_shape(self, @cx: Domain!['k], ty: Type['k], home: Option[ModuleId['k]], kinds: ArenaMap[Str['k], Kind, Seed, 'k]) -> Option[Type['k]] {
+    fn visible_shape(self, @cx: Domain!['k], ty: Type['k], home: Option[ModuleId['k]], kinds: ArenaMap[Str['k], Kind, Unkeyed, 'k]) -> Option[Type['k]] {
         var ty = ty;
         while true {
             match ty {
@@ -1752,7 +1753,7 @@ exposed(package) impl Types['k] {
         ty
     }
 
-    fn is_copy(self, @cx: Domain!['k], ty: Type['k], kinds: ArenaMap[Str['k], Kind, Seed, 'k]) -> bool {
+    fn is_copy(self, @cx: Domain!['k], ty: Type['k], kinds: ArenaMap[Str['k], Kind, Unkeyed, 'k]) -> bool {
         match ty {
             Prim(_n) => true,
             Ptr(_i) => true,
@@ -1823,7 +1824,7 @@ exposed(package) impl Types['k] {
     // so is whether its rows are Copy: a parameter of kind Any may have linear components, and under
     // `*F` the rows are components of the pointee, which need not be Copy even when the pointer is.
     // Under the value pattern a pointer source is a leaf, whatever its pointee.
-    fn rows_fixed(self, @cx: Domain!['k], source: Type['k], indirect: bool, kinds: ArenaMap[Str['k], Kind, Seed, 'k]) -> bool {
+    fn rows_fixed(self, @cx: Domain!['k], source: Type['k], indirect: bool, kinds: ArenaMap[Str['k], Kind, Unkeyed, 'k]) -> bool {
         match self.fixed_shape(@cx, source, kinds) {
             None => false,
             Some(shape) => match shape {
@@ -1834,7 +1835,7 @@ exposed(package) impl Types['k] {
     }
 
     // The outer structural type of `ty`, or none when a parameter or undeclared name decides it.
-    fn fixed_shape(self, @cx: Domain!['k], ty: Type['k], kinds: ArenaMap[Str['k], Kind, Seed, 'k]) -> Option[Type['k]] {
+    fn fixed_shape(self, @cx: Domain!['k], ty: Type['k], kinds: ArenaMap[Str['k], Kind, Unkeyed, 'k]) -> Option[Type['k]] {
         var ty = ty;
         while true {
             match ty {
@@ -1954,7 +1955,7 @@ exposed(package) impl Types['k] {
 
     // `ty`'s body at the row whose item is `item`.
     fn row_body(self, @cx: Domain!['k], ty: ForeachType['k], item: Type['k]) -> Type['k] {
-        let sub: ArenaMap[Str['k], Type['k], Seed, 'k] = ArenaMap::new(@cx);
+        let sub: ArenaMap[Str['k], Type['k], Unkeyed, 'k] = ArenaMap::new(@cx);
         sub.insert(@cx, ty.binder, self.binding(&cx, ty, item));
         subst(@cx, ty.body.copy(&cx), sub, self.counter)
     }
@@ -2034,7 +2035,7 @@ fn is_ptr(t: Type['k]) -> bool {
 
 // The kinds as a map key: (name, kind) pairs sorted by name.
 forall 'k.
-fn sorted_kinds(@cx: Domain!['k], kinds: ArenaMap[Str['k], Kind, Seed, 'k]) -> ArenaVec[(Str['k], u32), 'k] {
+fn sorted_kinds(@cx: Domain!['k], kinds: ArenaMap[Str['k], Kind, Unkeyed, 'k]) -> ArenaVec[(Str['k], u32), 'k] {
     let out: ArenaVec[(Str['k], u32), 'k] = ArenaVec::new(@cx);
     let names = kinds.keys(@cx);
     var i = 0usize;
@@ -2067,19 +2068,19 @@ fn show(@cx: Domain!['k], ty: Type['k]) -> Str['k] {
 // other reading, as `'b1` for the brand `b#4` that a function value keeps beside the brand `'b`.
 forall 'k.
 exposed struct Surface {
-    origins: ArenaMap[Str['k], Pos, Seed, 'k],
+    origins: ArenaMap[Str['k], Pos, Unkeyed, 'k],
     // the brands written with where they were opened
-    qualified: ArenaSet[Str['k], Seed, 'k],
+    qualified: ArenaSet[Str['k], Unkeyed, 'k],
     // the brands the compiler made written numbered, with their reading
-    renamed: ArenaMap[Str['k], Str['k], Seed, 'k],
+    renamed: ArenaMap[Str['k], Str['k], Unkeyed, 'k],
     // the nominal types written with their full path
-    paths: ArenaSet[Str['k], Seed, 'k],
+    paths: ArenaSet[Str['k], Unkeyed, 'k],
 }
 
 forall 'k.
-fn surface(@cx: Domain!['k], types: ArenaVec[Type['k], 'k], nominal: ArenaVec[Str['k], 'k], origins: ArenaMap[Str['k], Pos, Seed, 'k]) -> Surface['k] {
-    let labels: ArenaSet[Str['k], Seed, 'k] = ArenaSet::new(@cx);
-    let names: ArenaSet[Str['k], Seed, 'k] = ArenaSet::new(@cx);
+fn surface(@cx: Domain!['k], types: ArenaVec[Type['k], 'k], nominal: ArenaVec[Str['k], 'k], origins: ArenaMap[Str['k], Pos, Unkeyed, 'k]) -> Surface['k] {
+    let labels: ArenaSet[Str['k], Unkeyed, 'k] = ArenaSet::new(@cx);
+    let names: ArenaSet[Str['k], Unkeyed, 'k] = ArenaSet::new(@cx);
     names.insert_all(@cx, nominal);
     var i = 0usize;
     while i < types.len(&cx) {
@@ -2088,14 +2089,14 @@ fn surface(@cx: Domain!['k], types: ArenaVec[Type['k], 'k], nominal: ArenaVec[St
         i = i + 1usize;
     }
     let all = labels.keys(@cx);
-    let spellings: ArenaMap[Str['k], usize, Seed, 'k] = ArenaMap::new(@cx);
+    let spellings: ArenaMap[Str['k], usize, Unkeyed, 'k] = ArenaMap::new(@cx);
     i = 0usize;
     while i < all.len(&cx) {
         let name = made_from(&cx, all.at(&cx, i));
         spellings.insert(@cx, name, spellings.get_or(&cx, name, 0usize) + 1usize);
         i = i + 1usize;
     }
-    let qualified: ArenaSet[Str['k], Seed, 'k] = ArenaSet::new(@cx);
+    let qualified: ArenaSet[Str['k], Unkeyed, 'k] = ArenaSet::new(@cx);
     let made: ArenaVec[Str['k], 'k] = ArenaVec::new(@cx);
     i = 0usize;
     while i < all.len(&cx) {
@@ -2111,9 +2112,9 @@ fn surface(@cx: Domain!['k], types: ArenaVec[Type['k], 'k], nominal: ArenaVec[St
     }
     // Any other brand the compiler made that reads as another does reads as its stem numbered anew.
     made.sort_by(@cx, &|&cx, a, b| a.cmp(&cx, b));
-    let taken: ArenaSet[Str['k], Seed, 'k] = ArenaSet::new(@cx);
+    let taken: ArenaSet[Str['k], Unkeyed, 'k] = ArenaSet::new(@cx);
     taken.insert_all(@cx, spellings.keys(@cx));
-    let renamed: ArenaMap[Str['k], Str['k], Seed, 'k] = ArenaMap::new(@cx);
+    let renamed: ArenaMap[Str['k], Str['k], Unkeyed, 'k] = ArenaMap::new(@cx);
     i = 0usize;
     while i < made.len(&cx) {
         let stem = made_from(&cx, made.at(&cx, i));
@@ -2128,14 +2129,14 @@ fn surface(@cx: Domain!['k], types: ArenaVec[Type['k], 'k], nominal: ArenaVec[St
         i = i + 1usize;
     }
     let every = names.keys(@cx);
-    let readings: ArenaMap[Str['k], usize, Seed, 'k] = ArenaMap::new(@cx);
+    let readings: ArenaMap[Str['k], usize, Unkeyed, 'k] = ArenaMap::new(@cx);
     i = 0usize;
     while i < every.len(&cx) {
         let reading = short(&cx, every.at(&cx, i));
         readings.insert(@cx, reading, readings.get_or(&cx, reading, 0usize) + 1usize);
         i = i + 1usize;
     }
-    let paths: ArenaSet[Str['k], Seed, 'k] = ArenaSet::new(@cx);
+    let paths: ArenaSet[Str['k], Unkeyed, 'k] = ArenaSet::new(@cx);
     i = 0usize;
     while i < every.len(&cx) {
         let name = every.at(&cx, i);
@@ -2217,7 +2218,7 @@ fn short(&cx: Domain!['k], name: Str['k]) -> Str['k] {
 }
 
 forall 'k.
-fn type_names(@cx: Domain!['k], ty: Type['k], out: ArenaSet[Str['k], Seed, 'k]) {
+fn type_names(@cx: Domain!['k], ty: Type['k], out: ArenaSet[Str['k], Unkeyed, 'k]) {
     let unit = match ty {
         Named(name, _args) => { out.insert(@cx, name); },
         Foreach(f) => { out.insert(@cx, f.binder); },
@@ -2232,7 +2233,7 @@ fn type_names(@cx: Domain!['k], ty: Type['k], out: ArenaSet[Str['k], Seed, 'k]) 
 }
 
 forall 'k.
-fn brand_labels(@cx: Domain!['k], ty: Type['k], out: ArenaSet[Str['k], Seed, 'k]) {
+fn brand_labels(@cx: Domain!['k], ty: Type['k], out: ArenaSet[Str['k], Unkeyed, 'k]) {
     let unit = match ty {
         Skolem(label) => { out.insert(@cx, label); },
         Exists(binders, _body) => {

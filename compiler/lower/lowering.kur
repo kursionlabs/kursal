@@ -14,6 +14,7 @@
 //
 // The result is a core program, ready for core checking before C emission.
 
+use package::support::hash::Unkeyed;
 use std::collections::arena_vec::ArenaVec;
 use std::collections::arena_map::{ArenaMap, ArenaSet};
 use std::mem::Ref;
@@ -39,7 +40,7 @@ use package::syntax::ast::{Expr, Pattern, Pos, Statement, expr_id, expr_pos, no_
 use package::types::ops::{Fresh, Types, apart, brand_name, children, equal, foreach_item, free_brands, mapped_component, mapped_operand, mentions_brand, subst, surface};
 use std::collections::hashmap::HashMap!;
 use std::option::Option;
-use std::hash::{Seed, SeedHash};
+use std::hash::SeedHash;
 
 // `e` as written, when it is a name and fields, `x` or `x.a.0`.
 forall 'k.
@@ -158,7 +159,7 @@ exposed struct Binding {
     name: Str['k],
     ty: Type['k],
     path: Option[Str['k]],
-    fields: Option[ArenaMap[Str['k], (Str['k], Type['k]), Seed, 'k]],
+    fields: Option[ArenaMap[Str['k], (Str['k], Type['k]), Unkeyed, 'k]],
     slot: Option[u32],
 }
 
@@ -302,8 +303,8 @@ fn lent_params(@cx: Domain!['k], sig: Sig['k]) -> ArenaVec[usize, 'k] {
 // The implicit environment parameters of `sig`'s lent closure parameters, which its specializations
 // replace.
 forall 'k.
-fn special_envs(@cx: Domain!['k], sig: Sig['k]) -> ArenaSet[Str['k], Seed, 'k] {
-    let envs: ArenaSet[Str['k], Seed, 'k] = ArenaSet::new(@cx);
+fn special_envs(@cx: Domain!['k], sig: Sig['k]) -> ArenaSet[Str['k], Unkeyed, 'k] {
+    let envs: ArenaSet[Str['k], Unkeyed, 'k] = ArenaSet::new(@cx);
     let lent = lent_params(@cx, sig);
     var i = 0usize;
     while i < lent.len(&cx) {
@@ -541,24 +542,24 @@ exposed struct Lowering {
     types: Types['k],
     counter: Fresh['k],
     // string bytes -> the data holding them
-    datas: ArenaMap[Str['k], Str['k], Seed, 'k],
+    datas: ArenaMap[Str['k], Str['k], Unkeyed, 'k],
     closures: Ref[u64, 'k],
     // a function with branded locals (by `fun_key`) -> the types of its SSA values, for promotion
-    value_types: ArenaMap[usize, ArenaMap[Str['k], Type['k], Seed, 'k], Seed, 'k],
+    value_types: ArenaMap[usize, ArenaMap[Str['k], Type['k], Unkeyed, 'k], Unkeyed, 'k],
     // a function (by `fun_key`) -> where its paths meet in the source (`FnLower::sites`)
-    sites: ArenaMap[usize, ArenaMap[Str['k], Str['k], Seed, 'k], Seed, 'k],
+    sites: ArenaMap[usize, ArenaMap[Str['k], Str['k], Unkeyed, 'k], Unkeyed, 'k],
     // functions that take lent closures, lowered only as specializations: name -> its signature, node and
     // module
-    lent_takers: ArenaMap[Str['k], (Sig['k], S::Fn['k], ModuleId['k]), Seed, 'k],
+    lent_takers: ArenaMap[Str['k], (Sig['k], S::Fn['k], ModuleId['k]), Unkeyed, 'k],
     // each specialization asked for, by name
-    specials: ArenaSet[Str['k], Seed, 'k],
+    specials: ArenaSet[Str['k], Unkeyed, 'k],
     // the specializations still to lower: each one's name, the function's signature, its key, and the
     // chain of specializations that asked for it, each with how many places it lends
     pending_specials: ArenaVec[(Str['k], Sig['k], ArenaVec[(usize, usize), 'k], ArenaVec[(Str['k], usize), 'k]), 'k],
     // trait methods' specializations, each lowered for every instance of the trait: each one asked for, as
     // `trait::name`; each one's trait, method, key and name; and those still to lower, each with the chain
     // that asked for it
-    method_specials: ArenaSet[Str['k], Seed, 'k],
+    method_specials: ArenaSet[Str['k], Unkeyed, 'k],
     method_keys: ArenaVec[(Str['k], Str['k], ArenaVec[(usize, usize), 'k], Str['k]), 'k],
     pending_methods: ArenaVec[(Str['k], Str['k], ArenaVec[(usize, usize), 'k], ArenaVec[(Str['k], usize), 'k]), 'k],
 }
@@ -567,7 +568,7 @@ exposed struct Lowering {
 // (`apart`).
 forall 'k.
 fn set_apart(@cx: Domain!['k], fun: Fun['k], outer: ArenaVec[Param['k], 'k], counter: Fresh['k]) -> Fun['k] {
-    let scope: ArenaSet[Str['k], Seed, 'k] = ArenaSet::new(@cx);
+    let scope: ArenaSet[Str['k], Unkeyed, 'k] = ArenaSet::new(@cx);
     scope.insert(@cx, Str::from_static(&cx, "static"));
     let params = outer.concat(@cx, fun.params);
     var i = 0usize;
@@ -943,7 +944,7 @@ impl Lowering['k] {
     // A trait's methods that take lent closures are its specializations: the program, with its traits'
     // methods so.
     fn specialize_trait_signatures(self, @cx: Domain!['k]) -> Program['k] {
-        let traits: ArenaMap[Str['k], C::Trait['k], Seed, 'k] = ArenaMap::new(@cx);
+        let traits: ArenaMap[Str['k], C::Trait['k], Unkeyed, 'k] = ArenaMap::new(@cx);
         let declared = self.sigs.traits.values(@cx);
         var i = 0usize;
         while i < declared.len(&cx) {
@@ -1213,7 +1214,7 @@ impl Op['k] {
 forall 'k.
 exposed struct ValueTypes {
     numbered: ArenaVec[Option[C::Binding['k]], 'k],
-    named: ArenaMap[Str['k], Type['k], Seed, 'k],
+    named: ArenaMap[Str['k], Type['k], Unkeyed, 'k],
 }
 
 forall 'k.
@@ -1263,7 +1264,7 @@ impl ValueTypes['k] {
     }
 
     // Promotion can add values of its own. Only functions with branded locals need this map.
-    fn for_promotion(self, @cx: Domain!['k]) -> ArenaMap[Str['k], Type['k], Seed, 'k] {
+    fn for_promotion(self, @cx: Domain!['k]) -> ArenaMap[Str['k], Type['k], Unkeyed, 'k] {
         let out = self.named.clone(@cx);
         var i = 0usize;
         while i < self.numbered.len(&cx) {
@@ -1310,30 +1311,30 @@ exposed struct FnLower {
     home: ModuleId['k],
     node_pos: Pos,
     mode: Ref[Mode['k], 'k],
-    kinds: ArenaMap[Str['k], Kind, Seed, 'k],
+    kinds: ArenaMap[Str['k], Kind, Unkeyed, 'k],
     // whether each type asked about is Copy
-    copies: ArenaMap[Type['k], bool, Seed, 'k],
+    copies: ArenaMap[Type['k], bool, Unkeyed, 'k],
     blocks: ArenaVec[BlockB['k], 'k],
     cur: Ref[Option[BlockB['k]], 'k],
     vty: ValueTypes['k],
-    bindings: ArenaMap[u32, Binding['k], Seed, 'k],
+    bindings: ArenaMap[u32, Binding['k], Unkeyed, 'k],
     // A binding a lent closure captured at field paths only (`p.right`): each path, as `Capture::path`
     // spells it, with the binding that stands for what is at it. The body names the binding only through
     // those paths.
-    parts: ArenaMap[u32, ArenaVec[(Str['k], Binding['k]), 'k], Seed, 'k],
-    definitions: ArenaMap[(usize, u32), Str['k], Seed, 'k],
-    inputs: ArenaMap[(usize, u32), Str['k], Seed, 'k],
+    parts: ArenaMap[u32, ArenaVec[(Str['k], Binding['k]), 'k], Unkeyed, 'k],
+    definitions: ArenaMap[(usize, u32), Str['k], Unkeyed, 'k],
+    inputs: ArenaMap[(usize, u32), Str['k], Unkeyed, 'k],
     pending_inputs: ArenaVec[(usize, u32, C::Binding['k]), 'k],
     locals: ArenaVec[C::Binding['k], 'k],
     open_brands: Ref[ArenaVec[Str['k], 'k], 'k],
-    brand_map: Ref[ArenaMap[Str['k], Type['k], Seed, 'k], 'k],
+    brand_map: Ref[ArenaMap[Str['k], Type['k], Unkeyed, 'k], 'k],
     // Brand parameters that stand for brands opened in a block of the source function: the code of a
     // lent closure takes the brands open where it is lent (`lent_brands`), and a closure or foreach
     // body lifted inside it has them too, which it may not mention, as a closure or foreach body made
     // directly in that block may not (`excluded_brands`, `check_closed`).
-    lent_brands: ArenaSet[Str['k], Seed, 'k],
-    excluded_brands: ArenaSet[Str['k], Seed, 'k],
-    unsafe_nodes: ArenaSet[u32, Seed, 'k],
+    lent_brands: ArenaSet[Str['k], Unkeyed, 'k],
+    excluded_brands: ArenaSet[Str['k], Unkeyed, 'k],
+    unsafe_nodes: ArenaSet[u32, Unkeyed, 'k],
     lend_frames: ArenaVec[ArenaVec[Str['k], 'k], 'k],
     // the places a `match &` lends shared while its arms run, each with where that match is
     shared_matches: ArenaVec[(Str['k], Str['k]), 'k],
@@ -1342,13 +1343,13 @@ exposed struct FnLower {
     at: Ref[Pos, 'k],
     // where paths meet, for place-flow messages: a block's label, or `source>target` for one edge, ->
     // where in the source
-    sites: ArenaMap[Str['k], Str['k], Seed, 'k],
+    sites: ArenaMap[Str['k], Str['k], Unkeyed, 'k],
     // the loops being lowered, innermost last
     loops: ArenaVec[Loop['k], 'k],
     // each lent closure argument, by the marker standing for it until its call is emitted: its parts
-    lent_args: ArenaMap[Str['k], LentParts['k], Seed, 'k],
+    lent_args: ArenaMap[Str['k], LentParts['k], Unkeyed, 'k],
     // the lent closures bound, by binding id: where their parts are
-    lent_slots: ArenaMap[u32, LentSlots['k], Seed, 'k],
+    lent_slots: ArenaMap[u32, LentSlots['k], Unkeyed, 'k],
     // the specializations whose lowering asked for this one's, each with how many places it lends
     // (`specialize`)
     chain: ArenaVec[(Str['k], usize), 'k],
@@ -1368,7 +1369,7 @@ exposed struct Loop {
 forall 'k.
 impl FnLower['k] {
     fn new(@cx: Domain!['k], lowering: Ref[Lowering['k], 'k], sig: Sig['k], mode: Mode['k], name: Str['k], node_pos: Pos) -> FnLower['k] {
-        let kinds: ArenaMap[Str['k], Kind, Seed, 'k] = ArenaMap::new(@cx);
+        let kinds: ArenaMap[Str['k], Kind, Unkeyed, 'k] = ArenaMap::new(@cx);
         var i = 0usize;
         while i < sig.params.len(&cx) {
             kinds.insert(@cx, sig.params.at(&cx, i).name, sig.params.at(&cx, i).kind);
@@ -1774,7 +1775,7 @@ impl FnLower['k] {
         }
     }
 
-    fn record_predecessor(self, @cx: Domain!['k], incoming: ArenaMap[Str['k], ArenaVec[(usize, Edge['k]), 'k], Seed, 'k], block: usize, edge: Edge['k]) {
+    fn record_predecessor(self, @cx: Domain!['k], incoming: ArenaMap[Str['k], ArenaVec[(usize, Edge['k]), 'k], Unkeyed, 'k], block: usize, edge: Edge['k]) {
         let predecessors = match incoming.get(&cx, edge.target) {
             Some(found) => found,
             None => {
@@ -1791,7 +1792,7 @@ impl FnLower['k] {
         if self.pending_inputs.is_empty(&cx) {
             return;
         }
-        let incoming: ArenaMap[Str['k], ArenaVec[(usize, Edge['k]), 'k], Seed, 'k] = ArenaMap::new(@cx);
+        let incoming: ArenaMap[Str['k], ArenaVec[(usize, Edge['k]), 'k], Unkeyed, 'k] = ArenaMap::new(@cx);
         var b = 0usize;
         while b < self.blocks.len(&cx) {
             let block = self.blocks.at(&cx, b);
@@ -2211,12 +2212,12 @@ impl FnLower['k] {
     }
 
     // The brands open and their renaming, to restore when a lexical scope ends.
-    fn save_scope(self, @cx: Domain!['k]) -> (ArenaVec[Str['k], 'k], ArenaMap[Str['k], Type['k], Seed, 'k]) {
+    fn save_scope(self, @cx: Domain!['k]) -> (ArenaVec[Str['k], 'k], ArenaMap[Str['k], Type['k], Unkeyed, 'k]) {
         (self.open_brands.copy(&cx).clone(@cx), self.brand_map.copy(&cx).clone(@cx))
     }
 
     // The brands a scope opened go out of scope with it.
-    fn restore_scope(self, @cx: Domain!['k], saved: (ArenaVec[Str['k], 'k], ArenaMap[Str['k], Type['k], Seed, 'k])) {
+    fn restore_scope(self, @cx: Domain!['k], saved: (ArenaVec[Str['k], 'k], ArenaMap[Str['k], Type['k], Unkeyed, 'k])) {
         let (brands, mapping) = saved;
         self.brand_map.set(@cx, mapping);
         if self.live(&cx) {
@@ -2664,7 +2665,7 @@ impl FnLower['k] {
         let fun = Fun.{ name: self.name, params: sig.params, premises: sig.premises, ret: sig.ret, ptypes: sig.ptypes, blocks,
             locals: self.locals, is_unsafe: sig.is_unsafe, home: Option::Some.(self.home), pos: self.node_pos, shared: sig.shared,
             inline: self.inline(&cx), exposure: sig_exposure(sig.decl) };
-        let brands: ArenaSet[Str['k], Seed, 'k] = ArenaSet::new(@cx);
+        let brands: ArenaSet[Str['k], Unkeyed, 'k] = ArenaSet::new(@cx);
         i = 0usize;
         while i < sig.params.len(&cx) {
             if C::same_kind(sig.params.at(&cx, i).kind, Kind::Brand) {
@@ -3268,7 +3269,7 @@ impl FnLower['k] {
             Some(r) => r,
             None => return Option::None,
         };
-        let values: ArenaMap[Str['k], Str['k], Seed, 'k] = ArenaMap::new(@cx);
+        let values: ArenaMap[Str['k], Str['k], Unkeyed, 'k] = ArenaMap::new(@cx);
         i = 0usize;
         while i < names.len(&cx) {
             values.insert(@cx, names.at(&cx, i), results.at(&cx, i));
@@ -3673,7 +3674,7 @@ impl FnLower['k] {
     // twice, whatever its places overlap with depends on how many it has, which its callers decide, so it
     // is rejected for any.
     fn lent_once(self, @cx: Domain!['k], called: ArenaVec[(u32, Str['k]), 'k], operands: ArenaVec[Str['k], 'k], pos: Pos) {
-        let seen: ArenaSet[u32, Seed, 'k] = ArenaSet::new(@cx);
+        let seen: ArenaSet[u32, Unkeyed, 'k] = ArenaSet::new(@cx);
         var i = 0usize;
         while i < called.len(&cx) {
             let (slot, _name) = called.at(&cx, i);
@@ -4749,7 +4750,7 @@ impl FnLower['k] {
 
     // Lowers a closure or foreach body to a function of its own.
     // `brands` maps the source brands it may name to the brands it takes (`brand_map`).
-    fn lift(self, @cx: Domain!['k], sig: Sig['k], mode: Mode['k], brands: ArenaMap[Str['k], Type['k], Seed, 'k], pos: Pos) {
+    fn lift(self, @cx: Domain!['k], sig: Sig['k], mode: Mode['k], brands: ArenaMap[Str['k], Type['k], Unkeyed, 'k], pos: Pos) {
         let lent = match mode {
             LentClosure(_c, _layout) => true,
             _ => false,
@@ -4970,7 +4971,7 @@ impl FnLower['k] {
                 actual.push(@cx, Buffer!::new().write(&cx, opened.at(&cx, i)).put("#").write(&cx, self.fresh(@cx, "")).save(@cx));
                 i = i + 1usize;
             }
-            let sub: ArenaMap[Str['k], Type['k], Seed, 'k] = ArenaMap::new(@cx);
+            let sub: ArenaMap[Str['k], Type['k], Unkeyed, 'k] = ArenaMap::new(@cx);
             i = 0usize;
             while i < binders.len(&cx) && i < actual.len(&cx) {
                 sub.insert(@cx, binders.at(&cx, i), Type::Skolem.(actual.at(&cx, i)));
@@ -5001,13 +5002,13 @@ impl FnLower['k] {
                     Struct(fields) => fields,
                     _ => self.fails(&cx, "internal error: a struct pattern on a non-struct", self.at.copy(&cx)),
                 };
-                let named: ArenaMap[Str['k], Pattern['k], Seed, 'k] = ArenaMap::new(@cx);
+                let named: ArenaMap[Str['k], Pattern['k], Unkeyed, 'k] = ArenaMap::new(@cx);
                 var i = 0usize;
                 while i < ps.fields.len(&cx) {
                     named.insert(@cx, ps.fields.at(&cx, i).name, ps.fields.at(&cx, i).pattern);
                     i = i + 1usize;
                 }
-                let rest: ArenaMap[Str['k], (Str['k], Type['k]), Seed, 'k] = ArenaMap::new(@cx);
+                let rest: ArenaMap[Str['k], (Str['k], Type['k]), Unkeyed, 'k] = ArenaMap::new(@cx);
                 let rest_id = self.results(&cx).rest_ids.get(&cx, ps.id);
                 i = 0usize;
                 while i < fields.len(&cx) && i < comps.len(&cx) {
@@ -5209,7 +5210,7 @@ fn spelled(@cx: Domain!['k], capture: Capture['k], local: bool) -> Str['k] {
 
 // Puts each of `names` in `set`.
 forall 'k.
-fn add_all(@cx: Domain!['k], set: ArenaSet[Str['k], Seed, 'k], names: ArenaVec[Str['k], 'k]) {
+fn add_all(@cx: Domain!['k], set: ArenaSet[Str['k], Unkeyed, 'k], names: ArenaVec[Str['k], 'k]) {
     var i = 0usize;
     while i < names.len(&cx) {
         let unit = set.insert(@cx, names.at(&cx, i));

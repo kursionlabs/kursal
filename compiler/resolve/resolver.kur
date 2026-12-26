@@ -15,8 +15,10 @@
 //                                  `AtomicInteger`, `Never`, and
 //                                  what `builtin::name` names in package core (`Brand`, `fresh`, ...)
 
+use std::hash::Seed;
+use package::support::hash::Unkeyed;
 use package::support::base::fail;
-use std::hash::{Seed, key_eq};
+use std::hash::key_eq;
 use std::collections::arena_vec::ArenaVec;
 use std::collections::arena_map::{ArenaMap, ArenaSet};
 use std::mem::Ref;
@@ -349,7 +351,7 @@ exposed struct Package {
     root: Str['k],
     source_root: Ref[Str['k], 'k],
     // alias -> package id
-    deps: ArenaMap[Str['k], usize, Seed, 'k],
+    deps: ArenaMap[Str['k], usize, Unkeyed, 'k],
     // C compiler arguments, after source files; a build uses these from every package.
     link_flags: ArenaVec[Str['k], 'k],
     // Absolute paths to C sources declared relative to this package.
@@ -357,15 +359,15 @@ exposed struct Package {
     // Whether its manifest has a `[package.runtime]`, and the C function it names for each hook there
     // (`RUNTIME_HOOKS`).
     supplies_runtime: Ref[bool, 'k],
-    runtime: ArenaMap[Str['k], Str['k], Seed, 'k],
+    runtime: ArenaMap[Str['k], Str['k], Unkeyed, 'k],
     // Whether its manifest has a `[package.heap]`, and the C function it names for each role there
     // (`HEAP_FUNCTIONS`).
     supplies_heap: Ref[bool, 'k],
-    heap: ArenaMap[Str['k], Str['k], Seed, 'k],
+    heap: ArenaMap[Str['k], Str['k], Unkeyed, 'k],
     // an executable's entry path
     entry: Ref[Option[ArenaVec[Str['k], 'k]], 'k],
     // module -> source path
-    files: ArenaMap[ModuleId['k], Str['k], Seed, 'k],
+    files: ArenaMap[ModuleId['k], Str['k], Unkeyed, 'k],
     entry_decl: Ref[Option[Decl['k]], 'k],
     // its kur.toml, or its one .kur file
     manifest: Str['k],
@@ -375,15 +377,15 @@ exposed struct Package {
 forall 'k.
 exposed struct Scope {
     home: ModuleId['k],
-    decls: ArenaMap[Str['k], Decl['k], Seed, 'k],
+    decls: ArenaMap[Str['k], Decl['k], Unkeyed, 'k],
     // alias -> path
-    imports: ArenaMap[Str['k], ArenaVec[Str['k], 'k], Seed, 'k],
+    imports: ArenaMap[Str['k], ArenaVec[Str['k], 'k], Unkeyed, 'k],
     // alias -> where its `use` names it
-    import_pos: ArenaMap[Str['k], Pos, Seed, 'k],
+    import_pos: ArenaMap[Str['k], Pos, Unkeyed, 'k],
     globs: ArenaVec[ArenaVec[Str['k], 'k], 'k],
     // where each glob's `use` starts
     glob_pos: ArenaVec[Pos, 'k],
-    exports: ArenaSet[Str['k], Seed, 'k],
+    exports: ArenaSet[Str['k], Unkeyed, 'k],
     items: ArenaVec[S::Item['k], 'k],
 }
 
@@ -638,7 +640,7 @@ forall 'k.
 fn load(@cx: Domain!['k], path: Str['k], ids: Ref[u32, 'k]) -> ArenaVec[Package['k], 'k] {
     let path = resolved(@cx, path);
     let packages: ArenaVec[Package['k], 'k] = ArenaVec::new(@cx);
-    let by_dir: ArenaMap[Str['k], usize, Seed, 'k] = ArenaMap::new(@cx);
+    let by_dir: ArenaMap[Str['k], usize, Unkeyed, 'k] = ArenaMap::new(@cx);
     // each package found by name, with each name it was found by
     let by_name: ArenaVec[(usize, Str['k]), 'k] = ArenaVec::new(@cx);
     let is_file = suffix(&cx, path).is(&cx, ".kur");
@@ -665,7 +667,7 @@ fn load(@cx: Domain!['k], path: Str['k], ids: Ref[u32, 'k]) -> ArenaVec[Package[
             };
             i = i + 1usize;
         }
-        let std: ArenaMap[Str['k], Str['k], Seed, 'k] = ArenaMap::new(@cx);
+        let std: ArenaMap[Str['k], Str['k], Unkeyed, 'k] = ArenaMap::new(@cx);
         let lib = lib_dir(@cx);
         if exists_or_fail(&cx, join(@cx, join(@cx, lib, Str::from_static(&cx, "std")), Str::from_static(&cx, "kur.toml"))) {
             std.insert(@cx, Str::from_static(&cx, "std"), find_package(@cx, Str::from_static(&cx, "std"), path, env, listed_roots));
@@ -707,7 +709,7 @@ fn load(@cx: Domain!['k], path: Str['k], ids: Ref[u32, 'k]) -> ArenaVec[Package[
     }
     // A package is known by its name: in every qualified name, and `core` by its privileges. So no
     // two packages share one, and a toolchain library's name is that library's alone.
-    let named: ArenaMap[Str['k], usize, Seed, 'k] = ArenaMap::new(@cx);
+    let named: ArenaMap[Str['k], usize, Unkeyed, 'k] = ArenaMap::new(@cx);
     let lib = lib_dir(@cx);
     p = 0usize;
     while p < packages.len(&cx) {
@@ -737,7 +739,7 @@ const RUNTIME_HOOKS: Str['static] = "start exit trap";
 
 // Reads a `[package.runtime]` table of `manifest` into `hooks`.
 forall 'k.
-fn read_runtime(@cx: Domain!['k], t: ArenaMap[Str['k], TomlValue['k], Seed, 'k], manifest: Str['k], hooks: ArenaMap[Str['k], Str['k], Seed, 'k]) {
+fn read_runtime(@cx: Domain!['k], t: ArenaMap[Str['k], TomlValue['k], Seed, 'k], manifest: Str['k], hooks: ArenaMap[Str['k], Str['k], Unkeyed, 'k]) {
     let keys = t.keys(@cx);
     let unknown: ArenaVec[Str['k], 'k] = ArenaVec::new(@cx);
     var i = 0usize;
@@ -777,7 +779,7 @@ const HEAP_FUNCTIONS: Str['static] = "allocate reallocate free";
 
 // Reads a `[package.heap]` table of `manifest` into `functions`.
 forall 'k.
-fn read_heap(@cx: Domain!['k], t: ArenaMap[Str['k], TomlValue['k], Seed, 'k], manifest: Str['k], functions: ArenaMap[Str['k], Str['k], Seed, 'k]) {
+fn read_heap(@cx: Domain!['k], t: ArenaMap[Str['k], TomlValue['k], Seed, 'k], manifest: Str['k], functions: ArenaMap[Str['k], Str['k], Unkeyed, 'k]) {
     let keys = t.keys(@cx);
     let unknown: ArenaVec[Str['k], 'k] = ArenaVec::new(@cx);
     var i = 0usize;
@@ -833,7 +835,7 @@ fn c_identifier(&cx: Domain!['k], t: Str['k]) -> bool {
 // package that supplies one names (`HEAP_FUNCTIONS`), by hook or role; none for either that no package
 // supplies (`resolve.runtime_of`).
 forall 'k.
-fn runtime_of(@cx: Domain!['k], packages: ArenaVec[Package['k], 'k]) -> ArenaMap[Str['k], Str['k], Seed, 'k] {
+fn runtime_of(@cx: Domain!['k], packages: ArenaVec[Package['k], 'k]) -> ArenaMap[Str['k], Str['k], Unkeyed, 'k] {
     var found: Option[usize] = Option::None;
     var heap: Option[usize] = Option::None;
     var p = 0usize;
@@ -858,7 +860,7 @@ fn runtime_of(@cx: Domain!['k], packages: ArenaVec[Package['k], 'k]) -> ArenaMap
         }
         p = p + 1usize;
     }
-    let out: ArenaMap[Str['k], Str['k], Seed, 'k] = ArenaMap::new(@cx);
+    let out: ArenaMap[Str['k], Str['k], Unkeyed, 'k] = ArenaMap::new(@cx);
     match found {
         Some(first) => copy_into(@cx, packages.at(&cx, first).runtime, out),
         None => (),
@@ -872,7 +874,7 @@ fn runtime_of(@cx: Domain!['k], packages: ArenaVec[Package['k], 'k]) -> ArenaMap
 
 // Inserts every entry of `from` into `to`.
 forall 'k.
-fn copy_into(@cx: Domain!['k], from: ArenaMap[Str['k], Str['k], Seed, 'k], to: ArenaMap[Str['k], Str['k], Seed, 'k]) {
+fn copy_into(@cx: Domain!['k], from: ArenaMap[Str['k], Str['k], Unkeyed, 'k], to: ArenaMap[Str['k], Str['k], Unkeyed, 'k]) {
     let keys = from.keys(@cx);
     var i = 0usize;
     while i < keys.len(&cx) {
@@ -897,9 +899,9 @@ fn read_source(@cx: Domain!['k], path: Str['k]) -> Str['k] {
 // The package of `manifest` (a kur.toml, or a single .kur file), added with its dependencies
 // unless its directory's manifest was added already.
 forall 'k.
-fn add(@cx: Domain!['k], packages: ArenaVec[Package['k], 'k], by_dir: ArenaMap[Str['k], usize, Seed, 'k], by_name: ArenaVec[(usize, Str['k]), 'k],
+fn add(@cx: Domain!['k], packages: ArenaVec[Package['k], 'k], by_dir: ArenaMap[Str['k], usize, Unkeyed, 'k], by_name: ArenaVec[(usize, Str['k]), 'k],
        env: ArenaVec[Str['k], 'k], listed_roots: ArenaVec[Str['k], 'k], manifest: Str['k], name: Option[Str['k]], source_root: Option[Str['k]],
-       deps: Option[ArenaMap[Str['k], Str['k], Seed, 'k]], entry: Option[ArenaVec[Str['k], 'k]]) -> usize {
+       deps: Option[ArenaMap[Str['k], Str['k], Unkeyed, 'k]], entry: Option[ArenaVec[Str['k], 'k]]) -> usize {
     let root = parent(&cx, manifest);
     let is_toml = suffix(&cx, manifest).is(&cx, ".toml");
     if is_toml {
@@ -926,12 +928,12 @@ fn add(@cx: Domain!['k], packages: ArenaVec[Package['k], 'k], by_dir: ArenaMap[S
         manifest,
     };
     packages.push(@cx, package);
-    var deps: ArenaMap[Str['k], Str['k], Seed, 'k] = match deps {
+    var deps: ArenaMap[Str['k], Str['k], Unkeyed, 'k] = match deps {
         Some(d) => d,
         None => ArenaMap::new(@cx),
     };
     // the dependencies found by name: all of a single file's, and a manifest's without a path
-    let named_deps: ArenaSet[Str['k], Seed, 'k] = ArenaSet::new(@cx);
+    let named_deps: ArenaSet[Str['k], Unkeyed, 'k] = ArenaSet::new(@cx);
     if !is_toml {
         let given = deps.keys(@cx);
         var g = 0usize;
@@ -953,7 +955,7 @@ fn add(@cx: Domain!['k], packages: ArenaVec[Package['k], 'k], by_dir: ArenaMap[S
             specs.push(@cx, table(&cx, deps_table.at(&cx, aliases.at(&cx, k)), in_manifest(@cx, manifest, aliases.at(&cx, k))));
             k = k + 1usize;
         }
-        let unknown: ArenaSet[Str['k], Seed, 'k] = ArenaSet::new(@cx);
+        let unknown: ArenaSet[Str['k], Unkeyed, 'k] = ArenaSet::new(@cx);
         let config_keys = config.keys(@cx);
         var i = 0usize;
         while i < config_keys.len(&cx) {
@@ -1153,8 +1155,8 @@ fn exists_or_fail(&cx: Domain!['k], path: Str['k]) -> bool {
 
 // Each .kur file under the source root, by the module its path assigns.
 forall 'k.
-fn discover(@cx: Domain!['k], package: Package['k]) -> ArenaMap[ModuleId['k], Str['k], Seed, 'k] {
-    let files: ArenaMap[ModuleId['k], Str['k], Seed, 'k] = ArenaMap::new(@cx);
+fn discover(@cx: Domain!['k], package: Package['k]) -> ArenaMap[ModuleId['k], Str['k], Unkeyed, 'k] {
+    let files: ArenaMap[ModuleId['k], Str['k], Unkeyed, 'k] = ArenaMap::new(@cx);
     walk(@cx, package, package.source_root.copy(&cx), ArenaVec::new(@cx), files);
     files
 }
@@ -1162,7 +1164,7 @@ fn discover(@cx: Domain!['k], package: Package['k]) -> ArenaMap[ModuleId['k], St
 // The files of directory `here`, at `rel` under the source root, then its subdirectories in order;
 // a subdirectory with its own kur.toml is another package.
 forall 'k.
-fn walk(@cx: Domain!['k], package: Package['k], here: Str['k], rel: ArenaVec[Str['k], 'k], files: ArenaMap[ModuleId['k], Str['k], Seed, 'k]) {
+fn walk(@cx: Domain!['k], package: Package['k], here: Str['k], rel: ArenaVec[Str['k], 'k], files: ArenaMap[ModuleId['k], Str['k], Unkeyed, 'k]) {
     let dirs: ArenaVec[Str['k], 'k] = ArenaVec::new(@cx);
     let names: ArenaVec[Str['k], 'k] = ArenaVec::new(@cx);
     match read_dir(&cx, here) {
@@ -1309,21 +1311,21 @@ fn problem(message: Str['k]) -> Result[Target['k], Problem['k]] {
 forall 'k.
 exposed struct Resolver {
     packages: ArenaVec[Package['k], 'k],
-    scopes: ArenaMap[ModuleId['k], Scope['k], Seed, 'k],
-    children: ArenaMap[ModuleId['k], ArenaMap[Str['k], ModuleId['k], Seed, 'k], Seed, 'k],
+    scopes: ArenaMap[ModuleId['k], Scope['k], Unkeyed, 'k],
+    children: ArenaMap[ModuleId['k], ArenaMap[Str['k], ModuleId['k], Unkeyed, 'k], Unkeyed, 'k],
     instances: ArenaVec[(ModuleId['k], S::InstanceDecl['k]), 'k],
     // (owner, member) -> declarations
-    attached: ArenaMap[(Owner['k], Str['k]), ArenaVec[Decl['k], 'k], Seed, 'k],
-    cache: ArenaMap[(Str['k], ModuleId['k], ArenaVec[Str['k], 'k]), Target['k], Seed, 'k],
-    active: ArenaSet[(Str['k], ModuleId['k], ArenaVec[Str['k], 'k]), Seed, 'k],
+    attached: ArenaMap[(Owner['k], Str['k]), ArenaVec[Decl['k], 'k], Unkeyed, 'k],
+    cache: ArenaMap[(Str['k], ModuleId['k], ArenaVec[Str['k], 'k]), Target['k], Unkeyed, 'k],
+    active: ArenaSet[(Str['k], ModuleId['k], ArenaVec[Str['k], 'k]), Unkeyed, 'k],
     // the glob imports being resolved, by module and path
-    expanding: ArenaSet[(ModuleId['k], ArenaVec[Str['k], 'k]), Seed, 'k],
+    expanding: ArenaSet[(ModuleId['k], ArenaVec[Str['k], 'k]), Unkeyed, 'k],
     // the names being looked up through a module's glob imports
-    searching: ArenaSet[(ModuleId['k], Str['k]), Seed, 'k],
+    searching: ArenaSet[(ModuleId['k], Str['k]), Unkeyed, 'k],
     // node id -> what it names
-    refs: ArenaMap[u32, NameRef['k], Seed, 'k],
+    refs: ArenaMap[u32, NameRef['k], Unkeyed, 'k],
     // a method path's node id -> the type alias it is named through (`Count::make`)
-    qualifiers: ArenaMap[u32, Decl['k], Seed, 'k],
+    qualifiers: ArenaMap[u32, Decl['k], Unkeyed, 'k],
     // The files and positions errors are reported in, innermost last.
     locations: ArenaVec[Location['k], 'k],
     decl_ids: Ref[u32, 'k],
@@ -1331,9 +1333,9 @@ exposed struct Resolver {
     node_ids: Ref[u32, 'k],
     // the errors reported so far, and their texts
     errors: ArenaVec[Reported['k], 'k],
-    reported: ArenaSet[Str['k], Seed, 'k],
+    reported: ArenaSet[Str['k], Unkeyed, 'k],
     // module -> its place among the modules
-    order: ArenaMap[ModuleId['k], usize, Seed, 'k],
+    order: ArenaMap[ModuleId['k], usize, Unkeyed, 'k],
 }
 
 forall 'k.
@@ -1391,11 +1393,11 @@ exposed(package) impl Resolver['k] {
     }
 
     // `children.setdefault(module, {})`.
-    fn children_of(self, @cx: Domain!['k], home: ModuleId['k]) -> ArenaMap[Str['k], ModuleId['k], Seed, 'k] {
+    fn children_of(self, @cx: Domain!['k], home: ModuleId['k]) -> ArenaMap[Str['k], ModuleId['k], Unkeyed, 'k] {
         match self.children.get(&cx, home) {
             Some(c) => c,
             None => {
-                let c: ArenaMap[Str['k], ModuleId['k], Seed, 'k] = ArenaMap::new(@cx);
+                let c: ArenaMap[Str['k], ModuleId['k], Unkeyed, 'k] = ArenaMap::new(@cx);
                 self.children.insert(@cx, home, c);
                 c
             },
@@ -1666,7 +1668,7 @@ exposed(package) impl Resolver['k] {
     // the way refers to itself, which is reported where it is declared, or when it stands for no such
     // type, which is reported at `pos`.
     fn aliased(self, @cx: Domain!['k], alias: Decl['k], pos: Pos) -> Option[Owner['k]] {
-        let seen: ArenaSet[u32, Seed, 'k] = ArenaSet::new(@cx);
+        let seen: ArenaSet[u32, Unkeyed, 'k] = ArenaSet::new(@cx);
         var found = Target::Decl.(alias);
         var going = true;
         while going {
@@ -2247,7 +2249,7 @@ exposed(package) impl Resolver['k] {
     // type alias `alias` stands for, through any aliases on the way; or nothing, which is reported.
     // Nothing else is named through an alias.
     fn alias_method(self, @cx: Domain!['k], alias: Decl['k], name: Str['k], home: ModuleId['k], pos: Pos) -> Option[Decl['k]] {
-        let seen: ArenaSet[u32, Seed, 'k] = ArenaSet::new(@cx);
+        let seen: ArenaSet[u32, Unkeyed, 'k] = ArenaSet::new(@cx);
         var found = Target::Decl.(alias);
         var owner: Option[Decl['k]] = Option::None;
         var going = true;
