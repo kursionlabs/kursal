@@ -1,0 +1,58 @@
+// The hash of the compiler's own maps. Their keys are names and types of the program being compiled: a
+// program written to make them collide slows only its own compilation, so they hash without a key, the
+// cheaper way. Each word written is folded into the state (`rotl(h, 5) ^ w`, times an odd constant), and the
+// result is mixed again at the end, so that the low bits a map chooses its slots by depend on every word.
+// What a map lists, and in what order, is the same under any hash: only where keys sit in its slots changes.
+
+use std::hash::{BuildHash, Hasher, Seed};
+
+// The builder of `WordHash`: it has no key, so it ignores the seed it is made from.
+exposed struct Unkeyed {}
+
+exposed struct WordHash {
+    h: u64,
+}
+
+fn fold(h: u64, w: u64) -> u64 {
+    (((h << 5u64) | (h >> 59u64)) ^ w) * 0x517c_c1b7_2722_0a95u64
+}
+
+instance BuildHash[Unkeyed -> WordHash] {
+    fn from_seed(seed: Seed) -> Unkeyed {
+        Unkeyed.{}
+    }
+
+    fn start(&builder: Unkeyed) -> WordHash {
+        WordHash.{ h: 0u64 }
+    }
+}
+
+instance Hasher[WordHash] {
+    #[inline(always)]
+    fn write_u64(state: WordHash, v: u64) -> WordHash {
+        WordHash.{ h: fold(state.h, v) }
+    }
+
+    #[inline(always)]
+    fn write_u32(state: WordHash, v: u32) -> WordHash {
+        WordHash.{ h: fold(state.h, v as u64) }
+    }
+
+    #[inline(always)]
+    fn write_u16(state: WordHash, v: u16) -> WordHash {
+        WordHash.{ h: fold(state.h, v as u64) }
+    }
+
+    #[inline(always)]
+    fn write_u8(state: WordHash, v: u8) -> WordHash {
+        WordHash.{ h: fold(state.h, v as u64) }
+    }
+
+    // MurmurHash3's finalizer.
+    fn finish(state: WordHash) -> u64 {
+        let h = state.h;
+        let h = (h ^ (h >> 33u64)) * 0xff51_afd7_ed55_8ccdu64;
+        let h = (h ^ (h >> 33u64)) * 0xc4ce_b9fe_1a85_ec53u64;
+        h ^ (h >> 33u64)
+    }
+}
