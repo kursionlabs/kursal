@@ -29,7 +29,7 @@ use std::mem::Ref;
 use std::buffer::Buffer!;
 use std::fmt::Write;
 use package::check::places::{PlaceRules, Places};
-use package::kurs::core::{Block, Edge, Fun, Kind, Known, Opened, Param, Program, Terminator, Type, TypeTable, ancestor_in, overlap, prefix, root_of, strict_ancestor_in};
+use package::kurs::core::{Block, Edge, Fun, Kind, Known, Name, Opened, Param, Program, Tables, Terminator, Type, ancestor_in, overlap, prefix, root_of, strict_ancestor_in};
 use package::kurs::core as C;
 use package::resolve::resolver::Resolver;
 use package::syntax::ast::{Pos, no_pos};
@@ -48,8 +48,9 @@ fn place_parts(&cx: Domain!['k], path: Str['k]) -> (Str['k], Str['k]) {
 }
 
 forall 'k.
-fn lends(&cx: Domain!['k], arg: Str['k]) -> bool {
-    arg.starts_with(&cx, Str::from_static(&cx, "&")) && !arg.starts_with(&cx, Str::from_static(&cx, "&*"))
+fn lends(&cx: Domain!['k], arg: Name['k]) -> bool {
+    let text = arg.text();
+    text.starts_with(&cx, Str::from_static(&cx, "&")) && !text.starts_with(&cx, Str::from_static(&cx, "&*"))
 }
 
 // How a message names the place `path`: its variable and fields; for a temporary, the local it was
@@ -101,10 +102,10 @@ fn is_temporary(&cx: Domain!['k], root: Str['k]) -> bool {
 // specialization of one to its lent closures (`f#s0m1`), by that function's name. Only the compiler
 // writes `#` in a name.
 forall 'k.
-fn function_name(&cx: Domain!['k], name: Str['k]) -> Str['k] {
-    match name.find(&cx, Str::from_static(&cx, "#"), 0usize) {
-        Some(at) => name.take(at),
-        None => name,
+fn function_name(&cx: Domain!['k], name: Name['k]) -> Str['k] {
+    match name.text().find(&cx, Str::from_static(&cx, "#"), 0usize) {
+        Some(at) => name.text().take(at),
+        None => name.text(),
     }
 }
 
@@ -126,7 +127,7 @@ fn place_op(&cx: Domain!['k], instr: C::Instr['k], first: Str['k]) -> Option[Pla
     } else if op.is(&cx, "store") {
         Option::Some.(PlaceOp::Store)
     } else if op.is(&cx, "call") || op.is(&cx, "trait_call") {
-        if instr.args.any(&cx, |&cx, arg: Str['k]| lends(&cx, arg)) { Option::Some.(PlaceOp::Call) } else { Option::None }
+        if instr.args.any(&cx, |&cx, arg: Name['k]| lends(&cx, arg)) { Option::Some.(PlaceOp::Call) } else { Option::None }
     } else if first.starts_with(&cx, Str::from_static(&cx, "&")) {
         if op.is(&cx, "variant_tag") {
             Option::Some.(PlaceOp::Tag)
@@ -148,7 +149,7 @@ fn place_effects(@cx: Domain!['k], instrs: ArenaVec[C::Instr['k], 'k]) -> Option
     var i = 0usize;
     while i < instrs.len(&cx) {
         let instr = instrs.at(&cx, i);
-        let first = if instr.args.is_empty(&cx) { Str::from_static(&cx, "") } else { instr.args.at(&cx, 0usize) };
+        let first = if instr.args.is_empty(&cx) { Str::from_static(&cx, "") } else { instr.args.at(&cx, 0usize).text() };
         match place_op(&cx, instr, first) {
             Some(op) => {
                 let effect = PlaceEffect.{ op, index: i, first };
@@ -168,11 +169,11 @@ forall 'k.
 exposed struct Plan {
     fun: Fun['k],
     // block label -> its index
-    index: ArenaMap[Str['k], usize, Unkeyed, 'k],
+    index: ArenaMap[Name['k], usize, Unkeyed, 'k],
     // the brands every block may mention
-    global: ArenaSet[Str['k], Unkeyed, 'k],
+    global: ArenaSet[Name['k], Unkeyed, 'k],
     // each local's free brands, and whether it is Copy once that is asked
-    local_brands: ArenaVec[ArenaSet[Str['k], Unkeyed, 'k], 'k],
+    local_brands: ArenaVec[ArenaSet[Name['k], Unkeyed, 'k], 'k],
     local_copy: ArenaVec[Option[bool], 'k],
     // the locals whose types mention brands other than `global`
     branded: ArenaVec[usize, 'k],
@@ -247,15 +248,15 @@ fn edge_at(&cx: Domain!['k], block: Block['k], i: usize) -> (Edge['k], Option[(S
         Jnz(_c, a, b, _p) => (if i == 0usize { a } else { b }, Option::None),
         Switch(scrutinee, _t, arms, _p) => {
             let arm = arms.at(&cx, i);
-            let place = scrutinee.starts_with(&cx, Str::from_static(&cx, "&"));
-            (arm.edge, if place { Option::Some.((scrutinee, arm.variant)) } else { Option::None })
+            let place = scrutinee.text().starts_with(&cx, Str::from_static(&cx, "&"));
+            (arm.edge, if place { Option::Some.((scrutinee.text(), arm.variant.text())) } else { Option::None })
         },
         _ => fail(Buffer!::new().put("internal error: an edge of a block that has none")),
     }
 }
 
 forall 'k.
-fn texts_equal(&cx: Domain!['k], a: ArenaVec[Str['k], 'k], b: ArenaVec[Str['k], 'k]) -> bool {
+fn texts_equal(&cx: Domain!['k], a: ArenaVec[Name['k], 'k], b: ArenaVec[Name['k], 'k]) -> bool {
     a.eq(&cx, b)
 }
 
@@ -329,7 +330,7 @@ fn locals_empty(@cx: Domain!['k], fun: Fun['k]) -> Places['k] {
     let empty: ArenaSet[Str['k], Unkeyed, 'k] = ArenaSet::new(@cx);
     var i = 0usize;
     while i < fun.locals.len(&cx) {
-        empty.insert(@cx, fun.locals.at(&cx, i).name);
+        empty.insert(@cx, fun.locals.at(&cx, i).name.text());
         i = i + 1usize;
     }
     Places::new(empty, ArenaMap::new(@cx), ArenaMap::new(@cx))
@@ -374,7 +375,7 @@ fn adds_nothing(&cx: Domain!['k], state: Places['k], incoming: Places['k]) -> bo
 
 forall 'k.
 exposed(package) impl PlaceFlow['k] {
-    fn new(@cx: Domain!['k], table: TypeTable['k], program: Program['k], r: Resolver['k], counter: Fresh['k]) -> PlaceFlow['k] {
+    fn new(@cx: Domain!['k], table: Tables['k], program: Program['k], r: Resolver['k], counter: Fresh['k]) -> PlaceFlow['k] {
         PlaceFlow.{
             program, rules: PlaceRules::new(@cx, Types::new(@cx, table, program, counter), counter), current: ref_in(@cx, Option::None),
             params: ref_in(@cx, ArenaVec::new(@cx)), shared_roots: ArenaSet::new(@cx), r, working: no_places(@cx), arm: no_places(@cx),
@@ -400,7 +401,7 @@ exposed(package) impl PlaceFlow['k] {
         params.append(@cx, fun.params);
         self.current.set(@cx, Option::Some.(fun));
         self.params.set(@cx, params);
-        let kinds: ArenaMap[Str['k], Kind, Unkeyed, 'k] = ArenaMap::new(@cx);
+        let kinds: ArenaMap[Name['k], Kind, Unkeyed, 'k] = ArenaMap::new(@cx);
         var i = 0usize;
         while i < params.len(&cx) {
             kinds.insert(@cx, params.at(&cx, i).name, params.at(&cx, i).kind);
@@ -408,7 +409,7 @@ exposed(package) impl PlaceFlow['k] {
         }
         c.kinds.set(@cx, kinds);
         c.home.set(@cx, fun.home);
-        let roots: ArenaMap[Str['k], Type['k], Unkeyed, 'k] = ArenaMap::new(@cx);
+        let roots: ArenaMap[Name['k], Type['k], Unkeyed, 'k] = ArenaMap::new(@cx);
         i = 0usize;
         while i < fun.locals.len(&cx) {
             roots.insert(@cx, fun.locals.at(&cx, i).name, fun.locals.at(&cx, i).ty);
@@ -417,7 +418,7 @@ exposed(package) impl PlaceFlow['k] {
         let entry = fun.blocks.at(&cx, 0usize);
         i = 0usize;
         while i < entry.params.len(&cx) {
-            if entry.params.at(&cx, i).name.starts_with(&cx, Str::from_static(&cx, "&")) {
+            if entry.params.at(&cx, i).name.text().starts_with(&cx, Str::from_static(&cx, "&")) {
                 roots.insert(@cx, entry.params.at(&cx, i).name, entry.params.at(&cx, i).ty);
             }
             i = i + 1usize;
@@ -426,7 +427,7 @@ exposed(package) impl PlaceFlow['k] {
         self.shared_roots.clear(@cx);
         i = 0usize;
         while i < fun.shared.len(&cx) {
-            self.shared_roots.insert(@cx, entry.params.at(&cx, fun.shared.at(&cx, i)).name);
+            self.shared_roots.insert(@cx, entry.params.at(&cx, fun.shared.at(&cx, i)).name.text());
             i = i + 1usize;
         }
         // Lowering roots every named place in a local or a lent parameter. With neither,
@@ -434,7 +435,7 @@ exposed(package) impl PlaceFlow['k] {
         if roots.is_empty(&cx) {
             return;
         }
-        let index: ArenaMap[Str['k], usize, Unkeyed, 'k] = ArenaMap::new(@cx);
+        let index: ArenaMap[Name['k], usize, Unkeyed, 'k] = ArenaMap::new(@cx);
         let effects: ArenaVec[Option[ArenaVec[PlaceEffect['k], 'k]], 'k] = ArenaVec::new(@cx);
         i = 0usize;
         while i < fun.blocks.len(&cx) {
@@ -443,7 +444,7 @@ exposed(package) impl PlaceFlow['k] {
             effects.push(@cx, place_effects(@cx, block.instrs));
             i = i + 1usize;
         }
-        let global: ArenaSet[Str['k], Unkeyed, 'k] = ArenaSet::new(@cx);
+        let global: ArenaSet[Name['k], Unkeyed, 'k] = ArenaSet::new(@cx);
         i = 0usize;
         while i < params.len(&cx) {
             if C::same_kind(params.at(&cx, i).kind, Kind::Brand) {
@@ -451,8 +452,8 @@ exposed(package) impl PlaceFlow['k] {
             }
             i = i + 1usize;
         }
-        global.insert(@cx, Str::from_static(&cx, "static"));
-        let local_brands: ArenaVec[ArenaSet[Str['k], Unkeyed, 'k], 'k] = ArenaVec::new(@cx);
+        global.insert(@cx, c.types.table.name(@cx, "static"));
+        let local_brands: ArenaVec[ArenaSet[Name['k], Unkeyed, 'k], 'k] = ArenaVec::new(@cx);
         let local_copy: ArenaVec[Option[bool], 'k] = ArenaVec::new(@cx);
         let branded: ArenaVec[usize, 'k] = ArenaVec::new(@cx);
         i = 0usize;
@@ -503,13 +504,20 @@ exposed(package) impl PlaceFlow['k] {
             let block = fun.blocks.at(&cx, i);
             match header.at(&cx, i) {
                 Some(state) => {
-                    let empty = state.empty.keys(@cx);
-                    empty.sort_by(@cx, &|&cx, a, b| a.cmp(&cx, b));
-                    let known: ArenaVec[Known['k], 'k] = ArenaVec::new(@cx);
+                    let table = self.rules.types.table;
+                    let texts = state.empty.keys(@cx);
+                    texts.sort_by(@cx, &|&cx, a, b| a.cmp(&cx, b));
+                    let empty: ArenaVec[Name['k], 'k] = ArenaVec::new(@cx);
                     var k = 0usize;
+                    while k < texts.len(&cx) {
+                        empty.push(@cx, table.intern(@cx, texts.at(&cx, k)));
+                        k = k + 1usize;
+                    }
+                    let known: ArenaVec[Known['k], 'k] = ArenaVec::new(@cx);
+                    k = 0usize;
                     while k < state.known.positions(&cx) {
                         match state.known.key_at(&cx, k) {
-                            Some(p) => known.push(@cx, Known.{ path: p, variant: state.known.at(&cx, p) }),
+                            Some(p) => known.push(@cx, Known.{ path: table.intern(@cx, p), variant: table.intern(@cx, state.known.at(&cx, p)) }),
                             None => (),
                         };
                         k = k + 1usize;
@@ -519,7 +527,7 @@ exposed(package) impl PlaceFlow['k] {
                     k = 0usize;
                     while k < state.opened.positions(&cx) {
                         match state.opened.key_at(&cx, k) {
-                            Some(p) => opened.push(@cx, Opened.{ path: p, brands: state.opened.at(&cx, p) }),
+                            Some(p) => opened.push(@cx, Opened.{ path: table.intern(@cx, p), brands: state.opened.at(&cx, p) }),
                             None => (),
                         };
                         k = k + 1usize;
@@ -573,7 +581,7 @@ exposed(package) impl PlaceFlow['k] {
             k = k + 1usize;
         }
         let merged = Places::new(empty, known, state.opened.clone(@cx));
-        let agreed: ArenaMap[Str['k], ArenaVec[Str['k], 'k], Unkeyed, 'k] = ArenaMap::new(@cx);
+        let agreed: ArenaMap[Str['k], ArenaVec[Name['k], 'k], Unkeyed, 'k] = ArenaMap::new(@cx);
         k = 0usize;
         while k < state.opened.positions(&cx) {
             match state.opened.key_at(&cx, k) {
@@ -634,7 +642,7 @@ exposed(package) impl PlaceFlow['k] {
             while k < plan.branded.len(&cx) {
                 let l = plan.branded.at(&cx, k);
                 if !plan.local_brands.at(&cx, l).is_subset(&cx, kept) && self.local_is_copy(@cx, plan, l) {
-                    forgotten.insert(@cx, fun.locals.at(&cx, l).name);
+                    forgotten.insert(@cx, fun.locals.at(&cx, l).name.text());
                 }
                 k = k + 1usize;
             }
@@ -674,7 +682,7 @@ exposed(package) impl PlaceFlow['k] {
     // Renames `out`'s views into the brands of the block an edge enters, and keeps those whose
     // brands are in scope there.
     fn rename_views(self, @cx: Domain!['k], out: Places['k], target: Block['k], edge: Edge['k]) {
-        let rename: ArenaMap[Str['k], Str['k], Unkeyed, 'k] = ArenaMap::new(@cx);
+        let rename: ArenaMap[Name['k], Name['k], Unkeyed, 'k] = ArenaMap::new(@cx);
         let available = self.global_brands(@cx);
         var k = 0usize;
         while k < target.brands.len(&cx) {
@@ -688,13 +696,13 @@ exposed(package) impl PlaceFlow['k] {
             }
             k = k + 1usize;
         }
-        let opened: ArenaMap[Str['k], ArenaVec[Str['k], 'k], Unkeyed, 'k] = ArenaMap::new(@cx);
+        let opened: ArenaMap[Str['k], ArenaVec[Name['k], 'k], Unkeyed, 'k] = ArenaMap::new(@cx);
         k = 0usize;
         while k < out.opened.positions(&cx) {
             match out.opened.key_at(&cx, k) {
                 Some(p) => {
                     let brands = out.opened.at(&cx, p);
-                    let renamed: ArenaVec[Str['k], 'k] = ArenaVec::new(@cx);
+                    let renamed: ArenaVec[Name['k], 'k] = ArenaVec::new(@cx);
                     var all = true;
                     var j = 0usize;
                     while j < brands.len(&cx) {
@@ -715,8 +723,8 @@ exposed(package) impl PlaceFlow['k] {
     }
 
     // The brand parameters of the function being planned, and `static`.
-    fn global_brands(self, @cx: Domain!['k]) -> ArenaSet[Str['k], Unkeyed, 'k] {
-        let out: ArenaSet[Str['k], Unkeyed, 'k] = ArenaSet::new(@cx);
+    fn global_brands(self, @cx: Domain!['k]) -> ArenaSet[Name['k], Unkeyed, 'k] {
+        let out: ArenaSet[Name['k], Unkeyed, 'k] = ArenaSet::new(@cx);
         let params = self.params.copy(&cx);
         var i = 0usize;
         while i < params.len(&cx) {
@@ -725,7 +733,7 @@ exposed(package) impl PlaceFlow['k] {
             }
             i = i + 1usize;
         }
-        out.insert(@cx, Str::from_static(&cx, "static"));
+        out.insert(@cx, self.rules.types.table.name(@cx, "static"));
         out
     }
 
@@ -750,7 +758,7 @@ exposed(package) impl PlaceFlow['k] {
             let target = Buffer!::new().put("&").write(&cx, root).save(@cx);
             let first_store = fun.blocks.find_map(&cx, |&cx, block: Block['k]| {
                 block.instrs.find_map(&cx, |&cx, instr: C::Instr['k]| {
-                    if instr.op.is(&cx, "store") && instr.args.at(&cx, 0usize).eq(&cx, target) {
+                    if instr.op.is(&cx, "store") && instr.args.at(&cx, 0usize).text().eq(&cx, target) {
                         Option::Some.(instr.pos)
                     } else { Option::None }
                 })
@@ -778,7 +786,7 @@ exposed(package) impl PlaceFlow['k] {
             let block = fun.blocks.at(&cx, b);
             let (edge, arm_known) = edge_at(&cx, block, e);
             let head = fun.blocks.at(&cx, plan.index.at(&cx, edge.target));
-            let site = sites.get_or(&cx, Buffer!::new().write(&cx, edge.target).put(" loop").save(@cx), Str::from_static(&cx, "a loop"));
+            let site = sites.get_or(&cx, Buffer!::new().write(&cx, edge.target.text()).put(" loop").save(@cx), Str::from_static(&cx, "a loop"));
             let incoming = if b == 0usize { locals_empty(@cx, fun) } else { plan.header.at(&cx, b).unwrap() };
             match plan.effects.at(&cx, b) {
                 Some(ops) => {
@@ -800,31 +808,31 @@ exposed(package) impl PlaceFlow['k] {
             var k = 0usize;
             while k < head.known.len(&cx) {
                 let want = head.known.at(&cx, k);
-                let kept = match places.known.get(&cx, want.path) {
-                    Some(v) => v.eq(&cx, want.variant),
+                let kept = match places.known.get(&cx, want.path.text()) {
+                    Some(v) => v.eq(&cx, want.variant.text()),
                     None => false,
                 };
                 if !kept {
-                    self.ownership_error(@cx, want.path, "'", Buffer!::new().put("' is assigned in ").write(&cx, site).put(", so its variant is not known when the loop repeats; match it again inside the loop").save(@cx), pos);
+                    self.ownership_error(@cx, want.path.text(), "'", Buffer!::new().put("' is assigned in ").write(&cx, site).put(", so its variant is not known when the loop repeats; match it again inside the loop").save(@cx), pos);
                 }
                 k = k + 1usize;
             }
             k = 0usize;
             while k < head.opened.len(&cx) {
                 let want = head.opened.at(&cx, k);
-                let kept = match places.opened.get(&cx, want.path) {
+                let kept = match places.opened.get(&cx, want.path.text()) {
                     Some(v) => texts_equal(&cx, v, want.brands),
                     None => false,
                 };
                 if !kept {
-                    self.ownership_error(@cx, want.path, "the view of '", Buffer!::new().put("' open where ").write(&cx, site).put(" starts is not open when it repeats").save(@cx), pos);
+                    self.ownership_error(@cx, want.path.text(), "the view of '", Buffer!::new().put("' open where ").write(&cx, site).put(" starts is not open when it repeats").save(@cx), pos);
                 }
                 k = k + 1usize;
             }
             let head_empty: ArenaSet[Str['k], Unkeyed, 'k] = ArenaSet::new(@cx);
             k = 0usize;
             while k < head.empty.len(&cx) {
-                head_empty.insert(@cx, head.empty.at(&cx, k));
+                head_empty.insert(@cx, head.empty.at(&cx, k).text());
                 k = k + 1usize;
             }
             let consumed = places.empty.keys(@cx);
@@ -854,11 +862,11 @@ exposed(package) impl PlaceFlow['k] {
         let c = self.rules;
         let fun = plan.fun;
         let flow = self;
-        let parameters: ArenaSet[Str['k], Unkeyed, 'k] = ArenaSet::new(@cx);
+        let parameters: ArenaSet[Name['k], Unkeyed, 'k] = ArenaSet::new(@cx);
         let entry = fun.blocks.at(&cx, 0usize);
         var i = 0usize;
         while i < entry.params.len(&cx) {
-            if entry.params.at(&cx, i).name.starts_with(&cx, Str::from_static(&cx, "&")) {
+            if entry.params.at(&cx, i).name.text().starts_with(&cx, Str::from_static(&cx, "&")) {
                 parameters.insert(@cx, entry.params.at(&cx, i).name);
             }
             i = i + 1usize;
@@ -887,13 +895,13 @@ exposed(package) impl PlaceFlow['k] {
                             match roots.key_at(&cx, k) {
                                 Some(root) => {
                                     if parameters.contains(&cx, root) {
-                                        if !flow.places(&cx).full(&cx, root) {
-                                            flow.ownership_error(@cx, root, "lent value '", Str::from_static(&cx, "' must be restored before return"), pos);
+                                        if !flow.places(&cx).full(&cx, root.text()) {
+                                            flow.ownership_error(@cx, root.text(), "lent value '", Str::from_static(&cx, "' must be restored before return"), pos);
                                         }
                                     } else {
-                                        match c.discardable(@cx, root, roots.at(&cx, root)) {
+                                        match c.discardable(@cx, root.text(), roots.at(&cx, root)) {
                                             Ok(free) => if !free {
-                                                flow.ownership_error(@cx, root, "linear value '", Str::from_static(&cx, "' is not consumed before return"), pos);
+                                                flow.ownership_error(@cx, root.text(), "linear value '", Str::from_static(&cx, "' is not consumed before return"), pos);
                                             },
                                             Err(_m) => (),
                                         };
@@ -925,11 +933,11 @@ exposed(package) impl PlaceFlow['k] {
                     var k = 0usize;
                     while k < target.empty.len(&cx) {
                         let path = target.empty.at(&cx, k);
-                        if !facts.proves_discardable(&cx, outgoing, path) {
-                            match c.storage_discardable(@cx, path) {
+                        if !facts.proves_discardable(&cx, outgoing, path.text()) {
+                            match c.storage_discardable(@cx, path.text()) {
                                 Ok(free) => if !free {
-                                    let site = sites.get_or(&cx, edge.target, Str::from_static(&cx, "on some paths"));
-                                    flow.ownership_error(@cx, path, "linear value '", Buffer!::new().put("' remains live ").write(&cx, site).save(@cx), term_pos(block.term));
+                                    let site = sites.get_or(&cx, edge.target.text(), Str::from_static(&cx, "on some paths"));
+                                    flow.ownership_error(@cx, path.text(), "linear value '", Buffer!::new().put("' remains live ").write(&cx, site).save(@cx), term_pos(block.term));
                                 },
                                 Err(_m) => (),
                             };
@@ -1049,23 +1057,23 @@ exposed(package) impl PlaceFlow['k] {
         while i < instr.args.len(&cx) {
             let arg = instr.args.at(&cx, i);
             if lends(&cx, arg) {
-                if !places.full(&cx, arg) {
-                    self.ownership_error(@cx, arg, "value '", Str::from_static(&cx, "' has been moved and cannot be lent"), instr.pos);
+                if !places.full(&cx, arg.text()) {
+                    self.ownership_error(@cx, arg.text(), "value '", Str::from_static(&cx, "' has been moved and cannot be lent"), instr.pos);
                 }
-                self.variant_known(@cx, arg, instr.pos);
+                self.variant_known(@cx, arg.text(), instr.pos);
                 count = count + 1usize;
             }
             i = i + 1usize;
         }
         if count > 1usize {
             let reads = self.shared_reads(@cx, instr);
-            let whole = instr.args.filter(@cx, |&cx, arg| lends(&cx, arg) && !reads.contains(&cx, arg));
+            let whole = instr.args.filter(@cx, |&cx, arg| lends(&cx, arg) && !reads.contains(&cx, arg.text()));
             self.lent_apart(@cx, whole, instr.pos);
             var w = 0usize;
             while w < whole.len(&cx) {
                 var r = 0usize;
                 while r < reads.len(&cx) {
-                    if overlap(&cx, whole.at(&cx, w), reads.at(&cx, r)) {
+                    if overlap(&cx, whole.at(&cx, w).text(), reads.at(&cx, r)) {
                         self.ownership_error(@cx, reads.at(&cx, r), "'", Str::from_static(&cx, "' overlaps another place the same call lends"), instr.pos);
                     }
                     r = r + 1usize;
@@ -1100,7 +1108,7 @@ exposed(package) impl PlaceFlow['k] {
                 Some(x) => x,
                 None => return out,
             }
-        } else if callee.starts_with(&cx, Str::from_static(&cx, "%")) {
+        } else if callee.text().starts_with(&cx, Str::from_static(&cx, "%")) {
             return out;
         } else {
             match program.funs.get(&cx, callee) {
@@ -1112,9 +1120,9 @@ exposed(package) impl PlaceFlow['k] {
         while k < instr.args.len(&cx) {
             let arg = instr.args.at(&cx, k);
             if shared.contains(&cx, k - fixed) && lends(&cx, arg) {
-                match self.rules.place_type(@cx, arg) {
+                match self.rules.place_type(@cx, arg.text()) {
                     Ok(t) => if self.rules.copy_type(@cx, t) {
-                        out.push(@cx, arg);
+                        out.push(@cx, arg.text());
                     },
                     Err(_message) => return ArenaVec::new(@cx),
                 };
@@ -1125,13 +1133,13 @@ exposed(package) impl PlaceFlow['k] {
     }
 
     // The places one call lends are apart: none overlaps another.
-    fn lent_apart(self, @cx: Domain!['k], paths: ArenaVec[Str['k], 'k], pos: Pos) {
+    fn lent_apart(self, @cx: Domain!['k], paths: ArenaVec[Name['k], 'k], pos: Pos) {
         var i = 0usize;
         while i < paths.len(&cx) {
             var j = i + 1usize;
             while j < paths.len(&cx) {
-                if overlap(&cx, paths.at(&cx, i), paths.at(&cx, j)) {
-                    self.ownership_error(@cx, paths.at(&cx, j), "'", Str::from_static(&cx, "' overlaps another place the same call lends"), pos);
+                if overlap(&cx, paths.at(&cx, i).text(), paths.at(&cx, j).text()) {
+                    self.ownership_error(@cx, paths.at(&cx, j).text(), "'", Str::from_static(&cx, "' overlaps another place the same call lends"), pos);
                 }
                 j = j + 1usize;
             }
@@ -1207,9 +1215,9 @@ exposed(package) impl PlaceFlow['k] {
                     }
                     if !places.known.is_empty(&cx) || !places.opened.is_empty(&cx) {
                         let reads = self.shared_reads(@cx, instr);
-                        instr.args.each(@cx, |@cx, arg: Str['k]| {
-                            if lends(&cx, arg) && !reads.contains(&cx, arg) {
-                                places.forget(@cx, arg, true);
+                        instr.args.each(@cx, |@cx, arg: Name['k]| {
+                            if lends(&cx, arg) && !reads.contains(&cx, arg.text()) {
+                                places.forget(@cx, arg.text(), true);
                             }
                         });
                     }

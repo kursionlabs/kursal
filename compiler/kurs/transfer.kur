@@ -8,7 +8,7 @@ use std::mem::Ref;
 use std::str::Str;
 use std::arena::{Domain!, copy_str, ref_in};
 use package::kurs::core::{Arm, Binding, Block, ConstDecl, Data, Edge, Exposure, Extern, Fun, Instance, Instr, Known,
-    Member, Meta, MetaState, Method, ModuleId, Opened, Param, Premise, Program, Seq, Terminator, Trait, Type, TypeDecl, TypeTable};
+    Member, Meta, MetaState, Method, ModuleId, Name, Opened, Param, Premise, Program, Seq, Terminator, Trait, Type, TypeDecl, Tables};
 use package::support::hash::Unkeyed;
 use std::collections::arena_map::ArenaMap;
 use package::kurs::sexpr::Form;
@@ -47,17 +47,47 @@ fn copy_plain(&from: Domain!['a], @to: Domain!['b], items: ArenaVec[T, 'a]) -> A
 
 // ------------------------------------------------------------------ types --
 
-// Where types are copied to: the target compilation's table, and the copy of each type copied so far,
-// by the source type's identity, so each distinct type is copied once.
+// Where types and names are copied to: the target compilation's table, and the copy of each type and
+// name copied so far, by the source's identity, so each distinct one is copied once.
 forall 'b.
 exposed struct TypeCopy {
-    table: TypeTable['b],
+    table: Tables['b],
     copied: ArenaMap[usize, Type['b], Unkeyed, 'b],
+    names: ArenaMap[usize, Name['b], Unkeyed, 'b],
 }
 
 forall 'b.
-fn type_copy(@to: Domain!['b], table: TypeTable['b]) -> TypeCopy['b] {
-    TypeCopy.{ table, copied: ArenaMap::new(@to) }
+fn type_copy(@to: Domain!['b], table: Tables['b]) -> TypeCopy['b] {
+    TypeCopy.{ table, copied: ArenaMap::new(@to), names: ArenaMap::new(@to) }
+}
+
+// `name` made in the target table.
+forall 'a, 'b.
+fn copy_name(&from: Domain!['a], @to: Domain!['b], copies: TypeCopy['b], name: Name['a]) -> Name['b] {
+    match copies.names.get(&to, name.address()) {
+        Some(found) => found,
+        None => {
+            let made = copies.table.intern(@to, copy_str(name.text(), &from, @to));
+            copies.names.insert(@to, name.address(), made);
+            made
+        },
+    }
+}
+
+forall 'a, 'b.
+fn copy_names(&from: Domain!['a], @to: Domain!['b], copies: TypeCopy['b], items: ArenaVec[Name['a], 'a]) -> ArenaVec[Name['b], 'b] {
+    copy_seq_names(&from, @to, copies, Seq::view(items))
+}
+
+forall 'a, 'b.
+fn copy_seq_names(&from: Domain!['a], @to: Domain!['b], copies: TypeCopy['b], items: Seq[Name['a], 'a]) -> ArenaVec[Name['b], 'b] {
+    let out: ArenaVec[Name['b], 'b] = ArenaVec::new(@to);
+    var i = 0usize;
+    while i < items.len(&from) {
+        out.push(@to, copy_name(&from, @to, copies, items.at(&from, i)));
+        i = i + 1usize;
+    }
+    out
 }
 
 forall 'a, 'b.
@@ -68,9 +98,9 @@ fn copy_type(@from: Domain!['a], @to: Domain!['b], copies: TypeCopy['b], t: Type
     };
     let table = copies.table;
     let out = match t.kind(&from) {
-        Prim(name) => table.prim(@to, copy_str(name, &from, @to)),
+        Prim(name) => table.prim(@to, copy_name(&from, @to, copies, name)),
         Never => table.never(@to),
-        Named(name, args) => table.named(@to, copy_str(name, &from, @to), copy_seq_types(@from, @to, copies, args)),
+        Named(name, args) => table.named(@to, copy_name(&from, @to, copies, name), copy_seq_types(@from, @to, copies, args)),
         Struct(members) => table.structure(@to, copy_members(@from, @to, copies, members)),
         Enum(members) => table.enumeration(@to, copy_members(@from, @to, copies, members)),
         Tuple(items) => table.tuple_of(@to, copy_seq_types(@from, @to, copies, items)),
@@ -79,10 +109,10 @@ fn copy_type(@from: Domain!['a], @to: Domain!['b], copies: TypeCopy['b], t: Type
         NonNull(inner) => table.non_null(@to, copy_type(@from, @to, copies, inner)),
         Obligation(inner) => table.obligation(@to, copy_type(@from, @to, copies, inner)),
         Ownership(inner) => table.ownership(@to, copy_type(@from, @to, copies, inner)),
-        Skolem(name) => table.skolem(@to, copy_str(name, &from, @to)),
+        Skolem(name) => table.skolem(@to, copy_name(&from, @to, copies, name)),
         Brand(inner) => table.brand(@to, copy_type(@from, @to, copies, inner)),
-        Exists(labels, body) => table.existential(@to, copy_seq_texts(&from, @to, labels), copy_type(@from, @to, copies, body)),
-        Foreach(f) => table.foreach_type(@to, copy_str(f.binder, &from, @to), f.indirect, copy_type(@from, @to, copies, f.source),
+        Exists(labels, body) => table.existential(@to, copy_seq_names(&from, @to, copies, labels), copy_type(@from, @to, copies, body)),
+        Foreach(f) => table.foreach_type(@to, copy_name(&from, @to, copies, f.binder), f.indirect, copy_type(@from, @to, copies, f.source),
             copy_type(@from, @to, copies, f.body)),
         Fn(f) => table.function(@to, copy_seq_types(@from, @to, copies, f.params), copy_type(@from, @to, copies, f.ret),
             f.is_unsafe, copy_seq_plain(&from, @to, f.places), copy_seq_plain(&from, @to, f.shared)),
@@ -107,17 +137,6 @@ fn copy_seq_types(@from: Domain!['a], @to: Domain!['b], copies: TypeCopy['b], it
     var i = 0usize;
     while i < items.len(&from) {
         out.push(@to, copy_type(@from, @to, copies, items.at(&from, i)));
-        i = i + 1usize;
-    }
-    out
-}
-
-forall 'a, 'b.
-fn copy_seq_texts(&from: Domain!['a], @to: Domain!['b], items: Seq[Str['a], 'a]) -> ArenaVec[Str['b], 'b] {
-    let out: ArenaVec[Str['b], 'b] = ArenaVec::new(@to);
-    var i = 0usize;
-    while i < items.len(&from) {
-        out.push(@to, copy_str(items.at(&from, i), &from, @to));
         i = i + 1usize;
     }
     out
@@ -148,19 +167,19 @@ fn copy_members(@from: Domain!['a], @to: Domain!['b], copies: TypeCopy['b], item
     var i = 0usize;
     while i < items.len(&from) {
         let m = items.at(&from, i);
-        out.push(@to, Member.{ name: copy_str(m.name, &from, @to), ty: copy_type(@from, @to, copies, m.ty) });
+        out.push(@to, Member.{ name: copy_name(&from, @to, copies, m.name), ty: copy_type(@from, @to, copies, m.ty) });
         i = i + 1usize;
     }
     out
 }
 
 forall 'a, 'b.
-fn copy_params(&from: Domain!['a], @to: Domain!['b], items: ArenaVec[Param['a], 'a]) -> ArenaVec[Param['b], 'b] {
+fn copy_params(&from: Domain!['a], @to: Domain!['b], copies: TypeCopy['b], items: ArenaVec[Param['a], 'a]) -> ArenaVec[Param['b], 'b] {
     let out: ArenaVec[Param['b], 'b] = ArenaVec::new(@to);
     var i = 0usize;
     while i < items.len(&from) {
         let p = items.at(&from, i);
-        out.push(@to, Param.{ name: copy_str(p.name, &from, @to), kind: p.kind });
+        out.push(@to, Param.{ name: copy_name(&from, @to, copies, p.name), kind: p.kind });
         i = i + 1usize;
     }
     out
@@ -172,7 +191,7 @@ fn copy_premises(@from: Domain!['a], @to: Domain!['b], copies: TypeCopy['b], ite
     var i = 0usize;
     while i < items.len(&from) {
         let p = items.at(&from, i);
-        out.push(@to, Premise.{ trait_name: copy_str(p.trait_name, &from, @to), args: copy_types(@from, @to, copies, p.args) });
+        out.push(@to, Premise.{ trait_name: copy_name(&from, @to, copies, p.trait_name), args: copy_types(@from, @to, copies, p.args) });
         i = i + 1usize;
     }
     out
@@ -199,37 +218,37 @@ fn copy_exposure(&from: Domain!['a], @to: Domain!['b], exposure: Option[Exposure
 forall 'a, 'b.
 fn copy_type_decl(@from: Domain!['a], @to: Domain!['b], copies: TypeCopy['b], d: TypeDecl['a]) -> TypeDecl['b] {
     let exposure = copy_exposure(&from, @to, d.exposure);
-    TypeDecl.{ name: copy_str(d.name, &from, @to), params: copy_params(&from, @to, d.params),
+    TypeDecl.{ name: copy_name(&from, @to, copies, d.name), params: copy_params(&from, @to, copies, d.params),
         premises: copy_premises(@from, @to, copies, d.premises), body: copy_type(@from, @to, copies, d.body), home: copy_home(&from, @to, d.home), exposure }
 }
 
 forall 'a, 'b.
 fn copy_instr(@from: Domain!['a], @to: Domain!['b], copies: TypeCopy['b], i: Instr['a]) -> Instr['b] {
-    Instr.{ lhs: copy_texts(&from, @to, i.lhs), op: copy_str(i.op, &from, @to), args: copy_texts(&from, @to, i.args),
+    Instr.{ lhs: copy_names(&from, @to, copies, i.lhs), op: copy_str(i.op, &from, @to), args: copy_names(&from, @to, copies, i.args),
         ty: copy_option_type(@from, @to, copies, i.ty), tys: copy_types(@from, @to, copies, i.tys), lit: copy_option_text(&from, @to, i.lit),
-        is_unsafe: i.is_unsafe, binders: copy_texts(&from, @to, i.binders), pos: i.pos }
+        is_unsafe: i.is_unsafe, binders: copy_names(&from, @to, copies, i.binders), pos: i.pos }
 }
 
 forall 'a, 'b.
 fn copy_edge(@from: Domain!['a], @to: Domain!['b], copies: TypeCopy['b], e: Edge['a]) -> Edge['b] {
-    Edge.{ target: copy_str(e.target, &from, @to), args: copy_texts(&from, @to, e.args), tys: copy_types(@from, @to, copies, e.tys) }
+    Edge.{ target: copy_name(&from, @to, copies, e.target), args: copy_names(&from, @to, copies, e.args), tys: copy_types(@from, @to, copies, e.tys) }
 }
 
 forall 'a, 'b.
 fn copy_terminator(@from: Domain!['a], @to: Domain!['b], copies: TypeCopy['b], t: Terminator['a]) -> Terminator['b] {
     match t {
-        Ret(value, pos) => Terminator::Ret.(copy_str(value, &from, @to), pos),
+        Ret(value, pos) => Terminator::Ret.(copy_name(&from, @to, copies, value), pos),
         Jmp(edge, pos) => Terminator::Jmp.(copy_edge(@from, @to, copies, edge), pos),
-        Jnz(cond, then, other, pos) => Terminator::Jnz.(copy_str(cond, &from, @to), copy_edge(@from, @to, copies, then), copy_edge(@from, @to, copies, other), pos),
+        Jnz(cond, then, other, pos) => Terminator::Jnz.(copy_name(&from, @to, copies, cond), copy_edge(@from, @to, copies, then), copy_edge(@from, @to, copies, other), pos),
         Switch(scrutinee, ty, arms, pos) => {
             let out: ArenaVec[Arm['b], 'b] = ArenaVec::new(@to);
             var i = 0usize;
             while i < arms.len(&from) {
                 let arm = arms.at(&from, i);
-                out.push(@to, Arm.{ variant: copy_str(arm.variant, &from, @to), edge: copy_edge(@from, @to, copies, arm.edge) });
+                out.push(@to, Arm.{ variant: copy_name(&from, @to, copies, arm.variant), edge: copy_edge(@from, @to, copies, arm.edge) });
                 i = i + 1usize;
             }
-            Terminator::Switch.(copy_str(scrutinee, &from, @to), copy_type(@from, @to, copies, ty), out, pos)
+            Terminator::Switch.(copy_name(&from, @to, copies, scrutinee), copy_type(@from, @to, copies, ty), out, pos)
         },
         Unreachable(pos) => Terminator::Unreachable.(pos),
     }
@@ -241,7 +260,7 @@ fn copy_bindings(@from: Domain!['a], @to: Domain!['b], copies: TypeCopy['b], ite
     var i = 0usize;
     while i < items.len(&from) {
         let b = items.at(&from, i);
-        out.push(@to, Binding.{ name: copy_str(b.name, &from, @to), ty: copy_type(@from, @to, copies, b.ty) });
+        out.push(@to, Binding.{ name: copy_name(&from, @to, copies, b.name), ty: copy_type(@from, @to, copies, b.ty) });
         i = i + 1usize;
     }
     out
@@ -259,18 +278,18 @@ fn copy_block(@from: Domain!['a], @to: Domain!['b], copies: TypeCopy['b], b: Blo
     i = 0usize;
     while i < b.known.len(&from) {
         let k = b.known.at(&from, i);
-        known.push(@to, Known.{ path: copy_str(k.path, &from, @to), variant: copy_str(k.variant, &from, @to) });
+        known.push(@to, Known.{ path: copy_name(&from, @to, copies, k.path), variant: copy_name(&from, @to, copies, k.variant) });
         i = i + 1usize;
     }
     let opened: ArenaVec[Opened['b], 'b] = ArenaVec::new(@to);
     i = 0usize;
     while i < b.opened.len(&from) {
         let o = b.opened.at(&from, i);
-        opened.push(@to, Opened.{ path: copy_str(o.path, &from, @to), brands: copy_texts(&from, @to, o.brands) });
+        opened.push(@to, Opened.{ path: copy_name(&from, @to, copies, o.path), brands: copy_names(&from, @to, copies, o.brands) });
         i = i + 1usize;
     }
-    Block.{ label: copy_str(b.label, &from, @to), params: copy_bindings(@from, @to, copies, b.params), instrs, term: copy_terminator(@from, @to, copies, b.term),
-        brands: copy_texts(&from, @to, b.brands), empty: copy_texts(&from, @to, b.empty), known, opened, pos: b.pos }
+    Block.{ label: copy_name(&from, @to, copies, b.label), params: copy_bindings(@from, @to, copies, b.params), instrs, term: copy_terminator(@from, @to, copies, b.term),
+        brands: copy_names(&from, @to, copies, b.brands), empty: copy_names(&from, @to, copies, b.empty), known, opened, pos: b.pos }
 }
 
 forall 'a, 'b.
@@ -281,7 +300,7 @@ fn copy_fun(@from: Domain!['a], @to: Domain!['b], copies: TypeCopy['b], f: Fun['
         blocks.push(@to, copy_block(@from, @to, copies, f.blocks.at(&from, i)));
         i = i + 1usize;
     }
-    Fun.{ name: copy_str(f.name, &from, @to), params: copy_params(&from, @to, f.params), premises: copy_premises(@from, @to, copies, f.premises),
+    Fun.{ name: copy_name(&from, @to, copies, f.name), params: copy_params(&from, @to, copies, f.params), premises: copy_premises(@from, @to, copies, f.premises),
         ret: copy_type(@from, @to, copies, f.ret), ptypes: copy_types(@from, @to, copies, f.ptypes), blocks, locals: copy_bindings(@from, @to, copies, f.locals),
         is_unsafe: f.is_unsafe, home: copy_home(&from, @to, f.home), pos: f.pos, shared: copy_plain(&from, @to, f.shared), inline: f.inline,
         exposure: copy_exposure(&from, @to, f.exposure) }
@@ -306,7 +325,7 @@ fn copy_instance(@from: Domain!['a], @to: Domain!['b], copies: TypeCopy['b], ins
         methods.push(@to, copy_fun(@from, @to, copies, inst.methods.at(&from, i)));
         i = i + 1usize;
     }
-    Instance.{ trait_name: copy_str(inst.trait_name, &from, @to), params: copy_params(&from, @to, inst.params),
+    Instance.{ trait_name: copy_name(&from, @to, copies, inst.trait_name), params: copy_params(&from, @to, copies, inst.params),
         premises: copy_premises(@from, @to, copies, inst.premises), head: copy_types(@from, @to, copies, inst.head), methods,
         home: copy_home(&from, @to, inst.home), pos: inst.pos, is_unsafe: inst.is_unsafe }
 }
@@ -317,12 +336,12 @@ fn copy_trait(@from: Domain!['a], @to: Domain!['b], copies: TypeCopy['b], t: Tra
     var i = 0usize;
     while i < t.methods.len(&from) {
         let m = t.methods.at(&from, i);
-        methods.push(@to, Method.{ name: copy_str(m.name, &from, @to), ret: copy_type(@from, @to, copies, m.ret), ptypes: copy_types(@from, @to, copies, m.ptypes),
+        methods.push(@to, Method.{ name: copy_name(&from, @to, copies, m.name), ret: copy_type(@from, @to, copies, m.ret), ptypes: copy_types(@from, @to, copies, m.ptypes),
             is_unsafe: m.is_unsafe, places: copy_plain(&from, @to, m.places), shared: copy_plain(&from, @to, m.shared),
-            params: copy_params(&from, @to, m.params) });
+            params: copy_params(&from, @to, copies, m.params) });
         i = i + 1usize;
     }
-    Trait.{ name: copy_str(t.name, &from, @to), params: copy_texts(&from, @to, t.params), methods, home: copy_home(&from, @to, t.home),
+    Trait.{ name: copy_name(&from, @to, copies, t.name), params: copy_names(&from, @to, copies, t.params), methods, home: copy_home(&from, @to, t.home),
         param_kinds: copy_plain(&from, @to, t.param_kinds), is_unsafe: t.is_unsafe }
 }
 
@@ -333,7 +352,7 @@ fn copy_program(@from: Domain!['a], @to: Domain!['b], copies: TypeCopy['b], p: P
     var i = 0usize;
     while i < p.types.positions(&from) {
         match p.types.key_at(&from, i) {
-            Some(name) => { out.types.insert(@to, copy_str(name, &from, @to), copy_type_decl(@from, @to, copies, p.types.at(&from, name))); },
+            Some(name) => { out.types.insert(@to, copy_name(&from, @to, copies, name), copy_type_decl(@from, @to, copies, p.types.at(&from, name))); },
             None => (),
         };
         i = i + 1usize;
@@ -341,7 +360,7 @@ fn copy_program(@from: Domain!['a], @to: Domain!['b], copies: TypeCopy['b], p: P
     i = 0usize;
     while i < p.funs.positions(&from) {
         match p.funs.key_at(&from, i) {
-            Some(name) => { out.funs.insert(@to, copy_str(name, &from, @to), copy_fun(@from, @to, copies, p.funs.at(&from, name))); },
+            Some(name) => { out.funs.insert(@to, copy_name(&from, @to, copies, name), copy_fun(@from, @to, copies, p.funs.at(&from, name))); },
             None => (),
         };
         i = i + 1usize;
@@ -351,7 +370,7 @@ fn copy_program(@from: Domain!['a], @to: Domain!['b], copies: TypeCopy['b], p: P
         match p.externs.key_at(&from, i) {
             Some(name) => {
                 let x = p.externs.at(&from, name);
-                out.externs.insert(@to, copy_str(name, &from, @to), Extern.{ name: copy_str(x.name, &from, @to), ret: copy_type(@from, @to, copies, x.ret),
+                out.externs.insert(@to, copy_name(&from, @to, copies, name), Extern.{ name: copy_name(&from, @to, copies, x.name), ret: copy_type(@from, @to, copies, x.ret),
                     ptypes: copy_types(@from, @to, copies, x.ptypes), pos: x.pos });
             },
             None => (),
@@ -363,7 +382,7 @@ fn copy_program(@from: Domain!['a], @to: Domain!['b], copies: TypeCopy['b], p: P
         match p.datas.key_at(&from, i) {
             Some(name) => {
                 let d = p.datas.at(&from, name);
-                out.datas.insert(@to, copy_str(name, &from, @to), Data.{ name: copy_str(d.name, &from, @to), ty: copy_type(@from, @to, copies, d.ty),
+                out.datas.insert(@to, copy_name(&from, @to, copies, name), Data.{ name: copy_name(&from, @to, copies, d.name), ty: copy_type(@from, @to, copies, d.ty),
                     init: copy_form(@from, @to, d.init), home: copy_home(&from, @to, d.home) });
             },
             None => (),
@@ -375,7 +394,7 @@ fn copy_program(@from: Domain!['a], @to: Domain!['b], copies: TypeCopy['b], p: P
         match p.consts.key_at(&from, i) {
             Some(name) => {
                 let c = p.consts.at(&from, name);
-                out.consts.insert(@to, copy_str(name, &from, @to), ConstDecl.{ name: copy_str(c.name, &from, @to), ty: copy_type(@from, @to, copies, c.ty),
+                out.consts.insert(@to, copy_name(&from, @to, copies, name), ConstDecl.{ name: copy_name(&from, @to, copies, c.name), ty: copy_type(@from, @to, copies, c.ty),
                     lit: copy_str(c.lit, &from, @to), home: copy_home(&from, @to, c.home) });
             },
             None => (),
@@ -385,7 +404,7 @@ fn copy_program(@from: Domain!['a], @to: Domain!['b], copies: TypeCopy['b], p: P
     i = 0usize;
     while i < p.traits.positions(&from) {
         match p.traits.key_at(&from, i) {
-            Some(name) => { out.traits.insert(@to, copy_str(name, &from, @to), copy_trait(@from, @to, copies, p.traits.at(&from, name))); },
+            Some(name) => { out.traits.insert(@to, copy_name(&from, @to, copies, name), copy_trait(@from, @to, copies, p.traits.at(&from, name))); },
             None => (),
         };
         i = i + 1usize;
@@ -401,7 +420,7 @@ fn copy_program(@from: Domain!['a], @to: Domain!['b], copies: TypeCopy['b], p: P
                     copied.push(@to, copy_instance(@from, @to, copies, insts.at(&from, k)));
                     k = k + 1usize;
                 }
-                out.instances.insert(@to, copy_str(name, &from, @to), copied);
+                out.instances.insert(@to, copy_name(&from, @to, copies, name), copied);
             },
             None => (),
         };

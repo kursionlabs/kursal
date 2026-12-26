@@ -9,7 +9,7 @@ use std::str::Str;
 use std::arena::{Domain!, concat};
 use std::buffer::Buffer!;
 use std::fmt::Write;
-use package::kurs::core::{Binding, Edge, ExposureMode, Fun, Instr, Kind, Member, ModuleId, Param, Premise, Program, Seq, Terminator, Type};
+use package::kurs::core::{Binding, Edge, ExposureMode, Fun, Instr, Kind, Member, ModuleId, Name, Param, joined, texts, Premise, Program, Seq, Terminator, Type};
 use package::kurs::core as C;
 use package::kurs::sexpr::Form;
 use package::syntax::ast::no_pos;
@@ -30,11 +30,11 @@ fn is_copy(kind: Kind) -> bool {
 }
 
 forall 'k.
-fn brands(@cx: Domain!['k], names: Seq[Str['k], 'k]) -> Str['k] {
+fn brands(@cx: Domain!['k], names: Seq[Name['k], 'k]) -> Str['k] {
     let out: ArenaVec[Str['k], 'k] = ArenaVec::new(@cx);
     var i = 0usize;
     while i < names.len(&cx) {
-        out.push(@cx, brand(@cx, names.at(&cx, i)));
+        out.push(@cx, brand(@cx, names.at(&cx, i).text()));
         i = i + 1usize;
     }
     out.join(@cx, ", ")
@@ -73,7 +73,7 @@ fn arguments(@cx: Domain!['k], types: Seq[Type['k], 'k], depth: usize) -> Str['k
 
 forall 'k.
 fn premise_text(@cx: Domain!['k], required: Premise['k]) -> Str['k] {
-    Buffer!::new().write(&cx, required.trait_name).put("[").write(&cx, type_texts(@cx, Seq::view(required.args), 0usize).join(@cx, ", ")).put("]").save(@cx)
+    Buffer!::new().write(&cx, required.trait_name.text()).put("[").write(&cx, type_texts(@cx, Seq::view(required.args), 0usize).join(@cx, ", ")).put("]").save(@cx)
 }
 
 forall 'k.
@@ -83,7 +83,7 @@ fn quantifier(@cx: Domain!['k], params: ArenaVec[Param['k], 'k], premises: Arena
     var i = 0usize;
     while i < params.len(&cx) {
         let param = params.at(&cx, i);
-        names.push(@cx, if is_brand(param.kind) { brand(@cx, param.name) } else { param.name });
+        names.push(@cx, if is_brand(param.kind) { brand(@cx, param.name.text()) } else { param.name.text() });
         if is_copy(param.kind) {
             bounds.push(@cx, Buffer!::new().writef_with(&cx, f"Copy[{param.name}]").save(@cx));
         }
@@ -122,7 +122,7 @@ fn members_text(@cx: Domain!['k], kind: Str['static], members: Seq[Member['k], '
     let rows: ArenaVec[Str['k], 'k] = ArenaVec::new(@cx);
     var i = 0usize;
     while i < members.len(&cx) {
-        rows.push(@cx, Buffer!::new().write(&cx, indentation(@cx, depth + 1usize)).write(&cx, members.at(&cx, i).name).put(": ")
+        rows.push(@cx, Buffer!::new().write(&cx, indentation(@cx, depth + 1usize)).write(&cx, members.at(&cx, i).name.text()).put(": ")
             .write(&cx, type_text(@cx, members.at(&cx, i).ty, depth + 1usize)).put(";").save(@cx));
         i = i + 1usize;
     }
@@ -132,10 +132,10 @@ fn members_text(@cx: Domain!['k], kind: Str['static], members: Seq[Member['k], '
 forall 'k.
 fn type_text(@cx: Domain!['k], ty: Type['k], depth: usize) -> Str['k] {
     match ty.kind(&cx) {
-        Prim(name) => name,
-        Named(name, args) => if args.is_empty(&cx) { name } else { concat(@cx, name, arguments(@cx, args, depth)) },
+        Prim(name) => name.text(),
+        Named(name, args) => if args.is_empty(&cx) { name.text() } else { concat(@cx, name.text(), arguments(@cx, args, depth)) },
         Never => Str::from_static(&cx, "Never"),
-        Skolem(label) => brand(@cx, label),
+        Skolem(label) => brand(@cx, label.text()),
         Brand(witness) => Buffer!::new().put("Brand[").write(&cx, type_text(@cx, witness, depth)).put("]").save(@cx),
         NonNull(inner) => Buffer!::new().put("NonNull[").write(&cx, type_text(@cx, inner, depth)).put("]").save(@cx),
         Obligation(inner) => Buffer!::new().put("Obligation[").write(&cx, type_text(@cx, inner, depth)).put("]").save(@cx),
@@ -155,7 +155,7 @@ fn type_text(@cx: Domain!['k], ty: Type['k], depth: usize) -> Str['k] {
         Struct(fields) => members_text(@cx, "struct", fields, depth),
         Enum(variants) => members_text(@cx, "enum", variants, depth),
         Exists(binders, body) => Buffer!::new().put("exists ").write(&cx, brands(@cx, binders)).put(". ").write(&cx, type_text(@cx, body, depth)).save(@cx),
-        Foreach(f) => Buffer!::new().put("foreach ").put(if f.indirect { "*" } else { "" }).write(&cx, f.binder).put(" of ")
+        Foreach(f) => Buffer!::new().put("foreach ").put(if f.indirect { "*" } else { "" }).write(&cx, f.binder.text()).put(" of ")
             .write(&cx, type_text(@cx, f.source, depth)).put(" => ").write(&cx, type_text(@cx, f.body, depth)).save(@cx),
         Fn(f) => {
             let modes: ArenaVec[Str['k], 'k] = ArenaVec::new(@cx);
@@ -173,7 +173,7 @@ fn type_text(@cx: Domain!['k], ty: Type['k], depth: usize) -> Str['k] {
 
 forall 'k.
 fn edge_text(@cx: Domain!['k], edge: Edge['k]) -> Str['k] {
-    Buffer!::new().write(&cx, edge.target).write(&cx, arguments(@cx, Seq::view(edge.tys), 0usize)).put("(").write(&cx, edge.args.join(@cx, ", ")).put(")").save(@cx)
+    Buffer!::new().write(&cx, edge.target.text()).write(&cx, arguments(@cx, Seq::view(edge.tys), 0usize)).put("(").write(&cx, joined(@cx, edge.args, ", ")).put(")").save(@cx)
 }
 
 forall 'k.
@@ -188,24 +188,24 @@ fn instruction_text(@cx: Domain!['k], instr: Instr['k], depth: usize, omit_unit:
         Some(l) => l,
         None => Str::from_static(&cx, ""),
     };
-    let lhs = if instr.lhs.len(&cx) == 1usize { instr.lhs.at(&cx, 0usize) } else { Buffer!::new().put("(").write(&cx, instr.lhs.join(@cx, ", ")).put(")").save(@cx) };
+    let lhs = if instr.lhs.len(&cx) == 1usize { instr.lhs.at(&cx, 0usize).text() } else { Buffer!::new().put("(").write(&cx, joined(@cx, instr.lhs, ", ")).put(")").save(@cx) };
     let prefix = if instr.is_unsafe { Str::from_static(&cx, "unsafe ") } else { Str::from_static(&cx, "") };
     if op.is(&cx, "open") {
-        let binding = if omit_unit && args.at(&cx, 0usize).starts_with(&cx, Str::from_static(&cx, "&")) { Str::from_static(&cx, "") } else { concat(@cx, lhs, Str::from_static(&cx, " = ")) };
-        return Buffer!::new().write(&cx, prefix).put("exists ").write(&cx, brands(@cx, Seq::view(instr.binders))).put(". ").write(&cx, binding).put("open ").write(&cx, args.at(&cx, 0usize)).put(";").save(@cx);
+        let binding = if omit_unit && args.at(&cx, 0usize).text().starts_with(&cx, Str::from_static(&cx, "&")) { Str::from_static(&cx, "") } else { concat(@cx, lhs, Str::from_static(&cx, " = ")) };
+        return Buffer!::new().write(&cx, prefix).put("exists ").write(&cx, brands(@cx, Seq::view(instr.binders))).put(". ").write(&cx, binding).put("open ").write(&cx, args.at(&cx, 0usize).text()).put(";").save(@cx);
     }
     let rhs = if op.is(&cx, "pack") {
-        Buffer!::new().put("pack ").write(&cx, type_texts(@cx, Seq::view(instr.tys), 0usize).join(@cx, ", ")).put(". ").write(&cx, args.at(&cx, 0usize)).put(" as ")
+        Buffer!::new().put("pack ").write(&cx, type_texts(@cx, Seq::view(instr.tys), 0usize).join(@cx, ", ")).put(". ").write(&cx, args.at(&cx, 0usize).text()).put(" as ")
             .write(&cx, ty).save(@cx)
     } else if op.is(&cx, "call") || op.is(&cx, "fn") {
-        var out = Buffer!::new().write(&cx, op).put(" ").write(&cx, args.at(&cx, 0usize)).write(&cx, arguments(@cx, Seq::view(instr.tys), depth));
+        var out = Buffer!::new().write(&cx, op).put(" ").write(&cx, args.at(&cx, 0usize).text()).write(&cx, arguments(@cx, Seq::view(instr.tys), depth));
         if op.is(&cx, "call") {
-            out = out.put("(").write(&cx, args.skip(@cx, 1usize).join(@cx, ", ")).put(")");
+            out = out.put("(").write(&cx, joined(@cx, args.skip(@cx, 1usize), ", ")).put(")");
         }
         out.save(@cx)
     } else if op.is(&cx, "trait_call") {
-        Buffer!::new().put("trait_call ").write(&cx, args.at(&cx, 0usize)).write(&cx, arguments(@cx, Seq::view(instr.tys), depth)).put("::").write(&cx, args.at(&cx, 1usize))
-            .put("(").write(&cx, args.skip(@cx, 2usize).join(@cx, ", ")).put(")").save(@cx)
+        Buffer!::new().put("trait_call ").write(&cx, args.at(&cx, 0usize).text()).write(&cx, arguments(@cx, Seq::view(instr.tys), depth)).put("::").write(&cx, args.at(&cx, 1usize).text())
+            .put("(").write(&cx, joined(@cx, args.skip(@cx, 2usize), ", ")).put(")").save(@cx)
     } else if op.is(&cx, "foreach") {
         let f = match instr.ty {
             Some(t) => match t.kind(&cx) {
@@ -214,34 +214,34 @@ fn instruction_text(@cx: Domain!['k], instr: Instr['k], depth: usize, omit_unit:
             },
             None => kurs_error(Buffer!::new().put("unsupported readable instruction: a foreach without its type"), no_pos()),
         };
-        Buffer!::new().put("foreach ").put(if f.indirect { "*" } else { "" }).write(&cx, f.binder).put(" of ").write(&cx, args.at(&cx, 0usize)).put(" : ")
+        Buffer!::new().put("foreach ").put(if f.indirect { "*" } else { "" }).write(&cx, f.binder.text()).put(" of ").write(&cx, args.at(&cx, 0usize).text()).put(" : ")
             .write(&cx, type_text(@cx, f.source, depth)).put(" => ").write(&cx, type_text(@cx, f.body, depth))
-            .put(" using ").write(&cx, args.at(&cx, 1usize)).write(&cx, arguments(@cx, Seq::view(instr.tys), depth)).put("(").write(&cx, args.skip(@cx, 2usize).join(@cx, ", ")).put(")").save(@cx)
+            .put(" using ").write(&cx, args.at(&cx, 1usize).text()).write(&cx, arguments(@cx, Seq::view(instr.tys), depth)).put("(").write(&cx, joined(@cx, args.skip(@cx, 2usize), ", ")).put(")").save(@cx)
     } else {
         let operands: ArenaVec[Str['k], 'k] = if op.is(&cx, "const") {
             ArenaVec::two(@cx, ty, literal)
         } else if op.is(&cx, "construct") || op.is(&cx, "destruct") || op.is(&cx, "variant_tag") {
             let out = ArenaVec::one(@cx, ty);
-            out.append(@cx, args);
+            out.append(@cx, texts(@cx, args));
             out
         } else if op.is(&cx, "construct_variant") {
             let out = ArenaVec::two(@cx, ty, literal);
-            out.append(@cx, args);
+            out.append(@cx, texts(@cx, args));
             out
         } else if op.is(&cx, "int_cast") || op.is(&cx, "float_cast") || op.is(&cx, "cast") || op.is(&cx, "to_ptr") {
-            let out = args.clone(@cx);
+            let out = texts(@cx, args);
             out.push(@cx, ty);
             out
         } else if op.is(&cx, "alloca") || op.is(&cx, "sizeof") || op.is(&cx, "obligation") || op.is(&cx, "ownership") {
             ArenaVec::one(@cx, ty)
         } else if instr.lit.is_some() {
             let out = ArenaVec::one(@cx, literal);
-            out.append(@cx, args);
+            out.append(@cx, texts(@cx, args));
             out
         } else if instr.ty.is_some() || !instr.tys.is_empty(&cx) || !instr.binders.is_empty(&cx) {
             kurs_error(Buffer!::new().put("unsupported readable instruction metadata: ").write(&cx, op), no_pos())
         } else {
-            args
+            texts(@cx, args)
         };
         if operands.is_empty(&cx) { op } else { Buffer!::new().write(&cx, op).put(" ").write(&cx, operands.join(@cx, ", ")).save(@cx) }
     };
@@ -253,13 +253,13 @@ fn terminator_text(@cx: Domain!['k], term: Terminator['k]) -> Str['k] {
     match term {
         Ret(value, _pos) => Buffer!::new().writef_with(&cx, f"return {value};").save(@cx),
         Jmp(edge, _pos) => Buffer!::new().put("jump ").write(&cx, edge_text(@cx, edge)).put(";").save(@cx),
-        Jnz(cond, then, other, _pos) => Buffer!::new().put("branch ").write(&cx, cond).put(", ").write(&cx, edge_text(@cx, then)).put(", ")
+        Jnz(cond, then, other, _pos) => Buffer!::new().put("branch ").write(&cx, cond.text()).put(", ").write(&cx, edge_text(@cx, then)).put(", ")
             .write(&cx, edge_text(@cx, other)).put(";").save(@cx),
         Switch(scrutinee, ty, arms, _pos) => {
-            let lines = ArenaVec::one(@cx, Buffer!::new().put("switch ").write(&cx, scrutinee).put(" : ").write(&cx, type_text(@cx, ty, 0usize)).put(" {").save(@cx));
+            let lines = ArenaVec::one(@cx, Buffer!::new().put("switch ").write(&cx, scrutinee.text()).put(" : ").write(&cx, type_text(@cx, ty, 0usize)).put(" {").save(@cx));
             var i = 0usize;
             while i < arms.len(&cx) {
-                lines.push(@cx, Buffer!::new().put("    ").write(&cx, arms.at(&cx, i).variant).put(" => ").write(&cx, edge_text(@cx, arms.at(&cx, i).edge)).put(";").save(@cx));
+                lines.push(@cx, Buffer!::new().put("    ").write(&cx, arms.at(&cx, i).variant.text()).put(" => ").write(&cx, edge_text(@cx, arms.at(&cx, i).edge)).put(";").save(@cx));
                 i = i + 1usize;
             }
             lines.push(@cx, Str::from_static(&cx, "}"));
@@ -368,7 +368,7 @@ fn bindings_text(@cx: Domain!['k], bindings: ArenaVec[Binding['k], 'k], depth: u
     let parts: ArenaVec[Str['k], 'k] = ArenaVec::new(@cx);
     var i = 0usize;
     while i < bindings.len(&cx) {
-        parts.push(@cx, Buffer!::new().write(&cx, bindings.at(&cx, i).name).put(": ").write(&cx, type_text(@cx, bindings.at(&cx, i).ty, depth)).save(@cx));
+        parts.push(@cx, Buffer!::new().write(&cx, bindings.at(&cx, i).name.text()).put(": ").write(&cx, type_text(@cx, bindings.at(&cx, i).ty, depth)).save(@cx));
         i = i + 1usize;
     }
     parts.join(@cx, ", ")
@@ -396,9 +396,9 @@ fn params_text(@cx: Domain!['k], fun: Fun['k], depth: usize) -> Str['k] {
     while i < bindings.len(&cx) {
         let b = bindings.at(&cx, i);
         let name = if places.contains(&cx, i) && !fun.shared.contains(&cx, i) {
-            Buffer!::new().put("&mut ").write(&cx, b.name.skip(1usize)).save(@cx)
+            Buffer!::new().put("&mut ").write(&cx, b.name.text().skip(1usize)).save(@cx)
         } else {
-            b.name
+            b.name.text()
         };
         parts.push(@cx, Buffer!::new().write(&cx, name).put(": ").write(&cx, type_text(@cx, b.ty, depth)).save(@cx));
         i = i + 1usize;
@@ -420,13 +420,13 @@ fn function_lines(@cx: Domain!['k], fun: Fun['k], depth: usize) -> ArenaVec[Str[
         lines.push(@cx, concat(@cx, indent, quant.trim_end(&cx)));
     }
     let params = params_text(@cx, fun, depth);
-    lines.push(@cx, Buffer!::new().write(&cx, indent).put(if fun.is_unsafe { "unsafe " } else { "" }).put("fn ").write(&cx, fun.name).put("(").write(&cx, params)
+    lines.push(@cx, Buffer!::new().write(&cx, indent).put(if fun.is_unsafe { "unsafe " } else { "" }).put("fn ").write(&cx, fun.name.text()).put("(").write(&cx, params)
         .put(") -> ").write(&cx, type_text(@cx, fun.ret, depth)).put(" {").save(@cx));
     if !fun.locals.is_empty(&cx) {
         lines.push(@cx, concat(@cx, indent, Str::from_static(&cx, "    locals {")));
         var l = 0usize;
         while l < fun.locals.len(&cx) {
-            lines.push(@cx, Buffer!::new().write(&cx, indent).put("        ").write(&cx, fun.locals.at(&cx, l).name).put(": ")
+            lines.push(@cx, Buffer!::new().write(&cx, indent).put("        ").write(&cx, fun.locals.at(&cx, l).name.text()).put(": ")
                 .write(&cx, type_text(@cx, fun.locals.at(&cx, l).ty, depth + 2usize)).put(";").save(@cx));
             l = l + 1usize;
         }
@@ -451,24 +451,24 @@ fn function_lines(@cx: Domain!['k], fun: Fun['k], depth: usize) -> ArenaVec[Str[
             var o = 0usize;
             while o < block.opened.len(&cx) {
                 lines.push(@cx, Buffer!::new().write(&cx, indent).put("            open ").write(&cx, brands(@cx, Seq::view(block.opened.at(&cx, o).brands))).put(". ")
-                    .write(&cx, block.opened.at(&cx, o).path).put(";").save(@cx));
+                    .write(&cx, block.opened.at(&cx, o).path.text()).put(";").save(@cx));
                 o = o + 1usize;
             }
             var e = 0usize;
             while e < block.empty.len(&cx) {
-                lines.push(@cx, Buffer!::new().write(&cx, indent).put("            empty ").write(&cx, block.empty.at(&cx, e)).put(";").save(@cx));
+                lines.push(@cx, Buffer!::new().write(&cx, indent).put("            empty ").write(&cx, block.empty.at(&cx, e).text()).put(";").save(@cx));
                 e = e + 1usize;
             }
             var k = 0usize;
             while k < block.known.len(&cx) {
-                lines.push(@cx, Buffer!::new().write(&cx, indent).put("            known ").write(&cx, block.known.at(&cx, k).path).put(" = ")
-                    .write(&cx, block.known.at(&cx, k).variant).put(";").save(@cx));
+                lines.push(@cx, Buffer!::new().write(&cx, indent).put("            known ").write(&cx, block.known.at(&cx, k).path.text()).put(" = ")
+                    .write(&cx, block.known.at(&cx, k).variant.text()).put(";").save(@cx));
                 k = k + 1usize;
             }
             lines.push(@cx, concat(@cx, indent, Str::from_static(&cx, "        }")));
         }
         // Preserve a unit binding if later code actually refers to it.
-        let used: ArenaSet[Str['k], Unkeyed, 'k] = ArenaSet::new(@cx);
+        let used: ArenaSet[Name['k], Unkeyed, 'k] = ArenaSet::new(@cx);
         var u = 0usize;
         while u < block.instrs.len(&cx) {
             used.insert_all(@cx, block.instrs.at(&cx, u).args);
@@ -560,7 +560,7 @@ fn emit_kurs(@cx: Domain!['k], program: Program['k]) -> Str['k] {
         if !quant.is_empty() {
             lines.push(@cx, quant.trim_end(&cx));
         }
-        lines.push(@cx, Buffer!::new().put("type ").write(&cx, decl.name).put(" = ").write(&cx, type_text(@cx, decl.body, 0usize))
+        lines.push(@cx, Buffer!::new().put("type ").write(&cx, decl.name.text()).put(" = ").write(&cx, type_text(@cx, decl.body, 0usize))
             .put(";").save(@cx));
         sections.push(@cx, lines.join(@cx, "\n"));
         d = d + 1usize;
@@ -569,7 +569,7 @@ fn emit_kurs(@cx: Domain!['k], program: Program['k]) -> Str['k] {
     var e = 0usize;
     while e < externs.len(&cx) {
         let external = externs.at(&cx, e);
-        sections.push(@cx, Buffer!::new().put("extern fn ").write(&cx, external.name).put("(")
+        sections.push(@cx, Buffer!::new().put("extern fn ").write(&cx, external.name.text()).put("(")
             .write(&cx, type_texts(@cx, Seq::view(external.ptypes), 0usize).join(@cx, ", ")).put(") -> ")
             .write(&cx, type_text(@cx, external.ret, 0usize)).put(";").save(@cx));
         e = e + 1usize;
@@ -579,7 +579,7 @@ fn emit_kurs(@cx: Domain!['k], program: Program['k]) -> Str['k] {
     while a < datas.len(&cx) {
         let data = datas.at(&cx, a);
         let lines = metadata(@cx, data.home, 0usize);
-        lines.push(@cx, Buffer!::new().put("data ").write(&cx, data.name).put(": ").write(&cx, type_text(@cx, data.ty, 0usize)).put(" = ")
+        lines.push(@cx, Buffer!::new().put("data ").write(&cx, data.name.text()).put(": ").write(&cx, type_text(@cx, data.ty, 0usize)).put(" = ")
             .write(&cx, initializer_text(@cx, data.init)).put(";").save(@cx));
         sections.push(@cx, lines.join(@cx, "\n"));
         a = a + 1usize;
@@ -589,7 +589,7 @@ fn emit_kurs(@cx: Domain!['k], program: Program['k]) -> Str['k] {
     while a < consts.len(&cx) {
         let c = consts.at(&cx, a);
         let lines = metadata(@cx, c.home, 0usize);
-        lines.push(@cx, Buffer!::new().put("const ").write(&cx, c.name).put(": ").write(&cx, type_text(@cx, c.ty, 0usize)).put(" = ")
+        lines.push(@cx, Buffer!::new().put("const ").write(&cx, c.name.text()).put(": ").write(&cx, type_text(@cx, c.ty, 0usize)).put(" = ")
             .write(&cx, c.lit).put(";").save(@cx));
         sections.push(@cx, lines.join(@cx, "\n"));
         a = a + 1usize;
@@ -603,13 +603,13 @@ fn emit_kurs(@cx: Domain!['k], program: Program['k]) -> Str['k] {
         var p = 0usize;
         while p < tr.params.len(&cx) {
             let kind = if tr.param_kinds.is_empty(&cx) { Kind::Any } else { tr.param_kinds.at(&cx, p) };
-            names.push(@cx, if is_brand(kind) { brand(@cx, tr.params.at(&cx, p)) } else { tr.params.at(&cx, p) });
+            names.push(@cx, if is_brand(kind) { brand(@cx, tr.params.at(&cx, p).text()) } else { tr.params.at(&cx, p).text() });
             if is_copy(kind) {
-                bounds.push(@cx, Buffer!::new().put("Copy[").write(&cx, tr.params.at(&cx, p)).put("]").save(@cx));
+                bounds.push(@cx, Buffer!::new().put("Copy[").write(&cx, tr.params.at(&cx, p).text()).put("]").save(@cx));
             }
             p = p + 1usize;
         }
-        var header = Buffer!::new().put(if tr.is_unsafe { "unsafe trait " } else { "trait " }).write(&cx, tr.name).put("[").write(&cx, names.join(@cx, ", ")).put("]");
+        var header = Buffer!::new().put(if tr.is_unsafe { "unsafe trait " } else { "trait " }).write(&cx, tr.name.text()).put("[").write(&cx, names.join(@cx, ", ")).put("]");
         if !bounds.is_empty(&cx) {
             header = header.put(" where ").write(&cx, bounds.join(@cx, ", "));
         }
@@ -628,7 +628,7 @@ fn emit_kurs(@cx: Domain!['k], program: Program['k]) -> Str['k] {
             if !quant.is_empty() {
                 lines.push(@cx, Buffer!::new().put("    ").write(&cx, quant.trim_end(&cx)).save(@cx));
             }
-            lines.push(@cx, Buffer!::new().put("    ").put(if method.is_unsafe { "unsafe " } else { "" }).put("fn ").write(&cx, method.name).put("(")
+            lines.push(@cx, Buffer!::new().put("    ").put(if method.is_unsafe { "unsafe " } else { "" }).put("fn ").write(&cx, method.name.text()).put("(")
                 .write(&cx, modes.join(@cx, ", ")).put(") -> ").write(&cx, type_text(@cx, method.ret, 1usize)).put(";").save(@cx));
             m = m + 1usize;
         }
@@ -648,7 +648,7 @@ fn emit_kurs(@cx: Domain!['k], program: Program['k]) -> Str['k] {
             if !quant.is_empty() {
                 lines.push(@cx, quant.trim_end(&cx));
             }
-            lines.push(@cx, Buffer!::new().put(if inst.is_unsafe { "unsafe instance " } else { "instance " }).write(&cx, inst.trait_name).write(&cx, arguments(@cx, Seq::view(inst.head), 0usize)).put(" {").save(@cx));
+            lines.push(@cx, Buffer!::new().put(if inst.is_unsafe { "unsafe instance " } else { "instance " }).write(&cx, inst.trait_name.text()).write(&cx, arguments(@cx, Seq::view(inst.head), 0usize)).put(" {").save(@cx));
             var m = 0usize;
             while m < inst.methods.len(&cx) {
                 lines.append(@cx, function_lines(@cx, inst.methods.at(&cx, m), 1usize));

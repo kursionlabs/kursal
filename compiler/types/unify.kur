@@ -8,7 +8,7 @@ use std::collections::arena_vec::ArenaVec;
 use std::collections::arena_map::{ArenaMap, ArenaSet};
 use std::str::Str;
 use std::arena::Domain!;
-use package::kurs::core::{Kind, Member, Meta, MetaKind, Param, Seq, Type, TypeTable};
+use package::kurs::core::{Kind, Member, Meta, MetaKind, Name, Param, Seq, Tables, Type};
 use package::kurs::core as C;
 use package::types::ops::{Fresh, free_names, fresh, map_children, subst, type_tag};
 use package::types::ops as T;
@@ -33,7 +33,7 @@ fn prune(&cx: Domain!['k], ty: Type['k]) -> Type['k] {
 
 // `ty` with every solved metavariable replaced by its solution.
 forall 'k.
-fn zonk(@cx: Domain!['k], table: TypeTable['k], ty: Type['k]) -> Type['k] {
+fn zonk(@cx: Domain!['k], table: Tables['k], ty: Type['k]) -> Type['k] {
     let ty = prune(&cx, ty);
     if has_solution(&cx, ty) {
         zonk_all_children(@cx, table, ty)
@@ -53,7 +53,7 @@ fn has_solution(&cx: Domain!['k], ty: Type['k]) -> bool {
 // Once a solved variable is found, rebuild in one pass. Rechecking each nested subtree
 // for solutions could visit a long branch once per ancestor.
 forall 'k.
-fn zonk_all_children(@cx: Domain!['k], table: TypeTable['k], ty: Type['k]) -> Type['k] {
+fn zonk_all_children(@cx: Domain!['k], table: Tables['k], ty: Type['k]) -> Type['k] {
     map_children(@cx, table, prune(&cx, ty), |@cx, child: Type['k]| zonk_all_children(@cx, table, child))
 }
 
@@ -69,8 +69,8 @@ fn ground(&cx: Domain!['k], ty: Type['k]) -> bool {
 
 // A fresh metavariable for each type parameter (brand parameters get brand-kind ones).
 forall 'k.
-fn instantiate(@cx: Domain!['k], table: TypeTable['k], params: ArenaVec[Param['k], 'k]) -> ArenaMap[Str['k], Type['k], Unkeyed, 'k] {
-    let out: ArenaMap[Str['k], Type['k], Unkeyed, 'k] = ArenaMap::new(@cx);
+fn instantiate(@cx: Domain!['k], table: Tables['k], params: ArenaVec[Param['k], 'k]) -> ArenaMap[Name['k], Type['k], Unkeyed, 'k] {
+    let out: ArenaMap[Name['k], Type['k], Unkeyed, 'k] = ArenaMap::new(@cx);
     var i = 0usize;
     while i < params.len(&cx) {
         let p = params.at(&cx, i);
@@ -102,11 +102,11 @@ forall 'k.
 fn fits_kind(&cx: Domain!['k], kind: MetaKind, ty: Type['k]) -> bool {
     match kind {
         Int => match ty.kind(&cx) {
-            Prim(name) => C::is_integer(&cx, name),
+            Prim(name) => C::is_integer(&cx, name.text()),
             _ => false,
         },
         Float => match ty.kind(&cx) {
-            Prim(name) => C::is_float(&cx, name),
+            Prim(name) => C::is_float(&cx, name.text()),
             _ => false,
         },
         Brand => match ty.kind(&cx) {
@@ -178,12 +178,12 @@ fn concat(@cx: Domain!['k], xs: ArenaVec[Type['k], 'k], ys: ArenaVec[Type['k], '
 // inference variables of its own, which an open unification may solve to name its binders; any other
 // variable lives outside the binders, and a solution naming one fails.
 forall 'k.
-fn quantified(@cx: Domain!['k], table: TypeTable['k], left: ArenaVec[Param['k], 'k], right: ArenaVec[Param['k], 'k], xs: ArenaVec[Type['k], 'k], ys: ArenaVec[Type['k], 'k], closed: bool, scoped: bool, counter: Fresh['k]) -> bool {
+fn quantified(@cx: Domain!['k], table: Tables['k], left: ArenaVec[Param['k], 'k], right: ArenaVec[Param['k], 'k], xs: ArenaVec[Type['k], 'k], ys: ArenaVec[Type['k], 'k], closed: bool, scoped: bool, counter: Fresh['k]) -> bool {
     if kinds_differ(&cx, left, right) || xs.len(&cx) != ys.len(&cx) {
         return false;
     }
     if scoped && !closed {
-        let rename: ArenaMap[Str['k], Type['k], Unkeyed, 'k] = ArenaMap::new(@cx);
+        let rename: ArenaMap[Name['k], Type['k], Unkeyed, 'k] = ArenaMap::new(@cx);
         var i = 0usize;
         while i < left.len(&cx) && i < right.len(&cx) {
             let p = left.at(&cx, i);
@@ -217,24 +217,24 @@ fn quantified(@cx: Domain!['k], table: TypeTable['k], left: ArenaVec[Param['k], 
         k = k + 1usize;
     }
     seen.dispose();
-    let occupied: ArenaSet[Str['k], Unkeyed, 'k] = ArenaSet::new(@cx);
+    let occupied: ArenaSet[Name['k], Unkeyed, 'k] = ArenaSet::new(@cx);
     var k2 = 0usize;
     while k2 < both.len(&cx) {
         occupied.insert_all(@cx, free_names(@cx, zonk(@cx, table, both.at(&cx, k2))).keys(@cx));
         k2 = k2 + 1usize;
     }
-    let labels: ArenaVec[Str['k], 'k] = ArenaVec::new(@cx);
+    let labels: ArenaVec[Name['k], 'k] = ArenaVec::new(@cx);
     var n = 0usize;
     while n < left.len(&cx) {
-        var label = fresh(@cx, Str::from_static(&cx, "rigid"), counter);
+        var label = fresh(@cx, table, table.name(@cx, "rigid"), counter);
         while occupied.contains(&cx, label) {
-            label = fresh(@cx, Str::from_static(&cx, "rigid"), counter);
+            label = fresh(@cx, table, table.name(@cx, "rigid"), counter);
         }
         labels.push(@cx, label);
         n = n + 1usize;
     }
-    let a: ArenaMap[Str['k], Type['k], Unkeyed, 'k] = ArenaMap::new(@cx);
-    let b: ArenaMap[Str['k], Type['k], Unkeyed, 'k] = ArenaMap::new(@cx);
+    let a: ArenaMap[Name['k], Type['k], Unkeyed, 'k] = ArenaMap::new(@cx);
+    let b: ArenaMap[Name['k], Type['k], Unkeyed, 'k] = ArenaMap::new(@cx);
     var r = 0usize;
     while r < left.len(&cx) {
         let rigid_type = rigid(@cx, table, left.at(&cx, r).kind, labels.at(&cx, r));
@@ -271,7 +271,7 @@ fn quantified(@cx: Domain!['k], table: TypeTable['k], left: ArenaVec[Param['k], 
 
 // A rigid stand-in for a quantified parameter: a brand label or a type variable.
 forall 'k.
-fn rigid(@cx: Domain!['k], table: TypeTable['k], kind: Kind, name: Str['k]) -> Type['k] {
+fn rigid(@cx: Domain!['k], table: Tables['k], kind: Kind, name: Name['k]) -> Type['k] {
     match kind {
         Brand => table.skolem(@cx, name),
         _ => table.named(@cx, name, ArenaVec::new(@cx)),
@@ -279,7 +279,7 @@ fn rigid(@cx: Domain!['k], table: TypeTable['k], kind: Kind, name: Str['k]) -> T
 }
 
 forall 'k.
-fn params_named(@cx: Domain!['k], names: Seq[Str['k], 'k], kind: Kind) -> ArenaVec[Param['k], 'k] {
+fn params_named(@cx: Domain!['k], names: Seq[Name['k], 'k], kind: Kind) -> ArenaVec[Param['k], 'k] {
     let out: ArenaVec[Param['k], 'k] = ArenaVec::new(@cx);
     var i = 0usize;
     while i < names.len(&cx) {
@@ -290,7 +290,7 @@ fn params_named(@cx: Domain!['k], names: Seq[Str['k], 'k], kind: Kind) -> ArenaV
 }
 
 forall 'k.
-fn unify_all(@cx: Domain!['k], table: TypeTable['k], xs: Seq[Type['k], 'k], ys: Seq[Type['k], 'k], closed: bool, counter: Fresh['k]) -> bool {
+fn unify_all(@cx: Domain!['k], table: Tables['k], xs: Seq[Type['k], 'k], ys: Seq[Type['k], 'k], closed: bool, counter: Fresh['k]) -> bool {
     var ok = xs.len(&cx) == ys.len(&cx);
     var i = 0usize;
     while ok && i < xs.len(&cx) {
@@ -301,7 +301,7 @@ fn unify_all(@cx: Domain!['k], table: TypeTable['k], xs: Seq[Type['k], 'k], ys: 
 }
 
 forall 'k.
-fn unify_members(@cx: Domain!['k], table: TypeTable['k], xs: Seq[Member['k], 'k], ys: Seq[Member['k], 'k], closed: bool, counter: Fresh['k]) -> bool {
+fn unify_members(@cx: Domain!['k], table: Tables['k], xs: Seq[Member['k], 'k], ys: Seq[Member['k], 'k], closed: bool, counter: Fresh['k]) -> bool {
     var ok = xs.len(&cx) == ys.len(&cx);
     var i = 0usize;
     while ok && i < xs.len(&cx) {
@@ -315,7 +315,7 @@ fn unify_members(@cx: Domain!['k], table: TypeTable['k], xs: Seq[Member['k], 'k]
 //
 // Two identical metavariables unify at once; any other pair is compared by structure.
 forall 'k.
-fn unify(@cx: Domain!['k], table: TypeTable['k], a: Type['k], b: Type['k], closed: bool, counter: Fresh['k]) -> bool {
+fn unify(@cx: Domain!['k], table: Tables['k], a: Type['k], b: Type['k], closed: bool, counter: Fresh['k]) -> bool {
     let a = prune(&cx, a);
     let b = prune(&cx, b);
     let unit = match a.kind(&cx) {
@@ -381,7 +381,7 @@ fn unify(@cx: Domain!['k], table: TypeTable['k], a: Type['k], b: Type['k], close
 // Solves the variable `a` with `b`, which is not `a` itself. Of two variables, the less specific
 // is bound to the more specific one.
 forall 'k.
-fn solve(@cx: Domain!['k], table: TypeTable['k], a: Meta['k], b: Type['k]) -> bool {
+fn solve(@cx: Domain!['k], table: Tables['k], a: Meta['k], b: Type['k]) -> bool {
     match b.kind(&cx) {
         Meta(other) => {
             var x = a;
@@ -426,7 +426,7 @@ fn first_head_mismatch(&cx: Domain!['k], params: ArenaVec[Param['k], 'k], patter
 
 // Match a standalone head, which may not have passed instance coherence.
 forall 'k.
-fn match_head(@cx: Domain!['k], table: TypeTable['k], params: ArenaVec[Param['k], 'k], head: ArenaVec[Type['k], 'k], query: ArenaVec[Type['k], 'k], require_extractable: bool, counter: Fresh['k]) -> Option[ArenaMap[Str['k], Type['k], Unkeyed, 'k]] {
+fn match_head(@cx: Domain!['k], table: Tables['k], params: ArenaVec[Param['k], 'k], head: ArenaVec[Type['k], 'k], query: ArenaVec[Type['k], 'k], require_extractable: bool, counter: Fresh['k]) -> Option[ArenaMap[Name['k], Type['k], Unkeyed, 'k]] {
     if head.len(&cx) != query.len(&cx) || !query.all(&cx, |&cx, t: Type['k]| ground(&cx, t)) {
         return Option::None;
     }
@@ -442,7 +442,7 @@ fn match_head(@cx: Domain!['k], table: TypeTable['k], params: ArenaVec[Param['k]
 // Match the ground inputs of a trait application. For a full head, coherence has
 // already established that every parameter has a binder-free occurrence.
 forall 'k.
-fn match_ground_head(@cx: Domain!['k], table: TypeTable['k], params: ArenaVec[Param['k], 'k], head: ArenaVec[Type['k], 'k], query: ArenaVec[Type['k], 'k], full: bool, counter: Fresh['k]) -> Option[ArenaMap[Str['k], Type['k], Unkeyed, 'k]] {
+fn match_ground_head(@cx: Domain!['k], table: Tables['k], params: ArenaVec[Param['k], 'k], head: ArenaVec[Type['k], 'k], query: ArenaVec[Type['k], 'k], full: bool, counter: Fresh['k]) -> Option[ArenaMap[Name['k], Type['k], Unkeyed, 'k]] {
     let count = query.len(&cx);
     if count > head.len(&cx) || (full && count != head.len(&cx)) {
         return Option::None;
@@ -462,8 +462,8 @@ fn match_ground_head(@cx: Domain!['k], table: TypeTable['k], params: ArenaVec[Pa
         return Option::Some.(sub);
     }
     let reachable = if full { Option::None } else { Option::Some.(T::extractable_inputs(@cx, head, count)) };
-    let out: ArenaMap[Str['k], Type['k], Unkeyed, 'k] = ArenaMap::new(@cx);
-    sub.each(@cx, |@cx, name: Str['k], t: Type['k]| {
+    let out: ArenaMap[Name['k], Type['k], Unkeyed, 'k] = ArenaMap::new(@cx);
+    sub.each(@cx, |@cx, name: Name['k], t: Type['k]| {
         let extract = match reachable {
             None => true,
             Some(names) => names.contains(&cx, name),
