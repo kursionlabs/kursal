@@ -1,8 +1,8 @@
 // The typed KURS core: the program that lowering produces, the checker accepts and C is made from.
 //
-// Types are values compared by structure (`same`); language-level equality, which knows nominal
-// declarations and renames binders, lives in `types`. An inference variable (`Meta`) is a type
-// too, compared by identity; checked programs contain none.
+// Each type is made once, in the compilation's type table, so types compare and hash by identity;
+// language-level equality, which knows nominal declarations and renames binders, lives in `types`. An
+// inference variable (`Meta`) is a type too, compared by identity; checked programs contain none.
 
 use package::support::hash::Unkeyed;
 use std::collections::arena_vec::ArenaVec;
@@ -12,7 +12,7 @@ use std::str::Str;
 use std::arena::{Domain!, ref_in};
 use package::kurs::sexpr::Form;
 use std::cmp::Eq;
-use std::hash::{Hash, Hasher, SeedHash};
+use std::hash::{Hash, Hasher, Seed, SeedHash};
 use package::syntax::ast::Pos;
 use std::option::Option;
 use std::collections::hashmap::HashMap!;
@@ -266,36 +266,232 @@ fn op_of(&cx: Domain!['k], op: Str['k]) -> Option[Op] {
 
 // ------------------------------------------------------------------ types --
 
+// A type: a handle to its node in the compilation's type table (`TypeTable`). The table makes one node
+// for each distinct type and every type is made there, so two types are equal exactly when they are
+// the same node, and a type hashes as its node's address. Its shape is hidden: take one apart with
+// `kind`, and make one with the table.
 forall 'k.
-exposed enum Type {
+struct Type {
+    node: Ref[TypeKind['k], 'k],
+}
+
+forall 'k.
+exposed(package) impl Type['k] {
+    // What the type is, its parts being types of the same table.
+    fn kind(self, &cx: Domain!['k]) -> TypeKind['k] {
+        self.node.copy(&cx)
+    }
+
+    // The type's identity: its node's address.
+    fn address(self) -> usize {
+        self.node.address()
+    }
+
+    // Whether `other` is the same type: the same node.
+    fn eq(self, &cx: Domain!['k], other: Type['k]) -> bool {
+        self.node.address() == other.node.address()
+    }
+
+    // The type's hash: its node's address.
+    forall H where Hasher[H].
+    fn hash(self, &cx: Domain!['k], state: H) -> H {
+        state.write_u64(self.node.address() as u64)
+    }
+}
+
+forall 'k, H where Hasher[H].
+instance Hash[Type['k], Domain!['k], H] {
+    fn hash(&cx: Domain!['k], &key: Type['k], state: H) -> H {
+        state.write_u64(key.node.address() as u64)
+    }
+}
+
+forall 'k.
+instance Eq[Type['k], Type['k], Domain!['k]] {
+    fn eq(&cx: Domain!['k], &a: Type['k], &b: Type['k]) -> bool {
+        a.node.address() == b.node.address()
+    }
+}
+
+// A sequence of a type's parts, read only: the table's nodes must never change, as every occurrence of a
+// type shares its node. A sequence may view a vec that its maker still changes (`view`); the table makes a
+// node's sequences of vecs of its own.
+forall T, 'k.
+struct Seq {
+    items: ArenaVec[T, 'k],
+}
+
+forall T, 'k where Copy[T], Sized[T].
+exposed(package) impl Seq[T, 'k] {
+    // `items` viewed as a sequence.
+    fn view(items: ArenaVec[T, 'k]) -> Seq[T, 'k] {
+        Seq.{ items }
+    }
+
+    fn len(self, &cx: Domain!['k]) -> usize {
+        self.items.len(&cx)
+    }
+
+    fn is_empty(self, &cx: Domain!['k]) -> bool {
+        self.items.is_empty(&cx)
+    }
+
+    fn at(self, &cx: Domain!['k], i: usize) -> T {
+        self.items.at(&cx, i)
+    }
+
+    // The elements, in a new vec that may be changed.
+    fn to_vec(self, @cx: Domain!['k]) -> ArenaVec[T, 'k] {
+        self.items.clone(@cx)
+    }
+
+    // Each element through `f`, in a new vec.
+    forall U, Env where Copy[U], Copy[Env], Sized[U].
+    fn map(self, @cx: Domain!['k], f: closure[Env](@_: Domain!['k], T) -> U) -> ArenaVec[U, 'k] {
+        self.items.map(@cx, f)
+    }
+
+    // Whether `f` holds for some element.
+    forall Env where Copy[Env].
+    fn any(self, &cx: Domain!['k], f: closure[Env](&_: Domain!['k], T) -> bool) -> bool {
+        self.items.any(&cx, f)
+    }
+
+    // Whether `f` holds for every element.
+    forall Env where Copy[Env].
+    fn all(self, &cx: Domain!['k], f: closure[Env](&_: Domain!['k], T) -> bool) -> bool {
+        self.items.all(&cx, f)
+    }
+
+    // The index of the first element `f` holds for.
+    forall Env where Copy[Env].
+    fn position(self, &cx: Domain!['k], f: closure[Env](&_: Domain!['k], T) -> bool) -> Option[usize] {
+        self.items.position(&cx, f)
+    }
+
+    // The first element `f` holds for.
+    forall Env where Copy[Env].
+    fn find(self, &cx: Domain!['k], f: closure[Env](&_: Domain!['k], T) -> bool) -> Option[T] {
+        self.items.find(&cx, f)
+    }
+
+    // The first value `f` gives for an element.
+    forall U, Env where Copy[Env], Copy[U], Sized[U].
+    fn find_map(self, &cx: Domain!['k], f: closure[Env](&_: Domain!['k], T) -> Option[U]) -> Option[U] {
+        self.items.find_map(&cx, f)
+    }
+
+    // How many elements `f` holds for.
+    forall Env where Copy[Env].
+    fn count(self, &cx: Domain!['k], f: closure[Env](&_: Domain!['k], T) -> bool) -> usize {
+        self.items.count(&cx, f)
+    }
+
+    // `acc` through `f` with each element, in order.
+    forall A, Env where Copy[Env].
+    fn fold(self, @cx: Domain!['k], acc: A, f: closure[Env](@_: Domain!['k], A, T) -> A) -> A {
+        self.items.fold(@cx, acc, f)
+    }
+
+    fn first(self, &cx: Domain!['k]) -> Option[T] {
+        self.items.first(&cx)
+    }
+
+    fn last(self, &cx: Domain!['k]) -> Option[T] {
+        self.items.last(&cx)
+    }
+
+    // The elements from `start` on, in a new vec.
+    fn skip(self, @cx: Domain!['k], start: usize) -> ArenaVec[T, 'k] {
+        self.items.skip(@cx, start)
+    }
+
+    // Elements `start` to `end`, each clamped to the sequence, in a new vec.
+    fn slice(self, @cx: Domain!['k], start: usize, end: usize) -> ArenaVec[T, 'k] {
+        self.items.slice(@cx, start, end)
+    }
+}
+
+forall T, 'k where Copy[T], Sized[T], Eq[T, T, Domain!['k]].
+exposed(package) impl Seq[T, 'k] {
+    fn contains(self, &cx: Domain!['k], value: T) -> bool {
+        self.items.contains(&cx, value)
+    }
+
+    fn index_of(self, &cx: Domain!['k], value: T) -> Option[usize] {
+        self.items.index_of(&cx, value)
+    }
+
+    fn eq(self, &cx: Domain!['k], other: Seq[T, 'k]) -> bool {
+        self.items.address() == other.items.address() || self.items.eq(&cx, other.items)
+    }
+}
+
+forall T, 'k where Copy[T], Sized[T].
+exposed(package) impl Seq[T, 'k] {
+    // The elements' hashes, after their number.
+    forall H where Hash[T, Domain!['k], H], Hasher[H].
+    fn hash(self, &cx: Domain!['k], state: H) -> H {
+        let n = self.items.len(&cx);
+        var state = state.write_u64(n as u64);
+        var i = 0usize;
+        while i < n {
+            let x = self.items.at(&cx, i);
+            state = Hash[T, Domain!['k], H]::hash(&cx, &x, state);
+            i = i + 1usize;
+        }
+        state
+    }
+}
+
+forall T, H, 'k where Copy[T], Sized[T], Hash[T, Domain!['k], H], Hasher[H].
+instance Hash[Seq[T, 'k], Domain!['k], H] {
+    fn hash(&cx: Domain!['k], &key: Seq[T, 'k], state: H) -> H {
+        key.hash(&cx, state)
+    }
+}
+
+forall T, 'k where Copy[T], Sized[T], Eq[T, T, Domain!['k]].
+instance Eq[Seq[T, 'k], Seq[T, 'k], Domain!['k]] {
+    fn eq(&cx: Domain!['k], &a: Seq[T, 'k], &b: Seq[T, 'k]) -> bool {
+        a.eq(&cx, b)
+    }
+}
+
+// What a type is. Its parts are types, compared by identity, so a kind hashes and compares in time
+// bounded by its own size.
+forall 'k.
+exposed enum TypeKind {
     Prim(Str['k]),
     Never,
-    Named(Str['k], ArenaVec[Type['k], 'k]),
-    Struct(ArenaVec[Member['k], 'k]),
+    Named(Str['k], Seq[Type['k], 'k]),
+    Struct(Seq[Member['k], 'k]),
     // variants in tag order
-    Enum(ArenaVec[Member['k], 'k]),
-    Tuple(ArenaVec[Type['k], 'k]),
-    Array(Ref[Type['k], 'k], u64),
-    Ptr(Ref[Type['k], 'k]),
+    Enum(Seq[Member['k], 'k]),
+    Tuple(Seq[Type['k], 'k]),
+    Array(Type['k], u64),
+    Ptr(Type['k]),
     // `non_null T`: a pointer like `*T` that is never null. Its all-zero value is no value of the
     // type, the niche an enum's layout may use (`types::ops::Types::niche`).
-    NonNull(Ref[Type['k], 'k]),
+    NonNull(Type['k]),
     // `obligation T`: no bytes and Copy; marks a value that is an obligation for a `T` held elsewhere
     // (`Allocation!`'s, to free its block). The ownership-cycle check (`types::layout::check_cycles`)
     // rejects a `T` that holds one: stored there, nothing could end it.
-    Obligation(Ref[Type['k], 'k]),
+    Obligation(Type['k]),
     // `ownership T`: no bytes and Copy; marks a value that owns a `T` held elsewhere (`Box!`'s heap
     // block). The ownership-cycle check follows it to the `T`.
-    Ownership(Ref[Type['k], 'k]),
+    Ownership(Type['k]),
     // A brand variable or identity; of kind Brand, never a value type.
     Skolem(Str['k]),
     // `brand $k`, the Copy witness type of brand `$k`: a Skolem in checked IR; inference may
     // use a brand metavariable.
-    Brand(Ref[Type['k], 'k]),
+    Brand(Type['k]),
     // brand labels, and the body they scope over
-    Exists(ArenaVec[Str['k], 'k], Ref[Type['k], 'k]),
+    Exists(Seq[Str['k], 'k], Type['k]),
     Foreach(ForeachType['k]),
     Fn(FnType['k]),
+    // An inference variable, by its identity: its solution may change, and a type holding it is the
+    // same type before and after. Zonking makes the solved type.
     Meta(Meta['k]),
 }
 
@@ -306,24 +502,316 @@ exposed struct Member {
     ty: Type['k],
 }
 
+forall 'k, H where Hasher[H].
+instance Hash[Member['k], Domain!['k], H] {
+    fn hash(&cx: Domain!['k], &key: Member['k], state: H) -> H {
+        key.ty.hash(&cx, key.name.hash(&cx, state))
+    }
+}
+
+forall 'k.
+instance Eq[Member['k], Member['k], Domain!['k]] {
+    fn eq(&cx: Domain!['k], &a: Member['k], &b: Member['k]) -> bool {
+        let equal = a.name.eq(&cx, b.name) && a.ty.eq(&cx, b.ty);
+        equal
+    }
+}
+
 forall 'k.
 exposed struct ForeachType {
     binder: Str['k],
     // the `(ptr F)` pattern
     indirect: bool,
-    source: Ref[Type['k], 'k],
-    body: Ref[Type['k], 'k],
+    source: Type['k],
+    body: Type['k],
 }
 
 forall 'k.
 exposed struct FnType {
-    params: ArenaVec[Type['k], 'k],
-    ret: Ref[Type['k], 'k],
+    params: Seq[Type['k], 'k],
+    ret: Type['k],
     is_unsafe: bool,
     // indices of place parameters, ascending
-    places: ArenaVec[usize, 'k],
+    places: Seq[usize, 'k],
     // the place parameters lent shared (read only), ascending; the rest are exclusive
-    shared: ArenaVec[usize, 'k],
+    shared: Seq[usize, 'k],
+}
+
+forall 'k, H where Hasher[H].
+instance Hash[TypeKind['k], Domain!['k], H] {
+    fn hash(&cx: Domain!['k], &key: TypeKind['k], state: H) -> H {
+        match key {
+            Prim(x) => x.hash(&cx, state.write_u64(1u64)),
+            Never => state.write_u64(2u64),
+            Named(x, xs) => xs.hash(&cx, x.hash(&cx, state.write_u64(3u64))),
+            Struct(xs) => xs.hash(&cx, state.write_u64(4u64)),
+            Enum(xs) => xs.hash(&cx, state.write_u64(5u64)),
+            Tuple(xs) => xs.hash(&cx, state.write_u64(6u64)),
+            Array(x, n) => x.hash(&cx, state.write_u64(7u64)).write_u64(n),
+            Ptr(x) => x.hash(&cx, state.write_u64(8u64)),
+            Skolem(x) => x.hash(&cx, state.write_u64(9u64)),
+            Brand(x) => x.hash(&cx, state.write_u64(10u64)),
+            Exists(xs, x) => x.hash(&cx, xs.hash(&cx, state.write_u64(11u64))),
+            Foreach(x) => x.body.hash(&cx, x.source.hash(&cx, x.binder.hash(&cx, state.write_u64(12u64)).write_u64(if x.indirect { 1u64 } else { 0u64 }))),
+            Fn(x) => x.shared.hash(&cx, x.places.hash(&cx, x.ret.hash(&cx, x.params.hash(&cx, state.write_u64(13u64))).write_u64(if x.is_unsafe { 1u64 } else { 0u64 }))),
+            Meta(x) => state.write_u64(15u64).write_u64(x.id() as u64),
+            NonNull(x) => x.hash(&cx, state.write_u64(16u64)),
+            Obligation(x) => x.hash(&cx, state.write_u64(17u64)),
+            Ownership(x) => x.hash(&cx, state.write_u64(18u64)),
+        }
+    }
+}
+
+// The same constructor with the same parts, parts that are types compared by identity.
+forall 'k.
+instance Eq[TypeKind['k], TypeKind['k], Domain!['k]] {
+    fn eq(&cx: Domain!['k], &a: TypeKind['k], &b: TypeKind['k]) -> bool {
+        let equal = match a {
+            Prim(x) => match b {
+                Prim(y) => x.eq(&cx, y),
+                _ => false,
+            },
+            Never => match b {
+                Never => true,
+                _ => false,
+            },
+            Named(x, xs) => match b {
+                Named(y, ys) => x.eq(&cx, y) && xs.eq(&cx, ys),
+                _ => false,
+            },
+            Struct(xs) => match b {
+                Struct(ys) => xs.eq(&cx, ys),
+                _ => false,
+            },
+            Enum(xs) => match b {
+                Enum(ys) => xs.eq(&cx, ys),
+                _ => false,
+            },
+            Tuple(xs) => match b {
+                Tuple(ys) => xs.eq(&cx, ys),
+                _ => false,
+            },
+            Array(x, n) => match b {
+                Array(y, m) => n == m && x.eq(&cx, y),
+                _ => false,
+            },
+            Ptr(x) => match b {
+                Ptr(y) => x.eq(&cx, y),
+                _ => false,
+            },
+            NonNull(x) => match b {
+                NonNull(y) => x.eq(&cx, y),
+                _ => false,
+            },
+            Obligation(x) => match b {
+                Obligation(y) => x.eq(&cx, y),
+                _ => false,
+            },
+            Ownership(x) => match b {
+                Ownership(y) => x.eq(&cx, y),
+                _ => false,
+            },
+            Skolem(x) => match b {
+                Skolem(y) => x.eq(&cx, y),
+                _ => false,
+            },
+            Brand(x) => match b {
+                Brand(y) => x.eq(&cx, y),
+                _ => false,
+            },
+            Exists(xs, x) => match b {
+                Exists(ys, y) => xs.eq(&cx, ys) && x.eq(&cx, y),
+                _ => false,
+            },
+            Foreach(x) => match b {
+                Foreach(y) => x.binder.eq(&cx, y.binder) && x.indirect == y.indirect && x.source.eq(&cx, y.source)
+                    && x.body.eq(&cx, y.body),
+                _ => false,
+            },
+            Fn(x) => match b {
+                Fn(y) => x.params.eq(&cx, y.params) && x.ret.eq(&cx, y.ret)
+                    && x.is_unsafe == y.is_unsafe && x.places.eq(&cx, y.places) && x.shared.eq(&cx, y.shared),
+                _ => false,
+            },
+            Meta(x) => match b {
+                Meta(y) => x.id() == y.id(),
+                _ => false,
+            },
+        };
+        equal
+    }
+}
+
+// The types of one compilation, one node for each distinct type. Only `new_compilation` makes a table,
+// so the types of one domain are all made by the same one, and two equal types are the same node.
+forall 'k.
+struct TypeTable {
+    nodes: ArenaMap[TypeKind['k], Type['k], Unkeyed, 'k],
+}
+
+forall 'k.
+impl TypeTable['k] {
+    fn new(@cx: Domain!['k]) -> TypeTable['k] {
+        TypeTable.{ nodes: ArenaMap::new(@cx) }
+    }
+
+}
+
+// `kind` with each of its sequences copied into a vec of its own.
+forall 'k.
+fn freeze(@cx: Domain!['k], kind: TypeKind['k]) -> TypeKind['k] {
+    match kind {
+        Named(x, xs) => TypeKind::Named.(x, own(@cx, xs)),
+        Struct(xs) => TypeKind::Struct.(own(@cx, xs)),
+        Enum(xs) => TypeKind::Enum.(own(@cx, xs)),
+        Tuple(xs) => TypeKind::Tuple.(own(@cx, xs)),
+        Exists(xs, x) => TypeKind::Exists.(own(@cx, xs), x),
+        Fn(f) => TypeKind::Fn.(FnType.{ params: own(@cx, f.params), ret: f.ret, is_unsafe: f.is_unsafe, places: own(@cx, f.places), shared: own(@cx, f.shared) }),
+        _ => kind,
+    }
+}
+
+forall T, 'k where Copy[T], Sized[T].
+fn own(@cx: Domain!['k], seq: Seq[T, 'k]) -> Seq[T, 'k] {
+    Seq.{ items: seq.items.clone(@cx) }
+}
+
+forall 'k.
+exposed(package) impl TypeTable['k] {
+    // The type `kind` is. A type already made is found without allocating; a new one gets sequences
+    // of its own, as `kind`'s may view vecs their maker still changes.
+    fn make(self, @cx: Domain!['k], kind: TypeKind['k]) -> Type['k] {
+        match self.nodes.get(&cx, kind) {
+            Some(found) => found,
+            None => {
+                let frozen = freeze(@cx, kind);
+                let made = Type.{ node: ref_in(@cx, frozen) };
+                self.nodes.insert(@cx, frozen, made);
+                made
+            },
+        }
+    }
+
+    fn prim(self, @cx: Domain!['k], name: Str['k]) -> Type['k] {
+        self.make(@cx, TypeKind::Prim.(name))
+    }
+
+    // The primitive type `name`, as source writes it.
+    fn primitive(self, @cx: Domain!['k], name: Str['static]) -> Type['k] {
+        self.make(@cx, TypeKind::Prim.(Str::from_static(&cx, name)))
+    }
+
+    fn bool_type(self, @cx: Domain!['k]) -> Type['k] {
+        self.primitive(@cx, "bool")
+    }
+
+    fn u32_type(self, @cx: Domain!['k]) -> Type['k] {
+        self.primitive(@cx, "u32")
+    }
+
+    fn usize_type(self, @cx: Domain!['k]) -> Type['k] {
+        self.primitive(@cx, "usize")
+    }
+
+    fn never(self, @cx: Domain!['k]) -> Type['k] {
+        self.make(@cx, TypeKind::Never)
+    }
+
+    fn named(self, @cx: Domain!['k], name: Str['k], args: ArenaVec[Type['k], 'k]) -> Type['k] {
+        self.make(@cx, TypeKind::Named.(name, Seq::view(args)))
+    }
+
+    fn structure(self, @cx: Domain!['k], fields: ArenaVec[Member['k], 'k]) -> Type['k] {
+        self.make(@cx, TypeKind::Struct.(Seq::view(fields)))
+    }
+
+    fn enumeration(self, @cx: Domain!['k], variants: ArenaVec[Member['k], 'k]) -> Type['k] {
+        self.make(@cx, TypeKind::Enum.(Seq::view(variants)))
+    }
+
+    fn tuple_of(self, @cx: Domain!['k], elems: ArenaVec[Type['k], 'k]) -> Type['k] {
+        self.make(@cx, TypeKind::Tuple.(Seq::view(elems)))
+    }
+
+    fn unit(self, @cx: Domain!['k]) -> Type['k] {
+        self.tuple_of(@cx, ArenaVec::new(@cx))
+    }
+
+    fn array(self, @cx: Domain!['k], elem: Type['k], length: u64) -> Type['k] {
+        self.make(@cx, TypeKind::Array.(elem, length))
+    }
+
+    fn ptr(self, @cx: Domain!['k], inner: Type['k]) -> Type['k] {
+        self.make(@cx, TypeKind::Ptr.(inner))
+    }
+
+    fn non_null(self, @cx: Domain!['k], inner: Type['k]) -> Type['k] {
+        self.make(@cx, TypeKind::NonNull.(inner))
+    }
+
+    fn obligation(self, @cx: Domain!['k], inner: Type['k]) -> Type['k] {
+        self.make(@cx, TypeKind::Obligation.(inner))
+    }
+
+    fn ownership(self, @cx: Domain!['k], inner: Type['k]) -> Type['k] {
+        self.make(@cx, TypeKind::Ownership.(inner))
+    }
+
+    fn skolem(self, @cx: Domain!['k], name: Str['k]) -> Type['k] {
+        self.make(@cx, TypeKind::Skolem.(name))
+    }
+
+    fn brand(self, @cx: Domain!['k], inner: Type['k]) -> Type['k] {
+        self.make(@cx, TypeKind::Brand.(inner))
+    }
+
+    fn existential(self, @cx: Domain!['k], binders: ArenaVec[Str['k], 'k], body: Type['k]) -> Type['k] {
+        self.make(@cx, TypeKind::Exists.(Seq::view(binders), body))
+    }
+
+    // The foreach type binding `binder` in `body`, over `source`.
+    fn foreach_type(self, @cx: Domain!['k], binder: Str['k], indirect: bool, source: Type['k], body: Type['k]) -> Type['k] {
+        self.make(@cx, TypeKind::Foreach.(ForeachType.{ binder, indirect, source, body }))
+    }
+
+    fn function(self, @cx: Domain!['k], params: ArenaVec[Type['k], 'k], ret: Type['k], is_unsafe: bool, places: ArenaVec[usize, 'k], shared: ArenaVec[usize, 'k]) -> Type['k] {
+        self.make(@cx, TypeKind::Fn.(FnType.{ params: Seq::view(params), ret, is_unsafe, places: Seq::view(places), shared: Seq::view(shared) }))
+    }
+
+    fn meta(self, @cx: Domain!['k], m: Meta['k]) -> Type['k] {
+        self.make(@cx, TypeKind::Meta.(m))
+    }
+
+    // The type that names parameter `p`: its brand, or the type variable.
+    fn param_type(self, @cx: Domain!['k], p: Param['k]) -> Type['k] {
+        if same_kind(p.kind, Kind::Brand) { self.skolem(@cx, p.name) } else { self.named(@cx, p.name, ArenaVec::new(@cx)) }
+    }
+
+    // How many distinct types the table holds.
+    fn size(self, &cx: Domain!['k]) -> usize {
+        self.nodes.len(&cx)
+    }
+}
+
+// What a compilation makes all its types and names with. Only `new_compilation` makes one, with the
+// domain its tables live in, so tables from two compilations carry different brands and never mix.
+forall 'k.
+struct Tables {
+    types: TypeTable['k],
+}
+
+forall 'k.
+exposed(package) impl Tables['k] {
+    fn types(self) -> TypeTable['k] {
+        self.types
+    }
+}
+
+// A new compilation: its domain and the tables of its types and names.
+fn new_compilation(seed: Seed) -> exists 'k. (Domain!['k], Tables['k]) {
+    var exists 'c. cx = Domain!::new(seed);
+    let tables = Tables.{ types: TypeTable::new(@cx) };
+    pack 'c. (cx, tables)
 }
 
 exposed enum MetaKind {
@@ -396,252 +884,6 @@ exposed struct Premise {
     args: ArenaVec[Type['k], 'k],
 }
 
-forall 'k.
-fn prim(&cx: Domain!['k], name: Str['static]) -> Type['k] {
-    Type::Prim.(Str::from_static(&cx, name))
-}
-
-forall 'k.
-fn unit(@cx: Domain!['k]) -> Type['k] {
-    Type::Tuple.(ArenaVec::new(@cx))
-}
-
-forall 'k.
-fn bool_type(&cx: Domain!['k]) -> Type['k] {
-    prim(&cx, "bool")
-}
-
-forall 'k.
-fn u32_type(&cx: Domain!['k]) -> Type['k] {
-    prim(&cx, "u32")
-}
-
-forall 'k.
-fn usize_type(&cx: Domain!['k]) -> Type['k] {
-    prim(&cx, "usize")
-}
-
-forall 'k.
-fn ptr(@cx: Domain!['k], inner: Type['k]) -> Type['k] {
-    Type::Ptr.(ref_in(@cx, inner))
-}
-
-forall 'k.
-fn non_null(@cx: Domain!['k], inner: Type['k]) -> Type['k] {
-    Type::NonNull.(ref_in(@cx, inner))
-}
-
-forall 'k.
-fn named(name: Str['k], args: ArenaVec[Type['k], 'k]) -> Type['k] {
-    Type::Named.(name, args)
-}
-
-// The foreach type binding `binder` in `body`, over `source`.
-forall 'k.
-fn foreach_type(@cx: Domain!['k], binder: Str['k], indirect: bool, source: Type['k], body: Type['k]) -> Type['k] {
-    Type::Foreach.(ForeachType.{ binder, indirect, source: ref_in(@cx, source), body: ref_in(@cx, body) })
-}
-
-forall 'k.
-fn fn_type(@cx: Domain!['k], params: ArenaVec[Type['k], 'k], ret: Type['k], is_unsafe: bool, places: ArenaVec[usize, 'k], shared: ArenaVec[usize, 'k]) -> Type['k] {
-    Type::Fn.(FnType.{ params, ret: ref_in(@cx, ret), is_unsafe, places, shared })
-}
-
-forall 'k.
-fn types_same(&cx: Domain!['k], a: ArenaVec[Type['k], 'k], b: ArenaVec[Type['k], 'k]) -> bool {
-    if a.address() == b.address() {
-        return true;
-    }
-    var equal = a.len(&cx) == b.len(&cx);
-    var i = 0usize;
-    while equal && i < a.len(&cx) {
-        equal = same(&cx, a.at(&cx, i), b.at(&cx, i));
-        i = i + 1usize;
-    }
-    equal
-}
-
-forall 'k.
-fn members_same(&cx: Domain!['k], a: ArenaVec[Member['k], 'k], b: ArenaVec[Member['k], 'k]) -> bool {
-    if a.address() == b.address() {
-        return true;
-    }
-    var equal = a.len(&cx) == b.len(&cx);
-    var i = 0usize;
-    while equal && i < a.len(&cx) {
-        equal = a.at(&cx, i).name.eq(&cx, b.at(&cx, i).name) && same(&cx, a.at(&cx, i).ty, b.at(&cx, i).ty);
-        i = i + 1usize;
-    }
-    equal
-}
-
-forall 'k.
-fn texts_same(&cx: Domain!['k], a: ArenaVec[Str['k], 'k], b: ArenaVec[Str['k], 'k]) -> bool {
-    a.eq(&cx, b)
-}
-
-
-// `same` of the types two refs hold; one ref, or one vec of parts above, is the same as itself
-// without a walk.
-forall 'k.
-fn same_ref(&cx: Domain!['k], a: Ref[Type['k], 'k], b: Ref[Type['k], 'k]) -> bool {
-    a.address() == b.address() || same(&cx, a.copy(&cx), b.copy(&cx))
-}
-
-// Structural equality: the same constructor with the same parts. Variables are equal only to
-// themselves.
-forall 'k.
-fn same(&cx: Domain!['k], a: Type['k], b: Type['k]) -> bool {
-    match a {
-        Prim(x) => match b {
-            Prim(y) => x.eq(&cx, y),
-            _ => false,
-        },
-        Never => match b {
-            Never => true,
-            _ => false,
-        },
-        Named(x, xs) => match b {
-            Named(y, ys) => x.eq(&cx, y) && types_same(&cx, xs, ys),
-            _ => false,
-        },
-        Struct(xs) => match b {
-            Struct(ys) => members_same(&cx, xs, ys),
-            _ => false,
-        },
-        Enum(xs) => match b {
-            Enum(ys) => members_same(&cx, xs, ys),
-            _ => false,
-        },
-        Tuple(xs) => match b {
-            Tuple(ys) => types_same(&cx, xs, ys),
-            _ => false,
-        },
-        Array(x, n) => match b {
-            Array(y, m) => n == m && same_ref(&cx, x, y),
-            _ => false,
-        },
-        Ptr(x) => match b {
-            Ptr(y) => same_ref(&cx, x, y),
-            _ => false,
-        },
-        NonNull(x) => match b {
-            NonNull(y) => same_ref(&cx, x, y),
-            _ => false,
-        },
-        Obligation(x) => match b {
-            Obligation(y) => same_ref(&cx, x, y),
-            _ => false,
-        },
-        Ownership(x) => match b {
-            Ownership(y) => same_ref(&cx, x, y),
-            _ => false,
-        },
-        Skolem(x) => match b {
-            Skolem(y) => x.eq(&cx, y),
-            _ => false,
-        },
-        Brand(x) => match b {
-            Brand(y) => same_ref(&cx, x, y),
-            _ => false,
-        },
-        Exists(xs, x) => match b {
-            Exists(ys, y) => texts_same(&cx, xs, ys) && same_ref(&cx, x, y),
-            _ => false,
-        },
-        Foreach(x) => match b {
-            Foreach(y) => x.binder.eq(&cx, y.binder) && x.indirect == y.indirect && same_ref(&cx, x.source, y.source)
-                && same_ref(&cx, x.body, y.body),
-            _ => false,
-        },
-        Fn(x) => match b {
-            Fn(y) => types_same(&cx, x.params, y.params) && same_ref(&cx, x.ret, y.ret)
-                && x.is_unsafe == y.is_unsafe && x.places.eq(&cx, y.places) && x.shared.eq(&cx, y.shared),
-            _ => false,
-        },
-        Meta(x) => match b {
-            Meta(y) => x.id() == y.id(),
-            _ => false,
-        },
-    }
-}
-
-// A type's hash writes its structure into the state, in the encoding of `std::hash`: each variant's
-// tag first, a vec its length first, down to `HASH_DEPTH` levels. Equal types hash alike at any depth,
-// and a deep type whose parts repeat (`P[x, x]`) is hashed in time bounded by the depth, not by its
-// paths: deeper levels are left to equality, which compares shared parts by address.
-const HASH_DEPTH: u32 = 4u32;
-
-forall 'k, H where Hasher[H].
-fn hash_types(&cx: Domain!['k], state: H, ts: ArenaVec[Type['k], 'k], depth: u32) -> H {
-    var state = state.write_u64(ts.len(&cx) as u64);
-    var i = 0usize;
-    while i < ts.len(&cx) {
-        state = hash_at(&cx, ts.at(&cx, i), state, depth);
-        i = i + 1usize;
-    }
-    state
-}
-
-forall 'k, H where Hasher[H].
-fn hash_members(&cx: Domain!['k], state: H, ms: ArenaVec[Member['k], 'k], depth: u32) -> H {
-    var state = state.write_u64(ms.len(&cx) as u64);
-    var i = 0usize;
-    while i < ms.len(&cx) {
-        state = hash_at(&cx, ms.at(&cx, i).ty, ms.at(&cx, i).name.hash(&cx, state), depth);
-        i = i + 1usize;
-    }
-    state
-}
-
-forall 'k, H where Hasher[H].
-fn hash(&cx: Domain!['k], t: Type['k], state: H) -> H {
-    hash_at(&cx, t, state, HASH_DEPTH)
-}
-
-// `t`'s hash to `depth` more levels: below them, only that a part is there.
-forall 'k, H where Hasher[H].
-fn hash_at(&cx: Domain!['k], t: Type['k], state: H, depth: u32) -> H {
-    if depth == 0u32 {
-        return state.write_u64(0u64);
-    }
-    let d = depth - 1u32;
-    match t {
-        Prim(x) => x.hash(&cx, state.write_u64(1u64)),
-        Never => state.write_u64(2u64),
-        Named(x, xs) => hash_types(&cx, x.hash(&cx, state.write_u64(3u64)), xs, d),
-        Struct(xs) => hash_members(&cx, state.write_u64(4u64), xs, d),
-        Enum(xs) => hash_members(&cx, state.write_u64(5u64), xs, d),
-        Tuple(xs) => hash_types(&cx, state.write_u64(6u64), xs, d),
-        Array(x, n) => hash_at(&cx, x.copy(&cx), state.write_u64(7u64), d).write_u64(n),
-        Ptr(x) => hash_at(&cx, x.copy(&cx), state.write_u64(8u64), d),
-        Skolem(x) => x.hash(&cx, state.write_u64(9u64)),
-        Brand(x) => hash_at(&cx, x.copy(&cx), state.write_u64(10u64), d),
-        Exists(xs, x) => hash_at(&cx, x.copy(&cx), Hash[ArenaVec[Str['k], 'k], Domain!['k], H]::hash(&cx, &xs, state.write_u64(11u64)), d),
-        Foreach(x) => hash_at(&cx, x.body.copy(&cx), hash_at(&cx, x.source.copy(&cx), x.binder.hash(&cx, state.write_u64(12u64)), d), d),
-        Fn(x) => hash_at(&cx, x.ret.copy(&cx), hash_types(&cx, state.write_u64(13u64), x.params, d), d),
-        Meta(x) => state.write_u64(15u64).write_u64(x.id() as u64),
-        NonNull(x) => hash_at(&cx, x.copy(&cx), state.write_u64(16u64), d),
-        Obligation(x) => hash_at(&cx, x.copy(&cx), state.write_u64(17u64), d),
-        Ownership(x) => hash_at(&cx, x.copy(&cx), state.write_u64(18u64), d),
-    }
-}
-
-forall 'k, H where Hasher[H].
-instance Hash[Type['k], Domain!['k], H] {
-    fn hash(&cx: Domain!['k], &key: Type['k], state: H) -> H {
-        hash(&cx, key, state)
-    }
-}
-
-forall 'k.
-instance Eq[Type['k], Type['k], Domain!['k]] {
-    fn eq(&cx: Domain!['k], &a: Type['k], &b: Type['k]) -> bool {
-        let equal = same(&cx, a, b);
-        equal
-    }
-}
-
 forall 'k, H where Hasher[H].
 instance Hash[Param['k], Domain!['k], H] {
     fn hash(&cx: Domain!['k], &key: Param['k], state: H) -> H {
@@ -660,14 +902,14 @@ instance Eq[Param['k], Param['k], Domain!['k]] {
 forall 'k, H where Hasher[H].
 instance Hash[Premise['k], Domain!['k], H] {
     fn hash(&cx: Domain!['k], &key: Premise['k], state: H) -> H {
-        hash_types(&cx, key.trait_name.hash(&cx, state), key.args, HASH_DEPTH)
+        Hash[ArenaVec[Type['k], 'k], Domain!['k], H]::hash(&cx, &key.args, key.trait_name.hash(&cx, state))
     }
 }
 
 forall 'k.
 instance Eq[Premise['k], Premise['k], Domain!['k]] {
     fn eq(&cx: Domain!['k], &a: Premise['k], &b: Premise['k]) -> bool {
-        let equal = a.trait_name.eq(&cx, b.trait_name) && types_same(&cx, a.args, b.args);
+        let equal = a.trait_name.eq(&cx, b.trait_name) && a.args.eq(&cx, b.args);
         equal
     }
 }
@@ -804,37 +1046,37 @@ fn ancestor_in(&cx: Domain!['k], paths: ArenaSet[Str['k], Unkeyed, 'k], path: St
 // The closure type `{env, code}` `ty` with its code taking the environment as a place lent in `mode`:
 // the type of a closure parameter lent `&` or `@`, and of a closure literal lent to a call.
 forall 'k.
-fn lent_closure(@cx: Domain!['k], ty: Type['k], shared: bool) -> Type['k] {
-    let fields = match ty {
+fn lent_closure(@cx: Domain!['k], table: TypeTable['k], ty: Type['k], shared: bool) -> Type['k] {
+    let fields = match ty.kind(&cx) {
         Struct(fields) => fields,
         _ => return ty,
     };
-    let code = match fields.at(&cx, 1usize).ty {
+    let code = match fields.at(&cx, 1usize).ty.kind(&cx) {
         Fn(f) => f,
         _ => return ty,
     };
-    let places = code.places.clone(@cx);
+    let places = code.places.to_vec(@cx);
     if !places.contains(&cx, 0usize) {
         places.insert(@cx, 0usize, 0usize);
     }
-    let lent_shared = code.shared.clone(@cx);
+    let lent_shared = code.shared.to_vec(@cx);
     if shared && !lent_shared.contains(&cx, 0usize) {
         lent_shared.insert(@cx, 0usize, 0usize);
     }
-    let lent = Type::Fn.(FnType.{ params: code.params, ret: code.ret, is_unsafe: code.is_unsafe, places, shared: lent_shared });
-    Type::Struct.(ArenaVec::two(@cx, fields.at(&cx, 0usize), Member.{ name: fields.at(&cx, 1usize).name, ty: lent }))
+    let lent = table.function(@cx, code.params.to_vec(@cx), code.ret, code.is_unsafe, places, lent_shared);
+    table.structure(@cx, ArenaVec::two(@cx, fields.at(&cx, 0usize), Member.{ name: fields.at(&cx, 1usize).name, ty: lent }))
 }
 
 // The code of `ty` when it is a lent closure's type (`lent_closure`), whose code takes its environment
 // as a place.
 forall 'k.
 fn lent_code(&cx: Domain!['k], ty: Type['k]) -> Option[FnType['k]] {
-    match ty {
+    match ty.kind(&cx) {
         Struct(fields) => {
             if fields.len(&cx) != 2usize || !fields.at(&cx, 0usize).name.is(&cx, "env") || !fields.at(&cx, 1usize).name.is(&cx, "code") {
                 return Option::None;
             }
-            match fields.at(&cx, 1usize).ty {
+            match fields.at(&cx, 1usize).ty.kind(&cx) {
                 Fn(f) => if f.places.contains(&cx, 0usize) { Option::Some.(f) } else { Option::None },
                 _ => Option::None,
             }
@@ -986,17 +1228,11 @@ exposed struct Method {
     params: ArenaVec[Param['k], 'k],
 }
 
-/// The type that names parameter `p`: its brand, or the type variable.
-forall 'k.
-fn param_type(@cx: Domain!['k], p: Param['k]) -> Type['k] {
-    if same_kind(p.kind, Kind::Brand) { Type::Skolem.(p.name) } else { Type::Named.(p.name, ArenaVec::new(@cx)) }
-}
-
 /// Adds to `sub` how an instance's method, whose own parameters are `own`, names the trait method's:
 /// each of the trait method's parameters as the one in the same position. False, adding nothing, when
 /// the two differ in number or kind.
 forall 'k.
-fn rename_method_params(@cx: Domain!['k], method: Method['k], own: ArenaVec[Param['k], 'k], sub: ArenaMap[Str['k], Type['k], Unkeyed, 'k]) -> bool {
+fn rename_method_params(@cx: Domain!['k], table: TypeTable['k], method: Method['k], own: ArenaVec[Param['k], 'k], sub: ArenaMap[Str['k], Type['k], Unkeyed, 'k]) -> bool {
     if own.len(&cx) != method.params.len(&cx) {
         return false;
     }
@@ -1009,7 +1245,7 @@ fn rename_method_params(@cx: Domain!['k], method: Method['k], own: ArenaVec[Para
     }
     i = 0usize;
     while i < own.len(&cx) {
-        sub.insert(@cx, method.params.at(&cx, i).name, param_type(@cx, own.at(&cx, i)));
+        sub.insert(@cx, method.params.at(&cx, i).name, table.param_type(@cx, own.at(&cx, i)));
         i = i + 1usize;
     }
     true

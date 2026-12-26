@@ -22,7 +22,7 @@ use std::buffer::Buffer!;
 use std::fmt::Write;
 use std::option::Option;
 use package::check::checker::FunKey;
-use package::kurs::core::{Binding, Block, Fun, Inline, Instance, Instr, Kind, ModuleId, Param, Premise, Program, Terminator, Type, root_of};
+use package::kurs::core::{Binding, Block, Fun, Inline, Instance, Instr, Kind, ModuleId, Param, Premise, Program, Terminator, Type, TypeTable, root_of};
 use package::types::ops::{Fresh, free_brands, subst};
 
 // How many times inlining runs over the program: a forwarder may forward to a forwarder.
@@ -155,7 +155,7 @@ fn forwarder(&cx: Domain!['k], fun: Fun['k], program: Program['k]) -> bool {
             // Only `()` or a unit struct: a forwarder forms no type its caller does not have
             // (`inline.py`).
             match instr.ty {
-                Some(ty) => match ty {
+                Some(ty) => match ty.kind(&cx) {
                     Tuple(elems) => if !elems.is_empty(&cx) {
                         return false;
                     },
@@ -179,7 +179,7 @@ fn unit_struct(&cx: Domain!['k], instr: Instr['k], program: Program['k]) -> bool
         return false;
     }
     let name = match instr.ty {
-        Some(ty) => match ty {
+        Some(ty) => match ty.kind(&cx) {
             Named(name, args) => if args.is_empty(&cx) {
                 name
             } else {
@@ -193,7 +193,7 @@ fn unit_struct(&cx: Domain!['k], instr: Instr['k], program: Program['k]) -> bool
         Some(decl) => decl,
         None => return false,
     };
-    let fieldless = match decl.body {
+    let fieldless = match decl.body.kind(&cx) {
         Struct(fields) => fields.is_empty(&cx),
         _ => false,
     };
@@ -326,11 +326,11 @@ fn brand_params(@cx: Domain!['k], into: ArenaSet[Str['k], Unkeyed, 'k], params: 
 
 // Whether each of `locals`, its type substituted by `sub`, mentions only brands of `generic`.
 forall 'k.
-fn locals_generic(@cx: Domain!['k], locals: ArenaVec[Binding['k], 'k], sub: ArenaMap[Str['k], Type['k], Unkeyed, 'k],
+fn locals_generic(@cx: Domain!['k], table: TypeTable['k], locals: ArenaVec[Binding['k], 'k], sub: ArenaMap[Str['k], Type['k], Unkeyed, 'k],
     generic: ArenaSet[Str['k], Unkeyed, 'k], counter: Fresh['k]) -> bool {
     var l = 0usize;
     while l < locals.len(&cx) {
-        if !free_brands(@cx, subst(@cx, locals.at(&cx, l).ty, sub, counter)).is_subset(&cx, generic) {
+        if !free_brands(@cx, subst(@cx, table, locals.at(&cx, l).ty, sub, counter)).is_subset(&cx, generic) {
             return false;
         }
         l = l + 1usize;
@@ -346,6 +346,7 @@ struct Inliner {
     // the functions used once that may be inlined, if they are closures of their caller
     once: ArenaSet[Str['k], Unkeyed, 'k],
     counter: Fresh['k],
+    table: TypeTable['k],
     // which round of `inline_calls` this is: each round's names differ from an earlier round's
     round: usize,
 }
@@ -464,7 +465,7 @@ impl Inliner['k] {
                     let unit = sub.insert(@cx, fun.params.at(&cx, p).name, tys.at(&cx, p));
                     p = p + 1usize;
                 }
-                if !locals_generic(@cx, fun.locals, sub, generic, self.counter) {
+                if !locals_generic(@cx, self.table, fun.locals, sub, generic, self.counter) {
                     instrs.push(@cx, instr);
                     continue;
                 }
@@ -485,7 +486,7 @@ impl Inliner['k] {
                 while l < fun.locals.len(&cx) {
                     let local = fun.locals.at(&cx, l);
                     let name = suffixed(@cx, local.name, self.round, count);
-                    locals.push(@cx, Binding.{ name, ty: subst(@cx, local.ty, sub, self.counter) });
+                    locals.push(@cx, Binding.{ name, ty: subst(@cx, self.table, local.ty, sub, self.counter) });
                     added.push(@cx, name);
                     l = l + 1usize;
                 }
@@ -574,7 +575,7 @@ impl Inliner['k] {
                     let to = suffixed(@cx, name, self.round, count);
                     match fun_types.get(&cx, (entry.label, name)) {
                         Some(ty) => {
-                            let unit = types.insert(@cx, (label, to), subst(@cx, ty, sub, self.counter));
+                            let unit = types.insert(@cx, (label, to), subst(@cx, self.table, ty, sub, self.counter));
                         },
                         None => (),
                     };
@@ -584,13 +585,13 @@ impl Inliner['k] {
                 lhs.push(@cx, to);
             }
             let ty = match instr.ty {
-                Some(t) => Option::Some.(subst(@cx, t, sub, self.counter)),
+                Some(t) => Option::Some.(subst(@cx, self.table, t, sub, self.counter)),
                 None => Option::None,
             };
             let tys: ArenaVec[Type['k], 'k] = ArenaVec::new(@cx);
             var t = 0usize;
             while t < instr.tys.len(&cx) {
-                tys.push(@cx, subst(@cx, instr.tys.at(&cx, t), sub, self.counter));
+                tys.push(@cx, subst(@cx, self.table, instr.tys.at(&cx, t), sub, self.counter));
                 t = t + 1usize;
             }
             let { lhs: _lhs, args: _args, ty: _ty, tys: _tys, ..rest } = instr;
@@ -603,7 +604,7 @@ impl Inliner['k] {
 // and each instance its place among its trait's; the types of the values the bodies bring are added to
 // `typed`, under the caller's `FunKey`.
 forall 'k.
-fn inline_calls(@cx: Domain!['k], program: Program['k], typed: ArenaMap[FunKey['k], ArenaMap[(Str['k], Str['k]), Type['k], Unkeyed, 'k], Unkeyed, 'k],
+fn inline_calls(@cx: Domain!['k], table: TypeTable['k], program: Program['k], typed: ArenaMap[FunKey['k], ArenaMap[(Str['k], Str['k]), Type['k], Unkeyed, 'k], Unkeyed, 'k],
     counter: Fresh['k]) -> Program['k] {
     var program = program;
     var round = 0usize;
@@ -636,7 +637,7 @@ fn inline_calls(@cx: Domain!['k], program: Program['k], typed: ArenaMap[FunKey['
         if forwarders.is_empty(&cx) && once.is_empty(&cx) {
             return program;
         }
-        let inliner = Inliner.{ program, typed, forwarders, once, counter, round };
+        let inliner = Inliner.{ program, typed, forwarders, once, counter, table, round };
         // the functions, and the traits whose methods, changed
         let changed: ArenaSet[Str['k], Unkeyed, 'k] = ArenaSet::new(@cx);
         let funs: ArenaMap[Str['k], Fun['k], Unkeyed, 'k] = ArenaMap::new(@cx);

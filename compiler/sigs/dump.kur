@@ -9,7 +9,7 @@ use std::str::Str;
 use std::arena::Domain!;
 use std::buffer::Buffer!;
 use std::fmt::Write;
-use package::kurs::core::{ModuleId, Type};
+use package::kurs::core::{ModuleId, Seq, Type, TypeTable};
 use package::kurs::core as C;
 use package::syntax::dump;
 use package::kurs::serial::{form_text, write_atom, write_forall, write_ptypes, write_type, write_type_decl};
@@ -53,11 +53,11 @@ fn sig(@cx: Domain!['k], @out: Buffer!, s: Sig['k], indent: Str['k]) {
 }
 
 forall 'k.
-fn const_text(@cx: Domain!['k], value: ConstValue['k]) -> Str['k] {
+fn const_text(@cx: Domain!['k], table: TypeTable['k], value: ConstValue['k]) -> Str['k] {
     var out = Buffer!::new().write(&cx, const_kind(&cx, value)).put(" ");
     let ty = match value {
         Int(v, ty) => {
-            let name = match ty {
+            let name = match ty.kind(&cx) {
                 Prim(n) => n,
                 _ => Str::from_static(&cx, ""),
             };
@@ -66,7 +66,7 @@ fn const_text(@cx: Domain!['k], value: ConstValue['k]) -> Str['k] {
         },
         Bool(b) => {
             out = out.put(if b { "true" } else { "false" });
-            Option::Some.(C::bool_type(&cx))
+            Option::Some.(table.bool_type(@cx))
         },
         Float(digits, ty) => {
             out = out.write(&cx, digits);
@@ -80,14 +80,14 @@ fn const_text(@cx: Domain!['k], value: ConstValue['k]) -> Str['k] {
             out = out.put("(").write(&cx, name);
             var i = 0usize;
             while i < operands.len(&cx) {
-                out = out.put(" (").write(&cx, const_text(@cx, operands.at(&cx, i))).put(")");
+                out = out.put(" (").write(&cx, const_text(@cx, table, operands.at(&cx, i))).put(")");
                 i = i + 1usize;
             }
             out = out.put(")");
             Option::Some.(ty)
         },
         Unit(ty) => {
-            let unit = match ty {
+            let unit = match ty.kind(&cx) {
                 Named(name, _args) => {
                     out = out.write(&cx, name);
                 },
@@ -105,7 +105,7 @@ fn const_text(@cx: Domain!['k], value: ConstValue['k]) -> Str['k] {
 }
 
 forall 'k.
-fn program(@cx: Domain!['k], s: Signatures['k]) -> Str['k] {
+fn program(@cx: Domain!['k], table: TypeTable['k], s: Signatures['k]) -> Str['k] {
     var out = Buffer!::new();
     let types = s.types.values(@cx);
     var i = 0usize;
@@ -131,7 +131,7 @@ fn program(@cx: Domain!['k], s: Signatures['k]) -> Str['k] {
         while k < t.methods.len(&cx) {
             let m = t.methods.at(&cx, k);
             out = out.put("  method ").write(&cx, write_atom(@cx, m.name)).put(if m.is_unsafe { " unsafe " } else { " " })
-                .write(&cx, write_ptypes(@cx, m.ptypes, m.places, m.shared)).put(" ").write(&cx, write_type(@cx, m.ret))
+                .write(&cx, write_ptypes(@cx, Seq::view(m.ptypes), Seq::view(m.places), Seq::view(m.shared))).put(" ").write(&cx, write_type(@cx, m.ret))
                 .put(" (").write(&cx, write_forall(@cx, m.params, ArenaVec::new(@cx))).put(")\n");
             k = k + 1usize;
         }
@@ -178,7 +178,7 @@ fn program(@cx: Domain!['k], s: Signatures['k]) -> Str['k] {
     let ids = s.consts.keys(@cx);
     i = 0usize;
     while i < ids.len(&cx) {
-        out = out.put("const ").write(&cx, decl_text(@cx, decls.at(&cx, ids.at(&cx, i)))).put(" ").write(&cx, const_text(@cx, s.consts.at(&cx, ids.at(&cx, i)))).put("\n");
+        out = out.put("const ").write(&cx, decl_text(@cx, decls.at(&cx, ids.at(&cx, i)))).put(" ").write(&cx, const_text(@cx, table, s.consts.at(&cx, ids.at(&cx, i)))).put("\n");
         i = i + 1usize;
     }
     out.save(@cx)

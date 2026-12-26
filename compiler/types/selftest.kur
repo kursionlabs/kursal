@@ -55,7 +55,7 @@ use std::arena::{Domain!, ref_in};
 use std::buffer::Buffer!;
 use std::fmt::Write;
 use package::types::coherence::check_coherence;
-use package::kurs::core::{Block, Exposure, ExposureMode, Fun, ModuleId, Inline, Instr, Kind, Member, Meta, MetaKind, Param, Premise, Program, Terminator, Type, TypeDecl};
+use package::kurs::core::{Block, Exposure, ExposureMode, Fun, Inline, Instr, Kind, Member, Meta, MetaKind, ModuleId, Param, Premise, Program, Terminator, Type, TypeDecl, TypeTable};
 use package::kurs::core as C;
 use package::types::formation::{Formation, NoDischarge};
 use package::types::layout::check_type_expansion;
@@ -71,23 +71,23 @@ use std::option::Option;
 
 
 forall 'k.
-fn parse_types(@cx: Domain!['k], forms: ArenaVec[Form['k], 'k], start: usize) -> ArenaVec[Type['k], 'k] {
+fn parse_types(@cx: Domain!['k], table: TypeTable['k], forms: ArenaVec[Form['k], 'k], start: usize) -> ArenaVec[Type['k], 'k] {
     let out: ArenaVec[Type['k], 'k] = ArenaVec::new(@cx);
     var i = start;
     while i < forms.len(&cx) {
-        out.push(@cx, parse_type(@cx, forms.at(&cx, i)));
+        out.push(@cx, parse_type(@cx, table, forms.at(&cx, i)));
         i = i + 1usize;
     }
     out
 }
 
 forall 'k.
-fn parse_members(@cx: Domain!['k], forms: ArenaVec[Form['k], 'k]) -> ArenaVec[Member['k], 'k] {
+fn parse_members(@cx: Domain!['k], table: TypeTable['k], forms: ArenaVec[Form['k], 'k]) -> ArenaVec[Member['k], 'k] {
     let out: ArenaVec[Member['k], 'k] = ArenaVec::new(@cx);
     var i = 1usize;
     while i < forms.len(&cx) {
         let f = forms.at(&cx, i);
-        out.push(@cx, Member.{ name: f.at(&cx, 0usize).text, ty: parse_type(@cx, f.at(&cx, 1usize)) });
+        out.push(@cx, Member.{ name: f.at(&cx, 0usize).text, ty: parse_type(@cx, table, f.at(&cx, 1usize)) });
         i = i + 1usize;
     }
     out
@@ -100,33 +100,33 @@ fn brand_label(f: Form['k]) -> Str['k] {
 
 // A KURS type, as `kurs.parse_type` reads it.
 forall 'k.
-fn parse_type(@cx: Domain!['k], f: Form['k]) -> Type['k] {
+fn parse_type(@cx: Domain!['k], table: TypeTable['k], f: Form['k]) -> Type['k] {
     if !f.is_list() {
         let t = f.text;
         if t.is(&cx, "!") {
-            return Type::Never;
+            return table.never(@cx);
         }
         if t.byte_or_zero(&cx, 0usize) == b'$' {
-            return Type::Skolem.(brand_label(f));
+            return table.skolem(@cx, brand_label(f));
         }
         if C::is_prim(&cx, t) {
-            return Type::Prim.(t);
+            return table.prim(@cx, t);
         }
-        return C::named(t, ArenaVec::new(@cx));
+        return table.named(@cx, t, ArenaVec::new(@cx));
     }
     let head = f.at(&cx, 0usize).text;
     if head.is(&cx, "struct") {
-        Type::Struct.(parse_members(@cx, f.items))
+        table.structure(@cx, parse_members(@cx, table, f.items))
     } else if head.is(&cx, "enum") {
-        Type::Enum.(parse_members(@cx, f.items))
+        table.enumeration(@cx, parse_members(@cx, table, f.items))
     } else if head.is(&cx, "tuple") {
-        Type::Tuple.(parse_types(@cx, f.items, 1usize))
+        table.tuple_of(@cx, parse_types(@cx, table, f.items, 1usize))
     } else if head.is(&cx, "array") {
-        Type::Array.(ref_in(@cx, parse_type(@cx, f.at(&cx, 1usize))), parse_all(&cx, f.at(&cx, 2usize).text).ok().unwrap_or(0u64))
+        table.array(@cx, parse_type(@cx, table, f.at(&cx, 1usize)), parse_all(&cx, f.at(&cx, 2usize).text).ok().unwrap_or(0u64))
     } else if head.is(&cx, "ptr") {
-        C::ptr(@cx, parse_type(@cx, f.at(&cx, 1usize)))
+        table.ptr(@cx, parse_type(@cx, table, f.at(&cx, 1usize)))
     } else if head.is(&cx, "brand") {
-        Type::Brand.(ref_in(@cx, Type::Skolem.(brand_label(f.at(&cx, 1usize)))))
+        table.brand(@cx, table.skolem(@cx, brand_label(f.at(&cx, 1usize))))
     } else if head.is(&cx, "exists") {
         let binders: ArenaVec[Str['k], 'k] = ArenaVec::new(@cx);
         var i = 0usize;
@@ -134,14 +134,14 @@ fn parse_type(@cx: Domain!['k], f: Form['k]) -> Type['k] {
             binders.push(@cx, brand_label(f.at(&cx, 1usize).at(&cx, i)));
             i = i + 1usize;
         }
-        Type::Exists.(binders, ref_in(@cx, parse_type(@cx, f.at(&cx, 2usize))))
+        table.existential(@cx, binders, parse_type(@cx, table, f.at(&cx, 2usize)))
     } else if head.is(&cx, "foreach") {
         let pattern = f.at(&cx, 1usize).at(&cx, 0usize);
-        let source = parse_type(@cx, f.at(&cx, 1usize).at(&cx, 1usize));
+        let source = parse_type(@cx, table, f.at(&cx, 1usize).at(&cx, 1usize));
         let indirect = pattern.is_list() && pattern.len(&cx) == 2usize && pattern.at(&cx, 0usize).text.is(&cx, "ptr");
         let binder = if indirect { pattern.at(&cx, 1usize).text } else { pattern.text };
-        let body = parse_type(@cx, f.at(&cx, 2usize));
-        C::foreach_type(@cx, binder, indirect, source, body)
+        let body = parse_type(@cx, table, f.at(&cx, 2usize));
+        table.foreach_type(@cx, binder, indirect, source, body)
     } else if head.is(&cx, "fn") {
         var at = 1usize;
         let first = f.at(&cx, 1usize);
@@ -149,9 +149,9 @@ fn parse_type(@cx: Domain!['k], f: Form['k]) -> Type['k] {
         if is_unsafe {
             at = 2usize;
         }
-        C::fn_type(@cx, parse_types(@cx, f.at(&cx, at).items, 0usize), parse_type(@cx, f.at(&cx, at + 1usize)), is_unsafe, ArenaVec::new(@cx), ArenaVec::new(@cx))
+        table.function(@cx, parse_types(@cx, table, f.at(&cx, at).items, 0usize), parse_type(@cx, table, f.at(&cx, at + 1usize)), is_unsafe, ArenaVec::new(@cx), ArenaVec::new(@cx))
     } else {
-        C::named(head, parse_types(@cx, f.items, 1usize))
+        table.named(@cx, head, parse_types(@cx, table, f.items, 1usize))
     }
 }
 
@@ -197,17 +197,17 @@ fn parse_kinds(@cx: Domain!['k], f: Form['k]) -> ArenaMap[Str['k], Kind, Unkeyed
 }
 
 forall 'k.
-fn parse_premise(@cx: Domain!['k], f: Form['k]) -> Premise['k] {
-    Premise.{ trait_name: f.at(&cx, 0usize).text, args: parse_types(@cx, f.items, 1usize) }
+fn parse_premise(@cx: Domain!['k], table: TypeTable['k], f: Form['k]) -> Premise['k] {
+    Premise.{ trait_name: f.at(&cx, 0usize).text, args: parse_types(@cx, table, f.items, 1usize) }
 }
 
 forall 'k.
-fn parse_decl(@cx: Domain!['k], f: Form['k]) -> TypeDecl['k] {
+fn parse_decl(@cx: Domain!['k], table: TypeTable['k], f: Form['k]) -> TypeDecl['k] {
     TypeDecl.{
         name: f.at(&cx, 1usize).text,
         params: parse_params(@cx, f.at(&cx, 2usize)),
         premises: ArenaVec::new(@cx),
-        body: parse_type(@cx, f.at(&cx, 3usize)),
+        body: parse_type(@cx, table, f.at(&cx, 3usize)),
         home: Option::None,
         exposure: if f.at(&cx, 0usize).text.is(&cx, "opaque") {
             Option::Some.(Exposure.{ mode: ExposureMode::Owner, home: ModuleId::root(@cx, 0usize).child(@cx, Str::from_static(&cx, "m")) })
@@ -218,11 +218,11 @@ fn parse_decl(@cx: Domain!['k], f: Form['k]) -> TypeDecl['k] {
 }
 
 forall 'k.
-fn parse_program(@cx: Domain!['k], forms: ArenaVec[Form['k], 'k], start: usize) -> Program['k] {
+fn parse_program(@cx: Domain!['k], table: TypeTable['k], forms: ArenaVec[Form['k], 'k], start: usize) -> Program['k] {
     let program = Program::new(@cx);
     var i = start;
     while i < forms.len(&cx) {
-        let decl = parse_decl(@cx, forms.at(&cx, i));
+        let decl = parse_decl(@cx, table, forms.at(&cx, i));
         program.types.insert(@cx, decl.name, decl);
         i = i + 1usize;
     }
@@ -230,7 +230,7 @@ fn parse_program(@cx: Domain!['k], forms: ArenaVec[Form['k], 'k], start: usize) 
 }
 
 forall 'k.
-fn parse_instr(@cx: Domain!['k], f: Form['k]) -> Instr['k] {
+fn parse_instr(@cx: Domain!['k], table: TypeTable['k], f: Form['k]) -> Instr['k] {
     let op = f.at(&cx, 0usize).text;
     let args: ArenaVec[Str['k], 'k] = ArenaVec::new(@cx);
     var ty: Option[Type['k]] = Option::None;
@@ -242,24 +242,24 @@ fn parse_instr(@cx: Domain!['k], f: Form['k]) -> Instr['k] {
     } else if op.is(&cx, "foreach") {
         args.push(@cx, Str::from_static(&cx, "items"));
         args.push(@cx, f.at(&cx, 1usize).text);
-        ty = Option::Some.(parse_type(@cx, f.at(&cx, 2usize)));
+        ty = Option::Some.(parse_type(@cx, table, f.at(&cx, 2usize)));
         first = 3usize;
     } else {
         args.push(@cx, f.at(&cx, 1usize).text);
     }
-    Instr.{ lhs: ArenaVec::new(@cx), op, args, ty, tys: parse_types(@cx, f.items, first), lit: Option::None, is_unsafe: false, binders: ArenaVec::new(@cx), pos: f.pos }
+    Instr.{ lhs: ArenaVec::new(@cx), op, args, ty, tys: parse_types(@cx, table, f.items, first), lit: Option::None, is_unsafe: false, binders: ArenaVec::new(@cx), pos: f.pos }
 }
 
 forall 'k.
-fn parse_fun(@cx: Domain!['k], f: Form['k]) -> Fun['k] {
+fn parse_fun(@cx: Domain!['k], table: TypeTable['k], f: Form['k]) -> Fun['k] {
     let instrs: ArenaVec[Instr['k], 'k] = ArenaVec::new(@cx);
     var i = 2usize;
     while i < f.len(&cx) {
-        instrs.push(@cx, parse_instr(@cx, f.at(&cx, i)));
+        instrs.push(@cx, parse_instr(@cx, table, f.at(&cx, i)));
         i = i + 1usize;
     }
     let entry = Block.{ label: Str::from_static(&cx, "entry"), params: ArenaVec::new(@cx), instrs, term: Terminator::Ret.(Str::from_static(&cx, "x"), no_pos()), brands: ArenaVec::new(@cx), empty: ArenaVec::new(@cx), known: ArenaVec::new(@cx), opened: ArenaVec::new(@cx), pos: no_pos() };
-    Fun.{ name: f.at(&cx, 0usize).text, params: parse_params(@cx, f.at(&cx, 1usize)), premises: ArenaVec::new(@cx), ret: C::unit(@cx), ptypes: ArenaVec::new(@cx), blocks: ArenaVec::one(@cx, entry), locals: ArenaVec::new(@cx), is_unsafe: false, home: Option::None, pos: no_pos(), shared: ArenaVec::new(@cx), inline: Inline::Free, exposure: Option::None }
+    Fun.{ name: f.at(&cx, 0usize).text, params: parse_params(@cx, f.at(&cx, 1usize)), premises: ArenaVec::new(@cx), ret: table.unit(@cx), ptypes: ArenaVec::new(@cx), blocks: ArenaVec::one(@cx, entry), locals: ArenaVec::new(@cx), is_unsafe: false, home: Option::None, pos: no_pos(), shared: ArenaVec::new(@cx), inline: Inline::Free, exposure: Option::None }
 }
 
 // --------------------------------------------------------------- printing --
@@ -301,20 +301,20 @@ fn meta_kind(&cx: Domain!['k], t: Str['k]) -> MetaKind {
 // ------------------------------------------------------------------ cases --
 
 forall 'k.
-fn run_case(@cx: Domain!['k], source: Str['k], counter: Fresh['k]) -> Str['k] {
+fn run_case(@cx: Domain!['k], table: TypeTable['k], source: Str['k], counter: Fresh['k]) -> Str['k] {
     let form = read(@cx, source).at(&cx, 0usize);
     let op = form.at(&cx, 0usize).text;
     if op.is(&cx, "show") {
-        show(@cx, parse_type(@cx, form.at(&cx, 1usize)))
+        show(@cx, parse_type(@cx, table, form.at(&cx, 1usize)))
     } else if op.is(&cx, "subst") {
         let sub: ArenaMap[Str['k], Type['k], Unkeyed, 'k] = ArenaMap::new(@cx);
         let pairs = form.at(&cx, 2usize);
         var i = 0usize;
         while i < pairs.len(&cx) {
-            sub.insert(@cx, pairs.at(&cx, i).at(&cx, 0usize).text, parse_type(@cx, pairs.at(&cx, i).at(&cx, 1usize)));
+            sub.insert(@cx, pairs.at(&cx, i).at(&cx, 0usize).text, parse_type(@cx, table, pairs.at(&cx, i).at(&cx, 1usize)));
             i = i + 1usize;
         }
-        show(@cx, subst(@cx, parse_type(@cx, form.at(&cx, 1usize)), sub, counter))
+        show(@cx, subst(@cx, table, parse_type(@cx, table, form.at(&cx, 1usize)), sub, counter))
     } else if op.is(&cx, "apart") {
         let scope: ArenaSet[Str['k], Unkeyed, 'k] = ArenaSet::new(@cx);
         let brands = form.at(&cx, 2usize);
@@ -323,17 +323,17 @@ fn run_case(@cx: Domain!['k], source: Str['k], counter: Fresh['k]) -> Str['k] {
             scope.insert(@cx, brands.at(&cx, i).text);
             i = i + 1usize;
         }
-        show(@cx, apart(@cx, parse_type(@cx, form.at(&cx, 1usize)), scope, counter))
+        show(@cx, apart(@cx, table, parse_type(@cx, table, form.at(&cx, 1usize)), scope, counter))
     } else if op.is(&cx, "free") {
-        show_set(@cx, free_names(@cx, parse_type(@cx, form.at(&cx, 1usize))))
+        show_set(@cx, free_names(@cx, parse_type(@cx, table, form.at(&cx, 1usize))))
     } else if op.is(&cx, "brands") {
-        show_set(@cx, free_brands(@cx, parse_type(@cx, form.at(&cx, 1usize))))
+        show_set(@cx, free_brands(@cx, parse_type(@cx, table, form.at(&cx, 1usize))))
     } else if op.is(&cx, "extractable") {
-        show_set(@cx, extractable_names(@cx, parse_type(@cx, form.at(&cx, 1usize))))
+        show_set(@cx, extractable_names(@cx, parse_type(@cx, table, form.at(&cx, 1usize))))
     } else if op.is(&cx, "equal") {
-        flag(&cx, equal(@cx, parse_type(@cx, form.at(&cx, 1usize)), parse_type(@cx, form.at(&cx, 2usize))))
+        flag(&cx, equal(@cx, parse_type(@cx, table, form.at(&cx, 1usize)), parse_type(@cx, table, form.at(&cx, 2usize))))
     } else if op.is(&cx, "fits") {
-        flag(&cx, fits(@cx, parse_type(@cx, form.at(&cx, 1usize)), parse_type(@cx, form.at(&cx, 2usize))))
+        flag(&cx, fits(@cx, parse_type(@cx, table, form.at(&cx, 1usize)), parse_type(@cx, table, form.at(&cx, 2usize))))
     } else if op.is(&cx, "unify") || op.is(&cx, "unify-closed") {
         let metas: ArenaMap[Str['k], Type['k], Unkeyed, 'k] = ArenaMap::new(@cx);
         let names: ArenaVec[Str['k], 'k] = ArenaVec::new(@cx);
@@ -342,22 +342,22 @@ fn run_case(@cx: Domain!['k], source: Str['k], counter: Fresh['k]) -> Str['k] {
         while i < declared.len(&cx) {
             let name = Buffer!::new().put("?").write(&cx, declared.at(&cx, i).at(&cx, 0usize).text).save(@cx);
             names.push(@cx, name);
-            metas.insert(@cx, name, Type::Meta.(Meta::new(@cx, meta_kind(&cx, declared.at(&cx, i).at(&cx, 1usize).text))));
+            metas.insert(@cx, name, table.meta(@cx, Meta::new(@cx, meta_kind(&cx, declared.at(&cx, i).at(&cx, 1usize).text))));
             i = i + 1usize;
         }
-        let a = subst(@cx, parse_type(@cx, form.at(&cx, 2usize)), metas, counter);
-        let b = subst(@cx, parse_type(@cx, form.at(&cx, 3usize)), metas, counter);
-        let ok = unify(@cx, a, b, op.is(&cx, "unify-closed"), counter);
-        var out = Buffer!::new().write(&cx, flag(&cx, ok)).put(" | ").write(&cx, show(@cx, zonk(@cx, a))).put(" | ").write(&cx, show(@cx, zonk(@cx, b))).put(" |");
+        let a = subst(@cx, table, parse_type(@cx, table, form.at(&cx, 2usize)), metas, counter);
+        let b = subst(@cx, table, parse_type(@cx, table, form.at(&cx, 3usize)), metas, counter);
+        let ok = unify(@cx, table, a, b, op.is(&cx, "unify-closed"), counter);
+        var out = Buffer!::new().write(&cx, flag(&cx, ok)).put(" | ").write(&cx, show(@cx, zonk(@cx, table, a))).put(" | ").write(&cx, show(@cx, zonk(@cx, table, b))).put(" |");
         var j = 0usize;
         while j < names.len(&cx) {
-            out = out.put(" ").write(&cx, names.at(&cx, j)).put("=").write(&cx, show(@cx, zonk(@cx, metas.at(&cx, names.at(&cx, j)))));
+            out = out.put(" ").write(&cx, names.at(&cx, j)).put("=").write(&cx, show(@cx, zonk(@cx, table, metas.at(&cx, names.at(&cx, j)))));
             j = j + 1usize;
         }
         out.save(@cx)
     } else if op.is(&cx, "match-head") {
         let params = parse_params(@cx, form.at(&cx, 1usize));
-        let found = match_head(@cx, params, parse_types(@cx, form.at(&cx, 2usize).items, 0usize), parse_types(@cx, form.at(&cx, 3usize).items, 0usize), form.at(&cx, 4usize).text.is(&cx, "true"), counter);
+        let found = match_head(@cx, table, params, parse_types(@cx, table, form.at(&cx, 2usize).items, 0usize), parse_types(@cx, table, form.at(&cx, 3usize).items, 0usize), form.at(&cx, 4usize).text.is(&cx, "true"), counter);
         match found {
             None => Str::from_static(&cx, "none"),
             Some(sub) => {
@@ -375,29 +375,29 @@ fn run_case(@cx: Domain!['k], source: Str['k], counter: Fresh['k]) -> Str['k] {
             },
         }
     } else if op.is(&cx, "literal") {
-        flag(&cx, valid_literal(&cx, parse_type(@cx, form.at(&cx, 1usize)), form.at(&cx, 2usize).text))
+        flag(&cx, valid_literal(&cx, parse_type(@cx, table, form.at(&cx, 1usize)), form.at(&cx, 2usize).text))
     } else if op.is(&cx, "closed") {
-        let types = Types::new(@cx, parse_program(@cx, form.at(&cx, 1usize).items, 0usize), counter);
-        flag(&cx, types.closed(@cx, parse_type(@cx, form.at(&cx, 2usize))))
+        let types = Types::new(@cx, table, parse_program(@cx, table, form.at(&cx, 1usize).items, 0usize), counter);
+        flag(&cx, types.closed(@cx, parse_type(@cx, table, form.at(&cx, 2usize))))
     } else if op.is(&cx, "copy") {
-        let types = Types::new(@cx, parse_program(@cx, form.at(&cx, 1usize).items, 0usize), counter);
-        flag(&cx, types.is_copy(@cx, parse_type(@cx, form.at(&cx, 3usize)), parse_kinds(@cx, form.at(&cx, 2usize))))
+        let types = Types::new(@cx, table, parse_program(@cx, table, form.at(&cx, 1usize).items, 0usize), counter);
+        flag(&cx, types.is_copy(@cx, parse_type(@cx, table, form.at(&cx, 3usize)), parse_kinds(@cx, form.at(&cx, 2usize))))
     } else if op.is(&cx, "zero") {
-        let types = Types::new(@cx, parse_program(@cx, form.at(&cx, 1usize).items, 0usize), counter);
-        flag(&cx, types.zero_size(@cx, parse_type(@cx, form.at(&cx, 2usize))))
+        let types = Types::new(@cx, table, parse_program(@cx, table, form.at(&cx, 1usize).items, 0usize), counter);
+        flag(&cx, types.zero_size(@cx, parse_type(@cx, table, form.at(&cx, 2usize))))
     } else if op.is(&cx, "expand") {
-        let types = Types::new(@cx, parse_program(@cx, form.at(&cx, 1usize).items, 0usize), counter);
-        show(@cx, types.shape(@cx, parse_type(@cx, form.at(&cx, 2usize)), Option::None))
+        let types = Types::new(@cx, table, parse_program(@cx, table, form.at(&cx, 1usize).items, 0usize), counter);
+        show(@cx, types.shape(@cx, parse_type(@cx, table, form.at(&cx, 2usize)), Option::None))
     } else if op.is(&cx, "layout") {
-        check_type_expansion(@cx, parse_program(@cx, form.items, 1usize), counter, ArenaMap::new(@cx));
+        check_type_expansion(@cx, table, parse_program(@cx, table, form.items, 1usize), counter, ArenaMap::new(@cx));
         Str::from_static(&cx, "ok")
     } else if op.is(&cx, "formation") {
-        let formation: Formation[NoDischarge, 'k] = Formation::new(@cx, parse_program(@cx, form.items, 1usize), counter);
+        let formation: Formation[NoDischarge, 'k] = Formation::new(@cx, table, parse_program(@cx, table, form.items, 1usize), counter);
         formation.declared_shapes(@cx);
         Str::from_static(&cx, "ok")
     } else if op.is(&cx, "kind") {
-        let formation: Formation[NoDischarge, 'k] = Formation::new(@cx, parse_program(@cx, form.at(&cx, 1usize).items, 0usize), counter);
-        kind_name(&cx, formation.kind(@cx, parse_type(@cx, form.at(&cx, 3usize)), parse_kinds(@cx, form.at(&cx, 2usize))))
+        let formation: Formation[NoDischarge, 'k] = Formation::new(@cx, table, parse_program(@cx, table, form.at(&cx, 1usize).items, 0usize), counter);
+        kind_name(&cx, formation.kind(@cx, parse_type(@cx, table, form.at(&cx, 3usize)), parse_kinds(@cx, form.at(&cx, 2usize))))
     } else if op.is(&cx, "instances") {
         let headers: ArenaVec[(Premise['k], ArenaVec[Premise['k], 'k], Pos), 'k] = ArenaVec::new(@cx);
         var i = 1usize;
@@ -406,10 +406,10 @@ fn run_case(@cx: Domain!['k], source: Str['k], counter: Fresh['k]) -> Str['k] {
             let premises: ArenaVec[Premise['k], 'k] = ArenaVec::new(@cx);
             var j = 1usize;
             while j < h.len(&cx) {
-                premises.push(@cx, parse_premise(@cx, h.at(&cx, j)));
+                premises.push(@cx, parse_premise(@cx, table, h.at(&cx, j)));
                 j = j + 1usize;
             }
-            headers.push(@cx, (parse_premise(@cx, h.at(&cx, 0usize)), premises, h.pos));
+            headers.push(@cx, (parse_premise(@cx, table, h.at(&cx, 0usize)), premises, h.pos));
             i = i + 1usize;
         }
         check_instance_termination(@cx, headers, ArenaVec::new(@cx), false);
@@ -419,32 +419,32 @@ fn run_case(@cx: Domain!['k], source: Str['k], counter: Fresh['k]) -> Str['k] {
         var i = 1usize;
         while i < form.len(&cx) {
             let h = form.at(&cx, i);
-            headers.push(@cx, (parse_premise(@cx, h.at(&cx, 1usize)), parse_params(@cx, h.at(&cx, 0usize)), h.pos));
+            headers.push(@cx, (parse_premise(@cx, table, h.at(&cx, 1usize)), parse_params(@cx, h.at(&cx, 0usize)), h.pos));
             i = i + 1usize;
         }
-        check_coherence(@cx, headers, counter, ArenaVec::new(@cx), false, ArenaMap::new(@cx));
+        check_coherence(@cx, table, headers, counter, ArenaVec::new(@cx), false, ArenaMap::new(@cx));
         Str::from_static(&cx, "ok")
     } else if op.is(&cx, "mono") {
         let program = Program::new(@cx);
         var i = 1usize;
         while i < form.len(&cx) {
-            let fun = parse_fun(@cx, form.at(&cx, i));
+            let fun = parse_fun(@cx, table, form.at(&cx, i));
             program.funs.insert(@cx, fun.name, fun);
             i = i + 1usize;
         }
-        check_mono_termination(@cx, program, ArenaMap::new(@cx));
+        check_mono_termination(@cx, table, program, ArenaMap::new(@cx));
         Str::from_static(&cx, "ok")
     } else if op.is(&cx, "function") {
-        let program = parse_program(@cx, form.at(&cx, 1usize).items, 0usize);
+        let program = parse_program(@cx, table, form.at(&cx, 1usize).items, 0usize);
         let funs: ArenaVec[Fun['k], 'k] = ArenaVec::new(@cx);
         var i = 2usize;
         while i < form.len(&cx) {
-            let fun = parse_fun(@cx, form.at(&cx, i));
+            let fun = parse_fun(@cx, table, form.at(&cx, i));
             program.funs.insert(@cx, fun.name, fun);
             funs.push(@cx, fun);
             i = i + 1usize;
         }
-        let formation: Formation[NoDischarge, 'k] = Formation::new(@cx, program, counter);
+        let formation: Formation[NoDischarge, 'k] = Formation::new(@cx, table, program, counter);
         var j = 0usize;
         while j < funs.len(&cx) {
             formation.function(@cx, funs.at(&cx, j), ArenaVec::new(@cx), ArenaVec::new(@cx));
@@ -452,8 +452,8 @@ fn run_case(@cx: Domain!['k], source: Str['k], counter: Fresh['k]) -> Str['k] {
         }
         Str::from_static(&cx, "ok")
     } else if op.is(&cx, "fields") {
-        let types = Types::new(@cx, parse_program(@cx, form.at(&cx, 1usize).items, 0usize), counter);
-        let found = types.fields(@cx, parse_type(@cx, form.at(&cx, 2usize)), Option::None);
+        let types = Types::new(@cx, table, parse_program(@cx, table, form.at(&cx, 1usize).items, 0usize), counter);
+        let found = types.fields(@cx, parse_type(@cx, table, form.at(&cx, 2usize)), Option::None);
         var out = Buffer!::new().put("[");
         var i = 0usize;
         while i < found.len(&cx) {
@@ -465,8 +465,8 @@ fn run_case(@cx: Domain!['k], source: Str['k], counter: Fresh['k]) -> Str['k] {
         }
         out.put("]").save(@cx)
     } else if op.is(&cx, "variants") {
-        let types = Types::new(@cx, parse_program(@cx, form.at(&cx, 1usize).items, 0usize), counter);
-        let found = types.variants(@cx, parse_type(@cx, form.at(&cx, 2usize)), Option::None);
+        let types = Types::new(@cx, table, parse_program(@cx, table, form.at(&cx, 1usize).items, 0usize), counter);
+        let found = types.variants(@cx, parse_type(@cx, table, form.at(&cx, 2usize)), Option::None);
         var out = Buffer!::new().put("[");
         var i = 0usize;
         while i < found.len(&cx) {
@@ -478,15 +478,15 @@ fn run_case(@cx: Domain!['k], source: Str['k], counter: Fresh['k]) -> Str['k] {
         }
         out.put("]").save(@cx)
     } else if op.is(&cx, "exposure") {
-        let types = Types::new(@cx, parse_program(@cx, form.at(&cx, 1usize).items, 0usize), counter);
-        let unit = match types.visible_shape(@cx, parse_type(@cx, form.at(&cx, 3usize)), Option::None, parse_kinds(@cx, form.at(&cx, 2usize))) {
+        let types = Types::new(@cx, table, parse_program(@cx, table, form.at(&cx, 1usize).items, 0usize), counter);
+        let unit = match types.visible_shape(@cx, parse_type(@cx, table, form.at(&cx, 3usize)), Option::None, parse_kinds(@cx, form.at(&cx, 2usize))) {
             Some(t) => Buffer!::new().write(&cx, show(@cx, t)).save(@cx),
             None => Str::from_static(&cx, "hidden"),
         };
-        Buffer!::new().write(&cx, unit).put(" ").write(&cx, flag(&cx, types.concrete_exposure(@cx, parse_type(@cx, form.at(&cx, 3usize)), Option::None, parse_kinds(@cx, form.at(&cx, 2usize))))).save(@cx)
+        Buffer!::new().write(&cx, unit).put(" ").write(&cx, flag(&cx, types.concrete_exposure(@cx, parse_type(@cx, table, form.at(&cx, 3usize)), Option::None, parse_kinds(@cx, form.at(&cx, 2usize))))).save(@cx)
     } else if op.is(&cx, "pattern") {
-        let types = Types::new(@cx, parse_program(@cx, form.at(&cx, 1usize).items, 0usize), counter);
-        match parse_type(@cx, form.at(&cx, 2usize)) {
+        let types = Types::new(@cx, table, parse_program(@cx, table, form.at(&cx, 1usize).items, 0usize), counter);
+        match parse_type(@cx, table, form.at(&cx, 2usize)).kind(&cx) {
             Foreach(f) => flag(&cx, types.pattern_available(&cx, f)),
             _ => fail(Buffer!::new().put("a pattern case needs a foreach type")),
         }
@@ -497,11 +497,11 @@ fn run_case(@cx: Domain!['k], source: Str['k], counter: Fresh['k]) -> Str['k] {
 
 // Runs each case in order, printing its result on a line of its own.
 forall 'k.
-fn selftest_types(@cx: Domain!['k], cases: ArenaVec[Str['k], 'k]) {
+fn selftest_types(@cx: Domain!['k], table: TypeTable['k], cases: ArenaVec[Str['k], 'k]) {
     let counter = Fresh::new(@cx);
     var i = 0usize;
     while i < cases.len(&cx) {
-        emit_buffer(Buffer!::new().write(&cx, run_case(@cx, cases.at(&cx, i), counter)).put("\n"));
+        emit_buffer(Buffer!::new().write(&cx, run_case(@cx, table, cases.at(&cx, i), counter)).put("\n"));
         i = i + 1usize;
     }
 }

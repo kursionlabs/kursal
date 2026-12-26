@@ -8,7 +8,7 @@ use std::str::Str;
 use std::arena::Domain!;
 use std::buffer::Buffer!;
 use std::fmt::Write;
-use package::kurs::core::{MetaKind, Type};
+use package::kurs::core::{MetaKind, Type, TypeTable};
 use package::infer::inference::{Callee, Capture, Infer, Receiver, TraitCall};
 use package::kurs::serial::{form_text, write_atom, write_type};
 use package::resolve::resolver::Named;
@@ -20,28 +20,28 @@ use package::types::unify::prune;
 use std::option::Option;
 
 forall 'k.
-fn filled(@cx: Domain!['k], ty: Type['k]) -> Type['k] {
+fn filled(@cx: Domain!['k], table: TypeTable['k], ty: Type['k]) -> Type['k] {
     let t = prune(&cx, ty);
-    match t {
+    match t.kind(&cx) {
         Meta(m) => match m.kind(&cx) {
-            Brand => Type::Skolem.(Str::from_static(&cx, "?")),
-            _ => Type::Named.(Str::from_static(&cx, "?"), ArenaVec::new(@cx)),
+            Brand => table.skolem(@cx, Str::from_static(&cx, "?")),
+            _ => table.named(@cx, Str::from_static(&cx, "?"), ArenaVec::new(@cx)),
         },
-        _ => map_children(@cx, t, |@cx, child: Type['k]| filled(@cx, child)),
+        _ => map_children(@cx, table, t, |@cx, child: Type['k]| filled(@cx, table, child)),
     }
 }
 
 forall 'k.
-fn type_text(@cx: Domain!['k], ty: Type['k]) -> Str['k] {
-    write_type(@cx, filled(@cx, ty))
+fn type_text(@cx: Domain!['k], table: TypeTable['k], ty: Type['k]) -> Str['k] {
+    write_type(@cx, filled(@cx, table, ty))
 }
 
 forall 'k.
-fn types_text(@cx: Domain!['k], ts: ArenaVec[Type['k], 'k]) -> Str['k] {
+fn types_text(@cx: Domain!['k], table: TypeTable['k], ts: ArenaVec[Type['k], 'k]) -> Str['k] {
     let parts: ArenaVec[Str['k], 'k] = ArenaVec::new(@cx);
     var i = 0usize;
     while i < ts.len(&cx) {
-        parts.push(@cx, type_text(@cx, ts.at(&cx, i)));
+        parts.push(@cx, type_text(@cx, table, ts.at(&cx, i)));
         i = i + 1usize;
     }
     form_text(@cx, parts)
@@ -67,24 +67,24 @@ fn receiver_text(&cx: Domain!['k], r: Option[Receiver['k]]) -> Str['k] {
 }
 
 forall 'k.
-fn trait_text(@cx: Domain!['k], t: TraitCall['k]) -> Str['k] {
-    Buffer!::new().put("(trait ").write(&cx, write_atom(@cx, t.trait_name)).put(" ").write(&cx, write_atom(@cx, t.method)).put(" ").write(&cx, types_text(@cx, t.targs))
+fn trait_text(@cx: Domain!['k], table: TypeTable['k], t: TraitCall['k]) -> Str['k] {
+    Buffer!::new().put("(trait ").write(&cx, write_atom(@cx, t.trait_name)).put(" ").write(&cx, write_atom(@cx, t.method)).put(" ").write(&cx, types_text(@cx, table, t.targs))
         .write(&cx, receiver_text(&cx, t.receiver)).put(")").save(@cx)
 }
 
 forall 'k.
-fn callee_text(@cx: Domain!['k], c: Callee['k]) -> Str['k] {
+fn callee_text(@cx: Domain!['k], table: TypeTable['k], c: Callee['k]) -> Str['k] {
     match c {
         Fn(f) => Buffer!::new().put("(fn ").write(&cx, write_atom(@cx, f.call_name())).put(" ").write(&cx, write_atom(@cx, f.sig.name)).put(" ")
-            .write(&cx, types_text(@cx, f.targs(@cx))).write(&cx, receiver_text(&cx, f.receiver)).put(")").save(@cx),
-        Trait(t) => trait_text(@cx, t),
+            .write(&cx, types_text(@cx, table, f.targs(@cx))).write(&cx, receiver_text(&cx, f.receiver)).put(")").save(@cx),
+        Trait(t) => trait_text(@cx, table, t),
         Value => Str::from_static(&cx, "(value)"),
         Closure => Str::from_static(&cx, "(closure)"),
         LentClosure(mode) => Buffer!::new().put("(lent ").write(&cx, mode).put(")").save(@cx),
         Variant(name) => Buffer!::new().put("(variant ").write(&cx, write_atom(@cx, name)).put(")").save(@cx),
         Tuple => Str::from_static(&cx, "(tuple)"),
         Builtin(name) => Buffer!::new().put("(builtin ").write(&cx, write_atom(@cx, name)).put(")").save(@cx),
-        TypedBuiltin(name, t) => Buffer!::new().put("(").write(&cx, write_atom(@cx, name)).put(" ").write(&cx, type_text(@cx, t)).put(")").save(@cx),
+        TypedBuiltin(name, t) => Buffer!::new().put("(").write(&cx, write_atom(@cx, name)).put(" ").write(&cx, type_text(@cx, table, t)).put(")").save(@cx),
         Pointer(name, _receiver) => Buffer!::new().put("(pointer ").write(&cx, write_atom(@cx, name)).put(")").save(@cx),
         FStringWrite(_f, _place) => Str::from_static(&cx, "(fwrite)"),
     }
@@ -131,7 +131,7 @@ impl Walk['k] {
             None => out,
         };
         out = match r.types.get(&cx, id) {
-            Some(t) => out.put(" ").write(&cx, type_text(@cx, t)),
+            Some(t) => out.put(" ").write(&cx, type_text(@cx, self.inf.types.table, t)),
             None => out.put(" -"),
         };
         out = match r.binders.get(&cx, id) {
@@ -139,11 +139,11 @@ impl Walk['k] {
             None => out,
         };
         out = match r.folded.get(&cx, id) {
-            Some(v) => out.put(" folded (").write(&cx, const_text(@cx, v)).put(")"),
+            Some(v) => out.put(" folded (").write(&cx, const_text(@cx, self.inf.types.table, v)).put(")"),
             None => out,
         };
         out = match r.calls.get(&cx, id) {
-            Some(c) => out.put(" call ").write(&cx, callee_text(@cx, c)),
+            Some(c) => out.put(" call ").write(&cx, callee_text(@cx, self.inf.types.table, c)),
             None => out,
         };
         out = match r.field_ids.get(&cx, id) {
@@ -191,7 +191,7 @@ impl Walk['k] {
             None => out,
         };
         out = match r.witnesses.get(&cx, id) {
-            Some(ts) => out.put(" witnesses ").write(&cx, types_text(@cx, ts)),
+            Some(ts) => out.put(" witnesses ").write(&cx, types_text(@cx, self.inf.types.table, ts)),
             None => out,
         };
         out = match r.try_kinds.get(&cx, id) {
@@ -211,11 +211,11 @@ impl Walk['k] {
             None => out,
         };
         out = match r.options.get(&cx, id) {
-            Some(t) => out.put(" option ").write(&cx, type_text(@cx, t)),
+            Some(t) => out.put(" option ").write(&cx, type_text(@cx, self.inf.types.table, t)),
             None => out,
         };
         out = match r.next_calls.get(&cx, id) {
-            Some(t) => out.put(" next ").write(&cx, trait_text(@cx, t)),
+            Some(t) => out.put(" next ").write(&cx, trait_text(@cx, self.inf.types.table, t)),
             None => out,
         };
         out = match r.rest_ids.get(&cx, id) {

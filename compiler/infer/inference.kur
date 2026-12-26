@@ -32,7 +32,7 @@ use std::buffer::Buffer!;
 use std::fmt::Write;
 use package::types::coherence::{check_coherence, check_coverage};
 use package::types::literals::valid_literal;
-use package::kurs::core::{ForeachType, Kind, Member, Meta, MetaKind, ModuleId, Param, Premise, Program, Type, TypeDecl};
+use package::kurs::core::{ForeachType, Kind, Member, Meta, MetaKind, ModuleId, Param, Premise, Program, Seq, Type, TypeDecl, TypeTable};
 use package::kurs::core as C;
 use package::resolve::resolver::{Decl, NameRef, Named, Owner, Resolver, Target, listed};
 use package::sigs::signatures::{ConstValue, InstanceSig, Sig, Signatures, const_type, new_scope};
@@ -504,7 +504,7 @@ fn trait_has_method(&cx: Domain!['k], tr: C::Trait['k], name: Str['k]) -> bool {
 
 forall 'k.
 fn is_never(&cx: Domain!['k], t: Type['k]) -> bool {
-    match prune(&cx, t) {
+    match prune(&cx, t).kind(&cx) {
         Never => true,
         _ => false,
     }
@@ -518,14 +518,14 @@ fn last_name(&cx: Domain!['k], p: S::Path['k]) -> Str['k] {
 
 forall 'k.
 fn is_unsolved(&cx: Domain!['k], t: Type['k]) -> bool {
-    match prune(&cx, t) {
+    match prune(&cx, t).kind(&cx) {
         Meta(_m) => true,
         _ => false,
     }
 }
 
 forall 'k.
-fn all_settled(&cx: Domain!['k], ts: ArenaVec[Type['k], 'k]) -> bool {
+fn all_settled(&cx: Domain!['k], ts: Seq[Type['k], 'k]) -> bool {
     var i = 0usize;
     while i < ts.len(&cx) {
         if !settled(&cx, ts.at(&cx, i)) {
@@ -537,7 +537,7 @@ fn all_settled(&cx: Domain!['k], ts: ArenaVec[Type['k], 'k]) -> bool {
 }
 
 forall 'k.
-fn members_settled(&cx: Domain!['k], ms: ArenaVec[Member['k], 'k]) -> bool {
+fn members_settled(&cx: Domain!['k], ms: Seq[Member['k], 'k]) -> bool {
     var i = 0usize;
     while i < ms.len(&cx) {
         if !settled(&cx, ms.at(&cx, i).ty) {
@@ -551,36 +551,36 @@ fn members_settled(&cx: Domain!['k], ms: ArenaVec[Member['k], 'k]) -> bool {
 // `ty` mentions no unsolved metavariable (`unify::ground`, without building the zonked type).
 forall 'k.
 fn settled(&cx: Domain!['k], ty: Type['k]) -> bool {
-    match prune(&cx, ty) {
+    match prune(&cx, ty).kind(&cx) {
         Meta(_m) => false,
-        Ptr(inner) => settled(&cx, inner.copy(&cx)),
-        NonNull(inner) => settled(&cx, inner.copy(&cx)),
-        Obligation(inner) => settled(&cx, inner.copy(&cx)),
-        Ownership(inner) => settled(&cx, inner.copy(&cx)),
-        Brand(inner) => settled(&cx, inner.copy(&cx)),
-        Array(elem, _n) => settled(&cx, elem.copy(&cx)),
+        Ptr(inner) => settled(&cx, inner),
+        NonNull(inner) => settled(&cx, inner),
+        Obligation(inner) => settled(&cx, inner),
+        Ownership(inner) => settled(&cx, inner),
+        Brand(inner) => settled(&cx, inner),
+        Array(elem, _n) => settled(&cx, elem),
         Tuple(elems) => all_settled(&cx, elems),
         Named(_name, args) => all_settled(&cx, args),
         Struct(fields) => members_settled(&cx, fields),
         Enum(variants) => members_settled(&cx, variants),
-        Exists(_b, body) => settled(&cx, body.copy(&cx)),
-        Foreach(f) => settled(&cx, f.source.copy(&cx)) && settled(&cx, f.body.copy(&cx)),
-        Fn(f) => all_settled(&cx, f.params) && settled(&cx, f.ret.copy(&cx)),
+        Exists(_b, body) => settled(&cx, body),
+        Foreach(f) => settled(&cx, f.source) && settled(&cx, f.body),
+        Fn(f) => all_settled(&cx, f.params) && settled(&cx, f.ret),
         _ => true,
     }
 }
 
 forall 'k.
-fn meta_of(@cx: Domain!['k], kind: Kind) -> Type['k] {
+fn meta_of(@cx: Domain!['k], table: TypeTable['k], kind: Kind) -> Type['k] {
     match kind {
-        Brand => Type::Meta.(Meta::new(@cx, MetaKind::Brand)),
-        _ => Type::Meta.(Meta::new(@cx, MetaKind::Type)),
+        Brand => table.meta(@cx, Meta::new(@cx, MetaKind::Brand)),
+        _ => table.meta(@cx, Meta::new(@cx, MetaKind::Type)),
     }
 }
 
 forall 'k.
-fn new_meta(@cx: Domain!['k]) -> Type['k] {
-    Type::Meta.(Meta::new(@cx, MetaKind::Type))
+fn new_meta(@cx: Domain!['k], table: TypeTable['k]) -> Type['k] {
+    table.meta(@cx, Meta::new(@cx, MetaKind::Type))
 }
 
 fn is_brand(kind: Kind) -> bool {
@@ -765,10 +765,10 @@ exposed struct Infer {
 
 forall 'k.
 impl Infer['k] {
-    fn new(@cx: Domain!['k], r: Resolver['k], sigs: Signatures['k], counter: Fresh['k]) -> Infer['k] {
+    fn new(@cx: Domain!['k], table: TypeTable['k], r: Resolver['k], sigs: Signatures['k], counter: Fresh['k]) -> Infer['k] {
         let program = Program.{ types: sigs.types, funs: ArenaMap::new(@cx), externs: ArenaMap::new(@cx), datas: ArenaMap::new(@cx), consts: ArenaMap::new(@cx), traits: sigs.traits, instances: ArenaMap::new(@cx) };
         let inf = Infer.{
-            r, sigs, types: Types::new(@cx, program, counter), decl_of: ArenaMap::new(@cx), inputs: ArenaMap::new(@cx),
+            r, sigs, types: Types::new(@cx, table, program, counter), decl_of: ArenaMap::new(@cx), inputs: ArenaMap::new(@cx),
             trait_methods: ArenaMap::new(@cx), instances: ArenaMap::new(@cx),
             visible: ArenaMap::new(@cx), ids: ref_in(@cx, 0u32), counter, out: new_results(@cx, r.node_ids.copy(&cx) as usize),
             origins: ArenaMap::new(@cx),
@@ -854,7 +854,7 @@ impl Infer['k] {
             i = i + 1usize;
         }
         check_instance_termination(@cx, headers, files, true);
-        check_coherence(@cx, ranges, self.counter, files, true, self.inputs);
+        check_coherence(@cx, self.types.table, ranges, self.counter, files, true, self.inputs);
     }
 
     // Each package's height: 0 for one with no dependencies, otherwise one more than its highest
@@ -907,7 +907,7 @@ impl Infer['k] {
         var owner = Str::from_static(&cx, "its first argument's type");
         var names = ArenaVec::one(@cx, inst.trait_name);
         if !inst.head.is_empty(&cx) {
-            match inst.head.at(&cx, 0usize) {
+            match inst.head.at(&cx, 0usize).kind(&cx) {
                 Named(name, _args) => {
                     match self.decl_of.get(&cx, name) {
                         Some(decl) => if decl.home.package == home.package { return; },
@@ -1041,10 +1041,10 @@ impl Infer['k] {
                 if at.line != 0u32 {
                     match self.types.program.types.get(&cx, self.sigs.name(@cx, decl)) {
                         Some(td) => {
-                            let parts: ArenaVec[Type['k], 'k] = match td.body {
+                            let parts: ArenaVec[Type['k], 'k] = match td.body.kind(&cx) {
                                 Struct(members) => member_types_of(@cx, members),
                                 Enum(members) => member_types_of(@cx, members),
-                                Tuple(elems) => elems,
+                                Tuple(elems) => elems.to_vec(@cx),
                                 _ => ArenaVec::new(@cx),
                             };
                             let kinds: ArenaMap[Str['k], Kind, Unkeyed, 'k] = ArenaMap::new(@cx);
@@ -1076,7 +1076,7 @@ impl Infer['k] {
         let written: ArenaVec[Type['k], 'k] = ArenaVec::new(@cx);
         var k = 0usize;
         while k < args.len(&cx) {
-            written.push(@cx, zonk(@cx, args.at(&cx, k)));
+            written.push(@cx, zonk(@cx, self.types.table, args.at(&cx, k)));
             k = k + 1usize;
         }
         let spelling = surface(@cx, written, ArenaVec::one(@cx, trait_name), self.origins);
@@ -1098,7 +1098,7 @@ impl Infer['k] {
     // Each declaration `ty` names has its premises hold at its arguments. A type under a binder is left
     // to the KURS checker.
     fn check_formation(self, @cx: Domain!['k], ty: Type['k], pos: Pos, kinds: ArenaMap[Str['k], Kind, Unkeyed, 'k], assumptions: ArenaVec[Premise['k], 'k], home: ModuleId['k], bound: ArenaSet[Str['k], Unkeyed, 'k]) {
-        match ty {
+        match ty.kind(&cx) {
             Exists(binders, body) => {
                 let inner = bound.clone(@cx);
                 var b = 0usize;
@@ -1106,14 +1106,14 @@ impl Infer['k] {
                     inner.insert(@cx, binders.at(&cx, b));
                     b = b + 1usize;
                 }
-                self.check_formation(@cx, body.copy(&cx), pos, kinds, assumptions, home, inner);
+                self.check_formation(@cx, body, pos, kinds, assumptions, home, inner);
                 return;
             },
             Foreach(f) => {
-                self.check_formation(@cx, f.source.copy(&cx), pos, kinds, assumptions, home, bound);
+                self.check_formation(@cx, f.source, pos, kinds, assumptions, home, bound);
                 let inner = bound.clone(@cx);
                 inner.insert(@cx, f.binder);
-                self.check_formation(@cx, f.body.copy(&cx), pos, kinds, assumptions, home, inner);
+                self.check_formation(@cx, f.body, pos, kinds, assumptions, home, inner);
                 return;
             },
             Named(name, args) => match self.types.program.types.get(&cx, name) {
@@ -1130,7 +1130,7 @@ impl Infer['k] {
                         let required: ArenaVec[Type['k], 'k] = ArenaVec::new(@cx);
                         var a = 0usize;
                         while a < need.args.len(&cx) {
-                            required.push(@cx, subst(@cx, need.args.at(&cx, a), sub, self.counter));
+                            required.push(@cx, subst(@cx, self.types.table, need.args.at(&cx, a), sub, self.counter));
                             a = a + 1usize;
                         }
                         if !self.holds(@cx, need.trait_name, required, kinds, assumptions, home) {
@@ -1172,7 +1172,7 @@ impl Infer['k] {
                 var same = true;
                 var k = 0usize;
                 while same && k < args.len(&cx) {
-                    same = equal(@cx, zonk(@cx, p.args.at(&cx, k)), args.at(&cx, k));
+                    same = equal(@cx, zonk(@cx, self.types.table, p.args.at(&cx, k)), args.at(&cx, k));
                     k = k + 1usize;
                 }
                 if same {
@@ -1185,7 +1185,7 @@ impl Infer['k] {
         i = 0usize;
         while i < candidates.len(&cx) {
             let inst = candidates.at(&cx, i);
-            let unit = match match_ground_head(@cx, inst.params, inst.head, args, true, self.counter) {
+            let unit = match match_ground_head(@cx, self.types.table, inst.params, inst.head, args, true, self.counter) {
                 Some(sub) => {
                     var copies = true;
                     var complete = true;
@@ -1213,7 +1213,7 @@ impl Infer['k] {
                             let required: ArenaVec[Type['k], 'k] = ArenaVec::new(@cx);
                             var a = 0usize;
                             while a < need.args.len(&cx) {
-                                required.push(@cx, subst(@cx, need.args.at(&cx, a), sub, self.counter));
+                                required.push(@cx, subst(@cx, self.types.table, need.args.at(&cx, a), sub, self.counter));
                                 a = a + 1usize;
                             }
                             if !self.holds(@cx, need.trait_name, required, kinds, assumptions, home) {
@@ -1516,6 +1516,11 @@ exposed struct Body {
 
 forall 'k.
 impl Body['k] {
+    // The compilation's types.
+    fn table(self, &cx: Domain!['k]) -> TypeTable['k] {
+        self.inf.copy(&cx).types.table
+    }
+
     fn fail(self, &cx: Domain!['k], message: Buffer!, pos: Pos) -> ! {
         self.inf.copy(&cx).r.fail(&cx, message, pos)
     }
@@ -1566,7 +1571,7 @@ impl Body['k] {
         var i = 0usize;
         while i < self.literals.len(&cx) {
             let m = self.literals.at(&cx, i);
-            if is_unsolved(&cx, Type::Meta.(m)) {
+            if is_unsolved(&cx, self.table(&cx).meta(@cx, m)) {
                 let what = match m.kind(&cx) {
                     Float => "a float",
                     _ => "an integer",
@@ -1583,7 +1588,7 @@ impl Body['k] {
         var i = 0usize;
         while i < self.annotations.len(&cx) {
             let annotation = self.annotations.at(&cx, i);
-            let ty = zonk(@cx, annotation.ty);
+            let ty = zonk(@cx, self.table(&cx), annotation.ty);
             match annotation.scope {
                 Some(allowed) => self.check_brands(@cx, ty, allowed, annotation.pos),
                 None => (),
@@ -1601,7 +1606,7 @@ impl Body['k] {
         var i = 0usize;
         while i < self.binder_checks.len(&cx) && !self.foreaches.is_empty(&cx) {
             let (ty, open_binders) = self.binder_checks.at(&cx, i);
-            let names = free_names(@cx, zonk(@cx, ty)).keys(@cx);
+            let names = free_names(@cx, zonk(@cx, self.table(&cx), ty)).keys(@cx);
             var least: Option[Str['k]] = Option::None;
             var k = 0usize;
             while k < names.len(&cx) {
@@ -1657,7 +1662,7 @@ impl Body['k] {
         var i = 0usize;
         while i < self.formation.len(&cx) {
             let (ty, pos) = self.formation.at(&cx, i);
-            self.inf.copy(&cx).check_formation(@cx, zonk(@cx, ty), pos, self.kinds, self.assumptions, self.home, ArenaSet::new(@cx));
+            self.inf.copy(&cx).check_formation(@cx, zonk(@cx, self.table(&cx), ty), pos, self.kinds, self.assumptions, self.home, ArenaSet::new(@cx));
             i = i + 1usize;
         }
     }
@@ -1667,7 +1672,7 @@ impl Body['k] {
         var i = 0usize;
         while i < self.capture_checks.len(&cx) {
             let (name, ty, pos) = self.capture_checks.at(&cx, i);
-            if !self.inf.copy(&cx).types.is_copy(@cx, zonk(@cx, ty), self.kinds) {
+            if !self.inf.copy(&cx).types.is_copy(@cx, zonk(@cx, self.table(&cx), ty), self.kinds) {
                 self.fail(&cx, Buffer!::new().write(&cx, name).put(" is captured by a foreach body, which runs once for each component: a capture must be Copy"), pos);
             }
             i = i + 1usize;
@@ -1680,8 +1685,8 @@ impl Body['k] {
         var i = 0usize;
         while i < self.loops_to_finish.len(&cx) {
             let id = self.loops_to_finish.at(&cx, i);
-            out.options.insert(@cx, id, zonk(@cx, out.options.at(&cx, id)));
-            zonk_all(@cx, out.next_calls.at(&cx, id).targs);
+            out.options.insert(@cx, id, zonk(@cx, self.table(&cx), out.options.at(&cx, id)));
+            zonk_all(@cx, self.table(&cx), out.next_calls.at(&cx, id).targs);
             i = i + 1usize;
         }
         i = 0usize;
@@ -1689,9 +1694,9 @@ impl Body['k] {
             let id = self.calls_to_finish.at(&cx, i);
             if out.types.get(&cx, id).is_some() {
                 match out.calls.at(&cx, id) {
-                    Fn(f) => zonk_map(@cx, f.sub),
-                    Trait(t) => zonk_all(@cx, t.targs),
-                    TypedBuiltin(name, t) => { out.calls.insert(@cx, id, Callee::TypedBuiltin.(name, zonk(@cx, t))); },
+                    Fn(f) => zonk_map(@cx, self.table(&cx), f.sub),
+                    Trait(t) => zonk_all(@cx, self.table(&cx), t.targs),
+                    TypedBuiltin(name, t) => { out.calls.insert(@cx, id, Callee::TypedBuiltin.(name, zonk(@cx, self.table(&cx), t))); },
                     _ => (),
                 };
             }
@@ -1700,7 +1705,7 @@ impl Body['k] {
     }
 
     fn check_brands(self, @cx: Domain!['k], ty: Type['k], allowed: ArenaSet[Str['k], Unkeyed, 'k], pos: Pos) {
-        let unit = match ty {
+        let unit = match ty.kind(&cx) {
             Prim(_name) => return,
             Never => return,
             Named(_name, args) => if args.is_empty(&cx) { return; },
@@ -1721,7 +1726,7 @@ impl Body['k] {
             i = i + 1usize;
         }
         let unit = match least {
-            Some(b) => self.fail(&cx, Buffer!::new().put("brand ").write(&cx, self.shown(@cx, Type::Skolem.(b))).put(" escapes its lexical scope"), pos),
+            Some(b) => self.fail(&cx, Buffer!::new().put("brand ").write(&cx, self.shown(@cx, self.table(&cx).skolem(@cx, b))).put(" escapes its lexical scope"), pos),
             None => (),
         };
     }
@@ -1805,11 +1810,11 @@ impl Body['k] {
 
     fn act(self, @cx: Domain!['k], action: Action['k], pos: Pos) {
         match action {
-            Copy(ty) => if !self.inf.copy(&cx).types.is_copy(@cx, zonk(@cx, ty), self.kinds) {
+            Copy(ty) => if !self.inf.copy(&cx).types.is_copy(@cx, zonk(@cx, self.table(&cx), ty), self.kinds) {
                 self.fails(&cx, "type argument must satisfy Copy", pos);
             },
             MutableCapture(name, ty, shared) => self.capture_known(@cx, name, ty, shared, pos),
-            CopyTemporary(ty) => if !self.inf.copy(&cx).types.is_copy(@cx, zonk(@cx, ty), self.kinds) {
+            CopyTemporary(ty) => if !self.inf.copy(&cx).types.is_copy(@cx, zonk(@cx, self.table(&cx), ty), self.kinds) {
                 self.fails(&cx, "a temporary lent shared must be Copy; bind the value and lend the place", pos);
             },
             Discharge(trait_name, args, n) => self.discharge(@cx, trait_name, args, n, pos),
@@ -1847,7 +1852,7 @@ impl Body['k] {
 
     // A capture of a closure lent `@` is lent `@` itself, so it is a `var`, or a Copy value.
     fn capture_known(self, @cx: Domain!['k], name: Str['k], ty: Type['k], shared: bool, pos: Pos) {
-        if self.inf.copy(&cx).types.is_copy(@cx, zonk(@cx, ty), self.kinds) {
+        if self.inf.copy(&cx).types.is_copy(@cx, zonk(@cx, self.table(&cx), ty), self.kinds) {
             return;
         }
         if shared {
@@ -1858,7 +1863,7 @@ impl Body['k] {
 
     // An f-string placeholder: a `&'static str` is written as it is, any other value by its `Format`.
     fn placeholder_known(self, @cx: Domain!['k], p: PlaceholderWait['k], pos: Pos) {
-        if equal(@cx, zonk(@cx, p.value), self.static_str(@cx)) {
+        if equal(@cx, zonk(@cx, self.table(&cx), p.value), self.static_str(@cx)) {
             self.results(&cx).static_parts.insert(@cx, p.id);
         } else {
             let args = ArenaVec::two(@cx, p.value, p.writer);
@@ -1869,8 +1874,8 @@ impl Body['k] {
 
     // `[x, ..]` gets its length from the type it is used at.
     fn fill_known(self, @cx: Domain!['k], result: Type['k], elem: Type['k], pos: Pos) {
-        match self.shape(@cx, result, pos) {
-            Array(want, _n) => self.unify_at(@cx, elem, want.copy(&cx), pos),
+        match self.shape(@cx, result, pos).kind(&cx) {
+            Array(want, _n) => self.unify_at(@cx, elem, want, pos),
             _ => self.fails(&cx, "an array literal with `..` needs its length from the expected type", pos),
         }
     }
@@ -1893,14 +1898,14 @@ impl Body['k] {
     }
 
     fn integer_shape(self, @cx: Domain!['k], ty: Type['k], pos: Pos) -> bool {
-        match self.shape(@cx, ty, pos) {
+        match self.shape(@cx, ty, pos).kind(&cx) {
             Prim(name) => C::is_integer(&cx, name),
             _ => false,
         }
     }
 
     fn float_shape(self, @cx: Domain!['k], ty: Type['k], pos: Pos) -> bool {
-        match self.shape(@cx, ty, pos) {
+        match self.shape(@cx, ty, pos).kind(&cx) {
             Prim(name) => C::is_float(&cx, name),
             _ => false,
         }
@@ -1909,8 +1914,8 @@ impl Body['k] {
     // The type a `pack` is used at says which brands it hides.
     fn pack_known(self, @cx: Domain!['k], p: PackWait['k], pos: Pos) {
         let want = self.shape(@cx, p.result, pos);
-        let (binders, body) = match want {
-            Exists(binders, body) => (binders, body.copy(&cx)),
+        let (binders, body) = match want.kind(&cx) {
+            Exists(binders, body) => (binders, body),
             _ => self.fails(&cx, "pack does not match the type it is used at", pos),
         };
         if binders.len(&cx) != p.labels.len(&cx) {
@@ -1919,15 +1924,15 @@ impl Body['k] {
         let sub: ArenaMap[Str['k], Type['k], Unkeyed, 'k] = ArenaMap::new(@cx);
         var i = 0usize;
         while i < binders.len(&cx) {
-            sub.insert(@cx, binders.at(&cx, i), Type::Skolem.(p.labels.at(&cx, i)));
+            sub.insert(@cx, binders.at(&cx, i), self.table(&cx).skolem(@cx, p.labels.at(&cx, i)));
             i = i + 1usize;
         }
-        self.unify_at(@cx, p.value, subst(@cx, body, sub, self.inf.copy(&cx).counter), pos);
+        self.unify_at(@cx, p.value, subst(@cx, self.table(&cx), body, sub, self.inf.copy(&cx).counter), pos);
     }
 
     fn enum_operand_known(self, @cx: Domain!['k], operand: Type['k], pos: Pos) {
         self.require_visible_shape(@cx, operand, pos);
-        match self.shape(@cx, operand, pos) {
+        match self.shape(@cx, operand, pos).kind(&cx) {
             Enum(_v) => (),
             _ => self.fails(&cx, "enum_variant requires an enum operand", pos),
         }
@@ -1936,14 +1941,14 @@ impl Body['k] {
     // A fresh metavariable for each of `params`, the parameters of `owner` used at `pos`; each must be
     // solved by the end of the body.
     fn instantiate_at(self, @cx: Domain!['k], params: ArenaVec[Param['k], 'k], owner: Str['k], pos: Pos) -> ArenaMap[Str['k], Type['k], Unkeyed, 'k] {
-        let sub = instantiate(@cx, params);
+        let sub = instantiate(@cx, self.table(&cx), params);
         self.instantiations.push(@cx, (params, sub, owner, pos));
         sub
     }
 
     fn unify_at(self, @cx: Domain!['k], a: Type['k], b: Type['k], pos: Pos) {
-        if !unify(@cx, a, b, false, self.inf.copy(&cx).counter) {
-            self.fail(&cx, Buffer!::new().write(&cx, self.mismatch(@cx, zonk(@cx, a), zonk(@cx, b))), pos);
+        if !unify(@cx, self.table(&cx), a, b, false, self.inf.copy(&cx).counter) {
+            self.fail(&cx, Buffer!::new().write(&cx, self.mismatch(@cx, zonk(@cx, self.table(&cx), a), zonk(@cx, self.table(&cx), b))), pos);
         }
         self.solve(@cx);
     }
@@ -2008,8 +2013,8 @@ impl Body['k] {
             self.solve(@cx);
             self.run_defaults(@cx);
         }
-        let ty = zonk(@cx, ty);
-        match ty {
+        let ty = zonk(@cx, self.table(&cx), ty);
+        match ty.kind(&cx) {
             Meta(_m) => self.fails(&cx, "the type here is not known yet; annotate it", pos),
             Named(name, _args) => if self.inf.copy(&cx).types.program.types.contains(&cx, name) {
                 self.inf.copy(&cx).types.shape(@cx, ty, Option::None)
@@ -2017,7 +2022,7 @@ impl Body['k] {
                 ty
             },
             // A foreach whose rows a type parameter decides has no shape here, as the parameter has none.
-            Foreach(f) => if self.inf.copy(&cx).types.rows_fixed(@cx, f.source.copy(&cx), f.indirect, self.kinds) {
+            Foreach(f) => if self.inf.copy(&cx).types.rows_fixed(@cx, f.source, f.indirect, self.kinds) {
                 self.inf.copy(&cx).types.shape(@cx, ty, Option::None)
             } else {
                 ty
@@ -2029,7 +2034,7 @@ impl Body['k] {
     // ---- premises
     // Check nominal authority at shape-using source operations, not type uses.
     fn require_visible_shape(self, @cx: Domain!['k], ty: Type['k], pos: Pos) {
-        let unit = match prune(&cx, ty) {
+        let unit = match prune(&cx, ty).kind(&cx) {
             Named(name, _args) => match self.inf.copy(&cx).types.program.types.get(&cx, name) {
                 Some(decl) => if !self.inf.copy(&cx).types.is_exposed(@cx, decl, Option::Some.(self.home)) {
                     self.fail(&cx, Buffer!::new().writef_with(&cx, f"the shape of {name} is not exposed here"), pos);
@@ -2064,10 +2069,10 @@ impl Body['k] {
     // An assumption or a unique matching instance solves the output arguments.
     fn discharge(self, @cx: Domain!['k], trait_name: Str['k], args: ArenaVec[Type['k], 'k], n: usize, pos: Pos) {
         if trait_name.is(&cx, "Exposed") {
-            let source = zonk(@cx, args.at(&cx, 0usize));
+            let source = zonk(@cx, self.table(&cx), args.at(&cx, 0usize));
             if !self.inf.copy(&cx).types.exposure_available(@cx, source, Option::Some.(self.home), self.kinds, self.assumptions) {
                 // Neither a foreach type nor a pointer to a sum is exposed by its shape.
-                let unit = match source {
+                let unit = match source.kind(&cx) {
                     Foreach(_f) => self.fails(&cx, FOREACH_OF_FOREACH, pos),
                     _ => (),
                 };
@@ -2080,13 +2085,13 @@ impl Body['k] {
             return;
         }
         if trait_name.is(&cx, "Sized") {
-            if !self.inf.copy(&cx).types.sized_available(@cx, zonk(@cx, args.at(&cx, 0usize)), self.assumptions) {
+            if !self.inf.copy(&cx).types.sized_available(@cx, zonk(@cx, self.table(&cx), args.at(&cx, 0usize)), self.assumptions) {
                 self.fails(&cx, "Sized requires an exact premise or a part whose size is not zero whatever the type parameters are", pos);
             }
             return;
         }
         if trait_name.is(&cx, "Atomic") || trait_name.is(&cx, "AtomicInteger") {
-            let ty = zonk(@cx, args.at(&cx, 0usize));
+            let ty = zonk(@cx, self.table(&cx), args.at(&cx, 0usize));
             if !self.inf.copy(&cx).types.atomic_available(@cx, trait_name, ty, self.assumptions) {
                 let shown = self.shown(@cx, ty);
                 let needed = if trait_name.is(&cx, "AtomicInteger") { "an integer" } else { "an integer, bool or raw pointer" };
@@ -2098,7 +2103,7 @@ impl Body['k] {
         let inputs: ArenaVec[Type['k], 'k] = ArenaVec::new(@cx);
         var i = 0usize;
         while i < count {
-            inputs.push(@cx, zonk(@cx, args.at(&cx, i)));
+            inputs.push(@cx, zonk(@cx, self.table(&cx), args.at(&cx, i)));
             i = i + 1usize;
         }
         i = 0usize;
@@ -2108,7 +2113,7 @@ impl Body['k] {
                 var matches = true;
                 var k = 0usize;
                 while matches && k < count {
-                    matches = equal(@cx, zonk(@cx, p.args.at(&cx, k)), inputs.at(&cx, k));
+                    matches = equal(@cx, zonk(@cx, self.table(&cx), p.args.at(&cx, k)), inputs.at(&cx, k));
                     k = k + 1usize;
                 }
                 if matches {
@@ -2128,7 +2133,7 @@ impl Body['k] {
         while i < candidates.len(&cx) {
             let inst = candidates.at(&cx, i);
             let full = count == inst.head.len(&cx);
-            let unit = match match_ground_head(@cx, inst.params, inst.head, inputs, full, self.inf.copy(&cx).counter) {
+            let unit = match match_ground_head(@cx, self.table(&cx), inst.params, inst.head, inputs, full, self.inf.copy(&cx).counter) {
                 Some(sub) => if self.copy_ok(@cx, inst, sub) {
                     found.push(@cx, (inst, sub));
                 },
@@ -2145,13 +2150,13 @@ impl Body['k] {
         while i < inst.params.len(&cx) {
             let p = inst.params.at(&cx, i);
             if !sub.contains(&cx, p.name) {
-                sub.insert(@cx, p.name, meta_of(@cx, p.kind));
+                sub.insert(@cx, p.name, meta_of(@cx, self.table(&cx), p.kind));
             }
             i = i + 1usize;
         }
         i = 0usize;
         while i < inst.head.len(&cx) && i < args.len(&cx) {
-            self.unify_at(@cx, subst(@cx, inst.head.at(&cx, i), sub, self.inf.copy(&cx).counter), args.at(&cx, i), pos);
+            self.unify_at(@cx, subst(@cx, self.table(&cx), inst.head.at(&cx, i), sub, self.inf.copy(&cx).counter), args.at(&cx, i), pos);
             i = i + 1usize;
         }
         i = 0usize;
@@ -2183,7 +2188,7 @@ impl Body['k] {
         let out: ArenaVec[Type['k], 'k] = ArenaVec::new(@cx);
         var i = 0usize;
         while i < ts.len(&cx) {
-            out.push(@cx, subst(@cx, ts.at(&cx, i), sub, self.inf.copy(&cx).counter));
+            out.push(@cx, subst(@cx, self.table(&cx), ts.at(&cx, i), sub, self.inf.copy(&cx).counter));
             i = i + 1usize;
         }
         out
@@ -2274,7 +2279,7 @@ impl Body['k] {
     fn brand_sub(self, @cx: Domain!['k]) -> ArenaMap[Str['k], Type['k], Unkeyed, 'k] {
         let out: ArenaMap[Str['k], Type['k], Unkeyed, 'k] = ArenaMap::new(@cx);
         self.outward(@cx).each(@cx, |@cx, level: Level['k]| level.brands.each(@cx, |@cx, spelling: Str['k], witness: Str['k]| {
-            out.insert(@cx, spelling, Type::Skolem.(witness));
+            out.insert(@cx, spelling, self.table(&cx).skolem(@cx, witness));
         }));
         out
     }
@@ -2345,7 +2350,7 @@ impl Body['k] {
         let sub: ArenaMap[Str['k], Type['k], Unkeyed, 'k] = ArenaMap::new(@cx);
         self.open_binders.copy(&cx).each(@cx, |@cx, b: Str['k]| {
             if !made_from(&cx, b).is_empty() {
-                sub.insert(@cx, made_from(&cx, b), C::named(b, ArenaVec::new(@cx)));
+                sub.insert(@cx, made_from(&cx, b), self.table(&cx).named(@cx, b, ArenaVec::new(@cx)));
             }
         });
         i = 0usize;
@@ -2353,7 +2358,7 @@ impl Body['k] {
             sub.insert(@cx, names.at(&cx, i), brands.at(&cx, names.at(&cx, i)));
             i = i + 1usize;
         }
-        subst(@cx, self.inf.copy(&cx).sigs.got(&cx, self.inf.copy(&cx).sigs.ty(@cx, type_expr, scope)), sub, self.inf.copy(&cx).counter)
+        subst(@cx, self.table(&cx), self.inf.copy(&cx).sigs.got(&cx, self.inf.copy(&cx).sigs.ty(@cx, type_expr, scope)), sub, self.inf.copy(&cx).counter)
     }
 
     fn opt_type(self, @cx: Domain!['k], t: Option[S::Type['k]]) -> Option[Type['k]] {
@@ -2376,7 +2381,7 @@ impl Body['k] {
         }
         let ty = match b.tail {
             Some(tail) => self.expr(@cx, tail.copy(&cx)),
-            None => if diverges { Type::Never } else { C::unit(@cx) },
+            None => if diverges { self.table(&cx).never(@cx) } else { self.table(&cx).unit(@cx) },
         };
         self.leave(@cx);
         self.record(@cx, b.id, b.pos, ty)
@@ -2400,7 +2405,7 @@ impl Body['k] {
             Const(c) => {
                 let value = self.inf.copy(&cx).sigs.got(&cx, self.inf.copy(&cx).sigs.typed(@cx, c.name, c.value, self.core_type(@cx, c.ty), self.home));
                 self.results(&cx).folded.insert(@cx, c.id, value);
-                let ty = match const_type(&cx, value) {
+                let ty = match const_type(@cx, self.table(&cx), value) {
                     Some(t) => t,
                     None => self.fails(&cx, "internal error: an untyped local constant", c.pos),
                 };
@@ -2420,13 +2425,13 @@ impl Body['k] {
     fn let_exists(self, @cx: Domain!['k], l: S::Let['k]) -> bool {
         let package = self.shape(@cx, self.expr(@cx, l.value), l.pos);
         let form = if l.mutable { "var exists" } else { "let exists" };
-        let opened = match package {
-            Exists(binders, body) => if binders.len(&cx) == l.brands.len(&cx) { Option::Some.((binders, body.copy(&cx))) } else { Option::None },
+        let opened = match package.kind(&cx) {
+            Exists(binders, body) => if binders.len(&cx) == l.brands.len(&cx) { Option::Some.((binders, body)) } else { Option::None },
             _ => Option::None,
         };
         let (binders, body) = match opened {
             Some(pair) => pair,
-            None => self.fail(&cx, Buffer!::new().put(form).put(" opens ").put(counted(l.brands.len(&cx), "brand")).put(" of ").write(&cx, self.shown(@cx, zonk(@cx, package))), l.pos),
+            None => self.fail(&cx, Buffer!::new().put(form).put(" opens ").put(counted(l.brands.len(&cx), "brand")).put(" of ").write(&cx, self.shown(@cx, zonk(@cx, self.table(&cx), package))), l.pos),
         };
         let names: ArenaVec[Str['k], 'k] = ArenaVec::new(@cx);
         let distinct: ArenaSet[Str['k], Unkeyed, 'k] = ArenaSet::new(@cx);
@@ -2461,11 +2466,11 @@ impl Body['k] {
                 self.inf.copy(&cx).origins.insert(@cx, label, l.pos);
             }
             self.allowed.set(@cx, Option::None);
-            sub.insert(@cx, binders.at(&cx, i), Type::Skolem.(label));
+            sub.insert(@cx, binders.at(&cx, i), self.table(&cx).skolem(@cx, label));
             i = i + 1usize;
         }
         self.results(&cx).opened.insert(@cx, l.id, labels);
-        let payload = subst(@cx, body, sub, self.inf.copy(&cx).counter);
+        let payload = subst(@cx, self.table(&cx), body, sub, self.inf.copy(&cx).counter);
         let unit = match l.ty {
             Some(t) => self.unify_at(@cx, payload, self.core_type(@cx, t), l.pos),
             None => (),
@@ -2487,7 +2492,7 @@ impl Body['k] {
                 let metas: ArenaMap[Str['k], Type['k], Unkeyed, 'k] = ArenaMap::new(@cx);
                 var i = 0usize;
                 while i < ps.fields.len(&cx) {
-                    metas.insert(@cx, ps.fields.at(&cx, i).name, new_meta(@cx));
+                    metas.insert(@cx, ps.fields.at(&cx, i).name, new_meta(@cx, self.table(&cx)));
                     i = i + 1usize;
                 }
                 let bundle = Bundle.{ types: ArenaMap::new(@cx), filled: ref_in(@cx, false) };
@@ -2499,7 +2504,7 @@ impl Body['k] {
                     i = i + 1usize;
                 }
                 let unit = match ps.rest {
-                    Some(rest) => { self.results(&cx).rest_ids.insert(@cx, ps.id, self.bind(@cx, rest, C::unit(@cx), false, Option::Some.(bundle)).id); },
+                    Some(rest) => { self.results(&cx).rest_ids.insert(@cx, ps.id, self.bind(@cx, rest, self.table(&cx).unit(@cx), false, Option::Some.(bundle)).id); },
                     None => (),
                 };
             },
@@ -2510,7 +2515,7 @@ impl Body['k] {
         let types: ArenaVec[Type['k], 'k] = ArenaVec::new(@cx);
         var i = 0usize;
         while i < elems.len(&cx) {
-            types.push(@cx, new_meta(@cx));
+            types.push(@cx, new_meta(@cx, self.table(&cx)));
             i = i + 1usize;
         }
         self.later(@cx, ty, Action::Elements.(Elements.{ array, ty, types }), pos);
@@ -2526,11 +2531,11 @@ impl Body['k] {
         let s = self.shape(@cx, e.ty, pos);
         let actual: ArenaVec[Type['k], 'k] = ArenaVec::new(@cx);
         let fits = if e.array {
-            match s {
+            match s.kind(&cx) {
                 Array(elem, length) => if length == e.types.len(&cx) as u64 {
                     var i = 0usize;
                     while i < e.types.len(&cx) {
-                        actual.push(@cx, elem.copy(&cx));
+                        actual.push(@cx, elem);
                         i = i + 1usize;
                     }
                     true
@@ -2540,9 +2545,9 @@ impl Body['k] {
                 _ => false,
             }
         } else {
-            match s {
+            match s.kind(&cx) {
                 Tuple(elems) => if elems.len(&cx) == e.types.len(&cx) {
-                    actual.append(@cx, elems);
+                    actual.append(@cx, elems.to_vec(@cx));
                     true
                 } else {
                     false
@@ -2551,7 +2556,7 @@ impl Body['k] {
             }
         };
         if !fits {
-            self.fail(&cx, Buffer!::new().put("pattern does not match ").write(&cx, self.shown(@cx, zonk(@cx, e.ty))), pos);
+            self.fail(&cx, Buffer!::new().put("pattern does not match ").write(&cx, self.shown(@cx, zonk(@cx, self.table(&cx), e.ty))), pos);
         }
         var i = 0usize;
         while i < actual.len(&cx) {
@@ -2562,9 +2567,9 @@ impl Body['k] {
 
     fn fields_known(self, @cx: Domain!['k], f: Fields['k], pos: Pos) {
         self.require_visible_shape(@cx, f.ty, pos);
-        let fields = match self.shape(@cx, f.ty, pos) {
+        let fields = match self.shape(@cx, f.ty, pos).kind(&cx) {
             Struct(fields) => fields,
-            _ => self.fail(&cx, Buffer!::new().put("a struct pattern needs a struct, not ").write(&cx, self.shown(@cx, zonk(@cx, f.ty))), pos),
+            _ => self.fail(&cx, Buffer!::new().put("a struct pattern needs a struct, not ").write(&cx, self.shown(@cx, zonk(@cx, self.table(&cx), f.ty))), pos),
         };
         let by_name: ArenaMap[Str['k], Type['k], Unkeyed, 'k] = ArenaMap::new(@cx);
         var i = 0usize;
@@ -2608,8 +2613,8 @@ impl Body['k] {
     fn infer_expr(self, @cx: Domain!['k], e: Expr['k]) -> Type['k] {
         match e {
             While(w) => self.expr_while(@cx, w),
-            Break(n) => self.leave_or_repeat(&cx, "break", n.pos),
-            Continue(n) => self.leave_or_repeat(&cx, "continue", n.pos),
+            Break(n) => self.leave_or_repeat(@cx, "break", n.pos),
+            Continue(n) => self.leave_or_repeat(@cx, "continue", n.pos),
             If(n) => self.expr_if(@cx, n),
             Binop(b) => self.expr_binop(@cx, b),
             Unary(u) => if is_lend(&cx, u.op) { self.expr_unary(@cx, u) } else { self.expr_prefix(@cx, u) },
@@ -2658,8 +2663,8 @@ impl Body['k] {
             None => {
                 let unit = self.apply(@cx, ArenaVec::one(@cx, (n.cond.copy(&cx), Pat::Bool)), Pat::Unit, n.pos);
                 let then = self.expr(@cx, Expr::Block.(n.then));
-                if !is_never(&cx, then) && !unify(@cx, then, unit, false, self.inf.copy(&cx).counter) {
-                    self.fail(&cx, Buffer!::new().put("an `if` without `else` has type (), but its block has type ").write(&cx, self.shown(@cx, zonk(@cx, then))), n.pos);
+                if !is_never(&cx, then) && !unify(@cx, self.table(&cx), then, unit, false, self.inf.copy(&cx).counter) {
+                    self.fail(&cx, Buffer!::new().put("an `if` without `else` has type (), but its block has type ").write(&cx, self.shown(@cx, zonk(@cx, self.table(&cx), then))), n.pos);
                 }
                 self.solve(@cx);
                 unit
@@ -2692,7 +2697,7 @@ impl Body['k] {
             elems.push(@cx, self.expr(@cx, n.value.at(&cx, i)));
             i = i + 1usize;
         }
-        Type::Tuple.(elems)
+        self.table(&cx).tuple_of(@cx, elems)
     }
 
     fn expr_return(self, @cx: Domain!['k], n: S::Node[Option[Ref[Expr['k], 'k]]]) -> Type['k] {
@@ -2700,9 +2705,9 @@ impl Body['k] {
             Some(v) => {
                 let unit = self.check(@cx, v.copy(&cx), Option::Some.(self.returns.at(&cx, self.returns.len(&cx) - 1usize)));
             },
-            None => self.coerce(@cx, C::unit(@cx), Option::Some.(self.returns.at(&cx, self.returns.len(&cx) - 1usize)), n.pos),
+            None => self.coerce(@cx, self.table(&cx).unit(@cx), Option::Some.(self.returns.at(&cx, self.returns.len(&cx) - 1usize)), n.pos),
         };
-        Type::Never
+        self.table(&cx).never(@cx)
     }
 
     fn expr_cast(self, @cx: Domain!['k], c: S::Cast['k]) -> Type['k] {
@@ -2714,7 +2719,7 @@ impl Body['k] {
     fn expr_try(self, @cx: Domain!['k], n: S::Node[Ref[Expr['k], 'k]]) -> Type['k] {
         let operand = self.expr(@cx, n.value.copy(&cx));
         let returned = self.returns.at(&cx, self.returns.len(&cx) - 1usize);
-        let result = new_meta(@cx);
+        let result = new_meta(@cx, self.table(&cx));
         self.wait(@cx, Ready::Both.(operand, returned), Action::Try.(TryWait.{ id: n.id, operand, returned, result }), n.pos);
         result
     }
@@ -2729,12 +2734,12 @@ impl Body['k] {
     }
 
     fn primitive(self, @cx: Domain!['k], op: Str['k], operand: Type['k], unary: bool, pos: Pos) {
-        let ty = zonk(@cx, operand);
-        let (prim, integer, numeric, boolean) = match ty {
+        let ty = zonk(@cx, self.table(&cx), operand);
+        let (prim, integer, numeric, boolean) = match ty.kind(&cx) {
             Prim(name) => (true, C::is_integer(&cx, name), C::is_integer(&cx, name) || C::is_float(&cx, name), name.is(&cx, "bool")),
             _ => (false, false, false, false),
         };
-        let pointer = match ty {
+        let pointer = match ty.kind(&cx) {
             Ptr(_i) => true,
             NonNull(_i) => true,
             _ => false,
@@ -2755,17 +2760,17 @@ impl Body['k] {
 
     fn pat_type(self, @cx: Domain!['k], p: Pat, t: Ref[Option[Type['k]], 'k]) -> Type['k] {
         match p {
-            Bool => C::bool_type(&cx),
-            Unit => C::unit(@cx),
+            Bool => self.table(&cx).bool_type(@cx),
+            Unit => self.table(&cx).unit(@cx),
             T => match t.copy(&cx) {
                 Some(v) => v,
                 None => {
-                    let v = new_meta(@cx);
+                    let v = new_meta(@cx, self.table(&cx));
                     t.set(@cx, Option::Some.(v));
                     v
                 },
             },
-            PtrT => C::ptr(@cx, self.pat_type(@cx, Pat::T, t)),
+            PtrT => self.table(&cx).ptr(@cx, self.pat_type(@cx, Pat::T, t)),
         }
     }
 
@@ -2798,7 +2803,7 @@ impl Body['k] {
     // `b`, whose left operand has the type `left` already.
     fn binop(self, @cx: Domain!['k], b: S::Binop['k], left: Type['k]) -> Type['k] {
         let short = b.op.is(&cx, "&&") || b.op.is(&cx, "||");
-        let expected = if short { Option::Some.(C::bool_type(&cx)) } else { Option::None };
+        let expected = if short { Option::Some.(self.table(&cx).bool_type(@cx)) } else { Option::None };
         let shared = self.binop_operand(@cx, left, expected, b.pos);
         let right = b.right.copy(&cx);
         let common = self.binop_operand(@cx, self.expr(@cx, right), shared, b.pos);
@@ -2806,7 +2811,7 @@ impl Body['k] {
             let operand = if is_never(&cx, left) { self.type_of(&cx, S::expr_id(right)) } else { left };
             self.require_primitive(@cx, b.op, operand, b.pos, false);
         }
-        if !short && is_comparison(&cx, b.op) { C::bool_type(&cx) } else { common.unwrap_or(Type::Never) }
+        if !short && is_comparison(&cx, b.op) { self.table(&cx).bool_type(@cx) } else { common.unwrap_or(self.table(&cx).never(@cx)) }
     }
 
     fn binop_operand(self, @cx: Domain!['k], operand: Type['k], expected: Option[Type['k]], pos: Pos) -> Option[Type['k]] {
@@ -2815,7 +2820,7 @@ impl Body['k] {
         }
         let want = match expected {
             Some(ty) => ty,
-            None => new_meta(@cx),
+            None => new_meta(@cx, self.table(&cx)),
         };
         self.unify_at(@cx, operand, want, pos);
         Option::Some.(want)
@@ -2837,7 +2842,7 @@ impl Body['k] {
         match result {
             T => match t.copy(&cx) {
                 Some(v) => v,
-                None => Type::Never,
+                None => self.table(&cx).never(@cx),
             },
             _ => self.pat_type(@cx, result, t),
         }
@@ -2847,27 +2852,27 @@ impl Body['k] {
         let m = Meta::new(@cx, kind);
         m.set_pos(@cx, pos);
         self.literals.push(@cx, m);
-        Type::Meta.(m)
+        self.table(&cx).meta(@cx, m)
     }
 
     fn expr_lit(self, @cx: Domain!['k], l: S::Lit['k]) -> Type['k] {
         match l.kind {
             Int => match l.suffix {
-                Some(suffix) => Type::Prim.(suffix),
+                Some(suffix) => self.table(&cx).prim(@cx, suffix),
                 None => self.literal(@cx, MetaKind::Int, l.pos),
             },
             Float => match l.suffix {
-                Some(suffix) => Type::Prim.(suffix),
+                Some(suffix) => self.table(&cx).prim(@cx, suffix),
                 None => self.literal(@cx, MetaKind::Float, l.pos),
             },
-            Bool => C::bool_type(&cx),
+            Bool => self.table(&cx).bool_type(@cx),
             Str => self.static_str(@cx),
         }
     }
 
     /// `Str['static]`, the type of a string literal.
     fn static_str(self, @cx: Domain!['k]) -> Type['k] {
-        C::named(self.library(@cx, "Str"), ArenaVec::one(@cx, Type::Skolem.(Str::from_static(&cx, "static"))))
+        self.table(&cx).named(@cx, self.library(@cx, "Str"), ArenaVec::one(@cx, self.table(&cx).skolem(@cx, Str::from_static(&cx, "static"))))
     }
 
     /// Each `{x}` of the f-string needs `Format[X, W, C]`, for `W` the `writer` it is written into and `C`
@@ -2928,7 +2933,7 @@ impl Body['k] {
     fn fstring_call(self, @cx: Domain!['k], p: S::Path['k], writer: Type['k], context: Type['k]) -> Str['k] {
         let name = p.segments.at(&cx, 0usize).name;
         let part = Expr::Path.(p);
-        let code = match C::lent_code(&cx, zonk(@cx, self.place_type(@cx, part, false, Str::from_static(&cx, "")))) {
+        let code = match C::lent_code(&cx, zonk(@cx, self.table(&cx), self.place_type(@cx, part, false, Str::from_static(&cx, "")))) {
             Some(code) => if code.params.len(&cx) == 3usize && code.places.len(&cx) == 2usize && code.places.at(&cx, 1usize) == 1usize
                     && code.shared.contains(&cx, 1usize) {
                 code
@@ -2941,7 +2946,7 @@ impl Body['k] {
         let unit = self.place_type(@cx, part, false, mode);
         self.unify_at(@cx, code.params.at(&cx, 1usize), context, p.pos);
         self.unify_at(@cx, code.params.at(&cx, 2usize), writer, p.pos);
-        self.unify_at(@cx, code.ret.copy(&cx), writer, p.pos);
+        self.unify_at(@cx, code.ret, writer, p.pos);
         mode
     }
 
@@ -2988,7 +2993,7 @@ impl Body['k] {
                         }
                         let value = self.inf.copy(&cx).sigs.got(&cx, self.inf.copy(&cx).sigs.const_decl(@cx, decl));
                         self.results(&cx).folded.insert(@cx, p.id, value);
-                        let ty = match const_type(&cx, value) {
+                        let ty = match const_type(@cx, self.table(&cx), value) {
                             Some(t) => t,
                             None => self.fails(&cx, "internal error: an untyped constant", p.pos),
                         };
@@ -3018,7 +3023,7 @@ impl Body['k] {
             let name = last_name(&cx, p);
             self.fail(&cx, Buffer!::new().writef_with(&cx, f"{name} takes a lent closure, so it is called, not taken as a value"), p.pos);
         }
-        C::fn_type(@cx, self.subst_all(@cx, sig.ptypes, sub), subst(@cx, sig.ret, sub, self.inf.copy(&cx).counter), sig.is_unsafe, sig.places, sig.shared)
+        self.table(&cx).function(@cx, self.subst_all(@cx, sig.ptypes, sub), subst(@cx, self.table(&cx), sig.ret, sub, self.inf.copy(&cx).counter), sig.is_unsafe, sig.places, sig.shared)
     }
 
     // Type arguments written on a callee path: on its last segment, the function's own and no others; on the type
@@ -3085,7 +3090,7 @@ impl Body['k] {
                 Some(b) => {
                     let (_params, _premises, scope) = self.inf.copy(&cx).sigs.got(&cx, self.inf.copy(&cx).sigs.quantifier(@cx, b.quantifier, new_scope(@cx)));
                     let target = self.inf.copy(&cx).sigs.got(&cx, self.inf.copy(&cx).sigs.ty(@cx, b.ty, scope));
-                    let (name, args) = match target {
+                    let (name, args) = match target.kind(&cx) {
                         Named(name, args) => (name, args),
                         _ => self.fails(&cx, "type arguments on a method path need a named impl target", path.pos),
                     };
@@ -3107,7 +3112,7 @@ impl Body['k] {
                         given.push(@cx, self.core_type(@cx, written.at(&cx, i)));
                         i = i + 1usize;
                     }
-                    self.unify_at(@cx, subst(@cx, target, sub, self.inf.copy(&cx).counter), C::named(name, given), path.pos);
+                    self.unify_at(@cx, subst(@cx, self.table(&cx), target, sub, self.inf.copy(&cx).counter), self.table(&cx).named(@cx, name, given), path.pos);
                 },
                 None => (),
             };
@@ -3159,7 +3164,7 @@ impl Body['k] {
         let (_params, _premises, scope) = self.inf.copy(&cx).sigs.got(&cx, self.inf.copy(&cx).sigs.quantifier(@cx, b.quantifier, new_scope(@cx)));
         let target = self.inf.copy(&cx).sigs.got(&cx, self.inf.copy(&cx).sigs.ty(@cx, b.ty, scope));
         let counter = self.inf.copy(&cx).counter;
-        self.unify_at(@cx, subst(@cx, target, sub, counter), subst(@cx, aliased.body, args, counter), path.pos);
+        self.unify_at(@cx, subst(@cx, self.table(&cx), target, sub, counter), subst(@cx, self.table(&cx), aliased.body, args, counter), path.pos);
     }
 
     // Arguments belong on the declaration name, before a variant or method if present.
@@ -3199,7 +3204,7 @@ impl Body['k] {
     // applied.
     fn construct(self, @cx: Domain!['k], pos: Pos, decl: Decl['k], written: ArenaVec[S::Type['k], 'k]) -> (TypeDecl['k], ArenaMap[Str['k], Type['k], Unkeyed, 'k], Type['k]) {
         let td = self.inf.copy(&cx).sigs.types.at(&cx, self.inf.copy(&cx).sigs.name(@cx, decl));
-        self.require_visible_shape(@cx, C::named(td.name, ArenaVec::new(@cx)), pos);
+        self.require_visible_shape(@cx, self.table(&cx).named(@cx, td.name, ArenaVec::new(@cx)), pos);
         if written.len(&cx) > td.params.len(&cx) {
             self.fail(&cx, Buffer!::new().write(&cx, td.name).put(" accepts at most ").put(counted(td.params.len(&cx), "type argument")).put(", got ").put(written.len(&cx)), pos);
         }
@@ -3216,13 +3221,13 @@ impl Body['k] {
             args.push(@cx, sub.at(&cx, td.params.at(&cx, i).name));
             i = i + 1usize;
         }
-        (td, sub, C::named(td.name, args))
+        (td, sub, self.table(&cx).named(@cx, td.name, args))
     }
 
     // The payload of the variant `name` of the sum `ty` is, once `ty` is known: the type is needed at
     // `pos`, the match, and the label is at `at`, the case.
     fn label_payload(self, @cx: Domain!['k], ty: Type['k], name: Str['k], pos: Pos, at: Pos) -> Type['k] {
-        let unit = match self.shape(@cx, ty, pos) {
+        let unit = match self.shape(@cx, ty, pos).kind(&cx) {
             Enum(variants) => {
                 var i = 0usize;
                 while i < variants.len(&cx) {
@@ -3234,18 +3239,18 @@ impl Body['k] {
             },
             _ => (),
         };
-        self.fail(&cx, Buffer!::new().write(&cx, self.shown(@cx, zonk(@cx, ty))).put(" has no variant ").write(&cx, name), at)
+        self.fail(&cx, Buffer!::new().write(&cx, self.shown(@cx, zonk(@cx, self.table(&cx), ty))).put(" has no variant ").write(&cx, name), at)
     }
 
     fn payload_of(self, @cx: Domain!['k], td: TypeDecl['k], name: Str['k], sub: ArenaMap[Str['k], Type['k], Unkeyed, 'k]) -> Type['k] {
-        let variants = match td.body {
+        let variants = match td.body.kind(&cx) {
             Enum(variants) => variants,
             _ => self.fails(&cx, "internal error: a variant of a type that is not an enum", no_pos()),
         };
         var i = 0usize;
         while i < variants.len(&cx) {
             if variants.at(&cx, i).name.eq(&cx, name) {
-                return subst(@cx, variants.at(&cx, i).ty, sub, self.inf.copy(&cx).counter);
+                return subst(@cx, self.table(&cx), variants.at(&cx, i).ty, sub, self.inf.copy(&cx).counter);
             }
             i = i + 1usize;
         }
@@ -3257,13 +3262,13 @@ impl Body['k] {
         let payload = self.payload_of(@cx, td, name, sub);
         self.results(&cx).calls.insert(@cx, path.id, Callee::Variant.(name));
         let unit = match payload_args {
-            None => if !C::same(&cx, payload, C::unit(@cx)) {
+            None => if !payload.eq(&cx, self.table(&cx).unit(@cx)) {
                 self.fail(&cx, Buffer!::new().writef_with(&cx, f"variant {name} carries a payload"), path.pos);
             },
             Some(args) => if args.len(&cx) == 1usize {
                 let unit = self.check(@cx, args.at(&cx, 0usize), Option::Some.(payload));
             } else {
-                let elems = match payload {
+                let elems = match payload.kind(&cx) {
                     Tuple(elems) => if elems.len(&cx) == args.len(&cx) { Option::Some.(elems) } else { Option::None },
                     _ => Option::None,
                 };
@@ -3286,17 +3291,17 @@ impl Body['k] {
         if a.elems.is_empty(&cx) {
             self.fails(&cx, "an array has at least one element", a.pos);
         }
-        let elem = new_meta(@cx);
+        let elem = new_meta(@cx, self.table(&cx));
         var i = 0usize;
         while i < a.elems.len(&cx) {
             let unit = self.check(@cx, a.elems.at(&cx, i), Option::Some.(elem));
             i = i + 1usize;
         }
         if !a.fill {
-            return Type::Array.(ref_in(@cx, elem), a.elems.len(&cx) as u64);
+            return self.table(&cx).array(@cx, elem, a.elems.len(&cx) as u64);
         }
         // `[x, ..]` gets its length from the type it is used at
-        let result = new_meta(@cx);
+        let result = new_meta(@cx, self.table(&cx));
         self.later(@cx, result, Action::Fill.(result, elem), a.pos);
         result
     }
@@ -3310,14 +3315,14 @@ impl Body['k] {
             None => self.fails(&cx, "internal error: an unresolved struct literal", s.pos),
         };
         let (td, sub, result) = self.construct(@cx, s.pos, decl, self.path_arguments(@cx, s.path, decl, false));
-        let members = match td.body {
+        let members = match td.body.kind(&cx) {
             Struct(members) => members,
             _ => self.fails(&cx, "internal error: a struct literal of something other than a struct", s.pos),
         };
         let fields: ArenaMap[Str['k], Type['k], Unkeyed, 'k] = ArenaMap::new(@cx);
         var i = 0usize;
         while i < members.len(&cx) {
-            fields.insert(@cx, members.at(&cx, i).name, subst(@cx, members.at(&cx, i).ty, sub, self.inf.copy(&cx).counter));
+            fields.insert(@cx, members.at(&cx, i).name, subst(@cx, self.table(&cx), members.at(&cx, i).ty, sub, self.inf.copy(&cx).counter));
             i = i + 1usize;
         }
         let given = self.given_fields(@cx, s.id, s.fields, fields, s.pos);
@@ -3393,8 +3398,8 @@ impl Body['k] {
     // is: a source a type parameter decides has no components here.
     fn expr_foreach_lit(self, @cx: Domain!['k], f: S::ForeachLit['k]) -> Type['k] {
         let ty = self.core_type(@cx, f.ty);
-        let (source, indirect) = match ty {
-            Foreach(g) => (g.source.copy(&cx), g.indirect),
+        let (source, indirect) = match ty.kind(&cx) {
+            Foreach(g) => (g.source, g.indirect),
             _ => self.fails(&cx, "a parenthesised type before `.{` or `.(` is a `foreach` type", f.pos),
         };
         if !self.inf.copy(&cx).types.rows_fixed(@cx, source, indirect, self.kinds) {
@@ -3404,7 +3409,7 @@ impl Body['k] {
         let shape = self.inf.copy(&cx).types.shape(@cx, ty, Option::None);
         match f.elems {
             Some(es) => {
-                let wanted = match shape {
+                let wanted = match shape.kind(&cx) {
                     Tuple(elems) => elems,
                     _ => self.fail(&cx, Buffer!::new().write(&cx, self.shown(@cx, ty)).put(" is not tuple-shaped; build it with `.{ .. }`"), f.pos),
                 };
@@ -3419,7 +3424,7 @@ impl Body['k] {
                 }
             },
             None => {
-                let members = match shape {
+                let members = match shape.kind(&cx) {
                     Struct(members) => members,
                     _ => self.fail(&cx, Buffer!::new().write(&cx, self.shown(@cx, ty)).put(" is not struct-shaped; build it with `.( .. )`"), f.pos),
                 };
@@ -3449,11 +3454,11 @@ impl Body['k] {
     }
 
     // A `break` or `continue`, `word`: it diverges, inside the body of a loop of its own function.
-    fn leave_or_repeat(self, &cx: Domain!['k], word: Str['static], pos: Pos) -> Type['k] {
+    fn leave_or_repeat(self, @cx: Domain!['k], word: Str['static], pos: Pos) -> Type['k] {
         if self.loops.at(&cx, self.loops.len(&cx) - 1usize) == 0u32 {
             self.fail(&cx, Buffer!::new().put("a `").put(word).put("` is outside the body of any loop of its function"), pos);
         }
-        Type::Never
+        self.table(&cx).never(@cx)
     }
 
     fn expr_for(self, @cx: Domain!['k], f: S::For['k]) -> Type['k] {
@@ -3466,21 +3471,21 @@ impl Body['k] {
             None => self.fails(&cx, "a for loop lends its iterator: `for x in @it`", f.pos),
         };
         let it = self.place_type(@cx, operand, false, Str::from_static(&cx, "&mut"));
-        let item = new_meta(@cx);
+        let item = new_meta(@cx, self.table(&cx));
         let next = TraitCall.{ trait_name: self.library(@cx, "Iterate"), method: Str::from_static(&cx, "next"), targs: ArenaVec::two(@cx, it, item), receiver: Option::None };
         self.results(&cx).next_calls.insert(@cx, f.id, next);
         self.require(@cx, next.trait_name, next.targs, f.pos);
-        let option = C::named(self.library(@cx, "Option"), ArenaVec::one(@cx, item));
+        let option = self.table(&cx).named(@cx, self.library(@cx, "Option"), ArenaVec::one(@cx, item));
         self.results(&cx).options.insert(@cx, f.id, option);
         self.loops_to_finish.push(@cx, f.id);
         self.require_visible_shape(@cx, option, f.pos);
         self.enter(@cx);
         self.results(&cx).binders.insert(@cx, f.id, self.bind(@cx, f.name, item, false, Option::None).id);
         self.count_loop(@cx, 1u32);
-        let unit = self.check(@cx, Expr::Block.(f.body), Option::Some.(C::unit(@cx)));
+        let unit = self.check(@cx, Expr::Block.(f.body), Option::Some.(self.table(&cx).unit(@cx)));
         self.count_loop(@cx, 0u32);
         self.leave(@cx);
-        C::unit(@cx)
+        self.table(&cx).unit(@cx)
     }
 
     fn expr_match(self, @cx: Domain!['k], m: S::Match['k]) -> Type['k] {
@@ -3526,7 +3531,7 @@ impl Body['k] {
         }
         match result {
             Some(r) => r,
-            None => Type::Never,
+            None => self.table(&cx).never(@cx),
         }
     }
 
@@ -3544,11 +3549,11 @@ impl Body['k] {
         let at = if l.pos.line != 0u32 { l.pos } else { pos };
         if C::is_integer(&cx, suffix) {
             let text = if l.negative && l.int != 0u64 { Buffer!::new().put("-").put(l.int).save(@cx) } else { Buffer!::new().put(l.int).save(@cx) };
-            if !valid_literal(&cx, Type::Prim.(suffix), text) {
+            if !valid_literal(&cx, self.table(&cx).prim(@cx, suffix), text) {
                 self.fail(&cx, Buffer!::new().writef_with(&cx, f"literal {text} does not fit {suffix}"), at);
             }
         }
-        self.unify_at(@cx, Type::Prim.(suffix), ty, at);
+        self.unify_at(@cx, self.table(&cx).prim(@cx, suffix), ty, at);
     }
 
     fn case(self, @cx: Domain!['k], c: S::Case['k], ty: Type['k], lent: bool, alone: bool, pos: Pos, exclusive: bool) {
@@ -3593,9 +3598,9 @@ impl Body['k] {
             self.fails(&cx, "a grouped arm binds no payload", pos);
         }
         let types = if binders.len(&cx) == 1usize {
-            ArenaVec::one(@cx, payload)
+            Seq::view(ArenaVec::one(@cx, payload))
         } else {
-            match payload {
+            match payload.kind(&cx) {
                 Tuple(elems) => if elems.len(&cx) == binders.len(&cx) {
                     elems
                 } else {
@@ -3641,7 +3646,7 @@ impl Body['k] {
             params.push(@cx, match c.params.at(&cx, i).ty {
                 Some(t) => self.core_type(@cx, t),
                 None => {
-                    let meta = new_meta(@cx);
+                    let meta = new_meta(@cx, self.table(&cx));
                     self.unwritten.push(@cx, (meta, Buffer!::new().put("type of closure parameter ").write(&cx, c.params.at(&cx, i).name).save(@cx), c.pos));
                     meta
                 },
@@ -3657,7 +3662,7 @@ impl Body['k] {
         let ret = match c.ret {
             Some(t) => self.core_type(@cx, t),
             None => {
-                let meta = new_meta(@cx);
+                let meta = new_meta(@cx, self.table(&cx));
                 self.unwritten.push(@cx, (meta, Str::from_static(&cx, "return type of the closure"), c.pos));
                 meta
             },
@@ -3706,12 +3711,12 @@ impl Body['k] {
             env_types.push(@cx, l.ty);
             i = i + 1usize;
         }
-        let env = Type::Tuple.(env_types);
+        let env = self.table(&cx).tuple_of(@cx, env_types);
         let code_params = ArenaVec::one(@cx, env);
         code_params.append(@cx, params);
-        let code = C::fn_type(@cx, code_params, ret, false, places, shared);
-        let value = Type::Struct.(ArenaVec::two(@cx, Member.{ name: Str::from_static(&cx, "env"), ty: env }, Member.{ name: Str::from_static(&cx, "code"), ty: code }));
-        if lent.is_empty() { value } else { C::lent_closure(@cx, value, lent.is(&cx, "&")) }
+        let code = self.table(&cx).function(@cx, code_params, ret, false, places, shared);
+        let value = self.table(&cx).structure(@cx, ArenaVec::two(@cx, Member.{ name: Str::from_static(&cx, "env"), ty: env }, Member.{ name: Str::from_static(&cx, "code"), ty: code }));
+        if lent.is_empty() { value } else { C::lent_closure(@cx, self.table(&cx), value, lent.is(&cx, "&")) }
     }
 
     // A body assigns or lends `local`, bound outside it. Only a closure lent to a call may: what it
@@ -3766,9 +3771,9 @@ impl Body['k] {
         i = 0usize;
         while i < p.brands.len(&cx) {
             let name = p.brands.at(&cx, i).skip(1usize);
-            let witness = sub.get_or(&cx, name, Type::Skolem.(name));
+            let witness = sub.get_or(&cx, name, self.table(&cx).skolem(@cx, name));
             witnesses.push(@cx, witness);
-            labels.push(@cx, match witness {
+            labels.push(@cx, match witness.kind(&cx) {
                 Skolem(label) => label,
                 _ => name,
             });
@@ -3776,7 +3781,7 @@ impl Body['k] {
         }
         self.results(&cx).witnesses.insert(@cx, p.id, witnesses);
         let value = self.expr(@cx, p.value.copy(&cx));
-        let result = new_meta(@cx);
+        let result = new_meta(@cx, self.table(&cx));
         let wait = PackWait.{ result, value, labels, pos: p.pos };
         // the type it is used at says which brands are hidden
         self.later(@cx, result, Action::Pack.(wait), p.pos);
@@ -3793,28 +3798,28 @@ impl Body['k] {
             // Binders no source spells: a brand of the payload, even one solved later, is never captured.
             let binder = Buffer!::new().writef_with(&cx, f"p{i}#").save(@cx);
             binders.push(@cx, binder);
-            sub.insert(@cx, p.labels.at(&cx, i), Type::Skolem.(binder));
+            sub.insert(@cx, p.labels.at(&cx, i), self.table(&cx).skolem(@cx, binder));
             i = i + 1usize;
         }
-        self.unify_at(@cx, p.result, Type::Exists.(binders, ref_in(@cx, subst(@cx, zonk(@cx, p.value), sub, self.inf.copy(&cx).counter))), no_pos());
+        self.unify_at(@cx, p.result, self.table(&cx).existential(@cx, binders, subst(@cx, self.table(&cx), zonk(@cx, self.table(&cx), p.value), sub, self.inf.copy(&cx).counter)), no_pos());
     }
 
     fn expr_foreach(self, @cx: Domain!['k], f: S::Foreach['k]) -> Type['k] {
-        var operand = zonk(@cx, self.expr(@cx, f.source.copy(&cx)));
+        var operand = zonk(@cx, self.table(&cx), self.expr(@cx, f.source.copy(&cx)));
         if is_unsolved(&cx, operand) {
             operand = self.shape(@cx, operand, f.pos);
         }
         // A value of a foreach type is mapped (the map form): the result has its source, binder and
         // pattern, and each item is a component of the value. Anything else is the source itself.
-        let mapped = match operand {
+        let mapped = match operand.kind(&cx) {
             Foreach(o) => Option::Some.(o),
             _ => Option::None,
         };
         let source = match mapped {
-            Some(o) => o.source.copy(&cx),
+            Some(o) => o.source,
             None => operand,
         };
-        match source {
+        match source.kind(&cx) {
             Foreach(_s) => self.fails(&cx, FOREACH_OF_FOREACH, f.pos),
             _ => (),
         }
@@ -3836,14 +3841,14 @@ impl Body['k] {
         self.kinds.insert(@cx, binder, Kind::Any);
         let outer = self.open_binders.copy(&cx);
         let (indirect, item) = match mapped {
-            Some(o) => (o.indirect, mapped_component(@cx, o, C::named(binder, ArenaVec::new(@cx)), self.inf.copy(&cx).counter)),
+            Some(o) => (o.indirect, mapped_component(@cx, self.table(&cx), o, self.table(&cx).named(@cx, binder, ArenaVec::new(@cx)), self.inf.copy(&cx).counter)),
             None => {
-                let indirect = match self.shape(@cx, source, f.pos) {
+                let indirect = match self.shape(@cx, source, f.pos).kind(&cx) {
                     Ptr(_p) => true,
                     _ => false,
                 };
-                let named = C::named(binder, ArenaVec::new(@cx));
-                (indirect, if indirect { C::ptr(@cx, named) } else { named })
+                let named = self.table(&cx).named(@cx, binder, ArenaVec::new(@cx));
+                (indirect, if indirect { self.table(&cx).ptr(@cx, named) } else { named })
             },
         };
         self.open_binders.set(@cx, outer.cons(@cx, binder));
@@ -3852,7 +3857,7 @@ impl Body['k] {
         self.enter(@cx);
         self.results(&cx).binders.insert(@cx, f.id, self.bind(@cx, f.name, item, false, Option::None).id);
         self.loops.push(@cx, 0u32);
-        let body = zonk(@cx, self.expr(@cx, Expr::Block.(f.body)));
+        let body = zonk(@cx, self.table(&cx), self.expr(@cx, Expr::Block.(f.body)));
         let unit = self.loops.pop(@cx);
         self.leave(@cx);
         let unit = self.frames.pop(@cx);
@@ -3865,7 +3870,7 @@ impl Body['k] {
             self.capture_checks.push(@cx, (name, local.ty, at));
             i = i + 1usize;
         }
-        C::foreach_type(@cx, binder, indirect, source, body)
+        self.table(&cx).foreach_type(@cx, binder, indirect, source, body)
     }
 
     // The other operators have rules; a lend here is misplaced.
@@ -3880,8 +3885,8 @@ impl Body['k] {
 
     // The type behind a pointer.
     fn pointee(self, @cx: Domain!['k], pointer: Type['k], pos: Pos) -> Type['k] {
-        let target = new_meta(@cx);
-        self.unify_at(@cx, pointer, C::ptr(@cx, target), pos);
+        let target = new_meta(@cx, self.table(&cx));
+        self.unify_at(@cx, pointer, self.table(&cx).ptr(@cx, target), pos);
         target
     }
 
@@ -3958,16 +3963,16 @@ impl Body['k] {
 
     // `x?` unwraps success or returns failure, from core's Option or Result.
     fn resolve_try(self, @cx: Domain!['k], t: TryWait['k], pos: Pos) -> Type['k] {
-        let operand = zonk(@cx, t.operand);
-        let returned = zonk(@cx, t.returned);
+        let operand = zonk(@cx, self.table(&cx), t.operand);
+        let returned = zonk(@cx, self.table(&cx), t.returned);
         let family = self.family(&cx, operand);
-        let (name, args) = match operand {
+        let (name, args) = match operand.kind(&cx) {
             Named(name, args) => (name, args),
-            _ => (Str::from_static(&cx, ""), ArenaVec::new(@cx)),
+            _ => (Str::from_static(&cx, ""), Seq::view(ArenaVec::new(@cx))),
         };
-        let (other_name, other_args) = match returned {
+        let (other_name, other_args) = match returned.kind(&cx) {
             Named(name, args) => (name, args),
-            _ => (Str::from_static(&cx, ""), ArenaVec::new(@cx)),
+            _ => (Str::from_static(&cx, ""), Seq::view(ArenaVec::new(@cx))),
         };
         let fits = !family.is_empty() && self.family(&cx, returned).eq(&cx, family) && name.eq(&cx, other_name);
         if !fits {
@@ -3982,7 +3987,7 @@ impl Body['k] {
         self.variant_type(@cx, td, args, ok)
     }
 
-    fn variant_type(self, @cx: Domain!['k], td: TypeDecl['k], args: ArenaVec[Type['k], 'k], name: Str['k]) -> Type['k] {
+    fn variant_type(self, @cx: Domain!['k], td: TypeDecl['k], args: Seq[Type['k], 'k], name: Str['k]) -> Type['k] {
         let sub: ArenaMap[Str['k], Type['k], Unkeyed, 'k] = ArenaMap::new(@cx);
         var i = 0usize;
         while i < td.params.len(&cx) && i < args.len(&cx) {
@@ -3995,7 +4000,7 @@ impl Body['k] {
     // `option` for core's Option and `result` for its Result, the types `?` takes apart; empty for any
     // other.
     fn family(self, &cx: Domain!['k], ty: Type['k]) -> Str['k] {
-        match ty {
+        match ty.kind(&cx) {
             Named(name, _args) => if name.is(&cx, "core::option::Option") {
                 Str::from_static(&cx, "option")
             } else if name.is(&cx, "core::option::Result") {
@@ -4118,7 +4123,7 @@ impl Body['k] {
         if outermost {
             self.chain.set(@cx, Option::None);
         }
-        let result = new_meta(@cx);
+        let result = new_meta(@cx, self.table(&cx));
         self.later(@cx, owner, Action::Component.(Component.{ field, index, owner, result }), pos);
         self.record(@cx, id, pos, result)
     }
@@ -4127,7 +4132,7 @@ impl Body['k] {
         self.require_visible_shape(@cx, c.owner, pos);
         let s = self.shape(@cx, c.owner, pos);
         let unit = match c.field {
-            Some(name) => match s {
+            Some(name) => match s.kind(&cx) {
                 Struct(fields) => {
                     var i = 0usize;
                     while i < fields.len(&cx) {
@@ -4140,7 +4145,7 @@ impl Body['k] {
                 },
                 _ => (),
             },
-            None => match s {
+            None => match s.kind(&cx) {
                 Tuple(elems) => if c.index < elems.len(&cx) {
                     self.unify_at(@cx, c.result, elems.at(&cx, c.index), pos);
                     return;
@@ -4152,7 +4157,7 @@ impl Body['k] {
             Some(name) => name,
             None => Buffer!::new().put(c.index).save(@cx),
         };
-        self.fail(&cx, Buffer!::new().write(&cx, self.shown(@cx, zonk(@cx, c.owner))).put(" has no component ").write(&cx, what), pos)
+        self.fail(&cx, Buffer!::new().write(&cx, self.shown(@cx, zonk(@cx, self.table(&cx), c.owner))).put(" has no component ").write(&cx, what), pos)
     }
 
     fn is_place(self, &cx: Domain!['k], e: Expr['k]) -> bool {
@@ -4205,7 +4210,7 @@ impl Body['k] {
                 self.call_sig(@cx, c, call, self.operands(@cx, c.args))
             } else if decl.kind.is(&cx, "tuple") {
                 let (td, sub, result) = self.construct(@cx, c.pos, decl, self.path_arguments(@cx, path, decl, false));
-                let elems = match td.body {
+                let elems = match td.body.kind(&cx) {
                     Tuple(elems) => elems,
                     _ => self.fails(&cx, "internal error: a tuple declaration that is not a tuple", c.pos),
                 };
@@ -4214,7 +4219,7 @@ impl Body['k] {
                 }
                 var i = 0usize;
                 while i < elems.len(&cx) {
-                    let unit = self.check(@cx, c.args.at(&cx, i), Option::Some.(subst(@cx, elems.at(&cx, i), sub, self.inf.copy(&cx).counter)));
+                    let unit = self.check(@cx, c.args.at(&cx, i), Option::Some.(subst(@cx, self.table(&cx), elems.at(&cx, i), sub, self.inf.copy(&cx).counter)));
                     i = i + 1usize;
                 }
                 self.results(&cx).calls.insert(@cx, c.id, Callee::Tuple);
@@ -4233,7 +4238,7 @@ impl Body['k] {
     fn call_value(self, @cx: Domain!['k], c: S::Call['k]) -> Type['k] {
         // a closure place whose code takes its environment as a place, which the call lends
         if self.is_place(&cx, c.callee.copy(&cx)) {
-            let s = zonk(@cx, self.place_type(@cx, c.callee.copy(&cx), false, Str::from_static(&cx, "")));
+            let s = zonk(@cx, self.table(&cx), self.place_type(@cx, c.callee.copy(&cx), false, Str::from_static(&cx, "")));
             let unit = match C::lent_code(&cx, s) {
                 Some(code) => {
                     let mode = Str::from_static(&cx, if code.shared.contains(&cx, 0usize) { "&" } else { "&mut" });
@@ -4257,14 +4262,14 @@ impl Body['k] {
                         i = i + 1usize;
                     }
                     self.bind_operands(@cx, c, got, code.params.skip(@cx, 1usize), places, shared);
-                    return code.ret.copy(&cx);
+                    return code.ret;
                 },
                 None => (),
             };
         }
         let callee = self.expr(@cx, c.callee.copy(&cx));
         let got = self.operands(@cx, c.args);
-        let result = new_meta(@cx);
+        let result = new_meta(@cx, self.table(&cx));
         self.later(@cx, callee, Action::CallValue.(CallWait.{ call: c, callee, got, result }), c.pos);
         result
     }
@@ -4274,7 +4279,7 @@ impl Body['k] {
         let ptypes: ArenaVec[Type['k], 'k] = ArenaVec::new(@cx);
         let places: ArenaVec[usize, 'k] = ArenaVec::new(@cx);
         let shared: ArenaVec[usize, 'k] = ArenaVec::new(@cx);
-        let closure_fields = match s {
+        let closure_fields = match s.kind(&cx) {
             Struct(fields) => {
                 var has_code = false;
                 var i = 0usize;
@@ -4295,7 +4300,7 @@ impl Body['k] {
                     self.fails(&cx, "a closure must have exactly env and code fields, in that order", pos);
                 }
                 let env = fields.at(&cx, 0usize).ty;
-                let code = match self.shape(@cx, fields.at(&cx, 1usize).ty, pos) {
+                let code = match self.shape(@cx, fields.at(&cx, 1usize).ty, pos).kind(&cx) {
                     Fn(f) => f,
                     _ => self.fails(&cx, "a closure code field must have a function type", pos),
                 };
@@ -4315,17 +4320,17 @@ impl Body['k] {
                     shared.push(@cx, code.shared.at(&cx, i) - 1usize);
                     i = i + 1usize;
                 }
-                code.ret.copy(&cx)
+                code.ret
             },
-            None => match s {
+            None => match s.kind(&cx) {
                 Fn(f) => {
                     self.results(&cx).calls.insert(@cx, w.call.id, Callee::Value);
-                    ptypes.append(@cx, f.params);
-                    places.append(@cx, f.places);
-                    shared.append(@cx, f.shared);
-                    f.ret.copy(&cx)
+                    ptypes.append(@cx, f.params.to_vec(@cx));
+                    places.append(@cx, f.places.to_vec(@cx));
+                    shared.append(@cx, f.shared.to_vec(@cx));
+                    f.ret
                 },
-                _ => self.fail(&cx, Buffer!::new().write(&cx, self.shown(@cx, zonk(@cx, w.callee))).put(" is not callable"), pos),
+                _ => self.fail(&cx, Buffer!::new().write(&cx, self.shown(@cx, zonk(@cx, self.table(&cx), w.callee))).put(" is not callable"), pos),
             },
         };
         self.bind_operands(@cx, w.call, w.got, ptypes, places, shared);
@@ -4419,7 +4424,7 @@ impl Body['k] {
                         }
                         self.fail(&cx, Buffer!::new().write(&cx, mode_mismatch(&cx, mode)), c.pos);
                     }
-                    if !lend.is_empty() && C::lent_code(&cx, zonk(@cx, ty)).is_some() && C::lent_code(&cx, zonk(@cx, ptypes.at(&cx, k))).is_none() {
+                    if !lend.is_empty() && C::lent_code(&cx, zonk(@cx, self.table(&cx), ty)).is_some() && C::lent_code(&cx, zonk(@cx, self.table(&cx), ptypes.at(&cx, k))).is_none() {
                         self.fails(&cx, "a lent closure is lent only to a parameter that takes one, `&f: closure(...)` or `@f: closure(...)`", c.pos);
                     }
                     self.unify_at(@cx, ty, ptypes.at(&cx, k), c.pos);
@@ -4443,7 +4448,7 @@ impl Body['k] {
     fn call_sig(self, @cx: Domain!['k], c: S::Call['k], call: FnCall['k], got: ArenaVec[Option[(Type['k], Str['k])], 'k]) -> Type['k] {
         self.require_signature(@cx, call.sig, call.sub, c.pos);
         self.bind_operands(@cx, c, got, self.subst_all(@cx, call.sig.ptypes, call.sub), call.sig.places, call.sig.shared);
-        subst(@cx, call.sig.ret, call.sub, self.inf.copy(&cx).counter)
+        subst(@cx, self.table(&cx), call.sig.ret, call.sub, self.inf.copy(&cx).counter)
     }
 
     fn trait_call(self, @cx: Domain!['k], c: S::Call['k], path: S::Path['k], trait_decl: Decl['k], method: Str['k]) -> Type['k] {
@@ -4455,7 +4460,7 @@ impl Body['k] {
         let targs: ArenaVec[Type['k], 'k] = ArenaVec::new(@cx);
         var i = 0usize;
         while i < tr.param_kinds.len(&cx) {
-            targs.push(@cx, meta_of(@cx, tr.param_kinds.at(&cx, i)));
+            targs.push(@cx, meta_of(@cx, self.table(&cx), tr.param_kinds.at(&cx, i)));
             i = i + 1usize;
         }
         i = 0usize;
@@ -4510,7 +4515,7 @@ impl Body['k] {
         self.annotate_call(@cx, c.id, Callee::Trait.(TraitCall.{ trait_name: tr.name, method, targs: all, receiver }));
         self.require(@cx, tr.name, targs.clone(@cx), c.pos);
         self.bind_operands(@cx, c, got, self.subst_all(@cx, m.ptypes, sub), m.places, m.shared);
-        subst(@cx, m.ret, sub, self.inf.copy(&cx).counter)
+        subst(@cx, self.table(&cx), m.ret, sub, self.inf.copy(&cx).counter)
     }
 
     // `T::name(args)` for a type parameter `T`: the one bound of `T` with that method.
@@ -4524,7 +4529,7 @@ impl Body['k] {
             let p = self.assumptions.at(&cx, i);
             let unit = match self.inf.copy(&cx).sigs.traits.get(&cx, p.trait_name) {
                 Some(tr) => {
-                    if trait_has_method(&cx, tr, name) && !p.args.is_empty(&cx) && C::same(&cx, p.args.at(&cx, 0usize), C::named(param, ArenaVec::new(@cx))) {
+                    if trait_has_method(&cx, tr, name) && !p.args.is_empty(&cx) && p.args.at(&cx, 0usize).eq(&cx, self.table(&cx).named(@cx, param, ArenaVec::new(@cx))) {
                         found.push(@cx, p);
                     }
                 },
@@ -4570,20 +4575,20 @@ impl Body['k] {
         }
         self.results(&cx).calls.insert(@cx, c.id, Callee::Builtin.(name));
         if name.is(&cx, "fresh") {
-            Type::Exists.(ArenaVec::one(@cx, Str::from_static(&cx, "x")), ref_in(@cx, Type::Brand.(ref_in(@cx, Type::Skolem.(Str::from_static(&cx, "x"))))))
+            self.table(&cx).existential(@cx, ArenaVec::one(@cx, Str::from_static(&cx, "x")), self.table(&cx).brand(@cx, self.table(&cx).skolem(@cx, Str::from_static(&cx, "x"))))
         } else if name.is(&cx, "static_brand") {
-            Type::Brand.(ref_in(@cx, Type::Skolem.(Str::from_static(&cx, "static"))))
+            self.table(&cx).brand(@cx, self.table(&cx).skolem(@cx, Str::from_static(&cx, "static")))
         } else if name.is(&cx, "trap") {
-            Type::Never
+            self.table(&cx).never(@cx)
         } else if marker {
             let inner = if targs.is_empty(&cx) {
-                let meta = new_meta(@cx);
+                let meta = new_meta(@cx, self.table(&cx));
                 self.unwritten.push(@cx, (meta, Buffer!::new().put("type argument T of ").write(&cx, name).put("; write ").write(&cx, name).put("[T]()").save(@cx), c.pos));
                 meta
             } else {
                 self.core_type(@cx, targs.at(&cx, 0usize))
             };
-            if name.is(&cx, "obligation") { Type::Obligation.(ref_in(@cx, inner)) } else { Type::Ownership.(ref_in(@cx, inner)) }
+            if name.is(&cx, "obligation") { self.table(&cx).obligation(@cx, inner) } else { self.table(&cx).ownership(@cx, inner) }
         } else if name.is(&cx, "enum_variant") {
             let arg = c.args.at(&cx, 0usize);
             let arg_pos = S::expr_pos(arg);
@@ -4603,7 +4608,7 @@ impl Body['k] {
             if !is_never(&cx, operand) {
                 self.later(@cx, operand, Action::EnumOperand.(operand), arg_pos);
             }
-            if lent.is_some() { C::u32_type(&cx) } else { Type::Tuple.(ArenaVec::two(@cx, operand, C::u32_type(&cx))) }
+            if lent.is_some() { self.table(&cx).u32_type(@cx) } else { self.table(&cx).tuple_of(@cx, ArenaVec::two(@cx, operand, self.table(&cx).u32_type(@cx))) }
         } else if name.is(&cx, "sizeof") {
             let target = self.core_type(@cx, targs.at(&cx, 0usize));
             // The size of a foreach type needs its source's exposure, and of a pointer source that
@@ -4615,19 +4620,19 @@ impl Body['k] {
                 i = i + 1usize;
             }
             self.annotate_call(@cx, c.id, Callee::TypedBuiltin.(name, target));
-            C::usize_type(&cx)
+            self.table(&cx).usize_type(@cx)
         } else if name.is(&cx, "alloca") {
             let target = self.core_type(@cx, targs.at(&cx, 0usize));
             self.annotate_call(@cx, c.id, Callee::TypedBuiltin.(name, target));
-            C::ptr(@cx, target)
+            self.table(&cx).ptr(@cx, target)
         } else if name.is(&cx, "fence") {
-            let unit = self.check(@cx, c.args.at(&cx, 0usize), Option::Some.(C::named(self.library(@cx, "Ordering"), ArenaVec::new(@cx))));
-            C::unit(@cx)
+            let unit = self.check(@cx, c.args.at(&cx, 0usize), Option::Some.(self.table(&cx).named(@cx, self.library(@cx, "Ordering"), ArenaVec::new(@cx))));
+            self.table(&cx).unit(@cx)
         } else if C::is_bit_count(&cx, name) {
             let arg = c.args.at(&cx, 0usize);
             let operand = self.expr(@cx, arg);
             self.later(@cx, operand, Action::BitCount.(name, operand), S::expr_pos(arg));
-            C::u32_type(&cx)
+            self.table(&cx).u32_type(@cx)
         } else if C::is_float_op(&cx, name) {
             let arg = c.args.at(&cx, 0usize);
             let operand = self.expr(@cx, arg);
@@ -4675,7 +4680,7 @@ impl Body['k] {
         let actual = Receiver.{ value: receiver, lend: lent_receiver };
         let got: ArenaVec[Option[(Type['k], Str['k])], 'k] = ArenaVec::one(@cx, Option::None);
         got.append(@cx, self.operands(@cx, c.args));
-        let result = new_meta(@cx);
+        let result = new_meta(@cx, self.table(&cx));
         self.later(@cx, receiver_ty, Action::Method.(MethodWait.{ call: c, receiver: receiver_ty, name, actual, got, result }), c.pos);
         result
     }
@@ -4710,7 +4715,7 @@ impl Body['k] {
                 }
                 self.receiver_mode(@cx, name, sig.places, sig.shared, receiver, c.pos);
                 let sub = self.instantiate_at(@cx, sig.params, name, c.pos);
-                self.unify_at(@cx, subst(@cx, sig.ptypes.at(&cx, 0usize), sub, self.inf.copy(&cx).counter), receiver_ty, c.pos);
+                self.unify_at(@cx, subst(@cx, self.table(&cx), sig.ptypes.at(&cx, 0usize), sub, self.inf.copy(&cx).counter), receiver_ty, c.pos);
                 let call = FnCall.{ sig, sub, receiver: Option::Some.(receiver) };
                 self.annotate_call(@cx, c.id, Callee::Fn.(call));
                 self.call_sig(@cx, c, call, got)
@@ -4731,7 +4736,7 @@ impl Body['k] {
 
     // Whether `t` names one of the body's type parameters.
     fn is_type_param(self, @cx: Domain!['k], t: Type['k]) -> bool {
-        match t {
+        match t.kind(&cx) {
             Named(n, args) => {
                 if !args.is_empty(&cx) { return false; }
                 var i = 0usize;
@@ -4751,8 +4756,8 @@ impl Body['k] {
     // method of that name visible here. A name that several of them share is written `Trait::name(x)`.
     // Only the receiver type's head, and a type parameter's own bounds, decide it.
     fn find_method(self, @cx: Domain!['k], receiver_ty: Type['k], name: Str['k], pos: Pos) -> Lookup['k] {
-        let t = zonk(@cx, receiver_ty);
-        let owner = match t {
+        let t = zonk(@cx, self.table(&cx), receiver_ty);
+        let owner = match t.kind(&cx) {
             Ptr(_i) => {
                 if is_pointer_method(&cx, name) {
                     return Lookup::Pointer;
@@ -4796,7 +4801,7 @@ impl Body['k] {
                 let p = self.assumptions.at(&cx, i);
                 let unit = match self.inf.copy(&cx).sigs.traits.get(&cx, p.trait_name) {
                     Some(tr) => {
-                        if !p.args.is_empty(&cx) && C::same(&cx, p.args.at(&cx, 0usize), t) && trait_has_method(&cx, tr, name) {
+                        if !p.args.is_empty(&cx) && p.args.at(&cx, 0usize).eq(&cx, t) && trait_has_method(&cx, tr, name) {
                             candidates.push(@cx, Lookup::Trait.(tr, p.args.clone(@cx)));
                         }
                     },
@@ -4814,7 +4819,7 @@ impl Body['k] {
                         let targs = ArenaVec::one(@cx, t);
                         var k = 1usize;
                         while k < tr.param_kinds.len(&cx) {
-                            targs.push(@cx, meta_of(@cx, tr.param_kinds.at(&cx, k)));
+                            targs.push(@cx, meta_of(@cx, self.table(&cx), tr.param_kinds.at(&cx, k)));
                             k = k + 1usize;
                         }
                         candidates.push(@cx, Lookup::Trait.(tr, targs));
@@ -4899,15 +4904,15 @@ impl Body['k] {
         if operands.len(&cx) != params.len() {
             self.fail(&cx, Buffer!::new().write(&cx, name).put(" takes ").put(counted(params.len(), "argument")), c.pos);
         }
-        let out = new_meta(@cx);
+        let out = new_meta(@cx, self.table(&cx));
         self.later(@cx, pointer, Action::Pointer.(PointerWait.{ name, pointer, operands, out }), c.pos);
         out
     }
 
     fn pointer_known(self, @cx: Domain!['k], w: PointerWait['k], pos: Pos) {
         let pointer = self.shape(@cx, w.pointer, pos);
-        let inner = match pointer {
-            Ptr(inner) => inner.copy(&cx),
+        let inner = match pointer.kind(&cx) {
+            Ptr(inner) => inner,
             _ => self.fail(&cx, Buffer!::new().write(&cx, w.name).put(" needs a pointer"), pos),
         };
         let params = pointer_params(&cx, w.name);
@@ -4917,9 +4922,9 @@ impl Body['k] {
             let want = if code == b'T' {
                 inner
             } else if code == b'N' {
-                C::usize_type(&cx)
+                self.table(&cx).usize_type(@cx)
             } else {
-                C::named(self.library(@cx, "Ordering"), ArenaVec::new(@cx))
+                self.table(&cx).named(@cx, self.library(@cx, "Ordering"), ArenaVec::new(@cx))
             };
             self.unify_at(@cx, w.operands.at(&cx, i), want, pos);
             i = i + 1usize;
@@ -4930,44 +4935,44 @@ impl Body['k] {
         } else if result == b'P' {
             pointer
         } else if result == b'U' {
-            C::unit(@cx)
+            self.table(&cx).unit(@cx)
         } else {
-            Type::Tuple.(ArenaVec::two(@cx, inner, C::bool_type(&cx)))
+            self.table(&cx).tuple_of(@cx, ArenaVec::two(@cx, inner, self.table(&cx).bool_type(@cx)))
         };
         self.unify_at(@cx, w.out, ret, pos);
     }
 }
 
 forall 'k.
-fn zonk_all(@cx: Domain!['k], ts: ArenaVec[Type['k], 'k]) {
+fn zonk_all(@cx: Domain!['k], table: TypeTable['k], ts: ArenaVec[Type['k], 'k]) {
     var i = 0usize;
     while i < ts.len(&cx) {
-        ts.set(@cx, i, zonk(@cx, ts.at(&cx, i)));
+        ts.set(@cx, i, zonk(@cx, table, ts.at(&cx, i)));
         i = i + 1usize;
     }
 }
 
 forall 'k.
-fn zonk_map(@cx: Domain!['k], sub: ArenaMap[Str['k], Type['k], Unkeyed, 'k]) {
+fn zonk_map(@cx: Domain!['k], table: TypeTable['k], sub: ArenaMap[Str['k], Type['k], Unkeyed, 'k]) {
     let names = sub.keys(@cx);
     var i = 0usize;
     while i < names.len(&cx) {
-        sub.insert(@cx, names.at(&cx, i), zonk(@cx, sub.at(&cx, names.at(&cx, i))));
+        sub.insert(@cx, names.at(&cx, i), zonk(@cx, table, sub.at(&cx, names.at(&cx, i))));
         i = i + 1usize;
     }
 }
 
 // Infer every function body of the program.
 forall 'k.
-fn infer(@cx: Domain!['k], r: Resolver['k], sigs: Signatures['k], counter: Fresh['k]) -> Infer['k] {
-    let inf = Infer::new(@cx, r, sigs, counter);
+fn infer(@cx: Domain!['k], table: TypeTable['k], r: Resolver['k], sigs: Signatures['k], counter: Fresh['k]) -> Infer['k] {
+    let inf = Infer::new(@cx, table, r, sigs, counter);
     inf.run(@cx);
     inf
 }
 
 // The types of `members`, in order.
 forall 'k.
-fn member_types_of(@cx: Domain!['k], members: ArenaVec[C::Member['k], 'k]) -> ArenaVec[Type['k], 'k] {
+fn member_types_of(@cx: Domain!['k], members: Seq[C::Member['k], 'k]) -> ArenaVec[Type['k], 'k] {
     let out: ArenaVec[Type['k], 'k] = ArenaVec::new(@cx);
     var i = 0usize;
     while i < members.len(&cx) {

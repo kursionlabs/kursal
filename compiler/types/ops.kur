@@ -13,7 +13,7 @@ use std::str::Str;
 use std::arena::{Domain!, ref_in};
 use std::buffer::Buffer!;
 use std::fmt::Write;
-use package::kurs::core::{Exposure, ExposureMode, FnType, ForeachType, Kind, Member, ModuleId, Param, Premise, Program, Type, TypeDecl};
+use package::kurs::core::{Exposure, ExposureMode, FnType, ForeachType, Kind, Member, ModuleId, Param, Premise, Program, Seq, Type, TypeDecl, TypeKind, TypeTable};
 use package::kurs::core as C;
 use package::kurs::sexpr::located;
 use package::syntax::ast::{Pos, no_pos};
@@ -156,7 +156,7 @@ fn fresh(@cx: Domain!['k], label: Str['k], counter: Fresh['k]) -> Str['k] {
 // ------------------------------------------------------------- name sets --
 
 forall 'k.
-fn with_names(@cx: Domain!['k], bound: ArenaSet[Str['k], Unkeyed, 'k], names: ArenaVec[Str['k], 'k]) -> ArenaSet[Str['k], Unkeyed, 'k] {
+fn with_names(@cx: Domain!['k], bound: ArenaSet[Str['k], Unkeyed, 'k], names: Seq[Str['k], 'k]) -> ArenaSet[Str['k], Unkeyed, 'k] {
     let out = bound.clone(@cx);
     var i = 0usize;
     while i < names.len(&cx) {
@@ -208,8 +208,8 @@ fn kind_name(&cx: Domain!['k], k: Kind) -> Str['k] {
 
 // Which constructor a type is: equal for two types exactly when Python's `type(a) is type(b)`.
 forall 'k.
-fn type_tag(t: Type['k]) -> u32 {
-    match t {
+fn type_tag(&cx: Domain!['k], t: Type['k]) -> u32 {
+    match t.kind(&cx) {
         Prim(_x) => 0u32,
         Never => 1u32,
         Named(_x, _y) => 2u32,
@@ -237,8 +237,8 @@ fn type_tag(t: Type['k]) -> u32 {
 // Binders, labels, lengths and calling conventions are preserved. The caller controls recursion
 // and scope; this helper does not substitute bound names.
 forall Env, 'k where Copy[Env].
-fn map_children(@cx: Domain!['k], ty: Type['k], transform: closure[Env](@_: Domain!['k], Type['k]) -> Type['k]) -> Type['k] {
-    match ty {
+fn map_children(@cx: Domain!['k], table: TypeTable['k], ty: Type['k], transform: closure[Env](@_: Domain!['k], Type['k]) -> Type['k]) -> Type['k] {
+    match ty.kind(&cx) {
         Named(name, args) => {
             if args.is_empty(&cx) {
                 ty
@@ -249,15 +249,15 @@ fn map_children(@cx: Domain!['k], ty: Type['k], transform: closure[Env](@_: Doma
                     out.push(@cx, transform(@cx, args.at(&cx, i)));
                     i = i + 1usize;
                 }
-                Type::Named.(name, out)
+                table.named(@cx, name, out)
             }
         },
-        Brand(brand) => Type::Brand.(ref_in(@cx, transform(@cx, brand.copy(&cx)))),
-        Ptr(inner) => Type::Ptr.(ref_in(@cx, transform(@cx, inner.copy(&cx)))),
-        NonNull(inner) => Type::NonNull.(ref_in(@cx, transform(@cx, inner.copy(&cx)))),
-        Obligation(inner) => Type::Obligation.(ref_in(@cx, transform(@cx, inner.copy(&cx)))),
-        Ownership(inner) => Type::Ownership.(ref_in(@cx, transform(@cx, inner.copy(&cx)))),
-        Array(elem, length) => Type::Array.(ref_in(@cx, transform(@cx, elem.copy(&cx))), length),
+        Brand(brand) => table.brand(@cx, transform(@cx, brand)),
+        Ptr(inner) => table.ptr(@cx, transform(@cx, inner)),
+        NonNull(inner) => table.non_null(@cx, transform(@cx, inner)),
+        Obligation(inner) => table.obligation(@cx, transform(@cx, inner)),
+        Ownership(inner) => table.ownership(@cx, transform(@cx, inner)),
+        Array(elem, length) => table.array(@cx, transform(@cx, elem), length),
         Tuple(elems) => {
             let out: ArenaVec[Type['k], 'k] = ArenaVec::new(@cx);
             var i = 0usize;
@@ -265,7 +265,7 @@ fn map_children(@cx: Domain!['k], ty: Type['k], transform: closure[Env](@_: Doma
                 out.push(@cx, transform(@cx, elems.at(&cx, i)));
                 i = i + 1usize;
             }
-            Type::Tuple.(out)
+            table.tuple_of(@cx, out)
         },
         Struct(fields) => {
             let out: ArenaVec[Member['k], 'k] = ArenaVec::new(@cx);
@@ -274,7 +274,7 @@ fn map_children(@cx: Domain!['k], ty: Type['k], transform: closure[Env](@_: Doma
                 out.push(@cx, Member.{ name: fields.at(&cx, i).name, ty: transform(@cx, fields.at(&cx, i).ty) });
                 i = i + 1usize;
             }
-            Type::Struct.(out)
+            table.structure(@cx, out)
         },
         Enum(variants) => {
             let out: ArenaVec[Member['k], 'k] = ArenaVec::new(@cx);
@@ -283,13 +283,13 @@ fn map_children(@cx: Domain!['k], ty: Type['k], transform: closure[Env](@_: Doma
                 out.push(@cx, Member.{ name: variants.at(&cx, i).name, ty: transform(@cx, variants.at(&cx, i).ty) });
                 i = i + 1usize;
             }
-            Type::Enum.(out)
+            table.enumeration(@cx, out)
         },
-        Exists(binders, body) => Type::Exists.(binders, ref_in(@cx, transform(@cx, body.copy(&cx)))),
+        Exists(binders, body) => table.existential(@cx, binders.to_vec(@cx), transform(@cx, body)),
         Foreach(f) => {
-            let source = transform(@cx, f.source.copy(&cx));
-            let body = transform(@cx, f.body.copy(&cx));
-            Type::Foreach.(ForeachType.{ binder: f.binder, indirect: f.indirect, source: ref_in(@cx, source), body: ref_in(@cx, body) })
+            let source = transform(@cx, f.source);
+            let body = transform(@cx, f.body);
+            table.foreach_type(@cx, f.binder, f.indirect, source, body)
         },
         Fn(f) => {
             let params: ArenaVec[Type['k], 'k] = ArenaVec::new(@cx);
@@ -298,8 +298,8 @@ fn map_children(@cx: Domain!['k], ty: Type['k], transform: closure[Env](@_: Doma
                 params.push(@cx, transform(@cx, f.params.at(&cx, i)));
                 i = i + 1usize;
             }
-            let ret = transform(@cx, f.ret.copy(&cx));
-            Type::Fn.(FnType.{ params, ret: ref_in(@cx, ret), is_unsafe: f.is_unsafe, places: f.places, shared: f.shared })
+            let ret = transform(@cx, f.ret);
+            table.function(@cx, params, ret, f.is_unsafe, f.places.to_vec(@cx), f.shared.to_vec(@cx))
         },
         _ => ty,
     }
@@ -310,30 +310,29 @@ fn map_children(@cx: Domain!['k], ty: Type['k], transform: closure[Env](@_: Doma
 // `sub` maps type-variable names (written `Named(name)`) and brand labels (written
 // `Skolem(label)`) to types; a brand maps to a `Skolem`.
 forall 'k.
-fn subst(@cx: Domain!['k], ty: Type['k], sub: ArenaMap[Str['k], Type['k], Unkeyed, 'k], counter: Fresh['k]) -> Type['k] {
+fn subst(@cx: Domain!['k], table: TypeTable['k], ty: Type['k], sub: ArenaMap[Str['k], Type['k], Unkeyed, 'k], counter: Fresh['k]) -> Type['k] {
     if sub.is_empty(&cx) {
         return ty;
     }
-    match ty {
+    match ty.kind(&cx) {
         Named(name, args) => {
             if args.is_empty(&cx) && sub.contains(&cx, name) {
                 sub.at(&cx, name)
             } else {
-                map_children(@cx, ty, |@cx, child: Type['k]| subst(@cx, child, sub, counter))
+                map_children(@cx, table, ty, |@cx, child: Type['k]| subst(@cx, table, child, sub, counter))
             }
         },
         Skolem(label) => sub.get_or(&cx, label, ty),
         Exists(binders, body) => {
-            let (names, inner) = rebind(@cx, binders, sub, true, counter);
-            Type::Exists.(names, ref_in(@cx, subst(@cx, body.copy(&cx), inner, counter)))
+            let (names, inner) = rebind(@cx, table, binders, sub, true, counter);
+            table.existential(@cx, names, subst(@cx, table, body, inner, counter))
         },
         Foreach(f) => {
-            let source = subst(@cx, f.source.copy(&cx), sub, counter);
-            let (binders, inner) = rebind(@cx, ArenaVec::one(@cx, f.binder), sub, false, counter);
-            Type::Foreach.(ForeachType.{ binder: binders.at(&cx, 0usize), indirect: f.indirect, source: ref_in(@cx, source),
-                body: ref_in(@cx, subst(@cx, f.body.copy(&cx), inner, counter)) })
+            let source = subst(@cx, table, f.source, sub, counter);
+            let (binders, inner) = rebind(@cx, table, Seq::view(ArenaVec::one(@cx, f.binder)), sub, false, counter);
+            table.foreach_type(@cx, binders.at(&cx, 0usize), f.indirect, source, subst(@cx, table, f.body, inner, counter))
         },
-        _ => map_children(@cx, ty, |@cx, child: Type['k]| subst(@cx, child, sub, counter)),
+        _ => map_children(@cx, table, ty, |@cx, child: Type['k]| subst(@cx, table, child, sub, counter)),
     }
 }
 
@@ -342,9 +341,9 @@ fn subst(@cx: Domain!['k], ty: Type['k], sub: ArenaMap[Str['k], Type['k], Unkeye
 // compiler writes may come from a declaration whose binders are spelled as a brand where it is
 // written.
 forall 'k.
-fn apart(@cx: Domain!['k], ty: Type['k], scope: ArenaSet[Str['k], Unkeyed, 'k], counter: Fresh['k]) -> Type['k] {
+fn apart(@cx: Domain!['k], table: TypeTable['k], ty: Type['k], scope: ArenaSet[Str['k], Unkeyed, 'k], counter: Fresh['k]) -> Type['k] {
     if contains_exists(&cx, ty) {
-        rename_existentials(@cx, ty, scope, counter)
+        rename_existentials(@cx, table, ty, scope, counter)
     } else {
         ty
     }
@@ -352,15 +351,15 @@ fn apart(@cx: Domain!['k], ty: Type['k], scope: ArenaSet[Str['k], Unkeyed, 'k], 
 
 forall 'k.
 fn contains_exists(&cx: Domain!['k], ty: Type['k]) -> bool {
-    match ty {
+    match ty.kind(&cx) {
         Exists(_binders, _body) => true,
         _ => any_type_child(&cx, ty, |&cx, child: Type['k]| contains_exists(&cx, child)),
     }
 }
 
 forall 'k.
-fn rename_existentials(@cx: Domain!['k], ty: Type['k], scope: ArenaSet[Str['k], Unkeyed, 'k], counter: Fresh['k]) -> Type['k] {
-    match ty {
+fn rename_existentials(@cx: Domain!['k], table: TypeTable['k], ty: Type['k], scope: ArenaSet[Str['k], Unkeyed, 'k], counter: Fresh['k]) -> Type['k] {
+    match ty.kind(&cx) {
         Exists(binders, body) => {
             let taken = with_names(@cx, scope, binders);
             let spelled: ArenaVec[Str['k], 'k] = ArenaVec::new(@cx);
@@ -380,30 +379,30 @@ fn rename_existentials(@cx: Domain!['k], ty: Type['k], scope: ArenaSet[Str['k], 
                         n = n + 1u64;
                         name = Buffer!::new().writef_with(&cx, f"{stem}#{n}").save(@cx);
                     }
-                    renamed.insert(@cx, b, Type::Skolem.(name));
+                    renamed.insert(@cx, b, table.skolem(@cx, name));
                 }
                 spelled.push(@cx, name);
                 taken.insert(@cx, name);
                 i = i + 1usize;
             }
-            Type::Exists.(spelled, ref_in(@cx, rename_existentials(@cx, subst(@cx, body.copy(&cx), renamed, counter), taken, counter)))
+            table.existential(@cx, spelled, rename_existentials(@cx, table, subst(@cx, table, body, renamed, counter), taken, counter))
         },
-        _ => map_children(@cx, ty, |@cx, child: Type['k]| rename_existentials(@cx, child, scope, counter)),
+        _ => map_children(@cx, table, ty, |@cx, child: Type['k]| rename_existentials(@cx, table, child, scope, counter)),
     }
 }
 
 // The mapper's input where the operand is the source: the binder, or a pointer to it.
 forall 'k.
-fn foreach_item(@cx: Domain!['k], ty: ForeachType['k]) -> Type['k] {
-    let binder = C::named(ty.binder, ArenaVec::new(@cx));
-    if ty.indirect { C::ptr(@cx, binder) } else { binder }
+fn foreach_item(@cx: Domain!['k], table: TypeTable['k], ty: ForeachType['k]) -> Type['k] {
+    let binder = table.named(@cx, ty.binder, ArenaVec::new(@cx));
+    if ty.indirect { table.ptr(@cx, binder) } else { binder }
 }
 
 // The operand of a traversal, when it is mapped (the map form): a value of a foreach type, whose
 // components are the mapper's inputs. None where the operand is the source, which is never a foreach.
 forall 'k.
-fn mapped_operand(operand: Type['k]) -> Option[ForeachType['k]] {
-    match operand {
+fn mapped_operand(&cx: Domain!['k], operand: Type['k]) -> Option[ForeachType['k]] {
+    match operand.kind(&cx) {
         Foreach(f) => Option::Some.(f),
         _ => Option::None,
     }
@@ -411,15 +410,15 @@ fn mapped_operand(operand: Type['k]) -> Option[ForeachType['k]] {
 
 // The type of a mapped operand's component whose row binds the binder to `binding`.
 forall 'k.
-fn mapped_component(@cx: Domain!['k], operand: ForeachType['k], binding: Type['k], counter: Fresh['k]) -> Type['k] {
+fn mapped_component(@cx: Domain!['k], table: TypeTable['k], operand: ForeachType['k], binding: Type['k], counter: Fresh['k]) -> Type['k] {
     let sub: ArenaMap[Str['k], Type['k], Unkeyed, 'k] = ArenaMap::new(@cx);
     sub.insert(@cx, operand.binder, binding);
-    subst(@cx, operand.body.copy(&cx), sub, counter)
+    subst(@cx, table, operand.body, sub, counter)
 }
 
 // Drop `binders` from `sub`, renaming any a replacement would capture.
 forall 'k.
-fn rebind(@cx: Domain!['k], binders: ArenaVec[Str['k], 'k], sub: ArenaMap[Str['k], Type['k], Unkeyed, 'k], brand: bool, counter: Fresh['k]) -> (ArenaVec[Str['k], 'k], ArenaMap[Str['k], Type['k], Unkeyed, 'k]) {
+fn rebind(@cx: Domain!['k], table: TypeTable['k], binders: Seq[Str['k], 'k], sub: ArenaMap[Str['k], Type['k], Unkeyed, 'k], brand: bool, counter: Fresh['k]) -> (ArenaVec[Str['k], 'k], ArenaMap[Str['k], Type['k], Unkeyed, 'k]) {
     let inner: ArenaMap[Str['k], Type['k], Unkeyed, 'k] = ArenaMap::new(@cx);
     let keys = sub.keys(@cx);
     var i = 0usize;
@@ -442,7 +441,7 @@ fn rebind(@cx: Domain!['k], binders: ArenaVec[Str['k], 'k], sub: ArenaMap[Str['k
         let b = binders.at(&cx, k);
         if captured.contains(&cx, b) {
             let new = fresh(@cx, b, counter);
-            inner.insert(@cx, b, if brand { Type::Skolem.(new) } else { C::named(new, ArenaVec::new(@cx)) });
+            inner.insert(@cx, b, if brand { table.skolem(@cx, new) } else { table.named(@cx, new, ArenaVec::new(@cx)) });
             out.push(@cx, new);
         } else {
             out.push(@cx, b);
@@ -465,7 +464,7 @@ fn free_names(@cx: Domain!['k], ty: Type['k]) -> ArenaSet[Str['k], Unkeyed, 'k] 
 // just the ones in it.
 forall 'k.
 fn free_names_in(@cx: Domain!['k], ty: Type['k], bound: ArenaSet[Str['k], Unkeyed, 'k], only: Option[ArenaSet[Str['k], Unkeyed, 'k]], out: ArenaSet[Str['k], Unkeyed, 'k]) {
-    match ty {
+    match ty.kind(&cx) {
         Named(name, args) => {
             if args.is_empty(&cx) && !bound.contains(&cx, name) {
                 add_name(@cx, name, only, out);
@@ -477,21 +476,21 @@ fn free_names_in(@cx: Domain!['k], ty: Type['k], bound: ArenaSet[Str['k], Unkeye
                 add_name(@cx, label, only, out);
             }
         },
-        Exists(binders, body) => free_names_in(@cx, body.copy(&cx), with_names(@cx, bound, binders), only, out),
+        Exists(binders, body) => free_names_in(@cx, body, with_names(@cx, bound, binders), only, out),
         Foreach(f) => {
-            free_names_in(@cx, f.source.copy(&cx), bound, only, out);
-            free_names_in(@cx, f.body.copy(&cx), with_names(@cx, bound, ArenaVec::one(@cx, f.binder)), only, out);
+            free_names_in(@cx, f.source, bound, only, out);
+            free_names_in(@cx, f.body, with_names(@cx, bound, Seq::view(ArenaVec::one(@cx, f.binder))), only, out);
         },
         Fn(f) => {
-            free_names_in(@cx, f.ret.copy(&cx), bound, only, out);
+            free_names_in(@cx, f.ret, bound, only, out);
             free_names_all(@cx, f.params, bound, only, out);
         },
-        Ptr(inner) => free_names_in(@cx, inner.copy(&cx), bound, only, out),
-        NonNull(inner) => free_names_in(@cx, inner.copy(&cx), bound, only, out),
-        Obligation(inner) => free_names_in(@cx, inner.copy(&cx), bound, only, out),
-        Ownership(inner) => free_names_in(@cx, inner.copy(&cx), bound, only, out),
-        Brand(brand) => free_names_in(@cx, brand.copy(&cx), bound, only, out),
-        Array(elem, _length) => free_names_in(@cx, elem.copy(&cx), bound, only, out),
+        Ptr(inner) => free_names_in(@cx, inner, bound, only, out),
+        NonNull(inner) => free_names_in(@cx, inner, bound, only, out),
+        Obligation(inner) => free_names_in(@cx, inner, bound, only, out),
+        Ownership(inner) => free_names_in(@cx, inner, bound, only, out),
+        Brand(brand) => free_names_in(@cx, brand, bound, only, out),
+        Array(elem, _length) => free_names_in(@cx, elem, bound, only, out),
         Tuple(elems) => free_names_all(@cx, elems, bound, only, out),
         Struct(fields) => free_names_members(@cx, fields, bound, only, out),
         Enum(variants) => free_names_members(@cx, variants, bound, only, out),
@@ -511,7 +510,7 @@ fn add_name(@cx: Domain!['k], name: Str['k], only: Option[ArenaSet[Str['k], Unke
 }
 
 forall 'k.
-fn free_names_all(@cx: Domain!['k], types: ArenaVec[Type['k], 'k], bound: ArenaSet[Str['k], Unkeyed, 'k], only: Option[ArenaSet[Str['k], Unkeyed, 'k]], out: ArenaSet[Str['k], Unkeyed, 'k]) {
+fn free_names_all(@cx: Domain!['k], types: Seq[Type['k], 'k], bound: ArenaSet[Str['k], Unkeyed, 'k], only: Option[ArenaSet[Str['k], Unkeyed, 'k]], out: ArenaSet[Str['k], Unkeyed, 'k]) {
     var i = 0usize;
     while i < types.len(&cx) {
         free_names_in(@cx, types.at(&cx, i), bound, only, out);
@@ -520,7 +519,7 @@ fn free_names_all(@cx: Domain!['k], types: ArenaVec[Type['k], 'k], bound: ArenaS
 }
 
 forall 'k.
-fn free_names_members(@cx: Domain!['k], members: ArenaVec[Member['k], 'k], bound: ArenaSet[Str['k], Unkeyed, 'k], only: Option[ArenaSet[Str['k], Unkeyed, 'k]], out: ArenaSet[Str['k], Unkeyed, 'k]) {
+fn free_names_members(@cx: Domain!['k], members: Seq[Member['k], 'k], bound: ArenaSet[Str['k], Unkeyed, 'k], only: Option[ArenaSet[Str['k], Unkeyed, 'k]], out: ArenaSet[Str['k], Unkeyed, 'k]) {
     var i = 0usize;
     while i < members.len(&cx) {
         free_names_in(@cx, members.at(&cx, i).ty, bound, only, out);
@@ -532,27 +531,27 @@ fn free_names_members(@cx: Domain!['k], members: ArenaVec[Member['k], 'k], bound
 // function's value types are its return and parameters.
 forall Env, 'k where Copy[Env].
 fn any_type_child(&cx: Domain!['k], ty: Type['k], visit: closure[Env](&_: Domain!['k], Type['k]) -> bool) -> bool {
-    match ty {
-        Ptr(inner) => visit(&cx, inner.copy(&cx)),
-        NonNull(inner) => visit(&cx, inner.copy(&cx)),
-        Obligation(inner) => visit(&cx, inner.copy(&cx)),
-        Ownership(inner) => visit(&cx, inner.copy(&cx)),
-        Brand(inner) => visit(&cx, inner.copy(&cx)),
-        Array(elem, _length) => visit(&cx, elem.copy(&cx)),
+    match ty.kind(&cx) {
+        Ptr(inner) => visit(&cx, inner),
+        NonNull(inner) => visit(&cx, inner),
+        Obligation(inner) => visit(&cx, inner),
+        Ownership(inner) => visit(&cx, inner),
+        Brand(inner) => visit(&cx, inner),
+        Array(elem, _length) => visit(&cx, elem),
         Named(_name, args) => args.any(&cx, visit),
         Tuple(elems) => elems.any(&cx, visit),
         Struct(fields) => fields.any(&cx, |&cx, field: Member['k]| visit(&cx, field.ty)),
         Enum(variants) => variants.any(&cx, |&cx, variant: Member['k]| visit(&cx, variant.ty)),
-        Exists(_binders, body) => visit(&cx, body.copy(&cx)),
-        Foreach(f) => visit(&cx, f.source.copy(&cx)) || visit(&cx, f.body.copy(&cx)),
-        Fn(f) => visit(&cx, f.ret.copy(&cx)) || f.params.any(&cx, visit),
+        Exists(_binders, body) => visit(&cx, body),
+        Foreach(f) => visit(&cx, f.source) || visit(&cx, f.body),
+        Fn(f) => visit(&cx, f.ret) || f.params.any(&cx, visit),
         _ => false,
     }
 }
 
 forall 'k.
 fn mentions_brand(&cx: Domain!['k], ty: Type['k]) -> bool {
-    match ty {
+    match ty.kind(&cx) {
         Skolem(_label) => true,
         _ => any_type_child(&cx, ty, |&cx, child: Type['k]| mentions_brand(&cx, child)),
     }
@@ -573,33 +572,33 @@ fn free_brands(@cx: Domain!['k], ty: Type['k]) -> ArenaSet[Str['k], Unkeyed, 'k]
 // Adds every brand label in `part`, free or bound, to `found`.
 forall 'k.
 fn skolems(@cx: Domain!['k], part: Type['k], found: ArenaSet[Str['k], Unkeyed, 'k]) {
-    match part {
+    match part.kind(&cx) {
         Skolem(label) => { found.insert(@cx, label); },
         Named(_name, args) => skolems_all(@cx, args, found),
         Tuple(elems) => skolems_all(@cx, elems, found),
         Struct(fields) => skolems_members(@cx, fields, found),
         Enum(variants) => skolems_members(@cx, variants, found),
-        Array(elem, _length) => skolems(@cx, elem.copy(&cx), found),
-        Ptr(inner) => skolems(@cx, inner.copy(&cx), found),
-        NonNull(inner) => skolems(@cx, inner.copy(&cx), found),
-        Obligation(inner) => skolems(@cx, inner.copy(&cx), found),
-        Ownership(inner) => skolems(@cx, inner.copy(&cx), found),
-        Brand(brand) => skolems(@cx, brand.copy(&cx), found),
-        Exists(_binders, body) => skolems(@cx, body.copy(&cx), found),
+        Array(elem, _length) => skolems(@cx, elem, found),
+        Ptr(inner) => skolems(@cx, inner, found),
+        NonNull(inner) => skolems(@cx, inner, found),
+        Obligation(inner) => skolems(@cx, inner, found),
+        Ownership(inner) => skolems(@cx, inner, found),
+        Brand(brand) => skolems(@cx, brand, found),
+        Exists(_binders, body) => skolems(@cx, body, found),
         Foreach(f) => {
-            skolems(@cx, f.source.copy(&cx), found);
-            skolems(@cx, f.body.copy(&cx), found);
+            skolems(@cx, f.source, found);
+            skolems(@cx, f.body, found);
         },
         Fn(f) => {
             skolems_all(@cx, f.params, found);
-            skolems(@cx, f.ret.copy(&cx), found);
+            skolems(@cx, f.ret, found);
         },
         _ => (),
     }
 }
 
 forall 'k.
-fn skolems_all(@cx: Domain!['k], types: ArenaVec[Type['k], 'k], found: ArenaSet[Str['k], Unkeyed, 'k]) {
+fn skolems_all(@cx: Domain!['k], types: Seq[Type['k], 'k], found: ArenaSet[Str['k], Unkeyed, 'k]) {
     var i = 0usize;
     while i < types.len(&cx) {
         skolems(@cx, types.at(&cx, i), found);
@@ -608,7 +607,7 @@ fn skolems_all(@cx: Domain!['k], types: ArenaVec[Type['k], 'k], found: ArenaSet[
 }
 
 forall 'k.
-fn skolems_members(@cx: Domain!['k], members: ArenaVec[Member['k], 'k], found: ArenaSet[Str['k], Unkeyed, 'k]) {
+fn skolems_members(@cx: Domain!['k], members: Seq[Member['k], 'k], found: ArenaSet[Str['k], Unkeyed, 'k]) {
     var i = 0usize;
     while i < members.len(&cx) {
         skolems(@cx, members.at(&cx, i).ty, found);
@@ -618,22 +617,22 @@ fn skolems_members(@cx: Domain!['k], members: ArenaVec[Member['k], 'k], found: A
 
 forall 'k.
 fn children(@cx: Domain!['k], ty: Type['k]) -> ArenaVec[Type['k], 'k] {
-    match ty {
-        Ptr(inner) => ArenaVec::one(@cx, inner.copy(&cx)),
-        NonNull(inner) => ArenaVec::one(@cx, inner.copy(&cx)),
-        Obligation(inner) => ArenaVec::one(@cx, inner.copy(&cx)),
-        Ownership(inner) => ArenaVec::one(@cx, inner.copy(&cx)),
-        Brand(brand) => ArenaVec::one(@cx, brand.copy(&cx)),
-        Array(elem, _length) => ArenaVec::one(@cx, elem.copy(&cx)),
-        Tuple(elems) => elems,
+    match ty.kind(&cx) {
+        Ptr(inner) => ArenaVec::one(@cx, inner),
+        NonNull(inner) => ArenaVec::one(@cx, inner),
+        Obligation(inner) => ArenaVec::one(@cx, inner),
+        Ownership(inner) => ArenaVec::one(@cx, inner),
+        Brand(brand) => ArenaVec::one(@cx, brand),
+        Array(elem, _length) => ArenaVec::one(@cx, elem),
+        Tuple(elems) => elems.to_vec(@cx),
         Struct(fields) => member_types(@cx, fields),
         Enum(variants) => member_types(@cx, variants),
-        Named(_name, args) => args,
-        Exists(_binders, body) => ArenaVec::one(@cx, body.copy(&cx)),
-        Foreach(f) => ArenaVec::two(@cx, f.source.copy(&cx), f.body.copy(&cx)),
+        Named(_name, args) => args.to_vec(@cx),
+        Exists(_binders, body) => ArenaVec::one(@cx, body),
+        Foreach(f) => ArenaVec::two(@cx, f.source, f.body),
         Fn(f) => {
-            let out = f.params.clone(@cx);
-            out.push(@cx, f.ret.copy(&cx));
+            let out = f.params.to_vec(@cx);
+            out.push(@cx, f.ret);
             out
         },
         _ => ArenaVec::new(@cx),
@@ -643,9 +642,9 @@ fn children(@cx: Domain!['k], ty: Type['k]) -> ArenaVec[Type['k], 'k] {
 // Children admissible for descent; a path cannot cross a binder.
 forall 'k.
 fn formation_children(@cx: Domain!['k], ty: Type['k]) -> ArenaVec[Type['k], 'k] {
-    match ty {
+    match ty.kind(&cx) {
         Exists(_binders, _body) => ArenaVec::new(@cx),
-        Foreach(f) => ArenaVec::one(@cx, f.source.copy(&cx)),
+        Foreach(f) => ArenaVec::one(@cx, f.source),
         _ => children(@cx, ty),
     }
 }
@@ -663,7 +662,7 @@ fn strict_subterm(@cx: Domain!['k], child: Type['k], parent: Type['k]) -> bool {
 }
 
 forall 'k.
-fn member_types(@cx: Domain!['k], members: ArenaVec[Member['k], 'k]) -> ArenaVec[Type['k], 'k] {
+fn member_types(@cx: Domain!['k], members: Seq[Member['k], 'k]) -> ArenaVec[Type['k], 'k] {
     let out: ArenaVec[Type['k], 'k] = ArenaVec::new(@cx);
     var i = 0usize;
     while i < members.len(&cx) {
@@ -695,9 +694,9 @@ fn extractable_names(@cx: Domain!['k], ty: Type['k]) -> ArenaSet[Str['k], Unkeye
 
 forall 'k.
 fn extractable_in(@cx: Domain!['k], ty: Type['k], out: ArenaSet[Str['k], Unkeyed, 'k]) {
-    match ty {
+    match ty.kind(&cx) {
         Exists(_binders, _body) => (),
-        Foreach(f) => extractable_in(@cx, f.source.copy(&cx), out),
+        Foreach(f) => extractable_in(@cx, f.source, out),
         Fn(_f) => {
             let parts = children(@cx, ty);
             var i = 0usize;
@@ -803,7 +802,7 @@ fn same_name(&cx: Domain!['k], env: Alpha['k], x: Str['k], y: Str['k]) -> bool {
 }
 
 forall 'k.
-fn bind(@cx: Domain!['k], env: Alpha['k], left: ArenaVec[Str['k], 'k], right: ArenaVec[Str['k], 'k]) -> Alpha['k] {
+fn bind(@cx: Domain!['k], env: Alpha['k], left: Seq[Str['k], 'k], right: Seq[Str['k], 'k]) -> Alpha['k] {
     let env = match env.scopes {
         Some(s) => s,
         None => Scopes.{ left: ArenaMap::new(@cx), right: ArenaMap::new(@cx), marks: ref_in(@cx, 0u64) },
@@ -846,7 +845,7 @@ fn equal_in(@cx: Domain!['k], a: Type['k], b: Type['k], env: Alpha['k]) -> bool 
 }
 
 forall 'k.
-fn equal_all(@cx: Domain!['k], xs: ArenaVec[Type['k], 'k], ys: ArenaVec[Type['k], 'k], env: Alpha['k], found: Option[ArenaVec[Str['k], 'k]]) -> bool {
+fn equal_all(@cx: Domain!['k], xs: Seq[Type['k], 'k], ys: Seq[Type['k], 'k], env: Alpha['k], found: Option[ArenaVec[Str['k], 'k]]) -> bool {
     var ok = xs.len(&cx) == ys.len(&cx);
     var i = 0usize;
     while ok && i < xs.len(&cx) {
@@ -857,7 +856,7 @@ fn equal_all(@cx: Domain!['k], xs: ArenaVec[Type['k], 'k], ys: ArenaVec[Type['k]
 }
 
 forall 'k.
-fn equal_members(@cx: Domain!['k], xs: ArenaVec[Member['k], 'k], ys: ArenaVec[Member['k], 'k], env: Alpha['k], found: Option[ArenaVec[Str['k], 'k]]) -> bool {
+fn equal_members(@cx: Domain!['k], xs: Seq[Member['k], 'k], ys: Seq[Member['k], 'k], env: Alpha['k], found: Option[ArenaVec[Str['k], 'k]]) -> bool {
     var ok = xs.len(&cx) == ys.len(&cx);
     var i = 0usize;
     while ok && i < xs.len(&cx) {
@@ -871,11 +870,11 @@ fn equal_members(@cx: Domain!['k], xs: ArenaVec[Member['k], 'k], ys: ArenaVec[Me
 // unequal (`brand_differences`).
 forall 'k.
 fn equal_noting(@cx: Domain!['k], a: Type['k], b: Type['k], env: Alpha['k], found: Option[ArenaVec[Str['k], 'k]]) -> bool {
-    if type_tag(a) != type_tag(b) {
+    if type_tag(&cx, a) != type_tag(&cx, b) {
         return false;
     }
-    match a {
-        Skolem(x) => match b {
+    match a.kind(&cx) {
+        Skolem(x) => match b.kind(&cx) {
             Skolem(y) => {
                 if same_name(&cx, env, x, y) {
                     return true;
@@ -891,7 +890,7 @@ fn equal_noting(@cx: Domain!['k], a: Type['k], b: Type['k], env: Alpha['k], foun
             },
             _ => false,
         },
-        Named(x, xs) => match b {
+        Named(x, xs) => match b.kind(&cx) {
             Named(y, ys) => {
                 if xs.is_empty(&cx) && ys.is_empty(&cx) && binds(&cx, env, x, y) {
                     same_name(&cx, env, x, y)
@@ -901,75 +900,74 @@ fn equal_noting(@cx: Domain!['k], a: Type['k], b: Type['k], env: Alpha['k], foun
             },
             _ => false,
         },
-        Exists(xs, p) => match b {
-            Exists(ys, q) => xs.len(&cx) == ys.len(&cx) && equal_noting(@cx, p.copy(&cx), q.copy(&cx), bind(@cx, env, xs, ys), found),
+        Exists(xs, p) => match b.kind(&cx) {
+            Exists(ys, q) => xs.len(&cx) == ys.len(&cx) && equal_noting(@cx, p, q, bind(@cx, env, xs, ys), found),
             _ => false,
         },
-        Foreach(x) => match b {
-            Foreach(y) => x.indirect == y.indirect && equal_noting(@cx, x.source.copy(&cx), y.source.copy(&cx), env, found)
-                && equal_noting(@cx, x.body.copy(&cx), y.body.copy(&cx), bind(@cx, env, ArenaVec::one(@cx, x.binder), ArenaVec::one(@cx, y.binder)), found),
+        Foreach(x) => match b.kind(&cx) {
+            Foreach(y) => x.indirect == y.indirect && equal_noting(@cx, x.source, y.source, env, found)
+                && equal_noting(@cx, x.body, y.body, bind(@cx, env, Seq::view(ArenaVec::one(@cx, x.binder)), Seq::view(ArenaVec::one(@cx, y.binder))), found),
             _ => false,
         },
-        Fn(x) => match b {
+        Fn(x) => match b.kind(&cx) {
             Fn(y) => {
                 if x.is_unsafe != y.is_unsafe || !x.places.eq(&cx, y.places) || !x.shared.eq(&cx, y.shared) || x.params.len(&cx) != y.params.len(&cx) {
                     return false;
                 }
-                equal_all(@cx, x.params, y.params, env, found) && equal_noting(@cx, x.ret.copy(&cx), y.ret.copy(&cx), env, found)
+                equal_all(@cx, x.params, y.params, env, found) && equal_noting(@cx, x.ret, y.ret, env, found)
             },
             _ => false,
         },
-        Struct(xs) => match b {
+        Struct(xs) => match b.kind(&cx) {
             Struct(ys) => equal_members(@cx, xs, ys, env, found),
             _ => false,
         },
-        Enum(xs) => match b {
+        Enum(xs) => match b.kind(&cx) {
             Enum(ys) => equal_members(@cx, xs, ys, env, found),
             _ => false,
         },
-        Array(x, n) => match b {
-            Array(y, m) => n == m && equal_noting(@cx, x.copy(&cx), y.copy(&cx), env, found),
+        Array(x, n) => match b.kind(&cx) {
+            Array(y, m) => n == m && equal_noting(@cx, x, y, env, found),
             _ => false,
         },
-        Tuple(xs) => match b {
+        Tuple(xs) => match b.kind(&cx) {
             Tuple(ys) => equal_all(@cx, xs, ys, env, found),
             _ => false,
         },
-        Ptr(x) => match b {
-            Ptr(y) => equal_noting(@cx, x.copy(&cx), y.copy(&cx), env, found),
+        Ptr(x) => match b.kind(&cx) {
+            Ptr(y) => equal_noting(@cx, x, y, env, found),
             _ => false,
         },
-        NonNull(x) => match b {
-            NonNull(y) => equal_noting(@cx, x.copy(&cx), y.copy(&cx), env, found),
+        NonNull(x) => match b.kind(&cx) {
+            NonNull(y) => equal_noting(@cx, x, y, env, found),
             _ => false,
         },
-        Obligation(x) => match b {
-            Obligation(y) => equal_noting(@cx, x.copy(&cx), y.copy(&cx), env, found),
+        Obligation(x) => match b.kind(&cx) {
+            Obligation(y) => equal_noting(@cx, x, y, env, found),
             _ => false,
         },
-        Ownership(x) => match b {
-            Ownership(y) => equal_noting(@cx, x.copy(&cx), y.copy(&cx), env, found),
+        Ownership(x) => match b.kind(&cx) {
+            Ownership(y) => equal_noting(@cx, x, y, env, found),
             _ => false,
         },
-        Brand(x) => match b {
-            Brand(y) => equal_noting(@cx, x.copy(&cx), y.copy(&cx), env, found),
+        Brand(x) => match b.kind(&cx) {
+            Brand(y) => equal_noting(@cx, x, y, env, found),
             _ => false,
         },
-        _ => C::same(&cx, a, b),
+        _ => a.eq(&cx, b),
     }
 }
+
+// How many levels of a type its alpha hash writes: below them, only that a part is there. Equal types
+// hash alike at any depth, and a deep type whose parts repeat (`P[x, x]`) is hashed in time bounded by
+// the depth, not by its paths.
+const ALPHA_HASH_DEPTH: u32 = 4u32;
 
 // A hash that `equal` types share, under the domain's seed: their structure, leaving out every name
 // a binder may rename (a brand, a type without arguments, a binder).
 forall 'k.
 fn alpha_hashes(@cx: Domain!['k], ts: ArenaVec[Type['k], 'k]) -> u64 {
-    alpha_types(&cx, SipHash::new(cx.&seed()), ts, C::HASH_DEPTH).finish()
-}
-
-// `t`'s hash up to renaming its binders, down to `HASH_DEPTH` levels, as `core::hash`.
-forall 'k, H where Hasher[H].
-fn alpha_hash(&cx: Domain!['k], t: Type['k], state: H) -> H {
-    alpha_hash_at(&cx, t, state, C::HASH_DEPTH)
+    alpha_types(&cx, SipHash::new(cx.&seed()), Seq::view(ts), ALPHA_HASH_DEPTH).finish()
 }
 
 forall 'k, H where Hasher[H].
@@ -978,27 +976,27 @@ fn alpha_hash_at(&cx: Domain!['k], t: Type['k], state: H, depth: u32) -> H {
         return state.write_u64(0u64);
     }
     let d = depth - 1u32;
-    match t {
+    match t.kind(&cx) {
         Prim(x) => x.hash(&cx, state.write_u64(1u64)),
         Named(x, xs) => if xs.is_empty(&cx) { state.write_u64(3u64) } else { alpha_types(&cx, x.hash(&cx, state.write_u64(3u64)), xs, d) },
         Struct(ms) => alpha_members(&cx, state.write_u64(4u64), ms, d),
         Enum(ms) => alpha_members(&cx, state.write_u64(5u64), ms, d),
         Tuple(xs) => alpha_types(&cx, state.write_u64(6u64), xs, d),
-        Array(x, n) => alpha_hash_at(&cx, x.copy(&cx), state.write_u64(7u64), d).write_u64(n),
-        Ptr(x) => alpha_hash_at(&cx, x.copy(&cx), state.write_u64(8u64), d),
-        Brand(x) => alpha_hash_at(&cx, x.copy(&cx), state.write_u64(10u64), d),
-        Exists(xs, x) => alpha_hash_at(&cx, x.copy(&cx), state.write_u64(11u64).write_u64(xs.len(&cx) as u64), d),
-        Foreach(f) => alpha_hash_at(&cx, f.body.copy(&cx), alpha_hash_at(&cx, f.source.copy(&cx), state.write_u64(12u64), d), d),
-        Fn(f) => alpha_hash_at(&cx, f.ret.copy(&cx), alpha_types(&cx, state.write_u64(13u64), f.params, d), d),
-        NonNull(x) => alpha_hash_at(&cx, x.copy(&cx), state.write_u64(16u64), d),
-        Obligation(x) => alpha_hash_at(&cx, x.copy(&cx), state.write_u64(17u64), d),
-        Ownership(x) => alpha_hash_at(&cx, x.copy(&cx), state.write_u64(18u64), d),
-        _ => state.write_u64(type_tag(t) as u64),
+        Array(x, n) => alpha_hash_at(&cx, x, state.write_u64(7u64), d).write_u64(n),
+        Ptr(x) => alpha_hash_at(&cx, x, state.write_u64(8u64), d),
+        Brand(x) => alpha_hash_at(&cx, x, state.write_u64(10u64), d),
+        Exists(xs, x) => alpha_hash_at(&cx, x, state.write_u64(11u64).write_u64(xs.len(&cx) as u64), d),
+        Foreach(f) => alpha_hash_at(&cx, f.body, alpha_hash_at(&cx, f.source, state.write_u64(12u64), d), d),
+        Fn(f) => alpha_hash_at(&cx, f.ret, alpha_types(&cx, state.write_u64(13u64), f.params, d), d),
+        NonNull(x) => alpha_hash_at(&cx, x, state.write_u64(16u64), d),
+        Obligation(x) => alpha_hash_at(&cx, x, state.write_u64(17u64), d),
+        Ownership(x) => alpha_hash_at(&cx, x, state.write_u64(18u64), d),
+        _ => state.write_u64(type_tag(&cx, t) as u64),
     }
 }
 
 forall 'k, H where Hasher[H].
-fn alpha_types(&cx: Domain!['k], state: H, ts: ArenaVec[Type['k], 'k], depth: u32) -> H {
+fn alpha_types(&cx: Domain!['k], state: H, ts: Seq[Type['k], 'k], depth: u32) -> H {
     var state = state.write_u64(ts.len(&cx) as u64);
     var i = 0usize;
     while i < ts.len(&cx) {
@@ -1009,7 +1007,7 @@ fn alpha_types(&cx: Domain!['k], state: H, ts: ArenaVec[Type['k], 'k], depth: u3
 }
 
 forall 'k, H where Hasher[H].
-fn alpha_members(&cx: Domain!['k], state: H, ms: ArenaVec[Member['k], 'k], depth: u32) -> H {
+fn alpha_members(&cx: Domain!['k], state: H, ms: Seq[Member['k], 'k], depth: u32) -> H {
     var state = state.write_u64(ms.len(&cx) as u64);
     var i = 0usize;
     while i < ms.len(&cx) {
@@ -1034,7 +1032,7 @@ fn same_kinds(&cx: Domain!['k], a: ArenaVec[Param['k], 'k], b: ArenaVec[Param['k
 // A value of type `a` may go where `b` is expected.
 forall 'k.
 fn fits(@cx: Domain!['k], a: Type['k], b: Type['k]) -> bool {
-    match a {
+    match a.kind(&cx) {
         Never => true,
         _ => equal(@cx, a, b),
     }
@@ -1076,11 +1074,9 @@ exposed struct Types {
     zero_sizes: ArenaMap[(Type['k], bool), bool, Unkeyed, 'k],
     // a type -> whether it has a name no declaration or binder in it gives (`has_open_name`)
     open: ArenaMap[Type['k], bool, Unkeyed, 'k],
-    // each type whose parts are shared, as one value (`canon`)
-    interned: ArenaMap[Type['k], Type['k], Unkeyed, 'k],
-    // the shared value of each type value made, by its constructor and where its parts are (`canon`)
-    canonical: ArenaMap[(u32, usize, usize), Type['k], Unkeyed, 'k],
     counter: Fresh['k],
+    // the compilation's types
+    table: TypeTable['k],
 }
 
 forall 'k.
@@ -1092,8 +1088,8 @@ fn name_order(&cx: Domain!['k], a: (Str['k], u32), b: (Str['k], u32)) -> Order {
 
 forall 'k.
 exposed(package) impl Types['k] {
-    fn new(@cx: Domain!['k], program: Program['k], counter: Fresh['k]) -> Types['k] {
-        Types.{ program, copy_cache: ArenaMap::new(@cx), unfolded: ArenaMap::new(@cx), expanding: ArenaVec::new(@cx), layouts: ArenaMap::new(@cx), erased: ArenaMap::new(@cx), zero_sizes: ArenaMap::new(@cx), open: ArenaMap::new(@cx), interned: ArenaMap::new(@cx), canonical: ArenaMap::new(@cx), counter }
+    fn new(@cx: Domain!['k], table: TypeTable['k], program: Program['k], counter: Fresh['k]) -> Types['k] {
+        Types.{ program, copy_cache: ArenaMap::new(@cx), unfolded: ArenaMap::new(@cx), expanding: ArenaVec::new(@cx), layouts: ArenaMap::new(@cx), erased: ArenaMap::new(@cx), zero_sizes: ArenaMap::new(@cx), open: ArenaMap::new(@cx), counter, table }
     }
 
     fn decl(self, &cx: Domain!['k], name: Str['k]) -> TypeDecl['k] {
@@ -1105,43 +1101,6 @@ exposed(package) impl Types['k] {
 
     // `ty` has no bytes of its own: unit-like products, arrays of them, brand witnesses, Never. A
     // type parameter is answered when it is instantiated.
-    // `ty` with each of its parts the one value of all equal parts made so far (hash-consing). Equal
-    // types made apart, as two specializations substitute their arguments, then share their parts,
-    // so equality, which compares shared parts by address, stops at them: comparing two towers of
-    // copies otherwise walks every path through them. Each part is visited once, by where it is.
-    fn canon(self, @cx: Domain!['k], ty: Type['k]) -> Type['k] {
-        let at = match ty {
-            Named(_name, args) => if args.is_empty(&cx) { return ty; } else { (3u32, args.address(), 0usize) },
-            Struct(fields) => (4u32, fields.address(), 0usize),
-            Enum(variants) => (5u32, variants.address(), 0usize),
-            Tuple(elems) => (6u32, elems.address(), 0usize),
-            Array(elem, _length) => (7u32, elem.address(), 0usize),
-            Ptr(inner) => (8u32, inner.address(), 0usize),
-            Brand(inner) => (10u32, inner.address(), 0usize),
-            Exists(_binders, body) => (11u32, body.address(), 0usize),
-            Foreach(f) => (12u32, f.source.address(), f.body.address()),
-            Fn(f) => (13u32, f.params.address(), f.ret.address()),
-            NonNull(inner) => (16u32, inner.address(), 0usize),
-            Obligation(inner) => (17u32, inner.address(), 0usize),
-            Ownership(inner) => (18u32, inner.address(), 0usize),
-            _ => return ty,
-        };
-        match self.canonical.get(&cx, at) {
-            Some(known) => return known,
-            None => (),
-        };
-        let rebuilt = map_children(@cx, ty, |@cx, child: Type['k]| self.canon(@cx, child));
-        let out = match self.interned.get(&cx, rebuilt) {
-            Some(known) => known,
-            None => {
-                self.interned.insert(@cx, rebuilt, rebuilt);
-                rebuilt
-            },
-        };
-        self.canonical.insert(@cx, at, out);
-        out
-    }
-
     fn zero_size(self, @cx: Domain!['k], ty: Type['k]) -> bool {
         self.zero_size_at(@cx, ty, false)
     }
@@ -1162,7 +1121,7 @@ exposed(package) impl Types['k] {
     }
 
     fn zero_size_part(self, @cx: Domain!['k], ty: Type['k], parameters: bool) -> bool {
-        let unit = match ty {
+        let unit = match ty.kind(&cx) {
             Brand(_b) => {
                 return true;
             },
@@ -1187,7 +1146,7 @@ exposed(package) impl Types['k] {
             },
             _ => (),
         };
-        match self.shape(@cx, ty, Option::None) {
+        match self.shape(@cx, ty, Option::None).kind(&cx) {
             Tuple(elems) => {
                 var all = true;
                 var i = 0usize;
@@ -1206,8 +1165,8 @@ exposed(package) impl Types['k] {
                 }
                 all
             },
-            Array(elem, _length) => self.zero_size_at(@cx, elem.copy(&cx), parameters),
-            Exists(_binders, body) => self.zero_size_at(@cx, body.copy(&cx), parameters),
+            Array(elem, _length) => self.zero_size_at(@cx, elem, parameters),
+            Exists(_binders, body) => self.zero_size_at(@cx, body, parameters),
             _ => false,
         }
     }
@@ -1220,7 +1179,7 @@ exposed(package) impl Types['k] {
         let out: ArenaVec[Type['k], 'k] = ArenaVec::new(@cx);
         var head = ty;
         while true {
-            match head {
+            match head.kind(&cx) {
                 Named(name, _args) => if !self.program.types.contains(&cx, name) {
                     break;
                 },
@@ -1228,8 +1187,8 @@ exposed(package) impl Types['k] {
             };
             head = self.unfold(@cx, head, Option::None);
         }
-        match head {
-            Foreach(f) => out.push(@cx, f.source.copy(&cx)),
+        match head.kind(&cx) {
+            Foreach(f) => out.push(@cx, f.source),
             _ => (),
         }
         self.pointer_sources_in(@cx, ty, out, ArenaVec::new(@cx));
@@ -1241,10 +1200,10 @@ exposed(package) impl Types['k] {
         var i = 0usize;
         while i < parts.len(&cx) {
             let part = parts.at(&cx, i);
-            match part {
+            match part.kind(&cx) {
                 Foreach(f) => {
-                    let source = f.source.copy(&cx);
-                    match source {
+                    let source = f.source;
+                    match source.kind(&cx) {
                         Ptr(_inner) => {
                             if !self.closed(@cx, source) {
                                 out.push(@cx, source);
@@ -1282,7 +1241,7 @@ exposed(package) impl Types['k] {
     }
 
     // Whether some of `tys` has an open name. A loop, not `any`: `has_open_name` conses binders.
-    fn any_open_name(self, @cx: Domain!['k], tys: ArenaVec[Type['k], 'k], bound: List[Str['k], 'k], brands: Option[ArenaSet[Str['k], Unkeyed, 'k]]) -> bool {
+    fn any_open_name(self, @cx: Domain!['k], tys: Seq[Type['k], 'k], bound: List[Str['k], 'k], brands: Option[ArenaSet[Str['k], Unkeyed, 'k]]) -> bool {
         var i = 0usize;
         while i < tys.len(&cx) {
             if self.has_open_name(@cx, tys.at(&cx, i), bound, brands) {
@@ -1310,7 +1269,7 @@ exposed(package) impl Types['k] {
     }
 
     fn has_open_name_part(self, @cx: Domain!['k], ty: Type['k], bound: List[Str['k], 'k], brands: Option[ArenaSet[Str['k], Unkeyed, 'k]]) -> bool {
-        match ty {
+        match ty.kind(&cx) {
             Named(name, args) => {
                 if args.is_empty(&cx) {
                     if self.program.types.contains(&cx, name) || bound.any(&cx, |&cx, b: Str['k]| b.eq(&cx, name)) {
@@ -1325,17 +1284,17 @@ exposed(package) impl Types['k] {
             },
             Exists(binders, body) => {
                 let inner = binders.fold(@cx, bound, |@cx, scope: List[Str['k], 'k], name: Str['k]| scope.cons(@cx, name));
-                self.has_open_name(@cx, body.copy(&cx), inner, brands)
+                self.has_open_name(@cx, body, inner, brands)
             },
-            Foreach(f) => self.has_open_name(@cx, f.source.copy(&cx), bound, brands)
-                || self.has_open_name(@cx, f.body.copy(&cx), bound.cons(@cx, f.binder), brands),
-            _ => self.any_open_name(@cx, children(@cx, ty), bound, brands),
+            Foreach(f) => self.has_open_name(@cx, f.source, bound, brands)
+                || self.has_open_name(@cx, f.body, bound.cons(@cx, f.binder), brands),
+            _ => self.any_open_name(@cx, Seq::view(children(@cx, ty)), bound, brands),
         }
     }
 
     // Checks the outer layout. Callers visit component types separately.
     fn oversized(self, @cx: Domain!['k], ty: Type['k]) -> bool {
-        match ty {
+        match ty.kind(&cx) {
             Prim(_name) => return false,
             Ptr(_inner) => return false,
             NonNull(_inner) => return false,
@@ -1376,7 +1335,7 @@ exposed(package) impl Types['k] {
     }
 
     fn lay_out(self, @cx: Domain!['k], ty: Type['k]) -> Option[(u64, u64)] {
-        match ty {
+        match ty.kind(&cx) {
             Prim(name) => {
                 let size = prim_size(&cx, name);
                 Option::Some.((size, size))
@@ -1386,9 +1345,9 @@ exposed(package) impl Types['k] {
             Fn(_f) => Option::Some.((WORD, WORD)),
             Named(_name, _args) => self.layout(@cx, self.shape(@cx, ty, Option::None)),
             Foreach(_f) => self.layout(@cx, self.shape(@cx, ty, Option::None)),
-            Exists(_binders, body) => self.layout(@cx, body.copy(&cx)),
+            Exists(_binders, body) => self.layout(@cx, body),
             Array(elem, length) => {
-                match self.layout(@cx, elem.copy(&cx)) {
+                match self.layout(@cx, elem) {
                     Some(part) => {
                         let (size, align) = part;
                         if size != 0u64 && length > u64::MAX / size {
@@ -1461,7 +1420,7 @@ exposed(package) impl Types['k] {
     // that has one; a pointer, a primitive, a zero-size type and an enum have none. A type parameter
     // is answered when it is instantiated.
     fn niche(self, @cx: Domain!['k], ty: Type['k]) -> Option[ArenaVec[Str['k], 'k]] {
-        let unit = match ty {
+        let unit = match ty.kind(&cx) {
             NonNull(_inner) => {
                 return Option::Some.(ArenaVec::new(@cx));
             },
@@ -1473,12 +1432,12 @@ exposed(package) impl Types['k] {
             _ => (),
         };
         let parts: ArenaVec[Member['k], 'k] = ArenaVec::new(@cx);
-        let unit = match self.shape(@cx, ty, Option::None) {
+        let unit = match self.shape(@cx, ty, Option::None).kind(&cx) {
             NonNull(_inner) => {
                 return Option::Some.(ArenaVec::new(@cx));
             },
             Struct(fields) => {
-                parts.append(@cx, fields);
+                parts.append(@cx, fields.to_vec(@cx));
             },
             Tuple(elems) => {
                 var i = 0usize;
@@ -1488,10 +1447,10 @@ exposed(package) impl Types['k] {
                 }
             },
             Array(elem, _length) => {
-                parts.push(@cx, Member.{ name: Str::from_static(&cx, "0"), ty: elem.copy(&cx) });
+                parts.push(@cx, Member.{ name: Str::from_static(&cx, "0"), ty: elem });
             },
             Exists(_binders, body) => {
-                return self.niche(@cx, body.copy(&cx));
+                return self.niche(@cx, body);
             },
             _ => (),
         };
@@ -1514,7 +1473,7 @@ exposed(package) impl Types['k] {
     // variant's payload has a niche, and the one other variant is zero-size, written as the niche's
     // invalid value. A `NonNull` offers one invalid value, so one dataless variant. Otherwise the
     // enum is a tag and a union of its payloads.
-    fn niche_variant(self, @cx: Domain!['k], variants: ArenaVec[Member['k], 'k]) -> Option[usize] {
+    fn niche_variant(self, @cx: Domain!['k], variants: Seq[Member['k], 'k]) -> Option[usize] {
         if variants.len(&cx) != 2usize {
             return Option::None;
         }
@@ -1534,7 +1493,7 @@ exposed(package) impl Types['k] {
     // representation (named types unfolded; not through a pointer or a function; a type parameter is a
     // leaf).
     fn chosen_layout(self, @cx: Domain!['k], ty: Type['k]) -> bool {
-        match ty {
+        match ty.kind(&cx) {
             Enum(_variants) => true,
             NonNull(_inner) => true,
             Ptr(_inner) => false,
@@ -1567,7 +1526,7 @@ exposed(package) impl Types['k] {
     //
     // With `home` given, the declaration must expose its shape there.
     fn unfold(self, @cx: Domain!['k], ty: Type['k], home: Option[ModuleId['k]]) -> Type['k] {
-        let (name, args) = match ty {
+        let (name, args) = match ty.kind(&cx) {
             Named(name, args) => (name, args),
             _ => fail(Buffer!::new().put("internal error: unfold of a type that is not nominal")),
         };
@@ -1591,7 +1550,7 @@ exposed(package) impl Types['k] {
         // An unfolding that drew a fresh name is made again each time, so that every unfolding
         // draws the names it would have.
         let before = self.counter.next.copy(&cx);
-        let body = self.canon(@cx, subst(@cx, decl.body, sub, self.counter));
+        let body = subst(@cx, self.table, decl.body, sub, self.counter);
         if self.counter.next.copy(&cx) == before {
             self.unfolded.insert(@cx, ty, body);
         }
@@ -1659,7 +1618,7 @@ exposed(package) impl Types['k] {
             }
             i = i + 1usize;
         }
-        match ty {
+        match ty.kind(&cx) {
             Prim(name) => C::is_integer(&cx, name) || !integer_only && name.is(&cx, "bool"),
             Ptr(_inner) => !integer_only,
             _ => false,
@@ -1669,13 +1628,13 @@ exposed(package) impl Types['k] {
     fn concrete_exposure(self, @cx: Domain!['k], source: Type['k], home: Option[ModuleId['k]], kinds: ArenaMap[Str['k], Kind, Unkeyed, 'k]) -> bool {
         match self.visible_shape(@cx, source, home, kinds) {
             None => false,
-            Some(shape) => match shape {
+            Some(shape) => match shape.kind(&cx) {
                 Ptr(inner) => {
                     // An indirect traversal requires an explicit outer pointer.
-                    match source {
-                        Ptr(_s) => match self.visible_shape(@cx, inner.copy(&cx), home, kinds) {
+                    match source.kind(&cx) {
+                        Ptr(_s) => match self.visible_shape(@cx, inner, home, kinds) {
                             None => false,
-                            Some(t) => match t {
+                            Some(t) => match t.kind(&cx) {
                                 Enum(_v) => false,
                                 _ => true,
                             },
@@ -1693,9 +1652,9 @@ exposed(package) impl Types['k] {
     // sum is not `Exposed`.
     fn points_to_sum(self, @cx: Domain!['k], source: Type['k], kinds: ArenaMap[Str['k], Kind, Unkeyed, 'k]) -> bool {
         match self.fixed_shape(@cx, source, kinds) {
-            Some(shape) => match shape {
-                Ptr(inner) => match self.fixed_shape(@cx, inner.copy(&cx), kinds) {
-                    Some(pointee) => match pointee {
+            Some(shape) => match shape.kind(&cx) {
+                Ptr(inner) => match self.fixed_shape(@cx, inner, kinds) {
+                    Some(pointee) => match pointee.kind(&cx) {
                         Enum(_v) => true,
                         _ => false,
                     },
@@ -1712,7 +1671,7 @@ exposed(package) impl Types['k] {
     fn visible_shape(self, @cx: Domain!['k], ty: Type['k], home: Option[ModuleId['k]], kinds: ArenaMap[Str['k], Kind, Unkeyed, 'k]) -> Option[Type['k]] {
         var ty = ty;
         while true {
-            match ty {
+            match ty.kind(&cx) {
                 Named(name, _args) => {
                     if kinds.contains(&cx, name) {
                         return Option::None;
@@ -1738,7 +1697,7 @@ exposed(package) impl Types['k] {
     fn shape(self, @cx: Domain!['k], ty: Type['k], home: Option[ModuleId['k]]) -> Type['k] {
         var ty = ty;
         while true {
-            match ty {
+            match ty.kind(&cx) {
                 Named(_name, _args) => {
                     ty = self.unfold(@cx, ty, home);
                 },
@@ -1754,7 +1713,7 @@ exposed(package) impl Types['k] {
     }
 
     fn is_copy(self, @cx: Domain!['k], ty: Type['k], kinds: ArenaMap[Str['k], Kind, Unkeyed, 'k]) -> bool {
-        match ty {
+        match ty.kind(&cx) {
             Prim(_n) => true,
             Ptr(_i) => true,
             NonNull(_i) => true,
@@ -1781,12 +1740,12 @@ exposed(package) impl Types['k] {
                 }
                 self.copy_cache.at(&cx, key)
             },
-            Array(elem, _length) => self.is_copy(@cx, elem.copy(&cx), kinds),
-            Exists(_binders, body) => self.is_copy(@cx, body.copy(&cx), kinds),
+            Array(elem, _length) => self.is_copy(@cx, elem, kinds),
+            Exists(_binders, body) => self.is_copy(@cx, body, kinds),
             Foreach(f) => {
                 // A source whose rows are fixed expands; otherwise every row is the body only when
                 // the body does not mention a binder.
-                if self.rows_fixed(@cx, f.source.copy(&cx), f.indirect, kinds) {
+                if self.rows_fixed(@cx, f.source, f.indirect, kinds) {
                     // Like a nominal query, an active one cannot justify itself: a foreach whose
                     // expansion holds it again by value has no finite layout, which
                     // `check_type_expansion` rejects.
@@ -1802,7 +1761,7 @@ exposed(package) impl Types['k] {
                     let unit = self.expanding.pop(@cx);
                     return answer;
                 }
-                let body = f.body.copy(&cx);
+                let body = f.body;
                 !free_names(@cx, body).contains(&cx, f.binder) && self.is_copy(@cx, body, kinds)
             },
             _ => {
@@ -1827,8 +1786,8 @@ exposed(package) impl Types['k] {
     fn rows_fixed(self, @cx: Domain!['k], source: Type['k], indirect: bool, kinds: ArenaMap[Str['k], Kind, Unkeyed, 'k]) -> bool {
         match self.fixed_shape(@cx, source, kinds) {
             None => false,
-            Some(shape) => match shape {
-                Ptr(inner) => !indirect || self.fixed_shape(@cx, inner.copy(&cx), kinds).is_some(),
+            Some(shape) => match shape.kind(&cx) {
+                Ptr(inner) => !indirect || self.fixed_shape(@cx, inner, kinds).is_some(),
                 _ => true,
             },
         }
@@ -1838,7 +1797,7 @@ exposed(package) impl Types['k] {
     fn fixed_shape(self, @cx: Domain!['k], ty: Type['k], kinds: ArenaMap[Str['k], Kind, Unkeyed, 'k]) -> Option[Type['k]] {
         var ty = ty;
         while true {
-            match ty {
+            match ty.kind(&cx) {
                 Named(name, args) => {
                     if (args.is_empty(&cx) && kinds.contains(&cx, name)) || !self.program.types.contains(&cx, name) {
                         return Option::None;
@@ -1846,7 +1805,7 @@ exposed(package) impl Types['k] {
                     ty = self.unfold(@cx, ty, Option::None);
                 },
                 Foreach(f) => {
-                    if !self.rows_fixed(@cx, f.source.copy(&cx), f.indirect, kinds) {
+                    if !self.rows_fixed(@cx, f.source, f.indirect, kinds) {
                         return Option::None;
                     }
                     ty = self.expand(@cx, f, Option::None);
@@ -1861,14 +1820,14 @@ exposed(package) impl Types['k] {
 
     // The component types of a product (struct, tuple or array).
     fn fields(self, @cx: Domain!['k], ty: Type['k], home: Option[ModuleId['k]]) -> ArenaVec[Type['k], 'k] {
-        match self.shape(@cx, ty, home) {
+        match self.shape(@cx, ty, home).kind(&cx) {
             Struct(fields) => member_types(@cx, fields),
-            Tuple(elems) => elems,
+            Tuple(elems) => elems.to_vec(@cx),
             Array(elem, length) => {
                 let out: ArenaVec[Type['k], 'k] = ArenaVec::new(@cx);
                 var i = 0u64;
                 while i < length {
-                    out.push(@cx, elem.copy(&cx));
+                    out.push(@cx, elem);
                     i = i + 1u64;
                 }
                 out
@@ -1877,8 +1836,8 @@ exposed(package) impl Types['k] {
         }
     }
 
-    fn variants(self, @cx: Domain!['k], ty: Type['k], home: Option[ModuleId['k]]) -> ArenaVec[Member['k], 'k] {
-        match self.shape(@cx, ty, home) {
+    fn variants(self, @cx: Domain!['k], ty: Type['k], home: Option[ModuleId['k]]) -> Seq[Member['k], 'k] {
+        match self.shape(@cx, ty, home).kind(&cx) {
             Enum(variants) => variants,
             _ => kurs_error(Buffer!::new().write(&cx, show(@cx, ty)).put(" is not a sum"), no_pos()),
         }
@@ -1895,21 +1854,21 @@ exposed(package) impl Types['k] {
     fn rows(self, @cx: Domain!['k], source: Type['k], indirect: bool, home: Option[ModuleId['k]]) -> Rows['k] {
         var s = self.shape(@cx, source, home);
         var pointer = false;
-        let unit = match s {
+        let unit = match s.kind(&cx) {
             Ptr(inner) => {
                 if indirect {
-                    s = self.shape(@cx, inner.copy(&cx), home);
+                    s = self.shape(@cx, inner, home);
                     pointer = true;
                 }
             },
             _ => (),
         };
         let rows: ArenaVec[Row['k], 'k] = ArenaVec::new(@cx);
-        match s {
+        match s.kind(&cx) {
             Struct(fields) => {
                 var i = 0usize;
                 while i < fields.len(&cx) {
-                    rows.push(@cx, Row.{ label: fields.at(&cx, i).name, item: wrap(@cx, fields.at(&cx, i).ty, pointer) });
+                    rows.push(@cx, Row.{ label: fields.at(&cx, i).name, item: wrap(@cx, self.table, fields.at(&cx, i).ty, pointer) });
                     i = i + 1usize;
                 }
                 Rows.{ skeleton: Option::Some.(s), rows }
@@ -1917,19 +1876,19 @@ exposed(package) impl Types['k] {
             Tuple(elems) => {
                 var i = 0usize;
                 while i < elems.len(&cx) {
-                    rows.push(@cx, Row.{ label: Buffer!::new().put(i).save(@cx), item: wrap(@cx, elems.at(&cx, i), pointer) });
+                    rows.push(@cx, Row.{ label: Buffer!::new().put(i).save(@cx), item: wrap(@cx, self.table, elems.at(&cx, i), pointer) });
                     i = i + 1usize;
                 }
                 Rows.{ skeleton: Option::Some.(s), rows }
             },
             Array(elem, _length) => {
-                rows.push(@cx, Row.{ label: Str::from_static(&cx, "0"), item: wrap(@cx, elem.copy(&cx), pointer) });
+                rows.push(@cx, Row.{ label: Str::from_static(&cx, "0"), item: wrap(@cx, self.table, elem, pointer) });
                 Rows.{ skeleton: Option::Some.(s), rows }
             },
             Enum(variants) => {
                 var i = 0usize;
                 while i < variants.len(&cx) {
-                    rows.push(@cx, Row.{ label: variants.at(&cx, i).name, item: wrap(@cx, variants.at(&cx, i).ty, pointer) });
+                    rows.push(@cx, Row.{ label: variants.at(&cx, i).name, item: wrap(@cx, self.table, variants.at(&cx, i).ty, pointer) });
                     i = i + 1usize;
                 }
                 Rows.{ skeleton: Option::Some.(s), rows }
@@ -1947,8 +1906,8 @@ exposed(package) impl Types['k] {
         if !ty.indirect {
             return item;
         }
-        match item {
-            Ptr(inner) => inner.copy(&cx),
+        match item.kind(&cx) {
+            Ptr(inner) => inner,
             _ => kurs_error(Buffer!::new().put("a pointer pattern needs pointer components"), no_pos()),
         }
     }
@@ -1957,7 +1916,7 @@ exposed(package) impl Types['k] {
     fn row_body(self, @cx: Domain!['k], ty: ForeachType['k], item: Type['k]) -> Type['k] {
         let sub: ArenaMap[Str['k], Type['k], Unkeyed, 'k] = ArenaMap::new(@cx);
         sub.insert(@cx, ty.binder, self.binding(&cx, ty, item));
-        subst(@cx, ty.body.copy(&cx), sub, self.counter)
+        subst(@cx, self.table, ty.body, sub, self.counter)
     }
 
     // Prove *F matches every component from the source as written: an explicit pointer, or a tuple,
@@ -1969,27 +1928,27 @@ exposed(package) impl Types['k] {
         if !ty.indirect {
             return true;
         }
-        match ty.source.copy(&cx) {
+        match ty.source.kind(&cx) {
             Ptr(_inner) => true,
             Tuple(elems) => {
                 var all = true;
                 var i = 0usize;
                 while all && i < elems.len(&cx) {
-                    all = is_ptr(elems.at(&cx, i));
+                    all = is_ptr(&cx, elems.at(&cx, i));
                     i = i + 1usize;
                 }
                 all
             },
             Struct(members) => all_ptr_members(&cx, members),
             Enum(members) => all_ptr_members(&cx, members),
-            Array(elem, _length) => is_ptr(elem.copy(&cx)),
+            Array(elem, _length) => is_ptr(&cx, elem),
             _ => false,
         }
     }
 
     // The structural type a foreach transform denotes.
     fn expand(self, @cx: Domain!['k], ty: ForeachType['k], home: Option[ModuleId['k]]) -> Type['k] {
-        let found = self.rows(@cx, ty.source.copy(&cx), ty.indirect, home);
+        let found = self.rows(@cx, ty.source, ty.indirect, home);
         let mapped: ArenaVec[Member['k], 'k] = ArenaVec::new(@cx);
         var i = 0usize;
         while i < found.rows.len(&cx) {
@@ -1998,36 +1957,36 @@ exposed(package) impl Types['k] {
             i = i + 1usize;
         }
         match found.skeleton {
-            Some(skeleton) => match skeleton {
-                Struct(_f) => Type::Struct.(mapped),
-                Enum(_v) => Type::Enum.(mapped),
-                Array(_e, length) => Type::Array.(ref_in(@cx, mapped.at(&cx, 0usize).ty), length),
-                _ => Type::Tuple.(member_types(@cx, mapped)),
+            Some(skeleton) => match skeleton.kind(&cx) {
+                Struct(_f) => self.table.structure(@cx, mapped),
+                Enum(_v) => self.table.enumeration(@cx, mapped),
+                Array(_e, length) => self.table.array(@cx, mapped.at(&cx, 0usize).ty, length),
+                _ => self.table.tuple_of(@cx, member_types(@cx, Seq::view(mapped))),
             },
-            None => Type::Tuple.(member_types(@cx, mapped)),
+            None => self.table.tuple_of(@cx, member_types(@cx, Seq::view(mapped))),
         }
     }
 }
 
 forall 'k.
-fn wrap(@cx: Domain!['k], t: Type['k], pointer: bool) -> Type['k] {
-    if pointer { C::ptr(@cx, t) } else { t }
+fn wrap(@cx: Domain!['k], table: TypeTable['k], t: Type['k], pointer: bool) -> Type['k] {
+    if pointer { table.ptr(@cx, t) } else { t }
 }
 
 forall 'k.
-fn all_ptr_members(&cx: Domain!['k], members: ArenaVec[Member['k], 'k]) -> bool {
+fn all_ptr_members(&cx: Domain!['k], members: Seq[Member['k], 'k]) -> bool {
     var all = true;
     var i = 0usize;
     while all && i < members.len(&cx) {
-        all = is_ptr(members.at(&cx, i).ty);
+        all = is_ptr(&cx, members.at(&cx, i).ty);
         i = i + 1usize;
     }
     all
 }
 
 forall 'k.
-fn is_ptr(t: Type['k]) -> bool {
-    match t {
+fn is_ptr(&cx: Domain!['k], t: Type['k]) -> bool {
+    match t.kind(&cx) {
         Ptr(_inner) => true,
         _ => false,
     }
@@ -2219,7 +2178,7 @@ fn short(&cx: Domain!['k], name: Str['k]) -> Str['k] {
 
 forall 'k.
 fn type_names(@cx: Domain!['k], ty: Type['k], out: ArenaSet[Str['k], Unkeyed, 'k]) {
-    let unit = match ty {
+    let unit = match ty.kind(&cx) {
         Named(name, _args) => { out.insert(@cx, name); },
         Foreach(f) => { out.insert(@cx, f.binder); },
         _ => (),
@@ -2234,7 +2193,7 @@ fn type_names(@cx: Domain!['k], ty: Type['k], out: ArenaSet[Str['k], Unkeyed, 'k
 
 forall 'k.
 fn brand_labels(@cx: Domain!['k], ty: Type['k], out: ArenaSet[Str['k], Unkeyed, 'k]) {
-    let unit = match ty {
+    let unit = match ty.kind(&cx) {
         Skolem(label) => { out.insert(@cx, label); },
         Exists(binders, _body) => {
             var i = 0usize;
@@ -2255,7 +2214,7 @@ fn brand_labels(@cx: Domain!['k], ty: Type['k], out: ArenaSet[Str['k], Unkeyed, 
 
 // `ts` as source writes them, separated by `, `.
 forall 'k.
-fn source_all(@cx: Domain!['k], out: Buffer!, ts: ArenaVec[Type['k], 'k], surface: Surface['k]) -> Buffer! {
+fn source_all(@cx: Domain!['k], out: Buffer!, ts: Seq[Type['k], 'k], surface: Surface['k]) -> Buffer! {
     var out = out;
     var i = 0usize;
     while i < ts.len(&cx) {
@@ -2270,7 +2229,7 @@ fn source_all(@cx: Domain!['k], out: Buffer!, ts: ArenaVec[Type['k], 'k], surfac
 
 // The members of an anonymous struct, `a: T, b: U`, or enum, `A(T), B(U)`.
 forall 'k.
-fn source_members(@cx: Domain!['k], out: Buffer!, ms: ArenaVec[Member['k], 'k], variants: bool, surface: Surface['k]) -> Buffer! {
+fn source_members(@cx: Domain!['k], out: Buffer!, ms: Seq[Member['k], 'k], variants: bool, surface: Surface['k]) -> Buffer! {
     var out = out;
     var i = 0usize;
     while i < ms.len(&cx) {
@@ -2288,11 +2247,11 @@ fn source_members(@cx: Domain!['k], out: Buffer!, ms: ArenaVec[Member['k], 'k], 
 // The environment and the code of a closure, a struct of `env` and `code`, a function of the
 // environment and the arguments; None for any other struct.
 forall 'k.
-fn closure_parts(&cx: Domain!['k], fields: ArenaVec[Member['k], 'k]) -> Option[(Type['k], FnType['k])] {
+fn closure_parts(&cx: Domain!['k], fields: Seq[Member['k], 'k]) -> Option[(Type['k], FnType['k])] {
     if fields.len(&cx) != 2usize || !fields.at(&cx, 0usize).name.is(&cx, "env") || !fields.at(&cx, 1usize).name.is(&cx, "code") {
         return Option::None;
     }
-    match fields.at(&cx, 1usize).ty {
+    match fields.at(&cx, 1usize).ty.kind(&cx) {
         Fn(f) => if f.params.is_empty(&cx) { Option::None } else { Option::Some.((fields.at(&cx, 0usize).ty, f)) },
         _ => Option::None,
     }
@@ -2319,13 +2278,13 @@ fn source_closure(@cx: Domain!['k], env: Type['k], code: FnType['k], surface: Su
         out = out.write(&cx, source(@cx, code.params.at(&cx, i), surface));
         i = i + 1usize;
     }
-    out.put(") -> ").write(&cx, source(@cx, code.ret.copy(&cx), surface)).save(@cx)
+    out.put(") -> ").write(&cx, source(@cx, code.ret, surface)).save(@cx)
 }
 
 // `ty` as source writes it, by `surface`.
 forall 'k.
 fn source(@cx: Domain!['k], ty: Type['k], surface: Surface['k]) -> Str['k] {
-    match ty {
+    match ty.kind(&cx) {
         Prim(name) => name,
         Never => Str::from_static(&cx, "!"),
         Named(name, args) => {
@@ -2336,16 +2295,16 @@ fn source(@cx: Domain!['k], ty: Type['k], surface: Surface['k]) -> Str['k] {
             }
         },
         Skolem(label) => surface.brand(@cx, label),
-        Brand(brand) => Buffer!::new().put("Brand[").write(&cx, source(@cx, brand.copy(&cx), surface)).put("]").save(@cx),
-        Ptr(inner) => Buffer!::new().put("*").write(&cx, source(@cx, inner.copy(&cx), surface)).save(@cx),
-        NonNull(inner) => Buffer!::new().put("NonNull[").write(&cx, source(@cx, inner.copy(&cx), surface)).put("]").save(@cx),
-        Obligation(inner) => Buffer!::new().put("Obligation[").write(&cx, source(@cx, inner.copy(&cx), surface)).put("]").save(@cx),
-        Ownership(inner) => Buffer!::new().put("Ownership[").write(&cx, source(@cx, inner.copy(&cx), surface)).put("]").save(@cx),
+        Brand(brand) => Buffer!::new().put("Brand[").write(&cx, source(@cx, brand, surface)).put("]").save(@cx),
+        Ptr(inner) => Buffer!::new().put("*").write(&cx, source(@cx, inner, surface)).save(@cx),
+        NonNull(inner) => Buffer!::new().put("NonNull[").write(&cx, source(@cx, inner, surface)).put("]").save(@cx),
+        Obligation(inner) => Buffer!::new().put("Obligation[").write(&cx, source(@cx, inner, surface)).put("]").save(@cx),
+        Ownership(inner) => Buffer!::new().put("Ownership[").write(&cx, source(@cx, inner, surface)).put("]").save(@cx),
         Tuple(elems) => {
             let out = source_all(@cx, Buffer!::new().put("("), elems, surface);
             (if elems.len(&cx) == 1usize { out.put(",)") } else { out.put(")") }).save(@cx)
         },
-        Array(elem, length) => Buffer!::new().put("[").write(&cx, source(@cx, elem.copy(&cx), surface)).put("; ").put(length).put("]").save(@cx),
+        Array(elem, length) => Buffer!::new().put("[").write(&cx, source(@cx, elem, surface)).put("; ").put(length).put("]").save(@cx),
         Struct(fields) => match closure_parts(&cx, fields) {
             Some(env, code) => source_closure(@cx, env, code, surface),
             None => source_members(@cx, Buffer!::new().put("struct { "), fields, false, surface).put(" }").save(@cx),
@@ -2361,15 +2320,15 @@ fn source(@cx: Domain!['k], ty: Type['k], surface: Surface['k]) -> Str['k] {
                 out = out.write(&cx, surface.brand(@cx, binders.at(&cx, i)));
                 i = i + 1usize;
             }
-            out.put(". ").write(&cx, source(@cx, body.copy(&cx), surface)).save(@cx)
+            out.put(". ").write(&cx, source(@cx, body, surface)).save(@cx)
         },
         Foreach(f) => {
             var out = Buffer!::new().put("foreach ");
             if f.indirect {
                 out = out.put("*");
             }
-            out.write(&cx, surface.name(&cx, f.binder)).put(" of ").write(&cx, source(@cx, f.source.copy(&cx), surface))
-                .put(" => ").write(&cx, source(@cx, f.body.copy(&cx), surface)).save(@cx)
+            out.write(&cx, surface.name(&cx, f.binder)).put(" of ").write(&cx, source(@cx, f.source, surface))
+                .put(" => ").write(&cx, source(@cx, f.body, surface)).save(@cx)
         },
         Fn(f) => {
             var out = Buffer!::new();
@@ -2388,14 +2347,14 @@ fn source(@cx: Domain!['k], ty: Type['k], surface: Surface['k]) -> Str['k] {
                 out = out.write(&cx, source(@cx, f.params.at(&cx, i), surface));
                 i = i + 1usize;
             }
-            out.put(") -> ").write(&cx, source(@cx, f.ret.copy(&cx), surface)).save(@cx)
+            out.put(") -> ").write(&cx, source(@cx, f.ret, surface)).save(@cx)
         },
         _ => Str::from_static(&cx, "_"),
     }
 }
 
 forall 'k.
-fn render_all(@cx: Domain!['k], out: Buffer!, ts: ArenaVec[Type['k], 'k]) -> Buffer! {
+fn render_all(@cx: Domain!['k], out: Buffer!, ts: Seq[Type['k], 'k]) -> Buffer! {
     var out = out;
     var i = 0usize;
     while i < ts.len(&cx) {
@@ -2409,7 +2368,7 @@ fn render_all(@cx: Domain!['k], out: Buffer!, ts: ArenaVec[Type['k], 'k]) -> Buf
 }
 
 forall 'k.
-fn render_members(@cx: Domain!['k], out: Buffer!, ms: ArenaVec[Member['k], 'k]) -> Buffer! {
+fn render_members(@cx: Domain!['k], out: Buffer!, ms: Seq[Member['k], 'k]) -> Buffer! {
     var out = out;
     var i = 0usize;
     while i < ms.len(&cx) {
@@ -2425,7 +2384,7 @@ fn render_members(@cx: Domain!['k], out: Buffer!, ms: ArenaVec[Member['k], 'k]) 
 // `ty` as KURS writes it.
 forall 'k.
 fn render(@cx: Domain!['k], ty: Type['k]) -> Str['k] {
-    match ty {
+    match ty.kind(&cx) {
         Prim(name) => name,
         Never => Str::from_static(&cx, "!"),
         Named(name, args) => {
@@ -2436,13 +2395,13 @@ fn render(@cx: Domain!['k], ty: Type['k]) -> Str['k] {
             }
         },
         Skolem(label) => Buffer!::new().put("$").write(&cx, label).save(@cx),
-        Brand(brand) => Buffer!::new().put("(brand ").write(&cx, render(@cx, brand.copy(&cx))).put(")").save(@cx),
-        Ptr(inner) => Buffer!::new().put("(ptr ").write(&cx, render(@cx, inner.copy(&cx))).put(")").save(@cx),
-        NonNull(inner) => Buffer!::new().put("(non_null ").write(&cx, render(@cx, inner.copy(&cx))).put(")").save(@cx),
-        Obligation(inner) => Buffer!::new().put("(obligation ").write(&cx, render(@cx, inner.copy(&cx))).put(")").save(@cx),
-        Ownership(inner) => Buffer!::new().put("(ownership ").write(&cx, render(@cx, inner.copy(&cx))).put(")").save(@cx),
+        Brand(brand) => Buffer!::new().put("(brand ").write(&cx, render(@cx, brand)).put(")").save(@cx),
+        Ptr(inner) => Buffer!::new().put("(ptr ").write(&cx, render(@cx, inner)).put(")").save(@cx),
+        NonNull(inner) => Buffer!::new().put("(non_null ").write(&cx, render(@cx, inner)).put(")").save(@cx),
+        Obligation(inner) => Buffer!::new().put("(obligation ").write(&cx, render(@cx, inner)).put(")").save(@cx),
+        Ownership(inner) => Buffer!::new().put("(ownership ").write(&cx, render(@cx, inner)).put(")").save(@cx),
         Tuple(elems) => replace_all(@cx, render_all(@cx, Buffer!::new().put("(tuple "), elems).put(")").save(@cx), Str::from_static(&cx, " )"), Str::from_static(&cx, ")")),
-        Array(elem, length) => Buffer!::new().put("(array ").write(&cx, render(@cx, elem.copy(&cx))).put(" ").put(length).put(")").save(@cx),
+        Array(elem, length) => Buffer!::new().put("(array ").write(&cx, render(@cx, elem)).put(" ").put(length).put(")").save(@cx),
         Struct(fields) => render_members(@cx, Buffer!::new().put("(struct "), fields).put(")").save(@cx),
         Enum(variants) => render_members(@cx, Buffer!::new().put("(enum "), variants).put(")").save(@cx),
         Exists(binders, body) => {
@@ -2455,7 +2414,7 @@ fn render(@cx: Domain!['k], ty: Type['k]) -> Str['k] {
                 out = out.put("$").write(&cx, binders.at(&cx, i));
                 i = i + 1usize;
             }
-            out.put(") ").write(&cx, render(@cx, body.copy(&cx))).put(")").save(@cx)
+            out.put(") ").write(&cx, render(@cx, body)).put(")").save(@cx)
         },
         Foreach(f) => {
             var out = Buffer!::new().put("(foreach (");
@@ -2464,7 +2423,7 @@ fn render(@cx: Domain!['k], ty: Type['k]) -> Str['k] {
             } else {
                 out = out.write(&cx, f.binder);
             }
-            out.put(" ").write(&cx, render(@cx, f.source.copy(&cx))).put(") ").write(&cx, render(@cx, f.body.copy(&cx)))
+            out.put(" ").write(&cx, render(@cx, f.source)).put(") ").write(&cx, render(@cx, f.body))
                 .put(")").save(@cx)
         },
         Fn(f) => {
@@ -2472,7 +2431,7 @@ fn render(@cx: Domain!['k], ty: Type['k]) -> Str['k] {
             if f.is_unsafe {
                 out = out.put("(unsafe) ");
             }
-            render_all(@cx, out.put("("), f.params).put(") ").write(&cx, render(@cx, f.ret.copy(&cx))).put(")").save(@cx)
+            render_all(@cx, out.put("("), f.params).put(") ").write(&cx, render(@cx, f.ret)).put(")").save(@cx)
         },
         _ => Str::from_static(&cx, "_"),
     }

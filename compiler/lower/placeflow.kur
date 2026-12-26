@@ -29,7 +29,7 @@ use std::mem::Ref;
 use std::buffer::Buffer!;
 use std::fmt::Write;
 use package::check::places::{PlaceRules, Places};
-use package::kurs::core::{Block, Edge, Fun, Kind, Known, Opened, Param, Program, Terminator, Type, ancestor_in, overlap, prefix, root_of, strict_ancestor_in};
+use package::kurs::core::{Block, Edge, Fun, Kind, Known, Opened, Param, Program, Terminator, Type, TypeTable, ancestor_in, overlap, prefix, root_of, strict_ancestor_in};
 use package::kurs::core as C;
 use package::resolve::resolver::Resolver;
 use package::syntax::ast::{Pos, no_pos};
@@ -374,9 +374,9 @@ fn adds_nothing(&cx: Domain!['k], state: Places['k], incoming: Places['k]) -> bo
 
 forall 'k.
 exposed(package) impl PlaceFlow['k] {
-    fn new(@cx: Domain!['k], program: Program['k], r: Resolver['k], counter: Fresh['k]) -> PlaceFlow['k] {
+    fn new(@cx: Domain!['k], table: TypeTable['k], program: Program['k], r: Resolver['k], counter: Fresh['k]) -> PlaceFlow['k] {
         PlaceFlow.{
-            program, rules: PlaceRules::new(@cx, Types::new(@cx, program, counter), counter), current: ref_in(@cx, Option::None),
+            program, rules: PlaceRules::new(@cx, Types::new(@cx, table, program, counter), counter), current: ref_in(@cx, Option::None),
             params: ref_in(@cx, ArenaVec::new(@cx)), shared_roots: ArenaSet::new(@cx), r, working: no_places(@cx), arm: no_places(@cx),
         }
     }
@@ -622,7 +622,7 @@ exposed(package) impl PlaceFlow['k] {
             let kept = plan.global.clone(@cx);
             var k = 0usize;
             while k < target.brands.len(&cx) && k < edge.tys.len(&cx) {
-                match edge.tys.at(&cx, k) {
+                match edge.tys.at(&cx, k).kind(&cx) {
                     Skolem(label) => if label.eq(&cx, target.brands.at(&cx, k)) {
                         kept.insert(@cx, label);
                     },
@@ -681,7 +681,7 @@ exposed(package) impl PlaceFlow['k] {
             let brand = target.brands.at(&cx, k);
             available.insert(@cx, brand);
             if k < edge.tys.len(&cx) {
-                match edge.tys.at(&cx, k) {
+                match edge.tys.at(&cx, k).kind(&cx) {
                     Skolem(label) => { rename.insert(@cx, label, brand); },
                     _ => (),
                 };

@@ -12,7 +12,7 @@ use std::str::Str;
 use std::arena::{Domain!, ref_in};
 use std::buffer::Buffer!;
 use std::fmt::Write;
-use package::kurs::core::{Kind, Member, ModuleId, Type};
+use package::kurs::core::{Kind, Member, ModuleId, Seq, Type};
 use package::kurs::core::{ancestor_in, prefix, root_of, segment_end};
 use package::types::ops::{Fresh, Types, kurs_error, subst};
 use package::syntax::ast::no_pos;
@@ -41,7 +41,7 @@ fn canonical_tuple_index(@cx: Domain!['k], segment: Str['k], arity: usize) -> Op
 
 // The type of the last member named `name`, as `dict(members).get(name)` finds it.
 forall 'k.
-fn member(&cx: Domain!['k], members: ArenaVec[Member['k], 'k], name: Str['k]) -> Option[Type['k]] {
+fn member(&cx: Domain!['k], members: Seq[Member['k], 'k], name: Str['k]) -> Option[Type['k]] {
     var found = Option::None;
     var i = 0usize;
     while i < members.len(&cx) {
@@ -367,7 +367,7 @@ exposed(package) impl PlaceRules['k] {
             let next = segment_end(&cx, path, end + 1usize);
             let seg = path.slice(end + 1usize, next);
             ty = self.place_view(@cx, sofar, ty)?;
-            let component = match self.types.shape(@cx, ty, self.home.copy(&cx)) {
+            let component = match self.types.shape(@cx, ty, self.home.copy(&cx)).kind(&cx) {
                 Enum(variants) => {
                     decided = true;
                     let known = match self.places.copy(&cx).known.get(&cx, sofar) {
@@ -400,15 +400,15 @@ exposed(package) impl PlaceRules['k] {
             Some(b) => b,
             None => return Result::Ok.(ty),
         };
-        match ty {
+        match ty.kind(&cx) {
             Exists(binders, body) => {
                 let sub: ArenaMap[Str['k], Type['k], Unkeyed, 'k] = ArenaMap::new(@cx);
                 var i = 0usize;
                 while i < binders.len(&cx) && i < brands.len(&cx) {
-                    sub.insert(@cx, binders.at(&cx, i), Type::Skolem.(brands.at(&cx, i)));
+                    sub.insert(@cx, binders.at(&cx, i), self.types.table.skolem(@cx, brands.at(&cx, i)));
                     i = i + 1usize;
                 }
-                Result::Ok.(subst(@cx, body.copy(&cx), sub, self.counter))
+                Result::Ok.(subst(@cx, self.types.table, body, sub, self.counter))
             },
             _ => Result::Err.("opened_view_requires_existential"),
         }
@@ -448,7 +448,7 @@ exposed(package) impl PlaceRules['k] {
             // In particular, abstract parameters have no nominal body to unfold.
             return Result::Ok.(false);
         }
-        let rows: ArenaVec[Member['k], 'k] = match self.types.shape(@cx, ty, self.home.copy(&cx)) {
+        let rows: Seq[Member['k], 'k] = match self.types.shape(@cx, ty, self.home.copy(&cx)).kind(&cx) {
             Enum(variants) => match known {
                 Some(variant) => {
                     let payload = match member(&cx, variants, variant) {
@@ -475,7 +475,7 @@ exposed(package) impl PlaceRules['k] {
                     out.push(@cx, Member.{ name: Buffer!::new().put(k).save(@cx), ty: elems.at(&cx, k) });
                     k = k + 1usize;
                 }
-                out
+                Seq::view(out)
             },
             _ => return Result::Ok.(false),
         };

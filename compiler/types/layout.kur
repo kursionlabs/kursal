@@ -17,7 +17,7 @@ use std::str::Str;
 use std::arena::{Domain!, ref_in};
 use std::buffer::Buffer!;
 use std::fmt::Write;
-use package::kurs::core::{ForeachType, Kind, Member, Program, Type};
+use package::kurs::core::{ForeachType, Kind, Member, Program, Seq, Type, TypeTable};
 use package::kurs::core as C;
 use package::syntax::ast::{Pos, no_pos};
 use package::types::termination::components;
@@ -100,11 +100,11 @@ fn any_equal(@cx: Domain!['k], t: Type['k], active: ArenaVec[Type['k], 'k]) -> b
 forall 'k.
 impl Expansion['k] {
     fn collect(self, @cx: Domain!['k], owner: Str['k], ty: Type['k], bound: ArenaSet[Str['k], Unkeyed, 'k], params: ArenaSet[Str['k], Unkeyed, 'k], derived: ArenaSet[Str['k], Unkeyed, 'k]) {
-        match ty {
+        match ty.kind(&cx) {
             Named(name, args) => {
                 if !bound.contains(&cx, name) && self.program.types.contains(&cx, name) {
                     self.graph.at(&cx, ArenaVec::one(@cx, owner)).insert(@cx, ArenaVec::one(@cx, name));
-                    self.sites.push(@cx, ExpansionSite.{ owner, name, args, params, derived });
+                    self.sites.push(@cx, ExpansionSite.{ owner, name, args: args.to_vec(@cx), params, derived });
                 }
                 var i = 0usize;
                 while i < args.len(&cx) {
@@ -113,10 +113,10 @@ impl Expansion['k] {
                 }
             },
             Foreach(f) => {
-                self.collect(@cx, owner, f.source.copy(&cx), bound, params, derived);
-                let binders = with_names(@cx, ArenaSet::new(@cx), ArenaVec::one(@cx, f.binder));
-                let tainted = if overlap(@cx, free_names(@cx, f.source.copy(&cx)), params.union(@cx, derived)) { binders } else { ArenaSet::new(@cx) };
-                self.collect(@cx, owner, f.body.copy(&cx), bound.union(@cx, binders), without(@cx, params, binders), without(@cx, derived, binders).union(@cx, tainted));
+                self.collect(@cx, owner, f.source, bound, params, derived);
+                let binders = with_names(@cx, ArenaSet::new(@cx), Seq::view(ArenaVec::one(@cx, f.binder)));
+                let tainted = if overlap(@cx, free_names(@cx, f.source), params.union(@cx, derived)) { binders } else { ArenaSet::new(@cx) };
+                self.collect(@cx, owner, f.body, bound.union(@cx, binders), without(@cx, params, binders), without(@cx, derived, binders).union(@cx, tainted));
             },
             _ => {
                 let parts = children(@cx, ty);
@@ -129,7 +129,7 @@ impl Expansion['k] {
         }
     }
 
-    fn unfold(self, @cx: Domain!['k], name: Str['k], args: ArenaVec[Type['k], 'k], bound: ArenaSet[Str['k], Unkeyed, 'k]) -> Option[Type['k]] {
+    fn unfold(self, @cx: Domain!['k], name: Str['k], args: Seq[Type['k], 'k], bound: ArenaSet[Str['k], Unkeyed, 'k]) -> Option[Type['k]] {
         if bound.contains(&cx, name) || !self.program.types.contains(&cx, name) {
             // Formation reports unknown names and arities separately.
             return Option::None;
@@ -141,7 +141,7 @@ impl Expansion['k] {
             sub.insert(@cx, decl.params.at(&cx, i).name, args.at(&cx, i));
             i = i + 1usize;
         }
-        Option::Some.(subst(@cx, decl.body, sub, self.counter))
+        Option::Some.(subst(@cx, self.types.table, decl.body, sub, self.counter))
     }
 
     // Brand identity cannot affect size or C representation. Equality also ignores alpha-renaming
@@ -151,10 +151,10 @@ impl Expansion['k] {
         let brands = free_brands(@cx, ty).keys(@cx);
         var b = 0usize;
         while b < brands.len(&cx) {
-            sub.insert(@cx, brands.at(&cx, b), Type::Skolem.(Str::from_static(&cx, "_")));
+            sub.insert(@cx, brands.at(&cx, b), self.types.table.skolem(@cx, Str::from_static(&cx, "_")));
             b = b + 1usize;
         }
-        subst(@cx, ty, sub, self.counter)
+        subst(@cx, self.types.table, ty, sub, self.counter)
     }
 
     // Stops with `message`, at the declaration named `owner` when `places` has it.
@@ -171,7 +171,7 @@ impl Expansion['k] {
     // Demand just the outer shape needed by foreach rows (one pointer layer, which only the pointer
     // pattern looks through).
     fn shape(self, @cx: Domain!['k], ty: Type['k], active: ArenaVec[Type['k], 'k], bound: ArenaSet[Str['k], Unkeyed, 'k], pointer: bool) -> Result[(), Str['k]] {
-        match ty {
+        match ty.kind(&cx) {
             Named(name, args) => match self.unfold(@cx, name, args, bound) {
                 Some(found) => {
                     let current = self.key(@cx, ty);
@@ -182,8 +182,8 @@ impl Expansion['k] {
                 },
                 None => Result::Ok.(()),
             },
-            Foreach(f) => self.shape(@cx, f.source.copy(&cx), active, bound, f.indirect),
-            Ptr(inner) => if pointer { self.shape(@cx, inner.copy(&cx), active, bound, false) } else { Result::Ok.(()) },
+            Foreach(f) => self.shape(@cx, f.source, active, bound, f.indirect),
+            Ptr(inner) => if pointer { self.shape(@cx, inner, active, bound, false) } else { Result::Ok.(()) },
             _ => Result::Ok.(()),
         }
     }
@@ -194,7 +194,7 @@ impl Expansion['k] {
     // The outer shape of `ty`: a structural type, or the parameter of `bound` that decides it; none
     // for an unknown name or a pattern that does not fit its components (formation reports those).
     fn outer(self, @cx: Domain!['k], ty: Type['k], bound: ArenaSet[Str['k], Unkeyed, 'k]) -> Option[Type['k]] {
-        match ty {
+        match ty.kind(&cx) {
             Named(name, args) => {
                 if bound.contains(&cx, name) {
                     return Option::Some.(ty);
@@ -204,7 +204,7 @@ impl Expansion['k] {
                     None => Option::None,
                 }
             },
-            Foreach(f) => match self.rows(@cx, f.source.copy(&cx), f.indirect, bound) {
+            Foreach(f) => match self.rows(@cx, f.source, f.indirect, bound) {
                 Decided(rows) => self.expand(@cx, f, rows),
                 Stuck(param) => Option::Some.(param),
                 Unknown => Option::None,
@@ -222,10 +222,10 @@ impl Expansion['k] {
             None => return SourceRows::Unknown,
         };
         var pointer = false;
-        let unit = match shape {
+        let unit = match shape.kind(&cx) {
             Ptr(inner) => {
                 if indirect {
-                    shape = match self.outer(@cx, inner.copy(&cx), bound) {
+                    shape = match self.outer(@cx, inner, bound) {
                         Some(pointee) => pointee,
                         None => return SourceRows::Unknown,
                     };
@@ -235,12 +235,12 @@ impl Expansion['k] {
             _ => (),
         };
         let rows: ArenaVec[Row['k], 'k] = ArenaVec::new(@cx);
-        match shape {
+        match shape.kind(&cx) {
             Named(_name, _args) => SourceRows::Stuck.(shape),
             Struct(fields) => {
                 var i = 0usize;
                 while i < fields.len(&cx) {
-                    rows.push(@cx, Row.{ label: fields.at(&cx, i).name, item: wrap(@cx, fields.at(&cx, i).ty, pointer) });
+                    rows.push(@cx, Row.{ label: fields.at(&cx, i).name, item: wrap(@cx, self.types.table, fields.at(&cx, i).ty, pointer) });
                     i = i + 1usize;
                 }
                 SourceRows::Decided.(Rows.{ skeleton: Option::Some.(shape), rows })
@@ -248,19 +248,19 @@ impl Expansion['k] {
             Tuple(elems) => {
                 var i = 0usize;
                 while i < elems.len(&cx) {
-                    rows.push(@cx, Row.{ label: Buffer!::new().put(i).save(@cx), item: wrap(@cx, elems.at(&cx, i), pointer) });
+                    rows.push(@cx, Row.{ label: Buffer!::new().put(i).save(@cx), item: wrap(@cx, self.types.table, elems.at(&cx, i), pointer) });
                     i = i + 1usize;
                 }
                 SourceRows::Decided.(Rows.{ skeleton: Option::Some.(shape), rows })
             },
             Array(elem, _length) => {
-                rows.push(@cx, Row.{ label: Str::from_static(&cx, "0"), item: wrap(@cx, elem.copy(&cx), pointer) });
+                rows.push(@cx, Row.{ label: Str::from_static(&cx, "0"), item: wrap(@cx, self.types.table, elem, pointer) });
                 SourceRows::Decided.(Rows.{ skeleton: Option::Some.(shape), rows })
             },
             Enum(variants) => {
                 var i = 0usize;
                 while i < variants.len(&cx) {
-                    rows.push(@cx, Row.{ label: variants.at(&cx, i).name, item: wrap(@cx, variants.at(&cx, i).ty, pointer) });
+                    rows.push(@cx, Row.{ label: variants.at(&cx, i).name, item: wrap(@cx, self.types.table, variants.at(&cx, i).ty, pointer) });
                     i = i + 1usize;
                 }
                 SourceRows::Decided.(Rows.{ skeleton: Option::Some.(shape), rows })
@@ -279,8 +279,8 @@ impl Expansion['k] {
         while i < found.rows.len(&cx) {
             let row = found.rows.at(&cx, i);
             let bind = if ty.indirect {
-                match row.item {
-                    Ptr(inner) => inner.copy(&cx),
+                match row.item.kind(&cx) {
+                    Ptr(inner) => inner,
                     _ => return Option::None,
                 }
             } else {
@@ -288,28 +288,28 @@ impl Expansion['k] {
             };
             let sub: ArenaMap[Str['k], Type['k], Unkeyed, 'k] = ArenaMap::new(@cx);
             sub.insert(@cx, ty.binder, bind);
-            mapped.push(@cx, Member.{ name: row.label, ty: subst(@cx, ty.body.copy(&cx), sub, self.counter) });
+            mapped.push(@cx, Member.{ name: row.label, ty: subst(@cx, self.types.table, ty.body, sub, self.counter) });
             i = i + 1usize;
         }
         Option::Some.(match found.skeleton {
-            Some(skeleton) => match skeleton {
-                Struct(_f) => Type::Struct.(mapped),
-                Enum(_v) => Type::Enum.(mapped),
-                Array(_e, length) => Type::Array.(ref_in(@cx, mapped.at(&cx, 0usize).ty), length),
-                _ => Type::Tuple.(member_types(@cx, mapped)),
+            Some(skeleton) => match skeleton.kind(&cx) {
+                Struct(_f) => self.types.table.structure(@cx, mapped),
+                Enum(_v) => self.types.table.enumeration(@cx, mapped),
+                Array(_e, length) => self.types.table.array(@cx, mapped.at(&cx, 0usize).ty, length),
+                _ => self.types.table.tuple_of(@cx, member_types(@cx, Seq::view(mapped))),
             },
-            None => Type::Tuple.(member_types(@cx, mapped)),
+            None => self.types.table.tuple_of(@cx, member_types(@cx, Seq::view(mapped))),
         })
     }
 
     // The pointee of a pointer source, whose components the rows of the pointer pattern point to.
     fn origin(self, @cx: Domain!['k], source: Type['k], bound: ArenaSet[Str['k], Unkeyed, 'k]) -> Option[Type['k]] {
-        match source {
+        match source.kind(&cx) {
             Named(name, args) => match self.unfold(@cx, name, args, bound) {
                 Some(found) => self.origin(@cx, found, bound),
                 None => Option::None,
             },
-            Ptr(inner) => Option::Some.(inner.copy(&cx)),
+            Ptr(inner) => Option::Some.(inner),
             _ => Option::None,
         }
     }
@@ -335,7 +335,7 @@ impl Expansion['k] {
     // The by-value walk of `ty` in the declaration `owner`, or in a type written elsewhere when `owner`
     // is empty: the message of what it finds wrong, if anything.
     fn walk(self, @cx: Domain!['k], owner: Str['k], ty: Type['k], active: ArenaVec[Type['k], 'k], bound: ArenaSet[Str['k], Unkeyed, 'k], aliases: bool) -> Result[(), Str['k]] {
-        match ty {
+        match ty.kind(&cx) {
             Named(name, args) => match self.unfold(@cx, name, args, bound) {
                 Some(found) => {
                     let current = self.key(@cx, ty);
@@ -362,24 +362,24 @@ impl Expansion['k] {
                 None => Result::Ok.(()),
             },
             Foreach(f) => {
-                self.shape(@cx, f.source.copy(&cx), ArenaVec::new(@cx), bound, f.indirect)?;
+                self.shape(@cx, f.source, ArenaVec::new(@cx), bound, f.indirect)?;
                 if aliases {
                     // Every foreach result has an aggregate representation.
                     return Result::Ok.(());
                 }
-                self.walk(@cx, owner, f.source.copy(&cx), active, bound, aliases)?;
-                let expanded = match self.rows(@cx, f.source.copy(&cx), f.indirect, bound) {
+                self.walk(@cx, owner, f.source, active, bound, aliases)?;
+                let expanded = match self.rows(@cx, f.source, f.indirect, bound) {
                     Decided(rows) => self.expand(@cx, f, rows),
                     Stuck(_param) => {
                         if f.indirect {
                             // What the binder is bound to at an instantiation is a component of the
                             // pointee, the origin of the rows, which only an explicit pointer source
                             // gives at every instantiation.
-                            if !is_ptr(f.source.copy(&cx)) {
+                            if !is_ptr(&cx, f.source) {
                                 let message = Buffer!::new().put("foreach *").write(&cx, f.binder).put(" ").put(STUCK_POINTER_PATTERN);
                                 return Result::Err.((if owner.is_empty() { message } else { message.put(" in type ").write(&cx, owner) }).save(@cx));
                             }
-                            match self.origin(@cx, f.source.copy(&cx), bound) {
+                            match self.origin(@cx, f.source, bound) {
                                 Some(origin) => self.walk(@cx, owner, origin, active, bound, aliases)?,
                                 None => (),
                             }
@@ -401,7 +401,7 @@ impl Expansion['k] {
                     },
                     // Opaque here; its rows are those of the source and origin walked above at
                     // each instantiation.
-                    None => self.walk(@cx, owner, f.body.copy(&cx), active, with_names(@cx, bound, ArenaVec::one(@cx, f.binder)), aliases),
+                    None => self.walk(@cx, owner, f.body, active, with_names(@cx, bound, Seq::view(ArenaVec::one(@cx, f.binder))), aliases),
                 }
             },
             Brand(_b) => Result::Ok.(()),
@@ -437,7 +437,7 @@ impl Expansion['k] {
     // `exists` is its body, as `Types::niche` reads it), the other zero-size, or a type parameter's, which
     // may be. A payload whose niche is in a struct, tuple or array is that
     // aggregate, a boundary like the enum's own.
-    fn niche_payload(self, @cx: Domain!['k], variants: ArenaVec[Member['k], 'k], bound: ArenaSet[Str['k], Unkeyed, 'k]) -> Option[Type['k]] {
+    fn niche_payload(self, @cx: Domain!['k], variants: Seq[Member['k], 'k], bound: ArenaSet[Str['k], Unkeyed, 'k]) -> Option[Type['k]] {
         if variants.len(&cx) != 2usize {
             return Option::None;
         }
@@ -448,7 +448,7 @@ impl Expansion['k] {
             var unfolding = true;
             while unfolding {
                 unfolding = false;
-                match shape {
+                match shape.kind(&cx) {
                     Named(name, args) => match self.unfold(@cx, name, args, bound) {
                         Some(found) => {
                             shape = found;
@@ -457,13 +457,13 @@ impl Expansion['k] {
                         None => (),
                     },
                     Exists(_binders, body) => {
-                        shape = body.copy(&cx);
+                        shape = body;
                         unfolding = true;
                     },
                     _ => (),
                 }
             }
-            let pointer = match shape {
+            let pointer = match shape.kind(&cx) {
                 NonNull(_i) => true,
                 _ => false,
             };
@@ -489,10 +489,10 @@ impl Expansion['k] {
     // behind pointers and functions too: a foreach whose expansion reaches it again before a name
     // has none (`struct T { f: fn(foreach *F of *T => *F) -> u32 }`).
     fn represent(self, @cx: Domain!['k], owner: Str['k], ty: Type['k], active: ArenaVec[Type['k], 'k], bound: ArenaSet[Str['k], Unkeyed, 'k]) -> Result[(), Str['k]] {
-        match ty {
+        match ty.kind(&cx) {
             Foreach(f) => {
-                self.shape(@cx, f.source.copy(&cx), ArenaVec::new(@cx), bound, f.indirect)?;
-                let expanded = match self.rows(@cx, f.source.copy(&cx), f.indirect, bound) {
+                self.shape(@cx, f.source, ArenaVec::new(@cx), bound, f.indirect)?;
+                let expanded = match self.rows(@cx, f.source, f.indirect, bound) {
                     Decided(rows) => self.expand(@cx, f, rows),
                     _ => Option::None,
                 };
@@ -504,7 +504,7 @@ impl Expansion['k] {
                         }
                         self.represent(@cx, owner, expanded, with_type(@cx, active, current), bound)
                     },
-                    None => self.represent(@cx, owner, f.body.copy(&cx), active, with_names(@cx, bound, ArenaVec::one(@cx, f.binder))),
+                    None => self.represent(@cx, owner, f.body, active, with_names(@cx, bound, Seq::view(ArenaVec::one(@cx, f.binder)))),
                 }
             },
             _ => {
@@ -524,15 +524,15 @@ impl Expansion['k] {
 // use is walked as a declaration is, where it is written. The message of what it finds wrong, if
 // anything.
 forall 'k.
-fn check_written_type(@cx: Domain!['k], program: Program['k], counter: Fresh['k], ty: Type['k], bound: ArenaSet[Str['k], Unkeyed, 'k]) -> Result[(), Str['k]] {
+fn check_written_type(@cx: Domain!['k], table: TypeTable['k], program: Program['k], counter: Fresh['k], ty: Type['k], bound: ArenaSet[Str['k], Unkeyed, 'k]) -> Result[(), Str['k]] {
     let state = Expansion.{ program, counter, graph: ArenaMap::new(@cx), sites: ArenaVec::new(@cx), places: ArenaMap::new(@cx), walked: ArenaSet::new(@cx), aliased: ArenaSet::new(@cx),
-                            types: Types::new(@cx, program, counter), niches: ref_in(@cx, 0usize) };
+                            types: Types::new(@cx, table, program, counter), niches: ref_in(@cx, 0usize) };
     state.walk(@cx, Str::from_static(&cx, ""), ty, ArenaVec::new(@cx), bound, false)
 }
 
 // `places` names the file and position of a declaration, by its name, when it has them.
 forall 'k.
-fn check_type_expansion(@cx: Domain!['k], program: Program['k], counter: Fresh['k], places: ArenaMap[Str['k], (Str['k], Pos), Unkeyed, 'k]) {
+fn check_type_expansion(@cx: Domain!['k], table: TypeTable['k], program: Program['k], counter: Fresh['k], places: ArenaMap[Str['k], (Str['k], Pos), Unkeyed, 'k]) {
     let graph: ArenaMap[ArenaVec[Str['k], 'k], ArenaSet[ArenaVec[Str['k], 'k], Unkeyed, 'k], Unkeyed, 'k] = ArenaMap::new(@cx);
     let names = program.types.keys(@cx);
     var n = 0usize;
@@ -541,7 +541,7 @@ fn check_type_expansion(@cx: Domain!['k], program: Program['k], counter: Fresh['
         n = n + 1usize;
     }
     let state = Expansion.{ program, counter, graph, sites: ArenaVec::new(@cx), places, walked: ArenaSet::new(@cx), aliased: ArenaSet::new(@cx),
-                            types: Types::new(@cx, program, counter), niches: ref_in(@cx, 0usize) };
+                            types: Types::new(@cx, table, program, counter), niches: ref_in(@cx, 0usize) };
     let decls = program.types.values(@cx);
     var d = 0usize;
     while d < decls.len(&cx) {
@@ -566,7 +566,7 @@ fn check_type_expansion(@cx: Domain!['k], program: Program['k], counter: Fresh['
             while a < site.args.len(&cx) {
                 let arg = site.args.at(&cx, a);
                 let names = free_names(@cx, arg);
-                let bare = match arg {
+                let bare = match arg.kind(&cx) {
                     Named(name, args) => args.is_empty(&cx) && site.params.contains(&cx, name),
                     _ => false,
                 };
@@ -590,10 +590,10 @@ fn check_type_expansion(@cx: Domain!['k], program: Program['k], counter: Fresh['
         while p < decl.params.len(&cx) {
             let param = decl.params.at(&cx, p);
             bound.insert(@cx, param.name);
-            root_args.push(@cx, if C::same_kind(param.kind, Kind::Brand) { Type::Skolem.(param.name) } else { C::named(param.name, ArenaVec::new(@cx)) });
+            root_args.push(@cx, if C::same_kind(param.kind, Kind::Brand) { table.skolem(@cx, param.name) } else { table.named(@cx, param.name, ArenaVec::new(@cx)) });
             p = p + 1usize;
         }
-        let root = state.key(@cx, C::named(decl.name, root_args));
+        let root = state.key(@cx, table.named(@cx, decl.name, root_args));
         match state.walk(@cx, decl.name, decl.body, ArenaVec::one(@cx, root), bound, false) {
             Ok(_u) => (),
             Err(message) => state.fail(&cx, decl.name, Buffer!::new().write(&cx, message)),
@@ -657,7 +657,7 @@ impl Cycles['k] {
     // `holder` is the named type `ty` is in; `owed` the last obligation crossed, the one that closes
     // the cycle.
     fn walk(self, @cx: Domain!['k], state: Expansion['k], ty: Type['k], holder: Option[Type['k]], owed: Option[Type['k]]) {
-        match ty {
+        match ty.kind(&cx) {
             Named(name, args) => {
                 match owed {
                     Some(obligation) => if name.eq(&cx, self.decl) {
@@ -683,16 +683,16 @@ impl Cycles['k] {
                     sub.insert(@cx, target.params.at(&cx, i).name, args.at(&cx, i));
                     i = i + 1usize;
                 }
-                self.walk(@cx, state, subst(@cx, target.body, sub, state.counter), Option::Some.(ty), owed);
+                self.walk(@cx, state, subst(@cx, state.types.table, target.body, sub, state.counter), Option::Some.(ty), owed);
             },
             Obligation(inner) => {
                 let closing = match holder {
                     Some(h) => h,
                     None => ty,
                 };
-                self.walk(@cx, state, inner.copy(&cx), holder, Option::Some.(closing));
+                self.walk(@cx, state, inner, holder, Option::Some.(closing));
             },
-            Ownership(inner) => self.walk(@cx, state, inner.copy(&cx), holder, owed),
+            Ownership(inner) => self.walk(@cx, state, inner, holder, owed),
             Ptr(_i) => (),
             NonNull(_i) => (),
             Fn(_f) => (),
