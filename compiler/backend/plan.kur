@@ -13,6 +13,7 @@ use package::syntax::ast::no_pos;
 use package::types::ops::kurs_error;
 use package::kurs::core::{Block, Edge, Fun, Instr, Terminator, Type, is_bit_count, is_float_op, overlap, prefix, root_of, same};
 use package::kurs::core as C;
+use package::backend::numbering::{Numbered, no_value};
 use std::collections::hashmap::HashMap!;
 use std::collections::vec::Vec!;
 use std::option::Option;
@@ -71,21 +72,6 @@ fn value_read(&cx: Domain!['k], arg: Str['k]) -> Option[Str['k]] {
 forall 'k.
 fn is_place(&cx: Domain!['k], arg: Str['k]) -> bool {
     arg.starts_with(&cx, Str::from_static(&cx, "&")) && !arg.starts_with(&cx, Str::from_static(&cx, "&*"))
-}
-
-// Adds what `instr` reads to `used`.
-forall 'k.
-fn add_reads(@cx: Domain!['k], used: ArenaSet[Str['k], Unkeyed, 'k], instr: Instr['k]) {
-    var i = 0usize;
-    while i < instr.args.len(&cx) {
-        match value_read(&cx, instr.args.at(&cx, i)) {
-            Some(v) => {
-                let added = used.insert(@cx, v);
-            },
-            None => (),
-        };
-        i = i + 1usize;
-    }
 }
 
 // Each edge of a terminator, with the number of target parameters before its arguments: a switch
@@ -163,97 +149,111 @@ fn param_index(&cx: Domain!['k], block: Block['k], name: Str['k]) -> Option[usiz
     Option::None
 }
 
-// The maps `Plan::residences` works in, made once per function and cleared for each block, keeping
-// the room they have.
+// The tables `Plan::residences` works in, made once per function and reset for each block it looks
+// at: those over the block's values are indexed by offset into its range of `ValueId`s, and `lent` by
+// instruction index, so resetting them costs what the block holds. `stored` and `held` are keyed by
+// place, a storage location rather than a value.
 forall 'k.
 exposed struct Scratch {
-    alias: ArenaMap[Str['k], Str['k], Unkeyed, 'k],
-    stored: ArenaMap[Str['k], Str['k], Unkeyed, 'k],
+    // value -> the value it copies, opens, packs or forwards, or `no_value()` (`class`)
+    alias: ArenaVec[usize, 'k],
+    // class -> (path, the first index after the instruction that took the class's first value out
+    // of the path, the adapter call it waits on)
+    candidates: ArenaVec[Option[(Str['k], usize, Option[usize])], 'k],
+    // class -> where the block reads it last: an instruction's index, or the block's length for the
+    // terminator or an edge; `no_value()` when unread
+    last: ArenaVec[usize, 'k],
+    // class -> how many times the block's instructions read it
+    reads: ArenaVec[usize, 'k],
+    valid: ArenaVec[bool, 'k],
+    // adapter call index -> (class, path) of each borrowed value, in the order handed back
+    lent: ArenaVec[Option[ArenaVec[(usize, Str['k]), 'k]], 'k],
+    // forwarded place -> the value stored there
+    stored: ArenaMap[Str['k], usize, Unkeyed, 'k],
+    // path -> the type of the value there that a destruct took apart
     held: ArenaMap[Str['k], Type['k], Unkeyed, 'k],
-    candidates: ArenaMap[Str['k], (Str['k], usize, Option[usize]), Unkeyed, 'k],
-    lent: ArenaMap[usize, ArenaVec[(Str['k], Str['k]), 'k], Unkeyed, 'k],
-    last: ArenaMap[Str['k], usize, Unkeyed, 'k],
-    reads: ArenaMap[Str['k], usize, Unkeyed, 'k],
-    valid: ArenaSet[Str['k], Unkeyed, 'k],
 }
 
-enum LiveSource {
-    ParameterAt(usize),
-    PureAt(usize),
+// `items` emptied, then `count` copies of `fill`.
+forall T, 'k where Copy[T], Sized[T].
+fn reset(@cx: Domain!['k], items: ArenaVec[T, 'k], count: usize, fill: T) {
+    items.clear(@cx);
+    items.resize(@cx, count, fill);
 }
 
+// The position of `v` among the parameters of a block whose first value is `first` and which has
+// `count` parameters.
+fn param_of(v: usize, first: usize, count: usize) -> Option[usize] {
+    if v >= first && v < first + count { Option::Some.(v - first) } else { Option::None }
+}
+
+// The class of the value `v` of a block whose first value is `first`: the value it copies, opens,
+// packs or forwards, followed to the first; `no_value()` for none.
 forall 'k.
-fn live_sources(@cx: Domain!['k], block: Block['k]) -> ArenaMap[Str['k], LiveSource, Unkeyed, 'k] {
-    let sources: ArenaMap[Str['k], LiveSource, Unkeyed, 'k] = ArenaMap::new(@cx);
-    var p = 0usize;
-    while p < block.params.len(&cx) {
-        sources.insert(@cx, block.params.at(&cx, p).name, LiveSource::ParameterAt.(p));
-        p = p + 1usize;
+fn class(&cx: Domain!['k], alias: ArenaVec[usize, 'k], first: usize, v: usize) -> usize {
+    if v == no_value() {
+        return v;
     }
-    var i = 0usize;
-    while i < block.instrs.len(&cx) {
-        let instr = block.instrs.at(&cx, i);
-        if is_pure(&cx, instr.op) {
-            var l = 0usize;
-            while l < instr.lhs.len(&cx) {
-                sources.insert(@cx, instr.lhs.at(&cx, l), LiveSource::PureAt.(i));
-                l = l + 1usize;
-            }
+    var at = v;
+    while true {
+        let next = alias.at(&cx, at - first);
+        if next == no_value() {
+            break;
         }
-        i = i + 1usize;
+        at = next;
     }
-    sources
+    at
 }
 
 forall 'k.
 exposed struct Plan {
     fun: Fun['k],
+    // the function's blocks, values and instructions, numbered
+    numbered: Numbered['k],
     blocks: ArenaMap[Str['k], Block['k], Unkeyed, 'k],
     // the local places a store and a load alone name
     forwarded: ArenaSet[Str['k], Unkeyed, 'k],
-    // (block label, value) -> the value whose C variable a copy, or a load of a forwarded place, reads
-    copied: ArenaMap[(Str['k], Str['k]), Str['k], Unkeyed, 'k],
-    // (block label, index) of each `pack` and `open` of a value whose C type is its result's
-    renames: ArenaSet[(Str['k], usize), Unkeyed, 'k],
-    // a return join -> the position of the parameter it returns
-    return_index: ArenaMap[Str['k], usize, Unkeyed, 'k],
+    // value -> the value whose C variable a copy, or a load of a forwarded place, reads; `no_value()`
+    // for none
+    copied: ArenaVec[usize, 'k],
+    // instruction -> whether it is a `pack` or `open` of a value whose C type is its result's
+    renames: ArenaVec[bool, 'k],
+    // block -> the position of the parameter it returns, when it is a return join
+    return_index: ArenaVec[Option[usize], 'k],
     // the blocks the C has: every edge into a return join returns instead
     emitted: ArenaVec[Block['k], 'k],
-    // (edge, implicit payload count) of each emitted block's outgoing edges
-    outgoing: ArenaMap[Str['k], ArenaVec[(Edge['k], usize), 'k], Unkeyed, 'k],
-    // forwarding parameter -> original (block, parameter) whose C variable it reads
-    param_origins: ArenaMap[(Str['k], Str['k]), (Str['k], Str['k]), Unkeyed, 'k],
+    // the position of each block of `emitted`
+    emitted_at: ArenaVec[usize, 'k],
+    // block -> (edge, implicit payload count) of each of its outgoing edges, for each emitted block
+    outgoing: ArenaVec[ArenaVec[(Edge['k], usize), 'k], 'k],
+    // forwarding parameter -> the original parameter whose C variable it reads, or `no_value()`
+    param_origins: ArenaVec[usize, 'k],
     // aliases and origins, whose shared variable is written only on entry to the origin's block
-    shared_params: ArenaSet[(Str['k], Str['k]), Unkeyed, 'k],
-    // (block label, SSA name) of every value the C reads
-    live: ArenaSet[(Str['k], Str['k]), Unkeyed, 'k],
-    // Reused by `block_reads`: each result is consumed before the next block is visited.
-    read_scratch: ArenaSet[Str['k], Unkeyed, 'k],
+    shared_params: ArenaVec[bool, 'k],
+    // every value the C reads
+    live: ArenaVec[bool, 'k],
     // the values that need a C variable
-    variables: ArenaSet[(Str['k], Str['k]), Unkeyed, 'k],
-    // (block label, SSA name) -> the path the value is read from
-    resident: ArenaMap[(Str['k], Str['k]), Str['k], Unkeyed, 'k],
-    // (block label, index) of a lend adapter's call -> the paths it lends its callee, in the order
-    // handed back
-    in_place: ArenaMap[(Str['k], usize), ArenaVec[Str['k], 'k], Unkeyed, 'k],
-    // (block label, index) of each store that writes nothing, and of each construction its store
-    // writes in place
-    unwritten: ArenaSet[(Str['k], usize), Unkeyed, 'k],
-    fused: ArenaSet[(Str['k], usize), Unkeyed, 'k],
-    // (block label, value) -> (block label, parameter) whose C variable the value is assigned to
-    shared: ArenaMap[(Str['k], Str['k]), (Str['k], Str['k]), Unkeyed, 'k],
-    // (block label, payload parameter) -> (block label, scrutinee, variant) whose payload the
-    // parameter reads
-    arrived: ArenaMap[(Str['k], Str['k]), (Str['k], Str['k], Str['k]), Unkeyed, 'k],
-    // every key of `resident`, `shared` and `arrived`: the values the C reads elsewhere than in a
-    // variable of their own
-    moved: ArenaSet[(Str['k], Str['k]), Unkeyed, 'k],
-    // (block label, parameter) -> each (component index, the place path the component is written to),
-    // by index (`home_params`)
-    homed: ArenaMap[(Str['k], Str['k]), ArenaVec[(usize, Str['k]), 'k], Unkeyed, 'k],
-    // (block label, value) of each construction or call shared into a homed parameter: it writes the
-    // homed components itself, and the edge does not
-    made_home: ArenaSet[(Str['k], Str['k]), Unkeyed, 'k],
+    variables: ArenaVec[bool, 'k],
+    // value -> the path it is read from
+    resident: ArenaVec[Option[Str['k]], 'k],
+    // instruction -> for a lend adapter's call, the paths it lends its callee, in the order handed back
+    in_place: ArenaVec[Option[ArenaVec[Str['k], 'k]], 'k],
+    // each store that writes nothing, and each construction its store writes in place
+    unwritten: ArenaVec[bool, 'k],
+    fused: ArenaVec[bool, 'k],
+    // value -> the parameter whose C variable it is assigned to, or `no_value()`
+    shared: ArenaVec[usize, 'k],
+    // payload parameter -> (scrutinee, variant) whose payload the parameter reads
+    arrived: ArenaVec[Option[(usize, Str['k])], 'k],
+    // the values the C reads elsewhere than in a variable of their own: those `resident`, `shared` and
+    // `arrived` give a place to
+    moved: ArenaVec[bool, 'k],
+    // parameter -> each (component index, the place path the component is written to), by index
+    // (`home_params`)
+    homed: ArenaVec[Option[ArenaVec[(usize, Str['k]), 'k]], 'k],
+    // each construction or call shared into a homed parameter: it writes the homed components itself,
+    // and the edge does not
+    made_home: ArenaVec[bool, 'k],
 }
 
 forall 'k.
@@ -265,47 +265,69 @@ exposed(package) impl Plan['k] {
     fn new(@cx: Domain!['k], fun: Fun['k], components: ArenaMap[(Str['k], usize), ArenaVec[Str['k], 'k], Unkeyed, 'k],
         adapters: ArenaMap[Str['k], Adapter['k], Unkeyed, 'k], shapes: ArenaMap[(Str['k], usize), Type['k], Unkeyed, 'k],
         renames: ArenaSet[(Str['k], usize), Unkeyed, 'k]) -> Plan['k] {
+        let numbered = Numbered::new(@cx, fun);
+        let block_count = numbered.block_count(&cx);
+        let values = numbered.value_count(&cx);
+        let instrs = numbered.instr_count(&cx);
         let blocks: ArenaMap[Str['k], Block['k], Unkeyed, 'k] = ArenaMap::new(@cx);
         var b = 0usize;
-        while b < fun.blocks.len(&cx) {
+        while b < block_count {
             let unit = blocks.insert(@cx, fun.blocks.at(&cx, b).label, fun.blocks.at(&cx, b));
             b = b + 1usize;
         }
-        let plan = Plan.{ fun, blocks, forwarded: ArenaSet::new(@cx), copied: ArenaMap::new(@cx), renames, return_index: ArenaMap::new(@cx), emitted: ArenaVec::new(@cx),
-            outgoing: ArenaMap::new(@cx), param_origins: ArenaMap::new(@cx), shared_params: ArenaSet::new(@cx),
-            live: ArenaSet::new(@cx), read_scratch: ArenaSet::new(@cx),
-            variables: ArenaSet::new(@cx), resident: ArenaMap::new(@cx), in_place: ArenaMap::new(@cx),
-            unwritten: ArenaSet::new(@cx), fused: ArenaSet::new(@cx), shared: ArenaMap::new(@cx), arrived: ArenaMap::new(@cx),
-            moved: ArenaSet::new(@cx), homed: ArenaMap::new(@cx), made_home: ArenaSet::new(@cx) };
+        let renamed: ArenaVec[bool, 'k] = ArenaVec::filled(@cx, instrs, false);
+        var n = 0usize;
+        while n < renames.positions(&cx) {
+            match renames.key_at(&cx, n) {
+                Some(key) => {
+                    let (label, index) = key;
+                    renamed.set(@cx, numbered.instr(&cx, numbered.position(&cx, label), index), true);
+                },
+                None => (),
+            };
+            n = n + 1usize;
+        }
+        let outgoing: ArenaVec[ArenaVec[(Edge['k], usize), 'k], 'k] = ArenaVec::new(@cx);
+        var o = 0usize;
+        while o < block_count {
+            outgoing.push(@cx, ArenaVec::new(@cx));
+            o = o + 1usize;
+        }
+        let plan = Plan.{ fun, numbered, blocks, forwarded: ArenaSet::new(@cx), copied: ArenaVec::filled(@cx, values, no_value()), renames: renamed,
+            return_index: ArenaVec::filled(@cx, block_count, Option::None), emitted: ArenaVec::new(@cx), emitted_at: ArenaVec::new(@cx), outgoing,
+            param_origins: ArenaVec::filled(@cx, values, no_value()), shared_params: ArenaVec::filled(@cx, values, false),
+            live: ArenaVec::filled(@cx, values, false), variables: ArenaVec::filled(@cx, values, false),
+            resident: ArenaVec::filled(@cx, values, Option::None), in_place: ArenaVec::filled(@cx, instrs, Option::None),
+            unwritten: ArenaVec::filled(@cx, instrs, false), fused: ArenaVec::filled(@cx, instrs, false),
+            shared: ArenaVec::filled(@cx, values, no_value()), arrived: ArenaVec::filled(@cx, values, Option::None),
+            moved: ArenaVec::filled(@cx, values, false), homed: ArenaVec::filled(@cx, values, Option::None),
+            made_home: ArenaVec::filled(@cx, values, false) };
         plan.forwarded_places(@cx);
         plan.copy_sources(@cx);
         var r = 1usize;
-        while r < fun.blocks.len(&cx) {
-            let label = fun.blocks.at(&cx, r).label;
-            match plan.returned(@cx, label, ArenaSet::new(@cx)) {
-                Some(index) => {
-                    let unit = plan.return_index.insert(@cx, label, index);
-                },
+        while r < block_count {
+            match plan.returned(@cx, r, ArenaVec::new(@cx)) {
+                Some(index) => plan.return_index.set(@cx, r, Option::Some.(index)),
                 None => (),
             };
             r = r + 1usize;
         }
         var e = 0usize;
-        while e < fun.blocks.len(&cx) {
-            let block = fun.blocks.at(&cx, e);
-            if !plan.return_index.contains(&cx, block.label) {
-                plan.emitted.push(@cx, block);
+        while e < block_count {
+            if plan.return_index.at(&cx, e).is_none() {
+                plan.emitted.push(@cx, fun.blocks.at(&cx, e));
+                plan.emitted_at.push(@cx, e);
             }
             e = e + 1usize;
         }
         let preds = plan.predecessors(@cx);
         plan.liveness(@cx, preds);
         plan.forwarded_params(@cx, preds);
-        let scratch = Scratch.{ alias: ArenaMap::new(@cx), stored: ArenaMap::new(@cx), held: ArenaMap::new(@cx), candidates: ArenaMap::new(@cx),
-            lent: ArenaMap::new(@cx), last: ArenaMap::new(@cx), reads: ArenaMap::new(@cx), valid: ArenaSet::new(@cx) };
+        let scratch = Scratch.{ alias: ArenaVec::new(@cx), candidates: ArenaVec::new(@cx), last: ArenaVec::new(@cx), reads: ArenaVec::new(@cx),
+            valid: ArenaVec::new(@cx), lent: ArenaVec::new(@cx), stored: ArenaMap::new(@cx), held: ArenaMap::new(@cx) };
         var s = 0usize;
-        while s < plan.emitted.len(&cx) {
-            plan.residences(@cx, plan.emitted.at(&cx, s), components, adapters, shapes, scratch);
+        while s < plan.emitted_at.len(&cx) {
+            plan.residences(@cx, plan.emitted_at.at(&cx, s), components, adapters, shapes, scratch);
             s = s + 1usize;
         }
         plan.share(@cx, preds);
@@ -314,8 +336,168 @@ exposed(package) impl Plan['k] {
         plan
     }
 
+    // ------------------------------------------------------------- queries by name --
+    // What the C emitter asks, by block label and value name.
+
+    fn value_of(self, &cx: Domain!['k], label: Str['k], name: Str['k]) -> usize {
+        self.numbered.find(&cx, label, name)
+    }
+
+    fn instr_of(self, &cx: Domain!['k], label: Str['k], index: usize) -> usize {
+        self.numbered.instr(&cx, self.numbered.position(&cx, label), index)
+    }
+
+    // The block label and name of the value `v`.
+    fn named(self, &cx: Domain!['k], v: usize) -> (Str['k], Str['k]) {
+        (self.numbered.owner_label(&cx, v), self.numbered.name(&cx, v))
+    }
+
     fn is_live(self, &cx: Domain!['k], label: Str['k], name: Str['k]) -> bool {
-        self.live.contains(&cx, (label, name))
+        let v = self.value_of(&cx, label, name);
+        v != no_value() && self.live.at(&cx, v)
+    }
+
+    fn is_variable(self, &cx: Domain!['k], label: Str['k], name: Str['k]) -> bool {
+        let v = self.value_of(&cx, label, name);
+        v != no_value() && self.variables.at(&cx, v)
+    }
+
+    fn is_moved(self, &cx: Domain!['k], label: Str['k], name: Str['k]) -> bool {
+        let v = self.value_of(&cx, label, name);
+        v != no_value() && self.moved.at(&cx, v)
+    }
+
+    fn is_shared_param(self, &cx: Domain!['k], label: Str['k], name: Str['k]) -> bool {
+        let v = self.value_of(&cx, label, name);
+        v != no_value() && self.shared_params.at(&cx, v)
+    }
+
+    fn is_made_home(self, &cx: Domain!['k], label: Str['k], name: Str['k]) -> bool {
+        let v = self.value_of(&cx, label, name);
+        v != no_value() && self.made_home.at(&cx, v)
+    }
+
+    fn resident_of(self, &cx: Domain!['k], label: Str['k], name: Str['k]) -> Option[Str['k]] {
+        let v = self.value_of(&cx, label, name);
+        if v == no_value() { Option::None } else { self.resident.at(&cx, v) }
+    }
+
+    fn copied_of(self, &cx: Domain!['k], label: Str['k], name: Str['k]) -> Option[Str['k]] {
+        let v = self.value_of(&cx, label, name);
+        if v == no_value() || self.copied.at(&cx, v) == no_value() {
+            Option::None
+        } else {
+            Option::Some.(self.numbered.name(&cx, self.copied.at(&cx, v)))
+        }
+    }
+
+    fn shared_of(self, &cx: Domain!['k], label: Str['k], name: Str['k]) -> Option[(Str['k], Str['k])] {
+        let v = self.value_of(&cx, label, name);
+        if v == no_value() || self.shared.at(&cx, v) == no_value() {
+            Option::None
+        } else {
+            Option::Some.(self.named(&cx, self.shared.at(&cx, v)))
+        }
+    }
+
+    // (block label, scrutinee, variant) whose payload the parameter `name` of `label` reads.
+    fn arrived_of(self, &cx: Domain!['k], label: Str['k], name: Str['k]) -> Option[(Str['k], Str['k], Str['k])] {
+        let v = self.value_of(&cx, label, name);
+        if v == no_value() {
+            return Option::None;
+        }
+        match self.arrived.at(&cx, v) {
+            Some(found) => {
+                let (scrutinee, variant) = found;
+                let (source, scrutinee_name) = self.named(&cx, scrutinee);
+                Option::Some.((source, scrutinee_name, variant))
+            },
+            None => Option::None,
+        }
+    }
+
+    fn param_origin_of(self, &cx: Domain!['k], label: Str['k], name: Str['k]) -> Option[(Str['k], Str['k])] {
+        let v = self.value_of(&cx, label, name);
+        if v == no_value() || self.param_origins.at(&cx, v) == no_value() {
+            Option::None
+        } else {
+            Option::Some.(self.named(&cx, self.param_origins.at(&cx, v)))
+        }
+    }
+
+    // Each forwarding parameter with its original, in the order of the function's values.
+    fn param_origin_list(self, @cx: Domain!['k]) -> ArenaVec[((Str['k], Str['k]), (Str['k], Str['k])), 'k] {
+        let out: ArenaVec[((Str['k], Str['k]), (Str['k], Str['k])), 'k] = ArenaVec::new(@cx);
+        var v = 0usize;
+        while v < self.param_origins.len(&cx) {
+            let origin = self.param_origins.at(&cx, v);
+            if origin != no_value() {
+                out.push(@cx, (self.named(&cx, v), self.named(&cx, origin)));
+            }
+            v = v + 1usize;
+        }
+        out
+    }
+
+    fn homed_of(self, &cx: Domain!['k], label: Str['k], name: Str['k]) -> Option[ArenaVec[(usize, Str['k]), 'k]] {
+        let v = self.value_of(&cx, label, name);
+        if v == no_value() { Option::None } else { self.homed.at(&cx, v) }
+    }
+
+    // The homed components of the parameter the construction or call `name` of `label` is shared into
+    // (`made_home`).
+    fn home_shared(self, &cx: Domain!['k], label: Str['k], name: Str['k]) -> ArenaVec[(usize, Str['k]), 'k] {
+        let v = self.numbered.read(&cx, label, name);
+        match self.homed.at(&cx, self.shared.at(&cx, v)) {
+            Some(homes) => homes,
+            None => kurs_error(Buffer!::new().put("internal error: ").write(&cx, name).put(" is made in no homed parameter"), no_pos()),
+        }
+    }
+
+    fn in_place_at(self, &cx: Domain!['k], label: Str['k], index: usize) -> Option[ArenaVec[Str['k], 'k]] {
+        self.in_place.at(&cx, self.instr_of(&cx, label, index))
+    }
+
+    // Each lend in place, with the label of its block, in the order of the function's instructions.
+    fn lends_in_place(self, @cx: Domain!['k]) -> ArenaVec[(Str['k], ArenaVec[Str['k], 'k]), 'k] {
+        let out: ArenaVec[(Str['k], ArenaVec[Str['k], 'k]), 'k] = ArenaVec::new(@cx);
+        var b = 0usize;
+        while b < self.numbered.block_count(&cx) {
+            let label = self.numbered.block(&cx, b).label;
+            var id = self.numbered.first_instr.at(&cx, b);
+            while id < self.numbered.first_instr.at(&cx, b + 1usize) {
+                match self.in_place.at(&cx, id) {
+                    Some(paths) => out.push(@cx, (label, paths)),
+                    None => (),
+                };
+                id = id + 1usize;
+            }
+            b = b + 1usize;
+        }
+        out
+    }
+
+    fn is_fused(self, &cx: Domain!['k], label: Str['k], index: usize) -> bool {
+        self.fused.at(&cx, self.instr_of(&cx, label, index))
+    }
+
+    fn is_unwritten(self, &cx: Domain!['k], label: Str['k], index: usize) -> bool {
+        self.unwritten.at(&cx, self.instr_of(&cx, label, index))
+    }
+
+    fn return_index_of(self, &cx: Domain!['k], label: Str['k]) -> Option[usize] {
+        self.return_index.at(&cx, self.numbered.position(&cx, label))
+    }
+
+    fn outgoing_of(self, &cx: Domain!['k], label: Str['k]) -> ArenaVec[(Edge['k], usize), 'k] {
+        self.outgoing.at(&cx, self.numbered.position(&cx, label))
+    }
+
+    // Records, by name, what `home_params` decides.
+    fn set_resident(self, @cx: Domain!['k], label: Str['k], name: Str['k], path: Str['k]) {
+        let v = self.numbered.read(&cx, label, name);
+        self.resident.set(@cx, v, Option::Some.(path));
+        self.moved.set(@cx, v, true);
     }
 
     // ---------------------------------------------------------------- forwarding --
@@ -375,13 +557,24 @@ exposed(package) impl Plan['k] {
 
     // Whether instruction `i` of block `label` reads its source's C variable: a `copy`, or a rename.
     fn is_copy(self, &cx: Domain!['k], label: Str['k], i: usize, instr: Instr['k]) -> bool {
-        instr.op.is(&cx, "copy") || self.renames.contains(&cx, (label, i))
+        instr.op.is(&cx, "copy") || self.renames.at(&cx, self.instr_of(&cx, label, i))
+    }
+
+    // `is_copy` of the instruction `id`.
+    fn copies(self, &cx: Domain!['k], id: usize, instr: Instr['k]) -> bool {
+        instr.op.is(&cx, "copy") || self.renames.at(&cx, id)
+    }
+
+    // Whether the C assigns the results of the instruction `id`: neither a copy nor a forwarded load,
+    // nor fused into its store, nor a lend in place.
+    fn assigns(self, &cx: Domain!['k], id: usize, instr: Instr['k]) -> bool {
+        !self.copies(&cx, id, instr) && !self.is_forwarded_load(&cx, instr) && !self.fused.at(&cx, id) && self.in_place.at(&cx, id).is_none()
     }
 
     // The value whose C variable each copy, and each load of a forwarded place, reads: its source's,
     // or the stored value's, followed through copies and forwarded loads.
     fn copy_sources(self, @cx: Domain!['k]) {
-        let stored: ArenaMap[Str['k], Str['k], Unkeyed, 'k] = ArenaMap::new(@cx);
+        let stored: ArenaMap[Str['k], usize, Unkeyed, 'k] = ArenaMap::new(@cx);
         var b = 0usize;
         while b < self.fun.blocks.len(&cx) {
             let block = self.fun.blocks.at(&cx, b);
@@ -389,24 +582,22 @@ exposed(package) impl Plan['k] {
             var i = 0usize;
             while i < block.instrs.len(&cx) {
                 let instr = block.instrs.at(&cx, i);
+                let id = self.numbered.instr(&cx, b, i);
                 let first = if instr.args.is_empty(&cx) { Str::from_static(&cx, "") } else { instr.args.at(&cx, 0usize) };
-                let source = if self.is_copy(&cx, block.label, i, instr) && first.starts_with(&cx, Str::from_static(&cx, "%")) {
-                    Option::Some.(first)
+                let source = if self.copies(&cx, id, instr) && first.starts_with(&cx, Str::from_static(&cx, "%")) {
+                    self.numbered.arg(&cx, id, 0usize)
                 } else if instr.op.is(&cx, "store") && self.forwarded.contains(&cx, first) {
-                    let unit = stored.insert(@cx, first, instr.args.at(&cx, 1usize));
-                    Option::None
+                    let unit = stored.insert(@cx, first, self.numbered.arg(&cx, id, 1usize));
+                    no_value()
                 } else if self.is_forwarded_load(&cx, instr) {
-                    Option::Some.(stored.at(&cx, first))
+                    stored.at(&cx, first)
                 } else {
-                    Option::None
+                    no_value()
                 };
-                match source {
-                    Some(from) => {
-                        let found = self.copied.get_or(&cx, (block.label, from), from);
-                        let unit = self.copied.insert(@cx, (block.label, instr.lhs.at(&cx, 0usize)), found);
-                    },
-                    None => (),
-                };
+                if source != no_value() {
+                    let found = if self.copied.at(&cx, source) == no_value() { source } else { self.copied.at(&cx, source) };
+                    self.copied.set(@cx, self.numbered.result(&cx, id, 0usize), found);
+                }
                 i = i + 1usize;
             }
             b = b + 1usize;
@@ -415,130 +606,117 @@ exposed(package) impl Plan['k] {
 
     // ------------------------------------------------------------------ liveness --
 
-    fn liveness(self, @cx: Domain!['k], preds: ArenaMap[Str['k], ArenaVec[(Block['k], Edge['k], usize), 'k], Unkeyed, 'k]) {
-        let scanned: ArenaSet[Str['k], Unkeyed, 'k] = ArenaSet::new(@cx);
-        let pending: ArenaVec[(Str['k], Str['k]), 'k] = ArenaVec::new(@cx);
-        var b = self.emitted.len(&cx);
-        while b > 0usize {
-            b = b - 1usize;
-            let block = self.emitted.at(&cx, b);
-            let used = self.block_reads(@cx, block);
-            var u = 0usize;
-            while u < used.positions(&cx) {
-                match used.key_at(&cx, u) {
-                    Some(name) => {
-                        let added = self.live.insert(@cx, (block.label, name));
-                    },
-                    None => (),
-                };
-                u = u + 1usize;
+    fn liveness(self, @cx: Domain!['k], preds: ArenaVec[ArenaVec[(usize, usize), 'k], 'k]) {
+        let numbered = self.numbered;
+        let scanned: ArenaVec[bool, 'k] = ArenaVec::filled(@cx, numbered.block_count(&cx), false);
+        let pending: ArenaVec[usize, 'k] = ArenaVec::new(@cx);
+        // what each block reads, by value; each block resets its own range
+        let used: ArenaVec[bool, 'k] = ArenaVec::filled(@cx, numbered.value_count(&cx), false);
+        var k = self.emitted_at.len(&cx);
+        while k > 0usize {
+            k = k - 1usize;
+            let b = self.emitted_at.at(&cx, k);
+            self.block_reads(@cx, b, used);
+            var v = numbered.first_value.at(&cx, b);
+            while v < numbered.first_value.at(&cx, b + 1usize) {
+                if used.at(&cx, v) {
+                    self.live.set(@cx, v, true);
+                }
+                v = v + 1usize;
             }
-            scanned.insert(@cx, block.label);
+            scanned.set(@cx, b, true);
             // Predecessors yet to be scanned will read these live parameters on their own.
-            match preds.get(&cx, block.label) {
-                Some(edges) => {
-                    var e = 0usize;
-                    while e < edges.len(&cx) {
-                        let (source, edge, skip) = edges.at(&cx, e);
-                        if scanned.contains(&cx, source.label) {
+            let edges = preds.at(&cx, b);
+            var e = 0usize;
+            while e < edges.len(&cx) {
+                let (source, at) = edges.at(&cx, e);
+                if scanned.at(&cx, source) {
+                    let (_target, skip, args) = numbered.edges.at(&cx, source).at(&cx, at);
+                    var a = 0usize;
+                    while a < args.len(&cx) {
+                        if used.at(&cx, numbered.param(&cx, b, skip + a)) {
+                            pending.push(@cx, args.at(&cx, a));
+                        }
+                        a = a + 1usize;
+                    }
+                }
+                e = e + 1usize;
+            }
+        }
+        // Follow definitions in blocks reached by a late read.
+        var q = 0usize;
+        while q < pending.len(&cx) {
+            let v = pending.at(&cx, q);
+            if !self.live.at(&cx, v) {
+                self.live.set(@cx, v, true);
+                let b = numbered.owner(&cx, v);
+                let block = numbered.block(&cx, b);
+                match param_of(v, numbered.first_value.at(&cx, b), block.params.len(&cx)) {
+                    Some(position) => {
+                        let edges = preds.at(&cx, b);
+                        var e = 0usize;
+                        while e < edges.len(&cx) {
+                            let (source, at) = edges.at(&cx, e);
+                            let (_target, skip, args) = numbered.edges.at(&cx, source).at(&cx, at);
+                            if position >= skip {
+                                pending.push(@cx, args.at(&cx, position - skip));
+                            }
+                            e = e + 1usize;
+                        }
+                    },
+                    None => {
+                        let id = numbered.maker(&cx, v);
+                        let instr = block.instrs.at(&cx, id - numbered.first_instr.at(&cx, b));
+                        if is_pure(&cx, instr.op) {
                             var a = 0usize;
-                            while a < edge.args.len(&cx) {
-                                if used.contains(&cx, block.params.at(&cx, skip + a).name) {
-                                    pending.push(@cx, (source.label, edge.args.at(&cx, a)));
+                            while a < instr.args.len(&cx) {
+                                let read = numbered.arg(&cx, id, a);
+                                if read != no_value() {
+                                    pending.push(@cx, read);
                                 }
                                 a = a + 1usize;
                             }
                         }
-                        e = e + 1usize;
-                    }
-                },
-                None => (),
-            };
-        }
-        // Index definitions in blocks reached by a late read, once per block.
-        let sources: ArenaMap[Str['k], ArenaMap[Str['k], LiveSource, Unkeyed, 'k], Unkeyed, 'k] = ArenaMap::new(@cx);
-        var q = 0usize;
-        while q < pending.len(&cx) {
-            let (label, name) = pending.at(&cx, q);
-            if self.live.insert(@cx, (label, name)) {
-                let block = self.blocks.at(&cx, label);
-                let definitions = match sources.get(&cx, label) {
-                    Some(found) => found,
-                    None => {
-                        let found = live_sources(@cx, block);
-                        sources.insert(@cx, label, found);
-                        found
                     },
-                };
-                match definitions.get(&cx, name) {
-                    Some(origin) => match origin {
-                        ParameterAt(position) => match preds.get(&cx, label) {
-                            Some(edges) => {
-                                var e = 0usize;
-                                while e < edges.len(&cx) {
-                                    let (source, edge, skip) = edges.at(&cx, e);
-                                    if position >= skip {
-                                        pending.push(@cx, (source.label, edge.args.at(&cx, position - skip)));
-                                    }
-                                    e = e + 1usize;
-                                }
-                            },
-                            None => (),
-                        },
-                        PureAt(index) => {
-                            let args = block.instrs.at(&cx, index).args;
-                            var a = 0usize;
-                            while a < args.len(&cx) {
-                                match value_read(&cx, args.at(&cx, a)) {
-                                    Some(read) => pending.push(@cx, (label, read)),
-                                    None => (),
-                                };
-                                a = a + 1usize;
-                            }
-                        },
-                    },
-                    None => (),
                 };
             }
             q = q + 1usize;
         }
     }
 
-    // The names of `block` the C reads, given which parameters of other blocks are live.
-    fn block_reads(self, @cx: Domain!['k], block: Block['k]) -> ArenaSet[Str['k], Unkeyed, 'k] {
-        let used = self.read_scratch;
-        used.clear(@cx);
-        match block.term {
-            Ret(value, _pos) => {
-                let added = used.insert(@cx, value);
-            },
-            Jnz(cond, _then, _other, _pos) => {
-                let added = used.insert(@cx, cond);
-            },
-            Switch(scrutinee, _ty, _arms, _pos) => {
-                if !scrutinee.starts_with(&cx, Str::from_static(&cx, "&")) {
-                    let added = used.insert(@cx, scrutinee);
-                }
-            },
-            _ => (),
-        };
-        let edges = self.outgoing.at(&cx, block.label);
+    // The values of block `b` the C reads, given which parameters of other blocks are live, marked in
+    // `used` over the block's range.
+    fn block_reads(self, @cx: Domain!['k], b: usize, used: ArenaVec[bool, 'k]) {
+        let numbered = self.numbered;
+        let block = numbered.block(&cx, b);
+        var c = numbered.first_value.at(&cx, b);
+        while c < numbered.first_value.at(&cx, b + 1usize) {
+            used.set(@cx, c, false);
+            c = c + 1usize;
+        }
+        let ending = numbered.term_reads.at(&cx, b);
+        var t = 0usize;
+        while t < ending.len(&cx) {
+            used.set(@cx, ending.at(&cx, t), true);
+            t = t + 1usize;
+        }
+        let edges = numbered.edges.at(&cx, b);
         var e = 0usize;
         while e < edges.len(&cx) {
-            let (edge, skip) = edges.at(&cx, e);
-            let target = self.blocks.at(&cx, edge.target);
-            match self.return_index.get(&cx, target.label) {
+            let (target, skip, args) = edges.at(&cx, e);
+            match self.return_index.at(&cx, target) {
                 Some(index) => {
                     // The payload, when it is the value returned, is the scrutinee's, which the switch reads.
                     if index >= skip {
-                        let added = used.insert(@cx, edge.args.at(&cx, index - skip));
+                        used.set(@cx, args.at(&cx, index - skip), true);
                     }
                 },
                 None => {
+                    let params = numbered.block(&cx, target).params.len(&cx);
                     var a = 0usize;
-                    while a < edge.args.len(&cx) && skip + a < target.params.len(&cx) {
-                        if self.live.contains(&cx, (target.label, target.params.at(&cx, skip + a).name)) {
-                            let added = used.insert(@cx, edge.args.at(&cx, a));
+                    while a < args.len(&cx) && skip + a < params {
+                        if self.live.at(&cx, numbered.param(&cx, target, skip + a)) {
+                            used.set(@cx, args.at(&cx, a), true);
                         }
                         a = a + 1usize;
                     }
@@ -550,51 +728,61 @@ exposed(package) impl Plan['k] {
         while i > 0usize {
             i = i - 1usize;
             let instr = block.instrs.at(&cx, i);
+            let id = numbered.instr(&cx, b, i);
             var any_used = false;
             var l = 0usize;
             while l < instr.lhs.len(&cx) {
-                if used.contains(&cx, instr.lhs.at(&cx, l)) {
+                if used.at(&cx, numbered.result(&cx, id, l)) {
                     any_used = true;
                 }
                 l = l + 1usize;
             }
             if any_used || !is_pure(&cx, instr.op) {
-                add_reads(@cx, used, instr);
+                var a = 0usize;
+                while a < instr.args.len(&cx) {
+                    let read = numbered.arg(&cx, id, a);
+                    if read != no_value() {
+                        used.set(@cx, read, true);
+                    }
+                    a = a + 1usize;
+                }
             }
         }
-        used
     }
 
     // The values that need a C variable: live parameters, and the results the C assigns.
     fn c_variables(self, @cx: Domain!['k]) {
-        var b = 0usize;
-        while b < self.emitted.len(&cx) {
-            let block = self.emitted.at(&cx, b);
+        let numbered = self.numbered;
+        var k = 0usize;
+        while k < self.emitted_at.len(&cx) {
+            let b = self.emitted_at.at(&cx, k);
+            let block = numbered.block(&cx, b);
             var p = 0usize;
             while p < block.params.len(&cx) {
-                let key = (block.label, block.params.at(&cx, p).name);
-                if self.live.contains(&cx, key) && !self.arrived.contains(&cx, key) && !self.param_origins.contains(&cx, key) {
-                    let added = self.variables.insert(@cx, key);
+                let v = numbered.param(&cx, b, p);
+                if self.live.at(&cx, v) && self.arrived.at(&cx, v).is_none() && self.param_origins.at(&cx, v) == no_value() {
+                    self.variables.set(@cx, v, true);
                 }
                 p = p + 1usize;
             }
             var i = 0usize;
             while i < block.instrs.len(&cx) {
                 let instr = block.instrs.at(&cx, i);
-                if !self.is_copy(&cx, block.label, i, instr) && !self.is_forwarded_load(&cx, instr) && !self.fused.contains(&cx, (block.label, i))
-                    && !self.in_place.contains(&cx, (block.label, i)) {
+                let id = numbered.instr(&cx, b, i);
+                if self.assigns(&cx, id, instr) {
                     var l = 0usize;
                     while l < instr.lhs.len(&cx) {
-                        let key = (block.label, instr.lhs.at(&cx, l));
-                        if !self.resident.contains(&cx, key) && !self.shared.contains(&cx, key) && (self.live.contains(&cx, key) || !is_pure(&cx, instr.op) && !is_unassigned(&cx, instr.op)) {
-                            let added = self.variables.insert(@cx, key);
+                        let v = numbered.result(&cx, id, l);
+                        if self.resident.at(&cx, v).is_none() && self.shared.at(&cx, v) == no_value()
+                            && (self.live.at(&cx, v) || !is_pure(&cx, instr.op) && !is_unassigned(&cx, instr.op)) {
+                            self.variables.set(@cx, v, true);
                         }
                         l = l + 1usize;
                     }
                 }
                 i = i + 1usize;
             }
-            b = b + 1usize;
+            k = k + 1usize;
         }
     }
 
@@ -602,49 +790,52 @@ exposed(package) impl Plan['k] {
 
     // Values that move along one edge share the C variable they move into; `Plan.share` in plan.py
     // states the rules.
-    fn share(self, @cx: Domain!['k], preds: ArenaMap[Str['k], ArenaVec[(Block['k], Edge['k], usize), 'k], Unkeyed, 'k]) {
+    fn share(self, @cx: Domain!['k], preds: ArenaVec[ArenaVec[(usize, usize), 'k], 'k]) {
         var a = 0usize;
-        while a < self.emitted.len(&cx) {
-            self.arrive(@cx, self.emitted.at(&cx, a), preds);
+        while a < self.emitted_at.len(&cx) {
+            self.arrive(@cx, self.emitted_at.at(&cx, a), preds);
             a = a + 1usize;
         }
         var k = 0usize;
-        while k < self.emitted.len(&cx) {
-            let block = self.emitted.at(&cx, k);
+        while k < self.emitted_at.len(&cx) {
+            let b = self.emitted_at.at(&cx, k);
             // Nothing moves along an edge without arguments.
-            let edges_here = self.outgoing.at(&cx, block.label);
+            let edges_here = self.numbered.edges.at(&cx, b);
             var moving = false;
             var q = 0usize;
             while !moving && q < edges_here.len(&cx) {
-                let (edge, _skip) = edges_here.at(&cx, q);
-                moving = !edge.args.is_empty(&cx);
+                let (_target, _skip, args) = edges_here.at(&cx, q);
+                moving = !args.is_empty(&cx);
                 q = q + 1usize;
             }
             if moving {
-                self.share_block(@cx, block);
+                self.share_block(@cx, b);
             }
             k = k + 1usize;
         }
     }
 
-    // The payloads that arrive where the scrutinee of a switch ending `block` lies (`arrived`).
-    fn arrive(self, @cx: Domain!['k], block: Block['k], preds: ArenaMap[Str['k], ArenaVec[(Block['k], Edge['k], usize), 'k], Unkeyed, 'k]) {
-        let label = block.label;
-        match block.term {
+    // The payloads that arrive where the scrutinee of a switch ending block `b` lies (`arrived`).
+    fn arrive(self, @cx: Domain!['k], b: usize, preds: ArenaVec[ArenaVec[(usize, usize), 'k], 'k]) {
+        let numbered = self.numbered;
+        match numbered.block(&cx, b).term {
             Switch(scrutinee, _ty, arms, _pos) => {
-                let unshared = match self.variable(@cx, label, scrutinee) {
-                    Some(key) => !self.shared_params.contains(&cx, key),
-                    None => false,
-                };
-                if unshared {
+                // A scrutinee in a place lies in no variable.
+                if scrutinee.starts_with(&cx, Str::from_static(&cx, "&")) {
+                    return;
+                }
+                let s = numbered.term_reads.at(&cx, b).at(&cx, 0usize);
+                let held = self.variable_of(&cx, s);
+                if held != no_value() && !self.shared_params.at(&cx, held) {
                     var r = 0usize;
                     while r < arms.len(&cx) {
                         let arm = arms.at(&cx, r);
-                        let target = self.blocks.at(&cx, arm.edge.target);
-                        if !self.return_index.contains(&cx, target.label) && !target.label.eq(&cx, label)
-                            && preds.at(&cx, target.label).len(&cx) == 1usize && !target.params.is_empty(&cx) {
-                            self.arrived.insert(@cx, (target.label, target.params.at(&cx, 0usize).name), (label, scrutinee, arm.variant));
-                            self.moved.insert(@cx, (target.label, target.params.at(&cx, 0usize).name));
+                        let target = numbered.position(&cx, arm.edge.target);
+                        if self.return_index.at(&cx, target).is_none() && target != b
+                            && preds.at(&cx, target).len(&cx) == 1usize && !numbered.block(&cx, target).params.is_empty(&cx) {
+                            let payload = numbered.param(&cx, target, 0usize);
+                            self.arrived.set(@cx, payload, Option::Some.((s, arm.variant)));
+                            self.moved.set(@cx, payload, true);
                         }
                         r = r + 1usize;
                     }
@@ -654,75 +845,72 @@ exposed(package) impl Plan['k] {
         };
     }
 
-    // `share` in one block that passes something along an edge.
-    fn share_block(self, @cx: Domain!['k], block: Block['k]) {
-        let label = block.label;
+    // `share` in block `b`, which passes something along an edge.
+    fn share_block(self, @cx: Domain!['k], b: usize) {
+        let numbered = self.numbered;
+        let block = numbered.block(&cx, b);
+        let first = numbered.first_value.at(&cx, b);
+        let count = numbered.first_value.at(&cx, b + 1usize) - first;
         // The variable the block's payload is read in (`arrived`), which no value of the block is made in.
-        let arrival = if block.params.is_empty(&cx) {
-            Option::None
-        } else if self.arrived.contains(&cx, (label, block.params.at(&cx, 0usize).name)) {
-            self.variable(@cx, label, block.params.at(&cx, 0usize).name)
+        let arrival = if block.params.is_empty(&cx) || self.arrived.at(&cx, first).is_none() {
+            no_value()
         } else {
-            Option::None
+            self.variable_of(&cx, first)
         };
-        let reads: ArenaMap[Str['k], usize, Unkeyed, 'k] = ArenaMap::new(@cx);
-        let assigned: ArenaSet[Str['k], Unkeyed, 'k] = ArenaSet::new(@cx);
+        // by offset into the block's values
+        let reads: ArenaVec[usize, 'k] = ArenaVec::filled(@cx, count, 0usize);
+        let assigned: ArenaVec[bool, 'k] = ArenaVec::filled(@cx, count, false);
         var i = 0usize;
         while i < block.instrs.len(&cx) {
             let instr = block.instrs.at(&cx, i);
+            let id = numbered.instr(&cx, b, i);
             var g = 0usize;
             while g < instr.args.len(&cx) {
-                match value_read(&cx, instr.args.at(&cx, g)) {
-                    Some(v) => {
-                        reads.insert(@cx, v, reads.get_or(&cx, v, 0usize) + 1usize);
-                    },
-                    None => (),
-                };
+                let read = numbered.arg(&cx, id, g);
+                if read != no_value() {
+                    reads.set(@cx, read - first, reads.at(&cx, read - first) + 1usize);
+                }
                 g = g + 1usize;
             }
-            if !self.is_copy(&cx, label, i, instr) && !self.is_forwarded_load(&cx, instr) && !self.fused.contains(&cx, (label, i))
-                && !self.in_place.contains(&cx, (label, i)) {
+            if self.assigns(&cx, id, instr) {
                 var l = 0usize;
                 while l < instr.lhs.len(&cx) {
-                    assigned.insert(@cx, instr.lhs.at(&cx, l));
+                    assigned.set(@cx, numbered.result(&cx, id, l) - first, true);
                     l = l + 1usize;
                 }
             }
             i = i + 1usize;
         }
-        let ending = term_reads(@cx, block.term);
-        let edges = self.outgoing.at(&cx, block.label);
-        var e = 0usize;
-        while e < edges.len(&cx) {
-            let (edge, _skip) = edges.at(&cx, e);
-            ending.append(@cx, edge.args);
-            e = e + 1usize;
-        }
+        let ending = numbered.term_reads.at(&cx, b);
         var t = 0usize;
         while t < ending.len(&cx) {
-            reads.insert(@cx, ending.at(&cx, t), reads.get_or(&cx, ending.at(&cx, t), 0usize) + 1usize);
+            reads.set(@cx, ending.at(&cx, t) - first, reads.at(&cx, ending.at(&cx, t) - first) + 1usize);
             t = t + 1usize;
+        }
+        let edges = numbered.edges.at(&cx, b);
+        var e = 0usize;
+        while e < edges.len(&cx) {
+            let (_target, _skip, args) = edges.at(&cx, e);
+            var a = 0usize;
+            while a < args.len(&cx) {
+                reads.set(@cx, args.at(&cx, a) - first, reads.at(&cx, args.at(&cx, a) - first) + 1usize);
+                a = a + 1usize;
+            }
+            e = e + 1usize;
         }
         var f = 0usize;
         while f < edges.len(&cx) {
-            let (edge, skip) = edges.at(&cx, f);
-            let target = self.blocks.at(&cx, edge.target);
-            if !self.return_index.contains(&cx, target.label) && !target.label.eq(&cx, label) {
+            let (target, skip, args) = edges.at(&cx, f);
+            if self.return_index.at(&cx, target).is_none() && target != b {
+                let params = numbered.block(&cx, target).params.len(&cx);
                 var a = 0usize;
-                while a < edge.args.len(&cx) && skip + a < target.params.len(&cx) {
-                    let param = target.params.at(&cx, skip + a).name;
-                    let arg = edge.args.at(&cx, a);
-                    let into = match arrival {
-                        Some(held) => {
-                            let (at, name) = held;
-                            at.eq(&cx, target.label) && name.eq(&cx, param)
-                        },
-                        None => false,
-                    };
-                    if assigned.contains(&cx, arg) && is_at(reads.get(&cx, arg), 1usize) && !self.resident.contains(&cx, (label, arg))
-                        && self.live.contains(&cx, (target.label, param)) && !self.shared_params.contains(&cx, (target.label, param)) && !into {
-                        self.shared.insert(@cx, (label, arg), (target.label, param));
-                        self.moved.insert(@cx, (label, arg));
+                while a < args.len(&cx) && skip + a < params {
+                    let param = numbered.param(&cx, target, skip + a);
+                    let arg = args.at(&cx, a);
+                    if assigned.at(&cx, arg - first) && reads.at(&cx, arg - first) == 1usize && self.resident.at(&cx, arg).is_none()
+                        && self.live.at(&cx, param) && !self.shared_params.at(&cx, param) && param != arrival {
+                        self.shared.set(@cx, arg, param);
+                        self.moved.set(@cx, arg, true);
                     }
                     a = a + 1usize;
                 }
@@ -733,66 +921,69 @@ exposed(package) impl Plan['k] {
 
     // ---------------------------------------------------------- homed parameters --
 
-    fn predecessors(self, @cx: Domain!['k]) -> ArenaMap[Str['k], ArenaVec[(Block['k], Edge['k], usize), 'k], Unkeyed, 'k] {
-        // block label -> each (block, edge, skip) of an edge into it
-        let preds: ArenaMap[Str['k], ArenaVec[(Block['k], Edge['k], usize), 'k], Unkeyed, 'k] = ArenaMap::new(@cx);
-        var b = 0usize;
-        while b < self.emitted.len(&cx) {
-            let block = self.emitted.at(&cx, b);
-            let edges = term_edges(@cx, block.term);
-            self.outgoing.insert(@cx, block.label, edges);
+    // block -> each (block, index among its edges) of an edge into it from an emitted block; and each
+    // emitted block's `outgoing`.
+    fn predecessors(self, @cx: Domain!['k]) -> ArenaVec[ArenaVec[(usize, usize), 'k], 'k] {
+        let numbered = self.numbered;
+        let preds: ArenaVec[ArenaVec[(usize, usize), 'k], 'k] = ArenaVec::new(@cx);
+        var p = 0usize;
+        while p < numbered.block_count(&cx) {
+            preds.push(@cx, ArenaVec::new(@cx));
+            p = p + 1usize;
+        }
+        var k = 0usize;
+        while k < self.emitted_at.len(&cx) {
+            let b = self.emitted_at.at(&cx, k);
+            self.outgoing.set(@cx, b, term_edges(@cx, numbered.block(&cx, b).term));
+            let edges = numbered.edges.at(&cx, b);
             var e = 0usize;
             while e < edges.len(&cx) {
-                let (edge, skip) = edges.at(&cx, e);
-                match preds.get(&cx, edge.target) {
-                    Some(found) => found.push(@cx, (block, edge, skip)),
-                    None => {
-                        let fresh: ArenaVec[(Block['k], Edge['k], usize), 'k] = ArenaVec::new(@cx);
-                        fresh.push(@cx, (block, edge, skip));
-                        let unit = preds.insert(@cx, edge.target, fresh);
-                    },
-                };
+                let (target, _skip, _args) = edges.at(&cx, e);
+                preds.at(&cx, target).push(@cx, (b, e));
                 e = e + 1usize;
             }
-            b = b + 1usize;
+            k = k + 1usize;
         }
         preds
     }
 
     // The original parameter of each block parameter that forwards one, in one pass over the blocks
     // in reverse postorder (`forwarded_params` in plan.py, which states the rule).
-    fn forwarded_params(self, @cx: Domain!['k], preds: ArenaMap[Str['k], ArenaVec[(Block['k], Edge['k], usize), 'k], Unkeyed, 'k]) {
-        if self.emitted.len(&cx) <= 1usize {
+    fn forwarded_params(self, @cx: Domain!['k], preds: ArenaVec[ArenaVec[(usize, usize), 'k], 'k]) {
+        if self.emitted_at.len(&cx) <= 1usize {
             return;
         }
+        let numbered = self.numbered;
         let order = self.reverse_postorder(@cx);
-        let rank: ArenaMap[Str['k], usize, Unkeyed, 'k] = ArenaMap::new(@cx);
+        let rank: ArenaVec[usize, 'k] = ArenaVec::filled(@cx, numbered.block_count(&cx), no_value());
         var r = 0usize;
         while r < order.len(&cx) {
-            rank.insert(@cx, self.emitted.at(&cx, order.at(&cx, r)).label, r);
+            rank.set(@cx, self.emitted_at.at(&cx, order.at(&cx, r)), r);
             r = r + 1usize;
         }
-        let keys: ArenaVec[(Str['k], Str['k]), 'k] = ArenaVec::new(@cx);
-        let indices: ArenaMap[(Str['k], Str['k]), usize, Unkeyed, 'k] = ArenaMap::new(@cx);
-        var b = 0usize;
-        while b < self.emitted.len(&cx) {
-            let block = self.emitted.at(&cx, b);
+        // the live parameters with a variable of their own, and each one's index among them
+        let keys: ArenaVec[usize, 'k] = ArenaVec::new(@cx);
+        let indices: ArenaVec[usize, 'k] = ArenaVec::filled(@cx, numbered.value_count(&cx), no_value());
+        var k = 0usize;
+        while k < self.emitted_at.len(&cx) {
+            let b = self.emitted_at.at(&cx, k);
+            let block = numbered.block(&cx, b);
             var p = 0usize;
             while p < block.params.len(&cx) {
                 let binding = block.params.at(&cx, p);
-                let key = (block.label, binding.name);
+                let v = numbered.param(&cx, b, p);
                 // Never fits any edge parameter type but has no C variable to share.
                 let represented = match binding.ty {
                     Never => false,
                     _ => true,
                 };
-                if represented && binding.name.starts_with(&cx, Str::from_static(&cx, "%")) && self.live.contains(&cx, key) {
-                    indices.insert(@cx, key, keys.len(&cx));
-                    keys.push(@cx, key);
+                if represented && binding.name.starts_with(&cx, Str::from_static(&cx, "%")) && self.live.at(&cx, v) {
+                    indices.set(@cx, v, keys.len(&cx));
+                    keys.push(@cx, v);
                 }
                 p = p + 1usize;
             }
-            b = b + 1usize;
+            k = k + 1usize;
         }
         // Each parameter's range of `args`, each argument with whether a back edge passes it; the
         // parameters no edge passes a value to: payloads, and those no edge reaches.
@@ -802,41 +993,40 @@ exposed(package) impl Plan['k] {
         let backs: ArenaVec[bool, 'k] = ArenaVec::new(@cx);
         let fixed: ArenaSet[usize, Unkeyed, 'k] = ArenaSet::new(@cx);
         let payloads: ArenaSet[usize, Unkeyed, 'k] = ArenaSet::new(@cx);
-        b = 0usize;
-        while b < self.emitted.len(&cx) {
-            let block = self.emitted.at(&cx, b);
-            let edges = preds.get_or(&cx, block.label, ArenaVec::new(@cx));
+        k = 0usize;
+        while k < self.emitted_at.len(&cx) {
+            let b = self.emitted_at.at(&cx, k);
+            let block = numbered.block(&cx, b);
+            let edges = preds.at(&cx, b);
             var p = 0usize;
             while p < block.params.len(&cx) {
-                match indices.get(&cx, (block.label, block.params.at(&cx, p).name)) {
-                    Some(i) => {
-                        let start = args.len(&cx);
-                        var e = 0usize;
-                        while e < edges.len(&cx) {
-                            let (source, edge, skip) = edges.at(&cx, e);
-                            if p < skip {
-                                payloads.insert(@cx, i);
-                            } else {
-                                args.push(@cx, indices.get_or(&cx, (source.label, edge.args.at(&cx, p - skip)), unknown));
-                                // A source the entry does not reach comes after every block.
-                                let from = rank.get_or(&cx, source.label, order.len(&cx));
-                                backs.push(@cx, match rank.get(&cx, block.label) {
-                                    Some(to) => from >= to,
-                                    None => true,
-                                });
-                            }
-                            e = e + 1usize;
+                let i = indices.at(&cx, numbered.param(&cx, b, p));
+                if i != no_value() {
+                    let start = args.len(&cx);
+                    var e = 0usize;
+                    while e < edges.len(&cx) {
+                        let (source, at) = edges.at(&cx, e);
+                        let (_target, skip, passed) = numbered.edges.at(&cx, source).at(&cx, at);
+                        if p < skip {
+                            payloads.insert(@cx, i);
+                        } else {
+                            let arg = indices.at(&cx, passed.at(&cx, p - skip));
+                            args.push(@cx, if arg == no_value() { unknown } else { arg });
+                            // A source the entry does not reach comes after every block.
+                            let from = if rank.at(&cx, source) == no_value() { order.len(&cx) } else { rank.at(&cx, source) };
+                            let to = rank.at(&cx, b);
+                            backs.push(@cx, to == no_value() || from >= to);
                         }
-                        incoming.push(@cx, (start, args.len(&cx)));
-                        if edges.is_empty(&cx) || payloads.contains(&cx, i) {
-                            fixed.insert(@cx, i);
-                        }
-                    },
-                    None => (),
-                };
+                        e = e + 1usize;
+                    }
+                    incoming.push(@cx, (start, args.len(&cx)));
+                    if edges.is_empty(&cx) || payloads.contains(&cx, i) {
+                        fixed.insert(@cx, i);
+                    }
+                }
                 p = p + 1usize;
             }
-            b = b + 1usize;
+            k = k + 1usize;
         }
         let origins: ArenaVec[usize, 'k] = ArenaVec::new(@cx);
         var i = 0usize;
@@ -846,36 +1036,35 @@ exposed(package) impl Plan['k] {
         }
         var o = 0usize;
         while o < order.len(&cx) {
-            let block = self.emitted.at(&cx, order.at(&cx, o));
+            let b = self.emitted_at.at(&cx, order.at(&cx, o));
+            let block = numbered.block(&cx, b);
             var p = 0usize;
             while p < block.params.len(&cx) {
-                match indices.get(&cx, (block.label, block.params.at(&cx, p).name)) {
-                    Some(i) => if !fixed.contains(&cx, i) {
-                        // The one original the forward edges bring, `unknown` while none has, and
-                        // whether they agree on one and each back edge brings the parameter back.
-                        var original = unknown;
-                        var forwards = true;
-                        let (start, end) = incoming.at(&cx, i);
-                        var a = start;
-                        while forwards && a < end {
-                            let arg = args.at(&cx, a);
-                            if backs.at(&cx, a) {
-                                forwards = brings_back(@cx, i, arg, incoming, args, fixed, unknown);
-                            } else if arg == unknown {
-                                forwards = false;
-                            } else {
-                                let from = origins.at(&cx, arg);
-                                forwards = original == unknown || original == from;
-                                original = from;
-                            }
-                            a = a + 1usize;
+                let i = indices.at(&cx, numbered.param(&cx, b, p));
+                if i != no_value() && !fixed.contains(&cx, i) {
+                    // The one original the forward edges bring, `unknown` while none has, and
+                    // whether they agree on one and each back edge brings the parameter back.
+                    var original = unknown;
+                    var forwards = true;
+                    let (start, end) = incoming.at(&cx, i);
+                    var a = start;
+                    while forwards && a < end {
+                        let arg = args.at(&cx, a);
+                        if backs.at(&cx, a) {
+                            forwards = brings_back(@cx, i, arg, incoming, args, fixed, unknown);
+                        } else if arg == unknown {
+                            forwards = false;
+                        } else {
+                            let from = origins.at(&cx, arg);
+                            forwards = original == unknown || original == from;
+                            original = from;
                         }
-                        if forwards && original != unknown {
-                            origins.set(@cx, i, original);
-                        }
-                    },
-                    None => (),
-                };
+                        a = a + 1usize;
+                    }
+                    if forwards && original != unknown {
+                        origins.set(@cx, i, original);
+                    }
+                }
                 p = p + 1usize;
             }
             o = o + 1usize;
@@ -886,9 +1075,9 @@ exposed(package) impl Plan['k] {
             if origin != i && !payloads.contains(&cx, origin) {
                 let key = keys.at(&cx, i);
                 let original = keys.at(&cx, origin);
-                self.param_origins.insert(@cx, key, original);
-                self.shared_params.insert(@cx, key);
-                self.shared_params.insert(@cx, original);
+                self.param_origins.set(@cx, key, original);
+                self.shared_params.set(@cx, key, true);
+                self.shared_params.set(@cx, original, true);
             }
             i = i + 1usize;
         }
@@ -897,22 +1086,23 @@ exposed(package) impl Plan['k] {
     // The emitted blocks the entry reaches, by index, in reverse postorder (`core::reverse_postorder`)
     // of the edges between them.
     fn reverse_postorder(self, @cx: Domain!['k]) -> ArenaVec[usize, 'k] {
-        let position: ArenaMap[Str['k], usize, Unkeyed, 'k] = ArenaMap::new(@cx);
+        let numbered = self.numbered;
+        let position: ArenaVec[usize, 'k] = ArenaVec::filled(@cx, numbered.block_count(&cx), no_value());
         var k = 0usize;
-        while k < self.emitted.len(&cx) {
-            position.insert(@cx, self.emitted.at(&cx, k).label, k);
+        while k < self.emitted_at.len(&cx) {
+            position.set(@cx, self.emitted_at.at(&cx, k), k);
             k = k + 1usize;
         }
         C::reverse_postorder(@cx, |@cx, b: usize| {
-            let edges = self.outgoing.at(&cx, self.emitted.at(&cx, b).label);
+            let edges = numbered.edges.at(&cx, self.emitted_at.at(&cx, b));
             let targets: ArenaVec[usize, 'k] = ArenaVec::new(@cx);
             var e = 0usize;
             while e < edges.len(&cx) {
-                let (edge, _skip) = edges.at(&cx, e);
-                match position.get(&cx, edge.target) {
-                    Some(t) => targets.push(@cx, t),
-                    None => (),
-                };
+                let (target, _skip, _args) = edges.at(&cx, e);
+                let t = position.at(&cx, target);
+                if t != no_value() {
+                    targets.push(@cx, t);
+                }
                 e = e + 1usize;
             }
             targets
@@ -921,7 +1111,7 @@ exposed(package) impl Plan['k] {
 
     // Components of a block parameter written where they end up (`homed`); `Plan.home_params` in
     // plan.py states the rules.
-    fn home_params(self, @cx: Domain!['k], preds: ArenaMap[Str['k], ArenaVec[(Block['k], Edge['k], usize), 'k], Unkeyed, 'k],
+    fn home_params(self, @cx: Domain!['k], preds: ArenaVec[ArenaVec[(usize, usize), 'k], 'k],
         components: ArenaMap[(Str['k], usize), ArenaVec[Str['k], 'k], Unkeyed, 'k]) {
         let alias: ArenaMap[Str['k], Str['k], Unkeyed, 'k] = ArenaMap::new(@cx);
         let stored: ArenaMap[Str['k], Str['k], Unkeyed, 'k] = ArenaMap::new(@cx);
@@ -938,11 +1128,17 @@ exposed(package) impl Plan['k] {
                 destructs = target.instrs.at(&cx, d).op.is(&cx, "destruct");
                 d = d + 1usize;
             }
-            if destructs && !target.params.is_empty(&cx) {
-                match preds.get(&cx, target.label) {
-                    Some(into) => self.home_block(@cx, target, into, components, alias, stored, reads),
-                    None => (),
-                };
+            let edges = preds.at(&cx, self.emitted_at.at(&cx, t));
+            if destructs && !target.params.is_empty(&cx) && !edges.is_empty(&cx) {
+                let into: ArenaVec[(Block['k], Edge['k], usize), 'k] = ArenaVec::new(@cx);
+                var p = 0usize;
+                while p < edges.len(&cx) {
+                    let (source, at) = edges.at(&cx, p);
+                    let (edge, skip) = self.outgoing.at(&cx, source).at(&cx, at);
+                    into.push(@cx, (self.numbered.block(&cx, source), edge, skip));
+                    p = p + 1usize;
+                }
+                self.home_block(@cx, target, into, components, alias, stored, reads);
             }
             t = t + 1usize;
         }
@@ -988,7 +1184,7 @@ exposed(package) impl Plan['k] {
             j = j + 1usize;
         }
         let ending = term_reads(@cx, target.term);
-        let edges = self.outgoing.at(&cx, target.label);
+        let edges = self.outgoing_of(&cx, target.label);
         var e = 0usize;
         while e < edges.len(&cx) {
             let (edge, _skip) = edges.at(&cx, e);
@@ -1005,7 +1201,7 @@ exposed(package) impl Plan['k] {
         var pi = 0usize;
         while pi < target.params.len(&cx) {
             let p = target.params.at(&cx, pi).name;
-            if self.live.contains(&cx, (label, p)) && !self.shared_params.contains(&cx, (label, p)) {
+            if self.is_live(&cx, label, p) && !self.is_shared_param(&cx, label, p) {
                 match read_once(reads.get(&cx, p), n) {
                     Some(d) => {
                         let destruct = instrs.at(&cx, d);
@@ -1048,17 +1244,15 @@ exposed(package) impl Plan['k] {
                     if all {
                         homes.push(@cx, (k, path));
                         chosen.push(@cx, path);
-                        let added = self.unwritten.insert(@cx, (label, s));
-                        self.resident.insert(@cx, (label, c), path);
-                        let moved = self.moved.insert(@cx, (label, c));
+                        self.unwritten.set(@cx, self.instr_of(&cx, label, s), true);
+                        self.set_resident(@cx, label, c, path);
                         var m = 0usize;
                         while m < n {
                             let lhs = instrs.at(&cx, m).lhs;
                             var h = 0usize;
                             while h < lhs.len(&cx) {
                                 if find(&cx, alias, lhs.at(&cx, h)).eq(&cx, class) {
-                                    self.resident.insert(@cx, (label, lhs.at(&cx, h)), path);
-                                    let also = self.moved.insert(@cx, (label, lhs.at(&cx, h)));
+                                    self.set_resident(@cx, label, lhs.at(&cx, h), path);
                                 }
                                 h = h + 1usize;
                             }
@@ -1072,13 +1266,13 @@ exposed(package) impl Plan['k] {
         }
         if !homes.is_empty(&cx) {
             let param = (label, target.params.at(&cx, pi).name);
-            self.homed.insert(@cx, param, homes);
+            self.homed.set(@cx, self.numbered.read(&cx, label, target.params.at(&cx, pi).name), Option::Some.(homes));
             var q = 0usize;
             while q < preds.len(&cx) {
                 let (block, edge, skip) = preds.at(&cx, q);
                 let arg = edge.args.at(&cx, pi - skip);
                 if self.made_at(&cx, block, arg, param) < block.instrs.len(&cx) {
-                    let added = self.made_home.insert(@cx, (block.label, arg));
+                    self.made_home.set(@cx, self.numbered.read(&cx, block.label, arg), true);
                 }
                 q = q + 1usize;
             }
@@ -1125,7 +1319,7 @@ exposed(package) impl Plan['k] {
     fn made_at(self, &cx: Domain!['k], block: Block['k], arg: Str['k], param: (Str['k], Str['k])) -> usize {
         let n = block.instrs.len(&cx);
         let (param_block, param_name) = param;
-        match self.shared.get(&cx, (block.label, arg)) {
+        match self.shared_of(&cx, block.label, arg) {
             Some(found) => {
                 let (into, name) = found;
                 if into.eq(&cx, param_block) && name.eq(&cx, param_name) {
@@ -1198,7 +1392,7 @@ exposed(package) impl Plan['k] {
         }
         if made {
             let ending = term_reads(@cx, block.term);
-            let edges = self.outgoing.at(&cx, block.label);
+            let edges = self.outgoing_of(&cx, block.label);
             var e = 0usize;
             while e < edges.len(&cx) {
                 let (other, _skip) = edges.at(&cx, e);
@@ -1219,7 +1413,10 @@ exposed(package) impl Plan['k] {
             return true;
         }
         let source = if construct {
-            self.resident.get_or(&cx, (label, instrs.at(&cx, at).args.at(&cx, k)), Str::from_static(&cx, "%"))
+            match self.resident_of(&cx, label, instrs.at(&cx, at).args.at(&cx, k)) {
+                Some(path) => path,
+                None => Str::from_static(&cx, "%"),
+            }
         } else {
             // Nor in a variable the edge assigns before it.
             match self.variable(@cx, label, arg) {
@@ -1231,7 +1428,7 @@ exposed(package) impl Plan['k] {
                 },
                 None => (),
             };
-            match self.resident.get(&cx, (label, arg)) {
+            match self.resident_of(&cx, label, arg) {
                 Some(whole) => Buffer!::new().writef_with(&cx, f"{whole}.{part}").save(@cx),
                 None => Str::from_static(&cx, "%"),
             }
@@ -1253,23 +1450,38 @@ exposed(package) impl Plan['k] {
     // copies and forwarded loads that read another value's variable and the scrutinees payloads
     // arrive from; none when it lies in a place.
     fn variable(self, @cx: Domain!['k], label: Str['k], name: Str['k]) -> Option[(Str['k], Str['k])] {
-        let path = self.resident.get_or(&cx, (label, name), self.copied.get_or(&cx, (label, name), name));
-        if path.starts_with(&cx, Str::from_static(&cx, "&")) {
-            return Option::None;
+        let v = self.value_of(&cx, label, name);
+        if v == no_value() {
+            // A name the block does not define lies where it says.
+            return if name.starts_with(&cx, Str::from_static(&cx, "&")) { Option::None } else { Option::Some.((label, root_of(&cx, name))) };
         }
-        let value = root_of(&cx, path);
-        match self.arrived.get(&cx, (label, value)) {
-            Some(found) => {
-                let (source, scrutinee, _variant) = found;
-                self.variable(@cx, source, scrutinee)
+        let held = self.variable_of(&cx, v);
+        if held == no_value() { Option::None } else { Option::Some.(self.named(&cx, held)) }
+    }
+
+    // `variable` of the value `v`, `no_value()` for none.
+    fn variable_of(self, &cx: Domain!['k], v: usize) -> usize {
+        let root = match self.resident.at(&cx, v) {
+            Some(path) => {
+                if path.starts_with(&cx, Str::from_static(&cx, "&")) {
+                    return no_value();
+                }
+                self.numbered.read(&cx, self.numbered.owner_label(&cx, v), root_of(&cx, path))
             },
-            None => Option::Some.(self.param_origins.get_or(&cx, (label, value), (label, value))),
+            None => if self.copied.at(&cx, v) == no_value() { v } else { self.copied.at(&cx, v) },
+        };
+        match self.arrived.at(&cx, root) {
+            Some(found) => {
+                let (scrutinee, _variant) = found;
+                self.variable_of(&cx, scrutinee)
+            },
+            None => if self.param_origins.at(&cx, root) == no_value() { root } else { self.param_origins.at(&cx, root) },
         }
     }
 
     // The value `name` of block `label` lies at a path overlapping `path`.
     fn lies_over(self, &cx: Domain!['k], label: Str['k], name: Str['k], path: Str['k]) -> bool {
-        match self.resident.get(&cx, (label, name)) {
+        match self.resident_of(&cx, label, name) {
             Some(at) => overlap(&cx, at, path),
             None => false,
         }
@@ -1277,99 +1489,116 @@ exposed(package) impl Plan['k] {
 
     // ---------------------------------------------------------------- residences --
 
-    // Which values of `block` are read where they lie, and what that saves; `Plan::residences` in
+    // Which values of block `b` are read where they lie, and what that saves; `Plan::residences` in
     // plan.py states the rules. A candidate is (path, the first index after the instruction that took
     // the class's first value out of the path, the adapter call it waits on).
-    fn residences(self, @cx: Domain!['k], block: Block['k], components: ArenaMap[(Str['k], usize), ArenaVec[Str['k], 'k], Unkeyed, 'k],
+    fn residences(self, @cx: Domain!['k], b: usize, components: ArenaMap[(Str['k], usize), ArenaVec[Str['k], 'k], Unkeyed, 'k],
         adapters: ArenaMap[Str['k], Adapter['k], Unkeyed, 'k], shapes: ArenaMap[(Str['k], usize), Type['k], Unkeyed, 'k],
         scratch: Scratch['k]) {
+        let numbered = self.numbered;
+        let block = numbered.block(&cx, b);
         let label = block.label;
         let instrs = block.instrs;
         let n = instrs.len(&cx);
         // Nothing lies anywhere, nor is stored in place, in a block with no load, destruct, construct
         // or call.
         var busy = false;
-        var b = 0usize;
-        while !busy && b < n {
-            let op = instrs.at(&cx, b).op;
+        var z = 0usize;
+        while !busy && z < n {
+            let op = instrs.at(&cx, z).op;
             busy = op.is(&cx, "load") || op.is(&cx, "destruct") || op.is(&cx, "construct") || op.is(&cx, "call");
-            b = b + 1usize;
+            z = z + 1usize;
         }
         if !busy {
             return;
         }
+        let first = numbered.first_value.at(&cx, b);
+        let base = numbered.first_instr.at(&cx, b);
+        let values = numbered.first_value.at(&cx, b + 1usize) - first;
         let alias = scratch.alias;
-        alias.clear(@cx);
+        reset(@cx, alias, values, no_value());
+        let candidates = scratch.candidates;
+        reset(@cx, candidates, values, Option::None);
+        let lent = scratch.lent;
+        reset(@cx, lent, n, Option::None);
         let stored = scratch.stored;
         stored.clear(@cx);
-        // path -> the type of the value there that a destruct took apart
         let held = scratch.held;
         held.clear(@cx);
-        let candidates = scratch.candidates;
-        candidates.clear(@cx);
-        // adapter call index -> (class, path) of each borrowed value, in the order handed back
-        let lent = scratch.lent;
-        lent.clear(@cx);
         var i = 0usize;
         while i < n {
             let instr = instrs.at(&cx, i);
+            let id = base + i;
             let op = instr.op;
             let a = instr.args;
             if (op.is(&cx, "copy") || op.is(&cx, "open") || op.is(&cx, "pack")) && a.at(&cx, 0usize).starts_with(&cx, Str::from_static(&cx, "%")) {
-                alias.insert(@cx, instr.lhs.at(&cx, 0usize), find(&cx, alias, a.at(&cx, 0usize)));
+                alias.set(@cx, numbered.result(&cx, id, 0usize) - first, class(&cx, alias, first, numbered.arg(&cx, id, 0usize)));
             } else if op.is(&cx, "store") && self.forwarded.contains(&cx, a.at(&cx, 0usize)) {
-                stored.insert(@cx, a.at(&cx, 0usize), a.at(&cx, 1usize));
+                stored.insert(@cx, a.at(&cx, 0usize), numbered.arg(&cx, id, 1usize));
             } else if op.is(&cx, "load") && self.forwarded.contains(&cx, a.at(&cx, 0usize)) {
-                alias.insert(@cx, instr.lhs.at(&cx, 0usize), find(&cx, alias, stored.at(&cx, a.at(&cx, 0usize))));
+                alias.set(@cx, numbered.result(&cx, id, 0usize) - first, class(&cx, alias, first, stored.at(&cx, a.at(&cx, 0usize))));
             } else if op.is(&cx, "load") && is_place(&cx, a.at(&cx, 0usize)) {
-                candidates.insert(@cx, instr.lhs.at(&cx, 0usize), (a.at(&cx, 0usize), i + 1usize, Option::None));
-            } else if op.is(&cx, "destruct") && components.contains(&cx, (label, i)) && !(i > 0usize && lent.contains(&cx, i - 1usize)) {
+                candidates.set(@cx, numbered.result(&cx, id, 0usize) - first, Option::Some.((a.at(&cx, 0usize), i + 1usize, Option::None)));
+            } else if op.is(&cx, "destruct") && components.contains(&cx, (label, i)) && !(i > 0usize && lent.at(&cx, i - 1usize).is_some()) {
                 let source = a.at(&cx, 0usize);
-                let (path, from, waits) = if is_place(&cx, source) {
+                // A raw target is no class of its own: it lies where it says.
+                let (path, from, waits) = if is_place(&cx, source) || !source.starts_with(&cx, Str::from_static(&cx, "%")) {
                     (source, i + 1usize, Option::None)
                 } else {
-                    let c = find(&cx, alias, source);
-                    candidates.get_or(&cx, c, (c, i + 1usize, Option::None))
+                    let c = class(&cx, alias, first, numbered.arg(&cx, id, 0usize));
+                    match candidates.at(&cx, c - first) {
+                        Some(found) => found,
+                        None => (numbered.name(&cx, c), i + 1usize, Option::None),
+                    }
                 };
                 held.insert(@cx, path, shapes.at(&cx, (label, i)));
                 let parts = components.at(&cx, (label, i));
                 var k = 0usize;
                 while k < instr.lhs.len(&cx) && k < parts.len(&cx) {
-                    candidates.insert(@cx, instr.lhs.at(&cx, k), (Buffer!::new().write(&cx, path).put(".").write(&cx, parts.at(&cx, k)).save(@cx), from, waits));
+                    candidates.set(@cx, numbered.result(&cx, id, k) - first,
+                        Option::Some.((Buffer!::new().write(&cx, path).put(".").write(&cx, parts.at(&cx, k)).save(@cx), from, waits)));
                     k = k + 1usize;
                 }
             } else if op.is(&cx, "call") && adapters.contains(&cx, a.at(&cx, 0usize)) {
                 let adapter = adapters.at(&cx, a.at(&cx, 0usize));
-                let actuals: ArenaVec[Str['k], 'k] = ArenaVec::new(@cx);
-                var values = true;
+                let actuals: ArenaVec[usize, 'k] = ArenaVec::new(@cx);
+                var plain = true;
                 var m = 0usize;
                 while m < adapter.borrowed.len(&cx) {
-                    let x = find(&cx, alias, a.at(&cx, 1usize + adapter.borrowed.at(&cx, m)));
-                    values = values && x.starts_with(&cx, Str::from_static(&cx, "%"));
+                    let g = 1usize + adapter.borrowed.at(&cx, m);
+                    let x = class(&cx, alias, first, numbered.plain(&cx, id, g, a.at(&cx, g)));
+                    plain = plain && x != no_value();
                     actuals.push(@cx, x);
                     m = m + 1usize;
                 }
-                let destructed = i + 1usize < n && instrs.at(&cx, i + 1usize).op.is(&cx, "destruct")
-                    && instrs.at(&cx, i + 1usize).args.len(&cx) == 1usize && instrs.at(&cx, i + 1usize).args.at(&cx, 0usize).eq(&cx, instr.lhs.at(&cx, 0usize));
-                if values && (!adapter.returns || destructed) {
-                    let entries: ArenaVec[(Str['k], Str['k]), 'k] = ArenaVec::new(@cx);
+                let destructed = i + 1usize < n && instrs.at(&cx, i + 1usize).op.is(&cx, "destruct") && instrs.at(&cx, i + 1usize).args.len(&cx) == 1usize
+                    && numbered.plain(&cx, id + 1usize, 0usize, instrs.at(&cx, i + 1usize).args.at(&cx, 0usize)) == numbered.result(&cx, id, 0usize);
+                if plain && (!adapter.returns || destructed) {
+                    let entries: ArenaVec[(usize, Str['k]), 'k] = ArenaVec::new(@cx);
                     var x = 0usize;
                     while x < actuals.len(&cx) {
                         let actual = actuals.at(&cx, x);
-                        if !candidates.contains(&cx, actual) {
-                            candidates.insert(@cx, actual, (actual, 0usize, Option::None));
-                        }
-                        let (path, _from, _waits) = candidates.at(&cx, actual);
+                        let path = match candidates.at(&cx, actual - first) {
+                            Some(found) => {
+                                let (path, _from, _waits) = found;
+                                path
+                            },
+                            None => {
+                                let name = numbered.name(&cx, actual);
+                                candidates.set(@cx, actual - first, Option::Some.((name, 0usize, Option::None)));
+                                name
+                            },
+                        };
                         entries.push(@cx, (actual, path));
                         x = x + 1usize;
                     }
-                    lent.insert(@cx, i, entries);
+                    lent.set(@cx, i, Option::Some.(entries));
                     if adapter.returns {
                         let back = instrs.at(&cx, i + 1usize).lhs;
                         var r = 0usize;
                         while r < back.len(&cx) && r < entries.len(&cx) {
                             let (_actual, path) = entries.at(&cx, r);
-                            candidates.insert(@cx, back.at(&cx, r), (path, i + 1usize, Option::Some.(i)));
+                            candidates.set(@cx, numbered.result(&cx, id + 1usize, r) - first, Option::Some.((path, i + 1usize, Option::Some.(i))));
                             r = r + 1usize;
                         }
                     }
@@ -1379,79 +1608,83 @@ exposed(package) impl Plan['k] {
         }
 
         let last = scratch.last;
-        last.clear(@cx);
+        reset(@cx, last, values, no_value());
         let reads = scratch.reads;
-        reads.clear(@cx);
+        reset(@cx, reads, values, 0usize);
         var j = 0usize;
         while j < n {
             let args = instrs.at(&cx, j).args;
             var g = 0usize;
             while g < args.len(&cx) {
-                match value_read(&cx, args.at(&cx, g)) {
-                    Some(v) => {
-                        let c = find(&cx, alias, v);
-                        last.insert(@cx, c, j);
-                        reads.insert(@cx, c, reads.get_or(&cx, c, 0usize) + 1usize);
-                    },
-                    None => (),
-                };
+                let read = numbered.arg(&cx, base + j, g);
+                if read != no_value() {
+                    let c = class(&cx, alias, first, read);
+                    last.set(@cx, c - first, j);
+                    reads.set(@cx, c - first, reads.at(&cx, c - first) + 1usize);
+                }
                 g = g + 1usize;
             }
             j = j + 1usize;
         }
-        let ending = term_reads(@cx, block.term);
-        let edges = self.outgoing.at(&cx, block.label);
-        var e = 0usize;
-        while e < edges.len(&cx) {
-            let (edge, _skip) = edges.at(&cx, e);
-            ending.append(@cx, edge.args);
-            e = e + 1usize;
-        }
+        let ending = numbered.term_reads.at(&cx, b);
         var t = 0usize;
         while t < ending.len(&cx) {
-            last.insert(@cx, find(&cx, alias, ending.at(&cx, t)), n);
+            last.set(@cx, class(&cx, alias, first, ending.at(&cx, t)) - first, n);
             t = t + 1usize;
+        }
+        let edges = numbered.edges.at(&cx, b);
+        var e = 0usize;
+        while e < edges.len(&cx) {
+            let (_target, _skip, passed) = edges.at(&cx, e);
+            var p = 0usize;
+            while p < passed.len(&cx) {
+                last.set(@cx, class(&cx, alias, first, passed.at(&cx, p)) - first, n);
+                p = p + 1usize;
+            }
+            e = e + 1usize;
         }
 
         let valid = scratch.valid;
-        valid.clear(@cx);
+        reset(@cx, valid, values, false);
         var v = 0usize;
-        while v < candidates.positions(&cx) {
-            match candidates.key_at(&cx, v) {
-                Some(c) => {
-                    let (path, from, _waits) = candidates.at(&cx, c);
-                    if kept(&cx, instrs, alias, last, lent, c, path, from, Option::None) {
-                        valid.insert(@cx, c);
+        while v < values {
+            match candidates.at(&cx, v) {
+                Some(found) => {
+                    let (path, from, _waits) = found;
+                    if kept(&cx, numbered, instrs, scratch, first, base, first + v, path, from, Option::None) {
+                        valid.set(@cx, v, true);
                     }
                 },
                 None => (),
             };
             v = v + 1usize;
         }
-        var l = 0usize;
-        while l < lent.positions(&cx) {
-            match lent.key_at(&cx, l) {
-                Some(at) => {
-                    let entries = lent.at(&cx, at);
+        var at = 0usize;
+        while at < n {
+            match lent.at(&cx, at) {
+                Some(entries) => {
                     var ok = true;
                     var k = 0usize;
                     while ok && k < entries.len(&cx) {
                         let (x, q) = entries.at(&cx, k);
-                        let (_path, _from, waits) = candidates.at(&cx, x);
+                        let waits = match candidates.at(&cx, x - first) {
+                            Some(found) => {
+                                let (_path, _from, waits) = found;
+                                waits
+                            },
+                            None => Option::None,
+                        };
                         let ready = match waits {
-                            Some(w) => self.in_place.contains(&cx, (label, w)),
+                            Some(w) => self.in_place.at(&cx, base + w).is_some(),
                             None => true,
                         };
                         let unseen = if q.starts_with(&cx, Str::from_static(&cx, "%")) {
-                            let r = root_of(&cx, q);
-                            !self.shared_params.contains(&cx, (label, r)) && (match last.get(&cx, r) {
-                                Some(read) => read <= at,
-                                None => true,
-                            })
+                            let r = numbered.read(&cx, label, root_of(&cx, q));
+                            !self.shared_params.at(&cx, r) && (last.at(&cx, r - first) == no_value() || last.at(&cx, r - first) <= at)
                         } else {
-                            stored_back(&cx, label, instrs, alias, components, at, k, q)
+                            stored_back(&cx, numbered, label, instrs, scratch, first, base, components, at, k, q)
                         };
-                        ok = valid.contains(&cx, x) && is_at(last.get(&cx, x), at) && ready && unseen;
+                        ok = valid.at(&cx, x - first) && last.at(&cx, x - first) == at && ready && unseen;
                         var p = k + 1usize;
                         while ok && p < entries.len(&cx) {
                             let (_y, other) = entries.at(&cx, p);
@@ -1474,14 +1707,19 @@ exposed(package) impl Plan['k] {
                         while ok && o < args.len(&cx) {
                             let arg = args.at(&cx, o);
                             if arg.starts_with(&cx, Str::from_static(&cx, "%")) {
-                                let r = find(&cx, alias, arg);
-                                if r.eq(&cx, x) {
+                                let r = class(&cx, alias, first, numbered.arg(&cx, base + at, o));
+                                if r == x {
                                     copies = copies + 1usize;
-                                } else if overlap(&cx, q, r) {
+                                } else if overlap(&cx, q, numbered.name(&cx, r)) {
                                     ok = false;
-                                } else if valid.contains(&cx, r) {
-                                    let (lies, _from, _waits) = candidates.at(&cx, r);
-                                    ok = !overlap(&cx, q, lies);
+                                } else if valid.at(&cx, r - first) {
+                                    match candidates.at(&cx, r - first) {
+                                        Some(found) => {
+                                            let (lies, _from, _waits) = found;
+                                            ok = !overlap(&cx, q, lies);
+                                        },
+                                        None => (),
+                                    };
                                 }
                             }
                             o = o + 1usize;
@@ -1497,25 +1735,27 @@ exposed(package) impl Plan['k] {
                             paths.push(@cx, path);
                             q = q + 1usize;
                         }
-                        self.in_place.insert(@cx, (label, at), paths);
+                        self.in_place.set(@cx, base + at, Option::Some.(paths));
                     }
                 },
                 None => (),
             };
-            l = l + 1usize;
+            at = at + 1usize;
         }
         // A construction whose components each lie at their own member of one path when it is made, a
         // path where a destruct took apart a value of the construction's type, lies at that path.
         var u = 0usize;
         while u < n {
             let instr = instrs.at(&cx, u);
+            let id = base + u;
             if instr.op.is(&cx, "construct") && components.contains(&cx, (label, u)) && !instr.args.is_empty(&cx)
                 && components.at(&cx, (label, u)).len(&cx) == instr.args.len(&cx) {
                 let parts = components.at(&cx, (label, u));
-                let first = find(&cx, alias, instr.args.at(&cx, 0usize));
-                match candidates.get(&cx, first) {
-                    Some(found) => {
-                        let (path, _from, _waits) = found;
+                let head = class(&cx, alias, first, numbered.plain(&cx, id, 0usize, instr.args.at(&cx, 0usize)));
+                let found = if head == no_value() { Option::None } else { candidates.at(&cx, head - first) };
+                match found {
+                    Some(entry) => {
+                        let (path, _from, _waits) = entry;
                         let part = parts.at(&cx, 0usize);
                         if path.len() > part.len() && path.ends_with(&cx, part) && path.byte_or_zero(&cx, path.len() - part.len() - 1usize) == b'.' {
                             let whole = path.slice(0usize, path.len() - part.len() - 1usize);
@@ -1525,16 +1765,17 @@ exposed(package) impl Plan['k] {
                             };
                             var k = 0usize;
                             while fits && k < parts.len(&cx) {
-                                let c = find(&cx, alias, instr.args.at(&cx, k));
-                                fits = match candidates.get(&cx, c) {
-                                    Some(entry) => {
-                                        let (at, from, waits) = entry;
+                                let c = class(&cx, alias, first, numbered.plain(&cx, id, k, instr.args.at(&cx, k)));
+                                let lying = if c == no_value() { Option::None } else { candidates.at(&cx, c - first) };
+                                fits = match lying {
+                                    Some(component) => {
+                                        let (lies, from, waits) = component;
                                         let ready = match waits {
-                                            Some(w) => self.in_place.contains(&cx, (label, w)),
+                                            Some(w) => self.in_place.at(&cx, base + w).is_some(),
                                             None => true,
                                         };
-                                        ready && is_member(&cx, at, whole, parts.at(&cx, k))
-                                            && kept(&cx, instrs, alias, last, lent, c, at, from, Option::Some.(u))
+                                        ready && is_member(&cx, lies, whole, parts.at(&cx, k))
+                                            && kept(&cx, numbered, instrs, scratch, first, base, c, lies, from, Option::Some.(u))
                                     },
                                     None => false,
                                 };
@@ -1543,24 +1784,24 @@ exposed(package) impl Plan['k] {
                             // Lends in place were decided reading each argument where it lay then: one
                             // that takes this construction would read it beside the value it was rebuilt
                             // from, or lend it where that lies.
-                            let rebuilt = find(&cx, alias, instr.lhs.at(&cx, 0usize));
+                            let rebuilt = class(&cx, alias, first, numbered.result(&cx, id, 0usize));
                             var j = u + 1usize;
                             while fits && j < n {
-                                if self.in_place.contains(&cx, (label, j)) {
+                                if self.in_place.at(&cx, base + j).is_some() {
                                     let args = instrs.at(&cx, j).args;
                                     var o = 1usize;
                                     while fits && o < args.len(&cx) {
-                                        fits = !find(&cx, alias, args.at(&cx, o)).eq(&cx, rebuilt);
+                                        fits = class(&cx, alias, first, numbered.plain(&cx, base + j, o, args.at(&cx, o))) != rebuilt;
                                         o = o + 1usize;
                                     }
                                 }
                                 j = j + 1usize;
                             }
                             if fits {
-                                let made = instr.lhs.at(&cx, 0usize);
-                                candidates.insert(@cx, made, (whole, u + 1usize, Option::None));
-                                if kept(&cx, instrs, alias, last, lent, made, whole, u + 1usize, Option::None) {
-                                    valid.insert(@cx, made);
+                                let made = numbered.result(&cx, id, 0usize);
+                                candidates.set(@cx, made - first, Option::Some.((whole, u + 1usize, Option::None)));
+                                if kept(&cx, numbered, instrs, scratch, first, base, made, whole, u + 1usize, Option::None) {
+                                    valid.set(@cx, made - first, true);
                                 }
                             }
                         }
@@ -1575,18 +1816,23 @@ exposed(package) impl Plan['k] {
             let lhs = instrs.at(&cx, d).lhs;
             var h = 0usize;
             while h < lhs.len(&cx) {
-                let name = lhs.at(&cx, h);
-                let c = find(&cx, alias, name);
-                if valid.contains(&cx, c) {
-                    let (path, _from, waits) = candidates.at(&cx, c);
-                    let ready = match waits {
-                        Some(w) => self.in_place.contains(&cx, (label, w)),
-                        None => true,
+                let value = numbered.result(&cx, base + d, h);
+                let c = class(&cx, alias, first, value);
+                if valid.at(&cx, c - first) {
+                    match candidates.at(&cx, c - first) {
+                        Some(found) => {
+                            let (path, _from, waits) = found;
+                            let ready = match waits {
+                                Some(w) => self.in_place.at(&cx, base + w).is_some(),
+                                None => true,
+                            };
+                            if ready && !path.eq(&cx, lhs.at(&cx, h)) {
+                                self.resident.set(@cx, value, Option::Some.(path));
+                                self.moved.set(@cx, value, true);
+                            }
+                        },
+                        None => (),
                     };
-                    if ready && !path.eq(&cx, name) {
-                        self.resident.insert(@cx, (label, name), path);
-                        self.moved.insert(@cx, (label, name));
-                    }
                 }
                 h = h + 1usize;
             }
@@ -1596,27 +1842,33 @@ exposed(package) impl Plan['k] {
         var s = 0usize;
         while s < n {
             let instr = instrs.at(&cx, s);
+            let id = base + s;
             let a = instr.args;
             if instr.op.is(&cx, "store") && !self.forwarded.contains(&cx, a.at(&cx, 0usize)) {
-                match self.resident.get(&cx, (label, a.at(&cx, 1usize))) {
+                let value = numbered.arg(&cx, id, 1usize);
+                let lying = if value == no_value() { Option::None } else { self.resident.at(&cx, value) };
+                match lying {
                     Some(path) => if path.eq(&cx, a.at(&cx, 0usize)) {
-                        self.unwritten.insert(@cx, (label, s));
+                        self.unwritten.set(@cx, id, true);
                     },
                     None => (),
                 };
             } else if instr.op.is(&cx, "construct") && components.contains(&cx, (label, s)) && s + 1usize < n
-                && !self.resident.contains(&cx, (label, instr.lhs.at(&cx, 0usize))) {
+                && self.resident.at(&cx, numbered.result(&cx, id, 0usize)).is_none() {
                 let store = instrs.at(&cx, s + 1usize);
-                let made = find(&cx, alias, instr.lhs.at(&cx, 0usize));
-                if store.op.is(&cx, "store") && store.args.at(&cx, 1usize).eq(&cx, instr.lhs.at(&cx, 0usize))
+                let result = numbered.result(&cx, id, 0usize);
+                let made = class(&cx, alias, first, result);
+                if store.op.is(&cx, "store") && numbered.plain(&cx, id + 1usize, 1usize, store.args.at(&cx, 1usize)) == result
                     && !self.forwarded.contains(&cx, root_of(&cx, store.args.at(&cx, 0usize)))
-                    && is_at(reads.get(&cx, made), 1usize) && is_at(last.get(&cx, made), s + 1usize) {
+                    && reads.at(&cx, made - first) == 1usize && last.at(&cx, made - first) == s + 1usize {
                     let target = store.args.at(&cx, 0usize);
                     let parts = components.at(&cx, (label, s));
                     var fits = true;
                     var k = 0usize;
                     while fits && k < a.len(&cx) && k < parts.len(&cx) {
-                        match self.resident.get(&cx, (label, a.at(&cx, k))) {
+                        let component = numbered.arg(&cx, id, k);
+                        let lying = if component == no_value() { Option::None } else { self.resident.at(&cx, component) };
+                        match lying {
                             Some(path) => {
                                 fits = !overlap(&cx, path, target) || is_member(&cx, path, target, parts.at(&cx, k));
                             },
@@ -1625,7 +1877,7 @@ exposed(package) impl Plan['k] {
                         k = k + 1usize;
                     }
                     if fits {
-                        self.fused.insert(@cx, (label, s));
+                        self.fused.set(@cx, id, true);
                     }
                 }
             }
@@ -1635,24 +1887,30 @@ exposed(package) impl Plan['k] {
 
     // ------------------------------------------------------------------- returns --
 
-    // The position of the parameter a return join returns.
-    fn returned(self, @cx: Domain!['k], label: Str['k], seen: ArenaSet[Str['k], Unkeyed, 'k]) -> Option[usize] {
-        let block = self.blocks.at(&cx, label);
-        if !block.instrs.is_empty(&cx) || !seen.insert(@cx, label) {
+    // The position of the parameter block `b` returns, when it is a return join; `seen` holds the
+    // blocks already followed.
+    fn returned(self, @cx: Domain!['k], b: usize, seen: ArenaVec[usize, 'k]) -> Option[usize] {
+        let numbered = self.numbered;
+        let block = numbered.block(&cx, b);
+        if !block.instrs.is_empty(&cx) || seen.contains(&cx, b) {
             return Option::None;
         }
+        seen.push(@cx, b);
+        let first = numbered.first_value.at(&cx, b);
+        let count = block.params.len(&cx);
         match block.term {
-            Ret(value, _pos) => param_index(&cx, block, value),
-            Jmp(edge, _pos) => {
+            Ret(_value, _pos) => param_of(numbered.term_reads.at(&cx, b).at(&cx, 0usize), first, count),
+            Jmp(_edge, _pos) => {
+                let (target, _skip, args) = numbered.edges.at(&cx, b).at(&cx, 0usize);
                 var a = 0usize;
-                while a < edge.args.len(&cx) {
-                    if param_index(&cx, block, edge.args.at(&cx, a)).is_none() {
+                while a < args.len(&cx) {
+                    if param_of(args.at(&cx, a), first, count).is_none() {
                         return Option::None;
                     }
                     a = a + 1usize;
                 }
-                match self.returned(@cx, edge.target, seen) {
-                    Some(index) => param_index(&cx, block, edge.args.at(&cx, index)),
+                match self.returned(@cx, target, seen) {
+                    Some(index) => param_of(args.at(&cx, index), first, count),
                     None => Option::None,
                 }
             },
@@ -1672,7 +1930,7 @@ exposed(package) impl Plan['k] {
         }
         let returned = match block.term {
             Ret(value, _pos) => value,
-            Jmp(edge, _pos) => match self.return_index.get(&cx, edge.target) {
+            Jmp(edge, _pos) => match self.return_index_of(&cx, edge.target) {
                 Some(index) => edge.args.at(&cx, index),
                 None => return false,
             },
@@ -1725,7 +1983,7 @@ exposed(package) impl Plan['k] {
                 if instr.op.is(&cx, "store") && !self.forwarded.contains(&cx, a.at(&cx, 0usize))
                     && (seen.contains(&cx, a.at(&cx, 0usize)) || local_names.contains(&cx, a.at(&cx, 0usize))) {
                     let local = a.at(&cx, 0usize);
-                    let lying = self.resident.get(&cx, (block.label, a.at(&cx, 1usize)));
+                    let lying = self.resident_of(&cx, block.label, a.at(&cx, 1usize));
                     let path = match lying {
                         Some(at) => at,
                         None => Str::from_static(&cx, ""),
@@ -1741,7 +1999,7 @@ exposed(package) impl Plan['k] {
                     if bad {
                         seen.insert(@cx, local, Option::None);
                     } else {
-                        seen.insert(@cx, local, self.resident.get(&cx, (block.label, a.at(&cx, 1usize))));
+                        seen.insert(@cx, local, self.resident_of(&cx, block.label, a.at(&cx, 1usize)));
                     }
                 }
                 i = i + 1usize;
@@ -1857,7 +2115,7 @@ exposed(package) impl Plan['k] {
                                 let user = block.instrs.at(&cx, at);
                                 if user.op.is(&cx, "store") {
                                     user.args.len(&cx) == 2usize && user.args.at(&cx, 0usize).eq(&cx, home) && user.args.at(&cx, 1usize).eq(&cx, value)
-                                } else if user.op.is(&cx, "construct") && self.fused.contains(&cx, (block.label, at)) {
+                                } else if user.op.is(&cx, "construct") && self.is_fused(&cx, block.label, at) {
                                     let target = block.instrs.at(&cx, at + 1usize).args.at(&cx, 0usize);
                                     let parts = match components.get(&cx, (block.label, at)) {
                                         Some(found_parts) => found_parts,
@@ -2113,16 +2371,19 @@ fn is_member(&cx: Domain!['k], path: Str['k], parent: Str['k], part: Str['k]) ->
 }
 
 // Nothing writes a path overlapping `path` from the instruction at `from` to the last read of the
-// class `c`, but what reads the class last, or to the instruction `until` (`Plan::residences`).
+// class `c`, but what reads the class last, or to the instruction `until` (`Plan::residences`). The
+// block's first value is `first` and its first instruction `base`.
 forall 'k.
-fn kept(&cx: Domain!['k], instrs: ArenaVec[Instr['k], 'k], alias: ArenaMap[Str['k], Str['k], Unkeyed, 'k], last: ArenaMap[Str['k], usize, Unkeyed, 'k],
-    lent: ArenaMap[usize, ArenaVec[(Str['k], Str['k]), 'k], Unkeyed, 'k], c: Str['k], path: Str['k], from: usize,
-    until: Option[usize]) -> bool {
+fn kept(&cx: Domain!['k], numbered: Numbered['k], instrs: ArenaVec[Instr['k], 'k], scratch: Scratch['k], first: usize, base: usize, c: usize,
+    path: Str['k], from: usize, until: Option[usize]) -> bool {
     let end = match until {
         Some(at) => at,
-        None => match last.get(&cx, c) {
-            Some(at) => at,
-            None => return true,
+        None => {
+            let at = scratch.last.at(&cx, c - first);
+            if at == no_value() {
+                return true;
+            }
+            at
         },
     };
     let n = instrs.len(&cx);
@@ -2133,7 +2394,7 @@ fn kept(&cx: Domain!['k], instrs: ArenaVec[Instr['k], 'k], alias: ArenaMap[Str['
         let a = instr.args;
         if op.is(&cx, "store") {
             if overlap(&cx, a.at(&cx, 0usize), path)
-                && !(j == end && a.at(&cx, 0usize).eq(&cx, path) && find(&cx, alias, a.at(&cx, 1usize)).eq(&cx, c)) {
+                && !(j == end && a.at(&cx, 0usize).eq(&cx, path) && class(&cx, scratch.alias, first, numbered.plain(&cx, base + j, 1usize, a.at(&cx, 1usize))) == c) {
                 return false;
             }
         } else if is_call(&cx, op) && j == end {
@@ -2145,12 +2406,12 @@ fn kept(&cx: Domain!['k], instrs: ArenaVec[Instr['k], 'k], alias: ArenaMap[Str['
                 }
                 g = g + 1usize;
             }
-            match lent.get(&cx, j) {
+            match scratch.lent.at(&cx, j) {
                 Some(entries) => {
                     var k = 0usize;
                     while k < entries.len(&cx) {
                         let (x, q) = entries.at(&cx, k);
-                        if !x.eq(&cx, c) && overlap(&cx, q, path) {
+                        if x != c && overlap(&cx, q, path) {
                             return false;
                         }
                         k = k + 1usize;
@@ -2167,9 +2428,9 @@ fn kept(&cx: Domain!['k], instrs: ArenaVec[Instr['k], 'k], alias: ArenaMap[Str['
 // The value the adapter call at `at` hands back `k`th is stored into the place `path` again before
 // any other instruction names a path overlapping it.
 forall 'k.
-fn stored_back(&cx: Domain!['k], label: Str['k], instrs: ArenaVec[Instr['k], 'k], alias: ArenaMap[Str['k], Str['k], Unkeyed, 'k],
-    components: ArenaMap[(Str['k], usize), ArenaVec[Str['k], 'k], Unkeyed, 'k], at: usize, k: usize, path: Str['k]) -> bool {
-    let back = find(&cx, alias, instrs.at(&cx, at + 1usize).lhs.at(&cx, k));
+fn stored_back(&cx: Domain!['k], numbered: Numbered['k], label: Str['k], instrs: ArenaVec[Instr['k], 'k], scratch: Scratch['k], first: usize,
+    base: usize, components: ArenaMap[(Str['k], usize), ArenaVec[Str['k], 'k], Unkeyed, 'k], at: usize, k: usize, path: Str['k]) -> bool {
+    let back = class(&cx, scratch.alias, first, numbered.result(&cx, base + at + 1usize, k));
     let n = instrs.len(&cx);
     var s = at + 2usize;
     while s < n {
@@ -2187,18 +2448,19 @@ fn stored_back(&cx: Domain!['k], label: Str['k], instrs: ArenaVec[Instr['k], 'k]
                 return false;
             }
             let target = instr.args.at(&cx, 0usize);
-            let value = instr.args.at(&cx, 1usize);
+            let value = numbered.plain(&cx, base + s, 1usize, instr.args.at(&cx, 1usize));
             if target.eq(&cx, path) {
-                return find(&cx, alias, value).eq(&cx, back);
+                return class(&cx, scratch.alias, first, value) == back;
             }
             let made = instrs.at(&cx, s - 1usize);
-            if !made.op.is(&cx, "construct") || !made.lhs.at(&cx, 0usize).eq(&cx, value) || !components.contains(&cx, (label, s - 1usize)) {
+            if !made.op.is(&cx, "construct") || value != numbered.result(&cx, base + s - 1usize, 0usize) || !components.contains(&cx, (label, s - 1usize)) {
                 return false;
             }
             let parts = components.at(&cx, (label, s - 1usize));
             var p = 0usize;
             while p < parts.len(&cx) && p < made.args.len(&cx) {
-                if is_member(&cx, path, target, parts.at(&cx, p)) && find(&cx, alias, made.args.at(&cx, p)).eq(&cx, back) {
+                if is_member(&cx, path, target, parts.at(&cx, p))
+                    && class(&cx, scratch.alias, first, numbered.plain(&cx, base + s - 1usize, p, made.args.at(&cx, p))) == back {
                     return true;
                 }
                 p = p + 1usize;

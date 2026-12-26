@@ -2142,7 +2142,7 @@ impl Backend['k] {
                     if found.len(&cx) == 1usize && !named.contains(&cx, local) && !plan.forwarded.contains(&cx, local) {
                         let (label, value) = found.at(&cx, 0usize);
                         if label.eq(&cx, entry.label) && deref.contains(&cx, value)
-                            && !plan.resident.contains(&cx, (label, value)) && !plan.shared.contains(&cx, (label, value)) {
+                            && plan.resident_of(&cx, label, value).is_none() && plan.shared_of(&cx, label, value).is_none() {
                             var p = 0usize;
                             while p < entry.params.len(&cx) {
                                 let param = entry.params.at(&cx, p);
@@ -2187,30 +2187,25 @@ impl Backend['k] {
             b = b + 1usize;
         }
         let entry = fun.blocks.at(&cx, 0usize).label;
+        let lends = plan.lends_in_place(@cx);
         var i = 0usize;
-        while i < plan.in_place.positions(&cx) {
-            match plan.in_place.key_at(&cx, i) {
-                Some(at) => {
-                    let (label, _index) = at;
-                    let paths = plan.in_place.at(&cx, at);
-                    var k = 0usize;
-                    while k < paths.len(&cx) {
-                        if paths.at(&cx, k).starts_with(&cx, Str::from_static(&cx, "%")) {
-                            match plan.variable(@cx, label, root_of(&cx, paths.at(&cx, k))) {
-                                Some(home) => {
-                                    let (block, name) = home;
-                                    if block.eq(&cx, entry) {
-                                        out.insert(@cx, name);
-                                    }
-                                },
-                                None => (),
-                            };
-                        }
-                        k = k + 1usize;
-                    }
-                },
-                None => (),
-            };
+        while i < lends.len(&cx) {
+            let (label, paths) = lends.at(&cx, i);
+            var k = 0usize;
+            while k < paths.len(&cx) {
+                if paths.at(&cx, k).starts_with(&cx, Str::from_static(&cx, "%")) {
+                    match plan.variable(@cx, label, root_of(&cx, paths.at(&cx, k))) {
+                        Some(home) => {
+                            let (block, name) = home;
+                            if block.eq(&cx, entry) {
+                                out.insert(@cx, name);
+                            }
+                        },
+                        None => (),
+                    };
+                }
+                k = k + 1usize;
+            }
             i = i + 1usize;
         }
         out
@@ -2960,8 +2955,8 @@ impl Backend['k] {
         self.f.typed.set(@cx, typed);
         let specialized = !sub.is_empty(&cx);
         typed.each(@cx, |@cx, key: (Str['k], Str['k]), ty: Type['k]| {
-            let needed = plan.variables.contains(&cx, key);
             let (label, name) = key;
+            let needed = plan.is_variable(&cx, label, name);
             if (needed || specialized) && !(label.eq(&cx, entry.label) && params.contains(&cx, name)) {
                 if needed {
                     let ctype = self.record_value_ctype(@cx, label, name, ty);
@@ -2976,21 +2971,18 @@ impl Backend['k] {
             }
         });
         let aliases = self.f.aliases.copy(&cx);
+        let origins = plan.param_origin_list(@cx);
         var f = 0usize;
-        while f < plan.param_origins.positions(&cx) {
-            match plan.param_origins.key_at(&cx, f) {
-                Some(key) => {
-                    let (label, name) = plan.param_origins.at(&cx, key);
-                    let var_name = self.cname(@cx, label, name);
-                    let value = if label.eq(&cx, entry.label) && deref.contains(&cx, name) {
-                        Buffer!::new().put("(*").write(&cx, var_name).put(")").save(@cx)
-                    } else {
-                        var_name
-                    };
-                    aliases.insert(@cx, key, value);
-                },
-                None => (),
+        while f < origins.len(&cx) {
+            let (key, origin) = origins.at(&cx, f);
+            let (label, name) = origin;
+            let var_name = self.cname(@cx, label, name);
+            let value = if label.eq(&cx, entry.label) && deref.contains(&cx, name) {
+                Buffer!::new().put("(*").write(&cx, var_name).put(")").save(@cx)
+            } else {
+                var_name
             };
+            aliases.insert(@cx, key, value);
             f = f + 1usize;
         }
     }
@@ -3239,30 +3231,31 @@ impl Backend['k] {
     fn value_name(self, @cx: Domain!['k], name: Str['k]) -> Str['k] {
         let plan = self.the_plan(&cx);
         let key = (self.f.label.copy(&cx), name);
-        if !plan.resident.contains(&cx, key) && self.f.deref.copy(&cx).contains(&cx, name) && self.f.label.copy(&cx).eq(&cx, self.fun_entry_label(&cx)) {
+        let resident = plan.resident_of(&cx, self.f.label.copy(&cx), name);
+        if resident.is_none() && self.f.deref.copy(&cx).contains(&cx, name) && self.f.label.copy(&cx).eq(&cx, self.fun_entry_label(&cx)) {
             return Buffer!::new().put("(*").write(&cx, self.cname(@cx, self.f.label.copy(&cx), name)).put(")").save(@cx);
         }
-        if !plan.moved.contains(&cx, key) {
+        if !plan.is_moved(&cx, self.f.label.copy(&cx), name) {
             return match self.f.aliases.copy(&cx).get(&cx, key) {
                 Some(alias) => alias,
                 None => self.cname(@cx, self.f.label.copy(&cx), name),
             };
         }
-        match plan.resident.get(&cx, key) {
+        match resident {
             Some(path) => {
                 let (expr, _ty) = self.place(@cx, path);
                 return expr;
             },
             None => (),
         };
-        match plan.shared.get(&cx, key) {
+        match plan.shared_of(&cx, self.f.label.copy(&cx), name) {
             Some(found) => {
                 let (block, param) = found;
                 return self.cname(@cx, block, param);
             },
             None => (),
         };
-        match plan.arrived.get(&cx, key) {
+        match plan.arrived_of(&cx, self.f.label.copy(&cx), name) {
             Some(found) => {
                 let (block, scrutinee, variant) = found;
                 let here = self.f.label.copy(&cx);
@@ -3286,16 +3279,19 @@ impl Backend['k] {
     fn value_base(self, @cx: Domain!['k], name: Str['k]) -> Str['k] {
         let plan = self.the_plan(&cx);
         let label = self.f.label.copy(&cx);
-        match plan.resident.get(&cx, (label, name)) {
+        match plan.resident_of(&cx, label, name) {
             Some(path) => {
                 let r = root_of(&cx, path);
                 if path.starts_with(&cx, Str::from_static(&cx, "%")) {
                     // A value lying in another, which may itself lie in a place, copy one or have arrived
                     // from a scrutinee: the variable that one is read from.
-                    if plan.resident.contains(&cx, (label, r)) || plan.copied.contains(&cx, (label, r)) || plan.arrived.contains(&cx, (label, r)) {
+                    if plan.resident_of(&cx, label, r).is_some() || plan.copied_of(&cx, label, r).is_some() || plan.arrived_of(&cx, label, r).is_some() {
                         return self.value_base(@cx, r);
                     }
-                    let (block, param) = plan.param_origins.get_or(&cx, (label, r), (label, r));
+                    let (block, param) = match plan.param_origin_of(&cx, label, r) {
+                        Some(origin) => origin,
+                        None => (label, r),
+                    };
                     self.cname(@cx, block, param)
                 } else if self.param_index(&cx, r).is_some() {
                     self.cname(@cx, self.fun_entry_label(&cx), r)
@@ -3303,9 +3299,9 @@ impl Backend['k] {
                     self.f.place_c.copy(&cx).at(&cx, r)
                 }
             },
-            None => match plan.copied.get(&cx, (label, name)) {
+            None => match plan.copied_of(&cx, label, name) {
                 Some(source) => self.value_base(@cx, source),
-                None => match plan.arrived.get(&cx, (label, name)) {
+                None => match plan.arrived_of(&cx, label, name) {
                     Some(found) => {
                         let (block, scrutinee, _variant) = found;
                         let here = self.f.label.copy(&cx);
@@ -3499,31 +3495,34 @@ impl Backend['k] {
         let plan = self.the_plan(&cx);
         let label = self.f.label.copy(&cx);
         let index = self.f.index.copy(&cx);
-        let after_lend = index > 0usize && plan.in_place.contains(&cx, (label, index - 1usize));
-        match plan.in_place.get(&cx, (label, index)) {
+        let after_lend = index > 0usize && plan.in_place_at(&cx, label, index - 1usize).is_some();
+        match plan.in_place_at(&cx, label, index) {
             Some(paths) => {
                 self.lend_in_place(@cx, @lines, instr, paths);
                 return;
             },
             None => (),
         };
-        if plan.fused.contains(&cx, (label, index))
-            || (op.is(&cx, "load") || op.is(&cx, "open") || op.is(&cx, "pack") || op.is(&cx, "construct")) && plan.resident.contains(&cx, (label, instr.lhs.at(&cx, 0usize))) {
+        if plan.is_fused(&cx, label, index)
+            || (op.is(&cx, "load") || op.is(&cx, "open") || op.is(&cx, "pack") || op.is(&cx, "construct")) && plan.resident_of(&cx, label, instr.lhs.at(&cx, 0usize)).is_some() {
             return;
         }
         if op.is(&cx, "destruct") {
             if after_lend {
-                self.handed_back(@cx, @lines, instr, plan.in_place.at(&cx, (label, index - 1usize)));
+                match plan.in_place_at(&cx, label, index - 1usize) {
+                    Some(paths) => self.handed_back(@cx, @lines, instr, paths),
+                    None => (),
+                };
             } else {
                 self.destruct(@cx, @lines, instr);
             }
             return;
         }
-        if plan.unwritten.contains(&cx, (label, index))
+        if plan.is_unwritten(&cx, label, index)
             || op.is(&cx, "store") && self.f.param_homes.copy(&cx).contains(&cx, a.at(&cx, 0usize)) {
             return;
         }
-        if op.is(&cx, "store") && index > 0usize && plan.fused.contains(&cx, (label, index - 1usize)) {
+        if op.is(&cx, "store") && index > 0usize && plan.is_fused(&cx, label, index - 1usize) {
             self.store_in_place(@cx, @lines, a.at(&cx, 0usize), self.f.blocks.copy(&cx).at(&cx, label).instrs.at(&cx, index - 1usize));
             return;
         }
@@ -3868,9 +3867,8 @@ impl Backend['k] {
     fn away(self, @cx: Domain!['k], name: Str['k]) -> ArenaVec[(usize, Str['k]), 'k] {
         let plan = self.the_plan(&cx);
         let label = self.f.label.copy(&cx);
-        let key = (label, name);
-        if plan.made_home.contains(&cx, key) {
-            return plan.homed.at(&cx, plan.shared.at(&cx, key));
+        if plan.is_made_home(&cx, label, name) {
+            return plan.home_shared(&cx, label, name);
         }
         let away: ArenaVec[(usize, Str['k]), 'k] = ArenaVec::new(@cx);
         let symbol = self.f.symbol.copy(&cx);
@@ -3900,7 +3898,7 @@ impl Backend['k] {
         let block = self.f.blocks.copy(&cx).at(&cx, self.f.label.copy(&cx));
         let returned = match block.term {
             Ret(value, _pos) => value,
-            Jmp(edge, _pos) => match plan.return_index.get(&cx, edge.target) {
+            Jmp(edge, _pos) => match plan.return_index_of(&cx, edge.target) {
                 Some(index) => edge.args.at(&cx, index),
                 None => return false,
             },
@@ -3973,7 +3971,7 @@ impl Backend['k] {
         i = 0usize;
         while i < order.len(&cx) && !found {
             let label = plan.emitted.at(&cx, order.at(&cx, i)).label;
-            let edges = plan.outgoing.at(&cx, label);
+            let edges = plan.outgoing_of(&cx, label);
             var e = 0usize;
             while e < edges.len(&cx) {
                 let (edge, _skip) = edges.at(&cx, e);
@@ -4087,7 +4085,7 @@ impl Backend['k] {
         while i < instr.lhs.len(&cx) && i < access.len(&cx) {
             let lhs = instr.lhs.at(&cx, i);
             let (member, t) = access.at(&cx, i);
-            if self.is_live(&cx, lhs) && !self.value_erased(@cx, lhs) && !self.the_plan(&cx).resident.contains(&cx, (self.f.label.copy(&cx), lhs)) {
+            if self.is_live(&cx, lhs) && !self.value_erased(@cx, lhs) && self.the_plan(&cx).resident_of(&cx, self.f.label.copy(&cx), lhs).is_none() {
                 let name = self.value_name(@cx, lhs);
                 // A pointer to a zero-size component is the pointer to the whole: they may share an address.
                 if pointer && self.erased(@cx, t) {
@@ -4391,7 +4389,7 @@ impl Backend['k] {
         var k = 0usize;
         while k < instr.lhs.len(&cx) && k < paths.len(&cx) {
             let name = instr.lhs.at(&cx, k);
-            if self.is_live(&cx, name) && !self.value_erased(@cx, name) && !plan.resident.contains(&cx, (self.f.label.copy(&cx), name)) {
+            if self.is_live(&cx, name) && !self.value_erased(@cx, name) && plan.resident_of(&cx, self.f.label.copy(&cx), name).is_none() {
                 let (expr, _ty) = self.place(@cx, paths.at(&cx, k));
                 line(@lines, Buffer!::new().write(&cx, self.value_name(@cx, name)).put(" = ").write(&cx, expr).put(";"));
             }
@@ -4415,7 +4413,7 @@ impl Backend['k] {
         while k < rows.len(&cx) && k < construct.args.len(&cx) && k < labels.len(&cx) {
             let (member, t) = rows.at(&cx, k);
             let arg = construct.args.at(&cx, k);
-            let there = match plan.resident.get(&cx, (label, arg)) {
+            let there = match plan.resident_of(&cx, label, arg) {
                 Some(path) => path.len() == target.len() + 1usize + labels.at(&cx, k).len() && path.starts_with(&cx, target)
                     && path.byte_or_zero(&cx, target.len()) == b'.' && path.skip(target.len() + 1usize).eq(&cx, labels.at(&cx, k)),
                 None => false,
@@ -4448,7 +4446,10 @@ impl Backend['k] {
     // cgen.py).
     fn by_address(self, @cx: Domain!['k], @lines: Buffer!, arg: Str['k], args: ArenaVec[Str['k], 'k]) -> Str['k] {
         let expr = self.value_name(@cx, arg);
-        let path = self.the_plan(&cx).resident.get_or(&cx, (self.f.label.copy(&cx), arg), Str::from_static(&cx, ""));
+        let path = match self.the_plan(&cx).resident_of(&cx, self.f.label.copy(&cx), arg) {
+            Some(found) => found,
+            None => Str::from_static(&cx, ""),
+        };
         var unsafe_spot = false;
         if path.starts_with(&cx, Str::from_static(&cx, "&")) {
             var g = 0usize;
@@ -4480,7 +4481,7 @@ impl Backend['k] {
         let result = subst(@cx, ret, sub, self.counter);
         let live = !self.erased(@cx, result) && self.is_live(&cx, name);
         let dst = if live { self.value_name(@cx, name) } else { Str::from_static(&cx, "") };
-        let homed = if live && self.the_plan(&cx).made_home.contains(&cx, (label, name)) { self.away(@cx, name) } else { ArenaVec::new(@cx) };
+        let homed = if live && self.the_plan(&cx).is_made_home(&cx, label, name) { self.away(@cx, name) } else { ArenaVec::new(@cx) };
         let members = if outs.is_empty(&cx) { ArenaVec::new(@cx) } else { self.members(@cx, self.shape(@cx, result)) };
         let current = self.f.symbol.copy(&cx);
         let own_ks = if self.f.returning.copy(&cx) { self.outs.at(&cx, current) } else { ArenaVec::new(@cx) };
@@ -4836,7 +4837,7 @@ impl Backend['k] {
         let plan = self.the_plan(&cx);
         let target = self.f.blocks.copy(&cx).at(&cx, edge.target);
         let skip = if payload.is_some() { 1usize } else { 0usize };
-        match plan.return_index.get(&cx, target.label) {
+        match plan.return_index_of(&cx, target.label) {
             Some(index) => {
                 let (name, value) = self.edge_value(@cx, edge, index, payload, skip);
                 if value.is_empty() {
@@ -4855,15 +4856,14 @@ impl Backend['k] {
         var p = 0usize;
         while p < target.params.len(&cx) {
             let binding = target.params.at(&cx, p);
-            let key = (target.label, binding.name);
-            if plan.variables.contains(&cx, key) {
+            if plan.is_variable(&cx, target.label, binding.name) {
                 let (name, value) = self.edge_value(@cx, edge, p, payload, skip);
                 if !value.is_empty() {
                     let base = if p < skip { source } else { self.value_base(@cx, name) };
-                    match plan.homed.get(&cx, key) {
+                    match plan.homed_of(&cx, target.label, binding.name) {
                         Some(homed) => {
                             // Homed components are assigned after the other moves, unless already written.
-                            let made = plan.made_home.contains(&cx, (label, name));
+                            let made = plan.is_made_home(&cx, label, name);
                             let rows = self.members(@cx, self.shape(@cx, self.substitute_type(@cx, binding.ty)));
                             var k = 0usize;
                             while k < rows.len(&cx) {
