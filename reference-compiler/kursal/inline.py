@@ -57,6 +57,7 @@ from dataclasses import replace
 from typing import Iterator, Mapping, Optional
 
 from .core import Op, Operation, BRAND, Fun, Instance, Instr, ModuleId, Named, Param, Premise, Program, Ret, Struct, Tuple, Type, root_of
+from .core import Global, Operand, Value, Place, RawTarget, operand_of
 from .types import free_brands, subst
 
 # The instructions a forwarder may make before its call: each only moves values, none makes a constant.
@@ -74,9 +75,14 @@ def module_free(premises: tuple[Premise, ...]) -> bool:
     return all(p.trait != "Exposed" for p in premises)
 
 
-def whole(arg: str) -> bool:
+def whole(arg: Operand) -> bool:
     """Whether an operand names a value, or a whole place: no field path, no raw target."""
-    return not arg.startswith("&") or ("." not in arg and not arg.startswith("&*"))
+    match arg:
+        case Place(path):
+            return "." not in path
+        case RawTarget():
+            return False
+    return True
 
 
 def bound_names(fun: Fun) -> list[str]:
@@ -91,7 +97,7 @@ def one_block(fun: Fun) -> bool:
     if len(fun.blocks) != 1 or fun.unsafe or fun.inline == "never":
         return False
     block = fun.blocks[0]
-    if not isinstance(block.term, Ret) or not any(block.term.value in i.lhs for i in block.instrs):
+    if not isinstance(block.term, Ret) or not any(block.term.value.text in i.lhs for i in block.instrs):
         return False
     return all(i.op not in STAYS and not i.binders for i in block.instrs)
 
@@ -103,10 +109,10 @@ def forwarder(fun: Fun, program: Program) -> bool:
     block = fun.blocks[0]
     assert isinstance(block.term, Ret)
     *moves, call = block.instrs
-    if call.op not in (Op.CALL, Op.TRAIT_CALL) or call.lhs != (block.term.value,):
+    if call.op not in (Op.CALL, Op.TRAIT_CALL) or call.lhs != (block.term.value.text,):
         return False
-    if call.op is Op.CALL and not call.args[0].startswith("%"):
-        callee = program.funs.get(call.args[0])
+    if call.op is Op.CALL and not isinstance(call.args[0], Value):
+        callee = program.funs.get(call.args[0].text)
         if callee is None or not module_free(callee.premises):
             return False
     operands = call.args[1:] if call.op is Op.CALL else call.args[2:]
@@ -156,8 +162,8 @@ def uses(program: Program) -> Counter[str]:
     for fun in all_funs(program):
         for block in fun.blocks:
             for instr in block.instrs:
-                if instr.op in (Op.CALL, Op.FN) and not instr.args[0].startswith("%"):
-                    found[instr.args[0]] += 1
+                if instr.op in (Op.CALL, Op.FN) and not isinstance(instr.args[0], Value):
+                    found[instr.args[0].text] += 1
     return found
 
 
@@ -173,22 +179,22 @@ class Inliner:
     def callee(self, caller: Fun, instr: Instr, made: Mapping[str, Instr]) -> Optional[tuple[Fun, tuple[Type, ...]]]:
         """The function a call of `caller` inlines, and its type arguments; none for a call that stays.
         `made` gives the `fn` each value of the block was made by, through its copies."""
-        if instr.op is not Op.CALL or any(a.startswith("&*") for a in instr.args):
+        if instr.op is not Op.CALL or any(isinstance(a, RawTarget) for a in instr.args):
             return None
         target = instr.args[0]
-        if target.startswith("%"):
-            fn = made.get(target)
+        if isinstance(target, Value):
+            fn = made.get(target.text)
             if fn is None:
                 return None
             name, tys = fn.args[0], fn.tys
         else:
             name, tys = target, instr.tys
-        fun = self.program.funs.get(name)
-        if fun is None or name == caller.name:
+        fun = self.program.funs.get(name.text)
+        if fun is None or name.text == caller.name:
             return None
-        if name in self.forwarders and not target.startswith("%") and self.passes_on_exposed(fun, caller):
+        if name.text in self.forwarders and not isinstance(target, Value) and self.passes_on_exposed(fun, caller):
             return fun, tys
-        if target.startswith("%") and name in self.once and name.startswith(caller.name + "#closure") \
+        if isinstance(target, Value) and name.text in self.once and name.text.startswith(caller.name + "#closure") \
                 and fun.module == caller.module:
             return fun, tys
         return None
@@ -197,9 +203,9 @@ class Inliner:
         """Whether the function `forwarder` calls is exposed to `caller`'s module, as its call would be
         there once inlined (module docstring)."""
         call = forwarder.blocks[0].instrs[-1]
-        if call.op is not Op.CALL or call.args[0].startswith("%"):
+        if call.op is not Op.CALL or isinstance(call.args[0], Value):
             return True
-        target = self.program.funs.get(call.args[0])
+        target = self.program.funs.get(call.args[0].text)
         return target is None or exposed_to(target, caller.module)
 
     def fun(self, caller: Fun, outer: tuple[Param, ...] = ()) -> tuple[Fun, dict[tuple[str, str], Type]]:
@@ -218,8 +224,8 @@ class Inliner:
             for instr in block.instrs:
                 if instr.op is Op.FN:
                     made[instr.lhs[0]] = instr
-                elif instr.op is Op.COPY and instr.args[0] in made:
-                    made[instr.lhs[0]] = made[instr.args[0]]
+                elif instr.op is Op.COPY and instr.args[0].text in made:
+                    made[instr.lhs[0]] = made[instr.args[0].text]
                 found = self.callee(caller, instr, made)
                 if found is None:
                     instrs.append(instr)
@@ -257,12 +263,12 @@ class Inliner:
         values: dict[str, str] = {}
         places: dict[str, str] = {name: name + suffix for name, _ in fun.locals}
         for (name, _), arg in zip(entry.params, call.args[1:]):
-            (places if name.startswith("&") else values)[name] = arg
+            (places if name.startswith("&") else values)[name] = arg.text
         assert isinstance(entry.term, Ret)
         result = entry.term.value
         fun_types = self.typed[id(fun)]
 
-        def operand(arg: str) -> str:
+        def renamed_text(arg: str) -> str:
             if arg.startswith("%"):
                 return values[arg]
             if arg.startswith("&*"):
@@ -277,11 +283,11 @@ class Inliner:
         out = []
         for instr in entry.instrs:
             # The operands first: an instruction reads what was made before it.
-            named = 2 if instr.op is Op.TRAIT_CALL else 1 if instr.op in (Op.CALL, Op.FN) and not instr.args[0].startswith("%") else 0
-            args = tuple(instr.args[:named]) + tuple(operand(a) for a in instr.args[named:])
+            # A global name stays.
+            args = tuple(a if isinstance(a, Global) else operand_of(renamed_text(a.text)) for a in instr.args)
             for name in instr.lhs:
-                values[name] = call.lhs[0] if name == result else name + suffix
-                if name != result:
+                values[name] = call.lhs[0] if name == result.text else name + suffix
+                if name != result.text:
                     types[(label, values[name])] = subst(fun_types[(entry.label, name)], sub)
             out.append(replace(instr, lhs=tuple(values[n] for n in instr.lhs), args=args,
                                ty=None if instr.ty is None else subst(instr.ty, sub),

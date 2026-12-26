@@ -5,7 +5,7 @@ import unittest
 from pathlib import Path
 
 from kursal.check import check_program
-from kursal.core import Op, Fun, Program
+from kursal.core import Op, Fun, Program, Value, operand_texts
 from kursal.inline import inline_calls
 from kursal.kurs import parse_program, write_program
 from kursal.lower import lower
@@ -21,7 +21,7 @@ def funs(program: Program) -> list[Fun]:
 
 
 def calls(fun: Fun) -> list[str]:
-    return [i.args[0] for b in fun.blocks for i in b.instrs if i.op is Op.CALL]
+    return [i.args[0].text for b in fun.blocks for i in b.instrs if i.op is Op.CALL]
 
 
 class InlineTests(unittest.TestCase):
@@ -49,9 +49,9 @@ class InlineTests(unittest.TestCase):
         # returned is the call's result.
         self.assertEqual(calls(main), ["inner", "inner"])
         self.assertEqual([i.op.text for i in next_.instrs], ["const", "store", "load", "call"] * 2 + ["int_cast"])
-        self.assertEqual(next_.instrs[1].args, ("&t#i1_1", "%m"))
+        self.assertEqual(operand_texts(next_.instrs[1].args), ("&t#i1_1", "%m"))
         self.assertEqual(next_.instrs[3].lhs, ("%v",))
-        self.assertEqual(next_.instrs[5].args, ("&t#i1_2", "%v"))
+        self.assertEqual(operand_texts(next_.instrs[5].args), ("&t#i1_2", "%v"))
         self.assertEqual([name for name, _ in main.locals], ["&t#i1_1", "&t#i1_2"])
         # A block other than the entry declares the new locals empty.
         self.assertEqual(next_.empty, ("&t#i1_1", "&t#i1_2"))
@@ -153,7 +153,7 @@ class InlineTests(unittest.TestCase):
                 for fun in funs(out):
                     for block in fun.blocks:
                         for instr in block.instrs:
-                            for value in (*instr.lhs, *(a for a in instr.args if a.startswith("%"))):
+                            for value in (*instr.lhs, *(a.name for a in instr.args if isinstance(a, Value))):
                                 self.assertIn((block.label, value), types[id(fun)])
 
     def test_an_fstring_written_by_writef_is_written_where_it_stands(self):

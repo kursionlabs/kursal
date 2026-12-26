@@ -16,15 +16,7 @@ from collections import Counter
 from dataclasses import replace
 
 from .core import Op, Block, Edge, Fun, Instance, Jmp, Jnz, Program, Ret, Switch, Terminator, Type
-
-
-def value_read(arg: str) -> str | None:
-    """The value an operand reads: `%x`, or the pointer of a raw target `&*%x`; none for a place."""
-    if arg.startswith("%"):
-        return arg
-    if arg.startswith("&*"):
-        return arg[2:]
-    return None
+from .core import Operand, Value, RawTarget, operand_texts, is_lend, value_read
 
 
 def reads(block: Block) -> Counter[str]:
@@ -37,18 +29,18 @@ def reads(block: Block) -> Counter[str]:
                 found[value] += 1
     term = block.term
     if isinstance(term, Ret):
-        found[term.value] += 1
+        found[term.value.text] += 1
     elif isinstance(term, Jmp):
-        found.update(term.edge.args)
+        found.update(operand_texts(term.edge.args))
     elif isinstance(term, Jnz):
-        found[term.cond] += 1
-        found.update(term.then.args)
-        found.update(term.other.args)
+        found[term.cond.text] += 1
+        found.update(operand_texts(term.then.args))
+        found.update(operand_texts(term.other.args))
     elif isinstance(term, Switch):
-        if not term.scrutinee.startswith("&"):
-            found[term.scrutinee] += 1
+        if not is_lend(term.scrutinee):
+            found[term.scrutinee.text] += 1
         for arm in term.arms:
-            found.update(arm.edge.args)
+            found.update(operand_texts(arm.edge.args))
     return found
 
 
@@ -57,16 +49,17 @@ def propagate_block(block: Block) -> Block:
     counts = reads(block)
     to: dict[str, str] = {}
     for instr in block.instrs:
-        if instr.op is Op.COPY and instr.args[0].startswith("%") and counts[instr.args[0]] == 1:
-            to[instr.lhs[0]] = to.get(instr.args[0], instr.args[0])
+        if instr.op is Op.COPY and isinstance(instr.args[0], Value) and counts[instr.args[0].text] == 1:
+            to[instr.lhs[0]] = to.get(instr.args[0].text, instr.args[0].text)
     if not to:
         return block
 
-    def name(arg: str) -> str:
-        if arg.startswith("%"):
-            return to.get(arg, arg)
-        if arg.startswith("&*") and arg[2:] in to:
-            return "&*" + to[arg[2:]]
+    def name(arg: Operand) -> Operand:
+        match arg:
+            case Value(n):
+                return Value(to.get(n, n))
+            case RawTarget(n) if n in to:
+                return RawTarget(to[n])
         return arg
 
     def edge(e: Edge) -> Edge:

@@ -8,6 +8,7 @@ import unittest
 from kursal.check import check_program
 from kursal.inline import inline_calls
 from kursal.kurs import parse_program, write_program
+from kursal.core import operand_texts
 from kursal.lower import lower
 from kursal.resolve import resolve
 from kursal.sexpr import KursError
@@ -86,7 +87,7 @@ class SourceTests(unittest.TestCase):
         program = package({**files, "lib/user.kur": "use package::shapes::Point;\nuse package::sizes::Size;\n"
                                                     "fn f(p: Point) -> u32 { p.size() }\n"})
         call = program.funs["lib::user::f"].blocks[0].instrs[-1]
-        self.assertEqual((call.op.text, call.args[:2]), ("trait_call", ("lib::sizes::Size", "size")))
+        self.assertEqual((call.op.text, operand_texts(call.args[:2])), ("trait_call", ("lib::sizes::Size", "size")))
         self.rejects({**files, "lib/user.kur": "use package::shapes::Point;\nfn f(p: Point) -> u32 { p.size() }\n"},
                      "Point::size is exposed only to lib::shapes::more")
 

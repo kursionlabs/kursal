@@ -120,7 +120,7 @@ fn main() -> i32 {
     0i32
 }''', 0)
         calls = [i for f in program.funs.values() for b in f.blocks for i in b.instrs
-                 if i.op is Op.CALL and i.args[0] == 't::take']
+                 if i.op is Op.CALL and i.args[0].text == 't::take']
         self.assertEqual(len(calls), 1)
         self.assertEqual(calls[0].pos, (5, 5))
 

@@ -17,6 +17,7 @@ from types import MappingProxyType
 from typing import Never, Optional
 
 from . import core as C
+from .core import Value, Place, RawTarget, operand_texts, is_lend
 from .places import CheckError, PlaceRules, Places
 from .core import ancestor_in, overlap, prefix, root_of, strict_ancestor_in
 from .types import Types, free_brands
@@ -136,7 +137,7 @@ class PlaceFlow(PlaceRules):
             for block in fun.blocks:
                 for instr in block.instrs:
                     if instr.op is C.Op.STORE:
-                        self.origins.setdefault(instr.args[0], instr.pos)
+                        self.origins.setdefault(instr.args[0].text, instr.pos)
             self.diagnose_back_edges(fun, back_edges, sites)
             self.diagnose_places(fun, set(header), sites)
 
@@ -274,53 +275,53 @@ class PlaceFlow(PlaceRules):
         """
         for i in block.instrs:
             try:
-                if i.op is C.Op.LOAD or i.op is C.Op.DESTRUCT and i.args[0].startswith("&"):
+                if i.op is C.Op.LOAD or i.op is C.Op.DESTRUCT and is_lend(i.args[0]):
                     path = i.args[0]
-                    if diagnose and not self.places.full(path):
-                        self.ownership_error(path, "value '{name}' has been moved or is only partially available", i.pos)
+                    if diagnose and not self.places.full(path.text):
+                        self.ownership_error(path.text, "value '{name}' has been moved or is only partially available", i.pos)
                     if diagnose:
-                        self.variant_known(path, i.pos)
-                    if not self.copy_type(self.path_type(path)):
-                        if diagnose and root_of(path) in self.shared_roots:
-                            self.ownership_error(path, "'{name}' is lent shared (&) and cannot be moved out of", i.pos)
-                        self.places.empty.add(path)
-                        self.places.forget(path)
+                        self.variant_known(path.text, i.pos)
+                    if not self.copy_type(self.path_type(path.text)):
+                        if diagnose and root_of(path.text) in self.shared_roots:
+                            self.ownership_error(path.text, "'{name}' is lent shared (&) and cannot be moved out of", i.pos)
+                        self.places.empty.add(path.text)
+                        self.places.forget(path.text)
                 elif i.op is C.Op.STORE:
                     path = i.args[0]
                     if diagnose:
-                        self.variant_known(path, i.pos)
-                    if diagnose and not self.no_linear(path, self.storage_type(path)):
-                        self.ownership_error(path, "cannot overwrite live linear value '{name}'", i.pos)
-                    self.places.empty = {z for z in self.places.empty if not prefix(path, z)}
-                    self.places.forget(path)
-                elif i.op is C.Op.VARIANT_TAG and i.args[0].startswith("&"):
+                        self.variant_known(path.text, i.pos)
+                    if diagnose and not self.no_linear(path.text, self.storage_type(path.text)):
+                        self.ownership_error(path.text, "cannot overwrite live linear value '{name}'", i.pos)
+                    self.places.empty = {z for z in self.places.empty if not prefix(path.text, z)}
+                    self.places.forget(path.text)
+                elif i.op is C.Op.VARIANT_TAG and is_lend(i.args[0]):
                     path = i.args[0]
-                    if diagnose and not self.places.full(path):
-                        self.ownership_error(path, "enum value '{name}' has been moved or is only partially "
+                    if diagnose and not self.places.full(path.text):
+                        self.ownership_error(path.text, "enum value '{name}' has been moved or is only partially "
                                              "available; its tag is unavailable", i.pos)
                     if diagnose:
-                        self.variant_known(path, i.pos)
+                        self.variant_known(path.text, i.pos)
                 elif i.op in (C.Op.CALL, C.Op.TRAIT_CALL):
-                    lent = [arg for arg in i.args if arg.startswith("&") and not arg.startswith("&*")]
+                    lent = [arg for arg in i.args if isinstance(arg, Place)]
                     reads = self.shared_reads(i)
-                    whole = [arg for arg in lent if arg not in reads]
+                    whole = [arg for arg in lent if arg.text not in reads]
                     if diagnose:
                         for arg in lent:
-                            if not self.places.full(arg):
-                                self.ownership_error(arg, "value '{name}' has been moved and cannot be lent", i.pos)
-                            self.variant_known(arg, i.pos)
-                        self.lent_apart(whole, i.pos)
+                            if not self.places.full(arg.text):
+                                self.ownership_error(arg.text, "value '{name}' has been moved and cannot be lent", i.pos)
+                            self.variant_known(arg.text, i.pos)
+                        self.lent_apart(list(operand_texts(whole)), i.pos)
                         for arg in whole:
                             for read in reads:
-                                if overlap(arg, read):
+                                if overlap(arg.text, read):
                                     self.ownership_error(read, "'{name}' overlaps another place the same call lends",
                                                          i.pos)
                     for arg in whole:
-                        self.places.forget(arg)
-                elif i.op is C.Op.OPEN and i.args[0].startswith("&"):
-                    self.places.opened[i.args[0]] = i.binders
-                elif i.op is C.Op.PACK and i.args[0].startswith("&"):
-                    self.places.forget(i.args[0], keep_own_view=False)
+                        self.places.forget(arg.text)
+                elif i.op is C.Op.OPEN and is_lend(i.args[0]):
+                    self.places.opened[i.args[0].text] = i.binders
+                elif i.op is C.Op.PACK and is_lend(i.args[0]):
+                    self.places.forget(i.args[0].text, keep_own_view=False)
             except CheckError:
                 pass  # Defer the failed load-path query to core checking.
 
@@ -339,15 +340,15 @@ class PlaceFlow(PlaceRules):
         fixed = 2 if i.op is C.Op.TRAIT_CALL else 1
         try:
             if i.op is C.Op.TRAIT_CALL:
-                trait = self.program.traits[i.args[0]]
-                shared = next(m.shared for m in trait.methods if m.name == i.args[1])
-            elif i.args[0].startswith("%"):
+                trait = self.program.traits[i.args[0].text]
+                shared = next(m.shared for m in trait.methods if m.name == i.args[1].text)
+            elif isinstance(i.args[0], Value):
                 return set()           # a function value: its lends are checked in core checking
             else:
-                fun = self.program.funs.get(i.args[0])
+                fun = self.program.funs.get(i.args[0].text)
                 shared = fun.shared if fun is not None else frozenset()
-            return {arg for k, arg in enumerate(i.args[fixed:]) if k in shared and arg.startswith("&")
-                    and not arg.startswith("&*") and self.copy_type(self.path_type(arg))}
+            return {arg.text for k, arg in enumerate(i.args[fixed:]) if k in shared and is_lend(arg)
+                    and not isinstance(arg, RawTarget) and self.copy_type(self.path_type(arg.text))}
         except (CheckError, KeyError, StopIteration):
             return set()
 
@@ -366,7 +367,7 @@ class PlaceFlow(PlaceRules):
         if isinstance(t, C.Jnz):
             return [(t.then, None), (t.other, None)]
         if isinstance(t, C.Switch):
-            place = t.scrutinee.startswith("&")
-            return [(a.edge, (t.scrutinee, a.variant) if place else None) for a in t.arms]
+            place = is_lend(t.scrutinee)
+            return [(a.edge, (t.scrutinee.text, a.variant) if place else None) for a in t.arms]
         return []
 

@@ -146,13 +146,13 @@ def check_mono_termination(program: Program, files: Optional[Callable[[ModuleId]
             for instr in block.instrs:
                 targets: list[Key]
                 if instr.op in (Op.CALL, Op.FN):
-                    targets = [(instr.args[0],)]
+                    targets = [(instr.args[0].text,)]
                 elif instr.op is Op.TRAIT_CALL:
-                    targets = [(instr.args[0], instr.args[1], str(n))
-                               for n, inst in enumerate(program.instances.get(instr.args[0], ()))
-                               if reaches(inst, instr.tys[:len(program.traits[instr.args[0]].params)], params)]
+                    targets = [(instr.args[0].text, instr.args[1].text, str(n))
+                               for n, inst in enumerate(program.instances.get(instr.args[0].text, ()))
+                               if reaches(inst, instr.tys[:len(program.traits[instr.args[0].text].params)], params)]
                 elif instr.op is Op.FOREACH:
-                    targets = [(instr.args[1],)]
+                    targets = [(instr.args[1].text,)]
                 else:
                     continue
                 for target in targets:
@@ -184,8 +184,8 @@ def check_site(program: Program, caller: Key, callee: Key, params: tuple[Param, 
     # those, rather than the trait's arguments, must not grow.
     trait_args = 0
     if instr.op is Op.TRAIT_CALL:
-        trait_args = len(program.traits[instr.args[0]].params)
-        inst = program.instances[instr.args[0]][int(callee[2])]
+        trait_args = len(program.traits[instr.args[0].text].params)
+        inst = program.instances[instr.args[0].text][int(callee[2])]
         if not unchanged_bindings(inst, instr.tys[:trait_args], params):
             trait_args = 0
     for ty in instr.tys[trait_args:]:

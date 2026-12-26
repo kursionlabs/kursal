@@ -29,7 +29,7 @@ use std::mem::Ref;
 use std::buffer::Buffer!;
 use std::fmt::Write;
 use package::check::places::{PlaceRules, Places};
-use package::kurs::core::{Block, Edge, Fun, Kind, Known, Name, Op, Opened, Param, Program, Tables, Terminator, Type, ancestor_in, overlap, prefix, root_of, strict_ancestor_in};
+use package::kurs::core::{Block, Edge, Fun, Kind, Known, Name, Op, Opened, Operand, Param, Program, Tables, Terminator, Type, ancestor_in, operand_names, overlap, prefix, root_of, strict_ancestor_in};
 use package::kurs::core as C;
 use package::resolve::resolver::Resolver;
 use package::syntax::ast::{Pos, no_pos};
@@ -127,7 +127,7 @@ fn place_op(&cx: Domain!['k], instr: C::Instr['k], first: Str['k]) -> Option[Pla
     } else if op.is(Op::Store) {
         Option::Some.(PlaceOp::Store)
     } else if op.is(Op::Call) || op.is(Op::TraitCall) {
-        if instr.args.any(&cx, |&cx, arg: Name['k]| lends(&cx, arg)) { Option::Some.(PlaceOp::Call) } else { Option::None }
+        if instr.args.any(&cx, |&cx, arg: Operand['k]| lends(&cx, arg.name())) { Option::Some.(PlaceOp::Call) } else { Option::None }
     } else if first.starts_with(&cx, Str::from_static(&cx, "&")) {
         if op.is(Op::VariantTag) {
             Option::Some.(PlaceOp::Tag)
@@ -149,7 +149,7 @@ fn place_effects(@cx: Domain!['k], instrs: ArenaVec[C::Instr['k], 'k]) -> Option
     var i = 0usize;
     while i < instrs.len(&cx) {
         let instr = instrs.at(&cx, i);
-        let first = if instr.args.is_empty(&cx) { Str::from_static(&cx, "") } else { instr.args.at(&cx, 0usize).text() };
+        let first = if instr.args.is_empty(&cx) { Str::from_static(&cx, "") } else { instr.args.at(&cx, 0usize).name().text() };
         match place_op(&cx, instr, first) {
             Some(op) => {
                 let effect = PlaceEffect.{ op, index: i, first };
@@ -248,8 +248,8 @@ fn edge_at(&cx: Domain!['k], block: Block['k], i: usize) -> (Edge['k], Option[(S
         Jnz(_c, a, b, _p) => (if i == 0usize { a } else { b }, Option::None),
         Switch(scrutinee, _t, arms, _p) => {
             let arm = arms.at(&cx, i);
-            let place = scrutinee.text().starts_with(&cx, Str::from_static(&cx, "&"));
-            (arm.edge, if place { Option::Some.((scrutinee.text(), arm.variant.text())) } else { Option::None })
+            let place = scrutinee.is_lend();
+            (arm.edge, if place { Option::Some.((scrutinee.name().text(), arm.variant.text())) } else { Option::None })
         },
         _ => fail(Buffer!::new().put("internal error: an edge of a block that has none")),
     }
@@ -758,7 +758,7 @@ exposed(package) impl PlaceFlow['k] {
             let target = Buffer!::new().put("&").write(&cx, root).save(@cx);
             let first_store = fun.blocks.find_map(&cx, |&cx, block: Block['k]| {
                 block.instrs.find_map(&cx, |&cx, instr: C::Instr['k]| {
-                    if instr.op.is(Op::Store) && instr.args.at(&cx, 0usize).text().eq(&cx, target) {
+                    if instr.op.is(Op::Store) && instr.args.at(&cx, 0usize).name().text().eq(&cx, target) {
                         Option::Some.(instr.pos)
                     } else { Option::None }
                 })
@@ -1055,7 +1055,7 @@ exposed(package) impl PlaceFlow['k] {
         var count = 0usize;
         var i = 0usize;
         while i < instr.args.len(&cx) {
-            let arg = instr.args.at(&cx, i);
+            let arg = instr.args.at(&cx, i).name();
             if lends(&cx, arg) {
                 if !places.full(&cx, arg.text()) {
                     self.ownership_error(@cx, arg.text(), "value '", Str::from_static(&cx, "' has been moved and cannot be lent"), instr.pos);
@@ -1067,7 +1067,7 @@ exposed(package) impl PlaceFlow['k] {
         }
         if count > 1usize {
             let reads = self.shared_reads(@cx, instr);
-            let whole = instr.args.filter(@cx, |&cx, arg| lends(&cx, arg) && !reads.contains(&cx, arg.text()));
+            let whole = operand_names(@cx, instr.args.filter(@cx, |&cx, arg| lends(&cx, arg.name()) && !reads.contains(&cx, arg.name().text())));
             self.lent_apart(@cx, whole, instr.pos);
             var w = 0usize;
             while w < whole.len(&cx) {
@@ -1090,7 +1090,7 @@ exposed(package) impl PlaceFlow['k] {
         let program = self.program;
         let trait_call = instr.op.is(Op::TraitCall);
         let fixed = if trait_call { 2usize } else { 1usize };
-        let callee = instr.args.at(&cx, 0usize);
+        let callee = instr.args.at(&cx, 0usize).name();
         let shared: ArenaVec[usize, 'k] = if trait_call {
             let t = match program.traits.get(&cx, callee) {
                 Some(t) => t,
@@ -1099,7 +1099,7 @@ exposed(package) impl PlaceFlow['k] {
             var found: Option[ArenaVec[usize, 'k]] = Option::None;
             var m = 0usize;
             while found.is_none() && m < t.methods.len(&cx) {
-                if t.methods.at(&cx, m).name.eq(&cx, instr.args.at(&cx, 1usize)) {
+                if t.methods.at(&cx, m).name.eq(&cx, instr.args.at(&cx, 1usize).name()) {
                     found = Option::Some.(t.methods.at(&cx, m).shared);
                 }
                 m = m + 1usize;
@@ -1108,7 +1108,7 @@ exposed(package) impl PlaceFlow['k] {
                 Some(x) => x,
                 None => return out,
             }
-        } else if callee.text().starts_with(&cx, Str::from_static(&cx, "%")) {
+        } else if instr.args.at(&cx, 0usize).is_value() {
             return out;
         } else {
             match program.funs.get(&cx, callee) {
@@ -1118,7 +1118,7 @@ exposed(package) impl PlaceFlow['k] {
         };
         var k = fixed;
         while k < instr.args.len(&cx) {
-            let arg = instr.args.at(&cx, k);
+            let arg = instr.args.at(&cx, k).name();
             if shared.contains(&cx, k - fixed) && lends(&cx, arg) {
                 match self.rules.place_type(@cx, arg.text()) {
                     Ok(t) => if self.rules.copy_type(@cx, t) {
@@ -1215,9 +1215,9 @@ exposed(package) impl PlaceFlow['k] {
                     }
                     if !places.known.is_empty(&cx) || !places.opened.is_empty(&cx) {
                         let reads = self.shared_reads(@cx, instr);
-                        instr.args.each(@cx, |@cx, arg: Name['k]| {
-                            if lends(&cx, arg) && !reads.contains(&cx, arg.text()) {
-                                places.forget(@cx, arg.text(), true);
+                        instr.args.each(@cx, |@cx, arg: Operand['k]| {
+                            if lends(&cx, arg.name()) && !reads.contains(&cx, arg.name().text()) {
+                                places.forget(@cx, arg.name().text(), true);
                             }
                         });
                     }

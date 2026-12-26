@@ -7,6 +7,7 @@ import json
 from typing import Optional
 
 from . import core as C
+from .core import operand_texts
 from .sexpr import Form, List, Str
 
 
@@ -91,11 +92,11 @@ def type_text(ty: C.Type, depth: int = 0) -> str:
 
 
 def edge_text(edge: C.Edge) -> str:
-    return edge.target + arguments(edge.tys) + "(" + ", ".join(edge.args) + ")"
+    return edge.target + arguments(edge.tys) + "(" + ", ".join(operand_texts(edge.args)) + ")"
 
 
 def instruction_text(instr: C.Instr, depth: int, omit_unit: bool = False) -> str:
-    op, args = instr.op, instr.args
+    op, args = instr.op, operand_texts(instr.args)
     ty = type_text(instr.ty, depth) if instr.ty is not None else ""
     literal = instr.lit if instr.lit is not None else ""
     lhs = instr.lhs[0] if len(instr.lhs) == 1 else "(" + ", ".join(instr.lhs) + ")"
@@ -140,13 +141,13 @@ def instruction_text(instr: C.Instr, depth: int, omit_unit: bool = False) -> str
 def terminator_text(term: C.Terminator) -> str:
     match term:
         case C.Ret(value=value):
-            return "return " + value + ";"
+            return "return " + value.text + ";"
         case C.Jmp(edge=edge):
             return "jump " + edge_text(edge) + ";"
         case C.Jnz(cond=cond, then=then, other=other):
-            return f"branch {cond}, {edge_text(then)}, {edge_text(other)};"
+            return f"branch {cond.text}, {edge_text(then)}, {edge_text(other)};"
         case C.Switch(scrutinee=scrutinee, ty=ty, arms=arms):
-            lines = [f"switch {scrutinee} : {type_text(ty)} {{"]
+            lines = [f"switch {scrutinee.text} : {type_text(ty)} {{"]
             for arm in arms:
                 lines.append(f"    {arm.variant} => {edge_text(arm.edge)};")
             return "\n".join([*lines, "}"])
@@ -190,18 +191,18 @@ def function_lines(fun: C.Fun, depth: int = 0) -> list[str]:
             lines.extend(indent + f"            known {path} = {variant};" for path, variant in block.known)
             lines.append(indent + "        }")
         # Preserve a unit binding if later code actually refers to it.
-        used = {arg for instr in block.instrs for arg in instr.args}
+        used = {arg.text for instr in block.instrs for arg in instr.args}
         match block.term:
             case C.Ret(value=value):
-                used.add(value)
+                used.add(value.text)
             case C.Jmp(edge=edge):
-                used.update(edge.args)
+                used.update(operand_texts(edge.args))
             case C.Jnz(cond=cond, then=then, other=other):
-                used.update((cond, *then.args, *other.args))
+                used.update(operand_texts((cond, *then.args, *other.args)))
             case C.Switch(scrutinee=scrutinee, arms=arms):
-                used.add(scrutinee)
+                used.add(scrutinee.text)
                 for arm in arms:
-                    used.update(arm.edge.args)
+                    used.update(operand_texts(arm.edge.args))
         for instr in block.instrs:
             text = instruction_text(instr, depth + 2, not any(name in used for name in instr.lhs))
             lines.append(indent + "        " + text)

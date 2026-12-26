@@ -584,14 +584,15 @@ exposed(package) impl Name['k] {
         self.text
     }
 
-    // The name's identity: its text's address.
-    fn address(self) -> usize {
-        self.text.address()
+    // The name's identity: its text's address and length. A name interned from a prefix of another's
+    // text starts where that text does, so the address alone does not tell them apart.
+    fn identity(self) -> (usize, usize) {
+        (self.text.address(), self.text.len())
     }
 
     // Whether `other` is the same name: the same text.
     fn eq(self, &cx: Domain!['k], other: Name['k]) -> bool {
-        self.text.address() == other.text.address()
+        self.text.address() == other.text.address() && self.text.len() == other.text.len()
     }
 
     // Whether the name is written `text`.
@@ -599,10 +600,10 @@ exposed(package) impl Name['k] {
         self.text.eq(&cx, Str::from_static(&cx, text))
     }
 
-    // The name's hash: its text's address.
+    // The name's hash: of its identity.
     forall H where Hasher[H].
     fn hash(self, &cx: Domain!['k], state: H) -> H {
-        state.write_u64(self.text.address() as u64)
+        state.write_u64((self.text.address() + self.text.len()) as u64)
     }
 
     // How the name orders against `other`: by their texts, not the order they were made in.
@@ -1507,11 +1508,159 @@ fn takes_lent_closure(&cx: Domain!['k], ptypes: ArenaVec[Type['k], 'k], places: 
     places.any(&cx, |&cx, k: usize| k < ptypes.len(&cx) && lent_code(&cx, ptypes.at(&cx, k)).is_some())
 }
 
+// An operand of an instruction or a terminator, by how KURS writes it: a value (`%x`), a place
+// (`&a.b`, its root and fields), the target of a raw pointer (`&*%p`), or a global name: a function, a
+// trait or method, data, or the name a reader gives an operand of no other kind.
+forall 'k.
+exposed enum Operand {
+    Value(Name['k]),
+    Place(Name['k]),
+    RawTarget(Name['k]),
+    Global(Name['k]),
+}
+
+forall 'k.
+exposed(package) impl Operand['k] {
+    // The operand written `name`; the target of a raw pointer holds the pointer's value, named in `table`.
+    fn written(&cx: Domain!['k], table: Tables['k], name: Name['k]) -> Operand['k] {
+        let text = name.text();
+        if text.starts_with(&cx, Str::from_static(&cx, "&*")) {
+            Operand::RawTarget.(table.known(&cx, text.skip(2usize)))
+        } else if text.starts_with(&cx, Str::from_static(&cx, "&")) {
+            Operand::Place.(name)
+        } else if text.starts_with(&cx, Str::from_static(&cx, "%")) {
+            Operand::Value.(name)
+        } else {
+            Operand::Global.(name)
+        }
+    }
+
+    // Whether the operand is a value, `%x`.
+    fn is_value(self) -> bool {
+        match self {
+            Value(_n) => true,
+            _ => false,
+        }
+    }
+
+    // Whether the operand is a place, `&a.b`.
+    fn is_place(self) -> bool {
+        match self {
+            Place(_n) => true,
+            _ => false,
+        }
+    }
+
+    // Whether the operand is the target of a raw pointer, `&*%p`.
+    fn is_raw_target(self) -> bool {
+        match self {
+            RawTarget(_n) => true,
+            _ => false,
+        }
+    }
+
+    // Whether the operand is a global name.
+    fn is_global(self) -> bool {
+        match self {
+            Global(_n) => true,
+            _ => false,
+        }
+    }
+
+    // Whether the operand is lent: a place or the target of a raw pointer.
+    fn is_lend(self) -> bool {
+        match self {
+            Place(_n) => true,
+            RawTarget(_n) => true,
+            _ => false,
+        }
+    }
+
+    // The name the operand is spelled as: a raw target's is its pointer's with `&*` before it.
+    fn spelled(self, @cx: Domain!['k], table: Tables['k]) -> Name['k] {
+        match self {
+            RawTarget(n) => table.intern(@cx, Buffer!::new().put("&*").write(&cx, n.text()).save(@cx)),
+            _ => self.name(),
+        }
+    }
+
+    // The text the operand is spelled as.
+    fn text(self, @cx: Domain!['k]) -> Str['k] {
+        match self {
+            RawTarget(n) => Buffer!::new().put("&*").write(&cx, n.text()).save(@cx),
+            _ => self.name().text(),
+        }
+    }
+
+    // The name the operand holds: a value, a place, a global name, or the pointer whose target it is.
+    fn name(self) -> Name['k] {
+        match self {
+            Value(n) => n,
+            Place(n) => n,
+            RawTarget(n) => n,
+            Global(n) => n,
+        }
+    }
+}
+
+// The operands written `names`, as an edge passes them: values, places and raw targets.
+forall 'k.
+fn written_operands(@cx: Domain!['k], table: Tables['k], names: ArenaVec[Name['k], 'k]) -> ArenaVec[Operand['k], 'k] {
+    names.map(@cx, |@cx, n: Name['k]| Operand::written(&cx, table, n))
+}
+
+// Whether operand `index` of an `op` instruction always names something global: the function of `fn`,
+// the data of `data`, the trait and method of `trait_call` and the mapper of `foreach`, however they
+// are spelled. `operands` classifies a call's callee: a value when spelled `%f`, else a function.
+forall 'k.
+fn global_position(op: Op['k], index: usize) -> bool {
+    match op {
+        Fn => index == 0usize,
+        Data => index == 0usize,
+        TraitCall => index < 2usize,
+        Foreach => index == 1usize,
+        _ => false,
+    }
+}
+
+// The operands `names` of an `op` instruction.
+forall 'k.
+fn operands(@cx: Domain!['k], table: Tables['k], op: Op['k], names: ArenaVec[Name['k], 'k]) -> ArenaVec[Operand['k], 'k] {
+    let out: ArenaVec[Operand['k], 'k] = ArenaVec::new(@cx);
+    var i = 0usize;
+    while i < names.len(&cx) {
+        let name = names.at(&cx, i);
+        let global = global_position(op, i)
+            || (op.is(Op::Call) && i == 0usize && !name.text().starts_with(&cx, Str::from_static(&cx, "%")));
+        out.push(@cx, if global { Operand::Global.(name) } else { Operand::written(&cx, table, name) });
+        i = i + 1usize;
+    }
+    out
+}
+
+// The texts `operands` are spelled as, a raw target's with its `&*`.
+forall 'k.
+fn operand_texts(@cx: Domain!['k], operands: ArenaVec[Operand['k], 'k]) -> ArenaVec[Str['k], 'k] {
+    operands.map(@cx, |@cx, o: Operand['k]| o.text(@cx))
+}
+
+// The names `operands` are spelled as, a raw target's with its `&*`.
+forall 'k.
+fn spelled_names(@cx: Domain!['k], table: Tables['k], operands: ArenaVec[Operand['k], 'k]) -> ArenaVec[Name['k], 'k] {
+    operands.map(@cx, |@cx, o: Operand['k]| o.spelled(@cx, table))
+}
+
+// The names `operands` hold.
+forall 'k.
+fn operand_names(@cx: Domain!['k], operands: ArenaVec[Operand['k], 'k]) -> ArenaVec[Name['k], 'k] {
+    operands.map(@cx, |@_cx, o: Operand['k]| o.name())
+}
+
 forall 'k.
 exposed struct Instr {
     lhs: ArenaVec[Name['k], 'k],
     op: Op['k],
-    args: ArenaVec[Name['k], 'k],
+    args: ArenaVec[Operand['k], 'k],
     // the type operand
     ty: Option[Type['k]],
     // type arguments
@@ -1527,7 +1676,7 @@ exposed struct Instr {
 forall 'k.
 exposed struct Edge {
     target: Name['k],
-    args: ArenaVec[Name['k], 'k],
+    args: ArenaVec[Operand['k], 'k],
     tys: ArenaVec[Type['k], 'k],
 }
 
@@ -1539,12 +1688,12 @@ exposed struct Arm {
 
 forall 'k.
 exposed enum Terminator {
-    Ret(Name['k], Pos),
+    Ret(Operand['k], Pos),
     Jmp(Edge['k], Pos),
     // condition, then, other
-    Jnz(Name['k], Edge['k], Edge['k], Pos),
+    Jnz(Operand['k], Edge['k], Edge['k], Pos),
     // scrutinee, its enum type, one arm per variant
-    Switch(Name['k], Type['k], ArenaVec[Arm['k], 'k], Pos),
+    Switch(Operand['k], Type['k], ArenaVec[Arm['k], 'k], Pos),
     Unreachable(Pos),
 }
 

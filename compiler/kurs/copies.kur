@@ -15,19 +15,16 @@ use std::str::Str;
 use std::arena::Domain!;
 use std::buffer::Buffer!;
 use std::fmt::Write;
-use package::kurs::core::{Arm, Block, Edge, Fun, Instance, Instr, Name, Op, Program, Tables, Terminator};
+use package::kurs::core::{Arm, Block, Edge, Fun, Instance, Instr, Name, Op, Operand, Program, Tables, Terminator};
 use std::option::Option;
 
 // The value an operand reads: `%x`, or the pointer of a raw target `&*%x`; none for a place.
 forall 'k.
-fn value_read(&cx: Domain!['k], table: Tables['k], arg: Name['k]) -> Option[Name['k]] {
-    let text = arg.text();
-    if text.starts_with(&cx, Str::from_static(&cx, "%")) {
-        Option::Some.(arg)
-    } else if text.starts_with(&cx, Str::from_static(&cx, "&*")) {
-        table.find(&cx, text.skip(2usize))
-    } else {
-        Option::None
+fn value_read(&cx: Domain!['k], table: Tables['k], arg: Operand['k]) -> Option[Name['k]] {
+    match arg {
+        Value(n) => Option::Some.(n),
+        RawTarget(n) => table.find(&cx, n.text()),
+        _ => Option::None,
     }
 }
 
@@ -40,7 +37,7 @@ forall 'k.
 fn count_edge(@cx: Domain!['k], found: ArenaMap[Name['k], usize, Unkeyed, 'k], edge: Edge['k]) {
     var a = 0usize;
     while a < edge.args.len(&cx) {
-        count(@cx, found, edge.args.at(&cx, a));
+        count(@cx, found, edge.args.at(&cx, a).name());
         a = a + 1usize;
     }
 }
@@ -63,16 +60,16 @@ fn reads(@cx: Domain!['k], table: Tables['k], block: Block['k]) -> ArenaMap[Name
         i = i + 1usize;
     }
     match block.term {
-        Ret(value, _pos) => count(@cx, found, value),
+        Ret(value, _pos) => count(@cx, found, value.name()),
         Jmp(edge, _pos) => count_edge(@cx, found, edge),
         Jnz(cond, then, other, _pos) => {
-            count(@cx, found, cond);
+            count(@cx, found, cond.name());
             count_edge(@cx, found, then);
             count_edge(@cx, found, other);
         },
         Switch(scrutinee, _ty, arms, _pos) => {
-            if !scrutinee.text().starts_with(&cx, Str::from_static(&cx, "&")) {
-                count(@cx, found, scrutinee);
+            if !scrutinee.is_lend() {
+                count(@cx, found, scrutinee.name());
             }
             var r = 0usize;
             while r < arms.len(&cx) {
@@ -85,28 +82,22 @@ fn reads(@cx: Domain!['k], table: Tables['k], block: Block['k]) -> ArenaMap[Name
     found
 }
 
-// The name an operand reads under after the renames in `to`.
+// The operand `arg` reads under after the renames in `to`.
 forall 'k.
-fn renamed(@cx: Domain!['k], table: Tables['k], to: ArenaMap[Name['k], Name['k], Unkeyed, 'k], arg: Name['k]) -> Name['k] {
-    let text = arg.text();
-    if text.starts_with(&cx, Str::from_static(&cx, "%")) {
-        to.get_or(&cx, arg, arg)
-    } else if text.starts_with(&cx, Str::from_static(&cx, "&*")) {
-        match table.find(&cx, text.skip(2usize)) {
-            Some(pointer) => match to.get(&cx, pointer) {
-                Some(source) => table.intern(@cx, Buffer!::new().put("&*").write(&cx, source.text()).save(@cx)),
-                None => arg,
-            },
+fn renamed(@cx: Domain!['k], table: Tables['k], to: ArenaMap[Name['k], Name['k], Unkeyed, 'k], arg: Operand['k]) -> Operand['k] {
+    match arg {
+        Value(n) => Operand::Value.(to.get_or(&cx, n, n)),
+        RawTarget(n) => match to.get(&cx, n) {
+            Some(source) => Operand::RawTarget.(source),
             None => arg,
-        }
-    } else {
-        arg
+        },
+        _ => arg,
     }
 }
 
 forall 'k.
-fn renamed_all(@cx: Domain!['k], table: Tables['k], to: ArenaMap[Name['k], Name['k], Unkeyed, 'k], args: ArenaVec[Name['k], 'k]) -> ArenaVec[Name['k], 'k] {
-    let out: ArenaVec[Name['k], 'k] = ArenaVec::new(@cx);
+fn renamed_all(@cx: Domain!['k], table: Tables['k], to: ArenaMap[Name['k], Name['k], Unkeyed, 'k], args: ArenaVec[Operand['k], 'k]) -> ArenaVec[Operand['k], 'k] {
+    let out: ArenaVec[Operand['k], 'k] = ArenaVec::new(@cx);
     var a = 0usize;
     while a < args.len(&cx) {
         out.push(@cx, renamed(@cx, table, to, args.at(&cx, a)));
@@ -124,8 +115,8 @@ fn renamed_edge(@cx: Domain!['k], table: Tables['k], to: ArenaMap[Name['k], Name
 // Whether `instr` is a copy only it reads the source of, by the reads `counts` found.
 forall 'k.
 fn renames(&cx: Domain!['k], counts: ArenaMap[Name['k], usize, Unkeyed, 'k], instr: Instr['k]) -> bool {
-    instr.op.is(Op::Copy) && instr.args.at(&cx, 0usize).text().starts_with(&cx, Str::from_static(&cx, "%"))
-        && counts.get_or(&cx, instr.args.at(&cx, 0usize), 0usize) == 1usize
+    instr.op.is(Op::Copy) && instr.args.at(&cx, 0usize).is_value()
+        && counts.get_or(&cx, instr.args.at(&cx, 0usize).name(), 0usize) == 1usize
 }
 
 // `block` without the copies that only rename their source; none when it has none.
@@ -137,7 +128,7 @@ fn propagate_block(@cx: Domain!['k], table: Tables['k], block: Block['k]) -> Opt
     while i < block.instrs.len(&cx) {
         let instr = block.instrs.at(&cx, i);
         if renames(&cx, counts, instr) {
-            let source = instr.args.at(&cx, 0usize);
+            let source = instr.args.at(&cx, 0usize).name();
             let unit = to.insert(@cx, instr.lhs.at(&cx, 0usize), to.get_or(&cx, source, source));
         }
         i = i + 1usize;

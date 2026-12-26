@@ -473,11 +473,113 @@ def lent_code(ty: Type) -> Optional[Fn]:
     return None
 
 
+@dataclass(frozen=True, slots=True)
+class Value:
+    """A value operand, `%x`."""
+    name: str
+
+    @property
+    def text(self) -> str:
+        return self.name
+
+    def __str__(self) -> str:
+        return self.text
+
+
+@dataclass(frozen=True, slots=True)
+class Place:
+    """A place operand, `&a.b`, holding its written path."""
+    name: str
+
+    @property
+    def text(self) -> str:
+        return self.name
+
+    def __str__(self) -> str:
+        return self.text
+
+
+@dataclass(frozen=True, slots=True)
+class RawTarget:
+    """The target of a raw pointer, `&*%p`, holding the pointer's value."""
+    name: str
+
+    @property
+    def text(self) -> str:
+        return "&*" + self.name
+
+    def __str__(self) -> str:
+        return self.text
+
+
+@dataclass(frozen=True, slots=True)
+class Global:
+    """A global name: a callee, trait, method, function or data."""
+    name: str
+
+    @property
+    def text(self) -> str:
+        return self.name
+
+    def __str__(self) -> str:
+        return self.text
+
+
+type Operand = Value | Place | RawTarget | Global
+
+
+def operand_of(text: str) -> Operand:
+    """The operand spelled `text`."""
+    if text.startswith("&*"):
+        return RawTarget(text[2:])
+    if text.startswith("&"):
+        return Place(text)
+    if text.startswith("%"):
+        return Value(text)
+    return Global(text)
+
+
+def operands_of(texts: Iterable[str]) -> tuple[Operand, ...]:
+    return tuple(operand_of(t) for t in texts)
+
+
+def global_position(op: Operation, index: int) -> bool:
+    """Whether operand `index` of an `op` instruction always names something global: the function of
+    `fn`, the data of `data`, the trait and method of `trait_call` and the mapper of `foreach`, however
+    they are spelled. `instr_operands` classifies a call's callee: a value when spelled `%f`, else a
+    function."""
+    return (op in (Op.FN, Op.DATA) and index == 0) or (op is Op.TRAIT_CALL and index < 2) or \
+        (op is Op.FOREACH and index == 1)
+
+
+def instr_operands(op: Operation, texts: Iterable[str]) -> tuple[Operand, ...]:
+    """The operands `texts` of an `op` instruction."""
+    return tuple(Global(t) if global_position(op, k) or (op is Op.CALL and k == 0 and not t.startswith("%"))
+                 else operand_of(t) for k, t in enumerate(texts))
+
+
+def operand_texts(args: Iterable[Operand]) -> tuple[str, ...]:
+    return tuple(a.text for a in args)
+
+
+def value_read(arg: Operand) -> Optional[str]:
+    """The SSA value an operand reads: `%x`, or the pointer of a raw target `&*%x`; none for a place."""
+    match arg:
+        case Value(name) | RawTarget(name):
+            return name
+    return None
+
+
+def is_lend(arg: Operand) -> bool:
+    """A place or the target of a raw pointer: the old `&` spelling."""
+    return isinstance(arg, (Place, RawTarget))
+
+
 @dataclass
 class Instr:
     lhs: tuple[str, ...]
     op: Operation
-    args: tuple[str, ...] = ()
+    args: tuple[Operand, ...] = ()
     ty: Optional[Type] = None        # the type operand
     tys: tuple[Type, ...] = ()        # type arguments
     lit: Optional[str] = None
@@ -488,14 +590,14 @@ class Instr:
 
 @dataclass
 class Ret:
-    value: str
+    value: Operand
     pos: Optional[Position] = None
 
 
 @dataclass
 class Edge:
     target: str
-    args: tuple[str, ...] = ()
+    args: tuple[Operand, ...] = ()
     tys: tuple[Type, ...] = ()
 
 
@@ -507,7 +609,7 @@ class Jmp:
 
 @dataclass
 class Jnz:
-    cond: str
+    cond: Operand
     then: Edge
     other: Edge
     pos: Optional[Position] = None
@@ -521,7 +623,7 @@ class Arm:
 
 @dataclass
 class Switch:
-    scrutinee: str
+    scrutinee: Operand
     ty: Type
     arms: tuple[Arm, ...]
     pos: Optional[Position] = None

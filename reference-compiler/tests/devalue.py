@@ -19,6 +19,7 @@ from kursal.check import NOWHERE, Checker, check_program
 from kursal.core import (Op, Operation, U32, UNIT, Arm, Block, Edge, Exists, Extern, Fn, Fun, Instance, Instr, Jmp, Jnz, Kind,
                    Method, Never, Param, Premise, Program, Ptr, Ret, Skolem, Struct, Switch, Trait, Tuple, Type,
                    TypeDecl, Unreachable, Data, Terminator)
+from kursal.core import Global, Value, RawTarget, instr_operands, operand_of, operands_of, is_lend
 from kursal.sexpr import KursError, Position
 from kursal.types import map_children, subst
 
@@ -214,7 +215,7 @@ class Function:
     def emit(self, op: Operation, args: Sequence[str] = (), ty: Optional[Type] = None, tys: Sequence[Type] = (),
              lit: Optional[str] = None, lhs: Optional[Sequence[str]] = None, unsafe: bool = False) -> str:
         names = tuple(lhs) if lhs is not None else (self.fresh(),)
-        self.out.append(Instr(names, op, tuple(args), None if ty is None else devalue_type(ty),
+        self.out.append(Instr(names, op, tuple(operands_of(args)), None if ty is None else devalue_type(ty),
                               tuple(devalue_type(t) for t in tys), lit, unsafe, pos=self.pos))
         return names[0]
 
@@ -322,26 +323,26 @@ class Function:
         if op in (Op.CALL, Op.TRAIT_CALL):
             self.call(instr)
             return False
-        if not any(a.startswith("&") for a in args):
+        if not any(is_lend(a) for a in args):
             self.plain(instr)
             return False
         path = args[0]
         if op in (Op.LOAD, Op.DESTRUCT):
-            value, _ = self.read(path)
+            value, _ = self.read(path.text)
             if op is Op.LOAD:
                 self.rename[instr.lhs[0]] = value
             else:
                 self.emit(Op.DESTRUCT, (value,), instr.ty, lhs=instr.lhs)
         elif op is Op.STORE:
-            value = self.sub(args[1])
-            if isinstance(self.typed.get(self.label, {}).get(args[1]), Never):
+            value = self.sub(args[1].text)
+            if isinstance(self.typed.get(self.label, {}).get(args[1].text), Never):
                 # Code after a Never value never runs: the place need not hold it.
                 self.emit(Op.COPY, (value,))
                 return True
-            self.put(path, value)
+            self.put(path.text, value)
             self.unit(instr)
         elif op is Op.VARIANT_TAG:
-            node = content(self.look(path))
+            node = content(self.look(path.text))
             if isinstance(node, Known):
                 names = [n for n, _ in self.types.variants(node.ty, self.module)]
                 self.emit(Op.CONST, ty=U32, lit=str(names.index(node.variant)), lhs=instr.lhs)
@@ -350,14 +351,14 @@ class Function:
             else:
                 raise DevalueError("a tag is read from a whole enum")
         elif op is Op.OPEN:
-            node = self.look(path)
+            node = self.look(path.text)
             if not isinstance(node, Full) or not isinstance(node.ty, Exists):
                 raise DevalueError("a place opens a whole package")
             package = node.ty
             body = subst(package.body, {b: Skolem(c) for b, c in zip(package.binders, instr.binders)})
             opened = self.fresh()
-            self.out.append(Instr((opened,), Op.OPEN, (node.value,), binders=instr.binders, pos=instr.pos))
-            self.at(path, lambda _: Opened(package, instr.binders, Full(opened, body)))
+            self.out.append(Instr((opened,), Op.OPEN, operands_of((node.value,)), binders=instr.binders, pos=instr.pos))
+            self.at(path.text, lambda _: Opened(package, instr.binders, Full(opened, body)))
             self.brands += instr.binders
             self.unit(instr)
         elif op is Op.PACK:
@@ -365,7 +366,7 @@ class Function:
                 if not isinstance(node, Opened):
                     raise DevalueError("a place packs its open view")
                 return Full(self.rebuild(node), node.ty)
-            self.at(path, close)
+            self.at(path.text, close)
             self.unit(instr)
         else:
             raise DevalueError(f"{op.text} takes no place")
@@ -376,7 +377,7 @@ class Function:
         self.emit(Op.CONSTRUCT, (), UNIT, lhs=instr.lhs)
 
     def plain(self, instr: Instr) -> None:
-        self.out.append(replace(instr, args=tuple(map(self.sub, instr.args)),
+        self.out.append(replace(instr, args=tuple(a if isinstance(a, Global) else operand_of(self.sub(a.text)) for a in instr.args),
                                 ty=None if instr.ty is None else devalue_type(instr.ty),
                                 tys=tuple(devalue_type(t) for t in instr.tys)))
         if instr.op is Op.OPEN:
@@ -385,13 +386,13 @@ class Function:
     def shared_params(self, instr: Instr) -> frozenset[int]:
         """The callee's parameters lent shared, by index among the call's arguments."""
         if instr.op is Op.TRAIT_CALL:
-            trait = self.program.traits[instr.args[0]]
-            return next(m.shared for m in trait.methods if m.name == instr.args[1])
+            trait = self.program.traits[instr.args[0].text]
+            return next(m.shared for m in trait.methods if m.name == instr.args[1].text)
         callee = instr.args[0]
-        if callee.startswith("%"):
-            ty = self.typed[self.label][callee]
+        if isinstance(callee, Value):
+            ty = self.typed[self.label][callee.text]
             return ty.shared if isinstance(ty, Fn) else frozenset()
-        fun = self.program.funs.get(callee)
+        fun = self.program.funs.get(callee.text)
         return fun.shared if fun is not None else frozenset()
 
     def call(self, instr: Instr) -> None:
@@ -400,33 +401,33 @@ class Function:
         shared lends of a Copy type may read the same path. A raw-target lend `&*q` reads its target through
         `q` before the call and writes the new value back after it, both under the call's unsafe marker."""
         fixed = 1 if instr.op is Op.CALL else 2
-        args = [self.sub(a) for a in instr.args[:fixed]]
+        args = [a.text if isinstance(a, Global) else self.sub(a.text) for a in instr.args[:fixed]]
         shared = self.shared_params(instr)
         back: list[tuple[Optional[str], Type]] = []
         for k, arg in enumerate(instr.args[fixed:]):
-            if arg.startswith("&*"):
-                pointer = self.sub(arg[2:])
-                ty = self.typed[self.label][arg[2:]]
+            if isinstance(arg, RawTarget):
+                pointer = self.sub(arg.name)
+                ty = self.typed[self.label][arg.name]
                 if not isinstance(ty, Ptr):
                     raise DevalueError("a raw-target lend is through a pointer")
                 reader = self.emit(Op.COPY, (pointer,))
                 args.append(self.emit(Op.PTR_LOAD, (reader,), unsafe=True))
                 back.append((pointer, ty.inner))
-            elif arg.startswith("&") and k in shared and self.copy_type(content(self.look(arg)).ty):
-                value, ty = self.read(arg)
+            elif is_lend(arg) and k in shared and self.copy_type(content(self.look(arg.text)).ty):
+                value, ty = self.read(arg.text)
                 args.append(value)
                 back.append((None, ty))
-            elif arg.startswith("&"):
-                value, ty = self.take(arg)
+            elif is_lend(arg):
+                value, ty = self.take(arg.text)
                 args.append(value)
-                back.append((arg, ty))
+                back.append((arg.text, ty))
             else:
-                args.append(self.sub(arg))
+                args.append(self.sub(arg.text))
         if not back:
-            self.out.append(replace(instr, args=tuple(args), tys=tuple(devalue_type(t) for t in instr.tys)))
+            self.out.append(replace(instr, args=instr_operands(instr.op, args), tys=tuple(devalue_type(t) for t in instr.tys)))
             return
         result = self.fresh()
-        self.out.append(replace(instr, lhs=(result,), args=tuple(args), tys=tuple(devalue_type(t) for t in instr.tys)))
+        self.out.append(replace(instr, lhs=(result,), args=instr_operands(instr.op, args), tys=tuple(devalue_type(t) for t in instr.tys)))
         returned = [self.fresh() for _ in back]
         ret = self.typed[self.label][instr.lhs[0]]
         self.emit(Op.DESTRUCT, (result,), Tuple((ret, *(ty for _, ty in back))), lhs=(instr.lhs[0], *returned))
@@ -443,25 +444,25 @@ class Function:
     def term(self, term: Terminator, last: Optional[Instr]) -> Terminator:
         match term:
             case Ret():
-                value = self.sub(term.value)
+                value = self.sub(term.value.text)
                 if self.place_params:
                     finals = [self.rebuild(self.trees[root]) for root in self.place_params]
                     _, ret = devalue_signature(self.fun.ptypes, self.fun.ret, self.fun.places)
                     value = self.emit(Op.CONSTRUCT, (value, *finals), ret)
-                return Ret(value, term.pos)
+                return Ret(operand_of(value), term.pos)
             case Jmp():
                 return Jmp(self.edge(term.edge), term.pos)
             case Jnz():
-                cond = self.sub(term.cond)
+                cond = self.sub(term.cond.text)
                 then, other = self.branch([term.then, term.other], None)
-                return Jnz(cond, then, other, term.pos)
-            case Switch() if term.scrutinee.startswith("&"):
+                return Jnz(operand_of(cond), then, other, term.pos)
+            case Switch() if is_lend(term.scrutinee):
                 return self.place_switch(term)
             case Switch():
-                scrutinee = self.sub(term.scrutinee)
+                scrutinee = self.sub(term.scrutinee.text)
                 variants = dict(self.types.variants(term.ty, self.module))
                 edges = self.branch([arm.edge for arm in term.arms], [variants[arm.variant] for arm in term.arms])
-                return Switch(scrutinee, devalue_type(term.ty),
+                return Switch(operand_of(scrutinee), devalue_type(term.ty),
                               tuple(Arm(arm.variant, e) for arm, e in zip(term.arms, edges)), term.pos)
             case Unreachable():
                 if last is None:
@@ -475,7 +476,7 @@ class Function:
     def edge(self, edge: Edge) -> Edge:
         """A jump from the current trees: they are reshaped to the target's here."""
         values = self.normalized(self.trees, edge.target)
-        return Edge(edge.target, (*map(self.sub, edge.args), *values), edge.tys)
+        return Edge(edge.target, (*operands_of(self.sub(a.text) for a in edge.args), *operands_of(values)), edge.tys)
 
     def normalized(self, trees: Trees, target: str) -> list[str]:
         """The target's leaf values, made from `trees` by instructions emitted here."""
@@ -519,7 +520,7 @@ class Function:
             values = self.normalized(self.trees, edge.target)
             code, self.out = self.out, saved
             if not code:
-                out.append(Edge(edge.target, (*map(self.sub, edge.args), *values), edge.tys))
+                out.append(Edge(edge.target, (*operands_of(self.sub(a.text) for a in edge.args), *operands_of(values)), edge.tys))
                 continue
             payload = None if payloads is None else (self.fresh(), payloads[i])
             out.append(self.trampoline(edge, self.trees, code, values, payload, payload is not None))
@@ -532,38 +533,38 @@ class Function:
         `forward`. `code` was made from `trees`."""
         label = self.fresh("dv")
         held = [(leaf.value, leaf.ty) for root in self.roots for leaf in leaves(trees[root])]
-        args = [(self.sub(a), self.typed[self.label][a]) for a in edge.args]
+        args = [(self.sub(a.text), self.typed[self.label][a.text]) for a in edge.args]
         params = ([payload] if payload is not None else []) + held + args
         passed = ([payload[0]] if payload is not None and forward else []) + [a for a, _ in args] + values
         self.trampolines.append(Block(label, tuple((n, devalue_type(t)) for n, t in params), tuple(code),
-                                      Jmp(Edge(edge.target, tuple(passed), edge.tys), self.pos),
+                                      Jmp(Edge(edge.target, tuple(operands_of(passed)), edge.tys), self.pos),
                                       tuple(self.brands), pos=self.pos))
-        return Edge(label, tuple(name for name, _ in held + args), tuple(Skolem(b) for b in self.brands))
+        return Edge(label, operands_of(name for name, _ in held + args), tuple(Skolem(b) for b in self.brands))
 
     def place_switch(self, term: Switch) -> Terminator:
         """A switch on a place: on its value, whose payload each arm's trampoline puts back as the place's
         known variant. A place whose variant is already known jumps to that arm."""
         path = term.scrutinee
-        node = content(self.look(path))
+        node = content(self.look(path.text))
         if isinstance(node, Known):
             arm = next(a for a in term.arms if a.variant == node.variant)
             return Jmp(self.edge(arm.edge), term.pos)
         if not isinstance(node, Full):
             raise DevalueError("a switch reads a whole enum")
-        self.at(path, inside(lambda n: Empty(n.ty)))
+        self.at(path.text, inside(lambda n: Empty(n.ty)))
         base = self.trees
         variants = dict(self.types.variants(node.ty, self.module))
         arms = []
         for arm in term.arms:
             payload = (self.fresh(), variants[arm.variant])
             self.trees = dict(base)
-            self.at(path, inside(lambda n: Known(n.ty, arm.variant, Full(payload[0], payload[1]))))
+            self.at(path.text, inside(lambda n: Known(n.ty, arm.variant, Full(payload[0], payload[1]))))
             saved, self.out = self.out, []
             values = self.normalized(self.trees, arm.edge.target)
             code, self.out = self.out, saved
             arms.append(Arm(arm.variant, self.trampoline(arm.edge, base, code, values, payload, False)))
         self.trees = base
-        return Switch(node.value, devalue_type(term.ty), tuple(arms), term.pos)
+        return Switch(operand_of(node.value), devalue_type(term.ty), tuple(arms), term.pos)
 
 
 # ---------------------------------------------------------------- program --

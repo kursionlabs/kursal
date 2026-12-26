@@ -111,7 +111,7 @@ class OpenedContractTests(unittest.TestCase):
             with self.subTest(path=path, brands=brands):
                 program = parse_program(BRANCH)
                 dead = C.Block("dead", (), (C.Instr(("%n",), C.Op.CONST, ty=C.Prim("i32"), lit="0"),),
-                               C.Ret("%n"), brands=("q",), opened=((path, brands),))
+                               C.Ret(C.operand_of("%n")), brands=("q",), opened=((path, brands),))
                 program.funs["main"].blocks += (dead,)
                 with self.assertRaisesRegex(KursError, "opened_contract_requires_package_brands"):
                     check_program(program)

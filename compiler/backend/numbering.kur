@@ -15,7 +15,7 @@ use std::fmt::Write;
 use std::option::Option;
 use package::syntax::ast::no_pos;
 use package::types::ops::kurs_error;
-use package::kurs::core::{Tables, Block, Edge, Fun, Name, Terminator};
+use package::kurs::core::{Block, Edge, Fun, Name, Operand, Tables, Terminator};
 
 // The number of no value: an operand that reads none (a place, a function name, a literal).
 fn no_value() -> usize {
@@ -24,14 +24,11 @@ fn no_value() -> usize {
 
 // The value an operand reads, by name: `%x`, or the pointer of a raw target `&*%x`; none for a place.
 forall 'k.
-fn read_name(&cx: Domain!['k], table: Tables['k], arg: Name['k]) -> Option[Name['k]] {
-    let text = arg.text();
-    if text.starts_with(&cx, Str::from_static(&cx, "%")) {
-        Option::Some.(arg)
-    } else if text.starts_with(&cx, Str::from_static(&cx, "&*")) {
-        table.find(&cx, text.skip(2usize))
-    } else {
-        Option::None
+fn read_name(&cx: Domain!['k], table: Tables['k], arg: Operand['k]) -> Option[Name['k]] {
+    match arg {
+        Value(n) => Option::Some.(n),
+        RawTarget(n) => table.find(&cx, n.text()),
+        _ => Option::None,
     }
 }
 
@@ -125,18 +122,18 @@ exposed(package) impl Numbered['k] {
             let term: ArenaVec[usize, 'k] = ArenaVec::new(@cx);
             let edges: ArenaVec[(usize, usize, ArenaVec[usize, 'k]), 'k] = ArenaVec::new(@cx);
             match block.term {
-                Ret(value, _pos) => term.push(@cx, numbered.read(&cx, block.label, value)),
+                Ret(value, _pos) => term.push(@cx, numbered.read(&cx, block.label, value.name())),
                 Jmp(edge, _pos) => edges.push(@cx, numbered.edge(@cx, block.label, edge, 0usize)),
                 Jnz(cond, then, other, _pos) => {
-                    term.push(@cx, numbered.read(&cx, block.label, cond));
+                    term.push(@cx, numbered.read(&cx, block.label, cond.name()));
                     edges.push(@cx, numbered.edge(@cx, block.label, then, 0usize));
                     edges.push(@cx, numbered.edge(@cx, block.label, other, 0usize));
                 },
                 Switch(scrutinee, _ty, arms, _pos) => {
-                    let skip = if scrutinee.text().starts_with(&cx, Str::from_static(&cx, "&")) {
+                    let skip = if scrutinee.is_lend() {
                         0usize
                     } else {
-                        term.push(@cx, numbered.read(&cx, block.label, scrutinee));
+                        term.push(@cx, numbered.read(&cx, block.label, scrutinee.name()));
                         1usize
                     };
                     var r = 0usize;
@@ -182,7 +179,7 @@ exposed(package) impl Numbered['k] {
         let args: ArenaVec[usize, 'k] = ArenaVec::new(@cx);
         var a = 0usize;
         while a < edge.args.len(&cx) {
-            args.push(@cx, self.read(&cx, label, edge.args.at(&cx, a)));
+            args.push(@cx, self.read(&cx, label, edge.args.at(&cx, a).name()));
             a = a + 1usize;
         }
         (self.labels.at(&cx, edge.target), skip, args)
@@ -243,8 +240,8 @@ exposed(package) impl Numbered['k] {
 
     // The `ValueId` argument `a` of the instruction `id` reads when it is a value itself (`%x`), not
     // the pointer of a raw target; `no_value()` otherwise. `arg` reads through raw targets.
-    fn plain(self, &cx: Domain!['k], id: usize, a: usize, arg: Name['k]) -> usize {
-        if arg.text().starts_with(&cx, Str::from_static(&cx, "%")) { self.arg(&cx, id, a) } else { no_value() }
+    fn plain(self, &cx: Domain!['k], id: usize, a: usize, arg: Operand['k]) -> usize {
+        if arg.is_value() { self.arg(&cx, id, a) } else { no_value() }
     }
 
     // The label of the block defining `v`.

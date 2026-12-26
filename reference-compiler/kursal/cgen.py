@@ -31,6 +31,7 @@ from typing import NoReturn, Optional
 from .core import (ArithOp, BitCountOp, BitsOp, EqualityOp, FloatOp, Op, Operation, OrderOp, AtomicOp, BIT_COUNTS, FLOAT_OPS, FLOATS, INTEGERS, POINTER_SIZED, UNIT, WIDTHS, Array, Brand, Obligation, Ownership, Enum, Exists, Fn,
                    Foreach, Jmp, Jnz, Named, Never, NonNull, Param, Prim, Ptr, Ret, Skolem, Struct, Switch,
                    Tuple, Unreachable, Type, Program, Fun, Block, Const, Data, Instr, Edge, ModuleId, Terminator, overlap, root_of)
+from .core import Global, Operand, Value, Place, RawTarget, operand_of, operands_of, operand_texts, is_lend
 from .check import Checker
 from .copies import propagate_copies
 from .inline import bound_names, inline_calls
@@ -171,12 +172,16 @@ def homed(fun: Fun, homes: Mapping[str, str]) -> Fun:
         if arg.startswith("&") and not arg.startswith("&*") and root_of(arg) in homes:
             return homes[root_of(arg)] + arg[len(root_of(arg)):]
         return arg
+
+    def rehomed(arg: Operand) -> Operand:
+        """A place is rewritten; any other operand, a global name spelled like a place among them, stays."""
+        return Place(path(arg.name)) if isinstance(arg, Place) else arg
     blocks = []
     for block in fun.blocks:
         term = block.term
         if isinstance(term, Switch):
-            term = replace(term, scrutinee=path(term.scrutinee))
-        blocks.append(replace(block, instrs=tuple(replace(i, args=tuple(path(a) for a in i.args)) for i in block.instrs),
+            term = replace(term, scrutinee=rehomed(term.scrutinee))
+        blocks.append(replace(block, instrs=tuple(replace(i, args=tuple(map(rehomed, i.args))) for i in block.instrs),
                               term=term))
     return replace(fun, blocks=tuple(blocks), locals=tuple((n, t) for n, t in fun.locals if n not in homes))
 
@@ -231,10 +236,10 @@ def known_codes(fun: Fun) -> dict[str, tuple[Instr, bool]]:
         elif isinstance(term, Jnz):
             edges += [(term.then, 0), (term.other, 0)]
         elif isinstance(term, Switch):
-            skip = 0 if term.scrutinee.startswith("&") else 1
+            skip = 0 if is_lend(term.scrutinee) else 1
             edges += [(arm.edge, skip) for arm in term.arms]
         for edge, skip in edges:
-            incoming.setdefault(edge.target, []).append([""] * skip + list(edge.args))
+            incoming.setdefault(edge.target, []).append([""] * skip + list(operand_texts(edge.args)))
     tracked: set[str] = set()
     for b, block in enumerate(fun.blocks):
         if b > 0:
@@ -304,14 +309,14 @@ def known_codes(fun: Fun) -> dict[str, tuple[Instr, bool]]:
                 if instr.op is Op.FN:
                     changed |= settle(instr.lhs[0], (instr, False))
                 elif instr.op is Op.COPY and len(instr.lhs) == 1:
-                    changed |= settle(instr.lhs[0], code_state(instr.args[0]))
+                    changed |= settle(instr.lhs[0], code_state(instr.args[0].text))
                 elif instr.op is Op.CONSTRUCT and closure_members(instr.ty) is not None:
-                    found = code_state(instr.args[1]) if len(instr.args) == 2 else None
+                    found = code_state(instr.args[1].text) if len(instr.args) == 2 else None
                     if isinstance(found, tuple):
                         found = None if found[1] else (found[0], True)
                     changed |= settle(instr.lhs[0], found)
                 elif instr.op is Op.DESTRUCT and len(instr.lhs) == 2 and closure_members(instr.ty) is not None:
-                    found = code_state(instr.args[0])
+                    found = code_state(instr.args[0].text)
                     if isinstance(found, tuple):
                         found = (found[0], False) if found[1] else None
                     changed |= settle(instr.lhs[1], found)
@@ -698,7 +703,7 @@ class Backend:
         if found is None:
             return None
         code, wrapped = found
-        if code.args[0] in self.program.externs:
+        if code.args[0].text in self.program.externs:
             return None
         return replace(code, tys=tuple(self.substitute_type(t) for t in code.tys)), wrapped
 
@@ -754,10 +759,10 @@ class Backend:
                 assert members is not None
                 typed[entry.label, env] = members[0]
                 typed[entry.label, old] = code_ty
-                made.append(Instr((env, old), Op.DESTRUCT, (incoming,), ty, pos=code.pos))
-                made.append(Instr((name,), Op.CONSTRUCT, (env, function), ty, pos=code.pos))
+                made.append(Instr((env, old), Op.DESTRUCT, operands_of((incoming,)), ty, pos=code.pos))
+                made.append(Instr((name,), Op.CONSTRUCT, operands_of((env, function)), ty, pos=code.pos))
             else:
-                made.append(Instr((name,), Op.COPY, (function,), pos=code.pos))
+                made.append(Instr((name,), Op.COPY, operands_of((function,)), pos=code.pos))
         copy = replace(fun, blocks=(replace(entry, params=tuple(params), instrs=(*made, *entry.instrs)), *fun.blocks[1:]))
         self.copies.append(copy)
         self.fun_types[id(copy)] = typed
@@ -772,9 +777,9 @@ class Backend:
 
     def function_address(self, instr: Instr) -> str:
         name = instr.args[0]
-        if name in self.program.externs:
-            return name
-        fun = self.program.funs[name]
+        if name.text in self.program.externs:
+            return name.text
+        fun = self.program.funs[name.text]
         sub = {p.name: self.substitute_type(t) for p, t in zip(fun.params, instr.tys)}
         symbol = self.request(fun, sub)
         if not any(self.by_ref[symbol]) and not self.outs[symbol]:
@@ -1015,13 +1020,13 @@ class Backend:
                     if labels is not None:
                         components[block.label, i] = labels
                         shapes[block.label, i] = self.erase(ty)
-                elif instr.op is Op.CALL and instr.args[0] in self.program.funs:
-                    adapter = self.adapter(instr.args[0])
+                elif instr.op is Op.CALL and isinstance(instr.args[0], Global) and instr.args[0].text in self.program.funs:
+                    adapter = self.adapter(instr.args[0].text)
                     if adapter is not None:
-                        adapters[instr.args[0]] = adapter[0]
+                        adapters[instr.args[0].text] = adapter[0]
         renames = frozenset((block.label, i) for block in fun.blocks for i, instr in enumerate(block.instrs)
-                            if instr.op in (Op.PACK, Op.OPEN) and instr.args[0].startswith("%") and
-                            self.erase(self.substitute_type(typed[block.label, instr.args[0]])) ==
+                            if instr.op in (Op.PACK, Op.OPEN) and isinstance(instr.args[0], Value) and
+                            self.erase(self.substitute_type(typed[block.label, instr.args[0].text])) ==
                             self.erase(self.substitute_type(typed[block.label, instr.lhs[0]])))
         return components, adapters, shapes, renames
 
@@ -1189,19 +1194,19 @@ class Backend:
             slots = [n for n, _ in fun.locals]
             stores = instrs[:k]
             call = instrs[k]
-            if not all(s.op is Op.STORE and s.args[0] == slot and s.args[1] in names and s.args[1].startswith("%")
+            if not all(s.op is Op.STORE and s.args[0].text == slot and s.args[1].text in names and isinstance(s.args[1], Value)
                        for s, slot in zip(stores, slots)) or call.op not in (Op.CALL, Op.TRAIT_CALL) or len(call.lhs) != 1:
                 return None
-            if not all(sum(arg == slot for arg in call.args) == 1 for slot in slots):
+            if not all(sum(arg.text == slot for arg in call.args) == 1 for slot in slots):
                 return None
-            borrowed = tuple(names.index(s.args[1]) for s in stores)
+            borrowed = tuple(names.index(s.args[1].text) for s in stores)
             rest, term = instrs[k + 1:], block.term
             if isinstance(term, Unreachable) and not rest:
                 self.adapters[name] = (Adapter(borrowed, False), fun)
             elif isinstance(term, Ret) and len(rest) == k + 1 and \
-                    all(r.op is Op.LOAD and r.args == (slot,) for r, slot in zip(rest, slots)) and \
-                    rest[k].op is Op.CONSTRUCT and rest[k].args == (*(r.lhs[0] for r in rest[:k]), call.lhs[0]) and \
-                    term.value == rest[k].lhs[0]:
+                    all(r.op is Op.LOAD and operand_texts(r.args) == (slot,) for r, slot in zip(rest, slots)) and \
+                    rest[k].op is Op.CONSTRUCT and operand_texts(rest[k].args) == (*(r.lhs[0] for r in rest[:k]), call.lhs[0]) and \
+                    term.value.text == rest[k].lhs[0]:
                 self.adapters[name] = (Adapter(borrowed, True), fun)
         return self.adapters[name]
 
@@ -1217,11 +1222,11 @@ class Backend:
         for block in fun.blocks:
             for i, instr in enumerate(block.instrs):
                 for k, arg in enumerate(instr.args):
-                    if not is_place(arg):
+                    if not is_place(arg.text):
                         continue
-                    local = root_of(arg)
-                    if instr.op is Op.STORE and k == 0 and arg == local:
-                        stores.setdefault(local, []).append((block.label, i, instr.args[1]))
+                    local = root_of(arg.text)
+                    if instr.op is Op.STORE and k == 0 and arg.text == local:
+                        stores.setdefault(local, []).append((block.label, i, instr.args[1].text))
                     elif instr.op is not Op.LOAD:
                         named.add(local)
         out: dict[str, str] = {}
@@ -1247,7 +1252,7 @@ class Backend:
         entry = fun.blocks[0].label
         for block in plan.emitted:
             call = plan.tail_call(block)
-            if call is not None and (call.op is Op.TRAIT_CALL or call.args[0] == fun.name):
+            if call is not None and (call.op is Op.TRAIT_CALL or call.args[0].text == fun.name):
                 return {name for name, _ in fun.blocks[0].params}
         homes = {plan.variable(label, root_of(path)) for (label, _), paths in plan.in_place.items() for path in paths
                  if path.startswith("%")}
@@ -1445,16 +1450,16 @@ class Backend:
             else:
                 self.destruct(instr)
             return
-        if here in plan.unwritten or op is Op.STORE and a[0] in self.f.param_homes:
+        if here in plan.unwritten or op is Op.STORE and a[0].text in self.f.param_homes:
             return
         if op is Op.STORE and (self.f.label, self.f.index - 1) in plan.fused:
-            self.store_in_place(a[0], self.f.blocks[self.f.label].instrs[self.f.index - 1])
+            self.store_in_place(a[0].text, self.f.blocks[self.f.label].instrs[self.f.index - 1])
             return
         if plan.is_copy(self.f.label, self.f.index, instr):
-            self.f.aliases[self.f.label, instr.lhs[0]] = self.value_name(a[0])
+            self.f.aliases[self.f.label, instr.lhs[0]] = self.value_name(a[0].text)
             return
-        if op is Op.LOAD and a[0] in plan.forwarded:
-            self.f.aliases[self.f.label, instr.lhs[0]] = self.f.forwards[a[0]]
+        if op is Op.LOAD and a[0].text in plan.forwarded:
+            self.f.aliases[self.f.label, instr.lhs[0]] = self.f.forwards[a[0].text]
             return
         emit = EMITTERS.get(op)
         if emit is None:
@@ -1477,44 +1482,44 @@ class Backend:
     def emit_construct(self, instr: Instr) -> None:
         dst = self.destination(instr)
         assert dst is not None
-        self.construct(dst, self.type_operand(instr), instr.args, self.away(instr.lhs[0]))
+        self.construct(dst, self.type_operand(instr), operand_texts(instr.args), self.away(instr.lhs[0]))
 
     def emit_construct_variant(self, instr: Instr) -> None:
         dst = self.destination(instr)
         assert instr.lit is not None and dst is not None
         ty = self.type_operand(instr)
         payload = dict(self.types.variants(self.erase(ty)))[instr.lit]
-        value = None if self.erased(payload) else self.value_name(instr.args[0])
+        value = None if self.erased(payload) else self.value_name(instr.args[0].text)
         for statement in self.set_variant(dst, ty, instr.lit, value):
             self.line(statement)
 
     def emit_variant_tag(self, instr: Instr) -> None:
         dst, a = self.destination(instr), instr.args
-        source = self.place(a[0])[0] if a[0].startswith("&") else self.value_name(a[0])
+        source = self.place(a[0].text)[0] if is_lend(a[0]) else self.value_name(a[0].text)
         self.line(f"{dst} = {self.tag(source, self.type_operand(instr))};")
 
     def emit_unchanged(self, instr: Instr) -> None:
         """`to_ptr`, `pack` and `open`: the operand's C value as it is."""
         dst = self.destination(instr)
-        self.line(f"{dst} = {self.value_name(instr.args[0])};")
+        self.line(f"{dst} = {self.value_name(instr.args[0].text)};")
 
     def emit_int_cast(self, instr: Instr) -> None:
         dst = self.destination(instr)
-        self.line(f"{dst} = {self.convert(self.value_name(instr.args[0]), self.type_operand(instr))};")
+        self.line(f"{dst} = {self.convert(self.value_name(instr.args[0].text), self.type_operand(instr))};")
 
     def emit_float_cast(self, instr: Instr) -> None:
         dst, a = self.destination(instr), instr.args
-        self.line(f"{dst} = {self.float_convert(self.value_name(a[0]), self.type_of(a[0]), self.type_operand(instr))};")
+        self.line(f"{dst} = {self.float_convert(self.value_name(a[0].text), self.type_of(a[0].text), self.type_operand(instr))};")
 
     def emit_cast(self, instr: Instr) -> None:
         dst, a = self.destination(instr), instr.args
         assert dst is not None
-        self.cast(dst, self.value_name(a[0]), self.type_of(a[0]), self.type_operand(instr))
+        self.cast(dst, self.value_name(a[0].text), self.type_of(a[0].text), self.type_operand(instr))
 
     def emit_primitive(self, instr: Instr) -> None:
         dst = self.destination(instr)
         assert dst is not None
-        self.primitive(dst, instr.op, instr.args)
+        self.primitive(dst, instr.op, operand_texts(instr.args))
 
     def emit_fn(self, instr: Instr) -> None:
         self.line(f"{self.destination(instr)} = {self.function_address(instr)};")
@@ -1530,7 +1535,7 @@ class Backend:
     def emit_data_address(self, instr: Instr) -> None:
         # The program's pointer is not `const`: no write reaches the static image (CONTRACTS.md).
         dst, a = self.destination(instr), instr.args
-        self.line(f"{dst} = ({self.ctype(self.program.datas[a[0]].ty)}*)&{self.data_symbol(a[0])};")
+        self.line(f"{dst} = ({self.ctype(self.program.datas[a[0].text].ty)}*)&{self.data_symbol(a[0].text)};")
 
     def emit_trap(self, instr: Instr) -> None:
         self.line("KUR_TRAP();")
@@ -1538,53 +1543,53 @@ class Backend:
     def emit_bit_count(self, instr: Instr) -> None:
         dst = self.destination(instr)
         assert dst is not None
-        self.bit_count(dst, instr.op, instr.args[0])
+        self.bit_count(dst, instr.op, instr.args[0].text)
 
     def emit_sqrt(self, instr: Instr) -> None:
         # The C compiler's own square root, one instruction where the target has one: the C runs with
         # -fno-math-errno, so nothing calls libm to set errno for a negative operand.
         dst, a = self.destination(instr), instr.args
-        suffix = "f" if self.shape(self.type_of(a[0])) == Prim("f32") else ""
-        self.line(f"{dst} = __builtin_sqrt{suffix}({self.value_name(a[0])});")
+        suffix = "f" if self.shape(self.type_of(a[0].text)) == Prim("f32") else ""
+        self.line(f"{dst} = __builtin_sqrt{suffix}({self.value_name(a[0].text)});")
 
     def emit_ptr_load(self, instr: Instr) -> None:
-        self.line(f"{self.destination(instr)} = *{self.value_name(instr.args[0])};")
+        self.line(f"{self.destination(instr)} = *{self.value_name(instr.args[0].text)};")
 
     def emit_ptr_load_volatile(self, instr: Instr) -> None:
         dst, a = self.destination(instr), instr.args
-        self.line(f"{dst} = *({self.ctype(self.pointee(a[0]))} volatile*){self.value_name(a[0])};")
+        self.line(f"{dst} = *({self.ctype(self.pointee(a[0].text))} volatile*){self.value_name(a[0].text)};")
 
     def emit_ptr_offset(self, instr: Instr) -> None:
         # Pointer arithmetic, not arithmetic on the address as an integer, which the C compiler cannot
         # follow (no vectorizing): `count` elements of the pointee past the base. A zero-size pointee is
         # `void`, and stays where it is.
         dst, a = self.destination(instr), instr.args
-        base = self.value_name(a[0])
-        self.line(f"{dst} = {base};" if self.ctype(self.pointee(a[0])) == "void"
-                  else f"{dst} = {base} + {self.value_name(a[1])};")
+        base = self.value_name(a[0].text)
+        self.line(f"{dst} = {base};" if self.ctype(self.pointee(a[0].text)) == "void"
+                  else f"{dst} = {base} + {self.value_name(a[1].text)};")
 
     def emit_ptr_store(self, instr: Instr) -> None:
         """`ptr_store` and `ptr_store_volatile`."""
         a = instr.args
-        qual = f"({self.ctype(self.pointee(a[0]))} volatile*)" if instr.op in (Op.PTR_LOAD_VOLATILE, Op.PTR_STORE_VOLATILE) else ""
-        self.line(f"*{qual}{self.value_name(a[0])} = {self.value_name(a[1])};")
+        qual = f"({self.ctype(self.pointee(a[0].text))} volatile*)" if instr.op in (Op.PTR_LOAD_VOLATILE, Op.PTR_STORE_VOLATILE) else ""
+        self.line(f"*{qual}{self.value_name(a[0].text)} = {self.value_name(a[1].text)};")
 
     def emit_atomic(self, instr: Instr) -> None:
         self.atomic(instr, self.destination(instr))
 
     def emit_load(self, instr: Instr) -> None:
-        self.line(f"{self.destination(instr)} = {self.place(instr.args[0])[0]};")
+        self.line(f"{self.destination(instr)} = {self.place(instr.args[0].text)[0]};")
 
     def emit_store(self, instr: Instr) -> None:
         """A store to a forwarded place is no C: the loads after it read the stored value."""
         a = instr.args
-        if a[0] in self.f.plan.forwarded:
-            if not self.erased(self.type_of(a[1])):
-                self.f.forwards[a[0]] = self.value_name(a[1])
+        if a[0].text in self.f.plan.forwarded:
+            if not self.erased(self.type_of(a[1].text)):
+                self.f.forwards[a[0].text] = self.value_name(a[1].text)
             return
-        path, ty = self.place(a[0])
+        path, ty = self.place(a[0].text)
         if not self.erased(ty):
-            self.store(path, ty, a[1])
+            self.store(path, ty, a[1].text)
 
     def emit_foreach(self, instr: Instr) -> None:
         self.foreach(instr, self.destination(instr))
@@ -1644,15 +1649,15 @@ class Backend:
         else:
             return False
         reads = [n for instr in block.instrs for n in instr_reads(instr)] + term_reads(term) + \
-            [n for edge, _ in term_edges(term) for n in edge.args]
-        return returned == name and reads.count(name) == 1
+            [n for edge, _ in term_edges(term) for n in operand_texts(edge.args)]
+        return returned.text == name and reads.count(name) == 1
 
     def destruct(self, instr: Instr) -> None:
         arg = instr.args[0]
-        if arg.startswith("&"):
-            source, ty = self.place(arg)
+        if is_lend(arg):
+            source, ty = self.place(arg.text)
         else:
-            source, ty = self.value_name(arg), self.type_of(arg)
+            source, ty = self.value_name(arg.text), self.type_of(arg.text)
         representation = self.erase(ty)
         pointer = isinstance(representation, Ptr)
         component_type = representation.inner if isinstance(representation, Ptr) else ty
@@ -1785,41 +1790,42 @@ class Backend:
 
     def call(self, instr: Instr) -> None:
         callee, substitute_type = instr.args[0], self.substitute_type
-        if callee.startswith("%"):
-            fn = self.erase(self.type_of(callee))
+        if isinstance(callee, Value):
+            fn = self.erase(self.type_of(callee.text))
             assert isinstance(fn, Fn)
-            self.emit_call(instr, self.value_name(callee), fn.ret, {}, instr.args[1:])
-        elif callee in self.program.externs:
-            ext = self.program.externs[callee]
-            self.emit_call(instr, callee, ext.ret, {}, instr.args[1:])
+            self.emit_call(instr, self.value_name(callee.text), fn.ret, {}, operand_texts(instr.args[1:]))
+        elif callee.text in self.program.externs:
+            ext = self.program.externs[callee.text]
+            self.emit_call(instr, callee.text, ext.ret, {}, operand_texts(instr.args[1:]))
         else:
-            fun = self.program.funs[callee]
+            fun = self.program.funs[callee.text]
             sub = {p.name: substitute_type(t) for p, t in zip(fun.params, instr.tys)}
             symbol = self.request(fun, sub)
-            symbol = self.specialize(fun, sub, symbol, instr.args[1:], self.adapter(callee) is not None)
-            self.emit_call(instr, symbol, fun.ret, sub, instr.args[1:], self.by_ref[symbol], self.outs[symbol])
+            symbol = self.specialize(fun, sub, symbol, operand_texts(instr.args[1:]), self.adapter(callee.text) is not None)
+            self.emit_call(instr, symbol, fun.ret, sub, operand_texts(instr.args[1:]), self.by_ref[symbol], self.outs[symbol])
 
     def trait_call(self, instr: Instr) -> None:
         a = instr.args
-        fun, sub = self.resolve_trait(a[0], a[1], tuple(self.substitute_type(t) for t in instr.tys))
+        fun, sub = self.resolve_trait(a[0].text, a[1].text, tuple(self.substitute_type(t) for t in instr.tys))
         symbol = self.request(fun, sub)
-        symbol = self.specialize(fun, sub, symbol, a[2:], False)
-        self.emit_call(instr, symbol, fun.ret, sub, a[2:], self.by_ref[symbol], self.outs[symbol])
+        symbol = self.specialize(fun, sub, symbol, operand_texts(a[2:]), False)
+        self.emit_call(instr, symbol, fun.ret, sub, operand_texts(a[2:]), self.by_ref[symbol], self.outs[symbol])
 
     def lend_in_place(self, instr: Instr, paths: tuple[str, ...]) -> None:
         """A lend adapter's call (`Plan.residences`) as its own call, lending the callee the places
         `paths` the borrowed values lie in instead of the adapter's places, its result assigned to the
         result of the destruct that follows."""
-        entry = self.adapters[instr.args[0]]
+        entry = self.adapters[instr.args[0].text]
         assert entry is not None
         adapter, fun = entry
         block = fun.blocks[0]
         inner = block.instrs[len(fun.locals)]
-        actual = {name: arg for (name, _), arg in zip(block.params, instr.args[1:])}
+        actual = {name: arg.text for (name, _), arg in zip(block.params, instr.args[1:])}
         actual.update((slot, path if path.startswith("&") else "&" + path) for (slot, _), path in zip(fun.locals, paths))
         sub = {p.name: t for p, t in zip(fun.params, instr.tys)}
         lhs = (self.f.blocks[self.f.label].instrs[self.f.index + 1].lhs[-1],) if adapter.returns else instr.lhs
-        call = Instr(lhs, inner.op, tuple(in_caller(arg, actual) for arg in inner.args),
+        call = Instr(lhs, inner.op, tuple(arg if isinstance(arg, Global) else operand_of(in_caller(arg.text, actual))
+                                         for arg in inner.args),
                      tys=tuple(subst(t, sub) for t in inner.tys), unsafe=inner.unsafe, pos=inner.pos)
         if call.op is Op.CALL:
             self.call(call)
@@ -1841,9 +1847,9 @@ class Backend:
         labels = self.labels_of(ty)
         assert labels is not None
         for (member, t), arg, part in zip(self.members(self.shape(ty)), construct.args, labels):
-            if self.erased(t) or self.f.plan.resident.get((self.f.label, arg)) == f"{target}.{part}":
+            if self.erased(t) or self.f.plan.resident.get((self.f.label, arg.text)) == f"{target}.{part}":
                 continue
-            self.line(f"{dst}.{member} = {self.value_name(arg)};")
+            self.line(f"{dst}.{member} = {self.value_name(arg.text)};")
 
     def operands(self, args: Sequence[str], refs: Sequence[bool] = ()) -> str:
         """The C arguments of a call: those that pass something; an aggregate the callee takes by
@@ -1924,9 +1930,9 @@ class Backend:
     def atomic(self, instr: Instr, dst: Optional[str]) -> None:
         assert instr.lit is not None
         assert isinstance(instr.op, AtomicOp)
-        kind, args = instr.op.kind, [self.value_name(a) for a in instr.args]
+        kind, args = instr.op.kind, [self.value_name(a.text) for a in instr.args]
         if kind != "fence":
-            pointer = self.type_of(instr.args[0])
+            pointer = self.type_of(instr.args[0].text)
             assert isinstance(pointer, Ptr)
             item = self.shape(pointer.inner)
             integer = isinstance(item, Prim) and item.name in INTEGERS
@@ -1957,18 +1963,18 @@ class Backend:
         nothing, and a result component of one is not assigned (the call is still made)."""
         t = self.substitute_type(instr.ty) if instr.ty is not None else None
         assert isinstance(t, Foreach)
-        operand = self.type_of(instr.args[0])
+        operand = self.type_of(instr.args[0].text)
         mapped = mapped_operand(operand)
-        source = "" if self.erased(operand) else self.value_name(instr.args[0])
-        mapper = self.program.funs[instr.args[1]]
+        source = "" if self.erased(operand) else self.value_name(instr.args[0].text)
+        mapper = self.program.funs[instr.args[1].text]
         own = [self.substitute_type(x) for x in instr.tys]
         if len(mapper.params) != 1 + len(own):
             raise KursError("foreach mapper parameter partition disagrees", instr.pos)
         # A captured value the mapper takes by pointer (an aggregate of more than four words, as `by_ref`
         # decides for its parameter of that type) is passed by its address.
-        caps = [self.by_address(c, ()) if self.by_pointer(self.type_of(c)) else self.value_name(c)
-                for c in instr.args[2:] if not self.erased(self.type_of(c))]
-        values = [self.value_name(c) for c in instr.args[2:] if not self.erased(self.type_of(c))]
+        caps = [self.by_address(c.text, ()) if self.by_pointer(self.type_of(c.text)) else self.value_name(c.text)
+                for c in instr.args[2:] if not self.erased(self.type_of(c.text))]
+        values = [self.value_name(c.text) for c in instr.args[2:] if not self.erased(self.type_of(c.text))]
         skeleton, rows = self.types.rows(t.source, t.indirect)
         if isinstance(skeleton, Array):
             rows = rows * skeleton.length   # every element of an array shares its one row
@@ -2052,14 +2058,14 @@ class Backend:
     def term(self, term: Terminator) -> None:
         match term:
             case Ret():
-                if self.erased(self.type_of(term.value)):
+                if self.erased(self.type_of(term.value.text)):
                     self.line("return;")
                 else:
-                    self.give_back(term.value, self.value_name(term.value), "")
+                    self.give_back(term.value.text, self.value_name(term.value.text), "")
             case Jmp():
                 self.edge(term.edge)
             case Jnz():
-                self.line(f"if ({self.value_name(term.cond)}) {{")
+                self.line(f"if ({self.value_name(term.cond.text)}) {{")
                 self.edge(term.then, indent="  ")
                 self.line("} else {")
                 self.edge(term.other, indent="  ")
@@ -2075,7 +2081,7 @@ class Backend:
         if index < skip:
             return None, payload or ""
         arg = edge.args[index - skip]
-        return arg, "" if self.erased(self.type_of(arg)) else self.value_name(arg)
+        return arg.text, "" if self.erased(self.type_of(arg.text)) else self.value_name(arg.text)
 
     def edge(self, edge: Edge, payload: Optional[str] = None, source: str = "", indent: str = "") -> None:
         """A jump assigns the target's live parameters that own a C variable, since a forwarded parameter
@@ -2183,11 +2189,11 @@ class Backend:
 
     def switch(self, term: Switch) -> None:
         arg = term.scrutinee
-        if arg.startswith("&"):
-            source, _ = self.place(arg)
+        if is_lend(arg):
+            source, _ = self.place(arg.text)
             base = source
         else:
-            source, base = self.value_name(arg), self.value_base(arg)
+            source, base = self.value_name(arg.text), self.value_base(arg.text)
         ty = self.substitute_type(term.ty)
         variants = self.types.variants(self.erase(ty))
         names = [n for n, _ in variants]
@@ -2195,7 +2201,7 @@ class Backend:
         for arm in term.arms:
             index = names.index(arm.variant)
             self.line(f"case {index}:")
-            if arg.startswith("&"):
+            if is_lend(arg):
                 payload = None
             elif self.erased(variants[index][1]):
                 payload = ""
@@ -2223,15 +2229,15 @@ class Backend:
         Returns whether it wrote the call; otherwise the block is written as usual."""
         a = call.args
         if call.op is Op.CALL:
-            if a[0].startswith("%") or a[0] in self.program.externs:
+            if isinstance(a[0], Value) or a[0].text in self.program.externs:
                 return False
-            fun = self.program.funs[a[0]]
+            fun = self.program.funs[a[0].text]
             sub = {p.name: self.substitute_type(t) for p, t in zip(fun.params, call.tys)}
             args = a[1:]
         else:
-            fun, sub = self.resolve_trait(a[0], a[1], tuple(self.substitute_type(t) for t in call.tys))
+            fun, sub = self.resolve_trait(a[0].text, a[1].text, tuple(self.substitute_type(t) for t in call.tys))
             args = a[2:]
-        if any(arg.startswith("&") and not arg.startswith("&*") and root_of(arg) not in self.f.params for arg in args):
+        if any(isinstance(arg, Place) and root_of(arg.text) not in self.f.params for arg in args):
             return False
         symbol = self.request(fun, sub)
         if symbol == self.f.symbol:
@@ -2240,12 +2246,12 @@ class Backend:
             for (name, ty), arg, (ctype, _, _) in zip(entry.params, args, self.heads[self.f.symbol][2]):
                 if ctype == "void":
                     continue
-                if name.startswith("&") and arg != name:
+                if name.startswith("&") and arg.text != name:
                     self.looping.add(self.f.symbol)
-                    base = self.value_name(arg[2:]) if arg.startswith("&*") else self.cname(entry.label, root_of(arg))
-                    moves.append((self.cname(entry.label, name), ty, True, self.operand(arg), base))
+                    base = self.value_name(arg.name) if isinstance(arg, RawTarget) else self.cname(entry.label, root_of(arg.text))
+                    moves.append((self.cname(entry.label, name), ty, True, self.operand(arg.text), base))
                 elif not name.startswith("&") and self.f.plan.is_live(entry.label, name):
-                    moves.append((self.cname(entry.label, name), ty, False, self.value_name(arg), self.value_base(arg)))
+                    moves.append((self.cname(entry.label, name), ty, False, self.value_name(arg.text), self.value_base(arg.text)))
             self.assign(moves, "")
             self.line(f"goto {self.f.labels[entry.label]};")
             return True
@@ -2260,7 +2266,7 @@ class Backend:
         if not same or self.f.plan.has_alloca or \
                 not all(t in scalar or t.endswith("*") for t in [ret, *callee_params]):
             return False
-        self.line(f"KUR_MUSTTAIL return {symbol}({self.operands(args)});")
+        self.line(f"KUR_MUSTTAIL return {symbol}({self.operands(operand_texts(args))});")
         return True
 
 

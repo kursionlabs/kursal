@@ -12,6 +12,7 @@ from collections.abc import Sequence
 from itertools import count
 
 from . import core as C
+from .core import Global, Place, operand_of, operands_of
 from .sexpr import KursError
 from .core import ancestor_in, overlap
 from .placeflow import place_name
@@ -99,13 +100,13 @@ def promote_locals(fun: C.Fun, types: Types, params: Sequence[C.Param],
                     expose(path + '.' + variant)
         for instr in block.instrs:
             for k, arg in enumerate(instr.args):
-                if restricted(arg):
+                if restricted(arg.text):
                     if not (k == 0 and instr.op in (C.Op.LOAD, C.Op.STORE, C.Op.DESTRUCT)
                             or instr.op in (C.Op.CALL, C.Op.TRAIT_CALL)):
-                        unsupported(arg)
-                    expose(arg)
-        if isinstance(block.term, C.Switch) and restricted(block.term.scrutinee):
-            path = block.term.scrutinee
+                        unsupported(arg.text)
+                    expose(arg.text)
+        if isinstance(block.term, C.Switch) and restricted(block.term.scrutinee.text):
+            path = block.term.scrutinee.text
             expose(path)
             if not is_sum(path):
                 unsupported(path)
@@ -166,7 +167,7 @@ def promote_locals(fun: C.Fun, types: Types, params: Sequence[C.Param],
             if path in shapes:
                 children = shapes[path]
                 names = tuple(fresh() for _ in children)
-                instructions.append(C.Instr(names, C.Op.DESTRUCT, (operand,), ty=path_types[path], pos=fun.pos))
+                instructions.append(C.Instr(names, C.Op.DESTRUCT, operands_of((operand,)), ty=path_types[path], pos=fun.pos))
                 for (child, _), name in zip(children, names):
                     install(child, name)
             else:
@@ -176,12 +177,12 @@ def promote_locals(fun: C.Fun, types: Types, params: Sequence[C.Param],
             if path in shapes:
                 names = tuple(extract(child, copy) for child, _ in shapes[path])
                 name = fresh()
-                instructions.append(C.Instr((name,), C.Op.CONSTRUCT, names, ty=path_types[path], pos=fun.pos))
+                instructions.append(C.Instr((name,), C.Op.CONSTRUCT, operands_of(names), ty=path_types[path], pos=fun.pos))
                 return name
             if path not in contents and path in known:
                 inner = extract(path + '.' + known[path], copy)
                 name = fresh()
-                instructions.append(C.Instr((name,), C.Op.CONSTRUCT_VARIANT, (inner,), ty=path_types[path],
+                instructions.append(C.Instr((name,), C.Op.CONSTRUCT_VARIANT, operands_of((inner,)), ty=path_types[path],
                                             lit=known[path], pos=fun.pos))
                 if not copy:
                     del known[path]
@@ -189,7 +190,7 @@ def promote_locals(fun: C.Fun, types: Types, params: Sequence[C.Param],
             name = read(path)
             if copy:
                 copied = fresh()
-                instructions.append(C.Instr((copied,), C.Op.COPY, (name,), pos=fun.pos))
+                instructions.append(C.Instr((copied,), C.Op.COPY, operands_of((name,)), pos=fun.pos))
                 return copied
             del contents[path]
             return name
@@ -197,29 +198,29 @@ def promote_locals(fun: C.Fun, types: Types, params: Sequence[C.Param],
         def adapt_call(instr: C.Instr) -> None:
             offset = 2 if instr.op is C.Op.TRAIT_CALL else 1
             operands = instr.args[offset:]
-            borrowed = [(k, p) for k, p in enumerate(operands) if restricted(p)]
-            indirect = instr.op is C.Op.CALL and instr.args[0].startswith('%')
+            borrowed = [(k, p) for k, p in enumerate(operands) if restricted(p.text)]
+            indirect = instr.op is C.Op.CALL and instr.args[0].text.startswith('%')
             shared: frozenset[int] = frozenset()
             if instr.op is C.Op.TRAIT_CALL:
-                trait = types.program.traits[instr.args[0]]
-                method = next(m for m in trait.methods if m.name == instr.args[1])
+                trait = types.program.traits[instr.args[0].text]
+                method = next(m for m in trait.methods if m.name == instr.args[1].text)
                 sub = dict(zip((*trait.params, *(p.name for p in method.params)), instr.tys))
                 ptypes = tuple(subst(t, sub) for t in method.ptypes)
                 shared = method.shared
             else:
                 callee = instr.args[0]
                 if indirect:
-                    cty = value_types[callee]
+                    cty = value_types[callee.text]
                     assert isinstance(cty, C.Fn)
                     ptypes, shared = cty.params, cty.shared
-                elif callee in types.program.externs:
-                    ptypes = types.program.externs[callee].ptypes
+                elif callee.text in types.program.externs:
+                    ptypes = types.program.externs[callee.text].ptypes
                 else:
-                    target = types.program.funs[callee]
+                    target = types.program.funs[callee.text]
                     sub = dict(zip((p.name for p in target.params), instr.tys))
                     ptypes, shared = tuple(subst(t, sub) for t in target.ptypes), target.shared
-            paths = [(k, p) for k, p in enumerate(operands) if p.startswith('&') and not p.startswith('&*')]
-            if any(overlap(p, q) and not (k in shared and j in shared)
+            paths = [(k, p) for k, p in enumerate(operands) if p.text.startswith('&') and not p.text.startswith('&*')]
+            if any(overlap(p.text, q.text) and not (k in shared and j in shared)
                    for i, (k, p) in enumerate(paths) for j, q in paths[i + 1:]):
                 raise KursError('lent places overlap', instr.pos)
             result = value_types[instr.lhs[0]]
@@ -227,22 +228,22 @@ def promote_locals(fun: C.Fun, types: Types, params: Sequence[C.Param],
             name = fun.name + '#lend' + fresh().removeprefix('%')
             while name in types.program.funs:
                 name += '_'
-            argument_names = tuple(('&' if p.startswith('&') and not restricted(p) else '%') + f'a{k}'
+            argument_names = tuple(('&' if p.text.startswith('&') and not restricted(p.text) else '%') + f'a{k}'
                                    for k, p in enumerate(operands))
             bindings = list(zip(argument_names, ptypes))
-            actuals = [extract(p) if restricted(p) else p for p in operands]
+            actuals = [operand_of(extract(p.text)) if restricted(p.text) else p for p in operands]
             head = instr.args[:offset]
             if indirect:
-                bindings.insert(0, ('%callee', value_types[instr.args[0]]))
+                bindings.insert(0, ('%callee', value_types[instr.args[0].text]))
                 actuals.insert(0, instr.args[0])
-                head = ('%callee',)
+                head = (operand_of('%callee'),)
             locals_ = tuple((f'&slot{k}', ptypes[k]) for k, _ in borrowed)
-            body = [C.Instr((f'%unit{k}',), C.Op.STORE, (f'&slot{k}', argument_names[k]), pos=instr.pos)
+            body = [C.Instr((f'%unit{k}',), C.Op.STORE, operands_of((f'&slot{k}', argument_names[k])), pos=instr.pos)
                     for k, _ in borrowed]
             forwarded = list(argument_names)
             for k, _ in borrowed:
                 forwarded[k] = f'&slot{k}'
-            body.append(C.Instr(('%result',), instr.op, (*head, *forwarded), tys=instr.tys,
+            body.append(C.Instr(('%result',), instr.op, (*head, *operands_of(forwarded)), tys=instr.tys,
                                 unsafe=instr.unsafe, pos=instr.pos))
             ret: C.Type
             if isinstance(result, C.Never):
@@ -250,11 +251,11 @@ def promote_locals(fun: C.Fun, types: Types, params: Sequence[C.Param],
                 term: C.Terminator = C.Unreachable(instr.pos)
             else:
                 restored = tuple(f'%restored{k}' for k, _ in borrowed)
-                body.extend(C.Instr((n,), C.Op.LOAD, (f'&slot{k}',), pos=instr.pos)
+                body.extend(C.Instr((n,), C.Op.LOAD, operands_of((f'&slot{k}',)), pos=instr.pos)
                             for n, (k, _) in zip(restored, borrowed))
                 ret = C.Tuple(tuple(ptypes[k] for k, _ in borrowed) + (result,))
-                body.append(C.Instr(('%out',), C.Op.CONSTRUCT, (*restored, '%result'), ty=ret, pos=instr.pos))
-                term = C.Ret('%out', instr.pos)
+                body.append(C.Instr(('%out',), C.Op.CONSTRUCT, (*operands_of(restored), operand_of('%result')), ty=ret, pos=instr.pos))
+                term = C.Ret(operand_of('%out'), instr.pos)
             # The helper lends each place on in the mode the callee takes it, so it takes it in that mode too.
             lent_shared = frozenset(k + (1 if indirect else 0) for k in shared
                                     if k < len(argument_names) and argument_names[k].startswith('&'))
@@ -264,38 +265,38 @@ def promote_locals(fun: C.Fun, types: Types, params: Sequence[C.Param],
             helpers.append(helper)
             tys = tuple(C.Skolem(p.name) if p.kind == C.BRAND else C.Named(p.name) for p in generic)
             if isinstance(result, C.Never):
-                instructions.append(C.Instr(instr.lhs, C.Op.CALL, (name, *actuals), tys=tys,
+                instructions.append(C.Instr(instr.lhs, C.Op.CALL, (operand_of(name), *actuals), tys=tys,
                                             unsafe=instr.unsafe, pos=instr.pos))
             else:
                 output = fresh()
-                instructions.append(C.Instr((output,), C.Op.CALL, (name, *actuals), tys=tys,
+                instructions.append(C.Instr((output,), C.Op.CALL, (operand_of(name), *actuals), tys=tys,
                                             unsafe=instr.unsafe, pos=instr.pos))
                 replacements = tuple(fresh() for _ in borrowed)
-                instructions.append(C.Instr((*replacements, *instr.lhs), C.Op.DESTRUCT, (output,), ty=ret, pos=instr.pos))
+                instructions.append(C.Instr((*replacements, *instr.lhs), C.Op.DESTRUCT, operands_of((output,)), ty=ret, pos=instr.pos))
                 for (_, path), replacement in zip(borrowed, replacements):
-                    install(path, replacement)
+                    install(path.text, replacement)
 
         if block.label in payloads:
             install(*payloads[block.label])
         for instr in block.instrs:
-            instr.args = tuple(value(a) for a in instr.args)
+            instr.args = tuple(a if isinstance(a, Global) else operand_of(value(a.text)) for a in instr.args)
             if instr.op is C.Op.OPEN:
                 brands.extend(instr.binders)
-            if instr.op is C.Op.STORE and restricted(instr.args[0]):
-                path, operand = instr.args
+            if instr.op is C.Op.STORE and restricted(instr.args[0].text):
+                path, stored = instr.args[0].text, instr.args[1].text
                 known.pop(path, None)
-                install(path, operand)
+                install(path, stored)
                 instructions.append(C.Instr(instr.lhs, C.Op.CONSTRUCT, ty=C.UNIT, pos=instr.pos))
-            elif instr.op in (C.Op.LOAD, C.Op.DESTRUCT) and restricted(instr.args[0]):
-                path = instr.args[0]
-                operand = extract(path, types.is_copy(path_types[path], kinds))
+            elif instr.op in (C.Op.LOAD, C.Op.DESTRUCT) and restricted(instr.args[0].text):
+                path = instr.args[0].text
+                extracted = extract(path, types.is_copy(path_types[path], kinds))
                 if instr.op is C.Op.DESTRUCT:
-                    instr.args = (operand,)
+                    instr.args = (operand_of(extracted),)
                     instructions.append(instr)
                 else:
-                    aliases[instr.lhs[0]] = operand
-                    value_types[operand] = path_types[path]
-            elif instr.op in (C.Op.CALL, C.Op.TRAIT_CALL) and any(restricted(a) for a in instr.args):
+                    aliases[instr.lhs[0]] = extracted
+                    value_types[extracted] = path_types[path]
+            elif instr.op in (C.Op.CALL, C.Op.TRAIT_CALL) and any(restricted(a.text) for a in instr.args):
                 adapt_call(instr)
             else:
                 instructions.append(instr)
@@ -303,23 +304,23 @@ def promote_locals(fun: C.Fun, types: Types, params: Sequence[C.Param],
         def pass_on(e: C.Edge) -> None:
             for p in incoming[e.target]:
                 materialize(p)
-            e.args = tuple(value(a) for a in e.args) + tuple(read(p) for p in incoming[e.target])
+            e.args = tuple(operand_of(value(a.text)) for a in e.args) + tuple(operand_of(read(p)) for p in incoming[e.target])
 
         match block.term:
             case C.Ret():
-                block.term.value = value(block.term.value)
+                block.term.value = operand_of(value(block.term.value.text))
             case C.Jmp(edge=e):
                 pass_on(e)
             case C.Jnz():
-                block.term.cond = value(block.term.cond)
+                block.term.cond = operand_of(value(block.term.cond.text))
                 pass_on(block.term.then)
                 pass_on(block.term.other)
             case C.Switch():
-                if restricted(block.term.scrutinee):
+                if restricted(block.term.scrutinee.text):
                     # The enum moves into the switch, and each arm's block holds its payload.
-                    block.term.scrutinee = extract(block.term.scrutinee)
+                    block.term.scrutinee = operand_of(extract(block.term.scrutinee.text))
                 else:
-                    block.term.scrutinee = value(block.term.scrutinee)
+                    block.term.scrutinee = operand_of(value(block.term.scrutinee.text))
                 for arm in block.term.arms:
                     pass_on(arm.edge)
         block.instrs = tuple(instructions)

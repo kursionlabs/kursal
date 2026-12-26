@@ -57,11 +57,11 @@ class ComponentTests(unittest.TestCase):
         source = C.Tuple((C.U32,))
         mapped = C.Foreach("F", True, source, C.Ptr(f))
         mapper = C.Fun("identity", (C.Param("F"),), (), C.Ptr(f), (C.Ptr(f),),
-                       (C.Block("entry", (("%x", C.Ptr(f)),), (), C.Ret("%x")),))
+                       (C.Block("entry", (("%x", C.Ptr(f)),), (), C.Ret(C.operand_of("%x"))),))
         caller = C.Fun("walk", (), (), mapped, (source,),
                        (C.Block("entry", (("%x", source),),
-                                (C.Instr(("%out",), C.Op.FOREACH, ("%x", "identity"), ty=mapped),),
-                                C.Ret("%out")),))
+                                (C.Instr(("%out",), C.Op.FOREACH, C.operands_of(("%x", "identity")), ty=mapped),),
+                                C.Ret(C.operand_of("%out"))),))
         with self.assertRaisesRegex(KursError, r"foreach \*F needs a source written with pointer components"):
             check_program(C.Program(funs={"identity": mapper, "walk": caller}))
 
@@ -71,11 +71,11 @@ class ComponentTests(unittest.TestCase):
         mapped = C.Foreach("F", False, C.U32, C.Named("F"))
         f = C.Named("F")
         mapper = C.Fun("identity", (C.Param("F"),), (), f, (f,),
-                       (C.Block("entry", (("%x", f),), (), C.Ret("%x")),))
+                       (C.Block("entry", (("%x", f),), (), C.Ret(C.operand_of("%x"))),))
         caller = C.Fun("walk", (), (), mapped, (operand,),
                        (C.Block("entry", (("%x", operand),),
-                                (C.Instr(("%out",), C.Op.FOREACH, ("%x", "identity"), ty=mapped),),
-                                C.Ret("%out")),))
+                                (C.Instr(("%out",), C.Op.FOREACH, C.operands_of(("%x", "identity")), ty=mapped),),
+                                C.Ret(C.operand_of("%out"))),))
         program = C.Program(funs={"identity": mapper, "walk": caller})
         output = emit_c(program, check_program(program))
         self.assertRegex(output, r"\.e0 = [A-Za-z_][A-Za-z_0-9]*\([A-Za-z_][A-Za-z_0-9]*\.e0\);")

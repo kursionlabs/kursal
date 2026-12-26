@@ -22,7 +22,7 @@ use std::buffer::Buffer!;
 use std::fmt::Write;
 use std::option::Option;
 use package::check::checker::FunKey;
-use package::kurs::core::{Binding, Block, Fun, Inline, Instance, Instr, Kind, ModuleId, Name, Op, Param, Premise, Program, Tables, Terminator, Type, root_of};
+use package::kurs::core::{Binding, Block, Fun, Inline, Instance, Instr, Kind, ModuleId, Name, Op, Operand, Param, Premise, Program, Tables, Terminator, Type, root_of};
 use package::types::ops::{Fresh, free_brands, subst};
 
 // How many times inlining runs over the program: a forwarder may forward to a forwarder.
@@ -43,13 +43,16 @@ fn module_free(&cx: Domain!['k], premises: ArenaVec[Premise['k], 'k]) -> bool {
 
 // Whether an operand names a value, or a whole place: no field path, no raw target.
 forall 'k.
-fn whole(&cx: Domain!['k], arg: Name['k]) -> bool {
-    !arg.text().starts_with(&cx, Str::from_static(&cx, "&"))
-        || (arg.text().find(&cx, Str::from_static(&cx, "."), 0usize).is_none() && !arg.text().starts_with(&cx, Str::from_static(&cx, "&*")))
+fn whole(&cx: Domain!['k], arg: Operand['k]) -> bool {
+    match arg {
+        Place(n) => n.text().find(&cx, Str::from_static(&cx, "."), 0usize).is_none(),
+        RawTarget(_n) => false,
+        _ => true,
+    }
 }
 
 forall 'k.
-fn all_whole(&cx: Domain!['k], args: ArenaVec[Name['k], 'k], from: usize) -> bool {
+fn all_whole(&cx: Domain!['k], args: ArenaVec[Operand['k], 'k], from: usize) -> bool {
     var a = from;
     while a < args.len(&cx) {
         if !whole(&cx, args.at(&cx, a)) {
@@ -62,10 +65,10 @@ fn all_whole(&cx: Domain!['k], args: ArenaVec[Name['k], 'k], from: usize) -> boo
 
 // Whether no operand is a raw target `&*%p`.
 forall 'k.
-fn all_raw_free(&cx: Domain!['k], args: ArenaVec[Name['k], 'k]) -> bool {
+fn all_raw_free(&cx: Domain!['k], args: ArenaVec[Operand['k], 'k]) -> bool {
     var a = 0usize;
     while a < args.len(&cx) {
-        if args.at(&cx, a).text().starts_with(&cx, Str::from_static(&cx, "&*")) {
+        if args.at(&cx, a).is_raw_target() {
             return false;
         }
         a = a + 1usize;
@@ -86,7 +89,7 @@ fn one_block(&cx: Domain!['k], fun: Fun['k]) -> Option[Name['k]] {
     }
     let block = fun.blocks.at(&cx, 0usize);
     let result = match block.term {
-        Ret(value, _pos) => value,
+        Ret(value, _pos) => value.name(),
         _ => return Option::None,
     };
     var made = false;
@@ -131,8 +134,8 @@ fn forwarder(&cx: Domain!['k], fun: Fun['k], program: Program['k]) -> bool {
     if call.lhs.len(&cx) != 1usize || !call.lhs.at(&cx, 0usize).eq(&cx, result) {
         return false;
     }
-    if named == 1usize && !call.args.at(&cx, 0usize).text().starts_with(&cx, Str::from_static(&cx, "%")) {
-        match program.funs.get(&cx, call.args.at(&cx, 0usize)) {
+    if named == 1usize && !call.args.at(&cx, 0usize).is_value() {
+        match program.funs.get(&cx, call.args.at(&cx, 0usize).name()) {
             Some(callee) => if !module_free(&cx, callee.premises) {
                 return false;
             },
@@ -211,8 +214,8 @@ fn count_uses(@cx: Domain!['k], found: ArenaMap[Name['k], usize, Unkeyed, 'k], f
         while i < block.instrs.len(&cx) {
             let instr = block.instrs.at(&cx, i);
             if (instr.op.is(Op::Call) || instr.op.is(Op::Fn))
-                && !instr.args.at(&cx, 0usize).text().starts_with(&cx, Str::from_static(&cx, "%")) {
-                let name = instr.args.at(&cx, 0usize);
+                && !instr.args.at(&cx, 0usize).is_value() {
+                let name = instr.args.at(&cx, 0usize).name();
                 let unit = found.insert(@cx, name, found.get_or(&cx, name, 0usize) + 1usize);
             }
             i = i + 1usize;
@@ -365,11 +368,11 @@ impl Inliner['k] {
         if !instr.op.is(Op::Call) || !all_raw_free(&cx, instr.args) {
             return Option::None;
         }
-        let target = instr.args.at(&cx, 0usize);
-        let by_value = target.text().starts_with(&cx, Str::from_static(&cx, "%"));
+        let target = instr.args.at(&cx, 0usize).name();
+        let by_value = instr.args.at(&cx, 0usize).is_value();
         let (name, tys) = if by_value {
             match made.get(&cx, target) {
-                Some(fn_instr) => (fn_instr.args.at(&cx, 0usize), fn_instr.tys),
+                Some(fn_instr) => (fn_instr.args.at(&cx, 0usize).name(), fn_instr.tys),
                 None => return Option::None,
             }
         } else {
@@ -396,10 +399,10 @@ impl Inliner['k] {
     fn passes_on_exposed(self, @cx: Domain!['k], forwarder: Fun['k], caller: Fun['k]) -> bool {
         let instrs = forwarder.blocks.at(&cx, 0usize).instrs;
         let call = instrs.at(&cx, instrs.len(&cx) - 1usize);
-        if !call.op.is(Op::Call) || call.args.at(&cx, 0usize).text().starts_with(&cx, Str::from_static(&cx, "%")) {
+        if !call.op.is(Op::Call) || call.args.at(&cx, 0usize).is_value() {
             return true;
         }
-        match self.program.funs.get(&cx, call.args.at(&cx, 0usize)) {
+        match self.program.funs.get(&cx, call.args.at(&cx, 0usize).name()) {
             Some(target) => exposed_to(@cx, target, caller.home),
             None => true,
         }
@@ -452,7 +455,7 @@ impl Inliner['k] {
                 if instr.op.is(Op::Fn) {
                     let unit = made.insert(@cx, instr.lhs.at(&cx, 0usize), instr);
                 } else if instr.op.is(Op::Copy) {
-                    match made.get(&cx, instr.args.at(&cx, 0usize)) {
+                    match made.get(&cx, instr.args.at(&cx, 0usize).name()) {
                         Some(fn_instr) => {
                             let unit = made.insert(@cx, instr.lhs.at(&cx, 0usize), fn_instr);
                         },
@@ -537,7 +540,7 @@ impl Inliner['k] {
         var a = 0usize;
         while a < entry.params.len(&cx) {
             let name = entry.params.at(&cx, a).name;
-            let arg = call.args.at(&cx, a + 1usize);
+            let arg = call.args.at(&cx, a + 1usize).name();
             if name.text().starts_with(&cx, Str::from_static(&cx, "&")) {
                 let unit = places.insert(@cx, name, arg);
             } else {
@@ -546,7 +549,7 @@ impl Inliner['k] {
             a = a + 1usize;
         }
         let result = match entry.term {
-            Ret(value, _pos) => value,
+            Ret(value, _pos) => value.name(),
             _ => self.table.name(@cx, ""),
         };
         let key = FunKey::Function.(fun.name);
@@ -555,20 +558,16 @@ impl Inliner['k] {
         while k < entry.instrs.len(&cx) {
             let instr = entry.instrs.at(&cx, k);
             k = k + 1usize;
-            // The operands first: an instruction reads what was made before it.
-            let named = if instr.op.is(Op::TraitCall) {
-                2usize
-            } else if (instr.op.is(Op::Call) || instr.op.is(Op::Fn))
-                && !instr.args.at(&cx, 0usize).text().starts_with(&cx, Str::from_static(&cx, "%")) {
-                1usize
-            } else {
-                0usize
-            };
-            let args: ArenaVec[Name['k], 'k] = ArenaVec::new(@cx);
+            // The operands first: an instruction reads what was made before it. A global name stays.
+            let args: ArenaVec[Operand['k], 'k] = ArenaVec::new(@cx);
             var g = 0usize;
             while g < instr.args.len(&cx) {
                 let arg = instr.args.at(&cx, g);
-                args.push(@cx, if g < named { arg } else { operand(@cx, self.table, values, places, arg) });
+                args.push(@cx, if arg.is_global() {
+                    arg
+                } else {
+                    Operand::written(&cx, self.table, operand(@cx, self.table, values, places, arg.spelled(@cx, self.table)))
+                });
                 g = g + 1usize;
             }
             let lhs: ArenaVec[Name['k], 'k] = ArenaVec::new(@cx);
