@@ -27,6 +27,7 @@ use package::kurs::core::{Arm, Binding, Block, Data, Edge, Fun, ForeachType, Ins
 use package::kurs::core as C;
 use package::kurs::copies::propagate_copies;
 use package::kurs::inline::{bound_names, inline_calls};
+use package::backend::numbering::{Numbered, no_value};
 use package::backend::plan::{Adapter, Plan, is_member, is_place, is_pure, term_edges, term_reads, value_read};
 use package::backend::mangle::{Keys, decode_segment, encode, mangle, path_segments, signature_key, type_key, unbranded};
 use package::kurs::sexpr::Form;
@@ -364,142 +365,104 @@ impl Pool['k] {
 }
 
 // Allocate a C identifier; the readable spelling is only a hint.
-// The values of `fun` whose code is known, each with the `fn` instruction that made it and whether
-// it is a closure (`{env, code}`) rather than a function value: a function value, a copy of one, a
-// closure made with one, the code taken out of one, and a block parameter every edge to the block
-// passes the same known code, to a fixed point. The checker scopes a name to its block, and the
-// states here are by name, so a name bound in two blocks, which may hold two values, holds none.
+// The values of the numbered function whose code is known, by name, each with the `fn` instruction
+// that made it and whether it is a closure (`{env, code}`) rather than a function value: a function
+// value, a copy of one, a closure made with one, the code taken out of one, and a block parameter
+// every edge to the block passes the same known code, to a fixed point. The checker scopes a name to
+// its block, so a name bound in two blocks may hold two values: it holds none, every value of it
+// settled at `None` from the start, and the result is keyed by name.
 forall 'k.
-fn known_codes(@cx: Domain!['k], fun: Fun['k]) -> ArenaMap[Str['k], (Instr['k], bool), Unkeyed, 'k] {
+fn known_codes(@cx: Domain!['k], numbered: Numbered['k]) -> ArenaMap[Str['k], (Instr['k], bool), Unkeyed, 'k] {
     let known: ArenaMap[Str['k], (Instr['k], bool), Unkeyed, 'k] = ArenaMap::new(@cx);
-    // each block parameter's incoming arguments, by its block's label
-    let incoming: ArenaMap[Str['k], ArenaVec[ArenaVec[Str['k], 'k], 'k], Unkeyed, 'k] = ArenaMap::new(@cx);
-    var b = 0usize;
-    while b < fun.blocks.len(&cx) {
-        let block = fun.blocks.at(&cx, b);
-        let edges: ArenaVec[(Edge['k], usize), 'k] = ArenaVec::new(@cx);
-        match block.term {
-            Jmp(edge, _pos) => edges.push(@cx, (edge, 0usize)),
-            Jnz(_cond, then, other, _pos) => {
-                edges.push(@cx, (then, 0usize));
-                edges.push(@cx, (other, 0usize));
+    let fun = numbered.fun;
+    let values = numbered.value_count(&cx);
+    // Optimistically, as constant propagation does: a tracked value is unknown yet until it gets a
+    // state, `Some` code or `None` once it is shown to hold no one code; any other value holds none.
+    let tracked: ArenaVec[bool, 'k] = ArenaVec::filled(@cx, values, false);
+    // value -> its state once it has one
+    let state: ArenaVec[Option[Option[(Instr['k], bool)]], 'k] = ArenaVec::filled(@cx, values, Option::None);
+    // A name bound twice starts as holding no code, which `settle` never changes.
+    let bound: ArenaMap[Str['k], usize, Unkeyed, 'k] = ArenaMap::new(@cx);
+    var v = 0usize;
+    while v < values {
+        let name = numbered.name(&cx, v);
+        match bound.get(&cx, name) {
+            Some(earlier) => {
+                state.set(@cx, earlier, Option::Some.(Option::None));
+                state.set(@cx, v, Option::Some.(Option::None));
             },
-            Switch(scrutinee, _ty, arms, _pos) => {
-                let skip = if scrutinee.starts_with(&cx, Str::from_static(&cx, "&")) { 0usize } else { 1usize };
-                var a = 0usize;
-                while a < arms.len(&cx) {
-                    edges.push(@cx, (arms.at(&cx, a).edge, skip));
-                    a = a + 1usize;
-                }
+            None => {
+                bound.insert(@cx, name, v);
             },
-            _ => (),
         };
+        v = v + 1usize;
+    }
+    // each block's incoming edges, each as the values it passes, `no_value()` for a payload
+    let incoming: ArenaVec[ArenaVec[ArenaVec[usize, 'k], 'k], 'k] = ArenaVec::new(@cx);
+    var t = 0usize;
+    while t < numbered.block_count(&cx) {
+        incoming.push(@cx, ArenaVec::new(@cx));
+        t = t + 1usize;
+    }
+    var b = 0usize;
+    while b < numbered.block_count(&cx) {
+        let edges = numbered.edges.at(&cx, b);
         var e = 0usize;
         while e < edges.len(&cx) {
-            let (edge, skip) = edges.at(&cx, e);
-            let lists = match incoming.get(&cx, edge.target) {
-                Some(found) => found,
-                None => {
-                    let made: ArenaVec[ArenaVec[Str['k], 'k], 'k] = ArenaVec::new(@cx);
-                    incoming.insert(@cx, edge.target, made);
-                    made
-                },
-            };
-            let args: ArenaVec[Str['k], 'k] = ArenaVec::new(@cx);
-            var s = 0usize;
-            while s < skip {
-                args.push(@cx, Str::from_static(&cx, ""));
-                s = s + 1usize;
-            }
-            var a = 0usize;
-            while a < edge.args.len(&cx) {
-                args.push(@cx, edge.args.at(&cx, a));
-                a = a + 1usize;
-            }
-            lists.push(@cx, args);
+            let (target, skip, args) = edges.at(&cx, e);
+            let passed: ArenaVec[usize, 'k] = ArenaVec::filled(@cx, skip, no_value());
+            passed.append(@cx, args);
+            incoming.at(&cx, target).push(@cx, passed);
             e = e + 1usize;
         }
         b = b + 1usize;
     }
-    // Optimistically, as constant propagation does: a name in `tracked` is unknown yet until it gets a
-    // state, `Some` code or `None` once it is shown to hold no one code; any other name holds none.
-    let tracked: ArenaSet[Str['k], Unkeyed, 'k] = ArenaSet::new(@cx);
-    let state: ArenaMap[Str['k], Option[(Instr['k], bool)], Unkeyed, 'k] = ArenaMap::new(@cx);
-    // A name bound twice starts as holding no code, which `settle` never changes.
-    let bound: ArenaSet[Str['k], Unkeyed, 'k] = ArenaSet::new(@cx);
-    var u = 0usize;
-    while u < fun.blocks.len(&cx) {
-        let block = fun.blocks.at(&cx, u);
-        var p = 0usize;
-        while p < block.params.len(&cx) {
-            if !bound.insert(@cx, block.params.at(&cx, p).name) {
-                let unknown = state.insert(@cx, block.params.at(&cx, p).name, Option::None);
-            }
-            p = p + 1usize;
-        }
-        var i = 0usize;
-        while i < block.instrs.len(&cx) {
-            let lhs = block.instrs.at(&cx, i).lhs;
-            var l = 0usize;
-            while l < lhs.len(&cx) {
-                if !bound.insert(@cx, lhs.at(&cx, l)) {
-                    let unknown = state.insert(@cx, lhs.at(&cx, l), Option::None);
-                }
-                l = l + 1usize;
-            }
-            i = i + 1usize;
-        }
-        u = u + 1usize;
-    }
-    var t = 0usize;
-    while t < fun.blocks.len(&cx) {
-        let block = fun.blocks.at(&cx, t);
-        if t > 0usize {
+    b = 0usize;
+    while b < numbered.block_count(&cx) {
+        let block = numbered.block(&cx, b);
+        if b > 0usize {
             var p = 0usize;
             while p < block.params.len(&cx) {
-                let added = tracked.insert(@cx, block.params.at(&cx, p).name);
+                tracked.set(@cx, numbered.param(&cx, b, p), true);
                 p = p + 1usize;
             }
         }
         var i = 0usize;
         while i < block.instrs.len(&cx) {
             let instr = block.instrs.at(&cx, i);
+            let id = numbered.instr(&cx, b, i);
             if instr.op.is(&cx, "fn") || instr.op.is(&cx, "copy") && instr.lhs.len(&cx) == 1usize
                 || instr.op.is(&cx, "construct") && is_closure_type(&cx, instr.ty) {
-                let added = tracked.insert(@cx, instr.lhs.at(&cx, 0usize));
+                tracked.set(@cx, numbered.result(&cx, id, 0usize), true);
             } else if instr.op.is(&cx, "destruct") && instr.lhs.len(&cx) == 2usize && is_closure_type(&cx, instr.ty) {
-                let added = tracked.insert(@cx, instr.lhs.at(&cx, 1usize));
+                tracked.set(@cx, numbered.result(&cx, id, 1usize), true);
             }
             i = i + 1usize;
         }
-        t = t + 1usize;
+        b = b + 1usize;
     }
     var changed = true;
     while changed {
         changed = false;
-        var b = 1usize;
-        while b < fun.blocks.len(&cx) {
-            let block = fun.blocks.at(&cx, b);
-            let lists = match incoming.get(&cx, block.label) {
-                Some(found) => found,
-                None => ArenaVec::new(@cx),
-            };
+        b = 1usize;
+        while b < numbered.block_count(&cx) {
+            let block = numbered.block(&cx, b);
+            let lists = incoming.at(&cx, b);
             var p = 0usize;
             while p < block.params.len(&cx) {
-                let name = block.params.at(&cx, p).name;
                 // the meet of what each edge passes
                 var met: Option[Option[(Instr['k], bool)]] = Option::None;
                 var l = 0usize;
                 while l < lists.len(&cx) {
                     let args = lists.at(&cx, l);
-                    let arg = if p < args.len(&cx) { args.at(&cx, p) } else { Str::from_static(&cx, "") };
+                    let arg = if p < args.len(&cx) { args.at(&cx, p) } else { no_value() };
                     met = meet(&cx, met, code_state(&cx, tracked, state, arg));
                     l = l + 1usize;
                 }
                 if lists.is_empty(&cx) {
                     met = Option::Some.(Option::None);
                 }
-                if settle(@cx, state, name, met) {
+                if settle(@cx, state, numbered.param(&cx, b, p), met) {
                     changed = true;
                 }
                 p = p + 1usize;
@@ -507,25 +470,27 @@ fn known_codes(@cx: Domain!['k], fun: Fun['k]) -> ArenaMap[Str['k], (Instr['k], 
             b = b + 1usize;
         }
         var c = 0usize;
-        while c < fun.blocks.len(&cx) {
-            let block = fun.blocks.at(&cx, c);
+        while c < numbered.block_count(&cx) {
+            let block = numbered.block(&cx, c);
             var i = 0usize;
             while i < block.instrs.len(&cx) {
                 let instr = block.instrs.at(&cx, i);
+                let id = numbered.instr(&cx, c, i);
                 if instr.op.is(&cx, "fn") {
                     let made: Option[Option[(Instr['k], bool)]] = Option::Some.(Option::Some.((instr, false)));
-                    if settle(@cx, state, instr.lhs.at(&cx, 0usize), made) {
+                    if settle(@cx, state, numbered.result(&cx, id, 0usize), made) {
                         changed = true;
                     }
                 } else if instr.op.is(&cx, "copy") && instr.lhs.len(&cx) == 1usize {
-                    if settle(@cx, state, instr.lhs.at(&cx, 0usize), code_state(&cx, tracked, state, instr.args.at(&cx, 0usize))) {
+                    let from = numbered.plain(&cx, id, 0usize, instr.args.at(&cx, 0usize));
+                    if settle(@cx, state, numbered.result(&cx, id, 0usize), code_state(&cx, tracked, state, from)) {
                         changed = true;
                     }
                 } else if instr.op.is(&cx, "construct") && is_closure_type(&cx, instr.ty) {
                     let made = if instr.args.len(&cx) != 2usize {
                         Option::Some.(Option::None)
                     } else {
-                        match code_state(&cx, tracked, state, instr.args.at(&cx, 1usize)) {
+                        match code_state(&cx, tracked, state, numbered.plain(&cx, id, 1usize, instr.args.at(&cx, 1usize))) {
                             Some(found) => {
                                 match found {
                                     Some(code) => {
@@ -538,11 +503,11 @@ fn known_codes(@cx: Domain!['k], fun: Fun['k]) -> ArenaMap[Str['k], (Instr['k], 
                             None => Option::None,
                         }
                     };
-                    if settle(@cx, state, instr.lhs.at(&cx, 0usize), made) {
+                    if settle(@cx, state, numbered.result(&cx, id, 0usize), made) {
                         changed = true;
                     }
                 } else if instr.op.is(&cx, "destruct") && instr.lhs.len(&cx) == 2usize && is_closure_type(&cx, instr.ty) {
-                    let made = match code_state(&cx, tracked, state, instr.args.at(&cx, 0usize)) {
+                    let made = match code_state(&cx, tracked, state, numbered.plain(&cx, id, 0usize, instr.args.at(&cx, 0usize))) {
                         Some(found) => {
                             match found {
                                 Some(code) => {
@@ -554,7 +519,7 @@ fn known_codes(@cx: Domain!['k], fun: Fun['k]) -> ArenaMap[Str['k], (Instr['k], 
                         },
                         None => Option::None,
                     };
-                    if settle(@cx, state, instr.lhs.at(&cx, 1usize), made) {
+                    if settle(@cx, state, numbered.result(&cx, id, 1usize), made) {
                         changed = true;
                     }
                 }
@@ -563,28 +528,32 @@ fn known_codes(@cx: Domain!['k], fun: Fun['k]) -> ArenaMap[Str['k], (Instr['k], 
             c = c + 1usize;
         }
     }
-    let names = state.keys(@cx);
-    var n = 0usize;
-    while n < names.len(&cx) {
-        let name = names.at(&cx, n);
-        match state.at(&cx, name) {
-            Some(code) => {
-                known.insert(@cx, name, code);
+    v = 0usize;
+    while v < values {
+        match state.at(&cx, v) {
+            Some(found) => match found {
+                Some(code) => {
+                    known.insert(@cx, numbered.name(&cx, v), code);
+                },
+                None => (),
             },
             None => (),
         };
-        n = n + 1usize;
+        v = v + 1usize;
     }
     known
 }
 
-// The state of `name` in `known_codes`: `None` while a tracked name is unknown yet, else `Some` of
-// its code or of `None`.
+// The state of the value `v` in `known_codes`: `None` while a tracked value is unknown yet, else
+// `Some` of its code or of `None`; an operand reading no value (`no_value()`) holds none.
 forall 'k.
-fn code_state(&cx: Domain!['k], tracked: ArenaSet[Str['k], Unkeyed, 'k], state: ArenaMap[Str['k], Option[(Instr['k], bool)], Unkeyed, 'k], name: Str['k]) -> Option[Option[(Instr['k], bool)]] {
-    match state.get(&cx, name) {
+fn code_state(&cx: Domain!['k], tracked: ArenaVec[bool, 'k], state: ArenaVec[Option[Option[(Instr['k], bool)]], 'k], v: usize) -> Option[Option[(Instr['k], bool)]] {
+    if v == no_value() {
+        return Option::Some.(Option::None);
+    }
+    match state.at(&cx, v) {
         Some(found) => Option::Some.(found),
-        None => if tracked.contains(&cx, name) { Option::None } else { Option::Some.(Option::None) },
+        None => if tracked.at(&cx, v) { Option::None } else { Option::Some.(Option::None) },
     }
 }
 
@@ -612,14 +581,14 @@ fn meet(&cx: Domain!['k], a: Option[Option[(Instr['k], bool)]], b: Option[Option
     }
 }
 
-// Lowers `name`'s state to `to`, never back up: whether it changed.
+// Lowers the state of the value `v` to `to`, never back up: whether it changed.
 forall 'k.
-fn settle(@cx: Domain!['k], state: ArenaMap[Str['k], Option[(Instr['k], bool)], Unkeyed, 'k], name: Str['k], to: Option[Option[(Instr['k], bool)]]) -> bool {
+fn settle(@cx: Domain!['k], state: ArenaVec[Option[Option[(Instr['k], bool)]], 'k], v: usize, to: Option[Option[(Instr['k], bool)]]) -> bool {
     let to = match to {
         Some(found) => found,
         None => return false,
     };
-    match state.get(&cx, name) {
+    match state.at(&cx, v) {
         Some(was) => {
             match was {
                 Some(code) => {
@@ -628,12 +597,12 @@ fn settle(@cx: Domain!['k], state: ArenaMap[Str['k], Option[(Instr['k], bool)], 
                             if same_code(&cx, code, new) {
                                 false
                             } else {
-                                state.insert(@cx, name, Option::None);
+                                state.set(@cx, v, Option::Some.(Option::None));
                                 true
                             }
                         },
                         None => {
-                            state.insert(@cx, name, Option::None);
+                            state.set(@cx, v, Option::Some.(Option::None));
                             true
                         },
                     }
@@ -642,7 +611,7 @@ fn settle(@cx: Domain!['k], state: ArenaMap[Str['k], Option[(Instr['k], bool)], 
             }
         },
         None => {
-            state.insert(@cx, name, to);
+            state.set(@cx, v, Option::Some.(to));
             true
         },
     }
@@ -957,7 +926,7 @@ exposed struct FnContext {
     // the entry block's parameter names
     params: Ref[ArenaVec[Str['k], 'k], 'k],
     // (block label, SSA name) -> the C variable a copy or a forwarded load reads
-    aliases: Ref[ArenaMap[(Str['k], Str['k]), Str['k], Unkeyed, 'k], 'k],
+    aliases: Ref[ArenaVec[Option[Str['k]], 'k], 'k],
     // a forwarded place -> the C variable of the value stored there
     forwards: Ref[ArenaMap[Str['k], Str['k], Unkeyed, 'k], 'k],
     scratch: Ref[usize, 'k],
@@ -1203,7 +1172,7 @@ impl Backend['k] {
                 symbol: ref_in(@cx, Str::from_static(&cx, "")),
                 plan: ref_in(@cx, Option::None),
                 params: ref_in(@cx, ArenaVec::new(@cx)),
-                aliases: ref_in(@cx, ArenaMap::new(@cx)),
+                aliases: ref_in(@cx, ArenaVec::new(@cx)),
                 forwards: ref_in(@cx, ArenaMap::new(@cx)),
                 scratch: ref_in(@cx, 0usize),
                 labels: ref_in(@cx, ArenaMap::new(@cx)),
@@ -2803,10 +2772,12 @@ impl Backend['k] {
     // The body's state before its first line: the codes its values are known to hold, no variables
     // yet, and a label for each block.
     fn start_body(self, @cx: Domain!['k], fun: Fun['k]) {
-        let codes = known_codes(@cx, fun);
+        let codes = known_codes(@cx, self.the_plan(&cx).numbered);
         self.f.codes.set(@cx, codes);
         self.f.locals.copy(&cx).clear(@cx);
-        self.f.aliases.copy(&cx).clear(@cx);
+        let aliases = self.f.aliases.copy(&cx);
+        aliases.clear(@cx);
+        aliases.resize(@cx, self.the_plan(&cx).numbered.value_count(&cx), Option::None);
         self.f.forwards.copy(&cx).clear(@cx);
         self.f.scratch.set(@cx, 0usize);
         let label_taken = Pool::new(@cx, ArenaSet::new(@cx));
@@ -2974,15 +2945,15 @@ impl Backend['k] {
         let origins = plan.param_origin_list(@cx);
         var f = 0usize;
         while f < origins.len(&cx) {
-            let (key, origin) = origins.at(&cx, f);
-            let (label, name) = origin;
+            let (forwarding, origin) = origins.at(&cx, f);
+            let (label, name) = plan.named(&cx, origin);
             let var_name = self.cname(@cx, label, name);
             let value = if label.eq(&cx, entry.label) && deref.contains(&cx, name) {
                 Buffer!::new().put("(*").write(&cx, var_name).put(")").save(@cx)
             } else {
                 var_name
             };
-            aliases.insert(@cx, key, value);
+            aliases.set(@cx, forwarding, Option::Some.(value));
             f = f + 1usize;
         }
     }
@@ -3230,15 +3201,19 @@ impl Backend['k] {
     // lies in (`Plan`).
     fn value_name(self, @cx: Domain!['k], name: Str['k]) -> Str['k] {
         let plan = self.the_plan(&cx);
-        let key = (self.f.label.copy(&cx), name);
-        let resident = plan.resident_of(&cx, self.f.label.copy(&cx), name);
-        if resident.is_none() && self.f.deref.copy(&cx).contains(&cx, name) && self.f.label.copy(&cx).eq(&cx, self.fun_entry_label(&cx)) {
-            return Buffer!::new().put("(*").write(&cx, self.cname(@cx, self.f.label.copy(&cx), name)).put(")").save(@cx);
+        let label = self.f.label.copy(&cx);
+        let v = plan.value_of(&cx, label, name);
+        let resident = if v == no_value() { Option::None } else { plan.resident.at(&cx, v) };
+        if resident.is_none() && self.f.deref.copy(&cx).contains(&cx, name) && label.eq(&cx, self.fun_entry_label(&cx)) {
+            return Buffer!::new().put("(*").write(&cx, self.cname(@cx, label, name)).put(")").save(@cx);
         }
-        if !plan.is_moved(&cx, self.f.label.copy(&cx), name) {
-            return match self.f.aliases.copy(&cx).get(&cx, key) {
+        if v == no_value() {
+            return self.cname(@cx, label, name);
+        }
+        if !plan.moved.at(&cx, v) {
+            return match self.f.aliases.copy(&cx).at(&cx, v) {
                 Some(alias) => alias,
-                None => self.cname(@cx, self.f.label.copy(&cx), name),
+                None => self.cname(@cx, label, name),
             };
         }
         match resident {
@@ -3248,16 +3223,15 @@ impl Backend['k] {
             },
             None => (),
         };
-        match plan.shared_of(&cx, self.f.label.copy(&cx), name) {
+        let into = plan.shared.at(&cx, v);
+        if into != no_value() {
+            let (block, param) = plan.named(&cx, into);
+            return self.cname(@cx, block, param);
+        }
+        match plan.arrived.at(&cx, v) {
             Some(found) => {
-                let (block, param) = found;
-                return self.cname(@cx, block, param);
-            },
-            None => (),
-        };
-        match plan.arrived_of(&cx, self.f.label.copy(&cx), name) {
-            Some(found) => {
-                let (block, scrutinee, variant) = found;
+                let (s, variant) = found;
+                let (block, scrutinee) = plan.named(&cx, s);
                 let here = self.f.label.copy(&cx);
                 self.f.label.set(@cx, block);
                 let source = self.value_name(@cx, scrutinee);
@@ -3267,9 +3241,9 @@ impl Backend['k] {
             },
             None => (),
         };
-        match self.f.aliases.copy(&cx).get(&cx, (self.f.label.copy(&cx), name)) {
+        match self.f.aliases.copy(&cx).at(&cx, v) {
             Some(alias) => alias,
-            None => self.cname(@cx, self.f.label.copy(&cx), name),
+            None => self.cname(@cx, label, name),
         }
     }
 
@@ -3527,11 +3501,12 @@ impl Backend['k] {
             return;
         }
         if plan.is_copy(&cx, label, index, instr) {
-            let unit = self.f.aliases.copy(&cx).insert(@cx, (label, instr.lhs.at(&cx, 0usize)), self.value_name(@cx, a.at(&cx, 0usize)));
+            let alias = self.value_name(@cx, a.at(&cx, 0usize));
+            self.f.aliases.copy(&cx).set(@cx, plan.value_of(&cx, label, instr.lhs.at(&cx, 0usize)), Option::Some.(alias));
             return;
         }
         if op.is(&cx, "load") && plan.forwarded.contains(&cx, a.at(&cx, 0usize)) {
-            let unit = self.f.aliases.copy(&cx).insert(@cx, (label, instr.lhs.at(&cx, 0usize)), self.f.forwards.copy(&cx).at(&cx, a.at(&cx, 0usize)));
+            self.f.aliases.copy(&cx).set(@cx, plan.value_of(&cx, label, instr.lhs.at(&cx, 0usize)), Option::Some.(self.f.forwards.copy(&cx).at(&cx, a.at(&cx, 0usize))));
             return;
         }
         match C::op_of(&cx, op) {
