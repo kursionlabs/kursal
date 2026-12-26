@@ -2185,7 +2185,7 @@ def _fun(form: List) -> C.Fun:
             args, ty, first = ("items", str(f[1])), parse_type(f[2]), 3
         else:
             args, ty, first = (str(f[1]),), None, 2
-        instrs.append(C.Instr((), op, args, ty, tuple(parse_type(t) for t in f[first:]), pos=f.pos))
+        instrs.append(C.Instr((), C.op_of(op), args, ty, tuple(parse_type(t) for t in f[first:]), pos=f.pos))
     block = C.Block("entry", (), tuple(instrs), C.Ret("x"))
     return C.Fun(str(form[0]), _params(form[1]), (), C.UNIT, (), (block,))
 

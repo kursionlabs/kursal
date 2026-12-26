@@ -135,7 +135,7 @@ class PlaceFlow(PlaceRules):
             self.origins: dict[str, Optional[Position]] = {}
             for block in fun.blocks:
                 for instr in block.instrs:
-                    if instr.op == "store":
+                    if instr.op is C.Op.STORE:
                         self.origins.setdefault(instr.args[0], instr.pos)
             self.diagnose_back_edges(fun, back_edges, sites)
             self.diagnose_places(fun, set(header), sites)
@@ -274,7 +274,7 @@ class PlaceFlow(PlaceRules):
         """
         for i in block.instrs:
             try:
-                if i.op == "load" or i.op == "destruct" and i.args[0].startswith("&"):
+                if i.op is C.Op.LOAD or i.op is C.Op.DESTRUCT and i.args[0].startswith("&"):
                     path = i.args[0]
                     if diagnose and not self.places.full(path):
                         self.ownership_error(path, "value '{name}' has been moved or is only partially available", i.pos)
@@ -285,7 +285,7 @@ class PlaceFlow(PlaceRules):
                             self.ownership_error(path, "'{name}' is lent shared (&) and cannot be moved out of", i.pos)
                         self.places.empty.add(path)
                         self.places.forget(path)
-                elif i.op == "store":
+                elif i.op is C.Op.STORE:
                     path = i.args[0]
                     if diagnose:
                         self.variant_known(path, i.pos)
@@ -293,14 +293,14 @@ class PlaceFlow(PlaceRules):
                         self.ownership_error(path, "cannot overwrite live linear value '{name}'", i.pos)
                     self.places.empty = {z for z in self.places.empty if not prefix(path, z)}
                     self.places.forget(path)
-                elif i.op == "variant_tag" and i.args[0].startswith("&"):
+                elif i.op is C.Op.VARIANT_TAG and i.args[0].startswith("&"):
                     path = i.args[0]
                     if diagnose and not self.places.full(path):
                         self.ownership_error(path, "enum value '{name}' has been moved or is only partially "
                                              "available; its tag is unavailable", i.pos)
                     if diagnose:
                         self.variant_known(path, i.pos)
-                elif i.op in ("call", "trait_call"):
+                elif i.op in (C.Op.CALL, C.Op.TRAIT_CALL):
                     lent = [arg for arg in i.args if arg.startswith("&") and not arg.startswith("&*")]
                     reads = self.shared_reads(i)
                     whole = [arg for arg in lent if arg not in reads]
@@ -317,9 +317,9 @@ class PlaceFlow(PlaceRules):
                                                          i.pos)
                     for arg in whole:
                         self.places.forget(arg)
-                elif i.op == "open" and i.args[0].startswith("&"):
+                elif i.op is C.Op.OPEN and i.args[0].startswith("&"):
                     self.places.opened[i.args[0]] = i.binders
-                elif i.op == "pack" and i.args[0].startswith("&"):
+                elif i.op is C.Op.PACK and i.args[0].startswith("&"):
                     self.places.forget(i.args[0], keep_own_view=False)
             except CheckError:
                 pass  # Defer the failed load-path query to core checking.
@@ -336,9 +336,9 @@ class PlaceFlow(PlaceRules):
     def shared_reads(self, i: C.Instr) -> set[str]:
         """The paths a call lends shared at a Copy type: read, not given back, so they may overlap each
         other (`Checker.lend`)."""
-        fixed = 2 if i.op == "trait_call" else 1
+        fixed = 2 if i.op is C.Op.TRAIT_CALL else 1
         try:
-            if i.op == "trait_call":
+            if i.op is C.Op.TRAIT_CALL:
                 trait = self.program.traits[i.args[0]]
                 shared = next(m.shared for m in trait.methods if m.name == i.args[1])
             elif i.args[0].startswith("%"):

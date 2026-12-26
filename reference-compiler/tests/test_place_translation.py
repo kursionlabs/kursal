@@ -119,8 +119,8 @@ def places_left(program: C.Program) -> list[str]:
             if any(name.startswith("&") for name, _ in block.params):
                 found.append(f"{f.name}/{block.label}: place parameter")
             for instr in block.instrs:
-                if instr.op in ("load", "store") or any(a.startswith("&") for a in instr.args):
-                    found.append(f"{f.name}/{block.label}: {instr.op} on a place")
+                if instr.op in (C.Op.LOAD, C.Op.STORE) or any(a.startswith("&") for a in instr.args):
+                    found.append(f"{f.name}/{block.label}: {instr.op.text} on a place")
             if isinstance(block.term, C.Switch) and block.term.scrutinee.startswith("&"):
                 found.append(f"{f.name}/{block.label}: switch on a place")
 

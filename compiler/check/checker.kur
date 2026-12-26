@@ -15,7 +15,7 @@ use std::str::Str;
 use std::arena::{Domain!, ref_in};
 use std::buffer::Buffer!;
 use std::fmt::Write;
-use package::kurs::core::{Arm, Block, Edge, FnType, Fun, Instance, Instr, Kind, Method, ModuleId, Name, Opened, Param, Premise, Program, Seq, Tables, Terminator, Type};
+use package::kurs::core::{Arm, Block, Edge, FnType, Fun, Instance, Instr, Kind, Method, ModuleId, Name, Op, Opened, Param, Premise, Program, Seq, Tables, Terminator, Type};
 use package::kurs::core as C;
 use package::kurs::core::{ancestor_in, overlap, prefix, root_of};
 use package::check::places::{PlaceRules, Places, member};
@@ -36,38 +36,24 @@ use std::option::{Option, Result};
 // leaves uncounted. The reader shapes the others' operands, and `primitive`, `atomic` and
 // `op_bit_count` count their own.
 forall 'k.
-fn operand_count(&cx: Domain!['k], op: Str['k]) -> Option[usize] {
-    if op.is(&cx, "static_brand") || op.is(&cx, "obligation") || op.is(&cx, "ownership") || op.is(&cx, "fresh")
-        || op.is(&cx, "trap") {
-        Option::Some.(0usize)
-    } else if op.is(&cx, "copy") || op.is(&cx, "data") || op.is(&cx, "load") || op.is(&cx, "ptr_load")
-        || op.is(&cx, "ptr_load_volatile") {
-        Option::Some.(1usize)
-    } else if op.is(&cx, "store") || op.is(&cx, "ptr_store") || op.is(&cx, "ptr_store_volatile") || op.is(&cx, "ptr_offset") {
-        Option::Some.(2usize)
-    } else {
-        Option::None
+fn operand_count(op: Op['k]) -> Option[usize] {
+    match op {
+        StaticBrand => Option::Some.(0usize),
+        Obligation => Option::Some.(0usize),
+        Ownership => Option::Some.(0usize),
+        Fresh => Option::Some.(0usize),
+        Trap => Option::Some.(0usize),
+        Copy => Option::Some.(1usize),
+        Data => Option::Some.(1usize),
+        Load => Option::Some.(1usize),
+        PtrLoad => Option::Some.(1usize),
+        PtrLoadVolatile => Option::Some.(1usize),
+        Store => Option::Some.(2usize),
+        PtrStore => Option::Some.(2usize),
+        PtrStoreVolatile => Option::Some.(2usize),
+        PtrOffset => Option::Some.(2usize),
+        _ => Option::None,
     }
-}
-
-forall 'k.
-fn is_arith(&cx: Domain!['k], op: Str['k]) -> bool {
-    op.is(&cx, "add") || op.is(&cx, "sub") || op.is(&cx, "mul") || op.is(&cx, "div") || op.is(&cx, "mod")
-}
-
-forall 'k.
-fn is_order(&cx: Domain!['k], op: Str['k]) -> bool {
-    op.is(&cx, "lt") || op.is(&cx, "le") || op.is(&cx, "gt") || op.is(&cx, "ge")
-}
-
-forall 'k.
-fn is_equality(&cx: Domain!['k], op: Str['k]) -> bool {
-    op.is(&cx, "eq") || op.is(&cx, "ne")
-}
-
-forall 'k.
-fn is_bits(&cx: Domain!['k], op: Str['k]) -> bool {
-    op.is(&cx, "bit_and") || op.is(&cx, "bit_or") || op.is(&cx, "bit_xor") || op.is(&cx, "shl") || op.is(&cx, "shr")
 }
 
 forall 'k.
@@ -93,7 +79,7 @@ fn cas_failure(@cx: Domain!['k], success: Str['k]) -> Option[ArenaVec[Str['k], '
     }
 }
 
-// The number of operands of an atomic operation of kind `kind` (`kurs::core::atomic_kind`).
+// The number of operands of an atomic operation of kind `kind` (`kurs::core::AtomicOp::kind`).
 forall 'k.
 fn atomic_arity(&cx: Domain!['k], kind: Str['k]) -> usize {
     if kind.is(&cx, "fence") {
@@ -1453,10 +1439,10 @@ exposed(package) impl Checker['k] {
         self.formation.pos.set(@cx, instr.pos);
         let op = instr.op;
         self.instr.set(@cx, Option::Some.(instr));
-        if C::is_unsafe_op(&cx, op) {
+        if op.is_unsafe() {
             self.authorize(&cx, instr, true);
         }
-        match operand_count(&cx, op) {
+        match operand_count(op) {
             Some(count) => {
                 if instr.args.len(&cx) != count {
                     self.fail(&cx, if count == 0usize { "takes_no_operands" } else if count == 1usize { "takes_one_operand" } else { "takes_two_operands" });
@@ -1464,10 +1450,7 @@ exposed(package) impl Checker['k] {
             },
             None => (),
         };
-        let outs = match C::op_of(&cx, op) {
-            Some(rule) => self.typing(@cx, rule, instr),
-            None => self.fail(&cx, "unknown_instruction"),
-        };
+        let outs = self.typing(@cx, op, instr);
         if outs.len(&cx) != instr.lhs.len(&cx) {
             self.fail(&cx, "produces_results_named");
         }
@@ -1479,7 +1462,7 @@ exposed(package) impl Checker['k] {
     }
 
     // The types of the results `instr` produces, by the typing rule of its operation.
-    fn typing(self, @cx: Domain!['k], op: C::Op, instr: Instr['k]) -> ArenaVec[Type['k], 'k] {
+    fn typing(self, @cx: Domain!['k], op: Op['k], instr: Instr['k]) -> ArenaVec[Type['k], 'k] {
         match op {
             Const => ArenaVec::one(@cx, self.op_const(&cx, instr)),
             Copy => ArenaVec::one(@cx, self.op_copy(@cx, instr)),
@@ -1502,8 +1485,8 @@ exposed(package) impl Checker['k] {
             Ownership => ArenaVec::one(@cx, self.op_ownership(@cx, instr)),
             Fresh => ArenaVec::one(@cx, self.op_fresh(@cx, instr)),
             Trap => ArenaVec::one(@cx, self.types.table.never(@cx)),
-            BitCount => ArenaVec::one(@cx, self.op_bit_count(@cx, instr)),
-            Float => ArenaVec::one(@cx, self.op_float(@cx, instr)),
+            BitCount(_x) => ArenaVec::one(@cx, self.op_bit_count(@cx, instr)),
+            Float(_x) => ArenaVec::one(@cx, self.op_float(@cx, instr)),
             Pack => ArenaVec::one(@cx, self.op_pack(@cx, instr)),
             Open => ArenaVec::one(@cx, self.op_open(@cx, instr)),
             PtrLoad => ArenaVec::one(@cx, self.op_ptr_load(@cx, instr)),
@@ -1514,11 +1497,12 @@ exposed(package) impl Checker['k] {
             Load => ArenaVec::one(@cx, self.op_load(@cx, instr)),
             Store => ArenaVec::one(@cx, self.op_store(@cx, instr)),
             Foreach => ArenaVec::one(@cx, self.op_foreach(@cx, instr)),
-            Arith => ArenaVec::one(@cx, self.primitive(@cx, instr)),
-            Order => ArenaVec::one(@cx, self.primitive(@cx, instr)),
-            Equality => ArenaVec::one(@cx, self.primitive(@cx, instr)),
-            Bits => ArenaVec::one(@cx, self.primitive(@cx, instr)),
-            Atomic => ArenaVec::one(@cx, self.atomic(@cx, instr)),
+            Arith(_x) => ArenaVec::one(@cx, self.primitive(@cx, instr)),
+            Order(_x) => ArenaVec::one(@cx, self.primitive(@cx, instr)),
+            Equality(_x) => ArenaVec::one(@cx, self.primitive(@cx, instr)),
+            Bits(_x) => ArenaVec::one(@cx, self.primitive(@cx, instr)),
+            Atomic(_x) => ArenaVec::one(@cx, self.atomic(@cx, instr)),
+            Unknown(_name) => self.fail(&cx, "unknown_instruction"),
         }
     }
 
@@ -1809,18 +1793,20 @@ exposed(package) impl Checker['k] {
             NonNull(_inner) => (false, false, true),
             _ => (false, false, false),
         };
-        let op = instr.op;
-        let ok = if is_order(&cx, op) || is_arith(&cx, op) && !op.is(&cx, "mod") {
-            integer || floating
-        } else if is_bits(&cx, op) || op.is(&cx, "mod") {
-            integer
-        } else {
-            scalar
+        let (ok, compares) = match instr.op {
+            Order(_o) => (integer || floating, true),
+            Equality(_e) => (scalar, true),
+            Arith(a) => match a {
+                Mod => (integer, false),
+                _ => (integer || floating, false),
+            },
+            Bits(_b) => (integer, false),
+            _ => (scalar, false),
         };
         if !ok {
             self.fail(&cx, "does_apply");
         }
-        if is_order(&cx, op) || is_equality(&cx, op) { self.types.table.bool_type(@cx) } else { x }
+        if compares { self.types.table.bool_type(@cx) } else { x }
     }
 
     fn op_call(self, @cx: Domain!['k], instr: Instr['k]) -> Type['k] {
@@ -2159,9 +2145,9 @@ exposed(package) impl Checker['k] {
     }
 
     fn atomic(self, @cx: Domain!['k], instr: Instr['k]) -> Type['k] {
-        let kind = match C::atomic_kind(&cx, instr.op) {
-            Some(k) => k,
-            None => self.fail(&cx, "unknown_instruction"),
+        let kind = match instr.op {
+            Atomic(a) => a.kind(&cx),
+            _ => self.fail(&cx, "unknown_instruction"),
         };
         let arity = atomic_arity(&cx, kind);
         if instr.args.len(&cx) != arity {

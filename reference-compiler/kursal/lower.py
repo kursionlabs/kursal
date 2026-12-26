@@ -45,12 +45,12 @@ ORDERINGS = {"Relaxed": "relaxed", "Acquire": "acquire", "Release": "release", "
              "SeqCst": "seq_cst"}
 # Each operation that needs unsafe, as the source writes it. A cast is not here: `expr_cast` says
 # which casts need unsafe where the cast is written.
-UNSAFE_WRITTEN = {"ptr_load": "reading through a raw pointer", "ptr_store": "writing through a raw pointer",
-                  "ptr_load_volatile": "a volatile read through a raw pointer",
-                  "ptr_offset": "offsetting a raw pointer",
-                  "ptr_store_volatile": "a volatile write through a raw pointer",
-                  "alloca": "calling alloca", "static_brand": "calling static_brand", "fence": "calling fence",
-                  **{op: "an atomic access through a raw pointer" for op in C.ATOMIC_OPS if op != "fence"}}
+UNSAFE_WRITTEN: dict[C.Operation, str] = {
+    C.Op.PTR_LOAD: "reading through a raw pointer", C.Op.PTR_STORE: "writing through a raw pointer",
+    C.Op.PTR_LOAD_VOLATILE: "a volatile read through a raw pointer", C.Op.PTR_OFFSET: "offsetting a raw pointer",
+    C.Op.PTR_STORE_VOLATILE: "a volatile write through a raw pointer", C.Op.ALLOCA: "calling alloca",
+    C.Op.STATIC_BRAND: "calling static_brand", C.AtomicOp.FENCE: "calling fence",
+    **{op: "an atomic access through a raw pointer" for op in C.AtomicOp if op is not C.AtomicOp.FENCE}}
 
 
 # What a match arm covers: enum variant names, or integer ranges; empty for the wildcard.
@@ -618,19 +618,19 @@ class FnLower[N: S.Fn | S.Closure | S.Foreach]:
     def authorized(self, node: Optional[S.Expr]) -> bool:
         return node is not None and id(node) in self.unsafe_nodes
 
-    def emit(self, op: str, rty: C.Type, args: Sequence[str] = (), node: Optional[S.Expr] = None,
+    def emit(self, op: C.Operation, rty: C.Type, args: Sequence[str] = (), node: Optional[S.Expr] = None,
              unsafe: bool = False, *, ty: Optional[C.Type] = None, tys: tuple[C.Type, ...] = (),
              lit: Optional[str] = None, binders: tuple[str, ...] = (), pos: Optional[Position] = None) -> str:
         pos = pos or (node.pos if node is not None else self.pos)
-        if op == "const" and isinstance(ty, C.Prim) and lit is not None and not valid_literal(ty, lit):
+        if op is C.Op.CONST and isinstance(ty, C.Prim) and lit is not None and not valid_literal(ty, lit):
             fail(f"literal {lit} does not fit {ty.name}", pos or self.pos)
         if self.shared_matches:
-            if op == "load" and not self.copy(rty):
+            if op is C.Op.LOAD and not self.copy(rty):
                 self.unshared(args[0], "moved out of", pos)
-            elif op == "store":
+            elif op is C.Op.STORE:
                 self.unshared(args[0], "assigned", pos)
         name = self.fresh()
-        if op in {"call", "trait_call"}:
+        if op in (C.Op.CALL, C.Op.TRAIT_CALL):
             for frame in self.lend_frames:
                 frame.extend(a for a in args if a.startswith("&") and not a.startswith("&*"))
         discharged = unsafe or self.authorized(node)
@@ -643,7 +643,7 @@ class FnLower[N: S.Fn | S.Closure | S.Foreach]:
         self.vty[name] = rty
         return name
 
-    def memory_operation(self, op: str, args: Sequence[str], ty: Optional[C.Type], pos: Optional[Position]) -> None:
+    def memory_operation(self, op: C.Operation, args: Sequence[str], ty: Optional[C.Type], pos: Optional[Position]) -> None:
         """The core's rules for an unsafe operation on memory, which an `unsafe` marker does not lift: a read
         through a pointer does not produce a value that holds Never; a cast does not conjure what only a
         checked operation makes, nor reinterpret a layout the compiler chooses, nor take or produce a
@@ -654,13 +654,13 @@ class FnLower[N: S.Fn | S.Closure | S.Foreach]:
         so `Sized[T]` at a type parameter `T`, as nothing is checked at an instantiation."""
         target = self.vty.get(args[0]) if args else None
         pointee = target.inner if isinstance(target, C.Ptr) else None
-        raw = op in ("ptr_load", "ptr_load_volatile", "ptr_store", "ptr_store_volatile")
-        accessed = ty if op == "alloca" else pointee if raw else None
+        raw = op in (C.Op.PTR_LOAD, C.Op.PTR_LOAD_VOLATILE, C.Op.PTR_STORE, C.Op.PTR_STORE_VOLATILE)
+        accessed = ty if op is C.Op.ALLOCA else pointee if raw else None
         if accessed is not None:
-            if op in ("ptr_load", "ptr_load_volatile") and contains(self.types, accessed, lambda t: isinstance(t, C.Never)):
+            if op in (C.Op.PTR_LOAD, C.Op.PTR_LOAD_VOLATILE) and contains(self.types, accessed, lambda t: isinstance(t, C.Never)):
                 fail("an unsafe read cannot produce a value that holds Never", pos)
             self.raw_access(accessed, pos)
-        elif op == "cast" and target is not None and ty is not None:
+        elif op is C.Op.CAST and target is not None and ty is not None:
             if any(contains(self.types, t, self.uncastable) for t in (target, ty)):
                 fail("an unsafe cast cannot produce or take apart a package, a brand witness, a function value, "
                      "a transform, a value of a type parameter or Never", pos)
@@ -673,8 +673,8 @@ class FnLower[N: S.Fn | S.Closure | S.Foreach]:
                 fail("an unsafe cast cannot reinterpret an enum or a NonNull, whose layout the compiler chooses", pos)
             elif not pointer_cast_fits(self.types, target, ty):
                 fail("an unsafe cast converts a pointer only to or from a pointer or an integer", pos)
-        elif op in C.ATOMIC_OPS and pointee is not None:
-            kind = C.ATOMIC_OPS[op]
+        elif isinstance(op, C.AtomicOp) and pointee is not None:
+            kind = op.kind
             if kind.startswith("fetch_") and not self.types.atomic_available("AtomicInteger", pointee, self.sig.premises):
                 fail(f"atomic {kind} works on a pointer to an integer, or to a T with AtomicInteger[T]", pos)
             if not self.types.atomic_available("Atomic", pointee, self.sig.premises):
@@ -694,14 +694,14 @@ class FnLower[N: S.Fn | S.Closure | S.Foreach]:
             isinstance(ty, C.Named) and not ty.args and ty.name in self.kinds
 
     def unit(self) -> str:
-        return self.emit("construct", C.UNIT, (), ty=C.UNIT)
+        return self.emit(C.Op.CONSTRUCT, C.UNIT, (), ty=C.UNIT)
 
     def destruct(self, value: str, ty: C.Type) -> list[tuple[str, C.Type]]:
         comps = self.types.fields(ty)
         names = [self.fresh("c") for _ in comps]
         if value.startswith("&") and not self.copy(ty):
             self.unshared(value, "moved out of", self.pos)
-        self.current.instrs.append(C.Instr(tuple(names), "destruct", (value,), ty=ty, pos=self.pos))
+        self.current.instrs.append(C.Instr(tuple(names), C.Op.DESTRUCT, (value,), ty=ty, pos=self.pos))
         self.vty.update(zip(names, comps))
         return list(zip(names, comps))
 
@@ -782,7 +782,7 @@ class FnLower[N: S.Fn | S.Closure | S.Foreach]:
 
     def spill_operand(self, operand: OperandValue) -> None:
         operand.place = self.temporary(operand.ty, operand.hint)
-        self.emit("store", C.UNIT, (operand.place, operand.value), pos=operand.pos)
+        self.emit(C.Op.STORE, C.UNIT, (operand.place, operand.value), pos=operand.pos)
 
     def value(self, item: S.Expr | Binding | str) -> Optional[str]:
         if isinstance(item, Binding):
@@ -873,7 +873,7 @@ class FnLower[N: S.Fn | S.Closure | S.Foreach]:
                         self.spill_operand(operand)
             for operand in saved:
                 if operand.place is not None:
-                    values[operand.index] = operand.raw + self.emit("load", operand.ty, (operand.place,))
+                    values[operand.index] = operand.raw + self.emit(C.Op.LOAD, operand.ty, (operand.place,))
             result = [values[k] for k in range(len(items))]
             lends.extend(v for v in result if v.startswith("&") and not v.startswith("&*") and v not in self.lent_args)
             lends.extend(path for v in result if v in self.lent_args
@@ -951,7 +951,7 @@ class FnLower[N: S.Fn | S.Closure | S.Foreach]:
         root = f"&{name}#{bid}"
         self.locals.append((root, ty))
         self.bindings[bid] = Binding(name, ty, root)
-        self.emit("store", C.UNIT, (root, value))
+        self.emit(C.Op.STORE, C.UNIT, (root, value))
 
     def read(self, binding: Binding) -> str:
         if binding.slot is not None:
@@ -959,17 +959,17 @@ class FnLower[N: S.Fn | S.Closure | S.Foreach]:
             value = self.definitions.get((label, binding.slot))
             if value is None:
                 value = self.ssa_input(label, binding.slot, binding.ty)
-            return self.emit("copy", binding.ty, (value,))
+            return self.emit(C.Op.COPY, binding.ty, (value,))
         if binding.path is None:
             fail(f"{binding.name} is a ..rest bundle, not a value", self.pos)
-        return self.emit("load", binding.ty, (binding.path,))
+        return self.emit(C.Op.LOAD, binding.ty, (binding.path,))
 
     def write(self, binding: Binding, value: str) -> None:
         if binding.slot is not None:
             self.definitions[self.current.label, binding.slot] = value
             return
         assert binding.path is not None
-        self.emit("store", C.UNIT, (binding.path, value))
+        self.emit(C.Op.STORE, C.UNIT, (binding.path, value))
 
     def place_path(self, expr: S.Expr) -> Optional[str]:
         """The place path `expr` names, or None if it is not rooted at a place."""
@@ -1129,27 +1129,27 @@ class FnLower[N: S.Fn | S.Closure | S.Foreach]:
             assert isinstance(expr.value, str)
             return self.string(expr.value)
         if expr.kind == "bool":
-            return self.emit("const", ty, ty=ty, lit="true" if expr.value else "false")
-        return self.emit("const", ty, ty=ty, lit=str(expr.value))
+            return self.emit(C.Op.CONST, ty, ty=ty, lit="true" if expr.value else "false")
+        return self.emit(C.Op.CONST, ty, ty=ty, lit=str(expr.value))
 
     def string(self, text: str) -> str:
         """A string literal: a `Str['static]` over static bytes."""
         data, n = self.lowering.data(text)
         u8, static = C.Prim("u8"), C.Skolem("static")
-        d = self.emit("data", C.Ptr(C.Array(u8, n + 1)), (data,))
-        p = self.emit("cast", C.Ptr(u8), (d,), ty=C.Ptr(u8), unsafe=True)
-        brand = self.emit("static_brand", C.Brand(static), unsafe=True)
-        length = self.emit("const", C.USIZE, ty=C.USIZE, lit=str(n))
+        d = self.emit(C.Op.DATA, C.Ptr(C.Array(u8, n + 1)), (data,))
+        p = self.emit(C.Op.CAST, C.Ptr(u8), (d,), ty=C.Ptr(u8), unsafe=True)
+        brand = self.emit(C.Op.STATIC_BRAND, C.Brand(static), unsafe=True)
+        length = self.emit(C.Op.CONST, C.USIZE, ty=C.USIZE, lit=str(n))
         sig = self.lowering.library_sig("Str::from_raw_parts_branded", self.module)
         str_ty = C.Named(self.lowering.library_name("Str", self.module), (static,))
-        return self.emit("call", str_ty, (sig.name, p, length, brand), tys=(static,), unsafe=True)
+        return self.emit(C.Op.CALL, str_ty, (sig.name, p, length, brand), tys=(static,), unsafe=True)
 
     def expr_tuple(self, expr: S.Tuple | S.Array) -> Optional[str]:
         vals = self.operands(list(expr.elems))
         if vals is None:
             return None
         ty = self.substitute_type(expr.ty)
-        return self.emit("construct", ty, vals, ty=ty)
+        return self.emit(C.Op.CONSTRUCT, ty, vals, ty=ty)
 
     def expr_block(self, expr: S.Block) -> Optional[str]:
         def body() -> Optional[str]:
@@ -1171,7 +1171,7 @@ class FnLower[N: S.Fn | S.Closure | S.Foreach]:
             return self.const(expr.folded)
         if isinstance(expr.call, FnCall):
             call = expr.call
-            return self.emit("fn", self.substitute_type(expr.ty), (call.name,), tys=tuple(self.substitute_type(t) for t in call.targs))
+            return self.emit(C.Op.FN, self.substitute_type(expr.ty), (call.name,), tys=tuple(self.substitute_type(t) for t in call.targs))
         if isinstance(expr.call, VariantCall):
             return self.variant(expr.call.variant, expr.ty, None)
         fail(f"cannot lower the path {'::'.join(expr.names)}", expr.pos)
@@ -1182,11 +1182,11 @@ class FnLower[N: S.Fn | S.Closure | S.Foreach]:
         if value[0] == "op":
             return self.operation(value)
         if value[0] == "unit":
-            return self.emit("construct", value[2], [], ty=value[2])
+            return self.emit(C.Op.CONSTRUCT, value[2], [], ty=value[2])
         kind, v, ty = value
         assert ty is not None
         lit = ("true" if v else "false") if kind == "bool" else str(v)
-        return self.emit("const", ty, ty=ty, lit=lit)
+        return self.emit(C.Op.CONST, ty, ty=ty, lit=lit)
 
     def operation(self, value: OpConst) -> str:
         """A constant operation the C compiler folds, as the instructions that compute it."""
@@ -1194,7 +1194,7 @@ class FnLower[N: S.Fn | S.Closure | S.Foreach]:
         if op in ("and", "or"):
             c = self.const(operands[0])
             right = lambda: self.const(operands[1])
-            constant = lambda: self.emit("const", C.BOOL, ty=C.BOOL, lit="false" if op == "and" else "true")
+            constant = lambda: self.emit(C.Op.CONST, C.BOOL, ty=C.BOOL, lit="false" if op == "and" else "true")
             result = self.branch(c, right, constant, C.BOOL, "&&") if op == "and" else self.branch(c, constant, right, C.BOOL, "||")
             assert result is not None
             return result
@@ -1204,8 +1204,8 @@ class FnLower[N: S.Fn | S.Closure | S.Foreach]:
         if op == "not":
             return self.complement(args[0], ty)
         if op in ("int_cast", "float_cast"):
-            return self.emit(op, ty, args, ty=ty)
-        return self.emit(op, ty, args)
+            return self.emit(C.op_of(op), ty, args, ty=ty)
+        return self.emit(C.op_of(op), ty, args)
 
     def expr_binop(self, expr: S.Binop) -> Optional[str]:
         # A chain `a + b - c ...` or `a && b || c ...` nests to the left, and is lowered by a loop over its
@@ -1235,13 +1235,13 @@ class FnLower[N: S.Fn | S.Closure | S.Foreach]:
             if operands is None:
                 del self.lend_frames[len(self.lend_frames) - depth:]
                 return None
-            value = self.emit(OPERATORS[link.op], self.substitute_type(link.ty), operands)
+            value = self.emit(C.op_of(OPERATORS[link.op]), self.substitute_type(link.ty), operands)
         return value
 
     def short_circuit(self, expr: S.Binop, c: str) -> Optional[str]:
         """`&&` or `||` once its left operand is `c`."""
         lit = "false" if expr.op == "&&" else "true"
-        constant = lambda: self.emit("const", C.BOOL, ty=C.BOOL, lit=lit)
+        constant = lambda: self.emit(C.Op.CONST, C.BOOL, ty=C.BOOL, lit=lit)
         if expr.op == "&&":
             return self.branch(c, lambda: self.expr(expr.right), constant, C.BOOL, "&&")
         return self.branch(c, constant, lambda: self.expr(expr.right), C.BOOL, "||")
@@ -1258,13 +1258,13 @@ class FnLower[N: S.Fn | S.Closure | S.Foreach]:
             return self.expr(expr.operand)
         if op == "*":
             p = self.expr(expr.operand)
-            return None if p is None else self.emit("ptr_load", self.substitute_type(expr.ty), (p,), node=expr)
+            return None if p is None else self.emit(C.Op.PTR_LOAD, self.substitute_type(expr.ty), (p,), node=expr)
         ty = self.substitute_type(expr.ty)
         if op == "-" and isinstance(expr.operand, S.Lit) and expr.operand.kind in ("int", "float"):
             # An integer's -0 is 0, which is how a literal spells it; a float's keeps its sign.
             if expr.operand.kind == "int" and expr.operand.value == 0:
-                return self.emit("const", ty, ty=ty, lit="0")
-            return self.emit("const", ty, ty=ty, lit="-" + str(expr.operand.value))
+                return self.emit(C.Op.CONST, ty, ty=ty, lit="0")
+            return self.emit(C.Op.CONST, ty, ty=ty, lit="-" + str(expr.operand.value))
         v = self.expr(expr.operand)
         if v is None:
             return None
@@ -1274,27 +1274,27 @@ class FnLower[N: S.Fn | S.Closure | S.Foreach]:
         s = self.types.shape(ty)
         assert isinstance(s, C.Prim)
         if s.name in C.FLOATS:
-            minus = self.emit("const", ty, ty=ty, lit="-1.0")
-            return self.emit("mul", ty, (v, minus))
-        zero = self.emit("const", ty, ty=ty, lit="0")
-        return self.emit("sub", ty, (zero, v))
+            minus = self.emit(C.Op.CONST, ty, ty=ty, lit="-1.0")
+            return self.emit(C.ArithOp.MUL, ty, (v, minus))
+        zero = self.emit(C.Op.CONST, ty, ty=ty, lit="0")
+        return self.emit(C.ArithOp.SUB, ty, (zero, v))
 
     def complement(self, v: str, ty: C.Type) -> str:
         """`!v`: a bool's negation, or an integer's bits flipped."""
         s = self.types.shape(ty)
         assert isinstance(s, C.Prim)
         if s.name == "bool":
-            f = self.emit("const", ty, ty=ty, lit="false")
-            return self.emit("eq", ty, (v, f))
+            f = self.emit(C.Op.CONST, ty, ty=ty, lit="false")
+            return self.emit(C.EqualityOp.EQ, ty, (v, f))
         if s.name.startswith("i"):
-            ones = self.emit("const", ty, ty=ty, lit="-1")
+            ones = self.emit(C.Op.CONST, ty, ty=ty, lit="-1")
         elif s.name in C.POINTER_SIZED:
             # All ones at the target's width, `0 - 1`, which the C compiler folds.
-            zero, one = self.emit("const", ty, ty=ty, lit="0"), self.emit("const", ty, ty=ty, lit="1")
-            ones = self.emit("sub", ty, (zero, one))
+            zero, one = self.emit(C.Op.CONST, ty, ty=ty, lit="0"), self.emit(C.Op.CONST, ty, ty=ty, lit="1")
+            ones = self.emit(C.ArithOp.SUB, ty, (zero, one))
         else:
-            ones = self.emit("const", ty, ty=ty, lit=str((1 << C.WIDTHS[s.name]) - 1))
-        return self.emit("bit_xor", ty, (v, ones))
+            ones = self.emit(C.Op.CONST, ty, ty=ty, lit=str((1 << C.WIDTHS[s.name]) - 1))
+        return self.emit(C.BitsOp.BIT_XOR, ty, (v, ones))
 
     def expr_cast(self, expr: S.Cast) -> Optional[str]:
         v = self.expr(expr.value)
@@ -1304,26 +1304,26 @@ class FnLower[N: S.Fn | S.Closure | S.Foreach]:
         # A number to a number is a conversion by value, which needs no `unsafe`.
         numbers = C.INTEGERS | C.FLOATS
         if isinstance(src, C.Prim) and isinstance(dst, C.Prim) and src.name in numbers and dst.name in numbers:
-            op = "int_cast" if src.name in C.INTEGERS and dst.name in C.INTEGERS else "float_cast"
+            op = C.Op.INT_CAST if src.name in C.INTEGERS and dst.name in C.INTEGERS else C.Op.FLOAT_CAST
             return self.emit(op, dst, (v,), ty=dst)
         # Forgetting that a pointer is not null is safe.
         if isinstance(src, C.NonNull) and isinstance(dst, C.Ptr) and equal(src.inner, dst.inner):
-            return self.emit("to_ptr", dst, (v,), ty=dst)
+            return self.emit(C.Op.TO_PTR, dst, (v,), ty=dst)
         # `emit` holds a cast to the core's rules for it (`memory_operation`); a package is opened or packed.
         if isinstance(src, C.Exists) or isinstance(dst, C.Exists):
             fail("a cast cannot consume or produce an outer existential package; use opening or packing", expr.pos)
         if not self.authorized(expr):
             fail("a safe `as` converts only between number types and from a NonNull to its pointer; any other cast reinterprets bits and needs unsafe", expr.pos)
-        return self.emit("cast", dst, (v,), ty=dst, node=expr)
+        return self.emit(C.Op.CAST, dst, (v,), ty=dst, node=expr)
 
     def expr_unsafe_store(self, expr: S.UnsafeStore) -> Optional[str]:
         operands = self.operands([expr.pointer, expr.value])
-        return None if operands is None else self.emit("ptr_store", C.UNIT, operands, node=expr)
+        return None if operands is None else self.emit(C.Op.PTR_STORE, C.UNIT, operands, node=expr)
 
     def expr_field(self, expr: S.Field | S.Index) -> Optional[str]:
         path = self.place_path(expr)
         if path is not None:
-            return self.emit("load", self.substitute_type(expr.ty), (path,))
+            return self.emit(C.Op.LOAD, self.substitute_type(expr.ty), (path,))
         return self.project(expr)
 
     def project(self, expr: S.Field | S.Index) -> Optional[str]:
@@ -1359,7 +1359,7 @@ class FnLower[N: S.Fn | S.Closure | S.Foreach]:
         ty = self.substitute_type(expr.ty)
         if expr.elems is not None:
             vals = self.operands(list(expr.elems))
-            return None if vals is None else self.emit("construct", ty, vals, ty=ty)
+            return None if vals is None else self.emit(C.Op.CONSTRUCT, ty, vals, ty=ty)
         assert expr.fields is not None
         shape = self.types.shape(ty)
         assert isinstance(shape, C.Struct)
@@ -1369,7 +1369,7 @@ class FnLower[N: S.Fn | S.Closure | S.Foreach]:
         if results is None:
             return None
         values = dict(zip(names, results))
-        return self.emit("construct", ty, [values[n] for n, _ in shape.fields], ty=ty)
+        return self.emit(C.Op.CONSTRUCT, ty, [values[n] for n, _ in shape.fields], ty=ty)
 
     def expr_struct_lit(self, expr: S.StructLit) -> Optional[str]:
         ty = self.substitute_type(expr.ty)
@@ -1388,7 +1388,7 @@ class FnLower[N: S.Fn | S.Closure | S.Foreach]:
         if results is None:
             return None
         values = dict(zip(names, results))
-        return self.emit("construct", ty, [values[n] for n, _ in shape.fields], ty=ty)
+        return self.emit(C.Op.CONSTRUCT, ty, [values[n] for n, _ in shape.fields], ty=ty)
 
     def variant(self, variant: str, ty: C.Type, args: Optional[tuple[S.Expr, ...]]) -> Optional[str]:
         enum = self.substitute_type(ty)
@@ -1399,15 +1399,15 @@ class FnLower[N: S.Fn | S.Closure | S.Foreach]:
         if not args:
             if payload_ty != C.UNIT:
                 fail(f"variant {variant} used as a function value", self.pos)
-            payload = self.emit("construct", C.UNIT, (), ty=C.UNIT)
+            payload = self.emit(C.Op.CONSTRUCT, C.UNIT, (), ty=C.UNIT)
         elif len(args) == 1:
             payload = self.expr(args[0])
         else:
             vals = self.operands(list(args))
-            payload = None if vals is None else self.emit("construct", payload_ty, vals, ty=payload_ty)
+            payload = None if vals is None else self.emit(C.Op.CONSTRUCT, payload_ty, vals, ty=payload_ty)
         if payload is None:
             return None
-        return self.emit("construct_variant", enum, (payload,), ty=enum, lit=variant)
+        return self.emit(C.Op.CONSTRUCT_VARIANT, enum, (payload,), ty=enum, lit=variant)
 
     # ---- calls
     def expr_call(self, expr: S.Call) -> Optional[str]:
@@ -1419,7 +1419,7 @@ class FnLower[N: S.Fn | S.Closure | S.Foreach]:
             case TupleCall():
                 return self.call_tuple(expr)
             case TypedBuiltinCall():
-                return self.emit(call.name, self.substitute_type(expr.ty), ty=self.substitute_type(call.target), node=expr)
+                return self.emit(C.op_of(call.name), self.substitute_type(expr.ty), ty=self.substitute_type(call.target), node=expr)
             case BuiltinCall():
                 return self.builtin(expr, call)
             case PointerCall():
@@ -1432,7 +1432,7 @@ class FnLower[N: S.Fn | S.Closure | S.Foreach]:
         """A tuple struct's constructor, `S.(a, b)`."""
         vals = self.operands(list(expr.args))
         ty = self.substitute_type(expr.ty)
-        return None if vals is None else self.emit("construct", ty, vals, ty=ty)
+        return None if vals is None else self.emit(C.Op.CONSTRUCT, ty, vals, ty=ty)
 
     def call_fstring(self, expr: S.Call, call: FStringWrite) -> Optional[str]:
         """`out.writef(f"...")`: the f-string's pieces written to `out`, in its context."""
@@ -1535,7 +1535,7 @@ class FnLower[N: S.Fn | S.Closure | S.Foreach]:
         if special is not None:
             target = (call.trait, special) if isinstance(call, TraitCall) else (special,)
             targs = special_targs
-        result = self.emit("trait_call" if isinstance(call, TraitCall) else "call", rty, (*target, *args),
+        result = self.emit(C.Op.TRAIT_CALL if isinstance(call, TraitCall) else C.Op.CALL, rty, (*target, *args),
                            tys=tuple(self.substitute_type(t) for t in targs), node=expr, unsafe=raw_lend)
         if isinstance(rty, C.Never):
             self.terminate(C.Unreachable(self.pos))
@@ -1564,7 +1564,7 @@ class FnLower[N: S.Fn | S.Closure | S.Foreach]:
             if v is None:
                 return None
             place = self.temporary(self.vty[v])
-            self.emit("store", C.UNIT, (place, v), pos=arg.pos)
+            self.emit(C.Op.STORE, C.UNIT, (place, v), pos=arg.pos)
             return place
         node = arg
         explicit = isinstance(node, S.Unary) and node.op == "unsafe"
@@ -1624,7 +1624,7 @@ class FnLower[N: S.Fn | S.Closure | S.Foreach]:
                     values.append((self.read(binding), cty))
                 else:
                     assert place is not None
-                    values.append((self.emit("load", cty, (place,)), cty))
+                    values.append((self.emit(C.Op.LOAD, cty, (place,)), cty))
                 layout.append(("value", 0, 0))
                 continue
             assert place is not None
@@ -1636,13 +1636,13 @@ class FnLower[N: S.Fn | S.Closure | S.Foreach]:
                 shared.append((place, cty))
                 layout.append(("shared", 1, 0))
         env_ty = C.Tuple(tuple(t for _, t in values))
-        env = self.emit("construct", env_ty, tuple(v for v, _ in values), ty=env_ty, pos=expr.pos)
+        env = self.emit(C.Op.CONSTRUCT, env_ty, tuple(v for v, _ in values), ty=env_ty, pos=expr.pos)
         code_ty = lent_code_type(code, env_ty, [t for _, t in shared], [t for _, t in mutable])
         name = ClosureLower(self, expr, ty, (env_ty, [t for _, t in shared], [t for _, t in mutable], layout, code_ty)).lower()
         tys = (*self.identity_args(), *(C.Skolem(b) for b in self.open_brands))
         marker = f"&@lent{len(self.lent_args)}"
         self.lent_args[marker] = LentParts(env, env_ty, shared, mutable,
-                                           lambda: self.emit("fn", code_ty, (name,), tys=tys), code_ty, closures)
+                                           lambda: self.emit(C.Op.FN, code_ty, (name,), tys=tys), code_ty, closures)
         return marker
 
     def lent_once(self, called: dict[str, str], operands: Sequence[str], pos: Optional[Position]) -> None:
@@ -1719,14 +1719,14 @@ class FnLower[N: S.Fn | S.Closure | S.Foreach]:
         name = call.name
         rty = self.substitute_type(expr.ty)
         if name == "fresh":
-            return self.emit("fresh", rty)
+            return self.emit(C.Op.FRESH, rty)
         if name == "static_brand":
-            return self.emit("static_brand", rty, node=expr)
+            return self.emit(C.Op.STATIC_BRAND, rty, node=expr)
         if name in ("obligation", "ownership"):
             assert isinstance(rty, (C.Obligation, C.Ownership))
-            return self.emit(name, rty, ty=rty.inner, node=expr)
+            return self.emit(C.op_of(name), rty, ty=rty.inner, node=expr)
         if name == "trap":
-            self.emit("trap", C.Never(), node=expr)
+            self.emit(C.Op.TRAP, C.Never(), node=expr)
             self.terminate(C.Unreachable(self.pos))
             return None
         if name == "enum_variant":
@@ -1735,25 +1735,25 @@ class FnLower[N: S.Fn | S.Closure | S.Foreach]:
                 path = self.place_path(arg.operand)
                 if path is None:
                     fail("enum_variant(&x) needs a local", expr.pos)
-                return self.emit("variant_tag", C.U32, (path,), ty=self.substitute_type(arg.ty))
+                return self.emit(C.Op.VARIANT_TAG, C.U32, (path,), ty=self.substitute_type(arg.ty))
             v = self.expr(arg)
             if v is None:
                 return None
-            tag = self.emit("variant_tag", C.U32, (v,), ty=self.vty[v])
-            return self.emit("construct", rty, (v, tag), ty=rty)
+            tag = self.emit(C.Op.VARIANT_TAG, C.U32, (v,), ty=self.vty[v])
+            return self.emit(C.Op.CONSTRUCT, rty, (v, tag), ty=rty)
         if name == "fence":
-            return self.emit("fence", C.UNIT,
+            return self.emit(C.AtomicOp.FENCE, C.UNIT,
                              lit=self.atomic_ordering("fence", expr.args), node=expr)
         operands = self.operands(list(expr.args))
         if operands is None:
             return None
         if name in C.BIT_COUNTS:
-            return self.emit(name, C.U32, operands, node=expr)
+            return self.emit(C.op_of(name), C.U32, operands, node=expr)
         if name in C.FLOAT_OPS:
-            return self.emit(name, rty, operands, node=expr)
+            return self.emit(C.op_of(name), rty, operands, node=expr)
         if name == "load_volatile":
-            return self.emit("ptr_load_volatile", rty, operands, node=expr)
-        return self.emit("ptr_store_volatile", C.UNIT, operands, node=expr)
+            return self.emit(C.Op.PTR_LOAD_VOLATILE, rty, operands, node=expr)
+        return self.emit(C.Op.PTR_STORE_VOLATILE, C.UNIT, operands, node=expr)
 
     def ordering(self, expr: S.Expr) -> str:
         if isinstance(expr, S.Path) and expr.ref is not None and expr.ref[0] == "variant" and expr.ref[2] in ORDERINGS:
@@ -1772,7 +1772,7 @@ class FnLower[N: S.Fn | S.Closure | S.Foreach]:
             return None
         op = ("ptr_" + name if name in ("load", "store", "load_volatile", "store_volatile", "offset")
               else "ptr_atomic_" + kind)
-        return self.emit(op, self.substitute_type(expr.ty), operands, lit=orders, node=expr)
+        return self.emit(C.op_of(op), self.substitute_type(expr.ty), operands, lit=orders, node=expr)
 
     def atomic_ordering(self, kind: str, args: Sequence[S.Expr]) -> str:
         orders = [self.ordering(arg) for arg in args]
@@ -1865,7 +1865,7 @@ class FnLower[N: S.Fn | S.Closure | S.Foreach]:
         self.loop_sites(head)
         self.jump(head)
         self.start(head)
-        step = self.emit("trait_call", option, (call.trait, call.method, path), tys=(iterator_ty, item))
+        step = self.emit(C.Op.TRAIT_CALL, option, (call.trait, call.method, path), tys=(iterator_ty, item))
         item_ty = self.substitute_type(item)
         some = self.new_block([(self.fresh("item"), item_ty)], "some")
         none = self.new_block([(self.fresh("unit"), C.UNIT)], "none")
@@ -1918,12 +1918,12 @@ class FnLower[N: S.Fn | S.Closure | S.Foreach]:
         value is kept in a temporary place and loaded by each."""
         if not s.startswith("&"):
             root = self.temporary(ty)
-            self.emit("store", C.UNIT, (root, s))
+            self.emit(C.Op.STORE, C.UNIT, (root, s))
             s = root
 
-        def compare(op: str, bound: int) -> str:
-            value = self.emit("load", ty, (s,))
-            limit = self.emit("const", ty, ty=ty, lit=str(bound))
+        def compare(op: C.Operation, bound: int) -> str:
+            value = self.emit(C.Op.LOAD, ty, (s,))
+            limit = self.emit(C.Op.CONST, ty, ty=ty, lit=str(bound))
             return self.emit(op, C.BOOL, (value, limit))
 
         for cover, block in zip(covers, blocks):
@@ -1935,12 +1935,12 @@ class FnLower[N: S.Fn | S.Closure | S.Foreach]:
                 lo, hi = item
                 miss = self.new_block()
                 if lo == hi:
-                    self.terminate(C.Jnz(compare("eq", lo), self.edge(block), self.edge(miss), self.pos))
+                    self.terminate(C.Jnz(compare(C.EqualityOp.EQ, lo), self.edge(block), self.edge(miss), self.pos))
                 else:
                     upper = self.new_block()
-                    self.terminate(C.Jnz(compare("ge", lo), self.edge(upper), self.edge(miss), self.pos))
+                    self.terminate(C.Jnz(compare(C.OrderOp.GE, lo), self.edge(upper), self.edge(miss), self.pos))
                     self.start(upper)
-                    self.terminate(C.Jnz(compare("le", hi), self.edge(block), self.edge(miss), self.pos))
+                    self.terminate(C.Jnz(compare(C.OrderOp.LE, hi), self.edge(block), self.edge(miss), self.pos))
                 self.start(miss)
 
     def match_coverage(self, expr: S.Match, shape: C.Type, covers: list[Cover]) -> list[Cover]:
@@ -2081,7 +2081,7 @@ class FnLower[N: S.Fn | S.Closure | S.Foreach]:
                                 self.pos))
         self.start(err_block)
         ret = self.substitute_type(self.sig.ret)
-        failure = self.emit("construct_variant", ret, (err_block.params[0][0],), ty=ret, lit=err)
+        failure = self.emit(C.Op.CONSTRUCT_VARIANT, ret, (err_block.params[0][0],), ty=ret, lit=err)
         self.terminate(C.Ret(failure, self.pos))
         self.start(ok_block)
         return ok_block.params[0][0]
@@ -2095,10 +2095,10 @@ class FnLower[N: S.Fn | S.Closure | S.Foreach]:
         vals = self.operands([self.bindings[c.binder_id] for c in expr.captures])
         if vals is None:
             return None
-        env = self.emit("construct", env_ty, vals, ty=env_ty)
+        env = self.emit(C.Op.CONSTRUCT, env_ty, vals, ty=env_ty)
         name = ClosureLower(self, expr, ty).lower()
-        code = self.emit("fn", code_ty, (name,), tys=self.identity_args())
-        return self.emit("construct", ty, (env, code), ty=ty)
+        code = self.emit(C.Op.FN, code_ty, (name,), tys=self.identity_args())
+        return self.emit(C.Op.CONSTRUCT, ty, (env, code), ty=ty)
 
     def expr_foreach(self, expr: S.Foreach) -> Optional[str]:
         ty = self.substitute_type(expr.ty)
@@ -2111,7 +2111,7 @@ class FnLower[N: S.Fn | S.Closure | S.Foreach]:
         mapped = mapped_operand(self.vty[vals[0]])
         item = foreach_item(ty) if mapped is None else mapped_component(mapped, C.Named(ty.binder))
         name = MapperLower(self, expr, ty, item).lower()
-        return self.emit("foreach", ty, (vals[0], name, *vals[1:]), node=expr, ty=ty, tys=self.identity_args())
+        return self.emit(C.Op.FOREACH, ty, (vals[0], name, *vals[1:]), node=expr, ty=ty, tys=self.identity_args())
 
     def fstring(self, expr: S.FStr, writer: str, context: str, cty: C.Type) -> Optional[str]:
         """Write each segment into the writer `w`: literals, and `{x}` of type `Str['static]`,
@@ -2122,7 +2122,7 @@ class FnLower[N: S.Fn | S.Closure | S.Foreach]:
         for index, part in enumerate(expr.parts):
             if isinstance(part, str):
                 if part:
-                    writer = self.emit("trait_call", wty, (writer_trait, "write_static", writer, self.string(part)), tys=(wty,))
+                    writer = self.emit(C.Op.TRAIT_CALL, wty, (writer_trait, "write_static", writer, self.string(part)), tys=(wty,))
                 continue
             if index in expr.calls:
                 # `f(&cx, w)`: the closure's Copy captures and its places, then the context and the writer.
@@ -2133,7 +2133,7 @@ class FnLower[N: S.Fn | S.Closure | S.Foreach]:
                     self.unshared(lent_path, "lent @", part.pos)
                 code = parts.code()
                 args = (parts.env, *(p for p, _ in parts.shared), *(p for p, _ in parts.mutable), context, writer)
-                writer = self.emit("call", wty, (code, *args), tys=())
+                writer = self.emit(C.Op.CALL, wty, (code, *args), tys=())
                 continue
             lend = isinstance(part, S.Unary) and part.op in S.LENDS
             operand = part.operand if isinstance(part, S.Unary) and lend else part
@@ -2142,14 +2142,14 @@ class FnLower[N: S.Fn | S.Closure | S.Foreach]:
                 if path is None:
                     fail("{&x} in an f-string needs a local or a place", part.pos)
                 vty = self.substitute_type(operand.ty)
-                writer = self.emit("trait_call", wty, (fmt, "format", context, path, writer), tys=(vty, wty, cty))
+                writer = self.emit(C.Op.TRAIT_CALL, wty, (fmt, "format", context, path, writer), tys=(vty, wty, cty))
                 continue
             values = self.operands([writer, operand])
             if values is None:
                 return None
             writer, v = values
             if index in expr.static_parts:
-                writer = self.emit("trait_call", wty, (writer_trait, "write_static", writer, v), tys=(wty,))
+                writer = self.emit(C.Op.TRAIT_CALL, wty, (writer_trait, "write_static", writer, v), tys=(wty,))
                 continue
             if not lend and not self.copy(self.vty[v]):
                 place = written_place(part)
@@ -2158,8 +2158,8 @@ class FnLower[N: S.Fn | S.Closure | S.Foreach]:
                 fail(f"{{{place}}} in an f-string drops a linear value; lend it with {{&{place}}}", part.pos)
             vty = self.vty[v]
             held = self.temporary(vty)
-            self.emit("store", C.UNIT, (held, v))
-            writer = self.emit("trait_call", wty, (fmt, "format", context, held, writer), tys=(vty, wty, cty))
+            self.emit(C.Op.STORE, C.UNIT, (held, v))
+            writer = self.emit(C.Op.TRAIT_CALL, wty, (fmt, "format", context, held, writer), tys=(vty, wty, cty))
         return writer
 
     # ---- brands
@@ -2169,7 +2169,7 @@ class FnLower[N: S.Fn | S.Closure | S.Foreach]:
             return None
         witnesses = tuple(self.substitute_type(w) for w in expr.witnesses)
         ty = self.substitute_type(expr.ty)
-        return self.emit("pack", ty, (v,), ty=ty, tys=witnesses)
+        return self.emit(C.Op.PACK, ty, (v,), ty=ty, tys=witnesses)
 
     # ---- statements
     def stmt(self, stmt: S.Statement) -> None:
@@ -2204,7 +2204,7 @@ class FnLower[N: S.Fn | S.Closure | S.Foreach]:
             assert isinstance(package, C.Exists)
             actual = tuple(f"{b}#{self.fresh('')[1:]}" for b in stmt.opened_brands)
             payload = subst(package.body, {b: C.Skolem(a) for b, a in zip(package.binders, actual)})
-            v = self.emit("open", payload, (v,), binders=actual)
+            v = self.emit(C.Op.OPEN, payload, (v,), binders=actual)
             for b, a in zip(stmt.opened_brands, actual):
                 self.brand_map[b] = C.Skolem(a)
             self.open_brands.extend(actual)
@@ -2248,7 +2248,7 @@ class FnLower[N: S.Fn | S.Closure | S.Foreach]:
         path = self.place_path(t)
         if path is None:
             fail("assignment through a field needs a place", stmt.pos)
-        self.emit("store", C.UNIT, (path, v))
+        self.emit(C.Op.STORE, C.UNIT, (path, v))
 
 
 class Lifted[N: S.Closure | S.Foreach](FnLower[N]):

@@ -16,7 +16,7 @@ from collections.abc import Callable, Iterable, Sequence
 from typing import Optional
 
 from .coherence import binders_as_wildcards, copy_meets_linear
-from .core import BRAND, Foreach, Fun, Instance, Instr, ModuleId, Named, Param, Premise, Program, Type
+from .core import Op, BRAND, Foreach, Fun, Instance, Instr, ModuleId, Named, Param, Premise, Program, Type
 from .sexpr import KursError, Position, located
 from .types import Surface, free_names, show, strict_subterm, subst
 from .unify import Meta, instantiate, metas, prune, unify, zonk
@@ -145,13 +145,13 @@ def check_mono_termination(program: Program, files: Optional[Callable[[ModuleId]
         for block in fun.blocks:
             for instr in block.instrs:
                 targets: list[Key]
-                if instr.op in {"call", "fn"}:
+                if instr.op in (Op.CALL, Op.FN):
                     targets = [(instr.args[0],)]
-                elif instr.op == "trait_call":
+                elif instr.op is Op.TRAIT_CALL:
                     targets = [(instr.args[0], instr.args[1], str(n))
                                for n, inst in enumerate(program.instances.get(instr.args[0], ()))
                                if reaches(inst, instr.tys[:len(program.traits[instr.args[0]].params)], params)]
-                elif instr.op == "foreach":
+                elif instr.op is Op.FOREACH:
                     targets = [(instr.args[1],)]
                 else:
                     continue
@@ -183,7 +183,7 @@ def check_site(program: Program, caller: Key, callee: Key, params: tuple[Param, 
     # A trait call specializes the instance it selects, at the parameters matching its head binds:
     # those, rather than the trait's arguments, must not grow.
     trait_args = 0
-    if instr.op == "trait_call":
+    if instr.op is Op.TRAIT_CALL:
         trait_args = len(program.traits[instr.args[0]].params)
         inst = program.instances[instr.args[0]][int(callee[2])]
         if not unchanged_bindings(inst, instr.tys[:trait_args], params):
@@ -197,7 +197,7 @@ def check_site(program: Program, caller: Key, callee: Key, params: tuple[Param, 
     # A nominal component need not be a subterm of its source: unfolding
     # Node[T] may yield Node[(tuple T T)]. Without a separate structural
     # descent proof, only parameter-independent traversal is safe in a cycle.
-    if isinstance(instr.ty, Foreach) and instr.op == "foreach":
+    if isinstance(instr.ty, Foreach) and instr.op is Op.FOREACH:
         if free_names(instr.ty.source) & scope:
             raise KursError(f"{context}: recursive foreach requires a parameter-independent source",
                             instr.pos)

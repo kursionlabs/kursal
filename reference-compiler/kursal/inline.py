@@ -56,13 +56,13 @@ from collections import Counter
 from dataclasses import replace
 from typing import Iterator, Mapping, Optional
 
-from .core import BRAND, Fun, Instance, Instr, ModuleId, Named, Param, Premise, Program, Ret, Struct, Tuple, Type, root_of
+from .core import Op, Operation, BRAND, Fun, Instance, Instr, ModuleId, Named, Param, Premise, Program, Ret, Struct, Tuple, Type, root_of
 from .types import free_brands, subst
 
 # The instructions a forwarder may make before its call: each only moves values, none makes a constant.
-MOVES = frozenset(("copy", "load", "store", "construct"))
+MOVES: frozenset[Operation] = frozenset((Op.COPY, Op.LOAD, Op.STORE, Op.CONSTRUCT))
 # The instructions an inlined body may not make.
-STAYS = frozenset(("alloca", "open", "fresh"))
+STAYS: frozenset[Operation] = frozenset((Op.ALLOCA, Op.OPEN, Op.FRESH))
 # How many times inlining runs over the program: a forwarder may forward to a forwarder.
 ROUNDS = 4
 
@@ -103,19 +103,19 @@ def forwarder(fun: Fun, program: Program) -> bool:
     block = fun.blocks[0]
     assert isinstance(block.term, Ret)
     *moves, call = block.instrs
-    if call.op not in ("call", "trait_call") or call.lhs != (block.term.value,):
+    if call.op not in (Op.CALL, Op.TRAIT_CALL) or call.lhs != (block.term.value,):
         return False
-    if call.op == "call" and not call.args[0].startswith("%"):
+    if call.op is Op.CALL and not call.args[0].startswith("%"):
         callee = program.funs.get(call.args[0])
         if callee is None or not module_free(callee.premises):
             return False
-    operands = call.args[1:] if call.op == "call" else call.args[2:]
+    operands = call.args[1:] if call.op is Op.CALL else call.args[2:]
     if not all(whole(a) for a in operands):
         return False
     for instr in moves:
         if instr.op not in MOVES or instr.unsafe or not all(whole(a) for a in instr.args):
             return False
-        if instr.op == "construct" and instr.ty != Tuple(()) and not unit_struct(instr, program):
+        if instr.op is Op.CONSTRUCT and instr.ty != Tuple(()) and not unit_struct(instr, program):
             return False
     return True
 
@@ -156,7 +156,7 @@ def uses(program: Program) -> Counter[str]:
     for fun in all_funs(program):
         for block in fun.blocks:
             for instr in block.instrs:
-                if instr.op in ("call", "fn") and not instr.args[0].startswith("%"):
+                if instr.op in (Op.CALL, Op.FN) and not instr.args[0].startswith("%"):
                     found[instr.args[0]] += 1
     return found
 
@@ -173,7 +173,7 @@ class Inliner:
     def callee(self, caller: Fun, instr: Instr, made: Mapping[str, Instr]) -> Optional[tuple[Fun, tuple[Type, ...]]]:
         """The function a call of `caller` inlines, and its type arguments; none for a call that stays.
         `made` gives the `fn` each value of the block was made by, through its copies."""
-        if instr.op != "call" or any(a.startswith("&*") for a in instr.args):
+        if instr.op is not Op.CALL or any(a.startswith("&*") for a in instr.args):
             return None
         target = instr.args[0]
         if target.startswith("%"):
@@ -197,7 +197,7 @@ class Inliner:
         """Whether the function `forwarder` calls is exposed to `caller`'s module, as its call would be
         there once inlined (module docstring)."""
         call = forwarder.blocks[0].instrs[-1]
-        if call.op != "call" or call.args[0].startswith("%"):
+        if call.op is not Op.CALL or call.args[0].startswith("%"):
             return True
         target = self.program.funs.get(call.args[0])
         return target is None or exposed_to(target, caller.module)
@@ -216,9 +216,9 @@ class Inliner:
             instrs: list[Instr] = []
             made: dict[str, Instr] = {}
             for instr in block.instrs:
-                if instr.op == "fn":
+                if instr.op is Op.FN:
                     made[instr.lhs[0]] = instr
-                elif instr.op == "copy" and instr.args[0] in made:
+                elif instr.op is Op.COPY and instr.args[0] in made:
                     made[instr.lhs[0]] = made[instr.args[0]]
                 found = self.callee(caller, instr, made)
                 if found is None:
@@ -277,7 +277,7 @@ class Inliner:
         out = []
         for instr in entry.instrs:
             # The operands first: an instruction reads what was made before it.
-            named = 2 if instr.op == "trait_call" else 1 if instr.op in ("call", "fn") and not instr.args[0].startswith("%") else 0
+            named = 2 if instr.op is Op.TRAIT_CALL else 1 if instr.op in (Op.CALL, Op.FN) and not instr.args[0].startswith("%") else 0
             args = tuple(instr.args[:named]) + tuple(operand(a) for a in instr.args[named:])
             for name in instr.lhs:
                 values[name] = call.lhs[0] if name == result else name + suffix

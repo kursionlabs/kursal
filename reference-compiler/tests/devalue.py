@@ -16,7 +16,7 @@ from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass, replace
 from typing import Optional
 from kursal.check import NOWHERE, Checker, check_program
-from kursal.core import (U32, UNIT, Arm, Block, Edge, Exists, Extern, Fn, Fun, Instance, Instr, Jmp, Jnz, Kind,
+from kursal.core import (Op, Operation, U32, UNIT, Arm, Block, Edge, Exists, Extern, Fn, Fun, Instance, Instr, Jmp, Jnz, Kind,
                    Method, Never, Param, Premise, Program, Ptr, Ret, Skolem, Struct, Switch, Trait, Tuple, Type,
                    TypeDecl, Unreachable, Data, Terminator)
 from kursal.sexpr import KursError, Position
@@ -211,7 +211,7 @@ class Function:
             term = self.term(block.term, block.instrs[-1] if block.instrs else None)
         return Block(block.label, tuple(params), tuple(self.out), term, block.brands, pos=block.pos)
 
-    def emit(self, op: str, args: Sequence[str] = (), ty: Optional[Type] = None, tys: Sequence[Type] = (),
+    def emit(self, op: Operation, args: Sequence[str] = (), ty: Optional[Type] = None, tys: Sequence[Type] = (),
              lit: Optional[str] = None, lhs: Optional[Sequence[str]] = None, unsafe: bool = False) -> str:
         names = tuple(lhs) if lhs is not None else (self.fresh(),)
         self.out.append(Instr(names, op, tuple(args), None if ty is None else devalue_type(ty),
@@ -230,7 +230,7 @@ class Function:
         """A whole product's value taken apart into its components."""
         rows = self.components(node.ty)
         names = [self.fresh() for _ in rows]
-        self.emit("destruct", (node.value,), node.ty, lhs=names)
+        self.emit(Op.DESTRUCT, (node.value,), node.ty, lhs=names)
         return Split(node.ty, tuple((n, Full(v, t)) for (n, t), v in zip(rows, names)))
 
     def reach(self, node: Node, segments: Sequence[str], change: Callable[[Node], Node]) -> Node:
@@ -260,22 +260,22 @@ class Function:
             case Full(value=value):
                 return value
             case Split(ty=ty, parts=parts):
-                return self.emit("construct", [self.rebuild(part) for _, part in parts], ty)
+                return self.emit(Op.CONSTRUCT, [self.rebuild(part) for _, part in parts], ty)
             case Known(ty=ty, variant=variant, child=child):
-                return self.emit("construct_variant", (self.rebuild(child),), ty, lit=variant)
+                return self.emit(Op.CONSTRUCT_VARIANT, (self.rebuild(child),), ty, lit=variant)
             case Opened(ty=ty, brands=brands, child=child):
-                return self.emit("pack", (self.rebuild(child),), ty, tuple(Skolem(b) for b in brands))
+                return self.emit(Op.PACK, (self.rebuild(child),), ty, tuple(Skolem(b) for b in brands))
         raise DevalueError("an empty place has no value")
 
     def duplicate(self, node: Node) -> str:
         """One value of a Copy tree, which keeps its leaves."""
         match node:
             case Full(value=value):
-                return self.emit("copy", (value,))
+                return self.emit(Op.COPY, (value,))
             case Split(ty=ty, parts=parts):
-                return self.emit("construct", [self.duplicate(part) for _, part in parts], ty)
+                return self.emit(Op.CONSTRUCT, [self.duplicate(part) for _, part in parts], ty)
             case Known(ty=ty, variant=variant, child=child):
-                return self.emit("construct_variant", (self.duplicate(child),), ty, lit=variant)
+                return self.emit(Op.CONSTRUCT_VARIANT, (self.duplicate(child),), ty, lit=variant)
         raise DevalueError("a Copy place is read whole, with no view open inside")
 
     def take(self, path: str) -> tuple[str, Type]:
@@ -319,48 +319,48 @@ class Function:
     def instr(self, instr: Instr) -> bool:
         """Translate one instruction; True when the block cannot go on past it."""
         op, args = instr.op, instr.args
-        if op in ("call", "trait_call"):
+        if op in (Op.CALL, Op.TRAIT_CALL):
             self.call(instr)
             return False
         if not any(a.startswith("&") for a in args):
             self.plain(instr)
             return False
         path = args[0]
-        if op in ("load", "destruct"):
+        if op in (Op.LOAD, Op.DESTRUCT):
             value, _ = self.read(path)
-            if op == "load":
+            if op is Op.LOAD:
                 self.rename[instr.lhs[0]] = value
             else:
-                self.emit("destruct", (value,), instr.ty, lhs=instr.lhs)
-        elif op == "store":
+                self.emit(Op.DESTRUCT, (value,), instr.ty, lhs=instr.lhs)
+        elif op is Op.STORE:
             value = self.sub(args[1])
             if isinstance(self.typed.get(self.label, {}).get(args[1]), Never):
                 # Code after a Never value never runs: the place need not hold it.
-                self.emit("copy", (value,))
+                self.emit(Op.COPY, (value,))
                 return True
             self.put(path, value)
             self.unit(instr)
-        elif op == "variant_tag":
+        elif op is Op.VARIANT_TAG:
             node = content(self.look(path))
             if isinstance(node, Known):
                 names = [n for n, _ in self.types.variants(node.ty, self.module)]
-                self.emit("const", ty=U32, lit=str(names.index(node.variant)), lhs=instr.lhs)
+                self.emit(Op.CONST, ty=U32, lit=str(names.index(node.variant)), lhs=instr.lhs)
             elif isinstance(node, Full):
-                self.emit("variant_tag", (node.value,), instr.ty, lhs=instr.lhs)
+                self.emit(Op.VARIANT_TAG, (node.value,), instr.ty, lhs=instr.lhs)
             else:
                 raise DevalueError("a tag is read from a whole enum")
-        elif op == "open":
+        elif op is Op.OPEN:
             node = self.look(path)
             if not isinstance(node, Full) or not isinstance(node.ty, Exists):
                 raise DevalueError("a place opens a whole package")
             package = node.ty
             body = subst(package.body, {b: Skolem(c) for b, c in zip(package.binders, instr.binders)})
             opened = self.fresh()
-            self.out.append(Instr((opened,), "open", (node.value,), binders=instr.binders, pos=instr.pos))
+            self.out.append(Instr((opened,), Op.OPEN, (node.value,), binders=instr.binders, pos=instr.pos))
             self.at(path, lambda _: Opened(package, instr.binders, Full(opened, body)))
             self.brands += instr.binders
             self.unit(instr)
-        elif op == "pack":
+        elif op is Op.PACK:
             def close(node: Node) -> Node:
                 if not isinstance(node, Opened):
                     raise DevalueError("a place packs its open view")
@@ -368,23 +368,23 @@ class Function:
             self.at(path, close)
             self.unit(instr)
         else:
-            raise DevalueError(f"{op} takes no place")
+            raise DevalueError(f"{op.text} takes no place")
         return False
 
     def unit(self, instr: Instr) -> None:
         """The unit result of an instruction on a place."""
-        self.emit("construct", (), UNIT, lhs=instr.lhs)
+        self.emit(Op.CONSTRUCT, (), UNIT, lhs=instr.lhs)
 
     def plain(self, instr: Instr) -> None:
         self.out.append(replace(instr, args=tuple(map(self.sub, instr.args)),
                                 ty=None if instr.ty is None else devalue_type(instr.ty),
                                 tys=tuple(devalue_type(t) for t in instr.tys)))
-        if instr.op == "open":
+        if instr.op is Op.OPEN:
             self.brands += instr.binders
 
     def shared_params(self, instr: Instr) -> frozenset[int]:
         """The callee's parameters lent shared, by index among the call's arguments."""
-        if instr.op == "trait_call":
+        if instr.op is Op.TRAIT_CALL:
             trait = self.program.traits[instr.args[0]]
             return next(m.shared for m in trait.methods if m.name == instr.args[1])
         callee = instr.args[0]
@@ -399,7 +399,7 @@ class Function:
         a Copy type is passed a copy, and what comes back is dropped: the callee cannot change it, and other
         shared lends of a Copy type may read the same path. A raw-target lend `&*q` reads its target through
         `q` before the call and writes the new value back after it, both under the call's unsafe marker."""
-        fixed = 1 if instr.op == "call" else 2
+        fixed = 1 if instr.op is Op.CALL else 2
         args = [self.sub(a) for a in instr.args[:fixed]]
         shared = self.shared_params(instr)
         back: list[tuple[Optional[str], Type]] = []
@@ -409,8 +409,8 @@ class Function:
                 ty = self.typed[self.label][arg[2:]]
                 if not isinstance(ty, Ptr):
                     raise DevalueError("a raw-target lend is through a pointer")
-                reader = self.emit("copy", (pointer,))
-                args.append(self.emit("ptr_load", (reader,), unsafe=True))
+                reader = self.emit(Op.COPY, (pointer,))
+                args.append(self.emit(Op.PTR_LOAD, (reader,), unsafe=True))
                 back.append((pointer, ty.inner))
             elif arg.startswith("&") and k in shared and self.copy_type(content(self.look(arg)).ty):
                 value, ty = self.read(arg)
@@ -429,14 +429,14 @@ class Function:
         self.out.append(replace(instr, lhs=(result,), args=tuple(args), tys=tuple(devalue_type(t) for t in instr.tys)))
         returned = [self.fresh() for _ in back]
         ret = self.typed[self.label][instr.lhs[0]]
-        self.emit("destruct", (result,), Tuple((ret, *(ty for _, ty in back))), lhs=(instr.lhs[0], *returned))
+        self.emit(Op.DESTRUCT, (result,), Tuple((ret, *(ty for _, ty in back))), lhs=(instr.lhs[0], *returned))
         for (where, _), value in zip(back, returned):
             if where is None:
                 continue
             if where.startswith("&"):
                 self.put(where, value)
             else:
-                self.emit("ptr_store", (where, value), unsafe=True)
+                self.emit(Op.PTR_STORE, (where, value), unsafe=True)
 
     # ----------------------------------------------------- terminators --
 
@@ -447,7 +447,7 @@ class Function:
                 if self.place_params:
                     finals = [self.rebuild(self.trees[root]) for root in self.place_params]
                     _, ret = devalue_signature(self.fun.ptypes, self.fun.ret, self.fun.places)
-                    value = self.emit("construct", (value, *finals), ret)
+                    value = self.emit(Op.CONSTRUCT, (value, *finals), ret)
                 return Ret(value, term.pos)
             case Jmp():
                 return Jmp(self.edge(term.edge), term.pos)
@@ -468,7 +468,7 @@ class Function:
                     raise DevalueError("unreachable follows a Never result")
                 never = self.sub(last.lhs[0])
                 if not self.out or self.out[-1].lhs != (never,):
-                    self.emit("copy", (never,))
+                    self.emit(Op.COPY, (never,))
                 return term
         raise DevalueError("unknown terminator")
 

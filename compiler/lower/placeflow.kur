@@ -29,7 +29,7 @@ use std::mem::Ref;
 use std::buffer::Buffer!;
 use std::fmt::Write;
 use package::check::places::{PlaceRules, Places};
-use package::kurs::core::{Block, Edge, Fun, Kind, Known, Name, Opened, Param, Program, Tables, Terminator, Type, ancestor_in, overlap, prefix, root_of, strict_ancestor_in};
+use package::kurs::core::{Block, Edge, Fun, Kind, Known, Name, Op, Opened, Param, Program, Tables, Terminator, Type, ancestor_in, overlap, prefix, root_of, strict_ancestor_in};
 use package::kurs::core as C;
 use package::resolve::resolver::Resolver;
 use package::syntax::ast::{Pos, no_pos};
@@ -122,18 +122,18 @@ exposed struct PlaceEffect {
 forall 'k.
 fn place_op(&cx: Domain!['k], instr: C::Instr['k], first: Str['k]) -> Option[PlaceOp] {
     let op = instr.op;
-    if op.is(&cx, "load") || op.is(&cx, "destruct") && first.starts_with(&cx, Str::from_static(&cx, "&")) {
+    if op.is(Op::Load) || op.is(Op::Destruct) && first.starts_with(&cx, Str::from_static(&cx, "&")) {
         Option::Some.(PlaceOp::Load)
-    } else if op.is(&cx, "store") {
+    } else if op.is(Op::Store) {
         Option::Some.(PlaceOp::Store)
-    } else if op.is(&cx, "call") || op.is(&cx, "trait_call") {
+    } else if op.is(Op::Call) || op.is(Op::TraitCall) {
         if instr.args.any(&cx, |&cx, arg: Name['k]| lends(&cx, arg)) { Option::Some.(PlaceOp::Call) } else { Option::None }
     } else if first.starts_with(&cx, Str::from_static(&cx, "&")) {
-        if op.is(&cx, "variant_tag") {
+        if op.is(Op::VariantTag) {
             Option::Some.(PlaceOp::Tag)
-        } else if op.is(&cx, "open") {
+        } else if op.is(Op::Open) {
             Option::Some.(PlaceOp::Open)
-        } else if op.is(&cx, "pack") {
+        } else if op.is(Op::Pack) {
             Option::Some.(PlaceOp::Pack)
         } else {
             Option::None
@@ -758,7 +758,7 @@ exposed(package) impl PlaceFlow['k] {
             let target = Buffer!::new().put("&").write(&cx, root).save(@cx);
             let first_store = fun.blocks.find_map(&cx, |&cx, block: Block['k]| {
                 block.instrs.find_map(&cx, |&cx, instr: C::Instr['k]| {
-                    if instr.op.is(&cx, "store") && instr.args.at(&cx, 0usize).text().eq(&cx, target) {
+                    if instr.op.is(Op::Store) && instr.args.at(&cx, 0usize).text().eq(&cx, target) {
                         Option::Some.(instr.pos)
                     } else { Option::None }
                 })
@@ -1088,7 +1088,7 @@ exposed(package) impl PlaceFlow['k] {
     fn shared_reads(self, @cx: Domain!['k], instr: C::Instr['k]) -> ArenaVec[Str['k], 'k] {
         let out: ArenaVec[Str['k], 'k] = ArenaVec::new(@cx);
         let program = self.program;
-        let trait_call = instr.op.is(&cx, "trait_call");
+        let trait_call = instr.op.is(Op::TraitCall);
         let fixed = if trait_call { 2usize } else { 1usize };
         let callee = instr.args.at(&cx, 0usize);
         let shared: ArenaVec[usize, 'k] = if trait_call {

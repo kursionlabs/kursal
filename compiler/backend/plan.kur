@@ -11,7 +11,7 @@ use std::buffer::Buffer!;
 use std::fmt::Write;
 use package::syntax::ast::no_pos;
 use package::types::ops::kurs_error;
-use package::kurs::core::{Tables, Block, Edge, Fun, Instr, Name, Terminator, Type, is_bit_count, is_float_op, overlap, prefix, root_of};
+use package::kurs::core::{AtomicOp, Block, Edge, Fun, Instr, Name, Op, Tables, Terminator, Type, overlap, prefix, root_of};
 use package::kurs::core as C;
 use package::backend::numbering::{Numbered, no_value};
 use std::collections::hashmap::HashMap!;
@@ -21,30 +21,52 @@ use std::hash::SeedHash;
 
 // Instructions whose C writes only their results: left out when every result is dead.
 forall 'k.
-fn is_pure(&cx: Domain!['k], op: Str['k]) -> bool {
-    op.is(&cx, "const") || op.is(&cx, "copy") || op.is(&cx, "construct") || op.is(&cx, "construct_variant")
-        || op.is(&cx, "destruct") || op.is(&cx, "variant_tag") || op.is(&cx, "load") || op.is(&cx, "int_cast")
-        || op.is(&cx, "float_cast")
-        || op.is(&cx, "to_ptr") || op.is(&cx, "pack") || op.is(&cx, "open") || op.is(&cx, "static_brand") || op.is(&cx, "fresh")
-        || op.is(&cx, "obligation") || op.is(&cx, "ownership")
-        || op.is(&cx, "add") || op.is(&cx, "sub") || op.is(&cx, "mul") || op.is(&cx, "bit_and") || op.is(&cx, "bit_or")
-        || op.is(&cx, "bit_xor") || op.is(&cx, "shl") || op.is(&cx, "shr") || op.is(&cx, "eq") || op.is(&cx, "ne")
-        || op.is(&cx, "lt") || op.is(&cx, "le") || op.is(&cx, "gt") || op.is(&cx, "ge") || is_bit_count(&cx, op)
-        || is_float_op(&cx, op) || op.is(&cx, "ptr_offset")
+fn is_pure(&cx: Domain!['k], op: Op['k]) -> bool {
+    match op {
+        Const => true,
+        Copy => true,
+        Construct => true,
+        ConstructVariant => true,
+        Destruct => true,
+        VariantTag => true,
+        Load => true,
+        IntCast => true,
+        FloatCast => true,
+        ToPtr => true,
+        Pack => true,
+        Open => true,
+        StaticBrand => true,
+        Fresh => true,
+        Obligation => true,
+        Ownership => true,
+        PtrOffset => true,
+        Arith(a) => match a {
+            Add => true,
+            Sub => true,
+            Mul => true,
+            _ => false,
+        },
+        Bits(_b) => true,
+        Equality(_e) => true,
+        Order(_o) => true,
+        BitCount(_c) => true,
+        Float(_f) => true,
+        _ => false,
+    }
 }
 
 // Instructions whose dead result the C does not assign: unit results of stores, and call results.
 forall 'k.
-fn is_unassigned(&cx: Domain!['k], op: Str['k]) -> bool {
-    op.is(&cx, "store") || op.is(&cx, "ptr_store") || op.is(&cx, "ptr_store_volatile")
-        || op.is(&cx, "ptr_atomic_store") || op.is(&cx, "fence")
-        || op.is(&cx, "call") || op.is(&cx, "trait_call")
+fn is_unassigned(&cx: Domain!['k], op: Op['k]) -> bool {
+    op.is(Op::Store) || op.is(Op::PtrStore) || op.is(Op::PtrStoreVolatile)
+        || op.is(Op::Atomic.(AtomicOp::Store)) || op.is(Op::Atomic.(AtomicOp::Fence))
+        || op.is(Op::Call) || op.is(Op::TraitCall)
 }
 
 // Whether an instruction is a call: `call` or `trait_call`.
 forall 'k.
-fn is_call(&cx: Domain!['k], op: Str['k]) -> bool {
-    op.is(&cx, "call") || op.is(&cx, "trait_call")
+fn is_call(&cx: Domain!['k], op: Op['k]) -> bool {
+    op.is(Op::Call) || op.is(Op::TraitCall)
 }
 
 // A lend adapter, which lowering makes for a lend of a value: it stores its parameters at `borrowed`
@@ -508,7 +530,7 @@ exposed(package) impl Plan['k] {
     // The local places a store and a load alone name, the load later in the store's block.
     fn forwarded_places(self, @cx: Domain!['k]) {
         // place root -> each (block, instruction index, opcode or "" for a switch, path) naming it
-        let named: ArenaMap[Name['k], ArenaVec[(usize, usize, Str['k], Name['k]), 'k], Unkeyed, 'k] = ArenaMap::new(@cx);
+        let named: ArenaMap[Name['k], ArenaVec[(usize, usize, Op['k], Name['k]), 'k], Unkeyed, 'k] = ArenaMap::new(@cx);
         var b = 0usize;
         while b < self.fun.blocks.len(&cx) {
             let block = self.fun.blocks.at(&cx, b);
@@ -528,7 +550,8 @@ exposed(package) impl Plan['k] {
             match block.term {
                 Switch(scrutinee, _ty, _arms, _pos) => {
                     if scrutinee.text().starts_with(&cx, Str::from_static(&cx, "&")) {
-                        name_place(@cx, self.table, named, (b, block.instrs.len(&cx), Str::from_static(&cx, ""), scrutinee));
+                        // the switch reads the place, as no instruction does
+                        name_place(@cx, self.table, named, (b, block.instrs.len(&cx), Op::Unknown.(self.table.name(@cx, "")), scrutinee));
                     }
                 },
                 _ => (),
@@ -543,7 +566,7 @@ exposed(package) impl Plan['k] {
                     if uses.len(&cx) == 2usize {
                         let (b1, i1, op1, path1) = uses.at(&cx, 0usize);
                         let (b2, i2, op2, path2) = uses.at(&cx, 1usize);
-                        if op1.is(&cx, "store") && op2.is(&cx, "load") && path1.eq(&cx, name) && path2.eq(&cx, name) && b1 == b2 && i1 < i2 {
+                        if op1.is(Op::Store) && op2.is(Op::Load) && path1.eq(&cx, name) && path2.eq(&cx, name) && b1 == b2 && i1 < i2 {
                             let added = self.forwarded.insert(@cx, name);
                         }
                     }
@@ -555,17 +578,17 @@ exposed(package) impl Plan['k] {
     }
 
     fn is_forwarded_load(self, &cx: Domain!['k], instr: Instr['k]) -> bool {
-        instr.op.is(&cx, "load") && self.forwarded.contains(&cx, instr.args.at(&cx, 0usize))
+        instr.op.is(Op::Load) && self.forwarded.contains(&cx, instr.args.at(&cx, 0usize))
     }
 
     // Whether instruction `i` of block `label` reads its source's C variable: a `copy`, or a rename.
     fn is_copy(self, &cx: Domain!['k], label: Name['k], i: usize, instr: Instr['k]) -> bool {
-        instr.op.is(&cx, "copy") || self.renames.at(&cx, self.instr_of(&cx, label, i))
+        instr.op.is(Op::Copy) || self.renames.at(&cx, self.instr_of(&cx, label, i))
     }
 
     // `is_copy` of the instruction `id`.
     fn copies(self, &cx: Domain!['k], id: usize, instr: Instr['k]) -> bool {
-        instr.op.is(&cx, "copy") || self.renames.at(&cx, id)
+        instr.op.is(Op::Copy) || self.renames.at(&cx, id)
     }
 
     // Whether the C assigns the results of the instruction `id`: neither a copy nor a forwarded load,
@@ -589,7 +612,7 @@ exposed(package) impl Plan['k] {
                 let first = if instr.args.is_empty(&cx) { self.table.name(@cx, "") } else { instr.args.at(&cx, 0usize) };
                 let source = if self.copies(&cx, id, instr) && first.text().starts_with(&cx, Str::from_static(&cx, "%")) {
                     self.numbered.arg(&cx, id, 0usize)
-                } else if instr.op.is(&cx, "store") && self.forwarded.contains(&cx, first) {
+                } else if instr.op.is(Op::Store) && self.forwarded.contains(&cx, first) {
                     let unit = stored.insert(@cx, first, self.numbered.arg(&cx, id, 1usize));
                     no_value()
                 } else if self.is_forwarded_load(&cx, instr) {
@@ -1128,7 +1151,7 @@ exposed(package) impl Plan['k] {
             var destructs = false;
             var d = 0usize;
             while !destructs && d < target.instrs.len(&cx) {
-                destructs = target.instrs.at(&cx, d).op.is(&cx, "destruct");
+                destructs = target.instrs.at(&cx, d).op.is(Op::Destruct);
                 d = d + 1usize;
             }
             let edges = preds.at(&cx, self.emitted_at.at(&cx, t));
@@ -1162,11 +1185,11 @@ exposed(package) impl Plan['k] {
             let instr = instrs.at(&cx, i);
             let op = instr.op;
             let a = instr.args;
-            if (op.is(&cx, "copy") || op.is(&cx, "open") || op.is(&cx, "pack")) && a.at(&cx, 0usize).text().starts_with(&cx, Str::from_static(&cx, "%")) {
+            if (op.is(Op::Copy) || op.is(Op::Open) || op.is(Op::Pack)) && a.at(&cx, 0usize).text().starts_with(&cx, Str::from_static(&cx, "%")) {
                 alias.insert(@cx, instr.lhs.at(&cx, 0usize), find(&cx, alias, a.at(&cx, 0usize)));
-            } else if op.is(&cx, "store") && self.forwarded.contains(&cx, a.at(&cx, 0usize)) {
+            } else if op.is(Op::Store) && self.forwarded.contains(&cx, a.at(&cx, 0usize)) {
                 stored.insert(@cx, a.at(&cx, 0usize), a.at(&cx, 1usize));
-            } else if op.is(&cx, "load") && self.forwarded.contains(&cx, a.at(&cx, 0usize)) {
+            } else if op.is(Op::Load) && self.forwarded.contains(&cx, a.at(&cx, 0usize)) {
                 alias.insert(@cx, instr.lhs.at(&cx, 0usize), find(&cx, alias, stored.at(&cx, a.at(&cx, 0usize))));
             }
             i = i + 1usize;
@@ -1174,7 +1197,7 @@ exposed(package) impl Plan['k] {
         var j = 0usize;
         while j < n {
             let instr = instrs.at(&cx, j);
-            if !(instr.op.is(&cx, "store") && self.forwarded.contains(&cx, instr.args.at(&cx, 0usize))) {
+            if !(instr.op.is(Op::Store) && self.forwarded.contains(&cx, instr.args.at(&cx, 0usize))) {
                 var g = 0usize;
                 while g < instr.args.len(&cx) {
                     match value_read(&cx, self.table, instr.args.at(&cx, g)) {
@@ -1208,7 +1231,7 @@ exposed(package) impl Plan['k] {
                 match read_once(reads.get(&cx, p), n) {
                     Some(d) => {
                         let destruct = instrs.at(&cx, d);
-                        if destruct.op.is(&cx, "destruct") && destruct.args.len(&cx) == 1usize && destruct.args.at(&cx, 0usize).eq(&cx, p)
+                        if destruct.op.is(Op::Destruct) && destruct.args.len(&cx) == 1usize && destruct.args.at(&cx, 0usize).eq(&cx, p)
                             && components.contains(&cx, (label, d)) {
                             self.home_param(@cx, target, preds, pi, d, components.at(&cx, (label, d)), alias, reads, chosen);
                         }
@@ -1235,7 +1258,7 @@ exposed(package) impl Plan['k] {
             let c = destruct.lhs.at(&cx, k);
             let class = find(&cx, alias, c);
             match read_once(reads.get(&cx, class), n) {
-                Some(s) => if instrs.at(&cx, s).op.is(&cx, "store") && self.homes_at(@cx, target, s, d, class, alias) {
+                Some(s) => if instrs.at(&cx, s).op.is(Op::Store) && self.homes_at(@cx, target, s, d, class, alias) {
                     let path = instrs.at(&cx, s).args.at(&cx, 0usize);
                     var all = true;
                     var q = 0usize;
@@ -1330,7 +1353,7 @@ exposed(package) impl Plan['k] {
                     while i < n {
                         let instr = block.instrs.at(&cx, i);
                         if instr.lhs.contains(&cx, arg) {
-                            return if instr.op.is(&cx, "construct") || is_call(&cx, instr.op) { i } else { n };
+                            return if instr.op.is(Op::Construct) || is_call(&cx, instr.op) { i } else { n };
                         }
                         i = i + 1usize;
                     }
@@ -1354,7 +1377,7 @@ exposed(package) impl Plan['k] {
         let arg = edge.args.at(&cx, pi - skip);
         let at = self.made_at(&cx, block, arg, (edge.target, self.blocks.at(&cx, edge.target).params.at(&cx, pi).name));
         let made = at < n;
-        let construct = made && instrs.at(&cx, at).op.is(&cx, "construct");
+        let construct = made && instrs.at(&cx, at).op.is(Op::Construct);
         // Nothing after the write names a path overlapping `path` (a call's own lends included).
         var i = if made && !construct { at } else { at + 1usize };
         while i < n {
@@ -1509,7 +1532,7 @@ exposed(package) impl Plan['k] {
         var z = 0usize;
         while !busy && z < n {
             let op = instrs.at(&cx, z).op;
-            busy = op.is(&cx, "load") || op.is(&cx, "destruct") || op.is(&cx, "construct") || op.is(&cx, "call");
+            busy = op.is(Op::Load) || op.is(Op::Destruct) || op.is(Op::Construct) || op.is(Op::Call);
             z = z + 1usize;
         }
         if !busy {
@@ -1534,15 +1557,15 @@ exposed(package) impl Plan['k] {
             let id = base + i;
             let op = instr.op;
             let a = instr.args;
-            if (op.is(&cx, "copy") || op.is(&cx, "open") || op.is(&cx, "pack")) && a.at(&cx, 0usize).text().starts_with(&cx, Str::from_static(&cx, "%")) {
+            if (op.is(Op::Copy) || op.is(Op::Open) || op.is(Op::Pack)) && a.at(&cx, 0usize).text().starts_with(&cx, Str::from_static(&cx, "%")) {
                 alias.set(@cx, numbered.result(&cx, id, 0usize) - first, class(&cx, alias, first, numbered.arg(&cx, id, 0usize)));
-            } else if op.is(&cx, "store") && self.forwarded.contains(&cx, a.at(&cx, 0usize)) {
+            } else if op.is(Op::Store) && self.forwarded.contains(&cx, a.at(&cx, 0usize)) {
                 stored.insert(@cx, a.at(&cx, 0usize), numbered.arg(&cx, id, 1usize));
-            } else if op.is(&cx, "load") && self.forwarded.contains(&cx, a.at(&cx, 0usize)) {
+            } else if op.is(Op::Load) && self.forwarded.contains(&cx, a.at(&cx, 0usize)) {
                 alias.set(@cx, numbered.result(&cx, id, 0usize) - first, class(&cx, alias, first, stored.at(&cx, a.at(&cx, 0usize))));
-            } else if op.is(&cx, "load") && is_place(&cx, a.at(&cx, 0usize)) {
+            } else if op.is(Op::Load) && is_place(&cx, a.at(&cx, 0usize)) {
                 candidates.set(@cx, numbered.result(&cx, id, 0usize) - first, Option::Some.((a.at(&cx, 0usize), i + 1usize, Option::None)));
-            } else if op.is(&cx, "destruct") && components.contains(&cx, (label, i)) && !(i > 0usize && lent.at(&cx, i - 1usize).is_some()) {
+            } else if op.is(Op::Destruct) && components.contains(&cx, (label, i)) && !(i > 0usize && lent.at(&cx, i - 1usize).is_some()) {
                 let source = a.at(&cx, 0usize);
                 // A raw target is no class of its own: it lies where it says.
                 let (path, from, waits) = if is_place(&cx, source) || !source.text().starts_with(&cx, Str::from_static(&cx, "%")) {
@@ -1562,7 +1585,7 @@ exposed(package) impl Plan['k] {
                         Option::Some.((self.table.intern(@cx, Buffer!::new().write(&cx, path.text()).put(".").write(&cx, parts.at(&cx, k).text()).save(@cx)), from, waits)));
                     k = k + 1usize;
                 }
-            } else if op.is(&cx, "call") && adapters.contains(&cx, a.at(&cx, 0usize)) {
+            } else if op.is(Op::Call) && adapters.contains(&cx, a.at(&cx, 0usize)) {
                 let adapter = adapters.at(&cx, a.at(&cx, 0usize));
                 let actuals: ArenaVec[usize, 'k] = ArenaVec::new(@cx);
                 var plain = true;
@@ -1574,7 +1597,7 @@ exposed(package) impl Plan['k] {
                     actuals.push(@cx, x);
                     m = m + 1usize;
                 }
-                let destructed = i + 1usize < n && instrs.at(&cx, i + 1usize).op.is(&cx, "destruct") && instrs.at(&cx, i + 1usize).args.len(&cx) == 1usize
+                let destructed = i + 1usize < n && instrs.at(&cx, i + 1usize).op.is(Op::Destruct) && instrs.at(&cx, i + 1usize).args.len(&cx) == 1usize
                     && numbered.plain(&cx, id + 1usize, 0usize, instrs.at(&cx, i + 1usize).args.at(&cx, 0usize)) == numbered.result(&cx, id, 0usize);
                 if plain && (!adapter.returns || destructed) {
                     let entries: ArenaVec[(usize, Name['k]), 'k] = ArenaVec::new(@cx);
@@ -1751,7 +1774,7 @@ exposed(package) impl Plan['k] {
         while u < n {
             let instr = instrs.at(&cx, u);
             let id = base + u;
-            if instr.op.is(&cx, "construct") && components.contains(&cx, (label, u)) && !instr.args.is_empty(&cx)
+            if instr.op.is(Op::Construct) && components.contains(&cx, (label, u)) && !instr.args.is_empty(&cx)
                 && components.at(&cx, (label, u)).len(&cx) == instr.args.len(&cx) {
                 let parts = components.at(&cx, (label, u));
                 let head = class(&cx, alias, first, numbered.plain(&cx, id, 0usize, instr.args.at(&cx, 0usize)));
@@ -1847,7 +1870,7 @@ exposed(package) impl Plan['k] {
             let instr = instrs.at(&cx, s);
             let id = base + s;
             let a = instr.args;
-            if instr.op.is(&cx, "store") && !self.forwarded.contains(&cx, a.at(&cx, 0usize)) {
+            if instr.op.is(Op::Store) && !self.forwarded.contains(&cx, a.at(&cx, 0usize)) {
                 let value = numbered.arg(&cx, id, 1usize);
                 let lying = if value == no_value() { Option::None } else { self.resident.at(&cx, value) };
                 match lying {
@@ -1856,12 +1879,12 @@ exposed(package) impl Plan['k] {
                     },
                     None => (),
                 };
-            } else if instr.op.is(&cx, "construct") && components.contains(&cx, (label, s)) && s + 1usize < n
+            } else if instr.op.is(Op::Construct) && components.contains(&cx, (label, s)) && s + 1usize < n
                 && self.resident.at(&cx, numbered.result(&cx, id, 0usize)).is_none() {
                 let store = instrs.at(&cx, s + 1usize);
                 let result = numbered.result(&cx, id, 0usize);
                 let made = class(&cx, alias, first, result);
-                if store.op.is(&cx, "store") && numbered.plain(&cx, id + 1usize, 1usize, store.args.at(&cx, 1usize)) == result
+                if store.op.is(Op::Store) && numbered.plain(&cx, id + 1usize, 1usize, store.args.at(&cx, 1usize)) == result
                     && !self.forwarded.contains(&cx, self.table.intern(@cx, root_of(&cx, store.args.at(&cx, 0usize).text())))
                     && reads.at(&cx, made - first) == 1usize && last.at(&cx, made - first) == s + 1usize {
                     let target = store.args.at(&cx, 0usize);
@@ -1928,7 +1951,7 @@ exposed(package) impl Plan['k] {
             return false;
         }
         let call = block.instrs.at(&cx, block.instrs.len(&cx) - 1usize);
-        if !(call.op.is(&cx, "call") || call.op.is(&cx, "trait_call")) || call.lhs.len(&cx) != 1usize {
+        if !(call.op.is(Op::Call) || call.op.is(Op::TraitCall)) || call.lhs.len(&cx) != 1usize {
             return false;
         }
         let returned = match block.term {
@@ -1948,7 +1971,7 @@ exposed(package) impl Plan['k] {
             let instrs = self.fun.blocks.at(&cx, b).instrs;
             var i = 0usize;
             while i < instrs.len(&cx) {
-                if instrs.at(&cx, i).op.is(&cx, "alloca") {
+                if instrs.at(&cx, i).op.is(Op::Alloca) {
                     return true;
                 }
                 i = i + 1usize;
@@ -1983,7 +2006,7 @@ exposed(package) impl Plan['k] {
                 let instr = block.instrs.at(&cx, i);
                 let a = instr.args;
                 // A forwarded place has no storage to share.
-                if instr.op.is(&cx, "store") && !self.forwarded.contains(&cx, a.at(&cx, 0usize))
+                if instr.op.is(Op::Store) && !self.forwarded.contains(&cx, a.at(&cx, 0usize))
                     && (seen.contains(&cx, a.at(&cx, 0usize)) || local_names.contains(&cx, a.at(&cx, 0usize))) {
                     let local = a.at(&cx, 0usize);
                     let lying = self.resident_of(&cx, block.label, a.at(&cx, 1usize));
@@ -2094,19 +2117,19 @@ exposed(package) impl Plan['k] {
                 while g < a.len(&cx) {
                     let arg = a.at(&cx, g);
                     let local = if is_place(&cx, arg) { root_of(&cx, arg.text()) } else { Str::from_static(&cx, "") };
-                    let call = instr.op.is(&cx, "call") || instr.op.is(&cx, "trait_call");
-                    let skip = !found.contains(&cx, self.table.intern(@cx, local)) || (call || instr.op.is(&cx, "store")) && !arg.text().eq(&cx, local)
-                        || instr.op.is(&cx, "store") && g == 0usize;
+                    let call = instr.op.is(Op::Call) || instr.op.is(Op::TraitCall);
+                    let skip = !found.contains(&cx, self.table.intern(@cx, local)) || (call || instr.op.is(Op::Store)) && !arg.text().eq(&cx, local)
+                        || instr.op.is(Op::Store) && g == 0usize;
                     if !skip {
-                        var back = instr.op.is(&cx, "load") && arg.text().eq(&cx, local) && reads_once(&cx, reads, instr.lhs.at(&cx, 0usize));
+                        var back = instr.op.is(Op::Load) && arg.text().eq(&cx, local) && reads_once(&cx, reads, instr.lhs.at(&cx, 0usize));
                         if back {
                             var value = instr.lhs.at(&cx, 0usize);
                             var at = reads.at(&cx, value).at(&cx, 0usize);
                             // A value waiting in a forwarded place is read where it is loaded again.
-                            while at < count && block.instrs.at(&cx, at).op.is(&cx, "store") && self.forwarded.contains(&cx, block.instrs.at(&cx, at).args.at(&cx, 0usize)) {
+                            while at < count && block.instrs.at(&cx, at).op.is(Op::Store) && self.forwarded.contains(&cx, block.instrs.at(&cx, at).args.at(&cx, 0usize)) {
                                 let waiting = block.instrs.at(&cx, at).args.at(&cx, 0usize);
                                 var again = at + 1usize;
-                                while !(block.instrs.at(&cx, again).op.is(&cx, "load") && block.instrs.at(&cx, again).args.len(&cx) == 1usize
+                                while !(block.instrs.at(&cx, again).op.is(Op::Load) && block.instrs.at(&cx, again).args.len(&cx) == 1usize
                                     && block.instrs.at(&cx, again).args.at(&cx, 0usize).eq(&cx, waiting)) {
                                     again = again + 1usize;
                                 }
@@ -2116,9 +2139,9 @@ exposed(package) impl Plan['k] {
                             let home = found.at(&cx, self.table.intern(@cx, local));
                             back = if at < count {
                                 let user = block.instrs.at(&cx, at);
-                                if user.op.is(&cx, "store") {
+                                if user.op.is(Op::Store) {
                                     user.args.len(&cx) == 2usize && user.args.at(&cx, 0usize).eq(&cx, home) && user.args.at(&cx, 1usize).eq(&cx, value)
-                                } else if user.op.is(&cx, "construct") && self.is_fused(&cx, block.label, at) {
+                                } else if user.op.is(Op::Construct) && self.is_fused(&cx, block.label, at) {
                                     let target = block.instrs.at(&cx, at + 1usize).args.at(&cx, 0usize);
                                     let parts = match components.get(&cx, (block.label, at)) {
                                         Some(found_parts) => found_parts,
@@ -2252,11 +2275,11 @@ exposed(package) impl Plan['k] {
                         while fits && i < block.instrs.len(&cx) {
                             let instr = block.instrs.at(&cx, i);
                             let a = instr.args;
-                            if instr.op.is(&cx, "load") && is_place(&cx, a.at(&cx, 0usize)) {
+                            if instr.op.is(Op::Load) && is_place(&cx, a.at(&cx, 0usize)) {
                                 if !is_copy(@cx, typed.at(&cx, (block.label, instr.lhs.at(&cx, 0usize)))) {
                                     empty.insert(@cx, a.at(&cx, 0usize));
                                 }
-                            } else if instr.op.is(&cx, "destruct") && a.at(&cx, 0usize).text().starts_with(&cx, Str::from_static(&cx, "&")) {
+                            } else if instr.op.is(Op::Destruct) && a.at(&cx, 0usize).text().starts_with(&cx, Str::from_static(&cx, "&")) {
                                 let ty = match instr.ty {
                                     Some(t) => t,
                                     None => kurs_error(Buffer!::new().put("internal error: a destruct without a type"), no_pos()),
@@ -2264,7 +2287,7 @@ exposed(package) impl Plan['k] {
                                 if !is_copy(@cx, ty) {
                                     empty.insert(@cx, a.at(&cx, 0usize));
                                 }
-                            } else if instr.op.is(&cx, "store") {
+                            } else if instr.op.is(Op::Store) {
                                 let kept: ArenaVec[Name['k], 'k] = ArenaVec::new(@cx);
                                 var m = 0usize;
                                 while m < empty.positions(&cx) {
@@ -2300,13 +2323,13 @@ exposed(package) impl Plan['k] {
 }
 
 forall 'k.
-fn name_place(@cx: Domain!['k], table: Tables['k], named: ArenaMap[Name['k], ArenaVec[(usize, usize, Str['k], Name['k]), 'k], Unkeyed, 'k], use_: (usize, usize, Str['k], Name['k])) {
+fn name_place(@cx: Domain!['k], table: Tables['k], named: ArenaMap[Name['k], ArenaVec[(usize, usize, Op['k], Name['k]), 'k], Unkeyed, 'k], use_: (usize, usize, Op['k], Name['k])) {
     let (_b, _i, _op, path) = use_;
     let key = root_of(&cx, path.text());
     match named.get(&cx, table.intern(@cx, key)) {
         Some(uses) => uses.push(@cx, use_),
         None => {
-            let uses: ArenaVec[(usize, usize, Str['k], Name['k]), 'k] = ArenaVec::new(@cx);
+            let uses: ArenaVec[(usize, usize, Op['k], Name['k]), 'k] = ArenaVec::new(@cx);
             uses.push(@cx, use_);
             let unit = named.insert(@cx, table.intern(@cx, key), uses);
         },
@@ -2395,7 +2418,7 @@ fn kept(&cx: Domain!['k], numbered: Numbered['k], instrs: ArenaVec[Instr['k], 'k
         let instr = instrs.at(&cx, j);
         let op = instr.op;
         let a = instr.args;
-        if op.is(&cx, "store") {
+        if op.is(Op::Store) {
             if overlap(&cx, a.at(&cx, 0usize).text(), path.text())
                 && !(j == end && a.at(&cx, 0usize).eq(&cx, path) && class(&cx, scratch.alias, first, numbered.plain(&cx, base + j, 1usize, a.at(&cx, 1usize))) == c) {
                 return false;
@@ -2447,7 +2470,7 @@ fn stored_back(&cx: Domain!['k], numbered: Numbered['k], label: Name['k], instrs
             g = g + 1usize;
         }
         if named {
-            if !instr.op.is(&cx, "store") {
+            if !instr.op.is(Op::Store) {
                 return false;
             }
             let target = instr.args.at(&cx, 0usize);
@@ -2456,7 +2479,7 @@ fn stored_back(&cx: Domain!['k], numbered: Numbered['k], label: Name['k], instrs
                 return class(&cx, scratch.alias, first, value) == back;
             }
             let made = instrs.at(&cx, s - 1usize);
-            if !made.op.is(&cx, "construct") || value != numbered.result(&cx, base + s - 1usize, 0usize) || !components.contains(&cx, (label, s - 1usize)) {
+            if !made.op.is(Op::Construct) || value != numbered.result(&cx, base + s - 1usize, 0usize) || !components.contains(&cx, (label, s - 1usize)) {
                 return false;
             }
             let parts = components.at(&cx, (label, s - 1usize));

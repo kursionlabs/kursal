@@ -5,7 +5,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Iterable, Mapping, Sequence, Set
 from typing import Optional
-from .core import (ATOMIC_OPS, BIT_COUNTS, FLOAT_OPS, UNSAFE_OPS, BOOL, BRAND, COPY, FLOATS, INTEGERS, U32, UNIT, USIZE, Array, Brand, Obligation, Ownership, Enum, Exists, Fn,
+from .core import (Op, ArithOp, OrderOp, EqualityOp, BitsOp, BitCountOp, FloatOp, AtomicOp, Operation, UNSAFE_OPS, BOOL, BRAND, COPY, FLOATS, INTEGERS, U32, UNIT, USIZE, Array, Brand, Obligation, Ownership, Enum, Exists, Fn,
                    Foreach, Jmp, Jnz, Named, Never, NonNull, Prim, Ptr, Ret, Skolem, Struct, Switch, Tuple,
                    Unreachable, Type, Kind, Program, Fun, Instance, Param, Premise, Block, Instr, Terminator, Edge, ModuleId,
                    ancestor_in, method_renaming, overlap, prefix, root_of)
@@ -20,10 +20,6 @@ from .literals import valid_literal
 from .places import PlaceRules, Places, segments
 from .unify import Candidates, match_head
 
-ARITH = {"add", "sub", "mul", "div", "mod"}
-ORDER = {"lt", "le", "gt", "ge"}
-EQUALITY = {"eq", "ne"}
-BITS = {"bit_and", "bit_or", "bit_xor", "shl", "shr"}
 ORDERINGS = {"relaxed", "acquire", "release", "acq_rel", "seq_cst"}
 CAS_FAILURE = {"relaxed": {"relaxed"}, "acquire": {"relaxed", "acquire"}, "release": {"relaxed"},
                "acq_rel": {"relaxed", "acquire"}, "seq_cst": {"relaxed", "acquire", "seq_cst"}}
@@ -646,15 +642,15 @@ class Checker(PlaceRules):
             self.fail("operands_differ")
         name = x.name if isinstance(x, Prim) else None
         integer, floating = name in INTEGERS, name in FLOATS
-        if instr.op in ORDER or instr.op in ARITH - {"mod"}:
+        if isinstance(instr.op, OrderOp) or isinstance(instr.op, ArithOp) and instr.op is not ArithOp.MOD:
             ok = integer or floating
-        elif instr.op in BITS | {"mod"}:
+        elif isinstance(instr.op, BitsOp) or instr.op is ArithOp.MOD:
             ok = integer
         else:
             ok = isinstance(x, (Prim, Ptr, NonNull))
         if not ok:
             self.fail("does_apply")
-        return BOOL if instr.op in ORDER | EQUALITY else x
+        return BOOL if isinstance(instr.op, (OrderOp, EqualityOp)) else x
 
     def op_call(self, instr: Instr) -> Type:
         ptypes, ret, unsafe, places, shared = self.signature(instr)
@@ -883,7 +879,8 @@ class Checker(PlaceRules):
             self.fail("raw_access_at_zero_size" if self.types.closed(ty) else "raw_access_needs_sized")
 
     def atomic(self, instr: Instr) -> Type:
-        kind = ATOMIC_OPS[instr.op]
+        assert isinstance(instr.op, AtomicOp)
+        kind = instr.op.kind
         if len(instr.args) != ATOMIC_ARITY[kind]:
             self.fail("atomic_operand_count")
         order = instr.lit
@@ -1083,51 +1080,51 @@ class Checker(PlaceRules):
 
 
 # The typing rule of each operation, which gives the types of the results an instruction produces.
-OPERATIONS: dict[str, Callable[[Checker, Instr], Type | list[Type]]] = {
-    "const": Checker.op_const,
-    "copy": Checker.op_copy,
-    "construct": Checker.op_construct,
-    "destruct": Checker.op_destruct,
-    "construct_variant": Checker.op_construct_variant,
-    "variant_tag": Checker.op_variant_tag,
-    "int_cast": Checker.op_int_cast,
-    "float_cast": Checker.op_float_cast,
-    "to_ptr": Checker.op_to_ptr,
-    "cast": Checker.op_cast,
-    "call": Checker.op_call,
-    "trait_call": Checker.op_trait_call,
-    "fn": Checker.op_fn,
-    "alloca": Checker.op_alloca,
-    "sizeof": Checker.op_sizeof,
-    "data": Checker.op_data,
-    "static_brand": Checker.op_static_brand,
-    "obligation": Checker.op_obligation,
-    "ownership": Checker.op_ownership,
-    "fresh": Checker.op_fresh,
-    "trap": Checker.op_trap,
-    **{name: Checker.op_bit_count for name in BIT_COUNTS},
-    **{name: Checker.op_float for name in FLOAT_OPS},
-    "pack": Checker.op_pack,
-    "open": Checker.op_open,
-    "ptr_load": Checker.op_ptr_load,
-    "ptr_load_volatile": Checker.op_ptr_load_volatile,
-    "ptr_store": Checker.op_ptr_store,
-    "ptr_offset": Checker.op_ptr_offset,
-    "ptr_store_volatile": Checker.op_ptr_store_volatile,
-    "load": Checker.op_load,
-    "store": Checker.op_store,
-    "foreach": Checker.op_foreach,
-    **{name: Checker.primitive for name in sorted(ARITH | ORDER | EQUALITY | BITS)},
-    **{name: Checker.atomic for name in ATOMIC_OPS},
+OPERATIONS: dict[Operation, Callable[[Checker, Instr], Type | list[Type]]] = {
+    Op.CONST: Checker.op_const,
+    Op.COPY: Checker.op_copy,
+    Op.CONSTRUCT: Checker.op_construct,
+    Op.DESTRUCT: Checker.op_destruct,
+    Op.CONSTRUCT_VARIANT: Checker.op_construct_variant,
+    Op.VARIANT_TAG: Checker.op_variant_tag,
+    Op.INT_CAST: Checker.op_int_cast,
+    Op.FLOAT_CAST: Checker.op_float_cast,
+    Op.TO_PTR: Checker.op_to_ptr,
+    Op.CAST: Checker.op_cast,
+    Op.CALL: Checker.op_call,
+    Op.TRAIT_CALL: Checker.op_trait_call,
+    Op.FN: Checker.op_fn,
+    Op.ALLOCA: Checker.op_alloca,
+    Op.SIZEOF: Checker.op_sizeof,
+    Op.DATA: Checker.op_data,
+    Op.STATIC_BRAND: Checker.op_static_brand,
+    Op.OBLIGATION: Checker.op_obligation,
+    Op.OWNERSHIP: Checker.op_ownership,
+    Op.FRESH: Checker.op_fresh,
+    Op.TRAP: Checker.op_trap,
+    **{op: Checker.op_bit_count for op in BitCountOp},
+    **{op: Checker.op_float for op in FloatOp},
+    Op.PACK: Checker.op_pack,
+    Op.OPEN: Checker.op_open,
+    Op.PTR_LOAD: Checker.op_ptr_load,
+    Op.PTR_LOAD_VOLATILE: Checker.op_ptr_load_volatile,
+    Op.PTR_STORE: Checker.op_ptr_store,
+    Op.PTR_OFFSET: Checker.op_ptr_offset,
+    Op.PTR_STORE_VOLATILE: Checker.op_ptr_store_volatile,
+    Op.LOAD: Checker.op_load,
+    Op.STORE: Checker.op_store,
+    Op.FOREACH: Checker.op_foreach,
+    **{op: Checker.primitive for family in (ArithOp, OrderOp, EqualityOp, BitsOp) for op in family},
+    **{op: Checker.atomic for op in AtomicOp},
 }
 
 # The operands of each instruction whose operands are a fixed number of names, which the reader leaves
 # uncounted. The reader shapes the others' operands, and `primitive`, `atomic` and `op_bit_count` count
 # their own.
-OPERAND_COUNTS = {
-    "static_brand": 0, "obligation": 0, "ownership": 0, "fresh": 0, "trap": 0,
-    "copy": 1, "data": 1, "load": 1, "ptr_load": 1, "ptr_load_volatile": 1,
-    "store": 2, "ptr_store": 2, "ptr_store_volatile": 2, "ptr_offset": 2,
+OPERAND_COUNTS: dict[Operation, int] = {
+    Op.STATIC_BRAND: 0, Op.OBLIGATION: 0, Op.OWNERSHIP: 0, Op.FRESH: 0, Op.TRAP: 0,
+    Op.COPY: 1, Op.DATA: 1, Op.LOAD: 1, Op.PTR_LOAD: 1, Op.PTR_LOAD_VOLATILE: 1,
+    Op.STORE: 2, Op.PTR_STORE: 2, Op.PTR_STORE_VOLATILE: 2, Op.PTR_OFFSET: 2,
 }
 
 

@@ -848,7 +848,7 @@ class UnsafeOperationTests(unittest.TestCase):
 
     def test_every_unsafe_operation_is_covered(self):
         from kursal.core import UNSAFE_OPS
-        self.assertEqual(set(UNSAFE_INSTRUCTIONS), set(UNSAFE_OPS))
+        self.assertEqual(set(UNSAFE_INSTRUCTIONS), {op.text for op in UNSAFE_OPS})
 
     def test_a_missing_marker_is_rejected(self):
         for op, instr in UNSAFE_INSTRUCTIONS.items():

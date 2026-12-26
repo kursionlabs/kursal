@@ -13,7 +13,7 @@ use std::buffer::Buffer!;
 use std::fmt::Write;
 use std::option::Option;
 use std::collections::arena_map::ArenaMap;
-use package::kurs::core::{Binding, Block, Fun, Inline, Instance, Instr, ModuleId, Name, Program, Tables, Terminator, Type};
+use package::kurs::core::{Op, Binding, Block, Fun, Inline, Instance, Instr, ModuleId, Name, Program, Tables, Terminator, Type};
 use package::kurs::core as C;
 use package::kurs::readable::type_text;
 use package::resolve::resolver::Resolver;
@@ -44,9 +44,9 @@ fn require(@cx: Domain!['k], r: Resolver['k], program: Program['k], types: Types
 
 // An instruction of the wrapper, at the entry's position.
 forall 'k.
-fn instr(@cx: Domain!['k], table: Tables['k], lhs: Str['static], op: Str['static], args: ArenaVec[Name['k], 'k], ty: Option[Type['k]], tys: ArenaVec[Type['k], 'k],
+fn instr(@cx: Domain!['k], table: Tables['k], lhs: Str['static], op: Op['k], args: ArenaVec[Name['k], 'k], ty: Option[Type['k]], tys: ArenaVec[Type['k], 'k],
     lit: Option[Str['k]], is_unsafe: bool, fun: Fun['k]) -> Instr['k] {
-    Instr.{ lhs: ArenaVec::one(@cx, table.name(@cx, lhs)), op: Str::from_static(&cx, op), args, ty, tys, lit, is_unsafe,
+    Instr.{ lhs: ArenaVec::one(@cx, table.name(@cx, lhs)), op, args, ty, tys, lit, is_unsafe,
         binders: ArenaVec::new(@cx), pos: fun.pos }
 }
 
@@ -198,21 +198,21 @@ fn add_entry(@cx: Domain!['k], table: Tables['k], r: Resolver['k], program: Prog
         args.push(@cx, table.name(@cx, "from_args"));
         args.push(@cx, table.name(@cx, "%count"));
         args.push(@cx, table.name(@cx, "%values"));
-        instrs.push(@cx, instr(@cx, table, "%args", "trait_call", args, Option::None, ArenaVec::one(@cx, fun.ptypes.at(&cx, 0usize)), Option::None, true, fun));
+        instrs.push(@cx, instr(@cx, table, "%args", Op::TraitCall, args, Option::None, ArenaVec::one(@cx, fun.ptypes.at(&cx, 0usize)), Option::None, true, fun));
         call_args.push(@cx, table.name(@cx, "%args"));
     }
-    instrs.push(@cx, instr(@cx, table, "%result", "call", call_args, Option::None, ArenaVec::new(@cx), Option::None, false, fun));
+    instrs.push(@cx, instr(@cx, table, "%result", Op::Call, call_args, Option::None, ArenaVec::new(@cx), Option::None, false, fun));
     var status = table.name(@cx, "%status");
     if equal(@cx, fun.ret, i32) {
         status = table.name(@cx, "%result");
     } else if equal(@cx, fun.ret, table.unit(@cx)) {
-        instrs.push(@cx, instr(@cx, table, "%status", "const", ArenaVec::new(@cx), Option::Some.(i32), ArenaVec::new(@cx), Option::Some.(Str::from_static(&cx, "0")), false, fun));
+        instrs.push(@cx, instr(@cx, table, "%status", Op::Const, ArenaVec::new(@cx), Option::Some.(i32), ArenaVec::new(@cx), Option::Some.(Str::from_static(&cx, "0")), false, fun));
     } else {
         let args = ArenaVec::new(@cx);
         args.push(@cx, table.name(@cx, EXIT_STATUS));
         args.push(@cx, table.name(@cx, "exit_status"));
         args.push(@cx, table.name(@cx, "%result"));
-        instrs.push(@cx, instr(@cx, table, "%status", "trait_call", args, Option::None, ArenaVec::one(@cx, fun.ret), Option::None, false, fun));
+        instrs.push(@cx, instr(@cx, table, "%status", Op::TraitCall, args, Option::None, ArenaVec::one(@cx, fun.ret), Option::None, false, fun));
     }
     let ptypes: ArenaVec[Type['k], 'k] = ArenaVec::new(@cx);
     var p = 0usize;

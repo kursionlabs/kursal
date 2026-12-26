@@ -106,41 +106,69 @@ fn is_prim(&cx: Domain!['k], name: Str['k]) -> bool {
     is_integer(&cx, name) || is_float(&cx, name) || name.is(&cx, "bool")
 }
 
-// The kind of an atomic operation, if `op` is one: one per atomic method of `*T` (`ptr_atomic_` and
-// the kind, whatever the method's own name), and the fence, which takes no pointer. Each carries its
-// ordering.
-forall 'k.
-fn atomic_kind(&cx: Domain!['k], op: Str['k]) -> Option[Str['k]] {
-    if op.is(&cx, "fence") {
-        return Option::Some.(op);
-    }
-    let prefix = Str::from_static(&cx, "ptr_atomic_");
-    if !op.starts_with(&cx, prefix) {
-        return Option::None;
-    }
-    let kind = op.skip(prefix.len());
-    if kind.is(&cx, "load") || kind.is(&cx, "store") || kind.is(&cx, "swap") || kind.is(&cx, "compare_exchange")
-        || kind.is(&cx, "fetch_add") || kind.is(&cx, "fetch_sub") || kind.is(&cx, "fetch_and") || kind.is(&cx, "fetch_or")
-        || kind.is(&cx, "fetch_xor") {
-        Option::Some.(kind)
-    } else {
-        Option::None
-    }
+// The arithmetic.
+exposed enum ArithOp {
+    Add,
+    Sub,
+    Mul,
+    Div,
+    Mod,
 }
 
-// The operations that need an unsafe context: the instruction's `(unsafe ...)` marker, or an unsafe
-// function.
-forall 'k.
-fn is_unsafe_op(&cx: Domain!['k], op: Str['k]) -> bool {
-    op.is(&cx, "cast") || op.is(&cx, "alloca") || op.is(&cx, "static_brand") || op.is(&cx, "ptr_load") || op.is(&cx, "ptr_store")
-        || op.is(&cx, "ptr_load_volatile") || op.is(&cx, "ptr_store_volatile") || op.is(&cx, "ptr_offset")
-        || atomic_kind(&cx, op).is_some()
+// The orderings.
+exposed enum OrderOp {
+    Lt,
+    Le,
+    Gt,
+    Ge,
 }
 
-// The operation an instruction performs, one per rule: the checker's typing rule (`check_instr`) and
-// the C it is written as (`instr`) each match on it. The families share a rule: the bit counts, the
-// float builtins, the arithmetic, order, equality and bit operations, and the atomics; each reads which
-// one from the instruction's own text.
+// The equalities.
+exposed enum EqualityOp {
+    Eq,
+    Ne,
+}
+
+// The bit operations.
+exposed enum BitsOp {
+    BitAnd,
+    BitOr,
+    BitXor,
+    Shl,
+    Shr,
+}
+
+// The bit counts of an integer, each a `u32`.
+exposed enum BitCountOp {
+    CountOnes,
+    LeadingZeros,
+    TrailingZeros,
+}
+
+// The float builtins.
+exposed enum FloatOp {
+    Sqrt,
+}
+
+// The atomics: one per atomic method of `*T`, written `ptr_atomic_` and the kind, and the fence.
+exposed enum AtomicOp {
+    Load,
+    Store,
+    Swap,
+    CompareExchange,
+    FetchAdd,
+    FetchSub,
+    FetchAnd,
+    FetchOr,
+    FetchXor,
+    Fence,
+}
+
+// The operation an instruction performs. The checker's typing rule (`check_instr`) and the C it is
+// written as (`instr`) each match on it; a family shares a typing rule and names its member. An
+// operation KURS does not know stays `Unknown`, so a program that names one still reads and prints,
+// and the checker rejects it.
+forall 'k.
 exposed enum Op {
     Const,
     Copy,
@@ -173,96 +201,369 @@ exposed enum Op {
     Load,
     Store,
     Foreach,
-    BitCount,
-    Float,
-    Arith,
-    Order,
-    Equality,
-    Bits,
-    Atomic,
+    Arith(ArithOp),
+    Order(OrderOp),
+    Equality(EqualityOp),
+    Bits(BitsOp),
+    BitCount(BitCountOp),
+    Float(FloatOp),
+    Atomic(AtomicOp),
+    Unknown(Name['k]),
 }
 
-// The operation `op` names, if it names one.
+// The operation written `text`.
 forall 'k.
-fn op_of(&cx: Domain!['k], op: Str['k]) -> Option[Op] {
-    if op.is(&cx, "const") {
-        Option::Some.(Op::Const)
-    } else if op.is(&cx, "copy") {
-        Option::Some.(Op::Copy)
-    } else if op.is(&cx, "construct") {
-        Option::Some.(Op::Construct)
-    } else if op.is(&cx, "destruct") {
-        Option::Some.(Op::Destruct)
-    } else if op.is(&cx, "construct_variant") {
-        Option::Some.(Op::ConstructVariant)
-    } else if op.is(&cx, "variant_tag") {
-        Option::Some.(Op::VariantTag)
-    } else if op.is(&cx, "int_cast") {
-        Option::Some.(Op::IntCast)
-    } else if op.is(&cx, "float_cast") {
-        Option::Some.(Op::FloatCast)
-    } else if op.is(&cx, "to_ptr") {
-        Option::Some.(Op::ToPtr)
-    } else if op.is(&cx, "cast") {
-        Option::Some.(Op::Cast)
-    } else if op.is(&cx, "call") {
-        Option::Some.(Op::Call)
-    } else if op.is(&cx, "trait_call") {
-        Option::Some.(Op::TraitCall)
-    } else if op.is(&cx, "fn") {
-        Option::Some.(Op::Fn)
-    } else if op.is(&cx, "alloca") {
-        Option::Some.(Op::Alloca)
-    } else if op.is(&cx, "sizeof") {
-        Option::Some.(Op::Sizeof)
-    } else if op.is(&cx, "data") {
-        Option::Some.(Op::Data)
-    } else if op.is(&cx, "static_brand") {
-        Option::Some.(Op::StaticBrand)
-    } else if op.is(&cx, "obligation") {
-        Option::Some.(Op::Obligation)
-    } else if op.is(&cx, "ownership") {
-        Option::Some.(Op::Ownership)
-    } else if op.is(&cx, "fresh") {
-        Option::Some.(Op::Fresh)
-    } else if op.is(&cx, "trap") {
-        Option::Some.(Op::Trap)
-    } else if op.is(&cx, "pack") {
-        Option::Some.(Op::Pack)
-    } else if op.is(&cx, "open") {
-        Option::Some.(Op::Open)
-    } else if op.is(&cx, "ptr_load") {
-        Option::Some.(Op::PtrLoad)
-    } else if op.is(&cx, "ptr_load_volatile") {
-        Option::Some.(Op::PtrLoadVolatile)
-    } else if op.is(&cx, "ptr_store") {
-        Option::Some.(Op::PtrStore)
-    } else if op.is(&cx, "ptr_store_volatile") {
-        Option::Some.(Op::PtrStoreVolatile)
-    } else if op.is(&cx, "ptr_offset") {
-        Option::Some.(Op::PtrOffset)
-    } else if op.is(&cx, "load") {
-        Option::Some.(Op::Load)
-    } else if op.is(&cx, "store") {
-        Option::Some.(Op::Store)
-    } else if op.is(&cx, "foreach") {
-        Option::Some.(Op::Foreach)
-    } else if is_bit_count(&cx, op) {
-        Option::Some.(Op::BitCount)
-    } else if is_float_op(&cx, op) {
-        Option::Some.(Op::Float)
-    } else if op.is(&cx, "add") || op.is(&cx, "sub") || op.is(&cx, "mul") || op.is(&cx, "div") || op.is(&cx, "mod") {
-        Option::Some.(Op::Arith)
-    } else if op.is(&cx, "lt") || op.is(&cx, "le") || op.is(&cx, "gt") || op.is(&cx, "ge") {
-        Option::Some.(Op::Order)
-    } else if op.is(&cx, "eq") || op.is(&cx, "ne") {
-        Option::Some.(Op::Equality)
-    } else if op.is(&cx, "bit_and") || op.is(&cx, "bit_or") || op.is(&cx, "bit_xor") || op.is(&cx, "shl") || op.is(&cx, "shr") {
-        Option::Some.(Op::Bits)
-    } else if atomic_kind(&cx, op).is_some() {
-        Option::Some.(Op::Atomic)
+fn op_of(@cx: Domain!['k], table: Tables['k], text: Str['k]) -> Op['k] {
+    if text.is(&cx, "const") {
+        Op::Const
+    } else if text.is(&cx, "copy") {
+        Op::Copy
+    } else if text.is(&cx, "construct") {
+        Op::Construct
+    } else if text.is(&cx, "destruct") {
+        Op::Destruct
+    } else if text.is(&cx, "construct_variant") {
+        Op::ConstructVariant
+    } else if text.is(&cx, "variant_tag") {
+        Op::VariantTag
+    } else if text.is(&cx, "int_cast") {
+        Op::IntCast
+    } else if text.is(&cx, "float_cast") {
+        Op::FloatCast
+    } else if text.is(&cx, "to_ptr") {
+        Op::ToPtr
+    } else if text.is(&cx, "cast") {
+        Op::Cast
+    } else if text.is(&cx, "call") {
+        Op::Call
+    } else if text.is(&cx, "trait_call") {
+        Op::TraitCall
+    } else if text.is(&cx, "fn") {
+        Op::Fn
+    } else if text.is(&cx, "alloca") {
+        Op::Alloca
+    } else if text.is(&cx, "sizeof") {
+        Op::Sizeof
+    } else if text.is(&cx, "data") {
+        Op::Data
+    } else if text.is(&cx, "static_brand") {
+        Op::StaticBrand
+    } else if text.is(&cx, "obligation") {
+        Op::Obligation
+    } else if text.is(&cx, "ownership") {
+        Op::Ownership
+    } else if text.is(&cx, "fresh") {
+        Op::Fresh
+    } else if text.is(&cx, "trap") {
+        Op::Trap
+    } else if text.is(&cx, "pack") {
+        Op::Pack
+    } else if text.is(&cx, "open") {
+        Op::Open
+    } else if text.is(&cx, "ptr_load") {
+        Op::PtrLoad
+    } else if text.is(&cx, "ptr_load_volatile") {
+        Op::PtrLoadVolatile
+    } else if text.is(&cx, "ptr_store") {
+        Op::PtrStore
+    } else if text.is(&cx, "ptr_store_volatile") {
+        Op::PtrStoreVolatile
+    } else if text.is(&cx, "ptr_offset") {
+        Op::PtrOffset
+    } else if text.is(&cx, "load") {
+        Op::Load
+    } else if text.is(&cx, "store") {
+        Op::Store
+    } else if text.is(&cx, "foreach") {
+        Op::Foreach
+    } else if text.is(&cx, "add") {
+        Op::Arith.(ArithOp::Add)
+    } else if text.is(&cx, "sub") {
+        Op::Arith.(ArithOp::Sub)
+    } else if text.is(&cx, "mul") {
+        Op::Arith.(ArithOp::Mul)
+    } else if text.is(&cx, "div") {
+        Op::Arith.(ArithOp::Div)
+    } else if text.is(&cx, "mod") {
+        Op::Arith.(ArithOp::Mod)
+    } else if text.is(&cx, "lt") {
+        Op::Order.(OrderOp::Lt)
+    } else if text.is(&cx, "le") {
+        Op::Order.(OrderOp::Le)
+    } else if text.is(&cx, "gt") {
+        Op::Order.(OrderOp::Gt)
+    } else if text.is(&cx, "ge") {
+        Op::Order.(OrderOp::Ge)
+    } else if text.is(&cx, "eq") {
+        Op::Equality.(EqualityOp::Eq)
+    } else if text.is(&cx, "ne") {
+        Op::Equality.(EqualityOp::Ne)
+    } else if text.is(&cx, "bit_and") {
+        Op::Bits.(BitsOp::BitAnd)
+    } else if text.is(&cx, "bit_or") {
+        Op::Bits.(BitsOp::BitOr)
+    } else if text.is(&cx, "bit_xor") {
+        Op::Bits.(BitsOp::BitXor)
+    } else if text.is(&cx, "shl") {
+        Op::Bits.(BitsOp::Shl)
+    } else if text.is(&cx, "shr") {
+        Op::Bits.(BitsOp::Shr)
+    } else if text.is(&cx, "count_ones") {
+        Op::BitCount.(BitCountOp::CountOnes)
+    } else if text.is(&cx, "leading_zeros") {
+        Op::BitCount.(BitCountOp::LeadingZeros)
+    } else if text.is(&cx, "trailing_zeros") {
+        Op::BitCount.(BitCountOp::TrailingZeros)
+    } else if text.is(&cx, "sqrt") {
+        Op::Float.(FloatOp::Sqrt)
+    } else if text.is(&cx, "ptr_atomic_load") {
+        Op::Atomic.(AtomicOp::Load)
+    } else if text.is(&cx, "ptr_atomic_store") {
+        Op::Atomic.(AtomicOp::Store)
+    } else if text.is(&cx, "ptr_atomic_swap") {
+        Op::Atomic.(AtomicOp::Swap)
+    } else if text.is(&cx, "ptr_atomic_compare_exchange") {
+        Op::Atomic.(AtomicOp::CompareExchange)
+    } else if text.is(&cx, "ptr_atomic_fetch_add") {
+        Op::Atomic.(AtomicOp::FetchAdd)
+    } else if text.is(&cx, "ptr_atomic_fetch_sub") {
+        Op::Atomic.(AtomicOp::FetchSub)
+    } else if text.is(&cx, "ptr_atomic_fetch_and") {
+        Op::Atomic.(AtomicOp::FetchAnd)
+    } else if text.is(&cx, "ptr_atomic_fetch_or") {
+        Op::Atomic.(AtomicOp::FetchOr)
+    } else if text.is(&cx, "ptr_atomic_fetch_xor") {
+        Op::Atomic.(AtomicOp::FetchXor)
+    } else if text.is(&cx, "fence") {
+        Op::Atomic.(AtomicOp::Fence)
     } else {
-        Option::None
+        Op::Unknown.(table.intern(@cx, text))
+    }
+}
+
+forall 'k.
+exposed(package) impl Op['k] {
+    // The operation as KURS writes it.
+    fn text(self, &cx: Domain!['k]) -> Str['k] {
+        Str::from_static(&cx, match self {
+            Const => "const",
+            Copy => "copy",
+            Construct => "construct",
+            Destruct => "destruct",
+            ConstructVariant => "construct_variant",
+            VariantTag => "variant_tag",
+            IntCast => "int_cast",
+            FloatCast => "float_cast",
+            ToPtr => "to_ptr",
+            Cast => "cast",
+            Call => "call",
+            TraitCall => "trait_call",
+            Fn => "fn",
+            Alloca => "alloca",
+            Sizeof => "sizeof",
+            Data => "data",
+            StaticBrand => "static_brand",
+            Obligation => "obligation",
+            Ownership => "ownership",
+            Fresh => "fresh",
+            Trap => "trap",
+            Pack => "pack",
+            Open => "open",
+            PtrLoad => "ptr_load",
+            PtrLoadVolatile => "ptr_load_volatile",
+            PtrStore => "ptr_store",
+            PtrStoreVolatile => "ptr_store_volatile",
+            PtrOffset => "ptr_offset",
+            Load => "load",
+            Store => "store",
+            Foreach => "foreach",
+            Arith(x) => match x {
+                Add => "add",
+                Sub => "sub",
+                Mul => "mul",
+                Div => "div",
+                Mod => "mod",
+            },
+            Order(x) => match x {
+                Lt => "lt",
+                Le => "le",
+                Gt => "gt",
+                Ge => "ge",
+            },
+            Equality(x) => match x {
+                Eq => "eq",
+                Ne => "ne",
+            },
+            Bits(x) => match x {
+                BitAnd => "bit_and",
+                BitOr => "bit_or",
+                BitXor => "bit_xor",
+                Shl => "shl",
+                Shr => "shr",
+            },
+            BitCount(x) => match x {
+                CountOnes => "count_ones",
+                LeadingZeros => "leading_zeros",
+                TrailingZeros => "trailing_zeros",
+            },
+            Float(x) => match x {
+                Sqrt => "sqrt",
+            },
+            Atomic(x) => match x {
+                Load => "ptr_atomic_load",
+                Store => "ptr_atomic_store",
+                Swap => "ptr_atomic_swap",
+                CompareExchange => "ptr_atomic_compare_exchange",
+                FetchAdd => "ptr_atomic_fetch_add",
+                FetchSub => "ptr_atomic_fetch_sub",
+                FetchAnd => "ptr_atomic_fetch_and",
+                FetchOr => "ptr_atomic_fetch_or",
+                FetchXor => "ptr_atomic_fetch_xor",
+                Fence => "fence",
+            },
+            Unknown(name) => return name.text(),
+        })
+    }
+
+    // A number for each operation KURS knows; every unknown one shares the last.
+    #[inline(always)]
+    fn code(self) -> u32 {
+        match self {
+            Const => 0u32,
+            Copy => 1u32,
+            Construct => 2u32,
+            Destruct => 3u32,
+            ConstructVariant => 4u32,
+            VariantTag => 5u32,
+            IntCast => 6u32,
+            FloatCast => 7u32,
+            ToPtr => 8u32,
+            Cast => 9u32,
+            Call => 10u32,
+            TraitCall => 11u32,
+            Fn => 12u32,
+            Alloca => 13u32,
+            Sizeof => 14u32,
+            Data => 15u32,
+            StaticBrand => 16u32,
+            Obligation => 17u32,
+            Ownership => 18u32,
+            Fresh => 19u32,
+            Trap => 20u32,
+            Pack => 21u32,
+            Open => 22u32,
+            PtrLoad => 23u32,
+            PtrLoadVolatile => 24u32,
+            PtrStore => 25u32,
+            PtrStoreVolatile => 26u32,
+            PtrOffset => 27u32,
+            Load => 28u32,
+            Store => 29u32,
+            Foreach => 30u32,
+            Arith(x) => match x {
+                Add => 31u32,
+                Sub => 32u32,
+                Mul => 33u32,
+                Div => 34u32,
+                Mod => 35u32,
+            },
+            Order(x) => match x {
+                Lt => 36u32,
+                Le => 37u32,
+                Gt => 38u32,
+                Ge => 39u32,
+            },
+            Equality(x) => match x {
+                Eq => 40u32,
+                Ne => 41u32,
+            },
+            Bits(x) => match x {
+                BitAnd => 42u32,
+                BitOr => 43u32,
+                BitXor => 44u32,
+                Shl => 45u32,
+                Shr => 46u32,
+            },
+            BitCount(x) => match x {
+                CountOnes => 47u32,
+                LeadingZeros => 48u32,
+                TrailingZeros => 49u32,
+            },
+            Float(x) => match x {
+                Sqrt => 50u32,
+            },
+            Atomic(x) => match x {
+                Load => 51u32,
+                Store => 52u32,
+                Swap => 53u32,
+                CompareExchange => 54u32,
+                FetchAdd => 55u32,
+                FetchSub => 56u32,
+                FetchAnd => 57u32,
+                FetchOr => 58u32,
+                FetchXor => 59u32,
+                Fence => 60u32,
+            },
+            Unknown(_name) => 61u32,
+        }
+    }
+
+    // Whether this is the operation `other`, one KURS knows.
+    #[inline(always)]
+    fn is(self, other: Op['k]) -> bool {
+        self.code() == other.code()
+    }
+
+    // Whether the operation is one of the atomics.
+    fn is_atomic(self) -> bool {
+        match self {
+            Atomic(_a) => true,
+            _ => false,
+        }
+    }
+
+    // Whether the operation needs an unsafe context: the instruction's `(unsafe ...)` marker, or an
+    // unsafe function.
+    fn is_unsafe(self) -> bool {
+        match self {
+            Cast => true,
+            Alloca => true,
+            StaticBrand => true,
+            PtrLoad => true,
+            PtrStore => true,
+            PtrLoadVolatile => true,
+            PtrStoreVolatile => true,
+            PtrOffset => true,
+            Atomic(_a) => true,
+            _ => false,
+        }
+    }
+}
+
+// An operation formats as KURS writes it.
+forall W, 'k where Write[W].
+instance Format[Op['k], W, Domain!['k]] {
+    fn format(&cx: Domain!['k], &value: Op['k], out: W) -> W {
+        out.write(&cx, value.text(&cx))
+    }
+}
+
+forall 'k.
+exposed(package) impl AtomicOp {
+    // The atomic's kind as its ordering rules and messages name it: `load` for `ptr_atomic_load`.
+    fn kind(self, &cx: Domain!['k]) -> Str['k] {
+        Str::from_static(&cx, match self {
+            Load => "load",
+            Store => "store",
+            Swap => "swap",
+            CompareExchange => "compare_exchange",
+            FetchAdd => "fetch_add",
+            FetchSub => "fetch_sub",
+            FetchAnd => "fetch_and",
+            FetchOr => "fetch_or",
+            FetchXor => "fetch_xor",
+            Fence => "fence",
+        })
     }
 }
 
@@ -1209,7 +1510,7 @@ fn takes_lent_closure(&cx: Domain!['k], ptypes: ArenaVec[Type['k], 'k], places: 
 forall 'k.
 exposed struct Instr {
     lhs: ArenaVec[Name['k], 'k],
-    op: Str['k],
+    op: Op['k],
     args: ArenaVec[Name['k], 'k],
     // the type operand
     ty: Option[Type['k]],

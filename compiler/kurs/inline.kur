@@ -22,7 +22,7 @@ use std::buffer::Buffer!;
 use std::fmt::Write;
 use std::option::Option;
 use package::check::checker::FunKey;
-use package::kurs::core::{Binding, Block, Fun, Inline, Instance, Instr, Kind, ModuleId, Name, Param, Premise, Program, Tables, Terminator, Type, root_of};
+use package::kurs::core::{Binding, Block, Fun, Inline, Instance, Instr, Kind, ModuleId, Name, Op, Param, Premise, Program, Tables, Terminator, Type, root_of};
 use package::types::ops::{Fresh, free_brands, subst};
 
 // How many times inlining runs over the program: a forwarder may forward to a forwarder.
@@ -93,7 +93,7 @@ fn one_block(&cx: Domain!['k], fun: Fun['k]) -> Option[Name['k]] {
     var i = 0usize;
     while i < block.instrs.len(&cx) {
         let instr = block.instrs.at(&cx, i);
-        if instr.op.is(&cx, "alloca") || instr.op.is(&cx, "open") || instr.op.is(&cx, "fresh") || !instr.binders.is_empty(&cx) {
+        if instr.op.is(Op::Alloca) || instr.op.is(Op::Open) || instr.op.is(Op::Fresh) || !instr.binders.is_empty(&cx) {
             return Option::None;
         }
         var l = 0usize;
@@ -121,9 +121,9 @@ fn forwarder(&cx: Domain!['k], fun: Fun['k], program: Program['k]) -> bool {
     let block = fun.blocks.at(&cx, 0usize);
     let n = block.instrs.len(&cx);
     let call = block.instrs.at(&cx, n - 1usize);
-    let named = if call.op.is(&cx, "trait_call") {
+    let named = if call.op.is(Op::TraitCall) {
         2usize
-    } else if call.op.is(&cx, "call") {
+    } else if call.op.is(Op::Call) {
         1usize
     } else {
         return false;
@@ -146,12 +146,12 @@ fn forwarder(&cx: Domain!['k], fun: Fun['k], program: Program['k]) -> bool {
     while i + 1usize < n {
         let instr = block.instrs.at(&cx, i);
         // No `const`: a body passing a constant on is its callee specialized there, shared (`inline.py`).
-        let moves = instr.op.is(&cx, "copy") || instr.op.is(&cx, "load") || instr.op.is(&cx, "store")
-            || instr.op.is(&cx, "construct");
+        let moves = instr.op.is(Op::Copy) || instr.op.is(Op::Load) || instr.op.is(Op::Store)
+            || instr.op.is(Op::Construct);
         if !moves || instr.is_unsafe || !all_whole(&cx, instr.args, 0usize) {
             return false;
         }
-        if instr.op.is(&cx, "construct") {
+        if instr.op.is(Op::Construct) {
             // Only `()` or a unit struct: a forwarder forms no type its caller does not have
             // (`inline.py`).
             match instr.ty {
@@ -210,7 +210,7 @@ fn count_uses(@cx: Domain!['k], found: ArenaMap[Name['k], usize, Unkeyed, 'k], f
         var i = 0usize;
         while i < block.instrs.len(&cx) {
             let instr = block.instrs.at(&cx, i);
-            if (instr.op.is(&cx, "call") || instr.op.is(&cx, "fn"))
+            if (instr.op.is(Op::Call) || instr.op.is(Op::Fn))
                 && !instr.args.at(&cx, 0usize).text().starts_with(&cx, Str::from_static(&cx, "%")) {
                 let name = instr.args.at(&cx, 0usize);
                 let unit = found.insert(@cx, name, found.get_or(&cx, name, 0usize) + 1usize);
@@ -362,7 +362,7 @@ impl Inliner['k] {
     // The function a call of `caller` inlines, and its type arguments; none for a call that stays.
     // `made` gives the `fn` each value of the block was made by, through its copies.
     fn callee(self, @cx: Domain!['k], caller: Fun['k], instr: Instr['k], made: ArenaMap[Name['k], Instr['k], Unkeyed, 'k]) -> Option[(Fun['k], ArenaVec[Type['k], 'k])] {
-        if !instr.op.is(&cx, "call") || !all_raw_free(&cx, instr.args) {
+        if !instr.op.is(Op::Call) || !all_raw_free(&cx, instr.args) {
             return Option::None;
         }
         let target = instr.args.at(&cx, 0usize);
@@ -396,7 +396,7 @@ impl Inliner['k] {
     fn passes_on_exposed(self, @cx: Domain!['k], forwarder: Fun['k], caller: Fun['k]) -> bool {
         let instrs = forwarder.blocks.at(&cx, 0usize).instrs;
         let call = instrs.at(&cx, instrs.len(&cx) - 1usize);
-        if !call.op.is(&cx, "call") || call.args.at(&cx, 0usize).text().starts_with(&cx, Str::from_static(&cx, "%")) {
+        if !call.op.is(Op::Call) || call.args.at(&cx, 0usize).text().starts_with(&cx, Str::from_static(&cx, "%")) {
             return true;
         }
         match self.program.funs.get(&cx, call.args.at(&cx, 0usize)) {
@@ -449,9 +449,9 @@ impl Inliner['k] {
             while i < block.instrs.len(&cx) {
                 let instr = block.instrs.at(&cx, i);
                 i = i + 1usize;
-                if instr.op.is(&cx, "fn") {
+                if instr.op.is(Op::Fn) {
                     let unit = made.insert(@cx, instr.lhs.at(&cx, 0usize), instr);
-                } else if instr.op.is(&cx, "copy") {
+                } else if instr.op.is(Op::Copy) {
                     match made.get(&cx, instr.args.at(&cx, 0usize)) {
                         Some(fn_instr) => {
                             let unit = made.insert(@cx, instr.lhs.at(&cx, 0usize), fn_instr);
@@ -556,9 +556,9 @@ impl Inliner['k] {
             let instr = entry.instrs.at(&cx, k);
             k = k + 1usize;
             // The operands first: an instruction reads what was made before it.
-            let named = if instr.op.is(&cx, "trait_call") {
+            let named = if instr.op.is(Op::TraitCall) {
                 2usize
-            } else if (instr.op.is(&cx, "call") || instr.op.is(&cx, "fn"))
+            } else if (instr.op.is(Op::Call) || instr.op.is(Op::Fn))
                 && !instr.args.at(&cx, 0usize).text().starts_with(&cx, Str::from_static(&cx, "%")) {
                 1usize
             } else {

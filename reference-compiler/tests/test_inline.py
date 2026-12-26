@@ -5,7 +5,7 @@ import unittest
 from pathlib import Path
 
 from kursal.check import check_program
-from kursal.core import Fun, Program
+from kursal.core import Op, Fun, Program
 from kursal.inline import inline_calls
 from kursal.kurs import parse_program, write_program
 from kursal.lower import lower
@@ -21,7 +21,7 @@ def funs(program: Program) -> list[Fun]:
 
 
 def calls(fun: Fun) -> list[str]:
-    return [i.args[0] for b in fun.blocks for i in b.instrs if i.op == "call"]
+    return [i.args[0] for b in fun.blocks for i in b.instrs if i.op is Op.CALL]
 
 
 class InlineTests(unittest.TestCase):
@@ -48,7 +48,7 @@ class InlineTests(unittest.TestCase):
         # Each call of `fwd` is its block, its values and its local named by round and call; the value it
         # returned is the call's result.
         self.assertEqual(calls(main), ["inner", "inner"])
-        self.assertEqual([i.op for i in next_.instrs], ["const", "store", "load", "call"] * 2 + ["int_cast"])
+        self.assertEqual([i.op.text for i in next_.instrs], ["const", "store", "load", "call"] * 2 + ["int_cast"])
         self.assertEqual(next_.instrs[1].args, ("&t#i1_1", "%m"))
         self.assertEqual(next_.instrs[3].lhs, ("%v",))
         self.assertEqual(next_.instrs[5].args, ("&t#i1_2", "%v"))
@@ -63,7 +63,7 @@ class InlineTests(unittest.TestCase):
 (fun main i32 ()
   (entry () (= %n (const u32 5)) (= %f (fn main#closure0)) (= %g (copy %f)) (= %r (call %g %n)) (= %i (int_cast %r i32)) (ret %i)))""")
         main = out.funs["main"]
-        self.assertEqual([i.op for i in main.blocks[0].instrs], ["const", "fn", "copy", "copy", "add", "const", "add", "int_cast"])
+        self.assertEqual([i.op.text for i in main.blocks[0].instrs], ["const", "fn", "copy", "copy", "add", "const", "add", "int_cast"])
         self.assertEqual(main.blocks[0].instrs[6].lhs, ("%r",))
 
     def test_a_forwarder_passing_a_unit_struct_is_inlined(self):

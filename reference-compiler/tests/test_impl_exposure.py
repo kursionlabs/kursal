@@ -86,7 +86,7 @@ class SourceTests(unittest.TestCase):
         program = package({**files, "lib/user.kur": "use package::shapes::Point;\nuse package::sizes::Size;\n"
                                                     "fn f(p: Point) -> u32 { p.size() }\n"})
         call = program.funs["lib::user::f"].blocks[0].instrs[-1]
-        self.assertEqual((call.op, call.args[:2]), ("trait_call", ("lib::sizes::Size", "size")))
+        self.assertEqual((call.op.text, call.args[:2]), ("trait_call", ("lib::sizes::Size", "size")))
         self.rejects({**files, "lib/user.kur": "use package::shapes::Point;\nfn f(p: Point) -> u32 { p.size() }\n"},
                      "Point::size is exposed only to lib::shapes::more")
 

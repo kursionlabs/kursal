@@ -46,18 +46,17 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from typing import Optional
 
-from .core import BIT_COUNTS, FLOAT_OPS, Block, Edge, Fun, Instr, Jmp, Jnz, Never, Ret, Switch, Terminator, Type, overlap, prefix, reverse_postorder, root_of
+from .core import Op, ArithOp, AtomicOp, BitCountOp, BitsOp, EqualityOp, FloatOp, Operation, OrderOp, Block, Edge, Fun, Instr, Jmp, Jnz, Never, Ret, Switch, Terminator, Type, overlap, prefix, reverse_postorder, root_of
 
 # Instructions whose C writes only their results: left out when every result is dead.
-PURE = frozenset({"const", "copy", "construct", "construct_variant", "destruct", "variant_tag", "load",
-                  "int_cast", "float_cast", "to_ptr", "pack", "open", "static_brand", "obligation", "ownership",
-                  "fresh",
-                  "add", "sub", "mul", "bit_and", "bit_or", "bit_xor", "shl", "shr", *BIT_COUNTS, *FLOAT_OPS,
-                  "ptr_offset",
-                  "eq", "ne", "lt", "le", "gt", "ge"})
+PURE: frozenset[Operation] = frozenset[Operation]({
+    Op.CONST, Op.COPY, Op.CONSTRUCT, Op.CONSTRUCT_VARIANT, Op.DESTRUCT, Op.VARIANT_TAG, Op.LOAD, Op.INT_CAST,
+    Op.FLOAT_CAST, Op.TO_PTR, Op.PACK, Op.OPEN, Op.STATIC_BRAND, Op.OBLIGATION, Op.OWNERSHIP, Op.FRESH, Op.PTR_OFFSET,
+    ArithOp.ADD, ArithOp.SUB, ArithOp.MUL}) | frozenset(BitsOp) | frozenset(EqualityOp) | frozenset(OrderOp) \
+    | frozenset(BitCountOp) | frozenset(FloatOp)
 # Instructions whose dead result the C does not assign: unit results of stores, and call results.
-UNASSIGNED = frozenset({"store", "ptr_store", "ptr_store_volatile",
-                        "ptr_atomic_store", "fence", "call", "trait_call"})
+UNASSIGNED: frozenset[Operation] = frozenset({Op.STORE, Op.PTR_STORE, Op.PTR_STORE_VOLATILE, AtomicOp.STORE, AtomicOp.FENCE,
+                                              Op.CALL, Op.TRAIT_CALL})
 
 
 @dataclass(frozen=True)
@@ -121,7 +120,7 @@ class Plan:
         self.fun = fun
         self.renames = renames
         self.blocks = {b.label: b for b in fun.blocks}
-        self.has_alloca = any(instr.op == "alloca" for block in fun.blocks for instr in block.instrs)
+        self.has_alloca = any(instr.op is Op.ALLOCA for block in fun.blocks for instr in block.instrs)
         self.forwarded = self.forwarded_places()
         # (block, value) -> the value whose C variable a copy, or a load of a forwarded place, reads
         self.copied = self.copy_sources()
@@ -184,17 +183,17 @@ class Plan:
             if len(uses) != 2:
                 continue
             (b1, i1, first, path1), (b2, i2, second, path2) = uses
-            if (first is not None and second is not None and first.op == "store" and second.op == "load"
+            if (first is not None and second is not None and first.op is Op.STORE and second.op is Op.LOAD
                     and path1 == name and path2 == name and b1 == b2 and i1 < i2):
                 out.add(name)
         return out
 
     def is_forwarded_load(self, instr: Instr) -> bool:
-        return instr.op == "load" and instr.args[0] in self.forwarded
+        return instr.op is Op.LOAD and instr.args[0] in self.forwarded
 
     def is_copy(self, label: str, i: int, instr: Instr) -> bool:
         """Whether instruction `i` of block `label` reads its source's C variable: a `copy`, or a rename."""
-        return instr.op == "copy" or (label, i) in self.renames
+        return instr.op is Op.COPY or (label, i) in self.renames
 
     def copy_sources(self) -> dict[tuple[str, str], str]:
         """The value whose C variable each copy, and each load of a forwarded place, reads: its
@@ -205,7 +204,7 @@ class Plan:
             for i, instr in enumerate(block.instrs):
                 if self.is_copy(block.label, i, instr) and instr.args[0].startswith("%"):
                     source = instr.args[0]
-                elif instr.op == "store" and instr.args[0] in self.forwarded:
+                elif instr.op is Op.STORE and instr.args[0] in self.forwarded:
                     stored[instr.args[0]] = instr.args[1]
                     continue
                 elif self.is_forwarded_load(instr):
@@ -449,18 +448,18 @@ class Plan:
 
             for instr in target.instrs:
                 op, a = instr.op, instr.args
-                if op in ("copy", "open", "pack") and a[0].startswith("%"):
+                if op in (Op.COPY, Op.OPEN, Op.PACK) and a[0].startswith("%"):
                     alias[instr.lhs[0]] = find(a[0])
-                elif op == "store" and a[0] in self.forwarded:
+                elif op is Op.STORE and a[0] in self.forwarded:
                     stored[a[0]] = a[1]
-                elif op == "load" and a[0] in self.forwarded:
+                elif op is Op.LOAD and a[0] in self.forwarded:
                     alias[instr.lhs[0]] = find(stored[a[0]])
             # class -> the indices of the instructions reading it (n: the terminator or an edge), but stores
             # into forwarded places
             n = len(target.instrs)
             reads: dict[str, list[int]] = {}
             for i, instr in enumerate(target.instrs):
-                if instr.op == "store" and instr.args[0] in self.forwarded:
+                if instr.op is Op.STORE and instr.args[0] in self.forwarded:
                     continue
                 for name in instr_reads(instr):
                     reads.setdefault(find(name), []).append(i)
@@ -474,7 +473,7 @@ class Plan:
                     continue
                 d = at[0]
                 destruct = target.instrs[d]
-                if destruct.op != "destruct" or destruct.args != (p,) or (label, d) not in components:
+                if destruct.op is not Op.DESTRUCT or destruct.args != (p,) or (label, d) not in components:
                     continue
                 parts = components[label, d]
                 homes: dict[int, str] = {}
@@ -485,7 +484,7 @@ class Plan:
                     s = at[0]
                     store = target.instrs[s]
                     path = store.args[0]
-                    if store.op != "store" or find(store.args[1]) != find(c) or not is_place(path) or \
+                    if store.op is not Op.STORE or find(store.args[1]) != find(c) or not is_place(path) or \
                             root_of(path) in self.forwarded or s <= d or \
                             not any(e == path or path.startswith(e + ".") for e in target.empty) or \
                             any(is_place(arg) and overlap(arg, path) for instr in target.instrs[:s] for arg in instr.args):
@@ -511,7 +510,7 @@ class Plan:
         if self.shared.get((block.label, arg)) == param:
             for i, instr in enumerate(block.instrs):
                 if arg in instr.lhs:
-                    return i if instr.op in ("construct", "call", "trait_call") else len(block.instrs)
+                    return i if instr.op in (Op.CONSTRUCT, Op.CALL, Op.TRAIT_CALL) else len(block.instrs)
         return len(block.instrs)
 
     def written_on(self, block: Block, edge: Edge, skip: int, pi: int, k: int, part: str, path: str,
@@ -525,7 +524,7 @@ class Plan:
         at = self.made_at(block, arg, (edge.target, self.blocks[edge.target].params[pi][0]))
         made_by = instrs[at] if at < n else None
         # Nothing after the write names a path overlapping `path` (a call's own lends included).
-        start = at if made_by is not None and made_by.op != "construct" else at + 1
+        start = at if made_by is not None and made_by.op is not Op.CONSTRUCT else at + 1
         if any(is_place(a) and overlap(a, path) for instr in instrs[start:] for a in instr.args):
             return False
         term = block.term
@@ -539,7 +538,7 @@ class Plan:
             return False
         # What is written does not lie at a path overlapping `path` but `path` itself, nor at one a
         # component written before it was written at.
-        if made_by is not None and made_by.op == "construct":
+        if made_by is not None and made_by.op is Op.CONSTRUCT:
             source = self.resident.get((label, made_by.args[k]), "%")
         elif made_by is not None:
             return True
@@ -581,7 +580,7 @@ class Plan:
         label, instrs = block.label, block.instrs
         n = len(instrs)
         # Nothing lies anywhere, nor is stored in place, in a block with no load, destruct, construct or call.
-        if not any(instr.op in ("load", "destruct", "construct", "call") for instr in instrs):
+        if not any(instr.op in (Op.LOAD, Op.DESTRUCT, Op.CONSTRUCT, Op.CALL) for instr in instrs):
             return
         alias: dict[str, str] = {}
 
@@ -599,25 +598,25 @@ class Plan:
         lent: dict[int, list[tuple[str, str]]] = {}
         for i, instr in enumerate(instrs):
             op, a, lhs = instr.op, instr.args, instr.lhs
-            if op in ("copy", "open", "pack") and a[0].startswith("%"):
+            if op in (Op.COPY, Op.OPEN, Op.PACK) and a[0].startswith("%"):
                 alias[lhs[0]] = find(a[0])
-            elif op == "store" and a[0] in self.forwarded:
+            elif op is Op.STORE and a[0] in self.forwarded:
                 stored[a[0]] = a[1]
-            elif op == "load" and a[0] in self.forwarded:
+            elif op is Op.LOAD and a[0] in self.forwarded:
                 alias[lhs[0]] = find(stored[a[0]])
-            elif op == "load" and is_place(a[0]):
+            elif op is Op.LOAD and is_place(a[0]):
                 candidates[lhs[0]] = (a[0], i, -1)
-            elif op == "destruct" and (label, i) in components and i - 1 not in lent:
+            elif op is Op.DESTRUCT and (label, i) in components and i - 1 not in lent:
                 base = (a[0], i, -1) if is_place(a[0]) else candidates.get(find(a[0]), (find(a[0]), i, -1))
                 held[base[0]] = shapes[label, i]
                 for name, part in zip(lhs, components[label, i]):
                     candidates[name] = (f"{base[0]}.{part}", base[1], base[2])
-            elif op == "call" and a[0] in adapters:
+            elif op is Op.CALL and a[0] in adapters:
                 adapter = adapters[a[0]]
                 actuals = [find(a[1 + m]) for m in adapter.borrowed]
                 if not all(x.startswith("%") for x in actuals):
                     continue
-                if adapter.returns and (i + 1 >= n or instrs[i + 1].op != "destruct" or instrs[i + 1].args != (lhs[0],)):
+                if adapter.returns and (i + 1 >= n or instrs[i + 1].op is not Op.DESTRUCT or instrs[i + 1].args != (lhs[0],)):
                     continue
                 for x in actuals:
                     candidates.setdefault(x, (x, -1, -1))
@@ -641,12 +640,12 @@ class Plan:
             end = last.get(c, origin) if until is None else until
             for j in range(origin + 1, min(end, n - 1) + 1):
                 op, a = instrs[j].op, instrs[j].args
-                if op == "store":
+                if op is Op.STORE:
                     if overlap(a[0], path) and not (j == end and a[0] == path and find(a[1]) == c):
                         return False
-                elif op in ("call", "trait_call") and j == end:
+                elif op in (Op.CALL, Op.TRAIT_CALL) and j == end:
                     continue
-                elif op in ("call", "trait_call") and (
+                elif op in (Op.CALL, Op.TRAIT_CALL) and (
                         any(is_place(arg) and overlap(arg, path) for arg in a) or
                         any(x != c and overlap(q, path) for x, q in lent.get(j, ()))):
                     return False
@@ -660,13 +659,13 @@ class Plan:
                 instr = instrs[s]
                 if not any(is_place(arg) and overlap(arg, path) for arg in instr.args):
                     continue
-                if instr.op != "store":
+                if instr.op is not Op.STORE:
                     return False
                 target, value = instr.args
                 if target == path:
                     return find(value) == back
                 made = instrs[s - 1]
-                if made.op != "construct" or made.lhs[0] != value or (label, s - 1) not in components:
+                if made.op is not Op.CONSTRUCT or made.lhs[0] != value or (label, s - 1) not in components:
                     return False
                 return any(f"{target}.{part}" == path and find(arg) == back
                            for arg, part in zip(made.args, components[label, s - 1]))
@@ -706,7 +705,7 @@ class Plan:
         # A construction whose components each lie at their own member of one path when it is made, a
         # path where a destruct took apart a value of the construction's type, lies at that path.
         for i, instr in enumerate(instrs):
-            if instr.op != "construct" or (label, i) not in components or not instr.args or \
+            if instr.op is not Op.CONSTRUCT or (label, i) not in components or not instr.args or \
                     len(components[label, i]) != len(instr.args):
                 continue
             parts, first = components[label, i], find(instr.args[0])
@@ -733,12 +732,12 @@ class Plan:
 
         for i, instr in enumerate(instrs):
             a = instr.args
-            if instr.op == "store" and a[0] not in self.forwarded and self.resident.get((label, a[1])) == a[0]:
+            if instr.op is Op.STORE and a[0] not in self.forwarded and self.resident.get((label, a[1])) == a[0]:
                 self.unwritten.add((label, i))
-            elif instr.op == "construct" and (label, i) in components and i + 1 < n and \
+            elif instr.op is Op.CONSTRUCT and (label, i) in components and i + 1 < n and \
                     (label, instr.lhs[0]) not in self.resident:
                 store, made = instrs[i + 1], find(instr.lhs[0])
-                if store.op != "store" or store.args[1] != instr.lhs[0] or root_of(store.args[0]) in self.forwarded \
+                if store.op is not Op.STORE or store.args[1] != instr.lhs[0] or root_of(store.args[0]) in self.forwarded \
                         or reads.get(made) != 1 or last.get(made) != i + 1:
                     continue
                 target = store.args[0]
@@ -763,7 +762,7 @@ class Plan:
             for instr in block.instrs:
                 a = instr.args
                 # A forwarded place has no storage to share.
-                if instr.op == "store" and a[0] not in self.forwarded and a[0] in seen.keys() | {n for n, _ in self.fun.locals}:
+                if instr.op is Op.STORE and a[0] not in self.forwarded and a[0] in seen.keys() | {n for n, _ in self.fun.locals}:
                     path = self.resident.get((block.label, a[1]))
                     known = seen.get(a[0], "")
                     if path is None or not path.startswith("&") or known not in ("", path):
@@ -791,26 +790,26 @@ class Plan:
                 a = instr.args
                 for k, arg in enumerate(a):
                     local = root_of(arg) if is_place(arg) else ""
-                    if local not in found or instr.op in ("call", "trait_call", "store") and arg != local or \
-                            instr.op == "store" and k == 0:
+                    if local not in found or instr.op in (Op.CALL, Op.TRAIT_CALL, Op.STORE) and arg != local or \
+                            instr.op is Op.STORE and k == 0:
                         continue
-                    back = instr.op == "load" and arg == local and len(reads.get(instr.lhs[0], ())) == 1
+                    back = instr.op is Op.LOAD and arg == local and len(reads.get(instr.lhs[0], ())) == 1
                     if back:
                         value, j = instr.lhs[0], reads[instr.lhs[0]][0]
                         # A value waiting in a forwarded place is read where it is loaded again.
-                        while j < len(block.instrs) and block.instrs[j].op == "store" and \
+                        while j < len(block.instrs) and block.instrs[j].op is Op.STORE and \
                                 block.instrs[j].args[0] in self.forwarded:
-                            again = next(m for m in range(j + 1, len(block.instrs)) if block.instrs[m].op == "load"
+                            again = next(m for m in range(j + 1, len(block.instrs)) if block.instrs[m].op is Op.LOAD
                                          and block.instrs[m].args == (block.instrs[j].args[0],))
                             value = block.instrs[again].lhs[0]
                             j = reads[value][0] if len(reads.get(value, ())) == 1 else len(block.instrs) + 1
                         user = block.instrs[j] if j < len(block.instrs) else None
-                        if user is None or not (user.op == "store" and user.args == (found[local], value) or
-                                                user.op == "construct" and (block.label, j) in self.fused and
+                        if user is None or not (user.op is Op.STORE and user.args == (found[local], value) or
+                                                user.op is Op.CONSTRUCT and (block.label, j) in self.fused and
                                                 any(arg2 == value and f"{block.instrs[j + 1].args[0]}.{part}" == found[local]
                                                     for arg2, part in zip(user.args, components.get((block.label, j)) or ()))):
                             back = False
-                    if not back and instr.op not in ("call", "trait_call"):
+                    if not back and instr.op not in (Op.CALL, Op.TRAIT_CALL):
                         found.pop(local, None)
             if isinstance(block.term, Switch) and block.term.scrutinee.startswith("&"):
                 found.pop(root_of(block.term.scrutinee), None)
@@ -853,14 +852,14 @@ class Plan:
                     if not fits:
                         break
                     a = instr.args
-                    if instr.op == "load" and is_place(a[0]):
+                    if instr.op is Op.LOAD and is_place(a[0]):
                         if not is_copy(typed[block.label, instr.lhs[0]]):
                             empty.add(a[0])
-                    elif instr.op == "destruct" and a[0].startswith("&"):
+                    elif instr.op is Op.DESTRUCT and a[0].startswith("&"):
                         assert instr.ty is not None
                         if not is_copy(instr.ty):
                             empty.add(a[0])
-                    elif instr.op == "store":
+                    elif instr.op is Op.STORE:
                         empty = {e for e in empty if not overlap(e, a[0])}
                     fits = apart(empty, block, i + 1)
             if fits:
@@ -889,7 +888,7 @@ class Plan:
         if not block.instrs:
             return None
         call = block.instrs[-1]
-        if call.op not in ("call", "trait_call") or len(call.lhs) != 1:
+        if call.op not in (Op.CALL, Op.TRAIT_CALL) or len(call.lhs) != 1:
             return None
         term = block.term
         if isinstance(term, Ret):

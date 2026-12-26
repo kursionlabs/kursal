@@ -60,7 +60,7 @@ class ComponentTests(unittest.TestCase):
                        (C.Block("entry", (("%x", C.Ptr(f)),), (), C.Ret("%x")),))
         caller = C.Fun("walk", (), (), mapped, (source,),
                        (C.Block("entry", (("%x", source),),
-                                (C.Instr(("%out",), "foreach", ("%x", "identity"), ty=mapped),),
+                                (C.Instr(("%out",), C.Op.FOREACH, ("%x", "identity"), ty=mapped),),
                                 C.Ret("%out")),))
         with self.assertRaisesRegex(KursError, r"foreach \*F needs a source written with pointer components"):
             check_program(C.Program(funs={"identity": mapper, "walk": caller}))
@@ -74,7 +74,7 @@ class ComponentTests(unittest.TestCase):
                        (C.Block("entry", (("%x", f),), (), C.Ret("%x")),))
         caller = C.Fun("walk", (), (), mapped, (operand,),
                        (C.Block("entry", (("%x", operand),),
-                                (C.Instr(("%out",), "foreach", ("%x", "identity"), ty=mapped),),
+                                (C.Instr(("%out",), C.Op.FOREACH, ("%x", "identity"), ty=mapped),),
                                 C.Ret("%out")),))
         program = C.Program(funs={"identity": mapper, "walk": caller})
         output = emit_c(program, check_program(program))
