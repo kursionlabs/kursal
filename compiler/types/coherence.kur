@@ -26,7 +26,7 @@ use std::str::Str;
 use std::arena::Domain!;
 use std::buffer::Buffer!;
 use std::fmt::Write;
-use package::kurs::core::{Kind, Meta, MetaKind, Param, Premise, Type};
+use package::kurs::core::{Kind, Meta, MetaKind, Param, Premise, Type, TypeTable};
 use package::kurs::core as C;
 use package::syntax::ast::Pos;
 use package::types::ops::{Fresh, Surface, extractable_inputs, file_of, kurs_error_in, map_children, show, subst, surface};
@@ -35,11 +35,11 @@ use package::types::unify::{instantiate, prune, unify};
 use std::option::Option;
 
 forall 'k.
-fn binders_as_wildcards(@cx: Domain!['k], ty: Type['k]) -> Type['k] {
-    match ty {
-        Exists(_binders, _body) => Type::Meta.(Meta::new(@cx, MetaKind::Type)),
-        Foreach(_f) => Type::Meta.(Meta::new(@cx, MetaKind::Type)),
-        _ => map_children(@cx, ty, |@cx, child: Type['k]| binders_as_wildcards(@cx, child)),
+fn binders_as_wildcards(@cx: Domain!['k], table: TypeTable['k], ty: Type['k]) -> Type['k] {
+    match ty.kind(&cx) {
+        Exists(_binders, _body) => table.meta(@cx, Meta::new(@cx, MetaKind::Type)),
+        Foreach(_f) => table.meta(@cx, Meta::new(@cx, MetaKind::Type)),
+        _ => map_children(@cx, table, ty, |@cx, child: Type['k]| binders_as_wildcards(@cx, table, child)),
     }
 }
 
@@ -52,7 +52,7 @@ fn copy_meets_linear(&cx: Domain!['k], params: ArenaVec[Param['k], 'k], sub: Are
 // Whether `ty` is a named type declared linear (`!`).
 forall 'k.
 fn declared_linear(&cx: Domain!['k], ty: Type['k]) -> bool {
-    match ty {
+    match ty.kind(&cx) {
         Named(name, _args) => name.ends_with(&cx, Str::from_static(&cx, "!")),
         _ => false,
     }
@@ -146,11 +146,11 @@ fn show_args(@cx: Domain!['k], args: ArenaVec[Type['k], 'k], spelling: Option[Su
 }
 
 forall 'k.
-fn wildcards(@cx: Domain!['k], args: ArenaVec[Type['k], 'k], sub: ArenaMap[Str['k], Type['k], Unkeyed, 'k], counter: Fresh['k]) -> ArenaVec[Type['k], 'k] {
+fn wildcards(@cx: Domain!['k], table: TypeTable['k], args: ArenaVec[Type['k], 'k], sub: ArenaMap[Str['k], Type['k], Unkeyed, 'k], counter: Fresh['k]) -> ArenaVec[Type['k], 'k] {
     let out: ArenaVec[Type['k], 'k] = ArenaVec::new(@cx);
     var i = 0usize;
     while i < args.len(&cx) {
-        out.push(@cx, binders_as_wildcards(@cx, subst(@cx, args.at(&cx, i), sub, counter)));
+        out.push(@cx, binders_as_wildcards(@cx, table, subst(@cx, table, args.at(&cx, i), sub, counter)));
         i = i + 1usize;
     }
     out
@@ -159,7 +159,7 @@ fn wildcards(@cx: Domain!['k], args: ArenaVec[Type['k], 'k], sub: ArenaMap[Str['
 // `files` names the file of each header, when it has one; `inputs` the number of inputs of each
 // trait that has outputs.
 forall 'k.
-fn check_coherence(@cx: Domain!['k], headers: ArenaVec[(Premise['k], ArenaVec[Param['k], 'k], Pos), 'k], counter: Fresh['k], files: ArenaVec[Str['k], 'k], in_surface: bool, inputs: ArenaMap[Str['k], usize, Unkeyed, 'k]) {
+fn check_coherence(@cx: Domain!['k], table: TypeTable['k], headers: ArenaVec[(Premise['k], ArenaVec[Param['k], 'k], Pos), 'k], counter: Fresh['k], files: ArenaVec[Str['k], 'k], in_surface: bool, inputs: ArenaMap[Str['k], usize, Unkeyed, 'k]) {
     let seen: ArenaMap[Str['k], ArenaVec[(Premise['k], ArenaVec[Param['k], 'k]), 'k], Unkeyed, 'k] = ArenaMap::new(@cx);
     var h = 0usize;
     while h < headers.len(&cx) {
@@ -171,15 +171,15 @@ fn check_coherence(@cx: Domain!['k], headers: ArenaVec[(Premise['k], ArenaVec[Pa
             let (earlier, earlier_params) = earlier_heads.at(&cx, e);
             // Freshen for every comparison: failed unification can leave some variables solved,
             // so its substitutions must not reach another pair.
-            let left = instantiate(@cx, params);
-            let right = instantiate(@cx, earlier_params);
+            let left = instantiate(@cx, table, params);
+            let right = instantiate(@cx, table, earlier_params);
             let count = inputs.get_or(&cx, head.trait_name, head.args.len(&cx));
-            let xs = wildcards(@cx, head.args.slice(@cx, 0usize, count), left, counter);
-            let ys = wildcards(@cx, earlier.args.slice(@cx, 0usize, count), right, counter);
+            let xs = wildcards(@cx, table, head.args.slice(@cx, 0usize, count), left, counter);
+            let ys = wildcards(@cx, table, earlier.args.slice(@cx, 0usize, count), right, counter);
             var overlapping = xs.len(&cx) == ys.len(&cx);
             var i = 0usize;
             while overlapping && i < xs.len(&cx) {
-                overlapping = unify(@cx, xs.at(&cx, i), ys.at(&cx, i), true, counter);
+                overlapping = unify(@cx, table, xs.at(&cx, i), ys.at(&cx, i), true, counter);
                 i = i + 1usize;
             }
             if overlapping && !copy_meets_linear(&cx, params, left) && !copy_meets_linear(&cx, earlier_params, right) {

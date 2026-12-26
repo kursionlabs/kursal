@@ -12,7 +12,7 @@ use std::str::Str;
 use std::arena::Domain!;
 use std::buffer::Buffer!;
 use std::fmt::Write;
-use package::kurs::core::{Member, Param, Type};
+use package::kurs::core::{Member, Param, Seq, Type, TypeTable};
 use package::types::ops::{children, kind_name, kurs_error, map_children};
 use package::syntax::ast::no_pos;
 use std::option::Option;
@@ -55,7 +55,7 @@ fn number_text(@cx: Domain!['k], n: u64) -> Str['k] {
 }
 
 forall 'k.
-fn any_branded(&cx: Domain!['k], types: ArenaVec[Type['k], 'k]) -> bool {
+fn any_branded(&cx: Domain!['k], types: Seq[Type['k], 'k]) -> bool {
     var i = 0usize;
     while i < types.len(&cx) {
         if branded(&cx, types.at(&cx, i)) {
@@ -67,7 +67,7 @@ fn any_branded(&cx: Domain!['k], types: ArenaVec[Type['k], 'k]) -> bool {
 }
 
 forall 'k.
-fn members_branded(&cx: Domain!['k], members: ArenaVec[Member['k], 'k]) -> bool {
+fn members_branded(&cx: Domain!['k], members: Seq[Member['k], 'k]) -> bool {
     var i = 0usize;
     while i < members.len(&cx) {
         if branded(&cx, members.at(&cx, i).ty) {
@@ -81,21 +81,21 @@ fn members_branded(&cx: Domain!['k], members: ArenaVec[Member['k], 'k]) -> bool 
 // Whether `ty` mentions a brand.
 forall 'k.
 fn branded(&cx: Domain!['k], ty: Type['k]) -> bool {
-    match ty {
+    match ty.kind(&cx) {
         Skolem(_label) => true,
         Named(_name, args) => any_branded(&cx, args),
-        Brand(brand) => branded(&cx, brand.copy(&cx)),
-        Ptr(inner) => branded(&cx, inner.copy(&cx)),
-        NonNull(inner) => branded(&cx, inner.copy(&cx)),
-        Obligation(inner) => branded(&cx, inner.copy(&cx)),
-        Ownership(inner) => branded(&cx, inner.copy(&cx)),
-        Array(elem, _length) => branded(&cx, elem.copy(&cx)),
+        Brand(brand) => branded(&cx, brand),
+        Ptr(inner) => branded(&cx, inner),
+        NonNull(inner) => branded(&cx, inner),
+        Obligation(inner) => branded(&cx, inner),
+        Ownership(inner) => branded(&cx, inner),
+        Array(elem, _length) => branded(&cx, elem),
         Tuple(elems) => any_branded(&cx, elems),
         Struct(fields) => members_branded(&cx, fields),
         Enum(variants) => members_branded(&cx, variants),
-        Exists(_binders, body) => branded(&cx, body.copy(&cx)),
-        Foreach(f) => branded(&cx, f.source.copy(&cx)) || branded(&cx, f.body.copy(&cx)),
-        Fn(f) => any_branded(&cx, f.params) || branded(&cx, f.ret.copy(&cx)),
+        Exists(_binders, body) => branded(&cx, body),
+        Foreach(f) => branded(&cx, f.source) || branded(&cx, f.body),
+        Fn(f) => any_branded(&cx, f.params) || branded(&cx, f.ret),
         _ => false,
     }
 }
@@ -125,16 +125,16 @@ exposed(package) impl Keys['k] {
 // alone, so specializations whose type arguments differ only in brands make the same C. Each part is
 // rewritten once, and parts the type shares stay shared.
 forall 'k.
-fn unbranded(@cx: Domain!['k], keys: Keys['k], ty: Type['k]) -> Type['k] {
-    match ty {
-        Skolem(_label) => return Type::Skolem.(Str::from_static(&cx, "_")),
+fn unbranded(@cx: Domain!['k], table: TypeTable['k], keys: Keys['k], ty: Type['k]) -> Type['k] {
+    match ty.kind(&cx) {
+        Skolem(_label) => return table.skolem(@cx, Str::from_static(&cx, "_")),
         _ => (),
     };
     match keys.unbranded.get(&cx, ty) {
         Some(found) => return found,
         None => (),
     };
-    let out = map_children(@cx, ty, |@cx, child: Type['k]| unbranded(@cx, keys, child));
+    let out = map_children(@cx, table, ty, |@cx, child: Type['k]| unbranded(@cx, table, keys, child));
     keys.unbranded.insert(@cx, ty, out);
     out
 }
@@ -159,7 +159,7 @@ fn bound(@cx: Domain!['k], scope: ArenaVec[Str['k], 'k], name: Str['k]) -> Str['
 forall 'k.
 fn parts(@cx: Domain!['k], keys: Keys['k], written: Option[ArenaMap[Str['k], u64, Unkeyed, 'k]], ty: Type['k], scope: ArenaVec[Str['k], 'k]) -> ArenaVec[Str['k], 'k] {
     let parts: ArenaVec[Str['k], 'k] = ArenaVec::new(@cx);
-    match ty {
+    match ty.kind(&cx) {
         Skolem(n) => {
             if scope.contains(&cx, n) {
                 parts.push(@cx, Str::from_static(&cx, "bound-brand"));
@@ -207,38 +207,38 @@ fn parts(@cx: Domain!['k], keys: Keys['k], written: Option[ArenaMap[Str['k], u64
         Array(elem, length) => {
             parts.push(@cx, Str::from_static(&cx, "array"));
             parts.push(@cx, number_text(@cx, length));
-            parts.push(@cx, child_key(@cx, keys, written, elem.copy(&cx), scope));
+            parts.push(@cx, child_key(@cx, keys, written, elem, scope));
         },
         Ptr(inner) => {
             parts.push(@cx, Str::from_static(&cx, "Ptr"));
-            parts.push(@cx, child_key(@cx, keys, written, inner.copy(&cx), scope));
+            parts.push(@cx, child_key(@cx, keys, written, inner, scope));
         },
         NonNull(inner) => {
             parts.push(@cx, Str::from_static(&cx, "NonNull"));
-            parts.push(@cx, child_key(@cx, keys, written, inner.copy(&cx), scope));
+            parts.push(@cx, child_key(@cx, keys, written, inner, scope));
         },
         Obligation(inner) => {
             parts.push(@cx, Str::from_static(&cx, "Obligation"));
-            parts.push(@cx, child_key(@cx, keys, written, inner.copy(&cx), scope));
+            parts.push(@cx, child_key(@cx, keys, written, inner, scope));
         },
         Ownership(inner) => {
             parts.push(@cx, Str::from_static(&cx, "Ownership"));
-            parts.push(@cx, child_key(@cx, keys, written, inner.copy(&cx), scope));
+            parts.push(@cx, child_key(@cx, keys, written, inner, scope));
         },
         Brand(brand) => {
             parts.push(@cx, Str::from_static(&cx, "Brand"));
-            parts.push(@cx, child_key(@cx, keys, written, brand.copy(&cx), scope));
+            parts.push(@cx, child_key(@cx, keys, written, brand, scope));
         },
         Exists(names, body) => {
             parts.push(@cx, Str::from_static(&cx, "exists"));
             parts.push(@cx, number_text(@cx, names.len(&cx) as u64));
-            parts.push(@cx, child_key(@cx, keys, written, body.copy(&cx), scope.concat(@cx, names)));
+            parts.push(@cx, child_key(@cx, keys, written, body, scope.concat(@cx, names.to_vec(@cx))));
         },
         Foreach(f) => {
             parts.push(@cx, Str::from_static(&cx, "foreach"));
             parts.push(@cx, bool_text(&cx, f.indirect));
-            parts.push(@cx, child_key(@cx, keys, written, f.source.copy(&cx), scope));
-            parts.push(@cx, child_key(@cx, keys, written, f.body.copy(&cx), scope.concat(@cx, ArenaVec::one(@cx, f.binder))));
+            parts.push(@cx, child_key(@cx, keys, written, f.source, scope));
+            parts.push(@cx, child_key(@cx, keys, written, f.body, scope.concat(@cx, ArenaVec::one(@cx, f.binder))));
         },
         Fn(f) => {
             let places: ArenaVec[Str['k], 'k] = ArenaVec::new(@cx);
@@ -258,7 +258,7 @@ fn parts(@cx: Domain!['k], keys: Keys['k], written: Option[ArenaMap[Str['k], u64
             }
             parts.push(@cx, encode(@cx, shared));
             parts.push(@cx, encode(@cx, child_keys(@cx, keys, written, f.params, scope)));
-            parts.push(@cx, child_key(@cx, keys, written, f.ret.copy(&cx), scope));
+            parts.push(@cx, child_key(@cx, keys, written, f.ret, scope));
         },
         Meta(_m) => kurs_error(Buffer!::new().put("cannot mangle an inference variable"), no_pos()),
     };
@@ -274,7 +274,7 @@ fn child_key(@cx: Domain!['k], keys: Keys['k], written: Option[ArenaMap[Str['k],
 }
 
 forall 'k.
-fn child_keys(@cx: Domain!['k], keys: Keys['k], written: Option[ArenaMap[Str['k], u64, Unkeyed, 'k]], types: ArenaVec[Type['k], 'k], scope: ArenaVec[Str['k], 'k]) -> ArenaVec[Str['k], 'k] {
+fn child_keys(@cx: Domain!['k], keys: Keys['k], written: Option[ArenaMap[Str['k], u64, Unkeyed, 'k]], types: Seq[Type['k], 'k], scope: ArenaVec[Str['k], 'k]) -> ArenaVec[Str['k], 'k] {
     let out: ArenaVec[Str['k], 'k] = ArenaVec::new(@cx);
     var i = 0usize;
     while i < types.len(&cx) {

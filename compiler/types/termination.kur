@@ -20,7 +20,7 @@ use std::str::Str;
 use std::arena::Domain!;
 use std::buffer::Buffer!;
 use std::fmt::Write;
-use package::kurs::core::{Fun, Instance, Instr, Kind, ModuleId, Param, Premise, Program, Type};
+use package::kurs::core::{Fun, Instance, Instr, Kind, ModuleId, Param, Premise, Program, Type, TypeTable};
 use package::kurs::core as C;
 use package::syntax::ast::Pos;
 use package::types::coherence::{copy_meets_linear, wildcards};
@@ -145,14 +145,14 @@ fn instance_node(@cx: Domain!['k], trait_name: Str['k], method: Str['k], n: usiz
 // A trait call with the type arguments `tys`, in a function over the parameters `caller`, can
 // select `inst` (`reaches` in termination.py).
 forall 'k.
-fn reaches(@cx: Domain!['k], inst: Instance['k], tys: ArenaVec[Type['k], 'k], caller: ArenaVec[Param['k], 'k], counter: Fresh['k]) -> bool {
-    let mine = instantiate(@cx, inst.params);
-    let heads = wildcards(@cx, inst.head, mine, counter);
-    let args = wildcards(@cx, tys, instantiate(@cx, caller), counter);
+fn reaches(@cx: Domain!['k], table: TypeTable['k], inst: Instance['k], tys: ArenaVec[Type['k], 'k], caller: ArenaVec[Param['k], 'k], counter: Fresh['k]) -> bool {
+    let mine = instantiate(@cx, table, inst.params);
+    let heads = wildcards(@cx, table, inst.head, mine, counter);
+    let args = wildcards(@cx, table, tys, instantiate(@cx, table, caller), counter);
     var unified = heads.len(&cx) == args.len(&cx);
     var i = 0usize;
     while unified && i < heads.len(&cx) {
-        unified = unify(@cx, heads.at(&cx, i), args.at(&cx, i), true, counter);
+        unified = unify(@cx, table, heads.at(&cx, i), args.at(&cx, i), true, counter);
         i = i + 1usize;
     }
     unified && !copy_meets_linear(&cx, inst.params, mine)
@@ -163,15 +163,15 @@ fn reaches(@cx: Domain!['k], inst: Instance['k], tys: ArenaVec[Type['k], 'k], ca
 // caller's parameter unchanged, to a part of one, or to a type independent of them
 // (`unchanged_bindings` in termination.py).
 forall 'k.
-fn unchanged_bindings(@cx: Domain!['k], inst: Instance['k], tys: ArenaVec[Type['k], 'k], caller: ArenaVec[Param['k], 'k], counter: Fresh['k]) -> bool {
-    let mine = instantiate(@cx, inst.params);
-    let theirs = instantiate(@cx, caller);
+fn unchanged_bindings(@cx: Domain!['k], table: TypeTable['k], inst: Instance['k], tys: ArenaVec[Type['k], 'k], caller: ArenaVec[Param['k], 'k], counter: Fresh['k]) -> bool {
+    let mine = instantiate(@cx, table, inst.params);
+    let theirs = instantiate(@cx, table, caller);
     var unified = inst.head.len(&cx) == tys.len(&cx);
     var i = 0usize;
     while unified && i < tys.len(&cx) {
-        let head = subst(@cx, inst.head.at(&cx, i), mine, counter);
-        let arg = subst(@cx, tys.at(&cx, i), theirs, counter);
-        unified = unify(@cx, head, arg, true, counter);
+        let head = subst(@cx, table, inst.head.at(&cx, i), mine, counter);
+        let arg = subst(@cx, table, tys.at(&cx, i), theirs, counter);
+        unified = unify(@cx, table, head, arg, true, counter);
         i = i + 1usize;
     }
     var p = 0usize;
@@ -179,8 +179,8 @@ fn unchanged_bindings(@cx: Domain!['k], inst: Instance['k], tys: ArenaVec[Type['
         let param = inst.params.at(&cx, p);
         // Brands have no type constructors and cannot grow.
         if !C::same_kind(param.kind, Kind::Brand) {
-            let bound = zonk(@cx, mine.at(&cx, param.name));
-            let grown = match prune(&cx, bound) {
+            let bound = zonk(@cx, table, mine.at(&cx, param.name));
+            let grown = match prune(&cx, bound).kind(&cx) {
                 Meta(_m) => false,
                 _ => !metas(@cx, bound).is_empty(&cx),
             };
@@ -271,7 +271,7 @@ exposed struct Site {
 // source, and is empty for one read as KURS: an error names the file of the body that requests the
 // specialization.
 forall 'k.
-fn check_mono_termination(@cx: Domain!['k], program: Program['k], files: ArenaMap[ModuleId['k], Str['k], Unkeyed, 'k]) {
+fn check_mono_termination(@cx: Domain!['k], table: TypeTable['k], program: Program['k], files: ArenaMap[ModuleId['k], Str['k], Unkeyed, 'k]) {
     let counter = Fresh::new(@cx);
     let keys: ArenaVec[ArenaVec[Str['k], 'k], 'k] = ArenaVec::new(@cx);
     let bodies: ArenaVec[Fun['k], 'k] = ArenaVec::new(@cx);
@@ -364,7 +364,7 @@ fn check_mono_termination(@cx: Domain!['k], program: Program['k], files: ArenaMa
                     var n = 0usize;
                     while n < instances.len(&cx) {
                         let trait_args = instr.tys.slice(@cx, 0usize, program.traits.at(&cx, trait_name).params.len(&cx));
-                        if reaches(@cx, instances.at(&cx, n), trait_args, params, counter) {
+                        if reaches(@cx, table, instances.at(&cx, n), trait_args, params, counter) {
                             targets.push(@cx, instance_node(@cx, trait_name, instr.args.at(&cx, 1usize), n));
                             selected.push(@cx, Option::Some.(instances.at(&cx, n)));
                         }
@@ -394,7 +394,7 @@ fn check_mono_termination(@cx: Domain!['k], program: Program['k], files: ArenaMa
     while s < sites.len(&cx) {
         let site = sites.at(&cx, s);
         if scc.at(&cx, site.caller) == scc.at(&cx, site.callee) {
-            check_site(@cx, program, files, site, counter);
+            check_site(@cx, table, program, files, site, counter);
         }
         s = s + 1usize;
     }
@@ -446,7 +446,7 @@ fn source_function(&cx: Domain!['k], name: Str['k]) -> Str['k] {
 }
 
 forall 'k.
-fn check_site(@cx: Domain!['k], program: Program['k], files: ArenaMap[ModuleId['k], Str['k], Unkeyed, 'k], site: Site['k], counter: Fresh['k]) {
+fn check_site(@cx: Domain!['k], table: TypeTable['k], program: Program['k], files: ArenaMap[ModuleId['k], Str['k], Unkeyed, 'k], site: Site['k], counter: Fresh['k]) {
     let instr = site.instr;
     let file = match site.home {
         Some(home) => files.get_or(&cx, home, Str::from_static(&cx, "")),
@@ -465,13 +465,13 @@ fn check_site(@cx: Domain!['k], program: Program['k], files: ArenaMap[ModuleId['
         Some(inst) => {
             let count = program.traits.at(&cx, instr.args.at(&cx, 0usize)).params.len(&cx);
             let trait_args = instr.tys.slice(@cx, 0usize, count);
-            if unchanged_bindings(@cx, inst, trait_args, site.params, counter) { count } else { 0usize }
+            if unchanged_bindings(@cx, table, inst, trait_args, site.params, counter) { count } else { 0usize }
         },
         None => 0usize,
     };
     while i < instr.tys.len(&cx) {
         let ty = instr.tys.at(&cx, i);
-        let unchanged = match ty {
+        let unchanged = match ty.kind(&cx) {
             Named(name, args) => args.is_empty(&cx) && site.scope.contains(&cx, name),
             _ => false,
         };
@@ -486,9 +486,9 @@ fn check_site(@cx: Domain!['k], program: Program['k], files: ArenaMap[ModuleId['
     // Node[(tuple T T)]. Without a separate structural descent proof, only parameter-independent
     // traversal is safe in a cycle.
     let unit = match instr.ty {
-        Some(t) => match t {
+        Some(t) => match t.kind(&cx) {
             Foreach(f) => {
-                if instr.op.is(&cx, "foreach") && overlap(@cx, free_names(@cx, f.source.copy(&cx)), site.scope) {
+                if instr.op.is(&cx, "foreach") && overlap(@cx, free_names(@cx, f.source), site.scope) {
                     kurs_error_in(&cx, Buffer!::new().write(&cx, context).put(": recursive foreach requires a parameter-independent source"), file, instr.pos);
                 }
             },

@@ -15,7 +15,7 @@ use std::str::Str;
 use std::arena::{Domain!, ref_in};
 use std::buffer::Buffer!;
 use std::fmt::Write;
-use package::kurs::core::{ancestor_in, overlap, root_of};
+use package::kurs::core::{Seq, ancestor_in, overlap, root_of};
 use package::lower::placeflow::{lends, place_name};
 use package::kurs::core::{Binding, Block, Edge, Fun, Inline, Instr, Kind, Param, Premise, Terminator, Type};
 use package::kurs::core as C;
@@ -129,7 +129,7 @@ impl Promotion['k] {
         if !self.shapes.contains(&cx, parent) {
             let fields: ArenaVec[Binding['k], 'k] = ArenaVec::new(@cx);
             let shape = self.types.shape(@cx, self.path_types.at(&cx, parent), self.fun.home);
-            match shape {
+            match shape.kind(&cx) {
                 Enum(variants) => {
                     let label = last_segment(&cx, path);
                     var k = 0usize;
@@ -147,7 +147,7 @@ impl Promotion['k] {
                 },
                 _ => (),
             };
-            match shape {
+            match shape.kind(&cx) {
                 Tuple(elems) => {
                     var k = 0usize;
                     while k < elems.len(&cx) {
@@ -180,7 +180,7 @@ impl Promotion['k] {
     }
 
     fn is_sum(self, @cx: Domain!['k], path: Str['k]) -> bool {
-        match self.types.shape(@cx, self.path_types.at(&cx, path), self.fun.home) {
+        match self.types.shape(@cx, self.path_types.at(&cx, path), self.fun.home).kind(&cx) {
             Enum(_variants) => true,
             _ => false,
         }
@@ -421,8 +421,8 @@ impl Promotion['k] {
             return ArenaVec::new(@cx);
         }
         if indirect {
-            return match self.value_types.at(&cx, callee) {
-                Fn(f) => f.shared,
+            return match self.value_types.at(&cx, callee).kind(&cx) {
+                Fn(f) => f.shared.to_vec(@cx),
                 _ => ArenaVec::new(@cx),
             };
         }
@@ -458,8 +458,8 @@ impl Promotion['k] {
             }
             (names, method.ptypes)
         } else if indirect {
-            return match self.value_types.at(&cx, callee) {
-                Fn(f) => f.params,
+            return match self.value_types.at(&cx, callee).kind(&cx) {
+                Fn(f) => f.params.to_vec(@cx),
                 _ => self.r.fail(&cx, Buffer!::new().put("internal error: an indirect callee is not a function"), ins.pos),
             };
         } else {
@@ -485,7 +485,7 @@ impl Promotion['k] {
         let out: ArenaVec[Type['k], 'k] = ArenaVec::new(@cx);
         k = 0usize;
         while k < types.len(&cx) {
-            out.push(@cx, subst(@cx, types.at(&cx, k), sub, self.counter));
+            out.push(@cx, subst(@cx, self.types.table, types.at(&cx, k), sub, self.counter));
             k = k + 1usize;
         }
         out
@@ -578,7 +578,7 @@ impl Promotion['k] {
         call_args.append(@cx, forwarded);
         body.push(@cx, Instr.{ lhs: ArenaVec::one(@cx, Str::from_static(&cx, "%result")), op: ins.op, args: call_args, ty: Option::None, tys: ins.tys,
             lit: Option::None, is_unsafe: ins.is_unsafe, binders: ArenaVec::new(@cx), pos: ins.pos });
-        let never = match result {
+        let never = match result.kind(&cx) {
             Never => true,
             _ => false,
         };
@@ -597,7 +597,7 @@ impl Promotion['k] {
                 k = k + 1usize;
             }
             elems.push(@cx, result);
-            let ret = Type::Tuple.(elems);
+            let ret = self.types.table.tuple_of(@cx, elems);
             restored.push(@cx, Str::from_static(&cx, "%result"));
             body.push(@cx, instr(@cx, ArenaVec::one(@cx, Str::from_static(&cx, "%out")), "construct", restored, Option::Some.(ret), ins.pos));
             (ret, Terminator::Ret.(Str::from_static(&cx, "%out"), ins.pos))
@@ -627,7 +627,7 @@ impl Promotion['k] {
         k = 0usize;
         while k < generic.len(&cx) {
             let p = generic.at(&cx, k);
-            tys.push(@cx, if C::same_kind(p.kind, Kind::Brand) { Type::Skolem.(p.name) } else { Type::Named.(p.name, ArenaVec::new(@cx)) });
+            tys.push(@cx, if C::same_kind(p.kind, Kind::Brand) { self.types.table.skolem(@cx, p.name) } else { self.types.table.named(@cx, p.name, ArenaVec::new(@cx)) });
             k = k + 1usize;
         }
         let call_args = ArenaVec::one(@cx, name);
@@ -708,7 +708,7 @@ impl Promotion['k] {
             if ins.op.is(&cx, "store") && self.restricted(&cx, first) {
                 w.known.remove(@cx, first);
                 self.install(@cx, w, first, ins.args.at(&cx, 1usize));
-                w.instructions.push(@cx, instr(@cx, ins.lhs, "construct", ArenaVec::new(@cx), Option::Some.(C::unit(@cx)), ins.pos));
+                w.instructions.push(@cx, instr(@cx, ins.lhs, "construct", ArenaVec::new(@cx), Option::Some.(self.types.table.unit(@cx)), ins.pos));
             } else if (ins.op.is(&cx, "load") || ins.op.is(&cx, "destruct")) && self.restricted(&cx, first) {
                 let operand = self.extract(@cx, w, first, self.types.is_copy(@cx, self.path_types.at(&cx, first), self.kinds));
                 if ins.op.is(&cx, "destruct") {

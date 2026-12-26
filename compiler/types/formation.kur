@@ -11,7 +11,7 @@ use std::str::Str;
 use std::arena::{Domain!, ref_in};
 use std::buffer::Buffer!;
 use std::fmt::Write;
-use package::kurs::core::{Block, Edge, Fun, Kind, ModuleId, Param, Premise, Program, Terminator, Trait, Type, TypeDecl};
+use package::kurs::core::{Block, Edge, Fun, Kind, ModuleId, Param, Premise, Program, Seq, Terminator, Trait, Type, TypeDecl, TypeTable};
 use package::kurs::core as C;
 use package::resolve::resolver::Resolver;
 use package::syntax::ast::{Pos, no_pos};
@@ -40,7 +40,7 @@ fn nominal_descent(@cx: Domain!['k], args: ArenaVec[Type['k], 'k], previous: Are
 // A reference to one brand, respecting nested brand binders.
 forall 'k.
 fn brand_occurs(&cx: Domain!['k], ty: Type['k], label: Str['k]) -> bool {
-    let unit = match ty {
+    let unit = match ty.kind(&cx) {
         Skolem(found) => {
             return found.eq(&cx, label);
         },
@@ -58,7 +58,7 @@ fn brand_occurs(&cx: Domain!['k], ty: Type['k], label: Str['k]) -> bool {
 // on the ordinary path so it still draws the same fresh names.
 forall 'k.
 fn has_layout_binder(&cx: Domain!['k], ty: Type['k]) -> bool {
-    match ty {
+    match ty.kind(&cx) {
         Exists(_names, _body) => true,
         Foreach(_f) => true,
         _ => any_type_child(&cx, ty, |&cx, child: Type['k]| has_layout_binder(&cx, child)),
@@ -131,7 +131,7 @@ fn premise_args(@cx: Domain!['k], premises: ArenaVec[Premise['k], 'k]) -> ArenaV
 }
 
 forall 'k.
-fn params_of(@cx: Domain!['k], names: ArenaVec[Str['k], 'k], kind: Kind) -> ArenaVec[Param['k], 'k] {
+fn params_of(@cx: Domain!['k], names: Seq[Str['k], 'k], kind: Kind) -> ArenaVec[Param['k], 'k] {
     let out: ArenaVec[Param['k], 'k] = ArenaVec::new(@cx);
     var i = 0usize;
     while i < names.len(&cx) {
@@ -144,10 +144,10 @@ fn params_of(@cx: Domain!['k], names: ArenaVec[Str['k], 'k], kind: Kind) -> Aren
 
 forall D, 'k where Copy[D], Discharge[D, 'k].
 exposed(package) impl Formation[D, 'k] {
-    fn new(@cx: Domain!['k], program: Program['k], counter: Fresh['k]) -> Formation[D, 'k] {
+    fn new(@cx: Domain!['k], table: TypeTable['k], program: Program['k], counter: Fresh['k]) -> Formation[D, 'k] {
         Formation.{
             program,
-            types: Types::new(@cx, program, counter),
+            types: Types::new(@cx, table, program, counter),
             nominals: ArenaMap::new(@cx),
             pos: ref_in(@cx, no_pos()),
             discharge: ref_in(@cx, Option::None),
@@ -270,7 +270,7 @@ exposed(package) impl Formation[D, 'k] {
 
     // Validate structure and distinguish brands from values; fits refines Copy.
     fn kind(self, @cx: Domain!['k], ty: Type['k], env: ArenaMap[Str['k], Kind, Unkeyed, 'k]) -> Kind {
-        match ty {
+        match ty.kind(&cx) {
             Skolem(label) => {
                 let in_scope = match env.get(&cx, label) {
                     Some(k) => is_brand(k),
@@ -282,12 +282,12 @@ exposed(package) impl Formation[D, 'k] {
                 return Kind::Brand;
             },
             Named(name, args) => {
-                if self.named(@cx, name, args, env) {
+                if self.named(@cx, name, args.to_vec(@cx), env) {
                     return Kind::Any;
                 }
             },
             Brand(brand) => {
-                self.fits(@cx, brand.copy(&cx), Kind::Brand, env);
+                self.fits(@cx, brand, Kind::Brand, env);
                 return Kind::Any;
             },
             Exists(binders, body) => {
@@ -295,37 +295,37 @@ exposed(package) impl Formation[D, 'k] {
                     self.fail_static(&cx, "existential requires at least one brand binder");
                 }
                 let inner = self.extend(@cx, env, params_of(@cx, binders, Kind::Brand));
-                let unit = match body.copy(&cx) {
+                let unit = match body.kind(&cx) {
                     Exists(_b, _t) => self.fail_static(&cx, "nested existential binders must be flattened"),
                     _ => (),
                 };
                 var i = 0usize;
                 while i < binders.len(&cx) {
-                    if !brand_occurs(&cx, body.copy(&cx), binders.at(&cx, i)) {
+                    if !brand_occurs(&cx, body, binders.at(&cx, i)) {
                         self.fail_static(&cx, "existential brand binder is unused");
                     }
                     i = i + 1usize;
                 }
                 let mark = self.opened.len(&cx);
-                self.opened.append(@cx, binders);
-                self.fits(@cx, body.copy(&cx), Kind::Any, inner);
+                self.opened.append(@cx, binders.to_vec(@cx));
+                self.fits(@cx, body, Kind::Any, inner);
                 self.opened.truncate(@cx, mark);
             },
             Foreach(f) => {
-                self.fits(@cx, f.source.copy(&cx), Kind::Any, env);
+                self.fits(@cx, f.source, Kind::Any, env);
                 // The type has an expansion only if every component is a pointer for `*F` to match,
                 // and it must have one at every instantiation: a source whose shape is decided shows
                 // its pointers as written. Where a type parameter decides it, the walk asks for an
                 // explicit pointer.
-                if f.indirect && self.types.rows_fixed(@cx, f.source.copy(&cx), true, env) && !self.types.pattern_available(&cx, f) {
+                if f.indirect && self.types.rows_fixed(@cx, f.source, true, env) && !self.types.pattern_available(&cx, f) {
                     self.fail(&cx, Buffer!::new().writef_with(&cx, f"foreach *{f.binder} needs a source written with pointer components"));
                 }
                 let names = ArenaVec::one(@cx, f.binder);
                 let mark = self.opened.len(&cx);
                 self.opened.append(@cx, names);
-                self.fits(@cx, f.body.copy(&cx), Kind::Any, self.extend(@cx, env, params_of(@cx, names, Kind::Any)));
+                self.fits(@cx, f.body, Kind::Any, self.extend(@cx, env, params_of(@cx, Seq::view(names), Kind::Any)));
                 self.opened.truncate(@cx, mark);
-                match check_written_type(@cx, self.program, self.types.counter, ty, with_names(@cx, ArenaSet::new(@cx), env.keys(@cx))) {
+                match check_written_type(@cx, self.types.table, self.program, self.types.counter, ty, with_names(@cx, ArenaSet::new(@cx), Seq::view(env.keys(@cx)))) {
                     Ok(_u) => (),
                     Err(message) => self.fail(&cx, Buffer!::new().write(&cx, message)),
                 }
@@ -350,7 +350,7 @@ exposed(package) impl Formation[D, 'k] {
                     self.fits(@cx, f.params.at(&cx, k), Kind::Any, env);
                     k = k + 1usize;
                 }
-                self.fits(@cx, f.ret.copy(&cx), Kind::Any, env);
+                self.fits(@cx, f.ret, Kind::Any, env);
                 return Kind::Any;
             },
             Prim(name) => {
@@ -367,19 +367,19 @@ exposed(package) impl Formation[D, 'k] {
                 self.components(@cx, ty, variants, env);
             },
             Ptr(inner) => {
-                self.fits(@cx, inner.copy(&cx), Kind::Any, env);
+                self.fits(@cx, inner, Kind::Any, env);
                 return Kind::Any;
             },
             NonNull(inner) => {
-                self.fits(@cx, inner.copy(&cx), Kind::Any, env);
+                self.fits(@cx, inner, Kind::Any, env);
                 return Kind::Any;
             },
             Obligation(inner) => {
-                self.fits(@cx, inner.copy(&cx), Kind::Any, env);
+                self.fits(@cx, inner, Kind::Any, env);
                 return Kind::Any;
             },
             Ownership(inner) => {
-                self.fits(@cx, inner.copy(&cx), Kind::Any, env);
+                self.fits(@cx, inner, Kind::Any, env);
                 return Kind::Any;
             },
             Tuple(_elems) => self.children_fit(@cx, ty, env),
@@ -388,7 +388,7 @@ exposed(package) impl Formation[D, 'k] {
                 if length == 0u64 {
                     self.fail_static(&cx, "an array has at least one element");
                 }
-                self.fits(@cx, elem.copy(&cx), Kind::Any, env);
+                self.fits(@cx, elem, Kind::Any, env);
             },
             Never => return Kind::Any,
             _ => self.fail_static(&cx, "unknown type node"),
@@ -408,7 +408,7 @@ exposed(package) impl Formation[D, 'k] {
         }
     }
 
-    fn components(self, @cx: Domain!['k], ty: Type['k], members: ArenaVec[C::Member['k], 'k], env: ArenaMap[Str['k], Kind, Unkeyed, 'k]) {
+    fn components(self, @cx: Domain!['k], ty: Type['k], members: Seq[C::Member['k], 'k], env: ArenaMap[Str['k], Kind, Unkeyed, 'k]) {
         let names: ArenaSet[Str['k], Unkeyed, 'k] = ArenaSet::new(@cx);
         var i = 0usize;
         while i < members.len(&cx) {
@@ -478,7 +478,7 @@ exposed(package) impl Formation[D, 'k] {
             let required_args: ArenaVec[Type['k], 'k] = ArenaVec::new(@cx);
             var a = 0usize;
             while a < p.args.len(&cx) {
-                required_args.push(@cx, subst(@cx, p.args.at(&cx, a), sub, self.types.counter));
+                required_args.push(@cx, subst(@cx, self.types.table, p.args.at(&cx, a), sub, self.types.counter));
                 a = a + 1usize;
             }
             let required = Premise.{ trait_name: p.trait_name, args: required_args };
@@ -512,7 +512,7 @@ exposed(package) impl Formation[D, 'k] {
     // A package type binds no brand in scope where it is written, which `env`
     // holds, nor one an enclosing package binds. A type the checker derives, as by unfolding a
     // declaration, was checked where it is written.
-    fn written(self, @cx: Domain!['k], types: ArenaVec[Type['k], 'k], env: ArenaMap[Str['k], Kind, Unkeyed, 'k]) {
+    fn written(self, @cx: Domain!['k], types: Seq[Type['k], 'k], env: ArenaMap[Str['k], Kind, Unkeyed, 'k]) {
         var i = 0usize;
         while i < types.len(&cx) {
             self.written_type(@cx, types.at(&cx, i), env);
@@ -521,7 +521,7 @@ exposed(package) impl Formation[D, 'k] {
     }
 
     fn written_type(self, @cx: Domain!['k], ty: Type['k], env: ArenaMap[Str['k], Kind, Unkeyed, 'k]) {
-        match ty {
+        match ty.kind(&cx) {
             Exists(binders, body) => {
                 var b = 0usize;
                 while b < binders.len(&cx) {
@@ -534,11 +534,11 @@ exposed(package) impl Formation[D, 'k] {
                     }
                     b = b + 1usize;
                 }
-                self.written_type(@cx, body.copy(&cx), self.extend(@cx, env, params_of(@cx, binders, Kind::Brand)));
+                self.written_type(@cx, body, self.extend(@cx, env, params_of(@cx, binders, Kind::Brand)));
             },
             Fn(f) => {
                 self.written(@cx, f.params, env);
-                self.written_type(@cx, f.ret.copy(&cx), env);
+                self.written_type(@cx, f.ret, env);
             },
             _ => {
                 let kids = children(@cx, ty);
@@ -603,7 +603,7 @@ exposed(package) impl Formation[D, 'k] {
         var i = 0usize;
         while i < all_premises.len(&cx) {
             self.check_premise(@cx, all_premises.at(&cx, i), env);
-            self.written(@cx, all_premises.at(&cx, i).args, env);
+            self.written(@cx, Seq::view(all_premises.at(&cx, i).args), env);
             i = i + 1usize;
         }
         var j = 0usize;
@@ -612,7 +612,7 @@ exposed(package) impl Formation[D, 'k] {
             j = j + 1usize;
         }
         self.fits(@cx, fun.ret, Kind::Any, env);
-        self.written(@cx, fun.ptypes, env);
+        self.written(@cx, Seq::view(fun.ptypes), env);
         self.written_type(@cx, fun.ret, env);
         let generic = self.generic_brands(@cx, params);
         var l = 0usize;
@@ -644,14 +644,14 @@ exposed(package) impl Formation[D, 'k] {
             i = i + 1usize;
         }
         var scope = if block.brands.is_empty(&cx) { env } else {
-            self.extend(@cx, env, params_of(@cx, block.brands, Kind::Brand))
+            self.extend(@cx, env, params_of(@cx, Seq::view(block.brands), Kind::Brand))
         };
         var o = 0usize;
         while o < block.opened.len(&cx) {
             let view_brands = block.opened.at(&cx, o).brands;
             var v = 0usize;
             while v < view_brands.len(&cx) {
-                self.fits(@cx, Type::Skolem.(view_brands.at(&cx, v)), Kind::Brand, scope);
+                self.fits(@cx, self.types.table.skolem(@cx, view_brands.at(&cx, v)), Kind::Brand, scope);
                 v = v + 1usize;
             }
             o = o + 1usize;
@@ -685,7 +685,7 @@ exposed(package) impl Formation[D, 'k] {
                 self.arguments(@cx, ArenaVec::new(@cx), instr.tys, scope);
             } else if instr.op.is(&cx, "foreach") && self.program.funs.contains(&cx, instr.args.at(&cx, 1usize)) {
                 let count = match instr.ty {
-                    Some(t) => match t {
+                    Some(t) => match t.kind(&cx) {
                         Foreach(_f) => 1usize,
                         _ => 0usize,
                     },
@@ -726,9 +726,9 @@ exposed(package) impl Formation[D, 'k] {
                     t = t + 1usize;
                 }
             }
-            self.written(@cx, instr.tys, scope);
+            self.written(@cx, Seq::view(instr.tys), scope);
             if instr.op.is(&cx, "open") {
-                scope = self.extend(@cx, scope, params_of(@cx, instr.binders, Kind::Brand));
+                scope = self.extend(@cx, scope, params_of(@cx, Seq::view(instr.binders), Kind::Brand));
             }
             n = n + 1usize;
         }
@@ -778,15 +778,15 @@ exposed(package) impl Formation[D, 'k] {
         while i < decl.params.len(&cx) {
             let p = decl.params.at(&cx, i);
             if is_brand(p.kind) {
-                args.push(@cx, Type::Skolem.(p.name));
+                args.push(@cx, self.types.table.skolem(@cx, p.name));
             } else {
-                args.push(@cx, C::named(p.name, ArenaVec::new(@cx)));
+                args.push(@cx, self.types.table.named(@cx, p.name, ArenaVec::new(@cx)));
                 kinds.insert(@cx, p.name, Kind::Copy);
                 generic = true;
             }
             i = i + 1usize;
         }
-        if !self.types.is_copy(@cx, C::named(decl.name, args), kinds) {
+        if !self.types.is_copy(@cx, self.types.table.named(@cx, decl.name, args), kinds) {
             self.fail(&cx, Buffer!::new().put("type ").write(&cx, decl.name).put(" holds a linear type")
                 .put(if generic { " whatever its type arguments" } else { "" }).put("; declare it ").write(&cx, decl.name).put("!"));
         }
@@ -813,7 +813,7 @@ exposed(package) impl Formation[D, 'k] {
     // Each scalar fits in a word. Rounding every field up to a word covers all product padding.
     // A type parameter held by value, or any shape outside this proof, keeps its usual size check.
     fn storage_words(self, @cx: Domain!['k], ty: Type['k]) -> Option[u64] {
-        match ty {
+        match ty.kind(&cx) {
             Prim(_name) => return Option::Some.(1u64),
             Ptr(_inner) => return Option::Some.(1u64),
             NonNull(_inner) => return Option::Some.(1u64),
@@ -886,7 +886,7 @@ exposed(package) impl Formation[D, 'k] {
             self.fits(@cx, decl.body, Kind::Any, scope);
             let parts = ArenaVec::one(@cx, decl.body);
             parts.append(@cx, premise_args(@cx, decl.premises));
-            self.written(@cx, parts, scope);
+            self.written(@cx, Seq::view(parts), scope);
             i = i + 1usize;
         }
         self.sizes.set(@cx, true);
@@ -942,7 +942,7 @@ exposed(package) impl Formation[D, 'k] {
                 self.fits(@cx, method.ret, Kind::Any, scope);
                 let signature = method.ptypes.clone(@cx);
                 signature.push(@cx, method.ret);
-                self.written(@cx, signature, scope);
+                self.written(@cx, Seq::view(signature), scope);
                 m = m + 1usize;
             }
             t = t + 1usize;
@@ -966,7 +966,7 @@ exposed(package) impl Formation[D, 'k] {
                 }
                 let parts = inst.head.clone(@cx);
                 parts.append(@cx, premise_args(@cx, inst.premises));
-                self.written(@cx, parts, scope);
+                self.written(@cx, Seq::view(parts), scope);
                 n = n + 1usize;
             }
             g = g + 1usize;
@@ -986,7 +986,7 @@ exposed(package) impl Formation[D, 'k] {
             self.fits(@cx, ext.ret, Kind::Any, env);
             let signature = ext.ptypes.clone(@cx);
             signature.push(@cx, ext.ret);
-            self.written(@cx, signature, env);
+            self.written(@cx, Seq::view(signature), env);
             x = x + 1usize;
         }
         let datas = self.program.datas.values(@cx);
@@ -996,7 +996,7 @@ exposed(package) impl Formation[D, 'k] {
             self.home.set(@cx, data.home);
             self.pos.set(@cx, no_pos());
             self.fits(@cx, data.ty, Kind::Any, env);
-            self.written(@cx, ArenaVec::one(@cx, data.ty), env);
+            self.written(@cx, Seq::view(ArenaVec::one(@cx, data.ty)), env);
             d = d + 1usize;
         }
     }
