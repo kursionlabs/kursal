@@ -1,0 +1,252 @@
+// A function numbered for the C backend: each block by its position, each value a block defines by a
+// function-wide `ValueId`, and each instruction by an `InstrId`. A block's parameters and then its
+// instructions' results are numbered consecutively, and so are its instructions, so a block owns a
+// range of each: tables over a function are vectors indexed by these numbers, and a table over one
+// block is indexed by offset into its range. The checker scopes a value name to its block, so a value
+// is the pair (block, name), and every operand reads a value of its own block.
+
+use package::support::hash::Unkeyed;
+use std::collections::arena_vec::ArenaVec;
+use std::collections::arena_map::ArenaMap;
+use std::str::Str;
+use std::arena::Domain!;
+use std::buffer::Buffer!;
+use std::fmt::Write;
+use std::option::Option;
+use package::syntax::ast::no_pos;
+use package::types::ops::kurs_error;
+use package::kurs::core::{Block, Edge, Fun, Terminator};
+
+// The number of no value: an operand that reads none (a place, a function name, a literal).
+fn no_value() -> usize {
+    usize::MAX
+}
+
+// The value an operand reads, by name: `%x`, or the pointer of a raw target `&*%x`; none for a place.
+forall 'k.
+fn read_name(&cx: Domain!['k], arg: Str['k]) -> Option[Str['k]] {
+    if arg.starts_with(&cx, Str::from_static(&cx, "%")) {
+        Option::Some.(arg)
+    } else if arg.starts_with(&cx, Str::from_static(&cx, "&*")) {
+        Option::Some.(arg.skip(2usize))
+    } else {
+        Option::None
+    }
+}
+
+forall 'k.
+exposed struct Numbered {
+    fun: Fun['k],
+    // block label -> its position
+    labels: ArenaMap[Str['k], usize, Unkeyed, 'k],
+    // block -> its first `ValueId`, and past the last block the number of values
+    first_value: ArenaVec[usize, 'k],
+    // block -> its first `InstrId`, and past the last block the number of instructions
+    first_instr: ArenaVec[usize, 'k],
+    // `ValueId` -> its name, and the block defining it
+    names: ArenaVec[Str['k], 'k],
+    owners: ArenaVec[usize, 'k],
+    // `ValueId` -> the `InstrId` making it, or `no_value()` for a block parameter
+    makers: ArenaVec[usize, 'k],
+    // (block label, name) -> `ValueId`
+    ids: ArenaMap[(Str['k], Str['k]), usize, Unkeyed, 'k],
+    // `InstrId` -> its first result's `ValueId`
+    first_result: ArenaVec[usize, 'k],
+    // `InstrId` -> where its arguments' reads start in `arg_reads`, one per argument: the `ValueId`
+    // it reads, or `no_value()`
+    first_arg: ArenaVec[usize, 'k],
+    arg_reads: ArenaVec[usize, 'k],
+    // block -> what its terminator reads besides its edges' arguments (`term_reads`)
+    term_reads: ArenaVec[ArenaVec[usize, 'k], 'k],
+    // block -> each edge of its terminator, as `term_edges` lists them: the target's position, the
+    // number of target parameters before the edge's arguments, and the `ValueId` each argument reads
+    edges: ArenaVec[ArenaVec[(usize, usize, ArenaVec[usize, 'k]), 'k], 'k],
+}
+
+forall 'k.
+exposed(package) impl Numbered['k] {
+    fn new(@cx: Domain!['k], fun: Fun['k]) -> Numbered['k] {
+        let labels: ArenaMap[Str['k], usize, Unkeyed, 'k] = ArenaMap::new(@cx);
+        var b = 0usize;
+        while b < fun.blocks.len(&cx) {
+            labels.insert(@cx, fun.blocks.at(&cx, b).label, b);
+            b = b + 1usize;
+        }
+        let numbered = Numbered.{ fun, labels, first_value: ArenaVec::new(@cx), first_instr: ArenaVec::new(@cx), names: ArenaVec::new(@cx),
+            owners: ArenaVec::new(@cx), makers: ArenaVec::new(@cx), ids: ArenaMap::new(@cx), first_result: ArenaVec::new(@cx), first_arg: ArenaVec::new(@cx),
+            arg_reads: ArenaVec::new(@cx), term_reads: ArenaVec::new(@cx), edges: ArenaVec::new(@cx) };
+        b = 0usize;
+        while b < fun.blocks.len(&cx) {
+            let block = fun.blocks.at(&cx, b);
+            numbered.first_value.push(@cx, numbered.names.len(&cx));
+            numbered.first_instr.push(@cx, numbered.first_result.len(&cx));
+            var p = 0usize;
+            while p < block.params.len(&cx) {
+                numbered.define(@cx, b, block.params.at(&cx, p).name, no_value());
+                p = p + 1usize;
+            }
+            var i = 0usize;
+            while i < block.instrs.len(&cx) {
+                let instr = block.instrs.at(&cx, i);
+                let id = numbered.first_result.len(&cx);
+                numbered.first_result.push(@cx, numbered.names.len(&cx));
+                var l = 0usize;
+                while l < instr.lhs.len(&cx) {
+                    numbered.define(@cx, b, instr.lhs.at(&cx, l), id);
+                    l = l + 1usize;
+                }
+                i = i + 1usize;
+            }
+            b = b + 1usize;
+        }
+        numbered.first_value.push(@cx, numbered.names.len(&cx));
+        numbered.first_instr.push(@cx, numbered.first_result.len(&cx));
+        // Reads, once every value of every block is numbered.
+        b = 0usize;
+        while b < fun.blocks.len(&cx) {
+            let block = fun.blocks.at(&cx, b);
+            var i = 0usize;
+            while i < block.instrs.len(&cx) {
+                let instr = block.instrs.at(&cx, i);
+                numbered.first_arg.push(@cx, numbered.arg_reads.len(&cx));
+                var a = 0usize;
+                while a < instr.args.len(&cx) {
+                    let read = match read_name(&cx, instr.args.at(&cx, a)) {
+                        Some(name) => numbered.read(&cx, block.label, name),
+                        None => no_value(),
+                    };
+                    numbered.arg_reads.push(@cx, read);
+                    a = a + 1usize;
+                }
+                i = i + 1usize;
+            }
+            let term: ArenaVec[usize, 'k] = ArenaVec::new(@cx);
+            let edges: ArenaVec[(usize, usize, ArenaVec[usize, 'k]), 'k] = ArenaVec::new(@cx);
+            match block.term {
+                Ret(value, _pos) => term.push(@cx, numbered.read(&cx, block.label, value)),
+                Jmp(edge, _pos) => edges.push(@cx, numbered.edge(@cx, block.label, edge, 0usize)),
+                Jnz(cond, then, other, _pos) => {
+                    term.push(@cx, numbered.read(&cx, block.label, cond));
+                    edges.push(@cx, numbered.edge(@cx, block.label, then, 0usize));
+                    edges.push(@cx, numbered.edge(@cx, block.label, other, 0usize));
+                },
+                Switch(scrutinee, _ty, arms, _pos) => {
+                    let skip = if scrutinee.starts_with(&cx, Str::from_static(&cx, "&")) {
+                        0usize
+                    } else {
+                        term.push(@cx, numbered.read(&cx, block.label, scrutinee));
+                        1usize
+                    };
+                    var r = 0usize;
+                    while r < arms.len(&cx) {
+                        edges.push(@cx, numbered.edge(@cx, block.label, arms.at(&cx, r).edge, skip));
+                        r = r + 1usize;
+                    }
+                },
+                Unreachable(_pos) => (),
+            };
+            numbered.term_reads.push(@cx, term);
+            numbered.edges.push(@cx, edges);
+            b = b + 1usize;
+        }
+        numbered
+    }
+
+    fn define(self, @cx: Domain!['k], b: usize, name: Str['k], maker: usize) {
+        let label = self.fun.blocks.at(&cx, b).label;
+        if self.ids.insert(@cx, (label, name), self.names.len(&cx)).is_some() {
+            kurs_error(Buffer!::new().put("value ").write(&cx, name).put(" defined twice in block ").write(&cx, label), no_pos());
+        }
+        self.names.push(@cx, name);
+        self.owners.push(@cx, b);
+        self.makers.push(@cx, maker);
+    }
+
+    // The `ValueId` of the value `name` of block `label`, or `no_value()` when the block defines none.
+    fn find(self, &cx: Domain!['k], label: Str['k], name: Str['k]) -> usize {
+        self.ids.get_or(&cx, (label, name), no_value())
+    }
+
+    // The `ValueId` an operand of block `label` that must read a value reads.
+    fn read(self, &cx: Domain!['k], label: Str['k], name: Str['k]) -> usize {
+        let id = self.find(&cx, label, name);
+        if id == no_value() {
+            kurs_error(Buffer!::new().put("block ").write(&cx, label).put(" reads ").write(&cx, name).put(", which it does not define"), no_pos());
+        }
+        id
+    }
+
+    fn edge(self, @cx: Domain!['k], label: Str['k], edge: Edge['k], skip: usize) -> (usize, usize, ArenaVec[usize, 'k]) {
+        let args: ArenaVec[usize, 'k] = ArenaVec::new(@cx);
+        var a = 0usize;
+        while a < edge.args.len(&cx) {
+            args.push(@cx, self.read(&cx, label, edge.args.at(&cx, a)));
+            a = a + 1usize;
+        }
+        (self.labels.at(&cx, edge.target), skip, args)
+    }
+
+    fn block_count(self, &cx: Domain!['k]) -> usize {
+        self.fun.blocks.len(&cx)
+    }
+
+    fn value_count(self, &cx: Domain!['k]) -> usize {
+        self.names.len(&cx)
+    }
+
+    fn instr_count(self, &cx: Domain!['k]) -> usize {
+        self.first_result.len(&cx)
+    }
+
+    fn block(self, &cx: Domain!['k], b: usize) -> Block['k] {
+        self.fun.blocks.at(&cx, b)
+    }
+
+    fn position(self, &cx: Domain!['k], label: Str['k]) -> usize {
+        self.labels.at(&cx, label)
+    }
+
+    // The `ValueId` of parameter `p` of block `b`.
+    fn param(self, &cx: Domain!['k], b: usize, p: usize) -> usize {
+        self.first_value.at(&cx, b) + p
+    }
+
+    // The `InstrId` of instruction `i` of block `b`.
+    fn instr(self, &cx: Domain!['k], b: usize, i: usize) -> usize {
+        self.first_instr.at(&cx, b) + i
+    }
+
+    // The `ValueId` of result `l` of the instruction `id`.
+    fn result(self, &cx: Domain!['k], id: usize, l: usize) -> usize {
+        self.first_result.at(&cx, id) + l
+    }
+
+    // The `ValueId` argument `a` of the instruction `id` reads, or `no_value()`.
+    fn arg(self, &cx: Domain!['k], id: usize, a: usize) -> usize {
+        self.arg_reads.at(&cx, self.first_arg.at(&cx, id) + a)
+    }
+
+    fn name(self, &cx: Domain!['k], v: usize) -> Str['k] {
+        self.names.at(&cx, v)
+    }
+
+    fn owner(self, &cx: Domain!['k], v: usize) -> usize {
+        self.owners.at(&cx, v)
+    }
+
+    // The `InstrId` making `v`, or `no_value()` for a block parameter.
+    fn maker(self, &cx: Domain!['k], v: usize) -> usize {
+        self.makers.at(&cx, v)
+    }
+
+    // The `ValueId` argument `a` of the instruction `id` reads when it is a value itself (`%x`), not
+    // the pointer of a raw target; `no_value()` otherwise. `arg` reads through raw targets.
+    fn plain(self, &cx: Domain!['k], id: usize, a: usize, arg: Str['k]) -> usize {
+        if arg.starts_with(&cx, Str::from_static(&cx, "%")) { self.arg(&cx, id, a) } else { no_value() }
+    }
+
+    // The label of the block defining `v`.
+    fn owner_label(self, &cx: Domain!['k], v: usize) -> Str['k] {
+        self.fun.blocks.at(&cx, self.owners.at(&cx, v)).label
+    }
+}
