@@ -25,7 +25,7 @@ use std::buffer::Buffer!;
 use std::fmt::Write;
 use package::check::checker::{Checker, checked_only, contains, function_types, is_never, pointer_cast_fits};
 use package::types::formation::Formation;
-use package::kurs::core::{ArithOp, AtomicOp, BitsOp, OrderOp, Block, Data, Edge, EqualityOp, Exposure, Extern, FnType, Fun, Inline, Instance, Instr, Kind, ModuleId, Name, Op, Param, Program, Seq, Tables, Terminator, Type, TypeKind, overlap};
+use package::kurs::core::{ArithOp, AtomicOp, BitsOp, Block, Data, Edge, EqualityOp, Exposure, Extern, FnType, Fun, Inline, Instance, Instr, Kind, ModuleId, Name, Op, Operand, OrderOp, Param, Program, Seq, Tables, Terminator, Type, TypeKind, operands, overlap, written_operands};
 use package::kurs::core as C;
 use package::infer::inference::{Callee, Capture, Receiver, Results, infer, pointer_params};
 use package::types::literals::valid_literal;
@@ -1570,7 +1570,7 @@ impl FnLower['k] {
         if o.op.is_unsafe() {
             self.memory_operation(@cx, o, pos);
         }
-        self.current(&cx).instrs.push(@cx, Instr.{ lhs: ArenaVec::one(@cx, name), op: o.op, args: o.args, ty: o.ty, tys: o.tys, lit: o.lit,
+        self.current(&cx).instrs.push(@cx, Instr.{ lhs: ArenaVec::one(@cx, name), op: o.op, args: operands(@cx, self.table(&cx), o.op, o.args), ty: o.ty, tys: o.tys, lit: o.lit,
             is_unsafe: discharged, binders: o.binders, pos });
         name
     }
@@ -1710,7 +1710,7 @@ impl FnLower['k] {
         if value.text().starts_with(&cx, Str::from_static(&cx, "&")) && !self.copy(@cx, ty) {
             self.unshared(@cx, value, "moved out of", self.at.copy(&cx));
         }
-        self.current(&cx).instrs.push(@cx, Instr.{ lhs: names, op: Op::Destruct, args: ArenaVec::one(@cx, value), ty: Option::Some.(ty), tys: ArenaVec::new(@cx),
+        self.current(&cx).instrs.push(@cx, Instr.{ lhs: names, op: Op::Destruct, args: operands(@cx, self.table(&cx), Op::Destruct, ArenaVec::one(@cx, value)), ty: Option::Some.(ty), tys: ArenaVec::new(@cx),
             lit: Option::None, is_unsafe: false, binders: ArenaVec::new(@cx), pos: self.at.copy(&cx) });
         out
     }
@@ -1757,7 +1757,7 @@ impl FnLower['k] {
             tys.push(@cx, self.table(&cx).skolem(@cx, block.brands.at(&cx, i)));
             i = i + 1usize;
         }
-        Edge.{ target: block.label, args: extra, tys }
+        Edge.{ target: block.label, args: written_operands(@cx, self.table(&cx), extra), tys }
     }
 
     fn jump(self, @cx: Domain!['k], block: BlockB['k], extra: ArenaVec[Name['k], 'k]) {
@@ -1830,10 +1830,10 @@ impl FnLower['k] {
                     var p = 0usize;
                     while p < predecessors.len(&cx) {
                         let (predecessor, edge) = predecessors.at(&cx, p);
-                        let value = match self.definitions.get(&cx, (predecessor, slot)) {
+                        let value = Operand::written(&cx, self.table(&cx), match self.definitions.get(&cx, (predecessor, slot)) {
                             Some(v) => v,
                             None => self.ssa_input(@cx, predecessor, slot, ty),
-                        };
+                        });
                         edge.args.push(@cx, value);
                         p = p + 1usize;
                     }
@@ -2644,7 +2644,7 @@ impl FnLower['k] {
                 _ => expr_pos(body),
             };
             match value {
-                Some(v) => self.terminate(@cx, Terminator::Ret.(v, result_pos)),
+                Some(v) => self.terminate(@cx, Terminator::Ret.(Operand::written(&cx, self.table(&cx), v), result_pos)),
                 None => self.fails(&cx, "internal error: a body continues without a value", result_pos),
             };
         }
@@ -4113,7 +4113,7 @@ impl FnLower['k] {
     fn branch(self, @cx: Domain!['k], cond: Name['k], then: ArmBody['k], other: ArmBody['k], ty: Type['k], what: Str['static]) -> Option[Name['k]] {
         let a = self.new_block(@cx, ArenaVec::new(@cx), "b");
         let b = self.new_block(@cx, ArenaVec::new(@cx), "b");
-        self.terminate(@cx, Terminator::Jnz.(cond, self.edge(@cx, a, ArenaVec::new(@cx)), self.edge(@cx, b, ArenaVec::new(@cx)), self.at.copy(&cx)));
+        self.terminate(@cx, Terminator::Jnz.(Operand::written(&cx, self.table(&cx), cond), self.edge(@cx, a, ArenaVec::new(@cx)), self.edge(@cx, b, ArenaVec::new(@cx)), self.at.copy(&cx)));
         self.arms(@cx, ArenaVec::two(@cx, a, b), ArenaVec::two(@cx, then, other), ty, what)
     }
 
@@ -4136,7 +4136,7 @@ impl FnLower['k] {
         };
         if self.live(&cx) {
             match v {
-                Some(v) => self.terminate(@cx, Terminator::Ret.(v, self.at.copy(&cx))),
+                Some(v) => self.terminate(@cx, Terminator::Ret.(Operand::written(&cx, self.table(&cx), v), self.at.copy(&cx))),
                 None => (),
             };
         }
@@ -4191,7 +4191,7 @@ impl FnLower['k] {
         };
         let body = self.new_block(@cx, ArenaVec::new(@cx), "b");
         let exit = self.new_block(@cx, ArenaVec::new(@cx), "after");
-        self.terminate(@cx, Terminator::Jnz.(c, self.edge(@cx, body, ArenaVec::new(@cx)), self.edge(@cx, exit, ArenaVec::new(@cx)), self.at.copy(&cx)));
+        self.terminate(@cx, Terminator::Jnz.(Operand::written(&cx, self.table(&cx), c), self.edge(@cx, body, ArenaVec::new(@cx)), self.edge(@cx, exit, ArenaVec::new(@cx)), self.at.copy(&cx)));
         self.start(@cx, body);
         let lp = self.enter_loop(@cx, head, Option::Some.(exit));
         let unit = self.expr(@cx, Expr::Block.(w.body));
@@ -4232,7 +4232,7 @@ impl FnLower['k] {
         let unit_name = self.fresh(@cx, "%unit");
         let none = self.new_block(@cx, ArenaVec::one(@cx, C::Binding.{ name: unit_name, ty: self.table(&cx).unit(@cx) }), "none");
         let arms = ArenaVec::two(@cx, C::Arm.{ variant: self.table(&cx).name(@cx, "Some"), edge: self.edge(@cx, some, ArenaVec::new(@cx)) }, C::Arm.{ variant: self.table(&cx).name(@cx, "None"), edge: self.edge(@cx, none, ArenaVec::new(@cx)) });
-        self.terminate(@cx, Terminator::Switch.(step, option, arms, self.at.copy(&cx)));
+        self.terminate(@cx, Terminator::Switch.(Operand::written(&cx, self.table(&cx), step), option, arms, self.at.copy(&cx)));
         self.start(@cx, some);
         let saved = self.save_scope(@cx);
         self.declare(@cx, self.results(&cx).binders.at(&cx, f.id), f.name, item_ty, item_name);
@@ -4287,7 +4287,7 @@ impl FnLower['k] {
             }
             i = i + 1usize;
         }
-        self.terminate(@cx, Terminator::Switch.(s, ty, arms, self.at.copy(&cx)));
+        self.terminate(@cx, Terminator::Switch.(Operand::written(&cx, self.table(&cx), s), ty, arms, self.at.copy(&cx)));
         i = 0usize;
         while i < hops.len(&cx) {
             let (hop, block) = hops.at(&cx, i);
@@ -4330,14 +4330,14 @@ impl FnLower['k] {
                 let miss = self.new_block(@cx, ArenaVec::new(@cx), "b");
                 if int_eq(lo, hi) {
                     let test = self.compare(@cx, s, ty, Op::Equality.(EqualityOp::Eq), lo);
-                    self.terminate(@cx, Terminator::Jnz.(test, self.edge(@cx, block, ArenaVec::new(@cx)), self.edge(@cx, miss, ArenaVec::new(@cx)), self.at.copy(&cx)));
+                    self.terminate(@cx, Terminator::Jnz.(Operand::written(&cx, self.table(&cx), test), self.edge(@cx, block, ArenaVec::new(@cx)), self.edge(@cx, miss, ArenaVec::new(@cx)), self.at.copy(&cx)));
                 } else {
                     let upper = self.new_block(@cx, ArenaVec::new(@cx), "b");
                     let low_test = self.compare(@cx, s, ty, Op::Order.(OrderOp::Ge), lo);
-                    self.terminate(@cx, Terminator::Jnz.(low_test, self.edge(@cx, upper, ArenaVec::new(@cx)), self.edge(@cx, miss, ArenaVec::new(@cx)), self.at.copy(&cx)));
+                    self.terminate(@cx, Terminator::Jnz.(Operand::written(&cx, self.table(&cx), low_test), self.edge(@cx, upper, ArenaVec::new(@cx)), self.edge(@cx, miss, ArenaVec::new(@cx)), self.at.copy(&cx)));
                     self.start(@cx, upper);
                     let high_test = self.compare(@cx, s, ty, Op::Order.(OrderOp::Le), hi);
-                    self.terminate(@cx, Terminator::Jnz.(high_test, self.edge(@cx, block, ArenaVec::new(@cx)), self.edge(@cx, miss, ArenaVec::new(@cx)), self.at.copy(&cx)));
+                    self.terminate(@cx, Terminator::Jnz.(Operand::written(&cx, self.table(&cx), high_test), self.edge(@cx, block, ArenaVec::new(@cx)), self.edge(@cx, miss, ArenaVec::new(@cx)), self.at.copy(&cx)));
                 }
                 self.start(@cx, miss);
                 k = k + 1usize;
@@ -4642,11 +4642,11 @@ impl FnLower['k] {
         let err_name = self.fresh(@cx, "%err");
         let err_block = self.new_block(@cx, ArenaVec::one(@cx, C::Binding.{ name: err_name, ty: member_type(@cx, self.table(&cx), variants, self.table(&cx).intern(@cx, err)) }), "b");
         let arms = ArenaVec::two(@cx, C::Arm.{ variant: self.table(&cx).intern(@cx, ok), edge: self.edge(@cx, ok_block, ArenaVec::new(@cx)) }, C::Arm.{ variant: self.table(&cx).intern(@cx, err), edge: self.edge(@cx, err_block, ArenaVec::new(@cx)) });
-        self.terminate(@cx, Terminator::Switch.(v, enum_ty, arms, self.at.copy(&cx)));
+        self.terminate(@cx, Terminator::Switch.(Operand::written(&cx, self.table(&cx), v), enum_ty, arms, self.at.copy(&cx)));
         self.start(@cx, err_block);
         let ret = self.substitute_type(@cx, self.sig.copy(&cx).ret);
         let failure = self.emit(@cx, Emit::new(@cx, Op::ConstructVariant, ret, ArenaVec::one(@cx, err_name)).typed(ret).literal(err));
-        self.terminate(@cx, Terminator::Ret.(failure, self.at.copy(&cx)));
+        self.terminate(@cx, Terminator::Ret.(Operand::written(&cx, self.table(&cx), failure), self.at.copy(&cx)));
         self.start(@cx, ok_block);
         Option::Some.(ok_name)
     }

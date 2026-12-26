@@ -8,6 +8,7 @@ from typing import Optional
 from collections.abc import Callable, Iterable
 
 from . import core as C
+from .core import Value
 from .sexpr import KursError, Position
 from .layout import check_written_type
 from .types import Kinds, Types, children, equal, free_brands, free_names, has_exists, show, strict_subterm, subst, walk
@@ -251,23 +252,23 @@ class Formation:
                 if i.ty is not None:
                     self.fits(i.ty, C.ANY, scope)
                     self.written((i.ty,), scope)
-                if i.op in (C.Op.CALL, C.Op.FN) and i.args[0] in self.program.funs:
-                    self.arguments(self.program.funs[i.args[0]].params, i.tys, scope)
-                elif i.op in (C.Op.CALL, C.Op.FN) and (i.args[0] in self.program.externs or i.args[0].startswith("%")):
+                if i.op in (C.Op.CALL, C.Op.FN) and i.args[0].text in self.program.funs:
+                    self.arguments(self.program.funs[i.args[0].text].params, i.tys, scope)
+                elif i.op in (C.Op.CALL, C.Op.FN) and (i.args[0].text in self.program.externs or isinstance(i.args[0], Value)):
                     self.arguments((), i.tys, scope)
-                elif i.op is C.Op.FOREACH and i.args[1] in self.program.funs:
+                elif i.op is C.Op.FOREACH and i.args[1].text in self.program.funs:
                     count = 1 if isinstance(i.ty, C.Foreach) else 0
-                    mapper = self.program.funs[i.args[1]]
+                    mapper = self.program.funs[i.args[1].text]
                     if any(p.kind == C.BRAND for p in mapper.params[:count]):
                         self.fail("the foreach binder requires a value parameter")
                     self.arguments(mapper.params[count:], i.tys, scope)
                 elif i.op is C.Op.TRAIT_CALL:
                     # The trait's arguments, then the method's own.
-                    trait = self.program.traits.get(i.args[0])
+                    trait = self.program.traits.get(i.args[0].text)
                     n = len(trait.params) if trait is not None else len(i.tys)
-                    self.premise(C.Premise(i.args[0], i.tys[:n]), scope)
+                    self.premise(C.Premise(i.args[0].text, i.tys[:n]), scope)
                     if trait is not None:
-                        method = next((m for m in trait.methods if m.name == i.args[1]), None)
+                        method = next((m for m in trait.methods if m.name == i.args[1].text), None)
                         if method is not None:
                             self.arguments(method.params, i.tys[n:], scope)
                 else:

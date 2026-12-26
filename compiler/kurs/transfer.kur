@@ -7,7 +7,7 @@ use std::collections::arena_vec::ArenaVec;
 use std::mem::Ref;
 use std::str::Str;
 use std::arena::{Domain!, copy_str, ref_in};
-use package::kurs::core::{Arm, Op, Binding, Block, ConstDecl, Data, Edge, Exposure, Extern, Fun, Instance, Instr, Known,
+use package::kurs::core::{Operand, Arm, Op, Binding, Block, ConstDecl, Data, Edge, Exposure, Extern, Fun, Instance, Instr, Known,
     Member, Meta, MetaState, Method, ModuleId, Name, Opened, Param, Premise, Program, Seq, Terminator, Trait, Type, TypeDecl, Tables};
 use package::support::hash::Unkeyed;
 use std::collections::arena_map::ArenaMap;
@@ -53,7 +53,7 @@ forall 'b.
 exposed struct TypeCopy {
     table: Tables['b],
     copied: ArenaMap[usize, Type['b], Unkeyed, 'b],
-    names: ArenaMap[usize, Name['b], Unkeyed, 'b],
+    names: ArenaMap[(usize, usize), Name['b], Unkeyed, 'b],
 }
 
 forall 'b.
@@ -64,14 +64,35 @@ fn type_copy(@to: Domain!['b], table: Tables['b]) -> TypeCopy['b] {
 // `name` made in the target table.
 forall 'a, 'b.
 fn copy_name(&from: Domain!['a], @to: Domain!['b], copies: TypeCopy['b], name: Name['a]) -> Name['b] {
-    match copies.names.get(&to, name.address()) {
+    match copies.names.get(&to, name.identity()) {
         Some(found) => found,
         None => {
             let made = copies.table.intern(@to, copy_str(name.text(), &from, @to));
-            copies.names.insert(@to, name.address(), made);
+            copies.names.insert(@to, name.identity(), made);
             made
         },
     }
+}
+
+forall 'a, 'b.
+fn copy_operand(&from: Domain!['a], @to: Domain!['b], copies: TypeCopy['b], operand: Operand['a]) -> Operand['b] {
+    match operand {
+        Value(n) => Operand::Value.(copy_name(&from, @to, copies, n)),
+        Place(n) => Operand::Place.(copy_name(&from, @to, copies, n)),
+        RawTarget(n) => Operand::RawTarget.(copy_name(&from, @to, copies, n)),
+        Global(n) => Operand::Global.(copy_name(&from, @to, copies, n)),
+    }
+}
+
+forall 'a, 'b.
+fn copy_operands(&from: Domain!['a], @to: Domain!['b], copies: TypeCopy['b], items: ArenaVec[Operand['a], 'a]) -> ArenaVec[Operand['b], 'b] {
+    let out: ArenaVec[Operand['b], 'b] = ArenaVec::new(@to);
+    var i = 0usize;
+    while i < items.len(&from) {
+        out.push(@to, copy_operand(&from, @to, copies, items.at(&from, i)));
+        i = i + 1usize;
+    }
+    out
 }
 
 forall 'a, 'b.
@@ -269,22 +290,22 @@ fn copy_op(&from: Domain!['a], @to: Domain!['b], copies: TypeCopy['b], op: Op['a
 
 forall 'a, 'b.
 fn copy_instr(@from: Domain!['a], @to: Domain!['b], copies: TypeCopy['b], i: Instr['a]) -> Instr['b] {
-    Instr.{ lhs: copy_names(&from, @to, copies, i.lhs), op: copy_op(&from, @to, copies, i.op), args: copy_names(&from, @to, copies, i.args),
+    Instr.{ lhs: copy_names(&from, @to, copies, i.lhs), op: copy_op(&from, @to, copies, i.op), args: copy_operands(&from, @to, copies, i.args),
         ty: copy_option_type(@from, @to, copies, i.ty), tys: copy_types(@from, @to, copies, i.tys), lit: copy_option_text(&from, @to, i.lit),
         is_unsafe: i.is_unsafe, binders: copy_names(&from, @to, copies, i.binders), pos: i.pos }
 }
 
 forall 'a, 'b.
 fn copy_edge(@from: Domain!['a], @to: Domain!['b], copies: TypeCopy['b], e: Edge['a]) -> Edge['b] {
-    Edge.{ target: copy_name(&from, @to, copies, e.target), args: copy_names(&from, @to, copies, e.args), tys: copy_types(@from, @to, copies, e.tys) }
+    Edge.{ target: copy_name(&from, @to, copies, e.target), args: copy_operands(&from, @to, copies, e.args), tys: copy_types(@from, @to, copies, e.tys) }
 }
 
 forall 'a, 'b.
 fn copy_terminator(@from: Domain!['a], @to: Domain!['b], copies: TypeCopy['b], t: Terminator['a]) -> Terminator['b] {
     match t {
-        Ret(value, pos) => Terminator::Ret.(copy_name(&from, @to, copies, value), pos),
+        Ret(value, pos) => Terminator::Ret.(copy_operand(&from, @to, copies, value), pos),
         Jmp(edge, pos) => Terminator::Jmp.(copy_edge(@from, @to, copies, edge), pos),
-        Jnz(cond, then, other, pos) => Terminator::Jnz.(copy_name(&from, @to, copies, cond), copy_edge(@from, @to, copies, then), copy_edge(@from, @to, copies, other), pos),
+        Jnz(cond, then, other, pos) => Terminator::Jnz.(copy_operand(&from, @to, copies, cond), copy_edge(@from, @to, copies, then), copy_edge(@from, @to, copies, other), pos),
         Switch(scrutinee, ty, arms, pos) => {
             let out: ArenaVec[Arm['b], 'b] = ArenaVec::new(@to);
             var i = 0usize;
@@ -293,7 +314,7 @@ fn copy_terminator(@from: Domain!['a], @to: Domain!['b], copies: TypeCopy['b], t
                 out.push(@to, Arm.{ variant: copy_name(&from, @to, copies, arm.variant), edge: copy_edge(@from, @to, copies, arm.edge) });
                 i = i + 1usize;
             }
-            Terminator::Switch.(copy_name(&from, @to, copies, scrutinee), copy_type(@from, @to, copies, ty), out, pos)
+            Terminator::Switch.(copy_operand(&from, @to, copies, scrutinee), copy_type(@from, @to, copies, ty), out, pos)
         },
         Unreachable(pos) => Terminator::Unreachable.(pos),
     }

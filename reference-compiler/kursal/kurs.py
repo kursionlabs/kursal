@@ -14,6 +14,7 @@ from .core import (Op, AtomicOp, op_of, ANY, BRAND, COPY, LITERAL_BITS, PRIMS, A
                    Instr, Jmp, Jnz, Method, ModuleId, Named, Never, Param, Premise,
                    NonNull, Prim, Program, Ptr, Ret, Skolem, Struct, Switch, Trait, Tuple,
                    Type, TypeDecl, Terminator, Unreachable, new_compilation)
+from .core import Operand, instr_operands, operand_of
 
 
 # ------------------------------------------------------------------ parsing --
@@ -124,26 +125,30 @@ def parse_forall(
     return params, tuple(p for p in premises if p.trait != "Copy")
 
 
+def _operand(form: Form) -> Operand:
+    return operand_of(str(form))
+
+
 def _edge(target: Form, args: Sequence[Form]) -> Edge:
     if isinstance(target, List):
-        return Edge(str(target[0]), tuple(map(str, args)), tuple(parse_type(t) for t in target[1:]))
-    return Edge(str(target), tuple(map(str, args)))
+        return Edge(str(target[0]), tuple(map(_operand, args)), tuple(parse_type(t) for t in target[1:]))
+    return Edge(str(target), tuple(map(_operand, args)))
 
 
 def parse_term(form: Form) -> Terminator:
     form = _list(form)
     head = form[0]
     if head == "ret":
-        return Ret(str(form[1]), form.pos)
+        return Ret(operand_of(str(form[1])), form.pos)
     if head == "unreachable":
         return Unreachable(form.pos)
     if head == "jmp":
         return Jmp(_edge(form[1], form[2:]), form.pos)
     if head == "jnz":
-        return Jnz(str(form[1]), _edge(_list(form[2])[0], _list(form[2])[1:]), _edge(_list(form[3])[0], _list(form[3])[1:]), form.pos)
+        return Jnz(operand_of(str(form[1])), _edge(_list(form[2])[0], _list(form[2])[1:]), _edge(_list(form[3])[0], _list(form[3])[1:]), form.pos)
     if head == "switch":
         arms = tuple(Arm(_text(arm[0]), _edge(arm[1], arm[2:])) for arm in map(_list, form[3:]))
-        return Switch(str(form[1]), parse_type(form[2]), arms, form.pos)
+        return Switch(operand_of(str(form[1])), parse_type(form[2]), arms, form.pos)
     _fail(f"unknown terminator {write_form(head)}", form)
 
 
@@ -170,33 +175,33 @@ def parse_instr(form: Form) -> Instr:
     if op is Op.CONST:
         return Instr(lhs, op, pos=pos, ty=parse_type(rest[0]), lit=str(rest[1]))
     if op in (Op.CONSTRUCT,):
-        return Instr(lhs, op, pos=pos, ty=parse_type(rest[0]), args=tuple(map(str, rest[1:])))
+        return Instr(lhs, op, pos=pos, ty=parse_type(rest[0]), args=tuple(map(_operand, rest[1:])))
     if op in (Op.DESTRUCT, Op.VARIANT_TAG, Op.CAST, Op.INT_CAST, Op.FLOAT_CAST, Op.TO_PTR):
-        return Instr(lhs, op, pos=pos, args=(str(rest[0]),), ty=parse_type(rest[1]))
+        return Instr(lhs, op, pos=pos, args=(_operand(rest[0]),), ty=parse_type(rest[1]))
     if op is Op.CONSTRUCT_VARIANT:
-        return Instr(lhs, op, pos=pos, ty=parse_type(rest[0]), lit=str(rest[1]), args=(str(rest[2]),))
+        return Instr(lhs, op, pos=pos, ty=parse_type(rest[0]), lit=str(rest[1]), args=(_operand(rest[2]),))
     if op in (Op.ALLOCA, Op.SIZEOF, Op.OBLIGATION, Op.OWNERSHIP):
         return Instr(lhs, op, pos=pos, ty=parse_type(rest[0]))
     if op is Op.PACK:
         witnesses = rest[1] if isinstance(rest[1], List) else [rest[1]]
-        return Instr(lhs, op, pos=pos, ty=parse_type(rest[0]), tys=tuple(parse_type(w) for w in witnesses), args=(str(rest[2]),))
+        return Instr(lhs, op, pos=pos, ty=parse_type(rest[0]), tys=tuple(parse_type(w) for w in witnesses), args=(_operand(rest[2]),))
     if op is Op.OPEN:
-        return Instr(lhs, op, pos=pos, args=(str(rest[0]),), binders=tuple(_brand(b) for b in _list(rest[1])))
+        return Instr(lhs, op, pos=pos, args=(_operand(rest[0]),), binders=tuple(_brand(b) for b in _list(rest[1])))
     if op is Op.FN:
         callee, tys = _applied(rest[0])
-        return Instr(lhs, op, pos=pos, args=(callee, *map(str, rest[1:])), tys=tys)
+        return Instr(lhs, op, pos=pos, args=instr_operands(op, (callee, *map(str, rest[1:]))), tys=tys)
     if op is Op.CALL:
         callee, tys = _applied(rest[0])
-        return Instr(lhs, op, pos=pos, args=(callee, *map(str, rest[1:])), tys=tys)
+        return Instr(lhs, op, pos=pos, args=instr_operands(op, (callee, *map(str, rest[1:]))), tys=tys)
     if op is Op.FOREACH:
         mapper, tys = _applied(rest[2])
-        return Instr(lhs, op, pos=pos, ty=parse_type(rest[0]), args=(str(rest[1]), mapper, *map(str, rest[3:])), tys=tys)
+        return Instr(lhs, op, pos=pos, ty=parse_type(rest[0]), args=instr_operands(op, (str(rest[1]), mapper, *map(str, rest[3:]))), tys=tys)
     if op is Op.TRAIT_CALL:
-        return Instr(lhs, op, pos=pos, args=(str(rest[0]), str(rest[1]), *map(str, rest[3:])),
+        return Instr(lhs, op, pos=pos, args=instr_operands(op, (str(rest[0]), str(rest[1]), *map(str, rest[3:]))),
                      tys=tuple(parse_type(t) for t in _list(rest[2])))
     if isinstance(op, AtomicOp):
-        return Instr(lhs, op, pos=pos, lit=str(rest[0]), args=tuple(map(str, rest[1:])))
-    return Instr(lhs, op, pos=pos, args=tuple(map(str, rest)))
+        return Instr(lhs, op, pos=pos, lit=str(rest[0]), args=tuple(map(_operand, rest[1:])))
+    return Instr(lhs, op, pos=pos, args=instr_operands(op, map(str, rest)))
 
 
 def parse_block(form: Form) -> Block:
@@ -496,21 +501,21 @@ def _applied_text(name: str, tys: Sequence[Type]) -> str:
 
 
 def _write_edge(edge: Edge) -> list[str]:
-    return [_applied_text(edge.target, edge.tys), *map(write_atom, edge.args)]
+    return [_applied_text(edge.target, edge.tys), *(write_atom(a.text) for a in edge.args)]
 
 
 def write_term(term: Terminator) -> str:
     match term:
         case Ret(value=value):
-            return _form(["ret", write_atom(value)])
+            return _form(["ret", write_atom(value.text)])
         case Unreachable():
             return "(unreachable)"
         case Jmp(edge=edge):
             return _form(["jmp", *_write_edge(edge)])
         case Jnz(cond=cond, then=then, other=other):
-            return _form(["jnz", write_atom(cond), _form(_write_edge(then)), _form(_write_edge(other))])
+            return _form(["jnz", write_atom(cond.text), _form(_write_edge(then)), _form(_write_edge(other))])
         case Switch(scrutinee=scrutinee, ty=ty, arms=arms):
-            return _form(["switch", write_atom(scrutinee), write_type(ty),
+            return _form(["switch", write_atom(scrutinee.text), write_type(ty),
                           *(_form([write_atom(arm.variant), *_write_edge(arm.edge)]) for arm in arms)])
 
 
@@ -527,7 +532,7 @@ def _literal(instr: Instr) -> str:
 
 
 def write_instr(instr: Instr) -> str:
-    op, args = instr.op, [write_atom(a) for a in instr.args]
+    op, args = instr.op, [write_atom(a.text) for a in instr.args]
     operation: list[str]
     if op is Op.CONST:
         operation = [op.text, _type_operand(instr), _literal(instr)]
@@ -544,9 +549,9 @@ def write_instr(instr: Instr) -> str:
     elif op is Op.OPEN:
         operation = [op.text, args[0], _brands(instr.binders)]
     elif op in (Op.CALL, Op.FN):
-        operation = [op.text, _applied_text(instr.args[0], instr.tys), *args[1:]]
+        operation = [op.text, _applied_text(instr.args[0].text, instr.tys), *args[1:]]
     elif op is Op.FOREACH:
-        operation = [op.text, _type_operand(instr), args[0], _applied_text(instr.args[1], instr.tys), *args[2:]]
+        operation = [op.text, _type_operand(instr), args[0], _applied_text(instr.args[1].text, instr.tys), *args[2:]]
     elif op is Op.TRAIT_CALL:
         operation = [op.text, args[0], args[1], _form([write_type(t) for t in instr.tys]), *args[2:]]
     elif isinstance(op, AtomicOp):

@@ -81,7 +81,7 @@ forall T where P[Box[T]]. instance P[T] {}
             C.Instance("P", (), (), (C.U32,), ()),
             C.Instance("P", (C.Param("T"),), (C.Premise("P", (T,)),), (C.Tuple((T,)),), ())]
         p.funs["need"] = C.Fun("need", (), (C.Premise("P", (nested,)),), C.U32, (), (
-            C.Block("entry", (), (C.Instr(("%r",), C.Op.CONST, ty=C.U32, lit="0"),), C.Ret("%r")),))
+            C.Block("entry", (), (C.Instr(("%r",), C.Op.CONST, ty=C.U32, lit="0"),), C.Ret(C.operand_of("%r"))),))
         p.funs["main"] = C.Fun("main", (), (), C.U32, (), (
-            C.Block("entry", (), (C.Instr(("%r",), C.Op.CALL, ("need",)),), C.Ret("%r")),))
+            C.Block("entry", (), (C.Instr(("%r",), C.Op.CALL, C.operands_of(("need",))),), C.Ret(C.operand_of("%r"))),))
         self.assertIn("main", emit_c(p, check_program(p)))

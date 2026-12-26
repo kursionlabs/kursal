@@ -25,6 +25,7 @@ from typing import Never, Optional, assert_never
 from functools import partial
 from itertools import count
 from . import core as C
+from .core import operand_of, operands_of
 from . import syntax as S
 from .check import Checker
 from .formation import Formation
@@ -638,7 +639,7 @@ class FnLower[N: S.Fn | S.Closure | S.Foreach]:
             fail(f"{UNSAFE_WRITTEN[op]} needs unsafe", pos)
         if op in C.UNSAFE_OPS:
             self.memory_operation(op, args, ty, pos)
-        self.current.instrs.append(C.Instr((name,), op, tuple(args), unsafe=discharged, pos=pos, ty=ty, tys=tys, lit=lit,
+        self.current.instrs.append(C.Instr((name,), op, tuple(operands_of(args)), unsafe=discharged, pos=pos, ty=ty, tys=tys, lit=lit,
                                            binders=binders))
         self.vty[name] = rty
         return name
@@ -701,7 +702,7 @@ class FnLower[N: S.Fn | S.Closure | S.Foreach]:
         names = [self.fresh("c") for _ in comps]
         if value.startswith("&") and not self.copy(ty):
             self.unshared(value, "moved out of", self.pos)
-        self.current.instrs.append(C.Instr(tuple(names), C.Op.DESTRUCT, (value,), ty=ty, pos=self.pos))
+        self.current.instrs.append(C.Instr(tuple(names), C.Op.DESTRUCT, (operand_of(value),), ty=ty, pos=self.pos))
         self.vty.update(zip(names, comps))
         return list(zip(names, comps))
 
@@ -726,7 +727,7 @@ class FnLower[N: S.Fn | S.Closure | S.Foreach]:
         self.cur = None
 
     def edge(self, block: BlockB, extra: Sequence[str] = ()) -> C.Edge:
-        return C.Edge(block.label, tuple(extra), tuple(C.Skolem(b) for b in block.brands))
+        return C.Edge(block.label, tuple(operands_of(extra)), tuple(C.Skolem(b) for b in block.brands))
 
     def jump(self, block: BlockB, extra: Sequence[str] = ()) -> None:
         self.terminate(C.Jmp(self.edge(block, extra), self.pos))
@@ -769,7 +770,7 @@ class FnLower[N: S.Fn | S.Closure | S.Foreach]:
                 value = self.definitions.get((predecessor, slot))
                 if value is None:
                     value = self.ssa_input(predecessor, slot, ty)
-                edge.args += (value,)
+                edge.args += (operand_of(value),)
 
     def is_plain_local(self, expr: S.Expr) -> bool:
         return isinstance(expr, S.Path) and expr.ref is not None and expr.ref[0] == "local"
@@ -1046,7 +1047,7 @@ class FnLower[N: S.Fn | S.Closure | S.Foreach]:
                 result_pos = body.end if body.tail is None else body.tail.pos
             else:
                 result_pos = body.pos
-            self.terminate(C.Ret(value, result_pos))
+            self.terminate(C.Ret(operand_of(value), result_pos))
         return self.finish()
 
     def finish(self) -> C.Fun:
@@ -1796,7 +1797,7 @@ class FnLower[N: S.Fn | S.Closure | S.Foreach]:
     def branch(self, cond: str, then_fn: Callable[[], Optional[str]], else_fn: Callable[[], Optional[str]], ty: C.Type,
                what: str) -> Optional[str]:
         a, b = self.new_block(), self.new_block()
-        self.terminate(C.Jnz(cond, self.edge(a), self.edge(b), self.pos))
+        self.terminate(C.Jnz(operand_of(cond), self.edge(a), self.edge(b), self.pos))
         return self.arms([(a, then_fn), (b, else_fn)], ty, what)
 
     def expr_if(self, expr: S.If) -> Optional[str]:
@@ -1811,7 +1812,7 @@ class FnLower[N: S.Fn | S.Closure | S.Foreach]:
         v = self.expr(expr.value) if expr.value is not None else self.unit()
         if self.cur is not None:
             assert v is not None
-            self.terminate(C.Ret(v, self.pos))
+            self.terminate(C.Ret(operand_of(v), self.pos))
         return None
 
     def expr_break(self) -> Optional[str]:
@@ -1841,7 +1842,7 @@ class FnLower[N: S.Fn | S.Closure | S.Foreach]:
         if c is None:
             return None
         body, exit_ = self.new_block(), self.new_block(hint="after")
-        self.terminate(C.Jnz(c, self.edge(body), self.edge(exit_), self.pos))
+        self.terminate(C.Jnz(operand_of(c), self.edge(body), self.edge(exit_), self.pos))
         self.start(body)
         self.loops.append(Loop(head, exit_, tuple(head.brands), f"the loop at {self.here()}"))
         self.expr(expr.body)
@@ -1869,7 +1870,7 @@ class FnLower[N: S.Fn | S.Closure | S.Foreach]:
         item_ty = self.substitute_type(item)
         some = self.new_block([(self.fresh("item"), item_ty)], "some")
         none = self.new_block([(self.fresh("unit"), C.UNIT)], "none")
-        self.terminate(C.Switch(step, option, (C.Arm("Some", self.edge(some)), C.Arm("None", self.edge(none))),
+        self.terminate(C.Switch(operand_of(step), option, (C.Arm("Some", self.edge(some)), C.Arm("None", self.edge(none))),
                                 self.pos))
         self.start(some)
         loop = Loop(head, None, tuple(head.brands), f"the loop at {self.here()}")
@@ -1907,7 +1908,7 @@ class FnLower[N: S.Fn | S.Closure | S.Foreach]:
                 hop = self.new_block([(self.fresh("pay"), payloads[variant])])
                 arms.append(C.Arm(variant, self.edge(hop)))
                 hops.append((hop, block))
-        self.terminate(C.Switch(s, ty, tuple(arms), self.pos))
+        self.terminate(C.Switch(operand_of(s), ty, tuple(arms), self.pos))
         for hop, block in hops:
             self.start(hop)
             self.jump(block)
@@ -1935,12 +1936,12 @@ class FnLower[N: S.Fn | S.Closure | S.Foreach]:
                 lo, hi = item
                 miss = self.new_block()
                 if lo == hi:
-                    self.terminate(C.Jnz(compare(C.EqualityOp.EQ, lo), self.edge(block), self.edge(miss), self.pos))
+                    self.terminate(C.Jnz(operand_of(compare(C.EqualityOp.EQ, lo)), self.edge(block), self.edge(miss), self.pos))
                 else:
                     upper = self.new_block()
-                    self.terminate(C.Jnz(compare(C.OrderOp.GE, lo), self.edge(upper), self.edge(miss), self.pos))
+                    self.terminate(C.Jnz(operand_of(compare(C.OrderOp.GE, lo)), self.edge(upper), self.edge(miss), self.pos))
                     self.start(upper)
-                    self.terminate(C.Jnz(compare(C.OrderOp.LE, hi), self.edge(block), self.edge(miss), self.pos))
+                    self.terminate(C.Jnz(operand_of(compare(C.OrderOp.LE, hi)), self.edge(block), self.edge(miss), self.pos))
                 self.start(miss)
 
     def match_coverage(self, expr: S.Match, shape: C.Type, covers: list[Cover]) -> list[Cover]:
@@ -2077,12 +2078,12 @@ class FnLower[N: S.Fn | S.Closure | S.Foreach]:
         variants = dict(shape.variants)
         ok_block = self.new_block([(self.fresh("ok"), variants[ok])])
         err_block = self.new_block([(self.fresh("err"), variants[err])])
-        self.terminate(C.Switch(v, enum_ty, (C.Arm(ok, self.edge(ok_block)), C.Arm(err, self.edge(err_block))),
+        self.terminate(C.Switch(operand_of(v), enum_ty, (C.Arm(ok, self.edge(ok_block)), C.Arm(err, self.edge(err_block))),
                                 self.pos))
         self.start(err_block)
         ret = self.substitute_type(self.sig.ret)
         failure = self.emit(C.Op.CONSTRUCT_VARIANT, ret, (err_block.params[0][0],), ty=ret, lit=err)
-        self.terminate(C.Ret(failure, self.pos))
+        self.terminate(C.Ret(operand_of(failure), self.pos))
         self.start(ok_block)
         return ok_block.params[0][0]
 

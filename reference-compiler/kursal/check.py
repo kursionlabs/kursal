@@ -9,6 +9,7 @@ from .core import (Op, ArithOp, OrderOp, EqualityOp, BitsOp, BitCountOp, FloatOp
                    Foreach, Jmp, Jnz, Named, Never, NonNull, Prim, Ptr, Ret, Skolem, Struct, Switch, Tuple,
                    Unreachable, Type, Kind, Program, Fun, Instance, Param, Premise, Block, Instr, Terminator, Edge, ModuleId,
                    ancestor_in, method_renaming, overlap, prefix, root_of)
+from .core import Value, Place, RawTarget, Global, operand_texts, is_lend
 from .sexpr import Form, List, Str
 from .types import (Kinds, checked_only, contains, foreach_item, function_types, mapped_component, mapped_operand, pointer_cast_fits,
                     equal, fits, free_brands, fresh, subst)
@@ -411,17 +412,17 @@ class Checker(PlaceRules):
     def signature(self, instr: Instr) -> tuple[list[Type], Type, bool, frozenset[int], frozenset[int]]:
         """(param types, result, unsafe, place indices, shared place indices) of a call's callee."""
         callee, tys = instr.args[0], instr.tys
-        if callee.startswith("%"):
-            ty = self.use(callee)
+        if isinstance(callee, Value):
+            ty = self.use(callee.text)
             if not isinstance(ty, Fn):
                 self.fail("function_value")
             if tys:
                 self.fail("takes_type_arguments_got")
             return list(ty.params), ty.ret, ty.unsafe, ty.places, ty.shared
-        if callee in self.program.externs:
-            ext = self.program.externs[callee]
+        if callee.text in self.program.externs:
+            ext = self.program.externs[callee.text]
             return list(ext.ptypes), ext.ret, True, frozenset(), frozenset()
-        fun = self.program.funs.get(callee)
+        fun = self.program.funs.get(callee.text)
         if fun is None:
             self.fail("unknown_function")
         self.exposed_here(fun)
@@ -506,7 +507,7 @@ class Checker(PlaceRules):
             self.fail("invalid")
 
     def op_copy(self, instr: Instr) -> Type:
-        t = self.peek(instr.args[0])
+        t = self.peek(instr.args[0].text)
         if not self.copy_type(t):
             self.fail("copy_linear")
         return t
@@ -525,7 +526,7 @@ class Checker(PlaceRules):
             if len(want) != len(instr.args):
                 self.fail("components_given")
         for arg, w in zip(instr.args, want):
-            got = self.use(arg)
+            got = self.use(arg.text)
             if not fits(got, w):
                 self.fail("component_expected")
         return instr.ty
@@ -534,10 +535,10 @@ class Checker(PlaceRules):
         if instr.ty is None:
             self.fail("instruction_requires_type")
         arg = instr.args[0]
-        if arg.startswith("&"):
-            got = self.load(arg)
+        if is_lend(arg):
+            got = self.load(arg.text)
         else:
-            got = self.use(arg)
+            got = self.use(arg.text)
         if isinstance(got, Ptr):
             if not equal(got, instr.ty):
                 self.fail("destruct")
@@ -552,7 +553,7 @@ class Checker(PlaceRules):
         variants = dict(self.types.variants(instr.ty, self.module))
         if instr.lit is None or instr.lit not in variants:
             self.fail("variant")
-        got = self.use(instr.args[0])
+        got = self.use(instr.args[0].text)
         if not fits(got, variants[instr.lit]):
             self.fail("payload_expected")
         return instr.ty
@@ -561,19 +562,19 @@ class Checker(PlaceRules):
         if instr.ty is None:
             self.fail("instruction_requires_type")
         arg = instr.args[0]
-        if arg.startswith("&"):
-            if not self.places.full(arg):
+        if is_lend(arg):
+            if not self.places.full(arg.text):
                 self.fail("readable_tag")
-            got = self.path_type(arg)
+            got = self.path_type(arg.text)
         else:
-            got = self.peek(arg)
+            got = self.peek(arg.text)
         if not equal(got, instr.ty):
             self.fail("variant_tag")
         self.types.variants(instr.ty, self.module)
         return U32
 
     def op_int_cast(self, instr: Instr) -> Type:
-        got, ty = self.use(instr.args[0]), instr.ty
+        got, ty = self.use(instr.args[0].text), instr.ty
         if not (isinstance(got, Prim) and got.name in INTEGERS and isinstance(ty, Prim) and ty.name in INTEGERS):
             self.fail("int_cast_converts_between")
         return ty
@@ -582,7 +583,7 @@ class Checker(PlaceRules):
         """A conversion by value between two number types, at least one of them a float: an integer to
         the nearest float; a float toward zero to an integer, saturating at its bounds, NaN to 0; a float
         to the nearest float of the other width."""
-        got, ty = self.use(instr.args[0]), instr.ty
+        got, ty = self.use(instr.args[0].text), instr.ty
         numbers = INTEGERS | FLOATS
         if not (isinstance(got, Prim) and got.name in numbers and isinstance(ty, Prim) and ty.name in numbers and
                 FLOATS & {got.name, ty.name}):
@@ -591,7 +592,7 @@ class Checker(PlaceRules):
 
     def op_to_ptr(self, instr: Instr) -> Type:
         """`NonNull T` to `*T`: forgetting that a pointer is not null is safe."""
-        got, ty = self.use(instr.args[0]), instr.ty
+        got, ty = self.use(instr.args[0].text), instr.ty
         if not (isinstance(got, NonNull) and ty is not None and equal(Ptr(got.inner), ty)):
             self.fail("to_ptr_converts_non_null")
         return ty
@@ -599,7 +600,7 @@ class Checker(PlaceRules):
     def op_cast(self, instr: Instr) -> Type:
         if instr.ty is None:
             self.fail("instruction_requires_type")
-        got = self.use(instr.args[0])
+        got = self.use(instr.args[0].text)
         if any(contains(self.types, t, self.uncastable) for t in (got, instr.ty)):
             self.fail("unsafe_cast_cannot_produce")
         self.has_memory_form(got)
@@ -637,7 +638,7 @@ class Checker(PlaceRules):
     def primitive(self, instr: Instr) -> Type:
         if len(instr.args) != 2:
             self.fail("takes_two_operands")
-        x, y = self.use(instr.args[0]), self.use(instr.args[1])
+        x, y = self.use(instr.args[0].text), self.use(instr.args[1].text)
         if not equal(x, y):
             self.fail("operands_differ")
         name = x.name if isinstance(x, Prim) else None
@@ -655,14 +656,14 @@ class Checker(PlaceRules):
     def op_call(self, instr: Instr) -> Type:
         ptypes, ret, unsafe, places, shared = self.signature(instr)
         self.authorize(instr, unsafe)
-        self.after_call(self.arguments(ptypes, instr.args[1:], places, shared))
+        self.after_call(self.arguments(ptypes, operand_texts(instr.args[1:]), places, shared))
         return ret
 
     def op_trait_call(self, instr: Instr) -> Type:
-        trait = self.program.traits.get(instr.args[0])
+        trait = self.program.traits.get(instr.args[0].text)
         if trait is None or len(trait.params) > len(instr.tys):
             self.fail("unknown_trait_wrong_arity")
-        sig = next((m for m in trait.methods if m.name == instr.args[1]), None)
+        sig = next((m for m in trait.methods if m.name == instr.args[1].text), None)
         if sig is None:
             self.fail("trait_method")
         # The trait's arguments, then the method's own.
@@ -671,15 +672,15 @@ class Checker(PlaceRules):
             self.fail("evidence")
         sub = dict(zip(trait.params, instr.tys[:n])) | self.instantiate(sig.params, (), instr.tys[n:])
         self.authorize(instr, sig.unsafe)
-        self.after_call(self.arguments([subst(t, sub) for t in sig.ptypes], instr.args[2:], sig.places, sig.shared))
+        self.after_call(self.arguments([subst(t, sub) for t in sig.ptypes], operand_texts(instr.args[2:]), sig.places, sig.shared))
         return subst(sig.ret, sub)
 
     def op_fn(self, instr: Instr) -> Type:
         name = instr.args[0]
-        if name in self.program.externs:
-            ext = self.program.externs[name]
+        if name.text in self.program.externs:
+            ext = self.program.externs[name.text]
             return Fn(ext.ptypes, ext.ret, unsafe=True)
-        fun = self.program.funs.get(name)
+        fun = self.program.funs.get(name.text)
         if fun is None:
             self.fail("unknown_function")
         self.exposed_here(fun)
@@ -751,7 +752,7 @@ class Checker(PlaceRules):
         return USIZE
 
     def op_data(self, instr: Instr) -> Type:
-        data = self.program.datas.get(instr.args[0])
+        data = self.program.datas.get(instr.args[0].text)
         if data is None:
             self.fail("unknown_data")
         return Ptr(data.ty)
@@ -777,7 +778,7 @@ class Checker(PlaceRules):
     def op_bit_count(self, instr: Instr) -> Type:
         if len(instr.args) != 1:
             self.fail("takes_one_operand")
-        x = self.use(instr.args[0])
+        x = self.use(instr.args[0].text)
         if not (isinstance(x, Prim) and x.name in INTEGERS):
             self.fail("does_apply")
         return U32
@@ -785,7 +786,7 @@ class Checker(PlaceRules):
     def op_float(self, instr: Instr) -> Type:
         if len(instr.args) != 1:
             self.fail("takes_one_operand")
-        x = self.use(instr.args[0])
+        x = self.use(instr.args[0].text)
         if not (isinstance(x, Prim) and x.name in FLOATS):
             self.fail("does_apply")
         return x
@@ -804,19 +805,19 @@ class Checker(PlaceRules):
             witnesses.append(w.label)
         payload = subst(t.body, {b: w for b, w in zip(t.binders, instr.tys)})
         arg = instr.args[0]
-        if arg.startswith("&"):
-            root_view = self.places.opened.get(arg)
+        if is_lend(arg):
+            root_view = self.places.opened.get(arg.text)
             if root_view is None or tuple(witnesses) != root_view:
                 self.fail("open_at_those_brands")
-            if not equal(self.path_type(arg), payload):
+            if not equal(self.path_type(arg.text), payload):
                 self.fail("packing")
-            if not self.places.full(arg):
+            if not self.places.full(arg.text):
                 self.fail("pack_place_full")
-            self.places.forget(arg, keep_own_view=False)
-            if not equal(self.path_type(arg), t):
+            self.places.forget(arg.text, keep_own_view=False)
+            if not equal(self.path_type(arg.text), t):
                 self.fail("pack_place_type")
             return UNIT
-        got = self.use(arg)
+        got = self.use(arg.text)
         if not fits(got, payload):
             self.fail("packing")
         return t
@@ -827,23 +828,23 @@ class Checker(PlaceRules):
             if b in self.brands:
                 self.fail("open_binder_already_scope")
             self.brands.add(b)
-        if arg.startswith("&"):
-            if root_of(arg) in self.shared_roots:
+        if is_lend(arg):
+            if root_of(arg.text) in self.shared_roots:
                 self.fail("shared_place_opened")
-            if arg in self.places.opened:
+            if arg.text in self.places.opened:
                 self.fail("place_already_open")
-            t = self.path_type(arg)
-            if not isinstance(t, Exists) or len(t.binders) != len(instr.binders) or not self.places.full(arg):
+            t = self.path_type(arg.text)
+            if not isinstance(t, Exists) or len(t.binders) != len(instr.binders) or not self.places.full(arg.text):
                 self.fail("full_package_brands")
-            self.places.opened[arg] = instr.binders
+            self.places.opened[arg.text] = instr.binders
             return UNIT
-        t = self.use(arg)
+        t = self.use(arg.text)
         if not isinstance(t, Exists) or len(t.binders) != len(instr.binders):
             self.fail("open_binders")
         return subst(t.body, {b: Skolem(c) for b, c in zip(t.binders, instr.binders)})
 
     def op_ptr_load(self, instr: Instr) -> Type:
-        t = self.use(instr.args[0])
+        t = self.use(instr.args[0].text)
         if not isinstance(t, Ptr):
             self.fail("ptr_load_non_pointer")
         if contains(self.types, t.inner, lambda ty: isinstance(ty, Never)):
@@ -854,7 +855,7 @@ class Checker(PlaceRules):
     op_ptr_load_volatile = op_ptr_load
 
     def op_ptr_store(self, instr: Instr) -> Type:
-        p, v = self.use(instr.args[0]), self.use(instr.args[1])
+        p, v = self.use(instr.args[0].text), self.use(instr.args[1].text)
         if not isinstance(p, Ptr) or not fits(v, p.inner):
             self.fail("store_through_pointer_another")
         self.raw_access(p.inner)
@@ -863,7 +864,7 @@ class Checker(PlaceRules):
     op_ptr_store_volatile = op_ptr_store
 
     def op_ptr_offset(self, instr: Instr) -> Type:
-        p, n = self.use(instr.args[0]), self.use(instr.args[1])
+        p, n = self.use(instr.args[0].text), self.use(instr.args[1].text)
         if not isinstance(p, Ptr) or not fits(n, USIZE):
             self.fail("ptr_offset_operands")
         return p
@@ -895,28 +896,28 @@ class Checker(PlaceRules):
             self.fail("bad_ordering")
         if kind == "fence":
             return UNIT
-        p = self.use(instr.args[0])
+        p = self.use(instr.args[0].text)
         if not isinstance(p, Ptr):
             self.fail("atomic_operation_non_pointer")
         if not self.types.atomic_available("AtomicInteger" if kind.startswith("fetch_") else "Atomic", p.inner, self.premises):
             self.fail("atomic_pointee_type")
         for arg in instr.args[1:]:
-            if not equal(self.use(arg), p.inner):
+            if not equal(self.use(arg.text), p.inner):
                 self.fail("atomic_operand_wrong_type")
         return {"load": p.inner, "store": UNIT, "compare_exchange": Tuple((p.inner, BOOL))}.get(kind, p.inner)
 
     def op_load(self, instr: Instr) -> Type:
-        return self.load(instr.args[0])
+        return self.load(instr.args[0].text)
 
     def op_store(self, instr: Instr) -> Type:
-        self.store(instr.args[0], self.use(instr.args[1]))
+        self.store(instr.args[0].text, self.use(instr.args[1].text))
         return UNIT
 
     def op_foreach(self, instr: Instr) -> Type:
         t = instr.ty
         if not isinstance(t, Foreach):
             self.fail("foreach_builds_foreach_type")
-        got = self.use(instr.args[0])
+        got = self.use(instr.args[0].text)
         # The operand is the source, or (the map form) a value of a foreach type over the same source with
         # the same pattern, whose components are the mapper's inputs.
         mapped = mapped_operand(got)
@@ -927,7 +928,7 @@ class Checker(PlaceRules):
         # one, over a source that is none.
         if isinstance(t.source, Foreach) or not self.holds("Exposed", (t.source,)):
             self.fail("foreach_source_not_exposed")
-        mapper = self.program.funs.get(instr.args[1])
+        mapper = self.program.funs.get(instr.args[1].text)
         if mapper is None:
             self.fail("unknown_mapper")
         if len(mapper.params) != 1 + len(instr.tys) or mapper.places:
@@ -952,7 +953,7 @@ class Checker(PlaceRules):
         if not ptypes or not equal(ptypes[0], item) or not equal(subst(mapper.ret, sub), subst(t.body, {t.binder: rigid})):
             self.fail("mapper_does_map")
         for cap, want in zip(instr.args[2:], ptypes[1:]):
-            got = self.use(cap)
+            got = self.use(cap.text)
             if not self.copy_type(got) or not fits(got, want):
                 self.fail("foreach_capture_copy_fit")
         if len(instr.args) - 2 != len(ptypes) - 1:
@@ -965,7 +966,7 @@ class Checker(PlaceRules):
     def check_term(self, term: Terminator, last: Optional[Instr]) -> None:
         match term:
             case Ret():
-                got = self.use(term.value)
+                got = self.use(term.value.text)
                 if not fits(got, self.fun.ret):
                     self.fail("returning_function")
                 self.accounted(self.used)
@@ -983,7 +984,7 @@ class Checker(PlaceRules):
             case Jmp():
                 self.edge(term.edge, self.used, self.places)
             case Jnz():
-                if self.use(term.cond) != BOOL:
+                if self.use(term.cond.text) != BOOL:
                     self.fail("jnz_bool_condition")
                 used = set(self.used)
                 self.edge(term.then, set(used), self.places.copy())
@@ -1011,7 +1012,7 @@ class Checker(PlaceRules):
         saved = self.used
         self.used = used
         for arg, (name, want) in zip(args, target.params):
-            got = arg if not isinstance(arg, str) else self.use(arg)
+            got = self.use(arg.text) if isinstance(arg, (Value, Place, RawTarget, Global)) else arg
             if not fits(got, subst(want, sub)):
                 self.fail("argument_expected")
         self.accounted(self.used)
@@ -1053,13 +1054,13 @@ class Checker(PlaceRules):
         """An enum switch: one arm per variant, each variant once. A value switch passes each arm its
         variant's payload; a place switch tells each arm which variant the place holds."""
         arg, ty = term.scrutinee, term.ty
-        place = arg.startswith("&")
+        place = is_lend(arg)
         if place:
-            got = self.path_type(arg)
-            if not self.places.full(arg):
+            got = self.path_type(arg.text)
+            if not self.places.full(arg.text):
                 self.fail("switch_which_full")
         else:
-            got = self.use(arg)
+            got = self.use(arg.text)
         if not equal(got, ty):
             self.fail("switch")
         if isinstance(self.types.shape(ty, self.module), Prim):
@@ -1073,7 +1074,7 @@ class Checker(PlaceRules):
             places = self.places.copy()
             payload = None
             if place:
-                places.known[arg] = arm.variant
+                places.known[arg.text] = arm.variant
             else:
                 payload = variants[arm.variant]
             self.edge(arm.edge, set(used), places, payload)

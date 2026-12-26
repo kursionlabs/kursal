@@ -28,15 +28,15 @@ def declarations():
 
 def identity():
     return C.Fun("identity", (C.Param("F"),), (), F, (F,),
-                 (C.Block("entry", (("%x", F),), (), C.Ret("%x")),), module=CLIENT)
+                 (C.Block("entry", (("%x", F),), (), C.Ret(C.operand_of("%x"))),), module=CLIENT)
 
 
 def traversal(source, module, params=(), premises=()):
     mapped = C.Foreach("F", False, source, F)
     return C.Fun("walk", params, premises, mapped, (source,),
                  (C.Block("entry", (("%x", source),),
-                          (C.Instr(("%out",), C.Op.FOREACH, ("%x", "identity"), ty=mapped),),
-                          C.Ret("%out")),), module=module)
+                          (C.Instr(("%out",), C.Op.FOREACH, C.operands_of(("%x", "identity")), ty=mapped),),
+                          C.Ret(C.operand_of("%out"))),), module=module)
 
 
 class ExposureTests(unittest.TestCase):
@@ -98,13 +98,13 @@ class ExposureTests(unittest.TestCase):
         method = C.Method("pass", T, (T,))
         program.traits["Pass"] = C.Trait("Pass", ("T",), (method,))
         impl = C.Fun("pass", (), (), T, (T,),
-                     (C.Block("entry", (("%x", T),), (), C.Ret("%x")),), module=CLIENT)
+                     (C.Block("entry", (("%x", T),), (), C.Ret(C.operand_of("%x"))),), module=CLIENT)
         program.instances["Pass"] = [C.Instance("Pass", (C.Param("T"),), (exposed(T),),
                                                 (T,), (impl,), CLIENT)]
         caller = C.Fun("caller", (), (), SECRET, (SECRET,),
                        (C.Block("entry", (("%x", SECRET),),
-                                (C.Instr(("%out",), C.Op.TRAIT_CALL, ("Pass", "pass", "%x"), tys=(SECRET,)),),
-                                C.Ret("%out")),), module=CLIENT)
+                                (C.Instr(("%out",), C.Op.TRAIT_CALL, C.operands_of(("Pass", "pass", "%x")), tys=(SECRET,)),),
+                                C.Ret(C.operand_of("%out"))),), module=CLIENT)
         program.funs["caller"] = caller
         with self.assertRaisesRegex(KursError, "evidence"):
             check_program(program)

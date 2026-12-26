@@ -15,7 +15,7 @@ use std::str::Str;
 use std::arena::{Domain!, ref_in};
 use std::buffer::Buffer!;
 use std::fmt::Write;
-use package::kurs::core::{Arm, Block, Edge, FnType, Fun, Instance, Instr, Kind, Method, ModuleId, Name, Op, Opened, Param, Premise, Program, Seq, Tables, Terminator, Type};
+use package::kurs::core::{Arm, Block, Edge, FnType, Fun, Instance, Instr, Kind, Method, ModuleId, Name, Op, Opened, Param, Premise, Program, Seq, Tables, Terminator, Type, operands, spelled_names};
 use package::kurs::core as C;
 use package::kurs::core::{ancestor_in, overlap, prefix, root_of};
 use package::check::places::{PlaceRules, Places, member};
@@ -1330,9 +1330,9 @@ exposed(package) impl Checker['k] {
     }
 
     fn signature(self, @cx: Domain!['k], instr: Instr['k]) -> Signature['k] {
-        let callee = instr.args.at(&cx, 0usize);
+        let callee = instr.args.at(&cx, 0usize).spelled(@cx, self.types.table);
         let tys = instr.tys;
-        if callee.text().starts_with(&cx, Str::from_static(&cx, "%")) {
+        if instr.args.at(&cx, 0usize).is_value() {
             let ty = self.use_value(@cx, callee);
             let f = match ty.kind(&cx) {
                 Fn(f) => f,
@@ -1547,7 +1547,7 @@ exposed(package) impl Checker['k] {
     }
 
     fn op_copy(self, @cx: Domain!['k], instr: Instr['k]) -> Type['k] {
-        let t = self.peek(@cx, instr.args.at(&cx, 0usize));
+        let t = self.peek(@cx, instr.args.at(&cx, 0usize).spelled(@cx, self.types.table));
         if !self.rules.copy_type(@cx, t) {
             self.fail(&cx, "copy_linear");
         }
@@ -1580,7 +1580,7 @@ exposed(package) impl Checker['k] {
         };
         var i = 0usize;
         while i < instr.args.len(&cx) && i < want.len(&cx) {
-            let got = self.use_value(@cx, instr.args.at(&cx, i));
+            let got = self.use_value(@cx, instr.args.at(&cx, i).spelled(@cx, self.types.table));
             if !fits(@cx, got, want.at(&cx, i)) {
                 self.fail(&cx, "component_expected");
             }
@@ -1591,7 +1591,7 @@ exposed(package) impl Checker['k] {
 
     fn op_destruct(self, @cx: Domain!['k], instr: Instr['k]) -> ArenaVec[Type['k], 'k] {
         let ty = self.type_operand(&cx, instr);
-        let arg = instr.args.at(&cx, 0usize);
+        let arg = instr.args.at(&cx, 0usize).spelled(@cx, self.types.table);
         let got = if arg.text().starts_with(&cx, Str::from_static(&cx, "&")) { self.load(@cx, arg) } else { self.use_value(@cx, arg) };
         match got.kind(&cx) {
             Ptr(inner) => {
@@ -1626,7 +1626,7 @@ exposed(package) impl Checker['k] {
             },
             None => self.fail(&cx, "variant"),
         };
-        let got = self.use_value(@cx, instr.args.at(&cx, 0usize));
+        let got = self.use_value(@cx, instr.args.at(&cx, 0usize).spelled(@cx, self.types.table));
         if !fits(@cx, got, payload) {
             self.fail(&cx, "payload_expected");
         }
@@ -1635,7 +1635,7 @@ exposed(package) impl Checker['k] {
 
     fn op_variant_tag(self, @cx: Domain!['k], instr: Instr['k]) -> Type['k] {
         let ty = self.type_operand(&cx, instr);
-        let arg = instr.args.at(&cx, 0usize);
+        let arg = instr.args.at(&cx, 0usize).spelled(@cx, self.types.table);
         let got = if arg.text().starts_with(&cx, Str::from_static(&cx, "&")) {
             if !self.rules.places.copy(&cx).full(&cx, arg.text()) {
                 self.fail(&cx, "readable_tag");
@@ -1652,7 +1652,7 @@ exposed(package) impl Checker['k] {
     }
 
     fn op_int_cast(self, @cx: Domain!['k], instr: Instr['k]) -> Type['k] {
-        let got = self.use_value(@cx, instr.args.at(&cx, 0usize));
+        let got = self.use_value(@cx, instr.args.at(&cx, 0usize).spelled(@cx, self.types.table));
         let target = match instr.ty {
             Some(t) => is_integer_type(&cx, t),
             None => false,
@@ -1668,7 +1668,7 @@ exposed(package) impl Checker['k] {
     // the nearest float; a float toward zero to an integer, saturating at its bounds, NaN to 0; a
     // float to the nearest float of the other width.
     fn op_float_cast(self, @cx: Domain!['k], instr: Instr['k]) -> Type['k] {
-        let got = self.use_value(@cx, instr.args.at(&cx, 0usize));
+        let got = self.use_value(@cx, instr.args.at(&cx, 0usize).spelled(@cx, self.types.table));
         let ok = match instr.ty {
             Some(t) => is_number_type(&cx, got) && is_number_type(&cx, t)
                 && (is_float_type(&cx, got) || is_float_type(&cx, t)),
@@ -1682,7 +1682,7 @@ exposed(package) impl Checker['k] {
 
     fn op_cast(self, @cx: Domain!['k], instr: Instr['k]) -> Type['k] {
         let ty = self.type_operand(&cx, instr);
-        let got = self.use_value(@cx, instr.args.at(&cx, 0usize));
+        let got = self.use_value(@cx, instr.args.at(&cx, 0usize).spelled(@cx, self.types.table));
         if contains(@cx, self.types, got, |@cx, t: Type['k]| self.uncastable(&cx, t))
             || contains(@cx, self.types, ty, |@cx, t: Type['k]| self.uncastable(&cx, t)) {
             self.fail(&cx, "unsafe_cast_cannot_produce");
@@ -1695,7 +1695,7 @@ exposed(package) impl Checker['k] {
 
     // `NonNull T` to `*T`: forgetting that a pointer is not null is safe.
     fn op_to_ptr(self, @cx: Domain!['k], instr: Instr['k]) -> Type['k] {
-        let got = self.use_value(@cx, instr.args.at(&cx, 0usize));
+        let got = self.use_value(@cx, instr.args.at(&cx, 0usize).spelled(@cx, self.types.table));
         let ty = match instr.ty {
             Some(t) => t,
             None => self.fail(&cx, "to_ptr_converts_non_null"),
@@ -1753,7 +1753,7 @@ exposed(package) impl Checker['k] {
         if instr.args.len(&cx) != 1usize {
             self.fail(&cx, "takes_one_operand");
         }
-        let integer = match self.use_value(@cx, instr.args.at(&cx, 0usize)).kind(&cx) {
+        let integer = match self.use_value(@cx, instr.args.at(&cx, 0usize).spelled(@cx, self.types.table)).kind(&cx) {
             Prim(name) => C::is_integer(&cx, name.text()),
             _ => false,
         };
@@ -1767,7 +1767,7 @@ exposed(package) impl Checker['k] {
         if instr.args.len(&cx) != 1usize {
             self.fail(&cx, "takes_one_operand");
         }
-        let x = self.use_value(@cx, instr.args.at(&cx, 0usize));
+        let x = self.use_value(@cx, instr.args.at(&cx, 0usize).spelled(@cx, self.types.table));
         let float = match x.kind(&cx) {
             Prim(name) => C::is_float(&cx, name.text()),
             _ => false,
@@ -1782,8 +1782,8 @@ exposed(package) impl Checker['k] {
         if instr.args.len(&cx) != 2usize {
             self.fail(&cx, "takes_two_operands");
         }
-        let x = self.use_value(@cx, instr.args.at(&cx, 0usize));
-        let y = self.use_value(@cx, instr.args.at(&cx, 1usize));
+        let x = self.use_value(@cx, instr.args.at(&cx, 0usize).spelled(@cx, self.types.table));
+        let y = self.use_value(@cx, instr.args.at(&cx, 1usize).spelled(@cx, self.types.table));
         if !equal(@cx, x, y) {
             self.fail(&cx, "operands_differ");
         }
@@ -1812,12 +1812,12 @@ exposed(package) impl Checker['k] {
     fn op_call(self, @cx: Domain!['k], instr: Instr['k]) -> Type['k] {
         let sig = self.signature(@cx, instr);
         self.authorize(&cx, instr, sig.is_unsafe);
-        self.after_call(@cx, self.arguments(@cx, sig.ptypes, instr.args.skip(@cx, 1usize), sig.places, sig.shared));
+        self.after_call(@cx, self.arguments(@cx, sig.ptypes, spelled_names(@cx, self.types.table, instr.args.skip(@cx, 1usize)), sig.places, sig.shared));
         sig.ret
     }
 
     fn op_trait_call(self, @cx: Domain!['k], instr: Instr['k]) -> Type['k] {
-        let tr = match self.program.traits.get(&cx, instr.args.at(&cx, 0usize)) {
+        let tr = match self.program.traits.get(&cx, instr.args.at(&cx, 0usize).spelled(@cx, self.types.table)) {
             Some(tr) => tr,
             None => self.fail(&cx, "unknown_trait_wrong_arity"),
         };
@@ -1827,7 +1827,7 @@ exposed(package) impl Checker['k] {
         var found: Option[Method['k]] = Option::None;
         var i = 0usize;
         while found.is_none() && i < tr.methods.len(&cx) {
-            if tr.methods.at(&cx, i).name.eq(&cx, instr.args.at(&cx, 1usize)) {
+            if tr.methods.at(&cx, i).name.eq(&cx, instr.args.at(&cx, 1usize).spelled(@cx, self.types.table)) {
                 found = Option::Some.(tr.methods.at(&cx, i));
             }
             i = i + 1usize;
@@ -1848,12 +1848,12 @@ exposed(package) impl Checker['k] {
             p = p + 1usize;
         }
         self.authorize(&cx, instr, sig.is_unsafe);
-        self.after_call(@cx, self.arguments(@cx, subst_all(@cx, self.types.table, sig.ptypes, sub, self.counter), instr.args.skip(@cx, 2usize), sig.places, sig.shared));
+        self.after_call(@cx, self.arguments(@cx, subst_all(@cx, self.types.table, sig.ptypes, sub, self.counter), spelled_names(@cx, self.types.table, instr.args.skip(@cx, 2usize)), sig.places, sig.shared));
         subst(@cx, self.types.table, sig.ret, sub, self.counter)
     }
 
     fn op_fn(self, @cx: Domain!['k], instr: Instr['k]) -> Type['k] {
-        let name = instr.args.at(&cx, 0usize);
+        let name = instr.args.at(&cx, 0usize).spelled(@cx, self.types.table);
         match self.program.externs.get(&cx, name) {
             Some(ext) => return self.types.table.function(@cx, ext.ptypes, ext.ret, true, ArenaVec::new(@cx), ArenaVec::new(@cx)),
             None => (),
@@ -1964,7 +1964,7 @@ exposed(package) impl Checker['k] {
     }
 
     fn op_data(self, @cx: Domain!['k], instr: Instr['k]) -> Type['k] {
-        match self.program.datas.get(&cx, instr.args.at(&cx, 0usize)) {
+        match self.program.datas.get(&cx, instr.args.at(&cx, 0usize).spelled(@cx, self.types.table)) {
             Some(data) => self.types.table.ptr(@cx, data.ty),
             None => self.fail(&cx, "unknown_data"),
         }
@@ -2011,7 +2011,7 @@ exposed(package) impl Checker['k] {
             j = j + 1usize;
         }
         let payload = subst(@cx, self.types.table, body, sub, self.counter);
-        let arg = instr.args.at(&cx, 0usize);
+        let arg = instr.args.at(&cx, 0usize).spelled(@cx, self.types.table);
         if arg.text().starts_with(&cx, Str::from_static(&cx, "&")) {
             let places = self.rules.places.copy(&cx);
             let matches = match places.opened.get(&cx, arg.text()) {
@@ -2041,7 +2041,7 @@ exposed(package) impl Checker['k] {
     }
 
     fn op_open(self, @cx: Domain!['k], instr: Instr['k]) -> Type['k] {
-        let arg = instr.args.at(&cx, 0usize);
+        let arg = instr.args.at(&cx, 0usize).spelled(@cx, self.types.table);
         let scope = self.scope.copy(&cx).clone(@cx);
         self.scope.set(@cx, scope);
         var i = 0usize;
@@ -2090,7 +2090,7 @@ exposed(package) impl Checker['k] {
 
     // Also `ptr_load_volatile`.
     fn op_ptr_load(self, @cx: Domain!['k], instr: Instr['k]) -> Type['k] {
-        let inner = match self.use_value(@cx, instr.args.at(&cx, 0usize)).kind(&cx) {
+        let inner = match self.use_value(@cx, instr.args.at(&cx, 0usize).spelled(@cx, self.types.table)).kind(&cx) {
             Ptr(inner) => inner,
             _ => self.fail(&cx, "ptr_load_non_pointer"),
         };
@@ -2103,8 +2103,8 @@ exposed(package) impl Checker['k] {
 
     // Also `ptr_store_volatile`.
     fn op_ptr_store(self, @cx: Domain!['k], instr: Instr['k]) -> Type['k] {
-        let p = self.use_value(@cx, instr.args.at(&cx, 0usize));
-        let v = self.use_value(@cx, instr.args.at(&cx, 1usize));
+        let p = self.use_value(@cx, instr.args.at(&cx, 0usize).spelled(@cx, self.types.table));
+        let v = self.use_value(@cx, instr.args.at(&cx, 1usize).spelled(@cx, self.types.table));
         let inner = match p.kind(&cx) {
             Ptr(inner) => inner,
             _ => self.fail(&cx, "store_through_pointer_another"),
@@ -2117,8 +2117,8 @@ exposed(package) impl Checker['k] {
     }
 
     fn op_ptr_offset(self, @cx: Domain!['k], instr: Instr['k]) -> Type['k] {
-        let p = self.use_value(@cx, instr.args.at(&cx, 0usize));
-        let n = self.use_value(@cx, instr.args.at(&cx, 1usize));
+        let p = self.use_value(@cx, instr.args.at(&cx, 0usize).spelled(@cx, self.types.table));
+        let n = self.use_value(@cx, instr.args.at(&cx, 1usize).spelled(@cx, self.types.table));
         match p.kind(&cx) {
             Ptr(_inner) => (),
             _ => self.fail(&cx, "ptr_offset_operands"),
@@ -2176,7 +2176,7 @@ exposed(package) impl Checker['k] {
         if kind.is(&cx, "fence") {
             return self.types.table.unit(@cx);
         }
-        let inner = match self.use_value(@cx, instr.args.at(&cx, 0usize)).kind(&cx) {
+        let inner = match self.use_value(@cx, instr.args.at(&cx, 0usize).spelled(@cx, self.types.table)).kind(&cx) {
             Ptr(inner) => inner,
             _ => self.fail(&cx, "atomic_operation_non_pointer"),
         };
@@ -2186,7 +2186,7 @@ exposed(package) impl Checker['k] {
         }
         var i = 1usize;
         while i < instr.args.len(&cx) {
-            if !equal(@cx, self.use_value(@cx, instr.args.at(&cx, i)), inner) {
+            if !equal(@cx, self.use_value(@cx, instr.args.at(&cx, i).spelled(@cx, self.types.table)), inner) {
                 self.fail(&cx, "atomic_operand_wrong_type");
             }
             i = i + 1usize;
@@ -2201,11 +2201,11 @@ exposed(package) impl Checker['k] {
     }
 
     fn op_load(self, @cx: Domain!['k], instr: Instr['k]) -> Type['k] {
-        self.load(@cx, instr.args.at(&cx, 0usize))
+        self.load(@cx, instr.args.at(&cx, 0usize).spelled(@cx, self.types.table))
     }
 
     fn op_store(self, @cx: Domain!['k], instr: Instr['k]) -> Type['k] {
-        self.store(@cx, instr.args.at(&cx, 0usize), self.use_value(@cx, instr.args.at(&cx, 1usize)));
+        self.store(@cx, instr.args.at(&cx, 0usize).spelled(@cx, self.types.table), self.use_value(@cx, instr.args.at(&cx, 1usize).spelled(@cx, self.types.table)));
         self.types.table.unit(@cx)
     }
 
@@ -2218,7 +2218,7 @@ exposed(package) impl Checker['k] {
             Foreach(f) => f,
             _ => self.fail(&cx, "foreach_builds_foreach_type"),
         };
-        let got = self.use_value(@cx, instr.args.at(&cx, 0usize));
+        let got = self.use_value(@cx, instr.args.at(&cx, 0usize).spelled(@cx, self.types.table));
         // The operand is the source, or (the map form) a value of a foreach type over the same source with
         // the same pattern, whose components are the mapper's inputs.
         let mapped = mapped_operand(&cx, got);
@@ -2238,7 +2238,7 @@ exposed(package) impl Checker['k] {
         if foreach_source || !self.holds(@cx, self.types.table.name(@cx, "Exposed"), ArenaVec::one(@cx, f.source)) {
             self.fail(&cx, "foreach_source_not_exposed");
         }
-        let mapper = match self.program.funs.get(&cx, instr.args.at(&cx, 1usize)) {
+        let mapper = match self.program.funs.get(&cx, instr.args.at(&cx, 1usize).spelled(@cx, self.types.table)) {
             Some(m) => m,
             None => self.fail(&cx, "unknown_mapper"),
         };
@@ -2289,7 +2289,7 @@ exposed(package) impl Checker['k] {
         }
         var k = 2usize;
         while k < instr.args.len(&cx) && k - 1usize < ptypes.len(&cx) {
-            let got = self.use_value(@cx, instr.args.at(&cx, k));
+            let got = self.use_value(@cx, instr.args.at(&cx, k).spelled(@cx, self.types.table));
             if !self.rules.copy_type(@cx, got) || !fits(@cx, got, ptypes.at(&cx, k - 1usize)) {
                 self.fail(&cx, "foreach_capture_copy_fit");
             }
@@ -2308,7 +2308,7 @@ exposed(package) impl Checker['k] {
         match term {
             Ret(value, _pos) => {
                 let fun = self.fun(&cx);
-                let got = self.use_value(@cx, value);
+                let got = self.use_value(@cx, value.spelled(@cx, self.types.table));
                 if !fits(@cx, got, fun.ret) {
                     self.fail(&cx, "returning_function");
                 }
@@ -2352,13 +2352,13 @@ exposed(package) impl Checker['k] {
             },
             Jmp(edge, _pos) => self.edge(@cx, edge, 1usize, self.rules.places.copy(&cx), Option::None),
             Jnz(cond, then, other, _pos) => {
-                if !self.use_value(@cx, cond).eq(&cx, self.types.table.bool_type(@cx)) {
+                if !self.use_value(@cx, cond.spelled(@cx, self.types.table)).eq(&cx, self.types.table.bool_type(@cx)) {
                     self.fail(&cx, "jnz_bool_condition");
                 }
                 self.edge(@cx, then, 1usize, self.rules.places.copy(&cx), Option::None);
                 self.edge(@cx, other, 2usize, self.rules.places.copy(&cx), Option::None);
             },
-            Switch(scrutinee, ty, arms, _pos) => self.switch(@cx, scrutinee, ty, arms),
+            Switch(scrutinee, ty, arms, _pos) => self.switch(@cx, scrutinee.spelled(@cx, self.types.table), ty, arms),
             Unreachable(_pos) => {
                 let ok = match last {
                     Some(instr) => instr.lhs.len(&cx) == 1usize && is_never(&cx, self.peek(@cx, instr.lhs.at(&cx, 0usize))),
@@ -2410,7 +2410,7 @@ exposed(package) impl Checker['k] {
                     None => self.types.table.unit(@cx),
                 }
             } else {
-                self.read_value(@cx, edge.args.at(&cx, k - offset), successor, true)
+                self.read_value(@cx, edge.args.at(&cx, k - offset).spelled(@cx, self.types.table), successor, true)
             };
             if !fits(@cx, got, subst(@cx, self.types.table, target.params.at(&cx, k).ty, sub, self.counter)) {
                 self.fail(&cx, "argument_expected");

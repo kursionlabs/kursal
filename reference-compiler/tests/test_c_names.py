@@ -30,6 +30,71 @@ class CNameTests(unittest.TestCase):
             (entry () (= %n (const i32 7)) (= %u (store &x %n)) (jmp p))
             (p () (= %x (const i32 9)) (= %v (load &x)) (= %r (add %x %v)) (ret %r)))''', 16)
 
+    def test_function_named_like_a_value(self):
+        # `fn`'s operand names a function however it is spelled; a function spelled `%target` is not a value.
+        self.run_core('''(fun %target i32 () (entry () (= %r (const i32 42)) (ret %r)))
+            (fun main i32 ()
+            (entry () (= %f (fn %target)) (= %v (call %f)) (ret %v)))''', 42)
+
+    def test_function_named_like_a_raw_target(self):
+        # A direct call's callee is a function unless it is spelled `%f`: `&*%f` names no pointer's target.
+        self.run_core('''(fun &*%f i32 () (entry () (= %r (const i32 42)) (ret %r)))
+            (fun other i32 () (entry () (= %r (const i32 17)) (ret %r)))
+            (fun main i32 ()
+            (entry () (= %f (fn other)) (= %v (call &*%f)) (ret %v)))''', 42)
+
+    def test_inlined_data_named_like_a_value(self):
+        # Inlining renames the callee's values, not the data its `data` names, however that is spelled.
+        self.run_core('''(data %x i32 42)
+            (data %y i32 17)
+            (fun main#closure1 (ptr i32) (i32)
+            (entry ((%x i32)) (= %p (data %x)) (ret %p)))
+            (fun main i32 ()
+            (entry () (= %y (const i32 1)) (= %f (fn main#closure1)) (= %q (call %f %y))
+              (unsafe (= %r (ptr_load %q))) (ret %r)))''', 42)
+
+    def test_shared_storage_leaves_a_function_named_like_the_place(self):
+        # The local `&a` shares `&t.a`'s storage: its place operands move there, the function `&a` stays.
+        self.run_core('''(type Lin! (struct (pos u32)))
+            (type Two! (struct (a Lin!) (b u32)))
+            (fun &a u32 ((&mut Lin!)) (entry ((&c Lin!)) (= %p (load &c.pos)) (= %one (const u32 1)) (= %q (add %p %one))
+              (= %q2 (copy %q)) (= %u (store &c.pos %q2)) (ret %q)))
+            (fun &t.a u32 ((&mut Lin!)) (entry ((&c Lin!)) (= %q (const u32 100)) (ret %q)))
+            (fun twice u32 ((&mut Two!)) (locals (&a Lin!) (&b u32))
+              (entry ((&t Two!)) (= %v (load &t)) (= (%x %y) (destruct %v Two!)) (= %u1 (store &a %x)) (= %u2 (store &b %y))
+                (= %n (call &a &a)) (jmp next %n))
+              (next ((%m u32)) (empty &t) (= %x2 (load &a)) (= %y2 (load &b)) (= %w (construct Two! %x2 %y2))
+                (= %u (store &t %w)) (ret %m)))
+            (fun main i32 () (locals (&z Two!))
+              (entry () (= %five (const u32 5)) (= %c (construct Lin! %five)) (= %seven (const u32 7))
+                (= %t (construct Two! %c %seven)) (= %u (store &z %t)) (= %r (call twice &z)) (= %q (load &z.a.pos))
+                (= %s (add %r %q)) (= %v (load &z)) (= (%x %y) (destruct %v Two!)) (= (%p) (destruct %x Lin!))
+                (= %i (int_cast %s i32)) (ret %i)))''', 12)
+
+    def test_a_value_callee_is_not_an_adapter_of_its_name(self):
+        # `%f` holds `target`; the adapter named `%f` is not what the call reaches.
+        self.run_core('''(type Cur (struct (pos u32)))
+            (fun bump u32 ((&mut Cur)) (entry ((&c Cur)) (= %q (const u32 42)) (ret %q)))
+            (fun %f (tuple Cur u32) (Cur) (locals (&slot0 Cur))
+              (entry ((%a0 Cur)) (= %unit0 (store &slot0 %a0)) (= %result (call bump &slot0)) (= %restored0 (load &slot0))
+                (= %out (construct (tuple Cur u32) %restored0 %result)) (ret %out)))
+            (fun target (tuple Cur u32) (Cur) (entry ((%a Cur)) (= %k (const u32 17)) (= %out (construct (tuple Cur u32) %a %k)) (ret %out)))
+            (fun main i32 ()
+              (entry () (= %z (const u32 10)) (= %c (construct Cur %z)) (= %f (fn target)) (= %o (call %f %c))
+                (= (%c2 %k) (destruct %o (tuple Cur u32))) (= %p (destruct %c2 Cur)) (= %i (int_cast %k i32)) (ret %i)))''', 17)
+
+    def test_lending_in_place_leaves_a_function_named_like_the_slot(self):
+        # The adapter's `&slot` becomes the caller's `%c` when lent in place; the function `&slot.f` stays.
+        self.run_core('''(type Cur (struct (pos u32)))
+            (fun &slot.f u32 ((&mut Cur)) (entry ((&c Cur)) (= %q (const u32 42)) (ret %q)))
+            (fun &%c.f u32 ((&mut Cur)) (entry ((&c Cur)) (= %q (const u32 17)) (ret %q)))
+            (fun wrap (tuple Cur u32) (Cur) (locals (&slot Cur))
+              (entry ((%a0 Cur)) (= %unit0 (store &slot %a0)) (= %result (call &slot.f &slot)) (= %restored0 (load &slot))
+                (= %out (construct (tuple Cur u32) %restored0 %result)) (ret %out)))
+            (fun main i32 ()
+              (entry () (= %z (const u32 10)) (= %c (construct Cur %z)) (= %o (call wrap %c))
+                (= (%c2 %k) (destruct %o (tuple Cur u32))) (= %p (destruct %c2 Cur)) (= %i (int_cast %k i32)) (ret %i)))''', 42)
+
     def test_block_labels_colliding_after_sanitization(self):
         self.run_core('''(fun main i32 ()
             (entry () (= %c (const bool true)) (jnz %c (a-b) (a_b)))

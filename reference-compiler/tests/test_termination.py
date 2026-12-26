@@ -7,7 +7,7 @@ from pathlib import Path
 
 from kursal.cgen import emit_c
 from kursal.check import check_program
-from kursal.core import (op_of, Op, U32, UNIT, Block, Foreach, Fun, Instr, Instance, Method, Named, Param,
+from kursal.core import (op_of, operand_of, operands_of, Op, U32, UNIT, Block, Foreach, Fun, Instr, Instance, Method, Named, Param,
                        Program, Premise, Ret, Trait, Tuple)
 from kursal.kurs import parse_program
 from kursal.lower import lower
@@ -19,7 +19,7 @@ from kursal.termination import check_mono_termination
 
 def function(name, target, args, op="call", params=("T",)):
     return Fun(name, tuple(Param(p) for p in params), (), U32, (), (
-        Block("entry", (), (Instr(("%r",), op_of(op), target, tys=args, pos=(7, 3)),), Ret("%r")),))
+        Block("entry", (), (Instr(("%r",), op_of(op), operands_of(target), tys=args, pos=(7, 3)),), Ret(operand_of("%r"))),))
 
 
 class TerminationTests(unittest.TestCase):
@@ -250,7 +250,7 @@ fn main() -> i32 {
         caller = function("f", ("g",), ())
         mapper = function("g", ("f",), (Named("T"),))
         program.funs.update(f=caller, g=mapper)
-        traversal = Instr(("%r",), Op.FOREACH, ("%source", "g"),
+        traversal = Instr(("%r",), Op.FOREACH, operands_of(("%source", "g")),
                           ty=Foreach("Item", False, Named("T"), Named("Item")))
         caller.blocks[0].instrs = (traversal,)
         with self.assertRaisesRegex(KursError, "recursive foreach"):
@@ -267,13 +267,13 @@ fn main() -> i32 {
         t = Named("T")
         program.funs["f"] = Fun("f", (Param("T"),), (Premise("Exposed", (t,)),), U32, (t,), (
             Block("entry", (("%x", t),), (
-                Instr(("%mapped",), Op.FOREACH, ("%x", "mapper"), ty=Foreach("Item", False, t, UNIT)),
-                Instr(("%r",), Op.CONST, ty=U32, lit="0")), Ret("%r")),))
+                Instr(("%mapped",), Op.FOREACH, operands_of(("%x", "mapper")), ty=Foreach("Item", False, t, UNIT)),
+                Instr(("%r",), Op.CONST, ty=U32, lit="0")), Ret(operand_of("%r"))),))
         program.funs["mapper"] = Fun("mapper", (Param("T"),), (), UNIT, (t,), (
             Block("entry", (("%x", t),), (
-                Instr(("%wrapped",), Op.CONSTRUCT, ("%x",), ty=Tuple((t,))),
-                Instr(("%r",), Op.CALL, ("f", "%wrapped"), tys=(Tuple((t,)),)),
-                Instr(("%unit",), Op.CONSTRUCT, ty=UNIT)), Ret("%unit")),))
+                Instr(("%wrapped",), Op.CONSTRUCT, operands_of(("%x",)), ty=Tuple((t,))),
+                Instr(("%r",), Op.CALL, operands_of(("f", "%wrapped")), tys=(Tuple((t,)),)),
+                Instr(("%unit",), Op.CONSTRUCT, ty=UNIT)), Ret(operand_of("%unit"))),))
         checker = check_program(program)
         with self.assertRaisesRegex(KursError, "recursive foreach"):
             emit_c(program, checker)
