@@ -643,17 +643,21 @@ exposed impl ArenaMap[K, V, B, 'k] {
     }
 }
 
-/// Every slot emptied.
+/// Every slot emptied: its control byte zeroed, in one pass under one lend
+/// of the capability, which a C compiler makes a `memset`. A slot's index is
+/// read only where its control byte says it is full, so it is left as is.
 forall C, R, 'k where Mutate[C -> R, 'k], Read[C -> 'k].
 fn zero_slots(@cx: C, slots: Slots['k]) {
+    let (p, n, m) = slots.ctrl.into_parts();
+    let (tag, rest) = Mutate[C -> R, 'k]::open(cx);
     var i = 0usize;
-    while i < slots.len() {
-        match slots.ctrl.get_ref(i) {
-            Some(at) => at.set(@cx, 0u8),
-            None => trap(),
-        }
+    while i < n {
+        // Below the length of `ctrl`, arena memory of the domain `tag` is
+        // the exclusive capability of, held here.
+        unsafe *(unsafe offset(p, i)) = 0u8;
         i = i + 1usize;
     }
+    cx = Mutate[C -> R, 'k]::close(tag, rest);
 }
 
 /// Puts `entry` in the first empty slot of the probe of `hash`.
