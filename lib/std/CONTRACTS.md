@@ -26,11 +26,13 @@ Each function is classified by **signature alone**:
   `core::ptr::NonNull[T]`) occurs anywhere in a parameter type or the return type;
 - **class C**: neither.
 
-Classification is **never by name.** There is no function visibility: every
-function a module declares can be named and called by any module that can
-reach that module, so `alloc::collections::hashmap::fill` is public API
-even though it reads like an internal helper. "Make it module-private" is
-not an available remedy for anything in this document.
+Classification is **never by name, nor by who can call.** A function of a
+module its package exports can be named by every package that depends on
+it; one of a module the package does not export
+(`alloc::collections::hashmap_impl::fill`), or a method of an impl that is
+not exposed, only inside its package or module. Either way its callers there
+must meet its obligations, so it is listed here: hiding a function narrows
+who must, and removes no obligation.
 
 ### 0.2 Named types are not unfolded
 
@@ -135,11 +137,11 @@ std's holders:
 | `BoundBox![T,'a,'k]` | `alloc::owned` | `Obligation[T]`: the box, owed back with the root of the brand its value is bound under |
 | `Allocation![T,'r]` | `alloc::owned` | `Obligation[T]`: the block to free |
 | `Array![T]` | `core::array` | `Ownership[T]`: the initialized elements |
-| `VecIn![T,'a]` | `alloc::collections::vec` | `Ownership[T]`: the initialized elements of its block, so a `T` may hold one |
-| `BoundVec![T,'a,'k]` | `alloc::collections::vec` | `Obligation[T]`: the vector, owed back with the root of the brand its elements are bound under |
-| `HashMapIn![K,V,B,'a]` | `alloc::collections::hashmap` | `Ownership[(K, V)]`: the entries in the full slots of its block, so a `V` may hold one |
-| `BoundMap![K,V,B,'a,'k]` | `alloc::collections::hashmap` | `Obligation[(K, V)]`: the map, owed back with the root of the brand its values are bound under |
-| `DrainIn![K,V,'a]` | `alloc::collections::hashmap` | `Ownership[(K, V)]`: the entries not yet taken from the table it holds |
+| `VecIn![T,'a]` | `alloc::collections::vec_impl` | `Ownership[T]`: the initialized elements of its block, so a `T` may hold one |
+| `BoundVec![T,'a,'k]` | `alloc::collections::vec_impl` | `Obligation[T]`: the vector, owed back with the root of the brand its elements are bound under |
+| `HashMapIn![K,V,B,'a]` | `alloc::collections::hashmap_impl` | `Ownership[(K, V)]`: the entries in the full slots of its block, so a `V` may hold one |
+| `BoundMap![K,V,B,'a,'k]` | `alloc::collections::hashmap_impl` | `Obligation[(K, V)]`: the map, owed back with the root of the brand its values are bound under |
+| `DrainIn![K,V,'a]` | `alloc::collections::hashmap_impl` | `Ownership[(K, V)]`: the entries not yet taken from the table it holds |
 | `Guarded![V, P, S, 'm]` | `core::sync` | `Obligation[V]`: the value in the lock, owed back; holds the owner `S` of the lock's memory |
 | `Thread![Ret]` | `std::thread` | `Ownership[Ret]`: the result `join` hands back |
 
@@ -436,7 +438,7 @@ double free.
 
 | Function | Caller must guarantee |
 |---|---|
-| `alloc::collections::hashmap::rebuild`, `rebuild_into` | `old` is the map's table of `old_cap` slots, taken from it, and `new_cap` a power of two with room for its entries and an empty slot left (for `rebuild_into`, `fresh` a table of `new_cap` empty slots); every entry moves to the new table, and `old` comes back empty to its source (`rebuild` gives it back), so every pointer into it dies |
+| `alloc::collections::hashmap_impl::rebuild`, `rebuild_into` | `old` is the map's table of `old_cap` slots, taken from it, and `new_cap` a power of two with room for its entries and an empty slot left (for `rebuild_into`, `fresh` a table of `new_cap` empty slots); every entry moves to the new table, and `old` comes back empty to its source (`rebuild` gives it back), so every pointer into it dies |
 | `alloc::arena::free_chain_after_root_release` | `c` heads a chunk chain this arena built, **and** `Arena!::dispose` has already retired the root chunk's data buffer through `Allocation!::release`. Every header and every non-root data buffer is freed, so every arena pointer dies. Calling it without the prior `release` leaks the root buffer; calling it on a chain whose root was freed some other way double-frees it |
 | `alloc::heap::HeapAllocator::adopt_raw` | `p` is a live block of the heap's with no other owner; it becomes a linear, freeable `Uninit!`. Records extent 0, since the size did not travel with the address |
 | `alloc::heap::HeapAllocator::adopt_raw_sized` | `adopt_raw`'s obligation, **plus** `extent` is at most the size most recently requested for that block: a smaller one gives up the bytes past it, which nothing then reads or writes as part of the block, and a heap free takes no size. With `adopt_raw` and `UninitIn!::adopt`, the only ways into an `Uninit!` from a bare pointer |
@@ -450,11 +452,11 @@ double free.
 | Function | Caller must guarantee |
 |---|---|
 | `alloc::atomic::LoadOrder::load`, `StoreOrder::store`, `SwapOrder::swap`, `FetchOrder::fetch_add`, `fetch_sub`, `fetch_and`, `fetch_or`, `fetch_xor`, `ExchangeOrder::compare_exchange` (and every instance) | `p` points to a live, aligned `T` that every thread reaches only through atomic accesses, as an `AtomicRef`'s `at` is (section 4.1); each reads it, and all but `load` write it, atomically at the ordering its instance names. Section 2.5 says why only `alloc`'s instances receive an `at` |
-| `alloc::collections::hashmap::fill` | `t` is a live table of the map, which nothing else touches during the call, and slot `i` is at most its mask and not full; the table owns the entry from then on |
+| `alloc::collections::hashmap_impl::fill` | `t` is a live table of the map, which nothing else touches during the call, and slot `i` is at most its mask and not full; the table owns the entry from then on |
 | `core::fmt::spell_u64`, `copy_bytes`, `fill_bytes` | the bytes they write are writable: `spell_u64`'s `base[end-k..end)` for the `k` digits of `n`, the others' `dst[at..at+n)`; `copy_bytes`'s `src[0..n)` is readable. The integer and float writers call them only on scratch in their own frame (`alloca`), sized for the most a number spells: for a float, a `core::dtoa::Decimal`, whose digits and point `write_decimal` checks against the ranges it sizes for (only `core::dtoa` makes one, `exposed(package)`, but its functions take any numbers) |
 | `alloc::arena::bump_chunk` | `cur` is the arena's live current chunk, and the alignment is a nonzero power of two; the reserved bytes and the returned chunk belong to that arena. The padding aligns the address itself, not the offset into the chunk |
 | `alloc::arena::Arena!::reserve_aligned` | The alignment is a nonzero power of two. The returned bytes belong to this arena, must be initialized before reading or sharing them as a typed reference, and must not outlive the arena |
-| `alloc::collections::arena_vec::add_segment` | The header is the vec's current one (its segment table is written in place, so the returned header replaces it and an older copy is never used again) and belongs to the supplied arena. Its initial capacity, element size and alignment match the vec, and the alignment is a nonzero power of two. The new segment is uninitialized until its elements are written |
+| `alloc::collections::arena_vec_impl::add_segment` | The header is the vec's current one (its segment table is written in place, so the returned header replaces it and an older copy is never used again) and belongs to the supplied arena. Its initial capacity, element size and alignment match the vec, and the alignment is a nonzero power of two. The new segment is uninitialized until its elements are written |
 | `alloc::arena::new_chunk` | `next` is the arena's live current chunk, never the terminator: its capacity is read; the returned header is owned by the chain |
 | `alloc::arena::new_header` | `next` is the arena's live current chunk or the terminator, and `data` is a live buffer of at least `cap` bytes. With a chunk for `next`, the returned header takes `data` over, and passing a `data` still owned elsewhere makes two owners of one block. With the terminator, the header is the root's, whose buffer the arena's `Allocation!` keeps (`Arena!::new`) and `free_chain_after_root_release` never frees |
 | `alloc::arena::copy_bytes` | `dest[0..count)` is writable, `src[0..count)` readable, and the two ranges do not overlap |
@@ -475,10 +477,10 @@ checkers require of a KURS `data` declaration (`data_type_not_copy`).
 | Function | Caller must guarantee |
 |---|---|
 | `core::raw::raw_get` | `base[0..len)` is a readable array of initialized elements; an out-of-range `i` returns `None` |
-| `alloc::collections::hashmap::find`, `free_slot` | `t` is a live table of the map with an empty slot, so the probe ends, which nothing writes during the call; `find` compares keys only in full slots. They only read, so lookups of one table may overlap (`key_matches`); the writes their results lead to (`fill`, `remove`) come from operations that hold the map to themselves |
+| `alloc::collections::hashmap_impl::find`, `free_slot` | `t` is a live table of the map with an empty slot, so the probe ends, which nothing writes during the call; `find` compares keys only in full slots. They only read, so lookups of one table may overlap (`key_matches`); the writes their results lead to (`fill`, `remove`) come from operations that hold the map to themselves |
 | `core::raw::raw_byte_at` | the same; out of range returns `0u8`, deliberately, for scanners that treat NUL as matching nothing |
 | `alloc::collections::group::load` | `p[0..8)` is readable |
-| `alloc::collections::hashmap::group_at` | `t` is a live table of the map and `start` a multiple of 8 at most its mask, so the group's 8 control bytes are inside it (its capacity is a power of two, at least 8) |
+| `alloc::collections::hashmap_impl::group_at` | `t` is a live table of the map and `start` a multiple of 8 at most its mask, so the group's 8 control bytes are inside it (its capacity is a power of two, at least 8) |
 | `core::str::read_bytes`, `core::str::read_two` | they run inside the closure a `Read` instance calls for each text's domain, so the capability is lent for the call and none of the domain's can be consumed meanwhile (a context lent shared is not enough: it may hold its token only while `read` runs); the arrays they lend `f` are shared views of bytes nothing writes, ended before they return |
 | `alloc::buffer::head` | `n <= b.len`; the array is lent only shared and ended while `b` is still lent to the caller |
 | `core::cstr::cstr_len` | the pointer addresses a NUL-terminated byte run; there is no length to bound the scan |
@@ -531,14 +533,14 @@ a checked type; their obligation is the same kind of thing.
 | `core::mem::alloca` | the returned `*T` is used only until the calling function returns, when its storage is freed; and a linear value written there is moved out (or otherwise accounted for) before then. The checker tracks values and places, not raw storage: a linear `T` left in an `alloca` slot at return is dropped unseen |
 | `core::ptr::move_bytes` | nothing else touches either slot during the call, and one of two cases holds. `src` is `dst`: a slot of room for a `T`, initialized or vacant, left as it was. `src` is not `dst`: `src` holds an initialized `T` and `dst` is vacant room for one, not overlapping it; afterwards `dst` holds the `T` and `src` is vacant. The bytes move without a read as a `T`, so `partition`'s gap, vacant, moves onto itself without its old element read out again |
 | `core::ptr::offset` | `count` elements of `T` past `base` stay inside the block `base` points into, or one past its end, and `count * sizeof[T]()` does not wrap; no bound is passed or checked. A pointer one past the end (`Str::skip`, `Slice::sub` at the end) is never read. The one address computation of the library: every module that steps through a block calls it |
-| `alloc::collections::arena_vec::element_address`, `place` | The initial capacity and width (or the type `T`) match the vec that owns the header. The index is below its capacity. Only indices below its length are guaranteed initialized |
-| `alloc::collections::hashmap::table`, `key_at`, `value_at` | `base` is a block of the size `layout` gives for `cap` and `i` at most `cap - 1`; the pointers are used only while the block is live, and a key or value is read only in a slot whose control byte says it is full |
+| `alloc::collections::arena_vec_impl::element_address`, `place` | The initial capacity and width (or the type `T`) match the vec that owns the header. The index is below its capacity. Only indices below its length are guaranteed initialized |
+| `alloc::collections::hashmap_impl::table`, `key_at`, `value_at` | `base` is a block of the size `layout` gives for `cap` and `i` at most `cap - 1`; the pointers are used only while the block is live, and a key or value is read only in a slot whose control byte says it is full |
 | `core::mem::make_split_part` | `field` is not null and addresses aligned, initialized storage of `Field` that stays live, and is reached only through the returned capability, until that capability's root and every token split from it are consumed: the returned `Exclusive!` and `Ref` are fresh authority over it, tied to no `Allocation!`, so nothing in the types keeps the storage alive. `Ref::split` meets it by holding the parent's `Exclusive!` inside the `FieldSplit!` until every part is back. It returns only the part's fresh brand, never a `Link!`; `Link!` is restricted to `core::mem` and built only by `Ref::split`, so a part over unrelated storage cannot be merged into a parent |
 | `core::mem::lend` | `p` points at a live `T` that nothing else reads or writes while `f` runs. `Ref::update` discharges it with the brand's `Exclusive!`; `BoxIn!::update` with the box it holds |
 | `core::array::Array!::from_parts` | `base` addresses `len` initialized `T`s that nothing else reads or writes while the array exists; or, for a shared view (`Str::view`, `Slice::view`, `Buffer!::view`), nothing writes them while it exists and it is only lent shared, then ended with `into_parts`; every later access is checked against `len` |
-| `alloc::collections::vec::VecIn!::slots` | the address is used only while the block lives and the vector is neither grown nor freed, for at most `cap` slots, reading only the first `len` |
-| `alloc::collections::hashmap::HashMapIn!::slots` | the table's pointers are used only while the map holds its block and its table is not built again (`insert_in`, `try_reserve_in`) |
-| `alloc::collections::vec::swap_at` | `p` addresses the vector's own initialized elements, which nothing else touches during the call, and `i` and `j` are distinct and below its length: equal ones would read one linear element out twice |
+| `alloc::collections::vec_impl::VecIn!::slots` | the address is used only while the block lives and the vector is neither grown nor freed, for at most `cap` slots, reading only the first `len` |
+| `alloc::collections::hashmap_impl::HashMapIn!::slots` | the table's pointers are used only while the map holds its block and its table is not built again (`insert_in`, `try_reserve_in`) |
+| `alloc::collections::vec_impl::swap_at` | `p` addresses the vector's own initialized elements, which nothing else touches during the call, and `i` and `j` are distinct and below its length: equal ones would read one linear element out twice |
 | `core::ptr::NonNull::new_unchecked` | `p` is not null: it is `unsafe (p as NonNull[T])`, after which the C compiler is told so. A null one is undefined behavior; at best it reads as the dataless variant of any enum in the niche layout that holds it (`Option[NonNull[T]]`, `Option[Ref[T,'k]]`, a `List` link; section 2.6) |
 
 ### 2.5 Hands a raw pointer to caller-supplied code
@@ -559,8 +561,8 @@ callback's type, and the difference matters:
 
 | Function | Caller must guarantee |
 |---|---|
-| `alloc::collections::hashmap::key_matches` | the pointer addresses a live key of type `K`, read where it is, which nothing writes during the call: the shared raw lend of section 2.0d. Other reads may overlap it: a bound map's view is read through every token split from its root, and an `Eq` instance may look up the same table from inside a comparison. For a `Copy` `K` any overlap is allowed. For a linear `K`, one `Eq` call is lent one stored key twice if such a nested lookup passes the key it is comparing back in as the probe. Section 2.0d allows that only where the type is `Copy`, so this case is open: nothing writes the key while either lend lives, but the rule that a linear value lent shared is lent whole does not hold for it |
-| `alloc::collections::hashmap::find`, `rebuild`, `rebuild_into` | the map's own table invariants; reached from the safe `get`/`insert_in`/`remove` |
+| `alloc::collections::hashmap_impl::key_matches` | the pointer addresses a live key of type `K`, read where it is, which nothing writes during the call: the shared raw lend of section 2.0d. Other reads may overlap it: a bound map's view is read through every token split from its root, and an `Eq` instance may look up the same table from inside a comparison. For a `Copy` `K` any overlap is allowed. For a linear `K`, one `Eq` call is lent one stored key twice if such a nested lookup passes the key it is comparing back in as the probe. Section 2.0d allows that only where the type is `Copy`, so this case is open: nothing writes the key while either lend lives, but the rule that a linear value lent shared is lent whole does not hold for it |
+| `alloc::collections::hashmap_impl::find`, `rebuild`, `rebuild_into` | the map's own table invariants; reached from the safe `get`/`insert_in`/`remove` |
 | `libc::thread::spawn` | see section 2.1 |
 
 `libc::thread::spawn` is the one function whose callback type is itself
@@ -878,13 +880,13 @@ API is in `exposed impl` blocks; the bare blocks left are such helpers.
 | `Str['k]` | `core::str` | text: bytes in domain `'k`, readable in safe code only through a context that may read the domain (`Read`: any `Tag!` of the domain, a context lending one), or as an `Array![u8]` it lends shared (`view`), and never written through: it hands out no `Ref`, so a literal's read-only bytes may stand in any domain; built only by `from_static`, `empty`, `Slice::as_str`, the unsafe constructors, or as a part of another `Str` (`sub`, `take`, `skip`, `slice`, the `trim_*` methods), which stays inside the bytes that `Str` describes |
 | `CStr` | `core::cstr` | a live NUL-terminated string, built only by unsafe adoption or `Args::get`; so `len` and `bytes`, which read it as a `'static` view, are safe |
 | `Array![T]` | `core::array` | storage with exactly `len` initialized elements |
-| `VecIn![T,'a]` | `alloc::collections::vec` | a block with a `len`/`cap` the module maintains; a forged one is indexed and freed through |
-| `BoundVec![T,'a,'k]` | `alloc::collections::vec` | the vector whose elements `bind` lent under `'k`; a forged one would give a vector back while a slice of `'k` still reads its block |
-| `HashMapIn![K,V,B,'a]`, `Table[K,V]` | `alloc::collections::hashmap` | the block matches `cap`, and its control bytes say which slots hold entries; a forged one indexes past the block or reads slots never written |
-| `MapView[K,V,B,'k]`, `BoundMap![K,V,B,'a,'k]` | `alloc::collections::hashmap` | the table of the map `bind` holds under `'k`; a forged view reads a table that is not held, a forged receipt gives a map back while a `Ref` of `'k` still reads its table |
-| `DrainIn!` | `alloc::collections::hashmap` | a map being taken apart; holds its table so nothing else touches the entries meanwhile |
-| `ArenaVec[T,'k]`, `Header` | `alloc::collections::arena_vec` | a header naming segments of the sizes `locate_segment` computes, with `len` within them; a forged one is read and written through |
-| `ArenaMap[K,V,'k]`, `ArenaSet[K,'k]`, `MapState`, `Entry` | `alloc::collections::arena_map` | slots that index live entries; a forged map probes out of range, which `trap` stops |
+| `VecIn![T,'a]` | `alloc::collections::vec_impl` | a block with a `len`/`cap` the module maintains; a forged one is indexed and freed through |
+| `BoundVec![T,'a,'k]` | `alloc::collections::vec_impl` | the vector whose elements `bind` lent under `'k`; a forged one would give a vector back while a slice of `'k` still reads its block |
+| `HashMapIn![K,V,B,'a]`, `Table[K,V]` | `alloc::collections::hashmap_impl` | the block matches `cap`, and its control bytes say which slots hold entries; a forged one indexes past the block or reads slots never written |
+| `MapView[K,V,B,'k]`, `BoundMap![K,V,B,'a,'k]` | `alloc::collections::hashmap_impl` | the table of the map `bind` holds under `'k`; a forged view reads a table that is not held, a forged receipt gives a map back while a `Ref` of `'k` still reads its table |
+| `DrainIn!` | `alloc::collections::hashmap_impl` | a map being taken apart; holds its table so nothing else touches the entries meanwhile |
+| `ArenaVec[T,'k]`, `Header` | `alloc::collections::arena_vec_impl` | a header naming segments of the sizes `locate_segment` computes, with `len` within them; a forged one is read and written through |
+| `ArenaMap[K,V,'k]`, `ArenaSet[K,'k]`, `MapState`, `Entry` | `alloc::collections::arena_map_impl` | slots that index live entries; a forged map probes out of range, which `trap` stops |
 | `List[T,'k]`, `Cons[T,'k]`, `ListBuilder![T,'k]` | `alloc::collections::list` | a list is persistent: no code outside the module reaches a cell's `Ref`, so none can rewrite a cell a list holds (and make it cyclic). `ListBuilder!` writes only the cells of the list it is building, and is linear so that `finish` leaves no copy to link more cells onto the list it hands out |
 | `Arena!['k]`, `Chunk` | `alloc::arena` | one long-lived brand tied to a chunk chain this module built. It holds only `Copy` values (`alloc`, `alloc_slice`, `ref_in` and `List::cons` require `Copy`), so freeing its chunks unread loses nothing linear |
 | `BufferIn!['a]`, `Buffer!`, `BoundBuffer!['a,'k]` | `alloc::buffer` | `BufferIn!['a]` owns a block of the source `'a`, its first `len` bytes written; `Buffer!`'s, the heap's, `dispose` frees with no capability, and any other is released through its source (`dispose_in`). `BoundBuffer!` holds the buffer while its bytes are bound; with the matching `Exclusive!` it yields the buffer back as it was. A forged one would give a buffer back while a slice of `'k` still reads and writes its bytes |
