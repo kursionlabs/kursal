@@ -280,6 +280,14 @@ INFERENCES = (
 )
 
 INFER_ERRORS = (
+    # An f-string lends a place, `{&x}`, and formats a value, `{e}`: no temporary is lent in one.
+    ('use std::io::stdout;\nuse std::fmt::Write;\nfn g() -> u32 { 3u32 }\n'
+     'fn main() -> i32 {\n    let out = stdout().writef(f"{&(g())}");\n    out.dispose().ignore();\n    0i32\n}\n',
+     "5:34: {&x} in an f-string lends a place; write {e} to format a value"),
+    # A for loop lends an iterator in a place, as any lend outside a call argument does.
+    ("use std::iter::range;\nfn main() -> i32 {\n    var t = 0usize;\n    for x in @range(0usize, 3usize) { t = t + x; }\n"
+     "    t as i32\n}\n",
+     "4:5: a for loop lends its iterator from a place: bind it, then `for x in @it`"),
     # A place lent `&` is only read: not assigned, not lent `&mut`, and its match binders are not changed.
     ("exposed struct C { n: u32 }\nfn f(&c: C) -> u32 { c.n = 1u32; c.n }\n", "2:22: c is lent shared (&) and cannot be assigned; take it `@c` to change it"),
     ("exposed struct C { n: u32 }\nfn g(@c: C) -> u32 { c.n }\nfn f(&c: C) -> u32 { g(@c) }\n",

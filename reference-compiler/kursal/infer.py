@@ -1129,7 +1129,9 @@ class FnInfer:
             if isinstance(part, S.Unary) and part.op == "&mut":
                 fail("an f-string lends what it formats shared: {&x}", part.pos)
             operand = part.operand if isinstance(part, S.Unary) and lent else part
-            value = self.place_type(operand, lend="&") if lent and self.is_place(operand) else self.expr(operand)
+            if lent and not self.is_place(operand):
+                fail("{&x} in an f-string lends a place; write {e} to format a value", part.pos)
+            value = self.place_type(operand, lend="&") if lent else self.expr(operand)
             self.wait(partial(ground, value), partial(self.placeholder, expr, index, value, writer, context, part.pos), part.pos)
         return writer
 
@@ -1418,6 +1420,8 @@ class FnInfer:
         iterator = expr.iterator
         if not (isinstance(iterator, S.Unary) and iterator.op == "&mut"):
             fail("a for loop lends its iterator: `for x in @it`", expr.pos)
+        if not self.is_place(iterator.operand):
+            fail("a for loop lends its iterator from a place: bind it, then `for x in @it`", expr.pos)
         it, item = self.place_type(iterator.operand, lend="&mut"), Meta()
         expr.next_call = TraitCall(self.library("Iterate"), "next", (it, item))
         self.require(expr.next_call.trait, expr.next_call.targs, expr.pos)

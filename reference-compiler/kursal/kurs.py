@@ -5,7 +5,7 @@ This adapter is separate from the strictly typed IR and type operations.
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import replace
 from typing import NoReturn, TypeGuard, Optional
 from .sexpr import Atom, Form, KursError, List, Position, Str, read
@@ -21,6 +21,14 @@ from .core import Operand, instr_operands, operand_of
 
 def _fail(message: str, form: Form) -> NoReturn:
     raise KursError(message, form.pos)
+
+
+def _once(name: str, form: Form, *tables: Mapping[str, object]) -> str:
+    """`name`, which no table of `tables` has yet: each name is defined once, a function's as a fun or an
+    extern."""
+    if any(name in table for table in tables):
+        _fail(f"{name} is defined twice", form)
+    return name
 
 
 def _is(form: Optional[Form], head: str, length: Optional[int] = None) -> TypeGuard[List]:
@@ -332,17 +340,17 @@ def parse_program(text: str) -> Program:
             while _is(body, "forall"):
                 more, more_premises = parse_forall(body[1], body[2])
                 params, premises, body = params + more, premises + more_premises, body[3]
-            program.types[raw] = TypeDecl(raw, params, premises, parse_type(body),
+            program.types[_once(raw, form, program.types)] = TypeDecl(raw, params, premises, parse_type(body),
                                            module, exposure)
         elif head == "fun":
             rest, inline = _inline(rest)
-            program.funs[str(rest[0])] = replace(parse_fun(rest[1:], str(rest[0]), module, unsafe, form.pos, inline),
+            program.funs[_once(str(rest[0]), form, program.funs, program.externs)] = replace(parse_fun(rest[1:], str(rest[0]), module, unsafe, form.pos, inline),
                                                  exposure=exposure)
         elif head == "extern":
             if len(form) != 5 or form[1] != "fun":
                 _fail("an extern is (extern fun NAME RET (PTYPE*))", form)
             name = str(form[2])
-            program.externs[name] = Extern(name, parse_type(form[3]), tuple(parse_type(t) for t in _list(form[4])), form.pos)
+            program.externs[_once(name, form, program.funs, program.externs)] = Extern(name, parse_type(form[3]), tuple(parse_type(t) for t in _list(form[4])), form.pos)
         elif head == "trait":
             trait_methods: list[Method] = []
             for method in map(_list, rest[2:]):
@@ -360,7 +368,7 @@ def parse_program(text: str) -> Program:
                     _fail("a trait method is (NAME RET (PTYPE*) (forall (PARAM*) (PREMISE*))?)", method)
                 trait_methods.append(Method(str(m[0]), ret, ptypes, m_unsafe, places, shared, own))
             params, _ = parse_forall(rest[1], List())
-            program.traits[str(rest[0])] = Trait(str(rest[0]), tuple(p.name for p in params),
+            program.traits[_once(str(rest[0]), form, program.traits)] = Trait(str(rest[0]), tuple(p.name for p in params),
                                                 tuple(trait_methods), module, tuple(p.kind for p in params), unsafe)
         elif head == "instance":
             head_form, params, premises = rest[1], (), ()
@@ -376,12 +384,12 @@ def parse_program(text: str) -> Program:
                 str(rest[0]), params, premises, tuple(parse_type(t) for t in _list(head_form)),
                 tuple(methods), module, form.pos, unsafe))
         elif head == "data":
-            program.datas[str(rest[0])] = Data(str(rest[0]), parse_type(rest[1]), rest[2], module)
+            program.datas[_once(str(rest[0]), form, program.datas)] = Data(str(rest[0]), parse_type(rest[1]), rest[2], module)
         elif head == "const":
             ty = parse_type(rest[1]) if len(rest) == 3 else None
             if not isinstance(ty, Prim) or isinstance(rest[2], List):
                 _fail("a const is (const NAME PRIM LITERAL)", form)
-            program.consts[str(rest[0])] = Const(str(rest[0]), ty, str(rest[2]), module)
+            program.consts[_once(str(rest[0]), form, program.consts)] = Const(str(rest[0]), ty, str(rest[2]), module)
         else:
             _fail(f"unknown declaration {write_form(head)}", form)
     return program
