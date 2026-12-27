@@ -131,11 +131,11 @@ fn main() {
 }
 """
         with tempfile.TemporaryDirectory(prefix="kursal-termination-") as directory:
-            path = Path(directory) / "growing.kur"
+            path = Path(directory).resolve() / "growing.kur"    # as the compiler names it, past macOS's /var symlink
             path.write_text(source)
             resolver = resolve(path)
             sigs = signatures(resolver)
-            with self.assertRaisesRegex(KursError, rf"^{path}:11:9: recursive specialization "
+            with self.assertRaisesRegex(KursError, rf"^{re.escape(str(path))}:11:9: recursive specialization "
                                                    r"Dispose::dispose at Wrap!\[T\] -> Dispose::dispose at Wrap!\[T\]: "
                                                    r"Wrap!\[Wrap!\[T\]\] must be"):
                 lower(resolver, sigs)

@@ -1,6 +1,7 @@
 """The standard library at run time: small programs that use it, built with the C runtime and run, each
 checking its own results; and programs that misuse it, rejected."""
 
+import errno
 import os
 import re
 import resource
@@ -21,6 +22,7 @@ from kursal.lower import lower
 from kursal.resolve import LIB, resolve, runtime_of
 from kursal.sexpr import KursError
 from kursal.sigs import signatures
+from tests.portable import ADDRESS_SPACE_LIMITS, HAS_DEV_FULL, LINKER_WRAPS
 
 MANIFEST = '[package]\nname="t"\nkind="executable"\nentry="package::main"\nsource_root="."\n'
 # Counters a program built with `counted=True` reads through its own externs: the calls of `malloc` and
@@ -288,6 +290,8 @@ class StdRuntimeTests(unittest.TestCase):
             c_sources, flags = linked(resolver.packages)
             sources, link = [str(c_file), *c_sources], tuple(flags)
             if counted:
+                if not LINKER_WRAPS:
+                    self.skipTest("this system's linker has no --wrap")
                 (directory / "counters.c").write_text(COUNTERS)
                 sources, link = [*sources, str(directory / "counters.c")], (*link, *COUNTED_LINK)
             built = subprocess.run(cc_command(sources, str(executable), *link), capture_output=True, text=True)
@@ -437,6 +441,7 @@ class StdRuntimeTests(unittest.TestCase):
                 if seven == 7u32 && eight == 8u32 && empty && read && kept { 0 } else { 1 }
             }''')
 
+    @unittest.skipUnless(ADDRESS_SPACE_LIMITS, "this system cannot limit the address space")
     def test_fallible_constructors_report_exhaustion(self):
         # Under a 256 MiB address-space limit, a 1 GiB buffer and a vec of four 128 MiB slots are refused;
         # the constructors that fit build containers that work.
@@ -562,6 +567,7 @@ class StdRuntimeTests(unittest.TestCase):
                 if reserved.is_err() || done.is_err() || buffer_reserved.is_err() { 1 } else if made != 0u64 { 2 } else { 0 }
             }''', counted=True)
 
+    @unittest.skipUnless(ADDRESS_SPACE_LIMITS, "this system cannot limit the address space")
     def test_a_refused_reservation_leaves_the_container_as_it_was(self):
         # A reservation whose size does not fit in a usize, or that the heap refuses under a 256 MiB limit,
         # comes back as an AllocError, and the container keeps its contents and goes on working.
@@ -673,6 +679,7 @@ class StdRuntimeTests(unittest.TestCase):
             }''')
 
     @unittest.skipIf(os.geteuid() == 0, "the process limit does not bind root")
+    @unittest.skipIf(sys.platform == "darwin", "the process limit does not stop a thread from starting on macOS")
     def test_failed_spawn_hands_the_closure_back(self):
         def no_more_processes() -> None:
             resource.setrlimit(resource.RLIMIT_NPROC, (0, 0))
@@ -1082,14 +1089,14 @@ class StdRuntimeTests(unittest.TestCase):
                     Result::Err(e) => { e.dispose(); status = 9; },
                 }
                 if names != 1usize { status = 10; }
-                if errno_of(remove(&cx, dir)) != 39i32 { status = 11; }
+                if errno_of(remove(&cx, dir)) != ENOTEMPTYi32 { status = 11; }
                 if errno_of(remove(&cx, b)) != 0i32 || errno_of(remove(&cx, dir)) != 0i32 || holds(path_exists(&cx, dir), true) { status = 12; }
                 if errno_of(metadata(&cx, dir)) != 2i32 { status = 13; }
                 let nul = Buffer!::new().put("a").write_byte(0u8).put("b").save(@cx);
                 if errno_of(mkdir(&cx, nul)) != 22i32 { status = 14; }
                 cx.dispose();
                 status
-            }''')
+            }'''.replace("ENOTEMPTY", str(errno.ENOTEMPTY)))
 
     # ------------------------------------------------------------------- env --
 
@@ -2019,6 +2026,7 @@ use std::fmt::Write;
         self.assertTrue(30_000_000 <= int(result.stdout) <= whole, (result.stdout, whole))
         self.assertFalse("clock_gettime" in (LIB / "std/time.kur").read_text(), "std::time names a clock itself")
 
+    @unittest.skipUnless(hasattr(os, "sched_setaffinity"), "this system cannot set a process's affinity")
     def test_available_parallelism_counts_the_processors_of_the_affinity_mask(self):
         # Allowed to run on one processor (`taskset -c 0`), the process can run one thread at a time.
         def one_processor() -> None:
@@ -2153,6 +2161,7 @@ use std::fmt::Write;
                 if n != 20000usize { 1 } else if allocated >= 65536u64 { 2 } else if reads != 2u64 { 3 } else { 0 }
             }''', counted=True)
 
+    @unittest.skipUnless(HAS_DEV_FULL, "this system has no /dev/full")
     def test_output_writes_a_file(self):
         # An `Output!` over a file: what is put and written, and the bytes of a large buffer, written where
         # they lie, all in order; `finish` closes the file. A failed write is the error `finish` reports,
@@ -2351,6 +2360,7 @@ use std::fmt::Write;
                 cx.dispose();
             }''', stdout="[42] zzz planted\n")
 
+    @unittest.skipUnless(HAS_DEV_FULL, "this system has no /dev/full")
     def test_print_reports_a_failed_write(self):
         with open("/dev/full", "w") as full:
             result = self.run_program('''
@@ -3693,7 +3703,8 @@ fn main() {
                                    capture_output=True, text=True)
             self.assertEqual(built.returncode, 0, built.stderr[:500])
             symbols = subprocess.run(["nm", "-u", str(o_file)], capture_output=True, text=True, check=True).stdout.split()
-        undefined = {name for name in symbols if name != "U"}
+        # macOS puts an underscore before every C symbol
+        undefined = {name.removeprefix("_") if sys.platform == "darwin" else name for name in symbols if name != "U"}
         self.assertLessEqual(undefined, {"kur_heap_allocate", "kur_heap_reallocate", "kur_heap_free", "memcpy",
                                          "memmove", "memset", "memcmp"})
 

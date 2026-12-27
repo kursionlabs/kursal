@@ -25,7 +25,6 @@ import itertools
 import json
 import os
 import re
-import resource
 import shutil
 import subprocess
 import sys
@@ -64,6 +63,7 @@ from kursal.readable import emit_kurs
 from kursal.sigs import ConstValue, Sig, Signatures, signatures
 from tests.infer_cases import INFER_ERRORS, INFERENCES
 from tests.lower_cases import LOWER_ERRORS
+from tests.portable import HAS_DEV_FULL, limit_address_space
 from tests.test_kurs import CANONICAL, VARIANTS, packages
 from tests.test_std_runtime import IO_PROGRAMS
 from tests.test_type_header import CLASHES as TYPE_HEADER_CLASHES, CONSTS as TYPE_HEADER_CONSTS, SOURCE as TYPE_HEADER_SOURCE
@@ -79,7 +79,7 @@ TIME_LIMIT = 600
 
 
 def limit_memory() -> None:
-    resource.setrlimit(resource.RLIMIT_AS, (MEMORY_LIMIT, MEMORY_LIMIT))
+    limit_address_space(MEMORY_LIMIT)
 
 
 # Under valgrind the compiler's memory grows by valgrind's own; never run two such self-builds at once.
@@ -89,7 +89,7 @@ VALGRIND = ["valgrind", "--leak-check=full", "--show-leak-kinds=all", "--errors-
 
 
 def limit_valgrind_memory() -> None:
-    resource.setrlimit(resource.RLIMIT_AS, (VALGRIND_MEMORY_LIMIT, VALGRIND_MEMORY_LIMIT))
+    limit_address_space(VALGRIND_MEMORY_LIMIT)
 
 
 @functools.cache
@@ -3411,6 +3411,7 @@ fn observe(p: exists 'q. (Brand['q], Brand['a])) {
             finally:
                 sub.chmod(0o755)
 
+    @unittest.skipUnless(HAS_DEV_FULL, "this system has no /dev/full")
     def test_a_failed_output_write_fails_the_command(self):
         with open("/dev/full", "w") as full:
             result = subprocess.run([str(self.binary), "parse", str(ROOT / "reference-compiler/tests/fixtures/sayhi/lib.kur")],
@@ -3424,6 +3425,8 @@ fn observe(p: exists 'q. (Brand['q], Brand['a])) {
         `Input!` and `Output!`: built by this compiler, each prints what it prints when the reference builds
         it, and exits 0."""
         for name, (source, stdin, stdout) in IO_PROGRAMS.items():
+            if "/dev/full" in source and not HAS_DEV_FULL:
+                continue
             with self.subTest(program=name), tempfile.TemporaryDirectory() as directory:
                 root = Path(directory)
                 (root / "kur.toml").write_text(manifest("app", entry="main") + f'[dependencies.std]\npath="{LIB / "std"}"\n')

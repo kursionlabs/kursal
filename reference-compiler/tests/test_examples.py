@@ -1,11 +1,13 @@
 """The example programs: every package in examples/ and tests/fixtures/ builds, every program runs as
 recorded, and every program in examples/bad/ is rejected for the reason it demonstrates."""
 
+import os
 import subprocess
 import shutil
 import sys
 import tempfile
 import unittest
+from unittest import mock
 from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 from typing import Optional
@@ -360,7 +362,11 @@ class ExampleTests(unittest.TestCase):
     def test_libuv_echo_builds(self):
         if shutil.which("pkg-config") is None or subprocess.run(["pkg-config", "--exists", "libuv"]).returncode != 0:
             self.skipTest("libuv headers and library are not installed")
-        with tempfile.TemporaryDirectory(prefix="kursal-libuv-echo-") as base:
+        # Where libuv is not on the C compiler's default paths (Homebrew's), pkg-config says where it is.
+        flags = subprocess.run(["pkg-config", "--cflags", "--libs-only-L", "libuv"], capture_output=True, text=True).stdout.split()
+        paths = {"CPATH": [f[2:] for f in flags if f.startswith("-I")], "LIBRARY_PATH": [f[2:] for f in flags if f.startswith("-L")]}
+        env = {name: os.pathsep.join([*found, *filter(None, [os.environ.get(name)])]) for name, found in paths.items() if found}
+        with mock.patch.dict(os.environ, env), tempfile.TemporaryDirectory(prefix="kursal-libuv-echo-") as base:
             name, executable, error = build(EXAMPLES / "libuv_echo", Path(base))
             self.assertEqual(name, "libuv_echo")
             self.assertEqual(error, "")
