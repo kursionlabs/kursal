@@ -23,6 +23,7 @@ use core::str::Str;
 use core::fmt::{Format, Write};
 use core::option::{Option, Result};
 use core::process::{ExitStatus, trap};
+use std::sys::{c_string, read_into, read_to_end_from, write_all};
 // The system calls: a read or write a signal interrupts is made again,
 // descriptors are opened close-on-exec, and a failure is an errno.
 use libc::io::{kur_libc_fs_read, kur_libc_fs_write, kur_libc_fs_open_read, kur_libc_fs_create, kur_libc_fs_close,
@@ -31,16 +32,6 @@ use libc::io::{kur_libc_fs_read, kur_libc_fs_write, kur_libc_fs_open_read, kur_l
     kur_libc_stdin_read_line, kur_libc_stdin_read, kur_libc_error_kind, kur_libc_error_message,
     KIND_NOT_FOUND, KIND_PERMISSION_DENIED, KIND_ALREADY_EXISTS, KIND_IS_A_DIRECTORY, KIND_NOT_A_DIRECTORY, KIND_DIRECTORY_NOT_EMPTY, KIND_INVALID_INPUT, KIND_BROKEN_PIPE,
     KIND_INTERRUPTED, KIND_WOULD_BLOCK, KIND_TIMED_OUT, KIND_BUSY, KIND_STORAGE_FULL, KIND_OUT_OF_MEMORY, KIND_UNSUPPORTED};
-
-/// A path, name or argument for C: the bytes of a view, read through the
-/// capability that permits it, followed by a NUL, in a buffer the caller
-/// frees once the call is made. The C functions (`libc`) that take one also
-/// take its length, and fail with EINVAL when the bytes hold a NUL of their
-/// own, which C would read as the end.
-forall C, 'p where Read[C -> 'p].
-fn c_string(&cx: C, bytes: Str['p]) -> Buffer! {
-    Buffer!::new().write(&cx, bytes).write_byte(0u8)
-}
 
 /// An I/O error: the `errno` of the system call that failed, or EIO (5)
 /// for a failure the system did not report itself (a `write` that made no
@@ -212,24 +203,6 @@ instance Format[Error!, W, C] {
 // process: the C `main` the compiler writes for an executable ignores
 // SIGPIPE.
 
-/// Writes `ptr[0..len)` to `fd`, retrying partial writes. Caller:
-/// `ptr[0..len)` is readable, and `fd` is a descriptor the caller may write:
-/// standard output or error, or one a `File!` it holds owns.
-unsafe fn write_all(fd: i32, ptr: *u8, len: usize) -> Result[(), Error!] {
-    var done = 0usize;
-    while done < len {
-        let n = unsafe kur_libc_fs_write(fd, unsafe offset(ptr, done), len - done);
-        if n < 0isize {
-            return Result::Err.(Error!::of_return(n));
-        }
-        if n == 0isize {
-            return Result::Err.(Error!::io());
-        }
-        done = done + (n as usize);
-    }
-    Result::Ok.(())
-}
-
 // `print` and `printf` write to standard output (descriptor 1), `eprint`
 // and `eprintf` to standard error (descriptor 2): the process's own
 // streams, which any of its code may write. Each writes through an
@@ -264,52 +237,6 @@ fn eprintf(&msg: closure(&_: (), Output!) -> Output!) {
 }
 
 // --------------------------------------------------------------- input --
-
-/// Reads at most `max` bytes from `fd`, with one `read(2)`, appending them
-/// to `buf`: how many, which is 0 at the end of the input (and for a `max`
-/// of 0, which reads nothing). Fewer than `max` is no sign of the end: a
-/// pipe gives what it has. The error of a failed read, with `buf` as it
-/// was. Caller: `fd` is a descriptor the caller may read: stdin, or one a
-/// `File!` it holds owns.
-unsafe fn read_into(fd: i32, @buf: Buffer!, max: usize) -> Result[usize, Error!] {
-    if max == 0usize {
-        return Result::Ok.(0usize);
-    }
-    buf = buf.reserve(max);
-    let dest = unsafe buf.@tail_ptr();
-    let n = unsafe kur_libc_fs_read(fd, dest, max);
-    if n < 0isize {
-        return Result::Err.(Error!::of_return(n));
-    }
-    // A successful read returning `n` wrote exactly `dest[0..n)`, with
-    // `n <= max`, inside the room `reserve` made. `n < 0` has been ruled
-    // out, so the cast cannot turn an error into a length.
-    buf = unsafe buf.commit(n as usize);
-    Result::Ok.(n as usize)
-}
-
-/// Reads `fd` to EOF, appending to `b` and returning it. Each read fills
-/// the room `b` has, and a full `b` grows first, by at least 4096 bytes and
-/// at least doubling, so a `b` made with room for all the input and one
-/// byte more reads it without growing. A read error frees what was read and
-/// is returned: it never looks like the end of the input. Caller: `fd` is a
-/// descriptor the caller may read, as for `read_into`.
-unsafe fn read_to_end_from(fd: i32, b: Buffer!) -> Result[Buffer!, Error!] {
-    var b = b;
-    while true {
-        let room = b.&remaining_capacity();
-        match unsafe read_into(fd, @b, if room == 0usize { 4096usize } else { room }) {
-            Ok(n) => if n == 0usize {
-                return Result::Ok.(b);
-            },
-            Err(e) => {
-                b.dispose();
-                return Result::Err.(e);
-            },
-        }
-    }
-    Result::Ok.(b)
-}
 
 // Input comes through an `Input!`: over standard input (`stdin`) or a file
 // it owns (`File!::input`). Standard input is read through the C library's
@@ -468,6 +395,27 @@ struct Input! {
     start: usize,
 }
 
+// Module-private: a bare impl.
+impl Input! {
+    /// `buf[start..)` in a buffer of its own, with room for `room` bytes more;
+    /// `buf` is freed. Stops the program (`trap`) when `start` is past `buf`'s
+    /// length, and when the room would pass `usize::MAX`.
+    fn rest_of(buf: Buffer!, start: usize, room: usize) -> Buffer! {
+        var buf = buf;
+        let n = buf.&len();
+        if start > n {
+            buf.dispose();
+            trap();
+        }
+        let p = unsafe buf.&as_ptr();
+        // `start <= n`, so `p[start..n)` are bytes `buf` holds, and `buf` is
+        // freed after the copy.
+        let rest = unsafe Write[Buffer!]::write_raw(Buffer!::with_capacity(checked_add(n - start, room)), unsafe offset(p, start), n - start);
+        buf.dispose();
+        rest
+    }
+}
+
 /// A reader of standard input. Any number may live at once: they read
 /// through the C library's `stdin`, in turn.
 fn stdin() -> Input! {
@@ -552,7 +500,7 @@ exposed impl Input! {
             },
             Ok(room) => {
                 let rest = match ahead {
-                    Some(buf) => rest_of(buf, start, room),
+                    Some(buf) => Input!::rest_of(buf, start, room),
                     None => Buffer!::with_capacity(room),
                 };
                 if source.@is_stdin() {
@@ -644,7 +592,7 @@ exposed impl Input! {
     fn finish(self) -> Result[Buffer!, Error!] {
         let { source, ahead, start } = self;
         let rest = match ahead {
-            Some(buf) => rest_of(buf, start, 0usize),
+            Some(buf) => Input!::rest_of(buf, start, 0usize),
             None => Buffer!::with_capacity(0usize),
         };
         match source.dispose() {
@@ -655,24 +603,6 @@ exposed impl Input! {
             },
         }
     }
-}
-
-/// `buf[start..)` in a buffer of its own, with room for `room` bytes more;
-/// `buf` is freed. Stops the program (`trap`) when `start` is past `buf`'s
-/// length, and when the room would pass `usize::MAX`.
-fn rest_of(buf: Buffer!, start: usize, room: usize) -> Buffer! {
-    var buf = buf;
-    let n = buf.&len();
-    if start > n {
-        buf.dispose();
-        trap();
-    }
-    let p = unsafe buf.&as_ptr();
-    // `start <= n`, so `p[start..n)` are bytes `buf` holds, and `buf` is
-    // freed after the copy.
-    let rest = unsafe Write[Buffer!]::write_raw(Buffer!::with_capacity(checked_add(n - start, room)), unsafe offset(p, start), n - start);
-    buf.dispose();
-    rest
 }
 
 // ----------------------------------------------------------- File! --

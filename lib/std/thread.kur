@@ -43,7 +43,7 @@ use libc::thread::{spawn as raw_spawn, Thread! as RawThread!};
 use std::io::Error!;
 
 /// The closure `spawn` hands the new thread, boxed on the heap for
-/// `trampoline` to take. Used by `spawn`; not meant for direct use.
+/// its `trampoline` to take.
 forall Env, Ret.
 struct SpawnPayload {
     f: closure[Env]() -> Ret,
@@ -57,6 +57,31 @@ struct ResultBox {
     present: bool,
 }
 
+// Module-private: a bare impl.
+forall Env, Ret.
+impl SpawnPayload[Env, Ret] {
+    /// Runs on the new thread, instantiated once per `(Env, Ret)`. Takes
+    /// ownership of the heap payload `spawn` built, frees the box, calls the
+    /// closure exactly once, and boxes the result for `join` to unbox.
+    ///
+    /// Caller: `raw` is the `SpawnPayload[Env, Ret]` box `spawn` built for
+    /// this same `(Env, Ret)`, owned by nothing else. It is read, freed and its
+    /// closure called; any other pointer is read and freed as one.
+    unsafe fn trampoline(raw: *u8) -> *u8 {
+        let typed_in = unsafe (raw as *SpawnPayload[Env, Ret]);
+        let payload = unsafe *typed_in;
+        let { f } = payload;
+        let reclaimed = unsafe HeapAllocator::adopt_raw(raw);
+        let freed = Dispose::dispose(reclaimed);
+        let value = f();
+        let out = HeapAllocator::alloc(sizeof[ResultBox[Ret]]());
+        let out_raw = out.into_raw();
+        let typed_out = unsafe (out_raw as *ResultBox[Ret]);
+        unsafe *typed_out = ResultBox.{ value, present: true };
+        unsafe (typed_out as *u8)
+    }
+}
+
 /// A thread `spawn` started, whose closure returns a `Ret`; `join` waits for
 /// it.
 forall Ret.
@@ -64,28 +89,6 @@ struct Thread! {
     raw: RawThread!,
     // `join` hands back the `Ret` the thread made (`core::marker`)
     owns: Ownership[Ret],
-}
-
-/// Runs on the new thread, instantiated once per `(Env, Ret)`. Takes
-/// ownership of the heap payload `spawn` built, frees the box, calls the
-/// closure exactly once, and boxes the result for `join` to unbox.
-///
-/// Caller: `raw` is the `SpawnPayload[Env, Ret]` box `spawn` built for
-/// this same `(Env, Ret)`, owned by nothing else. It is read, freed and its
-/// closure called; any other pointer is read and freed as one.
-forall Env, Ret.
-unsafe fn trampoline(raw: *u8) -> *u8 {
-    let typed_in = unsafe (raw as *SpawnPayload[Env, Ret]);
-    let payload = unsafe *typed_in;
-    let { f } = payload;
-    let reclaimed = unsafe HeapAllocator::adopt_raw(raw);
-    let freed = Dispose::dispose(reclaimed);
-    let value = f();
-    let out = HeapAllocator::alloc(sizeof[ResultBox[Ret]]());
-    let out_raw = out.into_raw();
-    let typed_out = unsafe (out_raw as *ResultBox[Ret]);
-    unsafe *typed_out = ResultBox.{ value, present: true };
-    unsafe (typed_out as *u8)
 }
 
 /// Spawns an OS thread running `f()`; `join` returns `f`'s result, typed
@@ -101,9 +104,9 @@ fn spawn(f: closure[Env]() -> Ret) -> Result[Thread![Ret], (closure[Env]() -> Re
     let typed = unsafe (raw as *SpawnPayload[Env, Ret]);
     unsafe *typed = payload;
     // `raw_spawn`'s obligation: `raw` is the box just written, which only
-    // the new thread's `trampoline[Env, Ret]` reads, and only when the
+    // the new thread's `SpawnPayload[Env, Ret]::trampoline` reads, and only when the
     // thread starts; this thread reads it again only when it does not.
-    let spawned = unsafe raw_spawn(trampoline[Env, Ret], raw);
+    let spawned = unsafe raw_spawn(SpawnPayload[Env, Ret]::trampoline, raw);
     match spawned {
         Err(errno) => {
             // No thread was started, so the box is still this call's.
@@ -121,7 +124,7 @@ exposed impl Thread![Ret] {
     /// the `Ret` value `f` produced, so every thread's result reaches
     /// exactly one `join`. Safe, unlike `libc::thread::Thread!::join`: no
     /// raw pointer escapes, and the pointer read back is the
-    /// `ResultBox[Ret]` `trampoline` built for this same `Ret`, which
+    /// `ResultBox[Ret]` `SpawnPayload::trampoline` built for this same `Ret`, which
     /// nothing else writes through. The box is freed after unboxing.
     ///
     /// `pthread_join` fails only for a thread that is not joinable, is

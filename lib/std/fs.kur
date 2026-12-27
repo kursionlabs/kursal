@@ -21,16 +21,8 @@ use core::cap::Read;
 use libc::fs::{kur_libc_fs_error, kur_libc_fs_release, kur_libc_fs_canonicalize, kur_libc_fs_stat, kur_libc_fs_remove,
     kur_libc_fs_rename, kur_libc_fs_mkdir, kur_libc_fs_open_directory, kur_libc_fs_next_entry, kur_libc_fs_entry_name,
     kur_libc_fs_entry_is_directory, kur_libc_fs_close_directory};
-use std::io::{Error!, ErrorKind, File!, c_string};
-
-/// The error of a C function (`libc::fs`) that returns 0 or an errno.
-fn status(code: i32) -> Result[(), Error!] {
-    if code == 0i32 {
-        Result::Ok.(())
-    } else {
-        Result::Err.(Error!.{ errno: code })
-    }
-}
+use std::io::{Error!, ErrorKind, File!};
+use std::sys::{c_string, status};
 
 /// The whole of the file at `path`, read to its end through an `Input!`
 /// (`Input!::read_to_end`): a regular file, or a pipe or device (such as
@@ -221,11 +213,14 @@ fn read_dir(&cx: C, path: Str['p]) -> Result[Directory!, Error!] {
     }
 }
 
-/// Whether the NUL-terminated `name` is `.` or `..`. Caller: `name` is a
-/// live NUL-terminated string.
-unsafe fn is_dot(name: *u8) -> bool {
-    let n = unsafe cstr_len(name);
-    n >= 1usize && n <= 2usize && unsafe raw_byte_at(name, n, 0usize) == b'.' && unsafe raw_byte_at(name, n, n - 1usize) == b'.'
+// Module-private: a bare impl.
+impl Directory! {
+    /// Whether the NUL-terminated `name` is `.` or `..`. Caller: `name` is a
+    /// live NUL-terminated string.
+    unsafe fn is_dot(name: *u8) -> bool {
+        let n = unsafe cstr_len(name);
+        n >= 1usize && n <= 2usize && unsafe raw_byte_at(name, n, 0usize) == b'.' && unsafe raw_byte_at(name, n, n - 1usize) == b'.'
+    }
 }
 
 exposed impl Directory! {
@@ -244,7 +239,7 @@ exposed impl Directory! {
             // close of `handle`, and its name a NUL-terminated string
             // within it.
             let name = unsafe kur_libc_fs_entry_name(raw);
-            if !unsafe is_dot(name) {
+            if !unsafe Directory!::is_dot(name) {
                 let is_directory = unsafe kur_libc_fs_entry_is_directory(handle, raw) != 0i32;
                 let len = unsafe cstr_len(name);
                 let entry = unsafe Buffer!::new().write_raw(name, len);

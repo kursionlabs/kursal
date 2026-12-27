@@ -48,7 +48,7 @@ through indirection.
 
 So `Write[Buffer!]::write_static(self: Buffer!, bytes: Str['static])` is
 class C even though its body reads through the slice's pointer, while
-`std::io::write_all(fd: i32, ptr: *u8, len: usize)` is class B: the same
+`std::sys::write_all(fd: i32, ptr: *u8, len: usize)` is class B: the same
 pointer, spelled bare. Unfolding would put nearly every function that takes
 or returns a `Slice`, `Str`, `Ref`, `Buffer!`, `Vec!`, `Arena!`, `HashMap!`
 or `ArenaVec` into class B and make the class useless as a signal. The
@@ -443,7 +443,7 @@ double free.
 | `alloc::heap::HeapAllocator::adopt_raw` | `p` is a live block of the heap's with no other owner; it becomes a linear, freeable `Uninit!`. Records extent 0, since the size did not travel with the address |
 | `alloc::heap::HeapAllocator::adopt_raw_sized` | `adopt_raw`'s obligation, **plus** `extent` is at most the size most recently requested for that block: a smaller one gives up the bytes past it, which nothing then reads or writes as part of the block, and a heap free takes no size. With `adopt_raw` and `UninitIn!::adopt`, the only ways into an `Uninit!` from a bare pointer |
 | `alloc::heap::UninitIn!::adopt` | the source of the brand the result is used at handed out the block at `ptr`, with the extent `extent` (now, or before its owner was given up with `into_parts_unchecked`), and no other owner of it exists; for a heap block (`'static`) the extent may be smaller, as for `adopt_raw_sized`, which is how a heap box made from a larger block gives back only its `T`'s bytes. Every other source gets back the extent it handed out. The brand is the result's type, so the obligation includes naming the right source: an owner at another brand would be grown or released through a source that never handed the block out |
-| `std::thread::trampoline` | `raw` is the `SpawnPayload[Env, Ret]` box `std::thread::spawn` built for the same `Env` and `Ret`, owned by nothing else: it is read, freed, and its closure called once. Reached only through the pointer `spawn` hands `libc::thread::spawn` |
+| `SpawnPayload::trampoline` (private to `std::thread`) | `raw` is the `SpawnPayload[Env, Ret]` box `std::thread::spawn` built for the same `Env` and `Ret`, owned by nothing else: it is read, freed, and its closure called once. Reached only through the pointer `spawn` hands `libc::thread::spawn` |
 | `libc::thread::spawn` | `entry(arg)` is a call whose obligations hold on the new thread (`entry` is typed `unsafe fn(*u8) -> *u8` for that reason; section 2.5); `arg`'s pointee stays valid while the new thread may use it, and accesses to it from the two threads are safe to interleave. On failure (the errno) no thread ran and `entry` was not called |
 | `libc::thread::Thread!::join` | the `*u8` it returns is whatever `entry` returned, with no static knowledge of what it points to; the caller treats it as `entry`'s own contract says. The handle is consumed whether `pthread_join` succeeds or not |
 
@@ -485,9 +485,9 @@ checkers require of a KURS `data` declaration (`data_type_not_copy`).
 | `alloc::buffer::head` | `n <= b.len`; the array is lent only shared and ended while `b` is still lent to the caller |
 | `core::cstr::cstr_len` | the pointer addresses a NUL-terminated byte run; there is no length to bound the scan |
 | `core::cstr::CStr::from_raw` | `ptr` names a NUL-terminated byte run that stays readable and unchanged for the rest of the process, as `argv` entries do: a `CStr` is `Copy` and carries no brand, so nothing ends its use earlier |
-| `std::fs::is_dot` | `name` addresses a live NUL-terminated string (a directory entry's name, read before the next read or close of its directory) |
+| `Directory!::is_dot` (private to `std::fs`) | `name` addresses a live NUL-terminated string (a directory entry's name, read before the next read or close of its directory) |
 | `core::fmt::Write::write_raw` (and its instances) | `ptr[0..len)` is readable for the whole call and lies outside any storage the writer owns, which writing may reallocate (`Buffer!`'s growth on entry does); the writer reads the bytes before returning and keeps no pointer to them |
-| `std::io::write_all` | `ptr[0..len)` is readable, and `fd` is a descriptor the caller may write: standard output or error, or one a `File!` it holds owns. A number taken from anywhere else may name a descriptor a `File!` owns, or one closed and since reused, and the write would go around its owner. The one safe writer, `Output!`, names standard output or error itself (`stdout`, `stderr`, and `print` and `eprint` through them), or writes the descriptor of the `File!` it owns (`File!::output`) |
+| `std::sys::write_all` | `ptr[0..len)` is readable, and `fd` is a descriptor the caller may write: standard output or error, or one a `File!` it holds owns. A number taken from anywhere else may name a descriptor a `File!` owns, or one closed and since reused, and the write would go around its owner. The one safe writer, `Output!`, names standard output or error itself (`stdout`, `stderr`, and `print` and `eprint` through them), or writes the descriptor of the `File!` it owns (`File!::output`) |
 
 Every read through a raw pointer (`unsafe *p`, and the functions above) owes the same thing for
 brands: a value of a type that holds a brand witness (`Brand['r]`, a `Tag!`, a
@@ -568,7 +568,7 @@ callback's type, and the difference matters:
 `libc::thread::spawn` is the one function whose callback type is itself
 `unsafe fn(*u8) -> *u8`, and the rule above still holds. The callback is
 not something `spawn` lets the caller make unsafe; it is an existing
-`unsafe fn` (in practice `std::thread::trampoline`), whose own
+`unsafe fn` (in practice `std::thread`'s `SpawnPayload::trampoline`), whose own
 obligation is about the `*u8` it is handed. A safe function value cannot be
 bound to an `unsafe fn` parameter's type in reverse, and `spawn` is itself
 `unsafe fn`: its caller writes `unsafe libc::thread::spawn(entry, arg)` and
@@ -679,8 +679,8 @@ about a pointer in the signature:
 | `alloc::owned::Allocation!::adopt` | the block `u` owns holds an initialized `T`, aligned for `T`, in at least `sizeof[T]()` bytes: the `Ref` it returns reads and writes it as one, under the fresh `Exclusive!` beside it. A heap block is aligned for every type, so in practice the obligation is the size and the contents. `adopt_value` is the checked form: it traps on a block smaller than `sizeof[T]()` and writes the `T` itself. Its one caller in the library, `adopt_value`, writes the `T` into a block it has checked is large enough before adopting it; the containers bind without it (`BoxIn!`, `VecIn!`, `HashMapIn!` and `BufferIn!` mint their brand with `Tag!::fresh` and keep themselves in their receipts) |
 | `alloc::owned::Allocation!::release_storage` | every `T` the block holds is accounted for: moved out, never written, or still tracked by the caller, which keeps the returned storage and its contents. The block is given up without reading it, so a linear `T` left in it unaccounted would be dropped. `release` is the safe form, for a `Copy` `T`, and the library's one caller |
 | `std::io::File!::adopt` | the descriptor is live and open, with no other owner |
-| `std::io::read_into`, `read_to_end_from` | `fd` is a descriptor the caller may read: stdin, or one a `File!` it holds owns. Reading advances the descriptor's offset, which is that owner's state. The one safe reader, `Input!`, reads standard input, which it holds, or the descriptor of the `File!` it owns (`File!::input`); `std::process` reads a child's pipe through the `File!` that owns its end, one read at a time, so that `poll` tells when the next can be made |
-| `std::process::pipe_end` | `fd` is -1 or a descriptor nothing else owns, which the `File!` made of it closes: the parent's end of a pipe `kur_libc_process_spawn` made for the child |
+| `std::sys::read_into`, `read_to_end_from` | `fd` is a descriptor the caller may read: stdin, or one a `File!` it holds owns. Reading advances the descriptor's offset, which is that owner's state. The one safe reader, `Input!`, reads standard input, which it holds, or the descriptor of the `File!` it owns (`File!::input`); `std::process` reads a child's pipe through the `File!` that owns its end, one read at a time, so that `poll` tells when the next can be made |
+| `Child!::pipe_end` (private to `std::process`) | `fd` is -1 or a descriptor nothing else owns, which the `File!` made of it closes: the parent's end of a pipe `kur_libc_process_spawn` made for the child |
 | `core::park::Park::wait`, `wake` | for `wait`, `word` is a live, aligned `u32` that every thread changes atomically, for as long as the call runs. For `wake`, `word` is an address only, which need not be live: `RawLock::unlock` wakes after it frees the word, when another thread may have taken the lock and ended its memory, which `Park`'s instances allow for (section 3.3). `RawLock` and `RawCond` call them only on their own words, under their own obligations below. A park is a type with no values: its operations are the type's |
 | `core::park::RawLock::place`, `RawCond::place` | `at` is aligned memory of the word's size (`u32`, `CondWords`) that nothing but the handles made from it reads or writes while any is used. `core::sync::Mutex::place` and `Condvar::place` place them at the memory their own callers give, under the obligations below |
 | `core::park::RawLock::lock`, `try_lock` | the lock's word lives for the call. `core::sync::Mutex` calls them while a token of the lock's domain is shown, and its memory is handed back only for that domain's root |
@@ -803,7 +803,7 @@ runs, so it breaks no invariant and is safe to call.
   site (section 2.2), but it is an attestation, not evidence. A linear "filled"
   counter would prove that `n` writes happened, not that these `n` slots
   were the ones written. The remaining callers have the kernel write the
-  bytes through a raw pointer (`std::io::read_into`, behind every read of
+  bytes through a raw pointer (`std::sys::read_into`, behind every read of
   an `Input!` and of a child's pipe, and `Error!::message`, which the C
   library fills), where no per-slot operation exists to attach a witness to.
   Callers that only need a fully addressable scratch buffer use

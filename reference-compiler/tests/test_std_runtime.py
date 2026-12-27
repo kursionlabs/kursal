@@ -645,15 +645,13 @@ class StdRuntimeTests(unittest.TestCase):
             with self.subTest(body=body):
                 self.reject(header + body + "\nfn main() -> i32 { 0 }", message)
 
-    def test_trampoline_is_unsafe(self):
-        self.reject('''
-            use std::thread::trampoline;
-            use std::heap::HeapAllocator;
-            fn main() -> i32 {
-                let raw = HeapAllocator::alloc(8usize).into_raw();
-                let result = trampoline[(), u32](raw);
-                0
-            }''', "calling an unsafe function needs unsafe")
+    def test_spawn_steps_are_private(self):
+        # The thread entry reads any pointer as a spawned closure's box, and the system-call wrappers
+        # take bare descriptors: neither can be named outside std.
+        for use, message in (("std::thread::trampoline", "unknown or private member trampoline of thread"),
+                             ("std::sys::read_into", "unknown or private member sys of std")):
+            with self.subTest(use=use):
+                self.reject(f"use {use};\nfn main() -> i32 {{ 0 }}", message)
 
     def test_spawn_returns_a_zero_size_result(self):
         self.expect('''
@@ -1724,20 +1722,6 @@ use std::fmt::Write;
                 printf(f"{value} {removed} {cleared}");
                 0
             }''', stdout="-22 -22 0")
-
-    def test_rest_of_stops_on_a_start_past_the_end(self):
-        # `rest_of` is public: a start past the buffer's length would read before its block (the length
-        # arithmetic wraps), so it traps instead.
-        result = self.run_program('''
-            use std::buffer::Buffer!;
-            use std::fmt::Write;
-            use std::io::rest_of;
-            fn main() -> i32 {
-                let b = rest_of(Buffer!::new().put("ab"), 18446744072635809792usize, 0usize);
-                b.dispose();
-                0
-            }''')
-        self.assertLess(result.returncode, 0)
 
     def test_errors_describe_themselves(self):
         self.expect('''use std::io::printf;
