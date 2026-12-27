@@ -148,7 +148,7 @@ class GraphTests(unittest.TestCase):
 
     def test_link_flags_follow_dependency_packages_in_order(self):
         root = tree({"app/kur.toml": '[package]\nname="app"\nsource_root="."\nlink_flags=["-lapp"]\n'
-                                      '[dependencies.dep]\npath="../dep"\n',
+                                      '[dependencies.dep]\npath="../dep"\ntrusted=true\n',
                      "app/lib.kur": "", "dep/kur.toml": '[package]\nname="dep"\nsource_root="."\n'
                                                           'link_flags=["-lfirst", "-lsecond"]\n',
                      "dep/lib.kur": ""})
@@ -157,7 +157,7 @@ class GraphTests(unittest.TestCase):
 
     def test_c_sources_are_relative_to_the_declaring_package(self):
         root = tree({"app/kur.toml": '[package]\nname="app"\nsource_root="."\n'
-                                      '[dependencies.dep]\npath="../dep"\n',
+                                      '[dependencies.dep]\npath="../dep"\ntrusted=true\n',
                      "app/lib.kur": "", "dep/kur.toml": '[package]\nname="dep"\nsource_root="."\n'
                                                           'c_sources=["native/bridge.c"]\n',
                      "dep/lib.kur": "", "dep/native/bridge.c": ""})

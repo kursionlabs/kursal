@@ -27,7 +27,7 @@ use std::arena::{Domain!, concat, ref_in};
 use std::buffer::Buffer!;
 use std::fmt::Write;
 use package::kurs::core::{Exposure, ExposureMode, ModuleId};
-use package::syntax::parser::parse;
+use package::syntax::parser::{first_trust_token, parse, parse_tokens, tokens};
 use package::syntax::ast as S;
 use package::syntax::ast::{Expr, Pattern, Pos, Statement, Type, no_pos};
 use std::env::variable;
@@ -371,6 +371,14 @@ exposed struct Package {
     entry_decl: Ref[Option[Decl['k]], 'k],
     // its kur.toml, or its one .kur file
     manifest: Str['k],
+    // The dependencies its manifest trusts (`trusted = true`), by package id.
+    trusts: ArenaVec[usize, 'k],
+    // Whether its manifest gives up trust (`[package] trusted = false`).
+    gives_up: Ref[bool, 'k],
+    // The C hooks its manifest uses (`TRUST_HOOKS`), in that order.
+    hooks: ArenaVec[Str['k], 'k],
+    // Whether it may contain `unsafe` and `extern` and use the C hooks (`trust`).
+    trusted: Ref[bool, 'k],
 }
 
 // One module's namespace.
@@ -636,8 +644,154 @@ fn find_package(@cx: Domain!['k], name: Str['k], manifest: Str['k], env: ArenaVe
 // depends on the standard library `std` when one is installed (KURSAL_LIB). A dependency with a
 // `path` is the package there; one without is found by its name (`package_roots`). `ids` numbers
 // the syntax nodes.
+// The toolchain packages, trusted in every build: the packages in these directories of the
+// toolchain's library, and no others installed there.
+const TOOLCHAIN: Str['static] = "core alloc libc std";
+
+// The manifest keys of the C hooks, which only a trusted package may use (`hook_name`).
+const TRUST_HOOKS: Str['static] = "runtime heap link_flags c_sources";
+
+// How a message names the C hook of manifest key `key`.
 forall 'k.
-fn load(@cx: Domain!['k], path: Str['k], ids: Ref[u32, 'k]) -> ArenaVec[Package['k], 'k] {
+fn hook_name(&cx: Domain!['k], key: Str['k]) -> Str['static] {
+    if key.is(&cx, "runtime") {
+        "[package.runtime]"
+    } else if key.is(&cx, "heap") {
+        "[package.heap]"
+    } else if key.is(&cx, "link_flags") {
+        "link_flags"
+    } else {
+        "c_sources"
+    }
+}
+
+forall 'k.
+fn is_toolchain(@cx: Domain!['k], package: Package['k]) -> bool {
+    let lib = lib_dir(@cx);
+    let names = ArenaVec::split(@cx, Str::from_static(&cx, TOOLCHAIN), Str::from_static(&cx, " "));
+    var i = 0usize;
+    while i < names.len(&cx) {
+        let library = join(@cx, lib, names.at(&cx, i));
+        if exists_or_fail(&cx, library) && package.root.eq(&cx, resolved(@cx, library)) {
+            return true;
+        }
+        i = i + 1usize;
+    }
+    false
+}
+
+// Sets which packages are trusted: the package built unless it gives up trust, the toolchain, and
+// each package a trusted package's manifest trusts unless it gives up trust.
+forall 'k.
+fn trust(@cx: Domain!['k], packages: ArenaVec[Package['k], 'k]) {
+    let pending: ArenaVec[usize, 'k] = ArenaVec::new(@cx);
+    if !packages.at(&cx, 0usize).gives_up.copy(&cx) {
+        pending.push(@cx, 0usize);
+    }
+    var p = 0usize;
+    while p < packages.len(&cx) {
+        if is_toolchain(@cx, packages.at(&cx, p)) {
+            pending.push(@cx, p);
+        }
+        p = p + 1usize;
+    }
+    while true {
+        let package = match pending.pop(@cx) {
+            Some(id) => packages.at(&cx, id),
+            None => return,
+        };
+        if !package.trusted.copy(&cx) {
+            package.trusted.set(@cx, true);
+            var d = 0usize;
+            while d < package.trusts.len(&cx) {
+                let dep = package.trusts.at(&cx, d);
+                if !packages.at(&cx, dep).gives_up.copy(&cx) {
+                    pending.push(@cx, dep);
+                }
+                d = d + 1usize;
+            }
+        }
+    }
+}
+
+// Whether `package` depends on the package `id`, and under which aliases, least first.
+forall 'k.
+fn aliases_of(@cx: Domain!['k], package: Package['k], id: usize) -> ArenaVec[Str['k], 'k] {
+    let out: ArenaVec[Str['k], 'k] = ArenaVec::new(@cx);
+    let aliases = package.deps.keys(@cx);
+    var i = 0usize;
+    while i < aliases.len(&cx) {
+        if package.deps.at(&cx, aliases.at(&cx, i)) == id {
+            out.push(@cx, aliases.at(&cx, i));
+        }
+        i = i + 1usize;
+    }
+    out.sort_by(@cx, &|&cx, a, b| a.cmp(&cx, b));
+    out
+}
+
+// `key` as TOML writes it (`resolve.toml_key`): bare when it may be, else quoted, with `"`, `\` and
+// control characters escaped.
+forall 'k.
+fn toml_key(@cx: Domain!['k], key: Str['k]) -> Str['k] {
+    var bare = !key.is_empty();
+    var i = 0usize;
+    while i < key.len() {
+        let b = key.at(&cx, i);
+        if !((b >= b'a' && b <= b'z') || (b >= b'A' && b <= b'Z') || (b >= b'0' && b <= b'9') || b == b'_' || b == b'-') {
+            bare = false;
+        }
+        i = i + 1usize;
+    }
+    if bare {
+        return key;
+    }
+    var out = Buffer!::new().put("\"");
+    i = 0usize;
+    while i < key.len() {
+        let b = key.at(&cx, i);
+        if b == b'"' || b == b'\\' {
+            out = out.put("\\").write_byte(b);
+        } else if b < 32u8 || b == 127u8 {
+            out = out.put("\\u00").write_byte(hex_digit(b / 16u8)).write_byte(hex_digit(b % 16u8));
+        } else {
+            out = out.write_byte(b);
+        }
+        i = i + 1usize;
+    }
+    out.put("\"").save(@cx)
+}
+
+fn hex_digit(n: u8) -> u8 {
+    if n < 10u8 { b'0' + n } else { b'a' + n - 10u8 }
+}
+
+// `out` followed by why the untrusted `package` may not use `what`, and what would let it.
+forall 'k.
+fn refusal(@cx: Domain!['k], out: Buffer!, packages: ArenaVec[Package['k], 'k], package: Package['k], what: Str['k]) -> Buffer! {
+    let out = out.put("package ").write(&cx, package.name.copy(&cx)).put(" is not trusted, so it cannot use ").write(&cx, what).put("; ");
+    if package.gives_up.copy(&cx) {
+        return out.write(&cx, package.manifest).put(" gives up trust with trusted = false");
+    }
+    let dependents: ArenaVec[Str['k], 'k] = ArenaVec::new(@cx);
+    var p = 0usize;
+    while p < packages.len(&cx) {
+        let q = packages.at(&cx, p);
+        let aliases = aliases_of(@cx, q, package.id);
+        if !aliases.is_empty(&cx) {
+            if q.trusted.copy(&cx) {
+                return out.put("set trusted = true under [dependencies.").write(&cx, toml_key(@cx, aliases.at(&cx, 0usize))).put("] in ").write(&cx, q.manifest);
+            }
+            dependents.push(@cx, q.name.copy(&cx));
+        }
+        p = p + 1usize;
+    }
+    out.put("no trusted package depends on it, and ").write(&cx, listed(@cx, dependents))
+        .put(if dependents.len(&cx) == 1usize { " is not trusted" } else { " are not trusted" })
+}
+
+forall 'k.
+fn load(@cx: Domain!['k], path: Str['k], ids: Ref[u32, 'k], enforce: bool) -> ArenaVec[Package['k], 'k] {
     let path = resolved(@cx, path);
     let packages: ArenaVec[Package['k], 'k] = ArenaVec::new(@cx);
     let by_dir: ArenaMap[Str['k], usize, Unkeyed, 'k] = ArenaMap::new(@cx);
@@ -727,8 +881,166 @@ fn load(@cx: Domain!['k], path: Str['k], ids: Ref[u32, 'k]) -> ArenaVec[Package[
         }
         p = p + 1usize;
     }
+    trust(@cx, packages);
+    p = 0usize;
+    while p < packages.len(&cx) {
+        let package = packages.at(&cx, p);
+        if enforce && !package.trusted.copy(&cx) && !package.hooks.is_empty(&cx) {
+            fail(refusal(@cx, Buffer!::new().write(&cx, package.manifest).put(": "), packages, package,
+                Str::from_static(&cx, hook_name(&cx, package.hooks.at(&cx, 0usize)))));
+        }
+        p = p + 1usize;
+    }
     let _runtime = runtime_of(@cx, packages);
     packages
+}
+
+// What `kursal trust` prints (`resolve.trust_report`): the build's packages as a tree of dependencies,
+// each with its directory, why it is or is not trusted, and what in it only a trusted package may use.
+// A package reached again is named, not shown again. Nothing is checked past the tokens.
+forall 'k.
+fn trust_report(@cx: Domain!['k], path: Str['k]) -> Buffer! {
+    let packages = load(@cx, path, ref_in(@cx, 0u32), false);
+    let uses: ArenaVec[ArenaVec[Str['k], 'k], 'k] = ArenaVec::new(@cx);
+    var p = 0usize;
+    while p < packages.len(&cx) {
+        let package = packages.at(&cx, p);
+        var unsafes = 0usize;
+        var externs = 0usize;
+        let modules = package.files.keys(@cx);
+        var m = 0usize;
+        while m < modules.len(&cx) {
+            let file = package.files.at(&cx, modules.at(&cx, m));
+            let toks = tokens(@cx, read_source(@cx, file), file);
+            var t = 0usize;
+            while t < toks.len(&cx) {
+                let kind = toks.at(&cx, t).kind;
+                if kind.is(&cx, "unsafe") {
+                    unsafes = unsafes + 1usize;
+                } else if kind.is(&cx, "extern") {
+                    externs = externs + 1usize;
+                }
+                t = t + 1usize;
+            }
+            m = m + 1usize;
+        }
+        let used: ArenaVec[Str['k], 'k] = ArenaVec::new(@cx);
+        if unsafes > 0usize {
+            used.push(@cx, Buffer!::new().writef(f"{unsafes} unsafe").save(@cx));
+        }
+        if externs > 0usize {
+            used.push(@cx, Buffer!::new().writef(f"{externs} extern").save(@cx));
+        }
+        var h = 0usize;
+        while h < package.hooks.len(&cx) {
+            used.push(@cx, Str::from_static(&cx, hook_name(&cx, package.hooks.at(&cx, h))));
+            h = h + 1usize;
+        }
+        uses.push(@cx, used);
+        p = p + 1usize;
+    }
+    let shown: ArenaVec[usize, 'k] = ArenaVec::one(@cx, 0usize);
+    var out = trust_line(@cx, Buffer!::new(), packages, uses, 0usize);
+    out = trust_children(@cx, out, packages, uses, shown, 0usize, Str::from_static(&cx, ""));
+    var trusted = 0usize;
+    var outside = 0usize;
+    p = 0usize;
+    while p < packages.len(&cx) {
+        if packages.at(&cx, p).trusted.copy(&cx) {
+            trusted = trusted + 1usize;
+            if !is_toolchain(@cx, packages.at(&cx, p)) {
+                outside = outside + 1usize;
+            }
+        }
+        p = p + 1usize;
+    }
+    let untrusted = packages.len(&cx) - trusted;
+    out.writef(f"{trusted} trusted ({outside} outside the toolchain), {untrusted} untrusted\n")
+}
+
+// `start` followed by the line of `kursal trust` for the package `id`.
+forall 'k.
+fn trust_line(@cx: Domain!['k], start: Buffer!, packages: ArenaVec[Package['k], 'k], uses: ArenaVec[ArenaVec[Str['k], 'k], 'k], id: usize) -> Buffer! {
+    let package = packages.at(&cx, id);
+    let toolchain = is_toolchain(@cx, package);
+    let trusted = package.trusted.copy(&cx);
+    var out = start.write(&cx, package.name.copy(&cx)).put(" ").write(&cx, package.root).put(": ");
+    if id == 0usize {
+        out = out.put("build root");
+    } else if toolchain {
+        out = out.put("toolchain");
+    } else if trusted {
+        let by: ArenaVec[Str['k], 'k] = ArenaVec::new(@cx);
+        var q = 0usize;
+        while q < packages.len(&cx) {
+            if packages.at(&cx, q).trusted.copy(&cx) && packages.at(&cx, q).trusts.contains(&cx, id) {
+                by.push(@cx, packages.at(&cx, q).name.copy(&cx));
+            }
+            q = q + 1usize;
+        }
+        out = out.put("trusted by ").write(&cx, listed(@cx, by));
+    } else {
+        out = out.put("untrusted");
+    }
+    if package.gives_up.copy(&cx) {
+        out = out.put(", gave up trust");
+    }
+    let used = uses.at(&cx, id);
+    if !used.is_empty(&cx) {
+        out = out.put("; uses ");
+        var u = 0usize;
+        while u < used.len(&cx) {
+            if u > 0usize {
+                out = out.put(", ");
+            }
+            out = out.write(&cx, used.at(&cx, u));
+            u = u + 1usize;
+        }
+        if !trusted {
+            out = out.put(", which it may not");
+        }
+    }
+    // A trusted package's grants are trust it exercises, as its own `unsafe` is.
+    let delegates: ArenaVec[Str['k], 'k] = ArenaVec::new(@cx);
+    var q = 0usize;
+    while q < packages.len(&cx) {
+        if trusted && package.trusts.contains(&cx, q) && packages.at(&cx, q).trusted.copy(&cx) {
+            delegates.push(@cx, packages.at(&cx, q).name.copy(&cx));
+        }
+        q = q + 1usize;
+    }
+    if !delegates.is_empty(&cx) {
+        out = out.put("; delegates trust to ").write(&cx, listed(@cx, delegates));
+    } else if used.is_empty(&cx) && trusted && id != 0usize && !toolchain {
+        out = out.put("; uses none of it");
+    }
+    out.put("\n")
+}
+
+// `start` followed by the lines of `kursal trust` for the dependencies of the package `id`, by alias,
+// each line after `prefix`; `shown` holds the packages already shown.
+forall 'k.
+fn trust_children(@cx: Domain!['k], start: Buffer!, packages: ArenaVec[Package['k], 'k], uses: ArenaVec[ArenaVec[Str['k], 'k], 'k],
+    shown: ArenaVec[usize, 'k], id: usize, prefix: Str['k]) -> Buffer! {
+    let aliases = packages.at(&cx, id).deps.keys(@cx);
+    aliases.sort_by(@cx, &|&cx, a, b| a.cmp(&cx, b));
+    var out = start;
+    var k = 0usize;
+    while k < aliases.len(&cx) {
+        let last = k + 1usize == aliases.len(&cx);
+        let dep = packages.at(&cx, id).deps.at(&cx, aliases.at(&cx, k));
+        out = out.write(&cx, prefix).put(if last { "└── " } else { "├── " });
+        if shown.contains(&cx, dep) {
+            out = out.write(&cx, packages.at(&cx, dep).name.copy(&cx)).put(": see above\n");
+        } else {
+            shown.push(@cx, dep);
+            out = trust_line(@cx, out, packages, uses, dep);
+            let next = Buffer!::new().write(&cx, prefix).put(if last { "    " } else { "│   " }).save(@cx);
+            out = trust_children(@cx, out, packages, uses, shown, dep, next);
+        }
+        k = k + 1usize;
+    }
+    out
 }
 
 // The hooks a package's `[package.runtime]` may name, each a C function an executable's C `main`
@@ -926,6 +1238,10 @@ fn add(@cx: Domain!['k], packages: ArenaVec[Package['k], 'k], by_dir: ArenaMap[S
         files: ArenaMap::new(@cx),
         entry_decl: ref_in(@cx, Option::None),
         manifest,
+        trusts: ArenaVec::new(@cx),
+        gives_up: ref_in(@cx, false),
+        hooks: ArenaVec::new(@cx),
+        trusted: ref_in(@cx, false),
     };
     packages.push(@cx, package);
     var deps: ArenaMap[Str['k], Str['k], Unkeyed, 'k] = match deps {
@@ -934,6 +1250,8 @@ fn add(@cx: Domain!['k], packages: ArenaVec[Package['k], 'k], by_dir: ArenaMap[S
     };
     // the dependencies found by name: all of a single file's, and a manifest's without a path
     let named_deps: ArenaSet[Str['k], Unkeyed, 'k] = ArenaSet::new(@cx);
+    // the dependencies the manifest trusts
+    let trusted: ArenaSet[Str['k], Unkeyed, 'k] = ArenaSet::new(@cx);
     if !is_toml {
         let given = deps.keys(@cx);
         var g = 0usize;
@@ -969,7 +1287,7 @@ fn add(@cx: Domain!['k], packages: ArenaVec[Package['k], 'k], by_dir: ArenaMap[S
         i = 0usize;
         while i < info_keys.len(&cx) {
             let key = info_keys.at(&cx, i);
-            if !among(@cx, key, "name kind source_root entry link_flags c_sources runtime heap") {
+            if !among(@cx, key, "name kind source_root entry link_flags c_sources runtime heap trusted") {
                 unknown.insert(@cx, key);
             }
             i = i + 1usize;
@@ -987,7 +1305,7 @@ fn add(@cx: Domain!['k], packages: ArenaVec[Package['k], 'k], by_dir: ArenaMap[S
             let spec_keys = specs.at(&cx, k).keys(@cx);
             i = 0usize;
             while i < spec_keys.len(&cx) {
-                if !spec_keys.at(&cx, i).is(&cx, "path") {
+                if !spec_keys.at(&cx, i).is(&cx, "path") && !spec_keys.at(&cx, i).is(&cx, "trusted") {
                     unknown.insert(@cx, spec_keys.at(&cx, i));
                 }
                 i = i + 1usize;
@@ -1028,6 +1346,25 @@ fn add(@cx: Domain!['k], packages: ArenaVec[Package['k], 'k], by_dir: ArenaMap[S
             },
             None => (),
         };
+        if flag(&cx, info, manifest, "trusted") {
+            fail(Buffer!::new().write(&cx, manifest).put(": a package cannot trust itself; [package] trusted can only be false"));
+        }
+        package.gives_up.set(@cx, info.contains(&cx, Str::from_static(&cx, "trusted")));
+        let hook_keys = ArenaVec::split(@cx, Str::from_static(&cx, TRUST_HOOKS), Str::from_static(&cx, " "));
+        var h = 0usize;
+        while h < hook_keys.len(&cx) {
+            if info.contains(&cx, hook_keys.at(&cx, h)) {
+                package.hooks.push(@cx, hook_keys.at(&cx, h));
+            }
+            h = h + 1usize;
+        }
+        k = 0usize;
+        while k < specs.len(&cx) {
+            if flag(&cx, specs.at(&cx, k), manifest, "trusted") {
+                trusted.insert(@cx, aliases.at(&cx, k));
+            }
+            k = k + 1usize;
+        }
         let kind = string(&cx, info, manifest, "kind", Option::Some.(Str::from_static(&cx, "library")));
         if !kind.is(&cx, "library") && !kind.is(&cx, "executable") {
             fail(Buffer!::new().write(&cx, manifest).put(": manifest kind must be \"library\" or \"executable\""));
@@ -1070,6 +1407,15 @@ fn add(@cx: Domain!['k], packages: ArenaVec[Package['k], 'k], by_dir: ArenaMap[S
         package.deps.insert(@cx, aliases.at(&cx, k), id);
         if named_deps.contains(&cx, aliases.at(&cx, k)) {
             by_name.push(@cx, (id, aliases.at(&cx, k)));
+        }
+        if trusted.contains(&cx, aliases.at(&cx, k)) {
+            if is_toolchain(@cx, packages.at(&cx, id)) {
+                fail(Buffer!::new().write(&cx, package.manifest).put(": ").write(&cx, aliases.at(&cx, k))
+                    .put(" is a toolchain package, which is always trusted; remove its trusted = true"));
+            }
+            if !package.trusts.contains(&cx, id) {
+                package.trusts.push(@cx, id);
+            }
         }
         k = k + 1usize;
     }
@@ -1114,6 +1460,18 @@ fn string(&cx: Domain!['k], t: ArenaMap[Str['k], TomlValue['k], Seed, 'k], manif
     match value {
         Some(s) => s,
         None => fail(Buffer!::new().writef_with(&cx, f"{manifest}: manifest {key} must be a string")),
+    }
+}
+
+// An optional boolean in a manifest, false when absent.
+forall 'k.
+fn flag(&cx: Domain!['k], t: ArenaMap[Str['k], TomlValue['k], Seed, 'k], manifest: Str['k], key: Str['static]) -> bool {
+    match t.get(&cx, Str::from_static(&cx, key)) {
+        Some(value) => match value.as_bool() {
+            Some(b) => b,
+            None => fail(Buffer!::new().writef_with(&cx, f"{manifest}: manifest {key} must be true or false")),
+        },
+        None => false,
     }
 }
 
@@ -1365,12 +1723,28 @@ exposed(package) impl Resolver['k] {
             let package = packages.at(&cx, p);
             let unit = r.children_of(@cx, ModuleId::root(@cx, package.id));
             let modules = package.files.keys(@cx);
+            // An untrusted package's first `unsafe` or `extern` token is an error; the files go on
+            // being read.
+            var refused = package.trusted.copy(&cx);
             var i = 0usize;
             while i < modules.len(&cx) {
                 let home = modules.at(&cx, i);
                 let file = package.files.at(&cx, home);
                 r.order.insert(@cx, home, r.order.len(&cx));
-                r.collect(@cx, home, parse(@cx, read_source(@cx, file), file, ids));
+                let toks = tokens(@cx, read_source(@cx, file), file);
+                if !refused {
+                    match first_trust_token(&cx, toks) {
+                        Some(t) => {
+                            refused = true;
+                            r.locate(@cx, home, no_pos());
+                            r.report(@cx, refusal(@cx, Buffer!::new(), packages, package,
+                                Buffer!::new().put("`").write(&cx, t.kind).put("`").save(@cx)), Pos.{ line: t.line, col: t.col });
+                            r.unlocate(@cx);
+                        },
+                        None => (),
+                    };
+                }
+                r.collect(@cx, home, parse_tokens(@cx, toks, file, ids));
                 var k = 0usize;
                 while k < home.path.len(&cx) {
                     let parent = ModuleId.{ package: home.package, path: home.path.slice(@cx, 0usize, k) };
@@ -3218,7 +3592,7 @@ fn children(@cx: Domain!['k], e: Expr['k]) -> ArenaVec[Expr['k], 'k] {
 forall 'k.
 fn resolve(@cx: Domain!['k], path: Str['k]) -> Resolver['k] {
     let ids = ref_in(@cx, 0u32);
-    let resolver = Resolver::new(@cx, load(@cx, path, ids), ids);
+    let resolver = Resolver::new(@cx, load(@cx, path, ids, true), ids);
     if !resolver.packages.is_empty(&cx) {
         let package = resolver.packages.at(&cx, 0usize);
         let unit = match package.entry.copy(&cx) {

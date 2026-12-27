@@ -29,7 +29,8 @@ path = "../util"
 | `c_sources` | an array of C source paths, relative to the package, compiled with the generated C into every executable that depends on the package |
 | `[package.runtime]` | the C functions an executable's C `main` calls, each optional: `start` first, `exit` with the exit status instead of returning it, and `trap` with the function's name when a check fails instead of the trap instruction alone. At most one package of a build has one; the toolchain's `libc` does, so a program on `std` gets its start-up and trap report, and one on `core` alone none |
 | `[package.heap]` | the C functions `alloc` allocates, resizes and frees with, all three, called as C's `malloc`, `realloc` and `free` are: `allocate` with a size, never 0, for a block aligned for any type, or null; `reallocate` with such a block and a new size, never 0, for the block moved or not, or null with the block left as it was; `free` with such a block. At most one package of a build has one; the toolchain's `libc` names C's own, so a program on `std` allocates with them, and a freestanding program that uses `alloc` names its own |
-| `[dependencies.NAME]` | a dependency, imported as `NAME` (`use NAME::module::Item;`); `path`, its only key, is its directory or its `kur.toml`, relative to the manifest; without it, the package is found by its name |
+| `trusted` | `false` gives up trust: the package is untrusted in every build, its own included (see below); `true` is not allowed |
+| `[dependencies.NAME]` | a dependency, imported as `NAME` (`use NAME::module::Item;`); `path` is its directory or its `kur.toml`, relative to the manifest, and without it the package is found by its name; `trusted = true` trusts it (see below), and is not allowed for a toolchain package |
 | `[packages]` `roots` | an array of directories, relative to the manifest, where dependencies written by name are found; read only from the manifest of the package a build is given |
 
 A dependency without a `path` is the package of its name: `core`, `alloc`, `libc` and `std` are the
@@ -60,12 +61,50 @@ the other keeps private stays private. Rules that cross packages apply as they d
 structs that hold each other by value are an infinite layout, and constants that refer to each other
 are rejected.
 
-A manifest is trusted as `unsafe` code is. `[package.runtime]` and `[package.heap]` name C functions,
-which the generated C calls with the hooks' and the heap's signatures whatever the functions are, and
-`link_flags` and `c_sources` go to the C compiler of every executable that depends on the package,
-after the flags the compiler itself passes, so they can override them (`-fstack-clash-protection`
-among them, which [`lib/std/CONTRACTS.md`](../lib/std/CONTRACTS.md) relies on). The checker sees
-none of it: a dependency's manifest is code of the build, to be reviewed as its `unsafe` blocks are.
+A package is trusted or untrusted. Only a trusted package may contain the `unsafe` or `extern`
+token, anywhere in its source (not in a comment or a string's text, but in an f-string's
+interpolation), or use the C hooks of a manifest. Those hooks are `[package.runtime]` and
+`[package.heap]`, which name C functions the generated C calls with the hooks' and the heap's
+signatures whatever the functions are, and `link_flags` and `c_sources`, which go to the C compiler of
+every executable that depends on the package. They come after the flags the compiler itself passes,
+so they can override them (`-fstack-clash-protection` among them, which
+[`lib/std/CONTRACTS.md`](../lib/std/CONTRACTS.md) relies on). The checker sees none of this, so it is
+what a reviewer of a trusted package reads.
+
+A build trusts:
+
+- the package it is given, unless that package's manifest says `trusted = false`;
+- the toolchain packages `core`, `alloc`, `libc` and `std`, the packages in those directories of the
+  toolchain's library (any other library installed there, such as `toml`, is not part of the
+  toolchain);
+- each dependency a trusted package's manifest trusts, unless the dependency gives up trust:
+
+  ```toml
+  [dependencies.fastmap]
+  path = "../fastmap"
+  trusted = true
+  ```
+
+A trusted package can already do anything through `unsafe`, so its trust in its own dependencies
+grants nothing more. An untrusted package's `trusted = true` counts for nothing. Trust belongs to a
+package, not to the dependency that reaches it, so a package that two others depend on is trusted
+when either trusted package trusts it. The first `unsafe` or `extern` in an untrusted package, or its
+first hook, is an error that says which manifest would trust it:
+
+```
+fastmap/lib.kur:3:9: package fastmap is not trusted, so it cannot use `unsafe`; set trusted = true under [dependencies.fastmap] in app/kur.toml
+```
+
+`kursal trust PATH` prints the packages of a build as a tree of dependencies. For each package it
+gives its directory, why it is trusted or not, and what in it needs trust. A trusted package that
+trusts others is marked `delegates trust to` them, since removing its trust would remove theirs; one
+that neither needs trust nor delegates it is marked `uses none of it`; and an untrusted one that uses
+what it may not is marked `which it may not`. A library's author can write `trusted = false` in its manifest to learn, at
+their own build, that a change made it need trust.
+
+Trust is a boundary of memory safety, not a sandbox. An untrusted package cannot break what the
+checker proves, but it can still read files, start processes or threads, allocate, and exit, through
+safe APIs. Whether a caller may do those things is decided by the capabilities those APIs ask for.
 
 A build of `OUTPUT` writes `OUTPUT`, `OUTPUT.c` or what is under `OUTPUT.build`, and stops before it
 writes anything if one of those is a module's file, a manifest or a C source of the build. In

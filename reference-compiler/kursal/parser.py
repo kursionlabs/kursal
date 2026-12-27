@@ -1347,9 +1347,25 @@ def assignable(e: S.Expr) -> bool:
     return isinstance(e, (S.Field, S.Index)) and assignable(e.value)
 
 
-def parse(text: str, filename: str = "<input>") -> list[S.Item]:
-    p = Parser(Lexer(text, filename).run(), filename)
-    return p.file()
+# The tokens an untrusted package may not contain (`resolve.refusal`).
+TRUST_TOKENS = ("unsafe", "extern")
+
+
+def parse(text: str, filename: str = "<input>",
+          refuse: Optional[Callable[[str, Position], None]] = None) -> list[S.Item]:
+    """The items of one file. `refuse`, when given, is called with the first `unsafe` or `extern` token and
+    its position: the file belongs to a package that may not contain one."""
+    tokens = Lexer(text, filename).run()
+    if refuse is not None:
+        found = next((t for t in tokens if t.kind in TRUST_TOKENS), None)
+        if found is not None:
+            refuse(found.kind, (found.line, found.col))
+    return Parser(tokens, filename).file()
+
+
+def tokens(text: str, filename: str) -> list[Tok]:
+    """The tokens of a whole file."""
+    return Lexer(text, filename).run()
 
 
 def parse_expr(text: str, filename: str = "<expression>") -> S.Expr:

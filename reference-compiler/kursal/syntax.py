@@ -10,7 +10,7 @@ Lookup-only paths and subexpressions folded as constants need not have a ty.
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Literal, Optional
 from .sexpr import Position
@@ -648,10 +648,11 @@ def parse_expr(text: str) -> Expr:
     return parse_one(text)
 
 
-def parse(text: str, filename: str = "<input>") -> list[Item]:
-    """The items of one source file."""
+def parse(text: str, filename: str = "<input>",
+          refuse: Optional[Callable[[str, Position], None]] = None) -> list[Item]:
+    """The items of one source file; `refuse` is called with its first `unsafe` or `extern` token, if any."""
     from .parser import parse as parse_items
-    return parse_items(text, filename)
+    return parse_items(text, filename, refuse)
 
 # References keep their discriminants, so consumers can narrow their payloads.
 type DeclRef = tuple[Literal["decl"], Decl]
