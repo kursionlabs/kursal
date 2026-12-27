@@ -223,6 +223,7 @@ REJECTED = {
     "foreach_pointer_over_parameter.kur": "9:14: foreach \\*F needs a source written as a pointer \\*P, as a type parameter decides its shape$",
     "foreach_through_pointer_to_sum.kur": "12:17: a foreach source cannot be a pointer to a sum$",
     "glob_of_unknown_module.kur": "4:5: unknown or private member nowhere of std$",
+    "export_glob.kur": "4:8: an export names what it publishes; `export ...::\\*` would publish nothing, so name the items$",
     "function_value_at_two_brands.kur": "22:36: brand mismatch: Tag!\\['b\\] and Tag!\\['a\\]; 'b was opened at 20:5, 'a at 19:5$",
     "free_while_reading.kur": "32:29: .*value 'tag' has been moved or is only partially available$",
     "lend_after_spawn.kur": "18:17: .*value 'tag' has been moved and cannot be lent$",

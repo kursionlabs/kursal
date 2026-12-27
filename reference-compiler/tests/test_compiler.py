@@ -1630,12 +1630,18 @@ SIGNATURE_ERRORS = (
 )
 
 # The examples in examples/bad/ that resolution rejects.
-UNRESOLVED = {"private_import.kur", "unused_unknown_import.kur", "glob_of_unknown_module.kur",
+UNRESOLVED = {"export_glob.kur", "private_import.kur", "unused_unknown_import.kur", "glob_of_unknown_module.kur",
               "unknown_name_in_use_tree.kur", "constructor_call.kur",
               "type_alias_as_namespace.kur", "impl_through_alias_elsewhere.kur",
               "premise_as_namespace.kur", "premise_impl.kur", "premise_instance.kur"}
 
 SYNTAX_ERRORS = (
+    # A block comment ends with `*/`: without it, `/*` is not a division and a dereference.
+    "fn f(a: u32, b: *u32) -> u32 { a /* *b }",
+    "fn f() -> u32 { let s = f\"{1u32 /* }\"; 0u32 }",
+    # Only a plain path is renamed with `as`.
+    "use std::cmp::* as c;",
+    "use std::cmp::{Ord} as c;",
     # More digits than Python converts to an integer at once: out of range, as any past 64 bits.
     "fn f() -> u64 { " + "1" * 4400 + " }",
     # A radix needs a digit after it: underscores alone are not one.

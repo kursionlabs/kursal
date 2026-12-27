@@ -567,6 +567,19 @@ class ExpressionShapeTests(unittest.TestCase):
                 S.parse(f"fn f() -> u32 {{ {src} 0u32 }}")
         S.parse('// h\u00e9\nfn f() -> u32 { let s = "\u00e9"; /* \u2003 */ 0u32 }')
 
+    def test_a_block_comment_ends(self):
+        # Without its `*/`, a `/*` would be read as a division and a dereference: `a /* b` as `a / (*b)`.
+        for src in ("let y = a /* b; 0u32 }", "0u32 } /* the end", "let s = f\"{a /* b}\"; 0u32 }"):
+            with self.subTest(src=src), self.assertRaisesRegex(KursError, r":1:\d+: unterminated block comment$"):
+                S.parse(f"fn f() -> u32 {{ {src}")
+
+    def test_only_a_plain_path_is_renamed(self):
+        # `as` after `::*` or `::{...}` would rename nothing.
+        for src in ("use a::* as c;", "use a::{b} as c;", "export a::{b, c} as d;"):
+            with self.subTest(src=src), self.assertRaisesRegex(KursError, "syntax error"):
+                S.parse(src)
+        S.parse("use a::{b as c, d::e as f};")
+
     def test_leading_zeros_however_many_are_no_digits(self):
         # More zeros than Python converts to an integer at once: the value is the digits after them.
         zeros = "0" * 4300
