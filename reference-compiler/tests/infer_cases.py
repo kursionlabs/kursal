@@ -16,7 +16,7 @@ def manifest(name: str, deps: tuple[str, ...] = ()) -> str:
 
 SHOW = "trait Show { fn show(x: Self) -> u32; }\ninstance Show[u32] { fn show(x: u32) -> u32 { x } }\n"
 OTHER = "trait Other { fn show(x: Self) -> u32; }\ninstance Other[u32] { fn show(x: u32) -> u32 { 0u32 } }\n"
-BRAND_VALUE = "forall 'b, T. fn g(w: core::cap::Brand['b], t: T) -> T { t }\n"
+BRAND_VALUE = "forall T, 'b. fn g(w: core::cap::Brand['b], t: T) -> T { t }\n"
 NEXT = ("trait Next { fn step(x: Self) -> u32; }\ninstance Next[u32] { fn step(x: u32) -> u32 { x } }\n"
         "forall I where Next[I]. exposed impl I { fn twice(self) -> u32 { 0u32 } }\n")
 
@@ -128,7 +128,7 @@ INFERENCES = (
     'const A: u8 = (-1i32 as u8);\n            const B: i8 = (255u32 as i8);\n            const C: u64 = (-1i8 as u64);\n            fn main() -> i32 {\n                let a = -1i32; let b = 255u32; let c = -1i8;\n                if (a as u8) == A && (b as i8) == B && (c as u64) == C { 7i32 } else { 1i32 }\n            }',
     'const X: bool = (1u8 << 9) == 2u8;\n            const Y: bool = (-8i16 >> 1) == -4i16;\n            const Z: bool = (1u8 << 9) == (2u8 << 0);\n            fn main() -> i32 { if X && Y && Z { 7i32 } else { 1i32 } }\n            ',
     'use std::str::Str;\n            const GREETING: Str[\'static] = "hello";\n            fn main() -> i32 {\n                const LOCAL: Str[\'static] = "hi";\n                (GREETING.len() + LOCAL.len()) as i32\n            }',
-    "forall 'k, T. exposed struct Tagged { witness: core::cap::Brand['k], value: T }\n                    fn main() -> i32 {\n                        let exists 'a. witness = core::cap::fresh();\n                        let tagged = Tagged['a].{ witness, value: 7u32 };\n                        tagged.value as i32\n                    }",
+    "forall T, 'k. exposed struct Tagged { witness: core::cap::Brand['k], value: T }\n                    fn main() -> i32 {\n                        let exists 'a. witness = core::cap::fresh();\n                        let tagged = Tagged[u32].{ witness, value: 7u32 };\n                        tagged.value as i32\n                    }",
     'forall T, U. exposed struct S { first: T, second: U }\n    forall T, U. exposed tuple Pair(T, U);\n    forall T, U. exposed enum E { Item(T, U), Empty }\n    exposed struct Plain { n: u32 }\n    exposed tuple Single(u32);\n    exposed enum Flag { On }\nfn main() -> i32 {\n                    let s = S.{ first: 3u32, second: 4u32 };\n                    let (a, b) = Pair.(s.first, s.second);\n                    match E::Item.(a, b) {\n                        E::Item(x, y) => (x + y) as i32, E::Empty => 0i32\n                    }\n                }',
     'forall T, U. exposed struct S { first: T, second: U }\n    forall T, U. exposed tuple Pair(T, U);\n    forall T, U. exposed enum E { Item(T, U), Empty }\n    exposed struct Plain { n: u32 }\n    exposed tuple Single(u32);\n    exposed enum Flag { On }\nfn main() -> i32 {\n                    let s = S[u32, u32].{ first: 3u32, second: 4u32 };\n                    let (a, b) = Pair[u32, u32].(s.first, s.second);\n                    match E[u32, u32]::Item.(a, b) {\n                        E::Item(x, y) => (x + y) as i32, E::Empty => 0i32\n                    }\n                }',
     'forall T -> U where Copy[U]. trait Get { fn get(x: T) -> U; }\n            instance Get[u32 -> i32] { fn get(x: u32) -> i32 { x as i32 } }\n            fn main() -> i32 { Get::get(7u32) }',
@@ -570,7 +570,7 @@ INFER_ERRORS = (
     (BRAND_VALUE + "forall 'b, 'q. fn h(w: core::cap::Brand['b], v: core::cap::Brand['q]) -> u32 {\n"
      "    let f = g;\n    let m = f(w, 1u32);\n    f(v, 2u32)\n}\n",
      "5:5: brand mismatch: Brand['q] and Brand['b]"),
-    (BRAND_VALUE + "fn h() -> u32 {\n    let f = g;\n    0u32\n}\n",
+    ("forall 'b. fn g(w: core::cap::Brand['b]) -> u32 { 0u32 }\nfn h() -> u32 {\n    let f = g;\n    0u32\n}\n",
      "3:13: cannot infer the type argument 'b of g"),
     ("forall T. fn apply(x: T, f: closure(T) -> u32) -> u32 {\n    let n: u32 = f;\n    n\n}\n",
      "2:18: type mismatch: closure[Env](T) -> u32 and u32"),

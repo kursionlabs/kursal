@@ -1651,6 +1651,9 @@ UNRESOLVED = {"export_glob.kur", "private_import.kur", "unused_unknown_import.ku
               "premise_as_namespace.kur", "premise_impl.kur", "premise_instance.kur"}
 
 SYNTAX_ERRORS = (
+    # A `forall` lists its type parameters before its brands.
+    "forall 'k, T. fn f() {}",
+    "forall T -> 'k, U. trait Tr {}",
     # A block comment ends with `*/`: without it, `/*` is not a division and a dereference.
     "fn f(a: u32, b: *u32) -> u32 { a /* *b }",
     "fn f() -> u32 { let s = f\"{1u32 /* }\"; 0u32 }",

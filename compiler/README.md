@@ -257,7 +257,7 @@ write fails.
 | scopes pushed and popped by a walk | `List[T, 'k]` in a `Ref` (`cons`, `tail`, `first`, `find_map`, `reverse`, `each`) |
 | a worklist or visited set local to a walk | `Vec![T]` (`push`, `pop` → `Option`, `get`, `len`, `dispose`), `HashMap![K, V]` (`insert(&cx, ..)`, `get(&cx, ..)`, `dispose`) |
 | a mutable attribute | a field holding a `Ref[T, 'k]` (`copy`, `set`), an `ArenaVec` or an `ArenaMap` |
-| a dataclass | an `exposed struct` branded `'k`; `Hash[X['k], Domain!['k], H]` (under `forall 'k, H where Hasher[H].`) and `Eq[X['k], X['k], Domain!['k]]` instances if it is a map key |
+| a dataclass | an `exposed struct` branded `'k`; `Hash[X['k], Domain!['k], H]` (under `forall H, 'k where Hasher[H].`) and `Eq[X['k], X['k], Domain!['k]]` instances if it is a map key |
 | a union of classes | an `exposed enum` whose variants carry structs |
 | `raise KursError(message, pos)` | `fail(@cx, message)` with the same text; see below |
 | `Optional[T]` | `Option[T]` |
@@ -973,6 +973,9 @@ These are the places where Kursal differs from what one might expect.
   spelling that exists. When the name came through a `use` that imports the other spelling, the hint
   names that line too (`unknown name Buffer!; the linear type is Buffer!, imported as Buffer at
   src/lib.kur:1:5`), so the fix goes in the `use`.
+- **Brands come last.** A `forall` lists its type parameters before its brands, on each side of
+  its `->` (`forall T, 'k.`, `forall H, 'k where Hasher[H].`), so written types read alike:
+  `Vec![T, 'k]`, `Slice[u8, 'r]` (`a type parameter comes before every brand`).
 - **Builtins are imported.** Only the primitive types, `Never`, `Copy`, `Exposed`, `Sized`, `Atomic`
   and `AtomicInteger` are always in scope. What else the compiler provides, `core` exports from the module it belongs to, and
   code imports it like any other name (see the reference compiler's README, "Builtins"):

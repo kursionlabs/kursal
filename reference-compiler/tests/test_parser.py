@@ -567,6 +567,14 @@ class ExpressionShapeTests(unittest.TestCase):
                 S.parse(f"fn f() -> u32 {{ {src} 0u32 }}")
         S.parse('// h\u00e9\nfn f() -> u32 { let s = "\u00e9"; /* \u2003 */ 0u32 }')
 
+    def test_brands_come_last(self):
+        # A `forall` lists its type parameters before its brands, on each side of its `->`.
+        for src, col in (("forall 'k, T. fn f() {}", 12), ("forall T, 'a, 'b, U. fn f() {}", 19),
+                         ("forall T -> 'k, U. trait Tr {}", 17)):
+            with self.subTest(src=src), self.assertRaisesRegex(KursError, f":1:{col}: a type parameter comes before every brand$"):
+                S.parse(src)
+        S.parse("forall T, U, 'a, 'b -> V, 'c where Tr[T]. trait Tr {}")
+
     def test_a_block_comment_ends(self):
         # Without its `*/`, a `/*` would be read as a division and a dereference: `a /* b` as `a / (*b)`.
         for src in ("let y = a /* b; 0u32 }", "0u32 } /* the end", "let s = f\"{a /* b}\"; 0u32 }"):

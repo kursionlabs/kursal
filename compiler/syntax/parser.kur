@@ -836,27 +836,27 @@ impl Parser['k] {
         (brands, positions)
     }
 
-    fn forall_param(self, @cx: Domain!['k]) -> Str['k] {
-        if self.at(&cx, "NAME") {
-            return self.name(@cx);
+    // `PARAM ("," PARAM)*`, its type parameters before its brands, as written types give them.
+    fn forall_params(self, @cx: Domain!['k]) -> ArenaVec[Str['k], 'k] {
+        let params: ArenaVec[Str['k], 'k] = ArenaVec::new(@cx);
+        while params.is_empty(&cx) || self.eat(@cx, ",") {
+            if self.at(&cx, "NAME") {
+                if !params.is_empty(&cx) && params.at(&cx, params.len(&cx) - 1usize).starts_with(&cx, Str::from_static(&cx, "'")) {
+                    self.fail_with(&cx, "a type parameter comes before every brand");
+                }
+                params.push(@cx, self.name(@cx));
+            } else {
+                params.push(@cx, self.expect(@cx, "BRAND").text);
+            }
         }
-        self.expect(@cx, "BRAND").text
+        params
     }
 
     fn forall_clause(self, @cx: Domain!['k]) -> S::Forall['k] {
         let unit = self.expect(@cx, "forall");
-        let params: ArenaVec[Str['k], 'k] = ArenaVec::one(@cx, self.forall_param(@cx));
-        let determined: ArenaVec[Str['k], 'k] = ArenaVec::new(@cx);
+        let params = self.forall_params(@cx);
+        let determined: ArenaVec[Str['k], 'k] = if self.eat(@cx, "->") { self.forall_params(@cx) } else { ArenaVec::new(@cx) };
         let premises: ArenaVec[S::Premise['k], 'k] = ArenaVec::new(@cx);
-        while self.eat(@cx, ",") {
-            params.push(@cx, self.forall_param(@cx));
-        }
-        if self.eat(@cx, "->") {
-            determined.push(@cx, self.forall_param(@cx));
-            while self.eat(@cx, ",") {
-                determined.push(@cx, self.forall_param(@cx));
-            }
-        }
         if self.eat(@cx, "where") {
             premises.push(@cx, self.premise_clause(@cx));
             while self.eat(@cx, ",") {
