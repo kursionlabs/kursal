@@ -1791,6 +1791,10 @@ SYNTAX_ERRORS = (
     "forall T. #[inline(never)] fn f(x: T) {}",
     "#[inline(never) fn f() {}",
     "#[Inline!(never)] fn f() {}",
+    # `A()` names no payload, so a case matches `A` without parentheses; a trailing comma closes a list, never comes before `where`.
+    "exposed enum F { A, B }\nfn f(x: F) -> u32 { match x { F::A() => 1u32, F::B => 2u32 } }\n",
+    "forall T, where Copy[T]. fn f(a: T) {}\n",
+    "#[inline()] fn f() {}\n",
 )
 
 KURS_ERRORS = (
