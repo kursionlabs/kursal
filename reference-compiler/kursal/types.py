@@ -1022,7 +1022,7 @@ def _source(ty: Type, surface: Surface) -> str:
 
 
 def lend_text(index: int, fn: Fn) -> str:
-    """How a function type's parameter `index` is shown: `&_: ` when lent shared, `&mut _: ` when lent
+    """How a function type's parameter `index` is shown: `&_: ` when lent shared, `@_: ` when lent
     exclusively, nothing when passed by value."""
     if index not in fn.places:
         return ""

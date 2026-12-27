@@ -1116,7 +1116,7 @@ class FnInfer:
 
     def expr_fstring(self, expr: S.FStr, writer: C.Type, context: C.Type) -> C.Type:
         """Each `{x}` of the f-string needs `Format[X, W, C]`, for `W` the `writer` it is written into and `C`
-        the `context` lent to it (`()` but for `.write(&cx, out)`), but one of type `Str['static]`, which is
+        the `context` lent to it (`()` but for `writef(&cx, f"...")`), but one of type `Str['static]`, which is
         written as the text around it is, by `write_static`. An `{f}` that names a closure lent to this
         function is called instead, `f(&cx, w)`: it writes into the writer."""
         for index, part in enumerate(expr.parts):
@@ -1165,7 +1165,7 @@ class FnInfer:
         return C.Named(self.library("Str"), (C.Skolem("static"),))
 
     def fstring_body(self, expr: S.Call, string: S.FStr) -> C.Type:
-        """The body of the closure an f-string argument is, `f"...".write(&cx, out)` with the closure's
+        """The body of the closure an f-string argument is, `writef(&cx, f"...")` with the closure's
         parameters: the place `cx` is lent shared to each `{x}`'s `Format`, so each may read through it."""
         lent, out_expr = expr.args
         assert isinstance(lent, S.Unary)

@@ -6,8 +6,7 @@
  * takes more than a program's shape: a chained comparison, `p.0.1`, an assignment to something that
  * is not a place (`*p = v`, which is written `unsafe *p = v`, among them), a `match` arm with no
  * comma after a body that needs one (any body but a block-like one before the next arm, and a
- * `return` in the last arm), and the reserved words `module` and `mut` used as names parse here and
- * are rejected by the compiler.
+ * `return` in the last arm).
  */
 
 function commaSep1(rule) {
@@ -52,7 +51,7 @@ module.exports = grammar({
 
   word: $ => $.identifier,
 
-  // The reference parser's keywords, which are never a name; `module` and `mut` are left out, as above.
+  // The reference parser's keywords, which are never a name.
   reserved: {
     global: _ => [
       'use', 'export', 'struct', 'tuple', 'enum', 'type', 'premise', 'fn', 'extern', 'impl', 'trait', 'instance', 'const',

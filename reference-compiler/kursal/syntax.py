@@ -73,7 +73,7 @@ class TArray:
     length: Expr         # an expression
 
 
-LENDS = ("&", "&mut")  # the lend operators: shared, exclusive
+LENDS = ("&", "&mut")  # the lend operators, shared `&` and exclusive `@`, as the tree spells them
 
 
 @dataclass
@@ -121,7 +121,7 @@ class TIgnored:
 
 @dataclass
 class Lit(Inferred):
-    kind: Literal["int", "float", "str", "bool"]              # int float byte str bool
+    kind: Literal["int", "float", "str", "bool"]              # a byte literal is an int
     value: int | str | bool
     suffix: Optional[str] = None
     pos: Optional[Position] = None
@@ -256,7 +256,7 @@ class Closure(Inferred):
     captures: tuple[Capture, ...] = field(init=False, repr=False, compare=False)
     # Parsing -> inference: written as a call argument; a closure that captures is written nowhere else.
     argument: bool = field(default=False, init=False, repr=False, compare=False)
-    # Inference -> lowering: the captures its body assigns or lends `&mut`.
+    # Inference -> lowering: the captures its body assigns or lends `@`.
     changed: frozenset[int] = field(default=frozenset(), init=False, repr=False, compare=False)
 
 
@@ -468,7 +468,7 @@ class Forall:
 class Param:
     name: str
     type: Optional[Type] = None
-    lend: str = ""         # "&" for `&name: T` or `&self` (shared), "&mut" for `&mut name: T` (exclusive)
+    lend: str = ""         # "&" for `&name: T` or `&self` (shared), "&mut" for `@name: T` or `@self` (exclusive)
     pos: Optional[Position] = field(default=None, init=False, repr=False, compare=False)
 
 

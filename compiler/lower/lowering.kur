@@ -3326,8 +3326,9 @@ impl FnLower['k] {
             None => ArenaVec::new(@cx),
         };
         let payload = if given.is_empty(&cx) {
+            // inference: a variant that carries a payload is called
             if !is_unit(@cx, self.table(&cx), payload_ty) {
-                self.fail(&cx, Buffer!::new().writef_with(&cx, f"variant {name} used as a function value"), self.at.copy(&cx));
+                self.fails(&cx, "internal error: a variant's payload is missing", self.at.copy(&cx));
             }
             Option::Some.(self.emit(@cx, Emit::new(@cx, Op::Construct, self.table(&cx).unit(@cx), ArenaVec::new(@cx)).typed(self.table(&cx).unit(@cx))))
         } else if given.len(&cx) == 1usize {
@@ -3475,7 +3476,8 @@ impl FnLower['k] {
         }
         let path = match self.place_path(@cx, r.value) {
             Some(path) => path,
-            None => self.fails(&cx, "a lent receiver is not a place", c.pos),
+            // inference: a receiver lend lends a local or a field of one
+            None => self.fails(&cx, "internal error: a lent receiver is not a place", c.pos),
         };
         if r.lend.is(&cx, "&mut") {
             self.unshared(@cx, path, "lent @", c.pos);
@@ -4237,7 +4239,8 @@ impl FnLower['k] {
         };
         let path = match path {
             Some(p) => p,
-            None => self.fails(&cx, "a for loop's iterator is not a place", f.pos),
+            // inference: a for loop lends its iterator from a place
+            None => self.fails(&cx, "internal error: a for loop's iterator is not a place", f.pos),
         };
         if exclusive {
             self.unshared(@cx, path, "lent @", f.pos);
@@ -4393,11 +4396,9 @@ impl FnLower['k] {
                 let high = if signed { Int.{ negative: false, magnitude: half - 1u64 } } else { Int.{ negative: false, magnitude: top } };
                 let spans: ArenaVec[(Int, Int), 'k] = ArenaVec::new(@cx);
                 var k = 0usize;
+                // a wildcard comes last: the parser
                 while k < covers.len(&cx) {
                     let cover = covers.at(&cx, k);
-                    if cover.is_empty(&cx) && k + 1usize != covers.len(&cx) {
-                        self.fails(&cx, "a match wildcard must come last", m.pos);
-                    }
                     var j = 0usize;
                     while j < cover.len(&cx) {
                         let (lo, hi) = match cover.at(&cx, j) {
@@ -4431,11 +4432,9 @@ impl FnLower['k] {
         var seen = HashMap![Name['k], bool]::new(cx.&seed());
         let resolved: ArenaVec[ArenaVec[CoverItem['k], 'k], 'k] = ArenaVec::new(@cx);
         var k = 0usize;
+        // a wildcard comes last: the parser
         while k < covers.len(&cx) {
             let cover = covers.at(&cx, k);
-            if cover.is_empty(&cx) && k + 1usize != covers.len(&cx) {
-                self.fails(&cx, "a match wildcard must come last", m.pos);
-            }
             let names: ArenaVec[Name['k], 'k] = ArenaVec::new(@cx);
             var j = 0usize;
             while j < cover.len(&cx) {
@@ -4513,8 +4512,9 @@ impl FnLower['k] {
             m.scrutinee.copy(&cx)
         };
         let place = if lent { self.place_path(@cx, scrutinee) } else { Option::None };
+        // inference: a match lends a place
         if lent && place.is_none() {
-            self.fails(&cx, "match & needs a place", m.pos);
+            self.fails(&cx, "internal error: a lent scrutinee is not a place", m.pos);
         }
         let shared = if lent {
             match m.scrutinee.copy(&cx) {
@@ -4895,7 +4895,8 @@ impl FnLower['k] {
                     if lend && !self.results(&cx).static_parts.contains(&cx, expr_id(part)) {
                         let path = match self.place_path(@cx, operand) {
                             Some(p) => p,
-                            None => self.fails(&cx, "{&x} in an f-string needs a local or a place", expr_pos(part)),
+                            // inference: a lend in an f-string is of a place
+                            None => self.fails(&cx, "internal error: an f-string lend is not a place", expr_pos(part)),
                         };
                         let vty = self.substitute_type(@cx, self.type_of(&cx, expr_id(operand)));
                         let args = ArenaVec::two(@cx, format, self.table(&cx).name(@cx, "format"));

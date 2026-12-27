@@ -1,7 +1,7 @@
 // A hand-written recursive-descent parser for Kursal source, building the AST of `syntax`.
 //
-// The grammar is LL(1): the current token alone decides every choice. The parser never looks
-// further ahead and never backtracks. Errors stop the compiler with the file, line and column.
+// The current token decides every choice but one, `unsafe instance`, which looks at the next. The
+// parser never backtracks. Errors stop the compiler with the file, line and column.
 
 use package::support::base::fail;
 use std::ascii::{is_digit, is_hex_digit, is_space};
@@ -23,7 +23,7 @@ const FSTRING_WRITER: Str['static] = "out$";
 // Every keyword, each between spaces.
 forall 'k.
 fn keywords(&cx: Domain!['k]) -> Str['k] {
-    Str::from_static(&cx, " use export module struct tuple enum type premise fn extern impl trait instance const forall where as exposed unsafe closure exists foreach of in for while break continue if else match let var mut return pack true false self _ ")
+    Str::from_static(&cx, " use export struct tuple enum type premise fn extern impl trait instance const forall where as exposed unsafe closure exists foreach of in for while break continue if else match let var return pack true false self _ ")
 }
 // ------------------------------------------------------------------ lexer --
 
@@ -684,13 +684,6 @@ impl Parser['k] {
         fail(Buffer!::new().writef_with(&cx, f"{self.file}:{t.line}:{t.col}: {message}"))
     }
 
-    // `&mut` is the old spelling of an exclusive lend, now `@`.
-    fn no_and_mut(self, &cx: Domain!['k]) {
-        if self.at(&cx, "&") && self.kind_after(&cx).is(&cx, "mut") {
-            self.fail_with(&cx, "an exclusive lend is written `@`, not `&mut`");
-        }
-    }
-
     // One level of nesting more; `leave` ends it.
     fn enter(self, @cx: Domain!['k]) {
         let depth = self.depth.copy(&cx) + 1usize;
@@ -881,9 +874,6 @@ impl Parser['k] {
         let start = self.pos(&cx);
         if k.is(&cx, "use") || k.is(&cx, "export") {
             return self.use_decl(@cx, start);
-        }
-        if k.is(&cx, "module") {
-            self.error(&cx, self.tok(&cx), Buffer!::new().put("`module` is a reserved keyword"));
         }
         if k.is(&cx, "exposed") || k.is(&cx, "struct") || k.is(&cx, "tuple") || k.is(&cx, "enum") || k.is(&cx, "type") {
             return self.aggregate(@cx, quantifier);
@@ -1112,7 +1102,6 @@ impl Parser['k] {
 
     // `&` (a shared lend), `@` (an exclusive one), or nothing: "", by value.
     fn lend_mode(self, @cx: Domain!['k]) -> Str['k] {
-        self.no_and_mut(&cx);
         if self.eat(@cx, "@") {
             return Str::from_static(&cx, "&mut");
         }
@@ -1565,14 +1554,11 @@ impl Parser['k] {
         self.fail(&cx)
     }
 
-    // `"let" "mut"? ("exists" brands ".")? pattern (":" type)? "=" expr ";"`.
+    // `("let" | "var") ("exists" brands ".")? pattern (":" type)? "=" expr ";"`: a `var` binds names
+    // that may change.
     fn let_stmt(self, @cx: Domain!['k]) -> S::Let['k] {
         let start = self.pos(&cx);
-        // `var` binds names that may change; `mut` is reserved, so the old `let mut` names `var`
         let mutable = self.next(@cx).kind.is(&cx, "var");
-        if self.at(&cx, "mut") {
-            self.fail_with(&cx, "a binding that may change is written `var`, not `let mut`");
-        }
         let brands = if self.eat(@cx, "exists") { self.brands(@cx) } else { ArenaVec::new(@cx) };
         let pattern = self.pattern(@cx);
         let ty = if self.eat(@cx, ":") { Option::Some.(self.ty(@cx)) } else { Option::None };
@@ -1926,7 +1912,6 @@ impl Parser['k] {
         let k = self.k(&cx);
         let start = self.pos(&cx);
         if k.is(&cx, "-") || k.is(&cx, "!") || k.is(&cx, "*") || k.is(&cx, "&") || k.is(&cx, "@") || k.is(&cx, "unsafe") {
-            self.no_and_mut(&cx);
             self.enter(@cx);
             let unit = self.next(@cx);
             let op = if k.is(&cx, "@") { Str::from_static(&cx, "&mut") } else { k };
@@ -1975,7 +1960,6 @@ impl Parser['k] {
                 let unit = self.next(@cx);
                 let marked = self.at(&cx, "@") || self.at(&cx, "&");
                 if marked {
-                    self.no_and_mut(&cx);
                     lent = if self.next(@cx).kind.is(&cx, "@") { Str::from_static(&cx, "&mut") } else { Str::from_static(&cx, "&") };
                 }
                 let name = self.name(@cx);

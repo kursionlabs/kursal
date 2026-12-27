@@ -199,8 +199,3 @@
 (closure_parameter place: (lend) name: (identifier) @attribute)
 (place_slot (lend) name: (_) @attribute)
 
-; --------------------------------------------------------- reserved words --
-; `module` and `mut` are reserved: the compiler rejects them wherever they appear.
-
-((identifier) @keyword
-  (#any-of? @keyword "module" "mut"))

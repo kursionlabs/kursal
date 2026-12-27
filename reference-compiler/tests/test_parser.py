@@ -347,10 +347,10 @@ class UnsafeItemTests(unittest.TestCase):
         rejected(self, "fn f() { let type = 1u32; }")
         rejected(self, "struct S { type: u32 }")
 
-    def test_module_is_reserved(self):
-        with self.assertRaisesRegex(KursError, "1:1: `module` is a reserved keyword$"):
-            S.parse("module x;")
-        rejected(self, "fn f() { let module = 1u32; }")
+    def test_mut_and_module_are_names(self):
+        # Neither is a keyword: a program may name a local `mut` or a module `module`.
+        S.parse("fn f() { let module = 1u32; var mut = module; }")
+        rejected(self, "module x;")
 
 
 class LexicalTests(unittest.TestCase):
@@ -485,11 +485,8 @@ class ExpressionShapeTests(unittest.TestCase):
         self.assertEqual(lend.lend_marked, "&")
         self.assertEqual(expr("x.@m(1)").lend_marked, "&mut")
         self.assertEqual(expr("x.m(1)").lend_marked, "")
-        for old, message in (("fn f(&mut x: u32) {}", "1:6: an exclusive lend is written `@`, not `&mut`"),
-                             ("fn f() { g(&mut x); }", "1:12: an exclusive lend is written `@`, not `&mut`"),
-                             ("fn f() { x.&mut m(); }", "1:12: an exclusive lend is written `@`, not `&mut`"),
-                             ("fn f() { let mut x = 1u32; }", "1:14: a binding that may change is written `var`, not `let mut`"),
-                             ("fn f() { let mut = 1u32; }", "1:14: a binding that may change is written `var`, not `let mut`"),
+        for old, message in (("fn f(&mut x: u32) {}", "1:11: syntax error"),
+                             ("fn f() { let mut x = 1u32; }", "1:18: syntax error"),
                              ("fn f() { x.@y; }", "a lend on the dot is a method call's")):
             with self.assertRaisesRegex(KursError, message):
                 S.parse(old)
