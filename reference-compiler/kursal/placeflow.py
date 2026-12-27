@@ -303,8 +303,10 @@ class PlaceFlow(PlaceRules):
                         self.variant_known(path.text, i.pos)
                 elif i.op in (C.Op.CALL, C.Op.TRAIT_CALL):
                     lent = [arg for arg in i.args if isinstance(arg, Place)]
-                    reads = self.shared_reads(i)
-                    whole = [arg for arg in lent if arg.text not in reads]
+                    # By position: `f(@t, &t)` lends `t` both ways, and only the `&` one is a read.
+                    read_at = self.shared_reads(i)
+                    reads = {i.args[k].text for k in read_at}
+                    whole = [arg for k, arg in enumerate(i.args) if isinstance(arg, Place) and k not in read_at]
                     if diagnose:
                         for arg in lent:
                             if not self.places.full(arg.text):
@@ -334,9 +336,9 @@ class PlaceFlow(PlaceRules):
             if str(error).endswith(": known"):
                 self.ownership_error(path, "'{name}' is used after its enum was assigned; match it again", pos)
 
-    def shared_reads(self, i: C.Instr) -> set[str]:
-        """The paths a call lends shared at a Copy type: read, not given back, so they may overlap each
-        other (`Checker.lend`)."""
+    def shared_reads(self, i: C.Instr) -> set[int]:
+        """The positions in `i.args` of the places a call lends shared at a Copy type: read, not given back,
+        so they may overlap each other (`Checker.lend`), but not a place lent otherwise."""
         fixed = 2 if i.op is C.Op.TRAIT_CALL else 1
         try:
             if i.op is C.Op.TRAIT_CALL:
@@ -347,7 +349,7 @@ class PlaceFlow(PlaceRules):
             else:
                 fun = self.program.funs.get(i.args[0].text)
                 shared = fun.shared if fun is not None else frozenset()
-            return {arg.text for k, arg in enumerate(i.args[fixed:]) if k in shared and is_lend(arg)
+            return {fixed + k for k, arg in enumerate(i.args[fixed:]) if k in shared and is_lend(arg)
                     and not isinstance(arg, RawTarget) and self.copy_type(self.path_type(arg.text))}
         except (CheckError, KeyError, StopIteration):
             return set()

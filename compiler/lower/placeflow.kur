@@ -1066,8 +1066,18 @@ exposed(package) impl PlaceFlow['k] {
             i = i + 1usize;
         }
         if count > 1usize {
-            let reads = self.shared_reads(@cx, instr);
-            let whole = operand_names(@cx, instr.args.filter(@cx, |&cx, arg| lends(&cx, arg.name()) && !reads.contains(&cx, arg.name().text())));
+            // By position: `f(@t, &t)` lends `t` both ways, and only the `&` one is a read.
+            let read_at = self.shared_reads(@cx, instr);
+            let reads: ArenaVec[Str['k], 'k] = read_at.map(@cx, |@cx, k: usize| instr.args.at(&cx, k).name().text());
+            let whole: ArenaVec[Name['k], 'k] = ArenaVec::new(@cx);
+            var a = 0usize;
+            while a < instr.args.len(&cx) {
+                let arg = instr.args.at(&cx, a).name();
+                if lends(&cx, arg) && !read_at.contains(&cx, a) {
+                    whole.push(@cx, arg);
+                }
+                a = a + 1usize;
+            }
             self.lent_apart(@cx, whole, instr.pos);
             var w = 0usize;
             while w < whole.len(&cx) {
@@ -1085,8 +1095,8 @@ exposed(package) impl PlaceFlow['k] {
 
     // The paths a call lends shared at a Copy type: read, not given back, so they may overlap each
     // other (`Checker::lend`). None for a call of a function value, whose lends core checking checks.
-    fn shared_reads(self, @cx: Domain!['k], instr: C::Instr['k]) -> ArenaVec[Str['k], 'k] {
-        let out: ArenaVec[Str['k], 'k] = ArenaVec::new(@cx);
+    fn shared_reads(self, @cx: Domain!['k], instr: C::Instr['k]) -> ArenaVec[usize, 'k] {
+        let out: ArenaVec[usize, 'k] = ArenaVec::new(@cx);
         let program = self.program;
         let trait_call = instr.op.is(Op::TraitCall);
         let fixed = if trait_call { 2usize } else { 1usize };
@@ -1122,7 +1132,7 @@ exposed(package) impl PlaceFlow['k] {
             if shared.contains(&cx, k - fixed) && lends(&cx, arg) {
                 match self.rules.place_type(@cx, arg.text()) {
                     Ok(t) => if self.rules.copy_type(@cx, t) {
-                        out.push(@cx, arg.text());
+                        out.push(@cx, k);
                     },
                     Err(_message) => return ArenaVec::new(@cx),
                 };
@@ -1214,12 +1224,15 @@ exposed(package) impl PlaceFlow['k] {
                         self.check_lends(@cx, instr);
                     }
                     if !places.known.is_empty(&cx) || !places.opened.is_empty(&cx) {
-                        let reads = self.shared_reads(@cx, instr);
-                        instr.args.each(@cx, |@cx, arg: Operand['k]| {
-                            if lends(&cx, arg.name()) && !reads.contains(&cx, arg.name().text()) {
-                                places.forget(@cx, arg.name().text(), true);
+                        let read_at = self.shared_reads(@cx, instr);
+                        var a = 0usize;
+                        while a < instr.args.len(&cx) {
+                            let arg = instr.args.at(&cx, a).name();
+                            if lends(&cx, arg) && !read_at.contains(&cx, a) {
+                                places.forget(@cx, arg.text(), true);
                             }
-                        });
+                            a = a + 1usize;
+                        }
                     }
                 },
                 Open => {

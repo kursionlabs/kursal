@@ -1150,6 +1150,9 @@ class FnLower[N: S.Fn | S.Closure | S.Foreach]:
         if vals is None:
             return None
         ty = self.substitute_type(expr.ty)
+        # `[x, ..]` copies its last element into the rest, as the checker's `construct` requires.
+        if isinstance(ty, C.Array) and len(vals) < ty.length and not self.copy(ty.elem):
+            fail("an array literal with `..` repeats its last element, whose type must be Copy", expr.pos)
         return self.emit(C.Op.CONSTRUCT, ty, vals, ty=ty)
 
     def expr_block(self, expr: S.Block) -> Optional[str]:

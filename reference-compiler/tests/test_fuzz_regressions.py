@@ -77,6 +77,24 @@ REJECTED = (
      "'b.t' overlaps another place the same call lends"),
     ("fn two(@a: u32, @b: u32) -> u32 { a + b }\nfn f() -> u32 { var x = 1u32; two(@x, @x) }\n",
      "'x' overlaps another place the same call lends"),
+    # Two shared lends of a Copy place may overlap, but not an exclusive one beside a shared one: the
+    # exemption goes by the argument, not by the place's name.
+    ("fn two(@a: u32, &b: u32) -> u32 { a = a + 1u32; b }\nfn f() -> u32 { var x = 1u32; two(@x, &x) }\n",
+     "'x' overlaps another place the same call lends"),
+    ("exposed struct P { n: u32 }\nfn two(&a: P, @b: P) -> u32 { b.n = 2u32; a.n }\n"
+     "fn f() -> u32 { var p = P.{ n: 1u32 }; two(&p, @p) }\n",
+     "'p' overlaps another place the same call lends"),
+    ("exposed struct C { n: u32 }\nimpl C { fn add(@self, &other: C) { self.n = self.n + other.n; } }\n"
+     "fn f() -> u32 { var c = C.{ n: 1u32 }; c.@add(&c); c.n }\n",
+     "'c' overlaps another place the same call lends"),
+    ("fn both(&a: u32, @g: closure(u32) -> ()) { g(a); }\n"
+     "fn f() -> u32 { var t = 1u32; both(&t, @|i| { t = t + i; }); t }\n",
+     "'t' overlaps another place the same call lends"),
+    # `[x, ..]` copies its last element into the rest of the array.
+    (TOKEN + "fn f() -> u32 { let a: [Token!; 2] = [make(1u32), ..]; let [x, y] = a; take(x) + take(y) }\n",
+     "an array literal with `..` repeats its last element, whose type must be Copy"),
+    ("forall T. fn fill(x: T) -> [T; 2] { [x, ..] }\n",
+     "an array literal with `..` repeats its last element, whose type must be Copy"),
     # An `unsafe` marker does not lift the core's rules for memory: a cast takes and produces no zero-size
     # type, conjures no package, brand, function, transform, type parameter or Never and reinterprets no
     # layout the compiler chooses, an extern takes no zero-size type, a raw read, write or alloca is never
@@ -120,6 +138,9 @@ REJECTED = (
 )
 
 ACCEPTED = (
+    # Two shared lends of one Copy place, and a Copy array's last element repeated.
+    "fn two(&a: u32, &b: u32) -> u32 { a + b }\nfn f() -> u32 { var x = 1u32; two(&x, &x) }\n",
+    "fn f() -> u32 { let a: [u32; 3] = [1u32, ..]; let [x, y, z] = a; x + y + z }\n",
     # The binder is not used after the store, or the arm puts a value back through it.
     TOKEN + "fn f() -> u32 { var e = E!::A.(make(1u32)); "
     "let r = match @e { E!::A(t) => { var x = eat(e); e = E!::B.(x); 0u32 }, E!::B(n) => n }; eat(e) + r }\n",
