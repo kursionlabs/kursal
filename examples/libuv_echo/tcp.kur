@@ -7,12 +7,12 @@ use std::fmt::Write;
 use std::mem::sizeof;
 use std::option::Result;
 
-extern "C" fn kur_uv_tcp_new(port: u16,
+extern "C" fn echo_uv_tcp_new(port: u16,
     handler: unsafe fn(*u8, *u8, *u8, usize) -> i32, context: *u8, out_error: *i32) -> *u8;
-extern "C" fn kur_uv_tcp_port(server: *u8) -> u16;
-extern "C" fn kur_uv_tcp_write_copy(client: *u8, bytes: *u8, len: usize) -> i32;
-extern "C" fn kur_uv_tcp_run_and_free(server: *u8) -> i32;
-extern "C" fn kur_uv_tcp_stop_and_free(server: *u8) -> ();
+extern "C" fn echo_uv_tcp_port(server: *u8) -> u16;
+extern "C" fn echo_uv_tcp_write_copy(client: *u8, bytes: *u8, len: usize) -> i32;
+extern "C" fn echo_uv_tcp_run_and_free(server: *u8) -> i32;
+extern "C" fn echo_uv_tcp_stop_and_free(server: *u8) -> ();
 
 exposed enum TcpAction! {
     Write(Buffer!),
@@ -34,7 +34,7 @@ unsafe fn on_read(context: *u8, client: *u8, bytes: *u8, len: usize) -> i32 {
             var response = response;
             let p = unsafe response.&as_ptr();
             let n = response.&len();
-            let status = unsafe kur_uv_tcp_write_copy(client, p, n);
+            let status = unsafe echo_uv_tcp_write_copy(client, p, n);
             response.dispose();
             status
         },
@@ -55,7 +55,7 @@ exposed(package) impl TcpServer! {
         unsafe *typed = HandlerPayload.{ handler };
         var scratch = Buffer!::new_zeroed(sizeof[i32]());
         let error_ptr = unsafe scratch.&as_ptr();
-        let raw = unsafe kur_uv_tcp_new(port, on_read, payload, unsafe (error_ptr as *i32));
+        let raw = unsafe echo_uv_tcp_new(port, on_read, payload, unsafe (error_ptr as *i32));
         let error = unsafe *(unsafe (error_ptr as *i32));
         scratch.dispose();
         if unsafe (raw as usize) == 0usize {
@@ -68,7 +68,7 @@ exposed(package) impl TcpServer! {
 
     fn port(@self) -> u16 {
         let { raw, payload } = self;
-        let port = unsafe kur_uv_tcp_port(raw);
+        let port = unsafe echo_uv_tcp_port(raw);
         self = TcpServer!.{ raw, payload };
         port
     }
@@ -76,7 +76,7 @@ exposed(package) impl TcpServer! {
     // Terminate a freshly bound server before entering the event loop.
     fn stop(self) -> () {
         let { raw, payload } = self;
-        let done = unsafe kur_uv_tcp_stop_and_free(raw);
+        let done = unsafe echo_uv_tcp_stop_and_free(raw);
         let freed = Dispose::dispose(unsafe HeapAllocator::adopt_raw(payload));
     }
 
@@ -84,7 +84,7 @@ exposed(package) impl TcpServer! {
     // handle in its close callback; only then does it free the loop.
     fn run(self) -> Result[(), i32] {
         let { raw, payload } = self;
-        let status = unsafe kur_uv_tcp_run_and_free(raw);
+        let status = unsafe echo_uv_tcp_run_and_free(raw);
         let freed = Dispose::dispose(unsafe HeapAllocator::adopt_raw(payload));
         if status == 0i32 { Result::Ok.(()) } else { Result::Err.(status) }
     }

@@ -34,6 +34,7 @@ use package::lower::entry::wrap_entry;
 use package::lower::promote::promote_locals;
 use package::types::termination::check_mono_termination;
 use package::resolve::resolver::{Decl, NameRef, Named, Resolver, listed};
+use package::resolve::lang;
 use package::kurs::sexpr::{Form, FormKind};
 use package::sigs::signatures::{ConstValue, Sig, Signatures, binop_name, const_type, int_text};
 use package::syntax::ast as S;
@@ -650,12 +651,20 @@ fn fun_key(fun: Fun['k]) -> usize {
 
 forall 'k.
 impl Lowering['k] {
-    fn library_name(self, @cx: Domain!['k], name: Str['static], home: ModuleId['k]) -> Name['k] {
-        self.sigs.name(@cx, self.sigs.library(@cx, home, Str::from_static(&cx, name)))
+    // The lang item `item`, which inference found.
+    fn lang_decl(self, @cx: Domain!['k], item: Str['static]) -> Decl['k] {
+        match self.sigs.lang(@cx, item) {
+            Ok(d) => d,
+            Err(message) => self.r.fail(&cx, Buffer!::new().put("internal error: ").write(&cx, message), no_pos()),
+        }
     }
 
-    fn library_sig(self, @cx: Domain!['k], name: Str['static], home: ModuleId['k]) -> Sig['k] {
-        self.sigs.sigs.at(&cx, self.sigs.library(@cx, home, Str::from_static(&cx, name)).id)
+    fn lang_name(self, @cx: Domain!['k], item: Str['static]) -> Name['k] {
+        self.sigs.name(@cx, self.lang_decl(@cx, item))
+    }
+
+    fn lang_sig(self, @cx: Domain!['k], item: Str['static]) -> Sig['k] {
+        self.sigs.sigs.at(&cx, self.lang_decl(@cx, item).id)
     }
 
     // The core's rules for an extern's signature (`Checker::foreign_signature`), at the source: it takes
@@ -2813,8 +2822,8 @@ impl FnLower['k] {
         let p = self.emit(@cx, Emit::new(@cx, Op::Cast, self.table(&cx).ptr(@cx, u8_type), ArenaVec::one(@cx, d)).typed(self.table(&cx).ptr(@cx, u8_type)).discharge(true));
         let brand = self.emit(@cx, Emit::new(@cx, Op::StaticBrand, self.table(&cx).brand(@cx, fixed), ArenaVec::new(@cx)).discharge(true));
         let length = self.constant(@cx, self.table(&cx).usize_type(@cx), Buffer!::new().put(n).save(@cx));
-        let sig = self.lowering.copy(&cx).library_sig(@cx, "Str::from_raw_parts_branded", self.home);
-        let str_ty = self.table(&cx).named(@cx, self.lowering.copy(&cx).library_name(@cx, "Str", self.home), ArenaVec::one(@cx, fixed));
+        let sig = self.lowering.copy(&cx).lang_sig(@cx, "Str::from_raw_parts_branded");
+        let str_ty = self.table(&cx).named(@cx, self.lowering.copy(&cx).lang_name(@cx, "Str"), ArenaVec::one(@cx, fixed));
         let args = ArenaVec::one(@cx, sig.name);
         args.push(@cx, p);
         args.push(@cx, length);
@@ -4261,7 +4270,7 @@ impl FnLower['k] {
         let some = self.new_block(@cx, ArenaVec::one(@cx, C::Binding.{ name: item_name, ty: item_ty }), "some");
         let unit_name = self.fresh(@cx, "%unit");
         let none = self.new_block(@cx, ArenaVec::one(@cx, C::Binding.{ name: unit_name, ty: self.table(&cx).unit(@cx) }), "none");
-        let arms = ArenaVec::two(@cx, C::Arm.{ variant: self.table(&cx).name(@cx, "Some"), edge: self.edge(@cx, some, ArenaVec::new(@cx)) }, C::Arm.{ variant: self.table(&cx).name(@cx, "None"), edge: self.edge(@cx, none, ArenaVec::new(@cx)) });
+        let arms = ArenaVec::two(@cx, C::Arm.{ variant: self.table(&cx).name(@cx, lang::SOME), edge: self.edge(@cx, some, ArenaVec::new(@cx)) }, C::Arm.{ variant: self.table(&cx).name(@cx, lang::NONE), edge: self.edge(@cx, none, ArenaVec::new(@cx)) });
         self.terminate(@cx, Terminator::Switch.(Operand::written(&cx, self.table(&cx), step), option, arms, self.at.copy(&cx)));
         self.start(@cx, some);
         let saved = self.save_scope(@cx);
@@ -4658,8 +4667,8 @@ impl FnLower['k] {
         };
         let enum_ty = self.vty.at(&cx, v);
         let result = self.results(&cx).try_kinds.get_or(&cx, id, Str::from_static(&cx, "")).is(&cx, "result");
-        let ok = Str::from_static(&cx, if result { "Ok" } else { "Some" });
-        let err = Str::from_static(&cx, if result { "Err" } else { "None" });
+        let ok = Str::from_static(&cx, if result { lang::OK } else { lang::SOME });
+        let err = Str::from_static(&cx, if result { lang::ERR } else { lang::NONE });
         let variants = match self.lowering.copy(&cx).types.shape(@cx, enum_ty, Option::None).kind(&cx) {
             Enum(vs) => vs,
             _ => self.fails(&cx, "internal error: `?` on a non-enum", self.at.copy(&cx)),
@@ -4848,8 +4857,8 @@ impl FnLower['k] {
     fn fstring(self, @cx: Domain!['k], f: S::FStr['k], start: Name['k], context: Name['k], cty: Type['k]) -> Option[Name['k]] {
         var writer = start;
         let wty = self.vty.at(&cx, writer);
-        let writer_trait = self.lowering.copy(&cx).library_name(@cx, "Write", self.home);
-        let format = self.lowering.copy(&cx).library_name(@cx, "Format", self.home);
+        let writer_trait = self.lowering.copy(&cx).lang_name(@cx, "Write");
+        let format = self.lowering.copy(&cx).lang_name(@cx, "Format");
         var i = 0usize;
         while i < f.parts.len(&cx) {
             match f.parts.at(&cx, i) {

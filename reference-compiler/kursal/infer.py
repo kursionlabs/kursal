@@ -29,6 +29,7 @@ from functools import partial
 from itertools import count
 from . import core as C
 from . import syntax as S
+from .lang import OPTION_VARIANTS, RESULT_VARIANTS, canonical
 from .literals import valid_literal
 from .resolve import Decl, ResolveError, Resolver, listed
 from .sigs import InstanceSig, Scope, Sig, Signatures
@@ -803,8 +804,12 @@ class FnInfer:
         self.recorded.append(expr)
         return ty
 
-    def library(self, name: str) -> str:
-        return self.sigs.name(self.sigs.library(self.module, name))
+    def lang(self, item: str, pos: Optional[Position]) -> str:
+        """The name of the lang item `item`, needed at `pos`."""
+        try:
+            return self.sigs.name(self.sigs.lang(item))
+        except ResolveError as error:
+            fail(error.message, pos)
 
     def lent_closure_local(self, name: str) -> bool:
         """Whether `name` is a local, and a closure lent to this function."""
@@ -1112,7 +1117,7 @@ class FnInfer:
                 return m
             case S.Lit(kind="bool"):
                 return C.BOOL
-        return self.static_str()
+        return self.static_str(expr.pos)
 
     def expr_fstring(self, expr: S.FStr, writer: C.Type, context: C.Type) -> C.Type:
         """Each `{x}` of the f-string needs `Format[X, W, C]`, for `W` the `writer` it is written into and `C`
@@ -1155,14 +1160,14 @@ class FnInfer:
                     pos: Optional[Position]) -> None:
         """The `{x}` part `index` of `expr`, once its type is known: written as text when it is a
         `Str['static]`, else through `Format`."""
-        if equal(zonk(value), self.static_str()):
+        if equal(zonk(value), self.static_str(pos)):
             expr.static_parts.add(index)
         else:
-            self.require(self.library("Format"), [value, writer, context], pos)
+            self.require(self.lang("Format", pos), [value, writer, context], pos)
 
-    def static_str(self) -> C.Type:
+    def static_str(self, pos: Optional[Position]) -> C.Type:
         """`Str['static]`, the type of a string literal."""
-        return C.Named(self.library("Str"), (C.Skolem("static"),))
+        return C.Named(self.lang("Str", pos), (C.Skolem("static"),))
 
     def fstring_body(self, expr: S.Call, string: S.FStr) -> C.Type:
         """The body of the closure an f-string argument is, `writef(&cx, f"...")` with the closure's
@@ -1172,7 +1177,7 @@ class FnInfer:
         place = lent.operand
         context = self.place_type(place, lend="&")
         out = self.expr(out_expr)
-        self.require(self.library("Write"), [out], expr.pos)
+        self.require(self.lang("Write", expr.pos), [out], expr.pos)
         self.record(string, self.expr_fstring(string, out, context))
         expr.call = FStringWrite(string, place)
         return out
@@ -1423,9 +1428,9 @@ class FnInfer:
         if not self.is_place(iterator.operand):
             fail("a for loop lends its iterator from a place: bind it, then `for x in @it`", expr.pos)
         it, item = self.place_type(iterator.operand, lend="&mut"), Meta()
-        expr.next_call = TraitCall(self.library("Iterate"), "next", (it, item))
+        expr.next_call = TraitCall(self.lang("Iterate", expr.pos), "next", (it, item))
         self.require(expr.next_call.trait, expr.next_call.targs, expr.pos)
-        expr.option = C.Named(self.library("Option"), (item,))
+        expr.option = C.Named(self.lang("Option", expr.pos), (item,))
         self.require_visible_shape(expr.option, expr.pos)
         self.scopes.append(Level())
         expr.binder = self.bind(expr.name, item).id
@@ -1700,16 +1705,16 @@ class FnInfer:
         if family is None or self.family(returned) != family or not isinstance(operand, C.Named) or not isinstance(returned, C.Named) or operand.name != returned.name:
             fail("? needs the operand and the function result to be the same Option or Result of core::option", expr.pos)
         variants, other = self.variants_of(operand), self.variants_of(returned)
-        ok, error = ("Ok", "Err") if family == "result" else ("Some", "None")
+        ok, error = RESULT_VARIANTS if family == "result" else OPTION_VARIANTS
         self.unify(variants[error], other[error], expr.pos)
         expr.kind = family
         return variants[ok]
 
     def family(self, ty: C.Type) -> Optional[Literal["option", "result"]]:
         """`option` for core's Option and `result` for its Result, the types `?` takes apart; None for any other."""
-        if isinstance(ty, C.Named) and ty.name == "core::option::Option":
+        if isinstance(ty, C.Named) and ty.name == canonical("Option"):
             return "option"
-        if isinstance(ty, C.Named) and ty.name == "core::option::Result":
+        if isinstance(ty, C.Named) and ty.name == canonical("Result"):
             return "result"
         return None
 
@@ -2038,7 +2043,7 @@ class FnInfer:
                 expr.call = TypedBuiltinCall(name, target)
                 return C.Ptr(target)
             case "fence":
-                self.check(expr.args[0], C.Named(self.library("Ordering")))
+                self.check(expr.args[0], C.Named(self.lang("Ordering", expr.pos)))
                 return C.UNIT
             case "load_volatile" | "store_volatile":
                 pointer, rest = self.expr(expr.args[0]), [self.expr(a) for a in expr.args[1:]]
@@ -2213,7 +2218,7 @@ class FnInfer:
             p = self.shape(pointer, expr.pos)
             if not isinstance(p, C.Ptr):
                 fail(f"{name} needs a pointer", expr.pos)
-            types = {"T": p.inner, "O": C.Named(self.library("Ordering")), "()": C.UNIT,
+            types = {"T": p.inner, "O": C.Named(self.lang("Ordering", expr.pos)), "()": C.UNIT,
                      "(T, bool)": C.Tuple((p.inner, C.BOOL)), "usize": C.USIZE, "*T": p}
             for operand, want in zip(operands, params):
                 self.unify(operand, types[want], expr.pos)

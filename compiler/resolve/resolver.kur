@@ -36,6 +36,7 @@ use std::fs::{canonicalize, path_exists, read_dir, read_to_arena};
 use std::cmp::{Eq, Order};
 use std::hash::{Hash, Hasher};
 use std::option::{Option, Result};
+use package::resolve::lang::{is_prelude, lang_path, needs_core, prelude_taken};
 use std::utf8::validate;
 use toml::parser::parse as parse_toml;
 use toml::value::{TomlValue, line_column};
@@ -68,7 +69,7 @@ fn sealed(@cx: Domain!['k], name: Str['k]) -> bool {
 // Whether a path can name a module or package `name`: a name, and neither a keyword nor sealed.
 forall 'k.
 fn nameable(@cx: Domain!['k], name: Str['k]) -> bool {
-    is_plain_name(&cx, name) && !sealed(@cx, name)
+    is_plain_name(&cx, name) && !sealed(@cx, name) && !is_prelude(&cx, name)
 }
 
 const NOT_NAMEABLE: Str['static] = "it must be a name, and neither a keyword nor compiler-sealed";
@@ -681,6 +682,10 @@ fn hook_name(&cx: Domain!['k], key: Str['k]) -> Str['static] {
     }
 }
 
+// The C names only the toolchain declares externs under: `alloc::heap`'s `kur_heap_allocate`, which
+// the backend defines as the build's heap function, and the C the toolchain links.
+const TOOLCHAIN_C_PREFIX: Str['static] = "kur_";
+
 forall 'k.
 fn is_toolchain(@cx: Domain!['k], package: Package['k]) -> bool {
     let lib = lib_dir(@cx);
@@ -841,21 +846,25 @@ fn load(@cx: Domain!['k], path: Str['k], ids: Ref[u32, 'k], enforce: bool) -> Ar
         }
         f = f + 1usize;
     }
-    // A package is known by its name: in every qualified name, and `core` by its privileges. So no
-    // two packages share one, and a toolchain package's name is that package's alone.
+    // A package is known by its name: in every qualified name, and `core` by its privileges and lang
+    // items. So the name is one path segment, no two packages share one, and a toolchain package's name
+    // is that package's alone, whether or not the toolchain's library has it.
     let named: ArenaMap[Str['k], usize, Unkeyed, 'k] = ArenaMap::new(@cx);
     let lib = lib_dir(@cx);
     p = 0usize;
     while p < packages.len(&cx) {
         let package = packages.at(&cx, p);
         let name = package.name.copy(&cx);
+        if !nameable(@cx, name) {
+            fail(Buffer!::new().write(&cx, package.manifest).put(": package ").write(&cx, name).put(" cannot be named in a path; ").put(NOT_NAMEABLE));
+        }
         let unit = match named.get(&cx, name) {
             Some(other) => fail(Buffer!::new().put("packages ").write(&cx, packages.at(&cx, other).manifest).put(" and ")
                 .write(&cx, package.manifest).put(" are both named ").write(&cx, name)),
             None => named.insert(@cx, name, p),
         };
         let library = resolved(@cx, join(@cx, lib, name));
-        if among(@cx, name, TOOLCHAIN) && exists_or_fail(&cx, join(@cx, library, Str::from_static(&cx, "kur.toml"))) && !package.root.eq(&cx, library) {
+        if among(@cx, name, TOOLCHAIN) && !package.root.eq(&cx, library) {
             fail(Buffer!::new().write(&cx, package.manifest).put(": package ").write(&cx, name)
                 .put(" has the name of the toolchain's library in ").write(&cx, library));
         }
@@ -1694,11 +1703,21 @@ exposed struct Resolver {
     reported: ArenaSet[Str['k], Unkeyed, 'k],
     // module -> its place among the modules
     order: ArenaMap[ModuleId['k], usize, Unkeyed, 'k],
+    // The build's package core, whose lang items (`resolve::lang`) language features need.
+    core: Option[usize],
 }
 
 forall 'k.
 exposed(package) impl Resolver['k] {
     fn new(@cx: Domain!['k], packages: ArenaVec[Package['k], 'k], ids: Ref[u32, 'k]) -> Resolver['k] {
+        var core: Option[usize] = Option::None;
+        var p = 0usize;
+        while p < packages.len(&cx) {
+            if packages.at(&cx, p).name.copy(&cx).is(&cx, "core") {
+                core = Option::Some.(packages.at(&cx, p).id);
+            }
+            p = p + 1usize;
+        }
         let r = Resolver.{
             packages,
             scopes: ArenaMap::new(@cx),
@@ -1717,6 +1736,7 @@ exposed(package) impl Resolver['k] {
             errors: ArenaVec::new(@cx),
             reported: ArenaSet::new(@cx),
             order: ArenaMap::new(@cx),
+            core,
         };
         var p = 0usize;
         while p < packages.len(&cx) {
@@ -1866,10 +1886,41 @@ exposed(package) impl Resolver['k] {
         }
     }
 
+    // Whether `decl`, under a prelude name, is the prelude's own declaration: in core, in the module
+    // the lang item's path names.
+    fn prelude_home(self, @cx: Domain!['k], decl: Decl['k]) -> bool {
+        let path = lang_path(@cx, decl.name);
+        let module = decl.home.path;
+        let in_core = match self.core {
+            Some(core) => core == decl.home.package,
+            None => false,
+        };
+        if !in_core || module.len(&cx) + 1usize != path.len(&cx) {
+            return false;
+        }
+        var i = 0usize;
+        while i < module.len(&cx) {
+            if !module.at(&cx, i).eq(&cx, path.at(&cx, i)) {
+                return false;
+            }
+            i = i + 1usize;
+        }
+        true
+    }
+
     // Declares `decl` in `scope`, unless its name is taken, which is reported; whether it did.
     fn declare(self, @cx: Domain!['k], scope: Scope['k], decl: Decl['k]) -> bool {
         if sealed(@cx, decl.name) {
             self.report(@cx, Buffer!::new().write(&cx, decl.name).put(" is compiler-sealed"), named_pos(decl.node));
+            return false;
+        }
+        if is_prelude(&cx, decl.name) && !self.prelude_home(@cx, decl) {
+            self.report(@cx, prelude_taken(@cx, decl.name), named_pos(decl.node));
+            return false;
+        }
+        if decl.kind.is(&cx, "extern") && decl.name.starts_with(&cx, Str::from_static(&cx, TOOLCHAIN_C_PREFIX)) && !is_toolchain(@cx, self.packages.at(&cx, decl.home.package)) {
+            self.report(@cx, Buffer!::new().put("extern ").write(&cx, decl.name).put(": a C name that starts with ").put(TOOLCHAIN_C_PREFIX)
+                .put(" is the toolchain's"), named_pos(decl.node));
             return false;
         }
         if scope.decls.contains(&cx, decl.name) || scope.imports.contains(&cx, decl.name) {
@@ -2364,6 +2415,11 @@ exposed(package) impl Resolver['k] {
         }
         var target = if first.is(&cx, "package") {
             Target::Module.(ModuleId::root(@cx, home.package))
+        } else if is_prelude(&cx, first) {
+            match self.lang(@cx, first) {
+                Ok(t) => t,
+                Err(e) => return Result::Err.(e),
+            }
         } else if scope.decls.contains(&cx, first) {
             Target::Decl.(scope.decls.at(&cx, first))
         } else if scope.imports.contains(&cx, first) && not_importing {
@@ -2383,15 +2439,12 @@ exposed(package) impl Resolver['k] {
                 None => match self.glob(@cx, home, first) {
                     Ok(found) => match found {
                         Some(t) => t,
-                        None => match self.everywhere(@cx, home, first) {
-                            Some(t) => t,
-                            None => {
-                                var message = Buffer!::new().put("unknown name ").write(&cx, path.join(@cx, "::"));
-                                if hint {
-                                    message = self.unknown_hint(@cx, message, home, first, importing);
-                                }
-                                return problem(message.save(@cx));
-                            },
+                        None => {
+                            var message = Buffer!::new().put("unknown name ").write(&cx, path.join(@cx, "::"));
+                            if hint {
+                                message = self.unknown_hint(@cx, message, home, first, importing);
+                            }
+                            return problem(message.save(@cx));
                         },
                     },
                     Err(e) => return Result::Err.(e),
@@ -2775,34 +2828,16 @@ exposed(package) impl Resolver['k] {
         Option::Some.(method)
     }
 
-    // A library item the compiler itself refers to (Str for string literals, Buffer and Format
-    // for f-strings, Ordering for atomics): through a direct dependency on its home library, else
-    // through std, else in the module's own package.
-    fn library(self, @cx: Domain!['k], home: ModuleId['k], library_name: Str['k], path: ArenaVec[Str['k], 'k], std_path: ArenaVec[Str['k], 'k]) -> Target['k] {
-        self.need(@cx, home, self.library_path(@cx, home, library_name, path, std_path), no_pos())
-    }
-
-    // The path a library item has from `home`: through a direct dependency on its library, else
-    // through std, else in the module's own package (`library` in resolve.py).
-    fn library_path(self, @cx: Domain!['k], home: ModuleId['k], library_name: Str['k], path: ArenaVec[Str['k], 'k], std_path: ArenaVec[Str['k], 'k]) -> ArenaVec[Str['k], 'k] {
-        let deps = self.packages.at(&cx, home.package).deps;
-        let root = if deps.contains(&cx, library_name) { library_name } else if deps.contains(&cx, Str::from_static(&cx, "std")) { Str::from_static(&cx, "std") } else { Str::from_static(&cx, "package") };
-        let full: ArenaVec[Str['k], 'k] = ArenaVec::one(@cx, root);
-        full.append(@cx, if root.is(&cx, "std") { std_path } else { path });
-        full
-    }
-
-    // The library item `name` names in every module unless the module binds the name, when the
-    // module's package reaches its library (`EVERYWHERE` in resolve.py): `Dispose`, so a value's
-    // life ends with `dispose` everywhere, and `Discharge`, so a receipt's ends with `discharge`.
-    fn everywhere(self, @cx: Domain!['k], home: ModuleId['k], name: Str['k]) -> Option[Target['k]] {
-        if !name.is(&cx, "Dispose") && !name.is(&cx, "Discharge") {
-            return Option::None;
-        }
-        let path = ArenaVec::two(@cx, Str::from_static(&cx, "dispose"), name);
-        match self.lookup(@cx, home, self.library_path(@cx, home, Str::from_static(&cx, "core"), path, path), no_pos()) {
-            Ok(t) => Option::Some.(t),
-            Err(_e) => Option::None,
+    // The lang item `item` (`resolve::lang`): its declaration in the build's package core, by its path
+    // there, whatever the using module's scope names; why not, in a build without core.
+    fn lang(self, @cx: Domain!['k], item: Str['k]) -> Result[Target['k], Problem['k]] {
+        match self.core {
+            Some(core) => {
+                let path = ArenaVec::one(@cx, Str::from_static(&cx, "package"));
+                path.append(@cx, lang_path(@cx, item));
+                self.lookup(@cx, ModuleId::root(@cx, core), path, no_pos())
+            },
+            None => problem(needs_core(@cx, item)),
         }
     }
 }
@@ -2933,7 +2968,15 @@ impl Names['k] {
             }
         } else if recorded {
             match self.r.solve(@cx, lookup_key(&cx, "import", home, ArenaVec::one(@cx, name))) {
-                Ok(t) => (),
+                Ok(t) => if is_prelude(&cx, name) {
+                    let names_item = match self.r.lang(@cx, name) {
+                        Ok(item) => same_target(&cx, t, item),
+                        Err(_e) => false,
+                    };
+                    if !names_item {
+                        self.r.report(@cx, prelude_taken(@cx, name), tree.pos);
+                    }
+                },
                 Err(e) => self.r.report(@cx, Buffer!::new().write(&cx, e.message), if e.pos.line != 0u32 { e.pos } else { tree.pos }),
             }
         }
@@ -2950,6 +2993,9 @@ impl Names['k] {
         while i < names.len(&cx) {
             if sealed(@cx, names.at(&cx, i)) {
                 self.r.report(@cx, Buffer!::new().write(&cx, names.at(&cx, i)).put(" is compiler-sealed"), no_pos());
+            }
+            if is_prelude(&cx, names.at(&cx, i)) {
+                self.r.report(@cx, prelude_taken(@cx, names.at(&cx, i)), no_pos());
             }
             i = i + 1usize;
         }

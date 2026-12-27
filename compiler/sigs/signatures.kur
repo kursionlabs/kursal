@@ -39,46 +39,6 @@ use package::syntax::ast::{Expr, Pos, no_pos};
 use package::types::ops::{Fresh, Types, equal, free_names, subst, surface, with_names};
 use std::option::{Option, Result};
 
-// ------------------------------------------------------------ the library --
-
-// A library item the compiler itself refers to: its home library, its path there, and its path
-// through std.
-forall 'k.
-exposed struct LibraryItem {
-    home: Str['k],
-    path: ArenaVec[Str['k], 'k],
-    std_path: ArenaVec[Str['k], 'k],
-}
-
-forall 'k.
-fn library_entry(@cx: Domain!['k], home: Str['static], path: Str['static], std_path: Str['static]) -> LibraryItem['k] {
-    LibraryItem.{ home: Str::from_static(&cx, home), path: ArenaVec::split(@cx, Str::from_static(&cx, path), Str::from_static(&cx, "::")), std_path: ArenaVec::split(@cx, Str::from_static(&cx, std_path), Str::from_static(&cx, "::")) }
-}
-
-// The table `LIBRARY`: the item named `name`.
-forall 'k.
-fn library_item(@cx: Domain!['k], name: Str['k]) -> LibraryItem['k] {
-    if name.is(&cx, "Option") {
-        library_entry(@cx, "core", "option::Option", "option::Option")
-    } else if name.is(&cx, "Result") {
-        library_entry(@cx, "core", "option::Result", "option::Result")
-    } else if name.is(&cx, "Str") {
-        library_entry(@cx, "core", "str::Str", "str::Str")
-    } else if name.is(&cx, "Iterate") {
-        library_entry(@cx, "core", "iter::Iterate", "iter::Iterate")
-    } else if name.is(&cx, "Format") {
-        library_entry(@cx, "core", "fmt::Format", "fmt::Format")
-    } else if name.is(&cx, "Write") {
-        library_entry(@cx, "core", "fmt::Write", "fmt::Write")
-    } else if name.is(&cx, "Str::from_raw_parts_branded") {
-        library_entry(@cx, "core", "str::Str::from_raw_parts_branded", "str::Str::from_raw_parts_branded")
-    } else if name.is(&cx, "Ordering") {
-        library_entry(@cx, "core", "atomic::Ordering", "atomic::Ordering")
-    } else {
-        fail(Buffer!::new().put("internal error: no library item ").write(&cx, name))
-    }
-}
-
 // ----------------------------------------------------------------- errors --
 
 // An error of this stage, before its file is known; a `pos` on line 0 is no position. `in_const` is
@@ -976,12 +936,14 @@ exposed(package) impl Signatures['k] {
         self.table.intern(@cx, out.save(@cx))
     }
 
-    // Resolve a compiler-known library item in the requesting module's package.
-    fn library(self, @cx: Domain!['k], home: ModuleId['k], name: Str['k]) -> Decl['k] {
-        let item = library_item(@cx, name);
-        match self.r.library(@cx, home, item.home, item.path, item.std_path) {
-            Decl(d) => d,
-            _ => fail(Buffer!::new().writef_with(&cx, f"internal error: library item {name} is not a declaration")),
+    // The lang item `item` (`resolve::lang`), or why there is none: a build without package core.
+    fn lang(self, @cx: Domain!['k], item: Str['static]) -> Result[Decl['k], Str['k]] {
+        match self.r.lang(@cx, Str::from_static(&cx, item)) {
+            Ok(t) => match t {
+                Decl(d) => Result::Ok.(d),
+                _ => fail(Buffer!::new().put("internal error: lang item ").put(item).put(" is not a declaration")),
+            },
+            Err(e) => Result::Err.(e.message),
         }
     }
 
@@ -2282,9 +2244,12 @@ exposed(package) impl Signatures['k] {
         Result::Ok.(value)
     }
 
-    // `Str['static]`, the type of a string literal.
-    fn string_type(self, @cx: Domain!['k], home: ModuleId['k]) -> Type['k] {
-        self.table.named(@cx, self.name(@cx, self.library(@cx, home, Str::from_static(&cx, "Str"))), ArenaVec::one(@cx, self.table.skolem(@cx, self.table.name(@cx, "static"))))
+    // `Str['static]`, the type of a string literal, or why there is none.
+    fn string_type(self, @cx: Domain!['k]) -> Result[Type['k], Str['k]] {
+        match self.lang(@cx, "Str") {
+            Ok(d) => Result::Ok.(self.table.named(@cx, self.name(@cx, d), ArenaVec::one(@cx, self.table.skolem(@cx, self.table.name(@cx, "static"))))),
+            Err(message) => Result::Err.(message),
+        }
     }
 
     // Type a constant expression and, when `evaluate`, its value.
@@ -2329,7 +2294,10 @@ exposed(package) impl Signatures['k] {
                     Result::Ok.(ConstValue::Float.(lit.text, prim))
                 },
                 Str => Result::Ok.(ConstValue::Str.(lit.text, match home {
-                    Some(h) => Option::Some.(self.string_type(@cx, h)),
+                    Some(_h) => match self.string_type(@cx) {
+                        Ok(t) => Option::Some.(t),
+                        Err(message) => return sig_error(message, lit.pos),
+                    },
                     None => Option::None,
                 })),
             },

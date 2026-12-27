@@ -22,8 +22,6 @@ MANIFEST = '[package]\nname="t"\nkind="executable"\nentry="package::main"\nsourc
 # The dependency of a test package that names `core::`, where the builtins are.
 CORE = f'[dependencies.core]\npath="{LIB / "core"}"\n'
 
-OPTION = "forall T. exposed enum Option { Some(T), None }\n"
-ITER = "use package::option::Option;\nforall Self -> Item.\ntrait Iterate { fn next(@it: Self) -> Option[Item]; }\n"
 
 FSTRING_BRANCHES = """
 use std::buffer::Buffer!;
@@ -255,26 +253,15 @@ fn main() -> i32 {
     (((sum + size + free + used + v + n) % 251) as i32)
 }
 """},
-    "for": {"option.kur": OPTION, "iter.kur": ITER, "lib.kur": """
-use package::iter::Iterate;
-use package::option::Option;
-exposed struct Count { n: u32, end: u32 }
-instance Iterate[Count -> u32] {
-    fn next(@it: Count) -> Option[u32] {
-        if it.n >= it.end { Option::None } else {
-            let v = it.n;
-            it = Count.{ n: v + 1, end: it.end };
-            Option::Some.(v)
-        }
-    }
-}
+    "for": {"lib.kur": """
+use core::iter::range;
 fn main() -> i32 {
-    var it = Count.{ n: 0, end: 6 };
-    var s = 0u32;
+    var it = range(0usize, 6usize);
+    var s = 0usize;
     for x in @it { s = s + x * x; }
-    var j = Count.{ n: 3, end: 5 };
+    var j = range(3usize, 5usize);
     for y in @j { s = s + y; }
-    ((s % 251) as i32)
+    ((s % 251usize) as i32)
 }
 """},
     "brands": {"lib.kur": """

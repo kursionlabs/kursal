@@ -26,18 +26,6 @@ from .layout import check_type_expansion, check_written_type
 from .literals import valid_literal
 from .types import Surface, Types, equal, free_names, subst
 
-LIBRARY = {  # name: (home library, path there, path through std)
-    "Option": ("core", ("option", "Option"), ("option", "Option")),
-    "Result": ("core", ("option", "Result"), ("option", "Result")),
-    "Str": ("core", ("str", "Str"), ("str", "Str")),
-    "Iterate": ("core", ("iter", "Iterate"), ("iter", "Iterate")),
-    "Format": ("core", ("fmt", "Format"), ("fmt", "Format")),
-    "Write": ("core", ("fmt", "Write"), ("fmt", "Write")),
-    "Str::from_raw_parts_branded": ("core", ("str", "Str", "from_raw_parts_branded"),
-                                    ("str", "Str", "from_raw_parts_branded")),
-    "Ordering": ("core", ("atomic", "Ordering"), ("atomic", "Ordering")),
-}
-
 # The KURS instruction of each binary operator.
 OPERATORS = {"+": "add", "-": "sub", "*": "mul", "/": "div", "%": "mod", "&": "bit_and", "|": "bit_or",
              "^": "bit_xor", "<<": "shl", ">>": "shr", "==": "eq", "!=": "ne", "<": "lt", "<=": "le",
@@ -348,10 +336,9 @@ class Signatures:
     def name(self, decl: Decl) -> str:
         return "::".join((self.package_names[decl.module.package], *decl.module.path, decl.name))
 
-    def library(self, module: C.ModuleId, name: str) -> Decl:
-        """Resolve a compiler-known library item in the requesting module's package."""
-        home, path, std_path = LIBRARY[name]
-        decl = self.r.library(module, home, path, std_path)
+    def lang(self, item: str, pos: Optional[Position] = None) -> Decl:
+        """The lang item `item` (`lang.LANG_ITEMS`), wherever it is needed."""
+        decl = self.r.lang(item, pos)
         assert isinstance(decl, Decl)
         return decl
 
@@ -894,9 +881,9 @@ class Signatures:
             fail(f"const {name} has type {surface.show(got)}, but its declared type is {surface.show(want)}", expr.pos)
         return value
 
-    def string_type(self, module: C.ModuleId) -> C.Type:
+    def string_type(self, pos: Optional[Position]) -> C.Type:
         """`Str['static]`, the type of a string literal."""
-        return C.Named(self.name(self.library(module, "Str")), (C.Skolem("static"),))
+        return C.Named(self.name(self.lang("Str", pos)), (C.Skolem("static"),))
 
     def fold(self, expr: S.Expr, want: Optional[C.Type] = None, module: Optional[C.ModuleId] = None, *, evaluate: bool = True) -> ConstValue:
         """Type a constant expression and optionally evaluate its value.
@@ -927,7 +914,7 @@ class Signatures:
                 return ("float", expr.value, ty)
             if expr.kind == "str":
                 assert isinstance(expr.value, str)
-                return ("str", expr.value, self.string_type(module) if module is not None else None)
+                return ("str", expr.value, self.string_type(expr.pos) if module is not None else None)
         if isinstance(expr, S.Path):
             ref = expr.ref
             if ref and ref[0] == "decl" and ref[1].kind == "const":

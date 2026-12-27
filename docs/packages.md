@@ -24,7 +24,7 @@ path = "../util"
 
 | Key | |
 |---|---|
-| `name` | the package's name; required |
+| `name` | the package's name, required: a name a path can write, as a module's is (a single package file's name is its file's), and not `core`, `alloc`, `libc` or `std` unless it is that toolchain package |
 | `kind` | `"library"` (the default) or `"executable"` |
 | `entry` | an executable's entry function, required for one and not allowed in a library: a path in the package, bare (`"main"`) or from `package` (`"package::main"`, `"package::server::main"`) |
 | `source_root` | the directory of the sources, relative to the manifest; the default is `"src"` |
@@ -37,7 +37,7 @@ path = "../util"
 | `[packages]` `roots` | an array of directories, relative to the manifest, where dependencies written by name are found; read only from the manifest of the package a build is given |
 
 A dependency without a `path` is the package of its name: `core`, `alloc`, `libc` and `std` are the
-toolchain's library, in [`lib/`](../lib/) (or `$KURSAL_LIB`), whose names nothing else may take. Any
+toolchain's library, in [`lib/`](../lib/) (or `$KURSAL_LIB`), whose names nothing else may take, installed or not. Any
 other name `NAME` is the directory `ROOT/NAME` that holds a `kur.toml`, looked for first in the
 directories of `$KURSAL_PATH` (separated by `:`), then in the `roots` of the manifest the build is
 given, and last in the toolchain's library directory, where other packages, such as `toml`, may be

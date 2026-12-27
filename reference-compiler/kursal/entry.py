@@ -4,8 +4,8 @@ wrapped in one whose signature the backend writes C's `main` for, `fn() -> i32` 
 
 The wrapper makes the `A` from C's `argc` and `argv` through `core::process::FromArgs`, calls the
 entry, and makes the `R` the exit status through `core::process::ExitStatus`; an `i32` is the status
-itself and `()` is 0, so a program on no library needs neither trait. The compiler knows no library
-type by name: which types an entry may take and return is up to the instances, `std`'s for `Args` and
+itself and `()` is 0, so a program on no library needs neither trait. Both traits are lang items
+(`lang.LANG_ITEMS`); which types an entry may take and return is up to their instances, `std`'s for `Args` and
 `Error!` among them. The wrapper is ordinary KURS, checked with the program; an entry whose types no
 instance's head matches, its premises' heads as well and its premises of built-in traits holding, is
 rejected here, by the entry's name, and any other failure is the checker's, as for any call."""
@@ -13,6 +13,7 @@ rejected here, by the entry's name, and any other failure is the checker's, as f
 from typing import Mapping, Optional, Sequence
 
 from .check import SEALED
+from .lang import canonical
 from .core import Op, COPY, Block, Fun, Instance, Instr, ModuleId, Prim, Ptr, Ret, Type, UNIT, USIZE, permanent
 from .core import operand_of, operands_of
 from .readable import type_text
@@ -22,8 +23,8 @@ from .unify import ground, match_head
 
 # The suffix of the wrapper's name: `app::main#entry`.
 SUFFIX = "#entry"
-FROM_ARGS = "core::process::FromArgs"
-EXIT_STATUS = "core::process::ExitStatus"
+FROM_ARGS = canonical("FromArgs")
+EXIT_STATUS = canonical("ExitStatus")
 I32 = permanent(Prim("i32"))
 ARGV = permanent(Ptr(permanent(Ptr(permanent(Prim("u8"))))))
 

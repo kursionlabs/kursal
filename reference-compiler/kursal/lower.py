@@ -31,6 +31,7 @@ from .check import Checker
 from .formation import Formation
 from .placeflow import PlaceFlow, place_name
 from .promote import promote_locals
+from .lang import OPTION_VARIANTS, RESULT_VARIANTS
 from .literals import valid_literal
 from .core import overlap
 from .infer import (POINTER_OPS, BuiltinCall, Capture, ClosureCall, LentClosureCall, FnCall, FStringWrite, Infer, PointerCall, Receiver, TypedBuiltinCall,
@@ -320,11 +321,12 @@ class Lowering:
             self.pending_methods.append((trait, method.name, key, chain))
         return found, special_envs(method)
 
-    def library_name(self, name: str, module: C.ModuleId) -> str:
-        return self.sigs.name(self.sigs.library(module, name))
+    def lang_name(self, item: str) -> str:
+        """The name of the lang item `item`, which inference found."""
+        return self.sigs.name(self.sigs.lang(item))
 
-    def library_sig(self, key: str, module: C.ModuleId) -> Sig:
-        return self.sigs.sigs[self.sigs.library(module, key)]
+    def lang_sig(self, item: str) -> Sig:
+        return self.sigs.sigs[self.sigs.lang(item)]
 
     def run(self) -> LoweredProgram:
         """Lowers the program, pass by pass."""
@@ -1149,8 +1151,8 @@ class FnLower[N: S.Fn | S.Closure | S.Foreach]:
         p = self.emit(C.Op.CAST, C.Ptr(u8), (d,), ty=C.Ptr(u8), unsafe=True)
         brand = self.emit(C.Op.STATIC_BRAND, C.Brand(static), unsafe=True)
         length = self.emit(C.Op.CONST, C.USIZE, ty=C.USIZE, lit=str(n))
-        sig = self.lowering.library_sig("Str::from_raw_parts_branded", self.module)
-        str_ty = C.Named(self.lowering.library_name("Str", self.module), (static,))
+        sig = self.lowering.lang_sig("Str::from_raw_parts_branded")
+        str_ty = C.Named(self.lowering.lang_name("Str"), (static,))
         return self.emit(C.Op.CALL, str_ty, (sig.name, p, length, brand), tys=(static,), unsafe=True)
 
     def expr_tuple(self, expr: S.Tuple | S.Array) -> Optional[str]:
@@ -1881,7 +1883,7 @@ class FnLower[N: S.Fn | S.Closure | S.Foreach]:
         item_ty = self.substitute_type(item)
         some = self.new_block([(self.fresh("item"), item_ty)], "some")
         none = self.new_block([(self.fresh("unit"), C.UNIT)], "none")
-        self.terminate(C.Switch(operand_of(step), option, (C.Arm("Some", self.edge(some)), C.Arm("None", self.edge(none))),
+        self.terminate(C.Switch(operand_of(step), option, (C.Arm(OPTION_VARIANTS[0], self.edge(some)), C.Arm(OPTION_VARIANTS[1], self.edge(none))),
                                 self.pos))
         self.start(some)
         loop = Loop(head, None, tuple(head.brands), f"the loop at {self.here()}")
@@ -2078,7 +2080,7 @@ class FnLower[N: S.Fn | S.Closure | S.Foreach]:
         if v is None:
             return None
         enum_ty = self.vty[v]
-        ok, err = ("Ok", "Err") if expr.kind == "result" else ("Some", "None")
+        ok, err = RESULT_VARIANTS if expr.kind == "result" else OPTION_VARIANTS
         shape = self.types.shape(enum_ty)
         assert isinstance(shape, C.Enum)
         variants = dict(shape.variants)
@@ -2125,7 +2127,7 @@ class FnLower[N: S.Fn | S.Closure | S.Foreach]:
         through `Write::write_static`, any other `{x}` through `Format::format`, which is lent the place
         `context`, of type `cty`, and the value: `{&x}`'s place, or a temporary holding a Copy value."""
         module, wty = self.module, self.vty[writer]
-        writer_trait, fmt = self.lowering.library_name("Write", module), self.lowering.library_name("Format", module)
+        writer_trait, fmt = self.lowering.lang_name("Write"), self.lowering.lang_name("Format")
         for index, part in enumerate(expr.parts):
             if isinstance(part, str):
                 if part:

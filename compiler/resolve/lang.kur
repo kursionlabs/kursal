@@ -1,0 +1,96 @@
+// The lang items: the declarations in package `core` that language features need (`lang.py`). Each
+// is named by its path in `core`, never through the scope of the module that uses the feature, so
+// no import, declaration or dependency changes what a string literal, `for`, `?`, an f-string, an
+// atomic operation, an entry or the prelude means. `core` is the toolchain's own, so these are the
+// declarations this table describes; that they have the shape it states is the toolchain's to keep.
+
+use std::str::Str;
+use std::arena::Domain!;
+use std::buffer::Buffer!;
+use std::fmt::Write;
+use std::collections::arena_vec::ArenaVec;
+use package::support::base::fail;
+
+const CORE: Str['static] = "core";
+
+// The variants `?` and `for` take apart: Option's, then Result's.
+const SOME: Str['static] = "Some";
+const NONE: Str['static] = "None";
+const OK: Str['static] = "Ok";
+const ERR: Str['static] = "Err";
+
+// The lang item `item`'s path in core and the feature that needs it (`LANG_ITEMS` in lang.py).
+forall 'k.
+fn entry(&cx: Domain!['k], item: Str['k]) -> (Str['static], Str['static]) {
+    if item.is(&cx, "Str") {
+        ("str::Str", "a string literal")
+    } else if item.is(&cx, "Str::from_raw_parts_branded") {
+        ("str::Str::from_raw_parts_branded", "a string literal")
+    } else if item.is(&cx, "Option") {
+        ("option::Option", "a for loop")
+    } else if item.is(&cx, "Result") {
+        ("option::Result", "?")
+    } else if item.is(&cx, "Iterate") {
+        ("iter::Iterate", "a for loop")
+    } else if item.is(&cx, "Format") {
+        ("fmt::Format", "an f-string")
+    } else if item.is(&cx, "Write") {
+        ("fmt::Write", "an f-string")
+    } else if item.is(&cx, "Ordering") {
+        ("atomic::Ordering", "an atomic operation")
+    } else if item.is(&cx, "FromArgs") {
+        ("process::FromArgs", "an entry")
+    } else if item.is(&cx, "ExitStatus") {
+        ("process::ExitStatus", "an entry")
+    } else if item.is(&cx, "Dispose") {
+        ("dispose::Dispose", "Dispose")
+    } else if item.is(&cx, "Discharge") {
+        ("dispose::Discharge", "Discharge")
+    } else {
+        fail(Buffer!::new().put("internal error: no lang item ").write(&cx, item))
+    }
+}
+
+// The lang item's path in core, its segments.
+forall 'k.
+fn lang_path(@cx: Domain!['k], item: Str['k]) -> ArenaVec[Str['k], 'k] {
+    let (path, _feature) = entry(&cx, item);
+    ArenaVec::split(@cx, Str::from_static(&cx, path), Str::from_static(&cx, "::"))
+}
+
+// Whether `name` is the prelude's: a lang item every module names under its own name. No other
+// declaration, type parameter, module or import takes such a name; an import under it must name the
+// item itself.
+forall 'k.
+fn is_prelude(&cx: Domain!['k], name: Str['k]) -> bool {
+    name.is(&cx, "Dispose") || name.is(&cx, "Discharge")
+}
+
+// Whether `name` is the lang item `item`'s name in KURS (`canonical`).
+forall 'k.
+fn is_lang(&cx: Domain!['k], name: Str['k], item: Str['static]) -> bool {
+    let (path, _feature) = entry(&cx, Str::from_static(&cx, item));
+    name.len() == CORE.len() + 2usize + path.len() && name.starts_with(&cx, Str::from_static(&cx, "core::"))
+        && name.skip(CORE.len() + 2usize).is(&cx, path)
+}
+
+// The item's name in KURS: `core::option::Option`.
+forall 'k.
+fn canonical(@cx: Domain!['k], item: Str['k]) -> Str['k] {
+    let (path, _feature) = entry(&cx, item);
+    Buffer!::new().put(CORE).put("::").put(path).save(@cx)
+}
+
+// The error for a feature that needs `item` in a build without package core.
+forall 'k.
+fn needs_core(@cx: Domain!['k], item: Str['k]) -> Str['k] {
+    let (_path, feature) = entry(&cx, item);
+    Buffer!::new().put(feature).put(" needs package core in the build").save(@cx)
+}
+
+// The error for a declaration, type parameter or import that takes a prelude name.
+forall 'k.
+fn prelude_taken(@cx: Domain!['k], name: Str['k]) -> Buffer! {
+    Buffer!::new().write(&cx, name).put(" is the prelude's ").write(&cx, canonical(@cx, name))
+        .put("; no other declaration, parameter or import takes the name")
+}

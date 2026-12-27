@@ -22,16 +22,15 @@ use package::types::ops::{Fresh, Types, equal, subst};
 use package::check::checker::sealed;
 use package::infer::inference::is_copy_kind;
 use package::types::unify::{ground, match_head};
+use package::resolve::lang::canonical;
 
 // The suffix of the wrapper's name: `app::main#entry`.
 const SUFFIX: Str['static] = "#entry";
-const FROM_ARGS: Str['static] = "core::process::FromArgs";
-const EXIT_STATUS: Str['static] = "core::process::ExitStatus";
 
 // Stops, at the entry `fun`, unless some instance of `trait_name` may hold for `ty`, which it `verb`.
 forall 'k.
-fn require(@cx: Domain!['k], r: Resolver['k], program: Program['k], types: Types['k], fun: Fun['k], trait_name: Str['static], ty: Type['k], verb: Str['static], counter: Fresh['k]) {
-    if matchable(@cx, types, fun.home, program.instances, types.table.name(@cx, trait_name), ArenaVec::one(@cx, ty), 0usize, counter) {
+fn require(@cx: Domain!['k], r: Resolver['k], program: Program['k], types: Types['k], fun: Fun['k], trait_name: Name['k], ty: Type['k], verb: Str['static], counter: Fresh['k]) {
+    if matchable(@cx, types, fun.home, program.instances, trait_name, ArenaVec::one(@cx, ty), 0usize, counter) {
         return;
     }
     match fun.home {
@@ -180,11 +179,13 @@ fn add_entry(@cx: Domain!['k], table: Tables['k], r: Resolver['k], program: Prog
         r.fail(&cx, Buffer!::new().writef_with(&cx, f"the entry {name} must be safe, not generic and without premises, and take nothing or one argument by value"), fun.pos);
     }
     let types = Types::new(@cx, table, program, counter);
+    let from_args = table.intern(@cx, canonical(@cx, Str::from_static(&cx, "FromArgs")));
+    let exit_status = table.intern(@cx, canonical(@cx, Str::from_static(&cx, "ExitStatus")));
     if !fun.ptypes.is_empty(&cx) {
-        require(@cx, r, program, types, fun, FROM_ARGS, fun.ptypes.at(&cx, 0usize), "takes", counter);
+        require(@cx, r, program, types, fun, from_args, fun.ptypes.at(&cx, 0usize), "takes", counter);
     }
     if !equal(@cx, fun.ret, table.primitive(@cx, "i32")) && !equal(@cx, fun.ret, table.unit(@cx)) {
-        require(@cx, r, program, types, fun, EXIT_STATUS, fun.ret, "returns", counter);
+        require(@cx, r, program, types, fun, exit_status, fun.ret, "returns", counter);
     }
     let i32 = table.primitive(@cx, "i32");
     let params: ArenaVec[Binding['k], 'k] = ArenaVec::new(@cx);
@@ -194,7 +195,7 @@ fn add_entry(@cx: Domain!['k], table: Tables['k], r: Resolver['k], program: Prog
         params.push(@cx, Binding.{ name: table.name(@cx, "%count"), ty: table.primitive(@cx, "usize") });
         params.push(@cx, Binding.{ name: table.name(@cx, "%values"), ty: table.ptr(@cx, table.ptr(@cx, table.primitive(@cx, "u8"))) });
         let args = ArenaVec::new(@cx);
-        args.push(@cx, table.name(@cx, FROM_ARGS));
+        args.push(@cx, from_args);
         args.push(@cx, table.name(@cx, "from_args"));
         args.push(@cx, table.name(@cx, "%count"));
         args.push(@cx, table.name(@cx, "%values"));
@@ -209,7 +210,7 @@ fn add_entry(@cx: Domain!['k], table: Tables['k], r: Resolver['k], program: Prog
         instrs.push(@cx, instr(@cx, table, "%status", Op::Const, ArenaVec::new(@cx), Option::Some.(i32), ArenaVec::new(@cx), Option::Some.(Str::from_static(&cx, "0")), false, fun));
     } else {
         let args = ArenaVec::new(@cx);
-        args.push(@cx, table.name(@cx, EXIT_STATUS));
+        args.push(@cx, exit_status);
         args.push(@cx, table.name(@cx, "exit_status"));
         args.push(@cx, table.name(@cx, "%result"));
         instrs.push(@cx, instr(@cx, table, "%status", Op::TraitCall, args, Option::None, ArenaVec::one(@cx, fun.ret), Option::None, false, fun));
