@@ -53,7 +53,7 @@ packages and so calls none.
 
 A path, a variable's name or an argument is passed as its bytes followed by
 a NUL, with its length: the Kursal side copies any byte view into a buffer
-with the NUL (`std::io::c_string`) and frees it when the call returns, and
+with the NUL (`std::sys::c_string`) and frees it when the call returns, and
 the C side fails with EINVAL when the bytes hold a NUL of their own, which C
 would read as the end. Strings C allocates (a canonical path, a variable's
 value) are copied into `Buffer!` storage and released through

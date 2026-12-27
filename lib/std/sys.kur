@@ -1,0 +1,97 @@
+//! The system calls and C strings that `std::io`, `std::fs`, `std::env` and
+//! `std::process` share.
+// The package does not export this module: these functions are no part of the API.
+
+use package as std;
+
+use alloc::buffer::Buffer!;
+use core::cap::Read;
+use core::fmt::Write;
+use core::option::Result;
+use core::ptr::offset;
+use core::str::Str;
+use libc::io::{kur_libc_fs_read, kur_libc_fs_write};
+use std::io::Error!;
+
+/// A path, name or argument for C: the bytes of a view, read through the
+/// capability that permits it, followed by a NUL, in a buffer the caller
+/// frees once the call is made. The C functions (`libc`) that take one also
+/// take its length, and fail with EINVAL when the bytes hold a NUL of their
+/// own, which C would read as the end.
+forall C, 'p where Read[C -> 'p].
+fn c_string(&cx: C, bytes: Str['p]) -> Buffer! {
+    Buffer!::new().write(&cx, bytes).write_byte(0u8)
+}
+
+/// Writes `ptr[0..len)` to `fd`, retrying partial writes. Caller:
+/// `ptr[0..len)` is readable, and `fd` is a descriptor the caller may write:
+/// standard output or error, or one a `File!` it holds owns.
+unsafe fn write_all(fd: i32, ptr: *u8, len: usize) -> Result[(), Error!] {
+    var done = 0usize;
+    while done < len {
+        let n = unsafe kur_libc_fs_write(fd, unsafe offset(ptr, done), len - done);
+        if n < 0isize {
+            return Result::Err.(Error!::of_return(n));
+        }
+        if n == 0isize {
+            return Result::Err.(Error!::io());
+        }
+        done = done + (n as usize);
+    }
+    Result::Ok.(())
+}
+
+/// Reads at most `max` bytes from `fd`, with one `read(2)`, appending them
+/// to `buf`: how many, which is 0 at the end of the input (and for a `max`
+/// of 0, which reads nothing). Fewer than `max` is no sign of the end: a
+/// pipe gives what it has. The error of a failed read, with `buf` as it
+/// was. Caller: `fd` is a descriptor the caller may read: stdin, or one a
+/// `File!` it holds owns.
+unsafe fn read_into(fd: i32, @buf: Buffer!, max: usize) -> Result[usize, Error!] {
+    if max == 0usize {
+        return Result::Ok.(0usize);
+    }
+    buf = buf.reserve(max);
+    let dest = unsafe buf.@tail_ptr();
+    let n = unsafe kur_libc_fs_read(fd, dest, max);
+    if n < 0isize {
+        return Result::Err.(Error!::of_return(n));
+    }
+    // A successful read returning `n` wrote exactly `dest[0..n)`, with
+    // `n <= max`, inside the room `reserve` made. `n < 0` has been ruled
+    // out, so the cast cannot turn an error into a length.
+    buf = unsafe buf.commit(n as usize);
+    Result::Ok.(n as usize)
+}
+
+/// Reads `fd` to EOF, appending to `b` and returning it. Each read fills
+/// the room `b` has, and a full `b` grows first, by at least 4096 bytes and
+/// at least doubling, so a `b` made with room for all the input and one
+/// byte more reads it without growing. A read error frees what was read and
+/// is returned: it never looks like the end of the input. Caller: `fd` is a
+/// descriptor the caller may read, as for `read_into`.
+unsafe fn read_to_end_from(fd: i32, b: Buffer!) -> Result[Buffer!, Error!] {
+    var b = b;
+    while true {
+        let room = b.&remaining_capacity();
+        match unsafe read_into(fd, @b, if room == 0usize { 4096usize } else { room }) {
+            Ok(n) => if n == 0usize {
+                return Result::Ok.(b);
+            },
+            Err(e) => {
+                b.dispose();
+                return Result::Err.(e);
+            },
+        }
+    }
+    Result::Ok.(b)
+}
+
+/// The error of a C function that returns 0 or an errno.
+fn status(code: i32) -> Result[(), Error!] {
+    if code == 0i32 {
+        Result::Ok.(())
+    } else {
+        Result::Err.(Error!.{ errno: code })
+    }
+}

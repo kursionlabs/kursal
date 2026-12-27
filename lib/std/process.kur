@@ -19,7 +19,8 @@ use core::cap::Read;
 use core::str::Str;
 use libc::process::{kur_libc_process_spawn, kur_libc_process_wait, kur_libc_process_kill, kur_libc_process_signal,
     kur_libc_process_poll, kur_libc_process_cpus, kur_libc_process_hash_seed, kur_libc_process_exit};
-use std::io::{Error!, File!, c_string, read_into};
+use std::io::{Error!, File!};
+use std::sys::{c_string, read_into, status};
 
 /// The arguments the process was started with, the program's name first, as
 /// C's `main` received them. A program's entry function may take one,
@@ -325,15 +326,9 @@ exposed impl Command! {
         } else {
             // process.c hands back the parent's end of each pipe it made, a
             // descriptor of its own, and -1 for the other streams.
-            Result::Ok.(Child!.{ pid, stdin: unsafe pipe_end(child_in), stdout: unsafe pipe_end(child_out), stderr: unsafe pipe_end(child_err) })
+            Result::Ok.(Child!.{ pid, stdin: unsafe Child!::pipe_end(child_in), stdout: unsafe Child!::pipe_end(child_out), stderr: unsafe Child!::pipe_end(child_err) })
         }
     }
-}
-
-/// This process's end of a pipe `spawn` made, as a `File!`, or nothing
-/// for -1. Caller: `fd` is -1 or a descriptor nothing else owns.
-unsafe fn pipe_end(fd: i32) -> Option[File!] {
-    if fd < 0i32 { Option::None } else { Option::Some.(unsafe File!::adopt(fd)) }
 }
 
 /// A program `Command!::spawn` started, running until it is waited for,
@@ -360,6 +355,130 @@ exposed struct Captured! {
     exit: Exit,
     stdout: Buffer!,
     stderr: Buffer!,
+}
+
+// The steps of `Child!`'s waits and of `Command!::spawn`: a bare impl,
+// so they are named only in this module.
+impl Child! {
+    /// This process's end of a pipe `spawn` made, as a `File!`, or nothing
+    /// for -1. Caller: `fd` is -1 or a descriptor nothing else owns.
+    unsafe fn pipe_end(fd: i32) -> Option[File!] {
+        if fd < 0i32 { Option::None } else { Option::Some.(unsafe File!::adopt(fd)) }
+    }
+
+    /// Reads `a` into `into_a` and `b` into `into_b` until both end, a read
+    /// from whichever can be read without waiting at a time; both are closed.
+    /// The first read error is returned once both are closed.
+    fn read_both(a: Option[File!], b: Option[File!], @into_a: Buffer!, @into_b: Buffer!) -> Result[(), Error!] {
+        var a = a;
+        var b = b;
+        var failed: Option[Error!] = Option::None;
+        var reading = true;
+        while reading {
+            let fa = Child!::descriptor_of(@a);
+            let fb = Child!::descriptor_of(@b);
+            let ready = if fa < 0i32 && fb < 0i32 {
+                reading = false;
+                0i32
+            } else {
+                unsafe kur_libc_process_poll(fa, fb)
+            };
+            if ready < 0i32 {
+                Child!::keep_first(@failed, Error!.{ errno: 0i32 - ready });
+                Child!::close_end(a);
+                Child!::close_end(b);
+                a = Option::None;
+                b = Option::None;
+            } else {
+                if ready % 2i32 == 1i32 {
+                    a = Child!::read_some(a, @into_a, @failed);
+                }
+                if ready / 2i32 % 2i32 == 1i32 {
+                    b = Child!::read_some(b, @into_b, @failed);
+                }
+            }
+        }
+        // Both are `None` by now.
+        Child!::close_end(a);
+        Child!::close_end(b);
+        match failed {
+            Some(e) => Result::Err.(e),
+            None => Result::Ok.(()),
+        }
+    }
+
+    /// One read from `end` into `into`: `end` back while it has more, else
+    /// closed, at its end or at an error, which goes to `failed` unless one is
+    /// there already.
+    fn read_some(end: Option[File!], @into: Buffer!, @failed: Option[Error!]) -> Option[File!] {
+        match end {
+            None => Option::None,
+            Some(f) => {
+                var f = f;
+                let fd = f.&descriptor();
+                // `fd` is the descriptor `f` owns: one read, so that `poll` still
+                // tells when the next can be made without waiting.
+                match unsafe read_into(fd, @into, 65536usize) {
+                    Ok(n) => if n > 0usize {
+                        return Option::Some.(f);
+                    },
+                    Err(e) => Child!::keep_first(@failed, e),
+                }
+                f.dispose().ignore();
+                Option::None
+            },
+        }
+    }
+
+    /// `e` in `failed` when it holds none yet; else `e` let go, the first
+    /// failure being the one reported.
+    fn keep_first(@failed: Option[Error!], e: Error!) {
+        match failed {
+            Some(first) => {
+                failed = Option::Some.(first);
+                e.dispose();
+            },
+            None => {
+                failed = Option::Some.(e);
+            },
+        }
+    }
+
+    /// The descriptor of `end`, or -1 for none, which `poll` passes over.
+    fn descriptor_of(@end: Option[File!]) -> i32 {
+        match end {
+            Some(f) => {
+                var f = f;
+                let fd = f.&descriptor();
+                end = Option::Some.(f);
+                fd
+            },
+            None => {
+                end = Option::None;
+                0i32 - 1i32
+            },
+        }
+    }
+
+    /// Closes a pipe's end, when there is one.
+    fn close_end(end: Option[File!]) {
+        match end {
+            Some(f) => f.dispose().ignore(),
+            None => (),
+        }
+    }
+
+    /// How a child ended, from what the C runtime's wait returns for one that
+    /// has.
+    fn exit_of(result: i64) -> Result[Exit, Error!] {
+        if result < 0i64 {
+            Result::Err.(Error!.{ errno: (0i64 - result) as i32 })
+        } else if result < 256i64 {
+            Result::Ok.(Exit::Code.(result as i32))
+        } else {
+            Result::Ok.(Exit::Signal.((result - 256i64) as i32))
+        }
+    }
 }
 
 exposed impl Child! {
@@ -398,7 +517,7 @@ exposed impl Child! {
     /// reports.
     fn kill(@self) -> Result[(), Error!] {
         let pid = self.&id();
-        status_of(unsafe kur_libc_process_kill(pid))
+        status(unsafe kur_libc_process_kill(pid))
     }
 
     /// Sends the child the signal numbered `signal` (`kill(2)`), such as 15,
@@ -406,7 +525,7 @@ exposed impl Child! {
     /// EINVAL for a number that is no signal.
     fn signal(@self, signal: i32) -> Result[(), Error!] {
         let pid = self.&id();
-        status_of(unsafe kur_libc_process_signal(pid, signal))
+        status(unsafe kur_libc_process_signal(pid, signal))
     }
 
     /// Waits for the child to end, again when a signal interrupts the wait.
@@ -415,10 +534,10 @@ exposed impl Child! {
     /// The error is what `waitpid` reports.
     fn wait(self) -> Result[Exit, Error!] {
         let { pid, stdin, stdout, stderr } = self;
-        close_end(stdin);
-        close_end(stdout);
-        close_end(stderr);
-        exit_of(unsafe kur_libc_process_wait(pid, 1u8))
+        Child!::close_end(stdin);
+        Child!::close_end(stdout);
+        Child!::close_end(stderr);
+        Child!::exit_of(unsafe kur_libc_process_wait(pid, 1u8))
     }
 
     /// Whether the child has ended, without waiting: the child back while
@@ -430,10 +549,10 @@ exposed impl Child! {
         if result == 512i64 {
             return Result::Ok.(Polled!::Running.(Child!.{ pid, stdin, stdout, stderr }));
         }
-        close_end(stdin);
-        close_end(stdout);
-        close_end(stderr);
-        match exit_of(result) {
+        Child!::close_end(stdin);
+        Child!::close_end(stdout);
+        Child!::close_end(stderr);
+        match Child!::exit_of(result) {
             Ok(exit) => Result::Ok.(Polled!::Ended.(exit)),
             Err(e) => Result::Err.(e),
         }
@@ -448,11 +567,11 @@ exposed impl Child! {
     /// after the child has been waited for.
     fn wait_with_output(self) -> Result[Captured!, Error!] {
         let { pid, stdin, stdout, stderr } = self;
-        close_end(stdin);
+        Child!::close_end(stdin);
         var out = Buffer!::new();
         var err = Buffer!::new();
-        let read = read_both(stdout, stderr, @out, @err);
-        let exit = exit_of(unsafe kur_libc_process_wait(pid, 1u8));
+        let read = Child!::read_both(stdout, stderr, @out, @err);
+        let exit = Child!::exit_of(unsafe kur_libc_process_wait(pid, 1u8));
         match read {
             Err(e) => {
                 out.dispose();
@@ -469,126 +588,6 @@ exposed impl Child! {
                 },
             },
         }
-    }
-}
-
-/// Reads `a` into `into_a` and `b` into `into_b` until both end, a read
-/// from whichever can be read without waiting at a time; both are closed.
-/// The first read error is returned once both are closed.
-fn read_both(a: Option[File!], b: Option[File!], @into_a: Buffer!, @into_b: Buffer!) -> Result[(), Error!] {
-    var a = a;
-    var b = b;
-    var failed: Option[Error!] = Option::None;
-    var reading = true;
-    while reading {
-        let fa = descriptor_of(@a);
-        let fb = descriptor_of(@b);
-        let ready = if fa < 0i32 && fb < 0i32 {
-            reading = false;
-            0i32
-        } else {
-            unsafe kur_libc_process_poll(fa, fb)
-        };
-        if ready < 0i32 {
-            keep_first(@failed, Error!.{ errno: 0i32 - ready });
-            close_end(a);
-            close_end(b);
-            a = Option::None;
-            b = Option::None;
-        } else {
-            if ready % 2i32 == 1i32 {
-                a = read_some(a, @into_a, @failed);
-            }
-            if ready / 2i32 % 2i32 == 1i32 {
-                b = read_some(b, @into_b, @failed);
-            }
-        }
-    }
-    // Both are `None` by now.
-    close_end(a);
-    close_end(b);
-    match failed {
-        Some(e) => Result::Err.(e),
-        None => Result::Ok.(()),
-    }
-}
-
-/// One read from `end` into `into`: `end` back while it has more, else
-/// closed, at its end or at an error, which goes to `failed` unless one is
-/// there already.
-fn read_some(end: Option[File!], @into: Buffer!, @failed: Option[Error!]) -> Option[File!] {
-    match end {
-        None => Option::None,
-        Some(f) => {
-            var f = f;
-            let fd = f.&descriptor();
-            // `fd` is the descriptor `f` owns: one read, so that `poll` still
-            // tells when the next can be made without waiting.
-            match unsafe read_into(fd, @into, 65536usize) {
-                Ok(n) => if n > 0usize {
-                    return Option::Some.(f);
-                },
-                Err(e) => keep_first(@failed, e),
-            }
-            f.dispose().ignore();
-            Option::None
-        },
-    }
-}
-
-/// `e` in `failed` when it holds none yet; else `e` let go, the first
-/// failure being the one reported.
-fn keep_first(@failed: Option[Error!], e: Error!) {
-    match failed {
-        Some(first) => {
-            failed = Option::Some.(first);
-            e.dispose();
-        },
-        None => {
-            failed = Option::Some.(e);
-        },
-    }
-}
-
-/// The descriptor of `end`, or -1 for none, which `poll` passes over.
-fn descriptor_of(@end: Option[File!]) -> i32 {
-    match end {
-        Some(f) => {
-            var f = f;
-            let fd = f.&descriptor();
-            end = Option::Some.(f);
-            fd
-        },
-        None => {
-            end = Option::None;
-            0i32 - 1i32
-        },
-    }
-}
-
-/// Closes a pipe's end, when there is one.
-fn close_end(end: Option[File!]) {
-    match end {
-        Some(f) => f.dispose().ignore(),
-        None => (),
-    }
-}
-
-/// The error of a call that returns 0 or an errno. Used by `Child!`'s
-/// `kill` and `signal`; not meant for direct use.
-fn status_of(code: i32) -> Result[(), Error!] {
-    if code == 0i32 { Result::Ok.(()) } else { Result::Err.(Error!.{ errno: code }) }
-}
-
-/// How a child ended, from what the C runtime's wait returns for one that
-/// has. Used by `Child!`'s waits; not meant for direct use.
-fn exit_of(result: i64) -> Result[Exit, Error!] {
-    if result < 0i64 {
-        Result::Err.(Error!.{ errno: (0i64 - result) as i32 })
-    } else if result < 256i64 {
-        Result::Ok.(Exit::Code.(result as i32))
-    } else {
-        Result::Ok.(Exit::Signal.((result - 256i64) as i32))
     }
 }
 

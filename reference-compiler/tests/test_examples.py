@@ -303,7 +303,7 @@ REJECTED = {
     "unused_unknown_import.kur": "4:5: unknown or private member Maybe of option$",
     "unmarked_in_unsafe_fn.kur": "11:13: reading through a raw pointer needs unsafe$",
     "while_consume_without_replacement.kur": "25:5: .*linear value 'h' is consumed in the loop at 25:5 and not given a new value before it repeats$",
-    "write_by_number.kur": "13:19: calling an unsafe function needs unsafe$",
+    "write_by_number.kur": "13:5: calling an unsafe function needs unsafe$",
     "write_through_literal.kur": "9:11: Str\\['static\\] has no method get_ref$",
 }
 
