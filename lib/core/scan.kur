@@ -1,0 +1,74 @@
+//! Pieces the `Parse` instances share, in `core::parse` and `core::atof_impl`.
+// The package does not export this module: these functions are no part of the API.
+
+use package as core;
+
+use core::ascii::is_digit;
+use core::option::{Option, Result};
+use core::parse::{ParseError, ParseErrorKind, Scan};
+use core::str::Str;
+
+/// The error for a value that needed a byte at `at` and found `found`.
+/// Used by the `Parse` instances.
+fn missing(found: Option[u8], at: usize) -> ParseError {
+    let kind = match found {
+        Some(_b) => ParseErrorKind::Unexpected,
+        None => ParseErrorKind::End,
+    };
+    ParseError.{ kind, at }
+}
+
+/// The decimal number of the digits of `src` from `from` on, at most
+/// `limit`, and where they end; without moving `src`. Used by the integer
+/// instances.
+forall S, C where Scan[S, C].
+fn scan_digits(&cx: C, &src: S, from: usize, limit: u64) -> Result[(u64, usize), ParseError] {
+    let first = Scan[S, C]::peek_at(&cx, &src, from);
+    let leads = match first {
+        Some(b) => is_digit(b),
+        None => false,
+    };
+    if !leads {
+        return Result::Err.(missing(first, from));
+    }
+    var value = 0u64;
+    var at = from;
+    var more = true;
+    while more {
+        match Scan[S, C]::peek_at(&cx, &src, at) {
+            Some(b) => if is_digit(b) {
+                let digit = (b - b'0') as u64;
+                // `limit - digit` wraps for a digit past `limit`.
+                if digit > limit || value > (limit - digit) / 10u64 {
+                    return Result::Err.(ParseError.{ kind: ParseErrorKind::Overflow, at });
+                }
+                value = value * 10u64 + digit;
+                at = at + 1usize;
+            } else {
+                more = false;
+            },
+            None => {
+                more = false;
+            },
+        }
+    }
+    Result::Ok.((value, at))
+}
+
+/// How many bytes of `word` the bytes of `src` from `from` on match, counted
+/// from the start of `src`. Used by the `bool` and float instances.
+forall S, C where Scan[S, C].
+fn matched(&cx: C, &src: S, from: usize, word: Str['static]) -> usize {
+    var i = 0usize;
+    while i < word.len() {
+        let same = match Scan[S, C]::peek_at(&cx, &src, from + i) {
+            Some(b) => b == word.byte_or_zero(&(), i),
+            None => false,
+        };
+        if !same {
+            return from + i;
+        }
+        i = i + 1usize;
+    }
+    from + i
+}

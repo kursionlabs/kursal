@@ -123,7 +123,7 @@ exposed impl Cursor['k] {
     forall C where Read[C -> 'k].
     fn skip_while(@self, &cx: C, pred: fn(u8) -> bool) {
         let { view: v, pos: p } = self;
-        let p2 = skip_while_go(&cx, v, p, pred);
+        let p2 = Cursor['k]::skip_from(&cx, v, p, pred);
         self = Cursor.{ view: v, pos: p2 };
     }
 
@@ -133,7 +133,7 @@ exposed impl Cursor['k] {
     fn take_while(@self, &cx: C, pred: fn(u8) -> bool) -> Str['k] {
         let { view: v, pos: p } = self;
         let p_start = if p > v.len() { v.len() } else { p };
-        let p_end = skip_while_go(&cx, v, p_start, pred);
+        let p_end = Cursor['k]::skip_from(&cx, v, p_start, pred);
         let taken = v.slice(p_start, p_end);
         self = Cursor.{ view: v, pos: p_end };
         taken
@@ -158,7 +158,7 @@ exposed impl Cursor['k] {
         if p >= v.len() {
             return Option::None;
         }
-        let end = skip_while_go(&cx, v, p, in_line);
+        let end = Cursor['k]::skip_from(&cx, v, p, Cursor['k]::in_line);
         let next = if end < v.len() { end + 1usize } else { end };
         self = Cursor.{ view: v, pos: next };
         Option::Some.(v.slice(p, end))
@@ -170,8 +170,8 @@ exposed impl Cursor['k] {
     forall C where Read[C -> 'k].
     fn word(@self, &cx: C) -> Option[Str['k]] {
         let { view: v, pos: p } = self;
-        let begin = skip_while_go(&cx, v, p, is_space);
-        let end = skip_while_go(&cx, v, begin, in_word);
+        let begin = Cursor['k]::skip_from(&cx, v, p, is_space);
+        let end = Cursor['k]::skip_from(&cx, v, begin, Cursor['k]::in_word);
         self = Cursor.{ view: v, pos: end };
         if begin == end { Option::None } else { Option::Some.(v.slice(begin, end)) }
     }
@@ -183,37 +183,39 @@ exposed impl Cursor['k] {
     }
 }
 
-/// The first position from `p` on in `v` whose byte `pred` rejects, or the
-/// end. Used by `Cursor::skip_while` and `take_while`; not meant for direct
-/// use.
-forall C, 'k where Read[C -> 'k].
-fn skip_while_go(&cx: C, v: Str['k], p: usize, pred: fn(u8) -> bool) -> usize {
-    var at = p;
-    while true {
-        match v.get(&cx, at) {
-            Some(b) => if pred(b) {
-                at = at + 1usize;
-            } else {
-                return at;
-            },
-            None => {
-                return at;
-            },
+// The scanning the movements share: a bare impl, so it is named nowhere else.
+forall 'k.
+impl Cursor['k] {
+    /// The first position from `p` on in `v` whose byte `pred` rejects, or the
+    /// end. Used by `skip_while` and `take_while`.
+    forall C where Read[C -> 'k].
+    fn skip_from(&cx: C, v: Str['k], p: usize, pred: fn(u8) -> bool) -> usize {
+        var at = p;
+        while true {
+            match v.get(&cx, at) {
+                Some(b) => if pred(b) {
+                    at = at + 1usize;
+                } else {
+                    return at;
+                },
+                None => {
+                    return at;
+                },
+            }
         }
+        at
     }
-    at
-}
 
-/// Whether `b` belongs to a line rather than ending it. Used by
-/// `Cursor::line`; not meant for direct use.
-fn in_line(b: u8) -> bool {
-    b != b'\n'
-}
+    /// Whether `b` belongs to a line rather than ending it. Used by `line`.
+    fn in_line(b: u8) -> bool {
+        b != b'\n'
+    }
 
-/// Whether `b` belongs to a word rather than separating words. Used by
-/// `Cursor::word`; not meant for direct use.
-fn in_word(b: u8) -> bool {
-    !is_space(b)
+    /// Whether `b` belongs to a word rather than separating words. Used by
+    /// `word`.
+    fn in_word(b: u8) -> bool {
+        !is_space(b)
+    }
 }
 
 /// A cursor is a source of the text after it; moving never passes the end.

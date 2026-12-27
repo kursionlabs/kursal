@@ -37,7 +37,8 @@ use core::option::{Option, Result};
 use core::str::Str;
 use core::ascii::is_digit;
 use core::mem::enum_variant;
-use core::atof::{double, parse_float, single};
+use core::atof_impl::{double, parse_float, single};
+use core::scan::{matched, missing, scan_digits};
 
 /// Why text did not parse.
 exposed enum ParseErrorKind {
@@ -104,53 +105,6 @@ fn parse_all(&cx: C, text: Str['k]) -> Result[T, ParseError] {
         },
         Err(e) => Result::Err.(e),
     }
-}
-
-/// The error for a value that needed a byte at `at` and found `found`.
-/// Used by the instances here; not meant for direct use.
-fn missing(found: Option[u8], at: usize) -> ParseError {
-    let kind = match found {
-        Some(_b) => ParseErrorKind::Unexpected,
-        None => ParseErrorKind::End,
-    };
-    ParseError.{ kind, at }
-}
-
-/// The decimal number of the digits of `src` from `from` on, at most
-/// `limit`, and where they end; without moving `src`. Used by the integer
-/// instances; not meant for direct use.
-forall S, C where Scan[S, C].
-fn scan_digits(&cx: C, &src: S, from: usize, limit: u64) -> Result[(u64, usize), ParseError] {
-    let first = Scan[S, C]::peek_at(&cx, &src, from);
-    let leads = match first {
-        Some(b) => is_digit(b),
-        None => false,
-    };
-    if !leads {
-        return Result::Err.(missing(first, from));
-    }
-    var value = 0u64;
-    var at = from;
-    var more = true;
-    while more {
-        match Scan[S, C]::peek_at(&cx, &src, at) {
-            Some(b) => if is_digit(b) {
-                let digit = (b - b'0') as u64;
-                // `limit - digit` wraps for a digit past `limit`.
-                if digit > limit || value > (limit - digit) / 10u64 {
-                    return Result::Err.(ParseError.{ kind: ParseErrorKind::Overflow, at });
-                }
-                value = value * 10u64 + digit;
-                at = at + 1usize;
-            } else {
-                more = false;
-            },
-            None => {
-                more = false;
-            },
-        }
-    }
-    Result::Ok.((value, at))
 }
 
 /// An unsigned number of at most `limit` at the front of `src`, moving past
@@ -269,25 +223,6 @@ instance Parse[isize, S, C] {
     fn parse(&cx: C, @src: S) -> Result[isize, ParseError] {
         parse_signed(&cx, @src, isize::MAX as u64).map(|v| v as isize)
     }
-}
-
-/// How many bytes of `word` the bytes of `src` from `from` on match, counted
-/// from the start of `src`. Used by the `bool` and float instances; not
-/// meant for direct use.
-forall S, C where Scan[S, C].
-fn matched(&cx: C, &src: S, from: usize, word: Str['static]) -> usize {
-    var i = 0usize;
-    while i < word.len() {
-        let same = match Scan[S, C]::peek_at(&cx, &src, from + i) {
-            Some(b) => b == word.byte_or_zero(&(), i),
-            None => false,
-        };
-        if !same {
-            return from + i;
-        }
-        i = i + 1usize;
-    }
-    from + i
 }
 
 /// A `bool` is `true` or `false`.
