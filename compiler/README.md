@@ -104,6 +104,7 @@ after the generated C and helper sources; flags declared by dependencies are inc
 three `alloc` allocates, resizes and frees with: the C defines `kur_heap_allocate`,
 `kur_heap_reallocate` and `kur_heap_free`, which `alloc::heap` calls, as those functions'
 names ([`docs/packages.md`](../docs/packages.md)). At most one package of a build supplies each.
+C names that start with `kur_` are the toolchain's: no other package declares an extern under one.
 The compiler prints a source line and caret below a located error; `KURSAL_DIAGNOSTICS=short`
 retains the one-line form used by the reference comparison tests. `--help`, command `--help`,
 and `--version` are available without building a package.
@@ -946,11 +947,19 @@ stage.
 
 These are the places where Kursal differs from what one might expect.
 
-- **Names.** Keywords cannot be field, method or variable names: `use export module struct tuple
+- **Names.** Keywords cannot be field, method or variable names: `use export struct tuple
   enum type premise fn extern impl trait instance const forall where as exposed unsafe closure exists
-  foreach of in for while break continue if else match let var mut return pack true false self _`. Fields here are named
+  foreach of in for while break continue if else match let var return pack true false self _`. Fields here are named
   `ty`, `is_unsafe`, `home`, `quantifier`, `trait_name` and the like instead, and a premise held in a
   local is `required` (a core one) or `written` (one as the source writes it).
+- **Lang items.** What a string literal, `for`, `?`, an f-string, an atomic operation and an entry
+  need from the library is found by its path in package `core` (`resolve/lang.kur`, `lang.py`):
+  `core::str::Str`, `core::option::Option`, `core::iter::Iterate`, `core::fmt::Format` and the rest,
+  never through the scope of the module that uses the feature, so a module's own `Option` or `Str`
+  changes nothing. In a build without `core` such a feature is an error at its use (`a string literal
+  needs package core in the build`). `Dispose` and `Discharge` are named in every module: they are
+  core's, and no other declaration, type parameter or import takes either name, so the trait this
+  compiler uses to discharge premises is `DischargePremise`.
 - **A linear type's name ends with `!`.** `struct Buffer! { ... }` declares the name `Buffer!`, and
   every reference spells it: `Buffer!`, `Buffer!::new()`, `Buffer!.{ ... }`, `Polled!::Running(x)`,
   `use std::buffer::Buffer!;`, `impl Buffer!`, `Option[Buffer!]`; an alias of one ends with
@@ -1215,7 +1224,7 @@ These are the places where Kursal differs from what one might expect.
   returns `exists 'k. ...` and is opened by `let exists 'k. ...`, or `var exists 'k. cx = Domain!::new(hash_seed());` to lend what it binds. An opening's
   names and an `exists` type's binders are distinct and new where they are written: never `'static`,
   a brand parameter, an earlier opening still in scope or an enclosing `exists`'s binder. A trait may
-  take a brand as a parameter (`forall D, 'k. trait Discharge`, `instance Discharge[Checker['k], 'k]`). Only a
+  take a brand as a parameter (`forall D, 'k. trait DischargePremise`, `instance DischargePremise[Checker['k], 'k]`). Only a
   declaration quantifies brands: a function value's type `fn(T1, ..., Tn) -> R` quantifies nothing,
   and KURS's `fn` names every brand of its function, each in scope where the value is made. A function
   named bare as a value (`let f = g;`) has its brands inferred from how the value is used, like its

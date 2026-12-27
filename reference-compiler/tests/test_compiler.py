@@ -1389,6 +1389,18 @@ RESOLUTION_ERRORS: tuple[tuple[dict[str, str], str], ...] = (
     (app("forall A, B. trait Pairing { fn sum(a: A, b: B) -> u32; }\nfn f() -> u32 { Pairing[u32, u32, bool]::sum(1u32, 2u32) }\n"), "app"),
     (app("forall X. fn id(x: X) -> X { x }\nfn f() -> u8 { id[u8 -> u8](1u8) }\n"), "app"),
     (app("forall X, Y. struct Pair { a: X, b: Y }\nfn f() -> u32 { let p = Pair[u8 -> u32].{ a: 1u8, b: 2u32 }; 0u32 }\n"), "app"),
+    # the prelude's names are core's: no declaration, type parameter or import takes one, and in a build
+    # without core one names nothing
+    (app("trait Dispose { fn dispose(self: Self) -> u32; }\n"), "app"),
+    (app("forall Discharge. fn f(x: Discharge) -> Discharge { x }\n"), "app"),
+    (app("use lib::shapes::Point as Dispose;\n"), "app"),
+    (app("forall T where Dispose[T -> ()]. fn f(x: T) -> T { x }\n"), "app"),
+    # an extern under a C name the toolchain's
+    (app('extern "C" fn kur_helper() -> u32;\n'), "app"),
+    # a package's name is one path segment, and a toolchain package's name is that package's alone
+    (app("", {"lib/kur.toml": manifest("core::option")}), "app"),
+    (app("", {"lib/kur.toml": manifest("my-lib")}), "app"),
+    (app("", {"lib/kur.toml": manifest("std")}), "app"),
 )
 
 

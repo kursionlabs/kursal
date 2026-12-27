@@ -69,6 +69,9 @@ VISIBILITY_ERRORS = (
 CONTEXT = "use std::arena::Domain!;\nuse std::buffer::Buffer!;\nuse std::fmt::Write;\nuse std::str::Str;\n"
 
 INFERENCES = (
+    # A module's own Option and Str change nothing that `?` and a string literal mean.
+    ("forall T. enum Option { Some(T), None }\nforall 'k. struct Str { n: u32 }\n"
+     'fn f(x: core::option::Option[u32]) -> core::option::Option[u32] { let s = "hi"; let y = x?; core::option::Option::Some.(y) }\n'),
     # An argument that diverges fits any parameter, as a `let`'s value does.
     'fn g(x: u32) -> u32 { x }\nfn f() -> u32 { g(return 1u32) }\nfn h() -> u32 { let x: u32 = return 2u32; x }\n',
     'fn f(x: i8) -> u32 { match x { -128i8..=-1i8 => 0u32, 0i8 => 1u32, _ => 2u32 } }\n',
@@ -282,6 +285,16 @@ INFERENCES = (
 )
 
 INFER_ERRORS = (
+    # A string literal and a for loop need core's Str, Iterate and Option, by their paths in core: a
+    # package's own `str` module, or a dependency aliased `std`, supplies nothing.
+    ('fn f() -> u32 { let s = "hi"; 0u32 }\n', "1:25: a string literal needs package core in the build"),
+    ('fn f(it: u32) { var i = it; for x in @i { } }\n', "a for loop needs package core in the build"),
+    ({"a/kur.toml": manifest("a"), "a/lib.kur": 'fn f() -> u32 { let s = "hi"; 0u32 }\n',
+      "a/str.kur": "forall 'k. exposed struct Str { n: usize }\n"}, "a string literal needs package core in the build"),
+    ({"a/kur.toml": '[package]\nname="a"\nsource_root="."\n[dependencies.std]\npath="../mystd"\n',
+      "a/lib.kur": 'fn f() -> u32 { let s = "hi"; 0u32 }\n',
+      "mystd/kur.toml": manifest("mystd"), "mystd/lib.kur": "export package::str;\n",
+      "mystd/str.kur": "forall 'k. exposed struct Str { n: usize }\n"}, "a string literal needs package core in the build"),
     # An f-string lends a place, `{&x}`, and formats a value, `{e}`: no temporary is lent in one.
     ('use std::io::stdout;\nuse std::fmt::Write;\nfn g() -> u32 { 3u32 }\n'
      'fn main() -> i32 {\n    let out = stdout().writef(f"{&(g())}");\n    out.dispose().ignore();\n    0i32\n}\n',

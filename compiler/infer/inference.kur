@@ -35,6 +35,7 @@ use package::types::literals::valid_literal;
 use package::kurs::core::{ForeachType, Kind, Member, Meta, MetaKind, ModuleId, Name, Param, Premise, Program, Seq, Tables, Type, TypeDecl};
 use package::kurs::core as C;
 use package::resolve::resolver::{Decl, NameRef, Named, Owner, Resolver, Target, listed};
+use package::resolve::lang;
 use package::sigs::signatures::{ConstValue, InstanceSig, Sig, Signatures, const_type, new_scope};
 use package::syntax::ast as S;
 use package::syntax::ast::{Expr, Pattern, Pos, Statement, no_pos};
@@ -1863,12 +1864,12 @@ impl Body['k] {
 
     // An f-string placeholder: a `&'static str` is written as it is, any other value by its `Format`.
     fn placeholder_known(self, @cx: Domain!['k], p: PlaceholderWait['k], pos: Pos) {
-        if equal(@cx, zonk(@cx, self.table(&cx), p.value), self.static_str(@cx)) {
+        if equal(@cx, zonk(@cx, self.table(&cx), p.value), self.static_str(@cx, pos)) {
             self.results(&cx).static_parts.insert(@cx, p.id);
         } else {
             let args = ArenaVec::two(@cx, p.value, p.writer);
             args.push(@cx, p.context);
-            self.require(@cx, self.library(@cx, "Format"), args, pos);
+            self.require(@cx, self.lang(@cx, "Format", pos), args, pos);
         }
     }
 
@@ -2211,8 +2212,12 @@ impl Body['k] {
         self.calls_to_finish.push(@cx, id);
     }
 
-    fn library(self, @cx: Domain!['k], name: Str['static]) -> Name['k] {
-        self.inf.copy(&cx).sigs.name(@cx, self.inf.copy(&cx).sigs.library(@cx, self.home, Str::from_static(&cx, name)))
+    // The name of the lang item `item`, needed at `pos`.
+    fn lang(self, @cx: Domain!['k], item: Str['static], pos: Pos) -> Name['k] {
+        match self.inf.copy(&cx).sigs.lang(@cx, item) {
+            Ok(d) => self.inf.copy(&cx).sigs.name(@cx, d),
+            Err(message) => self.fail(&cx, Buffer!::new().write(&cx, message), pos),
+        }
     }
 
     // The local `name`, used at `pos`.
@@ -2867,13 +2872,13 @@ impl Body['k] {
                 None => self.literal(@cx, MetaKind::Float, l.pos),
             },
             Bool => self.table(&cx).bool_type(@cx),
-            Str => self.static_str(@cx),
+            Str => self.static_str(@cx, l.pos),
         }
     }
 
     /// `Str['static]`, the type of a string literal.
-    fn static_str(self, @cx: Domain!['k]) -> Type['k] {
-        self.table(&cx).named(@cx, self.library(@cx, "Str"), ArenaVec::one(@cx, self.table(&cx).skolem(@cx, self.table(&cx).name(@cx, "static"))))
+    fn static_str(self, @cx: Domain!['k], pos: Pos) -> Type['k] {
+        self.table(&cx).named(@cx, self.lang(@cx, "Str", pos), ArenaVec::one(@cx, self.table(&cx).skolem(@cx, self.table(&cx).name(@cx, "static"))))
     }
 
     /// Each `{x}` of the f-string needs `Format[X, W, C]`, for `W` the `writer` it is written into and `C`
@@ -2963,7 +2968,7 @@ impl Body['k] {
         };
         let context = self.place_type(@cx, place, false, Str::from_static(&cx, "&"));
         let out = self.expr(@cx, c.args.at(&cx, 1usize));
-        self.require(@cx, self.library(@cx, "Write"), ArenaVec::one(@cx, out), c.pos);
+        self.require(@cx, self.lang(@cx, "Write", c.pos), ArenaVec::one(@cx, out), c.pos);
         let unit = self.record(@cx, f.id, f.pos, self.expr_fstring(@cx, f, out, context));
         self.results(&cx).calls.insert(@cx, c.id, Callee::FStringWrite.(f, place));
         out
@@ -3480,10 +3485,10 @@ impl Body['k] {
         }
         let it = self.place_type(@cx, operand, false, Str::from_static(&cx, "&mut"));
         let item = new_meta(@cx, self.table(&cx));
-        let next = TraitCall.{ trait_name: self.library(@cx, "Iterate"), method: self.table(&cx).name(@cx, "next"), targs: ArenaVec::two(@cx, it, item), receiver: Option::None };
+        let next = TraitCall.{ trait_name: self.lang(@cx, "Iterate", f.pos), method: self.table(&cx).name(@cx, "next"), targs: ArenaVec::two(@cx, it, item), receiver: Option::None };
         self.results(&cx).next_calls.insert(@cx, f.id, next);
         self.require(@cx, next.trait_name, next.targs, f.pos);
-        let option = self.table(&cx).named(@cx, self.library(@cx, "Option"), ArenaVec::one(@cx, item));
+        let option = self.table(&cx).named(@cx, self.lang(@cx, "Option", f.pos), ArenaVec::one(@cx, item));
         self.results(&cx).options.insert(@cx, f.id, option);
         self.loops_to_finish.push(@cx, f.id);
         self.require_visible_shape(@cx, option, f.pos);
@@ -3987,8 +3992,8 @@ impl Body['k] {
             self.fails(&cx, "? needs the operand and the function result to be the same Option or Result of core::option", pos);
         }
         let result = family.is(&cx, "result");
-        let ok = Str::from_static(&cx, if result { "Ok" } else { "Some" });
-        let error = Str::from_static(&cx, if result { "Err" } else { "None" });
+        let ok = Str::from_static(&cx, if result { lang::OK } else { lang::SOME });
+        let error = Str::from_static(&cx, if result { lang::ERR } else { lang::NONE });
         let td = self.inf.copy(&cx).types.program.types.at(&cx, name);
         self.unify_at(@cx, self.variant_type(@cx, td, args, error), self.variant_type(@cx, td, other_args, error), pos);
         self.results(&cx).try_kinds.insert(@cx, t.id, family);
@@ -4009,9 +4014,9 @@ impl Body['k] {
     // other.
     fn family(self, &cx: Domain!['k], ty: Type['k]) -> Str['k] {
         match ty.kind(&cx) {
-            Named(name, _args) => if name.is(&cx, "core::option::Option") {
+            Named(name, _args) => if lang::is_lang(&cx, name.text(), "Option") {
                 Str::from_static(&cx, "option")
-            } else if name.is(&cx, "core::option::Result") {
+            } else if lang::is_lang(&cx, name.text(), "Result") {
                 Str::from_static(&cx, "result")
             } else {
                 Str::from_static(&cx, "")
@@ -4633,7 +4638,7 @@ impl Body['k] {
             self.annotate_call(@cx, c.id, Callee::TypedBuiltin.(name, target));
             self.table(&cx).ptr(@cx, target)
         } else if name.is(&cx, "fence") {
-            let unit = self.check(@cx, c.args.at(&cx, 0usize), Option::Some.(self.table(&cx).named(@cx, self.library(@cx, "Ordering"), ArenaVec::new(@cx))));
+            let unit = self.check(@cx, c.args.at(&cx, 0usize), Option::Some.(self.table(&cx).named(@cx, self.lang(@cx, "Ordering", c.pos), ArenaVec::new(@cx))));
             self.table(&cx).unit(@cx)
         } else if C::is_bit_count(&cx, name) {
             let arg = c.args.at(&cx, 0usize);
@@ -4931,7 +4936,7 @@ impl Body['k] {
             } else if code == b'N' {
                 self.table(&cx).usize_type(@cx)
             } else {
-                self.table(&cx).named(@cx, self.library(@cx, "Ordering"), ArenaVec::new(@cx))
+                self.table(&cx).named(@cx, self.lang(@cx, "Ordering", pos), ArenaVec::new(@cx))
             };
             self.unify_at(@cx, w.operands.at(&cx, i), want, pos);
             i = i + 1usize;

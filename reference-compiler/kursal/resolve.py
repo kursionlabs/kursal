@@ -28,6 +28,7 @@ from . import syntax as S
 from .sexpr import KursError, Position, counted, located
 from .core import BIT_COUNTS, FLOAT_OPS, ModuleId, new_compilation
 from .parser import KEYWORDS
+from .lang import CORE, LANG_ITEMS, PRELUDE, canonical, needs_core
 
 PRIMS = {"i8", "i16", "i32", "i64", "isize", "u8", "u16", "u32", "u64", "usize", "f32", "f64", "bool"}
 # Always in scope, like the primitives: the type `Never` and the traits.
@@ -50,19 +51,14 @@ def sealed(name: str) -> bool:
 
 def nameable(name: str) -> bool:
     """Whether a path can name a module or package `name`: a name, and neither a keyword nor sealed."""
-    return re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", name) is not None and name not in KEYWORDS and not sealed(name)
+    return (re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", name) is not None and name not in KEYWORDS and not sealed(name)
+            and name not in PRELUDE)
 
 
 NOT_NAMEABLE = "it must be a name, and neither a keyword nor compiler-sealed"
 
-
-# Library items in scope in every module, under their own name, unless the module binds the name: the
-# home library, the path there, and the path through std (as `sigs.LIBRARY`). A value's life ends with
-# `dispose` everywhere, as it did with an inherent method, and a receipt's with `discharge`.
-EVERYWHERE = {name: ("core", ("dispose", name), ("dispose", name)) for name in ("Dispose", "Discharge")}
 # The builtin types an impl may give methods, as it may a primitive: `impl NonNull[T]` in core::ptr.
 OWNED_BUILTINS = {"NonNull"}
-CORE = "core"
 # Resolution, and then signatures, report at most this many errors, in source order, and how many more they found.
 ERROR_LIMIT = 20
 LIB = Path(os.environ.get("KURSAL_LIB") or Path(__file__).resolve().parents[2] / "lib")
@@ -249,6 +245,11 @@ TOOLCHAIN = ("core", "alloc", "libc", "std")
 # The manifest keys of the C hooks, which only a trusted package may use, each with how a message names it.
 TRUST_HOOKS = {"runtime": "[package.runtime]", "heap": "[package.heap]", "link_flags": "link_flags",
                "c_sources": "c_sources"}
+
+
+# The C names only the toolchain declares externs under: `alloc::heap`'s `kur_heap_allocate`, which the
+# backend defines as the build's heap function, and the C the toolchain links.
+TOOLCHAIN_C_PREFIX = "kur_"
 
 
 def is_toolchain(package: Package) -> bool:
@@ -452,19 +453,22 @@ def load(path: str | Path, enforce: bool = True) -> list[Package]:
             package.files = discover(package)
             if ModuleId(package.id) not in package.files:
                 fail(f"package {package.name} has no lib.kur in {package.source_root}")
-    # A package is known by its name: in every qualified name, and `core` by its privileges. So no two
-    # packages share one, and a toolchain package's name is that package's alone.
+    # A package is known by its name: in every qualified name, and `core` by its privileges and lang
+    # items. So the name is one path segment, no two packages share one, and a toolchain package's name
+    # is that package's alone, whether or not the toolchain's library has it.
     for id, name in by_name:
         if packages[id].name != name:
             fail(f"{packages[id].manifest}: package {packages[id].name} was found as {name}; name its directory "
                  f"{packages[id].name}, or give its path")
     named: dict[str, Package] = {}
     for package in packages:
+        if not nameable(package.name):
+            fail(f"{package.manifest}: package {package.name} cannot be named in a path; {NOT_NAMEABLE}")
         other = named.setdefault(package.name, package)
         if other is not package:
             fail(f"packages {other.manifest} and {package.manifest} are both named {package.name}")
         library = (LIB / package.name).resolve()
-        if package.name in TOOLCHAIN and _exists(library / "kur.toml") and package.root != library:
+        if package.name in TOOLCHAIN and package.root != library:
             fail(f"{package.manifest}: package {package.name} has the name of the toolchain's library in {library}")
     trust(packages)
     for package in packages:
@@ -563,6 +567,8 @@ def discover(package: Package) -> dict[ModuleId, Path]:
 class Resolver:
     def __init__(self, packages: list[Package]) -> None:
         self.packages = packages
+        # The build's package core, whose lang items (`lang.LANG_ITEMS`) language features need.
+        self.core = next((p.id for p in packages if p.name == CORE), None)
         self.scopes: dict[ModuleId, Scope] = {}
         self.children: dict[ModuleId, dict[str, ModuleId]] = {}
         self.instances: list[tuple[ModuleId, S.InstanceDecl]] = []          # (ModuleId, InstanceDecl)
@@ -616,6 +622,11 @@ class Resolver:
     def declare(self, scope: Scope, decl: Decl) -> None:
         if sealed(decl.name):
             fail(f"{decl.name} is compiler-sealed", decl.node.pos)
+        if decl.name in PRELUDE and not (decl.module.package == self.core and decl.module.path == LANG_ITEMS[decl.name][0][:-1]):
+            fail(prelude_taken(decl.name), decl.node.pos)
+        if isinstance(decl.node, S.Extern) and decl.name.startswith(TOOLCHAIN_C_PREFIX) \
+                and not is_toolchain(self.packages[decl.module.package]):
+            fail(f"extern {decl.name}: a C name that starts with {TOOLCHAIN_C_PREFIX} is the toolchain's", decl.node.pos)
         if decl.name in scope.decls or decl.name in scope.imports:
             fail(f"duplicate name {decl.name}", decl.node.pos)
         scope.decls[decl.name] = decl
@@ -880,6 +891,8 @@ class Resolver:
             return self.builtin(module, path)
         if first == "package":
             target = ModuleId(module.package)
+        elif first in PRELUDE:
+            target = self.lang(first)
         elif first in scope.decls:
             target = scope.decls[first]
         elif first in scope.imports and first != importing:
@@ -891,7 +904,7 @@ class Resolver:
                     raise
                 raise ResolveError(error.message + misspelled, error.pos) from None
         else:
-            target = self.root_member(module, first) or self.glob(module, first) or self.everywhere(module, first)
+            target = self.root_member(module, first) or self.glob(module, first)
             if target is None:
                 fail(f"unknown name {'::'.join(path)}{self.unknown_hint(module, first, importing) if hint else ''}")
         for k, name in enumerate(rest):
@@ -906,16 +919,6 @@ class Resolver:
             # a member imported or exported under a name of its own is named here all the same
             self.require_exposed(target, module)
         return target
-
-    def everywhere(self, module: ModuleId, name: str) -> Optional[Target]:
-        """The library item `name` names in every module (`EVERYWHERE`), when the module's package
-        reaches its home library."""
-        if name not in EVERYWHERE:
-            return None
-        try:
-            return self.library(module, *EVERYWHERE[name])
-        except ResolveError:
-            return None
 
     def builtin(self, module: ModuleId, path: S.NamePath) -> S.BuiltinRef:
         """`builtin::name`, which only package core writes."""
@@ -1085,17 +1088,20 @@ class Resolver:
             fail(f"{alias.name}::{name} is a {member.kind}; a type alias names only its type's methods", pos)
         return member
 
-    def library(self, module: ModuleId, home: str, path: S.NamePath, std_path: S.NamePath) -> Target:
-        """A library item the compiler itself refers to (Str for string
-        literals, Write and Format for f-strings, Ordering for atomics):
-        through a direct dependency on its home library, else through std,
-        else in the module's own package."""
-        deps = self.packages[module.package].deps
-        root = home if home in deps else "std" if "std" in deps else "package"
-        return self.lookup(module, (root, *(std_path if root == "std" else path)))
+    def lang(self, item: str, pos: Optional[Position] = None) -> Target:
+        """The lang item `item` (`lang.LANG_ITEMS`): its declaration in the build's package core, by its
+        path there, whatever the using module's scope names."""
+        if self.core is None:
+            fail(needs_core(item), pos)
+        return self.lookup(ModuleId(self.core), ("package", *LANG_ITEMS[item][0]), pos)
 
 
 ARROW_ON_NON_TRAIT = "only a trait's type arguments take ->, where its outputs start"
+
+
+def prelude_taken(name: str) -> str:
+    """The error for a declaration, type parameter or import that takes a prelude name."""
+    return f"{name} is the prelude's {canonical(name)}; no other declaration, parameter or import takes the name"
 
 
 def alias_names_a_type(alias: Decl) -> str:
@@ -1155,6 +1161,9 @@ class Names:
             if sealed(name):
                 with self.reporting():
                     fail(f"{name} is compiler-sealed")
+            if name in PRELUDE:
+                with self.reporting():
+                    fail(prelude_taken(name))
         return frozenset(names)
 
     def premises(self, forall: Optional[S.Forall], types: Set[str]) -> None:
@@ -1248,7 +1257,14 @@ class Names:
             elif export and path == (name,):
                 self.r.solve(("export", self.module, name))
             elif self.r.scopes[self.module].import_pos.get(name) == start:
-                self.r.solve(("import", self.module, name))
+                target = self.r.solve(("import", self.module, name))
+                if name in PRELUDE:
+                    try:
+                        item: Optional[Target] = self.r.lang(name)
+                    except ResolveError:
+                        item = None
+                    if target != item:
+                        fail(prelude_taken(name))
 
     def fn(self, fn: S.Fn | S.Extern, types: Set[str]) -> None:
         types = types | self.params(fn.forall) if isinstance(fn, S.Fn) else types

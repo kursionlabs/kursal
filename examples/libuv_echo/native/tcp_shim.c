@@ -4,25 +4,25 @@
 #include <string.h>
 #include <uv.h>
 
-typedef struct kur_tcp_server kur_tcp_server;
-typedef struct kur_tcp_client kur_tcp_client;
+typedef struct echo_tcp_server echo_tcp_server;
+typedef struct echo_tcp_client echo_tcp_client;
 
 typedef struct {
     uv_write_t request;
-    kur_tcp_client *client;
+    echo_tcp_client *client;
     char *bytes;
     uv_buf_t buffer;
-} kur_tcp_write;
+} echo_tcp_write;
 
-struct kur_tcp_client {
+struct echo_tcp_client {
     uv_tcp_t handle; /* first: uv callbacks can recover the enclosing owner */
-    kur_tcp_server *server;
+    echo_tcp_server *server;
     unsigned pending_writes;
     int eof;
     int closing;
 };
 
-struct kur_tcp_server {
+struct echo_tcp_server {
     uv_loop_t loop;
     uv_tcp_t listener;
     int32_t (*handler)(uint8_t *context, uint8_t *client, uint8_t *bytes, size_t len);
@@ -32,17 +32,17 @@ struct kur_tcp_server {
 };
 
 static void client_closed(uv_handle_t *handle) {
-    free((kur_tcp_client *)handle);
+    free((echo_tcp_client *)handle);
 }
 
-static void close_client_when_drained(kur_tcp_client *client) {
+static void close_client_when_drained(echo_tcp_client *client) {
     if (client->eof && client->pending_writes == 0 && !client->closing) {
         client->closing = 1;
         uv_close((uv_handle_t *)&client->handle, client_closed);
     }
 }
 
-static void stop_client(kur_tcp_client *client, int32_t error) {
+static void stop_client(echo_tcp_client *client, int32_t error) {
     if (error < 0 && client->server->status == 0) client->server->status = error;
     uv_read_stop((uv_stream_t *)&client->handle);
     client->eof = 1;
@@ -50,8 +50,8 @@ static void stop_client(kur_tcp_client *client, int32_t error) {
 }
 
 static void write_done(uv_write_t *request, int status) {
-    kur_tcp_write *write = (kur_tcp_write *)request;
-    kur_tcp_client *client = write->client;
+    echo_tcp_write *write = (echo_tcp_write *)request;
+    echo_tcp_client *client = write->client;
     free(write->bytes);
     free(write);
     client->pending_writes--;
@@ -64,10 +64,10 @@ static void write_done(uv_write_t *request, int status) {
 }
 
 /* Copies the bytes before returning. Kursal may free its Buffer! immediately. */
-int32_t kur_uv_tcp_write_copy(uint8_t *raw_client, uint8_t *bytes, size_t len) {
-    kur_tcp_client *client = (kur_tcp_client *)raw_client;
+int32_t echo_uv_tcp_write_copy(uint8_t *raw_client, uint8_t *bytes, size_t len) {
+    echo_tcp_client *client = (echo_tcp_client *)raw_client;
     if (len > UINT32_MAX) return UV_EINVAL;
-    kur_tcp_write *write = malloc(sizeof *write);
+    echo_tcp_write *write = malloc(sizeof *write);
     if (!write) return UV_ENOMEM;
     write->bytes = malloc(len ? len : 1);
     if (!write->bytes) {
@@ -95,7 +95,7 @@ static void allocate_read(uv_handle_t *handle, size_t suggested, uv_buf_t *buffe
 }
 
 static void read_done(uv_stream_t *stream, ssize_t nread, const uv_buf_t *buffer) {
-    kur_tcp_client *client = (kur_tcp_client *)stream;
+    echo_tcp_client *client = (echo_tcp_client *)stream;
     if (nread > 0) {
         /* 0: keep reading, 1: close after queued writes, negative: error. */
         int32_t status = client->server->handler(client->server->context,
@@ -112,13 +112,13 @@ static void read_done(uv_stream_t *stream, ssize_t nread, const uv_buf_t *buffer
 static void listener_closed(uv_handle_t *handle) { (void)handle; }
 
 static void connection_ready(uv_stream_t *listener, int status) {
-    kur_tcp_server *server = (kur_tcp_server *)listener->data;
+    echo_tcp_server *server = (echo_tcp_server *)listener->data;
     if (status < 0) {
         server->status = status;
         uv_close((uv_handle_t *)&server->listener, listener_closed);
         return;
     }
-    kur_tcp_client *client = calloc(1, sizeof *client);
+    echo_tcp_client *client = calloc(1, sizeof *client);
     if (!client) {
         server->status = UV_ENOMEM;
         uv_close((uv_handle_t *)&server->listener, listener_closed);
@@ -144,11 +144,11 @@ static void connection_ready(uv_stream_t *listener, int status) {
 }
 
 /* Returns NULL on bind/listen failure; context remains caller-owned. */
-uint8_t *kur_uv_tcp_new(uint16_t port,
+uint8_t *echo_uv_tcp_new(uint16_t port,
     int32_t (*handler)(uint8_t *, uint8_t *, uint8_t *, size_t), uint8_t *context,
     int32_t *out_error) {
     *out_error = 0;
-    kur_tcp_server *server = calloc(1, sizeof *server);
+    echo_tcp_server *server = calloc(1, sizeof *server);
     if (!server) { *out_error = UV_ENOMEM; return NULL; }
     int status = uv_loop_init(&server->loop);
     if (status < 0) { *out_error = status; free(server); return NULL; }
@@ -182,14 +182,14 @@ uint8_t *kur_uv_tcp_new(uint16_t port,
     return (uint8_t *)server;
 }
 
-uint16_t kur_uv_tcp_port(uint8_t *raw_server) {
-    kur_tcp_server *server = (kur_tcp_server *)raw_server;
+uint16_t echo_uv_tcp_port(uint8_t *raw_server) {
+    echo_tcp_server *server = (echo_tcp_server *)raw_server;
     return server->port;
 }
 
 /* Before run(), no connection callback has executed, so only the listener exists. */
-void kur_uv_tcp_stop_and_free(uint8_t *raw_server) {
-    kur_tcp_server *server = (kur_tcp_server *)raw_server;
+void echo_uv_tcp_stop_and_free(uint8_t *raw_server) {
+    echo_tcp_server *server = (echo_tcp_server *)raw_server;
     uv_close((uv_handle_t *)&server->listener, listener_closed);
     if (uv_run(&server->loop, UV_RUN_DEFAULT) != 0) abort();
     if (uv_loop_close(&server->loop) != 0) abort();
@@ -197,8 +197,8 @@ void kur_uv_tcp_stop_and_free(uint8_t *raw_server) {
 }
 
 /* Terminal operation: every handle must close before the loop is freed. */
-int32_t kur_uv_tcp_run_and_free(uint8_t *raw_server) {
-    kur_tcp_server *server = (kur_tcp_server *)raw_server;
+int32_t echo_uv_tcp_run_and_free(uint8_t *raw_server) {
+    echo_tcp_server *server = (echo_tcp_server *)raw_server;
     int active = uv_run(&server->loop, UV_RUN_DEFAULT);
     if (active != 0) abort();
     int status = uv_loop_close(&server->loop);
