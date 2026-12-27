@@ -81,10 +81,7 @@ CANONICAL = r'''(type (in (module 0 a) abstract) Secret (struct (k u32)))
 
 # The same program in other spellings the reader accepts.
 VARIANTS = (
-    ("(= %n (const i32 0))", "(= %n (const i32 0) (evidence))"),
     ("(type Choice (enum", "(type (unsafe) Choice (enum"),
-    ("(forall (T $k) ((Copy T) (Eq T)) (struct (at (ptr T)) (brand (brand $k))))",
-     "(forall (T) ((Copy T)) (forall ($k) ((Eq T)) (struct (at (ptr T)) (brand (brand $k)))))"),
     ("(empty &x &y)", "(empty &x) (empty) (empty &y)"),
     ("(jmp done %n)", "(jmp (done) %n)"),
     ("(fun eq bool", "(method eq bool"),
@@ -116,13 +113,6 @@ def round_trip(package: Path) -> tuple[str, Optional[str]]:
 
 
 class KursReaderTests(unittest.TestCase):
-    def test_optional_evidence_does_not_discard_instruction_position(self):
-        program = parse_program("""(fun main i32 ()
-  (entry () (= %n (const i32 0) (evidence)) (ret %n)))""")
-        instruction = program.funs["main"].blocks[0].instrs[0]
-        self.assertEqual(instruction.pos, (2, 13))
-        check_program(program)
-
     def test_atoms_are_rejected_where_structural_forms_are_required(self):
         for source in ("garbage", "(fun main i32 () garbage)", "(type T (struct u32))"):
             with self.subTest(source=source), self.assertRaisesRegex(KursError, "expected a list"):

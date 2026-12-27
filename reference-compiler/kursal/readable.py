@@ -33,17 +33,17 @@ def quantifier(params: tuple[C.Param, ...], premises: tuple[C.Premise, ...]) -> 
 
 
 def lend_mode(index: int, places: frozenset[int], shared: frozenset[int]) -> str:
-    """The mode a parameter is shown with: `&` lent shared, `&mut ` lent exclusively, nothing by value."""
+    """The mode a parameter is shown with: `&` lent shared, `@` lent exclusively, nothing by value."""
     if index not in places:
         return ""
-    return "&" if index in shared else "&mut "
+    return "&" if index in shared else "@"
 
 
 def param_text(index: int, name: str, fun: C.Fun) -> str:
-    """An entry parameter: a place parameter `&x` is shown `&x` when lent shared, `&mut x` when lent
+    """An entry parameter: a place parameter `&x` is shown `&x` when lent shared, `@x` when lent
     exclusively."""
     if index in fun.places and index not in fun.shared:
-        return "&mut " + name[1:]
+        return "@" + name[1:]
     return name
 
 

@@ -16,7 +16,6 @@ use package::kurs::core::{Member, Name, Param, Seq, Tables, Type, texts};
 use package::types::ops::{children, kind_name, kurs_error, map_children};
 use package::syntax::ast::no_pos;
 use std::option::Option;
-use std::utf8::validate;
 
 // The number of characters of UTF-8 text: its bytes that do not continue a character.
 forall 'k.
@@ -345,46 +344,14 @@ fn signature_key(@cx: Domain!['k], keys: Keys['k], params: ArenaVec[Param['k], '
     encode(@cx, ArenaVec::two(@cx, encode(@cx, kinds), type_key(@cx, keys, ty, names)))
 }
 
-fn hex_value(b: u8) -> u8 {
-    if b >= b'0' && b <= b'9' { b - b'0' } else { b - b'a' + 10u8 }
-}
-
-fn is_lower_hex(b: u8) -> bool {
-    b >= b'0' && b <= b'9' || b >= b'a' && b <= b'f'
-}
-
-// The bytes a linker identity segment encodes: `m` or `d` and pairs of lowercase hex digits that
-// spell UTF-8 text. Any other segment encodes nothing.
-forall 'k.
-fn decode_segment(@cx: Domain!['k], seg: Str['k]) -> Option[Str['k]] {
-    if seg.len() < 3usize || seg.len() % 2usize == 0usize || seg.byte_or_zero(&cx, 0usize) != b'm' && seg.byte_or_zero(&cx, 0usize) != b'd' {
-        return Option::None;
-    }
-    var out = Buffer!::new();
-    var i = 1usize;
-    while i < seg.len() {
-        if !is_lower_hex(seg.byte_or_zero(&cx, i)) || !is_lower_hex(seg.byte_or_zero(&cx, i + 1usize)) {
-            out.dispose();
-            return Option::None;
-        }
-        out = out.write_byte(hex_value(seg.byte_or_zero(&cx, i)) * 16u8 + hex_value(seg.byte_or_zero(&cx, i + 1usize)));
-        i = i + 2usize;
-    }
-    let bytes = out.save(@cx);
-    if bytes.view(&cx, |&a| validate(&a)) { Option::Some.(bytes) } else { Option::None }
-}
-
-// Decode linker segments for display, then escape bytes into C identifiers.
+// A name's segments, each escaped into a C identifier.
 forall 'k.
 fn path_segments(@cx: Domain!['k], name: Str['k]) -> ArenaVec[Str['k], 'k] {
     let parts: ArenaVec[Str['k], 'k] = ArenaVec::new(@cx);
     let pieces = ArenaVec::split(@cx, name, Str::from_static(&cx, "::"));
     var i = 0usize;
     while i < pieces.len(&cx) {
-        let part = match decode_segment(@cx, pieces.at(&cx, i)) {
-            Some(bytes) => bytes,
-            None => pieces.at(&cx, i),
-        };
+        let part = pieces.at(&cx, i);
         // Escape underscores too, so punctuation cannot alias literal escapes.
         var out = Buffer!::new();
         var j = 0usize;

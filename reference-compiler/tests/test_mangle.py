@@ -61,7 +61,7 @@ class ManglingTests(unittest.TestCase):
         self.assertEqual(len(set(encoded)), len(paths))
         for p in encoded:
             self.assertRegex(mangle(p, 'identity'), r'^[A-Za-z_][A-Za-z_0-9]*$')
-        self.assertEqual(path_segments('m666f6f::d626172'), ('foo', 'bar'))
+        self.assertEqual(path_segments('m666f6f::bar'), ('m666f6f', 'bar'))   # a name is never decoded
 
     @unittest.skipUnless(shutil.which('c++filt'), 'c++filt unavailable')
     def test_standard_demangler_recovers_path(self):

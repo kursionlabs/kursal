@@ -512,12 +512,6 @@ fn parse_instr(@cx: Domain!['k], table: Tables['k], form: Form['k]) -> Instr['k]
         let i = parse_instr(@cx, table, form.at(&cx, 1usize));
         return Instr.{ lhs: i.lhs, op: i.op, args: i.args, ty: i.ty, tys: i.tys, lit: i.lit, is_unsafe: true, binders: i.binders, pos: i.pos };
     }
-    // selected evidence is not consumed yet
-    let form = if form.len(&cx) == 4usize && is_form(&cx, form.at(&cx, 3usize), "evidence") {
-        Form.{ kind: FormKind::List, text: form.text, items: form.items.slice(@cx, 0usize, 3usize), pos: form.pos }
-    } else {
-        form
-    };
     if !is_form_of(&cx, form, "=", 3usize) || !form.at(&cx, 2usize).is_list() {
         fail_on("an instruction is (= lhs (op arg*))", form);
     }
@@ -769,12 +763,10 @@ fn parse_program(@cx: Domain!['k], table: Tables['k], source: Str['k]) -> Progra
             var params: ArenaVec[Param['k], 'k] = ArenaVec::new(@cx);
             var premises: ArenaVec[Premise['k], 'k] = ArenaVec::new(@cx);
             var body = rest.at(&cx, 1usize);
-            while is_form(&cx, body, "forall") {
+            if is_form(&cx, body, "forall") {
                 let q = parse_forall(@cx, table, body.at(&cx, 1usize), body.at(&cx, 2usize));
-                params = params.clone(@cx);
-                params.append(@cx, q.params);
-                premises = premises.clone(@cx);
-                premises.append(@cx, q.premises);
+                params = q.params;
+                premises = q.premises;
                 body = body.at(&cx, 3usize);
             }
             let body = parse_type(@cx, table, body);
@@ -848,6 +840,9 @@ fn parse_program(@cx: Domain!['k], table: Tables['k], source: Str['k]) -> Progra
             while i < rest.len(&cx) {
                 let m = list_of(&cx, rest.at(&cx, i));
                 let m_clause = parse_clause(@cx, m);
+                if m_clause.home.is_some() {
+                    fail_on("an instance method is in its instance's module: (fun (unsafe)? NAME ...)", m);
+                }
                 let (m_rest, m_inline) = inline_clause(@cx, m_clause.rest);
                 let m_name = str_of(@cx, m_rest.at(&cx, 0usize));
                 methods.push(@cx, parse_fun(@cx, table, m_rest.rest(@cx, 1usize), table.intern(@cx, m_name), home, m_clause.is_unsafe, m.pos,
