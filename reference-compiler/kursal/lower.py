@@ -1411,8 +1411,7 @@ class FnLower[N: S.Fn | S.Closure | S.Foreach]:
         payload_ty = dict(shape.variants)[variant]
         payload: Optional[str]
         if not args:
-            if payload_ty != C.UNIT:
-                fail(f"variant {variant} used as a function value", self.pos)
+            assert payload_ty == C.UNIT   # inference: a variant that carries a payload is called
             payload = self.emit(C.Op.CONSTRUCT, C.UNIT, (), ty=C.UNIT)
         elif len(args) == 1:
             payload = self.expr(args[0])
@@ -1503,8 +1502,7 @@ class FnLower[N: S.Fn | S.Closure | S.Foreach]:
         if not receiver.lend:
             return receiver.value
         path = self.place_path(receiver.value)
-        if path is None:
-            fail("a lent receiver is not a place", expr.pos)
+        assert path is not None   # inference: a receiver lend lends a local or a field of one
         if receiver.lend == "&mut":
             self.unshared(path, "lent @", expr.pos)
         return path
@@ -1869,8 +1867,7 @@ class FnLower[N: S.Fn | S.Closure | S.Foreach]:
     def expr_for(self, expr: S.For) -> Optional[str]:
         assert isinstance(expr.iterator, S.Unary)
         path = self.place_path(expr.iterator.operand)
-        if path is None:
-            fail("a for loop's iterator is not a place", expr.pos)
+        assert path is not None   # inference: a for loop lends its iterator from a place
         if expr.iterator.op == "&mut":
             self.unshared(path, "lent @", expr.pos)
         call = expr.next_call
@@ -1967,9 +1964,7 @@ class FnLower[N: S.Fn | S.Closure | S.Foreach]:
             bits = C.LITERAL_BITS[shape.name]
             low, high = (-(1 << (bits - 1)), (1 << (bits - 1)) - 1) if shape.name.startswith("i") else (0, (1 << bits) - 1)
             spans: list[tuple[int, int]] = []
-            for k, cover in enumerate(covers):
-                if not cover and k != len(covers) - 1:
-                    fail("a match wildcard must come last", expr.pos)
+            for cover in covers:   # a wildcard comes last: the parser
                 for item in cover:
                     assert isinstance(item, tuple)
                     lo, hi = item
@@ -1982,9 +1977,7 @@ class FnLower[N: S.Fn | S.Closure | S.Foreach]:
         variants = dict(shape.variants)
         seen: set[str] = set()
         resolved: list[Cover] = []
-        for k, (cover, source) in enumerate(zip(covers, expr.arms)):
-            if not cover and k != len(covers) - 1:
-                fail("a match wildcard must come last", expr.pos)
+        for cover, source in zip(covers, expr.arms):   # a wildcard comes last: the parser
             names: Cover = [name for name in cover if isinstance(name, str)] or [n for n in variants if n not in seen]
             for name in names:
                 assert isinstance(name, str)
@@ -2010,8 +2003,7 @@ class FnLower[N: S.Fn | S.Closure | S.Foreach]:
         else:
             scrutinee = expr.scrutinee
             place = None
-        if expr.lent and place is None:
-            fail("match & needs a place", expr.pos)
+        assert place is not None or not expr.lent   # inference: a match lends a place
         shared = expr.lent and isinstance(expr.scrutinee, S.Unary) and expr.scrutinee.op == "&"
         if place is not None and not shared:
             self.unshared(place, "lent @", expr.pos)
@@ -2154,8 +2146,7 @@ class FnLower[N: S.Fn | S.Closure | S.Foreach]:
             operand = part.operand if isinstance(part, S.Unary) and lend else part
             if lend and index not in expr.static_parts:
                 path = self.place_path(operand)
-                if path is None:
-                    fail("{&x} in an f-string needs a local or a place", part.pos)
+                assert path is not None   # inference: a lend in an f-string is of a place
                 vty = self.substitute_type(operand.ty)
                 writer = self.emit(C.Op.TRAIT_CALL, wty, (fmt, "format", context, path, writer), tys=(vty, wty, cty))
                 continue

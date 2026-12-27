@@ -970,7 +970,7 @@ class Backend:
 
     def literal(self, ty: Prim, lit: str) -> str:
         if ty.name == "bool":
-            return "1" if lit in ("1", "true", "True") else "0"
+            return "1" if lit == "true" else "0"   # `true` or `false`: the checker (`valid_literal`)
         if ty.name in FLOATS:
             text = lit if any(c in lit for c in ".eE") else lit + ".0"
             return text + ("f" if ty.name == "f32" else "")

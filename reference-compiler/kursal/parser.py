@@ -1,7 +1,7 @@
 """A hand-written recursive-descent parser for Kursal source, building the AST of `syntax.py`.
 
-The grammar is LL(1): the current token alone decides every choice. The parser never looks further
-ahead and never backtracks.
+The current token decides every choice but one, `unsafe instance`, which looks at the next. The parser
+never backtracks.
 """
 
 from __future__ import annotations
@@ -23,8 +23,8 @@ ATTRIBUTES: dict[str, tuple[tuple[str, ...], ...]] = {
 }
 
 KEYWORDS = frozenset(
-    "use export module struct tuple enum type premise fn extern impl trait instance const forall where as exposed unsafe "
-    "closure exists foreach of in for while break continue if else match let var mut return pack true false self _".split())
+    "use export struct tuple enum type premise fn extern impl trait instance const forall where as exposed unsafe "
+    "closure exists foreach of in for while break continue if else match let var return pack true false self _".split())
 
 SCAN = re.compile(r"""
   (?P<ws>[ \t\n\v\f\r]+|//[^\n]*|/\*(?:.|\n)*?\*/)
@@ -225,11 +225,6 @@ class Parser:
         t = self.t[self.i]
         raise KursError(f"{self.filename}:{t.line}:{t.col}: {message}")
 
-    def no_and_mut(self) -> None:
-        """`&mut` is the old spelling of an exclusive lend, now `@`."""
-        if self.k == "&" and self.t[self.i + 1].kind == "mut":
-            self.fail("an exclusive lend is written `@`, not `&mut`")
-
     def enter(self) -> None:
         """One level of nesting more; `leave` ends it."""
         self.depth += 1
@@ -364,8 +359,6 @@ class Parser:
         k, start = self.k, self.pos()
         if k == "use" or k == "export":
             return self.use_decl(start)
-        if k == "module":
-            self.error(self.t[self.i], "`module` is a reserved keyword")
         if k in ("exposed", "struct", "tuple", "enum", "type"):
             return self.aggregate()
         if k == "unsafe":
@@ -525,7 +518,6 @@ class Parser:
 
     def lend_mode(self) -> str:
         """`&` (a shared lend), `@` (an exclusive one, "&mut"), or nothing: "", by value."""
-        self.no_and_mut()
         if self.eat("@"):
             return "&mut"
         return "&" if self.eat("&") else ""
@@ -873,11 +865,9 @@ class Parser:
 
     def let_stmt(self) -> S.Let:
         """`("let" | "var") ("exists" brands ".")? pattern (":" type)? "=" expr ";"`: a `var` binds names
-        that may change. `mut` is reserved, so the old `let mut` is an error that names `var`."""
+        that may change."""
         start = self.pos()
         mutable = self.next().kind == "var"
-        if self.k == "mut":
-            self.fail("a binding that may change is written `var`, not `let mut`")
         brands = self.brands() if self.eat("exists") else ()
         pattern = self.pattern()
         ty = self.type() if self.eat(":") else None
@@ -1125,7 +1115,6 @@ class Parser:
     def unary(self) -> S.Expr:
         k, start = self.k, self.pos()
         if k in ("-", "!", "*", "&", "@", "unsafe"):
-            self.no_and_mut()
             self.enter()
             self.next()
             op = "&mut" if k == "@" else k
@@ -1156,7 +1145,6 @@ class Parser:
             if k == ".":
                 self.next()
                 if self.k in ("@", "&"):
-                    self.no_and_mut()
                     lent = "&mut" if self.next().kind == "@" else "&"
                     e = S.Field(e, self.name(), start)
                     if self.k != "(":
