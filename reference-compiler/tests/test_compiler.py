@@ -2852,9 +2852,20 @@ fn main() -> i32 {
         self.assertEqual(short.stderr.count("\n"), 1)
         self.assertIn("type_mismatch.kur:6:22: type mismatch", short.stderr)
 
+    def test_paranoid_builds_check_again_and_make_the_same_c(self):
+        # `--paranoid` runs the checker after each KURS pass; on a program the passes keep well typed, the
+        # C is the same as without it. format_strings has forwarders and closures to inline.
+        texts = []
+        for flags in ((), ("--paranoid",)):
+            result = self.run_compiler("build", str(ROOT / "examples/format_strings"), "--emit-c", *flags)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            texts.append(result.stdout)
+        self.assertEqual(texts[0], texts[1])
+        self.assertIn("--paranoid", self.run_compiler("build", "--help").stdout)
+
     def test_misused_command_lines(self):
         """A command line no command takes: its usage on stderr, with status 2."""
-        build = "usage: kursal build PATH [-o OUTPUT] [--emit-c] [--single-c] [--full-lto] [--times]\n"
+        build = "usage: kursal build PATH [-o OUTPUT] [--emit-c] [--single-c] [--full-lto] [--times] [--paranoid]\n"
         c_file = "usage: kursal c FILE [--entry NAME] [--type-header HEADER (--header-type TYPE | --header-const CONST)...]\n"
         cases = [((), "Kursal compiler\n\n" + build + "       kursal COMMAND --help\n\nRun kursal --help for commands.\n"),
                  (("frob",), "unknown command frob\nRun kursal --help for commands.\n"),

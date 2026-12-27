@@ -41,7 +41,7 @@ def guard_outputs(output: Path, packages: Iterable[Package], also: Iterable[Path
                 raise SystemExit(f"error: building {output} would write over {path}, an input of package {package.name}")
 
 
-def build(package: Path, output: Path, times: bool, kurs: Optional[Path] = None, level: int = 3) -> None:
+def build(package: Path, output: Path, times: bool, kurs: Optional[Path] = None, level: int = 3, paranoid: bool = False) -> None:
     started = time.monotonic()
 
     def stage(name: str) -> None:
@@ -64,7 +64,7 @@ def build(package: Path, output: Path, times: bool, kurs: Optional[Path] = None,
         stage("KURS")
     facts = check_program(program)
     stage("check")
-    c_text = emit_c(program, facts, program.entry, runtime_of(resolver.packages), files=resolver.file)
+    c_text = emit_c(program, facts, program.entry, runtime_of(resolver.packages), files=resolver.file, paranoid=paranoid)
     stage("C")
     c_file = output.with_name(output.name + ".c")
     c_file.write_text(c_text)
@@ -87,6 +87,7 @@ def main() -> None:
     parser.add_argument("package", type=Path)
     parser.add_argument("output", type=Path)
     parser.add_argument("--times", action="store_true", help="print the time each stage takes")
+    parser.add_argument("--paranoid", action="store_true", help="check the program again after each KURS pass")
     parser.add_argument("--kurs", type=Path, metavar="PATH", help="also write the lowered program as KURS to PATH")
     parser.add_argument("-O", type=int, choices=range(4), default=3, dest="level", metavar="LEVEL",
                         help="the C compiler's optimization level, 0 to 3 (default 3)")
@@ -95,7 +96,7 @@ def main() -> None:
 
     def run() -> None:
         try:
-            build(args.package, args.output, args.times, args.kurs, args.level)
+            build(args.package, args.output, args.times, args.kurs, args.level, args.paranoid)
         except KursError as error:
             failure.append(SystemExit(f"error: {error}"))
         except BaseException as error:  # noqa: BLE001 - re-raised on the main thread

@@ -87,7 +87,9 @@ known in every call. Before any C is written, `kurs::inline` (`inline.py`) makes
 the callee's one block, in the caller's block, so no C compiler has to see across files for them: a
 call of a forwarder, whose body only passes its arguments on to one call, as `writef` does, and a call
 of a closure used once, in the function it is written in, such as the code of an f-string. The output
-is KURS the checker accepts again, and the backend's own checks run on the program as written.
+is KURS the checker accepts again, and the backend's own checks run on the program as written. The
+tests check that; a build does not, unless `--paranoid` asks it to run the checker again after each
+KURS pass (`inline`, then `copies`), which costs about as much as the first check.
 `--full-lto` links with Clang's full LTO (`-flto=full`), which optimizes the
 files as one, at several times the link time. GCC's is always full. With `--single-c`, or another C
 compiler, the C is one file, `a.out.c`, compiled whole: slower to build, a few percent faster to

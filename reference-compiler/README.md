@@ -21,7 +21,7 @@ development tools (`pyproject.toml`, `uv.lock`); mypy checks `kursal/`.
 | Inference | `infer.py`, `unify.py`, `types.py` | the type of every expression; call targets; closure captures |
 | Lowering | `lower.py`, `placeflow.py`, `promote.py` | a KURS program (`core.py`), with `&` places and block contracts |
 | Checking | `check.py` | acceptance by the core rules |
-| KURS passes | `inline.py`, `copies.py` | the checked program with calls inlined and copies propagated |
+| KURS passes | `inline.py`, `copies.py` | the checked program with calls inlined and copies propagated; with `--paranoid`, checked again after each |
 | C | `plan.py`, `cgen.py`, `mangle.py` | one C translation unit |
 
 `kurs.py` reads and writes serialized KURS (S-expressions, `sexpr.py`), and `readable.py`

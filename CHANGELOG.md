@@ -5,7 +5,7 @@ the one before; an entry says how.
 
 ## Unreleased
 
-Breaking changes since 0.1.0, each with what to change.
+Changes since 0.1.0; a breaking one says what to change.
 
 **Language**
 
@@ -37,6 +37,11 @@ Breaking changes since 0.1.0, each with what to change.
   (`core::hash::SeedHash`).
 - The arena context trait is `Place`; `Allocate` names getting memory from a source.
 - A type's implementation helpers are private to its module.
+
+**Compiler**
+
+- `kursal build --paranoid` runs the checker again after each optimization pass over KURS, so a
+  pass that breaks the program stops the build before any C is written.
 
 ## 0.1.0 (2026-12-22)
 
