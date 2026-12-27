@@ -225,8 +225,8 @@ class GraphTests(unittest.TestCase):
                         resolve(path)
 
     def test_a_dependency_without_a_path_is_found_by_name(self):
-        # By name: the toolchain library's own names first, which no root shadows; then $KURSAL_PATH,
-        # then the roots the build's root manifest lists. A dependency's own named dependencies are
+        # By name: the toolchain's names first, which no root shadows; then $KURSAL_PATH, then the
+        # roots the build's root manifest lists, then the toolchain's library for any other package. A dependency's own named dependencies are
         # found in the same roots, so one build has one answer for each name.
         def named(name, deps=(), roots=()):
             text = f'[package]\nname="{name}"\nsource_root="."\n'
@@ -266,6 +266,51 @@ class GraphTests(unittest.TestCase):
                 with self.assertRaisesRegex(ResolveError, "^" + re.escape(message.replace(str(root), str(case))) + "$"):
                     resolve(case / "app")
 
+    def test_another_package_beside_the_toolchain_comes_last(self):
+        # `toml` is installed in the toolchain's library but is not part of the toolchain: any root has
+        # it first, and another package may be named `toml`.
+        text = '[package]\nname="{}"\nsource_root="."\n'
+        files = {"app/kur.toml": text.format("app") + '[packages]\nroots = ["../vendor"]\n[dependencies.toml]\n',
+                 "app/lib.kur": ""}
+        vendored = {"vendor/toml/kur.toml": text.format("toml"), "vendor/toml/lib.kur": ""}
+        for extra, where in (({}, LIBRARIES / "toml"), (vendored, None)):
+            with self.subTest(vendored=bool(extra)), mock.patch.dict(os.environ, {"KURSAL_PATH": ""}):
+                root = tree(dict(files, **extra))
+                packages = {p.name: p.root for p in resolve(root / "app").packages}
+                self.assertEqual(packages["toml"], (where or root / "vendor/toml").resolve())
+
+    def test_a_module_or_dependency_is_named_as_a_path_writes_it(self):
+        # A module named `my-mod`, `i32` or `match` is one no path can reach.
+        for rel, segment in (("my-mod.kur", "my-mod"), ("i32.kur", "i32"), ("package.kur", "package"),
+                             ("match/lib.kur", "match"), ("a.b.kur", "a.b"), ("ok/self.kur", "self")):
+            with self.subTest(rel=rel):
+                path = app("", {f"app/{rel}": ""})
+                with self.assertRaisesRegex(ResolveError, "^" + re.escape(
+                        f"{(path / rel).resolve()}: module {segment} cannot be named in a path; it must be a name, "
+                        f"and neither a keyword nor compiler-sealed") + "$"):
+                    resolve(path)
+        for alias in ("fn", "my-lib", "u8"):
+            with self.subTest(alias=alias):
+                path = tree(dict(LIB, **{"app/lib.kur": "", "app/kur.toml": f'[package]\nname="app"\nsource_root="."\n'
+                                                                           f'[dependencies."{alias}"]\npath="../lib"\n'})) / "app"
+                with self.assertRaisesRegex(ResolveError, "^" + re.escape(
+                        f"{(path / 'kur.toml').resolve()}: dependency {alias} cannot be named in a path; it must be a "
+                        f"name, and neither a keyword nor compiler-sealed") + "$"):
+                    resolve(path)
+
+    def test_a_module_name_is_one_thing(self):
+        # `a` would be the module in a path from the root and the declaration in a path from elsewhere.
+        cases = (("fn a() -> u32 { 0 }\n", {"app/a.kur": ""}, "1:1: a is both a declaration and a module; rename one"),
+                 ("use lib::shapes as a;\n", {"app/a.kur": ""}, "1:5: a is both an import and a module; rename one"),
+                 ("exposed struct lib { x: u32 }\n", {}, "1:1: lib is both a declaration and a dependency; rename one"),
+                 ("", {"app/lib/x.kur": ""}, "kur.toml: lib is both a module and a dependency; rename one"),
+                 ("", {"app/a.kur": "fn b() -> u32 { 0 }\n", "app/a/b.kur": ""},
+                  "a.kur:1:1: b is both a declaration and a module; rename one"))
+        for source, extra, message in cases:
+            with self.subTest(message=message), self.assertRaisesRegex(ResolveError, re.escape(message) + "$"):
+                resolve(app(source, extra))
+        resolve(app("use package::a;\nexport a;\n", {"app/a.kur": ""}))
+
     def test_each_name_a_package_is_found_by_is_its_name(self):
         # Two names that find one directory, through a link: the wrong one is reported whichever comes first.
         for order in (("wrong", "right"), ("right", "wrong")):
@@ -304,13 +349,13 @@ class GraphTests(unittest.TestCase):
                      "p/run.kur": "fn main() -> i32 { 0i32 }\n"})
         self.assertEqual(resolve(root / "p").packages[0].entry_decl.name, "main")
 
-    def test_an_entry_in_a_module_named_package(self):
-        # Only a leading `package::` is the package itself: `server::package::main` is in server/package.kur.
-        root = tree({"p/kur.toml": manifest("p", entry="package::server::package::main"), "p/lib.kur": "",
+    def test_an_entry_may_start_with_package(self):
+        # A leading `package::` is the package itself, as in a path: `server::run::main` is in server/run.kur.
+        root = tree({"p/kur.toml": manifest("p", entry="package::server::run::main"), "p/lib.kur": "",
                      "p/server.kur": "fn main() -> i32 { 7i32 }\n",
-                     "p/server/package.kur": "fn main() -> i32 { 19i32 }\n"})
+                     "p/server/run.kur": "fn main() -> i32 { 19i32 }\n"})
         entry = resolve(root / "p").packages[0].entry_decl
-        self.assertEqual((entry.module.path, entry.name), (("server", "package"), "main"))
+        self.assertEqual((entry.module.path, entry.name), (("server", "run"), "main"))
 
 
 class NameTests(unittest.TestCase):
@@ -412,7 +457,12 @@ class NameTests(unittest.TestCase):
                                 ("exposed struct Never { x: i32 }\n", "1:1: Never is compiler-sealed$"),
                                 ("exposed struct u8 { x: i32 }\n", "1:1: u8 is compiler-sealed$"),
                                 ("fn Atomic() -> i32 { 0 }\n", "1:1: Atomic is compiler-sealed$"),
-                                ("use lib::shapes::Point as bool;\n", "1:5: bool is compiler-sealed$")):
+                                ("use lib::shapes::Point as bool;\n", "1:5: bool is compiler-sealed$"),
+                                # nor is a type parameter one
+                                ("forall u8. fn f(x: u8) -> u8 { x }\n", "1:12: u8 is compiler-sealed$"),
+                                ("forall T, Never. exposed struct P { x: T }\n", "1:18: Never is compiler-sealed$"),
+                                ("exposed struct P { x: u32 }\nforall Copy. impl P { fn f(self) -> u32 { 0 } }\n",
+                                 "2:14: Copy is compiler-sealed$")):
             with self.subTest(source=source), self.assertRaisesRegex(ResolveError, message):
                 resolve(app(source))
 
