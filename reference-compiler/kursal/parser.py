@@ -327,20 +327,23 @@ class Parser:
         self.expect(".")
         return tuple(brands), tuple(positions)
 
-    def forall_param(self) -> str:
-        if self.k == "NAME":
-            return self.name()
-        return self.expect("BRAND").text
+    def forall_params(self) -> list[str]:
+        """`PARAM ("," PARAM)*`, its type parameters before its brands, as written types give them."""
+        params: list[str] = []
+        while not params or self.eat(","):
+            if self.k == "NAME":
+                if params and params[-1].startswith("'"):
+                    self.fail("a type parameter comes before every brand")
+                params.append(self.name())
+            else:
+                params.append(self.expect("BRAND").text)
+        return params
 
     def forall(self) -> S.Forall:
         self.expect("forall")
-        params, determined, premises = [self.forall_param()], [], []
-        while self.eat(","):
-            params.append(self.forall_param())
+        params, determined, premises = self.forall_params(), [], []
         if self.eat("->"):
-            determined = [self.forall_param()]
-            while self.eat(","):
-                determined.append(self.forall_param())
+            determined = self.forall_params()
         if self.eat("where"):
             premises = [self.premise()]
             while self.eat(","):

@@ -38,10 +38,10 @@ class TypeArgumentKindTests(unittest.TestCase):
                                 'fn bad(x: Box[' + arg + ']) -> () { () } fn main() -> i32 { 7i32 }', 7)
 
     def test_valid_nominal_brand_and_type_arguments(self):
-        self.run_source('''forall 'a, T. exposed struct Tagged { witness: core::cap::Brand['a], value: T }
+        self.run_source('''forall T, 'a. exposed struct Tagged { witness: core::cap::Brand['a], value: T }
             fn main() -> i32 {
                 let exists 'a. witness = core::cap::fresh();
-                let value: Tagged['a, i32] = Tagged.{ witness, value: 7i32 };
+                let value: Tagged[i32, 'a] = Tagged.{ witness, value: 7i32 };
                 value.value
             }''', 7)
 
