@@ -51,6 +51,18 @@ of `$KURSAL_PATH`, or in two `roots`, is an error (`.../kur.toml: package util i
 ...; give its path`), as are a name found nowhere and a package whose name is not the one it was
 found by.
 
+Another package sees what the root module exports: modules (`export io;`), whose every
+declaration it can then name, and the names a module re-exports (`export sort_impl::{sort_stable_at,
+sort_unstable_at};`). A module that is not exported is private to its package: its functions,
+constants and types are named only inside the package (`unknown or private member sys of std`). That
+is how a library keeps a helper named by a path out of its API: in a module it does not export,
+which may be a small one its modules share (`std::sys`), or the one a public module re-exports its
+API from (`alloc::collections::vec` from `vec_impl`), so the documentation lists the API under the
+public path and leaves the helpers out. What is reached through a type, its methods, its fields and
+its construction, follows exposure instead, wherever the type is named: an `impl` block that is
+bare or `exposed(scope)`, and a struct or enum that is not exposed. A trap or diagnostic names a
+function by the module that declares it (`alloc::collections::vec_impl::VecIn!::at`).
+
 Dependencies may form a cycle: two packages may depend on each other, as
 [`examples/toy_kernel`](../examples/toy_kernel/kur.toml) and
 [`examples/toy_arch`](../examples/toy_arch/kur.toml) do. A build reads the manifests it reaches from

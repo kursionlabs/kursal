@@ -79,8 +79,9 @@ documents `libc` as a dependency of `std`, and its module pages hold their
 overviews and `libc::thread`'s raw `Thread!`), and are plumbing rather than
 interface. The members of an `impl` block not exposed to every package (a
 bare one, or `exposed(scope)`) are left out too, as no part of the public
-API. Free functions, constants and types cannot be hidden, so every other
-declaration of a public module is listed.
+API. Nor are modules the package does not export, which is how a package hides
+its free functions, constants and types ([packages](packages.md)), so every
+other declaration of a public module is listed.
 
 ## Re-exported modules
 
