@@ -41,7 +41,7 @@ from .resolve import Resolver, listed
 from .entry import entry_wrapper
 from .termination import check_mono_termination
 from .types import (apart, brand_name, checked_only, contains, equal, foreach_item, function_types, mapped_component, mapped_operand,
-                    pointer_cast_fits, Surface, Types, free_brands, subst)
+                    bool_cast_fits, pointer_cast_fits, Surface, Types, free_brands, subst)
 
 ORDERINGS = {"Relaxed": "relaxed", "Acquire": "acquire", "Release": "release", "AcqRel": "acq_rel",
              "SeqCst": "seq_cst"}
@@ -268,6 +268,7 @@ class Lowering:
         self.value_types: dict[int, dict[str, C.Type]] = {}
         # Each function's blocks where paths meet: label -> where in the source, for place-flow messages.
         self.sites: dict[int, dict[str, str]] = {}
+        self.callees: dict[int, dict[str, frozenset[int]]] = {}
         self.required_places: set[int] = set()
         # Functions that take lent closures, lowered only as specializations: name -> (Sig, node, module).
         self.lent_takers: dict[str, tuple[Sig, S.Fn, C.ModuleId]] = {}
@@ -475,7 +476,7 @@ class Lowering:
         """Plans `fun`'s place contracts, promotes its branded roots, sets its package binders apart and
         forms it. An instance method's outer parameters and premises are its `instance`'s."""
         program = self.program
-        flow.plan(fun, instance, diagnose=True, sites=self.sites.pop(id(fun), {}))
+        flow.plan(fun, instance, diagnose=True, sites=self.sites.pop(id(fun), {}), callees=self.callees.pop(id(fun), {}))
         try:
             helpers = promote_locals(fun, self.types, (instance.params if instance else ()) + fun.params,
                                      (instance.premises if instance else ()) + fun.premises,
@@ -570,6 +571,8 @@ class FnLower[N: S.Fn | S.Closure | S.Foreach]:
         # Where paths meet, for place-flow messages: a block's label, or `source>target` for one edge, ->
         # where in the source.
         self.sites: dict[str, str] = {}
+        # each function value called, by its value: the parameters it lends shared, as a named function's
+        self.callees: dict[str, frozenset[int]] = {}
         self.loops: list[Loop] = []
         self.cur: Optional[BlockB] = None
         self.vty: dict[str, C.Type] = {}
@@ -675,6 +678,9 @@ class FnLower[N: S.Fn | S.Closure | S.Foreach]:
                 fail("an unsafe cast cannot reinterpret an enum or a NonNull, whose layout the compiler chooses", pos)
             elif not pointer_cast_fits(self.types, target, ty):
                 fail("an unsafe cast converts a pointer only to or from a pointer or an integer", pos)
+            elif not bool_cast_fits(self.types, target, ty):
+                fail("nothing is cast to a bool, and a bool is cast only to its byte, u8 or i8; "
+                     "compare a number instead, `x != 0`", pos)
         elif isinstance(op, C.AtomicOp) and pointee is not None:
             kind = op.kind
             if kind.startswith("fetch_") and not self.types.atomic_available("AtomicInteger", pointee, self.sig.premises):
@@ -1068,6 +1074,7 @@ class FnLower[N: S.Fn | S.Closure | S.Foreach]:
         if any(not free_brands(t) <= brands for _, t in self.locals):
             self.lowering.value_types[id(fun)] = dict(self.vty)
         self.lowering.sites[id(fun)] = self.sites
+        self.lowering.callees[id(fun)] = self.callees
         return fun
 
     def identity_args(self) -> tuple[C.Type, ...]:
@@ -1265,8 +1272,10 @@ class FnLower[N: S.Fn | S.Closure | S.Foreach]:
             p = self.expr(expr.operand)
             return None if p is None else self.emit(C.Op.PTR_LOAD, self.substitute_type(expr.ty), (p,), node=expr)
         ty = self.substitute_type(expr.ty)
-        if op == "-" and isinstance(expr.operand, S.Lit) and expr.operand.kind in ("int", "float"):
-            # An integer's -0 is 0, which is how a literal spells it; a float's keeps its sign.
+        if op == "-" and expr.group is None and isinstance(expr.operand, S.Lit) and expr.operand.kind in ("int", "float"):
+            # A minus right before a number literal is part of it, `-128i8`; `-(128i8)` negates a literal
+            # that must fit on its own. An integer's -0 is 0, which is how a literal spells it; a float's
+            # keeps its sign.
             if expr.operand.kind == "int" and expr.operand.value == 0:
                 return self.emit(C.Op.CONST, ty, ty=ty, lit="0")
             return self.emit(C.Op.CONST, ty, ty=ty, lit="-" + str(expr.operand.value))
@@ -1526,6 +1535,7 @@ class FnLower[N: S.Fn | S.Closure | S.Foreach]:
                 assert callee_value is not None
                 signature = self.vty[callee_value]
                 assert isinstance(signature, C.Fn)
+                self.callees[callee_value] = signature.shared
                 return (callee_value,), (), signature.unsafe
 
     def emit_call(self, expr: S.Call, call: FnCall | TraitCall | ValueCall | ClosureCall | LentClosureCall,

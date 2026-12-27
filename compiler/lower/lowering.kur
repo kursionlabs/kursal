@@ -23,7 +23,7 @@ use std::str::Str;
 use std::arena::{Domain!, append_decimal, ref_in};
 use std::buffer::Buffer!;
 use std::fmt::Write;
-use package::check::checker::{Checker, checked_only, contains, function_types, is_never, pointer_cast_fits};
+use package::check::checker::{Checker, bool_cast_fits, checked_only, contains, function_types, is_never, pointer_cast_fits};
 use package::types::formation::Formation;
 use package::kurs::core::{ArithOp, AtomicOp, BitsOp, Block, Data, Edge, EqualityOp, Exposure, Extern, FnType, Fun, Inline, Instance, Instr, Kind, ModuleId, Name, Op, Operand, OrderOp, Param, Program, Seq, Tables, Terminator, Type, TypeKind, operands, overlap, written_operands};
 use package::kurs::core as C;
@@ -549,6 +549,8 @@ exposed struct Lowering {
     value_types: ArenaMap[usize, ArenaMap[Name['k], Type['k], Unkeyed, 'k], Unkeyed, 'k],
     // a function (by `fun_key`) -> where its paths meet in the source (`FnLower::sites`)
     sites: ArenaMap[usize, ArenaMap[Str['k], Str['k], Unkeyed, 'k], Unkeyed, 'k],
+    // a function (by `fun_key`) -> the shared parameters of each function value it calls (`FnLower::callees`)
+    callees: ArenaMap[usize, ArenaMap[Str['k], ArenaVec[usize, 'k], Unkeyed, 'k], Unkeyed, 'k],
     // functions that take lent closures, lowered only as specializations: name -> its signature, node and
     // module
     lent_takers: ArenaMap[Name['k], (Sig['k], S::Fn['k], ModuleId['k]), Unkeyed, 'k],
@@ -1064,8 +1066,9 @@ impl Lowering['k] {
             None => false,
         };
         let key = fun_key(fun);
-        flow.plan(@cx, fun, outer, self.sites.get_or(&cx, key, ArenaMap::new(@cx)));
+        flow.plan(@cx, fun, outer, self.sites.get_or(&cx, key, ArenaMap::new(@cx)), self.callees.get_or(&cx, key, ArenaMap::new(@cx)));
         self.sites.remove(@cx, key);
+        self.callees.remove(@cx, key);
         let params = outer.clone(@cx);
         params.append(@cx, fun.params);
         let premises = outer_premises.clone(@cx);
@@ -1340,6 +1343,8 @@ exposed struct FnLower {
     // where paths meet, for place-flow messages: a block's label, or `source>target` for one edge, ->
     // where in the source
     sites: ArenaMap[Str['k], Str['k], Unkeyed, 'k],
+    // each function value called, by its value: the parameters it lends shared, as a named function's
+    callees: ArenaMap[Str['k], ArenaVec[usize, 'k], Unkeyed, 'k],
     // the loops being lowered, innermost last
     loops: ArenaVec[Loop['k], 'k],
     // each lent closure argument, by the marker standing for it until its call is emitted: its parts
@@ -1388,6 +1393,7 @@ impl FnLower['k] {
             unsafe_nodes: ArenaSet::new(@cx), lend_frames: ArenaVec::new(@cx), shared_matches: ArenaVec::new(@cx), pending_operands: ArenaVec::new(@cx),
             n: ref_in(@cx, 0u64), at: ref_in(@cx, no_pos()),
             sites: ArenaMap::new(@cx),
+            callees: ArenaMap::new(@cx),
             loops: ArenaVec::new(@cx),
             lent_args: ArenaMap::new(@cx),
             lent_slots: ArenaMap::new(@cx),
@@ -1660,6 +1666,8 @@ impl FnLower['k] {
             self.fail(&cx, Buffer!::new().put("an unsafe cast cannot reinterpret an enum or a NonNull, whose layout the compiler chooses"), pos);
         } else if !pointer_cast_fits(@cx, types, from, to) {
             self.fail(&cx, Buffer!::new().put("an unsafe cast converts a pointer only to or from a pointer or an integer"), pos);
+        } else if !bool_cast_fits(@cx, types, from, to) {
+            self.fail(&cx, Buffer!::new().put("nothing is cast to a bool, and a bool is cast only to its byte, u8 or i8; compare a number instead, `x != 0`"), pos);
         }
     }
 
@@ -2693,6 +2701,7 @@ impl FnLower['k] {
             self.lowering.copy(&cx).value_types.insert(@cx, fun_key(fun), self.vty.for_promotion(@cx));
         }
         self.lowering.copy(&cx).sites.insert(@cx, fun_key(fun), self.sites);
+        self.lowering.copy(&cx).callees.insert(@cx, fun_key(fun), self.callees);
         fun
     }
 
@@ -3046,10 +3055,12 @@ impl FnLower['k] {
             };
         }
         let ty = self.substitute_type(@cx, self.type_of(&cx, u.id));
-        if op.is(&cx, "-") {
+        if op.is(&cx, "-") && u.group.is_none() {
             match u.operand.copy(&cx) {
                 Lit(l) => match l.kind {
-                    // An integer's -0 is 0, which is how a literal spells it; a float's keeps its sign.
+                    // A minus right before a number literal is part of it, `-128i8`; `-(128i8)` negates a
+                    // literal that must fit on its own. An integer's -0 is 0, which is how a literal spells
+                    // it; a float's keeps its sign.
                     Int => return Option::Some.(self.constant(@cx, ty, Buffer!::new().put(if l.int == 0u64 { "" } else { "-" }).put(l.int).save(@cx))),
                     Float => return Option::Some.(self.constant(@cx, ty, Buffer!::new().put("-").write(&cx, l.text).save(@cx))),
                     _ => (),
@@ -3518,7 +3529,15 @@ impl FnLower['k] {
                 (ArenaVec::two(@cx, t.trait_name, t.method), t.targs, needs)
             },
             Fn(f) => (ArenaVec::one(@cx, f.call_name(@cx, self.table(&cx))), f.targs(@cx), f.sig.is_unsafe),
-            _ => (ArenaVec::one(@cx, callee_value), ArenaVec::new(@cx), self.fn_unsafe(&cx, callee_value)),
+            _ => {
+                let unit = match self.vty.at(&cx, callee_value).kind(&cx) {
+                    Fn(f) => {
+                        let replaced = self.callees.insert(@cx, callee_value.text(), f.shared.to_vec(@cx));
+                    },
+                    _ => (),
+                };
+                (ArenaVec::one(@cx, callee_value), ArenaVec::new(@cx), self.fn_unsafe(&cx, callee_value))
+            },
         }
     }
 
@@ -5168,7 +5187,7 @@ forall 'k.
 fn lower_inferred(@cx: Domain!['k], table: Tables['k], r: Resolver['k], sigs: Signatures['k], results: Results['k], counter: Fresh['k]) -> Program['k] {
     let program = Program.{ types: sigs.types, funs: ArenaMap::new(@cx), externs: ArenaMap::new(@cx), datas: ArenaMap::new(@cx), consts: ArenaMap::new(@cx), traits: sigs.traits, instances: ArenaMap::new(@cx) };
     let lowering = Lowering.{ r, sigs, results, program, types: Types::new(@cx, table, program, counter), counter, datas: ArenaMap::new(@cx),
-        closures: ref_in(@cx, 0u64), value_types: ArenaMap::new(@cx), sites: ArenaMap::new(@cx),
+        closures: ref_in(@cx, 0u64), value_types: ArenaMap::new(@cx), sites: ArenaMap::new(@cx), callees: ArenaMap::new(@cx),
         lent_takers: ArenaMap::new(@cx), specials: ArenaSet::new(@cx), pending_specials: ArenaVec::new(@cx),
         method_specials: ArenaSet::new(@cx), method_keys: ArenaVec::new(@cx), pending_methods: ArenaVec::new(@cx) };
     let lowered = lowering.run(@cx);

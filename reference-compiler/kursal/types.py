@@ -854,6 +854,16 @@ def pointer_cast_fits(types: Types, got: Type, want: Type) -> bool:
         all(isinstance(s, Ptr) or isinstance(s, Prim) and s.name in INTEGERS for s in shapes)
 
 
+def bool_cast_fits(types: Types, got: Type, want: Type) -> bool:
+    """A cast with a bool on one side reinterprets its byte: nothing is cast to a bool, whose other bit
+    patterns are no value of it (a number is compared instead, `x != 0`), and a bool is cast to a primitive
+    only as `u8` or `i8`."""
+    g, w = types.shape(got), types.shape(want)
+    if isinstance(w, Prim) and w.name == "bool":
+        return False
+    return not (isinstance(g, Prim) and g.name == "bool" and isinstance(w, Prim) and w.name not in ("u8", "i8"))
+
+
 def show(ty: Type) -> str:
     """`ty` as KURS writes it, a brand as `$label`: for messages about KURS, and for dumps."""
     return _render(ty)

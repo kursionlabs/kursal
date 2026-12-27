@@ -69,6 +69,8 @@ VISIBILITY_ERRORS = (
 CONTEXT = "use std::arena::Domain!;\nuse std::buffer::Buffer!;\nuse std::fmt::Write;\nuse std::str::Str;\n"
 
 INFERENCES = (
+    # An argument that diverges fits any parameter, as a `let`'s value does.
+    'fn g(x: u32) -> u32 { x }\nfn f() -> u32 { g(return 1u32) }\nfn h() -> u32 { let x: u32 = return 2u32; x }\n',
     'fn f(x: i8) -> u32 { match x { -128i8..=-1i8 => 0u32, 0i8 => 1u32, _ => 2u32 } }\n',
     # An output follows from an instance's premises (the liberal coverage condition).
     "forall T -> O. trait Conv { fn conv(x: T) -> O; }\nforall T, O where Conv[T -> O]. instance Conv[(T,) -> O] { fn conv(x: (T,)) -> O { let (y,) = x; Conv[T -> O]::conv(y) } }\n"

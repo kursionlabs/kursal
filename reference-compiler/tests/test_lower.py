@@ -624,6 +624,33 @@ fn main() -> i32 { (folded(2u32) + folded(3u32) + kept(2u32)) as i32 }
             self.assertNotIn("6folded", symbols)
             self.assertIn("4kept", symbols)
 
+    def test_casts_literals_and_calls_agree(self):
+        """A bool is cast to its byte; a minus right before a literal is part of it, and one before a
+        parenthesized literal negates it; an argument that diverges fits any parameter; and a call through
+        a function value lends one place shared twice, as a direct call does."""
+        with tempfile.TemporaryDirectory(prefix="kursal-agree-") as base:
+            directory = Path(base)
+            write(directory, {"lib.kur": """
+fn add(&a: u32, &b: u32) -> u32 { a + b }
+fn twice(h: fn(&_: u32, &_: u32) -> u32, n: u32) -> u32 { let x = n; h(&x, &x) }
+fn pick(x: u32) -> u32 { x }
+fn early(n: u32) -> u32 { if n == 0u32 { pick(return 7u32) } else { n } }
+fn main() -> i32 {
+    let byte = unsafe (true as u8);
+    let low = -128i8;
+    let small = -(5i8);
+    // 20 + 7 + 1 + 0 + 0 = 28
+    (twice(add, 10u32) + early(0u32) + byte as u32 + (low as i32 + 128i32) as u32 + (small + 5i8) as u32) as i32
+}
+"""})
+            resolver = resolve(directory)
+            sigs = signatures(resolver)
+            program = lower(resolver, sigs)
+            checker = check_program(program)
+            c_file = directory / "main.c"
+            c_file.write_text(emit_c(program, checker, program.entry))
+            self.assertEqual(compile_and_run(c_file, directory / "main"), 28)
+
     def test_a_call_lends_any_number_of_disjoint_parts(self):
         """Three fields of one struct, and two fields of one enum payload, each lent `@` to one call:
         the C writes through every pointer it was given."""

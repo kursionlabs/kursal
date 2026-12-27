@@ -155,6 +155,28 @@ fn pointer_cast_fits(@cx: Domain!['k], types: Types['k], got: Type['k], want: Ty
     !(is_raw_pointer(&cx, from) || is_raw_pointer(&cx, to)) || pointer_or_integer(&cx, from) && pointer_or_integer(&cx, to)
 }
 
+// A cast with a bool on one side reinterprets its byte: nothing is cast to a bool, whose other bit
+// patterns are no value of it (a number is compared instead, `x != 0`), and a bool is cast to a
+// primitive only as `u8` or `i8`.
+forall 'k.
+fn bool_cast_fits(@cx: Domain!['k], types: Types['k], got: Type['k], want: Type['k]) -> bool {
+    let from = types.shape(@cx, got, Option::None);
+    let to = types.shape(@cx, want, Option::None);
+    let to_bool = match to.kind(&cx) {
+        Prim(name) => name.is(&cx, "bool"),
+        _ => false,
+    };
+    let from_bool = match from.kind(&cx) {
+        Prim(name) => name.is(&cx, "bool"),
+        _ => false,
+    };
+    let to_byte = match to.kind(&cx) {
+        Prim(name) => name.is(&cx, "u8") || name.is(&cx, "i8"),
+        _ => true,
+    };
+    !to_bool && !(from_bool && !to_byte)
+}
+
 forall 'k.
 fn is_raw_pointer(&cx: Domain!['k], t: Type['k]) -> bool {
     match t.kind(&cx) {
@@ -1715,7 +1737,8 @@ exposed(package) impl Checker['k] {
     // or a `NonNull` within it is cast, since the compiler chooses an enum's layout (a tag, or the
     // niche of a `NonNull`: `Types::niche_variant`). A raw pointer is cast only to or from a pointer or
     // an integer (`pointer_cast_fits`). A type parameter cannot be cast at all. Nor is a number cast to
-    // a number: that is a conversion by value, `int_cast` or `float_cast`.
+    // a number: that is a conversion by value, `int_cast` or `float_cast`. A bool is cast only to its
+    // byte, and nothing to a bool (`bool_cast_fits`).
     fn castable(self, @cx: Domain!['k], got: Type['k], want: Type['k]) {
         if is_non_null(&cx, got) || is_non_null(&cx, want) {
             if !(is_pointer_like(&cx, got) && is_pointer_like(&cx, want)) {
@@ -1731,6 +1754,9 @@ exposed(package) impl Checker['k] {
         }
         if is_number_type(&cx, got) && is_number_type(&cx, want) {
             self.fail(&cx, "unsafe_cast_between_numbers");
+        }
+        if !bool_cast_fits(@cx, self.types, got, want) {
+            self.fail(&cx, "bool_cast_only_to_its_byte");
         }
     }
 

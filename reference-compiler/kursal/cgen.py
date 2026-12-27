@@ -1723,7 +1723,8 @@ class Backend:
             converted = self.convert(value, d) if isinstance(d, Prim) else f"({cd}){value}"
             self.line(f"{dst} = {converted};")
         elif isinstance(s, Prim) and isinstance(d, Prim):
-            # One is a bool: the checker leaves a number to a number to `int_cast` and `float_cast`.
+            # A bool to its byte, `u8` or `i8`: the checker casts nothing else to or from a bool, and leaves a
+            # number to a number to `int_cast` and `float_cast`.
             self.line(f"{dst} = ({cd}){expr};")
         else:
             # Layout belongs to C. Never silently truncate a source or leave a

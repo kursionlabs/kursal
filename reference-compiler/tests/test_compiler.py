@@ -1520,6 +1520,8 @@ SIGNATURES = (
 )
 
 SIGNATURE_ERRORS = (
+    # A minus before a parenthesized literal negates a literal that must fit on its own.
+    "const N: i8 = -(128i8);\n",
     # Only a trait's arguments take `->`, and an instance head gives a trait's outputs after one.
     "forall X, Y. struct Pair { a: X, b: Y }\nfn f(p: Pair[u8 -> u32]) {}\n",
     "forall Self -> B. trait K { fn k() -> B; }\nstruct F {}\ninstance K[F, u32] { fn k() -> u32 { 0u32 } }\n",

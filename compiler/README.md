@@ -794,7 +794,9 @@ Clang at -O2 compiles the in-range path to two comparisons and the conversion in
 (`cvttsd2si`), the saturating cases to a branch beside it.
 
 `cast`, the unsafe reinterpretation, never takes a number to a number (`unsafe_cast_between_numbers`);
-the front end never asks it to, since `as` between numbers is `int_cast` or `float_cast`. A float's
+the front end never asks it to, since `as` between numbers is `int_cast` or `float_cast`. Nor does it
+make a bool, whose other bit patterns are no value of it, or take one to a primitive but its byte,
+`u8` or `i8` (`bool_cast_only_to_its_byte`): a number becomes a bool by a comparison, `x != 0`. A float's
 IEEE bits are `core::num`'s `f64::to_bits` and `f64::from_bits` (and `f32`'s), safe functions that
 reinterpret a struct holding the float alone.
 
