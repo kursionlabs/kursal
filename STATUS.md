@@ -39,8 +39,10 @@ site generator that builds [kursal.dev](https://kursal.dev), and a large kernel 
 
 - **A package manager or registry.** Dependencies are directories, found by path or by name
   ([`docs/packages.md`](docs/packages.md)).
-- **Item privacy.** A module can be kept private, but a declaration cannot: every declaration of a
-  module others can reach is public, so `kursal doc` lists internal helpers too.
+- **Privacy for free functions.** A module can be kept private, and an `impl` block's members are
+  named only where the block is exposed (bare, `exposed(scope)` or `exposed`), but a free function,
+  constant or type of a module others can reach is public, so `kursal doc` lists internal helper
+  functions too.
 - **Async.** There is none in the language and none is planned; it belongs in libraries.
 - **Lints.** The compiler reports errors only; warnings such as unconditional recursion wait for a
   linting phase.

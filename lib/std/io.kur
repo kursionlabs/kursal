@@ -4,7 +4,7 @@
 //! printing text to standard output (`print`) and standard error
 //! (`eprint`), `print("done\n")`, and f-strings to either (`printf`,
 //! `eprintf`), `printf(f"{n} files\n")`, or through `stdout`/`stderr`,
-//! `f"{n} files\n".write(stdout())`;
+//! `stdout().writef(f"{n} files\n")`;
 //! the owning descriptor type `File!`; `Output!`, the one buffered writer,
 //! of standard output, standard error or a file (`File!::output`);
 //! `Input!`, the one buffered reader, of standard input (`stdin`) or a file
@@ -251,7 +251,7 @@ fn eprint(text: Str['static]) -> Result[(), Error!] {
 /// Prints `msg`, an f-string, to standard output, and flushes it:
 /// `printf(f"{n} files\n")`. Allocates nothing. An I/O error is dropped, as
 /// C's `printf` leaves it unread: a program that must know writes the
-/// f-string to the stream, `f"...".write(stdout()).dispose()`, and reads
+/// f-string to the stream, `stdout().writef(f"...").dispose()`, and reads
 /// the result.
 fn printf(&msg: closure(&_: (), Output!) -> Output!) {
     msg(&(), stdout()).dispose().ignore();
@@ -677,8 +677,8 @@ fn rest_of(buf: Buffer!, start: usize, room: usize) -> Buffer! {
 
 // ----------------------------------------------------------- File! --
 // An owner of exactly one open descriptor, with one terminal operation,
-// `close`, which `Input!::finish` and `Output!::finish` reach for a file
-// they own. `File!` is restricted so that a safe constructor never accepts
+// its `Dispose`, which closes it, and which `Input!::finish` and the
+// `Dispose` of an `Output!` reach for a file they own. `File!` is restricted so that a safe constructor never accepts
 // an arbitrary integer and later reads, writes or closes it: without that,
 // safe code could build `File! { fd: 3 }` over a descriptor it never opened
 // and close whatever the process holds at that number. A `File!` comes
@@ -694,7 +694,7 @@ fn rest_of(buf: Buffer!, start: usize, room: usize) -> Buffer! {
 // executable opens /dev/null on each of the three the process started
 // without, before the program runs.
 /// Owns one open file descriptor. Read it through `input`, write it
-/// through `output`, or call `close` to consume it.
+/// through `output`, or `dispose` it to close it.
 struct File! {
     fd: i32,
 }
@@ -800,7 +800,7 @@ exposed impl File! {
 // ---------------------------------------------------------------------
 // Output: a writer for f-strings and the `core::fmt` protocol.
 //
-//     f"{name}: {count}\n".write(stdout()).dispose().ignore();
+//     stdout().writef(f"{name}: {count}\n").dispose().ignore();
 //
 // Over standard output or error, an `Output!` writes into the C library's
 // `stdout` or `stderr` and keeps no buffer of its own: making one and

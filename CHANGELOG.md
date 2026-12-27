@@ -3,6 +3,41 @@
 Each release of Kursal, and what it brings. Before 1.0, any release may break programs written for
 the one before; an entry says how.
 
+## Unreleased
+
+Breaking changes since 0.1.0, each with what to change.
+
+**Language**
+
+- Impl blocks are exposed as types are (`impl`, `exposed(scope) impl`, `exposed impl`). A bare
+  block's methods and constants are named only in its own module, so a type's API needs
+  `exposed impl`. `kursal doc` leaves out members of blocks not exposed to every package.
+- Only trusted packages may use `unsafe`, `extern`, `[package.runtime]`, `[package.heap]`,
+  `link_flags` and `c_sources`. A build trusts its own package, the toolchain, and each dependency
+  a trusted package marks `trusted = true`; `[package] trusted = false` gives up trust.
+  `kursal trust PATH` shows why each package is trusted, and `scripts/trust_report.py --diff`
+  lists the grants a build needs.
+- Unsafe traits (`unsafe trait`), whose instances are written `unsafe instance` and take on the
+  trait's obligations.
+- A method's path takes only the method's own type arguments; the impl's go on the type
+  (`Box[i32]::get`). An impl head gives every parameter or none.
+- Methods can be named through a type alias (`Alias::method`).
+
+**Library**
+
+- Memory blocks and buffers are branded with their source (`UninitIn!['a]`, `BufferIn!['a]`); a
+  source is the unsafe trait `MemorySource`, and the heap is `'static`.
+- One vector and one map: `VecIn![T, 'a]` and `HashMapIn![K, V, B, 'a]` own their block directly,
+  with `Vec![T]` and `HashMap![K, V]` the heap's. `OwnedVec!`, `OwnedMap!` and the branded
+  `Vec!`/`HashMap!` are gone; `bind` gives references into the elements.
+- `Owned![T]` is `Box![T]` (`BoxIn![T, 'a]` for any source), and `bind` replaces `open`.
+  Buffers are bound the same way.
+- Running out of memory traps, instead of calling C's `abort`.
+- `Arena!::new()` takes no seed; maps in a domain take it from the context
+  (`core::hash::SeedHash`).
+- The arena context trait is `Place`; `Allocate` names getting memory from a source.
+- A type's implementation helpers are private to its module.
+
 ## 0.1.0 (2026-12-22)
 
 The first release.
@@ -16,8 +51,8 @@ The first release.
   that many references point into while one capability says who may write.
 - Traits and generics, closures (lent, with their captures in place), f-strings, `for` loops over
   iterators, pattern matching, and constants.
-- `unsafe` blocks and `extern` C functions, with a module's contract stated once for its safe
-  callers.
+- `unsafe` functions and expressions, and `extern` C functions, with a module's
+  contract stated once for its safe callers.
 - Packages with a `kur.toml` manifest; dependencies by path, by name through `$KURSAL_PATH` and
   package roots, and in cycles. A package may supply the build's C runtime (`[package.runtime]`)
   and its heap (`[package.heap]`), so a kernel or a freestanding program brings its own.

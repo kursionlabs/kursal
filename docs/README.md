@@ -77,8 +77,10 @@ pages). They bind the C functions a module is built on, such as the C
 runtime's, which the `libc` package declares (so `bin/kursal doc lib/std`
 documents `libc` as a dependency of `std`, and its module pages hold their
 overviews and `libc::thread`'s raw `Thread!`), and are plumbing rather than
-interface. Kursal has no item-level privacy, so every other declaration of a
-public module is listed.
+interface. The members of an `impl` block not exposed to every package (a
+bare one, or `exposed(scope)`) are left out too, as no part of the public
+API. Free functions, constants and types cannot be hidden, so every other
+declaration of a public module is listed.
 
 ## Re-exported modules
 
