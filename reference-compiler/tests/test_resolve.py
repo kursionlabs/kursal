@@ -22,7 +22,8 @@ def tree(files):
     """Write {relative path: text} into a fresh directory, removed when the process exits; returns its path."""
     parent = _roots.get(os.getpid())
     if parent is None:
-        parent = _roots[os.getpid()] = Path(tempfile.mkdtemp(prefix="kursal-resolve-"))
+        # resolved, as where the temporary directory is a symlink (macOS) the code names the real path
+        parent = _roots[os.getpid()] = Path(tempfile.mkdtemp(prefix="kursal-resolve-")).resolve()
         util.Finalize(None, shutil.rmtree, args=(parent,), kwargs={"ignore_errors": True}, exitpriority=0)
     root = Path(tempfile.mkdtemp(dir=parent))
     for rel, text in files.items():

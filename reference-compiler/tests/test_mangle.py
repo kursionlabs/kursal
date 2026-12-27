@@ -66,7 +66,7 @@ class ManglingTests(unittest.TestCase):
     @unittest.skipUnless(shutil.which('c++filt'), 'c++filt unavailable')
     def test_standard_demangler_recovers_path(self):
         symbol = mangle(('example', 'identity'), 'identity')
-        result = subprocess.check_output(['c++filt', '-s', 'gnu-v3', symbol], text=True).strip()
+        result = subprocess.check_output(['c++filt', '--format=gnu-v3', symbol], text=True).strip()
         self.assertRegex(result, r'^kurs::example::identity::h[0-9a-f]{16}$')
 
     def test_collision_with_foreign_symbol_keeps_valid_mangling(self):
