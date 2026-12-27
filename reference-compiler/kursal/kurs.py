@@ -171,10 +171,6 @@ def parse_instr(form: Form) -> Instr:
     form = _list(form)
     if _is(form, "unsafe", 2):
         return replace(parse_instr(form[1]), unsafe=True)
-    if len(form) == 4 and _is(form[3], "evidence"):
-        trimmed = List(form[:3])  # selected evidence is not consumed yet
-        trimmed.pos = form.pos
-        form = trimmed
     if not _is(form, "=", 3) or not isinstance(form[2], List):
         _fail("an instruction is (= lhs (op arg*))", form)
     lhs_form, operation = form[1], _list(form[2])
@@ -337,9 +333,9 @@ def parse_program(text: str) -> Program:
             params = ()
             premises = ()
             body = rest[1]
-            while _is(body, "forall"):
-                more, more_premises = parse_forall(body[1], body[2])
-                params, premises, body = params + more, premises + more_premises, body[3]
+            if _is(body, "forall"):
+                params, premises = parse_forall(body[1], body[2])
+                body = body[3]
             program.types[_once(raw, form, program.types)] = TypeDecl(raw, params, premises, parse_type(body),
                                            module, exposure)
         elif head == "fun":
@@ -377,7 +373,9 @@ def parse_program(text: str) -> Program:
                 head_form = head_form[3]
             methods: list[Fun] = []
             for m in map(_list, rest[2:]):
-                m_rest, _, m_unsafe, _ = _clause(m)
+                m_rest, m_module, m_unsafe, _ = _clause(m)
+                if m_module is not None:
+                    _fail("an instance method is in its instance's module: (fun (unsafe)? NAME ...)", m)
                 m_rest, m_inline = _inline(m_rest)
                 methods.append(parse_fun(m_rest[1:], str(m_rest[0]), module, m_unsafe, m.pos, m_inline))
             program.instances.setdefault(str(rest[0]), []).append(Instance(

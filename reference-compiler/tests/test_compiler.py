@@ -1783,6 +1783,11 @@ SYNTAX_ERRORS = (
 
 KURS_ERRORS = (
     "garbage",
+    # Only what the writer writes: no trailing (evidence ...) on an instruction, one forall on a type,
+    # and an instance method in its instance's module.
+    "(fun f u32 () (entry () (= %r (const u32 1) (evidence)) (ret %r)))",
+    "(type T (forall (A) () (forall (B) () (tuple A B))))",
+    "(trait K (T) (k u32 (T)))\n(instance K (u32) (fun (in (module 0)) k u32 (u32) (entry ((%a u32)) (ret %a))))",
     # Each name is defined once, a function's as a fun or an extern.
     "(fun f u32 () (entry () (ret 1u32)))\n(fun f u32 () (entry () (ret 2u32)))",
     "(extern fun f u32 ())\n(fun f u32 () (entry () (ret 1u32)))",

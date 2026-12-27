@@ -9,7 +9,6 @@ their brands.
 from __future__ import annotations
 
 import hashlib
-import re
 from collections.abc import Callable
 from typing import Sequence
 
@@ -127,14 +126,9 @@ def signature_key(params: Sequence[C.Param], ty: C.Fn) -> str:
 
 
 def path_segments(name: str) -> tuple[str, ...]:
-    """Decode linker segments for display, then escape bytes into C identifiers."""
+    """A name's segments, each escaped into a C identifier."""
     parts = []
     for part in name.split("::"):
-        if re.fullmatch(r"[md](?:[0-9a-f]{2})+", part):
-            try:
-                part = bytes.fromhex(part[1:]).decode()
-            except ValueError:
-                pass
         # Escape underscores too, so punctuation cannot alias literal escapes.
         parts.append("".join(chr(b) if 48 <= b <= 57 or 65 <= b <= 90 or 97 <= b <= 122
                              else f"_{b:02x}" for b in part.encode()) or "_empty")

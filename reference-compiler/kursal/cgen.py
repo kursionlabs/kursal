@@ -154,16 +154,8 @@ def allocate(base: str, taken: Names) -> str:
 
 
 def readable(name: str) -> str:
-    """Decode the linker's hex-encoded identity segments, then make a C identifier."""
-    parts = []
-    for seg in name.split("::"):
-        if re.fullmatch(r"[md](?:[0-9a-f]{2})+", seg):
-            try:
-                seg = bytes.fromhex(seg[1:]).decode()
-            except ValueError:
-                pass
-        parts.append(seg)
-    return re.sub(r"[^A-Za-z0-9_]", "_", "_".join(parts)).strip("_") or "x"
+    """A name's segments, joined by `_`, made a C identifier."""
+    return re.sub(r"[^A-Za-z0-9_]", "_", "_".join(name.split("::"))).strip("_") or "x"
 
 
 def homed(fun: Fun, homes: Mapping[str, str]) -> Fun:
