@@ -620,6 +620,8 @@ class Resolver:
         with self.reporting(scope.module, start):
             if path[0] == "builtin":
                 self.builtin_package(scope.module)
+            if star and export:
+                fail("an export names what it publishes; `export ...::*` would publish nothing, so name the items")
             if star:
                 scope.globs.append(path)
                 scope.glob_pos.append(start)

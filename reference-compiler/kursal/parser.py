@@ -108,6 +108,9 @@ class Lexer:
         text, depth = self.text, 0
         while True:
             m = SCAN.match(text, self.i)
+            if m is not None and m.lastgroup == "OP" and text.startswith("/*", self.i):
+                line, col = self.loc(self.i)     # the block comment alternative found no `*/`
+                raise KursError(f"{self.filename}:{line}:{col}: unterminated block comment")
             if m is None:
                 if self.i < len(text):
                     self.fail(self.i)
@@ -402,7 +405,7 @@ class Parser:
                 break
             else:
                 self.fail()
-        if self.eat("as"):
+        if not star and not children and self.eat("as"):    # `as` after `::*` or `::{...}` renames nothing
             alias = self.segment()
         self.leave()
         return (tuple(names), star, children, alias, start)
