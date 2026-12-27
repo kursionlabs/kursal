@@ -20,7 +20,7 @@ from dataclasses import dataclass, field
 from typing import Literal, Never, Optional
 from . import core as C
 from . import syntax as S
-from .resolve import Decl, Resolver
+from .resolve import ARROW_ON_NON_TRAIT, Decl, Resolver
 from .sexpr import KursError, Position, counted, located
 from .layout import check_type_expansion, check_written_type
 from .literals import valid_literal
@@ -425,11 +425,7 @@ class Signatures:
         decl = ref[1]
         actual = tuple(self.type(a, scope) for a in args.args)
         self.check_arguments(decl, actual, scope, args.pos)
-        forall = decl.node.forall
-        outputs = len(forall.determined) if forall else 0
-        if args.determined != outputs:
-            fail(f"{decl.kind} {decl.name} takes {counted(outputs, 'argument')} after ->, got {args.determined}",
-                 args.pos)
+        outputs = self.outputs_after_arrow(decl, args.determined, args.pos)
         if decl.kind == "premise":
             declared = self.expansion(decl)
             sub = {p.name: a for p, a in zip(declared.params, actual)}
@@ -437,6 +433,14 @@ class Signatures:
         name = self.name(decl)
         self.outputs[name] = outputs
         return (C.Premise(name, actual),)
+
+    def outputs_after_arrow(self, decl: Decl, determined: int, pos: Optional[Position]) -> int:
+        """A trait's or premise's outputs, which its arguments, written in full, give after `->`."""
+        forall = decl.node.forall
+        outputs = len(forall.determined) if forall else 0
+        if determined != outputs:
+            fail(f"{decl.kind} {decl.name} takes {counted(outputs, 'argument')} after ->, got {determined}", pos)
+        return outputs
 
     def check_arguments(self, decl: Decl, args: Sequence[C.Type], scope: Scope, pos: Optional[Position]) -> None:
         """The type arguments `args` of `decl`, written at `pos`."""
@@ -484,6 +488,8 @@ class Signatures:
     def type_name(self, type_expr: S.TName, scope: Scope) -> C.Type:
         """A named type, by what its name refers to; an alias stands for its body."""
         pos = type_expr.pos
+        if type_expr.determined:
+            fail(ARROW_ON_NON_TRAIT, pos)
         args = tuple(self.type(a, scope) for a in type_expr.args)
         match type_expr.ref:
             case ("param", name):
@@ -801,6 +807,7 @@ class Signatures:
         trait = ref[1]
         arguments = tuple(self.type(a, scope) for a in head.args)
         self.check_arguments(trait, arguments, scope, head.pos)
+        self.outputs_after_arrow(trait, head.determined, head.pos)
         for node in item.methods:
             self.own_forall(node, params)
         methods = tuple(self.signature(m, params, premises, scope, name=m.name) for m in item.methods)

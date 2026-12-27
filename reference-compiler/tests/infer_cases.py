@@ -78,7 +78,7 @@ INFERENCES = (
     # are visible.
     "forall Self -> T. trait Clock { fn now(self: Self) -> T; }\nforall Self. trait Measure { fn ticks(self: Self) -> u32; }\n"
     "forall R -> T. premise Timed = Clock[R -> T], Measure[T];\nforall R -> T. premise Runtime = Timed[R -> T], Copy[R];\n"
-    "instance Clock[u32, u8] { fn now(self: u32) -> u8 { 1u8 } }\ninstance Measure[u8] { fn ticks(self: u8) -> u32 { 2u32 } }\n"
+    "instance Clock[u32 -> u8] { fn now(self: u32) -> u8 { 1u8 } }\ninstance Measure[u8] { fn ticks(self: u8) -> u32 { 2u32 } }\n"
     "forall R, T where Runtime[R -> T]. fn serve(r: R) -> u32 { r.now().ticks() + r.now().ticks() }\n"
     "forall R, T where Timed[R -> T]. impl R { fn total(self) -> u32 { self.now().ticks() } }\n"
     "fn g() -> u32 { serve(3u32) + 4u32.total() }\n",
@@ -537,7 +537,6 @@ INFER_ERRORS = (
     ("forall 'a. fn bad(x: core::cap::Brand['a], y: core::cap::Brand['a]) -> bool { x == y } fn main() -> i32 { 0i32 }", 'operator == is'),
     ('fn main() -> i32 { let x = 1.5; 0i32 }', "a float literal's"),
     ('forall A, B. trait Pairing { fn sum(a: A, b: B) -> u32; }\n    instance Pairing[u32, u32] { fn sum(a: u32, b: u32) -> u32 { a + b } }\nforall T where Pairing[T, T]. fn add(a: T, b: T) -> u32 { T[u32]::sum(a, b) } fn main() -> i32 { add(3u32, 4u32) as i32 }', 'an associated parameter'),
-    ('forall A, B. trait Pairing { fn sum(a: A, b: B) -> u32; }\n    instance Pairing[u32, u32] { fn sum(a: u32, b: u32) -> u32 { a + b } }\nfn main() -> i32 { (Pairing[u32, u32, bool]::sum(3u32, 4u32)) as i32 }', 'accepts at most'),
     ('forall A, B. trait Pairing { fn sum(a: A, b: B) -> u32; }\n    instance Pairing[u32, u32] { fn sum(a: u32, b: u32) -> u32 { a + b } }\nuse package::Pairing::sum; fn main() -> i32 { (sum[bool](3u32, 4u32)) as i32 }', 'type arguments belong'),
     ('forall A, B. trait Pairing { fn sum(a: A, b: B) -> u32; }\n    instance Pairing[u32, u32] { fn sum(a: u32, b: u32) -> u32 { a + b } }\nexport package::Pairing::sum; fn main() -> i32 { (package[bool]::sum(3u32, 4u32)) as i32 }', 'type arguments belong'),
     ('const N: i32 = 7i32; fn main() -> i32 { N[bool] }', 'constant paths take'),

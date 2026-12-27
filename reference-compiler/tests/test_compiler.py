@@ -1097,6 +1097,10 @@ SHAPES = {
 }
 
 
+# a trait with two inputs and an output
+CONV = "forall Self, A -> B. trait Conv { fn conv(a: A) -> B; }\n"
+
+
 def app(source: str, files: dict[str, str] | None = None) -> dict[str, str]:
     """A package `app`, depending on a package `lib`, whose lib.kur is `source`; `files` adds or replaces files."""
     return {**SHAPES, "app/lib.kur": source, **(files or {})}
@@ -1379,11 +1383,19 @@ RESOLUTION_ERRORS: tuple[tuple[dict[str, str], str], ...] = (
     (app("fn a() -> u32 { 0u32 }\nuse lib::shapes as b;\nexposed struct lib { x: u32 }\n",
          {"app/a.kur": "fn c() -> u32 { 0u32 }\n", "app/b.kur": "", "app/a/c.kur": ""}), "app"),
     (app("", {"app/lib/x.kur": ""}), "app"),
+    # a `->` in an expression is a trait's, before all of its outputs, or names no outputs at all
+    (app(CONV + "fn f() -> u32 { Conv[u8, u8, u32]::conv(1u8) }\n"), "app"),
+    (app(CONV + "fn f() -> u32 { Conv[u8 -> u8, u32]::conv(1u8) }\n"), "app"),
+    (app("forall A, B. trait Pairing { fn sum(a: A, b: B) -> u32; }\nfn f() -> u32 { Pairing[u32, u32, bool]::sum(1u32, 2u32) }\n"), "app"),
+    (app("forall X. fn id(x: X) -> X { x }\nfn f() -> u8 { id[u8 -> u8](1u8) }\n"), "app"),
+    (app("forall X, Y. struct Pair { a: X, b: Y }\nfn f() -> u32 { let p = Pair[u8 -> u32].{ a: 1u8, b: 2u32 }; 0u32 }\n"), "app"),
 )
 
 
 # Packages that resolution accepts, spelled in other ways than the repository's.
 RESOLVED: tuple[tuple[dict[str, str], str], ...] = (
+    # a trait's arguments in an expression: its inputs, all or some, or all of them `->` all of its outputs
+    (app(CONV + "fn f() -> u32 { Conv[u8, u8 -> u32]::conv(1u8) + Conv[u8, u8]::conv(1u8) + Conv[u8]::conv(1u8) }\n"), "app"),
     # a method named through a type alias, imported or written with its module's path
     (app("type P = lib::shapes::Point;\nfn f() -> u32 { P::get(lib::shapes::make(1u32)) + package::P::get(lib::shapes::make(2u32)) }\n"), "app"),
     # dependencies found by name, through a root the root manifest lists, and `core` from the toolchain
@@ -1508,6 +1520,9 @@ SIGNATURES = (
 )
 
 SIGNATURE_ERRORS = (
+    # Only a trait's arguments take `->`, and an instance head gives a trait's outputs after one.
+    "forall X, Y. struct Pair { a: X, b: Y }\nfn f(p: Pair[u8 -> u32]) {}\n",
+    "forall Self -> B. trait K { fn k() -> B; }\nstruct F {}\ninstance K[F, u32] { fn k() -> u32 { 0u32 } }\n",
     # A constant is a primitive value: a one-element tuple is a tuple, not its element.
     "const N: u32 = (1u32,);\n",
     # An instance of an unsafe trait is an `unsafe instance`, taking on the trait's obligations, and an

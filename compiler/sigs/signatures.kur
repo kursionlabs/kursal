@@ -33,7 +33,7 @@ use package::kurs::core::{Exposure, ExposureMode, ForeachType, Kind, Member, Mod
 use package::kurs::core as C;
 use package::types::layout::{check_type_expansion, check_written_type};
 use package::types::literals::valid_literal;
-use package::resolve::resolver::{Decl, NameRef, Named, Package, Resolver, Target, name_pos, named_pos};
+use package::resolve::resolver::{Decl, NameRef, Named, Package, Resolver, Target, arrow_on_non_trait, name_pos, named_pos};
 use package::syntax::ast as S;
 use package::syntax::ast::{Expr, Pos, no_pos};
 use package::types::ops::{Fresh, Types, equal, free_names, subst, surface, with_names};
@@ -448,6 +448,19 @@ exposed struct Header {
 forall 'k.
 fn fn_header(f: S::Fn['k]) -> Header['k] {
     Header.{ params: f.params, ret: f.ret, quantifier: f.quantifier, is_unsafe: f.is_unsafe, pos: f.pos }
+}
+
+// A trait's or premise's outputs, which its arguments, written in full, give after `->`.
+forall 'k.
+fn outputs_after_arrow(@cx: Domain!['k], decl: Decl['k], determined: usize, pos: Pos) -> Result[usize, SigError['k]] {
+    let outputs = match named_quantifier(decl.node) {
+        Some(f) => f.determined.len(&cx),
+        None => 0usize,
+    };
+    if determined != outputs {
+        return sig_error(Buffer!::new().write(&cx, decl.kind).put(" ").write(&cx, decl.name).put(" takes ").put(counted(outputs, "argument")).put(" after ->, got ").put(determined).save(@cx), pos);
+    }
+    Result::Ok.(outputs)
 }
 
 forall 'k.
@@ -1160,13 +1173,7 @@ exposed(package) impl Signatures['k] {
             _ => fail(Buffer!::new().put("internal error: a premise that names no trait")),
         };
         let unit = self.check_arguments(@cx, decl, actual, scope, pos)?;
-        let outputs = match named_quantifier(decl.node) {
-            Some(f) => f.determined.len(&cx),
-            None => 0usize,
-        };
-        if args.determined != outputs {
-            return sig_error(Buffer!::new().write(&cx, decl.kind).put(" ").write(&cx, decl.name).put(" takes ").put(counted(outputs, "argument")).put(" after ->, got ").put(args.determined).save(@cx), pos);
-        }
+        let outputs = outputs_after_arrow(@cx, decl, args.determined, pos)?;
         if decl.kind.is(&cx, "premise") {
             let declared = self.expansion(@cx, decl)?;
             let sub: ArenaMap[Name['k], Type['k], Unkeyed, 'k] = ArenaMap::new(@cx);
@@ -1312,6 +1319,9 @@ exposed(package) impl Signatures['k] {
 
     // A named type, by what its name refers to; an alias stands for its body.
     fn type_name(self, @cx: Domain!['k], n: S::TName['k], scope: Scope['k]) -> Result[Type['k], SigError['k]] {
+        if n.determined > 0usize {
+            return sig_error(arrow_on_non_trait(Buffer!::new()).save(@cx), n.pos);
+        }
         let args = self.type_list(@cx, n.args, scope)?;
         let not_a_type = Buffer!::new().put("not a type name: ").write(&cx, n.path.join(@cx, "::")).save(@cx);
         let r = match self.r.refs.get(&cx, n.id) {
@@ -2141,6 +2151,7 @@ exposed(package) impl Signatures['k] {
         };
         let arguments = self.type_list(@cx, head.args, scope)?;
         let unit = self.check_arguments(@cx, trait_decl, arguments, scope, head.pos)?;
+        let outputs = outputs_after_arrow(@cx, trait_decl, head.determined, head.pos)?;
         let methods: ArenaVec[Sig['k], 'k] = ArenaVec::new(@cx);
         var i = 0usize;
         while i < item.methods.len(&cx) {
