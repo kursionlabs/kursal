@@ -2902,7 +2902,10 @@ impl Body['k] {
                         },
                         _ => (false, part),
                     };
-                    let value = if lent && self.is_place(&cx, operand) { self.place_type(@cx, operand, false, Str::from_static(&cx, "&")) } else { self.expr(@cx, operand) };
+                    if lent && !self.is_place(&cx, operand) {
+                        self.fails(&cx, "{&x} in an f-string lends a place; write {e} to format a value", S::expr_pos(part));
+                    }
+                    let value = if lent { self.place_type(@cx, operand, false, Str::from_static(&cx, "&")) } else { self.expr(@cx, operand) };
                     let wait = PlaceholderWait.{ id: S::expr_id(part), value, writer, context };
                     self.wait(@cx, Ready::Ground.(ArenaVec::one(@cx, value), 1usize), Action::Placeholder.(wait), S::expr_pos(part));
                 },
@@ -3472,6 +3475,9 @@ impl Body['k] {
             Some(t) => t,
             None => self.fails(&cx, "a for loop lends its iterator: `for x in @it`", f.pos),
         };
+        if !self.is_place(&cx, operand) {
+            self.fails(&cx, "a for loop lends its iterator from a place: bind it, then `for x in @it`", f.pos);
+        }
         let it = self.place_type(@cx, operand, false, Str::from_static(&cx, "&mut"));
         let item = new_meta(@cx, self.table(&cx));
         let next = TraitCall.{ trait_name: self.library(@cx, "Iterate"), method: self.table(&cx).name(@cx, "next"), targs: ArenaVec::two(@cx, it, item), receiver: Option::None };

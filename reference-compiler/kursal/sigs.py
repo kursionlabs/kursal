@@ -928,8 +928,6 @@ class Signatures:
                     fail("constant paths take no type arguments", expr.pos)
                 return self.const(ref[1])
             fail("a constant expression names only consts", expr.pos)
-        if isinstance(expr, S.Tuple) and len(expr.elems) == 1:
-            return self.fold(expr.elems[0], want, module, evaluate=evaluate)
         if isinstance(expr, S.Unary) and expr.op in ("-", "!"):
             if expr.op == "-" and isinstance(expr.operand, S.Lit) and expr.operand.kind == "int":
                 literal = expr.operand

@@ -1508,6 +1508,8 @@ SIGNATURES = (
 )
 
 SIGNATURE_ERRORS = (
+    # A constant is a primitive value: a one-element tuple is a tuple, not its element.
+    "const N: u32 = (1u32,);\n",
     # An instance of an unsafe trait is an `unsafe instance`, taking on the trait's obligations, and an
     # instance of a safe trait is not.
     "forall Self. unsafe trait K { fn k(); }\nstruct F {}\ninstance K[F] { fn k() {} }\n",
@@ -1764,6 +1766,12 @@ SYNTAX_ERRORS = (
 
 KURS_ERRORS = (
     "garbage",
+    # Each name is defined once, a function's as a fun or an extern.
+    "(fun f u32 () (entry () (ret 1u32)))\n(fun f u32 () (entry () (ret 2u32)))",
+    "(extern fun f u32 ())\n(fun f u32 () (entry () (ret 1u32)))",
+    "(fun f u32 () (entry () (ret 1u32)))\n(extern fun f u32 ())",
+    "(type T u32)\n(type T u8)",
+    "(const N u32 1)\n(const N u32 2)",
     # A form that lacks a part its kind needs is an error at the form, never a crash: a block parameter
     # with no type, an empty operation, a block with no terminator, an array with no length, a constant
     # with no literal, a branch with one target.

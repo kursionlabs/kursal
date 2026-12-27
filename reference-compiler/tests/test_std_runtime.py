@@ -4060,6 +4060,13 @@ fn main() {
             fn main() -> i32 { divide(1u32, 0u32) as i32 }''')
         self.assertLess(result.returncode, 0)
         self.assertEqual(result.stderr, "trap in t::divide\n")
+        # A copy of a function for the function value it is given is named as the function.
+        result = self.run_program('''
+            fn same(x: u32) -> u32 { x }
+            fn apply(f: fn(u32) -> u32, x: u32) -> u32 { let y = f(x); x / (y - x) }
+            fn main() -> i32 { apply(same, 1u32) as i32 }''')
+        self.assertLess(result.returncode, 0)
+        self.assertEqual(result.stderr, "trap in t::apply\n")
 
     def test_owned_maps_look_up_by_place(self):
         self.expect('''

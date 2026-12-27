@@ -31,6 +31,15 @@ fn fail_on(message: Str['static], form: Form['k]) -> ! {
     fail_text_on(Buffer!::new().put(message), form)
 }
 
+// Fails at `form` unless `taken` is false: each name is defined once, a function's as a fun or an
+// extern.
+forall 'k.
+fn once(&cx: Domain!['k], taken: bool, name: Name['k], form: Form['k]) {
+    if taken {
+        fail_text_on(Buffer!::new().write(&cx, name.text()).put(" is defined twice"), form);
+    }
+}
+
 // An empty list with no position.
 forall 'k.
 fn no_form(@cx: Domain!['k]) -> Form['k] {
@@ -768,11 +777,14 @@ fn parse_program(@cx: Domain!['k], table: Tables['k], source: Str['k]) -> Progra
                 premises.append(@cx, q.premises);
                 body = body.at(&cx, 3usize);
             }
-            program.types.insert(@cx, raw, TypeDecl.{ name: raw, params, premises, body: parse_type(@cx, table, body), home, exposure: clause.exposure });
+            let body = parse_type(@cx, table, body);
+            once(&cx, program.types.contains(&cx, raw), raw, form);
+            program.types.insert(@cx, raw, TypeDecl.{ name: raw, params, premises, body, home, exposure: clause.exposure });
         } else if is_word(&cx, head, "fun") {
             let (rest, inline) = inline_clause(@cx, rest);
             let name = name_of(@cx, table, rest.at(&cx, 0usize));
             let { exposure: _none, ..fun } = parse_fun(@cx, table, rest.rest(@cx, 1usize), name, home, clause.is_unsafe, form.pos, inline);
+            once(&cx, program.funs.contains(&cx, name) || program.externs.contains(&cx, name), name, form);
             program.funs.insert(@cx, name, Fun.{ exposure: clause.exposure, ..fun });
         } else if is_word(&cx, head, "extern") {
             if form.len(&cx) != 5usize || !is_word(&cx, form.at(&cx, 1usize), "fun") {
@@ -781,6 +793,7 @@ fn parse_program(@cx: Domain!['k], table: Tables['k], source: Str['k]) -> Progra
             let name = name_of(@cx, table, form.at(&cx, 2usize));
             let ret = parse_type(@cx, table, form.at(&cx, 3usize));
             let ptypes = parse_types(@cx, table, list_of(&cx, form.at(&cx, 4usize)).items);
+            once(&cx, program.funs.contains(&cx, name) || program.externs.contains(&cx, name), name, form);
             program.externs.insert(@cx, name, Extern.{ name, ret, ptypes, pos: form.pos });
         } else if is_word(&cx, head, "trait") {
             let methods: ArenaVec[Method['k], 'k] = ArenaVec::new(@cx);
@@ -818,6 +831,7 @@ fn parse_program(@cx: Domain!['k], table: Tables['k], source: Str['k]) -> Progra
                 i = i + 1usize;
             }
             let name = name_of(@cx, table, rest.at(&cx, 0usize));
+            once(&cx, program.traits.contains(&cx, name), name, form);
             program.traits.insert(@cx, name, Trait.{ name, params: names, methods, home, param_kinds: kinds, is_unsafe: clause.is_unsafe });
         } else if is_word(&cx, head, "instance") {
             var head_form = rest.at(&cx, 1usize);
@@ -849,7 +863,9 @@ fn parse_program(@cx: Domain!['k], table: Tables['k], source: Str['k]) -> Progra
             };
         } else if is_word(&cx, head, "data") {
             let name = name_of(@cx, table, rest.at(&cx, 0usize));
-            program.datas.insert(@cx, name, Data.{ name: name, ty: parse_type(@cx, table, rest.at(&cx, 1usize)), init: rest.at(&cx, 2usize), home });
+            let ty = parse_type(@cx, table, rest.at(&cx, 1usize));
+            once(&cx, program.datas.contains(&cx, name), name, form);
+            program.datas.insert(@cx, name, Data.{ name: name, ty, init: rest.at(&cx, 2usize), home });
         } else if is_word(&cx, head, "const") {
             let ty = if rest.len(&cx) == 3usize { Option::Some.(parse_type(@cx, table, rest.at(&cx, 1usize))) } else { Option::None };
             let prim = match ty {
@@ -867,6 +883,7 @@ fn parse_program(@cx: Domain!['k], table: Tables['k], source: Str['k]) -> Progra
                 fail_text_on(Buffer!::new().put("a const is (const NAME PRIM LITERAL)"), form);
             }
             let name = name_of(@cx, table, rest.at(&cx, 0usize));
+            once(&cx, program.consts.contains(&cx, name), name, form);
             program.consts.insert(@cx, name, ConstDecl.{ name, ty: t, lit: str_of(@cx, rest.at(&cx, 2usize)), home });
         } else {
             fail_text_on(Buffer!::new().put("unknown declaration ").write(&cx, write_form(@cx, head)), form);

@@ -352,7 +352,8 @@ static void put_function(char *line, uintptr_t cap, uintptr_t *at, const char *s
             if (n == 0 || n > (uintptr_t)(end - p)) break;
             const char *segment = p;
             p += n;
-            if (p + 1 == end && *p == 'E' && segment[0] == 'h') return;   /* the hash, and the end */
+            /* the hash, and the end, or a suffix the backend gives a specialized copy (`_known`) */
+            if (p < end && *p == 'E' && segment[0] == 'h' && (p + 1 == end || p[1] == '_')) return;
             if (!first) put_bytes(line, cap, at, "::", 2);
             first = 0;
             for (uintptr_t i = 0; i < n; i++) {
