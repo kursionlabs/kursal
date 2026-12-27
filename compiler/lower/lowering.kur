@@ -2755,8 +2755,8 @@ impl FnLower['k] {
             Lit(l) => Option::Some.(self.expr_lit(@cx, l)),
             FStr(f) => self.fails(&cx, "internal error: inference rejects an f-string that is not written or lent", f.pos),
             Path(p) => self.expr_path(@cx, p),
-            Tuple(n) => self.expr_tuple(@cx, n.id, n.value),
-            Array(a) => self.expr_tuple(@cx, a.id, a.elems),
+            Tuple(n) => self.expr_tuple(@cx, n.id, n.value, n.pos),
+            Array(a) => self.expr_tuple(@cx, a.id, a.elems, a.pos),
             StructLit(s) => self.expr_struct_lit(@cx, s),
             ForeachLit(f) => self.expr_foreach_lit(@cx, f),
             Block(b) => self.expr_block(@cx, b),
@@ -2812,12 +2812,19 @@ impl FnLower['k] {
         self.emit(@cx, Emit::new(@cx, Op::Call, str_ty, args).with_tys(ArenaVec::one(@cx, fixed)).discharge(true))
     }
 
-    fn expr_tuple(self, @cx: Domain!['k], id: u32, elems: ArenaVec[Expr['k], 'k]) -> Option[Name['k]] {
+    fn expr_tuple(self, @cx: Domain!['k], id: u32, elems: ArenaVec[Expr['k], 'k], pos: Pos) -> Option[Name['k]] {
         let vals = match self.operands(@cx, FnLower::exprs(@cx, elems), Option::None) {
             Some(v) => v,
             None => return Option::None,
         };
         let ty = self.substitute_type(@cx, self.type_of(&cx, id));
+        // `[x, ..]` copies its last element into the rest, as the checker's `construct` requires.
+        match ty.kind(&cx) {
+            Array(elem, length) => if vals.len(&cx) as u64 < length && !self.copy(@cx, elem) {
+                self.fail(&cx, Buffer!::new().put("an array literal with `..` repeats its last element, whose type must be Copy"), pos);
+            },
+            _ => (),
+        };
         Option::Some.(self.emit(@cx, Emit::new(@cx, Op::Construct, ty, vals).typed(ty)))
     }
 
@@ -3224,7 +3231,7 @@ impl FnLower['k] {
     // `construct` at the `foreach` type, whose shape orders the components.
     fn expr_foreach_lit(self, @cx: Domain!['k], f: S::ForeachLit['k]) -> Option[Name['k]] {
         match f.elems {
-            Some(es) => self.expr_tuple(@cx, f.id, es),
+            Some(es) => self.expr_tuple(@cx, f.id, es, f.pos),
             None => match f.fields {
                 Some(inits) => self.struct_construct(@cx, f.id, inits, Option::None, f.pos),
                 None => self.fails(&cx, "internal error: a foreach literal with neither fields nor components", f.pos),
