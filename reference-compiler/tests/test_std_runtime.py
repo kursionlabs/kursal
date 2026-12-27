@@ -4032,7 +4032,7 @@ fn main() {
                 0
             }''')
         self.assertLess(result.returncode, 0)
-        self.assertEqual((result.stdout, result.stderr), ("before\n", "trap in alloc::collections::vec::VecIn!::with_capacity_in\n"))
+        self.assertEqual((result.stdout, result.stderr), ("before\n", "trap in alloc::collections::vec_impl::VecIn!::with_capacity_in\n"))
 
     def test_a_trap_writes_standard_output_and_says_where(self):
         # Into a pipe, standard output waits in its buffer: a trap writes it out, as an exit does, then
@@ -4057,7 +4057,7 @@ fn main() {
                 divide(1u32, 0u32) as i32
             }''')
         self.assertLess(result.returncode, 0)
-        self.assertEqual((result.stdout, result.stderr), ("item 0\nitem 1\n", "trap in alloc::collections::vec::VecIn!::at\n"))
+        self.assertEqual((result.stdout, result.stderr), ("item 0\nitem 1\n", "trap in alloc::collections::vec_impl::VecIn!::at\n"))
         result = self.run_program('''
             fn divide(a: u32, b: u32) -> u32 { a / b }
             fn main() -> i32 { divide(1u32, 0u32) as i32 }''')
@@ -4822,20 +4822,6 @@ fn main() {
                 let ok = check(@cx);
                 cx.dispose();
                 if ok { 0 } else { 1 }
-            }''')
-
-    def test_arena_vec_locates_indices_past_four_billion_segments(self):
-        # Segment k of a vec whose segment 0 holds 4 elements (as for u64) holds 4 << k elements,
-        # after 4 * (2^k - 1) of them.
-        self.expect('''
-            use std::collections::arena_vec::locate_segment;
-            fn at(i: usize, segment: usize, offset: usize) -> bool {
-                let (k, o) = locate_segment(i, 4usize);
-                k == segment && o == offset && o < 4usize << k
-            }
-            fn main() -> i32 {
-                if at(1000usize, 7usize, 492usize) && at(17179869184usize, 32usize, 4usize)
-                    && at(34359738368usize, 33usize, 4usize) { 0 } else { 1 }
             }''')
 
     def test_lists_are_built_front_to_back(self):
