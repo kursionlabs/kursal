@@ -44,27 +44,28 @@ def bindings(items: tuple[tuple[str, C.Type], ...]) -> str:
 
 def edge_text(edge: C.Edge) -> str:
     assert not edge.tys
-    return " ".join((edge.target, *edge.args))
+    return " ".join((edge.target, *C.operand_texts(edge.args)))
 
 
 def instruction_text(instr: C.Instr) -> str:
     assert len(instr.lhs) == 1 and not instr.tys and not instr.binders and not instr.unsafe
-    match instr.op:
+    args = C.operand_texts(instr.args)
+    match instr.op.text:
         case "const":
             assert instr.ty is not None and instr.lit is not None
             operands = [type_text(instr.ty), instr.lit]
         case "construct":
             assert instr.ty is not None
-            operands = [type_text(instr.ty), *instr.args]
+            operands = [type_text(instr.ty), *args]
         case "int_cast":
             assert instr.ty is not None
-            operands = [*instr.args, type_text(instr.ty)]
+            operands = [*args, type_text(instr.ty)]
         case "load" | "store" | "copy" | "add" | "eq" | "call":
             assert instr.ty is None and instr.lit is None
-            operands = list(instr.args)
+            operands = list(args)
         case _:
             raise ValueError(f"instruction outside the example: {instr.op}")
-    return f"(= {instr.lhs[0]} ({' '.join([instr.op, *operands])}))"
+    return f"(= {instr.lhs[0]} ({' '.join([instr.op.text, *operands])}))"
 
 
 def serialized_kurs(program: C.Program) -> str:
@@ -88,11 +89,11 @@ def serialized_kurs(program: C.Program) -> str:
             lines.extend(f"    {instruction_text(instr)}" for instr in block.instrs)
             match block.term:
                 case C.Ret(value=value):
-                    term = f"(ret {value})"
+                    term = f"(ret {value.text})"
                 case C.Jmp(edge=edge):
                     term = f"(jmp {edge_text(edge)})"
                 case C.Jnz(cond=cond, then=then, other=other):
-                    term = f"(jnz {cond} (({edge_text(then)})) (({edge_text(other)})))"
+                    term = f"(jnz {cond.text} (({edge_text(then)})) (({edge_text(other)})))"
                 case _:
                     raise ValueError(f"terminator outside the example: {block.term}")
             lines.append(f"    {term})")
