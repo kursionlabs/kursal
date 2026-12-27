@@ -72,10 +72,15 @@ class CastTests(unittest.TestCase):
         self.assertNotIn('sizeof(entry_out) < sizeof(entry_x)', output)
         self.assertLess(output.index('_Static_assert(sizeof(entry_out)'), output.index('__builtin_memcpy(&entry_out'))
 
-    def test_bool_and_float_numeric_conversion_does_not_copy_representation(self):
-        output = generate(self.cast(C.BOOL, C.Prim("f32")))
-        self.assertIn('entry_out = (float)entry_x;', output)
-        self.assertNotIn('__builtin_memcpy', output)
+    def test_a_bool_is_cast_only_to_its_byte(self):
+        # Nothing is cast to a bool, whose other bit patterns are no value of it, and a bool only to u8 or i8.
+        for source, target in ((C.U32, C.BOOL), (C.Prim("u8"), C.BOOL), (C.Prim("f32"), C.BOOL),
+                               (C.BOOL, C.Prim("f32")), (C.BOOL, C.U32), (C.Tuple((C.Prim("u8"),)), C.BOOL)):
+            with self.subTest(source=source, target=target), \
+                    self.assertRaisesRegex(KursError, "bool_cast_only_to_its_byte"):
+                check_program(self.cast(source, target))
+        output = generate(self.cast(C.BOOL, C.Prim("u8")))
+        self.assertIn('entry_out = (uint8_t)entry_x;', output)
 
     def test_a_pointer_is_cast_only_to_or_from_a_pointer_or_an_integer(self):
         # C converts a pointer only to and from those; the checker rejects what the backend cannot write.

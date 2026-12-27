@@ -28,6 +28,12 @@ BRANDED = ("use std::arena::Domain!;\nuse std::atomic::{AtomicRef, RELAXED};\nus
            "forall R. fn run(&f: closure() -> R) -> R { f() }\nforall R. fn take(f: closure() -> R) -> R { f() }\n")
 
 LOWER_ERRORS: tuple[tuple[str | dict[str, str], str], ...] = (
+    # Nothing is cast to a bool, and a bool only to its byte; a minus before a parenthesized literal negates
+    # a literal that must fit on its own; a call through a function value lends as a direct call does.
+    ("fn f(x: u8) -> bool { unsafe (x as bool) }\n", "nothing is cast to a bool"),
+    ("fn f(x: bool) -> u32 { unsafe (x as u32) }\n", "a bool is cast only to its byte"),
+    ("fn f() -> i8 { -(128i8) }\n", "literal 128 does not fit i8"),
+    ("fn f(h: fn(@_: u32, &_: u32) -> u32) -> u32 { var x = 1u32; h(@x, &x) }\n", "overlaps another place"),
     # Specialization terminates, though each body alone is fine: `grow` and `shrink` call each other at
     # ever larger types.
     ("forall T where Copy[T]. fn grow(x: T, n: u32) -> u32 { if n == 0u32 { 0u32 } else { shrink((x, x), n - 1u32) } }\n"

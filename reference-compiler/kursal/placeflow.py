@@ -64,11 +64,15 @@ class PlaceFlow(PlaceRules):
     def __init__(self, program: C.Program) -> None:
         super().__init__(Types(program))
         self.program = program
+        self.callees: Mapping[str, frozenset[int]] = MappingProxyType({})
 
     def plan(self, fun: C.Fun, instance: Optional[C.Instance] = None, *, diagnose: bool = False,
-             sites: Mapping[str, str] = MappingProxyType({})) -> None:
+             sites: Mapping[str, str] = MappingProxyType({}),
+             callees: Mapping[str, frozenset[int]] = MappingProxyType({})) -> None:
         """Compute each block's place contract; with `diagnose`, report what the source gets wrong, with
-        `sites` saying where in the source paths meet, by a block's label."""
+        `sites` saying where in the source paths meet, by a block's label, and `callees` the parameters each
+        function value called lends shared, by its value."""
+        self.callees = callees
         params = (instance.params if instance else ()) + fun.params
         self.fun, self.params, self.where = fun, params, fun.name
         self.shared_roots = {fun.blocks[0].params[i][0] for i in fun.shared}
@@ -345,7 +349,7 @@ class PlaceFlow(PlaceRules):
                 trait = self.program.traits[i.args[0].text]
                 shared = next(m.shared for m in trait.methods if m.name == i.args[1].text)
             elif isinstance(i.args[0], Value):
-                return set()           # a function value: its lends are checked in core checking
+                shared = self.callees.get(i.args[0].text, frozenset())   # as its type says
             else:
                 fun = self.program.funs.get(i.args[0].text)
                 shared = fun.shared if fun is not None else frozenset()

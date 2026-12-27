@@ -1926,7 +1926,7 @@ class FnInfer:
                 if lend and C.lent_code(zonk(operand_ty)) is not None and C.lent_code(zonk(want)) is None:
                     fail("a lent closure is lent only to a parameter that takes one, `&f: closure(...)` or "
                          "`@f: closure(...)`", expr.pos)
-                self.unify(operand_ty, want, expr.pos)
+                self.coerce(operand_ty, want, expr.pos)   # an argument that diverges, `g(return x)`, fits any
 
     def require_signature(self, sig: Sig, sub: Mapping[str, C.Type], pos: Optional[Position]) -> None:
         self.require_parameter_kinds(sig.params, sub, pos)

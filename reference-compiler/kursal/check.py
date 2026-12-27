@@ -11,7 +11,7 @@ from .core import (Op, ArithOp, OrderOp, EqualityOp, BitsOp, BitCountOp, FloatOp
                    ancestor_in, method_renaming, overlap, prefix, root_of)
 from .core import Value, Place, RawTarget, Global, operand_texts, is_lend
 from .sexpr import Form, List, Str
-from .types import (Kinds, checked_only, contains, foreach_item, function_types, mapped_component, mapped_operand, pointer_cast_fits,
+from .types import (Kinds, checked_only, contains, foreach_item, function_types, mapped_component, mapped_operand, bool_cast_fits, pointer_cast_fits,
                     equal, fits, free_brands, fresh, subst)
 from .termination import check_instance_termination
 from .formation import Formation
@@ -614,7 +614,8 @@ class Checker(PlaceRules):
         enum or a `NonNull` within it is cast, since the compiler chooses an enum's layout (a tag, or
         the niche of a `NonNull`: `Types.niche_variant`). A raw pointer is cast only to or from a pointer
         or an integer (`pointer_cast_fits`). A type parameter cannot be cast at all. Nor is a number cast
-        to a number: that is a conversion by value, `int_cast` or `float_cast`."""
+        to a number: that is a conversion by value, `int_cast` or `float_cast`. A bool is cast only to its
+        byte, and nothing to a bool (`bool_cast_fits`)."""
         pointers = (Ptr, NonNull)
         if isinstance(got, NonNull) or isinstance(want, NonNull):
             if not (isinstance(got, pointers) and isinstance(want, pointers)):
@@ -627,6 +628,8 @@ class Checker(PlaceRules):
         numbers = INTEGERS | FLOATS
         if isinstance(got, Prim) and got.name in numbers and isinstance(want, Prim) and want.name in numbers:
             self.fail("unsafe_cast_between_numbers")
+        if not bool_cast_fits(self.types, got, want):
+            self.fail("bool_cast_only_to_its_byte")
 
     def uncastable(self, ty: Type) -> bool:
         """What no unsafe cast may conjure in a value: a package, a brand witness, a function value, a

@@ -198,6 +198,8 @@ exposed struct PlaceFlow {
     params: Ref[ArenaVec[Param['k], 'k], 'k],
     // the roots of the place parameters lent shared (read only)
     shared_roots: ArenaSet[Str['k], Unkeyed, 'k],
+    // each function value the function calls, by its value: the parameters it lends shared
+    callees: Ref[ArenaMap[Str['k], ArenaVec[usize, 'k], Unkeyed, 'k], 'k],
     r: Resolver['k],
     // The state a block is simulated in, loaded from the state it starts in, and the state of an
     // edge that knows a switched place's variant: scratch, reused for every block and function.
@@ -378,7 +380,7 @@ exposed(package) impl PlaceFlow['k] {
     fn new(@cx: Domain!['k], table: Tables['k], program: Program['k], r: Resolver['k], counter: Fresh['k]) -> PlaceFlow['k] {
         PlaceFlow.{
             program, rules: PlaceRules::new(@cx, Types::new(@cx, table, program, counter), counter), current: ref_in(@cx, Option::None),
-            params: ref_in(@cx, ArenaVec::new(@cx)), shared_roots: ArenaSet::new(@cx), r, working: no_places(@cx), arm: no_places(@cx),
+            params: ref_in(@cx, ArenaVec::new(@cx)), shared_roots: ArenaSet::new(@cx), callees: ref_in(@cx, ArenaMap::new(@cx)), r, working: no_places(@cx), arm: no_places(@cx),
         }
     }
 
@@ -395,12 +397,14 @@ exposed(package) impl PlaceFlow['k] {
 
     // Plans the contracts of `fun`'s blocks, an instance method's with the instance's parameters
     // `outer`, then reports its ownership errors.
-    fn plan(self, @cx: Domain!['k], fun: Fun['k], outer: ArenaVec[Param['k], 'k], sites: ArenaMap[Str['k], Str['k], Unkeyed, 'k]) {
+    fn plan(self, @cx: Domain!['k], fun: Fun['k], outer: ArenaVec[Param['k], 'k], sites: ArenaMap[Str['k], Str['k], Unkeyed, 'k],
+            callees: ArenaMap[Str['k], ArenaVec[usize, 'k], Unkeyed, 'k]) {
         let c = self.rules;
         let params = outer.clone(@cx);
         params.append(@cx, fun.params);
         self.current.set(@cx, Option::Some.(fun));
         self.params.set(@cx, params);
+        self.callees.set(@cx, callees);
         let kinds: ArenaMap[Name['k], Kind, Unkeyed, 'k] = ArenaMap::new(@cx);
         var i = 0usize;
         while i < params.len(&cx) {
@@ -1119,7 +1123,8 @@ exposed(package) impl PlaceFlow['k] {
                 None => return out,
             }
         } else if instr.args.at(&cx, 0usize).is_value() {
-            return out;
+            // as its type says
+            self.callees.copy(&cx).get_or(&cx, callee.text(), ArenaVec::new(@cx))
         } else {
             match program.funs.get(&cx, callee) {
                 Some(f) => f.shared,

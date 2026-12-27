@@ -936,7 +936,7 @@ class Signatures:
                 return self.const(ref[1])
             fail("a constant expression names only consts", expr.pos)
         if isinstance(expr, S.Unary) and expr.op in ("-", "!"):
-            if expr.op == "-" and isinstance(expr.operand, S.Lit) and expr.operand.kind == "int":
+            if expr.op == "-" and expr.group is None and isinstance(expr.operand, S.Lit) and expr.operand.kind == "int":
                 literal = expr.operand
                 assert isinstance(literal.value, int)
                 ty = C.Prim(literal.suffix) if literal.suffix else want
