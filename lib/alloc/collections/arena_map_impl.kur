@@ -1,0 +1,869 @@
+//! The implementation of `alloc::collections::arena_map`, which re-exports its API.
+// A hash map, and a set on top of it, whose storage lives in the caller's
+// `Arena!['k]` and that remember the order their keys were first inserted.
+//
+// The handles are `Copy`, like `ArenaVec`'s: each names one header in the
+// arena, so a change made through one copy is seen through every other, and
+// a map can sit inside other `Copy` arena data. Keys and values are `Copy`
+// and are read and written whole; nothing hands out a reference into the
+// map, so growing never leaves one dangling.
+//
+// Keys are hashed and compared through `core::hash::Hash[K, C, H]` and
+// `Eq[K, K, C]`, under the same context `C` that lends the domain's
+// capability (`Read`) and,
+// to insert, the arena (`Place`): a key that points into the domain
+// (text, a vec, a program's own tree) is read under that context.
+// A map hashes with its builder `B` (`core::hash::BuildHash`): `new` makes
+// it from the seed of the context it is made under (`core::hash::SeedHash`,
+// as `Domain!` keeps one), SipHash under the seed itself for `B = Seed`, and
+// `with_builder` takes it as given. A map keeps its entries' hashes under
+// its own builder only, and hashes a key again to probe another map with
+// it. The hash decides only where keys sit in the slots:
+// what the map lists, and in what order, is the same under any.
+//
+// The entries are kept in insertion order in one `ArenaVec`, and the hash
+// slots, open-addressed with linear probing, hold their indices. Removing a
+// key marks its entry dead and keeps the order of the rest; inserting it
+// again puts it at the end. `keys` and `values` list the live entries in
+// order; `positions` and `key_at` read them in place, without copying. The
+// slots are made at the first key, 8 of them, and made again (`grow`) when
+// the entries, dead ones included, pass half the slots: a power of two
+// more than twice the entries; nothing is freed until the arena is, so the
+// old ones stay. When `grow` finds more dead entries than live ones, it first drops
+// the dead ones, keeping the order of the rest, and places the live ones in
+// the slots it has when they are enough. So a map whose keys come and go
+// stays the size of what it holds, and takes no more of the arena.
+//
+// Each entry keeps the low 32 bits of its key's hash. A probe compares
+// keys only where those bits agree, and making the slots again (`grow`,
+// `clone`) places each live key by them without hashing or comparing it.
+
+use package as alloc;
+
+use alloc::arena::{Place, ref_in};
+use alloc::collections::arena_vec::ArenaVec;
+use alloc::collections::group::{load, lowest_byte, matching, not_full, rest};
+use alloc::heap::{checked_add, checked_mul};
+use core::process::trap;
+use core::cap::{Mutate, Read};
+use core::cmp::Eq;
+use core::hash::{BuildHash, HashesBy, SeedHash, key_hash};
+use core::mem::Ref;
+use core::option::Option;
+use core::ptr::offset;
+use core::slice::Slice;
+
+/// A hash map in an arena, its keys in insertion order: a `Copy` handle
+/// whose copies all name the same map.
+forall K, V, B, 'k.
+struct ArenaMap {
+    state: Ref[MapState[K, V, B, 'k], 'k],
+}
+
+/// What an `ArenaMap`'s copies share, in the arena: its slots, its entries
+/// and its count. Used by `ArenaMap`; not meant for direct use.
+forall K, V, B, 'k.
+struct MapState {
+    // The slots, a power of two of them, at least 8; none until the first
+    // key.
+    slots: Option[Slots['k]],
+    // Every key inserted, in insertion order; a removed one stays, dead.
+    entries: ArenaVec[Entry[K, V], 'k],
+    count: usize,
+    // The builder every entry's `hash` was made under.
+    builder: B,
+}
+
+/// One key inserted into an `ArenaMap`, with its value, whether it is
+/// still live, and its hash's low bits. Used by `ArenaMap`; not meant for
+/// direct use.
+forall K, V.
+struct Entry {
+    key: K,
+    value: V,
+    live: bool,
+    // the low bits of `key_hash` of `key` under the map's builder
+    hash: u32,
+}
+
+/// The bits of a key's hash under `builder` an entry keeps.
+forall K, C, H, B where HashesBy[K, C, B -> H], Copy[B].
+fn entry_hash(&cx: C, &key: K, builder: B) -> u32 {
+    key_hash(&cx, &key, &builder) as u32
+}
+
+/// A map's slots: for each, a control byte, and the index of its entry
+/// plus one. A control byte is 0 for an empty slot and, for a full one, the
+/// top seven bits of its entry's `hash` with the high bit set (`tag_of`),
+/// so a probe compares keys only where those agree. A slot is never emptied
+/// but by emptying them all: a removed key's slot names its dead entry
+/// until the slots are made again. Used by `ArenaMap`; not meant for direct
+/// use.
+///
+/// A probe reads the control bytes a group at a time
+/// (`alloc::collections::group`). A key's probe starts at the group holding
+/// the slot its hash's low bits name, and goes on a group at a time up to
+/// the first group with an empty slot, the first of which is where the key
+/// goes when it is not there.
+forall 'k.
+struct Slots {
+    ctrl: Slice[u8, 'k],
+    index: Slice[usize, 'k],
+}
+
+forall 'k.
+exposed(package) impl Slots['k] {
+    /// How many slots there are.
+    fn len(self) -> usize {
+        self.index.len()
+    }
+}
+
+/// The control byte of a full slot whose entry's hash bits are `hash`.
+fn tag_of(hash: u32) -> u8 {
+    ((hash >> 25u32) as u8) | 128u8
+}
+
+/// The group of `slots` that `hash`'s probe starts at: its first slot.
+forall 'k.
+fn home_group(slots: Slots['k], hash: u32) -> usize {
+    (hash as usize) & ((slots.len() - 1usize) ^ 7usize)
+}
+
+/// The control bytes of the 8 slots from `start`, slot `start + j` in byte
+/// `j` from the low end; stops the program past the end. Used by
+/// `ArenaMap`; not meant for direct use.
+forall C, 'k where Read[C -> 'k].
+fn group(&cx: C, ctrl: Slice[u8, 'k], start: usize) -> u64 {
+    let (p, n, m) = ctrl.into_parts();
+    if start >= n || n - start < 8usize {
+        trap();
+    }
+    // The 8 bytes from `start` are in bounds of `ctrl`, arena memory of the
+    // domain `w` witnesses. `cx` is known to hold the capability only while
+    // `read` runs, so the load happens there, as `ArenaVec::at` reads its
+    // elements.
+    Read[C -> 'k]::read(&cx, |&w| -> u64 { unsafe load(unsafe offset(p, start)) })
+}
+
+/// Slot `i` of `slots`, read under `cx`; stops the program past the end.
+/// Used by `ArenaMap`; not meant for direct use.
+forall C, 'k where Read[C -> 'k].
+fn slot_at(&cx: C, slots: Slice[usize, 'k], i: usize) -> usize {
+    match slots.get_ref(i) {
+        Some(at) => at.copy(&cx),
+        None => trap(),
+    }
+}
+
+/// Fills slot `i` of `slots` with entry `value` (its index plus one), whose
+/// hash bits are `hash`, under `cx`; stops the program past the end. Used
+/// by `ArenaMap`; not meant for direct use.
+forall C, R, 'k where Mutate[C -> R, 'k].
+fn set_slot(@cx: C, slots: Slots['k], i: usize, hash: u32, value: usize) {
+    match slots.ctrl.get_ref(i) {
+        Some(at) => at.set(@cx, tag_of(hash)),
+        None => trap(),
+    }
+    match slots.index.get_ref(i) {
+        Some(at) => at.set(@cx, value),
+        None => trap(),
+    }
+}
+
+forall K, V, B, 'k where Copy[K], Copy[V], Sized[K], Sized[V], Copy[B].
+exposed impl ArenaMap[K, V, B, 'k] {
+    /// An empty map in the context's arena, hashing under a builder made
+    /// from the context's seed.
+    forall C, R, H where Place[C -> R, 'k], SeedHash[C], BuildHash[B -> H].
+    fn new(@cx: C) -> ArenaMap[K, V, B, 'k] {
+        let builder = BuildHash[B -> H]::from_seed(SeedHash[C]::seed(&cx));
+        ArenaMap::with_builder(@cx, builder)
+    }
+
+    /// An empty map in the context's arena, hashing under `builder`.
+    forall C, R where Place[C -> R, 'k].
+    fn with_builder(@cx: C, builder: B) -> ArenaMap[K, V, B, 'k] {
+        let state = MapState.{ slots: Option::None, entries: ArenaVec::new(@cx), count: 0usize, builder };
+        ArenaMap.{ state: ref_in(@cx, state) }
+    }
+
+    /// How many keys are in the map.
+    forall C where Read[C -> 'k].
+    fn len(self, &cx: C) -> usize {
+        self.state.copy(&cx).count
+    }
+
+    /// Whether the map holds no keys.
+    forall C where Read[C -> 'k].
+    fn is_empty(self, &cx: C) -> bool {
+        self.len(&cx) == 0usize
+    }
+
+    /// The map's identity: equal for copies of one map, different for
+    /// different maps.
+    fn address(self) -> usize {
+        self.state.address()
+    }
+
+    /// The number of positions `key_at` reads: one per key inserted since
+    /// `grow` last dropped dead entries, in insertion order. Reading
+    /// positions `0..positions()` visits the keys as `keys` lists them;
+    /// removing a key meanwhile only empties its position, but inserting a
+    /// new key may renumber them (`grow`).
+    forall C where Read[C -> 'k].
+    fn positions(self, &cx: C) -> usize {
+        self.state.copy(&cx).entries.len(&cx)
+    }
+
+    /// The key at a position, unless it was removed.
+    forall C where Read[C -> 'k].
+    fn key_at(self, &cx: C, i: usize) -> Option[K] {
+        let e = self.state.copy(&cx).entries.at(&cx, i);
+        if e.live { Option::Some.(e.key) } else { Option::None }
+    }
+
+    // ------------------------------------------------------ combinators --
+    // As `ArenaVec`'s: each lends its closure the context, and visits the
+    // live entries in insertion order; searches stop at the first entry
+    // that decides them.
+
+    /// `f` on each key and its value, for what it does through the context.
+    forall Env, C, R where Mutate[C -> R, 'k], Copy[Env], Read[C -> 'k].
+    fn each(self, @cx: C, f: closure[Env](@_: C, K, V) -> ()) {
+        let entries = self.state.copy(&cx).entries;
+        var i = 0usize;
+        while i < entries.len(&cx) {
+            let e = entries.at(&cx, i);
+            if e.live {
+                f(@cx, e.key, e.value);
+            }
+            i = i + 1usize;
+        }
+    }
+
+    /// Whether `f` holds for some key and its value.
+    forall Env, C where Copy[Env], Read[C -> 'k].
+    fn any(self, &cx: C, f: closure[Env](&_: C, K, V) -> bool) -> bool {
+        let entries = self.state.copy(&cx).entries;
+        var found = false;
+        var i = 0usize;
+        while !found && i < entries.len(&cx) {
+            let e = entries.at(&cx, i);
+            found = e.live && f(&cx, e.key, e.value);
+            i = i + 1usize;
+        }
+        found
+    }
+
+    /// Whether `f` holds for every key and its value.
+    forall Env, C where Copy[Env], Read[C -> 'k].
+    fn all(self, &cx: C, f: closure[Env](&_: C, K, V) -> bool) -> bool {
+        !self.any(&cx, |&c, k, v| !f(&c, k, v))
+    }
+
+    /// The live keys, in insertion order, in a new vec.
+    forall C, R, Q where Mutate[C -> R, 'k], Place[C -> Q, 'k], Read[C -> 'k].
+    fn keys(self, @cx: C) -> ArenaVec[K, 'k] {
+        let entries = self.state.copy(&cx).entries;
+        let out: ArenaVec[K, 'k] = ArenaVec::new(@cx);
+        var i = 0usize;
+        while i < entries.len(&cx) {
+            let e = entries.at(&cx, i);
+            if e.live {
+                out.push(@cx, e.key);
+            }
+            i = i + 1usize;
+        }
+        out
+    }
+
+    /// The values, in their keys' insertion order, in a new vec.
+    forall C, R, Q where Mutate[C -> R, 'k], Place[C -> Q, 'k], Read[C -> 'k].
+    fn values(self, @cx: C) -> ArenaVec[V, 'k] {
+        let entries = self.state.copy(&cx).entries;
+        let out: ArenaVec[V, 'k] = ArenaVec::new(@cx);
+        var i = 0usize;
+        while i < entries.len(&cx) {
+            let e = entries.at(&cx, i);
+            if e.live {
+                out.push(@cx, e.value);
+            }
+            i = i + 1usize;
+        }
+        out
+    }
+}
+
+forall K, V, B, 'k where Copy[K], Copy[V], Sized[K], Sized[V], Copy[B].
+exposed impl ArenaMap[K, V, B, 'k] {
+    /// The position of a live key.
+    forall C, H where HashesBy[K, C, B -> H], Eq[K, K, C], Read[C -> 'k].
+    fn index(self, &cx: C, key: K) -> Option[usize] {
+        match self.find(&cx, key) {
+            Some(found) => { let (i, e) = found; Option::Some.(i) },
+            None => Option::None,
+        }
+    }
+
+    /// Whether `key` is in the map.
+    forall C, H where HashesBy[K, C, B -> H], Eq[K, K, C], Read[C -> 'k].
+    fn contains(self, &cx: C, key: K) -> bool {
+        self.index(&cx, key).is_some()
+    }
+
+    /// The value of `key`, or `None` when it is not in the map.
+    forall C, H where HashesBy[K, C, B -> H], Eq[K, K, C], Read[C -> 'k].
+    fn get(self, &cx: C, key: K) -> Option[V] {
+        match self.find(&cx, key) {
+            Some(found) => { let (i, e) = found; Option::Some.(e.value) },
+            None => Option::None,
+        }
+    }
+
+    /// The value of a key that must be in the map: without it, the process
+    /// stops (`core::process::trap`).
+    forall C, H where HashesBy[K, C, B -> H], Eq[K, K, C], Read[C -> 'k].
+    fn at(self, &cx: C, key: K) -> V {
+        match self.get(&cx, key) {
+            Some(v) => v,
+            None => trap(),
+        }
+    }
+
+    /// The value of `key`, or `default` when it is not in the map.
+    forall C, H where HashesBy[K, C, B -> H], Eq[K, K, C], Read[C -> 'k].
+    fn get_or(self, &cx: C, key: K, default: V) -> V {
+        match self.get(&cx, key) {
+            Some(v) => v,
+            None => default,
+        }
+    }
+
+    /// Maps `key` to `value`, handing back the value it replaces, if any. A
+    /// key already present is replaced, key and value, as
+    /// `alloc::collections::hashmap` replaces one, and keeps its place in
+    /// the order; a new key goes at the end, and so does a removed one
+    /// coming back.
+    forall C, R, Q, H where Mutate[C -> R, 'k], Place[C -> Q, 'k], HashesBy[K, C, B -> H], Eq[K, K, C], Read[C -> 'k].
+    fn insert(self, @cx: C, key: K, value: V) -> Option[V] {
+        let h = self.state.copy(&cx);
+        let slots = match h.slots {
+            Some(s) => s,
+            None => {
+                let fresh = slice_of_zeros(@cx, 8usize);
+                self.state.set(@cx, MapState.{ slots: Option::Some.(fresh), entries: h.entries, count: h.count, builder: h.builder });
+                fresh
+            },
+        };
+        let hash = entry_hash(&cx, &key, h.builder);
+        let (slot, entry) = self.slot(&cx, slots.ctrl, slots.index, h.entries, key, hash);
+        if entry != 0usize {
+            let e = h.entries.at(&cx, entry - 1usize);
+            if e.live {
+                h.entries.set(@cx, entry - 1usize, Entry.{ key, value, live: true, hash });
+                return Option::Some.(e.value);
+            }
+        }
+        set_slot(@cx, slots, slot, hash, h.entries.len(&cx) + 1usize);
+        h.entries.push(@cx, Entry.{ key, value, live: true, hash });
+        self.state.set(@cx, MapState.{ slots: Option::Some.(slots), entries: h.entries, count: h.count + 1usize, builder: h.builder });
+        if h.entries.len(&cx) * 2usize > slots.len() {
+            self.grow(@cx);
+        }
+        Option::None
+    }
+
+    /// The value of `key`; when it is not in the map, `default` is inserted
+    /// under it first.
+    forall C, R, Q, H where Mutate[C -> R, 'k], Place[C -> Q, 'k], HashesBy[K, C, B -> H], Eq[K, K, C], Read[C -> 'k].
+    fn get_or_insert(self, @cx: C, key: K, default: V) -> V {
+        match self.get(&cx, key) {
+            Some(v) => v,
+            None => {
+                let none = self.insert(@cx, key, default);
+                default
+            },
+        }
+    }
+
+    /// Maps `key` to `f` of its value, or of `default` when it is not in the
+    /// map, and returns the new value. `f` is lent the context, as the
+    /// combinators are. (`update`, elsewhere, lends a value in place.)
+    forall Env, C, R, Q, H where Mutate[C -> R, 'k], Place[C -> Q, 'k], HashesBy[K, C, B -> H], Eq[K, K, C], Copy[Env], Read[C -> 'k].
+    fn upsert(self, @cx: C, key: K, default: V, f: closure[Env](@_: C, V) -> V) -> V {
+        let value = f(@cx, self.get_or(&cx, key, default));
+        let old = self.insert(@cx, key, value);
+        value
+    }
+
+    /// Takes `key` out of the map, handing back its value, if it was there.
+    forall C, R, H where Mutate[C -> R, 'k], HashesBy[K, C, B -> H], Eq[K, K, C], Read[C -> 'k].
+    fn remove(self, @cx: C, key: K) -> Option[V] {
+        match self.find(&cx, key) {
+            Some(found) => {
+                let (i, e) = found;
+                let h = self.state.copy(&cx);
+                h.entries.set(@cx, i, Entry.{ key: e.key, value: e.value, live: false, hash: e.hash });
+                self.state.set(@cx, MapState.{ slots: h.slots, entries: h.entries, count: h.count - 1usize, builder: h.builder });
+                Option::Some.(e.value)
+            },
+            None => Option::None,
+        }
+    }
+
+    /// Keeps the entries `f` holds for, in their order, and removes the rest.
+    /// `f` is lent the context shared, so it cannot change the map.
+    forall Env, C, R where Mutate[C -> R, 'k], Copy[Env], Read[C -> 'k].
+    fn retain(self, @cx: C, f: closure[Env](&_: C, K, V) -> bool) {
+        let entries = self.state.copy(&cx).entries;
+        var i = 0usize;
+        while i < entries.len(&cx) {
+            let e = entries.at(&cx, i);
+            if e.live && !f(&cx, e.key, e.value) {
+                entries.set(@cx, i, Entry.{ key: e.key, value: e.value, live: false, hash: e.hash });
+                let h = self.state.copy(&cx);
+                self.state.set(@cx, MapState.{ slots: h.slots, entries: h.entries, count: h.count - 1usize, builder: h.builder });
+            }
+            i = i + 1usize;
+        }
+    }
+
+    /// The same live entries, in the same order, in a map of their own.
+    forall C, R, Q where Mutate[C -> R, 'k], Place[C -> Q, 'k], Read[C -> 'k].
+    fn clone(self, @cx: C) -> ArenaMap[K, V, B, 'k] {
+        let h = self.state.copy(&cx);
+        let entries: ArenaVec[Entry[K, V], 'k] = ArenaVec::new(@cx);
+        if h.count == 0usize {
+            return ArenaMap.{ state: ref_in(@cx, MapState.{ slots: Option::None, entries, count: 0usize, builder: h.builder }) };
+        }
+        var slot_count = 8usize;
+        while h.count * 2usize > slot_count {
+            slot_count = slot_count * 2usize;
+        }
+        let slots = slice_of_zeros(@cx, slot_count);
+        var i = 0usize;
+        while i < h.entries.len(&cx) {
+            let e = h.entries.at(&cx, i);
+            if e.live {
+                place(@cx, slots, e.hash, entries.len(&cx) + 1usize);
+                entries.push(@cx, e);
+            }
+            i = i + 1usize;
+        }
+        ArenaMap.{ state: ref_in(@cx, MapState.{ slots: Option::Some.(slots), entries, count: h.count, builder: h.builder }) }
+    }
+}
+
+forall K, V, B, 'k where Copy[K], Copy[V], Sized[K], Sized[V], Copy[B].
+impl ArenaMap[K, V, B, 'k] {
+    /// The slot holding `key`, whose hash bits are `hash`, or the empty slot
+    /// where it would go, and what that slot holds: an entry's position plus
+    /// one, or zero. It takes the two arrays of the map's `Slots` apart,
+    /// since a C compiler passes a struct of four words in memory, where
+    /// the call is not inlined.
+    forall C, H where HashesBy[K, C, B -> H], Eq[K, K, C], Read[C -> 'k].
+    fn slot(self, &cx: C, ctrl: Slice[u8, 'k], index: Slice[usize, 'k], entries: ArenaVec[Entry[K, V], 'k], key: K, hash: u32) -> (usize, usize) {
+        let mask = index.len() - 1usize;
+        let tag = tag_of(hash);
+        var start = (hash as usize) & (mask ^ 7usize);
+        while true {
+            let g = group(&cx, ctrl, start);
+            var candidates = matching(g, tag);
+            while candidates != 0u64 {
+                let i = start + lowest_byte(candidates);
+                let entry = slot_at(&cx, index, i);
+                let e = entries.at(&cx, entry - 1usize);
+                if e.hash == hash && Eq[K, K, C]::eq(&cx, &e.key, &key) {
+                    return (i, entry);
+                }
+                candidates = rest(candidates);
+            }
+            let empty = not_full(g);
+            if empty != 0u64 {
+                return (start + lowest_byte(empty), 0usize);
+            }
+            start = (start + 8usize) & mask;
+        }
+        trap()
+    }
+
+    /// The position of a live key, and its entry. Inlined wherever it is
+    /// called: out of line, its result, an option of a position and an
+    /// entry, goes back through memory, and the caller waits on reading it.
+    #[inline(always)]
+    forall C, H where HashesBy[K, C, B -> H], Eq[K, K, C], Read[C -> 'k].
+    fn find(self, &cx: C, key: K) -> Option[(usize, Entry[K, V])] {
+        let h = self.state.copy(&cx);
+        let slots = match h.slots {
+            Some(s) => s,
+            None => return Option::None,
+        };
+        let hash = entry_hash(&cx, &key, h.builder);
+        let ctrl = slots.ctrl;
+        let index = slots.index;
+        let mask = index.len() - 1usize;
+        let tag = tag_of(hash);
+        var start = (hash as usize) & (mask ^ 7usize);
+        // As `slot` probes, keeping the entry it compared, which an entry
+        // read again by its position would locate in the arena vec again.
+        while true {
+            let g = group(&cx, ctrl, start);
+            var candidates = matching(g, tag);
+            while candidates != 0u64 {
+                let entry = slot_at(&cx, index, start + lowest_byte(candidates));
+                let e = h.entries.at(&cx, entry - 1usize);
+                if e.hash == hash && Eq[K, K, C]::eq(&cx, &e.key, &key) {
+                    return if e.live { Option::Some.((entry - 1usize, e)) } else { Option::None };
+                }
+                candidates = rest(candidates);
+            }
+            if not_full(g) != 0u64 {
+                return Option::None;
+            }
+            start = (start + 8usize) & mask;
+        }
+        trap()
+    }
+
+    /// Makes the slots again, every live key placed again by its hash bits.
+    /// Their number is a power of two, at least 8 and more than twice the
+    /// entries, so the next insertion has room; the slots the map has are
+    /// emptied and used again when there are that many, and the arena gives
+    /// new ones otherwise. When more entries are dead than
+    /// live, the dead ones are dropped first, the live ones keeping their
+    /// order; positions (`key_at`) then count the live entries only.
+    forall C, R, Q where Mutate[C -> R, 'k], Place[C -> Q, 'k], Read[C -> 'k].
+    fn grow(self, @cx: C) {
+        let h = self.state.copy(&cx);
+        let total = h.entries.len(&cx);
+        if total - h.count > h.count {
+            var kept = 0usize;
+            var k = 0usize;
+            while k < total {
+                let e = h.entries.at(&cx, k);
+                if e.live {
+                    h.entries.set(@cx, kept, e);
+                    kept = kept + 1usize;
+                }
+                k = k + 1usize;
+            }
+            h.entries.truncate(@cx, kept);
+        }
+        let entries = h.entries.len(&cx);
+        let wanted = checked_add(checked_mul(entries, 2usize), 2usize);
+        var count = 8usize;
+        while count < wanted {
+            count = checked_mul(count, 2usize);
+        }
+        // The slots the map has are emptied and kept when they are enough,
+        // as after dropping dead entries; the arena gives new ones only for
+        // more keys than the map has held.
+        let slots = match h.slots {
+            Some(s) => if s.len() >= count {
+                zero_slots(@cx, s);
+                s
+            } else {
+                slice_of_zeros(@cx, count)
+            },
+            None => slice_of_zeros(@cx, count),
+        };
+        self.state.set(@cx, MapState.{ slots: Option::Some.(slots), entries: h.entries, count: h.count, builder: h.builder });
+        var k = 0usize;
+        while k < entries {
+            let e = h.entries.at(&cx, k);
+            if e.live {
+                place(@cx, slots, e.hash, k + 1usize);
+            }
+            k = k + 1usize;
+        }
+    }
+}
+
+forall K, V, B, 'k where Copy[K], Copy[V], Sized[K], Sized[V], Copy[B].
+exposed impl ArenaMap[K, V, B, 'k] {
+    /// Removes every key, keeping the room the map has for the keys
+    /// inserted next. Slots far more than its entries need are let go, so
+    /// that clearing costs in proportion to what the map held: a map that
+    /// once held many keys does not empty all their slots every time.
+    forall C, R where Mutate[C -> R, 'k], Read[C -> 'k].
+    fn clear(self, @cx: C) {
+        let h = self.state.copy(&cx);
+        let slots = match h.slots {
+            Some(s) => if s.len() > 16usize * h.entries.len(&cx) + 64usize {
+                Option::None
+            } else {
+                zero_slots(@cx, s);
+                h.slots
+            },
+            None => Option::None,
+        };
+        h.entries.clear(@cx);
+        self.state.set(@cx, MapState.{ slots, entries: h.entries, count: 0usize, builder: h.builder });
+    }
+
+    /// Makes the map hold `other`'s live entries, in their order, and hash
+    /// under `other`'s builder, which their hashes were made under, in the
+    /// room it already has: its entries are refilled in place, and its slots
+    /// are cleared and kept while they are enough. A map loaded again and
+    /// again (a scratch state) takes new room only to hold more keys than
+    /// it has held before.
+    forall C, R, Q where Mutate[C -> R, 'k], Place[C -> Q, 'k], Read[C -> 'k].
+    fn assign(self, @cx: C, other: ArenaMap[K, V, B, 'k]) {
+        if self.address() == other.address() {
+            return;
+        }
+        self.clear(@cx);
+        let from = other.state.copy(&cx);
+        let h = self.state.copy(&cx);
+        if from.count == 0usize {
+            // Nothing to copy, but the builder still becomes `other`'s; the
+            // cleared room stays for later keys.
+            self.state.set(@cx, MapState.{ slots: h.slots, entries: h.entries, count: 0usize, builder: from.builder });
+            return;
+        }
+        var slot_count = 8usize;
+        while from.count * 2usize > slot_count {
+            slot_count = slot_count * 2usize;
+        }
+        let slots = match h.slots {
+            Some(s) => if s.len() >= slot_count { s } else { slice_of_zeros(@cx, slot_count) },
+            None => slice_of_zeros(@cx, slot_count),
+        };
+        var i = 0usize;
+        while i < from.entries.len(&cx) {
+            let e = from.entries.at(&cx, i);
+            if e.live {
+                place(@cx, slots, e.hash, h.entries.len(&cx) + 1usize);
+                h.entries.push(@cx, e);
+            }
+            i = i + 1usize;
+        }
+        self.state.set(@cx, MapState.{ slots: Option::Some.(slots), entries: h.entries, count: from.count, builder: from.builder });
+    }
+}
+
+/// Every slot emptied: its control byte zeroed, in one pass under one lend
+/// of the capability, which a C compiler makes a `memset`. A slot's index is
+/// read only where its control byte says it is full, so it is left as is.
+forall C, R, 'k where Mutate[C -> R, 'k], Read[C -> 'k].
+fn zero_slots(@cx: C, slots: Slots['k]) {
+    let (p, n, m) = slots.ctrl.into_parts();
+    let (tag, rest) = Mutate[C -> R, 'k]::open(cx);
+    var i = 0usize;
+    while i < n {
+        // Below the length of `ctrl`, arena memory of the domain `tag` is
+        // the exclusive capability of, held here.
+        unsafe *(unsafe offset(p, i)) = 0u8;
+        i = i + 1usize;
+    }
+    cx = Mutate[C -> R, 'k]::close(tag, rest);
+}
+
+/// Puts `entry` in the first empty slot of the probe of `hash`.
+forall C, R, 'k where Mutate[C -> R, 'k], Read[C -> 'k].
+fn place(@cx: C, slots: Slots['k], hash: u32, entry: usize) {
+    let mask = slots.len() - 1usize;
+    var start = home_group(slots, hash);
+    var empty = not_full(group(&cx, slots.ctrl, start));
+    while empty == 0u64 {
+        start = (start + 8usize) & mask;
+        empty = not_full(group(&cx, slots.ctrl, start));
+    }
+    set_slot(@cx, slots, start + lowest_byte(empty), hash, entry);
+}
+
+/// `count` empty slots, a power of two of them and at least 8, in the
+/// arena.
+forall C, R, 'k where Place[C -> R, 'k].
+fn slice_of_zeros(@cx: C, count: usize) -> Slots['k] {
+    var (tag, arena, rest) = Place[C -> R, 'k]::open(cx);
+    let ctrl = arena.@alloc_slice(@tag, count, 0u8);
+    let index = arena.@alloc_slice(@tag, count, 0usize);
+    cx = Place[C -> R, 'k]::close(tag, arena, rest);
+    Slots.{ ctrl, index }
+}
+
+/// A set, in insertion order: an `ArenaMap` whose values say nothing.
+forall K, B, 'k.
+struct ArenaSet {
+    map: ArenaMap[K, bool, B, 'k],
+}
+
+forall K, B, 'k where Copy[K], Sized[K], Copy[B].
+exposed impl ArenaSet[K, B, 'k] {
+    /// An empty set in the context's arena, hashing under a builder made
+    /// from the context's seed.
+    forall C, R, H where Place[C -> R, 'k], SeedHash[C], BuildHash[B -> H].
+    fn new(@cx: C) -> ArenaSet[K, B, 'k] {
+        ArenaSet.{ map: ArenaMap::new(@cx) }
+    }
+
+    /// An empty set in the context's arena, hashing under `builder`.
+    forall C, R where Place[C -> R, 'k].
+    fn with_builder(@cx: C, builder: B) -> ArenaSet[K, B, 'k] {
+        ArenaSet.{ map: ArenaMap::with_builder(@cx, builder) }
+    }
+
+    /// How many keys are in the set.
+    forall C where Read[C -> 'k].
+    fn len(self, &cx: C) -> usize {
+        self.map.len(&cx)
+    }
+
+    /// Whether the set holds no keys.
+    forall C where Read[C -> 'k].
+    fn is_empty(self, &cx: C) -> bool {
+        self.map.is_empty(&cx)
+    }
+
+    /// The set's identity: equal for copies of one set, different for
+    /// different sets.
+    fn address(self) -> usize {
+        self.map.address()
+    }
+
+    /// The number of positions `key_at` reads. As for `ArenaMap`: positions
+    /// `0..positions()` hold the keys, or none where one was removed.
+    forall C where Read[C -> 'k].
+    fn positions(self, &cx: C) -> usize {
+        self.map.positions(&cx)
+    }
+
+    /// The key at a position, unless it was removed.
+    forall C where Read[C -> 'k].
+    fn key_at(self, &cx: C, i: usize) -> Option[K] {
+        self.map.key_at(&cx, i)
+    }
+
+    /// The keys, in insertion order, in a new vec.
+    forall C, R, Q where Mutate[C -> R, 'k], Place[C -> Q, 'k], Read[C -> 'k].
+    fn keys(self, @cx: C) -> ArenaVec[K, 'k] {
+        self.map.keys(@cx)
+    }
+
+    /// `f` on each key, in insertion order.
+    forall Env, C, R where Mutate[C -> R, 'k], Copy[Env], Read[C -> 'k].
+    fn each(self, @cx: C, f: closure[Env](@_: C, K) -> ()) {
+        self.map.each(@cx, |@c, k, v| f(@c, k));
+    }
+
+    /// Whether `f` holds for some key.
+    forall Env, C where Copy[Env], Read[C -> 'k].
+    fn any(self, &cx: C, f: closure[Env](&_: C, K) -> bool) -> bool {
+        self.map.any(&cx, |&c, k, v| f(&c, k))
+    }
+
+    /// Whether `f` holds for every key.
+    forall Env, C where Copy[Env], Read[C -> 'k].
+    fn all(self, &cx: C, f: closure[Env](&_: C, K) -> bool) -> bool {
+        self.map.all(&cx, |&c, k, v| f(&c, k))
+    }
+
+    /// Whether `key` is in the set.
+    forall C, H where HashesBy[K, C, B -> H], Eq[K, K, C], Read[C -> 'k].
+    fn contains(self, &cx: C, key: K) -> bool {
+        self.map.contains(&cx, key)
+    }
+
+    /// Whether all of this set's keys belong to `other`. Each live key is
+    /// hashed again under `other`'s builder to probe it.
+    forall C, H where HashesBy[K, C, B -> H], Eq[K, K, C], Read[C -> 'k].
+    fn is_subset(self, &cx: C, other: ArenaSet[K, B, 'k]) -> bool {
+        let from = self.map.state.copy(&cx);
+        let to = other.map.state.copy(&cx);
+        if from.count == 0usize || self.address() == other.address() {
+            return true;
+        }
+        if from.count > to.count {
+            return false;
+        }
+        let slots = to.slots.unwrap();
+        var i = 0usize;
+        while i < from.entries.len(&cx) {
+            let e = from.entries.at(&cx, i);
+            if e.live {
+                let hash = entry_hash(&cx, &e.key, to.builder);
+                let (_slot, entry) = other.map.slot(&cx, slots.ctrl, slots.index, to.entries, e.key, hash);
+                if entry == 0usize || !to.entries.at(&cx, entry - 1usize).live {
+                    return false;
+                }
+            }
+            i = i + 1usize;
+        }
+        true
+    }
+
+    /// Adds `key`; whether it was not there before.
+    forall C, R, Q, H where Mutate[C -> R, 'k], Place[C -> Q, 'k], HashesBy[K, C, B -> H], Eq[K, K, C], Read[C -> 'k].
+    fn insert(self, @cx: C, key: K) -> bool {
+        self.map.insert(@cx, key, true).is_none()
+    }
+
+    /// Adds each of `keys`, in order.
+    forall C, R, Q, H where Mutate[C -> R, 'k], Place[C -> Q, 'k], HashesBy[K, C, B -> H], Eq[K, K, C], Read[C -> 'k].
+    fn insert_all(self, @cx: C, keys: ArenaVec[K, 'k]) {
+        var i = 0usize;
+        while i < keys.len(&cx) {
+            let fresh = self.insert(@cx, keys.at(&cx, i));
+            i = i + 1usize;
+        }
+    }
+
+    /// The keys of `self`, then those of `other` it lacks, in a new set.
+    forall C, R, Q, H where Mutate[C -> R, 'k], Place[C -> Q, 'k], HashesBy[K, C, B -> H], Eq[K, K, C], Read[C -> 'k].
+    fn union(self, @cx: C, other: ArenaSet[K, B, 'k]) -> ArenaSet[K, B, 'k] {
+        let out = self.clone(@cx);
+        out.insert_all(@cx, other.keys(@cx));
+        out
+    }
+
+    /// The keys of `self` that `other` holds too, in `self`'s order, in a
+    /// new set.
+    forall C, R, Q, H where Mutate[C -> R, 'k], Place[C -> Q, 'k], HashesBy[K, C, B -> H], Eq[K, K, C], Read[C -> 'k].
+    fn intersection(self, @cx: C, other: ArenaSet[K, B, 'k]) -> ArenaSet[K, B, 'k] {
+        let out = self.clone(@cx);
+        out.retain(@cx, |&c, k| other.contains(&c, k));
+        out
+    }
+
+    /// The keys of `self` that `other` lacks, in `self`'s order, in a new
+    /// set.
+    forall C, R, Q, H where Mutate[C -> R, 'k], Place[C -> Q, 'k], HashesBy[K, C, B -> H], Eq[K, K, C], Read[C -> 'k].
+    fn difference(self, @cx: C, other: ArenaSet[K, B, 'k]) -> ArenaSet[K, B, 'k] {
+        let out = self.clone(@cx);
+        out.retain(@cx, |&c, k| !other.contains(&c, k));
+        out
+    }
+
+    /// Keeps the keys `f` holds for, in their order (`ArenaMap::retain`).
+    forall Env, C, R where Mutate[C -> R, 'k], Copy[Env], Read[C -> 'k].
+    fn retain(self, @cx: C, f: closure[Env](&_: C, K) -> bool) {
+        self.map.retain(@cx, |&c, k, v| f(&c, k));
+    }
+
+    /// Takes `key` out; whether it was there.
+    forall C, R, H where Mutate[C -> R, 'k], HashesBy[K, C, B -> H], Eq[K, K, C], Read[C -> 'k].
+    fn remove(self, @cx: C, key: K) -> bool {
+        self.map.remove(@cx, key).is_some()
+    }
+
+    /// The same keys, in the same order, in a set of their own.
+    forall C, R, Q, H where Mutate[C -> R, 'k], Place[C -> Q, 'k], HashesBy[K, C, B -> H], Eq[K, K, C], Read[C -> 'k].
+    fn clone(self, @cx: C) -> ArenaSet[K, B, 'k] {
+        ArenaSet.{ map: self.map.clone(@cx) }
+    }
+
+    /// Removes every key, keeping the room (`ArenaMap::clear`).
+    forall C, R where Mutate[C -> R, 'k], Read[C -> 'k].
+    fn clear(self, @cx: C) {
+        self.map.clear(@cx);
+    }
+
+    /// Makes the set hold `other`'s keys, in their order, in the room it
+    /// already has (`ArenaMap::assign`).
+    forall C, R, Q where Mutate[C -> R, 'k], Place[C -> Q, 'k], Read[C -> 'k].
+    fn assign(self, @cx: C, other: ArenaSet[K, B, 'k]) {
+        self.map.assign(@cx, other.map);
+    }
+}
