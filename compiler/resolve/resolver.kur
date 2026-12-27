@@ -27,7 +27,7 @@ use std::arena::{Domain!, concat, ref_in};
 use std::buffer::Buffer!;
 use std::fmt::Write;
 use package::kurs::core::{Exposure, ExposureMode, ModuleId};
-use package::syntax::parser::{first_trust_token, parse, parse_tokens, tokens};
+use package::syntax::parser::{first_trust_token, is_plain_name, parse, parse_tokens, tokens};
 use package::syntax::ast as S;
 use package::syntax::ast::{Expr, Pattern, Pos, Statement, Type, no_pos};
 use std::env::variable;
@@ -64,6 +64,14 @@ forall 'k.
 fn sealed(@cx: Domain!['k], name: Str['k]) -> bool {
     among(@cx, name, "package builtin Never") || is_prim(@cx, name) || is_builtin_trait(@cx, name)
 }
+
+// Whether a path can name a module or package `name`: a name, and neither a keyword nor sealed.
+forall 'k.
+fn nameable(@cx: Domain!['k], name: Str['k]) -> bool {
+    is_plain_name(&cx, name) && !sealed(@cx, name)
+}
+
+const NOT_NAMEABLE: Str['static] = "it must be a name, and neither a keyword nor compiler-sealed";
 
 // What `builtin::name` names. Only package `core` writes such a path, and it exports each builtin
 // from the module it belongs to (`export builtin::NonNull;` in core::ptr); everyone else imports it
@@ -573,7 +581,8 @@ fn located(&cx: Domain!['k], full: Buffer!, &message: Buffer!, pos: Pos, file: S
 
 // Where a dependency written by name is looked for, in two tiers searched in order: the directories
 // of `$KURSAL_PATH` (separated by `:`), then the `roots` the build's root manifest lists under
-// `[packages]`. The toolchain's library comes before both, for its own names only.
+// `[packages]`. The toolchain's library comes before both for the toolchain's names, and after both
+// for any other package installed there.
 forall 'k.
 fn package_roots(@cx: Domain!['k], manifest: Option[Str['k]]) -> (ArenaVec[Str['k], 'k], ArenaVec[Str['k], 'k]) {
     let env: ArenaVec[Str['k], 'k] = ArenaVec::new(@cx);
@@ -606,18 +615,18 @@ fn package_roots(@cx: Domain!['k], manifest: Option[Str['k]]) -> (ArenaVec[Str['
     (env, listed_roots)
 }
 
-// The directory of the package a dependency names without a path: the toolchain library's, when it
-// has one by that name, which no root may shadow; else the one in the first tier that has it, where
-// two roots of one tier that both have it are an error.
+// The directory of the package a dependency names without a path: for a toolchain package, the
+// toolchain library's, which no root may shadow; else the one in the first tier that has it, and last
+// the toolchain library's, where two roots of one tier that both have it are an error.
 forall 'k.
 fn find_package(@cx: Domain!['k], name: Str['k], manifest: Str['k], env: ArenaVec[Str['k], 'k], listed_roots: ArenaVec[Str['k], 'k]) -> Str['k] {
     let library = join(@cx, lib_dir(@cx), name);
-    if exists_or_fail(&cx, join(@cx, library, Str::from_static(&cx, "kur.toml"))) {
+    if among(@cx, name, TOOLCHAIN) && exists_or_fail(&cx, join(@cx, library, Str::from_static(&cx, "kur.toml"))) {
         return resolved(@cx, library);
     }
     var tier = 0usize;
-    while tier < 2usize {
-        let roots = if tier == 0usize { env } else { listed_roots };
+    while tier < 3usize {
+        let roots = if tier == 0usize { env } else if tier == 1usize { listed_roots } else { ArenaVec::one(@cx, lib_dir(@cx)) };
         let found: ArenaVec[Str['k], 'k] = ArenaVec::new(@cx);
         var r = 0usize;
         while r < roots.len(&cx) {
@@ -737,42 +746,6 @@ fn aliases_of(@cx: Domain!['k], package: Package['k], id: usize) -> ArenaVec[Str
     out
 }
 
-// `key` as TOML writes it (`resolve.toml_key`): bare when it may be, else quoted, with `"`, `\` and
-// control characters escaped.
-forall 'k.
-fn toml_key(@cx: Domain!['k], key: Str['k]) -> Str['k] {
-    var bare = !key.is_empty();
-    var i = 0usize;
-    while i < key.len() {
-        let b = key.at(&cx, i);
-        if !((b >= b'a' && b <= b'z') || (b >= b'A' && b <= b'Z') || (b >= b'0' && b <= b'9') || b == b'_' || b == b'-') {
-            bare = false;
-        }
-        i = i + 1usize;
-    }
-    if bare {
-        return key;
-    }
-    var out = Buffer!::new().put("\"");
-    i = 0usize;
-    while i < key.len() {
-        let b = key.at(&cx, i);
-        if b == b'"' || b == b'\\' {
-            out = out.put("\\").write_byte(b);
-        } else if b < 32u8 || b == 127u8 {
-            out = out.put("\\u00").write_byte(hex_digit(b / 16u8)).write_byte(hex_digit(b % 16u8));
-        } else {
-            out = out.write_byte(b);
-        }
-        i = i + 1usize;
-    }
-    out.put("\"").save(@cx)
-}
-
-fn hex_digit(n: u8) -> u8 {
-    if n < 10u8 { b'0' + n } else { b'a' + n - 10u8 }
-}
-
 // `out` followed by why the untrusted `package` may not use `what`, and what would let it.
 forall 'k.
 fn refusal(@cx: Domain!['k], out: Buffer!, packages: ArenaVec[Package['k], 'k], package: Package['k], what: Str['k]) -> Buffer! {
@@ -787,7 +760,7 @@ fn refusal(@cx: Domain!['k], out: Buffer!, packages: ArenaVec[Package['k], 'k], 
         let aliases = aliases_of(@cx, q, package.id);
         if !aliases.is_empty(&cx) {
             if q.trusted.copy(&cx) {
-                return out.put("set trusted = true under [dependencies.").write(&cx, toml_key(@cx, aliases.at(&cx, 0usize))).put("] in ").write(&cx, q.manifest);
+                return out.put("set trusted = true under [dependencies.").write(&cx, aliases.at(&cx, 0usize)).put("] in ").write(&cx, q.manifest);
             }
             dependents.push(@cx, q.name.copy(&cx));
         }
@@ -869,7 +842,7 @@ fn load(@cx: Domain!['k], path: Str['k], ids: Ref[u32, 'k], enforce: bool) -> Ar
         f = f + 1usize;
     }
     // A package is known by its name: in every qualified name, and `core` by its privileges. So no
-    // two packages share one, and a toolchain library's name is that library's alone.
+    // two packages share one, and a toolchain package's name is that package's alone.
     let named: ArenaMap[Str['k], usize, Unkeyed, 'k] = ArenaMap::new(@cx);
     let lib = lib_dir(@cx);
     p = 0usize;
@@ -882,7 +855,7 @@ fn load(@cx: Domain!['k], path: Str['k], ids: Ref[u32, 'k], enforce: bool) -> Ar
             None => named.insert(@cx, name, p),
         };
         let library = resolved(@cx, join(@cx, lib, name));
-        if exists_or_fail(&cx, join(@cx, library, Str::from_static(&cx, "kur.toml"))) && !package.root.eq(&cx, library) {
+        if among(@cx, name, TOOLCHAIN) && exists_or_fail(&cx, join(@cx, library, Str::from_static(&cx, "kur.toml"))) && !package.root.eq(&cx, library) {
             fail(Buffer!::new().write(&cx, package.manifest).put(": package ").write(&cx, name)
                 .put(" has the name of the toolchain's library in ").write(&cx, library));
         }
@@ -1325,6 +1298,14 @@ fn add(@cx: Domain!['k], packages: ArenaVec[Package['k], 'k], by_dir: ArenaMap[S
             fail(Buffer!::new().write(&cx, manifest).put(if names.len(&cx) > 1usize { ": unknown manifest keys " } else { ": unknown manifest key " })
                 .write(&cx, listed(@cx, names)));
         }
+        k = 0usize;
+        while k < aliases.len(&cx) {
+            if !nameable(@cx, aliases.at(&cx, k)) {
+                fail(Buffer!::new().write(&cx, manifest).put(": dependency ").write(&cx, aliases.at(&cx, k))
+                    .put(" cannot be named in a path; ").put(NOT_NAMEABLE));
+            }
+            k = k + 1usize;
+        }
         package.name.set(@cx, string(&cx, info, manifest, "name", Option::None));
         package.source_root.set(@cx, resolved(@cx, join(@cx, root, string(&cx, info, manifest, "source_root", Option::Some.(Str::from_static(&cx, "src"))))));
         let flags = strings(@cx, info, manifest, "link_flags");
@@ -1379,8 +1360,7 @@ fn add(@cx: Domain!['k], packages: ArenaVec[Package['k], 'k], by_dir: ArenaMap[S
         if kind.is(&cx, "executable") {
             let parts = ArenaVec::split(@cx, string(&cx, info, manifest, "entry", Option::None), Str::from_static(&cx, "::"));
             let path: ArenaVec[Str['k], 'k] = ArenaVec::new(@cx);
-            // `package::` before the path, as code may write it, is the package itself; a module named
-            // `package` further on is a module.
+            // `package::` before the path, as code may write it, is the package itself.
             var k = if parts.at(&cx, 0usize).is(&cx, "package") { 1usize } else { 0usize };
             while k < parts.len(&cx) {
                 path.push(@cx, parts.at(&cx, k));
@@ -1573,6 +1553,14 @@ fn walk(@cx: Domain!['k], package: Package['k], here: Str['k], rel: ArenaVec[Str
             let module_name = stem(&cx, name);
             if !module_name.is(&cx, "lib") {
                 path.push(@cx, module_name);
+            }
+            var s = 0usize;
+            while s < path.len(&cx) {
+                if !nameable(@cx, path.at(&cx, s)) {
+                    fail(Buffer!::new().write(&cx, join(@cx, here, name)).put(": module ").write(&cx, path.at(&cx, s))
+                        .put(" cannot be named in a path; ").put(NOT_NAMEABLE));
+                }
+                s = s + 1usize;
             }
             let home = ModuleId.{ package: package.id, path };
             if files.contains(&cx, home) {
@@ -1767,10 +1755,67 @@ exposed(package) impl Resolver['k] {
         let scopes = r.scopes.values(@cx);
         var s = 0usize;
         while s < scopes.len(&cx) {
+            r.distinct(@cx, scopes.at(&cx, s));
+            s = s + 1usize;
+        }
+        s = 0usize;
+        while s < scopes.len(&cx) {
             r.attach(@cx, scopes.at(&cx, s));
             s = s + 1usize;
         }
         r
+    }
+
+    // No name of a module is both a declaration or import of it and its child module, nor, in a
+    // package's root, a dependency: a path would mean one of them here and the other there.
+    fn distinct(self, @cx: Domain!['k], scope: Scope['k]) {
+        let home = scope.home;
+        let children = self.children_of(@cx, home);
+        let package = self.packages.at(&cx, home.package);
+        let root = home.path.is_empty(&cx);
+        self.locate(@cx, home, no_pos());
+        let names = scope.decls.keys(@cx);
+        var i = 0usize;
+        while i < names.len(&cx) {
+            let name = names.at(&cx, i);
+            let other = if children.contains(&cx, name) { "module" } else if root && package.deps.contains(&cx, name) { "dependency" } else { "" };
+            if !other.is_empty() {
+                self.report(@cx, Buffer!::new().write(&cx, name).put(" is both a declaration and a ").put(other).put("; rename one"),
+                    named_pos(scope.decls.at(&cx, name).node));
+            }
+            i = i + 1usize;
+        }
+        let imported = scope.import_pos.keys(@cx);
+        i = 0usize;
+        while i < imported.len(&cx) {
+            let name = imported.at(&cx, i);
+            let other = if children.contains(&cx, name) { "module" } else if root && package.deps.contains(&cx, name) { "dependency" } else { "" };
+            // An import of the child itself is that child.
+            let path = scope.imports.at(&cx, name);
+            let itself: ArenaVec[Str['k], 'k] = ArenaVec::one(@cx, Str::from_static(&cx, "package"));
+            itself.append(@cx, home.path);
+            itself.push(@cx, name);
+            let same = path.eq(&cx, itself) || path.len(&cx) == 1usize && path.at(&cx, 0usize).eq(&cx, name);
+            if !other.is_empty() && !same {
+                self.report(@cx, Buffer!::new().write(&cx, name).put(" is both an import and a ").put(other).put("; rename one"),
+                    scope.import_pos.at(&cx, name));
+            }
+            i = i + 1usize;
+        }
+        self.unlocate(@cx);
+        if root {
+            let modules = children.keys(@cx);
+            modules.sort_by(@cx, &|&cx, a, b| a.cmp(&cx, b));
+            self.locate_manifest(@cx, package.manifest);
+            i = 0usize;
+            while i < modules.len(&cx) {
+                if package.deps.contains(&cx, modules.at(&cx, i)) {
+                    self.report(@cx, Buffer!::new().write(&cx, modules.at(&cx, i)).put(" is both a module and a dependency; rename one"), no_pos());
+                }
+                i = i + 1usize;
+            }
+            self.unlocate(@cx);
+        }
     }
 
     // `children.setdefault(module, {})`.
@@ -2893,6 +2938,19 @@ impl Names['k] {
         self.r.refs.insert(@cx, id, r);
     }
 
+    // The type parameters a `forall` names, none of them a name the compiler has sealed.
+    fn type_params(self, @cx: Domain!['k], quantifier: Option[S::Forall['k]]) -> ArenaVec[Str['k], 'k] {
+        let names = forall_params(@cx, quantifier);
+        var i = 0usize;
+        while i < names.len(&cx) {
+            if sealed(@cx, names.at(&cx, i)) {
+                self.r.report(@cx, Buffer!::new().write(&cx, names.at(&cx, i)).put(" is compiler-sealed"), no_pos());
+            }
+            i = i + 1usize;
+        }
+        names
+    }
+
     fn premises(self, @cx: Domain!['k], quantifier: Option[S::Forall['k]], types: ArenaVec[Str['k], 'k]) {
         let unit = match quantifier {
             Some(f) => self.premise_list(@cx, f.premises, types),
@@ -2955,7 +3013,7 @@ impl Names['k] {
             _ => (),
         };
         let quantifier = quantifier_of(item);
-        let types = with(@cx, types, forall_params(@cx, quantifier));
+        let types = with(@cx, types, self.type_params(@cx, quantifier));
         self.premises(@cx, quantifier, types);
         match item {
             Struct(s) => {
@@ -3030,7 +3088,7 @@ impl Names['k] {
     }
 
     fn function(self, @cx: Domain!['k], f: S::Fn['k], types: ArenaVec[Str['k], 'k]) {
-        let types = with(@cx, types, forall_params(@cx, f.quantifier));
+        let types = with(@cx, types, self.type_params(@cx, f.quantifier));
         self.premises(@cx, f.quantifier, types);
         let names: ArenaVec[Str['k], 'k] = ArenaVec::new(@cx);
         var i = 0usize;

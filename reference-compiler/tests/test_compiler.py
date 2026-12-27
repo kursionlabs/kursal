@@ -1194,10 +1194,10 @@ TRUST_CASES: tuple[tuple[dict[str, str], str, Optional[str]], ...] = (
     (plain("fn g() -> i32 { 1i32 }\n", "trusted=true\n"), "app",
      "a package cannot trust itself; [package] trusted can only be false"),
     (plain("fn g() -> i32 { 1i32 }\n", 'trusted="no"\n'), "app", "manifest trusted must be true or false"),
-    # The manifest line an error suggests quotes a dependency's name when TOML must.
+    # A dependency's name is one a path can write, so the manifest line an error suggests needs no quotes.
     ({**TRUSTED, "app/kur.toml": trusting("app", ("fast", "plain"), ("fast",))
-      + '[dependencies."leaf.v1"]\npath="../plain"\n', "plain/lib.kur": "fn g() -> i32 { unsafe 1i32 }\n"}, "app",
-     'set trusted = true under [dependencies."leaf.v1"] in '),
+      + '[dependencies."leaf.v1"]\npath="../plain"\n', "plain/lib.kur": "fn g() -> i32 { 1i32 }\n"}, "app",
+     'dependency leaf.v1 cannot be named in a path'),
     # `toml` is installed beside the toolchain but is not part of it, and needs no trust.
     ({"app/kur.toml": by_name("app", ("std", "toml")), "app/lib.kur": ""}, "app", None),
 )
@@ -1370,6 +1370,15 @@ RESOLUTION_ERRORS: tuple[tuple[dict[str, str], str], ...] = (
     ({**ROOTS, "app/kur.toml": by_name("app", ("x",), ("../misnamed",)), "app/lib.kur": ""}, "app"),
     ({**ROOTS, "app/kur.toml": by_name("app", ("util",), ("../vendor",)) + "[packages.more]\n", "app/lib.kur": ""}, "app"),
     ({**ROOTS, "app/kur.toml": by_name("app", ("util",)) + "[packages]\nroots = \"../vendor\"\n", "app/lib.kur": ""}, "app"),
+    # a type parameter, a module's file or directory, or a dependency is named as a path writes it
+    (app("forall u8, Never. fn f(x: u8) -> u8 { x }\n"), "app"),
+    (app("", {"app/my-mod.kur": ""}), "app"),
+    (app("", {"app/match/lib.kur": ""}), "app"),
+    (app("", {"app/kur.toml": manifest("app", ("lib",)).replace("[dependencies.lib]", '[dependencies."my-lib"]')}), "app"),
+    # a module's name is one thing: no declaration, import or dependency of its parent shares it
+    (app("fn a() -> u32 { 0u32 }\nuse lib::shapes as b;\nexposed struct lib { x: u32 }\n",
+         {"app/a.kur": "fn c() -> u32 { 0u32 }\n", "app/b.kur": "", "app/a/c.kur": ""}), "app"),
+    (app("", {"app/lib/x.kur": ""}), "app"),
 )
 
 
@@ -1416,6 +1425,12 @@ RESOLVED: tuple[tuple[dict[str, str], str], ...] = (
          {"app/a.kur": "forall Self -> T. trait Clock { fn now(self: Self) -> T; }\n"
                        "forall Self. trait Measure { fn ticks(self: Self) -> u32; }\n"
                        "forall R -> T. premise Timed = Clock[R -> T], Measure[T];\n"}), "app"),
+    # Another package in the toolchain's library is found after every root, and its name is no one's.
+    ({"app/kur.toml": by_name("app", ("toml",), ("../vendor",)), "app/lib.kur": "",
+      "vendor/toml/kur.toml": by_name("toml"), "vendor/toml/lib.kur": ""}, "app"),
+    ({"app/kur.toml": by_name("app", ("toml",)), "app/lib.kur": "use toml::value::TomlValue;\n"}, "app"),
+    # A module may import itself under its own name, to export it.
+    (app("use package::a;\nexport a;\n", {"app/a.kur": ""}), "app"),
 )
 
 
@@ -3965,9 +3980,9 @@ fn noted() -> u32 {
         with tempfile.TemporaryDirectory() as directory:
             base = Path(directory)
             for name, text in (("p/kur.toml", '[package]\nname="p"\nsource_root="."\nkind="executable"\n'
-                                              'entry="package::server::package::main"\n'),
+                                              'entry="package::server::run::main"\n'),
                                ("p/lib.kur", ""), ("p/server.kur", "fn main() -> i32 { 7i32 }\n"),
-                               ("p/server/package.kur", "fn main() -> i32 { 19i32 }\n"),
+                               ("p/server/run.kur", "fn main() -> i32 { 19i32 }\n"),
                                ("right/kur.toml", '[package]\nname="right"\nsource_root="."\n'), ("right/lib.kur", ""),
                                ("app/lib.kur", "fn main() -> i32 { 0i32 }\n")):
                 (base / name).parent.mkdir(parents=True, exist_ok=True)

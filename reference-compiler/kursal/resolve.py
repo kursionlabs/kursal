@@ -27,6 +27,7 @@ from pathlib import Path
 from . import syntax as S
 from .sexpr import KursError, Position, located
 from .core import BIT_COUNTS, FLOAT_OPS, ModuleId, new_compilation
+from .parser import KEYWORDS
 
 PRIMS = {"i8", "i16", "i32", "i64", "isize", "u8", "u16", "u32", "u64", "usize", "f32", "f64", "bool"}
 # Always in scope, like the primitives: the type `Never` and the traits.
@@ -45,6 +46,14 @@ def sealed(name: str) -> bool:
     name resolution reads before any scope (`package`, `builtin`, a primitive, `Never`, a builtin
     trait). A declaration under it would mean the builtin in some positions and itself in others."""
     return name in ("package", "builtin", NEVER) or name in PRIMS or name in BUILTIN_TRAITS
+
+
+def nameable(name: str) -> bool:
+    """Whether a path can name a module or package `name`: a name, and neither a keyword nor sealed."""
+    return re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", name) is not None and name not in KEYWORDS and not sealed(name)
+
+
+NOT_NAMEABLE = "it must be a name, and neither a keyword nor compiler-sealed"
 
 
 # Library items in scope in every module, under their own name, unless the module binds the name: the
@@ -268,16 +277,6 @@ def trust(packages: list[Package]) -> None:
         packages[id].trusted = True
 
 
-def toml_key(key: str) -> str:
-    """`key` as TOML writes it: bare when it may be, else quoted, with `"`, `\\` and control characters
-    escaped."""
-    if re.fullmatch(r"[A-Za-z0-9_-]+", key):
-        return key
-    escaped = "".join(f"\\{c}" if c in '"\\' else f"\\u{ord(c):04x}" if ord(c) < 32 or ord(c) == 127 else c
-                      for c in key)
-    return f'"{escaped}"'
-
-
 def refusal(packages: list[Package], package: Package, what: str) -> str:
     """Why the untrusted `package` may not use `what`, and what would let it."""
     if package.gives_up:
@@ -287,7 +286,7 @@ def refusal(packages: list[Package], package: Package, what: str) -> str:
         trusting = [q for q in dependents if q.trusted]
         if trusting:
             alias = min(a for a, d in trusting[0].deps.items() if d == package.id)
-            note = f"set trusted = true under [dependencies.{toml_key(alias)}] in {trusting[0].manifest}"
+            note = f"set trusted = true under [dependencies.{alias}] in {trusting[0].manifest}"
         else:
             names = [q.name for q in dependents]
             note = f"no trusted package depends on it, and {listed(names)} {'is' if len(names) == 1 else 'are'} not trusted"
@@ -334,7 +333,8 @@ def _exists(path: Path) -> bool:
 def package_roots(manifest: Optional[Path]) -> list[list[Path]]:
     """Where a dependency written by name is looked for, in tiers searched in order: the directories
     of `$KURSAL_PATH` (separated by `:`), then the `roots` the build's root manifest lists under
-    `[packages]`. The toolchain's library comes before both, for its own names only."""
+    `[packages]`. The toolchain's library comes before both for the toolchain's names, and after both
+    for any other package installed there."""
     env = [Path(d).resolve() for d in os.environ.get("KURSAL_PATH", "").split(":") if d]
     listed_roots: list[Path] = []
     if manifest is not None and _exists(manifest):
@@ -345,13 +345,13 @@ def package_roots(manifest: Optional[Path]) -> list[list[Path]]:
 
 
 def find_package(name: str, manifest: Path, roots: list[list[Path]]) -> Path:
-    """The directory of the package a dependency names without a path: the toolchain's library's,
-    when it has one by that name, which no root may shadow; else the one in the first tier of `roots`
-    that has it, where two roots of one tier that both have it are an error."""
+    """The directory of the package a dependency names without a path: for a toolchain package, the
+    toolchain's library's, which no root may shadow; else the one in the first tier of `roots` that has
+    it, and last the toolchain's library's, where two roots of one tier that both have it are an error."""
     library = LIB / name
-    if _exists(library / "kur.toml"):
+    if name in TOOLCHAIN and _exists(library / "kur.toml"):
         return library.resolve()
-    for tier in roots:
+    for tier in [*roots, [LIB]]:
         found: list[Path] = []
         for root in tier:
             candidate = (root / name).resolve()
@@ -398,6 +398,9 @@ def load(path: str | Path, enforce: bool = True) -> list[Package]:
                        | {key for spec in specs.values() for key in spec if key not in ("path", "trusted")})
             if unknown:
                 fail(f"{manifest}: unknown manifest key{'s' if len(unknown) > 1 else ''} {listed(sorted(unknown))}")
+            for alias in specs:
+                if not nameable(alias):
+                    fail(f"{manifest}: dependency {alias} cannot be named in a path; {NOT_NAMEABLE}")
             package.name = _string(info, manifest, "name")
             package.source_root = (root / _string(info, manifest, "source_root", "src")).resolve()
             package.link_flags = _strings(info, manifest, "link_flags")
@@ -413,8 +416,7 @@ def load(path: str | Path, enforce: bool = True) -> list[Package]:
             if kind not in ("library", "executable"):
                 fail(f"{manifest}: manifest kind must be \"library\" or \"executable\"")
             if kind == "executable":
-                # `package::` before the path, as code may write it, is the package itself; a module named
-                # `package` further on is a module.
+                # `package::` before the path, as code may write it, is the package itself.
                 written = _string(info, manifest, "entry").split("::")
                 package.entry = tuple(written[1:] if written[0] == "package" else written)
             elif "entry" in info:
@@ -451,7 +453,7 @@ def load(path: str | Path, enforce: bool = True) -> list[Package]:
             if ModuleId(package.id) not in package.files:
                 fail(f"package {package.name} has no lib.kur in {package.source_root}")
     # A package is known by its name: in every qualified name, and `core` by its privileges. So no two
-    # packages share one, and a toolchain library's name is that library's alone.
+    # packages share one, and a toolchain package's name is that package's alone.
     for id, name in by_name:
         if packages[id].name != name:
             fail(f"{packages[id].manifest}: package {packages[id].name} was found as {name}; name its directory "
@@ -462,7 +464,7 @@ def load(path: str | Path, enforce: bool = True) -> list[Package]:
         if other is not package:
             fail(f"packages {other.manifest} and {package.manifest} are both named {package.name}")
         library = (LIB / package.name).resolve()
-        if _exists(library / "kur.toml") and package.root != library:
+        if package.name in TOOLCHAIN and _exists(library / "kur.toml") and package.root != library:
             fail(f"{package.manifest}: package {package.name} has the name of the toolchain's library in {library}")
     trust(packages)
     for package in packages:
@@ -546,6 +548,9 @@ def discover(package: Package) -> dict[ModuleId, Path]:
                 continue
             rel = (here / name).relative_to(package.source_root).with_suffix("").parts
             path = rel[:-1] if rel[-1] == "lib" else rel
+            for segment in path:
+                if not nameable(segment):
+                    fail(f"{here / name}: module {segment} cannot be named in a path; {NOT_NAMEABLE}")
             module = ModuleId(package.id, tuple(path))
             if module in files:
                 fail(f"two files define module {'::'.join(path)} of {package.name}")
@@ -588,6 +593,8 @@ class Resolver:
                     parent = ModuleId(module.package, module.path[:k])
                     self.children.setdefault(parent, {})[module.path[k]] = parent.child(module.path[k])
                     self.children.setdefault(parent.child(module.path[k]), {})
+        for module, scope in self.scopes.items():
+            self.distinct(module, scope)
         for scope in self.scopes.values():
             self.attach(scope)
 
@@ -645,6 +652,24 @@ class Resolver:
                 scope.import_pos[name] = start
                 if export:
                     scope.exports.add(name)
+
+    def distinct(self, module: ModuleId, scope: Scope) -> None:
+        """No name of a module is both a declaration or import of it and its child module, nor, in a package's
+        root, a dependency: a path would mean one of them here and the other there."""
+        children = self.children.get(module, {})
+        deps = self.packages[module.package].deps if module.path == () else {}
+        for name, decl in scope.decls.items():
+            other = "module" if name in children else "dependency" if name in deps else None
+            if other:
+                self.report(ResolveError(f"{name} is both a declaration and a {other}; rename one", decl.node.pos), module)
+        for name, at in scope.import_pos.items():
+            other = "module" if name in children else "dependency" if name in deps else None
+            if other and scope.imports[name] not in (("package", *module.path, name), (name,)):    # but itself
+                self.report(ResolveError(f"{name} is both an import and a {other}; rename one", at), module)
+        for name in sorted(children):
+            if name in deps:
+                self.report(ResolveError(f"{name} is both a module and a dependency; rename one"), module,
+                            file=self.packages[module.package].manifest)
 
     def attach(self, scope: Scope) -> None:
         """Methods and associated consts are declared by their impl's module
@@ -1121,7 +1146,13 @@ class Names:
             yield
 
     def params(self, forall: Optional[S.Forall]) -> frozenset[str]:
-        return frozenset(p for p in (forall.params + forall.determined if forall else ()) if not p.startswith("'"))
+        """The type parameters a `forall` names, none of them a name the compiler has sealed."""
+        names = tuple(p for p in (forall.params + forall.determined if forall else ()) if not p.startswith("'"))
+        for name in names:
+            if sealed(name):
+                with self.reporting():
+                    fail(f"{name} is compiler-sealed")
+        return frozenset(names)
 
     def premises(self, forall: Optional[S.Forall], types: Set[str]) -> None:
         self.premise_list(forall.premises if forall else (), types)

@@ -3,7 +3,10 @@
 A package is a directory with a manifest, `kur.toml`, and its sources: every `.kur` file under the
 source root, but in a directory reached through a symbolic link, is a module, named by its path
 (`a/lib.kur` and `a.kur` are both module `a`), and
-`lib.kur` at the root is the package's root module. A single `.kur` file also builds on its own, as
+`lib.kur` at the root is the package's root module. Each directory and file name on that path is a
+module name, which a path can write: a name that is neither a keyword nor one the compiler seals
+(`my-mod.kur` and `i32.kur` are errors). A module's declarations and imports take no name of its
+child modules, and the root module's none of the package's dependencies. A single `.kur` file also builds on its own, as
 a package that depends on the standard library `std`.
 
 ```toml
@@ -30,14 +33,15 @@ path = "../util"
 | `[package.runtime]` | the C functions an executable's C `main` calls, each optional: `start` first, `exit` with the exit status instead of returning it, and `trap` with the function's name when a check fails instead of the trap instruction alone. At most one package of a build has one; the toolchain's `libc` does, so a program on `std` gets its start-up and trap report, and one on `core` alone none |
 | `[package.heap]` | the C functions `alloc` allocates, resizes and frees with, all three, called as C's `malloc`, `realloc` and `free` are: `allocate` with a size, never 0, for a block aligned for any type, or null; `reallocate` with such a block and a new size, never 0, for the block moved or not, or null with the block left as it was; `free` with such a block. At most one package of a build has one; the toolchain's `libc` names C's own, so a program on `std` allocates with them, and a freestanding program that uses `alloc` names its own |
 | `trusted` | `false` gives up trust: the package is untrusted in every build, its own included (see below); `true` is not allowed |
-| `[dependencies.NAME]` | a dependency, imported as `NAME` (`use NAME::module::Item;`); `path` is its directory or its `kur.toml`, relative to the manifest, and without it the package is found by its name; `trusted = true` trusts it (see below), and is not allowed for a toolchain package |
+| `[dependencies.NAME]` | a dependency, imported as `NAME` (`use NAME::module::Item;`), so `NAME` is a module name (see above); `path` is its directory or its `kur.toml`, relative to the manifest, and without it the package is found by its name; `trusted = true` trusts it (see below), and is not allowed for a toolchain package |
 | `[packages]` `roots` | an array of directories, relative to the manifest, where dependencies written by name are found; read only from the manifest of the package a build is given |
 
 A dependency without a `path` is the package of its name: `core`, `alloc`, `libc` and `std` are the
 toolchain's library, in [`lib/`](../lib/) (or `$KURSAL_LIB`), whose names nothing else may take. Any
 other name `NAME` is the directory `ROOT/NAME` that holds a `kur.toml`, looked for first in the
 directories of `$KURSAL_PATH` (separated by `:`), then in the `roots` of the manifest the build is
-given:
+given, and last in the toolchain's library directory, where other packages, such as `toml`, may be
+installed:
 
 ```toml
 [packages]
