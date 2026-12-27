@@ -749,7 +749,7 @@ impl Parser['k] {
             let args: ArenaVec[Str['k], 'k] = ArenaVec::new(@cx);
             if self.eat(@cx, "(") {
                 args.push(@cx, self.name(@cx));
-                while self.eat(@cx, ",") {
+                while self.eat(@cx, ",") && !self.at(&cx, ")") {
                     args.push(@cx, self.name(@cx));
                 }
                 let unit = self.expect(@cx, ")");
@@ -811,17 +811,17 @@ impl Parser['k] {
         fail(Buffer!::new().writef_with(&cx, f"{self.file}:{first.pos.line}:{first.pos.col}: ").put(text).put(" goes before a function with a body"))
     }
 
-    // `BRAND ("," BRAND)* "."`: nonempty, with no trailing comma.
+    // `BRAND ("," BRAND)* ","? "."`: nonempty.
     fn brands(self, @cx: Domain!['k]) -> ArenaVec[Str['k], 'k] {
         let (brands, _at) = self.positioned_brands(@cx);
         brands
     }
 
-    // `BRAND ("," BRAND)* "."`: nonempty, with no trailing comma; the brands, and where each is.
+    // `BRAND ("," BRAND)* ","? "."`: nonempty; the brands, and where each is.
     fn positioned_brands(self, @cx: Domain!['k]) -> (ArenaVec[Str['k], 'k], ArenaVec[Pos, 'k]) {
         let positions: ArenaVec[Pos, 'k] = ArenaVec::one(@cx, self.pos(&cx));
         let brands: ArenaVec[Str['k], 'k] = ArenaVec::one(@cx, self.expect(@cx, "BRAND").text);
-        while self.eat(@cx, ",") {
+        while self.eat(@cx, ",") && !self.at(&cx, ".") {
             positions.push(@cx, self.pos(&cx));
             brands.push(@cx, self.expect(@cx, "BRAND").text);
         }
@@ -829,10 +829,10 @@ impl Parser['k] {
         (brands, positions)
     }
 
-    // `PARAM ("," PARAM)*`, its type parameters before its brands, as written types give them.
+    // `PARAM ("," PARAM)* ","?`, its type parameters before its brands, as written types give them.
     fn forall_params(self, @cx: Domain!['k]) -> ArenaVec[Str['k], 'k] {
         let params: ArenaVec[Str['k], 'k] = ArenaVec::new(@cx);
-        while params.is_empty(&cx) || self.eat(@cx, ",") {
+        while params.is_empty(&cx) || (self.eat(@cx, ",") && !self.at(&cx, ".")) {
             if self.at(&cx, "NAME") {
                 if !params.is_empty(&cx) && params.at(&cx, params.len(&cx) - 1usize).starts_with(&cx, Str::from_static(&cx, "'")) {
                     self.fail_with(&cx, "a type parameter comes before every brand");
@@ -852,7 +852,7 @@ impl Parser['k] {
         let premises: ArenaVec[S::Premise['k], 'k] = ArenaVec::new(@cx);
         if self.eat(@cx, "where") {
             premises.push(@cx, self.premise_clause(@cx));
-            while self.eat(@cx, ",") {
+            while self.eat(@cx, ",") && !self.at(&cx, ".") {
                 premises.push(@cx, self.premise_clause(@cx));
             }
         }
@@ -1065,7 +1065,7 @@ impl Parser['k] {
         let name = self.name(@cx);
         let unit = self.expect(@cx, "=");
         let premises: ArenaVec[S::Premise['k], 'k] = ArenaVec::one(@cx, self.premise_clause(@cx));
-        while self.eat(@cx, ",") {
+        while self.eat(@cx, ",") && !self.at(&cx, ";") {
             premises.push(@cx, self.premise_clause(@cx));
         }
         let unit = self.expect(@cx, ";");
@@ -1809,6 +1809,9 @@ impl Parser['k] {
         let path = self.expr_path(@cx);
         var binders = Option::None;
         if self.eat(@cx, "(") {
+            if self.at(&cx, ")") {
+                self.fail_with(&cx, "a variant without a payload is matched without parentheses");
+            }
             let names: ArenaVec[Str['k], 'k] = ArenaVec::new(@cx);
             var going = true;
             while going && !self.at(&cx, ")") {
@@ -1816,9 +1819,7 @@ impl Parser['k] {
                 going = self.eat(@cx, ",");
             }
             let unit = self.expect(@cx, ")");
-            if !names.is_empty(&cx) {
-                binders = Option::Some.(names);
-            }
+            binders = Option::Some.(names);
         }
         S::Case.{ id: self.id(@cx), kind: S::CaseKind::Variant, path: Option::Some.(path), binders, low: Option::None, high: Option::None, pos: start }
     }

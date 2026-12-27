@@ -275,7 +275,7 @@ class Parser:
         return self.attach(attributes, decl)
 
     def attributes(self) -> list[tuple[Tok, S.Attribute]]:
-        """`("#[" NAME ("(" NAME ("," NAME)* ")")? "]")*`: each attribute, checked against `ATTRIBUTES`,
+        """`("#[" NAME ("(" NAME ("," NAME)* ","? ")")? "]")*`: each attribute, checked against `ATTRIBUTES`,
         with the token it starts at."""
         out: list[tuple[Tok, S.Attribute]] = []
         while self.k == "#[":
@@ -283,10 +283,11 @@ class Parser:
             name = self.name()
             args: list[str] = []
             if self.eat("("):
-                args.append(self.name())
-                while self.eat(","):
-                    args.append(self.name())
-                self.expect(")")
+                args = [self.name()]
+                if self.eat(","):
+                    args += self.list_until(")", self.name)
+                else:
+                    self.expect(")")
             self.expect("]")
             forms = ATTRIBUTES.get(name)
             if forms is None:
@@ -313,19 +314,19 @@ class Parser:
         return self.positioned_brands()[0]
 
     def positioned_brands(self) -> tuple[tuple[str, ...], tuple[Position, ...]]:
-        """`BRAND ("," BRAND)* "."`: nonempty, with no trailing comma; the brands, and where each is."""
+        """`BRAND ("," BRAND)* ","? "."`: nonempty; the brands, and where each is."""
         positions = [self.pos()]
         brands = [self.expect("BRAND").text]
-        while self.eat(","):
+        while self.eat(",") and self.k != ".":
             positions.append(self.pos())
             brands.append(self.expect("BRAND").text)
         self.expect(".")
         return tuple(brands), tuple(positions)
 
     def forall_params(self) -> list[str]:
-        """`PARAM ("," PARAM)*`, its type parameters before its brands, as written types give them."""
+        """`PARAM ("," PARAM)* ","?`, its type parameters before its brands, as written types give them."""
         params: list[str] = []
-        while not params or self.eat(","):
+        while not params or self.eat(",") and self.k != ".":
             if self.k == "NAME":
                 if params and params[-1].startswith("'"):
                     self.fail("a type parameter comes before every brand")
@@ -341,7 +342,7 @@ class Parser:
             determined = self.forall_params()
         if self.eat("where"):
             premises = [self.premise()]
-            while self.eat(","):
+            while self.eat(",") and self.k != ".":
                 premises.append(self.premise())
         self.expect(".")
         return S.Forall(tuple(params), tuple(determined), tuple(premises))
@@ -493,7 +494,7 @@ class Parser:
         name = self.name()
         self.expect("=")
         premises = [self.premise()]
-        while self.eat(","):
+        while self.eat(",") and self.k != ";":
             premises.append(self.premise())
         self.expect(";")
         declared = S.PremiseDecl(name, tuple(premises), None, start)
@@ -1052,8 +1053,10 @@ class Parser:
         path = self.expr_path()
         binders = None
         if self.eat("("):
-            binders = self.list_until(")", self.binder)
-        return S.Case("variant", path, tuple(binders) if binders else None, pos=start)
+            if self.k == ")":
+                self.fail("a variant without a payload is matched without parentheses")
+            binders = tuple(self.list_until(")", self.binder))
+        return S.Case("variant", path, binders, pos=start)
 
     def binder(self) -> str:
         if self.k == "_":

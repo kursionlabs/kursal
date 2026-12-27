@@ -282,6 +282,10 @@ INFERENCES = (
      "    unsafe StaticBytes::from_raw_parts(p, 0usize, std::cap::static_brand())\n}\n"),
     # Safe atomics, and atomics on a type parameter under its premise.
     'use std::arena::Domain!;\nuse std::atomic::{AtomicRef, RELAXED, RELEASE, ACQUIRE};\nuse std::hash::Seed;\nforall T where AtomicInteger[T].\nunsafe fn bump(p: *T, by: T) -> T { unsafe p.fetch_add(by, std::atomic::Ordering::Relaxed) }\nfn main() -> i32 { var exists \'k. cx = Domain!::new(Seed::new(1u64, 2u64)); let n = AtomicRef::new(@cx, 5u32); n.store(&cx, 7u32, RELEASE); let (seen, ok) = n.compare_exchange(&cx, 7u32, 9u32, ACQUIRE, RELAXED); let v = n.fetch_add(&cx, 1u32, RELAXED); Dispose::dispose(cx); v as i32 }\n',
+    # A trailing comma closes every comma-separated list.
+    "forall T, U,. fn first(a: T, b: U) -> T { a }\nforall T where Copy[T], Sized[T],. fn dup(a: T) -> (T, T) { (a, a) }\n"
+    "forall T. premise Plain = Copy[T], Sized[T],;\n#[inline(never,)] fn h() {}\n"
+    "fn e() { let exists 'a,. w = core::cap::fresh(); }\n",
 )
 
 INFER_ERRORS = (
