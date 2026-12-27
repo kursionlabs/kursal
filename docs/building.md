@@ -2,12 +2,14 @@
 
 You need:
 
-- Linux: `scripts/bootstrap.sh` runs each compiler it builds under `ulimit -v` and `timeout`, capped at
-  6 GB of address space and 10 minutes.
+- Linux or macOS. On Linux `scripts/bootstrap.sh` runs each compiler it builds under `ulimit -v` and
+  `timeout`, capped at 6 GB of address space and 10 minutes; macOS refuses the address-space cap, and
+  has the time limit only with coreutils' `gtimeout`.
 - [uv](https://docs.astral.sh/uv/), which provides Python 3.12 or later for the reference compiler.
 - Clang, or another C compiler named by `$KURSAL_CC`, and a linker that does link-time optimization:
   `kursal build`, the bootstrap's included, compiles a file per module with `-flto=thin`, so the GNU
-  linker needs LLVM's gold plugin (`LLVMgold.so`), which most distributions install with Clang.
+  linker needs LLVM's gold plugin (`LLVMgold.so`), which most distributions install with Clang. On
+  macOS, Xcode's Clang and linker do (`xcode-select --install`).
 
 The tested toolchain is Clang 23.1, GNU ld 2.47, uv 0.9 and Python 3.12. From the repository root:
 

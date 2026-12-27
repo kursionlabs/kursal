@@ -39,7 +39,7 @@ Forget `close(b)` and the program is rejected:
 hello.kur:16:1: hello::main: linear value 'b' is not consumed before return
 ```
 
-Kursal is young: version 0.1, Linux only, with breaking changes expected before 1.0.
+Kursal is young: version 0.1, for Linux and macOS, with breaking changes expected before 1.0.
 [`STATUS.md`](STATUS.md) says what works today and what does not, and
 [`CHANGELOG.md`](CHANGELOG.md) what each release brought.
 
@@ -61,7 +61,7 @@ Python is kept identical to it by differential tests.
 
 ## Install
 
-Each release has a tarball for Linux on x86_64 and on aarch64 on the
+Each release has a tarball for Linux on x86_64 and on aarch64, and for macOS on aarch64, on the
 [Releases page](https://github.com/kursionlabs/kursal/releases), with its `SHA256SUMS`. Unpack it
 anywhere; its `bin/kursal` finds the standard library in the `lib/` beside it:
 
@@ -71,12 +71,13 @@ printf 'fn main() { std::io::print("Hello, world!\\n").ignore(); }\n' > hello.ku
 kursal-0.1.0-x86_64-linux/bin/kursal build hello.kur && ./a.out
 ```
 
-It needs glibc 2.35 or later, and Clang (or the C compiler `$KURSAL_CC` names) with a linker that
-does link-time optimization; [`docs/building.md`](docs/building.md) has the details.
+On Linux it needs glibc 2.35 or later, and Clang (or the C compiler `$KURSAL_CC` names) with a
+linker that does link-time optimization; on macOS, macOS 26 or later and Xcode's command line tools
+(`xcode-select --install`). [`docs/building.md`](docs/building.md) has the details.
 
 ## Build from source
 
-On Linux, with [uv](https://docs.astral.sh/uv/) and Clang:
+On Linux or macOS, with [uv](https://docs.astral.sh/uv/) and Clang:
 
 ```sh
 git clone https://github.com/kursionlabs/kursal

@@ -2037,6 +2037,23 @@ use std::fmt::Write;
                 available_parallelism() as i32
             }''', status=1, preexec=one_processor)
 
+    def test_current_exe_is_the_program_resolved(self):
+        # The executable the program runs from, absolute and past every symbolic link (macOS's
+        # temporary directory is under one), wherever it was started from.
+        result = self.run_program('''
+            use std::option::Result;
+            use std::process::current_exe;
+            use std::io::printf;
+            fn main() -> i32 {
+                match current_exe() {
+                    Result::Ok(path) => { printf(f"{&path}"); path.dispose(); 0 },
+                    Result::Err(e) => { e.dispose(); 1 },
+                }
+            }''')
+        self.assertEqual(result.returncode, 0, result.stderr[:500])
+        root = re.escape(os.path.realpath(tempfile.gettempdir()))
+        self.assertRegex(result.stdout, rf"^{root}/kursal-std-[^/]+/main$")
+
     # -------------------------------------------------------------------- io --
 
     def test_reading_a_directory_is_an_error(self):

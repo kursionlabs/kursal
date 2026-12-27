@@ -18,7 +18,9 @@ use core::raw::raw_get;
 use core::cap::Read;
 use core::str::Str;
 use libc::process::{kur_libc_process_spawn, kur_libc_process_wait, kur_libc_process_kill, kur_libc_process_signal,
-    kur_libc_process_poll, kur_libc_process_cpus, kur_libc_process_hash_seed, kur_libc_process_exit};
+    kur_libc_process_poll, kur_libc_process_cpus, kur_libc_process_current_exe, kur_libc_process_hash_seed, kur_libc_process_exit};
+use libc::fs::kur_libc_fs_release;
+use core::cstr::cstr_len;
 use std::io::{Error!, File!};
 use std::sys::{c_string, read_into, status};
 
@@ -597,6 +599,26 @@ exposed impl Child! {
 /// where the C library reports the mask, else the processors online.
 fn available_parallelism() -> usize {
     unsafe kur_libc_process_cpus()
+}
+
+/// The absolute path of the running program's executable, with no `.`, `..`
+/// or symbolic link: on Linux the file /proc/self/exe names, on macOS the
+/// path it was started by, resolved. The file may have been renamed or
+/// removed since it started.
+fn current_exe() -> Result[Buffer!, Error!] {
+    let error = unsafe alloca[i32]();
+    unsafe *error = 0i32;
+    let result = unsafe kur_libc_process_current_exe(error);
+    if unsafe (result as usize) == 0usize {
+        Result::Err.(Error!.{ errno: unsafe *error })
+    } else {
+        // `result` is a NUL-terminated string `realpath` allocated; it is
+        // copied, then released to C's allocator.
+        let len = unsafe cstr_len(result);
+        let output = unsafe Buffer!::new().write_raw(result, len);
+        let unit = unsafe kur_libc_fs_release(result);
+        Result::Ok.(output)
+    }
 }
 
 /// The process's hash seed: 128 bits drawn from the operating system

@@ -7,7 +7,7 @@ Kursal is at version 0.1: usable for real programs, and young. This page says wh
 | | |
 |---|---|
 | Linux on x86_64 and aarch64 | supported: built and tested by CI, and released as tarballs |
-| macOS | the C runtime has the code for it, but nothing builds or tests it, and there is no release |
+| macOS 26 or later on aarch64 | supported: released as tarballs, which the release builds and tests; the test suite passes there, but CI does not run it |
 | Windows, other systems | not supported |
 
 Kursal compiles to C, so it needs a C compiler where it runs: Clang, or another named by

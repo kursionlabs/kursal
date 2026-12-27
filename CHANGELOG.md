@@ -37,11 +37,19 @@ Changes since 0.1.0; a breaking one says what to change.
   (`core::hash::SeedHash`).
 - The arena context trait is `Place`; `Allocate` names getting memory from a source.
 - A type's implementation helpers are private to its module.
+- `std::process::current_exe` gives the path of the running executable. The compiler finds
+  the `lib/` beside its own directory through it, so an unpacked release works without `/proc`.
 
 **Compiler**
 
 - `kursal build --paranoid` runs the checker again after each optimization pass over KURS, so a
   pass that breaks the program stops the build before any C is written.
+
+**Tooling**
+
+- Release tarballs for macOS on aarch64 (macOS 26 or later, with Xcode's command line tools).
+- The test suite runs on macOS; the tests that need `/dev/full`, GNU ld's `--wrap`, an
+  address-space limit or `sched_setaffinity` are skipped there.
 
 ## 0.1.0 (2026-12-22)
 
