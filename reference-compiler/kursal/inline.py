@@ -29,7 +29,7 @@ and its type parameters the call's type arguments (or the `fn`'s). Every block o
 entry declares the new locals empty: the callee's `ret` left them holding nothing linear, and a local
 holding nothing linear may be declared empty.
 
-The output is KURS the checker accepts again (the tests check it; a build does not), and the backend's own checks find
+The output is KURS the checker accepts again (the tests check it; a build does with `--paranoid`), and the backend's own checks find
 what they found before. Each instruction keeps its meaning in the caller:
 
 - The call discharged the callee's premises where it stood, which are the premises its instructions

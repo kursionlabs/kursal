@@ -3,13 +3,16 @@ and that the output is KURS the checker accepts again, with a type for every val
 
 import unittest
 from pathlib import Path
+from unittest import mock
 
+from kursal.cgen import emit_c
 from kursal.check import check_program
 from kursal.core import Op, Fun, Program, Value, operand_texts
 from kursal.inline import inline_calls
 from kursal.kurs import parse_program, write_program
 from kursal.lower import lower
 from kursal.resolve import resolve
+from kursal.sexpr import KursError
 from kursal.sigs import signatures
 from tests.test_optimizations import c_of, run
 
@@ -141,6 +144,17 @@ class InlineTests(unittest.TestCase):
     (= %i (int_cast %w i32)) (ret %i)))"""
         self.assertEqual(calls(self.inlined(source).funs["main"]), ["inner"])
         self.assertEqual(run(c_of(source)), 106)
+
+    def test_a_paranoid_emission_checks_each_pass(self):
+        program = parse_program(self.SOURCE)
+        checker = check_program(program)
+        self.assertEqual(emit_c(program, checker, "main", paranoid=True), emit_c(program, checker, "main"))
+        # A pass whose program the checker rejects stops a paranoid emission before its C.
+        broken = parse_program(self.SOURCE.replace("(ret %s)", "(ret %z)"))
+        for name in ("inline_calls", "propagate_copies"):
+            with self.subTest(after=name), mock.patch(f"kursal.cgen.{name}", lambda p, t: (broken, t)):
+                with self.assertRaises(KursError):
+                    emit_c(program, checker, "main", paranoid=True)
 
     def test_lowered_programs_are_checked_again(self):
         for name in ("format_strings", "iter_custom", "blockalloc", "lisp"):

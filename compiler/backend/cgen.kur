@@ -22,7 +22,7 @@ use std::str::Str;
 use std::arena::{Domain!, concat, ref_in};
 use std::buffer::Buffer!;
 use std::fmt::Write;
-use package::check::checker::{FunKey, matching_instance};
+use package::check::checker::{FunKey, FunctionOrigin, check_program, matching_instance};
 use package::kurs::core::{ArithOp, Arm, Binding, BitCountOp, BitsOp, Block, Data, Edge, EqualityOp, FnType, ForeachType, Fun, Instr, Kind, Member, ModuleId, Name, Op, Operand, OrderOp, Param, Program, Seq, Tables, Terminator, Type, TypeKind, operand_names, operands, overlap, prefix, root_of, spelled_names};
 use package::kurs::core as C;
 use package::kurs::copies::propagate_copies;
@@ -5227,11 +5227,19 @@ impl Walk['k] {
 
 forall 'k.
 fn emit_c(@cx: Domain!['k], table: Tables['k], program: Program['k], typed: ArenaMap[FunKey['k], ArenaMap[(Name['k], Name['k]), Type['k], Unkeyed, 'k], Unkeyed, 'k], entry: Option[Name['k]], counter: Fresh['k], times: bool,
-    split: bool, runtime: ArenaMap[Str['k], Str['k], Unkeyed, 'k], files: ArenaMap[ModuleId['k], Str['k], Unkeyed, 'k]) -> CText!['k] {
+    split: bool, runtime: ArenaMap[Str['k], Str['k], Unkeyed, 'k], files: ArenaMap[ModuleId['k], Str['k], Unkeyed, 'k], paranoid: bool, origin: FunctionOrigin) -> CText!['k] {
     // Specialization terminates in the program as written, whose functions its errors name.
     check_mono_termination(@cx, table, program, files);
     let program = inline_calls(@cx, table, program, typed, counter);
+    // With `paranoid` (`build --paranoid`), the program each KURS pass makes passes the checker again,
+    // as `origin` says it was first checked, so a pass that breaks it stops the build before C.
+    if paranoid {
+        check_program(@cx, table, program, counter, origin);
+    }
     let program = propagate_copies(@cx, table, program);
+    if paranoid {
+        check_program(@cx, table, program, counter, origin);
+    }
     Backend::new(@cx, table, program, typed, counter, split).emit_program(@cx, entry, runtime, times, files)
 }
 

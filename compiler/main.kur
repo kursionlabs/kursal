@@ -11,7 +11,7 @@
 // the C definitions of each --header-type TYPE and of the types its fields need and a `#define` of each
 // --header-const CONST (`backend::cgen::type_header`), only when they change. `kursal readable FILE` prints it as readable KURS.
 // `kursal lower PATH` lowers the package at PATH to core and prints it as KURS. `kursal build PATH
-// [-o OUTPUT] [--emit-c] [--single-c] [--full-lto] [--times]` runs the whole pipeline. It compiles an executable
+// [-o OUTPUT] [--emit-c] [--single-c] [--full-lto] [--times] [--paranoid]` runs the whole pipeline. It compiles an executable
 // to OUTPUT (default a.out), or prints generated C with --emit-c. With --times it prints timings
 // for each stage, including the copies and arena releases between them. With Clang or GCC, the C is
 // split into a file per module in OUTPUT.build, compiled in parallel, `$KURSAL_JOBS` files at once
@@ -79,7 +79,7 @@ exposed enum Goal {
     Check,
     // `kursal c FILE [--entry NAME] [--type-header HEADER (--header-type TYPE | --header-const CONST)...]`
     C,
-    // `kursal build PATH [-o OUTPUT] [--emit-c] [--single-c] [--full-lto] [--times]`
+    // `kursal build PATH [-o OUTPUT] [--emit-c] [--single-c] [--full-lto] [--times] [--paranoid]`
     Build,
 }
 
@@ -108,6 +108,8 @@ exposed struct Handoff {
     // `build --full-lto`
     full_lto: bool,
     times: bool,
+    // `build --paranoid`: the program each KURS pass makes is checked again
+    paranoid: bool,
     // when the current stage started
     started: Instant,
 }
@@ -126,7 +128,7 @@ fn carry(@from: Domain!['a], @to: Domain!['b], table: Tables['b], handoff: Hando
         header_consts: copy_texts(&from, @to, handoff.header_consts),
         link_flags: copy_texts(&from, @to, handoff.link_flags), c_sources: copy_texts(&from, @to, handoff.c_sources),
         runtime: copy_hooks(@from, @to, handoff.runtime), files: copy_files(@from, @to, handoff.files), single_c: handoff.single_c,
-        full_lto: handoff.full_lto, times: handoff.times, started: handoff.started }
+        full_lto: handoff.full_lto, times: handoff.times, paranoid: handoff.paranoid, started: handoff.started }
 }
 
 // `hooks` copied from the arena of `from` into that of `to`.
@@ -222,7 +224,7 @@ fn front_end(@cx: Domain!['k], table: Tables['k], process_args: Args) -> Option[
     }
     if args.len(&cx) == 2usize && (args.at(&cx, 1usize).is(&cx, "--help") || args.at(&cx, 1usize).is(&cx, "-h")) {
         let (synopsis, details) = if command.is(&cx, "build") {
-            (BUILD, "Build an executable at OUTPUT (default: a.out). --emit-c prints generated C instead.\nPATH is a package directory, kur.toml, or a .kur file. --times prints stage timings to stderr.\nWith Clang or GCC the C goes to OUTPUT.build, a file per module, compiled in parallel and\nlinked with link-time optimization (Clang's ThinLTO; --full-lto for its full LTO, which links\nslower and optimizes the modules as one); --single-c compiles it as one file, OUTPUT.c, and with\n--full-lto as well under full LTO, which optimizes the whole program again at the link.\n")
+            (BUILD, "Build an executable at OUTPUT (default: a.out). --emit-c prints generated C instead.\nPATH is a package directory, kur.toml, or a .kur file. --times prints stage timings to stderr.\n--paranoid checks the program again after each optimization pass over KURS, before C.\nWith Clang or GCC the C goes to OUTPUT.build, a file per module, compiled in parallel and\nlinked with link-time optimization (Clang's ThinLTO; --full-lto for its full LTO, which links\nslower and optimizes the modules as one); --single-c compiles it as one file, OUTPUT.c, and with\n--full-lto as well under full LTO, which optimizes the whole program again at the link.\n")
         } else if command.is(&cx, "doc") {
             (DOC, "Write the pages and search index of the public modules of PATH into DIR, which must not exist.\nDIR is the input directory of a Krayon site; the site supplies krayon.toml and the theme\n(docs/site in the Kursal repository).\n")
         } else if command.is(&cx, "c") {
@@ -293,7 +295,7 @@ fn front_end(@cx: Domain!['k], table: Tables['k], process_args: Args) -> Option[
     } else if command.is(&cx, "check") {
         Option::Some.(Handoff.{ goal: Goal::Check, program: parse_program(@cx, table, read_kurs(@cx, operand(&cx, args, CHECK))), counter: Fresh::new(@cx),
             entry: Option::None, output: Option::None, type_header: Option::None, header_types: ArenaVec::new(@cx), header_consts: ArenaVec::new(@cx), link_flags: ArenaVec::new(@cx),
-            c_sources: ArenaVec::new(@cx), runtime: ArenaMap::new(@cx), files: ArenaMap::new(@cx), single_c: true, full_lto: false, times: false, started: Instant::now() })
+            c_sources: ArenaVec::new(@cx), runtime: ArenaMap::new(@cx), files: ArenaMap::new(@cx), single_c: true, full_lto: false, times: false, paranoid: false, started: Instant::now() })
     } else if command.is(&cx, "c") {
         var file: Option[Str['k]] = Option::None;
         var entry: Option[Name['k]] = Option::None;
@@ -352,7 +354,7 @@ fn front_end(@cx: Domain!['k], table: Tables['k], process_args: Args) -> Option[
         };
         Option::Some.(Handoff.{ goal: Goal::C, program: parse_program(@cx, table, read_kurs(@cx, path)), counter: Fresh::new(@cx),
             entry, output: Option::None, type_header, header_types, header_consts, link_flags: ArenaVec::new(@cx), c_sources: ArenaVec::new(@cx), runtime: ArenaMap::new(@cx), files: ArenaMap::new(@cx), single_c: true,
-            full_lto: false, times: false, started: Instant::now() })
+            full_lto: false, times: false, paranoid: false, started: Instant::now() })
     } else if command.is(&cx, "lower") {
         let counter = Fresh::new(@cx);
         let r = resolve(@cx, operand(&cx, args, LOWER));
@@ -377,7 +379,7 @@ fn front_end(@cx: Domain!['k], table: Tables['k], process_args: Args) -> Option[
 }
 
 // The synopsis of each command, for its --help and its usage errors.
-const BUILD: Str['static] = "kursal build PATH [-o OUTPUT] [--emit-c] [--single-c] [--full-lto] [--times]";
+const BUILD: Str['static] = "kursal build PATH [-o OUTPUT] [--emit-c] [--single-c] [--full-lto] [--times] [--paranoid]";
 const DOC: Str['static] = "kursal doc PATH -o DIR";
 const PARSE: Str['static] = "kursal parse FILE...";
 const RESOLVE: Str['static] = "kursal resolve PATH";
@@ -453,13 +455,14 @@ fn stage(times: bool, name: Str['static], started: Instant) -> Instant {
     }
 }
 
-// The front end of `kursal build PATH [-o OUTPUT] [--emit-c] [--single-c] [--full-lto] [--times]`: the package resolved, its
+// The front end of `kursal build PATH [-o OUTPUT] [--emit-c] [--single-c] [--full-lto] [--times] [--paranoid]`: the package resolved, its
 // signatures built, and its bodies inferred and lowered.
 forall 'k.
 fn build(@cx: Domain!['k], table: Tables['k], args: ArenaVec[Str['k], 'k]) -> Handoff['k] {
     var path: Option[Str['k]] = Option::None;
     var output: Option[Str['k]] = Option::None;
     var times = false;
+    var paranoid = false;
     var emit_c_only = false;
     var single_c = false;
     var full_lto = false;
@@ -468,6 +471,9 @@ fn build(@cx: Domain!['k], table: Tables['k], args: ArenaVec[Str['k], 'k]) -> Ha
         let arg = args.at(&cx, i);
         if arg.is(&cx, "--times") {
             times = true;
+            i = i + 1usize;
+        } else if arg.is(&cx, "--paranoid") {
+            paranoid = true;
             i = i + 1usize;
         } else if arg.is(&cx, "--emit-c") {
             emit_c_only = true;
@@ -551,7 +557,7 @@ fn build(@cx: Domain!['k], table: Tables['k], args: ArenaVec[Str['k], 'k]) -> Ha
         Some(out) => guard_outputs(@cx, out, r.packages),
         None => (),
     };
-    Handoff.{ goal: Goal::Build, program, counter, entry, output: destination, type_header: Option::None, header_types: ArenaVec::new(@cx), header_consts: ArenaVec::new(@cx), link_flags, c_sources, runtime: runtime_of(@cx, r.packages), files, single_c: single_c || emit_c_only, full_lto, times, started }
+    Handoff.{ goal: Goal::Build, program, counter, entry, output: destination, type_header: Option::None, header_types: ArenaVec::new(@cx), header_consts: ArenaVec::new(@cx), link_flags, c_sources, runtime: runtime_of(@cx, r.packages), files, single_c: single_c || emit_c_only, full_lto, times, paranoid, started }
 }
 
 // The back end, in the arena `cx`, which it destroys: the C of `handoff`'s program, printed or, for
@@ -576,7 +582,12 @@ fn back_end(cx: Domain!['k], table: Tables['k], handoff: Handoff['k], typed: Are
     // with it only for `--single-c --full-lto`.
     let split = !handoff.single_c && lto.is_some();
     let whole_lto = if handoff.single_c && handoff.full_lto { lto } else { Option::None };
-    let text = emit_c(@cx, table, handoff.program, typed, handoff.entry, handoff.counter, handoff.times, split, handoff.runtime, handoff.files);
+    // `--paranoid` checks the passes' program as the first check did: as lowered, or as written.
+    let origin = match handoff.goal {
+        Build => FunctionOrigin::Lowered,
+        _ => FunctionOrigin::Parsed,
+    };
+    let text = emit_c(@cx, table, handoff.program, typed, handoff.entry, handoff.counter, handoff.times, split, handoff.runtime, handoff.files, handoff.paranoid, origin);
     match handoff.type_header {
         Some(path) => {
             let header = type_header(@cx, table, handoff.program, typed, handoff.header_types, handoff.header_consts, handoff.counter).save(@cx);

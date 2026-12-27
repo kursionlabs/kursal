@@ -32,7 +32,7 @@ from .core import (ArithOp, BitCountOp, BitsOp, EqualityOp, FloatOp, Op, Operati
                    Foreach, Jmp, Jnz, Named, Never, NonNull, Param, Prim, Ptr, Ret, Skolem, Struct, Switch,
                    Tuple, Unreachable, Type, Program, Fun, Block, Const, Data, Instr, Edge, ModuleId, Terminator, overlap, root_of)
 from .core import Global, Operand, Value, Place, RawTarget, operand_of, operands_of, operand_texts, is_lend
-from .check import Checker
+from .check import Checker, check_program
 from .copies import propagate_copies
 from .inline import bound_names, inline_calls
 from .sexpr import Form, KursError, List, Position, Str, located
@@ -2396,12 +2396,18 @@ def c_value(const: Const) -> str:
 
 
 def emit_c(program: Program, checker: Checker, entry: Optional[str] = None, runtime: Optional[dict[str, str]] = None,
-           files: Optional[Callable[[ModuleId], object]] = None) -> str:
+           files: Optional[Callable[[ModuleId], object]] = None, paranoid: bool = False) -> str:
     """The C of `program`; with an `entry`, also C's `main`, which calls it (`Backend.entry_wrapper`)
     through the hooks of the build's `runtime` (`resolve.runtime_of`). `files` names the file
-    of a module of a program lowered from source, for the errors of the specialization check."""
+    of a module of a program lowered from source, for the errors of the specialization check. With
+    `paranoid` (`build --paranoid`), the program each KURS pass makes passes the checker again, so a
+    pass that breaks it stops the build instead of reaching C."""
     # Specialization terminates in the program as written, whose functions its errors name.
     check_mono_termination(program, files)
     program, fun_types = inline_calls(program, checker.typed)
+    if paranoid:
+        check_program(program)
     program, fun_types = propagate_copies(program, fun_types)
+    if paranoid:
+        check_program(program)
     return Backend(program, checker, fun_types).emit_program(entry, runtime, files)
