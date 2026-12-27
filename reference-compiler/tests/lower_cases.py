@@ -28,6 +28,11 @@ BRANDED = ("use std::arena::Domain!;\nuse std::atomic::{AtomicRef, RELAXED};\nus
            "forall R. fn run(&f: closure() -> R) -> R { f() }\nforall R. fn take(f: closure() -> R) -> R { f() }\n")
 
 LOWER_ERRORS: tuple[tuple[str | dict[str, str], str], ...] = (
+    # Specialization terminates, though each body alone is fine: `grow` and `shrink` call each other at
+    # ever larger types.
+    ("forall T where Copy[T]. fn grow(x: T, n: u32) -> u32 { if n == 0u32 { 0u32 } else { shrink((x, x), n - 1u32) } }\n"
+     "forall T where Copy[T]. fn shrink(x: T, n: u32) -> u32 { grow(x, n) }\n",
+     "recursive specialization grow -> shrink"),
     # `as` converts between numbers; any other cast is unsafe.
     ("fn f() -> u8 { true as u8 }\n", "1:16: a safe `as` converts only between number types and from a NonNull to its pointer; "
      "any other cast reinterprets bits and needs unsafe"),

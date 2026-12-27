@@ -39,6 +39,7 @@ from .sexpr import Atom, KursError, List, Position, Str
 from .sigs import OPERATORS, ConstValue, InstanceSig, OpConst, Sig, Signatures
 from .resolve import Resolver, listed
 from .entry import entry_wrapper
+from .termination import check_mono_termination
 from .types import (apart, brand_name, checked_only, contains, equal, foreach_item, function_types, mapped_component, mapped_operand,
                     pointer_cast_fits, Surface, Types, free_brands, subst)
 
@@ -2455,4 +2456,6 @@ def lower(resolver: Resolver, sigs: Signatures) -> LoweredProgram:
                 wrapper = entry_wrapper(program.funs[program.entry], lowering.types, program.instances)
             program.funs[wrapper.name] = wrapper
             program.entry = wrapper.name
+    # Specialization terminates: the one check that reads across bodies (README, "The rule of each stage").
+    check_mono_termination(program, resolver.file)
     return program

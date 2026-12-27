@@ -1,4 +1,5 @@
-"""Specialization is finite before C emission starts; runtime recursion is allowed."""
+"""Specialization is finite: lowering ends by checking it, and C emission checks it again before it starts;
+runtime recursion is allowed."""
 
 import re
 import tempfile
@@ -107,8 +108,8 @@ class TerminationTests(unittest.TestCase):
             check_mono_termination(program)
 
     def test_a_rejected_source_program_names_its_file(self):
-        # The check runs on the lowered program, where an instruction knows its line alone: the error names
-        # the file of the body that requests the specialization.
+        # The check ends lowering, on the lowered program, where an instruction knows its line alone: the
+        # error names the file of the body that requests the specialization.
         source = """use std::collections::vec::Vec!;
 use std::dispose::Dispose;
 
@@ -134,14 +135,10 @@ fn main() {
             path.write_text(source)
             resolver = resolve(path)
             sigs = signatures(resolver)
-            program = lower(resolver, sigs)
-            checker = check_program(program)
-            entry = resolver.packages[0].entry_decl
-            assert entry is not None
             with self.assertRaisesRegex(KursError, rf"^{path}:11:9: recursive specialization "
                                                    r"Dispose::dispose at Wrap!\[T\] -> Dispose::dispose at Wrap!\[T\]: "
                                                    r"Wrap!\[Wrap!\[T\]\] must be"):
-                emit_c(program, checker, program.entry, runtime_of(resolver.packages), files=resolver.file)
+                lower(resolver, sigs)
 
     def lower_source(self, source: str) -> None:
         """Lower, check and emit `source`, so that monomorphization's termination check runs too."""

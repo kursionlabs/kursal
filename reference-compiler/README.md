@@ -38,7 +38,8 @@ them at the target's width. An array length, which a type must know, cannot use 
 
 Each stage decides by a rule that can be stated in a few lines. Every stage after signatures works on
 one function at a time: what it decides about a function follows from that function's body and the
-signatures of what the body names, never from another function's body. Only type inference repeats
+signatures of what the body names, never from another function's body. The one exception is the
+check that ends lowering, that specialization terminates (below). Only type inference repeats
 anything until nothing changes, and only within one body. The self-hosted compiler follows the same
 rules, module for module.
 
@@ -76,6 +77,15 @@ over the blocks in reverse postorder:
 
 Promotion then turns the places whose types mention brands other than the function's own brand
 parameters into block arguments.
+
+Lowering ends with the one check that reads across bodies (`termination.check_mono_termination`). A
+generic function gets a specialization for each list of type arguments it is called at, so a recursive
+component that called itself at ever larger types (`f[T]` calling `g[Wrap[T]]`, which calls `f`) would
+never finish making them. The call graph's strongly connected components are found once (Tarjan), and
+every call within one must pass each type parameter unchanged or at types independent of the caller's
+parameters. Whether a function passes can therefore depend on the body of another function in its
+component. Like the checks of signatures, this is a check of the whole program, and the only one
+that reads bodies. The C stage checks it again, for KURS written by hand.
 
 **Checking** (`check.py`) reads one KURS function and the signatures. Each block is checked alone
 against its declared contract. Each instruction is checked by its own rule. Each edge's state must
