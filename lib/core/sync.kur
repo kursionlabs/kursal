@@ -81,13 +81,15 @@ struct Block {
     cell: Cell[V],
 }
 
-/// Where the cell of the block at `at` lies: after the word, at the cell's
-/// alignment, as C lays the block out.
 forall V.
-unsafe fn cell_of(at: *u8) -> *Cell[V] {
-    let align = alignof[Cell[V]]();
-    let start = (sizeof[u32]() + align - 1usize) / align * align;
-    unsafe (unsafe offset(at, start) as *Cell[V])
+impl Cell[V] {
+    /// Where the cell of the block at `at` lies: after the word, at the cell's
+    /// alignment, as C lays the block out.
+    unsafe fn in_block(at: *u8) -> *Cell[V] {
+        let align = alignof[Cell[V]]();
+        let start = (sizeof[u32]() + align - 1usize) / align * align;
+        unsafe (unsafe offset(at, start) as *Cell[V])
+    }
 }
 
 /// A lock over a value of type `V`, in domain `'m`, waiting through `P`.
@@ -155,7 +157,7 @@ exposed impl Mutex {
     forall V, P, S where Park[P].
     unsafe fn place(value: V, at: *u8, owner: S) -> exists 'm. (Mutex[V, P, 'm], Exclusive!['m], Guarded![V, P, S, 'm]) {
         let raw = unsafe RawLock::place(unsafe (at as *u32));
-        let cell = unsafe cell_of[V](at);
+        let cell = unsafe Cell[V]::in_block(at);
         unsafe *cell = Cell.{ value, present: true };
         let exists 'm. (marker, root) = Tag!::fresh();
         let lock = Mutex.{ marker, raw, cell };

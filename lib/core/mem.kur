@@ -141,6 +141,7 @@ use package as core;
 
 use core::cap::{Mutate, Brand, Exclusive!, Read, Tag!};
 use core::ptr::NonNull;
+use core::repr::AlignProbe;
 
 // The size of a type in bytes, `sizeof[T]()` (0 for a zero-size type);
 // `unsafe alloca[T]()`, room for one `T` in the calling function's frame,
@@ -200,7 +201,7 @@ struct Ref {
 /// real one, keeping the real part, and with it access to the parent's
 /// memory, after the parent's writer is back. Naming the child too means a
 /// `Link!` is only ever produced alongside the exact part `split` made it
-/// for (`split` builds it from the fresh brand `make_split_part` returns
+/// for (`split` builds it from the fresh brand `Ref::split_part` returns
 /// with that part), so a parent brand cannot be paired with any other.
 forall 'f, 'r.
 struct Link! {
@@ -225,18 +226,6 @@ struct FieldSplit! {
 forall T, Ret where Sized[T].
 unsafe fn lend(p: *T, @f: closure(@_: T) -> Ret) -> Ret {
     f(unsafe @*p)
-}
-
-/// A `u8` followed by a `T`, whose size gives the alignment of `T`.
-///
-/// For every layout the C backend gives a type, `sizeof[T]` is a multiple
-/// of its alignment, so in `{ u8, T }` the value starts at the alignment
-/// and the aggregate's size is `alignment + size`. `AlignProbe` is that
-/// aggregate, never built; `alignof` only takes its size.
-forall T.
-struct AlignProbe {
-    prefix: u8,
-    value: T,
 }
 
 /// The alignment of `T` in bytes, as C lays it out: a power of two, 1 for
@@ -388,40 +377,43 @@ exposed impl Ref[T, 'r] {
         let { ptr, marker: parent } = self;
         let p = ptr.as_ptr();
         let parts = foreach f: F of p {
-            let exists 'f. (child, field, k) = unsafe make_split_part[F](f);
+            let exists 'f. (child, field, k) = unsafe Ref::split_part[F](f);
             pack 'f. (child, field, Link!.{ child: k, parent })
         };
         (FieldSplit!.{ whole: self, cap }, parts)
     }
 }
 
-/// A fresh capability and a `Ref` to `field` under its brand, and that
-/// brand: `Ref::split`'s per-field step. A separate function, not inlined in
-/// `split`'s `foreach` body, because the `exists 'f. (...)` a `foreach`
-/// component produces must be a SEALED RETURN: `Tag!::fresh` mints and seals
-/// one brand per call.
-///
-/// It mints the child brand and hands back only that, never a `Link!`. A
-/// helper taking the PARENT brand as a parameter and returning a `Link!`
-/// would forge authority: a `Brand['r]` is `Copy` and readable off any live
-/// `Ref` naming 'r, so it proves nothing about holding 'r. `split` instead
-/// takes the parent's `Exclusive!['r]` and builds each `Link!` itself.
-///
-/// `unsafe fn` because it takes a raw pointer that is trusted, unvalidated,
-/// and immediately wrapped in a `Ref`, and any module can call it, not only
-/// `split`. Caller: `field` is not null and addresses aligned, initialized
-/// storage of `Field` that stays live, and is reached only through the
-/// returned capability, until its root and every token split from it are
-/// consumed: the fresh domain is tied to no `Allocation!`, so nothing in
-/// the types keeps the storage alive. `split` meets it with field pointers
-/// computed by `foreach` over a `T` whose domain it took exclusively, and
-/// holds the parent's `Exclusive!` in the `FieldSplit!` until every part
-/// is back.
-forall Field.
-unsafe fn make_split_part(field: *Field) -> exists 'f. (Exclusive!['f], Ref[Field, 'f], Brand['f]) {
-    let exists '1. (k, cap) = Tag!::fresh();
-    let r = Ref.{ ptr: unsafe NonNull::new_unchecked(field), marker: k };
-    pack '1. (cap, r, k)
+// The field split's fresh parts: a bare impl, so it is named nowhere else.
+impl Ref {
+    /// A fresh capability and a `Ref` to `field` under its brand, and that
+    /// brand: `Ref::split`'s per-field step. A separate function, not inlined in
+    /// `split`'s `foreach` body, because the `exists 'f. (...)` a `foreach`
+    /// component produces must be a SEALED RETURN: `Tag!::fresh` mints and seals
+    /// one brand per call.
+    ///
+    /// It mints the child brand and hands back only that, never a `Link!`. A
+    /// helper taking the PARENT brand as a parameter and returning a `Link!`
+    /// would forge authority: a `Brand['r]` is `Copy` and readable off any live
+    /// `Ref` naming 'r, so it proves nothing about holding 'r. `split` instead
+    /// takes the parent's `Exclusive!['r]` and builds each `Link!` itself.
+    ///
+    /// `unsafe fn` because it takes a raw pointer that is trusted, unvalidated,
+    /// and immediately wrapped in a `Ref`; only this module can call it,
+    /// for `split`. Caller: `field` is not null and addresses aligned, initialized
+    /// storage of `Field` that stays live, and is reached only through the
+    /// returned capability, until its root and every token split from it are
+    /// consumed: the fresh domain is tied to no `Allocation!`, so nothing in
+    /// the types keeps the storage alive. `split` meets it with field pointers
+    /// computed by `foreach` over a `T` whose domain it took exclusively, and
+    /// holds the parent's `Exclusive!` in the `FieldSplit!` until every part
+    /// is back.
+    forall Field.
+    unsafe fn split_part(field: *Field) -> exists 'f. (Exclusive!['f], Ref[Field, 'f], Brand['f]) {
+        let exists '1. (k, cap) = Tag!::fresh();
+        let r = Ref.{ ptr: unsafe NonNull::new_unchecked(field), marker: k };
+        pack '1. (cap, r, k)
+    }
 }
 
 // `where Exposed[*T], Sized[T]`: `discharge`'s `foreach` maps the parts, a value

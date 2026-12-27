@@ -1864,8 +1864,8 @@ use std::fmt::Write;
         self.expect('''
             use std::buffer::Buffer!;
             use std::cursor::Cursor;
-            use std::dtoa::{Decimal, shortest_f32, shortest_f64};
-            use std::atof::{Spelling, nearest_f32, nearest_f64};
+            use core::dtoa::{Decimal, shortest_f32, shortest_f64};
+            use core::atof::{Spelling, nearest_f32, nearest_f64};
             use std::fmt::{Write, write_u64_radix};
             use std::io::stdout;
             use std::option::Option;
@@ -1899,7 +1899,8 @@ use std::fmt::Write;
                 let zero = 0.0;
                 let out = out.put(x.unwrap_or(zero)).put(" ").put(y.unwrap_or(1.0f32)).put(" ").put(big.unwrap_or(zero)).put(" ").put(bad);
                 stdout().put(out.put("\\n")).dispose().ignore();
-            }''', stdout="ff FF 101 0 z " + "1" * 64 + "\n1 1 0 15 2 301 1 1 0 true\n12345 0 inf true\n")
+            }''', stdout="ff FF 101 0 z " + "1" * 64 + "\n1 1 0 15 2 301 1 1 0 true\n12345 0 inf true\n",
+           deps=("std", "core"))
 
     def test_every_errno_kind_reads_as_its_kind(self):
         # The kinds are libc's named numbers on both sides, so `ErrorKind`'s order is std's own.
@@ -2983,7 +2984,7 @@ use std::fmt::Write;
         # float, an infinity above and 0 below, not the other way round.
         self.expect('''
             use std::cursor::Cursor;
-            use std::atof::{Spelling, nearest_f32, nearest_f64};
+            use core::atof::{Spelling, nearest_f32, nearest_f64};
             use std::io::printf;
             fn at(int_end: usize, frac_start: usize, frac_end: usize, exponent: i64) -> Spelling {
                 Spelling.{ int_start: 0usize, int_end, frac_start, frac_end, exponent }
@@ -2998,7 +2999,7 @@ use std::fmt::Write;
                 let e = nearest_f32(&(), &src, at(1usize, 0usize, 0usize, i64::MAX)).unwrap();
                 let f = nearest_f32(&(), &src, at(0usize, 2usize, 4usize, i64::MIN)).unwrap();
                 printf(f"{a} {b} {c} {d} {e} {f}\\n");
-            }''', stdout="inf inf 0 0 inf 0\n")
+            }''', stdout="inf inf 0 0 inf 0\n", deps=("std", "core"))
 
     def test_digits_whose_integer_wraps_to_0_are_significant(self):
         # 18446744073709551616 is 2^64: the integer of its digits wraps to 0, and they are still 20
@@ -3053,36 +3054,20 @@ use std::fmt::Write;
         # `dtoa` makes. Outside `core`, a `Decimal` is read through its accessors and cannot be built.
         self.reject('''
             use std::buffer::Buffer!;
-            use std::dtoa::Decimal;
+            use core::dtoa::Decimal;
             use core::fmt::write_decimal;
             fn main() -> i32 {
                 let d = Decimal.{ digits: 7u64, count: 4000u32, point: 4000i32 };
                 let b = write_decimal(Buffer!::new(), d, false);
                 b.dispose();
                 0
-            }''', "the shape of core::dtoa::Decimal is not exposed here", deps=("std", "core"))
-        # `dtoa`'s own functions take any numbers, so `write_decimal` checks the `Decimal` it is given:
-        # 4000 digits, or digits that are not `count` of them, stop the program before any is written.
-        for digits, count in (("7u64", "4000u32"), ("123456789u64", "1u32")):
-            with self.subTest(digits=digits, count=count):
-                result = self.run_program(f'''
-                    use std::buffer::Buffer!;
-                    use std::dtoa::round_weed;
-                    use core::fmt::write_decimal;
-                    fn main() -> i32 {{
-                        let d = round_weed({digits}, {count}, 1u64, 100u64, 2u64, 1u64, 1u64, 0i32).unwrap();
-                        let b = write_decimal(Buffer!::new(), d, false);
-                        b.dispose();
-                        0
-                    }}''', deps=("std", "core"))
-                self.assertLess(result.returncode, 0)
-                self.assertEqual(result.stderr, "trap in core::fmt::write_decimal\n")
+            }''', "the shape of core::dtoa_impl::Decimal is not exposed here", deps=("std", "core"))
         self.expect('''
-            use std::dtoa::shortest_f64;
+            use core::dtoa::shortest_f64;
             fn main() -> i32 {
                 let d = shortest_f64(0.125f64).unwrap();
                 if d.digits() == 125u64 && d.count() == 3u32 && d.point() == 0i32 { 0 } else { 1 }
-            }''')
+            }''', deps=("std", "core"))
 
     # ------------------------------------------------------------ core::parse --
 

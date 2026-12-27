@@ -1,0 +1,59 @@
+//! The byte writing of `core::fmt`'s numbers, into scratch bytes.
+// The package does not export this module: these functions are no part of the API.
+
+use package as core;
+
+use core::ptr::offset;
+
+/// Spells `n` in decimal in `base` so that its last digit is at `end - 1`,
+/// and gives the index of its first digit. Caller: `base[end-k..end)` is
+/// writable, where `k` is how many digits `n` has (at most 20, for a
+/// `u64`).
+unsafe fn spell_u64(base: *u8, end: usize, n: u64) -> usize {
+    // Two digits a step, from a table of "00" to "99": half the divisions, each a step of the
+    // chain from the last digit to the first.
+    let (pairs, _len) = "00010203040506070809101112131415161718192021222324252627282930313233343536373839404142434445464748495051525354555657585960616263646566676869707172737475767778798081828384858687888990919293949596979899".into_parts();
+    var at = end;
+    var rest = n;
+    while rest >= 100u64 {
+        let pair = ((rest % 100u64) as usize) * 2usize;
+        rest = rest / 100u64;
+        at = at - 2usize;
+        // `pair + 1` is below 200, inside the table.
+        unsafe *(unsafe offset(base, at)) = unsafe *(unsafe offset(pairs, pair));
+        unsafe *(unsafe offset(base, at + 1usize)) = unsafe *(unsafe offset(pairs, pair + 1usize));
+    }
+    if rest >= 10u64 {
+        let pair = (rest as usize) * 2usize;
+        at = at - 2usize;
+        unsafe *(unsafe offset(base, at)) = unsafe *(unsafe offset(pairs, pair));
+        unsafe *(unsafe offset(base, at + 1usize)) = unsafe *(unsafe offset(pairs, pair + 1usize));
+    } else {
+        at = at - 1usize;
+        unsafe *(unsafe offset(base, at)) = (rest as u8) + b'0';
+    }
+    at
+}
+
+/// Copies `n` bytes from `src` to `dst[at..)`, and gives the index after
+/// the last one written. Caller: `src[0..n)` is readable, `dst[at..at+n)`
+/// writable.
+unsafe fn copy_bytes(dst: *u8, at: usize, src: *u8, n: usize) -> usize {
+    var i = 0usize;
+    while i < n {
+        unsafe *(unsafe offset(dst, at + i)) = unsafe *(unsafe offset(src, i));
+        i = i + 1usize;
+    }
+    at + n
+}
+
+/// Writes `n` copies of `byte` to `dst[at..)`, and gives the index after the
+/// last one written. Caller: `dst[at..at+n)` is writable.
+unsafe fn fill_bytes(dst: *u8, at: usize, byte: u8, n: usize) -> usize {
+    var i = 0usize;
+    while i < n {
+        unsafe *(unsafe offset(dst, at + i)) = byte;
+        i = i + 1usize;
+    }
+    at + n
+}

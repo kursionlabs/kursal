@@ -211,7 +211,7 @@ exposed impl Str['k] {
     fn view(self, &cx: C, f: closure(&_: Array![u8]) -> Ret) -> Ret {
         // Read inside the witness's closure: a context need lend the
         // capability only while `read` runs (`Read`).
-        Read[C -> 'k]::read(&cx, |&w| unsafe read_bytes(self, f))
+        Read[C -> 'k]::read(&cx, |&w| unsafe self.read_bytes(f))
     }
 
     /// Calls `f` with the bytes, lent shared as an array, beside `other`, an
@@ -263,7 +263,7 @@ exposed impl Str['k] {
     forall C where Read[C -> 'k].
     fn is(self, &cx: C, literal: Str['static]) -> bool {
         // `'static` text is always readable.
-        Read[C -> 'k]::read(&cx, |&w| unsafe read_two(self, literal, |&a, &b| Eq[Array![u8], Array![u8], ()]::eq(&(), &a, &b)))
+        Read[C -> 'k]::read(&cx, |&w| unsafe self.read_two(literal, |&a, &b| Eq[Array![u8], Array![u8], ()]::eq(&(), &a, &b)))
     }
 
     /// `state` with the bytes written, as `core::hash` encodes a byte string
@@ -295,7 +295,7 @@ exposed impl Str['k] {
     /// (`Array!::find`).
     forall C where Read[C -> 'k].
     fn find(self, &cx: C, needle: Str['k], start: usize) -> Option[usize] {
-        Read[C -> 'k]::read(&cx, |&w| unsafe read_two(self, needle, |&a, &b| a.&find(&b, start)))
+        Read[C -> 'k]::read(&cx, |&w| unsafe self.read_two(needle, |&a, &b| a.&find(&b, start)))
     }
 
     /// Whether `needle`'s bytes appear in the text.
@@ -331,36 +331,41 @@ exposed impl Slice[u8, 'k] {
 
 // ------------------------------------------------------------- reading --
 
-/// `f` of the bytes of `s`, lent shared as an array.
-///
-/// Caller: it is called inside the closure a `Read` instance for 'k calls,
-/// so the capability is lent for the call and none of the domain's can be
-/// consumed meanwhile (a context merely lent shared may hold its token only
-/// while `read` runs). The bytes of text
-/// are never written, so the array is a shared view (`Array!::from_parts`):
-/// it is only lent shared, and ended before this returns.
-forall Ret, 'k.
-unsafe fn read_bytes(s: Str['k], f: closure(&_: Array![u8]) -> Ret) -> Ret {
-    let { ptr, len, marker } = s;
-    let bytes = unsafe Array!::from_parts(ptr, len);
-    let out = f(&bytes);
-    let (p, n) = bytes.into_parts();
-    out
-}
+// Reading the bytes of text, for this module's own operations: a bare impl, so
+// the methods are named nowhere else.
+forall 'k.
+impl Str['k] {
+    /// `f` of the bytes of `self`, lent shared as an array.
+    ///
+    /// Caller: it is called inside the closure a `Read` instance for 'k calls,
+    /// so the capability is lent for the call and none of the domain's can be
+    /// consumed meanwhile (a context merely lent shared may hold its token only
+    /// while `read` runs). The bytes of text
+    /// are never written, so the array is a shared view (`Array!::from_parts`):
+    /// it is only lent shared, and ended before this returns.
+    forall Ret.
+    unsafe fn read_bytes(self, f: closure(&_: Array![u8]) -> Ret) -> Ret {
+        let { ptr, len, marker } = self;
+        let bytes = unsafe Array!::from_parts(ptr, len);
+        let out = f(&bytes);
+        let (p, n) = bytes.into_parts();
+        out
+    }
 
-/// `f` of the bytes of `a` and of `b`, each lent shared as an array: two
-/// texts read under the contexts their caller lends, which for text of one
-/// domain is one. Caller: as for `read_bytes`, for both.
-forall Ret, 'j, 'k.
-unsafe fn read_two(a: Str['j], b: Str['k], f: closure(&_: Array![u8], &_: Array![u8]) -> Ret) -> Ret {
-    let { ptr: pa, len: na, marker: ma } = a;
-    let { ptr: pb, len: nb, marker: mb } = b;
-    let x = unsafe Array!::from_parts(pa, na);
-    let y = unsafe Array!::from_parts(pb, nb);
-    let out = f(&x, &y);
-    let (xp, xn) = x.into_parts();
-    let (yp, yn) = y.into_parts();
-    out
+    /// `f` of the bytes of `self` and of `other`, each lent shared as an array:
+    /// two texts read under the contexts their caller lends, which for text of
+    /// one domain is one. Caller: as for `read_bytes`, for both.
+    forall Ret, 'j.
+    unsafe fn read_two(self, other: Str['j], f: closure(&_: Array![u8], &_: Array![u8]) -> Ret) -> Ret {
+        let { ptr: pa, len: na, marker: ma } = self;
+        let { ptr: pb, len: nb, marker: mb } = other;
+        let x = unsafe Array!::from_parts(pa, na);
+        let y = unsafe Array!::from_parts(pb, nb);
+        let out = f(&x, &y);
+        let (xp, xn) = x.into_parts();
+        let (yp, yn) = y.into_parts();
+        out
+    }
 }
 
 /// `'static` bytes stay unchanged for the rest of the process, so reading
@@ -398,7 +403,7 @@ instance Eq[Str['t], Str['t], C] {
         if a.address() == b.address() && a.len() == b.len() {
             return true;
         }
-        Read[C -> 't]::read(&cx, |&w| unsafe read_two(a, b, |&x, &y| Eq[Array![u8], Array![u8], ()]::eq(&(), &x, &y)))
+        Read[C -> 't]::read(&cx, |&w| unsafe a.read_two(b, |&x, &y| Eq[Array![u8], Array![u8], ()]::eq(&(), &x, &y)))
     }
 }
 
@@ -407,6 +412,6 @@ instance Eq[Str['t], Str['t], C] {
 forall C, 't where Read[C -> 't].
 instance Ord[Str['t], Str['t], C] {
     fn cmp(&cx: C, &a: Str['t], &b: Str['t]) -> Order {
-        Read[C -> 't]::read(&cx, |&w| unsafe read_two(a, b, |&x, &y| Ord[Array![u8], Array![u8], ()]::cmp(&(), &x, &y)))
+        Read[C -> 't]::read(&cx, |&w| unsafe a.read_two(b, |&x, &y| Ord[Array![u8], Array![u8], ()]::cmp(&(), &x, &y)))
     }
 }
