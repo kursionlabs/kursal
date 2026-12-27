@@ -52,7 +52,7 @@ use package::lower::lowering::{lower, lower_inferred};
 use package::syntax::parser::parse;
 use package::kurs::readable::emit_kurs;
 use package::kurs::transfer::{copy_name, copy_option_text, copy_program, copy_texts, type_copy};
-use package::resolve::resolver::{Package, base_name, join, parent, resolve, runtime_of};
+use package::resolve::resolver::{Package, base_name, join, parent, resolve, runtime_of, trust_report};
 use package::doc::generator::generate;
 use package::resolve::dump as resolve_dump;
 use package::types::selftest::selftest_types;
@@ -213,7 +213,7 @@ fn front_end(@cx: Domain!['k], table: Tables['k], process_args: Args) -> Option[
     }
     let command = args.at(&cx, 0usize);
     if command.is(&cx, "--help") || command.is(&cx, "-h") || command.is(&cx, "help") {
-        emit_buffer(Buffer!::new().put("Kursal compiler\n\nusage: kursal COMMAND [ARGS]\n\nCommands:\n  build PATH [OPTIONS]   Build an executable (a.out by default)\n  doc PATH -o DIR        Generate the pages of a Krayon documentation site\n  parse FILE...          Print syntax trees\n  resolve PATH           Print name resolution\n  sigs PATH              Print signatures\n  infer PATH             Print inferred types\n  lower PATH             Print lowered KURS\n  kurs FILE              Read and print KURS\n  check FILE             Check KURS\n  c FILE [OPTIONS]       Generate C from KURS\n  readable FILE          Print readable KURS\n\nUse kursal COMMAND --help for command details.\n"));
+        emit_buffer(Buffer!::new().put("Kursal compiler\n\nusage: kursal COMMAND [ARGS]\n\nCommands:\n  build PATH [OPTIONS]   Build an executable (a.out by default)\n  doc PATH -o DIR        Generate the pages of a Krayon documentation site\n  trust PATH             Print which packages are trusted\n  parse FILE...          Print syntax trees\n  resolve PATH           Print name resolution\n  sigs PATH              Print signatures\n  infer PATH             Print inferred types\n  lower PATH             Print lowered KURS\n  kurs FILE              Read and print KURS\n  check FILE             Check KURS\n  c FILE [OPTIONS]       Generate C from KURS\n  readable FILE          Print readable KURS\n\nUse kursal COMMAND --help for command details.\n"));
         return Option::None;
     }
     if command.is(&cx, "--version") || command.is(&cx, "-V") {
@@ -227,6 +227,8 @@ fn front_end(@cx: Domain!['k], table: Tables['k], process_args: Args) -> Option[
             (DOC, "Write the pages and search index of the public modules of PATH into DIR, which must not exist.\nDIR is the input directory of a Krayon site; the site supplies krayon.toml and the theme\n(docs/site in the Kursal repository).\n")
         } else if command.is(&cx, "c") {
             (C_FILE, "Generate C from serialized KURS. --type-header also writes HEADER, the C definitions of each\n--header-type TYPE (exposed, not generic) and of the types its fields need, and a #define of each\n--header-const CONST (an integer or bool), by its last name, for C and assembly; it is rewritten\nonly when they change.\n")
+        } else if command.is(&cx, "trust") {
+            (TRUST, "Print the packages of the build rooted at PATH as a tree of dependencies: where each is, why it\nis trusted or not, and what in it only a trusted package may use (unsafe, extern, and the C\nhooks of its manifest).\n")
         } else if command.is(&cx, "parse") {
             (PARSE, "Print the syntax tree of each source file.\n")
         } else if command.is(&cx, "resolve") {
@@ -273,6 +275,9 @@ fn front_end(@cx: Domain!['k], table: Tables['k], process_args: Args) -> Option[
         Option::None
     } else if command.is(&cx, "resolve") {
         emit(&cx, resolve_dump::program(@cx, resolve(@cx, operand(&cx, args, RESOLVE))));
+        Option::None
+    } else if command.is(&cx, "trust") {
+        emit_buffer(trust_report(@cx, operand(&cx, args, TRUST)));
         Option::None
     } else if command.is(&cx, "sigs") {
         emit(&cx, sigs_dump::program(@cx, table, signatures(@cx, table, resolve(@cx, operand(&cx, args, SIGS)), Fresh::new(@cx))));
@@ -376,6 +381,7 @@ const BUILD: Str['static] = "kursal build PATH [-o OUTPUT] [--emit-c] [--single-
 const DOC: Str['static] = "kursal doc PATH -o DIR";
 const PARSE: Str['static] = "kursal parse FILE...";
 const RESOLVE: Str['static] = "kursal resolve PATH";
+const TRUST: Str['static] = "kursal trust PATH";
 const SIGS: Str['static] = "kursal sigs PATH";
 const INFER: Str['static] = "kursal infer PATH";
 const LOWER: Str['static] = "kursal lower PATH";

@@ -53,7 +53,7 @@ from kursal.unify import Meta, match_head, prune, unify, zonk
 from kursal import infer as I
 from kursal import syntax as S
 from kursal.core import ModuleId
-from kursal.resolve import LIB, Decl, Resolver, discover, resolve, runtime_of
+from kursal.resolve import LIB, Decl, Resolver, discover, resolve, runtime_of, trust_report
 from kursal.kurs import (_form, _write_ptypes, parse_program, write_atom, write_forall, write_program, write_type,
                          write_type_decl)
 from kursal.cgen import emit_c, type_header
@@ -1116,6 +1116,100 @@ ROOTS = {"vendor/util/kur.toml": by_name("util", ("helper",)), "vendor/util/lib.
          "vendor/helper/kur.toml": by_name("helper", ("core",)), "vendor/helper/lib.kur": "fn h() -> u32 { 1u32 }\n",
          "local/util/kur.toml": by_name("util"), "local/util/lib.kur": "",
          "misnamed/x/kur.toml": by_name("y"), "misnamed/x/lib.kur": ""}
+
+def trusting(name: str, deps: tuple[str, ...] = (), trusts: tuple[str, ...] = (), extra: str = "") -> str:
+    """A package whose dependencies are sibling directories, `std` aside; it trusts those of `trusts`, and
+    `extra` goes in its `[package]` table."""
+    text = f'[package]\nname="{name}"\nsource_root="."\n{extra}[dependencies.std]\n'
+    return text + "".join(f'[dependencies.{d}]\npath="../{d}"\n' + ("trusted=true\n" if d in trusts else "")
+                          for d in deps)
+
+
+# A build root `app` that trusts `fast`, which uses `unsafe` and trusts `comp`, which declares an extern;
+# `plain`, untrusted, uses none of it.
+TRUSTED = {"app/kur.toml": trusting("app", ("fast", "plain"), ("fast",)),
+           "app/lib.kur": "fn f() -> i32 { fast::f() + plain::g() }\n",
+           "fast/kur.toml": trusting("fast", ("comp",), ("comp",)),
+           "fast/lib.kur": "fn f() -> i32 { unsafe comp::h() }\n",
+           "comp/kur.toml": trusting("comp"),
+           "comp/lib.kur": "extern \"C\" fn abs(x: i32) -> i32;\nunsafe fn h() -> i32 { unsafe abs(-1i32) }\n",
+           "plain/kur.toml": trusting("plain"),
+           "plain/lib.kur": "// unsafe and extern in a comment\nfn g() -> i32 { let s = \"unsafe extern\"; 1i32 }\n"}
+
+
+def plain(source: str, extra: str = "") -> dict[str, str]:
+    """TRUSTED with `plain`'s lib.kur `source`, and `extra` in its `[package]` table."""
+    return {**TRUSTED, "plain/lib.kur": source, "plain/kur.toml": trusting("plain", extra=extra)}
+
+
+# Builds and what resolving them gives: None when accepted, else a part of the error.
+TRUST_CASES: tuple[tuple[dict[str, str], str, Optional[str]], ...] = (
+    (TRUSTED, "app", None),
+    # A trusted package's trust in its dependency counts; an untrusted one's does not.
+    ({**TRUSTED, "fast/kur.toml": trusting("fast", ("comp",))}, "app",
+     "comp/lib.kur:1:1: package comp is not trusted, so it cannot use `extern`; set trusted = true under "
+     "[dependencies.comp] in "),
+    ({**TRUSTED, "app/kur.toml": trusting("app", ("fast", "plain"))}, "app",
+     "fast/lib.kur:1:17: package fast is not trusted, so it cannot use `unsafe`; set trusted = true under "
+     "[dependencies.fast] in "),
+    ({**TRUSTED, "app/kur.toml": trusting("app", ("fast", "plain"))}, "app",
+     "comp/lib.kur:1:1: package comp is not trusted, so it cannot use `extern`; no trusted package depends on "
+     "it, and fast is not trusted"),
+    # A diamond: one trusted path is enough. A cycle settles too.
+    ({**TRUSTED, "plain/kur.toml": trusting("plain", ("comp",))}, "app", None),
+    ({**TRUSTED, "comp/kur.toml": trusting("comp", ("fast",), ("fast",))}, "app", None),
+    # Every form of `unsafe` and `extern` is refused, in code and in an f-string's interpolation, but not in
+    # a comment or a string's text.
+    (plain("fn g() -> i32 { unsafe 1i32 }\n"), "app", "plain/lib.kur:1:17: package plain is not trusted"),
+    (plain("unsafe fn g() -> i32 { 1i32 }\n"), "app", "plain/lib.kur:1:1: package plain is not trusted"),
+    (plain("unsafe trait T { fn t(); }\nfn g() -> i32 { 1i32 }\n"), "app", "plain/lib.kur:1:1:"),
+    (plain("fn k(f: unsafe fn() -> i32) {}\nfn g() -> i32 { 1i32 }\n"), "app", "plain/lib.kur:1:9:"),
+    (plain("fn g() -> i32 {\n    let n = 1i32;\n    let s = f\"{unsafe n}\";\n    n\n}\n"), "app",
+     "plain/lib.kur:3:16: package plain is not trusted, so it cannot use `unsafe`"),
+    (plain("extern \"C\" fn abs(x: i32) -> i32;\nfn g() -> i32 { 1i32 }\n"), "app",
+     "plain/lib.kur:1:1: package plain is not trusted, so it cannot use `extern`"),
+    # The C hooks of a manifest.
+    (plain("fn g() -> i32 { 1i32 }\n", 'link_flags=["-lm"]\n'), "app",
+     "plain/kur.toml: package plain is not trusted, so it cannot use link_flags; set trusted = true under "
+     "[dependencies.plain] in "),
+    (plain("fn g() -> i32 { 1i32 }\n", 'c_sources=["x.c"]\n'), "app", "cannot use c_sources"),
+    (plain("fn g() -> i32 { 1i32 }\n", '[package.runtime]\nstart="go"\n'), "app", "cannot use [package.runtime]"),
+    (plain("fn g() -> i32 { 1i32 }\n", '[package.heap]\nallocate="a"\nreallocate="r"\nfree="f"\n'), "app",
+     "cannot use [package.heap]"),
+    # Giving up trust: in the build root, and in a dependency another trusts anyway.
+    ({**TRUSTED, "plain/kur.toml": trusting("plain", extra="trusted=false\n")}, "app", None),
+    ({**TRUSTED, "app/kur.toml": trusting("app", ("fast", "plain"), ("fast",), "trusted=false\n")}, "app",
+     "fast/lib.kur:1:17: package fast is not trusted, so it cannot use `unsafe`; no trusted package depends on "
+     "it, and app is not trusted"),
+    ({**TRUSTED, "app/kur.toml": trusting("app", ("fast", "plain"), ("fast",), "trusted=false\n"),
+      "app/lib.kur": "fn f() -> i32 { unsafe fast::f() }\n"}, "app",
+     "app/lib.kur:1:17: package app is not trusted, so it cannot use `unsafe`; "),
+    ({**plain("fn g() -> i32 { unsafe 1i32 }\n", "trusted=false\n"),
+      "app/kur.toml": trusting("app", ("fast", "plain"), ("fast", "plain"))}, "app",
+     "plain/kur.toml gives up trust with trusted = false"),
+    # What a manifest cannot say.
+    ({**TRUSTED, "app/kur.toml": trusting("app", ("fast", "plain"), ("fast",)).replace(
+        "[dependencies.std]\n", "[dependencies.std]\ntrusted=true\n")}, "app",
+     "std is a toolchain package, which is always trusted; remove its trusted = true"),
+    (plain("fn g() -> i32 { 1i32 }\n", "trusted=true\n"), "app",
+     "a package cannot trust itself; [package] trusted can only be false"),
+    (plain("fn g() -> i32 { 1i32 }\n", 'trusted="no"\n'), "app", "manifest trusted must be true or false"),
+    # The manifest line an error suggests quotes a dependency's name when TOML must.
+    ({**TRUSTED, "app/kur.toml": trusting("app", ("fast", "plain"), ("fast",))
+      + '[dependencies."leaf.v1"]\npath="../plain"\n', "plain/lib.kur": "fn g() -> i32 { unsafe 1i32 }\n"}, "app",
+     'set trusted = true under [dependencies."leaf.v1"] in '),
+    # `toml` is installed beside the toolchain but is not part of it, and needs no trust.
+    ({"app/kur.toml": by_name("app", ("std", "toml")), "app/lib.kur": ""}, "app", None),
+)
+
+
+def reference_trust(path: Path) -> str:
+    """What `kursal trust` prints for the build at `path`, by the reference, or its error."""
+    try:
+        return trust_report(path)
+    except KursError as error:
+        return f"error: {error}"
+
 
 # Packages that resolution rejects: their files, by path, and the path to resolve.
 RESOLUTION_ERRORS: tuple[tuple[dict[str, str], str], ...] = (
@@ -2783,7 +2877,7 @@ fn main() -> i32 {
                  (("c", "a", "--header-const", "N"), c_file),
                  (("c", "a", "--type-header", "h", "--header-const"), c_file),
                  (("doc", "a"), "usage: kursal doc PATH -o DIR\n")]
-        for command in ("resolve", "sigs", "infer", "lower"):
+        for command in ("resolve", "trust", "sigs", "infer", "lower"):
             cases += [((command,), f"usage: kursal {command} PATH\n"), ((command, "a", "b"), f"usage: kursal {command} PATH\n")]
         for command in ("kurs", "check", "readable"):
             cases += [((command,), f"usage: kursal {command} FILE\n"),
@@ -2795,7 +2889,7 @@ fn main() -> i32 {
 
     def test_help_lists_the_commands_in_columns(self):
         listed = self.run_compiler("--help").stdout.partition("Commands:\n")[2].partition("\n\n")[0].splitlines()
-        self.assertEqual(len(listed), 11)
+        self.assertEqual(len(listed), 12)
         self.assertEqual({len(line) - len(line[2:].split("  ")[-1].lstrip()) for line in listed}, {25})
 
     def test_kurs_files_are_read_as_the_reference_reads_them(self):
@@ -2843,7 +2937,7 @@ fn main() -> i32 {
             app.mkdir()
             dep.mkdir()
             (app / "kur.toml").write_text('[package]\nname="app"\nsource_root="."\nkind="executable"\n'
-                                          'entry="main"\n[dependencies.dep]\npath="../dep"\n')
+                                          'entry="main"\n[dependencies.dep]\npath="../dep"\ntrusted=true\n')
             (app / "lib.kur").write_text('extern "C" fn native_cos(x: f64) -> f64;\n'
                                          'fn main() -> i32 { if unsafe native_cos(0.0f64) == 1.0f64 { 0i32 } else { 1i32 } }\n')
             (dep / "kur.toml").write_text('[package]\nname="dep"\nsource_root="."\n'
@@ -3220,6 +3314,63 @@ fn observe(p: exists 'q. (Brand['q], Brand['a])) {
 
     def test_resolution_errors_match_reference(self):
         self.check_resolution(RESOLUTION_ERRORS, True)
+
+    def test_trust_matches_reference(self):
+        """Each build of TRUST_CASES resolves, or is rejected with the error given, alike in both resolvers,
+        and `kursal trust` prints what the reference does."""
+        for index, (files, target, error) in enumerate(TRUST_CASES):
+            with self.subTest(case=index), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory).resolve()
+                for rel, text in files.items():
+                    (root / rel).parent.mkdir(parents=True, exist_ok=True)
+                    (root / rel).write_text(text)
+                expected = reference_resolution(root / target)
+                if error is None:
+                    self.assertFalse(expected.startswith("error:"), expected)
+                else:
+                    self.assertIn(error, expected)
+                self.assertEqual(self.compiler_resolution(root / target), expected)
+                result = self.run_compiler("trust", str(root / target))
+                self.assertEqual(self.outcome(result), reference_trust(root / target))
+
+    def test_trust_report(self):
+        """`kursal trust` on TRUSTED: the tree, why each package is trusted, and what each uses."""
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            for rel, text in TRUSTED.items():
+                (root / rel).parent.mkdir(parents=True, exist_ok=True)
+                (root / rel).write_text(text)
+            report = self.run_compiler("trust", str(root / "app")).stdout
+            lines = [line for line in report.splitlines() if str(LIB) not in line and "see above" not in line]
+            self.assertEqual(lines, [
+                f"app {root / 'app'}: build root; delegates trust to fast",
+                f"\u251c\u2500\u2500 fast {root / 'fast'}: trusted by app; uses 1 unsafe; delegates trust to comp",
+                f"\u2502   \u251c\u2500\u2500 comp {root / 'comp'}: trusted by fast; uses 2 unsafe, 1 extern",
+                f"\u251c\u2500\u2500 plain {root / 'plain'}: untrusted",
+                "7 trusted (3 outside the toolchain), 1 untrusted"])
+
+    def test_trust_of_every_package_matches_reference(self):
+        packages = sorted({p.parent for top in ("examples", "reference-compiler/tests/fixtures", "lib")
+                           for p in (ROOT / top).glob("*/kur.toml")})
+        self.compare_outputs("trust", reference_trust, [*packages, COMPILER])
+
+    def test_trusted_unsafe_inlined_into_an_untrusted_package(self):
+        """An untrusted package calls a trusted one's function whose `unsafe` code inlining moves into the
+        caller: the check is on what a package wrote, so the build goes through."""
+        files = {**TRUSTED, "app/kur.toml": trusting("app", ("fast", "plain"), ("fast",), 'kind="executable"\nentry="main"\n'),
+                 "app/lib.kur": "fn main() -> i32 { plain::g() }\n",
+                 "plain/kur.toml": trusting("plain", ("fast",)),
+                 "plain/lib.kur": "fn g() -> i32 { fast::f() - fast::f() }\n",
+                 "fast/lib.kur": "#[inline(always)]\nfn f() -> i32 { unsafe comp::h() }\n"}
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            for rel, text in files.items():
+                (root / rel).parent.mkdir(parents=True, exist_ok=True)
+                (root / rel).write_text(text)
+            output = root / "app.out"
+            result = self.run_compiler("build", str(root / "app"), "-o", str(output))
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(subprocess.run([str(output)], timeout=60).returncode, 0)
 
     def test_manifests_and_names_match_reference(self):
         self.check_resolution(RESOLVED, False)

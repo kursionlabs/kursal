@@ -100,6 +100,14 @@ class Package:
     runtime: Optional[dict[str, str]] = None
     # The C functions this package's `[package.heap]` names, by role (`HEAP_FUNCTIONS`), if it has one.
     heap: Optional[dict[str, str]] = None
+    # The dependencies its manifest trusts (`trusted = true`), by package id.
+    trusts: set[int] = field(default_factory=set)
+    # Whether its manifest gives up trust (`[package] trusted = false`).
+    gives_up: bool = False
+    # The C hooks its manifest uses (`TRUST_HOOKS`), in that order.
+    hooks: list[str] = field(default_factory=list)
+    # Whether it may contain `unsafe` and `extern` and use the C hooks (`trust`).
+    trusted: bool = False
 
 
 @dataclass
@@ -218,6 +226,74 @@ def _strings(table: dict[str, object], manifest: Path, key: str) -> list[str]:
     return cast(list[str], values)
 
 
+def _flag(table: dict[str, object], manifest: Path, key: str) -> bool:
+    value = table.get(key, False)
+    if not isinstance(value, bool):
+        fail(f"{manifest}: manifest {key} must be true or false")
+    return value
+
+
+# The toolchain packages, trusted in every build: the packages in these directories of the toolchain's
+# library, and no others installed there.
+TOOLCHAIN = ("core", "alloc", "libc", "std")
+
+# The manifest keys of the C hooks, which only a trusted package may use, each with how a message names it.
+TRUST_HOOKS = {"runtime": "[package.runtime]", "heap": "[package.heap]", "link_flags": "link_flags",
+               "c_sources": "c_sources"}
+
+
+def is_toolchain(package: Package) -> bool:
+    return any(package.root == (LIB / name).resolve() for name in TOOLCHAIN)
+
+
+def trusted_ids(packages: list[Package], grants: Set[tuple[int, int]] = frozenset()) -> set[int]:
+    """The packages trusted: the package built unless it gives up trust, the toolchain, and each package a
+    trusted package's manifest trusts unless it gives up trust. `grants` adds, as pairs of ids, trust its
+    manifests do not give."""
+    pending = [p.id for p in packages[:1] if not p.gives_up] + [p.id for p in packages if is_toolchain(p)]
+    trusted: set[int] = set()
+    while pending:
+        id = pending.pop()
+        if id in trusted:
+            continue
+        trusted.add(id)
+        given = packages[id].trusts | {d for p, d in grants if p == id}
+        pending.extend(d for d in sorted(given) if not packages[d].gives_up)
+    return trusted
+
+
+def trust(packages: list[Package]) -> None:
+    """Sets which packages are trusted (`trusted_ids`)."""
+    for id in trusted_ids(packages):
+        packages[id].trusted = True
+
+
+def toml_key(key: str) -> str:
+    """`key` as TOML writes it: bare when it may be, else quoted, with `"`, `\\` and control characters
+    escaped."""
+    if re.fullmatch(r"[A-Za-z0-9_-]+", key):
+        return key
+    escaped = "".join(f"\\{c}" if c in '"\\' else f"\\u{ord(c):04x}" if ord(c) < 32 or ord(c) == 127 else c
+                      for c in key)
+    return f'"{escaped}"'
+
+
+def refusal(packages: list[Package], package: Package, what: str) -> str:
+    """Why the untrusted `package` may not use `what`, and what would let it."""
+    if package.gives_up:
+        note = f"{package.manifest} gives up trust with trusted = false"
+    else:
+        dependents = [q for q in packages if package.id in q.deps.values()]
+        trusting = [q for q in dependents if q.trusted]
+        if trusting:
+            alias = min(a for a, d in trusting[0].deps.items() if d == package.id)
+            note = f"set trusted = true under [dependencies.{toml_key(alias)}] in {trusting[0].manifest}"
+        else:
+            names = [q.name for q in dependents]
+            note = f"no trusted package depends on it, and {listed(names)} {'is' if len(names) == 1 else 'are'} not trusted"
+    return f"package {package.name} is not trusted, so it cannot use {what}; {note}"
+
+
 def read_source(path: Path) -> str:
     """The text of the file at `path`, which must be UTF-8."""
     try:
@@ -288,10 +364,12 @@ def find_package(name: str, manifest: Path, roots: list[list[Path]]) -> Path:
     fail(f"{manifest}: no package {name} in KURSAL_PATH, the package roots or the toolchain's library")
 
 
-def load(path: str | Path) -> list[Package]:
+def load(path: str | Path, enforce: bool = True) -> list[Package]:
     """The package graph rooted at a package directory, its kur.toml, or one .kur file. A single file
     depends on the standard library `std` when one is installed (KURSAL_LIB). A dependency with a
-    `path` is the package there; one without is found by its name (`package_roots`)."""
+    `path` is the package there; one without is found by its name (`package_roots`). Which packages are
+    trusted is set (`trust`), and unless `enforce` is false an untrusted package's manifest may use no C
+    hook; its source is the resolver's to check."""
     path = Path(path).resolve()
     packages: list[Package] = []
     by_dir: dict[Path, int] = {}
@@ -314,9 +392,10 @@ def load(path: str | Path) -> list[Package]:
                      for alias, spec in _table(config.get("dependencies", {}), f"{manifest}: dependencies").items()}
             packages_table = _table(config.get("packages", {}), f"{manifest}: packages")
             unknown = (set(config) - {"package", "dependencies", "packages"}
-                       | set(info) - {"name", "kind", "source_root", "entry", "link_flags", "c_sources", "runtime", "heap"}
+                       | set(info) - {"name", "kind", "source_root", "entry", "link_flags", "c_sources", "runtime", "heap",
+                                     "trusted"}
                        | set(packages_table) - {"roots"}
-                       | {key for spec in specs.values() for key in spec if key != "path"})
+                       | {key for spec in specs.values() for key in spec if key not in ("path", "trusted")})
             if unknown:
                 fail(f"{manifest}: unknown manifest key{'s' if len(unknown) > 1 else ''} {listed(sorted(unknown))}")
             package.name = _string(info, manifest, "name")
@@ -325,6 +404,11 @@ def load(path: str | Path) -> list[Package]:
             package.c_sources = [(root / source).resolve() for source in _strings(info, manifest, "c_sources")]
             package.runtime = _runtime(info, manifest)
             package.heap = _heap(info, manifest)
+            if _flag(info, manifest, "trusted"):
+                fail(f"{manifest}: a package cannot trust itself; [package] trusted can only be false")
+            package.gives_up = "trusted" in info
+            package.hooks = [key for key in TRUST_HOOKS if key in info]
+            trusted = {alias for alias, spec in specs.items() if _flag(spec, manifest, "trusted")}
             kind = _string(info, manifest, "kind", "library")
             if kind not in ("library", "executable"):
                 fail(f"{manifest}: manifest kind must be \"library\" or \"executable\"")
@@ -341,11 +425,16 @@ def load(path: str | Path) -> list[Package]:
             named_deps = {alias for alias, spec in specs.items() if "path" not in spec}
         else:
             named_deps = set(deps or {})
+            trusted = set()
         for alias, target in (deps or {}).items():
             manifest_path = target if target.suffix == ".toml" else target / "kur.toml"
             package.deps[alias] = add(manifest_path)
             if alias in named_deps:
                 by_name.append((package.deps[alias], alias))
+            if alias in trusted:
+                if is_toolchain(packages[package.deps[alias]]):
+                    fail(f"{manifest}: {alias} is a toolchain package, which is always trusted; remove its trusted = true")
+                package.trusts.add(package.deps[alias])
         return package.id
 
     if path.suffix == ".kur":
@@ -375,8 +464,72 @@ def load(path: str | Path) -> list[Package]:
         library = (LIB / package.name).resolve()
         if _exists(library / "kur.toml") and package.root != library:
             fail(f"{package.manifest}: package {package.name} has the name of the toolchain's library in {library}")
+    trust(packages)
+    for package in packages:
+        if enforce and not package.trusted and package.hooks:
+            fail(f"{package.manifest}: {refusal(packages, package, TRUST_HOOKS[package.hooks[0]])}")
     runtime_of(packages)
     return packages
+
+
+def trust_uses(package: Package) -> list[str]:
+    """What in `package` only a trusted package may use: how many `unsafe` and `extern` tokens, then its C
+    hooks."""
+    from .parser import TRUST_TOKENS, tokens
+    counts = dict.fromkeys(TRUST_TOKENS, 0)
+    for file in package.files.values():
+        for token in tokens(read_source(file), str(file)):
+            if token.kind in counts:
+                counts[token.kind] += 1
+    return [f"{n} {word}" for word, n in counts.items() if n] + [TRUST_HOOKS[h] for h in package.hooks]
+
+
+def trust_report(path: str | Path) -> str:
+    """What `kursal trust` prints: the build's packages as a tree of dependencies, each with its directory,
+    why it is or is not trusted, and what in it only a trusted package may use. A package reached again is
+    named, not shown again. Nothing is checked past the tokens."""
+    packages = load(path, enforce=False)
+    uses = {package.id: trust_uses(package) for package in packages}
+
+    def line(package: Package) -> str:
+        if package.id == 0:
+            why = "build root"
+        elif is_toolchain(package):
+            why = "toolchain"
+        elif package.trusted:
+            why = "trusted by " + listed([q.name for q in packages if q.trusted and package.id in q.trusts])
+        else:
+            why = "untrusted"
+        if package.gives_up:
+            why += ", gave up trust"
+        if uses[package.id]:
+            why += "; uses " + ", ".join(uses[package.id]) + ("" if package.trusted else ", which it may not")
+        # A trusted package's grants are trust it exercises, as its own `unsafe` is.
+        delegates = [q.name for q in packages if package.trusted and q.id in package.trusts and q.trusted]
+        if delegates:
+            why += "; delegates trust to " + listed(delegates)
+        elif not uses[package.id] and package.trusted and package.id != 0 and not is_toolchain(package):
+            why += "; uses none of it"
+        return f"{package.name} {package.root}: {why}"
+
+    out = [line(packages[0])]
+    shown = {0}
+
+    def children(package: Package, prefix: str) -> None:
+        deps = sorted(package.deps.items())
+        for k, (alias, id) in enumerate(deps):
+            last = k == len(deps) - 1
+            dep = packages[id]
+            out.append(prefix + ("\u2514\u2500\u2500 " if last else "\u251c\u2500\u2500 ")
+                       + (f"{dep.name}: see above" if id in shown else line(dep)))
+            if id not in shown:
+                shown.add(id)
+                children(dep, prefix + ("    " if last else "\u2502   "))
+    children(packages[0], "")
+    trusted = [p for p in packages if p.trusted]
+    outside = [p for p in trusted if not is_toolchain(p)]
+    out.append(f"{len(trusted)} trusted ({len(outside)} outside the toolchain), {len(packages) - len(trusted)} untrusted")
+    return "\n".join(out) + "\n"
 
 
 def discover(package: Package) -> dict[ModuleId, Path]:
@@ -420,9 +573,17 @@ class Resolver:
         self.order: dict[ModuleId, int] = {}
         for package in packages:
             self.children.setdefault(ModuleId(package.id), {})
+            # An untrusted package's first `unsafe` or `extern` token is an error; the files go on being read.
+            refused = package.trusted
             for module, file in package.files.items():
                 self.order[module] = len(self.order)
-                self.collect(module, S.parse(read_source(file), str(file)))
+
+                def refuse(word: str, pos: Position, module: ModuleId = module, package: Package = package) -> None:
+                    nonlocal refused
+                    if not refused:
+                        refused = True
+                        self.report(ResolveError(refusal(packages, package, f"`{word}`"), pos), module)
+                self.collect(module, S.parse(read_source(file), str(file), None if refused else refuse))
                 for k in range(len(module.path)):
                     parent = ModuleId(module.package, module.path[:k])
                     self.children.setdefault(parent, {})[module.path[k]] = parent.child(module.path[k])
