@@ -73,7 +73,7 @@ The first release.
 
 - The self-hosted compiler, which builds itself to a fixpoint, and a reference compiler in Python
   that agrees with it.
-- KURS, the core language every program is lowered to, verified again by an independent checker,
+- KURS, the core language every program is lowered to, verified again by a checker,
   then optimized by KURS-to-KURS passes that are checked again (inlining of forwarders and of
   f-strings' closures).
 - C output a file per module, linked with ThinLTO; `--single-c --full-lto` for the optimized build.
