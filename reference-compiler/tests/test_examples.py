@@ -180,6 +180,7 @@ RUNS: dict[str, tuple[tuple, ...]] = {
     "modules": (((), "", "", 0),),
     "non_null": (((), "", "", 0),),
     "sayhi": (((), "", "Hello, !\n", 0),),
+    "field_prefix": (((), "", "", 9),),
     "inline": (((), "", "", 0),),
     "shared_readers": (((), "", "1160\n", 0),),
     "dynamic_readers": (((), "", "9 threads, sum 4089\n", 0),),
