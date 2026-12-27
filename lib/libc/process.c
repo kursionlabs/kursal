@@ -12,8 +12,32 @@
 #include <sys/types.h>
 #include <sys/wait.h>
 #include <unistd.h>
+#ifdef __APPLE__
+#include <mach-o/dyld.h>
+#endif
 
 extern char **environ;
+
+/* Makes a pipe whose two ends are close-on-exec, as `pipe2(ends, O_CLOEXEC)`
+ * does; 0, or -1 with errno set and both ends -1. macOS has no `pipe2`, so there the flag is
+ * set after the pipe is made, and a child another thread spawns in between
+ * inherits the ends. */
+static int cloexec_pipe(int ends[2]) {
+#ifdef __APPLE__
+    if (pipe(ends) != 0) return -1;
+    if (fcntl(ends[0], F_SETFD, FD_CLOEXEC) != 0 || fcntl(ends[1], F_SETFD, FD_CLOEXEC) != 0) {
+        int e = errno;
+        close(ends[0]);
+        close(ends[1]);
+        ends[0] = ends[1] = -1;
+        errno = e;
+        return -1;
+    }
+    return 0;
+#else
+    return pipe2(ends, O_CLOEXEC);
+#endif
+}
 
 /* The environment the child gets: this process's, emptied first when
  * `clear` is set, then changed by the `ops` operations `env` holds, in
@@ -141,7 +165,7 @@ int64_t kur_libc_process_spawn(const uint8_t *line, uintptr_t len, uintptr_t cou
      * given: the child's own end reaches it as its stream 0, 1 or 2, by
      * `dup2`, which clears the flag. */
     for (int i = 0; i < 3 && !failed; i++) {
-        if (wanted[i] == KUR_STREAM_PIPE && pipe2(ends[i], O_CLOEXEC) != 0) failed = errno;
+        if (wanted[i] == KUR_STREAM_PIPE && cloexec_pipe(ends[i]) != 0) failed = errno;
     }
     posix_spawn_file_actions_t actions;
     int actions_made = 0;
@@ -255,6 +279,28 @@ uintptr_t kur_libc_process_cpus(void) {
 #endif
     long n = sysconf(_SC_NPROCESSORS_ONLN);
     return n < 1 ? 1 : (uintptr_t)n;
+}
+
+/* The absolute path of this process's executable, with no `.`, `..` or
+ * symbolic link: a string to free (`kur_libc_fs_release`), or NULL with the
+ * errno in `*error`. Linux names it /proc/self/exe; macOS has no /proc, and
+ * reports the path the executable was started by (`_NSGetExecutablePath`). */
+uint8_t *kur_libc_process_current_exe(int32_t *error) {
+#ifdef __APPLE__
+    uint32_t size = 0;
+    _NSGetExecutablePath(NULL, &size);
+    char *started = malloc(size + 1);
+    if (!started) { *error = ENOMEM; return NULL; }
+    if (_NSGetExecutablePath(started, &size) != 0) { free(started); *error = ENOENT; return NULL; }
+    char *path = realpath(started, NULL);
+    int e = errno;
+    free(started);
+#else
+    char *path = realpath("/proc/self/exe", NULL);
+    int e = errno;
+#endif
+    if (!path) *error = e;
+    return (uint8_t *)path;
 }
 
 /* Ends the process with C's `exit(status)`, which runs the `atexit` handlers

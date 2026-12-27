@@ -1,10 +1,10 @@
 name: Release
 
-# A tag `vX.Y.Z` builds the compiler for Linux on x86_64 and aarch64, tests each tarball where nothing
-# else is installed, and makes a draft GitHub release of them, which a maintainer reviews and
-# publishes. Run by hand (workflow_dispatch), or by a pull request that changes this workflow or the
-# bootstrap, it builds and tests the tarballs and keeps them as the run's artifacts, releasing
-# nothing.
+# A tag `vX.Y.Z` builds the compiler for Linux on x86_64 and aarch64 and for macOS on aarch64, tests
+# each tarball where nothing else is installed, and makes a draft GitHub release of them, which a
+# maintainer reviews and publishes. Run by hand (workflow_dispatch), or by a pull request that
+# changes this workflow or the bootstrap, it builds and tests the tarballs and keeps them as the
+# run's artifacts, releasing nothing.
 
 on:
   push:
@@ -25,16 +25,27 @@ jobs:
       matrix:
         include:
           - arch: x86_64
+            os: linux
             runner: ubuntu-22.04
+            cc: clang-23
           - arch: aarch64
+            os: linux
             runner: ubuntu-22.04-arm
+            cc: clang-23
+          - arch: aarch64
+            os: macos
+            runner: macos-26
+            cc: clang
     # Ubuntu 22.04's glibc (2.35) is the oldest the compiler is built against, so it runs on the
     # distributions released since; Clang comes from apt.llvm.org, at the README's tested version.
+    # On macOS the compiler is Xcode's Clang, whose linker does link-time optimization with the
+    # matching libLTO, and macOS 26 is the oldest it runs on: its C runtime spawns with
+    # `posix_spawn_file_actions_addchdir`, which macOS has from 26.
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 120
     env:
       LLVM: "23"
-      KURSAL_CC: clang-23
+      KURSAL_CC: ${{ matrix.cc }}
     steps:
       - name: Check out kursal
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -44,13 +55,16 @@ jobs:
       # clang-23 compiles the generated C; llvm-23-linker-tools has the gold plugin the GNU linker
       # needs for the split build's -flto=thin.
       - name: Install Clang
+        if: matrix.os == 'linux'
         run: |
           curl -fsSL https://apt.llvm.org/llvm-snapshot.gpg.key | sudo gpg --dearmor -o /usr/share/keyrings/llvm.gpg
           echo "deb [signed-by=/usr/share/keyrings/llvm.gpg] http://apt.llvm.org/jammy/ llvm-toolchain-jammy-$LLVM main" \
             | sudo tee /etc/apt/sources.list.d/llvm.list
           sudo apt-get update
           sudo apt-get install -y "clang-$LLVM" "llvm-$LLVM-linker-tools"
-          echo "CLANG_VERSION=$("$KURSAL_CC" --version | head -n 1)" >> "$GITHUB_ENV"
+
+      - name: Name the C compiler
+        run: echo "CLANG_VERSION=$("$KURSAL_CC" --version | head -n 1)" >> "$GITHUB_ENV"
 
       - name: Set up uv
         uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
@@ -86,7 +100,7 @@ jobs:
       # KURSAL_LIB.
       - name: Package
         run: |
-          name="kursal-$VERSION-${{ matrix.arch }}-linux"
+          name="kursal-$VERSION-${{ matrix.arch }}-${{ matrix.os }}"
           mkdir -p "dist/$name/bin"
           cp bin/kursal "dist/$name/bin/"
           cp -R lib README.md LICENSE-APACHE LICENSE-MIT "dist/$name/"
@@ -107,7 +121,7 @@ jobs:
       - name: Keep the tarball
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: kursal-${{ matrix.arch }}-linux
+          name: kursal-${{ matrix.arch }}-${{ matrix.os }}
           path: ${{ env.TARBALL }}
           if-no-files-found: error
 
@@ -134,5 +148,5 @@ jobs:
           sha256sum kursal-*.tar.gz > SHA256SUMS
           gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --draft \
             --title "Kursal ${GITHUB_REF_NAME#v}" \
-            --notes "Kursal ${GITHUB_REF_NAME#v} for Linux on x86_64 and aarch64. Unpack a tarball and run bin/kursal; it needs glibc 2.35 or later, and Clang (or a C compiler named by \$KURSAL_CC) with a linker that does link-time optimization, to compile and link the C it generates." \
+            --notes "Kursal ${GITHUB_REF_NAME#v} for Linux on x86_64 and aarch64 and macOS on aarch64. Unpack a tarball and run bin/kursal. On Linux it needs glibc 2.35 or later, and Clang (or a C compiler named by \$KURSAL_CC) with a linker that does link-time optimization, to compile and link the C it generates; on macOS, macOS 26 or later and Xcode's command line tools (xcode-select --install)." \
             kursal-*.tar.gz SHA256SUMS

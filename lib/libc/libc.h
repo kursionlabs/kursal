@@ -49,6 +49,7 @@ int32_t kur_libc_process_kill(int64_t pid);
 int32_t kur_libc_process_signal(int64_t pid, int32_t signal);
 int32_t kur_libc_process_poll(int32_t a, int32_t b);
 uintptr_t kur_libc_process_cpus(void);
+uint8_t *kur_libc_process_current_exe(int32_t *error);
 _Noreturn void kur_libc_process_exit(int32_t status);
 
 /* start.c */
