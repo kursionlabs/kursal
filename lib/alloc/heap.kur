@@ -72,12 +72,6 @@ fn checked_mul(a: usize, b: usize) -> usize {
     a * b
 }
 
-/// The size of the block to ask `malloc` or `realloc` for: `size`, or one
-/// byte for none.
-fn at_least_one(size: usize) -> usize {
-    if size == 0usize { 1usize } else { size }
-}
-
 /// Allocation failure, as a value. `Storage::try_alloc`/`try_grow` are the
 /// only producers. Not linear: an error code is `Copy` data, and the trapping
 /// wrappers below drop it.
@@ -158,6 +152,14 @@ exposed impl UninitIn!['static] {
 //
 // `Storage` and `HeapAllocator` are zero-field policy receivers; neither
 // holds storage, and ownership stays with `Uninit!`.
+impl Storage {
+    /// The size of the block to ask `malloc` or `realloc` for: `size`, or one
+    /// byte for none.
+    fn at_least_one(size: usize) -> usize {
+        if size == 0usize { 1usize } else { size }
+    }
+}
+
 exposed impl Storage {
     /// A new uninitialized block of `size` bytes, or the allocation failure.
     ///
@@ -167,7 +169,7 @@ exposed impl Storage {
     /// `malloc(0)` may be: a block's address goes into a `Ref`, which is
     /// never null.
     fn try_alloc(size: usize) -> Result[Uninit!, AllocError] {
-        let raw = unsafe kur_heap_allocate(at_least_one(size));
+        let raw = unsafe kur_heap_allocate(Storage::at_least_one(size));
         if is_null(raw) {
             Result::Err.(AllocError::OutOfMemory)
         } else {
@@ -185,7 +187,7 @@ exposed impl Storage {
     /// block for none (`realloc(p, 0)`).
     fn try_grow(u: Uninit!, new_size: usize) -> Result[Uninit!, (AllocError, Uninit!)] {
         let (raw, old_size) = u.into_parts();
-        let raw2 = unsafe kur_heap_reallocate(raw, at_least_one(new_size));
+        let raw2 = unsafe kur_heap_reallocate(raw, Storage::at_least_one(new_size));
         if is_null(raw2) {
             // `new_unchecked`'s obligation: `raw` is `u`'s base, never null,
             // and `raw2` was just tested.
